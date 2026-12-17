@@ -1,10 +1,10 @@
-;; The sealed toolchain profile store (#11469): a record round-trips its
-;; canonical profile frame and root bindings under its key; another key, a
-;; changed store version, a flipped or truncated byte and a noncanonical frame
-;; are stale; a frame holding another tree fails to decode; a noncanonical
-;; frame is never stored and an identical save is a no-op; a changed sealed
-;; file makes the record stale for reuse; a rewrite publishes the new record
-;; and leaves no stage, a killed writer's
+;; The sealed toolchain profile store (#11469, #7368): a generation
+;; round-trips its canonical profile frame and root bindings under its key;
+;; another key, a changed record version, a flipped or truncated byte and a
+;; noncanonical frame are stale; a frame holding another tree fails to decode;
+;; a noncanonical frame is never stored and an identical save is a no-op; a
+;; changed sealed file makes the generation stale for reuse; a rewrite
+;; publishes the new generation and leaves no stage, a killed writer's
 ;; included. No toolchain runs.
 (import native_link_manifest_types as n)
 (import native_link_manifest_codec as codec)
@@ -83,7 +83,93 @@
   (match result
     [(Saved) "saved"]
     [(Unchanged) "unchanged"]
+    [(Conflict why) why]
     [(SaveFailed why) why]))
+
+;; The store's one entry: the cache entry of the driver `/usr/bin/cc`.
+(define driver : String
+  "/usr/bin/cc")
+
+(define (save-entry
+  [dir : (& str)]
+  [key : (& str)]
+  [canonical : (& (__tl_dyn-array u8))]
+  [roots : (& rv.ToolchainRootBindings)]) : profile_store.SaveResult
+  (profile_store.save!
+    dir
+    (& driver)
+    "dyn-nonpie"
+    key
+    canonical
+    roots
+    (& (profile_store.observe-head dir (& driver) "dyn-nonpie"))
+    true
+    (profile_store.no-faults)))
+
+(define (load-entry [dir : (& str)] [key : (& str)]) : profile_store.LoadResult
+  (profile_store.load dir (& driver) "dyn-nonpie" key))
+
+(define (head [dir : (& str)]) : String
+  (profile_store.head-path dir (& driver) "dyn-nonpie"))
+
+;; The bindings record of the entry's current generation.
+(define (bindings-file [dir : (& str)]) : String
+  (match (profile_store.read-head (& (head dir)))
+    [(Head generation)
+      (fs.path-join
+        (& (profile_store.generation-dir dir (& generation)))
+        "bindings")]
+    [_ (string.copy "")]))
+
+;; Write `canonical` and `roots` under `key` as the entry's generation without
+;; the writer's admission, as another program could.
+(define (plant
+  [dir : (& str)]
+  [key : (& str)]
+  [canonical : (& (__tl_dyn-array u8))]
+  [roots : (& rv.ToolchainRootBindings)]) : i64
+  (let
+    [profile : byte_buf.ByteBuf (profile_store.encode-profile canonical)]
+    [record : byte_buf.ByteBuf
+      (profile_store.encode-bindings key (& profile) roots)]
+    [generation : String (profile_store.buf-trailer-hex (& record))]
+    [path : String (profile_store.generation-dir dir (& generation))]
+    (+
+      (check (profile_store.ensure-dir (& path)) "plant a generation")
+      (write-bytes! (& (fs.path-join (& path) "profile")) (& profile))
+      (write-bytes! (& (fs.path-join (& path) "bindings")) (& record))
+      (write!
+        (& (head dir))
+        (&
+          (str_cat.str-cat
+            (string.copy (& profile_store.head-magic))
+            generation
+            "\n"))))))
+
+;; Whether any name in `dir` holds a writer's stage.
+(define (stage-in? [dir : (& str)]) : bool
+  (let
+    [names : (__tl_dyn-array String) (profile_store.names-in dir)]
+    (any? [name (& names)]
+      (string.contains name ".stage-"))))
+
+;; Remove `path` and everything beneath it.
+(define (remove-tree [path : (& str)]) : i64
+  (let
+    [failures : i64 0]
+    (when
+      (= (fs.file-kind-status-no-follow path) fs.fs-file-kind-directory-code)
+      (let
+        [names : (__tl_dyn-array String) (profile_store.names-in path)]
+        (for [name (& names)]
+          (+= failures (remove-tree (& (fs.path-join path name))))))
+      (return
+        (+
+          failures
+          (check
+            (io.result-unit-ok? (fs.try-remove-dir path))
+            "remove a directory"))))
+    (check (io.result-unit-ok? (fs.try-remove-file path)) "remove a file")))
 
 (define (read-record [path : (& str)]) : byte_buf.ByteBuf
   (match (io.try-read-file path)
@@ -212,17 +298,23 @@
                 (wire.prepend-value (wire.Null) (wire.sequence-empty)))
               "serialize: enum payload length mismatch")))])))
 
-;; Bypass save! to exercise a correctly checksummed but unusable record.
+;; Bypass save! to exercise a correctly checksummed but unusable generation.
 (define (bad-record
-  [path : (& str)]
+  [dir : (& str)]
   [canonical : (& (__tl_dyn-array u8))]
   [roots : rv.ToolchainRootBindings]
   [expected : String]) : i64
   (let
-    [record (profile_store.encode-record "key one" canonical (& roots))]
-    [write-result (profile_store.save! path "key one" canonical (& roots))]
-    [read-result (profile_store.decode-record (byte_buf.to-array record))]
+    [write-result (save-entry dir "key one" canonical (& roots))]
+    [published : bool (io.file-exists? (head dir))]
+    [planted : i64 (plant dir "key one" canonical (& roots))]
+    [read-result (load-entry dir "key one")]
     (+
+      planted
+      (check (not published) "a rejected save publishes nothing")
+      (check
+        (io.result-unit-ok? (fs.try-remove-file (& (head dir))))
+        "remove the planted head")
       (check
         (string.eq (& (saved write-result)) (& expected))
         (str_cat.str-cat "save must reject " (string.copy (& expected))))
@@ -235,7 +327,6 @@
     [failures : i64 0]
     [sys : String (str_cat.str-cat (string.copy dir) "/sys")]
     [libc : String (str_cat.str-cat (string.copy dir) "/sys/usr/lib/libc.a")]
-    [entry : String (profile_store.entry-path dir "/usr/bin/cc" "dyn-nonpie")]
     [value : n.NativeToolchainProfile (profile)]
     [canonical : (__tl_dyn-array u8) (frame (& value))]
     [roots : rv.ToolchainRootBindings (bindings (& sys))]
@@ -253,22 +344,18 @@
           failures
           (check
             (string.eq
-              (&
-                (saved
-                  (profile_store.save! (& entry) (& key) (& unsealed) (& roots))))
+              (& (saved (save-entry dir (& key) (& unsealed) (& roots))))
               "saved")
             "generic record can omit content"))
         (+=
           failures
           (check
-            (string.eq
-              (& (stale-why (profile_store.load (& entry) (& key))))
-              "loaded")
+            (string.eq (& (stale-why (load-entry dir (& key)))) "loaded")
             "generic record reloads"))
         (+=
           failures
           (check
-            (io.result-unit-ok? (fs.try-remove-file (& entry)))
+            (io.result-unit-ok? (fs.try-remove-file (& (head dir))))
             "remove generic entry"))))
     ;; Re-encode real profiles and recompute the outer digest. Both paths
     ;; must reject the version itself, before creating a stage.
@@ -276,7 +363,7 @@
     (+=
       failures
       (bad-record
-        (& entry)
+        dir
         (& (frame (& value)))
         (bindings (& sys))
         "unsupported profile version"))
@@ -285,21 +372,17 @@
     (+=
       failures
       (bad-record
-        (& entry)
+        dir
         (& (frame (& value)))
         (bindings (& sys))
         "unsupported profile version"))
     (+=
       failures
-      (bad-record
-        (& entry)
-        (& canonical)
-        (bindings "relative")
-        "invalid-binding"))
+      (bad-record dir (& canonical) (bindings "relative") "invalid-binding"))
     (+=
       failures
       (bad-record
-        (& entry)
+        dir
         (& canonical)
         (rv.ToolchainRootBindings
           rv.bindings-version
@@ -308,7 +391,7 @@
     (+=
       failures
       (bad-record
-        (& entry)
+        dir
         (& canonical)
         (rv.ToolchainRootBindings
           rv.bindings-version
@@ -319,38 +402,31 @@
     (+=
       failures
       (check
-        (not (io.file-exists? (string.copy (& entry))))
+        (not (io.file-exists? (head dir)))
         "rejected saves publish nothing"))
     (+=
       failures
       (check
         (string.eq
-          (&
-            (saved
-              (profile_store.save! (& entry) "key one" (& canonical) (& roots))))
+          (& (saved (save-entry dir "key one" (& canonical) (& roots))))
           "saved")
         "save"))
     (+=
       failures
       (check
         (string.eq
-          (&
-            (saved
-              (profile_store.save! (& entry) "key one" (& canonical) (& roots))))
+          (& (saved (save-entry dir "key one" (& canonical) (& roots))))
           "unchanged")
         "an identical save leaves the entry untouched"))
     (+=
       failures
       (check
         (not
-          (io.file-exists?
-            (str_cat.str-cat
-              (string.copy (& entry))
-              ".stage."
-              (string.int->string (fs.process-id))
-              ".0")))
+          (or
+            (stage-in? dir)
+            (stage-in? (& (profile_store.generations-dir dir)))))
         "the stage is renamed away"))
-    (match (profile_store.load (& entry) "key one")
+    (match (load-entry dir "key one")
       [(Loaded stored)
         (+=
           failures
@@ -378,14 +454,20 @@
       failures
       (check
         (string.eq
-          (& (stale-why (profile_store.load-revalidated (& entry) "key one")))
+          (&
+            (stale-why
+              (profile_store.load-revalidated
+                dir
+                (& driver)
+                "dyn-nonpie"
+                "key one")))
           "loaded")
         "every sealed file matches"))
     (+=
       failures
       (check
         (string.eq
-          (& (stale-why (profile_store.load (& entry) "key two")))
+          (& (stale-why (load-entry dir "key two")))
           "record key differs")
         "another key is stale"))
     (+=
@@ -396,6 +478,8 @@
             (stale-why
               (profile_store.load
                 (& (str_cat.str-cat (string.copy dir) "/none"))
+                (& driver)
+                "dyn-nonpie"
                 "key one")))
           "no record")
         "a missing record is stale"))
@@ -405,20 +489,25 @@
       failures
       (check
         (string.is-string-prefix-at
-          (& (stale-why (profile_store.load-revalidated (& entry) "key one")))
+          (&
+            (stale-why
+              (profile_store.load-revalidated
+                dir
+                (& driver)
+                "dyn-nonpie"
+                "key one")))
           "sealed file changed: "
           0)
         "a changed sealed file is stale for reuse"))
     (+=
       failures
       (check
-        (string.eq
-          (& (stale-why (profile_store.load (& entry) "key one")))
-          "loaded")
+        (string.eq (& (stale-why (load-entry dir "key one"))) "loaded")
         "the record itself is intact"))
     (+= failures (write! (& libc) (& archive)))
     ;; Byte damage.
     (let
+      [entry : String (bindings-file dir)]
       [good : byte_buf.ByteBuf (read-record (& entry))]
       [length : i64 (byte_buf.len (& good))]
       [flipped : byte_buf.ByteBuf
@@ -440,8 +529,8 @@
         failures
         (check
           (string.eq
-            (& (stale-why (profile_store.load (& entry) "key one")))
-            "record digest differs")
+            (& (stale-why (load-entry dir "key one")))
+            "bindings record digest differs")
           "a flipped byte is stale"))
       (let
         [cut : byte_buf.ByteBuf
@@ -454,19 +543,20 @@
           failures
           (check
             (string.eq
-              (& (stale-why (profile_store.load (& entry) "key one")))
-              "record digest differs")
+              (& (stale-why (load-entry dir "key one")))
+              "bindings record digest differs")
             "a truncated record is stale")))
-      (set! versioned (byte_buf.set! versioned 8 (cast 2 : u8)))
+      (set! versioned (byte_buf.set! versioned 8 (cast 3 : u8)))
       (set! versioned (resealed versioned))
       (+= failures (write-bytes! (& entry) (& versioned)))
       (+=
         failures
         (check
           (string.eq
-            (& (stale-why (profile_store.load (& entry) "key one")))
-            "store version differs")
-          "another store version is stale")))
+            (& (stale-why (load-entry dir "key one")))
+            "bindings record version differs; reimport the toolchain")
+          "another record version is stale"))
+      (+= failures (write-bytes! (& entry) (& good))))
     ;; A frame that is not a canonical profile record.
     (let
       [bogus : (__tl_dyn-array u8) (__tl_make-array u8 3)]
@@ -474,50 +564,56 @@
         failures
         (check
           (string.eq
-            (&
-              (saved
-                (profile_store.save! (& entry) "key one" (& bogus) (& roots))))
+            (& (saved (save-entry dir "key one" (& bogus) (& roots))))
             "profile frame is not canonical")
           "a bogus frame is never stored"))
-      (+=
-        failures
-        (write-bytes!
-          (& entry)
-          (& (profile_store.encode-record "key one" (& bogus) (& roots)))))
+      (+= failures (plant dir "key one" (& bogus) (& roots)))
       (+=
         failures
         (check
           (string.eq
-            (& (stale-why (profile_store.load (& entry) "key one")))
+            (& (stale-why (load-entry dir "key one")))
             "profile frame is not canonical")
           "a noncanonical frame is stale")))
-    ;; A rewrite replaces the entry and removes a killed writer's stage.
+    ;; A rewrite replaces the entry and removes a killed writer's stages.
     (let
-      [killed : String (str_cat.str-cat (string.copy (& entry)) ".stage.1.0")]
+      [killed : String (str_cat.str-cat (head dir) ".stage-1-1")]
+      [stage : String
+        (fs.path-join (& (profile_store.generations-dir dir)) ".stage-1-1")]
       (+= failures (write! (& killed) "partial"))
+      (+= failures (check (profile_store.ensure-dir (& stage)) "plant a stage"))
+      (+= failures (write! (& (fs.path-join (& stage) "profile")) "partial"))
       (+=
         failures
         (check
           (string.eq
-            (&
-              (saved
-                (profile_store.save!
-                  (& entry)
-                  "key two"
-                  (& canonical)
-                  (& roots))))
+            (& (saved (save-entry dir "key two" (& canonical) (& roots))))
             "saved")
           "rewrite"))
       (+=
         failures
         (check
-          (not (io.file-exists? (string.copy (& killed))))
-          "a killed writer's stage is removed")))
+          (not (or (io.file-exists? killed) (io.file-exists? stage)))
+          "a killed writer's stages are removed"))
+      (+=
+        failures
+        (check
+          (=
+            (array-length
+              (profile_store.names-in (& (profile_store.generations-dir dir))))
+            1)
+          "only the new generation remains")))
     (+=
       failures
       (check
         (string.eq
-          (& (stale-why (profile_store.load-revalidated (& entry) "key two")))
+          (&
+            (stale-why
+              (profile_store.load-revalidated
+                dir
+                (& driver)
+                "dyn-nonpie"
+                "key two")))
           "loaded")
         "the rewritten record loads"))
     failures))
@@ -545,25 +641,7 @@
             (& (str_cat.str-cat (string.copy (& dir)) "/sys/usr/lib/libc.a"))
             (& archive)))
         (+= failures (cases (& dir)))
-        (let
-          [files
-            (array
-              (profile_store.entry-path (& dir) "/usr/bin/cc" "dyn-nonpie")
-              (fs.path-join (& dir) "sys/usr/lib/libc.a"))]
-          [dirs (array "sys/usr/lib" "sys/usr" "sys" "")]
-          (for [file (& files)]
-            (+=
-              failures
-              (check
-                (io.result-unit-ok? (fs.try-remove-file file))
-                "remove the test file")))
-          (for [part (& dirs)]
-            (+=
-              failures
-              (check
-                (io.result-unit-ok?
-                  (fs.try-remove-dir (& (fs.path-join (& dir) part))))
-                "remove the temporary directory"))))
+        (+= failures (remove-tree (& dir)))
         (if (= failures 0)
           42
           1))]

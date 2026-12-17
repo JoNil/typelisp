@@ -13729,6 +13729,15 @@
     [instr (owned_view.compiler-owned-reference-shared-view borrowed)]
     [rest : i64 (+ cursor 1)]
     (match (be_state.compiler-backend-global-shared-view instr)
+      [(or (Branch _ _ _) (Select _))
+        (when
+          (and (> cursor 0) (not ctx.target-policy.shared-object))
+          (be_state.compiler-backend-function-state-set-i64!
+            ctx.function-state
+            be_state.compiler-backend-function-i64-bool-call
+            (be_facts.normalized-bool-call
+              ctx.program-index
+              (& (array-ref instrs.slots (- cursor 1))))))]
       [(Mov dst src ty)
         (if (be_state.compiler-backend-function-state-bool?
           ctx.function-state
@@ -14092,6 +14101,11 @@
                 (array-ref
                   lanes
                   be_state.compiler-backend-function-i64-emit-instrs-next-index)]
+              (set!
+                (array-ref
+                  lanes
+                  be_state.compiler-backend-function-i64-bool-call)
+                0)
               (compiler-backend-set-shift-count-bound! function-state 0)
               (match (& step-result)
                 [(Ok _)

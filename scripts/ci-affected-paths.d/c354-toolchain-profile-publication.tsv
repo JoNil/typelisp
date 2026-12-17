@@ -1,0 +1,2 @@
+path	required	advisory	reason
+src/toolchain_profile_store_tests.tl	stage2-inline-typelisp-tests	@compiler	Fault-injected publication, recovery and conflict tests of the generation-addressed profile store (#7368).

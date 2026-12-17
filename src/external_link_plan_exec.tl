@@ -253,15 +253,17 @@
 
 ;: The freestanding GNU/Linux executable link of a source or package build:
 ;: the object, then every dependency archive in one ordered group, under the
-;: compiler-owned freestanding profile, with `seal?` as in `bind-tool`. The
-;: configured env rows are the child's whole environment.
+;: compiler-owned freestanding profile, with `seal?` as in `bind-tool`. A
+;: linker `pinned` to a selected profile's row identity is bound to it
+;: unread. The configured env rows are the child's whole environment.
 (define (freestanding-step
   [linker : (& t str)]
   [env : (& v process.ProcessEnvList)]
   [object : (& o str)]
   [archives : (& a process.ProcessStringList)]
   [output : (& out str)]
-  [seal? : bool]) : FreestandingStep
+  [seal? : bool]
+  [pinned : (& p n.ExpectedContent)]) : FreestandingStep
   (let
     [count : i64 (+ 1 (process.args-count archives))]
     [profile : n.NativeToolchainProfile
@@ -344,15 +346,22 @@
           [(builder.BuiltManifest manifest)
             (n.NativeLinkSemanticInput manifest profile)]
           [(builder.BuildRejected why) (return (FreestandingRejected why))])]
+      [flavor : plan.ExternalToolFlavor
+        (if (or (string.eq (& base) "ld.lld") (string.eq (& base) "lld"))
+          (plan.LldElf)
+          (plan.GnuLd))]
       [tool : plan.ExternalToolBinding
-        (match (bind-tool
-          (if (or (string.eq (& base) "ld.lld") (string.eq (& base) "lld"))
-            (plan.LldElf)
-            (plan.GnuLd))
-          linker
-          seal?)
-          [(ExternalAdmitted binding) binding]
-          [(ExternalAdmitFailed why) (return (FreestandingRejected why))])]
+        (match pinned
+          [(n.ExactContent identity)
+            (plan.ExternalToolBinding
+              flavor
+              (string.copy linker)
+              (n.ExactContent
+                (n.ContentIdentity identity.algorithm-version identity.sha256)))]
+          [(n.UnspecifiedContent)
+            (match (bind-tool flavor linker seal?)
+              [(ExternalAdmitted binding) binding]
+              [(ExternalAdmitFailed why) (return (FreestandingRejected why))])])]
       [request : plan.ExternalLinkRequest
         (plan.ExternalLinkRequest
           input
@@ -366,18 +375,22 @@
           (FreestandingRejected (plan.rejection-text (& why)))]
         [(plan.ExternalPlanned step) (FreestandingPlanned step)]))))
 
-;: The freestanding link command to spawn: the linker is sealed by its bytes
-;: and the inputs are rechecked immediately before use.
+;: The freestanding link command to spawn, with the inputs rechecked
+;: immediately before use. A linker `pinned` to a selected profile's row is
+;: hashed and compared with that row; any other is sealed by its bytes.
 (define (freestanding-command
   [linker : (& t str)]
   [env : (& v process.ProcessEnvList)]
   [object : (& o str)]
   [archives : (& a process.ProcessStringList)]
-  [output : (& out str)]) : ExternalHostCommand
-  (match (freestanding-step linker env object archives output true)
+  [output : (& out str)]
+  [pinned : (& p n.ExpectedContent)]) : ExternalHostCommand
+  (match (freestanding-step linker env object archives output true pinned)
     [(FreestandingRejected why) (ExternalHostRejected why)]
     [(FreestandingPlanned step)
-      (match (verify-inputs (& step))
+      (match (match pinned
+        [(n.ExactContent _) (verify (& step))]
+        [(n.UnspecifiedContent) (verify-inputs (& step))])
         [(ExternalStale why) (ExternalHostRejected why)]
         [_ (ExternalHostReady (command (& step)))])]))
 
@@ -389,6 +402,13 @@
   [object : (& o str)]
   [archives : (& a process.ProcessStringList)]
   [output : (& out str)]) : ExternalHostCommand
-  (match (freestanding-step linker env object archives output false)
+  (match (freestanding-step
+    linker
+    env
+    object
+    archives
+    output
+    false
+    (& (n.UnspecifiedContent)))
     [(FreestandingRejected why) (ExternalHostRejected why)]
     [(FreestandingPlanned step) (ExternalHostReady (command (& step)))]))

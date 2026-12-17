@@ -175,7 +175,7 @@
   [path : (& str)]
   [machine? : bool]
   [local? : bool]) : ShowRow
-  (match (store.load-any path)
+  (match (store.load-head dir path "")
     [(Stale why) (ShowError why)]
     [(Loaded stored)
       (let
@@ -183,7 +183,7 @@
         [mode (& stored.mode)]
         (cond
           [(string.eq mode "") (ShowError "import key differs")]
-          [(not (string.eq path (& (store.entry-path dir id mode))))
+          [(not (string.eq path (& (store.head-path dir id mode))))
             (ShowError "entry name differs")]
           [else
             (let

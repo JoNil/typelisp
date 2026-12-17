@@ -15485,112 +15485,63 @@
   [false-label : i64]
   [fallthrough : be_state.CompilerBackendMaybeLabel]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
-  (match cond
-    [(Bool b)
-      (let
-        [taken : i64
-          (compiler-backend-jump-resolve-target
-            backend-state
-            (if b
-              true-label
-              false-label)
-            fallthrough)]
-        (Ok
-          (if (compiler-backend-jump-target-is-fallthrough? taken fallthrough)
-            ""
-            (compiler-backend-jump-label function taken))))]
-    [(Var id)
-      (let
-        [remat-word : option_i64.Option
+  (let
+    ;; Rematerialized constants fold just like literal conditions.
+    [word : option_i64.Option
+      (match cond
+        [(Var id)
           (match (be_operand.compiler-backend-emit-assignment-lookup
             backend-state
             assignments
             id)
-            [(Some location)
-              (match location
-                [(Remat inner)
-                  (be_operand.compiler-backend-value-as-i64 (& inner))]
-                [_ (None)])]
-            [(No) (None)])]
-        (match remat-word
-          [(Some value)
-            ;; A rematerialised word constant is a constant here too: fold the
-            ;; branch instead of materialising it into a scratch register.
-            (compiler-backend-emit-branch
-              assignments
-              function
-              (& (Bool (!= value 0)))
-              true-label
-              false-label
-              fallthrough
-              backend-state)]
-          [(None)
-            (let
-              [test-asm : String
+            [(Some (Remat inner))
+              (be_operand.compiler-backend-value-as-i64 (& inner))]
+            [_ (None)])]
+        [_ (be_operand.compiler-backend-value-as-i64 cond)])]
+    (match word
+      [(Some value)
+        (let
+          [taken : i64
+            (compiler-backend-jump-resolve-target
+              backend-state
+              (if (!= value 0)
+                true-label
+                false-label)
+              fallthrough)]
+          (Ok
+            (if (compiler-backend-jump-target-is-fallthrough? taken fallthrough)
+              ""
+              (compiler-backend-jump-label function taken))))]
+      [(None)
+        (let
+          [test-asm
+            (match cond
+              [(Var id)
                 (be_operand.compiler-backend-branch-test-var-asm
                   assignments
                   id
                   backend-state)]
-              (if (string.eq test-asm "")
-                (compiler-backend-emit-load-test-branch
-                  assignments
-                  function
-                  cond
-                  true-label
-                  false-label
-                  fallthrough
-                  backend-state)
-                (Ok
-                  (str_cat.str-cat
-                    test-asm
-                    (compiler-backend-emit-branch-jumps
-                      function
-                      true-label
-                      false-label
-                      fallthrough
-                      backend-state)))))]))]
-    [_
-      (match (be_operand.compiler-backend-value-as-i64 cond)
-        [(Some value)
-          (compiler-backend-emit-branch
-            assignments
-            function
-            (& (Bool (not (= value 0))))
-            true-label
-            false-label
-            fallthrough
-            backend-state)]
-        [(None)
-          (let
-            [test-reg : String
-              (be_operand.compiler-backend-scavenge-reg-here
-                (compiler-backend-binop-scavenge-exclude-build)
-                5
-                "%rax"
-                backend-state)]
-            [test-asm : String (asm2 "    testq " test-reg test-reg)]
-            [load
-              (try
-                (be_operand.compiler-backend-emit-load-value
-                  assignments
-                  cond
-                  test-reg
-                  backend-state))]
+              [_ ""])]
+          ;; A scavenged condition needs its emergency restore after the test
+          ;; and before either edge, even for a non-scalar operand.
+          (if (string.eq test-asm "")
+            (compiler-backend-emit-load-test-branch
+              assignments
+              function
+              cond
+              true-label
+              false-label
+              fallthrough
+              backend-state)
             (Ok
               (str_cat.str-cat
-                load
                 test-asm
-                ;; Non-scalar conditions can emergency-borrow an occupied
-                ;; register while materializing the value. Flush that
-                ;; restore after `testq` and before either edge, just like
-                ;; the Var/fallback paths above; appending it after the
-                ;; conditional jump restores only the fallthrough edge.
                 (compiler-backend-emit-branch-jumps
                   function
                   true-label
                   false-label
                   fallthrough
-                  backend-state))))])]))
+                  backend-state)))))])))
 
 (define (compiler-backend-divmod-op?
   [op : (& op compiler_ir_types.CompilerIrBinOp)]) : bool
