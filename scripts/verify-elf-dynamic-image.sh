@@ -507,15 +507,29 @@ store_build 'reused, 0 probes' "changed driver, stored again"
 printf '\0' >> "$WORK/driver/ld"
 store_build 'discovered, [1-9][0-9]* probes' "changed sealed linker"
 store_build 'reused, 0 probes' "changed sealed linker, stored again"
-# A record whose digest holds but whose first input row names no sealed file
-# is a miss: the row's `file-id` value starts 9 bytes after its key.
-record=$(find "$XDG_CACHE_HOME/typelisp/toolchain-profiles/v1" -name '*.profile')
+# A generation whose digests all hold but whose first input row names no
+# sealed file is a miss: the row's `file-id` value starts 9 bytes after its
+# key. Reseal the profile record, the bindings record's copy of its digest
+# and the bindings record, then rename the generation and its head.
+reseal() {
+    head -c -32 "$1" > "$WORK/record.body"
+    digest=$(sha256sum < "$WORK/record.body" | cut -c 1-64)
+    { cat "$WORK/record.body"; env printf "$(printf '%s' "$digest" | sed 's/../\\x&/g')"; } > "$1"
+}
+store="$XDG_CACHE_HOME/typelisp/toolchain-profiles/v2"
+head_file=$(find "$store" -maxdepth 1 -name '*.head')
+generation=$(sed -n 2p "$head_file")
+record="$store/generations/$generation/profile"
+bindings="$store/generations/$generation/bindings"
 row=$(LC_ALL=C grep -aob 'file-id' "$record" | head -n 1 | cut -d : -f 1)
 [ -n "$row" ] || fail "profile store: no input row in $record"
 printf '~' | dd of="$record" bs=1 seek=$((row + 16)) conv=notrunc 2> /dev/null
-head -c -32 "$record" > "$WORK/record.body"
-digest=$(sha256sum < "$WORK/record.body" | cut -c 1-64 | sed 's/../\\x&/g')
-{ cat "$WORK/record.body"; env printf "$digest"; } > "$record"
+reseal "$record"
+key_length=$(od -An -tu4 -j16 -N4 "$bindings" | tr -d ' ')
+tail -c 32 "$record" | dd of="$bindings" bs=1 seek=$((24 + key_length)) conv=notrunc 2> /dev/null
+reseal "$bindings"
+mv "$store/generations/$generation" "$store/generations/$digest"
+printf 'typelisp toolchain head v2\n%s\n' "$digest" > "$head_file"
 store_build 'discovered, [1-9][0-9]* probes' "input row without its file"
 store_build 'reused, 0 probes' "input row without its file, stored again"
 # A cache root that is a symbolic link, as a relocated ~/.cache is, serves

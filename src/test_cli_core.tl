@@ -782,12 +782,19 @@
           [(Some _) true]
           [(No) false]))
       (cli_option.cli-option-validate-target-cfg! (&mut args) (& options) false))
+    ;; A package run resolves the selection for its manifest's target later.
     (when
-      (not
+      (and
         (or
-          args.failed
-          invocation.tool.list-only
-          (tltest-check-mode? test-mode)))
+          has-source
+          (match (& batch-list)
+            [(Some _) true]
+            [(No) false]))
+        (not
+          (or
+            args.failed
+            invocation.tool.list-only
+            (tltest-check-mode? test-mode))))
       (let
         [why : String
           (native_tools.resolve!
