@@ -19412,7 +19412,7 @@
   (let
     [ty
       (try
-        (match (tc-expr-id ctx env receiver)
+        (match (tc-selected-query-id ctx env receiver ast.AstMaybeType.No)
           [(ResultTcType.Ok ty) (ResultTcType.Ok ty)]
           [(ResultTcType.Err message)
             (tc-raw-deref-field-receiver-type
@@ -20138,7 +20138,9 @@
     bind)
   (match sink
     [(TcSelectedSink.Query)
-      (tc-selected-unrepresented (tc-expr-id ctx env id) TcSelectedSink.Query)]
+      (tc-selected-unrepresented
+        (tc-selected-query-id ctx env id ast.AstMaybeType.No)
+        TcSelectedSink.Query)]
     [(TcSelectedSink.Capture cap)
       (let
         [mark : i64 (array-length cap.bindings.receiver-tails)]
@@ -21263,17 +21265,7 @@
         (match (match (& children)
           [(TcBuiltinChildren.None)
             (tc-selected-unrepresented
-              (match want
-                [(ast.AstMaybeType.Some want)
-                  (tc-expr-with-expected-or-actual
-                    ctx
-                    env
-                    (& (tc-context-expr-get ctx id))
-                    want)]
-                [(ast.AstMaybeType.No)
-                  (if (= arm 22)
-                    (tc-expr-id ctx env id)
-                    (tc-expr ctx env (& (tc-context-expr-get ctx id))))])
+              (tc-selected-query-id ctx env id want)
               sink)]
           [(TcBuiltinChildren.Some _)
             (let
@@ -22947,12 +22939,26 @@
                   expected
                   true)]))]
         [else
-          (tc-expr-with-expected-or-actual-core
-            ctx
-            env
-            (& (tc-effective-call-arg-expr ctx arg-id arg))
-            (deref want)
-            (not constructor?))])]
+          (if (and
+            (match arg
+              [(ast.AstExpr.Borrow _ _ _) false]
+              [_ true])
+            (or
+              constructor?
+              (match (tc-type-strip-region (tc-resolve-type-ref ctx want))
+                [(or (ast.AstType.Ref _ _) (ast.AstType.MutRef _ _)) false]
+                [_ true])))
+            (tc-selected-query-id
+              ctx
+              env
+              arg-id
+              (ast.AstMaybeType.Some (deref want)))
+            (tc-expr-with-expected-or-actual-core
+              ctx
+              env
+              (& (tc-effective-call-arg-expr ctx arg-id arg))
+              (deref want)
+              (not constructor?)))])]
     (match (& typed-arg)
       [(Ok _) typed-arg]
       [(Err _)
@@ -27222,7 +27228,7 @@
   (match sink
     [(TcSelectedSink.Query)
       (tc-selected-place-unrepresented
-        (tc-expr-id ctx env id)
+        (tc-selected-query-id ctx env id ast.AstMaybeType.No)
         TcSelectedSink.Query)]
     [(TcSelectedSink.Capture cap)
       (let
@@ -27915,11 +27921,11 @@
                       ;; reference is a view only when read.
                       (match (if (or raw? (tc-selected-query? (& next)))
                         (tc-selected-unrepresented
-                          (tc-expr-with-expected-or-actual-id
+                          (tc-selected-query-id
                             ctx
                             env
                             value-id
-                            want)
+                            (ast.AstMaybeType.Some want))
                           next)
                         (tc-infer-selected-id
                           ctx
@@ -76876,11 +76882,11 @@
     bind)
   (match (if (tc-selected-query? (& sink))
     (tc-selected-unrepresented
-      (tc-expr-with-expected-or-actual-id
+      (tc-selected-query-id
         ctx
         env
         replacement-id
-        (deref (& own-ty)))
+        (ast.AstMaybeType.Some (deref (& own-ty))))
       sink)
     (tc-infer-selected-id
       ctx
@@ -94924,13 +94930,14 @@
   [take? : bool]
   [expected : ast.AstMaybeType]) : ResultTcType
   (let
+    [m : i64 (tc-ctfe-probe! ctx -2 false)]
     [actual : ResultTcType
       (if (or
         take?
         (match (& expected)
           [(ast.AstMaybeType.No) true]
           [_ false]))
-        (tc-expr ctx env (& (tc-context-expr-get ctx receiver-id)))
+        (tc-selected-query-id ctx env receiver-id ast.AstMaybeType.No)
         (ResultTcType.Ok ast.AstType.Never))]
     [box-context? : bool
       (match (& expected)
@@ -94944,16 +94951,17 @@
                 (match (tc-type-strip-region (tc-resolve-type ctx ty))
                   [(ast.AstType.Box _) true]
                   [_ false])]))])]
+    [_ : i64 (tc-ctfe-probe! ctx m (not box-context?))]
     [receiver-ty
       (try
         (if box-context?
           (match (& expected)
             [(ast.AstMaybeType.Some want)
-              (tc-expr-with-expected-or-actual
+              (tc-selected-query-id
                 ctx
                 env
-                (& (tc-context-expr-get ctx receiver-id))
-                (ast.ast-ty-box (& want)))]
+                receiver-id
+                (ast.AstMaybeType.Some (ast.ast-ty-box (& want))))]
             [_ actual])
           actual))]
     [projected
@@ -95648,6 +95656,14 @@
       (let
         [ctfe-env : ctfe_support.CtfeEnv
           (tc-ctfe-env-for-comptime ctx (& (tc-context-expr-get ctx len-id)))]
+        [_ : unit
+          (set!
+            ctfe-env.int-kinds
+            (tc-ctfe-comptime-check
+              ctx
+              env
+              len-id
+              (ast.AstMaybeType.Some (I64))).kinds)]
         [count : i64
           (match (ctfe_support.compiler-ctfe-eval-id
             len-id

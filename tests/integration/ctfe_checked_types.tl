@@ -4,6 +4,7 @@
 ;; disagreement prints the row and fails the exit.
 (import stdlib.comptime)
 (import stdlib.io)
+(import stdlib.string)
 
 (defmacro (agree [label : Expr] [want : Expr] [e : Expr]) : Expr
   `(let
@@ -541,7 +542,113 @@
           0
           (begin
             (comptime unit)
-            (+ 1 (shr (bit-not 0) (ann 3 : u8))))))]
+            (+ 1 (shr (bit-not 0) (ann 3 : u8)))))
+        (agree
+          "replace! i64 shl"
+          2147483648
+          (let
+            [x : i64 0]
+            [_ (replace! x (shl 1 31))]
+            x))
+        (agree
+          "replace! u32 shr"
+          536870911
+          (let
+            [x : u32 0]
+            [_ (replace! x (shr 4294967295 3))]
+            x))
+        (agree
+          "replace! i64 div"
+          2147483648
+          (let
+            [x : i64 0]
+            [_ (replace! x (/ -2147483648 -1))]
+            x))
+        (agree
+          "replace! i64 returns old and updates"
+          2147483655
+          (let
+            [x : i64 7]
+            [old (replace! x (shl 1 31))]
+            (+ old x)))
+        (agree
+          "replace! i64 shr bit-not"
+          -1
+          (let
+            [x : i64 0]
+            [_ (replace! x (shr (bit-not 0) (ann 3 : u8)))]
+            x))
+        (agree
+          "replace! f32 literal"
+          1
+          (let
+            [x : f32 1.0]
+            [old (replace! x 16777217.0)]
+            (if (and (= old 1.0) (= x (ann 16777216.0 : f32)))
+              1
+              0)))
+        (let
+          [a (make-array i64 (comptime (+ 2 (shr (bit-not 0) (ann 3 : u8)))))]
+          [b (make-array i64 (+ 2 (shr (bit-not 0) (ann 3 : u8))))]
+          [c
+            (make-array
+              i64
+              (comptime
+                (let
+                  [x : i64 0]
+                  [_ (replace! x (shr 4294967295 30))]
+                  (cast x : i64))))]
+          (if (and
+            (= (array-length a) 1)
+            (= (array-length b) 1)
+            (= (array-length c) 3))
+            0
+            (begin
+              (io.print
+                "make-array comptime len: {} {} {}\n"
+                (array-length a)
+                (array-length b)
+                (array-length c))
+              1)))
+        (if (and
+          (=
+            (comptime
+              (string.string-ref "abcdef" (+ 2 (shr (bit-not 0) (ann 3 : u8)))))
+            'b')
+          (=
+            (comptime (string.string-ref "0123456789" (shr 4294967295 30)))
+            '3')
+          (=
+            (comptime
+              (if (string.eq (string.int->string (shl 1 31)) "2147483648")
+                1
+                0))
+            1)
+          (=
+            (comptime
+              (if (string.eq
+                (comptime.string-slice
+                  "abcdef"
+                  (+ 2 (shr (bit-not 0) (ann 3 : u8)))
+                  2)
+                "bc")
+                1
+                0))
+            1)
+          (=
+            (comptime
+              (if (string.eq
+                (if (= (shr (bit-not 0) (ann 3 : u8)) -1)
+                  (comptime.type-nominal-name (type LayoutPair))
+                  "wrong")
+                "LayoutPair")
+                1
+                0))
+            1))
+          0
+          (begin
+            (io.print "comptime builtin/call arg check mismatch\n")
+            1)))]
     (if (= mismatches 0)
       42
       1)))
