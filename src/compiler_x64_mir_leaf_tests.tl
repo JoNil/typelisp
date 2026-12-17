@@ -12288,3 +12288,131 @@ entry:
           (unit-fn-op-count (& u) "rd" mir_obj.mir-op-cmp-mr)
           1
           "the length is compared in memory")))))
+
+;; Jumps and branches into the block that returns of the MIR function of `u`
+;; whose symbol contains `needle`: backward ones in `jmp`, forward ones in
+;; `jcc`.
+(define (unit-ret-entries [u : (& mir_obj.MirObjectUnit)] [needle : (& str)]) : MirBackEdges
+  (let
+    [e : MirBackEdges (MirBackEdges false 0 0)]
+    (for [fi (iterator.range 0 u.fn-units.len)]
+      (let
+        [fu (& (array-ref u.fn-units.slots fi))]
+        [rb : i64 -1]
+        (when
+          (string.contains (& fu.symbol) needle)
+          (set! e.found true)
+          (for [pass (iterator.range 0 2)]
+            (for [bi (iterator.range 0 fu.block-count)]
+              (let
+                [k : i64 (+ fu.block-start bi)]
+                [lo : i64 (array-ref u.fn-block-starts.slots k)]
+                [hi : i64
+                  (if (< (+ bi 1) fu.block-count)
+                    (array-ref u.fn-block-starts.slots (+ k 1))
+                    (+ fu.instr-start fu.instr-len))]
+                (for [ii (iterator.range lo hi)]
+                  (let
+                    [ins : mir_obj.MirInstr (array-ref u.fn-instrs.slots ii)]
+                    [op : i64 (cast ins.op : i64)]
+                    (when
+                      (and (= pass 0) (= op mir_obj.mir-op-ret))
+                      (set! rb bi))
+                    (when
+                      (and
+                        (= pass 1)
+                        (or (= op mir_obj.mir-op-jmp) (= op mir_obj.mir-op-jcc))
+                        (= ins.imm rb))
+                      (if (<= ins.imm bi)
+                        (+= e.jmp 1)
+                        (+= e.jcc 1)))))))))))
+    e))
+
+;; Placement after a branch: `alt`'s first loop exits past the second, which
+;; moves out of line, so the first falls into `done` and only the second's
+;; exit jumps there (back). `scan`'s loop test copies into its latch past its
+;; Phis and a `mov`. `pick`'s skip edge into `exit` keeps its move in line and
+;; copies `exit`'s test instead of a trampoline that jumps back.
+(test
+  mir-places-alternate-loops-and-copies-tests
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "function @alt(n=%0 : i64, f=%1 : i64) -> i64 vars 10 {
+entry:
+  %2 = lt %1, 1 : i64
+  branch %2, fast, slow
+fast:
+  %3 = phi [0, entry], [%4, fast] : i64
+  %4 = add %3, 1 : i64
+  %5 = lt %4, %0 : i64
+  branch %5, fast, done
+slow:
+  %6 = phi [0, entry], [%7, slow] : i64
+  %7 = add %6, 2 : i64
+  %8 = lt %7, %0 : i64
+  branch %8, slow, done
+done:
+  %9 = mul %0, 3 : i64
+  return %9
+}
+function @scan(n=%0 : i64, k=%1 : i64) -> i64 vars 11 {
+entry:
+  jump head
+head:
+  %2 = phi [0, entry], [%7, latch] : i64
+  %3 = phi [0, entry], [%8, latch] : i64
+  %4 = mov %0 : i64
+  %5 = lt %2, %4 : i64
+  branch %5, body, done
+body:
+  %6 = eq %2, %1 : i64
+  branch %6, esc, latch
+esc:
+  %9 = add %3, 100 : i64
+  jump done
+latch:
+  %7 = add %2, 1 : i64
+  %8 = add %3, %2 : i64
+  jump head
+done:
+  %10 = phi [%3, head], [%9, esc] : i64
+  return %10
+}
+function @pick(n=%0 : i64, k=%1 : i64) -> i64 vars 10 {
+entry:
+  %2 = lt 0, %0 : i64
+  branch %2, pre, exit
+pre:
+  jump loop
+loop:
+  %3 = phi [0, pre], [%4, loop] : i64
+  %4 = add %3, 8 : i64
+  %5 = lt %4, %0 : i64
+  branch %5, loop, exit
+exit:
+  %6 = phi [0, entry], [%4, loop] : i64
+  %7 = lt %6, %1 : i64
+  branch %7, tail, out
+tail:
+  %8 = mul %6, %1 : i64
+  return %8
+out:
+  return %6
+}"]
+    (for [target
+      (array
+        (be_state.CompilerBackendTarget.Linux)
+        (be_state.CompilerBackendTarget.Windows))]
+      (let
+        [u (ir-exec-unit (& text) target 1)]
+        [alt : MirBackEdges (unit-ret-entries (& u) "alt")]
+        [scan : MirBackEdges (unit-back-edges (& u) "scan")]
+        [pick : MirBackEdges (unit-back-edges (& u) "pick")]
+        (test.assert-true alt.found "alt emits via -O1 MIR")
+        (test.assert-i64-eq alt.jcc 0 "the first loop falls into done")
+        (test.assert-i64-eq alt.jmp 1 "the second loop jumps back to done")
+        (test.assert-true scan.found "scan emits via -O1 MIR")
+        (test.assert-i64-eq scan.jmp 0 "scan's latch tests again itself")
+        (test.assert-true pick.found "pick emits via -O1 MIR")
+        (test.assert-i64-eq pick.jmp 0 "no trampoline jumps back into exit")))))

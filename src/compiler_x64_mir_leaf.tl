@@ -3150,11 +3150,67 @@
     (br! b mo.mir-op-jmp 0 (blk-lbl ctx at))
     true))
 
+;; Whether block `t`, which an edge from block `bi` enters, is small enough
+;; to lower again in the edge's place (the legacy layout's tail duplication):
+;; after its Phis, at most a copy, then at most an add, a subtract or a
+;; comparison, then its jump or branch. A copy branches nowhere a head block
+;; (`head-edges!`) needs, and keeps to its frame.
+(define (dup-block?
+  [ctx : (& c LeafCtx)]
+  [seq : (& c ir.CompilerIrBlockSeq)]
+  [bi : i64]
+  [t : i64]) : bool
+  (when
+    (or
+      (< t 0)
+      (= t bi)
+      (and
+        (> (array-length ctx.wr.group) 0)
+        (or
+          (= t ctx.wr.entry)
+          (!= (array-ref ctx.wr.group t) (array-ref ctx.wr.group bi)))))
+    (return false))
+  (let
+    [ins (blk-instrs seq t)]
+    [pe : i64 (array-ref ctx.blk-phi-end t)]
+    [tl : i64 (blk-label seq t)]
+    [k : i64
+      (+
+        pe
+        (match (& (array-ref ins.slots pe))
+          [(Mov _ _ _) 1]
+          [_ 0]))]
+    (when
+      (or
+        (> (- ins.len k) 2)
+        (and
+          (= (- ins.len k) 2)
+          (match (& (array-ref ins.slots k))
+            [(BinOp _ op _ _ _)
+              (not
+                (or
+                  (ir.compiler-ir-binop-compare? (& op))
+                  (match op
+                    [(or (Add) (Sub)) true]
+                    [_ false])))]
+            [_ true])))
+      (return false))
+    (match (& (array-ref ins.slots (- ins.len 1)))
+      [(Jump _) true]
+      [(or (Branch _ tt ft) (TotalEnumBranch _ tt ft))
+        (let
+          [tb : i64 (lbl-blk ctx tt)]
+          [fb : i64 (lbl-blk ctx ft)]
+          (and
+            (>= tb 0)
+            (>= fb 0)
+            (< (head-edge ctx tl tb) 0)
+            (< (head-edge ctx tl fb) 0)))]
+      [_ false])))
+
 ;; The IR block that the `jmp` ending MIR block code from `start` on enters
-;; from block `bi`, when it is small enough to lower again in the jump's place
-;; (the legacy layout's tail duplication): after its Phis, at most an add, a
-;; subtract or a comparison, then its jump or branch. A copy branches nowhere
-;; a head block (`head-edges!`) needs, and keeps to its frame. Else -1.
+;; from block `bi`, when it lowers again in the jump's place (`dup-block?`).
+;; Else -1.
 (define (dup-target
   [ctx : (& c LeafCtx)]
   [pi : bs.CompilerBackendProgramIndex]
@@ -3195,47 +3251,9 @@
                         (> (array-ref ctx.pos ub) q)
                         (<= (array-ref ctx.pos ub) p)
                         (not (phi-edge-moves? ctx pi seq (blk-label seq o) ub))))]
-                  [_ false])))))
-        (and
-          (> (array-length ctx.wr.group) 0)
-          (or
-            (= t ctx.wr.entry)
-            (!= (array-ref ctx.wr.group t) (array-ref ctx.wr.group bi)))))
+                  [_ false]))))))
       (return -1))
-    (let
-      [ins (blk-instrs seq t)]
-      [pe : i64 (array-ref ctx.blk-phi-end t)]
-      [tl : i64 (blk-label seq t)]
-      (when
-        (or
-          (> (- ins.len pe) 2)
-          (and
-            (= (- ins.len pe) 2)
-            (match (& (array-ref ins.slots pe))
-              [(BinOp _ op _ _ _)
-                (not
-                  (or
-                    (ir.compiler-ir-binop-compare? (& op))
-                    (match op
-                      [(or (Add) (Sub)) true]
-                      [_ false])))]
-              [_ true])))
-        (return -1))
-      (match (& (array-ref ins.slots (- ins.len 1)))
-        [(Jump _) t]
-        [(or (Branch _ tt ft) (TotalEnumBranch _ tt ft))
-          (let
-            [tb : i64 (lbl-blk ctx tt)]
-            [fb : i64 (lbl-blk ctx ft)]
-            (pick
-              (and
-                (>= tb 0)
-                (>= fb 0)
-                (< (head-edge ctx tl tb) 0)
-                (< (head-edge ctx tl fb) 0))
-              t
-              -1))]
-        [_ -1]))))
+    (pick (dup-block? ctx seq bi t) t -1)))
 
 ;; The edge into block `bi`: its moves, then a jump unless MIR block `nxt` is it.
 (define (emit-edge!
@@ -3313,14 +3331,25 @@
         true]
       [(= tb fb) (emit-edge! b ctx pi seq from-lbl tb nxt)]
       ;; A next arm that only jumps on into the other's block keeps that
-      ;; arm's moves in line, landing there.
-      [(and tp? (not fp?) (= mfb nxt) (not (jumps-to? ctx seq fb tb)))
+      ;; arm's moves in line, landing there, as does an arm whose block a
+      ;; copy replaces the jump into (`dup-block?`).
+      [(and
+        tp?
+        (not fp?)
+        (= mfb nxt)
+        (not (jumps-to? ctx seq fb tb))
+        (not (dup-block? ctx seq (lbl-blk ctx from-lbl) tb)))
         (br! b mo.mir-op-jcc cc (edge-tramp! ctx tramps from-lbl tb))
         true]
       [(and tp? (not fp?))
         (br! b mo.mir-op-jcc (bit-xor cc 1) mfb)
         (emit-edge! b ctx pi seq from-lbl tb nxt)]
-      [(and (not tp?) fp? (= mtb nxt) (not (jumps-to? ctx seq tb fb)))
+      [(and
+        (not tp?)
+        fp?
+        (= mtb nxt)
+        (not (jumps-to? ctx seq tb fb))
+        (not (dup-block? ctx seq (lbl-blk ctx from-lbl) fb)))
         (br!
           b
           mo.mir-op-jcc
@@ -9218,7 +9247,8 @@
 ;; after the run, else the last one): the latch falls into the header and
 ;; the back edge is X's `jcc`, for one `jmp` per loop entry instead of one
 ;; per iteration (LLVM `rotateLoop`; the legacy
-;; `compiler-backend-placement-rotate!`). Phi
+;; `compiler-backend-placement-rotate!`). Last, a loop that another branch
+;; jumps past moves out of line (`out-of-line-loops!`). Phi
 ;; edges, trampolines and branch inversion all follow from MIR block ids, so
 ;; they need nothing here. A block without a terminator falls into its IR
 ;; successor: such a function keeps IR order. A block ending in a `never`
@@ -9521,6 +9551,7 @@
     [n : i64 seq.len]
     [wrapped? : bool (> (array-length group) 0)]
     [w : i64 0]
+    [cut : i64 0]
     [back? : bool false]
     [span : (__tl_dyn-array i64) (__tl_make-array i64 (+ n 1))]
     [sent : (__tl_dyn-array bool) (__tl_make-array bool n)]
@@ -9561,7 +9592,8 @@
               pass)
             (set! (array-ref order w) bi)
             (set! (array-ref pos bi) w)
-            (+= w 1)))))
+            (+= w 1))))
+      (when (= pass 0) (set! cut w)))
     (when
       back?
       (let
@@ -9575,7 +9607,106 @@
             order
             pos
             (array-ref nest.headers k)
-            (+ k 1)))))))
+            (+ k 1)))
+        (unless wrapped? (out-of-line-loops! seq lbls order pos cut))))))
+
+;; Where an edge from layout position `q` enters block `t`, for the blocks laid
+;; out at [s, e): 2 before them, 1 back among them, 4 at `e`, else 0.
+(define (run-edge
+  [pos : (& (__tl_dyn-array i64))]
+  [t : i64]
+  [s : i64]
+  [q : i64]
+  [e : i64]) : i64
+  (cond
+    [(< t 0) 0]
+    [(< (array-ref pos t) s) 2]
+    [(<= (array-ref pos t) q) 1]
+    [(= (array-ref pos t) e) 4]
+    [else 0]))
+
+;; Whether the blocks laid out at [s, e) hold a loop and branch to no block
+;; laid out before them, while the last of them enters the block at `e` only
+;; when it ends that loop (that edge pays the `jmp` once they move away).
+(define (loop-run?
+  [seq : (& ir.CompilerIrBlockSeq)]
+  [lbls : (& lmap.Map)]
+  [order : (& (__tl_dyn-array i64))]
+  [pos : (& (__tl_dyn-array i64))]
+  [s : i64]
+  [e : i64]) : bool
+  (let
+    [back? : bool false]
+    (for [q (it.range s e)]
+      (let
+        [ins (blk-instrs seq (array-ref order q))]
+        [k : i64
+          (match (& (array-ref ins.slots (- ins.len 1)))
+            [(Jump t) (run-edge pos (lbl-of lbls t) s q e)]
+            [(or (Branch _ t f) (TotalEnumBranch _ t f))
+              (bit-or
+                (run-edge pos (lbl-of lbls t) s q e)
+                (run-edge pos (lbl-of lbls f) s q e))]
+            [(or (Return _) (TailCall _ _ _)) 0]
+            [_ 2])]
+        (when
+          (or (= (bit-and k 2) 2) (and (= q (- e 1)) (= (bit-and k 5) 4)))
+          (return false))
+        (when (= (bit-and k 1) 1) (set! back? true))))
+    back?))
+
+;; The layout position of the nearer later arm of the branch ending `instrs`
+;; at position `p`, when it falls into neither arm; else -1.
+(define (far-arm
+  [lbls : (& lmap.Map)]
+  [pos : (& (__tl_dyn-array i64))]
+  [instrs : (& ir.CompilerIrInstrSeq)]
+  [p : i64]) : i64
+  (match (& (array-ref instrs.slots (- instrs.len 1)))
+    [(or (Branch _ t f) (TotalEnumBranch _ t f))
+      (let
+        [tb : i64 (lbl-of lbls t)]
+        [fb : i64 (lbl-of lbls f)]
+        (when (or (< tb 0) (< fb 0)) (return -1))
+        (let
+          [a : i64 (array-ref pos tb)]
+          [c : i64 (array-ref pos fb)]
+          (cond
+            [(or (= a (+ p 1)) (= c (+ p 1))) -1]
+            [(and (> a p) (or (<= c p) (< a c))) a]
+            [(> c p) c]
+            [else -1])))]
+    [_ -1]))
+
+;; A branch that falls into neither arm while the blocks up to its nearer
+;; later arm hold a loop of their own (the bounds-checked copy of a loop the
+;; branch leaves, say) moves those blocks out of line, after the others below
+;; position `cut`, so it falls into that arm and only that loop's exit jumps.
+(define (out-of-line-loops!
+  [seq : (& ir.CompilerIrBlockSeq)]
+  [lbls : (& lmap.Map)]
+  [order : (&mut (__tl_dyn-array i64))]
+  [pos : (&mut (__tl_dyn-array i64))]
+  [cut : i64]) : unit
+  (let
+    [lim : i64 cut]
+    [p : i64 0]
+    (while (< (+ p 2) lim)
+      (let
+        [e : i64 (far-arm lbls pos (blk-instrs seq (array-ref order p)) p)]
+        (when
+          (and (> e (+ p 1)) (< e lim) (loop-run? seq lbls order pos (+ p 1) e))
+          (let
+            [len : i64 (- lim (+ p 1))]
+            [k : i64 (- e (+ p 1))]
+            [run : (__tl_dyn-array i64) (__tl_make-array i64 len)]
+            (for [j (it.range 0 len)]
+              (set! (array-ref run j) (array-ref order (+ p 1 (% (+ j k) len)))))
+            (for [j (it.range 0 len)]
+              (set! (array-ref order (+ p 1 j)) (array-ref run j))
+              (set! (array-ref pos (array-ref run j)) (+ p 1 j)))
+            (-= lim k))))
+      (+= p 1))))
 
 ;; Lay out just before each loop header `h` with Phis a block for the moves of
 ;; the back edge `jcc` from the last block X laid out at or after it whose
@@ -9607,6 +9738,8 @@
                     (and
                       (>= h 0)
                       (<= (array-ref ctx.pos h) p)
+                      ;; A back edge in IR order too: not one out of line.
+                      (<= h (array-ref ctx.order p))
                       (=
                         (lbl-blk ctx (pick (= k 0) f t))
                         (array-ref ctx.order (+ p 1)))
