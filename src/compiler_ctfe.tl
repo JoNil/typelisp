@@ -1585,7 +1585,9 @@
   (head i64)
   (syntax-pools CtfeMaybeSyntaxPools)
   (metadata u64)
-  (macro-state CompilerCtfeMacroState))
+  (macro-state CompilerCtfeMacroState)
+  ;; Checked integer kinds map for a comptime body's nodes, or 0.
+  (int-kinds i64))
 
 (define (ctfe-env-arena-box-new [store : CtfeEnvArena]) : u64
   (let
@@ -1647,7 +1649,8 @@
     (None)
     (ctfe-env-metadata-box-new
       (CtfeEnvMetadata pools layouts reflections source-names 0 representation))
-    macro-state))
+    macro-state
+    0))
 
 (define (ctfe-env-new
   [pools : ast.AstNodePoolContext]
@@ -1867,7 +1870,9 @@
       (ctfe-env-arena-push!
         (&mut (__tl-box-place store))
         (CtfeEnvBinding name-id value ty env.head mutable-local))]
-    (CtfeEnv env.arena-store index syntax-pools env.metadata env.macro-state)))
+    (set! env.head index)
+    (set! env.syntax-pools syntax-pools)
+    env))
 
 (define (ctfe-env-extend-id
   [env : CtfeEnv]
@@ -3640,6 +3645,58 @@
   (set! ctfe-int-result-kind kind)
   (Ok (I64 (ctfe-int-normalize n kind)) fuel))
 
+;; Boxed expr-id -> integer-kind map (16 = conflict), paired with its owner arena.
+(defstruct CtfeIntKinds
+  (arena i64)
+  (map ctfe_key_map.Map))
+
+(define (ctfe-int-kinds-new [owner : i64]) : i64
+  (unsafe
+    (in-arena
+      (arena.from-raw-handle owner)
+      (let
+        [boxed : (Box CtfeIntKinds)
+          (box (CtfeIntKinds owner (ctfe_key_map.with-capacity 8)))]
+        (ptr-read (ptr-cast (ptr-addr-of boxed) : (Ptr i64)))))))
+
+(define (ctfe-int-kinds-get [kinds : i64] [key : i64] [missing : i64]) : i64
+  (if (= kinds 0)
+    missing
+    (unsafe
+      (let
+        [store : CtfeIntKinds
+          (ptr-read (int->ptr (cast kinds : u64) : (Ptr CtfeIntKinds)))]
+        (ctfe_key_map.get-value-or (& store.map) key missing)))))
+
+(define (ctfe-int-kinds-put! [kinds : i64] [key : i64] [value : i64]) : unit
+  (unsafe
+    (let
+      [cell : (MutPtr CtfeIntKinds)
+        (int->ptr (cast kinds : u64) : (MutPtr CtfeIntKinds))]
+      [store : CtfeIntKinds (ptr-read cell)]
+      (when
+        (ctfe_key_map.needs-grow? (&mut store.map))
+        (in-arena
+          (arena.from-raw-handle store.arena)
+          (ctfe_key_map.grow! (&mut store.map))))
+      (ctfe_key_map.insert-ref! (&mut store.map) key value)
+      (ptr-write! cell store))))
+
+;; Record KIND for KEY: 16 once two checks disagree (e.g. macro-spliced node).
+(define (ctfe-int-kinds-set! [kinds : i64] [key : i64] [kind : i64]) : unit
+  (let
+    [prev : i64 (ctfe-int-kinds-get kinds key -1)]
+    [next : i64
+      (cond
+        [(or (= prev kind) (and (< prev 0) (= kind 0))) prev]
+        [(<= prev 0) kind]
+        [else 16])]
+    (when (!= next prev) (ctfe-int-kinds-put! kinds key next))))
+
+;; Key in the checks index for a failed body's cached static kind.
+(define (ctfe-int-static-key [id : i64]) : i64
+  (- -4611686018427387904 id))
+
 (define (ctfe-int-typed-kind? [kind : i64]) : bool
   (and (> kind 0) (< kind ctfe-int-kind-literal)))
 
@@ -3657,7 +3714,15 @@
       (ast.ast-expr-unspan-with-pools (& (ctfe-env-pools (& env))) expr)]
     (match (& unspanned)
       [(Comptime inner-box)
-        (ctfe-int-static-kind (& (ctfe-ast-get env inner-box)) env)]
+        (let
+          [known : i64
+            (ctfe-int-kinds-get
+              env.int-kinds
+              (ctfe-int-static-key inner-box)
+              -1)]
+          (if (>= known 0)
+            known
+            (ctfe-int-static-kind (& (ctfe-ast-get env inner-box)) env)))]
       [(Literal lit)
         (match lit
           [(Int _ _) ctfe-int-kind-untyped]
@@ -5770,13 +5835,30 @@
     (let
       [pools : ast.AstNodePoolContext (ctfe-env-pools env)]
       [node : ast.AstExpr (ast.ast-node-pool-context-expr-get pools expr-id)]
-      [spanned-inner : i64 (ast.ast-expr-ref-span-wrapper-inner (& node))]
-      (if (>= spanned-inner 0)
-        (match (ctfe-eval-id-expected spanned-inner env (- fuel 1) expected)
-          [(Ok value next-fuel) (Ok value next-fuel)]
-          [(Err diag)
-            (Err (ctfe-diagnostic-fill-expr-id-span diag (& pools) expr-id))])
-        (ctfe-eval-node-expected (& node) (deref env) (- fuel 1) expected)))))
+      [kind : i64
+        (if (= env.int-kinds 0)
+          0
+          (match (ast.ast-expr-unspan-with-pools (& pools) (& node))
+            [(Literal _) 0]
+            [_ (% (ctfe-int-kinds-get env.int-kinds expr-id 0) 16)]))]
+      [exp : ast.AstMaybeType
+        (if (= kind 0)
+          (deref expected)
+          (ast.AstMaybeType.Some (ctfe-int-kind-type kind)))]
+      [inner : i64 (ast.ast-expr-ref-span-wrapper-inner (& node))]
+      [res : ResultCtfe
+        (if (>= inner 0)
+          (match (ctfe-eval-id-expected inner env (- fuel 1) (& exp))
+            [(Ok v f) (Ok v f)]
+            [(Err d)
+              (Err (ctfe-diagnostic-fill-expr-id-span d (& pools) expr-id))])
+          (ctfe-eval-node-expected (& node) (deref env) (- fuel 1) (& exp)))]
+      (if (= kind 0)
+        res
+        (match res
+          [(Ok (I64 n) f) (ctfe-int-kind-result n kind f)]
+          [(Ok v f) (Ok v f)]
+          [(Err d) (Err d)])))))
 
 (define (compiler-ctfe-eval-id-at-type
   [expr-id : i64]
@@ -5862,8 +5944,17 @@
       (match (ctfe-eval-id-expected inner-box (& env) fuel expected)
         [(Ok value next-fuel) (Ok value next-fuel)]
         [(Err diag) (Err (ctfe-diagnostic-fill-span diag span))])]
-    [(or (MacroExpansion inner-box _ _) (Comptime inner-box))
+    [(MacroExpansion inner-box _ _)
       (ctfe-eval-id-expected inner-box (& env) fuel expected)]
+    [(Comptime inner-box)
+      (let
+        [slot : i64 (ctfe-int-kinds-get env.int-kinds (- -2 inner-box) 0)]
+        (set!
+          env.int-kinds
+          (if (> slot 16)
+            slot
+            0))
+        (ctfe-eval-id-expected inner-box (& env) fuel expected))]
     [(Ann inner-box ty-id)
       (let
         [ty : ast.AstType (ctfe-ty-get env ty-id)]

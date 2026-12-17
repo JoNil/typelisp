@@ -3708,7 +3708,12 @@
   ;; in one file skip the provider map lookup. Kept in TcContextShared so
   ;; by-value TcContext stays 6 words.
   (provider-id i64)
-  (provider-provenance-id i64))
+  (provider-provenance-id i64)
+  ;; Arena owning this shared block (edit owner in LSP, job owner otherwise),
+  ;; active comptime check's kinds map, and finished checks index.
+  (owner-arena i64)
+  (ctfe-int-kinds i64)
+  (ctfe-checks i64))
 
 ;; A typecheck context is a Copy handle: the address of its TcContextShared
 ;; block, the body's job state (the most frequently read capability) and the
@@ -4347,6 +4352,12 @@
           job-owner)
         job-owner)]
     [home : i64 (arena.tl_arena_current)]
+    [_owner : unit
+      (set!
+        shared.owner-arena
+        (if (= owner 0)
+          home
+          owner))]
     [_enter : unit
       (if (= owner 0)
         unit
@@ -4454,7 +4465,10 @@
           source-names)
         (TcSemanticObserver 0)
         (cload.compiler-load-provider-unknown)
-        -1))
+        -1
+        0
+        0
+        0))
     job-state
     module-id
     module-id
@@ -4490,7 +4504,10 @@
           body-state
           observer
           (cload.compiler-load-provider-unknown)
-          -1))
+          -1
+          0
+          0
+          0))
       job-state
       module-id
       module-id
@@ -5623,6 +5640,12 @@
       (when ,observed? (tc-semantic-observe-enter! ,ctx ,env ,expr-id))
       (match ,body
         [(TcSelectedResult.Ok ty occurrence next)
+          (when
+            (!= (tc-context-shared-field ,ctx ctfe-int-kinds i64) 0)
+            (ctfe_support.ctfe-int-kinds-set!
+              (tc-context-shared-field ,ctx ctfe-int-kinds i64)
+              ,expr-id
+              (ctfe_support.ctfe-int-type-kind (& ty))))
           ;; Record unadjusted intrinsic types and contextual checked facts.
           (match ,expected
             [(ast.AstMaybeType.No)
@@ -65063,7 +65086,21 @@
   [expected : ast.AstMaybeType]) : ResultTcType
   (let
     [inner : ast.AstExpr (tc-context-expr-get ctx inner-id)]
+    [check : TcCtfeCheck (tc-ctfe-comptime-check ctx env inner-id expected)]
+    ;; An enclosing body's check needs only the type, not evaluation.
+    [_nested : unit
+      (when
+        (!= (tc-context-shared-field ctx ctfe-int-kinds i64) 0)
+        (return
+          (if check.int?
+            (tc-infer-comptime-value-type
+              ctx
+              (ctfe_support.CompilerCtfeValue.I64 0)
+              expected)
+            (ResultTcType.Err
+              "typecheck: nested comptime body is not integer code"))))]
     [ctfe-env : ctfe_support.CtfeEnv (tc-ctfe-env-for-comptime ctx (& inner))]
+    [_kinds : unit (set! ctfe-env.int-kinds check.kinds)]
     (match (ctfe_support.compiler-ctfe-eval-id-in-context
       inner-id
       ctfe-env
@@ -65072,7 +65109,6 @@
       [(Ok value _) (tc-infer-comptime-value-type ctx value expected)]
       [(Err diag)
         (if (let
-          [inner : ast.AstExpr (tc-context-expr-get ctx inner-id)]
           [state : TcMacroState (tc-context-macro-state ctx)]
           (and
             (tc-macro-walk-field state defmacro-transformer-active)
@@ -86549,6 +86585,103 @@
     (if (ast.ast-type-list-empty? (& resolutions.written))
       env
       (ctfe_support.ctfe-env-with-type-literals env resolutions))))
+
+;; Cached check of a comptime body at WANT: its recorded kinds map (0 if failed),
+;; whether it is integer code, and linked checks at other expected types.
+(defstruct TcCtfeCheck
+  (want ast.AstType)
+  (kinds i64)
+  (int? bool)
+  (next i64))
+
+(define (tc-ctfe-check-read [check : i64]) : TcCtfeCheck
+  (unsafe
+    (ptr-read (int->ptr (cast check : u64) : (Ptr TcCtfeCheck)))))
+
+(define (tc-ctfe-kinds-set! [ctx : TcContext] [kinds : i64]) : unit
+  (tc-context-shared-i64-set!
+    ctx.shared
+    (comptime (offset-of (type TcContextShared) ctfe-int-kinds))
+    kinds))
+
+;; Check comptime body INNER-ID once per expected type (default i64) into its
+;; own kinds map owned by TcContextShared's arena, caching for revisits/lowering.
+;; Enclosing maps store nested body maps at key -2 - INNER-ID.
+(define (tc-ctfe-comptime-check
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [inner-id : i64]
+  [expected : ast.AstMaybeType]) : TcCtfeCheck
+  (let
+    [want : ast.AstType
+      (match expected
+        [(Some w) w]
+        [(No) (I64)])]
+    [owner : i64 (tc-context-shared-field ctx owner-arena i64)]
+    [checks : i64 (tc-context-shared-field ctx ctfe-checks i64)]
+    [enclosing : i64 (tc-context-shared-field ctx ctfe-int-kinds i64)]
+    [check : i64 0]
+    (when
+      (= checks 0)
+      (set! checks (ctfe_support.ctfe-int-kinds-new owner))
+      (tc-context-shared-i64-set!
+        ctx.shared
+        (comptime (offset-of (type TcContextShared) ctfe-checks))
+        checks))
+    (set! check (ctfe_support.ctfe-int-kinds-get checks inner-id 0))
+    (while (and
+      (!= check 0)
+      (not (ast.ast-type-eq? (tc-ctfe-check-read check).want want)))
+      (set! check (tc-ctfe-check-read check).next))
+    (when
+      (= check 0)
+      (let
+        [kinds : i64 (ctfe_support.ctfe-int-kinds-new owner)]
+        [int? : bool false]
+        (tc-ctfe-kinds-set! ctx kinds)
+        (let
+          [checked : ResultTcType
+            (tc-selected-speculative-query
+              ctx
+              (tc-expr-with-expected-or-actual-id ctx env inner-id want))]
+          (tc-ctfe-kinds-set! ctx enclosing)
+          (match (& checked)
+            [(Ok ty) (set! int? (> (ctfe_support.ctfe-int-type-kind ty) 0))]
+            [(Err _)
+              (set! kinds 0)
+              (let
+                [walk-env : ctfe_support.CtfeEnv (tc-ctfe-env ctx)]
+                (set! walk-env.int-kinds checks)
+                (let
+                  [static : i64
+                    (ctfe_support.ctfe-int-static-kind
+                      (& (tc-context-expr-get ctx inner-id))
+                      walk-env)]
+                  (ctfe_support.ctfe-int-kinds-put!
+                    checks
+                    (ctfe_support.ctfe-int-static-key inner-id)
+                    static)
+                  (set! int? (> static 0))))]))
+        (unsafe
+          (let
+            [next : i64 (ctfe_support.ctfe-int-kinds-get checks inner-id 0)]
+            [boxed : (Box TcCtfeCheck)
+              (in-arena
+                (arena.from-raw-handle owner)
+                (box (TcCtfeCheck want kinds int? next)))]
+            (set! check (ptr-read (ptr-cast (ptr-addr-of boxed) : (Ptr i64))))
+            (ctfe_support.ctfe-int-kinds-put! checks inner-id check)))))
+    (let
+      [done : TcCtfeCheck (tc-ctfe-check-read check)]
+      (when
+        (!= enclosing 0)
+        (ctfe_support.ctfe-int-kinds-set!
+          enclosing
+          (- -2 inner-id)
+          (if (= done.kinds 0)
+            16
+            done.kinds)))
+      done)))
 
 ;; CTFE base environment (reflection + layout metadata). This is invariant across
 ;; a single compile (same program/symbols/registries), but is requested up to ~8
