@@ -11926,20 +11926,13 @@
 ;; lexical `let` bindings above. The right-hand side has already been evaluated
 ;; to a CompilerCtfeValue, so this cannot materialize or mutate a runtime value.
 ;; `set!` and `replace!` store an integer in the binding's declared type.
-(define (ctfe-env-binding-int-value
-  [env : CtfeEnv]
-  [name-id : i64]
-  [value : CompilerCtfeValue]) : CompilerCtfeValue
-  (match (ctfe-env-lookup-type-id (& env) name-id)
-    [(Some ty) (ctfe-int-value-for-type value (& ty))]
-    [(No) value]))
-
-(define (ctfe-eval-set
+(define (ctfe-eval-mutate-local
   [name-id : i64]
   [rhs-id : i64]
   [origin : (& ast.AstExpr)]
   [env : CtfeEnv]
-  [fuel : i64]) : ResultCtfe
+  [fuel : i64]
+  [replace? : bool]) : ResultCtfe
   ;; One walk finds the binding; the rhs is evaluated at its type and the
   ;; binding is written back in place.
   (let
@@ -11948,7 +11941,13 @@
     (if (< slot 0)
       (match (compiler-ctfe-eval-id rhs-id (& env) fuel)
         [(Ok _ _)
-          (ctfe-eval-error origin "comptime set! requires a local let binding")]
+          (ctfe-eval-error
+            origin
+            (if replace?
+              (cdiag.compiler-diagnostic-typecheck-tagged
+                (Place)
+                "comptime replace! requires a mutable local let binding")
+              "comptime set! requires a local let binding"))]
         [(Err diag) (Err diag)])
       (let
         [binding : CtfeEnvBinding (ctfe-env-arena-binding-at store slot)]
@@ -11984,16 +11983,37 @@
                 (let
                   [arena : (Box CtfeEnvArena)
                     (ctfe-env-arena-box env.arena-store)]
+                  [old : CompilerCtfeValue
+                    (if replace?
+                      (ctfe-value-owned-copy (& binding.value))
+                      (Unit))]
+                  [kind : i64
+                    (if replace?
+                      (ctfe-int-binding-kind (& binding.ty))
+                      0)]
                   (set! binding.value value)
                   (ctfe-env-arena-write-index!
                     (&mut (__tl-box-place arena))
                     slot
                     binding)
-                  (Ok (Unit) rhs-fuel))
+                  (when replace? (set! ctfe-int-result-kind kind))
+                  (Ok old rhs-fuel))
                 (ctfe-eval-error
                   origin
-                  "comptime set! requires a local let binding")))]
+                  (if replace?
+                    (cdiag.compiler-diagnostic-typecheck-tagged
+                      (Place)
+                      "comptime replace! requires a mutable local let binding")
+                    "comptime set! requires a local let binding"))))]
           [(Err diag) (Err diag)])))))
+
+(define (ctfe-eval-set
+  [name-id : i64]
+  [rhs-id : i64]
+  [origin : (& ast.AstExpr)]
+  [env : CtfeEnv]
+  [fuel : i64]) : ResultCtfe
+  (ctfe-eval-mutate-local name-id rhs-id origin env fuel false))
 
 (define (ctfe-eval-replace
   [place-id : i64]
@@ -12005,29 +12025,7 @@
     (& (ctfe-env-pools (& env)))
     (& (ctfe-ast-get (& env) place-id)))
     [(Var name-id)
-      (match (compiler-ctfe-eval-id replacement-id (& env) fuel)
-        [(Ok value replacement-fuel)
-          (match (ctfe-env-lookup-id env name-id)
-            [(Some old)
-              (if (ctfe-env-set-local-id!
-                env
-                name-id
-                (ctfe-env-binding-int-value env name-id value))
-                (begin
-                  (set! ctfe-int-result-kind (ctfe-int-var-kind env name-id))
-                  (Ok old replacement-fuel))
-                (ctfe-eval-error
-                  origin
-                  (cdiag.compiler-diagnostic-typecheck-tagged
-                    (Place)
-                    "comptime replace! requires a mutable local let binding")))]
-            [(None)
-              (ctfe-eval-error
-                origin
-                (cdiag.compiler-diagnostic-typecheck-tagged
-                  (Place)
-                  "comptime replace! requires a mutable local let binding"))])]
-        [(Err diag) (Err diag)])]
+      (ctfe-eval-mutate-local name-id replacement-id origin env fuel true)]
     [_
       (ctfe-eval-error
         origin

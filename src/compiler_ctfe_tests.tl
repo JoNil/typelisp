@@ -6185,3 +6185,82 @@
           "second cycle reset clears dense id"))
       (unsafe
         (arena.tl_arena_destroy owner)))))
+
+(test
+  compiler-ctfe-replace-uses-binding-type
+  (let
+    [env : ctfe.CtfeEnv (ctfe.ctfe-env-empty)]
+    [x-id : i64 (ctfe.ctfe-materialize-generated-name-id "replace-i64")]
+    [u-id : i64 (ctfe.ctfe-materialize-generated-name-id "replace-u32")]
+    [f-id : i64 (ctfe.ctfe-materialize-generated-name-id "replace-f32")]
+    [env1 : ctfe.CtfeEnv
+      (ctfe.ctfe-env-extend-local-typed-id env x-id (I64 7) (I64))]
+    [env2 : ctfe.CtfeEnv
+      (ctfe.ctfe-env-extend-local-typed-id env1 u-id (I64 9) (U32))]
+    [env3 : ctfe.CtfeEnv
+      (ctfe.ctfe-env-extend-local-typed-id env2 f-id (F32 1.0) (F32))]
+    [shl-id : i64
+      (ctfe.ctfe-ast-push
+        (& env3)
+        (Binary
+          (Shl)
+          (ctfe.ctfe-ast-push (& env3) (Literal (ast.ast-lit-int 1)))
+          (ctfe.ctfe-ast-push (& env3) (Literal (ast.ast-lit-int 31)))))]
+    [rep-shl : i64
+      (ctfe.ctfe-ast-push
+        (& env3)
+        (Replace (ctfe.ctfe-ast-push (& env3) (Var x-id)) shl-id))]
+    [div-id : i64
+      (ctfe.ctfe-ast-push
+        (& env3)
+        (Binary
+          (Div)
+          (ctfe.ctfe-ast-push (& env3) (Literal (ast.ast-lit-int -2147483648)))
+          (ctfe.ctfe-ast-push (& env3) (Literal (ast.ast-lit-int -1)))))]
+    [rep-div : i64
+      (ctfe.ctfe-ast-push
+        (& env3)
+        (Replace (ctfe.ctfe-ast-push (& env3) (Var x-id)) div-id))]
+    [shr-id : i64
+      (ctfe.ctfe-ast-push
+        (& env3)
+        (Binary
+          (Shr)
+          (ctfe.ctfe-ast-push (& env3) (Literal (ast.ast-lit-int 4294967295)))
+          (ctfe.ctfe-ast-push (& env3) (Literal (ast.ast-lit-int 3)))))]
+    [rep-shr : i64
+      (ctfe.ctfe-ast-push
+        (& env3)
+        (Replace (ctfe.ctfe-ast-push (& env3) (Var u-id)) shr-id))]
+    [rep-f32 : i64
+      (ctfe.ctfe-ast-push
+        (& env3)
+        (Replace
+          (ctfe.ctfe-ast-push (& env3) (Var f-id))
+          (ctfe.ctfe-ast-push (& env3) (Literal (Float "16777217.0")))))]
+    (match (ctfe.compiler-ctfe-eval-id rep-shl (& env3) (ctfe.ctfe-fuel-limit))
+      [(Ok (I64 old) _) (test.assert-i64-eq old 7 "replace! i64 shl old")]
+      [_ (io.panic "replace! i64 shl failed")])
+    (test.assert-true
+      (compiler-ctfe-env-i64-value-ok? env3 x-id 2147483648)
+      "replace! i64 shl stored 2147483648")
+    (match (ctfe.compiler-ctfe-eval-id rep-div (& env3) (ctfe.ctfe-fuel-limit))
+      [(Ok (I64 old) _)
+        (test.assert-i64-eq old 2147483648 "replace! i64 div old")]
+      [_ (io.panic "replace! i64 div failed")])
+    (test.assert-true
+      (compiler-ctfe-env-i64-value-ok? env3 x-id 2147483648)
+      "replace! i64 div stored 2147483648")
+    (match (ctfe.compiler-ctfe-eval-id rep-shr (& env3) (ctfe.ctfe-fuel-limit))
+      [(Ok (I64 old) _) (test.assert-i64-eq old 9 "replace! u32 shr old")]
+      [_ (io.panic "replace! u32 shr failed")])
+    (test.assert-true
+      (compiler-ctfe-env-i64-value-ok? env3 u-id 536870911)
+      "replace! u32 shr stored 536870911")
+    (match (ctfe.compiler-ctfe-eval-id rep-f32 (& env3) (ctfe.ctfe-fuel-limit))
+      [(Ok (F32 old) _) (test.assert-true (= old 1.0) "replace! f32 old")]
+      [_ (io.panic "replace! f32 failed")])
+    (match (ctfe.ctfe-env-lookup-id (& env3) f-id)
+      [(Some (F32 stored))
+        (test.assert-true (= stored 16777216.0) "replace! f32 rounded stored")]
+      [_ (io.panic "replace! f32 lookup failed")])))
