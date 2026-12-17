@@ -110725,6 +110725,42 @@
                       walk
                       (ast.ast-expr-list-get body index 0))))
                 (tc-fnflow-unbind! collector walk entry last))])]
+        [(or (ForOwnedState payload) (ForOwnedStep payload))
+          ;; An owned `for` source's state holds the source's values, and each
+          ;; item what the state does. The body is the last slot of both.
+          (let
+            [step? : bool (> payload.len 4)]
+            [mask : i64
+              (if step?
+                (tc-fnflow-mask
+                  walk
+                  (tc-fnflow-binding
+                    ctx
+                    collector
+                    (tc-for-owned-name-id
+                      collector.expr-bases
+                      (ast.ast-for-owned-step-source-name payload))))
+                (tc-fnflow-walk!
+                  ctx
+                  collector
+                  walk
+                  (ast.ast-for-owned-state-source payload)))]
+            (tc-global-effect-bind-push!
+              collector
+              (tc-for-owned-name-id
+                collector.expr-bases
+                (if step?
+                  (ast.ast-for-owned-step-binding-name payload)
+                  (ast.ast-for-owned-state-source-name payload)))
+              (No)
+              -1)
+            (tc-fnflow-bound! collector walk mask)
+            (tc-fnflow-walk!
+              ctx
+              collector
+              walk
+              (ast.ast-expr-list-get payload (- payload.len 1) -1))
+            (tc-fnflow-unbind! collector walk entry 0))]
         [(Lambda payload)
           ;; A lambda holds what it mentions; what it calls runs when it does.
           (match (& (deref payload))
@@ -111065,7 +111101,8 @@
         (!=
           (bit-and (tc-fnflow-answer ctx (&mut flow) decl 61) tc-fnflow-arena)
           0)
-        (set! runs (bit-or tc-fnflow-arena tc-fnflow-escape))))
+        (set! runs (bit-or tc-fnflow-arena tc-fnflow-escape))
+        (break)))
     (for [decl (iterator.range 0 count)]
       (match (ast.ast-decl-unwrapped-ref
         (csym.compiler-symbols-decl-ref-at-index (tc-context-symbols ctx) decl))

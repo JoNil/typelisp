@@ -7936,11 +7936,15 @@ checked against its own function values only, so its interface names the
 types of the function values its checks took to store nothing, and the program
 that uses it checks its own functions and lambdas of those types again, as one
 package does (E0205 at the function, #11694). Not covered: such a parameter passed to a local bound to a function or
-to another function parameter outside an arena scope (#12028, #12037), or in a
-struct to a dependency's function that calls it from there. The
+to another function parameter outside an arena scope (#12028, #12037), to a
+global bound to a function (`(define gr : (-> (-> unit) unit) scoped)`, then
+`(gr f)`), or in a struct, enum or tuple to a dependency's function that calls
+it from there. The
 answer comes from a summary of every checked body, so it is reported once the
 whole program is checked. A call inside `unsafe` is exempt: the caller states
-the store's lifetime obligation itself, and that exemption uses the block.
+the store's lifetime obligation itself, and that exemption uses the block. It
+covers that call only: a function parameter passed in it, as in a dependency's
+`(unsafe (scoped g))`, is followed like the call in `(unsafe (with-arena z (g)))`.
 Calls outside every scoped arena are unaffected, so a helper that grows a
 caller's vector stays valid there.
 

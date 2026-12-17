@@ -402,6 +402,54 @@ end-file
 file global-lambda/main.tl
 (define (main) : i64 (L.reg keep) (L.fire) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
 end-file
+file unsafe-pass/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (run [f : (-> i64 unit)]) : unit (unsafe (scoped (lambda () : unit (f 3)))))
+end-file
+file unsafe-pass/main.tl
+(define (main) : i64 (L.run keep1) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file for-own/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (run [f : (-> i64 unit)]) : unit (let [a (array (lambda () : unit (f 3)))] (for [g a] (scoped g))))
+end-file
+file for-own/main.tl
+(define (main) : i64 (L.run keep1) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file for-call/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (run [f : (-> i64 unit)]) : unit (for [g (array (lambda () : unit (f 3)))] (scoped g)))
+end-file
+file for-call/main.tl
+(define (main) : i64 (L.run keep1) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file for-arena/lib.tl
+(define (run [f : (-> i64 unit)]) : unit (for [g (array (lambda () : unit (f 3)))] (with-arena z (g))))
+end-file
+file for-arena/main.tl
+(define (main) : i64 (L.run keep1) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file for-any/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (run [f : (-> i64 unit)]) : unit (when (any? [g (array (lambda () : unit (f 3)))] (begin (scoped g) false)) unit))
+end-file
+file for-any/main.tl
+(define (main) : i64 (L.run keep1) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file for-two/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (run [f : (-> i64 unit)]) : unit (for [g (array (lambda () : unit (f 3)))] [h (array 1)] (scoped g)))
+end-file
+file for-two/main.tl
+(define (main) : i64 (L.run keep1) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file ok-for/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (run [f : (-> i64 unit)]) : unit (for [g (array (lambda () : unit (f 3)))] (g)))
+end-file
+file ok-for/main.tl
+(define (main) : i64 (L.run keep1) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
 step direct
 sh sh "{{dir}}/mk.sh" "{{dir}}" direct
 run build --manifest-path "{{dir}}/direct/app/typelisp.pkg" --target {{host-target}}
@@ -945,5 +993,93 @@ exit 1
 stderr contains error[E0205]
 step global-lambda-one
 run build "{{dir}}/global-lambda/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step for-own
+sh sh "{{dir}}/mk.sh" "{{dir}}" for-own
+run build --manifest-path "{{dir}}/for-own/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step for-own-src
+run build --manifest-path "{{dir}}/for-own/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step for-own-one
+run build "{{dir}}/for-own/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step for-call
+sh sh "{{dir}}/mk.sh" "{{dir}}" for-call
+run build --manifest-path "{{dir}}/for-call/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step for-call-src
+run build --manifest-path "{{dir}}/for-call/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step for-call-one
+run build "{{dir}}/for-call/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step for-arena
+sh sh "{{dir}}/mk.sh" "{{dir}}" for-arena
+run build --manifest-path "{{dir}}/for-arena/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step for-arena-src
+run build --manifest-path "{{dir}}/for-arena/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step for-arena-one
+run build "{{dir}}/for-arena/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step for-any
+sh sh "{{dir}}/mk.sh" "{{dir}}" for-any
+run build --manifest-path "{{dir}}/for-any/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step for-any-src
+run build --manifest-path "{{dir}}/for-any/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step for-any-one
+run build "{{dir}}/for-any/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step for-two
+sh sh "{{dir}}/mk.sh" "{{dir}}" for-two
+run build --manifest-path "{{dir}}/for-two/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step for-two-src
+run build --manifest-path "{{dir}}/for-two/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step for-two-one
+run build "{{dir}}/for-two/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step ok-for
+sh sh "{{dir}}/mk.sh" "{{dir}}" ok-for
+run run --manifest-path "{{dir}}/ok-for/app/typelisp.pkg" --target {{host-target}}
+exit 3
+step ok-for-src
+run run --manifest-path "{{dir}}/ok-for/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 3
+step ok-for-one
+run run "{{dir}}/ok-for/one.tl" --target {{host-target}}
+exit 3
+step unsafe-pass
+sh sh "{{dir}}/mk.sh" "{{dir}}" unsafe-pass
+run build --manifest-path "{{dir}}/unsafe-pass/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step unsafe-pass-src
+run build --manifest-path "{{dir}}/unsafe-pass/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step unsafe-pass-one
+run build "{{dir}}/unsafe-pass/one.tl" --target {{host-target}}
 exit 1
 stderr contains error[E0205]
