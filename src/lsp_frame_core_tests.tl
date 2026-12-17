@@ -13,6 +13,7 @@
 (import compiler_diagnostic as cdiag)
 (import compiler_load)
 (import compiler_typecheck_core as tc)
+(cfg test (import compiler_ctfe as ctfe))
 (import lsp_vector_families as lvf)
 (import (vector.vector lvf.LspDeclEntry core) as lsp_decl_vec)
 (import (vector.vector lvf.LspDocument core) as lsp_document_vec)
@@ -3444,7 +3445,7 @@
     [root : i64 (arena.tl_arena_current)]
     [floor : (Array i64 8) (make-array i64 8)]
     [source : String
-      "(define a : i64 (comptime (let [x (+ 1 (shr (bit-not 0) (ann 3 : u8)))] (cast (+ x (comptime (+ (let [y 2] y) 3))) : i64))))\n(define (main) : i64 a)"]
+      "(define a : i64 (comptime (let [x (+ 1 (shr (bit-not 0) (ann 3 : u8)))] (cast (+ x (comptime (+ (let [y 2] y) 3))) : i64))))\n(define b : i64 (comptime (match 0 [0 (ann 1 : u32)] [_ (bit-not 0)])))\n(define c : i64 (comptime (match 0 [0 (ann (+ 1 (+ 2 3)) : u32)] [_ (bit-not 0)])))\n(define (main) : i64 (+ a (+ b c)))"]
     (for [version (iterator.range 1 9)]
       (in-arena
         transport
@@ -3482,6 +3483,20 @@
                   (array-ref floor i)
                   (array-ref now i))
                 (io.panic "comptime edit leaked retained owner arena")))))))
+    (let
+      [scratch : arena.Arena (arena.make)]
+      [before (alloc.compiler-allocation-profile-arena-bump-bytes root)]
+      [k (ctfe.ctfe-kinds-new (arena.raw-handle scratch) -1)]
+      [m (ctfe.ctfe-kinds-probe! k -2 false)]
+      (for [i (iterator.range 1 7)]
+        (ctfe.ctfe-kinds-put! k i 5))
+      (ctfe.ctfe-kinds-probe! k m false)
+      (let
+        [after (alloc.compiler-allocation-profile-arena-bump-bytes root)]
+        (arena.destroy-safe! scratch)
+        (unless
+          (= before after)
+          (io.panic "ctfe-kinds-probe! rollback allocated in current arena"))))
     (lsp.lsp-server-state-destroy! state)
     (tc.tc-job-state-retire-owned-storage! job)
     (lsp.lsp-frame-memory-reset!)
