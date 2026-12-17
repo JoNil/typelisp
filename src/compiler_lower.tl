@@ -775,6 +775,14 @@
 (defstruct LowerModuleOwnershipCell
   (value LowerModuleOwnership))
 
+;; Generation-stamped [stamp, value] lanes for the import-alias overlay:
+;; renderable ids, one structural owner block, else the overflow ids map.
+(defstruct LowerAliasOverlayDense
+  (renderable (__tl_dyn-array i64))
+  (structural (__tl_dyn-array i64))
+  (generation i64)
+  (struct-base i64))
+
 ;; The constructor inputs the state's initializers read, besides the directory
 ;; address.
 (defstruct CompilerLowerStateSeed
@@ -824,10 +832,14 @@
     : lower_i64_i64_map.Map
     (lower_i64_i64_map.with-capacity 16)]
   [alias-overlay-valid : bool true]
-  [alias-overlay-dirty-keys
-    : (__tl_dyn-array i64)
-    (unobserved (__tl_make-array i64 0))]
-  [alias-overlay-dirty-len : i64 (unobserved 0)]
+  [alias-overlay-dense
+    : LowerAliasOverlayDense
+    (unobserved
+      (LowerAliasOverlayDense
+        (__tl_make-array i64 0)
+        (__tl_make-array i64 0)
+        1
+        0))]
   [alias-symbol-memo : (__tl_dyn-array i64) (__tl_make-array i64 0)]
   [canonical-path-count : i64 0]
   [canonical-path-memo-arena : i64 0]
@@ -4790,17 +4802,15 @@
   (define (lower-alias-overlay-growth-profile
     [state : CompilerLowerState]
     [old-cap : i64]
-    [next : (& next lower_i64_i64_map.Map)]) : unit
-    (let
-      [next-cap : i64 (lower_i64_i64_map.capacity next)]
-      (when
-        (> next-cap old-cap)
-        ;; The map doubles. Sum the slots allocated by every intermediate
-        ;; table, not just the final capacity increase.
-        (profile_state.compiler-profile-metrics-add!
-          (compiler-lower-profile-metrics-view state)
-          compiler-lower-profile-alias-overlay-growth-slots-metric
-          (* 2 (- next-cap old-cap)))))))
+    [next-cap : i64]) : unit
+    (when
+      (> next-cap old-cap)
+      ;; The map doubles. Sum the slots allocated by every intermediate
+      ;; table, not just the final capacity increase.
+      (profile_state.compiler-profile-metrics-add!
+        (compiler-lower-profile-metrics-view state)
+        compiler-lower-profile-alias-overlay-growth-slots-metric
+        (* 2 (- next-cap old-cap))))))
 
 (define (lower-logical-display-name-select
   [lower-state : CompilerLowerState]
@@ -6074,21 +6084,8 @@
             (tc_core.tc-context-structural-session ctx)
             name-id)))]))
 
-;; Growable membership set of the interned source-ids already bound into the
-;; import-alias overlay currently being built by
-;; lower-name-env-from-import-aliases-in-module-cache. That overlay starts empty
-;; and is accumulated strictly linearly (single accumulator, no branching or
-;; re-entrant overlay builds), so an O(1) hashmap presence check can stand in for
-;; an O(n) LowerNameEnv scan per added alias (O(aliases^2) per module). Only
-;; presence matters here, so a bare generated i64 -> i64 map (which grows) is
-;; used rather than a fixed-capacity LowerNameCache.
-;;
-;; `valid` guards the fast path. Every alias bound through this overlay carries
-;; an interned (>=0) source id, so the set stays a complete mirror; but should a
-;; <0 (never-interned) id ever appear -- the only case lower-name-env-lookup-with-id
-;; resolves through its string-compare gate rather than the id gate -- we drop
-;; back to the exact scan for the remainder of the overlay so the Some/No result
-;; stays byte-identical to the pure linear scan.
+;; Membership mirror of the linearly accumulated import-alias overlay.
+;; `valid` drops the fast path to the exact scan if a negative source id appears.
 (define (lower-alias-overlay-owner-arena [lower-state : CompilerLowerState]) : arena.Arena
   ;; The lower state survives entry scratch and batch arena resets. Its map
   ;; backing must therefore live beside the state's other retained memo data.
@@ -6099,83 +6096,119 @@
       (arena.from-raw-handle
         (__tl-project-field (__tl-box-place storage) arena)))))
 
-;; Only an insert that grows the table allocates, so only that insert needs
-;; the retained arena; the rest skip the arena switch.
+(define (lower-alias-dense-put!
+  [state : CompilerLowerState]
+  [arr : (&mut (__tl_dyn-array i64))]
+  [index : i64]
+  [generation : i64]
+  [value : i64]) : unit
+  (let
+    [pos : i64 (* index 2)]
+    (if (< pos (array-length arr))
+      (begin
+        (set! (array-ref arr pos) generation)
+        (set! (array-ref arr (+ pos 1)) value))
+      (in-arena
+        (lower-alias-overlay-owner-arena state)
+        (let
+          [old-len : i64 (array-length arr)]
+          [cap : i64
+            (if (< old-len (+ index 1))
+              (+ index 1)
+              (if (< old-len 8)
+                8
+                old-len))]
+          [fresh : (__tl_dyn-array i64) (__tl_make-array i64 (* cap 2))]
+          (for [i (iterator.range 0 old-len)]
+            (set! (array-ref fresh i) (array-ref arr i)))
+          (set! (array-ref fresh pos) generation)
+          (set! (array-ref fresh (+ pos 1)) value)
+          (set! (deref arr) fresh))))))
+
+(define (lower-alias-dense-clear-stamps! [arr : (&mut (__tl_dyn-array i64))]) : unit
+  (for [pos (iterator.range 0 (/ (array-length arr) 2))]
+    (set! (array-ref arr (* pos 2)) 0)))
+
 (define (lower-alias-overlay-insert!
   [lower-state : CompilerLowerState]
-  [ids : (&mut ids lower_i64_i64_map.Map)]
   [source-id : i64]
   [logical-id : i64]) : unit
   (let
-    [before-len : i64 ids.len]
-    [grew? : bool (>= before-len ids.growth-limit)]
-    (if grew?
-      (in-arena
-        (lower-alias-overlay-owner-arena lower-state)
-        (lower_i64_i64_map.insert-ref! ids source-id logical-id))
-      (lower_i64_i64_map.insert-ref! ids source-id logical-id))
-    (when
-      (> ids.len before-len)
-      (let
-        [dlen : i64 (compiler-lower-state-alias-overlay-dirty-len lower-state)]
-        (if (or grew? (< dlen 0) (>= dlen 256))
-          (compiler-lower-state-set-alias-overlay-dirty-len! lower-state -1)
-          (let
-            [dkeys-box : (Box (__tl_dyn-array i64))
-              (compiler-lower-state-alias-overlay-dirty-keys-box lower-state)]
-            (if (= (array-length (__tl-box-place dkeys-box)) 0)
-              (let
-                [fresh : (__tl_dyn-array i64)
-                  (in-arena
-                    (lower-alias-overlay-owner-arena lower-state)
-                    (__tl_make-array i64 256))]
-                (set! (array-ref fresh dlen) source-id)
-                (compiler-lower-state-set-alias-overlay-dirty-keys!
-                  lower-state
-                  fresh))
-              (set! (array-ref (__tl-box-place dkeys-box) dlen) source-id))
-            (compiler-lower-state-set-alias-overlay-dirty-len!
+    [dense-box : (Box LowerAliasOverlayDense)
+      (compiler-lower-state-alias-overlay-dense-box lower-state)]
+    [data (&mut (__tl-box-place dense-box))]
+    [generation : i64 data.generation]
+    (cond
+      [(< (cast source-id : u64) (cast 131072 : u64))
+        (lower-alias-dense-put!
+          lower-state
+          (&mut data.renderable)
+          source-id
+          generation
+          logical-id)]
+      [else
+        (when
+          (and
+            (= data.struct-base 0)
+            (>= source-id (ci.intern-structural-key-base)))
+          (set!
+            data.struct-base
+            (+
+              (bit-and
+                source-id
+                (bit-not (ci.intern-structural-key-index-mask)))
+              1)))
+        (let
+          [sb : i64 data.struct-base]
+          (if (and
+            (!= sb 0)
+            (< (cast (- source-id sb) : u64) (cast 262144 : u64)))
+            (lower-alias-dense-put!
               lower-state
-              (+ dlen 1))))))))
+              (&mut data.structural)
+              (- source-id sb)
+              generation
+              logical-id)
+            (let
+              [ids-box : (Box lower_i64_i64_map.Map)
+                (compiler-lower-state-alias-overlay-ids-box lower-state)]
+              (if (>=
+                (__tl-project-field (__tl-box-place ids-box) len)
+                (__tl-project-field (__tl-box-place ids-box) growth-limit))
+                (in-arena
+                  (lower-alias-overlay-owner-arena lower-state)
+                  (lower_i64_i64_map.insert-ref!
+                    (&mut (__tl-box-place ids-box))
+                    source-id
+                    logical-id))
+                (lower_i64_i64_map.insert-ref!
+                  (&mut (__tl-box-place ids-box))
+                  source-id
+                  logical-id)))))])))
 
-;; The overlay set is insert-only, so an empty table has no tombstones and
-;; already has its full growth limit. Skip already-empty tables, and when only
-;; a small set of distinct keys was inserted without resizing, clear their
-;; exact slots in reverse insertion order instead of memsetting the entire
-;; high-water-mark backing table.
+;; Bump the generation (full stamp clear on u32 wrap); drop struct-base on
+;; intern session change; clear the overflow map only when occupied.
 (define (lower-alias-overlay-clear-state! [lower-state : CompilerLowerState]) : unit
+  (let
+    [dense-box : (Box LowerAliasOverlayDense)
+      (compiler-lower-state-alias-overlay-dense-box lower-state)]
+    [data (&mut (__tl-box-place dense-box))]
+    (if (>= data.generation 4294967295)
+      (begin
+        (lower-alias-dense-clear-stamps! (&mut data.renderable))
+        (lower-alias-dense-clear-stamps! (&mut data.structural))
+        (set! data.generation 1))
+      (set! data.generation (+ data.generation 1)))
+    (set! data.struct-base 0))
   (let
     [ids-box : (Box lower_i64_i64_map.Map)
       (compiler-lower-state-alias-overlay-ids-box lower-state)]
-    [dlen : i64 (compiler-lower-state-alias-overlay-dirty-len lower-state)]
     (when
       (> (__tl-project-field (__tl-box-place ids-box) len) 0)
-      (let
-        [ids : lower_i64_i64_map.Map
-          (compiler-lower-state-alias-overlay-ids lower-state)]
-        [cap : i64 (lower_i64_i64_map.capacity (& ids))]
-        (if (and (>= dlen 0) (< (* dlen 8) cap))
-          (let
-            [dkeys : (__tl_dyn-array i64)
-              (compiler-lower-state-alias-overlay-dirty-keys lower-state)]
-            [i : i64 (- dlen 1)]
-            (while (>= i 0)
-              (let
-                [slot : i64
-                  (lower_i64_i64_map.find-index (& ids) (array-ref dkeys i))]
-                (when (>= slot 0) (set! (array-ref ids.slots slot).key 0)))
-              (-= i 1))
-            (set! ids.len 0))
-          (lower_i64_i64_map.clear-ref! (&mut ids)))
-        (compiler-lower-state-set-alias-overlay-ids! lower-state ids)))
-    (when
-      (!= dlen 0)
-      (compiler-lower-state-set-alias-overlay-dirty-len! lower-state 0))))
+      (lower_i64_i64_map.clear-ref! (&mut (__tl-box-place ids-box))))))
 
 (define (lower-alias-overlay-reset! [lower-state : CompilerLowerState]) : unit
-  ;; The set is consulted only while constructing the current overlay.
-  ;; Keep its largest table for the next build instead of stranding every
-  ;; grown table in the lowering arena.
+  ;; Retain the overflow table's largest backing for the next overlay build.
   (lower-alias-overlay-clear-state! lower-state)
   (cfg
     (any compile-profile test)
@@ -6186,51 +6219,79 @@
     unit)
   (compiler-lower-state-set-alias-overlay-valid! lower-state true))
 
+(define (lower-alias-overlay-lookup
+  [lower-state : CompilerLowerState]
+  [source-id : i64]
+  [fallback : i64]) : i64
+  (let
+    [dense-box : (Box LowerAliasOverlayDense)
+      (compiler-lower-state-alias-overlay-dense-box lower-state)]
+    [data (& (__tl-box-place dense-box))]
+    (cond
+      [(< (cast source-id : u64) (cast 131072 : u64))
+        (let
+          [pos : i64 (* source-id 2)]
+          (if (and
+            (< pos (array-length data.renderable))
+            (= (array-ref data.renderable pos) data.generation))
+            (array-ref data.renderable (+ pos 1))
+            fallback))]
+      [(and
+          (!= data.struct-base 0)
+          (< (cast (- source-id data.struct-base) : u64) (cast 262144 : u64)))
+        (let
+          [pos : i64 (* (- source-id data.struct-base) 2)]
+          (if (and
+            (< pos (array-length data.structural))
+            (= (array-ref data.structural pos) data.generation))
+            (array-ref data.structural (+ pos 1))
+            fallback))]
+      [else
+        (let
+          [ids-box : (Box lower_i64_i64_map.Map)
+            (compiler-lower-state-alias-overlay-ids-box lower-state)]
+          (if (<= (__tl-project-field (__tl-box-place ids-box) len) 0)
+            fallback
+            (lower_i64_i64_map.get-value-or
+              (& (__tl-box-place ids-box))
+              source-id
+              fallback)))])))
+
 (define (lower-alias-overlay-contains?
   [lower-state : CompilerLowerState]
   [source-id : i64]) : bool
-  (let
-    [ids-box : (Box lower_i64_i64_map.Map)
-      (compiler-lower-state-alias-overlay-ids-box lower-state)]
-    (match (lower_i64_i64_map.get (& (__tl-box-place ids-box)) source-id)
-      [(LookupFound _) true]
-      [(LookupMissing) false])))
+  (!= (lower-alias-overlay-lookup lower-state source-id -1) -1))
 
 (define (lower-alias-overlay-logical-id-or
   [lower-state : CompilerLowerState]
   [source-id : i64]
   [fallback : i64]) : i64
+  (lower-alias-overlay-lookup lower-state source-id fallback))
+
+(define (lower-alias-overlay-overflow-capacity
+  [lower-state : CompilerLowerState]) : i64
   (let
-    [ids-box : (Box lower_i64_i64_map.Map)
-      (compiler-lower-state-alias-overlay-ids-box lower-state)]
-    (lower_i64_i64_map.get-value-or
-      (& (__tl-box-place ids-box))
-      source-id
-      fallback)))
+    [ids : lower_i64_i64_map.Map
+      (compiler-lower-state-alias-overlay-ids lower-state)]
+    (lower_i64_i64_map.capacity (& ids))))
 
 (define (lower-alias-overlay-record!
   [lower-state : CompilerLowerState]
   [source-id : i64]
   [logical-id : i64]) : unit
   (let
-    [ids-box : (Box lower_i64_i64_map.Map)
-      (compiler-lower-state-alias-overlay-ids-box lower-state)]
     [_before-cap : i64
       (cfg
         (any compile-profile test)
-        (lower_i64_i64_map.capacity (& (__tl-box-place ids-box)))
+        (lower-alias-overlay-overflow-capacity lower-state)
         0)]
-    (lower-alias-overlay-insert!
-      lower-state
-      (&mut (__tl-box-place ids-box))
-      source-id
-      logical-id)
+    (lower-alias-overlay-insert! lower-state source-id logical-id)
     (cfg
       (any compile-profile test)
       (lower-alias-overlay-growth-profile
         lower-state
         _before-cap
-        (& (__tl-box-place ids-box)))
+        (lower-alias-overlay-overflow-capacity lower-state))
       unit)))
 
 ;; Seed the overlay membership set from an existing base environment.
@@ -6238,12 +6299,10 @@
   [lower-state : CompilerLowerState]
   [names : (& LowerNameEnv)]) : unit
   (let
-    [ids-box : (Box lower_i64_i64_map.Map)
-      (compiler-lower-state-alias-overlay-ids-box lower-state)]
     [_before-cap : i64
       (cfg
         (any compile-profile test)
-        (lower_i64_i64_map.capacity (& (__tl-box-place ids-box)))
+        (lower-alias-overlay-overflow-capacity lower-state)
         0)]
     [valid : bool true]
     (lower-alias-overlay-clear-state! lower-state)
@@ -6252,11 +6311,7 @@
       [(Inline bind-id logical-id _)
         (if (< bind-id 0)
           (set! valid false)
-          (lower-alias-overlay-insert!
-            lower-state
-            (&mut (__tl-box-place ids-box))
-            bind-id
-            logical-id))]
+          (lower-alias-overlay-insert! lower-state bind-id logical-id))]
       [(Dense store head _)
         (let
           [cursor : i64 head]
@@ -6268,7 +6323,6 @@
                 (set! valid false)
                 (lower-alias-overlay-insert!
                   lower-state
-                  (&mut (__tl-box-place ids-box))
                   binding.source-id
                   binding.logical-id))
               (set! cursor binding.parent))))])
@@ -6277,7 +6331,7 @@
       (lower-alias-overlay-growth-profile
         lower-state
         _before-cap
-        (& (__tl-box-place ids-box)))
+        (lower-alias-overlay-overflow-capacity lower-state))
       unit)
     (compiler-lower-state-set-alias-overlay-valid! lower-state valid)))
 
@@ -11877,9 +11931,9 @@
         (if (>= spanned 0)
           (set! cur spanned)
           (let
-            [expr : ast.AstExpr
-              (ast.ast-expr-segment-bases-get state.bases cur)]
-            (match (& expr)
+            [expr-box : (Box ast.AstExpr)
+              (tc_core.tc-expr-row-box state.bases cur)]
+            (match (& (deref expr-box))
               [(MacroExpansion inner _ _) (set! cur inner)]
               [(or (Literal _) (Quote _) (Quasiquote _)) (return unit)]
               [(Var name)
@@ -11887,11 +11941,13 @@
                 (return unit)]
               [(Call callee-box args)
                 (let
-                  [callee-raw : ast.AstExpr
-                    (ast.ast-expr-segment-bases-get state.bases callee-box)]
-                  (match (ast.ast-expr-unspan-with-segment-bases
-                    state.bases
-                    (& callee-raw))
+                  [callee-id : i64
+                    (ast.ast-expr-segment-bases-unwrapped-id
+                      state.bases
+                      callee-box)]
+                  [callee-row-box : (Box ast.AstExpr)
+                    (tc_core.tc-expr-row-box state.bases callee-id)]
+                  (match (& (deref callee-row-box))
                     [(Var name)
                       ;; Literal public-wrapper calls disappear into integer
                       ;; constants during lowering, so do not keep an otherwise-
@@ -11974,7 +12030,7 @@
                 (let
                   [start : i64 state.child-ids.len]
                   (ast.ast-expr-ref-child-ids-into!
-                    (& expr)
+                    (& (deref expr-box))
                     (&mut state.child-ids))
                   (for [index (iterator.range start state.child-ids.len)]
                     (lower-reach-expr!
@@ -27093,13 +27149,14 @@
             (-= scan.write-budget 1)
             (set! cur spanned))
           (let
-            [expr : ast.AstExpr (ast.ast-expr-segment-bases-get scan.bases cur)]
-            (match (& expr)
+            [expr-box : (Box ast.AstExpr)
+              (tc_core.tc-expr-row-box scan.bases cur)]
+            (match (& (deref expr-box))
               [(ast.AstExpr.MacroExpansion inner _ _) (set! cur inner)]
               [_
                 (when (<= scan.write-budget 0) (return false))
                 (-= scan.write-budget 1)
-                (match (& expr)
+                (match (& (deref expr-box))
                   [(ast.AstExpr.Literal _) (return true)]
                   [(ast.AstExpr.Var name)
                     (lower-body-proof-note-name! ctx name scan)
@@ -27116,7 +27173,7 @@
                     (let
                       [start : i64 scan.child-ids.len]
                       (ast.ast-expr-ref-child-ids-into!
-                        (& expr)
+                        (& (deref expr-box))
                         (&mut scan.child-ids))
                       (for [index (iterator.range start scan.child-ids.len)]
                         (unless
@@ -27183,14 +27240,15 @@
             (-= scan.write-budget 1)
             (set! cur spanned))
           (let
-            [expr : ast.AstExpr (ast.ast-expr-segment-bases-get scan.bases cur)]
-            (match (& expr)
+            [expr-box : (Box ast.AstExpr)
+              (tc_core.tc-expr-row-box scan.bases cur)]
+            (match (& (deref expr-box))
               [(ast.AstExpr.MacroExpansion inner _ _) (set! cur inner)]
               [_
                 (return
                   (lower-body-proof-expr!
                     ctx
-                    (& expr)
+                    (& (deref expr-box))
                     exposure
                     inside-loop?
                     write-mode

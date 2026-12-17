@@ -15440,6 +15440,132 @@
     (compiler-lower-alias-overlay-negative-id-scan-ok?)
     "negative source id degrades to exact scan while interned duplicate still resolves"))
 
+(define (compiler-lower-alias-overlay-dense-view
+  [state : lower.CompilerLowerState]) : lower.LowerAliasOverlayDense
+  (lower.compiler-lower-state-alias-overlay-dense state))
+
+(define (compiler-lower-alias-overlay-test-set-generation!
+  [state : lower.CompilerLowerState]
+  [value : i64]) : unit
+  (let
+    [dense-box : (Box lower.LowerAliasOverlayDense)
+      (lower.compiler-lower-state-alias-overlay-dense-box state)]
+    (__tl-project-set-field (__tl-box-place dense-box) generation value)))
+
+(define (compiler-lower-alias-overlay-test-renderable-storage
+  [state : lower.CompilerLowerState]) : i64
+  (let
+    [dense : lower.LowerAliasOverlayDense
+      (compiler-lower-alias-overlay-dense-view state)]
+    (cast
+      (unsafe
+        (ptr->int (ptr-cast (__tl_array-data dense.renderable) : (Ptr i64))))
+      : i64)))
+
+(define (compiler-lower-alias-overlay-dense-lanes-ok?) : bool
+  (let
+    [state : lower.CompilerLowerState (lower.compiler-lower-state-new)]
+    [rend : i64 (ci.intern "c367_alias_rend")]
+    [mod-id : i64 (ci.intern "c367_alias_mod")]
+    [struct-key : i64 (csym.compiler-symbol-module-key-id-by-id mod-id rend)]
+    [sb : i64
+      (+ (bit-and struct-key (bit-not (ci.intern-structural-key-index-mask))) 1)]
+    [ov-rend : i64 131072]
+    [ov-struct : i64 (+ sb 262144)]
+    [scratch : arena.Arena (arena.make)]
+    [_records : unit
+      (in-arena
+        scratch
+        (lower.lower-alias-overlay-record! state rend 10)
+        (lower.lower-alias-overlay-record! state struct-key 20)
+        (lower.lower-alias-overlay-record! state ov-rend 30)
+        (lower.lower-alias-overlay-record! state ov-struct 40))]
+    (unsafe
+      (arena.tl_arena_destroy (arena.raw-handle scratch)))
+    (let
+      [ids : lower_i64_i64_map.Map
+        (lower.compiler-lower-state-alias-overlay-ids state)]
+      [dense : lower.LowerAliasOverlayDense
+        (compiler-lower-alias-overlay-dense-view state)]
+      [renderable-len : i64 (array-length dense.renderable)]
+      [partition-ok : bool
+        (and
+          (= (lower.lower-alias-overlay-logical-id-or state rend -1) 10)
+          (= (lower.lower-alias-overlay-logical-id-or state struct-key -1) 20)
+          (= (lower.lower-alias-overlay-logical-id-or state ov-rend -1) 30)
+          (= (lower.lower-alias-overlay-logical-id-or state ov-struct -1) 40)
+          (= (lower.lower-alias-overlay-logical-id-or state (+ rend 7) -1) -1)
+          (lower.lower-alias-overlay-contains? state rend)
+          (lower.lower-alias-overlay-contains? state struct-key)
+          (not (lower.lower-alias-overlay-contains? state (+ struct-key 7)))
+          (= (lower_i64_i64_map.len (& ids)) 2)
+          (not (lower_i64_i64_map.contains? (& ids) rend))
+          (not (lower_i64_i64_map.contains? (& ids) struct-key))
+          (lower_i64_i64_map.contains? (& ids) ov-rend)
+          (lower_i64_i64_map.contains? (& ids) ov-struct)
+          (lower.compiler-lower-state-alias-overlay-valid state)
+          (> renderable-len (* rend 2))
+          (> (array-length dense.structural) (* (- struct-key sb) 2)))]
+      [renderable-storage : i64
+        (compiler-lower-alias-overlay-test-renderable-storage state)]
+      (compiler-lower-alias-overlay-test-set-generation! state 4294967295)
+      (lower.lower-alias-overlay-reset! state)
+      (let
+        [wrapped-ok : bool
+          (and
+            (= (compiler-lower-alias-overlay-dense-view state).generation 1)
+            (= (lower.lower-alias-overlay-logical-id-or state rend -1) -1)
+            (= (lower.lower-alias-overlay-logical-id-or state struct-key -1) -1)
+            (= (lower.lower-alias-overlay-logical-id-or state ov-rend -1) -1)
+            (= (lower.lower-alias-overlay-logical-id-or state ov-struct -1) -1)
+            (=
+              (lower_i64_i64_map.len
+                (& (lower.compiler-lower-state-alias-overlay-ids state)))
+              0))]
+        (lower.lower-alias-overlay-record! state rend 11)
+        (lower.lower-alias-overlay-record! state struct-key 21)
+        (lower.lower-alias-overlay-record! state ov-rend 31)
+        (lower.lower-alias-overlay-reset! state)
+        (let
+          [renderable-after : i64
+            (compiler-lower-alias-overlay-test-renderable-storage state)]
+          (lower.lower-alias-overlay-record! state rend 12)
+          (lower.lower-alias-overlay-record! state struct-key 22)
+          (lower.lower-alias-overlay-record! state ov-rend 32)
+          (let
+            [dense-after : lower.LowerAliasOverlayDense
+              (compiler-lower-alias-overlay-dense-view state)]
+            (and
+              partition-ok
+              wrapped-ok
+              (= (lower.lower-alias-overlay-logical-id-or state rend 0) 12)
+              (=
+                (lower.lower-alias-overlay-logical-id-or state struct-key 0)
+                22)
+              (= (lower.lower-alias-overlay-logical-id-or state ov-rend 0) 32)
+              (= (lower.lower-alias-overlay-logical-id-or state ov-struct 0) 0)
+              (= dense-after.generation 2)
+              (= renderable-after renderable-storage)
+              (= (array-length dense-after.renderable) renderable-len)
+              (begin
+                (lower.lower-alias-overlay-reset! state)
+                (and
+                  (=
+                    (compiler-lower-alias-overlay-dense-view state).struct-base
+                    0)
+                  (=
+                    (lower.lower-alias-overlay-logical-id-or
+                      state
+                      struct-key
+                      -1)
+                    -1))))))))))
+
+(test
+  compiler-lower-alias-overlay-dense-lanes
+  (test.assert-true
+    (compiler-lower-alias-overlay-dense-lanes-ok?)
+    "alias overlay dense lanes reuse storage, partition keys, wrap generation, and reset structural base"))
+
 (define (compiler-lower-name-cache-capacity-ok?) : bool
   (for [count (iterator.range 0 (+ 256 1))]
     (let
@@ -17631,6 +17757,7 @@
     (compiler-lower-name-env-dense-snapshots-ok?)
     (compiler-lower-alias-overlay-map-reuse-ok?)
     (compiler-lower-alias-overlay-negative-id-scan-ok?)
+    (compiler-lower-alias-overlay-dense-lanes-ok?)
     (compiler-lower-name-cache-capacity-ok?)
     (compiler-lower-slice-reference-layout-ok?)
     (compiler-lower-internal-tuple-array-layout-ok?)
