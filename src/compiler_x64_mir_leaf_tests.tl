@@ -6708,8 +6708,8 @@ entry:
         "a returned call result is not stored")
       (test.assert-i64-eq
         (unit-fn-op-count (& u) "words" mir_obj.mir-op-store-r)
-        3
-        "the two words and the product are stored, the pair is not")))
+        2
+        "the pair is not stored, nor the value its one reload finds in a register")))
   (let
     [b (mir_obj.mir-fn-builder-new)]
     [rax : i64 mir_leaf.r-rax]
@@ -11564,6 +11564,46 @@ join:
       "one lea per sum")
     (assert-runs-like-legacy (& src) "48|")))
 
+;; `rr_run` spills `p` and `i` across its call: the first access reloads them
+;; into its own home and a scratch register, the second finds `i` still in the
+;; scratch and reloads only `p`.
+(test
+  mir-reuses-a-reloaded-spill-slot
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "extern @rr_id symbol \"rr_id\" : (-> i64 i64) abi typelisp
+function @rr_run(p=%0:u64, i=%1:i64, x=%2:i64) -> i64 vars 24 cold {
+entry:
+  %3 = add %2, 1 : i64
+  %4 = add %2, 2 : i64
+  %5 = add %2, 3 : i64
+  %6 = add %2, 4 : i64
+  %7 = add %2, 5 : i64
+  %8 = call rr_id(%2) : i64
+  %9 = gep %0, %1 : i64
+  %10 = load %9 : i64
+  %11 = gep %0, %1 : i64
+  %12 = load %11 : i64
+  %13 = mul %3, %4 : i64
+  %14 = mul %5, %6 : i64
+  %15 = mul %7, %3 : i64
+  %16 = mul %4, %5 : i64
+  %17 = mul %6, %7 : i64
+  %18 = add %13, %14 : i64
+  %19 = add %15, %16 : i64
+  %20 = add %17, %10 : i64
+  %21 = add %18, %19 : i64
+  %22 = add %20, %12 : i64
+  %23 = add %21, %22 : i64
+  return %23
+}"]
+    [u (ir-unit (& text) (be_state.CompilerBackendTarget.Linux) 2 true)]
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "rr_run" mir_obj.mir-op-load)
+      5
+      "three reloads and two loads")))
+
 ;; A length loaded from a global is the bounds check's memory operand, which
 ;; the abort stub reloads from the same `sym+8(%rip)`: `rd(9)` aborts with
 ;; length 4 (exit 100 + 2*9 + 4).
@@ -11703,6 +11743,75 @@ entry:
     (when
       (cfg linux true false)
       (test.assert-true (string.eq (& mir-out) "14|") "program exit code"))))
+
+;; C359: `dz_run` forms `i + 5` and `i - 1` before the load of `i`, after
+;; which `i` would die; both sums sink to their Gep before allocation, so `i`
+;; stays live into the accesses and each sum is a load displacement (`sub` as
+;; a negative one): no `lea`, add or sub of a constant. In `dz_bump` the sunk
+;; sum sits between the increment and its store, which still fuse into one
+;; memory add.
+(test
+  mir-sinks-offset-sums-into-access-displacements
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "global @dz_tab : (Array i64 8) = 0 inline 64 8
+function @dz_run(p=%0:u64, i=%1:i64) -> i64 vars 13 {
+entry:
+  %2 = add %1, 5 : i64
+  %3 = sub %1, 1 : i64
+  %4 = gep %0, %1 : i64
+  %5 = load %4 : i64
+  %6 = mul %5, 7 : i64
+  %7 = gep %0, %2 : i64
+  %8 = load %7 : i64
+  %9 = gep %0, %3 : i64
+  %10 = load %9 : i64
+  %11 = add %6, %8 : i64
+  %12 = add %11, %10 : i64
+  return %12
+}
+function @dz_bump(p=%0:u64, i=%1:i64) -> i64 vars 8 {
+entry:
+  %2 = add %1, 2 : i64
+  %3 = gep %0, %1 : i64
+  %4 = gep %3, 2 : i64
+  %5 = load %4 : i64
+  %6 = add %5, 1 : i64
+  %7 = gep %0, %2 : i64
+  store_ptr %7, %6 : i64
+  return %1
+}
+function @dz_main(i=%0:i64) -> i64 vars 7 cold {
+entry:
+  %1 = gep @dz_tab, 0 : i64
+  %2 = gep @dz_tab, 2 : i64
+  store_ptr %2, 3 : i64
+  %3 = gep @dz_tab, 7 : i64
+  store_ptr %3, 11 : i64
+  %4 = gep @dz_tab, 1 : i64
+  store_ptr %4, 4 : i64
+  %5 = call dz_bump(%1, 0) : i64
+  %6 = call dz_run(%1, %0) : i64
+  return %6
+}"]
+    [u (ir-unit (& text) (be_state.CompilerBackendTarget.Linux) 2 true)]
+    [body "entry:\n  %0 = call dz_main(2) : i64\n  return %0"]
+    (test.assert-i64-eq
+      (+
+        (unit-fn-op-count (& u) "dz_run" mir_obj.mir-op-lea-idx)
+        (unit-fn-op-count (& u) "dz_run" mir_obj.mir-op-alu-ri))
+      0
+      "each sum is a displacement")
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "dz_bump" mir_obj.mir-op-alu-mi)
+      1
+      "one memory add")
+    (when
+      (cfg linux true false)
+      (test.assert-true
+        (string.eq (& (ir-build-run (& text) (& body) true)) "43|")
+        "program exit code"))))
 
 ;; A `bit_and` count mask whose every use is a shift of its width emits as a
 ;; move: the shift masks `%cl` itself. Through a same-width cast too; a mask
