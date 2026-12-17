@@ -5211,23 +5211,25 @@
 ;; exact row still end the view's lifetime. Keeping this as a macro lets
 ;; aggregate call lowering hand the stable row directly to the callee instead
 ;; of returning it through a second 32-byte value slot.
-(defmacro (ast-expr-segment-bases-shared-view
-  [segment-bases : Expr]
-  [id : Expr]) : Expr
+(defmacro (ast-expr-segment-bases-row-addr [segment-bases : Expr] [id : Expr]) : Expr
   `(let
-    [bases-address : i64 ,segment-bases]
     [row-id : i64 ,id]
-    [biased-base : i64
+    (+
       (unsafe
         (ptr-read
           (ptr-offset
-            (int->ptr bases-address : (Ptr i64))
-            (shr row-id ast-expr-node-pool-segment-shift))))]
-    (unsafe
-      (ptr-read
-        (int->ptr
-          (+ biased-base (* row-id (ast-expr-node-bytes)))
-          : (Ptr AstExpr))))))
+            (int->ptr ,segment-bases : (Ptr i64))
+            (shr row-id ast-expr-node-pool-segment-shift))))
+      (* row-id (ast-expr-node-bytes)))))
+
+(defmacro (ast-expr-segment-bases-shared-view
+  [segment-bases : Expr]
+  [id : Expr]) : Expr
+  `(unsafe
+    (ptr-read
+      (int->ptr
+        (ast-expr-segment-bases-row-addr ,segment-bases ,id)
+        : (Ptr AstExpr)))))
 
 ;; Segment-bases pointer of the context's live expr-pool cell. A grow appends to
 ;; this table in place and never moves it, and a push rewrites the cell without
@@ -11170,33 +11172,37 @@
 (define (ast-decl-list-unwrapped-ref-at [v : (& v AstDeclList)] [index : i64]) : (&
     v
     AstDecl)
-  (ast-decl-unwrapped-ref (ast-decl-list-ref-borrowed v index)))
+  (let
+    [decl : (& v AstDecl) (& (array-ref v.slots (+ v.offset index)))]
+    (match decl
+      [(Unsafe inner) (ast-decl-unwrapped-ref inner)]
+      [_ decl])))
 
 (define (ast-decl-unwrapped [decl : (& AstDecl)]) : AstDecl
   (owned_view.compiler-owned-reference-shared-view
     (ast-decl-unwrapped-ref decl)))
 
-;; Borrowed declaration classifiers for the index/cache builders.
-;;
-;; `ast-decl-unwrapped-ref` peels `AstDecl.Unsafe` wrappers by borrow without
-;; copying the 120 B `AstDecl` row.
+;; Borrowed declaration classifiers: check the top tag first and only peel `Unsafe`.
 (define (ast-decl-unwrapped-import? [decl : (& AstDecl)]) : bool
-  (match (ast-decl-unwrapped-ref decl)
+  (match decl
     [(Import _ _) true]
+    [(Unsafe inner) (ast-decl-unwrapped-import? inner)]
     [_ false]))
 
 (define (ast-decl-list-unwrapped-import-at?
   [v : (& v AstDeclList)]
   [index : i64]) : bool
-  (match (ast-decl-list-unwrapped-ref-at v index)
-    [(Import _ _) true]
-    [_ false]))
+  (ast-decl-unwrapped-import? (ast-decl-list-ref-borrowed v index)))
 
 (define (ast-decl-list-unwrapped-module-or-import-at?
   [v : (& v AstDeclList)]
   [index : i64]) : bool
-  (match (ast-decl-list-unwrapped-ref-at v index)
+  (match (ast-decl-list-ref-borrowed v index)
     [(or (Module _) (Import _ _)) true]
+    [(Unsafe inner)
+      (match (ast-decl-unwrapped-ref inner)
+        [(or (Module _) (Import _ _)) true]
+        [_ false])]
     [_ false]))
 
 ;; Module markers plus the two type-definition kinds the clone fixpoint reads.
@@ -12412,61 +12418,63 @@
       (begin
         (cfg compile-profile (ast-compaction-profile-note-source-expr!))
         id)
-      (let
-        ;; Both map storage and source span segments stay fixed across the
-        ;; recursive walk; retain this exact slot through its eventual write.
-        [slot : (MutPtr i32) (ast-compaction-expr-map-slot remap (- id base))]
-        [cached : i32
-          (unsafe
-            (ptr-read slot))]
-        [persist? : bool remap.persist-in-place]
-        (if (> cached 0)
-          (if persist?
-            id
-            (cast (- cached 1) : i64))
-          (if persist?
-            ;; Mark BEFORE descending: a shared subgraph reached twice must
-            ;; return its id on the second visit rather than rebuild, and a
-            ;; re-entrant edge must not recurse forever. The direct source-row
-            ;; view remains valid while descendants rewrite other rows because
-            ;; segments never relocate. A re-entrant edge observes this mark
-            ;; and returns without rewriting its ancestor; only after the
-            ;; exhaustive walk has produced `owned-expr` do we rewrite this
-            ;; exact row and end the view.
-            (let
-              [_mark : unit
-                (begin
-                  (unsafe
-                    (ptr-write! slot (cast 1 : i32)))
-                  (cfg
-                    compile-profile
-                    (ast-compaction-profile-note-survivor-expr!)))]
-              [src : AstExpr
-                (ast-expr-segment-bases-shared-view remap.source-expr-bases id)]
-              (match (& src)
-                [(or (Var _) (Literal (Bool _)) (Literal (Char _))
-                     (Literal (String _)) (Literal (Unit)) (Break) (Continue))
-                  id]
-                [(or (Spanned a _) (Unary _ a) (TupleRef a _) (Set _ a)
-                     (Borrow _ _ a) (StructGet a _) (BoxGet a) (Try a)
-                     (Return a))
-                  (ast-compaction-remap-expr-id remap a)
-                  id]
-                [(or (Binary _ a b) (ArrayRef a b) (StructSet a _ b))
-                  (ast-compaction-remap-expr-id remap a)
-                  (ast-compaction-remap-expr-id remap b)
-                  id]
-                [(or (If a b c) (ArraySet a b c))
-                  (ast-compaction-remap-expr-id remap a)
-                  (ast-compaction-remap-expr-id remap b)
-                  (ast-compaction-remap-expr-id remap c)
-                  id]
-                [_
-                  (ast-compaction-remap-dest-expr-set!
-                    remap
+      (if remap.persist-in-place
+        ;; Borrow row first: scalar leaves skip map slot/copy; non-leaves mark first.
+        (let
+          [row-addr : u64
+            (cast
+              (ast-expr-segment-bases-row-addr remap.source-expr-bases id)
+              : u64)]
+          [row-box : (Box AstExpr)
+            (unsafe
+              (ptr-read (ptr-cast (ptr-addr-of row-addr) : (Ptr (Box AstExpr)))))]
+          (match (& (deref row-box))
+            [(or (Var _) (Literal (Bool _)) (Literal (Char _))
+                 (Literal (String _)) (Literal (Unit)) (Break) (Continue))
+              (cfg compile-profile (ast-compaction-profile-note-survivor-expr!))
+              id]
+            [_
+              (let
+                [slot : (MutPtr i32)
+                  (ast-compaction-expr-map-slot remap (- id base))]
+                (unsafe
+                  (if (> (ptr-read slot) (cast 0 : i32))
                     id
-                    (ast-compaction-remap-expr remap src))
-                  id]))
+                    (begin
+                      (ptr-write! slot (cast 1 : i32))
+                      (cfg
+                        compile-profile
+                        (ast-compaction-profile-note-survivor-expr!))
+                      (match (& (deref row-box))
+                        [(or (Spanned a _) (Unary _ a) (TupleRef a _) (Set _ a)
+                             (Borrow _ _ a) (StructGet a _) (BoxGet a) (Try a)
+                             (Return a))
+                          (ast-compaction-remap-expr-id remap a)
+                          id]
+                        [(or (Binary _ a b) (ArrayRef a b) (StructSet a _ b))
+                          (ast-compaction-remap-expr-id remap a)
+                          (ast-compaction-remap-expr-id remap b)
+                          id]
+                        [(or (If a b c) (ArraySet a b c))
+                          (ast-compaction-remap-expr-id remap a)
+                          (ast-compaction-remap-expr-id remap b)
+                          (ast-compaction-remap-expr-id remap c)
+                          id]
+                        [_
+                          (ast-compaction-remap-dest-expr-set!
+                            remap
+                            id
+                            (ast-compaction-remap-expr
+                              remap
+                              (ptr-read (int->ptr row-addr : (Ptr AstExpr)))))
+                          id])))))]))
+        (let
+          [slot : (MutPtr i32) (ast-compaction-expr-map-slot remap (- id base))]
+          [cached : i32
+            (unsafe
+              (ptr-read slot))]
+          (if (> cached 0)
+            (cast (- cached 1) : i64)
             (let
               [new-expr : AstExpr
                 (ast-compaction-remap-expr

@@ -463,8 +463,12 @@
   ;; 4 yes, 8 no. Bits 4-5, whether it is a sealed handle
   ;; (`tc-sealed-handle-nominal?`): 16 yes, 32 no. Bits 6-7, whether a value of
   ;; it leaves a scratch form by value (`tc-clone-out-copy-value-nominal?`):
-  ;; 64 yes, 128 no. Every store of a key into a slot resets its facts, so a fact
-  ;; is only ever read beside the key and stamp it was classified under.
+  ;; 64 yes, 128 no. Bits 8-9, whether it is ref-free in lowering
+  ;; (`lower-ref-free-walk?`, mask 768): 256 yes, 512 no. Bits 10-11, whether
+  ;; its bare nominal name is unique in `CompilerSymbols`
+  ;; (`tc-symbols-unique-nominal-name-id?`, mask 3072): 1024 yes, 2048 no.
+  ;; Every store of a key into a slot resets its facts, so a fact is only ever
+  ;; read beside the key and stamp it was classified under.
   (move-kinds-address i64)
   (symbols-owner i64)
   (symbols-generation i64))
@@ -533,6 +537,7 @@
 ;; address, slot), so every payload read goes to the layer's own live arrays.
 (defstruct TcChainIndex
   (map tc_i64_i64_map.Map)
+  (dense (__tl_dyn-array i64))
   (next-seq i64)
   (owner-arena i64))
 
@@ -37988,38 +37993,66 @@
         (ptr-read (ptr-cast (ptr-addr-of p) : (Ptr (Box tc_i64_i64_map.Map)))))]
     (tc_i64_i64_map.get-value-or (& (deref b)) ,key -1)))
 
-(define (tc-chain-resolve [store-handle : i64] [s-addr : i64] [key : i64]) : i64
+(define (tc-chain-dense-grow [old : (__tl_dyn-array i64)] [key : i64]) : (__tl_dyn-array
+    i64)
   (let
-    [state-addr : i64 (tc-chain-state-address store-handle)]
-    (if (<= state-addr 0)
+    [cap : i64 1024]
+    (while (<= cap key)
+      (set! cap (* cap 2)))
+    (let
+      [out : (__tl_dyn-array i64) (__tl_make-array i64 cap)]
+      (for [i (iterator.range 0 (array-length old))]
+        (set! (array-ref out i) (array-ref old i)))
+      out)))
+
+(defmacro (tc-chain-resolve-fast
+  [store-handle : comptime.Expr]
+  [s-addr : comptime.Expr]
+  [key : comptime.Expr]) : comptime.Expr
+  `(let
+    [sa : i64 (tc-chain-state-address ,store-handle)]
+    (if (<= sa 0)
       -1
       (let
-        [s-depth : i64 (tc-chain-node-depth s-addr)]
-        [s-seq : i64 (tc-chain-node-seq s-addr)]
-        [ref : i64 (tc-i64-map-at-get-or (cast state-addr : u64) key)]
-        [answer : i64 -1]
-        [done : bool false]
-        (while (not done)
-          (if (< ref 0)
-            (set! done true)
+        [ref : i64
+          (if (and (>= ,key 0) (< ,key 131072))
             (let
-              [addr : i64 (tc-chain-ref-addr ref)]
-              (if (or
-                (= addr s-addr)
-                (and
-                  (<= (tc-chain-node-seq addr) s-seq)
-                  (tc-chain-ancestor? addr s-addr s-depth)))
-                (begin
-                  (set! answer ref)
-                  (set! done true))
-                (set!
-                  ref
-                  (-
-                    (tc-chain-array-ref
-                      (tc-chain-node-array-address addr 3)
-                      (tc-chain-ref-slot ref))
-                    2))))))
-        answer))))
+              [dense : (__tl_dyn-array i64)
+                (unsafe
+                  (deref (int->ptr (cast sa : u64) : (Ptr TcChainIndex))).dense)]
+              (if (< ,key (array-length dense))
+                (- (array-ref dense ,key) 1)
+                -1))
+            (tc-i64-map-at-get-or (cast sa : u64) ,key))]
+        (if (or (< ref 0) (= (tc-chain-ref-addr ref) ,s-addr))
+          ref
+          (tc-chain-resolve-from ,s-addr ref))))))
+
+(define (tc-chain-resolve-from [s-addr : i64] [ref : i64]) : i64
+  (let
+    [s-depth : i64 (tc-chain-node-depth s-addr)]
+    [s-seq : i64 (tc-chain-node-seq s-addr)]
+    [cur : i64 ref]
+    (while (>= cur 0)
+      (let
+        [addr : i64 (tc-chain-ref-addr cur)]
+        (if (or
+          (= addr s-addr)
+          (and
+            (<= (tc-chain-node-seq addr) s-seq)
+            (tc-chain-ancestor? addr s-addr s-depth)))
+          (return cur)
+          (set!
+            cur
+            (-
+              (tc-chain-array-ref
+                (tc-chain-node-array-address addr 3)
+                (tc-chain-ref-slot cur))
+              2)))))
+    -1))
+
+(define (tc-chain-resolve [store-handle : i64] [s-addr : i64] [key : i64]) : i64
+  (tc-chain-resolve-fast store-handle s-addr key))
 
 (define (tc-chain-ref-cache [store-handle : i64] [ref : i64]) : TcTypeEnvCache
   (tc-type-env-cache-at
@@ -38072,12 +38105,6 @@
                 owner))
               existing
               (let
-                [parent-len : i64
-                  (if (> existing 0)
-                    (let
-                      [parent : TcChainIndex (tc-chain-state-read existing)]
-                      (tc_i64_i64_map.len (& parent.map)))
-                    0)]
                 [cell : i64
                   (in-arena
                     (unsafe
@@ -38087,19 +38114,25 @@
                         (__tl_make-array TcChainIndex 1)]
                       (set!
                         (array-ref slots 0)
-                        (TcChainIndex
-                          (if (> parent-len 0)
-                            (let
-                              [parent : TcChainIndex
-                                (tc-chain-state-read existing)]
-                              (tc-clone-id-map (& parent.map)))
-                            (tc_i64_i64_map.with-capacity 1024))
-                          (if (> existing 0)
-                            (__tl-project-field
-                              (tc-chain-state-read existing)
-                              next-seq)
-                            0)
-                          owner))
+                        (if (> existing 0)
+                          (let
+                            [parent : TcChainIndex
+                              (tc-chain-state-read existing)]
+                            [p-len : i64 (array-length parent.dense)]
+                            (TcChainIndex
+                              (if (> (tc_i64_i64_map.len (& parent.map)) 0)
+                                (tc-clone-id-map (& parent.map))
+                                (tc_i64_i64_map.with-capacity 64))
+                              (if (> p-len 0)
+                                (tc-chain-dense-grow parent.dense (- p-len 1))
+                                (__tl_make-array i64 0))
+                              parent.next-seq
+                              owner))
+                          (TcChainIndex
+                            (tc_i64_i64_map.with-capacity 64)
+                            (__tl_make-array i64 0)
+                            0
+                            owner)))
                       (unsafe
                         (cast
                           (ptr->int
@@ -38146,9 +38179,8 @@
               (let
                 [state : TcChainIndex (tc-chain-state-read state-addr)]
                 [next : i64 state.next-seq]
-                (tc-chain-state-write!
-                  state-addr
-                  (TcChainIndex state.map (+ next 1) state.owner-arena))
+                (set! state.next-seq (+ next 1))
+                (tc-chain-state-write! state-addr state)
                 next)]
             (if (= levels 0)
               unit
@@ -38207,17 +38239,33 @@
                           (= (array-ref prev slot) 0))
                         (set!
                           (array-ref prev slot)
-                          (+
-                            (tc_i64_i64_map.get-value-or
-                              (& state.map)
-                              name-id
-                              -1)
-                            2))
-                        (tc-cache-map-grow-in-owner! (&mut state.map) owner)
-                        (tc_i64_i64_map.insert-ref!
-                          (&mut state.map)
-                          name-id
-                          (tc-chain-ref-pack node-addr slot)))
+                          (if (and (>= name-id 0) (< name-id 131072))
+                            (begin
+                              (when
+                                (>= name-id (array-length state.dense))
+                                (set!
+                                  state.dense
+                                  (tc-chain-dense-grow state.dense name-id)))
+                              (let
+                                [old : i64 (array-ref state.dense name-id)]
+                                (set!
+                                  (array-ref state.dense name-id)
+                                  (+ (tc-chain-ref-pack node-addr slot) 1))
+                                (+ old 1)))
+                            (let
+                              [old : i64
+                                (tc_i64_i64_map.get-value-or
+                                  (& state.map)
+                                  name-id
+                                  -1)]
+                              (tc-cache-map-grow-in-owner!
+                                (&mut state.map)
+                                owner)
+                              (tc_i64_i64_map.insert-ref!
+                                (&mut state.map)
+                                name-id
+                                (tc-chain-ref-pack node-addr slot))
+                              (+ old 2)))))
                       (set! head (tc-type-env-binding-parent-at binding-ptr))
                       (-= left 1))]
                   [else
@@ -43390,7 +43438,8 @@
           [node-addr : i64 (tc-type-env-cache-index head)]
           (if (>= (tc-chain-node-depth node-addr) 0)
             (let
-              [ref : i64 (tc-chain-resolve store-handle node-addr lookup-id)]
+              [ref : i64
+                (tc-chain-resolve-fast store-handle node-addr lookup-id)]
               (if (>= ref 0)
                 (let
                   [cache-ptr : (Ptr TcTypeEnvCache)
@@ -49693,11 +49742,13 @@
   [decls : (& decls ast.AstDeclList)]
   [index : i64]) : i64
   (match (ast.ast-decl-list-ref-borrowed decls index)
-    [(Module _) (ast.ast-decl-list-module-id-at decls index -2)]
-    [_
-      (if (ast.ast-decl-list-unwrapped-import-at? decls index)
+    [(Module name) name]
+    [(Import _ _) -1]
+    [(Unsafe inner)
+      (if (ast.ast-decl-unwrapped-import? inner)
         -1
-        -2)]))
+        -2)]
+    [_ -2]))
 
 (define (tc-module-decl-index-seq-matches?
   [index : (Ptr TcModuleDeclIndexStateData)]
@@ -52377,25 +52428,38 @@
       (tc-context-with-module-id ctx (tc-env-key-name-text module-id) module-id))))
 
 (define (tc-symbols-unique-nominal-name-id?
+  [ctx : TcContext]
   [symbols : (& symbols csym.CompilerSymbols)]
   [name-id : i64]) : bool
   (let
-    [decls : (__tl_dyn-array ast.AstDecl) (csym.compiler-symbols-decls symbols)]
-    [decl-count : i64 (csym.compiler-symbols-decl-count symbols)]
-    [i : i64 0]
-    [matches : i64 0]
-    (while (and (< i decl-count) (< matches 2))
-      (if (let
-        [decl (& (array-ref decls i))]
-        (match decl
-          [(or (DefEnum _ name _ _) (DefEnumLifetimes _ name _ _ _)
-               (DefStruct _ name _ _ _) (DefStructLifetimes _ name _ _ _ _))
-            (= name name-id)]
-          [_ false]))
-        (+= matches 1)
-        unit)
-      (+= i 1))
-    (= matches 1)))
+    [cache : TcNominalCacheState
+      (tc-job-state-nominal-cache (tc-context-job-state ctx))]
+    [cached : i64 (tc-type-handle-cache-bits cache symbols name-id 3072)]
+    (if (!= cached 0)
+      (= cached 1024)
+      (let
+        [decls : (__tl_dyn-array ast.AstDecl)
+          (csym.compiler-symbols-decls symbols)]
+        [decl-count : i64 (csym.compiler-symbols-decl-count symbols)]
+        [i : i64 0]
+        [matches : i64 0]
+        (while (and (< i decl-count) (< matches 2))
+          (match (& (array-ref decls i))
+            [(or (DefEnum _ name _ _) (DefEnumLifetimes _ name _ _ _)
+                 (DefStruct _ name _ _ _) (DefStructLifetimes _ name _ _ _ _))
+              (when (= name name-id) (+= matches 1))]
+            [_ unit])
+          (+= i 1))
+        (tc-type-handle-cache-lookup-id cache symbols name-id)
+        (tc-type-handle-cache-bits-set!
+          cache
+          symbols
+          name-id
+          (bit-not 3072)
+          (if (= matches 1)
+            1024
+            2048))
+        (= matches 1)))))
 
 (define (tc-resolve-source-type-name-core
   [ctx : TcContext]
@@ -52532,7 +52596,10 @@
                       (if (or
                         (< base-id 0)
                         (not
-                          (tc-symbols-unique-nominal-name-id? symbols base-id)))
+                          (tc-symbols-unique-nominal-name-id?
+                            ctx
+                            symbols
+                            base-id)))
                         name-id
                         (match (csym.compiler-symbols-lookup-type-id
                           symbols
@@ -53219,7 +53286,7 @@
           owner-id))
       (if (and
         flat-root?
-        (tc-symbols-unique-nominal-name-id? symbols base-id)
+        (tc-symbols-unique-nominal-name-id? ctx symbols base-id)
         (tc-imported-module-identity-id? ctx source-module-id))
         base-id
         fallback))))
@@ -117532,24 +117599,26 @@
 (define (macro-decl-list-events [decls : (& decls ast.AstDeclList)]) : (__tl_dyn-array
     i64)
   (let
-    [count : i64 (ast.ast-decl-list-len decls)]
+    [buf : (__tl_dyn-array i64) (__tl_make-array i64 0)]
     [found : i64 0]
-    (for [index (iterator.range 0 count)]
-      (if (macro-decl-list-event-at? decls index)
-        (+= found 1)
-        unit))
-    (let
-      [events : (__tl_dyn-array i64) (__tl_make-array i64 (* found 2))]
-      [slot : i64 0]
-      (for [index (iterator.range 0 count)]
-        (when
-          (macro-decl-list-event-at? decls index)
-          (set! (array-ref events slot) (+ decls.offset index))
-          (set!
-            (array-ref events (+ slot 1))
-            (macro-decl-list-event-module-at decls index))
-          (+= slot 2)))
-      events)))
+    (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
+      (when
+        (macro-decl-list-event-at? decls index)
+        (set! buf (macro-positions-push buf found (+ decls.offset index)))
+        (set!
+          buf
+          (macro-positions-push
+            buf
+            (+ found 1)
+            (macro-decl-list-event-module-at decls index)))
+        (+= found 2)))
+    (if (= found (array-length buf))
+      buf
+      (let
+        [events : (__tl_dyn-array i64) (__tl_make-array i64 found)]
+        (for [i (iterator.range 0 found)]
+          (set! (array-ref events i) (array-ref buf i)))
+        events))))
 
 ;; The second half of an event pair: an event that is not a bare module
 ;; marker.
@@ -127966,14 +128035,13 @@
   (let
     [cur-module-id : i64 start-module-id]
     (for [i (iterator.range start count)]
-      ;; Classify through a borrow first: only module markers and imports
-      ;; carry a payload this index reads, so every other declaration is
-      ;; skipped without the two 104 B rows `ast-decl-unwrapped` copies.
-      (if (macro-decl-list-event-at? decls i)
-        (set!
-          cur-module-id
-          (macro-alias-cache-index-at! state decls i cur-module-id))
-        unit))
+      (match (ast.ast-decl-list-ref-borrowed decls i)
+        [(Module next-module) (set! cur-module-id next-module)]
+        [(or (Import _ _) (Unsafe _))
+          (set!
+            cur-module-id
+            (macro-alias-cache-index-at! state decls i cur-module-id))]
+        [_ unit]))
     cur-module-id))
 
 ;; One-pass eager index over the program's aliased imports: record every
