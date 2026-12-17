@@ -115526,3 +115526,301 @@ other:
       (test.assert-true
         (opt.opt-function-eq tsb (& rot-copy) (& rot-escape))
         "level1 Escape DCE output must match Copy DCE output for Rotr fusion"))))
+
+(test
+  c361-gep-split-zero-gep-fast-exit-and-present-parity
+  (let
+    [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    ;; 1) 0-GEP function must fast-exit without populating OptUseCache.
+    [no-gep : ir.CompilerIrFunction
+      (irt.func
+        "function @c361_gep_none(a=%0:i64, b=%1:i64) -> i64 vars 6 {
+         entry:
+           %2 = alloc i64
+           %3 = addr_of %2 storage 1
+           store_ptr %3, %0 : i64
+           %4 = load %3 : i64
+           %5 = add %4, %1 : i64
+           return %5
+         }")]
+    [cold-cache : opt.OptUseCache (opt.opt-use-cache-new)]
+    [no-gep-out : ir.CompilerIrFunction
+      (opt.opt-gep-split-function-cached
+        tsb
+        (&mut cold-cache)
+        (ir.clone-compiler-ir-function (& no-gep)))]
+    ;; 2) GEP-present function: SIB multi-use split (mark=1) + const chain (mark=2).
+    [with-gep : ir.CompilerIrFunction
+      (Function
+        (opt-test-symbol "c361_gep_present")
+        (opt-bce-version-test-params)
+        (I64)
+        6
+        (opt-gep-split-test-shared-blocks false)
+        Ordinary
+        false)]
+    [warm-cache : opt.OptUseCache (opt.opt-use-cache-new)]
+    [with-gep-out : ir.CompilerIrFunction
+      (opt.opt-gep-split-function-cached
+        tsb
+        (&mut warm-cache)
+        (ir.clone-compiler-ir-function (& with-gep)))]
+    [chain-out : ir.CompilerIrFunction
+      (opt-gep-split-test-chain-function (I64 8) (U8) false)]
+    (test.assert-true
+      (opt.opt-function-eq tsb (& no-gep) (& no-gep-out))
+      "0-GEP function must return unchanged from opt-gep-split-function-cached")
+    (test.assert-i64-eq
+      cold-cache.filled
+      -1
+      "0-GEP fast exit must skip opt-use-cache-counts")
+    (test.assert-i64-eq
+      warm-cache.filled
+      0
+      "GEP-present path must populate OptUseCache")
+    (test.assert-i64-eq
+      (match (& with-gep-out)
+        [(Function _ _ _ _ blocks _ _)
+          (opt-gep-split-test-gep-count (ir.compiler-ir-block-list-view blocks))])
+      3
+      "GEP-present multi-use SIB Gep must split into per-use Geps")
+    (test.assert-true
+      (opt-gep-split-test-chain-shape? (& chain-out) (Var 2) (I64 8) (U8))
+      "GEP-present constant-offset chain must fold cleanly")
+    (test.assert-true
+      (opt.opt-verify-ok? (& (opt.opt-verify-function (& with-gep-out))))
+      "split GEP function must pass IR verification")))
+
+(test
+  c361-cfg-straighten-below-threader-unchanged-gen-parity
+  (let
+    [pools : ast.AstNodePoolContext (ast.ast-node-pool-reader-context-current)]
+    [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    ;; 1) Loop with jump-only preheader/exit: below-threader must be a no-op
+    ;;    on the O2-settled function whether skipped or invoked directly.
+    [loop-fn : ir.CompilerIrFunction
+      (opt-cfg-straighten-test-function (opt-st2-preheader-blocks))]
+    [o2-loop : ir.CompilerIrFunction
+      (match (opt.optimize-function-with-level-and-summaries-pass
+        pools
+        tsb
+        (ir.clone-compiler-ir-function (& loop-fn))
+        2
+        (opt.opt-program-summaries-empty))
+        [(Result f _) f])]
+    [recheck : opt.OptFunctionPassResult
+      (opt.opt-cfg-straighten-below-threader-pass
+        tsb
+        (&mut (opt.opt-use-cache-new))
+        (ir.clone-compiler-ir-function (& o2-loop)))]
+    ;; 2) Decided-phi branch: threader fires (bumping body-gen) so below-threader
+    ;;    still runs and cleans up the resulting arm trampoline.
+    [thread-fn : ir.CompilerIrFunction
+      (irt.func
+        "function @c361_st2_thread(c=%0:bool) -> i64 vars 3 {
+         entry:
+           branch %0, left, right
+         left:
+           jump join
+         right:
+           jump join
+         join:
+           %1 = phi [true, left], [false, right] : bool
+           branch %1, yes, no
+         yes:
+           return 11
+         no:
+           return 22
+         }")]
+    [o2-thread : ir.CompilerIrFunction
+      (match (opt.optimize-function-with-level-and-summaries-pass
+        pools
+        tsb
+        (ir.clone-compiler-ir-function (& thread-fn))
+        2
+        (opt.opt-program-summaries-empty))
+        [(Result f _) f])]
+    (test.assert-true
+      (not (opt-st2-changed? recheck))
+      "direct below-threader re-run on unchanged-gen O2 output must be a no-op")
+    (test.assert-true
+      (opt.opt-verify-ok? (& (opt.opt-verify-function (& o2-loop))))
+      "O2 output for loop boundary function must verify")
+    (test.assert-true
+      (opt.opt-verify-ok? (& (opt.opt-verify-function (& o2-thread))))
+      "O2 output for threaded branch function must verify")
+    (test.assert-true
+      (not (opt.opt-function-eq tsb (& thread-fn) (& o2-thread)))
+      "O2 pipeline must still thread and straighten when body-gen advances")))
+
+(test
+  c361-dead-phi-multi-round-and-non-prefix-parity
+  (let
+    ;; 1) Multi-round live phi chain (%10 <- %11 <- %12 <- %13 -> return)
+    ;;    plus intertwined 3-phi dead cycle (%20 <-> %21 <-> %22).
+    [chain-fn : ir.CompilerIrFunction
+      (irt.func
+        "function @c361_dead_phi_chain(x=%0:i64, c=%1:bool) -> i64 vars 24 {
+         entry:
+           jump b1
+         b1:
+           %10 = phi [%0, entry], [%13, b4] : i64
+           %20 = phi [%0, entry], [%22, b4] : i64
+           jump b2
+         b2:
+           %11 = phi [%10, b1] : i64
+           %21 = phi [%20, b1] : i64
+           jump b3
+         b3:
+           %12 = phi [%11, b2] : i64
+           %22 = phi [%21, b2] : i64
+           jump b4
+         b4:
+           %13 = phi [%12, b3] : i64
+           branch %1, b1, exit
+         exit:
+           return %13
+         }")]
+    [chain-out : ir.CompilerIrFunction (opt.opt-dead-phi-function chain-fn)]
+    [chain-blocks : ir.CompilerIrBlockList
+      (opt.opt-function-blocks (& chain-out))]
+    ;; 2) Non-prefix phis placed after non-phi instructions: dead phi %4 must be
+    ;;    removed while live phi %5 and surrounding non-phi ops stay intact.
+    [non-prefix : ir.CompilerIrBlockList
+      (ir.compiler-ir-blocks
+        (ir.CompilerIrBlock.Block
+          (ir.compiler-ir-label "entry")
+          (opt-test-instrs (irt.instr "jump mid")))
+        (ir.CompilerIrBlock.Block
+          (ir.compiler-ir-label "mid")
+          (opt-test-instrs
+            (irt.instr "%2 = add %0, 1 : i64")
+            (irt.instr "%4 = phi [%2, entry] : i64")
+            (irt.instr "%3 = add %2, 2 : i64")
+            (irt.instr "%5 = phi [%3, entry] : i64")
+            (irt.instr "return %5"))))]
+    [non-prefix-out : ir.CompilerIrBlockList
+      (opt.opt-dead-phi-blocks non-prefix 8)]
+    (test.assert-true
+      (opt.opt-verify-ok? (& (opt.opt-verify-function (& chain-out))))
+      "multi-round dead-phi output must pass IR verification")
+    (test.assert-true
+      (opt-dead-phi-test-defines? (& chain-blocks) "b1" 10)
+      "live chain phi %10 must survive 4-round propagation")
+    (test.assert-true
+      (opt-dead-phi-test-defines? (& chain-blocks) "b2" 11)
+      "live chain phi %11 must survive")
+    (test.assert-true
+      (opt-dead-phi-test-defines? (& chain-blocks) "b3" 12)
+      "live chain phi %12 must survive")
+    (test.assert-true
+      (opt-dead-phi-test-defines? (& chain-blocks) "b4" 13)
+      "live chain phi %13 must survive")
+    (test.assert-true
+      (not (opt-dead-phi-test-defines? (& chain-blocks) "b1" 20))
+      "dead cycle phi %20 must be removed")
+    (test.assert-true
+      (not (opt-dead-phi-test-defines? (& chain-blocks) "b2" 21))
+      "dead cycle phi %21 must be removed")
+    (test.assert-true
+      (not (opt-dead-phi-test-defines? (& chain-blocks) "b3" 22))
+      "dead cycle phi %22 must be removed")
+    (test.assert-true
+      (not (opt-dead-phi-test-defines? (& non-prefix-out) "mid" 4))
+      "non-prefix dead phi %4 must be removed without prefix assumption")
+    (test.assert-true
+      (opt-dead-phi-test-defines? (& non-prefix-out) "mid" 5)
+      "non-prefix live phi %5 must be kept")
+    (test.assert-i64-eq
+      (opt-dead-phi-test-phi-count (& non-prefix-out) "mid")
+      1
+      "only the live non-prefix phi should remain in mid")
+    (test.assert-i64-eq
+      (ir.compiler-ir-block-list-instruction-count (& non-prefix-out))
+      5
+      "all non-phi instructions plus the live non-prefix phi must remain")))
+
+(test
+  c361-fwd-ensure-csr-large-fanout-growth-parity
+  (let
+    ;; total = 2 instrs -> initial uninit pairs cap = 8; 16-arg Call + Return
+    ;; pushes 17 pairs = 34 i64 slots, forcing geometric growth 8 -> 16 -> 32 -> 64.
+    [fanout-fn : ir.CompilerIrFunction
+      (irt.func
+        "function @c361_csr_fanout(a0=%0:i64, a1=%1:i64, a2=%2:i64, a3=%3:i64, a4=%4:i64, a5=%5:i64, a6=%6:i64, a7=%7:i64, a8=%8:i64, a9=%9:i64, a10=%10:i64, a11=%11:i64, a12=%12:i64, a13=%13:i64, a14=%14:i64, a15=%15:i64) -> i64 vars 17 {
+         entry:
+           %16 = call sink(%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15) : i64
+           return %16
+         }")]
+    [dup-fn : ir.CompilerIrFunction
+      (irt.func
+        "function @c361_csr_dup(a=%0:i64, b=%1:i64) -> i64 vars 3 {
+         entry:
+           %2 = call sink(%0, %1, %0, %1, %0, %1, %0, %1, %0, %1, %0, %1, %0, %1, %0, %1, %0, %1, %0, %1) : i64
+           return %2
+         }")]
+    (match (& fanout-fn)
+      [(Function _ params _ frame blocks _ _)
+        (let
+          [sc : opt.OptFwdScratch (opt.opt-fwd-scratch-empty frame -1)]
+          (opt.opt-fwd-ensure-csr! (&mut sc) params blocks)
+          (test.assert-true sc.ready "fanout CSR must mark scratch ready")
+          (test.assert-i64-eq
+            (array-length sc.use-locs)
+            17
+            "16-arg Call + Return must record all 17 uses across pair growth")
+          (for [v (iterator.range 0 16)]
+            (let
+              [lo : i64 (cast (array-ref sc.use-offsets v) : i64)]
+              [hi : i64 (cast (array-ref sc.use-offsets (+ v 1)) : i64)]
+              (test.assert-i64-eq (- hi lo) 1 "each arg var must have 1 use")
+              (test.assert-i64-eq
+                (array-ref sc.use-locs lo)
+                0
+                "each arg use must point to block 0, instr 0")))
+          (let
+            [lo : i64 (cast (array-ref sc.use-offsets 16) : i64)]
+            [hi : i64 (cast (array-ref sc.use-offsets 17) : i64)]
+            (test.assert-i64-eq (- hi lo) 1 "call dst %16 must have 1 use")
+            (test.assert-i64-eq
+              (array-ref sc.use-locs lo)
+              1
+              "call dst %16 use must point to block 0, instr 1")))])
+    (match (& dup-fn)
+      [(Function _ params _ frame blocks _ _)
+        (let
+          [sc : opt.OptFwdScratch (opt.opt-fwd-scratch-empty frame -1)]
+          (opt.opt-fwd-ensure-csr! (&mut sc) params blocks)
+          (test.assert-i64-eq
+            (array-length sc.use-locs)
+            21
+            "20-arg repeated Call + Return must record all 21 uses across growth")
+          (test.assert-i64-eq
+            (-
+              (cast (array-ref sc.use-offsets 1) : i64)
+              (cast (array-ref sc.use-offsets 0) : i64))
+            10
+            "%0 must have 10 uses")
+          (test.assert-i64-eq
+            (-
+              (cast (array-ref sc.use-offsets 2) : i64)
+              (cast (array-ref sc.use-offsets 1) : i64))
+            10
+            "%1 must have 10 uses")
+          (test.assert-i64-eq
+            (-
+              (cast (array-ref sc.use-offsets 3) : i64)
+              (cast (array-ref sc.use-offsets 2) : i64))
+            1
+            "%2 must have 1 use"))])
+    ;; Empty block list (total = 0) must not over-read uninit pairs.
+    (let
+      [empty-blocks : ir.CompilerIrBlockList (ir.compiler-ir-blocks)]
+      [empty-params : ir.CompilerIrParamSeq (irt.params "")]
+      [sc0 : opt.OptFwdScratch (opt.opt-fwd-scratch-empty 2 -1)]
+      (opt.opt-fwd-ensure-csr! (&mut sc0) (& empty-params) (& empty-blocks))
+      (test.assert-true sc0.ready "empty CSR must mark scratch ready")
+      (test.assert-i64-eq
+        (array-length sc0.use-locs)
+        0
+        "empty CSR must produce 0 use-locs"))))
