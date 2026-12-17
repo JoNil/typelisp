@@ -1314,6 +1314,139 @@
         0
         -1))))
 
+(define (ownership-test-loan-demands?) : bool
+  (let
+    [b0 : own.OwnershipBlock
+      (ownership-test-block
+        (__tl_make-array
+          (own.OwnershipInstruction.Initialize 5)
+          (own.OwnershipInstruction.Borrow 2)
+          (own.OwnershipInstruction.Assign 9))
+        (own.OwnershipTerminator.Branch 6 1 3))]
+    [b1 : own.OwnershipBlock
+      (ownership-test-block
+        (__tl_make-array
+          (own.OwnershipInstruction.Borrow 0)
+          (own.OwnershipInstruction.MayUseLoan 0 10)
+          (own.OwnershipInstruction.Move 10 5)
+          (own.OwnershipInstruction.MayUseLoan 0 8)
+          (own.OwnershipInstruction.Assign 8))
+        (own.OwnershipTerminator.Branch 6 2 4))]
+    [b2 : own.OwnershipBlock
+      (ownership-test-block
+        (__tl_make-array
+          (own.OwnershipInstruction.MayUseLoan 0 5)
+          (own.OwnershipInstruction.Read 5)
+          (own.OwnershipInstruction.Reborrow 1)
+          (own.OwnershipInstruction.Assign 7)
+          (own.OwnershipInstruction.MayUseLoan 1 7)
+          (own.OwnershipInstruction.Move 10 5)
+          (own.OwnershipInstruction.Assign 8))
+        (own.OwnershipTerminator.Goto 1))]
+    [b3 : own.OwnershipBlock
+      (ownership-test-block
+        (__tl_make-array
+          (own.OwnershipInstruction.ReadThrough 0 1)
+          (own.OwnershipInstruction.MayUseLoan 2 9)
+          (own.OwnershipInstruction.WriteThrough 2 9))
+        (own.OwnershipTerminator.Goto 4))]
+    [b4 : own.OwnershipBlock
+      (ownership-test-block
+        (__tl_make-array own.OwnershipInstruction 0)
+        (ownership-test-return))]
+    [body : own.OwnershipBody
+      (ownership-test-body (__tl_make-array b0 b1 b2 b3 b4))]
+    [offsets : (__tl_dyn-array i64) (__tl_make-array 0 4 10 18 22 23)]
+    [cyclic : (__tl_dyn-array bool)
+      (__tl_make-array false true true false false)]
+    [work : i64 0]
+    [guard-work : i64 0]
+    (set!
+      body.locals
+      (__tl_make-array
+        (ownership-test-local 3 true)
+        (ownership-test-local 0 false)
+        (ownership-test-local 1 true)
+        (ownership-test-local 0 false)
+        (ownership-test-local 0 false)
+        (ownership-test-local 0 false)
+        (ownership-test-local 0 false)))
+    (set! body.local-sources (ownership-test-sources 7 1))
+    (set!
+      body.places
+      (__tl_make-array
+        (ownership-test-place 0 3 -1 0)
+        (ownership-test-place 0 0 0 0)
+        (ownership-test-place 0 2 0 1)
+        (ownership-test-place 0 0 2 0)
+        (ownership-test-place 0 0 2 1)
+        (ownership-test-place 1 0 -1 0)
+        (ownership-test-place 2 1 -1 0)
+        (ownership-test-place 3 0 -1 0)
+        (ownership-test-place 4 0 -1 0)
+        (ownership-test-place 5 0 -1 0)
+        (ownership-test-place 6 0 -1 0)))
+    (set! body.place-sources (ownership-test-sources 11 2))
+    (set!
+      body.loans
+      (__tl_make-array
+        (own.OwnershipLoan 1 -1 false)
+        (own.OwnershipLoan 1 0 false)
+        (own.OwnershipLoan 9 -1 true)))
+    (set! body.loan-sources (ownership-test-sources 3 5))
+    (and
+      (match (own.ownership-loan-demands
+        (& body)
+        (& offsets)
+        (& cyclic)
+        23
+        (&mut work)
+        (own.ownership-default-limits).max-work)
+        [(own.OwnershipLoanDemandsResult.Err _) false]
+        [(own.OwnershipLoanDemandsResult.Ok d)
+          (and
+            d.has-reborrow?
+            (> d.pairs 0)
+            (= d.active-mask 28)
+            (array-ref d.reissued 0)
+            (array-ref d.reissued 1)
+            (not (array-ref d.reissued 2))
+            (= (array-ref d.block-flags 0) 20)
+            (= (array-ref d.block-flags 1) 21)
+            (= (array-ref d.block-flags 2) 31)
+            (= (array-ref d.block-flags 3) 21)
+            (= (array-ref d.block-flags 4) 0)
+            (= (array-ref d.point-kill 0) 0)
+            (= (array-ref d.point-kill 2) 0)
+            (= (array-ref d.point-kill 8) 0)
+            (= (array-ref d.point-kill 16) 0)
+            (= (array-ref d.point-kill 6) 6)
+            (= (array-ref d.point-source 6) 10)
+            (= (array-ref d.point-run 6) 1)
+            (= (array-ref d.point-kill 13) 8)
+            (= (array-ref d.point-source 13) -1)
+            (= (array-ref d.point-run 13) 0)
+            (= (array-ref d.point-kill 15) 6)
+            (= (array-ref d.point-source 15) 10)
+            (= (array-ref d.point-run 15) -1))])
+      (match (own.ownership-loan-demands
+        (& body)
+        (& offsets)
+        (& cyclic)
+        2147483647
+        (&mut guard-work)
+        4294967296)
+        [(own.OwnershipLoanDemandsResult.Err fail)
+          (match fail.kind
+            [(own.OwnershipFailureKind.Resource) true]
+            [_ false])]
+        [(own.OwnershipLoanDemandsResult.Ok _) false])
+      (match (own.ownership-loan-liveness
+        (& body)
+        (own.ownership-default-limits))
+        [(own.OwnershipLoanLivenessResult.Ok _) true]
+        [(own.OwnershipLoanLivenessResult.Err _) false]))))
+
 (define (compiler-ownership-core-self-test) : i64
   (unless (ownership-test-place-transfers?) (return 1))
   (unless (ownership-test-branches?) (return 2))
@@ -1333,6 +1466,7 @@
   (unless (ownership-test-fresh-initialization?) (return 16))
   (unless (ownership-test-validate-gate?) (return 17))
   (unless (ownership-test-compact-layout-and-boundary?) (return 18))
+  (unless (ownership-test-loan-demands?) (return 19))
   42)
 
 (test
@@ -1388,3 +1522,9 @@
   (test.assert-true
     (ownership-test-compact-layout-and-boundary?)
     "compact instruction row is <= 32 bytes (24 B) and rejects cross-body IDs"))
+
+(test
+  ownership-core-loan-demands
+  (test.assert-true
+    (ownership-test-loan-demands?)
+    "compact loan demands preserve sparse kills, assigns, taints, and block flags"))

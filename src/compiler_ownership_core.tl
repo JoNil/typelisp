@@ -2553,17 +2553,17 @@
   (pair-loan (__tl_dyn-array i64))
   (pair-parent (__tl_dyn-array i64))
   (point-pair (__tl_dyn-array i64))
-  (point-kill (__tl_dyn-array i64))
-  (point-source (__tl_dyn-array i64))
-  (point-run (__tl_dyn-array i64))
+  (point-kill (__tl_dyn-array i32))
+  (point-source (__tl_dyn-array i32))
+  (point-run (__tl_dyn-array i32))
   (holder-first (__tl_dyn-array i64))
   (holder-next (__tl_dyn-array i64))
   (loan-first (__tl_dyn-array i64))
   (loan-next (__tl_dyn-array i64))
   (reissued (__tl_dyn-array bool))
   ;; Per-block flags: bit 0=MayUseLoan, 1=lending Assign, 2=loan op, 3=active kill, 4=write.
-  (block-flags (__tl_dyn-array i64))
-  (active-mask i64)
+  (block-flags (__tl_dyn-array u8))
+  (active-mask u8)
   (has-reborrow? bool))
 
 (defenum OwnershipLoanDemandsResult
@@ -2727,10 +2727,10 @@
 (define (ownership-reborrow-windows!
   [body : (& body OwnershipBody)]
   [offsets : (& offsets (__tl_dyn-array i64))]
-  [block-flags : (& block-flags (__tl_dyn-array i64))]
-  [point-kill : (& point-kill (__tl_dyn-array i64))]
-  [point-source : (& point-source (__tl_dyn-array i64))]
-  [point-run : (&mut point-run (__tl_dyn-array i64))]
+  [block-flags : (& block-flags (__tl_dyn-array u8))]
+  [point-kill : (& point-kill (__tl_dyn-array i32))]
+  [point-source : (& point-source (__tl_dyn-array i32))]
+  [point-run : (&mut point-run (__tl_dyn-array i32))]
   [pair-holder : (& pair-holder (__tl_dyn-array i64))]
   [loan-first : (& loan-first (__tl_dyn-array i64))]
   [loan-next : (& loan-next (__tl_dyn-array i64))]
@@ -2749,11 +2749,11 @@
           (while (< j (array-length instructions))
             (let
               [point : i64 (+ (array-ref offsets b) j)]
-              [kill1 : i64 (array-ref point-kill point)]
+              [kill1 : i64 (cast (array-ref point-kill point) : i64)]
               (when
                 (> kill1 0)
                 (let
-                  [run : i64 (array-ref point-run point)]
+                  [run : i64 (cast (array-ref point-run point) : i64)]
                   (when
                     (and (>= run 0) (< (array-ref point-source point) 0))
                     (let
@@ -2788,6 +2788,10 @@
     a
     b))
 
+(define (ownership-uninit-i32 [n : i64]) : (__tl_dyn-array i32)
+  (unsafe
+    (__tl_make-array-uninit i32 n)))
+
 (define (ownership-loan-demands
   [body : (& body OwnershipBody)]
   [offsets : (& offsets (__tl_dyn-array i64))]
@@ -2812,21 +2816,25 @@
         r)]
     [holder-local : (__tl_dyn-array bool)
       (__tl_make-array bool (array-length body.locals))]
-    [ancestors : (__tl_dyn-array i64)
+    [ancestors : (__tl_dyn-array i32)
       (if has-reborrow?
-        (__tl_make-array i64 places)
-        (__tl_make-array i64 0))]
+        (__tl_make-array i32 places)
+        (__tl_make-array i32 0))]
     [reissued : (__tl_dyn-array bool) (__tl_make-array bool loans)]
-    [block-flags : (__tl_dyn-array i64) (__tl_make-array i64 blocks)]
+    [block-flags : (__tl_dyn-array u8) (__tl_make-array u8 blocks)]
     [candidates : i64 0]
     [any-reissued? : bool false]
     [b : i64 0]
     [j : i64 0]
     (unless
-      (ownership-charge!
-        work
-        limit
-        (+ (* 3 places) (* 2 loans) (* 2 points) blocks))
+      (and
+        (< places 2147483647)
+        (< points 2147483647)
+        (< blocks 2147483647)
+        (ownership-charge!
+          work
+          limit
+          (+ (* 3 places) (* 2 loans) (* 2 points) blocks)))
       (return (ownership-demands-err body 0 0)))
     ;; Pass 1: discover MayUseLoan holders, loan ops, reissued defs, and write blocks.
     (while (< b blocks)
@@ -2834,7 +2842,7 @@
         [instructions : (& body (__tl_dyn-array OwnershipInstruction))
           (& (array-ref body.blocks b).instructions)]
         [n : i64 (array-length instructions)]
-        [bflags : i64 0]
+        [bflags : u8 0]
         [cyclic-b? : bool (and has-cyclic? (array-ref cyclic b))]
         (unless
           (ownership-charge! work limit n)
@@ -2854,12 +2862,12 @@
                     (ownership-loan-parent (& (array-ref body.loans loan)))
                     -1)]
                 (while (>= cursor 0)
-                  (unless
-                    (ownership-charge! work limit 1)
-                    (return (ownership-demands-err body b j)))
-                  (set!
-                    (array-ref ancestors holder)
-                    (+ (array-ref ancestors holder) 1))
+                  (let
+                    [anc : i32 (array-ref ancestors holder)]
+                    (unless
+                      (and (< anc 2147483647) (ownership-charge! work limit 1))
+                      (return (ownership-demands-err body b j)))
+                    (set! (array-ref ancestors holder) (+ anc 1)))
                   (set!
                     cursor
                     (ownership-loan-parent (& (array-ref body.loans cursor))))))]
@@ -2894,9 +2902,9 @@
             (__tl_make-array i64 0)
             (__tl_make-array i64 0)
             (__tl_make-array i64 0)
-            (__tl_make-array i64 0)
-            (__tl_make-array i64 0)
-            (__tl_make-array i64 0)
+            (__tl_make-array i32 0)
+            (__tl_make-array i32 0)
+            (__tl_make-array i32 0)
             (__tl_make-array i64 0)
             (__tl_make-array i64 0)
             (__tl_make-array i64 0)
@@ -2906,16 +2914,17 @@
             4
             has-reborrow?))))
     (let
+      ;; Uninit: assign-{point,run} gated on assigns=1&!tainted&!killable; point-{source,run} on point-kill>0.
       [killable : (__tl_dyn-array bool) (__tl_make-array bool places)]
       [lent : (__tl_dyn-array bool) (__tl_make-array bool places)]
-      [assigns : (__tl_dyn-array i64) (__tl_make-array i64 places)]
-      [assign-point : (__tl_dyn-array i64) (__tl_make-array i64 places)]
-      [assign-run : (__tl_dyn-array i64) (__tl_make-array i64 places)]
-      [kill-block : (__tl_dyn-array i64) (__tl_make-array i64 places)]
+      [assigns : (__tl_dyn-array i32) (__tl_make-array i32 places)]
+      [assign-point : (__tl_dyn-array i32) (ownership-uninit-i32 places)]
+      [assign-run : (__tl_dyn-array i32) (ownership-uninit-i32 places)]
+      [kill-block : (__tl_dyn-array i32) (__tl_make-array i32 places)]
       [tainted : (__tl_dyn-array bool) (__tl_make-array bool places)]
-      [point-kill : (__tl_dyn-array i64) (__tl_make-array i64 points)]
-      [point-source : (__tl_dyn-array i64) (__tl_make-array i64 points)]
-      [point-run : (__tl_dyn-array i64) (__tl_make-array i64 points)]
+      [point-kill : (__tl_dyn-array i32) (__tl_make-array i32 points)]
+      [point-source : (__tl_dyn-array i32) (ownership-uninit-i32 points)]
+      [point-run : (__tl_dyn-array i32) (ownership-uninit-i32 points)]
       [pairs : i64 0]
       [any-lending? : bool false]
       [any-killable? : bool false]
@@ -2957,6 +2966,7 @@
               (& (array-ref body.blocks b).instructions)]
             [n : i64 (array-length instructions)]
             [base : i64 (array-ref offsets b)]
+            [b1 : i32 (cast (+ b 1) : i32)]
             (set! j 0)
             (while (< j n)
               (let
@@ -2989,7 +2999,7 @@
                             [src-root : i64 (ownership-place-root body source)]
                             [first : i64 j]
                             [reads-source? : bool false]
-                            [kb : i64 (array-ref kill-block written)]
+                            [kb : i32 (array-ref kill-block written)]
                             (unless
                               (ownership-charge!
                                 work
@@ -2998,15 +3008,17 @@
                               (return (ownership-demands-err body b j)))
                             (set!
                               (array-ref kill-block written)
-                              (if (and
-                                (array-ref killable written)
-                                (!= kb (+ b 1)))
+                              (if (and (array-ref killable written) (!= kb b1))
                                 -1
-                                (+ b 1)))
+                                b1))
                             (set! (array-ref killable written) true)
                             (set! any-killable? true)
-                            (set! (array-ref point-kill point) (+ written 1))
-                            (set! (array-ref point-source point) src-root)
+                            (set!
+                              (array-ref point-kill point)
+                              (cast (+ written 1) : i32))
+                            (set!
+                              (array-ref point-source point)
+                              (cast src-root : i32))
                             (while (and
                               (> first 0)
                               (match (& (array-ref instructions (- first 1)))
@@ -3031,10 +3043,12 @@
                                   [_ (set! scanning false)])))
                             (set!
                               (array-ref point-run point)
-                              (ownership-pick reads-source? first -1)))]
+                              (if reads-source?
+                                (cast first : i32)
+                                -1)))]
                         [(OwnershipInstruction.Assign _)
                           (let
-                            [prev-assigns : i64 (array-ref assigns written)]
+                            [prev-assigns : i32 (array-ref assigns written)]
                             (set!
                               (array-ref assigns written)
                               (+ prev-assigns 1))
@@ -3058,11 +3072,13 @@
                                 (when
                                   (= run -2)
                                   (return (ownership-demands-err body b j)))
-                                (set! (array-ref kill-block written) (+ b 1))
+                                (set! (array-ref kill-block written) b1)
                                 (set!
                                   (array-ref assign-point written)
-                                  (+ base j))
-                                (set! (array-ref assign-run written) run)
+                                  (cast (+ base j) : i32))
+                                (set!
+                                  (array-ref assign-run written)
+                                  (cast run : i32))
                                 (when
                                   (>= run 0)
                                   (set!
@@ -3093,9 +3109,9 @@
             (not (array-ref tainted j))
             (not (array-ref killable j)))
             (let
-              [pt : i64 (array-ref assign-point j)]
-              [run : i64 (array-ref assign-run j)]
-              (set! (array-ref point-kill pt) (+ j 1))
+              [pt : i64 (cast (array-ref assign-point j) : i64)]
+              [run : i32 (array-ref assign-run j)]
+              (set! (array-ref point-kill pt) (cast (+ j 1) : i32))
               (set! (array-ref point-source pt) -1)
               (set! (array-ref point-run pt) run)
               (when
@@ -3107,7 +3123,9 @@
               (set! (array-ref kill-block j) 0)))
           (when
             (and has-reborrow? (or (array-ref killable j) (array-ref lent j)))
-            (set! candidates (+ candidates (array-ref ancestors j)))))
+            (set!
+              candidates
+              (+ candidates (cast (array-ref ancestors j) : i64)))))
         (set! j (+ j 1)))
       (unless
         (or any-killable? any-reissued?)
@@ -3183,7 +3201,8 @@
                         (when
                           (< found 0)
                           (let
-                            [kb : i64 (array-ref kill-block holder)]
+                            [kb : i64
+                              (cast (array-ref kill-block holder) : i64)]
                             (if (> kb 0)
                               (set!
                                 (array-ref block-flags (- kb 1))
@@ -3250,7 +3269,7 @@
             loan-next
             reissued
             block-flags
-            (ownership-pick multi-kill-holder? 28 12)
+            (cast (ownership-pick multi-kill-holder? 28 12) : u8)
             has-reborrow?))))))
 
 ;; The reborrows of each loan in increasing index order: `children` holds the
@@ -3370,15 +3389,15 @@
   (let
     [loans : i64 (array-length body.loans)]
     [point : i64 (+ offset instruction)]
-    [source : i64 (array-ref demands.point-source point)]
-    [run : i64 (array-ref demands.point-run point)]
+    [source : i64 (cast (array-ref demands.point-source point) : i64)]
+    [run : i64 (cast (array-ref demands.point-run point) : i64)]
     [instructions : (& body (__tl_dyn-array OwnershipInstruction))
       (& (array-ref body.blocks block).instructions)]
     [p : i64
       (-
         (array-ref
           demands.holder-first
-          (- (array-ref demands.point-kill point) 1))
+          (- (cast (array-ref demands.point-kill point) : i64) 1))
         1)]
     (while (>= p 0)
       (unless (ownership-charge! work limit 1) (return false))
@@ -3651,7 +3670,8 @@
               (when
                 has-pairs?
                 (let
-                  [kill1 : i64 (array-ref demands.point-kill point)]
+                  [kill1 : i64
+                    (cast (array-ref demands.point-kill point) : i64)]
                   (when
                     (and
                       (> kill1 0)
