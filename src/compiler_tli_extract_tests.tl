@@ -369,6 +369,127 @@
         1
         "macro parameter preserved"))))
 
+(define (extract-assert-arena-mask
+  [row : (& row tli.TliModuleRecord)]
+  [name : (& str)]
+  [mask : i64]) : unit
+  (test.assert-i64-eq
+    (extract-fixture-fn row name).summary.arena-arg-store-mask
+    mask
+    (string.copy name)))
+
+(test
+  tli-fnflow-match
+  (let
+    [row : tli.TliModuleRecord
+      (extract-fixture-module
+        "(module fixture)
+(defenum Gate (f) (Skip))
+(define (known [f : (-> unit)] [gate : Gate]) : unit
+  (match gate [f (with-arena phase (f))] [Skip unit]))
+(define (nested [f : (-> unit)] [gate : Gate]) : unit
+  (match (let [g gate] g) [f (with-arena phase (f))] [Skip unit]))
+(define (bound [g : (-> unit)]) : unit
+  (match (let [h g] h) [f (with-arena phase (f))]))
+")]
+    (extract-assert-arena-mask (& row) "known" 1)
+    (extract-assert-arena-mask (& row) "nested" 1)
+    (extract-assert-arena-mask (& row) "bound" 1)))
+
+(test
+  tli-fnflow-loop
+  (let
+    [row : tli.TliModuleRecord
+      (extract-fixture-module
+        "(module fixture)
+(define (repeat [a : (-> unit)] [b : (-> unit)] [more : bool]) : unit
+  (let [f a] (while more (with-arena phase (f)) (set! f b))))
+(define (reset [a : (-> unit)] [b : (-> unit)] [more : bool]) : unit
+  (while more (let [f a] (with-arena phase (f)) (set! f b))))
+(define (condition [a : (-> unit)] [b : (-> unit)] [more : bool]) : unit
+  (let [f a] [g a]
+    (while (begin (with-arena phase (f)) more)
+      (set! f g)
+      (while more (set! g b)))))
+")]
+    (extract-assert-arena-mask (& row) "repeat" 3)
+    (extract-assert-arena-mask (& row) "reset" 1)
+    (extract-assert-arena-mask (& row) "condition" 3)))
+
+(test
+  tli-fnflow-try
+  (let
+    [row : tli.TliModuleRecord
+      (extract-fixture-module
+        "(module fixture)
+(defenum Task (OkTask i64) (ErrTask (-> unit)))
+(defenum Action (OkAction (-> unit)) (ErrAction i64))
+(define (relay [task : Task]) : Task (try task) (OkTask 1))
+(define (invoke [task : Task]) : unit
+  (match (relay task) [(ErrTask f) (with-arena phase (f))] [_ unit]))
+(define (success [action : Action]) : Action
+  (let [f (try action)] (with-arena phase (f)) (ErrAction 1)))
+(define (discard [action : Action]) : Action (try action) (ErrAction 1))
+")]
+    (extract-assert-arena-mask (& row) "invoke" 1)
+    (extract-assert-arena-mask (& row) "success" 1)
+    (extract-assert-arena-mask (& row) "discard" 0)))
+
+(test
+  tli-fnflow-lambda
+  (let
+    [row : tli.TliModuleRecord
+      (extract-fixture-module
+        "(module fixture)
+(define (run [cb : (-> unit)]) : unit (cb))
+(define (ignore [cb : (-> unit)]) : unit unit)
+(define (pass [cb : (-> unit)]) : (-> unit) cb)
+(define (via-result [f : (-> unit)]) : unit
+  (let [cb (pass (lambda () : unit (with-arena phase (f))))] (cb)))
+(define (separate [f : (-> unit)]) : unit
+  (let [cb (lambda () : unit (with-arena phase (f)))]
+       [other (lambda () : unit (f))]
+    (other)))
+(define (dormant [f : (-> unit)]) : unit
+  (let [cb (lambda () : unit (with-arena phase (f)))] (f)))
+(define (active [f : (-> unit)]) : unit
+  (let [cb (lambda () : unit (with-arena phase (f)))] [alias cb] (alias)))
+(define (forward [f : (-> unit)]) : unit
+  (let [cb (lambda () : unit (with-arena phase (f)))] (run cb)))
+(unsafe (define (erase [entry : (-> unit)]) : i64 (unsafe (cast entry : i64))))
+(define (handoff [f : (-> unit)]) : i64
+  (unsafe (erase (lambda () : unit (with-arena phase (f))))))
+(define (ignored [f : (-> unit)]) : unit
+  (ignore (lambda () : unit (with-arena phase (f)))))
+")]
+    (extract-assert-arena-mask (& row) "dormant" 0)
+    (extract-assert-arena-mask (& row) "active" 1)
+    (extract-assert-arena-mask (& row) "forward" 1)
+    (extract-assert-arena-mask (& row) "via-result" 1)
+    (extract-assert-arena-mask (& row) "separate" 0)
+    (extract-assert-arena-mask (& row) "handoff" 1)
+    (extract-assert-arena-mask (& row) "ignored" 0)))
+
+(test
+  tli-fnflow-lambda-store
+  (let
+    [row : tli.TliModuleRecord
+      (extract-fixture-module
+        "(module fixture)
+(define (noop [x : i64]) : unit unit)
+(define slot : (-> i64 unit) noop)
+(define (call-slot) : unit (with-arena phase (slot 1)))
+(define (numeric [f : (-> i64 unit)]) : i64
+  (unsafe (cast (ptr->int (ptr-addr-of f)) : i64)))
+(define (dormant [f : (-> i64 unit)]) : unit
+  (let [cb (lambda () : unit (set! slot f))] (f 1)))
+(define (active [f : (-> i64 unit)]) : unit
+  (let [cb (lambda () : unit (set! slot f))] (cb)))
+")]
+    (extract-assert-arena-mask (& row) "numeric" 0)
+    (extract-assert-arena-mask (& row) "dormant" 0)
+    (extract-assert-arena-mask (& row) "active" 1)))
+
 (test
   tli-cleanup-symbols-use-defining-module
   (let
