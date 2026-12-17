@@ -23738,6 +23738,100 @@
             (set! (array-ref st.spilled v) true)))))
     xocc))
 
+(define (reg-lr-value-index
+  [st : (& st CompilerRegLoopOcc)]
+  [occ : (& occ CompilerRegGreedyOccupancy)]
+  [val : (& ir.CompilerIrValue)]) : i64
+  (match val
+    [(Var v) (reg-lr-pool-reg-index st occ v)]
+    [_ -1]))
+
+;; A loop result can gain a register after coalescing, or its longer range
+;; can have constraints that kept a short operand out of its class. Extend
+;; the result's home backwards over a dying LHS only when that space is free.
+;; Keep the producer's existing ties and never displace another resident.
+(define (reg-lr-try-tie!
+  [st : (&mut st CompilerRegLoopOcc)]
+  [occ : (&mut occ CompilerRegGreedyOccupancy)]
+  [p : (& p CompilerRegPlanPrepared)]
+  [intervals : (& intervals CompilerRegIntervalIndex)]
+  [no-ev : (&mut no-ev (__tl_dyn-array bool))]
+  [is : (& is ir.CompilerIrInstrSeq)]
+  [base : i64]
+  [weight : i64]
+  [i : i64]) : unit
+  (match (ir.compiler-ir-instr-seq-borrow is i)
+    [(BinOp d op (Var v) rhs ty)
+      (unless
+        (and
+          (>= d 0)
+          (< d st.threshold)
+          (>= v 0)
+          (< v st.threshold)
+          (array-ref st.homed v)
+          (not (array-ref st.taken v))
+          (not (array-ref st.parked v))
+          (not (array-ref st.shadowed v))
+          (= (array-ref st.c-root v) v)
+          (= (array-ref st.c-head v) v)
+          (< (array-ref st.c-next v) 0)
+          (not (array-ref st.is-param-root v))
+          (not (live.compiler-live-set-contains? (& p.storage-identity-vars) v))
+          (= (array-ref p.spill-raw.raw v) (* 2 weight))
+          (compiler-reg-binop-destructive-tie? op)
+          (not (compiler-reg-clobber-binop-shift? op rhs ty))
+          ;; An integer add can already use LEA with a distinct destination.
+          (match op
+            [(Add) st.is-xmm?]
+            [_ true]))
+        (return unit))
+      (let
+        [r (reg-lr-pool-reg-index st occ d)]
+        [old (reg-lr-pool-reg-index st occ v)]
+        (when
+          (or
+            (< r 0)
+            (= r old)
+            (= r (reg-lr-value-index st occ rhs))
+            (array-ref st.parked d)
+            (array-ref st.shadowed d)
+            (!= (array-ref occ.live-union-coarse r) 0))
+          (return unit))
+        ;; Both mentions must be in this block: the raw weight above is
+        ;; exactly one definition and one use. The half-open range ends at
+        ;; the consumer, so a live-out or phi-edge use cannot qualify.
+        (let
+          [segs (compiler-reg-live-union-var-segments occ v)]
+          (when (!= segs.len 1) (return unit))
+          (let
+            [seg (compiler-reg-interval-seq-ref (& segs) 0)]
+            [j (/ (- seg.start base) 2)]
+            (unless
+              (and (>= seg.start base) (< j i) (= seg.end (+ base (* 2 i))))
+              (return unit))
+            (match (ir.compiler-ir-instr-seq-borrow is j)
+              [(BinOp src prev l rr t)
+                (let
+                  [left (reg-lr-value-index st occ l)]
+                  [right (reg-lr-value-index st occ rr)]
+                  (when
+                    (and
+                      (= src v)
+                      (compiler-reg-binop-destructive-tie? prev)
+                      (not (compiler-reg-clobber-binop-shift? prev rr t))
+                      (!= old left)
+                      (!= old right)
+                      (!= r right)
+                      (=
+                        (bit-and
+                          (reg-lr-var-forbidden-mask st p intervals v)
+                          (reg-lr-reg-bit (array-ref st.regs r)))
+                        0)
+                      (not (compiler-reg-live-union-interferes? occ r (& segs))))
+                    (reg-lr-commit-whole-promote! st occ no-ev v r)))]
+              [_ unit]))))]
+    [_ unit]))
+
 (define (compiler-reg-loop-region-pass-occupancy!
   [tsb : i64]
   [abi : cabi.CompilerRegTargetAbi]
@@ -23995,7 +24089,28 @@
                                   no-ev
                                   (array-ref order oi)
                                   gen
-                                  mode))))))))
+                                  mode)))
+                            (for [b (iterator.range 0 bcount)]
+                              (when
+                                (> (array-ref depths b) 0)
+                                (let
+                                  [is
+                                    (compiler-reg-loop-park-block-instrs
+                                      (& seq)
+                                      b)]
+                                  (for [i (iterator.range 1 is.len)]
+                                    (reg-lr-try-tie!
+                                      (&mut st)
+                                      (if (= bank 0)
+                                        (&mut (deref occ))
+                                        (&mut xocc))
+                                      prepared
+                                      interval-index
+                                      no-ev
+                                      (& is)
+                                      (array-ref blk-points b)
+                                      (array-ref prepared.spill-raw.weights b)
+                                      i))))))))))
                   st.edit))))))]))
 
 (define (compiler-reg-call-region-root

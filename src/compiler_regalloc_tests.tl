@@ -23085,6 +23085,135 @@
 
 (cfg
   test
+  (define (test-loop-tie-home
+    [f : (& ir.CompilerIrFunction)]
+    [old : i64]
+    [target : i64]
+    [middle : i64]) : i64
+    ;; Start with two separate homes and a live-through spill. The temporary
+    ;; %5 must be able to occupy %7's register for its entire range.
+    (let
+      [n
+        (match f
+          [(Function _ _ _ count _ _ _) count])]
+      [a (reg.compiler-reg-assignment-table-make n)]
+      (set! a (reg.compiler-reg-assignment-table-insert a 2 (Spill -24)))
+      (set! a (reg.compiler-reg-assignment-table-insert a 5 (Register old)))
+      (set! a (reg.compiler-reg-assignment-table-insert a 6 (Register middle)))
+      (set! a (reg.compiler-reg-assignment-table-insert a 7 (Register target)))
+      (let
+        [s (test-lr-run-on-assignments f a false)]
+        (match (& s)
+          [(Split out _ p _ _)
+            (test.assert-true
+              (test-rewritten-ir-no-interference? out p)
+              "late ties preserve interference on the rewritten loop")
+            (let
+              [homes (reg.compiler-reg-plan-assignments p)]
+              (test.assert-i64-eq
+                (reg.compiler-reg-assignment-table-reg-or-neg1 homes 7)
+                target
+                "the destination keeps its home")
+              (reg.compiler-reg-assignment-table-reg-or-neg1 homes 5))])))))
+
+(cfg
+  test
+  (test
+    regalloc-loop-tie-free-and-fixed-homes
+    (let
+      [f
+        (irt.func
+          "function @loop_tie(x=%0:i64, n=%1:i64) -> i64 vars 9 {
+           entry:
+             %2 = add %0, 3 : i64
+             jump head
+           head:
+             %3 = phi [%0, entry], [%7, body] : i64
+             %4 = lt %3, %1 : i64
+             branch %4, body, exit
+           body:
+             %5 = mul %3, 11 : i64
+             %6 = shl %0, %1 : i64
+             bounds_check 0, %6 message \"check\"
+             %7 = sub %5, %0 : i64
+             jump head
+           exit:
+             %8 = add %2, %3 : i64
+             return %8
+           }")]
+      [old cabi.compiler-reg-id-r12]
+      [free cabi.compiler-reg-id-r10]
+      [other cabi.compiler-reg-id-r11]
+      (test.assert-i64-eq
+        (test-loop-tie-home (& f) old free other)
+        free
+        "a dying product can use the subtraction's home")
+      (test.assert-i64-eq
+        (test-loop-tie-home (& f) old free free)
+        old
+        "the shift result occupies that home between definition and use")
+      (test.assert-i64-eq
+        (test-loop-tie-home (& f) old cabi.compiler-reg-id-rcx other)
+        old
+        "the count clobbers rcx even when no value has that home"))))
+
+(cfg
+  test
+  (test
+    regalloc-loop-tie-float-and-phi-edge
+    (let
+      [free
+        (irt.func
+          "function @loop_float(x=%0:f32, more=%1:bool) -> f32 vars 9 {
+           entry:
+             %2 = mov float-bits:0 : f32
+             jump head
+           head:
+             %3 = phi [%0, entry], [%7, body] : f32
+             branch %1, body, exit
+           body:
+             %5 = mul %3, %0 : f32
+             %6 = mul %0, %0 : f32
+             %7 = sub %5, %6 : f32
+             jump head
+           exit:
+             %8 = add %2, %3 : f32
+             return %8
+           }")]
+      [edge
+        (irt.func
+          "function @loop_edge(x=%0:f32, more=%1:bool) -> f32 vars 10 {
+           entry:
+             %2 = mov float-bits:0 : f32
+             jump head
+           head:
+             %3 = phi [%0, entry], [%7, body] : f32
+             %4 = phi [%0, entry], [%5, body] : f32
+             branch %1, body, exit
+           body:
+             %5 = mul %3, %0 : f32
+             %6 = mul %0, %4 : f32
+             %7 = sub %5, %6 : f32
+             jump head
+           exit:
+             %8 = add %2, %3 : f32
+             %9 = sub %8, %4 : f32
+             return %9
+           }")]
+      [old (cabi.compiler-abi-xmm-register-id 3)]
+      [other (cabi.compiler-abi-xmm-register-id 4)]
+      [target (cabi.compiler-abi-xmm-register-id 5)]
+      (test.assert-i64-eq
+        (test-loop-tie-home (& free) old target other)
+        target
+        "the scalar product and difference share an XMM home")
+      (test.assert-i64-eq
+        (test-loop-tie-home (& edge) old target other)
+        old
+        "a product used on the backedge must survive the subtraction"))))
+
+(cfg
+  test
   (test
     regalloc-loop-region-xmm-call-free-shadow-and-origins
     ;; Call-spanning spilled f32 is rescued into a caller-saved XMM register
