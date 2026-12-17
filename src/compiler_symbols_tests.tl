@@ -2766,6 +2766,59 @@
             "symbols: selected value or type alias lost to a bare alias")))]
     [(Err message) (io.panic message)]))
 
+(define (compiler-symbol-map-presence-filter-ok?) : bool
+  (let
+    [small : csym.CompilerSymbolMap
+      (csym.compiler-symbol-map-with-capacity 2048)]
+    [direct : csym.CompilerSymbolMap
+      (csym.compiler-symbol-map-with-capacity 4096)]
+    [map : csym.CompilerSymbolMap (csym.compiler-symbol-map-with-capacity 4)]
+    (csym.compiler-symbol-map-put! (&mut small) 3 7)
+    (csym.compiler-symbol-map-put! (&mut direct) 123 456)
+    (for [index (iterator.range 0 3073)]
+      (csym.compiler-symbol-map-put! (&mut map) index (+ index 1000)))
+    (let
+      [ok : bool
+        (and
+          (ptr-null? small.presence)
+          (not (ptr-null? direct.presence))
+          (not (ptr-null? map.presence))
+          (= (array-length map.slots) 16384)
+          (= (csym.compiler-symbol-map-lookup-handle-id (& small) 3) 7)
+          (= (csym.compiler-symbol-map-lookup-handle-id (& direct) 123) 456)
+          (=
+            (csym.compiler-symbol-map-lookup-handle-id (& direct) 124)
+            (csym.compiler-symbol-map-missing-handle)))]
+      (unless ok (return false))
+      (for [index (iterator.range 0 3073)]
+        (unless
+          (=
+            (csym.compiler-symbol-map-lookup-handle-id (& map) index)
+            (+ index 1000))
+          (return false)))
+      (for [index (iterator.range 100000 100100)]
+        (unless
+          (=
+            (csym.compiler-symbol-map-lookup-handle-id (& map) index)
+            (csym.compiler-symbol-map-missing-handle))
+          (return false)))
+      (unless
+        (csym.compiler-symbol-map-put-if-absent! (&mut map) 200000 777)
+        (return false))
+      (csym.compiler-symbol-map-put! (&mut map) 0 999)
+      (and
+        (= (csym.compiler-symbol-map-lookup-handle-id (& map) 200000) 777)
+        (= (csym.compiler-symbol-map-lookup-handle-id (& map) 0) 999)
+        (= (csym.compiler-symbol-map-lookup-handle-id (& map) 3072) 4072)
+        (not (csym.compiler-symbol-map-put-if-absent! (&mut map) 200000 778))
+        (= (csym.compiler-symbol-map-lookup-handle-id (& map) 200000) 777)))))
+
+(test
+  compiler-symbol-map-presence-filter
+  (unless
+    (compiler-symbol-map-presence-filter-ok?)
+    (io.panic "symbols: map presence filter lost a key or kept a miss")))
+
 (define (compiler-symbols-self-test) : i64
   (cbi.compiler-builtin-refresh!)
   (compiler-symbols-selected-macro-alias-check!)
@@ -2834,6 +2887,7 @@
                     (compiler-symbols-duplicate-macro-ok?)
                     (compiler-symbols-value-macro-namespace-ok?)
                     (compiler-symbol-map-structure-ok?)
+                    (compiler-symbol-map-presence-filter-ok?)
                     (compiler-symbols-dotted-variant-id-paths-ok?)
                     (compiler-symbols-dotted-suffix-owner-module-id-ok?)
                     (compiler-symbols-module-id-identity-ok?)

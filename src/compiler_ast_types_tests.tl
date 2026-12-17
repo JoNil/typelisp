@@ -1611,3 +1611,225 @@
     (unless
       (compiler-ast-decl-unwrapped-ref-ok?)
       (io.panic "borrowed AstDecl unwrap disagreed with expected decl kind"))))
+
+(define (ast-type-node-pool-test-list-index-capacity
+  [pool : (& pool ast.AstTypeNodePoolState)]) : i64
+  (unsafe
+    (deref (ast-type-node-pool-test-cursor pool)).list-index-capacity))
+
+(define (ast-type-node-pool-test-list-index-slot
+  [pool : (& pool ast.AstTypeNodePoolState)]
+  [index : i64]) : i64
+  (unsafe
+    (ptr-read
+      (ptr-offset
+        (deref (ast-type-node-pool-test-cursor pool)).list-index
+        index))))
+
+(define (ast-test-list1 [value : i64]) : (__tl_dyn-array i64)
+  (__tl_make-array value))
+
+(define (ast-test-list1-hash [value : i64]) : i64
+  (let
+    [items : (__tl_dyn-array i64) (ast-test-list1 value)]
+    (ast.ast-type-pool-list-hash
+      (unsafe
+        (ptr-cast (__tl_array-data items) : (Ptr i64)))
+      1)))
+
+(define (ast-type-dedup-table-tags-ok? [pools : ast.AstNodePoolContext]) : bool
+  (let
+    [state : ast.AstTypeNodePoolState
+      (ast.ast-type-pool-cell-read pools.type-pool)]
+    [capacity : i64 (ast-type-node-pool-test-dedup-capacity (& state))]
+    (for [index (iterator.range 0 capacity)]
+      (let
+        [slot : i64 (ast-type-node-pool-test-dedup-slot (& state) index)]
+        (unless
+          (= slot 0)
+          (let
+            [row-id : i64 (- (bit-and slot 4294967295) 1)]
+            [node : ast.AstType
+              (ast.ast-node-pool-context-type-get (& pools) row-id)]
+            [hash : i64 (ast.ty-node-dedup-hash (& node))]
+            (unless
+              (= (bit-and slot -4294967296) (bit-and hash -4294967296))
+              (return false))))))
+    true))
+
+(define (compiler-ast-type-dedup-hash-tags-smoke?) : bool
+  (let
+    [pools : ast.AstNodePoolContext
+      (ast.ast-node-pool-context-new-with-capacities 8 8)]
+    [n0 : ast.AstType (Var 0)]
+    [n1 : ast.AstType (Var 131072)]
+    [n2 : ast.AstType (Var 4294967296)]
+    [h0 : i64 (ast.ty-node-dedup-hash (& n0))]
+    [h1 : i64 (ast.ty-node-dedup-hash (& n1))]
+    [h2 : i64 (ast.ty-node-dedup-hash (& n2))]
+    [id0 : i64 (ast.ast-node-pool-context-type-push pools n0)]
+    [id1 : i64 (ast.ast-node-pool-context-type-push pools n1)]
+    [id2 : i64 (ast.ast-node-pool-context-type-push pools n2)]
+    [state : ast.AstTypeNodePoolState
+      (ast.ast-type-pool-cell-read pools.type-pool)]
+    [capacity : i64 (ast-type-node-pool-test-dedup-capacity (& state))]
+    [mask : i64 (- capacity 1)]
+    [slot0 : i64 (ast.ty-node-dedup-slot-index h0 mask)]
+    [raw0 : i64 (ast-type-node-pool-test-dedup-slot (& state) slot0)]
+    [raw1 : i64
+      (ast-type-node-pool-test-dedup-slot (& state) (bit-and (+ slot0 1) mask))]
+    [raw2 : i64
+      (ast-type-node-pool-test-dedup-slot (& state) (bit-and (+ slot0 2) mask))]
+    [pool2 : ast.AstNodePoolContext
+      (ast.ast-node-pool-context-new-with-capacities 8 8)]
+    [small-state : ast.AstTypeNodePoolState
+      (ast.ast-type-pool-cell-read pool2.type-pool)]
+    [_small-cap : unit
+      (ast-type-node-pool-test-set-dedup-capacity! (& small-state) 8)]
+    [small0 : i64 (ast.ast-node-pool-context-type-push pool2 n0)]
+    [small1 : i64 (ast.ast-node-pool-context-type-push pool2 n1)]
+    [small2 : i64 (ast.ast-node-pool-context-type-push pool2 n2)]
+    [_extra : unit
+      (for [i (iterator.range 1 12)]
+        (ast.ast-node-pool-context-type-push pool2 (Var i)))]
+    [grown-state : ast.AstTypeNodePoolState
+      (ast.ast-type-pool-cell-read pool2.type-pool)]
+    [grown-cap : i64 (ast-type-node-pool-test-dedup-capacity (& grown-state))]
+    [rehash-ok : bool
+      (and
+        (= (ast.ast-node-pool-context-type-push pool2 n0) small0)
+        (= (ast.ast-node-pool-context-type-push pool2 n1) small1)
+        (= (ast.ast-node-pool-context-type-push pool2 n2) small2)
+        (> grown-cap 8)
+        (ast-type-dedup-table-tags-ok? pool2))]
+    (for [i (iterator.range 1 12)]
+      (unless
+        (= (ast.ast-node-pool-context-type-push pool2 (Var i)) (+ i 2))
+        (set! rehash-ok false)))
+    (and
+      (= id0 0)
+      (= id1 1)
+      (= id2 2)
+      (= (bit-and raw0 4294967295) 1)
+      (= (bit-and raw1 4294967295) 2)
+      (= (bit-and raw2 4294967295) 3)
+      (= (bit-and raw0 -4294967296) (bit-and raw1 -4294967296))
+      (= (bit-and raw0 -4294967296) (bit-and h0 -4294967296))
+      (!= (bit-and raw0 -4294967296) (bit-and raw2 -4294967296))
+      (= (bit-and raw2 -4294967296) (bit-and h2 -4294967296))
+      (= (ast.ast-node-pool-context-type-push pools n0) id0)
+      (= (ast.ast-node-pool-context-type-push pools n1) id1)
+      (= (ast.ast-node-pool-context-type-push pools n2) id2)
+      (= (ast.ast-node-pool-context-type-len pools) 3)
+      (= (ast.ast-node-pool-context-type-push pool2 n0) small0)
+      (= (ast.ast-node-pool-context-type-push pool2 n1) small1)
+      (= (ast.ast-node-pool-context-type-push pool2 n2) small2)
+      rehash-ok
+      ;; Keep unused hash variables live on every colliding pair.
+      (!= h0 h1)
+      (!= h0 h2))))
+
+(define (ast-test-list-index-entry-has-tag?
+  [pool : (& pool ast.AstTypeNodePoolState)]
+  [hash : i64]
+  [id : i64]) : bool
+  (let
+    [capacity : i64 (ast-type-node-pool-test-list-index-capacity pool)]
+    [mask : i64 (- capacity 1)]
+    [slot : i64 (ast.ty-node-dedup-slot-index hash mask)]
+    (for [step (iterator.range 0 capacity)]
+      (let
+        [entry : i64 (ast-type-node-pool-test-list-index-slot pool slot)]
+        (cond
+          [(= entry 0) (return false)]
+          [(= (bit-and entry 4294967295) id)
+            (return (= (bit-and entry -4294967296) (bit-and hash -4294967296)))]
+          [else (set! slot (bit-and (+ slot 1) mask))])))
+    false))
+
+(define (compiler-ast-type-list-intern-hash-tags-smoke?) : bool
+  (let
+    [pool : ast.AstTypeNodePoolState (ast.ast-type-node-pool-state-create 8)]
+    [cell : u64 pool.revision-cell]
+    [a : (__tl_dyn-array i64) (ast-test-list1 10)]
+    [b : (__tl_dyn-array i64) (ast-test-list1 74)]
+    [c : (__tl_dyn-array i64) (ast-test-list1 4294967306)]
+    [id-a : i64 (ast.ast-type-pool-list-intern! cell (& a) 1)]
+    [id-b : i64 (ast.ast-type-pool-list-intern! cell (& b) 1)]
+    [id-c : i64 (ast.ast-type-pool-list-intern! cell (& c) 1)]
+    [h-a : i64 (ast-test-list1-hash 10)]
+    [h-b : i64 (ast-test-list1-hash 74)]
+    [h-c : i64 (ast-test-list1-hash 4294967306)]
+    [initial-cap : i64 (ast-type-node-pool-test-list-index-capacity (& pool))]
+    [initial-slot : i64 (ast.ty-node-dedup-slot-index h-a (- initial-cap 1))]
+    [raw-a : i64
+      (ast-type-node-pool-test-list-index-slot (& pool) initial-slot)]
+    [raw-b : i64
+      (ast-type-node-pool-test-list-index-slot
+        (& pool)
+        (bit-and (+ initial-slot 1) (- initial-cap 1)))]
+    [raw-c : i64
+      (ast-type-node-pool-test-list-index-slot
+        (& pool)
+        (bit-and (+ initial-slot 2) (- initial-cap 1)))]
+    [extra-ids : (__tl_dyn-array i64) (__tl_make-array i64 40)]
+    [ok : bool
+      (and
+        (= id-a 1)
+        (= id-b 3)
+        (= id-c 5)
+        (= initial-cap 64)
+        (= (bit-and raw-a 4294967295) id-a)
+        (= (bit-and raw-b 4294967295) id-b)
+        (= (bit-and raw-c 4294967295) id-c)
+        (= (bit-and raw-a -4294967296) (bit-and raw-b -4294967296))
+        (= (bit-and raw-a -4294967296) (bit-and h-a -4294967296))
+        (!= (bit-and raw-a -4294967296) (bit-and raw-c -4294967296))
+        (= (bit-and raw-c -4294967296) (bit-and h-c -4294967296))
+        (= (ast.ast-type-pool-list-intern! cell (& a) 1) id-a)
+        (= (ast.ast-type-pool-list-intern! cell (& b) 1) id-b)
+        (= (ast.ast-type-pool-list-intern! cell (& c) 1) id-c))]
+    (for [i (iterator.range 0 40)]
+      (let
+        [items : (__tl_dyn-array i64) (ast-test-list1 (+ 1000 i))]
+        (set!
+          (array-ref extra-ids i)
+          (ast.ast-type-pool-list-intern! cell (& items) 1))))
+    (let
+      [grown-cap : i64 (ast-type-node-pool-test-list-index-capacity (& pool))]
+      (unless
+        (and
+          (= grown-cap 128)
+          (ast-test-list-index-entry-has-tag? (& pool) h-a id-a)
+          (ast-test-list-index-entry-has-tag? (& pool) h-c id-c))
+        (set! ok false)))
+    (for [i (iterator.range 0 40)]
+      (let
+        [items : (__tl_dyn-array i64) (ast-test-list1 (+ 1000 i))]
+        (unless
+          (=
+            (ast.ast-type-pool-list-intern! cell (& items) 1)
+            (array-ref extra-ids i))
+          (set! ok false))))
+    (and
+      ok
+      (!= h-a h-b)
+      (!= h-a h-c)
+      (= (ast.ast-type-pool-list-intern! cell (& a) 1) id-a)
+      (= (ast.ast-type-pool-list-intern! cell (& c) 1) id-c))))
+
+(cfg
+  test
+  (test
+    compiler-ast-type-dedup-hash-tags
+    (unless
+      (compiler-ast-type-dedup-hash-tags-smoke?)
+      (io.panic "type dedup hash tags lost a collision or a rehash"))))
+
+(cfg
+  test
+  (test
+    compiler-ast-type-list-intern-hash-tags
+    (unless
+      (compiler-ast-type-list-intern-hash-tags-smoke?)
+      (io.panic "type list intern hash tags lost a collision or a rehash"))))

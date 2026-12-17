@@ -29,7 +29,8 @@
   (len i64)
   (owner u64)
   ;; Read-only aliases share this cell. A copied count cannot hide a mutation.
-  (revision (Box u64)))
+  (revision (Box u64))
+  (presence (MutPtr u64)))
 
 (defstruct CompilerSymbolMapRevision
   (owner u64)
@@ -422,7 +423,10 @@
       shift
       0
       (compiler-symbol-map-new-owner!)
-      (box (cast 1 : u64)))))
+      (box (cast 1 : u64))
+      (if (>= capacity 4096)
+        (compiler-symbol-map-presence-new)
+        (ptr-null : (MutPtr u64))))))
 
 (define (compiler-symbol-map-empty) : CompilerSymbolMap
   (compiler-symbol-map-with-capacity 256))
@@ -430,21 +434,35 @@
 (define (compiler-symbol-map-missing-handle) : i64
   -1)
 
-(defmacro (compiler-symbol-map-first-slot
-  [key : Expr]
-  [capacity : Expr]
-  [shift : Expr]) : i64
+(define (compiler-symbol-map-presence-new) : (MutPtr u64)
+  (unsafe
+    (ptr-cast (__tl_array-data (__tl_make-array u64 2048)) : (MutPtr u64))))
+
+(define (compiler-symbol-map-presence-add!
+  [presence : (MutPtr u64)]
+  [product : u64]) : unit
+  (when
+    (not (ptr-null? presence))
+    (let
+      [bit : i64 (cast (shr product (cast 47 : u64)) : i64)]
+      (unsafe
+        (ptr-write!
+          (ptr-offset presence (shr bit 6))
+          (bit-or
+            (ptr-read (ptr-offset presence (shr bit 6)))
+            (shl (cast 1 : u64) (cast (bit-and bit 63) : u64))))))))
+
+(defmacro (symbol-map-slot [product : Expr] [mask : Expr] [shift : Expr]) : i64
+  `(bit-and (cast (shr ,product (cast ,shift : u64)) : i64) ,mask))
+
+(defmacro (compiler-symbol-map-key-product [key : Expr]) : u64
   `(let
     ;; Opaque structural handles and direct name IDs are both session-stable
-    ;; integers. Fold high owner bits, then take the top log2(capacity) bits of
-    ;; the Fibonacci product so adjacent keys spread across probe slots.
+    ;; integers. Fold high owner bits, then Fibonacci-multiply so adjacent keys
+    ;; spread across probe slots and the top 17 bits index the presence filter.
     [k : i64 ,key]
     [folded : i64 (bit-xor k (bit-xor (shr k 17) (shr k 34)))]
-    (bit-and
-      (cast
-        (shr (cast (* folded -7046029254386353131) : u64) (cast ,shift : u64))
-        : i64)
-      (- ,capacity 1))))
+    (cast (* folded -7046029254386353131) : u64)))
 
 (define (compiler-symbol-map-lookup-handle-id
   [map : (& map CompilerSymbolMap)]
@@ -461,9 +479,21 @@
           (unsafe
             (ptr-cast (__tl_array-data slots) : (Ptr i64)))]
         [encoded : i64 (+ key 1)]
-        [slot : i64 (compiler-symbol-map-first-slot key capacity map.shift)]
+        [product : u64 (compiler-symbol-map-key-product key)]
         [mask : i64 (- capacity 1)]
+        [slot : i64 (symbol-map-slot product mask map.shift)]
         [at : i64 (shl slot 1)]
+        [bit : i64 (cast (shr product (cast 47 : u64)) : i64)]
+        (when
+          (and
+            (not (ptr-null? map.presence))
+            (unsafe
+              (=
+                (bit-and
+                  (ptr-read (ptr-offset map.presence (shr bit 6)))
+                  (shl (cast 1 : u64) (cast (bit-and bit 63) : u64)))
+                (cast 0 : u64))))
+          (return (compiler-symbol-map-missing-handle)))
         ;; Put grows before occupied slots reach 75%, so every table always
         ;; contains an empty slot. Probing therefore terminates on zero without
         ;; a redundant full-capacity counter in this hot loop.
@@ -495,7 +525,8 @@
     [capacity : i64 (shr (array-length slots) 1)]
     [mask : i64 (- capacity 1)]
     [encoded : i64 (+ key 1)]
-    [slot : i64 (compiler-symbol-map-first-slot key capacity map.shift)]
+    [product : u64 (compiler-symbol-map-key-product key)]
+    [slot : i64 (symbol-map-slot product mask map.shift)]
     [at : i64 (shl slot 1)]
     (compiler-symbol-map-mutated! map)
     ;; Growth keeps one empty slot in every probe sequence.
@@ -509,6 +540,7 @@
             (unsafe
               (ptr-write! (ptr-offset data at) encoded)
               (ptr-write! (ptr-offset data (+ at 1)) handle))
+            (compiler-symbol-map-presence-add! map.presence product)
             (+= map.len 1)
             (return unit)]
           [(= present encoded)
@@ -540,6 +572,9 @@
         (ptr-cast (__tl_array-data map.slots) : (MutPtr i64)))]
     [copied : i64 0]
     (set! map.shift new-shift)
+    (when
+      (and (>= new-capacity 4096) (ptr-null? map.presence))
+      (set! map.presence (compiler-symbol-map-presence-new)))
     ;; Even an empty reallocation invalidates a captured resolver. Appends
     ;; deliberately invalidate too; no prefix-preservation claim is made.
     (compiler-symbol-map-mutated! map)
@@ -552,11 +587,8 @@
         (when
           (> encoded 0)
           (let
-            [slot : i64
-              (compiler-symbol-map-first-slot
-                (- encoded 1)
-                new-capacity
-                new-shift)]
+            [product : u64 (compiler-symbol-map-key-product (- encoded 1))]
+            [slot : i64 (symbol-map-slot product mask new-shift)]
             [new-at : i64 (shl slot 1)]
             [value : i64
               (unsafe
@@ -570,6 +602,7 @@
             (unsafe
               (ptr-write! (ptr-offset new-data new-at) encoded)
               (ptr-write! (ptr-offset new-data (+ new-at 1)) value))
+            (compiler-symbol-map-presence-add! map.presence product)
             (+= copied 1)))))
     (set! map.len copied)))
 
@@ -589,7 +622,8 @@
           (ptr-cast (__tl_array-data map.slots) : (MutPtr i64)))]
       [mask : i64 (- capacity 1)]
       [encoded : i64 (+ key 1)]
-      [slot : i64 (compiler-symbol-map-first-slot key capacity map.shift)]
+      [product : u64 (compiler-symbol-map-key-product key)]
+      [slot : i64 (symbol-map-slot product mask map.shift)]
       [at : i64 (shl slot 1)]
       (while true
         (let
@@ -602,6 +636,7 @@
               (unsafe
                 (ptr-write! (ptr-offset data at) encoded)
                 (ptr-write! (ptr-offset data (+ at 1)) handle))
+              (compiler-symbol-map-presence-add! map.presence product)
               (+= map.len 1)
               (return true)]
             [(= present encoded) (return false)]
