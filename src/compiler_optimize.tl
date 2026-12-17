@@ -57198,27 +57198,21 @@
   (Some ir.CompilerIrValue i64))
 
 ;; The literal-offset split of one Add/Sub, in either operand order for Add.
-;; `Sub base, MIN` is refused because negating the literal would overflow.
+;; Both the offset and its negation must fit in i64. Sub negates the
+;; literal here, and the range and sign proofs negate negative offsets.
 (define (opt-bounds-dom-affine-parts
   [op : (& ir.CompilerIrBinOp)]
   [lhs : (& ir.CompilerIrValue)]
   [rhs : (& ir.CompilerIrValue)]) : OptBoundsDomOffset
-  (cond
-    [(opt-binop-eq op (& (Add)))
-      (match (opt-affine-var-const lhs rhs)
-        [(Some base offset) (Some (Var base) offset)]
-        [(No) (No)])]
-    [(opt-binop-eq op (& (Sub)))
-      (match lhs
-        [(Var base)
-          (match rhs
-            [(I64 k)
-              (if (= k (- (- 0 9223372036854775807) 1))
-                (No)
-                (Some (Var base) (- 0 k)))]
-            [_ (No)])]
-        [_ (No)])]
-    [else (No)]))
+  (match (opt-affine-var-const lhs rhs)
+    [(No) (No)]
+    [(Some base k)
+      (cond
+        [(= k -9223372036854775808) (No)]
+        [(opt-binop-eq op (& (Add))) (Some (Var base) k)]
+        [(and (opt-binop-eq op (& (Sub))) (opt-value-var? lhs))
+          (Some (Var base) (- 0 k))]
+        [else (No)])]))
 
 ;; Copy resolution plus the same-width reinterpret strip every value identity in
 ;; this pass goes through, so a check operand and a dominating fact speak one
@@ -59070,15 +59064,13 @@
                           [(= offset 0) unit]
                           [(< offset 0)
                             (when
-                              (and
-                                (> offset (- (- 0 9223372036854775807) 1))
-                                (opt-dom-cmp-decided-at?
-                                  env
-                                  id
-                                  cmp-facts
-                                  (& (Ge))
-                                  base
-                                  (& (I64 (- 0 offset)))))
+                              (opt-dom-cmp-decided-at?
+                                env
+                                id
+                                cmp-facts
+                                (& (Ge))
+                                base
+                                (& (I64 (- 0 offset))))
                               (opt-bounds-dom-var-facts-set!
                                 (&mut env.var-facts)
                                 dst
