@@ -12133,3 +12133,158 @@ out:
             (test.assert-true e.found "the loop function emits via -O1 MIR")
             (test.assert-i64-eq e.jmp 0 "no jmp goes back")
             (test.assert-true (>= e.jcc 1) "the back edge is a jcc")))))))
+
+;; A load read once through a same-width Cast is the `xor` operand in memory.
+(test
+  mir-alu-takes-a-cast-load-in-memory
+  (let
+    [src
+      "(define (mix [h : u64] [v : u64]) : u64 (* (bit-xor h v) 1099511628211))
+(define (at [p : (Ptr i64)] [i : i64]) : i64 (unsafe (ptr-read (ptr-offset p i))))
+(define (sum [ks : (Ptr i64)] [vs : (Ptr i64)] [n : i64] [acc : u64]) (:cold) : u64
+  (let [i : i64 0] [h : u64 acc]
+    (while (< i n)
+      (set! h (mix h (cast (at ks i) : u64)))
+      (set! h (mix h (cast (at vs i) : u64)))
+      (set! i (+ i 1)))
+    h))
+(define (main) : i64
+  (let [p : (Array i64 8) (array 3 1 4 1 5 9 2 6)]
+       [q : (Ptr i64) (unsafe (ptr-cast (ptr-addr-of p) : (Ptr i64)))]
+    (cast (% (sum q q 8 7) 251) : i64)))
+"]
+    [u (src-unit (& src) (be_state.CompilerBackendTarget.Linux) 2)]
+    (test.assert-true (>= (unit-fn-frame (& u) "_sum") 0) "sum uses MIR")
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "_sum" mir_obj.mir-op-alu-rm)
+      2
+      "each xor reads its operand in memory")
+    (assert-runs-like-legacy (& src) "234|")))
+
+;; A bool constant moved into the return register for a copied return needs
+;; no `movzbl`: it fits in the low byte.
+(test
+  mir-bool-return-skips-a-known-zero-extension
+  (let
+    [text
+      "function @flag(x=%0 : i64, n=%1 : i64) -> bool vars 7 cold {
+entry:
+  jump head
+head:
+  %2 = phi [0, entry], [%4, next] : i64
+  %3 = eq %2, %0 : i64
+  branch %3, out, next
+next:
+  %4 = add %2, 1 : i64
+  %5 = lt %4, %1 : i64
+  branch %5, head, out
+out:
+  %6 = phi [false, head], [true, next] : bool
+  return %6
+}"]
+    [body
+      "entry:
+  %0 = call flag(3, 2) : bool
+  %1 = call flag(3, 9) : bool
+  %2 = cast %0 : bool to i64
+  %3 = cast %1 : bool to i64
+  %4 = mul %3, 2 : i64
+  %5 = add %2, %4 : i64
+  return %5"]
+    [u (ir-exec-unit (& text) (be_state.CompilerBackendTarget.Linux) 2)]
+    [mir-out (ir-build-run (& text) (& body) true)]
+    [txt-out (ir-build-run (& text) (& body) false)]
+    (test.assert-true (>= (unit-fn-frame (& u) "flag") 0) "flag uses MIR")
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "flag" mir_obj.mir-op-mov-zx)
+      0
+      "no movzbl")
+    (test.assert-true
+      (string.eq (& mir-out) (& txt-out))
+      "the program must match the legacy exit code")
+    (when
+      (cfg linux true false)
+      (test.assert-true (string.eq (& mir-out) "1|") "program exit code"))))
+
+;; The switch index `%4` is set again each round before the loop reads it, so
+;; nothing reads its register after the dispatch, which rebases it in place
+;; (`dec`) rather than in a copy.
+(test
+  mir-switch-rebases-an-index-dead-around-the-loop
+  (let
+    [text
+      "function @hop(x=%0 : i64, n=%1 : i64) -> i64 vars 12 cold {
+entry:
+  jump head
+head:
+  %2 = phi [0, entry], [%9, next] : i64
+  %3 = phi [0, entry], [%8, next] : i64
+  %4 = add %2, %0 : i64
+  %5 = lt %2, %1 : i64
+  branch %5, body, out
+body:
+  switch %4 base 1 [1:a, 2:b, 3:c] default d
+a:
+  %6 = add %3, 3 : i64
+  jump next
+b:
+  %7 = mul %3, 5 : i64
+  jump next
+c:
+  %10 = sub %3, 7 : i64
+  jump next
+d:
+  %11 = add %3, 1 : i64
+  jump next
+next:
+  %8 = phi [%6, a], [%7, b], [%10, c], [%11, d] : i64
+  %9 = add %2, 1 : i64
+  jump head
+out:
+  return %3
+}"]
+    [body "entry:\n  %0 = call hop(1, 9) : i64\n  return %0"]
+    [u (ir-exec-unit (& text) (be_state.CompilerBackendTarget.Linux) 2)]
+    [mir-out (ir-build-run (& text) (& body) true)]
+    [txt-out (ir-build-run (& text) (& body) false)]
+    (test.assert-true (>= (unit-fn-frame (& u) "hop") 0) "hop uses MIR")
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "hop" mir_obj.mir-op-mov-rr)
+      1
+      "the only copy is the result into %rax, not the index")
+    (test.assert-true
+      (string.eq (& mir-out) (& txt-out))
+      "the program must match the legacy exit code")
+    (when
+      (cfg linux true false)
+      (test.assert-true (string.eq (& mir-out) "14|") "program exit code"))))
+
+;; A bounds check compares the loaded length in memory past a Cast of the
+;; index that keeps its register.
+(test
+  mir-bounds-check-compares-a-cast-length-in-memory
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "function @rd(s=%0:(Ptr i64), i=%1:i64) -> u8 vars 9 cold {
+entry:
+  %2 = gep %0, 1 : i64
+  %3 = load %0 : u64
+  %4 = load %2 : i64
+  %5 = cast %1 : i64 to u64
+  %6 = cast %4 : i64 to u64
+  bounds_check %5, %6 message \"ok\"
+  %7 = gep %3, %1 : u8
+  %8 = load %7 : u8
+  return %8
+}"]
+    (for [target
+      (array
+        (be_state.CompilerBackendTarget.Linux)
+        (be_state.CompilerBackendTarget.Windows))]
+      (let
+        [u (ir-exec-unit (& text) target 2)]
+        (test.assert-i64-eq
+          (unit-fn-op-count (& u) "rd" mir_obj.mir-op-cmp-mr)
+          1
+          "the length is compared in memory")))))
