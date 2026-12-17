@@ -2,7 +2,7 @@
 ;; types the checker gives it (#11846, #11942). Each row checks the comptime
 ;; value, the same expression at run time and the expected value; any
 ;; disagreement prints the row and fails the exit.
-(import stdlib.comptime as comptime)
+(import stdlib.comptime)
 (import stdlib.io)
 
 (defmacro (agree [label : Expr] [want : Expr] [e : Expr]) : Expr
