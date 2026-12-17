@@ -787,6 +787,94 @@
     (extract-assert-arena-mask (& dormant) "return-cb" 0)))
 
 (test
+  tli-fnflow-external-precision
+  ;; CFunc calls and local known-function structs under an arena must not widen
+  ;; package-wide external-scoped exports, while indirect external-calling
+  ;; function values, mutable borrows, lambda callback params, and raw pointer
+  ;; reads of function values still widen when called under an arena.
+  (let
+    [clean : tli.TliModuleRecord
+      (extract-fixture-module
+        "(module fixture)
+(define (noop) : unit unit)
+(defstruct Slot (f (-> unit)))
+(define slot : Slot (Slot noop))
+(define (reg [f : (-> unit)]) : unit (set! slot.f f))
+(define (return-cb [f : (-> unit)]) : Slot (Slot f))
+(defstruct CTable (f (CFunc unsafe-non-null (-> i32))))
+(unsafe (define (call-c [t : CTable]) : i32 (unsafe (t.f))))
+(unsafe (define (run-c [t : CTable]) : i32 (with-arena z (unsafe (call-c t)))))
+(define (call-slot [s : (& Slot)]) : unit (s.f))
+(define (run-local-slot) : unit
+  (let [ops : Slot (Slot (lambda () : unit (noop)))]
+    (with-arena z (call-slot (& ops)))))
+(define (run-local-fn) : unit
+  (let [ops : Slot (Slot noop)]
+    (with-arena z (call-slot (& ops)))))
+(define (dormant-lam-param) : unit
+  (let [h : (-> (-> unit) unit) (lambda ([cb : (-> unit)]) : unit (with-arena z (cb)))]
+    unit))
+(unsafe (define (read-scalar [p : (Ptr i64)]) : i64
+  (with-arena z (unsafe (ptr-read p)))))
+")]
+    (extract-assert-arena-mask (& clean) "reg" 0)
+    (extract-assert-arena-mask (& clean) "return-cb" 0))
+  (let
+    [indirect-fire : tli.TliModuleRecord
+      (extract-fixture-module
+        "(module fixture)
+(define (noop) : unit unit)
+(defstruct Slot (f (-> unit)))
+(define slot : Slot (Slot noop))
+(define (reg [f : (-> unit)]) : unit (set! slot.f f))
+(define (call-slot [s : (& Slot)]) : unit (s.f))
+(define (run) : unit
+  (let [ops : Slot (Slot fire)]
+    (with-arena z (call-slot (& ops)))))
+(define (fire) : unit (slot.f))
+")]
+    (extract-assert-arena-mask (& indirect-fire) "reg" 1))
+  (let
+    [mut-borrow : tli.TliModuleRecord
+      (extract-fixture-module
+        "(module fixture)
+(define (noop) : unit unit)
+(defstruct Slot (f (-> unit)))
+(define slot : Slot (Slot noop))
+(define (reg [f : (-> unit)]) : unit (set! slot.f f))
+(define (fill! [s : (&mut Slot)]) : unit (set! (deref s).f slot.f))
+(define (run) : unit
+  (let [ops : Slot (Slot noop)]
+    (fill! (&mut ops))
+    (with-arena z (ops.f))))
+")]
+    (extract-assert-arena-mask (& mut-borrow) "reg" 1))
+  (let
+    [lam-param : tli.TliModuleRecord
+      (extract-fixture-module
+        "(module fixture)
+(define (noop) : unit unit)
+(defstruct Slot (f (-> unit)))
+(define slot : Slot (Slot noop))
+(define (reg [f : (-> unit)]) : unit (set! slot.f f))
+(define (make-runner) : (-> (-> unit) unit)
+  (lambda ([cb : (-> unit)]) : unit (with-arena z (cb))))
+")]
+    (extract-assert-arena-mask (& lam-param) "reg" 1))
+  (let
+    [ptr-fn : tli.TliModuleRecord
+      (extract-fixture-module
+        "(module fixture)
+(define (noop) : unit unit)
+(defstruct Slot (f (-> unit)))
+(define slot : Slot (Slot noop))
+(define (reg [f : (-> unit)]) : unit (set! slot.f f))
+(unsafe (define (call-ptr [p : (Ptr (-> unit))]) : unit
+  (with-arena z ((unsafe (ptr-read p))))))
+")]
+    (extract-assert-arena-mask (& ptr-fn) "reg" 1)))
+
+(test
   tli-fnflow-dispatch
   (let
     [row : tli.TliModuleRecord

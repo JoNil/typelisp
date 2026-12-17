@@ -110886,26 +110886,56 @@
             [local : i64 (tc-fnflow-mask walk binding)]
             (cond
               [(!= local 0) local]
-              [(and
-                  (!= flow.external 0)
-                  (or
-                    (>= binding 0)
-                    (= (tc-effect-named-callee! ctx c name) count)))
-                flow.external]
-              [else 0]))]
+              [(or (= flow.external 0) (>= binding 0)) 0]
+              [else
+                (let
+                  [callee : i64 (tc-effect-named-callee! ctx c name)]
+                  (cond
+                    [(= callee count) flow.external]
+                    [(< callee 0) 0]
+                    [flow.propagating
+                      (let
+                        [ext : i64 (array-ref flow.decls callee).external]
+                        (if (= ext 0)
+                          0
+                          (bit-or
+                            flow.external
+                            (* flow.external (bit-and ext tc-fnflow-arena)))))]
+                    [else
+                      (effect_words.push-ref! (&mut walk.reads) callee)
+                      0]))]))]
         [(Call func args)
           (let
             [name : i64 (tc-arena-store-head-name (deref ctx) func)]
             [binding : i64 (tc-fnflow-binding ctx c name)]
-            [held : i64
-              (if (< name 0)
-                (tc-fnflow-walk! ctx c flow walk func)
-                (tc-fnflow-mask walk binding))]
             [callee : i64
               (if (or (>= binding 0) (< name 0))
                 count
                 (tc-effect-named-callee! ctx c name))]
-            [value : i64 (bit-or held (tc-fnflow-call! flow walk callee))]
+            [held : i64
+              (cond
+                [(< name 0) (tc-fnflow-walk! ctx c flow walk func)]
+                [(>= binding 0) (tc-fnflow-mask walk binding)]
+                [(and
+                    (= callee count)
+                    (!= flow.external 0)
+                    (match (tc-global-effect-known-type
+                      (deref ctx)
+                      c
+                      func
+                      c.bindings.len)
+                      [(Some ty) (tc-fnflow-value? (deref ctx) (& ty))]
+                      [(No) true]))
+                  flow.external]
+                [else 0])]
+            [value : i64
+              (bit-or
+                held
+                (if (= callee count)
+                  (if (!= held 0)
+                    flow.external
+                    0)
+                  (tc-fnflow-call! flow walk callee)))]
             (for [index (iterator.range 0 args.len)]
               (let
                 [arg : i64 (ast.ast-expr-list-get args index 0)]
@@ -110913,12 +110943,7 @@
                 (set!
                   value
                   (bit-or value (tc-fnflow-pass! flow walk callee index mask)))))
-            (tc-fnflow-note!
-              walk
-              (if (and (= held 0) (= callee count))
-                flow.external
-                held)
-              tc-fnflow-called)
+            (tc-fnflow-note! walk held tc-fnflow-called)
             value)]
         [(Let payload)
           (match (& (deref payload))
@@ -111039,6 +111064,20 @@
                 (set! c.base entry)
                 (tc-global-effect-bind-params! c params)
                 (tc-fnflow-bound! c walk 0)
+                (when
+                  (!= flow.external 0)
+                  (for [i (iterator.range 0 params.len)]
+                    (match (ast.ast-param-list-get
+                      params
+                      i
+                      (ast.ast-param-fallback))
+                      [(Param _ ty _)
+                        (when
+                          (tc-fnflow-value? (deref ctx) ty)
+                          (effect_words.set-ref!
+                            (&mut walk.masks)
+                            (+ entry i)
+                            flow.external))])))
                 (set! walk.used 0)
                 (set! walk.effects 0)
                 (set! walk.scoped 0)
@@ -111095,7 +111134,19 @@
             [value : i64 (tc-fnflow-walk! ctx c flow walk place)]
             [root : i64 (tc-flow-root (deref ctx) c place)]
             [binding : i64 (tc-global-effect-binding-index c root entry)]
-            (when (>= binding c.base) (tc-fnflow-local! walk binding -1))
+            (when
+              (>= binding c.base)
+              (tc-fnflow-local! walk binding -1)
+              (when
+                (and
+                  (!= flow.external 0)
+                  (match (& expr)
+                    [(Borrow mutable _ _) mutable]
+                    [_ true])
+                  (match (tc-global-effect-known-type (deref ctx) c place entry)
+                    [(Some ty) (tc-fnflow-value? (deref ctx) (& ty))]
+                    [(No) true]))
+                (tc-fnflow-grow! walk binding flow.external)))
             value)]
         [(or (Set _ value) (Replace _ value) (StructSet _ _ value)
              (ArraySet _ _ value) (ArrayPush _ value) (BoxSet _ value))
@@ -111214,6 +111265,7 @@
               [(or (Cast _ _) (PtrWrite _ _))
                 (tc-fnflow-note! walk value tc-fnflow-stored)
                 0]
+              [(PtrRead _) (bit-or value flow.external)]
               ;; A numeric address is already scalar before any outer cast.
               [(or (PtrToInt _) (Break) (Continue)) 0]
               [_ value]))])]
@@ -111306,9 +111358,18 @@
 (define (tc-fnflow-extern!
   [ctx : TcContext]
   [flow : (&mut flow TcFnflow)]
-  [decl : i64]) : unit
+  [decl : i64]
+  [sig : (& sig ast.AstType)]) : unit
   (let
     [default : i64 tc-fnflow-all]
+    (when
+      (!= flow.external 0)
+      (match (tc-type-strip-region-ref (& (tc-resolve-type-ref ctx sig)))
+        [(Func _ ret)
+          (when
+            (tc-fnflow-value? ctx (& (ast.ty-node-get ret)))
+            (set! (array-ref flow.decls decl).external tc-fnflow-returned))]
+        [_ unit]))
     (tc-with-tli-facts
       [facts ctx]
       unit
@@ -111473,9 +111534,11 @@
               (+= base tc-fnflow-width))))]
       [(DefDispatch _ name variants)
         (tc-fnflow-dispatch! owner flow decl name variants)]
-      [(Extern _ _ (Function) _ _)
-        (tc-fnflow-extern! owner flow decl)
-        (tc-fnflow-changed! flow decl)]
+      [(Extern _ _ (Function) _ sig)
+        (unless
+          flow.propagating
+          (tc-fnflow-extern! owner flow decl sig)
+          (tc-fnflow-changed! flow decl))]
       [_ unit])
     (tc-context-restore-provider! ctx prev-provider prev-provenance)))
 
