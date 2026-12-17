@@ -2330,7 +2330,7 @@
   (masked-preheader-cache LowerMaybeMaskedPreheaderCache)
   ;; Variables that hold the address of a pattern binding: 1 for deferred
   ;; Copy reads, 2 for a view whose reads, writes and loans use the address.
-  (pattern-places lower_i64_i64_map.Map)
+  (pattern-places (__tl_dyn-array i64))
   ;; The body of the borrowed enum match arm whose payloads are being bound,
   ;; or -1; set only while `lower-bind-match-variant-payloads` runs.
   (deferred-arm-body i64)
@@ -2338,16 +2338,16 @@
   ;; view's. Cleared in each arm's body.
   (view-match i64)
   ;; Storage ownership evidence for this function (see "Storage ownership
-  ;; evidence" below): address var -> the root var of the storage it points
-  ;; into, root var -> its kind, and root var -> the one binding that owns it.
-  (storage-roots lower_i64_i64_map.Map)
-  (storage-root-kinds lower_i64_i64_map.Map)
-  (storage-root-names lower_i64_i64_map.Map)
+  ;; evidence" below): dense var-indexed tables; `storage-roots` and
+  ;; `storage-root-names` store `value + 1` (0 = absent -> -1).
+  (storage-roots (__tl_dyn-array i64))
+  (storage-root-kinds (__tl_dyn-array i64))
+  (storage-root-names (__tl_dyn-array i64))
   ;; Vars holding a `ptr-read` view (> 0) or fresh unnamed Phi join (< 0: -(min_root + 1)).
-  (storage-raw-views lower_i64_i64_map.Map)
+  (storage-raw-views (__tl_dyn-array i64))
   ;; Binding var -> how many store places captured into its home are pending
   ;; while their values are lowered (`lower-state-home-pinned?`).
-  (pinned-homes lower_i64_i64_map.Map)
+  (pinned-homes (__tl_dyn-array i64))
   (spmd-sites LowerMaybeSpmdSites)
   (serialized-index i64)
   (serialized-width i64)
@@ -2427,14 +2427,14 @@
           (lower-id-set-empty)
           (No)
           (No)
-          (lower_i64_i64_map.with-capacity 1)
+          (__tl_make-array i64 0)
           -1
           0
-          (lower_i64_i64_map.with-capacity 8)
-          (lower_i64_i64_map.with-capacity 8)
-          (lower_i64_i64_map.with-capacity 8)
-          (lower_i64_i64_map.with-capacity 4)
-          (lower_i64_i64_map.with-capacity 4)
+          (__tl_make-array i64 0)
+          (__tl_make-array i64 0)
+          (__tl_make-array i64 0)
+          (__tl_make-array i64 0)
+          (__tl_make-array i64 0)
           (No)
           -1
           1
@@ -2444,13 +2444,39 @@
           false
           false)))))
 
+(define (lower-dense-i64-clone! [arr : (&mut (__tl_dyn-array i64))]) : unit
+  (let
+    [len : i64 (array-length arr)]
+    (when
+      (> len 0)
+      (let
+        [copy : (__tl_dyn-array i64) (__tl_make-array i64 len)]
+        (for [i (iterator.range 0 len)]
+          (set! (array-ref copy i) (array-ref arr i)))
+        (set! (deref arr) copy)))))
+
 ;; Most lowering transitions consume their state linearly. A few control-flow
 ;; builders deliberately fork from a shared snapshot; clone only at those
 ;; explicit seams so the fork keeps the former by-value counter/builder heads.
+;; Non-empty dense per-var tables are copied so child writes/growths never
+;; alias or corrupt the parent's tables; empty tables stay zero-allocated.
 (define (lower-state-clone [state : LowerState]) : LowerState
   (let
     [data : (Box LowerStateData) (lower-state-box state)]
-    (lower-state-from-box (box (__tl-box-place data)))))
+    [cloned : (Box LowerStateData) (box (__tl-box-place data))]
+    (lower-dense-i64-clone!
+      (&mut (__tl-project-field (__tl-box-place cloned) pattern-places)))
+    (lower-dense-i64-clone!
+      (&mut (__tl-project-field (__tl-box-place cloned) storage-roots)))
+    (lower-dense-i64-clone!
+      (&mut (__tl-project-field (__tl-box-place cloned) storage-root-kinds)))
+    (lower-dense-i64-clone!
+      (&mut (__tl-project-field (__tl-box-place cloned) storage-root-names)))
+    (lower-dense-i64-clone!
+      (&mut (__tl-project-field (__tl-box-place cloned) storage-raw-views)))
+    (lower-dense-i64-clone!
+      (&mut (__tl-project-field (__tl-box-place cloned) pinned-homes)))
+    (lower-state-from-box cloned)))
 
 (defenum LowerMaybeArrayVar
   (No)
@@ -4010,11 +4036,7 @@
       (ast.ast-expr-span-wrapper-inner id)
       (let
         [expr : ast.AstExpr (ast.ast-node-pool-context-expr-get pools id)]
-        (if (=
-          (ast.ast-expr-storage-tag (& expr))
-          ast.ast-expr-spanned-storage-tag)
-          (ast.ast-expr-list-get (& (ast.ast-expr-ref-child-ids (& expr))) 0 -1)
-          -1)))))
+        (ast.ast-expr-ref-span-wrapper-inner (& expr))))))
 
 (define (lower-context-span-wrapper-inner
   [ctx : (& ctx tc_core.TcContext)]
@@ -14266,46 +14288,65 @@
           lower-storage-kind-result))]
     [_ false]))
 
-(define (lower-state-storage-root-note!
-  [state : LowerState]
-  [var-id : i64]
-  [kind : i64]) : LowerState
-  (let
-    [data : (Box LowerStateData) (lower-state-box state)]
-    (lower_i64_i64_map.insert-ref!
-      (&mut (__tl-project-field (__tl-box-place data) storage-roots))
-      var-id
-      var-id)
-    (lower_i64_i64_map.insert-ref!
-      (&mut (__tl-project-field (__tl-box-place data) storage-root-kinds))
-      var-id
-      kind)
-    state))
+(define (lower-state-dense-get [arr : (& (__tl_dyn-array i64))] [var-id : i64]) : i64
+  (if (and (>= var-id 0) (< var-id (array-length arr)))
+    (array-ref arr var-id)
+    0))
 
-(define (lower-state-map-get
-  [m : (& lower_i64_i64_map.Map)]
-  [k : i64]
-  [def : i64]) : i64
-  (if (= (lower_i64_i64_map.len m) 0)
-    def
-    (lower_i64_i64_map.get-value-or m k def)))
+(define (lower-state-dense-set!
+  [arr : (&mut (__tl_dyn-array i64))]
+  [var-id : i64]
+  [value : i64]) : unit
+  (when
+    (>= var-id 0)
+    (let
+      [cap : i64 (array-length arr)]
+      (if (< var-id cap)
+        (set! (array-ref arr var-id) value)
+        (when
+          (!= value 0)
+          (let
+            [next-cap : i64
+              (if (< (* cap 2) 8)
+                8
+                (* cap 2))]
+            (when (< next-cap (+ var-id 1)) (set! next-cap (+ var-id 1)))
+            (let
+              [next : (__tl_dyn-array i64) (__tl_make-array i64 next-cap)]
+              (for [i (iterator.range 0 cap)]
+                (set! (array-ref next i) (array-ref arr i)))
+              (set! (array-ref next var-id) value)
+              (set! (deref arr) next))))))))
+
+(define (lower-state-storage-root-note! [s : LowerState] [v : i64] [k : i64]) : LowerState
+  (let
+    [d (lower-state-box s)]
+    (lower-state-dense-set!
+      (&mut (__tl-project-field (__tl-box-place d) storage-roots))
+      v
+      (+ v 1))
+    (lower-state-dense-set!
+      (&mut (__tl-project-field (__tl-box-place d) storage-root-kinds))
+      v
+      k)
+    s))
 
 ;; The root var `var-id` points into, or -1 when it has none.
 (define (lower-state-storage-root [s : LowerState] [v : i64]) : i64
   (let
     [d (lower-state-box s)]
-    (lower-state-map-get
-      (& (__tl-project-field (__tl-box-place d) storage-roots))
-      v
-      -1)))
+    (-
+      (lower-state-dense-get
+        (& (__tl-project-field (__tl-box-place d) storage-roots))
+        v)
+      1)))
 
 (define (lower-state-storage-root-kind [s : LowerState] [r : i64]) : i64
   (let
     [d (lower-state-box s)]
-    (lower-state-map-get
+    (lower-state-dense-get
       (& (__tl-project-field (__tl-box-place d) storage-root-kinds))
-      r
-      0)))
+      r)))
 
 (define (lower-state-storage-derive!
   [s : LowerState]
@@ -14315,43 +14356,41 @@
     [(Var sv)
       (let
         [d (lower-state-box s)]
-        [r : i64
-          (lower-state-map-get
-            (& (__tl-project-field (__tl-box-place d) storage-roots))
-            sv
-            -1)]
+        [r : i64 (lower-state-storage-root s sv)]
         [rk : i64
-          (lower-state-map-get
+          (lower-state-dense-get
             (& (__tl-project-field (__tl-box-place d) storage-raw-views))
-            sv
-            0)]
+            sv)]
         (when
           (>= r 0)
-          (lower_i64_i64_map.insert-ref!
+          (lower-state-dense-set!
             (&mut (__tl-project-field (__tl-box-place d) storage-roots))
             derived
-            r))
+            (+ r 1)))
         (when (> rk 0) (lower-state-storage-raw-view-note-kind! s derived rk)))]
     [_ unit]))
 
 (define (lower-state-storage-root-name-note!
-  [state : LowerState]
-  [root : i64]
-  [name : i64]) : unit
+  [s : LowerState]
+  [r : i64]
+  [n : i64]) : unit
   (let
-    [data : (Box LowerStateData) (lower-state-box state)]
-    (lower_i64_i64_map.insert-ref!
-      (&mut (__tl-project-field (__tl-box-place data) storage-root-names))
-      root
-      name)))
+    [d (lower-state-box s)]
+    (lower-state-dense-set!
+      (&mut (__tl-project-field (__tl-box-place d) storage-root-names))
+      r
+      (if (< n 0)
+        0
+        (+ n 1)))))
 
 (define (lower-state-storage-root-name [s : LowerState] [r : i64]) : i64
   (let
     [d (lower-state-box s)]
-    (lower-state-map-get
-      (& (__tl-project-field (__tl-box-place d) storage-root-names))
-      r
-      -1)))
+    (-
+      (lower-state-dense-get
+        (& (__tl-project-field (__tl-box-place d) storage-root-names))
+        r)
+      1)))
 
 (define (lower-state-storage-raw-view-note-kind!
   [s : LowerState]
@@ -14359,7 +14398,7 @@
   [k : i64]) : unit
   (let
     [d (lower-state-box s)]
-    (lower_i64_i64_map.insert-ref!
+    (lower-state-dense-set!
       (&mut (__tl-project-field (__tl-box-place d) storage-raw-views))
       v
       k)))
@@ -14368,23 +14407,17 @@
 (define (lower-state-home-pin-count [s : LowerState] [v : i64]) : i64
   (let
     [d (lower-state-box s)]
-    (lower-state-map-get
+    (lower-state-dense-get
       (& (__tl-project-field (__tl-box-place d) pinned-homes))
-      v
-      0)))
+      v)))
 
-(define (lower-state-home-pin-set!
-  [state : LowerState]
-  [var-id : i64]
-  [count : i64]) : unit
-  (when
-    (>= var-id 0)
-    (let
-      [data : (Box LowerStateData) (lower-state-box state)]
-      (lower_i64_i64_map.insert-ref!
-        (&mut (__tl-project-field (__tl-box-place data) pinned-homes))
-        var-id
-        count))))
+(define (lower-state-home-pin-set! [s : LowerState] [v : i64] [c : i64]) : unit
+  (let
+    [d (lower-state-box s)]
+    (lower-state-dense-set!
+      (&mut (__tl-project-field (__tl-box-place d) pinned-homes))
+      v
+      c)))
 
 (define (lower-state-home-pinned? [state : LowerState] [var-id : i64]) : bool
   (> (lower-state-home-pin-count state var-id) 0))
@@ -14414,10 +14447,9 @@
   (let
     [d (lower-state-box s)]
     [k
-      (lower-state-map-get
+      (lower-state-dense-get
         (& (__tl-project-field (__tl-box-place d) storage-raw-views))
-        v
-        0)]
+        v)]
     (if (> k 0)
       k
       0)))
@@ -14431,10 +14463,9 @@
       (let
         [d (lower-state-box s)]
         [tag
-          (lower-state-map-get
+          (lower-state-dense-get
             (& (__tl-project-field (__tl-box-place d) storage-raw-views))
-            id
-            0)]
+            id)]
         (when (> tag 0) (return -1))
         (let
           [r : i64 (lower-state-storage-root s id)]
@@ -15620,28 +15651,21 @@
 (define (lower-state-pattern-place [state : LowerState] [var-id : i64]) : i64
   (let
     [data : (Box LowerStateData) (lower-state-box state)]
-    (if (lower_i64_i64_map.is-empty?
-      (& (__tl-project-field (__tl-box-place data) pattern-places)))
-      0
-      (lower_i64_i64_map.get-value-or
-        (& (__tl-project-field (__tl-box-place data) pattern-places))
-        var-id
-        0))))
+    (lower-state-dense-get
+      (& (__tl-project-field (__tl-box-place data) pattern-places))
+      var-id)))
 
 (define (lower-state-view-place? [state : LowerState] [var-id : i64]) : bool
   (= (lower-state-pattern-place state var-id) 2))
 
-(define (lower-state-pattern-place-mark
-  [state : LowerState]
-  [var-id : i64]
-  [kind : i64]) : LowerState
+(define (lower-state-pattern-place-mark [s : LowerState] [v : i64] [k : i64]) : LowerState
   (let
-    [data : (Box LowerStateData) (lower-state-box state)]
-    (lower_i64_i64_map.insert-ref!
-      (&mut (__tl-project-field (__tl-box-place data) pattern-places))
-      var-id
-      kind)
-    state))
+    [d (lower-state-box s)]
+    (lower-state-dense-set!
+      (&mut (__tl-project-field (__tl-box-place d) pattern-places))
+      v
+      k)
+    s))
 
 (define (lower-state-deferred-arm-body [state : LowerState]) : i64
   (let
@@ -31927,13 +31951,13 @@
   [expr : ast.AstExpr]
   [origin : i64]
   [expr-ty : ast.AstType]) : ResultLowerExpr
-  (if (= (ast.ast-expr-storage-tag (& expr)) ast.ast-expr-spanned-storage-tag)
-    (let
-      [inner : i64
-        (ast.ast-expr-list-get (& (ast.ast-expr-ref-child-ids (& expr))) 0 -1)]
-      (lower-exposure-enter-scope! state scope.env inner)
-      (lower-expr-with-type-id scope state inner origin expr-ty))
-    (lower-expr-with-type-unwrapped scope state expr origin expr-ty)))
+  (let
+    [inner : i64 (ast.ast-expr-ref-span-wrapper-inner (& expr))]
+    (if (>= inner 0)
+      (begin
+        (lower-exposure-enter-scope! state scope.env inner)
+        (lower-expr-with-type-id scope state inner origin expr-ty))
+      (lower-expr-with-type-unwrapped scope state expr origin expr-ty))))
 
 (define (lower-expr-with-type-unwrapped
   [scope : LowerExprScope]
@@ -32925,13 +32949,13 @@
   [expr : (& ast.AstExpr)]
   [expected-ty : (& ast.AstType)]
   [origin : i64]) : ResultLowerExpr
-  (if (= (ast.ast-expr-storage-tag expr) ast.ast-expr-spanned-storage-tag)
-    (let
-      [inner : i64
-        (ast.ast-expr-list-get (& (ast.ast-expr-ref-child-ids expr)) 0 -1)]
-      (lower-exposure-enter-scope! state scope.env inner)
-      (lower-expr-expected-id scope state inner expected-ty origin))
-    (lower-expr-expected-unwrapped scope state expr -1 expected-ty origin)))
+  (let
+    [inner : i64 (ast.ast-expr-ref-span-wrapper-inner expr)]
+    (if (>= inner 0)
+      (begin
+        (lower-exposure-enter-scope! state scope.env inner)
+        (lower-expr-expected-id scope state inner expected-ty origin))
+      (lower-expr-expected-unwrapped scope state expr -1 expected-ty origin))))
 
 (define (lower-expr-expected-unwrapped
   [scope : LowerExprScope]
@@ -39499,8 +39523,7 @@
                 [requested-index-param : i64
                   (lower-imported-spmd-index-param scope.ctx index args)]
                 [imported-interns : ci.InternCompatState
-                  (compiler-lower-state-interns
-                    (lower-state-owner (lower-state-clone args-state)))]
+                  (compiler-lower-state-interns (lower-state-owner args-state))]
                 (match (lower-imported-spmd-select
                   (& imported-interns)
                   (tc_core.tc-context-pools scope.ctx)
@@ -62195,7 +62218,7 @@
                       (lower-imported-spmd-index-param ctx (& m.index) args)]
                     [imported-interns : ci.InternCompatState
                       (compiler-lower-state-interns
-                        (lower-state-owner (lower-state-clone args-state)))]
+                        (lower-state-owner args-state))]
                     [specialization
                       (try
                         (lower-imported-spmd-select
