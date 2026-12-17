@@ -60088,6 +60088,23 @@
       (csym.compiler-symbol-handle-index handle)
       -1)))
 
+;; The declaration index of each defdispatch variant, or -1 when unresolved.
+(define (tc-dispatch-variant-decl-indices
+  [ctx : TcContext]
+  [variants : (& ast.AstDispatchVariantList)]) : (__tl_dyn-array i64)
+  (let
+    [out : (__tl_dyn-array i64) (__tl_make-array i64 variants.len)]
+    (for [slot (iterator.range 0 variants.len)]
+      (set!
+        (array-ref out slot)
+        (match (ast.ast-dispatch-variant-list-get
+          variants
+          slot
+          (ast.ast-dispatch-variant-fallback))
+          [(Variant _ variant-name)
+            (tc-dispatch-variant-decl-index ctx variant-name)])))
+    out))
+
 (define (tc-dispatch-variant-type
   [ctx : TcContext]
   [dispatch-name : i64]
@@ -110570,8 +110587,10 @@
   8)
 (define tc-fnflow-escape : i64
   (bit-or tc-fnflow-stored tc-fnflow-returned))
+(define tc-fnflow-invoked : i64
+  (bit-or tc-fnflow-called tc-fnflow-arena))
 (define tc-fnflow-all : i64
-  (bit-or tc-fnflow-escape (bit-or tc-fnflow-arena tc-fnflow-called)))
+  (bit-or tc-fnflow-escape tc-fnflow-invoked))
 (define tc-fnflow-values : i64
   0x1111111111111111)
 (define tc-fnflow-deferred : i64
@@ -110587,7 +110606,7 @@
 (defstruct TcFnflowDecl
   ;; 0 unseen, -1 scanned, otherwise one plus the next queued declaration.
   (next i64)
-  (external bool))
+  (external i64))
 
 (defstruct TcFnflow
   (graph global_effects.Graph)
@@ -110599,7 +110618,8 @@
   (slots effect_words.Vec)
   (facts arena_store_nodes.Map)
   (external i64)
-  (required i64))
+  (required i64)
+  (propagating bool))
 
 (defstruct TcFnflowWalk
   ;; One mask per collector binding, truncated at lexical scope exit.
@@ -110625,7 +110645,8 @@
     (if exporting
       tc-fnflow-external
       0)
-    tc-fnflow-arena))
+    tc-fnflow-arena
+    false))
 
 ;; Nonnegative slots hold argument facts, -1 the default for declarations
 ;; without bodies and -2 - callee the presence of a reverse dependency.
@@ -110654,6 +110675,29 @@
       (bit-or
         (bit-and mask tc-fnflow-deferred)
         (* (bit-and mask tc-fnflow-values) flags)))))
+
+(define (tc-fnflow-call!
+  [flow : (& flow TcFnflow)]
+  [walk : (&mut walk TcFnflowWalk)]
+  [callee : i64]) : i64
+  (cond
+    [(or (= flow.external 0) (< callee 0)) 0]
+    [(= callee flow.graph.indirect) flow.external]
+    [else
+      (let
+        [ext : i64
+          (if flow.propagating
+            (array-ref flow.decls callee).external
+            (begin
+              (effect_words.push-ref! (&mut walk.reads) callee)
+              0))]
+        [ret : i64 (bit-or ext (tc-fnflow-read flow callee -1))]
+        (when
+          flow.propagating
+          (tc-fnflow-note! walk flow.external (bit-and ext tc-fnflow-invoked)))
+        (if (!= (bit-and ret tc-fnflow-returned) 0)
+          flow.external
+          0))]))
 
 ;; Record a forwarded argument and return its contribution to the result.
 ;; Constructors and primitives only carry their operands. An indirect callee
@@ -110826,7 +110870,7 @@
               (if (or (>= binding 0) (< name 0))
                 count
                 (tc-effect-named-callee! ctx c name))]
-            [value : i64 (bit-or held flow.external)]
+            [value : i64 (bit-or held (tc-fnflow-call! flow walk callee))]
             (for [index (iterator.range 0 args.len)]
               (let
                 [arg : i64 (ast.ast-expr-list-get args index 0)]
@@ -110879,6 +110923,7 @@
                 (let
                   [tail : i64 (tc-fnflow-sequence! ctx c flow walk body)]
                   (for [i (iterator.range 0 bindings.len)]
+                    (tc-fnflow-call! flow walk (array-ref cleanups i))
                     (tc-fnflow-pass!
                       flow
                       walk
@@ -111155,6 +111200,30 @@
     (set! flow.tail decl)
     (set! (array-ref flow.decls decl).next (+ flow.graph.indirect 1))))
 
+(define (tc-fnflow-depend!
+  [flow : (&mut flow TcFnflow)]
+  [decl : i64]
+  [callee : i64]) : unit
+  (when (= (array-ref flow.decls callee).next 0) (tc-fnflow-queue! flow callee))
+  (let
+    [key : (Tuple i64 i64) (tuple decl (- -2 callee))]
+    (unless
+      (arena_store_nodes.contains? (& flow.facts) key)
+      (arena_store_nodes.insert-ref! (&mut flow.facts) key 1)
+      (global_effects.add-call! (&mut flow.graph) decl callee))))
+
+(define (tc-fnflow-grow-fact!
+  [flow : (&mut flow TcFnflow)]
+  [decl : i64]
+  [index : i64]
+  [flags : i64]) : bool
+  (let
+    [known : i64 (tc-fnflow-read flow decl index)]
+    [next : i64 (bit-or known flags)]
+    (when (= next known) (return false))
+    (arena_store_nodes.insert-ref! (&mut flow.facts) (tuple decl index) next)
+    true))
+
 ;; Register reverse dependencies and publish the growing facts in the
 ;; enclosing analysis arena. A change schedules only callers that read them.
 (define (tc-fnflow-publish!
@@ -111162,36 +111231,28 @@
   [decl : i64]
   [base : i64]
   [walk : (& walk TcFnflowWalk)]) : unit
-  (for [i (iterator.range 0 walk.reads.len)]
-    (let
-      [callee : i64 (effect_words.get (& walk.reads) i 0)]
-      (when
-        (= (array-ref flow.decls callee).next 0)
-        (tc-fnflow-queue! flow callee))
-      (let
-        [key : (Tuple i64 i64) (tuple decl (- -2 callee))]
-        (unless
-          (arena_store_nodes.contains? (& flow.facts) key)
-          (arena_store_nodes.insert-ref! (&mut flow.facts) key 1)
-          (global_effects.add-call! (&mut flow.graph) decl callee)))))
-  (when
-    (!= (bit-and walk.effects (* tc-fnflow-external tc-fnflow-arena)) 0)
-    (set! (array-ref flow.decls decl).external true))
   (let
-    [changed : bool false]
-    (for [slot (iterator.range 0 tc-fnflow-width)]
-      (when (>= (+ base slot) flow.slots.len) (break))
-      (let
-        [index : i64 (effect_words.get (& flow.slots) (+ base slot) 0)]
-        [flags : i64 (bit-and (shr walk.effects (* 4 slot)) tc-fnflow-all)]
-        [known : i64 (tc-fnflow-read flow decl index)]
-        [next : i64 (bit-or known flags)]
+    [ext : i64
+      (bit-or
+        (array-ref flow.decls decl).external
+        (bit-and
+          (shr walk.effects 60)
+          (bit-or tc-fnflow-invoked tc-fnflow-returned)))]
+    [changed : bool
+      (and flow.propagating (!= ext (array-ref flow.decls decl).external))]
+    (set! (array-ref flow.decls decl).external ext)
+    (unless
+      flow.propagating
+      (for [i (iterator.range 0 walk.reads.len)]
+        (tc-fnflow-depend! flow decl (effect_words.get (& walk.reads) i 0)))
+      (for [slot (iterator.range 0 tc-fnflow-width)]
+        (when (>= (+ base slot) flow.slots.len) (break))
         (when
-          (!= next known)
-          (arena_store_nodes.insert-ref!
-            (&mut flow.facts)
-            (tuple decl index)
-            next)
+          (tc-fnflow-grow-fact!
+            flow
+            decl
+            (effect_words.get (& flow.slots) (+ base slot) 0)
+            (bit-and (shr walk.effects (* 4 slot)) tc-fnflow-all))
           (set! changed true))))
     (when changed (tc-fnflow-changed! flow decl))))
 
@@ -111240,6 +111301,56 @@
                 tc-fnflow-all))))))
     (arena_store_nodes.insert-ref! (&mut flow.facts) (tuple decl -1) default)))
 
+;; Join resolved source defdispatch variants; unresolved ones stay conservative.
+(define (tc-fnflow-dispatch!
+  [ctx : TcContext]
+  [flow : (&mut flow TcFnflow)]
+  [decl : i64]
+  [name : i64]
+  [variants : (& ast.AstDispatchVariantList)]) : unit
+  (let
+    [indices : (__tl_dyn-array i64)
+      (tc-dispatch-variant-decl-indices ctx variants)]
+    [n : i64 (array-length indices)]
+    [val : i64 0]
+    [params : i64
+      (if flow.propagating
+        0
+        (match (tc-dispatch-variant-signatures-from ctx name variants 0 No)
+          [(Ok (Func args _)) (ast.ty-node-list-len args)]
+          [_ -1]))]
+    (for [slot (iterator.range 0 n)]
+      (let
+        [v : i64 (array-ref indices slot)]
+        (cond
+          [(< v 0) (set! params -1)]
+          [flow.propagating
+            (set! val (bit-or val (array-ref flow.decls v).external))]
+          [else
+            (tc-fnflow-depend! flow decl v)
+            (set! val (bit-or val (tc-fnflow-read flow v -1)))])))
+    (let
+      [changed : bool
+        (if flow.propagating
+          (let
+            [prev : i64 (array-ref flow.decls decl).external]
+            (set! (array-ref flow.decls decl).external (bit-or prev val))
+            (!= (array-ref flow.decls decl).external prev))
+          (begin
+            (when (< params 0) (set! val tc-fnflow-all))
+            (tc-fnflow-grow-fact! flow decl -1 val)))]
+      (unless
+        (or flow.propagating (< params 0))
+        (for [i (iterator.range 0 params)]
+          (let
+            [flags : i64 val]
+            (for [s (iterator.range 0 n)]
+              (set!
+                flags
+                (bit-or flags (tc-fnflow-read flow (array-ref indices s) i))))
+            (when (tc-fnflow-grow-fact! flow decl i flags) (set! changed true)))))
+      (when changed (tc-fnflow-changed! flow decl)))))
+
 (define (tc-fnflow-scan!
   [ctx : TcContext]
   [flow : (&mut flow TcFnflow)]
@@ -111275,7 +111386,7 @@
                     (tc-fnflow-value? owner ty)
                     (effect_words.push-ref! (&mut flow.slots) i))]))
             (while (or
-              (< base flow.slots.len)
+              (and (not flow.propagating) (< base flow.slots.len))
               (and (= base 0) (!= flow.external 0)))
               (with-scratch
                 (let
@@ -111325,44 +111436,59 @@
                       (tc-fnflow-publish! flow decl base (& walk))
                       (arena.tl_arena_set scratch)))))
               (+= base tc-fnflow-width))))]
-      [(or (DefDispatch _ _ _) (Extern _ _ (Function) _ _))
+      [(DefDispatch _ name variants)
+        (tc-fnflow-dispatch! owner flow decl name variants)]
+      [(Extern _ _ (Function) _ _)
         (tc-fnflow-extern! owner flow decl)
         (tc-fnflow-changed! flow decl)]
       [_ unit])
     (tc-context-restore-provider! ctx prev-provider prev-provenance)))
 
 ;; Solve the reachable subgraph to a least fixed point before answering.
-;; No recursion or per-query graph walk: a declaration's facts only grow,
-;; so forwarding chains share their suffix and cycles settle in either order.
+;; Pass `decl = -1` to drain queued phase-2 callers over final formal facts.
 (define (tc-fnflow-solve!
   [ctx : TcContext]
   [flow : (&mut flow TcFnflow)]
   [decl : i64]) : unit
   (when
-    (= (array-ref flow.decls decl).next 0)
-    (tc-fnflow-queue! flow decl)
-    (while (< flow.head flow.graph.indirect)
-      (let
-        [next : i64 flow.head]
-        (set! flow.head (- (array-ref flow.decls next).next 1))
-        ;; A recursive edge can requeue this declaration during the scan.
-        ;; Recompute external use across its groups: a closure with no known
-        ;; inputs yet can acquire formal bits when a helper's facts grow.
-        (set! (array-ref flow.decls next) (TcFnflowDecl -1 false))
-        (tc-fnflow-scan! ctx flow next)))))
+    (and (>= decl 0) (= (array-ref flow.decls decl).next 0))
+    (tc-fnflow-queue! flow decl))
+  (while (< flow.head flow.graph.indirect)
+    (let
+      [next : i64 flow.head]
+      (set! flow.head (- (array-ref flow.decls next).next 1))
+      (set!
+        (array-ref flow.decls next)
+        (TcFnflowDecl
+          -1
+          (if flow.propagating
+            (array-ref flow.decls next).external
+            0)))
+      (tc-fnflow-scan! ctx flow next))))
 
 ;; Export reads the solver's indexed facts directly. The arena-store graph
 ;; still owns the other effects, including callback buckets.
 (define (tc-fnflow-export [ctx : TcContext] [count : i64]) : TcFnflow
   (let
     [flow : TcFnflow (tc-fnflow-new count true)]
+    [ext : i64 0]
     (for [decl (iterator.range 0 count)]
       (tc-fnflow-solve! ctx (&mut flow) decl))
     (for [decl (iterator.range 0 count)]
-      (when
-        (array-ref flow.decls decl).external
-        (set! flow.required (bit-or tc-fnflow-arena tc-fnflow-escape))
-        (break)))
+      (set! ext (bit-or ext (array-ref flow.decls decl).external)))
+    (when
+      (and (!= ext 0) (= (bit-and ext tc-fnflow-arena) 0))
+      (set! flow.propagating true)
+      (for [decl (iterator.range 0 count)]
+        (when
+          (!= (array-ref flow.decls decl).external 0)
+          (tc-fnflow-changed! (&mut flow) decl)))
+      (tc-fnflow-solve! ctx (&mut flow) -1)
+      (for [decl (iterator.range 0 count)]
+        (set! ext (bit-or ext (array-ref flow.decls decl).external))))
+    (when
+      (!= (bit-and ext tc-fnflow-arena) 0)
+      (set! flow.required (bit-or tc-fnflow-arena tc-fnflow-escape)))
     flow))
 
 (define (tc-fnflow-argument?
