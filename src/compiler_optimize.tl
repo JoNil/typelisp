@@ -107072,24 +107072,25 @@
                               [_ false]))
                           (continue))
                         (let
+                          [uses (opt-use-cache-counts cache frame (& blocks))]
+                          [_eligible
+                            (unless
+                              (and
+                                (= (opt-bool-branch-use-count uses d) 0)
+                                (= (opt-bool-branch-use-count uses copy) 0)
+                                (= (opt-bool-branch-use-count uses cmp) 1)
+                                (= (opt-bool-branch-use-count uses u) 1)
+                                (= (opt-bool-branch-use-count uses p) 1)
+                                (= (opt-bool-branch-use-count uses n) 1))
+                              (continue))]
                           [params (opt-function-params (& func))]
                           [facts
                             (opt-bounds-dom-sources frame (& params) (& blocks))]
-                          [uses (opt-use-cache-counts cache frame (& blocks))]
                           [defs (array idx ptr len cmp u d dst copy p n)]
                           (for [v (& defs)]
                             (unless
                               (opt-gvn-stable-var? (& facts) (deref v))
                               (return func)))
-                          (unless
-                            (and
-                              (= (opt-bool-branch-use-count uses d) 0)
-                              (= (opt-bool-branch-use-count uses copy) 0)
-                              (= (opt-bool-branch-use-count uses cmp) 1)
-                              (= (opt-bool-branch-use-count uses u) 1)
-                              (= (opt-bool-branch-use-count uses p) 1)
-                              (= (opt-bool-branch-use-count uses n) 1))
-                            (continue))
                           (return
                             (opt-bounds-bypass-split
                               func
