@@ -116068,3 +116068,147 @@ other:
           (test.assert-true
             (not st3.no-mid-term?)
             "opt-pass-with-cfg-func must clear no-mid-term? to false"))))))
+
+(test
+  c364-load-combine-stamped-defs-multiblock-and-rollover
+  ;; 1) Direct stamp rollover at i32 max wipes stale stamps (including stale 1)
+  ;;    and guards out-of-range var IDs cleanly.
+  (let
+    [blk-a : ir.CompilerIrBlockList
+      (irt.blocks
+        "ba:
+           %1 = mov 10 : i64
+           %3 = mov 30 : i64
+           return %3")]
+    [blk-b : ir.CompilerIrBlockList
+      (irt.blocks
+        "bb:
+           %2 = mov 20 : i64
+           %5 = mov 50 : i64
+           return %5")]
+    [defs : opt.OptLoadCombineDefs
+      (opt.OptLoadCombineDefs
+        (__tl_make-array i32 8)
+        (unsafe
+          (__tl_make-array-uninit i32 8))
+        2147483646)]
+    [seq-a : ir.CompilerIrBlockSeq (ir.compiler-ir-block-list-seq blk-a)]
+    [seq-b : ir.CompilerIrBlockSeq (ir.compiler-ir-block-list-seq blk-b)]
+    (set! (array-ref defs.stamps 4) 1)
+    (set! (array-ref defs.vals 4) 99)
+    (match (ir.compiler-ir-block-seq-borrow seq-a 0)
+      [(Block _ ia)
+        (opt.opt-load-combine-defs-fill!
+          (& ia.slots)
+          (ir.compiler-ir-instr-seq-count ia)
+          (&mut defs))])
+    (test.assert-true
+      (and
+        (= defs.stamp 2147483647)
+        (= (opt.opt-load-combine-def-index (& defs) 1) 0)
+        (= (opt.opt-load-combine-def-index (& defs) 3) 1)
+        (= (opt.opt-load-combine-def-index (& defs) 4) -1)
+        (= (opt.opt-load-combine-def-index (& defs) -1) -1)
+        (= (opt.opt-load-combine-def-index (& defs) 8) -1))
+      "stamped defs resolve block A defs and reject stale/out-of-range vars")
+    (match (ir.compiler-ir-block-seq-borrow seq-b 0)
+      [(Block _ ib)
+        (opt.opt-load-combine-defs-fill!
+          (& ib.slots)
+          (ir.compiler-ir-instr-seq-count ib)
+          (&mut defs))])
+    (test.assert-true
+      (and
+        (= defs.stamp 1)
+        (= (opt.opt-load-combine-def-index (& defs) 2) 0)
+        (= (opt.opt-load-combine-def-index (& defs) 5) 1)
+        (= (opt.opt-load-combine-def-index (& defs) 1) -1)
+        (= (opt.opt-load-combine-def-index (& defs) 3) -1)
+        (= (opt.opt-load-combine-def-index (& defs) 4) -1))
+      "rollover at i32 max zeroes stale stamps before advancing to 1"))
+  ;; 2) Multi-block reuse: b0 and b1 both fold independently while b2 must not
+  ;;    see b0's stamped defs when its byte load's gep lives in b0.
+  (let
+    [blocks : ir.CompilerIrBlockList
+      (irt.blocks
+        "b0:
+           %10 = gep %0, 0 : u8
+           %11 = gep %0, 1 : u8
+           %12 = gep %0, 2 : u8
+           %13 = gep %0, 3 : u8
+           %14 = load %10 : u8
+           %15 = load %11 : u8
+           %16 = load %12 : u8
+           %17 = load %13 : u8
+           %18 = cast %14 : u8 to u32
+           %19 = cast %15 : u8 to u32
+           %20 = shl %19, 8 : u32
+           %21 = bit_or %18, %20 : u32
+           %22 = cast %16 : u8 to u32
+           %23 = shl %22, 16 : u32
+           %24 = bit_or %21, %23 : u32
+           %25 = cast %17 : u8 to u32
+           %26 = shl %25, 24 : u32
+           %27 = bit_or %24, %26 : u32
+           jump b1
+         b1:
+           %30 = gep %0, 4 : u8
+           %31 = gep %0, 5 : u8
+           %32 = gep %0, 6 : u8
+           %33 = gep %0, 7 : u8
+           %34 = load %30 : u8
+           %35 = load %31 : u8
+           %36 = load %32 : u8
+           %37 = load %33 : u8
+           %38 = cast %34 : u8 to u32
+           %39 = cast %35 : u8 to u32
+           %40 = shl %39, 8 : u32
+           %41 = bit_or %38, %40 : u32
+           %42 = cast %36 : u8 to u32
+           %43 = shl %42, 16 : u32
+           %44 = bit_or %41, %43 : u32
+           %45 = cast %37 : u8 to u32
+           %46 = shl %45, 24 : u32
+           %47 = bit_or %44, %46 : u32
+           jump b2
+         b2:
+           %51 = gep %0, 1 : u8
+           %52 = gep %0, 2 : u8
+           %53 = gep %0, 3 : u8
+           %54 = load %10 : u8
+           %55 = load %51 : u8
+           %56 = load %52 : u8
+           %57 = load %53 : u8
+           %58 = cast %54 : u8 to u32
+           %59 = cast %55 : u8 to u32
+           %60 = shl %59, 8 : u32
+           %61 = bit_or %58, %60 : u32
+           %62 = cast %56 : u8 to u32
+           %63 = shl %62, 16 : u32
+           %64 = bit_or %61, %63 : u32
+           %65 = cast %57 : u8 to u32
+           %66 = shl %65, 24 : u32
+           %67 = bit_or %64, %66 : u32
+           return %67")]
+    [out : ir.CompilerIrBlockList
+      (opt.opt-load-combine-blocks
+        80
+        (&mut (opt.opt-use-cache-new))
+        (opt-test-addr-taken-blocks 80 blocks))]
+    [out-seq : ir.CompilerIrBlockSeq (ir.compiler-ir-block-list-seq out)]
+    [u8-b0 : i64
+      (match (ir.compiler-ir-block-seq-borrow out-seq 0)
+        [(Block _ instrs) (opt-lc-test-count-seq instrs 0 0)])]
+    [u8-b1 : i64
+      (match (ir.compiler-ir-block-seq-borrow out-seq 1)
+        [(Block _ instrs) (opt-lc-test-count-seq instrs 0 0)])]
+    [u8-b2 : i64
+      (match (ir.compiler-ir-block-seq-borrow out-seq 2)
+        [(Block _ instrs) (opt-lc-test-count-seq instrs 0 0)])]
+    (test.assert-true
+      (and
+        (= (ir.compiler-ir-block-seq-count out-seq) 3)
+        (= u8-b0 0)
+        (= u8-b1 0)
+        (= u8-b2 4))
+      "multi-block stamped defs fold b0 and b1 while refusing cross-block gep in b2")))

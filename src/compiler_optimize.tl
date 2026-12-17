@@ -72723,21 +72723,37 @@
       false]))
 
 ;; Single-block def index: var -> instruction index (SSA single-def makes the
-;; mapping unique).
-(define (opt-load-combine-defs-fill
+;; mapping unique). Reused across blocks via a per-block stamp over `i32[frame]`.
+(defstruct OptLoadCombineDefs
+  (stamps (__tl_dyn-array i32))
+  (vals (__tl_dyn-array i32))
+  (stamp i32))
+
+(define (opt-load-combine-def-index [d : (& OptLoadCombineDefs)] [v : i64]) : i64
+  (cond
+    [(or (< v 0) (>= v (array-length d.stamps))) -1]
+    [(= (array-ref d.stamps v) d.stamp) (cast (array-ref d.vals v) : i64)]
+    [else -1]))
+
+(define (opt-load-combine-defs-fill!
   [slots : (& (__tl_dyn-array ir.CompilerIrInstr))]
-  [index : i64]
   [count : i64]
-  [defs : opt_i64_i64_map.Map]) : opt_i64_i64_map.Map
-  (for [index (iterator.range index count)]
-    (let
-      [dst : i64 (ir.compiler-ir-instr-array-loop-dst-or slots index (- 0 1))]
-      [next : opt_i64_i64_map.Map defs]
-      (if (>= dst 0)
-        (opt_i64_i64_map.insert-ref! (&mut next) dst index)
-        unit)
-      (set! defs next)))
-  defs)
+  [d : (&mut OptLoadCombineDefs)]) : unit
+  (let
+    [cap : i64 (array-length d.stamps)]
+    (when
+      (= d.stamp 2147483647)
+      (for [i (iterator.range 0 cap)]
+        (set! (array-ref d.stamps i) 0))
+      (set! d.stamp 0))
+    (set! d.stamp (+ d.stamp 1))
+    (for [i (iterator.range 0 count)]
+      (let
+        [dst : i64 (ir.compiler-ir-instr-array-loop-dst-or slots i -1)]
+        (when
+          (and (>= dst 0) (< dst cap))
+          (set! (array-ref d.stamps dst) d.stamp)
+          (set! (array-ref d.vals dst) (cast i : i32)))))))
 
 ;; Chain analysis state, one scratch array per function pass, slots:
 ;;   0 byte count, 1 resolved gep base var (-1 unset), 2 offset-add lhs var
@@ -72798,7 +72814,7 @@
 ;; `var` or any var traversed along the Mov chain is address-taken.
 (define (opt-load-combine-resolve
   [instrs : (& instrs ir.CompilerIrInstrSeq)]
-  [defs : (& defs opt_i64_i64_map.Map)]
+  [defs : (& defs OptLoadCombineDefs)]
   [var : i64]
   [fuel : i64]) : i64
   (if (opt-load-combine-addr-taken-var? var)
@@ -72806,7 +72822,7 @@
     (if (<= fuel 0)
       var
       (let
-        [index : i64 (opt_i64_i64_map.get-value-or (& defs) var (- 0 1))]
+        [index : i64 (opt-load-combine-def-index defs var)]
         (if (< index 0)
           var
           (match (ir.compiler-ir-instr-seq-borrow instrs index)
@@ -72822,7 +72838,7 @@
 ;; key; rejects anything off the exact shape.
 (define (opt-load-combine-record-leaf
   [instrs : (& instrs ir.CompilerIrInstrSeq)]
-  [defs : (& defs opt_i64_i64_map.Map)]
+  [defs : (& defs OptLoadCombineDefs)]
   [uses : (& uses (__tl_dyn-array i32))]
   [state : (&mut state (__tl_dyn-array i64))]
   [gep-var : i64]
@@ -72858,13 +72874,13 @@
 ;; on the way.
 (define (opt-load-combine-gep-address
   [instrs : (& instrs ir.CompilerIrInstrSeq)]
-  [defs : (& defs opt_i64_i64_map.Map)]
+  [defs : (& defs OptLoadCombineDefs)]
   [gep-var : i64]
   [out : (&mut out (__tl_dyn-array i64))]) : bool
   (if (opt-load-combine-addr-taken-var? gep-var)
     false
     (let
-      [gep-index : i64 (opt_i64_i64_map.get-value-or (& defs) gep-var (- 0 1))]
+      [gep-index : i64 (opt-load-combine-def-index defs gep-var)]
       (if (< gep-index 0)
         false
         (match (ir.compiler-ir-instr-seq-borrow instrs gep-index)
@@ -72893,10 +72909,9 @@
                                 false
                                 (let
                                   [off-index : i64
-                                    (opt_i64_i64_map.get-value-or
-                                      (& defs)
-                                      resolved-off
-                                      (- 0 1))]
+                                    (opt-load-combine-def-index
+                                      defs
+                                      resolved-off)]
                                   (if (< off-index 0)
                                     (opt-load-combine-address-out!
                                       out
@@ -73006,7 +73021,7 @@
 ;; contributes no bytes).
 (define (opt-load-combine-analyze
   [instrs : (& instrs ir.CompilerIrInstrSeq)]
-  [defs : (& defs opt_i64_i64_map.Map)]
+  [defs : (& defs OptLoadCombineDefs)]
   [uses : (& uses (__tl_dyn-array i32))]
   [state : (&mut state (__tl_dyn-array i64))]
   [value : (& ir.CompilerIrValue)]
@@ -73018,7 +73033,7 @@
       [(I64 k) (= k 0)]
       [(Var id)
         (let
-          [index : i64 (opt_i64_i64_map.get-value-or (& defs) id (- 0 1))]
+          [index : i64 (opt-load-combine-def-index defs id)]
           (if (< index 0)
             false
             (match (ir.compiler-ir-instr-seq-borrow instrs index)
@@ -73166,10 +73181,7 @@
                     [(Var load-var)
                       (let
                         [load-index : i64
-                          (opt_i64_i64_map.get-value-or
-                            (& defs)
-                            load-var
-                            (- 0 1))]
+                          (opt-load-combine-def-index defs load-var)]
                         (if (< load-index 0)
                           false
                           (match (ir.compiler-ir-instr-seq-borrow
@@ -73199,12 +73211,12 @@
 ;; Is `value` a zero-extended byte load of the chain shape (without recording)?
 (define (opt-load-combine-leaf?
   [instrs : (& instrs ir.CompilerIrInstrSeq)]
-  [defs : (& defs opt_i64_i64_map.Map)]
+  [defs : (& defs OptLoadCombineDefs)]
   [value : (& value ir.CompilerIrValue)]) : bool
   (match value
     [(Var id)
       (let
-        [index : i64 (opt_i64_i64_map.get-value-or (& defs) id (- 0 1))]
+        [index : i64 (opt-load-combine-def-index defs id)]
         (if (< index 0)
           false
           (match (ir.compiler-ir-instr-seq-borrow instrs index)
@@ -73216,7 +73228,7 @@
                   [(Var load-var)
                     (let
                       [load-index : i64
-                        (opt_i64_i64_map.get-value-or (& defs) load-var (- 0 1))]
+                        (opt-load-combine-def-index defs load-var)]
                       (if (< load-index 0)
                         false
                         (match (ir.compiler-ir-instr-seq-borrow
@@ -73266,7 +73278,7 @@
 ;; Try one root instruction; returns the wide-load gep var or -1.
 (define (opt-load-combine-try-root
   [instrs : (& instrs ir.CompilerIrInstrSeq)]
-  [defs : (& defs opt_i64_i64_map.Map)]
+  [defs : (& defs OptLoadCombineDefs)]
   [uses : (& uses (__tl_dyn-array i32))]
   [state : (&mut state (__tl_dyn-array i64))]
   [root-index : i64]
@@ -73305,7 +73317,7 @@
 
 (define (opt-load-combine-block-rewrite-roots
   [instrs : (& instrs ir.CompilerIrInstrSeq)]
-  [defs : (& defs opt_i64_i64_map.Map)]
+  [defs : (& defs OptLoadCombineDefs)]
   [uses : (& uses (__tl_dyn-array i32))]
   [state : (&mut state (__tl_dyn-array i64))]
   [rewrites : (&mut rewrites (__tl_dyn-array i64))]
@@ -73419,7 +73431,7 @@
 ;; a value reached with no typed element is rejected (its width is unknown).
 (define (opt-store-combine-byte-source
   [instrs : (& instrs ir.CompilerIrInstrSeq)]
-  [defs : (& defs opt_i64_i64_map.Map)]
+  [defs : (& defs OptLoadCombineDefs)]
   [uses : (& uses (__tl_dyn-array i32))]
   [cands : (&mut cands (__tl_dyn-array i64))]
   [cand : i64]
@@ -73428,7 +73440,7 @@
   (match value
     [(Var id)
       (let
-        [index : i64 (opt_i64_i64_map.get-value-or (& defs) id (- 0 1))]
+        [index : i64 (opt-load-combine-def-index defs id)]
         [finish : bool
           (if (< (array-ref cands (+ cand 6)) 0)
             false
@@ -73582,7 +73594,7 @@
 ;; resolve; returns the candidate count.
 (define (opt-store-combine-collect
   [instrs : (& instrs ir.CompilerIrInstrSeq)]
-  [defs : (& defs opt_i64_i64_map.Map)]
+  [defs : (& defs OptLoadCombineDefs)]
   [uses : (& uses (__tl_dyn-array i32))]
   [cands : (&mut cands (__tl_dyn-array i64))]) : i64
   (let
@@ -73759,7 +73771,7 @@
 ;; All store groups of one block; returns the number folded.
 (define (opt-store-combine-block-rewrite
   [instrs : (& instrs ir.CompilerIrInstrSeq)]
-  [defs : (& defs opt_i64_i64_map.Map)]
+  [defs : (& defs OptLoadCombineDefs)]
   [uses : (& uses (__tl_dyn-array i32))]
   [stores : i64]
   [store-src : (&mut store-src (__tl_dyn-array i64))]
@@ -73842,6 +73854,7 @@
 (define (opt-load-combine-block
   [uses : (& uses (__tl_dyn-array i32))]
   [state : (&mut state (__tl_dyn-array i64))]
+  [defs : (&mut defs OptLoadCombineDefs)]
   [changed-any? : (&mut bool)]
   [block : ir.CompilerIrBlock]) : ir.CompilerIrBlock
   (match (& block)
@@ -73853,12 +73866,7 @@
           block
           (let
             [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
-            [defs : opt_i64_i64_map.Map
-              (opt-load-combine-defs-fill
-                (& instrs.slots)
-                0
-                count
-                (opt_i64_i64_map.with-capacity 64))]
+            [_ : unit (opt-load-combine-defs-fill! (& instrs.slots) count defs)]
             [rewrites : (__tl_dyn-array i64) (__tl_make-array i64 count)]
             [store-src : (__tl_dyn-array i64) (__tl_make-array i64 count)]
             [store-gep : (__tl_dyn-array i64) (__tl_make-array i64 count)]
@@ -73885,7 +73893,7 @@
               (if (>= stores 4)
                 (opt-store-combine-block-rewrite
                   (& instrs)
-                  (& defs)
+                  defs
                   uses
                   stores
                   (&mut store-src)
@@ -73912,6 +73920,13 @@
   [state : (__tl_dyn-array i64)]
   [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
   (let
+    [n : i64 (array-length uses)]
+    [defs : OptLoadCombineDefs
+      (OptLoadCombineDefs
+        (__tl_make-array i32 n)
+        (unsafe
+          (__tl_make-array-uninit i32 n))
+        0)]
     [changed-any? : bool false]
     [out : ir.CompilerIrBlockList
       (opt-blocks-map
@@ -73919,6 +73934,7 @@
         opt-load-combine-block
         uses
         (&mut state)
+        (&mut defs)
         (&mut changed-any?))]
     (if changed-any?
       out

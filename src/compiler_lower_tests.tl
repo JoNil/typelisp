@@ -18539,7 +18539,9 @@
     [package : lower.CompilerLowerSpmdPackageState
       (lower.compiler-lower-state-spmd-package lower-state)]
     (and
-      (= (lower_i64_i64_map.len (& global-names.ids)) 0)
+      (= global-names.len 0)
+      (= (lower_i64_i64_map.len (& global-names.ids.map)) 0)
+      (= (array-length global-names.ids.dense) 0)
       (= (array-length global-names.logical-ids) 0)
       (match (lower.compiler-lower-state-decls-global-type-cache lower-state)
         [(No) true]
@@ -24865,3 +24867,198 @@
             ok
             "while loops and array-slot aggregate stores lower cleanly with linear dense state"))]
       [(Err _) (test.assert-true false "lowering failed")])))
+
+(test
+  compiler-lower-name-and-type-cache-dense-lanes-overflow-and-reset
+  (let
+    [state : lower.CompilerLowerState (lower.compiler-lower-state-new)]
+    [rend-src : i64 (ci.intern "c364_dense_rend_src")]
+    [rend-log : i64 (ci.intern "c364_dense_rend_log")]
+    [mod-id : i64 (ci.intern "c364_dense_mod")]
+    [struct-src : i64
+      (csym.compiler-symbol-module-key-id-by-id mod-id rend-src)]
+    [struct-log : i64
+      (csym.compiler-symbol-module-key-id-by-id mod-id rend-log)]
+    [sb : i64
+      (+ (bit-and struct-src (bit-not (ci.intern-structural-key-index-mask))) 1)]
+    [ov-rend : i64 131072]
+    [ov-struct : i64 (+ sb 262144)]
+    [ov-table : i64 (+ sb (shl 1 32))]
+    [sym-rend : i64 (ir.compiler-ir-symbol "c364_sym_rend")]
+    [sym-struct : i64 (ir.compiler-ir-symbol "c364_sym_struct")]
+    [sym-ov : i64 (ir.compiler-ir-symbol "c364_sym_ov")]
+    [sym-ov-struct : i64 (ir.compiler-ir-symbol "c364_sym_ov_struct")]
+    [sym-ov-table : i64 (ir.compiler-ir-symbol "c364_sym_ov_table")]
+    [env : lower.LowerNameEnv
+      (lower.lower-name-env-bind-logical-symbol-id
+        rend-src
+        rend-log
+        sym-rend
+        (lower.lower-name-env-bind-logical-symbol-id
+          rend-src
+          ov-rend
+          sym-ov
+          (lower.lower-name-env-bind-logical-symbol-id
+            struct-src
+            struct-log
+            sym-struct
+            (lower.lower-name-env-bind-logical-symbol-id
+              ov-rend
+              (+ ov-rend 1)
+              sym-ov
+              (lower.lower-name-env-bind-logical-symbol-id
+                ov-struct
+                (+ ov-struct 1)
+                sym-ov-struct
+                (lower.lower-name-env-bind-logical-symbol-id
+                  ov-table
+                  (+ ov-table 1)
+                  sym-ov-table
+                  Nil))))))]
+    [cache : lower.LowerNameCache (lower.lower-name-cache-from-env state env)]
+    (test.assert-true
+      (and
+        (> (array-length cache.ids.dense) rend-src)
+        (> (array-length cache.ids.struct-dense) (- struct-src sb))
+        (= cache.ids.struct-base sb)
+        (= (lower_i64_i64_map.len (& cache.ids.map)) 3)
+        (= (lower_i64_i64_map.len (& cache.logical-symbols.map)) 3)
+        (= cache.len 5))
+      "global LowerNameCache partitions renderable, structural, and overflow keys")
+    (test.assert-true
+      (and
+        (=
+          (lower.lower-name-cache-lookup-logical-id (& cache) rend-src -1)
+          rend-log)
+        (=
+          (lower.lower-name-cache-lookup-logical-id (& cache) struct-src -1)
+          struct-log)
+        (=
+          (lower.lower-name-cache-lookup-logical-id (& cache) ov-rend -1)
+          (+ ov-rend 1))
+        (=
+          (lower.lower-name-cache-lookup-logical-id (& cache) ov-struct -1)
+          (+ ov-struct 1))
+        (=
+          (lower.lower-name-cache-lookup-logical-id (& cache) ov-table -1)
+          (+ ov-table 1))
+        (=
+          (lower.lower-name-cache-lookup-logical-id (& cache) (+ ov-rend 9) -1)
+          -1)
+        (=
+          (lower.lower-name-cache-lookup-symbol-id (& cache) rend-log -1)
+          sym-rend)
+        (=
+          (lower.lower-name-cache-lookup-symbol-id (& cache) struct-log -1)
+          sym-struct)
+        (=
+          (lower.lower-name-cache-lookup-symbol-id (& cache) (+ ov-rend 1) -1)
+          sym-ov)
+        (=
+          (lower.lower-name-cache-lookup-symbol-id (& cache) (+ ov-struct 1) -1)
+          sym-ov-struct)
+        (=
+          (lower.lower-name-cache-lookup-symbol-id (& cache) (+ ov-table 1) -1)
+          sym-ov-table)
+        (lower.lower-name-cache-contains-local-id? (& cache) rend-src)
+        (lower.lower-name-cache-contains-local-id? (& cache) struct-src)
+        (lower.lower-name-cache-contains-local-id? (& cache) ov-struct)
+        (not
+          (lower.lower-name-cache-contains-local-id? (& cache) (+ ov-struct 9))))
+      "LowerNameCache resolves dense, structural, overflow, duplicate, and logical-symbol hits")
+    (lower.compiler-lower-state-set-active-global-name-cache! state cache)
+    (let
+      [overlay-src : i64 (ci.intern-generated-name "c364_overlay_src")]
+      [overlay : lower.LowerNameCache
+        (lower.lower-name-cache-overlay
+          state
+          (lower.lower-name-env-bind-logical-symbol-id
+            overlay-src
+            rend-log
+            sym-rend
+            Nil)
+          mod-id)]
+      (test.assert-true
+        (and
+          (= (array-length overlay.ids.dense) 0)
+          (= overlay.ids.struct-base 0)
+          (=
+            (lower.lower-name-cache-lookup-logical-id
+              (& overlay)
+              overlay-src
+              -1)
+            rend-log)
+          (=
+            (lower.lower-name-cache-lookup-logical-id (& overlay) struct-src -1)
+            struct-log)
+          (=
+            (lower.lower-name-cache-lookup-symbol-id
+              (& overlay)
+              (+ ov-table 1)
+              -1)
+            sym-ov-table))
+        "overlay LowerNameCache stays map-only and falls through to dense global cache"))
+    (let
+      [tenv : tc_core.TcTypeEnv
+        (tc_core.tc-bind-id
+          (tc_core.tc-bind-id
+            (tc_core.tc-bind-id
+              (tc_core.tc-bind-id
+                (tc_core.tc-bind-id (tc_core.tc-empty-env) ov-table (U8))
+                ov-struct
+                (U32))
+              ov-rend
+              (I32))
+            struct-src
+            (Bool))
+          rend-src
+          (I64))]
+      [tcache : lower.LowerTypeCache
+        (lower.lower-type-cache-from-env state tenv)]
+      (lower.compiler-lower-state-set-decls-global-type-cache! state tcache)
+      (let
+        [toverlay : lower.LowerTypeCache
+          (lower.lower-type-cache-overlay state (tc_core.tc-empty-env))]
+        (test.assert-true
+          (and
+            (match (lower.lower-type-cache-lookup-id-ref
+              (& toverlay)
+              rend-src
+              "r")
+              [(Ok ty) (tc_core.tc-type-eq ty (I64))]
+              [(Err _) false])
+            (match (lower.lower-type-cache-lookup-id-ref
+              (& toverlay)
+              struct-src
+              "s")
+              [(Ok ty) (tc_core.tc-type-eq ty (Bool))]
+              [(Err _) false])
+            (match (lower.lower-type-cache-lookup-id-ref
+              (& toverlay)
+              ov-rend
+              "or")
+              [(Ok ty) (tc_core.tc-type-eq ty (I32))]
+              [(Err _) false])
+            (match (lower.lower-type-cache-lookup-id-ref
+              (& toverlay)
+              ov-struct
+              "os")
+              [(Ok ty) (tc_core.tc-type-eq ty (U32))]
+              [(Err _) false])
+            (match (lower.lower-type-cache-lookup-id-ref
+              (& toverlay)
+              ov-table
+              "ot")
+              [(Ok ty) (tc_core.tc-type-eq ty (U8))]
+              [(Err _) false])
+            (match (lower.lower-type-cache-lookup-id-ref
+              (& toverlay)
+              (+ ov-table 7)
+              "m")
+              [(Ok _) false]
+              [(Err _) true]))
+          "LowerTypeCache resolves dense, structural, and overflow hits through overlay")))
+    (lower.compiler-lower-state-reset! state)
+    (test.assert-true
+      (compiler-lower-state-reset? state)
+      "compiler-lower-state-reset! clears dense LowerNameCache and LowerTypeCache")))
