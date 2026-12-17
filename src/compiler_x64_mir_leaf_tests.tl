@@ -11044,3 +11044,42 @@ no:
     bad))
 "
     "0|"))
+
+;; The values live through a lone call that clobbers every caller-saved GP
+;; register, on a side path before a loop, are carried through stack temps on
+;; that path alone: the loop keeps them in caller-saved registers, with no
+;; callee-saved pushes, and the call's block stores and reloads each.
+(test
+  mir-cold-call-carries-values-on-its-own-edge
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "extern @grow symbol \"grow\" : (-> unit) abi c
+function @cc_ins(k=%0:i64, v=%1:i64, w=%2:i64) -> i64 vars 9 cold {
+entry:
+  %3 = lt %0, 3 : i64
+  branch %3, slow, bypass
+slow:
+  %4 = call grow() : unit
+  jump join
+bypass:
+  jump join
+join:
+  %5 = add %1, %2 : i64
+  jump loop
+loop:
+  %6 = phi [0, join], [%7, loop] : i64
+  %7 = add %6, %5 : i64
+  %8 = lt %7, %0 : i64
+  branch %8, loop, exit
+exit:
+  return %7
+}"]
+    [u (ir-unit (& text) (be_state.CompilerBackendTarget.Linux) 2 true)]
+    [shape : MirFnShape (unit-fn-shape (& u) "cc_ins")]
+    (test.assert-true shape.found "cc_ins emits via MIR")
+    (test.assert-i64-eq shape.pushes 0 "no callee-saved homes")
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "cc_ins" mir_obj.mir-op-store-r)
+      3
+      "k, v and w stored on the call's edge")))
