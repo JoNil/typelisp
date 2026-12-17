@@ -705,6 +705,52 @@
         (cast (% (shr state 16) letters) : u8)))
     (byte_buf_core.byte-buf-builder-to-string (& out))))
 
+(define (compiler-lzss-test-cached-case?
+  [cache : (& (__tl_dyn-array lzss.CompilerLzssDictCache))]
+  [history : (& str)]
+  [source : (& str)]) : bool
+  (let
+    [want : String (lzss.compiler-lzss-encode history source)]
+    [got : String (lzss.compiler-lzss-encode-cached cache history source)]
+    (string.eq (& want) (& got))))
+
+(define (compiler-lzss-test-cached-encoding?) : bool
+  (let
+    [cache : (__tl_dyn-array lzss.CompilerLzssDictCache)
+      (__tl_make-array lzss.CompilerLzssDictCache.Empty)]
+    [noise : String (compiler-lzss-test-noise 90210 5200)]
+    [dict : String (str_cat.str-cat (string.copy (& noise)) "0123456789")]
+    [cross : String "34567893456789345678934567893456789"]
+    [dict2 : String (compiler-lzss-test-match-source)]
+    [match : String (compiler-lzss-test-match-source)]
+    [large : String (compiler-lzss-test-noise 77777 18000)]
+    (and
+      (compiler-lzss-test-cached-case? (& cache) "" "")
+      (compiler-lzss-test-cached-case? (& cache) "" "abcde")
+      (compiler-lzss-test-cached-case? (& cache) "" (& noise))
+      (compiler-lzss-test-cached-case? (& cache) "a" "abcde")
+      (compiler-lzss-test-cached-case? (& cache) "1234567" "1234567890abcdef")
+      (compiler-lzss-test-cached-case? (& cache) "12345678" "1234567890abcdef")
+      (compiler-lzss-test-cached-case? (& cache) "12345678" "zzzzzzzzzzzzzzzz")
+      (compiler-lzss-test-cached-case? (& cache) (& dict) "")
+      (compiler-lzss-test-cached-case? (& cache) (& dict) "x")
+      (compiler-lzss-test-cached-case? (& cache) (& dict) "abcde")
+      (compiler-lzss-test-cached-case?
+        (& cache)
+        (& dict)
+        "defghijklmnopqrstuvwxyz")
+      (compiler-lzss-test-cached-case? (& cache) (& dict) (& cross))
+      (compiler-lzss-test-cached-case? (& cache) (& dict) "z")
+      (compiler-lzss-test-cached-case? (& cache) (& dict) (& noise))
+      (compiler-lzss-test-cached-case? (& cache) (& dict) (& large))
+      (compiler-lzss-test-cached-case? (& cache) (& dict) (& match))
+      (compiler-lzss-test-cached-case? (& cache) (& dict2) "abc")
+      (compiler-lzss-test-cached-case? (& cache) (& dict2) (& match))
+      (compiler-lzss-test-cached-case? (& cache) (& dict2) "let x")
+      (compiler-lzss-test-cached-case? (& cache) (& dict) "q")
+      (compiler-lzss-test-cached-case? (& cache) (& dict) (& noise))
+      (compiler-lzss-test-cached-case? (& cache) "" (& noise)))))
+
 (define (compiler-lzss-codec-status) : i64
   (let
     [noise : String (compiler-lzss-test-noise 4242 6000)]
@@ -763,3 +809,7 @@
 (test
   compiler-lzss-exhaustive-round-trips
   (unless (compiler-lzss-test-exhaustive?) (string.tl_oob_abort)))
+
+(test
+  compiler-lzss-cached-dictionary-parity
+  (unless (compiler-lzss-test-cached-encoding?) (string.tl_oob_abort)))
