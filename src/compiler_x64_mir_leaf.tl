@@ -3330,6 +3330,25 @@
         [(or (ty-u? lt) (ty-u? rt)) 33]
         [else 24]))))
 
+;; `dr = lr * imm` as legacy selects it at 64 bits: 2, 3, 5 and 9 are one
+;; `lea (lr,lr,imm-1)`, a power of two in place one `shl`, others `imul`.
+(define (emit-mul-imm!
+  [b : (&mut mo.MirFnBuilder)]
+  [w : i64]
+  [dr : i64]
+  [lr : i64]
+  [imm : i64]) : unit
+  (let
+    [sh : i64 (scale-shift (- imm 1))]
+    (cond
+      [(and (= w 8) (> imm 1) (>= sh 0) (!= lr r-rsp))
+        (mem! b mo.mir-op-lea-idx 8 dr lr lr sh 0 0)]
+      [(and (= w 8) (= lr dr) (> imm 1))
+        (match (bsc.compiler-backend-power-of-two-shift imm)
+          [(Some k) (alu! b mo.mir-op-shift-imm 8 mo.mir-shift-shl dr 0 k)]
+          [(None) (alu! b mo.mir-op-imul-ri w 0 dr lr imm)])]
+      [else (alu! b mo.mir-op-imul-ri w 0 dr lr imm)])))
+
 (define (emit-arith!
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& c LeafCtx)]
@@ -3465,18 +3484,17 @@
                   [_ unit]))
               (when
                 (and mul? (or (< w 8) (imm32? imm)))
-                (match lhs
-                  [(Var lid)
-                    (let
-                      [lr : i64 (array-ref ctx.regs lid)]
-                      (when
-                        (>= lr 0)
-                        (alu! b mo.mir-op-imul-ri w 0 dr lr imm)
-                        (return true)))]
-                  [_ unit])
-                (unless (load! b ctx pi lhs t dr) (return false))
-                (alu! b mo.mir-op-imul-ri w 0 dr dr imm)
-                (return true))
+                (let
+                  [lr : i64
+                    (match lhs
+                      [(Var lid) (array-ref ctx.regs lid)]
+                      [_ -1])]
+                  (when
+                    (< lr 0)
+                    (unless (load! b ctx pi lhs t dr) (return false))
+                    (set! lr dr))
+                  (emit-mul-imm! b w dr lr imm)
+                  (return true)))
               (unless
                 mul?
                 (when
@@ -3992,11 +4010,29 @@
   [ety : (& ast.AstType)]) : MirAddr
   (let
     [off : (& c ir.CompilerIrValue) (resolve-val ctx ro)]
+    [ba : MirAddr (pointee! b ctx pi rb)]
+    ;; A spilled base addresses from `s1`, which the fused access loads first.
+    (when
+      (and (not ba.ok) (>= (spill-base ctx rb) 0))
+      (set! ba (MirAddr true ctx.s1 no-reg 0 0)))
     (compose-gep
-      (pointee! b ctx pi rb)
+      ba
       off
       (var-addr ctx off)
       (bo.compiler-backend-type-size ctx.bases ety))))
+
+;; The slot of a spilled pointer `rb` that a fused access reloads into `s1`,
+;; leaving `s2` for its value; -1 for none.
+(define (spill-base [ctx : (& c LeafCtx)] [rb : (& c ir.CompilerIrValue)]) : i64
+  (match (resolve-val ctx rb)
+    [(Var id)
+      (if (and
+        (= (array-ref ctx.regs id) reg-spill)
+        (>= ctx.s1 0)
+        (>= ctx.s2 0))
+        (array-ref ctx.slots id)
+        -1)]
+    [_ -1]))
 
 ;; Load a 16-byte group from `addr` into group var `dst`'s home. A register
 ;; pair whose first register addresses memory loads word1 first.
@@ -4780,6 +4816,7 @@
       [else -1])))
 
 ;; Shared single-use address fusion for `AddrOf` and `Gep` followed by `Load`/`Store`.
+;; A `pre` slot >= 0 holds the base, reloaded into `addr.base` first.
 (define (try-fuse-addr-consumer!
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& c LeafCtx)]
@@ -4791,7 +4828,8 @@
   [ii : i64]
   [cur : i64]
   [dst : i64]
-  [addr : MirAddr]) : i64
+  [addr : MirAddr]
+  [pre : i64]) : i64
   (when
     (and addr.ok (= (array-ref ctx.uses dst) 1) (< (+ ii 1) instrs.len))
     (match (& (array-ref instrs.slots (+ ii 1)))
@@ -4800,6 +4838,7 @@
           [(Var lid)
             (when
               (= lid dst)
+              (when (>= pre 0) (rsp-load! b addr.base pre))
               (return
                 (lower-load-from-addr!
                   b
@@ -4820,6 +4859,7 @@
           [(Var sid)
             (when
               (= sid dst)
+              (when (>= pre 0) (rsp-load! b addr.base pre))
               (return
                 (if (emit-store-addr! b ctx pi addr sval sty)
                   (+ ii 2)
@@ -4887,8 +4927,132 @@
             (+ ii 1)
             cur
             g
-            addr))]
+            addr
+            (spill-base ctx base)))]
       [_ -2])))
+
+;; The `lea` operand of `ins`, `u = add t, c` or `add t, y`, for `t = x * n`
+;; with `x` in `xr`: `c(x,x,n-1)` or `(y,x,n)`.
+(define (mul-add-addr
+  [ctx : (& c LeafCtx)]
+  [pi : bs.CompilerBackendProgramIndex]
+  [ins : (& c ir.CompilerIrInstr)]
+  [t : i64]
+  [xr : i64]
+  [n : i64]) : MirAddr
+  (match ins
+    [(BinOp u op lhs rhs ty)
+      (let
+        [l (resolve-val ctx (& lhs))]
+        [r (resolve-val ctx (& rhs))]
+        [o
+          (if (var-is? l t)
+            r
+            l)]
+        (when
+          (or
+            (match op
+              [(Add) false]
+              [_ true])
+            (= (var-is? l t) (var-is? r t))
+            (deferred? ctx u)
+            (!= (ty-w (cty ctx pi (& (ir-ty ty)))) 8))
+          (return (no-addr)))
+        (match o
+          [(Var y)
+            (let
+              [yr : i64 (array-ref ctx.regs y)]
+              (if (and
+                (>= yr 0)
+                (< yr 16)
+                (not (deferred? ctx y))
+                (>= (scale-shift n) 0))
+                (MirAddr true yr xr (scale-shift n) 0)
+                (no-addr)))]
+          [_
+            (match (const-val o)
+              [(Some k)
+                (if (and (imm32? k) (>= (scale-shift (- n 1)) 0))
+                  (MirAddr true xr xr (scale-shift (- n 1)) k)
+                  (no-addr))]
+              [(None) (no-addr)])]))]
+    [_ (no-addr)]))
+
+;; `t = mul x, n` used only by the next one or two `add`s of `mul-add-addr`
+;; is never formed: each sum is one 3-operand `lea`, as legacy pairs them.
+(define (try-fold-mul-add!
+  [b : (&mut mo.MirFnBuilder)]
+  [ctx : (& c LeafCtx)]
+  [pi : bs.CompilerBackendProgramIndex]
+  [instrs : (& c ir.CompilerIrInstrSeq)]
+  [ii : i64]
+  [dst : i64]
+  [op : (& ir.CompilerIrBinOp)]
+  [lhs : (& c ir.CompilerIrValue)]
+  [rhs : (& c ir.CompilerIrValue)]
+  [t : i64]) : i64
+  (let
+    [nu : i64 (array-ref ctx.uses dst)]
+    [n : i64
+      (match (const-val (resolve-val ctx rhs))
+        [(Some n) n]
+        [(None) (return -2)])]
+    [xr : i64
+      (match (resolve-val ctx lhs)
+        [(Var x) (pick (deferred? ctx x) -1 (array-ref ctx.regs x))]
+        [_ -1])]
+    [a1 : MirAddr (no-addr)]
+    [a2 : MirAddr (no-addr)]
+    (when
+      (or
+        (match op
+          [(Mul) false]
+          [_ true])
+        (!= (ty-w t) 8)
+        (< nu 1)
+        (> nu 2)
+        (>= (+ ii nu) instrs.len)
+        (< xr 0)
+        (> xr 15)
+        (= xr r-rsp))
+      (return -2))
+    (set!
+      a1
+      (mul-add-addr ctx pi (& (array-ref instrs.slots (+ ii 1))) dst xr n))
+    (unless a1.ok (return -2))
+    (when
+      (= nu 2)
+      (set!
+        a2
+        (mul-add-addr ctx pi (& (array-ref instrs.slots (+ ii 2))) dst xr n)))
+    (let
+      [u1 : i64
+        (ir.compiler-ir-instr-dst (& (array-ref instrs.slots (+ ii 1))))]
+      [d1 : i64 (array-ref ctx.regs u1)]
+      ;; The first sum may not overwrite what the second reads: `x`, `y`, or
+      ;; `t` itself, which the second then reads as the sum.
+      (when
+        (and
+          (= nu 2)
+          (or (not a2.ok) (= u1 dst) (= d1 xr) (= d1 a2.base) (= d1 a2.idx)))
+        (return -2))
+      (for [k (it.range 1 (+ nu 1))]
+        (let
+          [u : i64
+            (ir.compiler-ir-instr-dst (& (array-ref instrs.slots (+ ii k))))]
+          [dr : i64 (array-ref ctx.regs u)]
+          [treg : i64 (pick (>= dr 0) dr ctx.s1)]
+          (unless
+            (reg-skip? dr)
+            (when (< treg 0) (return -1))
+            (lea-addr!
+              b
+              treg
+              (if (= k 1)
+                a1
+                a2))
+            (unless (store-var! b ctx u treg) (return -1)))))
+      (+ ii (+ nu 1)))))
 
 (define (emit-cast!
   [b : (&mut mo.MirFnBuilder)]
@@ -6470,7 +6634,8 @@
             ii
             cur
             dst
-            (MirAddr true r-rsp no-reg 0 soff))]
+            (MirAddr true r-rsp no-reg 0 soff)
+            -1)]
         (when (!= fused -2) (return fused))
         (let
           [dr : i64 (array-ref ctx.regs dst)]
@@ -6637,6 +6802,9 @@
               t)]
           (when (!= fused -2) (return fused)))
         (let
+          [fused : i64 (try-fold-mul-add! b ctx pi instrs ii dst op lhs rhs t)]
+          (when (!= fused -2) (return fused)))
+        (let
           [n : i64
             (try-mem-rmw!
               b
@@ -6790,6 +6958,8 @@
       (let
         [ety-ast : ast.AstType (ir-ty raw-ety)]
         [ety (& ety-ast)]
+        [addr : MirAddr (try-gep-addr b ctx pi base off ety)]
+        [pre : i64 (spill-base ctx base)]
         [fused : i64
           (try-fuse-addr-consumer!
             b
@@ -6802,7 +6972,8 @@
             ii
             cur
             dst
-            (try-gep-addr b ctx pi base off ety))]
+            addr
+            pre)]
         (when (!= fused -2) (return fused))
         (let
           [dr : i64 (array-ref ctx.regs dst)]
@@ -6811,7 +6982,16 @@
             [treg : i64 (pick (>= dr 0) dr ctx.s1)]
             [iscr : i64 (pick (>= dr 0) ctx.s1 ctx.s2)]
             (when (< treg 0) (return -1))
-            (unless (emit-gep! b ctx pi treg iscr base off ety) (return -1))
+            ;; A deferred index is already part of the composed address.
+            (if (and
+              addr.ok
+              (< pre 0)
+              (< addr.base 16)
+              (match (resolve-val ctx off)
+                [(Var oid) (deferred? ctx oid)]
+                [_ false]))
+              (lea-addr! b treg addr)
+              (unless (emit-gep! b ctx pi treg iscr base off ety) (return -1)))
             (ok-next (store-var! b ctx dst treg) ii))))]
     [(Cast dst src fty tty)
       (let
