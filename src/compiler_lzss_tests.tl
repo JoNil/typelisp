@@ -810,6 +810,98 @@
   compiler-lzss-exhaustive-round-trips
   (unless (compiler-lzss-test-exhaustive?) (string.tl_oob_abort)))
 
+(define (compiler-lzss-test-snapshot-u32
+  [arr : (& (__tl_dyn-array u32))]
+  [count : i64]) : (__tl_dyn-array u32)
+  (let
+    [copy : (__tl_dyn-array u32) (__tl_make-array u32 count)]
+    (for [i (iterator.range 0 count)]
+      (set! (array-ref copy i) (array-ref arr i)))
+    copy))
+
+(define (compiler-lzss-test-cache-matches?
+  [cache : (& (__tl_dyn-array lzss.CompilerLzssDictCache))]
+  [want-heads : (& (__tl_dyn-array u32))]
+  [want-prev : (& (__tl_dyn-array u32))]
+  [pre : i64]) : bool
+  (match (& (array-ref cache 0))
+    [(lzss.CompilerLzssDictCache.Empty) false]
+    [(lzss.CompilerLzssDictCache.Ready _ heads prev)
+      (when (!= (array-length heads) 196608) (return false))
+      (for [i (iterator.range 0 196608)]
+        (when (!= (array-ref heads i) (array-ref want-heads i)) (return false)))
+      (for [i (iterator.range 131072 196608)]
+        (when (!= (array-ref heads i) (cast 0 : u32)) (return false)))
+      (for [i (iterator.range 1 (+ pre 1))]
+        (when (!= (array-ref prev i) (array-ref want-prev i)) (return false)))
+      true]))
+
+(define (compiler-lzss-test-large-span-cache-preserved?) : bool
+  (let
+    [cache : (__tl_dyn-array lzss.CompilerLzssDictCache)
+      (__tl_make-array lzss.CompilerLzssDictCache.Empty)]
+    [dict : String
+      (str_cat.str-cat
+        (compiler-lzss-test-match-source)
+        (compiler-lzss-test-noise 42421 4000))]
+    [pre : i64 (- (string.string-length (& dict)) 7)]
+    [exact-cap : String (compiler-lzss-test-noise 16384 16384)]
+    [just-over : String (compiler-lzss-test-noise 16385 16385)]
+    [large-match : String
+      (str_cat.str-cat
+        (compiler-lzss-test-match-source)
+        (compiler-lzss-test-noise 54321 18000)
+        (compiler-lzss-test-match-source))]
+    (unless
+      (compiler-lzss-test-cached-case? (& cache) (& dict) "seed cache")
+      (return false))
+    (match (& (array-ref cache 0))
+      [(lzss.CompilerLzssDictCache.Empty) false]
+      [(lzss.CompilerLzssDictCache.Ready _ heads prev)
+        (let
+          [snap-heads : (__tl_dyn-array u32)
+            (compiler-lzss-test-snapshot-u32 heads 196608)]
+          [snap-prev : (__tl_dyn-array u32)
+            (compiler-lzss-test-snapshot-u32 prev (+ pre 1))]
+          (and
+            (compiler-lzss-test-cache-matches?
+              (& cache)
+              (& snap-heads)
+              (& snap-prev)
+              pre)
+            (compiler-lzss-test-cached-case? (& cache) (& dict) (& exact-cap))
+            (compiler-lzss-test-cache-matches?
+              (& cache)
+              (& snap-heads)
+              (& snap-prev)
+              pre)
+            (compiler-lzss-test-cached-case? (& cache) (& dict) (& just-over))
+            (compiler-lzss-test-cache-matches?
+              (& cache)
+              (& snap-heads)
+              (& snap-prev)
+              pre)
+            (compiler-lzss-test-cached-case? (& cache) (& dict) (& large-match))
+            (compiler-lzss-test-cache-matches?
+              (& cache)
+              (& snap-heads)
+              (& snap-prev)
+              pre)
+            (compiler-lzss-test-cached-case? (& cache) (& dict) "after large")
+            (compiler-lzss-test-cache-matches?
+              (& cache)
+              (& snap-heads)
+              (& snap-prev)
+              pre)
+            (compiler-lzss-test-cached-case? (& cache) "abc" (& large-match))
+            (compiler-lzss-test-cached-case? (& cache) "abc" "abcabcabc")))])))
+
 (test
   compiler-lzss-cached-dictionary-parity
   (unless (compiler-lzss-test-cached-encoding?) (string.tl_oob_abort)))
+
+(test
+  compiler-lzss-large-span-cache-preserved
+  (unless
+    (compiler-lzss-test-large-span-cache-preserved?)
+    (string.tl_oob_abort)))

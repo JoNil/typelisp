@@ -22,6 +22,7 @@
 (import stdlib.byte_buf_core as byte_buf)
 (import compiler_abort as abort)
 (import stdlib.arena)
+(import stdlib.runtime as rt)
 (import stdlib.iterator)
 (import stdlib.math)
 
@@ -1329,32 +1330,46 @@
   [start : i64]
   [end : i64]
   [preset : bool]
-  [record? : bool]
-  [u : (MutPtr i64)]) : unit
+  [u : (MutPtr i64)]
+  [u2 : (MutPtr i32)]) : unit
   (unsafe
-    (let
-      [limit : i64 (math.i64-min end cap)]
-      [sh : (Array i64 3) (array 48 16 8)]
-      [n : i64 0]
-      [k : i64 3]
-      (when preset (set! k 2))
-      (when (and record? (not preset)) (set! n (ptr-read u)))
-      (while (< start limit)
+    (when (> end cap) (set! end cap))
+    (if (ptr-null? u)
+      (while (< start end)
         (let
           [x : i64 (compiler-lzss-hash (compiler-lzss-word data start))]
+          [q0 : (MutPtr u32) (compiler-lzss-head h x 0 48)]
+          [pos : u32 (cast (+ start 1) : u32)]
           (+= start 1)
-          (for [j (iterator.range 0 k)]
-            (let
-              [t : i64 (+ (shl j 16) (bit-and (shr x (array-ref sh j)) 65535))]
-              [q : (MutPtr u32) (ptr-offset h t)]
-              [o : u32 (ptr-read q)]
-              (when (= j 0) (ptr-write! (ptr-offset p start) o))
-              (when
-                record?
-                (+= n 1)
-                (ptr-write! (ptr-offset u n) (bit-or (shl t 32) (cast o : i64))))
-              (ptr-write! q (cast start : u32))))))
-      (when record? (ptr-write! u n)))))
+          (ptr-write! (ptr-offset p start) (ptr-read q0))
+          (ptr-write! q0 pos)
+          (ptr-write! (compiler-lzss-head h x 1 16) pos)
+          (unless preset (ptr-write! (compiler-lzss-head h x 2 8) pos))))
+      (let
+        [n : i64 (bit-and (ptr-read u) 4294967295)]
+        [m : i64 (shr (ptr-read u) 32)]
+        (while (< start end)
+          (let
+            [x : i64 (compiler-lzss-hash (compiler-lzss-word data start))]
+            [t0 : i64 (bit-and (shr x 48) 65535)]
+            [t1 : i64 (+ 65536 (bit-and (shr x 16) 65535))]
+            [t2 : i64 (+ 131072 (bit-and (shr x 8) 65535))]
+            [o0 : i64 (cast (ptr-read (ptr-offset h t0)) : i64)]
+            [o1 : i64 (cast (ptr-read (ptr-offset h t1)) : i64)]
+            [pos : u32 (cast (+ start 1) : u32)]
+            (+= start 1)
+            (ptr-write! (ptr-offset p start) (cast o0 : u32))
+            (ptr-write! (ptr-offset h t0) pos)
+            (ptr-write! (ptr-offset h t1) pos)
+            (+= n 2)
+            (ptr-write! (ptr-offset u (- n 1)) (bit-or (shl t0 32) o0))
+            (ptr-write! (ptr-offset u n) (bit-or (shl t1 32) o1))
+            (unless
+              preset
+              (ptr-write! (ptr-offset h t2) pos)
+              (ptr-write! (ptr-offset u2 m) (cast t2 : i32))
+              (+= m 1))))
+        (ptr-write! u (bit-or (shl m 32) n))))))
 
 ;; --- prices ------------------------------------------------------------------
 ;; Bit prices from the model: the code length of the symbol, or a conservative
@@ -1671,23 +1686,10 @@
     [nodes : (__tl_dyn-array CompilerLzssNode)
       (unsafe
         (__tl_make-array-uninit CompilerLzssNode (+ span 1)))]
-    [tbl : (Tuple (MutPtr u32) (MutPtr u32) (MutPtr i64))
-      (unsafe
-        (match cache
-          [(Ready _ h p)
-            (tuple
-              (__tl_array-data (deref h))
-              (__tl_array-data (deref p))
-              (__tl_array-data (__tl_make-array-uninit i64 (+ (* 3 span) 15))))]
-          [(Empty)
-            (tuple
-              (__tl_array-data (__tl_make-array u32 (* 3 65536)))
-              (__tl_array-data (__tl_make-array-uninit u32 (+ source-len 1)))
-              (ptr-null : (MutPtr i64)))]))]
-    [heads : (MutPtr u32) (tuple-ref tbl 0)]
-    [previous : (MutPtr u32) (tuple-ref tbl 1)]
-    [u : (MutPtr i64) (tuple-ref tbl 2)]
-    [ok : bool (not (ptr-null? u))]
+    [heads : (MutPtr u32) (ptr-null : (MutPtr u32))]
+    [previous : (MutPtr u32) (ptr-null : (MutPtr u32))]
+    [u : (MutPtr i64) (ptr-null : (MutPtr i64))]
+    [u2 : (MutPtr i32) (ptr-null : (MutPtr i32))]
     [prices : (Ptr i64)
       (unsafe
         (ptr-cast (__tl_array-data price-array) : (Ptr i64)))]
@@ -1697,9 +1699,31 @@
     [index : i64 history]
     [count : i64 0]
     [from : i64 0]
-    [e : i64 0]
-    (when ok (set! from (math.i64-max 0 (- history 7))))
-    (compiler-lzss-insert! data cap heads previous from history true ok u)
+    (unsafe
+      (match cache
+        [(Ready _ h p)
+          (set! previous (__tl_array-data (deref p)))
+          (set! from (math.i64-max 0 (- history 7)))
+          (set! heads (__tl_array-data (deref h)))
+          (if (<= span 16384)
+            (let
+              [ua (__tl_make-array-uninit i64 (+ (* 2 span) 10))]
+              [u2a (__tl_make-array-uninit i32 (+ span 6))]
+              (set! u (__tl_array-data ua))
+              (set! u2 (__tl_array-data u2a))
+              (ptr-write! u 0))
+            (let
+              [sh (__tl_array-data (__tl_make-array-uninit u32 196608))]
+              [dst (ptr-cast sh : (MutPtr u8))]
+              (rt.runtime-copy-bytes! dst (ptr-cast heads : (Ptr u8)) 524288)
+              (rt.mem-fill8 (ptr-offset dst 524288) 32768 0)
+              (set! heads sh)))]
+        [(Empty)
+          (let
+            [pa (__tl_make-array-uninit u32 (+ source-len 1))]
+            (set! heads (__tl_array-data (__tl_make-array u32 196608)))
+            (set! previous (__tl_array-data pa)))]))
+    (compiler-lzss-insert! data cap heads previous from history true u u2)
     (set! (array-ref nodes 0).cost (cast 0 : u32))
     (set! (array-ref nodes 0).symbol (cast 0 : u16))
     (set! (array-ref nodes 0).length (cast 0 : u16))
@@ -1731,15 +1755,17 @@
             (set! node (ptr-offset node 1))
             (set! cost (cast (deref node).cost : i64))
             (+= index 1)))
-        (compiler-lzss-insert! data cap heads previous start index false ok u)))
-    (when
-      ok
+        (compiler-lzss-insert! data cap heads previous start index false u u2)))
+    (unless
+      (ptr-null? u)
       (unsafe
-        (set! index (ptr-read u))
-        (while (> index 0)
-          (set! e (ptr-read (ptr-offset u index)))
-          (ptr-write! (ptr-offset heads (shr e 32)) (cast e : u32))
-          (-= index 1))))
+        (set! index (bit-and (ptr-read u) 4294967295))
+        (for [i (iterator.range 0 index)]
+          (set! from (ptr-read (ptr-offset u (- index i))))
+          (ptr-write! (ptr-offset heads (shr from 32)) (cast from : u32)))
+        (for [i (iterator.range 0 (shr (ptr-read u) 32))]
+          (set! from (cast (ptr-read (ptr-offset u2 i)) : i64))
+          (ptr-write! (ptr-offset heads from) (cast 0 : u32)))))
     (set! index (- source-len history))
     (while (> index 0)
       (-= index (cast (array-ref nodes index).length : i64))
@@ -1865,12 +1891,11 @@
   (when (string.eq history "") (return (compiler-lzss-encode history source)))
   (unsafe
     (let
-      [slot : (MutPtr CompilerLzssDictCache) (__tl_array-data (deref cell))]
+      [slot (__tl_array-data (deref cell))]
       [c (& (array-ref (deref cell) 0))]
       [base : i64 (string.string-length history)]
       [pre : i64 (math.i64-max 0 (- base 7))]
       [need : i64 (+ base (string.string-length source) 1)]
-      [cap : i64 (* need 2)]
       (match (ptr-read slot)
         [(Ready oh head prev)
           (when
@@ -1878,20 +1903,20 @@
             (when
               (< (array-length prev) need)
               (let
-                [g : (__tl_dyn-array u32) (__tl_make-array-uninit u32 cap)]
+                [g (__tl_make-array-uninit u32 (* need 2))]
                 (for [i (iterator.range 1 (+ pre 1))]
                   (set! (array-ref g i) (array-ref prev i)))
                 (ptr-write! slot (Ready oh head g))))
             (return (compiler-lzss-encode-with history source c)))]
         [(Empty) unit])
       (let
-        [head : (__tl_dyn-array u32) (__tl_make-array u32 (* 3 65536))]
-        [prev : (__tl_dyn-array u32) (__tl_make-array-uninit u32 cap)]
-        [d : (Ptr u8) (string-data history)]
-        [h : (MutPtr u32) (__tl_array-data head)]
-        [p : (MutPtr u32) (__tl_array-data prev)]
-        [u : (MutPtr i64) (ptr-null : (MutPtr i64))]
-        (compiler-lzss-insert! d pre h p 0 pre true false u)
+        [head (__tl_make-array u32 196608)]
+        [prev (__tl_make-array-uninit u32 (* need 2))]
+        [h (__tl_array-data head)]
+        [p (__tl_array-data prev)]
+        [nu (ptr-null : (MutPtr i64))]
+        [nu2 (ptr-null : (MutPtr i32))]
+        (compiler-lzss-insert! (string-data history) pre h p 0 pre true nu nu2)
         (ptr-write! slot (Ready (string.copy history) head prev))
         (compiler-lzss-encode-with history source c)))))
 
