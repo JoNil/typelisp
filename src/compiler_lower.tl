@@ -265,59 +265,78 @@
     (lower_i64_i64_map.with-capacity 8)
     1))
 
-(defstruct LowerIdIndex
-  (map lower_i64_i64_map.Map)
+(defstruct LowerIdDense
   (dense (__tl_dyn-array i64))
-  (struct-base i64)
-  (struct-dense (__tl_dyn-array i64))
-  (dense? bool))
+  (sb i64)
+  (sdense (__tl_dyn-array i64))
+  (len i64))
 
-(define (lower-id-index-new [cap : i64] [dense? : bool]) : LowerIdIndex
-  (LowerIdIndex
-    (lower_i64_i64_map.with-capacity (cond [dense? 8] [else cap]))
-    (__tl_make-array i64 0)
+(define (lower-id-dense-new [n : i64]) : i64
+  (if (<= n 0)
     0
-    (__tl_make-array i64 0)
-    dense?))
+    (unsafe
+      (cast (ptr->int (__tl_array-data (__tl_make-array LowerIdDense 1))) : i64))))
 
-(define (lower-id-index-get [d : (& LowerIdIndex)] [k : i64]) : i64
-  (let
-    [sb : i64 d.struct-base]
+(defmacro (lower-id-dense-get [map-ref : Expr] [da : Expr] [key : Expr]) : Expr
+  `(let
+    [a : i64 ,da]
+    [k : i64 ,key]
+    [h : i64
+      (if (= a 0)
+        -1
+        (unsafe
+          (let
+            [p : (Ptr LowerIdDense)
+              (int->ptr (cast a : u64) : (Ptr LowerIdDense))]
+            (if (< (cast k : u64) (cast 131072 : u64))
+              (if (< k (array-length (deref p).dense))
+                (ptr-read (ptr-offset (__tl_array-data (deref p).dense) k))
+                0)
+              (let
+                [i : i64 (- k (deref p).sb)]
+                (if (and
+                  (!= (deref p).sb 0)
+                  (< (cast i : u64) (cast 262144 : u64)))
+                  (if (< i (array-length (deref p).sdense))
+                    (ptr-read (ptr-offset (__tl_array-data (deref p).sdense) i))
+                    0)
+                  -1))))))]
     (cond
-      [(and (>= k 0) (< k 131072) (< k (array-length d.dense)))
-        (- (array-ref d.dense k) 1)]
-      [(and
-          (!= sb 0)
-          (>= k sb)
-          (< (- k sb) 262144)
-          (< (- k sb) (array-length d.struct-dense)))
-        (- (array-ref d.struct-dense (- k sb)) 1)]
-      [(= (lower_i64_i64_map.len (& d.map)) 0) -1]
-      [else (lower_i64_i64_map.get-value-or (& d.map) k -1)])))
+      [(>= h 0) (- h 1)]
+      [(= (lower_i64_i64_map.len ,map-ref) 0) -1]
+      [else (lower_i64_i64_map.get-value-or ,map-ref k -1)])))
 
-(define (lower-id-index-insert! [d : (&mut LowerIdIndex)] [k : i64] [v : i64]) : unit
-  (cond
-    [(not d.dense?) (lower_i64_i64_map.insert-ref! (&mut d.map) k v)]
-    [(and (>= k 0) (< k 131072))
-      (lower-state-dense-set! (&mut d.dense) k (+ v 1))]
-    [else
-      (when
-        (and (= d.struct-base 0) (>= k (ci.intern-structural-key-base)))
-        (set!
-          d.struct-base
-          (+ (bit-and k (bit-not (ci.intern-structural-key-index-mask))) 1)))
-      (let
-        [sb : i64 d.struct-base]
-        (if (and (!= sb 0) (>= k sb) (< (- k sb) 262144))
-          (lower-state-dense-set! (&mut d.struct-dense) (- k sb) (+ v 1))
-          (lower_i64_i64_map.insert-ref! (&mut d.map) k v)))]))
+(define (lower-id-dense-insert!
+  [m : (&mut lower_i64_i64_map.Map)]
+  [da : i64]
+  [k : i64]) : i64
+  (when (= da 0) (lower_i64_i64_map.insert-ref! m k m.len) (return (- m.len 1)))
+  (let
+    [b : (Box LowerIdDense)
+      (unsafe
+        (ptr-read (ptr-cast (ptr-addr-of da) : (Ptr (Box LowerIdDense)))))]
+    [d (&mut (__tl-box-place b))]
+    [v : i64 d.len]
+    (+= d.len 1)
+    (when
+      (and (= d.sb 0) (>= k (ci.intern-structural-key-base)))
+      (set!
+        d.sb
+        (+ (bit-and k (bit-not (ci.intern-structural-key-index-mask))) 1)))
+    (cond
+      [(< (cast k : u64) (cast 131072 : u64))
+        (lower-state-dense-set! (&mut d.dense) k (+ v 1))]
+      [(and (!= d.sb 0) (< (cast (- k d.sb) : u64) (cast 262144 : u64)))
+        (lower-state-dense-set! (&mut d.sdense) (- k d.sb) (+ v 1))]
+      [else (lower_i64_i64_map.insert-ref! m k v)])
+    v))
 
 (defstruct LowerNameCache
-  (ids LowerIdIndex)
-  (len i64)
+  (ids lower_i64_i64_map.Map)
+  (ids-dense i64)
   (logical-ids (__tl_dyn-array i64))
   (symbol-ids (__tl_dyn-array i64))
-  (logical-symbols LowerIdIndex)
+  (logical-symbols lower_i64_i64_map.Map)
   (module-paths LowerModulePathIndex)
   (module-id i64)
   (parent LowerNameParent)
@@ -354,11 +373,11 @@
 
 (define (lower-empty-global-name-cache [owner-address : i64]) : LowerNameCache
   (LowerNameCache
-    (lower-id-index-new 8 false)
+    (lower_i64_i64_map.with-capacity 8)
     0
     (__tl_make-array i64 0)
     (__tl_make-array i64 0)
-    (lower-id-index-new 8 false)
+    (lower_i64_i64_map.with-capacity 8)
     (lower-module-path-index-empty)
     cbi.compiler-builtin-id-fix-empty
     (None)
@@ -380,7 +399,12 @@
 
 (defenum LowerTypeCache
   (No)
-  (Some LowerIdIndex (__tl_dyn-array ast.AstType) i64 LowerTypeParent i64))
+  (Some
+    lower_i64_i64_map.Map
+    (__tl_dyn-array ast.AstType)
+    i64
+    LowerTypeParent
+    i64))
 
 ;; Flattened dotted imports emit a module marker when entering an imported file
 ;; and another when returning to its importer. Lowering can therefore revisit
@@ -4747,14 +4771,14 @@
         (compiler-lower-profile-metrics-view
           (compiler-lower-state-from-name-cache after))]
       (when
-        (> (lower_i64_i64_map.capacity (& after.ids.map)) _before-ids)
+        (> (lower_i64_i64_map.capacity (& after.ids)) _before-ids)
         (profile_state.compiler-profile-metrics-add!
           (profile_state.compiler-profile-state-shared-view metrics)
           compiler-lower-profile-name-cache-id-growth-views-metric
           1))
       (when
         (>
-          (lower_i64_i64_map.capacity (& after.logical-symbols.map))
+          (lower_i64_i64_map.capacity (& after.logical-symbols))
           _before-logical)
         (profile_state.compiler-profile-metrics-add!
           metrics
@@ -5004,81 +5028,41 @@
   [logical-id : i64]
   [fallback-symbol-id : i64]) : unit
   ;; The cache's tables are updated in place through `cache`.
+  (when (< source-id 0) (return unit))
   (when
-    (and (>= source-id 0) (< (lower-id-index-get (& cache.ids) source-id) 0))
-    (let
-      [next : i64 cache.len]
-      [logical-slot : i64 (lower-id-index-get (& cache.ids) logical-id)]
-      [symbol-id : i64
-        (if (>= logical-slot 0)
-          (array-ref cache.symbol-ids logical-slot)
-          (let
-            [local-symbol-id : i64
-              (lower-id-index-get (& cache.logical-symbols) logical-id)]
-            (cond
-              [(>= local-symbol-id 0) local-symbol-id]
-              [cache.ids.dense? -1]
-              [else
-                (lower-name-cache-global-lookup-symbol-id cache logical-id -1)])))]
-      [owner : CompilerLowerState (compiler-lower-state-from-name-cache cache)]
-      (cfg
-        (any compile-profile test)
-        (profile_state.compiler-profile-metrics-add!
-          (compiler-lower-profile-metrics-view owner)
-          compiler-lower-profile-name-cache-entries-metric
-          1))
-      (when (< symbol-id 0) (set! symbol-id fallback-symbol-id))
-      (set! (array-ref cache.logical-ids next) logical-id)
-      (set! (array-ref cache.symbol-ids next) symbol-id)
-      (lower-id-index-insert! (&mut cache.ids) source-id next)
-      (set! cache.len (+ next 1))
-      (when
-        (and (>= symbol-id 0) (< logical-slot 0) (!= source-id logical-id))
-        (lower-id-index-insert!
-          (&mut cache.logical-symbols)
-          logical-id
-          symbol-id))
-      (lower-module-path-index-add-logical-id!
-        owner
-        (&mut cache.module-paths)
-        logical-id))))
-
-(define (lower-name-cache-from-env-into
-  [names : (& LowerNameEnv)]
-  [cache : LowerNameCache]) : LowerNameCache
+    (>= (lower-id-dense-get (& cache.ids) cache.ids-dense source-id) 0)
+    (return unit))
   (let
-    [_before-ids : i64 (lower_i64_i64_map.capacity (& cache.ids.map))]
-    [_before-logical : i64
-      (lower_i64_i64_map.capacity (& cache.logical-symbols.map))]
-    [out : LowerNameCache cache]
-    (begin
-      ;; Walk the dense chain in place, head first, in the order
-      ;; `lower-name-env-view` yields it, without rebuilding a view per binding.
-      (match names
-        [(Nil) unit]
-        [(Inline source-id logical-id symbol-id)
-          (lower-name-cache-add-id! (&mut out) source-id logical-id symbol-id)]
-        [(Dense store head _)
-          (let
-            [cursor : i64 head]
-            (while (>= cursor 0)
-              (let
-                [binding : LowerNameBinding
-                  (lower-name-store-binding-at store cursor)]
-                (lower-name-cache-add-id!
-                  (&mut out)
-                  binding.source-id
-                  binding.logical-id
-                  binding.symbol-id)
-                (set! cursor binding.parent))))])
-      (cfg
-        (any compile-profile test)
-        (lower-name-cache-map-growth-profile
-          _before-ids
-          _before-logical
-          (& out))
-        unit)
-      out)))
+    [slot : i64 (lower-id-dense-get (& cache.ids) cache.ids-dense logical-id)]
+    [sym : i64
+      (if (>= slot 0)
+        (array-ref cache.symbol-ids slot)
+        (lower_i64_i64_map.get-value-or (& cache.logical-symbols) logical-id -1))]
+    [owner : CompilerLowerState (compiler-lower-state-from-name-cache cache)]
+    [next : i64
+      (lower-id-dense-insert! (&mut cache.ids) cache.ids-dense source-id)]
+    (cfg
+      (any compile-profile test)
+      (profile_state.compiler-profile-metrics-add!
+        (compiler-lower-profile-metrics-view owner)
+        compiler-lower-profile-name-cache-entries-metric
+        1))
+    (when
+      (and (< sym 0) (= cache.ids-dense 0))
+      (set! sym (lower-name-cache-global-lookup-symbol-id cache logical-id -1)))
+    (when (< sym 0) (set! sym fallback-symbol-id))
+    (set! (array-ref cache.logical-ids next) logical-id)
+    (set! (array-ref cache.symbol-ids next) sym)
+    (when
+      (and (< slot 0) (!= source-id logical-id))
+      (lower_i64_i64_map.insert-ref!
+        (&mut cache.logical-symbols)
+        logical-id
+        sym))
+    (lower-module-path-index-add-logical-id!
+      owner
+      (&mut cache.module-paths)
+      logical-id)))
 
 (define (lower-name-cache-build-ref
   [lower-state : CompilerLowerState]
@@ -5094,24 +5078,50 @@
   (let
     [count : i64 (lower-name-env-count names)]
     [logical-alias-count : i64 (lower-name-env-logical-alias-count names)]
-    [dense? : bool
+    [ids-dense : i64
       (match parent
-        [(None) true]
-        [(Global) false])]
-    (lower-name-cache-from-env-into
-      names
+        [(None) (lower-id-dense-new count)]
+        [(Global) 0])]
+    [cap : i64
+      (if (= ids-dense 0)
+        (lower-name-cache-capacity count)
+        8)]
+    [out : LowerNameCache
       (LowerNameCache
-        (lower-id-index-new (lower-name-cache-capacity count) dense?)
-        0
+        (lower_i64_i64_map.with-capacity cap)
+        ids-dense
         (__tl_make-array i64 count)
         (__tl_make-array i64 count)
-        (lower-id-index-new
-          (lower-name-cache-capacity logical-alias-count)
-          dense?)
+        (lower_i64_i64_map.with-capacity
+          (lower-name-cache-capacity logical-alias-count))
         (lower-module-path-index-empty)
         module-id
         parent
-        lower-state.address))))
+        lower-state.address)]
+    [_before-ids : i64 (lower_i64_i64_map.capacity (& out.ids))]
+    [_before-logical : i64 (lower_i64_i64_map.capacity (& out.logical-symbols))]
+    ;; Walk the dense chain in place, head first, in the order
+    ;; `lower-name-env-view` yields it, without rebuilding a view per binding.
+    (match names
+      [(Nil) unit]
+      [(Inline source-id logical-id symbol-id)
+        (lower-name-cache-add-id! (&mut out) source-id logical-id symbol-id)]
+      [(Dense store head _)
+        (let
+          [cursor : i64 head]
+          (while (>= cursor 0)
+            (let
+              [b : LowerNameBinding (lower-name-store-binding-at store cursor)]
+              (lower-name-cache-add-id!
+                (&mut out)
+                b.source-id
+                b.logical-id
+                b.symbol-id)
+              (set! cursor b.parent))))])
+    (cfg
+      (any compile-profile test)
+      (lower-name-cache-map-growth-profile _before-ids _before-logical (& out)))
+    out))
 
 (define (lower-name-cache-from-env-ref
   [lower-state : CompilerLowerState]
@@ -5270,7 +5280,7 @@
   [module-id : i64]) : LowerNameCache
   (LowerNameCache
     cache.ids
-    cache.len
+    cache.ids-dense
     cache.logical-ids
     cache.symbol-ids
     cache.logical-symbols
@@ -5279,16 +5289,18 @@
     cache.parent
     cache.owner-address))
 
-(define (lower-name-cache-lookup-index
-  [cache : (& LowerNameCache)]
-  [source-id : i64]) : i64
-  (let
-    [index : i64 (lower-id-index-get (& cache.ids) source-id)]
+(defmacro (lower-name-cache-lookup-index [cache : Expr] [source-id : Expr]) : Expr
+  `(let
+    [index : i64
+      (lower-id-dense-get
+        (& (__tl-project-field ,cache ids))
+        (__tl-project-field ,cache ids-dense)
+        ,source-id)]
     (cfg
       (any compile-profile test)
       (compiler-lower-profile-name-cache-lookup
         (compiler-lower-profile-metrics-view
-          (compiler-lower-state-from-name-cache cache))
+          (compiler-lower-state-from-name-cache ,cache))
         (>= index 0)))
     index))
 
@@ -5332,7 +5344,10 @@
       (array-ref cache.symbol-ids index)
       (let
         [symbol-id : i64
-          (lower-id-index-get (& cache.logical-symbols) source-id)]
+          (lower_i64_i64_map.get-value-or
+            (& cache.logical-symbols)
+            source-id
+            -1)]
         (if (>= symbol-id 0)
           symbol-id
           (match cache.parent
@@ -5562,7 +5577,7 @@
   [source-id : i64]) : bool
   (if (< source-id 0)
     false
-    (>= (lower-id-index-get (& cache.ids) source-id) 0)))
+    (>= (lower-id-dense-get (& cache.ids) cache.ids-dense source-id) 0)))
 
 (define (lower-name-cache-resolve-id-display-ref
   [cache : (& LowerNameCache)]
@@ -5614,25 +5629,22 @@
         true
         (lower-type-env-contains-reference? rest-env))]))
 
-(define (lower-type-cache-capacity [count : i64]) : i64
-  (if (< count 4)
-    8
-    (* count 2)))
-
 (define (lower-type-cache-from-env-build
   [env : tc_core.TcTypeEnv]
   [parent : LowerTypeParent]
   [owner-address : i64]) : LowerTypeCache
   (let
     [count : i64 (lower-type-env-count env)]
-    [ids : LowerIdIndex
-      (lower-id-index-new
-        (lower-type-cache-capacity count)
-        (match parent
-          [(None) true]
-          [(Global) false]))]
+    [ids-dense : i64
+      (match parent
+        [(None) (lower-id-dense-new count)]
+        [(Global) 0])]
+    [cap : i64
+      (if (or (!= ids-dense 0) (< count 4))
+        8
+        (* count 2))]
+    [ids : lower_i64_i64_map.Map (lower_i64_i64_map.with-capacity cap)]
     [values : (__tl_dyn-array ast.AstType) (__tl_make-array ast.AstType count)]
-    [next : i64 0]
     [cur : tc_core.TcTypeEnv env]
     [done : bool false]
     (while (not done)
@@ -5641,12 +5653,14 @@
         [(Cache rest-env) (set! cur rest-env)]
         [(Bind name-id ty rest-env)
           (when
-            (< (lower-id-index-get (& ids) name-id) 0)
-            (set! (array-ref values next) ty)
-            (lower-id-index-insert! (&mut ids) name-id next)
-            (+= next 1))
+            (< (lower-id-dense-get (& ids) ids-dense name-id) 0)
+            (set!
+              (array-ref
+                values
+                (lower-id-dense-insert! (&mut ids) ids-dense name-id))
+              ty))
           (set! cur rest-env)]))
-    (Some ids values next parent owner-address)))
+    (Some ids values ids-dense parent owner-address)))
 
 (define (lower-type-cache-from-env
   [lower-state : CompilerLowerState]
@@ -5670,9 +5684,9 @@
     [(No)
       (Err
         (str_cat.str-cat "typecheck: unbound name " (string.copy display-name)))]
-    [(Some ids values _ parent owner-address)
+    [(Some ids values ids-dense parent owner-address)
       (let
-        [index : i64 (lower-id-index-get ids name-id)]
+        [index : i64 (lower-id-dense-get ids ids-dense name-id)]
         (if (>= index 0)
           (Ok (deref (& (array-ref values index))))
           (match parent

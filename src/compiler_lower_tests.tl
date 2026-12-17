@@ -18539,9 +18539,8 @@
     [package : lower.CompilerLowerSpmdPackageState
       (lower.compiler-lower-state-spmd-package lower-state)]
     (and
-      (= global-names.len 0)
-      (= (lower_i64_i64_map.len (& global-names.ids.map)) 0)
-      (= (array-length global-names.ids.dense) 0)
+      (= (lower_i64_i64_map.len (& global-names.ids)) 0)
+      (= global-names.ids-dense 0)
       (= (array-length global-names.logical-ids) 0)
       (match (lower.compiler-lower-state-decls-global-type-cache lower-state)
         [(No) true]
@@ -24916,23 +24915,39 @@
                   sym-ov-table
                   Nil))))))]
     [cache : lower.LowerNameCache (lower.lower-name-cache-from-env state env)]
+    [dense-box : lower.LowerIdDense
+      (unsafe
+        (ptr-read
+          (int->ptr (cast cache.ids-dense : u64) : (Ptr lower.LowerIdDense))))]
     (test.assert-true
       (and
-        (> (array-length cache.ids.dense) rend-src)
-        (> (array-length cache.ids.struct-dense) (- struct-src sb))
-        (= cache.ids.struct-base sb)
-        (= (lower_i64_i64_map.len (& cache.ids.map)) 3)
-        (= (lower_i64_i64_map.len (& cache.logical-symbols.map)) 3)
-        (= cache.len 5))
-      "global LowerNameCache partitions renderable, structural, and overflow keys")
+        (!= cache.ids-dense 0)
+        (> (array-length dense-box.dense) rend-src)
+        (> (array-length dense-box.sdense) (- struct-src sb))
+        (= dense-box.sb sb)
+        (= (lower_i64_i64_map.len (& cache.ids)) 3)
+        (= (lower_i64_i64_map.len (& cache.logical-symbols)) 5))
+      "global LowerNameCache partitions renderable, structural, and overflow keys and keeps logical-symbols map-only")
     (test.assert-true
       (and
         (=
           (lower.lower-name-cache-lookup-logical-id (& cache) rend-src -1)
           rend-log)
         (=
+          (lower.lower-name-cache-lookup-logical-id
+            (& cache)
+            (+ rend-src 4096)
+            -1)
+          -1)
+        (=
           (lower.lower-name-cache-lookup-logical-id (& cache) struct-src -1)
           struct-log)
+        (=
+          (lower.lower-name-cache-lookup-logical-id
+            (& cache)
+            (+ struct-src 4096)
+            -1)
+          -1)
         (=
           (lower.lower-name-cache-lookup-logical-id (& cache) ov-rend -1)
           (+ ov-rend 1))
@@ -24964,8 +24979,16 @@
         (lower.lower-name-cache-contains-local-id? (& cache) struct-src)
         (lower.lower-name-cache-contains-local-id? (& cache) ov-struct)
         (not
+          (lower.lower-name-cache-contains-local-id?
+            (& cache)
+            (+ rend-src 4096)))
+        (not
+          (lower.lower-name-cache-contains-local-id?
+            (& cache)
+            (+ struct-src 4096)))
+        (not
           (lower.lower-name-cache-contains-local-id? (& cache) (+ ov-struct 9))))
-      "LowerNameCache resolves dense, structural, overflow, duplicate, and logical-symbol hits")
+      "LowerNameCache resolves dense, structural, overflow, duplicate, out-of-length misses, and logical-symbol hits")
     (lower.compiler-lower-state-set-active-global-name-cache! state cache)
     (let
       [overlay-src : i64 (ci.intern-generated-name "c364_overlay_src")]
@@ -24980,8 +25003,7 @@
           mod-id)]
       (test.assert-true
         (and
-          (= (array-length overlay.ids.dense) 0)
-          (= overlay.ids.struct-base 0)
+          (= overlay.ids-dense 0)
           (=
             (lower.lower-name-cache-lookup-logical-id
               (& overlay)
@@ -24997,7 +25019,7 @@
               (+ ov-table 1)
               -1)
             sym-ov-table))
-        "overlay LowerNameCache stays map-only and falls through to dense global cache"))
+        "overlay LowerNameCache stays map-only with null dense handle and falls through to dense global cache"))
     (let
       [tenv : tc_core.TcTypeEnv
         (tc_core.tc-bind-id
@@ -25015,12 +25037,20 @@
           (I64))]
       [tcache : lower.LowerTypeCache
         (lower.lower-type-cache-from-env state tenv)]
+      (test.assert-true
+        (match (& tcache)
+          [(Some _ _ ids-dense _ _) (!= ids-dense 0)]
+          [(No) false])
+        "global LowerTypeCache allocates boxed dense handle")
       (lower.compiler-lower-state-set-decls-global-type-cache! state tcache)
       (let
         [toverlay : lower.LowerTypeCache
           (lower.lower-type-cache-overlay state (tc_core.tc-empty-env))]
         (test.assert-true
           (and
+            (match (& toverlay)
+              [(Some _ _ ids-dense _ _) (= ids-dense 0)]
+              [(No) false])
             (match (lower.lower-type-cache-lookup-id-ref
               (& toverlay)
               rend-src
@@ -25029,10 +25059,22 @@
               [(Err _) false])
             (match (lower.lower-type-cache-lookup-id-ref
               (& toverlay)
+              (+ rend-src 4096)
+              "rm")
+              [(Ok _) false]
+              [(Err _) true])
+            (match (lower.lower-type-cache-lookup-id-ref
+              (& toverlay)
               struct-src
               "s")
               [(Ok ty) (tc_core.tc-type-eq ty (Bool))]
               [(Err _) false])
+            (match (lower.lower-type-cache-lookup-id-ref
+              (& toverlay)
+              (+ struct-src 4096)
+              "sm")
+              [(Ok _) false]
+              [(Err _) true])
             (match (lower.lower-type-cache-lookup-id-ref
               (& toverlay)
               ov-rend
