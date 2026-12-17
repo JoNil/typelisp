@@ -481,6 +481,65 @@
       (+= candidate 1))
     candidate))
 
+;; Cache slots stay within their configured arrays: each pair set owns two
+;; 4-word ways and each triple slot one 4-word entry. Slots use the set count
+;; mask, so both caches can scale without a fixed hash shift.
+(define (intern-structural-fast-cache-bounds-tests-ok?) : bool
+  (let
+    [pair-sets : i64 (ci.intern-structural-pair-fast-cache-sets)]
+    [triple-sets : i64 (ci.intern-structural-triple-fast-cache-sets)]
+    [pair-capacity : i64 (ci.intern-structural-pair-fast-cache-capacity)]
+    [pair-words : i64 (ci.intern-structural-pair-fast-cache-words)]
+    [triple-words : i64 (ci.intern-structural-triple-fast-cache-words)]
+    [ok : bool
+      (and
+        (> pair-sets 1)
+        (> triple-sets 1)
+        (= (bit-and pair-sets (- pair-sets 1)) 0)
+        (= (bit-and triple-sets (- triple-sets 1)) 0)
+        (= pair-capacity (* pair-sets 2))
+        (= pair-words (* pair-capacity 4))
+        (= pair-words (* pair-sets 8))
+        (= triple-words (* triple-sets 4)))]
+    [pair-max : i64 -1]
+    [triple-max : i64 -1]
+    [index : i64 0]
+    (while (< index 5000)
+      (let
+        [left : i64 (* index 7919)]
+        [middle : i64 (+ index 17)]
+        [right : i64 (+ index 31)]
+        [pair-slot : i64
+          (ci.intern-structural-fast-cache-slot
+            (ci.intern-structural-pair-hash left right)
+            pair-sets)]
+        [pair-base : i64 (ci.intern-structural-pair-fast-cache-base left right)]
+        [triple-slot : i64
+          (ci.intern-structural-fast-cache-slot
+            (bit-xor
+              (ci.intern-structural-pair-hash left middle)
+              (bit-xor right (* middle 1442695040888963407)))
+            triple-sets)]
+        [triple-base : i64
+          (ci.intern-structural-triple-fast-cache-base left middle right)]
+        (when (> pair-slot pair-max) (set! pair-max pair-slot))
+        (when (> triple-slot triple-max) (set! triple-max triple-slot))
+        (when
+          (or
+            (< pair-slot 0)
+            (>= pair-slot pair-sets)
+            (< triple-slot 0)
+            (>= triple-slot triple-sets)
+            (!= pair-base (shl pair-slot 3))
+            (!= triple-base (shl triple-slot 2))
+            (< pair-base 0)
+            (> (+ pair-base 8) pair-words)
+            (< triple-base 0)
+            (> (+ triple-base 4) triple-words))
+          (set! ok false)))
+      (+= index 1))
+    (and ok (>= pair-max (shr pair-sets 1)) (>= triple-max (shr triple-sets 1)))))
+
 ;; Colliding pair-fast-cache slots fall back to the fingerprinted `map-slots`
 ;; table, share the 2-way set in one cache line, evict the older way cleanly,
 ;; and the direct-mapped triple cache hits/misses/evicts independently; both
@@ -2413,6 +2472,7 @@
         (intern-persistent-arena-tests-ok?)
         (intern-compat-state-persistent-arena-growth-tests-ok?)
         (intern-structural-generation-tests-ok?)
+        (intern-structural-fast-cache-bounds-tests-ok?)
         (intern-structural-secondary-cache-tests-ok?)
         (intern-structural-triple-cache-session-tests-ok?)
         (intern-structural-reset-tests-ok?)
