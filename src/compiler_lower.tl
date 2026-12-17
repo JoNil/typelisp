@@ -32337,9 +32337,16 @@
         [inner : ast.AstExpr (tc_core.tc-context-expr-get scope.ctx inner-box)]
         [ctfe-env : ctfe.CtfeEnv
           (tc_core.tc-ctfe-env-for-comptime scope.ctx (& inner))]
-        (match (ctfe.compiler-ctfe-eval-at-type
-          (& inner)
-          ctfe-env
+        (set!
+          ctfe-env.int-kinds
+          (tc_core.tc-ctfe-comptime-check
+            scope.ctx
+            scope.type-env
+            inner-box
+            (ast.AstMaybeType.Some expr-ty)).kinds)
+        (match (ctfe.compiler-ctfe-eval-id-at-type
+          inner-box
+          (& ctfe-env)
           (ctfe.ctfe-fuel-limit)
           (& expr-ty))
           [(Ok value _)
