@@ -6263,4 +6263,99 @@
     (match (ctfe.ctfe-env-lookup-id (& env3) f-id)
       [(Some (F32 stored))
         (test.assert-true (= stored 16777216.0) "replace! f32 rounded stored")]
-      [_ (io.panic "replace! f32 lookup failed")])))
+      [_ (io.panic "replace! f32 lookup failed")])
+    ;; RHS mutating the same binding must be observed as replace!'s old value.
+    (let
+      [m-id : i64 (ctfe.ctfe-materialize-generated-name-id "replace-rhs-mut")]
+      [env4 : ctfe.CtfeEnv
+        (ctfe.ctfe-env-extend-local-typed-id env3 m-id (I64 1) (I64))]
+      [rhs-expr : i64
+        (ctfe.ctfe-ast-push
+          (& env4)
+          (Begin
+            (ast.ast-expr-cons
+              (ctfe.ctfe-ast-push
+                (& env4)
+                (Set
+                  m-id
+                  (ctfe.ctfe-ast-push (& env4) (Literal (ast.ast-lit-int 99)))))
+              (&
+                (ast.ast-expr-cons
+                  (ctfe.ctfe-ast-push (& env4) (Literal (ast.ast-lit-int 2)))
+                  (& (ast.ast-expr-list-new)))))))]
+      [rep-mut : i64
+        (ctfe.ctfe-ast-push
+          (& env4)
+          (Replace (ctfe.ctfe-ast-push (& env4) (Var m-id)) rhs-expr))]
+      (match (ctfe.compiler-ctfe-eval-id
+        rep-mut
+        (& env4)
+        (ctfe.ctfe-fuel-limit))
+        [(Ok (I64 old) _)
+          (test.assert-i64-eq old 99 "replace! rhs self-mutation returns 99")]
+        [_ (io.panic "replace! rhs self-mutation failed")])
+      (test.assert-true
+        (compiler-ctfe-env-i64-value-ok? env4 m-id 2)
+        "replace! rhs self-mutation stored 2"))
+    ;; Peer comparisons forward typed integer LHS to RHS and keep non-literal
+    ;; untyped shift LHS at i32 default instead of taking the count's type.
+    (let
+      [shr-expr : i64
+        (ctfe.ctfe-ast-push
+          (& env3)
+          (Binary
+            (Shr)
+            (ctfe.ctfe-ast-push
+              (& env3)
+              (Unary
+                (BitNot)
+                (ctfe.ctfe-ast-push (& env3) (Literal (ast.ast-lit-int 0)))))
+            (ctfe.ctfe-ast-push
+              (& env3)
+              (Ann
+                (ctfe.ctfe-ast-push (& env3) (Literal (ast.ast-lit-int 3)))
+                (ast.ty-node-push (& (U8)))))))]
+      [eq-i64 : i64
+        (ctfe.ctfe-ast-push
+          (& env3)
+          (Binary
+            (Eq)
+            (ctfe.ctfe-ast-push
+              (& env3)
+              (Ann
+                (ctfe.ctfe-ast-push (& env3) (Literal (ast.ast-lit-int -1)))
+                (ast.ty-node-push (& (I64)))))
+            shr-expr))]
+      [eq-u32 : i64
+        (ctfe.ctfe-ast-push
+          (& env3)
+          (Binary
+            (Eq)
+            (ctfe.ctfe-ast-push
+              (& env3)
+              (Ann
+                (ctfe.ctfe-ast-push
+                  (& env3)
+                  (Literal (ast.ast-lit-int 536870911)))
+                (ast.ty-node-push (& (U32)))))
+            shr-expr))]
+      [eq-lhs : i64
+        (ctfe.ctfe-ast-push
+          (& env3)
+          (Binary
+            (Eq)
+            shr-expr
+            (ctfe.ctfe-ast-push
+              (& env3)
+              (Ann
+                (ctfe.ctfe-ast-push (& env3) (Literal (ast.ast-lit-int -1)))
+                (ast.ty-node-push (& (I32)))))))]
+      (match (ctfe.compiler-ctfe-eval-id eq-i64 (& env3) (ctfe.ctfe-fuel-limit))
+        [(Ok (Bool b) _) (test.assert-true b "peer eq i64 RHS shr")]
+        [_ (io.panic "peer eq i64 RHS shr failed")])
+      (match (ctfe.compiler-ctfe-eval-id eq-u32 (& env3) (ctfe.ctfe-fuel-limit))
+        [(Ok (Bool b) _) (test.assert-true b "peer eq u32 RHS shr")]
+        [_ (io.panic "peer eq u32 RHS shr failed")])
+      (match (ctfe.compiler-ctfe-eval-id eq-lhs (& env3) (ctfe.ctfe-fuel-limit))
+        [(Ok (Bool b) _) (test.assert-true b "peer eq i32 LHS shr")]
+        [_ (io.panic "peer eq i32 LHS shr failed")]))))

@@ -3770,6 +3770,25 @@
       (ptr-write! cell s)
       out)))
 
+;; Tag an expected type (0=none, 1-8=int, 9=f32, 10=f64) and record a nested
+;; comptime's kinds map under (id, tag) plus a unique fallback at slot 15.
+(define (ctfe-kinds-tag [exp : (& ast.AstMaybeType)]) : i64
+  (match exp
+    [(Some (F32)) 9]
+    [(Some (F64)) 10]
+    [(Some ty) (ctfe-int-type-kind ty)]
+    [(No) 0]))
+
+(define (ctfe-kinds-sub!
+  [kinds : i64]
+  [id : i64]
+  [exp : (& ast.AstMaybeType)]
+  [val : i64]) : unit
+  (let
+    [base (- -2 (shl id 4))]
+    (ctfe-kinds-put! kinds (- base (ctfe-kinds-tag exp)) val)
+    (ctfe-kinds-put! kinds (- base 15) val)))
+
 (define (ctfe-int-typed-kind? [kind : i64]) : bool
   (and (> kind 0) (< kind ctfe-int-kind-literal)))
 
@@ -4063,11 +4082,18 @@
   [expr : (& ast.AstExpr)]
   [fuel : i64]) : ResultCtfe
   (let
+    [shift?
+      (match op
+        [(or (Shl) (Shr)) true]
+        [_ false])]
     [kind : i64
       (cond
         [(not (ctfe-int-kind-untyped? a-kind)) a-kind]
         [(!= expected-kind 0) expected-kind]
-        [(not (ctfe-int-kind-untyped? b-kind)) b-kind]
+        [(and
+            (not (ctfe-int-kind-untyped? b-kind))
+            (or (not shift?) (= a-kind ctfe-int-kind-literal)))
+          b-kind]
         [else
           (match op
             [(or (Add) (Sub) (Mul) (BitAnd) (BitOr) (BitXor))
@@ -4077,9 +4103,9 @@
     (ctfe-eval-bin-int-typed
       op
       (ctfe-int-normalize a kind)
-      (match op
-        [(or (Shl) (Shr)) b]
-        [_ (ctfe-int-normalize b kind)])
+      (if shift?
+        b
+        (ctfe-int-normalize b kind))
       kind
       expr
       fuel)))
@@ -4182,13 +4208,11 @@
             "comptime: non-finite f32 result is not supported"
             "comptime: non-finite f64 result is not supported"))))))
 
-;; The type a context gives its literals when it differs from their default
-;; type (i32, f64). Contexts of a default type carry no expected type, so
-;; evaluating them pays nothing.
+;; Scalar context types propagated into literals, operators, and nested
+;; comptime lookups.
 (define (ctfe-literal-context-type [ty : (& ast.AstType)]) : ast.AstMaybeType
   (match ty
-    [(F32) (ast.AstMaybeType.Some (F32))]
-    [(or (I8) (U8) (I16) (U16) (U32) (I64) (U64))
+    [(or (I8) (U8) (I16) (U16) (I32) (U32) (I64) (U64) (F32) (F64))
       (ast.AstMaybeType.Some (deref ty))]
     [(Region _ inner) (ctfe-literal-context-type (& (ast.ty-node-get inner)))]
     [_ (ast.AstMaybeType.No)]))
@@ -6016,7 +6040,12 @@
       (ctfe-eval-id-expected inner-box (& env) fuel expected)]
     [(Comptime inner-box)
       (let
-        [slot (ctfe-kinds-get env.int-kinds (- -2 inner-box) 0)]
+        [base (- -2 (shl inner-box 4))]
+        [slot
+          (ctfe-kinds-get env.int-kinds (- base (ctfe-kinds-tag expected)) 0)]
+        (when
+          (<= slot 16)
+          (set! slot (ctfe-kinds-get env.int-kinds (- base 15) 0)))
         (when (<= slot 16) (set! slot 0))
         (set! env.int-kinds slot)
         (ctfe-eval-id-expected inner-box (& env) fuel expected))]
@@ -11773,14 +11802,23 @@
     [(Ok lv left-fuel)
       (let
         [left-kind : i64 ctfe-int-result-kind]
-        (match (match (& lv)
-          [(F32 _)
-            (ctfe-eval-id-expected
-              right-id
-              (& env)
-              left-fuel
-              (& (ast.AstMaybeType.Some (F32))))]
-          [_ (compiler-ctfe-eval-id right-id (& env) left-fuel)])
+        [right-expected : ast.AstMaybeType
+          (match (& lv)
+            [(I64 _)
+              (if (ctfe-int-typed-kind? left-kind)
+                (ast.AstMaybeType.Some (ctfe-int-kind-type left-kind))
+                (ast.AstMaybeType.No))]
+            [(F32 _) (ast.AstMaybeType.Some (F32))]
+            [(F64 _)
+              (if (ctfe-bare-literal? (& (ctfe-ast-get (& env) left-id)) env)
+                (ast.AstMaybeType.No)
+                (ast.AstMaybeType.Some (F64)))]
+            [_ (ast.AstMaybeType.No)])]
+        (match (ctfe-eval-id-expected
+          right-id
+          (& env)
+          left-fuel
+          (& right-expected))
           [(Ok rv right-fuel)
             (match (& rv)
               [(F32 _)
@@ -11983,19 +12021,21 @@
                 (let
                   [arena : (Box CtfeEnvArena)
                     (ctfe-env-arena-box env.arena-store)]
+                  [current
+                    (ctfe-env-arena-binding-at (& (__tl-box-place arena)) slot)]
                   [old : CompilerCtfeValue
                     (if replace?
-                      (ctfe-value-owned-copy (& binding.value))
+                      (ctfe-value-owned-copy (& current.value))
                       (Unit))]
                   [kind : i64
                     (if replace?
-                      (ctfe-int-binding-kind (& binding.ty))
+                      (ctfe-int-binding-kind (& current.ty))
                       0)]
-                  (set! binding.value value)
+                  (set! current.value value)
                   (ctfe-env-arena-write-index!
                     (&mut (__tl-box-place arena))
                     slot
-                    binding)
+                    current)
                   (when replace? (set! ctfe-int-result-kind kind))
                   (Ok old rhs-fuel))
                 (ctfe-eval-error

@@ -56,6 +56,68 @@
 (defmacro (splice-nested-arg [x : Expr]) : Expr
   `(+ (cast (ann ,x : u8) : i64) (cast (ann (comptime ,x) : i64) : i64)))
 
+(defmacro (twice-ann-float [x : Expr]) : Expr
+  `(+ (cast (ann ,x : f64) : i64) (cast (ann ,x : f32) : i64)))
+
+(defmacro (twice-no-f32 [x : Expr]) : Expr
+  `(+ (cast ,x : i64) (cast (ann ,x : f32) : i64)))
+
+(defmacro (twice-cmp-float [x : Expr]) : Expr
+  `(+
+    (if (= (ann 1.0 : f64) ,x)
+      1
+      0)
+    (if (= (ann 1.0 : f32) ,x)
+      2
+      0)))
+
+(defmacro (splice-cmp [x : Expr]) : Expr
+  `(+
+    (if (= (ann -1 : i64) ,x)
+      1
+      0)
+    (if (= (ann 536870911 : u32) ,x)
+      2
+      0)))
+
+(defmacro (splice-cmp-lhs-rhs [x : Expr]) : Expr
+  `(+
+    (if (= (ann 536870911 : u32) ,x)
+      1
+      0)
+    (if (= ,x (ann -1 : i32))
+      2
+      0)))
+
+(defmacro (splice-cmp-lhs-ann [x : Expr]) : Expr
+  `(+
+    (cast (ann ,x : u32) : i64)
+    (if (= ,x (ann -1 : i32))
+      1
+      0)))
+
+(defmacro (splice-cmp-lhs-lit [x : Expr]) : Expr
+  `(+
+    (if (= ,x (ann 4294967295 : i64))
+      1
+      0)
+    (if (= ,x (ann 4294967295 : u32))
+      2
+      0)))
+
+(defmacro (splice-add-rhs [x : Expr]) : Expr
+  `(+
+    (cast (+ (ann -1 : i64) ,x) : i64)
+    (cast (+ (ann 536870911 : u32) ,x) : i64)))
+
+(defmacro (splice-add-lhs-ann [x : Expr]) : Expr
+  `(+
+    (cast (ann (+ ,x (ann -1 : i64)) : i64) : i64)
+    (cast (ann (+ ,x (ann 536870911 : u32)) : u32) : i64)))
+
+(defmacro (splice-add-lhs-lit [x : Expr]) : Expr
+  `(+ (cast (+ ,x (ann 1 : i64)) : i64) (cast (+ ,x (ann 1 : u32)) : i64)))
+
 (defstruct LayoutPair
   (tag u8)
   (value i64))
@@ -231,6 +293,89 @@
       (match (shl 1 31)
         [-2147483648 (ann 7 : i32)]
         [_ (ann 0 : i32)]))))
+
+(define (check-r1-regressions) : i64
+  (+
+    (if (=
+      (comptime
+        (let
+          [x : i64 1]
+          [old
+            (replace!
+              x
+              (begin
+                (set! x 99)
+                2))]
+          (+ (* old 10) x)))
+      992)
+      0
+      (begin
+        (io.print "replace! rhs self-mutation mismatch\n")
+        1))
+    (agree
+      "nested comptime spliced f64 and f32"
+      2
+      (twice-ann-float
+        (comptime
+          (if (= (shr (bit-not 0) (ann 3 : u8)) -1)
+            1.0
+            100.0))))
+    (agree
+      "nested comptime spliced f64 and f32 retains kinds"
+      2
+      (twice-ann-float
+        (comptime
+          (if (=
+            (if false
+              (size-of (type i64))
+              (shl 1 31))
+            2147483648)
+            1.0
+            100.0))))
+    (agree
+      "nested comptime spliced no-expected and f32"
+      2
+      (twice-no-f32
+        (comptime
+          (if (= (shr (bit-not 0) (ann 3 : u8)) -1)
+            1.0
+            100.0))))
+    (agree
+      "nested comptime spliced cmp f64 and f32"
+      3
+      (twice-cmp-float
+        (comptime
+          (if (= (shr (bit-not 0) (ann 3 : u8)) -1)
+            1.0
+            100.0))))
+    (agree
+      "macro spliced cmp RHS i64 and u32"
+      3
+      (splice-cmp (shr (bit-not 0) (ann 3 : u8))))
+    (agree
+      "macro spliced cmp RHS u32 and LHS i32"
+      3
+      (splice-cmp-lhs-rhs (shr (bit-not 0) (ann 3 : u8))))
+    (agree
+      "macro spliced ann u32 and cmp LHS i32"
+      536870912
+      (splice-cmp-lhs-ann (shr (bit-not 0) (ann 3 : u8))))
+    (agree
+      "macro spliced cmp LHS literal i64 and u32"
+      3
+      (splice-cmp-lhs-lit 4294967295))
+    (agree
+      "macro spliced add RHS i64 and u32"
+      1073741820
+      (splice-add-rhs (shr (bit-not 0) (ann 3 : u8))))
+    (agree
+      "macro spliced add LHS ann i64 and u32"
+      1073741820
+      (splice-add-lhs-ann (shr (bit-not 0) (ann 3 : u8))))
+    (agree
+      "macro spliced add LHS literal i64 and u32"
+      4294967296
+      (splice-add-lhs-lit 4294967295))))
 
 (define (main) : i64
   (let
@@ -587,6 +732,7 @@
             (if (and (= old 1.0) (= x (ann 16777216.0 : f32)))
               1
               0)))
+        (check-r1-regressions)
         (let
           [a (make-array i64 (comptime (+ 2 (shr (bit-not 0) (ann 3 : u8)))))]
           [b (make-array i64 (+ 2 (shr (bit-not 0) (ann 3 : u8))))]
