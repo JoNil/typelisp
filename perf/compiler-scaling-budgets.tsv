@@ -9,14 +9,14 @@
 # diff: a changed number needs its measured cause in the PR. An improvement
 # that main already measures does not fail a PR; main's `Compiler scaling
 # ratchet` job fails until the row is refreshed (perf/README.md).
-decls	check	250	500	1000	115122	1004	-
-decls	opt1	250	500	1000	225182	906	-
-decls	opt2	125	250	500	361626	1045	-
+decls	check	250	500	1000	110475	1004	-
+decls	opt1	250	500	1000	211458	897	-
+decls	opt2	125	250	500	359357	1045	-
 cfg	check	250	500	1000	218816	1117	-
 cfg	opt1	250	500	1000	421055	965	-
 cfg	opt2	500	1000	2000	970895	1121	-
 fields	check	250	500	1000	93032	1001	-
 fields	opt1	250	500	1000	233648	1068	-
 fields	opt2	125	250	500	390382	1018	-
-expansions	check	250	500	1000	410140	1096	#11679
-wrap	build2	100	200	400	1025824	1115	-
+expansions	check	250	500	1000	396139	1095	#11679
+wrap	build2	100	200	400	970101	1088	-
