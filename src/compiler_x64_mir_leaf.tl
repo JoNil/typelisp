@@ -4206,32 +4206,62 @@
           (for [j (it.range 0 2)]
             (let
               [k : i64 (pick hit0 (- 1 j) j)]
-              (mem!
-                b
-                mo.mir-op-load
-                8
-                (pick (= k 0) r0 r1)
-                addr.base
-                addr.idx
-                addr.scale
-                0
-                (+ addr.disp (* k 8)))))
+              [a : MirAddr
+                (MirAddr
+                  true
+                  addr.base
+                  addr.idx
+                  addr.scale
+                  (+ addr.disp (* k 8)))]
+              (load8! b (pick (= k 0) r0 r1) a)))
           true)]
       [else
         (when (< scr 0) (return false))
         (for [k (it.range 0 2)]
-          (mem!
+          (load8!
             b
-            mo.mir-op-load
-            8
             scr
-            addr.base
-            addr.idx
-            addr.scale
-            0
-            (+ addr.disp (* k 8)))
+            (MirAddr true addr.base addr.idx addr.scale (+ addr.disp (* k 8))))
           (rsp-store-r! b scr (gdv ctx dst k)))
         true])))
+
+(define (cmp-mr! [b : (&mut mo.MirFnBuilder)] [w : i64] [r : i64] [a : MirAddr]) : unit
+  (mem! b mo.mir-op-cmp-mr w r a.base a.idx a.scale 0 a.disp))
+
+(define (mir-mov-ri! [b : (&mut mo.MirFnBuilder)] [w : i64] [d : i64] [i : i64]) : unit
+  (mov! b mo.mir-op-mov-ri w d 0 0 i))
+
+;; `mem-imm!` at an address operand.
+(define (mem-imm-addr!
+  [b : (&mut mo.MirFnBuilder)]
+  [op : i64]
+  [w : i64]
+  [a : MirAddr]
+  [imm : i64]) : unit
+  (mem-imm! b op w a.base a.idx a.scale a.disp imm))
+
+;; Memory-destination ALU (`op r, addr`).
+(define (rmw-mr! [b : (&mut mo.MirFnBuilder)] [w : i64] [r : i64] [a : MirAddr]) : unit
+  (mem! b mo.mir-op-alu-mr w r a.base a.idx a.scale 0 a.disp))
+
+;; 16-byte XMM store at `a + disp`.
+(define (store-xmm!
+  [b : (&mut mo.MirFnBuilder)]
+  [r : i64]
+  [a : MirAddr]
+  [disp : i64]) : unit
+  (mem! b mo.mir-op-store-xmm 16 a.idx a.base r a.scale 0 disp))
+
+(define (load8! [b : (&mut mo.MirFnBuilder)] [d : i64] [a : MirAddr]) : unit
+  (mem! b mo.mir-op-load 8 d a.base a.idx a.scale 0 a.disp))
+
+;; `store r, addr` at width `w`.
+(define (store-addr-r!
+  [b : (&mut mo.MirFnBuilder)]
+  [w : i64]
+  [a : MirAddr]
+  [r : i64]) : unit
+  (mem! b mo.mir-op-store-r w a.idx a.base r a.scale 0 a.disp))
 
 (define (emit-store-addr!
   [b : (&mut mo.MirFnBuilder)]
@@ -4273,14 +4303,16 @@
                                 (and
                                   (imm32? n)
                                   (imm-disp? addr.base (+ addr.disp (* k 8))))
-                                (mem-imm!
+                                (mem-imm-addr!
                                   b
                                   mo.mir-op-store-i
                                   8
-                                  addr.base
-                                  addr.idx
-                                  addr.scale
-                                  (+ addr.disp (* k 8))
+                                  (MirAddr
+                                    true
+                                    addr.base
+                                    addr.idx
+                                    addr.scale
+                                    (+ addr.disp (* k 8)))
                                   n)
                                 (continue))]
                             [(None) unit])
@@ -4289,16 +4321,16 @@
                         (rsp-load! b r (+ (array-ref ctx.slots vid) (* k 8)))]
                       [(< vr 0) (return false)]
                       [else unit])
-                    (mem!
+                    (store-addr-r!
                       b
-                      mo.mir-op-store-r
                       8
-                      addr.idx
-                      addr.base
-                      r
-                      addr.scale
-                      0
-                      (+ addr.disp (* k 8)))))
+                      (MirAddr
+                        true
+                        addr.base
+                        addr.idx
+                        addr.scale
+                        (+ addr.disp (* k 8)))
+                      r)))
                 true)]
             [_ false])))
       (match val
@@ -4307,31 +4339,13 @@
             [vr : i64 (array-ref ctx.regs vid)]
             (if (>= vr 0)
               (begin
-                (mem!
-                  b
-                  mo.mir-op-store-r
-                  w
-                  addr.idx
-                  addr.base
-                  vr
-                  addr.scale
-                  0
-                  addr.disp)
+                (store-addr-r! b w addr vr)
                 true)
               (begin
                 (when
                   (or (< vscr 0) (not (load! b ctx pi val t vscr)))
                   (return false))
-                (mem!
-                  b
-                  mo.mir-op-store-r
-                  w
-                  addr.idx
-                  addr.base
-                  vscr
-                  addr.scale
-                  0
-                  addr.disp)
+                (store-addr-r! b w addr vscr)
                 true)))]
         [_
           (match (const-val val)
@@ -4342,30 +4356,13 @@
                   (and
                     (or (< w 8) (imm32? imm))
                     (imm-disp? addr.base addr.disp))
-                  (mem-imm!
-                    b
-                    mo.mir-op-store-i
-                    w
-                    addr.base
-                    addr.idx
-                    addr.scale
-                    addr.disp
-                    imm)
+                  (mem-imm-addr! b mo.mir-op-store-i w addr imm)
                   (return true)))]
             [(None) unit])
           (when
             (or (< vscr 0) (not (load! b ctx pi val t vscr)))
             (return false))
-          (mem!
-            b
-            mo.mir-op-store-r
-            w
-            addr.idx
-            addr.base
-            vscr
-            addr.scale
-            0
-            addr.disp)
+          (store-addr-r! b w addr vscr)
           true]))))
 
 (define (emit-store!
@@ -4408,16 +4405,7 @@
         (let
           [r : i64 (array-ref ctx.regs id)]
           (when (or (< r 0) (deferred? ctx id)) (return false))
-          (mem!
-            b
-            mo.mir-op-alu-mr
-            w
-            r
-            addr.base
-            addr.idx
-            addr.scale
-            0
-            addr.disp))]
+          (rmw-mr! b w r addr))]
       [_
         (match (const-val v)
           [(Some raw)
@@ -4426,15 +4414,7 @@
               (unless
                 (and (or (< w 8) (imm32? imm)) (imm-disp? addr.base addr.disp))
                 (return false))
-              (mem-imm!
-                b
-                mo.mir-op-alu-mi
-                w
-                addr.base
-                addr.idx
-                addr.scale
-                addr.disp
-                imm))]
+              (mem-imm-addr! b mo.mir-op-alu-mi w addr imm))]
           [(None) (return false)])])
     (set! (array-ref b.instrs.slots (- b.instrs.len 1)).cc (cast ak : u8))
     true))
@@ -4772,16 +4752,7 @@
                         (if (= addr.base mo.mir-rip-reg)
                           (= (bit-and addr.disp 0xffff0000) 0)
                           (imm32? addr.disp)))
-                      (mem!
-                        b
-                        mo.mir-op-cmp-mr
-                        8
-                        ir
-                        addr.base
-                        addr.idx
-                        addr.scale
-                        0
-                        addr.disp)
+                      (cmp-mr! b 8 ir addr)
                       (jcc-abort!
                         b
                         ctx
@@ -4852,16 +4823,7 @@
                           [oreg : i64 (array-ref ctx.regs oid)]
                           (when
                             (and (= w vw) (>= oreg 0))
-                            (mem!
-                              b
-                              mo.mir-op-cmp-mr
-                              w
-                              oreg
-                              addr.base
-                              addr.idx
-                              addr.scale
-                              0
-                              addr.disp)
+                            (cmp-mr! b w oreg addr)
                             (set! emitted true)))]
                       [_
                         (match (const-val other)
@@ -5265,14 +5227,7 @@
       [(and (ty-b? tt) (not (ty-b? ft)))
         (match (const-val src)
           [(Some raw)
-            (mov!
-              b
-              mo.mir-op-mov-ri
-              8
-              dr
-              0
-              0
-              (pick (= (mask-w raw (ty-w ft)) 0) 0 1))
+            (mir-mov-ri! b 8 dr (pick (= (mask-w raw (ty-w ft)) 0) 0 1))
             true]
           [(None)
             (let
@@ -5844,14 +5799,7 @@
                     (abi.compiler-abi-gp-arg-register-id fa (Platform) 3)]
                   ;; On SysV the flag's register is %rcx: it is written last.
                   (extend! b abi.compiler-reg-id-rcx r1 ct)
-                  (mov!
-                    b
-                    mo.mir-op-mov-ri
-                    8
-                    r2
-                    0
-                    0
-                    (* (ty-w (cty ctx pi (& (ir-ty ty)))) 8))
+                  (mir-mov-ri! b 8 r2 (* (ty-w (cty ctx pi (& (ir-ty ty)))) 8))
                   (mov! b mo.mir-op-mov-ri 8 r3 0 0 (pick (= (ty-s ct) 0) 1 0))
                   (emit-abort-call! b pi site kind)
                   (return true)))]
@@ -5887,20 +5835,19 @@
                   [tmp : i64
                     (first-free (bit-and (ctx-free-mask ctx) (bit-not busy)))]
                   (when (< tmp 0) (return false))
-                  (mem!
+                  (load8!
                     b
-                    mo.mir-op-load
-                    8
                     tmp
-                    base
-                    ix
-                    (pick rip? 0 (bit-and (shr tr.aux 24) 0xff))
-                    0
-                    (if rip?
-                      (bit-or
-                        (bit-and tr.aux (bit-not 0xffffffff))
-                        (bit-and (shr tr.aux 16) 0xffff))
-                      (cast (cast (shr tr.aux 32) : i32) : i64)))
+                    (MirAddr
+                      true
+                      base
+                      ix
+                      (pick rip? 0 (bit-and (shr tr.aux 24) 0xff))
+                      (if rip?
+                        (bit-or
+                          (bit-and tr.aux (bit-not 0xffffffff))
+                          (bit-and (shr tr.aux 16) 0xffff))
+                        (cast (cast (shr tr.aux 32) : i32) : i64))))
                   (par-add-loc! (&mut pm) 0 r2 0 tmp)
                   (set!
                     pm.dst-rm
@@ -6256,44 +6203,18 @@
             sa.scale
             0
             (+ sa.disp (- size 16))))
-        (mem!
-          b
-          mo.mir-op-store-xmm
-          16
-          da.idx
-          da.base
-          2
-          da.scale
-          0
-          (+ da.disp off))
+        (store-xmm! b 2 da (+ da.disp off))
         (+= off 16)
-        (when
-          tail?
-          (mem!
-            b
-            mo.mir-op-store-xmm
-            16
-            da.idx
-            da.base
-            3
-            da.scale
-            0
-            (+ da.disp (- size 16)))
-          (set! off size))))
+        (when tail? (store-xmm! b 3 da (+ da.disp (- size 16))) (set! off size))))
     (while (< off size)
       (let
         [c : i64 (bsc.compiler-backend-copy-chunk-size (- size off))]
         (mem! b mo.mir-op-load c gp sa.base sa.idx sa.scale 0 (+ sa.disp off))
-        (mem!
+        (store-addr-r!
           b
-          mo.mir-op-store-r
           c
-          da.idx
-          da.base
-          gp
-          da.scale
-          0
-          (+ da.disp off))
+          (MirAddr true da.base da.idx da.scale (+ da.disp off))
+          gp)
         (+= off c)))
     true))
 
@@ -6875,34 +6796,14 @@
           (let
             [lbl : i64 (mo.mir-fn-builder-new-label! b)]
             (cmp! b mo.mir-op-cmp-ri w r-rax 0 1)
-            (mo.mir-fn-builder-push-instr!
-              b
-              mo.mir-op-jcc-local
-              0
-              1
-              0
-              0
-              0
-              0
-              0
-              lbl)
+            (br! b mo.mir-op-jcc-local 1 lbl)
             (cmp! b mo.mir-op-cmp-ri w dvr 0 -1)
             (jcc-abort! b ctx tramps 4 cur ii (bit-or dvr (shl t 8)))
-            (mo.mir-fn-builder-push-instr! b mo.mir-op-local 0 0 0 0 0 0 0 lbl))))
+            (br! b mo.mir-op-local 0 lbl))))
       (if sgn
-        (mo.mir-fn-builder-push-instr! b mo.mir-op-cxt dw 0 2 0 0 0 0 0)
+        (mov! b mo.mir-op-cxt dw 2 0 0 0)
         (mov! b mo.mir-op-mov-ri 8 2 0 0 0))
-      (mo.mir-fn-builder-push-instr!
-        b
-        mo.mir-op-muldiv
-        dw
-        (pick sgn 3 2)
-        r-rax
-        dvr
-        0
-        0
-        0
-        0)
+      (alu! b mo.mir-op-muldiv dw (pick sgn 3 2) r-rax dvr 0)
       (store-var! b ctx dst (pick rem? 2 r-rax)))))
 
 (define (ok-next [ok : bool] [ii : i64]) : i64
