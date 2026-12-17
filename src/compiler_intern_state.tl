@@ -391,27 +391,20 @@
         (abort.compiler-abort
           "tl: compiler_intern_state.intern-structural-session-key: stale structural session table or generation\n")
         (let
-          [active-table? : bool (= (ci.intern-active-table-id) table-id)]
+          [raw : i64
+            (ci.intern-structural-table-intern
+              (&mut structural-table-cell)
+              kind
+              left-id
+              middle-id
+              right-id)]
           ;; An explicitly owned session can also be the installed
-          ;; compatibility owner. Composite kinds share the active fast caches;
-          ;; other kinds keep the active scalar/address snapshot coherent.
-          (if (and active-table? (= kind (ci.intern-structural-kind-pair)))
-            (InternStructuralKey (ci.intern-composite-pair-id left-id right-id))
-            (if (and active-table? (= kind (ci.intern-structural-kind-triple)))
-              (InternStructuralKey
-                (ci.intern-composite-triple-id left-id middle-id right-id))
-              (let
-                [raw : i64
-                  (ci.intern-structural-table-intern
-                    (&mut structural-table-cell)
-                    kind
-                    left-id
-                    middle-id
-                    right-id)]
-                (if active-table?
-                  (ci.intern-active-structural-sync! structural-table-cell)
-                  unit)
-                (InternStructuralKey raw)))))))))
+          ;; compatibility owner. Keep that owner's scalar/address snapshot
+          ;; coherent without touching an unrelated installed table.
+          (if (= (ci.intern-active-table-id) table-id)
+            (ci.intern-active-structural-sync! structural-table-cell)
+            unit)
+          (InternStructuralKey raw))))))
 
 (define (intern-structural-session-composite-pair-key
   [handle : InternStructuralSessionHandle]
