@@ -2746,11 +2746,6 @@
   (Ok LowerSpmdInlineLetBindings)
   (Err (Box cdiag.CompilerDiagnostic)))
 
-(defenum ResultLowerSpmdInlineLetBindingsBuild
-  (:must-use)
-  (Ok LowerSpmdInlineSubst LowerIdSet)
-  (Err (Box cdiag.CompilerDiagnostic)))
-
 (defenum ResultLowerSpmdInlineSubst
   (:must-use)
   (Ok LowerSpmdInlineSubst)
@@ -9853,78 +9848,47 @@
   [shadowed : LowerIdSet]
   [children : (&mut children LowerSpmdInlineChildren)]) : ResultLowerSpmdInlineLetBindings
   (let
-    [out : ast.AstLetBindingList
-      (ast.ast-let-binding-list-with-capacity
-        (ast.ast-let-binding-list-len (& bindings)))]
-    (match (lower-spmd-inline-let-bindings-into
-      ctx
-      type-env
-      (& bindings)
-      subst
-      shadowed
-      0
-      (&mut out)
-      children)
-      [(Ok body-subst body-shadowed)
-        (Ok (Bindings out body-subst body-shadowed))]
-      [(Err diag) (Err diag)])))
-
-(define (lower-spmd-inline-let-bindings-into
-  [ctx : tc_core.TcContext]
-  [type-env : tc_core.TcTypeEnv]
-  [bindings : (& bindings ast.AstLetBindingList)]
-  [subst : LowerSpmdInlineSubst]
-  [shadowed : LowerIdSet]
-  [index : i64]
-  [out : (&mut out ast.AstLetBindingList)]
-  [children : (&mut children LowerSpmdInlineChildren)]) : ResultLowerSpmdInlineLetBindingsBuild
-  (if (>= index (ast.ast-let-binding-list-len bindings))
-    (Ok subst shadowed)
-    (match (ast.ast-let-binding-list-get
-      bindings
-      index
-      (ast.ast-let-binding-fallback))
-      [(Binding name maybe-ty init-box)
-        (let
-          [init : ast.AstExpr (lower-context-expr-get ctx init-box)]
-          [renamed : bool children.spliced]
-          [bind-id : i64
-            (if renamed
-              (lower-spmd-inline-fresh-local-id
-                (CompilerLowerFunctionState children.fn-state-id)
-                name)
-              name)]
-          [rewritten-init
-            (try
-              (lower-spmd-inline-expr-with-children
-                ctx
-                type-env
-                init
-                subst
-                shadowed
-                children))]
-          (ast.ast-let-binding-list-push
-            out
-            (ast.ast-let-binding-id
-              bind-id
-              maybe-ty
-              (lower-context-expr-push ctx rewritten-init)))
-          (lower-spmd-inline-let-bindings-into
-            ctx
-            type-env
-            bindings
-            (let
-              [rest : LowerSpmdInlineSubst
-                (lower-spmd-inline-subst-remove
-                  (& subst)
-                  (& (lower-id-set-insert (lower-id-set-empty) name)))]
-              (if renamed
+    [len : i64 (ast.ast-let-binding-list-len (& bindings))]
+    [out : ast.AstLetBindingList (ast.ast-let-binding-list-with-capacity len)]
+    (for [index (iterator.range 0 len)]
+      (match (ast.ast-let-binding-list-get
+        (& bindings)
+        index
+        (ast.ast-let-binding-fallback))
+        [(Binding name maybe-ty init-box)
+          (let
+            [bind-id : i64
+              (if children.spliced
+                (lower-spmd-inline-fresh-local-id
+                  (CompilerLowerFunctionState children.fn-state-id)
+                  name)
+                name)]
+            [rewritten-init
+              (try
+                (lower-spmd-inline-expr-with-children
+                  ctx
+                  type-env
+                  (lower-context-expr-get ctx init-box)
+                  subst
+                  shadowed
+                  children))]
+            [rest : LowerSpmdInlineSubst
+              (lower-spmd-inline-subst-remove
+                (& subst)
+                (& (lower-id-set-insert (lower-id-set-empty) name)))]
+            (ast.ast-let-binding-list-push
+              (&mut out)
+              (ast.ast-let-binding-id
+                bind-id
+                maybe-ty
+                (lower-context-expr-push ctx rewritten-init)))
+            (set!
+              subst
+              (if children.spliced
                 (lower-spmd-inline-subst-cons name (Var bind-id) rest)
                 rest))
-            (lower-id-set-insert shadowed name)
-            (+ index 1)
-            out
-            children))])))
+            (set! shadowed (lower-id-set-insert shadowed name)))]))
+    (Ok (Bindings out subst shadowed))))
 
 (define (lower-spmd-inline-helper-body
   [ctx : tc_core.TcContext]
@@ -10197,51 +10161,118 @@
           out))))
   out)
 
-;; Keep a helper call out of line if E holds an unhandled binding/loop form,
-;; mutates a parameter, or binds a match arm name in CALLER/CENV (#11819).
+;; Classify a top-level match arm pattern: 1 = enum, 0 = non-enum, 2 = neutral,
+;; -1 = ambiguous (bare variant vs catch-all binder or struct/variant clash).
+(define (lower-spmd-match-pat-kind
+  [c : tc_core.TcContext]
+  [pat : (& ast.AstPattern)]
+  [last? : bool]) : i64
+  (match pat
+    [(or (Literal _) (Tuple _) (Array _) (Slice _ _) (Fields _) (Var _ _)) 0]
+    [(Wildcard) 2]
+    [(Binding n)
+      (cond
+        [(not last?) 1]
+        [(tc_core.tc-bare-variant-declared-name? c n) -1]
+        [else 0])]
+    [(Variant v _)
+      (when (tc_core.tc-box-pattern-name? v) (return 0))
+      (match (tc_core.tc-type-strip-region
+        (tc_core.tc-resolve-type c (ast.AstType.Var v)))
+        [(or (Struct _) (StructArgs _ _))
+          (if (tc_core.tc-bare-variant-declared-name?
+            c
+            (ci.intern-dotted-final-id v))
+            -1
+            0)]
+        [_ 1])]
+    [(Or alts)
+      (let
+        [k : i64 2]
+        (for [j (iterator.range 0 alts.len)]
+          (let
+            [ak : i64
+              (lower-spmd-match-pat-kind
+                c
+                (& (owned_view.compiler-owned-element-view alts.slots j))
+                false)]
+            (when (or (= ak 0) (= ak 1)) (return ak))
+            (when (= ak -1) (set! k -1))))
+        k)]
+    [_ 2]))
+
+(define (lower-spmd-match-arms-kind
+  [c : tc_core.TcContext]
+  [arms : (& ast.AstMatchArmList)]) : i64
+  (let
+    [k : i64 0]
+    (for [i (iterator.range 0 arms.len)]
+      (match (owned_view.compiler-owned-element-view arms.slots i)
+        [(Arm pat _)
+          (let
+            [ak : i64
+              (lower-spmd-match-pat-kind c (& pat) (= i (- arms.len 1)))]
+            (when (or (= ak 0) (= ak 1)) (return ak))
+            (when (= ak -1) (set! k -1)))]))
+    k))
+
+;; Keep a helper call out of line if E holds any form not explicitly handled or
+;; rebuilt by the inliner (fail closed), mutates a parameter, or has an
+;; ambiguous or caller-capturing match arm (#11819).
 (define (lower-spmd-keep-helper-call?
   [c : tc_core.TcContext]
   [e : (& ast.AstExpr)]
   [caller : (& LowerIdSet)]
   [cenv : (& tc_core.TcTypeEnv)]
   [ps : (& ast.AstParamList)]) : bool
-  (match (lower-context-unspan (& c) e)
-    [(or (Foreach _) (SpmdReduce _) (SpmdScan _) (SpmdCompact _)
-         (ForeachActive _ _) (Lambda _) (While _ _) (WithRegion _ _)
-         (WithResource _) (ForOwnedState _) (ForOwnedStep _) (Return _))
-      (return true)]
-    [(Set n _)
-      (for [i (iterator.range 0 (ast.ast-param-list-len ps))]
-        (match (ast.ast-param-list-get ps i (ast.ast-param-fallback))
-          [(Param p _ _) (when (= p n) (return true))]))]
-    [(Match mb)
-      (match (__tl-box-place mb)
-        [(Match _ arms)
-          (for [i (iterator.range 0 arms.len)]
-            (match (owned_view.compiler-owned-element-view arms.slots i)
-              [(Arm pat _)
-                (let
-                  [bs (tc_core.tc-pattern-add-bound-name-ids (& pat) Nil)]
-                  (while (not (tc_core.tc-name-id-list-empty? bs))
-                    (let
-                      [n : i64 (tc_core.tc-name-id-list-head bs)]
-                      (when
-                        (or
-                          (lower-id-set-contains? caller n)
-                          (tc_core.tc-name-lexically-bound-id? (deref cenv) n))
-                        (return true)))
-                    (set! bs (tc_core.tc-name-id-list-rest bs))))]))])]
-    [_ unit])
   (let
-    [ids : ast.AstExprList (ast.ast-expr-ref-child-ids e)]
-    (for [i (iterator.range 0 ids.len)]
-      (let
-        [ch : ast.AstExpr
-          (lower-context-expr-get c (ast.ast-expr-list-get (& ids) i -1))]
-        (when
-          (lower-spmd-keep-helper-call? c (& ch) caller cenv ps)
-          (return true))))
-    false))
+    [u : ast.AstExpr (lower-context-unspan (& c) e)]
+    (match (& u)
+      [(or (Literal _) (Var _) (SpmdProgramIndex) (SpmdProgramCount))
+        (return false)]
+      [(or (Call _ _) (Let _)) unit]
+      [(Set n _)
+        (for [i (iterator.range 0 (ast.ast-param-list-len ps))]
+          (match (ast.ast-param-list-get ps i (ast.ast-param-fallback))
+            [(Param p _ _) (when (= p n) (return true))]))]
+      [(Match mb)
+        (match mb
+          [(Match _ arms)
+            (let
+              [kind : i64 (lower-spmd-match-arms-kind c (& arms))]
+              (when (< kind 0) (return true))
+              (for [i (iterator.range 0 arms.len)]
+                (match (owned_view.compiler-owned-element-view arms.slots i)
+                  [(Arm pat _)
+                    (let
+                      [bs
+                        (if (= kind 1)
+                          (tc_core.tc-enum-arm-pattern-bound-name-ids
+                            (& pat)
+                            Nil)
+                          (tc_core.tc-pattern-add-bound-name-ids (& pat) Nil))]
+                      (while (not (tc_core.tc-name-id-list-empty? bs))
+                        (let
+                          [n : i64 (tc_core.tc-name-id-list-head bs)]
+                          (when
+                            (or
+                              (lower-id-set-contains? caller n)
+                              (tc_core.tc-name-lexically-bound-id?
+                                (deref cenv)
+                                n))
+                            (return true)))
+                        (set! bs (tc_core.tc-name-id-list-rest bs))))])))])]
+      [_ (unless (lower-spmd-inline-rebuilds? (& u)) (return true))])
+    (let
+      [ids : ast.AstExprList (ast.ast-expr-ref-child-ids (& u))]
+      (for [i (iterator.range 0 ids.len)]
+        (let
+          [ch : ast.AstExpr
+            (lower-context-expr-get c (ast.ast-expr-list-get (& ids) i -1))]
+          (when
+            (lower-spmd-keep-helper-call? c (& ch) caller cenv ps)
+            (return true))))
+      false)))
 
 (define (lower-spmd-helper-out-of-line?
   [ctx : tc_core.TcContext]
@@ -10785,7 +10816,7 @@
           (if (or
             (lower-spmd-helper-out-of-line?-ref ctx (& body))
             (lower-spmd-keep-helper-call?
-              ctx
+              (lower-spmd-helper-context ctx name)
               (& body)
               (&
                 (lower-spmd-expr-list-names
@@ -10838,9 +10869,10 @@
 ;; children. It hands every other node it has no rule for back as it is.
 (define (lower-spmd-inline-rebuilds? [expr : (& ast.AstExpr)]) : bool
   (match expr
-    [(or (Spanned _ _) (Binary _ _ _) (Unary _ _) (If _ _ _) (Begin _) (Ann _ _)
-         (Cast _ _) (ArrayRef _ _) (ArraySet _ _ _) (ArrayTake _ _ _)
-         (Replace _ _) (StructGet _ _) (StructSet _ _ _) (SpmdBroadcast _ _)
+    [(or (Spanned _ _) (Binary _ _ _) (Unary _ _) (If _ _ _) (Begin _)
+         (Unsafe _) (Tuple _) (TupleRef _ _) (Array _) (Ann _ _) (Cast _ _)
+         (ArrayRef _ _) (ArraySet _ _ _) (ArrayTake _ _ _) (Replace _ _)
+         (StructGet _ _) (StructSet _ _ _) (SpmdBroadcast _ _)
          (SpmdShuffle _ _))
       true]
     [_ false]))
@@ -10973,12 +11005,18 @@
                     (& subst)
                     (& shadowed)
                     children))]
+              [kind : i64 (lower-spmd-match-arms-kind ctx (& arms))]
               [out (ast.ast-match-arm-list-with-capacity arms.len)]
               (for [index (iterator.range 0 arms.len)]
                 (match (owned_view.compiler-owned-element-view arms.slots index)
                   [(Arm pat body)
                     (let
-                      [bs (tc_core.tc-pattern-add-bound-name-ids (& pat) Nil)]
+                      [bs
+                        (if (= kind 1)
+                          (tc_core.tc-enum-arm-pattern-bound-name-ids
+                            (& pat)
+                            Nil)
+                          (tc_core.tc-pattern-add-bound-name-ids (& pat) Nil))]
                       [bound : LowerIdSet (lower-id-set-empty)]
                       [sh : LowerIdSet (lower-id-set-copy (& shadowed) 0)]
                       [outer-len : i64 children.outer.len]
@@ -31913,7 +31951,7 @@
             scope
             state
             index
-            (tc_core.tc-env-key-name-text index)
+            (lower-spmd-index-key index)
             index-ty
             start-box
             end-box
@@ -31942,7 +31980,7 @@
             expr-ty
             op
             index
-            (tc_core.tc-env-key-name-text index)
+            (lower-spmd-index-key index)
             index-ty
             start-box
             end-box
@@ -31968,12 +32006,12 @@
             scope.type-env
             op
             index
-            (tc_core.tc-env-key-name-text index)
+            (lower-spmd-index-key index)
             index-ty
             start-box
             end-box
             prefix
-            (tc_core.tc-env-key-name-text prefix)
+            (lower-spmd-index-key prefix)
             prefix-ty
             init-box
             value-box
@@ -49923,7 +49961,7 @@
                 (tc_core.tc-bind-id rect-type-env row-start (I64)))
               row-index)
             s
-            (tc_core.tc-env-key-name-text row-index)
+            (lower-spmd-index-key row-index)
             (I64)
             (I64 0)
             (Var x-span-var)
@@ -49968,7 +50006,7 @@
               (tc_core.tc-bind-id scope.type-env outer-id (I64)))
             inner-id)
           s
-          (tc_core.tc-env-key-name-text inner-id)
+          (lower-spmd-index-key inner-id)
           (I64)
           (Var bounds.x0)
           (Var bounds.x1)
@@ -50135,7 +50173,7 @@
                 (tc_core.tc-bind-id scope.type-env outer-id (I64)))
               inner-id)
             s
-            (tc_core.tc-env-key-name-text inner-id)
+            (lower-spmd-index-key inner-id)
             (I64)
             (Var bounds.x0)
             (Var bounds.x1)
@@ -50376,20 +50414,17 @@
   [expr : ast.AstExpr]
   [name : (& name str)]) : bool
   (match (lower-context-unspan (& ctx) (& expr))
-    [(Var found) (lower-spmd-names-index? ctx found name)]
+    [(Var found) (lower-spmd-names-index? found name)]
     [_ false]))
 
-;; Whether N is the loop index IDX (not a spliced helper global, #11742).
-(define (lower-spmd-names-index?
-  [c : tc_core.TcContext]
-  [n : i64]
-  [idx : (& str)]) : bool
-  (and
-    (string.eq (tc_core.tc-env-key-name-text n) idx)
-    (not
-      (tc_core.macro-hygiene-global-id?
-        (tc_core.tc-context-structural-session c)
-        n))))
+;; Exact decimal key of an SPMD index name ID so `lower-spmd-names-index?`
+;; matches only the loop's own binding across plain, macro-local, fresh-local,
+;; and macro-global keys (#11742, #12035).
+(define (lower-spmd-index-key [id : i64]) : String
+  (string.int->string id))
+
+(define (lower-spmd-names-index? [n : i64] [idx : (& str)]) : bool
+  (and (> (string.string-length idx) 0) (string.eq (string.int->string n) idx)))
 
 (define (lower-expr-is-program-index?
   [ctx : tc_core.TcContext]
@@ -50630,7 +50665,7 @@
         [inner : ast.AstExpr (lower-context-expr-get ctx inner-box)]
         (lower-masked-vector-index-offset ctx index (& inner)))]
     [(Var name)
-      (if (lower-spmd-names-index? ctx name index)
+      (if (lower-spmd-names-index? name index)
         0
         -1)]
     [(Binary op left-box right-box)
@@ -51697,7 +51732,7 @@
         (match (lower_i64_i64_map.get lane-locals name)
           [(LookupFound lanes) lanes]
           [(LookupMissing)
-            (if (lower-spmd-names-index? ctx name index)
+            (if (lower-spmd-names-index? name index)
               (lower-simd-lanes-for-elem-type mode (& (I64)))
               0)])]
       [(Unary op inner-box)
@@ -53347,9 +53382,7 @@
       [found : bool false]
       [i : i64 0]
       (while (and (not found) (< i locals.count))
-        (if (string.eq
-          (tc_core.tc-env-key-name-text (array-ref locals.entries i).name)
-          name)
+        (if (lower-spmd-names-index? (array-ref locals.entries i).name name)
           (set! found true)
           (+= i 1)))
       found)))
@@ -53829,7 +53862,7 @@
         (match (lower-vector-map-local-lookup locals name dst-elem)
           [(Some bound) (Some bound)]
           [(No)
-            (if (lower-spmd-names-index? ctx name index)
+            (if (lower-spmd-names-index? name index)
               (No)
               (let
                 [var-id : i64
@@ -58792,7 +58825,7 @@
     [lanes : i64 m.site.lanes]
     [lane-local? : bool (lower-id-set-contains? (& m.lane-locals) name)]
     (when
-      (and (not lane-local?) (lower-spmd-names-index? ctx name (& m.index)))
+      (and (not lane-local?) (lower-spmd-names-index? name (& m.index)))
       (return
         (Ok (lower-emit-foreach-index-vector state m.site.index-var lanes))))
     (let
@@ -61261,13 +61294,13 @@
       (ir.CompilerIrSpmdCallArgSeq slots count))))
 
 (define (lower-spmd-package-index-name
-  [ctx : tc_core.TcContext]
+  [_ctx : tc_core.TcContext]
   [params : (& params ast.AstParamList)]
   [index : i64]) : String
   (if (< index 0)
     ""
     (match (ast.ast-param-list-get params index (ast.ast-param-fallback))
-      [(Param name _ _) (lower-context-intern-str ctx name)])))
+      [(Param name _ _) (lower-spmd-index-key name)])))
 
 (define (lower-spmd-package-index-param-i64?
   [ctx : tc_core.TcContext]
@@ -61566,7 +61599,7 @@
     [arg-index : i64 (lower-imported-spmd-index-param ctx index-name args)]
     (if (and (>= arg-index 0) (< arg-index (ast.ast-param-list-len params)))
       (match (ast.ast-param-list-get params arg-index (ast.ast-param-fallback))
-        [(Param param-name _ _) (tc_core.tc-env-key-name-text param-name)])
+        [(Param param-name _ _) (lower-spmd-index-key param-name)])
       "")))
 
 (define (lower-spmd-call-args-append
@@ -65140,7 +65173,7 @@
                 (tc_core.tc-bind-id native-type-env row-start (I64)))
               row-index)
             s
-            (tc_core.tc-env-key-name-text row-index)
+            (lower-spmd-index-key row-index)
             (I64)
             (I64 0)
             (Var span-var)

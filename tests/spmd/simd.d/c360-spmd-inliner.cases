@@ -311,6 +311,106 @@ file c360_paramless_let_capture.tl
     0))
 end-file
 
+# --- R1 review fixes: fail-closed AST forms, nullary variant patterns, fresh-local index ---
+
+file c360_r1_unrebuilt_forms.tl
+(defstruct Pt (x i64) (y i64))
+(define g : Pt (Pt 1000 2000))
+(define x : i64 1000)
+(define (read-x [p : (& Pt)]) : i64 p.x)
+(define (h-borrow) : i64 (let [g : Pt (Pt 7 8)] (read-x (& g))))
+(define (h-borrow-noglob) : i64 (let [g-local : Pt (Pt 9 8)] (read-x (& g-local))))
+(define (h-tuple) : i64 (let [x : i64 7] (tuple-ref (tuple x 1) 0)))
+(define (h-tuple-noglob) : i64 (let [x-local : i64 9] (tuple-ref (tuple x-local 1) 0)))
+(define (h-tuple-param [y : i64]) : i64 (let [x : i64 (+ y 7)] (tuple-ref (tuple x 1) 0)))
+(define (main) : i64
+  (let [out : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+    (foreach ([i : i64 0 8])
+      (set! (array-ref out i)
+        (+ (+ (h-borrow) (h-borrow-noglob))
+           (+ (+ (h-tuple) (h-tuple-noglob)) (+ (h-tuple-param 3) i)))))
+    (let [j : i64 0]
+      (while (< j 8)
+        (when (!= (array-ref out j) (+ 42 j)) (return (+ j 1)))
+        (set! j (+ j 1))))
+    0))
+end-file
+
+file c360_r1_nullary_variant_pattern.tl
+(defenum E (A) (B))
+(defenum One (OneA))
+(define ga : E A)
+(define gb : E B)
+(define g1 : One OneA)
+(define (f-let) : i64
+  (let [A : E gb]
+    (match ga
+      [A (match A [A 10] [B 20])]
+      [B 30])))
+(define (f-param [A : i64]) : i64
+  (match ga
+    [A (+ A 10)]
+    [B 20]))
+(define (f-one [OneA : i64]) : i64
+  (match g1
+    [OneA (+ OneA 10)]))
+(define (f-scalar-a [A : i64]) : i64
+  (match (ann 5 : i64)
+    [A (+ A 10)]))
+(define (main) : i64
+  (let [o1 : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+       [o2 : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+       [o3 : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+       [o4 : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+    (foreach ([i : i64 0 8])
+      (begin
+        (set! (array-ref o1 i) (f-let))
+        (set! (array-ref o2 i) (f-param (+ i 5)))
+        (set! (array-ref o3 i) (f-one (+ i 5)))
+        (set! (array-ref o4 i) (f-scalar-a (+ i 99)))))
+    (let [j : i64 0]
+      (while (< j 8)
+        (when (!= (array-ref o1 j) 20) (return 1))
+        (when (!= (array-ref o2 j) (+ j 15)) (return 2))
+        (when (!= (array-ref o3 j) (+ j 15)) (return 3))
+        (when (!= (array-ref o4 j) 15) (return 4))
+        (set! j (+ j 1))))
+    0))
+end-file
+
+file c360_r1_fresh_local_index_add.tl
+(defmacro (macro-local-i) : Expr `(let [i : i64 2] (+ i 10)))
+(define (h) : i64 (let [i : i64 1] (+ i 10)))
+(define (main) : i64
+  (let [out : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+       [m : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+    (foreach ([i : i64 0 8])
+      (when (> i 0)
+        (begin
+          (set! (array-ref out i) (h))
+          (set! (array-ref m i) (macro-local-i)))))
+    (let [j : i64 1]
+      (while (< j 8)
+        (when (!= (array-ref out j) 11) (return (+ j 1)))
+        (when (!= (array-ref m j) 12) (return (+ j 20)))
+        (set! j (+ j 1))))
+    0))
+end-file
+
+file c360_r1_fresh_local_index.tl
+(define (h) : i64 (let [i : i64 1] (% i 5)))
+(define (main) : i64
+  (let [out : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+    (foreach ([i : i64 0 8])
+      (when (> i 0)
+        (set! (array-ref out i) (h))))
+    (let [j : i64 1]
+      (while (< j 8)
+        (when (!= (array-ref out j) 1) (return (+ j 1)))
+        (set! j (+ j 1))))
+    0))
+end-file
+
 case c360-free-global
 source {{work}}/c360_free_global.tl
 do build-run
@@ -393,3 +493,33 @@ case c360-paramless-let-capture
 source {{work}}/c360_paramless_let_capture.tl
 do link-run
 exit 0
+
+case c360-r1-unrebuilt-forms
+source {{work}}/c360_r1_unrebuilt_forms.tl
+do link-run
+exit 0
+
+case c360-r1-nullary-variant-pattern
+source {{work}}/c360_r1_nullary_variant_pattern.tl
+do link-run
+exit 0
+
+case c360-r1-fresh-local-index-add
+source {{work}}/c360_r1_fresh_local_index_add.tl
+do link-run
+exit 0
+
+case c360-r1-fresh-local-index-mod
+source {{work}}/c360_r1_fresh_local_index.tl
+mode scalar sse2
+do link-run
+exit 0
+
+case c360-r1-fresh-local-index-mod-avx
+source {{work}}/c360_r1_fresh_local_index.tl
+opt 0 2
+mode avx2 avx512
+do compile
+exit 1
+in stderr
+contains error[E0711]
