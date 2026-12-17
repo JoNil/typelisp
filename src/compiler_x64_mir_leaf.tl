@@ -8057,7 +8057,9 @@
 ;; address: `w = v` ahead of a call, `v = w` behind it, and no other def. The
 ;; second copy forms the address anew. So is one in a callee-saved register
 ;; no other variable homes in: the push and pop of it cost more than the `lea`
-;; at a use, and `used` loses it. Takes such variables out of `regs`;
+;; at a use, and `used` loses it. So is one every use of which an access or a
+;; constant `Gep` takes as its address: those read the object off %rsp.
+;; Takes such variables out of `regs`;
 ;; returns their addresses, with the object's variable as `idx`. An offset
 ;; outside the object is left alone: it could reach another slot or overflow
 ;; the displacement.
@@ -8077,6 +8079,8 @@
     ;; The one variable `v` is copied from, or -1; such copies are no `defs`.
     [twin : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
     [lone : i64 0]
+    ;; Per variable, its uses as the address of an access or constant `Gep`.
+    [fu : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
     (for [v (it.range 0 vars)]
       (set! (array-ref twin v) -1)
       (set! (array-ref da v) (no-addr))
@@ -8090,6 +8094,11 @@
           (for [i (it.range 0 ins.len)]
             (let
               [d : i64 (ir.compiler-ir-instr-dst (& (array-ref ins.slots i)))]
+              (match (& (array-ref ins.slots i))
+                [(or (Load _ (Var a) _) (StorePtr (Var a) _ _)
+                     (Gep _ (Var a) (I64 _) _))
+                  (when (var-ok? a vars) (+= (array-ref fu a) 1))]
+                [_ unit])
               (when
                 (var-ok? d vars)
                 (+= (array-ref defs d) 1)
@@ -8159,13 +8168,16 @@
           (array-ref da v).ok
           (or
             (= (array-ref regs v) reg-spill)
-            (!= (bit-and lone (reg-bit (array-ref regs v))) 0))
+            (!= (bit-and lone (reg-bit (array-ref regs v))) 0)
+            (= (array-ref fu v) (array-ref scan.use-counts v)))
           (not (array-ref scan.force-stack v))
           (= (array-ref scan.addr-words v) 0))
           (begin
             (set!
               (deref used)
-              (bit-and (deref used) (bit-not (reg-bit (array-ref regs v)))))
+              (bit-and
+                (deref used)
+                (bit-not (bit-and lone (reg-bit (array-ref regs v))))))
             (set! (array-ref regs v) reg-dead))
           (set! (array-ref da v) (no-addr)))))
     da))

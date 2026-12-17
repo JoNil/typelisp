@@ -12678,3 +12678,38 @@ out:
         (test.assert-i64-eq scan.jmp 0 "scan's latch tests again itself")
         (test.assert-true pick.found "pick emits via -O1 MIR")
         (test.assert-i64-eq pick.jmp 0 "no trampoline jumps back into exit")))))
+
+;; A frame address every use of which is the address of a load or constant
+;; `gep` is no register value: each address is taken again in each block, and
+;; reads off %rsp need no `lea`. Only the call argument takes one.
+(test
+  mir-frame-addresses-only-loads-take-need-no-lea
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "extern @see symbol \"see\" : (-> (Ptr i64) i64) abi c
+function @reread(x=%0:i64) -> i64 vars 12 {
+entry:
+  %1 = alloc i64
+  %2 = alloc i64
+  %3 = addr_of %2 storage 2
+  store_ptr %3, %0 : i64
+  %4 = call see(%3) : i64
+  %5 = addr_of %2 storage 2
+  %6 = gep %5, 1 : i64
+  %7 = load %6 : i64
+  %8 = lt 0, %7 : i64
+  branch %8, more, done
+more:
+  %9 = addr_of %2 storage 2
+  %10 = load %9 : i64
+  return %10
+done:
+  return %4
+}"]
+    [u (ir-exec-unit (& text) (be_state.CompilerBackendTarget.Linux) 2)]
+    (test.assert-true (>= (unit-fn-frame (& u) "reread") 0) "reread uses MIR")
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "reread" mir_obj.mir-op-lea-idx)
+      1
+      "only the call argument takes a `lea`")))
