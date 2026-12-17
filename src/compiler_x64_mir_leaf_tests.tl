@@ -2708,7 +2708,9 @@
       (no-vars)
       (no-vars)
       (wrap.wrap-new 0)
-      (__tl_make-array i64 0))))
+      (__tl_make-array i64 0)
+      0
+      (no-vars))))
 
 ;; Every home of the dividend and the result, shared ones included, against
 ;; every divisor shape: the result is exact, the dividend is read before its
@@ -12288,6 +12290,215 @@ entry:
           (unit-fn-op-count (& u) "rd" mir_obj.mir-op-cmp-mr)
           1
           "the length is compared in memory")))))
+
+;; A one-use bool `not` feeding a branch or a select is folded into the
+;; inverted condition: `test` the bool and `je`/`cmove`, no `xor $1`.
+(test
+  mir-bool-not-folds-into-branch-and-select
+  (let
+    [text
+      "function @flip(f=%0 : bool, x=%1 : i64, y=%2 : i64) -> i64 vars 7 cold {
+entry:
+  %3 = not %0 : bool
+  branch %3, a, b
+a:
+  %4 = sub %1, %2 : i64
+  return %4
+b:
+  %5 = not %0 : bool
+  %6 = select %5, %1, %2 lanes 0 : i64
+  return %6
+}"]
+    [body
+      "entry:
+  %0 = call flip(true, 9, 4) : i64
+  %1 = call flip(false, 9, 4) : i64
+  %2 = mul %1, 10 : i64
+  %3 = add %0, %2 : i64
+  return %3"]
+    [u (ir-exec-unit (& text) (be_state.CompilerBackendTarget.Linux) 2)]
+    [mir-out (ir-build-run (& text) (& body) true)]
+    [txt-out (ir-build-run (& text) (& body) false)]
+    (test.assert-true (>= (unit-fn-frame (& u) "flip") 0) "flip uses MIR")
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "flip" mir_obj.mir-op-alu-ri)
+      0
+      "no `xor $1` materialises a `not`")
+    (test.assert-true
+      (string.eq (& mir-out) (& txt-out))
+      "the program must match the legacy exit code")
+    (when
+      (cfg linux true false)
+      (test.assert-true (string.eq (& mir-out) "54|") "program exit code"))))
+
+;; A spilled result is computed in the register of an operand that dies
+;; there, not in a scratch copy of it: every register holds a load, and `%3`
+;; lives across the call in the frame while `%0` dies at it.
+(test
+  mir-spilled-result-reuses-a-dying-operand-register
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "extern @g symbol \"g\" : (-> i64 i64) abi c
+function @mix(a=%0 : i64, p=%1 : (Ptr i64)) -> i64 vars 100 cold {
+entry:
+  %10 = gep %1, 0 : i64
+  %30 = load %10 : i64
+  %11 = gep %1, 1 : i64
+  %31 = load %11 : i64
+  %12 = gep %1, 2 : i64
+  %32 = load %12 : i64
+  %13 = gep %1, 3 : i64
+  %33 = load %13 : i64
+  %14 = gep %1, 4 : i64
+  %34 = load %14 : i64
+  %15 = gep %1, 5 : i64
+  %35 = load %15 : i64
+  %16 = gep %1, 6 : i64
+  %36 = load %16 : i64
+  %17 = gep %1, 7 : i64
+  %37 = load %17 : i64
+  %18 = gep %1, 8 : i64
+  %38 = load %18 : i64
+  %19 = gep %1, 9 : i64
+  %39 = load %19 : i64
+  %20 = gep %1, 10 : i64
+  %40 = load %20 : i64
+  %21 = gep %1, 11 : i64
+  %41 = load %21 : i64
+  %51 = mul %30, %31 : i64
+  %52 = mul %51, %32 : i64
+  %53 = mul %52, %33 : i64
+  %54 = mul %53, %34 : i64
+  %55 = mul %54, %35 : i64
+  %56 = mul %55, %36 : i64
+  %57 = mul %56, %37 : i64
+  %58 = mul %57, %38 : i64
+  %59 = mul %58, %39 : i64
+  %60 = mul %59, %40 : i64
+  %61 = mul %60, %41 : i64
+  %2 = shr %0, 29 : i64
+  %3 = bit_xor %0, %2 : i64
+  %5 = call g(%61) : i64
+  %4 = add %5, %3 : i64
+  %80 = add %4, %30 : i64
+  %81 = add %80, %31 : i64
+  %82 = add %81, %32 : i64
+  %83 = add %82, %33 : i64
+  return %83
+}"]
+    [u (ir-exec-unit (& text) (be_state.CompilerBackendTarget.Linux) 2)]
+    (test.assert-true (>= (unit-fn-frame (& u) "mix") 0) "mix uses MIR")
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "mix" mir_obj.mir-op-mov-rr)
+      3
+      "no scratch copy of the dying operand")))
+
+;; A value a load or a mask already extended is not extended again: the u32
+;; load `%2` is read by a Cast in a later block, and the 31-bit mask `%5` by
+;; an i32 Cast.
+(test
+  mir-skips-extending-loaded-and-masked-values
+  (let
+    [text
+      "function @ext(p=%0 : (Ptr u32), n=%1 : i64) -> i64 vars 10 cold {
+entry:
+  %2 = load %0 : u32
+  %3 = eq %2, 7 : u32
+  branch %3, a, b
+a:
+  %4 = cast %2 : u32 to u64
+  %9 = cast %4 : u64 to i64
+  %5 = bit_and %9, 1023 : i64
+  %6 = cast %5 : i32 to i64
+  %7 = add %6, %1 : i64
+  return %7
+b:
+  return %1
+}"]
+    [u (ir-exec-unit (& text) (be_state.CompilerBackendTarget.Linux) 2)]
+    (test.assert-true (>= (unit-fn-frame (& u) "ext") 0) "ext uses MIR")
+    (test.assert-i64-eq
+      (unit-fn-width-count (& u) "ext" mir_obj.mir-op-mov-rr 4)
+      0
+      "no `movl` zero extension")
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "ext" mir_obj.mir-op-mov-sx)
+      0
+      "no `movslq` sign extension")))
+
+;; A length compared through a same-width Cast past a Cast of the other side
+;; into its own register is the memory operand of the compare.
+(test
+  mir-compare-reads-a-cast-load-past-a-free-cast
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "function @fits(s=%0 : (Ptr i64), n=%1 : i64) -> i64 vars 7 cold {
+entry:
+  %2 = gep %0, 1 : i64
+  %3 = load %2 : i64
+  %4 = cast %3 : i64 to u64
+  %5 = cast %1 : i64 to u64
+  %6 = le %5, %4 : u64
+  branch %6, ok, bad
+ok:
+  return 1
+bad:
+  return 0
+}"]
+    [u (ir-exec-unit (& text) (be_state.CompilerBackendTarget.Linux) 2)]
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "fits" mir_obj.mir-op-cmp-mr)
+      1
+      "the length is compared in memory")))
+
+;; A load folded past two free Casts would end its select past `fuse-span`:
+;; the scratch of `[load, select)` is `%75`'s home, which only the select
+;; writes, so its constant arms share one register and `sel` falls back. The
+;; second free Cast lowers on its own, and so does the select.
+(test
+  mir-load-fold-stays-within-the-scratch-span
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "extern @g symbol \"g\" : (-> i64 i64 i64 i64 i64 i64 i64) abi c
+function @sel(p=%0 : (Ptr i64), q=%1 : (Ptr u32), a=%2 : i64, c=%3 : i64) -> i64 vars 100 cold {
+entry:
+  %10 = gep %0, 0 : i64
+  %30 = load %10 : i64
+  %11 = gep %0, 1 : i64
+  %31 = load %11 : i64
+  %12 = gep %0, 2 : i64
+  %32 = load %12 : i64
+  %13 = gep %0, 3 : i64
+  %33 = load %13 : i64
+  %14 = gep %0, 4 : i64
+  %34 = load %14 : i64
+  %15 = gep %0, 5 : i64
+  %35 = load %15 : i64
+  %16 = gep %0, 6 : i64
+  %36 = load %16 : i64
+  %37 = mul %35, %36 : i64
+  store_ptr %0, %37 : i64
+  %70 = load %1 : u32
+  %71 = cast %2 : i64 to u64
+  %72 = cast %70 : u32 to u64
+  %73 = cast %3 : i64 to u64
+  %74 = lt %72, 7 : u64
+  %75 = select %74, 3, 5 lanes 0 : i64
+  %95 = call g(%30, %31, %32, %75, %33, %34) : i64
+  %76 = cast %71 : u64 to i64
+  %77 = cast %73 : u64 to i64
+  %80 = add %76, %77 : i64
+  %91 = load %1 : u32
+  %92 = cast %91 : u32 to i64
+  %93 = add %80, %92 : i64
+  %94 = add %93, %95 : i64
+  return %94
+}"]
+    [u (ir-exec-unit (& text) (be_state.CompilerBackendTarget.Linux) 2)]
+    (test.assert-true (>= (unit-fn-frame (& u) "sel") 0) "sel uses MIR")))
 
 ;; Jumps and branches into the block that returns of the MIR function of `u`
 ;; whose symbol contains `needle`: backward ones in `jmp`, forward ones in

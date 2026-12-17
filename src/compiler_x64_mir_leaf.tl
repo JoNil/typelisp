@@ -150,7 +150,11 @@
   (order (__tl_dyn-array i64))
   (wr wrap.Wrap)
   ;; Per block, the registers its switch may not rebase its index in.
-  (sw-out (__tl_dyn-array i64)))
+  (sw-out (__tl_dyn-array i64))
+  ;; Homes whose values die at the instruction being lowered.
+  (dying i64)
+  ;; Per var, 1 when only Loads write it (`load-vars`).
+  (ld (__tl_dyn-array i64)))
 
 ;; The LeafCtx fields of these names as code without the frame sees them:
 ;; nothing saved, %rsp as the caller left it.
@@ -4788,8 +4792,27 @@
             [_ 0])]
         [_ 0])]))
 
+;; `d` at `ii` is used once, by the next instruction's branch or scalar select.
+(define (flag-use-next?
+  [ctx : (& c LeafCtx)]
+  [instrs : (& c ir.CompilerIrInstrSeq)]
+  [ii : i64]
+  [d : i64]) : bool
+  (and
+    (= (array-ref ctx.uses d) 1)
+    (< (+ ii 1) instrs.len)
+    (match (& (array-ref instrs.slots (+ ii 1)))
+      [(or (Branch (Var cid) _ _) (TotalEnumBranch (Var cid) _ _)) (= cid d)]
+      [(Select sp)
+        (and
+          (= sp.lanes 0)
+          (match (resolve-val ctx (& sp.mask))
+            [(Var mid) (= mid d)]
+            [_ false]))]
+      [_ false])))
+
 ;; The flags hold compare `d` at `ii` under `cc`: branch or select on them
-;; when the next instruction is `d`'s only use, else set `d`.
+;; when the next instruction is `d`'s only use (`flag-use-next?`), else set `d`.
 (define (cmp-result!
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& c LeafCtx)]
@@ -4803,50 +4826,42 @@
   [d : i64]
   [cc : i64]) : i64
   (when
-    (and (= (array-ref ctx.uses d) 1) (< (+ ii 1) instrs.len))
+    (flag-use-next? ctx instrs ii d)
     (match (& (array-ref instrs.slots (+ ii 1)))
-      [(or (Branch (Var cid) tl fl) (TotalEnumBranch (Var cid) tl fl))
-        (when
-          (= cid d)
-          (let
-            [tb : i64 (lbl-blk ctx tl)]
-            [fb : i64 (lbl-blk ctx fl)]
-            (when (or (< tb 0) (< fb 0)) (return -1))
-            (unless
-              (emit-phi-br! b ctx pi seq tramps from-lbl cc tb fb cur)
-              (return -1))
-            (return (+ ii 2))))]
+      [(or (Branch _ tl fl) (TotalEnumBranch _ tl fl))
+        (let
+          [tb : i64 (lbl-blk ctx tl)]
+          [fb : i64 (lbl-blk ctx fl)]
+          (when (or (< tb 0) (< fb 0)) (return -1))
+          (unless
+            (emit-phi-br! b ctx pi seq tramps from-lbl cc tb fb cur)
+            (return -1))
+          (return (+ ii 2)))]
       [(Select sp)
-        (when
-          (and
-            (= sp.lanes 0)
-            (match (resolve-val ctx (& sp.mask))
-              [(Var mid) (= mid d)]
-              [_ false]))
-          (let
-            [dr : i64 (array-ref ctx.regs sp.dst)]
-            (when
-              (not (reg-skip? dr))
-              (let
-                [t : i64 (cty ctx pi (& sp.ty))]
-                [treg : i64 (pick (>= dr 0) dr ctx.s1)]
-                [iscr : i64 (pick (>= dr 0) ctx.s1 ctx.s2)]
-                (when
-                  (and (> t 0) (>= treg 0))
-                  (unless
-                    (emit-sel!
-                      b
-                      ctx
-                      pi
-                      treg
-                      iscr
-                      t
-                      (& sp.mask)
-                      (& sp.on-true)
-                      (& sp.on-false)
-                      cc)
-                    (return -1))
-                  (return (ok-next (store-var! b ctx sp.dst treg) (+ ii 1))))))))]
+        (let
+          [dr : i64 (array-ref ctx.regs sp.dst)]
+          (when
+            (not (reg-skip? dr))
+            (let
+              [t : i64 (cty ctx pi (& sp.ty))]
+              [treg : i64 (pick (>= dr 0) dr ctx.s1)]
+              [iscr : i64 (pick (>= dr 0) ctx.s1 ctx.s2)]
+              (when
+                (and (> t 0) (>= treg 0))
+                (unless
+                  (emit-sel!
+                    b
+                    ctx
+                    pi
+                    treg
+                    iscr
+                    t
+                    (& sp.mask)
+                    (& sp.on-true)
+                    (& sp.on-false)
+                    cc)
+                  (return -1))
+                (return (ok-next (store-var! b ctx sp.dst treg) (+ ii 1)))))))]
       [_ unit]))
   (let
     [dr : i64 (array-ref ctx.regs d)]
@@ -4878,6 +4893,33 @@
             (not (grp? (array-ref ctx.tys sid))))]
         [_ false])]
     [_ false]))
+
+;; Per var, 1 when only Loads write it: its register holds the load extended
+;; to 64 bits by its type, so a widening Cast from that type is a copy.
+(define (load-vars
+  [vars : i64]
+  [params : (& ir.CompilerIrParamSeq)]
+  [seq : (& c ir.CompilerIrBlockSeq)]) : (__tl_dyn-array i64)
+  (let
+    [ld : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+    (for [p (it.range 0 params.len)]
+      (match (& (array-ref params.slots p))
+        [(Param _ _ pid) (when (var-ok? pid vars) (set! (array-ref ld pid) 2))]))
+    (for [bi (it.range 0 seq.len)]
+      (let
+        [ins (blk-instrs seq bi)]
+        (for [ii (it.range 0 ins.len)]
+          (let
+            [in (& (array-ref ins.slots ii))]
+            [d : i64 (ir.compiler-ir-instr-dst in)]
+            (when
+              (var-ok? d vars)
+              (set!
+                (array-ref ld d)
+                (match in
+                  [(Load _ _ _) (pick (= (array-ref ld d) 2) 2 1)]
+                  [_ 2])))))))
+    ld))
 
 (define (lower-load-from-addr!
   [b : (&mut mo.MirFnBuilder)]
@@ -4933,6 +4975,14 @@
               (set! vt tt)
               (+= ni 1)))]
         [_ unit])
+      ;; One free Cast at most: the fused code ends within `fuse-span`.
+      (when
+        (and
+          (!= v ldst)
+          (= ni (+ load-ii 2))
+          (< (+ ni 1) instrs.len)
+          (free-cast? ctx pi (& (array-ref instrs.slots ni)) v))
+        (+= ni 1))
       (match (& (array-ref instrs.slots ni))
         [(or (Branch (Var cid) tl fl) (TotalEnumBranch (Var cid) tl fl))
           (when
@@ -5468,7 +5518,16 @@
               [sr : i64 (array-ref ctx.regs sid)]
               (if (>= sr 0)
                 (begin
-                  (extend! b sr dr ft)
+                  (extend!
+                    b
+                    sr
+                    dr
+                    (pick
+                      (and
+                        (= (array-ref ctx.ld sid) 1)
+                        (= ft (array-ref ctx.tys sid)))
+                      tt
+                      ft))
                   true)
                 (begin
                   (unless (load! b ctx pi src ft dr) (return false))
@@ -7023,6 +7082,22 @@
       (alu! b mo.mir-op-muldiv dw (pick sgn 3 2) r-rax dvr 0)
       (store-var! b ctx dst (pick rem? 2 r-rax)))))
 
+;; The register of `v` when its value dies at this instruction, else -1: a
+;; spilled result is computed there rather than in a scratch copy.
+(define (dying-reg [ctx : (& c LeafCtx)] [v : (& c ir.CompilerIrValue)]) : i64
+  (match (resolve-val ctx v)
+    [(Var id)
+      (let
+        [r : i64 (array-ref ctx.regs id)]
+        (pick
+          (and
+            (>= r 0)
+            (not (deferred? ctx id))
+            (!= (bit-and ctx.dying (reg-bit r)) 0))
+          r
+          -1))]
+    [_ -1]))
+
 (define (ok-next [ok : bool] [ii : i64]) : i64
   (pick ok (+ ii 1) -1))
 
@@ -7287,8 +7362,14 @@
           [else
             (let
               [ak : i64 (alu-kind op)]
-              [treg : i64 (pick (>= dr 0) dr ctx.s1)]
-              [iscr : i64 (pick (>= dr 0) ctx.s1 ctx.s2)]
+              [treg : i64
+                (cond
+                  [(>= dr 0) dr]
+                  [(>= (dying-reg ctx lhs) 0) (dying-reg ctx lhs)]
+                  [(!= ak mo.mir-alu-sub)
+                    (pick (>= (dying-reg ctx rhs) 0) (dying-reg ctx rhs) ctx.s1)]
+                  [else ctx.s1])]
+              [iscr : i64 (pick (= treg ctx.s1) ctx.s2 ctx.s1)]
               (when (or (< ak 0) (= t 0) (< treg 0)) (return -1))
               (unless
                 (if (and
@@ -7303,6 +7384,17 @@
         [dr : i64 (array-ref ctx.regs dst)]
         [t : i64 (cty ctx pi ty)]
         (when (reg-skip? dr) (return (+ ii 1)))
+        ;; A one-use bool `not` feeding the next branch or select is never
+        ;; materialised: test `src` and take the inverted condition.
+        (when
+          (and
+            (match op
+              [(Not) true]
+              [_ false])
+            (flag-use-next? ctx instrs ii dst)
+            (emit-test-var! b ctx pi (resolve-val ctx src)))
+          (return
+            (cmp-result! b ctx pi seq tramps from-lbl instrs ii cur dst 4)))
         (let
           [treg : i64 (pick (>= dr 0) dr ctx.s1)]
           (when
@@ -8526,6 +8618,15 @@
                           (!= (bit-and prev-k (shl 1 s1)) 0))
                         (set! kmask (bit-or kmask bit))
                         (set! (array-ref kval wr) (array-ref kval s1)))]
+                    ;; Masked below bit 31: both extensions of the low half.
+                    [(and
+                      (= op mo.mir-op-alu-ri)
+                      (= (cast ins.cc : i64) mo.mir-alu-and)
+                      (>= w 4)
+                      (>= ins.imm 0)
+                      (<= ins.imm 0x7fffffff))
+                      (set! z32 (bit-or z32 bit))
+                      (set! s32 (bit-or s32 bit))]
                     [(or
                         (and (= op mo.mir-op-mov-rr) (= w 4))
                         (= op mo.mir-op-mov-zx)
@@ -10121,6 +10222,16 @@
     [free : i64
       (bit-and (bit-or caller-gp-mask saved) (bit-not (bit-or m (shr m 16))))]
     (set! ctx.used (bit-or (bit-and m 0xffff) saved))
+    ;; Busy at `lo` but not after it (nothing past a block's last instruction).
+    (set!
+      ctx.dying
+      (if (< (+ lo 1) (array-length (array-ref busy.regs bi)))
+        (bit-and
+          (bit-and
+            (busy-at busy bi lo (+ lo 1))
+            (bit-not (busy-at busy bi (+ lo 1) (+ lo 2))))
+          0xffff)
+        0))
     (set! ctx.s1 (first-free free))
     (set! ctx.s2 (first-free (bit-and free (- free 1))))))
 
@@ -10202,6 +10313,7 @@
         (swap! ctx.s2 bare.s2)
         (swap! ctx.sub-bytes bare.sub-bytes)
         (swap! ctx.saved-cnt bare.saved-cnt)
+        (set! ctx.dying 0)
         (set! bare? (not bare?)))
       (when (> p 0) (mo.mir-fn-builder-begin-block! b))
       (when
@@ -10781,7 +10893,9 @@
                       pos
                       order
                       wr
-                      (__tl_make-array i64 0))]
+                      (__tl_make-array i64 0)
+                      0
+                      (load-vars use-vars params seq))]
                   [_ : unit (arg-homes! (&mut ctx) tp.abi pi seq)]
                   [busy : Busy (busy-build (& ctx) seq use-blocks use-vars)]
                   (emit-fn-body!
