@@ -369,7 +369,7 @@ file ok-std-scalar/one.tl
 (defstruct S (s String) (n i64)) (define g : S (S "" 0))
 (define (rd [h : (& io.FileHandle)] [n : i64]) : io.ResultIoRead (set! g.n n) (io.file-read-chunk h n))
 (define (cl [h : io.FileHandle]) : io.ResultIoUnit (io.file-close h))
-(define (main) : i64 (match (io.file-open "/dev/null" io.OpenRead) [(OkIoFile h) (match (l.read-open-source (c.ConfigHosts) h rd cl) [(l.ConfigBytesOk _) (let [x (string.append "XXXX" "YYYYY")] (if (or (string.eq (& g.s) "safe-text") (> g.n 0)) 3 99))] [_ 7])] [(ErrIoFile _) 5]))
+(define (main) : i64 (match (io.file-open "one.tl" io.OpenRead) [(OkIoFile h) (match (l.read-open-source (c.ConfigHosts) h rd cl) [(l.ConfigBytesOk _) (let [x (string.append "XXXX" "YYYYY")] (if (or (string.eq (& g.s) "safe-text") (> g.n 0)) 3 99))] [_ 7])] [(ErrIoFile _) 5]))
 end-file
 
 file ok-escape-param/lib.tl
@@ -903,12 +903,14 @@ step std-12001-src
 run build "{{dir}}/std-12001/one.tl" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
 exit 1
 stderr contains error[E0205]
+cwd {{dir}}/ok-std-scalar
 step ok-std-scalar
 run run "{{dir}}/ok-std-scalar/one.tl" --target {{host-target}}
 exit 3
 step ok-std-scalar-src
 run run "{{dir}}/ok-std-scalar/one.tl" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
 exit 3
+cwd -
 step ok-escape-param
 sh sh "{{dir}}/mk.sh" "{{dir}}" ok-escape-param
 run run --manifest-path "{{dir}}/ok-escape-param/app/typelisp.pkg" --target {{host-target}}
