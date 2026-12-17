@@ -116212,3 +116212,362 @@ other:
         (= u8-b1 0)
         (= u8-b2 4))
       "multi-block stamped defs fold b0 and b1 while refusing cross-block gep in b2")))
+
+(define (c367-opt-facts-make-test-blocks [extra-malformed? : bool]) : ir.CompilerIrBlockList
+  (let
+    [b0 (ir.compiler-ir-instr-builder-with-capacity 56)]
+    [b1 (ir.compiler-ir-instr-builder-with-capacity 8)]
+    [l0 : i64 (ir.compiler-ir-label "c367_b0")]
+    [l1 : i64 (ir.compiler-ir-label "c367_b1")]
+    (ir.compiler-ir-instr-builder-push! (&mut b0) (irt.instr "%2 = alloc i64"))
+    (ir.compiler-ir-instr-builder-push!
+      (&mut b0)
+      (ir.CompilerIrInstr.AddrOf 3 2 0))
+    (ir.compiler-ir-instr-builder-push!
+      (&mut b0)
+      (irt.instr "%4 = load %3 : i64"))
+    (ir.compiler-ir-instr-builder-push!
+      (&mut b0)
+      (irt.instr "%5 = bitcast %4 : i64 to i64"))
+    (ir.compiler-ir-instr-builder-push!
+      (&mut b0)
+      (irt.instr "%6 = not %0 : bool"))
+    (ir.compiler-ir-instr-builder-push!
+      (&mut b0)
+      (irt.instr "%7 = div %4, 0 : i64"))
+    (ir.compiler-ir-instr-builder-push!
+      (&mut b0)
+      (irt.instr "store_ptr %3, %5 : i64"))
+    (ir.compiler-ir-instr-builder-push!
+      (&mut b0)
+      (irt.instr "%8 = call c367_callee(%0, %4, %5, %7) : i64"))
+    (when
+      extra-malformed?
+      (ir.compiler-ir-instr-builder-push!
+        (&mut b0)
+        (ir.CompilerIrInstr.AddrOf 9 2147483648 0))
+      (ir.compiler-ir-instr-builder-push!
+        (&mut b0)
+        (ir.CompilerIrInstr.Mov 10 (Var 2147483648) (I64)))
+      (ir.compiler-ir-instr-builder-push!
+        (&mut b0)
+        (ir.CompilerIrInstr.Mov 2147483648 (Var 1) (I64)))
+      (ir.compiler-ir-instr-builder-push!
+        (&mut b0)
+        (ir.CompilerIrInstr.Mov -1 (Var 1) (I64))))
+    (for [i (iterator.range 0 42)]
+      (ir.compiler-ir-instr-builder-push!
+        (&mut b0)
+        (ir.ir-binop (+ 12 i) (Add) (Var (+ 11 i)) (I64 1) (I64))))
+    (ir.compiler-ir-instr-builder-push! (&mut b0) (ir.CompilerIrInstr.Jump l1))
+    (ir.compiler-ir-instr-builder-push!
+      (&mut b1)
+      (irt.instr "%56 = phi [%53, c367_b0] : i64"))
+    (ir.compiler-ir-instr-builder-push!
+      (&mut b1)
+      (ir.CompilerIrInstr.Mov 57 (Var 56) (I64)))
+    (ir.compiler-ir-instr-builder-push! (&mut b1) (irt.instr "return %57"))
+    (let
+      [bb (ir.compiler-ir-block-builder-with-capacity 2)]
+      (ir.compiler-ir-block-builder-push!
+        (&mut bb)
+        (Block l0 (ir.compiler-ir-instr-builder-to-seq b0)))
+      (ir.compiler-ir-block-builder-push!
+        (&mut bb)
+        (Block l1 (ir.compiler-ir-instr-builder-to-seq b1)))
+      (ir.compiler-ir-block-builder-to-list bb))))
+
+(test
+  c367-opt-instr-facts-layout-invalidation-consumers-and-arena
+  (test.assert-i64-eq
+    (comptime (size-of (type opt.OptInstrFact)))
+    16
+    "OptInstrFact must stay 16 bytes")
+  (test.assert-true
+    (<= (comptime (size-of (type opt.OptPassState))) 280)
+    "OptPassState must stay <= 280 bytes")
+  (let
+    [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [params (irt.params "a=%0:i64, b=%1:i64")]
+    [small-blocks (irt.blocks "entry:\n  %2 = add %0, %1 : i64\n  return %2")]
+    [small-fn : ir.CompilerIrFunction
+      (Function
+        (opt-test-symbol "c367_small")
+        params
+        (I64)
+        8
+        small-blocks
+        Ordinary
+        false)]
+    [small-st
+      (opt.opt-pass-state
+        tsb
+        (profile_state.compiler-profile-state-new)
+        false
+        small-fn
+        false)]
+    [blocks (c367-opt-facts-make-test-blocks false)]
+    [func : ir.CompilerIrFunction
+      (Function
+        (opt-test-symbol "c367_big")
+        (irt.params "a=%0:i64, b=%1:i64")
+        (I64)
+        64
+        blocks
+        Ordinary
+        false)]
+    [st
+      (opt.opt-pass-state
+        tsb
+        (profile_state.compiler-profile-state-new)
+        false
+        func
+        false)]
+    [fp : i64 st.uses.facts-ptr]
+    (test.assert-i64-eq
+      (opt.opt-instr-facts-lookup!
+        small-st.uses.facts-ptr
+        (& (opt.opt-function-blocks (& small-st.func)))
+        true)
+      0
+      "functions with < 48 instructions must bypass OptInstrFacts")
+    (let
+      [blks (opt.opt-function-blocks (& st.func))]
+      ;; 1. Consumer parity across all 6 consumers on >= 48 instrs.
+      [ref-uses (opt.opt-collect-blocks-uses-array 64 (& blks))]
+      [cached-uses (opt.opt-use-cache-counts (&mut st.uses) 64 (& blks))]
+      (test.assert-i64-eq
+        (opt.opt-instr-facts-lookup! fp (& blks) false)
+        fp
+        "opt-use-cache-counts must populate OptInstrFacts for >= 48 instrs")
+      (for [v (iterator.range 0 64)]
+        (test.assert-i64-eq
+          (cast (array-ref cached-uses v) : i64)
+          (cast (array-ref ref-uses v) : i64)
+          "opt-use-cache-counts via facts must match direct scan"))
+      (let
+        [m0 (opt.opt-dce-copy-used (& ref-uses))]
+        [m1 (opt.opt-dce-copy-used (& ref-uses))]
+        (test.assert-true
+          (=
+            (opt.opt-dce-blocks-array-have-dead! (&mut m0) (& blks) 0)
+            (opt.opt-dce-blocks-array-have-dead! (&mut m1) (& blks) fp))
+          "DCE have-dead via facts must match direct scan"))
+      (let
+        [cfg0 (opt.opt-cfg-index-build-with-mode (& blks) false 0)]
+        [cfg1 (opt.opt-cfg-index-build-with-mode (& blks) false fp)]
+        (test.assert-i64-eq
+          (array-length cfg1.succs.edges)
+          (array-length cfg0.succs.edges)
+          "non-tail CFG CSR edge buffer via facts must match direct scan")
+        (test.assert-i64-eq
+          cfg1.reach-count
+          cfg0.reach-count
+          "non-tail CFG reach-count via facts must match direct scan"))
+      (let
+        [sc0 (opt.opt-fwd-scratch-empty 64 -1)]
+        [sc1 (opt.opt-fwd-scratch-empty 64 -1)]
+        [p0 (irt.params "a=%0:i64, b=%1:i64")]
+        (set! sc1.facts-ptr fp)
+        (opt.opt-fwd-ensure-csr! (&mut sc0) (& p0) (& blks))
+        (opt.opt-fwd-ensure-csr! (&mut sc1) (& p0) (& blks))
+        (test.assert-i64-eq
+          sc1.addrof-srcs.len
+          sc0.addrof-srcs.len
+          "opt-fwd-ensure-csr! addrof-srcs len must match direct scan")
+        (test.assert-i64-eq
+          (array-ref sc1.addrof-srcs.slots 0)
+          2
+          "opt-fwd-ensure-csr! must record AddrOf src var 2")
+        (test.assert-i64-eq
+          (array-length sc1.use-locs)
+          (array-length sc0.use-locs)
+          "opt-fwd-ensure-csr! use-locs len must match direct scan (AddrOf excluded)")
+        (for [k (iterator.range 0 (array-length sc0.dst-at))]
+          (test.assert-i64-eq
+            (cast (array-ref sc1.dst-at k) : i64)
+            (cast (array-ref sc0.dst-at k) : i64)
+            "opt-fwd-ensure-csr! dst-at/clobber bits must match direct scan")))
+      (let
+        [d0 (__tl_make-array i32 64)]
+        [d1 (__tl_make-array i32 64)]
+        (opt.opt-def-counts-blocks! (&mut d0) (& blks))
+        (opt.opt-def-counts-blocks-facts! (&mut d1) (& blks) fp)
+        (for [v (iterator.range 0 64)]
+          (test.assert-i64-eq
+            (cast (array-ref d1 v) : i64)
+            (cast (array-ref d0 v) : i64)
+            "opt-def-counts-blocks! via facts must match direct scan")))
+      (let
+        [p0 (irt.params "a=%0:i64, b=%1:i64")]
+        [vi1 (opt.opt-var-defs-index-checked (& p0) 64 (& blks) fp)]
+        (match vi1
+          [(Index defs)
+            (test.assert-i64-eq
+              (array-ref defs.positions 56)
+              0
+              "Phi position must stay 0 via facts")
+            (test.assert-i64-eq
+              (array-ref defs.positions 57)
+              2
+              "non-Phi def position must match 1-based index via facts")]
+          [_
+            (test.assert-true
+              false
+              "expected valid Index from opt-var-defs-index-checked")]))
+      (let
+        [at0 (opt.opt-function-addr-taken-scan-new 64)]
+        [at1 (opt.opt-function-addr-taken-scan-new 64)]
+        (opt.opt-function-addr-taken-scan-blocks! (&mut at0) (& blks))
+        (opt.opt-function-addr-taken-scan-blocks-facts! (&mut at1) (& blks) fp)
+        (test.assert-i64-eq
+          (opt_dense_i64_vec.len (& at1.ids))
+          (opt_dense_i64_vec.len (& at0.ids))
+          "addr-taken scan via facts must match direct scan")
+        (test.assert-true
+          (array-ref at1.marks 2)
+          "addr-taken scan via facts must mark var 2"))
+      ;; 2. Arena-mismatch bypass: child arena neither reads nor mutates outer facts.
+      (let
+        [child-read : i64 -1]
+        [child-build : i64 -1]
+        (with-arena
+          child-arena
+          (set! child-read (opt.opt-instr-facts-lookup! fp (& blks) false))
+          (set! child-build (opt.opt-instr-facts-lookup! fp (& blks) true)))
+        (test.assert-i64-eq
+          child-read
+          0
+          "arena mismatch must bypass facts read")
+        (test.assert-i64-eq
+          child-build
+          0
+          "arena mismatch must bypass facts build")
+        (test.assert-i64-eq
+          (opt.opt-instr-facts-lookup! fp (& blks) false)
+          fp
+          "outer arena cache must stay valid after child arena bypass"))
+      ;; 3. Invalidation on mutation (`opt-pass-invalidate-body!` and `opt-use-cache-bump!`).
+      (opt.opt-use-cache-bump! (&mut st.uses))
+      (test.assert-i64-eq
+        (opt.opt-instr-facts-lookup! fp (& blks) false)
+        0
+        "opt-use-cache-bump! must invalidate cached facts for in-place edits")
+      (test.assert-i64-eq
+        (opt.opt-instr-facts-lookup! fp (& blks) true)
+        fp
+        "rebuilding after use-cache bump must succeed")
+      (opt.opt-pass-invalidate-body! (&mut st))
+      (test.assert-i64-eq
+        (opt.opt-instr-facts-lookup! fp (& blks) false)
+        0
+        "opt-pass-invalidate-body! must invalidate cached facts")
+      (test.assert-i64-eq
+        (opt.opt-instr-facts-lookup! fp (& blks) true)
+        fp
+        "rebuilding after invalidation must succeed at new body-gen")
+      ;; 4. Auto-invalidation on block reorder (`opt-pass-with-reordered-blocks`).
+      (let
+        [fresh-blocks (c367-opt-facts-make-test-blocks false)]
+        [reordered (opt.opt-pass-with-reordered-blocks fresh-blocks st)]
+        [rblks (opt.opt-function-blocks (& reordered.func))]
+        (test.assert-i64-eq
+          (opt.opt-instr-facts-lookup! reordered.uses.facts-ptr (& rblks) false)
+          0
+          "opt-pass-with-reordered-blocks must auto-invalidate facts via body-gen bump")
+        (test.assert-i64-eq
+          (opt.opt-instr-facts-lookup! reordered.uses.facts-ptr (& rblks) true)
+          reordered.uses.facts-ptr
+          "rebuilding facts after block reorder must succeed")))))
+
+(test
+  c367-opt-instr-facts-complex-addrof-and-out-of-i32-fallbacks
+  (let
+    [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [blocks (c367-opt-facts-make-test-blocks true)]
+    [func : ir.CompilerIrFunction
+      (Function
+        (opt-test-symbol "c367_fallbacks")
+        (irt.params "a=%0:i64, b=%1:i64")
+        (I64)
+        64
+        blocks
+        Ordinary
+        false)]
+    [st
+      (opt.opt-pass-state
+        tsb
+        (profile_state.compiler-profile-state-new)
+        false
+        func
+        false)]
+    [fp : i64 st.uses.facts-ptr]
+    [blks (opt.opt-function-blocks (& st.func))]
+    (test.assert-i64-eq
+      (opt.opt-instr-facts-lookup! fp (& blks) true)
+      fp
+      "facts build must succeed with complex/out-of-i32 instructions")
+    ;; Verify sentinels at exact instruction indices in block 0:
+    ;; 1: AddrOf 3 2, 7: Call (complex u1==-3), 8: AddrOf 9 2147483648 (u1==-3, meta&16),
+    ;; 9: Mov 10 (Var 2147483648) (u1==-3), 10: Mov 2147483648 (dst==-2), 11: Mov -1 (dst==-2).
+    (let
+      [f-addrof (opt.opt-facts-at fp 1)]
+      [f-call (opt.opt-facts-at fp 7)]
+      [f-addrof-big (opt.opt-facts-at fp 8)]
+      [f-use-big (opt.opt-facts-at fp 9)]
+      [f-dst-big (opt.opt-facts-at fp 10)]
+      [f-dst-neg (opt.opt-facts-at fp 11)]
+      (test.assert-true
+        (and
+          (!= (bit-and (cast f-addrof.meta : i64) 16) 0)
+          (= (cast f-addrof.u0 : i64) 2))
+        "AddrOf must set is-addrof bit and store src in u0")
+      (test.assert-i64-eq
+        (cast f-call.u1 : i64)
+        -3
+        "Call must set u1==-3 complex sentinel")
+      (test.assert-true
+        (and
+          (!= (bit-and (cast f-addrof-big.meta : i64) 16) 0)
+          (= (cast f-addrof-big.u1 : i64) -3))
+        "out-of-i32 AddrOf must set is-addrof bit and u1==-3 fallback")
+      (test.assert-i64-eq
+        (cast f-use-big.u1 : i64)
+        -3
+        "out-of-i32 short var use must set u1==-3 fallback")
+      (test.assert-true
+        (and
+          (= (cast f-dst-big.dst : i64) -2)
+          (= (bit-and (cast f-dst-big.meta : i64) 2) 0)
+          (!= (bit-and (cast f-dst-big.meta : i64) 4) 0))
+        "out-of-i32 dst must set dst==-2 and promote pure-killable to dce-special")
+      (test.assert-i64-eq
+        (cast f-dst-neg.dst : i64)
+        -2
+        "malformed negative dst must set dst==-2 fallback"))
+    ;; Consumer parity under all fallback sentinels.
+    (let
+      [ref-uses (opt.opt-collect-blocks-uses-array 64 (& blks))]
+      [cached-uses (opt.opt-use-cache-counts (&mut st.uses) 64 (& blks))]
+      (for [v (iterator.range 0 64)]
+        (test.assert-i64-eq
+          (cast (array-ref cached-uses v) : i64)
+          (cast (array-ref ref-uses v) : i64)
+          "use counts must match direct scan across Call/AddrOf/out-of-i32 fallbacks")))
+    (let
+      [p0 (irt.params "a=%0:i64, b=%1:i64")]
+      (match (opt.opt-var-defs-index-checked (& p0) 64 (& blks) fp)
+        [(OutOfBounds) unit]
+        [_
+          (test.assert-true
+            false
+            "malformed dst==-2 fallback must report OutOfBounds")]))
+    (let
+      [at0 (opt.opt-function-addr-taken-scan-new 64)]
+      [at1 (opt.opt-function-addr-taken-scan-new 64)]
+      (opt.opt-function-addr-taken-scan-blocks! (&mut at0) (& blks))
+      (opt.opt-function-addr-taken-scan-blocks-facts! (&mut at1) (& blks) fp)
+      (test.assert-i64-eq
+        (opt_dense_i64_vec.len (& at1.ids))
+        (opt_dense_i64_vec.len (& at0.ids))
+        "addr-taken fallback must match direct scan"))))
