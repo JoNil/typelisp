@@ -2759,6 +2759,8 @@
       (pop-reg! b (array-ref ctx.saved-regs i))
       (-= i 1))))
 
+;; Branch on `cc` to MIR block `tb`, else to `fb`. When neither follows, a
+;; back edge takes the `jcc`, so only leaving the loop pays the `jmp`.
 (define (emit-br!
   [b : (&mut mo.MirFnBuilder)]
   [cc : i64]
@@ -2770,7 +2772,9 @@
     (cond
       [(= tb fb) (when (!= tb nxt) (br! b mo.mir-op-jmp 0 tb))]
       [(= fb nxt) (br! b mo.mir-op-jcc cc tb)]
-      [(= tb nxt) (br! b mo.mir-op-jcc (bit-xor cc 1) fb)]
+      [(or (= tb nxt) (and (<= fb cur) (> tb cur)))
+        (br! b mo.mir-op-jcc (bit-xor cc 1) fb)
+        (when (!= tb nxt) (br! b mo.mir-op-jmp 0 tb))]
       [else
         (br! b mo.mir-op-jcc cc tb)
         (br! b mo.mir-op-jmp 0 fb)])))
@@ -2938,6 +2942,18 @@
     [pe : i64 (array-ref ctx.blk-phi-end bi)]
     (& (array-ref instrs.slots (pick (= instrs.len (+ pe 1)) pe 0)))))
 
+;; Block `bi` holds only a `jump` to block `to` after its Phis.
+(define (jumps-to?
+  [ctx : (& LeafCtx)]
+  [seq : (& ir.CompilerIrBlockSeq)]
+  [bi : i64]
+  [to : i64]) : bool
+  (and
+    (= (blk-instrs seq bi).len (+ (array-ref ctx.blk-phi-end bi) 1))
+    (match (blk-only seq ctx bi)
+      [(Jump t) (= (lbl-blk ctx t) to)]
+      [_ false])))
+
 ;; Block `bi` holds only a `Return` after its Phis. An edge into it that has
 ;; made its moves returns in place.
 (define (ret-blk?
@@ -2997,6 +3013,93 @@
         [_ unit]))
     (br! b mo.mir-op-jmp 0 (blk-lbl ctx at))
     true))
+
+;; The IR block that the `jmp` ending MIR block code from `start` on enters
+;; from block `bi`, when it is small enough to lower again in the jump's place
+;; (the legacy layout's tail duplication): after its Phis, at most an add, a
+;; subtract or a comparison, then its jump or branch. A copy branches nowhere
+;; a head block (`head-edges!`) needs, and keeps to its frame. Else -1.
+(define (dup-target
+  [ctx : (& c LeafCtx)]
+  [pi : bs.CompilerBackendProgramIndex]
+  [seq : (& c ir.CompilerIrBlockSeq)]
+  [b : (& mo.MirFnBuilder)]
+  [start : i64]
+  [bi : i64]) : i64
+  (when (<= b.instrs.len start) (return -1))
+  (let
+    [last : mo.MirInstr (array-ref b.instrs.slots (- b.instrs.len 1))]
+    [p : i64 (- last.imm ctx.boff)]
+    [t : i64
+      (if (and
+        (= (cast last.op : i64) mo.mir-op-jmp)
+        (> p 0)
+        (< p (array-length ctx.order)))
+        (array-ref ctx.order p)
+        -1)]
+    (when
+      (or
+        (< t 0)
+        (= t bi)
+        ;; Past only blocks that jump on to it, the `jmp` lands (encoder).
+        (and
+          (> p (array-ref ctx.pos bi))
+          (all? [q (it.range (+ (array-ref ctx.pos bi) 1) p)]
+            (let
+              [o : i64 (array-ref ctx.order q)]
+              (and
+                (>= o 0)
+                (= (blk-instrs seq o).len (+ (array-ref ctx.blk-phi-end o) 1))
+                (match (blk-only seq ctx o)
+                  [(Jump u)
+                    (let
+                      [ub : i64 (lbl-blk ctx u)]
+                      (and
+                        (>= ub 0)
+                        (> (array-ref ctx.pos ub) q)
+                        (<= (array-ref ctx.pos ub) p)
+                        (not (phi-edge-moves? ctx pi seq (blk-label seq o) ub))))]
+                  [_ false])))))
+        (and
+          (> (array-length ctx.wr.group) 0)
+          (or
+            (= t ctx.wr.entry)
+            (!= (array-ref ctx.wr.group t) (array-ref ctx.wr.group bi)))))
+      (return -1))
+    (let
+      [ins (blk-instrs seq t)]
+      [pe : i64 (array-ref ctx.blk-phi-end t)]
+      [tl : i64 (blk-label seq t)]
+      (when
+        (or
+          (> (- ins.len pe) 2)
+          (and
+            (= (- ins.len pe) 2)
+            (match (& (array-ref ins.slots pe))
+              [(BinOp _ op _ _ _)
+                (not
+                  (or
+                    (ir.compiler-ir-binop-compare? (& op))
+                    (match op
+                      [(or (Add) (Sub)) true]
+                      [_ false])))]
+              [_ true])))
+        (return -1))
+      (match (& (array-ref ins.slots (- ins.len 1)))
+        [(Jump _) t]
+        [(or (Branch _ tt ft) (TotalEnumBranch _ tt ft))
+          (let
+            [tb : i64 (lbl-blk ctx tt)]
+            [fb : i64 (lbl-blk ctx ft)]
+            (pick
+              (and
+                (>= tb 0)
+                (>= fb 0)
+                (< (head-edge ctx tl tb) 0)
+                (< (head-edge ctx tl fb) 0))
+              t
+              -1))]
+        [_ -1]))))
 
 ;; The edge into block `bi`: its moves, then a jump unless MIR block `nxt` is it.
 (define (emit-edge!
@@ -3062,7 +3165,7 @@
           (!= mfb nxt)
           (!= tb fb)
           (< hf 0))
-        (if (ret-blk? ctx seq tb)
+        (if (or (ret-blk? ctx seq tb) (and (<= mfb cur) (> mtb cur)))
           (begin
             (br! b mo.mir-op-jcc (bit-xor cc 1) mfb)
             (emit-jump-or-ret! b ctx pi seq tb))
@@ -3073,13 +3176,15 @@
         (emit-br! b cc mtb mfb cur)
         true]
       [(= tb fb) (emit-edge! b ctx pi seq from-lbl tb nxt)]
-      [(and tp? (not fp?) (= mfb nxt))
+      ;; A next arm that only jumps on into the other's block keeps that
+      ;; arm's moves in line, landing there.
+      [(and tp? (not fp?) (= mfb nxt) (not (jumps-to? ctx seq fb tb)))
         (br! b mo.mir-op-jcc cc (edge-tramp! ctx tramps from-lbl tb))
         true]
       [(and tp? (not fp?))
         (br! b mo.mir-op-jcc (bit-xor cc 1) mfb)
         (emit-edge! b ctx pi seq from-lbl tb nxt)]
-      [(and (not tp?) fp? (= mtb nxt))
+      [(and (not tp?) fp? (= mtb nxt) (not (jumps-to? ctx seq tb fb)))
         (br!
           b
           mo.mir-op-jcc
@@ -8956,6 +9061,10 @@
           [else -1]))]
     [_ -1]))
 
+(define (blk-label [seq : (& ir.CompilerIrBlockSeq)] [bi : i64]) : i64
+  (match (& (array-ref seq.slots bi))
+    [(Block l _) l]))
+
 (define (blk-instrs [seq : (& s ir.CompilerIrBlockSeq)] [bi : i64]) : (&
     s
     ir.CompilerIrInstrSeq)
@@ -9702,6 +9811,8 @@
     [hit : (__tl_dyn-array bool) (__tl_make-array bool 0)]
     [open? : bool true]
     [wrapped? : bool (> (array-length ctx.wr.group) 0)]
+    [dup? : bool
+      (not (or ctx.cold? (bs.compiler-backend-state-optimize-for-size? st)))]
     (unless wrapped? (set! ctx.sw-out (busy-out (& ctx) seq)))
     (for [p (it.range 0 (array-length ctx.order))]
       ;; A head block (`head-edges!`): its edge's moves fall into the header.
@@ -9793,29 +9904,36 @@
                   (not (array-ref hit cur))
                   (not open?)))]
             [ii : i64 (pick skip? instrs.len 0)]
-            (while (< ii instrs.len)
+            ;; The block whose instructions lower: a small one that a `jmp`
+            ;; from here enters lowers again in its place, once.
+            [dbi : i64 bi]
+            [dlbl : i64 blbl]
+            [dup1? : bool dup?]
+            (while (< ii (blk-instrs seq dbi).len)
               (when
                 dbg?
-                (mo.mir-fn-builder-note-loc!
-                  b
-                  (dbg-instr-loc
-                    span-index
-                    ispans
-                    ctx.fname
-                    floc
-                    (& (array-ref instrs.slots ii)))))
+                (let
+                  [di (blk-instrs seq dbi)]
+                  (mo.mir-fn-builder-note-loc!
+                    b
+                    (dbg-instr-loc
+                      span-index
+                      ispans
+                      ctx.fname
+                      floc
+                      (& (array-ref di.slots ii))))))
               ;; A bit test takes the scratch of its whole span; given up, its
               ;; shift lowers alone.
               (let
-                [tk : i64 (bt-tail (& ctx) instrs ii)]
+                [tk : i64 (bt-tail (& ctx) (blk-instrs seq dbi) ii)]
                 [hi : i64
                   (if (>= tk 0)
-                    (bt-end instrs tk)
-                    (span-end instrs ii))]
+                    (bt-end (blk-instrs seq dbi) tk)
+                    (span-end (blk-instrs seq dbi) ii))]
                 [nxt : i64 -2]
                 (when
                   (and per-ins? (not bare?))
-                  (scratch-at! (&mut ctx) busy bi ii hi))
+                  (scratch-at! (&mut ctx) busy dbi ii hi))
                 (when
                   (>= tk 0)
                   (set!
@@ -9826,17 +9944,17 @@
                       pi
                       seq
                       (&mut tramps)
-                      blbl
-                      instrs
+                      dlbl
+                      (blk-instrs seq dbi)
                       ii
                       tk
                       cur))
                   (when
                     (= nxt -2)
-                    (set! hi (span-end instrs ii))
+                    (set! hi (span-end (blk-instrs seq dbi) ii))
                     (when
                       (and per-ins? (not bare?))
-                      (scratch-at! (&mut ctx) busy bi ii hi))))
+                      (scratch-at! (&mut ctx) busy dbi ii hi))))
                 (when
                   (= nxt -2)
                   (set!
@@ -9850,8 +9968,8 @@
                       seq
                       (&mut tramps)
                       (&mut clob)
-                      blbl
-                      instrs
+                      dlbl
+                      (blk-instrs seq dbi)
                       ii
                       cur)))
                 ;; Code past the span holds if its scratch would be the same.
@@ -9861,9 +9979,20 @@
                     (and
                       per-ins?
                       (> nxt hi)
-                      (!= (busy-at busy bi ii nxt) (busy-at busy bi ii hi))))
+                      (!= (busy-at busy dbi ii nxt) (busy-at busy dbi ii hi))))
                   (return (None)))
-                (set! ii nxt)))
+                (set! ii nxt))
+              (when
+                (and dup1? (= ii (blk-instrs seq dbi).len))
+                (let
+                  [t : i64 (dup-target (& ctx) pi seq b blk-start dbi)]
+                  (when
+                    (>= t 0)
+                    (set! dup1? false)
+                    (-= b.instrs.len 1)
+                    (set! dbi t)
+                    (set! dlbl (blk-label seq t))
+                    (set! ii (array-ref ctx.blk-phi-end t))))))
             (compact-block! b blk-start ctx.framed? (&mut tails))
             (unless
               skip?

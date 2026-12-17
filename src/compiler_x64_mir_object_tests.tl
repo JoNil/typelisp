@@ -2489,3 +2489,55 @@ fb:
               (& (array-ref u.fn-units.slots 0)))
             0
             "unsafe instruction vetoes the entire prefix"))))))
+
+;; A `jmp` to a later block that the code after it starts emits nothing, also
+;; past blocks that hold only such a `jmp`: block 0's `jmp` past block 1's to
+;; block 3 goes with it, while block 3's `jmp` past block 4's code stays.
+(test
+  mir-object-drops-jumps-past-jumps-that-land
+  (for [coff? (array false true)]
+    (let
+      [sink (mir_obj.mir-data-sink-new coff? false)]
+      [b (mir_obj.mir-fn-builder-new)]
+      (for [k (iterator.range 0 6)]
+        (mir_obj.mir-fn-builder-begin-block! (&mut b))
+        (when
+          (or (= k 0) (= k 3) (= k 4))
+          (tail-test-push! (&mut b) mir_obj.mir-op-mov-ri 3 (+ k 1)))
+        (cond
+          [(< k 2) (tail-test-push! (&mut b) mir_obj.mir-op-jmp 0 3)]
+          [(= k 3) (tail-test-push! (&mut b) mir_obj.mir-op-jmp 0 5)]
+          [(>= k 4) (tail-test-push! (&mut b) mir_obj.mir-op-ret 0 0)]
+          [else unit]))
+      (mir_obj.mir-fn-builder-commit! sink "fa" false false 1 (& b))
+      (let
+        [ou (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+        [obj (unwrap-object (mir_obj.mir-object-unit-assemble (& ou) false))]
+        (test.assert-true
+          (string.contains
+            (& obj.bytes)
+            (&
+              (bytes-string
+                (&
+                  (array
+                    0xbb
+                    1
+                    0
+                    0
+                    0
+                    0xbb
+                    4
+                    0
+                    0
+                    0
+                    0xeb
+                    6
+                    0xbb
+                    5
+                    0
+                    0
+                    0
+                    0xc3
+                    0xc3
+                    -1)))))
+          "only the jump past code stays")))))
