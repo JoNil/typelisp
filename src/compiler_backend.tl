@@ -28804,6 +28804,8 @@ tl_shared_object_init:
                                         target)
                                       (be_state.compiler-backend-state-closed-executable?
                                         backend-state))
+                                    (be_state.compiler-backend-state-optimize-for-size?
+                                      backend-state)
                                     ;; COFF skips the assembly-level runtime
                                     ;; prune, so each helper gets its own
                                     ;; COMDAT (with associative `.pdata`) for

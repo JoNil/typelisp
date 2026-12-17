@@ -24,16 +24,16 @@ The checked inventory has these bounds:
 
 | Kind | Rows | Payload identity |
 | --- | ---: | --- |
-| Assembly | 71 | 67 fixed variants are size/hash pinned and 4 startup fragments are composed dynamically |
-| Total | 71 | Registry storage capacity is 71 rows |
+| Assembly | 72 | 68 fixed variants are size/hash pinned and 4 startup fragments are composed dynamically |
+| Total | 72 | Registry storage capacity is 72 rows |
 
-Profile and arena-debug combinations and the sixteen sanitizer variants have
-separate IDs, so a feature change cannot reuse the identity of a different
-rendered variant.
+The compact Linux allocator for closed `-Os` executables, profile and
+arena-debug combinations, and the sixteen sanitizer variants have separate
+IDs, so a feature change cannot reuse another variant’s identity.
 
 Each row records its producer and schema, target and ABI, feature gate,
 entry/interior/end anchors, terminal behavior, and an ordered
-event transcript. The transcript contains 4,507 reviewed events in 26,071
+event transcript. The transcript contains 4,620 reviewed events in 26,420
 bytes. Its closed event codes are:
 
 | Code | Meaning |

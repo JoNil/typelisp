@@ -36,7 +36,8 @@
   (MemFill8)
   (GlobalAlloc)
   (ArenaSanitizer)
-  (StartupProfileArenaDebug))
+  (StartupProfileArenaDebug)
+  (AllocSize))
 
 (defenum CompilerX64TemplateContributionKind
   (RuntimeFunctions)
@@ -115,7 +116,7 @@
 (define (compiler-x64-template-feature-from-catalog [value : (& value str)]) : CompilerX64TemplateFeature
   (let
     [tag : i64 (catalog.compiler-x64-template-catalog-tag value)]
-    (if (or (< tag 0) (>= tag 27))
+    (if (or (< tag 0) (>= tag 28))
       (io.panic "x64 executable template: evidence enum tag is out of range")
       (unsafe
         (ptr-read
