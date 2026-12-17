@@ -1,0 +1,162 @@
+# A binder that shadows the foreach index or a helper's index param is not the
+# index in subscripts, `%`, or calls (#11819, #12036).
+target -
+
+case c360-foreach-binder-shadow-runtime
+source tests/spmd/c360_foreach_binder_shadow.tl
+opt 0 2
+mode scalar sse2
+do link-run
+exit 42
+
+case c360-foreach-binder-shadow-reject
+source tests/spmd/c360_foreach_binder_shadow.tl
+opt 0 2
+mode avx2 avx512
+exit nonzero
+in stderr
+contains error[E0711]
+
+case c360-foreach-binder-shadow-call-runtime
+source tests/spmd/c360_foreach_binder_shadow_call.tl
+opt 0 2
+mode scalar
+do link-run
+exit 42
+
+case c360-foreach-binder-shadow-call-reject
+source tests/spmd/c360_foreach_binder_shadow_call.tl
+opt 0 2
+mode sse2 avx2 avx512
+exit nonzero
+in stderr
+contains error[E0711]
+
+case c360-helper-index-shadow-ref-runtime
+source tests/spmd/c360_helper_index_shadow_ref.tl
+opt 0 2
+mode scalar
+do link-run
+exit 42
+
+case c360-helper-index-shadow-ref-reject
+source tests/spmd/c360_helper_index_shadow_ref.tl
+opt 0 2
+mode sse2 avx2 avx512
+exit nonzero
+in stderr
+contains error[E0711]
+
+case c360-helper-index-shadow-mod-runtime
+source tests/spmd/c360_helper_index_shadow_mod.tl
+opt 0 2
+mode scalar sse2
+do link-run
+exit 42
+
+case c360-helper-index-shadow-mod-reject
+source tests/spmd/c360_helper_index_shadow_mod.tl
+opt 0 2
+mode avx2 avx512
+exit nonzero
+in stderr
+contains error[E0711]
+
+case c360-helper-index-shadow-match-runtime
+source tests/spmd/c360_helper_index_shadow_match.tl
+opt 0 2
+mode scalar
+do link-run
+exit 42
+
+case c360-helper-index-shadow-match-reject
+source tests/spmd/c360_helper_index_shadow_match.tl
+opt 0 2
+mode sse2 avx2 avx512
+exit nonzero
+in stderr
+contains error[E0711]
+
+case c360-helper-index-unshadowed-runtime
+source tests/spmd/c360_helper_index_unshadowed.tl
+opt 0 2
+mode scalar sse2 avx2 avx512
+do link-run
+exit 42
+
+# Imported package helper with only (index-param 0) called with a shadowed
+# foreach index must not match the index-param specialization (#11819).
+case c360-imported-index-param-shadow-reject
+opt 0 2
+mode scalar sse2 avx512
+
+file provider/typelisp.pkg
+(package (name "provider") (version "1.0.0") (kind "staticlib"))
+end-file
+file provider/src/lib.tl
+(module provider.src.lib)
+(define (helper [x : i64])
+  (:spmd-callable
+    (specialization
+      (lanes 8)
+      (args varying)
+      (result varying)
+      (index-param 0)))
+  : i64
+  (+ x 41))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1.0.0") (kind "bin")
+  (dependencies (provider "../provider")))
+end-file
+file app/src/main.tl
+(import provider.src.lib as provider)
+(define (main) : i64
+  (let [out : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+    (foreach ([i : i64 0 8])
+      (set!
+        (array-ref out i)
+        (let [i : i64 (+ i 5)]
+          (provider.helper i))))
+    (array-ref out 0)))
+end-file
+do none
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --backend-mode {{mode}} --opt-level {{opt}}
+exit 1
+stderr contains error[E0711]
+
+case c360-imported-index-param-unshadowed-runtime
+opt 0 2
+mode scalar sse2 avx512
+
+file provider/typelisp.pkg
+(package (name "provider") (version "1.0.0") (kind "staticlib"))
+end-file
+file provider/src/lib.tl
+(module provider.src.lib)
+(define (helper [x : i64])
+  (:spmd-callable
+    (specialization
+      (lanes 8)
+      (args varying)
+      (result varying)
+      (index-param 0)))
+  : i64
+  (+ x 41))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1.0.0") (kind "bin")
+  (dependencies (provider "../provider")))
+end-file
+file app/src/main.tl
+(import provider.src.lib as provider)
+(define (main) : i64
+  (let [out : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+    (foreach ([i : i64 0 8])
+      (set! (array-ref out i) (provider.helper i)))
+    (array-ref out 1)))
+end-file
+do none
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --backend-mode {{mode}} --opt-level {{opt}}
+exit 0
+sh simd_execute {{mode}} "{{dir}}/app/target/dev/app{{exe}}"; test "$?" = 42
