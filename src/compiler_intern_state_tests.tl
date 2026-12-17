@@ -621,6 +621,400 @@
         (intern-identity-test-session (& state))]
       (intern-lookup-unchanged! (& state) fresh left middle right -1))))
 
+;; Active structural-session composite helpers share the installed owner's
+;; enlarged pair/triple fast caches; non-active sessions stay on their own
+;; authoritative table without touching the installed caches. The generic
+;; session-key path stays on the authoritative table even when active, so pair
+;; records keep non-zero middle ids. Reset clears the cached owner ids and
+;; routes fresh active sessions through the cleared caches again.
+(test
+  compiler-intern-active-session-composite-routing
+  (let
+    [saved : ci.InternCompatState (ci.intern-compat-state-capture-active)]
+    [active-state : ci.InternCompatState (ci.intern-compat-state-new)]
+    [inactive-state : ci.InternCompatState (ci.intern-compat-state-new)]
+    [left : i64 1009]
+    [middle : i64 2003]
+    [right : i64 3001]
+    [split-left : i64 4001]
+    [split-middle : i64 5003]
+    [split-right : i64 6007]
+    [pair-base : i64 (ci.intern-structural-pair-fast-cache-base left right)]
+    [triple-base : i64
+      (ci.intern-structural-triple-fast-cache-base left middle right)]
+    [_inactive-reset : unit
+      (ci.intern-compat-state-reset! (&mut inactive-state))]
+    [_install : unit (ci.intern-compat-state-install! (& active-state))]
+    [_active-reset : unit (ci.intern-compat-state-reset! (&mut active-state))]
+    [active-session : cis.InternStructuralSessionHandle
+      (intern-identity-test-session (& active-state))]
+    [inactive-session : cis.InternStructuralSessionHandle
+      (intern-identity-test-session (& inactive-state))]
+    ;; Non-active session fallback keeps its own table and leaves active caches lazy.
+    [inactive-pair : i64
+      (cis.intern-structural-key-raw
+        (cis.intern-structural-session-key
+          inactive-session
+          (ci.intern-structural-kind-pair)
+          left
+          0
+          right))]
+    [inactive-pair-helper : i64
+      (cis.intern-structural-key-raw
+        (cis.intern-structural-session-composite-pair-key
+          inactive-session
+          left
+          right))]
+    [inactive-triple : i64
+      (cis.intern-structural-key-raw
+        (cis.intern-structural-session-key
+          inactive-session
+          (ci.intern-structural-kind-triple)
+          left
+          middle
+          right))]
+    [inactive-triple-helper : i64
+      (cis.intern-structural-key-raw
+        (cis.intern-structural-session-composite-triple-key
+          inactive-session
+          left
+          middle
+          right))]
+    [inactive-table-len : i64
+      (array-ref inactive-state.structural-table-cell 0).len]
+    [active-table-lazy-len : i64
+      (array-ref active-state.structural-table-cell 0).len]
+    [active-pair-lazy-len : i64
+      (array-length
+        (array-ref active-state.structural-table-cell 0).pair-fast-cache)]
+    [active-triple-lazy-len : i64
+      (array-length
+        (array-ref active-state.structural-table-cell 0).triple-fast-cache)]
+    [active-pair-lazy-addr : u64
+      (__tl-project-field
+        (array-ref ci.intern-active-core 0)
+        active-structural-pair-fast-cache-address)]
+    [active-triple-lazy-addr : u64
+      (__tl-project-field
+        (array-ref ci.intern-active-core 0)
+        active-structural-triple-fast-cache-address)]
+    ;; Active generic session-key stays on the authoritative table and keeps
+    ;; non-zero pair middle ids distinct from the zero-middle pair record.
+    [active-key-nonzero-middle : i64
+      (cis.intern-structural-key-raw
+        (cis.intern-structural-session-key
+          active-session
+          (ci.intern-structural-kind-pair)
+          split-left
+          split-middle
+          split-right))]
+    [active-key-zero-middle : i64
+      (cis.intern-structural-key-raw
+        (cis.intern-structural-session-key
+          active-session
+          (ci.intern-structural-kind-pair)
+          split-left
+          0
+          split-right))]
+    [active-key-nonzero-middle-record : i64
+      (match (cis.intern-structural-session-record-for-raw
+        active-session
+        active-key-nonzero-middle)
+        [(Some record) record.middle-id]
+        [(No) -1])]
+    [active-key-zero-middle-record : i64
+      (match (cis.intern-structural-session-record-for-raw
+        active-session
+        active-key-zero-middle)
+        [(Some record) record.middle-id]
+        [(No) -1])]
+    [active-key-table-len : i64
+      (array-ref active-state.structural-table-cell 0).len]
+    [active-key-pair-len : i64
+      (array-length
+        (array-ref active-state.structural-table-cell 0).pair-fast-cache)]
+    [active-key-triple-len : i64
+      (array-length
+        (array-ref active-state.structural-table-cell 0).triple-fast-cache)]
+    [active-key-pair-addr : u64
+      (__tl-project-field
+        (array-ref ci.intern-active-core 0)
+        active-structural-pair-fast-cache-address)]
+    [active-key-triple-addr : u64
+      (__tl-project-field
+        (array-ref ci.intern-active-core 0)
+        active-structural-triple-fast-cache-address)]
+    ;; Active session composite helpers populate the installed enlarged caches.
+    [active-pair : i64
+      (cis.intern-structural-key-raw
+        (cis.intern-structural-session-composite-pair-key
+          active-session
+          left
+          right))]
+    [active-pair-len : i64 (array-ref active-state.structural-table-cell 0).len]
+    [active-pair-cache-len : i64
+      (array-length
+        (array-ref active-state.structural-table-cell 0).pair-fast-cache)]
+    [active-pair-addr : u64
+      (__tl-project-field
+        (array-ref ci.intern-active-core 0)
+        active-structural-pair-fast-cache-address)]
+    [active-pair-cache-raw : i64
+      (ci.intern-active-i64-ref active-pair-addr (+ pair-base 2))]
+    [active-pair-hit : i64
+      (cis.intern-structural-key-raw
+        (cis.intern-structural-session-composite-pair-key
+          active-session
+          left
+          right))]
+    [active-pair-hit-len : i64
+      (array-ref active-state.structural-table-cell 0).len]
+    [active-pair-composite : i64 (ci.intern-composite-pair-id left right)]
+    [_clear-pair : unit
+      (ci.intern-active-i64-set! active-pair-addr (+ pair-base 2) 0)]
+    [active-pair-after-clear : i64
+      (cis.intern-structural-key-raw
+        (cis.intern-structural-session-composite-pair-key
+          active-session
+          left
+          right))]
+    [active-pair-cache-after-clear : i64
+      (ci.intern-active-i64-ref active-pair-addr (+ pair-base 2))]
+    [active-pair-len-after-clear : i64
+      (array-ref active-state.structural-table-cell 0).len]
+    [active-triple : i64
+      (cis.intern-structural-key-raw
+        (cis.intern-structural-session-composite-triple-key
+          active-session
+          left
+          middle
+          right))]
+    [active-triple-len : i64
+      (array-ref active-state.structural-table-cell 0).len]
+    [active-triple-cache-len : i64
+      (array-length
+        (array-ref active-state.structural-table-cell 0).triple-fast-cache)]
+    [active-triple-addr : u64
+      (__tl-project-field
+        (array-ref ci.intern-active-core 0)
+        active-structural-triple-fast-cache-address)]
+    [active-triple-cache-raw : i64
+      (ci.intern-active-i64-ref active-triple-addr (+ triple-base 3))]
+    [active-triple-hit : i64
+      (cis.intern-structural-key-raw
+        (cis.intern-structural-session-composite-triple-key
+          active-session
+          left
+          middle
+          right))]
+    [active-triple-hit-len : i64
+      (array-ref active-state.structural-table-cell 0).len]
+    [active-triple-composite : i64
+      (ci.intern-composite-triple-id left middle right)]
+    [_clear-triple : unit
+      (ci.intern-active-i64-set! active-triple-addr (+ triple-base 3) 0)]
+    [active-triple-after-clear : i64
+      (cis.intern-structural-key-raw
+        (cis.intern-structural-session-composite-triple-key
+          active-session
+          left
+          middle
+          right))]
+    [active-triple-cache-after-clear : i64
+      (ci.intern-active-i64-ref active-triple-addr (+ triple-base 3))]
+    [active-triple-len-after-clear : i64
+      (array-ref active-state.structural-table-cell 0).len]
+    [active-table-used-len : i64
+      (array-ref active-state.structural-table-cell 0).len]
+    ;; Reset invalidates the cached owner ids and the old session.
+    [_reset : unit (ci.intern-compat-state-reset! (&mut active-state))]
+    [stale-session-valid? : bool
+      (cis.intern-structural-session-valid? active-session)]
+    [active-pair-cache-cleared : i64
+      (ci.intern-active-i64-ref active-pair-addr (+ pair-base 2))]
+    [active-triple-cache-cleared : i64
+      (ci.intern-active-i64-ref active-triple-addr (+ triple-base 3))]
+    [fresh-session : cis.InternStructuralSessionHandle
+      (intern-identity-test-session (& active-state))]
+    [fresh-pair : i64
+      (cis.intern-structural-key-raw
+        (cis.intern-structural-session-composite-pair-key
+          fresh-session
+          left
+          right))]
+    [fresh-triple : i64
+      (cis.intern-structural-key-raw
+        (cis.intern-structural-session-composite-triple-key
+          fresh-session
+          left
+          middle
+          right))]
+    [fresh-table-len : i64 (array-ref active-state.structural-table-cell 0).len]
+    [fresh-pair-cache : i64
+      (ci.intern-active-i64-ref active-pair-addr (+ pair-base 2))]
+    [fresh-triple-cache : i64
+      (ci.intern-active-i64-ref active-triple-addr (+ triple-base 3))]
+    (ci.intern-compat-state-install! (& saved))
+    (test.assert-i64-eq
+      inactive-pair
+      inactive-pair-helper
+      "inactive session pair key matches its composite helper")
+    (test.assert-i64-eq
+      inactive-triple
+      inactive-triple-helper
+      "inactive session triple key matches its composite helper")
+    (test.assert-false
+      (= inactive-pair inactive-triple)
+      "inactive session pair and triple remain distinct")
+    (test.assert-i64-eq
+      inactive-table-len
+      2
+      "inactive session records stay in its own table")
+    (test.assert-i64-eq active-table-lazy-len 0 "active table stays lazy")
+    (test.assert-i64-eq active-pair-lazy-len 0 "active pair cache stays lazy")
+    (test.assert-i64-eq
+      active-triple-lazy-len
+      0
+      "active triple cache stays lazy")
+    (test.assert-true
+      (= active-pair-lazy-addr (cast 0 : u64))
+      "inactive fallback does not install the active pair cache")
+    (test.assert-true
+      (= active-triple-lazy-addr (cast 0 : u64))
+      "inactive fallback does not install the active triple cache")
+    (test.assert-i64-eq
+      (array-ref inactive-state.structural-table-cell 0).len
+      2
+      "active composite routing does not touch the inactive table")
+    (test.assert-i64-eq
+      active-key-table-len
+      2
+      "active session-key pair records keep distinct middle ids")
+    (test.assert-false
+      (= active-key-nonzero-middle active-key-zero-middle)
+      "active session-key pair preserves a non-zero middle id")
+    (test.assert-i64-eq
+      active-key-nonzero-middle-record
+      split-middle
+      "active session-key pair stores the non-zero middle id")
+    (test.assert-i64-eq
+      active-key-zero-middle-record
+      0
+      "active session-key zero-middle pair stores zero")
+    (test.assert-i64-eq
+      active-key-pair-len
+      0
+      "active session-key does not install the pair cache")
+    (test.assert-i64-eq
+      active-key-triple-len
+      0
+      "active session-key does not install the triple cache")
+    (test.assert-true
+      (= active-key-pair-addr (cast 0 : u64))
+      "active session-key leaves the pair cache address lazy")
+    (test.assert-true
+      (= active-key-triple-addr (cast 0 : u64))
+      "active session-key leaves the triple cache address lazy")
+    (test.assert-i64-eq active-pair-len 3 "active pair miss records once")
+    (test.assert-i64-eq
+      active-pair-cache-len
+      (ci.intern-structural-pair-fast-cache-words)
+      "active pair routing allocates the configured fast cache")
+    (test.assert-i64-eq
+      active-pair-cache-raw
+      active-pair
+      "active pair miss populates the fast cache")
+    (test.assert-i64-eq
+      active-pair-composite
+      active-pair
+      "active session pair matches composite pair interning")
+    (test.assert-i64-eq
+      active-pair-hit
+      active-pair
+      "active pair fast-cache hit returns the cached id")
+    (test.assert-i64-eq
+      active-pair-hit-len
+      3
+      "active pair fast-cache hit records nothing new")
+    (test.assert-i64-eq
+      active-pair-after-clear
+      active-pair
+      "active pair cache miss falls back to the authoritative table")
+    (test.assert-i64-eq
+      active-pair-cache-after-clear
+      active-pair
+      "active pair lookup republishes the cached id")
+    (test.assert-i64-eq
+      active-pair-len-after-clear
+      3
+      "active pair cache refill does not duplicate the record")
+    (test.assert-i64-eq active-triple-len 4 "active triple miss records once")
+    (test.assert-i64-eq
+      active-triple-cache-len
+      (ci.intern-structural-triple-fast-cache-words)
+      "active triple routing allocates the configured fast cache")
+    (test.assert-i64-eq
+      active-triple-cache-raw
+      active-triple
+      "active triple miss populates the fast cache")
+    (test.assert-i64-eq
+      active-triple-composite
+      active-triple
+      "active session triple matches composite triple interning")
+    (test.assert-i64-eq
+      active-triple-hit
+      active-triple
+      "active triple fast-cache hit returns the cached id")
+    (test.assert-i64-eq
+      active-triple-hit-len
+      4
+      "active triple fast-cache hit records nothing new")
+    (test.assert-i64-eq
+      active-triple-after-clear
+      active-triple
+      "active triple cache miss falls back to the authoritative table")
+    (test.assert-i64-eq
+      active-triple-cache-after-clear
+      active-triple
+      "active triple lookup republishes the cached id")
+    (test.assert-i64-eq
+      active-triple-len-after-clear
+      4
+      "active triple cache refill does not duplicate the record")
+    (test.assert-i64-eq
+      active-table-used-len
+      4
+      "active pair and triple records are recorded once each")
+    (test.assert-false
+      stale-session-valid?
+      "reset rejects the old active session")
+    (test.assert-i64-eq
+      active-pair-cache-cleared
+      0
+      "reset clears the cached pair owner id")
+    (test.assert-i64-eq
+      active-triple-cache-cleared
+      0
+      "reset clears the cached triple owner id")
+    (test.assert-false
+      (= fresh-pair active-pair)
+      "reset invalidates the previous pair identity")
+    (test.assert-false
+      (= fresh-triple active-triple)
+      "reset invalidates the previous triple identity")
+    (test.assert-i64-eq
+      fresh-table-len
+      2
+      "fresh active session records pair and triple once each")
+    (test.assert-i64-eq
+      fresh-pair-cache
+      fresh-pair
+      "fresh active pair routing repopulates the cleared cache")
+    (test.assert-i64-eq
+      fresh-triple-cache
+      fresh-triple
+      "fresh active triple routing repopulates the cleared cache")))
+
 ;; Floor reset under `tl_arena_poison_enable` overwrites every post-floor byte
 ;; with 0xA5, proving no segment, map, dirty log, or structural cache descriptor
 ;; retains a dangling pointer across `reset-to-floor!`.
