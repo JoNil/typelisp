@@ -39580,7 +39580,7 @@
       [(Var name)
         (when
           (and
-            (lower-spmd-names-index? name index)
+            (string.eq (tc_core.tc-env-key-name-text name) index)
             (!=
               (sym_i64_env.sym-i64-lookup-id-or (& scope.env) name -1)
               index-var))
@@ -39590,7 +39590,7 @@
 (define (lower-spmd-scalar-bound
   [scope : (& LowerExprScope)]
   [state : LowerState]
-  [index : (& str)]
+  [_index : (& str)]
   [args : (& ast.AstExprList)]) : lower_i64_i64_map.Map
   (let
     [out (lower-masked-vector-empty-lane-locals)]
@@ -39605,20 +39605,22 @@
     [lanes
       (lower-simd-lanes-for-elem-type (CompilerLowerMode.Avx512) (& (I64)))]
     (when (< index-var 0) (return out))
-    (when
-      (!=
-        (sym_i64_env.sym-i64-lookup-id-or (& scope.env) index-id -1)
-        index-var)
-      (lower_i64_i64_map.insert-ref! (&mut out) index-id lanes))
-    (for [i (iterator.range 0 args.len)]
-      (lower-spmd-scalar-bound-add!
-        scope
-        index
-        index-var
-        lanes
-        (ast.ast-expr-list-get args i 0)
-        (&mut out)))
-    out))
+    (let
+      [index-text : String (tc_core.tc-env-key-name-text index-id)]
+      (when
+        (!=
+          (sym_i64_env.sym-i64-lookup-id-or (& scope.env) index-id -1)
+          index-var)
+        (lower_i64_i64_map.insert-ref! (&mut out) index-id lanes))
+      (for [i (iterator.range 0 args.len)]
+        (lower-spmd-scalar-bound-add!
+          scope
+          (& index-text)
+          index-var
+          lanes
+          (ast.ast-expr-list-get args i 0)
+          (&mut out)))
+      out)))
 
 (define (lower-spmd-call-args-from-values
   [analysis : (& LowerSpmdAnalysis)]
