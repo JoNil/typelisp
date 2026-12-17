@@ -1090,7 +1090,8 @@
   (load-diagnostics (__tl_dyn-array cdiag.CompilerDiagnosticList))
   ;; Programs parsed by the top-level load in progress; see
   ;; CompilerLoadParsedProgramSlot. Slot storage lives in `owner-arena`.
-  (parsed-programs (__tl_dyn-array CompilerLoadParsedPrograms)))
+  (parsed-programs (__tl_dyn-array CompilerLoadParsedPrograms))
+  (lzss-dict-cache (__tl_dyn-array lzss.CompilerLzssDictCache)))
 
 ;; Per-source traversal data stays explicit without widening the hot recursive
 ;; declaration-loader call for each independently owned field.
@@ -1253,7 +1254,8 @@
         (__tl_make-array CompilerLoadPackageGraphInputs.Absent)
         (__tl_make-array (cdiag.compiler-diagnostic-list-empty))
         (__tl_make-array (cdiag.compiler-diagnostic-list-empty))
-        (__tl_make-array (compiler-load-parsed-programs-empty)))]
+        (__tl_make-array (compiler-load-parsed-programs-empty))
+        (__tl_make-array lzss.CompilerLzssDictCache.Empty))]
     [cell : (__tl_dyn-array CompilerLoadSessionState) (__tl_make-array initial)]
     [address : u64
       (unsafe
@@ -4171,6 +4173,7 @@
   (parser.compiler-parse-edit-owner-set! 0)
   (when
     compiler-load-edit-can-rewind
+    (compiler-load-lzss-cache-clear! (& compiler-load-active-session-state))
     (ci.intern-expansion-rollback!
       (unsafe
         (ptr-read (ptr-addr-of compiler-load-edit-expansion-floor))))
@@ -4496,11 +4499,18 @@
   (compiler-load-session-state-load-resolution-reset!
     (& (array-ref compiler-load-default-session-state 0))))
 
+(define (compiler-load-lzss-cache-clear! [state : (& CompilerLoadSessionState)]) : unit
+  (owned_view.compiler-owned-cell-set!
+    state.lzss-dict-cache
+    0
+    lzss.CompilerLzssDictCache.Empty))
+
 ;; Drop the local stdlib tree, the sources settled for the current load and
 ;; the programs it parsed.
 (define (compiler-load-session-state-load-resolution-reset!
   [state : (& state CompilerLoadSessionState)]) : unit
   (compiler-load-session-state-parsed-programs-clear! state)
+  (compiler-load-lzss-cache-clear! state)
   (owned_view.compiler-owned-cell-set!
     state.embedded-stdlib-provenance.resolved-embedded
     0
@@ -7460,10 +7470,15 @@
   [name : i64]
   [contents : (& str)]
   [history : (& str)]) : ast.AstDecl
-  (compiler-load-include-bin-def-with-pools
-    pools
-    name
-    (lzss.compiler-lzss-encode history contents)))
+  (let
+    [s (& compiler-load-active-session-state)]
+    [c (& s.lzss-dict-cache)]
+    (compiler-load-include-bin-def-with-pools
+      pools
+      name
+      (if (> (array-ref s.surface-summary-load-depth 0) 0)
+        (lzss.compiler-lzss-encode-cached c history contents)
+        (lzss.compiler-lzss-encode history contents)))))
 
 (define (compiler-load-include-def-with-pools
   [kind : CompilerLoadIncludeKind]
@@ -9556,6 +9571,7 @@
 (define (compiler-load-session-state-surface-summaries-reset!
   [state : (& state CompilerLoadSessionState)]) : unit
   (compiler-load-surface-summaries-epoch-bump!)
+  (compiler-load-lzss-cache-clear! state)
   (let
     [payload-owner : i64
       (compiler-load-session-state-surface-summary-owner-arena (& state))]
@@ -9604,10 +9620,13 @@
 
 (define (compiler-load-session-state-surface-summary-load-exit!
   [state : (& CompilerLoadSessionState)]) : unit
-  (owned_view.compiler-owned-cell-set!
-    state.surface-summary-load-depth
-    0
-    (- (array-ref state.surface-summary-load-depth 0) 1)))
+  (let
+    [next : i64 (- (array-ref state.surface-summary-load-depth 0) 1)]
+    (owned_view.compiler-owned-cell-set!
+      state.surface-summary-load-depth
+      0
+      next)
+    (when (<= next 0) (compiler-load-lzss-cache-clear! state))))
 
 (define (compiler-load-surface-summary-load-exit!) : unit
   (compiler-load-session-state-surface-summary-load-exit!
@@ -9730,6 +9749,7 @@
   [state : (& CompilerLoadSessionState)]
   [loaded : ResultCompilerLoadWithPaths]) : ResultCompilerLoadWithPaths
   (compiler-load-session-state-parsed-programs-clear! state)
+  (compiler-load-lzss-cache-clear! state)
   (if (> (compiler-load-session-state-partial-count state) 0)
     (compiler-load-session-state-partial-finish state loaded)
     loaded))
