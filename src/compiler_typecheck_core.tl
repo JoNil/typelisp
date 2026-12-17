@@ -105402,12 +105402,6 @@
                     (No))]))]
           [(No) (No)])))))
 
-;; The arena-store key recording that a declaration calls its function
-;; parameter `index` inside an arena-scoping form: each caller checks the
-;; function value it passes there as if called under a scoped arena.
-(define (tc-arena-store-parameter-key [indirect : i64] [index : i64]) : i64
-  (+ indirect (+ 3 index)))
-
 ;; The source node of a call head, through span and expansion wrappers, or -1.
 (define (tc-call-head-var-id [ctx : TcContext] [id : i64]) : i64
   (let
@@ -105449,15 +105443,10 @@
               [(CFunc _ _) false]
               [_ true])]
           [_ true]))
-        (begin
-          (global_effects.add-write!
-            (&mut collector.graph)
-            collector.declaration
-            (tc-arena-store-parameter-key collector.graph.indirect found))
-          (global_effects.add-write!
-            (&mut collector.graph)
-            collector.declaration
-            (- -2 head)))
+        (global_effects.add-write!
+          (&mut collector.graph)
+          collector.declaration
+          (- -2 head))
         (tc-arena-store-name-use! (& ctx) collector name head)))))
 
 (define (tc-global-effect-resolved-callee
@@ -105957,27 +105946,87 @@
         false)]
     [_ false]))
 
-;; In arena-store mode, a plain local variable of a variant pattern on a
-;; scrutinee of enum `enum-name` (-1 when unknown) has that payload's declared
-;; type, so the arena-store DAG buckets calls through it by signature instead
-;; of the whole union (C277). Nested, annotated, or-pattern and nullary-variant
-;; names keep the untyped bindings `tc-global-effect-bind-pattern!` made, which
-;; reach the whole union.
-(define (tc-global-effect-bind-variant-types!
+;; Bare arm names bind locals unless the scrutinee is an enum. When its
+;; type is unresolved, check both possible scopes. Arena walks also need
+;; the enum's payload types to resolve calls through pattern variables.
+(defstruct TcEffectMatch
+  (name i64)
+  (lifetimes ast.AstLifetimeList)
+  (passes i64))
+
+(define (tc-global-effect-match
+  [ctx : TcContext]
+  [c : (& c TcGlobalEffectCollector)]
+  [scrut : i64]
+  [arms : (& arms ast.AstMatchArmList)]) : TcEffectMatch
+  (let
+    [nullary : bool false]
+    [payload : bool false]
+    [empty : ast.AstLifetimeList (ast.ast-lifetime-list-new)]
+    (for [index (iterator.range 0 arms.len)]
+      (match (ast.ast-match-arm-list-get
+        arms
+        index
+        (ast.ast-match-arm-fallback))
+        [(Arm pattern _)
+          (when
+            (and
+              c.arena
+              (not payload)
+              (tc-global-effect-typed-payload-pattern? ctx (& pattern)))
+            (set! payload true))
+          (when
+            (tc-global-effect-nullary-pattern? pattern)
+            (set! nullary true)
+            (break))]))
+    (when
+      (or nullary payload)
+      (match (tc-global-effect-known-type
+        ctx
+        c
+        (tc-global-effect-unwrap-borrow ctx scrut)
+        c.bindings.len)
+        [(Some ty)
+          (match (tc-type-strip-region (tc-match-coverage-type ctx ty))
+            [(ast.AstType.Enum name) (return (TcEffectMatch name empty 1))]
+            [(ast.AstType.EnumArgs name list)
+              (return (TcEffectMatch name (ast.ty-node-lifetimes list) 1))]
+            [(or (ast.AstType.Var _) (ast.AstType.VarArgs _ _)) unit]
+            [_ (set! nullary false)])]
+        [(No) unit]))
+    (TcEffectMatch
+      -1
+      empty
+      (if nullary
+        2
+        1))))
+
+;; Give plain variant payloads their declared types for arena-store
+;; bucketing. Nested and annotated patterns keep the untyped bindings.
+(define (tc-global-effect-bind-arm!
   [ctx : TcContext]
   [collector : (&mut collector TcGlobalEffectCollector)]
   [pattern : (& pattern ast.AstPattern)]
-  [enum-name : i64]
-  [lifetimes : (& ast.AstLifetimeList)]) : unit
+  [arm : (& arm TcEffectMatch)]
+  [pass : i64]) : unit
+  (tc-global-effect-bind-pattern!
+    ctx
+    collector
+    pattern
+    (or (>= arm.name 0) (= pass 1)))
   (unless
     (and
       collector.arena
-      (>= enum-name 0)
+      (>= arm.name 0)
       (tc-global-effect-typed-payload-pattern? ctx pattern))
     (return unit))
   (match pattern
     [(ast.AstPattern.Variant variant-name args-box)
-      (match (tc-variant-pattern-payloads ctx enum-name variant-name lifetimes)
+      (match (tc-variant-pattern-payloads
+        ctx
+        arm.name
+        variant-name
+        (& arm.lifetimes))
         [(ResultTcVariantPayloadTypes.Ok payloads)
           (let
             [args : (& pattern ast.AstPatternList) args-box]
@@ -106355,89 +106404,26 @@
             (tc-global-effect-scan! ctx collector node scrut false)
             (tc-flow-bind! (deref ctx) collector scrut)
             (let
-              [needs-type : bool false]
-              [typed-arm : bool false]
+              [arm : TcEffectMatch
+                (tc-global-effect-match (deref ctx) collector scrut arms)]
+              [entry : i64 collector.bindings.len]
               (for [index (iterator.range 0 arms.len)]
                 (match (ast.ast-match-arm-list-get
                   arms
                   index
                   (ast.ast-match-arm-fallback))
-                  [(Arm pattern _)
-                    (when
-                      (and
-                        collector.arena
-                        (not typed-arm)
-                        (tc-global-effect-typed-payload-pattern?
-                          (deref ctx)
-                          (& pattern)))
-                      (set! typed-arm true))
-                    (when
-                      (tc-global-effect-nullary-pattern? pattern)
-                      (set! needs-type true))]))
-              (let
-                ;; Arena-store bucketing also types plain variant payload
-                ;; bindings from the scrutinee enum.
-                [known : ast.AstMaybeType
-                  (if (or needs-type typed-arm)
-                    (tc-global-effect-known-type
-                      (deref ctx)
-                      collector
-                      (tc-global-effect-unwrap-borrow (deref ctx) scrut)
-                      collector.bindings.len)
-                    (No))]
-                [enum-name : i64 -1]
-                [lifetimes : ast.AstLifetimeList (ast.ast-lifetime-list-new)]
-                ;; Whether a scrutinee that nullary patterns need is unresolved.
-                [uncertain : bool needs-type]
-                [entry : i64 collector.bindings.len]
-                (match known
-                  [(Some ty)
-                    (match (tc-type-strip-region
-                      (tc-match-coverage-type (deref ctx) ty))
-                      [(ast.AstType.Enum name)
-                        (set! enum-name name)
-                        (set! uncertain false)]
-                      [(ast.AstType.EnumArgs name list)
-                        (set! enum-name name)
-                        (set! lifetimes (ast.ty-node-lifetimes list))
-                        (set! uncertain false)]
-                      [(or (ast.AstType.Var _) (ast.AstType.VarArgs _ _)) unit]
-                      [_ (set! uncertain false)])]
-                  [(No) unit])
-                (for [index (iterator.range 0 arms.len)]
-                  (match (ast.ast-match-arm-list-get
-                    arms
-                    index
-                    (ast.ast-match-arm-fallback))
-                    [(Arm pattern body)
+                  [(Arm pattern body)
+                    (for [pass (iterator.range 0 arm.passes)]
                       (tc-flow-scrutinee! collector scrut)
-                      (tc-global-effect-bind-pattern!
+                      (tc-global-effect-bind-arm!
                         (deref ctx)
                         collector
                         (& pattern)
-                        (and needs-type (>= enum-name 0)))
-                      (tc-global-effect-bind-variant-types!
-                        (deref ctx)
-                        collector
-                        (& pattern)
-                        enum-name
-                        (& lifetimes))
+                        (& arm)
+                        pass)
                       (set! collector.scrutinee -1)
                       (tc-global-effect-scan! ctx collector node body false)
-                      (tc-global-effect-unbind-to! collector entry)
-                      ;; An unresolved scrutinee may be an enum. Visit both
-                      ;; scope interpretations instead of hiding a global write.
-                      (when
-                        uncertain
-                        (tc-flow-scrutinee! collector scrut)
-                        (tc-global-effect-bind-pattern!
-                          (deref ctx)
-                          collector
-                          (& pattern)
-                          true)
-                        (set! collector.scrutinee -1)
-                        (tc-global-effect-scan! ctx collector node body false)
-                        (tc-global-effect-unbind-to! collector entry))]))))])]
+                      (tc-global-effect-unbind-to! collector entry))])))])]
       [(WithResource payload)
         (match (& (deref payload))
           [(WithResource bindings body)
@@ -106454,19 +106440,7 @@
                     (tc-global-effect-scan! ctx collector node cleanup true)
                     (let
                       [callee : i64
-                        (-
-                          (shr
-                            (tc-global-effect-collector-callee-var!
-                              ctx
-                              collector
-                              (tc-expr-var-name-id-ref
-                                collector.expr-bases
-                                (&
-                                  (ast.ast-expr-segment-bases-get
-                                    collector.expr-bases
-                                    cleanup))))
-                            1)
-                          2)]
+                        (tc-effect-callee! (deref ctx) collector cleanup)]
                       (if (= collector.outside 0)
                         (tc-flow-clean!
                           (deref ctx)
@@ -108104,7 +108078,7 @@
             (tc-arena-store-foreign-value! ctx collector inner limit)]
           [(Call func _)
             (unless
-              (< (tc-arena-store-foreign-callee! ctx collector func) 0)
+              (< (tc-effect-callee! ctx collector func) 0)
               (tc-arena-store-foreign-add! collector indirect))]
           [_ (tc-arena-store-foreign-add! collector indirect)])])))
 
@@ -108113,21 +108087,23 @@
     (tc-context-expr-bases ctx)
     (& (tc-context-expr-get ctx func))))
 
+(define (tc-effect-named-callee!
+  [ctx : (& ctx TcContext)]
+  [c : (&mut c TcGlobalEffectCollector)]
+  [name : i64]) : i64
+  (- (shr (tc-global-effect-collector-callee-var! ctx c name) 1) 2))
+
 ;; The callee node of a call through `func` in the scope the walk is in, as
 ;; the scan resolves it (`tc-global-effect-collector-callee-var!`): a local
 ;; callable or a callee that is no name is the indirect union.
-(define (tc-arena-store-foreign-callee!
+(define (tc-effect-callee!
   [ctx : TcContext]
   [collector : (&mut collector TcGlobalEffectCollector)]
   [func : i64]) : i64
-  (-
-    (shr
-      (tc-global-effect-collector-callee-var!
-        (& ctx)
-        collector
-        (tc-arena-store-head-name ctx func))
-      1)
-    2))
+  (tc-effect-named-callee!
+    (& ctx)
+    collector
+    (tc-arena-store-head-name ctx func)))
 
 ;; The parameters of a foreign function's signature `ty`, whose types resolve
 ;; in `owner`, receive its arguments; varargs past them are each a value
@@ -108228,9 +108204,7 @@
               [_ unit])))]
       [(and (>= kind 0) (!= kind (csym.compiler-symbol-kind-value-define)))
         unit]
-      [(and
-          (< kind 0)
-          (!= (tc-arena-store-foreign-callee! ctx collector func) indirect))
+      [(and (< kind 0) (!= (tc-effect-callee! ctx collector func) indirect))
         unit]
       [else
         (match (tc-global-effect-known-type
@@ -108664,22 +108638,7 @@
                 (global_effects.add-write!
                   (&mut collector.graph)
                   index
-                  (tc-arena-store-argument-key collector.graph.indirect)))
-              (for [slot
-                (iterator.range 0 (array-length row.arena-arg-store-extra))]
-                (global_effects.add-write!
-                  (&mut collector.graph)
-                  index
-                  (tc-arena-store-parameter-key
-                    collector.graph.indirect
-                    (array-ref row.arena-arg-store-extra slot))))
-              (for [p (iterator.range 0 64)]
-                (when
-                  (tli_hydrate.tli-hydrated-fn-summary-arena-arg-store? row p)
-                  (global_effects.add-write!
-                    (&mut collector.graph)
-                    index
-                    (tc-arena-store-parameter-key collector.graph.indirect p))))))
+                  (tc-arena-store-argument-key collector.graph.indirect)))))
           true)))))
 
 (define (tc-global-effect-scan-declaration!
@@ -110628,47 +110587,789 @@
         (set! prev-synthetic synthetic)))
     chain))
 
-;; Whether `callee` itself calls its parameter `index` inside an arena scope,
-;; from a scan of its own body alone; `known` holds earlier answers.
-(define (tc-arena-store-invokes?
-  [ctx : TcContext]
-  [state : (MutPtr TcGlobalCallEffects)]
-  [known : (&mut known arena_store_nodes.Map)]
-  [callee : i64]
-  [index : i64]) : bool
+;; --- function-value flow (#12001, #12005, #12076) ----------------------------
+;; For each formal parameter, track calls (under a scope or anywhere),
+;; stores and returns. A scoped call promotes the callee's ordinary calls
+;; to arena calls. Stored arguments escape immediately. Returned arguments
+;; escape their caller only if it also stores or returns the result.
+;; Use the same four bits per parameter in the solver and the body walk.
+;; A value has the low bit of each parameter it carries. A closure also
+;; carries the arena and store effects to apply when it is used.
+(define tc-fnflow-called : i64
+  1)
+(define tc-fnflow-arena : i64
+  2)
+(define tc-fnflow-stored : i64
+  4)
+(define tc-fnflow-returned : i64
+  8)
+(define tc-fnflow-escape : i64
+  (bit-or tc-fnflow-stored tc-fnflow-returned))
+(define tc-fnflow-all : i64
+  (bit-or tc-fnflow-escape (bit-or tc-fnflow-arena tc-fnflow-called)))
+(define tc-fnflow-values : i64
+  0x1111111111111111)
+(define tc-fnflow-deferred : i64
+  (* tc-fnflow-values (bit-or tc-fnflow-arena tc-fnflow-stored)))
+
+;; The last two slots distinguish parameters in other groups from external
+;; values (globals and call results) when computing the interface.
+(define tc-fnflow-width : i64
+  14)
+(define tc-fnflow-external : i64
+  (shl 1 60))
+
+(defstruct TcFnflow
+  (graph global_effects.Graph)
+  (pending effect_words.Vec)
+  ;; Reused by successive scans for the current declaration's callback indices.
+  (slots effect_words.Vec)
+  ;; 0 unseen, 1 queued, 2 scanned.
+  (status (__tl_dyn-array i64))
+  (facts arena_store_nodes.Map)
+  (external i64)
+  (required i64))
+
+(defstruct TcFnflowWalk
+  ;; One mask per collector binding, truncated at lexical scope exit.
+  (masks effect_words.Vec)
+  ;; Assigned values, or -1 once the binding's address is exposed.
+  (writes effect_words.Vec)
+  (effects i64)
+  (used i64)
+  (scoped i64)
+  ;; First binding that grew on this pass and masks at loop headers.
+  (changed i64)
+  (carried arena_store_nodes.Map)
+  (reads effect_words.Vec))
+
+(define (tc-fnflow-new [count : i64] [exporting : bool]) : TcFnflow
+  (TcFnflow
+    (global_effects.new count)
+    (effect_words.new)
+    (effect_words.new)
+    (__tl_make-array i64 count)
+    (arena_store_nodes.with-capacity 0)
+    (if exporting
+      tc-fnflow-external
+      0)
+    tc-fnflow-arena))
+
+;; Nonnegative slots hold argument facts, -1 the default for declarations
+;; without bodies and -2 - callee the presence of a reverse dependency.
+(define (tc-fnflow-read [flow : (& flow TcFnflow)] [decl : i64] [index : i64]) : i64
   (let
-    [count : i64
-      (unsafe
-        (deref state).count)]
-    [key : (Tuple i64 i64) (tuple callee index)]
-    [answer : i64 (arena_store_nodes.get-value-or known key 0)]
+    [found : i64
+      (arena_store_nodes.get-value-or (& flow.facts) (tuple decl index) -1)]
+    (if (>= found 0)
+      found
+      (arena_store_nodes.get-value-or (& flow.facts) (tuple decl -1) 0))))
+
+;; Multiplying the low bits by a set of flags applies it to each slot.
+(define (tc-fnflow-note!
+  [walk : (&mut walk TcFnflowWalk)]
+  [mask : i64]
+  [flags : i64]) : unit
+  (when (or (= mask 0) (= flags 0)) (return unit))
+  (when
+    (and (> walk.scoped 0) (!= (bit-and flags tc-fnflow-called) 0))
+    (set! flags (bit-or flags tc-fnflow-arena)))
+  (set! walk.used (bit-or walk.used mask))
+  (set!
+    walk.effects
+    (bit-or
+      walk.effects
+      (bit-or
+        (bit-and mask tc-fnflow-deferred)
+        (* (bit-and mask tc-fnflow-values) flags)))))
+
+;; Record a forwarded argument and return its contribution to the result.
+;; Constructors and primitives only carry their operands. An indirect callee
+;; may both call and keep one.
+(define (tc-fnflow-pass!
+  [flow : (& flow TcFnflow)]
+  [walk : (&mut walk TcFnflowWalk)]
+  [callee : i64]
+  [index : i64]
+  [mask : i64]) : i64
+  (when (or (= mask 0) (< callee 0)) (return mask))
+  (let
+    [effects : i64
+      (if (= callee flow.graph.indirect)
+        (bit-or tc-fnflow-called tc-fnflow-escape)
+        (begin
+          (effect_words.push-ref! (&mut walk.reads) callee)
+          (tc-fnflow-read flow callee index)))]
+    (tc-fnflow-note! walk mask (bit-and effects (bit-not tc-fnflow-returned)))
+    (if (!= (bit-and effects tc-fnflow-escape) 0)
+      mask
+      0)))
+
+;; Whether a value of type `ty` may hold a function value, or what it holds is
+;; not known.
+(define (tc-fnflow-value? [ctx : TcContext] [ty : (& ty ast.AstType)]) : bool
+  (!= (bit-and (tc-flow-parts ctx ty false) 10) 0))
+
+;; The c binding of local `name`, or of the root of a dotted one, or -1.
+(define (tc-fnflow-binding
+  [ctx : (& ctx TcContext)]
+  [c : (& c TcGlobalEffectCollector)]
+  [name : i64]) : i64
+  (if (< name 0)
+    -1
+    (tc-global-effect-binding-index
+      c
+      (tc-flow-local (deref ctx) c name)
+      c.bindings.len)))
+
+(define (tc-fnflow-mask [walk : (& walk TcFnflowWalk)] [binding : i64]) : i64
+  (effect_words.get (& walk.masks) binding 0))
+
+(define (tc-fnflow-grow!
+  [walk : (&mut walk TcFnflowWalk)]
+  [binding : i64]
+  [mask : i64]) : unit
+  (let
+    [old : i64 (tc-fnflow-mask walk binding)]
+    [next : i64 (bit-or old mask)]
     (when
-      (= answer 0)
-      (set!
-        answer
-        (with-scratch
+      (!= old next)
+      (effect_words.set-ref! (&mut walk.masks) binding next)
+      (when (< binding walk.changed) (set! walk.changed binding)))))
+
+;; A local assignment can be observed through an alias. Join writes with
+;; address taking in either order, without treating the initializer itself as
+;; a write (in particular, ptr->int of a parameter is still just a number).
+(define (tc-fnflow-local!
+  [walk : (&mut walk TcFnflowWalk)]
+  [binding : i64]
+  [value : i64]) : unit
+  (when (or (< binding 0) (= value 0)) (return unit))
+  (while (<= walk.writes.len binding)
+    (effect_words.push-ref! (&mut walk.writes) 0))
+  (let
+    [prior : i64 (effect_words.get (& walk.writes) binding 0)]
+    (cond
+      [(= prior value) unit]
+      [(= prior -1) (tc-fnflow-note! walk value tc-fnflow-stored)]
+      [else
+        (when (= value -1) (tc-fnflow-note! walk prior tc-fnflow-stored))
+        (effect_words.set-ref! (&mut walk.writes) binding (bit-or prior value))])))
+
+;; Give the bindings just pushed by the collector the same value.
+(define (tc-fnflow-bound!
+  [c : (& c TcGlobalEffectCollector)]
+  [walk : (&mut walk TcFnflowWalk)]
+  [mask : i64]) : unit
+  (while (< (effect_words.len (& walk.masks)) c.bindings.len)
+    (effect_words.push-ref! (&mut walk.masks) mask)))
+
+(define (tc-fnflow-unbind!
+  [c : (&mut c TcGlobalEffectCollector)]
+  [walk : (&mut walk TcFnflowWalk)]
+  [entry : i64]) : unit
+  (tc-global-effect-unbind-to! c entry)
+  (set! walk.masks.len entry)
+  (when (> walk.writes.len entry) (set! walk.writes.len entry)))
+
+;; Only the final expression supplies the value of a sequence.
+(define (tc-fnflow-sequence!
+  [ctx : (& ctx TcContext)]
+  [c : (&mut c TcGlobalEffectCollector)]
+  [flow : (& flow TcFnflow)]
+  [walk : (&mut walk TcFnflowWalk)]
+  [items : (& items ast.AstExprList)]) : i64
+  (let
+    [tail : i64 0]
+    (for [index (iterator.range 0 items.len)]
+      (let
+        [item : i64 (ast.ast-expr-list-get items index 0)]
+        (set! tail (tc-fnflow-walk! ctx c flow walk item))))
+    tail))
+
+;; The parameters whose values expression `id` may yield, none when its type
+;; cannot hold a function value, recording what it does with them in `walk`.
+(define (tc-fnflow-walk!
+  [ctx : (& ctx TcContext)]
+  [c : (&mut c TcGlobalEffectCollector)]
+  [flow : (& flow TcFnflow)]
+  [walk : (&mut walk TcFnflowWalk)]
+  [id : i64]) : i64
+  (when (< id 0) (return 0))
+  (let
+    [expr : ast.AstExpr
+      (ast.ast-expr-segment-bases-get
+        c.expr-bases
+        (tc-global-effect-unwrapped-id c.expr-bases id))]
+    [entry : i64 c.bindings.len]
+    [count : i64 c.graph.indirect]
+    [mask : i64
+      (match (& expr)
+        [(Var name)
           (let
-            [collector : TcGlobalEffectCollector
-              (tc-global-effect-collector
-                (global_effects.new-with-extra
-                  count
-                  (tc-arena-store-union-nodes state))
-                (unsafe
-                  (deref state).typed-temporaries)
-                (__tl_make-array i64 (+ count 1))
-                (unsafe
-                  (deref state).tagged)
-                true)]
-            (unsafe
-              (tc-global-effect-scan-declaration! ctx (&mut collector) callee))
-            (if (global_effects.direct-writer?
-              (& collector.graph)
-              callee
-              (tc-arena-store-parameter-key count index))
-              2
-              1))))
-      (arena_store_nodes.insert-ref! known key answer))
-    (= answer 2)))
+            [binding : i64 (tc-fnflow-binding ctx c name)]
+            [local : i64 (tc-fnflow-mask walk binding)]
+            (cond
+              [(!= local 0) local]
+              [(and
+                  (!= flow.external 0)
+                  (or
+                    (>= binding 0)
+                    (= (tc-effect-named-callee! ctx c name) count)))
+                flow.external]
+              [else 0]))]
+        [(Call func args)
+          (let
+            [name : i64 (tc-arena-store-head-name (deref ctx) func)]
+            [binding : i64 (tc-fnflow-binding ctx c name)]
+            [held : i64
+              (if (< name 0)
+                (tc-fnflow-walk! ctx c flow walk func)
+                (tc-fnflow-mask walk binding))]
+            [callee : i64
+              (if (or (>= binding 0) (< name 0))
+                count
+                (tc-effect-named-callee! ctx c name))]
+            [value : i64 (bit-or held flow.external)]
+            (for [index (iterator.range 0 args.len)]
+              (let
+                [arg : i64 (ast.ast-expr-list-get args index 0)]
+                [mask : i64 (tc-fnflow-walk! ctx c flow walk arg)]
+                (set!
+                  value
+                  (bit-or value (tc-fnflow-pass! flow walk callee index mask)))))
+            (tc-fnflow-note!
+              walk
+              (if (and (= held 0) (= callee count))
+                flow.external
+                held)
+              tc-fnflow-called)
+            value)]
+        [(Let payload)
+          (match (& (deref payload))
+            [(Let bindings body)
+              (for [index (iterator.range 0 bindings.len)]
+                (match (ast.ast-let-binding-list-get
+                  bindings
+                  index
+                  (ast.ast-let-binding-fallback))
+                  [(Binding name annotation init)
+                    (let
+                      [mask : i64 (tc-fnflow-walk! ctx c flow walk init)]
+                      (tc-global-effect-bind-push! c name annotation init)
+                      (tc-fnflow-bound! c walk mask))]))
+              (tc-fnflow-walk! ctx c flow walk body)])]
+        [(WithResource payload)
+          ;; Each binding's cleanup is called when the form ends.
+          (match (& (deref payload))
+            [(WithResource bindings body)
+              (let
+                [cleanups : (__tl_dyn-array i64)
+                  (__tl_make-array i64 bindings.len)]
+                (for [index (iterator.range 0 bindings.len)]
+                  (match (ast.ast-resource-binding-list-get
+                    bindings
+                    index
+                    (ast.ast-resource-binding-fallback))
+                    [(Binding name init cleanup _)
+                      (let
+                        [mask : i64 (tc-fnflow-walk! ctx c flow walk init)]
+                        [held : i64 (tc-fnflow-walk! ctx c flow walk cleanup)]
+                        (tc-fnflow-note! walk held tc-fnflow-called)
+                        (set!
+                          (array-ref cleanups index)
+                          (tc-effect-callee! (deref ctx) c cleanup))
+                        (tc-global-effect-bind-push! c name (No) init)
+                        (tc-fnflow-bound! c walk mask))]))
+                ;; Cleanup sees the resource slot, including reassignments.
+                (let
+                  [tail : i64 (tc-fnflow-sequence! ctx c flow walk body)]
+                  (for [i (iterator.range 0 bindings.len)]
+                    (tc-fnflow-pass!
+                      flow
+                      walk
+                      (array-ref cleanups i)
+                      0
+                      (tc-fnflow-mask walk (+ entry i)))
+                    unit)
+                  tail))])]
+        [(or (Begin items) (Unsafe items) (WithRegion _ items)
+             (WithScratch items) (WithEscape _ items) (InArena _ items))
+          (let
+            [outer : i64 walk.scoped]
+            (match (& expr)
+              [(WithRegion name _)
+                (tc-global-effect-bind-push!
+                  c
+                  name
+                  (Some (ast.AstType.Struct cbi.compiler-builtin-id-arena-type))
+                  -1)
+                (tc-fnflow-bound! c walk 0)
+                (+= walk.scoped 1)]
+              [(or (WithEscape handle _) (InArena handle _))
+                (tc-fnflow-walk! ctx c flow walk handle)
+                (+= walk.scoped 1)]
+              [(WithScratch _) (+= walk.scoped 1)]
+              [_ unit])
+            (let
+              [tail : i64 (tc-fnflow-sequence! ctx c flow walk items)]
+              (set! walk.scoped outer)
+              tail))]
+        [(ForOwnedState payload)
+          ;; Each owned item comes from the source bound to this loop state.
+          (let
+            [source : i64 (ast.ast-for-owned-state-source payload)]
+            [mask : i64 (tc-fnflow-walk! ctx c flow walk source)]
+            [name : i64 (ast.ast-for-owned-state-source-name payload)]
+            [index : i64 (ast.ast-for-owned-state-index-name payload)]
+            [body : i64 (ast.ast-for-owned-state-body payload)]
+            (tc-global-effect-bind-push!
+              c
+              (tc-for-owned-name-id c.expr-bases name)
+              (No)
+              source)
+            (tc-fnflow-bound! c walk mask)
+            (tc-global-effect-bind-index!
+              c
+              (tc-for-owned-name-id c.expr-bases index))
+            (tc-fnflow-bound! c walk 0)
+            (tc-fnflow-walk! ctx c flow walk body)
+            0)]
+        [(ForOwnedStep payload)
+          (let
+            [source : i64 (ast.ast-for-owned-step-source-name payload)]
+            [state : i64 (tc-for-owned-name-id c.expr-bases source)]
+            [mask : i64 (tc-fnflow-mask walk (tc-fnflow-binding ctx c state))]
+            [item : i64 (ast.ast-for-owned-step-binding-name payload)]
+            [body : i64 (ast.ast-for-owned-step-body payload)]
+            (tc-global-effect-bind-push!
+              c
+              (tc-for-owned-name-id c.expr-bases item)
+              (No)
+              -1)
+            (tc-fnflow-bound! c walk mask)
+            (tc-fnflow-walk! ctx c flow walk body)
+            0)]
+        [(Lambda payload)
+          ;; Build a value with latent effects. Aliases and forwarding carry
+          ;; them to a use without executing a dormant closure at its definition.
+          (match (& (deref payload))
+            [(Lambda params _ body)
+              (let
+                [used : i64 walk.used]
+                [effects : i64 walk.effects]
+                [scoped : i64 walk.scoped]
+                [base : i64 c.base]
+                (set! c.base entry)
+                (tc-global-effect-bind-params! c params)
+                (tc-fnflow-bound! c walk 0)
+                (set! walk.used 0)
+                (set! walk.effects 0)
+                (set! walk.scoped 0)
+                (let
+                  [tail : i64 (tc-fnflow-walk! ctx c flow walk body)]
+                  [held : i64
+                    (bit-or
+                      (bit-or walk.used tail)
+                      (bit-and walk.effects tc-fnflow-deferred))]
+                  (set! c.base base)
+                  (set! walk.scoped scoped)
+                  (set! walk.used used)
+                  (set! walk.effects effects)
+                  held))])]
+        [(Match payload)
+          (match (& (deref payload))
+            [(Match scrut arms)
+              (let
+                [held : i64 (tc-fnflow-walk! ctx c flow walk scrut)]
+                [arm : TcEffectMatch
+                  (tc-global-effect-match (deref ctx) c scrut arms)]
+                [value : i64 0]
+                (for [index (iterator.range 0 arms.len)]
+                  (match (ast.ast-match-arm-list-get
+                    arms
+                    index
+                    (ast.ast-match-arm-fallback))
+                    [(Arm pattern body)
+                      (for [pass (iterator.range 0 arm.passes)]
+                        (tc-global-effect-bind-arm!
+                          (deref ctx)
+                          c
+                          (& pattern)
+                          (& arm)
+                          pass)
+                        (tc-fnflow-bound! c walk held)
+                        (let
+                          [result (tc-fnflow-walk! ctx c flow walk body)]
+                          (set! value (bit-or value result)))
+                        (tc-fnflow-unbind! c walk entry))]))
+                value)])]
+        [(If cond yes no)
+          (tc-fnflow-walk! ctx c flow walk cond)
+          (bit-or
+            (tc-fnflow-walk! ctx c flow walk yes)
+            (tc-fnflow-walk! ctx c flow walk no))]
+        [(ArrayRef array index)
+          (let
+            [value : i64 (tc-fnflow-walk! ctx c flow walk array)]
+            (tc-fnflow-walk! ctx c flow walk index)
+            value)]
+        [(or (Borrow _ _ place) (PtrAddrOf place) (ArrayData place))
+          (let
+            [value : i64 (tc-fnflow-walk! ctx c flow walk place)]
+            [root : i64 (tc-flow-root (deref ctx) c place)]
+            [binding : i64 (tc-global-effect-binding-index c root entry)]
+            (when (>= binding c.base) (tc-fnflow-local! walk binding -1))
+            value)]
+        [(or (Set _ value) (Replace _ value) (StructSet _ _ value)
+             (ArraySet _ _ value) (ArrayPush _ value) (BoxSet _ value))
+          (let
+            [place : i64
+              (match (& expr)
+                [(or (Replace p _) (StructSet p _ _) (ArraySet p _ _)
+                     (ArrayPush p _) (BoxSet p _))
+                  p]
+                [_ -1])]
+            [old : i64 (tc-fnflow-walk! ctx c flow walk place)]
+            [name : i64
+              (match (& expr)
+                [(Set target _) target]
+                [(Replace p _) (tc-arena-store-head-name (deref ctx) p)]
+                [(ArraySet _ index _)
+                  (tc-fnflow-walk! ctx c flow walk index)
+                  -1]
+                [_ -1])]
+            [mask : i64 (tc-fnflow-walk! ctx c flow walk value)]
+            [binding : i64
+              (if (>= name 0)
+                (tc-fnflow-binding ctx c name)
+                (tc-global-effect-binding-index
+                  c
+                  (tc-flow-root (deref ctx) c place)
+                  entry))]
+            ;; Only a whole binding in this function can be a private rebind.
+            (if (or
+              (< binding c.base)
+              (not (tc-global-effect-bound-contains? c name)))
+              (tc-fnflow-note! walk mask tc-fnflow-stored)
+              (tc-fnflow-local! walk binding mask))
+            (when (>= binding c.base) (tc-fnflow-grow! walk binding mask))
+            (match (& expr)
+              [(Replace _ _) old]
+              [_ 0]))]
+        [(While cond body)
+          ;; Reuse the growing header when an enclosing loop revisits us.
+          ;; Only writes to a binding live at entry can require another pass.
+          (let
+            [first : i64
+              (arena_store_nodes.get-value-or
+                (& walk.carried)
+                (tuple id -1)
+                entry)]
+            (for [at (iterator.range first entry)]
+              (tc-fnflow-grow!
+                walk
+                at
+                (arena_store_nodes.get-value-or
+                  (& walk.carried)
+                  (tuple id at)
+                  0)))
+            (let
+              [outer : i64 walk.changed]
+              (while true
+                (set! walk.changed entry)
+                (let
+                  [_ : i64 (tc-fnflow-walk! ctx c flow walk cond)]
+                  [_ : i64 (tc-fnflow-sequence! ctx c flow walk body)]
+                  unit)
+                (when (= walk.changed entry) (break))
+                (when (< walk.changed outer) (set! outer walk.changed))
+                (when
+                  (< walk.changed first)
+                  (set! first walk.changed)
+                  (arena_store_nodes.insert-ref!
+                    (&mut walk.carried)
+                    (tuple id -1)
+                    first))
+                (for [at (iterator.range walk.changed entry)]
+                  (arena_store_nodes.insert-ref!
+                    (&mut walk.carried)
+                    (tuple id at)
+                    (tc-fnflow-mask walk at))))
+              (set! walk.changed outer))
+            0)]
+        [(Try operand)
+          ;; An Err payload leaves the function even in a non-tail position.
+          ;; Unknown carriers conservatively allow either exit.
+          (let
+            [value : i64 (tc-fnflow-walk! ctx c flow walk operand)]
+            (when (= value 0) (return 0))
+            (match (tc-global-effect-known-type (deref ctx) c operand entry)
+              [(Some ty)
+                (match (tc-result-info (deref ctx) true ty)
+                  [(Ok (TcResultInfo _ _ _ ok _ err))
+                    (when
+                      (tc-fnflow-value? (deref ctx) (& err))
+                      (tc-fnflow-note! walk value tc-fnflow-returned))
+                    (return
+                      (if (tc-fnflow-value? (deref ctx) (& ok))
+                        value
+                        0))]
+                  [_ unit])]
+              [_ unit])
+            (tc-fnflow-note! walk value tc-fnflow-returned)
+            value)]
+        [_
+          (let
+            [children : ast.AstExprList (ast.ast-expr-ref-child-ids (& expr))]
+            [value : i64 0]
+            (for [index (iterator.range 0 children.len)]
+              (let
+                [child : i64 (ast.ast-expr-list-get (& children) index 0)]
+                (set!
+                  value
+                  (bit-or value (tc-fnflow-walk! ctx c flow walk child)))))
+            (match (& expr)
+              [(Return _)
+                (tc-fnflow-note! walk value tc-fnflow-returned)
+                0]
+              ;; Like the foreign-effect collector, treat a function cast to
+              ;; an integer as escaping typed code (e.g. a thread entry).
+              [(or (Cast _ _) (PtrWrite _ _))
+                (tc-fnflow-note! walk value tc-fnflow-stored)
+                0]
+              ;; A numeric address is already scalar before any outer cast.
+              [(or (PtrToInt _) (Break) (Continue)) 0]
+              [_ value]))])]
+    (when (> c.bindings.len entry) (tc-fnflow-unbind! c walk entry))
+    (if (or
+      (= mask 0)
+      (match (tc-global-effect-known-type (deref ctx) c id c.bindings.len)
+        [(Some ty) (tc-fnflow-value? (deref ctx) (& ty))]
+        [(No) true]))
+      mask
+      0)))
+
+(define (tc-fnflow-queue! [flow : (&mut flow TcFnflow)] [decl : i64]) : unit
+  (when
+    (!= (array-ref flow.status decl) 1)
+    (set! (array-ref flow.status decl) 1)
+    (effect_words.push-ref! (&mut flow.pending) decl)))
+
+;; Register reverse dependencies and publish the growing facts in the
+;; enclosing analysis arena. A change schedules only callers that read them.
+(define (tc-fnflow-publish!
+  [flow : (&mut flow TcFnflow)]
+  [decl : i64]
+  [base : i64]
+  [walk : (& walk TcFnflowWalk)]) : unit
+  (for [i (iterator.range 0 walk.reads.len)]
+    (let
+      [callee : i64 (effect_words.get (& walk.reads) i 0)]
+      (when (= (array-ref flow.status callee) 0) (tc-fnflow-queue! flow callee))
+      (let
+        [key : (Tuple i64 i64) (tuple decl (- -2 callee))]
+        (unless
+          (arena_store_nodes.contains? (& flow.facts) key)
+          (arena_store_nodes.insert-ref! (&mut flow.facts) key 1)
+          (global_effects.add-call! (&mut flow.graph) decl callee)))))
+  (when
+    (!= (bit-and walk.effects (* tc-fnflow-external tc-fnflow-arena)) 0)
+    ;; If external values can run under a scope, include escapes in the interface.
+    (set! flow.required (bit-or tc-fnflow-arena tc-fnflow-escape)))
+  (let
+    [changed : bool false]
+    (for [slot (iterator.range 0 tc-fnflow-width)]
+      (when (>= (+ base slot) flow.slots.len) (break))
+      (let
+        [index : i64 (effect_words.get (& flow.slots) (+ base slot) 0)]
+        [flags : i64 (bit-and (shr walk.effects (* 4 slot)) tc-fnflow-all)]
+        [known : i64 (tc-fnflow-read flow decl index)]
+        [next : i64 (bit-or known flags)]
+        (when
+          (!= next known)
+          (arena_store_nodes.insert-ref!
+            (&mut flow.facts)
+            (tuple decl index)
+            next)
+          (set! changed true))))
+    (when changed (tc-fnflow-changed! flow decl))))
+
+(define (tc-fnflow-changed! [flow : (&mut flow TcFnflow)] [decl : i64]) : unit
+  (let
+    [cursor : i64 (array-ref flow.graph.callers decl)]
+    (while (> cursor 0)
+      (let
+        [edge : global_effects.Edge
+          (global_effects.link-at (& flow.graph.links) (- cursor 1))]
+        (tc-fnflow-queue! flow edge.node)
+        (set! cursor edge.next)))))
+
+;; An imported signature specifies arena calls (including slots beyond the
+;; inline mask). Its interface does not exclude other calls or escapes.
+(define (tc-fnflow-extern!
+  [ctx : TcContext]
+  [flow : (&mut flow TcFnflow)]
+  [decl : i64]) : unit
+  (let
+    [default : i64 tc-fnflow-all]
+    (tc-with-tli-facts
+      [facts ctx]
+      unit
+      (let
+        [slot : i64
+          (tli_hydrate.tli-hydrated-facts-fn-summary-slot
+            (& facts)
+            (tc-tli-hydrated-decl-canonical-id ctx decl))]
+        (when
+          (>= slot 0)
+          (set! default (bit-or tc-fnflow-escape tc-fnflow-called))
+          (let
+            [row (& (array-ref facts.fn-summaries.slots slot))]
+            (for [index (iterator.range 0 64)]
+              (when
+                (tli_hydrate.tli-hydrated-fn-summary-arena-arg-store? row index)
+                (arena_store_nodes.insert-ref!
+                  (&mut flow.facts)
+                  (tuple decl index)
+                  tc-fnflow-all)))
+            (for [i (iterator.range 0 (array-length row.arena-arg-store-extra))]
+              (arena_store_nodes.insert-ref!
+                (&mut flow.facts)
+                (tuple decl (array-ref row.arena-arg-store-extra i))
+                tc-fnflow-all))))))
+    (arena_store_nodes.insert-ref! (&mut flow.facts) (tuple decl -1) default)))
+
+(define (tc-fnflow-scan!
+  [ctx : TcContext]
+  [flow : (&mut flow TcFnflow)]
+  [decl : i64]) : unit
+  (let
+    [symbols (tc-context-symbols ctx)]
+    [whole (csym.compiler-symbols-decl-ref-at-index symbols decl)]
+    [prev-provider : i64 (tc-context-provider-id ctx)]
+    [prev-provenance : i64 (tc-context-provider-provenance-id ctx)]
+    [owner : TcContext (tc-context-with-nominal-owner-index-module ctx decl)]
+    [enclosing : i64 (arena.tl_arena_current)]
+    (tc-context-set-provenance-id!
+      owner
+      (csym.compiler-symbols-provenance-id-at-index-or
+        symbols
+        decl
+        cbi.compiler-builtin-id-fix-empty))
+    (match (ast.ast-decl-unwrapped-ref whole)
+      [(DefFn _ _ params ret body _)
+        (unless
+          (and
+            (ast.ast-decl-comptime-only? whole)
+            (match (ast.ast-decl-generated-meta whole)
+              [(No) true]
+              [_ false]))
+          (let
+            ;; Pack only callback formals. An export must still discover
+            ;; external calls in a body with no callback parameters.
+            [base : i64 0]
+            (set! flow.slots.len 0)
+            (for [i (iterator.range 0 params.len)]
+              (match (ast.ast-param-list-get params i (ast.ast-param-fallback))
+                [(Param _ ty _)
+                  (when
+                    (tc-fnflow-value? owner ty)
+                    (effect_words.push-ref! (&mut flow.slots) i))]))
+            (while (or
+              (< base flow.slots.len)
+              (and (= base 0) (!= flow.external 0)))
+              (with-scratch
+                (let
+                  [c : TcGlobalEffectCollector
+                    (tc-global-effect-collector
+                      (global_effects.new 0)
+                      (tc_i64_i64_map.with-capacity 0)
+                      (__tl_make-array i64 0)
+                      (tc_i64_i64_map.with-capacity 0)
+                      true)]
+                  [walk : TcFnflowWalk
+                    (TcFnflowWalk
+                      (effect_words.with-capacity params.len)
+                      (effect_words.new)
+                      0
+                      0
+                      0
+                      0
+                      (arena_store_nodes.with-capacity 0)
+                      (effect_words.new))]
+                  ;; Only summaries and reverse edges outlive this scratch walk.
+                  (unsafe
+                    (set! c.graph.indirect flow.graph.indirect)
+                    (tc-global-effect-sync-cache! owner (&mut c))
+                    (tc-global-effect-bind-params! (&mut c) params)
+                    (tc-fnflow-bound! (& c) (&mut walk) 0)
+                    (for [j (iterator.range 0 flow.slots.len)]
+                      (let
+                        [i : i64 (effect_words.get (& flow.slots) j 0)]
+                        [slot : i64 (- j base)]
+                        (when
+                          (or (< slot 0) (>= slot tc-fnflow-width))
+                          (set! slot tc-fnflow-width))
+                        (effect_words.set-ref!
+                          (&mut walk.masks)
+                          i
+                          (shl 1 (* 4 slot)))))
+                    (let
+                      [tail : i64
+                        (tc-fnflow-walk!
+                          (& owner)
+                          (&mut c)
+                          flow
+                          (&mut walk)
+                          body)]
+                      (when
+                        (tc-fnflow-value? owner ret)
+                        (tc-fnflow-note! (&mut walk) tail tc-fnflow-returned)))
+                    (let
+                      [scratch : i64 (arena.tl_arena_current)]
+                      (arena.tl_arena_set enclosing)
+                      (tc-fnflow-publish! flow decl base (& walk))
+                      (arena.tl_arena_set scratch)))))
+              (+= base tc-fnflow-width))))]
+      [(or (DefDispatch _ _ _) (Extern _ _ (Function) _ _))
+        (tc-fnflow-extern! owner flow decl)
+        (tc-fnflow-changed! flow decl)]
+      [_ unit])
+    (tc-context-restore-provider! ctx prev-provider prev-provenance)))
+
+;; Solve the reachable subgraph to a least fixed point before answering.
+;; No recursion or per-query graph walk: a declaration's facts only grow,
+;; so forwarding chains share their suffix and cycles settle in either order.
+(define (tc-fnflow-solve!
+  [ctx : TcContext]
+  [flow : (&mut flow TcFnflow)]
+  [decl : i64]) : unit
+  (when
+    (= (array-ref flow.status decl) 0)
+    (tc-fnflow-queue! flow decl)
+    (while (> flow.pending.len 0)
+      (let
+        [next : i64
+          (effect_words.get (& flow.pending) (- flow.pending.len 1) 0)]
+        (-= flow.pending.len 1)
+        (set! (array-ref flow.status next) 2)
+        (tc-fnflow-scan! ctx flow next)))))
+
+;; Export reads the solver's indexed facts directly. The arena-store graph
+;; still owns the other effects, including callback buckets.
+(define (tc-fnflow-export [ctx : TcContext] [count : i64]) : TcFnflow
+  (let
+    [flow : TcFnflow (tc-fnflow-new count true)]
+    (for [decl (iterator.range 0 count)]
+      (tc-fnflow-solve! ctx (&mut flow) decl))
+    flow))
+
+(define (tc-fnflow-argument?
+  [flow : (& flow TcFnflow)]
+  [decl : i64]
+  [index : i64]) : bool
+  (!= (bit-and (tc-fnflow-read flow decl index) flow.required) 0))
 
 ;; --- arena-store flow (#11706), call flow (#11653) ---------------------------
 ;; The arena-store summary records that a function may store an allocation, not
@@ -112190,7 +112891,7 @@
     [queued : tc_i64_i64_map.Map
       (unsafe
         (deref state).arena-queued)]
-    [invokes : arena_store_nodes.Map (arena_store_nodes.with-capacity 0)]
+    [fnflow : TcFnflow (tc-fnflow-new indirect false)]
     [asked : effect_words.Vec (effect_words.new)]
     [flow : TcGlobalEffectCollector
       (tc-global-effect-collector
@@ -112206,14 +112907,12 @@
       (let
         [query : TcArenaStoreQuery (tc-arena-store-query-at head)]
         (when
+          (= query.kind 2)
+          (tc-fnflow-solve! ctx (&mut fnflow) query.callee))
+        (when
           (or
             (!= query.kind 2)
-            (tc-arena-store-invokes?
-              ctx
-              state
-              (&mut invokes)
-              query.callee
-              query.index))
+            (tc-fnflow-argument? (& fnflow) query.callee query.index))
           (effect_words.push-ref! (&mut asked) head)
           (tc-global-call-effects-collect!
             ctx
