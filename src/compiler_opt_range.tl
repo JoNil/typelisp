@@ -123,7 +123,7 @@
   (:lifetimes c g)
   (block-dense (& c (__tl_dyn-array ir.CompilerIrBlock)))
   (block-labels (& c (__tl_dyn-array i64)))
-  (block-id-map (& c (__tl_dyn-array i32)))
+  (block-id-map (& c (__tl_dyn-array i64)))
   (reachable (& c (__tl_dyn-array bool)))
   (rpo-num (& c (__tl_dyn-array i32)))
   (tin (& c (__tl_dyn-array i32)))
@@ -2537,7 +2537,7 @@
       (let
         [inp (ir.compiler-ir-phi-input-seq-borrow inputs i)]
         [pid : i64
-          (ir.compiler-ir-label-id-find-i32
+          (ir.compiler-ir-label-id-find
             cfg.block-id-map
             cfg.block-labels
             inp.label)]
@@ -2747,7 +2747,7 @@
       (let
         [inp (ir.compiler-ir-phi-input-seq-borrow inputs i)]
         [pid : i64
-          (ir.compiler-ir-label-id-find-i32
+          (ir.compiler-ir-label-id-find
             cfg.block-id-map
             cfg.block-labels
             inp.label)]
@@ -2799,7 +2799,7 @@
       (let
         [inp (ir.compiler-ir-phi-input-seq-borrow inputs i)]
         [pid : i64
-          (ir.compiler-ir-label-id-find-i32
+          (ir.compiler-ir-label-id-find
             cfg.block-id-map
             cfg.block-labels
             inp.label)]
@@ -2951,7 +2951,7 @@
         [i0 (ir.compiler-ir-phi-input-seq-ref inputs 0)]
         [i1 (ir.compiler-ir-phi-input-seq-ref inputs 1)]
         [p0
-          (ir.compiler-ir-label-id-find-i32
+          (ir.compiler-ir-label-id-find
             cfg.block-id-map
             cfg.block-labels
             i0.label)]
@@ -3976,7 +3976,7 @@
   [entry-id : i64]
   [block-count : i64]
   [block-labels : (& c (__tl_dyn-array i64))]
-  [block-id-map : (& c (__tl_dyn-array i32))]
+  [block-id-map : (& c (__tl_dyn-array i64))]
   [block-dense : (& c (__tl_dyn-array ir.CompilerIrBlock))]
   [reachable : (& c (__tl_dyn-array bool))]
   [rpo-num : (& c (__tl_dyn-array i32))]
@@ -4121,7 +4121,7 @@
                   [(Block lbl _)
                     (let
                       [bid : i64
-                        (ir.compiler-ir-label-id-find-i32
+                        (ir.compiler-ir-label-id-find
                           block-id-map
                           block-labels
                           lbl)]

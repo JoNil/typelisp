@@ -7287,46 +7287,82 @@
   _
   _)
 
-;; Open-addressed label -> block id table (slots hold `id + 1`, zero is
-;; empty; the id identifies its key through `labels`). Fold multiplied high
-;; bits into the slot before masking: pruned labels need not retain the dense
-;; numbering of the original body.
+;; Open-addressed label -> block id table. Normal non-negative 32-bit labels
+;; (`0 <= label <= 2^32 - 2`, `0 <= id <= 2^32 - 2`) pack into one 64-bit slot
+;; `((label + 1) << 32) | (id + 1)` (zero is empty), eliminating dependent
+;; `labels[id]` loads on lookup. Out-of-range labels fall back to `id + 1`
+;; (high 32 bits zero) and disambiguate against `labels[id]`.
 (define (compiler-ir-label-id-slot [label : i64] [mask : i64]) : i64
   (let
     [mixed : i64 (* label -7046029254386353131)]
     (bit-and (bit-xor mixed (cast (shr (cast mixed : u64) 29) : i64)) mask)))
 
-(defmacro (compiler-ir-label-id-find-body
-  [slots : Expr]
-  [labels : Expr]
-  [label : Expr]) : Expr
-  `(let
-    [mask : i64 (- (array-length ,slots) 1)]
-    [slot : i64 (compiler-ir-label-id-slot ,label mask)]
+(define (compiler-ir-label-id-packable? [label : i64]) : bool
+  (< (cast label : u64) (cast 4294967295 : u64)))
+
+;; Inserts `(label -> id)` into `slots`, preserving first-occurrence semantics.
+;; Returns `true` if inserted, `false` if `label` was already present.
+(define (compiler-ir-label-id-insert!
+  [slots : (&mut slots (__tl_dyn-array i64))]
+  [labels : (& labels (__tl_dyn-array i64))]
+  [mask : i64]
+  [label : i64]
+  [id : i64]) : bool
+  (let
+    [slot : i64 (compiler-ir-label-id-slot label mask)]
+    [packable? : bool
+      (and
+        (compiler-ir-label-id-packable? label)
+        (compiler-ir-label-id-packable? id))]
+    [want-hi : u64
+      (if packable?
+        (cast (+ label 1) : u64)
+        (cast 0 : u64))]
+    [packed : i64
+      (if packable?
+        (cast (bit-or (shl want-hi 32) (cast (+ id 1) : u64)) : i64)
+        (+ id 1))]
     (while true
       (let
-        [entry : i64 (cast (array-ref ,slots slot) : i64)]
-        (if (= entry 0)
-          (return -1)
-          (let
-            [id : i64 (- entry 1)]
-            (if (= (array-ref ,labels id) ,label)
-              (return id)
-              (set! slot (bit-and (+ slot 1) mask)))))))
-    -1))
+        [entry : u64 (cast (array-ref slots slot) : u64)]
+        (when
+          (= entry (cast 0 : u64))
+          (set! (array-ref slots slot) packed)
+          (return true))
+        (when
+          (and
+            (= (shr entry 32) want-hi)
+            (or packable? (= (array-ref labels (- (cast entry : i64) 1)) label)))
+          (return false))
+        (set! slot (bit-and (+ slot 1) mask)))))
+  true)
 
 ;; The block id `label` maps to in `slots`, or -1 when it has none.
 (define (compiler-ir-label-id-find
   [slots : (& slots (__tl_dyn-array i64))]
   [labels : (& labels (__tl_dyn-array i64))]
   [label : i64]) : i64
-  (compiler-ir-label-id-find-body slots labels label))
-
-(define (compiler-ir-label-id-find-i32
-  [slots : (& slots (__tl_dyn-array i32))]
-  [labels : (& labels (__tl_dyn-array i64))]
-  [label : i64]) : i64
-  (compiler-ir-label-id-find-body slots labels label))
+  (when (= (array-length slots) 0) (return -1))
+  (let
+    [mask : i64 (- (array-length slots) 1)]
+    [slot : i64 (compiler-ir-label-id-slot label mask)]
+    [packable? : bool (compiler-ir-label-id-packable? label)]
+    [want-hi : u64
+      (if packable?
+        (cast (+ label 1) : u64)
+        (cast 0 : u64))]
+    (while true
+      (let
+        [entry : u64 (cast (array-ref slots slot) : u64)]
+        (when (= entry (cast 0 : u64)) (return -1))
+        (when
+          (= (shr entry 32) want-hi)
+          (let
+            [id : i64
+              (- (cast (bit-and entry (cast 4294967295 : u64)) : i64) 1)]
+            (when (or packable? (= (array-ref labels id) label)) (return id))))
+        (set! slot (bit-and (+ slot 1) mask)))))
+  -1)
 
 (define (compiler-ir-block-builder-new) : CompilerIrBlockBuilder
   ;; Seed for the common small function: most lowered functions have four
