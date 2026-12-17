@@ -4930,6 +4930,177 @@
     (compiler-ast-compaction-leaf-payload-cycle-parity-smoke?)
     "compaction fast leaf path preserves payloads, cycles, and non-persist parity"))
 
+(define (compiler-ast-maybe-span-eq?
+  [value : ast.AstMaybeSourceSpan]
+  [expected : ast.AstSourceSpan]) : bool
+  (match value
+    [(Some span) (ast.ast-source-span-eq? span expected)]
+    [(No) false]))
+
+(define (compiler-ast-maybe-span-none? [value : ast.AstMaybeSourceSpan]) : bool
+  (match value
+    [(No) true]
+    [_ false]))
+
+(define (compiler-ast-push-note-span-and-wrapper-inner-parity-smoke?) : bool
+  (let
+    [pools : ast.AstNodePoolContext
+      (ast.ast-node-pool-context-new-with-capacities 16 4)]
+    [span-a : ast.AstSourceSpan (ast.ast-source-span 10 1 10 8)]
+    [span-b : ast.AstSourceSpan (ast.ast-source-span 20 3 20 12)]
+    [span-c : ast.AstSourceSpan (ast.ast-source-span 30 2 30 9)]
+    ;; Fresh pushes: non-wrapper, canonical Spanned, matching Spanned, respan
+    ;; Spanned, MacroExpansion over Spanned, and MacroExpansion over bare leaf.
+    [leaf-a : i64
+      (ast.ast-node-pool-context-expr-push pools (Literal (ast.ast-lit-int 1)))]
+    [wrap-a1 : i64
+      (ast.ast-node-pool-context-expr-push pools (Spanned leaf-a span-a))]
+    [wrap-a2 : i64
+      (ast.ast-node-pool-context-expr-push pools (Spanned wrap-a1 span-a))]
+    [respan-a : i64
+      (ast.ast-node-pool-context-expr-push pools (Spanned wrap-a1 span-b))]
+    [macro-spanned : i64
+      (ast.ast-node-pool-context-expr-push pools (MacroExpansion respan-a 1 2))]
+    [bare-leaf : i64
+      (ast.ast-node-pool-context-expr-push pools (Literal (ast.ast-lit-int 2)))]
+    [macro-bare : i64
+      (ast.ast-node-pool-context-expr-push pools (MacroExpansion bare-leaf 3 4))]
+    ;; Deferred unwrap: rewrite `wrap-a2` in place to dirty unwrap slots, then
+    ;; push a Spanned wrapping `macro-spanned` (forcing unwrap-slot fallback).
+    [_dirty : unit
+      (ast.ast-node-pool-context-expr-set!
+        pools
+        wrap-a2
+        (& (Spanned leaf-a span-a)))]
+    [deferred-wrap : i64
+      (ast.ast-node-pool-context-expr-push pools (Spanned macro-spanned span-c))]
+    [fresh-ok : bool
+      (and
+        (= (ast.ast-node-pool-context-expr-canonical-span-count pools) 1)
+        (= (ast.ast-node-pool-context-expr-respan-count pools) 2)
+        (compiler-ast-maybe-span-eq?
+          (ast.ast-node-pool-context-expr-view-span (& pools) leaf-a)
+          span-a)
+        (compiler-ast-maybe-span-eq?
+          (ast.ast-node-pool-context-expr-view-span (& pools) wrap-a1)
+          span-a)
+        (compiler-ast-maybe-span-eq?
+          (ast.ast-node-pool-context-expr-view-span (& pools) wrap-a2)
+          span-a)
+        (compiler-ast-maybe-span-eq?
+          (ast.ast-node-pool-context-expr-view-span (& pools) respan-a)
+          span-b)
+        (compiler-ast-maybe-span-eq?
+          (ast.ast-node-pool-context-expr-view-span (& pools) macro-spanned)
+          span-b)
+        (compiler-ast-maybe-span-none?
+          (ast.ast-node-pool-context-expr-view-span (& pools) bare-leaf))
+        (compiler-ast-maybe-span-none?
+          (ast.ast-node-pool-context-expr-view-span (& pools) macro-bare))
+        (compiler-ast-maybe-span-eq?
+          (ast.ast-node-pool-context-expr-view-span (& pools) deferred-wrap)
+          span-c)
+        (ast.ast-node-pool-context-expr-span-oracle-ok? (& pools)))]
+    ;; Active-pool `ast-expr-span-wrapper-inner` parity across Spanned, nested
+    ;; Spanned, MacroExpansion, non-wrapper leaf, and negative id.
+    [wrapper-inner-ok : bool
+      (let
+        [saved : ast.AstNodePoolContext
+          (ast.ast-node-pool-context-capture-active)]
+        (unsafe
+          (ast.ast-node-pool-context-install! pools))
+        (let
+          [parity : bool
+            (and
+              (= (ast.ast-expr-span-wrapper-inner leaf-a) -1)
+              (= (ast.ast-expr-span-wrapper-inner wrap-a1) leaf-a)
+              (= (ast.ast-expr-span-wrapper-inner respan-a) wrap-a1)
+              (= (ast.ast-expr-span-wrapper-inner macro-spanned) -1)
+              (= (ast.ast-expr-span-wrapper-inner deferred-wrap) macro-spanned)
+              (= (ast.ast-expr-span-wrapper-inner -1) -1))]
+          (unsafe
+            (ast.ast-node-pool-context-install! saved))
+          parity))]
+    ;; Truncate back so reused slots carry stale non-zero span/unwrap slots,
+    ;; then verify non-wrapper, invalid-inner Spanned, valid Spanned, and bare
+    ;; MacroExpansion all initialize their span slots cleanly.
+    [_truncate : unit (ast.ast-node-pool-context-expr-truncate! pools 1)]
+    [reused-leaf : i64
+      (ast.ast-node-pool-context-expr-push pools (Literal (ast.ast-lit-int 9)))]
+    [reused-bad-spanned : i64
+      (ast.ast-node-pool-context-expr-push pools (Spanned -1 span-a))]
+    [reused-good-spanned : i64
+      (ast.ast-node-pool-context-expr-push pools (Spanned reused-leaf span-b))]
+    [reused-macro-bare : i64
+      (ast.ast-node-pool-context-expr-push
+        pools
+        (MacroExpansion reused-bad-spanned 5 6))]
+    [reused-ok : bool
+      (let
+        [span-slots : i64
+          (__tl-project-field
+            (ast.ast-expr-pool-cell-read pools.expr-pool)
+            span-slot-segment-bases)]
+        (and
+          (= reused-leaf wrap-a1)
+          (= reused-bad-spanned wrap-a2)
+          (= reused-good-spanned respan-a)
+          (= reused-macro-bare macro-spanned)
+          (compiler-ast-maybe-span-eq?
+            (ast.ast-node-pool-context-expr-view-span (& pools) reused-leaf)
+            span-b)
+          (=
+            (ast.ast-expr-span-slot-get-from-bases
+              span-slots
+              reused-bad-spanned)
+            0)
+          (compiler-ast-maybe-span-none?
+            (ast.ast-node-pool-context-expr-view-span
+              (& pools)
+              reused-bad-spanned))
+          (compiler-ast-maybe-span-eq?
+            (ast.ast-node-pool-context-expr-view-span
+              (& pools)
+              reused-good-spanned)
+            span-b)
+          (=
+            (ast.ast-expr-span-slot-get-from-bases span-slots reused-macro-bare)
+            0)
+          (compiler-ast-maybe-span-none?
+            (ast.ast-node-pool-context-expr-view-span
+              (& pools)
+              reused-macro-bare))))]
+    ;; Re-truncate and overwrite `reused-bad-spanned` with a bare leaf and a
+    ;; valid Spanned over it to prove non-wrapper push into a previously-Spanned
+    ;; reused slot clears it to 0 and valid wrappers pass the full oracle.
+    [_truncate2 : unit (ast.ast-node-pool-context-expr-truncate! pools 2)]
+    [reused-bare-leaf : i64
+      (ast.ast-node-pool-context-expr-push pools (Literal (ast.ast-lit-int 11)))]
+    [reused-bare-ok : bool
+      (let
+        [span-slots : i64
+          (__tl-project-field
+            (ast.ast-expr-pool-cell-read pools.expr-pool)
+            span-slot-segment-bases)]
+        (and
+          (= reused-bare-leaf 2)
+          (=
+            (ast.ast-expr-span-slot-get-from-bases span-slots reused-bare-leaf)
+            0)
+          (compiler-ast-maybe-span-none?
+            (ast.ast-node-pool-context-expr-view-span
+              (& pools)
+              reused-bare-leaf))
+          (ast.ast-node-pool-context-expr-span-oracle-ok? (& pools))))]
+    (ast.ast-node-pool-context-destroy-storage! pools)
+    (and fresh-ok wrapper-inner-ok reused-ok reused-bare-ok)))
+
+(test
+  compiler-ast-push-note-span-and-wrapper-inner-parity
+  (tl_test.assert-true
+    (compiler-ast-push-note-span-and-wrapper-inner-parity-smoke?)
+    "push note-span handoff, reused-slot clearing, and span-wrapper-inner parity"))
+
 (define (main) : i64
   (unless
     (and
@@ -4988,4 +5159,7 @@
   (unless
     (compiler-ast-compaction-leaf-payload-cycle-parity-smoke?)
     (return 35))
+  (unless
+    (compiler-ast-push-note-span-and-wrapper-inner-parity-smoke?)
+    (return 36))
   42)

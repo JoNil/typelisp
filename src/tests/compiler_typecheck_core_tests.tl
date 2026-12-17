@@ -11113,6 +11113,259 @@
       (tc_core.macro-live-symbols-clear! state)
       (tc_core.macro-expand-scratch-release! state))))
 
+(test
+  macro-segmented-alias-cache-non-event-splice-and-invalidation
+  (let
+    [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
+    [job : tc_core.TcJobState (tc_core.tc-job-state-new)]
+    [state : tc_core.TcMacroState (tc_core.tc-job-state-macro-state job)]
+    [module-id : i64 (ci.intern "alias-splice-mod")]
+    [other-mod-id : i64 (ci.intern "alias-splice-other")]
+    [dep-id : i64 (ci.intern "dep")]
+    [d-id : i64 (ci.intern "d")]
+    [extra-id : i64 (ci.intern "extra")]
+    [e-id : i64 (ci.intern "e")]
+    [missing-id : i64 (ci.intern "alias-splice-missing")]
+    [source : String
+      "(module alias-splice-mod)\n(import dep as d)\n(generate)\n(generate)\n(generate)\n(generate)"]
+    [decls : ast.AstDeclList (tc-module-carry-test-decls pools (& source))]
+    [paths : ast.AstDeclPathList
+      (tc_core.macro-paths-for-decls
+        state
+        (& decls)
+        (ci.intern "alias-splice-mod"))]
+    [program : ast.AstProgram
+      (ast.ast-program (tc-test-copy-decl-list (& decls)))]
+    [symbols : csym.CompilerSymbols
+      (match (tc_core.macro-live-symbols-build-or-reuse!
+        state
+        (& program)
+        (& paths))
+        [(Ok value) value]
+        [_ (io.panic "alias-splice symbols failed")])]
+    [registries : csym.CompilerRegistries
+      (match (csym.build-compiler-registries-with-symbols
+        (& program)
+        (& symbols))
+        [(Ok value) value]
+        [_ (io.panic "alias-splice registries failed")])]
+    [ctx : tc_core.TcContext
+      (tc_core.tc-context-new-with-source-names-and-job-state
+        program
+        symbols
+        registries
+        "alias-splice-mod"
+        module-id
+        pools
+        (ci.intern-source-name-session-capture-active-handle)
+        job)]
+    [base : tc_core.TcTypeEnv (tc_core.tc-empty-env-with-job-state job)]
+    [non-event-delta : ast.AstDeclList
+      (tc-module-carry-test-decls
+        pools
+        "(defstruct GeneratedPair (a i64) (b i64))\n(define generated-const : i64 7)")]
+    [non-event-paths : ast.AstDeclPathList
+      (tc_core.macro-paths-for-decls
+        state
+        (& non-event-delta)
+        (ci.intern "alias-splice-mod"))]
+    [import-delta : ast.AstDeclList
+      (tc-module-carry-test-decls pools "(import extra as e)")]
+    [import-paths : ast.AstDeclPathList
+      (tc_core.macro-paths-for-decls
+        state
+        (& import-delta)
+        (ci.intern "alias-splice-mod"))]
+    [module-delta : ast.AstDeclList
+      (tc-module-carry-test-decls
+        pools
+        "(module alias-splice-other)\n(import extra as d)")]
+    [module-paths : ast.AstDeclPathList
+      (tc_core.macro-paths-for-decls
+        state
+        (& module-delta)
+        (ci.intern "alias-splice-other"))]
+    [pairs : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+    [_pairs : unit
+      (begin
+        (set! (array-ref pairs 0) module-id)
+        (set! (array-ref pairs 1) d-id)
+        (set! (array-ref pairs 2) module-id)
+        (set! (array-ref pairs 3) e-id)
+        (set! (array-ref pairs 4) module-id)
+        (set! (array-ref pairs 5) missing-id)
+        (set! (array-ref pairs 6) other-mod-id)
+        (set! (array-ref pairs 7) d-id))]
+    (tc_core.macro-expand-scratch-begin! state)
+    (tc_core.macro-segmented-program-begin!
+      job
+      (ast.ast-decl-list-new)
+      (ast.ast-decl-path-list-new)
+      (tc-test-copy-decl-list (& decls))
+      (ast.clone-ast-decl-path-list (& paths)))
+    ;; Emit `(module alias-splice-mod)` and `(import dep as d)`.
+    (macro-segmented-events-emit! job 2)
+    ;; Build cache via context query from invalidated state (control[3]=0) and
+    ;; warm both a positive (`d -> dep`) and a negative (`missing -> -1`) entry.
+    (test.assert-true
+      (match (tc_core.macro-import-alias-target-cached-id-in-context
+        ctx
+        (& (ast.ast-decl-list-new))
+        module-id
+        d-id)
+        [(Some target) (= target dep-id)]
+        [_ false])
+      "initial alias lookup resolves d -> dep")
+    (test.assert-true
+      (match (tc_core.macro-import-alias-target-cached-id-in-context
+        ctx
+        (& (ast.ast-decl-list-new))
+        module-id
+        missing-id)
+        [(No) true]
+        [_ false])
+      "initial missing lookup caches negative")
+    (test.assert-true
+      (= (tc_core.macro-alias-cache-get state module-id missing-id) -1)
+      "negative entry stored before non-event splice")
+    ;; (a) Non-Module/Import splice (DefStruct + DefValue, even with fallback
+    ;; invalidating live symbols/registries) preserves the 16K table intact.
+    (tc_core.macro-segmented-program-splice-current!
+      job
+      (tc-test-copy-decl-list (& non-event-delta))
+      (ast.clone-ast-decl-path-list (& non-event-paths))
+      true)
+    (tc_core.macro-live-symbols-invalidate! state)
+    (tc_core.macro-live-registries-invalidate! state)
+    (let
+      [flat : tc_core.MacroSegmentedProgramFlatView
+        (tc_core.macro-segmented-program-flatten-raw job)]
+      (match (tc_core.macro-expand-rebuild-context-for-splice
+        ctx
+        flat.decls
+        flat.paths
+        "alias-splice-mod"
+        module-id
+        (Extend base (tc-test-copy-decl-list (& non-event-delta)))
+        false)
+        [(Ok next-ctx next-top)
+          (set! ctx next-ctx)
+          (set! base next-top)]
+        [_ (io.panic "non-event splice rebuild failed")]))
+    (test.assert-true
+      (and
+        (tc_core.macro-alias-cache-segmented-current? job 0)
+        (= (tc_core.macro-alias-cache-get state module-id d-id) dep-id)
+        (= (tc_core.macro-alias-cache-get state module-id missing-id) -1))
+      "non-Module/Import splice retains valid alias table and negative entries")
+    (test.assert-true
+      (macro-segmented-alias-index-matches-flat? job (& pairs))
+      "retained alias cache after non-event splice matches flat oracle")
+    (macro-segmented-events-emit! job 2)
+    ;; (b) Splicing an Import declaration invalidates and reflects the new alias.
+    (tc_core.macro-segmented-program-splice-current!
+      job
+      (tc-test-copy-decl-list (& import-delta))
+      (ast.clone-ast-decl-path-list (& import-paths))
+      true)
+    (test.assert-true
+      (not (tc_core.macro-alias-cache-segmented-current? job 0))
+      "Import splice invalidates segmented alias cache")
+    (test.assert-true
+      (match (tc_core.macro-import-alias-target-cached-id-in-context
+        ctx
+        (& (ast.ast-decl-list-new))
+        module-id
+        e-id)
+        [(Some target) (= target extra-id)]
+        [_ false])
+      "Import splice immediately exposes new alias e -> extra")
+    (test.assert-true
+      (macro-segmented-alias-index-matches-flat? job (& pairs))
+      "Import splice matches flat oracle")
+    ;; Replacing that aliased Import with a non-event delta MUST also invalidate.
+    (tc_core.macro-segmented-program-splice-current!
+      job
+      (tc-test-copy-decl-list (& non-event-delta))
+      (ast.clone-ast-decl-path-list (& non-event-paths))
+      true)
+    (test.assert-true
+      (not (tc_core.macro-alias-cache-segmented-current? job 0))
+      "replacing an aliased Import invalidates segmented alias cache")
+    (test.assert-true
+      (match (tc_core.macro-import-alias-target-cached-id-in-context
+        ctx
+        (& (ast.ast-decl-list-new))
+        module-id
+        e-id)
+        [(No) true]
+        [_ false])
+      "removed aliased Import is immediately absent")
+    (macro-segmented-events-emit! job 2)
+    ;; (c) Splicing a Module + Import declaration invalidates and updates scopes.
+    (tc_core.macro-segmented-program-splice-current!
+      job
+      (tc-test-copy-decl-list (& module-delta))
+      (ast.clone-ast-decl-path-list (& module-paths))
+      true)
+    (test.assert-true
+      (not (tc_core.macro-alias-cache-segmented-current? job 0))
+      "Module splice invalidates segmented alias cache")
+    (test.assert-true
+      (match (tc_core.macro-import-alias-target-cached-id-in-context
+        ctx
+        (& (ast.ast-decl-list-new))
+        other-mod-id
+        d-id)
+        [(Some target) (= target extra-id)]
+        [_ false])
+      "Module splice immediately exposes new module's alias d -> extra")
+    (test.assert-true
+      (macro-segmented-alias-index-matches-flat? job (& pairs))
+      "Module splice matches flat oracle")
+    ;; (d) Lazy-stub addition and view switch still invalidate immediately.
+    (tc_core.tc-lazy-import-stub-record-for-job!
+      job
+      module-id
+      missing-id
+      extra-id
+      false)
+    (test.assert-true
+      (not (tc_core.macro-alias-cache-segmented-current? job 0))
+      "lazy stub record invalidates alias cache")
+    (test.assert-true
+      (match (tc_core.macro-import-alias-target-cached-id-in-context
+        ctx
+        (& (ast.ast-decl-list-new))
+        module-id
+        missing-id)
+        [(Some target) (= target extra-id)]
+        [_ false])
+      "lazy stub target reflected immediately")
+    (tc_core.tc-lazy-import-stubs-reset-for-job! job)
+    (tc_core.macro-segmented-program-end! job)
+    (tc_core.macro-segmented-program-begin!
+      job
+      (ast.ast-decl-list-new)
+      (ast.ast-decl-path-list-new)
+      (tc-test-copy-decl-list (& decls))
+      (ast.clone-ast-decl-path-list (& paths)))
+    (test.assert-true
+      (not (tc_core.macro-alias-cache-segmented-current? job 0))
+      "new segmented view invalidates alias cache")
+    (test.assert-true
+      (match (tc_core.macro-import-alias-target-cached-id-in-context
+        ctx
+        (& (ast.ast-decl-list-new))
+        other-mod-id
+        d-id)
+        [(No) true]
+        [_ false])
+      "new view does not leak aliases from prior view")
+    (tc_core.macro-segmented-program-end! job)
+    (tc_core.macro-live-symbols-clear! state)
+    (tc_core.macro-expand-scratch-release! state)))
+
 (define (macro-segmented-program-job-reset-smoke?) : bool
   (let
     [left-id : i64 (ci.intern "seg-job-left")]
