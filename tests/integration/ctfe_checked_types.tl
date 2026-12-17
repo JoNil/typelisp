@@ -44,6 +44,10 @@
 (defmacro (splice-nested-arg [x : Expr]) : Expr
   `(+ (cast (ann ,x : u8) : i64) (cast (ann (comptime ,x) : i64) : i64)))
 
+(defstruct LayoutPair
+  (tag u8)
+  (value i64))
+
 (define (shift-i16 [k : i16])
   (:cold) : i32
   (ann (shl 3 k) : i32))
@@ -61,10 +65,91 @@
       (if (= (comptime (cast (shr (bit-not 0) (ann 3 : u8)) : i32)) -1)
         0
         1)]
+    [direct-nested-bool : i64
+      (let
+        [ct : i64
+          (comptime
+            (if (comptime true)
+              (ann (shl 3 (ann 15 : i16)) : i32)
+              0))]
+        [rt : i32
+          (if (comptime true)
+            (shift-i16 15)
+            0)]
+        (if (and (= ct (cast rt : i64)) (= ct 98304))
+          0
+          1))]
+    [direct-layout-queries : i64
+      (let
+        [ct-size : i64
+          (comptime
+            (cast
+              (+
+                (cast (size-of (type i64)) : i32)
+                (shr (bit-not 0) (ann 3 : u8)))
+              : i64))]
+        [rt-size : i64
+          (cast
+            (+
+              (cast (comptime (size-of (type i64))) : i32)
+              (shr (bit-not 0) (ann 3 : u8)))
+            : i64)]
+        [ct-align : i64
+          (comptime
+            (cast
+              (+
+                (cast (align-of (type LayoutPair)) : i32)
+                (shr (bit-not 0) (ann 3 : u8)))
+              : i64))]
+        [rt-align : i64
+          (cast
+            (+
+              (cast (comptime (align-of (type LayoutPair))) : i32)
+              (shr (bit-not 0) (ann 3 : u8)))
+            : i64)]
+        [ct-offset : i64
+          (comptime
+            (cast
+              (+
+                (cast (offset-of (type LayoutPair) value) : i32)
+                (shr (bit-not 0) (ann 3 : u8)))
+              : i64))]
+        [rt-offset : i64
+          (cast
+            (+
+              (cast (comptime (offset-of (type LayoutPair) value)) : i32)
+              (shr (bit-not 0) (ann 3 : u8)))
+            : i64)]
+        [ct-type-let : i64
+          (comptime
+            (let
+              [t (type LayoutPair)]
+              (cast
+                (+ (cast (size-of t) : i32) (shr (bit-not 0) (ann 3 : u8)))
+                : i64)))]
+        [rt-type-let : i64
+          (cast
+            (+
+              (cast (comptime (size-of (type LayoutPair))) : i32)
+              (shr (bit-not 0) (ann 3 : u8)))
+            : i64)]
+        (if (and
+          (= ct-size 7)
+          (= rt-size 7)
+          (= ct-align 7)
+          (= rt-align 7)
+          (= ct-offset 7)
+          (= rt-offset 7)
+          (= ct-type-let 15)
+          (= rt-type-let 15))
+          0
+          1))]
     [mismatches : i64
       (+
         direct-11846-a
         direct-11846-b
+        direct-nested-bool
+        direct-layout-queries
         (agree
           "shift untyped left, i16 count (#11846)"
           98304
@@ -141,7 +226,31 @@
           "splice nested i64, nested u8"
           254
           (splice-both-nested (bit-not 0)))
-        (agree "splice u8, nested arg i64" 544 (splice-nested-arg (shl 200 1))))]
+        (agree "splice u8, nested arg i64" 544 (splice-nested-arg (shl 200 1)))
+        (agree
+          "nested bool comptime + shift"
+          98304
+          (if (comptime true)
+            (ann (shl 3 (ann 15 : i16)) : i32)
+            0))
+        (agree
+          "nested bool comptime + shr"
+          0
+          (if (comptime true)
+            (cast (+ 1 (shr (bit-not 0) (ann 3 : u8))) : i64)
+            0))
+        (agree
+          "nested char comptime + shift"
+          98304
+          (if (= (comptime 'a') 'a')
+            (ann (shl 3 (ann 15 : i16)) : i32)
+            0))
+        (agree
+          "nested unit comptime + shr"
+          0
+          (begin
+            (comptime unit)
+            (+ 1 (shr (bit-not 0) (ann 3 : u8))))))]
     (if (= mismatches 0)
       42
       1)))

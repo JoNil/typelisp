@@ -6841,7 +6841,7 @@
         (deref expected)
         (tc-ownership-source-copy source)
         sink)]
-    ;; Type literals are Expr values inside a transformer.
+    ;; Type literals are Expr values inside a transformer or comptime check.
     [(ast.AstExpr.TypeLiteral ty-id)
       (tc-selected-unrepresented
         (tc-infer-adapt-result
@@ -6849,9 +6849,7 @@
           env
           (deref expected)
           false
-          (if (tc-macro-walk-field
-            (tc-context-macro-state ctx)
-            defmacro-transformer-active)
+          (if (tc-ctfe-query-allowed? ctx)
             (ResultTcType.Ok (Expr))
             (ResultTcType.Err
               (str_cat.str-cat
@@ -65092,13 +65090,15 @@
       (when
         (!= (tc-context-shared-field ctx ctfe-int-kinds i64) 0)
         (return
-          (if check.int?
-            (tc-infer-comptime-value-type
-              ctx
-              (ctfe_support.CompilerCtfeValue.I64 0)
-              expected)
-            (ResultTcType.Err
-              "typecheck: nested comptime body is not integer code"))))]
+          (match check.ty
+            [(Some ty)
+              (if (> (ctfe_support.ctfe-int-type-kind (& ty)) 0)
+                (tc-infer-comptime-value-type
+                  ctx
+                  (ctfe_support.CompilerCtfeValue.I64 0)
+                  expected)
+                (Ok ty))]
+            [(No) (Err "typecheck: nested comptime body failed check")])))]
     [ctfe-env : ctfe_support.CtfeEnv (tc-ctfe-env-for-comptime ctx (& inner))]
     [_kinds : unit (set! ctfe-env.int-kinds check.kinds)]
     (match (ctfe_support.compiler-ctfe-eval-id-in-context
@@ -74280,9 +74280,7 @@
             (if offset?
               2
               1))
-            (if (tc-macro-walk-field
-              (tc-context-macro-state ctx)
-              defmacro-transformer-active)
+            (if (tc-ctfe-query-allowed? ctx)
               (tc-macro-layout-query-call ctx env name args)
               (Err
                 (str_cat.str-cat
@@ -86587,11 +86585,11 @@
       (ctfe_support.ctfe-env-with-type-literals env resolutions))))
 
 ;; Cached check of a comptime body at WANT: its recorded kinds map (0 if failed),
-;; whether it is integer code, and linked checks at other expected types.
+;; its checked type, and linked checks at other expected types.
 (defstruct TcCtfeCheck
   (want ast.AstType)
   (kinds i64)
-  (int? bool)
+  (ty ast.AstMaybeType)
   (next i64))
 
 (define (tc-ctfe-check-read [check : i64]) : TcCtfeCheck
@@ -86603,6 +86601,13 @@
     ctx.shared
     (comptime (offset-of (type TcContextShared) ctfe-int-kinds))
     kinds))
+
+(define (tc-ctfe-query-allowed? [ctx : TcContext]) : bool
+  (or
+    (tc-macro-walk-field
+      (tc-context-macro-state ctx)
+      defmacro-transformer-active)
+    (!= (tc-context-shared-field ctx ctfe-int-kinds i64) 0)))
 
 ;; Check comptime body INNER-ID once per expected type (default i64) into its
 ;; own kinds map owned by TcContextShared's arena, caching for revisits/lowering.
@@ -86637,22 +86642,24 @@
       (= check 0)
       (let
         [kinds : i64 (ctfe_support.ctfe-int-kinds-new owner)]
-        [int? : bool false]
+        [ty : ast.AstMaybeType (ast.AstMaybeType.No)]
         (tc-ctfe-kinds-set! ctx kinds)
-        (let
-          [checked : ResultTcType
-            (tc-selected-speculative-query
+        (match (tc-selected-speculative-query
+          ctx
+          (tc-expr-with-expected-or-actual-id ctx env inner-id want))
+          [(Ok got) (set! ty (Some got))]
+          [(Err _)
+            (set! kinds (ctfe_support.ctfe-int-kinds-new owner))
+            (tc-ctfe-kinds-set! ctx kinds)
+            (match (tc-selected-speculative-query
               ctx
-              (tc-expr-with-expected-or-actual-id ctx env inner-id want))]
-          (tc-ctfe-kinds-set! ctx enclosing)
-          (match (& checked)
-            [(Ok ty) (set! int? (> (ctfe_support.ctfe-int-type-kind ty) 0))]
-            [(Err _)
-              (set! kinds 0)
-              (let
-                [walk-env : ctfe_support.CtfeEnv (tc-ctfe-env ctx)]
-                (set! walk-env.int-kinds checks)
+              (tc-expr-id ctx env inner-id))
+              [(Ok got) (set! ty (Some got))]
+              [(Err _)
+                (set! kinds 0)
                 (let
+                  [walk-env : ctfe_support.CtfeEnv (tc-ctfe-env ctx)]
+                  [_e : unit (set! walk-env.int-kinds checks)]
                   [static : i64
                     (ctfe_support.ctfe-int-static-kind
                       (& (tc-context-expr-get ctx inner-id))
@@ -86661,14 +86668,15 @@
                     checks
                     (ctfe_support.ctfe-int-static-key inner-id)
                     static)
-                  (set! int? (> static 0))))]))
+                  (when (> static 0) (set! ty (Some (I64)))))])])
+        (tc-ctfe-kinds-set! ctx enclosing)
         (unsafe
           (let
             [next : i64 (ctfe_support.ctfe-int-kinds-get checks inner-id 0)]
             [boxed : (Box TcCtfeCheck)
               (in-arena
                 (arena.from-raw-handle owner)
-                (box (TcCtfeCheck want kinds int? next)))]
+                (box (TcCtfeCheck want kinds ty next)))]
             (set! check (ptr-read (ptr-cast (ptr-addr-of boxed) : (Ptr i64))))
             (ctfe_support.ctfe-int-kinds-put! checks inner-id check)))))
     (let
