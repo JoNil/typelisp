@@ -11075,6 +11075,113 @@ entry:
         "narrow bit test has no %cl shift"))
     (assert-runs-like-legacy (& src) "0|")))
 
+;; C359: `ah_run` adds 1..3 to the index before its loads; the adds become
+;; address displacements, so the registers the plan gave them stay free and
+;; each argument is loaded straight into its argument register: no copy
+;; before the call, with SysV and Win64 argument registers alike.
+(test
+  mir-call-argument-loads-take-their-argument-registers
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "extern @ah_callee symbol \"ah_callee\" : (-> i64 i64 i64 i64 i64) abi typelisp
+function @ah_run(p=%0:u64, i=%1:i64) -> i64 vars 17 {
+entry:
+  %2 = add %1, 1 : i64
+  %3 = add %1, 2 : i64
+  %4 = add %1, 3 : i64
+  %5 = gep %0, %1 : i64
+  %6 = load %5 : i64
+  %7 = gep %0, %2 : i64
+  %8 = load %7 : i64
+  %9 = gep %0, %3 : i64
+  %10 = load %9 : i64
+  %11 = gep %0, %4 : i64
+  %12 = load %11 : i64
+  %13 = call ah_callee(%6, %8, %10, %12) : i64
+  %14 = add %13, %1 : i64
+  %15 = load %0 : i64
+  %16 = add %14, %15 : i64
+  return %16
+}"]
+    (for [win? (array false true)]
+      (let
+        [u
+          (ir-unit
+            (& text)
+            (if win?
+              (be_state.CompilerBackendTarget.Windows)
+              (be_state.CompilerBackendTarget.Linux))
+            2
+            true)]
+        ;; Only the entry copies of `p` and `i` to their preserved homes.
+        (test.assert-i64-eq
+          (unit-fn-op-count (& u) "ah_run" mir_obj.mir-op-mov-rr)
+          2
+          (if win?
+            "no argument copy (Win64)"
+            "no argument copy")))))
+  (assert-runs-like-legacy
+    "(define toks : (Array i64 8) (array 3 5 7 11 13 17 19 23))
+(define (mix [a : i64] [b : i64] [c : i64] [d : i64]) (:cold) : i64
+  (- (* a b) (* c (+ d 1))))
+(define (run [i : i64]) : i64
+  (+ (+ (mix (array-ref toks 4) (array-ref toks 5) (array-ref toks 6)
+        (array-ref toks 7))
+      i)
+    (array-ref toks 0)))
+(define (main) : i64 (% (+ (run 0) (run 4)) 251))
+"
+    "47|"))
+
+;; C359: each `% 1000000007` of `mg_run` multiplies by the same 64-bit magic.
+;; Its dividend is in %rax, so the magic goes to a scratch register that the
+;; multiply leaves alone, and the next site finds it there: one `movabs`.
+(test
+  mir-divisor-magic-stays-in-its-register-across-the-block
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "function @mg_run(x=%0:u64, p=%1:u64) -> u64 vars 11 cold {
+entry:
+  %2 = mul %0, 131 : u64
+  %3 = add %2, %1 : u64
+  %4 = safe_mod %3, 1000000007 : u64
+  %5 = mul %4, 131 : u64
+  %6 = add %5, %1 : u64
+  %7 = safe_mod %6, 1000000007 : u64
+  %8 = mul %7, 131 : u64
+  %9 = add %8, %1 : u64
+  %10 = safe_mod %9, 1000000007 : u64
+  return %10
+}"]
+    [u (ir-unit (& text) (be_state.CompilerBackendTarget.Linux) 2 true)]
+    [wide : i64 0]
+    (for [fi (iterator.range 0 u.fn-units.len)]
+      (let
+        [fu (& (array-ref u.fn-units.slots fi))]
+        (when
+          (string.contains (& fu.symbol) "mg_run")
+          (for [ii
+            (iterator.range fu.instr-start (+ fu.instr-start fu.instr-len))]
+            (let
+              [ins : mir_obj.MirInstr (array-ref u.fn-instrs.slots ii)]
+              (when
+                (and
+                  (= (cast ins.op : i64) mir_obj.mir-op-mov-ri)
+                  (or (< ins.imm -2147483648) (> ins.imm 0xffffffff)))
+                (+= wide 1)))))))
+    (test.assert-i64-eq wide 1 "one magic load"))
+  (assert-runs-like-legacy
+    "(define (mg [x : u64] [p : u64]) (:cold) : u64
+  (let [h : u64 (% (+ (* x 131) p) 1000000007)]
+    (set! h (% (+ (* h 131) p) 1000000007))
+    (% (+ (* h 131) p) 1000000007)))
+(define (main) : i64
+  (cast (% (+ (mg 0xffffffffffff 99) (mg 77 0xfffffffffff)) 251) : i64))
+"
+    "11|"))
+
 ;; C359: on Win64 `span_bt` and `span_guard` keep few scratch registers, so
 ;; each instruction takes what nothing near it holds, and the Phi of `out` is
 ;; homed where nothing at the shift lives. A bit test takes the scratch of its

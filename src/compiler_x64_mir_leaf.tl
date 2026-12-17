@@ -5308,6 +5308,108 @@
       (return false))
     true))
 
+;; The registers reading `v` reads: a deferred value's address leaves its home
+;; unwritten (as `busy-build` counts it).
+(define (read-mask [ctx : (& LeafCtx)] [v : i64]) : i64
+  (let
+    [a : MirAddr (array-ref ctx.daddr v)]
+    (pick a.ok (bit-or (reg-bit a.base) (reg-bit a.idx)) (home-mask ctx v))))
+
+;; Home `v`, used once, as an argument of the call `ci`, in its argument
+;; register `a` when the block loads it and nothing from that load through the
+;; call reads or writes `a`.
+(define (arg-home!
+  [ctx : (&mut LeafCtx)]
+  [ins : (& ir.CompilerIrInstrSeq)]
+  [lo : i64]
+  [ci : i64]
+  [v : i64]
+  [a : i64]) : unit
+  (let
+    [m : i64 (reg-bit a)]
+    [t : i64 (array-ref ctx.tys v)]
+    [k : i64 ci]
+    (when
+      (or
+        (< (array-ref ctx.regs v) 0)
+        (= a ctx.s1)
+        (= a ctx.s2)
+        (!= (array-ref ctx.uses v) 1)
+        (grp? t)
+        (= (ty-w t) 0))
+      (return unit))
+    (while (>= k lo)
+      (let
+        [in (& (array-ref ins.slots k))]
+        [d : i64 (ir.compiler-ir-instr-dst in)]
+        [n : i64 (live.compiler-live-instr-use-ids! in)]
+        [ids : (__tl_dyn-array i64) (live.compiler-live-instr-ids)]
+        (when
+          (= d v)
+          (match in
+            [(Load _ _ _)
+              (set! (array-ref ctx.regs v) a)
+              (set! ctx.used (bit-or ctx.used m))]
+            [_ unit])
+          (return unit))
+        ;; Plain code between, which names no register but its homes.
+        (when
+          (or
+            (< n 0)
+            (!= (fixed-regs in) 0)
+            (match in
+              [(or (Load _ _ _) (Gep _ _ _ _) (BinOp _ _ _ _ _)) false]
+              [_ (!= k ci)])
+            (and
+              (>= d 0)
+              (not (deferred? ctx d))
+              (!= (bit-and m (read-mask ctx d)) 0)))
+          (return unit))
+        (for [j (it.range 0 n)]
+          (when
+            (!= (bit-and m (read-mask ctx (array-ref ids j))) 0)
+            (return unit)))
+        (-= k 1)))))
+
+;; Call arguments, in order, take their argument registers (`arg-home!`).
+(define (arg-homes!
+  [ctx : (&mut LeafCtx)]
+  [fa : abi.CompilerRegTargetAbi]
+  [pi : bs.CompilerBackendProgramIndex]
+  [seq : (& ir.CompilerIrBlockSeq)]) : unit
+  (for [bi (it.range 0 seq.len)]
+    (let
+      [ins (blk-instrs seq bi)]
+      (for [ci (it.range 0 ins.len)]
+        (match (& (array-ref ins.slots ci))
+          [(Call _ name args _)
+            (let
+              [conv : abi.CompilerCallConvention
+                (regalloc.compiler-reg-direct-call-convention name)]
+              [ac : i64 (ir.compiler-ir-call-args-count args)]
+              [pos : (__tl_dyn-array i64) (__tl_make-array i64 ac)]
+              [_ : i64 (call-words ctx.bases fa pi name ac (&mut pos))]
+              ;; A bump allocation's size is a constant: no Var to home.
+              (for [i (it.range 0 ac)]
+                (match (call-arg-at args i)
+                  [(Var v)
+                    (when
+                      (<
+                        (array-ref pos i)
+                        (abi.compiler-abi-gp-arg-register-count fa conv))
+                      (arg-home!
+                        ctx
+                        ins
+                        (array-ref ctx.blk-phi-end bi)
+                        ci
+                        v
+                        (abi.compiler-abi-gp-arg-register-id
+                          fa
+                          conv
+                          (array-ref pos i))))]
+                  [_ unit])))]
+          [_ unit])))))
+
 (define (lower-call!
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& c LeafCtx)]
@@ -6576,7 +6678,9 @@
             [else ctx.s2]))
         (unless (and (>= x 0) (load-ext! b ctx pi v t x)) (return -1)))
       (when (and down? (!= x r-rax)) (rr! b r-rax x))
-      (when (or down? (= x r-rax)) (set! mr s1))
+      ;; A dividend still in %rax multiplies a magic in s1, which a later
+      ;; site in the block then finds there (`compact-block!`).
+      (when (or down? (= x r-rax) (and (= vr r-rax) (= w 8))) (set! mr s1))
       (mov! b mo.mir-op-mov-ri 8 mr 0 0 m)
       (alu! b mo.mir-op-muldiv 8 (pick sgn 1 0) r-rax (pick (= mr s1) s1 x) 0)
       (when
@@ -8128,7 +8232,10 @@
               (or
                 (>= op mo.mir-op-count)
                 (!= (bit-and const-reset-ops (shl 1 op)) 0))]
-            (when reset? (set! kmask 0))
+            ;; A multiply or divide writes only %rax and %rdx.
+            (when
+              reset?
+              (set! kmask (pick (= op mo.mir-op-muldiv) (bit-and kmask -6) 0)))
             (set!
               same
               (cond
@@ -10296,6 +10403,7 @@
                       order
                       wr
                       (__tl_make-array i64 0))]
+                  [_ : unit (arg-homes! (&mut ctx) tp.abi pi seq)]
                   [busy : Busy (busy-build (& ctx) seq use-blocks use-vars)]
                   (emit-fn-body!
                     (&mut b)
