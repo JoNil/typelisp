@@ -2293,35 +2293,40 @@
       (test.assert-true
         (>= fns min-fns)
         "checked-op functions must route through -O1 MIR"))
+    (link-run-object (& bytes))))
+
+;; Link object `bytes`, run it on Linux, and return the exit code with stderr
+;; appended after a `|`.
+(define (link-run-object [bytes : (& str)]) : String
+  (let
+    [_mk (fs.mkdir-status "target")]
+    [_mk2 (fs.mkdir-status "target/exp")]
+    [_mk3 (fs.mkdir-status "target/exp/c288")]
+    [obj "target/exp/c288/checked_ops.o"]
+    [bin "target/exp/c288/checked_ops.bin"]
+    [out : String ""]
+    (match (io.try-write-file obj (buf.str-as-bytes bytes))
+      [(OkIoUnit) unit]
+      [(ErrIoUnit e) (io.panic (io.error-message e))])
+    (match (elf_link.link obj "" bin (elf_link.compiler-link-origins) true)
+      [(Linked) unit]
+      [(Failed f) (io.panic f.message)])
+    (when
+      (cfg linux true false)
+      (match (process.run
+        (process.command (string.copy bin) (process.args-empty)))
+        [(OkProcessOutput o)
+          (set!
+            out
+            (str_cat.str-cat
+              (string.int->string o.status)
+              "|"
+              (string.copy (& o.stderr))))]
+        [(ErrProcessOutput err) (io.panic (process.error-message err))]))
     (let
-      [_mk (fs.mkdir-status "target")]
-      [_mk2 (fs.mkdir-status "target/exp")]
-      [_mk3 (fs.mkdir-status "target/exp/c288")]
-      [obj "target/exp/c288/checked_ops.o"]
-      [bin "target/exp/c288/checked_ops.bin"]
-      [out : String ""]
-      (match (io.try-write-file obj (buf.str-as-bytes (& bytes)))
-        [(OkIoUnit) unit]
-        [(ErrIoUnit e) (io.panic (io.error-message e))])
-      (match (elf_link.link obj "" bin (elf_link.compiler-link-origins) true)
-        [(Linked) unit]
-        [(Failed f) (io.panic f.message)])
-      (when
-        (cfg linux true false)
-        (match (process.run
-          (process.command (string.copy bin) (process.args-empty)))
-          [(OkProcessOutput o)
-            (set!
-              out
-              (str_cat.str-cat
-                (string.int->string o.status)
-                "|"
-                (string.copy (& o.stderr))))]
-          [(ErrProcessOutput err) (io.panic (process.error-message err))]))
-      (let
-        [_r1 (fs.remove-file-status bin)]
-        [_r2 (fs.remove-file-status obj)]
-        out))))
+      [_r1 (fs.remove-file-status bin)]
+      [_r2 (fs.remove-file-status obj)]
+      out)))
 
 (test
   mir-checked-ops-copy-divmod-switch-execution-parity
@@ -3497,6 +3502,136 @@
             "target/exp/c293/layout_txt.o"
             "target/exp/c293/layout_txt.bin")
           "rotated-loop MIR binary exit code must match legacy")))))
+
+;; Loops of `src` after loop inversion (-O2 IR), each emitted through -O1 MIR
+;; for `target`: a back edge with Phi moves branches to a copy block laid
+;; out just before its header, which falls into it, instead of to a copy at
+;; the end that jumps back up. The object bytes.
+(define (assert-head-edges
+  [src : (& str)]
+  [target : be_state.CompilerBackendTarget]) : String
+  (match (backend.compiler-backend-lower-source-for-target
+    (string.copy src)
+    target)
+    [(Ok prog spans owner)
+      (match (opt.optimize-program-with-spans-and-level (& prog) spans 2)
+        [(Program opt-prog opt-spans)
+          (let
+            [pools (ast.ast-node-pool-reader-context-current)]
+            [ps (profile_state.compiler-profile-state-new)]
+            [bst
+              (be_state.compiler-backend-state-new
+                (ci.intern-compat-state-capture-active))]
+            (be_state.compiler-backend-state-set-opt-level! bst 1)
+            (let
+              [u
+                (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+                  bst
+                  pools
+                  opt-prog
+                  target
+                  (be_state.CompilerBackendMode.Scalar)
+                  opt-spans
+                  true
+                  false
+                  ps)
+                  [(Ok u) u]
+                  [(Err _) (io.panic "head-edge mir emit failed")])]
+              (for [k (iterator.range 0 3)]
+                (let
+                  [e : MirBackEdges
+                    (unit-back-edges
+                      (& u)
+                      (match k
+                        [0 "carry_odd"]
+                        [1 "swap_carry"]
+                        [_ "wrapped_carry"]))]
+                  (test.assert-true e.found "loop function must emit via MIR")
+                  (test.assert-true
+                    (>= e.jcc 1)
+                    "a back edge with copies is a jcc to its copy block")
+                  (test.assert-true
+                    (<= e.jmp 1)
+                    "only the zero-trip path jumps back, to the exit")))
+              (let
+                [bytes : String
+                  (unwrap-object (mir_obj.mir-object-unit-assemble (& u) false)).bytes]
+                (lower.compiler-lower-arena-state-release!
+                  (lower.compiler-lower-state-arenas owner))
+                bytes)))])]
+    [(Err diag) (io.panic (deref diag).message)]))
+
+(test
+  mir-block-layout-falls-back-edge-copies-into-header
+  ;; `carry-odd` reads the old counter next to the new one, so its back edge
+  ;; copies; `swap-carry` swaps two Phis around it; `wrapped-carry` loops
+  ;; with the frame of a shrink-wrapped function.
+  (let
+    [src
+      "(define (die [code : i64]) : never
+  (cfg windows unit (unsafe (syscall 231 code)))
+  (die code))
+(define (carry-odd [n : i64]) : i64
+  (let [i : i64 0] [s : i64 0]
+    (while (< i n)
+      (let [ni : i64 (+ i 1)]
+        (if (= (bit-and i 1) 0)
+          (set! s (+ s ni))
+          (set! s (+ s i)))
+        (set! i ni)))
+    s))
+(define (swap-carry [n : i64]) : i64
+  (let [a : i64 1] [b : i64 2] [i : i64 0]
+    (while (< i n)
+      (let [t : i64 a]
+        (set! a b)
+        (set! b t)
+        (set! i (+ i (bit-and (+ a i) 3) 1))))
+    (+ a (* b 3))))
+(define (wrapped-carry [n : i64]) : i64
+  (if (< n 0)
+    0
+    (let [i : i64 0] [s : i64 0]
+      (while (< i n)
+        (let [ni : i64 (+ i 1)]
+          (set! s (+ s (carry-odd i)))
+          (set! s (+ s i))
+          (set! i ni)))
+      s)))
+(define (apply1 [f : (-> i64 i64)] [x : i64]) (:cold) : i64 (f x))
+(define (main) : i64
+  (bit-and
+    (+ (apply1 carry-odd 19) (+ (apply1 swap-carry 23) (apply1 wrapped-carry 9)))
+    127))
+"]
+    (assert-head-edges src (be_state.CompilerBackendTarget.Windows))
+    (let
+      [mir-obj : String
+        (assert-head-edges src (be_state.CompilerBackendTarget.Linux))]
+      [cnt : i64 0]
+      [txt-obj : String
+        (mir-group-emit-object
+          src
+          (be_state.CompilerBackendTarget.Linux)
+          2
+          false
+          (&mut cnt))]
+      (when
+        (cfg linux true false)
+        (let
+          [_mk (fs.mkdir-status "target")]
+          [_mk2 (fs.mkdir-status "target/exp")]
+          [_mk3 (fs.mkdir-status "target/exp/c359")]
+          (test.assert-i64-eq
+            (mir-group-link-run
+              (& mir-obj)
+              "target/exp/c359/head_mir.o"
+              "target/exp/c359/head_mir.bin")
+            (mir-group-link-run
+              (& txt-obj)
+              "target/exp/c359/head_txt.o"
+              "target/exp/c359/head_txt.bin")
+            "head-edge MIR binary exit code must match legacy"))))))
 
 ;; The blocks of a loop whose body (block 3) has no terminator and falls
 ;; through into its latch (block 4), or with `die?` ends in a `never` call; the entry jumps to the header (block 2),
@@ -7201,10 +7336,11 @@ entry:
           (>= (lowest-frame-load (& u) "stacked") (+ home args))
           "the object lies above the stack arguments")
         (lowest-frame-load (& u) "outside")
-        ;; The call argument, `%4` in one `lea` off %rsp, and `%6` off `%4`.
+        ;; The call argument and `%4` in one `lea` off %rsp each; the load
+        ;; of `%6` goes off `%4` reloaded.
         (test.assert-i64-eq
           (unit-fn-op-count (& u) "outside" lea)
-          3
+          2
           "an offset outside the object is computed, not addressed off %rsp")
         (test.assert-i64-eq
           (unit-fn-op-count (& u) "twice" lea)
@@ -9844,7 +9980,6 @@ good:
         (ir.compiler-ir-function-seq-empty)
         (ir.compiler-ir-extern-seq-empty)
         (profile_state.compiler-profile-state-new))]
-    [seq (ir.CompilerIrBlockSeq (__tl_make-array ir.CompilerIrBlock 0) 0)]
     [tramps (phi_tramps.new)]
     [lhs (ir.CompilerIrValue.Var 0)]
     [ty-i64 (ast.AstType.I64)]
@@ -9870,7 +10005,6 @@ good:
               (&mut b)
               (& ctx)
               pi
-              (& seq)
               (&mut tramps)
               0
               0
@@ -9914,7 +10048,6 @@ good:
           (&mut b)
           (& ctx)
           pi
-          (& seq)
           (&mut tramps)
           0
           0
@@ -9950,7 +10083,6 @@ good:
             (&mut b)
             (& ctx)
             pi
-            (& seq)
             (&mut tramps)
             0
             0
@@ -9983,7 +10115,6 @@ good:
             (&mut b)
             (& ctx)
             pi
-            (& seq)
             (&mut tramps)
             0
             0
@@ -10024,7 +10155,6 @@ good:
           (&mut b)
           (& ctx)
           pi
-          (& seq)
           (&mut tramps)
           0
           0
@@ -10844,6 +10974,160 @@ out:
       (unit-fn-op-count (& u) "span_guard" mir_obj.mir-op-cmp-ri)
       1
       "the shift guard kept")))
+
+;; C359: `sum7` keeps some array pointers in the frame across `hook`, and each
+;; access reloads its pointer and indexes off it, with no `lea`. `scale`
+;; multiplies by 3, 5 and 9 with one `lea` each; `kids` forms `2i+1`, `2i+2`
+;; and `y+4i` as one `lea` each and never `2i` or `4i`; `tail` passes
+;; `p + (i+3)*8` as one `lea`.
+(test
+  mir-composes-spilled-bases-scaled-sums-and-deferred-indexes
+  (let
+    [src
+      "(define (same [k : i64]) : i64 (+ k 1))
+(define hook : (-> i64 i64) same)
+(define (note [k : i64]) (:cold) : i64 (hook k))
+(define (at [p : (Ptr i64)] [i : i64]) : i64 (unsafe (ptr-read (ptr-offset p i))))
+(define (sum7 [a : (Ptr i64)] [b : (Ptr i64)] [c : (Ptr i64)] [d : (Ptr i64)] [e : (Ptr i64)] [f : (Ptr i64)] [g : (Ptr i64)] [i : i64]) (:cold) : i64
+  (let [j : i64 (bit-and (note i) 7)]
+    (+ (at a j) (at b j) (at c j) (at d j) (at e j) (at f j) (at g j) (note j))))
+(define (scale [x : i64]) (:cold) : i64 (bit-xor (* x 3) (bit-xor (* x 5) (* x 9))))
+(define (kids [i : i64] [y : i64]) (:cold) : i64
+  (let [l : i64 (+ (* i 2) 1)] [r : i64 (+ (* i 2) 2)] (bit-xor (bit-xor l r) (+ y (* i 4)))))
+(define (see [p : (Ptr i64)]) (:cold) : i64 (if (= (note 0) 99) (see p) (unsafe (ptr-read p))))
+(define (tail [p : (Ptr i64)] [i : i64]) (:cold) : i64 (see (unsafe (ptr-offset p (+ i 3)))))
+(define (main) : i64
+  (let [p : (Array i64 8) (array 3 1 4 1 5 9 2 6)]
+       [q : (Ptr i64) (unsafe (ptr-cast (ptr-addr-of p) : (Ptr i64)))]
+    (%
+      (+
+        (sum7 q q q q q q q 8)
+        (scale (hook 6))
+        (kids (hook 2) (hook 4))
+        (tail q (hook 0)))
+      251)))
+"]
+    [u (src-unit (& src) (be_state.CompilerBackendTarget.Linux) 2)]
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "sum7" mir_obj.mir-op-lea-idx)
+      0
+      "every access indexes off its base")
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "scale" mir_obj.mir-op-imul-ri)
+      0
+      "3, 5 and 9 need no imul")
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "scale" mir_obj.mir-op-lea-idx)
+      3
+      "one lea per factor")
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "kids" mir_obj.mir-op-imul-ri)
+      0
+      "no product is formed")
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "kids" mir_obj.mir-op-lea-idx)
+      3
+      "one lea per sum")
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "kids" mir_obj.mir-op-alu-ri)
+      0
+      "no add of a constant")
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "_tail" mir_obj.mir-op-lea-idx)
+      1
+      "the argument is one lea")
+    (assert-runs-like-legacy (& src) "53|")))
+
+;; Build the functions of IR `text` and a `main` of one var running `body` at
+;; -O2 through MIR (mir? true) or the text backend, link them, run them on
+;; Linux, and return the exit code with stderr appended after a `|`. The entry
+;; is the front end's `main`, which the IR text reader cannot name.
+(define (ir-build-run [text : (& str)] [body : (& str)] [mir? : bool]) : String
+  (let
+    [prog
+      (match (irt.program (string.copy text))
+        [(Program globals fns exts auth)
+          (let
+            [all (__tl_make-array ir.CompilerIrFunction (+ fns.len 1))]
+            (for [i (iterator.range 0 fns.len)]
+              (set!
+                (array-ref all i)
+                (ir.compiler-ir-function-seq-ref (& fns) i)))
+            (set!
+              (array-ref all fns.len)
+              (ir.CompilerIrFunction.Function
+                cbi.compiler-builtin-id-fix-main
+                (ir.compiler-ir-param-seq-empty)
+                (ast.AstType.I64)
+                1
+                (irt.blocks (string.copy body))
+                (ir.CompilerIrFunctionAbi.Ordinary)
+                false))
+            (ir.CompilerIrProgram.Program
+              globals
+              (ir.CompilerIrFunctionSeq all (+ fns.len 1))
+              exts
+              auth))])]
+    [pools (ast.ast-node-pool-reader-context-current)]
+    [ps (profile_state.compiler-profile-state-new)]
+    [spans (ir.compiler-source-spans-empty)]
+    [st
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    (be_state.compiler-backend-state-set-opt-level! st 2)
+    (be_state.compiler-backend-state-set-closed-link! st true)
+    (link-run-object
+      (&
+        (if mir?
+          (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+            st
+            pools
+            prog
+            (be_state.CompilerBackendTarget.Linux)
+            (be_state.CompilerBackendMode.Scalar)
+            spans
+            true
+            false
+            ps)
+            [(Ok u)
+              (unwrap-object (mir_obj.mir-object-unit-assemble (& u) false)).bytes]
+            [(Err d) (io.panic (deref d).message)])
+          (match (backend.compiler-backend-emit-program-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
+            st
+            pools
+            prog
+            (be_state.CompilerBackendTarget.Linux)
+            (be_state.CompilerBackendMode.Scalar)
+            spans
+            true
+            false
+            ps)
+            [(Ok s)
+              (unwrap-object (linux_asm.assemble-linux-x64-object (& s) false)).bytes]
+            [(Err d) (io.panic (deref d).message)]))))))
+
+;; `%3 = mul x, 2` is reassigned by the first sum, which the second reads, so
+;; the pair is not folded into two `lea`s off `x`: `f` is `y + 2x + 1`.
+(test
+  mir-mul-add-fold-keeps-a-reassigned-product
+  (let
+    [text
+      "function @f(x=%0:i64, y=%1:i64) -> i64 vars 8 cold {
+entry:
+  %3 = mul %0, 2 : i64
+  %3 = add %3, 1 : i64
+  %7 = add %3, %1 : i64
+  return %7
+}"]
+    [body "entry:\n  %0 = call f(5, 3) : i64\n  return %0"]
+    [mir-out (ir-build-run (& text) (& body) true)]
+    [txt-out (ir-build-run (& text) (& body) false)]
+    (test.assert-true
+      (string.eq (& mir-out) (& txt-out))
+      "the program must match the legacy exit code")
+    (when
+      (cfg linux true false)
+      (test.assert-true (string.eq (& mir-out) "14|") "program exit code"))))
 
 ;; A `bit_and` count mask whose every use is a shift of its width emits as a
 ;; move: the shift masks `%cl` itself. Through a same-width cast too; a mask
