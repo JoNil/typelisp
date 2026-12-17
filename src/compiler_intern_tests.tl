@@ -481,14 +481,15 @@
       (+= candidate 1))
     candidate))
 
-;; Cache slots stay within their configured arrays: each pair set owns two
-;; 4-word ways and each triple slot one 4-word entry. Slots use the set count
-;; mask, so both caches can scale without a fixed hash shift.
+;; Cache slots stay within their configured arrays: each pair and triple set
+;; owns two 4-word ways. Slots use the set count mask, so both caches can scale
+;; without a fixed hash shift.
 (define (intern-structural-fast-cache-bounds-tests-ok?) : bool
   (let
     [pair-sets : i64 (ci.intern-structural-pair-fast-cache-sets)]
     [triple-sets : i64 (ci.intern-structural-triple-fast-cache-sets)]
     [pair-capacity : i64 (ci.intern-structural-pair-fast-cache-capacity)]
+    [triple-capacity : i64 (ci.intern-structural-triple-fast-cache-capacity)]
     [pair-words : i64 (ci.intern-structural-pair-fast-cache-words)]
     [triple-words : i64 (ci.intern-structural-triple-fast-cache-words)]
     [ok : bool
@@ -500,7 +501,9 @@
         (= pair-capacity (* pair-sets 2))
         (= pair-words (* pair-capacity 4))
         (= pair-words (* pair-sets 8))
-        (= triple-words (* triple-sets 4)))]
+        (= triple-capacity (* triple-sets 2))
+        (= triple-words (* triple-capacity 4))
+        (= triple-words (* triple-sets 8)))]
     [pair-max : i64 -1]
     [triple-max : i64 -1]
     [index : i64 0]
@@ -531,19 +534,19 @@
             (< triple-slot 0)
             (>= triple-slot triple-sets)
             (!= pair-base (shl pair-slot 3))
-            (!= triple-base (shl triple-slot 2))
+            (!= triple-base (shl triple-slot 3))
             (< pair-base 0)
             (> (+ pair-base 8) pair-words)
             (< triple-base 0)
-            (> (+ triple-base 4) triple-words))
+            (> (+ triple-base 8) triple-words))
           (set! ok false)))
       (+= index 1))
     (and ok (>= pair-max (shr pair-sets 1)) (>= triple-max (shr triple-sets 1)))))
 
-;; Colliding pair-fast-cache slots fall back to the fingerprinted `map-slots`
-;; table, share the 2-way set in one cache line, evict the older way cleanly,
-;; and the direct-mapped triple cache hits/misses/evicts independently; both
-;; clear across reset and stay owner-consistent across state switches.
+;; Colliding pair-fast-cache and triple-fast-cache slots fall back to the
+;; fingerprinted `map-slots` table, share their 2-way sets in one cache line,
+;; evict cleanly, clear across reset, and stay owner-consistent across state
+;; switches.
 (define (intern-structural-secondary-cache-tests-ok?) : bool
   (ci.intern-reset!)
   (ci.intern-persistent-arena-reset!)
@@ -557,6 +560,12 @@
       (intern-structural-pair-set-mate left right (+ pair-other-right 1))]
     [triple-other-right : i64
       (intern-structural-triple-set-mate left middle right (+ right 1))]
+    [triple-third-right : i64
+      (intern-structural-triple-set-mate
+        left
+        middle
+        right
+        (+ triple-other-right 1))]
     [pair-base : i64 (ci.intern-structural-pair-fast-cache-base left right)]
     [triple-base : i64
       (ci.intern-structural-triple-fast-cache-base left middle right)]
@@ -570,6 +579,8 @@
     [triple : i64 (ci.intern-composite-triple-id left middle right)]
     [triple-other : i64
       (ci.intern-composite-triple-id left middle triple-other-right)]
+    [triple-third : i64
+      (ci.intern-composite-triple-id left middle triple-third-right)]
     [triple-fast-addr : u64
       (__tl-project-field
         (array-ref ci.intern-active-core 0)
@@ -597,21 +608,32 @@
             left
             middle
             triple-other-right))
+        (=
+          triple-base
+          (ci.intern-structural-triple-fast-cache-base
+            left
+            middle
+            triple-third-right))
         (!= pair pair-other)
         (!= pair pair-third)
         (!= pair-other pair-third)
         (!= triple triple-other)
+        (!= triple triple-third)
+        (!= triple-other triple-third)
         (!= pair triple)
         (= (ci.intern-active-i64-ref fast-addr (+ pair-base 2)) pair-third)
         (= (ci.intern-active-i64-ref fast-addr (+ pair-base 6)) pair-other)
         (=
           (ci.intern-active-i64-ref triple-fast-addr (+ triple-base 3))
+          triple-third)
+        (=
+          (ci.intern-active-i64-ref triple-fast-addr (+ triple-base 7))
           triple-other)
         (=
           (__tl-project-field
             (array-ref ci.intern-active-core 0)
             active-structural-len)
-          5))]
+          6))]
     ;; Re-lookup evicted pair and triple: map hit republishes into caches.
     (set!
       ok
@@ -623,24 +645,31 @@
         (= (ci.intern-composite-triple-id left middle right) triple)
         (= (ci.intern-active-i64-ref triple-fast-addr (+ triple-base 3)) triple)
         (=
+          (ci.intern-active-i64-ref triple-fast-addr (+ triple-base 7))
+          triple-third)
+        (=
           (__tl-project-field
             (array-ref ci.intern-active-core 0)
             active-structural-len)
-          5)))
-    ;; Clear both pair ways to require canonical `map-slots` lookup and republish.
+          6)))
+    ;; Clear both ways in each cache to require canonical `map-slots` refill.
     (ci.intern-active-i64-set! fast-addr (+ pair-base 2) 0)
     (ci.intern-active-i64-set! fast-addr (+ pair-base 6) 0)
+    (ci.intern-active-i64-set! triple-fast-addr (+ triple-base 3) 0)
+    (ci.intern-active-i64-set! triple-fast-addr (+ triple-base 7) 0)
     (set!
       ok
       (and
         ok
         (= (ci.intern-composite-pair-id left right) pair)
         (= (ci.intern-active-i64-ref fast-addr (+ pair-base 2)) pair)
+        (= (ci.intern-composite-triple-id left middle right) triple)
+        (= (ci.intern-active-i64-ref triple-fast-addr (+ triple-base 3)) triple)
         (=
           (__tl-project-field
             (array-ref ci.intern-active-core 0)
             active-structural-len)
-          5)))
+          6)))
     (ci.intern-reset!)
     (let
       [fresh : ci.InternStructuralTable (intern-active-structural-table)]

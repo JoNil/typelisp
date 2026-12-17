@@ -551,12 +551,12 @@
 (define (intern-structural-pair-fast-cache-words) : i64
   (* (intern-structural-pair-fast-cache-capacity) 4))
 
-;; 4096 slots x 32 B = 128 KiB.
+;; 2048 sets x 2 ways x 32 B = 128 KiB (one cache line per set).
 (defmacro (intern-structural-triple-fast-cache-sets) : i64
-  `4096)
+  `2048)
 
 (define (intern-structural-triple-fast-cache-capacity) : i64
-  (intern-structural-triple-fast-cache-sets))
+  (* (intern-structural-triple-fast-cache-sets) 2))
 
 (define (intern-structural-triple-fast-cache-words) : i64
   (* (intern-structural-triple-fast-cache-capacity) 4))
@@ -947,7 +947,7 @@
         (intern-structural-pair-hash ,left ,middle)
         (bit-xor ,right (* ,middle 1442695040888963407)))
       (intern-structural-triple-fast-cache-sets))
-    2))
+    3))
 
 (defmacro (intern-structural-ensure-fast-cache!
   [cell : Expr]
@@ -1079,6 +1079,50 @@
         intern-active-structural-entries-address
         (- (bit-and ,id (intern-structural-key-index-mask)) 1))).right))
 
+(defmacro (intern-active-triple-fast-cache-find-at
+  [fast-addr : Expr]
+  [fast-base : Expr]
+  [left : Expr]
+  [middle : Expr]
+  [right : Expr]) : i64
+  `(if (= ,fast-addr (cast 0 : u64))
+    -1
+    (let
+      [raw0 : i64 (intern-active-i64-ref ,fast-addr (+ ,fast-base 3))]
+      (if (and
+        (> raw0 0)
+        (= (intern-active-i64-ref ,fast-addr ,fast-base) ,left)
+        (= (intern-active-i64-ref ,fast-addr (+ ,fast-base 1)) ,middle)
+        (= (intern-active-i64-ref ,fast-addr (+ ,fast-base 2)) ,right))
+        raw0
+        (let
+          [raw1 : i64 (intern-active-i64-ref ,fast-addr (+ ,fast-base 7))]
+          (if (and
+            (> raw1 0)
+            (= (intern-active-i64-ref ,fast-addr (+ ,fast-base 4)) ,left)
+            (= (intern-active-i64-ref ,fast-addr (+ ,fast-base 5)) ,middle)
+            (= (intern-active-i64-ref ,fast-addr (+ ,fast-base 6)) ,right))
+            raw1
+            -1))))))
+
+(defmacro (intern-active-triple-fast-cache-find-raw
+  [left : Expr]
+  [middle : Expr]
+  [right : Expr]) : i64
+  `(let
+    [l : i64 ,left]
+    [m : i64 ,middle]
+    [r : i64 ,right]
+    [fast-addr : u64
+      (unsafe
+        (deref (intern-active-core-ptr)).active-structural-triple-fast-cache-address)]
+    (intern-active-triple-fast-cache-find-at
+      fast-addr
+      (intern-structural-triple-fast-cache-base l m r)
+      l
+      m
+      r)))
+
 (define (intern-composite-triple-id
   [left-id : i64]
   [middle-id : i64]
@@ -1089,42 +1133,67 @@
     [fast-addr : u64
       (unsafe
         (deref (intern-active-core-ptr)).active-structural-triple-fast-cache-address)]
+    [hit : i64
+      (intern-active-triple-fast-cache-find-at
+        fast-addr
+        fast-base
+        left-id
+        middle-id
+        right-id)]
+    (if (> hit 0)
+      hit
+      (intern-structural-triple-miss-slow left-id middle-id right-id fast-base))))
+
+(define (intern-structural-triple-miss-slow
+  [left-id : i64]
+  [middle-id : i64]
+  [right-id : i64]
+  [fast-base : i64]) : i64
+  (let
+    [raw : i64
+      (intern-structural-table-intern
+        (&mut (array-ref intern-active-core 0).structural-table-cell)
+        (intern-structural-kind-triple)
+        left-id
+        middle-id
+        right-id)]
+    [fast-addr : u64
+      (unsafe
+        (deref (intern-active-core-ptr)).active-structural-triple-fast-cache-address)]
     (when
-      (!= fast-addr (cast 0 : u64))
-      (let
-        [fast-raw : i64 (intern-active-i64-ref fast-addr (+ fast-base 3))]
-        (when
-          (and
-            (> fast-raw 0)
-            (= (intern-active-i64-ref fast-addr fast-base) left-id)
-            (= (intern-active-i64-ref fast-addr (+ fast-base 1)) middle-id)
-            (= (intern-active-i64-ref fast-addr (+ fast-base 2)) right-id))
-          (return fast-raw))))
-    (let
-      [raw : i64
-        (intern-structural-table-intern
+      (= fast-addr (cast 0 : u64))
+      (set!
+        fast-addr
+        (intern-structural-ensure-fast-cache!
           (&mut (array-ref intern-active-core 0).structural-table-cell)
-          (intern-structural-kind-triple)
-          left-id
-          middle-id
-          right-id)]
-      (when
-        (= fast-addr (cast 0 : u64))
+          triple-fast-cache
+          (intern-structural-triple-fast-cache-words)))
+      (unsafe
         (set!
-          fast-addr
-          (intern-structural-ensure-fast-cache!
-            (&mut (array-ref intern-active-core 0).structural-table-cell)
-            triple-fast-cache
-            (intern-structural-triple-fast-cache-words)))
-        (unsafe
-          (set!
-            (deref (intern-active-core-mut-ptr)).active-structural-triple-fast-cache-address
-            fast-addr)))
-      (intern-active-i64-set! fast-addr fast-base left-id)
-      (intern-active-i64-set! fast-addr (+ fast-base 1) middle-id)
-      (intern-active-i64-set! fast-addr (+ fast-base 2) right-id)
-      (intern-active-i64-set! fast-addr (+ fast-base 3) raw)
-      raw)))
+          (deref (intern-active-core-mut-ptr)).active-structural-triple-fast-cache-address
+          fast-addr)))
+    ;; Shift way 0 into way 1 and publish the new entry into way 0 (2-way FIFO).
+    (intern-active-i64-set!
+      fast-addr
+      (+ fast-base 4)
+      (intern-active-i64-ref fast-addr fast-base))
+    (intern-active-i64-set!
+      fast-addr
+      (+ fast-base 5)
+      (intern-active-i64-ref fast-addr (+ fast-base 1)))
+    (intern-active-i64-set!
+      fast-addr
+      (+ fast-base 6)
+      (intern-active-i64-ref fast-addr (+ fast-base 2)))
+    (intern-active-i64-set!
+      fast-addr
+      (+ fast-base 7)
+      (intern-active-i64-ref fast-addr (+ fast-base 3)))
+    (intern-active-i64-set! fast-addr fast-base left-id)
+    (intern-active-i64-set! fast-addr (+ fast-base 1) middle-id)
+    (intern-active-i64-set! fast-addr (+ fast-base 2) right-id)
+    (intern-active-i64-set! fast-addr (+ fast-base 3) raw)
+    raw))
 
 (defmacro (intern-composite-triple-id? [id : Expr]) : bool
   `(let

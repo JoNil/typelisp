@@ -1078,3 +1078,237 @@
         (ci.intern-compat-state-composite-pair-id (&mut state) 77 88)
         reused-pair
         "post-floor structural pair cache works cleanly after poisoned rewind"))))
+
+(define (intern-state-triple-set-mate
+  [left : i64]
+  [middle : i64]
+  [right : i64]
+  [start : i64]) : i64
+  (let
+    [want : i64 (ci.intern-structural-triple-fast-cache-base left middle right)]
+    [candidate : i64 start]
+    (while (!=
+      (ci.intern-structural-triple-fast-cache-base left middle candidate)
+      want)
+      (+= candidate 1))
+    candidate))
+
+;; Verify 2-way triple fast-cache hits/evictions, active find-composite-triple-raw
+;; fast hits on both ways, inactive-session bypass, reset invalidation, and
+;; generic session-key hits/reset.
+(test
+  compiler-intern-two-way-triple-find-and-session-key
+  (let
+    [saved : ci.InternCompatState (ci.intern-compat-state-capture-active)]
+    [active-state : ci.InternCompatState (ci.intern-compat-state-new)]
+    [inactive-state : ci.InternCompatState (ci.intern-compat-state-new)]
+    [left : i64 2027]
+    [middle : i64 3037]
+    [right-a : i64 4001]
+    [right-b : i64
+      (intern-state-triple-set-mate left middle right-a (+ right-a 1))]
+    [right-c : i64
+      (intern-state-triple-set-mate left middle right-a (+ right-b 1))]
+    [triple-base : i64
+      (ci.intern-structural-triple-fast-cache-base left middle right-a)]
+    [_inactive-reset : unit
+      (ci.intern-compat-state-reset! (&mut inactive-state))]
+    [_install : unit (ci.intern-compat-state-install! (& active-state))]
+    [_active-reset : unit (ci.intern-compat-state-reset! (&mut active-state))]
+    [active-session : cis.InternStructuralSessionHandle
+      (intern-identity-test-session (& active-state))]
+    [inactive-session : cis.InternStructuralSessionHandle
+      (intern-identity-test-session (& inactive-state))]
+    ;; Populate two same-set triples on the active session (way 0 and way 1).
+    [t-a : i64
+      (cis.intern-structural-key-raw
+        (cis.intern-structural-session-composite-triple-key
+          active-session
+          left
+          middle
+          right-a))]
+    [t-b : i64
+      (cis.intern-structural-key-raw
+        (cis.intern-structural-session-composite-triple-key
+          active-session
+          left
+          middle
+          right-b))]
+    [triple-addr : u64
+      (__tl-project-field
+        (array-ref ci.intern-active-core 0)
+        active-structural-triple-fast-cache-address)]
+    [way0-ab : i64 (ci.intern-active-i64-ref triple-addr (+ triple-base 3))]
+    [way1-ab : i64 (ci.intern-active-i64-ref triple-addr (+ triple-base 7))]
+    ;; Both ways hit via active find-composite-triple-raw and composite-triple-key.
+    [find-a : i64
+      (cis.intern-structural-session-find-composite-triple-raw
+        active-session
+        left
+        middle
+        right-a)]
+    [find-b : i64
+      (cis.intern-structural-session-find-composite-triple-raw
+        active-session
+        left
+        middle
+        right-b)]
+    ;; Inactive session bypasses the active triple fast-cache cleanly.
+    [inactive-miss-a : i64
+      (cis.intern-structural-session-find-composite-triple-raw
+        inactive-session
+        left
+        middle
+        right-a)]
+    [inactive-t-a : i64
+      (cis.intern-structural-key-raw
+        (cis.intern-structural-session-composite-triple-key
+          inactive-session
+          left
+          middle
+          right-a))]
+    [inactive-find-a : i64
+      (cis.intern-structural-session-find-composite-triple-raw
+        inactive-session
+        left
+        middle
+        right-a)]
+    ;; Third same-set triple evicts oldest way (`t-a`) while keeping `t-b`.
+    [t-c : i64
+      (cis.intern-structural-key-raw
+        (cis.intern-structural-session-composite-triple-key
+          active-session
+          left
+          middle
+          right-c))]
+    [way0-bc : i64 (ci.intern-active-i64-ref triple-addr (+ triple-base 3))]
+    [way1-bc : i64 (ci.intern-active-i64-ref triple-addr (+ triple-base 7))]
+    ;; Evicted `t-a` still resolves via authoritative fallback on find and key.
+    [find-a-after-evict : i64
+      (cis.intern-structural-session-find-composite-triple-raw
+        active-session
+        left
+        middle
+        right-a)]
+    [t-a-rehit : i64
+      (cis.intern-structural-key-raw
+        (cis.intern-structural-session-composite-triple-key
+          active-session
+          left
+          middle
+          right-a))]
+    [len-after-triples : i64
+      (array-ref active-state.structural-table-cell 0).len]
+    ;; Generic session-key hits remain canonical and distinct across kinds.
+    [gen-a : i64
+      (cis.intern-structural-key-raw
+        (cis.intern-structural-session-key
+          active-session
+          (ci.intern-structural-kind-macro-local)
+          11
+          22
+          33))]
+    [gen-a-hit : i64
+      (cis.intern-structural-key-raw
+        (cis.intern-structural-session-key
+          active-session
+          (ci.intern-structural-kind-macro-local)
+          11
+          22
+          33))]
+    [gen-b : i64
+      (cis.intern-structural-key-raw
+        (cis.intern-structural-session-key
+          active-session
+          (ci.intern-structural-kind-arena-phase)
+          11
+          22
+          33))]
+    [len-after-generic : i64
+      (array-ref active-state.structural-table-cell 0).len]
+    ;; Reset invalidates active cache entries and mints fresh distinct ids.
+    [_reset : unit (ci.intern-compat-state-reset! (&mut active-state))]
+    [stale-valid? : bool (cis.intern-structural-session-valid? active-session)]
+    [way0-cleared : i64
+      (ci.intern-active-i64-ref triple-addr (+ triple-base 3))]
+    [way1-cleared : i64
+      (ci.intern-active-i64-ref triple-addr (+ triple-base 7))]
+    [fresh-session : cis.InternStructuralSessionHandle
+      (intern-identity-test-session (& active-state))]
+    [find-a-after-reset : i64
+      (cis.intern-structural-session-find-composite-triple-raw
+        fresh-session
+        left
+        middle
+        right-a)]
+    [gen-a-after-reset : i64
+      (cis.intern-structural-key-raw
+        (cis.intern-structural-session-key
+          fresh-session
+          (ci.intern-structural-kind-macro-local)
+          11
+          22
+          33))]
+    (ci.intern-compat-state-install! (& saved))
+    (test.assert-i64-eq way0-ab t-b "2-way triple way 0 holds newest entry")
+    (test.assert-i64-eq way1-ab t-a "2-way triple way 1 holds previous entry")
+    (test.assert-i64-eq
+      find-a
+      t-a
+      "active find-composite-triple-raw hits way 1")
+    (test.assert-i64-eq
+      find-b
+      t-b
+      "active find-composite-triple-raw hits way 0")
+    (test.assert-i64-eq
+      inactive-miss-a
+      -1
+      "inactive session find bypasses active triple fast-cache on miss")
+    (test.assert-false
+      (= inactive-t-a t-a)
+      "inactive session mints its own distinct triple id")
+    (test.assert-i64-eq
+      inactive-find-a
+      inactive-t-a
+      "inactive session find resolves its own authoritative triple")
+    (test.assert-i64-eq
+      way0-bc
+      t-c
+      "third same-set triple publishes into way 0")
+    (test.assert-i64-eq
+      way1-bc
+      t-b
+      "third same-set triple shifts previous way 0 into way 1")
+    (test.assert-i64-eq
+      find-a-after-evict
+      t-a
+      "evicted triple still resolves through authoritative probe")
+    (test.assert-i64-eq
+      t-a-rehit
+      t-a
+      "re-interning evicted triple returns canonical id")
+    (test.assert-i64-eq
+      len-after-triples
+      3
+      "triple hits and evictions do not duplicate table records")
+    (test.assert-i64-eq
+      gen-a-hit
+      gen-a
+      "generic session-key hit returns canonical id")
+    (test.assert-false
+      (= gen-a gen-b)
+      "generic session-key distinguishes kinds with identical components")
+    (test.assert-i64-eq
+      len-after-generic
+      5
+      "generic session-key hit does not duplicate table records")
+    (test.assert-false stale-valid? "reset invalidates previous active session")
+    (test.assert-i64-eq way0-cleared 0 "reset clears triple fast-cache way 0")
+    (test.assert-i64-eq way1-cleared 0 "reset clears triple fast-cache way 1")
+    (test.assert-i64-eq
+      find-a-after-reset
+      -1
+      "fresh session find misses cleared triple after reset")
+    (test.assert-false
+      (= gen-a-after-reset gen-a)
+      "fresh session generic key mints a new owner id after reset")))
