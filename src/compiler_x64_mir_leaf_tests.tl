@@ -11520,6 +11520,65 @@ no:
             (string.eq (& mir-out) (array-ref wants k))
             "program exit code"))))))
 
+;; C359: only a `je` or `jne` after the `test` of a register known to hold 0
+;; or 1 is decided by it. The copy of the branch of `join` that `entry` takes
+;; with `%3` set to 10 still tests it for its `jle`: 10 is not `<= 0`, though
+;; it equals `jle`'s condition code less 4.
+(test
+  mir-known-test-leaves-other-branches-alone
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "function @ks(x=%0:i64, y=%1:i64) -> i64 vars 8 {
+entry:
+  %2 = lt %0, %1 : i64
+  branch %2, join, b
+b:
+  %5 = mul %0, %1 : i64
+  jump join
+join:
+  %3 = phi [10, entry], [%5, b] : i64
+  %4 = le %3, 0 : i64
+  branch %4, yes, no
+yes:
+  %6 = add %3, 3 : i64
+  return %6
+no:
+  %7 = sub %3, 7 : i64
+  return %7
+}"]
+    [u (ir-unit (& text) (be_state.CompilerBackendTarget.Linux) 2 true)]
+    [bodies
+      (array
+        "entry:\n  %0 = call ks(0, 1) : i64\n  return %0"
+        "entry:\n  %0 = call ks(5, 1) : i64\n  return %0")]
+    [wants (array "3|" "254|")]
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "ks" mir_obj.mir-op-test-rr)
+      2
+      "the copy of the branch keeps its test")
+    (for [k (iterator.range 0 2)]
+      (let
+        [mir-out (ir-build-run (& text) (array-ref bodies k) true)]
+        [txt-out (ir-build-run (& text) (array-ref bodies k) false)]
+        (test.assert-true
+          (string.eq (& mir-out) (& txt-out))
+          "the program must match the legacy exit code")
+        (when
+          (cfg linux true false)
+          (test.assert-true
+            (string.eq (& mir-out) (array-ref wants k))
+            "program exit code")))))
+  (assert-runs-like-legacy
+    "(import stdlib.io as io)
+(define (pick-s [j : i64] [n : i64]) : i64
+  (let [s : i64 (if (< j n) 10 (* j n))] (if (<= s 0) (+ s 3) (- s 7))))
+(define (main) : i64
+  (let [a : i64 (io.arg-count)]
+    (bit-and (+ (pick-s 0 a) (* 16 (pick-s 5 a))) 255)))
+"
+    "227|"))
+
 ;; C359: each `% 1000000007` of `mg_run` multiplies by the same 64-bit magic.
 ;; Its dividend is in %rax, so the magic goes to a scratch register that the
 ;; multiply leaves alone, and the next site finds it there: one `movabs`.

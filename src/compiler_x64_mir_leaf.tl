@@ -8549,9 +8549,9 @@
             (!= (bit-and kmask (shl 1 s1)) 0)
             (< (+ i 1) end)
             (= (cast (array-ref b.instrs.slots (+ i 1)).op : i64) mo.mir-op-jcc)
-            (=
-              (array-ref kval s1)
-              (- (cast (array-ref b.instrs.slots (+ i 1)).cc : i64) 4)))]
+            (let
+              [cc : i64 (cast (array-ref b.instrs.slots (+ i 1)).cc : i64)]
+              (and (or (= cc 4) (= cc 5)) (= (array-ref kval s1) (- cc 4)))))]
         [drop : bool
           (or
             kn?
@@ -9766,9 +9766,11 @@
                 [(not wrapped?) sink?]
                 [(= bi entry) 3]
                 [(> (array-ref group bi) 0) (+ 4 sink?)]
-                [(match (& (array-ref ins.slots (- ins.len 1)))
-                    [(Jump t) (= (lbl-of lbls t) entry)]
-                    [_ false])
+                [(and
+                    (> bi 0)
+                    (match (& (array-ref ins.slots (- ins.len 1)))
+                      [(Jump t) (= (lbl-of lbls t) entry)]
+                      [_ false]))
                   2]
                 [else sink?])
               pass)
