@@ -4244,7 +4244,7 @@
 (define opt-dce-no-mirror : (__tl_dyn-array i32)
   (__tl_make-array i32 0))
 
-;; DryRun and InPlace never access the output array.
+;; InPlace never accesses the output array.
 (define opt-dce-no-out : (__tl_dyn-array ir.CompilerIrInstr)
   (__tl_make-array ir.CompilerIrInstr 0))
 
@@ -4252,22 +4252,31 @@
   (unsafe
     (ptr-read (ptr-addr-of opt-dce-no-mirror))))
 
-;; A dry run rewrites the real IR while walking copied counts. Retarget the
-;; same uses in the mirror so the next sweep sees counts for the rewritten IR.
+(defenum OptDceStep
+  (Dead)
+  (Keep)
+  (Replaced ir.CompilerIrInstr))
+
+;; Retarget uses for a fused instruction without mutating the input sequence.
+;; Returns Dead (after retiring the replacement's uses) if `dst` itself became dead.
+(define (opt-dce-finish-rewrite!
+  [items : (&mut (__tl_dyn-array i32))]
+  [dst : i64]
+  [next : ir.CompilerIrInstr]) : OptDceStep
+  (if (opt-used-array-contains items dst)
+    (Replaced next)
+    (begin
+      (opt-remove-instr-uses! items (& next))
+      (Dead))))
+
 (define (opt-dce-rewrite!
   [items : (&mut (__tl_dyn-array i32))]
-  [mirror : (&mut (__tl_dyn-array i32))]
-  [slots : (&mut (__tl_dyn-array ir.CompilerIrInstr))]
-  [index : i64]
+  [dst : i64]
   [retired : i64]
-  [next : ir.CompilerIrInstr]) : unit
+  [next : ir.CompilerIrInstr]) : OptDceStep
   (opt-used-array-dec items retired)
   (opt-add-instr-uses! items (& next))
-  (when
-    (> (array-length mirror) 0)
-    (opt-used-array-dec mirror retired)
-    (opt-add-instr-uses! mirror (& next)))
-  (set! (array-ref slots index) next))
+  (opt-dce-finish-rewrite! items dst next))
 
 ;; Bit width of a scalar type `rotr` admits: unsigned 32- and 64-bit, where
 ;; `shr` is logical and the backend has a `ror` of that width. Otherwise 0.
@@ -4368,13 +4377,13 @@
 ;; (either operand order). The backward sweep then finds both shifts dead.
 (define (opt-rotate-fuse!
   [items : (&mut (__tl_dyn-array i32))]
-  [mirror : (&mut (__tl_dyn-array i32))]
-  [slots : (&mut (__tl_dyn-array ir.CompilerIrInstr))]
+  [slots : (& (__tl_dyn-array ir.CompilerIrInstr))]
   [index : i64]
   [dst : i64]
   [lhs : (& ir.CompilerIrValue)]
   [rhs : (& ir.CompilerIrValue)]
-  [ty : (& ast.AstType)]) : unit
+  [ty : (& ast.AstType)]
+  [probe? : bool]) : OptDceStep
   (let
     [width : i64 (opt-rotate-width ty)]
     (when
@@ -4397,20 +4406,26 @@
                             (= source other)
                             (= count other-count)
                             (not (= left-shr? right-shr?)))
+                          (when
+                            probe?
+                            (return
+                              (Replaced (Jump (ir.compiler-ir-label-none)))))
                           (opt-rotate-recount! items left right source)
-                          (opt-rotate-recount! mirror left right source)
-                          (set!
-                            (array-ref slots index)
-                            (ir.ir-binop
+                          (return
+                            (opt-dce-finish-rewrite!
+                              items
                               dst
-                              (Rotr)
-                              (Var source)
-                              (I64 count)
-                              (deref ty))))]
+                              (ir.ir-binop
+                                dst
+                                (Rotr)
+                                (Var source)
+                                (I64 count)
+                                (deref ty)))))]
                       [(No) unit])]
                   [(No) unit]))]
             [_ unit])]
-        [_ unit]))))
+        [_ unit]))
+    (Keep)))
 
 ;; --- three-input bitwise function fold (bitfold) -----------------------------
 ;;
@@ -4919,62 +4934,72 @@
 ;; state and only ever feeds its result var, so when that var is unused the
 ;; whole computation is dead. These arms drop the dead length-load/address chain
 ;; that bounds-check elimination strands once a check is proven redundant.
-(define (opt-dce-dead-array?
+(define (opt-dce-step!
   [items : (&mut (__tl_dyn-array i32))]
-  [mirror : (&mut (__tl_dyn-array i32))]
-  [slots : (&mut (__tl_dyn-array ir.CompilerIrInstr))]
+  [slots : (& (__tl_dyn-array ir.CompilerIrInstr))]
   [count : i64]
-  [index : i64]) : bool
+  [index : i64]
+  [probe? : bool]) : OptDceStep
   (let
     [fuse? : bool false]
-    (match (& (array-ref slots index))
-      [(Alloc dst _)
-        (return
+    [dead? : bool
+      (match (& (array-ref slots index))
+        [(Alloc dst _)
           (and
             (not (opt-used-array-contains items dst))
             (not
               (or
                 (opt-array-prev-adjacent-alloc? slots index dst)
-                (opt-array-next-adjacent-alloc? slots count index dst)))))]
-      [(or (Mov dst _ _) (AddrOf dst _ _) (Gep dst _ _ _) (Cast dst _ _ _)
-           (Load dst _ _) (Phi dst _ _) (LaneId dst _ _) (Splat dst _ _ _)
-           (VectorReduce dst _ _ _ _) (MaskBinOp dst _ _ _ _) (MaskNot dst _ _)
-           (MaskReduce dst _ _ _) (TailMask dst _ _ _) (Pack dst _ _)
-           (Word dst _ _ _))
-        (return (not (opt-used-array-contains items dst)))]
-      [(BinOp dst op lhs rhs ty)
-        (unless
-          (opt-used-array-contains items dst)
-          (return (not (opt-dce-binop-traps? op rhs ty))))
-        (match op
-          [(BitOr) (set! fuse? true)]
-          [_
-            (when
-              (and
-                (> index 0)
-                (match rhs
-                  [(I64 _) true]
-                  [_ false]))
-              (match lhs
-                [(Var v) (when (= (array-ref items v) 1) (set! fuse? true))]
-                [_ unit]))])]
-      [(UnOp dst (Not) (Var v) _)
-        (unless (opt-used-array-contains items dst) (return true))
-        (when (and (> index 0) (= (array-ref items v) 1)) (set! fuse? true))]
-      [(UnOp dst _ _ _) (return (not (opt-used-array-contains items dst)))]
-      [(VectorBinOp p) (return (not (opt-used-array-contains items p.dst)))]
-      [(VectorUnOp p) (return (not (opt-used-array-contains items p.dst)))]
-      [(VectorPrefix p) (return (not (opt-used-array-contains items p.dst)))]
-      [(VectorCompare p) (return (not (opt-used-array-contains items p.dst)))]
-      [(Select p) (return (not (opt-used-array-contains items p.dst)))]
-      [(FloatMulAdd p) (return (not (opt-used-array-contains items p.dst)))]
-      [_ (return false)])
-    (unless fuse? (return false))
+                (opt-array-next-adjacent-alloc? slots count index dst))))]
+        [(or (Mov dst _ _) (AddrOf dst _ _) (Gep dst _ _ _) (Cast dst _ _ _)
+             (Load dst _ _) (Phi dst _ _) (LaneId dst _ _) (Splat dst _ _ _)
+             (VectorReduce dst _ _ _ _) (MaskBinOp dst _ _ _ _)
+             (MaskNot dst _ _) (MaskReduce dst _ _ _) (TailMask dst _ _ _)
+             (Pack dst _ _) (Word dst _ _ _))
+          (not (opt-used-array-contains items dst))]
+        [(BinOp dst op lhs rhs ty)
+          (if (not (opt-used-array-contains items dst))
+            (not (opt-dce-binop-traps? op rhs ty))
+            (begin
+              (match op
+                [(BitOr) (set! fuse? true)]
+                [_
+                  (when
+                    (and
+                      (> index 0)
+                      (match rhs
+                        [(I64 _) true]
+                        [_ false]))
+                    (match lhs
+                      [(Var v)
+                        (when (= (array-ref items v) 1) (set! fuse? true))]
+                      [_ unit]))])
+              false))]
+        [(UnOp dst (Not) (Var v) _)
+          (if (not (opt-used-array-contains items dst))
+            true
+            (begin
+              (when
+                (and (> index 0) (= (array-ref items v) 1))
+                (set! fuse? true))
+              false))]
+        [(UnOp dst _ _ _) (not (opt-used-array-contains items dst))]
+        [(VectorBinOp p) (not (opt-used-array-contains items p.dst))]
+        [(VectorUnOp p) (not (opt-used-array-contains items p.dst))]
+        [(VectorPrefix p) (not (opt-used-array-contains items p.dst))]
+        [(VectorCompare p) (not (opt-used-array-contains items p.dst))]
+        [(Select p) (not (opt-used-array-contains items p.dst))]
+        [(FloatMulAdd p) (not (opt-used-array-contains items p.dst))]
+        [_ false])]
+    (when
+      dead?
+      (unless probe? (opt-remove-instr-uses! items (& (array-ref slots index))))
+      (return (Dead)))
+    (unless fuse? (return (Keep)))
     (match (owned_view.compiler-owned-reference-shared-view
       (& (array-ref slots index)))
       [(BinOp dst (BitOr) lhs rhs ty)
-        (opt-rotate-fuse! items mirror slots index dst lhs rhs (& (ir-ty ty)))
-        (not (opt-used-array-contains items dst))]
+        (opt-rotate-fuse! items slots index dst lhs rhs (& (ir-ty ty)) probe?)]
       [(BinOp dst op (Var and-var) (I64 cmp-const) ty)
         (let
           [zero? : bool (= cmp-const 0)]
@@ -5004,28 +5029,29 @@
                       (match (& mask)
                         [(I64 n) (= n cmp-const)]
                         [_ false])))
+                  (when
+                    probe?
+                    (return (Replaced (Jump (ir.compiler-ir-label-none)))))
                   (let
                     [eq? : bool
                       (if zero?
                         (or (= tag 7) (= tag 10))
                         (= tag 8))]
-                    (opt-dce-rewrite!
-                      items
-                      mirror
-                      slots
-                      index
-                      and-var
-                      (BinOp
+                    (return
+                      (opt-dce-rewrite!
+                        items
                         dst
-                        (if eq?
-                          (BitTestEq)
-                          (BitTestNe))
-                        value
-                        mask
-                        ty))
-                    (return (not (opt-used-array-contains items dst)))))]
+                        and-var
+                        (BinOp
+                          dst
+                          (if eq?
+                            (BitTestEq)
+                            (BitTestNe))
+                          value
+                          mask
+                          ty)))))]
               [_ unit])))
-        false]
+        (Keep)]
       [(UnOp dst (Not) (Var cmp-var) _)
         (match (ir.compiler-ir-instr-scalar-fact
           (owned_view.compiler-owned-reference-shared-view
@@ -5036,34 +5062,36 @@
                 (= actual cmp-var)
                 (opt-invertible-compare-op? cmp-op)
                 (not (opt-float-type? (& cmp-ty))))
-              (opt-dce-rewrite!
-                items
-                mirror
-                slots
-                index
-                cmp-var
-                (ir.ir-binop
+              (when
+                probe?
+                (return (Replaced (Jump (ir.compiler-ir-label-none)))))
+              (return
+                (opt-dce-rewrite!
+                  items
                   dst
-                  (opt-invert-compare-op cmp-op)
-                  cmp-lhs
-                  cmp-rhs
-                  cmp-ty))
-              (return (not (opt-used-array-contains items dst))))]
+                  cmp-var
+                  (ir.ir-binop
+                    dst
+                    (opt-invert-compare-op cmp-op)
+                    cmp-lhs
+                    cmp-rhs
+                    cmp-ty))))]
           [_ unit])
-        false]
-      [_ false])))
+        (Keep)]
+      [_ (Keep)])))
 
 (define (opt-instr-dead-array?
   [items : (__tl_dyn-array i32)]
-  [mirror : (__tl_dyn-array i32)]
+  [_mirror : (__tl_dyn-array i32)]
   [slots : (__tl_dyn-array ir.CompilerIrInstr)]
   [count : i64]
   [index : i64]
   [_instr : (& ir.CompilerIrInstr)]) : bool
-  (opt-dce-dead-array? (&mut items) (&mut mirror) (&mut slots) count index))
+  (match (opt-dce-step! (&mut items) (& slots) count index true)
+    [(Dead) true]
+    [_ false]))
 
 (defenum OptDceKeep
-  (DryRun)
   (InPlace)
   (Copy)
   (Escape ast.AstNodePoolContext))
@@ -5085,7 +5113,6 @@
 ;; Survivors fill a suffix, then slide down to index zero in their original order.
 (define (opt-dce-sweep!
   [items : (&mut (__tl_dyn-array i32))]
-  [mirror : (&mut (__tl_dyn-array i32))]
   [slots : (&mut (__tl_dyn-array ir.CompilerIrInstr))]
   [count : i64]
   [out : (&mut (__tl_dyn-array ir.CompilerIrInstr))]
@@ -5094,12 +5121,10 @@
     [index : i64 (- count 1)]
     [write : i64 index]
     (while (>= index 0)
-      (if (opt-dce-dead-array? items mirror slots count index)
-        (opt-remove-instr-uses! items (& (array-ref slots index)))
-        (begin
-          ;; The deadness query can rewrite slots[index].
+      (match (opt-dce-step! items slots count index false)
+        [(Dead) unit]
+        [(Keep)
           (match keep
-            [(DryRun) unit]
             [(InPlace)
               (unless
                 (= write index)
@@ -5117,13 +5142,21 @@
               (set!
                 (array-ref out write)
                 (ir.compiler-ir-clone-instr-at pools slots index))])
-          (-= write 1)))
+          (-= write 1)]
+        [(Replaced next)
+          (match keep
+            [(InPlace) (set! (array-ref slots write) next)]
+            [(Copy) (set! (array-ref out write) next)]
+            [(Escape pools)
+              (set!
+                (array-ref out write)
+                (ir.compiler-ir-clone-instr pools next))])
+          (-= write 1)])
       (-= index 1))
     (let
       [start : i64 (+ write 1)]
       [live : i64 (- count start)]
       (match keep
-        [(DryRun) unit]
         [(InPlace) (opt-dce-compact! slots start live)]
         [_ (opt-dce-compact! out start live)])
       live)))
@@ -5136,13 +5169,7 @@
     [out : (__tl_dyn-array ir.CompilerIrInstr)
       (__tl_make-array ir.CompilerIrInstr instrs.len)]
     [live : i64
-      (opt-dce-sweep!
-        items
-        (&mut opt-dce-no-mirror)
-        (&mut instrs.slots)
-        instrs.len
-        (&mut out)
-        keep)]
+      (opt-dce-sweep! items (&mut instrs.slots) instrs.len (&mut out) keep)]
     (ir.CompilerIrInstrSeq out live)))
 
 (define (opt-dce-copy-blocks
@@ -5198,19 +5225,19 @@
       (let
         [index : i64 (- seq.len 1)]
         (while (>= index 0)
-          (match (ir.compiler-ir-block-seq-ref seq index)
+          (match (ir.compiler-ir-block-seq-borrow seq index)
             [(Block _ instrs)
               (let
                 [at : i64 (- instrs.len 1)]
                 (while (>= at 0)
-                  (when
-                    (opt-dce-dead-array?
-                      mirror
-                      (&mut opt-dce-no-mirror)
-                      (&mut instrs.slots)
-                      instrs.len
-                      at)
-                    (return true))
+                  (match (opt-dce-step!
+                    mirror
+                    (& instrs.slots)
+                    instrs.len
+                    at
+                    true)
+                    [(Keep) unit]
+                    [_ (return true)])
                   (-= at 1)))])
           (-= index 1)))
       false]))
@@ -5252,7 +5279,6 @@
     instrs.len
     (opt-dce-sweep!
       items
-      (&mut opt-dce-no-mirror)
       (&mut instrs.slots)
       instrs.len
       (&mut opt-dce-no-out)

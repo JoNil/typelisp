@@ -115082,3 +115082,208 @@ other:
       (cast (array-ref index.succs.edges 1) : i64)
       1
       "fallthrough to next block recorded when last instr is non-terminator")))
+
+(define (c361-first-block-instr-at
+  [func : (& ir.CompilerIrFunction)]
+  [slot : i64]) : ir.CompilerIrInstr
+  (match func
+    [(Function _ _ _ _ blocks _ _)
+      (match blocks
+        [(Array seq)
+          (match (ir.compiler-ir-block-seq-borrow seq 0)
+            [(Block _ instrs) (ir.compiler-ir-instr-seq-ref instrs slot)])])]))
+
+(define (c361-first-block-instr-count [func : (& ir.CompilerIrFunction)]) : i64
+  (match func
+    [(Function _ _ _ _ blocks _ _)
+      (match blocks
+        [(Array seq)
+          (match (ir.compiler-ir-block-seq-borrow seq 0)
+            [(Block _ instrs) instrs.len])])]))
+
+(test
+  c361-level1-dce-fusion-preserves-borrowed-input-slots
+  ;; `opt-cfg-simplify-blocks-in-place` returns untouched blocks sharing the
+  ;; caller's borrowed `(& func)` instruction slots. Level-1 DCE (both `Copy`
+  ;; and `Escape` modes) and fixpoint DCE must emit fused instructions into
+  ;; fresh output slots without mutating `(& func)` in place.
+  (let
+    [pools : ast.AstNodePoolContext (ast.ast-node-pool-reader-context-current)]
+    [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    ;; 1) Compare + UnOp Not fusion: slots[1] must remain UnOp Not.
+    (let
+      [not-func : ir.CompilerIrFunction
+        (Function
+          (opt-test-symbol "c361_dce_not_cow")
+          (irt.params "a=%0:i64, b=%1:i64")
+          (Bool)
+          4
+          (irt.blocks
+            "entry:
+               %2 = lt %0, %1 : i64
+               %3 = not %2 : bool
+               return %3")
+          Ordinary
+          false)]
+      [not-before : String (opt-test-render-func (& not-func))]
+      [not-copy : ir.CompilerIrFunction
+        (opt.optimize-function-level1-with-summaries
+          pools
+          tsb
+          (& not-func)
+          (opt.opt-program-summaries-empty))]
+      [not-scratch : i64 (arena.tl_arena_make)]
+      [not-summaries : opt.OptProgramSummaries
+        (opt.opt-program-summaries-empty)]
+      [not-escape : ir.CompilerIrFunction
+        (opt.optimize-function-level1-escaping-with-summaries
+          pools
+          tsb
+          (& not-func)
+          not-scratch
+          (& not-summaries))]
+      (unsafe
+        (arena.tl_arena_destroy not-scratch))
+      (test.assert-true
+        (match (c361-first-block-instr-at (& not-func) 1)
+          [(UnOp 3 (Not) (Var 2) _) true]
+          [_ false])
+        "borrowed input slots[1] must stay UnOp Not after level1 Copy and Escape DCE")
+      (test.assert-true
+        (string.eq (opt-test-render-func (& not-func)) not-before)
+        "borrowed input function render must be unchanged after level1 Not fusion")
+      (test.assert-i64-eq
+        (c361-first-block-instr-count (& not-copy))
+        2
+        "level1 Copy DCE must fuse lt+not and drop dead lt")
+      (test.assert-true
+        (match (c361-first-block-instr-at (& not-copy) 0)
+          [(BinOp 3 (Ge) (Var 0) (Var 1) _) true]
+          [_ false])
+        "level1 Copy DCE output must contain fused Ge")
+      (test.assert-true
+        (opt.opt-function-eq tsb (& not-copy) (& not-escape))
+        "level1 Escape DCE output must match Copy DCE output for Not fusion")
+      (match (& not-func)
+        [(Function _ _ _ frame blocks _ _)
+          (let
+            [fixed : ir.CompilerIrBlockList
+              (opt.opt-dce-block-list-array-fixpoint frame blocks 4)]
+            (test.assert-true
+              (match (c361-first-block-instr-at (& not-func) 1)
+                [(UnOp 3 (Not) (Var 2) _) true]
+                [_ false])
+              "fixpoint DCE probe+copy must leave borrowed input slots[1] as UnOp Not")
+            (test.assert-i64-eq
+              (ir.compiler-ir-block-list-instruction-count (& fixed))
+              2
+              "fixpoint DCE must still fuse lt+not into fresh output"))]))
+    ;; 2) BitAnd + Eq 0 fusion: slots[1] must remain BinOp Eq.
+    (let
+      [bit-func : ir.CompilerIrFunction
+        (Function
+          (opt-test-symbol "c361_dce_bitand_cow")
+          (irt.params "x=%0:i64")
+          (Bool)
+          3
+          (irt.blocks
+            "entry:
+               %1 = bit_and %0, 8 : i64
+               %2 = eq %1, 0 : i64
+               return %2")
+          Ordinary
+          false)]
+      [bit-before : String (opt-test-render-func (& bit-func))]
+      [bit-copy : ir.CompilerIrFunction
+        (opt.optimize-function-level1-with-summaries
+          pools
+          tsb
+          (& bit-func)
+          (opt.opt-program-summaries-empty))]
+      [bit-scratch : i64 (arena.tl_arena_make)]
+      [bit-summaries : opt.OptProgramSummaries
+        (opt.opt-program-summaries-empty)]
+      [bit-escape : ir.CompilerIrFunction
+        (opt.optimize-function-level1-escaping-with-summaries
+          pools
+          tsb
+          (& bit-func)
+          bit-scratch
+          (& bit-summaries))]
+      (unsafe
+        (arena.tl_arena_destroy bit-scratch))
+      (test.assert-true
+        (match (c361-first-block-instr-at (& bit-func) 1)
+          [(BinOp 2 (Eq) (Var 1) (I64 0) _) true]
+          [_ false])
+        "borrowed input slots[1] must stay BinOp Eq after level1 BitTestEq fusion")
+      (test.assert-true
+        (string.eq (opt-test-render-func (& bit-func)) bit-before)
+        "borrowed input function render must be unchanged after level1 BitTestEq fusion")
+      (test.assert-i64-eq
+        (c361-first-block-instr-count (& bit-copy))
+        2
+        "level1 Copy DCE must fuse bit_and+eq into BitTestEq")
+      (test.assert-true
+        (match (c361-first-block-instr-at (& bit-copy) 0)
+          [(BinOp 2 (BitTestEq) (Var 0) (I64 8) _) true]
+          [_ false])
+        "level1 Copy DCE output must contain fused BitTestEq")
+      (test.assert-true
+        (opt.opt-function-eq tsb (& bit-copy) (& bit-escape))
+        "level1 Escape DCE output must match Copy DCE output for BitTestEq fusion"))
+    ;; 3) Shr/Shl + BitOr rotate fusion: slots[2] must remain BinOp BitOr.
+    (let
+      [rot-func : ir.CompilerIrFunction
+        (Function
+          (opt-test-symbol "c361_dce_rotate_cow")
+          (irt.params "x=%0:u64")
+          (U64)
+          4
+          (irt.blocks
+            "entry:
+               %1 = shr %0, 5 : u64
+               %2 = shl %0, 59 : u64
+               %3 = bit_or %1, %2 : u64
+               return %3")
+          Ordinary
+          false)]
+      [rot-before : String (opt-test-render-func (& rot-func))]
+      [rot-copy : ir.CompilerIrFunction
+        (opt.optimize-function-level1-with-summaries
+          pools
+          tsb
+          (& rot-func)
+          (opt.opt-program-summaries-empty))]
+      [rot-scratch : i64 (arena.tl_arena_make)]
+      [rot-summaries : opt.OptProgramSummaries
+        (opt.opt-program-summaries-empty)]
+      [rot-escape : ir.CompilerIrFunction
+        (opt.optimize-function-level1-escaping-with-summaries
+          pools
+          tsb
+          (& rot-func)
+          rot-scratch
+          (& rot-summaries))]
+      (unsafe
+        (arena.tl_arena_destroy rot-scratch))
+      (test.assert-true
+        (match (c361-first-block-instr-at (& rot-func) 2)
+          [(BinOp 3 (BitOr) (Var 1) (Var 2) _) true]
+          [_ false])
+        "borrowed input slots[2] must stay BinOp BitOr after level1 Rotr fusion")
+      (test.assert-true
+        (string.eq (opt-test-render-func (& rot-func)) rot-before)
+        "borrowed input function render must be unchanged after level1 Rotr fusion")
+      (test.assert-i64-eq
+        (c361-first-block-instr-count (& rot-copy))
+        2
+        "level1 Copy DCE must fuse shr/shl+bit_or into Rotr")
+      (test.assert-true
+        (match (c361-first-block-instr-at (& rot-copy) 0)
+          [(BinOp 3 (Rotr) (Var 0) (I64 5) _) true]
+          [_ false])
+        "level1 Copy DCE output must contain fused Rotr")
+      (test.assert-true
+        (opt.opt-function-eq tsb (& rot-copy) (& rot-escape))
+        "level1 Escape DCE output must match Copy DCE output for Rotr fusion"))))
