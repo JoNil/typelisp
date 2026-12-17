@@ -5797,6 +5797,79 @@ no:
               "testq %rax, %rax\n    cmovne "))
           "only a proven boolean call result can use a dword test")))))
 
+;; The backend replaces this literal-returning body and both calls with a
+;; qword load. A value of 2^32 must still take the true arm.
+(define (inline-load-condition-ok? [caller : (& str)] [condition : (& str)]) : bool
+  (let
+    [program
+      (irt.program
+        "function @stdlib.runtime/atomic-i64-load-ptr(ptr=%0:(Ptr i64)) -> bool vars 1 {
+entry:
+  return true
+}
+function @load_branch(ptr=%0:(Ptr i64)) -> i64 vars 2 {
+entry:
+  %1 = call stdlib.runtime/atomic-i64-load-ptr(%0) : bool
+  branch %1, yes, no
+yes:
+  return 44
+no:
+  return 11
+}
+function @load_select(ptr=%0:(Ptr i64)) -> i64 vars 3 {
+entry:
+  %1 = call stdlib.runtime/atomic-i64-load-ptr(%0) : bool
+  %2 = select %1, 44, 11 lanes 0 : i64
+  return %2
+}")]
+    [spans (ir.compiler-source-spans-empty)]
+    (for [t (iterator.range 0 2)]
+      (let
+        [state
+          (be_state.compiler-backend-state-new
+            (ci.intern-compat-state-capture-active))]
+        [target : be_state.CompilerBackendTarget
+          (if (= t 0)
+            (Linux)
+            (Windows))]
+        (be_state.compiler-backend-state-set-scalar-registers-enabled!
+          state
+          true)
+        (match (compiler-backend-test-emit-program-with-state
+          state
+          target
+          (& program)
+          (& spans)
+          false)
+          [(Err _) (return false)]
+          [(Ok asm)
+            (let
+              [body
+                (compiler-backend-asm-function-body asm (string.copy caller))]
+              (unless
+                (asm-has?
+                  body
+                  (if (= t 0)
+                    "movq (%rdi), %rax"
+                    "movq (%rcx), %rax")
+                  condition)
+                (return false)))])))
+    true))
+
+(test
+  backend-bool-call-inline-load-branch
+  (test.assert-true
+    (inline-load-condition-ok? "_tl_load_branch" "testq %rax, %rax\n    j")
+    "branch must test all bits of the inline load"))
+
+(test
+  backend-bool-call-inline-load-select
+  (test.assert-true
+    (inline-load-condition-ok?
+      "_tl_load_select"
+      "testq %rax, %rax\n    cmovne ")
+    "select must test all bits of the inline load"))
+
 (define (compiler-backend-flags-reuse-edge-asm [source : String]) : String
   (let
     [state : be_state.CompilerBackendState

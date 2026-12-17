@@ -919,12 +919,14 @@
 ;; Raw IR can declare a Bool result without clearing the high bits. Only
 ;; literals and the immediately preceding comparison prove a 0/1 return.
 (define (normalized-bool-return?
-  [index : be_state.CompilerBackendProgramIndex]
+  [pi : be_state.CompilerBackendProgramIndex]
   [fn : (& compiler_ir_types.CompilerIrFunction)]) : bool
   (match fn
     [(Function name _ (Bool) _ blocks (Ordinary) _)
       (when
-        (be_operand.compiler-backend-index-extern-references? index name)
+        (or
+          (be_operand.compiler-backend-index-extern-references? pi name)
+          (not (string.eq (compiler-backend-inline-memory-helper pi name) "")))
         (return false))
       (let
         [seen : bool false]
