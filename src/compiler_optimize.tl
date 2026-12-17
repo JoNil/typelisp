@@ -120277,7 +120277,7 @@
           large-scale?
           (not absorbable?)
           (> summary.non-trap-call-count 0)
-          (> body-cost 8)
+          (or (> body-cost 8) (> summary.non-trap-call-count 1))
           (not (opt-inline-bounds-loop-site-in-loop?)))
         (return false))
       (when

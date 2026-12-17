@@ -105717,6 +105717,96 @@ i0.cont:
         (opt.opt-inline-caller-walk-unpublish!)
         (opt.opt-inline-callee-summaries-reset!))]))
 
+(test
+  inline-icache-scale-tiny-multi-call
+  ;; Walk just the caller so the equal-cost wrappers keep their original bodies.
+  (match (irt.program
+    "function @caller(x=%0:i64) -> i64 vars 7 {
+     entry:
+       %1 = call twice(%0) : i64
+       %2 = call once(%1) : i64
+       %3 = call unique(%2) : i64
+       jump loop
+     loop:
+       %4 = phi [%3, entry], [%5, loop] : i64
+       %5 = call twice(%4) : i64
+       %6 = gt %5, 0 : i64
+       branch %6, loop, done
+     done:
+       return %5
+     }
+     function @twice(x=%0:i64) -> i64 vars 3 {
+     entry:
+       %1 = call once(%0) : i64
+       %2 = call once(%1) : i64
+       return %2
+     }
+     function @unique(x=%0:i64) -> i64 vars 3 {
+     entry:
+       %1 = call once(%0) : i64
+       %2 = call once(%1) : i64
+       return %2
+     }
+     function @once(x=%0:i64) -> i64 vars 3 {
+     entry:
+       %1 = add %0, 1 : i64
+       %2 = call leaf(%1) : i64
+       return %2
+     }
+     function @leaf(x=%0:i64) -> i64 vars 1 {
+     entry:
+       return %0
+     }")
+    [(Program _ functions _ _)
+      (let
+        [program (opt.opt-program-index-build (& functions))]
+        [census
+          (opt.opt-inline-census-build (& program.functions) (& functions))]
+        [spans (ir.compiler-source-spans-empty)]
+        [armed? opt.opt-inline-checked-active?]
+        (for [scale (iterator.range 3 5)]
+          (opt.opt-inline-checked-set-active! false)
+          (opt.opt-inline-callee-summaries-freeze! (& program.functions))
+          (opt.opt-inline-static-set-program-instrs! (* scale 65536))
+          (let
+            [result
+              (opt.opt-inline-function-with-spans
+                (ast.ast-node-pool-reader-type-segment-bases)
+                (ir.compiler-ir-function-seq-borrow (& functions) 0)
+                (opt.OptInlineSpanInputs
+                  (& program.functions)
+                  (& census)
+                  (& program.scc)
+                  (& spans))
+                (array-ref program.scc.scc-of 0)
+                (ir.compiler-source-spans-empty))]
+            (opt.opt-inline-caller-walk-unpublish!)
+            (opt.opt-inline-callee-summaries-reset!)
+            (opt.opt-inline-checked-set-active! armed?)
+            (match (& result.function)
+              [(Function _ _ _ _ blocks _ _)
+                (match (ir.compiler-ir-block-list-view blocks)
+                  [(slice (Block _ entry) (Block _ loop) _)
+                    (test.assert-i64-eq
+                      (opt-count-direct-call-name-instr-seq entry "twice")
+                      (if (= scale 4)
+                        1
+                        0)
+                      "only scale>=4 keeps a shared two-call wrapper outside a loop")
+                    (test.assert-i64-eq
+                      (opt-count-direct-call-name-instr-seq loop "twice")
+                      0
+                      "the same wrapper still inlines in a loop")
+                    (test.assert-i64-eq
+                      (opt-count-direct-call-name-instr-seq entry "unique")
+                      0
+                      "a single-reference two-call wrapper still inlines")
+                    (test.assert-i64-eq
+                      (opt-count-direct-call-name-instr-seq entry "leaf")
+                      1
+                      "a shared one-call wrapper still inlines")]
+                  [_ (test.assert-true false "expected entry, loop and exit")])]))))]))
+
 ;; --- c290 optimizer tests (Items 1-5 + soundness negatives + --verify-ir) ---
 (test
   c290-extern-tl-alloc-resolution
