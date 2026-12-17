@@ -7266,12 +7266,60 @@
                   [else (set! (array-ref remap v) -1)])))
             remap]))]))
 
+;; Whether the text backend's cold-call split applies to `func`: its one call,
+;; alone before a jump, clobbers every caller-saved GP register. A callee whose
+;; IPRA mask spares some already keeps those values in their registers.
+(define (cold-call-split?
+  [bases : i64]
+  [fa : abi.CompilerRegTargetAbi]
+  [func : (& ir.CompilerIrFunction)]) : bool
+  (match func
+    [(Function _ _ _ _ (Array seq) _ _)
+      (match (regalloc.compiler-reg-cold-call-find-candidate bases seq)
+        [(Candidate cb _)
+          (match (& (array-ref seq.slots cb))
+            [(Block _ instrs)
+              (match (& (array-ref instrs.slots 0))
+                [(Call _ name args ty)
+                  (=
+                    (bit-and
+                      (regalloc.compiler-reg-ipra-call-clobber-packed
+                        fa
+                        name
+                        args
+                        (& (ir-ty ty)))
+                      caller-gp-mask)
+                    caller-gp-mask)]
+                [_ false])])]
+        [_ false])]))
+
+;; As on the text backend, the GP values live through such a call before a loop
+;; are carried in stack-only temps on that call's edge alone, so the bypass
+;; path keeps them in caller-saved registers.
 (define (plan-o2
   [bases : i64]
   [fn-abi : abi.CompilerRegTargetAbi]
   [st : bs.CompilerBackendState]
   [pi : bs.CompilerBackendProgramIndex]
   [func : (& ir.CompilerIrFunction)]
+  [color? : bool]
+  [rbp? : bool]) : O2Plan
+  (if (cold-call-split? bases fn-abi func)
+    (match (regalloc.compiler-reg-cold-call-rewrite-function-with-representations
+      bases
+      (ir.clone-compiler-ir-function func)
+      (& (bs.compiler-backend-program-index-representations pi)))
+      [(Rewrite cf start)
+        (plan-o2-split bases fn-abi st pi (& cf) start color? rbp?)])
+    (plan-o2-split bases fn-abi st pi func -1 color? rbp?)))
+
+(define (plan-o2-split
+  [bases : i64]
+  [fn-abi : abi.CompilerRegTargetAbi]
+  [st : bs.CompilerBackendState]
+  [pi : bs.CompilerBackendProgramIndex]
+  [func : (& ir.CompilerIrFunction)]
+  [temp-start : i64]
   [color? : bool]
   [rbp? : bool]) : O2Plan
   ;; As on the text backend, %rbp is the last register the plan takes.
@@ -7287,7 +7335,7 @@
         bases
         fn-abi
         func
-        -1
+        temp-start
         wt
         (bs.compiler-backend-state-advisory-sink st))]
     [sblks : ir.CompilerIrBlockList
