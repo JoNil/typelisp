@@ -10571,23 +10571,19 @@
               want
               "typecheck: match arm result type mismatch"))])]))
 
-(define (tc-match-arm-query-type
+(define (tc-selected-query-id
   [ctx : TcContext]
   [env : TcTypeEnv]
-  [body-id : i64]
-  [expected : (& expected ast.AstMaybeType)]) : ResultTcType
-  (let
-    [body : ast.AstExpr (tc-context-expr-get ctx body-id)]
-    [m (tc-ctfe-probe! ctx -2 false)]
-    [res
-      (match (deref expected)
-        [(ast.AstMaybeType.No) (tc-expr ctx env body)]
-        [(ast.AstMaybeType.Some want)
-          (tc-expr-with-expected-or-actual ctx env body want)])]
-    (match (& res)
-      [(Ok _) (tc-ctfe-probe! ctx m true)]
-      [_ (tc-ctfe-probe! ctx m false)])
-    res))
+  [id : i64]
+  [expected : ast.AstMaybeType]) : ResultTcType
+  (tc-selected-project
+    (tc-infer-selected-operand-id
+      ctx
+      env
+      id
+      expected
+      (& tc-infer-unlocated-source-value)
+      TcSelectedSink.Query)))
 
 (define (tc-infer-selected-match-arm
   [walk : (& walk (TcMatchWalk arms))]
@@ -10627,6 +10623,7 @@
             (tc-type-env-scoped-runtime-active? env))
             (tc-type-env-scoped-runtime-current env).sidecar.stack.slot-count
             -1)]
+        [arm-mark : i64 (tc-ctfe-probe! ctx -2 false)]
         [result : (TcMatchArmResult store lease intern bind)
           (match (tc-bind-match-pattern
             ctx
@@ -10665,11 +10662,7 @@
                     (match (match next
                       [(TcSelectedSink.Query)
                         (tc-selected-unrepresented
-                          (tc-match-arm-query-type
-                            ctx
-                            arm-env
-                            body-id
-                            (& expected))
+                          (tc-selected-query-id ctx arm-env body-id expected)
                           TcSelectedSink.Query)]
                       [_
                         (tc-infer-selected-result-child
@@ -10696,11 +10689,11 @@
                                 [_
                                   (match (tc-selected-speculative-query
                                     ctx
-                                    (tc-match-arm-query-type
+                                    (tc-selected-query-id
                                       ctx
                                       arm-env
                                       body-id
-                                      (& expected)))
+                                      expected))
                                     [(ResultTcType.Err semantic)
                                       (string.eq (& message) (& semantic))]
                                     [_ false])]))]
@@ -10746,6 +10739,12 @@
                                       selected
                                       tracked-body)
                                     final-sink)])]))])]))])]
+        (tc-ctfe-probe!
+          ctx
+          arm-mark
+          (match (& result)
+            [(TcMatchArmResult.Ok _ _) true]
+            [_ false]))
         (tc-type-env-scoped-runtime-restore! saved)
         (when
           observed?
@@ -11226,7 +11225,7 @@
       [(TcSelectedSink.Query) true]
       [_ false])
     (return
-      (match (tc-expr-id ctx env scrut-id)
+      (match (tc-selected-query-id ctx env scrut-id ast.AstMaybeType.No)
         [(ResultTcType.Ok ty)
           (TcSelectedScrutinee.Ok ty TcSelectedMatchScrutinee.No sink)]
         [(ResultTcType.Err message) (TcSelectedScrutinee.Err message sink)])))
@@ -86715,9 +86714,7 @@
         (while (and (= kinds 0) (< pass 3))
           (set! kinds (ctfe_support.ctfe-kinds-new owner -1))
           (tc-context-shared-i64-set! ctx.shared koff kinds)
-          (match (match exp
-            [(Some w) (tc-expr-with-expected-or-actual-id ctx cenv inner-id w)]
-            [(No) (tc-expr-id ctx cenv inner-id)])
+          (match (tc-selected-query-id ctx cenv inner-id exp)
             [(Ok t) (set! ty (Some t))]
             [(Err _)
               (set! kinds 0)
