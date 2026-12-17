@@ -11942,3 +11942,85 @@ exit:
       (unit-fn-op-count (& u) "cc_ins" mir_obj.mir-op-store-r)
       3
       "k, v and w stored on the call's edge")))
+
+;; A `jmp` into a block of at most a comparison or an add and its branch or
+;; jump lowers that block again in its place, and a back edge that falls
+;; nowhere takes the `jcc`: either way no `jmp` goes back. `scan` cannot rotate
+;; (`esc` leaves from inside it), so its latch tests again; `seek` rotates
+;; to a bottom test whose exit `out` does not follow it. In `last` the copy
+;; on `body`'s edge into `merge` stays in line, as `skip` only jumps there.
+(test
+  mir-copies-small-jump-targets-and-branches-back
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "function @scan(n=%0 : i64) -> i64 vars 9 {
+entry:
+  jump head
+head:
+  %1 = phi [0, entry], [%6, latch] : i64
+  %2 = phi [0, entry], [%7, latch] : i64
+  %3 = lt %1, %0 : i64
+  branch %3, body, done
+body:
+  %4 = eq %1, 7 : i64
+  branch %4, esc, latch
+esc:
+  %5 = add %2, 100 : i64
+  jump done
+latch:
+  %6 = add %1, 1 : i64
+  %7 = add %2, %1 : i64
+  jump head
+done:
+  %8 = phi [%2, head], [%5, esc] : i64
+  return %8
+}
+function @seek(n=%0 : i64) -> i64 vars 7 {
+entry:
+  %1 = lt %0, 0 : i64
+  branch %1, mid, head
+head:
+  %2 = phi [0, entry], [%4, body] : i64
+  %3 = eq %2, %0 : i64
+  branch %3, out, body
+body:
+  %4 = add %2, 1 : i64
+  jump head
+mid:
+  %5 = add %0, 9 : i64
+  return %5
+out:
+  %6 = add %2, 3 : i64
+  return %6
+}
+function @last(n=%0 : i64) -> i64 vars 7 {
+entry:
+  jump body
+body:
+  %1 = phi [0, entry], [%5, merge] : i64
+  %2 = phi [-1, entry], [%4, merge] : i64
+  %3 = eq %1, %0 : i64
+  branch %3, merge, skip
+skip:
+  jump merge
+merge:
+  %4 = phi [%1, body], [%2, skip] : i64
+  %5 = add %1, 1 : i64
+  %6 = lt %5, 9 : i64
+  branch %6, body, out
+out:
+  return %4
+}"]
+    (for [target
+      (array
+        (be_state.CompilerBackendTarget.Linux)
+        (be_state.CompilerBackendTarget.Windows))]
+      (let
+        [u (ir-exec-unit (& text) target 1)]
+        (for [name (array "scan" "seek" "last")]
+          (let
+            [e : MirBackEdges (unit-back-edges (& u) name)]
+            (test.assert-true e.found "the loop function emits via -O1 MIR")
+            (test.assert-i64-eq e.jmp 0 "no jmp goes back")
+            (test.assert-true (>= e.jcc 1) "the back edge is a jcc")))))))

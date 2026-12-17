@@ -2076,6 +2076,27 @@
         (mir-code-byte! c 0x0b)]
       [else (set! c.valid false)])))
 
+;; The end of block `b`'s instructions.
+(define (mir-block-end
+  [object-unit : (& MirObjectUnit)]
+  [fu : (& MirFunctionUnit)]
+  [b : i64]) : i64
+  (if (< (+ b 1) fu.block-count)
+    (array-ref object-unit.fn-block-starts.slots (+ fu.block-start (+ b 1)))
+    (+ fu.instr-start fu.instr-len)))
+
+;; Whether `ins`, ending block `b`, is a `jmp` to a later block that the code
+;; after it already starts (`lands`, per block, the first that emits code).
+(define (mir-jmp-lands?
+  [ins : (& MirInstr)]
+  [b : i64]
+  [lands : (& (__tl_dyn-array i64))]) : bool
+  (and
+    (= (cast ins.op : i64) mir-op-jmp)
+    (> ins.imm b)
+    (< ins.imm (- (array-length lands) 1))
+    (>= (array-ref lands (+ b 1)) ins.imm)))
+
 ;; Encoded size of `ins` in bytes: direct calls and tail jumps take a rel32,
 ;; labels nothing, and block/local jumps are sized by the layout (0 here).
 (define (mir-instr-bytes [ins : (& MirInstr)]) : i64
@@ -2365,6 +2386,12 @@
           (if (> bcount 0)
             bcount
             0))]
+      [lands : (__tl_dyn-array i64)
+        (__tl_make-array
+          i64
+          (if (> bcount 0)
+            (+ bcount 1)
+            0))]
       (when
         (> bcount 0)
         (for [b (iterator.range 0 bcount)]
@@ -2427,6 +2454,32 @@
                   (set!
                     (array-ref block-labels target)
                     (sym.temporary! (&mut image.table)))))))))
+      ;; Per block, the first block from it on that emits code: an empty one
+      ;; emits none, nor does a lone `jmp` past only such blocks.
+      (set! (array-ref lands bcount) bcount)
+      (for [j (iterator.range 0 bcount)]
+        (let
+          [b : i64 (- (- bcount 1) j)]
+          [lo : i64
+            (array-ref
+              object-unit.fn-block-starts.slots
+              (+ fn-unit.block-start b))]
+          [hi : i64 (mir-block-end object-unit fn-unit b)]
+          (set!
+            (array-ref lands b)
+            (if (or
+              (= lo hi)
+              (and
+                (= hi (+ lo 1))
+                (or
+                  (= (array-length anchors) 0)
+                  (>= (array-ref object-unit.fn-tail.slots lo) 0))
+                (mir-jmp-lands?
+                  (& (array-ref object-unit.fn-instrs.slots lo))
+                  b
+                  (& lands))))
+              (array-ref lands (+ b 1))
+              b))))
       (for [b (iterator.range 0 bcount)]
         (let
           [at : i64 (mir-rebound-anchor object-unit fn-unit b)]
@@ -2455,12 +2508,7 @@
             (array-ref
               object-unit.fn-block-starts.slots
               (+ fn-unit.block-start b))]
-          [hi : i64
-            (if (< (+ b 1) bcount)
-              (array-ref
-                object-unit.fn-block-starts.slots
-                (+ fn-unit.block-start (+ b 1)))
-              i-end)]
+          [hi : i64 (mir-block-end object-unit fn-unit b)]
           [cut? : bool false]
           (for [k (iterator.range lo hi)]
             (let
@@ -2497,16 +2545,7 @@
                   (& object-unit.debug)
                   (- k fn-unit.instr-start)))
               (when
-                (and
-                  (= (cast ins.op : i64) mir-op-jmp)
-                  (= (+ k 1) hi)
-                  (> ins.imm b)
-                  (< ins.imm bcount)
-                  (=
-                    (array-ref
-                      object-unit.fn-block-starts.slots
-                      (+ fn-unit.block-start ins.imm))
-                    hi))
+                (and (= (+ k 1) hi) (mir-jmp-lands? (& ins) b (& lands)))
                 (continue))
               (try
                 (mir-emit-instr!
