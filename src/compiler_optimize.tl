@@ -24803,6 +24803,7 @@
       [(string.eq pass "loop_promote")
         (NotObservable "moves array lanes to vars, never an addr_of")]
       [(string.eq pass "counter_sink") (Shared)]
+      [(string.eq pass "bounds_bypass") (Shared)]
       [(string.eq pass "rotation") (Shared)]
       [(string.eq pass "group_split")
         (NotObservable
@@ -106921,6 +106922,189 @@
                     (opt-counter-sink-block (& seq) (& cands) (& plan) id)))
                 (Result (ir.compiler-ir-block-builder-to-list builder) true)))))))))
 
+;; Before SSA, split a conditional call and checked reload after a signed
+;; capacity guard. With len >= 0, i <u len proves both that the call is
+;; skipped and that the check passes. Otherwise i >=s len iff i >=s 0:
+;; a negative index still skips the call and takes the original trap.
+(define (opt-bounds-bypass-split
+  [func : ir.CompilerIrFunction]
+  [b : i64]
+  [idx : i64]
+  [len : i64]
+  [cond : i64]
+  [dst : i64]
+  [cut : i64]) : ir.CompilerIrFunction
+  (let
+    [blocks (opt-function-blocks (& func))]
+    [v (ir.compiler-ir-block-list-view (& blocks))]
+    [i (opt-function-frame (& func))]
+    [n (+ i 1)]
+    [cmp (+ i 2)]
+    (match (slice-view v b 4)
+      [(slice (Block head h) _ _ (Block join j))
+        (let
+          [slow (opt-ubound-fresh-label (& blocks) head "__slow" 0)]
+          [ok (opt-ubound-fresh-label (& blocks) head "__ok" 0)]
+          ;; SSA joins this move with the post-call snapshot.
+          [guard
+            (ir.compiler-ir-instr-seq5
+              (Mov dst (Var idx) (I64))
+              (ir.ir-cast i (Var idx) (I64) (U64))
+              (ir.ir-cast n (Var len) (I64) (U64))
+              (ir.ir-binop cmp (Lt) (Var i) (Var n) (U64))
+              (Branch (Var cmp) ok slow))]
+          [pre (opt-rotate-ssa-instr-seq-range h 0 (- h.len 2))]
+          [check (opt-rotate-ssa-instr-seq-range j 0 cut)]
+          [tail (opt-rotate-ssa-instr-seq-range j cut j.len)]
+          [sign (ir.ir-binop cond (Ge) (Var idx) (I64 0) (I64))]
+          [br (ir.compiler-ir-instr-seq-ref h (- h.len 1))]
+          [end (+ b 4)]
+          [out (ir.compiler-ir-block-builder-with-capacity (+ (length v) 2))]
+          (ir.compiler-ir-block-builder-append-slice!
+            (&mut out)
+            (slice-view v 0 b))
+          (ir.compiler-ir-block-builder-push!
+            (&mut out)
+            (Block head (opt-instr-seq-concat pre guard)))
+          (ir.compiler-ir-block-builder-push!
+            (&mut out)
+            (Block slow (ir.compiler-ir-instr-seq2 sign br)))
+          (ir.compiler-ir-block-builder-append-slice!
+            (&mut out)
+            (slice-view v (+ b 1) 2))
+          (ir.compiler-ir-block-builder-push!
+            (&mut out)
+            (opt-unroll-block-with-terminator join (& check) (Jump ok)))
+          (ir.compiler-ir-block-builder-push! (&mut out) (Block ok tail))
+          (ir.compiler-ir-block-builder-append-slice!
+            (&mut out)
+            (slice-view v end (- (length v) end)))
+          (let
+            [built (ir.compiler-ir-block-builder-to-list out)]
+            [fixed (opt-inline-repair-successor-phis (& built) join ok)]
+            (opt-function-with-frame-blocks (& func) (+ cmp 1) fixed)))]
+      [_ func])))
+
+;; Match one lowered diamond before SSA. The new snapshot must not be
+;; observable by the call (no arguments or address-taken destination).
+;; Every other skipped definition is dead or used only inside the prefix.
+(define (opt-bounds-bypass
+  [cells : (& OptGlobalCellSummary)]
+  [cache : (&mut OptUseCache)]
+  [func : ir.CompilerIrFunction]) : ir.CompilerIrFunction
+  (let
+    [blocks (opt-function-blocks (& func))]
+    [view (ir.compiler-ir-block-list-view (& blocks))]
+    [frame (opt-function-frame (& func))]
+    (for [b (iterator.range 0 (- (length view) 3))]
+      (match (slice-view view b 4)
+        [(slice (Block _ h) (Block yes y) (Block no f) (Block join j))
+          (unless
+            (and (= y.len 2) (= f.len 2) (>= h.len 5) (>= j.len 6))
+            (continue))
+          (unless
+            (match (slice-view y.slots 0 2)
+              [(slice (Call _ _ (Nil) _) (Jump to)) (= join to)]
+              [_ false])
+            (continue))
+          (match (slice-view h.slots (- h.len 5) 5)
+            [(slice
+              (Mov idx (Global count) (I64))
+              (Gep ptr (Global buf) off pty)
+              (Load len (Var src) (I64))
+              (BinOp cmp (Ge) (Var lhs) (Var rhs) ty)
+              (Branch (Var cond) t e))
+              (unless
+                (and
+                  (= ptr src)
+                  (= lhs idx)
+                  (= rhs len)
+                  (= cmp cond)
+                  (= t yes)
+                  (= e no)
+                  (ir.ir-type-i64? ty)
+                  (opt-bounds-ir-length-slot? off pty)
+                  (match (opt-global-cell-type-lookup cells buf)
+                    [(Some (DynArray _)) true]
+                    [_ false]))
+                (continue))
+              (match (slice-view j.slots 0 j.len)
+                [(slice (Phi d inputs (Unit)) (Mov dst (Global g) (I64)) & rest)
+                  (unless (= count g) (continue))
+                  (let
+                    [u
+                      (match (slice-view f.slots 0 2)
+                        [(slice (Mov v (Unit) (Unit)) (Jump to))
+                          (unless (= to join) (continue))
+                          v]
+                        [_ (continue)])]
+                    [_edge
+                      (unless
+                        (match (opt-phi-edge-values inputs yes no)
+                          [(Some _ (Var k)) (= k u)]
+                          [_ false])
+                        (continue))]
+                    [copy
+                      (match (& (array-ref rest 0))
+                        [(Mov v (Var k) (I64))
+                          (unless (= k dst) (continue))
+                          v]
+                        [_ d])]
+                    [at : i64
+                      (if (= copy d)
+                        2
+                        3)]
+                    (when (<= j.len (+ at 3)) (continue))
+                    (match (slice-view j.slots at 3)
+                      [(slice
+                        (Gep p (Global a) offset gt)
+                        (Load n (Var q) (I64))
+                        (BoundsCheck x (Var l) _))
+                        (unless
+                          (and
+                            (= a buf)
+                            (= p q)
+                            (= n l)
+                            (opt-bounds-ir-length-slot? offset gt)
+                            (match x
+                              [(Global id) (= id count)]
+                              [(Var v) (= v dst)]
+                              [_ false]))
+                          (continue))
+                        (let
+                          [params (opt-function-params (& func))]
+                          [facts
+                            (opt-bounds-dom-sources frame (& params) (& blocks))]
+                          [uses (opt-use-cache-counts cache frame (& blocks))]
+                          [defs (array idx ptr len cmp u d dst copy p n)]
+                          (for [v (& defs)]
+                            (unless
+                              (opt-gvn-stable-var? (& facts) (deref v))
+                              (return func)))
+                          (unless
+                            (and
+                              (= (opt-bool-branch-use-count uses d) 0)
+                              (= (opt-bool-branch-use-count uses copy) 0)
+                              (= (opt-bool-branch-use-count uses cmp) 1)
+                              (= (opt-bool-branch-use-count uses u) 1)
+                              (= (opt-bool-branch-use-count uses p) 1)
+                              (= (opt-bool-branch-use-count uses n) 1))
+                            (continue))
+                          (return
+                            (opt-bounds-bypass-split
+                              func
+                              b
+                              idx
+                              len
+                              cmp
+                              dst
+                              (+ at 3))))]
+                      [_ unit]))]
+                [_ unit])]
+            [_ unit])]
+        [_ unit]))
+    func))
+
 ;; --- the per-function pass manager ------------------------------------------
 ;;
 ;; The cache owns the current CFG topology and indexed blocks. Instruction-only
@@ -108121,6 +108305,19 @@
                 (& (opt-pass-blocks s)))
               s)
             s)))]
+    [s
+      (if (or (!= round-idx 0) summaries.optimize-for-size)
+        s
+        (opt-stage
+          "bounds_bypass"
+          (opt-live-only
+            s
+            (opt-pass-with-immutable-cfg-func
+              (opt-bounds-bypass
+                (& summaries.global-cell)
+                (&mut s.uses)
+                (opt-pass-func s))
+              s))))]
     ;; Pre-SSA loop rotation runs unconditionally in round 1. In round 2+,
     ;; SSA-form functions (those with phis) and loop-free functions cannot be
     ;; rotated by this pass, while non-SSA loop functions (e.g. SPMD reductions
