@@ -4953,6 +4953,8 @@
         [dense-count : i64 0]
         (for [i (iterator.range 0 (array-length state.dense))]
           (when (!= (array-ref state.dense i) 0) (+= dense-count 1)))
+        (for [i (iterator.range 0 (array-length state.struct-dense))]
+          (when (!= (array-ref state.struct-dense i) 0) (+= dense-count 1)))
         (+ (tc_i64_i64_map.len (& state.map)) dense-count))
       -1)))
 
@@ -20861,14 +20863,21 @@
       [root-addr : i64 (tc_core.tc-chain-state-address root.store)]
       [root-state : tc_core.TcChainIndex
         (tc_core.tc-chain-state-read root-addr)]
-      ;; Source keys < 131072 bypass state.map; structural/neg/gen keys stay in map.
+      ;; Source keys < 131072 and primary-owner structural keys bypass state.map;
+      ;; negative and generated keys stay in map.
       (test.assert-true
         (> (array-length root-state.dense) src-big)
         "dense lane grew past 1024 to cover high source key")
+      (test.assert-true
+        (!= root-state.struct-base 0)
+        "structural dense lane pinned owner base")
+      (test.assert-true
+        (> (array-length root-state.struct-dense) 0)
+        "structural dense lane grew for qualified structural key")
       (test.assert-i64-eq
         (tc_i64_i64_map.len (& root-state.map))
-        3
-        "only structural, negative, and generated keys land in HashMap")
+        2
+        "only negative and generated keys land in HashMap")
       (test.assert-true
         (match (tc_core.tc-lookup-id root src-a)
           [(Ok (I64)) true]
@@ -21141,3 +21150,288 @@
     c361-type-handle-cache-bits-ref-free-and-unique-nominal-no-clobber
     (c361-cross-bit-order-check false)
     (c361-cross-bit-order-check true)))
+
+(cfg
+  test
+  (test
+    c361-tc-chain-struct-dense-lane
+    (let
+      [home : i64 (arena.tl_arena_current)]
+      [owner : i64 (arena.tl_arena_make_small)]
+      [scratch : i64 (arena.tl_arena_make_small)]
+      [base : i64 (ci.intern-structural-key-base)]
+      [stride : i64 (ci.intern-structural-key-owner-stride)]
+      [p-base : i64 (+ (+ base (* 5 stride)) 1)]
+      [s-lo : i64 p-base]
+      [s-in-miss : i64 (+ p-base 7)]
+      [s-out-miss : i64 (+ p-base 2049)]
+      [s-mid : i64 (+ p-base 2050)]
+      [s-max : i64 (+ p-base 262143)]
+      [s-overflow : i64 (+ p-base 262144)]
+      [s-zero-raw : i64 (- p-base 1)]
+      [s-other-lo : i64 (+ (+ base (* 4 stride)) 1)]
+      [s-other-hi : i64 (+ (+ base (* 6 stride)) 1)]
+      [k-min : i64 (- -9223372036854775807 1)]
+      [k-max : i64 9223372036854775807]
+      [k-marker : i64 (tc_core.tc-binder-lifetime-marker-id s-lo)]
+      [k-neg1 : i64 -1]
+      [k-bare-hi : i64 131072]
+      [_enter-owner : unit
+        (unsafe
+          (arena.tl_arena_set owner))]
+      ;; 1. Pin on s-lo (idx 0) -> len 1024; verify out-of-len miss never probes map.
+      [probe-env : tc_core.TcTypeEnv
+        (tc_core.tc-env-with-cache
+          (tc_core.tc-bind-id (tc_core.tc-empty-env) s-lo (I64)))]
+      [probe-addr : i64 (tc_core.tc-chain-state-address probe-env.store)]
+      [probe-node : i64 (tc_core.tc-type-env-cache-index probe-env.head)]
+      [probe-state : tc_core.TcChainIndex
+        (tc_core.tc-chain-state-read probe-addr)]
+      ;; 2. Growth, multi-owner fallback, idx >= 262144 fallback, edge non-overflow.
+      ;; Bind s-lo outermost so tc-chain-attach-layer! visits it first and pins p-base.
+      [root : tc_core.TcTypeEnv
+        (tc_core.tc-env-with-cache
+          (tc_core.tc-bind-id
+            (tc_core.tc-bind-id
+              (tc_core.tc-bind-id
+                (tc_core.tc-bind-id
+                  (tc_core.tc-bind-id
+                    (tc_core.tc-bind-id
+                      (tc_core.tc-bind-id
+                        (tc_core.tc-bind-id
+                          (tc_core.tc-bind-id
+                            (tc_core.tc-bind-id
+                              (tc_core.tc-bind-id
+                                (tc_core.tc-empty-env)
+                                k-bare-hi
+                                (F32))
+                              k-neg1
+                              (I8))
+                            k-marker
+                            (U32))
+                          k-max
+                          (U64))
+                        k-min
+                        (I32))
+                      s-zero-raw
+                      (U8))
+                    s-overflow
+                    (F64))
+                  s-other-hi
+                  (Char))
+                s-other-lo
+                (String))
+              s-mid
+              (Bool))
+            s-lo
+            (I64)))]
+      [root-addr : i64 (tc_core.tc-chain-state-address root.store)]
+      [root-state : tc_core.TcChainIndex
+        (tc_core.tc-chain-state-read root-addr)]
+      ;; 3. First structural key with idx >= 262144 keeps struct-dense lazy (len 0).
+      [lazy-env : tc_core.TcTypeEnv
+        (tc_core.tc-env-with-cache
+          (tc_core.tc-bind-id (tc_core.tc-empty-env) s-overflow (F64)))]
+      [lazy-state : tc_core.TcChainIndex
+        (tc_core.tc-chain-state-read
+          (tc_core.tc-chain-state-address lazy-env.store))]
+      (test.assert-i64-eq
+        probe-state.struct-base
+        p-base
+        "first structural key pins 1-based owner base")
+      (test.assert-i64-eq
+        (array-length probe-state.struct-dense)
+        1024
+        "initial structural dense lane grows to 1024")
+      (test.assert-i64-eq
+        (tc_i64_i64_map.len (& probe-state.map))
+        0
+        "in-range structural key bypasses state.map")
+      ;; Plant canary in state.map for an out-of-len in-range structural key:
+      ;; tc-chain-resolve MUST return -1 without probing state.map.
+      (tc_i64_i64_map.insert-ref! (&mut probe-state.map) s-out-miss 0)
+      (tc_core.tc-chain-state-write! probe-addr probe-state)
+      (test.assert-i64-eq
+        (tc_core.tc-chain-resolve probe-env.store probe-node s-out-miss)
+        -1
+        "out-of-len structural miss returns -1 without probing state.map")
+      (test.assert-i64-eq
+        (tc_core.tc-chain-resolve probe-env.store probe-node s-in-miss)
+        -1
+        "in-len zero-slot structural miss returns -1")
+      (test.assert-i64-eq
+        root-state.struct-base
+        p-base
+        "root pinned primary owner base")
+      (test.assert-i64-eq
+        (array-length root-state.struct-dense)
+        4096
+        "geometric growth reaches 4096 for idx 2050")
+      (test.assert-i64-eq
+        (tc_i64_i64_map.len (& root-state.map))
+        9
+        "only non-primary-owner, overflow, zero-raw, and edge keys land in map")
+      ;; Grow all the way to cap boundary idx = 262143 in a child layer + shadow s-lo.
+      (let
+        [child : tc_core.TcTypeEnv
+          (tc_core.tc-env-with-cache-layer-over-explicit
+            (tc_core.tc-bind-id
+              (tc_core.tc-bind-id root s-lo (String))
+              s-max
+              (I16)))]
+        [child-state : tc_core.TcChainIndex
+          (tc_core.tc-chain-state-read root-addr)]
+        (test.assert-i64-eq
+          (array-length child-state.struct-dense)
+          262144
+          "cap boundary idx 262143 grows struct-dense to exact 262144 cap")
+        (test.assert-i64-eq
+          (tc_i64_i64_map.len (& child-state.map))
+          9
+          "idx 262143 and shadowed s-lo stay out of map")
+        (test.assert-true
+          (match (tc_core.tc-lookup-id root s-lo)
+            [(Ok (I64)) true]
+            [_ false])
+          "root preserves original s-lo via chain-prev")
+        (test.assert-true
+          (match (tc_core.tc-lookup-id child s-lo)
+            [(Ok (String)) true]
+            [_ false])
+          "child sees shadowed s-lo")
+        (test.assert-true
+          (match (tc_core.tc-lookup-id child s-mid)
+            [(Ok (Bool)) true]
+            [_ false])
+          "child resolves grown idx 2050")
+        (test.assert-true
+          (match (tc_core.tc-lookup-id child s-max)
+            [(Ok (I16)) true]
+            [_ false])
+          "child resolves cap boundary idx 262143")
+        (test.assert-true
+          (match (tc_core.tc-lookup-id child s-other-lo)
+            [(Ok (String)) true]
+            [_ false])
+          "lower owner falls back to map without aliasing")
+        (test.assert-true
+          (match (tc_core.tc-lookup-id child s-other-hi)
+            [(Ok (Char)) true]
+            [_ false])
+          "higher owner falls back to map without aliasing")
+        (test.assert-true
+          (match (tc_core.tc-lookup-id child s-overflow)
+            [(Ok (F64)) true]
+            [_ false])
+          "idx 262144 falls back to map")
+        (test.assert-true
+          (match (tc_core.tc-lookup-id child s-zero-raw)
+            [(Ok (U8)) true]
+            [_ false])
+          "struct-base - 1 falls back to map without aliasing")
+        (test.assert-true
+          (match (tc_core.tc-lookup-id child k-min)
+            [(Ok (I32)) true]
+            [_ false])
+          "i64::MIN resolves without signed overflow")
+        (test.assert-true
+          (match (tc_core.tc-lookup-id child k-max)
+            [(Ok (U64)) true]
+            [_ false])
+          "i64::MAX resolves without signed overflow")
+        (test.assert-true
+          (match (tc_core.tc-lookup-id child k-marker)
+            [(Ok (U32)) true]
+            [_ false])
+          "negative structural marker resolves without overflow")
+        (test.assert-true
+          (match (tc_core.tc-lookup-id child k-neg1)
+            [(Ok (I8)) true]
+            [_ false])
+          "-1 resolves without overflow")
+        (test.assert-true
+          (match (tc_core.tc-lookup-id child k-bare-hi)
+            [(Ok (F32)) true]
+            [_ false])
+          "bare key 131072 resolves cleanly")
+        (test.assert-true
+          (match (tc_core.tc-lookup-id child (+ k-min 1))
+            [(Err _) true]
+            [_ false])
+          "absent near-i64::MIN key misses without overflow"))
+      (test.assert-i64-eq
+        lazy-state.struct-base
+        p-base
+        "overflow first key still pins owner base")
+      (test.assert-i64-eq
+        (array-length lazy-state.struct-dense)
+        0
+        "struct-dense stays lazy empty when first structural key overflows cap")
+      (test.assert-true
+        (match (tc_core.tc-lookup-id lazy-env s-overflow)
+          [(Ok (F64)) true]
+          [_ false])
+        "overflow first key resolves from map")
+      (test.assert-true
+        (match (tc_core.tc-lookup-id lazy-env s-lo)
+          [(Err _) true]
+          [_ false])
+        "in-range miss on lazy empty struct-dense returns Err")
+      ;; 4. Fork isolation: clone struct-dense in scratch arena, mutate, destroy scratch.
+      (unsafe
+        (arena.tl_arena_set scratch))
+      (let
+        [reader : tc_core.TcTypeEnv
+          (tc_core.tc-type-env-fork-function-store root)]
+        [writer : tc_core.TcTypeEnv
+          (tc_core.tc-env-with-cache-layer-over-explicit
+            (tc_core.tc-bind-id
+              (tc_core.tc-bind-id
+                (tc_core.tc-type-env-fork-function-store root)
+                s-lo
+                (F64))
+              s-in-miss
+              (U16)))]
+        [w-addr : i64 (tc_core.tc-chain-state-address writer.store)]
+        [w-state : tc_core.TcChainIndex (tc_core.tc-chain-state-read w-addr)]
+        (test.assert-i64-eq
+          (tc_core.tc-chain-state-address reader.store)
+          root-addr
+          "reader fork shares parent chain state")
+        (test.assert-true
+          (!= w-addr root-addr)
+          "writer fork allocates its own TcChainIndex")
+        (test.assert-i64-eq
+          w-state.struct-base
+          p-base
+          "writer fork inherits parent struct-base")
+        (test.assert-true
+          (match (tc_core.tc-lookup-id writer s-lo)
+            [(Ok (F64)) true]
+            [_ false])
+          "writer sees its own structural shadow")
+        (test.assert-true
+          (match (tc_core.tc-lookup-id writer s-in-miss)
+            [(Ok (U16)) true]
+            [_ false])
+          "writer sees its own new structural key")
+        (test.assert-true
+          (match (tc_core.tc-lookup-id writer s-mid)
+            [(Ok (Bool)) true]
+            [_ false])
+          "writer inherited parent struct-dense entry"))
+      (unsafe
+        (arena.tl_arena_set home)
+        (arena.tl_arena_destroy scratch))
+      (test.assert-true
+        (match (tc_core.tc-lookup-id root s-lo)
+          [(Ok (I64)) true]
+          [_ false])
+        "parent struct-dense survives scratch destruction")
+      (test.assert-true
+        (match (tc_core.tc-lookup-id root s-in-miss)
+          [(Err _) true]
+          [_ false])
+        "parent never saw fork's new structural binding")
+      (unsafe
+        (arena.tl_arena_destroy owner)))))

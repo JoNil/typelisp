@@ -538,6 +538,8 @@
 (defstruct TcChainIndex
   (map tc_i64_i64_map.Map)
   (dense (__tl_dyn-array i64))
+  (struct-base i64)
+  (struct-dense (__tl_dyn-array i64))
   (next-seq i64)
   (owner-arena i64))
 
@@ -37993,17 +37995,61 @@
         (ptr-read (ptr-cast (ptr-addr-of p) : (Ptr (Box tc_i64_i64_map.Map)))))]
     (tc_i64_i64_map.get-value-or (& (deref b)) ,key -1)))
 
-(define (tc-chain-dense-grow [old : (__tl_dyn-array i64)] [key : i64]) : (__tl_dyn-array
+(define (tc-chain-dense-grow [old : (& old (__tl_dyn-array i64))] [key : i64]) : (__tl_dyn-array
     i64)
+  (when (< key 0) (return (__tl_make-array i64 0)))
   (let
     [cap : i64 1024]
     (while (<= cap key)
       (set! cap (* cap 2)))
     (let
       [out : (__tl_dyn-array i64) (__tl_make-array i64 cap)]
-      (for [i (iterator.range 0 (array-length old))]
-        (set! (array-ref out i) (array-ref old i)))
+      (for [i (iterator.range 0 (array-length (deref old)))]
+        (set! (array-ref out i) (array-ref (deref old) i)))
       out)))
+
+(defmacro (tc-chain-dense-put!
+  [arr : comptime.Expr]
+  [idx : comptime.Expr]
+  [packed : comptime.Expr]) : comptime.Expr
+  `(let
+    [i : i64 ,idx]
+    (when
+      (>= i (array-length ,arr))
+      (set! ,arr (tc-chain-dense-grow (& ,arr) i)))
+    (let
+      [old : i64 (array-ref ,arr i)]
+      (set! (array-ref ,arr i) (+ ,packed 1))
+      (+ old 1))))
+
+(define (tc-chain-index-insert!
+  [state : (&mut state TcChainIndex)]
+  [name-id : i64]
+  [packed : i64]) : i64
+  (if (and (>= name-id 0) (< name-id 131072))
+    (tc-chain-dense-put! (deref state).dense name-id packed)
+    (begin
+      (when
+        (and
+          (= (deref state).struct-base 0)
+          (>= name-id (ci.intern-structural-key-base)))
+        (set!
+          (deref state).struct-base
+          (+
+            (bit-and name-id (bit-not (ci.intern-structural-key-index-mask)))
+            1)))
+      (let
+        [sb : i64 (deref state).struct-base]
+        (if (and (!= sb 0) (>= name-id sb) (< (- name-id sb) 262144))
+          (tc-chain-dense-put! (deref state).struct-dense (- name-id sb) packed)
+          (let
+            [old : i64
+              (tc_i64_i64_map.get-value-or (& (deref state).map) name-id -1)]
+            (tc-cache-map-grow-in-owner!
+              (&mut (deref state).map)
+              (deref state).owner-arena)
+            (tc_i64_i64_map.insert-ref! (&mut (deref state).map) name-id packed)
+            (+ old 2)))))))
 
 (defmacro (tc-chain-resolve-fast
   [store-handle : comptime.Expr]
@@ -38014,16 +38060,33 @@
     (if (<= sa 0)
       -1
       (let
+        [k : i64 ,key]
+        [sp : (Ptr TcChainIndex)
+          (unsafe
+            (int->ptr (cast sa : u64) : (Ptr TcChainIndex)))]
         [ref : i64
-          (if (and (>= ,key 0) (< ,key 131072))
+          (if (and (>= k 0) (< k 131072))
             (let
               [dense : (__tl_dyn-array i64)
                 (unsafe
-                  (deref (int->ptr (cast sa : u64) : (Ptr TcChainIndex))).dense)]
-              (if (< ,key (array-length dense))
-                (- (array-ref dense ,key) 1)
+                  (deref sp).dense)]
+              (if (< k (array-length dense))
+                (- (array-ref dense k) 1)
                 -1))
-            (tc-i64-map-at-get-or (cast sa : u64) ,key))]
+            (let
+              [sb : i64
+                (unsafe
+                  (deref sp).struct-base)]
+              (if (and (!= sb 0) (>= k sb) (< (- k sb) 262144))
+                (let
+                  [sd : (__tl_dyn-array i64)
+                    (unsafe
+                      (deref sp).struct-dense)]
+                  [idx : i64 (- k sb)]
+                  (if (< idx (array-length sd))
+                    (- (array-ref sd idx) 1)
+                    -1))
+                (tc-i64-map-at-get-or (cast sa : u64) k))))]
         (if (or (< ref 0) (= (tc-chain-ref-addr ref) ,s-addr))
           ref
           (tc-chain-resolve-from ,s-addr ref))))))
@@ -38118,18 +38181,23 @@
                           (let
                             [parent : TcChainIndex
                               (tc-chain-state-read existing)]
-                            [p-len : i64 (array-length parent.dense)]
                             (TcChainIndex
                               (if (> (tc_i64_i64_map.len (& parent.map)) 0)
                                 (tc-clone-id-map (& parent.map))
                                 (tc_i64_i64_map.with-capacity 64))
-                              (if (> p-len 0)
-                                (tc-chain-dense-grow parent.dense (- p-len 1))
-                                (__tl_make-array i64 0))
+                              (tc-chain-dense-grow
+                                (& parent.dense)
+                                (- (array-length parent.dense) 1))
+                              parent.struct-base
+                              (tc-chain-dense-grow
+                                (& parent.struct-dense)
+                                (- (array-length parent.struct-dense) 1))
                               parent.next-seq
                               owner))
                           (TcChainIndex
                             (tc_i64_i64_map.with-capacity 64)
+                            (__tl_make-array i64 0)
+                            0
                             (__tl_make-array i64 0)
                             0
                             owner)))
@@ -38217,7 +38285,6 @@
                   (tc-type-env-cache-ptr store-handle node-addr))]
               [ids : tc_i64_i64_map.Map cache.ids]
               [state : TcChainIndex (tc-chain-state-read state-addr)]
-              [owner : i64 state.owner-arena]
               [head : i64 rest-head]
               [left : i64 count]
               [done : bool false]
@@ -38239,33 +38306,10 @@
                           (= (array-ref prev slot) 0))
                         (set!
                           (array-ref prev slot)
-                          (if (and (>= name-id 0) (< name-id 131072))
-                            (begin
-                              (when
-                                (>= name-id (array-length state.dense))
-                                (set!
-                                  state.dense
-                                  (tc-chain-dense-grow state.dense name-id)))
-                              (let
-                                [old : i64 (array-ref state.dense name-id)]
-                                (set!
-                                  (array-ref state.dense name-id)
-                                  (+ (tc-chain-ref-pack node-addr slot) 1))
-                                (+ old 1)))
-                            (let
-                              [old : i64
-                                (tc_i64_i64_map.get-value-or
-                                  (& state.map)
-                                  name-id
-                                  -1)]
-                              (tc-cache-map-grow-in-owner!
-                                (&mut state.map)
-                                owner)
-                              (tc_i64_i64_map.insert-ref!
-                                (&mut state.map)
-                                name-id
-                                (tc-chain-ref-pack node-addr slot))
-                              (+ old 2)))))
+                          (tc-chain-index-insert!
+                            (&mut state)
+                            name-id
+                            (tc-chain-ref-pack node-addr slot))))
                       (set! head (tc-type-env-binding-parent-at binding-ptr))
                       (-= left 1))]
                   [else
