@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/integration/runtime_alloc_zeroed_memcpy.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	The compact-alloc-zeroed-range case runs this fixture at -Os in asm-shape.d/compact-alloc-zeroed.cases.
