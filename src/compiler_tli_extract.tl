@@ -802,9 +802,7 @@
       [graph : effects.Graph
         (unsafe
           (deref state).graph)]
-      [arena-graph : effects.Graph
-        (unsafe
-          (deref state).arena-graph)]
+      [arena-graph : effects.Graph (tc.tc-fnflow-export-graph ctx state count)]
       [routed : effects.Graph
         (tli-extract-routed-graph
           ctx
