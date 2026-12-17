@@ -639,6 +639,88 @@ end-file
 file set-cleanup/main.tl
 (define (main) : i64 (L.run keep1) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
 end-file
+file fire-scoped-first/lib.tl
+(define (noop) : unit unit)
+(defstruct Slot (f (-> unit)))
+(define slot : Slot (Slot noop))
+(define (reg [f : (-> unit)]) : unit (set! slot.f f))
+(define (fire) : unit (slot.f))
+(define (run) : unit (with-arena z (fire)))
+end-file
+file fire-scoped-first/main.tl
+(define (main) : i64 (L.reg keep) (L.run) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file fire-scoped-last/lib.tl
+(define (noop) : unit unit)
+(defstruct Slot (f (-> unit)))
+(define slot : Slot (Slot noop))
+(define (reg [f : (-> unit)]) : unit (set! slot.f f))
+(define (run) : unit (with-arena z (fire)))
+(define (fire) : unit (slot.f))
+end-file
+file fire-scoped-last/main.tl
+(define (main) : i64 (L.reg keep) (L.run) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file ok-fire-dormant/lib.tl
+(define (noop) : unit unit)
+(defstruct Slot (f (-> unit)))
+(define slot : Slot (Slot noop))
+(define (reg [f : (-> unit)]) : unit (set! slot.f f))
+(define (ignore [g : (-> unit)]) : unit unit)
+(define (run) : unit (let [h (lambda () : unit (fire))] (with-arena z unit)) (ignore (lambda () : unit (fire))) (fire))
+(define (fire) : unit (slot.f))
+end-file
+file ok-fire-dormant/main.tl
+(define (main) : i64 (L.reg keep) (L.run) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file ok-disp-ignore/lib.tl
+(define (var-a [x : i64] [f : (-> unit)]) : i64 x)
+(define (var-b [x : i64] [f : (-> unit)]) : i64 (+ x 1))
+(defdispatch disp (scalar var-a) (avx2 var-b))
+end-file
+file ok-disp-ignore/main.tl
+(define (main) : i64 (let [_ (L.disp 1 keep)] (keep) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99))))
+end-file
+file disp-arena/lib.tl
+(define (var-a [x : i64] [f : (-> unit)]) : i64 x)
+(define (var-b [x : i64] [f : (-> unit)]) : i64 (with-arena z (f)) x)
+(defdispatch disp (scalar var-a) (avx2 var-b))
+end-file
+file disp-arena/main.tl
+(define (main) : i64 (L.disp 1 keep))
+end-file
+file ok-disp-rec-ignore/lib.tl
+(define (step-a [n : i64] [f : (-> unit)]) : i64 (if (> n 0) (step (- n 1) f) 0))
+(define (step-b [n : i64] [f : (-> unit)]) : i64 0)
+(defdispatch step (scalar step-a) (avx2 step-b))
+end-file
+file ok-disp-rec-ignore/main.tl
+(define (main) : i64 (let [_ (L.step 1 keep)] (keep) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99))))
+end-file
+file disp-rec-arena/lib.tl
+(define (step-a [n : i64] [f : (-> unit)]) : i64 (if (> n 0) (step (- n 1) f) 0))
+(define (step-b [n : i64] [f : (-> unit)]) : i64 (with-arena z (f)) 0)
+(defdispatch step (scalar step-a) (avx2 step-b))
+end-file
+file disp-rec-arena/main.tl
+(define (main) : i64 (L.step 1 keep))
+end-file
+file ok-disp-high-ignore/lib.tl
+(define (hi-a [p0 : i64] [p1 : i64] [p2 : i64] [p3 : i64] [p4 : i64] [p5 : i64] [p6 : i64] [p7 : i64] [p8 : i64] [p9 : i64] [p10 : i64] [p11 : i64] [p12 : i64] [p13 : i64] [p14 : i64] [f : (-> unit)]) : i64 p0)
+(define (hi-b [p0 : i64] [p1 : i64] [p2 : i64] [p3 : i64] [p4 : i64] [p5 : i64] [p6 : i64] [p7 : i64] [p8 : i64] [p9 : i64] [p10 : i64] [p11 : i64] [p12 : i64] [p13 : i64] [p14 : i64] [f : (-> unit)]) : i64 p1)
+(defdispatch hi (scalar hi-a) (avx2 hi-b))
+end-file
+file ok-disp-high-ignore/main.tl
+(define (main) : i64 (let [_ (L.hi 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 keep)] (keep) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99))))
+end-file
+file disp-high-arena/lib.tl
+(define (hi-a [p0 : i64] [p1 : i64] [p2 : i64] [p3 : i64] [p4 : i64] [p5 : i64] [p6 : i64] [p7 : i64] [p8 : i64] [p9 : i64] [p10 : i64] [p11 : i64] [p12 : i64] [p13 : i64] [p14 : i64] [f : (-> unit)]) : i64 p0)
+(define (hi-b [p0 : i64] [p1 : i64] [p2 : i64] [p3 : i64] [p4 : i64] [p5 : i64] [p6 : i64] [p7 : i64] [p8 : i64] [p9 : i64] [p10 : i64] [p11 : i64] [p12 : i64] [p13 : i64] [p14 : i64] [f : (-> unit)]) : i64 (with-arena z (f)) p1)
+(defdispatch hi (scalar hi-a) (avx2 hi-b))
+end-file
+file disp-high-arena/main.tl
+(define (main) : i64 (L.hi 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 keep))
+end-file
 
 step direct
 sh sh "{{dir}}/mk.sh" "{{dir}}" direct
@@ -1459,5 +1541,110 @@ exit 1
 stderr contains error[E0205]
 step set-cleanup-one
 run build "{{dir}}/set-cleanup/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step fire-scoped-first
+sh sh "{{dir}}/mk.sh" "{{dir}}" fire-scoped-first
+run build --manifest-path "{{dir}}/fire-scoped-first/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step fire-scoped-first-src
+run build --manifest-path "{{dir}}/fire-scoped-first/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step fire-scoped-first-one
+run build "{{dir}}/fire-scoped-first/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step fire-scoped-last
+sh sh "{{dir}}/mk.sh" "{{dir}}" fire-scoped-last
+run build --manifest-path "{{dir}}/fire-scoped-last/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step fire-scoped-last-src
+run build --manifest-path "{{dir}}/fire-scoped-last/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step fire-scoped-last-one
+run build "{{dir}}/fire-scoped-last/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step ok-fire-dormant
+sh sh "{{dir}}/mk.sh" "{{dir}}" ok-fire-dormant
+run run --manifest-path "{{dir}}/ok-fire-dormant/app/typelisp.pkg" --target {{host-target}}
+exit 3
+step ok-fire-dormant-src
+run run --manifest-path "{{dir}}/ok-fire-dormant/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 3
+step ok-fire-dormant-one
+run run "{{dir}}/ok-fire-dormant/one.tl" --target {{host-target}}
+exit 3
+step ok-disp-ignore
+sh sh "{{dir}}/mk.sh" "{{dir}}" ok-disp-ignore
+run run --manifest-path "{{dir}}/ok-disp-ignore/app/typelisp.pkg" --target {{host-target}}
+exit 3
+step ok-disp-ignore-src
+run run --manifest-path "{{dir}}/ok-disp-ignore/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 3
+step ok-disp-ignore-one
+run run "{{dir}}/ok-disp-ignore/one.tl" --target {{host-target}}
+exit 3
+step disp-arena
+sh sh "{{dir}}/mk.sh" "{{dir}}" disp-arena
+run build --manifest-path "{{dir}}/disp-arena/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step disp-arena-src
+run build --manifest-path "{{dir}}/disp-arena/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step disp-arena-one
+run build "{{dir}}/disp-arena/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step ok-disp-rec-ignore
+sh sh "{{dir}}/mk.sh" "{{dir}}" ok-disp-rec-ignore
+run run --manifest-path "{{dir}}/ok-disp-rec-ignore/app/typelisp.pkg" --target {{host-target}}
+exit 3
+step ok-disp-rec-ignore-src
+run run --manifest-path "{{dir}}/ok-disp-rec-ignore/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 3
+step ok-disp-rec-ignore-one
+run run "{{dir}}/ok-disp-rec-ignore/one.tl" --target {{host-target}}
+exit 3
+step disp-rec-arena
+sh sh "{{dir}}/mk.sh" "{{dir}}" disp-rec-arena
+run build --manifest-path "{{dir}}/disp-rec-arena/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step disp-rec-arena-src
+run build --manifest-path "{{dir}}/disp-rec-arena/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step disp-rec-arena-one
+run build "{{dir}}/disp-rec-arena/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step ok-disp-high-ignore
+sh sh "{{dir}}/mk.sh" "{{dir}}" ok-disp-high-ignore
+run run --manifest-path "{{dir}}/ok-disp-high-ignore/app/typelisp.pkg" --target {{host-target}}
+exit 3
+step ok-disp-high-ignore-src
+run run --manifest-path "{{dir}}/ok-disp-high-ignore/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 3
+step ok-disp-high-ignore-one
+run run "{{dir}}/ok-disp-high-ignore/one.tl" --target {{host-target}}
+exit 3
+step disp-high-arena
+sh sh "{{dir}}/mk.sh" "{{dir}}" disp-high-arena
+run build --manifest-path "{{dir}}/disp-high-arena/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step disp-high-arena-src
+run build --manifest-path "{{dir}}/disp-high-arena/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step disp-high-arena-one
+run build "{{dir}}/disp-high-arena/one.tl" --target {{host-target}}
 exit 1
 stderr contains error[E0205]

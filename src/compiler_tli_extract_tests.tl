@@ -378,6 +378,22 @@
     mask
     (string.copy name)))
 
+(define (extract-assert-dispatch-mask
+  [row : (& row tli.TliModuleRecord)]
+  [name : (& str)]
+  [mask : i64]) : unit
+  (for [i (iterator.range 0 (array-length row.dispatches))]
+    (let
+      [entry (& (array-ref row.dispatches i))]
+      (when
+        (string.eq (& entry.name) name)
+        (test.assert-i64-eq
+          entry.summary.arena-arg-store-mask
+          mask
+          (string.copy name))
+        (return unit))))
+  (test.assert-true false (string.copy name)))
+
 (test
   tli-fnflow-match
   (let
@@ -665,6 +681,183 @@
 ")]
     (extract-assert-arena-mask (& row) "groups" (+ 1 (shl 1 14)))
     (extract-assert-arena-mask (& row) "cross" (+ 1 (shl 1 28)))))
+
+(test
+  tli-fnflow-external-propagation
+  ;; A 0-arg helper making an ordinary external call promotes when any caller
+  ;; invokes it under an arena, in either declaration order, including multi-hop,
+  ;; self-recursive, and mixed-closure callers.
+  (let
+    [fire-first : tli.TliModuleRecord
+      (extract-fixture-module
+        "(module fixture)
+(define (noop) : unit unit)
+(defstruct Slot (f (-> unit)))
+(define slot : Slot (Slot noop))
+(define (reg [f : (-> unit)]) : unit (set! slot.f f))
+(define (fire) : unit (slot.f))
+(define (run) : unit (with-arena phase (fire)))
+")]
+    (extract-assert-arena-mask (& fire-first) "reg" 1))
+  (let
+    [run-first : tli.TliModuleRecord
+      (extract-fixture-module
+        "(module fixture)
+(define (noop) : unit unit)
+(defstruct Slot (f (-> unit)))
+(define slot : Slot (Slot noop))
+(define (reg [f : (-> unit)]) : unit (set! slot.f f))
+(define (run) : unit (with-arena phase (mid)))
+(define (mid) : unit (fire))
+(define (fire) : unit (slot.f))
+")]
+    (extract-assert-arena-mask (& run-first) "reg" 1))
+  (let
+    [recursive : tli.TliModuleRecord
+      (extract-fixture-module
+        "(module fixture)
+(define (noop) : unit unit)
+(defstruct Slot (f (-> unit)))
+(define slot : Slot (Slot noop))
+(define (reg [f : (-> unit)]) : unit (set! slot.f f))
+(define (rec [n : i64]) : unit
+  (if (> n 0) (with-arena phase (rec (- n 1))) (fire)))
+(define (fire) : unit (slot.f))
+")]
+    (extract-assert-arena-mask (& recursive) "reg" 1))
+  (let
+    [mixed : tli.TliModuleRecord
+      (extract-fixture-module
+        "(module fixture)
+(define (noop) : unit unit)
+(defstruct Slot (f (-> unit)))
+(define slot : Slot (Slot noop))
+(define (reg [f : (-> unit)]) : unit (set! slot.f f))
+(define (scoped [g : (-> unit)]) : unit (with-arena phase (g)))
+(define (run [f : (-> unit)]) : unit
+  (let [h (lambda () : unit (f) (fire))] (scoped h)))
+(define (fire) : unit (slot.f))
+")]
+    (extract-assert-arena-mask (& mixed) "reg" 1)
+    (extract-assert-arena-mask (& mixed) "run" 1))
+  (let
+    [getter : tli.TliModuleRecord
+      (extract-fixture-module
+        "(module fixture)
+(define (noop) : unit unit)
+(defstruct Slot (f (-> unit)))
+(define slot : Slot (Slot noop))
+(define (reg [f : (-> unit)]) : unit (set! slot.f f))
+(define (scoped [g : (-> unit)]) : unit (with-arena phase (g)))
+(define (fire) : unit (scoped (get2)))
+(define (get2) : (-> unit) (get1))
+(define (get1) : (-> unit) slot.f)
+")]
+    (extract-assert-arena-mask (& getter) "reg" 1))
+  ;; Dormant closures, ordinary unscoped calls, and provisional empty closures
+  ;; whose helper later resolves must not trigger external-scoped export.
+  (let
+    [dormant : tli.TliModuleRecord
+      (extract-fixture-module
+        "(module fixture)
+(define (noop) : unit unit)
+(defstruct Slot (f (-> unit)))
+(define slot : Slot (Slot noop))
+(define (reg [f : (-> unit)]) : unit (set! slot.f f))
+(define (ignore [g : (-> unit)]) : unit unit)
+(define (outer) : unit (with-arena phase (wrap noop)))
+(define (wrap [f : (-> unit)]) : unit
+  (let [h (lambda () : unit (helper f))] (h)))
+(define (helper [g : (-> unit)]) : unit (g))
+(define (ord) : unit (mid))
+(define (mid) : unit (fire))
+(define (dormant-let) : unit
+  (let [h (lambda () : unit (fire))] (with-arena phase unit)))
+(define (dormant-inner) : unit
+  (let [h (lambda () : unit (with-arena phase (fire)))] unit))
+(define (dormant-ignore) : unit (ignore (lambda () : unit (fire))))
+(define (fire) : unit (slot.f))
+(define (known-box) : Slot (Slot noop))
+(define (call-box [s : (& Slot)]) : unit (s.f))
+(define (use-known) : unit (with-arena phase (call-box (& (known-box)))))
+(define (return-cb [f : (-> unit)]) : Slot (Slot f))
+")]
+    (extract-assert-arena-mask (& dormant) "reg" 0)
+    (extract-assert-arena-mask (& dormant) "wrap" 0)
+    (extract-assert-arena-mask (& dormant) "return-cb" 0)))
+
+(test
+  tli-fnflow-dispatch
+  (let
+    [row : tli.TliModuleRecord
+      (extract-fixture-module
+        "(module fixture)
+(define (ig-a [x : i64] [f : (-> unit)]) : i64 x)
+(define (ig-b [x : i64] [f : (-> unit)]) : i64 (+ x 1))
+(defdispatch disp-ignore (scalar ig-a) (avx2 ig-b))
+(define (via-ignore [f : (-> unit)]) : i64 (disp-ignore 1 f))
+(define (ar-a [x : i64] [f : (-> unit)]) : i64 x)
+(define (ar-b [x : i64] [f : (-> unit)]) : i64 (with-arena phase (f)) x)
+(defdispatch disp-arena (scalar ar-a) (avx2 ar-b))
+(define (via-arena [f : (-> unit)]) : i64 (disp-arena 1 f))
+(define (ri-a [n : i64] [f : (-> unit)]) : i64
+  (if (> n 0) (rec-ignore (- n 1) f) 0))
+(define (ri-b [n : i64] [f : (-> unit)]) : i64 0)
+(defdispatch rec-ignore (scalar ri-a) (avx2 ri-b))
+(define (ra-a [n : i64] [f : (-> unit)] [g : (-> unit)]) : i64
+  (if (> n 0) (rec-arena (- n 1) g f) 0))
+(define (ra-b [n : i64] [f : (-> unit)] [g : (-> unit)]) : i64
+  (with-arena phase (f)) 0)
+(defdispatch rec-arena (scalar ra-a) (avx2 ra-b))
+(define (hi-ig-a [p0 : i64] [p1 : i64] [p2 : i64] [p3 : i64] [p4 : i64]
+  [p5 : i64] [p6 : i64] [p7 : i64] [p8 : i64] [p9 : i64] [p10 : i64]
+  [p11 : i64] [p12 : i64] [p13 : i64] [p14 : i64] [f : (-> unit)]) : i64 p0)
+(define (hi-ig-b [p0 : i64] [p1 : i64] [p2 : i64] [p3 : i64] [p4 : i64]
+  [p5 : i64] [p6 : i64] [p7 : i64] [p8 : i64] [p9 : i64] [p10 : i64]
+  [p11 : i64] [p12 : i64] [p13 : i64] [p14 : i64] [f : (-> unit)]) : i64 p1)
+(defdispatch hi-ignore (scalar hi-ig-a) (avx2 hi-ig-b))
+(define (via-hi-ignore [f : (-> unit)]) : i64
+  (hi-ignore 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 f))
+(define (hi-ar-a [p0 : i64] [p1 : i64] [p2 : i64] [p3 : i64] [p4 : i64]
+  [p5 : i64] [p6 : i64] [p7 : i64] [p8 : i64] [p9 : i64] [p10 : i64]
+  [p11 : i64] [p12 : i64] [p13 : i64] [p14 : i64] [f : (-> unit)]) : i64 p0)
+(define (hi-ar-b [p0 : i64] [p1 : i64] [p2 : i64] [p3 : i64] [p4 : i64]
+  [p5 : i64] [p6 : i64] [p7 : i64] [p8 : i64] [p9 : i64] [p10 : i64]
+  [p11 : i64] [p12 : i64] [p13 : i64] [p14 : i64] [f : (-> unit)]) : i64
+  (with-arena phase (f)) p1)
+(defdispatch hi-arena (scalar hi-ar-a) (avx2 hi-ar-b))
+(define (via-hi-arena [f : (-> unit)]) : i64
+  (hi-arena 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 f))
+(extern (c-hook [xs : (__tl_dyn-array (-> unit))] ...) : unit (:symbol \"c_hook\"))
+(define (via-extern [xs : (__tl_dyn-array (-> unit))]) : unit (unsafe (c-hook xs)))
+")]
+    (extract-assert-dispatch-mask (& row) "disp-ignore" 0)
+    (extract-assert-arena-mask (& row) "via-ignore" 0)
+    (extract-assert-dispatch-mask (& row) "disp-arena" 2)
+    (extract-assert-arena-mask (& row) "via-arena" 1)
+    (extract-assert-dispatch-mask (& row) "rec-ignore" 0)
+    (extract-assert-arena-mask (& row) "ri-a" 0)
+    (extract-assert-dispatch-mask (& row) "rec-arena" 6)
+    (extract-assert-arena-mask (& row) "ra-a" 6)
+    (extract-assert-dispatch-mask (& row) "hi-ignore" 0)
+    (extract-assert-arena-mask (& row) "via-hi-ignore" 0)
+    (extract-assert-dispatch-mask (& row) "hi-arena" (shl 1 15))
+    (extract-assert-arena-mask (& row) "via-hi-arena" 1)
+    (extract-assert-arena-mask (& row) "via-extern" 1))
+  (let
+    [disp-ext : tli.TliModuleRecord
+      (extract-fixture-module
+        "(module fixture)
+(define (noop) : unit unit)
+(defstruct Slot (f (-> unit)))
+(define slot : Slot (Slot noop))
+(define (reg [f : (-> unit)]) : unit (set! slot.f f))
+(define (fa [x : i64]) : i64 (slot.f) x)
+(define (fb [x : i64]) : i64 x)
+(defdispatch disp-fire (scalar fa) (avx2 fb))
+(define (run) : i64 (with-arena phase (disp-fire 1)))
+")]
+    (extract-assert-arena-mask (& disp-ext) "reg" 1)))
 
 (test
   tli-cleanup-symbols-use-defining-module
