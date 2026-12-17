@@ -206,7 +206,7 @@
       (string.eq (& dir) "")
       (match (probe.acquire driver-path (& (probe.default-limits)))
         [(OkPinnedExecutable pinned)
-          (match (store.load-revalidated
+          (match (store.load
             (& dir)
             driver-path
             "dyn-nonpie"
@@ -216,7 +216,14 @@
                 [sealed : SealedProfile
                   (SealedProfile stored.profile stored.bindings)]
                 (when
-                  (input-rows-resolve? (& sealed))
+                  (and
+                    (string.eq
+                      (&
+                        (store.stale-file
+                          (& sealed.profile)
+                          (& sealed.bindings)))
+                      "")
+                    (input-rows-resolve? (& sealed)))
                   (return (Ok sealed "toolchain profile: reused, 0 probes"))))]
             [(Stale _) unit])]
         [(ErrPinnedExecutable _) unit]))
