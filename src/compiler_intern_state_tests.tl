@@ -622,11 +622,11 @@
       (intern-lookup-unchanged! (& state) fresh left middle right -1))))
 
 ;; Active structural-session composite helpers share the installed owner's
-;; enlarged pair/triple fast caches; non-active sessions stay on their own
-;; authoritative table without touching the installed caches. The generic
-;; session-key path stays on the authoritative table even when active, so pair
-;; records keep non-zero middle ids. Reset clears the cached owner ids and
-;; routes fresh active sessions through the cleared caches again.
+;; enlarged pair/triple fast caches and generic session-key routing uses the
+;; active generic cache while keeping non-zero pair middle ids distinct.
+;; Non-active sessions stay on their own authoritative table without touching
+;; the installed caches. Reset clears the cached owner ids and routes fresh
+;; active sessions through the cleared caches again.
 (test
   compiler-intern-active-session-composite-routing
   (let
@@ -903,15 +903,15 @@
       "active session-key zero-middle pair stores zero")
     (test.assert-i64-eq
       active-key-pair-len
-      0
-      "active session-key does not install the pair cache")
+      (ci.intern-structural-pair-fast-cache-words)
+      "active session-key zero-middle pair installs the pair cache")
     (test.assert-i64-eq
       active-key-triple-len
       0
       "active session-key does not install the triple cache")
     (test.assert-true
-      (= active-key-pair-addr (cast 0 : u64))
-      "active session-key leaves the pair cache address lazy")
+      (= active-key-pair-addr active-pair-addr)
+      "active session-key zero-middle pair shares the active pair cache address")
     (test.assert-true
       (= active-key-triple-addr (cast 0 : u64))
       "active session-key leaves the triple cache address lazy")
@@ -1078,3 +1078,419 @@
         (ci.intern-compat-state-composite-pair-id (&mut state) 77 88)
         reused-pair
         "post-floor structural pair cache works cleanly after poisoned rewind"))))
+
+(define (intern-structural-generic-set-mate
+  [kind : i64]
+  [left : i64]
+  [middle : i64]
+  [want : i64]
+  [start : i64]) : i64
+  (let
+    [candidate : i64 start]
+    (while (!=
+      (ci.intern-structural-generic-fast-cache-base kind left middle candidate)
+      want)
+      (+= candidate 1))
+    candidate))
+
+(test
+  compiler-intern-active-generic-cache-routing
+  (let
+    [saved : ci.InternCompatState (ci.intern-compat-state-capture-active)]
+    [active-state : ci.InternCompatState (ci.intern-compat-state-new)]
+    [inactive-state : ci.InternCompatState (ci.intern-compat-state-new)]
+    [kind : i64 (ci.intern-structural-kind-expression-name)]
+    [other-kind : i64 (ci.intern-structural-kind-template-source)]
+    [left : i64 701]
+    [middle : i64 809]
+    [right : i64 907]
+    [base : i64
+      (ci.intern-structural-generic-fast-cache-base kind left middle right)]
+    [right-second : i64
+      (intern-structural-generic-set-mate kind left middle base (+ right 1))]
+    [right-third : i64
+      (intern-structural-generic-set-mate
+        kind
+        left
+        middle
+        base
+        (+ right-second 1))]
+    [other-right : i64
+      (intern-structural-generic-set-mate
+        other-kind
+        left
+        middle
+        base
+        (+ right 1))]
+    [_inactive-reset : unit
+      (ci.intern-compat-state-reset! (&mut inactive-state))]
+    [_install : unit (ci.intern-compat-state-install! (& active-state))]
+    [_active-reset : unit (ci.intern-compat-state-reset! (&mut active-state))]
+    [active-session : cis.InternStructuralSessionHandle
+      (intern-identity-test-session (& active-state))]
+    [inactive-session : cis.InternStructuralSessionHandle
+      (intern-identity-test-session (& inactive-state))]
+    ;; Inactive sessions must neither read nor install the active generic cache.
+    [inactive-first : i64
+      (cis.intern-structural-key-raw
+        (cis.intern-structural-session-key
+          inactive-session
+          kind
+          left
+          middle
+          right))]
+    [inactive-table-len-after-first : i64
+      (array-ref inactive-state.structural-table-cell 0).len]
+    [inactive-cache-len : i64
+      (array-length
+        (array-ref inactive-state.structural-table-cell 0).generic-fast-cache)]
+    [active-lazy-len : i64 (array-ref active-state.structural-table-cell 0).len]
+    [active-cache-lazy-len : i64
+      (array-length
+        (array-ref active-state.structural-table-cell 0).generic-fast-cache)]
+    [active-cache-lazy-addr : u64
+      (__tl-project-field
+        (array-ref ci.intern-active-core 0)
+        active-structural-generic-fast-cache-address)]
+    ;; Active miss allocates the 2-way generic cache and populates way 0.
+    [first : i64
+      (cis.intern-structural-key-raw
+        (cis.intern-structural-session-key
+          active-session
+          kind
+          left
+          middle
+          right))]
+    [first-len : i64 (array-ref active-state.structural-table-cell 0).len]
+    [generic-words : i64 (ci.intern-structural-generic-fast-cache-words)]
+    [generic-addr : u64
+      (__tl-project-field
+        (array-ref ci.intern-active-core 0)
+        active-structural-generic-fast-cache-address)]
+    [generic-cache-len : i64
+      (array-length
+        (array-ref active-state.structural-table-cell 0).generic-fast-cache)]
+    [first-way0 : i64 (ci.intern-active-i64-ref generic-addr base)]
+    [first-way1 : i64 (ci.intern-active-i64-ref generic-addr (+ base 1))]
+    [first-again : i64
+      (cis.intern-structural-key-raw
+        (cis.intern-structural-session-key
+          active-session
+          kind
+          left
+          middle
+          right))]
+    [first-again-len : i64 (array-ref active-state.structural-table-cell 0).len]
+    [_clear-way0 : unit (ci.intern-active-i64-set! generic-addr base 0)]
+    [first-after-clear : i64
+      (cis.intern-structural-key-raw
+        (cis.intern-structural-session-key
+          active-session
+          kind
+          left
+          middle
+          right))]
+    [first-after-clear-way0 : i64 (ci.intern-active-i64-ref generic-addr base)]
+    [first-after-clear-len : i64
+      (array-ref active-state.structural-table-cell 0).len]
+    ;; Colliding keys fill way 1, then evict way 0, and hits do not record.
+    [second : i64
+      (cis.intern-structural-key-raw
+        (cis.intern-structural-session-key
+          active-session
+          kind
+          left
+          middle
+          right-second))]
+    [second-way0 : i64 (ci.intern-active-i64-ref generic-addr base)]
+    [second-way1 : i64 (ci.intern-active-i64-ref generic-addr (+ base 1))]
+    [third : i64
+      (cis.intern-structural-key-raw
+        (cis.intern-structural-session-key
+          active-session
+          kind
+          left
+          middle
+          right-third))]
+    [third-way0 : i64 (ci.intern-active-i64-ref generic-addr base)]
+    [third-way1 : i64 (ci.intern-active-i64-ref generic-addr (+ base 1))]
+    [second-hit : i64
+      (cis.intern-structural-key-raw
+        (cis.intern-structural-session-key
+          active-session
+          kind
+          left
+          middle
+          right-second))]
+    [second-hit-way0 : i64 (ci.intern-active-i64-ref generic-addr base)]
+    [second-hit-way1 : i64 (ci.intern-active-i64-ref generic-addr (+ base 1))]
+    [first-reinserted : i64
+      (cis.intern-structural-key-raw
+        (cis.intern-structural-session-key
+          active-session
+          kind
+          left
+          middle
+          right))]
+    [reinsert-len : i64 (array-ref active-state.structural-table-cell 0).len]
+    [reinsert-way0 : i64 (ci.intern-active-i64-ref generic-addr base)]
+    [reinsert-way1 : i64 (ci.intern-active-i64-ref generic-addr (+ base 1))]
+    ;; Same components with a different kind must not hit the cached entry.
+    [other-key : i64
+      (cis.intern-structural-key-raw
+        (cis.intern-structural-session-key
+          active-session
+          other-kind
+          left
+          middle
+          other-right))]
+    [other-len : i64 (array-ref active-state.structural-table-cell 0).len]
+    [other-way0 : i64 (ci.intern-active-i64-ref generic-addr base)]
+    [other-way1 : i64 (ci.intern-active-i64-ref generic-addr (+ base 1))]
+    ;; Non-active misses stay isolated after the active cache is populated.
+    [active-len-before-inactive : i64
+      (array-ref active-state.structural-table-cell 0).len]
+    [active-way0-before-inactive : i64
+      (ci.intern-active-i64-ref generic-addr base)]
+    [active-way1-before-inactive : i64
+      (ci.intern-active-i64-ref generic-addr (+ base 1))]
+    [inactive-second : i64
+      (cis.intern-structural-key-raw
+        (cis.intern-structural-session-key
+          inactive-session
+          other-kind
+          left
+          middle
+          other-right))]
+    [inactive-table-len : i64
+      (array-ref inactive-state.structural-table-cell 0).len]
+    [inactive-cache-len-after : i64
+      (array-length
+        (array-ref inactive-state.structural-table-cell 0).generic-fast-cache)]
+    [active-len-after-inactive : i64
+      (array-ref active-state.structural-table-cell 0).len]
+    [active-way0-after-inactive : i64
+      (ci.intern-active-i64-ref generic-addr base)]
+    [active-way1-after-inactive : i64
+      (ci.intern-active-i64-ref generic-addr (+ base 1))]
+    ;; Logical reset clears the generic cache slots and re-owns fresh records.
+    [_reset : unit (ci.intern-compat-state-reset! (&mut active-state))]
+    [stale-valid? : bool (cis.intern-structural-session-valid? active-session)]
+    [cleared-way0 : i64 (ci.intern-active-i64-ref generic-addr base)]
+    [cleared-way1 : i64 (ci.intern-active-i64-ref generic-addr (+ base 1))]
+    [cleared-len : i64 (array-ref active-state.structural-table-cell 0).len]
+    [fresh-session : cis.InternStructuralSessionHandle
+      (intern-identity-test-session (& active-state))]
+    [fresh-first : i64
+      (cis.intern-structural-key-raw
+        (cis.intern-structural-session-key fresh-session kind left middle right))]
+    [fresh-len : i64 (array-ref active-state.structural-table-cell 0).len]
+    [fresh-way0 : i64 (ci.intern-active-i64-ref generic-addr base)]
+    [_restore : unit (ci.intern-compat-state-install! (& saved))]
+    (test.assert-i64-eq
+      inactive-table-len-after-first
+      1
+      "inactive generic session key records in its own table")
+    (test.assert-i64-eq
+      inactive-cache-len
+      0
+      "inactive generic session key leaves its cache lazy")
+    (test.assert-i64-eq active-lazy-len 0 "active table stays lazy")
+    (test.assert-i64-eq
+      active-cache-lazy-len
+      0
+      "active generic cache stays lazy")
+    (test.assert-true
+      (= active-cache-lazy-addr (cast 0 : u64))
+      "inactive generic session key does not install the active cache")
+    (test.assert-false
+      (= inactive-first first)
+      "active and inactive generic keys remain owner-distinct")
+    (test.assert-i64-eq first-len 1 "active generic miss records once")
+    (test.assert-i64-eq
+      generic-cache-len
+      generic-words
+      "active generic routing allocates the configured cache")
+    (test.assert-true
+      (!= generic-addr (cast 0 : u64))
+      "active generic cache address is published")
+    (test.assert-i64-eq first-way0 first "active generic miss fills way 0")
+    (test.assert-i64-eq first-way1 0 "active generic way 1 stays empty")
+    (test.assert-i64-eq
+      first-again
+      first
+      "active generic hit returns cached id")
+    (test.assert-i64-eq first-again-len 1 "active generic hit records nothing")
+    (test.assert-i64-eq
+      first-after-clear
+      first
+      "cleared cache misses fall back to authoritative table")
+    (test.assert-i64-eq
+      first-after-clear-way0
+      first
+      "cleared cache miss republishes the cached id")
+    (test.assert-i64-eq first-after-clear-len 1 "republish does not duplicate")
+    (test.assert-i64-eq second-way0 first "colliding miss keeps way 0")
+    (test.assert-i64-eq second-way1 second "colliding miss fills empty way 1")
+    (test.assert-i64-eq third-way0 third "third colliding miss evicts way 0")
+    (test.assert-i64-eq third-way1 second "eviction keeps the newer way 1")
+    (test.assert-i64-eq second-hit second "reverse lookup hits way 1")
+    (test.assert-i64-eq second-hit-way0 third "way 1 hit leaves way 0 intact")
+    (test.assert-i64-eq second-hit-way1 second "way 1 hit leaves way 1 intact")
+    (test.assert-i64-eq
+      first-reinserted
+      first
+      "evicted generic key recovers authoritative id")
+    (test.assert-i64-eq
+      reinsert-len
+      3
+      "evicted key reinsert does not duplicate")
+    (test.assert-i64-eq reinsert-way0 first "recovered key fills way 0")
+    (test.assert-i64-eq reinsert-way1 second "recovered key keeps way 1")
+    (test.assert-true
+      (!= other-key first)
+      "same components with different kind stay distinct")
+    (test.assert-i64-eq other-len 4 "different kind records a new entry")
+    (test.assert-i64-eq
+      other-way0
+      other-key
+      "different kind misses cached same-set entries")
+    (test.assert-i64-eq other-way1 second "different kind preserves other way")
+    (test.assert-true
+      (!= inactive-second inactive-first)
+      "inactive generic keys stay distinct")
+    (test.assert-i64-eq
+      inactive-table-len
+      2
+      "inactive session records in its own table after active population")
+    (test.assert-i64-eq
+      inactive-cache-len-after
+      0
+      "inactive session never allocates its own generic cache")
+    (test.assert-i64-eq
+      active-len-before-inactive
+      active-len-after-inactive
+      "inactive session does not touch active table")
+    (test.assert-i64-eq
+      active-way0-before-inactive
+      active-way0-after-inactive
+      "inactive session does not touch active cache way 0")
+    (test.assert-i64-eq
+      active-way1-before-inactive
+      active-way1-after-inactive
+      "inactive session does not touch active cache way 1")
+    (test.assert-false stale-valid? "reset rejects old active generic session")
+    (test.assert-i64-eq cleared-len 0 "reset clears active table")
+    (test.assert-i64-eq cleared-way0 0 "reset clears generic cache way 0")
+    (test.assert-i64-eq cleared-way1 0 "reset clears generic cache way 1")
+    (test.assert-false
+      (= fresh-first first)
+      "reset invalidates cached generic identity")
+    (test.assert-i64-eq fresh-len 1 "fresh active generic miss records once")
+    (test.assert-i64-eq
+      fresh-way0
+      fresh-first
+      "fresh active generic routing repopulates cleared cache")))
+
+(test
+  compiler-intern-active-find-triple-fast-cache
+  (let
+    [saved : ci.InternCompatState (ci.intern-compat-state-capture-active)]
+    [state : ci.InternCompatState (ci.intern-compat-state-new)]
+    [_install : unit (ci.intern-compat-state-install! (& state))]
+    [_reset : unit (ci.intern-compat-state-reset! (&mut state))]
+    [session : cis.InternStructuralSessionHandle
+      (intern-identity-test-session (& state))]
+    [left : i64 8101]
+    [middle : i64 8203]
+    [right : i64 8309]
+    [triple : i64
+      (cis.intern-structural-key-raw
+        (cis.intern-structural-session-key
+          session
+          (ci.intern-structural-kind-triple)
+          left
+          middle
+          right))]
+    [triple-addr : u64
+      (__tl-project-field
+        (array-ref ci.intern-active-core 0)
+        active-structural-triple-fast-cache-address)]
+    [existing-base : i64
+      (ci.intern-structural-triple-fast-cache-base left middle right)]
+    [table-before : i64 (array-ref state.structural-table-cell 0).len]
+    [existing-slot-before : i64
+      (ci.intern-active-i64-ref triple-addr (+ existing-base 3))]
+    [hit : i64
+      (cis.intern-structural-session-find-composite-triple-raw
+        session
+        left
+        middle
+        right)]
+    [existing-slot-after-hit : i64
+      (ci.intern-active-i64-ref triple-addr (+ existing-base 3))]
+    [absent-left : i64 (+ left 1)]
+    [absent-base : i64
+      (ci.intern-structural-triple-fast-cache-base absent-left middle right)]
+    [absent-slot-before : i64
+      (ci.intern-active-i64-ref triple-addr (+ absent-base 3))]
+    [absent-result : i64
+      (cis.intern-structural-session-find-composite-triple-raw
+        session
+        absent-left
+        middle
+        right)]
+    [absent-slot-after : i64
+      (ci.intern-active-i64-ref triple-addr (+ absent-base 3))]
+    [table-after : i64 (array-ref state.structural-table-cell 0).len]
+    [triple-record : i64
+      (match (cis.intern-structural-session-record-for-raw session triple)
+        [(Some record)
+          (+
+            (* record.kind 1000000000)
+            (+ (* record.left-id 1000000) (* record.middle-id 1000)))]
+        [(No) -1])]
+    [_reset-again : unit (ci.intern-compat-state-reset! (&mut state))]
+    [cleared-slot : i64
+      (ci.intern-active-i64-ref triple-addr (+ existing-base 3))]
+    [fresh-session : cis.InternStructuralSessionHandle
+      (intern-identity-test-session (& state))]
+    [after-reset-find : i64
+      (cis.intern-structural-session-find-composite-triple-raw
+        fresh-session
+        left
+        middle
+        right)]
+    [after-reset-len : i64 (array-ref state.structural-table-cell 0).len]
+    [_restore : unit (ci.intern-compat-state-install! (& saved))]
+    (test.assert-i64-eq hit triple "active triple find hits the fast cache")
+    (test.assert-i64-eq
+      existing-slot-before
+      triple
+      "active triple cache holds the interned triple id")
+    (test.assert-i64-eq
+      existing-slot-after-hit
+      triple
+      "active triple find hit leaves cache unchanged")
+    (test.assert-i64-eq
+      absent-result
+      -1
+      "active triple find miss returns absent")
+    (test.assert-i64-eq
+      absent-slot-before
+      absent-slot-after
+      "active triple find miss leaves cache unchanged")
+    (test.assert-i64-eq
+      table-before
+      table-after
+      "active triple find miss does not insert")
+    (test.assert-true (> triple-record 0) "triple record round-trips")
+    (test.assert-i64-eq
+      cleared-slot
+      0
+      "reset clears the active triple cache slot")
+    (test.assert-i64-eq
+      after-reset-find
+      -1
+      "find misses after reset without inserting")
+    (test.assert-i64-eq after-reset-len 0 "find miss leaves reset table empty")))

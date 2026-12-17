@@ -345,66 +345,48 @@
   (if (or (<= handle.address 0) (not (ci.intern-structural-kind-valid? kind)))
     (abort.compiler-abort
       "tl: compiler_intern_state.intern-structural-session-key: invalid structural session handle or kind\n")
-    (let
-      [session-ptr : (Ptr ci.InternSourceNameSession)
-        (unsafe
-          (int->ptr
-            (cast handle.address : u64)
-            : (Ptr ci.InternSourceNameSession)))]
-      [table-id-cell : (__tl_dyn-array i64)
-        (unsafe
-          (__tl-project-field (ptr-read session-ptr) table-id-cell))]
-      [reset-generation-cell : (__tl_dyn-array i64)
-        (unsafe
-          (__tl-project-field (ptr-read session-ptr) reset-generation-cell))]
-      [structural-table-cell : (__tl_dyn-array ci.InternStructuralTable)
-        (unsafe
-          (__tl-project-field (ptr-read session-ptr) structural-table-cell))]
-      [table-id : i64
-        (unsafe
-          (__tl-project-field (ptr-read session-ptr) table-id))]
-      [reset-generation : i64
-        (unsafe
-          (__tl-project-field (ptr-read session-ptr) reset-generation))]
-      [structural-owner : i64
-        (unsafe
-          (__tl-project-field (ptr-read session-ptr) structural-owner))]
-      [current-table-id : i64
-        (unsafe
-          (ptr-read (ptr-cast (__tl_array-data table-id-cell) : (Ptr i64))))]
-      [current-reset-generation : i64
-        (unsafe
-          (ptr-read
-            (ptr-cast (__tl_array-data reset-generation-cell) : (Ptr i64))))]
-      [table-ptr : (Ptr ci.InternStructuralTable)
-        (unsafe
-          (ptr-cast
-            (__tl_array-data structural-table-cell)
-            : (Ptr ci.InternStructuralTable)))]
-      [table-owner : i64
-        (unsafe
-          (__tl-project-field (ptr-read table-ptr) owner))]
-      (if (or
-        (not (= current-table-id table-id))
-        (not (= current-reset-generation reset-generation))
-        (not (= table-owner structural-owner)))
-        (abort.compiler-abort
-          "tl: compiler_intern_state.intern-structural-session-key: stale structural session table or generation\n")
-        (let
-          [raw : i64
-            (ci.intern-structural-table-intern
-              (&mut structural-table-cell)
-              kind
-              left-id
-              middle-id
-              right-id)]
-          ;; An explicitly owned session can also be the installed
-          ;; compatibility owner. Keep that owner's scalar/address snapshot
-          ;; coherent without touching an unrelated installed table.
-          (if (= (ci.intern-active-table-id) table-id)
-            (ci.intern-active-structural-sync! structural-table-cell)
-            unit)
-          (InternStructuralKey raw))))))
+    (if (not (intern-structural-session-valid? handle))
+      (abort.compiler-abort
+        "tl: compiler_intern_state.intern-structural-session-key: stale structural session table or generation\n")
+      (let
+        [session-ptr : (Ptr ci.InternSourceNameSession)
+          (unsafe
+            (int->ptr
+              (cast handle.address : u64)
+              : (Ptr ci.InternSourceNameSession)))]
+        [table-id : i64
+          (unsafe
+            (__tl-project-field (ptr-read session-ptr) table-id))]
+        [structural-owner : i64
+          (unsafe
+            (__tl-project-field (ptr-read session-ptr) structural-owner))]
+        [structural-table-cell : (__tl_dyn-array ci.InternStructuralTable)
+          (unsafe
+            (__tl-project-field (ptr-read session-ptr) structural-table-cell))]
+        (if (ci.intern-active-structural-session? structural-owner)
+          (InternStructuralKey
+            (if (= kind (ci.intern-structural-kind-triple))
+              (ci.intern-composite-triple-id left-id middle-id right-id)
+              (if (and
+                (= kind (ci.intern-structural-kind-pair))
+                (= middle-id 0))
+                (ci.intern-composite-pair-id left-id right-id)
+                (ci.intern-composite-generic-id kind left-id middle-id right-id))))
+          (let
+            [raw : i64
+              (ci.intern-structural-table-intern
+                (&mut structural-table-cell)
+                kind
+                left-id
+                middle-id
+                right-id)]
+            ;; An explicitly owned session can also be the installed
+            ;; compatibility owner. Keep that owner's scalar/address snapshot
+            ;; coherent without touching an unrelated installed table.
+            (if (= (ci.intern-active-table-id) table-id)
+              (ci.intern-active-structural-sync! structural-table-cell)
+              unit)
+            (InternStructuralKey raw)))))))
 
 (define (intern-structural-session-composite-pair-key
   [handle : InternStructuralSessionHandle]
@@ -413,23 +395,15 @@
   (if (<= handle.address 0)
     (abort.compiler-abort
       "tl: compiler_intern_state.intern-structural-session-composite-pair-key: invalid structural session handle\n")
-    (let
-      [session-ptr : (Ptr ci.InternSourceNameSession)
-        (unsafe
-          (int->ptr
-            (cast handle.address : u64)
-            : (Ptr ci.InternSourceNameSession)))]
-      [structural-owner : i64
-        (unsafe
-          (__tl-project-field (ptr-read session-ptr) structural-owner))]
-      (if (ci.intern-active-structural-session? structural-owner)
-        (InternStructuralKey (ci.intern-composite-pair-id left-id right-id))
-        (intern-structural-session-key
-          handle
-          (ci.intern-structural-kind-pair)
-          left-id
-          0
-          right-id)))))
+    (if (ci.intern-active-structural-session?
+      (intern-structural-session-owner handle))
+      (InternStructuralKey (ci.intern-composite-pair-id left-id right-id))
+      (intern-structural-session-key
+        handle
+        (ci.intern-structural-kind-pair)
+        left-id
+        0
+        right-id))))
 
 (define (intern-structural-session-composite-triple-key
   [handle : InternStructuralSessionHandle]
@@ -439,24 +413,16 @@
   (if (<= handle.address 0)
     (abort.compiler-abort
       "tl: compiler_intern_state.intern-structural-session-composite-triple-key: invalid structural session handle\n")
-    (let
-      [session-ptr : (Ptr ci.InternSourceNameSession)
-        (unsafe
-          (int->ptr
-            (cast handle.address : u64)
-            : (Ptr ci.InternSourceNameSession)))]
-      [structural-owner : i64
-        (unsafe
-          (__tl-project-field (ptr-read session-ptr) structural-owner))]
-      (if (ci.intern-active-structural-session? structural-owner)
-        (InternStructuralKey
-          (ci.intern-composite-triple-id left-id middle-id right-id))
-        (intern-structural-session-key
-          handle
-          (ci.intern-structural-kind-triple)
-          left-id
-          middle-id
-          right-id)))))
+    (if (ci.intern-active-structural-session?
+      (intern-structural-session-owner handle))
+      (InternStructuralKey
+        (ci.intern-composite-triple-id left-id middle-id right-id))
+      (intern-structural-session-key
+        handle
+        (ci.intern-structural-kind-triple)
+        left-id
+        middle-id
+        right-id))))
 
 (define (intern-structural-session-find-composite-triple-raw
   [handle : InternStructuralSessionHandle]
@@ -473,19 +439,29 @@
         (int->ptr
           (cast handle.address : u64)
           : (Ptr ci.InternSourceNameSession)))]
+    [structural-owner : i64
+      (unsafe
+        (__tl-project-field (ptr-read session-ptr) structural-owner))]
     [structural-table-cell : (__tl_dyn-array ci.InternStructuralTable)
       (unsafe
         (__tl-project-field (ptr-read session-ptr) structural-table-cell))]
-    [probe : ci.InternStructuralProbe
-      (ci.intern-structural-table-probe
-        (& structural-table-cell)
-        (ci.intern-structural-kind-triple)
-        left-id
-        middle-id
-        right-id)]
-    (if (>= probe.found 0)
-      (ci.intern-structural-raw-for-index probe.owner probe.found)
-      -1)))
+    [cached : i64
+      (if (ci.intern-active-structural-session? structural-owner)
+        (ci.intern-composite-triple-fast-lookup left-id middle-id right-id)
+        -1)]
+    (if (>= cached 0)
+      cached
+      (let
+        [probe : ci.InternStructuralProbe
+          (ci.intern-structural-table-probe
+            (& structural-table-cell)
+            (ci.intern-structural-kind-triple)
+            left-id
+            middle-id
+            right-id)]
+        (if (>= probe.found 0)
+          (ci.intern-structural-raw-for-index probe.owner probe.found)
+          -1)))))
 
 (define (intern-structural-session-key-owned?
   [handle : InternStructuralSessionHandle]

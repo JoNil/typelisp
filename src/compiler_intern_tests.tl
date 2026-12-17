@@ -427,6 +427,11 @@
           unit
           (set! clear? false))
         (+= fast-offset 4)))
+    (for [fast-offset
+      (iterator.range 0 (array-length table.generic-fast-cache))]
+      (if (= (array-ref table.generic-fast-cache fast-offset) 0)
+        unit
+        (set! clear? false)))
     clear?))
 
 ;; Pairs and triples through the composite paths, which write the cache.
@@ -434,6 +439,11 @@
   (for [index (iterator.range 0 count)]
     (ci.intern-composite-pair-id (+ 1000000 index) (+ 2000000 index))
     unit
+    (ci.intern-composite-generic-id
+      (ci.intern-structural-kind-expression-name)
+      (+ 5000000 index)
+      index
+      (+ 6000000 index))
     (if (= (% index 3) 0)
       (begin
         (ci.intern-composite-triple-id
@@ -454,7 +464,8 @@
         0)
       (if (> (array-length table.triple-fast-cache) 0)
         (ci.intern-structural-triple-fast-cache-capacity)
-        0))))
+        0)
+      (array-length table.generic-fast-cache))))
 
 (define (intern-structural-pair-set-mate
   [left : i64]
@@ -1886,6 +1897,7 @@
       (= (array-length core.gen-map-dirty-log) 0)
       (= (array-length table.pair-fast-cache) 0)
       (= (array-length table.triple-fast-cache) 0)
+      (= (array-length table.generic-fast-cache) 0)
       (= core.source-resizes 0)
       (= core.generated-resizes 0)
       (= core.map-resizes 0)
