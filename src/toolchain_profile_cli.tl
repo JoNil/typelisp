@@ -203,25 +203,17 @@
     " bytes-hashed "
     (string.int->string (cast run.bytes-hashed : i64))))
 
-;: Carry one discovered request through the explicit importer.
+;: Carry one discovered request through the explicit importer. `observed`
+;: holds the store's heads from before discovery, so an entry another writer
+;: changes meanwhile is a conflict, not overwritten.
 (define (import-discovered
-  [config : (& DiscoverLinux)]
-  [request : (& d.LinuxDiscoveredImportRequest)]
-  [start-bytes : i64]) : i64
-  (let
-    [text : String (discovery.render request)]
-    (io.stdout-write (byte_buf.str-as-bytes (& text))))
-  (let
-    [observed : store.Observed (observe-store)]
-    (import-planned config request start-bytes (& observed))))
-
-;: `import-discovered` with the store's heads observed before the import, so
-;: an entry another writer changes meanwhile is a conflict, not overwritten.
-(define (import-planned
   [config : (& DiscoverLinux)]
   [request : (& d.LinuxDiscoveredImportRequest)]
   [start-bytes : i64]
   [observed : (& store.Observed)]) : i64
+  (let
+    [text : String (discovery.render request)]
+    (io.stdout-write (byte_buf.str-as-bytes (& text))))
   (match (discovery_import.plan-import
     request
     (n.RuntimeVersion config.floor.major config.floor.minor config.floor.patch)
@@ -268,7 +260,12 @@
                   (fail "cannot write a profile frame")]
                 [(and
                     config.store?
-                    (not (store-linux result (& planned.roots) observed)))
+                    (not
+                      (store-linux
+                        result
+                        (& planned.roots)
+                        (& (store-dir))
+                        observed)))
                   1]
                 [(and
                     (> (string.string-length (& config.select)) 0)
@@ -281,7 +278,8 @@
   (io.stdout-write (byte_buf.str-as-bytes (& line)))
   true)
 
-;: The heads of the configuration root's store, observed before an import.
+;: The heads of the configuration root's store, observed when a command
+;: starts, before any discovery.
 (define (observe-store) : store.Observed
   (store.observe (& (store.config-dir false))))
 
@@ -329,22 +327,24 @@
         (report (& (str_cat.str-cat "cannot create profile store " wanted)))))
     dir))
 
+;: Store each profile of `result` in `dir` ("" when `store-dir` failed)
+;: unless its entry changed since `observed`.
 (define (store-linux
   [result : (& t.LinuxImportResult)]
   [roots : (& (__tl_dyn-array n.NativeRootBinding))]
+  [dir : (& str)]
   [observed : (& store.Observed)]) : bool
   (let
-    [dir : String (store-dir)]
     [bindings : rv.ToolchainRootBindings
       (rv.ToolchainRootBindings rv.bindings-version (rv.copy-roots roots))]
-    (when (string.eq (& dir) "") (return false))
+    (when (string.eq dir "") (return false))
     (for [i (iterator.range 0 (array-length (& result.modes)))]
       (match (& (array-ref result.modes i).status)
         [(ModeProfile profile frame _)
           (when
             (not
               (store-one
-                (& dir)
+                dir
                 profile
                 (& (import_core.mode-key i))
                 frame
@@ -579,6 +579,7 @@
         [evidence : (__tl_dyn-array wt.WindowsDirectiveEvidence)
           (__tl_make-array wt.WindowsDirectiveEvidence 0)]
         [probed : probe.ImageFacts (probe.image-failure "")]
+        [observed : store.Observed (observe-store)]
         (when
           (not (family-of (& (array-ref values 7)) (&mut family)))
           (return (fail-windows "--family must be msvc or llvm")))
@@ -639,48 +640,52 @@
               [(OkEvidenceRows rows compiler)
                 (set! evidence rows)
                 (set! probed compiler)]))
-          (let
-            [observed : store.Observed (observe-store)]
-            (match (windows.import-layout
-              (& layout)
-              (& modes)
-              evidence
-              (& probed)
-              (& profile-id)
-              options.store?
-              (clone.deep
-                (profiles.freestanding-profile (n.WindowsX86_64)).hardening))
-              [(ErrImport message) (fail-windows message)]
-              [(OkImport value)
-                (let
-                  [problem : String (windows.import-error (& value))]
-                  (if (> (string.string-length (& problem)) 0)
-                    (fail-windows problem)
-                    (let
-                      [text : String (windows.render (& value))]
-                      (io.stdout-write (byte_buf.str-as-bytes (& text)))
-                      (cond
-                        [(and
-                            options.store?
-                            (not (store-windows (& value) (& observed))))
-                          1]
-                        [(and
-                            (> (string.string-length (& options.select)) 0)
-                            (not
-                              (select-stored (& profile-id) (& options.select))))
-                          1]
-                        [else 0]))))]))))]))
+          (match (windows.import-layout
+            (& layout)
+            (& modes)
+            evidence
+            (& probed)
+            (& profile-id)
+            options.store?
+            (clone.deep
+              (profiles.freestanding-profile (n.WindowsX86_64)).hardening))
+            [(ErrImport message) (fail-windows message)]
+            [(OkImport value)
+              (let
+                [problem : String (windows.import-error (& value))]
+                (if (> (string.string-length (& problem)) 0)
+                  (fail-windows problem)
+                  (let
+                    [text : String (windows.render (& value))]
+                    (io.stdout-write (byte_buf.str-as-bytes (& text)))
+                    (cond
+                      [(and
+                          options.store?
+                          (not
+                            (store-windows
+                              (& value)
+                              (& (store-dir))
+                              (& observed))))
+                        1]
+                      [(and
+                          (> (string.string-length (& options.select)) 0)
+                          (not
+                            (select-stored (& profile-id) (& options.select))))
+                        1]
+                      [else 0]))))])))]))
 
+;: Store each profile of `value` in `dir` ("" when `store-dir` failed)
+;: unless its entry changed since `observed`.
 (define (store-windows
   [value : (& windows.WindowsImport)]
+  [dir : (& str)]
   [observed : (& store.Observed)]) : bool
   (let
-    [dir : String (store-dir)]
     [bindings : rv.ToolchainRootBindings
       (rv.ToolchainRootBindings
         rv.bindings-version
         (rv.copy-roots (& value.binding.roots)))]
-    (when (string.eq (& dir) "") (return false))
+    (when (string.eq dir "") (return false))
     (match (& value.outcome)
       [(wt.OkWindowsImport result)
         (for [i (iterator.range 0 (array-length (& result.profiles)))]
@@ -691,7 +696,7 @@
                 (when
                   (not
                     (store-one
-                      (& dir)
+                      dir
                       profile
                       (&
                         (wi.profile-mode
@@ -915,6 +920,7 @@
           [(ToolchainOk config)
             (let
               [start-bytes : i64 (arena-bytes)]
+              [observed : store.Observed (observe-store)]
               (match (discovery.discover
                 (probe.setup-discovery-authority)
                 (& config.driver)
@@ -926,4 +932,8 @@
                 (svec.new))
                 [(ErrLinuxDiscovery message) (fail (& message))]
                 [(OkLinuxDiscovery request)
-                  (import-discovered (& config) (& request) start-bytes)]))])])))
+                  (import-discovered
+                    (& config)
+                    (& request)
+                    start-bytes
+                    (& observed))]))])])))

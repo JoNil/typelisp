@@ -19,8 +19,9 @@
 ;#
 ;# Recovery runs in every writer under the lock and never in a reader. Before
 ;# the commit every stage name is removed: only a killed writer leaves one.
-;# After it, every generation that no readable head or selection names is
-;# removed. A head, selection or generation of an unknown version, or one
+;# After it, every generation that no valid head or selection names is
+;# removed; a record or listing that cannot be read skips that pass, since it
+;# may name one. A head, selection or generation of an unknown version, or one
 ;# whose digests disagree, is never migrated or repaired: readers refuse it
 ;# (reimport or reselect), recovery cannot follow it, and a writer replaces it
 ;# only by committing that same entry. No recovery step runs a tool, discovers
@@ -29,7 +30,8 @@
 ;#
 ;# Readers take no lock: they get one complete generation or a refusal, never
 ;# a mixed pair. A generation removed after its head was read is retried once
-;# from the head. Loading never runs a tool: every use of a loaded profile
+;# from the head. Removal takes `bindings` before `profile`, so a profile
+;# missing once its bindings are gone is such a removal, not damage. Loading never runs a tool: every use of a loaded profile
 ;# still revalidates each sealed file (`toolchain_profile_revalidate`).
 ;#
 ;# Limitation: only the driver's own bytes and the sealed files are checked.
@@ -418,12 +420,18 @@
 (defenum FileRead
   (FileBytes (__tl_dyn-array u8))
   (FileMissing)
-  (FileBad String))
+  (FileBad String)
+  (FileFailed String))
 
-;: The bytes of the regular file `path` of at most `limit` bytes.
+;: The bytes of the regular file `path` of at most `limit` bytes. `FileBad`
+;: is a file that is no such record; `FileFailed` an I/O failure, which says
+;: nothing about what the file holds.
 (define (read-small [path : (& str)] [limit : i64]) : FileRead
   (match (fs.try-file-metadata-no-follow path)
-    [(ErrFsMetadata _) (FileMissing)]
+    [(ErrFsMetadata error)
+      (if (io.error-not-found? error)
+        (FileMissing)
+        (FileFailed "record cannot be inspected"))]
     [(OkFsMetadata metadata)
       (cond
         [(not (fs.file-kind-regular? (fs.metadata-kind metadata)))
@@ -432,7 +440,10 @@
           (FileBad "record exceeds its byte limit")]
         [else
           (match (io.try-read-file path)
-            [(ErrIoBytes _) (FileBad "record cannot be read")]
+            [(ErrIoBytes error)
+              (if (io.error-not-found? error)
+                (FileMissing)
+                (FileFailed "record cannot be read"))]
             [(OkIoBytes bytes) (FileBytes (byte_buf.to-array bytes))])])]))
 
 (define (generations-dir [dir : (& str)]) : String
@@ -454,7 +465,7 @@
     [path : String (generation-dir dir generation)]
     (match (read-small (& (fs.path-join (& path) "bindings")) max-record-bytes)
       [(FileMissing) (Stale (string.copy (& missing-generation)))]
-      [(FileBad why) (Stale why)]
+      [(or (FileBad why) (FileFailed why)) (Stale why)]
       [(FileBytes data)
         (match (open-record data (& bindings-magic))
           [(RecordBad why) (Stale (cat.str-cat "bindings " why))]
@@ -510,8 +521,14 @@
   [bindings : rv.ToolchainRootBindings]
   [generation : (& str)]) : LoadResult
   (match (read-small (& (fs.path-join path "profile")) max-record-bytes)
-    [(FileMissing) (Stale "the generation has no profile record")]
-    [(FileBad why) (Stale why)]
+    [(FileMissing)
+      ;; Removal takes the bindings first: with them gone too, this is the
+      ;; generation removed after its bindings were read.
+      (Stale
+        (match (read-small (& (fs.path-join path "bindings")) max-record-bytes)
+          [(FileMissing) (string.copy (& missing-generation))]
+          [_ (string.copy "the generation has no profile record")]))]
+    [(or (FileBad why) (FileFailed why)) (Stale why)]
     [(FileBytes data)
       (match (open-record data (& profile-magic))
         [(RecordBad why) (Stale (cat.str-cat "profile " why))]
@@ -582,19 +599,21 @@
 (define (read-head [path : (& str)]) : HeadRead
   (match (read-small path 4096)
     [(FileMissing) (NoHead)]
-    [(FileBad why) (HeadBad why)]
-    [(FileBytes data)
-      (let
-        [body : String (small-lines (& data) (& head-magic) 1)]
-        [length : i64 (string.string-length (& body))]
-        [generation : String
-          (if (> length 0)
-            (string.substring (& body) 0 (- length 1))
-            "")]
-        (if (hex-digest? (& generation))
-          (Head generation)
-          (HeadBad
-            "head version differs or is malformed; reimport the toolchain")))]))
+    [(or (FileBad why) (FileFailed why)) (HeadBad why)]
+    [(FileBytes data) (head-of (& data))]))
+
+;: The generation the head file bytes `data` name, or why they name none.
+(define (head-of [data : (& (__tl_dyn-array u8))]) : HeadRead
+  (let
+    [body : String (small-lines data (& head-magic) 1)]
+    [length : i64 (string.string-length (& body))]
+    [generation : String
+      (if (> length 0)
+        (string.substring (& body) 0 (- length 1))
+        "")]
+    (if (hex-digest? (& generation))
+      (Head generation)
+      (HeadBad "head version differs or is malformed; reimport the toolchain"))))
 
 ;: What a writer compares its caller's observation with: the generation the
 ;: entry's head names, "" for no head, or "?" for an unreadable one.
@@ -689,22 +708,6 @@
     rv.max-total-bytes)
     [(InventoryRejected why) (rv.rejection-text (& why))]
     [_ ""]))
-
-;: `load` while every file its profile seals still matches its row: the
-;: reuse check every use repeats.
-(define (load-revalidated
-  [dir : (& str)]
-  [name : (& str)]
-  [suffix : (& str)]
-  [key : (& str)]) : LoadResult
-  (match (load dir name suffix key)
-    [(Stale why) (Stale why)]
-    [(Loaded stored)
-      (let
-        [stale : String (stale-file (& stored.profile) (& stored.bindings))]
-        (if (string.eq (& stale) "")
-          (Loaded stored)
-          (Stale (cat.str-cat "sealed file changed: " stale))))]))
 
 ;: The host path of `relative` beneath the root `root-id` is bound to in
 ;: `roots`; "" when it is unbound.
@@ -828,18 +831,17 @@
     [(OkIoUnit) true]
     [(ErrIoUnit _) false]))
 
-;: Remove the generation or stage directory `path`: its two records, then
-;: the directory, which fails when anything else is inside.
+;: Remove the generation or stage directory `path`: its bindings, then its
+;: profile, then the directory, which fails when anything else is inside. A
+;: reader that finds a profile missing knows from the missing bindings that
+;: the generation was removed, so no profile goes while its bindings stay.
 (define (remove-generation! [path : (& str)]) : bool
-  (let
-    [profile-gone : bool (remove-file! (& (fs.path-join path "profile")))]
-    [bindings-gone : bool (remove-file! (& (fs.path-join path "bindings")))]
-    (and
-      profile-gone
-      bindings-gone
-      (match (fs.try-remove-dir-if-exists path)
-        [(OkIoUnit) true]
-        [(ErrIoUnit _) false]))))
+  (and
+    (remove-file! (& (fs.path-join path "bindings")))
+    (remove-file! (& (fs.path-join path "profile")))
+    (match (fs.try-remove-dir-if-exists path)
+      [(OkIoUnit) true]
+      [(ErrIoUnit _) false])))
 
 ;: Whether the generation directory `path` holds exactly these records.
 (define (generation-holds?
@@ -956,14 +958,17 @@
 
 (define (names-in [dir : (& str)]) : (__tl_dyn-array String)
   (match (fs.try-read-dir dir)
-    [(OkIoStringVector entries)
-      (let
-        [count : i64 (fs.string-vector-len (& entries))]
-        [out : (__tl_dyn-array String) (__tl_make-array String count)]
-        (for [i (iterator.range 0 count)]
-          (set! (array-ref out i) (fs.string-vector-get (& entries) i "")))
-        out)]
+    [(OkIoStringVector entries) (entry-names (& entries))]
     [_ (__tl_make-array String 0)]))
+
+(define (entry-names [entries : (& fs.FsStringVector)]) : (__tl_dyn-array
+    String)
+  (let
+    [count : i64 (fs.string-vector-len entries)]
+    [out : (__tl_dyn-array String) (__tl_make-array String count)]
+    (for [i (iterator.range 0 count)]
+      (set! (array-ref out i) (fs.string-vector-get entries i "")))
+    out))
 
 ;: Remove every stage in `dir`: under the lock, each is a killed writer's.
 (define (remove-stages! [dir : (& str)]) : unit
@@ -984,22 +989,36 @@
           [_ (remove-generation! (& (fs.path-join (& parent) name)))]
           unit)))))
 
-;: Remove every generation no readable head or selection in `dir` names.
+;: Remove every generation no valid head or selection in `dir` names. Only
+;: a record that is no valid one names none: a head or selection that cannot
+;: be read, or a store that cannot be listed, may name any, so that pass
+;: removes nothing.
 (define (collect! [dir : (& str)]) : unit
   (let
     [live : svec.Vec (svec.new)]
     [parent : String (generations-dir dir)]
-    [files : (__tl_dyn-array String) (names-in dir)]
+    [files : (__tl_dyn-array String)
+      (match (fs.try-read-dir dir)
+        [(OkIoStringVector entries) (entry-names (& entries))]
+        [(ErrIoStringVector _) (return unit)])]
     [generations : (__tl_dyn-array String) (names-in (& parent))]
     (for [name (& files)]
       (when
         (has-suffix? name ".head")
-        (match (read-head (& (fs.path-join dir name)))
-          [(Head generation) (svec.push-ref! (&mut live) generation)]
+        (match (read-small (& (fs.path-join dir name)) 4096)
+          [(FileFailed _) (return unit)]
+          [(FileBytes data)
+            (match (head-of (& data))
+              [(Head generation) (svec.push-ref! (&mut live) generation)]
+              [_ unit])]
           [_ unit])))
     (for [i (iterator.range 0 2)]
-      (match (read-selection dir (= i 0))
-        [(Selected _ generation) (svec.push-ref! (&mut live) generation)]
+      (match (read-small (& (selection-path dir (= i 0))) 4096)
+        [(FileFailed _) (return unit)]
+        [(FileBytes data)
+          (match (selection-of (& data) (= i 0))
+            [(Selected _ generation) (svec.push-ref! (&mut live) generation)]
+            [_ unit])]
         [_ unit]))
     (for [name (& generations)]
       (when
@@ -1242,27 +1261,32 @@
   (match (read-small (& (selection-path dir linux?)) 4096)
     [(FileMissing) (NoSelection)]
     [(FileBad _) (SelectionBad "selection is not a small regular file")]
-    [(FileBytes data)
-      (let
-        [body : String (small-lines (& data) (& selection-magic) 2)]
-        [id-end : i64 (string.index-of-byte (& body) 0 10)]
-        (when
-          (string.eq (& body) "")
-          (return (SelectionBad "selection version differs or is malformed")))
-        (let
-          [id : String (string.substring (& body) 0 id-end)]
-          [generation : String
-            (string.substring
-              (& body)
-              (+ id-end 1)
-              (- (string.string-length (& body)) (+ id-end 2)))]
-          [mode : IdMode (id-mode (& id))]
-          (if (or
-            (string.eq (& mode.mode) "")
-            (!= mode.linux? linux?)
-            (not (hex-digest? (& generation))))
-            (SelectionBad "selection is malformed")
-            (Selected id generation))))]))
+    [(FileFailed _) (SelectionBad "selection cannot be read")]
+    [(FileBytes data) (selection-of (& data) linux?)]))
+
+;: The selection the record bytes `data` hold for Linux (`linux?`) or
+;: Windows builds.
+(define (selection-of [data : (& (__tl_dyn-array u8))] [linux? : bool]) : SelectionRead
+  (let
+    [body : String (small-lines data (& selection-magic) 2)]
+    [id-end : i64 (string.index-of-byte (& body) 0 10)]
+    (when
+      (string.eq (& body) "")
+      (return (SelectionBad "selection version differs or is malformed")))
+    (let
+      [id : String (string.substring (& body) 0 id-end)]
+      [generation : String
+        (string.substring
+          (& body)
+          (+ id-end 1)
+          (- (string.string-length (& body)) (+ id-end 2)))]
+      [mode : IdMode (id-mode (& id))]
+      (if (or
+        (string.eq (& mode.mode) "")
+        (!= mode.linux? linux?)
+        (not (hex-digest? (& generation))))
+        (SelectionBad "selection is malformed")
+        (Selected id generation)))))
 
 ;: Select the stored import `id` at `generation` in `dir` for builds of its
 ;: target. The entry's head must still name that generation: a reimport since
@@ -1327,13 +1351,16 @@
       (let
         [txn : Txn (Txn faults 0 false 0)]
         [path : String (selection-path dir linux?)]
-        [why : String (point! (&mut txn) "remove")]
         [result : SaveResult
-          (cond
-            [(not (string.eq (& why) "")) (SaveFailed why)]
-            [(not (remove-file! (& path)))
-              (SaveFailed "cannot remove the selection")]
-            [else (finish! (&mut txn) dir)])]
+          (begin
+            (remove-stages! dir)
+            (let
+              [why : String (point! (&mut txn) "remove")]
+              (cond
+                [(not (string.eq (& why) "")) (SaveFailed why)]
+                [(not (remove-file! (& path)))
+                  (SaveFailed "cannot remove the selection")]
+                [else (finish! (&mut txn) dir)])))]
         (unlock! lock)
         result)]))
 

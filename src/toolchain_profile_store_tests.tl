@@ -12,6 +12,7 @@
 (import stdlib.fs)
 (import stdlib.io)
 (import stdlib.iterator)
+(import stdlib.process)
 (import stdlib.string)
 (import stdlib.str_cat)
 (import stdlib.test)
@@ -732,3 +733,155 @@
               (str_cat.str-cat (head-file (& dir) (& a)) ".stage-9-9")))
           "head stage removed"))
       (remove-tree (& dir)))))
+
+;; Removal takes a generation's bindings before its profile: a reader that
+;; read the bindings of a generation removed meanwhile finds both gone and
+;; retries from the head, and no removal leaves a profile without bindings
+;; as damage would.
+(test
+  toolchain-store-reader-racing-removal-retries
+  (let
+    [dir (temp-store)]
+    [a (fixture 2 (cfg windows "C:/sdk" "/sdk"))]
+    [ga (plant! (& dir) (& a))]
+    [path (store.generation-dir (& dir) (& ga))]
+    [bindings (fs.path-join (& path) "bindings")]
+    (test.assert-true (store.remove-generation! (& path)) "remove generation")
+    (match (store.load-profile
+      (& path)
+      (string.copy (& a.key))
+      (& (__tl_make-array u8 32))
+      (rv.ToolchainRootBindings
+        rv.bindings-version
+        (rv.copy-roots (& a.bindings.roots)))
+      (& ga))
+      [(Stale why)
+        (expect
+          (& why)
+          (& store.missing-generation)
+          "bindings read, then removed")]
+      [(Loaded _) (test.assert-true false "a removed generation loads")])
+    ;; Bindings that cannot be removed keep the profile beside them.
+    (expect (& (plant! (& dir) (& a))) (& ga) "plant again")
+    (let
+      [_ (fs.try-remove-file (& bindings))]
+      unit)
+    (test.assert-true (store.ensure-dir (& bindings)) "bindings directory")
+    (write-text (& (fs.path-join (& bindings) "kept")) "kept")
+    (test.assert-true
+      (not (store.remove-generation! (& path)))
+      "undeletable bindings fail the removal")
+    (test.assert-true
+      (io.file-exists? (fs.path-join (& path) "profile"))
+      "the profile stays while its bindings do")
+    (remove-tree (& dir))))
+
+(define (chmod! [mode : (& str)] [path : (& str)]) : unit
+  (match (process.output
+    (process.command
+      "/bin/chmod"
+      (process.args-cons
+        (string.copy mode)
+        (process.args-cons (string.copy path) (process.args-empty)))))
+    [(OkProcessOutput _) unit]
+    [(ErrProcessOutput _) (io.panic "chmod failed")]))
+
+;; Only an invalid head or selection names no generation. One that cannot
+;; be read may name a live one, so that collection pass removes nothing;
+;; the next one, with the head readable again, removes the orphans.
+(test
+  toolchain-store-unreadable-head-skips-collection
+  (cfg
+    windows
+    unit
+    (let
+      [dir (temp-store)]
+      [a (fixture 2 "/sdk")]
+      [b (fixture 2 "/moved")]
+      [other (fixture 1 "/sdk")]
+      (expect
+        (& (result-text (& (save (& dir) (& a) "" (store.no-faults)))))
+        "saved"
+        "save")
+      (expect
+        (& (result-text (& (save (& dir) (& other) "" (store.no-faults)))))
+        "saved"
+        "save other")
+      (let
+        [ga (loaded (& dir) (& a))]
+        [go (loaded (& dir) (& other))]
+        [head-o (head-file (& dir) (& other))]
+        (chmod! "000" (& head-o))
+        ;; A privileged test run reads the head anyway: nothing to check.
+        (match (io.try-read-file (& head-o))
+          [(OkIoBytes _) unit]
+          [(ErrIoBytes _)
+            (expect
+              (&
+                (result-text (& (save (& dir) (& b) (& ga) (store.no-faults)))))
+              "saved"
+              "reimport")
+            (let
+              [gb (loaded (& dir) (& b))]
+              (expect
+                (& (listing (& (store.generations-dir (& dir)))))
+                (&
+                  (sorted
+                    (str_cat.str-cat
+                      (string.copy (& ga))
+                      " "
+                      (string.copy (& gb))
+                      " "
+                      (string.copy (& go)))))
+                "an unreadable head keeps every generation")
+              (chmod! "600" (& head-o))
+              (expect
+                (&
+                  (result-text
+                    (& (save (& dir) (& a) (& gb) (store.no-faults)))))
+                "saved"
+                "restore")
+              (expect
+                (& (listing (& (store.generations-dir (& dir)))))
+                (& (pair (& ga) (& go)))
+                "a readable head lets the orphan go"))])
+        (chmod! "600" (& head-o))
+        (remove-tree (& dir))))))
+
+;; Clearing a selection recovers like every writer: a killed writer's stages
+;; go before it commits.
+(test
+  toolchain-store-clear-selection-removes-stages
+  (let
+    [dir (temp-store)]
+    [a (fixture 2 (cfg windows "C:/sdk" "/sdk"))]
+    (expect
+      (& (result-text (& (save (& dir) (& a) "" (store.no-faults)))))
+      "saved"
+      "save")
+    (let
+      [ga (loaded (& dir) (& a))]
+      [stage (fs.path-join (& (store.generations-dir (& dir))) ".stage-1-1")]
+      (expect
+        (&
+          (result-text
+            (& (store.select! (& dir) (& a.id) (& ga) (store.no-faults)))))
+        "saved"
+        "select")
+      (test.assert-true (store.ensure-dir (& stage)) "plant stage")
+      (write-text (& (fs.path-join (& stage) "profile")) "partial")
+      (write-text
+        (& (str_cat.str-cat (head-file (& dir) (& a)) ".stage-9-9"))
+        "partial")
+      (expect
+        (&
+          (result-text
+            (& (store.clear-selection! (& dir) true (store.no-faults)))))
+        "saved"
+        "clear")
+      (expect (& (listing (& dir))) (& (listing-of (& dir) (& a))) "no stages")
+      (expect
+        (& (listing (& (store.generations-dir (& dir)))))
+        (& ga)
+        "no generation stage"))
+    (remove-tree (& dir))))
