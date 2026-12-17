@@ -9302,8 +9302,8 @@
       (Some (lower-global-array-element-shared-view subs.values found)))))
 
 (define (lower-spmd-inline-subst-remove
-  [subs : LowerSpmdInlineSubst]
-  [name : i64]) : LowerSpmdInlineSubst
+  [subs : (& subs LowerSpmdInlineSubst)]
+  [bound : (& bound LowerIdSet)]) : LowerSpmdInlineSubst
   (let
     [len : i64 subs.len]
     [names : (__tl_dyn-array i64) (__tl_make-array i64 len)]
@@ -9311,7 +9311,7 @@
     [kept : i64 0]
     (for [index (iterator.range 0 len)]
       (unless
-        (= (array-ref subs.names index) name)
+        (lower-id-set-contains? bound (array-ref subs.names index))
         (set! (array-ref names kept) (array-ref subs.names index))
         (set!
           (array-ref values kept)
@@ -9676,6 +9676,26 @@
       (Some param-ty)]
     [_ (No)]))
 
+;; A literal argument keeps its parameter's declared type where the inlined
+;; body would otherwise read it at the default i32 or f64 (#11789).
+(define (lower-spmd-inline-typed-literal
+  [c : tc_core.TcContext]
+  [id : i64]
+  [decl : ast.AstType]) : ast.AstExpr
+  (let
+    [arg : ast.AstExpr (lower-context-expr-get c id)]
+    [def : ast.AstType
+      (match (lower-context-unspan (& c) (& arg))
+        [(Literal (Int _ _)) (I32)]
+        [(Literal (Float _)) (F64)]
+        [_ (return arg)])]
+    (match (lower-spmd-inline-staged-type decl)
+      [(Some ty)
+        (if (tc_core.tc-type-eq def (tc_core.tc-type-without-regions ty))
+          arg
+          (Ann id (tc_core.tc-context-type-push-value c ty)))]
+      [(No) arg])))
+
 ;; Call-by-value for an inlined helper (#7541). Every argument that cannot be
 ;; rematerialized is bound, in argument order, to a fresh hygienic
 ;; local, and the parameter is substituted by that
@@ -9715,7 +9735,10 @@
               (if (and
                 (not stage-all)
                 (lower-spmd-inline-arg-stable? ctx (& arg)))
-                (lower-spmd-inline-subst-cons param-name arg subst)
+                (lower-spmd-inline-subst-cons
+                  param-name
+                  (lower-spmd-inline-typed-literal ctx arg-id param-ty)
+                  subst)
                 (let
                   [local : i64
                     (lower-spmd-inline-fresh-local-id function-state param-name)]
@@ -9733,12 +9756,70 @@
 (defstruct LowerSpmdInlineChildren
   (ids ast.AstExprList)
   (structural ast.AstExprChildList)
-  (bitcast-mode i64))
+  (bitcast-mode i64)
+  (fn-state-id i64)
+  ;; The loop body's scope, and inside a spliced helper body the names bound
+  ;; around the splice point by the loop body and enclosing match arms.
+  (caller LowerSpmdScope)
+  (spliced bool)
+  (outer LowerIdSet))
+
+(define (lower-spmd-declared-name [c : tc_core.TcContext] [n : i64]) : i64
+  (tc_core.macro-hygiene-global-name-id
+    (tc_core.tc-context-macro-state c)
+    n
+    (tc_core.MacroHygieneContext -1 (tc_core.tc-context-module-id c) -1 c)
+    false
+    false))
+
+;; Free name N in spliced helper C: qualify when caller or enclosing arms bind
+;; it, or caller resolves it differently or not at all (#11742).
+(define (lower-spmd-spliced-name
+  [c : tc_core.TcContext]
+  [n : i64]
+  [sh : (& LowerIdSet)]
+  [ch : (& LowerSpmdInlineChildren)]) : i64
+  (when (or (not ch.spliced) (>= n (ci.intern-structural-key-base))) (return n))
+  (let
+    [lead : i64 (ci.intern-leading-dot-id n)]
+    [root : i64
+      (if (< lead 0)
+        n
+        lead)]
+    [decl : i64 (lower-spmd-declared-name c n)]
+    [sess (tc_core.tc-context-structural-session c)]
+    (when
+      (or
+        (lower-id-set-contains? sh root)
+        (not (tc_core.macro-hygiene-global-user-binding-id? sess decl)))
+      (return n))
+    (let
+      [cc : tc_core.TcContext (lower-spmd-scope-ctx (& ch.caller))]
+      [ce : tc_core.TcTypeEnv (lower-spmd-scope-type-env (& ch.caller))]
+      (if (or
+        (lower-id-set-contains? (& ch.outer) root)
+        (tc_core.tc-name-lexically-bound-id? ce root)
+        (!= decl (lower-spmd-declared-name cc n))
+        (not (tc_core.tc-source-value-declared? cc ce n false)))
+        decl
+        n))))
+
+(define (lower-spmd-spliced-ref
+  [c : tc_core.TcContext]
+  [e : ast.AstExpr]
+  [sh : (& LowerIdSet)]
+  [ch : (& LowerSpmdInlineChildren)]) : ast.AstExpr
+  (match (lower-context-unspan (& c) (& e))
+    [(Var n)
+      (let
+        [next : i64 (lower-spmd-spliced-name c n sh ch)]
+        (if (= next n)
+          e
+          (Var next)))]
+    [_ e]))
 
 (define (lower-spmd-inline-expr-list
   [ctx : tc_core.TcContext]
-  [function-state : CompilerLowerFunctionState]
-  [env : sym_i64_env.SymI64Env]
   [type-env : tc_core.TcTypeEnv]
   [exprs : ast.AstExprList]
   [subst : (& LowerSpmdInlineSubst)]
@@ -9746,53 +9827,26 @@
   [children : (&mut children LowerSpmdInlineChildren)]) : ResultLowerAstExprList
   (let
     [out : ast.AstExprList (ast.ast-expr-list-with-capacity exprs.len)]
-    [_
-      (try
-        (lower-spmd-inline-expr-list-into
-          ctx
-          function-state
-          env
-          type-env
-          (& exprs)
-          subst
-          shadowed
+    (for [index (iterator.range 0 exprs.len)]
+      (let
+        [head : ast.AstExpr
+          (lower-context-expr-get ctx (ast.ast-expr-list-get (& exprs) index 0))]
+        [rewritten-head
+          (try
+            (lower-spmd-inline-expr-with-children
+              ctx
+              type-env
+              head
+              subst
+              shadowed
+              children))]
+        (ast.ast-expr-list-push
           (&mut out)
-          children))]
+          (lower-context-expr-push ctx rewritten-head))))
     (Ok out)))
-
-(define (lower-spmd-inline-expr-list-into
-  [ctx : tc_core.TcContext]
-  [function-state : CompilerLowerFunctionState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
-  [exprs : (& exprs ast.AstExprList)]
-  [subst : (& LowerSpmdInlineSubst)]
-  [shadowed : (& LowerIdSet)]
-  [out : (&mut out ast.AstExprList)]
-  [children : (&mut children LowerSpmdInlineChildren)]) : ResultLowerAstExprList
-  (for [index (iterator.range 0 exprs.len)]
-    (let
-      [head-id : i64 (ast.ast-expr-list-get exprs index 0)]
-      [head : ast.AstExpr (lower-context-expr-get ctx head-id)]
-      [rewritten-head
-        (try
-          (lower-spmd-inline-expr-with-children
-            ctx
-            function-state
-            env
-            type-env
-            head
-            subst
-            shadowed
-            children))]
-      (ast.ast-expr-list-push out (lower-context-expr-push ctx rewritten-head))
-      unit))
-  (Ok (ast.ast-expr-list-new)))
 
 (define (lower-spmd-inline-let-bindings
   [ctx : tc_core.TcContext]
-  [function-state : CompilerLowerFunctionState]
-  [env : sym_i64_env.SymI64Env]
   [type-env : tc_core.TcTypeEnv]
   [bindings : ast.AstLetBindingList]
   [subst : LowerSpmdInlineSubst]
@@ -9804,8 +9858,6 @@
         (ast.ast-let-binding-list-len (& bindings)))]
     (match (lower-spmd-inline-let-bindings-into
       ctx
-      function-state
-      env
       type-env
       (& bindings)
       subst
@@ -9819,8 +9871,6 @@
 
 (define (lower-spmd-inline-let-bindings-into
   [ctx : tc_core.TcContext]
-  [function-state : CompilerLowerFunctionState]
-  [env : sym_i64_env.SymI64Env]
   [type-env : tc_core.TcTypeEnv]
   [bindings : (& bindings ast.AstLetBindingList)]
   [subst : LowerSpmdInlineSubst]
@@ -9837,17 +9887,17 @@
       [(Binding name maybe-ty init-box)
         (let
           [init : ast.AstExpr (lower-context-expr-get ctx init-box)]
-          [renamed : bool (or (> subst.len 0) (= children.bitcast-mode 2))]
+          [renamed : bool children.spliced]
           [bind-id : i64
             (if renamed
-              (lower-spmd-inline-fresh-local-id function-state name)
+              (lower-spmd-inline-fresh-local-id
+                (CompilerLowerFunctionState children.fn-state-id)
+                name)
               name)]
           [rewritten-init
             (try
               (lower-spmd-inline-expr-with-children
                 ctx
-                function-state
-                env
                 type-env
                 init
                 subst
@@ -9861,16 +9911,16 @@
               (lower-context-expr-push ctx rewritten-init)))
           (lower-spmd-inline-let-bindings-into
             ctx
-            function-state
-            env
             type-env
             bindings
-            (if renamed
-              (lower-spmd-inline-subst-cons
-                name
-                (Var bind-id)
-                (lower-spmd-inline-subst-remove subst name))
-              (lower-spmd-inline-subst-remove subst name))
+            (let
+              [rest : LowerSpmdInlineSubst
+                (lower-spmd-inline-subst-remove
+                  (& subst)
+                  (& (lower-id-set-insert (lower-id-set-empty) name)))]
+              (if renamed
+                (lower-spmd-inline-subst-cons name (Var bind-id) rest)
+                rest))
             (lower-id-set-insert shadowed name)
             (+ index 1)
             out
@@ -9878,16 +9928,17 @@
 
 (define (lower-spmd-inline-helper-body
   [ctx : tc_core.TcContext]
-  [function-state : CompilerLowerFunctionState]
-  [env : sym_i64_env.SymI64Env]
   [type-env : tc_core.TcTypeEnv]
   [handle : i64]
   [params : ast.AstParamList]
   [args : ast.AstExprList]
   [body : ast.AstExpr]
   [origin : i64]
+  [call-shadowed : (& LowerIdSet)]
   [children : (&mut children LowerSpmdInlineChildren)]) : ResultLowerAstExpr
   (let
+    [function-state : CompilerLowerFunctionState
+      (CompilerLowerFunctionState children.fn-state-id)]
     [staged : ast.AstLetBindingList (ast.ast-let-binding-list-with-capacity 0)]
     [helper-subst
       (try
@@ -9903,6 +9954,7 @@
           (= children.bitcast-mode 2)))]
     [previous : LowerIdSet
       (compiler-lower-function-state-inline-helper-stack function-state)]
+    [nested? : bool children.spliced]
     [result : ResultLowerAstExpr
       (Err
         (box
@@ -9917,6 +9969,10 @@
     (compiler-lower-function-state-inline-helper-stack-set!
       function-state
       (lower-id-set-insert-ref (& previous) handle))
+    (unless
+      nested?
+      (set! children.outer (lower-id-set-copy call-shadowed 0))
+      (set! children.spliced true))
     (set!
       result
       (let
@@ -9933,8 +9989,6 @@
         [helper-ctx : tc_core.TcContext (lower-spmd-helper-context ctx handle)]
         (lower-spmd-inline-expr-with-children
           helper-ctx
-          function-state
-          env
           (lower-spmd-helper-type-env helper-ctx type-env)
           body
           helper-subst
@@ -9943,6 +9997,7 @@
     (compiler-lower-function-state-inline-helper-stack-set!
       function-state
       previous)
+    (set! children.spliced nested?)
     (let
       [rewritten (try result)]
       (if (= (ast.ast-let-binding-list-len (& staged)) 0)
@@ -10117,6 +10172,76 @@
   [ctx : tc_core.TcContext]
   [body : (& ast.AstExpr)]) : bool
   (> (lower-spmd-inline-expr-cost ctx body) lower-spmd-inline-node-limit))
+
+;; Names (and dotted leading roots) read by XS.
+(define (lower-spmd-expr-list-names
+  [c : tc_core.TcContext]
+  [xs : (& ast.AstExprList)]
+  [out : LowerIdSet]) : LowerIdSet
+  (for [i (iterator.range 0 xs.len)]
+    (let
+      [e : ast.AstExpr
+        (lower-context-expr-get c (ast.ast-expr-list-get xs i -1))]
+      (match (lower-context-unspan (& c) (& e))
+        [(Var n)
+          (set! out (lower-id-set-insert out n))
+          (let
+            [l : i64 (ci.intern-leading-dot-id n)]
+            (when (>= l 0) (set! out (lower-id-set-insert out l))))]
+        [_ unit])
+      (set!
+        out
+        (lower-spmd-expr-list-names
+          c
+          (& (ast.ast-expr-ref-child-ids (& e)))
+          out))))
+  out)
+
+;; Keep a helper call out of line if E holds an unhandled binding/loop form,
+;; mutates a parameter, or binds a match arm name in CALLER/CENV (#11819).
+(define (lower-spmd-keep-helper-call?
+  [c : tc_core.TcContext]
+  [e : (& ast.AstExpr)]
+  [caller : (& LowerIdSet)]
+  [cenv : (& tc_core.TcTypeEnv)]
+  [ps : (& ast.AstParamList)]) : bool
+  (match (lower-context-unspan (& c) e)
+    [(or (Foreach _) (SpmdReduce _) (SpmdScan _) (SpmdCompact _)
+         (ForeachActive _ _) (Lambda _) (While _ _) (WithRegion _ _)
+         (WithResource _) (ForOwnedState _) (ForOwnedStep _) (Return _))
+      (return true)]
+    [(Set n _)
+      (for [i (iterator.range 0 (ast.ast-param-list-len ps))]
+        (match (ast.ast-param-list-get ps i (ast.ast-param-fallback))
+          [(Param p _ _) (when (= p n) (return true))]))]
+    [(Match mb)
+      (match (__tl-box-place mb)
+        [(Match _ arms)
+          (for [i (iterator.range 0 arms.len)]
+            (match (owned_view.compiler-owned-element-view arms.slots i)
+              [(Arm pat _)
+                (let
+                  [bs (tc_core.tc-pattern-add-bound-name-ids (& pat) Nil)]
+                  (while (not (tc_core.tc-name-id-list-empty? bs))
+                    (let
+                      [n : i64 (tc_core.tc-name-id-list-head bs)]
+                      (when
+                        (or
+                          (lower-id-set-contains? caller n)
+                          (tc_core.tc-name-lexically-bound-id? (deref cenv) n))
+                        (return true)))
+                    (set! bs (tc_core.tc-name-id-list-rest bs))))]))])]
+    [_ unit])
+  (let
+    [ids : ast.AstExprList (ast.ast-expr-ref-child-ids e)]
+    (for [i (iterator.range 0 ids.len)]
+      (let
+        [ch : ast.AstExpr
+          (lower-context-expr-get c (ast.ast-expr-list-get (& ids) i -1))]
+        (when
+          (lower-spmd-keep-helper-call? c (& ch) caller cenv ps)
+          (return true))))
+    false))
 
 (define (lower-spmd-helper-out-of-line?
   [ctx : tc_core.TcContext]
@@ -10577,8 +10702,6 @@
 
 (define (lower-spmd-inline-call
   [ctx : tc_core.TcContext]
-  [function-state : CompilerLowerFunctionState]
-  [env : sym_i64_env.SymI64Env]
   [type-env : tc_core.TcTypeEnv]
   [func-id : i64]
   [func : ast.AstExpr]
@@ -10590,15 +10713,7 @@
   (let
     [rewritten-args
       (try
-        (lower-spmd-inline-expr-list
-          ctx
-          function-state
-          env
-          type-env
-          args
-          subst
-          shadowed
-          children))]
+        (lower-spmd-inline-expr-list ctx type-env args subst shadowed children))]
     (when
       (= children.bitcast-mode 2)
       (return
@@ -10622,8 +10737,8 @@
       (return
         (match (lower-spmd-scalar-bitcast-helper-lookup
           ctx
-          function-state
-          env
+          (CompilerLowerFunctionState children.fn-state-id)
+          (lower-spmd-scope-env (& children.caller))
           type-env
           (& shadowed)
           (& func))
@@ -10638,14 +10753,13 @@
                 [res : ResultLowerAstExpr
                   (lower-spmd-inline-helper-body
                     helper-ctx
-                    function-state
-                    env
                     helper-env
                     name
                     params
                     rewritten-args
                     body
                     origin
+                    (& shadowed)
                     children)]
                 (set! children.bitcast-mode 1)
                 (match res
@@ -10661,36 +10775,52 @@
         (try
           (lower-spmd-inline-helper-lookup-ref
             ctx
-            function-state
+            (CompilerLowerFunctionState children.fn-state-id)
             type-env
             (& shadowed)
             func-id
             (& func)))]
       (match helper
         [(Some name params _ body)
-          (if (lower-spmd-helper-out-of-line?-ref ctx (& body))
-            (lower-spmd-preserve-call ctx func rewritten-args)
+          (if (or
+            (lower-spmd-helper-out-of-line?-ref ctx (& body))
+            (lower-spmd-keep-helper-call?
+              ctx
+              (& body)
+              (&
+                (lower-spmd-expr-list-names
+                  ctx
+                  (& rewritten-args)
+                  (if children.spliced
+                    (lower-id-set-copy (& children.outer) 0)
+                    (lower-id-set-copy (& shadowed) 0))))
+              (& (lower-spmd-scope-type-env (& children.caller)))
+              (& params)))
+            (lower-spmd-preserve-call
+              ctx
+              (lower-spmd-spliced-ref ctx func (& shadowed) children)
+              rewritten-args)
             (lower-spmd-inline-helper-body
               ctx
-              function-state
-              env
               type-env
               name
               params
               rewritten-args
               body
               origin
+              (& shadowed)
               children))]
         [(or (Scalar) (Imported _ _ _ _ _))
-          (lower-spmd-preserve-call ctx func rewritten-args)]
+          (lower-spmd-preserve-call
+            ctx
+            (lower-spmd-spliced-ref ctx func (& shadowed) children)
+            rewritten-args)]
         [(No)
           (let
             [rewritten-func : ast.AstExpr
               (try
                 (lower-spmd-inline-expr-with-children
                   ctx
-                  function-state
-                  env
                   type-env
                   func
                   subst
@@ -10707,15 +10837,13 @@
 ;; The nodes `lower-spmd-inline-expr` rebuilds from their inlined expression
 ;; children. It hands every other node it has no rule for back as it is.
 (define (lower-spmd-inline-rebuilds? [expr : (& ast.AstExpr)]) : bool
-  (or
-    (string.eq (ast.ast-expr-kind-name expr) "spanned")
-    (match expr
-      [(or (Binary _ _ _) (Unary _ _) (If _ _ _) (Begin _) (Ann _ _) (Cast _ _)
-           (ArrayRef _ _) (ArraySet _ _ _) (ArrayTake _ _ _) (Replace _ _)
-           (StructGet _ _) (StructSet _ _ _) (SpmdScan _) (SpmdCompact _)
-           (SpmdBroadcast _ _) (SpmdShuffle _ _))
-        true]
-      [_ false])))
+  (match expr
+    [(or (Spanned _ _) (Binary _ _ _) (Unary _ _) (If _ _ _) (Begin _) (Ann _ _)
+         (Cast _ _) (ArrayRef _ _) (ArraySet _ _ _) (ArrayTake _ _ _)
+         (Replace _ _) (StructGet _ _) (StructSet _ _ _) (SpmdBroadcast _ _)
+         (SpmdShuffle _ _))
+      true]
+    [_ false]))
 
 ;; Whether inlining handed BEFORE back as it is, so its parent can keep the
 ;; child's id: a variable that kept its name, or a node without a rule.
@@ -10727,7 +10855,7 @@
       (match after
         [(Var next) (= next name)]
         [_ false])]
-    [(or (Call _ _) (Let _)) false]
+    [(or (Call _ _) (Let _) (Match _) (Set _ _)) false]
     [_ (not (lower-spmd-inline-rebuilds? before))]))
 
 (define (lower-spmd-inline-expr
@@ -10743,11 +10871,13 @@
       (LowerSpmdInlineChildren
         (ast.ast-expr-list-empty-shared)
         (ast.ast-expr-child-list-with-capacity 0)
-        0)]
+        0
+        function-state.address
+        (LowerSpmdScope ctx env type-env)
+        false
+        (lower-id-set-empty))]
     (lower-spmd-inline-expr-with-children
       ctx
-      function-state
-      env
       type-env
       expr
       subst
@@ -10766,11 +10896,13 @@
       (LowerSpmdInlineChildren
         (ast.ast-expr-list-empty-shared)
         (ast.ast-expr-child-list-with-capacity 0)
-        1)]
+        1
+        function-state.address
+        (LowerSpmdScope ctx env type-env)
+        false
+        (lower-id-set-empty))]
     (lower-spmd-inline-expr-with-children
       ctx
-      function-state
-      env
       type-env
       expr
       (& (lower-spmd-inline-subst-empty))
@@ -10779,8 +10911,6 @@
 
 (define (lower-spmd-inline-expr-with-children
   [ctx : tc_core.TcContext]
-  [function-state : CompilerLowerFunctionState]
-  [env : sym_i64_env.SymI64Env]
   [type-env : tc_core.TcTypeEnv]
   [expr : ast.AstExpr]
   [subst : (& subst LowerSpmdInlineSubst)]
@@ -10795,15 +10925,13 @@
       [(Var name)
         (match (lower-spmd-inline-subst-lookup subst name)
           [(Some value) (Ok value)]
-          [(No) (Ok expr)])]
+          [(No) (Ok (lower-spmd-spliced-ref ctx expr (& shadowed) children))])]
       [(ForeachActive _ _) (Ok expr)]
       [(Call func-box args)
         (let
           [func : ast.AstExpr (lower-context-expr-get ctx func-box)]
           (lower-spmd-inline-call
             ctx
-            function-state
-            env
             type-env
             func-box
             func
@@ -10812,6 +10940,79 @@
             shadowed
             -1
             children))]
+      [(Set name value-box)
+        (when (not children.spliced) (return (Ok expr)))
+        (let
+          [e (lower-context-expr-get ctx value-box)]
+          [v
+            (try
+              (lower-spmd-inline-expr-with-children
+                ctx
+                type-env
+                e
+                (& subst)
+                (& shadowed)
+                children))]
+          [t : i64
+            (match (lower-spmd-inline-subst-lookup subst name)
+              [(Some (Var next)) next]
+              [_ (lower-spmd-spliced-name ctx name (& shadowed) children)])]
+          (Ok (Set t (lower-context-expr-push ctx v))))]
+      [(Match match-box)
+        (when (not children.spliced) (return (Ok expr)))
+        (match (__tl-box-place match-box)
+          [(Match scrutinee arms)
+            (let
+              [se (lower-context-expr-get ctx scrutinee)]
+              [scr
+                (try
+                  (lower-spmd-inline-expr-with-children
+                    ctx
+                    type-env
+                    se
+                    (& subst)
+                    (& shadowed)
+                    children))]
+              [out (ast.ast-match-arm-list-with-capacity arms.len)]
+              (for [index (iterator.range 0 arms.len)]
+                (match (owned_view.compiler-owned-element-view arms.slots index)
+                  [(Arm pat body)
+                    (let
+                      [bs (tc_core.tc-pattern-add-bound-name-ids (& pat) Nil)]
+                      [bound : LowerIdSet (lower-id-set-empty)]
+                      [sh : LowerIdSet (lower-id-set-copy (& shadowed) 0)]
+                      [outer-len : i64 children.outer.len]
+                      (while (not (tc_core.tc-name-id-list-empty? bs))
+                        (let
+                          [n : i64 (tc_core.tc-name-id-list-head bs)]
+                          (set! bound (lower-id-set-insert bound n))
+                          (set! sh (lower-id-set-insert sh n))
+                          (set!
+                            children.outer
+                            (lower-id-set-insert-ref (& children.outer) n)))
+                        (set! bs (tc_core.tc-name-id-list-rest bs)))
+                      (let
+                        [be (lower-context-expr-get ctx body)]
+                        [sub
+                          (lower-spmd-inline-subst-remove (& subst) (& bound))]
+                        [res
+                          (lower-spmd-inline-expr-with-children
+                            ctx
+                            type-env
+                            be
+                            (& sub)
+                            (& sh)
+                            children)]
+                        (set! children.outer.len outer-len)
+                        (ast.ast-match-arm-list-push
+                          (&mut out)
+                          (ast.ast-match-arm
+                            pat
+                            (lower-context-expr-push ctx (try res))))))]))
+              (Ok
+                (Match
+                  (box
+                    (ast.AstMatch.Match (lower-context-expr-push ctx scr) out)))))])]
       [(Let let-box)
         (match (__tl-box-place let-box)
           [(Let bindings body-box)
@@ -10821,8 +11022,6 @@
                 (try
                   (lower-spmd-inline-let-bindings
                     ctx
-                    function-state
-                    env
                     type-env
                     bindings
                     subst
@@ -10835,8 +11034,6 @@
                       (try
                         (lower-spmd-inline-expr-with-children
                           ctx
-                          function-state
-                          env
                           type-env
                           body
                           body-subst
@@ -10856,8 +11053,6 @@
             [result : ResultLowerAstExpr
               (lower-spmd-inline-rebuild
                 ctx
-                function-state
-                env
                 type-env
                 expr
                 (& subst)
@@ -10872,8 +11067,6 @@
 ;; Reusing each child's slot avoids a second child list and keeps sibling order.
 (define (lower-spmd-inline-rebuild
   [ctx : tc_core.TcContext]
-  [function-state : CompilerLowerFunctionState]
-  [env : sym_i64_env.SymI64Env]
   [type-env : tc_core.TcTypeEnv]
   [expr : ast.AstExpr]
   [subst : (& LowerSpmdInlineSubst)]
@@ -10896,8 +11089,6 @@
           (try
             (lower-spmd-inline-expr-with-children
               ctx
-              function-state
-              env
               type-env
               (lower-context-expr-get ctx child)
               subst
@@ -50185,8 +50376,20 @@
   [expr : ast.AstExpr]
   [name : (& name str)]) : bool
   (match (lower-context-unspan (& ctx) (& expr))
-    [(Var found) (string.eq (tc_core.tc-env-key-name-text found) name)]
+    [(Var found) (lower-spmd-names-index? ctx found name)]
     [_ false]))
+
+;; Whether N is the loop index IDX (not a spliced helper global, #11742).
+(define (lower-spmd-names-index?
+  [c : tc_core.TcContext]
+  [n : i64]
+  [idx : (& str)]) : bool
+  (and
+    (string.eq (tc_core.tc-env-key-name-text n) idx)
+    (not
+      (tc_core.macro-hygiene-global-id?
+        (tc_core.tc-context-structural-session c)
+        n))))
 
 (define (lower-expr-is-program-index?
   [ctx : tc_core.TcContext]
@@ -50427,7 +50630,7 @@
         [inner : ast.AstExpr (lower-context-expr-get ctx inner-box)]
         (lower-masked-vector-index-offset ctx index (& inner)))]
     [(Var name)
-      (if (string.eq (tc_core.tc-env-key-name-text name) index)
+      (if (lower-spmd-names-index? ctx name index)
         0
         -1)]
     [(Binary op left-box right-box)
@@ -51494,7 +51697,7 @@
         (match (lower_i64_i64_map.get lane-locals name)
           [(LookupFound lanes) lanes]
           [(LookupMissing)
-            (if (string.eq (tc_core.tc-env-key-name-text name) index)
+            (if (lower-spmd-names-index? ctx name index)
               (lower-simd-lanes-for-elem-type mode (& (I64)))
               0)])]
       [(Unary op inner-box)
@@ -53626,7 +53829,7 @@
         (match (lower-vector-map-local-lookup locals name dst-elem)
           [(Some bound) (Some bound)]
           [(No)
-            (if (string.eq (tc_core.tc-env-key-name-text name) index)
+            (if (lower-spmd-names-index? ctx name index)
               (No)
               (let
                 [var-id : i64
@@ -58589,9 +58792,7 @@
     [lanes : i64 m.site.lanes]
     [lane-local? : bool (lower-id-set-contains? (& m.lane-locals) name)]
     (when
-      (and
-        (not lane-local?)
-        (string.eq (tc_core.tc-env-key-name-text name) (& m.index)))
+      (and (not lane-local?) (lower-spmd-names-index? ctx name (& m.index)))
       (return
         (Ok (lower-emit-foreach-index-vector state m.site.index-var lanes))))
     (let
