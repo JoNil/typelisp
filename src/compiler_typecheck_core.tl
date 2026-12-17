@@ -86735,7 +86735,7 @@
     (!= (tc-context-shared-field ctx ctfe-int-kinds i64) 0)))
 
 ;; Check comptime body INNER-ID once per expected type (default i64) into its
-;; own kinds map in TcContextShared's arena; nested maps store at -2 - INNER-ID.
+;; own kinds map in TcContextShared's arena; nested maps key on (id, expected).
 (define (tc-ctfe-comptime-check
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -86746,6 +86746,10 @@
       (match expected
         [(Some w) w]
         [(No) (I64)])]
+    [nexp : ast.AstMaybeType
+      (match (& expected)
+        [(Some w) (Some (tc-type-strip-region (tc-resolve-type-ref ctx w)))]
+        [(No) (No)])]
     [owner (tc-context-shared-field ctx owner-arena i64)]
     [checks (tc-context-shared-field ctx ctfe-checks i64)]
     [enclosing (tc-context-shared-field ctx ctfe-int-kinds i64)]
@@ -86766,7 +86770,7 @@
               (ptr-read (int->ptr (cast p : u64) : (Ptr TcCtfeCheck))))]
           (when
             (ast.ast-type-eq? cur.want want)
-            (ctfe_support.ctfe-kinds-put! enclosing (- -2 inner-id) cur.kinds)
+            (ctfe_support.ctfe-kinds-sub! enclosing inner-id (& nexp) cur.kinds)
             (return cur))
           (set! p cur.next))))
     (let
@@ -86817,7 +86821,7 @@
             [b (in-arena (arena.from-raw-handle owner) (box done))]
             [p (ptr-read (ptr-cast (ptr-addr-of b) : (Ptr i64)))]
             (ctfe_support.ctfe-kinds-put! checks inner-id p)))
-        (ctfe_support.ctfe-kinds-put! enclosing (- -2 inner-id) kinds)
+        (ctfe_support.ctfe-kinds-sub! enclosing inner-id (& nexp) kinds)
         done))))
 
 ;; CTFE base environment (reflection + layout metadata). This is invariant across
