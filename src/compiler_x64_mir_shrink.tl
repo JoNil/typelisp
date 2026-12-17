@@ -305,10 +305,6 @@
 (define tail-min-bytes : i64
   6)
 
-;; The same where the jump runs in warm code.
-(define warm-tail-min-bytes : i64
-  12)
-
 ;; Encoded bytes of an instruction a shared tail may hold: straight-line code
 ;; and direct calls without an abort row (its row is keyed by return pc).
 ;; `code` is the pass's one scratch encoding.
@@ -449,10 +445,10 @@
 ;; nodes it created lie deeper. `fn-tail` marks anchors (1) and cuts
 ;; (-2 - anchor instruction).
 ;;
-;; At -O2 (not `size?`) a warm function shares with itself alone, and only a
-;; suffix that saves `warm-tail-min-bytes`: the jump to it is one more
-;; instruction to run. A block only jumps enter needs none, whole: an anchor
-;; marked 2 takes the labels of such blocks (`mir-rebound-anchor`).
+;; At -O2 (not `size?`) a warm function shares with itself alone, and only
+;; whole blocks that only jumps enter: a jump into a shared suffix is one more
+;; instruction to run. An anchor marked 2 takes the labels of such blocks
+;; (`mir-rebound-anchor`).
 ;;
 ;; A cold function also shares, with itself alone, the suffixes of blocks that
 ;; go on to one block of it. That is all a COFF function may share: %rsp stands at one
@@ -534,12 +530,6 @@
                 (if (= end mir_obj.mir-op-jmp)
                   2
                   0)]
-              ;; Bytes a suffix that starts past the block's first instruction
-              ;; saves.
-              [minimum : i64
-                (if share?
-                  tail-min-bytes
-                  warm-tail-min-bytes)]
               [jumped? : bool
                 (mir_obj.mir-block-jumped-to?
                   (& view.instrs)
@@ -585,11 +575,8 @@
                           (set! node child)
                           (when
                             (and
-                              (>=
-                                bytes
-                                (if (and (= k lo) jumped?)
-                                  tail-min-bytes
-                                  minimum))
+                              (>= bytes tail-min-bytes)
+                              (or share? (and (= k lo) jumped?))
                               (or
                                 (not coff?)
                                 (not

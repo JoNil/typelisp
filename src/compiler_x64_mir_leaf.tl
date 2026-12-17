@@ -895,8 +895,20 @@
       [(Some k) (< k 32)]
       [(None) false])))
 
+;; Whether a switch with default `dl` and `cases` has an edge to a block in
+;; `seen`.
+(define (switch-back-edge?
+  [seen : (& lmap.Map)]
+  [cases : (& ir.CompilerIrSwitchCaseSeq)]
+  [dl : i64]) : bool
+  (when (>= (lbl-of seen dl) 0) (return true))
+  (for [k (it.range 0 cases.len)]
+    (match (ir.compiler-ir-switch-case-seq-borrow cases k)
+      [(Case _ cl) (when (>= (lbl-of seen cl) 0) (return true))]))
+  false)
+
 ;; Whether `seq` runs each of its blocks at most once per call, with no edge to
-;; itself or back in IR order, and has no switch.
+;; itself or back in IR order.
 (define (loop-free? [seq : (& ir.CompilerIrBlockSeq)]) : bool
   (let
     [seen : lmap.Map (lmap.with-capacity seq.len)]
@@ -911,7 +923,11 @@
                 [(Jump t) (>= (lbl-of (& seen) t) 0)]
                 [(or (Branch _ t f) (TotalEnumBranch _ t f))
                   (or (>= (lbl-of (& seen) t) 0) (>= (lbl-of (& seen) f) 0))]
-                [(or (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _)) true]
+                [(Switch _ _ cases dl) (switch-back-edge? (& seen) cases dl)]
+                [(TotalEnumSwitch _ _ cases dl trap)
+                  (or
+                    (switch-back-edge? (& seen) cases dl)
+                    (>= (lbl-of (& seen) trap) 0))]
                 [_ false]))
             (return false))]))
     true))
@@ -2912,38 +2928,75 @@
   (br! b mo.mir-op-ret 0 0)
   true)
 
-;; Block `bi` is a Phi-free block holding only a `Return`.
+;; The terminator of block `bi` when only Phis precede it.
+(define (blk-only
+  [seq : (& s ir.CompilerIrBlockSeq)]
+  [ctx : (& LeafCtx)]
+  [bi : i64]) : (& s ir.CompilerIrInstr)
+  (let
+    [instrs (blk-instrs seq bi)]
+    [pe : i64 (array-ref ctx.blk-phi-end bi)]
+    (& (array-ref instrs.slots (pick (= instrs.len (+ pe 1)) pe 0)))))
+
+;; Block `bi` holds only a `Return` after its Phis. An edge into it that has
+;; made its moves returns in place.
 (define (ret-blk?
   [ctx : (& LeafCtx)]
   [seq : (& ir.CompilerIrBlockSeq)]
   [bi : i64]) : bool
   (and
-    (= (array-ref ctx.blk-phi-end bi) 0)
-    (match (& (array-ref seq.slots bi))
-      [(Block _ instrs)
-        (and
-          (= instrs.len 1)
-          (match (& (array-ref instrs.slots 0))
-            [(Return _) true]
-            [_ false]))])))
+    (= (blk-instrs seq bi).len (+ (array-ref ctx.blk-phi-end bi) 1))
+    (match (blk-only seq ctx bi)
+      [(Return _) true]
+      [_ false])))
 
 ;; Branch to block `bi` (not the fall-through), duplicating it in place when
-;; it is a return-only block, as the legacy layout does.
+;; it is a return-only block, as the legacy layout does. A block that only
+;; jumps on, with no moves on that edge, is branched past, but for the wrap
+;; entry: its prologue runs first.
 (define (emit-jump-or-ret!
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& c LeafCtx)]
   [pi : bs.CompilerBackendProgramIndex]
   [seq : (& c ir.CompilerIrBlockSeq)]
   [bi : i64]) : bool
-  (when
-    (and ctx.framed? (ret-blk? ctx seq bi))
-    (match (& (array-ref seq.slots bi))
-      [(Block _ instrs)
-        (match (& (array-ref instrs.slots 0))
-          [(Return mv) (return (emit-return! b ctx pi mv))]
-          [_ unit])]))
-  (br! b mo.mir-op-jmp 0 (blk-lbl ctx bi))
-  true)
+  (let
+    [at : i64 bi]
+    [wrapped? : bool (> (array-length ctx.wr.group) 0)]
+    (for [_ (it.range 0 seq.len)]
+      (when
+        (or
+          (and wrapped? (= at ctx.wr.entry))
+          (!= (blk-instrs seq at).len (+ (array-ref ctx.blk-phi-end at) 1)))
+        (break))
+      (match (blk-only seq ctx at)
+        [(Jump t)
+          (let
+            [tb : i64 (lbl-blk ctx t)]
+            (when
+              (or
+                (< tb 0)
+                (= tb at)
+                (and
+                  wrapped?
+                  (!= (array-ref ctx.wr.group tb) (array-ref ctx.wr.group at)))
+                (phi-edge-moves?
+                  ctx
+                  pi
+                  seq
+                  (match (& (array-ref seq.slots at))
+                    [(Block l _) l])
+                  tb))
+              (break))
+            (set! at tb))]
+        [_ (break)]))
+    (when
+      (and ctx.framed? (ret-blk? ctx seq at))
+      (match (blk-only seq ctx at)
+        [(Return mv) (return (emit-return! b ctx pi mv))]
+        [_ unit]))
+    (br! b mo.mir-op-jmp 0 (blk-lbl ctx at))
+    true))
 
 ;; The edge into block `bi`: its moves, then a jump unless MIR block `nxt` is it.
 (define (emit-edge!
@@ -3837,18 +3890,28 @@
                       -1)])]
               (when (< tr 0) (return false))
               (if (= dr tr)
-                (begin
+                ;; `dr` holds the true arm: move the false one in when the
+                ;; condition fails.
+                (let
+                  [fr : i64
+                    (match vf
+                      [(Var fid) (array-ref ctx.regs fid)]
+                      [_ -1])]
                   (when
-                    (or
-                      (< scr 0)
-                      (= scr tr)
-                      (not (load-f! b ctx pi vf t scr kfl)))
-                    (return false))
+                    (< fr 0)
+                    (when
+                      (or
+                        (< scr 0)
+                        (= scr tr)
+                        (not (load-f! b ctx pi vf t scr kfl)))
+                      (return false))
+                    (set! fr scr))
                   (unless
                     direct?
                     (unless (emit-test-var! b ctx pi mask) (return false)))
-                  (alu! b mo.mir-op-cmovcc 8 cc scr tr 0)
-                  (rr! b dr scr)
+                  (when
+                    (!= fr dr)
+                    (alu! b mo.mir-op-cmovcc 8 (bit-xor cc 1) dr fr 0))
                   true)
                 (begin
                   (if (and (not direct?) (>= mhome 0) (= dr mhome))
@@ -5731,9 +5794,8 @@
         (<
           size
           (cond
-            [os? 32]
+            [(or os? (and o2? ctx.cold?)) 32]
             [(blk-in-loop? ctx seq (array-ref ctx.order (- cur ctx.boff))) 64]
-            [o2? 32]
             [else 48])))
       (return 0))
     (let
@@ -8862,6 +8924,121 @@
           (= op mo.mir-op-jmp-sym)
           (= op mo.mir-op-jmp-r))))))
 
+;; Whether the Ball-Larus opcode heuristics of the legacy layout predict the
+;; branch on `c` at the end of `instrs` taken into its true arm (`to-true?`)
+;; or its false arm: a branch on a bool or an inequality, or one that finds a
+;; value above zero (`jne`, `jg`, `jge`).
+(define (hot-edge?
+  [instrs : (& ir.CompilerIrInstrSeq)]
+  [c : (& ir.CompilerIrValue)]
+  [to-true? : bool]) : bool
+  (match c
+    [(Var cid)
+      (for [k (it.range 0 instrs.len)]
+        (match (& (array-ref instrs.slots (- (- instrs.len 1) k)))
+          [(BinOp d op _ r _)
+            (when
+              (= d cid)
+              (let
+                [zero? : bool
+                  (match r
+                    [(I64 0) true]
+                    [_ false])]
+                (return
+                  (match op
+                    [(or (Eq) (BitTestEq)) (not to-true?)]
+                    [(or (Ne) (BitTestNe)) to-true?]
+                    [(or (Lt) (Le)) (and zero? (not to-true?))]
+                    [(or (Gt) (Ge)) (and zero? to-true?)]
+                    [_ false]))))]
+          [_ unit]))
+      to-true?]
+    [_ false]))
+
+;; Mark the block of label `l` in `hot`.
+(define (mark-hot!
+  [lbls : (& lmap.Map)]
+  [hot : (&mut (__tl_dyn-array bool))]
+  [l : i64]) : unit
+  (let
+    [t : i64 (lbl-of lbls l)]
+    (when (>= t 0) (set! (array-ref hot t) true))))
+
+;; Mark in `hot` the blocks of `seq` a jump, a switch or a branch predicted
+;; taken enters.
+(define (mark-hot-entries!
+  [seq : (& ir.CompilerIrBlockSeq)]
+  [lbls : (& lmap.Map)]
+  [hot : (&mut (__tl_dyn-array bool))]) : unit
+  (for [k (it.range 0 seq.len)]
+    (set! (array-ref hot k) false))
+  (for [k (it.range 0 seq.len)]
+    (let
+      [bk (blk-instrs seq k)]
+      (when
+        (> bk.len 0)
+        (match (& (array-ref bk.slots (- bk.len 1)))
+          [(Jump t) (mark-hot! lbls hot t)]
+          [(or (Branch c t f) (TotalEnumBranch c t f))
+            (when (hot-edge? bk (& c) true) (mark-hot! lbls hot t))
+            (when
+              (and (!= f t) (hot-edge? bk (& c) false))
+              (mark-hot! lbls hot f))]
+          [(or (Switch _ _ cases dl) (TotalEnumSwitch _ _ cases dl _))
+            (mark-hot! lbls hot dl)
+            (for [c (it.range 0 cases.len)]
+              (match (ir.compiler-ir-switch-case-seq-borrow cases c)
+                [(Case _ cl) (mark-hot! lbls hot cl)]))]
+          [_ unit])))))
+
+;; Whether block `bi` is a sentinel arm (the legacy layout's
+;; `region-sentinel`): only a `jump` to its IR successor, a Phi join that
+;; takes at most two literals from it, entered by branches alone (not `hot`),
+;; after an arm that jumps to that join too, outside loops. Out of line, that
+;; arm falls into the join.
+(define (sentinel-arm?
+  [seq : (& ir.CompilerIrBlockSeq)]
+  [hot : (& (__tl_dyn-array bool))]
+  [bi : i64]) : bool
+  (when (or (< bi 2) (>= (+ bi 1) seq.len)) (return false))
+  (let
+    [ins (blk-instrs seq bi)]
+    [prev (blk-instrs seq (- bi 1))]
+    [join (blk-instrs seq (+ bi 1))]
+    [lbl : i64
+      (match (& (array-ref seq.slots bi))
+        [(Block l _) l])]
+    [jl : i64
+      (match (& (array-ref seq.slots (+ bi 1)))
+        [(Block l _) l])]
+    [phis : i64 0]
+    (unless
+      (and
+        (not (array-ref hot bi))
+        (= ins.len 1)
+        (> prev.len 0)
+        (match (& (array-ref ins.slots 0))
+          [(Jump t) (= t jl)]
+          [_ false])
+        (match (& (array-ref prev.slots (- prev.len 1)))
+          [(Jump t) (= t jl)]
+          [_ false]))
+      (return false))
+    (for [k (it.range 0 join.len)]
+      (match (& (array-ref join.slots k))
+        [(Phi _ inputs _)
+          (+= phis 1)
+          (for [m (it.range 0 (ir.compiler-ir-phi-input-seq-count inputs))]
+            (let
+              [inp (& (array-ref inputs.slots (+ (cast inputs.start : i64) m)))]
+              (when
+                (= inp.label lbl)
+                (match (& inp.value)
+                  [(or (I64 _) (Bool _)) unit]
+                  [_ (return false)]))))]
+        [_ (break)]))
+    (and (> phis 0) (<= phis 2))))
+
 ;; Fill `order` (and its inverse `pos`) with the layout of `seq`: frameless
 ;; blocks first, then the framed ones. The Win64 unwind range covers those,
 ;; and --debug rows and an anchored frame hold from the prologue on.
@@ -8877,6 +9054,8 @@
     [w : i64 0]
     [back? : bool false]
     [span : (__tl_dyn-array i64) (__tl_make-array i64 (+ n 1))]
+    [sent : (__tl_dyn-array bool) (__tl_make-array bool n)]
+    [hot : (__tl_dyn-array bool) (__tl_make-array bool n)]
     (for [bi (it.range 0 (+ n 1))]
       (set! (array-ref span bi) 0))
     ;; IR order first: a block without a terminator keeps it whole.
@@ -8892,12 +9071,17 @@
       (set!
         (array-ref span bi)
         (+ (array-ref span bi) (array-ref span (- bi 1)))))
+    (mark-hot-entries! seq lbls (&mut hot))
+    (for [bi (it.range 0 n)]
+      (set! (array-ref sent bi) (sentinel-arm? seq (& hot) bi)))
     (for [pass (it.range 0 (pick wrapped? 4 2))]
       (for [bi (it.range 0 n)]
         (let
           [ins (blk-instrs seq bi)]
           [sink? : bool
-            (and (> bi 0) (= (layout-class ins) 1) (> (array-ref span bi) 0))]
+            (if (> (array-ref span bi) 0)
+              (and (> bi 0) (= (layout-class ins) 1))
+              (array-ref sent bi))]
           (when
             (=
               (+

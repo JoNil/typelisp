@@ -26,7 +26,8 @@ set -eu
 # 5. Merged tails. One arm of outlined.tl's `either` jumps into the other. A
 #    fault in the shared end must unwind by the rows of `either`.
 # 6. Late prologue. `forked` has code without a frame, then the range of its
-#    calling arm. A fault in that range and ahead of it must unwind.
+#    calling arm. A fault in that range and ahead of it must unwind. The warm
+#    switch `switched` must do the same.
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
@@ -424,17 +425,22 @@ echo "win64 unwind left the merged tail"
 "$COMPILER" run src/tests/mir_route_fixture.tl \
     --stdlib-root "$ROOT/stdlib" \
     --stdlib-root "$ROOT/src" \
-    -- "$FIXTURES/outlined.tl" 2 "$ROOT/stdlib" "$WORK/forked.obj" _tl_outlined_forked \
-    || fail "-O2 does not emit forked through MIR"
+    -- "$FIXTURES/outlined.tl" 2 "$ROOT/stdlib" "$WORK/forked.obj" \
+    _tl_outlined_forked _tl_outlined_switched \
+    || fail "-O2 does not emit forked and switched through MIR"
 llvm-readobj --unwind "$WORK/forked.obj" > "$WORK/forked.obj.unwind"
-[ "$(grep -c 'StartAddress: _tl_outlined_forked +0x' "$WORK/forked.obj.unwind")" -eq 1 ] \
-    || fail "forked does not have a late unwind range"
-set -- fault fork
-for place in late ahead; do
-    set -- "$@" "$place"
-    status=0
-    "$image" "$@" || status=$?
-    [ "$status" = 42 ] || fail "$image did not unwind out of forked ($place, exit $status)"
+for fn in forked switched; do
+    [ "$(grep -c "StartAddress: _tl_outlined_$fn +0x" "$WORK/forked.obj.unwind")" -eq 1 ] \
+        || fail "$fn does not have a late unwind range"
+done
+for arm in fork switch; do
+    set -- fault "$arm"
+    for place in late ahead; do
+        set -- "$@" "$place"
+        status=0
+        "$image" "$@" || status=$?
+        [ "$status" = 42 ] || fail "$image did not unwind out of the $arm arm ($place, exit $status)"
+    done
 done
 echo "win64 unwind left the late frame and the code ahead of it"
 

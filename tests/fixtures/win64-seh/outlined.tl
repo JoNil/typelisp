@@ -8,8 +8,10 @@
 ;; %rbp, so the unwind must also give `fault` its %rbp back.
 ;; With two arguments the fault is in the end that both arms of `either` share,
 ;; under the rows of `either` itself. With three it is behind the late prologue
-;; of `forked`, with four in its code ahead of it.
+;; of `forked`, with four in its code ahead of it. The same two faults with
+;; `switch` first are in `switched`.
 (import stdlib.io)
+(import stdlib.string)
 
 (defstruct Words
   (a i64)
@@ -114,6 +116,17 @@
   (unsafe
     (match k
       [4 (return (+ (add 3001) (deref w).a))]
+      [5 (return (deref w).c)]
+      [6 (return (deref w).d)]
+      [7 (return (deref w).e)]
+      [_ (return k)])))
+
+;; A warm `forked`: a switch without a loop is typed MIR at -O2 too. It calls
+;; itself so that it stays out of line.
+(define (switched [w : (MutPtr Words)] [k : i64]) : i64
+  (unsafe
+    (match k
+      [4 (return (+ (switched w 3001) (deref w).a))]
       [5 (return (deref w).c)]
       [6 (return (deref w).d)]
       [7 (return (deref w).e)]
@@ -256,7 +269,10 @@
         (match (io.arg-count)
           [2 (sum1 words)]
           [3 (either words 2002)]
-          [k (forked words k)])))))
+          [k
+            (if (string.eq (& (io.arg 2)) "switch")
+              (switched words k)
+              (forked words k))])))))
 
 (define (main) : i64
   (when (> (io.arg-count) 1) (return (fault)))
