@@ -2169,7 +2169,8 @@
     (match (opt.opt-thread-const-branch-final-pass
       type-segment-bases
       (&mut (opt.opt-use-cache-new))
-      (& converted))
+      (& converted)
+      false)
       [(Result next _) next])))
 
 ;; One past the highest var a block's `addr_of` reads: the frame a test driver
@@ -70132,7 +70133,7 @@ done:
         summaries
         (&mut (opt.opt-use-cache-new))
         func)]
-    (opt.opt-global-entry-loads summaries snapshot)))
+    (opt.opt-global-entry-loads summaries false snapshot)))
 
 (define (opt-gc-test-pressure-run [symbols : OptGcTestSymbols] [live-ins : i64]) : ir.CompilerIrFunction
   (let
@@ -113419,6 +113420,7 @@ i0.cont:
     [out : ir.CompilerIrFunction
       (opt.opt-global-entry-loads
         (& (opt-gc-test-summaries symbols (opt-gc-test-functions1 func)))
+        false
         func)]
     [blocks : ir.CompilerIrBlockList (opt.opt-function-blocks out)]
     (test.assert-i64-eq
@@ -115824,3 +115826,185 @@ other:
         (array-length sc0.use-locs)
         0
         "empty CSR must produce 0 use-locs"))))
+
+(test
+  c364-o2-scan-fusion-addrof-use-cache-and-gep-settle-parity
+  (let
+    [addr-fn : ir.CompilerIrFunction
+      (irt.func
+        "function @c364_addrof(p=%0:i64) -> i64 vars 6 {
+         entry:
+           %1 = alloc i64
+           %2 = addr_of %1
+           %3 = addr_of %1
+           store_ptr %2, %0 : i64
+           %4 = load %3 : i64
+           %5 = add %4, %0 : i64
+           return %5
+         }")]
+    (match (& addr-fn)
+      [(Function _ params _ frame blocks _ _)
+        (let
+          [ref-uses : (__tl_dyn-array i32)
+            (opt.opt-collect-blocks-uses-array frame blocks)]
+          [sc : opt.OptFwdScratch (opt.opt-fwd-scratch-empty frame -1)]
+          [deref-uses : (__tl_dyn-array i32) (__tl_make-array i32 0)]
+          [cache : opt.OptUseCache (opt.opt-use-cache-new)]
+          (opt.opt-deref-init! (&mut sc) (&mut deref-uses) (& addr-fn))
+          (test.assert-true
+            (opt.opt-mark-has? (& sc.slot-ms) 1)
+            "AddrOf storage var %1 must be marked in sc.slot-ms")
+          (test.assert-true
+            (not (opt.opt-mark-has? (& sc.slot-ms) 0))
+            "non-AddrOf param %0 must not be marked in sc.slot-ms")
+          (opt.opt-fwd-scratch-sync! (&mut sc) frame -1 blocks)
+          (opt.opt-fwd-ensure-csr! (&mut sc) params blocks)
+          (opt.opt-use-cache-seed-from-fwd! (&mut cache) (& sc) blocks)
+          (test.assert-i64-eq
+            cache.filled
+            cache.generation
+            "opt-use-cache-seed-from-fwd! must populate current generation")
+          (let
+            [seeded (opt.opt-use-cache-counts (&mut cache) frame blocks)]
+            (for [v (iterator.range 0 frame)]
+              (test.assert-i64-eq
+                (cast (array-ref deref-uses v) : i64)
+                (cast (array-ref ref-uses v) : i64)
+                "opt-deref-init! use count must match opt-collect-blocks-uses-array")
+              (test.assert-i64-eq
+                (cast (array-ref seeded v) : i64)
+                (cast (array-ref ref-uses v) : i64)
+                "seeded OptUseCache must match opt-collect-blocks-uses-array"))))]))
+  ;; Reverse-sweep gep-offset-effective-uses must retire multi-step dead chains.
+  (let
+    [chain-fn : ir.CompilerIrFunction
+      (irt.func
+        "function @c364_gep_chain(a=%0:i64) -> i64 vars 6 {
+         entry:
+           %1 = add %0, 1 : i64
+           %2 = add %1, 2 : i64
+           jump next
+         next:
+           %3 = add %2, 3 : i64
+           %4 = add %3, 4 : i64
+           %5 = add %0, 9 : i64
+           return %5
+         }")]
+    (match (& chain-fn)
+      [(Function _ _ _ frame blocks _ _)
+        (let
+          [raw : (__tl_dyn-array i32)
+            (opt.opt-collect-blocks-uses-array frame blocks)]
+          [eff : (__tl_dyn-array i32)
+            (opt.opt-gep-offset-effective-uses blocks frame (& raw))]
+          (test.assert-i64-eq
+            (cast (array-ref eff 0) : i64)
+            1
+            "only live use of %0 (%5 = add %0 9) must remain after dead chain settles")
+          (for [v (iterator.range 1 5)]
+            (test.assert-i64-eq
+              (cast (array-ref eff v) : i64)
+              0
+              "dead chain intermediates %1..%4 must settle to 0 effective uses")))])))
+
+(test
+  c364-o2-scan-fusion-sink-reach-deferred-and-bce-def-tiebreak
+  ;; Block order puts use block `late` before def block `defb` (entry jumps to defb -> late).
+  (let
+    [sink-fn : ir.CompilerIrFunction
+      (irt.func
+        "function @c364_sink_order(p=%0:i64) -> i64 vars 4 {
+         entry:
+           jump defb
+         late:
+           %2 = add %1, %0 : i64
+           return %2
+         defb:
+           %1 = add %0, 7 : i64
+           %3 = add %1, 1 : i64
+           jump late
+         }")]
+    (match (& sink-fn)
+      [(Function _ _ _ frame blocks _ _)
+        (let
+          [ctx : opt.OptCfgContext (opt.opt-cfg-context-build-borrowed blocks)]
+          [reach (opt.opt-successor-sink-reach-build frame blocks (& ctx))]
+          (test.assert-i64-eq
+            (cast (array-ref reach.vars 1).def-block : i64)
+            2
+            "def-block of %1 must be block 2 (defb)")
+          (test.assert-i64-eq
+            (cast (array-ref reach.vars 1).out : i64)
+            1
+            "deferred use of %1 in earlier block `late` must count 1 outside use")
+          (test.assert-i64-eq
+            (cast (array-ref reach.vars 0).out : i64)
+            2
+            "param %0 uses across defb and late must both be counted"))]))
+  ;; Multi-def first-match tie-breaking for packed/map def lookup vs linear scan.
+  (let
+    [dup-fn : ir.CompilerIrFunction
+      (irt.func
+        "function @c364_bce_tiebreak(a=%0:i64, b=%1:i64) -> i64 vars 4 {
+         entry:
+           %2 = mov %0 : i64
+           %2 = mov %1 : i64
+           %3 = mov %2 : i64
+           return %3
+         }")]
+    (match (& dup-fn)
+      [(Function _ _ _ frame blocks _ _)
+        (let
+          [pdefs : (__tl_dyn-array i64)
+            (opt.opt-packed-defs-build frame blocks true)]
+          [mdefs : opt_i64_i64_map.Map
+            (opt.opt-bce-mb-collect-defs
+              (ir.compiler-ir-block-list-view blocks)
+              (opt_i64_i64_map.with-capacity 8))]
+          (test.assert-i64-eq
+            (opt.opt-bce-pcanon-var blocks (& pdefs) 3 16)
+            (opt.opt-bce-mb-resolve blocks 3 16)
+            "packed def resolve must match linear first-def tie-breaking (%3 -> %2 -> %0)")
+          (test.assert-i64-eq
+            (opt.opt-bce-mresolve blocks (& mdefs) 3 16)
+            0
+            "map def resolve must preserve first-def tie-breaking (%3 -> %2 -> %0)"))]))
+  ;; Verify `opt-pass-with-func` preserves established `no-mid-term?` and fails closed.
+  (let
+    [fn0 : ir.CompilerIrFunction
+      (irt.func
+        "function @c364_midterm(x=%0:i64) -> i64 vars 1 {
+         entry:
+           return %0
+         }")]
+    [st0 : opt.OptPassState
+      (opt.opt-pass-state
+        -1
+        (profile_state.compiler-profile-state-new)
+        false
+        (ir.clone-compiler-ir-function (& fn0))
+        false)]
+    (test.assert-true
+      (not st0.no-mid-term?)
+      "fresh OptPassState must start with no-mid-term? = false")
+    (let
+      [st1 : opt.OptPassState
+        (opt.opt-pass-with-func (ir.clone-compiler-ir-function (& fn0)) st0)]
+      (test.assert-true
+        (not st1.no-mid-term?)
+        "opt-pass-with-func must never set no-mid-term? true before verification")
+      (set! st1.no-mid-term? true)
+      (let
+        [st2 : opt.OptPassState
+          (opt.opt-pass-with-func (ir.clone-compiler-ir-function (& fn0)) st1)]
+        (test.assert-true
+          st2.no-mid-term?
+          "opt-pass-with-func must preserve verified no-mid-term? = true")
+        (let
+          [st3 : opt.OptPassState
+            (opt.opt-pass-with-cfg-func
+              (ir.clone-compiler-ir-function (& fn0))
+              st2)]
+          (test.assert-true
+            (not st3.no-mid-term?)
+            "opt-pass-with-cfg-func must clear no-mid-term? to false"))))))
