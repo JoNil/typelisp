@@ -7667,7 +7667,9 @@ stores through another argument still depends on the arena it came from, also
 where no type names that arena. That covers content moved out through `&mut`,
 what a callee allocates through a handle it was given, a kept handle, what a
 closure captured or keeps between calls, and what a cleanup function keeps or
-stores through a `&mut` field (#11921). Not covered is what the cleanup of a
+stores through a `&mut` field (#11921). A store through a reference the call
+reborrows from a local reference reaches the storage that local borrows
+(#11921). Not covered is what the cleanup of a
 `with` in the body that rewinds a phase allocates in that phase, through a
 handle in the value it cleans up, and keeps. What the callee does decides, not
 its signature, even where a parameter's type names an arena; foreign code may
@@ -7677,7 +7679,10 @@ one that leaves arena content in a global is rejected even if nothing reads the
 global. The exception is a value that unsafe code allocates directly in the
 active arena of a `with-arena` or `with-scratch` scope and passes to such a
 function: unsafe code must not let it leave. The handle `arena.current` gives inside `with-scratch` or `with-arena`
-ends with that scope in the same way.
+ends with that scope in the same way: a callee that stores it counts as storing
+an allocation of the arena active at its call (#11921). Inside an `in-arena`
+over an arena made in the function, it is that arena's handle. A handle `arena.make`
+or `arena.make-atomic` gives is no allocation of any arena.
 
 The rule over-approximates: it follows places, not the order of writes or the
 parts of a value, and takes a function value it cannot name to keep and return
@@ -7697,6 +7702,9 @@ all it is given or holds. So these are rejected although they are safe:
 | An argument that the callee keeps, right after a `(&mut x)` argument where `x` holds arena content | the borrow is taken to reach the next argument | bind the borrow to a local first |
 | A call with more than 63 arguments whose callee keeps, stores through, or ends any argument from position 59 on, or anything its interface does not know. For example, an `:invalidate` owner at 63 or later is not exempt (E0212), and a store through a `&mut` at 63 or later is taken to reach every other argument from 63 on (E0205) | from position 63 on all arguments share one fact, and a callee's summary records parameters from 59 on as unknown | pass the extra arguments in a struct, or move the owner or `&mut` before position 59 |
 | A function that stores an allocation in a global, of a type whose function values a package dependency calls inside an arena of its own, though it never reaches the dependency | the interface names the type, not the values, as one package checks them | give the function another type, or store a literal or scalar |
+| An `arena.current` handle that a call inside a `with-escape` body stores outside it, though that arena outlives the body | the handle counts as an allocation of the active arena | pass the `with-escape` arena itself |
+| The same inside an `in-arena` over an arena the function did not make, such as a parameter or a field, or by a function called inside any `in-arena` | the handle counts as content the function was handed, or as an allocation of the active arena | make the arena in the function and call `arena.current` there |
+| A function of a package dependency that stores an arena handle through a `&mut` argument, called inside an arena scope, even an `arena.make` handle it made itself | its interface says that it stores through the argument, not what | make the call outside the scope, or keep the function in the calling package |
 
 A value allocated through a handle kept in a struct does not take the arena's
 brand, so it cannot flow where a type names that arena: allocate it through the
@@ -7875,15 +7883,15 @@ is rejected (E0205) when its callee may, directly or through the calls it makes:
   outside that arena: a mutable reference to storage not allocated in it, a
   pointer, or a function value, held directly or inside a struct, tuple, enum,
   array or `Box`. A mutable reference to a Copy referent, or to a slice or
-  array of one, receives no allocation; growing a container declared outside
-  the arena does.
+  array of one, receives no allocation, unless the referent can hold an arena
+  handle (#11921); growing a container declared outside the arena does.
 
 A by-value argument carrying a scratch region other than the active one is
 checked the same way at any call. A store of a literal or top-level function,
 which are static data, of a scalar whose type a declaration, literal or
 operator gives, of a struct, variant or tuple written in place from such values
 alone, or of a value whose type carries a region, which lives in that region,
-is no allocation of the caller's arena; nor is an `if`, `match` or `begin` that
+or of a handle `arena.make` gives, is no allocation of the caller's arena; nor is an `if`, `match` or `begin` that
 yields only such values. Any other stored value counts as one, whether a
 function or a lambda stores it into a field or through a box. A call rejected
 on that count is accepted all the same when each value that may be stored that

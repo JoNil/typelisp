@@ -30,6 +30,21 @@
 (defstruct Options
   (flush-files bool))
 
+;; The writer's cancellation poll. Its own type confines the arena checks'
+;; assumption about polls to the functions written as polls: a prebuilt
+;; interface of this module names the type, and every program that imports it
+;; checks its own functions of that type (#11999).
+(defenum Poll
+  (Polled))
+
+(define (never-cancelled [_poll : Poll]) : bool
+  false)
+
+;; The `(-> bool)` form rooted operations poll.
+(define (rooted-poll [cancel : (-> Poll bool)]) : (-> bool)
+  (lambda () : bool
+    (cancel Polled)))
+
 ;; A native digest callback suitable for commit resolution and planning.
 (define (native-digest [format : git.GitObjectFormat]) : (-> String String)
   (lambda ([input : String]) : String
@@ -70,16 +85,19 @@
   [index : i64]
   [found : plan.SourceResult]
   [digest : (-> String String)]
-  [cancel : (-> bool)]
+  [cancel : (-> Poll bool)]
   [options : (& Options)]
   [mode : rooted.FileMode]) : Step
   (match (plan.verify-planned-blob row found digest)
     [(Err failure) (Err (Blob index failure))]
     [(Ok content)
-      (when (cancel) (return (Err (Cancelled index))))
+      (when (cancel Polled) (return (Err (Cancelled index))))
       (with
         ([file
-            (rooted.create-file parent (plan.entry-component row) cancel)
+            (rooted.create-file
+              parent
+              (plan.entry-component row)
+              (rooted-poll cancel))
             rooted.drop-file])
         (let
           [status (rooted.file-status (& file))]
@@ -94,7 +112,7 @@
                 (plan.entry-blob-length row)
                 mode
                 options.flush-files
-                cancel)]
+                (rooted-poll cancel))]
             (if (rooted.finished? finished)
               (Ok)
               (Err (Filesystem index (FinishFile) finished.status))))))]))
@@ -113,7 +131,7 @@
   [checked : (& checked plan.Plan)]
   [lookup : (-> String i64 plan.SourceResult)]
   [digest : (-> String String)]
-  [cancel : (-> bool)]
+  [cancel : (-> Poll bool)]
   [options : (& Options)]) : Step
   (let
     [index : i64 (+ parent-index 1)]
@@ -141,7 +159,7 @@
               ;; cancel callback in their arena state, which the arena-store
               ;; check reports as a store through that argument.
               (cond
-                [(cancel) (Step.Err (Cancelled index))]
+                [(cancel Polled) (Step.Err (Cancelled index))]
                 [directory
                   (unsafe
                     (stage-directory
@@ -197,11 +215,14 @@
   [checked : (& checked plan.Plan)]
   [lookup : (-> String i64 plan.SourceResult)]
   [digest : (-> String String)]
-  [cancel : (-> bool)]
+  [cancel : (-> Poll bool)]
   [options : (& Options)]) : Step
   (with
     ([dir
-        (rooted.create-directory parent (plan.entry-component row) cancel)
+        (rooted.create-directory
+          parent
+          (plan.entry-component row)
+          (rooted-poll cancel))
         rooted.drop-directory])
     (let
       [status (rooted.directory-status (& dir))]
@@ -226,7 +247,7 @@
   [dir : (& rooted.Directory)]
   [checked : (& checked plan.Plan)]
   [lookup : (-> String i64 plan.SourceResult)]
-  [cancel : (-> bool)]
+  [cancel : (-> Poll bool)]
   [options : (& Options)]) : Step
   (stage-children
     dir
@@ -246,11 +267,11 @@
   [checked : (& checked plan.Plan)]
   [path : (& str)]
   [lookup : (-> String i64 plan.SourceResult)]
-  [cancel : (-> bool)]
+  [cancel : (-> Poll bool)]
   [options : Options]) : (Result checked)
-  (when (cancel) (return (Err (Cancelled -1))))
+  (when (cancel Polled) (return (Err (Cancelled -1))))
   (with
-    ([dir (rooted.open-root path cancel) rooted.drop-directory])
+    ([dir (rooted.open-root path (rooted-poll cancel)) rooted.drop-directory])
     (let
       [status (rooted.directory-status (& dir))]
       (unless
@@ -259,7 +280,9 @@
       (let
         [children (stage-root (& dir) checked lookup cancel (& options))]
         (try (close-directory (&mut dir) -1 children)))))
-  (when (cancel) (return (Err (Cancelled (plan.plan-usage checked).entries))))
+  (when
+    (cancel Polled)
+    (return (Err (Cancelled (plan.plan-usage checked).entries))))
   (Ok (plan.inventory-bytes checked)))
 
 ;; Stage into the caller's retained, exclusively created stage owner instead
@@ -270,14 +293,16 @@
   [checked : (& checked plan.Plan)]
   [stage : (& rooted.Directory)]
   [lookup : (-> String i64 plan.SourceResult)]
-  [cancel : (-> bool)]
+  [cancel : (-> Poll bool)]
   [options : Options]) : (Result checked)
-  (when (cancel) (return (Err (Cancelled -1))))
+  (when (cancel Polled) (return (Err (Cancelled -1))))
   (let
     [status (rooted.directory-status stage)]
     (unless
       (rooted.ok? status.operation)
       (return (Err (Filesystem -1 (OpenRoot) status)))))
   (try (stage-root stage checked lookup cancel (& options)))
-  (when (cancel) (return (Err (Cancelled (plan.plan-usage checked).entries))))
+  (when
+    (cancel Polled)
+    (return (Err (Cancelled (plan.plan-usage checked).entries))))
   (Ok (plan.inventory-bytes checked)))

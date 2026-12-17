@@ -4,8 +4,9 @@
 over the smart HTTP protocol, composed on the injected-I/O exchange in
 `stdlib/net/http_exchange.tl`. It opens no socket and never performs I/O
 itself. The caller connects, waits and enforces deadlines.
-[Inactive package pins](packages.md) use this transport through
-`src/package_git_refs.tl`. Active checkout still uses host Git (#7081).
+[Package pins](packages.md) use this transport through
+`src/package_git_refs.tl`: inactive pins for ref discovery, and active pins
+for the `git_acquire_core` fetch and checkout (#7081).
 
 ## Requests
 

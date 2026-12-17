@@ -117,7 +117,8 @@ require a schema version increment.
 - **`git-invocation`** carries `operation`, the package `dependency` alias
   (null for compiler identity lookups), and `exit_code` (null for a process
   error). The record excludes arguments, remotes, environment and child output.
-  Native inactive ref lookups run no Git process and emit no invocation event.
+  Package ref lookups and checkouts are native: they run no Git process and
+  emit no invocation event.
 - **`git-cache`** carries the `dependency` alias, the `cache` layout
   (`legacy` or `versioned`), and the `outcome` (`hit`, `miss`, `corrupt`,
   `published`, or `reused`). A fetch can report a miss or corrupt entry and

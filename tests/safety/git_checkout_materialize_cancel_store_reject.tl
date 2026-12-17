@@ -9,7 +9,7 @@
 (define polls : ivec.Vec
   (ivec.new))
 
-(define (record-poll!) : bool
+(define (record-poll! [_at : stage.Poll]) : bool
   (ivec.push-ref! (&mut polls) 1)
   false)
 

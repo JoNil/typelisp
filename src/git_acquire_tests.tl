@@ -348,7 +348,7 @@
             (plan.v1-limits)
             (materialize.Options false)
             (& stage)
-            rooted.never-cancelled
+            materialize.never-cancelled
             record)]
         (fixture.require
           (rooted.ok? (rooted.close-directory! (&mut stage)))
@@ -664,6 +664,28 @@
       [_ (io.panic "abbreviated exact pin accepted")])
     (fixture.require (= read-count 0) "invalid pin read transport")))
 
+;; V2 sends a canonical exact ID the listing does not advertise. The server
+;; alone decides; its refusal fails closed without another request.
+(define (v2-exact [wide : bool]) : unit
+  (let
+    [id (commit-id wide)]
+    [other (other-id wide)]
+    [tip (ref-line (string.copy (& other)) "refs/heads/main")]
+    (v2 wide "" "" (string.copy (& tip)) (& id) (& (full-pack wide)))
+    (fixture.require
+      (commit-is? (& (obtain (git.ExactId (string.copy (& id))))) (& id))
+      "unadvertised V2 exact commit")
+    (v2 wide "" "" (string.copy (& tip)) (& id) (& (full-pack wide)))
+    (set!
+      (array-ref transcript 2)
+      (wire_fixture.gp-line "ERR upload-pack: not our ref"))
+    (match (run-acquire
+      (& (git.ExactId (string.copy (& id))))
+      (acquire.default-limits))
+      [(Err (Remote)) unit]
+      [_ (io.panic "refused V2 exact want accepted")])
+    (fixture.require (= round-index rounds) "refused V2 exact want retried")))
+
 (define (delta-packs [wide : bool]) : unit
   (let
     [id (pack_fixture.host-commit-id wide)]
@@ -745,6 +767,8 @@
   (delta-packs false)
   (delta-packs true)
   (legacy-exact)
+  (v2-exact false)
+  (v2-exact true)
   (failures)
   (checkout-rejections)
   42)

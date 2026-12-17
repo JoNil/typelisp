@@ -59,6 +59,7 @@ cli_transcripts_files() {
                 tests/cli/public-arena-early-exits.cases \
                 tests/cli/public-arena-end-operator.cases \
                 tests/cli/public-git-refs.cases \
+                tests/cli/public-git-native-checkout.cases \
                 tests/cli/public-git.cases \
                 tests/cli/public-inline-dispatch.cases \
                 tests/cli/public-package-dispatch.cases \
@@ -83,6 +84,7 @@ cli_transcripts_files() {
                 tests/cli/public-c350-dup-tli-generated.cases \
                 tests/cli/public-c352-call-flow-wide.cases \
                 tests/cli/public-c352-dep-fnvalue-assumptions.cases \
+                tests/cli/public-c358-dep-arena-handle.cases \
                 tests/cli/public-package-opaque-provider.cases \
                 tests/cli/public-config-show.cases \
                 tests/cli/public-package-policy.cases \

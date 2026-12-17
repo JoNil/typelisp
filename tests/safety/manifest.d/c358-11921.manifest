@@ -1,0 +1,43 @@
+# Safety corpus cases: arena handles and stores through borrowed arguments (#11921). An
+# `arena.current` handle counts as an allocation of the active arena, an `arena.make` one
+# does not; a store through a reborrowed local reference reaches its referent.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+arena_handle_caller_arena_ok|run-exit|tests/safety/arena_handle_caller_arena_ok.tl|0|-
+arena_handle_current_chain_reject|check-fail|tests/safety/arena_handle_current_chain_reject.tl|-|error[E0205]: typecheck: cannot call `cur` here: it allocates in the active arena and may store an allocation through this argument, which would outlive the arena
+arena_handle_current_closure_reject|check-fail|tests/safety/arena_handle_current_closure_reject.tl|-|error[E0205]: typecheck: cannot call `cur` here: it allocates in the active arena and may store an allocation through this argument, which would outlive the arena
+arena_handle_current_entry_reject|check-fail|tests/safety/arena_handle_current_entry_reject.tl|-|error[E0205]: typecheck: cannot call `f` here: it allocates in the active arena and may store an allocation through this argument, which would outlive the arena
+arena_handle_current_global_reject|check-fail|tests/safety/arena_handle_current_global_reject.tl|-|error[E0205]: typecheck: cannot call `cur` here: it allocates in the active arena and may store an allocation through this argument, which would outlive the arena
+arena_handle_current_let_param_reject|check-fail|tests/safety/arena_handle_current_let_param_reject.tl|-|error[E0205]: typecheck: cannot call `cur` here: it allocates in the active arena and may store an allocation through this argument, which would outlive the arena
+arena_handle_current_local_ref_reject|check-fail|tests/safety/arena_handle_current_local_ref_reject.tl|-|error[E0205]: typecheck: cannot call `f` here: it allocates in the active arena and may store an allocation through this argument, which would outlive the arena
+arena_handle_current_outer_ok|run-exit|tests/safety/arena_handle_current_outer_ok.tl|0|-
+arena_handle_current_owned_local_reject|check-fail|tests/safety/arena_handle_current_owned_local_reject.tl|-|error[E0205]: typecheck: cannot call `f` here: it allocates in the active arena and may store an allocation through this argument, which would outlive the arena
+arena_handle_current_reborrow_reject|check-fail|tests/safety/arena_handle_current_reborrow_reject.tl|-|error[E0205]: typecheck: cannot call `cur` here: it allocates in the active arena and may store an allocation through this argument, which would outlive the arena
+arena_handle_current_store_reject|check-fail|tests/safety/arena_handle_current_store_reject.tl|-|error[E0205]: typecheck: cannot call `cur` here: it allocates in the active arena and may store an allocation through this argument, which would outlive the arena
+arena_handle_current_struct_reject|check-fail|tests/safety/arena_handle_current_struct_reject.tl|-|error[E0205]: typecheck: cannot call `cur` here: it allocates in the active arena and may store an allocation through this argument, which would outlive the arena
+arena_handle_current_tuple_let_reject|check-fail|tests/safety/arena_handle_current_tuple_let_reject.tl|-|error[E0205]: typecheck: cannot call `cur` here: it allocates in the active arena and may store an allocation through this argument, which would outlive the arena
+arena_handle_current_tuple_reject|check-fail|tests/safety/arena_handle_current_tuple_reject.tl|-|error[E0205]: typecheck: cannot call `cur` here: it allocates in the active arena and may store an allocation through this argument, which would outlive the arena
+arena_handle_current_with_arena_reject|check-fail|tests/safety/arena_handle_current_with_arena_reject.tl|-|error[E0205]: typecheck: cannot call `cur` here: it allocates in the active arena and may store an allocation through this argument, which would outlive the arena
+arena_handle_current_with_escape_reject|check-fail|tests/safety/arena_handle_current_with_escape_reject.tl|-|error[E0205]: typecheck: cannot call `cur` here: it allocates in the active arena and may store an allocation through this argument, which would outlive the arena
+arena_handle_handed_struct_ok|run-exit|tests/safety/arena_handle_handed_struct_ok.tl|0|-
+arena_handle_in_arena_callee_reject|check-fail|tests/safety/arena_handle_in_arena_callee_reject.tl|-|error[E0205]: typecheck: cannot call `put2` here: it allocates in the active arena and may store an allocation through this argument, which would outlive the arena
+arena_handle_in_arena_current_reject|check-fail|tests/safety/arena_handle_in_arena_current_reject.tl|-|error[E0205]: typecheck: cannot call `put2` here: it allocates in the active arena and may store an allocation through this argument, which would outlive the arena
+arena_handle_in_arena_destroy_reject|check-fail|tests/safety/arena_handle_in_arena_destroy_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+arena_handle_in_arena_global_reject|check-fail|tests/safety/arena_handle_in_arena_global_reject.tl|-|error[E0205]: typecheck: cannot call `curg` here: it allocates in the active arena and may store an allocation into a global, which would outlive the arena
+arena_handle_in_arena_handed_reject|check-fail|tests/safety/arena_handle_in_arena_handed_reject.tl|-|error[E0205]: typecheck: cannot call `via` here: it allocates in the active arena and may store an allocation through this argument, which would outlive the arena
+arena_handle_in_arena_owner_ok|run-exit|tests/safety/arena_handle_in_arena_owner_ok.tl|0|-
+arena_handle_in_arena_param_reject|check-fail|tests/safety/arena_handle_in_arena_param_reject.tl|-|error[E0205]: typecheck: cannot call `put2` here: it allocates in the active arena and may store an allocation through this argument, which would outlive the arena
+arena_handle_in_arena_scratch_reject|check-fail|tests/safety/arena_handle_in_arena_scratch_reject.tl|-|error[E0205]: typecheck: cannot call `put2` here: it allocates in the active arena and may store an allocation through this argument, which would outlive the arena
+arena_handle_make_chain_ok|run-exit|tests/safety/arena_handle_make_chain_ok.tl|0|-
+arena_handle_make_in_scratch_ok|run-exit|tests/safety/arena_handle_make_in_scratch_ok.tl|0|-
+arena_handle_make_let_param_ok|run-exit|tests/safety/arena_handle_make_let_param_ok.tl|0|-
+arena_handle_make_struct_ok|run-exit|tests/safety/arena_handle_make_struct_ok.tl|0|-
+arena_handle_make_tuple_ok|run-exit|tests/safety/arena_handle_make_tuple_ok.tl|0|-
+arena_handle_tuple_param_ok|run-exit|tests/safety/arena_handle_tuple_param_ok.tl|0|-
+arena_region_string_field_reject|check-fail|tests/safety/arena_region_string_field_reject.tl|-|error[E0205]: typecheck: cannot call `fill` here: it allocates in the active arena and may store an allocation through this argument, which would outlive the arena
+arena_region_string_global_reject|check-fail|tests/safety/arena_region_string_global_reject.tl|-|error[E0205]: typecheck: cannot call `stash` here: it allocates in the active arena and may store an allocation into a global, which would outlive the arena
+arena_region_string_owner_reject|check-fail|tests/safety/arena_region_string_owner_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+arena_region_string_vec_callee_reject|check-fail|tests/safety/arena_region_string_vec_callee_reject.tl|-|error[E0205]: typecheck: cannot call `keep` here: it allocates in the active arena and may store an allocation through this argument, which would outlive the arena
+arena_region_string_vec_wrapper_reject|check-fail|tests/safety/arena_region_string_vec_wrapper_reject.tl|-|error[E0205]: typecheck: cannot call `keep` here: it allocates in the active arena and may store an allocation through this argument, which would outlive the arena
+call_flow_named_param_field_reject|check-fail|tests/safety/call_flow_named_param_field_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+call_flow_named_param_reborrow_reject|check-fail|tests/safety/call_flow_named_param_reborrow_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later

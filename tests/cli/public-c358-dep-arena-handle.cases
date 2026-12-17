@@ -1,0 +1,66 @@
+# A package dependency's function stores an `arena.make` handle it makes itself,
+# down a call chain, through a `&mut` (#11921). In one package the call inside a
+# scratch body is accepted; across the package boundary the interface says only
+# that the function stores through its argument, so the call inside the scope is
+# rejected though safe (SPEC 5.16) and the same call outside it is accepted.
+do none
+target -
+opt -
+
+case dep-arena-handle
+file dep/typelisp.pkg
+(package (name "dep") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file dep/src/lib.tl
+(module dep.src.lib)
+(import stdlib.arena)
+
+(defstruct H (a arena.Arena) (n i64))
+
+(define (put [k : (&mut H)] [a : arena.Arena]) : unit (set! k.a a))
+
+(define (mk [k : (&mut H)]) : unit (put k (arena.make)))
+end-file
+file scoped/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep")))
+end-file
+file scoped/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import dep.src.lib as L)
+
+(define (main) : i64
+  (let [k (L.H (arena.make) 0)]
+    (with-scratch (L.mk (&mut k)))
+    (if (= (string.string-length (in-arena k.a (string.append "ab" "cd"))) 4) 0 1)))
+end-file
+file outside/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep")))
+end-file
+file outside/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import dep.src.lib as L)
+
+(define (main) : i64
+  (let [k (L.H (arena.make) 0)]
+    (L.mk (&mut k))
+    (with-scratch (string.string-length (string.append "x" "y")))
+    (if (= (string.string-length (in-arena k.a (string.append "ab" "cd"))) 4) 0 1)))
+end-file
+step scoped
+run build --manifest-path "{{dir}}/scoped/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]: typecheck: cannot call `mk` here: it allocates in the active arena and may store an allocation through this argument, which would outlive the arena
+step scoped-src
+run build --manifest-path "{{dir}}/scoped/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]: typecheck: cannot call `mk` here: it allocates in the active arena and may store an allocation through this argument, which would outlive the arena
+step outside
+run run --manifest-path "{{dir}}/outside/typelisp.pkg" --target {{host-target}}
+exit 0
+step outside-src
+run run --manifest-path "{{dir}}/outside/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 0
