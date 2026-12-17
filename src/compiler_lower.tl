@@ -2332,7 +2332,7 @@
   (masked-preheader-cache LowerMaybeMaskedPreheaderCache)
   ;; Variables that hold the address of a pattern binding: 1 for deferred
   ;; Copy reads, 2 for a view whose reads, writes and loans use the address.
-  (pattern-places lower_i64_i64_map.Map)
+  (pattern-places (__tl_dyn-array i64))
   ;; The body of the borrowed enum match arm whose payloads are being bound,
   ;; or -1; set only while `lower-bind-match-variant-payloads` runs.
   (deferred-arm-body i64)
@@ -2340,16 +2340,16 @@
   ;; view's. Cleared in each arm's body.
   (view-match i64)
   ;; Storage ownership evidence for this function (see "Storage ownership
-  ;; evidence" below): address var -> the root var of the storage it points
-  ;; into, root var -> its kind, and root var -> the one binding that owns it.
-  (storage-roots lower_i64_i64_map.Map)
-  (storage-root-kinds lower_i64_i64_map.Map)
-  (storage-root-names lower_i64_i64_map.Map)
+  ;; evidence" below): dense var-indexed tables; `storage-roots` and
+  ;; `storage-root-names` store `value + 1` (0 = absent -> -1).
+  (storage-roots (__tl_dyn-array i64))
+  (storage-root-kinds (__tl_dyn-array i64))
+  (storage-root-names (__tl_dyn-array i64))
   ;; Vars holding a `ptr-read` view (> 0) or fresh unnamed Phi join (< 0: -(min_root + 1)).
-  (storage-raw-views lower_i64_i64_map.Map)
+  (storage-raw-views (__tl_dyn-array i64))
   ;; Binding var -> how many store places captured into its home are pending
   ;; while their values are lowered (`lower-state-home-pinned?`).
-  (pinned-homes lower_i64_i64_map.Map)
+  (pinned-homes (__tl_dyn-array i64))
   (spmd-sites LowerMaybeSpmdSites)
   (serialized-index i64)
   (serialized-width i64)
@@ -2363,8 +2363,7 @@
   (terminated? bool))
 
 ;; The carrier is the cell's address, so it is Copy (the sym_i64_env idiom):
-;; every holder already shared the one cell through the box, and the explicit
-;; fork seams copy the cell itself (`lower-state-clone`).
+;; every lowering transition shares and advances the one function state cell linearly.
 (defstruct LowerState
   (address u64))
 
@@ -2429,14 +2428,14 @@
           (lower-id-set-empty)
           (No)
           (No)
-          (lower_i64_i64_map.with-capacity 1)
+          (__tl_make-array i64 0)
           -1
           0
-          (lower_i64_i64_map.with-capacity 8)
-          (lower_i64_i64_map.with-capacity 8)
-          (lower_i64_i64_map.with-capacity 8)
-          (lower_i64_i64_map.with-capacity 4)
-          (lower_i64_i64_map.with-capacity 4)
+          (__tl_make-array i64 0)
+          (__tl_make-array i64 0)
+          (__tl_make-array i64 0)
+          (__tl_make-array i64 0)
+          (__tl_make-array i64 0)
           (No)
           -1
           1
@@ -2445,14 +2444,6 @@
           -1
           false
           false)))))
-
-;; Most lowering transitions consume their state linearly. A few control-flow
-;; builders deliberately fork from a shared snapshot; clone only at those
-;; explicit seams so the fork keeps the former by-value counter/builder heads.
-(define (lower-state-clone [state : LowerState]) : LowerState
-  (let
-    [data : (Box LowerStateData) (lower-state-box state)]
-    (lower-state-from-box (box (__tl-box-place data)))))
 
 (defenum LowerMaybeArrayVar
   (No)
@@ -4007,11 +3998,7 @@
       (ast.ast-expr-span-wrapper-inner id)
       (let
         [expr : ast.AstExpr (ast.ast-node-pool-context-expr-get pools id)]
-        (if (=
-          (ast.ast-expr-storage-tag (& expr))
-          ast.ast-expr-spanned-storage-tag)
-          (ast.ast-expr-list-get (& (ast.ast-expr-ref-child-ids (& expr))) 0 -1)
-          -1)))))
+        (ast.ast-expr-ref-span-wrapper-inner (& expr))))))
 
 (define (lower-context-span-wrapper-inner
   [ctx : (& ctx tc_core.TcContext)]
@@ -14498,46 +14485,65 @@
           lower-storage-kind-result))]
     [_ false]))
 
-(define (lower-state-storage-root-note!
-  [state : LowerState]
-  [var-id : i64]
-  [kind : i64]) : LowerState
-  (let
-    [data : (Box LowerStateData) (lower-state-box state)]
-    (lower_i64_i64_map.insert-ref!
-      (&mut (__tl-project-field (__tl-box-place data) storage-roots))
-      var-id
-      var-id)
-    (lower_i64_i64_map.insert-ref!
-      (&mut (__tl-project-field (__tl-box-place data) storage-root-kinds))
-      var-id
-      kind)
-    state))
+(define (lower-state-dense-get [arr : (& (__tl_dyn-array i64))] [var-id : i64]) : i64
+  (if (and (>= var-id 0) (< var-id (array-length arr)))
+    (array-ref arr var-id)
+    0))
 
-(define (lower-state-map-get
-  [m : (& lower_i64_i64_map.Map)]
-  [k : i64]
-  [def : i64]) : i64
-  (if (= (lower_i64_i64_map.len m) 0)
-    def
-    (lower_i64_i64_map.get-value-or m k def)))
+(define (lower-state-dense-set!
+  [arr : (&mut (__tl_dyn-array i64))]
+  [var-id : i64]
+  [value : i64]) : unit
+  (when
+    (>= var-id 0)
+    (let
+      [cap : i64 (array-length arr)]
+      (if (< var-id cap)
+        (set! (array-ref arr var-id) value)
+        (when
+          (!= value 0)
+          (let
+            [next-cap : i64
+              (if (< (* cap 2) 8)
+                8
+                (* cap 2))]
+            (when (< next-cap (+ var-id 1)) (set! next-cap (+ var-id 1)))
+            (let
+              [next : (__tl_dyn-array i64) (__tl_make-array i64 next-cap)]
+              (for [i (iterator.range 0 cap)]
+                (set! (array-ref next i) (array-ref arr i)))
+              (set! (array-ref next var-id) value)
+              (set! (deref arr) next))))))))
+
+(define (lower-state-storage-root-note! [s : LowerState] [v : i64] [k : i64]) : LowerState
+  (let
+    [d (lower-state-box s)]
+    (lower-state-dense-set!
+      (&mut (__tl-project-field (__tl-box-place d) storage-roots))
+      v
+      (+ v 1))
+    (lower-state-dense-set!
+      (&mut (__tl-project-field (__tl-box-place d) storage-root-kinds))
+      v
+      k)
+    s))
 
 ;; The root var `var-id` points into, or -1 when it has none.
 (define (lower-state-storage-root [s : LowerState] [v : i64]) : i64
   (let
     [d (lower-state-box s)]
-    (lower-state-map-get
-      (& (__tl-project-field (__tl-box-place d) storage-roots))
-      v
-      -1)))
+    (-
+      (lower-state-dense-get
+        (& (__tl-project-field (__tl-box-place d) storage-roots))
+        v)
+      1)))
 
 (define (lower-state-storage-root-kind [s : LowerState] [r : i64]) : i64
   (let
     [d (lower-state-box s)]
-    (lower-state-map-get
+    (lower-state-dense-get
       (& (__tl-project-field (__tl-box-place d) storage-root-kinds))
-      r
-      0)))
+      r)))
 
 (define (lower-state-storage-derive!
   [s : LowerState]
@@ -14547,43 +14553,41 @@
     [(Var sv)
       (let
         [d (lower-state-box s)]
-        [r : i64
-          (lower-state-map-get
-            (& (__tl-project-field (__tl-box-place d) storage-roots))
-            sv
-            -1)]
+        [r : i64 (lower-state-storage-root s sv)]
         [rk : i64
-          (lower-state-map-get
+          (lower-state-dense-get
             (& (__tl-project-field (__tl-box-place d) storage-raw-views))
-            sv
-            0)]
+            sv)]
         (when
           (>= r 0)
-          (lower_i64_i64_map.insert-ref!
+          (lower-state-dense-set!
             (&mut (__tl-project-field (__tl-box-place d) storage-roots))
             derived
-            r))
+            (+ r 1)))
         (when (> rk 0) (lower-state-storage-raw-view-note-kind! s derived rk)))]
     [_ unit]))
 
 (define (lower-state-storage-root-name-note!
-  [state : LowerState]
-  [root : i64]
-  [name : i64]) : unit
+  [s : LowerState]
+  [r : i64]
+  [n : i64]) : unit
   (let
-    [data : (Box LowerStateData) (lower-state-box state)]
-    (lower_i64_i64_map.insert-ref!
-      (&mut (__tl-project-field (__tl-box-place data) storage-root-names))
-      root
-      name)))
+    [d (lower-state-box s)]
+    (lower-state-dense-set!
+      (&mut (__tl-project-field (__tl-box-place d) storage-root-names))
+      r
+      (if (< n 0)
+        0
+        (+ n 1)))))
 
 (define (lower-state-storage-root-name [s : LowerState] [r : i64]) : i64
   (let
     [d (lower-state-box s)]
-    (lower-state-map-get
-      (& (__tl-project-field (__tl-box-place d) storage-root-names))
-      r
-      -1)))
+    (-
+      (lower-state-dense-get
+        (& (__tl-project-field (__tl-box-place d) storage-root-names))
+        r)
+      1)))
 
 (define (lower-state-storage-raw-view-note-kind!
   [s : LowerState]
@@ -14591,7 +14595,7 @@
   [k : i64]) : unit
   (let
     [d (lower-state-box s)]
-    (lower_i64_i64_map.insert-ref!
+    (lower-state-dense-set!
       (&mut (__tl-project-field (__tl-box-place d) storage-raw-views))
       v
       k)))
@@ -14600,23 +14604,17 @@
 (define (lower-state-home-pin-count [s : LowerState] [v : i64]) : i64
   (let
     [d (lower-state-box s)]
-    (lower-state-map-get
+    (lower-state-dense-get
       (& (__tl-project-field (__tl-box-place d) pinned-homes))
-      v
-      0)))
+      v)))
 
-(define (lower-state-home-pin-set!
-  [state : LowerState]
-  [var-id : i64]
-  [count : i64]) : unit
-  (when
-    (>= var-id 0)
-    (let
-      [data : (Box LowerStateData) (lower-state-box state)]
-      (lower_i64_i64_map.insert-ref!
-        (&mut (__tl-project-field (__tl-box-place data) pinned-homes))
-        var-id
-        count))))
+(define (lower-state-home-pin-set! [s : LowerState] [v : i64] [c : i64]) : unit
+  (let
+    [d (lower-state-box s)]
+    (lower-state-dense-set!
+      (&mut (__tl-project-field (__tl-box-place d) pinned-homes))
+      v
+      c)))
 
 (define (lower-state-home-pinned? [state : LowerState] [var-id : i64]) : bool
   (> (lower-state-home-pin-count state var-id) 0))
@@ -14646,10 +14644,9 @@
   (let
     [d (lower-state-box s)]
     [k
-      (lower-state-map-get
+      (lower-state-dense-get
         (& (__tl-project-field (__tl-box-place d) storage-raw-views))
-        v
-        0)]
+        v)]
     (if (> k 0)
       k
       0)))
@@ -14663,10 +14660,9 @@
       (let
         [d (lower-state-box s)]
         [tag
-          (lower-state-map-get
+          (lower-state-dense-get
             (& (__tl-project-field (__tl-box-place d) storage-raw-views))
-            id
-            0)]
+            id)]
         (when (> tag 0) (return -1))
         (let
           [r : i64 (lower-state-storage-root s id)]
@@ -15852,28 +15848,21 @@
 (define (lower-state-pattern-place [state : LowerState] [var-id : i64]) : i64
   (let
     [data : (Box LowerStateData) (lower-state-box state)]
-    (if (lower_i64_i64_map.is-empty?
-      (& (__tl-project-field (__tl-box-place data) pattern-places)))
-      0
-      (lower_i64_i64_map.get-value-or
-        (& (__tl-project-field (__tl-box-place data) pattern-places))
-        var-id
-        0))))
+    (lower-state-dense-get
+      (& (__tl-project-field (__tl-box-place data) pattern-places))
+      var-id)))
 
 (define (lower-state-view-place? [state : LowerState] [var-id : i64]) : bool
   (= (lower-state-pattern-place state var-id) 2))
 
-(define (lower-state-pattern-place-mark
-  [state : LowerState]
-  [var-id : i64]
-  [kind : i64]) : LowerState
+(define (lower-state-pattern-place-mark [s : LowerState] [v : i64] [k : i64]) : LowerState
   (let
-    [data : (Box LowerStateData) (lower-state-box state)]
-    (lower_i64_i64_map.insert-ref!
-      (&mut (__tl-project-field (__tl-box-place data) pattern-places))
-      var-id
-      kind)
-    state))
+    [d (lower-state-box s)]
+    (lower-state-dense-set!
+      (&mut (__tl-project-field (__tl-box-place d) pattern-places))
+      v
+      k)
+    s))
 
 (define (lower-state-deferred-arm-body [state : LowerState]) : i64
   (let
@@ -32159,13 +32148,13 @@
   [expr : ast.AstExpr]
   [origin : i64]
   [expr-ty : ast.AstType]) : ResultLowerExpr
-  (if (= (ast.ast-expr-storage-tag (& expr)) ast.ast-expr-spanned-storage-tag)
-    (let
-      [inner : i64
-        (ast.ast-expr-list-get (& (ast.ast-expr-ref-child-ids (& expr))) 0 -1)]
-      (lower-exposure-enter-scope! state scope.env inner)
-      (lower-expr-with-type-id scope state inner origin expr-ty))
-    (lower-expr-with-type-unwrapped scope state expr origin expr-ty)))
+  (let
+    [inner : i64 (ast.ast-expr-ref-span-wrapper-inner (& expr))]
+    (if (>= inner 0)
+      (begin
+        (lower-exposure-enter-scope! state scope.env inner)
+        (lower-expr-with-type-id scope state inner origin expr-ty))
+      (lower-expr-with-type-unwrapped scope state expr origin expr-ty))))
 
 (define (lower-expr-with-type-unwrapped
   [scope : LowerExprScope]
@@ -33157,13 +33146,13 @@
   [expr : (& ast.AstExpr)]
   [expected-ty : (& ast.AstType)]
   [origin : i64]) : ResultLowerExpr
-  (if (= (ast.ast-expr-storage-tag expr) ast.ast-expr-spanned-storage-tag)
-    (let
-      [inner : i64
-        (ast.ast-expr-list-get (& (ast.ast-expr-ref-child-ids expr)) 0 -1)]
-      (lower-exposure-enter-scope! state scope.env inner)
-      (lower-expr-expected-id scope state inner expected-ty origin))
-    (lower-expr-expected-unwrapped scope state expr -1 expected-ty origin)))
+  (let
+    [inner : i64 (ast.ast-expr-ref-span-wrapper-inner expr)]
+    (if (>= inner 0)
+      (begin
+        (lower-exposure-enter-scope! state scope.env inner)
+        (lower-expr-expected-id scope state inner expected-ty origin))
+      (lower-expr-expected-unwrapped scope state expr -1 expected-ty origin))))
 
 (define (lower-expr-expected-unwrapped
   [scope : LowerExprScope]
@@ -39690,7 +39679,7 @@
             (tc_core.tc-context-type-list scope.ctx param-types))]
         [ret : ast.AstType (tc_core.tc-context-type-get scope.ctx ret-id)]
         [init-a : LowerSpmdAnalysis
-          (lower-spmd-scalar-call-analysis scope (lower-state-clone state))]
+          (lower-spmd-scalar-call-analysis scope state)]
         (if (<= (lower-spmd-expr-list-lanes (& init-a) index bound args) 0)
           (No)
           (match (lower-call-args-as-needed
@@ -39715,8 +39704,7 @@
                 [requested-index-param : i64
                   (lower-imported-spmd-index-param scope.ctx index bound args)]
                 [imported-interns : ci.InternCompatState
-                  (compiler-lower-state-interns
-                    (lower-state-owner (lower-state-clone args-state)))]
+                  (compiler-lower-state-interns (lower-state-owner args-state))]
                 (match (lower-imported-spmd-select
                   (& imported-interns)
                   (tc_core.tc-context-pools scope.ctx)
@@ -44301,7 +44289,7 @@
         (match (if (> (lower-type-size sc.ctx place.ty) 0)
           (lower-direct-store-rhs-into
             sc
-            (lower-state-clone state)
+            state
             (LowerStoreDestination.Place
               (box (LowerDeferredStore place origin)))
             value
@@ -44337,9 +44325,7 @@
   (match (if (> (lower-type-size store.scope.ctx ty) 0)
     (lower-direct-store-rhs-into
       store.scope
-      (if store.array-slot?
-        (lower-state-clone state)
-        state)
+      state
       (LowerStoreDestination.FixedAddress ptr)
       value
       ty)
@@ -48327,62 +48313,66 @@
   [state : LowerState]
   [cond-id : i64]
   [body : ast.AstExprList]) : ResultLowerExpr
-  (match (lower-state-fresh-label (lower-state-clone state) "while_header")
-    [(Label header-label-state header-label)
-      (match (lower-state-fresh-label header-label-state "while_body")
-        [(Label body-label-state body-label)
-          (match (lower-state-fresh-label
-            (lower-state-clone body-label-state)
-            "while_exit")
-            [(Label exit-label-state exit-label)
-              (let
-                [header-start : LowerState
-                  (lower-state-finish-block
-                    (lower-state-emit exit-label-state (Jump header-label))
-                    header-label)]
-                [cond-lowered : LowerExpr
-                  (try (lower-expr-id scope header-start cond-id))]
-                (match cond-lowered
-                  [(Expr cond-state cond-value _)
-                    (let
-                      [body-start : LowerState
-                        (lower-state-finish-block
-                          (lower-state-emit
-                            cond-state
-                            (Branch cond-value body-label exit-label))
-                          body-label)]
-                      [body-lowered
-                        (try
-                          (lower-begin
-                            (LowerExprScope
-                              scope.ctx
-                              scope.env
-                              (lower-enter-loop-target
-                                scope.type-env
-                                (cis.intern-lower-private-identity-raw
-                                  (lower-while-exit-label-id
-                                    body-label-state
-                                    (lower-state-next-label-number
-                                      body-label-state)))
-                                (cis.intern-lower-private-identity-raw
-                                  (lower-while-header-label-id
-                                    state
-                                    (lower-state-next-label-number state)))))
-                            body-start
-                            body))]
-                      (match body-lowered
-                        [(Expr body-state _ body-ty)
-                          (Ok
-                            (Expr
-                              (if (tc_core.tc-never-type? body-ty)
-                                (lower-state-finish-block body-state exit-label)
-                                (lower-state-finish-block
-                                  (lower-state-emit
-                                    body-state
-                                    (Jump header-label))
-                                  exit-label))
-                              Unit
-                              (Unit)))]))]))])])]))
+  (let
+    [header-label-number : i64 (lower-state-next-label-number state)]
+    (match (lower-state-fresh-label state "while_header")
+      [(Label header-label-state header-label)
+        (match (lower-state-fresh-label header-label-state "while_body")
+          [(Label body-label-state body-label)
+            (let
+              [exit-label-number : i64
+                (lower-state-next-label-number body-label-state)]
+              (match (lower-state-fresh-label body-label-state "while_exit")
+                [(Label exit-label-state exit-label)
+                  (let
+                    [header-start : LowerState
+                      (lower-state-finish-block
+                        (lower-state-emit exit-label-state (Jump header-label))
+                        header-label)]
+                    [cond-lowered : LowerExpr
+                      (try (lower-expr-id scope header-start cond-id))]
+                    (match cond-lowered
+                      [(Expr cond-state cond-value _)
+                        (let
+                          [body-start : LowerState
+                            (lower-state-finish-block
+                              (lower-state-emit
+                                cond-state
+                                (Branch cond-value body-label exit-label))
+                              body-label)]
+                          [body-lowered
+                            (try
+                              (lower-begin
+                                (LowerExprScope
+                                  scope.ctx
+                                  scope.env
+                                  (lower-enter-loop-target
+                                    scope.type-env
+                                    (cis.intern-lower-private-identity-raw
+                                      (lower-while-exit-label-id
+                                        exit-label-state
+                                        exit-label-number))
+                                    (cis.intern-lower-private-identity-raw
+                                      (lower-while-header-label-id
+                                        exit-label-state
+                                        header-label-number))))
+                                body-start
+                                body))]
+                          (match body-lowered
+                            [(Expr body-state _ body-ty)
+                              (Ok
+                                (Expr
+                                  (if (tc_core.tc-never-type? body-ty)
+                                    (lower-state-finish-block
+                                      body-state
+                                      exit-label)
+                                    (lower-state-finish-block
+                                      (lower-state-emit
+                                        body-state
+                                        (Jump header-label))
+                                      exit-label))
+                                  Unit
+                                  (Unit)))]))]))]))])])))
 
 (define (lower-while
   [scope : LowerExprScope]
@@ -62475,7 +62465,7 @@
                         args)]
                     [imported-interns : ci.InternCompatState
                       (compiler-lower-state-interns
-                        (lower-state-owner (lower-state-clone args-state)))]
+                        (lower-state-owner args-state))]
                     [specialization
                       (try
                         (lower-imported-spmd-select

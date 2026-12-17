@@ -24635,3 +24635,233 @@
       (test.assert-true
         all-found
         "every inline and spilled entry remains reachable after growth"))))
+
+(define (lower-test-make-empty-state) : lower.LowerState
+  (let
+    [owner : lower.CompilerLowerState (lower.compiler-lower-state-new)]
+    [function-state : lower.CompilerLowerFunctionState
+      (lower.compiler-lower-function-state-new owner)]
+    (lower.lower-state-new
+      0
+      0
+      0
+      (ir.compiler-ir-label "entry")
+      (ir.compiler-ir-instr-builder-new)
+      (ir.compiler-ir-block-builder-new)
+      (ir.compiler-ir-function-builder-new)
+      0
+      (box (ir.compiler-source-spans-empty))
+      (lower.compiler-lower-state-active-global-name-cache owner)
+      (No)
+      function-state
+      (lower.CompilerLowerMode.Scalar)
+      (lower_i64_i64_map.with-capacity 0)
+      0
+      0)))
+
+(test
+  compiler-lower-state-dense-fields-defaults-encoding-and-growth
+  (let
+    [state : lower.LowerState (lower-test-make-empty-state)]
+    [data : (Box lower.LowerStateData) (lower.lower-state-box state)]
+    (test.assert-true
+      (and
+        (=
+          (array-length
+            (__tl-project-field (__tl-box-place data) pattern-places))
+          0)
+        (=
+          (array-length
+            (__tl-project-field (__tl-box-place data) storage-roots))
+          0)
+        (=
+          (array-length
+            (__tl-project-field (__tl-box-place data) storage-root-kinds))
+          0)
+        (=
+          (array-length
+            (__tl-project-field (__tl-box-place data) storage-root-names))
+          0)
+        (=
+          (array-length
+            (__tl-project-field (__tl-box-place data) storage-raw-views))
+          0)
+        (=
+          (array-length (__tl-project-field (__tl-box-place data) pinned-homes))
+          0))
+      "lower-state-new starts all six dense tables empty")
+    (test.assert-true
+      (and
+        (= (lower.lower-state-storage-root state 0) -1)
+        (= (lower.lower-state-storage-root state -1) -1)
+        (= (lower.lower-state-storage-root-name state 0) -1)
+        (= (lower.lower-state-storage-root-name state -1) -1)
+        (= (lower.lower-state-storage-root-kind state 0) 0)
+        (= (lower.lower-state-storage-root-kind state -1) 0)
+        (= (lower.lower-state-pattern-place state 0) 0)
+        (= (lower.lower-state-pattern-place state -1) 0)
+        (= (lower.lower-state-storage-raw-view-kind state 0) 0)
+        (= (lower.lower-state-storage-raw-view-kind state -1) 0)
+        (= (lower.lower-state-home-pin-count state 0) 0)
+        (= (lower.lower-state-home-pin-count state -1) 0))
+      "absent and negative var lookups return default values")
+    ;; Zero values in +1 tables must not collide with the 0 absent sentinel,
+    ;; and negative values must stay absent without growing empty tables.
+    (lower.lower-state-storage-root-name-note! state 5 -1)
+    (lower.lower-state-storage-root-name-note! state 6 -7)
+    (test.assert-i64-eq
+      (array-length
+        (__tl-project-field (__tl-box-place data) storage-root-names))
+      0
+      "negative name writes on empty table do not allocate")
+    (set!
+      state
+      (lower.lower-state-storage-root-note!
+        state
+        0
+        lower.lower-storage-kind-fresh))
+    (lower.lower-state-storage-root-name-note! state 0 0)
+    (test.assert-true
+      (and
+        (= (lower.lower-state-storage-root state 0) 0)
+        (= (lower.lower-state-storage-root state 1) -1)
+        (=
+          (lower.lower-state-storage-root-kind state 0)
+          lower.lower-storage-kind-fresh)
+        (= (lower.lower-state-storage-root-name state 0) 0)
+        (= (lower.lower-state-storage-root-name state 1) -1))
+      "zero root and zero name round-trip cleanly through +1 encoding")
+    (lower.lower-state-storage-root-name-note! state 0 -3)
+    (test.assert-i64-eq
+      (lower.lower-state-storage-root-name state 0)
+      -1
+      "negative name write clears existing entry back to absent sentinel")
+    ;; Negative phi tags in storage-raw-views (-root - 1) and positive raw views.
+    (set!
+      state
+      (lower.lower-state-storage-root-note!
+        state
+        41
+        lower.lower-storage-kind-fresh))
+    (let
+      [phi-empty : ir.CompilerIrPhiInputSeq
+        (ir.compiler-ir-phi-input-seq-empty)]
+      [phi-high : ir.CompilerIrPhiInputSeq
+        (ir.compiler-ir-phi-input-seq-prepend
+          (ir.CompilerIrValue.Var 41)
+          2
+          (& phi-empty))]
+      [phi-zero : ir.CompilerIrPhiInputSeq
+        (ir.compiler-ir-phi-input-seq-prepend
+          (ir.CompilerIrValue.Var 0)
+          1
+          (& phi-high))]
+      (lower.lower-state-storage-note-phi! state 50 (& phi-zero))
+      (lower.lower-state-storage-note-phi! state 51 (& phi-high))
+      (test.assert-true
+        (and
+          (= (lower.lower-state-storage-raw-view-kind state 50) 0)
+          (= (lower.lower-state-storage-raw-view-kind state 51) 0)
+          (=
+            (lower.lower-fresh-root-min
+              state
+              (& (ir.CompilerIrValue.Var 50))
+              false)
+            0)
+          (=
+            (lower.lower-fresh-root-min
+              state
+              (& (ir.CompilerIrValue.Var 51))
+              false)
+            41))
+        "negative raw-view phi tags preserve min fresh root including root 0"))
+    (lower.lower-state-storage-raw-view-note-kind! state 52 2)
+    (lower.lower-state-storage-derive! state 53 (& (ir.CompilerIrValue.Var 41)))
+    (lower.lower-state-storage-derive! state 54 (& (ir.CompilerIrValue.Var 52)))
+    (test.assert-true
+      (and
+        (= (lower.lower-state-storage-root state 53) 41)
+        (= (lower.lower-state-storage-raw-view-kind state 52) 2)
+        (= (lower.lower-state-storage-raw-view-kind state 54) 2))
+      "derive propagates storage root and positive raw-view kind")
+    ;; Pattern places, pinned homes, and geometric growth past >32 vars.
+    (set! state (lower.lower-state-pattern-place-mark state 0 1))
+    (test.assert-i64-eq
+      (array-length (__tl-project-field (__tl-box-place data) pattern-places))
+      8
+      "first non-zero dense write allocates initial capacity 8")
+    (for [v (iterator.range 1 36)]
+      (set!
+        state
+        (lower.lower-state-pattern-place-mark
+          state
+          v
+          (if (= (% v 2) 0)
+            2
+            1)))
+      (lower.lower-state-home-pin-set! state v (+ v 1))
+      (lower.lower-state-storage-root-name-note! state v (+ v 100)))
+    (test.assert-true
+      (and
+        (=
+          (array-length
+            (__tl-project-field (__tl-box-place data) pattern-places))
+          64)
+        (=
+          (array-length (__tl-project-field (__tl-box-place data) pinned-homes))
+          64)
+        (=
+          (array-length
+            (__tl-project-field (__tl-box-place data) storage-root-names))
+          64))
+      "sequential writes past 32 vars grow capacity geometrically to 64")
+    (lower.lower-state-home-pin-set! state 10 0)
+    (let
+      [all-ok : bool true]
+      (for [v (iterator.range 1 36)]
+        (let
+          [expected-pp : i64
+            (if (= (% v 2) 0)
+              2
+              1)]
+          [expected-pin : i64
+            (if (= v 10)
+              0
+              (+ v 1))]
+          (unless
+            (and
+              (= (lower.lower-state-pattern-place state v) expected-pp)
+              (= (lower.lower-state-view-place? state v) (= expected-pp 2))
+              (= (lower.lower-state-home-pin-count state v) expected-pin)
+              (= (lower.lower-state-home-pinned? state v) (> expected-pin 0))
+              (= (lower.lower-state-storage-root-name state v) (+ v 100)))
+            (set! all-ok false))))
+      (test.assert-true
+        (and
+          all-ok
+          (= (lower.lower-state-pattern-place state 36) 0)
+          (= (lower.lower-state-home-pin-count state 36) 0)
+          (= (lower.lower-state-storage-root-name state 36) -1))
+        "all 35 entries survive geometric growth and untouched slots stay default"))))
+
+(test
+  compiler-lower-while-and-array-slot-store-linear-state
+  (let
+    [src : String
+      "(defstruct Wide (a i64) (b i64) (c i64))\n(define (mk [x : i64]) : Wide (Wide x (+ x 1) (+ x 2)))\n(define (run [n : i64]) : i64\n  (let\n    [arr : (__tl_dyn-array Wide) (__tl_make-array Wide 4)]\n    [i : i64 0]\n    (while (< i n)\n      (when (= i 1) (set! i (+ i 1)) (continue))\n      (when (= i 3) (break))\n      (set! (array-ref arr i) (Wide i (+ i 10) (+ i 20)))\n      (set! (array-ref arr i) (mk i))\n      (set! i (+ i 1)))\n    (array-ref arr 0).c))\n"]
+    (match (lower-compiler-stdlib-source "linear_while_store.tl" (& src))
+      [(Ok program _ lower-owner)
+        (let
+          [summary : ir.CompilerIrSummary
+            (ir.compiler-ir-program-summary (& program))]
+          [ok : bool
+            (and
+              (>= (ir.compiler-ir-summary-functions summary) 2)
+              (>= (ir.compiler-ir-summary-blocks summary) 6)
+              (= (ir.compiler-ir-summary-empty-blocks summary) 0))]
+          (lower.compiler-lower-arena-state-release!
+            (lower.compiler-lower-state-arenas lower-owner))
+          (test.assert-true
+            ok
+            "while loops and array-slot aggregate stores lower cleanly with linear dense state"))]
+      [(Err _) (test.assert-true false "lowering failed")])))
