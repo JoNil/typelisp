@@ -108,6 +108,8 @@
     [5 "ne"]
     [6 "be"]
     [7 "a"]
+    [8 "s"]
+    [9 "ns"]
     [12 "l"]
     [13 "ge"]
     [14 "le"]
@@ -290,9 +292,20 @@
           (reg-name src1 8)
           (reg-name dst 8))]
       [(= opcode mir_obj.mir-op-bt)
-        (if (= src1 mir_obj.mir-no-reg)
-          (line2 "btq" (imm-text imm) (reg-name dst 8))
-          (line2 "btq" (reg-name src1 8) (reg-name dst 8)))]
+        (let
+          [bw : i64
+            (if (= width 4)
+              4
+              8)]
+          (if (= src1 mir_obj.mir-no-reg)
+            (line2
+              (str_cat.str-cat "bt" (suffix bw))
+              (imm-text imm)
+              (reg-name dst bw))
+            (line2
+              (str_cat.str-cat "bt" (suffix bw))
+              (reg-name src1 bw)
+              (reg-name dst bw))))]
       [(= opcode mir_obj.mir-op-xorps-zero)
         (line2 "xorps" (reg-name dst 16) (reg-name dst 16))]
       [(= opcode mir_obj.mir-op-store-xmm)
@@ -656,6 +669,10 @@
     (& (array 0x49 0x0f 0xba 0xe5 0x05 0 0 0))
     5
     "bt $5, %r13 (REX.B)")
+  (let
+    [ins (bt-ins 7 8 0)]
+    (set! ins.width 4)
+    (bt-bytes-ok ins (& (array 0x44 0x0f 0xa3 0xc7 0 0 0 0)) 4 "btl %r8d, %edi"))
   (test.assert-false (direct-valid? (bt-ins 7 255 256)) "bt imm8 rejects 256")
   (test.assert-false (direct-valid? (bt-ins 16 0 0)) "bt rejects mask 16")
   (test.assert-false (direct-valid? (bt-ins 7 16 0)) "bt rejects count 16"))

@@ -1765,9 +1765,9 @@
     [(= kind mir-shift-sar) 7]
     [else 1]))
 
-;; Condition codes outside b/ae/e/ne/be/a/l/ge/le select g.
+;; Condition codes outside b/ae/e/ne/be/a/s/ns/l/ge/le select g.
 (define (mir-condition [cc : i64]) : i64
-  (if (or (and (>= cc 2) (<= cc 7)) (and (>= cc 12) (<= cc 14)))
+  (if (or (and (>= cc 2) (<= cc 9)) (and (>= cc 12) (<= cc 14)))
     cc
     15))
 
@@ -2049,12 +2049,18 @@
         (mir-code-rr! c 1 1 (+ 0x90 (mir-condition cc)) 0 false dst true)]
       [(= opcode mir-op-cmovcc)
         (mir-code-rr! c 8 1 (+ 0x40 (mir-condition cc)) dst false src1 false)]
+      ;; `btl` at width 4 takes its offset modulo 32, else `btq`.
       [(= opcode mir-op-bt)
-        (if (= src1 mir-no-reg)
-          (begin
-            (mir-code-rr! c 8 1 0xba 4 false dst false)
-            (mir-code-field! c imm 1 false))
-          (mir-code-rr! c 8 1 0xa3 src1 false dst false))]
+        (let
+          [bw : i64
+            (if (= width 4)
+              4
+              8)]
+          (if (= src1 mir-no-reg)
+            (begin
+              (mir-code-rr! c bw 1 0xba 4 false dst false)
+              (mir-code-field! c imm 1 false))
+            (mir-code-rr! c bw 1 0xa3 src1 false dst false)))]
       [(= opcode mir-op-xorps-zero)
         (mir-code-rr! c 16 1 0x57 dst false dst false)]
       [(= opcode mir-op-load-xmm)

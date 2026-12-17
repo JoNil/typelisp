@@ -118,6 +118,9 @@
   (tys (__tl_dyn-array i64))
   (uses (__tl_dyn-array i64))
   (sb (__tl_dyn-array i64))
+  ;; Per var: 1 for a `bit_and` count mask its shifts apply themselves
+  ;; (bsc.compiler-backend-shift-count-mask-free); it emits as a move.
+  (mf (__tl_dyn-array i64))
   (blk-phi-end (__tl_dyn-array i64))
   (lbls lmap.Map)
   (ret-ty i64)
@@ -3140,6 +3143,104 @@
     (when (or (< ctx.s1 0) (not (load! b ctx pi lhs t ctx.s1))) (return -1))
     (emit-cmp-rv! b ctx pi ctx.s1 rhs t bt? cc ctx.s2)))
 
+;; Whether resolved values `x` and `y` are one var or one constant at width `w`.
+(define (same-val?
+  [x : (& ir.CompilerIrValue)]
+  [y : (& ir.CompilerIrValue)]
+  [w : i64]) : bool
+  (match x
+    [(Var a)
+      (match y
+        [(Var c) (= a c)]
+        [_ false])]
+    [_
+      (match (const-val x)
+        [(Some n)
+          (match (const-val y)
+            [(Some m) (= (mask-w n w) (mask-w m w))]
+            [(None) false])]
+        [(None) false])]))
+
+;; The condition the flags already give compare `op rl rr` (at type `t`) at
+;; `ii`, or -1. The last MIR instruction writes the register of `d`, the
+;; previous IR instruction's result, at the compare's width. When it is that
+;; `d = sub a, b` (`b`'s register or immediate), its flags are `cmp a, b`'s;
+;; else `d ==/!= 0` reads the ZF and a signed `d < 0` or `d >= 0` the SF any
+;; add, sub, logic op, inc or dec sets from its result.
+(define (sub-flags-cc
+  [b : (& mo.MirFnBuilder)]
+  [ctx : (& c LeafCtx)]
+  [ins : (& c ir.CompilerIrInstrSeq)]
+  [ii : i64]
+  [op : (& ir.CompilerIrBinOp)]
+  [rl : (& c ir.CompilerIrValue)]
+  [rr : (& c ir.CompilerIrValue)]
+  [t : i64]) : i64
+  (when (or (= ii 0) (= b.instrs.len 0)) (return -1))
+  (match (& (array-ref ins.slots (- ii 1)))
+    [(BinOp d pop pl pr _)
+      (let
+        [l : mo.MirInstr (array-ref b.instrs.slots (- b.instrs.len 1))]
+        [lop : i64 (cast l.op : i64)]
+        [w : i64 (ty-w t)]
+        [lhs (resolve-val ctx rl)]
+        [rhs (resolve-val ctx rr)]
+        [cc : i64 (cmp-cc op (ty-u? t))]
+        [dv : ir.CompilerIrValue (ir.CompilerIrValue.Var d)]
+        [zero : ir.CompilerIrValue (ir.CompilerIrValue.I64 0)]
+        (when
+          (or
+            (< (array-ref ctx.regs d) 0)
+            (deferred? ctx d)
+            (!= (cast l.dst : i64) (array-ref ctx.regs d))
+            (!= (cast l.width : i64) w)
+            (match op
+              [(or (Eq) (Ne) (Lt) (Le) (Gt) (Ge)) false]
+              [_ true]))
+          (return -1))
+        (when
+          (and
+            (match pop
+              [(Sub) true]
+              [_ false])
+            (= (cast l.cc : i64) mo.mir-alu-sub)
+            (if (= lop mo.mir-op-alu-rr)
+              (match (resolve-val ctx (& pr))
+                [(Var id) (= (array-ref ctx.regs id) (cast l.src1 : i64))]
+                [_ false])
+              (and
+                (= lop mo.mir-op-alu-ri)
+                (match (const-val (resolve-val ctx (& pr)))
+                  [(Some n) (and (!= n 0) (= (mask-w n w) l.imm))]
+                  [(None) false]))))
+          (let
+            [a (resolve-val ctx (& pl))]
+            [c (resolve-val ctx (& pr))]
+            (when (and (same-val? lhs a w) (same-val? rhs c w)) (return cc))
+            (when
+              (and (same-val? lhs c w) (same-val? rhs a w))
+              (return (swap-cc cc)))))
+        (let
+          [zl? : bool (and (same-val? lhs (& dv) w) (same-val? rhs (& zero) w))]
+          [zr? : bool (and (same-val? lhs (& zero) w) (same-val? rhs (& dv) w))]
+          ;; `d < 0` is SF (cc 8), `d >= 0` its inverse; signed only.
+          [zcc : i64
+            (cond
+              [(or (= cc 4) (= cc 5)) cc]
+              [(or (and zl? (= cc 12)) (and zr? (= cc 15))) 8]
+              [(or (and zl? (= cc 13)) (and zr? (= cc 14))) 9]
+              [else -1])]
+          (if (and
+            (or zl? zr?)
+            (or
+              (= lop mo.mir-op-alu-rr)
+              (= lop mo.mir-op-alu-ri)
+              (= lop mo.mir-op-inc)
+              (= lop mo.mir-op-dec)))
+            zcc
+            -1)))]
+    [_ -1]))
+
 (define (cmp-op-ty
   [ctx : (& LeafCtx)]
   [pi : bs.CompilerBackendProgramIndex]
@@ -3621,7 +3722,17 @@
           (cmp! b mo.mir-op-cmp-ri (ty-w ct) r-rcx 0 (* w 8))
           (jcc-abort! b ctx seq tramps 3 cur ii 0))
         (unless (or (>= mv 0) (load! b ctx pi lm t mr)) (return -1))
-        (mo.mir-fn-builder-push-instr! b mo.mir-op-bt 8 0 mr creg 0 0 0 cnt)
+        (mo.mir-fn-builder-push-instr!
+          b
+          mo.mir-op-bt
+          (pick (= w 4) 4 8)
+          0
+          mr
+          creg
+          0
+          0
+          0
+          cnt)
         (cmp-result! b ctx pi seq tramps from-lbl ins tk cur td cc))]
     [_ -2]))
 
@@ -6480,10 +6591,15 @@
           [(ir.compiler-ir-binop-compare? op)
             (let
               [ot : i64 (cmp-op-ty ctx pi lhs rhs ty)]
-              [cc : i64
+              [fc : i64
                 (if (!= ot 0)
-                  (emit-cmp! b ctx pi op lhs rhs ot)
+                  (sub-flags-cc b ctx instrs ii op lhs rhs ot)
                   -1)]
+              [cc : i64
+                (cond
+                  [(>= fc 0) fc]
+                  [(!= ot 0) (emit-cmp! b ctx pi op lhs rhs ot)]
+                  [else -1])]
               (when (< cc 0) (return -1))
               (cmp-result! b ctx pi seq tramps from-lbl instrs ii cur dst cc))]
           [(> (divmod-kind op) 0)
@@ -6522,7 +6638,13 @@
               [treg : i64 (pick (>= dr 0) dr ctx.s1)]
               [iscr : i64 (pick (>= dr 0) ctx.s1 ctx.s2)]
               (when (or (< ak 0) (= t 0) (< treg 0)) (return -1))
-              (unless (emit-arith! b ctx pi ak t treg iscr lhs rhs) (return -1))
+              (unless
+                (if (and
+                  (< dst (array-length ctx.mf))
+                  (= (array-ref ctx.mf dst) 1))
+                  (load! b ctx pi lhs t treg)
+                  (emit-arith! b ctx pi ak t treg iscr lhs rhs))
+                (return -1))
               (ok-next (store-var! b ctx dst treg) ii))]))]
     [(UnOp dst op src ty)
       (let
@@ -9430,6 +9552,13 @@
                 (if scan.var-shift?
                   (shift-bounds-for use-vars params use-blocks)
                   (__tl_make-array i64 0))]
+              [mf : (__tl_dyn-array i64)
+                (if scan.var-shift?
+                  (bsc.compiler-backend-shift-count-mask-free
+                    use-vars
+                    use-blocks
+                    (& scan.use-counts))
+                  (__tl_make-array i64 0))]
               [b : mo.MirFnBuilder
                 (mo.mir-fn-builder-with-capacity (mir-capacity-hint seq))]
               [fsrc : ir.CompilerMaybeSourceLocation
@@ -9554,6 +9683,7 @@
                       scan.var-tys
                       scan.use-counts
                       sb
+                      mf
                       scan.blk-phi-end
                       scan.lbl-to-blk
                       (ty-of bases pi ret-ty true)
