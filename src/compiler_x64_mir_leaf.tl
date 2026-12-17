@@ -4946,9 +4946,11 @@
               (set! vt tt)
               (+= ni 1)))]
         [_ unit])
+      ;; One free Cast at most: the fused code ends within `fuse-span`.
       (when
         (and
           (!= v ldst)
+          (= ni (+ load-ii 2))
           (< (+ ni 1) instrs.len)
           (free-cast? ctx pi (& (array-ref instrs.slots ni)) v))
         (+= ni 1))

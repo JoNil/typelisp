@@ -12452,3 +12452,50 @@ bad:
       (unit-fn-op-count (& u) "fits" mir_obj.mir-op-cmp-mr)
       1
       "the length is compared in memory")))
+
+;; A load folded past two free Casts would end its select past `fuse-span`:
+;; the scratch of `[load, select)` is `%75`'s home, which only the select
+;; writes, so its constant arms share one register and `sel` falls back. The
+;; second free Cast lowers on its own, and so does the select.
+(test
+  mir-load-fold-stays-within-the-scratch-span
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "extern @g symbol \"g\" : (-> i64 i64 i64 i64 i64 i64 i64) abi c
+function @sel(p=%0 : (Ptr i64), q=%1 : (Ptr u32), a=%2 : i64, c=%3 : i64) -> i64 vars 100 cold {
+entry:
+  %10 = gep %0, 0 : i64
+  %30 = load %10 : i64
+  %11 = gep %0, 1 : i64
+  %31 = load %11 : i64
+  %12 = gep %0, 2 : i64
+  %32 = load %12 : i64
+  %13 = gep %0, 3 : i64
+  %33 = load %13 : i64
+  %14 = gep %0, 4 : i64
+  %34 = load %14 : i64
+  %15 = gep %0, 5 : i64
+  %35 = load %15 : i64
+  %16 = gep %0, 6 : i64
+  %36 = load %16 : i64
+  %37 = mul %35, %36 : i64
+  store_ptr %0, %37 : i64
+  %70 = load %1 : u32
+  %71 = cast %2 : i64 to u64
+  %72 = cast %70 : u32 to u64
+  %73 = cast %3 : i64 to u64
+  %74 = lt %72, 7 : u64
+  %75 = select %74, 3, 5 lanes 0 : i64
+  %95 = call g(%30, %31, %32, %75, %33, %34) : i64
+  %76 = cast %71 : u64 to i64
+  %77 = cast %73 : u64 to i64
+  %80 = add %76, %77 : i64
+  %91 = load %1 : u32
+  %92 = cast %91 : u32 to i64
+  %93 = add %80, %92 : i64
+  %94 = add %93, %95 : i64
+  return %94
+}"]
+    [u (ir-exec-unit (& text) (be_state.CompilerBackendTarget.Linux) 2)]
+    (test.assert-true (>= (unit-fn-frame (& u) "sel") 0) "sel uses MIR")))
