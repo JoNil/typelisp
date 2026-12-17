@@ -10602,6 +10602,138 @@
     42
     "the late slot retires a zero-use Mov and the chain it fed, keeps a Mov read by a return or by a phi input, folds a branch whose condition is a Mov of a bool literal into a jump and drops the arm it retired, and leaves a branch on a real comparison alone"))
 
+;; The call can invalidate both operands, including by setting a negative
+;; count. The bypass must rejoin *after* the check with the right snapshot.
+(define (opt-bounds-bypass-fixture) : String
+  "entry:
+     branch %0, guard, done
+   guard:
+     %1 = mov @pos : i64
+     %2 = gep @buf, 1 : i64
+     %3 = load %2 : i64
+     %4 = ge %1, %3 : i64
+     branch %4, change, skip
+   change:
+     %5 = call mutate() : unit
+     jump check
+   skip:
+     %6 = mov unit : unit
+     jump check
+   check:
+     %7 = phi [%5, change], [%6, skip] : unit
+     %8 = mov @pos : i64
+     %9 = mov %8 : i64
+     %10 = gep @buf, 1 : i64
+     %11 = load %10 : i64
+     bounds_check %8, %11 message \"keep\"
+     jump done
+   done:
+     %12 = phi [0, entry], [%8, check] : i64
+     return %12")
+
+(define (opt-check-bounds-bypass [body : String] [expected : String]) : unit
+  (let
+    [bases (ast.ast-node-pool-reader-type-segment-bases)]
+    [cells
+      (match (irt.program
+        "global @pos : i64 = 0
+         global @buf : (__tl_dyn-array i64) = 0
+         function @mutate() -> unit vars 0 {
+         entry:
+           store @pos, -1 : i64
+           store @buf, 0 : (__tl_dyn-array i64)
+           return unit
+         }")
+        [(Program globals functions _ _)
+          (opt-global-cell-summary-build bases globals functions)])]
+    [input
+      (irt.func
+        (str_cat.str-cat
+          "function @append(flag=%0:bool) -> i64 vars 16 {\n"
+          body
+          "\n}"))]
+    (test.assert-true
+      (opt.opt-verify-ok? (& (opt.opt-verify-function (& input))))
+      "valid input")
+    (let
+      [result
+        (opt.opt-bounds-bypass (& cells) (&mut (opt.opt-use-cache-new)) input)]
+      [ssa (opt.opt-ssa-construct-function bases (& result))]
+      (test.assert-true
+        (opt.opt-verify-ok? (& (opt.opt-verify-function (& ssa))))
+        "valid split and successor phis")
+      (test.assert-true
+        (opt.opt-block-list-eq
+          bases
+          (& (opt.opt-function-blocks (& result)))
+          (& (irt.blocks expected)))
+        "only a proven in-range edge skips the check"))))
+
+(test
+  bounds-bypass-checked-reload
+  (opt-check-bounds-bypass
+    (opt-bounds-bypass-fixture)
+    "entry:
+       branch %0, guard, done
+     guard:
+       %1 = mov @pos : i64
+       %2 = gep @buf, 1 : i64
+       %3 = load %2 : i64
+       %8 = mov %1 : i64
+       %16 = cast %1 : i64 to u64
+       %17 = cast %3 : i64 to u64
+       %18 = lt %16, %17 : u64
+       branch %18, guard__ok, guard__slow
+     guard__slow:
+       %4 = ge %1, 0 : i64
+       branch %4, change, skip
+     change:
+       %5 = call mutate() : unit
+       jump check
+     skip:
+       %6 = mov unit : unit
+       jump check
+     check:
+       %7 = phi [%5, change], [%6, skip] : unit
+       %8 = mov @pos : i64
+       %9 = mov %8 : i64
+       %10 = gep @buf, 1 : i64
+       %11 = load %10 : i64
+       bounds_check %8, %11 message \"keep\"
+       jump guard__ok
+     guard__ok:
+       jump done
+     done:
+       %12 = phi [0, entry], [%8, guard__ok] : i64
+       return %12"))
+
+(define (opt-refuse-bounds-bypass [old : String] [new : String]) : unit
+  (let
+    [body (string.replace (opt-bounds-bypass-fixture) old new)]
+    (opt-check-bounds-bypass (string.copy (& body)) body)))
+
+(test
+  bounds-bypass-refusals
+  (opt-refuse-bounds-bypass "bounds_check %8" "bounds_check -1")
+  (opt-refuse-bounds-bypass "call mutate()" "call change(%1)")
+  (opt-refuse-bounds-bypass "ge %1, %3" "gt %1, %3")
+  (opt-refuse-bounds-bypass "gep @buf, 1" "gep @buf, 2")
+  (opt-refuse-bounds-bypass "%2 = gep @buf" "%2 = gep @pos")
+  (opt-refuse-bounds-bypass "%8 = mov @pos" "%8 = mov @other")
+  (opt-refuse-bounds-bypass "%10 = gep @buf" "%10 = gep @other")
+  (opt-refuse-bounds-bypass
+    "%6 = mov unit"
+    "store @pos, 7 : i64\n%6 = mov unit")
+  (opt-refuse-bounds-bypass "%9 = mov %8" "%9 = div 42, %8")
+  (opt-refuse-bounds-bypass "[%8, check]" "[%9, check]")
+  (opt-refuse-bounds-bypass "jump done" "%13 = add %11, 1 : i64\njump done")
+  (opt-refuse-bounds-bypass
+    "jump done"
+    "%13 = addr_of %8\nstore_ptr %13, 0 : i64\njump done")
+  (opt-refuse-bounds-bypass
+    "jump done"
+    "%13 = addr_of %3\nstore_ptr %13, 0 : i64\njump done"))
+
 (define (opt-inline-address-test-cells) : opt.OptGlobalCellSummary
   (match (irt.program
     "global @fixed : (__tl_dyn-array i64) = runtime-init@init_fixed inline 16 8

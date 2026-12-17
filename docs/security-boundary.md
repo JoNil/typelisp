@@ -4894,6 +4894,7 @@ A stage can use the installed set, use its loop-taint closure, invalidate the se
       [(string.eq pass "loop_promote")
         (NotObservable "moves array lanes to vars, never an addr_of")]
       [(string.eq pass "counter_sink") (Shared)]
+      [(string.eq pass "bounds_bypass") (Shared)]
       [(string.eq pass "rotation") (Shared)]
       [(string.eq pass "group_split")
         (NotObservable
