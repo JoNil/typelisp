@@ -2963,14 +2963,22 @@
 ;; A block at the end of the function for the edge into `bi`.
 (define (edge-tramp!
   [ctx : (& LeafCtx)]
-  [seq : (& ir.CompilerIrBlockSeq)]
   [tramps : (&mut phi_tramps.Vec)]
   [from-lbl : i64]
   [bi : i64]) : i64
   (let
-    [tid : i64 (+ (+ seq.len ctx.boff) tramps.len)]
+    [tid : i64 (+ (+ (array-length ctx.order) ctx.boff) tramps.len)]
     (phi_tramps.push-ref! tramps (PhiTramp from-lbl bi tid false 0))
     tid))
+
+;; The MIR block `head-edges!` lays out just before block `bi` for the edge
+;; from the block labeled `from-lbl`, or -1.
+(define (head-edge [ctx : (& LeafCtx)] [from-lbl : i64] [bi : i64]) : i64
+  (let
+    [g : i64 (- (array-ref ctx.pos bi) 1)]
+    (if (and (>= g 0) (= (array-ref ctx.order g) (- -1 from-lbl)))
+      (+ g ctx.boff)
+      -1)))
 
 (define (emit-phi-br!
   [b : (&mut mo.MirFnBuilder)]
@@ -2984,10 +2992,13 @@
   [fb : i64]
   [cur : i64]) : bool
   (let
-    [mtb : i64 (blk-lbl ctx tb)]
-    [mfb : i64 (blk-lbl ctx fb)]
-    [tp? : bool (phi-edge-moves? ctx pi seq from-lbl tb)]
-    [fp? : bool (phi-edge-moves? ctx pi seq from-lbl fb)]
+    ;; An edge with a head block branches there, as to a block without moves.
+    [ht : i64 (head-edge ctx from-lbl tb)]
+    [hf : i64 (head-edge ctx from-lbl fb)]
+    [mtb : i64 (pick (>= ht 0) ht (blk-lbl ctx tb))]
+    [mfb : i64 (pick (>= hf 0) hf (blk-lbl ctx fb))]
+    [tp? : bool (and (< ht 0) (phi-edge-moves? ctx pi seq from-lbl tb))]
+    [fp? : bool (and (< hf 0) (phi-edge-moves? ctx pi seq from-lbl fb))]
     [nxt : i64 (+ cur 1)]
     (cond
       [(and
@@ -2996,7 +3007,8 @@
           (not fp?)
           (!= mtb nxt)
           (!= mfb nxt)
-          (!= tb fb))
+          (!= tb fb)
+          (< hf 0))
         (if (ret-blk? ctx seq tb)
           (begin
             (br! b mo.mir-op-jcc (bit-xor cc 1) mfb)
@@ -3009,7 +3021,7 @@
         true]
       [(= tb fb) (emit-edge! b ctx pi seq from-lbl tb nxt)]
       [(and tp? (not fp?) (= mfb nxt))
-        (br! b mo.mir-op-jcc cc (edge-tramp! ctx seq tramps from-lbl tb))
+        (br! b mo.mir-op-jcc cc (edge-tramp! ctx tramps from-lbl tb))
         true]
       [(and tp? (not fp?))
         (br! b mo.mir-op-jcc (bit-xor cc 1) mfb)
@@ -3019,7 +3031,7 @@
           b
           mo.mir-op-jcc
           (bit-xor cc 1)
-          (edge-tramp! ctx seq tramps from-lbl fb))
+          (edge-tramp! ctx tramps from-lbl fb))
         true]
       [(and (not tp?) fp?)
         (br! b mo.mir-op-jcc cc mtb)
@@ -3029,10 +3041,10 @@
           b
           mo.mir-op-jcc
           (bit-xor cc 1)
-          (edge-tramp! ctx seq tramps from-lbl fb))
+          (edge-tramp! ctx tramps from-lbl fb))
         (emit-edge! b ctx pi seq from-lbl tb nxt)]
       [else
-        (br! b mo.mir-op-jcc cc (edge-tramp! ctx seq tramps from-lbl tb))
+        (br! b mo.mir-op-jcc cc (edge-tramp! ctx tramps from-lbl tb))
         (emit-edge! b ctx pi seq from-lbl fb nxt)])))
 
 (define (emit-cmp-rv!
@@ -3530,7 +3542,6 @@
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& c LeafCtx)]
   [pi : bs.CompilerBackendProgramIndex]
-  [seq : (& c ir.CompilerIrBlockSeq)]
   [tramps : (&mut phi_tramps.Vec)]
   [cur : i64]
   [ii : i64]
@@ -3622,7 +3633,7 @@
           (unless
             proven?
             (cmp! b mo.mir-op-cmp-ri (ty-w ct) rcx 0 (* w 8))
-            (jcc-abort! b ctx seq tramps 3 cur ii 0))
+            (jcc-abort! b ctx tramps 3 cur ii 0))
           (unless (or ev? (load! b ctx pi lhs t tr)) (return -1))
           (alu! b mo.mir-op-shift-cl w kind tr 0 0)
           (when (and ev? (!= dr rcx)) (rr! b rcx sv))
@@ -3720,7 +3731,7 @@
           g?
           (rr! b r-rcx cnt)
           (cmp! b mo.mir-op-cmp-ri (ty-w ct) r-rcx 0 (* w 8))
-          (jcc-abort! b ctx seq tramps 3 cur ii 0))
+          (jcc-abort! b ctx tramps 3 cur ii 0))
         (unless (or (>= mv 0) (load! b ctx pi lm t mr)) (return -1))
         (mo.mir-fn-builder-push-instr!
           b
@@ -4535,7 +4546,6 @@
                       (jcc-abort!
                         b
                         ctx
-                        seq
                         tramps
                         6
                         cur
@@ -5445,14 +5455,13 @@
 (define (jcc-abort!
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& LeafCtx)]
-  [seq : (& ir.CompilerIrBlockSeq)]
   [tramps : (&mut phi_tramps.Vec)]
   [cc : i64]
   [cur : i64]
   [ii : i64]
   [aux : i64]) : unit
   (let
-    [tid : i64 (+ (+ seq.len ctx.boff) tramps.len)]
+    [tid : i64 (+ (+ (array-length ctx.order) ctx.boff) tramps.len)]
     (phi_tramps.push-ref!
       tramps
       (PhiTramp (array-ref ctx.order (- cur ctx.boff)) ii tid true aux))
@@ -6021,7 +6030,7 @@
           (when (< db 0) (return false))
           (cmp! b mo.mir-op-cmp-ri 8 ir 0 (- n 1))
           (if (> (array-ref ctx.blk-phi-end db) 0)
-            (br! b mo.mir-op-jcc 7 (edge-tramp! ctx seq tramps from-lbl db))
+            (br! b mo.mir-op-jcc 7 (edge-tramp! ctx tramps from-lbl db))
             (br! b mo.mir-op-jcc 7 (blk-lbl ctx db)))))
       (let
         [tbl : i64
@@ -6064,7 +6073,7 @@
                 [edge? : bool (> (array-ref ctx.blk-phi-end tb) 0)]
                 [blk : i64
                   (if edge?
-                    (edge-tramp! ctx seq tramps from-lbl tb)
+                    (edge-tramp! ctx tramps from-lbl tb)
                     (blk-lbl ctx tb))]
                 [nm : String
                   (bo.compiler-backend-asm-label
@@ -6288,7 +6297,6 @@
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& c LeafCtx)]
   [pi : bs.CompilerBackendProgramIndex]
-  [seq : (& c ir.CompilerIrBlockSeq)]
   [tramps : (&mut phi_tramps.Vec)]
   [cur : i64]
   [ii : i64]
@@ -6339,7 +6347,7 @@
       (when
         (< kind 3)
         (cmp! b mo.mir-op-test-rr dw dvr dvr 0)
-        (jcc-abort! b ctx seq tramps 4 cur ii (bit-or dvr (shl t 8)))
+        (jcc-abort! b ctx tramps 4 cur ii (bit-or dvr (shl t 8)))
         (when
           sgn
           (let
@@ -6357,7 +6365,7 @@
               0
               lbl)
             (cmp! b mo.mir-op-cmp-ri w dvr 0 -1)
-            (jcc-abort! b ctx seq tramps 4 cur ii (bit-or dvr (shl t 8)))
+            (jcc-abort! b ctx tramps 4 cur ii (bit-or dvr (shl t 8)))
             (mo.mir-fn-builder-push-instr! b mo.mir-op-local 0 0 0 0 0 0 0 lbl))))
       (if sgn
         (mo.mir-fn-builder-push-instr! b mo.mir-op-cxt dw 0 2 0 0 0 0 0)
@@ -6541,7 +6549,7 @@
         [fsz : i64 (fast-alloc-size plan pi name args (& ty-ast))]
         (if (> fsz 0)
           ;; Legacy bumps inline in a loop block: leave those to it.
-          (if (blk-in-loop? ctx seq (- cur ctx.boff))
+          (if (blk-in-loop? ctx seq (array-ref ctx.order (- cur ctx.boff)))
             -1
             (ok-next (lower-fast-alloc! b ctx pi clob dst fsz) ii))
           (ok-next
@@ -6610,7 +6618,6 @@
                   b
                   ctx
                   pi
-                  seq
                   tramps
                   cur
                   ii
@@ -6629,7 +6636,7 @@
               [treg : i64
                 (if (= t 0)
                   -1
-                  (emit-shift! b ctx pi seq tramps cur ii op ty t dr lhs rhs))]
+                  (emit-shift! b ctx pi tramps cur ii op ty t dr lhs rhs))]
               (when (< treg 0) (return -1))
               (ok-next (store-var! b ctx dst treg) ii))]
           [else
@@ -6788,7 +6795,7 @@
         [lt : ir.CompilerIrBinOp (ir.CompilerIrBinOp.Lt)]
         [cc : i64 (emit-cmp! b ctx pi (& lt) idx len 40)]
         (when (< cc 0) (return -1))
-        (jcc-abort! b ctx seq tramps (bit-xor cc 1) cur ii 0)
+        (jcc-abort! b ctx tramps (bit-xor cc 1) cur ii 0)
         (+ ii 1))]
     [(Jump tl)
       (let
@@ -8636,7 +8643,7 @@
 ;; branch nowhere, so once it is reached every branch into them is emitted.
 (define (sunk-tail [ctx : (& LeafCtx)] [seq : (& ir.CompilerIrBlockSeq)]) : i64
   (let
-    [p : i64 seq.len]
+    [p : i64 (array-length ctx.order)]
     (while (and
       (> p 1)
       (> (layout-class (blk-instrs seq (array-ref ctx.order (- p 1)))) 0))
@@ -8736,6 +8743,64 @@
             pos
             (array-ref nest.headers k)
             (+ k 1)))))))
+
+;; Lay out just before each loop header `h` with Phis a block for the moves of
+;; the back edge `jcc` from the last block X laid out at or after it whose
+;; other arm is its layout successor, so they fall into `h` while its other
+;; entries `jmp` past them (the legacy layout's copy block); `ctx.order` holds
+;; -1 minus X's label there. Shrink-wrapped functions do this only where the
+;; block before `h` has the frame.
+(define (head-edges!
+  [ctx : (&mut c LeafCtx)]
+  [pi : bs.CompilerBackendProgramIndex]
+  [seq : (& c ir.CompilerIrBlockSeq)]) : unit
+  (let
+    [n : i64 seq.len]
+    [src : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+    [w : i64 n]
+    (when
+      (any? [bi (it.range 0 n)]
+        (< (layout-class (blk-instrs seq bi)) 0))
+      (return unit))
+    (for [p (it.range 1 (- n 1))]
+      (match (& (array-ref seq.slots (array-ref ctx.order p)))
+        [(Block xl ins)
+          (match (& (array-ref ins.slots (- ins.len 1)))
+            [(or (Branch _ t f) (TotalEnumBranch _ t f))
+              (for [k (it.range 0 (pick (= t f) 0 2))]
+                (let
+                  [h : i64 (lbl-blk ctx (pick (= k 0) t f))]
+                  (when
+                    (and
+                      (>= h 0)
+                      (<= (array-ref ctx.pos h) p)
+                      (=
+                        (lbl-blk ctx (pick (= k 0) f t))
+                        (array-ref ctx.order (+ p 1)))
+                      (> (array-ref ctx.blk-phi-end h) 0)
+                      (or
+                        (= (array-length ctx.wr.group) 0)
+                        (=
+                          (array-ref
+                            ctx.wr.group
+                            (array-ref ctx.order (- (array-ref ctx.pos h) 1)))
+                          1))
+                      (phi-edge-moves? ctx pi seq xl h))
+                    (when (= (array-ref src h) 0) (+= w 1))
+                    (set! (array-ref src h) (+ xl 1)))))]
+            [_ unit])]))
+    (let
+      [order : (__tl_dyn-array i64) (__tl_make-array i64 w)]
+      (set! w 0)
+      (for [p (it.range 0 n)]
+        (let
+          [bi : i64 (array-ref ctx.order p)]
+          (set! (array-ref order w) (- 0 (array-ref src bi)))
+          (+= w (pick (> (array-ref src bi) 0) 1 0))
+          (set! (array-ref order w) bi)
+          (set! (array-ref ctx.pos bi) w)
+          (+= w 1)))
+      (set! ctx.order order))))
 
 ;; Whether `ins` calls, can abort, or takes fixed registers: the plan keeps
 ;; those clear of homes, not of the arguments frameless code still reads.
@@ -9123,6 +9188,7 @@
   [b0-hit? : bool]) : opt64.Option
   (let
     [ctx : LeafCtx ctx-in]
+    [_heads : unit (head-edges! (&mut ctx) pi seq)]
     [per-ins? : bool (> (array-length busy.regs) 0)]
     [bare : Homes bare-in]
     [bare? : bool false]
@@ -9137,7 +9203,24 @@
     [open? : bool true]
     [wrapped? : bool (> (array-length ctx.wr.group) 0)]
     (unless wrapped? (set! ctx.sw-out (busy-out (& ctx) seq)))
-    (for [p (it.range 0 seq.len)]
+    (for [p (it.range 0 (array-length ctx.order))]
+      ;; A head block (`head-edges!`): its edge's moves fall into the header.
+      (when
+        (< (array-ref ctx.order p) 0)
+        (mo.mir-fn-builder-begin-block! b)
+        (let
+          [xl : i64 (- -1 (array-ref ctx.order p))]
+          [x : i64 (lbl-blk (& ctx) xl)]
+          (when
+            per-ins?
+            (let
+              [fi : i64 (- (array-length (array-ref busy.regs x)) 1)]
+              (scratch-at! (&mut ctx) busy x fi (+ fi 1))))
+          (unless
+            (emit-phi-edge! b (& ctx) pi seq xl (array-ref ctx.order (+ p 1)))
+            (return (None)))
+          (set! open? true)
+          (continue)))
       (when
         (and
           wrapped?
@@ -9153,7 +9236,9 @@
         (swap! ctx.saved-cnt bare.saved-cnt)
         (set! bare? (not bare?)))
       (when (> p 0) (mo.mir-fn-builder-begin-block! b))
-      (when (= p tail) (set! hit (blk-targets b (+ seq.len ctx.boff))))
+      (when
+        (= p tail)
+        (set! hit (blk-targets b (+ (array-length ctx.order) ctx.boff))))
       (match (& (array-ref seq.slots (array-ref ctx.order p)))
         [(Block blbl instrs)
           (let
@@ -9325,7 +9410,7 @@
     (for [i (it.range 0 b.instrs.len)]
       (let
         [x : mo.MirInstr (array-ref b.instrs.slots i)]
-        [t : i64 (- x.imm (+ seq.len ctx.boff))]
+        [t : i64 (- x.imm (+ (array-length ctx.order) ctx.boff))]
         (when
           (and (= (cast x.op : i64) mo.mir-op-jcc) (>= t 0) (< t tramps.len))
           (set!

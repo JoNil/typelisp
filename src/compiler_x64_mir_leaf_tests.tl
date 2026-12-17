@@ -3498,6 +3498,136 @@
             "target/exp/c293/layout_txt.bin")
           "rotated-loop MIR binary exit code must match legacy")))))
 
+;; Loops of `src` after loop inversion (-O2 IR), each emitted through -O1 MIR
+;; for `target`: a back edge with Phi moves branches to a copy block laid
+;; out just before its header, which falls into it, instead of to a copy at
+;; the end that jumps back up. The object bytes.
+(define (assert-head-edges
+  [src : (& str)]
+  [target : be_state.CompilerBackendTarget]) : String
+  (match (backend.compiler-backend-lower-source-for-target
+    (string.copy src)
+    target)
+    [(Ok prog spans owner)
+      (match (opt.optimize-program-with-spans-and-level (& prog) spans 2)
+        [(Program opt-prog opt-spans)
+          (let
+            [pools (ast.ast-node-pool-reader-context-current)]
+            [ps (profile_state.compiler-profile-state-new)]
+            [bst
+              (be_state.compiler-backend-state-new
+                (ci.intern-compat-state-capture-active))]
+            (be_state.compiler-backend-state-set-opt-level! bst 1)
+            (let
+              [u
+                (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+                  bst
+                  pools
+                  opt-prog
+                  target
+                  (be_state.CompilerBackendMode.Scalar)
+                  opt-spans
+                  true
+                  false
+                  ps)
+                  [(Ok u) u]
+                  [(Err _) (io.panic "head-edge mir emit failed")])]
+              (for [k (iterator.range 0 3)]
+                (let
+                  [e : MirBackEdges
+                    (unit-back-edges
+                      (& u)
+                      (match k
+                        [0 "carry_odd"]
+                        [1 "swap_carry"]
+                        [_ "wrapped_carry"]))]
+                  (test.assert-true e.found "loop function must emit via MIR")
+                  (test.assert-true
+                    (>= e.jcc 1)
+                    "a back edge with copies is a jcc to its copy block")
+                  (test.assert-true
+                    (<= e.jmp 1)
+                    "only the zero-trip path jumps back, to the exit")))
+              (let
+                [bytes : String
+                  (unwrap-object (mir_obj.mir-object-unit-assemble (& u) false)).bytes]
+                (lower.compiler-lower-arena-state-release!
+                  (lower.compiler-lower-state-arenas owner))
+                bytes)))])]
+    [(Err diag) (io.panic (deref diag).message)]))
+
+(test
+  mir-block-layout-falls-back-edge-copies-into-header
+  ;; `carry-odd` reads the old counter next to the new one, so its back edge
+  ;; copies; `swap-carry` swaps two Phis around it; `wrapped-carry` loops
+  ;; with the frame of a shrink-wrapped function.
+  (let
+    [src
+      "(define (die [code : i64]) : never
+  (cfg windows unit (unsafe (syscall 231 code)))
+  (die code))
+(define (carry-odd [n : i64]) : i64
+  (let [i : i64 0] [s : i64 0]
+    (while (< i n)
+      (let [ni : i64 (+ i 1)]
+        (if (= (bit-and i 1) 0)
+          (set! s (+ s ni))
+          (set! s (+ s i)))
+        (set! i ni)))
+    s))
+(define (swap-carry [n : i64]) : i64
+  (let [a : i64 1] [b : i64 2] [i : i64 0]
+    (while (< i n)
+      (let [t : i64 a]
+        (set! a b)
+        (set! b t)
+        (set! i (+ i (bit-and (+ a i) 3) 1))))
+    (+ a (* b 3))))
+(define (wrapped-carry [n : i64]) : i64
+  (if (< n 0)
+    0
+    (let [i : i64 0] [s : i64 0]
+      (while (< i n)
+        (let [ni : i64 (+ i 1)]
+          (set! s (+ s (carry-odd i)))
+          (set! s (+ s i))
+          (set! i ni)))
+      s)))
+(define (apply1 [f : (-> i64 i64)] [x : i64]) (:cold) : i64 (f x))
+(define (main) : i64
+  (bit-and
+    (+ (apply1 carry-odd 19) (+ (apply1 swap-carry 23) (apply1 wrapped-carry 9)))
+    127))
+"]
+    (assert-head-edges src (be_state.CompilerBackendTarget.Windows))
+    (let
+      [mir-obj : String
+        (assert-head-edges src (be_state.CompilerBackendTarget.Linux))]
+      [cnt : i64 0]
+      [txt-obj : String
+        (mir-group-emit-object
+          src
+          (be_state.CompilerBackendTarget.Linux)
+          2
+          false
+          (&mut cnt))]
+      (when
+        (cfg linux true false)
+        (let
+          [_mk (fs.mkdir-status "target")]
+          [_mk2 (fs.mkdir-status "target/exp")]
+          [_mk3 (fs.mkdir-status "target/exp/c359")]
+          (test.assert-i64-eq
+            (mir-group-link-run
+              (& mir-obj)
+              "target/exp/c359/head_mir.o"
+              "target/exp/c359/head_mir.bin")
+            (mir-group-link-run
+              (& txt-obj)
+              "target/exp/c359/head_txt.o"
+              "target/exp/c359/head_txt.bin")
+            "head-edge MIR binary exit code must match legacy"))))))
+
 ;; The blocks of a loop whose body (block 3) has no terminator and falls
 ;; through into its latch (block 4), or with `die?` ends in a `never` call; the entry jumps to the header (block 2),
 ;; which exits to block 1. `lbls` maps each label to its block.
@@ -9844,7 +9974,6 @@ good:
         (ir.compiler-ir-function-seq-empty)
         (ir.compiler-ir-extern-seq-empty)
         (profile_state.compiler-profile-state-new))]
-    [seq (ir.CompilerIrBlockSeq (__tl_make-array ir.CompilerIrBlock 0) 0)]
     [tramps (phi_tramps.new)]
     [lhs (ir.CompilerIrValue.Var 0)]
     [ty-i64 (ast.AstType.I64)]
@@ -9870,7 +9999,6 @@ good:
               (&mut b)
               (& ctx)
               pi
-              (& seq)
               (&mut tramps)
               0
               0
@@ -9914,7 +10042,6 @@ good:
           (&mut b)
           (& ctx)
           pi
-          (& seq)
           (&mut tramps)
           0
           0
@@ -9950,7 +10077,6 @@ good:
             (&mut b)
             (& ctx)
             pi
-            (& seq)
             (&mut tramps)
             0
             0
@@ -9983,7 +10109,6 @@ good:
             (&mut b)
             (& ctx)
             pi
-            (& seq)
             (&mut tramps)
             0
             0
@@ -10024,7 +10149,6 @@ good:
           (&mut b)
           (& ctx)
           pi
-          (& seq)
           (&mut tramps)
           0
           0
