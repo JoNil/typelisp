@@ -321,9 +321,13 @@ d) `functions` (`TliFnDecl`): `s:name`, `s:module`, `s:link_symbol`, `u8 abi`
    The ABI byte is wire identity, not `AstExternAbi`'s declaration order: `0`
    is the `TypeLisp` convention of
    [#8485](https://github.com/JoNil-Botta/typelisp/issues/8485), and
-   `arena_arg_store_*` records which of the function's own parameters it calls
-   inside an arena scope, as described in
-   [#8681](https://github.com/JoNil-Botta/typelisp/issues/8681).
+   `arena_arg_store_*` records the parameters that the function or a callee
+   may invoke inside an arena scope. When an external function value can run
+   inside such a scope, the mask also covers parameters the package may
+   store or return. A call result can supply an external function value.
+   See [#8681](https://github.com/JoNil-Botta/typelisp/issues/8681),
+   [#12001](https://github.com/JoNil/typelisp/issues/12001) and
+   [#12076](https://github.com/JoNil/typelisp/issues/12076).
    A call through a function value of known parameter types reaches only the
    arena-store bucket of those types, the callbacks of that signature. The
    consumer recomputes each `arena_call_types` bucket from its own resolution

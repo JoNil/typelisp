@@ -468,27 +468,27 @@ end-file
 step fwd
 run build --manifest-path "{{dir}}/fwd/typelisp.pkg" --target {{host-target}}
 exit 1
-stderr contains error[E0205]: typecheck: `mine` may store an allocation where it would outlive an arena, and a package dependency calls function values of its type inside an arena of its own
+stderr contains error[E0205]: typecheck: cannot pass `mine` to `scoped2`: it calls the function inside an arena scope
 step fwd-src
 run build --manifest-path "{{dir}}/fwd/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
 exit 1
-stderr contains error[E0205]: typecheck: `mine` may store an allocation where it would outlive an arena, and a package dependency calls function values of its type inside an arena of its own
+stderr contains error[E0205]: typecheck: cannot pass `mine` to `scoped2`: it calls the function inside an arena scope
 step alias
 run build --manifest-path "{{dir}}/alias/typelisp.pkg" --target {{host-target}}
 exit 1
-stderr contains error[E0205]: typecheck: `mine` may store an allocation where it would outlive an arena, and a package dependency calls function values of its type inside an arena of its own
+stderr contains error[E0205]: typecheck: cannot pass `mine` to `scopedl`: it calls the function inside an arena scope
 step alias-src
 run build --manifest-path "{{dir}}/alias/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
 exit 1
-stderr contains error[E0205]: typecheck: `mine` may store an allocation where it would outlive an arena, and a package dependency calls function values of its type inside an arena of its own
+stderr contains error[E0205]: typecheck: cannot pass `mine` to `scopedl`: it calls the function inside an arena scope
 step hook
 run build --manifest-path "{{dir}}/hook/typelisp.pkg" --target {{host-target}}
 exit 1
-stderr contains error[E0205]: typecheck: `mine` may store an allocation where it would outlive an arena, and a package dependency calls function values of its type inside an arena of its own
+stderr contains error[E0205]: typecheck: cannot pass `mine` to `reg`: it calls the function inside an arena scope
 step hook-src
 run build --manifest-path "{{dir}}/hook/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
 exit 1
-stderr contains error[E0205]: typecheck: `mine` may store an allocation where it would outlive an arena, and a package dependency calls function values of its type inside an arena of its own
+stderr contains error[E0205]: typecheck: cannot pass `mine` to `reg`: it calls the function inside an arena scope
 step field
 run build --manifest-path "{{dir}}/field/typelisp.pkg" --target {{host-target}}
 exit 1
@@ -500,19 +500,19 @@ stderr contains error[E0205]: typecheck: `mine` may store an allocation where it
 step lambda
 run build --manifest-path "{{dir}}/lambda/typelisp.pkg" --target {{host-target}}
 exit 1
-stderr contains error[E0205]: typecheck: `mine` may store an allocation where it would outlive an arena, and a package dependency calls function values of its type inside an arena of its own
+stderr contains error[E0205]: typecheck: cannot pass `mine` to `scl`: it calls the function inside an arena scope
 step lambda-src
 run build --manifest-path "{{dir}}/lambda/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
 exit 1
-stderr contains error[E0205]: typecheck: `mine` may store an allocation where it would outlive an arena, and a package dependency calls function values of its type inside an arena of its own
+stderr contains error[E0205]: typecheck: cannot pass `mine` to `scl`: it calls the function inside an arena scope
 step chain
 run build --manifest-path "{{dir}}/chain/typelisp.pkg" --target {{host-target}}
 exit 1
-stderr contains error[E0205]: typecheck: `mine` may store an allocation where it would outlive an arena, and a package dependency calls function values of its type inside an arena of its own
+stderr contains error[E0205]: typecheck: cannot pass `mine` to `deep`: it calls the function inside an arena scope
 step chain-src
 run build --manifest-path "{{dir}}/chain/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
 exit 1
-stderr contains error[E0205]: typecheck: `mine` may store an allocation where it would outlive an arena, and a package dependency calls function values of its type inside an arena of its own
+stderr contains error[E0205]: typecheck: cannot pass `mine` to `deep`: it calls the function inside an arena scope
 step inv-fwd
 run build --manifest-path "{{dir}}/inv-fwd/typelisp.pkg" --target {{host-target}}
 exit 1
@@ -540,11 +540,11 @@ stderr contains error[E0205]: typecheck: `keep2` may store an allocation where i
 step app-lambda
 run build --manifest-path "{{dir}}/app-lambda/typelisp.pkg" --target {{host-target}}
 exit 1
-stderr contains error[E0205]: typecheck: `<indirect call/lambda>` may store an allocation where it would outlive an arena, and a package dependency calls function values of its type inside an arena of its own
+stderr contains error[E0205]: typecheck: cannot pass `<indirect call/lambda>` to `scoped2`: it calls the function inside an arena scope
 step app-lambda-src
 run build --manifest-path "{{dir}}/app-lambda/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
 exit 1
-stderr contains error[E0205]: typecheck: `<indirect call/lambda>` may store an allocation where it would outlive an arena, and a package dependency calls function values of its type inside an arena of its own
+stderr contains error[E0205]: typecheck: cannot pass `<indirect call/lambda>` to `scoped2`: it calls the function inside an arena scope
 step ok-lit
 run run --manifest-path "{{dir}}/ok-lit/typelisp.pkg" --target {{host-target}}
 exit 3

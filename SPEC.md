@@ -7705,6 +7705,8 @@ all it is given or holds. So these are rejected although they are safe:
 | An `arena.current` handle that a call inside a `with-escape` body stores outside it, though that arena outlives the body | the handle counts as an allocation of the active arena | pass the `with-escape` arena itself |
 | The same inside an `in-arena` over an arena the function did not make, such as a parameter or a field, or by a function called inside any `in-arena` | the handle counts as content the function was handed, or as an allocation of the active arena | make the arena in the function and call `arena.current` there |
 | A function of a package dependency that stores an arena handle through a `&mut` argument, called inside an arena scope, even an `arena.make` handle it made itself | its interface says that it stores through the argument, not what | make the call outside the scope, or keep the function in the calling package |
+| A callback that stores an allocation in a global, passed inside an arena to an imported function or an indirect call that ignores it | the callee may call any callback it receives | pass it outside the arena or store a literal or scalar |
+| A dependency stores or returns a callback and can call an unrelated external function value under an arena | the interface cannot distinguish which stored or returned values reach that call | keep the callback in the calling package or store a literal or scalar |
 
 A value allocated through a handle kept in a struct does not take the arena's
 brand, so it cannot flow where a type names that arena: allocate it through the
@@ -7919,18 +7921,35 @@ lambda alone, and its call counts it as an argument only when it captures more
 than scalars and strings; a use that macro expansion copies into scopes where
 the name differs may reach any of them. Likewise an exemption that typing gives
 a store, such as a stored value whose type carries a region, holds only when
-every macro copy of the store has it (#11732). A function that calls its own function
-parameter inside such a form is not checked there: each call that passes it a
-function value checks that function as if called under a scoped arena. A
-package dependency is checked against its own function values only, so its
-interface names the types of the function values its checks took to store
-nothing, and the program that uses it checks its own functions and lambdas of
-those types again, as one package does (E0205 at the function, #11694). Not
-covered: a function value that a dependency's callee, rather than the call
-under its arena, calls, and the prebuilt standard library's own. The
-answer comes from a summary of every checked body, so it is reported once the
-whole program is checked. A call inside `unsafe` is exempt: the caller states
-the store's lifetime obligation itself, and that exemption uses the block.
+every macro copy of the store has it (#11732).
+
+When a function calls its own function parameter inside an arena scope, the
+check applies at each call site that supplies the function value. It checks
+the supplied function as if called under a scoped arena. This includes
+forwarding through a chain of declared functions, even mutually recursive
+ones, and passing the value inside the scope to a function that may call it
+(#12001, #12005). The check follows aliases, branches and values that can
+hold a function. A lambda carries a captured function it calls, forwards,
+stores or returns. Merely binding the capture to an unused local has no
+effect. A declared call can carry an argument into its result only when the
+callee may store or return it.
+
+A package interface records which parameters may run inside an arena. If
+the package can call a function value from outside its parameters under an
+arena, the interface also marks parameters it may store or return. A global,
+a field and a call result can supply such an external value (#12076).
+A dependency checks its own function values. Its interface names the types
+of the values those checks assumed would store nothing, so the consuming
+program checks its own functions and lambdas of those types again, as one
+package does (E0205 at the function, #11694).
+
+The check can miss a parameter passed outside an arena to a local or global
+bound to a function, or to another function parameter (#12028, #12037).
+It can also miss a dependency's closure called under the application's own
+arena (#12044). The compiler reports the result once it has checked the
+whole program. The exemption for a call inside `unsafe` covers that call
+only. A function parameter passed in `(unsafe (scoped g))` is still followed,
+as in `(unsafe (with-arena z (g)))`.
 Calls outside every scoped arena are unaffected, so a helper that grows a
 caller's vector stays valid there.
 

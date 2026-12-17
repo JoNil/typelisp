@@ -1,0 +1,1463 @@
+# A function parameter that may hold a function value, passed on, aliased,
+# wrapped in a lambda, put in a field, stored or returned on its way to a call
+# under an arena (#12001, #12005, #12076): the function given for it is checked as if
+# called under that arena, through a package dependency, the prebuilt standard
+# library and in one package. Each rejected program would read freed memory;
+# each accepted one runs. `mk.sh DIR NAME` lays out a probe from its
+# dependency body `lib.tl` and app tail `main.tl`.
+do none
+target -
+opt -
+
+case fnflow
+
+file mk.sh
+d=$1/$2
+mkdir -p "$d/dep/src" "$d/app/src"
+echo '(package (name "dep") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))' > "$d/dep/typelisp.pkg"
+echo '(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl") (dependencies (dep "../dep")))' > "$d/app/typelisp.pkg"
+{ echo '(module dep.src.lib)'; echo '(import stdlib.arena)'; cat "$d/lib.tl"; } > "$d/dep/src/lib.tl"
+cat "$1/app.tl" "$d/main.tl" > "$d/app/src/main.tl"
+{ cat "$d/lib.tl"; grep -v '^(import dep' "$1/app.tl"; sed 's/L\.//g' "$d/main.tl"; } > "$d/one.tl"
+end-file
+file app.tl
+(import stdlib.string)
+(import stdlib.arena)
+(import dep.src.lib as L)
+(defstruct K (text String) (n i64))
+(define kk : K (K "" 0))
+(define (keep) : unit (set! kk.text (string.append "safe" "-text")))
+(define (keep1 [n : i64]) : unit (set! kk.text (string.append "safe" "-text")))
+end-file
+file direct/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (noop) : unit unit)
+(define (run [f : (-> unit)]) : unit (scoped f))
+end-file
+file direct/main.tl
+(define (main) : i64 (L.run keep) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file alias/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (noop) : unit unit)
+(define (run [f : (-> unit)]) : unit (let [w f] (scoped w)))
+end-file
+file alias/main.tl
+(define (main) : i64 (L.run keep) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file alias2/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (noop) : unit unit)
+(define (run [f : (-> unit)]) : unit (let [w f] [v w] (scoped v)))
+end-file
+file alias2/main.tl
+(define (main) : i64 (L.run keep) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file set-local/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (noop) : unit unit)
+(define (run [f : (-> unit)]) : unit (let [w noop] (set! w f) (scoped w)))
+end-file
+file set-local/main.tl
+(define (main) : i64 (L.run keep) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file if-param/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (noop) : unit unit)
+(define (run [f : (-> unit)] [c : bool]) : unit (scoped (if c f noop)))
+end-file
+file if-param/main.tl
+(define (main) : i64 (L.run keep true) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file cond-param/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (noop) : unit unit)
+(define (run [f : (-> unit)] [c : bool]) : unit (scoped (cond [c f] [else noop])))
+end-file
+file cond-param/main.tl
+(define (main) : i64 (L.run keep true) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file if-lambda/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (noop) : unit unit)
+(define (run [f : (-> i64 unit)] [c : bool]) : unit (scoped (if c (lambda () : unit (f 3)) noop)))
+end-file
+file if-lambda/main.tl
+(define (main) : i64 (L.run keep1 true) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file begin-lambda/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (noop) : unit unit)
+(define (run [f : (-> i64 unit)]) : unit (scoped (begin (lambda () : unit (f 3)))))
+end-file
+file begin-lambda/main.tl
+(define (main) : i64 (L.run keep1) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file ann-lambda/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (noop) : unit unit)
+(define (run [f : (-> i64 unit)]) : unit (let [w : (-> unit) (lambda () : unit (f 3))] (scoped w)))
+end-file
+file ann-lambda/main.tl
+(define (main) : i64 (L.run keep1) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file let-lambda/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (noop) : unit unit)
+(define (run [f : (-> i64 unit)]) : unit (let [w (lambda () : unit (f 3))] (scoped w)))
+end-file
+file let-lambda/main.tl
+(define (main) : i64 (L.run keep1) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file two-lambda/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (noop) : unit unit)
+(define (run [f : (-> i64 unit)]) : unit (scoped (lambda () : unit (f 3))))
+end-file
+file two-lambda/main.tl
+(define (main) : i64 (L.run keep1) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file two-helper/lib.tl
+(define (h [f : (-> unit)]) : unit (f))
+(define (run [f : (-> unit)]) : unit (with-arena z (h f)))
+end-file
+file two-helper/main.tl
+(define (main) : i64 (L.run keep) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file two-level/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (noop) : unit unit)
+(define (f1 [f : (-> unit)]) : unit (scoped f))
+(define (run [f : (-> unit)]) : unit (f1 f))
+end-file
+file two-level/main.tl
+(define (main) : i64 (L.run keep) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file lam-inner/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (noop) : unit unit)
+(define (run [f : (-> unit)]) : unit ((lambda () : unit (scoped f))))
+end-file
+file lam-inner/main.tl
+(define (main) : i64 (L.run keep) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file lam-inner-let/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (noop) : unit unit)
+(define (run [f : (-> unit)]) : unit (let [w (lambda () : unit (scoped f))] (w)))
+end-file
+file lam-inner-let/main.tl
+(define (main) : i64 (L.run keep) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file lam-in-arena/lib.tl
+(define (run [f : (-> unit)]) : unit (with-arena z ((lambda () : unit (f)))))
+end-file
+file lam-in-arena/main.tl
+(define (main) : i64 (L.run keep) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file id-param/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (noop) : unit unit)
+(define (id [g : (-> unit)]) : (-> unit) g)
+(define (run [f : (-> unit)]) : unit (scoped (id f)))
+end-file
+file id-param/main.tl
+(define (main) : i64 (L.run keep) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file ret-param/lib.tl
+(define (id [g : (-> unit)]) : (-> unit) g)
+(define (run [f : (-> unit)]) : unit (let [g (id f)] (with-arena z (g))))
+end-file
+file ret-param/main.tl
+(define (main) : i64 (L.run keep) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file field-same/lib.tl
+(define (noop) : unit unit)
+(defstruct Hk (f (-> unit)))
+(define (runh [h : Hk]) : unit (with-arena z (h.f)))
+(define (run [f : (-> unit)]) : unit (runh (Hk f)))
+end-file
+file field-same/main.tl
+(define (main) : i64 (L.run keep) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file tuple/lib.tl
+(define (runt [t : (Tuple (-> unit) i64)]) : unit (with-arena z ((tuple-ref t 0))))
+(define (run [f : (-> unit)]) : unit (runt (tuple f 1)))
+end-file
+file tuple/main.tl
+(define (main) : i64 (L.run keep) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file enum/lib.tl
+(defenum Hv (Hv1 (-> unit)))
+(define (rune [h : Hv]) : unit (match h [(Hv1 g) (with-arena z (g))]))
+(define (run [f : (-> unit)]) : unit (rune (Hv1 f)))
+end-file
+file enum/main.tl
+(define (main) : i64 (L.run keep) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file ret-closure/lib.tl
+(define (mk [f : (-> i64 unit)]) : (-> unit) (lambda () : unit (f 3)))
+(define (run [f : (-> i64 unit)]) : unit (let [g (mk f)] (with-arena z (g))))
+end-file
+file ret-closure/main.tl
+(define (main) : i64 (L.run keep1) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file ret-closure-in/lib.tl
+(define (mk [f : (-> i64 unit)]) : (-> unit) (lambda () : unit (f 3)))
+(define (run [f : (-> i64 unit)]) : unit (with-arena z ((mk f))))
+end-file
+file ret-closure-in/main.tl
+(define (main) : i64 (L.run keep1) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file global/lib.tl
+(define (noop) : unit unit)
+(defstruct Slot (f (-> unit)))
+(define slot : Slot (Slot noop))
+(define (fire) : unit (with-arena z (slot.f)))
+(define (reg [f : (-> unit)]) : unit (set! slot.f f))
+end-file
+file global/main.tl
+(define (main) : i64 (L.reg keep) (L.fire) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file global-wrap/lib.tl
+(define (noop) : unit unit)
+(defstruct Slot (f (-> unit)))
+(define slot : Slot (Slot noop))
+(define (fire) : unit (with-arena z (slot.f)))
+(define (reg [f : (-> i64 unit)]) : unit (set! slot.f (lambda () : unit (f 3))))
+end-file
+file global-wrap/main.tl
+(define (main) : i64 (L.reg keep1) (L.fire) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file dep-indirect/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (noop) : unit unit)
+(define (run [f : (-> unit)]) : unit (scoped f))
+(define (apply [k : (-> (-> unit) unit)] [g : (-> unit)]) : unit (k g))
+end-file
+file dep-indirect/main.tl
+(define (main) : i64 (L.apply L.run keep) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file dep-indirect-local/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (noop) : unit unit)
+(define (run [f : (-> unit)]) : unit (scoped f))
+(define (run2 [g : (-> unit)]) : unit (let [k run] (k g)))
+end-file
+file dep-indirect-local/main.tl
+(define (main) : i64 (L.run2 keep) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file app-indirect/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (noop) : unit unit)
+(define (run [f : (-> unit)]) : unit (scoped f))
+end-file
+file app-indirect/main.tl
+(define (ap [k : (-> (-> unit) unit)] [g : (-> unit)]) : unit (k g))
+(define (main) : i64 (ap L.run keep) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file mutual/lib.tl
+(define (a [f : (-> unit)] [n : i64]) : unit (if (= n 0) (with-arena z (f)) (b f (- n 1))))
+(define (b [f : (-> unit)] [n : i64]) : unit (a f n))
+(define (run [f : (-> unit)]) : unit (b f 2))
+end-file
+file mutual/main.tl
+(define (main) : i64 (L.run keep) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file mut-swap/lib.tl
+(define (a [f : (-> unit)] [g : (-> unit)] [n : i64]) : unit (if (= n 0) (with-arena z (f)) (a g f (- n 1))))
+(define (noop) : unit unit)
+(define (run [f : (-> unit)]) : unit (a noop f 1))
+end-file
+file mut-swap/main.tl
+(define (main) : i64 (L.run keep) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file mut-fwd/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (noop) : unit unit)
+(define (a [f : (-> unit)] [n : i64]) : unit (if (= n 0) (scoped f) (b f (- n 1))))
+(define (b [f : (-> unit)] [n : i64]) : unit (a f n))
+(define (run [f : (-> unit)]) : unit (b f 2))
+end-file
+file mut-fwd/main.tl
+(define (main) : i64 (L.run keep) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file ok-outside/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (noop) : unit unit)
+(define (h [f : (-> unit)]) : unit (f))
+(define (run [f : (-> unit)]) : unit (h f) (with-arena z (h noop)))
+end-file
+file ok-outside/main.tl
+(define (main) : i64 (L.run keep) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file ok-noncall/lib.tl
+(define (nc [f : (-> unit)]) : i64 3)
+(define (run [f : (-> unit)]) : unit (with-arena z (nc f)) (f))
+end-file
+file ok-noncall/main.tl
+(define (main) : i64 (L.run keep) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file ok-alias/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (noop) : unit unit)
+(define (run [f : (-> unit)]) : unit (let [w f] (w)))
+end-file
+file ok-alias/main.tl
+(define (main) : i64 (L.run keep) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file ok-lam-out/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (noop) : unit unit)
+(define (run [f : (-> i64 unit)]) : unit (let [w (lambda () : unit (f 3))] (w)))
+end-file
+file ok-lam-out/main.tl
+(define (main) : i64 (L.run keep1) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file ok-ret-closure/lib.tl
+(define (mk [f : (-> i64 unit)]) : (-> unit) (lambda () : unit (f 3)))
+(define (run [f : (-> i64 unit)]) : unit (let [g (mk f)] (g)))
+end-file
+file ok-ret-closure/main.tl
+(define (main) : i64 (L.run keep1) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file ok-store/lib.tl
+(define (noop) : unit unit)
+(defstruct Slot (f (-> unit)))
+(define slot : Slot (Slot noop))
+(define (fire) : unit (slot.f))
+(define (reg [f : (-> unit)]) : unit (set! slot.f f))
+end-file
+file ok-store/main.tl
+(define (main) : i64 (L.reg keep) (L.fire) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file ok-deadline/lib.tl
+(defstruct Cb (c (-> unit)))
+(define (wrap [f : (-> unit)]) : (-> unit) (lambda () : unit (f)))
+(define (go [cb : Cb]) : unit (set! cb.c (wrap cb.c)) (cb.c))
+(define (run [f : (-> unit)]) : unit (go (Cb f)))
+end-file
+file ok-deadline/main.tl
+(define (main) : i64 (L.run keep) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file ok-mutual-noarena/lib.tl
+(define (a [f : (-> unit)] [n : i64]) : unit (if (= n 0) (f) (b f (- n 1))))
+(define (b [f : (-> unit)] [n : i64]) : unit (a f n))
+(define (run [f : (-> unit)]) : unit (b f 2))
+end-file
+file ok-mutual-noarena/main.tl
+(define (main) : i64 (L.run keep) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file ok-lit/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (noop) : unit unit)
+(define (run [f : (-> unit)]) : unit (scoped f))
+end-file
+file ok-lit/main.tl
+(define (lit) : unit (set! kk.text "lit"))
+(define (main) : i64 (L.run lit) (keep) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file std-12001/one.tl
+(import stdlib.io) (import stdlib.string) (import stdlib.net.resolver_config as c) (import stdlib.net.resolver_config_linux as l)
+(defstruct S (s String) (n i64)) (define g : S (S "" 0))
+(define (rd [h : (& io.FileHandle)] [n : i64]) : io.ResultIoRead (set! g.s (string.append "safe" "-text")) (io.file-read-chunk h n))
+(define (cl [h : io.FileHandle]) : io.ResultIoUnit (io.file-close h))
+(define (main) : i64 (match (io.file-open "one.tl" io.OpenRead) [(OkIoFile h) (match (l.read-open-source (c.ConfigHosts) h rd cl) [(l.ConfigBytesOk _) (let [x (string.append "XXXX" "YYYYY")] (if (or (string.eq (& g.s) "safe-text") (> g.n 0)) 3 99))] [_ 7])] [(ErrIoFile _) 5]))
+end-file
+file ok-std-scalar/one.tl
+(import stdlib.io) (import stdlib.string) (import stdlib.net.resolver_config as c) (import stdlib.net.resolver_config_linux as l)
+(defstruct S (s String) (n i64)) (define g : S (S "" 0))
+(define (rd [h : (& io.FileHandle)] [n : i64]) : io.ResultIoRead (set! g.n n) (io.file-read-chunk h n))
+(define (cl [h : io.FileHandle]) : io.ResultIoUnit (io.file-close h))
+(define (main) : i64 (match (io.file-open "one.tl" io.OpenRead) [(OkIoFile h) (match (l.read-open-source (c.ConfigHosts) h rd cl) [(l.ConfigBytesOk _) (let [x (string.append "XXXX" "YYYYY")] (if (or (string.eq (& g.s) "safe-text") (> g.n 0)) 3 99))] [_ 7])] [(ErrIoFile _) 5]))
+end-file
+
+file ok-escape-param/lib.tl
+(defstruct Box1 (f (-> unit)))
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (hold [f : (-> unit)]) : Box1 (Box1 f))
+end-file
+file ok-escape-param/main.tl
+(define (main) : i64 (let [b (L.hold keep)] (b.f)) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file global-pass/lib.tl
+(defstruct Slot (f (-> unit)))
+(define (noop) : unit unit)
+(define slot : Slot (Slot noop))
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (fire) : unit (scoped slot.f))
+(define (reg [f : (-> unit)]) : unit (set! slot.f f))
+end-file
+file global-pass/main.tl
+(define (main) : i64 (L.reg keep) (L.fire) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file global-lambda/lib.tl
+(defstruct Slot (f (-> unit)))
+(define (noop) : unit unit)
+(define slot : Slot (Slot noop))
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (fire) : unit (scoped (lambda () : unit (slot.f))))
+(define (reg [f : (-> unit)]) : unit (set! slot.f f))
+end-file
+file global-lambda/main.tl
+(define (main) : i64 (L.reg keep) (L.fire) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file unsafe-pass/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (run [f : (-> i64 unit)]) : unit (unsafe (scoped (lambda () : unit (f 3)))))
+end-file
+file unsafe-pass/main.tl
+(define (main) : i64 (L.run keep1) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file for-own/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (run [f : (-> i64 unit)]) : unit (let [a (array (lambda () : unit (f 3)))] (for [g a] (scoped g))))
+end-file
+file for-own/main.tl
+(define (main) : i64 (L.run keep1) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file for-call/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (run [f : (-> i64 unit)]) : unit (for [g (array (lambda () : unit (f 3)))] (scoped g)))
+end-file
+file for-call/main.tl
+(define (main) : i64 (L.run keep1) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file for-arena/lib.tl
+(define (run [f : (-> i64 unit)]) : unit (for [g (array (lambda () : unit (f 3)))] (with-arena z (g))))
+end-file
+file for-arena/main.tl
+(define (main) : i64 (L.run keep1) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file for-any/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (run [f : (-> i64 unit)]) : unit (when (any? [g (array (lambda () : unit (f 3)))] (begin (scoped g) false)) unit))
+end-file
+file for-any/main.tl
+(define (main) : i64 (L.run keep1) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file for-two/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (run [f : (-> i64 unit)]) : unit (for [g (array (lambda () : unit (f 3)))] [h (array 1)] (scoped g)))
+end-file
+file for-two/main.tl
+(define (main) : i64 (L.run keep1) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file ok-for/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (run [f : (-> i64 unit)]) : unit (for [g (array (lambda () : unit (f 3)))] (g)))
+end-file
+file ok-for/main.tl
+(define (main) : i64 (L.run keep1) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file callres/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (noop) : unit unit)
+(defstruct Slot (f (-> unit)))
+(define slot : Slot (Slot noop))
+(define (get) : (-> unit) slot.f)
+(define (fire) : unit (scoped (get)))
+(define (reg [f : (-> i64 unit)]) : unit (set! slot.f (lambda () : unit (f 3))))
+end-file
+file callres/main.tl
+(define (main) : i64 (L.reg keep1) (L.fire) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file callres-two/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (noop) : unit unit)
+(defstruct Slot (f (-> unit)))
+(define slot : Slot (Slot noop))
+(define (get) : (-> unit) slot.f)
+(define (h2 [g : (-> unit)]) : unit (scoped g))
+(define (fire) : unit (h2 (get)))
+(define (reg [f : (-> i64 unit)]) : unit (set! slot.f (lambda () : unit (f 3))))
+end-file
+file callres-two/main.tl
+(define (main) : i64 (L.reg keep1) (L.fire) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file callres-sv/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (noop) : unit unit)
+(defstruct Slot (f (-> unit)))
+(define slot : Slot (Slot noop))
+(define (get) : (-> unit) slot.f)
+(define (fire) : unit (scoped (get)))
+(define (put [g : (-> unit)]) : unit (set! slot.f g))
+(define (reg [f : (-> i64 unit)]) : unit (put (lambda () : unit (f 3))))
+end-file
+file callres-sv/main.tl
+(define (main) : i64 (L.reg keep1) (L.fire) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file fp-pick/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (noop) : unit unit)
+(define (pick [a : (-> i64 unit)] [b : (-> unit)]) : (-> unit) b)
+(define (run [f : (-> i64 unit)]) : unit (f 1) (scoped (pick f noop)))
+end-file
+file fp-pick/main.tl
+(define (main) : i64 (L.run keep1) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file fp-discard/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (noop) : unit unit)
+(define (get) : (-> unit) noop)
+(define (hold [f : (-> i64 unit)]) : (-> i64 unit) f)
+(define (run [f : (-> i64 unit)]) : unit
+  (let [unused (hold f)] (scoped (get)))
+  (f 1))
+end-file
+file fp-discard/main.tl
+(define (main) : i64
+  (L.run keep1)
+  (if (string.eq (& kk.text) "safe-text") 3 99))
+end-file
+file fp-mention/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (noop) : unit unit)
+(define (run [f : (-> i64 unit)]) : unit (f 1) (scoped (lambda () : unit (let [h f] unit))))
+end-file
+file fp-mention/main.tl
+(define (main) : i64 (L.run keep1) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file nested/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (run [f : (-> i64 unit)]) : unit (let [w (lambda () : unit (let [g f] (g 3)))] (scoped (lambda () : unit (let [h w] (h))))))
+end-file
+file nested/main.tl
+(define (main) : i64 (L.run keep1) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file nested-idle/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (run [f : (-> i64 unit)]) : unit (f 1) (scoped (lambda () : unit (let [w (lambda () : unit (f 3))] unit))))
+end-file
+file nested-idle/main.tl
+(define (main) : i64 (L.run keep1) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file rec/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (run [f : (-> i64 unit)]) : unit (scoped (picka noop1 (lambda () : unit (f 3)) 3)))
+(define (noop1 [i : i64]) : unit unit)
+(define (picka [a : (-> i64 unit)] [b : (-> unit)] [n : i64]) : (-> unit) (pickb a b n))
+(define (pickb [a : (-> i64 unit)] [b : (-> unit)] [n : i64]) : (-> unit) (if (= n 0) b (picka a b (- n 1))))
+end-file
+file rec/main.tl
+(define (main) : i64 (L.run keep1) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file rec-idle/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (noop) : unit unit)
+(define (run [f : (-> i64 unit)]) : unit (f 1) (scoped (picka f noop 3)))
+(define (picka [a : (-> i64 unit)] [b : (-> unit)] [n : i64]) : (-> unit) (pickb a b n))
+(define (pickb [a : (-> i64 unit)] [b : (-> unit)] [n : i64]) : (-> unit) (if (= n 0) b (picka a b (- n 1))))
+end-file
+file rec-idle/main.tl
+(define (main) : i64 (L.run keep1) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file bad64/lib.tl
+(define (run
+  [x0 : i64] [x1 : i64] [x2 : i64] [x3 : i64] [x4 : i64] [x5 : i64] [x6 : i64]
+  [x7 : i64] [x8 : i64] [x9 : i64] [x10 : i64] [x11 : i64] [x12 : i64] [x13 : i64]
+  [x14 : i64] [x15 : i64] [x16 : i64] [x17 : i64] [x18 : i64] [x19 : i64] [x20 : i64]
+  [x21 : i64] [x22 : i64] [x23 : i64] [x24 : i64] [x25 : i64] [x26 : i64] [x27 : i64]
+  [x28 : i64] [x29 : i64] [x30 : i64] [x31 : i64] [x32 : i64] [x33 : i64] [x34 : i64]
+  [x35 : i64] [x36 : i64] [x37 : i64] [x38 : i64] [x39 : i64] [x40 : i64] [x41 : i64]
+  [x42 : i64] [x43 : i64] [x44 : i64] [x45 : i64] [x46 : i64] [x47 : i64] [x48 : i64]
+  [x49 : i64] [x50 : i64] [x51 : i64] [x52 : i64] [x53 : i64] [x54 : i64] [x55 : i64]
+  [x56 : i64] [x57 : i64] [x58 : i64] [x59 : i64] [x60 : i64] [x61 : i64] [x62 : i64] [x63 : i64] [f : (-> i64 unit)]) : unit (with-arena z (f 3)))
+end-file
+file bad64/main.tl
+(define (main) : i64 (L.run 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 keep1) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file ok64/lib.tl
+(define (run
+  [x0 : i64] [x1 : i64] [x2 : i64] [x3 : i64] [x4 : i64] [x5 : i64] [x6 : i64]
+  [x7 : i64] [x8 : i64] [x9 : i64] [x10 : i64] [x11 : i64] [x12 : i64] [x13 : i64]
+  [x14 : i64] [x15 : i64] [x16 : i64] [x17 : i64] [x18 : i64] [x19 : i64] [x20 : i64]
+  [x21 : i64] [x22 : i64] [x23 : i64] [x24 : i64] [x25 : i64] [x26 : i64] [x27 : i64]
+  [x28 : i64] [x29 : i64] [x30 : i64] [x31 : i64] [x32 : i64] [x33 : i64] [x34 : i64]
+  [x35 : i64] [x36 : i64] [x37 : i64] [x38 : i64] [x39 : i64] [x40 : i64] [x41 : i64]
+  [x42 : i64] [x43 : i64] [x44 : i64] [x45 : i64] [x46 : i64] [x47 : i64] [x48 : i64]
+  [x49 : i64] [x50 : i64] [x51 : i64] [x52 : i64] [x53 : i64] [x54 : i64] [x55 : i64]
+  [x56 : i64] [x57 : i64] [x58 : i64] [x59 : i64] [x60 : i64] [x61 : i64] [x62 : i64] [x63 : i64] [f : (-> i64 unit)]) : unit (f 3))
+end-file
+file ok64/main.tl
+(define (main) : i64 (L.run 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 keep1) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+
+file local-controls/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (noop) : unit unit)
+(define (noop1 [i : i64]) : unit unit)
+(define (pick [a : (-> i64 unit)] [b : (-> unit)]) : (-> unit)
+  (let [h noop1] (set! h a) b))
+(define (run [f : (-> i64 unit)]) : unit
+  (f 1)
+  (scoped (pick f noop))
+  (scoped (lambda () : unit (let [h noop1] (set! h f) unit)))
+  (let [t (tuple true f)]
+    (scoped (if (tuple-ref t 0) noop noop))
+    (scoped (cond [(and (tuple-ref t 0) true) noop]
+                  [(or false (tuple-ref t 0)) noop]
+                  [else noop]))))
+end-file
+file local-controls/main.tl
+(define (main) : i64 (L.run keep1) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file set-guard/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (noop) : unit unit)
+(define (noop1 [i : i64]) : unit unit)
+(define (run [f : (-> i64 unit)]) : unit
+  (let [h noop1]
+    (cond [(and true (or false (begin (set! h f) true))) unit] [else unit])
+    (scoped (lambda () : unit (h 3)))))
+end-file
+file set-guard/main.tl
+(define (main) : i64 (L.run keep1) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file set-loop/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (noop) : unit unit)
+(define (noop1 [i : i64]) : unit unit)
+(define (run [f : (-> i64 unit)]) : unit
+  (let [h noop1] [n 0]
+    (while (< n 2)
+      (scoped (lambda () : unit (h 3)))
+      (set! h f)
+      (set! n (+ n 1)))))
+end-file
+file set-loop/main.tl
+(define (main) : i64 (L.run keep1) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file set-cleanup/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (noop) : unit unit)
+(define (noop1 [i : i64]) : unit unit)
+(define (run [f : (-> i64 unit)]) : unit
+  (with ([h noop scoped]) (set! h (lambda () : unit (f 3)))))
+end-file
+file set-cleanup/main.tl
+(define (main) : i64 (L.run keep1) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+
+step direct
+sh sh "{{dir}}/mk.sh" "{{dir}}" direct
+run build --manifest-path "{{dir}}/direct/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step direct-src
+run build --manifest-path "{{dir}}/direct/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step direct-one
+run build "{{dir}}/direct/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step alias
+sh sh "{{dir}}/mk.sh" "{{dir}}" alias
+run build --manifest-path "{{dir}}/alias/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step alias-src
+run build --manifest-path "{{dir}}/alias/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step alias-one
+run build "{{dir}}/alias/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step alias2
+sh sh "{{dir}}/mk.sh" "{{dir}}" alias2
+run build --manifest-path "{{dir}}/alias2/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step alias2-src
+run build --manifest-path "{{dir}}/alias2/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step alias2-one
+run build "{{dir}}/alias2/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step set-local
+sh sh "{{dir}}/mk.sh" "{{dir}}" set-local
+run build --manifest-path "{{dir}}/set-local/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step set-local-src
+run build --manifest-path "{{dir}}/set-local/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step set-local-one
+run build "{{dir}}/set-local/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step if-param
+sh sh "{{dir}}/mk.sh" "{{dir}}" if-param
+run build --manifest-path "{{dir}}/if-param/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step if-param-src
+run build --manifest-path "{{dir}}/if-param/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step if-param-one
+run build "{{dir}}/if-param/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step cond-param
+sh sh "{{dir}}/mk.sh" "{{dir}}" cond-param
+run build --manifest-path "{{dir}}/cond-param/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step cond-param-src
+run build --manifest-path "{{dir}}/cond-param/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step cond-param-one
+run build "{{dir}}/cond-param/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step if-lambda
+sh sh "{{dir}}/mk.sh" "{{dir}}" if-lambda
+run build --manifest-path "{{dir}}/if-lambda/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step if-lambda-src
+run build --manifest-path "{{dir}}/if-lambda/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step if-lambda-one
+run build "{{dir}}/if-lambda/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step begin-lambda
+sh sh "{{dir}}/mk.sh" "{{dir}}" begin-lambda
+run build --manifest-path "{{dir}}/begin-lambda/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step begin-lambda-src
+run build --manifest-path "{{dir}}/begin-lambda/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step begin-lambda-one
+run build "{{dir}}/begin-lambda/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step ann-lambda
+sh sh "{{dir}}/mk.sh" "{{dir}}" ann-lambda
+run build --manifest-path "{{dir}}/ann-lambda/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step ann-lambda-src
+run build --manifest-path "{{dir}}/ann-lambda/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step ann-lambda-one
+run build "{{dir}}/ann-lambda/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step let-lambda
+sh sh "{{dir}}/mk.sh" "{{dir}}" let-lambda
+run build --manifest-path "{{dir}}/let-lambda/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step let-lambda-src
+run build --manifest-path "{{dir}}/let-lambda/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step let-lambda-one
+run build "{{dir}}/let-lambda/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step two-lambda
+sh sh "{{dir}}/mk.sh" "{{dir}}" two-lambda
+run build --manifest-path "{{dir}}/two-lambda/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step two-lambda-src
+run build --manifest-path "{{dir}}/two-lambda/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step two-lambda-one
+run build "{{dir}}/two-lambda/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step two-helper
+sh sh "{{dir}}/mk.sh" "{{dir}}" two-helper
+run build --manifest-path "{{dir}}/two-helper/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step two-helper-src
+run build --manifest-path "{{dir}}/two-helper/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step two-helper-one
+run build "{{dir}}/two-helper/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step two-level
+sh sh "{{dir}}/mk.sh" "{{dir}}" two-level
+run build --manifest-path "{{dir}}/two-level/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step two-level-src
+run build --manifest-path "{{dir}}/two-level/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step two-level-one
+run build "{{dir}}/two-level/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step lam-inner
+sh sh "{{dir}}/mk.sh" "{{dir}}" lam-inner
+run build --manifest-path "{{dir}}/lam-inner/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step lam-inner-src
+run build --manifest-path "{{dir}}/lam-inner/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step lam-inner-one
+run build "{{dir}}/lam-inner/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step lam-inner-let
+sh sh "{{dir}}/mk.sh" "{{dir}}" lam-inner-let
+run build --manifest-path "{{dir}}/lam-inner-let/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step lam-inner-let-src
+run build --manifest-path "{{dir}}/lam-inner-let/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step lam-inner-let-one
+run build "{{dir}}/lam-inner-let/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step lam-in-arena
+sh sh "{{dir}}/mk.sh" "{{dir}}" lam-in-arena
+run build --manifest-path "{{dir}}/lam-in-arena/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step lam-in-arena-src
+run build --manifest-path "{{dir}}/lam-in-arena/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step lam-in-arena-one
+run build "{{dir}}/lam-in-arena/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step id-param
+sh sh "{{dir}}/mk.sh" "{{dir}}" id-param
+run build --manifest-path "{{dir}}/id-param/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step id-param-src
+run build --manifest-path "{{dir}}/id-param/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step id-param-one
+run build "{{dir}}/id-param/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step ret-param
+sh sh "{{dir}}/mk.sh" "{{dir}}" ret-param
+run build --manifest-path "{{dir}}/ret-param/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step ret-param-src
+run build --manifest-path "{{dir}}/ret-param/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step ret-param-one
+run build "{{dir}}/ret-param/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step field-same
+sh sh "{{dir}}/mk.sh" "{{dir}}" field-same
+run build --manifest-path "{{dir}}/field-same/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step field-same-src
+run build --manifest-path "{{dir}}/field-same/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step field-same-one
+run build "{{dir}}/field-same/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step tuple
+sh sh "{{dir}}/mk.sh" "{{dir}}" tuple
+run build --manifest-path "{{dir}}/tuple/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step tuple-src
+run build --manifest-path "{{dir}}/tuple/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step tuple-one
+run build "{{dir}}/tuple/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step enum
+sh sh "{{dir}}/mk.sh" "{{dir}}" enum
+run build --manifest-path "{{dir}}/enum/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step enum-src
+run build --manifest-path "{{dir}}/enum/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step enum-one
+run build "{{dir}}/enum/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step ret-closure
+sh sh "{{dir}}/mk.sh" "{{dir}}" ret-closure
+run build --manifest-path "{{dir}}/ret-closure/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step ret-closure-src
+run build --manifest-path "{{dir}}/ret-closure/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step ret-closure-one
+run build "{{dir}}/ret-closure/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step ret-closure-in
+sh sh "{{dir}}/mk.sh" "{{dir}}" ret-closure-in
+run build --manifest-path "{{dir}}/ret-closure-in/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step ret-closure-in-src
+run build --manifest-path "{{dir}}/ret-closure-in/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step ret-closure-in-one
+run build "{{dir}}/ret-closure-in/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step global
+sh sh "{{dir}}/mk.sh" "{{dir}}" global
+run build --manifest-path "{{dir}}/global/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step global-src
+run build --manifest-path "{{dir}}/global/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step global-one
+run build "{{dir}}/global/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step global-wrap
+sh sh "{{dir}}/mk.sh" "{{dir}}" global-wrap
+run build --manifest-path "{{dir}}/global-wrap/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step global-wrap-src
+run build --manifest-path "{{dir}}/global-wrap/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step global-wrap-one
+run build "{{dir}}/global-wrap/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step dep-indirect
+sh sh "{{dir}}/mk.sh" "{{dir}}" dep-indirect
+run build --manifest-path "{{dir}}/dep-indirect/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step dep-indirect-src
+run build --manifest-path "{{dir}}/dep-indirect/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step dep-indirect-one
+run build "{{dir}}/dep-indirect/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step dep-indirect-local
+sh sh "{{dir}}/mk.sh" "{{dir}}" dep-indirect-local
+run build --manifest-path "{{dir}}/dep-indirect-local/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step dep-indirect-local-src
+run build --manifest-path "{{dir}}/dep-indirect-local/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step dep-indirect-local-one
+run build "{{dir}}/dep-indirect-local/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step app-indirect
+sh sh "{{dir}}/mk.sh" "{{dir}}" app-indirect
+run build --manifest-path "{{dir}}/app-indirect/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step app-indirect-src
+run build --manifest-path "{{dir}}/app-indirect/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step app-indirect-one
+run build "{{dir}}/app-indirect/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step mutual
+sh sh "{{dir}}/mk.sh" "{{dir}}" mutual
+run build --manifest-path "{{dir}}/mutual/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step mutual-src
+run build --manifest-path "{{dir}}/mutual/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step mutual-one
+run build "{{dir}}/mutual/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step mut-swap
+sh sh "{{dir}}/mk.sh" "{{dir}}" mut-swap
+run build --manifest-path "{{dir}}/mut-swap/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step mut-swap-src
+run build --manifest-path "{{dir}}/mut-swap/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step mut-swap-one
+run build "{{dir}}/mut-swap/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step mut-fwd
+sh sh "{{dir}}/mk.sh" "{{dir}}" mut-fwd
+run build --manifest-path "{{dir}}/mut-fwd/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step mut-fwd-src
+run build --manifest-path "{{dir}}/mut-fwd/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step mut-fwd-one
+run build "{{dir}}/mut-fwd/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step ok-outside
+sh sh "{{dir}}/mk.sh" "{{dir}}" ok-outside
+run run --manifest-path "{{dir}}/ok-outside/app/typelisp.pkg" --target {{host-target}}
+exit 3
+step ok-outside-src
+run run --manifest-path "{{dir}}/ok-outside/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 3
+step ok-outside-one
+run run "{{dir}}/ok-outside/one.tl" --target {{host-target}}
+exit 3
+step ok-noncall
+sh sh "{{dir}}/mk.sh" "{{dir}}" ok-noncall
+run run --manifest-path "{{dir}}/ok-noncall/app/typelisp.pkg" --target {{host-target}}
+exit 3
+step ok-noncall-src
+run run --manifest-path "{{dir}}/ok-noncall/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 3
+step ok-noncall-one
+run run "{{dir}}/ok-noncall/one.tl" --target {{host-target}}
+exit 3
+step ok-alias
+sh sh "{{dir}}/mk.sh" "{{dir}}" ok-alias
+run run --manifest-path "{{dir}}/ok-alias/app/typelisp.pkg" --target {{host-target}}
+exit 3
+step ok-alias-src
+run run --manifest-path "{{dir}}/ok-alias/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 3
+step ok-alias-one
+run run "{{dir}}/ok-alias/one.tl" --target {{host-target}}
+exit 3
+step ok-lam-out
+sh sh "{{dir}}/mk.sh" "{{dir}}" ok-lam-out
+run run --manifest-path "{{dir}}/ok-lam-out/app/typelisp.pkg" --target {{host-target}}
+exit 3
+step ok-lam-out-src
+run run --manifest-path "{{dir}}/ok-lam-out/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 3
+step ok-lam-out-one
+run run "{{dir}}/ok-lam-out/one.tl" --target {{host-target}}
+exit 3
+step ok-ret-closure
+sh sh "{{dir}}/mk.sh" "{{dir}}" ok-ret-closure
+run run --manifest-path "{{dir}}/ok-ret-closure/app/typelisp.pkg" --target {{host-target}}
+exit 3
+step ok-ret-closure-src
+run run --manifest-path "{{dir}}/ok-ret-closure/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 3
+step ok-ret-closure-one
+run run "{{dir}}/ok-ret-closure/one.tl" --target {{host-target}}
+exit 3
+step ok-store
+sh sh "{{dir}}/mk.sh" "{{dir}}" ok-store
+run run --manifest-path "{{dir}}/ok-store/app/typelisp.pkg" --target {{host-target}}
+exit 3
+step ok-store-src
+run run --manifest-path "{{dir}}/ok-store/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 3
+step ok-store-one
+run run "{{dir}}/ok-store/one.tl" --target {{host-target}}
+exit 3
+step ok-deadline
+sh sh "{{dir}}/mk.sh" "{{dir}}" ok-deadline
+run run --manifest-path "{{dir}}/ok-deadline/app/typelisp.pkg" --target {{host-target}}
+exit 3
+step ok-deadline-src
+run run --manifest-path "{{dir}}/ok-deadline/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 3
+step ok-deadline-one
+run run "{{dir}}/ok-deadline/one.tl" --target {{host-target}}
+exit 3
+step ok-mutual-noarena
+sh sh "{{dir}}/mk.sh" "{{dir}}" ok-mutual-noarena
+run run --manifest-path "{{dir}}/ok-mutual-noarena/app/typelisp.pkg" --target {{host-target}}
+exit 3
+step ok-mutual-noarena-src
+run run --manifest-path "{{dir}}/ok-mutual-noarena/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 3
+step ok-mutual-noarena-one
+run run "{{dir}}/ok-mutual-noarena/one.tl" --target {{host-target}}
+exit 3
+step ok-lit
+sh sh "{{dir}}/mk.sh" "{{dir}}" ok-lit
+run run --manifest-path "{{dir}}/ok-lit/app/typelisp.pkg" --target {{host-target}}
+exit 3
+step ok-lit-src
+run run --manifest-path "{{dir}}/ok-lit/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 3
+step ok-lit-one
+run run "{{dir}}/ok-lit/one.tl" --target {{host-target}}
+exit 3
+cwd {{dir}}/std-12001
+step std-12001
+run build "{{dir}}/std-12001/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step std-12001-src
+run build "{{dir}}/std-12001/one.tl" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+cwd {{dir}}/ok-std-scalar
+step ok-std-scalar
+run run "{{dir}}/ok-std-scalar/one.tl" --target {{host-target}}
+exit 3
+step ok-std-scalar-src
+run run "{{dir}}/ok-std-scalar/one.tl" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 3
+cwd -
+step ok-escape-param
+sh sh "{{dir}}/mk.sh" "{{dir}}" ok-escape-param
+run run --manifest-path "{{dir}}/ok-escape-param/app/typelisp.pkg" --target {{host-target}}
+exit 3
+step ok-escape-param-src
+run run --manifest-path "{{dir}}/ok-escape-param/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 3
+step ok-escape-param-one
+run run "{{dir}}/ok-escape-param/one.tl" --target {{host-target}}
+exit 3
+step global-pass
+sh sh "{{dir}}/mk.sh" "{{dir}}" global-pass
+run build --manifest-path "{{dir}}/global-pass/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step global-pass-src
+run build --manifest-path "{{dir}}/global-pass/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step global-pass-one
+run build "{{dir}}/global-pass/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step global-lambda
+sh sh "{{dir}}/mk.sh" "{{dir}}" global-lambda
+run build --manifest-path "{{dir}}/global-lambda/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step global-lambda-src
+run build --manifest-path "{{dir}}/global-lambda/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step global-lambda-one
+run build "{{dir}}/global-lambda/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step for-own
+sh sh "{{dir}}/mk.sh" "{{dir}}" for-own
+run build --manifest-path "{{dir}}/for-own/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step for-own-src
+run build --manifest-path "{{dir}}/for-own/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step for-own-one
+run build "{{dir}}/for-own/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step for-call
+sh sh "{{dir}}/mk.sh" "{{dir}}" for-call
+run build --manifest-path "{{dir}}/for-call/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step for-call-src
+run build --manifest-path "{{dir}}/for-call/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step for-call-one
+run build "{{dir}}/for-call/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step for-arena
+sh sh "{{dir}}/mk.sh" "{{dir}}" for-arena
+run build --manifest-path "{{dir}}/for-arena/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step for-arena-src
+run build --manifest-path "{{dir}}/for-arena/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step for-arena-one
+run build "{{dir}}/for-arena/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step for-any
+sh sh "{{dir}}/mk.sh" "{{dir}}" for-any
+run build --manifest-path "{{dir}}/for-any/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step for-any-src
+run build --manifest-path "{{dir}}/for-any/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step for-any-one
+run build "{{dir}}/for-any/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step for-two
+sh sh "{{dir}}/mk.sh" "{{dir}}" for-two
+run build --manifest-path "{{dir}}/for-two/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step for-two-src
+run build --manifest-path "{{dir}}/for-two/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step for-two-one
+run build "{{dir}}/for-two/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step ok-for
+sh sh "{{dir}}/mk.sh" "{{dir}}" ok-for
+run run --manifest-path "{{dir}}/ok-for/app/typelisp.pkg" --target {{host-target}}
+exit 3
+step ok-for-src
+run run --manifest-path "{{dir}}/ok-for/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 3
+step ok-for-one
+run run "{{dir}}/ok-for/one.tl" --target {{host-target}}
+exit 3
+step unsafe-pass
+sh sh "{{dir}}/mk.sh" "{{dir}}" unsafe-pass
+run build --manifest-path "{{dir}}/unsafe-pass/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step unsafe-pass-src
+run build --manifest-path "{{dir}}/unsafe-pass/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step unsafe-pass-one
+run build "{{dir}}/unsafe-pass/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step callres
+sh sh "{{dir}}/mk.sh" "{{dir}}" callres
+run build --manifest-path "{{dir}}/callres/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step callres-src
+run build --manifest-path "{{dir}}/callres/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step callres-one
+run build "{{dir}}/callres/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step callres-two
+sh sh "{{dir}}/mk.sh" "{{dir}}" callres-two
+run build --manifest-path "{{dir}}/callres-two/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step callres-two-src
+run build --manifest-path "{{dir}}/callres-two/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step callres-two-one
+run build "{{dir}}/callres-two/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step callres-sv
+sh sh "{{dir}}/mk.sh" "{{dir}}" callres-sv
+run build --manifest-path "{{dir}}/callres-sv/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step callres-sv-src
+run build --manifest-path "{{dir}}/callres-sv/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step callres-sv-one
+run build "{{dir}}/callres-sv/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step fp-pick
+sh sh "{{dir}}/mk.sh" "{{dir}}" fp-pick
+run run --manifest-path "{{dir}}/fp-pick/app/typelisp.pkg" --target {{host-target}}
+exit 3
+step fp-pick-src
+run run --manifest-path "{{dir}}/fp-pick/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 3
+step fp-pick-one
+run run "{{dir}}/fp-pick/one.tl" --target {{host-target}}
+exit 3
+step fp-discard
+sh sh "{{dir}}/mk.sh" "{{dir}}" fp-discard
+run run --manifest-path "{{dir}}/fp-discard/app/typelisp.pkg" --target {{host-target}}
+exit 3
+step fp-discard-src
+run run --manifest-path "{{dir}}/fp-discard/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 3
+step fp-discard-one
+run run "{{dir}}/fp-discard/one.tl" --target {{host-target}}
+exit 3
+step fp-mention
+sh sh "{{dir}}/mk.sh" "{{dir}}" fp-mention
+run run --manifest-path "{{dir}}/fp-mention/app/typelisp.pkg" --target {{host-target}}
+exit 3
+step fp-mention-src
+run run --manifest-path "{{dir}}/fp-mention/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 3
+step fp-mention-one
+run run "{{dir}}/fp-mention/one.tl" --target {{host-target}}
+exit 3
+step nested
+sh sh "{{dir}}/mk.sh" "{{dir}}" nested
+run build --manifest-path "{{dir}}/nested/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step nested-src
+run build --manifest-path "{{dir}}/nested/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step nested-one
+run build "{{dir}}/nested/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step nested-idle
+sh sh "{{dir}}/mk.sh" "{{dir}}" nested-idle
+run run --manifest-path "{{dir}}/nested-idle/app/typelisp.pkg" --target {{host-target}}
+exit 3
+step nested-idle-src
+run run --manifest-path "{{dir}}/nested-idle/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 3
+step nested-idle-one
+run run "{{dir}}/nested-idle/one.tl" --target {{host-target}}
+exit 3
+step rec
+sh sh "{{dir}}/mk.sh" "{{dir}}" rec
+run build --manifest-path "{{dir}}/rec/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step rec-src
+run build --manifest-path "{{dir}}/rec/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step rec-one
+run build "{{dir}}/rec/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step rec-idle
+sh sh "{{dir}}/mk.sh" "{{dir}}" rec-idle
+run run --manifest-path "{{dir}}/rec-idle/app/typelisp.pkg" --target {{host-target}}
+exit 3
+step rec-idle-src
+run run --manifest-path "{{dir}}/rec-idle/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 3
+step rec-idle-one
+run run "{{dir}}/rec-idle/one.tl" --target {{host-target}}
+exit 3
+step bad64
+sh sh "{{dir}}/mk.sh" "{{dir}}" bad64
+run build --manifest-path "{{dir}}/bad64/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step bad64-src
+run build --manifest-path "{{dir}}/bad64/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step bad64-one
+run build "{{dir}}/bad64/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step ok64
+sh sh "{{dir}}/mk.sh" "{{dir}}" ok64
+run run --manifest-path "{{dir}}/ok64/app/typelisp.pkg" --target {{host-target}}
+exit 3
+step ok64-src
+run run --manifest-path "{{dir}}/ok64/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 3
+step ok64-one
+run run "{{dir}}/ok64/one.tl" --target {{host-target}}
+exit 3
+step local-controls
+sh sh "{{dir}}/mk.sh" "{{dir}}" local-controls
+run run --manifest-path "{{dir}}/local-controls/app/typelisp.pkg" --target {{host-target}}
+exit 3
+step local-controls-src
+run run --manifest-path "{{dir}}/local-controls/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 3
+step local-controls-one
+run run "{{dir}}/local-controls/one.tl" --target {{host-target}}
+exit 3
+step set-guard
+sh sh "{{dir}}/mk.sh" "{{dir}}" set-guard
+run build --manifest-path "{{dir}}/set-guard/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step set-guard-src
+run build --manifest-path "{{dir}}/set-guard/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step set-guard-one
+run build "{{dir}}/set-guard/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step set-loop
+sh sh "{{dir}}/mk.sh" "{{dir}}" set-loop
+run build --manifest-path "{{dir}}/set-loop/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step set-loop-src
+run build --manifest-path "{{dir}}/set-loop/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step set-loop-one
+run build "{{dir}}/set-loop/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step set-cleanup
+sh sh "{{dir}}/mk.sh" "{{dir}}" set-cleanup
+run build --manifest-path "{{dir}}/set-cleanup/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step set-cleanup-src
+run build --manifest-path "{{dir}}/set-cleanup/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step set-cleanup-one
+run build "{{dir}}/set-cleanup/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
