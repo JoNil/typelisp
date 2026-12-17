@@ -86362,6 +86362,113 @@ done:
     42
     "the non-negativity lattice proves a counter reassigned through an inner loop, a difference under a dominating lower bound and a fenced increment, refuses an unfenced increment and a phi with one open input, folds `>= 0` on a proved value, and leaves every comparison's signed spelling alone"))
 
+;; Keep the check on a separate path so it cannot prove the sign or unsigned
+;; comparison. Exercise each offset directly and as one incoming phi value.
+(define (opt-nn-offset-case
+  [step : String]
+  [lower : i64]
+  [phi? : bool]
+  [safe? : bool]) : unit
+  (let
+    [source
+      (str_cat.str-cat
+        "entry:
+           %4 = ge %2, "
+        (string.int->string lower)
+        " : i64
+           branch %4, upper, fail
+         upper:
+           %5 = lt %2, %1 : i64
+           branch %5, split, fail
+         fail:
+           return false
+         split:
+           "
+        (if phi?
+          (str_cat.str-cat
+            "branch %0, step, join
+             step:
+               %6 = "
+            step
+            " : i64
+               jump join
+             join:
+               %7 = phi [%2, split], [%6, step] : i64")
+          (str_cat.str-cat "%7 = " step " : i64"))
+        "
+           %8 = eq %3, 0 : i64
+           branch %8, compare, other
+         compare:
+           %9 = cast %7 : i64 to u64
+           %10 = cast %1 : i64 to u64
+           %11 = lt %9, %10 : u64
+           return %11
+         other:
+           %12 = eq %3, 1 : i64
+           branch %12, sign, check
+         sign:
+           %13 = ge %7, 0 : i64
+           return %13
+         check:
+           bounds_check %7, %1 message \"must-trap\"
+           return true")]
+    [before : ir.CompilerIrFunction
+      (Function
+        (opt-test-symbol "offset")
+        (opt-nn-params)
+        (Bool)
+        64
+        (irt.blocks source)
+        (Ordinary)
+        false)]
+    (test.assert-true
+      (opt.opt-verify-ok? (& (opt.opt-verify-function (& before))))
+      "valid offset input")
+    (let
+      [blocks (opt-nn-run (opt.opt-function-blocks (& before)))]
+      [after (opt.opt-function-with-frame-blocks (& before) 64 blocks)]
+      [text (irt.blocks-text (opt.opt-function-blocks (& after)))]
+      (test.assert-true
+        (opt.opt-verify-ok? (& (opt.opt-verify-function (& after))))
+        "valid offset output")
+      (test.assert-bool-eq
+        (string.contains (& text) "bounds_check %7, %1")
+        (not safe?)
+        "only a proven offset may lose the bounds check")
+      (test.assert-true
+        (string.contains
+          (& text)
+          (if safe?
+            "%13 = mov true : bool"
+            "%13 = ge %7, 0 : i64"))
+        "the sign proof requires a representable magnitude covered by the lower bound")
+      (test.assert-true
+        (string.contains
+          (& text)
+          (if safe?
+            "%11 = mov true : bool"
+            "%11 = lt %9, %10 : u64"))
+        "only a proven offset may fold the unsigned comparison"))))
+
+(test
+  bounds-dom-min-offset-direct
+  (opt-nn-offset-case "add %2, -9223372036854775808" 0 false false)
+  (opt-nn-offset-case "add -9223372036854775808, %2" 0 false false))
+
+(test
+  bounds-dom-min-offset-phi
+  (opt-nn-offset-case "add -9223372036854775808, %2" 0 true false)
+  (opt-nn-offset-case "add %2, -9223372036854775808" 0 true false))
+
+(test
+  bounds-dom-min-offset-controls
+  (opt-nn-offset-case "sub %2, -9223372036854775808" 0 false false)
+  (opt-nn-offset-case "add %2, -9223372036854775807" 0 true false)
+  (opt-nn-offset-case "add %2, -1" 0 false false)
+  (opt-nn-offset-case "add %2, -1" 1 true true)
+  (opt-nn-offset-case "sub %2, 1" 1 false true)
+  (opt-nn-offset-case "sub 1, %2" 1 false false))
+
 (test
   bounds-dom-conditional-length-scope
   (let
