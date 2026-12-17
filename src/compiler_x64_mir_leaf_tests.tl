@@ -2522,6 +2522,130 @@
         (mir_leaf.defer-cand (&mut b) pi 0 (& regs) (& da) (& wide)).ok
         "an i64 add folds into the address"))))
 
+(define (push-load!
+  [b : (&mut mir_obj.MirFnBuilder)]
+  [d : i64]
+  [base : i64]
+  [disp : i64]) : unit
+  (mir_obj.mir-fn-builder-push-instr!
+    b
+    mir_obj.mir-op-load
+    8
+    0
+    d
+    base
+    mir_leaf.no-reg
+    0
+    0
+    disp))
+
+(test
+  mir-compact-block-reloads-a-slot-once-for-loads-through-it
+  ;; `%rbx = [slot]; %rbx = [%rbx]; %r15 = [slot]; %r15 = [%r15 + 8]`: the
+  ;; first reload goes to %r15 instead, which both loads then read.
+  (let
+    [b (mir_obj.mir-fn-builder-new)]
+    [tails (mir_leaf.tail-ends-new)]
+    [rsp : i64 abi.compiler-reg-id-rsp]
+    [rbx : i64 abi.compiler-reg-id-rbx]
+    [r15 : i64 abi.compiler-reg-id-r15]
+    (mir_obj.mir-fn-builder-begin-block! (&mut b))
+    (push-load! (&mut b) rbx rsp 0x90)
+    (push-load! (&mut b) rbx rbx 0)
+    (push-load! (&mut b) r15 rsp 0x90)
+    (push-load! (&mut b) r15 r15 8)
+    (mir_leaf.compact-block! (&mut b) 0 true (&mut tails))
+    (test.assert-i64-eq b.instrs.len 3 "the second slot reload is dropped")
+    (let
+      [ld : mir_obj.MirInstr (array-ref b.instrs.slots 0)]
+      [l1 : mir_obj.MirInstr (array-ref b.instrs.slots 1)]
+      [l2 : mir_obj.MirInstr (array-ref b.instrs.slots 2)]
+      (test.assert-i64-eq (cast ld.dst : i64) r15 "the slot reloads into %r15")
+      (test.assert-i64-eq (cast l1.dst : i64) rbx "the first load fills %rbx")
+      (test.assert-i64-eq (cast l1.src1 : i64) r15 "through %r15")
+      (test.assert-i64-eq (cast l2.src1 : i64) r15 "and so does the second"))))
+
+(test
+  mir-compact-block-keeps-both-reloads-when-the-later-register-is-read-between
+  ;; `%rbx = [slot]; %rbx = [%rbx]; %rbx += %r15; %r15 = [slot]`: reloading
+  ;; into %r15 first would clobber it before the add reads it.
+  (let
+    [b (mir_obj.mir-fn-builder-new)]
+    [tails (mir_leaf.tail-ends-new)]
+    [rsp : i64 abi.compiler-reg-id-rsp]
+    [rbx : i64 abi.compiler-reg-id-rbx]
+    [r15 : i64 abi.compiler-reg-id-r15]
+    (mir_obj.mir-fn-builder-begin-block! (&mut b))
+    (push-load! (&mut b) rbx rsp 0x90)
+    (push-load! (&mut b) rbx rbx 0)
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b)
+      mir_obj.mir-op-alu-rr
+      8
+      mir_obj.mir-alu-add
+      rbx
+      r15
+      0
+      0
+      0
+      0)
+    (push-load! (&mut b) r15 rsp 0x90)
+    (mir_leaf.compact-block! (&mut b) 0 true (&mut tails))
+    (test.assert-i64-eq b.instrs.len 4 "both slot reloads stay")
+    (let
+      [ld : mir_obj.MirInstr (array-ref b.instrs.slots 0)]
+      [l1 : mir_obj.MirInstr (array-ref b.instrs.slots 1)]
+      [l3 : mir_obj.MirInstr (array-ref b.instrs.slots 3)]
+      (test.assert-i64-eq (cast ld.dst : i64) rbx "the first reload fills %rbx")
+      (test.assert-i64-eq
+        (cast l1.src1 : i64)
+        rbx
+        "the load reads through %rbx")
+      (test.assert-i64-eq
+        (cast l3.op : i64)
+        mir_obj.mir-op-load
+        "the later reload stays a load")
+      (test.assert-i64-eq (cast l3.dst : i64) r15 "into %r15"))))
+
+(test
+  mir-compact-block-keeps-both-reloads-when-the-load-indexes-by-the-holder
+  ;; `%rbx = [slot]; %rbx = [%rbx + %rbx]; %r15 = [slot]`: reloading into %r15
+  ;; first would leave the index reading a stale %rbx.
+  (let
+    [b (mir_obj.mir-fn-builder-new)]
+    [tails (mir_leaf.tail-ends-new)]
+    [rsp : i64 abi.compiler-reg-id-rsp]
+    [rbx : i64 abi.compiler-reg-id-rbx]
+    [r15 : i64 abi.compiler-reg-id-r15]
+    (mir_obj.mir-fn-builder-begin-block! (&mut b))
+    (push-load! (&mut b) rbx rsp 0x90)
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b)
+      mir_obj.mir-op-load
+      8
+      0
+      rbx
+      rbx
+      rbx
+      0
+      0
+      0)
+    (push-load! (&mut b) r15 rsp 0x90)
+    (mir_leaf.compact-block! (&mut b) 0 true (&mut tails))
+    (test.assert-i64-eq b.instrs.len 3 "both slot reloads stay")
+    (let
+      [ld : mir_obj.MirInstr (array-ref b.instrs.slots 0)]
+      [l1 : mir_obj.MirInstr (array-ref b.instrs.slots 1)]
+      [l2 : mir_obj.MirInstr (array-ref b.instrs.slots 2)]
+      (test.assert-i64-eq (cast ld.dst : i64) rbx "the first reload fills %rbx")
+      (test.assert-i64-eq (cast l1.src1 : i64) rbx "the load base stays %rbx")
+      (test.assert-i64-eq (cast l1.src2 : i64) rbx "and so does its index")
+      (test.assert-i64-eq
+        (cast l2.op : i64)
+        mir_obj.mir-op-load
+        "the later reload stays a load")
+      (test.assert-i64-eq (cast l2.dst : i64) r15 "into %r15"))))
+
 ;; Unsigned constant divisors with bit 63 set take the hardware divide at -O1
 ;; (no multiply-high magic exists for them), matching legacy results.
 (test
@@ -3769,6 +3893,38 @@
         (array-ref pos bi)
         bi
         "an unterminated block keeps every block at its IR position"))))
+
+(test
+  mir-block-layout-moves-a-back-jump-before-its-target
+  ;; `edge` only jumps back to `join`, after `join` jumps on and before the
+  ;; loop latch that jumps past `join`: it moves in between, falling into
+  ;; `join`, which then falls into `done`.
+  (let
+    [blocks : ir.CompilerIrBlockList
+      (irt.blocks
+        "entry:\n  jump head\nhead:\n  branch %0, found, test\nfound:\n  jump join\ntest:\n  branch %1, edge, latch\nlatch:\n  jump head\njoin:\n  jump done\nedge:\n  jump join\ndone:\n  return %2")]
+    [lbls : lmap.Map (lmap.with-capacity 8)]
+    [order : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+    [pos : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+    (match (& blocks)
+      [(Array seq)
+        (for [bi (iterator.range 0 8)]
+          (match (& (array-ref seq.slots bi))
+            [(Block l _) (lmap.insert-ref! (&mut lbls) l bi)]))
+        (mir_leaf.layout-blocks!
+          seq
+          (& (__tl_make-array i64 0))
+          (& lbls)
+          (&mut order)
+          (&mut pos))])
+    (test.assert-i64-eq
+      (array-ref pos 6)
+      (- (array-ref pos 5) 1)
+      "edge is laid out just before join")
+    (test.assert-i64-eq
+      (array-ref pos 7)
+      (+ (array-ref pos 5) 1)
+      "join is laid out just before done")))
 
 (test
   mir-block-layout-sinks-noreturn-block

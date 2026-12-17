@@ -8486,22 +8486,44 @@
   ;; A spill reload of a slot a register still holds, having stored it there
   ;; or loaded it from there with only loads and register arithmetic since, is
   ;; that register: a copy, or nothing when it lands back in it (dropped below).
-  ;; %rsp holds still in between.
+  ;; %rsp holds still in between. When the next load overwrote the holder
+  ;; through it, the slot is reloaded once into this reload's register instead,
+  ;; if nothing in between touches that register.
   (for [i (it.range (+ start 1) (pick framed? b.instrs.len 0))]
     (let
       [ld : mo.MirInstr (array-ref b.instrs.slots i)]
+      [d : i64 (cast ld.dst : i64)]
       [wr : i64 (shl 1 r-rsp)]
+      [rd : i64 0]
       [p : i64 (- i 1)]
       (while (and (spill-load? ld) (>= p start) (> p (- i 5)))
         (let
           [h : mo.MirInstr (array-ref b.instrs.slots p)]
           [r : i64 (slot-holder h ld)]
           [op : i64 (cast h.op : i64)]
+          [c : mo.MirInstr (array-ref b.instrs.slots (+ p 1))]
           (when
             (and (>= r 0) (= (bit-and wr (shl 1 r)) 0))
             (set!
               (array-ref b.instrs.slots i)
-              (mk-ins mo.mir-op-mov-rr 8 (cast ld.dst : i64) r 0 0 0))
+              (mk-ins mo.mir-op-mov-rr 8 d r 0 0 0))
+            (break))
+          (when
+            (and
+              (>= r 0)
+              (spill-load? h)
+              (= (cast c.op : i64) mo.mir-op-load)
+              (= (cast c.dst : i64) r)
+              (= (cast c.src1 : i64) r)
+              (!= (cast c.src2 : i64) r)
+              (= (bit-and rd (shl 1 d)) 0))
+            (set! h.dst ld.dst)
+            (set! c.src1 ld.dst)
+            (set! (array-ref b.instrs.slots p) h)
+            (set! (array-ref b.instrs.slots (+ p 1)) c)
+            (set!
+              (array-ref b.instrs.slots i)
+              (mk-ins mo.mir-op-mov-rr 8 d d 0 0 0))
             (break))
           (unless
             (and
@@ -8515,6 +8537,13 @@
                 (= op mo.mir-op-alu-ri)))
             (break))
           (set! wr (bit-or wr (shl 1 (cast h.dst : i64))))
+          (set!
+            rd
+            (bit-or
+              (bit-or rd (reg-bit (cast h.dst : i64)))
+              (bit-or
+                (reg-bit (cast h.src1 : i64))
+                (reg-bit (cast h.src2 : i64)))))
           (-= p 1)))))
   (let
     [end : i64 b.instrs.len]
@@ -9363,8 +9392,9 @@
 ;; `compiler-backend-placement-rotate!`). A loop whose header can leave on a
 ;; slot it loads there (a hash probe) stays as is: such a search often stops
 ;; at its first probe, before any back edge, so the entry `jmp` costs more
-;; than it saves. Last, a loop that another branch jumps past moves out of
-;; line (`out-of-line-loops!`). Phi
+;; than it saves. Then a loop that another branch jumps past moves out of
+;; line (`out-of-line-loops!`). Last, a block that jumps back to a block whose
+;; layout predecessor jumps elsewhere moves in front of it. Phi
 ;; edges, trampolines and branch inversion all follow from MIR block ids, so
 ;; they need nothing here. A block without a terminator falls into its IR
 ;; successor: such a function keeps IR order. A block ending in a `never`
@@ -9755,7 +9785,49 @@
             pos
             (array-ref nest.headers k)
             (+ k 1)))
-        (unless wrapped? (out-of-line-loops! seq lbls order pos cut))))))
+        (unless wrapped? (out-of-line-loops! seq lbls order pos cut))))
+    ;; A block jumping back to a block laid out after one that jumps elsewhere
+    ;; moves in between to fall into it, when nothing fell into it either.
+    (for [q (it.range 1 (pick wrapped? 0 n))]
+      (let
+        [e : i64 (array-ref order q)]
+        [t : i64 (jump-dest lbls seq e)]
+        [pt : i64
+          (if (>= t 0)
+            (array-ref pos t)
+            0)]
+        [a : i64 (jump-dest lbls seq (array-ref order (- q 1)))]
+        [c : i64
+          (if (> pt 0)
+            (jump-dest lbls seq (array-ref order (- pt 1)))
+            -1)]
+        (when
+          (and
+            (> pt 0)
+            (< pt q)
+            (= (layout-class (blk-instrs seq t)) 0)
+            (>= a 0)
+            (!= a e)
+            (>= c 0)
+            (!= c t))
+          (for [j (it.range 0 (- q pt))]
+            (let
+              [m : i64 (array-ref order (- (- q j) 1))]
+              (set! (array-ref order (- q j)) m)
+              (set! (array-ref pos m) (- q j))))
+          (set! (array-ref order pt) e)
+          (set! (array-ref pos e) pt))))))
+
+;; The block that block `bi` ends jumping to, else -1.
+(define (jump-dest
+  [lbls : (& lmap.Map)]
+  [seq : (& ir.CompilerIrBlockSeq)]
+  [bi : i64]) : i64
+  (let
+    [ins (blk-instrs seq bi)]
+    (match (& (array-ref ins.slots (- ins.len 1)))
+      [(Jump t) (lbl-of lbls t)]
+      [_ -1])))
 
 ;; Where an edge from layout position `q` enters block `t`, for the blocks laid
 ;; out at [s, e): 2 before them, 1 back among them, 4 at `e`, else 0.
