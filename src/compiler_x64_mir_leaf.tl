@@ -1689,18 +1689,121 @@
         (scan-addr regs da off)
         (bo.compiler-backend-type-size bases (& (ir-ty ety))))]
     [(BinOp _ op (Var x) (I64 c) aty)
-      (match op
-        [(Add)
-          ;; A 64-bit add only: a narrower one wraps, which an address does not.
-          (unless (wide-int-ty? (& (ir-ty aty))) (return (no-addr)))
-          (if (and
-            (>= (array-ref regs x) 0)
-            (not (array-ref da x).ok)
-            (imm32? c))
-            (MirAddr true (array-ref regs x) mo.mir-no-reg 0 c)
-            (no-addr))]
-        [_ (no-addr)])]
+      (let
+        [k : i64 (offset-of op c)]
+        ;; A 64-bit sum only: a narrower one wraps, which an address does not.
+        (if (and
+          (wide-int-ty? (& (ir-ty aty)))
+          (>= (array-ref regs x) 0)
+          (not (array-ref da x).ok)
+          (imm32? k))
+          (MirAddr true (array-ref regs x) mo.mir-no-reg 0 k)
+          (no-addr)))]
     [_ (no-addr)]))
+
+;; The displacement `x op c` adds to `x`: `c` for an add, `-c` for a sub, else
+;; one no imm32 holds.
+(define (offset-of [op : (& ir.CompilerIrBinOp)] [c : i64]) : i64
+  (match op
+    [(Add) c]
+    [(Sub) (pick (= c -9223372036854775808) c (- 0 c))]
+    [_ -9223372036854775808]))
+
+;; Where `t = x +/- c` at `j` sinks, or -1: just before its first use, when
+;; that is a Gep offset and nothing in between sets `x` or may write memory. As
+;; the text backend does before allocation, `x` then stays live into the
+;; access and `t` defers into its displacement instead of taking a register.
+(define (sink-at
+  [instrs : (& ir.CompilerIrInstrSeq)]
+  [j : i64]
+  [ids : (&mut ir.CompilerIrIdList)]) : i64
+  (match (& (array-ref instrs.slots j))
+    [(BinOp t op (Var x) (I64 c) aty)
+      (unless
+        (and (!= t x) (imm32? (offset-of op c)) (wide-int-ty? (& (ir-ty aty))))
+        (return -1))
+      (for [k
+        (it.range (+ j 1) (pick (< instrs.len (+ j 48)) instrs.len (+ j 48)))]
+        (let
+          [ins (& (array-ref instrs.slots k))]
+          [d : i64 (ir.compiler-ir-instr-dst ins)]
+          (set! ids.len 0)
+          (ir.compiler-ir-instr-use-var-ids-into! ins ids)
+          (when
+            (any? [u (it.range 0 ids.len)]
+              (= (array-ref ids.slots u) t))
+            (return
+              (match ins
+                [(Gep _ base (Var o) _)
+                  (pick (and (= o t) (> k (+ j 1)) (not (var-is? base t))) k -1)]
+                [_ -1])))
+          (unless
+            (and
+              (!= d x)
+              (!= d t)
+              (match ins
+                [(or (Gep _ _ _ _) (Load _ _ _) (BinOp _ _ _ _ _) (Cast _ _ _ _)
+                     (Bitcast _ _ _ _) (UnOp _ _ _ _) (Mov _ _ _)
+                     (BoundsCheck _ _ _))
+                  true]
+                [_ false]))
+            (return -1))))
+      -1]
+    [_ -1]))
+
+;; `blocks` with each offset add moved to its `sink-at`; empty when none moves.
+;; `m[j]` of a moved add is `-1 - at`, `m[at]` of its Gep `j + 1`, else 0.
+(define (sink-offset-adds [blocks : (& ir.CompilerIrBlockList)]) : ir.CompilerIrBlockList
+  (match blocks
+    [(Array seq)
+      (let
+        [ids : ir.CompilerIrIdList (ir.compiler-ir-id-list-new)]
+        [ms : (__tl_dyn-array (__tl_dyn-array i64))
+          (__tl_make-array (__tl_dyn-array i64) seq.len)]
+        [out : (__tl_dyn-array ir.CompilerIrBlock)
+          (__tl_make-array ir.CompilerIrBlock seq.len)]
+        [any : bool false]
+        (for [bi (it.range 0 seq.len)]
+          (let
+            [ins (blk-instrs seq bi)]
+            [m : (__tl_dyn-array i64) (__tl_make-array i64 ins.len)]
+            (for [j (it.range 0 ins.len)]
+              (let
+                [at : i64 (sink-at ins j (&mut ids))]
+                (when
+                  (>= at 0)
+                  (set! (array-ref m j) (- -1 at))
+                  (set! (array-ref m at) (+ j 1))
+                  (set! any true))))
+            (set! (array-ref ms bi) m)))
+        (unless
+          any
+          (return (ir.CompilerIrBlockList.Array (ir.CompilerIrBlockSeq out 0))))
+        (for [bi (it.range 0 seq.len)]
+          (match (& (array-ref seq.slots bi))
+            [(Block lbl ins)
+              (let
+                [m (& (array-ref ms bi))]
+                [slots : (__tl_dyn-array ir.CompilerIrInstr)
+                  (__tl_make-array ir.CompilerIrInstr ins.len)]
+                [w : i64 0]
+                (for [i (it.range 0 ins.len)]
+                  (for [s
+                    (array
+                      (- (array-ref m i) 1)
+                      (pick (>= (array-ref m i) 0) i -1))]
+                    (when
+                      (>= s 0)
+                      (set!
+                        (array-ref slots w)
+                        (ir.clone-compiler-ir-instr (& (array-ref ins.slots s))))
+                      (+= w 1))))
+                (set!
+                  (array-ref out bi)
+                  (ir.CompilerIrBlock.Block
+                    lbl
+                    (ir.CompilerIrInstrSeq slots ins.len))))]))
+        (ir.CompilerIrBlockList.Array (ir.CompilerIrBlockSeq out seq.len)))]))
 
 ;; Address uses of `d` in `ins`; -1 when `ins` may write a register in `r`
 ;; or is not a plain instruction. An address off no register (`r` 0) is off a
@@ -4460,6 +4563,20 @@
           (no-addr)))]
     [_ (no-addr)]))
 
+;; `k`, or past a deferred instruction at `k`, which emits nothing: an offset
+;; add sunk to its Gep (`sink-at`).
+(define (past-deferred
+  [ctx : (& LeafCtx)]
+  [instrs : (& ir.CompilerIrInstrSeq)]
+  [k : i64]) : i64
+  (if (and
+    (< k instrs.len)
+    (let
+      [d : i64 (ir.compiler-ir-instr-dst (& (array-ref instrs.slots k)))]
+      (and (>= d 0) (deferred? ctx d))))
+    (+ k 1)
+    k))
+
 ;; `t = load a; u = t op x; store a, u` with single-use t and u becomes one
 ;; memory-destination `op x, a`, as the legacy read-modify-write form; `t`
 ;; may be either operand of a commutative op. `x` may be `load b` between
@@ -4477,7 +4594,8 @@
   [addr : MirAddr]) : i64
   (let
     [w : i64 (ty-w lt)]
-    [k : i64 (+ load-ii 1)]
+    [k0 : i64 (past-deferred ctx instrs (+ load-ii 1))]
+    [k : i64 k0]
     ;; The `load x` before the op, if any.
     [xk : i64 -1]
     (when (>= (+ k 1) instrs.len) (return -1))
@@ -4488,7 +4606,7 @@
       [(Load _ _ _)
         (set! xk k)
         (+= k 1)]
-      [_ (when (> k (+ load-ii 1)) (return -1))])
+      [_ (when (> k k0) (return -1))])
     (when (>= (+ k 1) instrs.len) (return -1))
     (match (& (array-ref instrs.slots k))
       [(BinOp bdst op lhs rhs _)
@@ -4515,8 +4633,8 @@
                 (set! xr (array-ref ctx.regs d))
                 (set!
                   xa
-                  (if (> xk (+ load-ii 1))
-                    (gep-at ctx instrs (+ load-ii 1))
+                  (if (> xk k0)
+                    (gep-at ctx instrs k0)
                     (var-addr ctx p)))
                 (when
                   (or
@@ -4530,8 +4648,9 @@
                   (return -1))]
               [_ (return -1)]))
           (let
-            [sa : MirAddr (gep-at ctx instrs (+ k 1))]
-            (set! k (+ k (pick sa.ok 2 1)))
+            [g : i64 (past-deferred ctx instrs (+ k 1))]
+            [sa : MirAddr (gep-at ctx instrs g)]
+            (set! k (pick sa.ok (+ g 1) g))
             (when (>= k instrs.len) (return -1))
             (match (& (array-ref instrs.slots k))
               [(or (StorePtr sp sv sty) (StoreOwned sp sv sty))
@@ -8125,17 +8244,28 @@
         (-= left w)))
     p))
 
-(define (spill-reload? [st : mo.MirInstr] [ld : mo.MirInstr]) : bool
+(define (spill-load? [ld : mo.MirInstr]) : bool
   (and
-    (= (cast st.op : i64) mo.mir-op-store-r)
     (= (cast ld.op : i64) mo.mir-op-load)
-    (= (cast st.width : i64) 8)
     (= (cast ld.width : i64) 8)
-    (= (cast st.src1 : i64) r-rsp)
     (= (cast ld.src1 : i64) r-rsp)
-    (= (cast st.dst : i64) no-reg)
     (= (cast ld.src2 : i64) no-reg)
-    (= st.imm ld.imm)))
+    (< (cast ld.dst : i64) 16)))
+
+;; The register spill load `ld` reads its slot from when `h` stored it there
+;; or loaded it from there, else -1.
+(define (slot-holder [h : mo.MirInstr] [ld : mo.MirInstr]) : i64
+  (cond
+    [(!= h.imm ld.imm) -1]
+    [(spill-load? h) (cast h.dst : i64)]
+    [(and
+        (= (cast h.op : i64) mo.mir-op-store-r)
+        (= (cast h.width : i64) 8)
+        (= (cast h.src1 : i64) r-rsp)
+        (= (cast h.dst : i64) no-reg)
+        (< (cast h.src2 : i64) 16))
+      (cast h.src2 : i64)]
+    [else -1]))
 
 (define (find-const-reg [kmask : i64] [kval : (& (Array i64 16))] [imm : i64]) : i64
   (for [r (it.range 0 16)]
@@ -8150,23 +8280,39 @@
   [start : i64]
   [framed? : bool]
   [tails : (&mut TailEnds)]) : unit
-  ;; A reload of the spill slot just stored is the stored register: a copy,
-  ;; or nothing when it lands back in that register (dropped below).
+  ;; A spill reload of a slot a register still holds, having stored it there
+  ;; or loaded it from there with only loads and register arithmetic since, is
+  ;; that register: a copy, or nothing when it lands back in it (dropped below).
+  ;; %rsp holds still in between.
   (for [i (it.range (+ start 1) (pick framed? b.instrs.len 0))]
     (let
-      [st : mo.MirInstr (array-ref b.instrs.slots (- i 1))]
-      (when
-        (spill-reload? st (array-ref b.instrs.slots i))
-        (set!
-          (array-ref b.instrs.slots i)
-          (mk-ins
-            mo.mir-op-mov-rr
-            8
-            (cast (array-ref b.instrs.slots i).dst : i64)
-            (cast st.src2 : i64)
-            0
-            0
-            0)))))
+      [ld : mo.MirInstr (array-ref b.instrs.slots i)]
+      [wr : i64 (shl 1 r-rsp)]
+      [p : i64 (- i 1)]
+      (while (and (spill-load? ld) (>= p start) (> p (- i 5)))
+        (let
+          [h : mo.MirInstr (array-ref b.instrs.slots p)]
+          [r : i64 (slot-holder h ld)]
+          [op : i64 (cast h.op : i64)]
+          (when
+            (and (>= r 0) (= (bit-and wr (shl 1 r)) 0))
+            (set!
+              (array-ref b.instrs.slots i)
+              (mk-ins mo.mir-op-mov-rr 8 (cast ld.dst : i64) r 0 0 0))
+            (break))
+          (unless
+            (and
+              (< (cast h.dst : i64) 16)
+              (!= (cast h.dst : i64) r-rsp)
+              (or
+                (= op mo.mir-op-load)
+                (= op mo.mir-op-lea-idx)
+                (= op mo.mir-op-mov-rr)
+                (= op mo.mir-op-alu-rr)
+                (= op mo.mir-op-alu-ri)))
+            (break))
+          (set! wr (bit-or wr (shl 1 (cast h.dst : i64))))
+          (-= p 1)))))
   (let
     [end : i64 b.instrs.len]
     [wp : i64 start]
@@ -10714,7 +10860,7 @@
   [cur-scc : i64]
   [framed? : bool]) : opt64.Option
   (match func
-    [(Function fname params ret-ty orig-vars orig-blocks _ cold?)
+    [(Function fname params ret-ty orig-vars orig-blocks fabi cold?)
       (let
         [compact? : bool
           (match (& orig-blocks)
@@ -10727,13 +10873,30 @@
                 cold?)])]
         (if (bs.compiler-backend-state-scalar-registers-enabled? st)
           (let
+            [sunk : ir.CompilerIrBlockList (sink-offset-adds orig-blocks)]
+            [moved? : bool
+              (match (& sunk)
+                [(Array sseq) (> sseq.len 0)])]
+            [sfn : ir.CompilerIrFunction
+              (ir.CompilerIrFunction.Function
+                fname
+                (ir.clone-compiler-ir-param-seq params)
+                ret-ty
+                orig-vars
+                sunk
+                (ir.clone-compiler-ir-function-abi fabi)
+                cold?)]
+            [pf
+              (if moved?
+                (& sfn)
+                func)]
             [o2p : O2Plan
               (plan-o2
                 bases
                 tp.abi
                 st
                 pi
-                func
+                pf
                 framed?
                 (and
                   framed?
@@ -10755,9 +10918,12 @@
               o2p.asgn
               (& o2p.color)
               o2p.vars
-              (if framed?
-                (& o2p.blocks)
-                orig-blocks)
+              (cond
+                [framed? (& o2p.blocks)]
+                [moved?
+                  (match pf
+                    [(Function _ _ _ _ sblocks _ _) sblocks])]
+                [else orig-blocks])
               sym
               spans
               span-index
