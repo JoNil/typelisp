@@ -128002,6 +128002,13 @@
   [state : TcMacroState]
   [module-id : i64]
   [qualifier-id : i64]
+  [value : i64]) : unit
+  (macro-alias-cache-put-record! state module-id qualifier-id value false))
+
+(define (macro-alias-cache-put-record!
+  [state : TcMacroState]
+  [module-id : i64]
+  [qualifier-id : i64]
   [value : i64]
   [record-prefix? : bool]) : unit
   (let
@@ -128145,7 +128152,7 @@
           [(Some alias)
             (if (>= (* (tc-macro-import-index-control state 0) 2) 16384)
               (tc-macro-import-index-control-set! state 6 0)
-              (macro-alias-cache-put!
+              (macro-alias-cache-put-record!
                 state
                 cur-module-id
                 alias
@@ -128298,8 +128305,7 @@
                         state
                         cur-module-id
                         (array-ref aliases (+ base 1))
-                        (array-ref aliases (+ base 2))
-                        false))
+                        (array-ref aliases (+ base 2))))
                     cur-module-id]
                   [else cur-module-id]))
               (macro-imported-macro-alias-replay-at!
@@ -128459,7 +128465,7 @@
   [current-module-id : i64]
   [qualifier-id : i64]
   [target-id : i64]) : TcMaybeNameId
-  (macro-alias-cache-put! state current-module-id qualifier-id target-id false)
+  (macro-alias-cache-put! state current-module-id qualifier-id target-id)
   (Some target-id))
 
 (define (macro-import-alias-target-cached-id
@@ -128534,16 +128540,14 @@
                         state
                         current-module-id
                         qualifier-id
-                        -1
-                        false)
+                        -1)
                       (No))
                     (begin
                       (macro-alias-cache-put!
                         state
                         current-module-id
                         qualifier-id
-                        -3
-                        false)
+                        -3)
                       (Some cached)))]))])]
       [(< cached 0) (No)]
       [else (Some cached)])))

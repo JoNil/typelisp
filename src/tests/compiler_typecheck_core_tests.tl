@@ -10972,8 +10972,7 @@
               state
               (+ module-id 100000)
               (+ slot 200000)
-              1
-              false))
+              1))
           (let
             [_event-module : i64
               (tc_core.macro-alias-cache-index-at!
@@ -11383,13 +11382,10 @@
     [module-id : i64 16384]
     [_ensure : unit (tc_core.macro-alias-cache-ensure! state)]
     ;; These qualifiers share bucket 16382 and fill slots 16382, 16383, 0.
-    [_p1 : unit (tc_core.macro-alias-cache-put! state module-id 16382 -1 false)]
-    [_p2 : unit
-      (tc_core.macro-alias-cache-put! state module-id 32766 222 false)]
-    [_p3 : unit
-      (tc_core.macro-alias-cache-put! state module-id 49150 333 false)]
-    [_update : unit
-      (tc_core.macro-alias-cache-put! state module-id 16382 111 false)]
+    [_p1 : unit (tc_core.macro-alias-cache-put! state module-id 16382 -1)]
+    [_p2 : unit (tc_core.macro-alias-cache-put! state module-id 32766 222)]
+    [_p3 : unit (tc_core.macro-alias-cache-put! state module-id 49150 333)]
+    [_update : unit (tc_core.macro-alias-cache-put! state module-id 16382 111)]
     (test.assert-true
       (and
         (= (tc_core.macro-alias-cache-get state module-id 16382) 111)
@@ -13358,9 +13354,9 @@
         (tc_core.macro-hygiene-env-root-finish! state-b))
       ;; Interleave the large lazy import and surface memo tables.
       (tc_core.macro-alias-cache-ensure! state-a)
-      (tc_core.macro-alias-cache-put! state-a module-id-a name-id-a 302 false)
+      (tc_core.macro-alias-cache-put! state-a module-id-a name-id-a 302)
       (tc_core.macro-alias-cache-ensure! state-b)
-      (tc_core.macro-alias-cache-put! state-b module-id-b name-id-b 402 false)
+      (tc_core.macro-alias-cache-put! state-b module-id-b name-id-b 402)
       (tc_core.macro-surface-call-decl-cache-ensure! state-a)
       (tc_core.macro-surface-call-decl-cache-put! state-a 501 601 (& (No)))
       (tc_core.macro-surface-call-decl-cache-ensure! state-b)
