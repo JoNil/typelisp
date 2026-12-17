@@ -50605,7 +50605,7 @@
     (unsafe
       (if (=
         (array-length (deref data).index-slots)
-        tc-lazy-import-stub-capacity)
+        (* tc-lazy-import-stub-capacity 3))
         unit
         (let
           [owner : i64 (deref data).owner-arena]
@@ -50626,7 +50626,7 @@
               (__tl_make-array bool tc-lazy-import-stub-capacity))
             (set!
               (deref data).index-slots
-              (__tl_make-array i64 tc-lazy-import-stub-capacity))
+              (__tl_make-array i64 (* tc-lazy-import-stub-capacity 3)))
             (set!
               (deref data).alias-slots
               (__tl_make-array i64 tc-lazy-import-stub-capacity))
@@ -50638,11 +50638,9 @@
   (tc-lazy-import-stub-storage-ensure-for-state!
     (tc-job-state-lazy-import state)))
 
-;; Return either the matching record-index slot or the first empty slot. Slots
-;; store record index + 1, so reset can clear the index without touching the
-;; record arrays. Key equality is checked against those existing arrays.
-;; Lookups read the arrays through the state cell instead of copying the
-;; whole state record on every query.
+;; Return either the matching slot or the first empty slot. Slots store
+;; interleaved `(module-id + 1, alias-id, target-id)` triples so lookups hit
+;; one cache line instead of chasing three separate record arrays.
 (define (tc-lazy-import-stub-index-slot-for-data
   [data : (Ptr TcLazyImportStateData)]
   [importer-module-id : i64]
@@ -50651,12 +50649,7 @@
     [index-slots : (__tl_dyn-array i64)
       (unsafe
         (deref data).index-slots)]
-    [module-ids : (__tl_dyn-array i64)
-      (unsafe
-        (deref data).module-ids)]
-    [alias-ids : (__tl_dyn-array i64)
-      (unsafe
-        (deref data).alias-ids)]
+    [module-key : i64 (+ importer-module-id 1)]
     [cursor : i64
       (bit-and
         (+ (* importer-module-id 2654435761) (* alias-id 40503))
@@ -50666,24 +50659,21 @@
     [done : bool false]
     (while (and (not done) (< probes tc-lazy-import-stub-capacity))
       (let
-        [entry : i64 (array-ref index-slots cursor)]
-        (if (= entry 0)
+        [base : i64 (* cursor 3)]
+        [entry : i64 (array-ref index-slots base)]
+        (if (or
+          (= entry 0)
+          (and
+            (= entry module-key)
+            (= (array-ref index-slots (+ base 1)) alias-id)))
           (begin
             (set! out cursor)
             (set! done true))
-          (let
-            [record-index : i64 (- entry 1)]
-            (if (and
-              (= (array-ref module-ids record-index) importer-module-id)
-              (= (array-ref alias-ids record-index) alias-id))
-              (begin
-                (set! out cursor)
-                (set! done true))
-              (begin
-                (set!
-                  cursor
-                  (bit-and (+ cursor 1) (- tc-lazy-import-stub-capacity 1)))
-                (+= probes 1)))))))
+          (begin
+            (set!
+              cursor
+              (bit-and (+ cursor 1) (- tc-lazy-import-stub-capacity 1)))
+            (+= probes 1)))))
     out))
 
 ;; Alias-only counterpart of the slot above for the alias-wide lookups: a slot
@@ -50730,7 +50720,7 @@
       (unsafe
         (deref data).alias-slots)]
     (for [slot (iterator.range 0 tc-lazy-import-stub-capacity)]
-      (set! (array-ref slots slot) 0)
+      (set! (array-ref slots (* slot 3)) 0)
       (set! (array-ref alias-slots slot) 0))))
 
 (define (tc-lazy-import-stubs-reset-for-state! [state : TcMacroState]) : unit
@@ -50820,66 +50810,71 @@
     [data : (MutPtr TcLazyImportStateData)
       (tc-lazy-import-state-ptr lazy-state)]
     (unsafe
-      (tc-top-env-resolution-inputs-changed!)
-      (macro-alias-index-invalidate! macro-state)
-      (if (< (deref data).record-count tc-lazy-import-stub-capacity)
-        (let
-          [index : i64 (deref data).record-count]
-          (set! (array-ref (deref data).module-ids index) importer-module-id)
-          (set! (array-ref (deref data).alias-ids index) alias-id)
-          (set! (array-ref (deref data).target-ids index) target-module-id)
-          (set! (array-ref (deref data).summary-backed index) summary-backed)
+      (let
+        [can-patch? : bool
+          (and
+            (< (deref data).record-count tc-lazy-import-stub-capacity)
+            (>= target-module-id 0)
+            (macro-alias-cache-patchable? job-state))]
+        [replaced-stub? : bool false]
+        (tc-top-env-resolution-inputs-changed!)
+        (when
+          (< (deref data).record-count tc-lazy-import-stub-capacity)
           (let
-            [state : TcLazyImportState lazy-state]
-            [record-index : i64 index]
-            [data : (Ptr TcLazyImportStateData)
-              (tc-lazy-import-state-view state)]
-            [index-slots : (__tl_dyn-array i64)
-              (unsafe
-                (deref data).index-slots)]
-            [alias-slots : (__tl_dyn-array i64)
-              (unsafe
-                (deref data).alias-slots)]
+            [index : i64 (deref data).record-count]
+            [view : (Ptr TcLazyImportStateData)
+              (ptr-cast data : (Ptr TcLazyImportStateData))]
+            [index-slots : (__tl_dyn-array i64) (deref data).index-slots]
+            [alias-slots : (__tl_dyn-array i64) (deref data).alias-slots]
             [slot : i64
               (tc-lazy-import-stub-index-slot-for-data
-                data
+                view
                 importer-module-id
                 alias-id)]
             [alias-slot : i64
-              (tc-lazy-import-alias-slot-for-data data alias-id)]
-            (if (< alias-slot 0)
-              unit
-              (begin
-                (set!
-                  (array-ref
-                    (unsafe
-                      (deref data).alias-previous)
-                    record-index)
-                  (array-ref alias-slots alias-slot))
-                (set! (array-ref alias-slots alias-slot) (+ record-index 1))))
+              (tc-lazy-import-alias-slot-for-data view alias-id)]
+            (set! (array-ref (deref data).module-ids index) importer-module-id)
+            (set! (array-ref (deref data).alias-ids index) alias-id)
+            (set! (array-ref (deref data).target-ids index) target-module-id)
+            (set! (array-ref (deref data).summary-backed index) summary-backed)
+            (when
+              (>= alias-slot 0)
+              (set!
+                (array-ref (deref data).alias-previous index)
+                (array-ref alias-slots alias-slot))
+              (set! (array-ref alias-slots alias-slot) (+ index 1)))
             (if (< slot 0)
-              unit
+              (set! replaced-stub? true)
               (let
-                [entry : i64 (array-ref index-slots slot)]
-                (if (or
-                  (= entry 0)
-                  (!= target-module-id alias-id)
-                  (=
-                    (array-ref
-                      (unsafe
-                        (deref data).target-ids)
-                      (- entry 1))
-                    alias-id))
-                  (set! (array-ref index-slots slot) (+ record-index 1))
-                  unit))))
-          (set! (deref data).record-count (+ index 1)))
-        unit)
-      (if summary-backed
-        (set!
-          (deref data).summary-backed-count
-          (+ (deref data).summary-backed-count 1))
-        unit)
-      (tc-job-state-reset-derived-caches! job-state))))
+                [base : i64 (* slot 3)]
+                (if (= (array-ref index-slots base) 0)
+                  (begin
+                    (set! (array-ref index-slots base) (+ importer-module-id 1))
+                    (set! (array-ref index-slots (+ base 1)) alias-id)
+                    (set! (array-ref index-slots (+ base 2)) target-module-id))
+                  (let
+                    [prev : i64 (array-ref index-slots (+ base 2))]
+                    (when
+                      (or (!= target-module-id alias-id) (= prev alias-id))
+                      (when
+                        (and (!= prev alias-id) (!= prev target-module-id))
+                        (set! replaced-stub? true))
+                      (set! (array-ref index-slots (+ base 2)) target-module-id))))))
+            (set! (deref data).record-count (+ index 1))))
+        (if (and can-patch? (not replaced-stub?))
+          (macro-alias-cache-patch-stub!
+            macro-state
+            importer-module-id
+            alias-id
+            target-module-id
+            (deref data).record-count)
+          (macro-alias-index-invalidate! macro-state))
+        (when
+          summary-backed
+          (set!
+            (deref data).summary-backed-count
+            (+ (deref data).summary-backed-count 1)))
+        (tc-job-state-reset-derived-caches! job-state)))))
 
 (define (tc-lazy-import-stub-target-indexed-for-state
   [state : TcMacroState]
@@ -50894,18 +50889,13 @@
     (if (< slot 0)
       (No)
       (let
-        [entry : i64
-          (array-ref
-            (unsafe
-              (deref data).index-slots)
-            slot)]
-        (if (= entry 0)
+        [index-slots : (__tl_dyn-array i64)
+          (unsafe
+            (deref data).index-slots)]
+        [base : i64 (* slot 3)]
+        (if (= (array-ref index-slots base) 0)
           (No)
-          (Some
-            (array-ref
-              (unsafe
-                (deref data).target-ids)
-              (- entry 1))))))))
+          (Some (array-ref index-slots (+ base 2))))))))
 
 (define (tc-lazy-import-stub-target-id-for-state
   [state : TcMacroState]
@@ -127787,6 +127777,8 @@
   ;; first control-15 prefix events, four words each: slot, module key,
   ;; qualifier key, value.
   (alias-prefix-snapshot (__tl_dyn-array i64))
+  ;; Occupied slot indices in alias-entries (at most half-load 8192) for O(count) clear.
+  (alias-used-slots (__tl_dyn-array i32))
   ;; Scalar slots, kept in shared storage so nested index builders can update
   ;; them without a process-global selector or copying the state carrier.
   ;; 0..10 alias;
@@ -127812,6 +127804,7 @@
       (TcMacroImportIndexStateData
         (__tl_make-array i64 0)
         (__tl_make-array i64 0)
+        (__tl_make-array i32 0)
         control))))
 
 (defmacro (tc-macro-import-index-control [state : Expr] [index : Expr]) : Expr
@@ -127844,32 +127837,6 @@
             : (Ptr (__tl_dyn-array i64)))))
       index)
     value))
-
-(defmacro (tc-macro-import-index-array [state : Expr] [field : Expr]) : Expr
-  (match field
-    [(comptime.Expr.Var name)
-      (match name
-        ["field"
-          `(unsafe
-            (ptr-read
-              (int->ptr
-                (cast (tc-macro-import-index-state-address ,state) : u64)
-                : (Ptr (__tl_dyn-array i64)))))]
-        [(or "alias-entries" "alias-prefix-snapshot")
-          `(unsafe
-            (ptr-read
-              (ptr-cast
-                (ptr-offset
-                  (int->ptr
-                    (cast (tc-macro-import-index-state-address ,state) : u64)
-                    : (Ptr u8))
-                  (comptime
-                    (offset-of (type TcMacroImportIndexStateData) ,field)))
-                : (Ptr (__tl_dyn-array i64)))))]
-        [_
-          (comptime.comptime-error
-            (comptime.string-append "unknown macro import index array: " name))])]
-    [_ (comptime.comptime-error "macro import index expects a field name")]))
 
 (define (macro-decl-list-slots-data-addr [decls : (& decls ast.AstDeclList)]) : i64
   (cast
@@ -127929,7 +127896,8 @@
         (= (array-length (deref data).alias-entries) 0)
         (in-arena
           (arena.from-raw-handle (tc-macro-state-owner-arena state))
-          (set! (deref data).alias-entries (__tl_make-array i64 (* 16384 3))))))))
+          (set! (deref data).alias-entries (__tl_make-array i64 (* 16384 3)))
+          (set! (deref data).alias-used-slots (__tl_make-array-uninit i32 8192)))))))
 
 (define (macro-alias-cache-ensure! [state : TcMacroState]) : unit
   (let
@@ -127951,8 +127919,10 @@
         (macro-alias-cache-storage-ensure! state)
         (let
           [entries : (__tl_dyn-array i64) (deref data).alias-entries]
-          (for [slot (iterator.range 0 16384)]
-            (set! (array-ref entries (* slot 3)) 0)))
+          [used : (__tl_dyn-array i32) (deref data).alias-used-slots]
+          [used-count : i64 (array-ref (deref data).control 0)]
+          (for [i (iterator.range 0 used-count)]
+            (set! (array-ref entries (* (cast (array-ref used i) : i64) 3)) 0)))
         (set! (array-ref (deref data).control 0) 0)
         (set! (array-ref (deref data).control 1) table-id)
         (set! (array-ref (deref data).control 2) reset-generation)
@@ -127963,7 +127933,7 @@
         (set! (array-ref (deref data).control 11) 0)))))
 
 (define (macro-alias-cache-bucket [module-id : i64] [qualifier-id : i64]) : i64
-  (bit-and (+ (* module-id 2654435761) qualifier-id) 16383))
+  (bit-and (+ (* module-id 2654435761) (* qualifier-id 40503)) 16383))
 
 ;; Returns the cached value for `(module-id, qualifier-id)`, or -2 when absent.
 (define (macro-alias-cache-get
@@ -127972,7 +127942,8 @@
   [qualifier-id : i64]) : i64
   (let
     [entries : (__tl_dyn-array i64)
-      (tc-macro-import-index-array state alias-entries)]
+      (unsafe
+        (deref (tc-macro-import-index-state-view state)).alias-entries)]
     [cursor : i64 (macro-alias-cache-bucket module-id qualifier-id)]
     [module-key : i64 (+ module-id 1)]
     [qualifier-key : i64 (+ qualifier-id 1)]
@@ -128012,81 +127983,75 @@
   [value : i64]
   [record-prefix? : bool]) : unit
   (let
-    [count : i64 (tc-macro-import-index-control state 0)]
-    (if (>= (* count 2) 16384)
-      unit
+    [data : (MutPtr TcMacroImportIndexStateData)
+      (tc-macro-import-index-state-ptr state)]
+    (unsafe
       (let
-        [entries : (__tl_dyn-array i64)
-          (tc-macro-import-index-array state alias-entries)]
-        [cursor : i64 (macro-alias-cache-bucket module-id qualifier-id)]
-        [module-key : i64 (+ module-id 1)]
-        [qualifier-key : i64 (+ qualifier-id 1)]
-        [steps : i64 0]
-        [done : bool false]
-        (while (if done
-          false
-          (< steps 16384))
+        [control : (__tl_dyn-array i64) (deref data).control]
+        [count : i64 (array-ref control 0)]
+        (when
+          (< (* count 2) 16384)
           (let
-            [base : i64 (* cursor 3)]
-            [slot : i64 (array-ref entries base)]
-            (if (= slot 0)
-              (begin
-                (set! (array-ref entries base) module-key)
-                (set! (array-ref entries (+ base 1)) qualifier-key)
-                (set! (array-ref entries (+ base 2)) value)
-                (when
-                  record-prefix?
-                  (let
-                    [snapshot : (__tl_dyn-array i64)
-                      (tc-macro-import-index-array state alias-prefix-snapshot)]
-                    [snap-count : i64 (tc-macro-import-index-control state 16)]
-                    (set! (array-ref snapshot (* snap-count 4)) cursor)
+            [entries : (__tl_dyn-array i64) (deref data).alias-entries]
+            [cursor : i64 (macro-alias-cache-bucket module-id qualifier-id)]
+            [module-key : i64 (+ module-id 1)]
+            [qualifier-key : i64 (+ qualifier-id 1)]
+            [steps : i64 0]
+            [done : bool false]
+            (while (and (not done) (< steps 16384))
+              (let
+                [base : i64 (* cursor 3)]
+                [slot : i64 (array-ref entries base)]
+                (if (= slot 0)
+                  (begin
+                    (set! (array-ref entries base) module-key)
+                    (set! (array-ref entries (+ base 1)) qualifier-key)
+                    (set! (array-ref entries (+ base 2)) value)
                     (set!
-                      (array-ref snapshot (+ (* snap-count 4) 1))
-                      module-key)
-                    (set!
-                      (array-ref snapshot (+ (* snap-count 4) 2))
-                      qualifier-key)
-                    (set! (array-ref snapshot (+ (* snap-count 4) 3)) value)
-                    (tc-macro-import-index-control-set!
-                      state
-                      16
-                      (+ snap-count 1))))
-                (tc-macro-import-index-control-set! state 0 (+ count 1))
-                (set! done true))
-              (if (and
-                (= slot module-key)
-                (= (array-ref entries (+ base 1)) qualifier-key))
-                (begin
-                  (let
-                    [existing : i64 (array-ref entries (+ base 2))]
-                    (if (and
-                      (or (= value -3) (>= value 0))
-                      (or (< existing 0) (= existing qualifier-id))
-                      (!= value existing))
-                      (begin
-                        (set! (array-ref entries (+ base 2)) value)
+                      (array-ref (deref data).alias-used-slots count)
+                      (cast cursor : i32))
+                    (when
+                      record-prefix?
+                      (let
+                        [snapshot : (__tl_dyn-array i64)
+                          (deref data).alias-prefix-snapshot]
+                        [snap-count : i64 (array-ref control 16)]
+                        [sb : i64 (* snap-count 4)]
+                        (set! (array-ref snapshot sb) cursor)
+                        (set! (array-ref snapshot (+ sb 1)) module-key)
+                        (set! (array-ref snapshot (+ sb 2)) qualifier-key)
+                        (set! (array-ref snapshot (+ sb 3)) value)
+                        (set! (array-ref control 16) (+ snap-count 1))))
+                    (set! (array-ref control 0) (+ count 1))
+                    (set! done true))
+                  (if (and
+                    (= slot module-key)
+                    (= (array-ref entries (+ base 1)) qualifier-key))
+                    (begin
+                      (let
+                        [existing : i64 (array-ref entries (+ base 2))]
                         (when
-                          record-prefix?
-                          (let
-                            [snapshot : (__tl_dyn-array i64)
-                              (tc-macro-import-index-array
-                                state
-                                alias-prefix-snapshot)]
-                            [snap-count : i64
-                              (tc-macro-import-index-control state 16)]
-                            (for [entry (iterator.range 0 snap-count)]
-                              (when
-                                (= (array-ref snapshot (* entry 4)) cursor)
-                                (set!
-                                  (array-ref snapshot (+ (* entry 4) 3))
-                                  value))))))
-                      unit))
-                  (set! done true))
-                (begin
-                  (set! cursor (bit-and (+ cursor 1) 16383))
-                  (+= steps 1))))))
-        unit))))
+                          (and
+                            (or (= value -3) (>= value 0))
+                            (or (< existing 0) (= existing qualifier-id))
+                            (!= value existing))
+                          (set! (array-ref entries (+ base 2)) value)
+                          (when
+                            record-prefix?
+                            (let
+                              [snapshot : (__tl_dyn-array i64)
+                                (deref data).alias-prefix-snapshot]
+                              [snap-count : i64 (array-ref control 16)]
+                              (for [entry (iterator.range 0 snap-count)]
+                                (when
+                                  (= (array-ref snapshot (* entry 4)) cursor)
+                                  (set!
+                                    (array-ref snapshot (+ (* entry 4) 3))
+                                    value)))))))
+                      (set! done true))
+                    (begin
+                      (set! cursor (bit-and (+ cursor 1) 16383))
+                      (+= steps 1))))))))))))
 
 (defenum MacroAliasReplay
   (IndexModuleAliases)
@@ -128340,81 +128305,75 @@
   [prefix-event-count : i64]
   [stub-count : i64]) : i64
   (let
-    [events : i64 (tc-macro-import-index-control state 15)]
     [data : (MutPtr TcMacroImportIndexStateData)
       (tc-macro-import-index-state-ptr state)]
     (unsafe
-      (when
-        (= (array-length (deref data).alias-prefix-snapshot) 0)
-        (in-arena
-          (arena.from-raw-handle (tc-macro-state-owner-arena state))
-          (set!
-            (deref data).alias-prefix-snapshot
-            (__tl_make-array i64 (* 8192 4))))))
-    (if (or
-      (<= events 0)
-      (> events prefix-event-count)
-      (!= (tc-macro-import-index-control state 20) view-address)
-      (!= (tc-macro-import-index-control state 14) stub-count)
-      (!=
-        (tc-macro-import-index-control state 1)
-        (tc-macro-state-source-name-table-id state))
-      (!=
-        (tc-macro-import-index-control state 2)
-        (tc-macro-state-source-name-reset-generation state)))
-      (begin
-        (tc-macro-import-index-control-set! state 15 -1)
-        (tc-macro-import-index-control-set! state 16 0)
-        0)
       (let
-        [snapshot : (__tl_dyn-array i64)
-          (tc-macro-import-index-array state alias-prefix-snapshot)]
-        [entries : (__tl_dyn-array i64)
-          (tc-macro-import-index-array state alias-entries)]
-        [entry-count : i64 (tc-macro-import-index-control state 16)]
-        (for [entry (iterator.range 0 entry-count)]
+        [control : (__tl_dyn-array i64) (deref data).control]
+        [events : i64 (array-ref control 15)]
+        (when
+          (= (array-length (deref data).alias-prefix-snapshot) 0)
+          (in-arena
+            (arena.from-raw-handle (tc-macro-state-owner-arena state))
+            (set!
+              (deref data).alias-prefix-snapshot
+              (__tl_make-array i64 (* 8192 4)))))
+        (if (or
+          (<= events 0)
+          (> events prefix-event-count)
+          (!= (array-ref control 20) view-address)
+          (!= (array-ref control 14) stub-count)
+          (!= (array-ref control 1) (tc-macro-state-source-name-table-id state))
+          (!=
+            (array-ref control 2)
+            (tc-macro-state-source-name-reset-generation state)))
+          (begin
+            (set! (array-ref control 15) -1)
+            (set! (array-ref control 16) 0)
+            0)
           (let
-            [slot : i64 (array-ref snapshot (* entry 4))]
-            [base : i64 (* slot 3)]
-            (set!
-              (array-ref entries base)
-              (array-ref snapshot (+ (* entry 4) 1)))
-            (set!
-              (array-ref entries (+ base 1))
-              (array-ref snapshot (+ (* entry 4) 2)))
-            (set!
-              (array-ref entries (+ base 2))
-              (array-ref snapshot (+ (* entry 4) 3)))))
-        (tc-macro-import-index-control-set!
-          state
-          0
-          (tc-macro-import-index-control state 17))
-        (tc-macro-import-index-control-set!
-          state
-          6
-          (tc-macro-import-index-control state 18))
-        events))))
+            [snapshot : (__tl_dyn-array i64) (deref data).alias-prefix-snapshot]
+            [entries : (__tl_dyn-array i64) (deref data).alias-entries]
+            [used : (__tl_dyn-array i32) (deref data).alias-used-slots]
+            [old-count : i64 (array-ref control 0)]
+            [entry-count : i64 (array-ref control 16)]
+            (for [i (iterator.range 0 old-count)]
+              (set! (array-ref entries (* (cast (array-ref used i) : i64) 3)) 0))
+            (for [entry (iterator.range 0 entry-count)]
+              (let
+                [sb : i64 (* entry 4)]
+                [slot : i64 (array-ref snapshot sb)]
+                [base : i64 (* slot 3)]
+                (set! (array-ref used entry) (cast slot : i32))
+                (set! (array-ref entries base) (array-ref snapshot (+ sb 1)))
+                (set!
+                  (array-ref entries (+ base 1))
+                  (array-ref snapshot (+ sb 2)))
+                (set!
+                  (array-ref entries (+ base 2))
+                  (array-ref snapshot (+ sb 3)))))
+            (set! (array-ref control 0) (array-ref control 17))
+            (set! (array-ref control 6) (array-ref control 18))
+            events))))))
 
 (define (macro-alias-prefix-snapshot-record!
   [state : TcMacroState]
   [view-address : i64]
   [prefix-event-count : i64]
   [cur-module-id : i64]) : unit
-  (unless
-    (and
-      (= (tc-macro-import-index-control state 15) prefix-event-count)
-      (= (tc-macro-import-index-control state 20) view-address))
-    (tc-macro-import-index-control-set! state 15 prefix-event-count)
-    (tc-macro-import-index-control-set!
-      state
-      17
-      (tc-macro-import-index-control state 0))
-    (tc-macro-import-index-control-set!
-      state
-      18
-      (tc-macro-import-index-control state 6))
-    (tc-macro-import-index-control-set! state 19 cur-module-id)
-    (tc-macro-import-index-control-set! state 20 view-address)))
+  (let
+    [control : (__tl_dyn-array i64)
+      (unsafe
+        (deref (tc-macro-import-index-state-ptr state)).control)]
+    (unless
+      (and
+        (= (array-ref control 15) prefix-event-count)
+        (= (array-ref control 20) view-address))
+      (set! (array-ref control 15) prefix-event-count)
+      (set! (array-ref control 17) (array-ref control 0))
+      (set! (array-ref control 18) (array-ref control 6))
+      (set! (array-ref control 19) cur-module-id)
+      (set! (array-ref control 20) view-address))))
 
 ;; The table belongs to this macro state, not to a segment or a declaration
 ;; generation. Source identity and the exact view/splice stamp protect both
@@ -128426,33 +128385,112 @@
   (let
     [state : TcMacroState (tc-job-state-macro-state job-state)]
     [address : i64 (tc-job-state-macro-program-view-address job-state)]
+    [control : (__tl_dyn-array i64)
+      (unsafe
+        (deref (tc-macro-import-index-state-ptr state)).control)]
     (and
       (> address 0)
-      (= (tc-macro-import-index-control state 3) 1)
+      (= (array-ref control 3) 1)
       (=
-        (tc-macro-import-index-control state 4)
+        (array-ref control 4)
         (if (= splice-delta 0)
           1
           0))
-      (= (tc-macro-import-index-control state 5) 1)
+      (= (array-ref control 5) 1)
+      (= (array-ref control 1) (tc-macro-state-source-name-table-id state))
       (=
-        (tc-macro-import-index-control state 1)
-        (tc-macro-state-source-name-table-id state))
-      (=
-        (tc-macro-import-index-control state 2)
+        (array-ref control 2)
         (tc-macro-state-source-name-reset-generation state))
-      (= (tc-macro-import-index-control state 11) address)
+      (= (array-ref control 11) address)
       (=
-        (+ (tc-macro-import-index-control state 12) splice-delta)
+        (+ (array-ref control 12) splice-delta)
         (__tl-project-field
           (macro-segmented-program-view-data address)
           generation))
-      (=
-        (tc-macro-import-index-control state 13)
-        tc-top-env-resolution-generation)
-      (=
-        (tc-macro-import-index-control state 14)
-        (tc-lazy-import-stub-count-for-state state)))))
+      (= (array-ref control 13) tc-top-env-resolution-generation)
+      (= (array-ref control 14) (tc-lazy-import-stub-count-for-state state)))))
+
+(define (macro-alias-cache-patchable? [job : TcJobState]) : bool
+  (let
+    [st (tc-job-state-macro-state job)]
+    (and
+      (> (tc-macro-state-slot-address st tc-macro-state-slot-import-index) 0)
+      (macro-alias-cache-segmented-current? job 0)
+      (= (tc-macro-import-index-control st 6) 1)
+      (< (* (tc-macro-import-index-control st 0) 2) 16384))))
+
+(define (macro-alias-cache-patch-stub!
+  [st : TcMacroState]
+  [mod-id : i64]
+  [alias-id : i64]
+  [target-id : i64]
+  [stub-count : i64]) : unit
+  (macro-alias-cache-put!
+    st
+    mod-id
+    alias-id
+    (if (= target-id alias-id)
+      -3
+      target-id))
+  (tc-macro-import-index-control-set! st 13 tc-top-env-resolution-generation)
+  (tc-macro-import-index-control-set! st 14 stub-count))
+
+(define (macro-alias-cache-marker-patch
+  [job : TcJobState]
+  [expanded : (& ast.AstDeclList)]
+  [mod-id : i64]) : (Tuple i64 i64)
+  (let
+    [st (tc-job-state-macro-state job)]
+    (if (and
+      (macro-alias-cache-patchable? job)
+      (< (tc-macro-import-index-control st 14) tc-lazy-import-stub-capacity))
+      (match (ast.ast-decl-list-ref-borrowed expanded 0)
+        [(Import _ (Spec (Module) _ (Some tgt) (Some alias) _))
+          (if (and
+            (!= alias cbi.compiler-builtin-id-fix-empty)
+            (>= tgt 0)
+            (match (macro-segmented-program-current-decl job)
+              [(Import _ (Spec (Macro _) _ _ (Some prev) _)) (= prev alias)]
+              [_ false])
+            (let
+              [c (macro-alias-cache-get st mod-id alias)]
+              (or (< c 0) (= c alias) (= c tgt)))
+            (match (tc-lazy-import-stub-target-indexed-for-state
+              st
+              mod-id
+              alias)
+              [(Some prev) (or (= prev alias) (= prev tgt))]
+              [(No) true]))
+            (tuple alias tgt)
+            (tuple -1 -1))]
+        [_ (tuple -1 -1)])
+      (tuple -1 -1))))
+
+(define (macro-alias-cache-marker-finish!
+  [job : TcJobState]
+  [patch : (Tuple i64 i64)]
+  [mod-id : i64]) : unit
+  (let
+    [st (tc-job-state-macro-state job)]
+    [alias (tuple-ref patch 0)]
+    (when
+      (>= alias 0)
+      (let
+        [ctrl
+          (unsafe
+            (deref (tc-macro-import-index-state-ptr st)).control)]
+        (set! (array-ref ctrl 3) 1)
+        (set! (array-ref ctrl 4) 1)
+        (set! (array-ref ctrl 12) (+ (array-ref ctrl 12) 1)))
+      (macro-alias-cache-patch-stub!
+        st
+        mod-id
+        alias
+        (tuple-ref patch 1)
+        (tc-lazy-import-stub-count-for-state st)))
+    (if (macro-alias-cache-segmented-current? job 0)
+      (macro-import-derived-cache-reset-except-alias! st)
+      (macro-import-derived-cache-reset-for-state! st))))
 
 (define (macro-alias-cache-put-target!
   [state : TcMacroState]
@@ -144157,6 +144195,11 @@
                                           false)]
                                       [(Nil) false])))
                                   (let
+                                    [marker-alias-patch : (Tuple i64 i64)
+                                      (macro-alias-cache-marker-patch
+                                        walk-state
+                                        (& expanded)
+                                        cur-module-id)]
                                     [_update-materialize-seen : unit
                                       (set!
                                         cur-materialize-seen
@@ -144221,8 +144264,10 @@
                                         ;; The marker changes only the
                                         ;; segmented view, not cur-ctx's
                                         ;; flat program.
-                                        (macro-import-derived-cache-reset-for-state!
-                                          macro-state)
+                                        (macro-alias-cache-marker-finish!
+                                          walk-state
+                                          marker-alias-patch
+                                          cur-module-id)
                                         (tc-job-state-reset-derived-caches!
                                           (tc-context-job-state cur-ctx))
                                         (if defer-cache?

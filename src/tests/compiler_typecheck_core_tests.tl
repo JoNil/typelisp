@@ -11062,8 +11062,12 @@
         (ci.intern "lazy-target")
         false)
       (test.assert-true
-        (not (tc_core.macro-alias-cache-segmented-current? job 0))
-        "a new lazy target invalidates negative answers")
+        (and
+          (tc_core.macro-alias-cache-segmented-current? job 0)
+          (=
+            (tc_core.macro-alias-cache-get state module-id missing)
+            (ci.intern "lazy-target")))
+        "a new lazy target patches the negative slot in place")
       (test.assert-true
         (match (tc_core.macro-import-alias-target-cached-id-in-context
           ctx
@@ -11331,7 +11335,8 @@
     (test.assert-true
       (macro-segmented-alias-index-matches-flat? job (& pairs))
       "Module splice matches flat oracle")
-    ;; (d) Lazy-stub addition and view switch still invalidate immediately.
+    ;; (d) Lazy-stub addition patches the alias cache in place; reset and view
+    ;; switch still invalidate immediately.
     (tc_core.tc-lazy-import-stub-record-for-job!
       job
       module-id
@@ -11339,8 +11344,10 @@
       extra-id
       false)
     (test.assert-true
-      (not (tc_core.macro-alias-cache-segmented-current? job 0))
-      "lazy stub record invalidates alias cache")
+      (and
+        (tc_core.macro-alias-cache-segmented-current? job 0)
+        (= (tc_core.macro-alias-cache-get state module-id missing-id) extra-id))
+      "lazy stub record patches alias cache in place")
     (test.assert-true
       (match (tc_core.macro-import-alias-target-cached-id-in-context
         ctx
@@ -11667,6 +11674,290 @@
         [(Some target) (= target bar-id)]
         [_ false])
       "half-load fallback stays on the non-self alias")))
+
+(test
+  macro-alias-cache-stub-patch-upgrade-and-non-clobber
+  (let
+    [job : tc_core.TcJobState (tc_core.tc-job-state-new)]
+    [state : tc_core.TcMacroState (tc_core.tc-job-state-macro-state job)]
+    [m : i64 (ci.intern "stub-patch-mod")]
+    [concrete-a : i64 (ci.intern "stub-patch-concrete-a")]
+    [concrete-t : i64 (ci.intern "stub-patch-concrete-t")]
+    [self-a : i64 (ci.intern "stub-patch-self-a")]
+    [self-t : i64 (ci.intern "stub-patch-self-t")]
+    [neg-a : i64 (ci.intern "stub-patch-neg-a")]
+    [neg-t : i64 (ci.intern "stub-patch-neg-t")]
+    [m3-a : i64 (ci.intern "stub-patch-m3-a")]
+    [m3-t : i64 (ci.intern "stub-patch-m3-t")]
+    [abs-a : i64 (ci.intern "stub-patch-abs-a")]
+    [abs-t : i64 (ci.intern "stub-patch-abs-t")]
+    [abs-t2 : i64 (ci.intern "stub-patch-abs-t2")]
+    [self-stub : i64 (ci.intern "stub-patch-self-stub")]
+    [self-stub-t : i64 (ci.intern "stub-patch-self-stub-t")]
+    [clobber-t : i64 (ci.intern "stub-patch-clobber-t")]
+    [decls : ast.AstDeclList (ast.ast-decl-list-with-capacity 4)]
+    [_decls : unit
+      (begin
+        (ast.ast-decl-list-push (&mut decls) (Module m))
+        (ast.ast-decl-list-push
+          (&mut decls)
+          (macro-alias-test-import concrete-t concrete-a))
+        (ast.ast-decl-list-push
+          (&mut decls)
+          (macro-alias-test-import self-a self-a)))]
+    (tc_core.macro-expand-scratch-begin! state)
+    (tc_core.macro-segmented-program-begin!
+      job
+      (ast.ast-decl-list-new)
+      (ast.ast-decl-path-list-new)
+      (tc-test-copy-decl-list (& decls))
+      (tc_core.macro-paths-for-decls state (& decls) (ci.intern "stub-patch")))
+    (tc_core.macro-alias-cache-build-segmented! job tc_core.IndexModuleAliases)
+    (tc_core.macro-alias-cache-put! state m neg-a -1)
+    (tc_core.macro-alias-cache-put! state m m3-a -3)
+    ;; Upgrade absent, -1, raw self-alias, -3, and self-stub -> concrete in O(1).
+    (tc_core.tc-lazy-import-stub-record-for-job! job m abs-a abs-t false)
+    (tc_core.tc-lazy-import-stub-record-for-job! job m neg-a neg-t false)
+    (tc_core.tc-lazy-import-stub-record-for-job! job m self-a self-t false)
+    (tc_core.tc-lazy-import-stub-record-for-job! job m m3-a m3-t false)
+    (tc_core.tc-lazy-import-stub-record-for-job!
+      job
+      m
+      self-stub
+      self-stub
+      false)
+    (test.assert-true
+      (and
+        (tc_core.macro-alias-cache-segmented-current? job 0)
+        (= (tc_core.macro-alias-cache-get state m self-stub) -3))
+      "self-alias stub stores -3 without invalidating segmented cache")
+    (tc_core.tc-lazy-import-stub-record-for-job!
+      job
+      m
+      self-stub
+      self-stub-t
+      false)
+    ;; Concrete import target must never be clobbered by a later lazy stub.
+    (tc_core.tc-lazy-import-stub-record-for-job!
+      job
+      m
+      concrete-a
+      clobber-t
+      false)
+    (test.assert-true
+      (and
+        (tc_core.macro-alias-cache-segmented-current? job 0)
+        (= (tc_core.tc-macro-import-index-control state 14) 7)
+        (= (tc_core.macro-alias-cache-get state m abs-a) abs-t)
+        (= (tc_core.macro-alias-cache-get state m neg-a) neg-t)
+        (= (tc_core.macro-alias-cache-get state m self-a) self-t)
+        (= (tc_core.macro-alias-cache-get state m m3-a) m3-t)
+        (= (tc_core.macro-alias-cache-get state m self-stub) self-stub-t)
+        (= (tc_core.macro-alias-cache-get state m concrete-a) concrete-t))
+      "stub patches upgrade absent/-1/-3/self slots without clobbering concrete import")
+    ;; Replacing an existing concrete stub target fails closed to full invalidate.
+    (tc_core.tc-lazy-import-stub-record-for-job! job m abs-a abs-t2 false)
+    (test.assert-true
+      (and
+        (not (tc_core.macro-alias-cache-segmented-current? job 0))
+        (= (tc_core.tc-macro-import-index-control state 3) 0))
+      "replacing an existing concrete stub fails closed")
+    ;; Source table-id mismatch also fails closed.
+    (tc_core.macro-alias-cache-build-segmented! job tc_core.IndexModuleAliases)
+    (let
+      [saved : ci.InternSourceNameSessionHandle
+        (tc_core.tc-macro-state-source-names state)]
+      [other : ci.InternCompatState (ci.intern-compat-state-new)]
+      (tc_core.tc-macro-state-bind-source-names!
+        state
+        (ci.intern-source-name-session-handle-from-state other))
+      (tc_core.tc-lazy-import-stub-record-for-job! job m abs-a abs-t false)
+      (test.assert-true
+        (and
+          (not (tc_core.macro-alias-cache-segmented-current? job 0))
+          (= (tc_core.tc-macro-import-index-control state 3) 0))
+        "source table-id mismatch fails closed")
+      (tc_core.tc-macro-state-bind-source-names! state saved))
+    (tc_core.macro-segmented-program-end! job)
+    (tc_core.macro-live-symbols-clear! state)
+    (tc_core.macro-expand-scratch-release! state)))
+
+(test
+  macro-alias-cache-stub-patch-half-load-fallback
+  (let
+    [job : tc_core.TcJobState (tc_core.tc-job-state-new)]
+    [state : tc_core.TcMacroState (tc_core.tc-job-state-macro-state job)]
+    [m : i64 (ci.intern "stub-hl-mod")]
+    [a : i64 (ci.intern "stub-hl-a")]
+    [t : i64 (ci.intern "stub-hl-t")]
+    [decls : ast.AstDeclList (ast.ast-decl-list-with-capacity 1)]
+    [_d : unit (ast.ast-decl-list-push (&mut decls) (Module m))]
+    (tc_core.macro-expand-scratch-begin! state)
+    (tc_core.macro-segmented-program-begin!
+      job
+      (ast.ast-decl-list-new)
+      (ast.ast-decl-path-list-new)
+      (tc-test-copy-decl-list (& decls))
+      (tc_core.macro-paths-for-decls state (& decls) (ci.intern "stub-hl")))
+    (tc_core.macro-alias-cache-build-segmented! job tc_core.IndexModuleAliases)
+    (for [slot (iterator.range 0 8192)]
+      (tc_core.macro-alias-cache-put! state (+ m 100000) (+ slot 300000) 1))
+    (tc_core.tc-lazy-import-stub-record-for-job! job m a t false)
+    (test.assert-true
+      (and
+        (not (tc_core.macro-alias-cache-segmented-current? job 0))
+        (= (tc_core.tc-macro-import-index-control state 3) 0))
+      "half-load alias cache fails closed on lazy stub record")
+    (tc_core.macro-alias-cache-ensure! state)
+    (test.assert-true
+      (and
+        (= (tc_core.tc-macro-import-index-control state 0) 0)
+        (= (tc_core.macro-alias-cache-get state (+ m 100000) 300000) -2)
+        (= (tc_core.macro-alias-cache-get state (+ m 100000) 308191) -2))
+      "occupied-slot clear wipes all 8192 populated slots cleanly")
+    (tc_core.macro-segmented-program-end! job)
+    (tc_core.macro-live-symbols-clear! state)
+    (tc_core.macro-expand-scratch-release! state)))
+
+(test
+  macro-alias-cache-occupied-slot-clear-and-interleaved-stubs
+  (let
+    [job : tc_core.TcJobState (tc_core.tc-job-state-new)]
+    [state : tc_core.TcMacroState (tc_core.tc-job-state-macro-state job)]
+    [m1 : i64 16384]
+    [m2 : i64 32768]
+    (tc_core.macro-alias-cache-ensure! state)
+    ;; Colliding/wrapping qualifiers on the same bucket.
+    (tc_core.macro-alias-cache-put! state m1 16382 101)
+    (tc_core.macro-alias-cache-put! state m1 32766 102)
+    (tc_core.macro-alias-cache-put! state m1 49150 103)
+    (tc_core.macro-alias-cache-put! state m2 7 201)
+    (tc_core.macro-alias-index-invalidate! state)
+    (tc_core.macro-alias-cache-ensure! state)
+    (test.assert-true
+      (and
+        (= (tc_core.tc-macro-import-index-control state 0) 0)
+        (= (tc_core.macro-alias-cache-get state m1 16382) -2)
+        (= (tc_core.macro-alias-cache-get state m1 32766) -2)
+        (= (tc_core.macro-alias-cache-get state m1 49150) -2)
+        (= (tc_core.macro-alias-cache-get state m2 7) -2))
+      "occupied-slot clear resets colliding and wrapping slots")
+    ;; Interleaved lazy-stub slots: collide, upgrade self-alias, protect concrete, reset.
+    (tc_core.tc-lazy-import-stub-record-for-job! job 0 65535 111 false)
+    (tc_core.tc-lazy-import-stub-record-for-job! job 0 131071 131071 false)
+    (tc_core.tc-lazy-import-stub-record-for-job! job 0 131071 222 false)
+    (tc_core.tc-lazy-import-stub-record-for-job! job 0 65535 65535 false)
+    (test.assert-true
+      (and
+        (match (tc_core.tc-lazy-import-stub-target-indexed-for-state
+          state
+          0
+          65535)
+          [(Some v) (= v 111)]
+          [(No) false])
+        (match (tc_core.tc-lazy-import-stub-target-indexed-for-state
+          state
+          0
+          131071)
+          [(Some v) (= v 222)]
+          [(No) false])
+        (match (tc_core.tc-lazy-import-stub-target-indexed-for-state
+          state
+          0
+          196607)
+          [(No) true]
+          [_ false]))
+      "interleaved lazy-stub slots preserve collision, self upgrade and concrete priority")
+    (tc_core.tc-lazy-import-stubs-reset-for-job! job)
+    (test.assert-true
+      (match (tc_core.tc-lazy-import-stub-target-indexed-for-state
+        state
+        0
+        65535)
+        [(No) true]
+        [_ false])
+      "lazy-stub reset clears interleaved slots")))
+
+(test
+  macro-alias-cache-marker-patch-preserves-and-fails-closed
+  (let
+    [job : tc_core.TcJobState (tc_core.tc-job-state-new)]
+    [state : tc_core.TcMacroState (tc_core.tc-job-state-macro-state job)]
+    [m : i64 (ci.intern "marker-patch-mod")]
+    [alias : i64 (ci.intern "marker-patch-a")]
+    [tgt : i64 (ci.intern "marker-patch-t")]
+    [other-t : i64 (ci.intern "marker-patch-other")]
+    [span : ast.AstSourceSpan (ast.ast-source-span 1 1 1 2)]
+    [placeholder : ast.AstDecl
+      (Import
+        (ast.AstDeclMeta (box (ast.AstDeclMetaValue.Runtime 0)))
+        (Spec
+          (Macro (box (ast.AstMacroImport 0 (No))))
+          ""
+          (No)
+          (Some alias)
+          (box span)))]
+    [marker-list : ast.AstDeclList
+      (tc_core.macro-module-import-marker-decls tgt (Some alias) span)]
+    [decls : ast.AstDeclList (ast.ast-decl-list-with-capacity 2)]
+    [_d : unit
+      (begin
+        (ast.ast-decl-list-push (&mut decls) (Module m))
+        (ast.ast-decl-list-push (&mut decls) placeholder))]
+    (tc_core.macro-expand-scratch-begin! state)
+    (tc_core.macro-segmented-program-begin!
+      job
+      (ast.ast-decl-list-new)
+      (ast.ast-decl-path-list-new)
+      (tc-test-copy-decl-list (& decls))
+      (tc_core.macro-paths-for-decls state (& decls) (ci.intern "marker-patch")))
+    (macro-segmented-events-emit! job 1)
+    (tc_core.macro-alias-cache-build-segmented! job tc_core.IndexModuleAliases)
+    ;; Conflicting concrete target in cache must fail closed while cursor is on placeholder.
+    (let
+      [conflict-list : ast.AstDeclList
+        (tc_core.macro-module-import-marker-decls other-t (Some alias) span)]
+      (tc_core.macro-alias-cache-put! state m alias other-t)
+      (let
+        [rejected : (Tuple i64 i64)
+          (tc_core.macro-alias-cache-marker-patch job (& marker-list) m)]
+        (test.assert-true
+          (< (tuple-ref rejected 0) 0)
+          "conflicting concrete import rejects marker patch"))
+      (tc_core.macro-alias-index-invalidate! state)
+      (tc_core.macro-alias-cache-build-segmented!
+        job
+        tc_core.IndexModuleAliases)
+      (let
+        [accepted : (Tuple i64 i64)
+          (tc_core.macro-alias-cache-marker-patch job (& conflict-list) m)]
+        (test.assert-true
+          (= (tuple-ref accepted 0) alias)
+          "rebuilt self-alias placeholder accepts marker patch")))
+    (let
+      [patch : (Tuple i64 i64)
+        (tc_core.macro-alias-cache-marker-patch job (& marker-list) m)]
+      (test.assert-true
+        (and (= (tuple-ref patch 0) alias) (= (tuple-ref patch 1) tgt))
+        "self-alias placeholder is marker-patchable")
+      (tc_core.macro-segmented-program-splice-current!
+        job
+        (tc-test-copy-decl-list (& marker-list))
+        (tc_core.macro-paths-for-decls
+          state
+          (& marker-list)
+          (ci.intern "marker-patch"))
+        true)
+      (tc_core.tc-lazy-import-stub-record-for-job! job m alias tgt false)
+      (tc_core.macro-alias-cache-marker-finish! job patch m)
+      (test.assert-true
+        (and
+          (tc_core.macro-alias-cache-segmented-current? job 0)
+          (= (tc_core.macro-alias-cache-get state m alias) tgt))
+        "marker finish retains segmented cache and patches alias target"))
+    (tc_core.macro-segmented-program-end! job)
+    (tc_core.macro-live-symbols-clear! state)
+    (tc_core.macro-expand-scratch-release! state)))
 
 (define (macro-segmented-program-job-reset-smoke?) : bool
   (let
@@ -13169,10 +13460,10 @@
             (not (= lazy-a.address lazy-b.address))
             (=
               (array-length data-a.index-slots)
-              tc_core.tc-lazy-import-stub-capacity)
+              (* tc_core.tc-lazy-import-stub-capacity 3))
             (=
               (array-length data-b.index-slots)
-              tc_core.tc-lazy-import-stub-capacity)
+              (* tc_core.tc-lazy-import-stub-capacity 3))
             (= importer-a importer-b)
             (= alias-a alias-b)
             (not (= target-a target-b))
