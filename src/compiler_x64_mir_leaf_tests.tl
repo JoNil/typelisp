@@ -11038,6 +11038,92 @@ out:
       "the argument is one lea")
     (assert-runs-like-legacy (& src) "53|")))
 
+;; Spilled bases and indexes reload into the access (`mix`); `shl x, 1` and
+;; `add x, c` feed a next `add` as one `lea` (`pair`).
+(test
+  mir-reloads-spilled-indexes-and-folds-shifted-and-offset-sums
+  (let
+    [src
+      "(define (same [k : i64]) : i64 (+ k 1))
+(define hook : (-> i64 i64) same)
+(define (note [k : i64]) (:cold) : i64 (hook k))
+(define (at [p : (Ptr i64)] [i : i64]) : i64 (unsafe (ptr-read (ptr-offset p i))))
+(define (mix [a : (Ptr i64)] [b : (Ptr i64)] [i : i64]) (:cold) : i64
+  (let [j1 : i64 (note i)] [j2 : i64 (note j1)] [j3 : i64 (note j2)] [j4 : i64 (note j3)] [j5 : i64 (note j4)] [j6 : i64 (note j5)]
+    (+ (at a j1) (at b j2) (at a j3) (at b j4) (at a j5) (at b j6) (note 0))))
+(define (pair [x : i64] [y : i64]) (:cold) : i64
+  (bit-xor (+ (shl x 1) 1) (+ y (+ x 5))))
+(define (main) : i64
+  (let [p : (Array i64 8) (array 3 1 4 1 5 9 2 6)]
+       [q : (Ptr i64) (unsafe (ptr-cast (ptr-addr-of p) : (Ptr i64)))]
+    (% (+ (mix q q (hook -1)) (pair (hook 6) (hook 9))) 251)))
+"]
+    [u (src-unit (& src) (be_state.CompilerBackendTarget.Linux) 2)]
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "_mix" mir_obj.mir-op-lea-idx)
+      0
+      "every access indexes off its reloaded base and index")
+    (test.assert-i64-eq
+      (+
+        (unit-fn-op-count (& u) "_pair" mir_obj.mir-op-alu-ri)
+        (unit-fn-op-count (& u) "_pair" mir_obj.mir-op-inc))
+      0
+      "no add of a constant")
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "_pair" mir_obj.mir-op-lea-idx)
+      2
+      "one lea per sum")
+    (assert-runs-like-legacy (& src) "48|")))
+
+;; A length loaded from a global is the bounds check's memory operand, which
+;; the abort stub reloads from the same `sym+8(%rip)`: `rd(9)` aborts with
+;; length 4 (exit 100 + 2*9 + 4).
+(test
+  mir-bounds-check-compares-a-global-length-in-memory
+  (let
+    [src
+      "(define (stub-exit [code : i64]) : never
+  (cfg windows unit (unsafe (syscall 231 code)))
+  (stub-exit code))
+(define (stub-oom) (:export-symbol \"tl_oom_abort\") : never (stub-exit 99))
+(unsafe
+  (define (stub-oob-at [site : (Ptr i64)] [i : i64] [n : i64])
+    (:export-symbol \"tl_oob_abort_at\") : never
+    (stub-exit (+ 100 (+ (* i 2) n)))))
+(define tb : (__tl_dyn-array i64) (__tl_make-array i64 4))
+(define (rd [i : i64]) (:cold) : i64 (array-ref tb i))
+(define (main) : i64 (begin (set! (array-ref tb 2) 9) (rd (rd 2))))
+"]
+    [u (src-unit (& src) (be_state.CompilerBackendTarget.Linux) 2)]
+    [cmp-imm : i64 -1]
+    [reloads : i64 0]
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "_rd" mir_obj.mir-op-cmp-mr)
+      1
+      "the length is compared in memory")
+    (for [fu (& u.fn-units)]
+      (when
+        (string.contains (& fu.symbol) "_rd")
+        (for [pass (iterator.range 0 2)]
+          (for [ii
+            (iterator.range fu.instr-start (+ fu.instr-start fu.instr-len))]
+            (let
+              [ins (& (array-ref u.fn-instrs.slots ii))]
+              [op : i64 (cast ins.op : i64)]
+              (when
+                (= (cast ins.src1 : i64) mir_obj.mir-rip-reg)
+                (when
+                  (and (= pass 0) (= op mir_obj.mir-op-cmp-mr))
+                  (set! cmp-imm ins.imm))
+                (when
+                  (and
+                    (= pass 1)
+                    (= op mir_obj.mir-op-load)
+                    (= ins.imm cmp-imm))
+                  (+= reloads 1))))))))
+    (test.assert-i64-eq reloads 1 "the stub reloads the compared length")
+    (assert-runs-like-legacy (& src) "122|")))
+
 ;; Build the functions of IR `text` and a `main` of one var running `body` at
 ;; -O2 through MIR (mir? true) or the text backend, link them, run them on
 ;; Linux, and return the exit code with stderr appended after a `|`. The entry
