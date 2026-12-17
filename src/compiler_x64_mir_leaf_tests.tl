@@ -1741,7 +1741,7 @@
                       (test.assert-i64-eq
                         fn-cnt
                         6
-                        "-O2 routes the cold and loop-free functions through MIR"))
+                        "-O2 routes the framed functions through MIR"))
                     (set! mir-elf-bytes obj-mir.bytes)
                     (lower.compiler-lower-arena-state-release!
                       (lower.compiler-lower-state-arenas owner))))])]
@@ -1826,7 +1826,7 @@
                       (if (= opt-lvl 1)
                         (>= win-cnt 6)
                         (= win-cnt 6))
-                      "Win64 -O2 routes the cold and loop-free functions through MIR")
+                      "Win64 -O2 routes the framed functions through MIR")
                     (test.assert-true
                       (string.contains (& obj-win.bytes) ".pdata")
                       "Win64 framed COFF64 must emit .pdata")
@@ -3881,6 +3881,7 @@
         (mir_leaf.layout-blocks!
           seq
           (& (__tl_make-array i64 0))
+          -1
           (& lbls)
           (&mut order)
           (&mut pos))])
@@ -3914,6 +3915,7 @@
         (mir_leaf.layout-blocks!
           seq
           (& (__tl_make-array i64 0))
+          -1
           (& lbls)
           (&mut order)
           (&mut pos))])
@@ -3940,6 +3942,7 @@
         (mir_leaf.layout-blocks!
           seq
           (& (__tl_make-array i64 0))
+          -1
           (& lbls)
           (&mut order)
           (&mut pos))])
@@ -4403,6 +4406,7 @@
         (__tl_make-array 0 2 0 0 0)
         (__tl_make-array i64 0)
         (lmap.with-capacity 1)
+        false
         false
         false
         false
@@ -6478,6 +6482,54 @@ entry:
           (test.assert-true
             (not (anchored-frame? (& u) "warm_planned"))
             "a planned %rbp home excludes the anchor"))))))
+
+;; In `rbp_loop` seven values live across the call, so one takes %rbp. It is
+;; read once per iteration, not once per call: it stays in %rbp, saved by a
+;; push, rather than going to a slot that each iteration reloads.
+(test
+  mir-loop-keeps-a-value-in-rbp
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "extern @see symbol \"see\" : (-> i64 i64) abi c
+function @rbp_loop(a=%0:i64, b=%1:i64, c=%2:i64, d=%3:i64, e=%4:i64, f=%5:i64) -> i64 vars 17 {
+entry:
+  jump head
+head:
+  %6 = phi [%0, entry], [%15, body] : i64
+  %7 = phi [0, entry], [%16, body] : i64
+  %8 = lt %7, 50 : i64
+  branch %8, body, out
+body:
+  %9 = call see(%7) : i64
+  %10 = add %9, %1 : i64
+  %11 = add %10, %2 : i64
+  %12 = add %11, %3 : i64
+  %13 = add %12, %4 : i64
+  %14 = add %13, %5 : i64
+  %15 = add %6, %14 : i64
+  %16 = add %7, 1 : i64
+  jump head
+out:
+  return %6
+}"]
+    [u (ir-unit (& text) (be_state.CompilerBackendTarget.Linux) 2 true)]
+    [pushed? : bool false]
+    (for [fi (iterator.range 0 u.fn-units.len)]
+      (let
+        [fu (& (array-ref u.fn-units.slots fi))]
+        (when
+          (string.contains (& fu.symbol) "rbp_loop")
+          (for [i
+            (iterator.range fu.instr-start (+ fu.instr-start fu.instr-len))]
+            (let
+              [ins : mir_obj.MirInstr (array-ref u.fn-instrs.slots i)]
+              (when
+                (and
+                  (= (cast ins.op : i64) mir_obj.mir-op-push-r)
+                  (= (cast ins.src1 : i64) mir_leaf.r-rbp))
+                (set! pushed? true)))))))
+    (test.assert-true pushed? "the loop keeps a value in %rbp")))
 
 ;; A Linux frame over a page touches each page off %rsp before %rbp is set.
 (test
@@ -9785,11 +9837,11 @@ entry:
       2
       "a string used whole keeps both words")))
 
-;; At -O2 a warm function that calls uses MIR when it has no loop, which may be
-;; a block that branches to itself; a switch alone is no loop. -Os keeps the
-;; warm switch on the legacy path.
+;; At -O2 a warm function that calls uses MIR as at -O1, with or without a loop,
+;; which may be a block that branches to itself. -Os keeps the warm switch on
+;; the legacy path.
 (test
-  mir-loop-free-warm-functions-use-framed-mir
+  mir-warm-functions-use-framed-mir
   (cbi.compiler-builtin-initialize-for-parse!)
   (let
     [text
@@ -9895,21 +9947,19 @@ out:
         (test.assert-true
           (>= (unit-fn-frame (& sw) "cold_pick") 0)
           "a cold switch uses MIR")
-        (for [name (array "straight" "joined" "switched")]
-          (test.assert-true
-            (>= (unit-fn-frame (& o2) name) 0)
-            "a loop-free function uses MIR"))
+        (for [name
+          (array
+            "straight"
+            "joined"
+            "switched"
+            "looped"
+            "selfish"
+            "swcase"
+            "swdefault")]
+          (test.assert-true (>= (unit-fn-frame (& o2) name) 0) "-O2 uses MIR"))
         (for [name (array "looped" "selfish")]
-          (test.assert-i64-eq
-            (unit-fn-frame (& o2) name)
-            -1
-            "a loop keeps the legacy path")
           (test.assert-true (>= (unit-fn-frame (& o1) name) 0) "-O1 uses MIR"))
         (for [name (array "swcase" "swdefault")]
-          (test.assert-i64-eq
-            (unit-fn-frame (& o2) name)
-            -1
-            "a loop keeps the legacy path")
           (match target
             [(be_state.CompilerBackendTarget.Windows)
               (test.assert-i64-eq
@@ -9920,6 +9970,39 @@ out:
               (test.assert-true
                 (>= (unit-fn-frame (& o1) name) 0)
                 "-O1 uses MIR")]))))))
+
+;; `guarded` returns 0 without its frame. The block that goes on to the
+;; framed code is laid out just before it, after the frameless return, so the
+;; entry branch takes the `jcc` straight there and nothing jumps.
+(test
+  mir-frameless-block-falls-into-the-prologue
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "extern @see symbol \"see\" : (-> i64 i64) abi c
+function @guarded(a=%0:i64, b=%1:i64) -> i64 vars 5 {
+entry:
+  %2 = eq %0, %1 : i64
+  branch %2, then, other
+then:
+  jump work
+work:
+  %3 = call see(%0) : i64
+  %4 = add %3, %1 : i64
+  return %4
+other:
+  return 0
+}"]
+    (for [target
+      (array
+        (be_state.CompilerBackendTarget.Linux)
+        (be_state.CompilerBackendTarget.Windows))]
+      (let
+        [u (ir-unit (& text) target 2 true)]
+        (test.assert-i64-eq
+          (unit-fn-op-count (& u) "guarded" mir_obj.mir-op-jmp)
+          0
+          "no jmp")))))
 
 ;; A pair that a function makes only to return takes no register of its own.
 (test
@@ -11342,6 +11425,159 @@ entry:
 (define (main) : i64 (% (+ (run 0) (run 4)) 251))
 "
     "47|"))
+
+;; C359: an argument load keeps off its argument register while another value
+;; homed there is still to be read. `aa_run` passes `q`, which arrives in the
+;; second argument register, as the first argument; `ab_run` reads `q` between
+;; the load and the call. Loading `*p` into that register first would clobber
+;; `q`.
+(test
+  mir-call-argument-loads-leave-a-register-still-read
+  (let
+    [text
+      "global @cell : i64 = 7
+function @aa_callee(a=%0:i64, b=%1:i64) -> i64 vars 3 cold {
+entry:
+  %2 = mul %0, 10 : i64
+  %2 = add %2, %1 : i64
+  return %2
+}
+function @aa_run(p=%0:u64, q=%1:i64) -> i64 vars 4 {
+entry:
+  %2 = load %0 : i64
+  %3 = call aa_callee(%1, %2) : i64
+  return %3
+}
+function @ab_run(p=%0:u64, q=%1:i64) -> i64 vars 5 {
+entry:
+  %2 = load %0 : i64
+  %3 = add %1, 3 : i64
+  %4 = call aa_callee(%3, %2) : i64
+  return %4
+}"]
+    [bodies
+      (array
+        "entry:\n  %0 = call aa_run(&@cell, 4) : i64\n  return %0"
+        "entry:\n  %0 = call ab_run(&@cell, 4) : i64\n  return %0")]
+    [wants (array "47|" "77|")]
+    (for [k (iterator.range 0 2)]
+      (let
+        [mir-out (ir-build-run (& text) (array-ref bodies k) true)]
+        [txt-out (ir-build-run (& text) (array-ref bodies k) false)]
+        (test.assert-true
+          (string.eq (& mir-out) (& txt-out))
+          "the program must match the legacy exit code")
+        (when
+          (cfg linux true false)
+          (test.assert-true
+            (string.eq (& mir-out) (array-ref wants k))
+            "program exit code"))))))
+
+;; C359: the arm that takes a copy of the branch of `join` tests the register
+;; it has just set to its Phi's constant: the copy jumps straight to the arm
+;; it takes, and only `join` itself keeps its `test`.
+(test
+  mir-known-test-decides-its-branch
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "function @kb(x=%0:i64, y=%1:i64) -> i64 vars 4 {
+entry:
+  %2 = lt %0, %1 : i64
+  branch %2, a, b
+a:
+  jump join
+b:
+  jump join
+join:
+  %3 = phi [true, a], [false, b] : bool
+  branch %3, yes, no
+yes:
+  return 1
+no:
+  return 2
+}"]
+    [u (ir-unit (& text) (be_state.CompilerBackendTarget.Linux) 2 true)]
+    [bodies
+      (array
+        "entry:\n  %0 = call kb(3, 5) : i64\n  return %0"
+        "entry:\n  %0 = call kb(5, 3) : i64\n  return %0")]
+    [wants (array "1|" "2|")]
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "kb" mir_obj.mir-op-test-rr)
+      1
+      "one test")
+    (for [k (iterator.range 0 2)]
+      (let
+        [mir-out (ir-build-run (& text) (array-ref bodies k) true)]
+        [txt-out (ir-build-run (& text) (array-ref bodies k) false)]
+        (test.assert-true
+          (string.eq (& mir-out) (& txt-out))
+          "the program must match the legacy exit code")
+        (when
+          (cfg linux true false)
+          (test.assert-true
+            (string.eq (& mir-out) (array-ref wants k))
+            "program exit code"))))))
+
+;; C359: only a `je` or `jne` after the `test` of a register known to hold 0
+;; or 1 is decided by it. The copy of the branch of `join` that `entry` takes
+;; with `%3` set to 10 still tests it for its `jle`: 10 is not `<= 0`, though
+;; it equals `jle`'s condition code less 4.
+(test
+  mir-known-test-leaves-other-branches-alone
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "function @ks(x=%0:i64, y=%1:i64) -> i64 vars 8 {
+entry:
+  %2 = lt %0, %1 : i64
+  branch %2, join, b
+b:
+  %5 = mul %0, %1 : i64
+  jump join
+join:
+  %3 = phi [10, entry], [%5, b] : i64
+  %4 = le %3, 0 : i64
+  branch %4, yes, no
+yes:
+  %6 = add %3, 3 : i64
+  return %6
+no:
+  %7 = sub %3, 7 : i64
+  return %7
+}"]
+    [u (ir-unit (& text) (be_state.CompilerBackendTarget.Linux) 2 true)]
+    [bodies
+      (array
+        "entry:\n  %0 = call ks(0, 1) : i64\n  return %0"
+        "entry:\n  %0 = call ks(5, 1) : i64\n  return %0")]
+    [wants (array "3|" "254|")]
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "ks" mir_obj.mir-op-test-rr)
+      2
+      "the copy of the branch keeps its test")
+    (for [k (iterator.range 0 2)]
+      (let
+        [mir-out (ir-build-run (& text) (array-ref bodies k) true)]
+        [txt-out (ir-build-run (& text) (array-ref bodies k) false)]
+        (test.assert-true
+          (string.eq (& mir-out) (& txt-out))
+          "the program must match the legacy exit code")
+        (when
+          (cfg linux true false)
+          (test.assert-true
+            (string.eq (& mir-out) (array-ref wants k))
+            "program exit code")))))
+  (assert-runs-like-legacy
+    "(import stdlib.io as io)
+(define (pick-s [j : i64] [n : i64]) : i64
+  (let [s : i64 (if (< j n) 10 (* j n))] (if (<= s 0) (+ s 3) (- s 7))))
+(define (main) : i64
+  (let [a : i64 (io.arg-count)]
+    (bit-and (+ (pick-s 0 a) (* 16 (pick-s 5 a))) 255)))
+"
+    "227|"))
 
 ;; C359: each `% 1000000007` of `mg_run` multiplies by the same 64-bit magic.
 ;; Its dividend is in %rax, so the magic goes to a scratch register that the

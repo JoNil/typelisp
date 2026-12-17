@@ -95,6 +95,8 @@
   (blk-phi-end (__tl_dyn-array i64))
   (lbl-to-blk lmap.Map)
   (b0-hit? bool)
+  ;; Some block branches to itself or to a block before it.
+  (loop? bool)
   (var-shift? bool)
   (has-calls? bool)
   (has-alloc? bool)
@@ -899,57 +901,14 @@
       [(Some k) (< k 32)]
       [(None) false])))
 
-;; Whether a switch with default `dl` and `cases` has an edge to a block in
-;; `seen`.
-(define (switch-back-edge?
-  [seen : (& lmap.Map)]
-  [cases : (& ir.CompilerIrSwitchCaseSeq)]
-  [dl : i64]) : bool
-  (when (>= (lbl-of seen dl) 0) (return true))
-  (for [k (it.range 0 cases.len)]
-    (match (ir.compiler-ir-switch-case-seq-borrow cases k)
-      [(Case _ cl) (when (>= (lbl-of seen cl) 0) (return true))]))
-  false)
-
-;; Whether `seq` runs each of its blocks at most once per call, with no edge to
-;; itself or back in IR order.
-(define (loop-free? [seq : (& ir.CompilerIrBlockSeq)]) : bool
-  (let
-    [seen : lmap.Map (lmap.with-capacity seq.len)]
-    (for [bi (it.range 0 seq.len)]
-      (match (& (array-ref seq.slots bi))
-        [(Block lbl instrs)
-          (lmap.insert-ref! (&mut seen) lbl bi)
-          (when
-            (and
-              (> instrs.len 0)
-              (match (& (array-ref instrs.slots (- instrs.len 1)))
-                [(Jump t) (>= (lbl-of (& seen) t) 0)]
-                [(or (Branch _ t f) (TotalEnumBranch _ t f))
-                  (or (>= (lbl-of (& seen) t) 0) (>= (lbl-of (& seen) f) 0))]
-                [(Switch _ _ cases dl) (switch-back-edge? (& seen) cases dl)]
-                [(TotalEnumSwitch _ _ cases dl trap)
-                  (or
-                    (switch-back-edge? (& seen) cases dl)
-                    (>= (lbl-of (& seen) trap) 0))]
-                [_ false]))
-            (return false))]))
-    true))
-
-;; Whether `func` may call or use a frame in MIR: every function at -O1, the
-;; cold and the loop-free ones at -O2. Other warm -O2 functions and all of -Os
-;; keep the frameless leaf scope, as the MIR lowering still lacks legacy
-;; patterns.
-(define (framed-mir?
-  [st : bs.CompilerBackendState]
-  [func : (& ir.CompilerIrFunction)]) : bool
+;; Whether a function may call or use a frame in MIR: every function at -O1
+;; and -O2. -Os keeps the frameless leaf scope, as the MIR lowering still lacks
+;; legacy patterns.
+(define (framed-mir? [st : bs.CompilerBackendState]) : bool
   (cond
     [(bs.compiler-backend-state-unoptimized? st) false]
     [(not (bs.compiler-backend-state-scalar-registers-enabled? st)) true]
-    [(bs.compiler-backend-state-optimize-for-size? st) false]
-    [else
-      (match func
-        [(Function _ _ _ _ (Array seq) _ cold?) (or cold? (loop-free? seq))])]))
+    [else (not (bs.compiler-backend-state-optimize-for-size? st))]))
 
 ;; A scalar, pointer or thin-reference type: the frameless leaf scope.
 (define (leaf-ty? [bases : i64] [ty : (& ast.AstType)]) : bool
@@ -1371,6 +1330,7 @@
       (match (& (array-ref seq.slots 0))
         [(Block l _) l])]
     [b0-hit : bool false]
+    [loop : bool false]
     [var-sh : bool false]
     [has-calls : bool false]
     [has-alloc : bool false]
@@ -1580,16 +1540,24 @@
                   (unless
                     (note-def! (&mut refs) (&mut written) (&mut tys) d 8)
                     (set! ok false))]
-                [(Jump tl) (when (= tl b0-lbl) (set! b0-hit true))]
+                [(Jump tl)
+                  (when (= tl b0-lbl) (set! b0-hit true))
+                  (when (>= (lbl-of (& lbls) tl) 0) (set! loop true))]
                 [(or (Switch i _ cases dl) (TotalEnumSwitch i _ cases dl _))
                   (mark-val! (&mut refs) (&mut uses) i)
                   (when (= dl b0-lbl) (set! b0-hit true))
+                  (when (>= (lbl-of (& lbls) dl) 0) (set! loop true))
                   (for [k (it.range 0 cases.len)]
                     (match (ir.compiler-ir-switch-case-seq-borrow cases k)
-                      [(Case _ cl) (when (= cl b0-lbl) (set! b0-hit true))]))]
+                      [(Case _ cl)
+                        (when (= cl b0-lbl) (set! b0-hit true))
+                        (when (>= (lbl-of (& lbls) cl) 0) (set! loop true))]))]
                 [(or (Branch c tl fl) (TotalEnumBranch c tl fl))
                   (mark-val! (&mut refs) (&mut uses) c)
-                  (when (or (= tl b0-lbl) (= fl b0-lbl)) (set! b0-hit true))]
+                  (when (or (= tl b0-lbl) (= fl b0-lbl)) (set! b0-hit true))
+                  (when
+                    (or (>= (lbl-of (& lbls) tl) 0) (>= (lbl-of (& lbls) fl) 0))
+                    (set! loop true))]
                 [(Return (Some v)) (mark-val! (&mut refs) (&mut uses) v)]
                 [_ unit]))
             (set! (array-ref phi-end bi) pe))]))
@@ -1610,6 +1578,7 @@
       phi-end
       lbls
       b0-hit
+      loop
       var-sh
       has-calls
       has-alloc
@@ -7888,8 +7857,8 @@
   (let
     [used : i64 0]
     ;; %rbp costs a push and a pop per call: values that read it less often
-    ;; are no dearer in their slots.
-    [rbp-uses : i64 0]
+    ;; are no dearer in their slots, unless a loop repeats the reads.
+    [rbp-uses : i64 (pick scan.loop? 3 0)]
     (for [v (it.range 0 vars)]
       (match (regalloc.compiler-reg-assignment-table-lookup asgn v)
         [(Some (Register r))
@@ -8570,8 +8539,22 @@
           (if copy?
             (bit-or (shl 1 d) (shl 1 s1))
             -1)]
+        ;; A `test` of a register known to hold 0 or 1 that takes the `je` or
+        ;; `jne` after it: that becomes a `jmp`, and what follows is dead.
+        [kn? : bool
+          (and
+            (= op mo.mir-op-test-rr)
+            (< s1 16)
+            (= s1 (cast ins.src2 : i64))
+            (!= (bit-and kmask (shl 1 s1)) 0)
+            (< (+ i 1) end)
+            (= (cast (array-ref b.instrs.slots (+ i 1)).op : i64) mo.mir-op-jcc)
+            (let
+              [cc : i64 (cast (array-ref b.instrs.slots (+ i 1)).cc : i64)]
+              (and (or (= cc 4) (= cc 5)) (= (array-ref kval s1) (- cc 4)))))]
         [drop : bool
           (or
+            kn?
             (and copy? (or (= d s1) (= pair same)))
             (and
               (= op mo.mir-op-mov-rr)
@@ -8598,6 +8581,18 @@
             (or (< ins.imm (- 0 2147483648)) (> ins.imm 0xffffffff)))
             (find-const-reg kmask (& kval) ins.imm)
             -1)]
+        (when
+          kn?
+          (set!
+            (array-ref b.instrs.slots (+ i 1))
+            (mk-ins
+              mo.mir-op-jmp
+              0
+              0
+              0
+              0
+              0
+              (array-ref b.instrs.slots (+ i 1)).imm)))
         (unless
           drop
           (when
@@ -9721,6 +9716,7 @@
 (define (layout-blocks!
   [seq : (& ir.CompilerIrBlockSeq)]
   [group : (& (__tl_dyn-array i64))]
+  [entry : i64]
   [lbls : (& lmap.Map)]
   [order : (&mut (__tl_dyn-array i64))]
   [pos : (&mut (__tl_dyn-array i64))]) : unit
@@ -9751,21 +9747,32 @@
     (mark-hot-entries! seq lbls (&mut hot))
     (for [bi (it.range 0 n)]
       (set! (array-ref sent bi) (sentinel-arm? seq (& hot) bi)))
-    (for [pass (it.range 0 (pick wrapped? 4 2))]
+    ;; Wrapped, a frameless block that jumps to the prologue's block comes
+    ;; last of the frameless ones and that block first of the framed ones, so
+    ;; it falls in.
+    (for [pass (it.range 0 (pick wrapped? 6 2))]
       (for [bi (it.range 0 n)]
         (let
           [ins (blk-instrs seq bi)]
-          [sink? : bool
-            (if (> (array-ref span bi) 0)
+          [sink? : i64
+            (if (if (> (array-ref span bi) 0)
               (and (> bi 0) (= (layout-class ins) 1))
-              (array-ref sent bi))]
+              (array-ref sent bi))
+              1
+              0)]
           (when
             (=
-              (+
-                (pick sink? 1 0)
-                (if wrapped?
-                  (* 2 (array-ref group bi))
-                  0))
+              (cond
+                [(not wrapped?) sink?]
+                [(= bi entry) 3]
+                [(> (array-ref group bi) 0) (+ 4 sink?)]
+                [(and
+                    (> bi 0)
+                    (match (& (array-ref ins.slots (- ins.len 1)))
+                      [(Jump t) (= (lbl-of lbls t) entry)]
+                      [_ false]))
+                  2]
+                [else sink?])
               pass)
             (set! (array-ref order w) bi)
             (set! (array-ref pos bi) w)
@@ -10945,6 +10952,7 @@
                 (layout-blocks!
                   seq
                   (& wr.group)
+                  wr.entry
                   (& scan.lbl-to-blk)
                   (&mut order)
                   (&mut pos))
@@ -11577,7 +11585,7 @@
       [scratch : arena.Arena
         (unsafe
           (arena.from-raw-handle scratch-handle))]
-      [framed? : bool (with-escape scratch (framed-mir? st func))]
+      [framed? : bool (framed-mir? st)]
       (unless
         (precheck? bases tp st plan pi func (& sym) has-spans? framed?)
         (return (None)))
