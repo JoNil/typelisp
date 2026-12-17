@@ -24845,115 +24845,23 @@
         "all 35 entries survive geometric growth and untouched slots stay default"))))
 
 (test
-  compiler-lower-state-clone-dense-fork-isolation
+  compiler-lower-while-and-array-slot-store-linear-state
   (let
-    [empty-parent : lower.LowerState (lower-test-make-empty-state)]
-    [empty-child : lower.LowerState (lower.lower-state-clone empty-parent)]
-    [empty-child-data : (Box lower.LowerStateData)
-      (lower.lower-state-box empty-child)]
-    (test.assert-i64-eq
-      (array-length
-        (__tl-project-field (__tl-box-place empty-child-data) storage-roots))
-      0
-      "cloning an empty state keeps dense tables zero-allocated")
-    (set!
-      empty-child
-      (lower.lower-state-storage-root-note!
-        empty-child
-        3
-        lower.lower-storage-kind-fresh))
-    (test.assert-true
-      (and
-        (= (lower.lower-state-storage-root empty-child 3) 3)
-        (= (lower.lower-state-storage-root empty-parent 3) -1)
-        (= (lower.lower-state-storage-root-kind empty-parent 3) 0))
-      "child allocation from empty clone does not mutate parent"))
-  (let
-    [parent : lower.LowerState (lower-test-make-empty-state)]
-    (set!
-      parent
-      (lower.lower-state-storage-root-note!
-        parent
-        1
-        lower.lower-storage-kind-fresh))
-    (lower.lower-state-storage-root-name-note! parent 1 77)
-    (lower.lower-state-storage-raw-view-note-kind! parent 1 -2)
-    (set! parent (lower.lower-state-pattern-place-mark parent 1 1))
-    (lower.lower-state-home-pin-set! parent 1 2)
-    (let
-      [child : lower.LowerState (lower.lower-state-clone parent)]
-      [parent-data : (Box lower.LowerStateData) (lower.lower-state-box parent)]
-      ;; Overwrite existing slot 1, write in-capacity slot 2, and grow past 32.
-      (set!
-        child
-        (lower.lower-state-storage-root-note!
-          child
-          1
-          lower.lower-storage-kind-param))
-      (lower.lower-state-storage-derive! child 2 (& (ir.CompilerIrValue.Var 1)))
-      (lower.lower-state-storage-root-name-note! child 1 88)
-      (lower.lower-state-storage-root-name-note! child 2 99)
-      (lower.lower-state-storage-raw-view-note-kind! child 1 2)
-      (lower.lower-state-storage-raw-view-note-kind! child 2 -5)
-      (set! child (lower.lower-state-pattern-place-mark child 1 2))
-      (set! child (lower.lower-state-pattern-place-mark child 2 1))
-      (lower.lower-state-home-pin-set! child 1 5)
-      (lower.lower-state-home-pin-set! child 2 3)
-      (set!
-        child
-        (lower.lower-state-storage-root-note!
-          child
-          40
-          lower.lower-storage-kind-result))
-      (lower.lower-state-storage-root-name-note! child 40 400)
-      (lower.lower-state-storage-raw-view-note-kind! child 40 -41)
-      (set! child (lower.lower-state-pattern-place-mark child 40 2))
-      (lower.lower-state-home-pin-set! child 40 9)
-      ;; Parent must see none of the child's overwrites, in-cap writes, or growth.
-      (test.assert-true
-        (and
-          (= (lower.lower-state-storage-root parent 1) 1)
-          (= (lower.lower-state-storage-root parent 2) -1)
-          (= (lower.lower-state-storage-root parent 40) -1)
-          (=
-            (lower.lower-state-storage-root-kind parent 1)
-            lower.lower-storage-kind-fresh)
-          (= (lower.lower-state-storage-root-kind parent 40) 0)
-          (= (lower.lower-state-storage-root-name parent 1) 77)
-          (= (lower.lower-state-storage-root-name parent 2) -1)
-          (= (lower.lower-state-storage-root-name parent 40) -1)
-          (=
-            (lower.lower-fresh-root-min
-              parent
-              (& (ir.CompilerIrValue.Var 1))
-              false)
-            1)
-          (= (lower.lower-state-storage-raw-view-kind parent 1) 0)
-          (= (lower.lower-state-pattern-place parent 1) 1)
-          (= (lower.lower-state-pattern-place parent 2) 0)
-          (= (lower.lower-state-pattern-place parent 40) 0)
-          (= (lower.lower-state-home-pin-count parent 1) 2)
-          (= (lower.lower-state-home-pin-count parent 2) 0)
-          (= (lower.lower-state-home-pin-count parent 40) 0)
-          (=
-            (array-length
-              (__tl-project-field (__tl-box-place parent-data) storage-roots))
-            8))
-        "child overwrites, in-capacity writes, and growth never corrupt parent")
-      ;; Parent growth after clone must not corrupt child either.
-      (set! parent (lower.lower-state-pattern-place-mark parent 50 1))
-      (lower.lower-state-home-pin-set! parent 1 7)
-      (test.assert-true
-        (and
-          (= (lower.lower-state-pattern-place child 50) 0)
-          (= (lower.lower-state-pattern-place child 40) 2)
-          (= (lower.lower-state-home-pin-count child 1) 5)
-          (= (lower.lower-state-storage-root child 40) 40)
-          (= (lower.lower-state-storage-root-name child 40) 400)
-          (=
-            (lower.lower-fresh-root-min
-              child
-              (& (ir.CompilerIrValue.Var 40))
-              false)
-            40))
-        "parent mutations after clone never corrupt child"))))
+    [src : String
+      "(defstruct Wide (a i64) (b i64) (c i64))\n(define (mk [x : i64]) : Wide (Wide x (+ x 1) (+ x 2)))\n(define (run [n : i64]) : i64\n  (let\n    [arr : (__tl_dyn-array Wide) (__tl_make-array Wide 4)]\n    [i : i64 0]\n    (while (< i n)\n      (when (= i 1) (set! i (+ i 1)) (continue))\n      (when (= i 3) (break))\n      (set! (array-ref arr i) (Wide i (+ i 10) (+ i 20)))\n      (set! (array-ref arr i) (mk i))\n      (set! i (+ i 1)))\n    (array-ref arr 0).c))\n"]
+    (match (lower-compiler-stdlib-source "linear_while_store.tl" (& src))
+      [(Ok program _ lower-owner)
+        (let
+          [summary : ir.CompilerIrSummary
+            (ir.compiler-ir-program-summary (& program))]
+          [ok : bool
+            (and
+              (>= (ir.compiler-ir-summary-functions summary) 2)
+              (>= (ir.compiler-ir-summary-blocks summary) 6)
+              (= (ir.compiler-ir-summary-empty-blocks summary) 0))]
+          (lower.compiler-lower-arena-state-release!
+            (lower.compiler-lower-state-arenas lower-owner))
+          (test.assert-true
+            ok
+            "while loops and array-slot aggregate stores lower cleanly with linear dense state"))]
+      [(Err _) (test.assert-true false "lowering failed")])))

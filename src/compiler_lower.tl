@@ -2361,8 +2361,7 @@
   (terminated? bool))
 
 ;; The carrier is the cell's address, so it is Copy (the sym_i64_env idiom):
-;; every holder already shared the one cell through the box, and the explicit
-;; fork seams copy the cell itself (`lower-state-clone`).
+;; every lowering transition shares and advances the one function state cell linearly.
 (defstruct LowerState
   (address u64))
 
@@ -2443,40 +2442,6 @@
           -1
           false
           false)))))
-
-(define (lower-dense-i64-clone! [arr : (&mut (__tl_dyn-array i64))]) : unit
-  (let
-    [len : i64 (array-length arr)]
-    (when
-      (> len 0)
-      (let
-        [copy : (__tl_dyn-array i64) (__tl_make-array i64 len)]
-        (for [i (iterator.range 0 len)]
-          (set! (array-ref copy i) (array-ref arr i)))
-        (set! (deref arr) copy)))))
-
-;; Most lowering transitions consume their state linearly. A few control-flow
-;; builders deliberately fork from a shared snapshot; clone only at those
-;; explicit seams so the fork keeps the former by-value counter/builder heads.
-;; Non-empty dense per-var tables are copied so child writes/growths never
-;; alias or corrupt the parent's tables; empty tables stay zero-allocated.
-(define (lower-state-clone [state : LowerState]) : LowerState
-  (let
-    [data : (Box LowerStateData) (lower-state-box state)]
-    [cloned : (Box LowerStateData) (box (__tl-box-place data))]
-    (lower-dense-i64-clone!
-      (&mut (__tl-project-field (__tl-box-place cloned) pattern-places)))
-    (lower-dense-i64-clone!
-      (&mut (__tl-project-field (__tl-box-place cloned) storage-roots)))
-    (lower-dense-i64-clone!
-      (&mut (__tl-project-field (__tl-box-place cloned) storage-root-kinds)))
-    (lower-dense-i64-clone!
-      (&mut (__tl-project-field (__tl-box-place cloned) storage-root-names)))
-    (lower-dense-i64-clone!
-      (&mut (__tl-project-field (__tl-box-place cloned) storage-raw-views)))
-    (lower-dense-i64-clone!
-      (&mut (__tl-project-field (__tl-box-place cloned) pinned-homes)))
-    (lower-state-from-box cloned)))
 
 (defenum LowerMaybeArrayVar
   (No)
@@ -39491,13 +39456,7 @@
             scope.ctx
             (tc_core.tc-context-type-list scope.ctx param-types))]
         [ret : ast.AstType (tc_core.tc-context-type-get scope.ctx ret-id)]
-        (if (<=
-          (lower-spmd-scalar-args-lanes
-            scope
-            (lower-state-clone state)
-            index
-            args)
-          0)
+        (if (<= (lower-spmd-scalar-args-lanes scope state index args) 0)
           (No)
           (match (lower-call-args-as-needed
             scope
@@ -44101,7 +44060,7 @@
         (match (if (> (lower-type-size sc.ctx place.ty) 0)
           (lower-direct-store-rhs-into
             sc
-            (lower-state-clone state)
+            state
             (LowerStoreDestination.Place
               (box (LowerDeferredStore place origin)))
             value
@@ -44137,9 +44096,7 @@
   (match (if (> (lower-type-size store.scope.ctx ty) 0)
     (lower-direct-store-rhs-into
       store.scope
-      (if store.array-slot?
-        (lower-state-clone state)
-        state)
+      state
       (LowerStoreDestination.FixedAddress ptr)
       value
       ty)
@@ -48127,62 +48084,66 @@
   [state : LowerState]
   [cond-id : i64]
   [body : ast.AstExprList]) : ResultLowerExpr
-  (match (lower-state-fresh-label (lower-state-clone state) "while_header")
-    [(Label header-label-state header-label)
-      (match (lower-state-fresh-label header-label-state "while_body")
-        [(Label body-label-state body-label)
-          (match (lower-state-fresh-label
-            (lower-state-clone body-label-state)
-            "while_exit")
-            [(Label exit-label-state exit-label)
-              (let
-                [header-start : LowerState
-                  (lower-state-finish-block
-                    (lower-state-emit exit-label-state (Jump header-label))
-                    header-label)]
-                [cond-lowered : LowerExpr
-                  (try (lower-expr-id scope header-start cond-id))]
-                (match cond-lowered
-                  [(Expr cond-state cond-value _)
-                    (let
-                      [body-start : LowerState
-                        (lower-state-finish-block
-                          (lower-state-emit
-                            cond-state
-                            (Branch cond-value body-label exit-label))
-                          body-label)]
-                      [body-lowered
-                        (try
-                          (lower-begin
-                            (LowerExprScope
-                              scope.ctx
-                              scope.env
-                              (lower-enter-loop-target
-                                scope.type-env
-                                (cis.intern-lower-private-identity-raw
-                                  (lower-while-exit-label-id
-                                    body-label-state
-                                    (lower-state-next-label-number
-                                      body-label-state)))
-                                (cis.intern-lower-private-identity-raw
-                                  (lower-while-header-label-id
-                                    state
-                                    (lower-state-next-label-number state)))))
-                            body-start
-                            body))]
-                      (match body-lowered
-                        [(Expr body-state _ body-ty)
-                          (Ok
-                            (Expr
-                              (if (tc_core.tc-never-type? body-ty)
-                                (lower-state-finish-block body-state exit-label)
-                                (lower-state-finish-block
-                                  (lower-state-emit
-                                    body-state
-                                    (Jump header-label))
-                                  exit-label))
-                              Unit
-                              (Unit)))]))]))])])]))
+  (let
+    [header-label-number : i64 (lower-state-next-label-number state)]
+    (match (lower-state-fresh-label state "while_header")
+      [(Label header-label-state header-label)
+        (match (lower-state-fresh-label header-label-state "while_body")
+          [(Label body-label-state body-label)
+            (let
+              [exit-label-number : i64
+                (lower-state-next-label-number body-label-state)]
+              (match (lower-state-fresh-label body-label-state "while_exit")
+                [(Label exit-label-state exit-label)
+                  (let
+                    [header-start : LowerState
+                      (lower-state-finish-block
+                        (lower-state-emit exit-label-state (Jump header-label))
+                        header-label)]
+                    [cond-lowered : LowerExpr
+                      (try (lower-expr-id scope header-start cond-id))]
+                    (match cond-lowered
+                      [(Expr cond-state cond-value _)
+                        (let
+                          [body-start : LowerState
+                            (lower-state-finish-block
+                              (lower-state-emit
+                                cond-state
+                                (Branch cond-value body-label exit-label))
+                              body-label)]
+                          [body-lowered
+                            (try
+                              (lower-begin
+                                (LowerExprScope
+                                  scope.ctx
+                                  scope.env
+                                  (lower-enter-loop-target
+                                    scope.type-env
+                                    (cis.intern-lower-private-identity-raw
+                                      (lower-while-exit-label-id
+                                        exit-label-state
+                                        exit-label-number))
+                                    (cis.intern-lower-private-identity-raw
+                                      (lower-while-header-label-id
+                                        exit-label-state
+                                        header-label-number))))
+                                body-start
+                                body))]
+                          (match body-lowered
+                            [(Expr body-state _ body-ty)
+                              (Ok
+                                (Expr
+                                  (if (tc_core.tc-never-type? body-ty)
+                                    (lower-state-finish-block
+                                      body-state
+                                      exit-label)
+                                    (lower-state-finish-block
+                                      (lower-state-emit
+                                        body-state
+                                        (Jump header-label))
+                                      exit-label))
+                                  Unit
+                                  (Unit)))]))]))]))])])))
 
 (define (lower-while
   [scope : LowerExprScope]
