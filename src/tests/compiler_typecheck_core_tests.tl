@@ -10239,6 +10239,7 @@
           (ast.ast-decl-list-new)
           (ast.ast-decl-path-list-new)
           (__tl_make-array i64 0)
+          (__tl_make-array i64 0)
           0
           0
           0
@@ -10971,10 +10972,16 @@
               state
               (+ module-id 100000)
               (+ slot 200000)
-              1))
+              1
+              false))
           (let
             [_event-module : i64
-              (tc_core.macro-alias-cache-index-at! state (& decls) 2 module-id)]
+              (tc_core.macro-alias-cache-index-at!
+                state
+                (& decls)
+                2
+                module-id
+                false)]
             unit)
           (test.assert-true
             (= (tc_core.tc-macro-import-index-control state 6) 0)
@@ -11367,6 +11374,252 @@
     (tc_core.macro-segmented-program-end! job)
     (tc_core.macro-live-symbols-clear! state)
     (tc_core.macro-expand-scratch-release! state)))
+
+(test
+  macro-alias-cache-interleaved-slots
+  (let
+    [job : tc_core.TcJobState (tc_core.tc-job-state-new)]
+    [state : tc_core.TcMacroState (tc_core.tc-job-state-macro-state job)]
+    [module-id : i64 16384]
+    [_ensure : unit (tc_core.macro-alias-cache-ensure! state)]
+    ;; These qualifiers share bucket 16382 and fill slots 16382, 16383, 0.
+    [_p1 : unit (tc_core.macro-alias-cache-put! state module-id 16382 -1 false)]
+    [_p2 : unit
+      (tc_core.macro-alias-cache-put! state module-id 32766 222 false)]
+    [_p3 : unit
+      (tc_core.macro-alias-cache-put! state module-id 49150 333 false)]
+    [_update : unit
+      (tc_core.macro-alias-cache-put! state module-id 16382 111 false)]
+    (test.assert-true
+      (and
+        (= (tc_core.macro-alias-cache-get state module-id 16382) 111)
+        (= (tc_core.macro-alias-cache-get state module-id 32766) 222)
+        (= (tc_core.macro-alias-cache-get state module-id 49150) 333)
+        (= (tc_core.macro-alias-cache-get state module-id 1) -2)
+        (= (tc_core.tc-macro-import-index-control state 0) 3))
+      "interleaved alias slots probe, update, collide and wrap")))
+
+(test
+  macro-segmented-alias-prefix-snapshot-growth-and-invalidation
+  (let
+    [job : tc_core.TcJobState (tc_core.tc-job-state-new)]
+    [state : tc_core.TcMacroState (tc_core.tc-job-state-macro-state job)]
+    [root : i64 (ci.intern "alias-snapshot-mod")]
+    [t1 : i64 (ci.intern "alias-snapshot-t1")]
+    [t2 : i64 (ci.intern "alias-snapshot-t2")]
+    [t3 : i64 (ci.intern "alias-snapshot-t3")]
+    [t4 : i64 (ci.intern "alias-snapshot-t4")]
+    [specs : (__tl_dyn-array i64) (__tl_make-array i64 10)]
+    [_specs : unit
+      (begin
+        (set! (array-ref specs 0) 0)
+        (set! (array-ref specs 1) root)
+        (set! (array-ref specs 2) 1)
+        (set! (array-ref specs 3) t1)
+        (set! (array-ref specs 4) 1)
+        (set! (array-ref specs 5) t2)
+        (set! (array-ref specs 6) 1)
+        (set! (array-ref specs 7) t3)
+        (set! (array-ref specs 8) 1)
+        (set! (array-ref specs 9) t4))]
+    [source : ast.AstDeclList (macro-segmented-event-rows (& specs))]
+    [paths : ast.AstDeclPathList
+      (tc_core.macro-paths-for-decls
+        state
+        (& source)
+        (ci.intern "alias-snapshot"))]
+    [view : i64 0]
+    [stub : i64 0]
+    (tc_core.macro-expand-scratch-begin! state)
+    (tc_core.macro-segmented-program-begin!
+      job
+      (ast.ast-decl-list-new)
+      (ast.ast-decl-path-list-new)
+      (tc-test-copy-decl-list (& source))
+      (ast.clone-ast-decl-path-list (& paths)))
+    (set! view (tc_core.tc-job-state-macro-program-view-address job))
+    ;; Emit the module marker and two imports into the prefix.
+    (macro-segmented-events-emit! job 3)
+    (tc_core.macro-alias-cache-build-segmented! job tc_core.IndexModuleAliases)
+    (set! stub (tc_core.tc-macro-import-index-control state 14))
+    (test.assert-true
+      (and
+        (= (tc_core.tc-macro-import-index-control state 15) 3)
+        (= (tc_core.tc-macro-import-index-control state 16) 2)
+        (= (tc_core.tc-macro-import-index-control state 0) 4)
+        (= (tc_core.macro-alias-cache-get state root (+ t1 1)) t1)
+        (= (tc_core.macro-alias-cache-get state root (+ t2 1)) t2)
+        (= (tc_core.macro-alias-cache-get state root (+ t3 1)) t3)
+        (= (tc_core.macro-alias-cache-get state root (+ t4 1)) t4))
+      "prefix snapshot excludes suffix and table indexes every alias")
+    (test.assert-true
+      (and
+        (= (tc_core.macro-alias-prefix-snapshot-restore! state view 3 stub) 3)
+        (= (tc_core.tc-macro-import-index-control state 0) 2)
+        (= (tc_core.tc-macro-import-index-control state 6) 1))
+      "valid prefix snapshot restores occupied slots and counts")
+    (tc_core.macro-alias-index-invalidate! state)
+    (macro-segmented-events-emit! job 1)
+    (tc_core.macro-alias-cache-build-segmented! job tc_core.IndexModuleAliases)
+    (test.assert-true
+      (and
+        (= (tc_core.tc-macro-import-index-control state 15) 4)
+        (= (tc_core.tc-macro-import-index-control state 16) 3)
+        (= (tc_core.tc-macro-import-index-control state 0) 4)
+        (= (tc_core.macro-alias-cache-get state root (+ t1 1)) t1)
+        (= (tc_core.macro-alias-cache-get state root (+ t2 1)) t2)
+        (= (tc_core.macro-alias-cache-get state root (+ t3 1)) t3)
+        (= (tc_core.macro-alias-cache-get state root (+ t4 1)) t4))
+      "prefix growth restores snapshot and appends only new prefix slots")
+    (test.assert-true
+      (and
+        (=
+          (tc_core.macro-alias-prefix-snapshot-restore! state (+ view 1) 4 stub)
+          0)
+        (= (tc_core.tc-macro-import-index-control state 15) -1)
+        (= (tc_core.tc-macro-import-index-control state 16) 0))
+      "view mismatch fails closed and drops prefix snapshot")
+    (tc_core.macro-alias-index-invalidate! state)
+    (tc_core.macro-alias-cache-build-segmented! job tc_core.IndexModuleAliases)
+    (test.assert-true
+      (and
+        (= (tc_core.tc-macro-import-index-control state 15) 4)
+        (= (tc_core.tc-macro-import-index-control state 16) 3)
+        (=
+          (tc_core.macro-alias-prefix-snapshot-restore! state view 4 (+ stub 1))
+          0)
+        (= (tc_core.tc-macro-import-index-control state 15) -1)
+        (= (tc_core.tc-macro-import-index-control state 16) 0))
+      "stub-count mismatch fails closed and drops prefix snapshot")
+    (tc_core.macro-alias-index-invalidate! state)
+    (tc_core.macro-alias-cache-build-segmented! job tc_core.IndexModuleAliases)
+    (let
+      [saved : ci.InternSourceNameSessionHandle
+        (tc_core.tc-macro-state-source-names state)]
+      [other : ci.InternCompatState (ci.intern-compat-state-new)]
+      (tc_core.tc-macro-state-bind-source-names!
+        state
+        (ci.intern-source-name-session-handle-from-state other))
+      (test.assert-true
+        (and
+          (= (tc_core.macro-alias-prefix-snapshot-restore! state view 4 stub) 0)
+          (= (tc_core.tc-macro-import-index-control state 15) -1)
+          (= (tc_core.tc-macro-import-index-control state 16) 0))
+        "table-id mismatch fails closed and drops prefix snapshot")
+      (tc_core.macro-alias-cache-ensure! state)
+      (test.assert-true
+        (= (tc_core.tc-macro-import-index-control state 15) -1)
+        "table-id change invalidates prefix snapshot")
+      (tc_core.macro-alias-cache-build-segmented!
+        job
+        tc_core.IndexModuleAliases)
+      (set! stub (tc_core.tc-macro-import-index-control state 14))
+      (test.assert-true
+        (and
+          (= (tc_core.tc-macro-import-index-control state 15) 4)
+          (= (tc_core.tc-macro-import-index-control state 16) 3))
+        "prefix snapshot rebuilds after source owner change")
+      (ci.intern-compat-state-reset! (&mut other))
+      (tc_core.tc-macro-state-bind-source-names!
+        state
+        (ci.intern-source-name-session-handle-from-state other))
+      (test.assert-true
+        (and
+          (= (tc_core.macro-alias-prefix-snapshot-restore! state view 4 stub) 0)
+          (= (tc_core.tc-macro-import-index-control state 15) -1)
+          (= (tc_core.tc-macro-import-index-control state 16) 0))
+        "reset-generation mismatch fails closed and drops prefix snapshot")
+      (tc_core.tc-macro-state-bind-source-names! state saved))
+    (tc_core.macro-segmented-program-end! job)
+    (tc_core.macro-live-symbols-clear! state)
+    (tc_core.macro-expand-scratch-release! state)))
+
+(define (macro-alias-test-import [target : i64] [alias : i64]) : ast.AstDecl
+  (let
+    [marker : ast.AstDeclList
+      (tc_core.macro-module-import-marker-decls
+        target
+        (Some alias)
+        (ast.ast-source-span 1 1 1 2))]
+    (ast.ast-decl-list-ref marker 0)))
+
+(test
+  macro-alias-cache-predecoded-unsafe-and-self-parity
+  (let
+    [seg-job : tc_core.TcJobState (tc_core.tc-job-state-new)]
+    [flat-job : tc_core.TcJobState (tc_core.tc-job-state-new)]
+    [seg-state : tc_core.TcMacroState
+      (tc_core.tc-job-state-macro-state seg-job)]
+    [flat-state : tc_core.TcMacroState
+      (tc_core.tc-job-state-macro-state flat-job)]
+    [m1 : i64 (ci.intern "alias-predec-m1")]
+    [m2 : i64 (ci.intern "alias-predec-m2")]
+    [t1 : i64 (ci.intern "alias-predec-t1")]
+    [a1 : i64 (ci.intern "alias-predec-a1")]
+    [t2 : i64 (ci.intern "alias-predec-t2")]
+    [a2 : i64 (ci.intern "alias-predec-a2")]
+    [self-id : i64 (ci.intern "alias-predec-self")]
+    [y-id : i64 (ci.intern "alias-predec-y")]
+    [t4 : i64 (ci.intern "alias-predec-t4")]
+    [t5 : i64 (ci.intern "alias-predec-t5")]
+    [a5 : i64 (ci.intern "alias-predec-a5")]
+    [decls : ast.AstDeclList (ast.ast-decl-list-with-capacity 10)]
+    [_decls : unit
+      (begin
+        (ast.ast-decl-list-push (&mut decls) (Module m1))
+        (ast.ast-decl-list-push (&mut decls) (macro-alias-test-import t1 a1))
+        (ast.ast-decl-list-push
+          (&mut decls)
+          (Unsafe (box (macro-alias-test-import t2 a2))))
+        (ast.ast-decl-list-push (&mut decls) (Unsafe (box (Module m2))))
+        (ast.ast-decl-list-push
+          (&mut decls)
+          (macro-alias-test-import self-id self-id))
+        (ast.ast-decl-list-push
+          (&mut decls)
+          (macro-alias-test-import y-id y-id))
+        (ast.ast-decl-list-push (&mut decls) (macro-alias-test-import t4 y-id))
+        (ast.ast-decl-list-push
+          (&mut decls)
+          (Unsafe (box (macro-alias-test-import t5 a5)))))]
+    (tc_core.macro-alias-cache-ensure! flat-state)
+    (tc_core.macro-alias-cache-build! flat-state (& decls))
+    (tc_core.macro-expand-scratch-begin! seg-state)
+    (tc_core.macro-segmented-program-begin!
+      seg-job
+      (ast.ast-decl-list-new)
+      (ast.ast-decl-path-list-new)
+      (tc-test-copy-decl-list (& decls))
+      (tc_core.macro-paths-for-decls
+        seg-state
+        (& decls)
+        (ci.intern "alias-predec")))
+    (tc_core.macro-alias-cache-build-segmented!
+      seg-job
+      tc_core.IndexModuleAliases)
+    (test.assert-true
+      (and
+        (= (tc_core.macro-alias-cache-get flat-state m1 a1) t1)
+        (= (tc_core.macro-alias-cache-get flat-state m1 a2) t2)
+        (= (tc_core.macro-alias-cache-get flat-state m2 a1) -2)
+        (= (tc_core.macro-alias-cache-get flat-state m2 self-id) -3)
+        (= (tc_core.macro-alias-cache-get flat-state m2 y-id) t4)
+        (= (tc_core.macro-alias-cache-get flat-state m2 a5) t5)
+        (= (tc_core.macro-alias-cache-get flat-state m1 a5) -2))
+      "flat alias cache preserves unwrap order and self-alias sentinel")
+    (test.assert-true
+      (and
+        (= (tc_core.macro-alias-cache-get seg-state m1 a1) t1)
+        (= (tc_core.macro-alias-cache-get seg-state m1 a2) t2)
+        (= (tc_core.macro-alias-cache-get seg-state m2 a1) -2)
+        (= (tc_core.macro-alias-cache-get seg-state m2 self-id) -3)
+        (= (tc_core.macro-alias-cache-get seg-state m2 y-id) t4)
+        (= (tc_core.macro-alias-cache-get seg-state m2 a5) t5)
+        (= (tc_core.macro-alias-cache-get seg-state m1 a5) -2))
+      "predecoded segment aliases match unwrap order and self sentinel")
+    (tc_core.macro-segmented-program-end! seg-job)
+    (tc_core.macro-live-symbols-clear! seg-state)
+    (tc_core.macro-expand-scratch-release! seg-state)))
 
 (define (macro-segmented-program-job-reset-smoke?) : bool
   (let
@@ -13105,9 +13358,9 @@
         (tc_core.macro-hygiene-env-root-finish! state-b))
       ;; Interleave the large lazy import and surface memo tables.
       (tc_core.macro-alias-cache-ensure! state-a)
-      (tc_core.macro-alias-cache-put! state-a module-id-a name-id-a 302)
+      (tc_core.macro-alias-cache-put! state-a module-id-a name-id-a 302 false)
       (tc_core.macro-alias-cache-ensure! state-b)
-      (tc_core.macro-alias-cache-put! state-b module-id-b name-id-b 402)
+      (tc_core.macro-alias-cache-put! state-b module-id-b name-id-b 402 false)
       (tc_core.macro-surface-call-decl-cache-ensure! state-a)
       (tc_core.macro-surface-call-decl-cache-put! state-a 501 601 (& (No)))
       (tc_core.macro-surface-call-decl-cache-ensure! state-b)
