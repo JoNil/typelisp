@@ -3757,12 +3757,15 @@
         [(= mark -5) (-= s.retype 1)]
         [commit? (when (< mark 0) (set! s.undo mark))]
         [else
-          (while (and (> s.undo 0) (!= s.undo mark))
-            (let
-              [u
-                (ptr-read (int->ptr (cast s.undo : u64) : (Ptr CtfeKindsUndo)))]
-              (ctfe_key_map.insert-ref! (&mut s.map) u.key u.prev)
-              (set! s.undo u.next)))
+          (in-arena
+            (arena.from-raw-handle s.arena)
+            (while (and (> s.undo 0) (!= s.undo mark))
+              (let
+                [u
+                  (ptr-read
+                    (int->ptr (cast s.undo : u64) : (Ptr CtfeKindsUndo)))]
+                (ctfe_key_map.insert-ref! (&mut s.map) u.key u.prev)
+                (set! s.undo u.next))))
           (set! s.undo mark)])
       (ptr-write! cell s)
       out)))

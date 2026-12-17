@@ -93,6 +93,144 @@
         0
         1))))
 
+(define (check-match-arms) : i64
+  (+
+    (agree-raw "direct root bit-not u32" u32 (ann (bit-not 0) : u32))
+    (agree-raw "direct root shl i32" i32 (ann (shl 1 31) : i32))
+    (agree-raw "direct root sub u32" u32 (ann (- 0 1) : u32))
+    (agree-raw "direct root neg u8" u8 (ann (neg 1) : u8))
+    (agree-raw "direct root add i32" i32 (ann (+ 2147483647 1) : i32))
+    (agree-raw
+      "non-cast match bit-not u32"
+      u32
+      (match 0
+        [0 (bit-not 0)]
+        [_ (ann 1 : u32)]))
+    (agree-raw
+      "non-cast match shl i32"
+      i32
+      (match 0
+        [0 (shl 1 31)]
+        [_ (ann 1 : i32)]))
+    (agree-raw
+      "non-cast match sub u32"
+      u32
+      (match 0
+        [0 (- 0 1)]
+        [_ (ann 1 : u32)]))
+    (agree-raw
+      "non-cast match neg u8"
+      u8
+      (match 0
+        [0 (neg 1)]
+        [_ (ann 1 : u8)]))
+    (agree-raw
+      "non-cast match add i32"
+      i32
+      (match 0
+        [0 (+ 2147483647 1)]
+        [_ (ann 1 : i32)]))
+    (agree-raw
+      "non-cast match arm1 bit-not u32"
+      u32
+      (match 1
+        [0 (ann 1 : u32)]
+        [_ (bit-not 0)]))
+    (agree-raw
+      "non-cast match arm1 neg u8"
+      u8
+      (match 1
+        [0 (ann 1 : u8)]
+        [_ (neg 1)]))
+    (agree-raw
+      "non-cast 3-arm match u32"
+      u32
+      (match 0
+        [0 (bit-not 0)]
+        [1 (ann 1 : u32)]
+        [_ (- 0 1)]))
+    (agree-raw
+      "non-cast 3-arm match arm2 u32"
+      u32
+      (match 2
+        [0 (bit-not 0)]
+        [1 (ann 1 : u32)]
+        [_ (- 0 1)]))
+    (agree-raw
+      "non-cast 3-arm match arm2 i32"
+      i32
+      (match 2
+        [0 (ann 1 : i32)]
+        [1 (+ 2147483647 1)]
+        [_ (shl 1 31)]))
+    (agree
+      "untyped 2-arm match shl i32"
+      -2147483648
+      (match 0
+        [0 (shl 1 31)]
+        [_ 1]))
+    (agree
+      "untyped 2-arm match add i32"
+      -2147483648
+      (match 0
+        [0 (+ 2147483647 1)]
+        [_ 1]))
+    (agree
+      "untyped 3-arm match shl i32"
+      -2147483648
+      (match 0
+        [0 (shl 1 31)]
+        [1 (+ 2147483647 1)]
+        [_ 1]))
+    (agree-raw
+      "untyped match shl i64"
+      i64
+      (match 0
+        [0 (shl 1 31)]
+        [_ 1]))
+    (agree-raw
+      "non-cast nested match u32"
+      u32
+      (match 0
+        [0
+          (match 0
+            [0 (bit-not 0)]
+            [_ 2])]
+        [_ (ann 1 : u32)]))
+    (agree-raw
+      "non-cast nested match inner-typed u8"
+      u8
+      (match 0
+        [0
+          (match 1
+            [0 (ann 2 : u8)]
+            [_ (neg 1)])]
+        [_ 3]))
+    (agree-raw
+      "non-cast nested match i32"
+      i32
+      (match 0
+        [0
+          (match 0
+            [0 (shl 1 31)]
+            [_ (+ 2147483647 1)])]
+        [_ (ann 1 : i32)]))
+    (agree
+      "untyped nested match i32"
+      -2147483648
+      (match 0
+        [0
+          (match 0
+            [0 (+ 2147483647 1)]
+            [_ 2])]
+        [_ 1]))
+    (agree-raw
+      "match scrutinee shl i32"
+      i32
+      (match (shl 1 31)
+        [-2147483648 (ann 7 : i32)]
+        [_ (ann 0 : i32)]))))
+
 (define (main) : i64
   (let
     [direct-11846-a : i64
@@ -302,6 +440,7 @@
           (match 0
             [0 (shr (bit-not 0) (ann 3 : u8))]
             [_ (ann 1 : u32)]))
+        (check-match-arms)
         (agree
           "shift untyped left, i16 count (#11846)"
           98304
