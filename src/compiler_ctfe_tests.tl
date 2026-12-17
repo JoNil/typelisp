@@ -6051,3 +6051,137 @@
         (test.assert-true
           (not (ctfe.ctfe-stdlib-string-helper-name? (& name) "eq"))
           name)))))
+
+(cfg
+  test
+  (test
+    ctfe-visible-macro-name-bitset-and-overflow
+    (let
+      [home : i64 (arena.tl_arena_current)]
+      [owner : i64 (arena.tl_arena_make_small)]
+      [scratch : i64 (arena.tl_arena_make_small)]
+      [struct-id : i64 (+ (ci.intern-structural-key-base) 9)]
+      (unsafe
+        (arena.tl_arena_set owner))
+      (let
+        [state : ctfe.CompilerCtfeMacroState
+          (ctfe.compiler-ctfe-macro-state-new)]
+        [d0 : ctfe.CompilerCtfeMacroStateData
+          (ctfe.compiler-ctfe-macro-state-data state)]
+        (test.assert-true
+          (not d0.visible-macro-name-bits-dirty)
+          "bitset starts clean")
+        (test.assert-i64-eq
+          (array-length d0.visible-macro-name-bits)
+          0
+          "bitset starts lazy empty")
+        (test.assert-true
+          (not (ctfe.ctfe-visible-macro-name-for-state? state 0))
+          "initial dense miss")
+        (test.assert-true
+          (not (ctfe.ctfe-visible-macro-name-for-state? state -1))
+          "initial negative miss")
+        (unsafe
+          (arena.tl_arena_set scratch))
+        (ctfe.ctfe-visible-macro-name-add-for-state! state 0)
+        (ctfe.ctfe-visible-macro-name-add-for-state! state 63)
+        (ctfe.ctfe-visible-macro-name-add-for-state! state 64)
+        (ctfe.ctfe-visible-macro-name-add-for-state! state 1025)
+        (ctfe.ctfe-visible-macro-name-add-for-state! state 262143)
+        (let
+          [d1 : ctfe.CompilerCtfeMacroStateData
+            (ctfe.compiler-ctfe-macro-state-data state)]
+          (test.assert-true
+            d1.visible-macro-name-bits-dirty
+            "bitset dirty after dense add")
+          (test.assert-i64-eq
+            (array-length d1.visible-macro-name-bits)
+            4096
+            "bitset lazily allocates 4096 u64 words")
+          (test.assert-i64-eq
+            d1.visible-macro-name-set.len
+            0
+            "dense adds leave overflow map empty"))
+        (ctfe.ctfe-visible-macro-name-add-for-state! state -1)
+        (ctfe.ctfe-visible-macro-name-add-for-state! state -100)
+        (ctfe.ctfe-visible-macro-name-add-for-state! state 262144)
+        (ctfe.ctfe-visible-macro-name-add-for-state! state struct-id)
+        (unsafe
+          (arena.tl_arena_set home)
+          (arena.tl_arena_destroy scratch))
+        (test.assert-true
+          (ctfe.ctfe-visible-macro-name-for-state? state 0)
+          "dense bit 0 survives scratch destroy")
+        (test.assert-true
+          (ctfe.ctfe-visible-macro-name-for-state? state 63)
+          "dense bit 63 hit")
+        (test.assert-true
+          (ctfe.ctfe-visible-macro-name-for-state? state 64)
+          "dense bit 64 hit")
+        (test.assert-true
+          (ctfe.ctfe-visible-macro-name-for-state? state 1025)
+          "dense bit 1025 hit")
+        (test.assert-true
+          (ctfe.ctfe-visible-macro-name-for-state? state 262143)
+          "dense max bit 262143 hit")
+        (test.assert-true
+          (not (ctfe.ctfe-visible-macro-name-for-state? state 1))
+          "adjacent dense miss 1")
+        (test.assert-true
+          (not (ctfe.ctfe-visible-macro-name-for-state? state 262142))
+          "adjacent dense miss 262142")
+        (test.assert-true
+          (ctfe.ctfe-visible-macro-name-for-state? state -1)
+          "overflow negative -1 hit")
+        (test.assert-true
+          (ctfe.ctfe-visible-macro-name-for-state? state -100)
+          "overflow negative -100 hit")
+        (test.assert-true
+          (ctfe.ctfe-visible-macro-name-for-state? state 262144)
+          "overflow boundary 262144 hit")
+        (test.assert-true
+          (ctfe.ctfe-visible-macro-name-for-state? state struct-id)
+          "overflow structural id hit")
+        (test.assert-true
+          (not (ctfe.ctfe-visible-macro-name-for-state? state 262145))
+          "overflow miss 262145")
+        ;; Repeated resets clear both bitset and overflow map safely.
+        (ctfe.ctfe-visible-macro-names-reset-for-state! state)
+        (ctfe.ctfe-visible-macro-names-reset-for-state! state)
+        (let
+          [d2 : ctfe.CompilerCtfeMacroStateData
+            (ctfe.compiler-ctfe-macro-state-data state)]
+          (test.assert-true
+            (not d2.visible-macro-name-bits-dirty)
+            "reset clears dirty bit")
+          (test.assert-i64-eq
+            d2.visible-macro-name-set.len
+            0
+            "reset clears overflow map"))
+        (test.assert-true
+          (not (ctfe.ctfe-visible-macro-name-for-state? state 0))
+          "dense cleared after reset")
+        (test.assert-true
+          (not (ctfe.ctfe-visible-macro-name-for-state? state 262143))
+          "dense max cleared after reset")
+        (test.assert-true
+          (not (ctfe.ctfe-visible-macro-name-for-state? state -1))
+          "negative cleared after reset")
+        (test.assert-true
+          (not (ctfe.ctfe-visible-macro-name-for-state? state struct-id))
+          "structural cleared after reset")
+        ;; Re-populate dense only, verify map stays untouched across reset.
+        (ctfe.ctfe-visible-macro-name-add-for-state! state 42)
+        (test.assert-true
+          (ctfe.ctfe-visible-macro-name-for-state? state 42)
+          "re-added dense id hit")
+        (test.assert-i64-eq
+          (ctfe.compiler-ctfe-macro-state-data state).visible-macro-name-set.len
+          0
+          "re-add dense keeps overflow map empty")
+        (ctfe.ctfe-visible-macro-names-reset-for-state! state)
+        (test.assert-true
+          (not (ctfe.ctfe-visible-macro-name-for-state? state 42))
+          "second cycle reset clears dense id"))
+      (unsafe
+        (arena.tl_arena_destroy owner)))))

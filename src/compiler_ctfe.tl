@@ -8,6 +8,7 @@
 ;; the step budget ("fuel") through results, so the evaluator stays
 ;; deterministic without a mutable fuel counter.
 (import stdlib.iterator)
+(import stdlib.runtime)
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.hashmap)
 (import (hashmap.hashmap i64 i64) as ctfe_key_map)
@@ -39,6 +40,8 @@
   (failed-operand-pools ast.AstNodePoolContext)
   (result-may-contain-macro bool)
   (visible-macro-name-set ctfe_key_map.Map)
+  (visible-macro-name-bits (__tl_dyn-array u64))
+  (visible-macro-name-bits-dirty bool)
   (module-macro-export-keys ctfe_key_map.Map)
   (module-value-type-ids ctfe_key_map.Map)
   (module-value-reflection-enabled bool)
@@ -64,6 +67,8 @@
         (ast.AstNodePoolContext 0 0 0)
         false
         (ctfe_key_map.with-capacity 1)
+        (__tl_make-array u64 0)
+        false
         (ctfe_key_map.with-capacity 1)
         (ctfe_key_map.with-capacity 1)
         false
@@ -248,26 +253,67 @@
 ;; through the helpers below.
 (define (ctfe-visible-macro-names-reset-for-state!
   [state : CompilerCtfeMacroState]) : unit
-  (let
-    [data : CompilerCtfeMacroStateData (compiler-ctfe-macro-state-data state)]
-    (in-arena
-      (unsafe
-        (arena.from-raw-handle data.map-storage-arena))
-      (if (< (ctfe_key_map.capacity (& data.visible-macro-name-set)) 128)
-        (set! data.visible-macro-name-set (ctfe_key_map.with-capacity 128))
-        (ctfe_key_map.clear-ref! (&mut data.visible-macro-name-set))))
-    (compiler-ctfe-macro-state-data-set! state data)))
+  (unsafe
+    (let
+      [d (compiler-ctfe-macro-state-ptr state)]
+      [s : ctfe_key_map.Map (deref d).visible-macro-name-set]
+      (when
+        (deref d).visible-macro-name-bits-dirty
+        (let
+          [b : (__tl_dyn-array u64) (deref d).visible-macro-name-bits]
+          (runtime.mem-fill8
+            (ptr-cast (__tl_array-data b) : (MutPtr u8))
+            4096
+            0))
+        (set! (deref d).visible-macro-name-bits-dirty false))
+      (when
+        (> (ctfe_key_map.len (& s)) 0)
+        (ctfe_key_map.clear-ref! (&mut s))
+        (set! (deref d).visible-macro-name-set s)))))
 
 (define (ctfe-visible-macro-name-add-for-state!
   [state : CompilerCtfeMacroState]
   [name-id : i64]) : unit
-  (let
-    [data : CompilerCtfeMacroStateData (compiler-ctfe-macro-state-data state)]
-    (compiler-ctfe-key-map-grow-for-state-if-needed!
-      state
-      (&mut data.visible-macro-name-set))
-    (ctfe_key_map.insert-ref! (&mut data.visible-macro-name-set) name-id 1)
-    (compiler-ctfe-macro-state-data-set! state data)))
+  (unsafe
+    (let
+      [d (compiler-ctfe-macro-state-ptr state)]
+      (if (< (cast name-id : u64) (cast 262144 : u64))
+        (let
+          [b : (__tl_dyn-array u64) (deref d).visible-macro-name-bits]
+          [w : i64 (shr name-id 6)]
+          [m : u64 (shl (cast 1 : u64) (cast (bit-and name-id 63) : u64))]
+          (when
+            (= (array-length b) 0)
+            (in-arena
+              (arena.from-raw-handle (deref d).map-storage-arena)
+              (set! b (__tl_make-array u64 4096))))
+          (set! (array-ref b w) (bit-or (array-ref b w) m))
+          (set! (deref d).visible-macro-name-bits b)
+          (set! (deref d).visible-macro-name-bits-dirty true))
+        (let
+          [s : ctfe_key_map.Map (deref d).visible-macro-name-set]
+          (compiler-ctfe-key-map-grow-for-state-if-needed! state (&mut s))
+          (ctfe_key_map.insert-ref! (&mut s) name-id 1)
+          (set! (deref d).visible-macro-name-set s))))))
+
+(define (ctfe-visible-macro-name-for-state?
+  [state : CompilerCtfeMacroState]
+  [name-id : i64]) : bool
+  (unsafe
+    (let
+      [d (compiler-ctfe-macro-state-view state)]
+      (if (< (cast name-id : u64) (cast 262144 : u64))
+        (and
+          (deref d).visible-macro-name-bits-dirty
+          (let
+            [b : (__tl_dyn-array u64) (deref d).visible-macro-name-bits]
+            [m : u64 (shl (cast 1 : u64) (cast (bit-and name-id 63) : u64))]
+            (!= (bit-and (array-ref b (shr name-id 6)) m) (cast 0 : u64))))
+        (let
+          [s : ctfe_key_map.Map (deref d).visible-macro-name-set]
+          (and
+            (> (ctfe_key_map.len (& s)) 0)
+            (ctfe_key_map.contains? (& s) name-id)))))))
 
 (define (ctfe-result-macro-provenance-reset-for-state!
   [state : CompilerCtfeMacroState]) : unit
@@ -341,10 +387,8 @@
           (ctfe-macro-provenance-callee-base-name-id
             (compiler-ctfe-macro-state-structural-session state)
             name-id)]
-        [data : CompilerCtfeMacroStateData
-          (compiler-ctfe-macro-state-data state)]
         (or
-          (ctfe_key_map.contains? (& data.visible-macro-name-set) base-id)
+          (ctfe-visible-macro-name-for-state? state base-id)
           (= base-id cbi.compiler-builtin-id-fix-when)
           (= base-id cbi.compiler-builtin-id-fix-unless)))]
     [_ false]))
