@@ -7,6 +7,7 @@
 (import compiler_symbols as csym)
 (cfg test (import compiler_global_effects as global_effects))
 (cfg test (import compiler_check_core as check))
+(cfg test (import compiler_lower as lower))
 (cfg test (import compiler_semantic_lint_facts as facts))
 (import (vector.vector i64 core) as effect_words)
 (import compiler_load as cload)
@@ -4942,14 +4943,17 @@
           grown-alive?
           first-cache-alive?)))))
 
-;; Entries in STORE-HANDLE's chain index, or -1 without one.
+;; Entries in STORE-HANDLE's chain index (dense lane + map), or -1 without one.
 (define (tc-type-env-chain-index-len [store-handle : i64]) : i64
   (let
     [address : i64 (tc_core.tc-chain-state-address store-handle)]
     (if (> address 0)
       (let
         [state : tc_core.TcChainIndex (tc_core.tc-chain-state-read address)]
-        (tc_i64_i64_map.len (& state.map)))
+        [dense-count : i64 0]
+        (for [i (iterator.range 0 (array-length state.dense))]
+          (when (!= (array-ref state.dense i) 0) (+= dense-count 1)))
+        (+ (tc_i64_i64_map.len (& state.map)) dense-count))
       -1)))
 
 ;; A function-local store fork (#8375) grows its bindings, cache layers and
@@ -20561,3 +20565,326 @@
             (tc_core.tc-macro-walk-state-data state).macro-type-literal-bodies.epoch
             (+ ep-before 1)
             "macro-provider-caches-reset! bumps type-literal-bodies epoch"))))))
+
+(cfg
+  test
+  (test
+    c356-tc-chain-dense-structural-and-fork
+    (let
+      [home : i64 (arena.tl_arena_current)]
+      [owner : i64 (arena.tl_arena_make_small)]
+      [scratch : i64 (arena.tl_arena_make_small)]
+      [src-a : i64 (ci.intern "c356-chain-src-a")]
+      [src-b : i64 (ci.intern "c356-chain-src-b")]
+      [src-miss : i64 (ci.intern "c356-chain-src-miss")]
+      [src-big : i64 2050]
+      [struct-key : i64 (tc_core.tc-qualified-name-key-id src-a src-b)]
+      [neg-key : i64 -42]
+      [gen-key : i64 262140]
+      [_enter-owner : unit
+        (unsafe
+          (arena.tl_arena_set owner))]
+      [root : tc_core.TcTypeEnv
+        (tc_core.tc-env-with-cache
+          (tc_core.tc-bind-id
+            (tc_core.tc-bind-id
+              (tc_core.tc-bind-id
+                (tc_core.tc-bind-id
+                  (tc_core.tc-bind-id (tc_core.tc-empty-env) src-a (I64))
+                  src-big
+                  (Bool))
+                struct-key
+                (String))
+              neg-key
+              (Char))
+            gen-key
+            (F64)))]
+      [child : tc_core.TcTypeEnv
+        (tc_core.tc-env-with-cache-layer-over-explicit
+          (tc_core.tc-bind-id
+            (tc_core.tc-bind-id root src-a (String))
+            struct-key
+            (I64)))]
+      [root-addr : i64 (tc_core.tc-chain-state-address root.store)]
+      [root-state : tc_core.TcChainIndex
+        (tc_core.tc-chain-state-read root-addr)]
+      ;; Source keys < 131072 bypass state.map; structural/neg/gen keys stay in map.
+      (test.assert-true
+        (> (array-length root-state.dense) src-big)
+        "dense lane grew past 1024 to cover high source key")
+      (test.assert-i64-eq
+        (tc_i64_i64_map.len (& root-state.map))
+        3
+        "only structural, negative, and generated keys land in HashMap")
+      (test.assert-true
+        (match (tc_core.tc-lookup-id root src-a)
+          [(Ok (I64)) true]
+          [_ false])
+        "parent dense lookup keeps original version via chain-prev")
+      (test.assert-true
+        (match (tc_core.tc-lookup-id child src-a)
+          [(Ok (String)) true]
+          [_ false])
+        "child head-layer dense lookup sees shadow")
+      (test.assert-true
+        (match (tc_core.tc-lookup-id child src-big)
+          [(Ok (Bool)) true]
+          [_ false])
+        "child inherits ancestor high dense key")
+      (test.assert-true
+        (match (tc_core.tc-lookup-id root struct-key)
+          [(Ok (String)) true]
+          [_ false])
+        "parent structural key lookup stays authoritative")
+      (test.assert-true
+        (match (tc_core.tc-lookup-id child struct-key)
+          [(Ok (I64)) true]
+          [_ false])
+        "child structural shadow resolves cleanly")
+      (test.assert-true
+        (match (tc_core.tc-lookup-id child neg-key)
+          [(Ok (Char)) true]
+          [_ false])
+        "negative key stays on HashMap fallback")
+      (test.assert-true
+        (match (tc_core.tc-lookup-id child gen-key)
+          [(Ok (F64)) true]
+          [_ false])
+        "generated key >= 131072 stays on HashMap fallback")
+      (test.assert-true
+        (match (tc_core.tc-lookup-id child src-miss)
+          [(Err _) true]
+          [_ false])
+        "absent source key returns Err without HashMap probe")
+      ;; Fork into scratch arena: reader shares chain; writer clones dense+map.
+      (unsafe
+        (arena.tl_arena_set scratch))
+      (let
+        [reader : tc_core.TcTypeEnv
+          (tc_core.tc-type-env-fork-function-store child)]
+        [writer : tc_core.TcTypeEnv
+          (tc_core.tc-env-with-cache-layer-over-explicit
+            (tc_core.tc-bind-id
+              (tc_core.tc-bind-id
+                (tc_core.tc-bind-id
+                  (tc_core.tc-type-env-fork-function-store child)
+                  src-a
+                  (Bool))
+                src-b
+                (Char))
+              struct-key
+              (F64)))]
+        (test.assert-i64-eq
+          (tc_core.tc-chain-state-address reader.store)
+          root-addr
+          "read-only fork shares parent chain state")
+        (test.assert-true
+          (!= (tc_core.tc-chain-state-address writer.store) root-addr)
+          "mutating fork clones TcChainIndex into scratch arena")
+        (test.assert-true
+          (match (tc_core.tc-lookup-id writer src-a)
+            [(Ok (Bool)) true]
+            [_ false])
+          "fork sees its own dense shadow")
+        (test.assert-true
+          (match (tc_core.tc-lookup-id writer src-big)
+            [(Ok (Bool)) true]
+            [_ false])
+          "fork cloned parent dense lane")
+        (test.assert-true
+          (match (tc_core.tc-lookup-id writer struct-key)
+            [(Ok (F64)) true]
+            [_ false])
+          "fork sees its own structural shadow")
+        (test.assert-true
+          (match (tc_core.tc-lookup-id writer gen-key)
+            [(Ok (F64)) true]
+            [_ false])
+          "fork cloned parent HashMap fallback"))
+      (unsafe
+        (arena.tl_arena_set home)
+        (arena.tl_arena_destroy scratch))
+      ;; Parent must be intact after scratch destruction.
+      (test.assert-true
+        (match (tc_core.tc-lookup-id child src-a)
+          [(Ok (String)) true]
+          [_ false])
+        "parent dense binding survives scratch destruction")
+      (test.assert-true
+        (match (tc_core.tc-lookup-id child src-b)
+          [(Err _) true]
+          [_ false])
+        "parent never saw fork's new dense binding")
+      (test.assert-true
+        (match (tc_core.tc-lookup-id child struct-key)
+          [(Ok (I64)) true]
+          [_ false])
+        "parent structural binding survives scratch destruction")
+      (unsafe
+        (arena.tl_arena_destroy owner)))))
+
+(cfg
+  test
+  (define (c361-cross-bit-order-check [ref-free-first? : bool]) : unit
+    (let
+      [src : String
+        "(defstruct UniqueRefBox (:lifetimes a) (r (& a i64)))\n(defstruct DupPlain (x i64))\n(module c361_dup_other)\n(defstruct DupPlain (x i64))"]
+      (match (parser.parse-ast-source (& src))
+        [(Err _) (test.assert-true false "c361 cross-bit fixture must parse")]
+        [(Ok program)
+          (match (csym.build-compiler-symbols (& program))
+            [(Err _)
+              (test.assert-true false "c361 cross-bit symbols must build")]
+            [(Ok symbols)
+              (match (csym.build-compiler-registries (& program))
+                [(Err _)
+                  (test.assert-true
+                    false
+                    "c361 cross-bit registries must build")]
+                [(Ok registries)
+                  (let
+                    [job : tc_core.TcJobState (tc_core.tc-job-state-new)]
+                    [ctx : tc_core.TcContext
+                      (tc_core.tc-context-new-with-source-names-and-job-state
+                        program
+                        symbols
+                        registries
+                        ""
+                        cbi.compiler-builtin-id-fix-empty
+                        (ast.ast-node-pool-context-capture-active)
+                        (ci.intern-source-name-session-capture-active-handle)
+                        job)]
+                    [cache : tc_core.TcNominalCacheState
+                      (tc_core.tc-job-state-nominal-cache job)]
+                    [syms : (& ctx csym.CompilerSymbols)
+                      (tc_core.tc-context-symbols-ref (& ctx))]
+                    [uniq-ref-id : i64 (ci.intern "UniqueRefBox")]
+                    [dup-plain-id : i64 (ci.intern "DupPlain")]
+                    [uniq-ref-ty : ast.AstType (Struct uniq-ref-id)]
+                    [dup-plain-ty : ast.AstType (Struct dup-plain-id)]
+                    (if ref-free-first?
+                      (begin
+                        (test.assert-false
+                          (lower.lower-ref-free? ctx (& uniq-ref-ty))
+                          "UniqueRefBox is not ref-free (first)")
+                        (test.assert-true
+                          (tc_core.tc-symbols-unique-nominal-name-id?
+                            ctx
+                            syms
+                            uniq-ref-id)
+                          "UniqueRefBox is unique after lower-ref-free?")
+                        (test.assert-true
+                          (lower.lower-ref-free? ctx (& dup-plain-ty))
+                          "DupPlain is ref-free (first)")
+                        (test.assert-false
+                          (tc_core.tc-symbols-unique-nominal-name-id?
+                            ctx
+                            syms
+                            dup-plain-id)
+                          "DupPlain is non-unique after lower-ref-free?"))
+                      (begin
+                        (test.assert-true
+                          (tc_core.tc-symbols-unique-nominal-name-id?
+                            ctx
+                            syms
+                            uniq-ref-id)
+                          "UniqueRefBox is unique (first)")
+                        (test.assert-false
+                          (lower.lower-ref-free? ctx (& uniq-ref-ty))
+                          "UniqueRefBox is not ref-free after unique-nominal")
+                        (test.assert-false
+                          (tc_core.tc-symbols-unique-nominal-name-id?
+                            ctx
+                            syms
+                            dup-plain-id)
+                          "DupPlain is non-unique (first)")
+                        (test.assert-true
+                          (lower.lower-ref-free? ctx (& dup-plain-ty))
+                          "DupPlain is ref-free after unique-nominal")))
+                    ;; Re-read both cached facts and assert exact disjoint bit lanes.
+                    (test.assert-true
+                      (tc_core.tc-symbols-unique-nominal-name-id?
+                        ctx
+                        syms
+                        uniq-ref-id)
+                      "UniqueRefBox cached unique fact preserved")
+                    (test.assert-false
+                      (lower.lower-ref-free? ctx (& uniq-ref-ty))
+                      "UniqueRefBox cached ref-free fact preserved")
+                    (test.assert-false
+                      (tc_core.tc-symbols-unique-nominal-name-id?
+                        ctx
+                        syms
+                        dup-plain-id)
+                      "DupPlain cached unique fact preserved")
+                    (test.assert-true
+                      (lower.lower-ref-free? ctx (& dup-plain-ty))
+                      "DupPlain cached ref-free fact preserved")
+                    (test.assert-i64-eq
+                      (tc_core.tc-type-handle-cache-bits
+                        cache
+                        syms
+                        uniq-ref-id
+                        768)
+                      512
+                      "UniqueRefBox bits 8-9 record ref-free=false (512)")
+                    (test.assert-i64-eq
+                      (tc_core.tc-type-handle-cache-bits
+                        cache
+                        syms
+                        uniq-ref-id
+                        3072)
+                      1024
+                      "UniqueRefBox bits 10-11 record unique=true (1024)")
+                    (test.assert-i64-eq
+                      (tc_core.tc-type-handle-cache-bits
+                        cache
+                        syms
+                        dup-plain-id
+                        768)
+                      256
+                      "DupPlain bits 8-9 record ref-free=true (256)")
+                    (test.assert-i64-eq
+                      (tc_core.tc-type-handle-cache-bits
+                        cache
+                        syms
+                        dup-plain-id
+                        3072)
+                      2048
+                      "DupPlain bits 10-11 record unique=false (2048)")
+                    ;; Updating bits 0-1 (move-kind) must preserve bits 8-9 and 10-11.
+                    (tc_core.tc-type-handle-cache-move-kind-set!
+                      cache
+                      syms
+                      uniq-ref-id
+                      2)
+                    (test.assert-i64-eq
+                      (tc_core.tc-type-handle-cache-move-kind
+                        cache
+                        syms
+                        uniq-ref-id)
+                      2
+                      "move-kind bits 0-1 recorded")
+                    (test.assert-i64-eq
+                      (tc_core.tc-type-handle-cache-bits
+                        cache
+                        syms
+                        uniq-ref-id
+                        768)
+                      512
+                      "move-kind write preserves bits 8-9")
+                    (test.assert-i64-eq
+                      (tc_core.tc-type-handle-cache-bits
+                        cache
+                        syms
+                        uniq-ref-id
+                        3072)
+                      1024
+                      "move-kind write preserves bits 10-11"))])])]))))
+
+(cfg
+  test
+  (test
+    c361-type-handle-cache-bits-ref-free-and-unique-nominal-no-clobber
+    (c361-cross-bit-order-check false)
+    (c361-cross-bit-order-check true)))
