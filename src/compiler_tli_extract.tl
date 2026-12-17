@@ -1786,24 +1786,6 @@
                 [_ unit]))))))
     found))
 
-;; The declaration index of each defdispatch variant, or -1 when unresolved.
-(define (tli-extract-dispatch-variant-indices
-  [ctx : tc.TcContext]
-  [variants : (& ast.AstDispatchVariantList)])
-  (:cold) : (__tl_dyn-array i64)
-  (let
-    [out : (__tl_dyn-array i64) (__tl_make-array i64 variants.len)]
-    (for [slot (iterator.range 0 variants.len)]
-      (set!
-        (array-ref out slot)
-        (match (ast.ast-dispatch-variant-list-get
-          variants
-          slot
-          (ast.ast-dispatch-variant-fallback))
-          [(Variant _ variant-name)
-            (tc.tc-dispatch-variant-decl-index ctx variant-name)])))
-    out))
-
 ;; A dispatch call runs exactly one of its variants, so its summary is their
 ;; join: PURE and NEVER only when every variant has them, every other effect
 ;; and arena-argument store when any variant has it. An unresolved variant
@@ -3117,7 +3099,7 @@
               decl-path
               (& spelling))]
           [variant-indices : (__tl_dyn-array i64)
-            (tli-extract-dispatch-variant-indices ctx (& variants))]
+            (tc.tc-dispatch-variant-decl-indices ctx (& variants))]
           [sig-ast : ast.AstType
             (match (tc.tc-dispatch-decl-type ctx name variants)
               [(Ok ty) ty]
