@@ -491,6 +491,77 @@
     (extract-assert-arena-mask (& row) "active" 1)))
 
 (test
+  tli-fnflow-declaration-order
+  ;; The closure starts empty only while helper's summary is pending. An
+  ;; unrelated store or return must not become a possible scoped call.
+  (let
+    [first : tli.TliModuleRecord
+      (extract-fixture-module
+        "(module fixture)
+(define (noop) : unit unit)
+(define slot : (-> unit) noop)
+(define (save [f : (-> unit)]) : unit (set! slot f))
+(define (pass [f : (-> unit)]) : (-> unit) f)
+(define (wrap [f : (-> unit)]) : unit
+  (let [h (lambda () : unit (helper f))] (with-arena phase (h))))
+(define (helper [g : (-> unit)]) : unit (g))
+")]
+    (extract-assert-arena-mask (& first) "wrap" 1)
+    (extract-assert-arena-mask (& first) "save" 0)
+    (extract-assert-arena-mask (& first) "pass" 0))
+  (let
+    [last : tli.TliModuleRecord
+      (extract-fixture-module
+        "(module fixture)
+(define (noop) : unit unit)
+(define slot : (-> unit) noop)
+(define (save [f : (-> unit)]) : unit (set! slot f))
+(define (pass [f : (-> unit)]) : (-> unit) f)
+(define (helper [g : (-> unit)]) : unit (g))
+(define (wrap [f : (-> unit)]) : unit
+  (let [h (lambda () : unit (helper f))] (with-arena phase (h))))
+")]
+    (extract-assert-arena-mask (& last) "wrap" 1)
+    (extract-assert-arena-mask (& last) "save" 0)
+    (extract-assert-arena-mask (& last) "pass" 0)))
+
+(test
+  tli-fnflow-pending-siblings
+  (let
+    [row : tli.TliModuleRecord
+      (extract-fixture-module
+        "(module fixture)
+(define (run [a : (-> unit)] [b : (-> unit)] [c : (-> unit)] [d : (-> unit)]) : unit
+  (left a) (middle b) (right c d false))
+(define (left [f : (-> unit)]) : unit (with-arena phase (f)))
+(define (middle [g : (-> unit)]) : unit (g))
+(define (right [f : (-> unit)] [g : (-> unit)] [again : bool]) : unit
+  (if again (right g f false) (left f)))
+")]
+    (extract-assert-arena-mask (& row) "run" 13)
+    (extract-assert-arena-mask (& row) "right" 3)
+    (extract-assert-arena-mask (& row) "middle" 0)))
+
+(test
+  tli-fnflow-lexical-aliases
+  (let
+    [row : tli.TliModuleRecord
+      (extract-fixture-module
+        "(module fixture)
+(defstruct Choice (flag bool) (run (-> unit)))
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (known [a : Choice] [b : (-> unit)]) : unit
+  (let [x a] [y x] [z y] [flag z.flag] [choose flag]
+    (scoped (tuple-ref (tuple choose b) 1))))
+(define (unknown [a : (-> unit)] [b : (-> unit)]) : unit
+  (let [x (lambda () : unit (a))] [y x] [z y]
+    (let [z b] [x z] (x))
+    (let [z z] [x z] (scoped x))))
+")]
+    (extract-assert-arena-mask (& row) "known" 2)
+    (extract-assert-arena-mask (& row) "unknown" 1)))
+
+(test
   tli-fnflow-rebinding
   (let
     [row : tli.TliModuleRecord
@@ -500,6 +571,7 @@
 (define slot : (-> unit) noop)
 (define (fire [n : i64]) : unit (with-arena phase (slot)))
 (define (save [f : (-> unit)]) : unit (set! slot f))
+(define (pass [f : (-> unit)]) : (-> unit) f)
 (define (idle [f : (-> unit)]) : unit
   (let [h noop] (set! h (lambda () : unit (with-arena phase (f)))) (f)))
 (define (live [f : (-> unit)]) : unit
@@ -524,6 +596,7 @@
 (define (drop [f : (-> unit)]) : unit (with ([h noop ignore]) (set! h f)))
 ")]
     (extract-assert-arena-mask (& row) "save" 1)
+    (extract-assert-arena-mask (& row) "pass" 1)
     (extract-assert-arena-mask (& row) "idle" 0)
     (extract-assert-arena-mask (& row) "live" 1)
     (extract-assert-arena-mask (& row) "shadow" 2)
