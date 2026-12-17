@@ -2933,6 +2933,356 @@
     (ast.ast-node-pool-context-destroy-storage! other)
     ok))
 
+;; A store with room for the multi-dozen occurrences the growth tests build.
+(define (normalize-test-large-store
+  [lease : (& lease (typed.TypedBodyLease intern))]) : typed.TypedStore
+  (match (typed.typed-store-new lease (typed.TypedLimits 512 1024 128 1000000))
+    [(typed.TypedStoreResult.Ok store) store]
+    [_ (io.panic "normalize fixture large store")]))
+
+;; Straight-line reassignments define one reference local more than 32 times,
+;; crossing every doubling of `normalize-split-reassigned!`'s five definition
+;; columns and exercising the trimmed columns through the split.
+(define (normalize-test-many-defs? [assignments : i64] [pad : i64]) : bool
+  (let
+    [intern-state : ci.InternCompatState
+      (ci.intern-compat-state-capture-active)]
+    [lease : (typed.TypedBodyLease intern-state)
+      (fixture.typed-test-lease
+        (& intern-state)
+        (cast (+ 9101 assignments pad) : u64))]
+    [store : typed.TypedStore (normalize-test-large-store (& lease))]
+    [origin : typed.TypedOriginId
+      (fixture.typed-test-origin! (&mut store) (& lease))]
+    [int-type : typed.TypedTypeId
+      (fixture.typed-test-type! (&mut store) (& lease) ast.AstType.I64)]
+    [unit-type : typed.TypedTypeId
+      (fixture.typed-test-type! (&mut store) (& lease) ast.AstType.Unit)]
+    [ref-type : typed.TypedTypeId
+      (fixture.typed-test-type!
+        (&mut store)
+        (& lease)
+        (ast.ast-ty-ref 1 (& (ast.AstType.I64))))]
+    [source : typed.TypedBinderId
+      (normalize-test-binder! (&mut store) (& lease) int-type origin true)]
+    [view : typed.TypedBinderId
+      (normalize-test-binder! (&mut store) (& lease) ref-type origin false)]
+    [source-place : typed.TypedPlaceId
+      (match (typed.typed-place-add!
+        (&mut store)
+        (& lease)
+        (typed.TypedPlaceKind.Root source))
+        [(typed.TypedPlaceResult.Ok id) id]
+        [_ (io.panic "normalize fixture many-defs source place")])]
+    [borrow : typed.TypedOccurrenceId
+      (normalize-test-borrow!
+        (&mut store)
+        (& lease)
+        origin
+        int-type
+        source-place
+        ref-type
+        false)]
+    [read : typed.TypedOccurrenceId
+      (normalize-test-node!
+        (&mut store)
+        (& lease)
+        ref-type
+        origin
+        (typed.TypedOperation.Read view)
+        (normalize-test-empty))]
+    [children : (__tl_dyn-array typed.TypedOccurrenceId)
+      (__tl_make-array typed.TypedOccurrenceId (+ assignments 3))]
+    [classes : (__tl_dyn-array norm.OwnershipNormalizeTypeClass)
+      (let
+        [cells : (__tl_dyn-array norm.OwnershipNormalizeTypeClass)
+          (__tl_make-array norm.OwnershipNormalizeTypeClass 3)]
+        (set!
+          (array-ref cells (cast ref-type.handle.index : i64))
+          (norm.OwnershipNormalizeTypeClass
+            0
+            true
+            1
+            (cast int-type.handle.index : i64)
+            false))
+        cells)]
+    [index : i64 0]
+    (set!
+      (array-ref children 0)
+      (normalize-test-node!
+        (&mut store)
+        (& lease)
+        unit-type
+        origin
+        (typed.TypedOperation.Initialize view)
+        (normalize-test-one borrow)))
+    (while (< index assignments)
+      (let
+        [assigned : typed.TypedOccurrenceId
+          (normalize-test-borrow!
+            (&mut store)
+            (& lease)
+            origin
+            int-type
+            source-place
+            ref-type
+            false)]
+        (set!
+          (array-ref children (+ index 1))
+          (normalize-test-node!
+            (&mut store)
+            (& lease)
+            unit-type
+            origin
+            (typed.TypedOperation.Assign view)
+            (normalize-test-one assigned))))
+      (set! index (+ index 1)))
+    ;; Unreferenced padding occurrences inflate body stores, not live CFG.
+    (while (< index (+ assignments pad))
+      (let
+        [_pad : typed.TypedOccurrenceId
+          (normalize-test-node!
+            (&mut store)
+            (& lease)
+            unit-type
+            origin
+            (typed.TypedOperation.Literal ast.AstLiteral.Unit)
+            (normalize-test-empty))]
+        unit)
+      (set! index (+ index 1)))
+    (set! (array-ref children (+ assignments 1)) read)
+    (set!
+      (array-ref children (+ assignments 2))
+      (normalize-test-node!
+        (&mut store)
+        (& lease)
+        unit-type
+        origin
+        (typed.TypedOperation.Literal ast.AstLiteral.Unit)
+        (normalize-test-empty)))
+    (let
+      [root : typed.TypedOccurrenceId
+        (normalize-test-node!
+          (&mut store)
+          (& lease)
+          unit-type
+          origin
+          typed.TypedOperation.Sequence
+          children)]
+      (match (norm.ownership-normalize!
+        (&mut store)
+        (& lease)
+        root
+        unit-type
+        classes
+        (norm.ownership-normalize-default-limits))
+        [(norm.OwnershipNormalizeResult.Ok output)
+          (= (array-length output.body.blocks) 1)]
+        [_ false]))))
+
+;; More than 32 arena scopes mint more than 32 lenders, crossing every lender
+;; array doubling and trimming to the exact count; the lender order follows
+;; the scopes' walk order.
+(define (normalize-test-many-lenders? [count : i64]) : bool
+  (let
+    [intern : ci.InternCompatState (ci.intern-compat-state-new)]
+    [lease : (typed.TypedBodyLease intern)
+      (fixture.typed-test-lease (& intern) (cast 9201 : u64))]
+    [store : typed.TypedStore (normalize-test-large-store (& lease))]
+    [origin : typed.TypedOriginId
+      (fixture.typed-test-origin! (&mut store) (& lease))]
+    [unit-type : typed.TypedTypeId
+      (fixture.typed-test-type! (&mut store) (& lease) ast.AstType.Unit)]
+    [children : (__tl_dyn-array typed.TypedOccurrenceId)
+      (__tl_make-array typed.TypedOccurrenceId count)]
+    [index : i64 0]
+    (while (< index count)
+      (let
+        [literal : typed.TypedOccurrenceId
+          (normalize-test-node!
+            (&mut store)
+            (& lease)
+            unit-type
+            origin
+            (typed.TypedOperation.Literal ast.AstLiteral.Unit)
+            (normalize-test-empty))]
+        (set!
+          (array-ref children index)
+          (normalize-test-node!
+            (&mut store)
+            (& lease)
+            unit-type
+            origin
+            (typed.TypedOperation.ArenaScope (+ 120 index))
+            (normalize-test-one literal))))
+      (set! index (+ index 1)))
+    (let
+      [root : typed.TypedOccurrenceId
+        (normalize-test-node!
+          (&mut store)
+          (& lease)
+          unit-type
+          origin
+          typed.TypedOperation.Sequence
+          children)]
+      [variances : norm.OwnershipNormalizeVariances
+        (norm.ownership-normalize-variances-empty)]
+      [limits : norm.OwnershipNormalizeLimits
+        (norm.ownership-normalize-default-limits)]
+      (set! limits.verify-ir? true)
+      (set! store.lender-sites 1)
+      (set!
+        variances.lenders
+        (norm.OwnershipNormalizeLenderInput.Gated
+          (__tl_make-array
+            (norm.OwnershipNormalizeArena
+              (__tl_make-array (cast 3 : i64))
+              (__tl_make-array 32)
+              (__tl_make-array bool 0)
+              (__tl_make-array bool 0)
+              (__tl_make-array i64 0)))))
+      (match (norm.ownership-normalize-with-products!
+        (&mut store)
+        (& lease)
+        root
+        unit-type
+        (__tl_make-array norm.OwnershipNormalizeTypeClass 0)
+        (__tl_make-array norm.OwnershipNormalizeProduct 0)
+        variances
+        (norm.ownership-normalize-global-writes-empty)
+        limits)
+        [(norm.OwnershipNormalizeResult.Ok output)
+          (match (& output.lenders)
+            [(norm.OwnershipNormalizedLenders.Gated arenas)
+              (let
+                [lender-count : i64 (array-length (array-ref arenas 0).lenders)]
+                [at : i64 0]
+                [ok : bool (= lender-count count)]
+                (while (and ok (< at lender-count))
+                  (let
+                    [kind : i64
+                      (array-ref (array-ref arenas 0).lenders at).kind]
+                    [region : i64
+                      (array-ref (array-ref arenas 0).lenders at).region]
+                    (unless
+                      (and (= kind 1) (= region (+ 120 at)))
+                      (set! ok false)))
+                  (set! at (+ at 1)))
+                ok)]
+            [_ false])]
+        [_ false]))))
+
+;; More than 32 control-flow store receiver tails fill `receiver-targets`
+;; past every doubling; the store reserves each target in order on its own
+;; arm, producing the expected control-flow blocks.
+(define (normalize-test-many-receivers? [count : i64]) : bool
+  (let
+    [intern : ci.InternCompatState (ci.intern-compat-state-capture-active)]
+    [lease : (typed.TypedBodyLease intern)
+      (fixture.typed-test-lease (& intern) (cast 9301 : u64))]
+    [store : typed.TypedStore (normalize-test-large-store (& lease))]
+    [origin : typed.TypedOriginId
+      (fixture.typed-test-origin! (&mut store) (& lease))]
+    [int-type : typed.TypedTypeId
+      (fixture.typed-test-type! (&mut store) (& lease) ast.AstType.I64)]
+    [unit-type : typed.TypedTypeId
+      (fixture.typed-test-type! (&mut store) (& lease) ast.AstType.Unit)]
+    [mut-type : typed.TypedTypeId
+      (fixture.typed-test-type!
+        (&mut store)
+        (& lease)
+        (ast.AstType.MutRef
+          1
+          (ast.ast-node-pool-reader-type-push (& (ast.AstType.I64)))))]
+    [x : typed.TypedBinderId
+      (normalize-test-binder! (&mut store) (& lease) int-type origin true)]
+    [place : typed.TypedPlaceId
+      (match (typed.typed-place-add!
+        (&mut store)
+        (& lease)
+        (typed.TypedPlaceKind.Root x))
+        [(typed.TypedPlaceResult.Ok id) id]
+        [_ (io.panic "normalize fixture receiver place")])]
+    [tails : (__tl_dyn-array typed.TypedOccurrenceId)
+      (__tl_make-array typed.TypedOccurrenceId count)]
+    [index : i64 0]
+    (while (< index count)
+      (let
+        [borrow : typed.TypedOccurrenceId
+          (normalize-test-borrow!
+            (&mut store)
+            (& lease)
+            origin
+            int-type
+            place
+            mut-type
+            true)]
+        (set!
+          (array-ref tails index)
+          (normalize-test-node!
+            (&mut store)
+            (& lease)
+            int-type
+            origin
+            (typed.TypedOperation.Primitive
+              (typed.TypedPrimitive.Builtin 150 1))
+            (normalize-test-one borrow))))
+      (set! index (+ index 1)))
+    (let
+      [control : typed.TypedOccurrenceId
+        (normalize-test-node!
+          (&mut store)
+          (& lease)
+          int-type
+          origin
+          typed.TypedOperation.Sequence
+          tails)]
+      [select : typed.TypedOccurrenceId
+        (normalize-test-node!
+          (&mut store)
+          (& lease)
+          mut-type
+          origin
+          (typed.TypedOperation.Primitive (typed.TypedPrimitive.Builtin 151 1))
+          (normalize-test-one control))]
+      [stored : typed.TypedOccurrenceId
+        (fixture.typed-test-literal!
+          (&mut store)
+          (& lease)
+          int-type
+          origin
+          typed.TypedSyntax.Generated
+          9)]
+      [root : typed.TypedOccurrenceId
+        (normalize-test-node!
+          (&mut store)
+          (& lease)
+          unit-type
+          origin
+          (typed.TypedOperation.Primitive (typed.TypedPrimitive.Builtin 111 2))
+          (fixture.typed-test-children2 select stored))]
+      [classes : (__tl_dyn-array norm.OwnershipNormalizeTypeClass)
+        (let
+          [cells : (__tl_dyn-array norm.OwnershipNormalizeTypeClass)
+            (__tl_make-array norm.OwnershipNormalizeTypeClass 3)]
+          (set!
+            (array-ref cells (cast mut-type.handle.index : i64))
+            (norm.OwnershipNormalizeTypeClass 0 false 2 -1 false))
+          cells)]
+      [limits : norm.OwnershipNormalizeLimits
+        (norm.ownership-normalize-default-limits)]
+      (set! limits.verify-ir? true)
+      (match (norm.ownership-normalize!
+        (&mut store)
+        (& lease)
+        root
+        unit-type
+        classes
+        limits)
+        [(norm.OwnershipNormalizeResult.Ok output)
+          (>= (array-length output.body.blocks) (* 2 count))]
+        [_ false]))))
+
 (define (compiler-ownership-normalize-self-test) : i64
   (test.assert-true
     (normalize-test-sibling-rollback?)
@@ -3052,6 +3402,18 @@
     (test.assert-true
       (normalize-test-reassigned-view-alias?)
       "normalizer reassigned view-alias path search reads only live blocks")
+    (test.assert-true
+      (normalize-test-many-defs? 40 0)
+      "normalizer split reassignments grow geometrically past 32 defs and trim")
+    (test.assert-true
+      (normalize-test-many-defs? 40 7)
+      "normalizer split reassignments ignore unreferenced occurrence padding")
+    (test.assert-true
+      (normalize-test-many-lenders? 40)
+      "normalizer lender arrays grow past 32 lenders, trim and keep order")
+    (test.assert-true
+      (normalize-test-many-receivers? 40)
+      "normalizer receiver targets grow past 32 tails and reserve in order")
     42))
 
 ;; The body and values remain self-contained after store retirement. Parameter
