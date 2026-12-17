@@ -21435,3 +21435,235 @@
         "parent never saw fork's new structural binding")
       (unsafe
         (arena.tl_arena_destroy owner)))))
+
+(cfg
+  test
+  (test
+    tc-topenv-membership-structural-dense-lane
+    (let
+      [home : i64 (arena.tl_arena_current)]
+      [owner : i64 (arena.tl_arena_make_small)]
+      [scratch : i64 (arena.tl_arena_make_small)]
+      [base : i64 (ci.intern-structural-key-base)]
+      [stride : i64 (ci.intern-structural-key-owner-stride)]
+      [k-lo : i64 (+ base 1)]
+      [k-mid : i64 (+ base 2048)]
+      [k-hi : i64 (+ base 262144)]
+      [k-miss : i64 (+ base 5)]
+      [k-overflow : i64 (+ base 262145)]
+      [k-other : i64 (+ (+ base stride) 7)]
+      [k-neg : i64 -42]
+      [empty-env : tc_core.TcTypeEnv (tc_core.tc-empty-env)]
+      (unsafe
+        (arena.tl_arena_set owner))
+      (let
+        [state : tc_core.TcTopEnvMembershipState
+          (tc_core.tc-topenv-membership-state-new)]
+        [init-data : tc_core.TcTopEnvMembershipStateData
+          (tc_core.tc-topenv-membership-state-data state)]
+        (test.assert-i64-eq init-data.struct-base 0 "struct-base starts 0")
+        (test.assert-i64-eq
+          (array-length init-data.struct-slots)
+          0
+          "struct-slots starts lazy empty")
+        (test.assert-i64-eq
+          (tc_core.tc-topenv-membership-mode state)
+          0
+          "mode stays field 0")
+        (unsafe
+          (arena.tl_arena_set scratch))
+        (tc_core.tc-topenv-membership-begin! state empty-env 10 1)
+        (test.assert-i64-eq
+          (tc_core.tc-topenv-membership-mode state)
+          1
+          "begin sets active mode bit")
+        (tc_core.tc-topenv-membership-mark! state k-lo)
+        (test.assert-true
+          (tc_core.tc-topenv-membership-maybe? state k-lo)
+          "k-lo maybe after mark")
+        (test.assert-true
+          (not (tc_core.tc-topenv-membership-bound? state k-lo))
+          "k-lo not bound before mark-bound")
+        (tc_core.tc-topenv-membership-mark-bound! state k-lo)
+        (tc_core.tc-topenv-membership-mark! state k-mid)
+        (tc_core.tc-topenv-membership-mark-bound! state k-hi)
+        (tc_core.tc-topenv-membership-mark-bound! state k-overflow)
+        (tc_core.tc-topenv-membership-mark! state k-other)
+        (tc_core.tc-topenv-membership-mark-bound! state k-neg)
+        (unsafe
+          (arena.tl_arena_set home)
+          (arena.tl_arena_destroy scratch))
+        (let
+          [d : tc_core.TcTopEnvMembershipStateData
+            (tc_core.tc-topenv-membership-state-data state)]
+          (test.assert-i64-eq
+            d.struct-base
+            k-lo
+            "struct-base pinned to owner 0 base + 1")
+          (test.assert-i64-eq
+            (array-length d.struct-slots)
+            262144
+            "struct-slots grew in owner arena to cap")
+          (test.assert-true
+            (tc_core.tc-topenv-membership-bound? state k-lo)
+            "k-lo bound survives scratch destroy")
+          (test.assert-true
+            (and
+              (tc_core.tc-topenv-membership-maybe? state k-mid)
+              (not (tc_core.tc-topenv-membership-bound? state k-mid)))
+            "k-mid maybe-only in dense lane")
+          (test.assert-true
+            (tc_core.tc-topenv-membership-bound? state k-hi)
+            "k-hi last dense slot bound")
+          (test.assert-true
+            (and
+              (not (tc_core.tc-topenv-membership-maybe? state k-miss))
+              (not (tc_core.tc-topenv-membership-bound? state k-miss)))
+            "in-range dense miss returns false")
+          (test.assert-true
+            (tc_core.tc-topenv-membership-bound? state k-overflow)
+            "overflow key resolves from map")
+          (test.assert-true
+            (and
+              (tc_core.tc-topenv-membership-maybe? state k-other)
+              (not (tc_core.tc-topenv-membership-bound? state k-other)))
+            "other-owner key resolves from map")
+          (test.assert-true
+            (tc_core.tc-topenv-membership-bound? state k-neg)
+            "negative marker key resolves from map"))
+        ;; Same table/gen bumps epoch: all prior entries become stale.
+        (tc_core.tc-topenv-membership-begin! state empty-env 10 1)
+        (let
+          [d : tc_core.TcTopEnvMembershipStateData
+            (tc_core.tc-topenv-membership-state-data state)]
+          (test.assert-i64-eq
+            d.struct-base
+            k-lo
+            "same table/gen keeps struct-base pinned")
+          (test.assert-true
+            (not (tc_core.tc-topenv-membership-maybe? state k-lo))
+            "stale dense entry misses after epoch bump")
+          (test.assert-true
+            (not (tc_core.tc-topenv-membership-maybe? state k-overflow))
+            "stale overflow entry misses after epoch bump"))
+        ;; Table/gen change resets struct-base so a new owner can pin.
+        (tc_core.tc-topenv-membership-begin! state empty-env 11 1)
+        (let
+          [d : tc_core.TcTopEnvMembershipStateData
+            (tc_core.tc-topenv-membership-state-data state)]
+          (test.assert-i64-eq d.struct-base 0 "table change resets struct-base"))
+        (tc_core.tc-topenv-membership-mark-bound! state k-other)
+        (let
+          [d : tc_core.TcTopEnvMembershipStateData
+            (tc_core.tc-topenv-membership-state-data state)]
+          (test.assert-i64-eq
+            d.struct-base
+            (+ (+ base stride) 1)
+            "new owner pins struct-base after reset")
+          (test.assert-true
+            (tc_core.tc-topenv-membership-bound? state k-other)
+            "new owner key hits dense lane")
+          (test.assert-true
+            (not (tc_core.tc-topenv-membership-maybe? state k-lo))
+            "old owner key misses after table change"))
+        ;; Full membership reset clears mode & struct-base and bumps epoch.
+        (tc_core.tc-topenv-membership-state-reset! state)
+        (let
+          [d : tc_core.TcTopEnvMembershipStateData
+            (tc_core.tc-topenv-membership-state-data state)]
+          (test.assert-i64-eq d.struct-base 0 "reset clears struct-base")
+          (test.assert-i64-eq d.mode 0 "reset clears mode")
+          (test.assert-true
+            (not (tc_core.tc-topenv-membership-maybe? state k-other))
+            "reset invalidates prior dense marks")))
+      (unsafe
+        (arena.tl_arena_destroy owner)))))
+
+(cfg
+  test
+  (test
+    tc-global-effect-collector-flow-dense-and-overflow
+    (let
+      [c : tc_core.TcGlobalEffectCollector (tc_core.tc-call-flow-collector 16)]
+      (test.assert-i64-eq
+        (array-length c.flow-decls)
+        0
+        "flow-decls starts lazy empty")
+      (test.assert-i64-eq
+        (tc_core.tc-flow-get (& c) 0 0)
+        0
+        "unwritten dense key returns 0")
+      (test.assert-i64-eq
+        (tc_core.tc-flow-get (& c) -5 tc_core.tc-flow-slot)
+        0
+        "unwritten negative key returns 0")
+      (set! c.declaration 3)
+      (set! c.flowing 1)
+      (test.assert-i64-eq
+        (tc_core.tc-flow-read! (&mut c) 3 0)
+        0
+        "first read of dense declaration returns 0")
+      (test.assert-i64-eq
+        (array-length c.flow-decls)
+        (* 17 8)
+        "first dense write allocates flow-decls for 0..=indirect")
+      (test.assert-i64-eq
+        (tc_i64_i64_map.len (& c.flow))
+        0
+        "dense read keeps overflow map empty")
+      (tc_core.tc-flow-add! (&mut c) 3 0 4)
+      (test.assert-i64-eq c.flowing 2 "dense add after read marks flowing=2")
+      (test.assert-i64-eq
+        (tc_core.tc-flow-get (& c) 3 0)
+        4
+        "dense add stores origin")
+      (test.assert-i64-eq
+        (tc_core.tc-flow-get (& c) 3 tc_core.tc-flow-changed)
+        2
+        "dense add updates changed clock")
+      (tc_core.tc-flow-add! (&mut c) 16 tc_core.tc-flow-aliased 8)
+      (test.assert-i64-eq
+        (tc_core.tc-flow-get (& c) 16 tc_core.tc-flow-aliased)
+        8
+        "boundary dense key indirect uses flow-decls")
+      (test.assert-i64-eq
+        (tc_i64_i64_map.len (& c.flow))
+        0
+        "all dense ops keep overflow map empty")
+      ;; Negative lambda key, past-cap key, wanted key, and slot key go to c.flow.
+      (set! c.flowing 1)
+      (test.assert-i64-eq
+        (tc_core.tc-flow-read! (&mut c) -5 tc_core.tc-flow-slot)
+        0
+        "negative lambda key read defaults to 0")
+      (tc_core.tc-flow-add! (&mut c) -5 tc_core.tc-flow-slot 1)
+      (test.assert-i64-eq
+        c.flowing
+        2
+        "negative key add after read marks flowing=2")
+      (tc_core.tc-flow-add! (&mut c) 17 0 16)
+      (let
+        [slot-k : i64 (tc_core.tc-flow-slot-key (& c) 7)]
+        [want-k : i64 (+ 3 tc_core.tc-flow-wanted)]
+        (tc_core.tc-flow-add! (&mut c) slot-k tc_core.tc-flow-slot 32)
+        (tc_core.tc-flow-add! (&mut c) want-k 0 64)
+        (test.assert-i64-eq
+          (tc_core.tc-flow-get (& c) -5 tc_core.tc-flow-slot)
+          1
+          "negative lambda key round-trips")
+        (test.assert-i64-eq
+          (tc_core.tc-flow-get (& c) 17 0)
+          16
+          "overflow decl key round-trips")
+        (test.assert-i64-eq
+          (tc_core.tc-flow-get (& c) slot-k tc_core.tc-flow-slot)
+          32
+          "slot key round-trips")
+        (test.assert-i64-eq
+          (tc_core.tc-flow-get (& c) want-k 0)
+          64
+          "wanted key round-trips")
+        (test.assert-i64-eq
+          (tc_core.tc-flow-get (& c) 3 0)
+          4
+          "dense key unaffected by overflow writes")))))

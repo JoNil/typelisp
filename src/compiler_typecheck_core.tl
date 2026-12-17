@@ -167,6 +167,8 @@
   (renderable-slots (__tl_dyn-array i64))
   (renderable-bound-slots (__tl_dyn-array i64))
   (structural-flags tc_i64_i64_map.Map)
+  (struct-base i64)
+  (struct-slots (__tl_dyn-array i64))
   (epoch i64)
   (intern-table-id i64)
   (intern-generation i64)
@@ -822,6 +824,8 @@
         (__tl_make-array i64 tc-topenv-renderable-table-capacity)
         (__tl_make-array i64 tc-topenv-renderable-table-capacity)
         (tc_i64_i64_map.with-capacity 64)
+        0
+        (__tl_make-array i64 0)
         1
         -1
         -1
@@ -3238,7 +3242,8 @@
       (set! (deref data).epoch (+ (deref data).epoch 1))
       (set! (deref data).intern-table-id -1)
       (set! (deref data).intern-generation -1)
-      (set! (deref data).mode 0))))
+      (set! (deref data).mode 0)
+      (set! (deref data).struct-base 0))))
 
 (define (tc-thread-name-kind-state-reset! [state : TcThreadNameKindState]) : unit
   (let
@@ -34486,8 +34491,15 @@
   [data : (& data TcTopEnvMembershipStateData)]
   [name-id : i64]) : i64
   (let
+    [sb : i64 data.struct-base]
     [packed : i64
-      (tc_i64_i64_map.get-value-or (& data.structural-flags) name-id 0)]
+      (if (and (!= sb 0) (< (cast (- name-id sb) : u64) (cast 262144 : u64)))
+        (let
+          [idx : i64 (- name-id sb)]
+          (if (< idx (array-length data.struct-slots))
+            (array-ref data.struct-slots idx)
+            0))
+        (tc_i64_i64_map.get-value-or (& data.structural-flags) name-id 0))]
     (if (= (shr packed 2) data.epoch)
       (bit-and packed 3)
       0)))
@@ -34496,13 +34508,32 @@
   [data : (&mut data TcTopEnvMembershipStateData)]
   [name-id : i64]
   [bits : i64]) : unit
+  (when
+    (and (= data.struct-base 0) (>= name-id (ci.intern-structural-key-base)))
+    (set!
+      data.struct-base
+      (+ (bit-and name-id (bit-not (ci.intern-structural-key-index-mask))) 1)))
   (let
-    [current : i64 (tc-topenv-membership-structural-flags-for (& data) name-id)]
-    (tc-cache-map-grow-in-owner! (&mut data.structural-flags) data.owner-arena)
-    (tc_i64_i64_map.insert-ref!
-      (&mut data.structural-flags)
-      name-id
-      (bit-or (shl data.epoch 2) (bit-or current bits)))))
+    [sb : i64 data.struct-base]
+    [cur : i64 (tc-topenv-membership-structural-flags-for (& data) name-id)]
+    [next : i64 (bit-or (shl data.epoch 2) (bit-or cur bits))]
+    (if (and (!= sb 0) (< (cast (- name-id sb) : u64) (cast 262144 : u64)))
+      (let
+        [idx : i64 (- name-id sb)]
+        (when
+          (>= idx (array-length data.struct-slots))
+          (in-arena
+            (unsafe
+              (arena.from-raw-handle data.owner-arena))
+            (set!
+              data.struct-slots
+              (tc-chain-dense-grow (& data.struct-slots) idx))))
+        (set! (array-ref data.struct-slots idx) next))
+      (begin
+        (tc-cache-map-grow-in-owner!
+          (&mut data.structural-flags)
+          data.owner-arena)
+        (tc_i64_i64_map.insert-ref! (&mut data.structural-flags) name-id next)))))
 
 (define (tc-topenv-membership-mark-renderable-data!
   [data : (&mut data TcTopEnvMembershipStateData)]
@@ -34700,7 +34731,9 @@
     (if (or
       (not (= data.intern-table-id intern-table-id))
       (not (= data.intern-generation intern-generation)))
-      (tc-cache-map-clear! (&mut data.structural-flags))
+      (begin
+        (tc-cache-map-clear! (&mut data.structural-flags))
+        (set! data.struct-base 0))
       unit)
     ;; Every build gets a fresh stamp. Recording the immutable source-name
     ;; owner here prevents equal numeric IDs in two intern sessions from
@@ -103032,6 +103065,7 @@
   ;; scanned must be scanned again, else 1; the innermost function's key and
   ;; first binding.
   (flow tc_i64_i64_map.Map)
+  (flow-decls (__tl_dyn-array i64))
   (flowing i64)
   (function i64)
   (base i64)
@@ -103102,6 +103136,7 @@
       0
       -1
       (tc_i64_i64_map.with-capacity 0)
+      (__tl_make-array i64 0)
       0
       -1
       0
@@ -106834,14 +106869,6 @@
         [tag : i64
           (unsafe
             (ptr-read node-ptr))]
-        [node-box : (Box ast.AstExpr)
-          (let
-            [node-addr : u64
-              (unsafe
-                (ptr->int node-ptr))]
-            (unsafe
-              (ptr-read
-                (ptr-cast (ptr-addr-of node-addr) : (Ptr (Box ast.AstExpr))))))]
         (cond
           [(= tag literal-tag) unit]
           [(= tag var-tag)
@@ -106898,337 +106925,24 @@
                                   collector
                                   handle)))))))))))]
           [else
-            (when
-              (> collector.flowing 0)
-              (tc-flow-visit! ctx collector (& (deref node-box))))
-            (when
-              (>= collector.foreign 0)
-              (tc-arena-store-foreign-expr! ctx collector (& (deref node-box))))
-            (match (unsafe
-              (ptr-read (ptr-cast node-ptr : (Ptr ast.AstExpr))))
-              [(or (Quote _) (Quasiquote _) (Comptime _) (TypeLiteral _)
-                   (BinaryData _) (Break) (Continue) (PtrNull _)
-                   (SpmdProgramIndex) (SpmdProgramCount) (ProgramArgc)
-                   (ProgramArgv) (ProgramEnvp))
-                unit]
-              [(or (Unary _ a) (Return a) (Try a) (Cast a _) (Ann a _)
-                   (TupleRef a _) (Box a) (BoxGet a) (BoxTake a)
-                   (PtrNullCheck a) (PtrCast a _) (PtrToInt a) (IntToPtr a _)
-                   (StringData a) (MakeArray _ a) (MakeArrayUninit _ a)
-                   (FixedMakeArray _ a))
-                (set! next-id a)]
-              [(ArrayData a)
-                (tc-global-effect-raw-operand! collector a)
-                (set! next-id a)]
-              [(or (Binary _ a b) (ArrayRef a b) (StringRef a b)
-                   (PtrOffset a b))
-                (effect_words.push-ref! (&mut collector.scan-stack) b)
-                (set! next-id a)]
-              [(If cond yes no)
-                (effect_words.push-ref! (&mut collector.scan-stack) no)
-                (effect_words.push-ref! (&mut collector.scan-stack) yes)
-                (set! next-id cond)]
-              [(While cond items)
-                (tc-global-effect-push-items! collector (& items))
-                (set! next-id cond)]
-              [(or (Begin items) (Tuple items) (Array items) (DynArray items))
-                (tc-global-effect-push-items! collector (& items))]
-              [(Call func args)
-                (let
-                  [func-source-id : i64
-                    (tc-global-effect-unwrapped-id collector.expr-bases func)]
-                  [func-ptr : (Ptr i64)
-                    (tc-global-effect-row collector.expr-bases func-source-id)]
-                  [func-tag : i64
-                    (unsafe
-                      (ptr-read func-ptr))]
-                  [skip-callee : bool
-                    (or
-                      collector.prefix-only
-                      (and collector.address-only (not collector.capture-scan)))]
-                  [var-name : i64
-                    (if (= func-tag var-tag)
-                      (unsafe
-                        (ptr-read (ptr-offset func-ptr 1)))
-                      -1)]
-                  [var-packed : i64
-                    (if (and (>= var-name 0) (not skip-callee))
-                      (tc-global-effect-collector-callee-var!
-                        ctx
-                        collector
-                        var-name)
-                      0)]
-                  [callee : i64
-                    (cond
-                      [skip-callee -1]
-                      [(>= var-name 0) (- (shr var-packed 1) 2)]
-                      [else collector.graph.indirect])]
-                  [explicit : bool
-                    (and
-                      collector.arena
-                      (>= collector.inarena 0)
-                      (tc-arena-store-safe-arguments? ctx collector (& args)))]
-                  (when
-                    (or (< var-name 0) (= callee collector.graph.indirect))
-                    (set! collector.arena-pure false))
-                  (tc-global-effect-call-edge!
-                    ctx
-                    collector
-                    node
-                    (if (or explicit (> collector.flowing 0))
-                      -1
-                      callee)
-                    func)
-                  (when
-                    collector.prefix-only
-                    (for [index (iterator.range 0 args.len)]
-                      (when
-                        (tc-global-effect-global-place?
-                          ctx
-                          collector
-                          (ast.ast-expr-list-get (& args) index 0)
-                          false)
-                        (tc-global-effect-contextual! collector))))
-                  (if (>= var-name 0)
-                    (if (!= collector.spawn-state 0)
-                      (tc-spawn-global-scan-var!
-                        ctx
-                        collector
-                        node
-                        var-name
-                        true)
-                      (begin
-                        (when
-                          collector.capture-scan
-                          (let
-                            [note? : bool
-                              (if (!= var-packed 0)
-                                (!= (bit-and var-packed 1) 0)
-                                (tc-global-effect-var-needs-scan-input?
-                                  ctx
-                                  var-name))]
-                            (when
-                              note?
-                              (effect_words.push-ref!
-                                (&mut collector.scan-inputs)
-                                func-source-id))))
-                        (when
-                          (and
-                            (not collector.prefix-only)
-                            (not collector.arena)
-                            (or
-                              (not collector.address-only)
-                              collector.capture-scan)
-                            (= callee collector.graph.indirect))
-                          (let
-                            [handle : i64
-                              (tc-global-effect-collector-handle!
-                                ctx
-                                collector
-                                var-name)]
-                            (when
-                              (and
-                                (csym.compiler-symbols-handle-found? handle)
-                                (=
-                                  (csym.compiler-symbol-handle-kind handle)
-                                  (csym.compiler-symbol-kind-value-define)))
-                              (tc-global-effect-read!
-                                collector
-                                node
-                                handle
-                                false))))))
-                    (tc-global-effect-scan!
-                      ctx
-                      collector
-                      node
-                      func-source-id
-                      true))
-                  (if explicit
-                    (for [index (iterator.range 0 args.len)]
-                      (set! collector.exempt-borrow true)
-                      (tc-global-effect-scan!
-                        ctx
-                        collector
-                        node
-                        (ast.ast-expr-list-get (& args) index 0)
-                        false)
-                      (set! collector.exempt-borrow false))
-                    (begin
-                      ;; An enclosing explicit call's exemption covers only
-                      ;; its own argument's borrow, not this call's.
-                      (when (> args.len 0) (set! collector.exempt-borrow false))
-                      (tc-global-effect-push-items! collector (& args)))))]
-              [(Set name value)
-                (let
-                  [is-local : bool
-                    (tc-global-effect-bound-contains? collector name)]
-                  (if is-local
-                    (tc-arena-store-name-use! ctx collector name -1)
-                    (set! collector.arena-pure false))
-                  (when
-                    (and
-                      collector.capture-scan
-                      (>=
-                        (tc-dotted-name-first-dot-id
-                          (tc-context-structural-session-ref ctx)
-                          name)
-                        0))
-                    (effect_words.push-ref! (&mut collector.scan-inputs) cur))
-                  (unless
-                    is-local
-                    (tc-global-effect-write-name! ctx collector node name)
-                    (when
-                      (and collector.arena (not collector.address-only))
-                      (tc-arena-store-effect!
-                        (deref ctx)
-                        collector
-                        node
-                        name
-                        value
-                        (tc-spawn-global-var-type
-                          (deref ctx)
-                          collector
-                          name
-                          collector.bindings.len))))
-                  (set! next-id value))]
-              [(StructGet base _)
-                (tc-global-effect-note-scan-input! collector cur)
-                (set! next-id base)]
-              [(Borrow mutable _ place)
-                (when
-                  mutable
-                  (match (tc-move-root-projection-var-id
-                    collector.expr-bases
-                    (&
-                      (ast.ast-expr-segment-bases-get
-                        collector.expr-bases
-                        place)))
-                    [(Some root)
-                      (if (tc-global-effect-bound-contains? collector root)
-                        (tc-arena-store-name-use! ctx collector root -1)
-                        (let
-                          [handle : i64
-                            (tc-global-effect-collector-handle!
-                              ctx
-                              collector
-                              root)]
-                          (when
-                            (csym.compiler-symbols-handle-found? handle)
-                            (let
-                              [kind : i64
-                                (csym.compiler-symbol-handle-kind handle)]
-                              (when
-                                (=
-                                  kind
-                                  (csym.compiler-symbol-kind-value-define))
-                                (set! collector.arena-pure false))
-                              (when
-                                (and
-                                  (not collector.prefix-only)
-                                  (or
-                                    (not collector.address-only)
-                                    collector.capture-scan)
-                                  (or
-                                    (=
-                                      kind
-                                      (csym.compiler-symbol-kind-value-define))
-                                    (and
-                                      (!=
-                                        (tc-job-state-tli-facts-ptr
-                                          (tc-context-job-state (deref ctx)))
-                                        0)
-                                      (=
-                                        kind
-                                        (csym.compiler-symbol-kind-extern)))))
-                                (let
-                                  [global : i64
-                                    (csym.compiler-symbol-handle-index handle)]
-                                  (unless
-                                    (and
-                                      (!= collector.spawn-state 0)
-                                      (not
-                                        (tc-spawn-global-value-symbol?
-                                          (deref ctx)
-                                          handle)))
-                                    (tc-global-effect-record!
-                                      collector
-                                      node
-                                      1
-                                      global)
-                                    (unless
-                                      collector.address-only
-                                      (tc-global-effect-graph-add-write!
-                                        (&mut collector.graph)
-                                        node
-                                        global)))))))))]
-                    [(No) unit]))
-                (when
-                  (and
-                    collector.arena
-                    mutable
-                    (not
-                      (let
-                        [exempt : bool collector.exempt-borrow]
-                        (set! collector.exempt-borrow false)
-                        exempt))
-                    (tc-global-effect-global-place? ctx collector place true))
-                  (tc-arena-store-place-effect!
-                    (deref ctx)
-                    collector
-                    node
-                    place
-                    place
-                    -1
-                    0))
-                (when
-                  (and
-                    collector.prefix-only
-                    (or
-                      (tc-global-effect-global-place? ctx collector place true)
-                      (tc-borrow-operand-temporary?
-                        (deref ctx)
-                        TcMaybeTypeEnv.No
-                        (&
-                          (ast.ast-expr-segment-bases-get
-                            collector.expr-bases
-                            place)))))
-                  (tc-global-effect-contextual! collector))
-                (when
-                  (and
-                    (not collector.prefix-only)
-                    (or (not collector.address-only) collector.capture-scan)
-                    (tc-borrow-operand-temporary?
-                      (deref ctx)
-                      TcMaybeTypeEnv.No
-                      (&
-                        (ast.ast-expr-segment-bases-get
-                          collector.expr-bases
-                          place))))
-                  (tc-global-effect-record! collector node 2 place)
-                  (unless
-                    collector.address-only
-                    (tc-global-effect-temporary! collector node place))
-                  (when
-                    (and (> collector.flowing 0) (= collector.outside 0))
-                    (let
-                      [cleanup : i64
-                        (tc_i64_i64_map.get-value-or
-                          (&
-                            (unsafe
-                              (deref
-                                (tc-global-call-effects-ensure! (deref ctx))).typed-temporaries))
-                          place
-                          0)]
-                      (when
-                        (> cleanup 0)
-                        (tc-flow-clean!
-                          (deref ctx)
-                          collector
-                          (- cleanup 1)
-                          (tc-arena-store-origin! (deref ctx) collector place))))))
-                (set! next-id place)]
-              [_
-                (tc-global-effect-scan-complex! ctx collector node span-id cur)])])
+            (let
+              [node-addr : u64
+                (unsafe
+                  (ptr->int node-ptr))]
+              [node-box : (Box ast.AstExpr)
+                (unsafe
+                  (ptr-read
+                    (ptr-cast (ptr-addr-of node-addr) : (Ptr (Box ast.AstExpr)))))]
+              (set!
+                next-id
+                (tc-global-effect-scan-nonleaf!
+                  ctx
+                  collector
+                  node
+                  span-id
+                  cur
+                  var-tag
+                  (& (deref node-box)))))])
         (if (>= next-id 0)
           (begin
             (set! cur next-id)
@@ -107243,6 +106957,296 @@
               (set! span-id cur)
               (set! cur-head false))
             (break)))))))
+
+(define (tc-global-effect-scan-nonleaf!
+  [ctx : (& ctx TcContext)]
+  [collector : (&mut collector TcGlobalEffectCollector)]
+  [node : i64]
+  [span-id : i64]
+  [cur : i64]
+  [var-tag : i64]
+  [expr : (& expr ast.AstExpr)]) : i64
+  (let
+    [next-id : i64 -1]
+    (when (> collector.flowing 0) (tc-flow-visit! ctx collector expr))
+    (when
+      (>= collector.foreign 0)
+      (tc-arena-store-foreign-expr! ctx collector expr))
+    (match expr
+      [(or (Quote _) (Quasiquote _) (Comptime _) (TypeLiteral _) (BinaryData _)
+           (Break) (Continue) (PtrNull _) (SpmdProgramIndex) (SpmdProgramCount)
+           (ProgramArgc) (ProgramArgv) (ProgramEnvp))
+        unit]
+      [(or (Unary _ a) (Return a) (Try a) (Cast a _) (Ann a _) (TupleRef a _)
+           (Box a) (BoxGet a) (BoxTake a) (PtrNullCheck a) (PtrCast a _)
+           (PtrToInt a) (IntToPtr a _) (StringData a) (MakeArray _ a)
+           (MakeArrayUninit _ a) (FixedMakeArray _ a))
+        (set! next-id a)]
+      [(ArrayData a)
+        (tc-global-effect-raw-operand! collector a)
+        (set! next-id a)]
+      [(or (Binary _ a b) (ArrayRef a b) (StringRef a b) (PtrOffset a b))
+        (effect_words.push-ref! (&mut collector.scan-stack) b)
+        (set! next-id a)]
+      [(If cond yes no)
+        (effect_words.push-ref! (&mut collector.scan-stack) no)
+        (effect_words.push-ref! (&mut collector.scan-stack) yes)
+        (set! next-id cond)]
+      [(While cond items)
+        (tc-global-effect-push-items! collector items)
+        (set! next-id cond)]
+      [(or (Begin items) (Tuple items) (Array items) (DynArray items))
+        (tc-global-effect-push-items! collector items)]
+      [(Call func args)
+        (let
+          [func-source-id : i64
+            (tc-global-effect-unwrapped-id collector.expr-bases func)]
+          [func-ptr : (Ptr i64)
+            (tc-global-effect-row collector.expr-bases func-source-id)]
+          [func-tag : i64
+            (unsafe
+              (ptr-read func-ptr))]
+          [skip-callee : bool
+            (or
+              collector.prefix-only
+              (and collector.address-only (not collector.capture-scan)))]
+          [var-name : i64
+            (if (= func-tag var-tag)
+              (unsafe
+                (ptr-read (ptr-offset func-ptr 1)))
+              -1)]
+          [var-packed : i64
+            (if (and (>= var-name 0) (not skip-callee))
+              (tc-global-effect-collector-callee-var! ctx collector var-name)
+              0)]
+          [callee : i64
+            (cond
+              [skip-callee -1]
+              [(>= var-name 0) (- (shr var-packed 1) 2)]
+              [else collector.graph.indirect])]
+          [explicit : bool
+            (and
+              collector.arena
+              (>= collector.inarena 0)
+              (tc-arena-store-safe-arguments? ctx collector args))]
+          (when
+            (or (< var-name 0) (= callee collector.graph.indirect))
+            (set! collector.arena-pure false))
+          (tc-global-effect-call-edge!
+            ctx
+            collector
+            node
+            (if (or explicit (> collector.flowing 0))
+              -1
+              callee)
+            func)
+          (when
+            collector.prefix-only
+            (for [index (iterator.range 0 args.len)]
+              (when
+                (tc-global-effect-global-place?
+                  ctx
+                  collector
+                  (ast.ast-expr-list-get args index 0)
+                  false)
+                (tc-global-effect-contextual! collector))))
+          (if (>= var-name 0)
+            (if (!= collector.spawn-state 0)
+              (tc-spawn-global-scan-var! ctx collector node var-name true)
+              (begin
+                (when
+                  collector.capture-scan
+                  (let
+                    [note? : bool
+                      (if (!= var-packed 0)
+                        (!= (bit-and var-packed 1) 0)
+                        (tc-global-effect-var-needs-scan-input? ctx var-name))]
+                    (when
+                      note?
+                      (effect_words.push-ref!
+                        (&mut collector.scan-inputs)
+                        func-source-id))))
+                (when
+                  (and
+                    (not collector.prefix-only)
+                    (not collector.arena)
+                    (or (not collector.address-only) collector.capture-scan)
+                    (= callee collector.graph.indirect))
+                  (let
+                    [handle : i64
+                      (tc-global-effect-collector-handle!
+                        ctx
+                        collector
+                        var-name)]
+                    (when
+                      (and
+                        (csym.compiler-symbols-handle-found? handle)
+                        (=
+                          (csym.compiler-symbol-handle-kind handle)
+                          (csym.compiler-symbol-kind-value-define)))
+                      (tc-global-effect-read! collector node handle false))))))
+            (tc-global-effect-scan! ctx collector node func-source-id true))
+          (if explicit
+            (for [index (iterator.range 0 args.len)]
+              (set! collector.exempt-borrow true)
+              (tc-global-effect-scan!
+                ctx
+                collector
+                node
+                (ast.ast-expr-list-get args index 0)
+                false)
+              (set! collector.exempt-borrow false))
+            (begin
+              ;; An enclosing explicit call's exemption covers only
+              ;; its own argument's borrow, not this call's.
+              (when (> args.len 0) (set! collector.exempt-borrow false))
+              (tc-global-effect-push-items! collector args))))]
+      [(Set name value)
+        (let
+          [is-local : bool (tc-global-effect-bound-contains? collector name)]
+          (if is-local
+            (tc-arena-store-name-use! ctx collector name -1)
+            (set! collector.arena-pure false))
+          (when
+            (and
+              collector.capture-scan
+              (>=
+                (tc-dotted-name-first-dot-id
+                  (tc-context-structural-session-ref ctx)
+                  name)
+                0))
+            (effect_words.push-ref! (&mut collector.scan-inputs) cur))
+          (unless
+            is-local
+            (tc-global-effect-write-name! ctx collector node name)
+            (when
+              (and collector.arena (not collector.address-only))
+              (tc-arena-store-effect!
+                (deref ctx)
+                collector
+                node
+                name
+                value
+                (tc-spawn-global-var-type
+                  (deref ctx)
+                  collector
+                  name
+                  collector.bindings.len))))
+          (set! next-id value))]
+      [(StructGet base _)
+        (tc-global-effect-note-scan-input! collector cur)
+        (set! next-id base)]
+      [(Borrow mutable _ place)
+        (when
+          mutable
+          (match (tc-move-root-projection-var-id
+            collector.expr-bases
+            (& (ast.ast-expr-segment-bases-get collector.expr-bases place)))
+            [(Some root)
+              (if (tc-global-effect-bound-contains? collector root)
+                (tc-arena-store-name-use! ctx collector root -1)
+                (let
+                  [handle : i64
+                    (tc-global-effect-collector-handle! ctx collector root)]
+                  (when
+                    (csym.compiler-symbols-handle-found? handle)
+                    (let
+                      [kind : i64 (csym.compiler-symbol-handle-kind handle)]
+                      (when
+                        (= kind (csym.compiler-symbol-kind-value-define))
+                        (set! collector.arena-pure false))
+                      (when
+                        (and
+                          (not collector.prefix-only)
+                          (or
+                            (not collector.address-only)
+                            collector.capture-scan)
+                          (or
+                            (= kind (csym.compiler-symbol-kind-value-define))
+                            (and
+                              (!=
+                                (tc-job-state-tli-facts-ptr
+                                  (tc-context-job-state (deref ctx)))
+                                0)
+                              (= kind (csym.compiler-symbol-kind-extern)))))
+                        (let
+                          [global : i64
+                            (csym.compiler-symbol-handle-index handle)]
+                          (unless
+                            (and
+                              (!= collector.spawn-state 0)
+                              (not
+                                (tc-spawn-global-value-symbol?
+                                  (deref ctx)
+                                  handle)))
+                            (tc-global-effect-record! collector node 1 global)
+                            (unless
+                              collector.address-only
+                              (tc-global-effect-graph-add-write!
+                                (&mut collector.graph)
+                                node
+                                global)))))))))]
+            [(No) unit]))
+        (when
+          (and
+            collector.arena
+            mutable
+            (not
+              (let
+                [exempt : bool collector.exempt-borrow]
+                (set! collector.exempt-borrow false)
+                exempt))
+            (tc-global-effect-global-place? ctx collector place true))
+          (tc-arena-store-place-effect!
+            (deref ctx)
+            collector
+            node
+            place
+            place
+            -1
+            0))
+        (when
+          (and
+            collector.prefix-only
+            (or
+              (tc-global-effect-global-place? ctx collector place true)
+              (tc-borrow-operand-temporary?
+                (deref ctx)
+                TcMaybeTypeEnv.No
+                (& (ast.ast-expr-segment-bases-get collector.expr-bases place)))))
+          (tc-global-effect-contextual! collector))
+        (when
+          (and
+            (not collector.prefix-only)
+            (or (not collector.address-only) collector.capture-scan)
+            (tc-borrow-operand-temporary?
+              (deref ctx)
+              TcMaybeTypeEnv.No
+              (& (ast.ast-expr-segment-bases-get collector.expr-bases place))))
+          (tc-global-effect-record! collector node 2 place)
+          (unless
+            collector.address-only
+            (tc-global-effect-temporary! collector node place))
+          (when
+            (and (> collector.flowing 0) (= collector.outside 0))
+            (let
+              [cleanup : i64
+                (tc_i64_i64_map.get-value-or
+                  (&
+                    (unsafe
+                      (deref (tc-global-call-effects-ensure! (deref ctx))).typed-temporaries))
+                  place
+                  0)]
+              (when
+                (> cleanup 0)
+                (tc-flow-clean!
+                  (deref ctx)
+                  collector
+                  (- cleanup 1)
+                  (tc-arena-store-origin! (deref ctx) collector place))))))
+        (set! next-id place)]
+      [_ (tc-global-effect-scan-complex! ctx collector node span-id cur)])
+    next-id))
 
 (define (tc-global-effect-scan-scoped-children!
   [ctx : (& ctx TcContext)]
@@ -110691,13 +110695,31 @@
 (define tc-flow-seen : i64
   4611686018427387904)
 
+(define (tc-flow-raw-get [c : (& c TcGlobalEffectCollector)] [at : i64]) : i64
+  (if (< (cast at : u64) (cast (array-length c.flow-decls) : u64))
+    (array-ref c.flow-decls at)
+    (tc_i64_i64_map.get-value-or (& c.flow) at 0)))
+
+(define (tc-flow-raw-set!
+  [c : (&mut c TcGlobalEffectCollector)]
+  [at : i64]
+  [val : i64]) : unit
+  (let
+    [n : i64 (+ c.graph.indirect 1)]
+    (when (> n tc-flow-wanted) (set! n tc-flow-wanted))
+    (if (< (cast at : u64) (cast (* n 8) : u64))
+      (begin
+        (when
+          (= (array-length c.flow-decls) 0)
+          (set! c.flow-decls (__tl_make-array i64 (* n 8))))
+        (set! (array-ref c.flow-decls at) val))
+      (tc_i64_i64_map.insert-ref! (&mut c.flow) at val))))
+
 (define (tc-flow-get
   [c : (& c TcGlobalEffectCollector)]
   [key : i64]
   [role : i64]) : i64
-  (bit-and
-    (tc_i64_i64_map.get-value-or (& c.flow) (+ (* key 8) role) 0)
-    tc-flow-all))
+  (bit-and (tc-flow-raw-get c (+ (* key 8) role)) tc-flow-all))
 
 ;; `tc-flow-get`, for the scan: when what it read here grows later, the scan is
 ;; run again. What it reads of another declaration has `reads` for that.
@@ -110707,13 +110729,10 @@
   [role : i64]) : i64
   (let
     [at : i64 (+ (* key 8) role)]
-    [known : i64 (tc_i64_i64_map.get-value-or (& c.flow) at 0)]
+    [known : i64 (tc-flow-raw-get c at)]
     (when
       (and (>= known 0) (or (= key c.declaration) (< key 0) (>= key 16777216)))
-      (tc_i64_i64_map.insert-ref!
-        (&mut c.flow)
-        at
-        (bit-or known (bit-not tc-flow-all))))
+      (tc-flow-raw-set! c at (bit-or known (bit-not tc-flow-all))))
     (bit-and known tc-flow-all)))
 
 (define (tc-flow-add!
@@ -110723,22 +110742,17 @@
   [origin : i64]) : unit
   (when (= origin 0) (return unit))
   (let
-    [known : i64 (tc_i64_i64_map.get-value-or (& c.flow) (+ (* key 8) role) 0)]
+    [at : i64 (+ (* key 8) role)]
+    [known : i64 (tc-flow-raw-get c at)]
     (when
       (!= (bit-or known origin) known)
-      (tc_i64_i64_map.insert-ref!
-        (&mut c.flow)
-        (+ (* key 8) role)
-        (bit-or (bit-and known tc-flow-all) origin))
+      (tc-flow-raw-set! c at (bit-or (bit-and known tc-flow-all) origin))
       (when (< known 0) (set! c.flowing 2))
       ;; What the callers of a declaration read: its first four roles.
       (when
         (and (= key c.declaration) (< role tc-flow-locals))
         (+= c.clock 1)
-        (tc_i64_i64_map.insert-ref!
-          (&mut c.flow)
-          (+ (* key 8) tc-flow-changed)
-          c.clock)))))
+        (tc-flow-raw-set! c (+ (* key 8) tc-flow-changed) c.clock)))))
 
 ;; The one rule for whatever the scan does not follow: function or call `key`
 ;; may store anything anywhere, change any local and return anything.
