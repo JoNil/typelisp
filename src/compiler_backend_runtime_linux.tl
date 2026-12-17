@@ -1127,6 +1127,38 @@ tl_backtrace_stack_set:
     .size tl_alloc_zeroed, . - tl_alloc_zeroed
 "))))
 
+;; At -Os share the entire bump and slow path. Saving the unrounded count
+;; aligns the stack for tl_alloc. Reload the active segment after a possible
+;; map: private growth is virgin, and even if another thread advanced a shared
+;; arena, every segment there carries bit 0. Only the exact byte range is ours.
+(define (compiler-backend-runtime-linux-compact-alloc-zeroed) : String
+  (str_cat.str-cat
+    "    .globl tl_alloc_zeroed
+    .type tl_alloc_zeroed,@function
+tl_alloc_zeroed:
+    pushq %rdi
+    call tl_alloc
+    popq %rsi
+"
+    (compiler-backend-current-arena-load "%r9")
+    "    movq 56(%r9), %r9
+    testq $5, 48(%r9)
+    jz .L_tl_alloc_zeroed_done
+    movq %rax, %rdx
+    movq %rax, %rdi
+    xorl %eax, %eax
+    movq %rsi, %rcx
+    shrq $3, %rcx
+    rep stosq
+    movl %esi, %ecx
+    andl $7, %ecx
+    rep stosb
+    movq %rdx, %rax
+.L_tl_alloc_zeroed_done:
+    ret
+    .size tl_alloc_zeroed, . - tl_alloc_zeroed
+"))
+
 (define (compiler-backend-runtime-linux-render
   [closed : bool]
   [enabled : bool]
@@ -1139,7 +1171,7 @@ tl_backtrace_stack_set:
       (if closed
         (match id
           [(or (LinuxRuntimeMemcpy) (LinuxRuntimeArrayZero) (LinuxRuntimeArena)
-               (LinuxRuntimeAlloc))
+               (LinuxRuntimeAlloc) (LinuxRuntimeAllocSize))
             (runtime_prune.optional-bundle body)]
           [_ body])
         body))
@@ -1147,14 +1179,23 @@ tl_backtrace_stack_set:
 
 (define (compiler-backend-runtime-functions
   [features : (& features runtime_common.CompilerBackendRuntimeFeatures)]) : String
-  (compiler-backend-runtime-functions-for-executable features false))
+  (compiler-backend-runtime-functions-for-executable features false false))
 
 (define (compiler-backend-runtime-functions-for-executable
   [features : (& features runtime_common.CompilerBackendRuntimeFeatures)]
-  [closed : bool]) : String
+  [closed : bool]
+  [opt-size? : bool]) : String
   (let
     [profile : bool features.profile]
     [arena-debug : bool features.arena-debug]
+    [compact? : bool
+      (and
+        closed
+        opt-size?
+        (not
+          (or profile arena-debug features.backtrace features.startup-profile))
+        (not
+          (runtime_common.compiler-backend-runtime-features-leaf? features 64)))]
     [debug-text : bool
       (runtime_common.compiler-backend-runtime-arena-debug-text? arena-debug)]
     (str_cat.str-cat
@@ -1233,7 +1274,9 @@ tl_backtrace_stack_set:
         closed
         features.alloc
         (x64_catalog.compiler-x64-template-select-four
-          (LinuxRuntimeAlloc)
+          (if compact?
+            (LinuxRuntimeAllocSize)
+            (LinuxRuntimeAlloc))
           (LinuxRuntimeAllocDebug)
           (LinuxRuntimeAllocProfile)
           (LinuxRuntimeAllocProfileDebug)
@@ -1244,7 +1287,9 @@ tl_backtrace_stack_set:
             profile
             debug-text)
           (compiler-backend-runtime-linux-aligned-alloc-functions-base)
-          (compiler-backend-runtime-linux-alloc-zeroed-functions profile)
+          (if compact?
+            (compiler-backend-runtime-linux-compact-alloc-zeroed)
+            (compiler-backend-runtime-linux-alloc-zeroed-functions profile))
           (compiler-backend-runtime-linux-alloc-tail-functions profile)))
       (compiler-backend-runtime-linux-render
         closed
