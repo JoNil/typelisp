@@ -1,6 +1,15 @@
-;; Loopback smart HTTP for inactive pins. Only the server runs upload-pack.
+;; Loopback smart HTTP v2 for package pins. Only the server runs upload-pack.
+;; A request for /OWNER/NAME.git serves the repository that a line
+;; `OWNER/NAME<TAB>PATH` of ROOT/routes names, else ROOT/git/OWNER/NAME when
+;; that directory exists, and ROOT/d otherwise.
 ;; Each request gets a fresh connection. A raw GET or POST file in the
 ;; fixture root replaces that response, including framing, for fault tests.
+;; A FETCH file replaces only fetch responses, and a decimal `fetch-limit`
+;; cuts each fetch payload to that many bytes inside valid HTTP framing.
+;; While a `fetch-pause` file exists, a fetch reports `fetch-paused` and
+;; waits up to a minute before upload-pack runs, so a test can act on the
+;; client's claimed cache stage. `fetch-pause-N` holds only the Nth fetch
+;; and reports `fetch-paused-N`.
 (import stdlib.byte_buf)
 (import stdlib.fs)
 (import stdlib.io)
@@ -146,6 +155,81 @@
         [_sent (net.tcp-stream-write-all! stream view 0 n (limits deadline))]
         unit))))
 
+(define (route [root : (& str)] [key : (& str)]) : String
+  (let
+    [table : String
+      (match (io.try-read-file (& (fs.path-join root "routes")))
+        [(OkIoBytes data) (byte_buf.to-string data)]
+        [(ErrIoBytes _) ""])]
+    [prefix : String (str_cat.str-cat (string.copy key) "\t")]
+    [at : i64 0]
+    (while (< at (string.string-length (& table)))
+      (let
+        [end : i64 (string.index-of-byte (& table) at (cast 10 : u8))]
+        [stop : i64
+          (if (< end 0)
+            (string.string-length (& table))
+            end)]
+        (when
+          (string.is-string-prefix-at (& table) (& prefix) at)
+          (let
+            [from : i64 (+ at (string.string-length (& prefix)))]
+            (return (string.substring (& table) from (- stop from)))))
+        (set! at (+ stop 1))))
+    ""))
+
+(define (repository [root : (& str)] [line : (& str)]) : String
+  (let
+    [start : i64 (+ (string.index-of-byte line 0 (cast 47 : u8)) 1)]
+    [end : i64 (find line ".git/" start)]
+    (if (<= end start)
+      (fs.path-join root "d")
+      (let
+        [key : String (string.substring line start (- end start))]
+        [routed : String (route root (& key))]
+        [named : String (fs.path-join (& (fs.path-join root "git")) (& key))]
+        (cond
+          [(not (string.eq (& routed) "")) routed]
+          [(io.file-exists? (string.copy (& named))) named]
+          [else (fs.path-join root "d")])))))
+
+(define (hold! [root : (& str)] [suffix : (& str)]) : unit
+  (let
+    [gate : String
+      (fs.path-join
+        root
+        (& (str_cat.str-cat "fetch-pause" (string.copy suffix))))]
+    [tries : i64 0]
+    (when
+      (io.file-exists? (string.copy (& gate)))
+      (write-text!
+        (&
+          (fs.path-join
+            root
+            (& (str_cat.str-cat "fetch-paused" (string.copy suffix)))))
+        "paused\n")
+      (while (and (io.file-exists? (string.copy (& gate))) (< tries 1200))
+        (match (time.sleep-ms 50)
+          [OkTimeUnit unit]
+          [(ErrTimeUnit _) unit])
+        (set! tries (+ tries 1))))))
+
+;; Count this fetch, then honor its numbered gate and the gate of every fetch.
+(define (pause! [root : (& str)]) : unit
+  (let
+    [counter : String (fs.path-join root "fetch-count")]
+    [count : i64
+      (+
+        (match (io.try-read-file (& counter))
+          [(OkIoBytes data)
+            (string.>int (& (string.trim (& (byte_buf.to-string data)))))]
+          [(ErrIoBytes _) 0])
+        1)]
+    [suffix : String (str_cat.str-cat "-" (string.int->string count))]
+    (write-text! (& counter) (& (string.int->string count)))
+    (hold! root (& suffix))
+    (hold! root "")))
+
 (define (reply [git : (& str)] [root : (& str)] [request : (& str)] [end : i64]) : String
   (let
     [get? (string.is-string-prefix-at request "GET " 0)]
@@ -155,35 +239,56 @@
         "POST")]
     [line-end (string.index-of-byte request 0 (cast 13 : u8))]
     [line (string.substring request 0 line-end)]
+    [served-root (repository root (& line))]
     [head (string.substring request 0 end)]
     [body (string.substring request end (- (string.string-length request) end))]
     [version (header (& head) "git-protocol")]
+    [post?
+      (and
+        (not get?)
+        (or
+          (string.contains (& line) "/git-upload-pack ")
+          (string.contains (& line) "/git-upload-pack?")))]
+    [fetch?
+      (and
+        post?
+        (string.is-string-prefix-at (& body) "0012command=fetch\n" 0)
+        (not (string.contains (& body) "command=ls-refs")))]
     [listing?
       (and
         (string.eq (& version) "version=2")
         (if get?
-          (string.contains (& line) "/info/refs?service=git-upload-pack ")
           (and
-            (string.contains (& line) "/git-upload-pack ")
-            (string.is-string-prefix-at (& body) "0014command=ls-refs\n" 0)
-            (not (string.contains (& body) "command=fetch")))))]
+            (string.contains (& line) "/info/refs?")
+            (string.contains (& line) "service=git-upload-pack "))
+          (or
+            fetch?
+            (and
+              post?
+              (string.is-string-prefix-at (& body) "0014command=ls-refs\n" 0)
+              (not (string.contains (& body) "command=fetch"))))))]
     (append-text!
       (& (fs.path-join root "requests"))
       (&
         (str_cat.str-cat
-          (if listing?
-            ""
-            "UNEXPECTED ")
+          (cond [(not listing?) "UNEXPECTED "] [fetch? "FETCH "] [else ""])
           line
           "\n")))
     (unless
       listing?
       (return "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n"))
-    (match (io.try-read-file (& (fs.path-join root (& method))))
+    (match (io.try-read-file
+      (&
+        (fs.path-join
+          root
+          (if fetch?
+            (string.copy "FETCH")
+            (string.copy method)))))
       [(OkIoBytes raw) (return (byte_buf.to-string raw))]
       [(ErrIoBytes _) unit])
+    (when fetch? (pause! root))
     (let
-      [repo (process.args-single (fs.path-join root "d"))]
+      [repo (process.args-single served-root)]
       [args
         (process.args-cons
           "upload-pack"
@@ -198,14 +303,24 @@
             (process.command (string.copy git) args)
             (process.env-cons "GIT_PROTOCOL" version (process.env-empty)))
           body)]
-      [payload
+      [served
         (match (process.output command)
           [(OkProcessOutput output)
+            ;; A refused want ends upload-pack after its ERR packet. A
+            ;; missing repository answers like a forge: not found.
             (unless
-              (= (process.output-status (& output)) 0)
-              (io.panic (process.output-stderr (& output))))
+              (or fetch? (= (process.output-status (& output)) 0))
+              (return "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n"))
             (process.output-stdout (& output))]
           [(ErrProcessOutput error) (io.panic (process.error-message error))])]
+      [limit : String
+        (match (io.try-read-file (& (fs.path-join root "fetch-limit")))
+          [(OkIoBytes text) (string.trim (& (byte_buf.to-string text)))]
+          [(ErrIoBytes _) ""])]
+      [payload
+        (if (or (not fetch?) (string.eq (& limit) ""))
+          served
+          (string.substring (& served) 0 (string.>int (& limit))))]
       (str_cat.str-cat
         "HTTP/1.1 200 OK\r\nContent-Type: application/x-git-upload-pack-"
         (if get?
@@ -231,6 +346,28 @@
 (define (write-text! [path : (& str)] [text : (& str)]) : unit
   (io.write-file path (byte_buf.str-as-bytes text)))
 
+;; Point the user configuration at ORIGIN. An existing JSON object without an
+;; origin keeps its other preferences.
+(define (configured [path : (& str)] [origin : (& str)]) : String
+  (let
+    [old : String
+      (match (io.try-read-file path)
+        [(OkIoBytes data) (string.trim (& (byte_buf.to-string data)))]
+        [(ErrIoBytes _) ""])]
+    [key : String
+      (str_cat.str-cat "\"github-refs-origin\":\"" (string.copy origin) "\"")]
+    (if (and
+      (string.is-string-prefix-at (& old) "{" 0)
+      (> (string.string-length (& old)) 2)
+      (not (string.contains (& old) "github-refs-origin")))
+      (str_cat.str-cat
+        "{"
+        key
+        ","
+        (string.substring (& old) 1 (- (string.string-length (& old)) 1))
+        "\n")
+      (str_cat.str-cat "{\"version\":1," key "}\n"))))
+
 (define (serve-root [git : (& str)] [root : (& str)]) : i64
   (let
     [config (fs.path-join root "config/typelisp/config.json")]
@@ -249,13 +386,10 @@
                   (str_cat.str-cat
                     "http://127.0.0.1:"
                     (string.int->string (net.socket-addr-port addr)))]
+                (write-text! (& config) (& (configured (& config) (& origin))))
                 (write-text!
-                  (& config)
-                  (&
-                    (str_cat.str-cat
-                      "{\"version\":1,\"github-refs-origin\":\""
-                      origin
-                      "\"}\n")))
+                  (& (fs.path-join root "origin"))
+                  (& (str_cat.str-cat (string.copy (& origin)) "\n")))
                 (write-text!
                   (& (str_cat.str-cat (string.copy root) "/ready"))
                   "ready\n"))]

@@ -439,10 +439,6 @@ function:stdlib.fs/try-rename	lifetime-ownership	-	-
 function:stdlib.fs/try-rename	memory-validity	-	-
 function:stdlib.fs/try-rename	resource-state	fixture|tests/integration/io_path_publication.tl|      (unless (io.result-unit-ok? (fs.try-rename src dst)) (return 6))	fixture|tests/integration/io_path_publication.tl|        (unless missing-source (return 13)))
 function:stdlib.fs/try-rename	untrusted-input	-	-
-function:stdlib.fs/windows-full-path-units	abi-callback	-	-
-function:stdlib.fs/windows-full-path-units	lifetime-ownership	-	-
-function:stdlib.fs/windows-full-path-units	memory-validity	-	-
-function:stdlib.fs/windows-full-path-units	untrusted-input	-	-
 function:stdlib.fs/windows?	untrusted-input	-	-
 function:stdlib.fs_rooted_linux/linux-rooted-acquire-directory	abi-callback	-	-
 function:stdlib.fs_rooted_linux/linux-rooted-acquire-directory	memory-validity	-	-

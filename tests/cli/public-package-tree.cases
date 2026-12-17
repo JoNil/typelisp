@@ -44,12 +44,8 @@ sh git -C "{{dir}}/d" -c user.email=fixture@example.invalid -c user.name=Fixture
 sh CCV_rev=$(git -C "{{dir}}/d" rev-parse HEAD)
 sh printf '(define (answer) : i64 43)\n' > "{{dir}}/d/src/lib.tl" && git -C "{{dir}}/d" -c user.email=fixture@example.invalid -c user.name=Fixture commit -q -a -m "second"
 sh CCV_rev2=$(git -C "{{dir}}/d" rev-parse HEAD)
-file -x gitconfig
-[url "{{dir}}/d"]
-    insteadOf = https://github.com/a/core.git
-    insteadOf = https://github.com/a/tagged.git
-end-file
-sh CCV_gitconfig=$(cc_native_path "{{dir}}/gitconfig")
+sh printf '%s\t%s\n' "a/core" "$(cc_native_path "{{dir}}/d")" >> "{{dir}}/routes"
+sh printf '%s\t%s\n' "a/tagged" "$(cc_native_path "{{dir}}/d")" >> "{{dir}}/routes"
 sh mkdir -p "{{dir}}/bin" && cp -p "{{fixture}}/git{{exe}}" "{{dir}}/bin/git{{exe}}"
 file util/typelisp.pkg
 (package (name "util") (version "0.2.0") (kind staticlib))
@@ -76,7 +72,7 @@ sh mkdir -p "{{dir}}/config/typelisp"
 sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_refs_server.tl" --opt-level 0 -o "{{native-dir}}/refs{{exe}}" > /dev/null
 sh exec "{{dir}}/refs{{exe}}" "$(cc_native_path "$(command -v git)")" "{{native-dir}}" < /dev/null > "{{dir}}/server.log" 2>&1 & CCV_server=$!
 sh "{{dir}}/refs{{exe}}" "{{native-dir}}"
-exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" fetch --manifest-path "{{dir}}/p/typelisp.pkg" --target {{host-target}}
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" fetch --manifest-path "{{dir}}/p/typelisp.pkg" --target {{host-target}}
 stdout empty
 stderr empty
 sh kill "{{server}}" 2> /dev/null || :

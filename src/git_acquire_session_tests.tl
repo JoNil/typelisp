@@ -220,7 +220,7 @@
   [transport : (& Transport)]
   [pin : (& git.GitRevSelector)]
   [limits : plan.Limits]
-  [cancel : (-> bool)]
+  [cancel : (-> materialize.Poll bool)]
   [path : (& str)]) : acquire.ResultAcquired
   (with
     ([root (rooted.open-root path rooted.never-cancelled) rooted.drop-directory])
@@ -251,10 +251,10 @@
           "close stage parent")
         result))))
 
-(define (never) : bool
+(define (never [_at : materialize.Poll]) : bool
   false)
 
-(define (always) : bool
+(define (always [_at : materialize.Poll]) : bool
   true)
 
 (define (encoded [acquired : (& acquire.Acquired)]) : String
@@ -397,7 +397,7 @@
 (define (fails
   [pin : (& git.GitRevSelector)]
   [limits : plan.Limits]
-  [cancel : (-> bool)]) : acquire.Failure
+  [cancel : (-> materialize.Poll bool)]) : acquire.Failure
   (let
     [path (fixture.temp "." "git-acquire-session-fail")]
     [stage (fixture.child (& path) "stage")]

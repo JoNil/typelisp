@@ -1,4 +1,4 @@
-;; Offline verification for host-Git package checkouts. The raw commit binds
+;; Offline verification for package checkouts. The raw commit binds
 ;; the inventory root to the lock, reconstructed Git trees bind the record IDs
 ;; to that root, and file contents are checked against their Git blob IDs.
 (import git_checkout_inventory_core as inv)
@@ -29,13 +29,14 @@
 (define (package-cache-inventory-bookkeeping? [name : (& str)])
   (:cold) : bool
   (or
-    (string.eq name ".git")
     (string.eq name (& package-cache-inventory-name))
     (string.eq name (& package-cache-commit-proof-name))
     (string.eq name (& package-cache-metadata-name))
     (string.eq name (& package-cache-complete-marker-name))))
 
 ;; Only an already published checkout can contain generated build outputs.
+;; Entries published by host Git before native checkout may hold a root
+;; `.git`; a new stage is written by TypeLisp alone and may not.
 (defenum CheckoutPolicy
   (Initial)
   (Cached))
@@ -75,6 +76,7 @@
         (string.substring normalized 0 separator))]
     (and
       (not (package-inventory-build-output? normalized))
+      (not (string.eq (& first) ".git"))
       (not (package-cache-inventory-bookkeeping? (& first))))))
 
 (define (package-inventory-commit-format [commit : (& str)])
@@ -490,7 +492,7 @@
   (:cold) : ResultPackageInventoryWalk
   (let
     [cancel checkout.cancel]
-    [outputs
+    [cached
       (match checkout.policy
         [(Initial) false]
         [(Cached) true])]
@@ -523,7 +525,11 @@
           [name (string.substring (& names) start (- end start))]
           (set! start (+ end 1))
           (unless
-            (and root (package-cache-inventory-bookkeeping? (& name)))
+            (and
+              root
+              (or
+                (package-cache-inventory-bookkeeping? (& name))
+                (and cached (string.eq (& name) ".git"))))
             (name_map.insert-ref! (&mut actual) name 1)
             (+= actual-count 1))))
       (while (< cursor (array-length inventory.entries))
@@ -547,7 +553,7 @@
                 (- (string.string-length (& entry.path)) (+ parent-length 1)))]
             [directory : bool (= (inv.git-inventory-kind-tag (& entry.kind)) 1)]
             [target : bool
-              (and outputs root (package-inventory-build-output? name))]
+              (and cached root (package-inventory-build-output? name))]
             (unless
               (and
                 (name_map.contains-borrowed? (& actual) name)
@@ -626,7 +632,7 @@
               (string.copy (& entry.object-id))))))
       (when
         (and
-          outputs
+          cached
           root
           (not tracked-target)
           (name_map.contains-borrowed? (& actual) "target"))
@@ -703,127 +709,6 @@
       (if (= count (array-length inventory.entries))
         (Ok count)
         (Err (invalid "checkout inventory: unconsumed records"))))))
-
-(define (package-inventory-size-from-listing [text : (& text str)])
-  (:cold) : i64
-  (let
-    [digits : (& text str) (string.trim-left-view text)]
-    [size : i64 (string.string-length digits)]
-    [value : i64 0]
-    (when (= size 0) (return -1))
-    (for [i (iterator.range 0 size)]
-      (let
-        [digit : i64 (- (git.git-object-byte digits i) 48)]
-        (when
-          (or
-            (< digit 0)
-            (> digit 9)
-            (> value (/ (- inv.git-inventory-max-i64 digit) 10)))
-          (return -1))
-        (set! value (+ (* 10 value) digit))))
-    value))
-
-(defenum ResultPackageInventoryEntry
-  (:must-use)
-  (Ok inv.GitInventoryEntry)
-  (Err String))
-
-;; git ls-tree -r -t -l -z --full-tree: MODE TYPE OID SIZE<TAB>PATH<NUL>.
-(define (package-inventory-listing-entry
-  [format : (& git.GitObjectFormat)]
-  [row : (& row str)])
-  (:cold) : ResultPackageInventoryEntry
-  (let
-    [tab : i64 (string.index-of-byte row 0 (cast 9 : u8))]
-    [width : i64
-      (if (= (inv.git-inventory-format-tag format) 1)
-        40
-        64)]
-    [id-end : i64 (+ 12 width)]
-    (when
-      (or (<= tab id-end) (!= (git.git-object-byte row id-end) 32))
-      (return (Err "checkout inventory: invalid Git tree listing")))
-    (let
-      [prefix : (& row str) (string.substring-view row 0 12)]
-      [directory : bool (string.eq prefix "040000 tree ")]
-      [kind : inv.GitInventoryKind
-        (cond
-          [directory (Directory)]
-          [(string.eq prefix "100644 blob ") (Regular)]
-          [(string.eq prefix "100755 blob ") (Executable)]
-          [else
-            (return (Err "checkout inventory: unsupported Git tree entry mode"))])]
-      [size : i64
-        (if directory
-          0
-          (package-inventory-size-from-listing
-            (string.substring-view row (+ id-end 1) (- tab (+ id-end 1)))))]
-      [oid : (& row str) (string.substring-view row 12 width)]
-      [id
-        (match (git.git-object-id-from-hex
-          (if (= width 40)
-            (Sha1)
-            (Sha256))
-          oid)
-          [(Ok value) value]
-          [(Err message) (return (Err message))])]
-      (when
-        (< size 0)
-        (return (Err "checkout inventory: invalid Git blob size")))
-      (Ok
-        (inv.GitInventoryEntry
-          kind
-          (string.substring
-            row
-            (+ tab 1)
-            (- (string.string-length row) (+ tab 1)))
-          id.binary
-          size)))))
-
-(define (package-inventory-from-git
-  [commit : (& str)]
-  [raw : (& str)]
-  [listing : (& listing str)])
-  (:cold) : inv.ResultGitCheckoutInventory
-  (let
-    [format : git.GitObjectFormat (package-inventory-commit-format commit)]
-    [id
-      (match (git.git-object-id-from-hex
-        (package-inventory-commit-format commit)
-        commit)
-        [(Ok value) value]
-        [(Err message) (return (Err message))])]
-    [decoded
-      (match (package-inventory-verified-commit commit raw)
-        [(Ok value) value]
-        [(Err message) (return (Err message))])]
-    [length : i64 (string.string-length listing)]
-    [count : i64 0]
-    [cursor : i64 0]
-    (for [i (iterator.range 0 length)]
-      (when (= (git.git-object-byte listing i) 0) (+= count 1)))
-    (let
-      [entries : (__tl_dyn-array inv.GitInventoryEntry)
-        (__tl_make-array inv.GitInventoryEntry count)]
-      (for [i (iterator.range 0 count)]
-        (let
-          [end : i64 (string.index-of-byte listing cursor (cast 0 : u8))]
-          [row : (& listing str)
-            (string.substring-view listing cursor (- end cursor))]
-          [entry
-            (match (package-inventory-listing-entry (& format) row)
-              [(Ok value) value]
-              [(Err message) (return (Err message))])]
-          (set! (array-ref entries i) entry)
-          (set! cursor (+ end 1))))
-      (if (= cursor length)
-        (Ok
-          (inv.GitCheckoutInventory
-            format
-            id.binary
-            decoded.tree.binary
-            entries))
-        (Err "checkout inventory: unterminated Git tree listing")))))
 
 (test
   package-inventory-native-search-root-policy

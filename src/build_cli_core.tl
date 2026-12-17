@@ -14,6 +14,7 @@
 (import package_profile_core as pkg_profile)
 (import package_dep_core)
 (import package_git_refs as git_refs)
+(import git_checkout_materialize_core as git_checkout)
 (import package_policy_core as pkg_policy)
 
 ;; build_cli_core.tl - Selfhost build command logic.
@@ -34,7 +35,6 @@
 (import stdlib.byte_buf)
 (import stdlib.crypto_sha256 as sha256)
 (import user_config_core as user_config)
-(import stdlib.env)
 (import stdlib.io)
 (import stdlib.process)
 (import stdlib.string)
@@ -2237,15 +2237,6 @@
   (:cold) : BuildGitDependency
   (BuildGitDependency (string.copy (& dep.remote)) "rev" commit))
 
-(define (build-git-checkout-ref [dep : (& dep BuildGitDependency)])
-  (:cold) : String
-  (cond
-    [(string.eq (& dep.pin-kind) "branch")
-      (string.concat3-borrowed "refs/remotes/origin/" (& dep.pin-value) "")]
-    [(string.eq (& dep.pin-kind) "tag")
-      (string.concat3-borrowed "refs/tags/" (& dep.pin-value) "")]
-    [else (string.copy (& dep.pin-value))]))
-
 (define (build-process-output-detail [output : process.ProcessOutput])
   (:cold) : String
   (let
@@ -2305,89 +2296,9 @@
           (str_cat.str-cat context ": Git process error")
           (str_cat.str-cat context ": " (process.error-message error))))]))
 
-;; --git-dir/--work-tree override GIT_DIR/GIT_WORK_TREE, including Windows
-;; case variants. These other repository-routing variables have no equivalent
-;; CLI override. Refuse them before any dependency Git child can touch a repo.
-(define (build-run-git-dependency
-  [alias : (& str)]
-  [operation : (& str)]
-  [report-invocation? : bool]
-  [command : process.ProcessCommand])
-  (:cold) : ResultBuildPackageString
-  (let
-    [context : String
-      (build-git-dep-error
-        alias
-        (str_cat.str-cat "git " (string.copy operation)))]
-    [redirect : String
-      (cond
-        [(env.var-exists? "GIT_COMMON_DIR") "GIT_COMMON_DIR"]
-        [(env.var-exists? "GIT_INDEX_FILE") "GIT_INDEX_FILE"]
-        [(env.var-exists? "GIT_OBJECT_DIRECTORY") "GIT_OBJECT_DIRECTORY"]
-        [(env.var-exists? "GIT_ALTERNATE_OBJECT_DIRECTORIES")
-          "GIT_ALTERNATE_OBJECT_DIRECTORIES"]
-        [(env.var-exists? "GIT_SHALLOW_FILE") "GIT_SHALLOW_FILE"]
-        [(env.var-exists? "GIT_GRAFT_FILE") "GIT_GRAFT_FILE"]
-        [(env.var-exists? "GIT_REPLACE_REF_BASE") "GIT_REPLACE_REF_BASE"]
-        [(env.var-exists? "GIT_NAMESPACE") "GIT_NAMESPACE"]
-        [else ""])]
-    (if (> (string.string-length redirect) 0)
-      (Err
-        (OperationalFailure
-          (str_cat.str-cat
-            context
-            " refused inherited "
-            redirect
-            "; unset it to keep dependency Git metadata local")))
-      (match (build-run-captured
-        context
-        ;; Cleanup requires every stage directory to be owner-controlled.
-        ;; Git mkdir honors the child umask for checkout and metadata paths.
-        (cfg
-          linux
-          (if (or
-            (string.eq operation "clone")
-            (string.eq operation "checkout"))
-            (process.output-mask-shared-writes command)
-            (process.output command))
-          (process.output command))
-        operation
-        alias
-        report-invocation?)
-        [(Ok output) (Ok output)]
-        [(Err message) (Err (OperationalFailure message))]))))
-
 (define (build-trim-command-output [output : String])
   (:cold) : String
   (string.trim (& output)))
-
-(define (build-resolve-git-head [alias : String] [root : String])
-  (:cold) : ResultBuildPackageString
-  (let
-    [output
-      (try
-        (build-run-git-dependency
-          (& alias)
-          "rev-parse"
-          true
-          (build_run_core.source-tool-git-local-rev-parse-command
-            (string.copy (& root))
-            "HEAD")))]
-    [commit : String (build-trim-command-output output)]
-    (if (package_cache_core.package-cache-canonical-commit? (& commit))
-      (Ok commit)
-      (Err
-        (build-package-failure
-          CacheIntegrity
-          root
-          (build-git-dep-error
-            alias
-            (str_cat.str-cat
-              "git rev-parse HEAD reported non-canonical commit"
-              (if (events.machine?)
-                ""
-                (str_cat.str-cat " `" commit "`"))
-              "; expected a full lowercase hexadecimal object ID (40 or 64 digits)")))))))
 
 (define (build-git-dep-rev? [dep : (& dep BuildGitDependency)])
   (:cold) : bool
@@ -2462,32 +2373,33 @@
         (events.string-field (&mut out) "outcome" outcome)
         (events.finish-record! out)))))
 
-(defstruct BuildPackageCheckoutProof
+;; A populated stage: the commit written into it, that commit's raw object,
+;; and the inventory of the tree written through the stage handle, decoded
+;; and as the encoded bytes the proof records.
+(defstruct BuildPackageCheckout
+  (commit String)
   (raw String)
-  (listing String))
+  (inventory inventory_codec.GitCheckoutInventory)
+  (encoded String))
 
-(defenum ResultBuildPackageCheckoutProof
+(defenum ResultBuildPackageCheckout
   (:must-use)
-  (Ok BuildPackageCheckoutProof)
+  (Ok BuildPackageCheckout)
   (Err BuildPackageFailure))
 
 (defstruct BuildPackageCacheFetch
   (policy pkg_policy.PackagePolicy)
   (cancel (-> cache_tx.Checkpoint bool))
+  ;; Fill the claimed stage through its retained handle. The path only names
+  ;; the stage in diagnostics.
   (populate
     (->
       String
       (& dependency BuildGitDependency)
+      (& stage rooted.Directory)
       String
       (-> cache_tx.Checkpoint bool)
-      ResultBuildPackageString))
-  (read-proof
-    (->
-      String
-      String
-      (& key package_cache_core.PackageCacheKey)
-      (-> cache_tx.Checkpoint bool)
-      ResultBuildPackageCheckoutProof)))
+      ResultBuildPackageCheckout)))
 
 (defenum ResultBuildPackageCheckpoint
   (:must-use)
@@ -2504,98 +2416,101 @@
       (build-package-cache-problem alias path (cache_tx.cancel-message phase)))
     (Ok unit)))
 
+(define (build-package-cache-fetch-pin
+  [dns : (& git_refs.SystemDns)]
+  [dep : (& BuildGitDependency)]
+  [stage : (& rooted.Directory)]
+  [cancel : (-> cache_tx.Checkpoint bool)]
+  [mask : i64])
+  (:cold) : git_refs.ResultCheckout
+  ;; The connector and the checkout writer retain their poll callbacks for
+  ;; the lifetime of the fetch.
+  (git_refs.checkout!
+    dns
+    (& dep.remote)
+    (& (user_config.user-config-github-refs-origin))
+    (& dep.pin-kind)
+    (& dep.pin-value)
+    stage
+    (lambda () : bool
+      (or
+        (cancel cache_tx.Checkout)
+        (build-package-publication-cancelled? mask)))
+    (lambda ([_at : git_checkout.Poll]) : bool
+      (or
+        (cancel cache_tx.Checkout)
+        (build-package-publication-cancelled? mask)))))
+
+;; Fetch and verify the pin natively and write its tree through the claimed
+;; stage handle. Packets, packs, resolver and TLS storage live in a scratch
+;; arena; only the commit, its raw object and the encoded inventory survive.
 (define (build-package-cache-checkout
   [alias : String]
   [dep : (& dependency BuildGitDependency)]
-  [stage : String]
+  [stage : (& stage rooted.Directory)]
+  [path : String]
   [cancel : (-> cache_tx.Checkpoint bool)])
-  (:cold) : ResultBuildPackageString
+  (:cold) : ResultBuildPackageCheckout
   (let
-    [_
-      (try
-        (build-run-git-dependency
-          (& alias)
-          "clone"
-          true
-          (build_run_core.source-tool-git-clone-command
-            (string.copy (& dep.remote))
-            (string.copy (& stage)))))]
-    [_
-      (try
-        (build-package-cache-checkpoint
-          cancel
-          cache_tx.Checkout
-          (& alias)
-          (& stage)))]
-    [_
-      (try
-        (build-run-git-dependency
-          (& alias)
-          "checkout"
-          true
-          (build_run_core.source-tool-git-checkout-command
-            (string.copy (& stage))
-            (build-git-checkout-ref dep))))]
-    [_
-      (try
-        (build-package-cache-checkpoint
-          cancel
-          cache_tx.ReadRevision
-          (& alias)
-          (& stage)))]
-    (build-resolve-git-head alias stage)))
-
-(define (build-package-cache-read-proof
-  [alias : String]
-  [stage : String]
-  [key : (& key package_cache_core.PackageCacheKey)]
-  [cancel : (-> cache_tx.Checkpoint bool)])
-  (:cold) : ResultBuildPackageCheckoutProof
-  ;; Proof acquisition is part of cache admission. Keep its internal object
-  ;; reads within the existing checkout event sequence.
-  (let
-    [raw
-      (try
-        (build-run-git-dependency
-          (& alias)
-          "cat-file commit"
-          false
-          (build_run_core.source-tool-git-object-command
-            (& stage)
-            (process.args-cons
-              "cat-file"
-              (process.args-cons
-                "commit"
-                (process.args-single (string.copy (& key.commit))))))))]
-    [_
-      (try
-        (build-package-cache-checkpoint
-          cancel
-          cache_tx.ReadProof
-          (& alias)
-          (& stage)))]
-    [listing
-      (try
-        (build-run-git-dependency
-          (& alias)
-          "ls-tree"
-          false
-          (build_run_core.source-tool-git-inventory-command
-            (& stage)
-            (& key.commit))))]
-    (Ok (BuildPackageCheckoutProof raw listing))))
+    [mask (build-package-publication-cancel-enter)]
+    [dns : git_refs.SystemDns (Unloaded)]
+    (when
+      (< mask 0)
+      (return
+        (Err
+          (OperationalFailure
+            (build-git-dep-error alias "could not monitor cancellation")))))
+    (git_refs.load-dns! (&mut dns))
+    (let
+      [result
+        (with-scratch
+          (unsafe
+            ;; unsafe: the connector dispatches through platform callbacks.
+            ;; The poll only reads the cancellation state. Every exit closes
+            ;; the exchange and revokes any Winsock token before reclaiming
+            ;; socket storage. Only the cloned result survives this scope.
+            (build-package-cache-fetch-pin (& dns) dep stage cancel mask)))]
+      [cancelled (build-package-publication-cancelled? mask)]
+      [status (build-package-publication-cancel-leave mask)]
+      (when
+        (or cancelled (!= status 0))
+        (return
+          (Err
+            (OperationalFailure
+              (build-git-dep-error alias "checkout interrupted")))))
+      (match result
+        [(Err message)
+          (Err (OperationalFailure (build-git-dep-error alias message)))]
+        [(Ok commit raw encoded)
+          (let
+            [_
+              (try
+                (build-package-cache-checkpoint
+                  cancel
+                  cache_tx.ReadRevision
+                  (& alias)
+                  (& path)))]
+            (match (inventory_codec.git-inventory-decode (& encoded))
+              [(Ok inventory)
+                (Ok (BuildPackageCheckout commit raw inventory encoded))]
+              [(Err reason)
+                (Err
+                  (build-package-failure
+                    CacheIntegrity
+                    path
+                    (build-git-dep-error alias reason)))]))]))))
 
 (define (build-package-cache-fetch-git [policy : (& pkg_policy.PackagePolicy)]) : BuildPackageCacheFetch
   (BuildPackageCacheFetch
     (pkg_policy.clone-package-policy policy)
     cache_tx.never-cancelled
-    build-package-cache-checkout
-    build-package-cache-read-proof))
+    build-package-cache-checkout))
 
 (define (build-package-cache-create-proof
   [alias : (& alias str)]
   [attempt : (&mut stage cache_tx.Stage)]
   [key : (& key package_cache_core.PackageCacheKey)]
+  [checkout : (& BuildPackageCheckout)]
   [fetch : (& BuildPackageCacheFetch)])
   (:cold) : ResultBuildPackageString
   (let
@@ -2604,9 +2519,6 @@
     [_
       (try
         (build-package-cache-checkpoint cancel cache_tx.ReadProof alias stage))]
-    [read-proof fetch.read-proof]
-    [data : BuildPackageCheckoutProof
-      (try (read-proof (string.copy alias) (string.copy stage) key cancel))]
     [_
       (try
         (build-package-cache-checkpoint
@@ -2614,34 +2526,12 @@
           cache_tx.ValidateInventory
           alias
           stage))]
-    [inventory
-      (match (cache_inventory.package-inventory-from-git
-        (& key.commit)
-        (& data.raw)
-        (& data.listing))
-        [(Ok value) value]
-        [(Err reason)
-          (return
-            (Err
-              (build-package-failure
-                CacheIntegrity
-                (string.copy stage)
-                (build-git-dep-error alias reason))))])]
-    [encoded
-      (match (inventory_codec.git-inventory-encode (& inventory))
-        [(Ok value) value]
-        [(Err reason)
-          (return
-            (Err
-              (build-package-failure
-                CacheIntegrity
-                (string.copy stage)
-                (build-git-dep-error alias reason))))])]
+    [inventory (& checkout.inventory)]
     (match (cache_inventory.package-inventory-verify
       (& (cache_tx.stage-checkout attempt cancel cache_tx.ValidateInventory))
       (& key.commit)
-      (& data.raw)
-      (& inventory))
+      (& checkout.raw)
+      inventory)
       [(Err failure)
         (return
           (Err
@@ -2667,11 +2557,14 @@
               alias
               "fetched package is missing typelisp.pkg")))))
     (let
-      [_
-        (try
-          (build-package-validate-fetched-manifest alias stage (& inventory)))]
+      [_ (try (build-package-validate-fetched-manifest alias stage inventory))]
       [problem
-        (cache_tx.write-proofs! attempt key (& data.raw) (& encoded) cancel)]
+        (cache_tx.write-proofs!
+          attempt
+          key
+          (& checkout.raw)
+          (& checkout.encoded)
+          cancel)]
       [path (cache_tx.stage-path attempt)]
       (if (string.eq (& problem) "")
         (Ok (string.copy path))
@@ -2773,7 +2666,7 @@
   [destination-path : (& str)]
   [destination : (& rooted.Directory)]
   [staging : (& rooted.Directory)]
-  [stage : (&mut cache_tx.Stage)]) : ResultBuildPackageString
+  [stage : (&mut stage cache_tx.Stage)]) : ResultBuildPackageString
   (let
     [path : String (string.copy (cache_tx.stage-path stage))]
     [cancel : (-> cache_tx.Checkpoint bool) fetch.cancel]
@@ -2781,8 +2674,15 @@
     [_
       (try
         (build-package-cache-checkpoint cancel cache_tx.Populate alias (& path)))]
-    [commit : String
-      (try (populate (string.copy alias) dep (string.copy (& path)) cancel))]
+    [checkout : BuildPackageCheckout
+      (try
+        (populate
+          (string.copy alias)
+          dep
+          (cache_tx.stage-directory stage)
+          (string.copy (& path))
+          cancel))]
+    [commit : String (string.copy (& checkout.commit))]
     [_
       (try
         (build-package-cache-checkpoint
@@ -2853,7 +2753,14 @@
           [(Unavailable message)
             (return (Err (build-package-cache-problem alias (& entry) message)))]))
       (let
-        [_ (try (build-package-cache-create-proof alias stage (& key) fetch))]
+        [_
+          (try
+            (build-package-cache-create-proof
+              alias
+              stage
+              (& key)
+              (& checkout)
+              fetch))]
         (match (cache_tx.publish!
           stage
           staging
@@ -3218,59 +3125,6 @@
               rooted.Ok
               (rooted.close-directory! (&mut destination)))))))))
 
-;; Git for Windows 2.56 cannot run `git -C <stage>` once the stage's full path
-;; reaches 247 UTF-16 units: its long-path form of that working directory is
-;; not a usable current directory, and measured checkouts fail from 247 on. A
-;; stage is `_staging\dep-<pid>-<attempt>`, with at most ten pid and two
-;; attempt digits.
-(define build-package-cache-git-stage-limit : i64
-  247)
-
-;; Reject a cache root whose largest stage Git cannot check out into before
-;; the build creates any cache directory. A complete pinned entry needs no Git.
-(define (build-package-cache-git-root-check
-  [_alias : (& str)]
-  [_root : (& str)]
-  [_dep : (& BuildGitDependency)]
-  [_expected : (& str)])
-  (:cold) : ResultBuildPackageString
-  (cfg
-    windows
-    (let
-      [stage : String
-        (fs.path-join
-          (& (package_cache_core.package-cache-staging-root _root))
-          "dep-4294967295-64")]
-      [units : i64 (- (fs.windows-full-path-units (& stage)) 1)]
-      (when (< units build-package-cache-git-stage-limit) (return (Ok "")))
-      (unless
-        (string.eq _expected "")
-        (let
-          [key : package_cache_core.PackageCacheKey
-            (package_cache_core.PackageCacheKey
-              (string.copy (& _dep.remote))
-              (string.copy _expected))]
-          [entry : String
-            (package_cache_core.package-cache-entry-path _root (& key))]
-          (match (fs.try-file-kind-no-follow
-            (&
-              (package_cache_core.package-cache-complete-marker-path (& entry))))
-            [(OkFsFileKind _) (return (Ok ""))]
-            [_ unit])))
-      (Err
-        (build-package-failure
-          CacheAdmission
-          (string.copy _root)
-          (build-git-dep-error
-            _alias
-            (str_cat.str-cat-scoped
-              "package cache root is too long for a Git checkout on Windows: staging directory `"
-              (string.copy (& stage))
-              "` is "
-              (string.int->string units)
-              " UTF-16 units and Git for Windows needs fewer than 247; move the project to a shorter path or set a shorter `cache-dir` in the user configuration")))))
-    (Ok "")))
-
 (defstruct BuildCachedGitCheckout
   (path String)
   (commit String))
@@ -3293,7 +3147,6 @@
     [path : String
       (build-effective-package-cache-root manifest-dir (& configured))]
     [cancel : (-> cache_tx.Checkpoint bool) fetch.cancel]
-    [_ (try (build-package-cache-git-root-check alias (& path) dep expected))]
     [_
       (try (build-package-cache-checkpoint cancel cache_tx.Root alias (& path)))]
     [_

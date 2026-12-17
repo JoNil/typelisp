@@ -385,6 +385,18 @@
   payload-compress-zlib-encode
   "../stdlib/compress/zlib_encode.tl")
 
+(include-str-lzss
+  payload-git-checkout-unicode17
+  "../stdlib/git_checkout_unicode17.tl")
+
+(include-str-lzss
+  payload-git-checkout-unicode17-data
+  "../stdlib/git_checkout_unicode17_data.tl")
+
+(include-str-lzss
+  payload-git-checkout-unicode-key
+  "../stdlib/git_checkout_unicode_key.tl")
+
 ;; Embedded compressed buffers are immutable process-lifetime storage. The
 ;; query functions this defines in the caller hand `consume` a borrow of the
 ;; matched buffer, never a pointer read, so no caller's effect summary records a
@@ -1009,6 +1021,20 @@
           (,consume
             (& compiler_embedded_stdlib_payload.payload-compress-zlib-encode)
             query)]
+        ["git_checkout_unicode17.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-git-checkout-unicode17)
+            query)]
+        ["git_checkout_unicode17_data.tl"
+          (,consume
+            (&
+              compiler_embedded_stdlib_payload.payload-git-checkout-unicode17-data)
+            query)]
+        ["git_checkout_unicode_key.tl"
+          (,consume
+            (&
+              compiler_embedded_stdlib_payload.payload-git-checkout-unicode-key)
+            query)]
         [_ ,missing]))))
 
 ;; Hand `consume` a borrow of the shared dictionary frame.
@@ -1016,7 +1042,7 @@
   `(,consume (& compiler_embedded_stdlib_payload_dictionary.payload-dictionary)))
 
 (define (compiler-embedded-stdlib-payload-suffix-count) : i64
-  161)
+  164)
 
 (define (compiler-embedded-stdlib-payload-suffix-at [index : i64]) : String
   (match index
@@ -1181,4 +1207,7 @@
     [158 "crypto_prime_curve.tl"]
     [159 "compress/deflate_encode.tl"]
     [160 "compress/zlib_encode.tl"]
+    [161 "git_checkout_unicode17.tl"]
+    [162 "git_checkout_unicode17_data.tl"]
+    [163 "git_checkout_unicode_key.tl"]
     [_ ""]))

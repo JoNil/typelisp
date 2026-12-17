@@ -2682,6 +2682,7 @@
       (no-vars)
       (no-vars)
       (no-vars)
+      (no-vars)
       (lmap.with-capacity 1)
       8
       0
@@ -11003,3 +11004,203 @@ entry:
     (when
       (cfg linux true false)
       (test.assert-true (string.eq (& mir-out) "14|") "program exit code"))))
+
+;; A `bit_and` count mask whose every use is a shift of its width emits as a
+;; move: the shift masks `%cl` itself. Through a same-width cast too; a mask
+;; with another use stays. A 32-bit bit test takes its count modulo 32 (`btl`).
+(test
+  mir-shift-count-mask-left-to-the-shift
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "function @mf_shl(x=%0:u64, i=%1:i64) -> u64 vars 5 cold {
+entry:
+  %2 = bit_and %1, 63 : i64
+  %3 = cast %2 : i64 to u64
+  %4 = shl %0, %3 : u64
+  return %4
+}
+function @mf_shr32(x=%0:u32, i=%1:u32) -> u32 vars 4 cold {
+entry:
+  %2 = bit_and %1, 31 : u32
+  %3 = shr %0, %2 : u32
+  return %3
+}
+function @mf_kept(x=%0:u64, i=%1:u64) -> u64 vars 5 cold {
+entry:
+  %2 = bit_and %1, 63 : u64
+  %3 = shl %0, %2 : u64
+  %4 = add %3, %2 : u64
+  return %4
+}
+function @mf_bt32(m=%0:u32, d=%1:u32) -> bool vars 5 cold {
+entry:
+  %2 = bit_and %1, 31 : u32
+  %3 = shr %0, %2 : u32
+  %4 = bit_test_ne %3, 1 : u32
+  return %4
+}"]
+    [u (ir-unit (& text) (be_state.CompilerBackendTarget.Linux) 2 true)]
+    (for [name (array "mf_shl" "mf_shr32" "mf_kept")]
+      (test.assert-i64-eq
+        (unit-fn-op-count (& u) name mir_obj.mir-op-shift-cl)
+        1
+        (str_cat.str-cat "one %cl shift: " (string.copy (& name))))
+      (test.assert-i64-eq
+        (unit-fn-op-count (& u) name mir_obj.mir-op-cmp-ri)
+        0
+        (str_cat.str-cat "no shift guard: " (string.copy (& name)))))
+    (for [name (array "mf_shl" "mf_shr32" "mf_bt32")]
+      (test.assert-i64-eq
+        (unit-fn-op-count (& u) name mir_obj.mir-op-alu-ri)
+        0
+        (str_cat.str-cat "mask left to the shift: " (string.copy (& name)))))
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "mf_kept" mir_obj.mir-op-alu-ri)
+      1
+      "a mask with another use stays")
+    (test.assert-i64-eq
+      (unit-fn-width-count (& u) "mf_bt32" mir_obj.mir-op-bt 4)
+      1
+      "32-bit bt"))
+  (assert-runs-like-legacy
+    "(define (mf_shl [x : u64] [i : i64]) (:cold) : u64
+  (shl x (cast (bit-and i 63) : u64)))
+(define (mf_shr32 [x : u32] [i : u32]) (:cold) : u32
+  (shr x (bit-and i 31)))
+(define (mf_bt32 [m : u32] [d : u32]) (:cold) : i64
+  (if (!= (bit-and (shr m (bit-and d 31)) 1) 0) 10 20))
+(define (main) : i64
+  (let [bad : i64 0]
+    (if (!= (mf_shl 1 70) 64) (set! bad (+ bad 1)) unit)
+    (if (!= (mf_shl 1 -1) 0x8000000000000000) (set! bad (+ bad 1)) unit)
+    (if (!= (mf_shr32 0x80000000 33) 0x40000000) (set! bad (+ bad 1)) unit)
+    (if (!= (mf_bt32 2 33) 10) (set! bad (+ bad 1)) unit)
+    (if (!= (mf_bt32 2 34) 20) (set! bad (+ bad 1)) unit)
+    bad))
+"
+    "0|"))
+
+;; A compare right after `d = sub a, b` of its operands branches on the sub's
+;; flags (those of `cmp a, b`), swapped operands too; `d ==/!= 0` after a `dec`
+;; branches on its ZF and a signed `d >= 0` on its SF, overflow or not. Any
+;; other instruction between keeps the compare.
+(test
+  mir-compare-reuses-the-flags-of-the-sub-before-it
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "function @fr_uge(a=%0:u64, b=%1:u64) -> u64 vars 4 cold {
+entry:
+  %2 = sub %0, %1 : u64
+  %3 = le %1, %0 : u64
+  branch %3, yes, no
+yes:
+  return %2
+no:
+  return 7
+}
+function @fr_slt(a=%0:i64, b=%1:i64) -> i64 vars 4 cold {
+entry:
+  %2 = sub %0, %1 : i64
+  %3 = lt %0, %1 : i64
+  branch %3, yes, no
+yes:
+  return %2
+no:
+  return 7
+}
+function @fr_dec(n=%0:i32, x=%1:i32) -> i32 vars 4 cold {
+entry:
+  %2 = sub %0, 1 : i32
+  %3 = ne %2, 0 : i32
+  branch %3, yes, no
+yes:
+  return %2
+no:
+  return %1
+}
+function @fr_sf(n=%0:i32, x=%1:i32) -> i32 vars 4 cold {
+entry:
+  %2 = sub %0, 1 : i32
+  %3 = ge %2, 0 : i32
+  branch %3, yes, no
+yes:
+  return %2
+no:
+  return %1
+}
+function @fr_sf_set(a=%0:i32, b=%1:i32) -> bool vars 4 cold {
+entry:
+  %2 = add %0, %1 : i32
+  %3 = lt %2, 0 : i32
+  return %3
+}
+function @fr_kept(a=%0:u64, b=%1:u64) -> u64 vars 5 cold {
+entry:
+  %2 = sub %0, %1 : u64
+  %3 = mul %2, 3 : u64
+  %4 = lt %0, %1 : u64
+  branch %4, yes, no
+yes:
+  return %3
+no:
+  return 7
+}"]
+    [u (ir-unit (& text) (be_state.CompilerBackendTarget.Linux) 2 true)]
+    (for [name (array "fr_uge" "fr_slt" "fr_dec" "fr_sf" "fr_sf_set")]
+      (for [op
+        (array
+          mir_obj.mir-op-cmp-rr
+          mir_obj.mir-op-cmp-ri
+          mir_obj.mir-op-test-rr)]
+        (test.assert-i64-eq
+          (unit-fn-op-count (& u) name op)
+          0
+          (str_cat.str-cat "flags of the sub: " (string.copy (& name))))))
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "fr_dec" mir_obj.mir-op-dec)
+      1
+      "one dec")
+    (test.assert-i64-eq
+      (unit-fn-cc (& u) "fr_sf_set" mir_obj.mir-op-setcc)
+      8
+      "sets on SF")
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "fr_kept" mir_obj.mir-op-cmp-rr)
+      1
+      "a mul between keeps the compare"))
+  (assert-runs-like-legacy
+    "(define (fr_uge [a : u64] [b : u64]) (:cold) : u64
+  (let [d : u64 (- a b)] (if (<= b a) d 7)))
+(define (fr_slt [a : i64] [b : i64]) (:cold) : i64
+  (let [d : i64 (- a b)] (if (< a b) d 7)))
+(define (fr_dec [n : i32] [x : i32]) (:cold) : i32
+  (let [d : i32 (- n 1)] (if (!= d 0) d x)))
+(define (fr_sf [n : i32] [x : i32]) (:cold) : i32
+  (let [d : i32 (- n 1)] (if (>= d 0) d x)))
+(define (fr_sf_set [a : i32] [b : i32]) (:cold) : bool
+  (< (+ a b) 0))
+(define (main) : i64
+  (let [bad : i64 0] [lo : i64 -9223372036854775808] [lo32 : i32 -2147483648]
+    (if (!= (fr_sf 0 9) 9) (set! bad (+ bad 1)) unit)
+    (if (!= (fr_sf 1 9) 0) (set! bad (+ bad 1)) unit)
+    (if (!= (fr_sf lo32 9) 2147483647) (set! bad (+ bad 1)) unit)
+    (if (fr_sf_set 2147483647 1) unit (set! bad (+ bad 1)))
+    (if (fr_sf_set lo32 -1) (set! bad (+ bad 1)) unit)
+    (if (fr_sf_set 3 4) (set! bad (+ bad 1)) unit)
+    (if (fr_sf_set -3 1) unit (set! bad (+ bad 1)))
+    (if (!= (fr_uge 5 3) 2) (set! bad (+ bad 1)) unit)
+    (if (!= (fr_uge 3 3) 0) (set! bad (+ bad 1)) unit)
+    (if (!= (fr_uge 3 5) 7) (set! bad (+ bad 1)) unit)
+    (if (!= (fr_uge 1 0xffffffffffffffff) 7) (set! bad (+ bad 1)) unit)
+    (if (!= (fr_slt 3 5) -2) (set! bad (+ bad 1)) unit)
+    (if (!= (fr_slt 5 3) 7) (set! bad (+ bad 1)) unit)
+    (if (!= (fr_slt lo 1) 9223372036854775807) (set! bad (+ bad 1)) unit)
+    (if (!= (fr_slt 1 lo) 7) (set! bad (+ bad 1)) unit)
+    (if (!= (fr_dec 1 9) 9) (set! bad (+ bad 1)) unit)
+    (if (!= (fr_dec 0 9) -1) (set! bad (+ bad 1)) unit)
+    (if (!= (fr_dec 5 9) 4) (set! bad (+ bad 1)) unit)
+    bad))
+"
+    "0|"))

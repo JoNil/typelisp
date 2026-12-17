@@ -285,7 +285,7 @@ be a JSON object with `"version": 1`. The other fields are optional.
 | `colour` | `never` (default) or `always`. Controls ANSI colour on human source diagnostic severity labels. |
 | `verbosity` | `normal` (default) or `quiet`. Quiet builds suppress artifact status messages and still print errors. |
 | `cache-dir` | Directory for commit-pinned package checkouts. Relative paths resolve from the user file. Each project has its own subdirectory. The default cache is `target/typelisp/cache/packages/v2` within the project. |
-| `github-refs-origin` | Trusted mirror for inactive GitHub branch and tag lookups only. The default is `https://github.com`. Use an HTTPS origin with an optional port and no credentials, path, query or fragment. Plain HTTP is accepted only for `127.0.0.1` or `[::1]`. |
+| `github-refs-origin` | Trusted mirror for GitHub ref lookups and checkouts. The default is `https://github.com`. Use an HTTPS origin with an optional port and no credentials, path, query or fragment. Plain HTTP is accepted only for `127.0.0.1` or `[::1]`. |
 
 Keep target, profiles, cfgs and other code-affecting settings in
 `typelisp.pkg`. The user file accepts only the keys listed above and its
@@ -293,20 +293,26 @@ version field. Explicit build flags retain precedence over project defaults.
 
 GitHub `rev` pins must be full lowercase hexadecimal object IDs (40 digits for
 SHA-1, or 64 for SHA-256). Use `tag` or `branch` for a named ref. Lock commits
-use the same format, and a newly fetched checkout must report the expected
-canonical HEAD before the package cache is marked complete. Valid complete
+use the same format. An active checkout is fetched natively over smart HTTPS,
+with platform trust, no redirects and no credentials. TypeLisp runs no host
+Git and reads no Git configuration. It requests the exact pinned or listed
+commit with a depth-one fetch. A server may refuse an unadvertised commit:
+TypeLisp then fails without retrying, weakening the request or falling back.
+The pack is verified as that commit before its tree is written. Valid complete
 cache hits require no Git process or network access. Before reading package
 inputs, TypeLisp checks the stored commit object and inventory against the
 locked ID, then verifies the checkout's names, file contents, and Git mode
 intent. Git line-ending or filter conversions that change committed bytes are
 rejected.
 
-The root `.git` and cache bookkeeping are outside the inventory. Before
-each publication attempt, the checkout must match the inventory even under
-the root `target/` directory. TypeLisp exclusively creates the four proof
+Cache bookkeeping is outside the inventory. Before each publication attempt,
+the checkout must match the inventory even under the root `target/`
+directory, and a root `.git` is rejected. Only a cache hit ignores a root
+`.git`, which entries published by host Git in older releases contain. TypeLisp exclusively creates the four proof
 files in the staging directory and checks their identities under the slot
-lock before publication. Git creates the tracked checkout files, which
-TypeLisp verifies by name, content and mode. After publication, additional
+lock before publication. TypeLisp exclusively creates the tracked checkout
+files through the claimed stage directory and verifies them by name, content
+and mode through the same handle before publication. After publication, additional
 files under the root `target/` directory are allowed as derived outputs.
 Tracked files there can serve as the manifest entry or as imported sources. The compiler
 checks the path and blob of every source or include it loads from the fetched
@@ -315,13 +321,8 @@ A nested `target/` elsewhere receives no exclusion. Version 1 and older alias-ke
 fetched and verified. If the remote is unavailable, verification failure stops
 the build and reports the corruption.
 
-On Windows the cache, its proof files and the dependency build outputs use
-extended-length paths, so they are not limited to `MAX_PATH`. Git for Windows
-cannot check out into a staging directory whose full path is 247 or more UTF-16
-units. A stage is the cache directory plus at most 27 units, so a build that needs
-a checkout rejects a cache directory longer than 219 units before it creates any
-cache directory or runs Git. With the default cache location that admits project
-directories of up to 185 units. A deeper project can set a shorter `cache-dir`.
+On Windows the checkout, the cache, its proof files and the dependency build
+outputs use extended-length paths, so they are not limited to `MAX_PATH`.
 
 ### Inspecting the package cache
 
@@ -467,8 +468,8 @@ fetched or checked out. It uses the manifest revision, a matching named pin's
 recorded commit, or native [smart HTTPS ref discovery](git-http-transport.md)
 for a missing or refreshed branch or tag. The client uses platform trust
 and the server's hostname, with a 60-second deadline per pin. It follows
-no redirects and sends no credentials. Host Git and its URL rewrites still
-apply to active checkouts.
+no redirects and sends no credentials. Active checkouts use the same
+transport and mirror.
 
 The configured mirror is trusted to name the object ID. Lock rows always
 use the original GitHub URL. The client matches the full ref name byte for
@@ -872,8 +873,8 @@ TLCI images, locks, and consumer graphs, and dependency eligibility must be
 checked for each consuming target. Future `tree` and metadata commands must
 show only direct normal root edges and reject deeper edges as invalid input.
 Registry support, semantic-version solving, and workspaces are deferred by
-design: the model is deterministic zero-dependency builds through the host
-`git` CLI plus checked-in root-lock replay. See [SPEC.md §4.6](../SPEC.md) for
+design: the model is deterministic zero-dependency builds through native Git
+smart HTTPS plus checked-in root-lock replay. See [SPEC.md §4.6](../SPEC.md) for
 the full contract.
 
 Package source discovery walks `.tl` files below the manifest directory,
