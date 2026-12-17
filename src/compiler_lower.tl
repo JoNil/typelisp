@@ -10278,7 +10278,7 @@
         (match mb
           [(Match _ arms)
             (let
-              [kind : i64 (lower-spmd-match-arms-kind c (& arms))]
+              [kind : i64 (lower-spmd-match-arms-kind c arms)]
               (when (< kind 0) (return true))
               (for [i (iterator.range 0 arms.len)]
                 (match (owned_view.compiler-owned-element-view arms.slots i)
