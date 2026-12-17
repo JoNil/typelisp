@@ -4104,13 +4104,13 @@
     (> (array-ref items var) (cast 0 : i32))))
 
 (define (opt-collect-phi-uses-array
-  [items : (__tl_dyn-array i32)]
+  [items : (&mut items (__tl_dyn-array i32))]
   [inputs : (& inputs ir.CompilerIrPhiInputSeq)]) : unit
   (for [index (iterator.range 0 (cast inputs.len : i64))]
     (let
       [input (ir.compiler-ir-phi-input-seq-borrow inputs index)]
       (match (& input.value)
-        [(Var id) (opt-used-array-add (&mut items) id)]
+        [(Var id) (opt-used-array-add items id)]
         [_ unit]))))
 
 ;; Increment or saturating-decrement one in-frame use. Unsigned comparison
@@ -35742,53 +35742,44 @@
   [blocks : (& blocks ir.CompilerIrBlockList)]) : bool
   (opt-blocks-any-borrowed? blocks opt-dead-phi-instr-phi?))
 
-;; --- seed: every operand a non-phi instruction names ---------------------------
-(define (opt-dead-phi-mark-instr!
-  [live : (__tl_dyn-array i32)]
-  [instr : (& ir.CompilerIrInstr)]) : unit
-  (if (opt-dead-phi-instr-phi? instr)
-    unit
-    (opt-add-instr-uses! (&mut live) instr)))
-
 ;; --- propagate: a live phi makes its own inputs live --------------------------
-(define (opt-dead-phi-expand-instr!
-  [live : (__tl_dyn-array i32)]
-  [done : (&mut done (__tl_dyn-array i64))]
-  [changed : (&mut changed (__tl_dyn-array i64))]
-  [instr : (& ir.CompilerIrInstr)]) : unit
-  (match instr
-    [(Phi dst inputs _)
-      (when
-        (and
-          (>= dst 0)
-          (< dst (array-length live))
-          (> (array-ref live dst) 0)
-          (= (array-ref done dst) 0))
-        (set! (array-ref done dst) 1)
-        (opt-collect-phi-uses-array live inputs)
-        (set! (array-ref changed 0) 1))]
-    [_ unit]))
-
-;; One sweep per round, and a round only repeats when it marked a phi that had
-;; not been expanded before. `true` means the marking settled; a function whose
-;; phi web is deeper than the round cap keeps every phi it has, because a
-;; half-propagated marking would call a live phi dead.
+;; One sweep per round over collected phi sites only, and a round only repeats
+;; when it marked a phi that had not been expanded before. Returns `true` only
+;; when marking settles with at least one dead phi; a function whose phi web is
+;; deeper than the round cap keeps every phi it has, because a half-propagated
+;; marking would call a live phi dead.
 (define (opt-dead-phi-expand-rounds!
-  [blocks : (& blocks ir.CompilerIrBlockList)]
-  [live : (& (__tl_dyn-array i32))]
-  [done : (&mut done (__tl_dyn-array i64))]
+  [view : (& (Slice ir.CompilerIrBlock))]
+  [phi-sites : (& (__tl_dyn-array i64))]
+  [phi-count : i64]
+  [live : (&mut live (__tl_dyn-array i32))]
+  [done : (&mut done (__tl_dyn-array bool))]
   [remaining : i64]) : bool
-  (opt-fixpoint-rounds
-    remaining
+  (for [_ (iterator.range 0 remaining)]
     (let
-      [changed : (__tl_dyn-array i64) (__tl_make-array i64 1)]
-      (opt-blocks-visit
-        blocks
-        opt-dead-phi-expand-instr!
-        (owned_view.compiler-owned-reference-shared-view live)
-        done
-        (&mut changed))
-      (= (array-ref changed 0) 1))))
+      [changed? : bool false]
+      [dead? : bool false]
+      (for [k (iterator.range 0 phi-count)]
+        (let
+          [site : i64 (array-ref phi-sites k)]
+          (match (& (array-ref view (shr site 32)))
+            [(Block _ instrs)
+              (match (ir.compiler-ir-instr-seq-borrow
+                instrs
+                (bit-and site 4294967295))
+                [(Phi dst inputs _)
+                  (when
+                    (and (>= dst 0) (< dst (array-length live)))
+                    (if (> (array-ref live dst) 0)
+                      (unless
+                        (array-ref done dst)
+                        (set! (array-ref done dst) true)
+                        (opt-collect-phi-uses-array live inputs)
+                        (set! changed? true))
+                      (set! dead? true)))]
+                [_ unit])])))
+      (unless changed? (return dead?))))
+  false)
 
 ;; --- sweep --------------------------------------------------------------------
 (define (opt-dead-phi-instr-dead?
@@ -35800,39 +35791,53 @@
     [_ false]))
 
 (define (opt-dead-phi-keep-instrs
-  [instrs : (& ir.CompilerIrInstrSeq)]
+  [instrs : ir.CompilerIrInstrSeq]
   [live : (& live (__tl_dyn-array i32))]) : ir.CompilerIrInstrSeq
   (let
-    [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
-    [slots : (__tl_dyn-array ir.CompilerIrInstr)
-      (__tl_make-array ir.CompilerIrInstr count)]
-    [write : i64 0]
+    [count : i64 (ir.compiler-ir-instr-seq-count (& instrs))]
+    [keep : i64 0]
     (for [read (iterator.range 0 count)]
       (unless
         (opt-dead-phi-instr-dead?
           live
           (ir.compiler-ir-instr-seq-borrow instrs read))
-        (set!
-          (array-ref slots write)
-          (ir.compiler-ir-instr-seq-ref instrs read))
-        (+= write 1)))
-    (ir.CompilerIrInstrSeq slots write)))
+        (+= keep 1)))
+    (if (= keep count)
+      instrs
+      (let
+        ;; unsafe: every slot 0..keep-1 is initialized below
+        [slots : (__tl_dyn-array ir.CompilerIrInstr)
+          (unsafe
+            (__tl_make-array-uninit ir.CompilerIrInstr keep))]
+        [write : i64 0]
+        (for [read (iterator.range 0 count)]
+          (unless
+            (opt-dead-phi-instr-dead?
+              live
+              (ir.compiler-ir-instr-seq-borrow instrs read))
+            (set!
+              (array-ref slots write)
+              (ir.compiler-ir-instr-seq-ref (& instrs) read))
+            (+= write 1)))
+        (ir.CompilerIrInstrSeq slots write)))))
 
 (define (opt-dead-phi-rewrite-block-seq
   [blocks : (& ir.CompilerIrBlockSeq)]
   [live : (& live (__tl_dyn-array i32))]) : ir.CompilerIrBlockList
   (let
     [count : i64 (ir.compiler-ir-block-seq-count blocks)]
+    ;; unsafe: every slot 0..count-1 is initialized below
     [slots : (__tl_dyn-array ir.CompilerIrBlock)
-      (__tl_make-array ir.CompilerIrBlock count)]
+      (unsafe
+        (__tl_make-array-uninit ir.CompilerIrBlock count))]
     (for [index (iterator.range 0 count)]
       (set!
         (array-ref slots index)
-        (match (ir.compiler-ir-block-seq-borrow blocks index)
+        (match (ir.compiler-ir-block-seq-ref blocks index)
           [(Block label instrs)
             (ir.CompilerIrBlock.Block
               label
-              (opt-dead-phi-keep-instrs (& instrs) live))])))
+              (opt-dead-phi-keep-instrs instrs live))])))
     (Array (ir.CompilerIrBlockSeq slots count))))
 
 (define (opt-dead-phi-rewrite-blocks
@@ -35849,27 +35854,39 @@
 ;; DCE at the tail of the same round retires chains the removed phis were the
 ;; last readers of.
 (define (opt-dead-phi-blocks [blocks : ir.CompilerIrBlockList] [frame : i64]) : ir.CompilerIrBlockList
-  (if (not (opt-dead-phi-blocks-have-phi? blocks))
+  (if (not (opt-dead-phi-blocks-have-phi? (& blocks)))
     blocks
     (let
       [live : (__tl_dyn-array i32) (__tl_make-array i32 frame)]
-      [done : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
-      [_mark : unit
-        (opt-blocks-visit
-          blocks
-          opt-dead-phi-mark-instr!
-          (compiler-opt-global-shared-view live))]
-      [settled? : bool
-        (opt-dead-phi-expand-rounds!
-          blocks
-          (& live)
-          (&mut done)
-          (opt-dead-phi-round-max))]
-      (if (or
-        (not settled?)
-        (not (opt-blocks-any? blocks opt-dead-phi-instr-dead? live)))
-        blocks
-        (opt-dead-phi-rewrite-blocks (& blocks) live)))))
+      [rewrite? : bool
+        (let
+          [done : (__tl_dyn-array bool) (__tl_make-array bool frame)]
+          [phi-sites : opt_dense_i64_vec.Vec
+            (opt_dense_i64_vec.with-capacity 16)]
+          [view (ir.compiler-ir-block-list-view (& blocks))]
+          (for [bi (iterator.range 0 (array-length view))]
+            (match (& (array-ref view bi))
+              [(Block _ instrs)
+                (let
+                  [bhi : i64 (shl bi 32)]
+                  (for [ii (iterator.range 0 instrs.len)]
+                    (let
+                      [instr (ir.compiler-ir-instr-seq-borrow instrs ii)]
+                      (if (opt-dead-phi-instr-phi? instr)
+                        (opt_dense_i64_vec.push-ref!
+                          (&mut phi-sites)
+                          (bit-or bhi ii))
+                        (opt-add-instr-uses! (&mut live) instr)))))]))
+          (opt-dead-phi-expand-rounds!
+            view
+            (& phi-sites.slots)
+            phi-sites.len
+            (&mut live)
+            (&mut done)
+            (opt-dead-phi-round-max)))]
+      (if rewrite?
+        (opt-dead-phi-rewrite-blocks (& blocks) (& live))
+        blocks))))
 
 ;; Standalone driver for tests and ad-hoc runs.
 (define (opt-dead-phi-function [func : ir.CompilerIrFunction]) : ir.CompilerIrFunction
@@ -93641,39 +93658,44 @@
   [offsets : (&mut offsets (__tl_dyn-array ir.CompilerIrValue))]
   [tys : (&mut tys (__tl_dyn-array ast.AstType))]
   [marks : (&mut marks (__tl_dyn-array i64))]
-  [is-addrof : (&mut is-addrof (__tl_dyn-array bool))]) : unit
-  (for [bi (iterator.range 0 (array-length blocks))]
-    (match (& (array-ref blocks bi))
-      [(Block _ instrs)
-        (for [index
-          (iterator.range 0 (ir.compiler-ir-instr-seq-count (& instrs)))]
-          (match (ir.compiler-ir-instr-seq-ref (& instrs) index)
-            [(AddrOf dst _ _)
-              (when
-                (and (>= dst 0) (< dst (array-length is-addrof)))
-                (set! (array-ref is-addrof dst) true))]
-            [(Gep dst base offset elem-ty)
-              (let
-                [elem-ty (ir-ty elem-ty)]
-                [scale : i64
-                  (opt-alloc-type-size type-segment-bases (& elem-ty))]
-                (cond
-                  [(or (= scale 1) (= scale 2) (= scale 4) (= scale 8))
-                    (set! (array-ref bases dst) base)
-                    (set! (array-ref offsets dst) offset)
-                    (set! (array-ref tys dst) elem-ty)
-                    (set! (array-ref marks dst) 1)]
-                  [(and
-                    (> scale 0)
-                    (match (& offset)
-                      [(I64 _) true]
-                      [_ false]))
-                    (set! (array-ref bases dst) base)
-                    (set! (array-ref offsets dst) offset)
-                    (set! (array-ref tys dst) elem-ty)
-                    (set! (array-ref marks dst) 2)]
-                  [else unit]))]
-            [_ unit]))])))
+  [is-addrof : (&mut is-addrof (__tl_dyn-array bool))]) : bool
+  (let
+    [any-gep? : bool false]
+    (for [bi (iterator.range 0 (array-length blocks))]
+      (match (& (array-ref blocks bi))
+        [(Block _ instrs)
+          (for [index
+            (iterator.range 0 (ir.compiler-ir-instr-seq-count (& instrs)))]
+            (match (ir.compiler-ir-instr-seq-borrow instrs index)
+              [(AddrOf dst _ _)
+                (when
+                  (and (>= dst 0) (< dst (array-length is-addrof)))
+                  (set! (array-ref is-addrof dst) true))]
+              [(Gep dst base offset elem-ty)
+                (let
+                  [elem-ty (ir-ty elem-ty)]
+                  [scale : i64
+                    (opt-alloc-type-size type-segment-bases (& elem-ty))]
+                  (cond
+                    [(or (= scale 1) (= scale 2) (= scale 4) (= scale 8))
+                      (set! (array-ref bases dst) base)
+                      (set! (array-ref offsets dst) offset)
+                      (set! (array-ref tys dst) elem-ty)
+                      (set! (array-ref marks dst) 1)
+                      (set! any-gep? true)]
+                    [(and
+                      (> scale 0)
+                      (match (& offset)
+                        [(I64 _) true]
+                        [_ false]))
+                      (set! (array-ref bases dst) base)
+                      (set! (array-ref offsets dst) offset)
+                      (set! (array-ref tys dst) elem-ty)
+                      (set! (array-ref marks dst) 2)
+                      (set! any-gep? true)]
+                    [else unit]))]
+              [_ unit]))]))
+    any-gep?))
 
 (define (opt-gep-split-source-ok?
   [value : (& ir.CompilerIrValue)]
@@ -94084,20 +94106,20 @@
   (match (& func)
     [(Function _ params _ frame blocks _ _)
       (let
-        [uses (opt-use-cache-counts cache frame blocks)]
-        [memuses : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
-        [chainuses : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
-        [defs : (__tl_dyn-array i32) (__tl_make-array i32 frame)]
+        ;; unsafe: every read of bases/offsets/tys[v] is gated by marks[v] == 1|2 or cands[v] == 1
         [bases : (__tl_dyn-array ir.CompilerIrValue)
-          (__tl_make-array ir.CompilerIrValue frame)]
+          (unsafe
+            (__tl_make-array-uninit ir.CompilerIrValue frame))]
         [offsets : (__tl_dyn-array ir.CompilerIrValue)
-          (__tl_make-array ir.CompilerIrValue frame)]
-        [tys : (__tl_dyn-array ast.AstType) (__tl_make-array ast.AstType frame)]
+          (unsafe
+            (__tl_make-array-uninit ir.CompilerIrValue frame))]
+        [tys : (__tl_dyn-array ast.AstType)
+          (unsafe
+            (__tl_make-array-uninit ast.AstType frame))]
         [marks : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
         [is-addrof : (__tl_dyn-array bool) (__tl_make-array bool frame)]
-        [cands : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
         [block-view (ir.compiler-ir-block-list-view blocks)]
-        [_geps : unit
+        (if (not
           (opt-gep-split-geps-blocks!
             type-segment-bases
             block-view
@@ -94105,73 +94127,81 @@
             (&mut offsets)
             (&mut tys)
             (&mut marks)
-            (&mut is-addrof))]
-        [_uses : unit
-          (opt-gep-split-memuses-blocks!
-            type-segment-bases
-            block-view
-            (& marks)
-            (& bases)
-            (& offsets)
-            (& tys)
-            (& is-addrof)
-            (&mut memuses)
-            (&mut chainuses))]
-        [_defs : unit
-          (begin
-            (opt-def-counts-params! (&mut defs) params)
-            (opt-def-counts-blocks! (&mut defs) blocks))]
-        [any? : bool
-          (opt-gep-split-candidates!
-            (&mut cands)
-            uses
-            (& memuses)
-            (& chainuses)
-            (& defs)
-            (& marks)
-            (& bases)
-            (& offsets)
-            frame)]
-        [_addr-taken : unit (when any? (opt-addr-taken-refresh! frame blocks))]
-        (if (not
-          (and
-            any?
-            (or
-              (opt-verify-diagnostics-active?)
-              (opt-function-entry-ssa-ok? func))
-            (opt-gep-split-drop-addr-taken!
-              frame
-              (& opt-function-addr-taken.marks)
-              (&mut cands)
-              (& bases)
-              (& offsets))))
+            (&mut is-addrof)))
           func
           (let
-            [cell : (__tl_dyn-array i64) (__tl_make-array i64 1)]
-            [_cell : unit (set! (array-ref cell 0) frame)]
-            (match (opt-gep-split-rewrite-blocks
-              type-segment-bases
-              blocks
-              (& cands)
-              (& marks)
-              (& bases)
-              (& offsets)
-              (& tys)
-              (& is-addrof)
-              (&mut cell))
-              [(No) func]
-              [(Some next-blocks)
-                (let
-                  [next : ir.CompilerIrFunction
-                    (opt-function-with-frame-blocks
-                      func
-                      (array-ref cell 0)
-                      next-blocks)]
-                  (match (opt-verify-post
-                    "gep_split"
-                    (opt-verify-function (& next)))
-                    [(Ok) next]
-                    [(Err _) func]))]))))]))
+            [uses (opt-use-cache-counts cache frame blocks)]
+            [memuses : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
+            [chainuses : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
+            [defs : (__tl_dyn-array i32) (__tl_make-array i32 frame)]
+            [cands : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
+            [_uses : unit
+              (opt-gep-split-memuses-blocks!
+                type-segment-bases
+                block-view
+                (& marks)
+                (& bases)
+                (& offsets)
+                (& tys)
+                (& is-addrof)
+                (&mut memuses)
+                (&mut chainuses))]
+            [_defs : unit
+              (begin
+                (opt-def-counts-params! (&mut defs) params)
+                (opt-def-counts-blocks! (&mut defs) blocks))]
+            [any? : bool
+              (opt-gep-split-candidates!
+                (&mut cands)
+                uses
+                (& memuses)
+                (& chainuses)
+                (& defs)
+                (& marks)
+                (& bases)
+                (& offsets)
+                frame)]
+            [_addr-taken : unit
+              (when any? (opt-addr-taken-refresh! frame blocks))]
+            (if (not
+              (and
+                any?
+                (or
+                  (opt-verify-diagnostics-active?)
+                  (opt-function-entry-ssa-ok? func))
+                (opt-gep-split-drop-addr-taken!
+                  frame
+                  (& opt-function-addr-taken.marks)
+                  (&mut cands)
+                  (& bases)
+                  (& offsets))))
+              func
+              (let
+                [cell : (__tl_dyn-array i64) (__tl_make-array i64 1)]
+                [_cell : unit (set! (array-ref cell 0) frame)]
+                (match (opt-gep-split-rewrite-blocks
+                  type-segment-bases
+                  blocks
+                  (& cands)
+                  (& marks)
+                  (& bases)
+                  (& offsets)
+                  (& tys)
+                  (& is-addrof)
+                  (&mut cell))
+                  [(No) func]
+                  [(Some next-blocks)
+                    (let
+                      [next : ir.CompilerIrFunction
+                        (opt-function-with-frame-blocks
+                          func
+                          (array-ref cell 0)
+                          next-blocks)]
+                      (match (opt-verify-post
+                        "gep_split"
+                        (opt-verify-function (& next)))
+                        [(Ok) next]
+                        [(Err _) func]))]))))))]))
 
 ;; Split indexed records after the last GVN and DCE, once only live
 ;; uses remain and GVN cannot merge the addresses again. For a common
@@ -100295,10 +100325,26 @@
 (define (opt-fwd-reach? [sc : (& OptFwdScratch)] [b : i64]) : bool
   (array-ref (array-ref sc.doms 0).index.reachable b))
 
+(define (opt-fwd-csr-grow! [ps : (&mut (__tl_dyn-array i64))] [len : i64])
+  (:cold) : unit
+  (let
+    [cap : i64 (array-length (deref ps))]
+    [np : (__tl_dyn-array i64)
+      (unsafe
+        (__tl_make-array-uninit
+          i64
+          (if (< cap 16)
+            16
+            (* cap 2))))]
+    (for [i (iterator.range 0 len)]
+      (set! (array-ref np i) (array-ref (deref ps) i)))
+    (set! (deref ps) np)))
+
 (defmacro (opt-fwd-csr-note!
   [flim : Expr]
   [offs : Expr]
   [ps : Expr]
+  [pn : Expr]
   [v : Expr]
   [loc : Expr]) : unit
   `(let
@@ -100306,8 +100352,10 @@
     (when
       (< (cast vv : u64) ,flim)
       (+= (array-ref ,offs (+ vv 1)) (cast 1 : i32))
-      (opt_dense_i64_vec.push-ref! (&mut ,ps) vv)
-      (opt_dense_i64_vec.push-ref! (&mut ,ps) ,loc))))
+      (when (> (+ ,pn 2) (array-length ,ps)) (opt-fwd-csr-grow! (&mut ,ps) ,pn))
+      (set! (array-ref ,ps ,pn) vv)
+      (set! (array-ref ,ps (+ ,pn 1)) ,loc)
+      (+= ,pn 2))))
 
 (define (opt-fwd-ensure-csr!
   [sc : (&mut OptFwdScratch)]
@@ -100343,7 +100391,11 @@
         (unsafe
           (__tl_make-array-uninit i32 total))]
       [use-offsets (__tl_make-array i32 (+ f 1))]
-      [pairs (opt_dense_i64_vec.with-capacity (* total 4))]
+      ;; unsafe: local scratch, sequentially written in pairs; every read is < pn
+      [ps : (__tl_dyn-array i64)
+        (unsafe
+          (__tl_make-array-uninit i64 (* total 4)))]
+      [pn : i64 0]
       (for [b (iterator.range 0 bc)]
         (let
           [bstart : i64 (opt-i32-at (& blk-start) b)]
@@ -100376,11 +100428,12 @@
                       (set! (array-ref sc.def-p d) p)))
                   (if (>= short.second -2)
                     (begin
-                      (opt-fwd-csr-note! flim use-offsets pairs short.first loc)
+                      (opt-fwd-csr-note! flim use-offsets ps pn short.first loc)
                       (opt-fwd-csr-note!
                         flim
                         use-offsets
-                        pairs
+                        ps
+                        pn
                         short.second
                         loc))
                     (begin
@@ -100392,7 +100445,8 @@
                         (opt-fwd-csr-note!
                           flim
                           use-offsets
-                          pairs
+                          ps
+                          pn
                           (array-ref sc.ids.slots k)
                           loc))))))])))
       (for [v (iterator.range 1 (+ f 1))]
@@ -100400,15 +100454,15 @@
           (array-ref use-offsets v)
           (+ (array-ref use-offsets v) (array-ref use-offsets (- v 1)))))
       (let
-        [un : i64 (/ (opt_dense_i64_vec.len (& pairs)) 2)]
+        [un : i64 (/ pn 2)]
         [use-locs
           (unsafe
             (__tl_make-array-uninit i64 un))]
         (for [k (iterator.range 0 un)]
           (let
-            [v : i64 (array-ref pairs.slots (* k 2))]
+            [v : i64 (array-ref ps (* k 2))]
             [at : i64 (opt-i32-at (& use-offsets) v)]
-            (set! (array-ref use-locs at) (array-ref pairs.slots (+ (* k 2) 1)))
+            (set! (array-ref use-locs at) (array-ref ps (+ (* k 2) 1)))
             (set! (array-ref use-offsets v) (cast (+ at 1) : i32))))
         (let
           [v : i64 f]
@@ -110487,6 +110541,7 @@
         ;; clone blocks after the last CFG cleanup, so running anywhere earlier
         ;; would leave their copies behind. Only compare/branch fusion runs below
         ;; it, and that moves instructions inside blocks, never blocks.
+        [pre-straighten-gen : i64 s.body-gen]
         [s
           (opt-pass-with-result
             (opt-cfg-straighten-final-pass
@@ -110516,7 +110571,7 @@
         ;; longer does and costs a taken `jmp` on the path around it. Once more,
         ;; below it.
         [s
-          (if size-opt?
+          (if (or size-opt? (= s.body-gen pre-straighten-gen))
             s
             (opt-pass-with-result
               (opt-cfg-straighten-below-threader-pass
