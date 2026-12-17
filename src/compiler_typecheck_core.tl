@@ -128013,10 +128013,6 @@
   [record-prefix? : bool]) : unit
   (let
     [count : i64 (tc-macro-import-index-control state 0)]
-    [entry-value : i64
-      (if (= value qualifier-id)
-        -3
-        value)]
     (if (>= (* count 2) 16384)
       unit
       (let
@@ -128037,7 +128033,7 @@
               (begin
                 (set! (array-ref entries base) module-key)
                 (set! (array-ref entries (+ base 1)) qualifier-key)
-                (set! (array-ref entries (+ base 2)) entry-value)
+                (set! (array-ref entries (+ base 2)) value)
                 (when
                   record-prefix?
                   (let
@@ -128051,9 +128047,7 @@
                     (set!
                       (array-ref snapshot (+ (* snap-count 4) 2))
                       qualifier-key)
-                    (set!
-                      (array-ref snapshot (+ (* snap-count 4) 3))
-                      entry-value)
+                    (set! (array-ref snapshot (+ (* snap-count 4) 3)) value)
                     (tc-macro-import-index-control-set!
                       state
                       16
@@ -128067,11 +128061,11 @@
                   (let
                     [existing : i64 (array-ref entries (+ base 2))]
                     (if (and
-                      (or (= entry-value -3) (>= entry-value 0))
+                      (or (= value -3) (>= value 0))
                       (or (< existing 0) (= existing qualifier-id))
-                      (!= entry-value existing))
+                      (!= value existing))
                       (begin
-                        (set! (array-ref entries (+ base 2)) entry-value)
+                        (set! (array-ref entries (+ base 2)) value)
                         (when
                           record-prefix?
                           (let
@@ -128086,7 +128080,7 @@
                                 (= (array-ref snapshot (* entry 4)) cursor)
                                 (set!
                                   (array-ref snapshot (+ (* entry 4) 3))
-                                  entry-value))))))
+                                  value))))))
                       unit))
                   (set! done true))
                 (begin
@@ -128465,7 +128459,13 @@
   [current-module-id : i64]
   [qualifier-id : i64]
   [target-id : i64]) : TcMaybeNameId
-  (macro-alias-cache-put! state current-module-id qualifier-id target-id)
+  (macro-alias-cache-put!
+    state
+    current-module-id
+    qualifier-id
+    (if (= target-id qualifier-id)
+      -3
+      target-id))
   (Some target-id))
 
 (define (macro-import-alias-target-cached-id

@@ -11598,24 +11598,75 @@
         (= (tc_core.macro-alias-cache-get flat-state m1 a1) t1)
         (= (tc_core.macro-alias-cache-get flat-state m1 a2) t2)
         (= (tc_core.macro-alias-cache-get flat-state m2 a1) -2)
-        (= (tc_core.macro-alias-cache-get flat-state m2 self-id) -3)
+        (= (tc_core.macro-alias-cache-get flat-state m2 self-id) self-id)
         (= (tc_core.macro-alias-cache-get flat-state m2 y-id) t4)
         (= (tc_core.macro-alias-cache-get flat-state m2 a5) t5)
         (= (tc_core.macro-alias-cache-get flat-state m1 a5) -2))
-      "flat alias cache preserves unwrap order and self-alias sentinel")
+      "flat alias cache preserves unwrap order and raw self alias")
     (test.assert-true
       (and
         (= (tc_core.macro-alias-cache-get seg-state m1 a1) t1)
         (= (tc_core.macro-alias-cache-get seg-state m1 a2) t2)
         (= (tc_core.macro-alias-cache-get seg-state m2 a1) -2)
-        (= (tc_core.macro-alias-cache-get seg-state m2 self-id) -3)
+        (= (tc_core.macro-alias-cache-get seg-state m2 self-id) self-id)
         (= (tc_core.macro-alias-cache-get seg-state m2 y-id) t4)
         (= (tc_core.macro-alias-cache-get seg-state m2 a5) t5)
         (= (tc_core.macro-alias-cache-get seg-state m1 a5) -2))
-      "predecoded segment aliases match unwrap order and self sentinel")
+      "predecoded segment aliases match unwrap order and raw self alias")
     (tc_core.macro-segmented-program-end! seg-job)
     (tc_core.macro-live-symbols-clear! seg-state)
     (tc_core.macro-expand-scratch-release! seg-state)))
+
+(test
+  macro-alias-cache-half-load-self-fallback
+  (let
+    [state : tc_core.TcMacroState
+      (tc_core.tc-job-state-macro-state (tc_core.tc-job-state-new))]
+    [module-id : i64 (ci.intern "alias-half-load-module")]
+    [foo-id : i64 (ci.intern "alias-half-load-foo")]
+    [bar-id : i64 (ci.intern "alias-half-load-bar")]
+    [decls : ast.AstDeclList (ast.ast-decl-list-with-capacity 3)]
+    [_decls : unit
+      (begin
+        (ast.ast-decl-list-push (&mut decls) (Module module-id))
+        (ast.ast-decl-list-push
+          (&mut decls)
+          (macro-alias-test-import foo-id foo-id))
+        (ast.ast-decl-list-push
+          (&mut decls)
+          (macro-alias-test-import bar-id foo-id)))]
+    (tc_core.macro-alias-cache-ensure! state)
+    (for [slot (iterator.range 0 8191)]
+      (tc_core.macro-alias-cache-put!
+        state
+        (+ module-id 100000)
+        (+ slot 200000)
+        1))
+    (tc_core.macro-alias-cache-build! state (& decls))
+    (test.assert-true
+      (and
+        (= (tc_core.tc-macro-import-index-control state 0) 8192)
+        (= (tc_core.tc-macro-import-index-control state 6) 0)
+        (= (tc_core.macro-alias-cache-get state module-id foo-id) foo-id))
+      "half-load self-alias stores raw value and marks the table incomplete")
+    (test.assert-true
+      (match (tc_core.macro-import-alias-target-cached-id
+        state
+        (& decls)
+        module-id
+        foo-id)
+        [(Some target) (= target bar-id)]
+        [_ false])
+      "incomplete self-alias falls back to the later non-self import")
+    (test.assert-true
+      (match (tc_core.macro-import-alias-target-cached-id
+        state
+        (& decls)
+        module-id
+        foo-id)
+        [(Some target) (= target bar-id)]
+        [_ false])
+      "half-load fallback stays on the non-self alias")))
 
 (define (macro-segmented-program-job-reset-smoke?) : bool
   (let
