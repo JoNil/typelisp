@@ -12347,11 +12347,11 @@
 (define (compiler-reg-test-assignment-table-count
   [assignments : reg.CompilerRegAssignmentTable]) : i64
   (let
-    [present : (__tl_dyn-array i64)
+    [present : (__tl_dyn-array bool)
       (reg.compiler-reg-assignment-table-present assignments)]
     [count : i64 0]
     (for [index (iterator.range 0 (array-length present))]
-      (when (not (= (array-ref present index) 0)) (+= count 1)))
+      (when (array-ref present index) (+= count 1)))
     count))
 
 (define (compiler-reg-assignment-table-empty-ok?) : bool
@@ -18843,13 +18843,13 @@
   [location : (& location reg.CompilerRegLocation)]
   [index : i64]) : bool
   (let
-    [present : (__tl_dyn-array i64)
+    [present : (__tl_dyn-array bool)
       (reg.compiler-reg-assignment-table-present assignments)]
     [items : (__tl_dyn-array reg.CompilerRegLocation)
       (reg.compiler-reg-assignment-table-items assignments)]
     (cond
       [(>= index (array-length present)) false]
-      [(= (array-ref present index) 0)
+      [(not (array-ref present index))
         (compiler-reg-assignment-table-location-conflicts-segmented-from?
           assignments
           intervals
@@ -18960,14 +18960,14 @@
 (define (compiler-reg-spill-count
   [assignments : reg.CompilerRegAssignmentTable]) : i64
   (let
-    [present : (__tl_dyn-array i64)
+    [present : (__tl_dyn-array bool)
       (reg.compiler-reg-assignment-table-present assignments)]
     [items : (__tl_dyn-array reg.CompilerRegLocation)
       (reg.compiler-reg-assignment-table-items assignments)]
     [count : i64 0]
     (for [index (iterator.range 0 (array-length present))]
-      (if (= (array-ref present index) 0)
-        unit
+      (when
+        (array-ref present index)
         (match (owned_view.compiler-owned-element-view items index)
           [(Spill _) (+= count 1)]
           [_ unit])))
@@ -23471,3 +23471,117 @@
           (test.assert-true
             (>= (reg.compiler-reg-assignment-table-reg-or-neg1 asgn 1) 0)
             "short-lived integer Select on-false stays register-homed for cmp+cmov fusion")]))))
+
+(cfg
+  test
+  (test
+    c364-regalloc-compaction-tables
+    ;; Sparse bool-present + uninit-items assignment table grow/copy/overlay/prefix.
+    (let
+      [tbl : reg.CompilerRegAssignmentTable
+        (reg.compiler-reg-assignment-table-make 64)]
+      (test.assert-true
+        (reg.compiler-reg-assignment-table-empty? tbl)
+        "fresh uninit-items table is empty")
+      (let
+        [_0
+          (reg.compiler-reg-assignment-table-insert
+            tbl
+            1
+            (Register cabi.compiler-reg-id-r12))]
+        [_1 (reg.compiler-reg-assignment-table-insert tbl 7 (Spill -16))]
+        [_2
+          (reg.compiler-reg-assignment-table-insert
+            tbl
+            41
+            (RegisterPair cabi.compiler-reg-id-r13 cabi.compiler-reg-id-r14))]
+        [_3
+          (reg.compiler-reg-assignment-table-insert tbl 60 (SpillPair -24 -32))]
+        [_4 (reg.compiler-reg-assignment-table-unassign tbl 7)]
+        [grown : reg.CompilerRegAssignmentTable
+          (reg.compiler-reg-assignment-table-copy-with-capacity tbl 128)]
+        [pref : reg.CompilerRegAssignmentTable
+          (reg.compiler-reg-assignment-table-prefix grown 16)]
+        (reg.compiler-reg-assignment-table-unassign tbl 1)
+        (test.assert-true
+          (and
+            (= (compiler-reg-test-assignment-table-count grown) 3)
+            (=
+              (reg.compiler-reg-assignment-table-reg-or-neg1 grown 1)
+              cabi.compiler-reg-id-r12)
+            (not (reg.compiler-reg-assignment-table-assigned? grown 7))
+            (not (reg.compiler-reg-assignment-table-assigned? grown 0))
+            (not (reg.compiler-reg-assignment-table-assigned? grown 127))
+            (reg.compiler-reg-assignment-table-var-uses-register?
+              grown
+              41
+              cabi.compiler-reg-id-r14)
+            (reg.compiler-reg-assignment-table-has-spill? grown)
+            (= (compiler-reg-test-assignment-table-count pref) 1)
+            (not (reg.compiler-reg-assignment-table-assigned? pref 41))
+            (reg.compiler-reg-assignment-table-prefix-eq? grown pref 16 0))
+          "sparse bool-present uninit-items grow and prefix preserve exact slots")))
+    ;; `clone-compiler-reg-interval-index` + `compiler-reg-merged-root-index`
+    ;; with uninit seg arrays and i32 class/seg counts.
+    (let
+      [starts : (__tl_dyn-array i64) (reg.compiler-reg-make-i64-filled 6 -1)]
+      [ends : (__tl_dyn-array i64) (reg.compiler-reg-make-i64-filled 6 -1)]
+      [segs : (__tl_dyn-array reg.CompilerRegIntervalSeq)
+        (__tl_make-array reg.CompilerRegIntervalSeq 6)]
+      [parents : (__tl_dyn-array i64) (__tl_make-array i64 6)]
+      (for [i (iterator.range 0 6)]
+        (set! (array-ref segs i) (reg.compiler-reg-interval-seq-empty))
+        (set! (array-ref parents i) i))
+      (set! (array-ref starts 1) 2)
+      (set! (array-ref ends 1) 8)
+      (set!
+        (array-ref segs 1)
+        (reg.compiler-reg-interval-seq-prepend
+          (reg.CompilerRegInterval 1 2 8)
+          (& (reg.compiler-reg-interval-seq-empty))))
+      (set! (array-ref starts 2) 10)
+      (set! (array-ref ends 2) 18)
+      (set!
+        (array-ref segs 2)
+        (reg.compiler-reg-interval-seq-prepend
+          (reg.CompilerRegInterval 2 10 18)
+          (& (reg.compiler-reg-interval-seq-empty))))
+      (set! (array-ref parents 3) 2)
+      (set! (array-ref starts 3) 14)
+      (set! (array-ref ends 3) 24)
+      (set!
+        (array-ref segs 3)
+        (reg.compiler-reg-interval-seq-prepend
+          (reg.CompilerRegInterval 3 14 24)
+          (& (reg.compiler-reg-interval-seq-empty))))
+      (set! (array-ref parents 4) 2)
+      (set! (array-ref starts 4) 30)
+      (set! (array-ref ends 4) 36)
+      (set!
+        (array-ref segs 4)
+        (reg.compiler-reg-interval-seq-prepend
+          (reg.CompilerRegInterval 4 30 36)
+          (& (reg.compiler-reg-interval-seq-empty))))
+      (let
+        [idx : reg.CompilerRegIntervalIndex
+          (reg.CompilerRegIntervalIndex starts ends segs)]
+        [cloned : reg.CompilerRegIntervalIndex
+          (reg.clone-compiler-reg-interval-index (& idx))]
+        [cmap : reg.CompilerRegCoalesceMap (reg.CompilerRegCoalesceMap parents)]
+        [merged : reg.CompilerRegIntervalIndex
+          (reg.compiler-reg-merged-root-index (& cmap) (& cloned))]
+        (test.assert-true
+          (and
+            (= (array-ref merged.starts 0) -1)
+            (= (array-ref merged.starts 1) 2)
+            (= (array-ref merged.ends 1) 8)
+            (= (array-ref merged.starts 2) 10)
+            (= (array-ref merged.ends 2) 36)
+            (= (array-ref merged.segments 2).len 2)
+            (= (array-ref merged.segments 3).len 0)
+            (= (array-ref merged.segments 5).len 0))
+          "cloned and merged root interval index preserves merged spans and holes")))
+    ;; `reg-ch-init!` path with `compiler-reg-make-i64-filled vars -1` arrays.
+    (test.assert-true
+      (compiler-reg-call-hole-param-entry-forbidden-split-root-ok?)
+      "call-hole init with uninit-filled -1 arrays preserves param-entry guard")))

@@ -16789,7 +16789,7 @@
 (define (compiler-backend-scavenge-occupancy-event-capacity
   [starts : (& starts (__tl_dyn-array i64))]
   [ends : (& ends (__tl_dyn-array i64))]
-  [present : (& present (__tl_dyn-array i64))]
+  [present : (& present (__tl_dyn-array bool))]
   [items : (& items (__tl_dyn-array compiler_regalloc.CompilerRegLocation))]
   [segments
     : (& segments (__tl_dyn-array compiler_regalloc.CompilerRegIntervalSeq))]
@@ -16802,9 +16802,9 @@
       (if (< vars limit)
         vars
         limit)]
-    [present-ptr : (Ptr i64)
+    [present-ptr : (Ptr bool)
       (unsafe
-        (ptr-cast (__tl_array-data (deref present)) : (Ptr i64)))]
+        (ptr-cast (__tl_array-data (deref present)) : (Ptr bool)))]
     [starts-ptr : (Ptr i64)
       (unsafe
         (ptr-cast (__tl_array-data (deref starts)) : (Ptr i64)))]
@@ -16814,11 +16814,11 @@
     [v : i64 0]
     (while (< v v-limit)
       (let
-        [pres : i64
+        [pres : bool
           (unsafe
             (ptr-read (ptr-offset present-ptr v)))]
         (when
-          (!= pres 0)
+          pres
           (let
             [sv : i64
               (unsafe
@@ -17008,7 +17008,7 @@
       (compiler-backend-scavenge-occupancy-instr-count ends vars)]
     [event-count : i64 (+ instr-count 1)]
     [heads : (__tl_dyn-array i64) (__tl_make-array i64 event-count)]
-    [present : (__tl_dyn-array i64)
+    [present : (__tl_dyn-array bool)
       (compiler_regalloc.compiler-reg-assignment-table-present assignment-index)]
     [items : (__tl_dyn-array compiler_regalloc.CompilerRegLocation)
       (compiler_regalloc.compiler-reg-assignment-table-items assignment-index)]
@@ -17034,9 +17034,9 @@
       (if (< vars limit)
         vars
         limit)]
-    [present-ptr : (Ptr i64)
+    [present-ptr : (Ptr bool)
       (unsafe
-        (ptr-cast (__tl_array-data present) : (Ptr i64)))]
+        (ptr-cast (__tl_array-data present) : (Ptr bool)))]
     [starts-ptr : (Ptr i64)
       (unsafe
         (ptr-cast (__tl_array-data (deref starts)) : (Ptr i64)))]
@@ -17047,11 +17047,11 @@
     (compiler_regalloc.compiler-reg-fill-i64-array (&mut heads) (- 0 1))
     (while (< v v-limit)
       (let
-        [pres : i64
+        [pres : bool
           (unsafe
             (ptr-read (ptr-offset present-ptr v)))]
         (when
-          (!= pres 0)
+          pres
           (let
             [sv : i64
               (unsafe
@@ -17169,15 +17169,15 @@
 (define (compiler-backend-scavenge-assignment-mask
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]) : i64
   (let
-    [present : (__tl_dyn-array i64)
+    [present : (__tl_dyn-array bool)
       (compiler_regalloc.compiler-reg-assignment-table-present assignments)]
     [items : (__tl_dyn-array compiler_regalloc.CompilerRegLocation)
       (compiler_regalloc.compiler-reg-assignment-table-items assignments)]
     [var : i64 0]
     [mask : i64 0]
     (while (< var (array-length present))
-      (if (= (array-ref present var) 0)
-        unit
+      (when
+        (array-ref present var)
         (set!
           mask
           (bit-or
@@ -17201,15 +17201,15 @@
 (define (compiler-backend-assignments-have-register-home?
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]) : bool
   (let
-    [present : (__tl_dyn-array i64)
+    [present : (__tl_dyn-array bool)
       (compiler_regalloc.compiler-reg-assignment-table-present assignments)]
     [items : (__tl_dyn-array compiler_regalloc.CompilerRegLocation)
       (compiler_regalloc.compiler-reg-assignment-table-items assignments)]
     [var : i64 0]
     [found : bool false]
     (while (and (< var (array-length present)) (not found))
-      (if (= (array-ref present var) 0)
-        unit
+      (when
+        (array-ref present var)
         (match (owned_view.compiler-owned-element-view items var)
           [(or (Register _) (RegisterPair _ _)) (set! found true)]
           [_ unit]))
@@ -17427,12 +17427,12 @@
   [assignment-index : compiler_regalloc.CompilerRegAssignmentTable]
   [var : i64]) : i64
   (let
-    [present : (__tl_dyn-array i64)
+    [present : (__tl_dyn-array bool)
       (compiler_regalloc.compiler-reg-assignment-table-present assignment-index)]
     (if (or
       (< var 0)
       (>= var (array-length present))
-      (= (array-ref present var) 0))
+      (not (array-ref present var)))
       0
       (let
         [items : (__tl_dyn-array compiler_regalloc.CompilerRegLocation)

@@ -12329,6 +12329,66 @@
       "phi_pre keeps join load when mul-var is address-taken")))
 
 (test
+  c364-phi-pre-kind3-arg3-guard-and-uninit-recipes
+  ;; Locks in the `(= kind 1)` guard before reading `recipes.arg3[py]` in
+  ;; `opt-phi-pre-stride-add-one-step` when `addr-vars` contains `kind == 3`
+  ;; constant-offset geps (where `arg3` is never written) alongside `kind == 1`
+  ;; stride-add geps and join-phi loads/bounds-checks.
+  (let
+    [out : ir.CompilerIrBlockList
+      (opt-c179-run-phi-pre
+        "base=%0:u64, idx=%1:i64, alt=%2:i64, len=%3:i64, cond=%4:bool"
+        24
+        "entry:
+           %5 = gep %0, 16 : u8
+           %6 = load %5 : i64
+           %7 = gep %0, %1 : i64
+           %8 = load %7 : i64
+           %9 = mul %1, 56 : i64
+           %10 = gep %0, %9 : u8
+           %11 = add %1, 1 : i64
+           %12 = mul %11, 56 : i64
+           %13 = gep %0, %12 : u8
+           %14 = load %10 : i64
+           %15 = load %13 : i64
+           %16 = add %6, %8 : i64
+           %17 = add %14, %15 : i64
+           %18 = add %16, %17 : i64
+           branch %4, left, right
+         left:
+           bounds_check %1, %3 message \"bc\"
+           jump join
+         right:
+           bounds_check %2, %3 message \"bc\"
+           jump join
+         join:
+           %19 = phi [%1, left], [%2, right] : i64
+           bounds_check %19, %3 message \"bc\"
+           %20 = mul %19, 56 : i64
+           %21 = gep %0, %20 : u8
+           %22 = load %21 : i64
+           %23 = add %18, %22 : i64
+           return %23")]
+    [has-stride-gep? : bool false]
+    [has-kind3-gep? : bool false]
+    (match (& out)
+      [(Array seq)
+        (for [bi (iterator.range 0 seq.len)]
+          (match (ir.compiler-ir-block-seq-borrow seq bi)
+            [(Block _ instrs)
+              (for [ii (iterator.range 0 instrs.len)]
+                (match (ir.compiler-ir-instr-seq-borrow instrs ii)
+                  [(Gep 5 (Var 0) (I64 16) _) (set! has-kind3-gep? true)]
+                  [(Gep 13 (Var 10) (I64 56) _) (set! has-stride-gep? true)]
+                  [_ unit]))]))])
+    (test.assert-true
+      has-kind3-gep?
+      "kind-3 constant-offset gep remains intact")
+    (test.assert-true
+      has-stride-gep?
+      "kind-1 stride-add gep rewrites via base+56 after kind-3 addr-vars")))
+
+(test
   c179-load-cse-typed-struct-non-overlay
   (opt-c179-install-struct-masks!)
   ;; Positive 1: i32 Slice store inside a loop (with hoisted `word s, 0` and
