@@ -91149,7 +91149,7 @@
   (frame i64)
   (def-block (__tl_dyn-array i64))
   (def-idx (__tl_dyn-array i64))
-  (kind (__tl_dyn-array i64))
+  (kind (__tl_dyn-array u8))
   (arg1 (__tl_dyn-array i64))
   (arg2 (__tl_dyn-array i64))
   (arg3 (__tl_dyn-array i64))
@@ -91281,7 +91281,7 @@
               [ok-v? : bool (opt-phi-pre-var-ok? recipes.frame v)]
               [vk : i64
                 (if ok-v?
-                  (array-ref recipes.kind v)
+                  (cast (array-ref recipes.kind v) : i64)
                   0)]
               (if (or (= vk 1) (= vk 4))
                 (let
@@ -91307,8 +91307,8 @@
                         (and
                           (opt-phi-pre-var-ok? recipes.frame pb)
                           (or
-                            (= (array-ref recipes.kind pb) 1)
-                            (= (array-ref recipes.kind pb) 4)))
+                            (= (array-ref recipes.kind pb) (cast 1 : u8))
+                            (= (array-ref recipes.kind pb) (cast 4 : u8))))
                         (set! cand-b (array-ref recipes.arg1 pb))
                         (set! cand-s (array-ref recipes.arg3 pb))))))))]
           [_ (set! same-ok? false)])))
@@ -91342,14 +91342,30 @@
   [blocks : (& blocks ir.CompilerIrBlockList)]
   [caps : (& caps OptPhiPreCaps)]) : OptPhiPreRecipes
   (let
-    [def-block : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
-    [def-idx : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
-    [kind : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
-    [arg1 : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
-    [arg2 : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
-    [arg3 : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
-    [mul-var : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
-    [addr-vars : (__tl_dyn-array i64) (__tl_make-array i64 caps.addr-cap)]
+    ;; unsafe: `def-block` is filled with `-1` immediately below; every other
+    ;; array is guarded by `def-block >= 0`, `kind`, or `{addr,load,bc}-count`.
+    [def-block : (__tl_dyn-array i64)
+      (unsafe
+        (__tl_make-array-uninit i64 frame))]
+    [def-idx : (__tl_dyn-array i64)
+      (unsafe
+        (__tl_make-array-uninit i64 frame))]
+    [kind : (__tl_dyn-array u8) (__tl_make-array u8 frame)]
+    [arg1 : (__tl_dyn-array i64)
+      (unsafe
+        (__tl_make-array-uninit i64 frame))]
+    [arg2 : (__tl_dyn-array i64)
+      (unsafe
+        (__tl_make-array-uninit i64 frame))]
+    [arg3 : (__tl_dyn-array i64)
+      (unsafe
+        (__tl_make-array-uninit i64 frame))]
+    [mul-var : (__tl_dyn-array i64)
+      (unsafe
+        (__tl_make-array-uninit i64 frame))]
+    [addr-vars : (__tl_dyn-array i64)
+      (unsafe
+        (__tl_make-array-uninit i64 caps.addr-cap))]
     [addr-count : i64 0]
     [lcap : i64
       (if caps.has-phi?
@@ -91359,18 +91375,37 @@
       (if caps.has-phi?
         caps.bc-cap
         1)]
-    [load-dsts : (__tl_dyn-array i64) (__tl_make-array i64 lcap)]
-    [load-blocks : (__tl_dyn-array i64) (__tl_make-array i64 lcap)]
-    [load-idxs : (__tl_dyn-array i64) (__tl_make-array i64 lcap)]
-    [load-ptrs : (__tl_dyn-array i64) (__tl_make-array i64 lcap)]
-    [load-offs : (__tl_dyn-array i64) (__tl_make-array i64 lcap)]
-    [load-tys : (__tl_dyn-array ast.AstType) (__tl_make-array ast.AstType lcap)]
+    [load-dsts : (__tl_dyn-array i64)
+      (unsafe
+        (__tl_make-array-uninit i64 lcap))]
+    [load-blocks : (__tl_dyn-array i64)
+      (unsafe
+        (__tl_make-array-uninit i64 lcap))]
+    [load-idxs : (__tl_dyn-array i64)
+      (unsafe
+        (__tl_make-array-uninit i64 lcap))]
+    [load-ptrs : (__tl_dyn-array i64)
+      (unsafe
+        (__tl_make-array-uninit i64 lcap))]
+    [load-offs : (__tl_dyn-array i64)
+      (unsafe
+        (__tl_make-array-uninit i64 lcap))]
+    [load-tys : (__tl_dyn-array ast.AstType)
+      (unsafe
+        (__tl_make-array-uninit ast.AstType lcap))]
     [load-count : i64 0]
-    [bc-blocks : (__tl_dyn-array i64) (__tl_make-array i64 bcap)]
-    [bc-idxs : (__tl_dyn-array i64) (__tl_make-array i64 bcap)]
-    [bc-vars : (__tl_dyn-array i64) (__tl_make-array i64 bcap)]
+    [bc-blocks : (__tl_dyn-array i64)
+      (unsafe
+        (__tl_make-array-uninit i64 bcap))]
+    [bc-idxs : (__tl_dyn-array i64)
+      (unsafe
+        (__tl_make-array-uninit i64 bcap))]
+    [bc-vars : (__tl_dyn-array i64)
+      (unsafe
+        (__tl_make-array-uninit i64 bcap))]
     [bc-lens : (__tl_dyn-array ir.CompilerIrValue)
-      (__tl_make-array ir.CompilerIrValue bcap)]
+      (unsafe
+        (__tl_make-array-uninit ir.CompilerIrValue bcap))]
     [bc-count : i64 0]
     (opt-gep-offset-fill! (&mut def-block) -1)
     ;; Pass 1: defs, Add/Sub (5), Mul (6), Cast/Bitcast/Mov (7).
@@ -91397,7 +91432,7 @@
                           (ir.ir-type-i64-or-u64? ty)
                           (>= k -1048576)
                           (<= k 1048576))
-                        (set! (array-ref kind d) 5)
+                        (set! (array-ref kind d) (cast 5 : u8))
                         (set! (array-ref arg1 d) x)
                         (set! (array-ref arg2 d) k))]
                     [(BinOp d (Sub) (Var x) (I64 k) ty)
@@ -91408,7 +91443,7 @@
                           (ir.ir-type-i64-or-u64? ty)
                           (>= k -1048576)
                           (<= k 1048576))
-                        (set! (array-ref kind d) 5)
+                        (set! (array-ref kind d) (cast 5 : u8))
                         (set! (array-ref arg1 d) x)
                         (set! (array-ref arg2 d) (- 0 k)))]
                     [(or (BinOp d (Mul) (Var x) (I64 s) ty)
@@ -91420,7 +91455,7 @@
                           (ir.ir-type-i64-or-u64? ty)
                           (> s 0)
                           (<= s 4096))
-                        (set! (array-ref kind d) 6)
+                        (set! (array-ref kind d) (cast 6 : u8))
                         (set! (array-ref arg1 d) x)
                         (set! (array-ref arg2 d) s))]
                     [(or (Cast d (Var x) from-ty to-ty)
@@ -91431,7 +91466,7 @@
                           (opt-phi-pre-var-ok? frame x)
                           (ir.ir-type-i64-or-u64? from-ty)
                           (ir.ir-type-i64-or-u64? to-ty))
-                        (set! (array-ref kind d) 7)
+                        (set! (array-ref kind d) (cast 7 : u8))
                         (set! (array-ref arg1 d) x))]
                     [(Mov d (Var x) ty)
                       (when
@@ -91439,7 +91474,7 @@
                           (opt-phi-pre-var-ok? frame d)
                           (opt-phi-pre-var-ok? frame x)
                           (opt-phi-pre-i64-type? ty))
-                        (set! (array-ref kind d) 7)
+                        (set! (array-ref kind d) (cast 7 : u8))
                         (set! (array-ref arg1 d) x))]
                     [_ unit])))]))])
     ;; Pass 2: Geps (kinds 1, 2, 3).
@@ -91458,9 +91493,9 @@
                         (opt-phi-pre-var-ok? frame off))
                       (if (and
                         (opt-phi-pre-u8-type? (& (ir-ty elem-ty)))
-                        (= (array-ref kind off) 6))
+                        (= (array-ref kind off) (cast 6 : u8)))
                         (begin
-                          (set! (array-ref kind d) 1)
+                          (set! (array-ref kind d) (cast 1 : u8))
                           (set! (array-ref arg1 d) base)
                           (set! (array-ref arg2 d) (array-ref arg1 off))
                           (set! (array-ref arg3 d) (array-ref arg2 off))
@@ -91474,7 +91509,7 @@
                               elem-ty)]
                           (when
                             (> sz 0)
-                            (set! (array-ref kind d) 2)
+                            (set! (array-ref kind d) (cast 2 : u8))
                             (set! (array-ref arg1 d) base)
                             (set! (array-ref arg2 d) off)
                             (set! (array-ref arg3 d) sz)
@@ -91494,7 +91529,7 @@
                             (<= sz 1048576)
                             (>= k -1048576)
                             (<= k 1048576))
-                          (set! (array-ref kind d) 3)
+                          (set! (array-ref kind d) (cast 3 : u8))
                           (set! (array-ref arg1 d) base)
                           (set! (array-ref arg2 d) (* k sz))
                           (set! (array-ref addr-vars addr-count) d)
@@ -91517,7 +91552,7 @@
                           (opt-phi-pre-var-ok? frame ptr)
                           (opt-phi-pre-scalar-load-type? type-segment-bases ty))
                         (let
-                          [k3? : bool (= (array-ref kind ptr) 3)]
+                          [k3? : bool (= (array-ref kind ptr) (cast 3 : u8))]
                           [rptr : i64
                             (if k3?
                               (array-ref arg1 ptr)
@@ -91542,7 +91577,7 @@
                           (not (opt-addr-taken-operand? len)))
                         (let
                           [root : i64
-                            (if (= (array-ref kind iv) 7)
+                            (if (= (array-ref kind iv) (cast 7 : u8))
                               (array-ref arg1 iv)
                               iv)]
                           (when
@@ -91594,7 +91629,7 @@
                           (when
                             (and
                               (opt-phi-pre-var-ok? frame p)
-                              (= (array-ref recipes.kind p) 0)
+                              (= (array-ref recipes.kind p) (cast 0 : u8))
                               (>= (cast inputs.len : i64) 2)
                               (<= (cast inputs.len : i64) 8))
                             (let
@@ -91606,7 +91641,7 @@
                                   inputs)]
                               (when
                                 m.found?
-                                (set! (array-ref recipes.kind p) 4)
+                                (set! (array-ref recipes.kind p) (cast 4 : u8))
                                 (set! (array-ref recipes.arg1 p) m.base)
                                 (set! (array-ref recipes.arg2 p) m.idx)
                                 (set! (array-ref recipes.arg3 p) m.stride)
@@ -91675,7 +91710,7 @@
   [stride : i64]
   [want-kind : i64]) : bool
   (let
-    [k : i64 (array-ref recipes.kind cand)]
+    [k : i64 (cast (array-ref recipes.kind cand) : i64)]
     (match idx-val
       [(Var idx)
         (cond
@@ -91690,12 +91725,12 @@
               (= want-kind 1)
               (>= idx 0)
               (< idx recipes.frame)
-              (= (array-ref recipes.kind idx) 5))
+              (= (array-ref recipes.kind idx) (cast 5 : u8)))
             (let
               [px : i64 (array-ref recipes.arg1 cand)]
               [pk : i64
                 (if (and (>= px 0) (< px recipes.frame))
-                  (array-ref recipes.kind px)
+                  (cast (array-ref recipes.kind px) : i64)
                   0)]
               (and
                 (or (= pk 1) (= pk 4))
@@ -91812,7 +91847,7 @@
       (and
         (>= ptr-var 0)
         (< ptr-var recipes.frame)
-        (= (array-ref recipes.kind ptr-var) 3))]
+        (= (array-ref recipes.kind ptr-var) (cast 3 : u8)))]
     [alt-ptr : i64
       (if k3?
         (array-ref recipes.arg1 ptr-var)
@@ -92096,98 +92131,112 @@
   (for [ai (iterator.range 0 recipes.addr-count)]
     (let
       [py : i64 (array-ref recipes.addr-vars ai)]
-      [base : i64 (array-ref recipes.arg1 py)]
-      [y : i64 (array-ref recipes.arg2 py)]
-      [s : i64 (array-ref recipes.arg3 py)]
-      [py-b : i64 (array-ref recipes.def-block py)]
-      [py-i : i64 (array-ref recipes.def-idx py)]
       (when
-        (and
-          (= (array-ref recipes.kind py) 1)
-          (<= s 1024)
-          (opt-phi-pre-var-ok? frame py)
-          (opt-phi-pre-var-ok? frame base)
-          (opt-phi-pre-var-ok? frame y)
-          (opt-phi-pre-var-ok? frame (array-ref recipes.mul-var py))
-          (= (array-ref recipes.kind y) 5))
+        (= (array-ref recipes.kind py) (cast 1 : u8))
         (let
-          [x : i64 (array-ref recipes.arg1 y)]
-          [k : i64 (array-ref recipes.arg2 y)]
-          [disp : i64 (* k s)]
+          [base : i64 (array-ref recipes.arg1 py)]
+          [y : i64 (array-ref recipes.arg2 py)]
+          [s : i64 (array-ref recipes.arg3 py)]
+          [py-b : i64 (array-ref recipes.def-block py)]
+          [py-i : i64 (array-ref recipes.def-idx py)]
           (when
             (and
-              (!= k 0)
-              (opt-phi-pre-var-ok? frame x)
-              (opt-phi-pre-var-dominates-point? recipes doms base py-b py-i)
-              (opt-phi-pre-var-dominates-point? recipes doms x py-b py-i))
-            (for [aj (iterator.range 0 recipes.addr-count)]
-              (let
-                [px : i64 (array-ref recipes.addr-vars aj)]
-                [px-k : i64 (array-ref recipes.kind px)]
-                (when
-                  (and
-                    (!= px py)
-                    (or (= px-k 1) (= px-k 4))
-                    (= (array-ref recipes.arg1 px) base)
-                    (= (array-ref recipes.arg2 px) x)
-                    (= (array-ref recipes.arg3 px) s)
-                    (opt-phi-pre-var-ok? frame px)
-                    (or
-                      (!= px-k 1)
-                      (opt-phi-pre-var-ok? frame (array-ref recipes.mul-var px))))
+              (<= s 1024)
+              (opt-phi-pre-var-ok? frame py)
+              (opt-phi-pre-var-ok? frame base)
+              (opt-phi-pre-var-ok? frame y)
+              (opt-phi-pre-var-ok? frame (array-ref recipes.mul-var py))
+              (= (array-ref recipes.kind y) (cast 5 : u8)))
+            (let
+              [x : i64 (array-ref recipes.arg1 y)]
+              [k : i64 (array-ref recipes.arg2 y)]
+              [disp : i64 (* k s)]
+              (when
+                (and
+                  (!= k 0)
+                  (opt-phi-pre-var-ok? frame x)
+                  (opt-phi-pre-var-dominates-point? recipes doms base py-b py-i)
+                  (opt-phi-pre-var-dominates-point? recipes doms x py-b py-i))
+                (for [aj (iterator.range 0 recipes.addr-count)]
                   (let
-                    [px-b : i64 (array-ref recipes.def-block px)]
-                    [px-i : i64 (array-ref recipes.def-idx px)]
-                    (cond
-                      [(opt-phi-pre-strict-dom-point? doms px-b px-i py-b py-i)
-                        (let
-                          [rb : ir.CompilerIrInstrBuilder
-                            (ir.compiler-ir-instr-builder-with-capacity 1)]
-                          (ir.compiler-ir-instr-builder-push!
-                            (&mut rb)
-                            (ir.ir-gep py (Var px) (I64 disp) (U8)))
-                          (return
-                            (OptBlockRewriteResult.Result
-                              (opt-phi-pre-replace-gep-at
-                                blocks
-                                py-b
-                                py-i
-                                (& (ir.compiler-ir-instr-builder-to-seq rb)))
-                              frame
-                              true)))]
-                      [(opt-phi-pre-strict-dom-point? doms py-b py-i px-b px-i)
-                        (let
-                          [rb : ir.CompilerIrInstrBuilder
-                            (ir.compiler-ir-instr-builder-with-capacity 3)]
-                          [em : OptPhiPreAddrEmit
-                            (opt-phi-pre-emit-addr!
-                              (&mut rb)
-                              frame
-                              1
-                              base
-                              (& (Var x))
-                              s
-                              (& (U8)))]
-                          (ir.compiler-ir-instr-builder-push!
-                            (&mut rb)
-                            (ir.ir-gep py (Var em.ptr) (I64 disp) (U8)))
-                          (let
-                            [staged : ir.CompilerIrBlockList
-                              (opt-phi-pre-replace-gep-at
-                                blocks
-                                py-b
-                                py-i
-                                (& (ir.compiler-ir-instr-builder-to-seq rb)))]
-                            (return
-                              (OptBlockRewriteResult.Result
-                                (opt-phi-pre-subst-blocks
-                                  (& staged)
-                                  px
-                                  em.ptr
-                                  true)
-                                em.next-var
-                                true))))]
-                      [else unit]))))))))))
+                    [px : i64 (array-ref recipes.addr-vars aj)]
+                    [px-k : i64 (cast (array-ref recipes.kind px) : i64)]
+                    (when
+                      (and
+                        (!= px py)
+                        (or (= px-k 1) (= px-k 4))
+                        (= (array-ref recipes.arg1 px) base)
+                        (= (array-ref recipes.arg2 px) x)
+                        (= (array-ref recipes.arg3 px) s)
+                        (opt-phi-pre-var-ok? frame px)
+                        (or
+                          (!= px-k 1)
+                          (opt-phi-pre-var-ok?
+                            frame
+                            (array-ref recipes.mul-var px))))
+                      (let
+                        [px-b : i64 (array-ref recipes.def-block px)]
+                        [px-i : i64 (array-ref recipes.def-idx px)]
+                        (cond
+                          [(opt-phi-pre-strict-dom-point?
+                              doms
+                              px-b
+                              px-i
+                              py-b
+                              py-i)
+                            (let
+                              [rb : ir.CompilerIrInstrBuilder
+                                (ir.compiler-ir-instr-builder-with-capacity 1)]
+                              (ir.compiler-ir-instr-builder-push!
+                                (&mut rb)
+                                (ir.ir-gep py (Var px) (I64 disp) (U8)))
+                              (return
+                                (OptBlockRewriteResult.Result
+                                  (opt-phi-pre-replace-gep-at
+                                    blocks
+                                    py-b
+                                    py-i
+                                    (& (ir.compiler-ir-instr-builder-to-seq rb)))
+                                  frame
+                                  true)))]
+                          [(opt-phi-pre-strict-dom-point?
+                              doms
+                              py-b
+                              py-i
+                              px-b
+                              px-i)
+                            (let
+                              [rb : ir.CompilerIrInstrBuilder
+                                (ir.compiler-ir-instr-builder-with-capacity 3)]
+                              [em : OptPhiPreAddrEmit
+                                (opt-phi-pre-emit-addr!
+                                  (&mut rb)
+                                  frame
+                                  1
+                                  base
+                                  (& (Var x))
+                                  s
+                                  (& (U8)))]
+                              (ir.compiler-ir-instr-builder-push!
+                                (&mut rb)
+                                (ir.ir-gep py (Var em.ptr) (I64 disp) (U8)))
+                              (let
+                                [staged : ir.CompilerIrBlockList
+                                  (opt-phi-pre-replace-gep-at
+                                    blocks
+                                    py-b
+                                    py-i
+                                    (& (ir.compiler-ir-instr-builder-to-seq rb)))]
+                                (return
+                                  (OptBlockRewriteResult.Result
+                                    (opt-phi-pre-subst-blocks
+                                      (& staged)
+                                      px
+                                      em.ptr
+                                      true)
+                                    em.next-var
+                                    true))))]
+                          [else unit]))))))))))))
   (opt-phi-pre-no-change frame))
 
 ;; --- 1a: Phi-Translated GEP/Load PRE ----------------------------------------
@@ -92383,7 +92432,7 @@
                             [root : i64
                               (if (and
                                 (opt-phi-pre-var-ok? recipes.frame iv)
-                                (= (array-ref recipes.kind iv) 7))
+                                (= (array-ref recipes.kind iv) (cast 7 : u8)))
                                 (array-ref recipes.arg1 iv)
                                 iv)]
                             (and
@@ -92416,7 +92465,7 @@
                       (opt-phi-pre-var-ok? recipes.frame d)
                       (opt-phi-pre-var-ok? recipes.frame b)
                       (let
-                        [dk : i64 (array-ref recipes.kind d)]
+                        [dk : i64 (cast (array-ref recipes.kind d) : i64)]
                         (and
                           (or (= dk 1) (= dk 2))
                           (or
@@ -92428,7 +92477,7 @@
                       (opt-phi-pre-var-dominates-block? recipes doms b join-id)
                       (!= (array-ref recipes.def-block b) join-id))
                     (set! gep-dst d)
-                    (set! gep-kind (array-ref recipes.kind d))
+                    (set! gep-kind (cast (array-ref recipes.kind d) : i64))
                     (set! base b)
                     (set! stride (array-ref recipes.arg3 d))
                     (set! elem-ty (ir-ty ety))
@@ -92448,7 +92497,8 @@
                       (opt-phi-pre-var-ok? recipes.frame ptr)
                       (opt-phi-pre-scalar-load-type? type-segment-bases ty))
                     (let
-                      [k3? : bool (= (array-ref recipes.kind ptr) 3)]
+                      [k3? : bool
+                        (= (array-ref recipes.kind ptr) (cast 3 : u8))]
                       [rptr : i64
                         (if k3?
                           (array-ref recipes.arg1 ptr)
@@ -93043,7 +93093,7 @@
                   (when
                     (and
                       (!= other tgt.gep-dst)
-                      (= (array-ref recipes.kind other) 1)
+                      (= (array-ref recipes.kind other) (cast 1 : u8))
                       (= (array-ref recipes.arg1 other) tgt.base)
                       (= (array-ref recipes.mul-var other) tgt.mul-var)
                       (opt-phi-pre-var-ok? recipes.frame other)
@@ -93302,7 +93352,7 @@
                 [g2 : i64 (array-ref recipes.addr-vars aj)]
                 (when
                   (and
-                    (= (array-ref recipes.kind g2) 1)
+                    (= (array-ref recipes.kind g2) (cast 1 : u8))
                     (= (array-ref recipes.arg1 g2) base)
                     (= (array-ref recipes.arg2 g2) idx-var)
                     (= (array-ref recipes.arg3 g2) stride)
@@ -93355,7 +93405,7 @@
                             [base : i64 (array-ref recipes.arg1 g)]
                             (when
                               (and
-                                (= (array-ref recipes.kind g) 1)
+                                (= (array-ref recipes.kind g) (cast 1 : u8))
                                 (= (array-ref recipes.arg2 g) idx-var)
                                 (opt-phi-pre-var-ok? frame g)
                                 (opt-phi-pre-var-ok? frame base)

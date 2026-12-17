@@ -533,7 +533,7 @@
   [vars : i64]
   [point : i64]) : i64
   (let
-    [present : (__tl_dyn-array i64)
+    [present : (__tl_dyn-array bool)
       (regalloc.compiler-reg-assignment-table-present assignment-index)]
     [items : (__tl_dyn-array regalloc.CompilerRegLocation)
       (regalloc.compiler-reg-assignment-table-items assignment-index)]
@@ -542,7 +542,7 @@
     (for [v (iterator.range 0 vars)]
       (if (and
         (< v limit)
-        (not (= (array-ref present v) 0))
+        (array-ref present v)
         (>= (array-ref starts v) 0)
         (<= (array-ref starts v) (+ point 1))
         (<= point (array-ref ends v)))
@@ -54940,7 +54940,7 @@ entry:
         (& (be_peephole.compiler-backend-rsp-rebase-make-push-regs)))]
     [assignments : regalloc.CompilerRegAssignmentTable
       (regalloc.compiler-reg-assignment-table-new
-        (__tl_make-array i64 0)
+        (__tl_make-array bool 0)
         (__tl_make-array regalloc.CompilerRegLocation 0))]
     [pro112 : String
       (be_scalar.compiler-backend-emit-function-entry-fpo-windows-anchored

@@ -203,14 +203,14 @@
 ;; table already shared its two buffers, so passing the handle by value changes
 ;; nothing; only the constructor below allocates a cell.
 (defstruct CompilerRegAssignmentTableData
-  (present (__tl_dyn-array i64))
+  (present (__tl_dyn-array bool))
   (items (__tl_dyn-array CompilerRegLocation)))
 
 (defstruct CompilerRegAssignmentTable
   (address u64))
 
 (define (compiler-reg-assignment-table-new
-  [present : (__tl_dyn-array i64)]
+  [present : (__tl_dyn-array bool)]
   [items : (__tl_dyn-array CompilerRegLocation)]) : CompilerRegAssignmentTable
   (let
     [cell : (Box CompilerRegAssignmentTableData)
@@ -220,9 +220,9 @@
         (ptr-read (ptr-cast (ptr-addr-of cell) : (Ptr u64)))))))
 
 (define (compiler-reg-assignment-table-present
-  [table : CompilerRegAssignmentTable]) : (__tl_dyn-array i64)
+  [table : CompilerRegAssignmentTable]) : (__tl_dyn-array bool)
   (unsafe
-    (ptr-read (int->ptr table.address : (Ptr (__tl_dyn-array i64))))))
+    (ptr-read (int->ptr table.address : (Ptr (__tl_dyn-array bool))))))
 
 (define (compiler-reg-assignment-table-items
   [table : CompilerRegAssignmentTable]) : (__tl_dyn-array CompilerRegLocation)
@@ -330,7 +330,8 @@
         (__tl_make-array-uninit i64 ends-len))]
     [segs-len : i64 (array-length value.segments)]
     [dst-segs : (__tl_dyn-array CompilerRegIntervalSeq)
-      (__tl_make-array CompilerRegIntervalSeq segs-len)]
+      (unsafe
+        (__tl_make-array-uninit CompilerRegIntervalSeq segs-len))]
     (for [index (iterator.range 0 starts-len)]
       (set! (array-ref dst-starts index) (array-ref value.starts index)))
     (for [index (iterator.range 0 ends-len)]
@@ -2772,25 +2773,16 @@
       (set! (array-ref items index) value))
     unit))
 
-(define (compiler-reg-make-location-filled
-  [count : i64]
-  [value : CompilerRegLocation]) : (__tl_dyn-array CompilerRegLocation)
-  (let
-    [items : (__tl_dyn-array CompilerRegLocation)
-      (unsafe
-        (__tl_make-array-uninit CompilerRegLocation count))]
-    (compiler-reg-fill-location-array (&mut items) value)
-    items))
-
 (define (compiler-reg-assignment-table-make [vars : i64]) : CompilerRegAssignmentTable
   (let
     [n : i64
       (if (< vars 1)
         1
         vars)]
-    [present : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+    [present : (__tl_dyn-array bool) (__tl_make-array bool n)]
     [items : (__tl_dyn-array CompilerRegLocation)
-      (compiler-reg-make-location-filled n (Spill 0))]
+      (unsafe
+        (__tl_make-array-uninit CompilerRegLocation n))]
     (compiler-reg-assignment-table-new present items)))
 
 (define (compiler-reg-assignment-table-empty) : CompilerRegAssignmentTable
@@ -2800,7 +2792,7 @@
   [assignments : CompilerRegAssignmentTable]
   [capacity : i64]) : CompilerRegAssignmentTable
   (let
-    [old-present : (__tl_dyn-array i64)
+    [old-present : (__tl_dyn-array bool)
       (compiler-reg-assignment-table-present assignments)]
     [old-items : (__tl_dyn-array CompilerRegLocation)
       (compiler-reg-assignment-table-items assignments)]
@@ -2813,21 +2805,18 @@
       (if (< size 1)
         1
         size)]
-    [present : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+    [present : (__tl_dyn-array bool) (__tl_make-array bool n)]
     [items : (__tl_dyn-array CompilerRegLocation)
       (unsafe
         (__tl_make-array-uninit CompilerRegLocation n))]
     [index : i64 0]
     (while (< index old-len)
-      (set! (array-ref present index) (array-ref old-present index))
-      (set!
-        (array-ref items index)
-        (if (= (array-ref old-present index) 0)
-          (Spill 0)
+      (when
+        (array-ref old-present index)
+        (set! (array-ref present index) true)
+        (set!
+          (array-ref items index)
           (clone-compiler-reg-location (& (array-ref old-items index)))))
-      (set! index (+ index 1)))
-    (while (< index n)
-      (set! (array-ref items index) (Spill 0))
       (set! index (+ index 1)))
     (compiler-reg-assignment-table-new present items)))
 
@@ -2911,13 +2900,13 @@
   [var : i64]
   [location : CompilerRegLocation]) : CompilerRegAssignmentTable
   (let
-    [present : (__tl_dyn-array i64)
+    [present : (__tl_dyn-array bool)
       (compiler-reg-assignment-table-present assignments)]
     [items : (__tl_dyn-array CompilerRegLocation)
       (compiler-reg-assignment-table-items assignments)]
     (unless
       (or (< var 0) (>= var (array-length present)))
-      (set! (array-ref present var) 1)
+      (set! (array-ref present var) true)
       (set! (array-ref items var) location))
     assignments))
 
@@ -2925,18 +2914,20 @@
   [dst : CompilerRegAssignmentTable]
   [src : CompilerRegAssignmentTable]) : unit
   (let
-    [present : (__tl_dyn-array i64) (compiler-reg-assignment-table-present src)]
+    [present : (__tl_dyn-array bool)
+      (compiler-reg-assignment-table-present src)]
     [items : (__tl_dyn-array CompilerRegLocation)
       (compiler-reg-assignment-table-items src)]
     [index : i64 0]
     (while (< index (array-length present))
-      (if (= (array-ref present index) 0)
-        unit
-        (begin
-          (compiler-reg-assignment-table-insert
-            dst
-            index
-            (clone-compiler-reg-location (& (array-ref items index))))
+      (when
+        (array-ref present index)
+        (let
+          [_ins : CompilerRegAssignmentTable
+            (compiler-reg-assignment-table-insert
+              dst
+              index
+              (clone-compiler-reg-location (& (array-ref items index))))]
           unit))
       (set! index (+ index 1)))
     unit))
@@ -2950,22 +2941,22 @@
   [assignments : CompilerRegAssignmentTable]
   [var : i64]) : CompilerRegAssignmentTable
   (let
-    [present : (__tl_dyn-array i64)
+    [present : (__tl_dyn-array bool)
       (compiler-reg-assignment-table-present assignments)]
     (if (or (< var 0) (>= var (array-length present)))
       unit
-      (set! (array-ref present var) 0))
+      (set! (array-ref present var) false))
     assignments))
 
 (define (compiler-reg-assignment-table-lookup
   [assignments : CompilerRegAssignmentTable]
   [var : i64]) : CompilerRegMaybeLocation
   (let
-    [present : (__tl_dyn-array i64)
+    [present : (__tl_dyn-array bool)
       (compiler-reg-assignment-table-present assignments)]
     (if (or (< var 0) (>= var (array-length present)))
       No
-      (if (= (array-ref present var) 0)
+      (if (not (array-ref present var))
         No
         (let
           [items : (__tl_dyn-array CompilerRegLocation)
@@ -2982,12 +2973,9 @@
   [assignments : CompilerRegAssignmentTable]
   [var : i64]) : bool
   (let
-    [present : (__tl_dyn-array i64)
+    [present : (__tl_dyn-array bool)
       (compiler-reg-assignment-table-present assignments)]
-    (and
-      (>= var 0)
-      (< var (array-length present))
-      (!= (array-ref present var) 0))))
+    (and (>= var 0) (< var (array-length present)) (array-ref present var))))
 
 (define (compiler-reg-assignment-table-kind
   [assignments : CompilerRegAssignmentTable]
@@ -3039,13 +3027,13 @@
   [assignments : CompilerRegAssignmentTable]
   [index : i64]) : bool
   (let
-    [present : (__tl_dyn-array i64)
+    [present : (__tl_dyn-array bool)
       (compiler-reg-assignment-table-present assignments)]
     [items : (__tl_dyn-array CompilerRegLocation)
       (compiler-reg-assignment-table-items assignments)]
     (cond
       [(>= index (array-length present)) false]
-      [(= (array-ref present index) 0)
+      [(not (array-ref present index))
         (compiler-reg-assignment-table-has-spill-from? assignments (+ index 1))]
       [else
         (match (owned_view.compiler-owned-element-view items index)
@@ -8832,12 +8820,12 @@
   [var : i64]
   [reg : i64]) : bool
   (let
-    [present : (__tl_dyn-array i64)
+    [present : (__tl_dyn-array bool)
       (compiler-reg-assignment-table-present assignment-index)]
     (if (or
       (< var 0)
       (>= var (array-length present))
-      (= (array-ref present var) 0))
+      (not (array-ref present var)))
       false
       (let
         [items : (__tl_dyn-array CompilerRegLocation)
@@ -8848,12 +8836,12 @@
   [assignment-index : CompilerRegAssignmentTable]
   [var : i64]) : i64
   (let
-    [present : (__tl_dyn-array i64)
+    [present : (__tl_dyn-array bool)
       (compiler-reg-assignment-table-present assignment-index)]
     (if (or
       (< var 0)
       (>= var (array-length present))
-      (= (array-ref present var) 0))
+      (not (array-ref present var)))
       cabi.compiler-reg-id-invalid
       (let
         [items : (__tl_dyn-array CompilerRegLocation)
@@ -8864,7 +8852,7 @@
   [assignments : CompilerRegAssignmentTable]
   [reg : i64]) : bool
   (let
-    [present : (__tl_dyn-array i64)
+    [present : (__tl_dyn-array bool)
       (compiler-reg-assignment-table-present assignments)]
     [items : (__tl_dyn-array CompilerRegLocation)
       (compiler-reg-assignment-table-items assignments)]
@@ -8872,7 +8860,7 @@
     [found : bool false]
     (while (and (< index (array-length present)) (not found))
       (if (and
-        (not (= (array-ref present index) 0))
+        (array-ref present index)
         (compiler-reg-location-uses-register? (& (array-ref items index)) reg))
         (set! found true)
         unit)
@@ -9079,13 +9067,13 @@
   [location : (& CompilerRegLocation)]
   [index : i64]) : bool
   (let
-    [present : (__tl_dyn-array i64)
+    [present : (__tl_dyn-array bool)
       (compiler-reg-assignment-table-present assignments)]
     [items : (__tl_dyn-array CompilerRegLocation)
       (compiler-reg-assignment-table-items assignments)]
     (cond
       [(>= index (array-length present)) false]
-      [(= (owned_view.compiler-owned-element-view present index) 0)
+      [(not (array-ref present index))
         (compiler-reg-assignment-table-location-conflicts-from?
           assignments
           intervals
@@ -11318,10 +11306,10 @@
 (define (compiler-reg-assignment-table-empty?
   [assignments : CompilerRegAssignmentTable]) : bool
   (let
-    [present : (__tl_dyn-array i64)
+    [present : (__tl_dyn-array bool)
       (compiler-reg-assignment-table-present assignments)]
     (for [index (iterator.range 0 (array-length present))]
-      (unless (= (array-ref present index) 0) (return false)))
+      (when (array-ref present index) (return false)))
     true))
 
 (define (compiler-reg-copy-hints-add-move!
@@ -11571,7 +11559,7 @@
   [index : i64]
   [active : CompilerRegActiveSeq]) : CompilerRegActiveSeq
   (let
-    [present : (__tl_dyn-array i64)
+    [present : (__tl_dyn-array bool)
       (compiler-reg-assignment-table-present assignments)]
     [items : (__tl_dyn-array CompilerRegLocation)
       (compiler-reg-assignment-table-items assignments)]
@@ -11579,7 +11567,7 @@
       active
       (let
         [next : CompilerRegActiveSeq
-          (if (= (array-ref present index) 0)
+          (if (not (array-ref present index))
             active
             (match (owned_view.compiler-owned-element-view items index)
               [(Register reg)
@@ -14880,7 +14868,7 @@
   [ignore-var : i64]
   [location : (& CompilerRegLocation)]) : bool
   (let
-    [present : (__tl_dyn-array i64)
+    [present : (__tl_dyn-array bool)
       (compiler-reg-assignment-table-present assignments)]
     [items : (__tl_dyn-array CompilerRegLocation)
       (compiler-reg-assignment-table-items assignments)]
@@ -14888,8 +14876,7 @@
     [conflict : bool false]
     (while (and (< assigned-var (array-length present)) (not conflict))
       (if (and
-        (not
-          (= (owned_view.compiler-owned-element-view present assigned-var) 0))
+        (array-ref present assigned-var)
         (not (= assigned-var ignore-var))
         (compiler-reg-location-overlaps?
           (& (array-ref items assigned-var))
@@ -16465,7 +16452,8 @@
   [flags : (&mut flags (__tl_dyn-array bool))]
   [csr : (&mut csr (__tl_dyn-array bool))]) : i64
   (let
-    [pres : (__tl_dyn-array i64) (compiler-reg-assignment-table-present assign)]
+    [pres : (__tl_dyn-array bool)
+      (compiler-reg-assignment-table-present assign)]
     [items : (__tl_dyn-array CompilerRegLocation)
       (compiler-reg-assignment-table-items assign)]
     [n : i64
@@ -16475,7 +16463,7 @@
     [cnt : i64 0]
     (for [v (iterator.range 0 n)]
       (when
-        (!= (array-ref pres v) 0)
+        (array-ref pres v)
         (let
           [k : i64 (reg-ch-loc-kind abi (& (array-ref items v)))]
           (when
@@ -17838,10 +17826,10 @@
   (sc i64)
   (scores CompilerRegCallHoleScores)
   (hp CompilerRegCallHolePlan)
-  (a-pres (__tl_dyn-array i64))
+  (a-pres (__tl_dyn-array bool))
   (a-locs (__tl_dyn-array CompilerRegLocation))
   (def-p? bool)
-  (d-pres (__tl_dyn-array i64))
+  (d-pres (__tl_dyn-array bool))
   (d-locs (__tl_dyn-array CompilerRegLocation)))
 
 (define (reg-ch-f? [ch : (& ch CompilerRegCallHoleOcc)] [v : i64] [m : i64]) : bool
@@ -18416,7 +18404,7 @@
       [loc : CompilerRegLocation (reg-ch-loc-at (& ch.regs) ri si v)]
       (when
         (and (>= v 0) (< v (array-length ch.a-pres)))
-        (set! (array-ref ch.a-pres v) 1)
+        (set! (array-ref ch.a-pres v) true)
         (set! (array-ref ch.a-locs v) loc))
       (when
         ch.def-p?
@@ -18426,7 +18414,7 @@
             (or is-r? (>= ri 0))
             (when
               (and (>= v 0) (< v (array-length ch.d-pres)))
-              (set! (array-ref ch.d-pres v) 1)
+              (set! (array-ref ch.d-pres v) true)
               (set! (array-ref ch.d-locs v) (reg-ch-loc-at (& ch.regs) ri si v)))
             (when
               (and
@@ -18899,11 +18887,6 @@
         parents
         vars)]
     [fc : i64 (compiler-reg-abi-caller-saved-gp-mask)]
-    (compiler-reg-fill-i64-array (&mut ch.sel-of) -1)
-    (compiler-reg-fill-i64-array (&mut ch.c-head) -1)
-    (compiler-reg-fill-i64-array (&mut ch.c-next) -1)
-    (compiler-reg-fill-i64-array (&mut ch.c-home) -1)
-    (compiler-reg-fill-i64-array (&mut ch.m-head) -1)
     (for [j (iterator.range 0 ch.sc)]
       (set! (array-ref ch.sel-of (array-ref ch.sel j)) j))
     (for [bi (iterator.range 0 (ir.compiler-ir-block-seq-count seq))]
@@ -19000,7 +18983,7 @@
         (when
           (and
             (< v plen)
-            (!= (array-ref ch.a-pres v) 0)
+            (array-ref ch.a-pres v)
             (< (reg-ch-pri ch v) 0)
             (not (reg-ch-f? ch v 1))
             (not
@@ -19014,7 +18997,7 @@
     (for [v (iterator.range 0 vars)]
       (let
         [r : i64 (reg-ch-par parents v vars)]
-        [has? : bool (and (< v plen) (!= (array-ref ch.a-pres v) 0))]
+        [has? : bool (and (< v plen) (array-ref ch.a-pres v))]
         [pri : i64
           (if has?
             (reg-ch-pri ch v)
@@ -19288,15 +19271,15 @@
             0
             0
             (__tl_make-array i64 vars)
+            (compiler-reg-make-i64-filled vars -1)
+            (compiler-reg-make-i64-filled vars -1)
+            (compiler-reg-make-i64-filled vars -1)
             (__tl_make-array i64 vars)
-            (__tl_make-array i64 vars)
-            (__tl_make-array i64 vars)
-            (__tl_make-array i64 vars)
-            (__tl_make-array i64 vars)
+            (compiler-reg-make-i64-filled vars -1)
             (__tl_make-array bool sc)
             false
             (__tl_make-array i64 vars)
-            (__tl_make-array i64 vars)
+            (compiler-reg-make-i64-filled vars -1)
             (__tl_make-array i64 32)
             (__tl_make-array i64 32)
             0
@@ -20353,7 +20336,7 @@
   (benefit (__tl_dyn-array i64))
   (pf-mask (__tl_dyn-array i64))
   (is-param-root (__tl_dyn-array bool))
-  (a-pres (__tl_dyn-array i64))
+  (a-pres (__tl_dyn-array bool))
   (a-locs (__tl_dyn-array CompilerRegLocation))
   (resident-stamp (__tl_dyn-array i64))
   (resident-refs (__tl_dyn-array i64))
@@ -20764,7 +20747,7 @@
       (return
         (if (or
           (>= v (array-length st.a-pres))
-          (= (array-ref st.a-pres v) 0)
+          (not (array-ref st.a-pres v))
           (compiler-reg-call-hole-segs-span?
             segs
             (& prepared.xmm-call-points)
@@ -21359,7 +21342,7 @@
                       (>= dst 0)
                       (< dst st.vars)
                       (< dst (array-length st.a-pres))
-                      (= (array-ref st.a-pres dst) 0)
+                      (not (array-ref st.a-pres dst))
                       (= (array-ref st.resident-stamp dst) gen)
                       (> raw-w 0))
                       (let
@@ -21599,7 +21582,7 @@
     [segs (& (array-ref interval-index.segments v))]
     (when
       (< v (array-length st.a-pres))
-      (set! (array-ref st.a-pres v) 1)
+      (set! (array-ref st.a-pres v) true)
       (set! (array-ref st.a-locs v) (Register reg)))
     (set! (array-ref st.spilled v) false)
     (set! (array-ref st.taken v) true)
@@ -21629,7 +21612,7 @@
     (while (>= m 0)
       (when
         (< m plen)
-        (set! (array-ref st.a-pres m) 1)
+        (set! (array-ref st.a-pres m) true)
         (set! (array-ref st.a-locs m) (Register reg)))
       (set! (array-ref st.spilled m) false)
       (set! (array-ref st.taken m) true)
@@ -21973,10 +21956,7 @@
   [st : (& st CompilerRegLoopOcc)]
   [occ : (& occ CompilerRegGreedyOccupancy)]
   [v : i64]) : i64
-  (if (and
-    (>= v 0)
-    (< v (array-length st.a-pres))
-    (!= (array-ref st.a-pres v) 0))
+  (if (and (>= v 0) (< v (array-length st.a-pres)) (array-ref st.a-pres v))
     (match (& (array-ref st.a-locs v))
       [(Register r) (compiler-reg-greedy-pool-index occ r)]
       [_ -1])
@@ -22442,7 +22422,7 @@
                           (while (>= cm 0)
                             (when
                               (< cm plen)
-                              (set! (array-ref st.a-pres cm) 1)
+                              (set! (array-ref st.a-pres cm) true)
                               (set!
                                 (array-ref st.a-locs cm)
                                 (Spill (compiler-reg-stack-slot-offset cm))))
@@ -22465,7 +22445,7 @@
                           (while (>= cm 0)
                             (when
                               (< cm plen)
-                              (set! (array-ref st.a-pres cm) 1)
+                              (set! (array-ref st.a-pres cm) true)
                               (set! (array-ref st.a-locs cm) (Register rt-reg)))
                             (set! (array-ref st.taken cm) true)
                             (when (< cm nlen) (set! (array-ref no-ev cm) true))
@@ -22735,7 +22715,7 @@
                         (while (>= m 0)
                           (when
                             (< m plen)
-                            (set! (array-ref st.a-pres m) 1)
+                            (set! (array-ref st.a-pres m) true)
                             (set!
                               (array-ref st.a-locs m)
                               (Spill (compiler-reg-stack-slot-offset m))))
@@ -23710,7 +23690,7 @@
     (for [v (iterator.range 0 st.vars)]
       (let
         [c : i64 (array-ref vcls v)]
-        (if (and (< v plen) (!= (array-ref st.a-pres v) 0))
+        (if (and (< v plen) (array-ref st.a-pres v))
           (match (& (array-ref st.a-locs v))
             [(Register r)
               (let
@@ -23760,7 +23740,7 @@
           (if (>= temp-start 0)
             temp-start
             vars)]
-        [a-pres : (__tl_dyn-array i64)
+        [a-pres : (__tl_dyn-array bool)
           (compiler-reg-assignment-table-present assignments)]
         [a-locs : (__tl_dyn-array CompilerRegLocation)
           (compiler-reg-assignment-table-items assignments)]
@@ -23772,7 +23752,7 @@
               [ilen : i64 (array-length interval-index.starts)]
               [m : i64 0]
               (for [v (iterator.range 0 thr)]
-                (if (and (< v plen) (!= (array-ref a-pres v) 0))
+                (if (and (< v plen) (array-ref a-pres v))
                   (match (& (array-ref a-locs v))
                     [(Spill _)
                       (set!
@@ -24597,7 +24577,7 @@
     [ends : (__tl_dyn-array i64) interval-index.ends]
     [n : i64 (array-length starts)]
     [cand-total : i64 candidates.len]
-    [present : (__tl_dyn-array i64)
+    [present : (__tl_dyn-array bool)
       (compiler-reg-assignment-table-present assignments)]
     [loc-items : (__tl_dyn-array CompilerRegLocation)
       (compiler-reg-assignment-table-items assignments)]
@@ -24617,7 +24597,7 @@
             (>= v 0)
             (< v n)
             (< v present-len)
-            (!= (array-ref present v) 0)
+            (array-ref present v)
             (or (>= v ne-len) (not (array-ref no-evict v)))
             (match (& (array-ref loc-items v))
               [(Spill _) true]
@@ -24732,7 +24712,7 @@
                   (let
                     [buckets : (__tl_dyn-array CompilerRegCallRegionStatSeq)
                       (__tl_make-array CompilerRegCallRegionStatSeq an)]
-                    [present : (__tl_dyn-array i64)
+                    [present : (__tl_dyn-array bool)
                       (compiler-reg-assignment-table-present assignments)]
                     [items : (__tl_dyn-array CompilerRegLocation)
                       (compiler-reg-assignment-table-items assignments)]
@@ -24772,7 +24752,8 @@
                       n
                       (&mut buckets))
                     (for [idx (iterator.range 0 n)]
-                      (if (= (array-ref present idx) 1)
+                      (when
+                        (array-ref present idx)
                         (match (owned_view.compiler-owned-element-view
                           items
                           idx)
@@ -24802,8 +24783,7 @@
                                 (set! (array-ref occ-var occ-n) idx)
                                 (set! (array-ref occ-reg occ-n) pi)
                                 (+= occ-n 1)))]
-                          [_ unit])
-                        unit))
+                          [_ unit])))
                     (while (and (< ci cand-count) (> budget 0))
                       (let
                         [root : i64 (array-ref order ci)]
@@ -26320,10 +26300,11 @@
     [root-starts : (__tl_dyn-array i64) (compiler-reg-make-i64-filled n -1)]
     [root-ends : (__tl_dyn-array i64) (compiler-reg-make-i64-filled n -1)]
     [root-segs : (__tl_dyn-array CompilerRegIntervalSeq)
-      (__tl_make-array CompilerRegIntervalSeq n)]
-    [class-count : (__tl_dyn-array i64) (__tl_make-array i64 n)]
-    [seg-total : (__tl_dyn-array i64) (__tl_make-array i64 n)]
-    [seg-write : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+      (unsafe
+        (__tl_make-array-uninit CompilerRegIntervalSeq n))]
+    [class-count : (__tl_dyn-array i32) (__tl_make-array i32 n)]
+    [seg-total : (__tl_dyn-array i32) (__tl_make-array i32 n)]
+    [seg-write : (__tl_dyn-array i32) (__tl_make-array i32 n)]
     [reused : (__tl_dyn-array bool) (__tl_make-array bool n)]
     (for [v (iterator.range 0 n)]
       (let
@@ -26345,18 +26326,20 @@
             (when
               (> ve (array-ref root-ends rr))
               (set! (array-ref root-ends rr) ve))
-            (set! (array-ref class-count rr) (+ (array-ref class-count rr) 1))
+            (set!
+              (array-ref class-count rr)
+              (+ (array-ref class-count rr) (cast 1 : i32)))
             (when
               (< v orig-segs-len)
               (set!
                 (array-ref seg-total rr)
                 (+
                   (array-ref seg-total rr)
-                  (__tl-project-field (array-ref orig-segs v) len))))))))
+                  (cast (__tl-project-field (array-ref orig-segs v) len) : i32))))))))
     (for [v (iterator.range 0 n)]
       (let
-        [cc : i64 (array-ref class-count v)]
-        [st : i64 (array-ref seg-total v)]
+        [cc : i64 (cast (array-ref class-count v) : i64)]
+        [st : i64 (cast (array-ref seg-total v) : i64)]
         (cond
           [(<= st 0)
             (set! (array-ref root-segs v) (compiler-reg-interval-seq-empty))
@@ -26413,7 +26396,7 @@
               (when
                 (> src-len 0)
                 (let
-                  [dst-len : i64 (array-ref seg-write rr)]
+                  [dst-len : i64 (cast (array-ref seg-write rr) : i64)]
                   (for [k (iterator.range 0 src-len)]
                     (set!
                       (array-ref
@@ -26422,7 +26405,9 @@
                       (array-ref
                         (__tl-project-field (array-ref orig-segs v) slots)
                         k)))
-                  (set! (array-ref seg-write rr) (+ dst-len src-len)))))))))
+                  (set!
+                    (array-ref seg-write rr)
+                    (cast (+ dst-len src-len) : i32)))))))))
     ;; Same-value coalescing admits overlapping members. Sort each non-reused
     ;; class once, then form its non-overlapping union without filling genuine
     ;; holes.
@@ -26551,13 +26536,10 @@
             (if (and (>= r 0) (< r vars))
               r
               v)]
-          [present : (__tl_dyn-array i64)
+          [present : (__tl_dyn-array bool)
             (compiler-reg-assignment-table-present assignments)]
           (when
-            (and
-              (>= rr 0)
-              (< rr (array-length present))
-              (!= (array-ref present rr) 0))
+            (and (>= rr 0) (< rr (array-length present)) (array-ref present rr))
             (let
               [items : (__tl_dyn-array CompilerRegLocation)
                 (compiler-reg-assignment-table-items assignments)]
@@ -27155,7 +27137,7 @@
   [reg-arr : (& reg-arr (__tl_dyn-array i64))]
   [rcount : i64]) : CompilerRegGreedyOccupancy
   (let
-    [present : (__tl_dyn-array i64)
+    [present : (__tl_dyn-array bool)
       (compiler-reg-assignment-table-present assignments)]
     [items : (__tl_dyn-array CompilerRegLocation)
       (compiler-reg-assignment-table-items assignments)]
@@ -27203,12 +27185,12 @@
         (array-ref occupancy.live-union var)
         (compiler-reg-live-union-empty)))
     (for [var (iterator.range 0 n)]
-      (if (= (array-ref present var) 1)
+      (when
+        (array-ref present var)
         (compiler-reg-greedy-occupancy-record-location!
           (&mut occupancy)
           var
-          (& (array-ref items var)))
-        unit))
+          (& (array-ref items var)))))
     occupancy))
 
 (define (compiler-reg-greedy-assignment-register!
@@ -30818,7 +30800,7 @@
   [candidates : i64]
   [costs : (&mut costs (Array i64 16))]) : unit
   (let
-    [present : (__tl_dyn-array i64)
+    [present : (__tl_dyn-array bool)
       (compiler-reg-assignment-table-present assignments)]
     [items : (__tl_dyn-array CompilerRegLocation)
       (compiler-reg-assignment-table-items assignments)]
@@ -30840,9 +30822,7 @@
       (let
         [var : i64 (array-ref conflicts i)]
         (when
-          (and
-            (< var (array-length present))
-            (not (= (array-ref present var) 0)))
+          (and (< var (array-length present)) (array-ref present var))
           (match (& (array-ref items var))
             [(Register reg)
               (when
@@ -30895,7 +30875,7 @@
     [order : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
     [neg-starts : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
     [ends : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
-    [present : (__tl_dyn-array i64)
+    [present : (__tl_dyn-array bool)
       (compiler-reg-assignment-table-present assignments)]
     [items : (__tl_dyn-array CompilerRegLocation)
       (compiler-reg-assignment-table-items assignments)]
@@ -30907,7 +30887,7 @@
           (live.compiler-live-set-contains? group-vars var)
           (and
             (< var (array-length present))
-            (not (= (array-ref present var) 0))
+            (array-ref present var)
             (match (& (array-ref items var))
               [(Register reg)
                 (and (>= reg 0) (<= reg cabi.compiler-reg-id-r15))]
@@ -37021,17 +37001,17 @@
 ;; the old id must never shadow it.
 (define (compiler-reg-color-scatter-assignments
   [remap : (& (__tl_dyn-array i64))]
-  [present : (&mut present (__tl_dyn-array i64))]
+  [present : (&mut present (__tl_dyn-array bool))]
   [items : (&mut items (__tl_dyn-array CompilerRegLocation))]
   [assignments : CompilerRegAssignmentTable]) : unit
   (let
-    [source-present : (__tl_dyn-array i64)
+    [source-present : (__tl_dyn-array bool)
       (compiler-reg-assignment-table-present assignments)]
     [source-items : (__tl_dyn-array CompilerRegLocation)
       (compiler-reg-assignment-table-items assignments)]
     (for [var (iterator.range 0 (array-length source-present))]
-      (if (= (owned_view.compiler-owned-element-view source-present var) 0)
-        unit
+      (when
+        (array-ref source-present var)
         (let
           [location : CompilerRegLocation
             (owned_view.compiler-owned-element-view source-items var)]
@@ -37042,7 +37022,7 @@
                 [new-id : i64 (compiler-reg-remap-id remap var)]
                 (when
                   (and (>= new-id 0) (< new-id (array-length present)))
-                  (set! (array-ref present new-id) 1)
+                  (set! (array-ref present new-id) true)
                   (set! (array-ref items new-id) location)))]))))
     unit))
 
@@ -37058,9 +37038,10 @@
     (= (array-length group-off0) 0))
     (compiler-reg-assignment-table-empty)
     (let
-      [present : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+      [present : (__tl_dyn-array bool) (__tl_make-array bool vars)]
       [items : (__tl_dyn-array CompilerRegLocation)
-        (compiler-reg-make-location-filled vars (Spill 0))]
+        (unsafe
+          (__tl_make-array-uninit CompilerRegLocation vars))]
       (unless
         (compiler-reg-assignment-table-empty? assignments)
         (compiler-reg-color-scatter-assignments
@@ -37077,7 +37058,7 @@
               [new-id : i64 (compiler-reg-remap-id remap var)]
               (when
                 (and (>= new-id 0) (< new-id vars))
-                (set! (array-ref present new-id) 1)
+                (set! (array-ref present new-id) true)
                 (set!
                   (array-ref items new-id)
                   (SpillPair off0 (array-ref group-off1 var))))))))
@@ -40433,12 +40414,12 @@
   [assignments : CompilerRegAssignmentTable]
   [best : i64]) : i64
   (let
-    [present : (__tl_dyn-array i64)
+    [present : (__tl_dyn-array bool)
       (compiler-reg-assignment-table-present assignments)]
     [var : i64 (- (array-length present) 1)]
     (while (if (< var 0)
       false
-      (= (array-ref present var) 0))
+      (not (array-ref present var)))
       (-= var 1))
     (if (>= var best)
       (+ var 1)
@@ -41064,7 +41045,8 @@
   [start : i64]
   [end : i64]) : unit
   (let
-    [present : (__tl_dyn-array i64) (compiler-reg-assignment-table-present src)]
+    [present : (__tl_dyn-array bool)
+      (compiler-reg-assignment-table-present src)]
     [items : (__tl_dyn-array CompilerRegLocation)
       (compiler-reg-assignment-table-items src)]
     [plen : i64 (array-length present)]
@@ -41074,7 +41056,7 @@
         plen)]
     (for [v (iterator.range start hi)]
       (when
-        (!= (array-ref present v) 0)
+        (array-ref present v)
         (let
           [_ins : CompilerRegAssignmentTable
             (compiler-reg-assignment-table-insert
@@ -41102,8 +41084,8 @@
   [limit : i64]
   [var : i64]) : bool
   (let
-    [lp : (__tl_dyn-array i64) (compiler-reg-assignment-table-present left)]
-    [rp : (__tl_dyn-array i64) (compiler-reg-assignment-table-present right)]
+    [lp : (__tl_dyn-array bool) (compiler-reg-assignment-table-present left)]
+    [rp : (__tl_dyn-array bool) (compiler-reg-assignment-table-present right)]
     [li : (__tl_dyn-array CompilerRegLocation)
       (compiler-reg-assignment-table-items left)]
     [ri : (__tl_dyn-array CompilerRegLocation)
@@ -41113,8 +41095,8 @@
     [v : i64 var]
     (while (< v limit)
       (let
-        [lpres : bool (and (>= v 0) (< v llen) (!= (array-ref lp v) 0))]
-        [rpres : bool (and (>= v 0) (< v rlen) (!= (array-ref rp v) 0))]
+        [lpres : bool (and (>= v 0) (< v llen) (array-ref lp v))]
+        [rpres : bool (and (>= v 0) (< v rlen) (array-ref rp v))]
         (if (!= lpres rpres)
           (return false)
           (when

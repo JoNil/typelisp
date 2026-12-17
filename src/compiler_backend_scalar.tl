@@ -106,15 +106,15 @@
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [mask : i64]) : i64
   (let
-    [present : (__tl_dyn-array i64)
+    [present : (__tl_dyn-array bool)
       (compiler_regalloc.compiler-reg-assignment-table-present assignments)]
     [items : (__tl_dyn-array compiler_regalloc.CompilerRegLocation)
       (compiler_regalloc.compiler-reg-assignment-table-items assignments)]
     [index : i64 0]
     [out : i64 mask]
     (while (< index (array-length present))
-      (if (= (array-ref present index) 0)
-        unit
+      (when
+        (array-ref present index)
         (set!
           out
           (bit-or
