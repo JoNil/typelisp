@@ -3505,6 +3505,57 @@
             "target/exp/c293/layout_txt.bin")
           "rotated-loop MIR binary exit code must match legacy")))))
 
+(test
+  mir-block-layout-keeps-probe-loops-unrotated
+  ;; `probe` leaves from its header on the slot that header loads, so it
+  ;; often stops before its back edge: it keeps that one backward `jmp`
+  ;; instead of paying a `jmp` into a rotated loop on every entry.
+  (let
+    [src
+      "(define (probe [xs : (& (Array i64 8))] [h : i64]) (:cold) : i64
+  (let [i : i64 (bit-and h 7)]
+    (while (!= (array-ref (deref xs) i) 0)
+      (set! i (bit-and (+ i 1) 7)))
+    i))
+(define (main) : i64
+  (let [xs : (Array i64 8) (array 5 3 0 1 7 2 8 4)]
+    (probe (& xs) 6)))
+"]
+    (match (backend.compiler-backend-lower-source-for-target
+      (string.copy src)
+      (be_state.CompilerBackendTarget.Linux))
+      [(Ok prog spans owner)
+        (match (opt.optimize-program-with-spans-and-level (& prog) spans 1)
+          [(Program opt-prog opt-spans)
+            (let
+              [pools (ast.ast-node-pool-reader-context-current)]
+              [ps (profile_state.compiler-profile-state-new)]
+              [bst
+                (be_state.compiler-backend-state-new
+                  (ci.intern-compat-state-capture-active))]
+              (be_state.compiler-backend-state-set-opt-level! bst 1)
+              (let
+                [u
+                  (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+                    bst
+                    pools
+                    opt-prog
+                    (be_state.CompilerBackendTarget.Linux)
+                    (be_state.CompilerBackendMode.Scalar)
+                    opt-spans
+                    true
+                    false
+                    ps)
+                    [(Ok u) u]
+                    [(Err _) (io.panic "probe mir emit failed")])]
+                [e : MirBackEdges (unit-back-edges (& u) "probe")]
+                (test.assert-true e.found "probe must emit via -O1 MIR")
+                (test.assert-i64-eq e.jmp 1 "the probe loop keeps its back jmp")
+                (test.assert-i64-eq e.jcc 0 "the probe loop has no back jcc")
+                (lower.compiler-lower-arena-state-release!
+                  (lower.compiler-lower-state-arenas owner))))])]
+      [(Err diag) (io.panic (deref diag).message)])))
+
 ;; Loops of `src` after loop inversion (-O2 IR), each emitted through -O1 MIR
 ;; for `target`: a back edge with Phi moves branches to a copy block laid
 ;; out just before its header, which falls into it, instead of to a copy at

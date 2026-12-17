@@ -9348,8 +9348,11 @@
 ;; after the run, else the last one): the latch falls into the header and
 ;; the back edge is X's `jcc`, for one `jmp` per loop entry instead of one
 ;; per iteration (LLVM `rotateLoop`; the legacy
-;; `compiler-backend-placement-rotate!`). Last, a loop that another branch
-;; jumps past moves out of line (`out-of-line-loops!`). Phi
+;; `compiler-backend-placement-rotate!`). A loop whose header can leave on a
+;; slot it loads there (a hash probe) stays as is: such a search often stops
+;; at its first probe, before any back edge, so the entry `jmp` costs more
+;; than it saves. Last, a loop that another branch jumps past moves out of
+;; line (`out-of-line-loops!`). Phi
 ;; edges, trampolines and branch inversion all follow from MIR block ids, so
 ;; they need nothing here. A block without a terminator falls into its IR
 ;; successor: such a function keeps IR order. A block ending in a `never`
@@ -9426,6 +9429,34 @@
   (match (& (array-ref seq.slots bi))
     [(Block _ instrs) instrs]))
 
+;; Whether the branch ending `instrs` tests a value they load through an
+;; address they compute.
+(define (probe-test? [instrs : (& ir.CompilerIrInstrSeq)]) : bool
+  (let
+    [c : i64
+      (match (& (array-ref instrs.slots (- instrs.len 1)))
+        [(Branch (Var c) _ _) c]
+        [_ -1])]
+    [ga : i64 -1]
+    [ld : i64 -1]
+    (for [k (it.range 0 instrs.len)]
+      (match (& (array-ref instrs.slots k))
+        [(Gep d _ _ _) (set! ga d)]
+        [(Load d (Var a) _) (when (= a ga) (set! ld d))]
+        [(BinOp d _ l r _)
+          (when
+            (= d c)
+            (return
+              (or
+                (match l
+                  [(Var v) (= v ld)]
+                  [_ false])
+                (match r
+                  [(Var v) (= v ld)]
+                  [_ false]))))]
+        [_ unit]))
+    false))
+
 ;; Rotate the loop headed by `h` (see the block layout note).
 (define (rotate-loop!
   [nest : (& regalloc.CompilerRegLoopNest)]
@@ -9463,6 +9494,9 @@
             (blk-instrs seq (array-ref order p))
             (array-ref order (+ p 1))
             gen)]
+        (when
+          (and (= p lo) (>= e 0) (probe-test? (blk-instrs seq h)))
+          (return unit))
         (when
           (and (>= e 0) (or (< x lo) (!= ex after) (= e after)))
           (set! x p)
