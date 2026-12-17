@@ -109,6 +109,19 @@
 (define (load-entry [dir : (& str)] [key : (& str)]) : profile_store.LoadResult
   (profile_store.load dir (& driver) "dyn-nonpie" key))
 
+;: Why the entry under `key` cannot be reused, as the build checks it:
+;: "loaded" when it loads and every file it seals still matches.
+(define (reuse-why [dir : (& str)] [key : (& str)]) : String
+  (match (load-entry dir key)
+    [(Stale why) why]
+    [(Loaded stored)
+      (let
+        [stale : String
+          (profile_store.stale-file (& stored.profile) (& stored.bindings))]
+        (if (string.eq (& stale) "")
+          (string.copy "loaded")
+          stale))]))
+
 (define (head [dir : (& str)]) : String
   (profile_store.head-path dir (& driver) "dyn-nonpie"))
 
@@ -453,15 +466,7 @@
     (+=
       failures
       (check
-        (string.eq
-          (&
-            (stale-why
-              (profile_store.load-revalidated
-                dir
-                (& driver)
-                "dyn-nonpie"
-                "key one")))
-          "loaded")
+        (string.eq (& (reuse-why dir "key one")) "loaded")
         "every sealed file matches"))
     (+=
       failures
@@ -488,16 +493,7 @@
     (+=
       failures
       (check
-        (string.is-string-prefix-at
-          (&
-            (stale-why
-              (profile_store.load-revalidated
-                dir
-                (& driver)
-                "dyn-nonpie"
-                "key one")))
-          "sealed file changed: "
-          0)
+        (string.is-string-prefix-at (& (reuse-why dir "key one")) "row " 0)
         "a changed sealed file is stale for reuse"))
     (+=
       failures
@@ -606,15 +602,7 @@
     (+=
       failures
       (check
-        (string.eq
-          (&
-            (stale-why
-              (profile_store.load-revalidated
-                dir
-                (& driver)
-                "dyn-nonpie"
-                "key two")))
-          "loaded")
+        (string.eq (& (reuse-why dir "key two")) "loaded")
         "the rewritten record loads"))
     failures))
 

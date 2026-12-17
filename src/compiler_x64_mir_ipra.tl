@@ -381,26 +381,24 @@
   [me : i64]
   [mlen : i64]
   [b0 : i64]) : bool
-  (cond
-    [(and (= b0 99) (= mlen 4))
-      (and (pfx? d ms me "cmp") (size-suf? (b-at d (+ ms 3))))]
-    [(= b0 116)
-      (and (= mlen 5) (pfx? d ms me "test") (size-suf? (b-at d (+ ms 4))))]
-    [(or (= b0 97) (= b0 100) (= b0 107) (= b0 111) (= b0 120)) false]
-    [(or
-        (and (= b0 108) (= mlen 4))
-        (and (= b0 112) (= mlen 4))
-        (and (= b0 115) (or (= mlen 4) (= mlen 5))))
-      false]
-    [else
-      (or
-        (mlist?
-          d
-          ms
-          me
-          "ret pushq nop retq pushl pushw nopl nopw leave leaveq lfence sfence std cld comiss comisd pause ptest ud2 ucomiss ucomisd bt btw btl btq mfence int3 endbr64 vzeroupper vucomiss vucomisd vcomiss vcomisd vptest"
-          false)
-        (and (= b0 112) (pfx? d ms me "prefetch")))]))
+  (or
+    (and
+      (= b0 99)
+      (= mlen 4)
+      (pfx? d ms me "cmp")
+      (size-suf? (b-at d (+ ms 3))))
+    (and
+      (= b0 116)
+      (= mlen 5)
+      (pfx? d ms me "test")
+      (size-suf? (b-at d (+ ms 4))))
+    (mlist?
+      d
+      ms
+      me
+      "ret pushq nop retq pushl pushw nopl nopw leave leaveq lfence sfence std cld comiss comisd pause ptest ud2 ucomiss ucomisd bt btw btl btq mfence int3 endbr64 vzeroupper vucomiss vucomisd vcomiss vcomisd vptest"
+      false)
+    (and (= b0 112) (pfx? d ms me "prefetch"))))
 
 ;; Write-last allowlist: O(1) hot scalar fast paths; compact tables for cold SIMD/AVX/system ops.
 ;; (`mov*` is handled directly in `fold-decoded-instr!`.)
@@ -411,45 +409,19 @@
   [mlen : i64]
   [b0 : i64]) : bool
   (cond
-    [(= b0 97)
-      (and
-        (>= mlen 3)
-        (let
-          [b1 : i64 (b-at d (+ ms 1))]
-          [b2 : i64 (b-at d (+ ms 2))]
-          (or
-            (and (= b1 100) (or (= b2 100) (= b2 99)))
-            (and (= b1 110) (= b2 100))
-            (and (= b1 101) (= b2 115)))))]
+    [(= b0 97) (mlist? d ms me "add adc and aes" true)]
     [(= b0 115)
-      (and
-        (>= mlen 3)
-        (let
-          [b1 : i64 (b-at d (+ ms 1))]
-          [b2 : i64 (b-at d (+ ms 2))]
-          (or
-            (and (= b1 117) (= b2 98))
-            (and (= b1 104) (or (= b2 108) (= b2 114)))
-            (and (= b1 97) (or (= b2 108) (= b2 114)))
-            (and (= b1 101) (= b2 116))
-            (mlist? d ms me "sbb sqrt shuf sha" true))))]
-    [(= b0 108) (or (pfx? d ms me "lea") (pfx? d ms me "lzcnt"))]
+      (mlist? d ms me "sub shl shr sal sar set sbb sqrt shuf sha" true)]
+    [(= b0 108) (mlist? d ms me "lea lzcnt" true)]
     [(= b0 120) (pfx? d ms me "xor")]
     [(= b0 111) (pfx? d ms me "or")]
     [(= b0 99)
       (or
-        (pfx? d ms me "cmov")
-        (pfx? d ms me "cvt")
+        (mlist? d ms me "cmov cvt" true)
         (mlist? d ms me "cmpss cmpsd cmpps cmppd" false))]
     [(= b0 112)
       (or
-        (and
-          (= mlen 4)
-          (pfx? d ms me "pop")
-          (let
-            [b3 : i64 (b-at d (+ ms 3))]
-            (or (= b3 113) (= b3 108) (= b3 119))))
-        (mlist? d ms me "psadbw pclmulqdq" false)
+        (mlist? d ms me "popq popl popw psadbw pclmulqdq" false)
         (mlist?
           d
           ms

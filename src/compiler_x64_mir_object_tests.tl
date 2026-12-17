@@ -1671,7 +1671,7 @@ entry_fn:
     (mir_obj.mir-fn-builder-commit! sink name false false 1 (& b))))
 
 (test
-  mir-shrink-shares-warm-tails-inside-a-function
+  mir-shrink-shares-only-whole-jumped-warm-blocks
   (for [mode (iterator.range 0 6)]
     (let
       [coff? : bool (= (% mode 2) 1)]
@@ -1697,22 +1697,9 @@ entry_fn:
         [want : (Array i64 96) (make-array i64 96)]
         (for [k (iterator.range 0 96)]
           (set! (array-ref want k) -1))
-        ;; A whole block only jumps enter; 13 bytes; a whole epilogue.
+        ;; A whole block only jumps enter. A suffix that code runs on into
+        ;; stays: a jump to it is one more instruction to run.
         (set! (array-ref want 5) 3)
-        (set! (array-ref want 12) 2)
-        (set! (array-ref want 53) 31)
-        (if coff?
-          ;; Under the prologue's unwind row, past its block, and never
-          ;; into or out of an epilogue.
-          (set! (array-ref want 27) 23)
-          (begin
-            (set! (array-ref want 19) 2)
-            (set! (array-ref want 23) 2)
-            (set! (array-ref want 27) 2)
-            (set! (array-ref want 43) 32)
-            (set! (array-ref want 65) 32)
-            (set! (array-ref want 76) 64)
-            (set! (array-ref want 87) 32)))
         (for [f (iterator.range 0 2)]
           (let
             [start : i64 (array-ref ou.fn-units.slots f).instr-start]
@@ -2502,3 +2489,55 @@ fb:
               (& (array-ref u.fn-units.slots 0)))
             0
             "unsafe instruction vetoes the entire prefix"))))))
+
+;; A `jmp` to a later block that the code after it starts emits nothing, also
+;; past blocks that hold only such a `jmp`: block 0's `jmp` past block 1's to
+;; block 3 goes with it, while block 3's `jmp` past block 4's code stays.
+(test
+  mir-object-drops-jumps-past-jumps-that-land
+  (for [coff? (array false true)]
+    (let
+      [sink (mir_obj.mir-data-sink-new coff? false)]
+      [b (mir_obj.mir-fn-builder-new)]
+      (for [k (iterator.range 0 6)]
+        (mir_obj.mir-fn-builder-begin-block! (&mut b))
+        (when
+          (or (= k 0) (= k 3) (= k 4))
+          (tail-test-push! (&mut b) mir_obj.mir-op-mov-ri 3 (+ k 1)))
+        (cond
+          [(< k 2) (tail-test-push! (&mut b) mir_obj.mir-op-jmp 0 3)]
+          [(= k 3) (tail-test-push! (&mut b) mir_obj.mir-op-jmp 0 5)]
+          [(>= k 4) (tail-test-push! (&mut b) mir_obj.mir-op-ret 0 0)]
+          [else unit]))
+      (mir_obj.mir-fn-builder-commit! sink "fa" false false 1 (& b))
+      (let
+        [ou (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+        [obj (unwrap-object (mir_obj.mir-object-unit-assemble (& ou) false))]
+        (test.assert-true
+          (string.contains
+            (& obj.bytes)
+            (&
+              (bytes-string
+                (&
+                  (array
+                    0xbb
+                    1
+                    0
+                    0
+                    0
+                    0xbb
+                    4
+                    0
+                    0
+                    0
+                    0xeb
+                    6
+                    0xbb
+                    5
+                    0
+                    0
+                    0
+                    0xc3
+                    0xc3
+                    -1)))))
+          "only the jump past code stays")))))

@@ -26707,6 +26707,7 @@ entry:
       features
       false
       false
+      false
       true)))
 
 (define (compiler-backend-runtime-global-inventory-target-ok?
@@ -49163,6 +49164,7 @@ user_fn:
             false
             backtrace
             63)
+          false
           false
           false
           false))]

@@ -11,6 +11,51 @@
 (import stdlib.test)
 
 (test
+  compiler-x64-template-compact-alloc
+  (let
+    [speed (catalog.compiler-x64-template-registry-gate (LinuxRuntimeAlloc))]
+    (test.assert-i64-eq
+      speed.expected-rendered-size
+      11789
+      "full allocator size")
+    (test.assert-i64-eq
+      speed.expected-rendered-hash
+      1350704256
+      "full allocator hash")
+    ;; Each render checks its complete payload against the selected identity.
+    (for [mode (iterator.range 0 8)]
+      (let
+        [features
+          (runtime_common.CompilerBackendRuntimeFeatures
+            true
+            true
+            true
+            (= mode 3)
+            (= mode 4)
+            false
+            (= mode 5)
+            (= mode 6)
+            (if (= mode 7)
+              95
+              31))]
+        [body
+          (runtime_linux.compiler-backend-runtime-functions-for-executable
+            (& features)
+            (!= mode 1)
+            (!= mode 2))]
+        (test.assert-true
+          (and
+            (=
+              (string.contains
+                (& body)
+                "tl_alloc_zeroed:\n    pushq %rdi\n    call tl_alloc\n")
+              (= mode 0))
+            (=
+              (string.contains (& body) ".L_tl_alloc_zeroed_bulk:")
+              (!= mode 0)))
+          "only ordinary closed size builds share the allocator")))))
+
+(test
   compiler-x64-template-arena-sanitizer-variants
   (let
     [mode : i64 0]
@@ -153,7 +198,7 @@
         (catalog.compiler-x64-template-catalog-row-end "811039507\r\nnext" 0)
         9
         "catalog row end excludes a Windows checkout carriage return")
-      (while (and events-valid (< at 71))
+      (while (and events-valid (< at 72))
         (let
           [id : x64.CompilerX64ExecutableTemplateId
             (unsafe
@@ -216,7 +261,7 @@
               [(Err _) (set! events-valid false)])
             (+= event-at 1))
           (+= at 1)))
-      (test.assert-i64-eq at 71 "closed executable-template row count")
+      (test.assert-i64-eq at 72 "closed executable-template row count")
       (test.assert-i64-eq
         reset-variants
         16
@@ -225,15 +270,15 @@
       ;; (B and R), adding two events and four transcript bytes per variant.
       (test.assert-i64-eq
         event-count
-        4507
+        4620
         "reviewed ordered control/frame event count")
       (test.assert-i64-eq
         event-bytes
-        26071
+        26420
         "reviewed event-transcript byte count")
       (test.assert-i64-eq
         pinned-payloads
-        67
+        68
         "fixed assembly payloads are pinned")
       (test.assert-i64-eq
         unpinned-assembly

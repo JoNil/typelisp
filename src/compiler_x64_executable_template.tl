@@ -81,7 +81,8 @@
   (WindowsRuntimeRegionResetProfileSanitize)
   (WindowsRuntimeRegionResetProfileDebugSanitize)
   (WindowsRuntimeLibcShimDebug)
-  (WindowsRuntimeLibcShimStartupProfileDebug))
+  (WindowsRuntimeLibcShimStartupProfileDebug)
+  (LinuxRuntimeAllocSize))
 
 (defenum CompilerX64TemplateTarget
   (AnyX64)

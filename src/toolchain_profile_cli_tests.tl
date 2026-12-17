@@ -3,12 +3,14 @@
 (import native_link_manifest_types as n)
 (import native_link_manifest_core as core)
 (import native_link_manifest_codec as codec)
+(import toolchain_profile_cli as cli)
 (import toolchain_profile_store as store)
 (import toolchain_profile_store_tests as store_fixture)
 (import toolchain_profile_show as show)
 (import toolchain_profile_revalidate as rv)
 (import toolchain_profile_linux_import as li)
 (import tests.toolchain_profile_linux_import_tests as linux-fixture)
+(import toolchain_profile_windows_discovery as windows)
 (import toolchain_profile_windows_import_core as wi)
 (import toolchain_profile_windows_import_tests as fixture)
 (import stdlib.clone)
@@ -18,6 +20,8 @@
 (import stdlib.string)
 (import stdlib.str_cat)
 (import stdlib.test)
+(import stdlib.vector)
+(import (vector.vector String) as svec)
 
 (define (check-record
   [profile : (& n.NativeToolchainProfile)]
@@ -350,3 +354,58 @@
                   "unknown profile mode"))]
             [_ (io.panic "missing CRT profile")]))]
       [_ (io.panic "cannot import CRT fixture")])))
+
+;: The fake Windows import with its roots beneath `prefix`.
+(define (windows-import [prefix : String]) : windows.WindowsImport
+  (let
+    [req (fixture.request true)]
+    [bound (fixture.binding (& req) prefix)]
+    [outcome (wi.import-request (& req) (& bound) true)]
+    (windows.WindowsImport req bound outcome)))
+
+;: Every head of the store `dir`, as the commands observe them.
+(define (heads [dir : (& str)]) : String
+  (let
+    [observed (store.observe dir)]
+    [out : String ""]
+    (for [i (iterator.range 0 (svec.len (& observed.heads)))]
+      (set!
+        out
+        (str_cat.str-cat
+          out
+          (svec.get (& observed.names) i "")
+          "="
+          (svec.get (& observed.heads) i "")
+          " ")))
+    out))
+
+;; A command observes the store's heads when it starts. An import committed
+;; while it still discovers is a conflict: the store step changes nothing.
+(test
+  toolchain-store-conflicts-with-commit-during-discovery
+  (let
+    [dir (store_fixture.temp-store)]
+    [value (windows-import (cfg windows "C:/sdk/" "/sdk/"))]
+    [concurrent (windows-import (cfg windows "C:/moved/" "/moved/"))]
+    [observed (store.observe (& dir))]
+    (test.assert-true
+      (cli.store-windows (& concurrent) (& dir) (& (store.observe (& dir))))
+      "the import committed during discovery")
+    (let
+      [committed (heads (& dir))]
+      [generations (store_fixture.listing (& (store.generations-dir (& dir))))]
+      (test.assert-true
+        (not (cli.store-windows (& value) (& dir) (& observed)))
+        "the command's own import conflicts")
+      (test.assert-true
+        (string.eq (& (heads (& dir))) (& committed))
+        "every head stays")
+      (test.assert-true
+        (string.eq
+          (& (store_fixture.listing (& (store.generations-dir (& dir)))))
+          (& generations))
+        "no generation is added")
+      (test.assert-true
+        (cli.store-windows (& value) (& dir) (& (store.observe (& dir))))
+        "a fresh observation stores"))
+    (store_fixture.remove-tree (& dir))))

@@ -541,16 +541,22 @@
       (comptime (size-of (type String)))
       (comptime (size-of (type InternSlotId))))))
 
-;; 1024 sets x 2 ways x 32 B = 64 KiB (one cache line per set).
+;; 4096 sets x 2 ways x 32 B = 256 KiB (one cache line per set).
+(defmacro (intern-structural-pair-fast-cache-sets) : i64
+  `4096)
+
 (define (intern-structural-pair-fast-cache-capacity) : i64
-  2048)
+  (* (intern-structural-pair-fast-cache-sets) 2))
 
 (define (intern-structural-pair-fast-cache-words) : i64
   (* (intern-structural-pair-fast-cache-capacity) 4))
 
-;; 1024 slots x 32 B = 32 KiB.
+;; 4096 slots x 32 B = 128 KiB.
+(defmacro (intern-structural-triple-fast-cache-sets) : i64
+  `4096)
+
 (define (intern-structural-triple-fast-cache-capacity) : i64
-  1024)
+  (intern-structural-triple-fast-cache-sets))
 
 (define (intern-structural-triple-fast-cache-words) : i64
   (* (intern-structural-triple-fast-cache-capacity) 4))
@@ -919,13 +925,16 @@
 (defmacro (intern-structural-pair-hash [left : Expr] [right : Expr]) : i64
   `(bit-xor ,right (* ,left 6364136223846793005)))
 
-(defmacro (intern-structural-fast-cache-slot [mix : Expr]) : i64
-  `(cast (shr (cast (* ,mix -7046029254386353131) : u64) 54) : i64))
+(defmacro (intern-structural-fast-cache-slot [mix : Expr] [sets : Expr]) : i64
+  `(bit-and
+    (cast (shr (cast (* ,mix -7046029254386353131) : u64) 32) : i64)
+    (- ,sets 1)))
 
 (defmacro (intern-structural-pair-fast-cache-base [left : Expr] [right : Expr]) : i64
   `(shl
     (intern-structural-fast-cache-slot
-      (intern-structural-pair-hash ,left ,right))
+      (intern-structural-pair-hash ,left ,right)
+      (intern-structural-pair-fast-cache-sets))
     3))
 
 (defmacro (intern-structural-triple-fast-cache-base
@@ -936,7 +945,8 @@
     (intern-structural-fast-cache-slot
       (bit-xor
         (intern-structural-pair-hash ,left ,middle)
-        (bit-xor ,right (* ,middle 1442695040888963407))))
+        (bit-xor ,right (* ,middle 1442695040888963407)))
+      (intern-structural-triple-fast-cache-sets))
     2))
 
 (defmacro (intern-structural-ensure-fast-cache!

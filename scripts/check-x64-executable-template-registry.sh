@@ -38,9 +38,9 @@ count_matches 21 '\.globl' src/compiler_backend_runtime_common.tl
 count_matches 34 '(^|[^[:alnum:]_])ret([^[:alnum:]_]|$)' src/compiler_backend_runtime_common.tl
 count_matches 3 '(^|[^[:alnum:]_])call([^[:alnum:]_]|$)' src/compiler_backend_runtime_common.tl
 count_matches 8 '(^|[^[:alnum:]_])jmp([^[:alnum:]_]|$)' src/compiler_backend_runtime_common.tl
-count_matches 32 '\.globl' src/compiler_backend_runtime_linux.tl
-count_matches 33 '(^|[^[:alnum:]_])ret([^[:alnum:]_]|$)' src/compiler_backend_runtime_linux.tl
-count_matches 9 '(^|[^[:alnum:]_])call([^[:alnum:]_]|$)' src/compiler_backend_runtime_linux.tl
+count_matches 33 '\.globl' src/compiler_backend_runtime_linux.tl
+count_matches 34 '(^|[^[:alnum:]_])ret([^[:alnum:]_]|$)' src/compiler_backend_runtime_linux.tl
+count_matches 10 '(^|[^[:alnum:]_])call([^[:alnum:]_]|$)' src/compiler_backend_runtime_linux.tl
 count_matches 11 '(^|[^[:alnum:]_])jmp([^[:alnum:]_]|$)' src/compiler_backend_runtime_linux.tl
 count_matches 24 '\.globl' src/compiler_backend_runtime_windows.tl
 count_matches 37 '(^|[^[:alnum:]_])ret([^[:alnum:]_]|$)' src/compiler_backend_runtime_windows.tl
@@ -84,7 +84,7 @@ if ! awk -F '\t' '
         render["0:Assembly"] = 1
         contribution["0:RuntimeFunctions"] = contribution["1:Startup"] = contribution["2:TlciBridge"] = contribution["3:ExternalFiberCallback"] = contribution["4:ExternalExceptionCallback"] = contribution["5:MixedRuntimeBundle"] = 1
         terminal["0:FallsThrough"] = terminal["1:Returns"] = terminal["2:TailTransfers"] = terminal["3:TerminatesProcess"] = terminal["4:SuspendsOrTerminates"] = terminal["5:ReturnsOrTerminates"] = terminal["6:Mixed"] = terminal["7:Unknown"] = 1
-        feature["0:Always"] = feature["1:Alloc"] = feature["2:RegionMark"] = feature["3:RegionReset"] = feature["4:Profile"] = feature["5:StartupProfile"] = feature["6:TlciMacroEntry"] = feature["7:Backtrace"] = feature["8:ArenaDebug"] = feature["9:ProfileArenaDebug"] = feature["10:AllocProfile"] = feature["11:AllocArenaDebug"] = feature["12:AllocProfileArenaDebug"] = feature["13:RegionResetProfile"] = feature["14:RegionResetArenaDebug"] = feature["15:RegionResetProfileArenaDebug"] = feature["16:NativeEntryStartupProfile"] = feature["17:NativeEntryBacktrace"] = feature["18:NativeEntry"] = feature["19:Memchr"] = feature["20:TlciImage"] = feature["21:CopyFwd"] = feature["22:Copy8Fwd"] = feature["23:MemFill8"] = feature["24:GlobalAlloc"] = feature["25:ArenaSanitizer"] = feature["26:StartupProfileArenaDebug"] = 1
+        feature["0:Always"] = feature["1:Alloc"] = feature["2:RegionMark"] = feature["3:RegionReset"] = feature["4:Profile"] = feature["5:StartupProfile"] = feature["6:TlciMacroEntry"] = feature["7:Backtrace"] = feature["8:ArenaDebug"] = feature["9:ProfileArenaDebug"] = feature["10:AllocProfile"] = feature["11:AllocArenaDebug"] = feature["12:AllocProfileArenaDebug"] = feature["13:RegionResetProfile"] = feature["14:RegionResetArenaDebug"] = feature["15:RegionResetProfileArenaDebug"] = feature["16:NativeEntryStartupProfile"] = feature["17:NativeEntryBacktrace"] = feature["18:NativeEntry"] = feature["19:Memchr"] = feature["20:TlciImage"] = feature["21:CopyFwd"] = feature["22:Copy8Fwd"] = feature["23:MemFill8"] = feature["24:GlobalAlloc"] = feature["25:ArenaSanitizer"] = feature["26:StartupProfileArenaDebug"] = feature["27:AllocSize"] = 1
     }
     NR == 1 { next }
     NF != 16 { exit 1 }
@@ -94,9 +94,9 @@ if ! awk -F '\t' '
     $14 !~ /^[0-9]+$/ || $15 !~ /^-?[0-9]+$/ || $16 !~ /^-?[0-9]+$/ { exit 1 }
     seen_variant[$1]++ { exit 1 }
     seen_name[$2]++ { exit 1 }
-    END { if (NR != 72) exit 1 }
+    END { if (NR != 73) exit 1 }
 ' "$CATALOG_DATA"; then
-    fail "catalog data must contain 71 unique, typed 16-field rows"
+    fail "catalog data must contain 72 unique, typed 16-field rows"
 fi
 
 # Nullary enum tags are 0-based in declaration order (SPEC 3.5.1). Keep the
@@ -114,4 +114,4 @@ ENUM_VARIANTS=$(sed -n \
 count_matches 5 '^[[:space:]]+\.seh_proc (_tl_start|\.L_tl_main_fiber|\.L_tl_stack_overflow_filter|tl_tlci_call_(image|macro)_entry)$' src/compiler_backend_runtime_windows.tl
 count_matches 0 '^[[:space:]]+\.section \.rsrc,' src/compiler_backend_runtime_windows.tl
 
-echo "check-x64-executable-template-registry: 71 assembly variants covered"
+echo "check-x64-executable-template-registry: 72 assembly variants covered"

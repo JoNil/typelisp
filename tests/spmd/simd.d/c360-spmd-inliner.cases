@@ -1,0 +1,525 @@
+# SPMD helper inlining hygiene, literal parameter types, match arms, param-less
+# helpers, and nested splice capture (#11742, #11789, #11947, #12035).
+target -
+opt 0 1 2 s
+mode scalar sse2 avx2 avx512
+
+# --- #11742: free names in spliced helpers keep the helper's declarations ---
+
+file c360_free_helper.tl
+(define bias : i64 41)
+(define i : i64 41)
+(define (add-bias [x : i64]) : i64 (+ x bias))
+(define (add-i [x : i64]) : i64 (+ x i))
+(define (large [x : i64]) : i64 (+ x (- (+ (- (+ (- (+ x 41) x) 1) 1) 3) 3)))
+(define (outer [x : i64]) : i64 (large x))
+end-file
+
+file c360_free_global.tl
+(import c360_free_helper)
+(define bias : i64 70)
+(define (fill [out : (&mut out (__tl_dyn-array i64))]) : unit
+  (foreach ([i : i64 0 8]) (set! (array-ref out i) (c360_free_helper.add-bias i))))
+(define (main) : i64
+  (let [out : (__tl_dyn-array i64) (__tl_make-array i64 8)] (fill (&mut out)) (array-ref out 1)))
+end-file
+
+file c360_free_unbound.tl
+(import c360_free_helper)
+(define (fill [out : (&mut out (__tl_dyn-array i64))]) : unit
+  (foreach ([i : i64 0 8]) (set! (array-ref out i) (c360_free_helper.add-bias i))))
+(define (main) : i64
+  (let [out : (__tl_dyn-array i64) (__tl_make-array i64 8)] (fill (&mut out)) (array-ref out 1)))
+end-file
+
+file c360_free_index.tl
+(import c360_free_helper)
+(define (fill [out : (&mut out (__tl_dyn-array i64))]) : unit
+  (foreach ([i : i64 0 8]) (set! (array-ref out i) (c360_free_helper.add-i i))))
+(define (main) : i64
+  (let [out : (__tl_dyn-array i64) (__tl_make-array i64 8)] (fill (&mut out)) (array-ref out 1)))
+end-file
+
+file c360_free_mid.tl
+(import c360_free_helper)
+(define (large [x : i64]) : i64 (* x 7))
+(define (fill [out : (&mut out (__tl_dyn-array i64))]) : unit
+  (foreach ([i : i64 0 8]) (when (> i 0) (set! (array-ref out i) (c360_free_helper.outer i)))))
+end-file
+
+file c360_free_masked.tl
+(import c360_free_mid)
+(define (main) : i64
+  (let [out : (__tl_dyn-array i64) (__tl_make-array i64 8)] (c360_free_mid.fill (&mut out)) (array-ref out 1)))
+end-file
+
+file c360_free_inner.tl
+(define bias : i64 41)
+(define (inner [x : i64]) : i64 (+ x bias))
+end-file
+
+file c360_free_between.tl
+(import c360_free_inner)
+(define bias : i64 5)
+(define (between [x : i64]) : i64 (+ (c360_free_inner.inner x) (- bias 5)))
+end-file
+
+file c360_free_nested.tl
+(import c360_free_between)
+(define bias : i64 70)
+(define (fill [out : (&mut out (__tl_dyn-array i64))]) : unit
+  (foreach ([i : i64 0 8]) (set! (array-ref out i) (c360_free_between.between i))))
+(define (main) : i64
+  (let [out : (__tl_dyn-array i64) (__tl_make-array i64 8)] (fill (&mut out)) (array-ref out 1)))
+end-file
+
+file c360_free_local_param.tl
+(define bias : i64 41)
+(define (add-bias [x : i64]) : i64 (+ x bias))
+(define (fill-p [out : (&mut out (__tl_dyn-array i64))] [bias : i64]) : unit
+  (foreach ([i : i64 0 8]) (set! (array-ref out i) (add-bias i))))
+(define (fill-l [out : (&mut out (__tl_dyn-array i64))]) : unit
+  (foreach ([i : i64 0 8])
+    (let [bias : i64 (+ i 70)]
+      (set! (array-ref out i) (+ (add-bias i) (- bias (+ i 70)))))))
+(define (main) : i64
+  (let [a : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+       [b : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+    (fill-p (&mut a) 70)
+    (fill-l (&mut b))
+    (if (and (= (array-ref a 1) 42) (= (array-ref b 1) 42)) 42 1)))
+end-file
+
+file c360_free_ann.tl
+(define (g [i : i64]) : i64 (match i [2 50] [_ (+ i 1)]))
+(define (run [out : (&mut out (__tl_dyn-array i64))] [n : i64]) : unit
+  (foreach ([i : i64 0 n]) (set! (array-ref out i) (g (ann i : i64)))))
+(define (main) : i64
+  (let [out : (__tl_dyn-array i64) (__tl_make-array i64 64)]
+    (run (&mut out) 64)
+    (+ (- (array-ref out 5) (g 5)) (- (array-ref out 2) (g 2)))))
+end-file
+
+file c360_free_kept_h.tl
+(define kk : i64 7)
+(define (f [x : i64]) : i64 (+ x (match kk [7 100] [_ 200])))
+end-file
+
+file c360_free_kept.tl
+(import c360_free_kept_h)
+(define (main) : i64
+  (let [out : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+    (let [kk : i64 7]
+      (foreach ([i : i64 0 8])
+        (when (> i 1)
+          (set! (array-ref out i) (c360_free_kept_h.f (c360_free_kept_h.f (c360_free_kept_h.f i)))))))
+    (let [j : i64 2]
+      (while (< j 8)
+        (when (!= (array-ref out j) (c360_free_kept_h.f (c360_free_kept_h.f (c360_free_kept_h.f j))))
+          (return (+ j 1)))
+        (set! j (+ j 1))))
+    0))
+end-file
+
+# --- #11789: literal arguments keep their parameter's declared type ---
+
+file c360_literal_types.tl
+(import stdlib.io)
+(define (below-u32 [x : u32] [y : u32]) : u32 (if (< x 5) (+ y 7) y))
+(define (wrap-u32 [x : u32] [y : u32]) : u32 (if (> (- x 5) 3) (+ y 7) y))
+(define (wrap-u8 [x : u8] [y : i32]) : i32 (if (> (+ x 100) 50) y (+ y 3)))
+(define (cmp-i8 [x : i8]) : bool (> x (shr (+ 100 100) 1)))
+(define (pick-i32 [p : i32] [z : i64]) : i64
+  (if (= (cast p : i64) 2147483646) z (+ z 2)))
+(define (main) : i64
+  (let [u : (__tl_dyn-array u32) (__tl_make-array u32 19)]
+       [w : (__tl_dyn-array i32) (__tl_make-array i32 19)]
+       [b : (__tl_dyn-array i64) (__tl_make-array i64 19)]
+       [bad : i64 0]
+    (foreach ([i : i64 0 19]) (set! (array-ref u i) (below-u32 4294967295 (cast i : u32))))
+    (let [i : i64 0]
+      (while (< i 19)
+        (when (!= (array-ref u i) (cast i : u32)) (set! bad (+ bad 1)))
+        (set! i (+ i 1))))
+    (foreach ([i : i64 0 19]) (set! (array-ref u i) (wrap-u32 1 (cast i : u32))))
+    (let [i : i64 0]
+      (while (< i 19)
+        (when (!= (array-ref u i) (+ (cast i : u32) 7)) (set! bad (+ bad 1)))
+        (set! i (+ i 1))))
+    (foreach ([i : i64 0 19]) (set! (array-ref w i) (wrap-u8 200 (cast i : i32))))
+    (let [i : i64 0]
+      (while (< i 19)
+        (when (!= (array-ref w i) (+ (cast i : i32) 3)) (set! bad (+ bad 1)))
+        (set! i (+ i 1))))
+    (foreach ([i : i64 0 19])
+      (set! (array-ref b i) (if (cmp-i8 50) 1000 0)))
+    (let [i : i64 0]
+      (while (< i 19)
+        (when (!= (array-ref b i) 1000) (set! bad (+ bad 1)))
+        (set! i (+ i 1))))
+    (foreach ([i : i64 0 19])
+      (let [y : i64 i]
+        (set! (array-ref b i) (if (> y 4) (pick-i32 1 y) (+ y 1)))))
+    (let [i : i64 0]
+      (while (< i 19)
+        (when (!= (array-ref b i) (if (> i 4) (+ i 2) (+ i 1))) (set! bad (+ bad 1)))
+        (set! i (+ i 1))))
+    (if (= bad 0) 42 1)))
+end-file
+
+# --- #11947: match arms in spliced helpers + stable args + index binder ---
+
+file c360_inline_match.tl
+(import stdlib.iterator)
+(define x : i64 9)
+(define (f [p : i64] [z : i64]) : i64
+  (let [x : i64 (+ z 7)]
+    (match p
+      [0 (+ x 50)]
+      [1 (+ p 100)]
+      [x (+ x p)])))
+(define (h [p : i64] [z : i64]) : i64
+  (let [x : i64 (+ z 7)]
+    (match x
+      [0 (+ x 50)]
+      [1 (+ p 100)]
+      [_ (+ x p)])))
+(define (g [q : i64] [p : i64]) : i64
+  (match p
+    [1 (+ q 10)]
+    [q (+ q p)]))
+(define (idx-arm [i : i64]) : i64 (match (+ i i) [k (% (+ k 64) 7)]))
+(define (run [a : (& (__tl_dyn-array i64))]
+             [out : (&mut (__tl_dyn-array i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (let [y : i64 (array-ref a i)]
+      (set! (array-ref out i) (+ (f y 3) (+ (h y 3) (g (+ y 5) y)))))))
+(define (ref [a : (& (__tl_dyn-array i64))]
+             [out : (&mut (__tl_dyn-array i64))] [n : i64]) (:cold) : unit
+  (for [i (iterator.range 0 n)]
+    (let [y : i64 (array-ref a i)]
+      (set! (array-ref out i) (+ (f y 3) (+ (h y 3) (g (+ y 5) y)))))))
+(define (main) : i64
+  (let [a : (__tl_dyn-array i64) (__tl_make-array i64 24)]
+       [o1 : (__tl_dyn-array i64) (__tl_make-array i64 24)]
+       [o2 : (__tl_dyn-array i64) (__tl_make-array i64 24)]
+       [o3 : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+       [bad : i64 0]
+    (for [i (iterator.range 0 24)] (set! (array-ref a i) (% i 5)))
+    (run (& a) (&mut o1) 19)
+    (ref (& a) (&mut o2) 19)
+    (foreach ([k : i64 0 8]) (set! (array-ref o3 k) (idx-arm (+ k 1))))
+    (for [i (iterator.range 0 19)]
+      (when (!= (array-ref o1 i) (array-ref o2 i)) (set! bad (+ bad 1))))
+    (for [i (iterator.range 0 8)]
+      (when (!= (array-ref o3 i) (idx-arm (+ i 1))) (set! bad (+ bad 1))))
+    (if (= bad 0) 42 1)))
+end-file
+
+file c360_stable_arg_capture.tl
+(defstruct Pt (x i64) (y i64))
+(define g : Pt (Pt 1000 2000))
+(define g2 : Pt (Pt 1 2))
+(define (hm [p : (& Pt)] [y : i64]) : i64 (match g2 [g (+ y (+ g.x p.y))]))
+(define (hl [p : (& Pt)] [y : i64]) : i64 (let [g : Pt g2] (+ y (+ g.x p.y))))
+(define (hn [p : (& Pt)] [y : i64]) : i64 (hm p y))
+(define (main) : i64
+  (let [out : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+    (foreach ([i : i64 0 8])
+      (set! (array-ref out i) (+ (+ (hm (& g) i) (hl (& g) i)) (hn (& g) i))))
+    (let [j : i64 0]
+      (while (< j 8)
+        (when (!= (array-ref out j) (* 3 (+ 2001 j))) (return (+ j 1)))
+        (set! j (+ j 1))))
+    0))
+end-file
+
+# --- Nested splice capture (Rule A): enclosing match arm binders ---
+
+file c360_nested_arm_capture.tl
+(defenum Maybe (Nothing) (Some i64))
+(defstruct Pt (x i64) (y i64))
+(define y : i64 1000)
+(define z : i64 2000)
+(define gi : i64 7)
+(define gm : Maybe (Some 7))
+(define gp : Pt (Pt 3 7))
+(define (b [q : i64]) : i64 (+ q y))
+(define (c [r : i64]) : i64 (+ r (+ y z)))
+(define (a-var [p : i64]) : i64 (+ p (match gi [y (b y)])))
+(define (a-some [p : i64]) : i64 (+ p (match gm [(Some y) (b y)] [Nothing 0])))
+(define (a-fields [p : i64]) : i64 (+ p (match gp [(fields x y) (+ x (b y))])))
+(define (b-mid [q : i64]) : i64 (match gi [z (+ q (c z))]))
+(define (a-depth3 [p : i64]) : i64 (+ p (match gi [y (b-mid y)])))
+(define (a-paramless) : i64 (match gi [y (b y)]))
+(define (main) : i64
+  (let [o1 : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+       [o2 : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+       [o3 : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+       [o4 : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+       [o5 : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+    (foreach ([i : i64 0 8])
+      (begin
+        (set! (array-ref o1 i) (a-var i))
+        (set! (array-ref o2 i) (a-some i))
+        (set! (array-ref o3 i) (a-fields i))
+        (set! (array-ref o4 i) (a-depth3 i))
+        (set! (array-ref o5 i) (+ i (a-paramless)))))
+    (let [j : i64 0]
+      (while (< j 8)
+        (when (!= (array-ref o1 j) (+ 1007 j)) (return 1))
+        (when (!= (array-ref o2 j) (+ 1007 j)) (return 2))
+        (when (!= (array-ref o3 j) (+ 1010 j)) (return 3))
+        (when (!= (array-ref o4 j) (+ 3014 j)) (return 4))
+        (when (!= (array-ref o5 j) (+ 1007 j)) (return 5))
+        (set! j (+ j 1))))
+    0))
+end-file
+
+# --- #12035: param-less helpers protect/rename let binders + set!/while ---
+
+file c360_paramless_let_capture.tl
+(define y : i64 1000)
+(define g2 : i64 7)
+(define (b [q : i64]) : i64 (+ q y))
+(define (m [q : i64]) : i64 (+ (b q) 1))
+(define (a2) : i64 (let [y : i64 g2] (b y)))
+(define (a3) : i64 (let [y : i64 g2] (m y)))
+(define (a-idx) : i64 (let [y : i64 7] (+ y 1)))
+(define (z-match) : i64 (let [x : i64 3] (match x [3 10] [_ 20])))
+(define (z-set) : i64 (let [x : i64 3] (set! x (+ x 1)) x))
+(define (z-pset [p : i64]) : i64 (let [x : i64 p] (set! x (+ x 1)) x))
+(define (z-mutparam [x : i64]) : i64 (set! x (+ x 1)) x)
+(define (z-while) : i64
+  (let [y : i64 0]
+    (while (< y 3) (set! y (+ y 1)))
+    (b y)))
+(define (main) : i64
+  (let [out : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+       [idx : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+    (foreach ([i : i64 0 8])
+      (set! (array-ref out i)
+        (+ (+ (+ (a2) (a3)) (+ (z-match) (z-set)))
+           (+ (+ (z-pset i) (z-mutparam 3)) (z-while)))))
+    (foreach ([y : i64 0 8])
+      (set! (array-ref idx y) (+ y (a-idx))))
+    (let [j : i64 0]
+      (while (< j 8)
+        (when (!= (array-ref out j) (+ 3037 j)) (return (+ j 1)))
+        (when (!= (array-ref idx j) (+ 8 j)) (return (+ j 20)))
+        (set! j (+ j 1))))
+    0))
+end-file
+
+# --- R1 review fixes: fail-closed AST forms, nullary variant patterns, fresh-local index ---
+
+file c360_r1_unrebuilt_forms.tl
+(defstruct Pt (x i64) (y i64))
+(define g : Pt (Pt 1000 2000))
+(define x : i64 1000)
+(define (read-x [p : (& Pt)]) : i64 p.x)
+(define (h-borrow) : i64 (let [g : Pt (Pt 7 8)] (read-x (& g))))
+(define (h-borrow-noglob) : i64 (let [g-local : Pt (Pt 9 8)] (read-x (& g-local))))
+(define (h-tuple) : i64 (let [x : i64 7] (tuple-ref (tuple x 1) 0)))
+(define (h-tuple-noglob) : i64 (let [x-local : i64 9] (tuple-ref (tuple x-local 1) 0)))
+(define (h-tuple-param [y : i64]) : i64 (let [x : i64 (+ y 7)] (tuple-ref (tuple x 1) 0)))
+(define (main) : i64
+  (let [out : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+    (foreach ([i : i64 0 8])
+      (set! (array-ref out i)
+        (+ (+ (h-borrow) (h-borrow-noglob))
+           (+ (+ (h-tuple) (h-tuple-noglob)) (+ (h-tuple-param 3) i)))))
+    (let [j : i64 0]
+      (while (< j 8)
+        (when (!= (array-ref out j) (+ 42 j)) (return (+ j 1)))
+        (set! j (+ j 1))))
+    0))
+end-file
+
+file c360_r1_nullary_variant_pattern.tl
+(defenum E (A) (B))
+(defenum One (OneA))
+(define ga : E A)
+(define gb : E B)
+(define g1 : One OneA)
+(define (f-let) : i64
+  (let [A : E gb]
+    (match ga
+      [A (match A [A 10] [B 20])]
+      [B 30])))
+(define (f-param [A : i64]) : i64
+  (match ga
+    [A (+ A 10)]
+    [B 20]))
+(define (f-one [OneA : i64]) : i64
+  (match g1
+    [OneA (+ OneA 10)]))
+(define (f-scalar-a [A : i64]) : i64
+  (match (ann 5 : i64)
+    [A (+ A 10)]))
+(define (main) : i64
+  (let [o1 : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+       [o2 : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+       [o3 : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+       [o4 : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+    (foreach ([i : i64 0 8])
+      (begin
+        (set! (array-ref o1 i) (f-let))
+        (set! (array-ref o2 i) (f-param (+ i 5)))
+        (set! (array-ref o3 i) (f-one (+ i 5)))
+        (set! (array-ref o4 i) (f-scalar-a (+ i 99)))))
+    (let [j : i64 0]
+      (while (< j 8)
+        (when (!= (array-ref o1 j) 20) (return 1))
+        (when (!= (array-ref o2 j) (+ j 15)) (return 2))
+        (when (!= (array-ref o3 j) (+ j 15)) (return 3))
+        (when (!= (array-ref o4 j) 15) (return 4))
+        (set! j (+ j 1))))
+    0))
+end-file
+
+file c360_r1_fresh_local_index_add.tl
+(defmacro (macro-local-i) : Expr `(let [i : i64 2] (+ i 10)))
+(define (h) : i64 (let [i : i64 1] (+ i 10)))
+(define (main) : i64
+  (let [out : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+       [m : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+    (foreach ([i : i64 0 8])
+      (when (> i 0)
+        (begin
+          (set! (array-ref out i) (h))
+          (set! (array-ref m i) (macro-local-i)))))
+    (let [j : i64 1]
+      (while (< j 8)
+        (when (!= (array-ref out j) 11) (return (+ j 1)))
+        (when (!= (array-ref m j) 12) (return (+ j 20)))
+        (set! j (+ j 1))))
+    0))
+end-file
+
+file c360_r1_fresh_local_index.tl
+(define (h) : i64 (let [i : i64 1] (% i 5)))
+(define (main) : i64
+  (let [out : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+    (foreach ([i : i64 0 8])
+      (when (> i 0)
+        (set! (array-ref out i) (h))))
+    (let [j : i64 1]
+      (while (< j 8)
+        (when (!= (array-ref out j) 1) (return (+ j 1)))
+        (set! j (+ j 1))))
+    0))
+end-file
+
+case c360-free-global
+source {{work}}/c360_free_global.tl
+do build-run
+exit 42
+
+case c360-free-unbound
+source {{work}}/c360_free_unbound.tl
+do link-run
+exit 42
+
+case c360-free-index
+source {{work}}/c360_free_index.tl
+do build-run
+exit 42
+
+case c360-free-masked
+source {{work}}/c360_free_masked.tl
+do build-run
+exit 42
+
+case c360-free-nested
+source {{work}}/c360_free_nested.tl
+do build-run
+exit 42
+
+case c360-free-local-param
+source {{work}}/c360_free_local_param.tl
+do build-run
+exit 42
+
+case c360-free-ann
+source {{work}}/c360_free_ann.tl
+do build-run
+exit 0
+
+case c360-free-ann-shape
+source {{work}}/c360_free_ann.tl
+opt 2
+mode sse2 avx2 avx512
+do compile
+in fn _tl_c360_free_ann_run
+not-contains call _tl_
+
+case c360-free-kept-scalar
+source {{work}}/c360_free_kept.tl
+mode scalar
+do build-run
+exit 0
+
+case c360-free-kept-simd
+source {{work}}/c360_free_kept.tl
+opt 0 2
+mode sse2 avx2 avx512
+do compile
+exit 1
+in stderr
+contains error[E0711]
+
+case c360-literal-types
+source {{work}}/c360_literal_types.tl
+do link-run
+exit 42
+
+case c360-inline-match
+source {{work}}/c360_inline_match.tl
+do link-run
+exit 42
+
+case c360-stable-arg-capture
+source {{work}}/c360_stable_arg_capture.tl
+do link-run
+exit 0
+
+case c360-nested-arm-capture
+source {{work}}/c360_nested_arm_capture.tl
+do link-run
+exit 0
+
+case c360-paramless-let-capture
+source {{work}}/c360_paramless_let_capture.tl
+do link-run
+exit 0
+
+case c360-r1-unrebuilt-forms
+source {{work}}/c360_r1_unrebuilt_forms.tl
+do link-run
+exit 0
+
+case c360-r1-nullary-variant-pattern
+source {{work}}/c360_r1_nullary_variant_pattern.tl
+do link-run
+exit 0
+
+case c360-r1-fresh-local-index-add
+source {{work}}/c360_r1_fresh_local_index_add.tl
+do link-run
+exit 0
+
+case c360-r1-fresh-local-index-mod
+source {{work}}/c360_r1_fresh_local_index.tl
+mode scalar sse2
+do link-run
+exit 0
+
+case c360-r1-fresh-local-index-mod-avx
+source {{work}}/c360_r1_fresh_local_index.tl
+opt 0 2
+mode avx2 avx512
+do compile
+exit 1
+in stderr
+contains error[E0711]

@@ -3503,6 +3503,136 @@
             "target/exp/c293/layout_txt.bin")
           "rotated-loop MIR binary exit code must match legacy")))))
 
+;; Loops of `src` after loop inversion (-O2 IR), each emitted through -O1 MIR
+;; for `target`: a back edge with Phi moves branches to a copy block laid
+;; out just before its header, which falls into it, instead of to a copy at
+;; the end that jumps back up. The object bytes.
+(define (assert-head-edges
+  [src : (& str)]
+  [target : be_state.CompilerBackendTarget]) : String
+  (match (backend.compiler-backend-lower-source-for-target
+    (string.copy src)
+    target)
+    [(Ok prog spans owner)
+      (match (opt.optimize-program-with-spans-and-level (& prog) spans 2)
+        [(Program opt-prog opt-spans)
+          (let
+            [pools (ast.ast-node-pool-reader-context-current)]
+            [ps (profile_state.compiler-profile-state-new)]
+            [bst
+              (be_state.compiler-backend-state-new
+                (ci.intern-compat-state-capture-active))]
+            (be_state.compiler-backend-state-set-opt-level! bst 1)
+            (let
+              [u
+                (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+                  bst
+                  pools
+                  opt-prog
+                  target
+                  (be_state.CompilerBackendMode.Scalar)
+                  opt-spans
+                  true
+                  false
+                  ps)
+                  [(Ok u) u]
+                  [(Err _) (io.panic "head-edge mir emit failed")])]
+              (for [k (iterator.range 0 3)]
+                (let
+                  [e : MirBackEdges
+                    (unit-back-edges
+                      (& u)
+                      (match k
+                        [0 "carry_odd"]
+                        [1 "swap_carry"]
+                        [_ "wrapped_carry"]))]
+                  (test.assert-true e.found "loop function must emit via MIR")
+                  (test.assert-true
+                    (>= e.jcc 1)
+                    "a back edge with copies is a jcc to its copy block")
+                  (test.assert-true
+                    (<= e.jmp 1)
+                    "only the zero-trip path jumps back, to the exit")))
+              (let
+                [bytes : String
+                  (unwrap-object (mir_obj.mir-object-unit-assemble (& u) false)).bytes]
+                (lower.compiler-lower-arena-state-release!
+                  (lower.compiler-lower-state-arenas owner))
+                bytes)))])]
+    [(Err diag) (io.panic (deref diag).message)]))
+
+(test
+  mir-block-layout-falls-back-edge-copies-into-header
+  ;; `carry-odd` reads the old counter next to the new one, so its back edge
+  ;; copies; `swap-carry` swaps two Phis around it; `wrapped-carry` loops
+  ;; with the frame of a shrink-wrapped function.
+  (let
+    [src
+      "(define (die [code : i64]) : never
+  (cfg windows unit (unsafe (syscall 231 code)))
+  (die code))
+(define (carry-odd [n : i64]) : i64
+  (let [i : i64 0] [s : i64 0]
+    (while (< i n)
+      (let [ni : i64 (+ i 1)]
+        (if (= (bit-and i 1) 0)
+          (set! s (+ s ni))
+          (set! s (+ s i)))
+        (set! i ni)))
+    s))
+(define (swap-carry [n : i64]) : i64
+  (let [a : i64 1] [b : i64 2] [i : i64 0]
+    (while (< i n)
+      (let [t : i64 a]
+        (set! a b)
+        (set! b t)
+        (set! i (+ i (bit-and (+ a i) 3) 1))))
+    (+ a (* b 3))))
+(define (wrapped-carry [n : i64]) : i64
+  (if (< n 0)
+    0
+    (let [i : i64 0] [s : i64 0]
+      (while (< i n)
+        (let [ni : i64 (+ i 1)]
+          (set! s (+ s (carry-odd i)))
+          (set! s (+ s i))
+          (set! i ni)))
+      s)))
+(define (apply1 [f : (-> i64 i64)] [x : i64]) (:cold) : i64 (f x))
+(define (main) : i64
+  (bit-and
+    (+ (apply1 carry-odd 19) (+ (apply1 swap-carry 23) (apply1 wrapped-carry 9)))
+    127))
+"]
+    (assert-head-edges src (be_state.CompilerBackendTarget.Windows))
+    (let
+      [mir-obj : String
+        (assert-head-edges src (be_state.CompilerBackendTarget.Linux))]
+      [cnt : i64 0]
+      [txt-obj : String
+        (mir-group-emit-object
+          src
+          (be_state.CompilerBackendTarget.Linux)
+          2
+          false
+          (&mut cnt))]
+      (when
+        (cfg linux true false)
+        (let
+          [_mk (fs.mkdir-status "target")]
+          [_mk2 (fs.mkdir-status "target/exp")]
+          [_mk3 (fs.mkdir-status "target/exp/c359")]
+          (test.assert-i64-eq
+            (mir-group-link-run
+              (& mir-obj)
+              "target/exp/c359/head_mir.o"
+              "target/exp/c359/head_mir.bin")
+            (mir-group-link-run
+              (& txt-obj)
+              "target/exp/c359/head_txt.o"
+              "target/exp/c359/head_txt.bin")
+            "head-edge MIR binary exit code must match legacy"))))))
+
 ;; The blocks of a loop whose body (block 3) has no terminator and falls
 ;; through into its latch (block 4), or with `die?` ends in a `never` call; the entry jumps to the header (block 2),
 ;; which exits to block 1. `lbls` maps each label to its block.
@@ -5439,6 +5569,60 @@ entry:
         0
         "linked index absent key must not scan whole-program spans"))))
 
+;; IR text parsed as a program; imported arrays get 16 MiB of storage.
+(define (ir-text-program [text : (& str)] [main? : bool]) : ir.CompilerIrProgram
+  (match (irt.program (string.copy text))
+    [(Program globals fns exts auth)
+      (for [i (iterator.range 0 exts.len)]
+        (match (ir.compiler-ir-extern-seq-ref (& exts) i)
+          [(Extern
+              id
+              source
+              name
+              ty
+              abi
+              link
+              inputs
+              provided
+              storage
+              data?
+              _
+              cold?)
+            (set!
+              (array-ref exts.slots i)
+              (ir.CompilerIrExtern.Extern
+                id
+                source
+                name
+                ty
+                abi
+                link
+                inputs
+                provided
+                storage
+                data?
+                (match (& ty)
+                  [(Array _ _) (ir.CompilerIrGlobalStorage.Inline 16777216 8)]
+                  [_ (ir.CompilerIrGlobalStorage.Word)])
+                cold?))]))
+      (if main?
+        (let
+          [main-fn
+            (ir.CompilerIrFunction.Function
+              cbi.compiler-builtin-id-fix-main
+              (ir.compiler-ir-param-seq-empty)
+              (ast.AstType.I64)
+              1
+              (irt.blocks "entry:\n  return 0")
+              (ir.CompilerIrFunctionAbi.Ordinary)
+              false)]
+          (ir.CompilerIrProgram.Program
+            globals
+            (ir.compiler-ir-function-seq-prepend (& main-fn) (& fns))
+            exts
+            auth))
+        (ir.CompilerIrProgram.Program globals fns exts auth))]))
+
 ;; IR text emitted as one object without an entry.
 (define (ir-unit
   [text : (& str)]
@@ -5446,6 +5630,32 @@ entry:
   [lvl : i64]
   [closed? : bool]) : mir_obj.MirObjectUnit
   (ir-debug-unit text target lvl closed? false))
+
+;; IR text emitted as one closed executable image with a synthetic `main`, so
+;; switches are not disabled by library-object or COFF function sections.
+(define (ir-exec-unit
+  [text : (& str)]
+  [target : be_state.CompilerBackendTarget]
+  [lvl : i64]) : mir_obj.MirObjectUnit
+  (let
+    [st
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    [prog (ir-text-program text true)]
+    (be_state.compiler-backend-state-set-opt-level! st lvl)
+    (be_state.compiler-backend-state-set-closed-link! st true)
+    (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+      st
+      (ast.ast-node-pool-reader-context-current)
+      prog
+      target
+      (be_state.CompilerBackendMode.Scalar)
+      (ir.compiler-source-spans-empty)
+      true
+      false
+      (profile_state.compiler-profile-state-new))
+      [(Ok u) u]
+      [(Err d) (io.panic (deref d).message)])))
 
 (define (ir-debug-unit
   [text : (& str)]
@@ -5457,44 +5667,7 @@ entry:
     [st
       (be_state.compiler-backend-state-new
         (ci.intern-compat-state-capture-active))]
-    [prog
-      (match (irt.program (string.copy text))
-        [(Program globals fns exts auth)
-          ;; IR text has no import storage: give an imported array 16 MiB.
-          (for [i (iterator.range 0 exts.len)]
-            (match (ir.compiler-ir-extern-seq-ref (& exts) i)
-              [(Extern
-                  id
-                  source
-                  name
-                  ty
-                  abi
-                  link
-                  inputs
-                  provided
-                  storage
-                  data?
-                  _
-                  cold?)
-                (set!
-                  (array-ref exts.slots i)
-                  (ir.CompilerIrExtern.Extern
-                    id
-                    source
-                    name
-                    ty
-                    abi
-                    link
-                    inputs
-                    provided
-                    storage
-                    data?
-                    (match (& ty)
-                      [(Array _ _)
-                        (ir.CompilerIrGlobalStorage.Inline 16777216 8)]
-                      [_ (ir.CompilerIrGlobalStorage.Word)])
-                    cold?))]))
-          (ir.CompilerIrProgram.Program globals fns exts auth)])]
+    [prog (ir-text-program text false)]
     (be_state.compiler-backend-state-set-opt-level! st lvl)
     (be_state.compiler-backend-state-set-closed-link! st closed?)
     (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
@@ -5598,7 +5771,7 @@ entry:
               (return true)))))))
   false)
 
-;; Source emitted as one closed executable object.
+;; Source emitted as one closed executable object; level 3 is -Os.
 (define (src-unit
   [src : (& str)]
   [target : be_state.CompilerBackendTarget]
@@ -5614,6 +5787,9 @@ entry:
               (be_state.compiler-backend-state-new
                 (ci.intern-compat-state-capture-active))]
             (be_state.compiler-backend-state-set-opt-level! st lvl)
+            (be_state.compiler-backend-state-set-optimize-for-size!
+              st
+              (= lvl 3))
             (be_state.compiler-backend-state-set-closed-link! st true)
             (let
               [u
@@ -8271,6 +8447,39 @@ out:
           "one prologue cannot serve both calling arms")))
     (assert-runs-like-legacy (& src) "37|")))
 
+;; The prologue of `gate` heads the block both frameless arms jump to, which
+;; only jumps on into its loop. A jump from an arm runs that prologue first.
+(test
+  mir-cold-jumps-into-the-wrap-entry-run-its-prologue
+  (let
+    [src
+      "(define seen : i64 1)
+(define flip : i64 0)
+(define (note [k : i64]) (:cold) : i64
+  (if (> k 1000) (note (- k 1000)) (begin (set! seen (% (+ (* seen 3) k) 1000003)) seen)))
+(define (gate [a : i64] [b : i64]) (:cold) : i64
+  (if (< a 0)
+    b
+    (begin
+      (if (> b 2) (set! flip (+ flip b)) (set! flip (- flip a)))
+      (while (< (note a) 500000) (set! flip (+ flip 1)))
+      (+ flip b))))
+(define (main) : i64
+  (let [t : i64 0] [i : i64 -2]
+    (while (< i 7)
+      (set! t (% (+ (* t 7) (gate i (- 5 i))) 1000003))
+      (set! i (+ i 1)))
+    (bit-and (+ t seen) 127)))
+"]
+    (for [target
+      (array
+        (be_state.CompilerBackendTarget.Linux)
+        (be_state.CompilerBackendTarget.Windows))]
+      (let
+        [u (src-unit (& src) target 2)]
+        (test.assert-i64-eq (late-prologues (& u) "gate") 1 "gate is wrapped")))
+    (assert-runs-like-legacy (& src) "2|")))
+
 (test
   mir-warm-frames-home-a-value-in-rbp
   ;; `busy` keeps more values across its calls than there are other
@@ -9368,7 +9577,8 @@ entry:
       "a string used whole keeps both words")))
 
 ;; At -O2 a warm function that calls uses MIR when it has no loop, which may be
-;; a block that branches to itself, and no switch.
+;; a block that branches to itself; a switch alone is no loop. -Os keeps the
+;; warm switch on the legacy path.
 (test
   mir-loop-free-warm-functions-use-framed-mir
   (cbi.compiler-builtin-initialize-for-parse!)
@@ -9417,6 +9627,38 @@ head:
   branch %3, out, head
 out:
   return %2
+}
+function @switched(x=%0 : i64) -> i64 vars 3 {
+entry:
+  switch %0 base 0 [0:one, 1:two] default other
+one:
+  %1 = call g(1) : i64
+  return %1
+two:
+  %2 = call g(%0) : i64
+  return %2
+other:
+  return 0
+}
+function @swcase(x=%0 : i64) -> i64 vars 3 {
+entry:
+  jump head
+head:
+  %1 = phi [%0, entry], [%2, head] : i64
+  %2 = call g(%1) : i64
+  switch %2 base 0 [0:out, 1:head] default out
+out:
+  return %2
+}
+function @swdefault(x=%0 : i64) -> i64 vars 3 {
+entry:
+  jump head
+head:
+  %1 = phi [%0, entry], [%2, head] : i64
+  %2 = call g(%1) : i64
+  switch %2 base 0 [0:out] default head
+out:
+  return %2
 }"]
     [src
       "(define (warm_pick [k : i64] [n : i64]) : i64
@@ -9430,17 +9672,21 @@ out:
         (be_state.CompilerBackendTarget.Linux)
         (be_state.CompilerBackendTarget.Windows))]
       (let
-        [o2 (ir-unit (& text) target 2 true)]
-        [o1 (ir-unit (& text) target 1 true)]
+        [o2 (ir-exec-unit (& text) target 2)]
+        [o1 (ir-exec-unit (& text) target 1)]
         [sw (src-unit (& src) target 2)]
+        [sw-os (src-unit (& src) target 3)]
+        (test.assert-true
+          (>= (unit-fn-frame (& sw) "warm_pick") 0)
+          "a warm switch uses MIR")
         (test.assert-i64-eq
-          (unit-fn-frame (& sw) "warm_pick")
+          (unit-fn-frame (& sw-os) "warm_pick")
           -1
-          "a switch keeps the legacy path")
+          "-Os keeps a warm switch on the legacy path")
         (test.assert-true
           (>= (unit-fn-frame (& sw) "cold_pick") 0)
           "a cold switch uses MIR")
-        (for [name (array "straight" "joined")]
+        (for [name (array "straight" "joined" "switched")]
           (test.assert-true
             (>= (unit-fn-frame (& o2) name) 0)
             "a loop-free function uses MIR"))
@@ -9449,7 +9695,22 @@ out:
             (unit-fn-frame (& o2) name)
             -1
             "a loop keeps the legacy path")
-          (test.assert-true (>= (unit-fn-frame (& o1) name) 0) "-O1 uses MIR"))))))
+          (test.assert-true (>= (unit-fn-frame (& o1) name) 0) "-O1 uses MIR"))
+        (for [name (array "swcase" "swdefault")]
+          (test.assert-i64-eq
+            (unit-fn-frame (& o2) name)
+            -1
+            "a loop keeps the legacy path")
+          (match target
+            [(be_state.CompilerBackendTarget.Windows)
+              (test.assert-i64-eq
+                (unit-fn-frame (& o1) name)
+                -1
+                "Win64 -O1 function sections keep a switch on the legacy path")]
+            [_
+              (test.assert-true
+                (>= (unit-fn-frame (& o1) name) 0)
+                "-O1 uses MIR")]))))))
 
 ;; A pair that a function makes only to return takes no register of its own.
 (test
@@ -9632,6 +9893,57 @@ entry:
         (cast i2.src1 : i64)
         abi.compiler-reg-id-rsi
         "true arm"))))
+
+;; A select whose destination holds the true arm moves the false arm in on
+;; the inverse condition: no scratch round trip.
+(test
+  mir-select-into-the-true-arm-moves-the-false-arm
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [st
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    [pi
+      (facts.compiler-backend-program-index-build-with-backend-state-and-profile-state
+        st
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (& (ir.compiler-ir-global-seq-empty))
+        (ir.compiler-ir-function-seq-empty)
+        (ir.compiler-ir-extern-seq-empty)
+        (profile_state.compiler-profile-state-new))]
+    [ctx (division-ctx abi.compiler-reg-id-rdi abi.compiler-reg-id-rsi)]
+    [b (mir_obj.mir-fn-builder-new)]
+    [lt : ir.CompilerIrBinOp (ir.CompilerIrBinOp.Lt)]
+    [lhs : ir.CompilerIrValue (ir.CompilerIrValue.Var 0)]
+    [rhs : ir.CompilerIrValue (ir.CompilerIrValue.Var 1)]
+    [cc : i64
+      (mir_leaf.emit-cmp! (&mut b) (& ctx) pi (& lt) (& lhs) (& rhs) 24)]
+    (test.assert-true
+      (mir_leaf.emit-sel!
+        (&mut b)
+        (& ctx)
+        pi
+        abi.compiler-reg-id-rdi
+        8
+        24
+        (& lhs)
+        (& lhs)
+        (& rhs)
+        cc)
+      "the select emits off the compare flags")
+    (test.assert-i64-eq b.instrs.len 2 "compare and cmov only")
+    (let
+      [i1 : mir_obj.MirInstr (array-ref b.instrs.slots 1)]
+      (test.assert-i64-eq (cast i1.op : i64) mir_obj.mir-op-cmovcc "cmov")
+      (test.assert-i64-eq (cast i1.cc : i64) 13 "the inverse condition")
+      (test.assert-i64-eq
+        (cast i1.dst : i64)
+        abi.compiler-reg-id-rdi
+        "into the true arm")
+      (test.assert-i64-eq
+        (cast i1.src1 : i64)
+        abi.compiler-reg-id-rsi
+        "the false arm"))))
 
 ;; The packed clobber summary of @probe, the only function of `text`.
 (define (probe-clobber [text : (& str)]) : i64
@@ -9850,7 +10162,6 @@ good:
         (ir.compiler-ir-function-seq-empty)
         (ir.compiler-ir-extern-seq-empty)
         (profile_state.compiler-profile-state-new))]
-    [seq (ir.CompilerIrBlockSeq (__tl_make-array ir.CompilerIrBlock 0) 0)]
     [tramps (phi_tramps.new)]
     [lhs (ir.CompilerIrValue.Var 0)]
     [ty-i64 (ast.AstType.I64)]
@@ -9876,7 +10187,6 @@ good:
               (&mut b)
               (& ctx)
               pi
-              (& seq)
               (&mut tramps)
               0
               0
@@ -9920,7 +10230,6 @@ good:
           (&mut b)
           (& ctx)
           pi
-          (& seq)
           (&mut tramps)
           0
           0
@@ -9956,7 +10265,6 @@ good:
             (&mut b)
             (& ctx)
             pi
-            (& seq)
             (&mut tramps)
             0
             0
@@ -9989,7 +10297,6 @@ good:
             (&mut b)
             (& ctx)
             pi
-            (& seq)
             (&mut tramps)
             0
             0
@@ -10030,7 +10337,6 @@ good:
           (&mut b)
           (& ctx)
           pi
-          (& seq)
           (&mut tramps)
           0
           0
@@ -10769,6 +11075,113 @@ entry:
         "narrow bit test has no %cl shift"))
     (assert-runs-like-legacy (& src) "0|")))
 
+;; C359: `ah_run` adds 1..3 to the index before its loads; the adds become
+;; address displacements, so the registers the plan gave them stay free and
+;; each argument is loaded straight into its argument register: no copy
+;; before the call, with SysV and Win64 argument registers alike.
+(test
+  mir-call-argument-loads-take-their-argument-registers
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "extern @ah_callee symbol \"ah_callee\" : (-> i64 i64 i64 i64 i64) abi typelisp
+function @ah_run(p=%0:u64, i=%1:i64) -> i64 vars 17 {
+entry:
+  %2 = add %1, 1 : i64
+  %3 = add %1, 2 : i64
+  %4 = add %1, 3 : i64
+  %5 = gep %0, %1 : i64
+  %6 = load %5 : i64
+  %7 = gep %0, %2 : i64
+  %8 = load %7 : i64
+  %9 = gep %0, %3 : i64
+  %10 = load %9 : i64
+  %11 = gep %0, %4 : i64
+  %12 = load %11 : i64
+  %13 = call ah_callee(%6, %8, %10, %12) : i64
+  %14 = add %13, %1 : i64
+  %15 = load %0 : i64
+  %16 = add %14, %15 : i64
+  return %16
+}"]
+    (for [win? (array false true)]
+      (let
+        [u
+          (ir-unit
+            (& text)
+            (if win?
+              (be_state.CompilerBackendTarget.Windows)
+              (be_state.CompilerBackendTarget.Linux))
+            2
+            true)]
+        ;; Only the entry copies of `p` and `i` to their preserved homes.
+        (test.assert-i64-eq
+          (unit-fn-op-count (& u) "ah_run" mir_obj.mir-op-mov-rr)
+          2
+          (if win?
+            "no argument copy (Win64)"
+            "no argument copy")))))
+  (assert-runs-like-legacy
+    "(define toks : (Array i64 8) (array 3 5 7 11 13 17 19 23))
+(define (mix [a : i64] [b : i64] [c : i64] [d : i64]) (:cold) : i64
+  (- (* a b) (* c (+ d 1))))
+(define (run [i : i64]) : i64
+  (+ (+ (mix (array-ref toks 4) (array-ref toks 5) (array-ref toks 6)
+        (array-ref toks 7))
+      i)
+    (array-ref toks 0)))
+(define (main) : i64 (% (+ (run 0) (run 4)) 251))
+"
+    "47|"))
+
+;; C359: each `% 1000000007` of `mg_run` multiplies by the same 64-bit magic.
+;; Its dividend is in %rax, so the magic goes to a scratch register that the
+;; multiply leaves alone, and the next site finds it there: one `movabs`.
+(test
+  mir-divisor-magic-stays-in-its-register-across-the-block
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "function @mg_run(x=%0:u64, p=%1:u64) -> u64 vars 11 cold {
+entry:
+  %2 = mul %0, 131 : u64
+  %3 = add %2, %1 : u64
+  %4 = safe_mod %3, 1000000007 : u64
+  %5 = mul %4, 131 : u64
+  %6 = add %5, %1 : u64
+  %7 = safe_mod %6, 1000000007 : u64
+  %8 = mul %7, 131 : u64
+  %9 = add %8, %1 : u64
+  %10 = safe_mod %9, 1000000007 : u64
+  return %10
+}"]
+    [u (ir-unit (& text) (be_state.CompilerBackendTarget.Linux) 2 true)]
+    [wide : i64 0]
+    (for [fi (iterator.range 0 u.fn-units.len)]
+      (let
+        [fu (& (array-ref u.fn-units.slots fi))]
+        (when
+          (string.contains (& fu.symbol) "mg_run")
+          (for [ii
+            (iterator.range fu.instr-start (+ fu.instr-start fu.instr-len))]
+            (let
+              [ins : mir_obj.MirInstr (array-ref u.fn-instrs.slots ii)]
+              (when
+                (and
+                  (= (cast ins.op : i64) mir_obj.mir-op-mov-ri)
+                  (or (< ins.imm -2147483648) (> ins.imm 0xffffffff)))
+                (+= wide 1)))))))
+    (test.assert-i64-eq wide 1 "one magic load"))
+  (assert-runs-like-legacy
+    "(define (mg [x : u64] [p : u64]) (:cold) : u64
+  (let [h : u64 (% (+ (* x 131) p) 1000000007)]
+    (set! h (% (+ (* h 131) p) 1000000007))
+    (% (+ (* h 131) p) 1000000007)))
+(define (main) : i64
+  (cast (% (+ (mg 0xffffffffffff 99) (mg 77 0xfffffffffff)) 251) : i64))
+"
+    "11|"))
+
 ;; C359: on Win64 `span_bt` and `span_guard` keep few scratch registers, so
 ;; each instruction takes what nothing near it holds, and the Phi of `out` is
 ;; homed where nothing at the shift lives. A bit test takes the scratch of its
@@ -10851,6 +11264,206 @@ out:
       1
       "the shift guard kept")))
 
+;; The ops of function `needle` in `u`, in order.
+(define (unit-fn-ops [u : (& mir_obj.MirObjectUnit)] [needle : (& str)]) : (__tl_dyn-array
+    i64)
+  (for [fi (iterator.range 0 u.fn-units.len)]
+    (let
+      [fu (& (array-ref u.fn-units.slots fi))]
+      (when
+        (string.contains (& fu.symbol) needle)
+        (let
+          [ops : (__tl_dyn-array i64) (__tl_make-array i64 fu.instr-len)]
+          (for [k (iterator.range 0 fu.instr-len)]
+            (set!
+              (array-ref ops k)
+              (cast (array-ref u.fn-instrs.slots (+ fu.instr-start k)).op : i64)))
+          (return ops)))))
+  (__tl_make-array i64 0))
+
+;; Whether some `jmp` of function `needle` lands on another `jmp`.
+(define (unit-fn-jmp-onto-jmp?
+  [u : (& mir_obj.MirObjectUnit)]
+  [needle : (& str)]) : bool
+  (for [fi (iterator.range 0 u.fn-units.len)]
+    (let
+      [fu (& (array-ref u.fn-units.slots fi))]
+      (when
+        (string.contains (& fu.symbol) needle)
+        (for [k (iterator.range fu.instr-start (+ fu.instr-start fu.instr-len))]
+          (let
+            [ins : mir_obj.MirInstr (array-ref u.fn-instrs.slots k)]
+            (when
+              (= (cast ins.op : i64) mir_obj.mir-op-jmp)
+              (let
+                [at : i64
+                  (array-ref u.fn-block-starts.slots (+ fu.block-start ins.imm))]
+                (when
+                  (=
+                    (cast (array-ref u.fn-instrs.slots at).op : i64)
+                    mir_obj.mir-op-jmp)
+                  (return true)))))))))
+  false)
+
+;; Warm -O2 code copies 32-47 bytes inline, as the legacy thresholds do: two
+;; `movups` pairs run fewer instructions than a thunk's setup, call and ret.
+(test
+  mir-warm-short-copies-stay-inline
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (for [size (array (cast 40 : i64) 48)]
+    (let
+      [n : String (string.int->string size)]
+      [text
+        (str_cat.str-cat
+          "extern @g symbol \"g\" : (-> i64) abi c
+function @out(p=%0:(Ptr i64), q=%1:(Ptr i64)) -> i64 vars 3 {
+entry:
+  %2 = call g() : i64
+  copy_bytes %0, %1, "
+          (& n)
+          "
+  return %2
+}
+function @back(p=%0:(Ptr i64), q=%1:(Ptr i64)) -> i64 vars 3 {
+entry:
+  %2 = call g() : i64
+  copy_bytes %1, %0, "
+          (& n)
+          "
+  return %2
+}")]
+      [u (ir-unit (& text) (be_state.CompilerBackendTarget.Linux) 2 true)]
+      (test.assert-i64-eq
+        (+
+          (unit-fn-op-count (& u) "out" mir_obj.mir-op-call-sym)
+          (unit-fn-op-count (& u) "back" mir_obj.mir-op-call-sym))
+        (if (= size 40)
+          2
+          4)
+        "only copies of 48 bytes or more call a thunk"))))
+
+;; An edge into a Phi join that only returns returns in place, and a jump
+;; into a join that only jumps on, with nothing to move, goes straight on.
+(test
+  mir-edges-skip-joins-that-only-return-or-jump
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "extern @g symbol \"g\" : (-> i64 i64) abi c
+function @joined(x=%0 : i64) -> i64 vars 5 {
+entry:
+  %1 = eq %0, 0 : i64
+  branch %1, left, right
+left:
+  %2 = call g(1) : i64
+  jump join
+right:
+  %3 = call g(%0) : i64
+  jump join
+join:
+  %4 = phi [%2, left], [%3, right] : i64
+  return %4
+}
+function @chained(x=%0 : i64) -> i64 vars 9 {
+entry:
+  %1 = eq %0, 0 : i64
+  branch %1, inner, left
+inner:
+  %2 = eq %0, 1 : i64
+  branch %2, mid, right
+mid:
+  %3 = call g(2) : i64
+  jump j2
+right:
+  %4 = call g(%0) : i64
+  jump j2
+j2:
+  %5 = phi [%3, mid], [%4, right] : i64
+  jump j1
+left:
+  %6 = call g(1) : i64
+  jump j1
+j1:
+  %7 = phi [%5, j2], [%6, left] : i64
+  %8 = call g(%7) : i64
+  return %8
+}"]
+    (for [target
+      (array
+        (be_state.CompilerBackendTarget.Linux)
+        (be_state.CompilerBackendTarget.Windows))]
+      (let
+        [u (ir-exec-unit (& text) target 2)]
+        (test.assert-i64-eq
+          (unit-fn-op-count (& u) "joined" mir_obj.mir-op-ret)
+          2
+          "each arm returns")
+        (test.assert-i64-eq
+          (unit-fn-op-count (& u) "joined" mir_obj.mir-op-jmp)
+          0
+          "no arm jumps to the join")
+        (test.assert-true
+          (not (unit-fn-jmp-onto-jmp? (& u) "chained"))
+          "no jump lands on a jump")))))
+
+;; A Phi arm that only supplies a literal sinks out of line when nothing
+;; predicts it taken, so the other arm falls into the join; a `jne` into it
+;; keeps it in place.
+(test
+  mir-literal-phi-arms-sink
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "extern @g symbol \"g\" : (-> i64 i64) abi c
+function @below(i=%0 : i64, n=%1 : i64) -> i64 vars 6 {
+entry:
+  %2 = lt %0, %1 : i64
+  branch %2, hot, none
+hot:
+  %3 = call g(%0) : i64
+  jump join
+none:
+  jump join
+join:
+  %4 = phi [%3, hot], [-1, none] : i64
+  %5 = call g(%4) : i64
+  return %5
+}
+function @equal(i=%0 : i64, n=%1 : i64) -> i64 vars 6 {
+entry:
+  %2 = eq %0, %1 : i64
+  branch %2, hot, none
+hot:
+  %3 = call g(%0) : i64
+  jump join
+none:
+  jump join
+join:
+  %4 = phi [%3, hot], [-1, none] : i64
+  %5 = call g(%4) : i64
+  return %5
+}"]
+    (for [target
+      (array
+        (be_state.CompilerBackendTarget.Linux)
+        (be_state.CompilerBackendTarget.Windows))]
+      (let
+        [u (ir-exec-unit (& text) target 2)]
+        [below : (__tl_dyn-array i64) (unit-fn-ops (& u) "below")]
+        [equal : (__tl_dyn-array i64) (unit-fn-ops (& u) "equal")]
+        (test.assert-i64-eq
+          (unit-fn-op-count (& u) "below" mir_obj.mir-op-jmp)
+          1
+          "the literal arm jumps back")
+        (test.assert-i64-eq
+          (array-ref below (- (array-length below) 1))
+          mir_obj.mir-op-jmp
+          "the literal arm ends the function")
+        (test.assert-i64-eq
+          (array-ref equal (- (array-length equal) 1))
+          mir_obj.mir-op-ret
+          "a predicted-taken literal arm stays in place")))))
+
 ;; C359: `sum7` keeps some array pointers in the frame across `hook`, and each
 ;; access reloads its pointer and indexes off it, with no `lea`. `scale`
 ;; multiplies by 3, 5 and 9 with one `lea` each; `kids` forms `2i+1`, `2i+2`
@@ -10913,6 +11526,92 @@ out:
       1
       "the argument is one lea")
     (assert-runs-like-legacy (& src) "53|")))
+
+;; Spilled bases and indexes reload into the access (`mix`); `shl x, 1` and
+;; `add x, c` feed a next `add` as one `lea` (`pair`).
+(test
+  mir-reloads-spilled-indexes-and-folds-shifted-and-offset-sums
+  (let
+    [src
+      "(define (same [k : i64]) : i64 (+ k 1))
+(define hook : (-> i64 i64) same)
+(define (note [k : i64]) (:cold) : i64 (hook k))
+(define (at [p : (Ptr i64)] [i : i64]) : i64 (unsafe (ptr-read (ptr-offset p i))))
+(define (mix [a : (Ptr i64)] [b : (Ptr i64)] [i : i64]) (:cold) : i64
+  (let [j1 : i64 (note i)] [j2 : i64 (note j1)] [j3 : i64 (note j2)] [j4 : i64 (note j3)] [j5 : i64 (note j4)] [j6 : i64 (note j5)]
+    (+ (at a j1) (at b j2) (at a j3) (at b j4) (at a j5) (at b j6) (note 0))))
+(define (pair [x : i64] [y : i64]) (:cold) : i64
+  (bit-xor (+ (shl x 1) 1) (+ y (+ x 5))))
+(define (main) : i64
+  (let [p : (Array i64 8) (array 3 1 4 1 5 9 2 6)]
+       [q : (Ptr i64) (unsafe (ptr-cast (ptr-addr-of p) : (Ptr i64)))]
+    (% (+ (mix q q (hook -1)) (pair (hook 6) (hook 9))) 251)))
+"]
+    [u (src-unit (& src) (be_state.CompilerBackendTarget.Linux) 2)]
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "_mix" mir_obj.mir-op-lea-idx)
+      0
+      "every access indexes off its reloaded base and index")
+    (test.assert-i64-eq
+      (+
+        (unit-fn-op-count (& u) "_pair" mir_obj.mir-op-alu-ri)
+        (unit-fn-op-count (& u) "_pair" mir_obj.mir-op-inc))
+      0
+      "no add of a constant")
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "_pair" mir_obj.mir-op-lea-idx)
+      2
+      "one lea per sum")
+    (assert-runs-like-legacy (& src) "48|")))
+
+;; A length loaded from a global is the bounds check's memory operand, which
+;; the abort stub reloads from the same `sym+8(%rip)`: `rd(9)` aborts with
+;; length 4 (exit 100 + 2*9 + 4).
+(test
+  mir-bounds-check-compares-a-global-length-in-memory
+  (let
+    [src
+      "(define (stub-exit [code : i64]) : never
+  (cfg windows unit (unsafe (syscall 231 code)))
+  (stub-exit code))
+(define (stub-oom) (:export-symbol \"tl_oom_abort\") : never (stub-exit 99))
+(unsafe
+  (define (stub-oob-at [site : (Ptr i64)] [i : i64] [n : i64])
+    (:export-symbol \"tl_oob_abort_at\") : never
+    (stub-exit (+ 100 (+ (* i 2) n)))))
+(define tb : (__tl_dyn-array i64) (__tl_make-array i64 4))
+(define (rd [i : i64]) (:cold) : i64 (array-ref tb i))
+(define (main) : i64 (begin (set! (array-ref tb 2) 9) (rd (rd 2))))
+"]
+    [u (src-unit (& src) (be_state.CompilerBackendTarget.Linux) 2)]
+    [cmp-imm : i64 -1]
+    [reloads : i64 0]
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "_rd" mir_obj.mir-op-cmp-mr)
+      1
+      "the length is compared in memory")
+    (for [fu (& u.fn-units)]
+      (when
+        (string.contains (& fu.symbol) "_rd")
+        (for [pass (iterator.range 0 2)]
+          (for [ii
+            (iterator.range fu.instr-start (+ fu.instr-start fu.instr-len))]
+            (let
+              [ins (& (array-ref u.fn-instrs.slots ii))]
+              [op : i64 (cast ins.op : i64)]
+              (when
+                (= (cast ins.src1 : i64) mir_obj.mir-rip-reg)
+                (when
+                  (and (= pass 0) (= op mir_obj.mir-op-cmp-mr))
+                  (set! cmp-imm ins.imm))
+                (when
+                  (and
+                    (= pass 1)
+                    (= op mir_obj.mir-op-load)
+                    (= ins.imm cmp-imm))
+                  (+= reloads 1))))))))
+    (test.assert-i64-eq reloads 1 "the stub reloads the compared length")
+    (assert-runs-like-legacy (& src) "122|")))
 
 ;; Build the functions of IR `text` and a `main` of one var running `body` at
 ;; -O2 through MIR (mir? true) or the text backend, link them, run them on
@@ -11204,3 +11903,124 @@ no:
     bad))
 "
     "0|"))
+
+;; The values live through a lone call that clobbers every caller-saved GP
+;; register, on a side path before a loop, are carried through stack temps on
+;; that path alone: the loop keeps them in caller-saved registers, with no
+;; callee-saved pushes, and the call's block stores and reloads each.
+(test
+  mir-cold-call-carries-values-on-its-own-edge
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "extern @grow symbol \"grow\" : (-> unit) abi c
+function @cc_ins(k=%0:i64, v=%1:i64, w=%2:i64) -> i64 vars 9 cold {
+entry:
+  %3 = lt %0, 3 : i64
+  branch %3, slow, bypass
+slow:
+  %4 = call grow() : unit
+  jump join
+bypass:
+  jump join
+join:
+  %5 = add %1, %2 : i64
+  jump loop
+loop:
+  %6 = phi [0, join], [%7, loop] : i64
+  %7 = add %6, %5 : i64
+  %8 = lt %7, %0 : i64
+  branch %8, loop, exit
+exit:
+  return %7
+}"]
+    [u (ir-unit (& text) (be_state.CompilerBackendTarget.Linux) 2 true)]
+    [shape : MirFnShape (unit-fn-shape (& u) "cc_ins")]
+    (test.assert-true shape.found "cc_ins emits via MIR")
+    (test.assert-i64-eq shape.pushes 0 "no callee-saved homes")
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "cc_ins" mir_obj.mir-op-store-r)
+      3
+      "k, v and w stored on the call's edge")))
+
+;; A `jmp` into a block of at most a comparison or an add and its branch or
+;; jump lowers that block again in its place, and a back edge that falls
+;; nowhere takes the `jcc`: either way no `jmp` goes back. `scan` cannot rotate
+;; (`esc` leaves from inside it), so its latch tests again; `seek` rotates
+;; to a bottom test whose exit `out` does not follow it. In `last` the copy
+;; on `body`'s edge into `merge` stays in line, as `skip` only jumps there.
+(test
+  mir-copies-small-jump-targets-and-branches-back
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "function @scan(n=%0 : i64) -> i64 vars 9 {
+entry:
+  jump head
+head:
+  %1 = phi [0, entry], [%6, latch] : i64
+  %2 = phi [0, entry], [%7, latch] : i64
+  %3 = lt %1, %0 : i64
+  branch %3, body, done
+body:
+  %4 = eq %1, 7 : i64
+  branch %4, esc, latch
+esc:
+  %5 = add %2, 100 : i64
+  jump done
+latch:
+  %6 = add %1, 1 : i64
+  %7 = add %2, %1 : i64
+  jump head
+done:
+  %8 = phi [%2, head], [%5, esc] : i64
+  return %8
+}
+function @seek(n=%0 : i64) -> i64 vars 7 {
+entry:
+  %1 = lt %0, 0 : i64
+  branch %1, mid, head
+head:
+  %2 = phi [0, entry], [%4, body] : i64
+  %3 = eq %2, %0 : i64
+  branch %3, out, body
+body:
+  %4 = add %2, 1 : i64
+  jump head
+mid:
+  %5 = add %0, 9 : i64
+  return %5
+out:
+  %6 = add %2, 3 : i64
+  return %6
+}
+function @last(n=%0 : i64) -> i64 vars 7 {
+entry:
+  jump body
+body:
+  %1 = phi [0, entry], [%5, merge] : i64
+  %2 = phi [-1, entry], [%4, merge] : i64
+  %3 = eq %1, %0 : i64
+  branch %3, merge, skip
+skip:
+  jump merge
+merge:
+  %4 = phi [%1, body], [%2, skip] : i64
+  %5 = add %1, 1 : i64
+  %6 = lt %5, 9 : i64
+  branch %6, body, out
+out:
+  return %4
+}"]
+    (for [target
+      (array
+        (be_state.CompilerBackendTarget.Linux)
+        (be_state.CompilerBackendTarget.Windows))]
+      (let
+        [u (ir-exec-unit (& text) target 1)]
+        (for [name (array "scan" "seek" "last")]
+          (let
+            [e : MirBackEdges (unit-back-edges (& u) name)]
+            (test.assert-true e.found "the loop function emits via -O1 MIR")
+            (test.assert-i64-eq e.jmp 0 "no jmp goes back")
+            (test.assert-true (>= e.jcc 1) "the back edge is a jcc")))))))

@@ -80,8 +80,9 @@ leave earlier modes saved. Readers take no lock and always get one complete
 generation, old or new, or a refusal.
 
 Every writer recovers under the lock: it removes every stage name a killed
-writer left, then, after its commit, every generation that no readable head
-or selection names. Unknown versions and swapped, partial or damaged records
+writer left, then, after its commit, every generation that no valid head or
+selection names. A head or selection that cannot be read may name one, so
+that pass removes nothing. Unknown versions and swapped, partial or damaged records
 are refused by readers and never migrated, repaired or replaced by another
 generation. A writer replaces them only by committing that same entry.
 Recovery never runs a tool or discovery. Names outside this layout,

@@ -34,7 +34,15 @@
   (instrs mir_instrs.Vec)
   (blocks mir_i64s.Vec)
   (syms mir_strings.Vec)
-  (rows mir_rows.Vec))
+  (rows mir_rows.Vec)
+  (units mir_fn_units.Vec)
+  (items data_items.Vec)
+  (fold mir_i64s.Vec)
+  (tail mir_i64s.Vec)
+  (coff bool))
+
+(define (sink-ptr [sink-address : i64]) : (MutPtr mir_obj.MirDataSinkData)
+  (mir_obj.mir-data-sink-ptr (mir_obj.mir-data-sink-from-address sink-address)))
 
 (define (shrink-view [ptr : (MutPtr mir_obj.MirDataSinkData)]) : MirShrinkView
   (unsafe
@@ -42,7 +50,12 @@
       (deref ptr).fn-instrs
       (deref ptr).fn-block-starts
       (deref ptr).fn-syms
-      (deref ptr).fn-rows)))
+      (deref ptr).fn-rows
+      (deref ptr).fn-units
+      (deref ptr).items
+      (deref ptr).fn-fold
+      (deref ptr).fn-tail
+      (deref ptr).coff)))
 
 (define (sym-hash [name : (& str)]) : i64
   (runtime_prune.fold-symbol-hash name))
@@ -253,26 +266,19 @@
   [export-hashes : (& (__tl_dyn-array i64))]) : unit
   (when (= sink-address 0) (return unit))
   (let
-    [ptr
-      (mir_obj.mir-data-sink-ptr
-        (mir_obj.mir-data-sink-from-address sink-address))]
-    [units : mir_fn_units.Vec
-      (unsafe
-        (deref ptr).fn-units)]
-    [items : data_items.Vec
-      (unsafe
-        (deref ptr).items)]
+    [ptr : (MutPtr mir_obj.MirDataSinkData) (sink-ptr sink-address)]
     [view : MirShrinkView (shrink-view ptr)]
-    [taken : shrink_map.Map (taken-hashes (& view) (& items) export-hashes)]
-    [first : shrink_map.Map (shrink_map.with-capacity units.len)]
+    [taken : shrink_map.Map
+      (taken-hashes (& view) (& view.items) export-hashes)]
+    [first : shrink_map.Map (shrink_map.with-capacity view.units.len)]
     [fold : mir_i64s.Vec
       (in-arena
         (mir_obj.mir-data-sink-home-arena ptr)
-        (mir_i64s.with-capacity units.len))]
+        (mir_i64s.with-capacity view.units.len))]
     [any? : bool false]
-    (for [i (iterator.range 0 units.len)]
+    (for [i (iterator.range 0 view.units.len)]
       (let
-        [fu (& (array-ref units.slots i))]
+        [fu (& (array-ref view.units.slots i))]
         [into : i64 -1]
         (when
           (and
@@ -287,7 +293,7 @@
               (when
                 (and
                   (= (string.string-length (& fu.entry)) 0)
-                  (same-unit? (& view) (& (array-ref units.slots k)) fu))
+                  (same-unit? (& view) (& (array-ref view.units.slots k)) fu))
                 (set! into k)
                 (set! any? true)))))
         (mir_i64s.push-ref! (&mut fold) into)))
@@ -304,10 +310,6 @@
 ;; A shared tail saves at least one byte over its 5-byte jump.
 (define tail-min-bytes : i64
   6)
-
-;; The same where the jump runs in warm code.
-(define warm-tail-min-bytes : i64
-  12)
 
 ;; Encoded bytes of an instruction a shared tail may hold: straight-line code
 ;; and direct calls without an abort row (its row is keyed by return pc).
@@ -449,10 +451,10 @@
 ;; nodes it created lie deeper. `fn-tail` marks anchors (1) and cuts
 ;; (-2 - anchor instruction).
 ;;
-;; At -O2 (not `size?`) a warm function shares with itself alone, and only a
-;; suffix that saves `warm-tail-min-bytes`: the jump to it is one more
-;; instruction to run. A block only jumps enter needs none, whole: an anchor
-;; marked 2 takes the labels of such blocks (`mir-rebound-anchor`).
+;; At -O2 (not `size?`) a warm function shares with itself alone, and only
+;; whole blocks that only jumps enter: a jump into a shared suffix is one more
+;; instruction to run. An anchor marked 2 takes the labels of such blocks
+;; (`mir-rebound-anchor`).
 ;;
 ;; A cold function also shares, with itself alone, the suffixes of blocks that
 ;; go on to one block of it. That is all a COFF function may share: %rsp stands at one
@@ -460,34 +462,24 @@
 (define (merge-tails! [sink-address : i64] [size? : bool]) : unit
   (when (= sink-address 0) (return unit))
   (let
-    [ptr
-      (mir_obj.mir-data-sink-ptr
-        (mir_obj.mir-data-sink-from-address sink-address))]
-    [units : mir_fn_units.Vec
-      (unsafe
-        (deref ptr).fn-units)]
-    [fold : mir_i64s.Vec
-      (unsafe
-        (deref ptr).fn-fold)]
+    [ptr : (MutPtr mir_obj.MirDataSinkData) (sink-ptr sink-address)]
     [view : MirShrinkView (shrink-view ptr)]
     [tokens : shrink_map.Map (shrink_map.with-capacity 4096)]
     [reps : mir_i64s.Vec (mir_i64s.with-capacity 4096)]
     [trie : shrink_map.Map (shrink_map.with-capacity 4096)]
-    [coff? : bool
-      (unsafe
-        (deref ptr).coff)]
+    [coff? : bool view.coff]
     [node-instr : mir_i64s.Vec (mir_i64s.with-capacity 4096)]
     [cuts : mir_i64s.Vec (mir_i64s.new)]
     [code : mir_obj.MirCode (mir_obj.mir-code-new)]
-    (for [f (iterator.range 0 units.len)]
+    (for [f (iterator.range 0 view.units.len)]
       (let
-        [fu (& (array-ref units.slots f))]
+        [fu (& (array-ref view.units.slots f))]
         (when
           ;; A debug function owns the line and call-frame rows of its code.
           (and
             (not fu.function-section)
             (< fu.debug-fn 0)
-            (or (= fold.len 0) (< (array-ref fold.slots f) 0)))
+            (or (= view.fold.len 0) (< (array-ref view.fold.slots f) 0)))
           (for [b (iterator.range 0 fu.block-count)]
             (let
               [lo : i64 (array-ref view.blocks.slots (+ fu.block-start b))]
@@ -534,12 +526,6 @@
                 (if (= end mir_obj.mir-op-jmp)
                   2
                   0)]
-              ;; Bytes a suffix that starts past the block's first instruction
-              ;; saves.
-              [minimum : i64
-                (if share?
-                  tail-min-bytes
-                  warm-tail-min-bytes)]
               [jumped? : bool
                 (mir_obj.mir-block-jumped-to?
                   (& view.instrs)
@@ -585,11 +571,8 @@
                           (set! node child)
                           (when
                             (and
-                              (>=
-                                bytes
-                                (if (and (= k lo) jumped?)
-                                  tail-min-bytes
-                                  minimum))
+                              (>= bytes tail-min-bytes)
+                              (or share? (and (= k lo) jumped?))
                               (or
                                 (not coff?)
                                 (not
@@ -779,22 +762,9 @@
 (define (outline-runs! [sink-address : i64] [size? : bool]) : unit
   (when (= sink-address 0) (return unit))
   (let
-    [ptr
-      (mir_obj.mir-data-sink-ptr
-        (mir_obj.mir-data-sink-from-address sink-address))]
-    [coff? : bool
-      (unsafe
-        (deref ptr).coff)]
+    [ptr : (MutPtr mir_obj.MirDataSinkData) (sink-ptr sink-address)]
     [view : MirShrinkView (shrink-view ptr)]
-    [units : mir_fn_units.Vec
-      (unsafe
-        (deref ptr).fn-units)]
-    [fold : mir_i64s.Vec
-      (unsafe
-        (deref ptr).fn-fold)]
-    [tail : mir_i64s.Vec
-      (unsafe
-        (deref ptr).fn-tail)]
+    [coff? : bool view.coff]
     [st : miner.CompilerBackendOutline (miner.compiler-backend-outline-empty)]
     [reps : mir_i64s.Vec (mir_i64s.with-capacity 4096)]
     [tokens : shrink_map.Map (shrink_map.with-capacity 4096)]
@@ -807,12 +777,12 @@
       (set! st.min-run 3))
     (mir_i64s.push-ref! (&mut st.block-fn) 0)
     (mir_i64s.push-ref! (&mut st.fn-flags) 0)
-    (for [f (iterator.range 0 units.len)]
+    (for [f (iterator.range 0 view.units.len)]
       (let
-        [fu (& (array-ref units.slots f))]
+        [fu (& (array-ref view.units.slots f))]
         (when
           (and
-            (or (= fold.len 0) (< (array-ref fold.slots f) 0))
+            (or (= view.fold.len 0) (< (array-ref view.fold.slots f) 0))
             (or
               size?
               (and
@@ -828,7 +798,7 @@
                 fu.instr-start)]
             [hi : i64
               (if size?
-                (leaf-prefix-end (& view.instrs) (& tail) fu)
+                (leaf-prefix-end (& view.instrs) (& view.tail) fu)
                 (+ fu.instr-start fu.instr-len))]
             ;; Leave the final straight-line return sequence to ELF tail
             ;; sharing. Otherwise its one surviving copy calls a helper.
@@ -897,18 +867,11 @@
   [at : (& mir_i64s.Vec)]
   [size? : bool]) : unit
   (let
-    [instrs : mir_instrs.Vec
-      (unsafe
-        (deref ptr).fn-instrs)]
-    [blocks : mir_i64s.Vec
-      (unsafe
-        (deref ptr).fn-block-starts)]
-    [units : mir_fn_units.Vec
-      (unsafe
-        (deref ptr).fn-units)]
-    [fold : mir_i64s.Vec
-      (unsafe
-        (deref ptr).fn-fold)]
+    [view : MirShrinkView (shrink-view ptr)]
+    [instrs : mir_instrs.Vec view.instrs]
+    [blocks : mir_i64s.Vec view.blocks]
+    [units : mir_fn_units.Vec view.units]
+    [fold : mir_i64s.Vec view.fold]
     [helpers : i64 st.helper-pos.len]
     [keep-end : i64 0]
     ;; The helper bodies, read before their occurrences go.
@@ -1216,9 +1179,7 @@
   [defined : (&mut (__tl_dyn-array bool))]) : unit
   (when (= sink-address 0) (return unit))
   (let
-    [ptr
-      (mir_obj.mir-data-sink-ptr
-        (mir_obj.mir-data-sink-from-address sink-address))]
+    [ptr : (MutPtr mir_obj.MirDataSinkData) (sink-ptr sink-address)]
     [units : mir_fn_units.Vec
       (unsafe
         (deref ptr).fn-units)]

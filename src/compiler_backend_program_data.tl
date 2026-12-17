@@ -2943,6 +2943,7 @@
   [target : be_state.CompilerBackendTarget]
   [features : runtime_common.CompilerBackendRuntimeFeatures]
   [closed : bool]
+  [opt-size? : bool]
   [archives : bool]
   [freestanding : bool]) : String
   (let
@@ -2951,7 +2952,8 @@
         [(be_state.CompilerBackendTarget.Linux)
           (runtime_linux.compiler-backend-runtime-functions-for-executable
             features
-            closed)]
+            closed
+            (and opt-size? freestanding (not archives)))]
         [(be_state.CompilerBackendTarget.Windows)
           (runtime_windows.compiler-backend-runtime-functions-for-executable
             features

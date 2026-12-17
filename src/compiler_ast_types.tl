@@ -2322,140 +2322,131 @@
       id
       (+ index 1))))
 
-(defmacro (ast-expr-span-note-impl!
-  [seg-bases : Expr]
-  [base-arena : Expr]
-  [span-slots : Expr]
-  [canonical-records : Expr]
-  [respan-records : Expr]
-  [pool-len : Expr]
-  [id : Expr]
-  [node : Expr]) : unit
-  `(match ,node
+(define (ast-expr-node-pool-state-note-span-fields!
+  [seg-bases : i64]
+  [base-arena : i64]
+  [span-slots : i64]
+  [canonical-records : i64]
+  [respan-records : i64]
+  [pool-len : i64]
+  [id : i64]
+  [node : (& AstExpr)]) : unit
+  (match node
     [(Spanned inner span)
       (let
-        [unwrap-bases : i64 (ast-expr-pool-cursor-get ,seg-bases 4098)]
+        [unwrap-bases : i64 (ast-expr-pool-cursor-get seg-bases 4098)]
         [unwrap-slot : i64
-          (ast-expr-unwrap-slot-from-inner ,seg-bases unwrap-bases ,id inner)]
-        (ast-expr-span-slot-store! unwrap-bases ,id unwrap-slot)
+          (ast-expr-unwrap-slot-from-inner seg-bases unwrap-bases id inner)]
+        (ast-expr-span-slot-store! unwrap-bases id unwrap-slot)
         (let
           [semantic : i64
             (if (> unwrap-slot 0)
               (- unwrap-slot 1)
               (let
-                [span-pool-len : i64 ,pool-len]
                 [inner-slot : i64
-                  (if (and (>= inner 0) (< inner span-pool-len))
-                    (ast-expr-span-slot-get-from-bases ,span-slots inner)
+                  (if (and (>= inner 0) (< inner pool-len) (!= inner id))
+                    (ast-expr-span-slot-get-from-bases span-slots inner)
                     0)]
                 [stored-semantic : i64
                   (ast-expr-semantic-node-from-span-slot
                     inner-slot
-                    ,canonical-records
-                    (ast-expr-span-table-count ,canonical-records)
-                    ,respan-records
-                    (ast-expr-span-table-count ,respan-records))]
+                    canonical-records
+                    (ast-expr-span-table-count canonical-records)
+                    respan-records
+                    (ast-expr-span-table-count respan-records))]
                 (if (>= stored-semantic 0)
                   stored-semantic
-                  (ast-expr-semantic-node-from-bases
-                    ,seg-bases
-                    span-pool-len
-                    inner))))]
+                  (ast-expr-semantic-node-from-bases seg-bases pool-len inner))))]
           (if (< semantic 0)
-            unit
+            (ast-expr-span-slot-store! span-slots id 0)
             (let
               [slot : i64
-                (ast-expr-span-slot-get-from-bases ,span-slots semantic)]
+                (ast-expr-span-slot-get-from-bases span-slots semantic)]
               ;; Invalid slots cannot address a record outside the shared extent.
               (if (or
                 (<= slot 0)
-                (> slot (ast-expr-span-table-count ,canonical-records)))
+                (> slot (ast-expr-span-table-count canonical-records)))
                 (let
-                  [index : i64 (ast-expr-span-table-count ,canonical-records)]
+                  [index : i64 (ast-expr-span-table-count canonical-records)]
                   (when
-                    (>= index (ast-expr-span-table-capacity ,canonical-records))
+                    (>= index (ast-expr-span-table-capacity canonical-records))
                     (ast-expr-span-table-ensure!
-                      ,canonical-records
-                      ,base-arena
+                      canonical-records
+                      base-arena
                       index))
                   (ast-expr-canonical-record-set!
-                    ,canonical-records
+                    canonical-records
                     index
                     (AstExprCanonicalSpanRecord
                       (cast semantic : i32)
-                      (cast ,id : i32)
+                      (cast id : i32)
                       span))
-                  (ast-expr-span-table-set-count!
-                    ,canonical-records
-                    (+ index 1))
-                  (ast-expr-span-slot-store! ,span-slots semantic (+ index 1))
-                  (ast-expr-span-slot-store! ,span-slots ,id (+ index 1)))
+                  (ast-expr-span-table-set-count! canonical-records (+ index 1))
+                  (ast-expr-span-slot-store! span-slots semantic (+ index 1))
+                  (ast-expr-span-slot-store! span-slots id (+ index 1)))
                 (let
                   [canonical-index : i64 (- slot 1)]
                   [canonical : AstExprCanonicalSpanRecord
                     (ast-expr-canonical-record-get
-                      ,canonical-records
+                      canonical-records
                       canonical-index)]
                   (if (and
                     (= canonical.span.start-line span.start-line)
                     (= canonical.span.start-col span.start-col)
                     (= canonical.span.end-line span.end-line)
                     (= canonical.span.end-col span.end-col))
-                    (ast-expr-span-slot-store! ,span-slots ,id slot)
+                    (ast-expr-span-slot-store! span-slots id slot)
                     (let
-                      [index : i64 (ast-expr-span-table-count ,respan-records)]
+                      [index : i64 (ast-expr-span-table-count respan-records)]
                       (when
-                        (>=
-                          index
-                          (ast-expr-span-table-capacity ,respan-records))
+                        (>= index (ast-expr-span-table-capacity respan-records))
                         (ast-expr-span-table-ensure!
-                          ,respan-records
-                          ,base-arena
+                          respan-records
+                          base-arena
                           index))
                       (ast-expr-respan-record-set!
-                        ,respan-records
+                        respan-records
                         index
                         (AstExprReSpan
-                          (cast ,id : i32)
+                          (cast id : i32)
                           (cast semantic : i32)
                           span))
                       (ast-expr-span-table-set-count!
-                        ,respan-records
+                        respan-records
                         (+ index 1))
                       (ast-expr-span-slot-store!
-                        ,span-slots
-                        ,id
+                        span-slots
+                        id
                         (- 0 (+ index 1)))))))))))]
     [(MacroExpansion inner _ _)
       (let
-        [span-pool-len : i64 ,pool-len]
         [inner-slot : i64
-          (if (or (< inner 0) (>= inner span-pool-len))
+          (if (or (< inner 0) (>= inner pool-len) (= inner id))
             0
-            (ast-expr-span-slot-get-from-bases ,span-slots inner))]
+            (ast-expr-span-slot-get-from-bases span-slots inner))]
         [semantic : i64
           (ast-expr-semantic-node-from-span-slot
             inner-slot
-            ,canonical-records
-            (ast-expr-span-table-count ,canonical-records)
-            ,respan-records
-            (ast-expr-span-table-count ,respan-records))]
+            canonical-records
+            (ast-expr-span-table-count canonical-records)
+            respan-records
+            (ast-expr-span-table-count respan-records))]
         (ast-expr-span-slot-store!
-          ,span-slots
-          ,id
+          span-slots
+          id
           (if (< semantic 0)
             0
             inner-slot))
         (let
-          [unwrap-bases : i64 (ast-expr-pool-cursor-get ,seg-bases 4098)]
+          [unwrap-bases : i64 (ast-expr-pool-cursor-get seg-bases 4098)]
           (ast-expr-span-slot-store!
             unwrap-bases
-            ,id
-            (ast-expr-unwrap-slot-from-inner ,seg-bases unwrap-bases ,id inner))))]
+            id
+            (ast-expr-unwrap-slot-from-inner seg-bases unwrap-bases id inner))))]
     [_ unit]))
 
 (define (ast-expr-span-note-active! [id : i64] [node : (& AstExpr)]) : unit
-  (ast-expr-span-note-impl!
+  (ast-expr-node-pool-state-note-span-fields!
     ast-node-pool-segment-bases
     node-pool-base-arena
     ast-node-span-slot-segment-bases
@@ -2864,34 +2855,6 @@
     pool.base-arena
     capacity))
 
-(define (ast-expr-node-pool-state-note-span-cell-ptr!
-  [cell : (MutPtr AstExprNodePoolState)]
-  [id : i64]
-  [node : (& AstExpr)]) : unit
-  ;; Keep `base-arena`, `respan-records`, and `pool-len` lazy in the macro
-  ;; expansion so the 99% fresh-`Spanned` path avoids 3 cold loads.
-  (let
-    [seg-bases : i64
-      (unsafe
-        (deref cell).segment-bases)]
-    [span-slots : i64
-      (unsafe
-        (deref cell).span-slot-segment-bases)]
-    [canonical-records : i64
-      (unsafe
-        (deref cell).canonical-span-records)]
-    (ast-expr-span-note-impl!
-      seg-bases
-      (unsafe
-        (deref cell).base-arena)
-      span-slots
-      canonical-records
-      (unsafe
-        (deref cell).respan-records)
-      (ast-expr-pool-cursor-count seg-bases)
-      id
-      node)))
-
 (define (ast-expr-node-pool-state-push-in-place!
   [pool : (&mut pool AstExprNodePoolState)]
   [node : AstExpr]) : i64
@@ -3157,7 +3120,16 @@
           [canonical-before : i64 (ast-expr-span-table-count canonical-records)]
           [respan-before : i64 (ast-expr-span-table-count respan-records)]
           (ast-expr-span-slot-set-in-bases! span-slots id 0)
-          (ast-expr-node-pool-state-note-span-cell-ptr! cell id node)
+          (ast-expr-node-pool-state-note-span-fields!
+            seg-bases
+            (unsafe
+              (deref cell).base-arena)
+            span-slots
+            canonical-records
+            respan-records
+            (ast-expr-pool-cursor-count seg-bases)
+            id
+            node)
           (when
             (or
               (> (ast-expr-span-table-count canonical-records) canonical-before)
@@ -3165,7 +3137,16 @@
             (ast-expr-span-table-set-monotonic! canonical-records false)))]
       [(MacroExpansion _ _ _)
         (ast-expr-span-slot-set-in-bases! span-slots id 0)
-        (ast-expr-node-pool-state-note-span-cell-ptr! cell id node)]
+        (ast-expr-node-pool-state-note-span-fields!
+          seg-bases
+          (unsafe
+            (deref cell).base-arena)
+          span-slots
+          canonical-records
+          respan-records
+          (ast-expr-pool-cursor-count seg-bases)
+          id
+          node)]
       [_
         (when
           (< prior-slot 0)
@@ -5145,6 +5126,7 @@
       [storage-tag : i64
         (unsafe
           (ptr-read source))]
+      [count : i64 (+ id 1)]
       (unsafe
         (ptr-write! dest storage-tag)
         (ptr-write! (ptr-offset dest 1) (ptr-read (ptr-offset source 1)))
@@ -5153,13 +5135,29 @@
         (when
           (= (comptime (size-of (type String))) 16)
           (ptr-write! (ptr-offset dest 4) (ptr-read (ptr-offset source 4))))
-        (set! (deref cell).count (+ id 1))
+        (set! (deref cell).count count))
+      (if (ast-expr-unwrap-wrapper-tag? storage-tag)
+        (ast-expr-node-pool-state-note-span-fields!
+          segment-bases
+          (unsafe
+            (deref cell).base-arena)
+          (unsafe
+            (deref cell).span-slot-segment-bases)
+          (unsafe
+            (deref cell).canonical-span-records)
+          (unsafe
+            (deref cell).respan-records)
+          count
+          id
+          node)
         (when
           (< id (ast-expr-pool-cursor-get segment-bases 4101))
-          (ast-expr-span-slot-store! (deref cell).span-slot-segment-bases id 0)))
-      (if (ast-expr-unwrap-wrapper-tag? storage-tag)
-        (ast-expr-node-pool-state-note-span-cell-ptr! cell id node)
-        (ast-expr-unwrap-store-leaf! segment-bases id))
+          (ast-expr-span-slot-store!
+            (unsafe
+              (deref cell).span-slot-segment-bases)
+            id
+            0)
+          (ast-expr-unwrap-clear-slot! segment-bases id)))
       id)))
 
 ;; Scalar cell-address entrypoint for an aggregate pool embedded in a borrowed
@@ -13000,28 +12998,6 @@
     [(Slice _) 37]
     [(Invalidate _ _) 39]))
 
-;; The expression a source-span wrapper at ID wraps, or -1 when the node at ID
-;; is not one. Readers peel a wrapper through this and read its span from the
-;; sidecar (ast-expr-view-span), so they never match the wrapper variant.
-(define (ast-expr-span-wrapper-inner [id : i64]) : i64
-  (match (ast-node-get id)
-    [(Spanned inner _) inner]
-    [_ -1]))
-
-;; The same for a node the caller already holds.
-(define (ast-expr-ref-span-wrapper-inner [expr : (& AstExpr)]) : i64
-  (match expr
-    [(Spanned inner _) inner]
-    [_ -1]))
-
-(define (ast-expr-ref-span-wrapper-start [expr : (& AstExpr)]) : i64
-  (match expr
-    [(Spanned _ span)
-      (if (> span.start-line 0)
-        (ast-source-span-start-packed span)
-        0)]
-    [_ 0]))
-
 ;; The inner id of the source-span wrapper at ID, or -1 when ID is not one,
 ;; read through the row's tag and inner-id words without copying the row.
 (defmacro (ast-expr-segment-bases-span-wrapper-inner
@@ -13050,6 +13026,26 @@
           (unsafe
             (ptr-read (ptr-offset row 1)))
           -1)))))
+
+;; The expression a source-span wrapper at ID wraps, or -1 when the node at ID
+;; is not one. Readers peel a wrapper through this and read its span from the
+;; sidecar (ast-expr-view-span), so they never match the wrapper variant.
+(define (ast-expr-span-wrapper-inner [id : i64]) : i64
+  (ast-expr-segment-bases-span-wrapper-inner ast-node-pool-segment-bases id))
+
+;; The same for a node the caller already holds.
+(define (ast-expr-ref-span-wrapper-inner [expr : (& AstExpr)]) : i64
+  (match expr
+    [(Spanned inner _) inner]
+    [_ -1]))
+
+(define (ast-expr-ref-span-wrapper-start [expr : (& AstExpr)]) : i64
+  (match expr
+    [(Spanned _ span)
+      (if (> span.start-line 0)
+        (ast-source-span-start-packed span)
+        0)]
+    [_ 0]))
 
 ;; Naive tag+inner-word peel without copying 40 B `AstExpr` rows.
 (define (ast-expr-segment-bases-peel-id-naive

@@ -1,0 +1,127 @@
+# The compact allocator belongs only to closed, ordinary Linux -Os images.
+args --stdlib-root {{root}}/stdlib --no-prebuilt-stdlib
+source tests/integration/alloc_zeroed_reuse.tl
+target linux-x86_64
+opt s
+
+file segments.tl
+(import stdlib.arena)
+(extern (alloc [bytes : i64]) : i64 (:symbol "tl_alloc"))
+(extern (zero [bytes : i64]) : i64 (:symbol "tl_alloc_zeroed"))
+(extern (poison) : unit (:symbol "tl_arena_poison_enable"))
+
+(define (read-byte [address : i64]) : i64
+  (unsafe
+    (cast (ptr-read (int->ptr (cast address : u64) : (Ptr u8))) : i64)))
+
+;; Grow past the first 256 KiB, then rewind on the new segment. The root
+;; remains the same. A private root's flags cannot tell us this head is dirty.
+(define (grow [owner : i64]) : bool
+  (unsafe
+    (arena.tl_arena_set owner)
+    (let
+      [prefix (zero 262152)]
+      [at (arena.tl_region_mark)]
+      [old (alloc 72)]
+      (unless (and (= (read-byte prefix) 0) (= (read-byte (+ prefix 262151)) 0))
+        (return false))
+      (ptr-write! (int->ptr (cast (- at 1) : u64) : (MutPtr u8)) (cast 99 : u8))
+      (arena.tl_region_reset at)
+      (and
+        (= (arena.tl_arena_current) owner)
+        (= old at)
+        (= (zero 0) at)
+        (= (read-byte at) 165)
+        (= (zero 65) at)
+        (= (arena.tl_region_mark) (+ at 72))
+        (= (read-byte (- at 1)) 99)
+        (= (read-byte at) 0)
+        (= (read-byte (+ at 64)) 0)
+        (= (read-byte (+ at 65)) 165)))))
+
+(define (main) : i64
+  (unsafe
+    (arena.tl_arena_set 0)
+    (let
+      [start (zero 0)]
+      [root (arena.tl_arena_current)]
+      (unless (and (!= root 0) (= start (zero 1)) (= (read-byte start) 0))
+        (return 1))
+      (poison)
+      (unless (grow (arena.tl_arena_make)) (return 2))
+      (unless (grow (arena.tl_arena_make_atomic)) (return 3))
+      42)))
+end-file
+
+file overflow.tl
+(extern (alloc [bytes : i64]) : i64 (:symbol "tl_alloc"))
+(extern (zero [bytes : i64]) : i64 (:symbol "tl_alloc_zeroed"))
+(define (main) : i64
+  (alloc 1)
+  (zero -1))
+end-file
+
+case compact-alloc-zeroed
+args --stdlib-root {{root}}/stdlib --no-prebuilt-stdlib --cfg closed-executable-image
+assemble
+in fn tl_alloc_zeroed
+after ^    pushq %rdi$
+next-line ^    call tl_alloc$
+after ^    call tl_alloc$
+next-line ^    popq %rsi$
+contains movq %fs:tl_current_arena@tpoff, %r9
+contains movq 56(%r9), %r9
+contains testq $5, 48(%r9)
+contains jz .L_tl_alloc_zeroed_done
+contains shrq $3, %rcx
+contains rep stosq
+contains andl $7, %ecx
+contains rep stosb
+contains movq %rdx, %rax
+not-contains movups
+
+case alloc-zeroed-open
+in fn tl_alloc_zeroed
+contains movups
+not-contains rep stos
+
+case alloc-zeroed-debug
+args --stdlib-root {{root}}/stdlib --no-prebuilt-stdlib --cfg closed-executable-image --debug
+in fn tl_alloc_zeroed
+contains movups
+not-contains rep stos
+
+case alloc-zeroed-speed
+opt 0 1 2
+args --stdlib-root {{root}}/stdlib --no-prebuilt-stdlib --cfg closed-executable-image
+in fn tl_alloc_zeroed
+contains movups
+not-contains rep stos
+
+case alloc-zeroed-windows-size
+target windows-x86_64
+args --stdlib-root {{root}}/stdlib --no-prebuilt-stdlib --cfg closed-executable-image
+in asm
+contains .L_tl_alloc_zeroed_bulk:
+after ^tl_alloc_zeroed:$
+next-line ^    movq %rcx, %rdx$
+
+# All counts 0..512, dirty reuse with a trailing canary, virgin and atomic.
+case compact-alloc-zeroed-range
+source tests/integration/runtime_alloc_zeroed_memcpy.tl
+hosts linux
+do build-run
+exit 42
+
+case compact-alloc-zeroed-segments
+source {{work}}/segments.tl
+hosts linux
+do build-run
+exit 42
+
+case compact-alloc-zeroed-overflow
+source {{work}}/overflow.tl
+hosts linux
+do build-run
+exit 134
+stderr contains tl: allocation failed

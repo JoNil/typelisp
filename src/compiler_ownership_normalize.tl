@@ -249,6 +249,27 @@
 
 (def-normalize-grown normalize-grown-bools bool)
 
+;; Push `v` as cell `n` of the zeroed i64 array `a`, growing a full backing to
+;; `max(8, 2 * cap)` cells (`cap` its capacity); only `[0..n)` is ever read.
+(defmacro (normalize-zero-push! [a : Expr] [n : Expr] [v : Expr]) : Expr
+  `(begin
+    (when
+      (>= ,n (array-length ,a))
+      (let
+        [cap : i64 (* 2 (array-length ,a))]
+        [grown : (__tl_dyn-array i64)
+          (__tl_make-array
+            i64
+            (if (> 8 cap)
+              8
+              cap))]
+        [at : i64 0]
+        (while (< at ,n)
+          (set! (array-ref grown at) (array-ref ,a at))
+          (set! at (+ at 1)))
+        (set! ,a grown)))
+    (set! (array-ref ,a ,n) ,v)))
+
 ;; Unit, Bool, I8/I16/I32/I64, U8/U16/U32/U64, F32/F64, Char, Never; -1 for
 ;; any other type. Never (13) denotes an exit and never receives a storage
 ;; place.
@@ -2067,7 +2088,7 @@
   ;; The places the tails of the control-flow store receiver being walked
   ;; selected (form 150), formed but not yet borrowed (see
   ;; `normalize-receiver-store!`), and how many such receivers are open.
-  (receiver-targets (__tl_dyn-array NormalizeDeferredReceiver))
+  (receiver-targets NormalizeReceiverTargets)
   (receiver-depth i64)
   ;; The loans of views (shared borrows a by-value read through a reference
   ;; makes, `normalize-borrow!`): each stays shared unless a write goes through
@@ -9188,7 +9209,17 @@
         (and (>= place 0) (= (normalize-binder-owner (& w.state) place) 7))]
       ;; A deferred temporary names the joined value at the store.
       (when temporary? (set! receiver.borrowed.place -1))
-      (__tl_array-push! w.state.receiver-targets receiver)
+      (let
+        [at : i64 w.state.receiver-targets.count]
+        (normalize-reserve-room!
+          w.state.receiver-targets.items
+          at
+          0
+          NormalizeDeferredReceiver)
+        (set! (array-ref w.state.receiver-targets.items at) receiver)
+        (set!
+          w.state.receiver-targets.count
+          (+ w.state.receiver-targets.count 1)))
       (cond
         [(< formed 0) (normalize-value-exit)]
         [temporary? (Ok (NormalizeValue node.type place formed))]
@@ -9303,14 +9334,14 @@
 ;; target must be empty (`normalize-overwrite-check!`).
 (define (normalize-receiver-store!
   [state : (&mut state NormalizeState)]
-  [targets : (__tl_dyn-array NormalizeDeferredReceiver)]
+  [targets : (& targets NormalizeReceiverTargets)]
   [selected : i64]
   [type : i64]
   [cleanup? : bool]
   [block : i64]
   [source : (& source own.OwnershipSource)]) : NormalizeValueResult
   (let
-    [count : i64 (array-length targets)]
+    [count : i64 targets.count]
     [joined : i64 (try (normalize-local! state type false source))]
     [merge : i64 (try (normalize-block! state source))]
     [current : i64 block]
@@ -9334,7 +9365,7 @@
               taken)
             current)]
         [target : (& targets NormalizeDeferredReceiver)
-          (& (array-ref targets index))]
+          (& (array-ref targets.items index))]
         [place : i64
           (if (< target.borrowed.place 0)
             selected
@@ -9471,9 +9502,14 @@
   (Some NormalizeDeferredReceiver)
   (No))
 
+;; A control-flow store receiver's formed targets plus their live count.
+(defstruct NormalizeReceiverTargets
+  (items (__tl_dyn-array NormalizeDeferredReceiver))
+  (count i64))
+
 ;; A control-flow store receiver's formed targets and reference type.
 (defenum NormalizeMaybeSelection
-  (Some (__tl_dyn-array NormalizeDeferredReceiver) i64)
+  (Some NormalizeReceiverTargets i64)
   (No))
 
 ;; Form the place a store's mutable-borrow receiver names, as
@@ -9503,8 +9539,7 @@
 
 (define (normalize-swap-receiver-targets!
   [state : (&mut state NormalizeState)]
-  [next : (__tl_dyn-array NormalizeDeferredReceiver)]) : (__tl_dyn-array
-    NormalizeDeferredReceiver)
+  [next : NormalizeReceiverTargets]) : NormalizeReceiverTargets
   (replace! state.receiver-targets next))
 
 (define (normalize-call!
@@ -9567,17 +9602,19 @@
                 [select : NormalizeNode
                   (normalize-node! w (normalize-child-id (& w.store) node 0))]
                 [type : i64 select.type]
-                [saved : (__tl_dyn-array NormalizeDeferredReceiver)
+                [saved : NormalizeReceiverTargets
                   (normalize-swap-receiver-targets!
                     w.state
-                    (__tl_make-array NormalizeDeferredReceiver 0))]
+                    (NormalizeReceiverTargets
+                      (__tl_make-array NormalizeDeferredReceiver 0)
+                      0))]
                 [_open : unit
                   (set! w.state.receiver-depth (+ w.state.receiver-depth 1))]
                 [selected : NormalizeValue
                   (try (normalize-walk-child! w (& select) 0 active depth))]
                 [_close : unit
                   (set! w.state.receiver-depth (- w.state.receiver-depth 1))]
-                [targets : (__tl_dyn-array NormalizeDeferredReceiver)
+                [targets : NormalizeReceiverTargets
                   (normalize-swap-receiver-targets! w.state saved)]
                 (unless
                   (= select.child-count 1)
@@ -9713,7 +9750,7 @@
             (try
               (normalize-receiver-store!
                 w.state
-                targets
+                (& targets)
                 (array-ref operands 0)
                 type
                 cleanup?
@@ -11641,6 +11678,7 @@
     [def-index : (__tl_dyn-array i64) (normalize-no-i64s)]
     [def-value : (__tl_dyn-array i64) (normalize-no-i64s)]
     [def-source : (__tl_dyn-array i64) (normalize-no-i64s)]
+    [def-count : i64 0]
     [def-total : (__tl_dyn-array i64) (__tl_make-array i64 places)]
     [flow-total : (__tl_dyn-array i64) (__tl_make-array i64 places)]
     [opaque : (__tl_dyn-array bool) (__tl_make-array bool places)]
@@ -11694,11 +11732,12 @@
               (and
                 (>= target 0)
                 (!= (normalize-reference-kind (& state) target) 0))
-              (__tl_array-push! def-place target)
-              (__tl_array-push! def-block block)
-              (__tl_array-push! def-index index)
-              (__tl_array-push! def-value value)
-              (__tl_array-push! def-source source-place)
+              (normalize-zero-push! def-place def-count target)
+              (normalize-zero-push! def-block def-count block)
+              (normalize-zero-push! def-index def-count index)
+              (normalize-zero-push! def-value def-count value)
+              (normalize-zero-push! def-source def-count source-place)
+              (set! def-count (+ def-count 1))
               (set!
                 (array-ref def-total target)
                 (+ (array-ref def-total target) 1))))
@@ -11710,6 +11749,11 @@
       (while (and (< place places) (< (array-ref def-total place) 2))
         (set! place (+ place 1)))
       (when (= place places) (return (Ok unit)))
+      (normalize-cut! def-place def-count i64)
+      (normalize-cut! def-block def-count i64)
+      (normalize-cut! def-index def-count i64)
+      (normalize-cut! def-value def-count i64)
+      (normalize-cut! def-source def-count i64)
       (let
         [transfers : NormalizeTransfers
           (normalize-transfer-index (& state.body) (& state.instruction-counts))]
@@ -18325,6 +18369,11 @@
   (kind i64)
   (region i64))
 
+;; The lender lane's lender column: geometric growth plus its live count.
+(defstruct NormalizeLenders
+  (items (__tl_dyn-array OwnershipArenaLender))
+  (count i64))
+
 (defstruct OwnershipNormalizedArena
   (lenders (__tl_dyn-array OwnershipArenaLender))
   (words i64)
@@ -18698,9 +18747,9 @@
 (define (normalize-lender-sites!
   [w : (&mut w (NormalizeWalk s st l i))]
   [input : (& input OwnershipNormalizeArena)]
-  [lenders : (&mut lenders (__tl_dyn-array OwnershipArenaLender))]
-  [seeds : (&mut seeds (__tl_dyn-array i64))]
-  [loans : (&mut loans (__tl_dyn-array i64))]
+  [lenders : (&mut lenders NormalizeLenders)]
+  [seeds : (&mut seeds NormalizeI64s)]
+  [loans : (&mut loans NormalizeI64s)]
   [allocations : (&mut allocations NormalizeI64s)]
   [moves : (&mut moves NormalizeI64s)]
   [phases : (&mut phases NormalizeI64s)]
@@ -18716,8 +18765,8 @@
         (and
           (array-ref w.state.binders index).parameter?
           (>= (array-ref w.state.binders index).lifetime 0))
-        (__tl_array-push! seeds (array-ref w.state.binders index).place)
-        (__tl_array-push!
+        (normalize-i64s-push! seeds (array-ref w.state.binders index).place)
+        (normalize-i64s-push!
           loans
           (normalize-lender-mint!
             lenders
@@ -18781,11 +18830,11 @@
                         (match (& call.kind)
                           [(typed.TypedCallKind.ArenaOwner _) true]
                           [_ false]))
-                      (__tl_array-push! seeds result)
+                      (normalize-i64s-push! seeds result)
                       (let
                         [lender : i64
                           (normalize-lender-mint! lenders (& site) result 0 -1)]
-                        (__tl_array-push! loans lender)
+                        (normalize-i64s-push! loans lender)
                         ;; `arena.phase` of an arena.
                         (when
                           (> call.argument-count 0)
@@ -18921,7 +18970,9 @@
                 (and
                   (< scope 0)
                   (>= (array-ref scopes at) 0)
-                  (= (array-ref lenders (array-ref scopes at)).region name))
+                  (=
+                    (array-ref lenders.items (array-ref scopes at)).region
+                    name))
                 (set! scope at))
               (when
                 (and
@@ -18944,8 +18995,8 @@
                   (normalize-i64s-push! allocations index)))
               (when
                 (>= scope 0)
-                (__tl_array-push! seeds result)
-                (__tl_array-push! loans (array-ref scopes scope)))))))
+                (normalize-i64s-push! seeds result)
+                (normalize-i64s-push! loans (array-ref scopes scope)))))))
       (set! index (+ index 1)))
     (Ok unit)))
 
@@ -18959,9 +19010,9 @@
   [scopes : (& scopes (__tl_dyn-array i64))]
   [index : i64]
   [result : i64]
-  [lenders : (&mut lenders (__tl_dyn-array OwnershipArenaLender))]
-  [seeds : (&mut seeds (__tl_dyn-array i64))]
-  [loans : (&mut loans (__tl_dyn-array i64))]) : unit
+  [lenders : (&mut lenders NormalizeLenders)]
+  [seeds : (&mut seeds NormalizeI64s)]
+  [loans : (&mut loans NormalizeI64s)]) : unit
   (match (& (array-ref w.state.nodes index).operation)
     [(NormalizeOperation.Call _ _ _ _ _ record)
       (let
@@ -18985,8 +19036,8 @@
           (set! at (array-ref (deref parents) at)))
         (when
           (>= at 0)
-          (__tl_array-push! seeds result)
-          (__tl_array-push!
+          (normalize-i64s-push! seeds result)
+          (normalize-i64s-push!
             loans
             (normalize-lender-mint!
               lenders
@@ -18997,15 +19048,19 @@
     [_ unit]))
 
 (define (normalize-lender-mint!
-  [lenders : (&mut lenders (__tl_dyn-array OwnershipArenaLender))]
+  [lenders : (&mut lenders NormalizeLenders)]
   [site : (& site typed.TypedHandle)]
   [anchor : i64]
   [kind : i64]
   [region : i64]) : i64
-  (__tl_array-push!
-    lenders
-    (OwnershipArenaLender (typed.typed-handle-copy site) anchor kind region))
-  (- (array-length lenders) 1))
+  (let
+    [index : i64 lenders.count]
+    (normalize-reserve-room! lenders.items index 0 OwnershipArenaLender)
+    (set!
+      (array-ref lenders.items index)
+      (OwnershipArenaLender (typed.typed-handle-copy site) anchor kind region))
+    (set! lenders.count (+ index 1))
+    index))
 
 ;; The bit of operand `at` in a call's `OwnershipNormalizeArena.moves` masks:
 ;; from 63 on one bit stands for every operand, so none of them is exempt.
@@ -19320,10 +19375,10 @@
             (normalize-no-bools)
             (normalize-clone-i64-array (& (array-ref inputs 0).moves)))]
         [_ (return (Err (normalize-err-resource)))])]
-    [lenders : (__tl_dyn-array OwnershipArenaLender)
-      (__tl_make-array OwnershipArenaLender 0)]
-    [seeds : (__tl_dyn-array i64) (normalize-no-i64s)]
-    [seeded : (__tl_dyn-array i64) (normalize-no-i64s)]
+    [lseq : NormalizeLenders
+      (NormalizeLenders (__tl_make-array OwnershipArenaLender 0) 0)]
+    [seed-items : NormalizeI64s (normalize-i64s)]
+    [seeded-items : NormalizeI64s (normalize-i64s)]
     [allocations : NormalizeI64s (normalize-i64s)]
     [moves : NormalizeI64s (normalize-i64s)]
     [phases : NormalizeI64s (normalize-i64s)]
@@ -19333,13 +19388,19 @@
         (normalize-lender-sites!
           w
           (& input)
-          (&mut lenders)
-          (&mut seeds)
-          (&mut seeded)
+          (&mut lseq)
+          (&mut seed-items)
+          (&mut seeded-items)
           (&mut allocations)
           (&mut moves)
           (&mut phases)
           (&mut ends)))]
+    [lenders : (__tl_dyn-array OwnershipArenaLender)
+      (normalize-trimmed lseq.items lseq.count OwnershipArenaLender)]
+    [seeds : (__tl_dyn-array i64)
+      (normalize-trimmed seed-items.items seed-items.len i64)]
+    [seeded : (__tl_dyn-array i64)
+      (normalize-trimmed seeded-items.items seeded-items.len i64)]
     [loans : i64 (array-length lenders)]
     [words : i64 (shr (+ loans 63) 6)]
     [owners : (__tl_dyn-array i64) (normalize-lender-owners (& lenders) words)]
@@ -21287,7 +21348,9 @@
           (rep 7 (normalize-no-i64s))
           (normalize-no-sources)
           (rep 11 (normalize-no-i64s))
-          (__tl_make-array NormalizeDeferredReceiver 0)
+          (NormalizeReceiverTargets
+            (__tl_make-array NormalizeDeferredReceiver 0)
+            0)
           0
           (rep 7 (normalize-no-i64s))
           (rep 3 (NormalizeTable (normalize-no-i64s)))
