@@ -740,6 +740,7 @@
   (chosen-arena (__tl_dyn-array i64))
   (impure (__tl_dyn-array i64))
   (arena-graph effects.Graph)
+  (fnflow tc.TcFnflow)
   ;; Per declaration: nonzero when the arena-store graph reaches the whole
   ;; callable union, else the `arena-sets` node of the buckets it reaches.
   (arena-any (__tl_dyn-array i64))
@@ -943,6 +944,7 @@
             (effects.summary! (&mut arena-graph) tc.tc-arena-store-chosen-key)
             (effects.summary! (&mut graph) (+ count 1))
             arena-graph
+            (tc.tc-fnflow-export ctx count)
             any
             sets
             parent
@@ -1463,10 +1465,7 @@
     [extra : indices.Vec (indices.new)]
     (for [param (iterator.range 0 params)]
       (when
-        (effects.direct-writer?
-          (& facts.arena-graph)
-          index
-          (tc.tc-arena-store-parameter-key facts.arena-graph.indirect param))
+        (tc.tc-fnflow-argument? (& facts.fnflow) index param)
         (if (< param 64)
           (set! mask (bit-or mask (shl 1 param)))
           (indices.push-ref! (&mut extra) param))))
