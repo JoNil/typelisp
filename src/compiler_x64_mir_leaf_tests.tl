@@ -1271,8 +1271,8 @@
           (unwrap-object (mir_obj.mir-object-unit-assemble (& mir-out) false))]
         (test.assert-i64-eq
           (mir_obj.mir-object-unit-function-count (& mir-out))
-          3
-          "all 3 leaf IR functions (cast->bool, 2-const cmp, 1-block loop) must emit via MIR")
+          4
+          "all 3 leaf IR functions plus main must emit via MIR")
         (let
           [_mk (fs.mkdir-status "target")]
           [_mk2 (fs.mkdir-status "target/exp")]
@@ -1736,12 +1736,12 @@
                         (mir_obj.mir-object-unit-assemble (& mir-lin) false))]
                     (if (= opt-lvl 1)
                       (test.assert-true
-                        (>= fn-cnt 7)
-                        "framed/calling/phi/alloc/tailcall/indirect functions must route through -O1 MIR")
+                        (>= fn-cnt 8)
+                        "framed/calling/phi/alloc/tailcall/indirect functions plus main must route through -O1 MIR")
                       (test.assert-i64-eq
                         fn-cnt
-                        8
-                        "-O2 routes the framed and indirect-call functions through MIR"))
+                        9
+                        "-O2 routes the framed, indirect-call functions and main through MIR"))
                     (set! mir-elf-bytes obj-mir.bytes)
                     (lower.compiler-lower-arena-state-release!
                       (lower.compiler-lower-state-arenas owner))))])]
@@ -1824,9 +1824,9 @@
                         (mir_obj.mir-object-unit-assemble (& mir-win) false))]
                     (test.assert-true
                       (if (= opt-lvl 1)
-                        (>= win-cnt 7)
-                        (= win-cnt 8))
-                      "Win64 -O2 routes the framed and indirect-call functions through MIR")
+                        (>= win-cnt 8)
+                        (= win-cnt 9))
+                      "Win64 -O2 routes the framed, indirect-call functions and main through MIR")
                     (test.assert-true
                       (string.contains (& obj-win.bytes) ".pdata")
                       "Win64 framed COFF64 must emit .pdata")
@@ -2135,21 +2135,21 @@
       [asm (& u.legacy-asm)]
       (test.assert-i64-eq
         (mir_obj.mir-object-unit-function-count (& u))
-        1
-        "one typed function")
+        2
+        "both typed function and main emit via MIR")
       (test.assert-true
         (and
-          (string.contains asm "\nmain:\n")
+          (not (string.contains asm "\nmain:\n"))
           (string.contains asm "\ntl_memcpy:\n")
           (string.contains asm "\n_tl_start:\n"))
-        "the fallback body, runtime and startup must all survive the flush")
-      ;; A fresh owner table starts at one. Each record walk increments its
-      ;; generation once, regardless of the number of chunks in the batch.
+        "runtime and startup must survive the flush while main uses MIR")
+      ;; A fresh owner table starts at one. Neither function enters the record
+      ;; pipeline once main also lowers through MIR.
       (test.assert-i64-eq
         (unsafe
           (deref (be_state.compiler-backend-stream-state-view stream)).owner-global-generation)
-        2
-        "only main should enter the record pipeline")
+        1
+        "no MIR-admitted function should enter the record pipeline")
       (match target
         [(be_state.CompilerBackendTarget.Linux)
           (test.assert-true
@@ -2841,6 +2841,8 @@
       (array 0 0 0 0)
       false
       mir_leaf.no-slot
+      false
+      false
       false)))
 
 ;; Every home of the dividend and the result, shared ones included, against
@@ -5270,6 +5272,9 @@ entry:
             plan
             pi
             (& func)
+            (& (ir.compiler-ir-global-seq-empty))
+            true
+            false
             (arena.raw-handle scratch)
             0
             -1
@@ -5647,6 +5652,9 @@ entry:
             plan
             pi
             (& func)
+            (& (ir.compiler-ir-global-seq-empty))
+            true
+            false
             (arena.raw-handle scratch)
             0
             -1
@@ -6061,10 +6069,9 @@ entry:
           (test.assert-true
             (>= (unit-fn-frame (& u) (& name)) 0)
             (str_cat.str-cat "must emit via -O2 MIR: " (string.copy (& name)))))
-        (test.assert-i64-eq
-          (unit-fn-frame (& u) "main")
-          -1
-          "a warm calling function keeps legacy text")))))
+        (test.assert-true
+          (>= (unit-fn-frame (& u) "main") 0)
+          "main also emits via -O2 MIR")))))
 
 ;; A plain abort handler is the program's own to replace, and one that returns
 ;; must not fall into the unchecked operation. On Win64 it also owns 32 bytes
@@ -8192,7 +8199,14 @@ out:
       (set! sum (+ (* sum 3) (+ (note i) (one i))))
       (set! i (+ i 1)))
     sum))
-(define (main) : i64 (% (+ (one 7) (+ (two 3 40) (warm 9))) 251))
+(define gf : f64 1.0)
+(define (txt [n : i64]) (:cold) : i64
+  (let [i : i64 0] [sum : i64 0]
+    (while (< i n)
+      (set! sum (+ (* sum 3) (+ (note i) (cast gf : i64))))
+      (set! i (+ i 1)))
+    sum))
+(define (main) : i64 (% (+ (one 7) (+ (two 3 40) (+ (warm 9) (txt 4)))) 251))
 "]
     [u (src-unit (& src) (be_state.CompilerBackendTarget.Linux) 2)]
     [calls : i64 0]
@@ -8212,7 +8226,7 @@ out:
               "__tl_arg_entry:"))
           (+= calls 1))))
     (test.assert-i64-eq entries 1 "note has an entry")
-    (test.assert-i64-eq calls 1 "a MIR caller takes it")
+    (test.assert-true (>= calls 1) "a MIR caller takes it")
     (test.assert-true
       (string.contains (& u.legacy-asm) "    call \"__tl_arg_entry:")
       "a text caller takes it")
@@ -10299,6 +10313,9 @@ entry:
             plan
             pi
             (& func)
+            (& (ir.compiler-ir-global-seq-empty))
+            true
+            false
             (arena.raw-handle scratch)
             0
             -1
@@ -15003,3 +15020,684 @@ bad:
         (test.assert-true
           (string.eq (& mir-out) "42|")
           "emerg_retry must preserve all live GP registers and store 19")))))
+
+(define (src-unit-with-crt
+  [src : (& str)]
+  [target : be_state.CompilerBackendTarget]
+  [lvl : i64]
+  [crt? : bool]) : mir_obj.MirObjectUnit
+  (match (backend.compiler-backend-lower-source-for-target
+    (string.copy src)
+    target)
+    [(Ok prog spans owner)
+      (match (opt.optimize-program-with-spans-and-level (& prog) spans lvl)
+        [(Program opt-prog opt-spans)
+          (let
+            [st
+              (be_state.compiler-backend-state-new
+                (ci.intern-compat-state-capture-active))]
+            (be_state.compiler-backend-state-set-opt-level! st lvl)
+            (be_state.compiler-backend-state-set-closed-link! st true)
+            (let
+              [u
+                (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+                  st
+                  (ast.ast-node-pool-reader-context-current)
+                  opt-prog
+                  target
+                  (be_state.CompilerBackendMode.Scalar)
+                  opt-spans
+                  true
+                  crt?
+                  (profile_state.compiler-profile-state-new))
+                  [(Ok out) out]
+                  [(Err _) (io.panic "src-unit-with-crt emit failed")])]
+              (lower.compiler-lower-arena-state-release!
+                (lower.compiler-lower-state-arenas owner))
+              u))])]
+    [(Err _) (io.panic "src-unit-with-crt lower failed")]))
+
+(define (unit-find-fn [u : (& mir_obj.MirObjectUnit)] [exact : (& str)]) : i64
+  (for [fi (iterator.range 0 u.fn-units.len)]
+    (when
+      (string.eq
+        (&
+          (mir_obj.mir-unquote-symbol
+            (& (array-ref u.fn-units.slots fi).symbol)))
+        exact)
+      (return fi)))
+  -1)
+
+(define (unit-fn-has-sym?
+  [u : (& mir_obj.MirObjectUnit)]
+  [fi : i64]
+  [sym : (& str)]) : bool
+  (let
+    [fu (& (array-ref u.fn-units.slots fi))]
+    (for [k (iterator.range fu.instr-start (+ fu.instr-start fu.instr-len))]
+      (let
+        [s : i64 (mir_obj.mir-instr-sym (& (array-ref u.fn-instrs.slots k)))]
+        (when
+          (and (>= s 0) (string.eq (& (array-ref u.fn-syms.slots s)) sym))
+          (return true))))
+    false))
+
+;; C371 S1f: C-ABI exports (`<=4`-word stub + `__tl$c_entry`, `>4`-word GP SEH
+;; wrapper, and Bool param narrowing) emit directly via MIR on Linux & Win64.
+(test
+  mir-c-export-linux-and-win64-stubs-wrappers-and-bool-narrow
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [src : String
+      "(define (add2 [a : i64] [b : i64]) (:export-symbol \"tl_test_add2\") : i64 (+ a b))
+(define (sum6 [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64]) (:export-symbol \"tl_test_sum6\") : i64 (+ a (+ b (+ c (+ d (+ e f))))))
+(define (sum8 [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64] [g : i64] [h : i64]) (:export-symbol \"tl_test_sum8\") : i64 (+ a (+ b (+ c (+ d (+ e (+ f (+ g h))))))))
+(define (bnarrow [x : bool]) (:export-symbol \"tl_test_bnarrow\") : i64 (if x 11 22))
+(define (main) : i64 (+ (add2 1 2) (+ (sum6 1 2 3 4 5 6) (+ (sum8 1 2 3 4 5 6 7 8) (bnarrow true)))))
+"]
+    (let
+      [ulin (src-unit (& src) (be_state.CompilerBackendTarget.Linux) 2)]
+      (for [nm
+        (array
+          "tl_test_add2"
+          "tl_test_sum6"
+          "tl_test_sum8"
+          "tl_test_bnarrow"
+          "main")]
+        (test.assert-true
+          (>= (unit-find-fn (& ulin) (& nm)) 0)
+          (str_cat.str-cat
+            "Linux MIR emits c-export/main: "
+            (string.copy (& nm)))))
+      (test.assert-i64-eq
+        (unit-find-fn (& ulin) "__tl$c_entry")
+        -1
+        "Linux emits no Win64 __tl$c_entry")
+      (test.assert-true
+        (not (string.contains (& ulin.legacy-asm) "tl_test_add2:"))
+        "Linux c-export bypasses legacy text"))
+    (let
+      [uwin (src-unit (& src) (be_state.CompilerBackendTarget.Windows) 2)]
+      [shared : i64 (unit-find-fn (& uwin) "__tl$c_entry")]
+      [add2-entry : i64 (unit-find-fn (& uwin) "tl_test_add2")]
+      [add2-body : i64 (unit-find-fn (& uwin) "tl_test_add2$typelisp")]
+      [sum6-entry : i64 (unit-find-fn (& uwin) "tl_test_sum6")]
+      [sum8-entry : i64 (unit-find-fn (& uwin) "tl_test_sum8")]
+      [obj (unwrap-object (mir_obj.mir-object-unit-assemble (& uwin) false))]
+      (test.assert-true (>= shared 0) "Win64 MIR emits __tl$c_entry")
+      (test.assert-true
+        (not (string.contains (& uwin.legacy-asm) "__tl$c_entry:"))
+        "Win64 __tl$c_entry is not duplicated in legacy text")
+      (test.assert-i64-eq
+        (array-ref uwin.fn-units.slots shared).seh-push-count
+        2
+        "__tl$c_entry saves rsi/rdi in SEH")
+      (test.assert-i64-eq
+        (array-ref uwin.fn-units.slots shared).seh-stack-alloc
+        8
+        "__tl$c_entry allocates 8 bytes in SEH")
+      (test.assert-true
+        (and (>= add2-entry 0) (>= add2-body 0))
+        "Win64 <=4-word c-export emits both stub and $typelisp body via MIR")
+      (test.assert-i64-eq
+        (array-ref uwin.fn-units.slots add2-entry).seh-push-count
+        -1
+        "Win64 <=4-word stub is leaf tail-jump without SEH proc")
+      (test.assert-true
+        (and
+          (unit-fn-has-sym? (& uwin) add2-entry "tl_test_add2$typelisp")
+          (unit-fn-has-sym? (& uwin) add2-entry "__tl$c_entry"))
+        "Win64 <=4-word stub references body and __tl$c_entry")
+      (test.assert-true
+        (>= sum6-entry 0)
+        "Win64 6-arg c-export emits wrapper via MIR")
+      (test.assert-i64-eq
+        (array-ref uwin.fn-units.slots sum6-entry).seh-push-count
+        2
+        "Win64 6-arg wrapper records 2 SEH pushes")
+      (test.assert-i64-eq
+        (array-ref uwin.fn-units.slots sum6-entry).seh-stack-alloc
+        8
+        "Win64 6-arg wrapper records 8-byte SEH stackalloc")
+      (test.assert-true
+        (>= sum8-entry 0)
+        "Win64 8-arg c-export emits wrapper via MIR")
+      (test.assert-i64-eq
+        (array-ref uwin.fn-units.slots sum8-entry).seh-stack-alloc
+        24
+        "Win64 8-arg wrapper records 24-byte SEH stackalloc")
+      (test.assert-true
+        (string.contains (& obj.bytes) ".pdata")
+        "Win64 COFF64 object carries .pdata for c-export wrappers"))
+    (assert-runs-like-legacy (& src) "71|")))
+
+;; C371 S1f: `main` lowers via MIR with unit return -> xorl %eax, %eax,
+;; argc/argv/envp capture, and runtime global initializers.
+(test
+  mir-main-unit-return-and-argv-capture-linux-and-win64
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [unit-src : String
+      "(define (bump [x : i64]) : i64 (+ x 1))
+(define (noop) : unit (let [_ : i64 (bump 7)] unit))
+(define (main) : unit (noop))
+"]
+    [glob-src : String
+      "(define (seed) : i64 41)
+(define g : i64 (seed))
+(define (main) : i64 (+ g 1))
+"]
+    (let
+      [ulin (src-unit (& unit-src) (be_state.CompilerBackendTarget.Linux) 2)]
+      [m (unit-find-fn (& ulin) "main")]
+      (test.assert-true (>= m 0) "Linux unit main emits via MIR")
+      (test.assert-true
+        (not (string.contains (& ulin.legacy-asm) "\nmain:\n"))
+        "Linux unit main bypasses legacy text"))
+    (assert-runs-like-legacy (& unit-src) "0|")
+    (let
+      [uwin (src-unit (& glob-src) (be_state.CompilerBackendTarget.Windows) 2)]
+      [m (unit-find-fn (& uwin) "main")]
+      [obj (unwrap-object (mir_obj.mir-object-unit-assemble (& uwin) false))]
+      (test.assert-true (>= m 0) "Windows freestanding main emits via MIR")
+      (test.assert-true
+        (and
+          (unit-fn-has-sym? (& uwin) m ".L_tl_argc")
+          (unit-fn-has-sym? (& uwin) m ".L_tl_argv"))
+        "Windows freestanding MIR main captures .L_tl_argc and .L_tl_argv")
+      (test.assert-true
+        (> (string.string-length (& obj.bytes)) 0)
+        "Windows freestanding MIR main with global init assembles cleanly"))
+    (let
+      [ulcrt
+        (src-unit-with-crt
+          (& glob-src)
+          (be_state.CompilerBackendTarget.Linux)
+          2
+          true)]
+      [m (unit-find-fn (& ulcrt) "main")]
+      (test.assert-true (>= m 0) "Linux CRT main emits via MIR")
+      (test.assert-true
+        (and
+          (unit-fn-has-sym? (& ulcrt) m ".L_tl_argc")
+          (unit-fn-has-sym? (& ulcrt) m ".L_tl_argv")
+          (unit-fn-has-sym? (& ulcrt) m ".L_tl_envp"))
+        "Linux CRT MIR main captures argc, argv, and envp"))
+    (let
+      [uwcrt
+        (src-unit-with-crt
+          (& glob-src)
+          (be_state.CompilerBackendTarget.Windows)
+          2
+          true)]
+      (test.assert-i64-eq
+        (unit-find-fn (& uwcrt) "main")
+        -1
+        "Windows CRT main keeps legacy path for %gs:0x28 null-arena init")
+      (test.assert-true
+        (string.contains (& uwcrt.legacy-asm) "%gs:0x28")
+        "Windows CRT main retains %gs:0x28 null-arena init"))))
+
+;; C371 S1f: end-to-end optional-runtime MIR pruning keeps live runtime helpers
+;; in MIR and drops dead ones (and their abort rows) on both Linux & Windows.
+(test
+  mir-optional-runtime-end-to-end-pruning-linux-and-win64
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [min-src : String "(import stdlib.runtime)
+(define (main) : i64 42)
+"]
+    [use-src : String
+      "(import stdlib.runtime)
+(define idx : i64 1)
+(define (bump) (:cold) : unit (set! idx (+ idx 1)))
+(define (pick [a : (& (Array i64 4))] [i : i64]) (:cold) : i64 (array-ref a i))
+(define (main) : i64 (let [a : (Array i64 4) (array 10 20 30 40)] (bump) (pick (& a) idx)))
+"]
+    (for [k (iterator.range 0 2)]
+      (let
+        [target
+          (if (= k 0)
+            (be_state.CompilerBackendTarget.Linux)
+            (be_state.CompilerBackendTarget.Windows))]
+        [umin (src-unit (& min-src) target 2)]
+        [uuse (src-unit (& use-src) target 2)]
+        (test.assert-true
+          (>= (unit-find-fn (& umin) "main") 0)
+          "minimal main in MIR")
+        (test.assert-i64-eq
+          (unit-find-fn (& umin) "tl_oob_abort_at")
+          -1
+          "unused optional tl_oob_abort_at pruned from MIR")
+        (test.assert-i64-eq
+          (unit-find-fn (& umin) "tl_div_abort_at")
+          -1
+          "unused optional tl_div_abort_at pruned from MIR")
+        (test.assert-true
+          (>= (unit-find-fn (& uuse) "tl_oob_abort_at") 0)
+          "live optional tl_oob_abort_at kept in MIR")
+        (test.assert-true
+          (not (string.contains (& uuse.legacy-asm) "\ntl_oob_abort_at:\n"))
+          "live optional tl_oob_abort_at bypasses legacy text")
+        (test.assert-i64-eq
+          (unit-find-fn (& uuse) "tl_div_abort_at")
+          -1
+          "unused sibling optional tl_div_abort_at pruned from MIR")))
+    (assert-runs-like-legacy (& use-src) "30|")))
+
+;; R1 finding 1: 7+ arg c-export stack-passed bool params disable `dparam` and
+;; narrow spilled stack bools with 1-byte `mov-zx` + 8-byte store at -O1 and -O2.
+(test
+  mir-c-export-stack-bool-param-narrowing
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [src : String
+      "(define (helper [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64]) (:cold) : i64
+  (+ a (+ b (+ c (+ d (+ e f))))))
+(define (sbool-dparam [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64] [flag : bool])
+  (:export-symbol \"tl_test_sbool_dparam\") : i64
+  (+ a (if flag 11 22)))
+(define (sbool-spill [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64] [flag : bool])
+  (:export-symbol \"tl_test_sbool_spill\") : i64
+  (let
+    [ab : i64 (+ a b)]
+    [cd : i64 (+ c d)]
+    [ef : i64 (+ e f)]
+    [s : i64 (helper a b c d e f)]
+    (+ s (+ (+ a a) (+ (+ b b) (+ (+ c c) (+ (+ d d) (+ (+ e e) (+ (+ f f) (+ (+ ab ab) (+ (+ cd cd) (+ (+ ef ef) (if flag 11 22)))))))))))))
+(define (main) : i64
+  (+ (sbool-dparam 1 2 3 4 5 6 false)
+     (+ (sbool-dparam 1 2 3 4 5 6 true)
+        (+ (sbool-spill 1 0 0 0 0 0 false)
+           (sbool-spill 1 0 0 0 0 0 true)))))
+"]
+    (for [lvl (iterator.range 1 3)]
+      (let
+        [ulin (src-unit (& src) (be_state.CompilerBackendTarget.Linux) lvl)]
+        (for [nm (array "tl_test_sbool_dparam" "tl_test_sbool_spill")]
+          (let
+            [fi : i64 (unit-find-fn (& ulin) (& nm))]
+            [zxs : i64 0]
+            [zx-store? : bool false]
+            (test.assert-true
+              (>= fi 0)
+              (str_cat.str-cat
+                "Linux MIR emits c-export stack-bool: "
+                (string.copy (& nm))))
+            (let
+              [fu (& (array-ref ulin.fn-units.slots fi))]
+              [end : i64 (+ fu.instr-start fu.instr-len)]
+              (for [k (iterator.range fu.instr-start end)]
+                (let
+                  [ins (& (array-ref ulin.fn-instrs.slots k))]
+                  (when
+                    (and
+                      (= (cast ins.op : i64) mir_obj.mir-op-mov-zx)
+                      (= (cast ins.width : i64) 1))
+                    (+= zxs 1)
+                    (when
+                      (< (+ k 1) end)
+                      (let
+                        [nxt (& (array-ref ulin.fn-instrs.slots (+ k 1)))]
+                        (when
+                          (and
+                            (= (cast nxt.op : i64) mir_obj.mir-op-store-r)
+                            (= (cast nxt.width : i64) 8)
+                            (= (cast nxt.src1 : i64) mir_leaf.r-rsp)
+                            (= (cast nxt.src2 : i64) (cast ins.dst : i64)))
+                          (set! zx-store? true))))))))
+            (test.assert-true
+              (>= zxs 1)
+              (str_cat.str-cat
+                "c-export stack-bool emits 1-byte mov-zx: "
+                (string.copy (& nm))))
+            (when
+              (or (= lvl 1) (string.eq (& nm) "tl_test_sbool_spill"))
+              (test.assert-true
+                zx-store?
+                (str_cat.str-cat
+                  "spilled c-export stack-bool narrows with mov-zx 1 + 8-byte rsp store: "
+                  (string.copy (& nm)))))))))
+    ;; Verify `emit-entry-moves-emerg!` spilled stack-bool narrowing both with a
+    ;; free caller scratch and via the `emerg-off` spill fallback.
+    (let
+      [pslots : (__tl_dyn-array ir.CompilerIrParam)
+        (__tl_make-array ir.CompilerIrParam 7)]
+      [refs : (__tl_dyn-array bool) (__tl_make-array bool 7)]
+      [regs : (__tl_dyn-array i64) (__tl_make-array i64 7)]
+      [slots : (__tl_dyn-array i64) (__tl_make-array i64 7)]
+      [regs1 : (__tl_dyn-array i64) (__tl_make-array i64 7)]
+      [tys : (__tl_dyn-array i64) (__tl_make-array i64 7)]
+      [ppos : (__tl_dyn-array i64) (__tl_make-array i64 7)]
+      (for [i (iterator.range 0 7)]
+        (set!
+          (array-ref pslots i)
+          (ir.CompilerIrParam.Param
+            ""
+            (if (= i 6)
+              (ast.AstType.Bool)
+              (ast.AstType.I64))
+            i))
+        (set! (array-ref refs i) (= i 6))
+        (set!
+          (array-ref regs i)
+          (if (= i 6)
+            mir_leaf.reg-spill
+            0))
+        (set!
+          (array-ref slots i)
+          (if (= i 6)
+            16
+            -1))
+        (set! (array-ref regs1 i) -1)
+        (set!
+          (array-ref tys i)
+          (if (= i 6)
+            65
+            8))
+        (set! (array-ref ppos i) i))
+      (let
+        [params (ir.CompilerIrParamSeq pslots 7)]
+        [fn-abi (abi.CompilerRegTargetAbi.Linux)]
+        [b1 (mir_obj.mir-fn-builder-new)]
+        [b2 (mir_obj.mir-fn-builder-new)]
+        [b3 (mir_obj.mir-fn-builder-new)]
+        (mir_obj.mir-fn-builder-begin-block! (&mut b1))
+        (test.assert-true
+          (mir_leaf.emit-entry-moves-emerg!
+            (&mut b1)
+            fn-abi
+            (& params)
+            (& refs)
+            (& regs)
+            (& slots)
+            (& regs1)
+            (& tys)
+            (& ppos)
+            64
+            0
+            mir_leaf.no-slot
+            true)
+          "spilled stack bool narrows using free caller reg")
+        (test.assert-i64-eq b1.instrs.len 3 "load + mov-zx 1 + store-r 8")
+        (test.assert-i64-eq
+          (cast (array-ref b1.instrs.slots 1).op : i64)
+          mir_obj.mir-op-mov-zx
+          "middle op is mov-zx")
+        (test.assert-i64-eq
+          (cast (array-ref b1.instrs.slots 1).width : i64)
+          1
+          "mov-zx width is 1")
+        (test.assert-i64-eq
+          (cast (array-ref b1.instrs.slots 2).op : i64)
+          mir_obj.mir-op-store-r
+          "final op is store-r")
+        (test.assert-i64-eq
+          (cast (array-ref b1.instrs.slots 2).width : i64)
+          8
+          "store-r width is 8")
+        (mir_obj.mir-fn-builder-begin-block! (&mut b2))
+        (test.assert-true
+          (not
+            (mir_leaf.emit-entry-moves-emerg!
+              (&mut b2)
+              fn-abi
+              (& params)
+              (& refs)
+              (& regs)
+              (& slots)
+              (& regs1)
+              (& tys)
+              (& ppos)
+              64
+              mir_leaf.caller-gp-mask
+              mir_leaf.no-slot
+              true))
+          "spilled stack bool requests emerg retry when no caller reg free")
+        (mir_obj.mir-fn-builder-begin-block! (&mut b3))
+        (test.assert-true
+          (mir_leaf.emit-entry-moves-emerg!
+            (&mut b3)
+            fn-abi
+            (& params)
+            (& refs)
+            (& regs)
+            (& slots)
+            (& regs1)
+            (& tys)
+            (& ppos)
+            64
+            mir_leaf.caller-gp-mask
+            32
+            true)
+          "spilled stack bool narrows via emerg-off when all caller regs busy")
+        (test.assert-i64-eq
+          b3.instrs.len
+          5
+          "save r10 + load + mov-zx 1 + store-r 8 + restore r10")))
+    ;; dparam(false)=23, dparam(true)=12,
+    ;; spill(false)=1+2+2+22=27, spill(true)=1+2+2+11=16 -> 23+12+27+16=78.
+    (assert-runs-like-legacy (& src) "78|")))
+
+;; R1 finding 2: `: unit` `main` tail-calling an inline memory helper clears
+;; `%rax` with a 4-byte `mov-ri 0` (`xorl %eax, %eax`) before returning.
+(test
+  mir-unit-main-tail-call-inline-mem-helper-zeroes-rax
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [src : String
+      "(define g-slot : i64 0)
+(define (dirty) (:cold) : i64 42)
+(define (main) : unit
+  (let [v : i64 (dirty)]
+    (unsafe (volatile-store! (ptr-addr-of g-slot) v))))
+"]
+    (for [target
+      (array
+        (be_state.CompilerBackendTarget.Linux)
+        (be_state.CompilerBackendTarget.Windows))]
+      (let
+        [u (src-unit (& src) target 2)]
+        [m : i64 (unit-find-fn (& u) "main")]
+        [zero-rax? : bool false]
+        (test.assert-true
+          (>= m 0)
+          "unit main tail-calling inline mem helper uses MIR")
+        (test.assert-true
+          (not (unit-fn-has-sym? (& u) m "tl_volatile_i64_store_ptr"))
+          "volatile-store! lowers inline in main")
+        (let
+          [fu (& (array-ref u.fn-units.slots m))]
+          (for [k
+            (iterator.range fu.instr-start (+ fu.instr-start fu.instr-len))]
+            (let
+              [ins (& (array-ref u.fn-instrs.slots k))]
+              (when
+                (and
+                  (= (cast ins.op : i64) mir_obj.mir-op-mov-ri)
+                  (= (cast ins.width : i64) 4)
+                  (= (cast ins.dst : i64) mir_leaf.r-rax)
+                  (= ins.imm 0))
+                (set! zero-rax? true)))))
+        (test.assert-true
+          zero-rax?
+          "unit main tail-calling inline mem helper emits 4-byte mov-ri 0 to %rax")))
+    (assert-runs-like-legacy (& src) "0|")))
+
+;; R1 finding 3: `pack-arg-home!` must not rehome a 2-word local with >1 def
+;; (earlier Pack or Param) into call-arg regs, which would clobber live args.
+(test
+  mir-pack-arg-home-skips-multi-def-group
+  (let
+    [text : String
+      "function @consume(p=%0:String, k=%1:i64) -> i64 vars 5 cold {
+entry:
+  %2 = word %0, 0 : i64
+  %3 = word %0, 1 : i64
+  %4 = add %2, %3 : i64
+  %4 = add %4, %1 : i64
+  return %4
+}
+function @redef_local(a=%0:i64, b=%1:i64) -> i64 vars 6 {
+entry:
+  %2 = pack [100, 200] : String
+  %3 = add %0, %1 : i64
+  %4 = add %3, 1 : i64
+  %2 = pack [%3, %4] : String
+  %5 = call consume(%2, %4) : i64
+  return %5
+}
+function @redef_param(p=%0:String, a=%1:i64, b=%2:i64) -> i64 vars 6 {
+entry:
+  %3 = add %1, %2 : i64
+  %4 = add %3, 2 : i64
+  %0 = pack [%3, %4] : String
+  %5 = call consume(%0, %4) : i64
+  return %5
+}"]
+    [body : String
+      "entry:
+  %0 = call redef_local(3, 4) : i64
+  %1 = pack [1, 2] : String
+  %2 = call redef_param(%1, 5, 6) : i64
+  %3 = add %0, %2 : i64
+  return %3"]
+    [u (ir-exec-unit (& text) (be_state.CompilerBackendTarget.Linux) 2)]
+    [mir-out (ir-build-run (& text) (& body) true)]
+    [txt-out (ir-build-run (& text) (& body) false)]
+    (test.assert-true
+      (>= (unit-fn-frame (& u) "redef_local") 0)
+      "redef_local uses MIR")
+    (test.assert-true
+      (>= (unit-fn-frame (& u) "redef_param") 0)
+      "redef_param uses MIR")
+    (test.assert-true
+      (string.eq (& mir-out) (& txt-out))
+      "multi-def Pack+Call matches legacy exit code")
+    (when
+      (cfg linux true false)
+      (test.assert-true
+        (string.eq (& mir-out) "60|")
+        "multi-def Pack+Call preserves live arg regs"))))
+
+;; R1 finding 4: `hoist-loop-consts!` under `per-ins?` pins hoisted caller-saved
+;; regs in both low and high 16 bits of `busy.regs[bi]` so `ctx-free-mask` in
+;; `emit-phi-edge!` cannot pick and clobber them.
+(test
+  mir-hoist-loop-consts-per-ins-pins-low-16-bits
+  (let
+    [blks
+      (irt.blocks
+        "entry:
+  jump loop
+loop:
+  %2 = phi [%0, entry], [%4, loop] : i64
+  %3 = phi [0, entry], [%5, loop] : i64
+  %4 = add %2, 4294967297 : i64
+  %5 = add %3, 1 : i64
+  %6 = lt %5, %1 : i64
+  branch %6, loop, exit
+exit:
+  return %4")]
+    [regs : (__tl_dyn-array i64) (__tl_make-array i64 7)]
+    [tys : (__tl_dyn-array i64) (__tl_make-array i64 7)]
+    (for [i (iterator.range 0 7)]
+      (set! (array-ref regs i) 0)
+      (set! (array-ref tys i) 8))
+    (let
+      [ctx : mir_leaf.LeafCtx
+        (mir_leaf.LeafCtx
+          0
+          false
+          regs
+          (no-vars)
+          (no-vars)
+          (__tl_make-array ir.CompilerIrValue 7)
+          (__tl_make-array ir.CompilerIrValue 7)
+          (no-vars)
+          tys
+          (no-vars)
+          (no-vars)
+          (no-vars)
+          (no-vars)
+          (lmap.with-capacity 1)
+          8
+          0
+          -1
+          -1
+          0
+          0
+          (array 0 0 0 0 0 0 0 0)
+          0
+          false
+          0
+          (__tl_make-array bool 0)
+          0
+          0
+          (lmap.with-capacity 1)
+          false
+          0
+          false
+          true
+          false
+          (__tl_make-array mir_leaf.MirAddr 7)
+          false
+          (no-vars)
+          (no-vars)
+          (wrap.wrap-new 0)
+          (__tl_make-array i64 0)
+          0
+          (no-vars)
+          -1
+          0
+          (array 0 0 0 0)
+          (array 0 0 0 0)
+          false
+          mir_leaf.no-slot
+          false
+          false
+          false)]
+      [bregs : (__tl_dyn-array (__tl_dyn-array i64))
+        (__tl_make-array (__tl_dyn-array i64) 3)]
+      ;; Leave only rax (0), rcx (1), and r11 (11) free in loop so s1/s2 take
+      ;; rax/rcx and hoisting picks caller-saved r11.
+      [loop-busy : i64
+        (bit-and
+          mir_leaf.caller-gp-mask
+          (bit-not (bit-or (shl 1 0) (bit-or (shl 1 1) (shl 1 11)))))]
+      [b0 : (__tl_dyn-array i64) (__tl_make-array i64 1)]
+      [b1 : (__tl_dyn-array i64) (__tl_make-array i64 6)]
+      [b2 : (__tl_dyn-array i64) (__tl_make-array i64 1)]
+      (for [k (iterator.range 0 6)]
+        (set! (array-ref b1 k) loop-busy))
+      (set! (array-ref bregs 0) b0)
+      (set! (array-ref bregs 1) b1)
+      (set! (array-ref bregs 2) b2)
+      (let
+        [busy : mir_leaf.Busy (mir_leaf.Busy bregs mir_leaf.caller-gp-mask)]
+        (match (& blks)
+          [(Array seq)
+            (mir_leaf.hoist-loop-consts! (&mut ctx) (&mut busy) seq)
+            (test.assert-i64-eq ctx.hoist-loop 1 "hoists from loop block 1")
+            (test.assert-i64-eq ctx.hoist-cnt 1 "hoists one wide immediate")
+            (let
+              [hr : i64 (array-ref ctx.hoist-regs 0)]
+              [hbit : i64 (shl 1 hr)]
+              (test.assert-i64-eq hr 11 "hoisted reg is caller-saved r11")
+              (for [k (iterator.range 0 6)]
+                (let
+                  [entry : i64 (array-ref (array-ref busy.regs 1) k)]
+                  (test.assert-true
+                    (!= (bit-and entry hbit) 0)
+                    "hoisted reg is pinned in busy.regs low 16 bits")
+                  (test.assert-true
+                    (!= (bit-and entry (shl hbit 16)) 0)
+                    "hoisted reg is pinned in busy.regs high 16 bits")))
+              (mir_leaf.scratch-at! (&mut ctx) (& busy) 1 5 6)
+              (test.assert-true
+                (!= (bit-and ctx.used hbit) 0)
+                "scratch-at! preserves hoisted reg in ctx.used")
+              (test.assert-i64-eq
+                (bit-and (mir_leaf.ctx-free-mask (& ctx)) hbit)
+                0
+                "ctx-free-mask excludes hoisted caller-saved reg for emit-phi-edge!"))])))))

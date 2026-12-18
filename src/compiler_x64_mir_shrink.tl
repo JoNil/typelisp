@@ -251,6 +251,7 @@
   (and
     (not fu.function-section)
     (> fu.instr-len 0)
+    (not (string.eq (& fu.symbol) "__tl$c_entry"))
     (not
       (any? [k (iterator.range fu.instr-start (+ fu.instr-start fu.instr-len))]
         (let
@@ -972,7 +973,8 @@
                 0
                 -1
                 ""
-                0))
+                0
+                false))
             (for [q (iterator.range from (+ from len))]
               (mir_instrs.push-ref! (&mut instrs) (array-ref bodies.slots q)))
             (+= from len)

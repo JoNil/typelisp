@@ -568,7 +568,7 @@
   [link : (& str)]
   [function-section : bool]) : asm.Status
   (when
-    (or (< st.fn 0) (< (array-ref unit-in.fns.slots st.fn).function-id 0))
+    (or (< st.fn 0) (= (array-ref unit-in.fns.slots st.fn).function-id -1))
     (return (Ok unit)))
   (let
     [f : (& u MirDebugFn) (& (array-ref unit-in.fns.slots st.fn))]
