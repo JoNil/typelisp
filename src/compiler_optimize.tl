@@ -12758,8 +12758,7 @@
   [defs : (& defs OptVerifyDefs)]
   [proof : (&mut proof (OptSretStorageProof body globals))]
   [value : (& value ir.CompilerIrValue)]
-  [fuel : i64])
-  (:cold) : bool
+  [fuel : i64]) : bool
   (when (<= fuel 0) (return false))
   (match value
     [(Var var)
@@ -13377,8 +13376,7 @@
   [block-id : i64]
   [instrs : (& ir.CompilerIrInstrSeq)]
   [contextual? : bool]
-  [check-dominance? : bool])
-  (:cold) : ResultCompilerOptimizeVerify
+  [check-dominance? : bool]) : ResultCompilerOptimizeVerify
   (let
     [uses : ir.CompilerIrUseList (ir.compiler-ir-use-list-new)]
     (for [index (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
@@ -14023,8 +14021,7 @@
 
 (define (opt-verify-function-with-context
   [func : (& func ir.CompilerIrFunction)]
-  [context : (& context OptCfgContext)])
-  (:cold) : ResultCompilerOptimizeVerify
+  [context : (& context OptCfgContext)]) : ResultCompilerOptimizeVerify
   (opt-verify-test-result
     func
     context
@@ -14369,8 +14366,7 @@
   [bases : i64]
   [func : (& func ir.CompilerIrFunction)]
   [catalog : (& catalog ir.CompilerIrReturnStorageIndex)]
-  [globals : (& globals return_storage.GlobalCells)])
-  (:cold) : ResultCompilerOptimizeVerify
+  [globals : (& globals return_storage.GlobalCells)]) : ResultCompilerOptimizeVerify
   (match (owned_view.compiler-owned-reference-shared-view func)
     [(ir.CompilerIrFunction.Function name params _ vars blocks abi _)
       (let

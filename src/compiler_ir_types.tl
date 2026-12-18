@@ -5032,8 +5032,7 @@
 ;; descriptor is its callee's is a whole-program question, answered by
 ;; `compiler-ir-spmd-private-abi-program-error`.
 (define (compiler-ir-spmd-call-descriptor-error
-  [payload : CompilerIrInstrSpmdCallPayload])
-  (:cold) : String
+  [payload : CompilerIrInstrSpmdCallPayload]) : String
   (match (& payload.origin)
     [(Private abi) (compiler-ir-spmd-private-call-error-ref (& payload) abi)]
     [(Imported selected)
@@ -11970,8 +11969,7 @@
 
 (define (compiler-ir-type-name
   [type-segment-bases : i64]
-  [ty : (& ast.AstType)])
-  (:cold) : String
+  [ty : (& ast.AstType)]) : String
   (match ty
     [(I64) "i64"]
     [(I32) "i32"]
