@@ -701,7 +701,9 @@
     (for [i (iterator.range 0 object-unit.fn-units.len)]
       (let
         [fu (& (array-ref object-unit.fn-units.slots i))]
-        (when (< fu.helper 0) (mark-symbol-name! (&mut globals) (& fu.symbol)))))
+        (when
+          (and (< fu.helper 0) (not (string.eq (& fu.symbol) "__tl$c_entry")))
+          (mark-symbol-name! (&mut globals) (& fu.symbol)))))
     (for [i (iterator.range 0 object-unit.items.len)]
       (match (& (array-ref object-unit.items.slots i))
         [(Global name) (mark-symbol-name! (&mut globals) name)]
@@ -715,10 +717,16 @@
             (has-symbol-name? legacy-local nm)
             (not (has-symbol-name? (& globals) nm)))
           (mark-symbol-name! (&mut locals) nm))))
-    ;; Local definitions inside MIR functions (`entry`, `label`, `blk-label`).
+    ;; Local definitions inside MIR functions (`__tl$c_entry`, `entry`, `label`, `blk-label`).
     (for [i (iterator.range 0 object-unit.fn-units.len)]
       (let
         [fu (& (array-ref object-unit.fn-units.slots i))]
+        (when
+          (and
+            (< fu.helper 0)
+            (string.eq (& fu.symbol) "__tl$c_entry")
+            (not (has-symbol-name? (& globals) (& fu.symbol))))
+          (mark-symbol-name! (&mut locals) (& fu.symbol)))
         (when
           (and
             (> (string.string-length (& fu.entry)) 0)
@@ -995,7 +1003,7 @@
   [fn-sym : (& str)]
   [function-section : bool]) : unit
   (when
-    (or (< st.fn 0) (< (array-ref dbg-unit.fns.slots st.fn).function-id 0))
+    (or (< st.fn 0) (= (array-ref dbg-unit.fns.slots st.fn).function-id -1))
     (return unit))
   (let
     [f (& (array-ref dbg-unit.fns.slots st.fn))]
@@ -1216,9 +1224,11 @@
       (unless
         helper?
         (mark-symbol-name! interned (& fn-sym))
-        (push-str! out ".globl ")
-        (push-str! out (& fn-sym))
-        (push-nl! out)
+        (when
+          (not (string.eq (& fn-sym) "__tl$c_entry"))
+          (push-str! out ".globl ")
+          (push-str! out (& fn-sym))
+          (push-nl! out))
         (unless
           coff
           (push-str! out ".type ")

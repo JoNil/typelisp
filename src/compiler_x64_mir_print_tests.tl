@@ -924,3 +924,172 @@
     (test.assert-true
       (string.contains (& d2) "object length differs")
       "length mismatch reports lengths")))
+
+(test
+  mir-print-c-entry-local-and-neg2-backtrace-parity
+  ;; Windows COFF: `__tl$c_entry` stays local (COFF STATIC, no `.globl`) and
+  ;; `function-id == -2` still emits its `.rdata$TLBTM` backtrace row under
+  ;; `--debug` without emitting a `.cv_linetable` entry.
+  (let
+    [sink (mir_obj.mir-data-sink-new true false)]
+    [ds (mir_obj.mir-data-sink-debug sink)]
+    (mir_dbg.mir-debug-sink-set-cv-stringtable! ds)
+    (mir_dbg.mir-debug-sink-push-file! ds "src\\c_entry.tl")
+    (mir_dbg.mir-debug-sink-push-cv-function-id! ds 0)
+    (mir_dbg.mir-debug-sink-set-cv-checksums! ds)
+    (let
+      [b (mir_obj.mir-fn-builder-new)]
+      [df-idx
+        (mir_dbg.mir-debug-sink-push-fn!
+          ds
+          (& (mir_dbg.MirDebugFn -2 "" "" 0 0 false 0 0)))]
+      (set! b.debug-fn df-idx)
+      (mir_obj.mir-fn-builder-begin-block! (&mut b))
+      (push-op!
+        (&mut b)
+        mir_obj.mir-op-push-r
+        8
+        0
+        0
+        abi.compiler-reg-id-rsi
+        0
+        0
+        0
+        0)
+      (push-op!
+        (&mut b)
+        mir_obj.mir-op-push-r
+        8
+        0
+        0
+        abi.compiler-reg-id-rdi
+        0
+        0
+        0
+        0)
+      (push-op!
+        (&mut b)
+        mir_obj.mir-op-alu-ri
+        8
+        mir_obj.mir-alu-sub
+        abi.compiler-reg-id-rsp
+        0
+        0
+        0
+        0
+        8)
+      (mir_obj.mir-fn-builder-set-seh! (&mut b) 2 8 b.instrs.len)
+      (push-op! (&mut b) mir_obj.mir-op-call-r 8 0 11 0 0 0 0 0)
+      (push-op!
+        (&mut b)
+        mir_obj.mir-op-alu-ri
+        8
+        mir_obj.mir-alu-add
+        abi.compiler-reg-id-rsp
+        0
+        0
+        0
+        0
+        8)
+      (push-op!
+        (&mut b)
+        mir_obj.mir-op-pop-r
+        8
+        0
+        abi.compiler-reg-id-rdi
+        0
+        0
+        0
+        0
+        0)
+      (push-op!
+        (&mut b)
+        mir_obj.mir-op-pop-r
+        8
+        0
+        abi.compiler-reg-id-rsi
+        0
+        0
+        0
+        0
+        0)
+      (push-op! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0 0 0 0)
+      (mir_obj.mir-fn-builder-commit! sink "__tl$c_entry" false false 1 (& b)))
+    (let
+      [b (mir_obj.mir-fn-builder-new)]
+      [df-idx
+        (mir_dbg.mir-debug-sink-push-fn!
+          ds
+          (& (mir_dbg.MirDebugFn -2 "" "" 0 0 false 0 0)))]
+      [s-entry (mir_obj.mir-fn-builder-intern-sym! (&mut b) "__tl$c_entry")]
+      (set! b.debug-fn df-idx)
+      (mir_obj.mir-fn-builder-begin-block! (&mut b))
+      (push-op! (&mut b) mir_obj.mir-op-jmp-sym 0 0 0 0 0 0 0 s-entry)
+      (mir_obj.mir-fn-builder-commit!
+        sink
+        "c_export_wrapper"
+        false
+        false
+        1
+        (& b)))
+    (let
+      [u (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+      [printed (mir_print.mir-object-unit-print-asm (& u))]
+      (test.assert-true
+        (not (string.contains (& printed) ".globl __tl$c_entry"))
+        "COFF __tl$c_entry must remain local (no .globl)")
+      (test.assert-true
+        (string.contains (& printed) ".globl c_export_wrapper")
+        "COFF c_export_wrapper remains global")
+      (test.assert-true
+        (string.contains (& printed) ".rdata$TLBTM")
+        "COFF function-id == -2 emits backtrace map row")
+      (test.assert-true
+        (not (string.contains (& printed) ".cv_linetable"))
+        "COFF function-id == -2 does not emit CodeView linetable")
+      (assert-roundtrip-identical! (& u) false "coff-c-entry-local-neg2-bt")))
+  ;; Linux ELF: `__tl$c_entry` is classified as local in
+  ;; `compute-elf-local-defined` (so `jmp-sym` avoids `@PLT`, while `.type` and
+  ;; `.size` still match `mir_obj`) and `function-id == -2` emits its
+  ;; `tl_backtrace_map_data` row.
+  (let
+    [sink (mir_obj.mir-data-sink-new false false)]
+    [ds (mir_obj.mir-data-sink-debug sink)]
+    (let
+      [b (mir_obj.mir-fn-builder-new)]
+      [df-idx
+        (mir_dbg.mir-debug-sink-push-fn!
+          ds
+          (& (mir_dbg.MirDebugFn -2 "" "" 0 0 false 0 0)))]
+      (set! b.debug-fn df-idx)
+      (mir_obj.mir-fn-builder-begin-block! (&mut b))
+      (push-op! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0 0 0 0)
+      (mir_obj.mir-fn-builder-commit! sink "__tl$c_entry" false false 1 (& b)))
+    (let
+      [b (mir_obj.mir-fn-builder-new)]
+      [s-entry (mir_obj.mir-fn-builder-intern-sym! (&mut b) "__tl$c_entry")]
+      (mir_obj.mir-fn-builder-begin-block! (&mut b))
+      (push-op! (&mut b) mir_obj.mir-op-jmp-sym 0 0 0 0 0 0 0 s-entry)
+      (mir_obj.mir-fn-builder-commit!
+        sink
+        "elf_c_entry_caller"
+        false
+        false
+        1
+        (& b)))
+    (let
+      [u (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+      [printed (mir_print.mir-object-unit-print-asm (& u))]
+      (test.assert-true
+        (not (string.contains (& printed) ".globl __tl$c_entry"))
+        "ELF __tl$c_entry must remain local (no .globl)")
+      (test.assert-true
+        (string.contains (& printed) ".type __tl$c_entry, @function")
+        "ELF __tl$c_entry keeps @function type")
+      (test.assert-true
+        (not (string.contains (& printed) "__tl$c_entry@PLT"))
+        "ELF jmp-sym to local __tl$c_entry avoids @PLT")
+      (test.assert-true
+        (string.contains (& printed) "tl_backtrace_map_data")
+        "ELF function-id == -2 emits backtrace map row")
+      (assert-roundtrip-identical! (& u) false "elf-c-entry-local-neg2-bt"))))
