@@ -20,6 +20,24 @@ echo '(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
 cat "$1/app.tl" "$d/main.tl" > "$d/app/src/main.tl"
 { cat "$d/lib.tl"; grep -v '^(import dep' "$1/app.tl"; sed 's/L\.//g' "$d/main.tl"; } > "$d/one.tl"
 end-file
+file mk3.sh
+d=$1/$2
+mkdir -p "$d/h/src" "$d/dep/src" "$d/app/src"
+echo '(package (name "h") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))' > "$d/h/typelisp.pkg"
+echo '(package (name "dep") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))' > "$d/dep/typelisp.pkg"
+echo '(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl") (dependencies (dep "../dep") (h "../h")))' > "$d/app/typelisp.pkg"
+cat > "$d/h/src/lib.tl" <<'EOF'
+(module h.src.lib)
+(import stdlib.string)
+(defstruct K (text String) (n i64))
+(define kk : K (K "" 0))
+(define (keep) : unit (set! kk.text (string.append "safe" "-text")))
+(define (check-kk) : i64 (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+EOF
+{ echo '(module dep.src.lib)'; echo '(import stdlib.arena)'; cat "$d/lib.tl"; } > "$d/dep/src/lib.tl"
+{ echo '(import stdlib.string)'; echo '(import dep.src.lib as L)'; echo '(import h.src.lib as H)'; cat "$d/main.tl"; } > "$d/app/src/main.tl"
+{ echo '(import stdlib.string)'; echo '(import stdlib.arena)'; cat "$d/lib.tl"; grep -v '^(module \|^(import ' "$d/h/src/lib.tl"; sed 's/L\.//g; s/H\.//g' "$d/main.tl"; } > "$d/one.tl"
+end-file
 file app.tl
 (import stdlib.string)
 (import stdlib.arena)
@@ -720,6 +738,113 @@ file disp-high-arena/lib.tl
 end-file
 file disp-high-arena/main.tl
 (define (main) : i64 (L.hi 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 keep))
+end-file
+file mut-borrow-alias/lib.tl
+(defstruct Slot (f (-> unit)))
+(define (noop) : unit unit)
+(define slot : Slot (Slot noop))
+(define (reg [f : (-> unit)]) : unit (set! slot.f f))
+(define (fill! [r : (&mut r Slot)]) : unit (set! (deref r).f slot.f))
+(define (fire) : unit (let [ops : Slot (Slot noop)] (let [r (&mut ops)] (fill! r) (with-arena z ((deref r).f)))))
+end-file
+file mut-borrow-alias/main.tl
+(define (main) : i64 (L.reg H.keep) (L.fire) (H.check-kk))
+end-file
+file ok-imm-borrow-alias/lib.tl
+(defstruct Slot (f (-> unit)))
+(defstruct Ops (g (-> i64 i64)))
+(define (noop) : unit unit)
+(define (id [x : i64]) : i64 x)
+(define slot : Slot (Slot noop))
+(define (reg [f : (-> unit)]) : unit (set! slot.f f))
+(define (fire) : unit (let [ops : Ops (Ops id)] (let [r (& ops)] (with-arena z (let [_ ((deref r).g 1)] unit)))) (slot.f))
+end-file
+file ok-imm-borrow-alias/main.tl
+(define (main) : i64 (L.reg H.keep) (L.fire) (H.check-kk))
+end-file
+file cleanup-with/lib.tl
+(define (call-cb-in-arena [f : (-> unit)]) : unit (with-arena z (f)))
+(defstruct CbGuard (:cleanup close-cbguard) (f (-> unit) (:cleanup call-cb-in-arena)))
+(define (run [f : (-> unit)]) : i64 (with ([x (CbGuard f) close-cbguard]) 0))
+end-file
+file cleanup-with/main.tl
+(define (main) : i64 (let [_ (L.run keep)] (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99))))
+end-file
+file cleanup-direct/lib.tl
+(define (call-cb-in-arena [f : (-> unit)]) : unit (with-arena z (f)))
+(defstruct CbGuard (:cleanup close-cbguard) (f (-> unit) (:cleanup call-cb-in-arena)))
+(define (run [f : (-> unit)]) : unit (close-cbguard (CbGuard f)))
+end-file
+file cleanup-direct/main.tl
+(define (main) : i64 (L.run keep) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file cleanup-enum-temp/lib.tl
+(define (call-cb-in-arena [f : (-> unit)]) : unit (with-arena z (f)))
+(defenum EGuard (:cleanup close-eguard) (One (-> unit) (:cleanup call-cb-in-arena)))
+(define (touch [g : (& g EGuard)]) : unit unit)
+(define (run [f : (-> unit)]) : unit (touch (& (EGuard.One f))))
+end-file
+file cleanup-enum-temp/main.tl
+(define (main) : i64 (L.run keep) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file cleanup-in-arena/lib.tl
+(define (call-cb-outside [f : (-> unit)]) : unit (f))
+(defenum ESafe (:cleanup close-esafe) (One (-> unit) (:cleanup call-cb-outside)))
+(define (touch [g : (& g ESafe)]) : unit unit)
+(define (run [f : (-> unit)]) : unit (with-arena z (touch (& (ESafe.One f)))))
+end-file
+file cleanup-in-arena/main.tl
+(define (main) : i64 (L.run keep) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file ok-cleanup-safe/lib.tl
+(define (call-cb-outside [f : (-> unit)]) : unit (f))
+(defstruct CbSafe (:cleanup close-cbsafe) (f (-> unit) (:cleanup call-cb-outside)))
+(defenum ESafe (:cleanup close-esafe) (One (-> unit) (:cleanup call-cb-outside)))
+(define (touch [g : (& g ESafe)]) : unit unit)
+(define (run [f : (-> unit)]) : i64 (with ([x (CbSafe f) close-cbsafe]) (touch (& (ESafe.One f))) 0))
+end-file
+file ok-cleanup-safe/main.tl
+(define (main) : i64 (let [_ (L.run keep)] (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99))))
+end-file
+file def-runner-lambda/lib.tl
+(defstruct Slot (f (-> unit)))
+(define (noop) : unit unit)
+(define slot : Slot (Slot noop))
+(define (reg [f : (-> unit)]) : unit (set! slot.f f))
+(define runner : (-> unit) (lambda () : unit (with-arena z (slot.f))))
+(define (fire) : unit (runner))
+end-file
+file def-runner-lambda/main.tl
+(define (main) : i64 (L.reg H.keep) (L.fire) (H.check-kk))
+end-file
+file def-struct-lambda/lib.tl
+(defstruct Slot (f (-> unit)))
+(define (noop) : unit unit)
+(define slot : Slot (Slot noop))
+(define (reg [f : (-> unit)]) : unit (set! slot.f f))
+(define box : Slot (Slot (lambda () : unit (with-arena z (slot.f)))))
+(define (fire) : unit (box.f))
+end-file
+file def-struct-lambda/main.tl
+(define (main) : i64 (L.reg H.keep) (L.fire) (H.check-kk))
+end-file
+file ok-def-safe-lambda/lib.tl
+(defstruct Slot (f (-> unit)))
+(define (noop) : unit unit)
+(define slot : Slot (Slot noop))
+(define (reg [f : (-> unit)]) : unit (set! slot.f f))
+(define runner : (-> unit) (lambda () : unit (slot.f)))
+(define (fire) : unit (runner))
+end-file
+file ok-def-safe-lambda/main.tl
+(define (main) : i64 (L.reg H.keep) (L.fire) (H.check-kk))
+end-file
+file alias-scoped-fn/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (run [f : (-> unit)]) : unit (let [s scoped] (s f)))
+end-file
+file alias-scoped-fn/main.tl
+(define (main) : i64 (L.run keep) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
 end-file
 
 step direct
@@ -1646,5 +1771,139 @@ exit 1
 stderr contains error[E0205]
 step disp-high-arena-one
 run build "{{dir}}/disp-high-arena/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step mut-borrow-alias
+sh sh "{{dir}}/mk3.sh" "{{dir}}" mut-borrow-alias
+run build --manifest-path "{{dir}}/mut-borrow-alias/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step mut-borrow-alias-src
+run build --manifest-path "{{dir}}/mut-borrow-alias/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step mut-borrow-alias-one
+run build "{{dir}}/mut-borrow-alias/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step ok-imm-borrow-alias
+sh sh "{{dir}}/mk3.sh" "{{dir}}" ok-imm-borrow-alias
+run run --manifest-path "{{dir}}/ok-imm-borrow-alias/app/typelisp.pkg" --target {{host-target}}
+exit 3
+step ok-imm-borrow-alias-src
+run run --manifest-path "{{dir}}/ok-imm-borrow-alias/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 3
+step ok-imm-borrow-alias-one
+run run "{{dir}}/ok-imm-borrow-alias/one.tl" --target {{host-target}}
+exit 3
+step cleanup-with
+sh sh "{{dir}}/mk.sh" "{{dir}}" cleanup-with
+run build --manifest-path "{{dir}}/cleanup-with/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step cleanup-with-src
+run build --manifest-path "{{dir}}/cleanup-with/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step cleanup-with-one
+run build "{{dir}}/cleanup-with/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step cleanup-direct
+sh sh "{{dir}}/mk.sh" "{{dir}}" cleanup-direct
+run build --manifest-path "{{dir}}/cleanup-direct/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step cleanup-direct-src
+run build --manifest-path "{{dir}}/cleanup-direct/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step cleanup-direct-one
+run build "{{dir}}/cleanup-direct/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step cleanup-enum-temp
+sh sh "{{dir}}/mk.sh" "{{dir}}" cleanup-enum-temp
+run build --manifest-path "{{dir}}/cleanup-enum-temp/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step cleanup-enum-temp-src
+run build --manifest-path "{{dir}}/cleanup-enum-temp/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step cleanup-enum-temp-one
+run build "{{dir}}/cleanup-enum-temp/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step cleanup-in-arena
+sh sh "{{dir}}/mk.sh" "{{dir}}" cleanup-in-arena
+run build --manifest-path "{{dir}}/cleanup-in-arena/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step cleanup-in-arena-src
+run build --manifest-path "{{dir}}/cleanup-in-arena/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step cleanup-in-arena-one
+run build "{{dir}}/cleanup-in-arena/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step ok-cleanup-safe
+sh sh "{{dir}}/mk.sh" "{{dir}}" ok-cleanup-safe
+run run --manifest-path "{{dir}}/ok-cleanup-safe/app/typelisp.pkg" --target {{host-target}}
+exit 3
+step ok-cleanup-safe-src
+run run --manifest-path "{{dir}}/ok-cleanup-safe/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 3
+step ok-cleanup-safe-one
+run run "{{dir}}/ok-cleanup-safe/one.tl" --target {{host-target}}
+exit 3
+step def-runner-lambda
+sh sh "{{dir}}/mk3.sh" "{{dir}}" def-runner-lambda
+run build --manifest-path "{{dir}}/def-runner-lambda/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step def-runner-lambda-src
+run build --manifest-path "{{dir}}/def-runner-lambda/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step def-runner-lambda-one
+run build "{{dir}}/def-runner-lambda/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step def-struct-lambda
+sh sh "{{dir}}/mk3.sh" "{{dir}}" def-struct-lambda
+run build --manifest-path "{{dir}}/def-struct-lambda/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step def-struct-lambda-src
+run build --manifest-path "{{dir}}/def-struct-lambda/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step def-struct-lambda-one
+run build "{{dir}}/def-struct-lambda/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step ok-def-safe-lambda
+sh sh "{{dir}}/mk3.sh" "{{dir}}" ok-def-safe-lambda
+run run --manifest-path "{{dir}}/ok-def-safe-lambda/app/typelisp.pkg" --target {{host-target}}
+exit 3
+step ok-def-safe-lambda-src
+run run --manifest-path "{{dir}}/ok-def-safe-lambda/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 3
+step ok-def-safe-lambda-one
+run run "{{dir}}/ok-def-safe-lambda/one.tl" --target {{host-target}}
+exit 3
+step alias-scoped-fn
+sh sh "{{dir}}/mk.sh" "{{dir}}" alias-scoped-fn
+run build --manifest-path "{{dir}}/alias-scoped-fn/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step alias-scoped-fn-src
+run build --manifest-path "{{dir}}/alias-scoped-fn/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step alias-scoped-fn-one
+run build "{{dir}}/alias-scoped-fn/one.tl" --target {{host-target}}
 exit 1
 stderr contains error[E0205]
