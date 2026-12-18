@@ -1044,8 +1044,7 @@
   [work : (&mut work i64)]
   [limit : i64]
   [body : (& body OwnershipBody)]
-  [op : (& op OwnershipInstruction)])
-  (:cold) : i64
+  [op : (& op OwnershipInstruction)]) : i64
   (unless (ownership-charge! work limit 1) (return 1))
   (let
     [places : i64 (array-length body.places)]
@@ -1204,8 +1203,7 @@
 
 (define (ownership-terminator-valid?
   [body : (& body OwnershipBody)]
-  [term : (& term OwnershipTerminator)])
-  (:cold) : bool
+  [term : (& term OwnershipTerminator)]) : bool
   (let
     [blocks : i64 (array-length body.blocks)]
     [places : i64 (array-length body.places)]
@@ -1402,8 +1400,7 @@
 (define (ownership-validate-loans
   [body : (& body OwnershipBody)]
   [limits : OwnershipLimits]
-  [work : (&mut work i64)])
-  (:cold) : OwnershipResult
+  [work : (&mut work i64)]) : OwnershipResult
   (let
     [loans : i64 (array-length body.loans)]
     [blocks : i64 (array-length body.blocks)]

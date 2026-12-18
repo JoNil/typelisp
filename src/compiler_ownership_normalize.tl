@@ -17604,8 +17604,7 @@
 ;; store's borrow of its place.
 (define (normalize-failure-access
   [state : (& state NormalizeState)]
-  [failure : (& failure own.OwnershipFailure)])
-  (:cold) : i64
+  [failure : (& failure own.OwnershipFailure)]) : i64
   (let
     [body : (& state own.OwnershipBody) (& state.body)]
     [instructions : (& state (__tl_dyn-array own.OwnershipInstruction))

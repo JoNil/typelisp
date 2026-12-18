@@ -31016,8 +31016,7 @@
 
 ;; These assignment errors point to the target. Operand and lifetime
 ;; diagnostics keep their existing spans and caller-origin frames.
-(define (tc-assignment-origin-error? [code : (& str)] [text : (& str)])
-  (:cold) : bool
+(define (tc-assignment-origin-error? [code : (& str)] [text : (& str)]) : bool
   (or
     (and
       (string.eq code "E0206")
@@ -33805,8 +33804,7 @@
       (ci.intern-str name)
       (tc-global-storage-lifetime-name-prefix))))
 
-(define (tc-binder-lifetime-display-name [text : String])
-  (:cold) : String
+(define (tc-binder-lifetime-display-name [text : String]) : String
   (if (and
     (> (string.string-length text) 0)
     (= (cast (string.string-ref text 0) : i64) 10))
@@ -51139,8 +51137,7 @@
 (define (tc-source-alias-display-key
   [ctx : TcContext]
   [_name : String]
-  [name-id : i64])
-  (:cold) : TcMaybeString
+  [name-id : i64]) : TcMaybeString
   (match (tc-dotted-lookup-source ctx name-id)
     [(TcDottedLookupSource.Source source module)
       (tc-source-alias-display-source-key
@@ -51152,8 +51149,7 @@
 (define (tc-source-alias-display-source-key
   [ctx : TcContext]
   [name : String]
-  [name-id : i64])
-  (:cold) : TcMaybeString
+  [name-id : i64]) : TcMaybeString
   (let
     [n : i64 (string.string-length name)]
     [first-dot : i64
@@ -51195,8 +51191,7 @@
   [source-name : String]
   [source-name-id : i64]
   [lookup-name : String]
-  [message : String])
-  (:cold) : String
+  [message : String]) : String
   (match (tc-source-alias-display-key ctx source-name source-name-id)
     [(Some display-name)
       (if (string.eq
@@ -79118,8 +79113,7 @@
   [caller-name-id : i64]
   [callee-name-id : i64]
   [func-id : i64]
-  [message : String])
-  (:cold) : String
+  [message : String]) : String
   (let
     [caller-path-id : i64 (tc-spmd-helper-source-path-id ctx caller-name-id)]
     (tc-framed-error
@@ -89167,8 +89161,7 @@
   [env : TcTypeEnv]
   [arg : (& ast.AstExpr)]
   [want : ast.AstType]
-  [failed : ResultTcType])
-  (:cold) : ResultTcType
+  [failed : ResultTcType]) : ResultTcType
   (if (tc-call-temporary-borrow-arg? ctx env arg)
     (let
       [ty (try (tc-call-temporary-borrow-type ctx env arg want))]
@@ -133021,8 +133014,7 @@
           (string.copy (& (array-ref (deref names) index))))))
     cfgs))
 
-(define (tc-provenance-display-path [provenance-id : i64])
-  (:cold) : String
+(define (tc-provenance-display-path [provenance-id : i64]) : String
   (let
     [stripped : String
       (tli_hydrate.tli-hydrate-strip-stdlib-provenance-prefix
@@ -142868,8 +142860,7 @@
 (define (macro-generated-opacity-diagnostic
   [ctx : TcContext]
   [decl : (& ast.AstDecl)]
-  [diag : (Box cdiag.CompilerDiagnostic)])
-  (:cold) : (Box cdiag.CompilerDiagnostic)
+  [diag : (Box cdiag.CompilerDiagnostic)]) : (Box cdiag.CompilerDiagnostic)
   (match (ast.ast-decl-generated-meta decl)
     [(No) diag]
     [(Some _ _ _ _)
