@@ -2386,15 +2386,36 @@
                   (ast-expr-span-slot-store! span-slots id (+ index 1)))
                 (let
                   [canonical-index : i64 (- slot 1)]
-                  [canonical : AstExprCanonicalSpanRecord
-                    (ast-expr-canonical-record-get
-                      canonical-records
-                      canonical-index)]
-                  (if (and
-                    (= canonical.span.start-line span.start-line)
-                    (= canonical.span.start-col span.start-col)
-                    (= canonical.span.end-line span.end-line)
-                    (= canonical.span.end-col span.end-col))
+                  [coordinates : i64
+                    (ast-source-span-pack
+                      span.start-line
+                      span.start-col
+                      span.end-line
+                      span.end-col)]
+                  [same-span? : bool
+                    (if (!= coordinates ast-expr-span-packed-escape-tag)
+                      (=
+                        (unsafe
+                          (ptr-read
+                            (ptr-offset
+                              (int->ptr
+                                (ast-expr-packed-span-record-address
+                                  canonical-records
+                                  canonical-index)
+                                : (Ptr i64))
+                              1)))
+                        coordinates)
+                      (let
+                        [canonical : AstExprCanonicalSpanRecord
+                          (ast-expr-canonical-record-get
+                            canonical-records
+                            canonical-index)]
+                        (and
+                          (= canonical.span.start-line span.start-line)
+                          (= canonical.span.start-col span.start-col)
+                          (= canonical.span.end-line span.end-line)
+                          (= canonical.span.end-col span.end-col))))]
+                  (if same-span?
                     (ast-expr-span-slot-store! span-slots id slot)
                     (let
                       [index : i64 (ast-expr-span-table-count respan-records)]
@@ -3340,23 +3361,19 @@
         (__tl_array-data words)))))
 
 ;; Index the stored list `id` in a table of `capacity` (a power of two) slots.
+;; Each entry packs `(hash << 32) | id`; id >= 1 keeps zero as the empty marker.
 (define (ast-type-pool-list-index-put!
   [index : (MutPtr i64)]
   [capacity : i64]
-  [words : (MutPtr i64)]
+  [hash : i64]
   [id : i64]) : unit
   (unsafe
     (let
       [mask : i64 (- capacity 1)]
-      [at : i64
-        (ty-node-dedup-slot-index
-          (ast-type-pool-list-hash
-            (ptr-cast (ptr-offset words (+ id 1)) : (Ptr i64))
-            (ptr-read (ptr-offset words id)))
-          mask)]
+      [at : i64 (ty-node-dedup-slot-index hash mask)]
       (while (!= (ptr-read (ptr-offset index at)) 0)
         (set! at (bit-and (+ at 1) mask)))
-      (ptr-write! (ptr-offset index at) id))))
+      (ptr-write! (ptr-offset index at) (bit-or (shl id 32) hash)))))
 
 ;; Make room for `extra` more words and one more index entry, rehashing the
 ;; index at half load.
@@ -3400,13 +3417,16 @@
               (* old-capacity 2))]
           [index : (MutPtr i64)
             (ast-type-pool-list-words-new cursor new-capacity)]
-          [words : (MutPtr i64) (ast-type-list-store-words bases)]
           (for [i (iterator.range 0 old-capacity)]
             (let
-              [id : i64 (ptr-read (ptr-offset old-index i))]
-              (when
-                (> id 0)
-                (ast-type-pool-list-index-put! index new-capacity words id))))
+              [entry : i64 (ptr-read (ptr-offset old-index i))]
+              (unless
+                (= entry 0)
+                (ast-type-pool-list-index-put!
+                  index
+                  new-capacity
+                  (bit-and entry 4294967295)
+                  (shr entry 32)))))
           (set! (deref cursor).list-index index)
           (set! (deref cursor).list-index-capacity new-capacity))))))
 
@@ -3428,11 +3448,12 @@
           (ast-type-list-store-words (deref cursor).segment-bases)]
         [index : (MutPtr i64) (deref cursor).list-index]
         [mask : i64 (- (deref cursor).list-index-capacity 1)]
-        [at : i64
-          (ty-node-dedup-slot-index (ast-type-pool-list-hash source len) mask)]
+        [hash : i64 (bit-and (ast-type-pool-list-hash source len) 4294967295)]
+        [at : i64 (ty-node-dedup-slot-index hash mask)]
         (while true
           (let
-            [id : i64 (ptr-read (ptr-offset index at))]
+            [entry : i64 (ptr-read (ptr-offset index at))]
+            [id : i64 (shr entry 32)]
             (when
               (= id 0)
               (let
@@ -3444,7 +3465,7 @@
                     (ptr-read (ptr-offset source i))))
                 (set! (deref cursor).list-len (+ fresh (+ len 1)))
                 (ptr-write! words (deref cursor).list-len)
-                (ptr-write! (ptr-offset index at) fresh)
+                (ptr-write! (ptr-offset index at) (bit-or (shl fresh 32) hash))
                 (set!
                   (deref cursor).list-index-count
                   (+ (deref cursor).list-index-count 1))
@@ -3452,6 +3473,7 @@
             (when
               (and
                 (= (ptr-read (ptr-offset words id)) len)
+                (= (cast entry : i32) (cast hash : i32))
                 (ast-type-pool-list-items-eq?
                   (ptr-cast (ptr-offset words (+ id 1)) : (Ptr i64))
                   source
@@ -3708,7 +3730,8 @@
 ;; on pool truncate/reset. Passing half load doubles the table and rehashes
 ;; (`ty-node-dedup-grow!`) instead of degrading: a table that stopped indexing
 ;; left equal types with distinct ids, which both balloons the pool and busts
-;; every id-keyed downstream cache.
+;; every id-keyed downstream cache. Each occupied slot packs a 32-bit hash
+;; fingerprint beside `id + 1`; a mismatch is rejected before touching the row.
 ;;
 ;; Equality is explicit field-wise matching, NOT a byte compare of the slots:
 ;; enum slot tails beyond a variant's payload are uninitialized, so a byte
@@ -4001,7 +4024,6 @@
         [old-capacity : i64 (deref cursor).dedup-capacity]
         [new-capacity : i64 (* old-capacity 2)]
         [new-slots : (MutPtr i64) (ty-node-dedup-slots-new new-capacity)]
-        [segment-bases : i64 (deref cursor).segment-bases]
         [mask : i64 (- new-capacity 1)]
         (for [i (iterator.range 0 old-capacity)]
           (let
@@ -4009,20 +4031,10 @@
             (unless
               (= slot 0)
               (let
-                [row-id : i64 (- slot 1)]
-                [biased-base : i64
-                  (ptr-read
-                    (ptr-offset
-                      (int->ptr segment-bases : (Ptr i64))
-                      (shr row-id 10)))]
-                [row-ptr : (Ptr AstType)
-                  (int->ptr
-                    (+ biased-base (* row-id (ast-type-node-bytes)))
-                    : (Ptr AstType))]
+                ;; The stored fingerprint already determines the new slot:
+                ;; dedup capacity stays below 2^24.
                 [idx : i64
-                  (ty-node-dedup-slot-index
-                    (ty-node-dedup-hash (& (ptr-read row-ptr)))
-                    mask)]
+                  (ty-node-dedup-slot-index (bit-and slot 4294967295) mask)]
                 (while (not (= (ptr-read (ptr-offset new-slots idx)) 0))
                   (set! idx (bit-and (+ idx 1) mask)))
                 (ptr-write! (ptr-offset new-slots idx) slot)))))
@@ -4049,7 +4061,8 @@
       [mask : i64 (- capacity 1)]
       [slots : (MutPtr i64) (deref cursor).dedup-slots]
       [segment-bases : i64 (deref cursor).segment-bases]
-      [idx : i64 (ty-node-dedup-slot-index (ty-node-dedup-hash node) mask)]
+      [hash : i64 (bit-and (ty-node-dedup-hash node) 4294967295)]
+      [idx : i64 (ty-node-dedup-slot-index hash mask)]
       [result : i64 -1]
       (while (< result 0)
         (let
@@ -4057,24 +4070,28 @@
           (if (= slot 0)
             (let
               [id : i64 (ast-type-pool-append! cursor node)]
-              (ptr-write! (ptr-offset slots idx) (+ id 1))
+              (ptr-write!
+                (ptr-offset slots idx)
+                (bit-or (shl (+ id 1) 32) hash))
               (ty-node-dedup-note-filled! slots capacity idx)
               (set! (deref cursor).dedup-count (+ (deref cursor).dedup-count 1))
               (set! result id))
-            (let
-              [row-id : i64 (- slot 1)]
-              [biased-base : i64
-                (ptr-read
-                  (ptr-offset
-                    (int->ptr segment-bases : (Ptr i64))
-                    (shr row-id 10)))]
-              [row-ptr : (Ptr AstType)
-                (int->ptr
-                  (+ biased-base (* row-id (ast-type-node-bytes)))
-                  : (Ptr AstType))]
-              (if (ty-node-shallow-ptr-eq? row-ptr node)
-                (set! result row-id)
-                (set! idx (bit-and (+ idx 1) mask)))))))
+            (if (= (cast slot : i32) (cast hash : i32))
+              (let
+                [row-id : i64 (- (shr slot 32) 1)]
+                [biased-base : i64
+                  (ptr-read
+                    (ptr-offset
+                      (int->ptr segment-bases : (Ptr i64))
+                      (shr row-id 10)))]
+                [row-ptr : (Ptr AstType)
+                  (int->ptr
+                    (+ biased-base (* row-id (ast-type-node-bytes)))
+                    : (Ptr AstType))]
+                (if (ty-node-shallow-ptr-eq? row-ptr node)
+                  (set! result row-id)
+                  (set! idx (bit-and (+ idx 1) mask))))
+              (set! idx (bit-and (+ idx 1) mask))))))
       result)))
 
 (define (ast-type-pool-push! [cell : u64] [node : (& AstType)]) : i64
@@ -12428,7 +12445,9 @@
               (ptr-read (ptr-cast (ptr-addr-of row-addr) : (Ptr (Box AstExpr)))))]
           (match (& (deref row-box))
             [(or (Var _) (Literal (Bool _)) (Literal (Char _))
-                 (Literal (String _)) (Literal (Unit)) (Break) (Continue))
+                 (Literal (String _)) (Literal (Unit)) (Break) (Continue)
+                 (ProgramArgc) (ProgramArgv) (ProgramEnvp) (SpmdProgramIndex)
+                 (SpmdProgramCount))
               (cfg compile-profile (ast-compaction-profile-note-survivor-expr!))
               id]
             [_
