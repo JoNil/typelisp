@@ -93,19 +93,27 @@
 
 (define (compiler-load-embedded-provenance-observer-ok?) : bool
   (let
-    [state : load.CompilerLoadSessionState
-      (load.compiler-load-active-session-state-shared-view)]
     [previous : bool
-      (load.compiler-load-session-state-embedded-provenance-noted? (& state))]
+      (load.compiler-load-session-state-embedded-provenance-noted?
+        (& load.compiler-load-active-session-state))]
     [false-ok : bool
       (begin
-        (set! (array-ref state.embedded-stdlib-provenance.noted 0) false)
+        (owned_view.compiler-owned-cell-set!
+          load.compiler-load-active-session-state.embedded-stdlib-provenance.noted
+          0
+          false)
         (not (compiler-load-embedded-provenance-noted?)))]
     [true-ok : bool
       (begin
-        (set! (array-ref state.embedded-stdlib-provenance.noted 0) true)
+        (owned_view.compiler-owned-cell-set!
+          load.compiler-load-active-session-state.embedded-stdlib-provenance.noted
+          0
+          true)
         (compiler-load-embedded-provenance-noted?))]
-    (set! (array-ref state.embedded-stdlib-provenance.noted 0) previous)
+    (owned_view.compiler-owned-cell-set!
+      load.compiler-load-active-session-state.embedded-stdlib-provenance.noted
+      0
+      previous)
     (and false-ok true-ok)))
 
 (define (compiler-load-string-vec-one [root : String]) : svec.Vec
@@ -117,11 +125,9 @@
     right))
 
 (define (compiler-load-dotted-path-cache-lookup [module-id : i64]) : load.CompilerLoadMaybeString
-  (let
-    [bound-4 (load.compiler-load-active-session-state-shared-view)]
-    (load.compiler-load-session-state-dotted-path-cache-lookup
-      bound-4
-      module-id)))
+  (load.compiler-load-session-state-dotted-path-cache-lookup
+    (& load.compiler-load-active-session-state)
+    module-id))
 
 (define (compiler-load-surface-summary-requires-eager?
   [summary : (& summary load.CompilerLoadSurfaceSummary)]) : bool
@@ -164,7 +170,7 @@
     (set!
       (array-ref observer.stack 0)
       (compiler-load-lazy-qualified-observer-stack-push
-        (load.compiler-load-global-array-element-shared-view observer.stack 0)
+        (load.compiler-load-compat-copy (& (array-ref observer.stack 0)))
         (load.CompilerLoadLazyQualifiedObserverFrame
           (load.compiler-load-lazy-qualified-observer-flag observer 0)
           (load.compiler-load-lazy-qualified-observer-flag observer 1)
@@ -210,9 +216,8 @@
           (& state.lazy-qualified-observer)
           3))]
     [stack : load.CompilerLoadLazyQualifiedObserverStack
-      (load.compiler-load-global-array-element-shared-view
-        state.lazy-qualified-observer.stack
-        0)]
+      (load.compiler-load-compat-copy
+        (& (array-ref state.lazy-qualified-observer.stack 0)))]
     [len : i64 (compiler-load-lazy-qualified-observer-stack-count stack)]
     (if (= len 0)
       ;; Preserve the historical empty-pop behavior: return the current
@@ -381,13 +386,17 @@
   [cfgs : sym_i64_env.SymI64Env]) : load.ResultCompilerLoadWithPaths
   (let
     [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
+    [active-state : load.CompilerLoadSessionState
+      (load.compiler-load-serial-test-session-state)]
+    [scan-decls : ast.AstDeclList
+      (load.compiler-load-importer-scan-decls (& decls))]
     [result : load.ResultCompilerLoadWithPaths
       (load.compiler-load-decls-with-module-and-roots-cfg-root-with-pools
         (load.CompilerLoadTraversalContext
-          (load.compiler-load-active-session-state-shared-view)
+          (& active-state)
           importer-path-id
           importer-decl-owner-id
-          (load.compiler-load-importer-scan-decls (& decls)))
+          (& scan-decls))
         decls
         importer-path
         importer-module
@@ -1019,7 +1028,7 @@
       [(Ok program)
         (if (not
           (compiler-load-surface-mark-generated-value!
-            (ast.ast-place-shared-view program)))
+            (load.compiler-load-compat-copy (& program))))
           false
           (match (load.compiler-load-surface-summary-build
             (& path)
@@ -4079,7 +4088,7 @@
         (and
           (= (load.compiler-pkg-deps-count deps) 3)
           (compiler-load-pkg-deps-three-alias-order?
-            (ast.ast-place-shared-view deps)
+            (load.compiler-load-compat-copy (& deps))
             "math"
             "util"
             "core")
@@ -5095,10 +5104,20 @@
         (set! (array-ref shared 2) alias-b-id)
         (set! (array-ref shared 4) tail-a-id)
         (set! (array-ref shared 5) tail-b-id))]
+    [left-slots : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+    [_left-values : unit
+      (begin
+        (set! (array-ref left-slots 1) alias-a-id)
+        (set! (array-ref left-slots 2) alias-b-id))]
+    [right-slots : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+    [_right-values : unit
+      (begin
+        (set! (array-ref right-slots 4) tail-a-id)
+        (set! (array-ref right-slots 5) tail-b-id))]
     [alias-left : ast.AstDeclModuleList
-      (ast.AstDeclModuleList (ast.ast-place-shared-view shared) 1 2 true)]
+      (ast.AstDeclModuleList left-slots 1 2 true)]
     [alias-right : ast.AstDeclModuleList
-      (ast.AstDeclModuleList (ast.ast-place-shared-view shared) 4 2 true)]
+      (ast.AstDeclModuleList right-slots 4 2 true)]
     [alias-address : i64 (compiler-load-module-list-slots-address alias-right)]
     [copied : ast.AstDeclModuleList
       (load.compiler-load-decl-module-list-append-onto
@@ -5125,8 +5144,8 @@
 (define (compiler-load-session-explicit-cache-api-isolation-ok?) : bool
   (let
     [previous-state : load.CompilerLoadSessionState
-      (load.compiler-load-global-shared-view
-        load.compiler-load-active-session-state)]
+      (load.compiler-load-compat-copy
+        (& load.compiler-load-active-session-state))]
     [state-a : load.CompilerLoadSessionState
       (load.compiler-load-session-state-new)]
     [state-b : load.CompilerLoadSessionState
@@ -5335,8 +5354,8 @@
 (define (compiler-load-session-embedded-provenance-isolation-ok?) : bool
   (let
     [previous-state : load.CompilerLoadSessionState
-      (load.compiler-load-global-shared-view
-        load.compiler-load-active-session-state)]
+      (load.compiler-load-compat-copy
+        (& load.compiler-load-active-session-state))]
     [active-intern-before : ci.InternCompatState
       (ci.intern-compat-state-capture-active)]
     [state-a : load.CompilerLoadSessionState
@@ -5357,7 +5376,7 @@
     [_bind-a : unit
       (load.compiler-load-session-state-use-with-intern-state!
         state-a
-        (owned_view.compiler-owned-shared-view intern-a))]
+        (load.compiler-load-compat-copy (& intern-a)))]
     [_bind-b : unit
       (load.compiler-load-session-state-use-with-intern-state! state-b intern-b)]
     [decoy-pool-before : i64 (ci.intern-compat-state-pool-len (& intern-decoy))]
@@ -5455,14 +5474,14 @@
 (define (compiler-load-canonical-stdlib-path-claims-ok?) : bool
   (let
     [previous-state : load.CompilerLoadSessionState
-      (load.compiler-load-global-shared-view
-        load.compiler-load-active-session-state)]
+      (load.compiler-load-compat-copy
+        (& load.compiler-load-active-session-state))]
     [state : load.CompilerLoadSessionState
       (load.compiler-load-session-state-new)]
     [_use : unit (load.compiler-load-session-state-use! state)]
-    [io-id : i64 (load.compiler-load-session-state-intern (&mut state) "io.tl")]
+    [io-id : i64 (load.compiler-load-session-state-intern state "io.tl")]
     [string-id : i64
-      (load.compiler-load-session-state-intern (&mut state) "string.tl")]
+      (load.compiler-load-session-state-intern state "string.tl")]
     [unmapped-empty : bool
       (string.eq
         (load.compiler-load-canonical-stdlib-path "/roots/a/io.tl")
@@ -5536,8 +5555,8 @@
   (let
     [home : arena.Arena (arena.current)]
     [previous-state : load.CompilerLoadSessionState
-      (load.compiler-load-global-shared-view
-        load.compiler-load-active-session-state)]
+      (load.compiler-load-compat-copy
+        (& load.compiler-load-active-session-state))]
     [state-a : load.CompilerLoadSessionState
       (load.compiler-load-session-state-new)]
     [state-b : load.CompilerLoadSessionState
@@ -5780,8 +5799,8 @@
 (define (compiler-load-session-lazy-intern-isolation-ok?) : bool
   (let
     [previous-load-state : load.CompilerLoadSessionState
-      (load.compiler-load-global-shared-view
-        load.compiler-load-active-session-state)]
+      (load.compiler-load-compat-copy
+        (& load.compiler-load-active-session-state))]
     [previous-interns : ci.InternCompatState
       (ci.intern-compat-state-capture-active)]
     [state-a : load.CompilerLoadSessionState
@@ -5798,11 +5817,11 @@
     [_bind-a : unit
       (load.compiler-load-session-state-use-with-intern-state!
         state-a
-        (owned_view.compiler-owned-shared-view intern-a))]
+        (load.compiler-load-compat-copy (& intern-a)))]
     [_bind-b : unit
       (load.compiler-load-session-state-use-with-intern-state!
         state-b
-        (owned_view.compiler-owned-shared-view intern-b))]
+        (load.compiler-load-compat-copy (& intern-b)))]
     [decoy-index : i64 0]
     [ok : bool false]
     (while (<= (ci.intern-compat-state-pool-len (& decoy)) name-a)
@@ -6147,7 +6166,7 @@
       offset-reset
       depth)
     (load.compiler-load-session-state-lazy-qualified-observer-reset!
-      (&mut state-reset))
+      state-reset)
     (set!
       ok
       (and
@@ -6580,7 +6599,7 @@
               (Missing "outer missing")))]
         [nested-entry : load.CompilerLoadDependencyCatalogEntry
           (load.CompilerLoadDependencyCatalogEntry
-            (load.compiler-load-global-shared-view nested-key)
+            (load.compiler-load-compat-copy (& nested-key))
             None
             (tlci.tlci-spmd-callables-empty)
             (make-array u8 32)
@@ -6595,15 +6614,15 @@
             TrustedMetadataOnly)]
         [outer-slot : i64
           (load.compiler-load-dependency-catalog-record-owned!
-            (load.compiler-load-global-shared-view state)
+            (load.compiler-load-compat-copy (& state))
             outer-entry)]
         [nested-slot : i64
           (load.compiler-load-dependency-catalog-record-owned!
-            (load.compiler-load-global-shared-view state)
-            (load.compiler-load-global-shared-view nested-entry))]
+            (load.compiler-load-compat-copy (& state))
+            (load.compiler-load-compat-copy (& nested-entry)))]
         [metadata-slot : i64
           (load.compiler-load-dependency-catalog-record-owned!
-            (load.compiler-load-global-shared-view state)
+            (load.compiler-load-compat-copy (& state))
             metadata-entry)]
         [nested-provenance : i64
           (ci.intern
@@ -6620,7 +6639,7 @@
               "__dependency_catalog_test-other/src/lib.tl"))]
         [same-slot : i64
           (load.compiler-load-dependency-catalog-record-owned!
-            (load.compiler-load-global-shared-view state)
+            (load.compiler-load-compat-copy (& state))
             nested-entry)]
         [observation : load.CompilerLoadDependencyCatalogObservation
           (load.compiler-load-dependency-catalog-observe state)]
@@ -6699,7 +6718,7 @@
               (load.compiler-load-session-state-dependency-catalog-handle
                 (& state))
               nested-slot
-              (load.compiler-load-global-shared-view nested-key)
+              (load.compiler-load-compat-copy (& nested-key))
               (array-ref state.dependency-catalog.generation 0)
               (ci.intern nested-key.package-name)
               (ci.intern nested-key.package-version)
@@ -6734,7 +6753,7 @@
               (load.compiler-load-dependency-catalog-capability-current?
                 (& capability))))
           (load.compiler-load-dependency-catalog-record-owned!
-            (load.compiler-load-global-shared-view state)
+            (load.compiler-load-compat-copy (& state))
             replacement-entry)
           (set!
             (array-ref checks 0)
@@ -6746,7 +6765,7 @@
     (let
       [release-ok : bool
         (match (load.compiler-load-session-state-dependency-catalog-release!
-          (load.compiler-load-global-shared-view state))
+          (load.compiler-load-compat-copy (& state)))
           [(Ok) true]
           [(Err _) false])]
       (and
@@ -7762,15 +7781,11 @@
 
 (define (compiler-load-session-state-cache-enable!
   [state : (& state load.CompilerLoadSessionState)]) : unit
-  (let
-    [state : load.CompilerLoadSessionState
-      (owned_view.compiler-owned-reference-shared-view state)]
-    (compiler-load-session-state-cache-set-enabled! state true)))
+  (owned_view.compiler-owned-cell-set! state.cache-enabled 0 true))
 
 (define (compiler-load-lazy-import-skip-count) : i64
-  (let
-    [bound-5 (load.compiler-load-active-session-state-shared-view)]
-    (load.compiler-load-session-state-lazy-import-skip-count bound-5)))
+  (load.compiler-load-session-state-lazy-import-skip-count
+    (& load.compiler-load-active-session-state)))
 
 (define (compiler-load-file-with-paths
   [path : String]
