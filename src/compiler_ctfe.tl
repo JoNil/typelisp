@@ -2232,9 +2232,6 @@
         [(Field _ offset) (return offset)])))
   -1)
 
-(define (ctfe-env-shared-view [env : (& CtfeEnv)]) : CtfeEnv
-  (deref env))
-
 (define (ctfe-env-layouts [env : (& env CtfeEnv)]) : CtfeLayoutInfoList
   (let
     [metadata : CtfeEnvMetadata (ctfe-env-metadata-read env.metadata)]
@@ -4944,42 +4941,25 @@
 (define (ctfe-reflect-resolve-type-list-with-pools
   [pools : ast.AstNodePoolContext]
   [infos : (& infos CtfeReflectInfoList)]
-  [types : (& ast.AstTypeList)]) : ast.AstTypeList
+  [alias-scope : i64]
+  [types : (& types ast.AstTypeList)]) : ast.AstTypeList
   (let
-    [out : ast.AstTypeList
-      (ast.ast-type-list-with-capacity (ast.ast-type-list-len types))]
-    (ctfe-reflect-resolve-type-list-with-pools-into
-      pools
-      infos
-      types
-      (&mut out)
-      0)
-    out))
-
-(define (ctfe-reflect-resolve-type-list-with-pools-into
-  [pools : ast.AstNodePoolContext]
-  [infos : (& infos CtfeReflectInfoList)]
-  [types : (& types ast.AstTypeList)]
-  [out : (&mut out ast.AstTypeList)]
-  [index : i64]) : unit
-  (unless
-    (>= index (ast.ast-type-list-len types))
-    (ast.ast-type-list-push
-      out
-      (ast.ast-node-pool-context-type-push
-        pools
-        (ctfe-reflect-resolve-type-with-pools
+    [len : i64 (ast.ast-type-list-len types)]
+    [out : ast.AstTypeList (ast.ast-type-list-with-capacity len)]
+    (for [index (iterator.range 0 len)]
+      (ast.ast-type-list-push
+        (&mut out)
+        (ast.ast-node-pool-context-type-push
           pools
-          infos
-          (ast.ast-node-pool-context-type-get
+          (ctfe-reflect-resolve-type-in-scope
             pools
-            (ast.ast-type-list-get types index (ast.ast-type-id-fallback))))))
-    (ctfe-reflect-resolve-type-list-with-pools-into
-      pools
-      infos
-      types
-      out
-      (+ index 1))))
+            infos
+            alias-scope
+            (&
+              (ast.ast-node-pool-context-type-get
+                pools
+                (ast.ast-type-list-get types index (ast.ast-type-id-fallback))))))))
+    out))
 
 (define (ctfe-reflect-resolve-type-with-pools
   [pools : ast.AstNodePoolContext]
@@ -5016,6 +4996,13 @@
   [pools : ast.AstNodePoolContext]
   [infos : (& infos CtfeReflectInfoList)]
   [ty : (& ast.AstType)]) : ast.AstType
+  (ctfe-reflect-resolve-type-in-scope pools infos infos.alias-scope ty))
+
+(define (ctfe-reflect-resolve-type-in-scope
+  [pools : ast.AstNodePoolContext]
+  [infos : (& infos CtfeReflectInfoList)]
+  [alias-scope : i64]
+  [ty : (& ast.AstType)]) : ast.AstType
   (match ty
     [(Func args ret)
       (ast.ast-ty-func-with-pools
@@ -5023,39 +5010,43 @@
         (ctfe-reflect-resolve-type-list-with-pools
           pools
           infos
+          alias-scope
           (& (ast.ast-node-pool-context-type-list pools args)))
         (&
-          (ctfe-reflect-resolve-type-with-pools
+          (ctfe-reflect-resolve-type-in-scope
             pools
             infos
-            (ast.ast-node-pool-context-type-get pools ret))))]
+            alias-scope
+            (& (ast.ast-node-pool-context-type-get pools ret)))))]
     [(Tuple elems)
       (ast.ast-ty-tuple-with-pools
         pools
         (ctfe-reflect-resolve-type-list-with-pools
           pools
           infos
+          alias-scope
           (& (ast.ast-node-pool-context-type-list pools elems))))]
     [(or (Array elem _) (DynArray elem) (Box elem) (Region _ elem) (Ref _ elem)
          (MutRef _ elem) (Ptr elem) (MutPtr elem) (Slice elem) (CFunc elem _)
          (Invalidate _ elem))
       (let
         [resolved : ast.AstType
-          (ctfe-reflect-resolve-type-with-pools
+          (ctfe-reflect-resolve-type-in-scope
             pools
             infos
-            (ast.ast-node-pool-context-type-get pools elem))]
+            alias-scope
+            (& (ast.ast-node-pool-context-type-get pools elem)))]
         (ctfe-type-with-child
           ty
           (ast.ast-type-pool-cell-push! pools.type-pool (& resolved))
           (ctfe-type-lifetime ty)))]
     [(or (Struct name) (Enum name) (Var name))
-      (match (ctfe-reflect-info-canonical-type-lookup infos name)
+      (match (ctfe-reflect-info-canonical-type-lookup infos alias-scope name)
         [(Some canonical) canonical]
         [(No) (deref ty)])]
     [(or (StructArgs name lifetimes) (EnumArgs name lifetimes)
          (VarArgs name lifetimes))
-      (match (ctfe-reflect-info-canonical-type-lookup infos name)
+      (match (ctfe-reflect-info-canonical-type-lookup infos alias-scope name)
         [(Some (Struct canonical)) (StructArgs canonical lifetimes)]
         [(Some (Enum canonical)) (EnumArgs canonical lifetimes)]
         [_ (deref ty)])]
@@ -5067,14 +5058,26 @@
 ;; small canonical `AstType` is returned.
 (define (ctfe-reflect-info-canonical-type-lookup
   [infos : (& infos CtfeReflectInfoList)]
+  [alias-scope : i64]
   [name-id : i64]) : ast.AstMaybeType
   (when
-    (and (>= infos.alias-scope 0) (ci.intern-renderable-id? name-id))
+    (and (>= alias-scope 0) (ci.intern-renderable-id? name-id))
     (let
       [scoped-key : i64
         (if (ci.intern-dotted? name-id)
-          (ctfe-reflect-info-alias-key infos name-id)
-          (ctfe-qualified-name-key-id infos.alias-scope name-id))]
+          (let
+            [base-id : i64 (ci.intern-dotted-tail-id name-id)]
+            (if (< base-id 0)
+              -1
+              (match (ctfe_key_map.get
+                (& infos.aliases)
+                (ci.intern-composite-pair-id
+                  alias-scope
+                  (ci.intern-leading-dot-id name-id)))
+                [(LookupFound target)
+                  (ctfe-qualified-name-key-id target base-id)]
+                [(LookupMissing) -1])))
+          (ctfe-qualified-name-key-id alias-scope name-id))]
       (when
         (>= scoped-key 0)
         (match (ctfe-reflect-info-canonical-type-for-key infos scoped-key)
@@ -5085,29 +5088,6 @@
     (ctfe-name-id-key name-id))
     [(Some canonical) (Some canonical)]
     [(No) (No)]))
-
-;; The key of the type a dotted name `alias.Base` names when `alias` is an
-;; import alias of `infos.alias-scope`, split the way typecheck splits a dotted
-;; alias name; -1 otherwise.
-(define (ctfe-reflect-info-alias-key
-  [infos : (& infos CtfeReflectInfoList)]
-  [name-id : i64]) : i64
-  (if (and
-    (>= infos.alias-scope 0)
-    (ci.intern-renderable-id? name-id)
-    (ci.intern-dotted? name-id))
-    (let
-      [base-id : i64 (ci.intern-dotted-tail-id name-id)]
-      (if (< base-id 0)
-        -1
-        (match (ctfe_key_map.get
-          (& infos.aliases)
-          (ci.intern-composite-pair-id
-            infos.alias-scope
-            (ci.intern-leading-dot-id name-id)))
-          [(LookupFound target) (ctfe-qualified-name-key-id target base-id)]
-          [(LookupMissing) -1])))
-    -1))
 
 (define (ctfe-reflect-info-canonical-type-for-key
   [infos : (& infos CtfeReflectInfoList)]
@@ -5564,6 +5544,7 @@
   [fields : (& CtfeReflectFieldList)]
   [pools : ast.AstNodePoolContext]
   [infos : (& CtfeReflectInfoList)]
+  [alias-scope : i64]
   [index : i64]) : ResultCtfeTypeLookup
   (if (if (< index 0)
     true
@@ -5571,7 +5552,7 @@
     (Err "index out of range")
     (match (ctfe-reflect-field-list-ref fields index)
       [(Field _ ty _)
-        (Ok (ctfe-reflect-resolve-type-with-pools pools infos ty))])))
+        (Ok (ctfe-reflect-resolve-type-in-scope pools infos alias-scope (& ty)))])))
 
 (define (ctfe-reflect-variant-name-at
   [variants : (& CtfeReflectVariantList)]
@@ -5597,18 +5578,21 @@
   [types : (& ast.AstTypeList)]
   [pools : ast.AstNodePoolContext]
   [infos : (& CtfeReflectInfoList)]
+  [alias-scope : i64]
   [index : i64]) : ResultCtfeTypeLookup
   (if (< index 0)
     (Err "index out of range")
     (if (>= index (ast.ast-type-list-len types))
       (Err "index out of range")
       (Ok
-        (ctfe-reflect-resolve-type-with-pools
+        (ctfe-reflect-resolve-type-in-scope
           pools
           infos
-          (ast.ast-node-pool-context-type-get
-            pools
-            (ast.ast-type-list-get types index (ast.ast-type-id-fallback))))))))
+          alias-scope
+          (&
+            (ast.ast-node-pool-context-type-get
+              pools
+              (ast.ast-type-list-get types index (ast.ast-type-id-fallback)))))))))
 
 (define (ctfe-type-info-builtin-kind? [kind : String]) : bool
   (cond
@@ -6645,11 +6629,8 @@
                     (ctfe-reflect-field-type-at
                       fields
                       pools
-                      (&
-                        (ctfe-reflect-info-list-in-scope
-                          (owned_view.compiler-owned-reference-shared-view
-                            infos)
-                          (ctfe-reflect-canonical-module-id canonical-id)))
+                      infos
+                      (ctfe-reflect-canonical-module-id canonical-id)
                       index))])]
             [_ (ctfe-reflection-requires name "struct type")])]
         [else
@@ -6672,11 +6653,8 @@
                           (ctfe-type-list-ref-with-pools
                             (& payloads)
                             pools
-                            (&
-                              (ctfe-reflect-info-list-in-scope
-                                (owned_view.compiler-owned-reference-shared-view
-                                  infos)
-                                (ctfe-reflect-canonical-module-id canonical-id)))
+                            infos
+                            (ctfe-reflect-canonical-module-id canonical-id)
                             second-index)))]
                     [(Err message) (Err (str_cat.str-cat name " " message))])])]
             [_ (ctfe-reflection-requires name "enum type")])])]))
@@ -6741,6 +6719,7 @@
                 (& (ast.ast-node-pool-context-type-list pools elems))
                 pools
                 infos
+                infos.alias-scope
                 index)))]
         [_ (ctfe-reflection-requires name "tuple type")])]
     [(string.eq name "array-element-type")
@@ -6792,6 +6771,7 @@
                   (& (ast.ast-node-pool-context-type-list pools params))
                   pools
                   infos
+                  infos.alias-scope
                   index))])]
         [_ (ctfe-reflection-requires name "function type")])]
     [else
@@ -11487,13 +11467,16 @@
               (ast.ast-match-arm Wildcard (ctfe-ast-push env (Literal (Unit))))))
           fuel))]
     [(TypeInfoList items)
-      (match (ctfe-type-list-ref-with-pools
-        items
-        (ctfe-env-pools env)
-        (& (ctfe-env-reflections env))
-        index)
-        [(Ok ty) (Ok (TypeInfo ty) fuel)]
-        [(Err _) (ctfe-comptime-array-index-error expr)])]
+      (let
+        [reflections : CtfeReflectInfoList (ctfe-env-reflections env)]
+        (match (ctfe-type-list-ref-with-pools
+          items
+          (ctfe-env-pools env)
+          (& reflections)
+          reflections.alias-scope
+          index)
+          [(Ok ty) (Ok (TypeInfo ty) fuel)]
+          [(Err _) (ctfe-comptime-array-index-error expr)]))]
     [(TypeFieldList fields)
       (if (or (< index 0) (>= index fields.len))
         (ctfe-comptime-array-index-error expr)
@@ -11515,13 +11498,16 @@
                       ty))
                   fuel))])))]
     [(TypeVariantPayloadList payloads)
-      (match (ctfe-type-list-ref-with-pools
-        payloads
-        (ctfe-env-pools env)
-        (& (ctfe-env-reflections env))
-        index)
-        [(Ok ty) (Ok (TypeVariantPayload ty) fuel)]
-        [(Err _) (ctfe-comptime-array-index-error expr)])]
+      (let
+        [reflections : CtfeReflectInfoList (ctfe-env-reflections env)]
+        (match (ctfe-type-list-ref-with-pools
+          payloads
+          (ctfe-env-pools env)
+          (& reflections)
+          reflections.alias-scope
+          index)
+          [(Ok ty) (Ok (TypeVariantPayload ty) fuel)]
+          [(Err _) (ctfe-comptime-array-index-error expr)]))]
     [(TypeVariantList variants)
       (if (or (< index 0) (>= index variants.len))
         (ctfe-comptime-array-index-error expr)
@@ -14392,8 +14378,8 @@
   (if (ast.ast-expr-for-owned? a)
     false
     (ast.ast-expr-children-eq?
-      (owned_view.compiler-owned-reference-shared-view a)
-      (owned_view.compiler-owned-reference-shared-view b)
+      a
+      b
       ctfe-expr-id-eq-in-env
       ctfe-type-id-eq-in-env
       ctfe-type-eq-in-env

@@ -8501,6 +8501,27 @@
   [on-literal : Expr]
   [on-bytes : Expr]
   [contexts : Expr ...]) : AstExpr
+  `(ast-expr-map-children-via
+    ,expr
+    __tl-box-place
+    ,on-expr
+    ,on-type-id
+    ,on-type
+    ,on-pattern
+    ,on-literal
+    ,on-bytes
+    ,@contexts))
+
+(defmacro (ast-expr-map-children-via
+  [expr : Expr]
+  [box-place : Expr]
+  [on-expr : Expr]
+  [on-type-id : Expr]
+  [on-type : Expr]
+  [on-pattern : Expr]
+  [on-literal : Expr]
+  [on-bytes : Expr]
+  [contexts : Expr ...]) : AstExpr
   (let
     [e : Expr on-expr]
     [ti : Expr on-type-id]
@@ -8517,7 +8538,7 @@
         (AstExpr.Call (,e ,@x a) (ast-expr-list-map items ,e ,@x))]
       [(AstExpr.If a b d) (AstExpr.If (,e ,@x a) (,e ,@x b) (,e ,@x d))]
       [(AstExpr.Let payload)
-        (match (__tl-box-place payload)
+        (match (,box-place payload)
           [(AstLet.Let bindings body)
             (AstExpr.Let
               (box
@@ -8525,7 +8546,7 @@
                   (ast-let-binding-list-map bindings ,e ,ty ,@x)
                   (,e ,@x body))))])]
       [(AstExpr.Lambda payload)
-        (match (__tl-box-place payload)
+        (match (,box-place payload)
           [(AstLambda.Lambda params maybe-ret body)
             (AstExpr.Lambda
               (box
@@ -8561,7 +8582,7 @@
       [(AstExpr.Borrow mutable lifetime a)
         (AstExpr.Borrow mutable lifetime (,e ,@x a))]
       [(AstExpr.Match payload)
-        (match (__tl-box-place payload)
+        (match (,box-place payload)
           [(AstMatch.Match a arms)
             (AstExpr.Match
               (box
@@ -8569,7 +8590,7 @@
                   (,e ,@x a)
                   (ast-match-arm-list-map arms ,e ,p ,@x))))])]
       [(AstExpr.Foreach payload)
-        (match (__tl-box-place payload)
+        (match (,box-place payload)
           [(AstForeach.Foreach name t a b d)
             (AstExpr.Foreach
               (box
@@ -8593,7 +8614,7 @@
                   (,e ,@x b1)
                   (,e ,@x d))))])]
       [(AstExpr.SpmdReduce payload)
-        (match (__tl-box-place payload)
+        (match (,box-place payload)
           [(AstSpmdReduce.Reduce op index t a b d f)
             (AstExpr.SpmdReduce
               (box
@@ -8606,7 +8627,7 @@
                   (,e ,@x d)
                   (,e ,@x f))))])]
       [(AstExpr.SpmdScan payload)
-        (match (__tl-box-place payload)
+        (match (,box-place payload)
           [(AstSpmdScan.Scan op index t a b prefix u d f g)
             (AstExpr.SpmdScan
               (box
@@ -8622,7 +8643,7 @@
                   (,e ,@x f)
                   (,e ,@x g))))])]
       [(AstExpr.SpmdCompact payload)
-        (match (__tl-box-place payload)
+        (match (,box-place payload)
           [(AstSpmdCompact.Compact index t a b slot u d f g)
             (AstExpr.SpmdCompact
               (box
@@ -8653,7 +8674,7 @@
       [(AstExpr.InArena a items)
         (AstExpr.InArena (,e ,@x a) (ast-expr-list-map items ,e ,@x))]
       [(AstExpr.WithResource payload)
-        (match (__tl-box-place payload)
+        (match (,box-place payload)
           [(AstWithResource.WithResource bindings items)
             (AstExpr.WithResource
               (box
@@ -8990,8 +9011,9 @@
     [(AstExpr.Spanned inner span)
       (AstExpr.Spanned inner (clone-ast-source-span span))]
     [_
-      (ast-expr-map-children
-        (owned_view.compiler-owned-reference-shared-view expr)
+      (ast-expr-map-children-via
+        expr
+        ast-child-box-ref
         ast-child-keep
         ast-child-keep
         ast-child-keep
@@ -9264,22 +9286,22 @@
             (and (,e ,@x a0 b0) (,e ,@x a1 b1) (,e ,@x a2 b2))]
           [_ false])]
       [(AstExpr.Let a-payload)
-        (match (__tl-box-place a-payload)
+        (match a-payload
           [(AstLet.Let as a0)
             (match ,r
               [(AstExpr.Let b-payload)
-                (match (__tl-box-place b-payload)
+                (match b-payload
                   [(AstLet.Let bs b0)
                     (and
                       (ast-let-binding-list-eq? as bs ,e ,ty ,@x)
                       (,e ,@x a0 b0))])]
               [_ false])])]
       [(AstExpr.Lambda a-payload)
-        (match (__tl-box-place a-payload)
+        (match a-payload
           [(AstLambda.Lambda as a-ret a0)
             (match ,r
               [(AstExpr.Lambda b-payload)
-                (match (__tl-box-place b-payload)
+                (match b-payload
                   [(AstLambda.Lambda bs b-ret b0)
                     (and
                       (ast-param-list-eq? as bs ,ty ,@x)
@@ -9371,22 +9393,22 @@
             (and (= m0 m1) (ast-borrow-lifetime-id-eq? l0 l1) (,e ,@x a0 b0))]
           [_ false])]
       [(AstExpr.Match a-payload)
-        (match (__tl-box-place a-payload)
+        (match a-payload
           [(AstMatch.Match a0 as)
             (match ,r
               [(AstExpr.Match b-payload)
-                (match (__tl-box-place b-payload)
+                (match b-payload
                   [(AstMatch.Match b0 bs)
                     (and
                       (,e ,@x a0 b0)
                       (ast-match-arm-list-eq? as bs ,e ,on-pattern ,@x))])]
               [_ false])])]
       [(AstExpr.Foreach a-payload)
-        (match (__tl-box-place a-payload)
+        (match a-payload
           [(AstForeach.Foreach n0 t0 a0 a1 a2)
             (match ,r
               [(AstExpr.Foreach b-payload)
-                (match (__tl-box-place b-payload)
+                (match b-payload
                   [(AstForeach.Foreach n1 t1 b0 b1 b2)
                     (and
                       (= n0 n1)
@@ -9399,7 +9421,7 @@
           [(AstForeach.Foreach2 m0 u0 a0 a1 n0 v0 a2 a3 a4)
             (match ,r
               [(AstExpr.Foreach b-payload)
-                (match (__tl-box-place b-payload)
+                (match b-payload
                   [(AstForeach.Foreach2 m1 u1 b0 b1 n1 v1 b2 b3 b4)
                     (and
                       (= m0 m1)
@@ -9414,11 +9436,11 @@
                   [_ false])]
               [_ false])])]
       [(AstExpr.SpmdReduce a-payload)
-        (match (__tl-box-place a-payload)
+        (match a-payload
           [(AstSpmdReduce.Reduce op0 n0 t0 a0 a1 a2 a3)
             (match ,r
               [(AstExpr.SpmdReduce b-payload)
-                (match (__tl-box-place b-payload)
+                (match b-payload
                   [(AstSpmdReduce.Reduce op1 n1 t1 b0 b1 b2 b3)
                     (and
                       (= op0 op1)
@@ -9430,11 +9452,11 @@
                       (,e ,@x a3 b3))])]
               [_ false])])]
       [(AstExpr.SpmdScan a-payload)
-        (match (__tl-box-place a-payload)
+        (match a-payload
           [(AstSpmdScan.Scan op0 n0 t0 a0 a1 p0 u0 a2 a3 a4)
             (match ,r
               [(AstExpr.SpmdScan b-payload)
-                (match (__tl-box-place b-payload)
+                (match b-payload
                   [(AstSpmdScan.Scan op1 n1 t1 b0 b1 p1 u1 b2 b3 b4)
                     (and
                       (= op0 op1)
@@ -9449,11 +9471,11 @@
                       (,e ,@x a4 b4))])]
               [_ false])])]
       [(AstExpr.SpmdCompact a-payload)
-        (match (__tl-box-place a-payload)
+        (match a-payload
           [(AstSpmdCompact.Compact n0 t0 a0 a1 p0 u0 a2 a3 a4)
             (match ,r
               [(AstExpr.SpmdCompact b-payload)
-                (match (__tl-box-place b-payload)
+                (match b-payload
                   [(AstSpmdCompact.Compact n1 t1 b0 b1 p1 u1 b2 b3 b4)
                     (and
                       (= n0 n1)
@@ -9511,11 +9533,11 @@
             (and (,e ,@x a0 b0) (ast-expr-list-eq? as bs ,e ,@x))]
           [_ false])]
       [(AstExpr.WithResource a-payload)
-        (match (__tl-box-place a-payload)
+        (match a-payload
           [(AstWithResource.WithResource a-bindings as)
             (match ,r
               [(AstExpr.WithResource b-payload)
-                (match (__tl-box-place b-payload)
+                (match b-payload
                   [(AstWithResource.WithResource b-bindings bs)
                     (and
                       (ast-resource-binding-list-eq?
