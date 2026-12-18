@@ -118,6 +118,12 @@
   (loop-seen (__tl_dyn-array i32))
   (loop-epoch i64))
 
+(defstruct OptRangeNonneg
+  (:lifetimes g)
+  (iv (& g (__tl_dyn-array i64)))
+  (rv (& g (__tl_dyn-array i64)))
+  (fb (& g opt_i64_i64_map.Map)))
+
 ;; The function's read-only CFG view, borrowed from the caller for one pass.
 (defstruct OptRangeCfg
   (:lifetimes c g)
@@ -130,7 +136,7 @@
   (tout (& c (__tl_dyn-array i32)))
   (pred-off (& c (__tl_dyn-array i32)))
   (pred-edges (& c (__tl_dyn-array i32)))
-  (nonneg-globals (& g opt_i64_i64_map.Map)))
+  (nonneg-globals (OptRangeNonneg g)))
 
 (define (opt-range-i64-arr [n : i64]) : (__tl_dyn-array i64)
   (__tl_make-array i64 n))
@@ -576,7 +582,7 @@
 
 (define (opt-range-value-get
   [st : (& OptRangeState)]
-  [nonneg-globals : (& opt_i64_i64_map.Map)]
+  [ng : (OptRangeNonneg g)]
   [val : (& ir.CompilerIrValue)]) : OptRangeVal
   (match val
     [(I64 c) (opt-range-const c)]
@@ -596,9 +602,17 @@
             [r2 : OptRangeVal (opt-range-var-get st root)]
             (opt-range-meet (& r1) (& r2)))))]
     [(Global sym)
-      (match (opt_i64_i64_map.get nonneg-globals sym)
-        [(LookupFound _) (opt-range-interval 0 opt-range-i64-max)]
-        [(LookupMissing) (opt-range-top)])]
+      (if (or
+        (if (< (cast sym : u64) (cast (array-length ng.iv) : u64))
+          (!= (array-ref ng.iv sym) 0)
+          (let
+            [rel : i64 (- sym (ir.compiler-ir-symbol-base))]
+            (and
+              (< (cast rel : u64) (cast (array-length ng.rv) : u64))
+              (!= (array-ref ng.rv rel) 0))))
+        (and (> ng.fb.len 0) (opt_i64_i64_map.contains? ng.fb sym)))
+        (opt-range-interval 0 opt-range-i64-max)
+        (opt-range-top))]
     [_ (opt-range-top)]))
 
 ;; --- Transfer functions (strictly wrapping-safe) -----------------------------
@@ -1127,7 +1141,7 @@
 
 (define (opt-range-eval-compare
   [st : (& OptRangeState)]
-  [nonneg-globals : (& opt_i64_i64_map.Map)]
+  [nonneg-globals : (OptRangeNonneg g)]
   [op : (& ir.CompilerIrBinOp)]
   [lhs : (& ir.CompilerIrValue)]
   [rhs : (& ir.CompilerIrValue)]
@@ -2204,7 +2218,7 @@
 ;; Check `idx = x & (len - 1)` when `len >= 1`.
 (define (opt-range-mask-len-minus-one?
   [st : (& OptRangeState)]
-  [nonneg-globals : (& opt_i64_i64_map.Map)]
+  [nonneg-globals : (OptRangeNonneg g)]
   [block-dense : (& (__tl_dyn-array ir.CompilerIrBlock))]
   [idx : (& ir.CompilerIrValue)]
   [len : (& ir.CompilerIrValue)]
@@ -2411,7 +2425,7 @@
 
 (define (opt-range-bounds-check-provable?
   [st : (& OptRangeState)]
-  [nonneg-globals : (& opt_i64_i64_map.Map)]
+  [nonneg-globals : (OptRangeNonneg g)]
   [block-dense : (& (__tl_dyn-array ir.CompilerIrBlock))]
   [idx : (& ir.CompilerIrValue)]
   [len : (& ir.CompilerIrValue)]
@@ -3987,7 +4001,7 @@
   [pred-off : (& c (__tl_dyn-array i32))]
   [pred-edges : (& c (__tl_dyn-array i32))]
   [addr-taken-marks : (& (__tl_dyn-array bool))]
-  [nonneg-globals : (& g opt_i64_i64_map.Map)]
+  [nonneg-globals : (OptRangeNonneg g)]
   [scratch-handle : i64]
   [blocks : ir.CompilerIrBlockList]) : OptRangeResult
   (when

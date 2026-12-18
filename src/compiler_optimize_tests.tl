@@ -7438,32 +7438,38 @@
         (Nil)
         (ir.clone-compiler-ir-instr-seq (& instrs)))]
     [fold-fire-result : opt.OptBlockListPassResult
-      (opt.optimize-block-list-for-function-pass
-        (profile_state.compiler-profile-state-metrics
-          (profile_state.compiler-profile-state-new))
-        (ast.ast-node-pool-reader-context-current)
-        (ast.ast-node-pool-reader-type-segment-bases)
-        8
-        (& (ir.compiler-ir-param-seq-empty))
-        (opt-test-addr-taken-blocks
+      (let
+        [nm : bool true]
+        (opt.optimize-block-list-for-function-pass
+          (profile_state.compiler-profile-state-metrics
+            (profile_state.compiler-profile-state-new))
+          (ast.ast-node-pool-reader-context-current)
+          (ast.ast-node-pool-reader-type-segment-bases)
           8
-          (irt.blocks
-            "entry:
-             %0 = mov 20 : i64
-             %1 = mov 22 : i64
-             %2 = add %0, %1 : i64")))]
+          (& (ir.compiler-ir-param-seq-empty))
+          (&mut nm)
+          (opt-test-addr-taken-blocks
+            8
+            (irt.blocks
+              "entry:
+               %0 = mov 20 : i64
+               %1 = mov 22 : i64
+               %2 = add %0, %1 : i64"))))]
     [fold-noop-result : opt.OptBlockListPassResult
-      (opt.optimize-block-list-for-function-pass
-        (profile_state.compiler-profile-state-metrics
-          (profile_state.compiler-profile-state-new))
-        (ast.ast-node-pool-reader-context-current)
-        (ast.ast-node-pool-reader-type-segment-bases)
-        1
-        (& (ir.compiler-ir-param-seq-empty))
-        (opt-test-addr-taken-blocks
+      (let
+        [nm : bool true]
+        (opt.optimize-block-list-for-function-pass
+          (profile_state.compiler-profile-state-metrics
+            (profile_state.compiler-profile-state-new))
+          (ast.ast-node-pool-reader-context-current)
+          (ast.ast-node-pool-reader-type-segment-bases)
           1
-          (irt.blocks "entry:
-             return 42")))]
+          (& (ir.compiler-ir-param-seq-empty))
+          (&mut nm)
+          (opt-test-addr-taken-blocks
+            1
+            (irt.blocks "entry:
+               return 42"))))]
     (compiler-optimize-self-test-require!
       "fold pass reports a real rewrite"
       (match fold-fire-result
@@ -13398,7 +13404,7 @@
           (& ctx)
           (& (opt-bounds-dom-addr-taken-params))
           12
-          (& (opt_i64_i64_map.with-capacity 1))
+          (& (opt.opt-sym-map-empty))
           bd)
           [(Result out _) out]))]
     (cond
@@ -16049,7 +16055,7 @@
       (& ctx)
       (& (opt-branch-fold-params))
       12
-      (& (opt_i64_i64_map.with-capacity 1))
+      (& (opt.opt-sym-map-empty))
       bd)
       [(Result out _) out])))
 
@@ -42754,12 +42760,14 @@
   (opt.opt-licm-unswitch-final
     (ast.ast-node-pool-reader-type-segment-bases)
     true
+    false
     func))
 
 ;; The same final pass as the frozen priced pipeline runs it.
 (define (opt-licm-unswitch-test-run-priced [func : ir.CompilerIrFunction]) : ir.CompilerIrFunction
   (opt.opt-licm-unswitch-final
     (ast.ast-node-pool-reader-type-segment-bases)
+    false
     false
     func))
 
@@ -53564,7 +53572,7 @@ exit:
         (& context)
         (& (opt-flag-facts-test-params))
         8
-        (& (opt_i64_i64_map.with-capacity 1))
+        (& (opt.opt-sym-map-empty))
         (ir.clone-compiler-ir-block-list (& blocks)))
         [(Result out _) out])]
     ;; flag_exit's half: one header's forward seed.
@@ -53689,7 +53697,7 @@ exit:
         (& context)
         (& (opt-flag-facts-test-params))
         2
-        (& (opt_i64_i64_map.with-capacity 1))
+        (& (opt.opt-sym-map-empty))
         blocks)
         [(Result rewritten _) rewritten])]
     (if (and
@@ -75274,7 +75282,7 @@ done:
     [globals (opt-le-test-globals symbols)]
     [functions (opt-le-test-functions symbols)]
     [facts : opt.OptProgramFacts (opt.opt-program-facts-build functions)]
-    [nonneg-discard : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 0)]
+    [nonneg-discard : opt.OptSymMap (opt.opt-sym-map-empty)]
     (opt.opt-global-cell-summary-build-with-call-memory
       type-segment-bases
       (& globals)
@@ -75471,7 +75479,7 @@ done:
         [functions (opt-le-raw-test-functions (& functions))]
         [facts (opt.opt-program-facts-build functions)]
         [call-memory (opt-call-memory-build type-segment-bases (& functions) 8)]
-        [nonneg-discard : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 0)]
+        [nonneg-discard : opt.OptSymMap (opt.opt-sym-map-empty)]
         [cells
           (opt.opt-global-cell-summary-build-with-call-memory
             type-segment-bases
@@ -76030,7 +76038,7 @@ done:
         [functions (opt-le-raw-test-functions (& functions))]
         [facts (opt.opt-program-facts-build functions)]
         [call-memory (opt-call-memory-build type-segment-bases (& functions) 8)]
-        [nonneg-discard : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 0)]
+        [nonneg-discard : opt.OptSymMap (opt.opt-sym-map-empty)]
         [cells
           (opt.opt-global-cell-summary-build-with-call-memory
             type-segment-bases
@@ -78722,6 +78730,7 @@ return 0" true)
   (opt.opt-cfg-straighten-below-threader-pass
     (ast.ast-node-pool-reader-type-segment-bases)
     (&mut (opt.opt-use-cache-new))
+    false
     (opt-cfg-straighten-test-function blocks)))
 
 (define (opt-st2-changed? [result : opt.OptFunctionPassResult]) : bool
@@ -81837,32 +81846,35 @@ done:
 
 (test
   cse-tables-do-not-cross-a-fallthrough-block
-  (match (opt.optimize-block-list-for-function-pass
-    (profile_state.compiler-profile-state-metrics
-      (profile_state.compiler-profile-state-new))
-    (ast.ast-node-pool-reader-context-current)
-    (ast.ast-node-pool-reader-type-segment-bases)
-    8
-    (& (ir.compiler-ir-param-seq-empty))
-    (opt-test-addr-taken-blocks
+  (let
+    [nm : bool true]
+    (match (opt.optimize-block-list-for-function-pass
+      (profile_state.compiler-profile-state-metrics
+        (profile_state.compiler-profile-state-new))
+      (ast.ast-node-pool-reader-context-current)
+      (ast.ast-node-pool-reader-type-segment-bases)
       8
-      (irt.blocks
-        "entry:
-         %1 = add %0, 1 : i64
-         %4 = add %0, 1 : i64
-       b1:
-         %2 = add %0, 1 : i64
+      (& (ir.compiler-ir-param-seq-empty))
+      (&mut nm)
+      (opt-test-addr-taken-blocks
+        8
+        (irt.blocks
+          "entry:
+           %1 = add %0, 1 : i64
+           %4 = add %0, 1 : i64
+         b1:
+           %2 = add %0, 1 : i64
          %3 = add %0, 1 : i64
          return %3")))
-    [(Result blocks _)
-      (test.assert-i64-eq
-        (opt-cse-block-arith-count (& blocks) "entry")
-        1
-        "entry folds its own duplicate")
-      (test.assert-i64-eq
-        (opt-cse-block-arith-count (& blocks) "b1")
-        1
-        "b1 keeps its first add: no entry reaches it from the fallthrough block")]))
+      [(Result blocks _)
+        (test.assert-i64-eq
+          (opt-cse-block-arith-count (& blocks) "entry")
+          1
+          "entry folds its own duplicate")
+        (test.assert-i64-eq
+          (opt-cse-block-arith-count (& blocks) "b1")
+          1
+          "b1 keeps its first add: no entry reaches it from the fallthrough block")])))
 
 ;; The block-local CSE table compacts in place (#5731). Redefining `%0` drops
 ;; exactly the entries that use it, and a survivor between them still matches.
@@ -87049,7 +87061,7 @@ done:
       (& ctx)
       (& (opt-unr-params))
       32
-      (& (opt_i64_i64_map.with-capacity 1))
+      (& (opt.opt-sym-map-empty))
       bd)
       [(Result out _) out])))
 
@@ -91692,12 +91704,14 @@ exit:
     [valid-out : ir.CompilerIrFunction
       (opt.opt-bg-function
         bases
+        false
         (ir.compiler-ir-clone-function
           (ast.ast-node-pool-reader-context-current)
           (& valid)))]
     [unverified-out : ir.CompilerIrFunction
       (opt.opt-bg-function
         bases
+        false
         (ir.compiler-ir-clone-function
           (ast.ast-node-pool-reader-context-current)
           (& unverified)))]
@@ -94874,7 +94888,8 @@ exit:
       (& reps)
       (ir.clone-compiler-ir-function (& multi-unreach))
       (& ctx)
-      true)
+      true
+      false)
       [(Result out _ verdict)
         (test.assert-true
           (match verdict
@@ -94912,7 +94927,8 @@ exit:
       (& reps)
       (ir.clone-compiler-ir-function (& multi-unreach))
       (& ctx)
-      true)
+      true
+      false)
       [(Result out _ verdict)
         (test.assert-true
           (match verdict
@@ -95072,14 +95088,16 @@ exit:
               (& reps)
               (ir.clone-compiler-ir-function tail-fn)
               (& tail-ctx)
-              true)]
+              true
+              false)]
           [ret-prod : opt.OptSsaConstructResult
             (opt.opt-ssa-construct-function-from-context-and-representations-result
               bases
               (& reps)
               (ir.clone-compiler-ir-function ret-fn)
               (& ret-ctx)
-              true)]
+              true
+              false)]
           [_leave-prod : unit (opt.compiler-opt-debug-leave! prev-prod)]
           [prev-ver : opt.CompilerOptDebugScope
             (opt.compiler-opt-debug-enter! session false "" true)]
@@ -95089,14 +95107,16 @@ exit:
               (& reps)
               (ir.clone-compiler-ir-function tail-fn)
               (& tail-ctx)
-              true)]
+              true
+              false)]
           [ret-ver : opt.OptSsaConstructResult
             (opt.opt-ssa-construct-function-from-context-and-representations-result
               bases
               (& reps)
               (ir.clone-compiler-ir-function ret-fn)
               (& ret-ctx)
-              true)]
+              true
+              false)]
           [_leave-ver : unit (opt.compiler-opt-debug-leave! prev-ver)]
           (match tail-prod
             [(Result prod-out _ prod-verdict)
@@ -99396,7 +99416,7 @@ i0.cont:
             (&mut call-mem)
             (ir.compiler-ir-symbol-id (opt-test-symbol "ig_nop"))
             0)]
-        [nonneg-discard : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 0)]
+        [nonneg-discard : opt.OptSymMap (opt.opt-sym-map-empty)]
         [cells : opt.OptGlobalCellSummary
           (opt.opt-global-cell-summary-build-with-call-memory
             bases
@@ -101750,6 +101770,7 @@ i0.cont:
         [after : ir.CompilerIrFunction
           (opt.opt-loop-promote-function
             (&mut (opt.opt-use-cache-new))
+            false
             (opt-promote-fixture shape))]
         [loads : i64 (opt-promote-count (& after) (opt-agsplit-kind-load))]
         [stores : i64
@@ -107592,6 +107613,7 @@ i0.cont:
           [res : ir.CompilerIrFunction
             (opt.opt-bg-function
               bases
+              false
               (ir.compiler-ir-clone-function
                 (ast.ast-node-pool-reader-context-current)
                 (& (array-ref fns.slots 0))))]
@@ -108504,7 +108526,7 @@ i0.cont:
     [_externs : unit
       (opt.opt-effect-links-install! (& (ir.compiler-ir-extern-seq-empty)))]
     [facts : opt.OptProgramFacts (opt.opt-program-facts-build functions)]
-    [nonneg-discard : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 0)]
+    [nonneg-discard : opt.OptSymMap (opt.opt-sym-map-empty)]
     (opt.opt-global-cell-summary-build-with-call-memory
       type-segment-bases
       globals
@@ -113096,7 +113118,7 @@ i0.cont:
   ;; and leave no output pointers inside the rewound scratch arena.
   (let
     [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
-    [nonneg : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 4)]
+    [nonneg : opt.OptSymMap (opt.opt-sym-map-empty)]
     [params : ir.CompilerIrParamSeq (irt.params "x=%0:i64")]
     [blocks-a : ir.CompilerIrBlockList
       (irt.blocks
@@ -115987,6 +116009,7 @@ other:
       (opt.opt-cfg-straighten-below-threader-pass
         tsb
         (&mut (opt.opt-use-cache-new))
+        false
         (ir.clone-compiler-ir-function (& o2-loop)))]
     ;; 2) Decided-phi branch: threader fires (bumping body-gen) so below-threader
     ;;    still runs and cleans up the resulting arm trampoline.
