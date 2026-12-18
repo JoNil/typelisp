@@ -6359,3 +6359,79 @@
       (match (ctfe.compiler-ctfe-eval-id eq-lhs (& env3) (ctfe.ctfe-fuel-limit))
         [(Ok (Bool b) _) (test.assert-true b "peer eq i32 LHS shr")]
         [_ (io.panic "peer eq i32 LHS shr failed")]))))
+
+(test
+  compiler-ctfe-kinds-nonscalar-zero-conflict-and-rollback
+  (let
+    [owner : arena.Arena (arena.make)]
+    [k : i64 (ctfe.ctfe-kinds-new (arena.raw-handle owner) -1)]
+    ;; Symmetric conflict between non-scalar 0 and scalar kinds.
+    (ctfe.ctfe-kinds-put! k 10 0)
+    (test.assert-i64-eq
+      (ctfe.ctfe-kinds-get k 10 -1)
+      0
+      "non-scalar 0 recorded distinctly from absent -1")
+    (ctfe.ctfe-kinds-put! k 10 7)
+    (test.assert-i64-eq
+      (ctfe.ctfe-kinds-get k 10 -1)
+      16
+      "0 then i64 transitions to conflict 16")
+    (ctfe.ctfe-kinds-put! k 11 7)
+    (ctfe.ctfe-kinds-put! k 11 0)
+    (test.assert-i64-eq
+      (ctfe.ctfe-kinds-get k 11 -1)
+      16
+      "i64 then 0 transitions to conflict 16")
+    ;; Rollback over absent -> 0 restores absent (-1), not 0.
+    (let
+      [m1 : i64 (ctfe.ctfe-kinds-probe! k -2 false)]
+      (ctfe.ctfe-kinds-put! k 20 0)
+      (test.assert-i64-eq (ctfe.ctfe-kinds-get k 20 -1) 0 "probe sees 0")
+      (ctfe.ctfe-kinds-probe! k m1 false)
+      (test.assert-i64-eq
+        (ctfe.ctfe-kinds-get k 20 99)
+        99
+        "rollback over absent -> 0 restores absent")
+      (ctfe.ctfe-kinds-put! k 20 11)
+      (test.assert-i64-eq
+        (ctfe.ctfe-kinds-get k 20 -1)
+        11
+        "scalar after rolled-back 0 does not conflict"))
+    ;; Rollback over pre-existing 0 -> 16 restores 0, which still conflicts later.
+    (ctfe.ctfe-kinds-put! k 30 0)
+    (let
+      [m2 : i64 (ctfe.ctfe-kinds-probe! k -2 false)]
+      (ctfe.ctfe-kinds-put! k 30 7)
+      (test.assert-i64-eq
+        (ctfe.ctfe-kinds-get k 30 -1)
+        16
+        "probe sees conflict")
+      (ctfe.ctfe-kinds-probe! k m2 false)
+      (test.assert-i64-eq
+        (ctfe.ctfe-kinds-get k 30 99)
+        0
+        "rollback over 0 -> 16 restores 0")
+      (ctfe.ctfe-kinds-put! k 30 11)
+      (test.assert-i64-eq
+        (ctfe.ctfe-kinds-get k 30 -1)
+        16
+        "restored 0 still conflicts with later scalar"))
+    ;; ctfe-kinds-sub!: enclosing locals skip/poison per-expected slots.
+    (let
+      [no : ast.AstMaybeType (No)]
+      [i64t : ast.AstMaybeType (Some (I64))]
+      (ctfe.ctfe-kinds-sub! k 40 (& no) 100 true)
+      (test.assert-i64-eq
+        (ctfe.ctfe-kinds-sub! k 40 (& i64t) -1 true)
+        100
+        "single-site local sub-map returns base-15")
+      (ctfe.ctfe-kinds-sub! k 40 (& i64t) 200 true)
+      (test.assert-i64-eq
+        (ctfe.ctfe-kinds-sub! k 40 (& i64t) -1 true)
+        0
+        "repeated local sub-map returns 0 on conflict")
+      (test.assert-i64-eq
+        (ctfe.ctfe-kinds-sub! k 40 (& i64t) -1 false)
+        0
+        "poisoned local slot cannot alias non-local lookup"))
+    (arena.destroy-safe! owner)))

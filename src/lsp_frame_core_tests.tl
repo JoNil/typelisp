@@ -3490,7 +3490,11 @@
       [m (ctfe.ctfe-kinds-probe! k -2 false)]
       (for [i (iterator.range 1 7)]
         (ctfe.ctfe-kinds-put! k i 5))
+      (ctfe.ctfe-kinds-put! k 99 0)
       (ctfe.ctfe-kinds-probe! k m false)
+      (unless
+        (= (ctfe.ctfe-kinds-get k 99 -1) -1)
+        (io.panic "ctfe-kinds-probe! rollback did not restore absent over 0"))
       (let
         [after (alloc.compiler-allocation-profile-arena-bump-bytes root)]
         (arena.destroy-safe! scratch)

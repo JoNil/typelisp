@@ -4364,12 +4364,11 @@
         job-owner)]
     [home : i64 (arena.tl_arena_current)]
     [_enter : unit
-      (begin
-        (set! shared.owner-arena owner)
-        (if (= owner 0)
-          (set! shared.owner-arena home)
-          (unsafe
-            (arena.tl_arena_set owner))))]
+      (if (= owner 0)
+        (set! shared.owner-arena home)
+        (unsafe
+          (set! shared.owner-arena owner)
+          (arena.tl_arena_set owner)))]
     [block : (Box TcContextShared) (box shared)]
     [_leave : unit
       (if (= owner 0)
@@ -10926,16 +10925,14 @@
         [(TcMatchArmResult.Err message _ next) (TcMatchJoin.Err message next)])]
     (when
       (and (>= kept 0) (!= m -3))
-      (let
-        [_
-          (tc-infer-selected-match-arm
-            walk
-            kept
-            rows
-            (No)
-            false
-            TcSelectedSink.Query)]
-        unit))
+      (match (tc-infer-selected-match-arm
+        walk
+        kept
+        rows
+        (No)
+        false
+        TcSelectedSink.Query)
+        [_ unit]))
     res))
 
 (define (tc-infer-selected-match-at
@@ -43412,11 +43409,10 @@
             [params (ast.ast-type-list-new)]
             [ret (tc-macro-helper-code-type (- end 1))]
             (for [i (iterator.range (+ pos 1) (- end 1))]
-              (let
-                [t (tc-macro-helper-code-type i)]
-                (ast.ast-type-list-push
-                  (&mut params)
-                  (ast.ast-node-pool-reader-type-push (& t)))))
+              (ast.ast-type-list-push
+                (&mut params)
+                (ast.ast-node-pool-reader-type-push
+                  (& (tc-macro-helper-code-type i)))))
             (let
               [sig (ast.ast-ty-func params (& ret))]
               (when (= id target) (set! (deref found) (Some sig)) (return env))
@@ -64541,29 +64537,32 @@
   [branch-id : i64]
   [other-id : i64]) : ast.AstMaybeType
   (match expected
-    [(ast.AstMaybeType.Some want) (return (ast.AstMaybeType.Some want))]
-    [(ast.AstMaybeType.No) unit])
-  (when
-    (or
-      (not (tc-selected-numeric-literal-id? ctx branch-id))
-      (tc-selected-numeric-literal-id? ctx other-id))
-    (return ast.AstMaybeType.No))
-  (let
-    [m (tc-ctfe-probe! ctx -2 false)]
-    [res
-      (match (tc-expr-id ctx env other-id)
-        [(ResultTcType.Ok other)
-          ;; Retyped only when the literal fits the other branch's type, as the
-          ;; merge accepts it; otherwise the branches do not match.
-          (match (tc-expr-with-expected-or-actual-id ctx env branch-id other)
-            [(ResultTcType.Ok retyped)
-              (match (tc-merge-branch-type ctx env retyped other)
-                [(ResultTcType.Ok _) (ast.AstMaybeType.Some other)]
-                [(ResultTcType.Err _) ast.AstMaybeType.No])]
-            [(ResultTcType.Err _) ast.AstMaybeType.No])]
-        [(ResultTcType.Err _) ast.AstMaybeType.No])]
-    (tc-ctfe-probe! ctx m false)
-    res))
+    [(ast.AstMaybeType.Some want) (ast.AstMaybeType.Some want)]
+    [(ast.AstMaybeType.No)
+      (if (or
+        (not (tc-selected-numeric-literal-id? ctx branch-id))
+        (tc-selected-numeric-literal-id? ctx other-id))
+        ast.AstMaybeType.No
+        (let
+          [m (tc-ctfe-probe! ctx -2 false)]
+          [res
+            (match (tc-expr-id ctx env other-id)
+              [(ResultTcType.Ok other)
+                ;; Retyped only when the literal fits the other branch's type, as the
+                ;; merge accepts it; otherwise the branches do not match.
+                (match (tc-expr-with-expected-or-actual-id
+                  ctx
+                  env
+                  branch-id
+                  other)
+                  [(ResultTcType.Ok retyped)
+                    (match (tc-merge-branch-type ctx env retyped other)
+                      [(ResultTcType.Ok _) (ast.AstMaybeType.Some other)]
+                      [(ResultTcType.Err _) ast.AstMaybeType.No])]
+                  [(ResultTcType.Err _) ast.AstMaybeType.No])]
+              [(ResultTcType.Err _) ast.AstMaybeType.No])]
+          (tc-ctfe-probe! ctx m false)
+          res))]))
 
 (define (tc-selected-numeric-literal-id? [ctx : TcContext] [id : i64]) : bool
   (match (ast.ast-expr-unspan-with-segment-bases
@@ -86749,8 +86748,7 @@
       env
       (ctfe_support.ctfe-env-with-type-literals env resolutions))))
 
-;; Cached check of a comptime body at WANT: its kinds map (0 if failed),
-;; checked type, and linked checks at other expected types.
+;; Cached check of a comptime body at WANT and linked checks at other types.
 (defstruct TcCtfeCheck
   (want ast.AstType)
   (kinds i64)
@@ -86770,8 +86768,7 @@
       defmacro-transformer-active)
     (!= (tc-context-shared-field ctx ctfe-int-kinds i64) 0)))
 
-;; Check comptime body ID once per expected type (default i64) into its
-;; own kinds map in TcContextShared's arena; nested maps key on (id, expected).
+;; Check comptime body ID once per expected type into TcContextShared's arena.
 (define (tc-ctfe-comptime-check
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -86790,6 +86787,14 @@
     [enclosing (tc-context-shared-field ctx ctfe-int-kinds i64)]
     [koff (comptime (offset-of (type TcContextShared) ctfe-int-kinds))]
     [iso? (not (tc-ctfe-query-allowed? ctx))]
+    [local?
+      (or
+        (>= env.head 0)
+        (and
+          (tc-type-env-scoped-runtime-active? env)
+          (>
+            (tc-type-env-scoped-runtime-current env).sidecar.stack.slot-count
+            0)))]
     [checks
       (if iso?
         (tc-context-shared-field ctx ctfe-checks i64)
@@ -86859,9 +86864,8 @@
               [b (in-arena (arena.from-raw-handle owner) (box done))]
               [p (ptr-read (ptr-cast (ptr-addr-of b) : (Ptr i64)))]
               (ctfe_support.ctfe-kinds-put! checks id p))))
-        (let
-          [_ (ctfe_support.ctfe-kinds-sub! enclosing id (& nexp) kinds)]
-          done)))))
+        (ctfe_support.ctfe-kinds-sub! enclosing id (& nexp) kinds local?)
+        done))))
 
 ;; CTFE base environment (reflection + layout metadata). This is invariant across
 ;; a single compile (same program/symbols/registries), but is requested up to ~8

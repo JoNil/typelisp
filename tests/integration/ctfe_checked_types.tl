@@ -86,6 +86,263 @@
     (cast ,(comptime.expr-let-scope "x" `(ann 0.0 : f32) body) : i64)
     (cast ,(comptime.expr-let-scope "x" `(ann 0.0 : f64) body) : i64)))
 
+;; PR #12123 R2 repros: nested comptime spliced under distinct let-scopes with
+;; different expected types (cast/if vs ann) and bool-vs-scalar kinds conflicts.
+(defmacro (splice-r2-i64-u8-cast [body : Expr]) : Expr
+  `(+
+    ,(comptime.expr-let-scope
+      "x"
+      `(ann 1 : i64)
+      (comptime.expr-let-scope "y" `(ann 255 : i64) `(cast ,body : i64)))
+    ,(comptime.expr-let-scope
+      "x"
+      `(ann 1 : i64)
+      (comptime.expr-let-scope "y" `(ann 255 : u8) `(ann ,body : i64)))))
+
+(defmacro (splice-r2-u8-i64-cast [body : Expr]) : Expr
+  `(+
+    ,(comptime.expr-let-scope
+      "x"
+      `(ann 1 : i64)
+      (comptime.expr-let-scope "y" `(ann 255 : u8) `(ann ,body : i64)))
+    ,(comptime.expr-let-scope
+      "x"
+      `(ann 1 : i64)
+      (comptime.expr-let-scope "y" `(ann 255 : i64) `(cast ,body : i64)))))
+
+(defmacro (splice-r2-i64-u8-if [body : Expr]) : Expr
+  `(+
+    ,(comptime.expr-let-scope
+      "x"
+      `(ann 1 : i64)
+      (comptime.expr-let-scope
+        "y"
+        `(ann 255 : i64)
+        `(if true
+          ,body
+          (ann 0 : i64))))
+    ,(comptime.expr-let-scope
+      "x"
+      `(ann 1 : i64)
+      (comptime.expr-let-scope "y" `(ann 255 : u8) `(ann ,body : i64)))))
+
+(defmacro (splice-r2-u8-i64-if [body : Expr]) : Expr
+  `(+
+    ,(comptime.expr-let-scope
+      "x"
+      `(ann 1 : i64)
+      (comptime.expr-let-scope "y" `(ann 255 : u8) `(ann ,body : i64)))
+    ,(comptime.expr-let-scope
+      "x"
+      `(ann 1 : i64)
+      (comptime.expr-let-scope
+        "y"
+        `(ann 255 : i64)
+        `(if true
+          ,body
+          (ann 0 : i64))))))
+
+(defmacro (splice-r2-f64-f32-cast [body : Expr]) : Expr
+  `(+
+    ,(comptime.expr-let-scope
+      "x"
+      `(ann 0.0 : f32)
+      (comptime.expr-let-scope "y" `(ann 16777216.0 : f64) `(cast ,body : i64)))
+    ,(comptime.expr-let-scope
+      "x"
+      `(ann 0.0 : f32)
+      (comptime.expr-let-scope
+        "y"
+        `(ann 16777216.0 : f32)
+        `(cast (ann ,body : f32) : i64)))))
+
+(defmacro (splice-r2-f32-f64-cast [body : Expr]) : Expr
+  `(+
+    ,(comptime.expr-let-scope
+      "x"
+      `(ann 0.0 : f32)
+      (comptime.expr-let-scope
+        "y"
+        `(ann 16777216.0 : f32)
+        `(cast (ann ,body : f32) : i64)))
+    ,(comptime.expr-let-scope
+      "x"
+      `(ann 0.0 : f32)
+      (comptime.expr-let-scope "y" `(ann 16777216.0 : f64) `(cast ,body : i64)))))
+
+(defmacro (splice-r2-f64-f32-if [body : Expr]) : Expr
+  `(+
+    ,(comptime.expr-let-scope
+      "x"
+      `(ann 0.0 : f32)
+      (comptime.expr-let-scope
+        "y"
+        `(ann 16777216.0 : f64)
+        `(cast
+          (if true
+            ,body
+            (ann 0.0 : f32))
+          : i64)))
+    ,(comptime.expr-let-scope
+      "x"
+      `(ann 0.0 : f32)
+      (comptime.expr-let-scope
+        "y"
+        `(ann 16777216.0 : f32)
+        `(cast (ann ,body : f32) : i64)))))
+
+(defmacro (splice-r2-f32-f64-if [body : Expr]) : Expr
+  `(+
+    ,(comptime.expr-let-scope
+      "x"
+      `(ann 0.0 : f32)
+      (comptime.expr-let-scope
+        "y"
+        `(ann 16777216.0 : f32)
+        `(cast (ann ,body : f32) : i64)))
+    ,(comptime.expr-let-scope
+      "x"
+      `(ann 0.0 : f32)
+      (comptime.expr-let-scope
+        "y"
+        `(ann 16777216.0 : f64)
+        `(cast
+          (if true
+            ,body
+            (ann 0.0 : f32))
+          : i64)))))
+
+(defmacro (splice-r2-bool-i64 [body : Expr]) : Expr
+  `(+
+    ,(comptime.expr-let-scope
+      "x"
+      `true
+      (comptime.expr-let-scope
+        "z"
+        `false
+        (comptime.expr-let-scope
+          "y"
+          `(ann 255 : i64)
+          `(if ,body
+            (ann 100 : i64)
+            (ann 0 : i64)))))
+    ,(comptime.expr-let-scope
+      "x"
+      `(ann 1 : i64)
+      (comptime.expr-let-scope
+        "z"
+        `(ann 10 : i64)
+        (comptime.expr-let-scope "y" `(ann 255 : u8) `(ann ,body : i64))))))
+
+(defmacro (splice-r2-i64-bool [body : Expr]) : Expr
+  `(+
+    ,(comptime.expr-let-scope
+      "x"
+      `(ann 1 : i64)
+      (comptime.expr-let-scope
+        "z"
+        `(ann 10 : i64)
+        (comptime.expr-let-scope "y" `(ann 255 : u8) `(ann ,body : i64))))
+    ,(comptime.expr-let-scope
+      "x"
+      `true
+      (comptime.expr-let-scope
+        "z"
+        `false
+        (comptime.expr-let-scope
+          "y"
+          `(ann 255 : i64)
+          `(if ,body
+            (ann 100 : i64)
+            (ann 0 : i64)))))))
+
+(defmacro (splice-r2-bool-f32 [body : Expr]) : Expr
+  `(+
+    ,(comptime.expr-let-scope
+      "x"
+      `true
+      (comptime.expr-let-scope
+        "z"
+        `false
+        (comptime.expr-let-scope
+          "y"
+          `(ann 16777216.0 : f64)
+          `(if ,body
+            (ann 100 : i64)
+            (ann 0 : i64)))))
+    ,(comptime.expr-let-scope
+      "x"
+      `(ann 1.0 : f32)
+      (comptime.expr-let-scope
+        "z"
+        `(ann 10.0 : f32)
+        (comptime.expr-let-scope
+          "y"
+          `(ann 16777216.0 : f32)
+          `(cast (ann ,body : f32) : i64))))))
+
+(defmacro (splice-r2-f32-bool [body : Expr]) : Expr
+  `(+
+    ,(comptime.expr-let-scope
+      "x"
+      `(ann 1.0 : f32)
+      (comptime.expr-let-scope
+        "z"
+        `(ann 10.0 : f32)
+        (comptime.expr-let-scope
+          "y"
+          `(ann 16777216.0 : f32)
+          `(cast (ann ,body : f32) : i64))))
+    ,(comptime.expr-let-scope
+      "x"
+      `true
+      (comptime.expr-let-scope
+        "z"
+        `false
+        (comptime.expr-let-scope
+          "y"
+          `(ann 16777216.0 : f64)
+          `(if ,body
+            (ann 100 : i64)
+            (ann 0 : i64)))))))
+
+(defmacro (splice-r2-outer-shadow [body : Expr]) : Expr
+  (comptime.expr-let-scope
+    "y"
+    `(ann 255 : i64)
+    `(+
+      (if true
+        ,body
+        (ann 0 : i64))
+      ,(comptime.expr-let-scope "y" `(ann 255 : u8) `(ann ,body : i64)))))
+
+(defmacro (splice-r2-shadow-outer [body : Expr]) : Expr
+  (comptime.expr-let-scope
+    "y"
+    `(ann 255 : i64)
+    `(+
+      ,(comptime.expr-let-scope "y" `(ann 255 : u8) `(ann ,body : i64))
+      (if true
+        ,body
+        (ann 0 : i64)))))
+
+(defmacro (splice-r2-rollback-zero [x : Expr]) : Expr
+  `(+
+    (cast
+      (match 0
+        [0
+          (begin
+            (let
+              [_
+                (if (= ,x 0)
+                  true
+                  false)]
+              0)
+            ,x)]
+        [_ (ann 1 : u32)])
+      : i64)
+    (cast (ann ,x : u32) : i64)))
+
 (defmacro (splice-cmp [x : Expr]) : Expr
   `(+
     (if (= (ann -1 : i64) ,x)
@@ -921,6 +1178,293 @@
         [0 (+ 16777216.0 1.0)]
         [_ (ann 0.0 : f32)]))))
 
+(define (check-pr-r2-regressions) : i64
+  (+
+    (let
+      [ct
+        (comptime
+          (splice-r2-i64-u8-cast
+            (comptime
+              (if (= (+ y 1) 0)
+                x
+                (+ x 10)))))]
+      [rt
+        (splice-r2-i64-u8-cast
+          (if (= (+ y 1) 0)
+            x
+            (+ x 10)))]
+      (if (and (= ct 12) (= rt 12))
+        0
+        (begin
+          (io.print "r2 i64/u8 cast: comptime {} run {}\n" ct rt)
+          1)))
+    (let
+      [ct
+        (comptime
+          (splice-r2-u8-i64-cast
+            (comptime
+              (if (= (+ y 1) 0)
+                x
+                (+ x 10)))))]
+      [rt
+        (splice-r2-u8-i64-cast
+          (if (= (+ y 1) 0)
+            x
+            (+ x 10)))]
+      (if (and (= ct 12) (= rt 12))
+        0
+        (begin
+          (io.print "r2 u8/i64 cast: comptime {} run {}\n" ct rt)
+          1)))
+    (let
+      [ct
+        (comptime
+          (splice-r2-i64-u8-if
+            (comptime
+              (if (= (+ y 1) 0)
+                x
+                (+ x 10)))))]
+      [rt
+        (splice-r2-i64-u8-if
+          (if (= (+ y 1) 0)
+            x
+            (+ x 10)))]
+      (if (and (= ct 12) (= rt 12))
+        0
+        (begin
+          (io.print "r2 i64/u8 if: comptime {} run {}\n" ct rt)
+          1)))
+    (let
+      [ct
+        (comptime
+          (splice-r2-u8-i64-if
+            (comptime
+              (if (= (+ y 1) 0)
+                x
+                (+ x 10)))))]
+      [rt
+        (splice-r2-u8-i64-if
+          (if (= (+ y 1) 0)
+            x
+            (+ x 10)))]
+      (if (and (= ct 12) (= rt 12))
+        0
+        (begin
+          (io.print "r2 u8/i64 if: comptime {} run {}\n" ct rt)
+          1)))
+    (let
+      [ct
+        (comptime
+          (splice-r2-f64-f32-cast
+            (comptime
+              (if (= (+ y 1.0) y)
+                x
+                (+ x 10.0)))))]
+      [rt
+        (splice-r2-f64-f32-cast
+          (if (= (+ y 1.0) y)
+            x
+            (+ x 10.0)))]
+      (if (and (= ct 10) (= rt 10))
+        0
+        (begin
+          (io.print "r2 f64/f32 cast: comptime {} run {}\n" ct rt)
+          1)))
+    (let
+      [ct
+        (comptime
+          (splice-r2-f32-f64-cast
+            (comptime
+              (if (= (+ y 1.0) y)
+                x
+                (+ x 10.0)))))]
+      [rt
+        (splice-r2-f32-f64-cast
+          (if (= (+ y 1.0) y)
+            x
+            (+ x 10.0)))]
+      (if (and (= ct 10) (= rt 10))
+        0
+        (begin
+          (io.print "r2 f32/f64 cast: comptime {} run {}\n" ct rt)
+          1)))
+    (let
+      [ct
+        (comptime
+          (splice-r2-f64-f32-if
+            (comptime
+              (if (= (+ y 1.0) y)
+                x
+                (+ x 10.0)))))]
+      [rt
+        (splice-r2-f64-f32-if
+          (if (= (+ y 1.0) y)
+            x
+            (+ x 10.0)))]
+      (if (and (= ct 10) (= rt 10))
+        0
+        (begin
+          (io.print "r2 f64/f32 if: comptime {} run {}\n" ct rt)
+          1)))
+    (let
+      [ct
+        (comptime
+          (splice-r2-f32-f64-if
+            (comptime
+              (if (= (+ y 1.0) y)
+                x
+                (+ x 10.0)))))]
+      [rt
+        (splice-r2-f32-f64-if
+          (if (= (+ y 1.0) y)
+            x
+            (+ x 10.0)))]
+      (if (and (= ct 10) (= rt 10))
+        0
+        (begin
+          (io.print "r2 f32/f64 if: comptime {} run {}\n" ct rt)
+          1)))
+    (let
+      [ct
+        (comptime
+          (splice-r2-bool-i64
+            (comptime
+              (if (= (+ y 1) 0)
+                x
+                z))))]
+      [rt
+        (splice-r2-bool-i64
+          (if (= (+ y 1) 0)
+            x
+            z))]
+      (if (and (= ct 1) (= rt 1))
+        0
+        (begin
+          (io.print "r2 bool/i64 nested: comptime {} run {}\n" ct rt)
+          1)))
+    (let
+      [ct
+        (comptime
+          (splice-r2-i64-bool
+            (comptime
+              (if (= (+ y 1) 0)
+                x
+                z))))]
+      [rt
+        (splice-r2-i64-bool
+          (if (= (+ y 1) 0)
+            x
+            z))]
+      (if (and (= ct 1) (= rt 1))
+        0
+        (begin
+          (io.print "r2 i64/bool nested: comptime {} run {}\n" ct rt)
+          1)))
+    (agree
+      "r2 bool/i64 flat"
+      1
+      (splice-r2-bool-i64
+        (if (= (+ y 1) 0)
+          x
+          z)))
+    (agree
+      "r2 i64/bool flat"
+      1
+      (splice-r2-i64-bool
+        (if (= (+ y 1) 0)
+          x
+          z)))
+    (let
+      [ct
+        (comptime
+          (splice-r2-bool-f32
+            (comptime
+              (if (= (+ y 1.0) y)
+                x
+                z))))]
+      [rt
+        (splice-r2-bool-f32
+          (if (= (+ y 1.0) y)
+            x
+            z))]
+      (if (and (= ct 1) (= rt 1))
+        0
+        (begin
+          (io.print "r2 bool/f32 nested: comptime {} run {}\n" ct rt)
+          1)))
+    (let
+      [ct
+        (comptime
+          (splice-r2-f32-bool
+            (comptime
+              (if (= (+ y 1.0) y)
+                x
+                z))))]
+      [rt
+        (splice-r2-f32-bool
+          (if (= (+ y 1.0) y)
+            x
+            z))]
+      (if (and (= ct 1) (= rt 1))
+        0
+        (begin
+          (io.print "r2 f32/bool nested: comptime {} run {}\n" ct rt)
+          1)))
+    (agree
+      "r2 bool/f32 flat"
+      1
+      (splice-r2-bool-f32
+        (if (= (+ y 1.0) y)
+          x
+          z)))
+    (agree
+      "r2 f32/bool flat"
+      1
+      (splice-r2-f32-bool
+        (if (= (+ y 1.0) y)
+          x
+          z)))
+    (let
+      [ct
+        (comptime
+          (splice-r2-outer-shadow
+            (comptime
+              (if (= (+ y 1) 0)
+                (ann 1 : i64)
+                (ann 11 : i64)))))]
+      [rt
+        (splice-r2-outer-shadow
+          (if (= (+ y 1) 0)
+            (ann 1 : i64)
+            (ann 11 : i64)))]
+      (if (and (= ct 12) (= rt 12))
+        0
+        (begin
+          (io.print "r2 outer/shadow: comptime {} run {}\n" ct rt)
+          1)))
+    (let
+      [ct
+        (comptime
+          (splice-r2-shadow-outer
+            (comptime
+              (if (= (+ y 1) 0)
+                (ann 1 : i64)
+                (ann 11 : i64)))))]
+      [rt
+        (splice-r2-shadow-outer
+          (if (= (+ y 1) 0)
+            (ann 1 : i64)
+            (ann 11 : i64)))]
+      (if (and (= ct 12) (= rt 12))
+        0
+        (begin
+          (io.print "r2 shadow/outer: comptime {} run {}\n" ct rt)
+          1)))
+    (agree
+      "r2 undo rollback over non-scalar zero"
+      1073741822
+      (splice-r2-rollback-zero (shr (bit-not 0) (ann 3 : u8))))))
+
 (define (main) : i64
   (let
     [direct-11846-a : i64
@@ -1279,6 +1823,7 @@
         (check-r1-regressions)
         (check-r2-and-audit-regressions)
         (check-pr-r1-regressions)
+        (check-pr-r2-regressions)
         (let
           [a (make-array i64 (comptime (+ 2 (shr (bit-not 0) (ann 3 : u8)))))]
           [b (make-array i64 (+ 2 (shr (bit-not 0) (ann 3 : u8))))]
