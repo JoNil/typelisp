@@ -118573,7 +118573,7 @@
     [next-ev : i64 pieces.next-event]
     [ev-end : i64
       (if (< next-ev 0)
-        0
+        next-ev
         (if (<= pieces.event-end max-pairs)
           pieces.event-end
           max-pairs))]

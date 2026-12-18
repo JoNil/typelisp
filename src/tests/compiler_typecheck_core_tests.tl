@@ -22419,4 +22419,39 @@
         (test.assert-true pieces.marker? "second piece preceded by marker")
         (test.assert-false
           (tc_core.macro-segmented-pieces-next! (&mut pieces) (& events) 10)
-          "no third piece of module 10")))))
+          "no third piece of module 10"))
+      ;; 5. macro-segmented-pieces-next! negative next-event bounds guard.
+      (let
+        [empty-events : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+        [neg-match : tc_core.MacroSegmentedPieces
+          (tc_core.MacroSegmentedPieces false 0 -1 0 5 false 10 0 0 false)]
+        [neg-skip : tc_core.MacroSegmentedPieces
+          (tc_core.MacroSegmentedPieces false 0 -1 0 5 false 10 0 0 false)]
+        (test.assert-true
+          (tc_core.macro-segmented-pieces-next!
+            (&mut neg-match)
+            (& empty-events)
+            10)
+          "negative next-event returns whole span for matching module")
+        (test.assert-i64-eq neg-match.lo 0 "negative next-event piece lo")
+        (test.assert-i64-eq neg-match.hi 5 "negative next-event piece hi")
+        (test.assert-i64-eq
+          neg-match.next-event
+          -1
+          "negative next-event unchanged on matching span")
+        (test.assert-false
+          (tc_core.macro-segmented-pieces-next!
+            (&mut neg-match)
+            (& empty-events)
+            10)
+          "negative next-event has no second piece")
+        (test.assert-false
+          (tc_core.macro-segmented-pieces-next!
+            (&mut neg-skip)
+            (& empty-events)
+            20)
+          "negative next-event skips non-matching module safely")
+        (test.assert-i64-eq
+          neg-skip.next-event
+          -1
+          "negative next-event unchanged on skipped span")))))
