@@ -7,7 +7,6 @@
 (import stdlib.iterator)
 (import compiler_intern as ci)
 (import compiler_builtin_ids as cbi)
-(import compiler_owned_view as owned_view)
 
 (defstruct InternStructuralKey
   (value i64))
