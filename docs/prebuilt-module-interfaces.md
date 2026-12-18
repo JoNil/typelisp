@@ -77,7 +77,7 @@ rows and the 15,000,000-byte limit from
   `Utf8`, `Limit`, `StringIdOutOfRange`, `UnknownTag`, `DigestMismatch`,
   `CfgFingerprintMismatch`, `CompilerBuildMismatch`, `TargetMismatch`,
   `TrailingBytes`). Nothing is left partially decoded into a useable state.
-  `schema_version` is `14` and there is no compatibility reader, so a newer
+  `schema_version` is `15` and there is no compatibility reader, so a newer
   reader rejects an older version instead of guessing.
 - **Lazy, job-scoped decoding.** The Module Directory alone answers
   `inspect`-style summaries. A record decodes on first use into the current
@@ -87,7 +87,7 @@ rows and the 15,000,000-byte limit from
   `scripts/verify-compile-profile.sh` keeps its `<= 1 MiB` post-emission pool
   release and `<= 4 MiB` batch-live drift bounds.
 
-## `.tli` v14 wire format
+## `.tli` v15 wire format
 
 Bytes are packed in this order with no padding and no gaps: header, string
 pool, module directory, module records, compact IR. Offsets and lengths are
@@ -98,7 +98,7 @@ absolute from byte `0`.
 | Bytes | Field | Meaning |
 | --- | --- | --- |
 | `[0..4]` | `magic` | `"TLI\0"` (`0x00494C54`, little-endian) |
-| `[4..8]` | `schema_version: u32` | `14` |
+| `[4..8]` | `schema_version: u32` | `15` |
 | `[8..12]` | `flags: u32` | bit0 `IS_STDLIB_BUNDLE`, bit1 `HAS_COMPACT_IR`, bit2 `HAS_TLCI_COMPANION`; other bits `0` |
 | `[12..16]` | `module_count: u32` | directory entries |
 | `[16..24]` | `total_byte_len: u64` | must equal the file length |
@@ -247,7 +247,10 @@ d) `functions` (`TliFnDecl`): `s:name`, `s:module`, `s:link_symbol`, `u8 abi`
    module's safe code, derived from the spawn graph where `unsafe` is exempt,
    so a consumer's spawned-task check makes it a callback of its signature
    bucket, bit18 `STORES_CHOSEN_ARENA_GLOBAL` for writes to globals of values
-   allocated through a handle the function chose itself). A source check adds every runtime lambda
+   allocated through a handle the function chose itself, bit19
+   `HAS_ARENA_FORWARDS` when the summary carries non-empty
+   `arena_arg_forwards`, bit20 `ARENA_RETURN_RUNS` when the summary carries a
+   non-zero `arena_return_mask`). A source check adds every runtime lambda
    body to its parameter types' bucket and to the plain indirect union,
    whether or not the lambda escapes, so each bucket and return type that a
    module's lambdas join gets one synthetic row `<lambda <module> <k>>`, a
@@ -272,6 +275,17 @@ d) `functions` (`TliFnDecl`): `s:name`, `s:module`, `s:link_symbol`, `u8 abi`
    The remaining summary fields are
    `u64 arena_arg_store_mask` (params 0..63),
    `list<u32> arena_arg_store_extra` (params >= 64),
+   optional `list<u64> arena_arg_forwards` when `HAS_ARENA_FORWARDS` is set
+   (non-empty, strictly ascending; each entry packs
+   `(src_param << 32) | (callee_param << 16) | arg_index` with upper 16 bits
+   `0` and `src_param`, `callee_param` below the function's parameter count,
+   recording that parameter `src_param` may be passed to parameter
+   `callee_param` at argument position `arg_index`,
+   [#12037](https://github.com/JoNil/typelisp/issues/12037)),
+   optional `u64 arena_return_mask` when `ARENA_RETURN_RUNS` is set (non-zero,
+   bit 63 reserved zero; bit `j` below 62, or bit 62 for `>= 62`, records that
+   the returned function value may invoke its `j`-th argument under an arena,
+   [#12028](https://github.com/JoNil/typelisp/issues/12028)),
    `u32 arena_call_set` (`0` when the function reaches no arena-store call
    bucket by type, always under `ARENA_CALLS_ANY`; `k > 0` names row
    `k - 1` of the record's `arena_call_sets`),

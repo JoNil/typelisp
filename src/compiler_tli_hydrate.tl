@@ -1103,6 +1103,8 @@
   (effect-flags i64)
   (arena-arg-store-mask i64)
   (arena-arg-store-extra (__tl_dyn-array i64))
+  (arena-arg-forwards (__tl_dyn-array i64))
+  (arena-return-mask i64)
   ;; The facts' `arena-call-sets` slot of the summary's call set, else -1.
   (arena-call-set i64)
   (global-writes (__tl_dyn-array TliHydratedGlobalWrite))
@@ -1950,22 +1952,15 @@
                 (unsafe
                   (arena.from-raw-handle facts.owner-arena))
                 (let
-                  [fnames-copy : (__tl_dyn-array i64)
-                    (__tl_make-array i64 fcount)]
-                  [foffsets-copy : (__tl_dyn-array i64)
-                    (__tl_make-array i64 fcount)]
                   [slot : i64 (layout_vec.len (& facts.type-layouts))]
-                  (for [i (iterator.range 0 fcount)]
-                    (set! (array-ref fnames-copy i) (array-ref fnames i))
-                    (set! (array-ref foffsets-copy i) (array-ref foffsets i)))
                   (layout_vec.push-ref!
                     (&mut facts.type-layouts)
                     (TliHydratedTypeLayout
                       true
                       row.layout-size
                       row.layout-align
-                      fnames-copy
-                      foffsets-copy))
+                      (tli.tli-copy-i64s (& fnames))
+                      (tli.tli-copy-i64s (& foffsets))))
                   (tli_i64_map.insert-ref!
                     (&mut facts.type-layout-slots)
                     nominal-id
@@ -2479,38 +2474,33 @@
   [program-shadowed : bool]
   [record-index : i64]
   [fn-index : i64]) : TliHydratedFnSummaryRow
-  (let
-    [extra-len : i64 (array-length summary.arena-arg-store-extra)]
-    [extra-copy : (__tl_dyn-array i64) (__tl_make-array i64 extra-len)]
-    (for [i (iterator.range 0 extra-len)]
-      (set!
-        (array-ref extra-copy i)
-        (array-ref summary.arena-arg-store-extra i)))
-    (TliHydratedFnSummaryRow
-      summary.effect-flags
-      summary.arena-arg-store-mask
-      extra-copy
-      (if (< summary.arena-call-set 0)
-        -1
-        (+ call-set-base summary.arena-call-set))
-      (tli-hydrate-copy-global-writes write-sets summary.global-write-set)
-      (tli-hydrate-copy-global-writes write-sets summary.spawn-write-set)
-      (tli-hydrate-copy-global-writes write-sets summary.spawn-read-set)
-      (if (< summary.spawn-call-set 0)
-        -1
-        (+ call-set-base summary.spawn-call-set))
-      summary.call-flow
-      link-symbol-id
-      summary.call-memory
-      summary.call-clean
-      summary.return-alias
-      summary.inline-ir-offset
-      summary.inline-ir-len
-      summary.inline-ir-sha256
-      is-extern
-      program-shadowed
-      record-index
-      fn-index)))
+  (TliHydratedFnSummaryRow
+    summary.effect-flags
+    summary.arena-arg-store-mask
+    (tli.tli-copy-i64s (& summary.arena-arg-store-extra))
+    (tli.tli-copy-i64s (& summary.arena-arg-forwards))
+    summary.arena-return-mask
+    (if (< summary.arena-call-set 0)
+      -1
+      (+ call-set-base summary.arena-call-set))
+    (tli-hydrate-copy-global-writes write-sets summary.global-write-set)
+    (tli-hydrate-copy-global-writes write-sets summary.spawn-write-set)
+    (tli-hydrate-copy-global-writes write-sets summary.spawn-read-set)
+    (if (< summary.spawn-call-set 0)
+      -1
+      (+ call-set-base summary.spawn-call-set))
+    summary.call-flow
+    link-symbol-id
+    summary.call-memory
+    summary.call-clean
+    summary.return-alias
+    summary.inline-ir-offset
+    summary.inline-ir-len
+    summary.inline-ir-sha256
+    is-extern
+    program-shadowed
+    record-index
+    fn-index))
 
 (define (tli-hydrate-project-dispatch!
   [facts : (&mut TliHydratedFacts)]

@@ -573,6 +573,9 @@
           (set! (array-ref starts count) ctx.out.len)
           (tli-sort-tied-rows! (&mut ctx.out) slots (& starts) count))))))
 
+(define (tli-has? [fl : i64] [b : i64]) : bool
+  (!= (bit-and fl b) 0))
+
 (define (tli-write-summary!
   [ctx : (&mut ctx TliWriteContext)]
   [module-name : (& str)]
@@ -584,6 +587,14 @@
   (tli-write-u32! ctx (array-length row.arena-arg-store-extra))
   (for [index (iterator.range 0 (array-length row.arena-arg-store-extra))]
     (tli-write-u32! ctx (array-ref row.arena-arg-store-extra index)))
+  (when
+    (tli-has? row.effect-flags tli.tli-fn-has-arena-forwards)
+    (tli-write-u32! ctx (array-length row.arena-arg-forwards))
+    (for [i (iterator.range 0 (array-length row.arena-arg-forwards))]
+      (tli-write-u64! ctx (array-ref row.arena-arg-forwards i))))
+  (when
+    (tli-has? row.effect-flags tli.tli-fn-arena-return-runs)
+    (tli-write-u64! ctx row.arena-return-mask))
   (tli-write-u32! ctx (+ row.arena-call-set 1))
   (tli-write-u32! ctx (+ row.global-write-set 1))
   (tli-write-u32! ctx (+ row.spawn-write-set 1))
@@ -2526,6 +2537,30 @@
     i64)
   (read-counted! rd i64 4 (tli-read-arena-extra! rd)))
 
+(define (tli-read-forwards!
+  [rd : (&mut rd binary.CompilerIncrementalBinaryReader)]
+  [fl : i64]
+  [n : i64]) : (__tl_dyn-array i64)
+  (unless
+    (tli-has? fl tli.tli-fn-has-arena-forwards)
+    (return (__tl_make-array i64 0)))
+  (let
+    [cnt (tli-read-count! rd 8 8)]
+    [out (__tl_make-array i64 cnt)]
+    [prev : i64 -1]
+    (when (= cnt 0) (tli-fail! rd tli-error-flags "TLI empty forwards"))
+    (for [i (iterator.range 0 cnt)]
+      (let
+        [e (tli-read-u64! rd)]
+        [s (shr e 32)]
+        [c (bit-and (shr e 16) 65535)]
+        (when
+          (or (<= e prev) (!= (shr e 48) 0) (>= s n) (>= c n))
+          (tli-fail! rd tli-error-tag "TLI bad forward"))
+        (set! (array-ref out i) e)
+        (set! prev e)))
+    out))
+
 (define (tli-zero-digest? [digest : (& digest (Array u8 32))]) : bool
   (for [i (iterator.range 0 32)]
     (when (!= (array-ref digest i) (cast 0 : u8)) (return false)))
@@ -2546,12 +2581,17 @@
 
 (define (tli-read-summary-tail!
   [rd : (&mut rd binary.CompilerIncrementalBinaryReader)]
-  [pool : (& pool TliPool)]
-  [effect-flags : i64]
-  [directory : (& directory TliDirectory)]) : tli.TliFnSummary
+  [fl : i64]
+  [directory : (& directory TliDirectory)]
+  [n : i64]) : tli.TliFnSummary
   (let
     [mask : i64 (cursor.read-u64! (&mut rd.cursor))]
     [extra : (__tl_dyn-array i64) (tli-read-arena-extras! rd)]
+    [fwds (tli-read-forwards! rd fl n)]
+    [rm
+      (if (tli-has? fl tli.tli-fn-arena-return-runs)
+        (cursor.read-u64! (&mut rd.cursor))
+        0)]
     [call-set : i64 (- (tli-read-u32! rd) 1)]
     [write-set : i64 (- (tli-read-u32! rd) 1)]
     [spawn-write-set : i64 (- (tli-read-u32! rd) 1)]
@@ -2564,16 +2604,8 @@
     [offset : i64 (cursor.read-u64! (&mut rd.cursor))]
     [length : i64 (cursor.read-u32! (&mut rd.cursor))]
     [body-sha : (Array u8 32) (tli-read-digest! rd)]
-    [has-body? : bool
-      (!=
-        (bit-and
-          effect-flags
-          (bit-or tli.tli-fn-has-inline-ir tli.tli-fn-spmd-inlineable))
-        0)]
     (when
-      (and
-        (!= (bit-and effect-flags tli.tli-fn-spmd-lane-safe) 0)
-        (>= write-set 0))
+      (and (tli-has? fl tli.tli-fn-spmd-lane-safe) (>= write-set 0))
       (tli-fail! rd tli-error-flags "TLI lane-safe function writes a global"))
     (when
       (not (= call-clean-raw (bit-and call-clean-raw 15)))
@@ -2582,12 +2614,17 @@
         tli-error-flags
         "TLI call-clean flags contain reserved bits"))
     (when
+      (and (tli-has? fl tli.tli-fn-arena-return-runs) (<= rm 0))
+      (tli-fail! rd tli-error-flags "TLI bad return mask"))
+    (when
       (< return-alias 0)
       (tli-fail! rd tli-error-tag "TLI return-alias index is negative"))
     ;; The slice's start past the compact globals is checked where the body
     ;; is read (and up front by a whole-bundle decode), so a record decode
     ;; does not walk the globals.
-    (if has-body?
+    (if (tli-has?
+      fl
+      (bit-or tli.tli-fn-has-inline-ir tli.tli-fn-spmd-inlineable))
       (when
         (not (tli-compact-body-range-in-section? directory offset length))
         (tli-fail!
@@ -2601,9 +2638,11 @@
           tli-error-offset
           "TLI function without inline IR flags carries inline IR metadata")))
     (tli.TliFnSummary
-      effect-flags
+      fl
       mask
       extra
+      fwds
+      rm
       call-set
       write-set
       spawn-write-set
@@ -2633,6 +2672,7 @@
     [extern-inputs : (__tl_dyn-array tli.TliExternLinkInput)
       (tli-read-extern-link-inputs! rd pool)]
     [params : (__tl_dyn-array tli.TliParam) (tli-read-params! rd pool true)]
+    [n (array-length params)]
     [ret : tli.TliType (tli-read-type! rd pool true 1)]
     [effect-flags : i64 (tli-read-flags! rd tli.tli-fn-effect-flags-mask)]
     (when
@@ -2681,7 +2721,7 @@
       extern-inputs
       params
       ret
-      (tli-read-summary-tail! rd pool effect-flags directory))))
+      (tli-read-summary-tail! rd effect-flags directory n))))
 
 (define (tli-read-fn-decls!
   [rd : (&mut rd binary.CompilerIncrementalBinaryReader)]
@@ -2829,23 +2869,27 @@
   [rd : (&mut rd binary.CompilerIncrementalBinaryReader)]
   [pool : (& pool TliPool)]
   [directory : (& directory TliDirectory)]) : tli.TliDispatchDecl
-  (tli.TliDispatchDecl
-    (tli-read-name! rd pool)
-    (tli-read-name! rd pool)
-    (tli-read-name! rd pool)
-    (tli-read-flags! rd 1)
-    (tli-read-type! rd pool false 1)
-    (tli-read-summary-tail!
-      rd
-      pool
-      (tli-read-flags!
+  (let
+    [nm (tli-read-name! rd pool)]
+    [md (tli-read-name! rd pool)]
+    [sy (tli-read-name! rd pool)]
+    [fl (tli-read-flags! rd 1)]
+    [sg (tli-read-type! rd pool false 1)]
+    [n
+      (match (& sg)
+        [(tli.TliType.Func ps _) (array-length ps)]
+        [_ 0])]
+    (tli.TliDispatchDecl
+      nm
+      md
+      sy
+      fl
+      sg
+      (tli-read-summary-tail!
         rd
-        (-
-          tli.tli-fn-effect-flags-mask
-          (bit-or
-            (bit-or tli.tli-fn-spmd-scalar tli.tli-fn-spmd-lane-safe)
-            (bit-or tli.tli-fn-has-inline-ir tli.tli-fn-spmd-inlineable))))
-      directory)))
+        (tli-read-flags! rd (- tli.tli-fn-effect-flags-mask 12864))
+        directory
+        n))))
 
 (define (tli-read-dispatches!
   [rd : (&mut rd binary.CompilerIncrementalBinaryReader)]

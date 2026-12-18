@@ -1933,3 +1933,153 @@
       run-row.summary.arena-arg-store-mask
       1
       "or-pattern callback payload called under arena sets bit 0")))
+
+(test
+  tli-fnflow-pr2-forwards-and-return-mask
+  (let
+    [row : tli.TliModuleRecord
+      (extract-fixture-module
+        "(module fixture)
+(define (noop) : unit unit)
+(defstruct Slot (f (-> unit)))
+(defstruct Hk (f (-> unit)))
+(define slot : Slot (Slot noop))
+(define (reg [f : (-> unit)]) : unit (set! slot.f f))
+(define (fire) : unit (slot.f))
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (scoped2 [x : i64] [g : (-> unit)]) : unit (with-arena z (g)))
+(define (skip [g : (-> unit)]) : unit unit)
+(define (pick) : (-> (-> unit) unit) scoped)
+(define (pick-if [c : bool]) : (-> (-> unit) unit) (if c scoped skip))
+(define (run-direct [f : (-> unit)] [k : (-> (-> unit) unit)]) : unit (k f))
+(define (run-alias [f : (-> unit)] [k : (-> (-> unit) unit)]) : unit
+  (let [g f] (let [h k] (h g))))
+(define (run-box [f : (-> unit)] [k : (-> Hk unit)]) : unit (k (Hk f)))
+(define (run-wrap [f : (-> unit)] [k : (-> (-> unit) unit)]) : unit
+  (k (lambda () : unit (f))))
+(define (run-idx1 [f : (-> unit)] [k : (-> i64 (-> unit) unit)]) : unit
+  (k 7 f))
+(define (fwd-helper [a : (-> unit)] [b : (-> (-> unit) unit)]) : unit (b a))
+(define (run-trans [f : (-> unit)] [k : (-> (-> unit) unit)]) : unit
+  (fwd-helper f k))
+(define (run-loop [f : (-> unit)] [k : (-> (-> unit) unit)]) : unit
+  (let [g noop] [i : i64 0]
+    (while (< i 2) (set! g f) (set! i (+ i 1)))
+    (k g)))
+(define (run-safe [f : (-> unit)] [k : (-> (-> unit) unit)]) : unit
+  (skip f))
+(define (run-local-scoped [f : (-> unit)]) : unit
+  (let [s scoped] (s f)))
+(define (run-local-pick [f : (-> unit)]) : unit
+  (let [s (pick)] (s f)))
+(define (run-local-skip [f : (-> unit)]) : unit
+  (let [s skip] (s f)))
+")]
+    [lam-row : tli.TliModuleRecord
+      (extract-fixture-module
+        "(module fixture)
+(define (pick-lam) : (-> (-> unit) unit)
+  (lambda ([g : (-> unit)]) : unit (with-arena z (g))))
+(define (run-local-lam [f : (-> unit)]) : unit
+  (let [s (lambda ([g : (-> unit)]) : unit (with-arena z (g)))] (s f)))
+")]
+    [e010 : i64
+      (bit-or (shl (cast 0 : i64) 32) (bit-or (shl (cast 1 : i64) 16) 0))]
+    [e011 : i64
+      (bit-or (shl (cast 0 : i64) 32) (bit-or (shl (cast 1 : i64) 16) 1))]
+    ;; Safe control: reg/fire outside arena stays 0 despite unrelated scoped/pick.
+    (extract-assert-arena-mask (& row) "reg" 0)
+    (extract-assert-arena-mask (& row) "scoped" 1)
+    (extract-assert-arena-mask (& row) "scoped2" 2)
+    (extract-assert-arena-mask (& row) "skip" 0)
+    ;; #12028 local alias / return / lambda propagation.
+    (extract-assert-arena-mask (& row) "run-local-scoped" 1)
+    (extract-assert-arena-mask (& row) "run-local-pick" 1)
+    (extract-assert-arena-mask (& lam-row) "run-local-lam" 1)
+    (extract-assert-arena-mask (& row) "run-local-skip" 0)
+    (test.assert-i64-eq
+      (extract-fixture-fn (& row) "pick").summary.arena-return-mask
+      1
+      "pick ret mask")
+    (test.assert-i64-eq
+      (extract-fixture-fn (& row) "pick-if").summary.arena-return-mask
+      1
+      "pick-if ret mask")
+    (test.assert-i64-eq
+      (extract-fixture-fn (& lam-row) "pick-lam").summary.arena-return-mask
+      1
+      "pick-lam ret mask")
+    (test.assert-i64-eq
+      (extract-fixture-fn (& row) "skip").summary.arena-return-mask
+      0
+      "skip ret mask")
+    ;; #12037 forwarding edges.
+    (let
+      [f1 (extract-fixture-fn (& row) "run-direct")]
+      [f2 (extract-fixture-fn (& row) "run-alias")]
+      [f3 (extract-fixture-fn (& row) "run-box")]
+      [f4 (extract-fixture-fn (& row) "run-wrap")]
+      [f5 (extract-fixture-fn (& row) "run-idx1")]
+      [f6 (extract-fixture-fn (& row) "run-trans")]
+      [f7 (extract-fixture-fn (& row) "run-loop")]
+      [f8 (extract-fixture-fn (& row) "run-safe")]
+      (test.assert-i64-eq
+        (array-length f1.summary.arena-arg-forwards)
+        1
+        "direct len")
+      (test.assert-i64-eq
+        (array-ref f1.summary.arena-arg-forwards 0)
+        e010
+        "direct edge")
+      (test.assert-i64-eq
+        (array-length f2.summary.arena-arg-forwards)
+        1
+        "alias len")
+      (test.assert-i64-eq
+        (array-ref f2.summary.arena-arg-forwards 0)
+        e010
+        "alias edge")
+      (test.assert-i64-eq
+        (array-length f3.summary.arena-arg-forwards)
+        1
+        "box len")
+      (test.assert-i64-eq
+        (array-ref f3.summary.arena-arg-forwards 0)
+        e010
+        "box edge")
+      (test.assert-i64-eq
+        (array-length f4.summary.arena-arg-forwards)
+        1
+        "wrap len")
+      (test.assert-i64-eq
+        (array-ref f4.summary.arena-arg-forwards 0)
+        e010
+        "wrap edge")
+      (test.assert-i64-eq
+        (array-length f5.summary.arena-arg-forwards)
+        1
+        "idx1 len")
+      (test.assert-i64-eq
+        (array-ref f5.summary.arena-arg-forwards 0)
+        e011
+        "idx1 edge")
+      (test.assert-i64-eq
+        (array-length f6.summary.arena-arg-forwards)
+        1
+        "trans len")
+      (test.assert-i64-eq
+        (array-ref f6.summary.arena-arg-forwards 0)
+        e010
+        "trans edge")
+      (test.assert-i64-eq
+        (array-length f7.summary.arena-arg-forwards)
+        1
+        "loop len")
+      (test.assert-i64-eq
+        (array-ref f7.summary.arena-arg-forwards 0)
+        e010
+        "loop edge")
+      (test.assert-i64-eq
+        (array-length f8.summary.arena-arg-forwards)
+        0
+        "safe len"))))
