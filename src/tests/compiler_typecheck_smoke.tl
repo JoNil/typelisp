@@ -2520,27 +2520,20 @@
     [name-id : i64 (ci.intern "generated-type-param-pool-isolation")]
     [env : ctfe.CtfeEnv
       (ctfe.ctfe-env-extend-id
-        (ctfe.ctfe-env-empty-with-pools
-          (ast.ast-node-pool-context-shared-view (& source-pools)))
+        (ctfe.ctfe-env-empty-with-pools source-pools)
         name-id
         (& (Type (I64))))]
     [installed-type-id : i64
-      (ast.ast-node-pool-context-type-push
-        (ast.ast-node-pool-context-shared-view (& installed-pools))
-        (Bool))]
+      (ast.ast-node-pool-context-type-push installed-pools (Bool))]
     [installed-expr-id : i64
       (ast.ast-node-pool-context-expr-push-borrowed
         (& installed-pools)
         (& (Literal (Bool false))))]
     (unsafe
-      (ast.ast-node-pool-context-install!
-        (ast.ast-node-pool-context-shared-view (& installed-pools))))
+      (ast.ast-node-pool-context-install! installed-pools))
     (let
       [result-id : i64
-        (tc_core.macro-generated-type-param-expr
-          (ast.ast-node-pool-context-shared-view (& source-pools))
-          env
-          (Var name-id))]
+        (tc_core.macro-generated-type-param-expr source-pools env (Var name-id))]
       [installed-expr-bases : i64
         (ast.ast-node-pool-context-expr-segment-bases (& installed-pools))]
       [installed-type-bases : i64
@@ -2591,22 +2584,16 @@
     [owned-pools : ast.AstNodePoolContext
       (ast.ast-node-pool-context-new-with-capacities 4 4)]
     [installed-child : i64
-      (ast.ast-node-pool-context-type-push
-        (ast.ast-node-pool-context-shared-view (& installed-pools))
-        (I64))]
+      (ast.ast-node-pool-context-type-push installed-pools (I64))]
     [installed-parent : i64
       (ast.ast-node-pool-context-type-push
-        (ast.ast-node-pool-context-shared-view (& installed-pools))
+        installed-pools
         (Array installed-child 3))]
     [name-id : i64 (ci.intern "Expr")]
     [owned-child : i64
-      (ast.ast-node-pool-context-type-push
-        (ast.ast-node-pool-context-shared-view (& owned-pools))
-        (Var name-id))]
+      (ast.ast-node-pool-context-type-push owned-pools (Var name-id))]
     [owned-parent : i64
-      (ast.ast-node-pool-context-type-push
-        (ast.ast-node-pool-context-shared-view (& owned-pools))
-        (Array owned-child 3))]
+      (ast.ast-node-pool-context-type-push owned-pools (Array owned-child 3))]
     [ctx : tc_core.TcContext
       (tc_core.tc-context-new
         (ast.ast-program (ast.ast-decl-list-new))
@@ -2614,7 +2601,7 @@
         (compiler_symbols.compiler-registries-empty)
         ""
         cbi.compiler-builtin-id-fix-empty
-        (ast.ast-node-pool-context-shared-view (& owned-pools)))]
+        owned-pools)]
     [installed-ctx : tc_core.TcContext
       (tc_core.tc-context-new
         (ast.ast-program (ast.ast-decl-list-new))
@@ -2622,10 +2609,9 @@
         (compiler_symbols.compiler-registries-empty)
         ""
         cbi.compiler-builtin-id-fix-empty
-        (ast.ast-node-pool-context-shared-view (& installed-pools)))]
+        installed-pools)]
     (unsafe
-      (ast.ast-node-pool-context-install!
-        (ast.ast-node-pool-context-shared-view (& installed-pools))))
+      (ast.ast-node-pool-context-install! installed-pools))
     ;; The same numeric parent id deliberately means "already concrete" in
     ;; the installed pool and "contains Var" in the context-owned pool.
     (let
@@ -2640,17 +2626,15 @@
       [resolved : ast.AstType
         (core_tests.tc-resolve-type-with-pools
           ctx
-          (ast.ast-node-pool-context-shared-view (& owned-pools))
+          owned-pools
           (ast.ast-node-pool-context-type-get (& owned-pools) owned-parent))]
       [foreign-installed-count : i64
         (ast.ast-node-pool-context-type-len installed-pools)]
       [installed-var : i64
-        (ast.ast-node-pool-context-type-push
-          (ast.ast-node-pool-context-shared-view (& installed-pools))
-          (Var name-id))]
+        (ast.ast-node-pool-context-type-push installed-pools (Var name-id))]
       [installed-var-parent : i64
         (ast.ast-node-pool-context-type-push
-          (ast.ast-node-pool-context-shared-view (& installed-pools))
+          installed-pools
           (Array installed-var 5))]
       [installed-resolved : ast.AstType
         (tc_core.tc-resolve-type
@@ -3331,7 +3315,7 @@
         (sym_i64_env.sym-i64-empty)
         (& roots)
         cfgs
-        (ast.ast-node-pool-context-shared-view (& pools)))
+        pools)
         [(Ok decls paths modules _)
           (tc_api.typecheck-compiler-request
             (tc_api.TypecheckRequest

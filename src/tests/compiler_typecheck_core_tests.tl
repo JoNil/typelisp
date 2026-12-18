@@ -35,7 +35,6 @@
 (import compiler_parse_core as parser)
 (import read as reader)
 (import lex as lexer)
-(import compiler_owned_view as owned_view)
 (import compiler_typed_occurrence as typed)
 (import compiler_ownership_core as ownership)
 (import compiler_ownership_normalize as ownership_normalize)
@@ -82,7 +81,7 @@
           ctx
           out
           seen
-          (ast.ast-decl-list-ref decls index))
+          (ast.ast-decl-list-ref-borrowed decls index))
           [(Ok value) value]
           [_ (io.panic "canonical module-view rebuild failed")])))
     out))
@@ -3571,10 +3570,6 @@
 (define (tc-type-env-scoped-carrier-new) : tc_core.TcTypeEnvScopedCarrier
   (tc_core.tc-type-env-scoped-carrier-from-env (tc_core.tc-empty-env)))
 
-(define (tc-type-env-scoped-carrier-sidecar
-  [carrier : tc_core.TcTypeEnvScopedCarrier]) : tc_core.TcTypeEnvScopedSidecar
-  carrier.sidecar)
-
 (define (tc-type-env-scoped-carrier-enter-unsafe
   [carrier : tc_core.TcTypeEnvScopedCarrier]) : tc_core.TcTypeEnvScopedCarrier
   (tc_core.TcTypeEnvScopedCarrier
@@ -3636,9 +3631,7 @@
   [carrier : (& carrier tc_core.TcTypeEnvScopedCarrier)]
   [name-id : i64]) : tc_core.ResultTcType
   (let
-    [carrier : tc_core.TcTypeEnvScopedCarrier
-      (owned_view.compiler-owned-reference-shared-view carrier)]
-    [sidecar : tc_core.TcTypeEnvScopedSidecar carrier.sidecar]
+    [sidecar (& carrier.sidecar)]
     [index : i64
       (tc_core.tc-type-env-scoped-stack-lookup-index (& sidecar.stack) name-id)]
     (if (>= index 0)
@@ -3650,10 +3643,10 @@
         name-id))))
 
 (define (tc-type-env-scoped-carrier-name-bound-id?
-  [carrier : tc_core.TcTypeEnvScopedCarrier]
+  [carrier : (& carrier tc_core.TcTypeEnvScopedCarrier)]
   [name-id : i64]) : bool
   (let
-    [sidecar : tc_core.TcTypeEnvScopedSidecar carrier.sidecar]
+    [sidecar (& carrier.sidecar)]
     (if (>=
       (tc_core.tc-type-env-scoped-stack-lookup-index (& sidecar.stack) name-id)
       0)
@@ -3666,9 +3659,7 @@
   [carrier : tc_core.TcTypeEnvScopedCarrier]
   [name-id : i64]
   [ty : ast.AstType]) : tc_core.TcTypeEnvScopedCarrier
-  (if (tc-type-env-scoped-carrier-name-bound-id?
-    (tc_core.tc-global-shared-view carrier)
-    name-id)
+  (if (tc-type-env-scoped-carrier-name-bound-id? (& carrier) name-id)
     carrier
     (tc_core.tc-type-env-scoped-carrier-bind-id carrier name-id ty)))
 
@@ -3698,7 +3689,7 @@
     [(Err _) false]))
 
 (define (tc-type-env-scoped-carrier-ordinary-arena-owner-active?
-  [carrier : tc_core.TcTypeEnvScopedCarrier]
+  [carrier : (& tc_core.TcTypeEnvScopedCarrier)]
   [name-id : i64]) : bool
   (tc_core.tc-type-env-scoped-carrier-arena-owner-active?
     carrier
@@ -3706,7 +3697,7 @@
     (tc_core.tc-ordinary-arena-owner-marker-id)))
 
 (define (tc-type-env-scoped-carrier-atomic-arena-owner-active?
-  [carrier : tc_core.TcTypeEnvScopedCarrier]
+  [carrier : (& tc_core.TcTypeEnvScopedCarrier)]
   [name-id : i64]) : bool
   (tc_core.tc-type-env-scoped-carrier-arena-owner-active?
     carrier
@@ -5721,19 +5712,19 @@
     [_ false]))
 
 (define (tc-type-env-scoped-has-c-function-value?
-  [carrier : tc_core.TcTypeEnvScopedCarrier]
+  [carrier : (& tc_core.TcTypeEnvScopedCarrier)]
   [name-id : i64]) : bool
   (let
     [index : i64
       (tc_core.tc-type-env-scoped-carrier-lookup-index carrier name-id)]
     (if (>= index 0)
       (match (tc_core.tc-type-env-scoped-stack-lookup-id-at
-        carrier.sidecar.stack
+        (& carrier.sidecar.stack)
         index)
         [(Found ty _ _ _ _) (tc-type-env-c-function-value-shape? ty)]
         [_ false])
       (match (tc_core.tc-lookup-unsafe-persistent-key-id
-        (tc_core.tc-type-env-scoped-sidecar-persistent carrier.sidecar)
+        (tc_core.tc-type-env-scoped-sidecar-persistent (& carrier.sidecar))
         name-id
         name-id)
         [(Ok ty _) (tc-type-env-c-function-value-shape? ty)]
@@ -5969,11 +5960,19 @@
           (tc_core.tc-type-env-scoped-carrier-from-env (tc_core.tc-empty-env))
           structural-key
           callback-ty)]
+      [tail-carrier-ok : bool
+        (and
+          (tc-type-env-scoped-has-c-function-value?
+            (& tail-carrier)
+            structural-key)
+          (not
+            (tc-type-env-scoped-has-c-function-value?
+              (& tail-carrier)
+              qualified-id)))]
       [was-active : bool
         (tc_core.tc-type-env-scoped-runtime-active? structural-layer)]
       [runtime-save : tc_core.TcTypeEnvScopedRuntimeSave
-        (tc_core.tc-type-env-scoped-runtime-enter!
-          (tc_core.tc-global-shared-view tail-carrier))]
+        (tc_core.tc-type-env-scoped-runtime-enter! tail-carrier)]
       [runtime-ok : bool
         (and
           (tc-type-env-has-c-function-value? structural-layer structural-key)
@@ -5992,16 +5991,14 @@
         (tc-type-env-has-c-function-value? qualified-raw qualified-id)
         (not (tc-type-env-has-c-function-value? qualified-raw normalized-key))
         (tc-type-env-has-c-function-value? local-raw local-id)
+        tail-carrier-ok
         (tc-type-env-scoped-has-c-function-value?
-          (tc_core.tc-global-shared-view tail-carrier)
+          (& scoped-carrier)
           structural-key)
         (not
-          (tc-type-env-scoped-has-c-function-value? tail-carrier qualified-id))
-        (tc-type-env-scoped-has-c-function-value?
-          (tc_core.tc-global-shared-view scoped-carrier)
-          structural-key)
-        (not
-          (tc-type-env-scoped-has-c-function-value? scoped-carrier qualified-id))
+          (tc-type-env-scoped-has-c-function-value?
+            (& scoped-carrier)
+            qualified-id))
         runtime-ok))))
 
 (cfg
@@ -6334,9 +6331,8 @@
     out))
 
 (define (tc-type-env-scoped-carrier-region-matches-env?
-  [carrier : tc_core.TcTypeEnvScopedCarrier]) : bool
-  (match (tc_core.tc-type-env-scoped-carrier-active-region
-    (tc_core.tc-global-shared-view carrier))
+  [carrier : (& tc_core.TcTypeEnvScopedCarrier)]) : bool
+  (match (tc_core.tc-type-env-scoped-carrier-active-region carrier)
     [(Some sidecar-region)
       (match (tc_core.tc-active-region
         (tc_core.tc-type-env-scoped-carrier-env carrier))
@@ -6349,9 +6345,8 @@
         [_ false])]))
 
 (define (tc-type-env-scoped-carrier-return-matches-env?
-  [carrier : tc_core.TcTypeEnvScopedCarrier]) : bool
-  (match (tc_core.tc-type-env-scoped-carrier-current-return-type
-    (tc_core.tc-global-shared-view carrier))
+  [carrier : (& tc_core.TcTypeEnvScopedCarrier)]) : bool
+  (match (tc_core.tc-type-env-scoped-carrier-current-return-type carrier)
     [(Ok carrier-ty)
       (match (tc_core.tc-current-return-type
         (tc_core.tc-type-env-scoped-carrier-env carrier))
@@ -6416,94 +6411,86 @@
             (+ (* (tc_core.tc-local-cache-threshold) 2) 8))]
         [snapshot : tc_core.TcTypeEnvScopedCarrier
           (tc_core.tc-type-env-scoped-carrier-from-marker-visible-env
-            (tc_core.tc-type-env-scoped-carrier-env deep))]
-        [deep-sidecar : tc_core.TcTypeEnvScopedSidecar
-          (tc-type-env-scoped-carrier-sidecar
-            (tc_core.tc-global-shared-view deep))]
+            (tc_core.tc-type-env-scoped-carrier-env (& deep)))]
         [before-restore : bool
           (and
-            (tc-type-env-scoped-carrier-region-matches-env?
-              (tc_core.tc-global-shared-view deep))
-            (tc-type-env-scoped-carrier-return-matches-env?
-              (tc_core.tc-global-shared-view deep))
-            (tc_core.tc-type-env-scoped-carrier-in-unsafe?
-              (tc_core.tc-global-shared-view deep))
+            (tc-type-env-scoped-carrier-region-matches-env? (& deep))
+            (tc-type-env-scoped-carrier-return-matches-env? (& deep))
+            (tc_core.tc-type-env-scoped-carrier-in-unsafe? (& deep))
             (tc_core.tc-in-unsafe?
-              (tc_core.tc-type-env-scoped-carrier-env deep))
-            (match (tc_core.tc-type-env-scoped-carrier-active-region
-              (tc_core.tc-global-shared-view deep))
+              (tc_core.tc-type-env-scoped-carrier-env (& deep)))
+            (match (tc_core.tc-type-env-scoped-carrier-active-region (& deep))
               [(Some region) (= region _inner-id)]
               [_ false])
             (tc_core.tc-cleanup-owner-active-id?
-              (tc_core.tc-type-env-scoped-carrier-env deep)
+              (tc_core.tc-type-env-scoped-carrier-env (& deep))
               _resource-id)
             (tc_core.tc-ordinary-arena-owner-active-id?
-              (tc_core.tc-type-env-scoped-carrier-env deep)
+              (tc_core.tc-type-env-scoped-carrier-env (& deep))
               _arena-id)
             (tc_core.tc-atomic-arena-owner-active-id?
-              (tc_core.tc-type-env-scoped-carrier-env deep)
+              (tc_core.tc-type-env-scoped-carrier-env (& deep))
               _atomic-id)
-            (tc_core.tc-type-env-scoped-carrier-in-unsafe?
-              (tc_core.tc-global-shared-view snapshot))
+            (tc_core.tc-type-env-scoped-carrier-in-unsafe? (& snapshot))
             (match (tc_core.tc-type-env-scoped-carrier-active-region
-              (tc_core.tc-global-shared-view snapshot))
+              (& snapshot))
               [(Some region) (= region _inner-id)]
               [_ false])
             (match (tc_core.tc-type-env-scoped-carrier-current-return-type
-              (tc_core.tc-global-shared-view snapshot))
+              (& snapshot))
               [(Ok (I64)) true]
               [_ false])
             (tc_core.tc-type-env-scoped-carrier-cleanup-owner-active?
               (& snapshot)
               _resource-id)
             (tc-type-env-scoped-carrier-ordinary-arena-owner-active?
-              (tc_core.tc-global-shared-view snapshot)
+              (& snapshot)
               _arena-id)
             (tc-type-env-scoped-carrier-atomic-arena-owner-active?
-              (tc_core.tc-global-shared-view snapshot)
+              (& snapshot)
               _atomic-id)
             (tc_core.tc-type-env-scoped-carrier-lifetime-visible-id?
-              (tc_core.tc-global-shared-view snapshot)
+              (& snapshot)
               _arena-id)
             (tc_core.tc-type-env-scoped-carrier-lifetime-visible-id?
-              (tc_core.tc-global-shared-view snapshot)
+              (& snapshot)
               _resource-id)
             (tc_core.tc-type-env-scoped-carrier-lifetime-outlives-binding-id?
-              (tc_core.tc-global-shared-view snapshot)
+              (& snapshot)
               _resource-id
               _arena-id)
             (not
               (tc_core.tc-type-env-scoped-carrier-lifetime-outlives-binding-id?
-                (tc_core.tc-global-shared-view snapshot)
+                (& snapshot)
                 _arena-id
                 _resource-id))
             (tc_core.tc-type-env-scoped-carrier-lifetime-outlives-lifetime-id?
-              (tc_core.tc-global-shared-view snapshot)
+              (& snapshot)
               base
               _resource-id
               _arena-id)
             (not
               (tc_core.tc-type-env-scoped-carrier-lifetime-outlives-lifetime-id?
-                snapshot
+                (& snapshot)
                 base
                 _arena-id
                 _resource-id))
             (tc_core.tc-binding-unsafe-id?
-              (tc_core.tc-type-env-scoped-carrier-env deep)
+              (tc_core.tc-type-env-scoped-carrier-env (& deep))
               fn-id)
             (match (tc_core.tc-type-env-scoped-sidecar-lookup-id
-              deep-sidecar
+              (& deep.sidecar)
               fn-id)
               [(Found (Func _ _) unsafe _ _ _) (and unsafe)]
               [_ false])
             (match (tc-type-env-scoped-stack-marker-lookup
-              deep-sidecar.stack
+              (& deep.sidecar.stack)
               DefaultBoundary)
               [(Found marker-id (Unit) _ _)
                 (= marker-id (tc_core.tc-default-boundary-id))]
               [_ false])
             (match (tc-type-env-scoped-stack-marker-lookup
-              deep-sidecar.stack
+              (& deep.sidecar.stack)
               CleanupOwner)
               [(Found marker-id (Var owner) _ _)
                 (and
@@ -6511,7 +6498,7 @@
                   (string.eq (ci.intern-str owner) "resource"))]
               [_ false])
             (match (tc-type-env-scoped-stack-marker-lookup
-              deep-sidecar.stack
+              (& deep.sidecar.stack)
               OrdinaryArenaOwner)
               [(Found marker-id (Var owner) _ _)
                 (and
@@ -6519,7 +6506,7 @@
                   (string.eq (ci.intern-str owner) "arena"))]
               [_ false])
             (match (tc-type-env-scoped-stack-marker-lookup
-              deep-sidecar.stack
+              (& deep.sidecar.stack)
               AtomicArenaOwner)
               [(Found marker-id (Var owner) _ _)
                 (and
@@ -7981,8 +7968,7 @@
         [carrier-before : tc_core.TcTypeEnvScopedCarrier
           (tc_core.tc-type-env-scoped-carrier-from-env persistent)]
         [mark : tc_core.TcTypeEnvScopedCarrierMark
-          (tc_core.tc-type-env-scoped-carrier-snapshot-mark
-            (tc_core.tc-global-shared-view carrier-before))]
+          (tc_core.tc-type-env-scoped-carrier-snapshot-mark (& carrier-before))]
         [scoped-id : i64 (ci.intern "scoped-value")]
         [scoped-wanted-id : i64 (ci.intern "scoped-valuf")]
         [inactive-scoped-result : String
@@ -7998,8 +7984,7 @@
             scoped-id
             (String))]
         [active-save : tc_core.TcTypeEnvScopedRuntimeSave
-          (tc_core.tc-type-env-scoped-runtime-enter!
-            (tc_core.tc-global-shared-view carrier-after))]
+          (tc_core.tc-type-env-scoped-runtime-enter! carrier-after)]
         [scoped-result : String
           (tc_core.tc-unbound-near-miss
             false
@@ -8007,12 +7992,11 @@
             persistent
             "scoped-valuf"
             scoped-wanted-id)]
-        (tc_core.tc-type-env-scoped-runtime-restore! active-save)
+        (tc_core.tc-type-env-scoped-runtime-restore!
+          (tc_core.TcTypeEnvScopedRuntimeSave.Scope
+            (tc_core.tc-type-env-scoped-state persistent)
+            mark))
         (let
-          [restored : tc_core.TcTypeEnvScopedCarrier
-            (tc_core.tc-type-env-scoped-carrier-restore carrier-after mark)]
-          [restored-save : tc_core.TcTypeEnvScopedRuntimeSave
-            (tc_core.tc-type-env-scoped-runtime-enter! restored)]
           [restored-result : String
             (tc_core.tc-unbound-near-miss
               false
@@ -8020,7 +8004,7 @@
               persistent
               "scoped-valuf"
               scoped-wanted-id)]
-          (tc_core.tc-type-env-scoped-runtime-restore! restored-save)
+          (tc_core.tc-type-env-scoped-runtime-restore! active-save)
           (unless
             (and
               (string.eq macro-result "m.macro-value")
@@ -9793,7 +9777,7 @@
 
 (cfg
   test
-  (define (macro-decl-list-slots-address [items : ast.AstDeclList]) : i64
+  (define (macro-decl-list-slots-address [items : (& ast.AstDeclList)]) : i64
     (unsafe
       (cast
         (ptr->int (ptr-cast (__tl_array-data items.slots) : (Ptr u8)))
@@ -9801,7 +9785,7 @@
 
 (cfg
   test
-  (define (macro-decl-path-list-slots-address [items : ast.AstDeclPathList]) : i64
+  (define (macro-decl-path-list-slots-address [items : (& ast.AstDeclPathList)]) : i64
     (unsafe
       (cast
         (ptr->int (ptr-cast (__tl_array-data items.slots) : (Ptr u8)))
@@ -9831,59 +9815,59 @@
         (ast.ast-decl-list-prepend-builder (Module right-b-id) right-base)]
       [right : ast.AstDeclList
         (ast.ast-decl-list-prepend-builder (Module right-a-id) right-tail)]
-      [right-address : i64
-        (macro-decl-list-slots-address (tc_core.tc-global-shared-view right))]
-      [reused : ast.AstDeclList
-        (tc_core.macro-decl-list-append
-          left
-          (tc_core.tc-global-shared-view right))]
+      [right-address : i64 (macro-decl-list-slots-address (& right))]
+      [reused : ast.AstDeclList (tc_core.macro-decl-list-append left right)]
+      [alias-right-base : ast.AstDeclList (ast.ast-decl-list-new)]
+      [alias-right-tail : ast.AstDeclList
+        (ast.ast-decl-list-prepend-builder (Module right-b-id) alias-right-base)]
+      [alias-right : ast.AstDeclList
+        (ast.ast-decl-list-prepend-builder (Module right-a-id) alias-right-tail)]
+      [alias-right-address : i64
+        (macro-decl-list-slots-address (& alias-right))]
+      ;; Deliberately share backing slots to exercise the aliasing guard.
       [alias-left : ast.AstDeclList
         (begin
-          (set! (array-ref right.slots 0) (ast.AstDecl.Module alias-id))
+          (set! (array-ref alias-right.slots 0) (ast.AstDecl.Module alias-id))
           (ast.AstDeclList
-            (tc_core.tc-global-shared-view right.slots)
+            (tc_core.tc-global-shared-view alias-right.slots)
             0
             1
             false))]
       [copied : ast.AstDeclList
-        (tc_core.macro-decl-list-append
-          alias-left
-          (tc_core.tc-global-shared-view right))]
+        (tc_core.macro-decl-list-append alias-left alias-right)]
+      [reserve-right-base : ast.AstDeclList (ast.ast-decl-list-new)]
+      [reserve-right-tail : ast.AstDeclList
+        (ast.ast-decl-list-prepend-builder
+          (Module right-b-id)
+          reserve-right-base)]
+      [reserve-right : ast.AstDeclList
+        (ast.ast-decl-list-prepend-builder
+          (Module right-a-id)
+          reserve-right-tail)]
       [reserved : ast.AstDeclList
-        (tc_core.macro-decl-list-with-prefix-reserve right 8)]
-      [reserved-address : i64
-        (macro-decl-list-slots-address (tc_core.tc-global-shared-view reserved))]
+        (tc_core.macro-decl-list-with-prefix-reserve reserve-right 8)]
+      [reserved-address : i64 (macro-decl-list-slots-address (& reserved))]
+      [reserved-offset : i64 reserved.offset]
       [prefix-base : ast.AstDeclList (ast.ast-decl-list-new)]
       [prefix-tail : ast.AstDeclList
         (ast.ast-decl-list-prepend-builder (Module prefix-a-id) prefix-base)]
       [prefix-rev : ast.AstDeclList
         (ast.ast-decl-list-prepend-builder (Module prefix-b-id) prefix-tail)]
       [prefixed : ast.AstDeclList
-        (macro-decl-list-prefix-rev-current-suffix
-          prefix-rev
-          (tc_core.tc-global-shared-view reserved))]
+        (macro-decl-list-prefix-rev-current-suffix prefix-rev reserved)]
       (and
-        (=
-          (macro-decl-list-slots-address (tc_core.tc-global-shared-view reused))
-          right-address)
+        (= (macro-decl-list-slots-address (& reused)) right-address)
         (= reused.offset 1)
         (= (ast.ast-decl-list-len (& reused)) 3)
         (macro-decl-module-eq? (ast.ast-decl-list-ref reused 0) left-id)
         (macro-decl-module-eq? (ast.ast-decl-list-ref reused 1) right-a-id)
         (macro-decl-module-eq? (ast.ast-decl-list-ref reused 2) right-b-id)
-        (not
-          (=
-            (macro-decl-list-slots-address
-              (tc_core.tc-global-shared-view copied))
-            right-address))
+        (not (= (macro-decl-list-slots-address (& copied)) alias-right-address))
         (macro-decl-module-eq? (ast.ast-decl-list-ref copied 0) alias-id)
         (macro-decl-module-eq? (ast.ast-decl-list-ref copied 1) right-a-id)
         (macro-decl-module-eq? (ast.ast-decl-list-ref copied 2) right-b-id)
-        (= reserved.offset 8)
-        (=
-          (macro-decl-list-slots-address
-            (tc_core.tc-global-shared-view prefixed))
-          reserved-address)
+        (= reserved-offset 8)
+        (= (macro-decl-list-slots-address (& prefixed)) reserved-address)
         (= prefixed.offset 6)
         (macro-decl-module-eq? (ast.ast-decl-list-ref prefixed 0) prefix-a-id)
         (macro-decl-module-eq? (ast.ast-decl-list-ref prefixed 1) prefix-b-id)
@@ -9914,32 +9898,50 @@
           "right-a"
           right-a-id
           right-tail)]
-      [right-address : i64
-        (macro-decl-path-list-slots-address
-          (tc_core.tc-global-shared-view right))]
+      [right-address : i64 (macro-decl-path-list-slots-address (& right))]
       [reused : ast.AstDeclPathList
-        (tc_core.macro-decl-path-list-append
-          left
-          (tc_core.tc-global-shared-view right))]
+        (tc_core.macro-decl-path-list-append left right)]
+      [alias-right-base : ast.AstDeclPathList (ast.ast-decl-path-list-new)]
+      [alias-right-tail : ast.AstDeclPathList
+        (ast.ast-decl-path-list-prepend-builder-with-owner-id
+          "right-b"
+          right-b-id
+          alias-right-base)]
+      [alias-right : ast.AstDeclPathList
+        (ast.ast-decl-path-list-prepend-builder-with-owner-id
+          "right-a"
+          right-a-id
+          alias-right-tail)]
+      [alias-right-address : i64
+        (macro-decl-path-list-slots-address (& alias-right))]
+      ;; Deliberately share backing slots to exercise the aliasing guard.
       [alias-left : ast.AstDeclPathList
         (begin
-          (set! (array-ref right.slots 0) "alias")
-          (set! (array-ref right.owner-ids 0) alias-id)
+          (set! (array-ref alias-right.slots 0) "alias")
+          (set! (array-ref alias-right.owner-ids 0) alias-id)
           (ast.AstDeclPathList
-            (tc_core.tc-global-shared-view right.slots)
-            (tc_core.tc-global-shared-view right.owner-ids)
+            (tc_core.tc-global-shared-view alias-right.slots)
+            (tc_core.tc-global-shared-view alias-right.owner-ids)
             0
             1
             false))]
       [copied : ast.AstDeclPathList
-        (tc_core.macro-decl-path-list-append
-          alias-left
-          (tc_core.tc-global-shared-view right))]
+        (tc_core.macro-decl-path-list-append alias-left alias-right)]
+      [reserve-right-base : ast.AstDeclPathList (ast.ast-decl-path-list-new)]
+      [reserve-right-tail : ast.AstDeclPathList
+        (ast.ast-decl-path-list-prepend-builder-with-owner-id
+          "right-b"
+          right-b-id
+          reserve-right-base)]
+      [reserve-right : ast.AstDeclPathList
+        (ast.ast-decl-path-list-prepend-builder-with-owner-id
+          "right-a"
+          right-a-id
+          reserve-right-tail)]
       [reserved : ast.AstDeclPathList
-        (tc_core.macro-decl-path-list-with-prefix-reserve right 8)]
-      [reserved-address : i64
-        (macro-decl-path-list-slots-address
-          (tc_core.tc-global-shared-view reserved))]
+        (tc_core.macro-decl-path-list-with-prefix-reserve reserve-right 8)]
+      [reserved-address : i64 (macro-decl-path-list-slots-address (& reserved))]
+      [reserved-offset : i64 reserved.offset]
       [prefix-base : ast.AstDeclPathList (ast.ast-decl-path-list-new)]
       [prefix-tail : ast.AstDeclPathList
         (ast.ast-decl-path-list-prepend-builder-with-owner-id
@@ -9952,14 +9954,9 @@
           prefix-b-id
           prefix-tail)]
       [prefixed : ast.AstDeclPathList
-        (macro-decl-path-list-prefix-rev-current-suffix
-          prefix-rev
-          (tc_core.tc-global-shared-view reserved))]
+        (macro-decl-path-list-prefix-rev-current-suffix prefix-rev reserved)]
       (and
-        (=
-          (macro-decl-path-list-slots-address
-            (tc_core.tc-global-shared-view reused))
-          right-address)
+        (= (macro-decl-path-list-slots-address (& reused)) right-address)
         (= reused.offset 1)
         (= (ast.ast-decl-path-list-len (& reused)) 3)
         (string.eq (ast.ast-decl-path-list-get (& reused) 0 "") "left")
@@ -9970,20 +9967,16 @@
         (= (ast.ast-decl-path-list-owner-id (& reused) 2 -1) right-b-id)
         (not
           (=
-            (macro-decl-path-list-slots-address
-              (tc_core.tc-global-shared-view copied))
-            right-address))
+            (macro-decl-path-list-slots-address (& copied))
+            alias-right-address))
         (string.eq (ast.ast-decl-path-list-get (& copied) 0 "") "alias")
         (string.eq (ast.ast-decl-path-list-get (& copied) 1 "") "right-a")
         (string.eq (ast.ast-decl-path-list-get (& copied) 2 "") "right-b")
         (= (ast.ast-decl-path-list-owner-id (& copied) 0 -1) alias-id)
         (= (ast.ast-decl-path-list-owner-id (& copied) 1 -1) right-a-id)
         (= (ast.ast-decl-path-list-owner-id (& copied) 2 -1) right-b-id)
-        (= reserved.offset 8)
-        (=
-          (macro-decl-path-list-slots-address
-            (tc_core.tc-global-shared-view prefixed))
-          reserved-address)
+        (= reserved-offset 8)
+        (= (macro-decl-path-list-slots-address (& prefixed)) reserved-address)
         (= prefixed.offset 6)
         (string.eq (ast.ast-decl-path-list-get (& prefixed) 0 "") "prefix-a")
         (string.eq (ast.ast-decl-path-list-get (& prefixed) 1 "") "prefix-b")
@@ -10059,11 +10052,11 @@
               [(Nil) (set! done true)]
               [(Cons path rest)
                 (set! (array-ref suffix.slots write-index) path)
-                (ast.ast-decl-path-list-set-owner-and-provenance-id-at-physical-index!
-                  (owned_view.compiler-owned-shared-view suffix.owner-ids)
-                  (array-length suffix.slots)
-                  write-index
-                  owner-id
+                (set! (array-ref suffix.owner-ids write-index) owner-id)
+                (set!
+                  (array-ref
+                    suffix.owner-ids
+                    (+ (array-length suffix.slots) write-index))
                   provenance-id)
                 (-= write-index 1)
                 (set! cursor rest)])))
@@ -11045,11 +11038,14 @@
             "fresh registries committed")
           (match (tc_core.macro-expand-rebuild-context-for-splice
             ctx
-            (tc-test-copy-decl-list (& delta))
-            delta-paths
+            (& delta)
+            (& delta-paths)
+            (ast.ast-decl-list-new)
             "alias-retain"
             module-id
-            (Extend base (tc-test-copy-decl-list (& delta)))
+            base
+            (& delta)
+            (No)
             inert?)
             [(Ok next-ctx next-top)
               (test.assert-true
@@ -11268,11 +11264,14 @@
         (tc_core.macro-segmented-program-flatten-raw job)]
       (match (tc_core.macro-expand-rebuild-context-for-splice
         ctx
-        flat.decls
-        flat.paths
+        (& flat.decls)
+        (& flat.paths)
+        (tc-test-copy-decl-list (& flat.decls))
         "alias-splice-mod"
         module-id
-        (Extend base (tc-test-copy-decl-list (& non-event-delta)))
+        base
+        (& non-event-delta)
+        (No)
         false)
         [(Ok next-ctx next-top)
           (set! ctx next-ctx)
@@ -14247,22 +14246,19 @@
   [stdlib-roots : (& svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]
   [pools : ast.AstNodePoolContext]) : tc_core.ResultMacroMaterializeImport
-  (let
-    [load-state : cload.CompilerLoadSessionState
-      (owned_view.compiler-owned-reference-shared-view load-state)]
-    (tc_core.macro-materialize-generated-import-with-provenance
-      load-state
-      (ast.clone-ast-decl decl)
-      (string.copy decl-path)
-      decl-owner-id
-      decl-owner-id
-      module
-      module-id
-      seen
-      (& (svec.clone-vec stdlib-roots))
-      ""
-      cfgs
-      pools)))
+  (tc_core.macro-materialize-generated-import-with-provenance
+    load-state
+    (ast.clone-ast-decl decl)
+    (string.copy decl-path)
+    decl-owner-id
+    decl-owner-id
+    module
+    module-id
+    seen
+    (& (svec.clone-vec stdlib-roots))
+    ""
+    cfgs
+    pools))
 
 (define (tc-scratch-arena-state-isolation-self-test) : bool
   (let
