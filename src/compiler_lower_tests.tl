@@ -19239,6 +19239,47 @@
           (string.copy (& row.expected))
           "final SPMD route and first reason")))))
 
+(test
+  compiler-lower-spmd-rejected-spans-preserve-outer-frames
+  (let
+    [cases : (Array String 2)
+      (array
+        "(defmacro (wrap [body : Expr]) : Expr body) (define (f [xs : (__tl_dyn-array i64)] [out : (__tl_dyn-array i64)] [n : i64]) : unit (begin (wrap (foreach ([i : i64 0 0]) unit)) (let [_bad : (-> unit) (lambda () : unit (foreach ([j : i64 0 n]) (set! (array-ref out j) (array-ref xs (+ j 1)))))] unit) (wrap (foreach ([k : i64 0 1]) unit))))"
+        "(defmacro (wrap [body : Expr]) : Expr body) (define (f [xs : (__tl_dyn-array i64)] [out : (__tl_dyn-array i64)] [n : i64]) : unit (begin (wrap (foreach ([i : i64 0 0]) unit)) (let [_ok : (-> unit) (lambda () : unit unit)] unit) (let [_bad : (-> unit) (lambda () : unit (foreach ([j : i64 0 n]) (set! (array-ref out j) (array-ref xs (+ j 1)))))] unit) (wrap (foreach ([k : i64 0 1]) unit))))")]
+    (for [index (iterator.range 0 (array-length cases))]
+      (let
+        [owner : lower.CompilerLowerState (lower.compiler-lower-state-new)]
+        [result : lower.ResultCompilerLower
+          (lower.lower-compiler-source-with-path-mode-and-state
+            owner
+            "app.tl"
+            (string.copy (& (array-ref cases index)))
+            (lower.CompilerLowerMode.LinuxAvx2))]
+        [ok? : bool
+          (match result
+            [(Ok _ _ _) false]
+            [(Err _)
+              (let
+                [spans : ir.CompilerSourceSpans
+                  (lower.compiler-lower-state-spmd-rejected-spans owner)]
+                [facts : (& spans ir.CompilerSpmdDecisions)
+                  (ir.compiler-source-spans-spmd (& spans))]
+                (and
+                  (string.eq
+                    (compiler-lower-spmd-facts-text facts)
+                    "0:foreach:fallback:MapShape:1:-1\n1:foreach:inactive:NotLowered:0:-1\n")
+                  (= facts.decisions.len 2)
+                  (= facts.frames.len 2)
+                  (= (array-ref facts.decisions.slots 0).frame-start 0)
+                  (= (array-ref facts.decisions.slots 0).frame-count 1)
+                  (= (array-ref facts.decisions.slots 1).frame-start 1)
+                  (= (array-ref facts.decisions.slots 1).frame-count 1)))])]
+        (lower.compiler-lower-arena-state-release!
+          (lower.compiler-lower-state-arenas owner))
+        (test.assert-true
+          ok?
+          "rejected outer SPMD spans keep prior decisions and macro frames")))))
+
 (define (compiler-lower-spmd-same-facts?
   [left : (& left ir.CompilerSpmdDecisions)]
   [right : (& right ir.CompilerSpmdDecisions)]) : bool

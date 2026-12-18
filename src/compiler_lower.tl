@@ -14194,6 +14194,11 @@
 (define (lower-state-spans [state : LowerState]) : ir.CompilerSourceSpans
   (lower-spmd-publish-spans state))
 
+(define (lower-state-empty-spans [state : LowerState]) : ir.CompilerSourceSpans
+  (let
+    [data : (Box LowerStateData) (lower-state-box state)]
+    (ir.compiler-source-spans-empty-with-debug (deref data).debug-info)))
+
 (define (lower-state-names [state : LowerState]) : LowerNameCache
   (let
     [d (lower-state-box state)]
@@ -16620,12 +16625,19 @@
   [state : LowerState]
   [new-functions : ir.CompilerIrFunctionSeq]
   [new-spans : ir.CompilerSourceSpans]) : LowerState
+  (lower-spmd-publish-spans! state)
   (let
     [data : (Box LowerStateData) (lower-state-box state)]
+    [base : ir.CompilerSourceSpans
+      (replace!
+        (deref (__tl-project-field (__tl-box-place data) spans))
+        (ir.compiler-source-spans-empty))]
     (ir.compiler-ir-function-builder-append-seq!
       (&mut (__tl-project-field (__tl-box-place data) functions))
       (& new-functions))
-    (__tl-project-set-field (__tl-box-place data) spans (box new-spans))
+    (set!
+      (deref (__tl-project-field (__tl-box-place data) spans))
+      (lower-source-spans-append-delta base (& new-spans)))
     state))
 
 (define (lower-materialize-string-words [text : i64]) : ir.CompilerIrValueSeq
@@ -24576,7 +24588,7 @@
           body
           body-id
           body-id
-          (lower-state-spans named-state)
+          (lower-state-empty-spans named-state)
           saved-names
           (lower-state-mode named-state)))
         [(Ok lambda-functions lambda-spans)
@@ -24620,7 +24632,7 @@
           body
           body-id
           captures
-          (lower-state-spans named-state)
+          (lower-state-empty-spans named-state)
           saved-names
           (lower-state-mode named-state)))
         [(Ok lambda-functions lambda-spans)
@@ -40090,7 +40102,7 @@
                                   1
                                   -1
                                   -1
-                                  (lower-state-spans named-state)
+                                  (lower-state-empty-spans named-state)
                                   saved-names
                                   (lower-state-mode named-state))))
                               [(ResultLowerFunction.Ok functions helper-spans)
@@ -62784,7 +62796,7 @@
                           lanes
                           helper-index-id
                           -1
-                          (lower-state-spans named-state)
+                          (lower-state-empty-spans named-state)
                           saved-names
                           (lower-state-mode named-state)))
                         [(Ok functions helper-spans)
@@ -74962,82 +74974,49 @@
   [ctx : tc_core.TcContext]
   [payloads : (& payloads ast.AstTypeList)]
   [cleanups : ast.AstVariantPayloadCleanupList]) : parser.ResultAstExprList
-  (lower-enum-cleanup-payload-exprs-at
-    lower-state
-    pools
-    ctx
-    (& payloads)
-    (& cleanups)
-    0
-    (ast.ast-expr-list-new)))
-
-(define (lower-enum-cleanup-payload-exprs-at
-  [lower-state : CompilerLowerState]
-  [pools : ast.AstNodePoolContext]
-  [ctx : tc_core.TcContext]
-  [payloads : (& payloads ast.AstTypeList)]
-  [cleanups : (& cleanups ast.AstVariantPayloadCleanupList)]
-  [index : i64]
-  [acc : ast.AstExprList]) : parser.ResultAstExprList
-  (if (>= index (ast.ast-type-list-len payloads))
-    (Ok acc)
-    (let
-      [cleanup : ast.AstVariantPayloadCleanup
-        (ast.ast-variant-payload-cleanup-list-get
-          cleanups
-          index
-          (ast.ast-variant-payload-cleanup-fallback))]
-      [value-name-id : i64 (lower-enum-cleanup-payload-id lower-state index)]
-      (match cleanup
-        [(No)
-          (lower-enum-cleanup-payload-exprs-at
-            lower-state
-            pools
-            ctx
-            payloads
-            cleanups
-            (+ index 1)
-            acc)]
-        [(Fn cleanup-name)
-          (lower-enum-cleanup-payload-exprs-at
-            lower-state
-            pools
-            ctx
-            payloads
-            cleanups
-            (+ index 1)
-            (ast.ast-expr-cons
-              (lower-enum-cleanup-call-expr
-                pools
-                (ci.intern-syntax-id-value cleanup-name)
-                value-name-id)
-              (& acc)))]
-        [(Owned)
-          (let
-            [cleanup-name-id : i64
-              (try
-                (lower-struct-cleanup-id-for-type
-                  lower-state
-                  ctx
-                  (tc_core.tc-context-type-get
-                    ctx
-                    (ast.ast-type-list-get
-                      payloads
-                      index
-                      (ast.ast-type-id-fallback)))))]
-            (lower-enum-cleanup-payload-exprs-at
-              lower-state
-              pools
-              ctx
-              payloads
-              cleanups
-              (+ index 1)
+  (let
+    [acc : ast.AstExprList (ast.ast-expr-list-new)]
+    (for [index (iterator.range 0 (ast.ast-type-list-len payloads))]
+      (let
+        [cleanup : ast.AstVariantPayloadCleanup
+          (ast.ast-variant-payload-cleanup-list-get
+            (& cleanups)
+            index
+            (ast.ast-variant-payload-cleanup-fallback))]
+        [value-name-id : i64 (lower-enum-cleanup-payload-id lower-state index)]
+        (match cleanup
+          [(No) unit]
+          [(Fn cleanup-name)
+            (set!
+              acc
               (ast.ast-expr-cons
                 (lower-enum-cleanup-call-expr
                   pools
-                  (lower-owned-cleanup-callee-id ctx cleanup-name-id)
+                  (ci.intern-syntax-id-value cleanup-name)
                   value-name-id)
-                (& acc))))]))))
+                (& acc)))]
+          [(Owned)
+            (let
+              [cleanup-name-id : i64
+                (try
+                  (lower-struct-cleanup-id-for-type
+                    lower-state
+                    ctx
+                    (tc_core.tc-context-type-get
+                      ctx
+                      (ast.ast-type-list-get
+                        payloads
+                        index
+                        (ast.ast-type-id-fallback)))))]
+              (set!
+                acc
+                (ast.ast-expr-cons
+                  (lower-enum-cleanup-call-expr
+                    pools
+                    (lower-owned-cleanup-callee-id ctx cleanup-name-id)
+                    value-name-id)
+                  (& acc))))])))
+    (Ok acc)))
 
 (define (lower-enum-cleanup-arm
   [lower-state : CompilerLowerState]
