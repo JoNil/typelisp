@@ -1637,11 +1637,8 @@
 
 (define (lint-literal-render [lit : ast.AstLiteral]) : String
   (match lit
-    [(Int value text)
-      (if (> (string.string-length text) 0)
-        text
-        (string.int->string value))]
-    [(Float value) value]
+    [(Int value text-id) (ast.ast-lit-int-text (Int value text-id))]
+    [(Float text-id) (ast.ast-lit-text text-id)]
     [(Bool value)
       (if value
         "true"
@@ -9157,7 +9154,7 @@
         [_ false])]
     [(Float x)
       (match b
-        [(Float y) (string.eq x y)]
+        [(Float y) (= x y)]
         [_ false])]
     [(Bool x)
       (match b

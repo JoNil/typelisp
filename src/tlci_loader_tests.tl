@@ -189,14 +189,15 @@
   (let
     [storage : (__tl_dyn-array u8) (__tl_make-array u8 128)]
     [base : i64 (tlci_loader.tlci-loader-u8-array-addr storage)]
+    [indexed : tlci_loader.TlciLoadedImage
+      (tlci-loader-test-macro-loaded (& storage) base 2)]
     (tlci-loader-test-put-string! (&mut storage) 64 "one")
     (tlci-loader-test-put-string! (&mut storage) 72 "two")
     (tlci-loader-test-write-macro-entry! (&mut storage) 0 64 3 96 0)
     (tlci-loader-test-write-macro-entry! (&mut storage) 32 72 3 104 0)
-    (match (tlci_loader.tlci-loader-index-macro-entries
-      (& (tlci-loader-test-macro-loaded (& storage) base 2)))
+    (match (tlci_loader.tlci-loader-index-macro-entries (&mut indexed))
       [(Err _) false]
-      [(Ok indexed)
+      [(Ok)
         (match (tlci_loader.tlci-loader-resolve-macro-entry (& indexed) "one")
           [(Resolved first)
             (let
@@ -253,12 +254,14 @@
                                 first.catalog-generation)
                               (= shell.entry-index first.entry-index))]
                           [_ false])]
+                      [remapped : tlci_loader.TlciLoadedImage
+                        (tlci-loader-test-macro-loaded (& storage) base 2)]
                       (and
                         shell-ok
                         (match (tlci_loader.tlci-loader-index-macro-entries
-                          (& (tlci-loader-test-macro-loaded (& storage) base 2)))
+                          (&mut remapped))
                           [(Err _) false]
-                          [(Ok remapped)
+                          [(Ok)
                             (match (tlci_loader.tlci-loader-resolve-macro-entry
                               (& remapped)
                               "one")
@@ -989,15 +992,15 @@
           (tlci_loader.tlci-loader-test-index-arena-destroys-reset!)
           (tlci_loader.tlci-loader-test-hooks-set! false true)
           (pages.tlci-pages-test-inject! false false false true))]
-      [indexed : tlci_loader.ResultTlciLoadedImage
-        (tlci_loader.tlci-loader-index-macro-entries (& loaded))]
+      [indexed : tlci_loader.ResultTlciLoaderUnit
+        (tlci_loader.tlci-loader-index-macro-entries (&mut loaded))]
       [result : tlci_loader.ResultTlciLoadedImage
         (match indexed
           [(Err message)
             (tlci_loader.tlci-loader-rollback-loaded loaded message)]
-          [(Ok value)
+          [(Ok)
             (tlci_loader.tlci-loader-rollback-loaded
-              value
+              loaded
               "unexpected index success")])]
       [attempts : i64 pages.tlci-pages-test-release-attempts]
       [destroys : i64 tlci_loader.tlci-loader-test-index-arena-destroys]
@@ -1033,18 +1036,18 @@
           (tlci-loader-test-write-macro-entry! (&mut storage) 0 64 3 96 0))]
       [loaded : tlci_loader.TlciLoadedImage
         (tlci-loader-test-macro-loaded (& storage) base 1)]
-      (match (tlci_loader.tlci-loader-index-macro-entries (& loaded))
+      (match (tlci_loader.tlci-loader-index-macro-entries (&mut loaded))
         [(Err _) false]
-        [(Ok indexed)
+        [(Ok)
           (let
             [stale : tlci_loader.TlciLoadedImage
-              (owned_view.compiler-owned-shared-view indexed)]
+              (owned_view.compiler-owned-shared-view loaded)]
             [_inject : unit
               (begin
                 (tlci_loader.tlci-loader-test-index-arena-destroys-reset!)
                 (pages.tlci-pages-test-inject! false false false true))]
             [result : tlci_loader.ResultTlciLoaderUnit
-              (tlci_loader.tlci-loader-release indexed)]
+              (tlci_loader.tlci-loader-release loaded)]
             [second : tlci_loader.ResultTlciLoaderUnit
               (tlci_loader.tlci-loader-release stale)]
             [attempts : i64 pages.tlci-pages-test-release-attempts]

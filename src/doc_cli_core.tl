@@ -314,7 +314,7 @@
           false)]
       [loaded : compiler_load.ResultCompilerLoadWithPaths
         (compiler_load.compiler-load-file-with-paths-and-roots-cfg-with-pools
-          (compiler_load.compiler-load-serial-test-session-state)
+          load-state
           input-path
           (sym_i64_env.sym-i64-empty)
           stdlib-roots

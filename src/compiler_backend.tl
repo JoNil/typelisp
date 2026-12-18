@@ -27738,6 +27738,9 @@
                     plan
                     program-index
                     (& func)
+                    globals
+                    emit-entry
+                    crt-entry
                     scratch
                     ipra-ctx-addr
                     (if ipra-enabled?
@@ -27988,11 +27991,15 @@
         target
         program-index
         functions)
-        (text_buf.append
-          buf
-          (be_scalar.compiler-backend-emit-c-entry-shared
-            (be_state.compiler-backend-state-debug-info?
-              program-index.backend-state)))
+        (if (mir_leaf.mir-leaf-active? program-index.backend-state)
+          (begin
+            (mir_leaf.mir-emit-c-entry-shared! program-index.backend-state)
+            buf)
+          (text_buf.append
+            buf
+            (be_scalar.compiler-backend-emit-c-entry-shared
+              (be_state.compiler-backend-state-debug-info?
+                program-index.backend-state))))
         buf)]
     [scratch : arena.Arena (arena.make)]
     [ipra-arena : arena.Arena (arena.make)]
@@ -28736,129 +28743,176 @@ tl_shared_object_init:
                   compile-profile
                   (be_state.compiler-backend-profile-start
                     program-index.profile-state))
-                (match (compiler-backend-emit-closure-entry-adapters-buffer-into
-                  type-segment-bases
-                  target
-                  closure-names
-                  plan
-                  program-index
-                  (text_buf.append
-                    with-functions
-                    (str_cat.str-cat
-                      (be_scalar.compiler-backend-abort-table-trailer
-                        target
-                        target-policy.shared-object
-                        (be_state.compiler-backend-state-abort-site-counter
-                          backend-state)
-                        (mir_obj.mir-data-sink-abort-kinds sink)
-                        debug?
-                        (and
-                          emit-entry
-                          (not crt-entry)
-                          (not debug?)
-                          (compiler-backend-compact-abort-candidate?
-                            backend-state
-                            target-policy
-                            (& externs))))
-                      (be_scalar.compiler-backend-backtrace-map-trailer
-                        target
-                        (be_state.compiler-backend-state-library-object?
-                          backend-state)
-                        target-policy.shared-object
-                        debug?)
-                      (be_scalar.compiler-backend-debug-trailer
-                        target
-                        debug?
-                        backend-state))))
-                  [(Ok with-adapters)
-                    (begin
-                      (cfg
-                        compile-profile
-                        (be_state.compiler-backend-profile-finish
-                          program-index.profile-state
-                          "adapters"))
-                      (cfg
-                        compile-profile
-                        (be_state.compiler-backend-profile-start
-                          program-index.profile-state))
-                      (let
-                        [buf : text_buf.TextBuf
-                          (text_buf.append
+                (let
+                  [prune-opt-mir? : bool
+                    (and
+                      (be_state.compiler-backend-state-closed-executable?
+                        backend-state)
+                      (not archive-runtime?)
+                      (mir_obj.mir-data-sink-has-optional? sink))]
+                  [emit-trailers
+                    (lambda () : String
+                      (str_cat.str-cat
+                        (be_scalar.compiler-backend-abort-table-trailer
+                          target
+                          target-policy.shared-object
+                          (be_state.compiler-backend-state-abort-site-counter
+                            backend-state)
+                          (mir_obj.mir-data-sink-abort-kinds sink)
+                          debug?
+                          (and
+                            emit-entry
+                            (not crt-entry)
+                            (not debug?)
+                            (compiler-backend-compact-abort-candidate?
+                              backend-state
+                              target-policy
+                              (& externs))))
+                        (be_scalar.compiler-backend-backtrace-map-trailer
+                          target
+                          (be_state.compiler-backend-state-library-object?
+                            backend-state)
+                          target-policy.shared-object
+                          debug?)
+                        (be_scalar.compiler-backend-debug-trailer
+                          target
+                          debug?
+                          backend-state)))]
+                  (match (compiler-backend-emit-closure-entry-adapters-buffer-into
+                    type-segment-bases
+                    target
+                    closure-names
+                    plan
+                    program-index
+                    (if prune-opt-mir?
+                      with-functions
+                      (text_buf.append with-functions (emit-trailers))))
+                    [(Ok with-adapters)
+                      (begin
+                        (cfg
+                          compile-profile
+                          (be_state.compiler-backend-profile-finish
+                            program-index.profile-state
+                            "adapters"))
+                        (cfg
+                          compile-profile
+                          (be_state.compiler-backend-profile-start
+                            program-index.profile-state))
+                        (let
+                          [buf : text_buf.TextBuf
                             (text_buf.append
-                              with-adapters
-                              (str_cat.str-cat
-                                (be_scalar.compiler-backend-copy-thunk-text
-                                  program-index)
-                                (if inline-runtime?
-                                  (be_data.compiler-backend-runtime-functions-for-target
-                                    target
-                                    runtime-features
-                                    (and
-                                      (be_state.compiler-backend-target-elf?
-                                        target)
-                                      (be_state.compiler-backend-state-closed-executable?
-                                        backend-state))
-                                    (be_state.compiler-backend-state-optimize-for-size?
-                                      backend-state)
-                                    ;; COFF skips the assembly-level runtime
-                                    ;; prune, so each helper gets its own
-                                    ;; COMDAT (with associative `.pdata`) for
-                                    ;; the linker's section GC to drop.
-                                    (or
-                                      (be_state.compiler-backend-target-coff?
-                                        target)
-                                      archive-runtime?)
-                                    (not
-                                      (or crt-entry target-policy.shared-object)))
-                                  "")))
-                            (cond
-                              [(not emit-entry) ""]
-                              [target-policy.shared-object
-                                (compiler-backend-shared-object-init
-                                  (be_data.compiler-backend-global-initializers
+                              (text_buf.append
+                                with-adapters
+                                (str_cat.str-cat
+                                  (be_scalar.compiler-backend-copy-thunk-text
+                                    program-index)
+                                  (if inline-runtime?
+                                    (be_data.compiler-backend-runtime-functions-for-target
+                                      target
+                                      runtime-features
+                                      (and
+                                        (be_state.compiler-backend-target-elf?
+                                          target)
+                                        (be_state.compiler-backend-state-closed-executable?
+                                          backend-state))
+                                      (be_state.compiler-backend-state-optimize-for-size?
+                                        backend-state)
+                                      ;; COFF skips the assembly-level runtime
+                                      ;; prune, so each helper gets its own
+                                      ;; COMDAT (with associative `.pdata`) for
+                                      ;; the linker's section GC to drop.
+                                      (or
+                                        (be_state.compiler-backend-target-coff?
+                                          target)
+                                        archive-runtime?)
+                                      (not
+                                        (or
+                                          crt-entry
+                                          target-policy.shared-object)))
+                                    "")))
+                              (cond
+                                [(not emit-entry) ""]
+                                [target-policy.shared-object
+                                  (compiler-backend-shared-object-init
+                                    (be_data.compiler-backend-global-initializers
+                                      type-segment-bases
+                                      target
+                                      globals
+                                      program-index))]
+                                [else
+                                  (be_data.compiler-backend-entry-for-target-with-crt
                                     type-segment-bases
                                     target
+                                    plan
                                     globals
-                                    program-index))]
-                              [else
-                                (be_data.compiler-backend-entry-for-target-with-crt
-                                  type-segment-bases
-                                  target
-                                  plan
-                                  globals
-                                  crt-entry
-                                  program-index)]))]
-                        (begin
-                          (cfg
-                            compile-profile
-                            (be_state.compiler-backend-profile-finish
-                              program-index.profile-state
-                              "compose_tail"))
-                          (Ok
-                            (if streaming?
-                              (begin
-                                (compiler-backend-assembly-stream-append-buffer!
-                                  buf
-                                  backend-state
-                                  stream
-                                  direct-tail?
-                                  target-policy.seh-unwind)
-                                (compiler-backend-assembly-stream-output stream))
-                              buf)))))]
-                  [(Err message)
-                    (begin
-                      (unsafe
-                        (in-arena
-                          (arena.from-raw-handle
-                            (be_state.compiler-backend-state-emission-arena
-                              backend-state))
-                          (compiler-backend-cold-outline-reset!)))
-                      (cfg
-                        compile-profile
-                        (be_state.compiler-backend-profile-finish
-                          program-index.profile-state
-                          "adapters"))
-                      (Err message))]))]
+                                    crt-entry
+                                    program-index)]))]
+                          (begin
+                            (cfg
+                              compile-profile
+                              (be_state.compiler-backend-profile-finish
+                                program-index.profile-state
+                                "compose_tail"))
+                            (Ok
+                              (if streaming?
+                                (begin
+                                  (compiler-backend-assembly-stream-append-buffer!
+                                    buf
+                                    backend-state
+                                    stream
+                                    direct-tail?
+                                    target-policy.seh-unwind)
+                                  (when
+                                    prune-opt-mir?
+                                    (let
+                                      [out-buf : text_buf.TextBuf
+                                        (compiler-backend-assembly-stream-output
+                                          stream)]
+                                      (with-arena
+                                        mir-prune-scratch
+                                        (let
+                                          [rendered : String
+                                            (text_buf.render out-buf)]
+                                          (mir_obj.mir-prune-optional-functions!
+                                            sink
+                                            (& rendered))))
+                                      (compiler-backend-assembly-stream-append-buffer!
+                                        (text_buf.append
+                                          (text_buf.empty)
+                                          (emit-trailers))
+                                        backend-state
+                                        stream
+                                        direct-tail?
+                                        target-policy.seh-unwind)))
+                                  (compiler-backend-assembly-stream-output
+                                    stream))
+                                (if prune-opt-mir?
+                                  (begin
+                                    (with-arena
+                                      mir-prune-scratch
+                                      (let
+                                        [rendered : String
+                                          (text_buf.render
+                                            (text_buf.clone-text-buf (& buf)))]
+                                        (mir_obj.mir-prune-optional-functions!
+                                          sink
+                                          (& rendered))))
+                                    (text_buf.append buf (emit-trailers)))
+                                  buf))))))]
+                    [(Err message)
+                      (begin
+                        (unsafe
+                          (in-arena
+                            (arena.from-raw-handle
+                              (be_state.compiler-backend-state-emission-arena
+                                backend-state))
+                            (compiler-backend-cold-outline-reset!)))
+                        (cfg
+                          compile-profile
+                          (be_state.compiler-backend-profile-finish
+                            program-index.profile-state
+                            "adapters"))
+                        (Err message))])))]
             [(Err message)
               (begin
                 (compiler-backend-cold-callees-clear!)

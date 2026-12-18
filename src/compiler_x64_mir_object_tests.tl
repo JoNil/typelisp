@@ -2541,3 +2541,146 @@ fb:
                     0xc3
                     -1)))))
           "only the jump past code stays")))))
+
+(test
+  mir-object-optional-runtime-pruning-and-abort-rows
+  (for [c (iterator.range 0 2)]
+    (let
+      [coff? : bool (= c 1)]
+      [sink (mir_obj.mir-data-sink-new coff? (not coff?))]
+      [push-fn!
+        (lambda ([name : (& str)]
+          [callee : (& str)]
+          [opt? : bool]
+          [abort-kind : i64]) : unit
+          (let
+            [b (mir_obj.mir-fn-builder-new)]
+            (set! b.optional opt?)
+            (mir_obj.mir-fn-builder-begin-block! (&mut b))
+            (when
+              (> (string.string-length callee) 0)
+              (let
+                [csid : i64
+                  (mir_obj.mir-fn-builder-intern-sym! (&mut b) callee)]
+                (mir_obj.mir-fn-builder-push-instr!
+                  (&mut b)
+                  mir_obj.mir-op-call-sym
+                  0
+                  0
+                  0
+                  0
+                  0
+                  0
+                  0
+                  csid)
+                (when
+                  (> abort-kind 0)
+                  (mir_obj.mir-fn-builder-add-abort-row!
+                    (&mut b)
+                    abort-kind
+                    4097
+                    ".L_tl_abort_path_test"
+                    "test.tl"))))
+            (mir_obj.mir-fn-builder-push-instr!
+              (&mut b)
+              mir_obj.mir-op-ret
+              0
+              0
+              0
+              0
+              0
+              0
+              0
+              0)
+            (mir_obj.mir-fn-builder-commit! sink name false false 1 (& b))))]
+      (push-fn! "root_fn" "opt_live" false 0)
+      (push-fn! "opt_live" "opt_chain" true 1)
+      (push-fn! "opt_chain" "helper_kept" true 0)
+      (push-fn! "opt_dead" "helper_dropped" true 2)
+      (push-fn! "opt_dead_panic" "helper_dropped_p" true 8)
+      (push-fn! "opt_data_live" "" true 0)
+      (push-fn! "opt_legacy_live" "" true 0)
+      (push-fn! "opt_dead_via_frag" "" true 0)
+      ;; Root static data relocation keeps `opt_data_live` alive.
+      (let
+        [du : i64 (mir_obj.mir-data-sink-begin-unit sink)]
+        [data-sec : mir_obj.MirSectionSpec (mir_obj.MirSectionSpec.Data)]
+        (mir_obj.mir-data-sink-push-label! sink "root_tbl")
+        (mir_obj.mir-data-sink-push-word-symbol! sink "opt_data_live" 0 8)
+        (mir_obj.mir-data-sink-end-unit! sink (& data-sec) 0 du))
+      (test.assert-true
+        (mir_obj.mir-data-sink-has-optional? sink.address)
+        "sink reports optional MIR functions before pruning")
+      (test.assert-i64-eq
+        (mir_obj.mir-data-sink-abort-kinds sink.address)
+        11
+        "pre-prune abort-kinds includes live + dead optional kinds")
+      (test.assert-i64-eq
+        (mir_obj.mir-data-sink-abort-count sink.address)
+        3
+        "pre-prune abort-count includes live + dead optional rows")
+      (let
+        [legacy : String
+          (str_cat.str-cat
+            "    .text\n    .globl legacy_root\nlegacy_root:\n    call opt_legacy_live\n    ret\n"
+            "# typelisp optional runtime begin\n"
+            "    .globl dead_frag\ndead_frag:\n    call opt_dead_via_frag\n    ret\n"
+            "# typelisp optional runtime end\n")]
+        (mir_obj.mir-prune-optional-functions! sink.address (& legacy))
+        (test.assert-i64-eq
+          (mir_obj.mir-data-sink-abort-kinds sink.address)
+          1
+          "pruning drops dead optional abort kinds and keeps live bounds kind")
+        (test.assert-i64-eq
+          (mir_obj.mir-data-sink-abort-count sink.address)
+          1
+          "pruning drops dead optional abort rows and keeps live row count")
+        (let
+          [syms (mir_obj.mir-data-sink-fn-syms-at sink.address)]
+          [has-kept : bool false]
+          [has-dropped : bool false]
+          (for [i (iterator.range 0 syms.len)]
+            (let
+              [s (& (array-ref syms.slots i))]
+              (when (string.eq s "helper_kept") (set! has-kept true))
+              (when
+                (or
+                  (string.eq s "helper_dropped")
+                  (string.eq s "helper_dropped_p"))
+                (set! has-dropped true))))
+          (test.assert-true
+            has-kept
+            "live optional callee symbol stays in roots")
+          (test.assert-true
+            (not has-dropped)
+            "dead optional callee symbols are excluded from roots"))
+        (let
+          [ou (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+          [names : String ""]
+          (test.assert-i64-eq
+            ou.fn-units.len
+            5
+            "exactly 5 live units survive optional pruning")
+          (for [i (iterator.range 0 ou.fn-units.len)]
+            (set!
+              names
+              (str_cat.str-cat
+                names
+                "|"
+                (string.copy (& (array-ref ou.fn-units.slots i).symbol)))))
+          (test.assert-true
+            (and
+              (string.contains (& names) "|root_fn")
+              (string.contains (& names) "|opt_live")
+              (string.contains (& names) "|opt_chain")
+              (string.contains (& names) "|opt_data_live")
+              (string.contains (& names) "|opt_legacy_live")
+              (not (string.contains (& names) "|opt_dead"))
+              (not (string.contains (& names) "|opt_dead_via_frag")))
+            "surviving optional unit set matches exact transitive closure")
+          (let
+            [obj
+              (unwrap-object (mir_obj.mir-object-unit-assemble (& ou) false))]
+            (test.assert-true
+              (> (string.string-length (& obj.bytes)) 0)
+              "pruned MirObjectUnit assembles cleanly on ELF64 and COFF64")))))))

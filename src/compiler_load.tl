@@ -48,16 +48,6 @@
 (import compiler_source_overlay as source_overlay)
 (import package_cache_core)
 
-(defmacro (compiler-load-global-shared-view [place : Expr]) : Expr
-  `(unsafe
-    (ptr-read (ptr-addr-of ,place))))
-
-(defmacro (compiler-load-global-array-element-shared-view
-  [items : Expr]
-  [index : Expr]) : Expr
-  `(unsafe
-    (ptr-read (ptr-offset (__tl_array-data ,items) ,index))))
-
 ;; CompilerProfileState slot 350 is the load lifetime ledger's exact source
 ;; payload count. The active loader session already owns an explicit interner
 ;; whose profile-metrics address names that job's storage, so this adds no
@@ -1096,10 +1086,11 @@
 ;; Per-source traversal data stays explicit without widening the hot recursive
 ;; declaration-loader call for each independently owned field.
 (defstruct CompilerLoadTraversalContext
-  (load-state CompilerLoadSessionState)
+  (:lifetimes state scan)
+  (load-state (& state CompilerLoadSessionState))
   (importer-path-id i64)
   (importer-decl-owner-id i64)
-  (importer-scan-decls ast.AstDeclList))
+  (importer-scan-decls (& scan ast.AstDeclList)))
 
 (define (compiler-load-session-state-bool-cell [value : bool]) : (__tl_dyn-array
     bool)
@@ -3590,18 +3581,21 @@
     (= left.path-id right.path-id)
     (compiler-load-cfg-key-equal? left.cfgs right.cfgs)))
 
-(define (compiler-load-cfg-key-copy [cfgs : sym_i64_env.SymI64Env]) : sym_i64_env.SymI64Env
-  (match (sym_i64_env.sym-i64-view cfgs)
+(define (compiler-load-cfg-key-copy [cfgs : (& cfgs sym_i64_env.SymI64Env)]) : sym_i64_env.SymI64Env
+  (match (sym_i64_env.sym-i64-view (deref cfgs))
     [(SymI64ViewNil) (sym_i64_env.sym-i64-empty)]
     [(SymI64ViewBind key value rest)
-      (sym_i64_env.sym-i64-bind-id (compiler-load-cfg-key-copy rest) key value)]))
+      (sym_i64_env.sym-i64-bind-id
+        (compiler-load-cfg-key-copy (& rest))
+        key
+        value)]))
 
 (define (compiler-load-program-cache-key-copy
   [key : (& key CompilerLoadProgramCacheKey)]) : CompilerLoadProgramCacheKey
   (CompilerLoadProgramCacheKey
     (clone-compiler-load-program-source-kind (& key.kind))
     key.path-id
-    (compiler-load-cfg-key-copy (deref (& key.cfgs)))))
+    (compiler-load-cfg-key-copy (& key.cfgs))))
 
 (define (compiler-load-session-state-program-cache-lookup-from
   [state : (& CompilerLoadSessionState)]
@@ -3630,7 +3624,7 @@
 (define (compiler-load-session-state-program-cache-store-at
   [state : (& CompilerLoadSessionState)]
   [key : CompilerLoadProgramCacheKey]
-  [program : ast.AstProgram]) : bool
+  [program : (& ast.AstProgram)]) : bool
   (for [index (iterator.range 0 compiler-load-program-cache-capacity)]
     (let
       [store? : bool
@@ -3643,7 +3637,9 @@
         (owned_view.compiler-owned-cell-set!
           state.program-cache
           index
-          (CompilerLoadProgramCacheFull key program))
+          (CompilerLoadProgramCacheFull
+            key
+            (owned_view.compiler-owned-reference-shared-view program)))
         (compiler-load-session-state-program-cache-note-store! state)
         (return true))))
   false)
@@ -3653,10 +3649,7 @@
   [key : CompilerLoadProgramCacheKey]
   [program : (& ast.AstProgram)]) : bool
   (compiler-load-session-state-program-cache-ensure! state)
-  (compiler-load-session-state-program-cache-store-at
-    state
-    key
-    (owned_view.compiler-owned-reference-shared-view program)))
+  (compiler-load-session-state-program-cache-store-at state key program))
 
 (define (compiler-load-program-cache-store
   [key : CompilerLoadProgramCacheKey]
@@ -5381,10 +5374,10 @@
     (compiler-load-cfg-key-equal? left.cfgs right.cfgs)))
 
 (define (compiler-load-prelude-cache-key-copy
-  [key : CompilerLoadPreludeCacheKey]) : CompilerLoadPreludeCacheKey
+  [key : (& key CompilerLoadPreludeCacheKey)]) : CompilerLoadPreludeCacheKey
   (CompilerLoadPreludeCacheKey
     (compiler-load-intern-id-seq-copy (& key.root-ids))
-    (compiler-load-cfg-key-copy key.cfgs)))
+    (compiler-load-cfg-key-copy (& key.cfgs))))
 
 (define (compiler-load-session-state-runtime-prelude-cache-lookup-from
   [state : (& CompilerLoadSessionState)]
@@ -5431,7 +5424,7 @@
           state.runtime-prelude-cache
           index
           (CompilerLoadPreludeCacheFull
-            (owned_view.compiler-owned-reference-shared-view key)
+            (compiler-load-prelude-cache-key-copy key)
             (owned_view.compiler-owned-reference-shared-view decls)
             (owned_view.compiler-owned-reference-shared-view paths)
             (owned_view.compiler-owned-reference-shared-view modules)
@@ -5497,9 +5490,7 @@
   [cfgs : sym_i64_env.SymI64Env]) : CompilerLoadPreludeCacheKey
   (compiler-load-session-state-note-configured-stdlib-roots! state stdlib-roots)
   (let
-    [effective-roots : svec.Vec
-      (compiler-load-roots-with-env
-        (owned_view.compiler-owned-reference-shared-view stdlib-roots))]
+    [effective-roots : svec.Vec (compiler-load-roots-with-env stdlib-roots)]
     [root-ids : CompilerLoadInternIdSeq
       (compiler-load-root-cache-ids-from
         effective-roots
@@ -5565,9 +5556,7 @@
   [stdlib-roots : (& svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]) : String
   (let
-    [effective-roots : svec.Vec
-      (compiler-load-roots-with-env
-        (owned_view.compiler-owned-reference-shared-view stdlib-roots))]
+    [effective-roots : svec.Vec (compiler-load-roots-with-env stdlib-roots)]
     (str_cat.str-cat
       kind
       "|roots:"
@@ -5737,15 +5726,15 @@
     next-roots))
 
 (define (compiler-load-roots-with-fallback
-  [roots : svec.Vec]
+  [roots : (& roots svec.Vec)]
   [fallback : (& str)]) : svec.Vec
-  (if (or
-    (= (string.string-length fallback) 0)
-    (svec.contains? (& roots) fallback))
-    roots
-    (compiler-load-string-vec-push-copy roots (string.copy fallback))))
+  (if (or (= (string.string-length fallback) 0) (svec.contains? roots fallback))
+    (svec.clone-vec roots)
+    (compiler-load-string-vec-push-copy
+      (svec.clone-vec roots)
+      (string.copy fallback))))
 
-(define (compiler-load-roots-with-env [roots : svec.Vec]) : svec.Vec
+(define (compiler-load-roots-with-env [roots : (& svec.Vec)]) : svec.Vec
   (compiler-load-roots-with-fallback
     roots
     (& compiler-load-active-session-state.invocation-paths.stdlib-fallback)))
@@ -5800,9 +5789,7 @@
     (if (compiler-load-stdlib-import? normalized)
       true
       (let
-        [effective-roots : svec.Vec
-          (compiler-load-roots-with-env
-            (owned_view.compiler-owned-reference-shared-view stdlib-roots))]
+        [effective-roots : svec.Vec (compiler-load-roots-with-env stdlib-roots)]
         (compiler-load-path-under-roots-from?
           normalized
           (& effective-roots)
@@ -5868,9 +5855,7 @@
     roots)
   (compiler-load-resolve-stdlib-root-raw
     suffix
-    (&
-      (compiler-load-roots-with-env
-        (owned_view.compiler-owned-reference-shared-view roots)))))
+    (& (compiler-load-roots-with-env roots))))
 
 (define (compiler-load-embedded-stdlib-source [suffix : String]) : ces.CompilerEmbeddedStdlibSource
   (if (compiler-load-safe-relative? suffix)
@@ -7953,10 +7938,7 @@
           ;; Preserve the existing LZSS declaration-origin policy.
           [(LzssString) (ast.ast-decl-list-prepend-builder expanded decls)]
           [_
-            (compiler-load-decl-list-prepend-from-source
-              (& expanded)
-              source
-              decls)])
+            (compiler-load-decl-list-prepend-from-source expanded source decls)])
         (ast.ast-decl-path-list-prepend-builder-with-owner-and-provenance-id
           importer-path
           owner-id
@@ -7967,17 +7949,14 @@
     [(Err diagnostic) (Err diagnostic)]))
 
 (define (compiler-load-decl-list-prepend-from-source
-  [head : (& ast.AstDecl)]
+  [head : ast.AstDecl]
   [source : (& ast.AstDeclList)]
   [rest : ast.AstDeclList]) : ast.AstDeclList
   (let
     [rest-key : i64 (parser.compiler-parse-decl-list-storage-key (& rest))]
     [rest-offset : i64 rest.offset]
     [rest-len : i64 rest.len]
-    [out : ast.AstDeclList
-      (ast.ast-decl-list-prepend-builder
-        (owned_view.compiler-owned-reference-shared-view head)
-        rest)]
+    [out : ast.AstDeclList (ast.ast-decl-list-prepend-builder head rest)]
     [same-storage : bool
       (= rest-key (parser.compiler-parse-decl-list-storage-key (& out)))]
     ;; Normal source aliases are cheap and may carry a semantic sidecar even
@@ -8378,7 +8357,7 @@
               cfgs)])])))
 
 (define (compiler-load-stdlib-prelude-source-with-roots-cfg-with-pools
-  [load-state : CompilerLoadSessionState]
+  [load-state : (& CompilerLoadSessionState)]
   [path : (& str)]
   [source : (& str)]
   [seen : sym_i64_env.SymI64Env]
@@ -8396,29 +8375,27 @@
     pools))
 
 (define (compiler-load-stdlib-prelude-file-with-roots-cfg-with-pools
-  [load-state : CompilerLoadSessionState]
+  [load-state : (& CompilerLoadSessionState)]
   [path : (& str)]
   [seen : sym_i64_env.SymI64Env]
   [stdlib-roots : (& svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]
   [pools : ast.AstNodePoolContext]) : ResultCompilerLoadWithPaths
   (compiler-load-session-state-note-configured-stdlib-roots!
-    (& load-state)
+    load-state
     stdlib-roots)
   (compiler-load-session-state-note-configured-stdlib-roots!
     (& (compiler-load-serial-test-session-state))
     stdlib-roots)
   (when
-    (compiler-load-session-state-tli-active? (& load-state))
+    (compiler-load-session-state-tli-active? load-state)
     (let
       [mod-name : String (compiler-load-canonical-module-id-from-path path)]
       (when
-        (compiler-load-session-state-tli-has-module?
-          (& load-state)
-          (& mod-name))
+        (compiler-load-session-state-tli-has-module? load-state (& mod-name))
         (return
           (compiler-load-session-state-tli-hydrate-module!
-            (& load-state)
+            load-state
             (& mod-name)
             seen
             stdlib-roots
@@ -8431,13 +8408,13 @@
       stdlib-roots)
       [(RootFound source-path)
         (compiler-load-session-state-note-embedded-equivalent-if-matching!
-          (& load-state)
+          load-state
           suffix
           (& (string.copy source-path)))
         (let
           [text : String
             (match (compiler-load-session-state-try-read-source-text
-              (& load-state)
+              load-state
               (& source-path))
               [(OkIoString value) value]
               [(ErrIoString _)
@@ -8466,7 +8443,7 @@
               (& (string.copy path))
               true)
             (compiler-load-session-state-note-embedded-stdlib-source!
-              (& load-state))
+              load-state)
             (compiler-load-stamp-result-provenance
               (compiler-load-stdlib-prelude-source-with-roots-cfg-with-pools
                 load-state
@@ -8482,7 +8459,7 @@
             (cfg
               test
               (compiler-load-session-state-note-stdlib-root!
-                (& load-state)
+                load-state
                 "stdlib"))
             (compiler-load-file-with-paths-and-roots-cfg-with-pools
               load-state
@@ -8541,7 +8518,7 @@
       cfgs)))
 
 (define (compiler-load-core-macro-prelude-with-roots-cfg-with-pools
-  [load-state : CompilerLoadSessionState]
+  [load-state : (& CompilerLoadSessionState)]
   [seen : sym_i64_env.SymI64Env]
   [stdlib-roots : (& svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]
@@ -8558,22 +8535,22 @@
 ;; The executable prefix is one ordered runtime/macro load. Driver and
 ;; in-memory source jobs must use the same paths, cfgs and module columns.
 (define (compiler-load-executable-prelude
-  [load-state : CompilerLoadSessionState]
-  [stdlib-roots : svec.Vec]
+  [load-state : (& CompilerLoadSessionState)]
+  [stdlib-roots : (& svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]
   [pools : ast.AstNodePoolContext]) : ResultCompilerLoadWithPaths
   (match (compiler-load-stdlib-prelude-file-with-roots-cfg-with-pools
-    (owned_view.compiler-owned-shared-view load-state)
+    load-state
     (& compiler-load-runtime-prelude-path)
     (sym_i64_env.sym-i64-empty)
-    (& stdlib-roots)
+    stdlib-roots
     cfgs
     pools)
     [(Ok runtime-decls runtime-paths runtime-modules runtime-seen)
       (match (compiler-load-core-macro-prelude-with-roots-cfg-with-pools
         load-state
         runtime-seen
-        (& stdlib-roots)
+        stdlib-roots
         cfgs
         pools)
         [(Ok macro-decls macro-paths macro-modules macro-seen)
@@ -10024,15 +10001,12 @@
     (let
       [payload-owner : i64
         (compiler-load-session-state-surface-summary-owner-arena-ensure! state)]
-      [copy-into-owner? : bool (not (= (arena.tl_arena_current) payload-owner))]
       (in-arena
         (unsafe
           (arena.from-raw-handle payload-owner))
         (let
           [owned : CompilerLoadSurfaceSummary
-            (if copy-into-owner?
-              (clone-compiler-load-surface-summary summary)
-              (owned_view.compiler-owned-reference-shared-view summary))]
+            (clone-compiler-load-surface-summary summary)]
           (owned_view.compiler-owned-cell-set!
             state.surface-summaries
             0
@@ -13574,10 +13548,9 @@
   (match alias
     [(Some _)
       (compiler-load-decl-list-prepend-from-source
-        (&
-          (Import
-            (ast.ast-decl-meta-runtime-with-aggregate-markers 0)
-            (Spec kind import-path expected-module alias (box span))))
+        (Import
+          (ast.ast-decl-meta-runtime-with-aggregate-markers 0)
+          (Spec kind import-path expected-module alias (box span)))
         source
         rest)]
     [(No) rest]))
@@ -13709,7 +13682,7 @@
 ;; as the fail-safe if `compiler-load-decl-ordinary?` ever drifts from the arms
 ;; above it.
 (define (compiler-load-decls-with-module-and-roots-cfg-root-with-pools-at-special-head
-  [traversal : CompilerLoadTraversalContext]
+  [traversal : (CompilerLoadTraversalContext state scan)]
   [decls : (& ast.AstDeclList)]
   [importer-path : String]
   [importer-module : String]
@@ -13771,7 +13744,7 @@
                   pools)
                   [(Ok body-decls body-paths body-modules body-seen)
                     (match (compiler-load-decls-with-module-and-roots-cfg-root-with-pools
-                      (ast.ast-place-shared-view traversal)
+                      traversal
                       rest
                       (string.copy importer-path)
                       importer-module
@@ -13831,7 +13804,7 @@
                 [(Ok rest-decls rest-paths rest-modules rest-seen)
                   (Ok
                     (compiler-load-decl-list-prepend-from-source
-                      (& decl)
+                      decl
                       decls
                       rest-decls)
                     (ast.ast-decl-path-list-prepend-builder-with-owner-and-provenance-id
@@ -13868,7 +13841,7 @@
                     [resolved-id : i64 (compiler-load-source-path-id resolved)]
                     [tli-hit : bool
                       (compiler-load-session-state-tli-has-module?
-                        (& traversal.load-state)
+                        traversal.load-state
                         (& import-path))]
                     ;; Skipping an already loaded module saves nothing.
                     [preload-candidate : bool
@@ -13879,16 +13852,16 @@
                             seen
                             expected-module))
                         (compiler-load-session-state-lazy-import-preload-candidate?
-                          (& traversal.load-state)
+                          traversal.load-state
                           (& (string.copy importer-path))
                           kind
                           alias))]
                     [preload-demand : CompilerLoadLazyAliasDemand
                       (compiler-load-session-state-lazy-import-preload-demand
-                        (& traversal.load-state)
+                        traversal.load-state
                         preload-candidate
                         alias
-                        (& traversal.importer-scan-decls)
+                        traversal.importer-scan-decls
                         pools)]
                     [preload-summary-needed : bool
                       (and
@@ -13898,7 +13871,7 @@
                     [_preload-summary : unit
                       (if preload-summary-needed
                         (compiler-load-lazy-import-preload-summary-with-state-and-pools
-                          (& traversal.load-state)
+                          traversal.load-state
                           (& (string.copy resolved))
                           resolved-id
                           stdlib-roots
@@ -13910,23 +13883,23 @@
                     [preload-skip : bool
                       (if preload-summary-needed
                         (compiler-load-lazy-import-skip-with-state?
-                          (& traversal.load-state)
+                          traversal.load-state
                           (& (string.copy importer-path))
                           kind
                           (& (string.copy resolved))
                           resolved-id
                           expected-module
                           alias
-                          (& traversal.importer-scan-decls)
+                          traversal.importer-scan-decls
                           pools
                           preload-demand
                           stdlib-roots)
                         false)]
                     [partial-mark : i64
                       (compiler-load-session-state-partial-count
-                        (& traversal.load-state))]
+                        traversal.load-state)]
                     (match (compiler-load-session-state-partial-imported-here
-                      (& traversal.load-state)
+                      traversal.load-state
                       partial-mark
                       (& importer-path)
                       span
@@ -13938,14 +13911,14 @@
                           seen)
                         (if tli-hit
                           (compiler-load-session-state-tli-hydrate-module!
-                            (& traversal.load-state)
+                            traversal.load-state
                             (& import-path)
                             seen
                             stdlib-roots
                             cfgs
                             pools)
                           (compiler-load-file-with-paths-and-roots-expect-cfg-root-import-with-state-and-pools
-                            (& traversal.load-state)
+                            traversal.load-state
                             (& (string.copy resolved))
                             resolved-id
                             seen
@@ -13973,7 +13946,7 @@
                             (if tli-hit
                               expected-module
                               (compiler-load-after-import-expected-module
-                                (& traversal.load-state)
+                                traversal.load-state
                                 resolved-id
                                 kind
                                 expected-module
@@ -13992,7 +13965,7 @@
                                 ;; A failed import may have dropped it.
                                 (>
                                   (compiler-load-session-state-partial-count
-                                    (& traversal.load-state))
+                                    traversal.load-state)
                                   0)))
                             (return
                               (Err
@@ -14006,10 +13979,9 @@
                                         import-path
                                         kind)))))))
                           (match (compiler-load-decls-with-module-and-roots-cfg-root-with-pools
-                            (ast.ast-place-shared-view traversal)
+                            traversal
                             rest
-                            (owned_view.compiler-owned-shared-view
-                              importer-path)
+                            (string.copy (& importer-path))
                             importer-module
                             importer-module-id
                             importer-source-module
@@ -14025,7 +13997,7 @@
                                   validated-module]
                                 [after-import-alias : ast.AstMaybeImportAlias
                                   (compiler-load-after-import-alias
-                                    (& traversal.load-state)
+                                    traversal.load-state
                                     resolved-id
                                     kind
                                     expected-module
@@ -14034,7 +14006,7 @@
                                 (if lazy-skip
                                   (begin
                                     (compiler-load-session-state-lazy-import-record-skip!
-                                      (& traversal.load-state))
+                                      traversal.load-state)
                                     (Ok
                                       (compiler-load-decls-after-import
                                         kind
@@ -14103,7 +14075,7 @@
                             [(Err diag) (Err diag)]))]
                       [(Err diag)
                         (if (compiler-load-session-state-partial-report-missing-import?
-                          (& traversal.load-state)
+                          traversal.load-state
                           tli-hit
                           (& importer-path)
                           (ast.clone-ast-source-span span)
@@ -14154,7 +14126,7 @@
                         (& (cdiag.CompilerDiagnosticSomeString "imported here")))))]
                 [(Err message)
                   (compiler-load-session-state-partial-report-import!
-                    (& traversal.load-state)
+                    traversal.load-state
                     (& importer-path)
                     (ast.clone-ast-source-span span)
                     ImportResolution
@@ -14227,7 +14199,7 @@
               [(Ok rest-decls rest-paths rest-modules rest-seen)
                 (Ok
                   (compiler-load-decl-list-prepend-from-source
-                    (& decl)
+                    decl
                     decls
                     rest-decls)
                   (ast.ast-decl-path-list-prepend-builder-with-owner-and-provenance-id
@@ -14256,7 +14228,7 @@
 ;; only until its origin is recorded. Saving shallow cursor copies across
 ;; updates can attribute every declaration to the next slot.
 (define (compiler-load-decls-with-module-and-roots-cfg-root-with-pools
-  [traversal : CompilerLoadTraversalContext]
+  [traversal : (CompilerLoadTraversalContext state scan)]
   [decls : ast.AstDeclList]
   [importer-path : String]
   [importer-module : String]
@@ -14315,7 +14287,8 @@
                 (set!
                   out-decls
                   (compiler-load-decl-list-prepend-from-source
-                    (ast.ast-decl-list-ref-borrowed (& decls) 0)
+                    (owned_view.compiler-owned-reference-shared-view
+                      (ast.ast-decl-list-ref-borrowed (& decls) 0))
                     (& decls)
                     out-decls))
                 (set!
@@ -14452,6 +14425,8 @@
                 decls
                 (& source-module)
                 source-module-id)]
+            [scan-decls : ast.AstDeclList
+              (compiler-load-importer-scan-decls (& load-decls))]
             (compiler-load-entry-projection! load-state (& load-decls))
             (match identity
               [(Ok module-id module-name-id)
@@ -14499,11 +14474,10 @@
                                 (& load-decls))))
                           (compiler-load-decls-with-module-and-roots-cfg-root-with-pools
                             (CompilerLoadTraversalContext
-                              (owned_view.compiler-owned-reference-shared-view
-                                load-state)
+                              load-state
                               source-path-id
                               parse-identity.decl-owner-id
-                              (compiler-load-importer-scan-decls (& load-decls)))
+                              (& scan-decls))
                             load-decls
                             (string.copy source-path)
                             (string.copy module-id)
@@ -15224,7 +15198,7 @@
       parse-identity)))
 
 (define (compiler-load-source-with-paths-and-roots-expect-cfg-with-pools
-  [load-state : CompilerLoadSessionState]
+  [load-state : (& CompilerLoadSessionState)]
   [path : (& str)]
   [source : (& str)]
   [seen : sym_i64_env.SymI64Env]
@@ -15326,7 +15300,7 @@
     [(Err diag) (Err diag)]))
 
 (define (compiler-load-file-with-paths-and-roots-cfg-with-pools
-  [load-state : CompilerLoadSessionState]
+  [load-state : (& CompilerLoadSessionState)]
   [path : (& path str)]
   [seen : sym_i64_env.SymI64Env]
   [stdlib-roots : (& svec.Vec)]
@@ -15383,7 +15357,7 @@
     cfgs))
 
 (define (compiler-load-file-with-paths-and-roots-expect-cfg-with-pools
-  [load-state : CompilerLoadSessionState]
+  [load-state : (& CompilerLoadSessionState)]
   [path : (& path str)]
   [seen : sym_i64_env.SymI64Env]
   [stdlib-roots : (& svec.Vec)]
@@ -15417,7 +15391,7 @@
     true))
 
 (define (compiler-load-file-with-paths-and-roots-expect-cfg-root-with-pools
-  [load-state : CompilerLoadSessionState]
+  [load-state : (& CompilerLoadSessionState)]
   [path : (& str)]
   [seen : sym_i64_env.SymI64Env]
   [stdlib-roots : (& svec.Vec)]
@@ -15426,7 +15400,7 @@
   [cfgs : sym_i64_env.SymI64Env]
   [pools : ast.AstNodePoolContext]) : ResultCompilerLoadWithPaths
   (compiler-load-file-with-paths-and-roots-expect-cfg-root-cache-current-with-pools
-    (& load-state)
+    load-state
     path
     seen
     stdlib-roots
@@ -16168,9 +16142,7 @@
   (compiler-load-stdlib-owned-path-at
     (& compiler-load-active-session-state.invocation-paths.cwd)
     path
-    (&
-      (compiler-load-roots-with-env
-        (owned_view.compiler-owned-reference-shared-view stdlib-roots)))))
+    (& (compiler-load-roots-with-env stdlib-roots))))
 
 ;: The dotted module of a stdlib source PATH under a configured stdlib root,
 ;: whatever its spelling, or "" for any other path.
@@ -16900,7 +16872,7 @@
                 [(Ok rest-decls rest-paths rest-modules rest-seen)
                   (Ok
                     (compiler-load-decl-list-prepend-from-source
-                      (& decl)
+                      decl
                       decls
                       rest-decls)
                     (ast.ast-decl-path-list-prepend-builder-with-owner-id
@@ -17147,8 +17119,7 @@
                           (match (compiler-load-package-decls-with-module-and-roots
                             (& rest)
                             importer-scan-decls
-                            (owned_view.compiler-owned-shared-view
-                              importer-path)
+                            (string.copy (& importer-path))
                             importer-path-id
                             importer-module
                             importer-module-id
@@ -17363,7 +17334,7 @@
               [(Ok rest-decls rest-paths rest-modules rest-seen)
                 (Ok
                   (compiler-load-decl-list-prepend-from-source
-                    (& decl)
+                    decl
                     decls
                     rest-decls)
                   (ast.ast-decl-path-list-prepend-builder-with-owner-id

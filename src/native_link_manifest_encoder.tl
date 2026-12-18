@@ -82,8 +82,10 @@
       (import native_link_manifest_encoder)
       (import stdlib.serialize)
       ,declarations
-      (define (encode-ref [value : (& value ,T)]) : native_link_manifest_wire.Value
+      (define (encode-ref [value : (& value ,T)])
+        (:cold) : native_link_manifest_wire.Value
         (native_link_manifest_wire.object-finish
           (stdlib.serialize.encode-fields native_link_manifest_wire ,T 0 value)))
-      (define (encode [value : ,T]) : native_link_manifest_wire.Value
+      (define (encode [value : ,T])
+        (:cold) : native_link_manifest_wire.Value
         (encode-ref (& value))))))

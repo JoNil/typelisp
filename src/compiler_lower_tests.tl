@@ -27,7 +27,6 @@
 (import stdlib.test)
 (import stdlib.io)
 (import stdlib.arena)
-(import compiler_owned_view as owned_view)
 (import compiler_pointer_proof_input as proof)
 (import (vector.vector proof.PointerProofRef core) as proof_refs)
 (import compiler_tli_types as tli)
@@ -515,24 +514,24 @@
 
 (define (lower-test-opt-loop-preheaders-function
   [func : (& ir.CompilerIrFunction)]) : ir.CompilerIrFunction
-  (match (owned_view.compiler-owned-reference-shared-view func)
+  (match func
     [(Function _ _ _ _ blocks _ _)
       (match (optimize.opt-loop-preheaders-run
-        (optimize.opt-cfg-context-build blocks)
+        (optimize.opt-cfg-context-build-borrowed blocks)
         false
         false
-        (owned_view.compiler-owned-reference-shared-view func))
+        (ir.clone-compiler-ir-function func))
         [(Result next _) next])]))
 
 (define (lower-test-opt-licm-function
   [type-segment-bases : i64]
   [func : (& ir.CompilerIrFunction)]) : ir.CompilerIrFunction
-  (match (owned_view.compiler-owned-reference-shared-view func)
+  (match func
     [(Function _ _ _ frame blocks _ _)
-      (optimize.opt-function-addr-taken-install! frame (& blocks))
+      (optimize.opt-function-addr-taken-install! frame blocks)
       (match (optimize.opt-licm-function-with-context-result-and-direct-call-clean
         type-segment-bases
-        (& (optimize.opt-cfg-context-build blocks))
+        (& (optimize.opt-cfg-context-build-borrowed blocks))
         false
         (& (optimize.opt-sym-map-empty))
         (& (optimize.opt-sym-map-empty))
@@ -1439,10 +1438,7 @@
         (lower.lower-compiler-source "(define (main) : i64 0)")]
       [generation-after : i64 (ci.intern-generation)]
       [_restore : unit
-        (let
-          [state
-            (load.compiler-load-session-state-shared-view (& previous-state))]
-          (load.compiler-load-session-state-use! state))]
+        (load.compiler-load-session-state-use! (& previous-state))]
       (and
         (load.compiler-load-session-state-standalone-reset-safe?
           (& previous-state))
@@ -1684,7 +1680,7 @@
     [expr-id : i64
       (ast.ast-expr-push-with-source-span
         pools
-        (Literal (ast.AstLiteral.Int 0 "0"))
+        (Literal (ast.ast-lit-int-from-text 0 "0"))
         outer)]
     [messages : (Array String 2)
       (array
@@ -7233,34 +7229,44 @@
 (define (compiler-lower-generated-paths-preserved-ok?) : bool
   (match (parser.parse-ast-source (& (compiler-lower-generated-path-source)))
     [(Ok program)
-      (match (owned_view.compiler-owned-shared-view program)
+      (match program
         [(Program decls-box)
           (let
-            [decls : ast.AstDeclList
-              (ast.ast-decl-list-box-shared-view decls-box)]
             [args : ast.AstExprList (ast.ast-expr-list-new)]
             (ast.ast-expr-list-push
               (&mut args)
               (ast.ast-node-push
                 (Literal (ast.ast-lit-generated-string "same"))))
-            (set!
-              (array-ref decls.slots decls.offset)
-              (ast.ast-decl-comptime-decl-with-meta
-                (Some
-                  "point-family"
-                  "Point"
-                  (ast.clone-ast-expr-list (& args))
-                  "")
-                (ast.ast-decl-list-get (& decls) 0 (ast.ast-decl-fallback))))
-            (set!
-              (array-ref decls.slots (+ decls.offset 1))
-              (ast.ast-decl-comptime-decl-with-meta
-                (Some "point-family" "Point" args "")
-                (ast.ast-decl-list-get (& decls) 1 (ast.ast-decl-fallback))))
+            (let
+              [offset : i64 (__tl-box-place decls-box).offset]
+              [decl-0 : ast.AstDecl
+                (ast.ast-decl-list-get
+                  (& (__tl-box-place decls-box))
+                  0
+                  (ast.ast-decl-fallback))]
+              [decl-1 : ast.AstDecl
+                (ast.ast-decl-list-get
+                  (& (__tl-box-place decls-box))
+                  1
+                  (ast.ast-decl-fallback))]
+              (set!
+                (array-ref (__tl-box-place decls-box).slots offset)
+                (ast.ast-decl-comptime-decl-with-meta
+                  (Some
+                    "point-family"
+                    "Point"
+                    (ast.clone-ast-expr-list (& args))
+                    "")
+                  decl-0))
+              (set!
+                (array-ref (__tl-box-place decls-box).slots (+ offset 1))
+                (ast.ast-decl-comptime-decl-with-meta
+                  (Some "point-family" "Point" args "")
+                  decl-1)))
             (match (lower-test-functions
               (lower-compiler-program-with-decl-paths
                 "app.tl"
-                program
+                (ast.AstProgram.Program decls-box)
                 (compiler-lower-generated-paths)))
               [(Some functions)
                 (and
@@ -9046,7 +9052,7 @@
 
 (define (compiler-lower-make-array-uninit-shape-ok?) : bool
   (and
-    (= (comptime (size-of (type ast.AstExpr))) 40)
+    (= (comptime (size-of (type ast.AstExpr))) 32)
     (= (comptime (size-of (type ir.CompilerIrInstr))) 64)
     (match (lower.lower-compiler-source
       (compiler-lower-make-array-uninit-source))
@@ -12480,8 +12486,9 @@
     [source-b : ci.InternSourceNameSessionHandle
       (ci.intern-source-name-session-handle-from-state (& intern-b))]
     [lower-a : lower.CompilerLowerState
-      (lower.compiler-lower-state-new-with-intern-state
-        (owned_view.compiler-owned-shared-view intern-a))]
+      (lower.compiler-lower-state-new-with-intern-state intern-a)]
+    [intern-a-box : (Box ci.InternCompatState)
+      (lower.compiler-lower-state-interns-box lower-a)]
     [structural-a : cis.InternStructuralKey
       (cis.intern-structural-session-composite-pair-key
         (lower.compiler-lower-state-structural-session lower-a)
@@ -12523,10 +12530,12 @@
       (ast.ast-node-pool-context-install! pools-b))
     (let
       [stripped-a : i64
-        (lower.lower-imported-spmd-ir-symbol (&mut intern-a) item-a)]
+        (lower.lower-imported-spmd-ir-symbol
+          (&mut (__tl-box-place intern-a-box))
+          item-a)]
       [diagnostic-line : i64
         (match (lower.lower-imported-spmd-select
-          (& intern-a)
+          (& (__tl-box-place intern-a-box))
           pools-a
           (ci.intern-id-from-renderable name-a)
           (& empty-callables)
@@ -12556,7 +12565,9 @@
             (ci.intern-source-name-session-handle-qualified? source-b name-b))
           (not (ci.intern-source-name-session-handle-dotted? source-b name-b))
           (string.eq
-            (ci.intern-compat-state-str (& intern-a) stripped-a)
+            (ci.intern-compat-state-str
+              (& (__tl-box-place intern-a-box))
+              stripped-a)
             "owner_a")
           (string.eq
             (lower.compiler-lower-state-name-text lower-a name-a)
@@ -12581,7 +12592,8 @@
     (ast.ast-node-pool-context-destroy-storage! pools-b)
     (unsafe
       (arena.tl_arena_destroy
-        (ci.intern-compat-state-persistent-arena (& intern-a)))
+        (ci.intern-compat-state-persistent-arena
+          (& (__tl-box-place intern-a-box))))
       (arena.tl_arena_destroy
         (ci.intern-compat-state-persistent-arena (& intern-b)))
       (arena.tl_arena_destroy
@@ -12622,39 +12634,74 @@
     [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
     [origin : i64
       (ast.ast-node-pool-context-expr-push pools (Literal (ast.ast-lit-int 0)))]
-    (ast.ast-imported-spmd-specialization-list-push
-      (&mut specializations)
-      (ast.AstImportedSpmdSpecialization
-        (lower-test-renderable-name-id-with-state (&mut interns) "spmd-call-v1")
-        (lower-test-renderable-name-id-with-state (&mut interns) "scalar")
-        1
-        (lower-test-renderable-name-id-with-state (&mut interns) "v")
-        (lower-test-renderable-name-id-with-state (&mut interns) "v")
-        0
+    (let
+      [spec-abi : ci.InternId
+        (lower-test-renderable-name-id-with-state (&mut interns) "spmd-call-v1")]
+      [spec-isa : ci.InternId
+        (lower-test-renderable-name-id-with-state (&mut interns) "scalar")]
+      [spec-arg : ci.InternId
+        (lower-test-renderable-name-id-with-state (&mut interns) "v")]
+      [spec-ret : ci.InternId
+        (lower-test-renderable-name-id-with-state (&mut interns) "v")]
+      [spec-sym : ci.InternId
         (lower-test-renderable-name-id-with-state
           (&mut interns)
-          "_tl___fixture_helper_scalar")))
-    (ast.ast-imported-spmd-callable-list-push
-      (&mut callables)
-      (ast.AstImportedSpmdCallable
-        (lower-test-renderable-name-id-with-state
-          (&mut interns)
-          (string.copy signature))
-        (owned_view.compiler-owned-shared-view specializations)))
-    (ast.ast-imported-spmd-callable-list-push
-      (&mut duplicate-callables)
-      (ast.AstImportedSpmdCallable
-        (lower-test-renderable-name-id-with-state
-          (&mut interns)
-          (string.copy signature))
-        (owned_view.compiler-owned-shared-view specializations)))
-    (ast.ast-imported-spmd-callable-list-push
-      (&mut duplicate-callables)
-      (ast.AstImportedSpmdCallable
-        (lower-test-renderable-name-id-with-state
-          (&mut interns)
-          (string.copy signature))
-        specializations))
+          "_tl___fixture_helper_scalar")]
+      [dup-specializations-1 : ast.AstImportedSpmdSpecializationList
+        (ast.ast-imported-spmd-specialization-list-new)]
+      [dup-specializations-2 : ast.AstImportedSpmdSpecializationList
+        (ast.ast-imported-spmd-specialization-list-new)]
+      (ast.ast-imported-spmd-specialization-list-push
+        (&mut specializations)
+        (ast.AstImportedSpmdSpecialization
+          spec-abi
+          spec-isa
+          1
+          spec-arg
+          spec-ret
+          0
+          spec-sym))
+      (ast.ast-imported-spmd-specialization-list-push
+        (&mut dup-specializations-1)
+        (ast.AstImportedSpmdSpecialization
+          spec-abi
+          spec-isa
+          1
+          spec-arg
+          spec-ret
+          0
+          spec-sym))
+      (ast.ast-imported-spmd-specialization-list-push
+        (&mut dup-specializations-2)
+        (ast.AstImportedSpmdSpecialization
+          spec-abi
+          spec-isa
+          1
+          spec-arg
+          spec-ret
+          0
+          spec-sym))
+      (ast.ast-imported-spmd-callable-list-push
+        (&mut callables)
+        (ast.AstImportedSpmdCallable
+          (lower-test-renderable-name-id-with-state
+            (&mut interns)
+            (string.copy signature))
+          specializations))
+      (ast.ast-imported-spmd-callable-list-push
+        (&mut duplicate-callables)
+        (ast.AstImportedSpmdCallable
+          (lower-test-renderable-name-id-with-state
+            (&mut interns)
+            (string.copy signature))
+          dup-specializations-1))
+      (ast.ast-imported-spmd-callable-list-push
+        (&mut duplicate-callables)
+        (ast.AstImportedSpmdCallable
+          (lower-test-renderable-name-id-with-state
+            (&mut interns)
+            (string.copy signature))
+          dup-specializations-2)))
     (ast.ast-imported-spmd-specialization-list-push
       (&mut unsupported-specializations)
       (ast.AstImportedSpmdSpecialization
@@ -15185,19 +15232,19 @@
         source-id
         child-logical-id
         child-symbol-id
-        (lower.lower-global-shared-view base))]
+        (lower.lower-name-env-copy-active (& base)))]
     [sibling : lower.LowerNameEnv
       (lower.lower-name-env-bind-logical-symbol-id
         sibling-id
         sibling-id
         sibling-symbol-id
-        (lower.lower-global-shared-view base))]
+        (lower.lower-name-env-copy-active (& base)))]
     [grown : lower.LowerNameEnv
       (lower.lower-name-env-bind-logical-symbol-id
         source-id
         child-logical-id
         grown-symbol-id
-        (lower.lower-global-shared-view child))]
+        (lower.lower-name-env-copy-active (& child)))]
     [_grow : unit
       (for [grow-index (iterator.range 1 16)]
         (set!
@@ -15207,14 +15254,13 @@
             child-logical-id
             grown-symbol-id
             grown)))]
-    [copied : lower.LowerNameEnv
-      (lower.lower-name-env-copy-active (lower.lower-global-shared-view child))]
+    [copied : lower.LowerNameEnv (lower.lower-name-env-copy-active (& child))]
     [copy-branch : lower.LowerNameEnv
       (lower.lower-name-env-bind-logical-symbol-id
         source-id
         source-id
         copy-branch-symbol-id
-        (lower.lower-global-shared-view copied))]
+        (lower.lower-name-env-copy-active (& copied)))]
     [right : lower.LowerNameEnv
       (lower.lower-name-env-bind-logical-symbol-id
         alias-id
@@ -15232,15 +15278,15 @@
           left-old-symbol-id
           Nil))]
     [appended : lower.LowerNameEnv
-      (lower.lower-name-env-append left (lower.lower-global-shared-view right))]
+      (lower.lower-name-env-append
+        left
+        (lower.lower-name-env-copy-active (& right)))]
     [previous-global : lower.LowerNameCache
       (lower.compiler-lower-state-active-global-name-cache lower-state)]
     [_set-global : unit
       (lower.compiler-lower-state-set-active-global-name-cache!
         lower-state
-        (lower.lower-name-cache-from-env
-          lower-state
-          (lower.lower-global-shared-view base)))]
+        (lower.lower-name-cache-from-env-ref lower-state (& base)))]
     [overlay : lower.LowerNameCache
       (lower.lower-name-cache-overlay
         lower-state
@@ -15413,7 +15459,7 @@
       [positive : lower.LowerNameEnv
         (lower.lower-name-env-add-import-alias-binding-symbol-id
           state
-          (lower.lower-global-shared-view names)
+          (lower.lower-name-env-copy-active (& names))
           ""
           ""
           source-id
@@ -15600,17 +15646,20 @@
   [tree : ast.AstExpr]
   [when-id : i64]
   [unless-id : i64]) : bool
-  (=
-    (tc_core.tc-expr-uses-free-source-id?
-      session
-      expr-bases
-      (ast.ast-global-shared-view tree)
-      when-id
-      unless-id
-      Nil)
-    (or
-      (tc_core.tc-expr-uses-free-name? expr-bases (& tree) "when" Nil)
-      (tc_core.tc-expr-uses-free-name? expr-bases tree "unless" Nil))))
+  (let
+    [by-name? : bool
+      (or
+        (tc_core.tc-expr-uses-free-name? expr-bases (& tree) "when" Nil)
+        (tc_core.tc-expr-uses-free-name? expr-bases (& tree) "unless" Nil))]
+    (=
+      (tc_core.tc-expr-uses-free-source-id?
+        session
+        expr-bases
+        tree
+        when-id
+        unless-id
+        Nil)
+      by-name?)))
 
 (define (compiler-lower-compat-prescan-test-let
   [binder-id : i64]
@@ -16090,8 +16139,9 @@
       [pools-b : ast.AstNodePoolContext
         (ast.ast-node-pool-context-new-with-capacities 8 1)]
       [lower-a : lower.CompilerLowerState
-        (lower.compiler-lower-state-new-with-intern-state
-          (owned_view.compiler-owned-shared-view intern-a))]
+        (lower.compiler-lower-state-new-with-intern-state intern-a)]
+      [intern-a-box : (Box ci.InternCompatState)
+        (lower.compiler-lower-state-interns-box lower-a)]
       [generated-b-before : i64 (intern-compat-state-generated-count intern-b)]
       [expr-b-before : i64 (ast.ast-node-pool-context-expr-len pools-b)]
       [ok : bool false]
@@ -16110,7 +16160,7 @@
         [payload-again-a : i64 (lower.lower-enum-cleanup-payload-id lower-a 0)]
         [qualified-a : i64
           (ci.intern-compat-state-generated-canonical-qualified-name
-            (&mut intern-a)
+            (&mut (__tl-box-place intern-a-box))
             "owner-a/cleanup-a"
             module-a
             cleanup-a)]
@@ -16129,25 +16179,39 @@
           (and
             (=
               (ci.intern-compat-state-table-id (& lower-a-interns))
-              (ci.intern-compat-state-table-id intern-a))
+              (ci.intern-compat-state-table-id
+                (& (__tl-box-place intern-a-box))))
             (= param-a param-again-a)
             (= payload-a payload-again-a)
-            (= (intern-compat-state-generated-count intern-a) 3)
+            (=
+              (intern-compat-state-generated-count
+                (& (__tl-box-place intern-a-box)))
+              3)
             (= (intern-compat-state-generated-count intern-b) generated-b-after)
             (= generated-b-after (+ generated-b-before 1))
             (= (ci.intern-generated-count) generated-b-after)
             (string.eq
-              (ci.intern-compat-state-str intern-a param-a)
+              (ci.intern-compat-state-str
+                (& (__tl-box-place intern-a-box))
+                param-a)
               "__tl_cleanup_value")
             (string.eq
-              (ci.intern-compat-state-str intern-a payload-a)
+              (ci.intern-compat-state-str
+                (& (__tl-box-place intern-a-box))
+                payload-a)
               "__tl_cleanup_payload_0")
-            (ci.intern-compat-state-qualified? intern-a qualified-a)
+            (ci.intern-compat-state-qualified?
+              (& (__tl-box-place intern-a-box))
+              qualified-a)
             (=
-              (ci.intern-compat-state-qualified-module-id intern-a qualified-a)
+              (ci.intern-compat-state-qualified-module-id
+                (& (__tl-box-place intern-a-box))
+                qualified-a)
               module-a)
             (=
-              (ci.intern-compat-state-qualified-base-id intern-a qualified-a)
+              (ci.intern-compat-state-qualified-base-id
+                (& (__tl-box-place intern-a-box))
+                qualified-a)
               cleanup-a)
             (= (ast.ast-node-pool-context-expr-len pools-a) 7)
             (= (ast.ast-node-pool-context-expr-len pools-b) expr-b-before))))
@@ -16158,7 +16222,8 @@
       (ast.ast-node-pool-context-destroy-storage! pools-b)
       (unsafe
         (arena.tl_arena_destroy
-          (ci.intern-compat-state-persistent-arena intern-a))
+          (ci.intern-compat-state-persistent-arena
+            (& (__tl-box-place intern-a-box))))
         (arena.tl_arena_destroy
           (ci.intern-compat-state-persistent-arena intern-b)))
       ok)
@@ -16263,11 +16328,13 @@
           decoy-id
           decoy-id)]
       [lower-a : lower.CompilerLowerState
-        (lower.compiler-lower-state-new-with-intern-state
-          (owned_view.compiler-owned-shared-view intern-a))]
+        (lower.compiler-lower-state-new-with-intern-state intern-a)]
       [lower-b : lower.CompilerLowerState
-        (lower.compiler-lower-state-new-with-intern-state
-          (owned_view.compiler-owned-shared-view intern-b))]
+        (lower.compiler-lower-state-new-with-intern-state intern-b)]
+      [intern-a-box : (Box ci.InternCompatState)
+        (lower.compiler-lower-state-interns-box lower-a)]
+      [intern-b-box : (Box ci.InternCompatState)
+        (lower.compiler-lower-state-interns-box lower-b)]
       [initial-a : lower.CompilerLowerStateObservation
         (lower.compiler-lower-state-observe lower-a)]
       [ok : bool false]
@@ -16278,51 +16345,56 @@
       (let
         [b-before-reuse : lower.CompilerLowerStateObservation
           (lower.compiler-lower-state-observe lower-b)]
-        [old-generation : i64 (ci.intern-compat-state-generation intern-a)]
+        [old-generation : i64
+          (ci.intern-compat-state-generation (& (__tl-box-place intern-a-box)))]
         (lower.compiler-lower-state-reset! lower-a)
         (let
           [reset-ok? : bool (compiler-lower-state-reset? lower-a)]
-          (ci.intern-compat-state-reset! (&mut intern-a))
+          (ci.intern-compat-state-reset! (&mut (__tl-box-place intern-a-box)))
           (let
             [_a-new-decoy-1 : i64
               (ci.intern-compat-state-intern
-                (&mut intern-a)
+                (&mut (__tl-box-place intern-a-box))
                 "owner-a-new-decoy-1")]
             [_a-new-decoy-2 : i64
               (ci.intern-compat-state-intern
-                (&mut intern-a)
+                (&mut (__tl-box-place intern-a-box))
                 "owner-a-new-decoy-2")]
             [_a-new-decoy-3 : i64
               (ci.intern-compat-state-intern
-                (&mut intern-a)
+                (&mut (__tl-box-place intern-a-box))
                 "owner-a-new-decoy-3")]
             [_a-new-decoy-4 : i64
               (ci.intern-compat-state-intern
-                (&mut intern-a)
+                (&mut (__tl-box-place intern-a-box))
                 "owner-a-new-decoy-4")]
             [_a-new-decoy-5 : i64
               (ci.intern-compat-state-intern
-                (&mut intern-a)
+                (&mut (__tl-box-place intern-a-box))
                 "owner-a-new-decoy-5")]
             [a-new-bare : i64
-              (ci.intern-compat-state-intern (&mut intern-a) "comptime-error")]
+              (ci.intern-compat-state-intern
+                (&mut (__tl-box-place intern-a-box))
+                "comptime-error")]
             [a-new-comptime : i64
               (ci.intern-compat-state-intern
-                (&mut intern-a)
+                (&mut (__tl-box-place intern-a-box))
                 "comptime.comptime-error")]
             [a-new-error : i64
-              (ci.intern-compat-state-intern (&mut intern-a) "comptime.error")]
+              (ci.intern-compat-state-intern
+                (&mut (__tl-box-place intern-a-box))
+                "comptime.error")]
             [a-new-stdlib-comptime : i64
               (ci.intern-compat-state-intern
-                (&mut intern-a)
+                (&mut (__tl-box-place intern-a-box))
                 "stdlib.comptime.comptime-error")]
             [a-new-stdlib-error : i64
               (ci.intern-compat-state-intern
-                (&mut intern-a)
+                (&mut (__tl-box-place intern-a-box))
                 "stdlib.comptime.error")]
             [builtins-a-reused : cbi.CompilerBuiltinIdsState
               (compiler-lower-comptime-error-test-builtins
-                intern-a
+                (& (__tl-box-place intern-a-box))
                 a-new-comptime
                 a-new-error
                 a-new-bare
@@ -16334,10 +16406,14 @@
               (and
                 (= a-bare b-decoy)
                 (string.eq
-                  (ci.intern-compat-state-str intern-a a-new-bare)
+                  (ci.intern-compat-state-str
+                    (& (__tl-box-place intern-a-box))
+                    a-new-bare)
                   "comptime-error")
                 (string.eq
-                  (ci.intern-compat-state-str intern-b b-decoy)
+                  (ci.intern-compat-state-str
+                    (& (__tl-box-place intern-b-box))
+                    b-decoy)
                   "owner-b-decoy")
                 (not
                   (lower.compiler-lower-state-observation-eq?
@@ -16348,10 +16424,10 @@
                 (lower.lower-comptime-error-call-id? lower-b b-bare)
                 (not (lower.lower-comptime-error-call-id? lower-b b-decoy))
                 reset-ok?
-                (not
-                  (=
-                    old-generation
-                    (ci.intern-compat-state-generation intern-a)))
+                (!=
+                  old-generation
+                  (ci.intern-compat-state-generation
+                    (& (__tl-box-place intern-a-box))))
                 (lower.compiler-lower-state-observation-eq?
                   (& b-before-reuse)
                   (& (lower.compiler-lower-state-observe lower-b)))
@@ -16368,9 +16444,11 @@
       (cbi.state-install! active-builtins-before)
       (unsafe
         (arena.tl_arena_destroy
-          (ci.intern-compat-state-persistent-arena intern-a))
+          (ci.intern-compat-state-persistent-arena
+            (& (__tl-box-place intern-a-box))))
         (arena.tl_arena_destroy
-          (ci.intern-compat-state-persistent-arena intern-b))
+          (ci.intern-compat-state-persistent-arena
+            (& (__tl-box-place intern-b-box))))
         (arena.tl_arena_destroy
           (ci.intern-compat-state-persistent-arena intern-decoy)))
       ok)
@@ -18342,8 +18420,8 @@
         [_copy : lower.LowerNameEnv
           (lower.lower-name-env-materialize-two-profile
             left
-            (lower.lower-global-shared-view left-names)
-            Nil)]
+            (& left-names)
+            (& Nil))]
         [left-cache : lower.LowerNameCache
           (lower.lower-name-cache-from-env left left-names)]
         [_left-name-hit : i64
@@ -18351,20 +18429,20 @@
         [_left-module-miss : lower.LowerMaybeModuleNameCache
           (lower.lower-active-module-name-cache-lookup left 7)]
         [_left-module-insert : unit
-          (lower.lower-active-module-name-cache-insert!
-            left
-            7
-            (lower.lower-global-shared-view left-cache))]
+          (lower.lower-active-module-name-cache-insert! left 7 left-cache)]
         [_left-module-hit : lower.LowerMaybeModuleNameCache
           (lower.lower-active-module-name-cache-lookup left 7)]
         [left-view : lower.LowerModuleLocalView
-          (lower.LowerModuleLocalView (tc_core.tc-empty-env) left-cache (No))]
-        [_left-view-miss : lower.LowerMaybeModuleLocalView
-          (lower.lower-active-module-local-view-lookup left 7)]
+          (lower.LowerModuleLocalView
+            (tc_core.tc-empty-env)
+            (lower.lower-empty-global-name-cache left.address)
+            (No))]
+        [_left-view-miss : i64
+          (lower.lower-active-module-local-view-lookup-slot left 7)]
         [_left-view-insert : unit
           (lower.lower-active-module-local-view-insert! left 7 left-view)]
-        [_left-view-hit : lower.LowerMaybeModuleLocalView
-          (lower.lower-active-module-local-view-lookup left 7)]
+        [_left-view-hit : i64
+          (lower.lower-active-module-local-view-lookup-slot left 7)]
         [right-names : lower.LowerNameEnv
           (lower.lower-name-env-bind-ids-profile right 0 0 0 Nil)]
         [_right-env-hit : i64
@@ -18374,12 +18452,12 @@
         [_right-name-miss : i64
           (lower.lower-name-cache-lookup-symbol-id (& right-cache) 1 -1)]
         [_right-module-insert : unit
-          (lower.lower-active-module-name-cache-insert!
-            right
-            7
-            (lower.lower-global-shared-view right-cache))]
+          (lower.lower-active-module-name-cache-insert! right 7 right-cache)]
         [right-view : lower.LowerModuleLocalView
-          (lower.LowerModuleLocalView (tc_core.tc-empty-env) right-cache (No))]
+          (lower.LowerModuleLocalView
+            (tc_core.tc-empty-env)
+            (lower.lower-empty-global-name-cache right.address)
+            (No))]
         [_right-view-insert : unit
           (lower.lower-active-module-local-view-insert! right 7 right-view)]
         [right-recorded : bool
@@ -18548,8 +18626,6 @@
   (let
     [state : lower.CompilerLowerState (lower.compiler-lower-state-new)]
     [independent : lower.CompilerLowerState (lower.compiler-lower-state-new)]
-    [base-cache : lower.LowerNameCache
-      (lower.lower-empty-global-name-cache state.address)]
     [empty-env : tc_core.TcTypeEnv (tc_core.tc-empty-env)]
     [sparse-id : i64 9000001]
     (for [index (iterator.range 0 12)]
@@ -18557,38 +18633,49 @@
         [module-id : i64 (+ 1000 index)]
         [cache : lower.LowerNameCache
           (lower.lower-name-cache-with-module-id
-            (lower.lower-global-shared-view base-cache)
+            (lower.lower-empty-global-name-cache state.address)
             module-id)]
         [view : lower.LowerModuleLocalView
           (lower.LowerModuleLocalView
             empty-env
-            (lower.lower-global-shared-view cache)
+            (lower.lower-name-cache-with-module-id
+              (lower.lower-empty-global-name-cache state.address)
+              module-id)
             (No))]
         (lower.lower-active-module-name-cache-insert! state module-id cache)
         (lower.lower-active-module-local-view-insert! state module-id view)))
-    (let
-      [sparse-cache : lower.LowerNameCache
-        (lower.lower-name-cache-with-module-id base-cache sparse-id)]
-      [sparse-view : lower.LowerModuleLocalView
-        (lower.LowerModuleLocalView
-          empty-env
-          (lower.lower-global-shared-view sparse-cache)
-          (No))]
-      (lower.lower-active-module-name-cache-insert!
-        state
-        sparse-id
-        (lower.lower-global-shared-view sparse-cache))
-      (lower.lower-active-module-local-view-insert!
-        state
-        sparse-id
-        (lower.lower-global-shared-view sparse-view))
-      ;; A duplicate publication updates the existing dense slot instead
-      ;; of growing either store.
-      (lower.lower-active-module-name-cache-insert!
-        state
-        sparse-id
-        sparse-cache)
-      (lower.lower-active-module-local-view-insert! state sparse-id sparse-view))
+    (lower.lower-active-module-name-cache-insert!
+      state
+      sparse-id
+      (lower.lower-name-cache-with-module-id
+        (lower.lower-empty-global-name-cache state.address)
+        sparse-id))
+    (lower.lower-active-module-local-view-insert!
+      state
+      sparse-id
+      (lower.LowerModuleLocalView
+        empty-env
+        (lower.lower-name-cache-with-module-id
+          (lower.lower-empty-global-name-cache state.address)
+          sparse-id)
+        (No)))
+    ;; A duplicate publication updates the existing dense slot instead
+    ;; of growing either store.
+    (lower.lower-active-module-name-cache-insert!
+      state
+      sparse-id
+      (lower.lower-name-cache-with-module-id
+        (lower.lower-empty-global-name-cache state.address)
+        sparse-id))
+    (lower.lower-active-module-local-view-insert!
+      state
+      sparse-id
+      (lower.LowerModuleLocalView
+        empty-env
+        (lower.lower-name-cache-with-module-id
+          (lower.lower-empty-global-name-cache state.address)
+          sparse-id)
+        (No)))
     (let
       [before-reset : bool
         (and
@@ -18599,15 +18686,21 @@
           (match (lower.lower-active-module-name-cache-lookup state sparse-id)
             [(Some cache) (= cache.module-id sparse-id)]
             [(No) false])
-          (match (lower.lower-active-module-local-view-lookup state sparse-id)
-            [(Some view) (= view.name-cache.module-id sparse-id)]
-            [(No) false])
+          (let
+            [slot : i64
+              (lower.lower-active-module-local-view-lookup-slot state sparse-id)]
+            (and
+              (>= slot 0)
+              (let
+                [view : lower.LowerModuleLocalView
+                  (lower.lower-active-module-local-view-take-slot! state slot)]
+                [matches? : bool (= view.name-cache.module-id sparse-id)]
+                (lower.lower-active-module-local-view-put-slot! state slot view)
+                matches?)))
           (match (lower.lower-active-module-name-cache-lookup state 7777777)
             [(No) true]
             [_ false])
-          (match (lower.lower-active-module-local-view-lookup state 7777777)
-            [(No) true]
-            [_ false]))]
+          (< (lower.lower-active-module-local-view-lookup-slot state 7777777) 0))]
       (lower.lower-module-phase-caches-reset! state)
       (and
         before-reset
@@ -18616,9 +18709,7 @@
         (match (lower.lower-active-module-name-cache-lookup state sparse-id)
           [(No) true]
           [_ false])
-        (match (lower.lower-active-module-local-view-lookup state sparse-id)
-          [(No) true]
-          [_ false])))))
+        (< (lower.lower-active-module-local-view-lookup-slot state sparse-id) 0)))))
 
 (define (compiler-lower-state-function-memo-retained-bytes
   [state : lower.CompilerLowerState]) : i64
@@ -19147,6 +19238,47 @@
             (lower.CompilerLowerMode.LinuxAvx2))
           (string.copy (& row.expected))
           "final SPMD route and first reason")))))
+
+(test
+  compiler-lower-spmd-rejected-spans-preserve-outer-frames
+  (let
+    [cases : (Array String 2)
+      (array
+        "(defmacro (wrap [body : Expr]) : Expr body) (define (f [xs : (__tl_dyn-array i64)] [out : (__tl_dyn-array i64)] [n : i64]) : unit (begin (wrap (foreach ([i : i64 0 0]) unit)) (let [_bad : (-> unit) (lambda () : unit (foreach ([j : i64 0 n]) (set! (array-ref out j) (array-ref xs (+ j 1)))))] unit) (wrap (foreach ([k : i64 0 1]) unit))))"
+        "(defmacro (wrap [body : Expr]) : Expr body) (define (f [xs : (__tl_dyn-array i64)] [out : (__tl_dyn-array i64)] [n : i64]) : unit (begin (wrap (foreach ([i : i64 0 0]) unit)) (let [_ok : (-> unit) (lambda () : unit unit)] unit) (let [_bad : (-> unit) (lambda () : unit (foreach ([j : i64 0 n]) (set! (array-ref out j) (array-ref xs (+ j 1)))))] unit) (wrap (foreach ([k : i64 0 1]) unit))))")]
+    (for [index (iterator.range 0 (array-length cases))]
+      (let
+        [owner : lower.CompilerLowerState (lower.compiler-lower-state-new)]
+        [result : lower.ResultCompilerLower
+          (lower.lower-compiler-source-with-path-mode-and-state
+            owner
+            "app.tl"
+            (string.copy (& (array-ref cases index)))
+            (lower.CompilerLowerMode.LinuxAvx2))]
+        [ok? : bool
+          (match result
+            [(Ok _ _ _) false]
+            [(Err _)
+              (let
+                [spans : ir.CompilerSourceSpans
+                  (lower.compiler-lower-state-spmd-rejected-spans owner)]
+                [facts : (& spans ir.CompilerSpmdDecisions)
+                  (ir.compiler-source-spans-spmd (& spans))]
+                (and
+                  (string.eq
+                    (compiler-lower-spmd-facts-text facts)
+                    "0:foreach:fallback:MapShape:1:-1\n1:foreach:inactive:NotLowered:0:-1\n")
+                  (= facts.decisions.len 2)
+                  (= facts.frames.len 2)
+                  (= (array-ref facts.decisions.slots 0).frame-start 0)
+                  (= (array-ref facts.decisions.slots 0).frame-count 1)
+                  (= (array-ref facts.decisions.slots 1).frame-start 1)
+                  (= (array-ref facts.decisions.slots 1).frame-count 1)))])]
+        (lower.compiler-lower-arena-state-release!
+          (lower.compiler-lower-state-arenas owner))
+        (test.assert-true
+          ok?
+          "rejected outer SPMD spans keep prior decisions and macro frames")))))
 
 (define (compiler-lower-spmd-same-facts?
   [left : (& left ir.CompilerSpmdDecisions)]
@@ -20964,7 +21096,7 @@
           [(Ok _) unit]
           [(Err m) (io.panic m)])))
     (match (load.compiler-load-source-with-paths-and-roots-expect-cfg-with-pools
-      (load.compiler-load-serial-test-session-state)
+      (& (load.compiler-load-serial-test-session-state))
       "<hydrated-test>"
       src
       (sym_i64_env.sym-i64-empty)
@@ -23462,9 +23594,9 @@
                                     lower-state
                                     parse-pools
                                     "reach_scratch.tl"
-                                    program
-                                    paths
-                                    names))]
+                                    (& program)
+                                    (& paths)
+                                    (& names)))]
                               [plan-escaped : lower.LowerDeclKeepPlan
                                 (lower.lower-decl-keep-plan-copy-into-pools
                                   plan-scratch
@@ -23491,9 +23623,9 @@
                                   lower-state
                                   parse-pools
                                   "reach_scratch.tl"
-                                  program-second
-                                  paths-second
-                                  names-second)]
+                                  (& program-second)
+                                  (& paths-second)
+                                  (& names-second))]
                               [second-applied : ast.AstProgram
                                 (lower.lower-decl-keep-plan-apply
                                   (& second-plan)
@@ -23589,9 +23721,9 @@
                       lower-state
                       parse-pools
                       "entry.tl"
-                      program
-                      paths
-                      names)]
+                      (& program)
+                      (& paths)
+                      (& names))]
                   [applied : ast.AstProgram
                     (lower.lower-decl-keep-plan-apply (& plan) program-apply)]
                   [kept-count : i64
@@ -23977,7 +24109,7 @@
       [(Ok _) unit]
       [(Err m) (io.panic m)])
     (match (load.compiler-load-source-with-paths-and-roots-expect-cfg-with-pools
-      (load.compiler-load-serial-test-session-state)
+      (& (load.compiler-load-serial-test-session-state))
       "<hydrated-ownership-test>"
       src
       (sym_i64_env.sym-i64-empty)
@@ -24184,7 +24316,7 @@
       [(Ok _) unit]
       [(Err m) (io.panic m)])
     (match (load.compiler-load-source-with-paths-and-roots-expect-cfg-with-pools
-      (load.compiler-load-serial-test-session-state)
+      (& (load.compiler-load-serial-test-session-state))
       "<hydrated-eager-pkg-vs-deferred-stdlib-test>"
       "(import hyd_own_a)
 (import hyd_pkg_b)
