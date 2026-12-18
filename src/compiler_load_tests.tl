@@ -5456,9 +5456,9 @@
     [state : load.CompilerLoadSessionState
       (load.compiler-load-session-state-new)]
     [_use : unit (load.compiler-load-session-state-use! state)]
-    [io-id : i64 (load.compiler-load-session-state-intern state "io.tl")]
+    [io-id : i64 (load.compiler-load-session-state-intern (&mut state) "io.tl")]
     [string-id : i64
-      (load.compiler-load-session-state-intern state "string.tl")]
+      (load.compiler-load-session-state-intern (&mut state) "string.tl")]
     [unmapped-empty : bool
       (string.eq
         (load.compiler-load-canonical-stdlib-path "/roots/a/io.tl")

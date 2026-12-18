@@ -382,37 +382,28 @@
       (in-arena
         (unsafe
           (arena.from-raw-handle surface-arena))
-        (let
-          [lower-state-address : i64
-            (__tl-project-field
-              (compiler_lower.compiler-lower-state-new-with-intern-state-and-profile-state
-                intern-state
-                profile-state
-                load-session.invocation-paths.debug-info)
-              address)]
-          [backend-interns : ci.InternCompatState
-            (compiler_lower.compiler-lower-state-interns
-              (compiler_lower.compiler-lower-state-from-address
-                lower-state-address))]
-          (State
-            (cfg
-              (any compile-profile test)
-              (compiler_typecheck_core.tc-job-state-new-with-profile-metrics-address
-                (profile_state.compiler-profile-state-typecheck-metrics-address
-                  profile-state))
-              (compiler_typecheck_core.tc-job-state-new))
-            lower-state-address
-            (be_state.compiler-backend-state-new-with-metrics
-              backend-interns
-              (profile_state.compiler-profile-state-metrics profile-state)
-              (& load-session.invocation-paths.debug-path-remap)))))]
+        (State
+          (cfg
+            (any compile-profile test)
+            (compiler_typecheck_core.tc-job-state-new-with-profile-metrics-address
+              (profile_state.compiler-profile-state-typecheck-metrics-address
+                profile-state))
+            (compiler_typecheck_core.tc-job-state-new))
+          (__tl-project-field
+            (compiler_lower.compiler-lower-state-new-with-intern-state-and-profile-state
+              (owned_view.compiler-owned-shared-view intern-state)
+              profile-state
+              load-session.invocation-paths.debug-info)
+            address)
+          (be_state.compiler-backend-state-new-with-metrics
+            (owned_view.compiler-owned-shared-view intern-state)
+            (profile_state.compiler-profile-state-metrics profile-state)
+            (& load-session.invocation-paths.debug-path-remap))))]
     (match surface-state
       [(State typecheck-state lower-state-address backend-state)
         (set! (array-ref expr-cell 0) expr-pool)
         (set! (array-ref type-cell 0) type-pool)
-        (set!
-          (array-ref intern-cell 0)
-          (be_state.compiler-backend-state-intern backend-state))
+        (set! (array-ref intern-cell 0) intern-state)
         (set! (array-ref builtin-cell 0) (cbi.state-new))
         (set! (array-ref lower-cell 0) lower-state-address)
         (set! (array-ref pool-arena-cell 0) pool-arena)
@@ -433,7 +424,7 @@
         (let
           [parser-state : compiler_parse_core.CompilerParseState
             (compiler_parse_core.compiler-parse-state-new-with-intern-state
-              (be_state.compiler-backend-state-intern backend-state))]
+              (owned_view.compiler-owned-element-view intern-cell 0))]
           (compiler_typecheck_core.tc-job-state-set-parser-control!
             typecheck-state
             (compiler_parse_core.compiler-parse-state-control-addr
@@ -1181,9 +1172,11 @@
       ;; The driver state is shared; its intern cell is explicit interior
       ;; mutability.
       (let
-        [interns : ci.InternCompatState
-          (compiler-driver-state-owned-interns state)]
-        (ci.intern-compat-state-persistent-arena-reset! (&mut interns))
+        [cells : (__tl_dyn-array ci.InternCompatState)
+          (owned_view.compiler-owned-reference-shared-view
+            (& state.intern-state))]
+        (ci.intern-compat-state-persistent-arena-reset!
+          (&mut (array-ref cells 0)))
         unit))))
 
 ;; The state's owned builtin/CTFE id snapshot.
@@ -1200,8 +1193,9 @@
 (define (compiler-driver-state-capture-active-interns!
   [state : (& CompilerDriverState)]) : unit
   (let
-    [interns : ci.InternCompatState (compiler-driver-state-owned-interns state)]
-    (ci.intern-compat-state-capture-from-globals! (&mut interns))
+    [cells : (__tl_dyn-array ci.InternCompatState)
+      (owned_view.compiler-owned-reference-shared-view (& state.intern-state))]
+    (ci.intern-compat-state-capture-from-globals! (&mut (array-ref cells 0)))
     unit))
 
 (define (compiler-driver-state-intern-generation
@@ -1217,7 +1211,7 @@
 ;; `(array-ref cells 0)`; a reference into a by-value state cannot be returned.
 (define (compiler-driver-state-intern-cells [state : (& CompilerDriverState)]) : (__tl_dyn-array
     ci.InternCompatState)
-  (__tl_make-array (compiler-driver-state-owned-interns state)))
+  (owned_view.compiler-owned-reference-shared-view (& state.intern-state)))
 
 ;; Allocate an immutable source-name snapshot in an explicit owner. Production
 ;; batch entries keep their snapshot in the rotating entry scratch arena; only
@@ -1252,9 +1246,9 @@
 (define (compiler-driver-state-capture-active-builtins!
   [state : (& CompilerDriverState)]) : unit
   (let
-    [builtins : cbi.CompilerBuiltinIdsState
-      (compiler-driver-state-owned-builtins state)]
-    (cbi.state-capture-from-globals! (&mut builtins))
+    [cells : (__tl_dyn-array cbi.CompilerBuiltinIdsState)
+      (owned_view.compiler-owned-reference-shared-view (& state.builtin-ids))]
+    (cbi.state-capture-from-globals! (&mut (array-ref cells 0)))
     unit))
 
 ;; State-owned builtin reset: clears the state's own metadata and, only when
@@ -1264,9 +1258,9 @@
 (define (compiler-driver-state-reset-builtins!
   [state : (& CompilerDriverState)]) : unit
   (let
-    [builtins : cbi.CompilerBuiltinIdsState
-      (compiler-driver-state-owned-builtins state)]
-    (cbi.state-reset! (&mut builtins))
+    [cells : (__tl_dyn-array cbi.CompilerBuiltinIdsState)
+      (owned_view.compiler-owned-reference-shared-view (& state.builtin-ids))]
+    (cbi.state-reset! (&mut (array-ref cells 0)))
     unit))
 
 ;; Release only the arenas named by this job's own cells.
@@ -1777,13 +1771,14 @@
   [state : (& CompilerDriverState)]
   [pools : compiler_ast_types.AstNodePoolContext]) : unit
   (let
-    [interns : ci.InternCompatState (compiler-driver-state-owned-interns state)]
+    [cells : (__tl_dyn-array ci.InternCompatState)
+      (owned_view.compiler-owned-reference-shared-view (& state.intern-state))]
     (compiler_load.compiler-load-session-state-reset-pools-with-pools!
       (owned_view.compiler-owned-reference-shared-view (& state.load-session))
       pools)
     (compiler_load.compiler-load-session-state-reset-interns-with-state!
       (owned_view.compiler-owned-reference-shared-view (& state.load-session))
-      (&mut interns))))
+      (&mut (array-ref cells 0)))))
 
 (define (compiler-driver-state-reset-file-state!
   [state : (& CompilerDriverState)]) : unit
@@ -2816,26 +2811,29 @@
   [cfgs : sym_i64_env.SymI64Env]) : sym_i64_env.SymI64Env
   (let
     ;; The intern cell is the state's explicit interior mutability.
-    [interns : ci.InternCompatState (compiler-driver-state-owned-interns state)]
+    [cells : (__tl_dyn-array ci.InternCompatState)
+      (owned_view.compiler-owned-reference-shared-view (& state.intern-state))]
     [target-cfgs : sym_i64_env.SymI64Env
       (match target
         [(Linux)
           (target_cfg.compiler-target-enable-linux-cfgs-with-intern-state
             cfgs
-            (&mut interns))]
+            (&mut (array-ref cells 0)))]
         [(Windows)
           (target_cfg.compiler-target-enable-windows-cfgs-with-intern-state
             cfgs
-            (&mut interns))])]
+            (&mut (array-ref cells 0)))])]
     [backtrace-id : i64
-      (ci.intern-compat-state-intern (&mut interns) "compiler-backtrace")]
+      (ci.intern-compat-state-intern
+        (&mut (array-ref cells 0))
+        "compiler-backtrace")]
     [public-cfgs : sym_i64_env.SymI64Env
       (cfg_core.compiler-cfg-remove-id target-cfgs backtrace-id)]
     (if state.load-session.invocation-paths.debug-info
       (cfg_core.compiler-cfg-enable-with-intern-state
         public-cfgs
         "compiler-backtrace"
-        (&mut interns))
+        (&mut (array-ref cells 0)))
       public-cfgs)))
 
 ;; `mode` must be the backend mode the program was lowered for: SIMD lower

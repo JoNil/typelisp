@@ -4314,12 +4314,12 @@
 ;; table another job installed; standalone adapters retain the historical
 ;; active-table fallback until they bind an owner.
 (define (compiler-load-session-state-intern
-  [state : (& state CompilerLoadSessionState)]
+  [state : (&mut state CompilerLoadSessionState)]
   [name : String]) : i64
   (if (array-ref state.intern-state-ready 0)
     (let
-      [interns : ci.InternCompatState
-        (compiler-load-session-state-interns state)]
+      [interns : (&mut state ci.InternCompatState)
+        (&mut (array-ref state.intern-state 0))]
       ;; The compatibility bridge keeps its active scalar cursor outside the
       ;; state record. While this session owns the installed table, that live
       ;; cursor is authoritative; recapture it after the insertion. A session
@@ -4327,12 +4327,12 @@
       ;; an unrelated job's table.
       (if (=
         (ci.intern-active-table-id)
-        (ci.intern-compat-state-table-id (& interns)))
+        (ci.intern-compat-state-table-id interns))
         (let
           [id : i64 (ci.intern name)]
-          (ci.intern-compat-state-capture-from-globals! (&mut interns))
+          (ci.intern-compat-state-capture-from-globals! interns)
           id)
-        (ci.intern-compat-state-intern (&mut interns) (& name))))
+        (ci.intern-compat-state-intern interns (& name))))
     (ci.intern name)))
 
 (define (compiler-load-session-cache-enable!) : unit
@@ -4597,7 +4597,7 @@
     [source-path : String (string.copy path)]
     [id : i64
       (compiler-load-session-state-intern
-        state
+        (&mut state)
         (compiler-load-canonical-module-id-from-path path))]
     (when
       embedded?
@@ -4617,7 +4617,7 @@
             (array-ref state.embedded-stdlib-provenance.embedded-source-paths 0)]
           [path-id : i64
             (compiler-load-session-state-intern
-              state
+              (&mut state)
               (compiler-load-normalize-path path))]
           (unless
             (sym_i64_env.sym-i64-contains-id (& paths) path-id)
@@ -4668,7 +4668,10 @@
   [suffix : String]
   [disk-path : (& str)]) : unit
   (let
-    [key : i64 (compiler-load-session-state-intern state (string.copy suffix))]
+    [key : i64
+      (compiler-load-session-state-intern
+        (&mut (owned_view.compiler-owned-reference-shared-view state))
+        (string.copy suffix))]
     [_canonical : unit
       (compiler-load-session-state-note-stdlib-path!
         state
@@ -5038,7 +5041,10 @@
   (let
     [path : String (compiler-load-normalize-path disk-path)]
     [identity? : bool (string.eq path (str_cat.str-cat "stdlib/" suffix))]
-    [path-id : i64 (compiler-load-session-state-intern state path)]
+    [path-id : i64
+      (compiler-load-session-state-intern
+        (&mut (owned_view.compiler-owned-reference-shared-view state))
+        path)]
     [claims : sym_i64_env.SymI64Env
       (array-ref state.embedded-stdlib-provenance.suffix-claims 0)]
     [paths : sym_i64_env.SymI64Env
@@ -14281,7 +14287,8 @@
                 (set!
                   out-decls
                   (compiler-load-decl-list-prepend-from-source
-                    (ast.ast-decl-list-ref (& decls) 0)
+                    (owned_view.compiler-owned-reference-shared-view
+                      (ast.ast-decl-list-ref-borrowed (& decls) 0))
                     (& decls)
                     out-decls))
                 (set!
