@@ -11388,6 +11388,29 @@
         (- entries.len 1)
         name)]))
 
+(defstruct CompilerSourceSpansView
+  (tag i64)
+  (entries CompilerSourceSpansEntryList)
+  (instr-entries CompilerSourceSpansInstrEntryList)
+  (instr-count i64)
+  (spmd CompilerSpmdDecisions))
+
+(define (compiler-source-spans-insert-instr-entry-located!
+  [spans : (MutPtr CompilerSourceSpans)]
+  [key : CompilerSourceSpansInstrKey]
+  [path-id : i64]
+  [span : ast.AstSourceSpan]) : unit
+  (unsafe
+    (let
+      [view : (MutPtr CompilerSourceSpansView)
+        (ptr-cast spans : (MutPtr CompilerSourceSpansView))]
+      (set!
+        (deref view).instr-entries
+        (compiler-source-spans-instr-entry-list-append
+          (deref view).instr-entries
+          (compiler-source-spans-instr-entry key path-id span)))
+      (set! (deref view).instr-count (+ (deref view).instr-count 1)))))
+
 (define (compiler-source-spans-insert-instr-entry-located
   [spans : CompilerSourceSpans]
   [key : CompilerSourceSpansInstrKey]

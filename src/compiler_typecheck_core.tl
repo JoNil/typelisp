@@ -34207,24 +34207,19 @@
             ,(comptime.expr-int byte-offset))
           : (Ptr ,_T))))))
 
-(define (tc-type-env-store-push-cache!
-  [store : (&mut store TcTypeEnvStore)]
-  [cache : TcTypeEnvCache]) : i64
+(define (tc-type-env-store-push-cache-slot!
+  [store : (&mut store TcTypeEnvStore)]) : (MutPtr TcTypeEnvCache)
   (let
     [index : i64 store.cache-len]
     (unless
       (< index store.cache-capacity)
       (tc-type-env-store-grow-caches! store (+ index 1))
       (set! index 0))
-    (set! (array-ref store.caches index) cache)
     (set! store.cache-len (+ index 1))
     (unsafe
-      (cast
-        (ptr->int
-          (ptr-cast
-            (ptr-offset (__tl_array-data store.caches) index)
-            : (Ptr u8)))
-        : i64))))
+      (ptr-cast
+        (ptr-offset (__tl_array-data store.caches) index)
+        : (MutPtr TcTypeEnvCache)))))
 
 ;; Cleanup-owner markers are only ever introduced by `with`-resource bindings, so
 ;; most programs never create one. `tc-active-cleanup-owners` has to walk the
@@ -34456,101 +34451,112 @@
     unit))
 
 (define (tc-topenv-membership-renderable-overflow-flags-for
-  [data : (& data TcTopEnvMembershipStateData)]
+  [data : (MutPtr TcTopEnvMembershipStateData)]
   [name-id : ci.InternId]) : i64
-  (let
-    [packed : i64
-      (tc_i64_i64_map.get-value-or
-        (& data.structural-flags)
-        (ci.intern-id-value name-id)
-        0)]
-    (if (= (shr packed 3) data.epoch)
-      (bit-and packed 3)
-      0)))
+  (unsafe
+    (let
+      [map : tc_i64_i64_map.Map (deref data).structural-flags]
+      [packed : i64
+        (tc_i64_i64_map.get-value-or (& map) (ci.intern-id-value name-id) 0)]
+      (if (= (shr packed 3) (deref data).epoch)
+        (bit-and packed 3)
+        0))))
 
 (define (tc-topenv-membership-structural-flags-for
-  [data : (& data TcTopEnvMembershipStateData)]
+  [data : (MutPtr TcTopEnvMembershipStateData)]
   [name-id : i64]) : i64
-  (let
-    [sb : i64 data.struct-base]
-    [packed : i64
+  (unsafe
+    (let
+      [sb : i64 (deref data).struct-base]
+      [packed : i64
+        (if (and (!= sb 0) (< (cast (- name-id sb) : u64) (cast 262144 : u64)))
+          (let
+            [idx : i64 (- name-id sb)]
+            (if (< idx (array-length (deref data).struct-slots))
+              (array-ref (deref data).struct-slots idx)
+              0))
+          (let
+            [map : tc_i64_i64_map.Map (deref data).structural-flags]
+            (tc_i64_i64_map.get-value-or (& map) name-id 0)))]
+      (if (= (shr packed 2) (deref data).epoch)
+        (bit-and packed 3)
+        0))))
+
+(define (tc-topenv-membership-mark-structural-data!
+  [data : (MutPtr TcTopEnvMembershipStateData)]
+  [name-id : i64]
+  [bits : i64]) : unit
+  (unsafe
+    (when
+      (and
+        (= (deref data).struct-base 0)
+        (>= name-id (ci.intern-structural-key-base)))
+      (set!
+        (deref data).struct-base
+        (+ (bit-and name-id (bit-not (ci.intern-structural-key-index-mask))) 1)))
+    (let
+      [sb : i64 (deref data).struct-base]
+      [cur : i64 (tc-topenv-membership-structural-flags-for data name-id)]
+      [next : i64 (bit-or (shl (deref data).epoch 2) (bit-or cur bits))]
       (if (and (!= sb 0) (< (cast (- name-id sb) : u64) (cast 262144 : u64)))
         (let
           [idx : i64 (- name-id sb)]
-          (if (< idx (array-length data.struct-slots))
-            (array-ref data.struct-slots idx)
-            0))
-        (tc_i64_i64_map.get-value-or (& data.structural-flags) name-id 0))]
-    (if (= (shr packed 2) data.epoch)
-      (bit-and packed 3)
-      0)))
-
-(define (tc-topenv-membership-mark-structural-data!
-  [data : (&mut data TcTopEnvMembershipStateData)]
-  [name-id : i64]
-  [bits : i64]) : unit
-  (when
-    (and (= data.struct-base 0) (>= name-id (ci.intern-structural-key-base)))
-    (set!
-      data.struct-base
-      (+ (bit-and name-id (bit-not (ci.intern-structural-key-index-mask))) 1)))
-  (let
-    [sb : i64 data.struct-base]
-    [cur : i64 (tc-topenv-membership-structural-flags-for (& data) name-id)]
-    [next : i64 (bit-or (shl data.epoch 2) (bit-or cur bits))]
-    (if (and (!= sb 0) (< (cast (- name-id sb) : u64) (cast 262144 : u64)))
-      (let
-        [idx : i64 (- name-id sb)]
-        (when
-          (>= idx (array-length data.struct-slots))
-          (in-arena
-            (unsafe
-              (arena.from-raw-handle data.owner-arena))
-            (set!
-              data.struct-slots
-              (tc-chain-dense-grow (& data.struct-slots) idx))))
-        (set! (array-ref data.struct-slots idx) next))
-      (begin
-        (tc-cache-map-grow-in-owner!
-          (&mut data.structural-flags)
-          data.owner-arena)
-        (tc_i64_i64_map.insert-ref! (&mut data.structural-flags) name-id next)))))
+          (when
+            (>= idx (array-length (deref data).struct-slots))
+            (in-arena
+              (unsafe
+                (arena.from-raw-handle (deref data).owner-arena))
+              (let
+                [slots : (__tl_dyn-array i64) (deref data).struct-slots]
+                (set! slots (tc-chain-dense-grow (& slots) idx))
+                (set! (deref data).struct-slots slots))))
+          (set! (array-ref (deref data).struct-slots idx) next))
+        (let
+          [map : tc_i64_i64_map.Map (deref data).structural-flags]
+          (tc-cache-map-grow-in-owner! (&mut map) (deref data).owner-arena)
+          (tc_i64_i64_map.insert-ref! (&mut map) name-id next)
+          (set! (deref data).structural-flags map))))))
 
 (define (tc-topenv-membership-mark-renderable-data!
-  [data : (&mut data TcTopEnvMembershipStateData)]
+  [data : (MutPtr TcTopEnvMembershipStateData)]
   [name-id : ci.InternId]
   [bound : bool]) : unit
-  (let
-    [index : i64 (ci.intern-id-value name-id)]
-    (if (< index (array-length data.renderable-slots))
-      (begin
-        (set! (array-ref data.renderable-slots index) data.epoch)
-        (if bound
-          (set! (array-ref data.renderable-bound-slots index) data.epoch)
-          unit))
-      (let
-        [current : i64
-          (tc-topenv-membership-renderable-overflow-flags-for (& data) name-id)]
-        (tc-cache-map-grow-in-owner!
-          (&mut data.structural-flags)
-          data.owner-arena)
-        (tc_i64_i64_map.insert-ref!
-          (&mut data.structural-flags)
-          index
-          (bit-or
-            (shl data.epoch 3)
+  (unsafe
+    (let
+      [index : i64 (ci.intern-id-value name-id)]
+      (if (< index (array-length (deref data).renderable-slots))
+        (begin
+          (set!
+            (array-ref (deref data).renderable-slots index)
+            (deref data).epoch)
+          (if bound
+            (set!
+              (array-ref (deref data).renderable-bound-slots index)
+              (deref data).epoch)
+            unit))
+        (let
+          [current : i64
+            (tc-topenv-membership-renderable-overflow-flags-for data name-id)]
+          [map : tc_i64_i64_map.Map (deref data).structural-flags]
+          (tc-cache-map-grow-in-owner! (&mut map) (deref data).owner-arena)
+          (tc_i64_i64_map.insert-ref!
+            (&mut map)
+            index
             (bit-or
-              current
-              (if bound
-                3
-                1))))))))
+              (shl (deref data).epoch 3)
+              (bit-or
+                current
+                (if bound
+                  3
+                  1))))
+          (set! (deref data).structural-flags map))))))
 
 ;; TcTypeEnv still carries raw name keys during the typed-ID migration. Keep
 ;; this one compatibility boundary explicit: valid renderable IDs become
 ;; InternId before entering dense storage; every other raw identity takes the
 ;; structural map path.
 (define (tc-topenv-membership-mark-key-data!
-  [data : (&mut data TcTopEnvMembershipStateData)]
+  [data : (MutPtr TcTopEnvMembershipStateData)]
   [name-id : i64]
   [bound : bool]) : unit
   (if (ci.intern-renderable-id? name-id)
@@ -34570,12 +34576,14 @@
   [name-id : i64]) : unit
   (if (tc-topenv-membership-state-present? state)
     (let
-      [data : TcTopEnvMembershipStateData
-        (tc-topenv-membership-state-data state)]
-      (when
-        (and (not (= (bit-and data.mode 1) 0)) data.accelerator-enabled)
-        (tc-topenv-membership-mark-key-data! (&mut data) name-id false)
-        (tc-topenv-membership-state-data-set! state data)))
+      [data : (MutPtr TcTopEnvMembershipStateData)
+        (tc-topenv-membership-state-ptr state)]
+      (unsafe
+        (when
+          (and
+            (!= (bit-and (deref data).mode 1) 0)
+            (deref data).accelerator-enabled)
+          (tc-topenv-membership-mark-key-data! data name-id false))))
     unit))
 
 (define (tc-topenv-membership-mark-bound!
@@ -34583,12 +34591,14 @@
   [name-id : i64]) : unit
   (if (tc-topenv-membership-state-present? state)
     (let
-      [data : TcTopEnvMembershipStateData
-        (tc-topenv-membership-state-data state)]
-      (when
-        (and (not (= (bit-and data.mode 1) 0)) data.accelerator-enabled)
-        (tc-topenv-membership-mark-key-data! (&mut data) name-id true)
-        (tc-topenv-membership-state-data-set! state data)))
+      [data : (MutPtr TcTopEnvMembershipStateData)
+        (tc-topenv-membership-state-ptr state)]
+      (unsafe
+        (when
+          (and
+            (!= (bit-and (deref data).mode 1) 0)
+            (deref data).accelerator-enabled)
+          (tc-topenv-membership-mark-key-data! data name-id true))))
     unit))
 
 (define (tc-topenv-membership-mode [state : TcTopEnvMembershipState]) : i64
@@ -34631,28 +34641,29 @@
   [name-id : i64]) : bool
   (if (tc-topenv-membership-state-present? state)
     (let
-      [data : TcTopEnvMembershipStateData
-        (tc-topenv-membership-state-data state)]
-      (if (not data.accelerator-enabled)
-        false
-        (if (ci.intern-renderable-id? name-id)
-          (let
-            [renderable : ci.InternId (ci.intern-id-from-renderable name-id)]
-            [index : i64 (ci.intern-id-value renderable)]
-            (if (< index (array-length data.renderable-bound-slots))
-              (= (array-ref data.renderable-bound-slots index) data.epoch)
-              (not
+      [data : (MutPtr TcTopEnvMembershipStateData)
+        (tc-topenv-membership-state-ptr state)]
+      (unsafe
+        (if (not (deref data).accelerator-enabled)
+          false
+          (if (ci.intern-renderable-id? name-id)
+            (let
+              [renderable : ci.InternId (ci.intern-id-from-renderable name-id)]
+              [index : i64 (ci.intern-id-value renderable)]
+              (if (< index (array-length (deref data).renderable-bound-slots))
                 (=
+                  (array-ref (deref data).renderable-bound-slots index)
+                  (deref data).epoch)
+                (!=
                   (bit-and
                     (tc-topenv-membership-renderable-overflow-flags-for
-                      (& data)
+                      data
                       renderable)
                     2)
-                  0))))
-          (not
-            (=
+                  0)))
+            (!=
               (bit-and
-                (tc-topenv-membership-structural-flags-for (& data) name-id)
+                (tc-topenv-membership-structural-flags-for data name-id)
                 2)
               0)))))
     false))
@@ -34665,28 +34676,29 @@
   [name-id : i64]) : bool
   (if (tc-topenv-membership-state-present? state)
     (let
-      [data : TcTopEnvMembershipStateData
-        (tc-topenv-membership-state-data state)]
-      (if (not data.accelerator-enabled)
-        true
-        (if (ci.intern-renderable-id? name-id)
-          (let
-            [renderable : ci.InternId (ci.intern-id-from-renderable name-id)]
-            [index : i64 (ci.intern-id-value renderable)]
-            (if (< index (array-length data.renderable-slots))
-              (= (array-ref data.renderable-slots index) data.epoch)
-              (not
+      [data : (MutPtr TcTopEnvMembershipStateData)
+        (tc-topenv-membership-state-ptr state)]
+      (unsafe
+        (if (not (deref data).accelerator-enabled)
+          true
+          (if (ci.intern-renderable-id? name-id)
+            (let
+              [renderable : ci.InternId (ci.intern-id-from-renderable name-id)]
+              [index : i64 (ci.intern-id-value renderable)]
+              (if (< index (array-length (deref data).renderable-slots))
                 (=
+                  (array-ref (deref data).renderable-slots index)
+                  (deref data).epoch)
+                (!=
                   (bit-and
                     (tc-topenv-membership-renderable-overflow-flags-for
-                      (& data)
+                      data
                       renderable)
                     1)
-                  0))))
-          (not
-            (=
+                  0)))
+            (!=
               (bit-and
-                (tc-topenv-membership-structural-flags-for (& data) name-id)
+                (tc-topenv-membership-structural-flags-for data name-id)
                 1)
               0)))))
     true))
@@ -34708,22 +34720,25 @@
   [intern-table-id : i64]
   [intern-generation : i64]) : unit
   (let
-    [data : TcTopEnvMembershipStateData (tc-topenv-membership-state-data state)]
-    (if (or
-      (not (= data.intern-table-id intern-table-id))
-      (not (= data.intern-generation intern-generation)))
-      (begin
-        (tc-cache-map-clear! (&mut data.structural-flags))
-        (set! data.struct-base 0))
-      unit)
-    ;; Every build gets a fresh stamp. Recording the immutable source-name
-    ;; owner here prevents equal numeric IDs in two intern sessions from
-    ;; sharing accelerator facts.
-    (+= data.epoch 1)
-    (set! data.intern-table-id intern-table-id)
-    (set! data.intern-generation intern-generation)
-    (set! data.mode 1)
-    (tc-topenv-membership-state-data-set! state data)
+    [data : (MutPtr TcTopEnvMembershipStateData)
+      (tc-topenv-membership-state-ptr state)]
+    (unsafe
+      (if (or
+        (!= (deref data).intern-table-id intern-table-id)
+        (!= (deref data).intern-generation intern-generation))
+        (let
+          [map : tc_i64_i64_map.Map (deref data).structural-flags]
+          (tc-cache-map-clear! (&mut map))
+          (set! (deref data).structural-flags map)
+          (set! (deref data).struct-base 0))
+        unit)
+      ;; Every build gets a fresh stamp. Recording the immutable source-name
+      ;; owner here prevents equal numeric IDs in two intern sessions from
+      ;; sharing accelerator facts.
+      (set! (deref data).epoch (+ (deref data).epoch 1))
+      (set! (deref data).intern-table-id intern-table-id)
+      (set! (deref data).intern-generation intern-generation)
+      (set! (deref data).mode 1))
     (tc-topenv-membership-seed! state env)))
 
 (define (tc-topenv-membership-end! [state : TcTopEnvMembershipState]) : unit
@@ -38377,26 +38392,28 @@
         (begin
           (set! (array-ref shadow-flags (- capacity 1)) count)
           (let
-            [cache : TcTypeEnvCache
-              (TcTypeEnvCache
-                -1
-                -1
-                0
-                0
-                ids
-                values
-                unsafe-flags
-                shadow-flags
-                scan-through
-                partial
-                has-region-activation
-                env.head
-                below-head)]
             [store-handle : i64 env.store]
             [store : TcTypeEnvStore (tc-type-env-store-read store-handle)]
-            [index : i64 (tc-type-env-store-push-cache! (&mut store) cache)]
+            [slot : (MutPtr TcTypeEnvCache)
+              (tc-type-env-store-push-cache-slot! (&mut store))]
+            [slot-address : i64
+              (unsafe
+                (set! (deref slot).chain-depth -1)
+                (set! (deref slot).chain-seq -1)
+                (set! (deref slot).chain-jumps-address 0)
+                (set! (deref slot).chain-prev-address 0)
+                (set! (deref slot).ids ids)
+                (set! (deref slot).values values)
+                (set! (deref slot).unsafe-flags unsafe-flags)
+                (set! (deref slot).shadow-flags shadow-flags)
+                (set! (deref slot).scan-through scan-through)
+                (set! (deref slot).partial partial)
+                (set! (deref slot).has-region-activation has-region-activation)
+                (set! (deref slot).rest env.head)
+                (set! (deref slot).below below-head)
+                (cast (ptr->int (ptr-cast slot : (Ptr u8))) : i64))]
             (tc-type-env-store-write! store-handle store)
-            (TcTypeEnv store-handle (- 0 index) env.abi-pad)))]
+            (TcTypeEnv store-handle (- 0 slot-address) env.abi-pad)))]
       (if scan-through
         unit
         (tc-chain-attach-layer!

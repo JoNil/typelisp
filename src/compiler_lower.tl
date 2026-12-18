@@ -16186,16 +16186,11 @@
   (match (ir.compiler-source-spans-instr-key function instr)
     [(No) unit]
     [(Some key)
-      (let
-        [ptr : (MutPtr ir.CompilerSourceSpans) (lower-state-spans-ptr state)]
-        (unsafe
-          (ptr-write!
-            ptr
-            (ir.compiler-source-spans-insert-instr-entry-located
-              (ptr-read ptr)
-              key
-              path-id
-              span))))]))
+      (ir.compiler-source-spans-insert-instr-entry-located!
+        (lower-state-spans-ptr state)
+        key
+        path-id
+        span)]))
 
 (define (lower-state-emit-at-location
   [state : LowerState]
