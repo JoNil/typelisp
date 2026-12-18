@@ -8272,11 +8272,7 @@
           (tc-dotted-identity-refused? ctx bad-module)
           (tc-dotted-identity-refused? ctx 9223372036854775807)
           (tc-dotted-identity-diagnostic? ctx env local)
-          (match (tc_core.tc-var-expr-after-local-field-check
-            ctx
-            env
-            local
-            "api.Choice.Some")
+          (match (tc_core.tc-var-expr-after-local-field-check ctx env local)
             [(tc_core.ResultTcType.Err message)
               (tc_core.tc-unbound-name-message? message)]
             [_ false])
@@ -22258,3 +22254,169 @@
           (tc_core.tc-flow-get (& c) 3 0)
           4
           "dense key unaffected by overflow writes")))))
+
+(cfg
+  test
+  (test
+    c367-tc-bare-var-and-fast-path-parity
+    (let
+      [_reset-hidden : unit (tc_core.tc-entry-hidden-filter-reset!)]
+      ;; 1. Entry-hidden 512 B (u64[64]) bitset word/bit boundaries & reset.
+      (test.assert-false
+        (tc_core.tc-entry-hidden-filter-hit? 0)
+        "entry-hidden bitset starts clear at bit 0")
+      (test.assert-false
+        (tc_core.tc-entry-hidden-filter-hit? 63)
+        "entry-hidden bitset starts clear at bit 63")
+      (test.assert-false
+        (tc_core.tc-entry-hidden-filter-hit? 4095)
+        "entry-hidden bitset starts clear at bit 4095")
+      (tc_core.tc-entry-hidden-filter-note! 0)
+      (tc_core.tc-entry-hidden-filter-note! 63)
+      (tc_core.tc-entry-hidden-filter-note! 64)
+      (tc_core.tc-entry-hidden-filter-note! -1)
+      (test.assert-true
+        (tc_core.tc-entry-hidden-filter-hit? 0)
+        "entry-hidden bit 0 set")
+      (test.assert-true
+        (tc_core.tc-entry-hidden-filter-hit? 63)
+        "entry-hidden bit 63 set")
+      (test.assert-true
+        (tc_core.tc-entry-hidden-filter-hit? (+ 63 4096))
+        "entry-hidden wraps mod 4096")
+      (test.assert-true
+        (tc_core.tc-entry-hidden-filter-hit? 64)
+        "entry-hidden word 1 bit 0 set")
+      (test.assert-true
+        (tc_core.tc-entry-hidden-filter-hit? 4095)
+        "entry-hidden -1 maps to bucket 4095")
+      (test.assert-false
+        (tc_core.tc-entry-hidden-filter-hit? 62)
+        "entry-hidden adjacent bit 62 stays clear")
+      (tc_core.tc-entry-hidden-filter-reset!)
+      (test.assert-false
+        (tc_core.tc-entry-hidden-filter-hit? 0)
+        "entry-hidden reset clears bit 0")
+      (test.assert-false
+        (tc_core.tc-entry-hidden-filter-hit? 63)
+        "entry-hidden reset clears bit 63")
+      (test.assert-false
+        (tc_core.tc-entry-hidden-filter-hit? 4095)
+        "entry-hidden reset clears bit 4095")
+      ;; 2. tc-source-slash-qualified-id? fast reject and generated fallback.
+      (let
+        [session : cis.InternStructuralSessionHandle
+          (cis.InternStructuralSessionHandle 0)]
+        [bare-id : i64 (ci.intern "c367_bare_ident")]
+        [slash-id : i64 (ci.intern "c367_mod/fn")]
+        [lead-slash-id : i64 (ci.intern "/c367_lead")]
+        [trail-slash-id : i64 (ci.intern "c367_trail/")]
+        [gen-slash-id : i64 (ci.intern-generated-name "c367_gen/fn")]
+        (test.assert-false
+          (tc_core.tc-source-slash-qualified-id?
+            session
+            "c367_bare_ident"
+            bare-id)
+          "bare source id fast-rejects via intern-qualified?")
+        (test.assert-true
+          (tc_core.tc-source-slash-qualified-id? session "c367_mod/fn" slash-id)
+          "slash-qualified source id stays detected")
+        (test.assert-false
+          (tc_core.tc-source-slash-qualified-id?
+            session
+            "/c367_lead"
+            lead-slash-id)
+          "leading slash is not slash-qualified")
+        (test.assert-false
+          (tc_core.tc-source-slash-qualified-id?
+            session
+            "c367_trail/"
+            trail-slash-id)
+          "trailing slash is not slash-qualified")
+        (test.assert-true
+          (tc_core.tc-source-slash-qualified-id?
+            session
+            "c367_gen/fn"
+            gen-slash-id)
+          "generated slash name uses fallback path"))
+      ;; 3. Bare-var single-lookup fast path, same-module hit, & error parity.
+      (let
+        [mod-id : i64 (ci.intern "c367_mod")]
+        [direct-id : i64 (ci.intern "c367_direct")]
+        [mod-fn-id : i64 (ci.intern "c367_mod_fn")]
+        [missing-id : i64 (ci.intern "c367_missing_bare")]
+        [mod-key-id : i64 (tc_core.tc-module-name-id-by-id mod-id mod-fn-id)]
+        [pools : ast.AstNodePoolContext
+          (ast.ast-node-pool-context-new-with-capacities 8 8)]
+        [ctx : tc_core.TcContext
+          (tc_core.tc-context-new
+            (ast.ast-program (ast.ast-decl-list-new))
+            (csym.compiler-symbols-empty)
+            (csym.compiler-registries-empty)
+            "c367_mod"
+            mod-id
+            pools)]
+        [env : tc_core.TcTypeEnv
+          (tc_core.tc-bind-id
+            (tc_core.tc-bind-id
+              (tc_core.tc-empty-env)
+              direct-id
+              (ast.AstType.I64))
+            mod-key-id
+            (ast.AstType.Bool))]
+        (test.assert-true
+          (match (tc_core.tc-try-lookup-binding-selected-id env missing-id true)
+            [(tc_core.ResultTcBinding.Err msg) (= (string.string-length msg) 0)]
+            [_ false])
+          "tc-try-lookup skips unbound error formatting")
+        (test.assert-true
+          (match (tc_core.tc-var-expr-after-local-field-check ctx env direct-id)
+            [(tc_core.ResultTcType.Ok (ast.AstType.I64)) true]
+            [_ false])
+          "bare-var fast path resolves direct binding")
+        (test.assert-true
+          (match (tc_core.tc-var-expr-after-local-field-check ctx env mod-fn-id)
+            [(tc_core.ResultTcType.Ok (ast.AstType.Bool)) true]
+            [_ false])
+          "bare-var fast path resolves same-module binding")
+        (test.assert-true
+          (match (tc_core.tc-var-expr-after-local-field-check
+            ctx
+            env
+            missing-id)
+            [(tc_core.ResultTcType.Err msg)
+              (string.eq
+                msg
+                (str_cat.str-cat
+                  (tc_core.tc-unbound-name-message-prefix)
+                  "c367_missing_bare"))]
+            [_ false])
+          "bare-var unbound diagnostic preserves exact prefix and name"))
+      ;; 4. macro-segmented-pieces-next! hoisted scan over multi-module events.
+      (let
+        [events : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+        [pieces : tc_core.MacroSegmentedPieces
+          (tc_core.MacroSegmentedPieces false 4 0 0 15 false 10 0 0 false)]
+        (set! (array-ref events 0) 2)
+        (set! (array-ref events 1) tc_core.macro-event-no-module)
+        (set! (array-ref events 2) 5)
+        (set! (array-ref events 3) 20)
+        (set! (array-ref events 4) 8)
+        (set! (array-ref events 5) 10)
+        (set! (array-ref events 6) 11)
+        (set! (array-ref events 7) 30)
+        (test.assert-true
+          (tc_core.macro-segmented-pieces-next! (&mut pieces) (& events) 10)
+          "first piece of module 10 found")
+        (test.assert-i64-eq pieces.lo 0 "first piece lo")
+        (test.assert-i64-eq pieces.hi 5 "first piece hi stops at mod 20 marker")
+        (test.assert-false pieces.marker? "first piece not preceded by marker")
+        (test.assert-true
+          (tc_core.macro-segmented-pieces-next! (&mut pieces) (& events) 10)
+          "second piece of module 10 found")
+        (test.assert-i64-eq pieces.lo 9 "second piece lo after mod 10 marker")
+        (test.assert-i64-eq pieces.hi 11 "second piece hi stops at mod 30")
+        (test.assert-true pieces.marker? "second piece preceded by marker")
+        (test.assert-false
+          (tc_core.macro-segmented-pieces-next! (&mut pieces) (& events) 10)
+          "no third piece of module 10")))))

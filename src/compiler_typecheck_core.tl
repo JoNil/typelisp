@@ -19078,9 +19078,6 @@
               ctx
               env
               name
-              (tc-hygiene-name-text-id-for-session
-                (tc-context-structural-session ctx)
-                name)
               false)
               [(ResultTcBinding.Ok _ _ origin)
                 (match (tc-selected-binding-find!
@@ -21029,13 +21026,7 @@
     (tc-infer-var-type ctx env name)))
 
 (defmacro (tc-infer-var-type [ctx : Expr] [env : Expr] [name : Expr]) : Expr
-  `(tc-var-expr-after-local-field-check
-    ,ctx
-    ,env
-    ,name
-    (tc-hygiene-name-text-id-for-session
-      (tc-context-structural-session ,ctx)
-      ,name)))
+  `(tc-var-expr-after-local-field-check ,ctx ,env ,name))
 
 (define (tc-infer-dotted-set-id
   [ctx : TcContext]
@@ -25060,14 +25051,7 @@
     env
     name
     (& expected)
-    (tc-var-binding-after-local-field-check-mode
-      ctx
-      env
-      name
-      (tc-hygiene-name-text-id-for-session
-        (tc-context-structural-session ctx)
-        name)
-      false))
+    (tc-var-binding-after-local-field-check-mode ctx env name false))
     [(ResultTcBinding.Fault error)
       (TcSelectedResult.Err (tc-selected-error error) sink)]
     [(ResultTcBinding.Err message) (TcSelectedResult.Err message sink)]
@@ -26558,9 +26542,6 @@
                       ctx
                       env
                       name
-                      (tc-hygiene-name-text-id-for-session
-                        (tc-context-structural-session ctx)
-                        name)
                       false)]
                   ;; A module value is a permanent static place of its own.
                   [global : i64
@@ -38586,27 +38567,37 @@
 (define tc-entry-hidden-arena : i64
   0)
 
-;; Prefilter for the exact set, one slot per low-bits bucket of a bare name id.
-;; A hit is only a candidate; a miss proves the name is not hidden.
-(define tc-entry-hidden-filter-slots : (__tl_dyn-array i64)
-  (__tl_make-array i64 4096))
+;; Prefilter for the exact set, one bit per low-bits bucket of a bare name id
+;; (4096 buckets in 64 words = 512 bytes). A hit is only a candidate; a miss
+;; proves the name is not hidden.
+(define tc-entry-hidden-filter-slots : (__tl_dyn-array u64)
+  (__tl_make-array u64 64))
 
 (defmacro (tc-entry-hidden-filter-hit? [name-id : Expr]) : Expr
-  `(unsafe
-    (not
-      (=
-        (ptr-read
-          (ptr-offset
-            (__tl_array-data tc-entry-hidden-filter-slots)
-            (bit-and ,name-id 4095)))
-        0))))
+  `(let
+    [__filter-id : i64 ,name-id]
+    (unsafe
+      (!=
+        (bit-and
+          (ptr-read
+            (ptr-offset
+              (__tl_array-data tc-entry-hidden-filter-slots)
+              (shr (bit-and __filter-id 4095) 6)))
+          (shl (cast 1 : u64) (cast (bit-and __filter-id 63) : u64)))
+        (cast 0 : u64)))))
 
 (define (tc-entry-hidden-filter-note! [key-id : i64]) : unit
-  (set! (array-ref tc-entry-hidden-filter-slots (bit-and key-id 4095)) 1))
+  (let
+    [word : i64 (shr (bit-and key-id 4095) 6)]
+    (set!
+      (array-ref tc-entry-hidden-filter-slots word)
+      (bit-or
+        (array-ref tc-entry-hidden-filter-slots word)
+        (shl (cast 1 : u64) (cast (bit-and key-id 63) : u64))))))
 
 (define (tc-entry-hidden-filter-reset!) : unit
-  (for [slot (iterator.range 0 4096)]
-    (set! (array-ref tc-entry-hidden-filter-slots slot) 0)))
+  (for [slot (iterator.range 0 64)]
+    (set! (array-ref tc-entry-hidden-filter-slots slot) (cast 0 : u64))))
 
 (define (tc-entry-hidden-names-reset!) : unit
   (unsafe
@@ -39334,38 +39325,39 @@
   (let
     [store-handle : i64 env.store]
     [head : i64 env.head]
-    (cond
-      [(= head -1) (No)]
-      [(< head -1)
+    (while (!= head -1)
+      (if (< head -1)
         (let
-          [cache : TcTypeEnvCache
-            (tc-type-env-cache-at
-              (tc-type-env-cache-ptr
-                store-handle
-                (tc-type-env-cache-index head)))]
-          [ids : tc_i64_i64_map.Map cache.ids]
-          (if cache.scan-through
-            (match (tc_i64_i64_map.get (& ids) name-id)
-              [(LookupFound index) (Some (array-ref cache.values index))]
-              [(LookupMissing)
-                (if cache.partial
-                  (tc-env-marker-type-scan
-                    (TcTypeEnv store-handle cache.below env.abi-pad)
-                    name-id)
-                  (No))])
-            (No)))]
-      [else
+          [node-addr : i64 (tc-type-env-cache-index head)]
+          [cache-ptr : (Ptr TcTypeEnvCache)
+            (tc-type-env-cache-ptr store-handle node-addr)]
+          (if (unsafe
+            (deref cache-ptr).scan-through)
+            (let
+              [index : i64
+                (tc-i64-map-at-get-or
+                  (+ (cast node-addr : u64) (cast 32 : u64))
+                  name-id)]
+              (if (>= index 0)
+                (return
+                  (Some
+                    (unsafe
+                      (array-ref (deref cache-ptr).values index))))
+                (if (unsafe
+                  (deref cache-ptr).partial)
+                  (set!
+                    head
+                    (unsafe
+                      (deref cache-ptr).below))
+                  (return (No)))))
+            (return (No))))
         (let
           [binding-ptr : (Ptr TcTypeEnvBinding)
             (tc-type-env-binding-ptr store-handle head)]
           (if (= (tc-type-env-binding-name-at binding-ptr) name-id)
-            (Some (tc-type-env-binding-type-at binding-ptr))
-            (tc-env-marker-type-scan
-              (TcTypeEnv
-                store-handle
-                (tc-type-env-binding-parent-at binding-ptr)
-                env.abi-pad)
-              name-id)))])))
+            (return (Some (tc-type-env-binding-type-at binding-ptr)))
+            (set! head (tc-type-env-binding-parent-at binding-ptr))))))
+    (No)))
 
 (define (tc-env-marker-type [env : TcTypeEnv] [name-id : i64]) : ast.AstMaybeType
   (let
@@ -39373,13 +39365,17 @@
     (if (< head -1)
       (let
         [store-handle : i64 env.store]
-        [cache : TcTypeEnvCache
-          (tc-type-env-cache-at
-            (tc-type-env-cache-ptr store-handle (tc-type-env-cache-index head)))]
-        (if cache.scan-through
+        [cache-ptr : (Ptr TcTypeEnvCache)
+          (tc-type-env-cache-ptr store-handle (tc-type-env-cache-index head))]
+        (if (unsafe
+          (deref cache-ptr).scan-through)
           (tc-env-marker-type-scan env name-id)
           (tc-env-marker-type-scan
-            (TcTypeEnv store-handle cache.rest env.abi-pad)
+            (TcTypeEnv
+              store-handle
+              (unsafe
+                (deref cache-ptr).rest)
+              env.abi-pad)
             name-id)))
       (tc-env-marker-type-scan env name-id))))
 
@@ -43504,7 +43500,8 @@
   [env : TcTypeEnv]
   [lookup-id : i64]
   [display-id : i64]
-  [want-unsafe? : bool]) : ResultTcTypeUnsafe
+  [want-unsafe? : bool]
+  [format-err? : bool]) : ResultTcTypeUnsafe
   (cfg compile-profile (counters.bump! tc-profile-env-lookups))
   (let
     [store-handle : i64 env.store]
@@ -43584,17 +43581,19 @@
               (tc-poison-observation-note! (& found-ty))
               (return (Ok found-ty found-unsafe)))
             (set! head (tc-type-env-binding-parent-at binding-ptr))))))
-    (Err
-      (str_cat.str-cat
-        (cdiag.compiler-diagnostic-typecheck-tag (UnboundName))
-        "typecheck: unbound name "
-        (tc-env-key-display (tc-type-env-structural-session env) display-id)))))
+    (if format-err?
+      (Err
+        (str_cat.str-cat
+          (cdiag.compiler-diagnostic-typecheck-tag (UnboundName))
+          "typecheck: unbound name "
+          (tc-env-key-display (tc-type-env-structural-session env) display-id)))
+      (Err ""))))
 
 (define (tc-lookup-persistent-key-id
   [env : TcTypeEnv]
   [lookup-id : i64]
   [display-id : i64]) : ResultTcType
-  (match (tc-lookup-persistent-key-id-core env lookup-id display-id false)
+  (match (tc-lookup-persistent-key-id-core env lookup-id display-id false true)
     [(Ok ty _) (Ok ty)]
     [(Err message) (Err message)]))
 
@@ -43631,10 +43630,11 @@
             (let
               [cache-ptr : (Ptr TcTypeEnvCache)
                 (tc-type-env-cache-ptr store-handle node-addr)]
-              [ids : tc_i64_i64_map.Map
-                (unsafe
-                  (deref cache-ptr).ids)]
-              (if (>= (tc_i64_i64_map.get-value-or (& ids) lookup-id -1) 0)
+              (if (>=
+                (tc-i64-map-at-get-or
+                  (+ (cast node-addr : u64) (cast 32 : u64))
+                  lookup-id)
+                0)
                 (return true)
                 (if (unsafe
                   (deref cache-ptr).partial)
@@ -43684,7 +43684,7 @@
   [env : TcTypeEnv]
   [lookup-id : i64]
   [display-id : i64]) : ResultTcTypeUnsafe
-  (tc-lookup-persistent-key-id-core env lookup-id display-id true))
+  (tc-lookup-persistent-key-id-core env lookup-id display-id true true))
 
 (define (tc-lookup-unsafe-selected-id
   [env : TcTypeEnv]
@@ -43706,18 +43706,19 @@
   [env : TcTypeEnv]
   [persistent-id : i64]
   [display-id : i64]
-  [include-unsafe? : bool]) : ResultTcBinding
+  [include-unsafe? : bool]
+  [format-err? : bool]) : ResultTcBinding
   ;; Preserve the canonical plain/unsafe persistent paths and their effects.
   ;; In particular a type-only lookup must not perform an extra marker scan.
-  (if include-unsafe?
-    (match (tc-lookup-unsafe-persistent-key-id env persistent-id display-id)
-      [(ResultTcTypeUnsafe.Ok ty unsafe?)
-        (ResultTcBinding.Ok ty unsafe? TcBindingOrigin.Unrepresented)]
-      [(ResultTcTypeUnsafe.Err message) (ResultTcBinding.Err message)])
-    (match (tc-lookup-persistent-key-id env persistent-id display-id)
-      [(ResultTcType.Ok ty)
-        (ResultTcBinding.Ok ty false TcBindingOrigin.Unrepresented)]
-      [(ResultTcType.Err message) (ResultTcBinding.Err message)])))
+  (match (tc-lookup-persistent-key-id-core
+    env
+    persistent-id
+    display-id
+    include-unsafe?
+    format-err?)
+    [(ResultTcTypeUnsafe.Ok ty unsafe?)
+      (ResultTcBinding.Ok ty unsafe? TcBindingOrigin.Unrepresented)]
+    [(ResultTcTypeUnsafe.Err message) (ResultTcBinding.Err message)]))
 
 (define (tc-lookup-binding-origin
   [env : TcTypeEnv]
@@ -43749,12 +43750,13 @@
 ;; Both ordinary type lookup and unsafe-aware Var lookup project this one
 ;; winner. A selected caller retains this result through its canonical policy
 ;; checks; it must never recover provenance with a second name lookup.
-(define (tc-lookup-binding-selected-id
+(define (tc-lookup-binding-selected-id-core
   [env : TcTypeEnv]
   [scoped-id : i64]
   [persistent-id : i64]
   [display-id : i64]
-  [include-unsafe? : bool]) : ResultTcBinding
+  [include-unsafe? : bool]
+  [format-err? : bool]) : ResultTcBinding
   (if (tc-type-env-scoped-identity-exhausted? env)
     (ResultTcBinding.Fault typed.TypedError.Exhausted)
     (if (tc-type-env-scoped-runtime-active? env)
@@ -43804,7 +43806,8 @@
                   persistent)
                 persistent-id
                 display-id
-                include-unsafe?)))]
+                include-unsafe?
+                format-err?)))]
         (match (& scoped)
           [(ResultTcBinding.Ok ty _ _) (tc-poison-observation-note! (& ty))]
           [(ResultTcBinding.Fault _) unit]
@@ -43814,7 +43817,34 @@
         env
         persistent-id
         display-id
-        include-unsafe?))))
+        include-unsafe?
+        format-err?))))
+
+(define (tc-lookup-binding-selected-id
+  [env : TcTypeEnv]
+  [scoped-id : i64]
+  [persistent-id : i64]
+  [display-id : i64]
+  [include-unsafe? : bool]) : ResultTcBinding
+  (tc-lookup-binding-selected-id-core
+    env
+    scoped-id
+    persistent-id
+    display-id
+    include-unsafe?
+    true))
+
+(define (tc-try-lookup-binding-selected-id
+  [env : TcTypeEnv]
+  [key-id : i64]
+  [include-unsafe? : bool]) : ResultTcBinding
+  (tc-lookup-binding-selected-id-core
+    env
+    key-id
+    key-id
+    key-id
+    include-unsafe?
+    false))
 
 (define (tc-lookup-unsafe-id [env : TcTypeEnv] [name-id : i64]) : ResultTcTypeUnsafe
   (tc-lookup-unsafe-selected-id
@@ -48326,7 +48356,9 @@
   [session : cis.InternStructuralSessionHandle]
   [name : (& str)]
   [name-id : i64]) : bool
-  (if (< name-id 0)
+  (if (or
+    (< name-id 0)
+    (and (< name-id (ci.intern-pool-len)) (not (ci.intern-qualified? name-id))))
     false
     (let
       [source-name-id : i64
@@ -48409,9 +48441,8 @@
   (let
     [store-handle : i64 env.store]
     [head : i64 env.head]
-    (cond
-      [(= head -1) false]
-      [(< head -1)
+    (while (!= head -1)
+      (if (< head -1)
         (let
           [node-addr : i64 (tc-type-env-cache-index head)]
           (if (>= (tc-chain-node-depth node-addr) 0)
@@ -48421,59 +48452,55 @@
             (let
               [prefix-ref : i64
                 (tc-chain-resolve store-handle node-addr prefix-id)]
-              [name-ref : i64 (tc-chain-resolve store-handle node-addr name-id)]
-              (cond
-                [(< prefix-ref 0) false]
-                [(< name-ref 0) true]
-                [else
-                  (let
-                    [prefix-addr : i64 (tc-chain-ref-addr prefix-ref)]
-                    [name-addr : i64 (tc-chain-ref-addr name-ref)]
-                    (if (= prefix-addr name-addr)
-                      (<
-                        (tc-chain-ref-slot prefix-ref)
-                        (tc-chain-ref-slot name-ref))
-                      (>
-                        (tc-chain-node-depth prefix-addr)
-                        (tc-chain-node-depth name-addr))))]))
+              (if (< prefix-ref 0)
+                (return false)
+                (let
+                  [name-ref : i64
+                    (tc-chain-resolve store-handle node-addr name-id)]
+                  (if (< name-ref 0)
+                    (return true)
+                    (let
+                      [prefix-addr : i64 (tc-chain-ref-addr prefix-ref)]
+                      [name-addr : i64 (tc-chain-ref-addr name-ref)]
+                      (return
+                        (if (= prefix-addr name-addr)
+                          (<
+                            (tc-chain-ref-slot prefix-ref)
+                            (tc-chain-ref-slot name-ref))
+                          (>
+                            (tc-chain-node-depth prefix-addr)
+                            (tc-chain-node-depth name-addr)))))))))
             (let
-              [cache : TcTypeEnvCache
-                (tc-type-env-cache-at
-                  (tc-type-env-cache-ptr store-handle node-addr))]
-              [ids : tc_i64_i64_map.Map cache.ids]
-              [prefix-index : i64
-                (tc_i64_i64_map.get-value-or (& ids) prefix-id -1)]
+              [cache-ptr : (Ptr TcTypeEnvCache)
+                (tc-type-env-cache-ptr store-handle node-addr)]
+              [ids-addr : u64 (+ (cast node-addr : u64) (cast 32 : u64))]
+              [prefix-index : i64 (tc-i64-map-at-get-or ids-addr prefix-id)]
               (if (>= prefix-index 0)
                 (let
-                  [name-index : i64
-                    (tc_i64_i64_map.get-value-or (& ids) name-id -1)]
-                  (if (>= name-index 0)
-                    (< prefix-index name-index)
-                    true))
-                (if cache.partial
-                  (if (>= (tc_i64_i64_map.get-value-or (& ids) name-id -1) 0)
-                    false
-                    (tc-source-leading-segment-wins-over-exact-persistent-id?
-                      (TcTypeEnv store-handle cache.below env.abi-pad)
-                      name-id
-                      prefix-id))
-                  false)))))]
-      [else
+                  [name-index : i64 (tc-i64-map-at-get-or ids-addr name-id)]
+                  (return
+                    (if (>= name-index 0)
+                      (< prefix-index name-index)
+                      true)))
+                (if (unsafe
+                  (deref cache-ptr).partial)
+                  (if (>= (tc-i64-map-at-get-or ids-addr name-id) 0)
+                    (return false)
+                    (set!
+                      head
+                      (unsafe
+                        (deref cache-ptr).below)))
+                  (return false))))))
         (let
           [binding-ptr : (Ptr TcTypeEnvBinding)
             (tc-type-env-binding-ptr store-handle head)]
           [key : i64 (tc-type-env-binding-name-at binding-ptr)]
           (if (= key name-id)
-            false
+            (return false)
             (if (= key prefix-id)
-              true
-              (tc-source-leading-segment-wins-over-exact-persistent-id?
-                (TcTypeEnv
-                  store-handle
-                  (tc-type-env-binding-parent-at binding-ptr)
-                  env.abi-pad)
-                name-id
-                prefix-id))))])))
+              (return true)
+              (set! head (tc-type-env-binding-parent-at binding-ptr)))))))
+    false))
 
 ;; The caller still supplies raw source/local keys; canonical top-env lookup is
 ;; downstream of this ordering decision. The scoped stack already indexes the
@@ -49141,32 +49168,34 @@
   [expr-id : i64]
   [known-root : i64]) : ResultTcUnit
   (let
-    [expr : ast.AstExpr (tc-context-expr-get ctx expr-id)]
-    [spanned-inner : i64 (ast.ast-expr-ref-span-wrapper-inner (& expr))]
-    (when
-      (>= spanned-inner 0)
-      (return
-        (tc-normalize-dotted-field-node-with-root!
-          ctx
-          env
-          spanned-inner
-          known-root)))
-    (match expr
-      [(or (MacroExpansion inner-box _ _) (Ann inner-box _) (Cast inner-box _)
-           (Borrow _ _ inner-box) (StructGet inner-box _) (TupleRef inner-box _)
-           (BoxGet inner-box) (BoxTake inner-box) (PtrAddrOf inner-box))
-        (tc-normalize-dotted-field-node-with-root! ctx env inner-box known-root)]
-      [(ArrayRef array-box index-box)
-        (let
-          [_ (try (tc-normalize-dotted-local-field-node! ctx env array-box))]
-          (tc-normalize-dotted-local-field-node! ctx env index-box))]
-      [_
-        (tc-normalize-dotted-local-field-direct-node!
-          ctx
-          env
-          expr-id
-          expr
-          known-root)])))
+    [bases : i64 (tc-context-expr-segment-bases ctx)]
+    [cur : i64 expr-id]
+    (while (>= cur 0)
+      (set! cur (ast.ast-expr-segment-bases-unwrapped-id bases cur))
+      (let
+        [expr-box (tc-expr-row-box bases cur)]
+        (match (& (deref expr-box))
+          [(or (Ann inner-box _) (Cast inner-box _) (Borrow _ _ inner-box)
+               (StructGet inner-box _) (TupleRef inner-box _) (BoxGet inner-box)
+               (BoxTake inner-box) (PtrAddrOf inner-box))
+            (set! cur inner-box)]
+          [(ArrayRef array-box index-box)
+            (let
+              [_
+                (try (tc-normalize-dotted-local-field-node! ctx env array-box))]
+              (return (tc-normalize-dotted-local-field-node! ctx env index-box)))]
+          [(or (Var name) (Set name _))
+            (return
+              (if (or (>= known-root 0) (tc-source-dotted-name? ctx name))
+                (tc-normalize-dotted-local-field-direct-node!
+                  ctx
+                  env
+                  cur
+                  (tc-context-expr-get ctx cur)
+                  known-root)
+                Ok))]
+          [_ (return Ok)])))
+    Ok))
 
 (define (tc-normalize-dotted-local-field-expr-list-at!
   [ctx : TcContext]
@@ -73021,14 +73050,7 @@
         (tc-opaque-value-reference-ok
           ctx
           name
-          (tc-var-expr-after-local-field-check-mode
-            ctx
-            env
-            name
-            (tc-hygiene-name-text-id-for-session
-              (tc-context-structural-session ctx)
-              name)
-            true))
+          (tc-var-expr-after-local-field-check-mode ctx env name true))
         (Err fallback-message))]
     [_ (Err fallback-message)]))
 
@@ -75923,9 +75945,6 @@
                   ctx
                   env
                   name
-                  (tc-hygiene-name-text-id-for-session
-                    (tc-context-structural-session ctx)
-                    name)
                   false)
                   [(ResultTcBinding.Ok actual _ _) (ResultTcType.Ok actual)]
                   [_ (ResultTcType.Err "")]))]
@@ -88505,12 +88524,7 @@
     (if (and
       (macro-hygiene-global-id? session name)
       (not (macro-hygiene-global-legacy-id? session name)))
-      (tc-var-expr-after-local-field-check-mode
-        ctx
-        env
-        name
-        (tc-hygiene-name-text-id-for-session session name)
-        false)
+      (tc-var-expr-after-local-field-check-mode ctx env name false)
       (tc-lookup-visible-id ctx env name))))
 
 (define (tc-borrow-place-var-expr
@@ -88542,13 +88556,7 @@
       (match (tc-lookup-hygiene-var-id ctx env name)
         [(ResultTcType.Ok ty) (tc-borrow-place-var env name ty box-step)]
         [(ResultTcType.Err message)
-          (match (tc-var-expr-after-local-field-check
-            ctx
-            env
-            name
-            (tc-hygiene-name-text-id-for-session
-              (tc-context-structural-session ctx)
-              name))
+          (match (tc-var-expr-after-local-field-check ctx env name)
             [(ResultTcType.Ok ty) (tc-borrow-place-var env name ty box-step)]
             [(ResultTcType.Err _) (ResultTcBorrowPlace.Err message)])]))))
 
@@ -97460,14 +97468,7 @@
                     (macro-hygiene-global-legacy-id?
                       (tc-context-structural-session ctx)
                       name)))
-                  (tc-var-expr-after-local-field-check-mode
-                    ctx
-                    env
-                    name
-                    (tc-hygiene-name-text-id-for-session
-                      (tc-context-structural-session ctx)
-                      name)
-                    false)
+                  (tc-var-expr-after-local-field-check-mode ctx env name false)
                   (tc-lookup-visible-id ctx env name)))]
             (match (tc-type-strip-region (tc-resolve-type-ref ctx (& ty)))
               [(ast.AstType.MutRef _ referent-id)
@@ -97960,23 +97961,20 @@
   [ctx : TcContext]
   [env : TcTypeEnv]
   [name : i64]
-  [name-text : String]
   [direct-call-target : bool]) : ResultTcType
   (tc-binding-project
     (tc-var-binding-after-local-field-check-mode
       ctx
       env
       name
-      name-text
       direct-call-target)))
 
 (define (tc-var-binding-after-local-field-check-mode
   [ctx : TcContext]
   [env : TcTypeEnv]
   [name : i64]
-  [name-text : String]
   [direct-call-target : bool]) : ResultTcBinding
-  (match (tc-var-binding-lookup-mode ctx env name name-text direct-call-target)
+  (match (tc-var-binding-lookup-mode ctx env name direct-call-target)
     [(ResultTcBinding.Ok ty unsafe origin)
       ;; A scoped binding is a local, never a constructor.
       (match (& origin)
@@ -98040,209 +98038,246 @@
   [ctx : TcContext]
   [env : TcTypeEnv]
   [name : i64]
-  [name-text : String]
   [direct-call-target : bool]) : ResultTcBinding
-  (if (tc-type-env-scoped-identity-exhausted? env)
-    (ResultTcBinding.Fault typed.TypedError.Exhausted)
-    (if (tc-hygiene-global-name-id? (tc-context-structural-session ctx) name)
-      (begin
+  (when
+    (tc-type-env-scoped-identity-exhausted? env)
+    (return (ResultTcBinding.Fault typed.TypedError.Exhausted)))
+  (let
+    [lookup-id : i64 name]
+    [lookup-name : String ""]
+    [bare-fast? : bool
+      (and
+        (>= name 0)
+        (< name (ci.intern-pool-len))
+        (not (ci.intern-qualified? name))
+        (< (ci.intern-first-dot name) 0)
+        (not (ci.intern-macro-global-name-id? name))
+        (not (tc-entry-hidden-filter-hit? name)))]
+    [binding : ResultTcBinding
+      (if bare-fast?
+        (let
+          [first : ResultTcBinding
+            (tc-try-lookup-binding-selected-id env name true)]
+          (match (& first)
+            [(ResultTcBinding.Err _)
+              (let
+                [module-id : i64 (tc-context-module-id ctx)]
+                (if (and
+                  (> ctx.module-len 0)
+                  (not (csym.compiler-symbol-root-module-id? module-id)))
+                  (let
+                    [module-key-id : i64
+                      (tc-module-name-id-by-id module-id name)]
+                    [second : ResultTcBinding
+                      (tc-try-lookup-binding-selected-id env module-key-id true)]
+                    (match (& second)
+                      [(ResultTcBinding.Err _) second]
+                      [_
+                        (set! lookup-id module-key-id)
+                        second]))
+                  first))]
+            [_ first]))
+        (let
+          [session (tc-context-structural-session ctx)]
+          (when
+            (tc-hygiene-global-name-id? session name)
+            (when
+              (not direct-call-target)
+              (let
+                [kind : i64 (tc-arena-safe-call-kind-id ctx env name)]
+                (when
+                  (or
+                    (= kind (tc-arena-safe-call-kind-rewind))
+                    (= kind (tc-arena-safe-call-kind-destroy)))
+                  (return
+                    (ResultTcBinding.Err (tc-arena-end-value-message kind))))))
+            (return
+              (tc-binding-unrepresented
+                (let
+                  [global-id : i64
+                    (macro-hygiene-global-source-name-id-or session name -1)]
+                  (if (< global-id 0)
+                    (ResultTcType.Err
+                      (str_cat.str-cat
+                        "typecheck: macro hygiene source id unavailable: "
+                        (tc-hygiene-name-text-id-for-session session name)))
+                    (if (macro-hygiene-global-id? session name)
+                      (let
+                        [module-id : i64
+                          (macro-hygiene-global-module-id session name)]
+                        (if (macro-hygiene-global-legacy-id? session name)
+                          (if (tc-hygiene-global-binding-unsafe-scan
+                            env
+                            env
+                            global-id)
+                            (match (tc-lookup-hygiene-global-visible-id
+                              ctx
+                              env
+                              global-id)
+                              [(ResultTcType.Ok ty)
+                                (tc-unsafe-callable-use
+                                  ctx
+                                  env
+                                  (ci.intern-str global-id)
+                                  ty
+                                  direct-call-target)]
+                              [(ResultTcType.Err message)
+                                (ResultTcType.Err message)])
+                            (tc-lookup-hygiene-global-visible-id
+                              ctx
+                              env
+                              global-id))
+                          (tc-lookup-hygiene-context-global-visible-id-mode
+                            ctx
+                            env
+                            (macro-decl-module-display module-id)
+                            module-id
+                            global-id
+                            direct-call-target)))
+                      (match (tc-hygiene-global-decode
+                        (tc-hygiene-name-text-id-for-session session name))
+                        [(TcHygieneGlobalName.Legacy global-name)
+                          (if (tc-hygiene-global-binding-unsafe-scan
+                            env
+                            env
+                            global-id)
+                            (match (tc-lookup-hygiene-global-visible-id
+                              ctx
+                              env
+                              global-id)
+                              [(ResultTcType.Ok ty)
+                                (tc-unsafe-callable-use
+                                  ctx
+                                  env
+                                  global-name
+                                  ty
+                                  direct-call-target)]
+                              [(ResultTcType.Err message)
+                                (ResultTcType.Err message)])
+                            (tc-lookup-hygiene-global-visible-id
+                              ctx
+                              env
+                              global-id))]
+                        [(TcHygieneGlobalName.Context module _)
+                          (tc-lookup-hygiene-context-global-visible-id-mode
+                            ctx
+                            env
+                            module
+                            (let
+                              [module-id : i64
+                                (ci.intern-qualified-module-id name)]
+                              (if (< module-id 0)
+                                cbi.compiler-builtin-id-fix-empty
+                                module-id))
+                            global-id
+                            direct-call-target)])))))))
+          (match (tc-source-name-lookup-key-with-field-check-lookup
+            ctx
+            env
+            (tc-hygiene-name-text-id-for-session session name)
+            name
+            false)
+            [(TcNameLookup.Ok resolved-name resolved-id)
+              (set! lookup-name resolved-name)
+              (set! lookup-id resolved-id)
+              (let
+                [key : i64
+                  (tc-env-name-key-id
+                    (tc-type-env-structural-session env)
+                    resolved-id)]
+                (tc-lookup-binding-selected-id env key key key true))]
+            [(TcNameLookup.Err message)
+              (return
+                (tc-binding-unrepresented
+                  (tc-source-lookup-error-or-variant-constructor
+                    ctx
+                    name
+                    message)))])))]
+    (match binding
+      [(ResultTcBinding.Ok ty unsafe origin)
+        ;; The safe arena ends are functions, so a value of any other
+        ;; type denotes none: only a callable type reads the
+        ;; declaration the lookup above already resolved, and that
+        ;; costs one probe of the cached declarations, never a second
+        ;; name resolution.
         (when
-          (not direct-call-target)
+          (and (not direct-call-target) (tc-callable-type? (& ty)))
           (let
-            [kind : i64 (tc-arena-safe-call-kind-id ctx env name)]
+            [kind : i64 (tc-arena-safe-end-kind-of-key ctx env name lookup-id)]
             (when
               (or
                 (= kind (tc-arena-safe-call-kind-rewind))
                 (= kind (tc-arena-safe-call-kind-destroy)))
               (return (ResultTcBinding.Err (tc-arena-end-value-message kind))))))
+        (match (if (tc-bare-variant-name-gate? ctx name)
+          (let
+            [name-id : i64 name]
+            [ty : ast.AstType ty]
+            (if (and
+              (tc-bare-variant-declared-name? ctx name-id)
+              (tc-variant-constructor-shaped-type? ctx ty)
+              (tc-bare-variant-name-id? name-id)
+              (= (tc-bare-variant-visible-handle ctx name-id) -2)
+              (not (tc-name-lexically-bound-id? env name-id)))
+              (ResultTcUnit.Err (tc-bare-variant-ambiguous-message ctx name-id))
+              ResultTcUnit.Ok))
+          ResultTcUnit.Ok)
+          [(ResultTcUnit.Err message) (ResultTcBinding.Err message)]
+          [(ResultTcUnit.Ok)
+            (tc-semantic-observe-reference! ctx env lookup-id false)
+            (if unsafe
+              (match (tc-unsafe-callable-use
+                ctx
+                env
+                (if bare-fast?
+                  (tc-env-key-display
+                    (tc-context-structural-session ctx)
+                    lookup-id)
+                  (tc-source-lookup-display-name ctx "" name lookup-name))
+                ty
+                direct-call-target)
+                [(ResultTcType.Ok unsafe-ty)
+                  (match (tc-unqualified-import-ambiguity-message ctx env name)
+                    [(TcMaybeString.No)
+                      (ResultTcBinding.Ok unsafe-ty unsafe origin)]
+                    [(TcMaybeString.Some message) (ResultTcBinding.Err message)])]
+                [(ResultTcType.Err message) (ResultTcBinding.Err message)])
+              (match (tc-unqualified-import-ambiguity-message ctx env name)
+                [(TcMaybeString.No) (ResultTcBinding.Ok ty unsafe origin)]
+                [(TcMaybeString.Some message) (ResultTcBinding.Err message)]))])]
+      [(ResultTcBinding.Fault error) (ResultTcBinding.Fault error)]
+      [(ResultTcBinding.Err message)
         (tc-binding-unrepresented
           (let
-            [global-id : i64
-              (macro-hygiene-global-source-name-id-or
-                (tc-context-structural-session ctx)
-                name
-                -1)]
-            (if (< global-id 0)
-              (ResultTcType.Err
-                (str_cat.str-cat
-                  "typecheck: macro hygiene source id unavailable: "
-                  name-text))
-              (if (macro-hygiene-global-id?
-                (tc-context-structural-session ctx)
-                name)
-                (let
-                  [module-id : i64
-                    (macro-hygiene-global-module-id
-                      (tc-context-structural-session ctx)
-                      name)]
-                  (if (macro-hygiene-global-legacy-id?
-                    (tc-context-structural-session ctx)
-                    name)
-                    (if (tc-hygiene-global-binding-unsafe-scan
-                      env
-                      env
-                      global-id)
-                      (match (tc-lookup-hygiene-global-visible-id
-                        ctx
-                        env
-                        global-id)
-                        [(ResultTcType.Ok ty)
-                          (tc-unsafe-callable-use
-                            ctx
-                            env
-                            (ci.intern-str global-id)
-                            ty
-                            direct-call-target)]
-                        [(ResultTcType.Err message) (ResultTcType.Err message)])
-                      (tc-lookup-hygiene-global-visible-id ctx env global-id))
-                    (tc-lookup-hygiene-context-global-visible-id-mode
-                      ctx
-                      env
-                      (macro-decl-module-display module-id)
-                      module-id
-                      global-id
-                      direct-call-target)))
-                (match (tc-hygiene-global-decode name-text)
-                  [(TcHygieneGlobalName.Legacy global-name)
-                    (if (tc-hygiene-global-binding-unsafe-scan
-                      env
-                      env
-                      global-id)
-                      (match (tc-lookup-hygiene-global-visible-id
-                        ctx
-                        env
-                        global-id)
-                        [(ResultTcType.Ok ty)
-                          (tc-unsafe-callable-use
-                            ctx
-                            env
-                            global-name
-                            ty
-                            direct-call-target)]
-                        [(ResultTcType.Err message) (ResultTcType.Err message)])
-                      (tc-lookup-hygiene-global-visible-id ctx env global-id))]
-                  [(TcHygieneGlobalName.Context module _)
-                    (tc-lookup-hygiene-context-global-visible-id-mode
-                      ctx
-                      env
-                      module
-                      (let
-                        [module-id : i64 (ci.intern-qualified-module-id name)]
-                        (if (< module-id 0)
-                          cbi.compiler-builtin-id-fix-empty
-                          module-id))
-                      global-id
-                      direct-call-target)]))))))
-      (match (tc-source-name-lookup-key-with-field-check-lookup
-        ctx
-        env
-        (tc-global-shared-view name-text)
-        name
-        false)
-        [(TcNameLookup.Ok lookup-name lookup-id)
-          (let
-            [key : i64
-              (tc-env-name-key-id
-                (tc-type-env-structural-session env)
-                lookup-id)]
-            (match (tc-lookup-binding-selected-id env key key key true)
-              [(ResultTcBinding.Ok ty unsafe origin)
-                ;; The safe arena ends are functions, so a value of any other
-                ;; type denotes none: only a callable type reads the
-                ;; declaration the lookup above already resolved, and that
-                ;; costs one probe of the cached declarations, never a second
-                ;; name resolution.
-                (when
-                  (and (not direct-call-target) (tc-callable-type? (& ty)))
-                  (let
-                    [kind : i64
-                      (tc-arena-safe-end-kind-of-key ctx env name lookup-id)]
-                    (when
-                      (or
-                        (= kind (tc-arena-safe-call-kind-rewind))
-                        (= kind (tc-arena-safe-call-kind-destroy)))
-                      (return
-                        (ResultTcBinding.Err (tc-arena-end-value-message kind))))))
-                (match (if (tc-bare-variant-name-gate? ctx name)
-                  (let
-                    [name-id : i64 name]
-                    [ty : ast.AstType ty]
-                    (if (and
-                      (tc-bare-variant-declared-name? ctx name-id)
-                      (tc-variant-constructor-shaped-type? ctx ty)
-                      (tc-bare-variant-name-id? name-id)
-                      (= (tc-bare-variant-visible-handle ctx name-id) -2)
-                      (not (tc-name-lexically-bound-id? env name-id)))
-                      (ResultTcUnit.Err
-                        (tc-bare-variant-ambiguous-message ctx name-id))
-                      ResultTcUnit.Ok))
-                  ResultTcUnit.Ok)
-                  [(ResultTcUnit.Err message) (ResultTcBinding.Err message)]
-                  [(ResultTcUnit.Ok)
-                    (tc-semantic-observe-reference! ctx env lookup-id false)
-                    (if unsafe
-                      (match (tc-unsafe-callable-use
-                        ctx
-                        env
-                        (tc-source-lookup-display-name
-                          ctx
-                          name-text
-                          name
-                          lookup-name)
-                        ty
-                        direct-call-target)
-                        [(ResultTcType.Ok unsafe-ty)
-                          (match (tc-unqualified-import-ambiguity-message
-                            ctx
-                            env
-                            name)
-                            [(TcMaybeString.No)
-                              (ResultTcBinding.Ok unsafe-ty unsafe origin)]
-                            [(TcMaybeString.Some message)
-                              (ResultTcBinding.Err message)])]
-                        [(ResultTcType.Err message)
-                          (ResultTcBinding.Err message)])
-                      (match (tc-unqualified-import-ambiguity-message
-                        ctx
-                        env
-                        name)
-                        [(TcMaybeString.No)
-                          (ResultTcBinding.Ok ty unsafe origin)]
-                        [(TcMaybeString.Some message)
-                          (ResultTcBinding.Err message)]))])]
-              [(ResultTcBinding.Fault error) (ResultTcBinding.Fault error)]
-              [(ResultTcBinding.Err message)
-                (tc-binding-unrepresented
-                  (let
-                    [handle : i64 (tc-expression-variant-handle ctx name -1)]
-                    (cond
-                      [(>= handle 0)
-                        (tc-variant-constructor-type-for-handle ctx handle)]
-                      [(= handle -2)
-                        (Err (tc-bare-variant-ambiguous-message ctx name))]
-                      [else
-                        (Err
-                          (tc-source-unbound-display-message
-                            ctx
-                            name-text
-                            name
-                            lookup-name
-                            message))])))]))]
-        [(TcNameLookup.Err message)
-          (tc-binding-unrepresented
-            (tc-source-lookup-error-or-variant-constructor ctx name message))]))))
+            [handle : i64 (tc-expression-variant-handle ctx name -1)]
+            (cond
+              [(>= handle 0)
+                (tc-variant-constructor-type-for-handle ctx handle)]
+              [(= handle -2) (Err (tc-bare-variant-ambiguous-message ctx name))]
+              [bare-fast?
+                (Err
+                  (str_cat.str-cat
+                    (tc-unbound-name-message-prefix)
+                    (ci.intern-str name)))]
+              [else
+                (Err
+                  (tc-source-unbound-display-message
+                    ctx
+                    ""
+                    name
+                    lookup-name
+                    message))])))])))
 
 (define (tc-var-expr-after-local-field-check
   [ctx : TcContext]
   [env : TcTypeEnv]
-  [name : i64]
-  [name-text : String]) : ResultTcType
+  [name : i64]) : ResultTcType
   (if (tc-job-state-opaque-program? (tc-context-job-state ctx))
     (tc-opaque-value-reference-ok
       ctx
       name
-      (tc-var-expr-after-local-field-check-mode ctx env name name-text false))
-    (tc-var-expr-after-local-field-check-mode ctx env name name-text false)))
+      (tc-var-expr-after-local-field-check-mode ctx env name false))
+    (tc-var-expr-after-local-field-check-mode ctx env name false)))
 
 (define (tc-source-lookup-error-or-variant-constructor
   [ctx : TcContext]
@@ -118533,49 +118568,75 @@
   [module-id : i64]) : bool
   (let
     [found : bool false]
-    (while (and (not found) (<= pieces.position pieces.end))
-      (if (= pieces.current-module module-id)
+    [end : i64 pieces.end]
+    [max-pairs : i64 (/ (array-length events) 2)]
+    [next-ev : i64 pieces.next-event]
+    [ev-end : i64
+      (if (< next-ev 0)
+        0
+        (if (<= pieces.event-end max-pairs)
+          pieces.event-end
+          max-pairs))]
+    [pos : i64 pieces.position]
+    [cur-mod : i64 pieces.current-module]
+    [after-marker? : bool pieces.after-marker?]
+    [ev-ptr : (MutPtr i64)
+      (unsafe
+        (__tl_array-data (deref events)))]
+    (while (and (not found) (<= pos end))
+      (if (= cur-mod module-id)
         ;; The piece runs to the next marker of any module.
-        (while (let
-          [pair : i64 pieces.next-event]
-          (and
-            (< pair pieces.event-end)
-            (< (array-ref events (* pair 2)) pieces.end)
-            (= (array-ref events (+ (* pair 2) 1)) macro-event-no-module)))
-          (+= pieces.next-event 1))
+        (while (and
+          (< next-ev ev-end)
+          (unsafe
+            (and
+              (< (ptr-read (ptr-offset ev-ptr (* next-ev 2))) end)
+              (=
+                (ptr-read (ptr-offset ev-ptr (+ (* next-ev 2) 1)))
+                macro-event-no-module))))
+          (+= next-ev 1))
         ;; Pass imports and the markers of other modules.
-        (while (let
-          [pair : i64 pieces.next-event]
-          (and
-            (< pair pieces.event-end)
-            (< (array-ref events (* pair 2)) pieces.end)
-            (!= (array-ref events (+ (* pair 2) 1)) module-id)))
-          (+= pieces.next-event 1)))
+        (while (and
+          (< next-ev ev-end)
+          (unsafe
+            (and
+              (< (ptr-read (ptr-offset ev-ptr (* next-ev 2))) end)
+              (!= (ptr-read (ptr-offset ev-ptr (+ (* next-ev 2) 1))) module-id))))
+          (+= next-ev 1)))
       (let
         [at : i64
-          (if (and
-            (< pieces.next-event pieces.event-end)
-            (< (array-ref events (* pieces.next-event 2)) pieces.end))
-            (array-ref events (* pieces.next-event 2))
-            pieces.end)]
+          (if (< next-ev ev-end)
+            (let
+              [ev-pos : i64
+                (unsafe
+                  (ptr-read (ptr-offset ev-ptr (* next-ev 2))))]
+              (if (< ev-pos end)
+                ev-pos
+                end))
+            end)]
         (when
-          (= pieces.current-module module-id)
-          (set! pieces.lo pieces.position)
+          (= cur-mod module-id)
+          (set! pieces.lo pos)
           (set! pieces.hi at)
-          (set! pieces.marker? pieces.after-marker?)
+          (set! pieces.marker? after-marker?)
           (set! found true))
         ;; Step over the marker that ends this stretch, if any.
-        (if (< at pieces.end)
+        (if (< at end)
           (begin
             (set!
-              pieces.current-module
-              (array-ref events (+ (* pieces.next-event 2) 1)))
-            (set! pieces.after-marker? true)
-            (set! pieces.position (+ at 1))
-            (+= pieces.next-event 1))
+              cur-mod
+              (unsafe
+                (ptr-read (ptr-offset ev-ptr (+ (* next-ev 2) 1)))))
+            (set! after-marker? true)
+            (set! pos (+ at 1))
+            (+= next-ev 1))
           (begin
-            (set! pieces.after-marker? false)
-            (set! pieces.position (+ pieces.end 1))))))
+            (set! after-marker? false)
+            (set! pos (+ end 1))))))
+    (set! pieces.next-event next-ev)
+    (set! pieces.position pos)
+    (set! pieces.current-module cur-mod)
+    (set! pieces.after-marker? after-marker?)
     found))
 
 ;; One pass of a module's local environment build over the segmented program,
