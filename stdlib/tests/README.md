@@ -29,8 +29,9 @@ results and close counts. The safety corpus checks that neither owner can
 be copied.
 
 `crypto_secret_inline.tl` shares safe stale-generation witnesses and legitimate
-full-capacity wipe controls with `crypto-secret.cases`. Both stdlib host gates
-run those native bodies at opt0/1/2; the shape gate also assembles both targets.
+full-capacity wipe controls with `crypto-secret-lifecycle.cases`. The stdlib
+verifier runs those native bodies at opt0/1/2 on both hosts and also assembles
+both targets.
 Direct, result, moved and nested structured cleanup pass the pointer and stamp
 together. Null, non-live and mismatched handles are no-ops; a repeated close of
 the same live generation wipes only once. These handles are checked identities,
