@@ -402,35 +402,19 @@
           (< sp-node-pool-slot-count end-slot)
           (set! sp-node-pool-slot-count end-slot))))))
 
-;; Reader nodes live in the reader's arena-backed segmented pool. This
-;; compatibility accessor exposes an immutable/shared view without transferring
-;; ownership out of its global storage.
-(define (sp-node-pool-shared-view [id : i64]) : SpannedSexpr
-  (unsafe
-    (ptr-read
-      (ptr-offset
-        (int->ptr
-          (ptr-read
-            (ptr-offset
-              (ptr-cast
-                (__tl_array-data sp-node-pool-segment-bases)
-                : (Ptr i64))
-              (shr id sp-node-segment-bits)))
-          : (Ptr SpannedSexpr))
-        id))))
-
-;; The list flush visits initialized rows in [builder.start, sp-builder-count),
-;; within sp-builder-slots. Rows are Copy, so these unchecked reads preserve
-;; the pooled values and their ownership.
-(define (sp-builder-shared-view [id : i64]) : SpannedSexpr
-  (unsafe
-    (ptr-read
-      (ptr-offset
-        (ptr-cast (__tl_array-data sp-builder-slots) : (Ptr SpannedSexpr))
-        id))))
+;; The pool rows and the list flush's builder rows are Copy values, read
+;; through checked segment/slot references.
+(define (sp-node-pool-segment-row
+  [segment : (& (__tl_dyn-array SpannedSexpr))]
+  [index : i64]) : SpannedSexpr
+  (array-ref segment index))
 
 (define (sp-node-get [id : i64]) : SpannedSexpr
-  (sp-node-pool-shared-view id))
+  (let
+    [slot : i64 (shr id sp-node-segment-bits)]
+    (sp-node-pool-segment-row
+      (& (array-ref sp-node-pool-segments slot))
+      (- id (array-ref sp-node-pool-segment-starts slot)))))
 
 (define (sp-node-pool-truncate! [mark : i64]) : unit
   (set! sp-node-pool-count mark))
@@ -643,7 +627,7 @@
           (unsafe
             (ptr-write!
               (ptr-offset dst i)
-              (sp-builder-shared-view (+ builder-start i)))))))
+              (array-ref sp-builder-slots (+ builder-start i)))))))
     (set! sp-node-pool-count (+ start len))
     (set! sp-builder-count builder-start)
     (List start len span)))

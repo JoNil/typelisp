@@ -51,7 +51,7 @@
         (match (driver.compiler-driver-load-file-with-runtime
           (& root)
           (& roots)
-          (sym_i64_env.sym-i64-shared-view (& cfgs)))
+          cfgs)
           [(load.ResultCompilerLoadWithPaths.Err error) (failure error)]
           [(load.ResultCompilerLoadWithPaths.Ok decls paths modules _)
             (match (typecheck.typecheck-compiler-program-with-paths-cache

@@ -33,12 +33,6 @@
 (define (sym-i64-key-mask [k : i64]) : i64
   (cast (shl (cast 1 : u64) (bit-and (cast k : u64) 63)) : i64))
 
-;; Persistent environment snapshots are scalar handles into append-only arena
-;; storage. Copying the scalar fields preserves the snapshot head and Bloom
-;; filter without duplicating any owned aggregate.
-(define (sym-i64-shared-view [e : (& e SymI64Env)]) : SymI64Env
-  (SymI64Env e.store-address e.head e.key-bloom))
-
 (define (sym-i64-store-read [address : u64]) : SymI64Store
   (unsafe
     (ptr-read (int->ptr address : (Ptr SymI64Store)))))

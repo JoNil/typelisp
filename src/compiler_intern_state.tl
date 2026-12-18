@@ -643,12 +643,14 @@
         [index : i64 (- (bit-and raw (ci.intern-structural-key-index-mask)) 1)]
         [persistent : String
           (ci.intern-persistent-copy-in-arena persistent-arena name)]
+        [stored : String
+          (ci.intern-persistent-copy-in-arena persistent-arena (& persistent))]
         (unsafe
           (ptr-write!
             (ptr-offset
               (ptr-cast (__tl_array-data rendered-names) : (MutPtr String))
               index)
-            (owned_view.compiler-owned-shared-view persistent)))
+            stored))
         persistent))))
 
 ;; Classification-only paths should not materialize all four record lanes.

@@ -1456,7 +1456,7 @@
         (ci.intern-source-name-session-from-state state-b))]
     [persistent-handle : ci.InternSourceNameSessionHandle
       (ci.intern-source-name-session-handle
-        (ci.intern-global-shared-view session-a))]
+        (ci.intern-source-name-session-from-state state-a))]
     [persistent-handle-session : ci.InternSourceNameSession
       (ci.intern-source-name-session-handle-session persistent-handle)]
     [persistent-handle-restored? : bool (= (ci.tl_arena_current) home)]
