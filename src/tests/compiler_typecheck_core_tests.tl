@@ -22473,3 +22473,450 @@
           neg-skip.next-event
           -1
           "negative next-event unchanged on skipped span")))))
+
+(cfg
+  test
+  (test
+    tc-norm-tiling-multi-fn-parity-and-decl-order-diagnostics
+    (let
+      [_builtins : unit (cbi.compiler-builtin-initialize-for-parse!)]
+      ;; 1. Valid multi-function module exceeding K_max=24 non-scalar bodies
+      ;;    interleaved with scalar functions and a module value def.
+      [many-src : String
+        (let
+          [buf : String
+            "(defstruct TileBox (val String) (n i64))\n(define (take-box [b : TileBox]) : i64 b.n)\n"]
+          [i : i64 0]
+          (while (< i 28)
+            (let
+              [idx : String (string.int->string i)]
+              (set!
+                buf
+                (str_cat.str-cat
+                  buf
+                  "(define (tile-fn-"
+                  (& idx)
+                  " [b : TileBox]) : i64 (let [r (& b)] (+ r.n (take-box b))))\n"
+                  "(define (tile-scalar-"
+                  (& idx)
+                  " [x : i64]) : i64 (+ x "
+                  (& idx)
+                  "))\n")))
+            (set! i (+ i 1)))
+          (str_cat.str-cat
+            buf
+            "(define tile-val : i64 7)\n"
+            "(define (main) : i64 (+ tile-val (tile-scalar-0 (tile-fn-0 (TileBox \"ok\" 1)))))\n"))]
+      (test.assert-true
+        (match (check.compiler-check-source-with-roots-and-cfg-and-job-state
+          "tile_many.tl"
+          many-src
+          (svec.new)
+          (check.compiler-check-language-cfgs)
+          (tc_core.tc-job-state-new))
+          [(Ok _ _) true]
+          [_ false])
+        "multi-function module exceeding tile size K_max=24 checks cleanly")
+      ;; 2. Ownership error in fn 1 followed by typecheck error in fn 2 ->
+      ;;    fn 1's ownership error MUST still be reported first.
+      (match (check.compiler-check-source-with-roots-and-cfg-and-job-state
+        "tile_order_err.tl"
+        (str_cat.str-cat
+          "(defstruct OwnBox (val String))\n"
+          "(define (consume [b : OwnBox]) : i64 1)\n"
+          "(define (fn1-own-err [b : OwnBox]) : i64 (begin (consume b) (consume b)))\n"
+          "(define (fn2-tc-err [x : i64]) : i64 (+ x missing_name_in_fn2))\n"
+          "(define (main) : i64 0)\n")
+        (svec.new)
+        (check.compiler-check-language-cfgs)
+        (tc_core.tc-job-state-new))
+        [(Err diagnostics _)
+          (let
+            [count : i64
+              (cdiag.compiler-diagnostic-list-count (deref diagnostics))]
+            (test.assert-i64-eq
+              count
+              2
+              "both fn1 ownership and fn2 typecheck errors reported")
+            (let
+              [d0 : cdiag.CompilerDiagnostic
+                (cdiag.compiler-diagnostic-list-get (deref diagnostics) 0)]
+              [d1 : cdiag.CompilerDiagnostic
+                (cdiag.compiler-diagnostic-list-get (deref diagnostics) 1)]
+              (test.assert-true
+                (string.contains (& d0.message) "use of moved value")
+                "fn1 ownership error is reported first")
+              (test.assert-i64-eq
+                d0.primary.start-line
+                3
+                "fn1 ownership error on line 3")
+              (test.assert-true
+                (string.contains
+                  (& d1.message)
+                  "unbound name missing_name_in_fn2")
+                "fn2 typecheck error is reported second")
+              (test.assert-i64-eq
+                d1.primary.start-line
+                4
+                "fn2 typecheck error on line 4")))]
+        [_
+          (test.assert-true
+            false
+            "expected diagnostics for fn1 ownership + fn2 typecheck errors")])
+      ;; 3. Ownership error in fn 1 poisons fn 1 so fn 2 calling fn 1 with wrong
+      ;;    return expectation suppresses cascading diagnostic cleanly.
+      (match (check.compiler-check-source-with-roots-and-cfg-and-job-state
+        "tile_poison_err.tl"
+        (str_cat.str-cat
+          "(defstruct OwnBox (val String))\n"
+          "(define (consume [b : OwnBox]) : i64 1)\n"
+          "(define (fn1-bad [b : OwnBox]) : i64 (begin (consume b) (consume b)))\n"
+          "(define (fn2-calls-fn1 [b : OwnBox]) : bool (fn1-bad b))\n"
+          "(define (main) : i64 0)\n")
+        (svec.new)
+        (check.compiler-check-language-cfgs)
+        (tc_core.tc-job-state-new))
+        [(Err diagnostics _)
+          (let
+            [count : i64
+              (cdiag.compiler-diagnostic-list-count (deref diagnostics))]
+            (test.assert-i64-eq
+              count
+              1
+              "poisoned fn1 suppresses cascading diagnostic in fn2")
+            (let
+              [d0 : cdiag.CompilerDiagnostic
+                (cdiag.compiler-diagnostic-list-get (deref diagnostics) 0)]
+              (test.assert-true
+                (string.contains (& d0.message) "use of moved value")
+                "reported diagnostic is fn1 ownership error")))]
+        [_
+          (test.assert-true false "expected poisoned diagnostic for fn1 -> fn2")])
+      ;; 4. Valid fn 0, ownership error in fn 1, ownership error in fn 2 ->
+      ;;    both ownership errors reported in exact decl order.
+      (match (check.compiler-check-source-with-roots-and-cfg-and-job-state
+        "tile_two_own_errs.tl"
+        (str_cat.str-cat
+          "(defstruct OwnBox (val String))\n"
+          "(define (consume [b : OwnBox]) : i64 1)\n"
+          "(define (fn0-ok [b : OwnBox]) : i64 (consume b))\n"
+          "(define (fn1-err [a : OwnBox]) : i64 (begin (consume a) (consume a)))\n"
+          "(define (fn2-err [c : OwnBox]) : i64 (begin (consume c) (consume c)))\n"
+          "(define (main) : i64 0)\n")
+        (svec.new)
+        (check.compiler-check-language-cfgs)
+        (tc_core.tc-job-state-new))
+        [(Err diagnostics _)
+          (let
+            [count : i64
+              (cdiag.compiler-diagnostic-list-count (deref diagnostics))]
+            (test.assert-i64-eq
+              count
+              2
+              "both fn1 and fn2 ownership errors reported")
+            (let
+              [d0 : cdiag.CompilerDiagnostic
+                (cdiag.compiler-diagnostic-list-get (deref diagnostics) 0)]
+              [d1 : cdiag.CompilerDiagnostic
+                (cdiag.compiler-diagnostic-list-get (deref diagnostics) 1)]
+              (test.assert-i64-eq
+                d0.primary.start-line
+                4
+                "fn1 ownership error reported first")
+              (test.assert-i64-eq
+                d1.primary.start-line
+                5
+                "fn2 ownership error reported second")))]
+        [_
+          (test.assert-true
+            false
+            "expected two ownership diagnostics in decl order")])
+      ;; 5. Early DefFn signature error before tc-check-body-decl-scoped with
+      ;;    tile.len == 0 (regression: must not trap on tile.entries[-1] or swallow error).
+      (match (check.compiler-check-source-with-roots-and-cfg-and-job-state
+        "tile_export_plain_fn_empty.tl"
+        (str_cat.str-cat
+          "(define (f [g : (-> i64 i64)]) (:export-symbol \"f\") : i64 0)\n"
+          "(define (main) : i64 0)\n")
+        (svec.new)
+        (check.compiler-check-language-cfgs)
+        (tc_core.tc-job-state-new))
+        [(Err diagnostics _)
+          (let
+            [count : i64
+              (cdiag.compiler-diagnostic-list-count (deref diagnostics))]
+            (test.assert-i64-eq
+              count
+              1
+              "export plain func type error reported when tile is empty")
+            (let
+              [d0 : cdiag.CompilerDiagnostic
+                (cdiag.compiler-diagnostic-list-get (deref diagnostics) 0)]
+              (test.assert-true
+                (string.contains
+                  (& d0.message)
+                  "raw C function pointer requires an explicit CFunc type")
+                "export plain func type error message matches")))]
+        [_
+          (test.assert-true
+            false
+            "expected export plain func type error when tile is empty")])
+      ;; 6. Same early DefFn error right after a valid queued function (tile.len == 1):
+      ;;    must flush cleanly without corrupting tile.entries[0].decl-offset.
+      (match (check.compiler-check-source-with-roots-and-cfg-and-job-state
+        "tile_export_plain_fn_after_queued.tl"
+        (str_cat.str-cat
+          "(defstruct OwnBox (val String))\n"
+          "(define (consume [b : OwnBox]) : i64 1)\n"
+          "(define (fn0-queued [b : OwnBox]) : i64 (consume b))\n"
+          "(define (f [g : (-> i64 i64)]) (:export-symbol \"f\") : i64 0)\n"
+          "(define (main) : i64 0)\n")
+        (svec.new)
+        (check.compiler-check-language-cfgs)
+        (tc_core.tc-job-state-new))
+        [(Err diagnostics _)
+          (let
+            [count : i64
+              (cdiag.compiler-diagnostic-list-count (deref diagnostics))]
+            (test.assert-i64-eq
+              count
+              1
+              "export plain func type error reported after valid queued fn")
+            (let
+              [d0 : cdiag.CompilerDiagnostic
+                (cdiag.compiler-diagnostic-list-get (deref diagnostics) 0)]
+              (test.assert-true
+                (string.contains
+                  (& d0.message)
+                  "raw C function pointer requires an explicit CFunc type")
+                "export plain func type error reported cleanly after queued fn")))]
+        [_
+          (test.assert-true
+            false
+            "expected export plain func type error after valid queued fn")])
+      ;; 7. Same early DefFn error right after a queued fn with an ownership error:
+      ;;    both diagnostics reported in exact declaration order.
+      (match (check.compiler-check-source-with-roots-and-cfg-and-job-state
+        "tile_export_plain_fn_after_bad_queued.tl"
+        (str_cat.str-cat
+          "(defstruct OwnBox (val String))\n"
+          "(define (consume [b : OwnBox]) : i64 1)\n"
+          "(define (fn0-bad [b : OwnBox]) : i64 (begin (consume b) (consume b)))\n"
+          "(define (f [g : (-> i64 i64)]) (:export-symbol \"f\") : i64 0)\n"
+          "(define (main) : i64 0)\n")
+        (svec.new)
+        (check.compiler-check-language-cfgs)
+        (tc_core.tc-job-state-new))
+        [(Err diagnostics _)
+          (let
+            [count : i64
+              (cdiag.compiler-diagnostic-list-count (deref diagnostics))]
+            (test.assert-i64-eq
+              count
+              2
+              "both queued ownership error and following export error reported")
+            (let
+              [d0 : cdiag.CompilerDiagnostic
+                (cdiag.compiler-diagnostic-list-get (deref diagnostics) 0)]
+              [d1 : cdiag.CompilerDiagnostic
+                (cdiag.compiler-diagnostic-list-get (deref diagnostics) 1)]
+              (test.assert-true
+                (string.contains (& d0.message) "use of moved value")
+                "queued fn ownership error reported first")
+              (test.assert-true
+                (string.contains
+                  (& d1.message)
+                  "raw C function pointer requires an explicit CFunc type")
+                "export plain func type error reported second")))]
+        [_
+          (test.assert-true
+            false
+            "expected both ownership and export errors in decl order")]))))
+
+(cfg
+  test
+  (defstruct TcTestTileDiscardCounts
+    (counts (__tl_dyn-array i64))))
+
+(cfg
+  test
+  (define (tc-test-tile-discard-observe!
+    [context : i64]
+    [_ctx : tc_core.TcContext]
+    [_env : tc_core.TcTypeEnv]
+    [event : tc_core.TcSemanticEvent]) : unit
+    (let
+      [state : TcTestTileDiscardCounts
+        (unsafe
+          (ptr-read
+            (int->ptr (cast context : u64) : (Ptr TcTestTileDiscardCounts))))]
+      (match event
+        [(tc_core.TcSemanticEvent.FunctionEnter _ _ _ _)
+          (set! (array-ref state.counts 0) (+ (array-ref state.counts 0) 1))
+          (set! (array-ref state.counts 2) (+ (array-ref state.counts 2) 1))]
+        [(tc_core.TcSemanticEvent.FunctionLeave _ _)
+          (set! (array-ref state.counts 1) (+ (array-ref state.counts 1) 1))
+          (set! (array-ref state.counts 2) (- (array-ref state.counts 2) 1))]
+        [(tc_core.TcSemanticEvent.DiscardedValue _ _)
+          (set! (array-ref state.counts 3) (+ (array-ref state.counts 3) 1))]
+        [_ unit]))))
+
+(cfg
+  test
+  (test
+    tc-norm-tiling-discard-only-observer-parity
+    (let
+      [_builtins : unit (cbi.compiler-builtin-initialize-for-parse!)]
+      ;; 1. Valid module with discard-only observer: queued non-scalar fns
+      ;;    followed by fns with (:must-use) discards fire balanced
+      ;;    FunctionEnter/Leave and exact discard count without duplicates.
+      [s1 : TcTestTileDiscardCounts
+        (TcTestTileDiscardCounts (__tl_make-array 0 0 0 0))]
+      [o1 : tc_core.TcSemanticObserver
+        (tc_core.tc-semantic-observer-new
+          (unsafe
+            (cast (ptr->int (ptr-addr-of s1)) : i64))
+          tc-test-tile-discard-observe!)]
+      [j1 : tc_core.TcJobState (tc_core.tc-job-state-new)]
+      (tc_core.tc-semantic-observer-set-discard-only! o1 true)
+      (tc_core.tc-job-state-set-semantic-observer! j1 o1)
+      (test.assert-true
+        (match (check.compiler-check-source-with-roots-and-cfg-and-job-state
+          "tile_discard_ok.tl"
+          (str_cat.str-cat
+            "(defstruct OwnBox (val String))\n"
+            "(defstruct MuBox (:must-use) (x i64))\n"
+            "(define (consume [b : OwnBox]) : i64 1)\n"
+            "(define (make-mu) : MuBox (MuBox 1))\n"
+            "(define (fn0 [b : OwnBox]) : i64 (consume b))\n"
+            "(define (fn1 [b : OwnBox]) : i64 (consume b))\n"
+            "(define (fn2 [b : OwnBox]) : i64 (begin (make-mu) (consume b)))\n"
+            "(define (fn3 [b : OwnBox]) : i64 (begin (make-mu) (consume b)))\n"
+            "(define (main) : i64 0)\n")
+          (svec.new)
+          (check.compiler-check-language-cfgs)
+          j1)
+          [(Ok _ _) true]
+          [_ false])
+        "valid module with discard-only observer checks cleanly under tiling")
+      (tc_core.tc-job-state-set-semantic-observer!
+        j1
+        (tc_core.TcSemanticObserver 0))
+      (test.assert-i64-eq
+        (array-ref s1.counts 0)
+        (array-ref s1.counts 1)
+        "valid tiled discard-only: FunctionEnter == FunctionLeave")
+      (test.assert-i64-eq
+        (array-ref s1.counts 2)
+        0
+        "valid tiled discard-only: balanced function depth")
+      (test.assert-i64-eq
+        (array-ref s1.counts 3)
+        2
+        "valid tiled discard-only: exact 2 DiscardedValue events")
+      ;; 2. Ownership error in queued fn0 returning MuBox followed by fn1
+      ;;    discarding (fn0 b): fn0 fails and poisons before fn1 records any
+      ;;    spurious DiscardedValue event.
+      (let
+        [s2 : TcTestTileDiscardCounts
+          (TcTestTileDiscardCounts (__tl_make-array 0 0 0 0))]
+        [o2 : tc_core.TcSemanticObserver
+          (tc_core.tc-semantic-observer-new
+            (unsafe
+              (cast (ptr->int (ptr-addr-of s2)) : i64))
+            tc-test-tile-discard-observe!)]
+        [j2 : tc_core.TcJobState (tc_core.tc-job-state-new)]
+        (tc_core.tc-semantic-observer-set-discard-only! o2 true)
+        (tc_core.tc-job-state-set-semantic-observer! j2 o2)
+        (match (check.compiler-check-source-with-roots-and-cfg-and-job-state
+          "tile_discard_poison_err.tl"
+          (str_cat.str-cat
+            "(defstruct OwnBox (val String))\n"
+            "(defstruct MuBox (:must-use) (x i64))\n"
+            "(define (consume [b : OwnBox]) : i64 1)\n"
+            "(define (fn0 [b : OwnBox]) : MuBox (begin (consume b) (consume b) (MuBox 1)))\n"
+            "(define (fn1 [b : OwnBox]) : i64 (begin (fn0 b) 0))\n"
+            "(define (main) : i64 0)\n")
+          (svec.new)
+          (check.compiler-check-language-cfgs)
+          j2)
+          [(Err diagnostics _)
+            (test.assert-i64-eq
+              (cdiag.compiler-diagnostic-list-count (deref diagnostics))
+              1
+              "fn0 ownership error reported")
+            (let
+              [d0 : cdiag.CompilerDiagnostic
+                (cdiag.compiler-diagnostic-list-get (deref diagnostics) 0)]
+              (test.assert-true
+                (string.contains (& d0.message) "use of moved value")
+                "fn0 ownership diagnostic matches"))]
+          [_
+            (test.assert-true
+              false
+              "expected ownership error in discard-only poisoned case")])
+        (tc_core.tc-job-state-set-semantic-observer!
+          j2
+          (tc_core.TcSemanticObserver 0))
+        (test.assert-i64-eq
+          (array-ref s2.counts 0)
+          (array-ref s2.counts 1)
+          "poisoned tiled discard-only: FunctionEnter == FunctionLeave")
+        (test.assert-i64-eq
+          (array-ref s2.counts 2)
+          0
+          "poisoned tiled discard-only: balanced function depth")
+        (test.assert-i64-eq
+          (array-ref s2.counts 3)
+          0
+          "poisoned tiled discard-only: no spurious discard from poisoned callee"))
+      ;; 3. Ownership error in queued fn0 followed by independent discard in fn1:
+      ;;    fn0 error reported AND fn1's single discard recorded cleanly once.
+      (let
+        [s3 : TcTestTileDiscardCounts
+          (TcTestTileDiscardCounts (__tl_make-array 0 0 0 0))]
+        [o3 : tc_core.TcSemanticObserver
+          (tc_core.tc-semantic-observer-new
+            (unsafe
+              (cast (ptr->int (ptr-addr-of s3)) : i64))
+            tc-test-tile-discard-observe!)]
+        [j3 : tc_core.TcJobState (tc_core.tc-job-state-new)]
+        (tc_core.tc-semantic-observer-set-discard-only! o3 true)
+        (tc_core.tc-job-state-set-semantic-observer! j3 o3)
+        (match (check.compiler-check-source-with-roots-and-cfg-and-job-state
+          "tile_discard_indep_err.tl"
+          (str_cat.str-cat
+            "(defstruct OwnBox (val String))\n"
+            "(defstruct MuBox (:must-use) (x i64))\n"
+            "(define (consume [b : OwnBox]) : i64 1)\n"
+            "(define (make-mu) : MuBox (MuBox 1))\n"
+            "(define (fn0 [b : OwnBox]) : i64 (begin (consume b) (consume b)))\n"
+            "(define (fn1 [b : OwnBox]) : i64 (begin (make-mu) (consume b)))\n"
+            "(define (main) : i64 0)\n")
+          (svec.new)
+          (check.compiler-check-language-cfgs)
+          j3)
+          [(Err diagnostics _)
+            (test.assert-i64-eq
+              (cdiag.compiler-diagnostic-list-count (deref diagnostics))
+              1
+              "independent discard: fn0 ownership error reported")]
+          [_
+            (test.assert-true
+              false
+              "expected ownership error in independent discard case")])
+        (tc_core.tc-job-state-set-semantic-observer!
+          j3
+          (tc_core.TcSemanticObserver 0))
+        (test.assert-i64-eq
+          (array-ref s3.counts 0)
+          (array-ref s3.counts 1)
+          "independent tiled discard-only: FunctionEnter == FunctionLeave")
+        (test.assert-i64-eq
+          (array-ref s3.counts 2)
+          0
+          "independent tiled discard-only: balanced function depth")
+        (test.assert-i64-eq
+          (array-ref s3.counts 3)
+          1
+          "independent tiled discard-only: exact 1 DiscardedValue event")))))
