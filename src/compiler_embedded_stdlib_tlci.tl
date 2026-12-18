@@ -4729,8 +4729,8 @@
           (ctfe_support.ctfe-value-owned-copy
             (host-stack-ref
               (if (= arg-a 0)
-                (- compiler-comptime-host-stack-len 1)
-                (- compiler-comptime-host-stack-len 2))))]
+                1
+                2)))]
         (host-replace! 2 selected)))))
 
 ;; int->string: pop a comptime i64 and push its decimal spelling as a
