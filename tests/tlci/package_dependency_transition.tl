@@ -248,7 +248,7 @@
               (string.int->string rebuilt-capability.key.image-content-hash)
               "\n"))
           (match (load.compiler-load-session-state-dependency-catalog-release!
-            (owned_view.compiler-owned-shared-view state))
+            (& state))
             [(Ok) 0]
             [(Err message) (io.panic message)]))))))
 

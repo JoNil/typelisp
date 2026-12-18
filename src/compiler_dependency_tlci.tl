@@ -11,7 +11,6 @@
 (import stdlib.io)
 (import stdlib.string)
 (import stdlib.str_cat_runtime as str_cat)
-(import compiler_owned_view as owned_view)
 (import compiler_load as load)
 (import package_source_core as package_source)
 (import tlci_core as tlci)
@@ -130,7 +129,7 @@
   [key : load.CompilerLoadDependencyCatalogKey]
   [failure : load.CompilerLoadDependencyCatalogFailure]) : i64
   (load.compiler-load-dependency-catalog-record-owned!
-    (owned_view.compiler-owned-reference-shared-view state)
+    state
     (load.CompilerLoadDependencyCatalogEntry
       key
       None
@@ -148,7 +147,7 @@
     [callables
       (load.compiler-load-copy-spmd-callables (& image.metadata.spmd-callables))]
     (load.compiler-load-dependency-catalog-record-owned!
-      (owned_view.compiler-owned-reference-shared-view state)
+      state
       (load.CompilerLoadDependencyCatalogEntry
         key
         (Some image)
@@ -643,7 +642,7 @@
 (cfg
   test
   (define (compiler-dependency-tlci-test-release!
-    [state : load.CompilerLoadSessionState]) : unit
+    [state : (& load.CompilerLoadSessionState)]) : unit
     (match (load.compiler-load-session-state-dependency-catalog-release! state)
       [(Ok) unit]
       [(Err message) (io.panic message)])))
@@ -884,8 +883,7 @@
             [_ false])
           (return
             (io.panic "dependency tlci: malformed image was not classified")))
-        (compiler-dependency-tlci-test-release!
-          (owned_view.compiler-owned-shared-view state))
+        (compiler-dependency-tlci-test-release! (& state))
         (unless
           (and
             (= (load.compiler-load-dependency-catalog-observe state).entries 0)

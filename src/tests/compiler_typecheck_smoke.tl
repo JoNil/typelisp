@@ -3134,7 +3134,7 @@
     [_select-b : unit (load.compiler-load-session-state-use! state-b)]
     [result : tc_core.ResultCompilerTypecheck
       (match (load.compiler-load-source-with-paths-and-roots-expect-cfg-with-pools
-        (tc_core.tc-global-shared-view state-a)
+        (& (tc_core.tc-global-shared-view state-a))
         (& entry)
         (& source)
         (sym_i64_env.sym-i64-empty)
@@ -3327,7 +3327,7 @@
     [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
     [result : tc_core.ResultCompilerTypecheck
       (match (load.compiler-load-file-with-paths-and-roots-cfg-with-pools
-        (load.compiler-load-session-state-shared-view (& load-state))
+        (& load-state)
         entry
         (sym_i64_env.sym-i64-empty)
         (& roots)

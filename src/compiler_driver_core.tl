@@ -646,7 +646,7 @@
   [state : CompilerDriverState]) : CompilerDriverState
   ;; The session is a handle: disable its cells through a view, keeping
   ;; `state` whole.
-  (compiler_load.compiler-load-session-state-program-cache-disable-ref
+  (compiler_load.compiler-load-session-state-program-cache-disable!
     (& state.load-session))
   state)
 
@@ -3071,7 +3071,7 @@
     (be_state.compiler-backend-state-set-representations-for-pools!
       backend-state
       (& pools)
-      (compiler_load.compiler-load-compat-copy (& representations)))
+      (owned_view.compiler-owned-shared-view representations))
     representations))
 
 ;; The optimized program's one owner (#8408). `compiler-driver-optimize-lowered`
@@ -4071,8 +4071,8 @@
   [profile-state : profile_state.CompilerProfileState]) : compiler_load.ResultCompilerLoadWithPaths
   (compiler-driver-profile-note-prelude-source-pipeline! profile-state)
   (compiler_load.compiler-load-executable-prelude
-    (compiler_load.compiler-load-compat-copy load-state)
-    (compiler_load.compiler-load-compat-copy stdlib-roots)
+    load-state
+    stdlib-roots
     cfgs
     pools))
 
@@ -4305,7 +4305,7 @@
     profile-state)
     [(Ok prelude-decls prelude-paths prelude-modules prelude-seen)
       (match (compiler_load.compiler-load-source-with-paths-and-roots-expect-cfg-with-pools
-        (compiler_load.compiler-load-compat-copy load-state)
+        load-state
         input-path
         source
         prelude-seen
@@ -4345,7 +4345,7 @@
   [cfgs : sym_i64_env.SymI64Env]
   [pools : compiler_ast_types.AstNodePoolContext]) : compiler_load.ResultCompilerLoadWithPaths
   (compiler-driver-load-source-with-runtime-with-state-and-pools
-    (& (compiler_load.compiler-load-serial-test-session-state))
+    (& (compiler_load.compiler-load-active-session-state-shared-view))
     input-path
     source
     stdlib-roots
@@ -4360,7 +4360,7 @@
   [cfgs : sym_i64_env.SymI64Env]
   [pools : compiler_ast_types.AstNodePoolContext]) : compiler_load.ResultCompilerLoadWithPaths
   (match (compiler_load.compiler-load-core-macro-prelude-with-roots-cfg-with-pools
-    (compiler_load.compiler-load-compat-copy load-state)
+    load-state
     (sym_i64_env.sym-i64-empty)
     stdlib-roots
     cfgs
@@ -4659,8 +4659,9 @@
   [source-names : ci.InternSourceNameSessionHandle]) : compiler_lower.ResultCompilerLower
   (compiler_lower.lower-compiler-program-with-decl-paths-mode-cache-and-pools-and-source-names-and-load-state-and-intern-state
     (compiler-driver-state-owned-lower-state state)
-    (compiler_load.compiler-load-compat-copy (& state.load-session))
-    (compiler_load.compiler-load-compat-copy (& state.typecheck-prefix-cache))
+    (owned_view.compiler-owned-reference-shared-view (& state.load-session))
+    (owned_view.compiler-owned-reference-shared-view
+      (& state.typecheck-prefix-cache))
     (compiler-driver-state-typecheck state)
     source-root
     entry-path
@@ -5412,7 +5413,7 @@
       (ci.intern-compat-state-capture-active)]
     [home-builtins : cbi.CompilerBuiltinIdsState (cbi.state-capture)]
     [parent : compiler_load.CompilerLoadSessionState
-      (compiler_load.compiler-load-serial-test-session-state)]
+      (compiler_load.compiler-load-active-session-state-shared-view)]
     [home-profile-pool : i64
       (array-ref compiler-driver-active-state-pool-arena 0)]
     [home-profile-surface : i64
@@ -5773,7 +5774,7 @@
   (let
     [home : arena.Arena (arena.current)]
     [parent : compiler_load.CompilerLoadSessionState
-      (compiler_load.compiler-load-serial-test-session-state)]
+      (compiler_load.compiler-load-active-session-state-shared-view)]
     [home-pools : compiler_ast_types.AstPoolSelection
       (compiler_ast_types.ast-pool-selection-save)]
     [home-interns : ci.InternCompatState
