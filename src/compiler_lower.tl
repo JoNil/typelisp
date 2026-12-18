@@ -16635,8 +16635,12 @@
   [lit : (& ast.AstLiteral)]
   [ty : (& ast.AstType)]) : ir.CompilerIrValue
   (match lit
-    [(Int n text) (I64 (ast.ast-int-literal-value-or-payload n text))]
-    [(Float n) (F64 (lower-float-literal-bits (string.copy (& n)) ty))]
+    [(Int n text-id) (I64 (ast.ast-lit-int-value n text-id))]
+    [(Float text-id)
+      (F64
+        (lower-float-literal-bits
+          (ci.intern-source-name-session-handle-str source-names text-id)
+          ty))]
     [(Bool b) (Bool b)]
     [(Char c) (Char c)]
     [(String string-id)
@@ -19379,8 +19383,9 @@
   [pending : (&mut pending ast.AstExprList)]) : i64
   (let
     [index : i64 (- pending.len 1)]
+    [value : i64 (ast.ast-expr-list-get (& (deref pending)) index 0)]
     (set! pending.len index)
-    (array-ref pending.slots index)))
+    value))
 
 ;; Flatten the complete binary concat tree without recursively lowering its
 ;; children. The explicit LIFO worklist pushes right before left, preserving
@@ -26073,9 +26078,13 @@
   [from-ty : ast.AstType]
   [to-ty : (& ast.AstType)]) : LowerMaybeIrValue
   (match lit
-    [(Float text)
+    [(Float text-id)
       (if (lower-literal-float-to-bits? (& from-ty) to-ty)
-        (Some (I64 (cast (lower-float-literal-bits text from-ty) : i64)))
+        (Some
+          (I64
+            (cast
+              (lower-float-literal-bits (ast.ast-lit-text text-id) from-ty)
+              : i64)))
         (No))]
     [_ (No)]))
 
@@ -46650,8 +46659,8 @@
 (define (lower-zero-fill-literal [scope : LowerExprScope] [id : i64]) : i64
   (match (lower-zero-fill-node scope id)
     [(Literal (Int value _)) value]
-    [(Literal (Float text))
-      (if (string.eq text "0.0")
+    [(Literal (Float text-id))
+      (if (string.eq (& (ast.ast-lit-text text-id)) "0.0")
         0
         2)]
     [(Literal _) 2]
@@ -47347,7 +47356,7 @@
         (while (> stack.len 0)
           (let
             [next-len : i64 (- stack.len 1)]
-            [id : i64 (array-ref stack.slots next-len)]
+            [id : i64 (ast.ast-expr-list-get (& stack) next-len -1)]
             (set! stack.len next-len)
             (when
               (and (>= id 0) (< id count))
@@ -50704,8 +50713,7 @@
       (let
         [inner : ast.AstExpr (lower-context-expr-get ctx inner-box)]
         (lower-simple-spmd-broadcast-lane ctx env type-env inner))]
-    [(Literal (Int n text))
-      (Some (I64 (ast.ast-int-literal-value-or-payload n text)))]
+    [(Literal (Int n text-id)) (Some (I64 (ast.ast-lit-int-value n text-id)))]
     [(Var name)
       (let
         [var-id : i64
@@ -50791,9 +50799,9 @@
       (let
         [inner : ast.AstExpr (lower-context-expr-get ctx inner-box)]
         (lower-masked-vector-index-literal-offset ctx inner))]
-    [(Literal (Int n text))
+    [(Literal (Int n text-id))
       (let
-        [value : i64 (ast.ast-int-literal-value-or-payload n text)]
+        [value : i64 (ast.ast-lit-int-value n text-id)]
         (if (>= value 0)
           value
           -1))]
@@ -50807,9 +50815,9 @@
       (let
         [inner : ast.AstExpr (lower-context-expr-get ctx inner-box)]
         (lower-masked-vector-positive-power-two-literal ctx inner))]
-    [(Literal (Int n text))
+    [(Literal (Int n text-id))
       (let
-        [value : i64 (ast.ast-int-literal-value-or-payload n text)]
+        [value : i64 (ast.ast-lit-int-value n text-id)]
         (if (> value 0)
           (if (= (bit-and value (- value 1)) 0)
             value
@@ -64736,12 +64744,12 @@
   [left-id : i64]
   [right-id : i64]) : bool
   (match (lower-row-origin-unwrap ctx (lower-context-expr-get ctx left-id))
-    [(Literal (Int n text))
+    [(Literal (Int n text-id))
       (match (lower-row-origin-unwrap ctx (lower-context-expr-get ctx right-id))
-        [(Literal (Int other-n other-text))
+        [(Literal (Int other-n other-text-id))
           (=
-            (ast.ast-int-literal-value-or-payload n text)
-            (ast.ast-int-literal-value-or-payload other-n other-text))]
+            (ast.ast-lit-int-value n text-id)
+            (ast.ast-lit-int-value other-n other-text-id))]
         [_ false])]
     [(Var name)
       (match (lower-row-origin-unwrap ctx (lower-context-expr-get ctx right-id))
@@ -65103,7 +65111,8 @@
               ;; length before returning. Only indices survive recursive growth.
               (for [at (iterator.range start children.len)]
                 (let
-                  [child : i64 (array-ref children.slots at)]
+                  [child : i64
+                    (ast.ast-expr-list-get (& (deref children)) at -1)]
                   [next : i64
                     (lower-row-origin-rewrite-at!
                       ctx

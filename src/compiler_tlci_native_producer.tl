@@ -171,6 +171,15 @@
   (:cold) : String
   (ci.intern-compat-state-syntax-name-text-or context.intern-state id ""))
 
+(define (native-canonical-int-literal?
+  [context : (& context TlciNativeSourceContext)]
+  [value : i64]
+  [text-id : i64])
+  (:cold) : bool
+  (or
+    (< text-id 0)
+    (string.eq (native-intern-str context text-id) (string.int->string value))))
+
 ;; The generated i64 variable of a compile-time data local, or "" when unbound.
 (define (native-data-local-text [name : String])
   (:cold) : String
@@ -1528,10 +1537,8 @@
                   (if flag
                     "1"
                     "0"))]
-              [(Int value text)
-                (if (or
-                  (= (string.string-length text) 0)
-                  (string.eq text (string.int->string value)))
+              [(Int value text-id)
+                (if (native-canonical-int-literal? context value text-id)
                   (native-op-spec
                     (tlci_core.tlci-host-callback-name expr-int-literal)
                     (string.int->string value))
@@ -1551,11 +1558,13 @@
                 (native-op-spec
                   (tlci_core.tlci-host-callback-name expr-unit-literal)
                   "0")]
-              [(Float text)
-                (native-text-op-spec
-                  (tlci_core.tlci-host-callback-name expr-float-literal)
-                  text
-                  true)]
+              [(Float text-id)
+                (let
+                  [text : String (native-intern-str context text-id)]
+                  (native-text-op-spec
+                    (tlci_core.tlci-host-callback-name expr-float-literal)
+                    (& text)
+                    true))]
               [_ (native-op-spec "" "0")])]
           (if (= (string.string-length (& spec.op)) 0)
             -1
@@ -3015,10 +3024,8 @@
               [expr-match (binary)]
               [(native-computed-call? head argc expr-int 1)
                 (match (embedded-stdlib-tlci-unwrap-expr context first-arg)
-                  [(Literal (Int value text))
-                    (if (or
-                      (= (string.string-length text) 0)
-                      (string.eq text (string.int->string value)))
+                  [(Literal (Int value text-id))
+                    (if (native-canonical-int-literal? context value text-id)
                       (begin
                         (native-push-op!
                           ops
@@ -3204,10 +3211,8 @@
   [node : i64])
   (:cold) : String
   (match (embedded-stdlib-tlci-unwrap-expr context node)
-    [(Literal (Int value text))
-      (if (or
-        (= (string.string-length text) 0)
-        (string.eq text (string.int->string value)))
+    [(Literal (Int value text-id))
+      (if (native-canonical-int-literal? context value text-id)
         (string.int->string value)
         "")]
     [(Literal (Bool flag))
@@ -6649,10 +6654,8 @@
         (if (or (< ordinal 5) (> ordinal 10) (< param 0))
           (NoLengthProbe)
           (match (embedded-stdlib-tlci-unwrap-expr context right-node)
-            [(Literal (Int value text))
-              (if (or
-                (= (string.string-length text) 0)
-                (string.eq text (string.int->string value)))
+            [(Literal (Int value text-id))
+              (if (native-canonical-int-literal? context value text-id)
                 (LengthProbe param ordinal value)
                 (NoLengthProbe))]
             [_ (NoLengthProbe)])))]
@@ -7073,10 +7076,8 @@
     (match (& (array-ref arms.slots index))
       [(Arm pattern body-node)
         (match pattern
-          [(Literal (Int value text))
-            (if (and
-              (> (string.string-length text) 0)
-              (not (string.eq text (string.int->string value))))
+          [(Literal (Int value text-id))
+            (if (not (native-canonical-int-literal? context value text-id))
               ""
               (let
                 [arm-code : String (native-body-code context params body-node)]

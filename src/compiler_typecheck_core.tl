@@ -7775,33 +7775,35 @@
 ;; An integer literal cast source may span i64::MIN..=u64::MAX without
 ;; triggering the unsuffixed i32 default, while literals outside that range
 ;; are rejected at the literal's span (#10912).
-(define (tc-cast-integer-literal-type [value : i64] [text : String]) : ast.AstType
-  (cond
-    [(= (string.string-length text) 0)
-      (if (and (>= value -2147483648) (<= value 2147483647))
-        (ast.AstType.I32)
-        (ast.AstType.I64))]
-    [(ast.ast-int-literal-negative? text)
-      (if (ast.ast-int-literal-magnitude-fits-limit?
-        text
-        "2147483648"
-        "80000000"
-        "10000000000000000000000000000000")
-        (ast.AstType.I32)
-        (ast.AstType.I64))]
-    [(ast.ast-int-literal-magnitude-fits-limit?
-        text
-        "2147483647"
-        "7fffffff"
-        "1111111111111111111111111111111")
-      (ast.AstType.I32)]
-    [(ast.ast-int-literal-magnitude-fits-limit?
-        text
-        "9223372036854775807"
-        "7fffffffffffffff"
-        "111111111111111111111111111111111111111111111111111111111111111")
-      (ast.AstType.I64)]
-    [else (ast.AstType.U64)]))
+(define (tc-cast-integer-literal-type [value : i64] [text-id : i64]) : ast.AstType
+  (if (< text-id 0)
+    (if (and (>= value -2147483648) (<= value 2147483647))
+      (ast.AstType.I32)
+      (ast.AstType.I64))
+    (let
+      [text : String (ci.intern-str text-id)]
+      (cond
+        [(ast.ast-int-literal-negative? (& text))
+          (if (ast.ast-int-literal-magnitude-fits-limit?
+            (& text)
+            "2147483648"
+            "80000000"
+            "10000000000000000000000000000000")
+            (ast.AstType.I32)
+            (ast.AstType.I64))]
+        [(ast.ast-int-literal-magnitude-fits-limit?
+            (& text)
+            "2147483647"
+            "7fffffff"
+            "1111111111111111111111111111111")
+          (ast.AstType.I32)]
+        [(ast.ast-int-literal-magnitude-fits-limit?
+            (& text)
+            "9223372036854775807"
+            "7fffffffffffffff"
+            "111111111111111111111111111111111111111111111111111111111111111")
+          (ast.AstType.I64)]
+        [else (ast.AstType.U64)]))))
 
 (define (tc-cast-integer-literal-expected [ctx : TcContext] [inner-id : i64]) : ast.AstMaybeType
   (let
@@ -19480,18 +19482,16 @@
 
 ;; Evaluate the type once and construct replay operands only in Capture.
 (defenum TcIntrinsicOperands
-  (:lifetimes expr)
   (None)
   (One i64 i64)
   (Two i64 i64 i64 i64)
-  (Syscall (& expr ast.AstExprList))
+  (Syscall ast.AstExprList)
   (Quasiquote i64))
 
 (defstruct TcIntrinsic
-  (:lifetimes expr)
   (type-result ResultTcType)
   (code i64)
-  (operands (TcIntrinsicOperands expr)))
+  (operands TcIntrinsicOperands))
 
 (define (tc-string-ref-type
   [ctx : TcContext]
@@ -19600,7 +19600,7 @@
             (One index 3))]
         [(Syscall args)
           (TcIntrinsic
-            (tc-syscall-type ctx env args)
+            (tc-syscall-type ctx env (& args))
             117
             (TcIntrinsicOperands.Syscall args))]
         [_
@@ -19639,7 +19639,7 @@
                       [(Syscall args)
                         (TcSelectedFormPlan
                           code
-                          (tc-selected-list-ids args)
+                          (tc-selected-list-ids (& args))
                           (tc-selected-modes args.len 3))]
                       [(Quasiquote template)
                         (let
@@ -28244,8 +28244,8 @@
   (match (ast.ast-expr-unspan index)
     [(ast.AstExpr.Literal literal)
       (match literal
-        [(ast.AstLiteral.Int value text)
-          (ast.ast-int-literal-value-or-payload value text)]
+        [(ast.AstLiteral.Int value text-id)
+          (ast.ast-lit-int-value value text-id)]
         [_ -1])]
     [(ast.AstExpr.Ann inner _)
       (tc-selected-literal-index ctx (tc-context-expr-get ctx inner))]
@@ -57711,37 +57711,39 @@
 (define (tc-integer-literal-range-message
   [ctx : TcContext]
   [value : i64]
-  [text : (& str)]
+  [text-id : i64]
   [expected : ast.AstType])
   (:cold) : String
   (str_cat.str-cat
     (cdiag.compiler-diagnostic-typecheck-tag (TypeMismatch))
     "typecheck: integer literal "
-    (if (= (string.string-length text) 0)
+    (if (< text-id 0)
       (string.int->string value)
-      (string.copy text))
+      (string.copy (& (ci.intern-str text-id))))
     " does not fit expected type "
     (tc-type-render (tc-type-without-regions (tc-resolve-type ctx expected)))))
 
-(define (tc-integer-literal-fits-i32? [value : i64] [text : (& text str)]) : bool
-  (if (> (string.string-length text) 0)
-    (if (ast.ast-int-literal-negative? text)
-      (ast.ast-int-literal-magnitude-fits-limit?
-        text
-        "2147483648"
-        "80000000"
-        "10000000000000000000000000000000")
-      (ast.ast-int-literal-magnitude-fits-limit?
-        text
-        "2147483647"
-        "7fffffff"
-        "1111111111111111111111111111111"))
-    (and (>= value -2147483648) (<= value 2147483647))))
+(define (tc-integer-literal-fits-i32? [value : i64] [text-id : i64]) : bool
+  (if (< text-id 0)
+    (and (>= value -2147483648) (<= value 2147483647))
+    (let
+      [text : String (ci.intern-str text-id)]
+      (if (ast.ast-int-literal-negative? (& text))
+        (ast.ast-int-literal-magnitude-fits-limit?
+          (& text)
+          "2147483648"
+          "80000000"
+          "10000000000000000000000000000000")
+        (ast.ast-int-literal-magnitude-fits-limit?
+          (& text)
+          "2147483647"
+          "7fffffff"
+          "1111111111111111111111111111111")))))
 
 (define (tc-integer-literal-type-with-expected
   [ctx : TcContext]
   [value : i64]
-  [text : (& str)]
+  [text-id : i64]
   [expected : ast.AstType]) : ResultTcType
   (let
     [resolved-expected : ast.AstType (tc-resolve-type-ref ctx (& expected))]
@@ -57751,84 +57753,86 @@
         (tc-post-typecheck-literal-query? (tc-context-body-state ctx))
         (let
           [ty : ast.AstType (tc-type-strip-region-ref (& resolved))]
-          (if (> (string.string-length text) 0)
-            (if (ast.ast-int-literal-negative? text)
-              (match ty
-                [(I8)
-                  (ast.ast-int-literal-magnitude-fits-limit?
-                    text
-                    "128"
-                    "80"
-                    "10000000")]
-                [(I16)
-                  (ast.ast-int-literal-magnitude-fits-limit?
-                    text
-                    "32768"
-                    "8000"
-                    "1000000000000000")]
-                [(I32)
-                  (ast.ast-int-literal-magnitude-fits-limit?
-                    text
-                    "2147483648"
-                    "80000000"
-                    "10000000000000000000000000000000")]
-                [(I64)
-                  (ast.ast-int-literal-magnitude-fits-limit?
-                    text
-                    "9223372036854775808"
-                    "8000000000000000"
-                    "1000000000000000000000000000000000000000000000000000000000000000")]
-                [_ false])
-              (match ty
-                [(I8)
-                  (ast.ast-int-literal-magnitude-fits-limit?
-                    text
-                    "127"
-                    "7f"
-                    "1111111")]
-                [(I16)
-                  (ast.ast-int-literal-magnitude-fits-limit?
-                    text
-                    "32767"
-                    "7fff"
-                    "111111111111111")]
-                [(I32)
-                  (ast.ast-int-literal-magnitude-fits-limit?
-                    text
-                    "2147483647"
-                    "7fffffff"
-                    "1111111111111111111111111111111")]
-                [(I64)
-                  (ast.ast-int-literal-magnitude-fits-limit?
-                    text
-                    "9223372036854775807"
-                    "7fffffffffffffff"
-                    "111111111111111111111111111111111111111111111111111111111111111")]
-                [(U8)
-                  (ast.ast-int-literal-magnitude-fits-limit?
-                    text
-                    "255"
-                    "ff"
-                    "11111111")]
-                [(U16)
-                  (ast.ast-int-literal-magnitude-fits-limit?
-                    text
-                    "65535"
-                    "ffff"
-                    "1111111111111111")]
-                [(U32)
-                  (ast.ast-int-literal-magnitude-fits-limit?
-                    text
-                    "4294967295"
-                    "ffffffff"
-                    "11111111111111111111111111111111")]
-                [(U64)
-                  (ast.ast-int-literal-magnitude-fits-limit?
-                    text
-                    "18446744073709551615"
-                    "ffffffffffffffff"
-                    "1111111111111111111111111111111111111111111111111111111111111111")]
-                [_ false]))
+          (if (>= text-id 0)
+            (let
+              [text : String (ci.intern-str text-id)]
+              (if (ast.ast-int-literal-negative? (& text))
+                (match ty
+                  [(I8)
+                    (ast.ast-int-literal-magnitude-fits-limit?
+                      (& text)
+                      "128"
+                      "80"
+                      "10000000")]
+                  [(I16)
+                    (ast.ast-int-literal-magnitude-fits-limit?
+                      (& text)
+                      "32768"
+                      "8000"
+                      "1000000000000000")]
+                  [(I32)
+                    (ast.ast-int-literal-magnitude-fits-limit?
+                      (& text)
+                      "2147483648"
+                      "80000000"
+                      "10000000000000000000000000000000")]
+                  [(I64)
+                    (ast.ast-int-literal-magnitude-fits-limit?
+                      (& text)
+                      "9223372036854775808"
+                      "8000000000000000"
+                      "1000000000000000000000000000000000000000000000000000000000000000")]
+                  [_ false])
+                (match ty
+                  [(I8)
+                    (ast.ast-int-literal-magnitude-fits-limit?
+                      (& text)
+                      "127"
+                      "7f"
+                      "1111111")]
+                  [(I16)
+                    (ast.ast-int-literal-magnitude-fits-limit?
+                      (& text)
+                      "32767"
+                      "7fff"
+                      "111111111111111")]
+                  [(I32)
+                    (ast.ast-int-literal-magnitude-fits-limit?
+                      (& text)
+                      "2147483647"
+                      "7fffffff"
+                      "1111111111111111111111111111111")]
+                  [(I64)
+                    (ast.ast-int-literal-magnitude-fits-limit?
+                      (& text)
+                      "9223372036854775807"
+                      "7fffffffffffffff"
+                      "111111111111111111111111111111111111111111111111111111111111111")]
+                  [(U8)
+                    (ast.ast-int-literal-magnitude-fits-limit?
+                      (& text)
+                      "255"
+                      "ff"
+                      "11111111")]
+                  [(U16)
+                    (ast.ast-int-literal-magnitude-fits-limit?
+                      (& text)
+                      "65535"
+                      "ffff"
+                      "1111111111111111")]
+                  [(U32)
+                    (ast.ast-int-literal-magnitude-fits-limit?
+                      (& text)
+                      "4294967295"
+                      "ffffffff"
+                      "11111111111111111111111111111111")]
+                  [(U64)
+                    (ast.ast-int-literal-magnitude-fits-limit?
+                      (& text)
+                      "18446744073709551615"
+                      "ffffffffffffffff"
+                      "1111111111111111111111111111111111111111111111111111111111111111")]
+                  [_ false])))
             (match ty
               [(I8) (and (>= value -128) (<= value 127))]
               [(I16) (and (>= value -32768) (<= value 32767))]
@@ -57840,7 +57844,7 @@
               [(U64) (>= value 0)]
               [_ false]))))
         (Ok resolved-expected)
-        (Err (tc-integer-literal-range-message ctx value text expected)))
+        (Err (tc-integer-literal-range-message ctx value text-id expected)))
       (Ok (I32)))))
 
 (define (tc-float-type? [ty : (& ty ast.AstType)]) : bool
@@ -62275,22 +62279,22 @@
     ty-name
     " literal is not supported"))
 
-(define (tc-float-literal-f64-type [text : (& str)]) : ResultTcType
-  (match (cfloat.compiler-float-parse-f64 (string.copy text))
+(define (tc-float-literal-f64-type [text-id : i64]) : ResultTcType
+  (match (cfloat.compiler-float-parse-f64 (ast.ast-lit-text text-id))
     [(CompilerFloatSomeF64 value)
       (if (cfloat.compiler-float-f64-finite? value)
         (Ok (F64))
         (Err (tc-float-literal-non-finite-message "f64")))]
     [(CompilerFloatNoF64)
-      (if (cfloat.compiler-float-decimal-syntax? (string.copy text))
+      (if (cfloat.compiler-float-decimal-syntax? (ast.ast-lit-text text-id))
         (Err (tc-float-literal-non-finite-message "f64"))
         (Err "typecheck: invalid f64 literal"))]))
 
 (define (tc-float-literal-type-with-expected
-  [text : (& str)]
+  [text-id : i64]
   [expected : ast.AstType]) : ResultTcType
   (if (tc-type-eq (tc-type-strip-region-ref (& expected)) (F32))
-    (match (cfloat.compiler-float-parse-f64 (string.copy text))
+    (match (cfloat.compiler-float-parse-f64 (ast.ast-lit-text text-id))
       [(CompilerFloatSomeF64 value)
         (let
           [rounded : f64 (cfloat.compiler-float-round-f32-as-f64 value)]
@@ -62300,11 +62304,11 @@
             (Ok expected)
             (Err (tc-float-literal-non-finite-message "f32"))))]
       [(CompilerFloatNoF64)
-        (if (cfloat.compiler-float-decimal-syntax? (string.copy text))
+        (if (cfloat.compiler-float-decimal-syntax? (ast.ast-lit-text text-id))
           (Err (tc-float-literal-non-finite-message "f32"))
           (Err "typecheck: invalid f64 literal"))])
     (let
-      [actual (try (tc-float-literal-f64-type text))]
+      [actual (try (tc-float-literal-f64-type text-id))]
       (if (tc-type-compatible-ref? (& expected) (& actual))
         (Ok (tc-contextual-result-type-inline expected actual))
         (Ok actual)))))
@@ -95828,10 +95832,7 @@
   (tc-generated-name-id
     (str_cat.str-cat
       (tc-scratch-region-name-prefix)
-      (string.int->string
-        (if (> body.len 0)
-          (array-ref body.slots 0)
-          -1)))))
+      (string.int->string (ast.ast-expr-list-get body 0 -1)))))
 
 ;; The hidden binding of a scratch form's body result, which its clone-out
 ;; step reads. A step holds only generated clone code, never another form's
@@ -121305,8 +121306,14 @@
   [lit : ast.AstLiteral]
   [span : token.SourceSpan]) : reader.SpannedSexpr
   (match lit
-    [(Int n text) (Int n (reader.sp-text-id text) span)]
-    [(Float text) (Float (reader.sp-text-id text) span)]
+    [(Int n text-id)
+      (Int
+        n
+        (if (< text-id 0)
+          (reader.sp-text-id "")
+          (ci.intern-id-from-renderable text-id))
+        span)]
+    [(Float text-id) (Float (ci.intern-id-from-renderable text-id) span)]
     [(Bool value)
       (macro-spanned-symbol-id
         (if value
@@ -126986,7 +126993,7 @@
 
 (define (macro-walk-child-ids-address [ids : (& ids ast.AstExprList)]) : u64
   (unsafe
-    (ptr->int (__tl_array-data ids.slots))))
+    (ptr->int (ast.ast-expr-list-data-ptr ids))))
 
 (define (macro-walk-child-ids-into!
   [state : TcMacroState]
@@ -127005,7 +127012,8 @@
             (arena.from-raw-handle (tc-macro-state-owner-arena state))
             (let
               [owned : ast.AstExprList
-                (ast.ast-expr-list-with-capacity (array-length ids.slots))]
+                (ast.ast-expr-list-with-capacity
+                  (ast.ast-expr-list-capacity (& ids)))]
               [i : i64 0]
               (while (< i ids.len)
                 (ast.ast-expr-list-push
@@ -153002,8 +153010,8 @@
               [(ast.AstLiteral.Float _) false]))]
         [(ast.AstMaybeType.No)
           (match lit
-            [(ast.AstLiteral.Int value text)
-              (tc-integer-literal-fits-i32? value (& text))]
+            [(ast.AstLiteral.Int value text-id)
+              (tc-integer-literal-fits-i32? value text-id)]
             [(or (ast.AstLiteral.Bool _) (ast.AstLiteral.Char _)
                  (ast.AstLiteral.String _) (ast.AstLiteral.Unit))
               true]

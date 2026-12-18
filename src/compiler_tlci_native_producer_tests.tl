@@ -548,7 +548,10 @@
   native-source-missing-capture-reasons
   (let
     [pools (ast.ast-node-pool-context-new-with-capacities 1 1)]
-    [body (ast.ast-node-pool-context-expr-push pools (Literal (Float "1.5")))]
+    [body
+      (ast.ast-node-pool-context-expr-push
+        pools
+        (Literal (ast.ast-lit-float "1.5")))]
     [context
       (producer.tlci-native-source-context-new
         pools

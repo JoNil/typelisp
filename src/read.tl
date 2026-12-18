@@ -37,9 +37,7 @@
 ;;
 ;; Lifetime: like `Sym` and `Str`, Int and Float text now lives as long as the
 ;; active intern table, not as a String owned by the row. The views render it
-;; with `sp-text`, a shared view of the interned spelling. A consumer that keeps
-;; a spelling past an intern reset copies it out with `sp-text-copy`, as the
-;; parser's literal nodes do.
+;; with `sp-text`, a shared view of the interned spelling.
 ;;
 ;; `SexprView` is the span-free view: it drops spans and reads a bracket list
 ;; like a parenthesized one.
@@ -745,13 +743,6 @@
 ;; The spelling as a shared view of the intern table's String.
 (define (sp-text [id : ci.InternId]) : String
   (ci.intern-id-str id))
-
-;; A spelling that must outlive the intern table. The empty spelling stays the
-;; static literal, as `token.int-text` returns it.
-(define (sp-text-copy [text : (& str)]) : String
-  (if (= (string.string-length text) 0)
-    ""
-    (string.copy text)))
 
 ;; --- views ---
 ;; A view's `List` holds a list's children as one borrowed slice of pool rows.

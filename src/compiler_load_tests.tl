@@ -8303,3 +8303,85 @@
   (unless
     (compiler-load-include-str-lzss-cache-lifetime-ok?)
     (io.panic "compiler-load: include-str-lzss cache lifetime mismatch")))
+
+(define (compiler-load-decls-have-literal-spellings?
+  [decls : (& ast.AstDeclList)]) : bool
+  (let
+    [saw-hex : bool false]
+    [saw-flt : bool false]
+    (for [i (iterator.range 0 (ast.ast-decl-list-len decls))]
+      (match (ast.ast-decl-list-unwrapped-ref-at decls i)
+        [(DefFn _ _ _ _ body _)
+          (match (ast.ast-expr-unspan (& (ast.ast-node-get body)))
+            [(Literal (Int 42 text-id))
+              (when
+                (string.eq (& (ast.ast-lit-text text-id)) "0x2a")
+                (set! saw-hex true))]
+            [(Literal (Float text-id))
+              (when
+                (string.eq (& (ast.ast-lit-text text-id)) "1.25")
+                (set! saw-flt true))]
+            [_ unit])]
+        [_ unit]))
+    (and saw-hex saw-flt)))
+
+(test
+  compiler-load-session-reset-preserves-numeric-literals
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [root : String "target/cl_lit_reset_root"]
+    [roots (compiler-load-string-vec-one (string.copy (& root)))]
+    [ok : bool false]
+    (load.compiler-load-test-mkdir (& root))
+    (compiler-load-write-file-text
+      (load.compiler-load-join-root-path (string.copy (& root)) "lit_dep.tl")
+      "(module stdlib.lit_dep)\n(define (lit-hex) : i64 0x2a)\n(define (lit-flt) : f64 1.25)\n")
+    (compiler-load-write-file-text
+      "target/cl_lit_reset_entry_a.tl"
+      "(module lit.entry.a)\n(import stdlib.lit_dep as dep)\n(define (a) : i64 (+ (dep.lit-hex) (cast (dep.lit-flt) : i64)))\n")
+    (compiler-load-write-file-text
+      "target/cl_lit_reset_entry_b.tl"
+      "(module lit.entry.b)\n(import stdlib.lit_dep as dep)\n(define (b) : i64 (+ (dep.lit-hex) (cast (dep.lit-flt) : i64)))\n")
+    (load.compiler-load-session-cache-enable!)
+    (load.compiler-load-program-cache-clear!)
+    (when
+      (match (load.compiler-load-file-with-paths-and-roots
+        "target/cl_lit_reset_entry_a.tl"
+        (sym_i64_env.sym-i64-empty)
+        (& roots))
+        [(Ok _ _ _ _) true]
+        [(Err _) false])
+      (let
+        [_post-src : i64 (ci.intern "__cl_lit_post_floor_src")]
+        [_post-gen : i64
+          (ci.intern-generated-canonical-name "__cl_lit_post_floor_gen")]
+        (load.compiler-load-session-reset-pools!)
+        (load.compiler-load-session-reset-interns!)
+        (match (load.compiler-load-file-with-paths-and-roots
+          "target/cl_lit_reset_entry_b.tl"
+          (sym_i64_env.sym-i64-empty)
+          (& roots))
+          [(Ok decls _ _ _)
+            (let
+              [hits : i64 (compiler-load-program-cache-hit-count-value)]
+              [has-lits : bool
+                (compiler-load-decls-have-literal-spellings? (& decls))]
+              (unless
+                (and (> hits 0) has-lits)
+                (io.panic
+                  (str_cat.str-cat
+                    "lit reset mismatch: hits="
+                    (string.int->string hits)
+                    " decls="
+                    (string.int->string (ast.ast-decl-list-len (& decls)))
+                    " has-lits="
+                    (if has-lits
+                      "true"
+                      "false"))))
+              (set! ok true))]
+          [(Err _) (io.panic "load b failed")])))
+    (load.compiler-load-session-cache-disable-for-test!)
+    (unless
+      ok
+      (io.panic
+        "compiler-load: cached numeric literal spellings did not survive session reset"))))

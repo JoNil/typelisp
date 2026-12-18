@@ -1684,7 +1684,7 @@
     [expr-id : i64
       (ast.ast-expr-push-with-source-span
         pools
-        (Literal (ast.AstLiteral.Int 0 "0"))
+        (Literal (ast.ast-lit-int-from-text 0 "0"))
         outer)]
     [messages : (Array String 2)
       (array
@@ -9046,7 +9046,7 @@
 
 (define (compiler-lower-make-array-uninit-shape-ok?) : bool
   (and
-    (= (comptime (size-of (type ast.AstExpr))) 40)
+    (= (comptime (size-of (type ast.AstExpr))) 32)
     (= (comptime (size-of (type ir.CompilerIrInstr))) 64)
     (match (lower.lower-compiler-source
       (compiler-lower-make-array-uninit-source))

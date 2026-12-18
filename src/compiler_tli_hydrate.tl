@@ -1460,8 +1460,10 @@
         [(F64Bits bits)
           (ast.AstExpr.Literal
             (ast.AstLiteral.Float
-              (cfloat.compiler-float-format-f64
-                (math.f64-from-bits (cast bits : u64)))))]
+              (tli-hydrate-name
+                (&
+                  (cfloat.compiler-float-format-f64
+                    (math.f64-from-bits (cast bits : u64)))))))]
         [(Bool b) (ast.AstExpr.Literal (ast.AstLiteral.Bool b))]
         [(String s)
           (ast.AstExpr.Literal (ast.ast-lit-generated-string (string.copy s)))]
@@ -2053,9 +2055,13 @@
           (ast.AstExpr.Literal
             (match lit
               [(tli.TliSpmdLiteral.Int n s)
-                (ast.AstLiteral.Int n (string.copy s))]
+                (ast.AstLiteral.Int
+                  n
+                  (if (= (string.string-length s) 0)
+                    -1
+                    (tli-hydrate-name s)))]
               [(tli.TliSpmdLiteral.Float s)
-                (ast.AstLiteral.Float (string.copy s))]
+                (ast.AstLiteral.Float (tli-hydrate-name s))]
               [(tli.TliSpmdLiteral.Bool b) (ast.AstLiteral.Bool b)]
               [(tli.TliSpmdLiteral.Char c)
                 (ast.AstLiteral.Char (cast c : char))]
