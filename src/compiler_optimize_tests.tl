@@ -116286,3 +116286,203 @@ other:
         (= u8-b1 0)
         (= u8-b2 4))
       "multi-block stamped defs fold b0 and b1 while refusing cross-block gep in b2")))
+
+(define (opt-test-empty-func-with-id [name-id : i64]) : ir.CompilerIrFunction
+  (ir.CompilerIrFunction.Function
+    name-id
+    (ir.compiler-ir-param-seq-empty)
+    (ast.AstType.I64)
+    0
+    (ir.compiler-ir-blocks
+      (ir.CompilerIrBlock.Block
+        (ir.compiler-ir-label "entry")
+        (ir.compiler-ir-instr-seq1
+          (ir.CompilerIrInstr.Return
+            (ir.CompilerIrMaybeValue.Some (ir.CompilerIrValue.I64 0))))))
+    (ir.CompilerIrFunctionAbi.Ordinary)
+    false))
+
+(define (opt-test-slot-or [index : (& opt.OptFunctionIndex)] [id : i64]) : i64
+  (match (opt.opt-function-index-slot-id index id)
+    [(Some slot) slot]
+    [(None) -1]))
+
+(test
+  opt-function-name-index-dense-and-fallback-lookup
+  (let
+    [ir-base : i64 (ir.compiler-ir-symbol-base)]
+    [small-slots (__tl_make-array ir.CompilerIrFunction 3)]
+    (set! (array-ref small-slots 0) (opt-test-empty-func-with-id 10))
+    (set! (array-ref small-slots 1) (opt-test-empty-func-with-id (+ ir-base 7)))
+    (set! (array-ref small-slots 2) (opt-test-empty-func-with-id 262153))
+    (let
+      [small-seq (ir.CompilerIrFunctionSeq small-slots 3)]
+      [small-idx (opt.opt-function-index-build (& small-seq))]
+      (test.assert-i64-eq
+        (array-length small-idx.names.intern-slots)
+        0
+        "tiny function index allocates no intern dense lane")
+      (test.assert-i64-eq
+        (array-length small-idx.names.ir-slots)
+        0
+        "tiny function index allocates no IR dense lane")
+      (test.assert-i64-eq
+        (opt-test-slot-or (& small-idx) 10)
+        0
+        "small intern hit")
+      (test.assert-i64-eq
+        (opt-test-slot-or (& small-idx) (+ ir-base 7))
+        1
+        "small IR hit")
+      (test.assert-i64-eq
+        (opt-test-slot-or (& small-idx) 262153)
+        2
+        "small out-of-range hit")
+      (test.assert-i64-eq (opt-test-slot-or (& small-idx) 11) -1 "small miss")
+      (test.assert-i64-eq
+        (opt-test-slot-or (& small-idx) -1)
+        -1
+        "small neg miss"))
+    (let
+      [big-slots (__tl_make-array ir.CompilerIrFunction 35)]
+      (for [i (iterator.range 0 30)]
+        (set! (array-ref big-slots i) (opt-test-empty-func-with-id (+ 100 i))))
+      (set!
+        (array-ref big-slots 30)
+        (opt-test-empty-func-with-id (+ ir-base 5)))
+      (set!
+        (array-ref big-slots 31)
+        (opt-test-empty-func-with-id (+ ir-base 12)))
+      (set!
+        (array-ref big-slots 32)
+        (opt-test-empty-func-with-id (+ ir-base 25)))
+      (set! (array-ref big-slots 33) (opt-test-empty-func-with-id 262161))
+      (set!
+        (array-ref big-slots 34)
+        (opt-test-empty-func-with-id (+ ir-base 262163)))
+      (let
+        [big-seq (ir.CompilerIrFunctionSeq big-slots 35)]
+        [big-idx (opt.opt-function-index-build (& big-seq))]
+        (test.assert-i64-eq
+          (array-length big-idx.names.intern-slots)
+          130
+          "dense intern lane sized to max-intern + 1")
+        (test.assert-i64-eq
+          (array-length big-idx.names.ir-slots)
+          26
+          "dense IR lane sized to max-ir + 1")
+        (test.assert-i64-eq
+          (opt-test-slot-or (& big-idx) 100)
+          0
+          "dense intern low")
+        (test.assert-i64-eq
+          (opt-test-slot-or (& big-idx) 129)
+          29
+          "dense intern high")
+        (test.assert-i64-eq
+          (opt-test-slot-or (& big-idx) 50)
+          -1
+          "dense intern in-range miss")
+        (test.assert-i64-eq
+          (opt-test-slot-or (& big-idx) (+ ir-base 5))
+          30
+          "dense IR low")
+        (test.assert-i64-eq
+          (opt-test-slot-or (& big-idx) (+ ir-base 25))
+          32
+          "dense IR high")
+        (test.assert-i64-eq
+          (opt-test-slot-or (& big-idx) (+ ir-base 9))
+          -1
+          "dense IR in-range miss")
+        (test.assert-i64-eq
+          (opt-test-slot-or (& big-idx) 262161)
+          33
+          "fallback map intern out-of-range hit")
+        (test.assert-i64-eq
+          (opt-test-slot-or (& big-idx) (+ ir-base 262163))
+          34
+          "fallback map IR out-of-range hit")
+        (test.assert-i64-eq
+          (opt-test-slot-or (& big-idx) 262200)
+          -1
+          "fallback map out-of-range miss")
+        (test.assert-i64-eq
+          (opt-test-slot-or (& big-idx) -1)
+          -1
+          "negative id miss")))))
+
+(test
+  opt-inline-structure-ok-mid-terminator-preservation
+  (let
+    [l-entry : i64 (ir.compiler-ir-label "entry")]
+    [l-other : i64 (ir.compiler-ir-label "other")]
+    [l-join : i64 (ir.compiler-ir-label "join")]
+    [clean : ir.CompilerIrBlockList
+      (ir.compiler-ir-blocks
+        (ir.CompilerIrBlock.Block
+          l-entry
+          (ir.compiler-ir-instr-seq1 (ir.CompilerIrInstr.Jump l-join)))
+        (ir.CompilerIrBlock.Block
+          l-join
+          (ir.compiler-ir-instr-seq2
+            (ir.CompilerIrInstr.Phi
+              0
+              (ir.compiler-ir-phi-input-seq-prepend
+                (ir.CompilerIrValue.I64 1)
+                l-entry
+                (& (ir.compiler-ir-phi-input-seq-empty)))
+              (ast.AstType.I64))
+            (ir.CompilerIrInstr.Return
+              (ir.CompilerIrMaybeValue.Some (ir.CompilerIrValue.Var 0))))))]
+    [mid-unlisted : ir.CompilerIrBlockList
+      (ir.compiler-ir-blocks
+        (ir.CompilerIrBlock.Block
+          l-entry
+          (ir.compiler-ir-instr-seq2
+            (ir.CompilerIrInstr.Jump l-join)
+            (ir.CompilerIrInstr.Jump l-other)))
+        (ir.CompilerIrBlock.Block
+          l-other
+          (ir.compiler-ir-instr-seq1 (ir.CompilerIrInstr.Jump l-join)))
+        (ir.CompilerIrBlock.Block
+          l-join
+          (ir.compiler-ir-instr-seq2
+            (ir.CompilerIrInstr.Phi
+              0
+              (ir.compiler-ir-phi-input-seq-prepend
+                (ir.CompilerIrValue.I64 1)
+                l-other
+                (& (ir.compiler-ir-phi-input-seq-empty)))
+              (ast.AstType.I64))
+            (ir.CompilerIrInstr.Return
+              (ir.CompilerIrMaybeValue.Some (ir.CompilerIrValue.Var 0))))))]
+    [mid-listed : ir.CompilerIrBlockList
+      (ir.compiler-ir-blocks
+        (ir.CompilerIrBlock.Block
+          l-entry
+          (ir.compiler-ir-instr-seq2
+            (ir.CompilerIrInstr.Jump l-join)
+            (ir.CompilerIrInstr.Return
+              (ir.CompilerIrMaybeValue.Some (ir.CompilerIrValue.I64 0)))))
+        (ir.CompilerIrBlock.Block
+          l-join
+          (ir.compiler-ir-instr-seq2
+            (ir.CompilerIrInstr.Phi
+              0
+              (ir.compiler-ir-phi-input-seq-prepend
+                (ir.CompilerIrValue.I64 1)
+                l-entry
+                (& (ir.compiler-ir-phi-input-seq-empty)))
+              (ast.AstType.I64))
+            (ir.CompilerIrInstr.Return
+              (ir.CompilerIrMaybeValue.Some (ir.CompilerIrValue.Var 0))))))]
+    (test.assert-true
+      (opt.opt-inline-structure-ok? (& clean))
+      "clean tail-only phi block passes structure check")
+    (test.assert-false
+      (opt.opt-inline-structure-ok? (& mid-unlisted))
+      "mid-block jump creating unlisted phi predecessor is rejected")
+    (test.assert-true
+      (opt.opt-inline-structure-ok? (& mid-listed))
+      "mid-block jump matching listed phi predecessor preserves legacy CFG scan")))
