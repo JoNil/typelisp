@@ -408,7 +408,7 @@
       (+ ast.ty-node-dedup-log-capacity 10))
     (ast.ast-node-pool-context-type-dedup-clear! pools)
     (set! ok (and ok (compiler-ast-type-dedup-table-empty? pools)))
-    (compiler-ast-type-dedup-push-vars pools 100000 70000)
+    (compiler-ast-type-dedup-push-vars pools 100000 100000)
     (let
       [state : ast.AstTypeNodePoolState
         (ast.ast-type-pool-cell-read pools.type-pool)]
