@@ -539,8 +539,8 @@
       (string.copy (& entry.bytes))
       (compiler-source-content-copy (& entry.content)))))
 
-;; The admitted bytes of entry `index`, without copying them: the loader parses
-;; them in place, and the overlay outlives the check.
+;; The admitted bytes of entry `index`, as an owned copy for callers that return
+;; the source text by value. The overlay outlives the check, and this is cold.
 (define (compiler-source-overlay-entry-bytes
   [overlay : (& overlay CompilerSourceOverlay)]
   [index : i64])
@@ -548,8 +548,7 @@
   (let
     [slots (overlay_entry_vec.slots (& overlay.entries))]
     [bytes (& (array-ref slots index).bytes)]
-    (unsafe
-      (string-from-bytes (string-data bytes) (string.string-length bytes)))))
+    (string.substring bytes 0 (string.string-length bytes))))
 
 (define (compiler-source-overlay-entry-content
   [overlay : (& overlay CompilerSourceOverlay)]
