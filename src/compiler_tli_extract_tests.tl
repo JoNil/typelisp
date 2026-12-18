@@ -1107,16 +1107,82 @@
 ")]
     (extract-assert-arena-mask (& def-safe) "reg" 0))
   (let
-    [alias-scoped : tli.TliModuleRecord
+    [sibling-safe : tli.TliModuleRecord
       (extract-fixture-module
         "(module fixture)
+(define (noop) : unit unit)
+(defstruct Slot (f (-> unit)))
+(define slot : Slot (Slot noop))
+(define (reg [f : (-> unit)]) : unit (set! slot.f f))
+(define (fire) : unit (slot.f))
 (define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
-(define (plain [g : (-> unit)]) : unit (g))
-(define (via-scoped [f : (-> unit)]) : unit (let [s scoped] (s f)))
-(define (via-plain [f : (-> unit)]) : unit (let [p plain] (p f)))
+(define (pick [c : bool]) : (-> (-> unit) unit) (if c scoped reg))
 ")]
-    (extract-assert-arena-mask (& alias-scoped) "via-scoped" 1)
-    (extract-assert-arena-mask (& alias-scoped) "via-plain" 0)))
+    (extract-assert-arena-mask (& sibling-safe) "reg" 0)
+    (extract-assert-arena-mask (& sibling-safe) "scoped" 1))
+  (let
+    [for-drain : tli.TliModuleRecord
+      (extract-fixture-module
+        "(module fixture)
+(define (noop) : unit unit)
+(define (call-in-arena [f : (-> unit)]) : unit (with-arena z (f)))
+(define (call-outside [f : (-> unit)]) : unit (f))
+(defstruct CbGuard (:cleanup close-cbguard) (f (-> unit) (:cleanup call-in-arena)))
+(defstruct OuterGuard (:cleanup close-outer) (inner CbGuard (:owned)))
+(defstruct CbSafe (:cleanup close-cbsafe) (f (-> unit) (:cleanup call-outside)))
+(define (mk [f : (-> unit)]) : (Array CbGuard 2) (array (CbGuard noop) (CbGuard f)))
+(define (drain-local [f : (-> unit)]) : CbGuard
+  (let [arr (array (CbGuard noop) (CbGuard f))]
+    (for [x arr] (return x))
+    (CbGuard noop)))
+(define (drain-call [f : (-> unit)]) : CbGuard
+  (for [x (mk f)] (return x))
+  (CbGuard noop))
+(define (drain-nested [f : (-> unit)]) : OuterGuard
+  (let [arr (array (OuterGuard (CbGuard noop)) (OuterGuard (CbGuard f)))]
+    (for [x arr] (return x))
+    (OuterGuard (CbGuard noop))))
+(define (drain-in-arena [f : (-> unit)]) : i64
+  (with-arena z
+    (let [arr (array (CbSafe noop) (CbSafe f))]
+      (for [x arr] (with ([g x close-cbsafe]) (break)))
+      0)))
+(define (drain-safe [f : (-> unit)]) : CbSafe
+  (let [arr (array (CbSafe noop) (CbSafe f))]
+    (for [x arr] (return x))
+    (CbSafe noop)))
+")]
+    (extract-assert-arena-mask (& for-drain) "drain-local" 1)
+    (extract-assert-arena-mask (& for-drain) "drain-call" 1)
+    (extract-assert-arena-mask (& for-drain) "drain-nested" 1)
+    (extract-assert-arena-mask (& for-drain) "drain-in-arena" 1)
+    (extract-assert-arena-mask (& for-drain) "drain-safe" 0)
+    (test.assert-true
+      (> (array-length for-drain.arena-call-types) 0)
+      "CbGuard exports arena_call_types for function-typed cleanup field"))
+  (let
+    [ptr-row : tli.TliModuleRecord
+      (extract-fixture-module
+        "(module fixture)
+(define (ptr-cb [p : (Ptr (-> unit))]) : unit
+  (unsafe (with-arena z ((ptr-read p)))))
+(define (keep-cb [f : (-> unit)]) : (-> unit) f)
+")]
+    (extract-assert-arena-mask (& ptr-row) "keep-cb" 1)
+    (test.assert-true
+      (> (array-length ptr-row.arena-call-types) 0)
+      "ptr-cb exports arena_call_types"))
+  (let
+    [extern-ptr-row : tli.TliModuleRecord
+      (extract-fixture-module
+        "(module fixture)
+(extern (raw-spawn [p : (Ptr (-> i64 i64))]) : i64 (:symbol \"raw_spawn\"))
+(define (launch) : i64
+  (let [child : (-> i64 i64) (lambda ([x : i64]) : i64 x)]
+    (unsafe (raw-spawn (ptr-cast (ptr-addr-of child) : (Ptr (-> i64 i64)))))))
+(define (id-cb [f : (-> unit)]) : (-> unit) f)
+")]
+    (extract-assert-arena-mask (& extern-ptr-row) "id-cb" 0)))
 
 (test
   tli-cleanup-symbols-use-defining-module
