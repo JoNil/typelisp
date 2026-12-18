@@ -116549,3 +116549,258 @@ other:
     (test.assert-true
       (opt.opt-inline-structure-ok? (& mid-listed))
       "mid-block jump matching listed phi predecessor preserves legacy CFG scan")))
+
+(define (opt-test-tile-big-fn [name : String]) : ir.CompilerIrFunction
+  (let
+    [count : i64 4110]
+    [b : ir.CompilerIrInstrBuilder
+      (ir.compiler-ir-instr-builder-with-capacity (+ count 2))]
+    [ty : ir.CompilerIrType (ir.ir-type-pack (ast.AstType.I64))]
+    (ir.compiler-ir-instr-builder-push!
+      (&mut b)
+      (ir.CompilerIrInstr.Mov 1 (ir.CompilerIrValue.Var 0) (ast.AstType.I64)))
+    (for [i (iterator.range 0 count)]
+      (let
+        [prev : i64 (+ i 1)]
+        [dst : i64 (+ i 2)]
+        (ir.compiler-ir-instr-builder-push!
+          (&mut b)
+          (ir.CompilerIrInstr.BinOp
+            dst
+            (ir.CompilerIrBinOp.Add)
+            (ir.CompilerIrValue.Var prev)
+            (ir.CompilerIrValue.I64 1)
+            ty))))
+    (ir.compiler-ir-instr-builder-push!
+      (&mut b)
+      (ir.CompilerIrInstr.Return
+        (ir.CompilerIrMaybeValue.Some (ir.CompilerIrValue.Var (+ count 1)))))
+    (ir.CompilerIrFunction.Function
+      (ir.compiler-ir-symbol name)
+      (irt.params "x=%0:i64")
+      (ast.AstType.I64)
+      (+ count 2)
+      (ir.compiler-ir-blocks
+        (ir.CompilerIrBlock.Block
+          (ir.compiler-ir-label "entry")
+          (ir.compiler-ir-instr-builder-to-seq b)))
+      (ir.CompilerIrFunctionAbi.Ordinary)
+      false)))
+
+(define (opt-test-tile-fn
+  [name : String]
+  [params : ir.CompilerIrParamSeq]
+  [frame : i64]
+  [blocks : ir.CompilerIrBlockList]
+  [cold? : bool]) : ir.CompilerIrFunction
+  (ir.CompilerIrFunction.Function
+    (ir.compiler-ir-symbol name)
+    params
+    (ast.AstType.I64)
+    frame
+    blocks
+    (ir.CompilerIrFunctionAbi.Ordinary)
+    cold?))
+
+(define (opt-test-tile-fixture-seq) : ir.CompilerIrFunctionSeq
+  (let
+    [out : ir.CompilerIrFunctionBuilder
+      (ir.compiler-ir-function-builder-with-capacity 10)]
+    [warm-loopless-src : String
+      "entry:
+%1 = add %0, 2 : i64
+%2 = add %1, 3 : i64
+%3 = lt %2, 100 : bool
+branch %3, then, else
+then:
+%4 = mul %2, 4 : i64
+jump done
+else:
+%4 = add %2, 7 : i64
+jump done
+done:
+return %4"]
+    [looped-src : String
+      "entry:
+%2 = mov 0 : i64
+%3 = mov 0 : i64
+jump header
+header:
+%4 = lt %2, %0 : bool
+branch %4, body, exit
+body:
+%5 = mul %1, 3 : i64
+%6 = add %5, 1 : i64
+%3 = add %3, %6 : i64
+%2 = add %2, 1 : i64
+jump header
+exit:
+return %3"]
+    [addr-taken-src : String
+      "entry:
+%1 = alloc i64
+%2 = add %0, 5 : i64
+%3 = mov %2 : i64
+%4 = addr_of %1 storage 1
+store_ptr %4, %3 : i64
+%5 = load %4 : i64
+%6 = add %5, %1 : i64
+return %6"]
+    [cold-loopless-src : String
+      "entry:
+%1 = add %0, 1 : i64
+%2 = add %1, 2 : i64
+%3 = sub %2, 3 : i64
+return %3"]
+    ;; Tile 1: mixed warm loopless, warm looped, cold looped, warm addr-taken, cold loopless
+    (ir.compiler-ir-function-builder-push!
+      (&mut out)
+      (opt-test-tile-fn
+        "tile_warm_loopless"
+        (irt.params "x=%0:i64")
+        5
+        (irt.blocks (string.copy (& warm-loopless-src)))
+        false))
+    (ir.compiler-ir-function-builder-push!
+      (&mut out)
+      (opt-test-tile-fn
+        "tile_warm_looped"
+        (irt.params "n=%0:i64, k=%1:i64")
+        7
+        (irt.blocks (string.copy (& looped-src)))
+        false))
+    (ir.compiler-ir-function-builder-push!
+      (&mut out)
+      (opt-test-tile-fn
+        "tile_cold_looped"
+        (irt.params "n=%0:i64, k=%1:i64")
+        7
+        (irt.blocks (string.copy (& looped-src)))
+        true))
+    (ir.compiler-ir-function-builder-push!
+      (&mut out)
+      (opt-test-tile-fn
+        "tile_warm_addr_taken"
+        (irt.params "x=%0:i64")
+        7
+        (irt.blocks (string.copy (& addr-taken-src)))
+        false))
+    (ir.compiler-ir-function-builder-push!
+      (&mut out)
+      (opt-test-tile-fn
+        "tile_cold_loopless"
+        (irt.params "x=%0:i64")
+        4
+        (irt.blocks (string.copy (& cold-loopless-src)))
+        true))
+    ;; Skipped available-externally function between tiles
+    (ir.compiler-ir-function-builder-push!
+      (&mut out)
+      (opt-test-tile-fn
+        "tile_avail_skip"
+        (irt.params "x=%0:i64")
+        4
+        (irt.blocks (string.copy (& cold-loopless-src)))
+        false))
+    ;; Single >4,096-instr function (must run as 1-fn tile)
+    (ir.compiler-ir-function-builder-push!
+      (&mut out)
+      (opt-test-tile-big-fn "tile_big_over_4096"))
+    ;; Trailing multi-fn tile after the >4,096-instr function
+    (ir.compiler-ir-function-builder-push!
+      (&mut out)
+      (opt-test-tile-fn
+        "tile_tail_addr_taken"
+        (irt.params "x=%0:i64")
+        7
+        (irt.blocks (string.copy (& addr-taken-src)))
+        false))
+    (ir.compiler-ir-function-builder-push!
+      (&mut out)
+      (opt-test-tile-fn
+        "tile_tail_warm_looped"
+        (irt.params "n=%0:i64, k=%1:i64")
+        7
+        (irt.blocks (string.copy (& looped-src)))
+        false))
+    (ir.compiler-ir-function-builder-push!
+      (&mut out)
+      (opt-test-tile-fn
+        "tile_tail_cold_looped"
+        (irt.params "n=%0:i64, k=%1:i64")
+        7
+        (irt.blocks (string.copy (& looped-src)))
+        true))
+    (ir.compiler-ir-function-builder-to-seq out)))
+
+(test
+  opt-tile-multi-function-parity
+  (let
+    [pools (ast.ast-node-pool-reader-context-current)]
+    [bases (ast.ast-node-pool-context-type-segment-bases pools)]
+    [session (cis.InternStructuralSessionHandle 0)]
+    [avail (opt_i64_i64_map.with-capacity 4)]
+    (opt_i64_i64_map.insert-ref!
+      (&mut avail)
+      (ir.compiler-ir-symbol-id (ir.compiler-ir-symbol "tile_avail_skip"))
+      1)
+    (let
+      [probe (opt-test-tile-fixture-seq)]
+      (test.assert-i64-eq
+        (opt.opt-tile-end (& probe) 0 48 (& avail))
+        5
+        "tile 1 batches all 5 mixed functions before avail-extern")
+      (test.assert-i64-eq
+        (opt.opt-tile-end (& probe) 6 48 (& avail))
+        7
+        "single >4096-instr function runs as a 1-fn tile")
+      (test.assert-i64-eq
+        (opt.opt-tile-end (& probe) 7 48 (& avail))
+        10
+        "tile 3 batches all 3 trailing functions"))
+    (for [level (iterator.range 2 4)]
+      (let
+        [sum-tiled (opt.opt-program-summaries-empty)]
+        [sum-serial (opt.opt-program-summaries-empty)]
+        [in-tiled (opt.opt-optimizer-input-new 0 0)]
+        [in-serial (opt.opt-optimizer-input-new 0 0)]
+        [tiled
+          (opt.optimize-function-seq-with-level-and-summaries
+            pools
+            bases
+            (opt-test-tile-fixture-seq)
+            level
+            (& sum-tiled)
+            (&mut in-tiled)
+            (& avail))]
+        [scope
+          (opt.compiler-opt-debug-enter! session false "__tile_bmax_1__" false)]
+        [serial
+          (opt.optimize-function-seq-with-level-and-summaries
+            pools
+            bases
+            (opt-test-tile-fixture-seq)
+            level
+            (& sum-serial)
+            (&mut in-serial)
+            (& avail))]
+        (opt.compiler-opt-debug-leave! scope)
+        (test.assert-i64-eq
+          tiled.len
+          9
+          "tiled output skips avail-extern and preserves all 9 functions")
+        (test.assert-i64-eq
+          tiled.len
+          serial.len
+          "tiled and B_max=1 output lengths match")
+        (for [i (iterator.range 0 tiled.len)]
+          (let
+            [tf (ir.compiler-ir-function-seq-borrow (& tiled) i)]
+            [sf (ir.compiler-ir-function-seq-borrow (& serial) i)]
+            (test.assert-true
+              (opt.opt-function-eq bases tf sf)
+              "tiled function IR equals B_max=1 structurally")
+            (test.assert-string-eq
+              (ir.compiler-ir-function-render session bases tf)
+              (ir.compiler-ir-function-render session bases sf)
+              "tiled function IR text is bit-identical to B_max=1")))))))
