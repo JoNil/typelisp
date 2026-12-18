@@ -23775,3 +23775,222 @@
           (not (reg.compiler-reg-invariant-stable-base? (& facts) (& (Var 3))))
           (not (reg.compiler-reg-invariant-stable-base? (& facts) (& (Var 99)))))
         "invariant-facts bool/uninit stable-base distinguishes single-def, phi, multi-def, and oob"))))
+
+(cfg
+  test
+  (test
+    c367-regalloc-uninit-fast-paths
+    ;; 1. `compiler-reg-merged-root-index`: empty (n=0), fast-exit
+    ;; (`non-reused == 0`), and slow-path (`non-reused > 0` for both
+    ;; unnormalized singletons and multi-var classes).
+    (let
+      [empty-idx : reg.CompilerRegIntervalIndex
+        (reg.CompilerRegIntervalIndex
+          (__tl_make-array i64 0)
+          (__tl_make-array i64 0)
+          (__tl_make-array reg.CompilerRegIntervalSeq 0))]
+      [empty-map : reg.CompilerRegCoalesceMap
+        (reg.CompilerRegCoalesceMap (__tl_make-array i64 0))]
+      [empty-merged : reg.CompilerRegIntervalIndex
+        (reg.compiler-reg-merged-root-index (& empty-map) (& empty-idx))]
+      (test.assert-true
+        (and
+          (= (array-length empty-merged.starts) 0)
+          (= (array-length empty-merged.ends) 0)
+          (= (array-length empty-merged.segments) 0))
+        "merged-root-index handles zero-var input"))
+    (let
+      [starts : (__tl_dyn-array i64) (reg.compiler-reg-make-i64-filled 4 -1)]
+      [ends : (__tl_dyn-array i64) (reg.compiler-reg-make-i64-filled 4 -1)]
+      [segs : (__tl_dyn-array reg.CompilerRegIntervalSeq)
+        (__tl_make-array reg.CompilerRegIntervalSeq 4)]
+      [parents : (__tl_dyn-array i64) (__tl_make-array i64 4)]
+      (for [i (iterator.range 0 4)]
+        (set! (array-ref segs i) (reg.compiler-reg-interval-seq-empty))
+        (set! (array-ref parents i) i))
+      (set! (array-ref starts 1) 2)
+      (set! (array-ref ends 1) 10)
+      (set!
+        (array-ref segs 1)
+        (reg.compiler-reg-interval-seq-append
+          (&
+            (reg.compiler-reg-interval-seq-append
+              (& (reg.compiler-reg-interval-seq-empty))
+              (reg.CompilerRegInterval 1 2 4)))
+          (reg.CompilerRegInterval 1 6 10)))
+      (set! (array-ref starts 3) 12)
+      (set! (array-ref ends 3) 18)
+      (set!
+        (array-ref segs 3)
+        (reg.compiler-reg-interval-seq-append
+          (& (reg.compiler-reg-interval-seq-empty))
+          (reg.CompilerRegInterval 3 12 18)))
+      (let
+        [idx : reg.CompilerRegIntervalIndex
+          (reg.CompilerRegIntervalIndex starts ends segs)]
+        [cmap : reg.CompilerRegCoalesceMap (reg.CompilerRegCoalesceMap parents)]
+        [fast : reg.CompilerRegIntervalIndex
+          (reg.compiler-reg-merged-root-index (& cmap) (& idx))]
+        [f1a : reg.CompilerRegInterval
+          (reg.compiler-reg-interval-seq-ref (array-ref fast.segments 1) 0)]
+        [f1b : reg.CompilerRegInterval
+          (reg.compiler-reg-interval-seq-ref (array-ref fast.segments 1) 1)]
+        [f3 : reg.CompilerRegInterval
+          (reg.compiler-reg-interval-seq-ref (array-ref fast.segments 3) 0)]
+        (test.assert-true
+          (and
+            (= (array-ref fast.starts 0) -1)
+            (= (array-ref fast.segments 0).len 0)
+            (= (array-ref fast.starts 1) 2)
+            (= (array-ref fast.ends 1) 10)
+            (= (array-ref fast.segments 1).len 2)
+            (= f1a.var 1)
+            (= f1a.start 2)
+            (= f1a.end 4)
+            (= f1b.var 1)
+            (= f1b.start 6)
+            (= f1b.end 10)
+            (= (array-ref fast.starts 2) -1)
+            (= (array-ref fast.segments 2).len 0)
+            (= (array-ref fast.starts 3) 12)
+            (= (array-ref fast.ends 3) 18)
+            (= (array-ref fast.segments 3).len 1)
+            (= f3.var 3)
+            (= f3.start 12)
+            (= f3.end 18))
+          "merged-root-index fast-exit preserves normalized singletons and dead slots")))
+    (let
+      [starts : (__tl_dyn-array i64) (reg.compiler-reg-make-i64-filled 4 -1)]
+      [ends : (__tl_dyn-array i64) (reg.compiler-reg-make-i64-filled 4 -1)]
+      [segs : (__tl_dyn-array reg.CompilerRegIntervalSeq)
+        (__tl_make-array reg.CompilerRegIntervalSeq 4)]
+      [parents : (__tl_dyn-array i64) (__tl_make-array i64 4)]
+      (for [i (iterator.range 0 4)]
+        (set! (array-ref segs i) (reg.compiler-reg-interval-seq-empty))
+        (set! (array-ref parents i) i))
+      ;; Unnormalized singleton (wrong var id in segment) forces cc==1 slow path.
+      (set! (array-ref starts 1) 4)
+      (set! (array-ref ends 1) 9)
+      (set!
+        (array-ref segs 1)
+        (reg.compiler-reg-interval-seq-append
+          (& (reg.compiler-reg-interval-seq-empty))
+          (reg.CompilerRegInterval 0 4 9)))
+      ;; Multi-var overlapping class {2, 3} with root 2 forces cc>1 slow path.
+      (set! (array-ref parents 3) 2)
+      (set! (array-ref starts 2) 10)
+      (set! (array-ref ends 2) 16)
+      (set!
+        (array-ref segs 2)
+        (reg.compiler-reg-interval-seq-append
+          (& (reg.compiler-reg-interval-seq-empty))
+          (reg.CompilerRegInterval 2 10 16)))
+      (set! (array-ref starts 3) 14)
+      (set! (array-ref ends 3) 22)
+      (set!
+        (array-ref segs 3)
+        (reg.compiler-reg-interval-seq-append
+          (& (reg.compiler-reg-interval-seq-empty))
+          (reg.CompilerRegInterval 3 14 22)))
+      (let
+        [idx : reg.CompilerRegIntervalIndex
+          (reg.CompilerRegIntervalIndex starts ends segs)]
+        [cmap : reg.CompilerRegCoalesceMap (reg.CompilerRegCoalesceMap parents)]
+        [slow : reg.CompilerRegIntervalIndex
+          (reg.compiler-reg-merged-root-index (& cmap) (& idx))]
+        [s1 : reg.CompilerRegInterval
+          (reg.compiler-reg-interval-seq-ref (array-ref slow.segments 1) 0)]
+        [s2 : reg.CompilerRegInterval
+          (reg.compiler-reg-interval-seq-ref (array-ref slow.segments 2) 0)]
+        (test.assert-true
+          (and
+            (= (array-ref slow.segments 0).len 0)
+            (= (array-ref slow.segments 1).len 1)
+            (= s1.var 1)
+            (= s1.start 4)
+            (= s1.end 9)
+            (= (array-ref slow.starts 2) 10)
+            (= (array-ref slow.ends 2) 22)
+            (= (array-ref slow.segments 2).len 1)
+            (= s2.var 2)
+            (= s2.start 10)
+            (= s2.end 22)
+            (= (array-ref slow.segments 3).len 0))
+          "merged-root-index slow-path normalizes singleton var-id and merges class")))
+    ;; 2. `compiler-reg-coalesce-crossing-guard-build-from-spills` u8 flags
+    ;; bitmask when `root > var` sets bit 2 (`root-spans-call`) before visiting
+    ;; `root` itself (which sets bit 0 `gp-scalar` without bit 1 `spans-call`),
+    ;; plus tail `n > limit` zeroing and blocked-var suppression.
+    (let
+      [func : ir.CompilerIrFunction
+        (compiler-reg-coalesce-crossing-guard-function)]
+      [types : reg.CompilerRegVarTypes
+        (compiler-reg-coalesce-test-i64-types 12)]
+      [liveness : live.CompilerFunctionLiveness
+        (live.compiler-live-analyze-function-edge-precise (& func))]
+      [sel : reg.CompilerRegIntervalSelection
+        (reg.compiler-reg-live-interval-selection (& func) (& liveness))]
+      [idx : reg.CompilerRegIntervalIndex
+        (match sel
+          [(Selection _ i) i])]
+      [scan : reg.CompilerRegPlanScan
+        (reg.compiler-reg-plan-scan-function
+          (ast.ast-node-pool-reader-type-segment-bases)
+          Linux
+          (& func)
+          false)]
+      [empty-set : live.CompilerLiveI64Set (live.compiler-live-set-empty)]
+      [blocked7 : live.CompilerLiveI64Set
+        (live.compiler-live-set-insert (live.compiler-live-set-empty) 7)]
+      [parents-high-root : (__tl_dyn-array i64) (__tl_make-array i64 14)]
+      [spilled : reg.CompilerRegAssignmentTable
+        (reg.compiler-reg-assignment-table-make 14)]
+      (for [i (iterator.range 0 14)]
+        (set! (array-ref parents-high-root i) i))
+      ;; Root 10 (> call-spanning var 7): var 7 sets root-spans-call bit on 10
+      ;; before loop visits var 10 (gp-scalar without spans-call).
+      (set! (array-ref parents-high-root 7) 10)
+      (set! (array-ref parents-high-root 9) 10)
+      (reg.compiler-reg-assignment-table-insert spilled 7 (Spill 0))
+      (reg.compiler-reg-assignment-table-insert spilled 9 (Spill 0))
+      (reg.compiler-reg-assignment-table-insert spilled 10 (Spill 0))
+      (let
+        [guard : reg.CompilerRegCoalesceCrossingGuard
+          (reg.compiler-reg-coalesce-crossing-guard-build-from-spills
+            (& func)
+            (& idx)
+            types
+            (& scan.clobber-points)
+            (& empty-set)
+            (& empty-set)
+            (& empty-set)
+            (& parents-high-root)
+            spilled
+            14)]
+        [blocked-guard : reg.CompilerRegCoalesceCrossingGuard
+          (reg.compiler-reg-coalesce-crossing-guard-build-from-spills
+            (& func)
+            (& idx)
+            types
+            (& scan.clobber-points)
+            (& blocked7)
+            (& empty-set)
+            (& empty-set)
+            (& parents-high-root)
+            spilled
+            14)]
+        (test.assert-true
+          (and
+            (= (array-length guard.spans-call) 14)
+            (= (array-ref guard.spans-call 7) 1)
+            (= (array-ref guard.spans-call 9) 0)
+            (= (array-ref guard.spans-call 10) 0)
+            (= (array-ref guard.spans-call 12) 0)
+            (= (array-ref guard.spans-call 13) 0)
+            (= (array-ref guard.call-free-loop 9) 1)
+            (= (array-ref guard.call-free-loop 10) 1)
+            (= (array-ref guard.poisoned 7) 1)
+            (= (array-ref guard.poisoned 9) 1)
+            (= (array-ref guard.poisoned 10) 1)
+            (= (array-length blocked-guard.spans-call) 0))
+          "crossing-guard u8 bitmask preserves distinct bits for high root and tail slots")))))
