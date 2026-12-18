@@ -1171,14 +1171,8 @@
   (Some ast.AstExprList)
   (None))
 
-(defenum CompilerCtfeMaybeExprListRef
-  (:lifetimes r)
-  (Some (& r ast.AstExprList))
-  (None))
-
 (define (host-value-expr-list
-  [value : (& value ctfe_support.CompilerCtfeValue)]) : (CompilerCtfeMaybeExprListRef
-    value)
+  [value : (& value ctfe_support.CompilerCtfeValue)]) : CompilerCtfeMaybeExprList
   (match value
     [(or (ExprList items) (CapturedExprList items _)) (Some items)]
     [_ (None)]))
