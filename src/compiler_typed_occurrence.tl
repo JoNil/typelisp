@@ -818,8 +818,10 @@
           (__tl_make-array TypedCall 0)
           (__tl_make-array TypedOrigin 0)
           (__tl_make-array TypedType 0)
-          (__tl_make-array TypedOccurrenceId capacity.children)
-          (__tl_make-array TypedCheckpoint capacity.attempts)
+          (unsafe
+            (__tl_make-array-uninit TypedOccurrenceId capacity.children))
+          (unsafe
+            (__tl_make-array-uninit TypedCheckpoint capacity.attempts))
           (__tl_make-array i64 0)
           (__tl_make-array i64 0)
           (typed-body-copy (& lease.body))
@@ -1626,7 +1628,9 @@
     i64)
   (let
     [count : i64 (array-length store.arena-regions)]
-    [out : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+    [out : (__tl_dyn-array i64)
+      (unsafe
+        (__tl_make-array-uninit i64 count))]
     [index : i64 0]
     (while (< index count)
       (set! (array-ref out index) (array-ref store.arena-regions index))
