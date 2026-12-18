@@ -8,10 +8,6 @@
   (import stdlib.comptime))
 (import stdlib.string)
 
-(defmacro (compiler-build-identity-global-shared-view [place : Expr]) : Expr
-  `(unsafe
-    (ptr-read (ptr-addr-of ,place))))
-
 (cfg
   (any stage0-build-version compiler-build-identity)
   (include-str-comptime
@@ -84,9 +80,6 @@
   (not (any stage0-build-version compiler-build-identity))
   (define compiler-build-git-hash : String
     "unknown"))
-
-(define (compiler-build-git-hash-shared-view) : String
-  (compiler-build-identity-global-shared-view compiler-build-git-hash))
 
 (define (compiler-build-producer-identity) : String
   (string.copy (& compiler-build-producer-hash)))

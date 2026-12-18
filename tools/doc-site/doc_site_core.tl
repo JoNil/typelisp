@@ -56,7 +56,7 @@
     [name : String "TYPELISP_DOC_COMPILER_IDENTITY"]
     (match (env.get (& name))
       [(EnvSomeString value) value]
-      [(EnvNoString) (build_identity.compiler-build-git-hash-shared-view)])))
+      [(EnvNoString) (string.copy (& build_identity.compiler-build-git-hash))])))
 
 (define (doc-site-source-identity) : String
   (let

@@ -15,7 +15,6 @@
 (import compiler_backend_program_facts as be_facts)
 (import compiler_backend_state as be_state)
 (import stdlib.iterator)
-(import compiler_owned_view as owned_view)
 (import cli_option_core as cli_option)
 (import compiler_target_cfg_core as target_cfg)
 (import stdlib.vector)
@@ -170,6 +169,18 @@
   (:cold) : process.ProcessStringList
   (process.args-append args (process.args-single (string.copy value))))
 
+(define (source-tool-args-concat
+  [left : (& left process.ProcessStringList)]
+  [right : (& right process.ProcessStringList)])
+  (:cold) : process.ProcessStringList
+  (let
+    [ln : i64 (process.args-count left)]
+    [rn : i64 (process.args-count right)]
+    [slots : (__tl_dyn-array String) (__tl_make-array String (+ ln rn))]
+    (process.args-copy-into (&mut slots) left 0)
+    (process.args-copy-into (&mut slots) right ln)
+    (process.ProcessStringList slots)))
+
 (define (source-tool-command6
   [executable : String]
   [a : String]
@@ -228,13 +239,13 @@
     (process.args-empty)))
 
 (define (source-tool-link-origins-append
-  [left : SourceToolLinkOrigins]
-  [right : SourceToolLinkOrigins])
+  [left : (& left SourceToolLinkOrigins)]
+  [right : (& right SourceToolLinkOrigins)])
   (:cold) : SourceToolLinkOrigins
   (SourceToolLinkOrigins
-    (process.args-append left.kinds right.kinds)
-    (process.args-append left.values right.values)
-    (process.args-append left.declared-by right.declared-by)))
+    (source-tool-args-concat left.kinds right.kinds)
+    (source-tool-args-concat left.values right.values)
+    (source-tool-args-concat left.declared-by right.declared-by)))
 
 (define (source-tool-link-inputs-empty)
   (:cold) : SourceToolLinkInputs
@@ -261,42 +272,27 @@
 (define (source-tool-link-inputs-libs
   [inputs : (& inputs SourceToolLinkInputs)])
   (:cold) : process.ProcessStringList
-  (let
-    [inputs : SourceToolLinkInputs
-      (owned_view.compiler-owned-reference-shared-view inputs)]
-    inputs.libs))
+  (process.clone-process-string-list (& inputs.libs)))
 
 (define (source-tool-link-inputs-search-dirs
   [inputs : (& inputs SourceToolLinkInputs)])
   (:cold) : process.ProcessStringList
-  (let
-    [inputs : SourceToolLinkInputs
-      (owned_view.compiler-owned-reference-shared-view inputs)]
-    inputs.search-dirs))
+  (process.clone-process-string-list (& inputs.search-dirs)))
 
 (define (source-tool-link-inputs-raw-args
   [inputs : (& inputs SourceToolLinkInputs)])
   (:cold) : process.ProcessStringList
-  (let
-    [inputs : SourceToolLinkInputs
-      (owned_view.compiler-owned-reference-shared-view inputs)]
-    inputs.raw-args))
+  (process.clone-process-string-list (& inputs.raw-args)))
 
 (define (source-tool-link-inputs-archives
   [inputs : (& inputs SourceToolLinkInputs)])
   (:cold) : process.ProcessStringList
-  (let
-    [inputs : SourceToolLinkInputs
-      (owned_view.compiler-owned-reference-shared-view inputs)]
-    inputs.archives))
+  (process.clone-process-string-list (& inputs.archives)))
 
 (define (source-tool-link-inputs-origins
   [inputs : (& inputs SourceToolLinkInputs)])
   (:cold) : SourceToolLinkOrigins
-  (let
-    [inputs : SourceToolLinkInputs
-      (owned_view.compiler-owned-reference-shared-view inputs)]
-    inputs.origins))
+  (clone-source-tool-link-origins (& inputs.origins)))
 
 (define (source-tool-link-inputs-add-origin
   [inputs : SourceToolLinkInputs]
@@ -343,11 +339,11 @@
   [name : String])
   (:cold) : SourceToolLinkInputs
   (SourceToolLinkInputs
-    (source-tool-args-append (source-tool-link-inputs-libs inputs) (& name))
-    (source-tool-link-inputs-search-dirs inputs)
-    (source-tool-link-inputs-raw-args inputs)
-    (source-tool-link-inputs-archives inputs)
-    (source-tool-link-inputs-origins inputs)
+    (source-tool-args-append inputs.libs (& name))
+    inputs.search-dirs
+    inputs.raw-args
+    inputs.archives
+    inputs.origins
     (string.copy (& inputs.explain-path))))
 
 (define (source-tool-link-inputs-add-search-dir
@@ -355,13 +351,11 @@
   [dir : String])
   (:cold) : SourceToolLinkInputs
   (SourceToolLinkInputs
-    (source-tool-link-inputs-libs inputs)
-    (source-tool-args-append
-      (source-tool-link-inputs-search-dirs inputs)
-      (& dir))
-    (source-tool-link-inputs-raw-args inputs)
-    (source-tool-link-inputs-archives inputs)
-    (source-tool-link-inputs-origins inputs)
+    inputs.libs
+    (source-tool-args-append inputs.search-dirs (& dir))
+    inputs.raw-args
+    inputs.archives
+    inputs.origins
     (string.copy (& inputs.explain-path))))
 
 (define (source-tool-link-inputs-add-raw-arg
@@ -369,31 +363,26 @@
   [arg-value : String])
   (:cold) : SourceToolLinkInputs
   (SourceToolLinkInputs
-    (source-tool-link-inputs-libs inputs)
-    (source-tool-link-inputs-search-dirs inputs)
-    (source-tool-args-append
-      (source-tool-link-inputs-raw-args inputs)
-      (& arg-value))
-    (source-tool-link-inputs-archives inputs)
-    (source-tool-link-inputs-origins inputs)
+    inputs.libs
+    inputs.search-dirs
+    (source-tool-args-append inputs.raw-args (& arg-value))
+    inputs.archives
+    inputs.origins
     (string.copy (& inputs.explain-path))))
 
 (define (source-tool-link-inputs-add-archive-unique
   [inputs : SourceToolLinkInputs]
   [archive : String])
   (:cold) : SourceToolLinkInputs
-  (let
-    [archives : process.ProcessStringList
-      (source-tool-link-inputs-archives inputs)]
-    (if (source-tool-string-list-contains? (& archives) (& archive))
-      inputs
-      (SourceToolLinkInputs
-        (source-tool-link-inputs-libs inputs)
-        (source-tool-link-inputs-search-dirs inputs)
-        (source-tool-link-inputs-raw-args inputs)
-        (source-tool-args-append archives (& archive))
-        (source-tool-link-inputs-origins inputs)
-        (string.copy (& inputs.explain-path))))))
+  (if (source-tool-string-list-contains? (& inputs.archives) (& archive))
+    inputs
+    (SourceToolLinkInputs
+      inputs.libs
+      inputs.search-dirs
+      inputs.raw-args
+      (source-tool-args-append inputs.archives (& archive))
+      inputs.origins
+      (string.copy (& inputs.explain-path)))))
 
 (define (source-tool-link-inputs-with-hydrated-archives
   [inputs : SourceToolLinkInputs])
@@ -434,12 +423,12 @@
     (source-tool-args-append items (& value))))
 
 (define (source-tool-string-list-merge-unique
-  [left : process.ProcessStringList]
-  [right : process.ProcessStringList])
+  [left : (& left process.ProcessStringList)]
+  [right : (& right process.ProcessStringList)])
   (:cold) : process.ProcessStringList
   (let
     [n : i64 (process.args-count right)]
-    [out : process.ProcessStringList left]
+    [out : process.ProcessStringList (process.clone-process-string-list left)]
     (for [i (iterator.range 0 n)]
       (set! out (source-tool-args-append-unique out (process.args-ref right i))))
     out))
@@ -456,25 +445,13 @@
   [dedup-raw? : bool])
   (:cold) : SourceToolLinkInputs
   (SourceToolLinkInputs
-    (source-tool-string-list-merge-unique
-      (source-tool-link-inputs-libs left)
-      (source-tool-link-inputs-libs right))
-    (source-tool-string-list-merge-unique
-      (source-tool-link-inputs-search-dirs left)
-      (source-tool-link-inputs-search-dirs right))
+    (source-tool-string-list-merge-unique left.libs right.libs)
+    (source-tool-string-list-merge-unique left.search-dirs right.search-dirs)
     (if dedup-raw?
-      (source-tool-string-list-merge-unique
-        (source-tool-link-inputs-raw-args left)
-        (source-tool-link-inputs-raw-args right))
-      (process.args-append
-        (source-tool-link-inputs-raw-args left)
-        (source-tool-link-inputs-raw-args right)))
-    (source-tool-string-list-merge-unique
-      (source-tool-link-inputs-archives left)
-      (source-tool-link-inputs-archives right))
-    (source-tool-link-origins-append
-      (source-tool-link-inputs-origins left)
-      (source-tool-link-inputs-origins right))
+      (source-tool-string-list-merge-unique left.raw-args right.raw-args)
+      (source-tool-args-concat left.raw-args right.raw-args))
+    (source-tool-string-list-merge-unique left.archives right.archives)
+    (source-tool-link-origins-append left.origins right.origins)
     (if (string.eq (& left.explain-path) "")
       (string.copy (& right.explain-path))
       (string.copy (& left.explain-path)))))
@@ -486,33 +463,27 @@
   (match item
     [(Lib name)
       (SourceToolLinkInputs
-        (source-tool-args-append-unique
-          (source-tool-link-inputs-libs inputs)
-          name)
-        (source-tool-link-inputs-search-dirs inputs)
-        (source-tool-link-inputs-raw-args inputs)
-        (source-tool-link-inputs-archives inputs)
-        (source-tool-link-inputs-origins inputs)
+        (source-tool-args-append-unique inputs.libs name)
+        inputs.search-dirs
+        inputs.raw-args
+        inputs.archives
+        inputs.origins
         (string.copy (& inputs.explain-path)))]
     [(Search dir)
       (SourceToolLinkInputs
-        (source-tool-link-inputs-libs inputs)
-        (source-tool-args-append-unique
-          (source-tool-link-inputs-search-dirs inputs)
-          dir)
-        (source-tool-link-inputs-raw-args inputs)
-        (source-tool-link-inputs-archives inputs)
-        (source-tool-link-inputs-origins inputs)
+        inputs.libs
+        (source-tool-args-append-unique inputs.search-dirs dir)
+        inputs.raw-args
+        inputs.archives
+        inputs.origins
         (string.copy (& inputs.explain-path)))]
     [(Arg arg-value)
       (SourceToolLinkInputs
-        (source-tool-link-inputs-libs inputs)
-        (source-tool-link-inputs-search-dirs inputs)
-        (source-tool-args-append-unique
-          (source-tool-link-inputs-raw-args inputs)
-          arg-value)
-        (source-tool-link-inputs-archives inputs)
-        (source-tool-link-inputs-origins inputs)
+        inputs.libs
+        inputs.search-dirs
+        (source-tool-args-append-unique inputs.raw-args arg-value)
+        inputs.archives
+        inputs.origins
         (string.copy (& inputs.explain-path)))]))
 
 (defstruct ExternLinkOrigins
@@ -1231,9 +1202,8 @@
   [inputs : (& inputs SourceToolLinkInputs)])
   (:cold) : String
   (let
-    [origins : SourceToolLinkOrigins (source-tool-link-inputs-origins inputs)]
-    [dirs : process.ProcessStringList
-      (source-tool-link-inputs-search-dirs inputs)]
+    [origins (& inputs.origins)]
+    [dirs (& inputs.search-dirs)]
     [n : i64 (string.string-length stderr)]
     [line-start : i64 0]
     [out : String ""]
@@ -1591,7 +1561,7 @@
 ;; Map every entry of `items` to `prefix` + entry + `suffix`, preserving argv
 ;; order.
 (define (source-tool-decorated-args
-  [items : process.ProcessStringList]
+  [items : (& items process.ProcessStringList)]
   [prefix : String]
   [suffix : String]
   [index : i64])
@@ -1607,23 +1577,16 @@
 (define (source-tool-link-inputs-linux-args [inputs : (& SourceToolLinkInputs)])
   (:cold) : process.ProcessStringList
   (let
-    [archives : process.ProcessStringList
-      (source-tool-link-inputs-archives inputs)]
+    [archives (& inputs.archives)]
     [grouped? : bool (> (process.args-count archives) 0)]
+    [raw-archives : process.ProcessStringList
+      (source-tool-args-concat inputs.raw-args archives)]
     [inputs-in-order : process.ProcessStringList
       (process.args-append
-        (source-tool-decorated-args
-          (source-tool-link-inputs-libs inputs)
-          "-l"
-          ""
-          0)
-        (process.args-append (source-tool-link-inputs-raw-args inputs) archives))]
+        (source-tool-decorated-args inputs.libs "-l" "" 0)
+        raw-archives)]
     (process.args-append
-      (source-tool-decorated-args
-        (source-tool-link-inputs-search-dirs inputs)
-        "-L"
-        ""
-        0)
+      (source-tool-decorated-args inputs.search-dirs "-L" "" 0)
       (if grouped?
         (process.args-cons
           "-Wl,--start-group"
@@ -1649,14 +1612,14 @@
       (& (process.command-executable (& tools.linker)))
       (& (process.command-env (& tools.linker)))
       (& obj-path)
-      (& (source-tool-link-inputs-archives link-inputs))
+      (& link-inputs.archives)
       (& bin-path)
       (& (native_tools.pinned-linker tools)))
     (external_exec.freestanding-transcript-command
       (& (process.command-executable (& tools.linker)))
       (& (process.command-env (& tools.linker)))
       (& obj-path)
-      (& (source-tool-link-inputs-archives link-inputs))
+      (& link-inputs.archives)
       (& bin-path)))
     [(external_exec.ExternalHostReady command) (Ok command)]
     [(external_exec.ExternalHostRejected why)
@@ -1707,20 +1670,10 @@
   [inputs : (& SourceToolLinkInputs)])
   (:cold) : process.ProcessStringList
   (process.args-append
-    (source-tool-decorated-args
-      (source-tool-link-inputs-search-dirs inputs)
-      "/LIBPATH:"
-      ""
-      0)
+    (source-tool-decorated-args inputs.search-dirs "/LIBPATH:" "" 0)
     (process.args-append
-      (source-tool-decorated-args
-        (source-tool-link-inputs-libs inputs)
-        ""
-        ".lib"
-        0)
-      (process.args-append
-        (source-tool-link-inputs-raw-args inputs)
-        (source-tool-link-inputs-archives inputs)))))
+      (source-tool-decorated-args inputs.libs "" ".lib" 0)
+      (source-tool-args-concat inputs.raw-args inputs.archives))))
 
 ;; A Windows debug image and its PDB share a directory and a stem.
 (define (source-tool-pdb-path [bin-path : (& str)])
@@ -2959,42 +2912,72 @@
     [(Assembly asm) (Ok (mir_obj.from-legacy-target target asm))]))
 
 ;; Compile once and assemble the same text that is staged beside the object.
-(define (source-tool-link-program [request : SourceToolLinkRequest])
+(define (source-tool-link-program-fields
+  [source : String]
+  [program : SourceToolProgram]
+  [target : be_state.CompilerBackendTarget]
+  [opt-level : i64]
+  [mode : be_state.CompilerBackendMode]
+  [debug-info : bool]
+  [link-inputs : SourceToolLinkInputs]
+  [files : (& files SourceToolTempFiles)])
   (:cold) : SourceToolCommandStatus
   (let
     [tools : native_tools.SourceToolBindings
       (load.compiler-load-native-bindings
-        (compiler_driver_core.compiler-driver-target-cfg-from-backend
-          request.target))]
+        (compiler_driver_core.compiler-driver-target-cfg-from-backend target))]
     [lower-owner : i64
-      (match (& request.program)
+      (match (& program)
         [(Lowered _ _ owner _) owner.address]
         [_ 0])]
-    [link-inputs : SourceToolLinkInputs request.link-inputs]
+    [link-inputs : SourceToolLinkInputs link-inputs]
     [result : SourceToolCommandStatus
       (match (source-tool-emit-program-assembly
-        request.source
-        request.program
-        request.target
-        request.opt-level
-        request.mode
+        source
+        program
+        target
+        opt-level
+        mode
         (&mut link-inputs))
         [(Err message) (Err message)]
         [(Ok object-unit)
           (source-tool-assemble-text-and-link
             (& tools)
-            request.target
-            request.files.asm
-            request.files.obj
-            request.files.bin
+            target
+            (string.copy (& files.asm))
+            (string.copy (& files.obj))
+            (string.copy (& files.bin))
             (& object-unit)
             (source-tool-link-inputs-with-hydrated-archives link-inputs)
-            request.debug-info)])]
+            debug-info)])]
     (unless
       (= lower-owner 0)
       (compiler_driver_core.compiler-driver-release-lower-arenas-after-emit!
         (compiler_lower.compiler-lower-state-from-address lower-owner)))
     result))
+
+(define (source-tool-link-program [request : SourceToolLinkRequest])
+  (:cold) : SourceToolCommandStatus
+  (match request
+    [(SourceToolLinkRequest
+        source
+        program
+        target
+        opt-level
+        mode
+        debug-info
+        link-inputs
+        files
+        _write-context)
+      (source-tool-link-program-fields
+        source
+        program
+        target
+        opt-level
+        mode
+        debug-info
+        link-inputs
+        (& files))]))
 
 (define (source-tool-inherit-program [command : process.ProcessCommand])
   (:cold) : process.ResultProcessOutput
@@ -3010,16 +2993,30 @@
 ;; `env`, streaming its output when `inherit` and capturing it otherwise. The
 ;; caller owns the temp files: it decides what to report and whether to keep
 ;; them.
-(define (source-tool-link-and-run
-  [request : SourceToolLinkRequest]
+(define (source-tool-link-and-run-fields
+  [source : String]
+  [program : SourceToolProgram]
+  [target : be_state.CompilerBackendTarget]
+  [opt-level : i64]
+  [mode : be_state.CompilerBackendMode]
+  [debug-info : bool]
+  [link-inputs : SourceToolLinkInputs]
+  [files : (& files SourceToolTempFiles)]
   [args : process.ProcessStringList]
   [env : process.ProcessEnvList]
   [inherit : bool])
   (:cold) : SourceToolRunOutcome
   (let
-    [target : be_state.CompilerBackendTarget request.target]
-    [bin-path : String (string.copy (& request.files.bin))]
-    (match (source-tool-link-program request)
+    [bin-path : String (string.copy (& files.bin))]
+    (match (source-tool-link-program-fields
+      source
+      program
+      target
+      opt-level
+      mode
+      debug-info
+      link-inputs
+      files)
       [(Err message) (LinkFailed message)]
       [(Ok)
         (let
@@ -3034,6 +3031,36 @@
             (process.output command))
             [(OkProcessOutput output) (Ran output)]
             [(ErrProcessOutput error) (SpawnFailed error)]))])))
+
+(define (source-tool-link-and-run
+  [request : SourceToolLinkRequest]
+  [args : process.ProcessStringList]
+  [env : process.ProcessEnvList]
+  [inherit : bool])
+  (:cold) : SourceToolRunOutcome
+  (match request
+    [(SourceToolLinkRequest
+        source
+        program
+        target
+        opt-level
+        mode
+        debug-info
+        link-inputs
+        files
+        _write-context)
+      (source-tool-link-and-run-fields
+        source
+        program
+        target
+        opt-level
+        mode
+        debug-info
+        link-inputs
+        (& files)
+        args
+        env
+        inherit)]))
 
 ;; Where `build` has the linker write its output. A failed GNU `ld` deletes the
 ;; file it was asked to write, so the linker never gets the destination itself
@@ -3196,20 +3223,18 @@
               [(Private dir)
                 (fs.path-join dir (& (fs.basename (& destination))))]
               [_ (string.copy destination)]))
-          (match (source-tool-link-program
-            (SourceToolLinkRequest
-              source
-              (Source
-                stdlib-roots
-                (target_cfg.compiler-target-user-cfgs (& cfg-names))
-                lint)
-              target
-              opt-level
-              mode
-              debug?
-              link-inputs
-              (owned_view.compiler-owned-shared-view files)
-              "build: failed to write assembly artifact"))
+          (match (source-tool-link-program-fields
+            source
+            (Source
+              stdlib-roots
+              (target_cfg.compiler-target-user-cfgs (& cfg-names))
+              lint)
+            target
+            opt-level
+            mode
+            debug?
+            link-inputs
+            (& files))
             [(Err message)
               (events.report-error message)
               1]
@@ -3325,20 +3350,18 @@
     [files : SourceToolTempFiles
       (source-tool-temp-files temp-dir source target)]
     [status : i64
-      (match (source-tool-link-and-run
-        (SourceToolLinkRequest
-          source
-          (Source
-            stdlib-roots
-            (target_cfg.compiler-target-user-cfgs (& cfg-names))
-            lint)
-          target
-          opt-level
-          mode
-          (load.compiler-load-invocation-debug-info?)
-          link-inputs
-          (owned_view.compiler-owned-shared-view files)
-          "run: failed to write assembly artifact")
+      (match (source-tool-link-and-run-fields
+        source
+        (Source
+          stdlib-roots
+          (target_cfg.compiler-target-user-cfgs (& cfg-names))
+          lint)
+        target
+        opt-level
+        mode
+        (load.compiler-load-invocation-debug-info?)
+        link-inputs
+        (& files)
         runtime-args
         (process.env-empty)
         stream-output)

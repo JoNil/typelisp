@@ -3,7 +3,6 @@
 
 ;; compiler_check_core.tl - Shared selfhost check/typecheck helpers.
 (import stdlib.iterator)
-(import compiler_owned_view as owned_view)
 (cfg compile-profile (import stdlib.str_cat_runtime as str_cat))
 (cfg compile-profile (import stdlib.io))
 (import stdlib.string)
@@ -609,7 +608,7 @@
           (match (compiler-check-program
             path
             decls
-            (owned_view.compiler-owned-shared-view owned-paths)
+            (ast.clone-ast-decl-path-list (& owned-paths))
             stdlib-roots
             cfgs
             cache-scope
@@ -1334,7 +1333,7 @@
         [_install : unit
           (compiler_load.compiler-load-session-state-source-provider-install!
             (&mut state)
-            (owned_view.compiler-owned-shared-view overlay))]
+            overlay)]
         [source : String
           (compiler_load.compiler-load-session-read-source-text (& path))]
         [check : ResultCompilerCheck
@@ -1343,15 +1342,19 @@
             source
             stdlib-roots
             cfgs)]
+        [status : source_overlay.CompilerSourceOverlayStatus
+          (let
+            [provider (& (array-ref state.source-provider 0))]
+            (compiler-check-overlay-ledger-status
+              (& provider.overlay)
+              (& provider.ledger)
+              (match (& check)
+                [(Ok _ _) true]
+                [(Err _ _) false])))]
         [ledger : source_overlay.CompilerSourceLedger
           (compiler_load.compiler-load-session-state-source-provider-finish!
             (&mut state))]
-        (match (compiler-check-overlay-ledger-status
-          (& overlay)
-          (& ledger)
-          (match (& check)
-            [(Ok _ _) true]
-            [(Err _ _) false]))
+        (match status
           [(Err failure) (Rejected failure)]
           [(Ok) (Checked (CompilerCheckOverlayResult check ledger))]))]))
 
@@ -1374,7 +1377,7 @@
         [_install : unit
           (compiler_load.compiler-load-session-state-source-provider-install!
             (&mut state)
-            (owned_view.compiler-owned-shared-view overlay))]
+            overlay)]
         [check : ResultCompilerCheckWithPaths
           (compiler-check-package-entry-file-with-roots-and-cfg
             path
@@ -1386,14 +1389,18 @@
             cfgs
             (& stdlib-roots)
             (tc.tc-serial-job-state))]
+        [status : source_overlay.CompilerSourceOverlayStatus
+          (let
+            [provider (& (array-ref state.source-provider 0))]
+            (compiler-check-overlay-ledger-status
+              (& provider.overlay)
+              (& provider.ledger)
+              (match (& check)
+                [(Ok _ _ _) true]
+                [(Err _ _) false])))]
         [ledger : source_overlay.CompilerSourceLedger
           (compiler_load.compiler-load-session-state-source-provider-finish!
             (&mut state))]
-        (match (compiler-check-overlay-ledger-status
-          (& overlay)
-          (& ledger)
-          (match (& check)
-            [(Ok _ _ _) true]
-            [(Err _ _) false]))
+        (match status
           [(Err failure) (Rejected failure)]
           [(Ok) (Checked (CompilerCheckOverlayPackageResult check ledger))]))]))

@@ -7,7 +7,6 @@
 ;; outputs; package cleanup targets the manifest's package output directory;
 ;; experiment cleanup is constrained to the manifest's target/exp directory.
 (import stdlib.iterator)
-(import compiler_owned_view as owned_view)
 (import stdlib.io)
 (import stdlib.fs)
 (import build_cli_core)
@@ -613,7 +612,7 @@
       "target/exp")))
 
 (define (clean-experiments-artifact-safe?
-  [manifest-path : String]
+  [manifest-path : (& manifest-path str)]
   [path : (& path str)])
   (:cold) : bool
   (let
@@ -627,10 +626,11 @@
         (source_text.ends-with? expected "/target/exp")
         (source_text.ends-with? expected "\\target\\exp")))))
 
-(define (clean-experiments-from-path [manifest-path : String] [dry-run : bool])
+(define (clean-experiments-from-path
+  [manifest-path : (& manifest-path str)]
+  [dry-run : bool])
   (:cold) : i64
-  (match (build_cli_core.build-load-manifest
-    (owned_view.compiler-owned-shared-view manifest-path))
+  (match (build_cli_core.build-load-manifest (string.copy manifest-path))
     [(Err failure)
       (build_cli_core.build-package-print-failure failure)
       1]

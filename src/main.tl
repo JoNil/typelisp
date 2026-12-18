@@ -140,7 +140,7 @@
     (cli-cat
       "typelisp "
       (cli-cat
-        (build_identity.compiler-build-git-hash-shared-view)
+        (& build_identity.compiler-build-git-hash)
         (cli-cat " built " (cli-cat cli-build-date "\n")))))
   0)
 
