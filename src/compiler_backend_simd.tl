@@ -15,7 +15,6 @@
 (import (hashmap.hashmap i64 i64) as backend_i64_i64_map)
 (import stdlib.string)
 (import compiler_str_cat as str_cat)
-(import compiler_owned_view as owned_view)
 
 ;; Preserve the instruction's source span on both operand-selection messages
 ;; and diagnostics from nested emitters.
@@ -352,7 +351,7 @@
               (be_operand.compiler-backend-avx512-mask-move-mnemonic lanes)
               mask-reg
               gpr))
-          (be_state.compiler-backend-string-shared-view gpr)))]
+          (string.copy gpr)))]
     [(Err message) (Err message)]))
 
 (defmacro (mask-gpr-op [stem : comptime.Expr] [lanes : Expr]) : String
@@ -1255,8 +1254,8 @@
         index)]
     [base-reg : String
       (if (string.eq base-home "")
-        (be_operand.compiler-backend-scavenge-reg-here
-          (be_state.compiler-backend-global-shared-view addr-exclude)
+        (be_operand.compiler-backend-scavenge-reg-here-ref
+          (& addr-exclude)
           7
           "%r8"
           backend-state)
@@ -1301,7 +1300,7 @@
                 8
                 "%r9"
                 backend-state)
-              (owned_view.compiler-owned-shared-view index-home))]
+              (string.copy index-home))]
           [base-asm
             (try
               (compiler-backend-emit-simd-base-data-pointer
@@ -2919,7 +2918,7 @@
       src
       "copy source"
       lanes
-      (be_state.compiler-backend-global-shared-view scratch)
+      (string.copy scratch)
       backend-state)
       [(Ok (Use load-asm source-reg))
         (match (compiler-backend-avx512-mask-dst-reg
@@ -3862,8 +3861,8 @@
                   (insn
                     mnemonic
                     (if dword
-                      (owned_view.compiler-owned-shared-view mask-xmm)
-                      (owned_view.compiler-owned-shared-view mask-reg))
+                      (string.copy mask-xmm)
+                      (string.copy mask-reg))
                     (parts
                       "("
                       base-reg
@@ -3873,8 +3872,8 @@
                         "8")
                       ")")
                     (if dword
-                      (owned_view.compiler-owned-shared-view dst-xmm)
-                      (owned_view.compiler-owned-shared-view dst-reg)))
+                      (string.copy dst-xmm)
+                      (string.copy dst-reg)))
                   (parts
                     (if dword
                       (simd-asm
@@ -3961,8 +3960,8 @@
                       ")")
                     (parts
                       (if dword
-                        (owned_view.compiler-owned-shared-view dst-ymm)
-                        (owned_view.compiler-owned-shared-view dst-reg))
+                        (string.copy dst-ymm)
+                        (string.copy dst-reg))
                       "{%k7}"))
                   (parts
                     (if dword
@@ -5420,9 +5419,9 @@
       (if (and
         (not (string.eq index-home ""))
         (not (string.eq index-home count-reg)))
-        (owned_view.compiler-owned-shared-view index-home)
-        (be_operand.compiler-backend-scavenge-reg-here
-          (be_state.compiler-backend-global-shared-view index-exclude)
+        (string.copy index-home)
+        (be_operand.compiler-backend-scavenge-reg-here-ref
+          (& index-exclude)
           7
           "%r8"
           backend-state))]
@@ -8242,7 +8241,7 @@
           (not (string.eq conditional-address "")))]
       [conditional-reg : String
         (if conditional-direct?
-          (owned_view.compiler-owned-shared-view true-home)
+          (string.copy true-home)
           (be_operand.compiler-backend-scavenge-reg
             dst
             (be_operand.compiler-backend-two-exclude result-reg mask-home)
@@ -8492,7 +8491,7 @@
           guard-b)]
       [result-peek : String
         (if use-dst-home?
-          (owned_view.compiler-owned-shared-view dst-home)
+          (string.copy dst-home)
           (be_operand.compiler-backend-scavenge-reg-pick
             dst
             (be_state.compiler-backend-global-shared-view result-exclude)
@@ -8692,9 +8691,11 @@
           (string.int->string dst)
           suffix)))))
 
-(define (compiler-backend-address-add-byte-offset [addr : String] [disp : i64]) : String
+(define (compiler-backend-address-add-byte-offset
+  [addr : (& addr str)]
+  [disp : i64]) : String
   (if (= disp 0)
-    addr
+    (string.copy addr)
     (let
       [disp-text : String (string.int->string disp)]
       (if (and
@@ -8800,9 +8801,7 @@
             tag
             (str_cat.str-cat suffix (string.int->string lane)))]
         [mem : String
-          (compiler-backend-address-add-byte-offset
-            (be_state.compiler-backend-global-shared-view addr)
-            (* lane stride))]
+          (compiler-backend-address-add-byte-offset addr (* lane stride))]
         (if bool-store?
           (set!
             acc
