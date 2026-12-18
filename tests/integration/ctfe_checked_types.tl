@@ -118,6 +118,187 @@
 (defmacro (splice-add-lhs-lit [x : Expr]) : Expr
   `(+ (cast (+ ,x (ann 1 : i64)) : i64) (cast (+ ,x (ann 1 : u32)) : i64)))
 
+;; R2-1 & match-arm retype macros: splice an expression before/within/after a
+;; match whose arms 0..1 retype in either direction.
+(defmacro (splice-match-retype-a0 [x : Expr]) : Expr
+  `(+
+    (cast (ann ,x : i32) : i64)
+    (cast
+      (match 0
+        [0 ,x]
+        [_ (ann 1 : u32)])
+      : i64)))
+
+(defmacro (splice-match-retype-a1 [x : Expr]) : Expr
+  `(+
+    (cast (ann ,x : i32) : i64)
+    (cast
+      (match 1
+        [0 (ann 1 : u32)]
+        [_ ,x])
+      : i64)))
+
+(defmacro (splice-match-3arm-a0 [x : Expr]) : Expr
+  `(let
+    [pre (cast ,x : i64)]
+    [m
+      (match 0
+        [0 ,x]
+        [1
+          (begin
+            (let
+              [_ ,x]
+              0)
+            (ann 0 : u16))]
+        [_ ,x])]
+    [post (cast ,x : i64)]
+    (+ pre (+ (cast m : i64) post))))
+
+(defmacro (splice-match-3arm-a1 [x : Expr]) : Expr
+  `(let
+    [pre (cast ,x : i64)]
+    [m
+      (match 1
+        [0
+          (begin
+            (let
+              [_ ,x]
+              0)
+            (ann 0 : u16))]
+        [1 ,x]
+        [_ ,x])]
+    [post (cast ,x : i64)]
+    (+ pre (+ (cast m : i64) post))))
+
+(defmacro (splice-nested-match-retype [x : Expr]) : Expr
+  `(+
+    (cast (ann ,x : i32) : i64)
+    (cast
+      (match 0
+        [0
+          (match 0
+            [0 ,x]
+            [_ (ann 1 : u16)])]
+        [_ (ann 2 : u16)])
+      : i64)))
+
+(defmacro (splice-nested-match-outer [x : Expr]) : Expr
+  `(+
+    (cast (ann ,x : i32) : i64)
+    (cast
+      (match 0
+        [0
+          (match 0
+            [0 ,x]
+            [_ 2])]
+        [_ (ann 1 : u32)])
+      : i64)))
+
+(defmacro (splice-comptime-retyped-a0 [x : Expr]) : Expr
+  `(+
+    (cast (ann ,x : i32) : i64)
+    (cast
+      (match 0
+        [0
+          (begin
+            (comptime (cast (ann ,x : u8) : i64))
+            ,x)]
+        [_ (ann 1 : u32)])
+      : i64)))
+
+(defmacro (splice-comptime-retyped-a1 [x : Expr]) : Expr
+  `(+
+    (cast (ann ,x : i32) : i64)
+    (cast
+      (match 1
+        [0 (ann 1 : u32)]
+        [_
+          (begin
+            (comptime (cast (ann ,x : u8) : i64))
+            ,x)])
+      : i64)))
+
+(defmacro (splice-if-in-retyped-arm [x : Expr]) : Expr
+  `(+
+    (cast ,x : i64)
+    (cast
+      (match 0
+        [0
+          (if true
+            ,x
+            0)]
+        [_ (ann 0 : u16)])
+      : i64)))
+
+(defmacro (splice-retyped-match-in-if [x : Expr]) : Expr
+  `(+
+    (cast ,x : i64)
+    (cast
+      (if true
+        (match 0
+          [0 ,x]
+          [_ (ann 0 : u16)])
+        (ann 1 : u16))
+      : i64)))
+
+(defmacro (splice-if-rollback [x : Expr]) : Expr
+  `(let
+    [pre (cast ,x : i64)]
+    [m
+      (if true
+        (begin
+          (let
+            [_ ,x]
+            0)
+          1)
+        (ann 2 : u16))]
+    [post (cast ,x : i64)]
+    (+ pre (+ (cast m : i64) post))))
+
+;; R2-2 & literal-demotion helper: splicing `a` at i64 + untyped `(= a b)`
+;; forces conflict 16 so `(= a b)` runs via `ctfe-eval-binary-peers`.
+(defmacro (splice-peers [a : Expr] [b : Expr]) : Expr
+  `(+
+    (cast (ann ,a : i64) : i64)
+    (if (= ,a ,b)
+      1
+      0)))
+
+;; Forces conflict 16 on `x` at u32 and u16 so `(= x (ann 8191 : u16))`
+;; exercises `ctfe-int-static-kind` on match arms.
+(defmacro (splice-u32-eq-u16 [x : Expr]) : Expr
+  `(+
+    (cast (ann ,x : u32) : i64)
+    (if (= ,x (ann 8191 : u16))
+      1
+      0)))
+
+;; Forces conflict 16 on `x` at i64 and i32 so `x` evaluates dynamically in
+;; `(= x 0)`.
+(defmacro (splice-eq-zero [x : Expr]) : Expr
+  `(+
+    (cast (ann ,x : i64) : i64)
+    (if (= ,x 0)
+      1
+      0)))
+
+;; Evaluates `e` inside a comptime body whose outer check falls back to
+;; `int-kinds == 0` (`(* 1500000000 (ann 100 : u16))` fails static typing in
+;; the dead branch) and compares with `e` at run time.
+(defmacro (agree-fallback [label : Expr] [want : Expr] [e : Expr]) : Expr
+  `(let
+    [ct : i64
+      (comptime
+        (if false
+          (cast (* 1500000000 (ann 100 : u16)) : i64)
+          (cast ,e : i64)))]
+    [rt : i64 (cast ,e : i64)]
+    (if (and (= ct ,want) (= rt ,want))
+      0
+      (begin
+        (io.print "{}: comptime {} run {}\n" ,label ct rt)
+        1))))
+
 (defstruct LayoutPair
   (tag u8)
   (value i64))
@@ -376,6 +557,202 @@
       "macro spliced add LHS literal i64 and u32"
       4294967296
       (splice-add-lhs-lit 4294967295))))
+
+(define (check-r2-and-audit-regressions) : i64
+  (+
+    ;; R2-1: undo-log rollback across match arm 0..1 retyping preserves pre-match
+    ;; kinds and marks conflict 16 instead of overwriting.
+    (agree
+      "R2-1 match arm0 retype splice"
+      536870910
+      (splice-match-retype-a0 (shr (bit-not 0) (ann 3 : u8))))
+    (agree
+      "R2-1 match arm1 retype splice"
+      536870910
+      (splice-match-retype-a1 (shr (bit-not 0) (ann 3 : u8))))
+    (agree
+      "match 3-arm retype arm0 pre/mid/post splice"
+      8189
+      (splice-match-3arm-a0 (shr (bit-not 0) (ann 3 : u8))))
+    (agree
+      "match 3-arm retype arm1 pre/mid/post splice"
+      8189
+      (splice-match-3arm-a1 (shr (bit-not 0) (ann 3 : u8))))
+    (agree
+      "nested match inner retype splice"
+      8190
+      (splice-nested-match-retype (shr (bit-not 0) (ann 3 : u8))))
+    (agree
+      "nested match outer retype splice"
+      536870910
+      (splice-nested-match-outer (shr (bit-not 0) (ann 3 : u8))))
+    (agree
+      "comptime inside retyped match arm0"
+      536870910
+      (splice-comptime-retyped-a0 (shr (bit-not 0) (ann 3 : u8))))
+    (agree
+      "comptime inside retyped match arm1"
+      536870910
+      (splice-comptime-retyped-a1 (shr (bit-not 0) (ann 3 : u8))))
+    (agree
+      "if inside retyped match arm"
+      8190
+      (splice-if-in-retyped-arm (shr (bit-not 0) (ann 3 : u8))))
+    (agree
+      "retyped match inside if"
+      8190
+      (splice-retyped-match-in-if (shr (bit-not 0) (ann 3 : u8))))
+    (agree
+      "standalone if rollback with pre/post splice"
+      -1
+      (splice-if-rollback (shr (bit-not 0) (ann 3 : u8))))
+    ;; R2-2: untyped non-literal LHS forwards i32 to RHS in binary peers.
+    (agree
+      "R2-2 peers untyped add vs shl i16-15"
+      98304
+      (splice-peers (+ 98304 0) (shl 1 (ann 15 : i16))))
+    (agree
+      "R2-2 peers untyped add vs shl i16-16 (no trap)"
+      98304
+      (splice-peers (+ 98304 0) (shl 1 (ann 16 : i16))))
+    (agree
+      "R2-2 peers neg vs shl i16-16"
+      -98304
+      (splice-peers (neg 98304) (shl 1 (ann 16 : i16))))
+    (agree
+      "R2-2 peers bit-not vs shl i16-16"
+      -1
+      (splice-peers (bit-not 0) (shl 1 (ann 16 : i16))))
+    ;; Audit (c1): non-literal wrappers demote literal kind to untyped.
+    (agree
+      "peers begin literal demotes to untyped"
+      98304
+      (let
+        [_a : i64 0]
+        (splice-peers
+          (begin
+            (set! _a 1)
+            98304)
+          (shl 1 (ann 15 : i16)))))
+    (agree
+      "peers unsafe literal demotes to untyped"
+      98304
+      (splice-peers
+        (unsafe
+          (when
+            false
+            (let
+              [_ (int->ptr (cast 0 : u64) : (Ptr i64))]
+              unit))
+          98304)
+        (shl 1 (ann 16 : i16))))
+    (agree
+      "peers let literal demotes to untyped"
+      98304
+      (splice-peers
+        (let
+          [_ 0]
+          98304)
+        (shl 1 (ann 16 : i16))))
+    (agree
+      "peers if literal demotes to untyped"
+      98304
+      (splice-peers
+        (if true
+          98304
+          0)
+        (shl 1 (ann 16 : i16))))
+    (agree
+      "peers match literal demotes to untyped"
+      98304
+      (splice-peers
+        (match 0
+          [_ 98304])
+        (shl 1 (ann 16 : i16))))
+    (agree
+      "shl begin literal demotes to untyped i32"
+      128
+      (let
+        [_a : i64 0]
+        (splice-eq-zero
+          (shl
+            (begin
+              (set! _a 1)
+              1)
+            (ann 7 : i8)))))
+    (agree
+      "shl begin literal i16-16 no trap"
+      65536
+      (let
+        [_a : i64 0]
+        (splice-eq-zero
+          (shl
+            (begin
+              (set! _a 1)
+              1)
+            (ann 16 : i16)))))
+    (agree
+      "shl unsafe literal i16-16 no trap"
+      65536
+      (splice-eq-zero
+        (shl
+          (unsafe
+            (when
+              false
+              (let
+                [_ (int->ptr (cast 0 : u64) : (Ptr i64))]
+                unit))
+            1)
+          (ann 16 : i16))))
+    ;; Audit (c2): ctfe-int-static-kind for literal-LHS shift, 3-arm div, replace!.
+    (agree-fallback
+      "static-kind match arm with shl literal u16"
+      8191
+      (match 0
+        [0 (shr (bit-not 0) (ann 3 : u8))]
+        [_ (shl 1 (ann 15 : u16))]))
+    (agree-fallback
+      "static-kind 3-arm match with div arm0 and u16 arm1"
+      8191
+      (match 2
+        [0 (/ 4 2)]
+        [1 (shl 1 (ann 15 : u16))]
+        [_ (shr (bit-not 0) (ann 3 : u8))]))
+    (agree-fallback
+      "static-kind match with replace! u16 arm"
+      8191
+      (let
+        [x : u16 0]
+        (match 0
+          [0 (shr (bit-not 0) (ann 3 : u8))]
+          [_ (replace! x 2)])))
+    (agree
+      "static-kind spliced match shl literal u16"
+      536870912
+      (splice-u32-eq-u16
+        (match 0
+          [0 (shr (bit-not 0) (ann 3 : u8))]
+          [_ (shl 1 (ann 15 : u16))])))
+    (agree
+      "static-kind spliced 3-arm match div and u16"
+      536870912
+      (splice-u32-eq-u16
+        (match 2
+          [0 (/ 4 2)]
+          [1 (shl 1 (ann 15 : u16))]
+          [_ (shr (bit-not 0) (ann 3 : u8))])))
+    ;; Audit (c3): nested comptime uses in-context evaluation even when outer
+    ;; int-kinds == 0 (fallback path).
+    (agree-fallback
+      "nested comptime in-context i64 fallback"
+      0
+      (if (< (comptime 2147483648) 0)
+        1
+        0))
+    (agree-fallback
+      "nested comptime ann u8 in-context fallback"
+      256
+      (+ (comptime (ann 255 : u8)) 1))))
 
 (define (main) : i64
   (let
@@ -733,6 +1110,7 @@
               1
               0)))
         (check-r1-regressions)
+        (check-r2-and-audit-regressions)
         (let
           [a (make-array i64 (comptime (+ 2 (shr (bit-not 0) (ann 3 : u8)))))]
           [b (make-array i64 (+ 2 (shr (bit-not 0) (ann 3 : u8))))]

@@ -10879,40 +10879,42 @@
   [rows : (& rows TcSelectedMatchRows)]
   [first : TcMatchArmValue]
   [second : TcMatchArmValue]
+  [m : i64]
   [sink : (TcSelectedSink store lease intern bind)]) : (TcMatchJoin
     store
     lease
     intern
     bind)
-  (match (tc-merge-branch-type
-    (deref (& walk.ctx))
-    (deref (& walk.env))
-    first.ty
-    second.ty)
-    [(ResultTcType.Ok joined)
-      (return (TcMatchJoin.Ok joined first second sink))]
-    [(ResultTcType.Err _) unit])
-  (tc-ctfe-probe! (deref (& walk.ctx)) -4 false)
   (let
+    [ctx (deref (& walk.ctx))]
+    (match (tc-merge-branch-type ctx (deref (& walk.env)) first.ty second.ty)
+      [(ResultTcType.Ok joined)
+        (tc-ctfe-probe! ctx m true)
+        (return (TcMatchJoin.Ok joined first second sink))]
+      [(ResultTcType.Err _) (tc-ctfe-probe! ctx m false)]))
+  (let
+    [kept : i64 -1]
     [res
       (match (tc-infer-selected-match-arm
         walk
         0
         rows
-        (ast.AstMaybeType.Some second.ty)
+        (Some second.ty)
         true
         sink)
         [(TcMatchArmResult.Ok adapted next)
+          (set! kept 1)
           (TcMatchJoin.Ok adapted.joined adapted second next)]
         [(TcMatchArmResult.Err _ true next)
           (match (tc-infer-selected-match-arm
             walk
             1
             rows
-            (ast.AstMaybeType.Some first.ty)
+            (Some first.ty)
             true
             next)
             [(TcMatchArmResult.Ok adapted after)
+              (set! kept 0)
               (TcMatchJoin.Ok adapted.joined first adapted after)]
             [(TcMatchArmResult.Err _ true after)
               (TcMatchJoin.Err
@@ -10921,7 +10923,18 @@
             [(TcMatchArmResult.Err message _ after)
               (TcMatchJoin.Err message after)])]
         [(TcMatchArmResult.Err message _ next) (TcMatchJoin.Err message next)])]
-    (tc-ctfe-probe! (deref (& walk.ctx)) -5 false)
+    (when
+      (and (>= kept 0) (!= m -3))
+      (let
+        [_
+          (tc-infer-selected-match-arm
+            walk
+            kept
+            rows
+            (No)
+            false
+            TcSelectedSink.Query)]
+        unit))
     res))
 
 (define (tc-infer-selected-match-at
@@ -10929,6 +10942,7 @@
   [index : i64]
   [merged : ast.AstType]
   [previous : TcMatchArmValue]
+  [m : i64]
   [rows : TcSelectedMatchRows]
   [sink : (TcSelectedSink store lease intern bind)]) : (TcSelectedResult
     store
@@ -10991,7 +11005,7 @@
           [(TcMatchArmResult.Ok current next)
             (cond
               [(and inferred? (= index 1))
-                (tc-match-join-first-pair walk (& rows) previous current next)]
+                (tc-match-join-first-pair walk (& rows) previous current m next)]
               [inferred? (TcMatchJoin.Ok current.joined previous current next)]
               [else
                 (TcMatchJoin.Ok
@@ -11003,7 +11017,9 @@
                   current
                   next)])])]
       (match join
-        [(TcMatchJoin.Err message next) (TcSelectedResult.Err message next)]
+        [(TcMatchJoin.Err message next)
+          (tc-ctfe-probe! (deref (& walk.ctx)) m false)
+          (TcSelectedResult.Err message next)]
         [(TcMatchJoin.Ok joined prior current next)
           (match (tc-selected-match-add-arm
             (- index 1)
@@ -11019,6 +11035,7 @@
                 (+ index 1)
                 joined
                 current
+                -3
                 pending
                 after)])]))))
 
@@ -11941,25 +11958,36 @@
     lease
     intern
     bind)
-  (match (tc-infer-selected-match-arm
-    walk
-    0
-    (& rows)
-    (deref (& walk.expected))
-    false
-    sink)
-    [(TcMatchArmResult.Err message _ next) (TcSelectedResult.Err message next)]
-    [(TcMatchArmResult.Ok first next)
-      (tc-infer-selected-match-at
-        walk
-        1
-        (match (& walk.expected)
-          [(ast.AstMaybeType.Some want)
-            (tc-type-join-regions (deref (& walk.env)) want (& first.joined))]
-          [(ast.AstMaybeType.No) first.joined])
-        first
-        rows
-        next)]))
+  (let
+    [m
+      (match (& walk.expected)
+        [(No)
+          (if (> walk.arms.len 1)
+            (tc-ctfe-probe! (deref (& walk.ctx)) -2 false)
+            -3)]
+        [_ -3])]
+    (match (tc-infer-selected-match-arm
+      walk
+      0
+      (& rows)
+      (deref (& walk.expected))
+      false
+      sink)
+      [(TcMatchArmResult.Err message _ next)
+        (tc-ctfe-probe! (deref (& walk.ctx)) m false)
+        (TcSelectedResult.Err message next)]
+      [(TcMatchArmResult.Ok first next)
+        (tc-infer-selected-match-at
+          walk
+          1
+          (match (& walk.expected)
+            [(ast.AstMaybeType.Some want)
+              (tc-type-join-regions (deref (& walk.env)) want (& first.joined))]
+            [(ast.AstMaybeType.No) first.joined])
+          first
+          m
+          rows
+          next)])))
 
 (define (tc-infer-selected-match
   [ctx : TcContext]
@@ -20139,7 +20167,7 @@
   (match sink
     [(TcSelectedSink.Query)
       (tc-selected-unrepresented
-        (tc-selected-query-id ctx env id ast.AstMaybeType.No)
+        (tc-selected-query-id ctx env id (No))
         TcSelectedSink.Query)]
     [(TcSelectedSink.Capture cap)
       (let
@@ -22948,11 +22976,7 @@
               (match (tc-type-strip-region (tc-resolve-type-ref ctx want))
                 [(or (ast.AstType.Ref _ _) (ast.AstType.MutRef _ _)) false]
                 [_ true])))
-            (tc-selected-query-id
-              ctx
-              env
-              arg-id
-              (ast.AstMaybeType.Some (deref want)))
+            (tc-selected-query-id ctx env arg-id (Some (deref want)))
             (tc-expr-with-expected-or-actual-core
               ctx
               env
@@ -27921,11 +27945,7 @@
                       ;; reference is a view only when read.
                       (match (if (or raw? (tc-selected-query? (& next)))
                         (tc-selected-unrepresented
-                          (tc-selected-query-id
-                            ctx
-                            env
-                            value-id
-                            (ast.AstMaybeType.Some want))
+                          (tc-selected-query-id ctx env value-id (Some want))
                           next)
                         (tc-infer-selected-id
                           ctx
@@ -76882,11 +76902,7 @@
     bind)
   (match (if (tc-selected-query? (& sink))
     (tc-selected-unrepresented
-      (tc-selected-query-id
-        ctx
-        env
-        replacement-id
-        (ast.AstMaybeType.Some (deref (& own-ty))))
+      (tc-selected-query-id ctx env replacement-id (Some (deref (& own-ty))))
       sink)
     (tc-infer-selected-id
       ctx
@@ -86753,12 +86769,12 @@
       defmacro-transformer-active)
     (!= (tc-context-shared-field ctx ctfe-int-kinds i64) 0)))
 
-;; Check comptime body INNER-ID once per expected type (default i64) into its
+;; Check comptime body ID once per expected type (default i64) into its
 ;; own kinds map in TcContextShared's arena; nested maps key on (id, expected).
 (define (tc-ctfe-comptime-check
   [ctx : TcContext]
   [env : TcTypeEnv]
-  [inner-id : i64]
+  [id : i64]
   [expected : ast.AstMaybeType]) : TcCtfeCheck
   (let
     [want
@@ -86781,7 +86797,7 @@
         (comptime (offset-of (type TcContextShared) ctfe-checks))
         checks))
     (let
-      [p (ctfe_support.ctfe-kinds-get checks inner-id 0)]
+      [p (ctfe_support.ctfe-kinds-get checks id 0)]
       (while (!= p 0)
         (let
           [cur
@@ -86789,8 +86805,9 @@
               (ptr-read (int->ptr (cast p : u64) : (Ptr TcCtfeCheck))))]
           (when
             (ast.ast-type-eq? cur.want want)
-            (ctfe_support.ctfe-kinds-sub! enclosing inner-id (& nexp) cur.kinds)
-            (return cur))
+            (let
+              [_ (ctfe_support.ctfe-kinds-sub! enclosing id (& nexp) cur.kinds)]
+              (return cur)))
           (set! p cur.next))))
     (let
       [iso? (not (tc-ctfe-query-allowed? ctx))]
@@ -86802,7 +86819,7 @@
             (tc-type-env-scoped-carrier-from-env cenv))
           (tc-type-env-scoped-runtime-save env))]
       [kinds : i64 0]
-      [ty : ast.AstMaybeType (ast.AstMaybeType.No)]
+      [ty : ast.AstMaybeType (No)]
       [exp : ast.AstMaybeType (Some want)]
       [pass : i64 0]
       (tc-selected-speculative-query
@@ -86810,7 +86827,7 @@
         (while (and (= kinds 0) (< pass 3))
           (set! kinds (ctfe_support.ctfe-kinds-new owner -1))
           (tc-context-shared-i64-set! ctx.shared koff kinds)
-          (match (tc-selected-query-id ctx cenv inner-id exp)
+          (match (tc-selected-query-id ctx cenv id exp)
             [(Ok t) (set! ty (Some t))]
             [(Err _)
               (set! kinds 0)
@@ -86821,10 +86838,9 @@
                   (let
                     [w (tc-ctfe-env ctx)]
                     [_w (set! w.int-kinds checks)]
-                    [e (tc-context-expr-get ctx inner-id)]
+                    [e (tc-context-expr-get ctx id)]
                     [k (ctfe_support.ctfe-int-static-kind (& e) w)]
-                    [sk : i64 (- (shl -1 62) inner-id)]
-                    (ctfe_support.ctfe-kinds-put! checks sk k)
+                    (ctfe_support.ctfe-kinds-put! checks (- (shl -1 62) id) k)
                     (when (> k 0) (set! ty (Some (I64))))
                     (if (ctfe_support.ctfe-int-typed-kind? k)
                       (set! exp (Some (ctfe_support.ctfe-int-kind-type k)))
@@ -86833,15 +86849,16 @@
       (when iso? (tc-type-env-scoped-runtime-restore! saved))
       (tc-context-shared-i64-set! ctx.shared koff enclosing)
       (let
-        [prev (ctfe_support.ctfe-kinds-get checks inner-id 0)]
-        [done (TcCtfeCheck want kinds ty prev)]
+        [done
+          (TcCtfeCheck want kinds ty (ctfe_support.ctfe-kinds-get checks id 0))]
         (unsafe
           (let
             [b (in-arena (arena.from-raw-handle owner) (box done))]
             [p (ptr-read (ptr-cast (ptr-addr-of b) : (Ptr i64)))]
-            (ctfe_support.ctfe-kinds-put! checks inner-id p)))
-        (ctfe_support.ctfe-kinds-sub! enclosing inner-id (& nexp) kinds)
-        done))))
+            (ctfe_support.ctfe-kinds-put! checks id p)))
+        (let
+          [_ (ctfe_support.ctfe-kinds-sub! enclosing id (& nexp) kinds)]
+          done)))))
 
 ;; CTFE base environment (reflection + layout metadata). This is invariant across
 ;; a single compile (same program/symbols/registries), but is requested up to ~8
@@ -94965,7 +94982,7 @@
                 ctx
                 env
                 receiver-id
-                (ast.AstMaybeType.Some (ast.ast-ty-box (& want))))]
+                (Some (ast.ast-ty-box (& want))))]
             [_ actual])
           actual))]
     [projected
@@ -95660,14 +95677,10 @@
       (let
         [ctfe-env : ctfe_support.CtfeEnv
           (tc-ctfe-env-for-comptime ctx (& (tc-context-expr-get ctx len-id)))]
-        [_ : unit
+        [_
           (set!
             ctfe-env.int-kinds
-            (tc-ctfe-comptime-check
-              ctx
-              env
-              len-id
-              (ast.AstMaybeType.Some (I64))).kinds)]
+            (tc-ctfe-comptime-check ctx env len-id (Some (I64))).kinds)]
         [count : i64
           (match (ctfe_support.compiler-ctfe-eval-id
             len-id
