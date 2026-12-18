@@ -15284,3 +15284,420 @@ bad:
           -1
           "unused sibling optional tl_div_abort_at pruned from MIR")))
     (assert-runs-like-legacy (& use-src) "30|")))
+
+;; R1 finding 1: 7+ arg c-export stack-passed bool params disable `dparam` and
+;; narrow spilled stack bools with 1-byte `mov-zx` + 8-byte store at -O1 and -O2.
+(test
+  mir-c-export-stack-bool-param-narrowing
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [src : String
+      "(define (helper [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64]) (:cold) : i64
+  (+ a (+ b (+ c (+ d (+ e f))))))
+(define (sbool-dparam [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64] [flag : bool])
+  (:export-symbol \"tl_test_sbool_dparam\") : i64
+  (+ a (if flag 11 22)))
+(define (sbool-spill [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64] [flag : bool])
+  (:export-symbol \"tl_test_sbool_spill\") : i64
+  (let
+    [ab : i64 (+ a b)]
+    [cd : i64 (+ c d)]
+    [ef : i64 (+ e f)]
+    [s : i64 (helper a b c d e f)]
+    (+ s (+ (+ a a) (+ (+ b b) (+ (+ c c) (+ (+ d d) (+ (+ e e) (+ (+ f f) (+ (+ ab ab) (+ (+ cd cd) (+ (+ ef ef) (if flag 11 22)))))))))))))
+(define (main) : i64
+  (+ (sbool-dparam 1 2 3 4 5 6 false)
+     (+ (sbool-dparam 1 2 3 4 5 6 true)
+        (+ (sbool-spill 1 0 0 0 0 0 false)
+           (sbool-spill 1 0 0 0 0 0 true)))))
+"]
+    (for [lvl (iterator.range 1 3)]
+      (let
+        [ulin (src-unit (& src) (be_state.CompilerBackendTarget.Linux) lvl)]
+        (for [nm (array "tl_test_sbool_dparam" "tl_test_sbool_spill")]
+          (let
+            [fi : i64 (unit-find-fn (& ulin) (& nm))]
+            [zxs : i64 0]
+            [zx-store? : bool false]
+            (test.assert-true
+              (>= fi 0)
+              (str_cat.str-cat
+                "Linux MIR emits c-export stack-bool: "
+                (string.copy (& nm))))
+            (let
+              [fu (& (array-ref ulin.fn-units.slots fi))]
+              [end : i64 (+ fu.instr-start fu.instr-len)]
+              (for [k (iterator.range fu.instr-start end)]
+                (let
+                  [ins (& (array-ref ulin.fn-instrs.slots k))]
+                  (when
+                    (and
+                      (= (cast ins.op : i64) mir_obj.mir-op-mov-zx)
+                      (= (cast ins.width : i64) 1))
+                    (+= zxs 1)
+                    (when
+                      (< (+ k 1) end)
+                      (let
+                        [nxt (& (array-ref ulin.fn-instrs.slots (+ k 1)))]
+                        (when
+                          (and
+                            (= (cast nxt.op : i64) mir_obj.mir-op-store-r)
+                            (= (cast nxt.width : i64) 8)
+                            (= (cast nxt.src1 : i64) mir_leaf.r-rsp)
+                            (= (cast nxt.src2 : i64) (cast ins.dst : i64)))
+                          (set! zx-store? true))))))))
+            (test.assert-true
+              (>= zxs 1)
+              (str_cat.str-cat
+                "c-export stack-bool emits 1-byte mov-zx: "
+                (string.copy (& nm))))
+            (when
+              (or (= lvl 1) (string.eq (& nm) "tl_test_sbool_spill"))
+              (test.assert-true
+                zx-store?
+                (str_cat.str-cat
+                  "spilled c-export stack-bool narrows with mov-zx 1 + 8-byte rsp store: "
+                  (string.copy (& nm)))))))))
+    ;; Verify `emit-entry-moves-emerg!` spilled stack-bool narrowing both with a
+    ;; free caller scratch and via the `emerg-off` spill fallback.
+    (let
+      [pslots : (__tl_dyn-array ir.CompilerIrParam)
+        (__tl_make-array ir.CompilerIrParam 7)]
+      [refs : (__tl_dyn-array bool) (__tl_make-array bool 7)]
+      [regs : (__tl_dyn-array i64) (__tl_make-array i64 7)]
+      [slots : (__tl_dyn-array i64) (__tl_make-array i64 7)]
+      [regs1 : (__tl_dyn-array i64) (__tl_make-array i64 7)]
+      [tys : (__tl_dyn-array i64) (__tl_make-array i64 7)]
+      [ppos : (__tl_dyn-array i64) (__tl_make-array i64 7)]
+      (for [i (iterator.range 0 7)]
+        (set!
+          (array-ref pslots i)
+          (ir.CompilerIrParam.Param
+            ""
+            (if (= i 6)
+              (ast.AstType.Bool)
+              (ast.AstType.I64))
+            i))
+        (set! (array-ref refs i) (= i 6))
+        (set!
+          (array-ref regs i)
+          (if (= i 6)
+            mir_leaf.reg-spill
+            0))
+        (set!
+          (array-ref slots i)
+          (if (= i 6)
+            16
+            -1))
+        (set! (array-ref regs1 i) -1)
+        (set!
+          (array-ref tys i)
+          (if (= i 6)
+            65
+            8))
+        (set! (array-ref ppos i) i))
+      (let
+        [params (ir.CompilerIrParamSeq pslots 7)]
+        [fn-abi (abi.CompilerRegTargetAbi.Linux)]
+        [b1 (mir_obj.mir-fn-builder-new)]
+        [b2 (mir_obj.mir-fn-builder-new)]
+        [b3 (mir_obj.mir-fn-builder-new)]
+        (mir_obj.mir-fn-builder-begin-block! (&mut b1))
+        (test.assert-true
+          (mir_leaf.emit-entry-moves-emerg!
+            (&mut b1)
+            fn-abi
+            (& params)
+            (& refs)
+            (& regs)
+            (& slots)
+            (& regs1)
+            (& tys)
+            (& ppos)
+            64
+            0
+            mir_leaf.no-slot
+            true)
+          "spilled stack bool narrows using free caller reg")
+        (test.assert-i64-eq b1.instrs.len 3 "load + mov-zx 1 + store-r 8")
+        (test.assert-i64-eq
+          (cast (array-ref b1.instrs.slots 1).op : i64)
+          mir_obj.mir-op-mov-zx
+          "middle op is mov-zx")
+        (test.assert-i64-eq
+          (cast (array-ref b1.instrs.slots 1).width : i64)
+          1
+          "mov-zx width is 1")
+        (test.assert-i64-eq
+          (cast (array-ref b1.instrs.slots 2).op : i64)
+          mir_obj.mir-op-store-r
+          "final op is store-r")
+        (test.assert-i64-eq
+          (cast (array-ref b1.instrs.slots 2).width : i64)
+          8
+          "store-r width is 8")
+        (mir_obj.mir-fn-builder-begin-block! (&mut b2))
+        (test.assert-true
+          (not
+            (mir_leaf.emit-entry-moves-emerg!
+              (&mut b2)
+              fn-abi
+              (& params)
+              (& refs)
+              (& regs)
+              (& slots)
+              (& regs1)
+              (& tys)
+              (& ppos)
+              64
+              mir_leaf.caller-gp-mask
+              mir_leaf.no-slot
+              true))
+          "spilled stack bool requests emerg retry when no caller reg free")
+        (mir_obj.mir-fn-builder-begin-block! (&mut b3))
+        (test.assert-true
+          (mir_leaf.emit-entry-moves-emerg!
+            (&mut b3)
+            fn-abi
+            (& params)
+            (& refs)
+            (& regs)
+            (& slots)
+            (& regs1)
+            (& tys)
+            (& ppos)
+            64
+            mir_leaf.caller-gp-mask
+            32
+            true)
+          "spilled stack bool narrows via emerg-off when all caller regs busy")
+        (test.assert-i64-eq
+          b3.instrs.len
+          5
+          "save r10 + load + mov-zx 1 + store-r 8 + restore r10")))
+    ;; dparam(false)=23, dparam(true)=12,
+    ;; spill(false)=1+2+2+22=27, spill(true)=1+2+2+11=16 -> 23+12+27+16=78.
+    (assert-runs-like-legacy (& src) "78|")))
+
+;; R1 finding 2: `: unit` `main` tail-calling an inline memory helper clears
+;; `%rax` with a 4-byte `mov-ri 0` (`xorl %eax, %eax`) before returning.
+(test
+  mir-unit-main-tail-call-inline-mem-helper-zeroes-rax
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [src : String
+      "(define g-slot : i64 0)
+(define (dirty) (:cold) : i64 42)
+(define (main) : unit
+  (let [v : i64 (dirty)]
+    (unsafe (volatile-store! (ptr-addr-of g-slot) v))))
+"]
+    (for [target
+      (array
+        (be_state.CompilerBackendTarget.Linux)
+        (be_state.CompilerBackendTarget.Windows))]
+      (let
+        [u (src-unit (& src) target 2)]
+        [m : i64 (unit-find-fn (& u) "main")]
+        [zero-rax? : bool false]
+        (test.assert-true
+          (>= m 0)
+          "unit main tail-calling inline mem helper uses MIR")
+        (test.assert-true
+          (not (unit-fn-has-sym? (& u) m "tl_volatile_i64_store_ptr"))
+          "volatile-store! lowers inline in main")
+        (let
+          [fu (& (array-ref u.fn-units.slots m))]
+          (for [k
+            (iterator.range fu.instr-start (+ fu.instr-start fu.instr-len))]
+            (let
+              [ins (& (array-ref u.fn-instrs.slots k))]
+              (when
+                (and
+                  (= (cast ins.op : i64) mir_obj.mir-op-mov-ri)
+                  (= (cast ins.width : i64) 4)
+                  (= (cast ins.dst : i64) mir_leaf.r-rax)
+                  (= ins.imm 0))
+                (set! zero-rax? true)))))
+        (test.assert-true
+          zero-rax?
+          "unit main tail-calling inline mem helper emits 4-byte mov-ri 0 to %rax")))
+    (assert-runs-like-legacy (& src) "0|")))
+
+;; R1 finding 3: `pack-arg-home!` must not rehome a 2-word local with >1 def
+;; (earlier Pack or Param) into call-arg regs, which would clobber live args.
+(test
+  mir-pack-arg-home-skips-multi-def-group
+  (let
+    [text : String
+      "function @consume(p=%0:String, k=%1:i64) -> i64 vars 5 cold {
+entry:
+  %2 = word %0, 0 : i64
+  %3 = word %0, 1 : i64
+  %4 = add %2, %3 : i64
+  %4 = add %4, %1 : i64
+  return %4
+}
+function @redef_local(a=%0:i64, b=%1:i64) -> i64 vars 6 {
+entry:
+  %2 = pack [100, 200] : String
+  %3 = add %0, %1 : i64
+  %4 = add %3, 1 : i64
+  %2 = pack [%3, %4] : String
+  %5 = call consume(%2, %4) : i64
+  return %5
+}
+function @redef_param(p=%0:String, a=%1:i64, b=%2:i64) -> i64 vars 6 {
+entry:
+  %3 = add %1, %2 : i64
+  %4 = add %3, 2 : i64
+  %0 = pack [%3, %4] : String
+  %5 = call consume(%0, %4) : i64
+  return %5
+}"]
+    [body : String
+      "entry:
+  %0 = call redef_local(3, 4) : i64
+  %1 = pack [1, 2] : String
+  %2 = call redef_param(%1, 5, 6) : i64
+  %3 = add %0, %2 : i64
+  return %3"]
+    [u (ir-exec-unit (& text) (be_state.CompilerBackendTarget.Linux) 2)]
+    [mir-out (ir-build-run (& text) (& body) true)]
+    [txt-out (ir-build-run (& text) (& body) false)]
+    (test.assert-true
+      (>= (unit-fn-frame (& u) "redef_local") 0)
+      "redef_local uses MIR")
+    (test.assert-true
+      (>= (unit-fn-frame (& u) "redef_param") 0)
+      "redef_param uses MIR")
+    (test.assert-true
+      (string.eq (& mir-out) (& txt-out))
+      "multi-def Pack+Call matches legacy exit code")
+    (when
+      (cfg linux true false)
+      (test.assert-true
+        (string.eq (& mir-out) "60|")
+        "multi-def Pack+Call preserves live arg regs"))))
+
+;; R1 finding 4: `hoist-loop-consts!` under `per-ins?` pins hoisted caller-saved
+;; regs in both low and high 16 bits of `busy.regs[bi]` so `ctx-free-mask` in
+;; `emit-phi-edge!` cannot pick and clobber them.
+(test
+  mir-hoist-loop-consts-per-ins-pins-low-16-bits
+  (let
+    [blks
+      (irt.blocks
+        "entry:
+  jump loop
+loop:
+  %2 = phi [%0, entry], [%4, loop] : i64
+  %3 = phi [0, entry], [%5, loop] : i64
+  %4 = add %2, 4294967297 : i64
+  %5 = add %3, 1 : i64
+  %6 = lt %5, %1 : i64
+  branch %6, loop, exit
+exit:
+  return %4")]
+    [regs : (__tl_dyn-array i64) (__tl_make-array i64 7)]
+    [tys : (__tl_dyn-array i64) (__tl_make-array i64 7)]
+    (for [i (iterator.range 0 7)]
+      (set! (array-ref regs i) 0)
+      (set! (array-ref tys i) 8))
+    (let
+      [ctx : mir_leaf.LeafCtx
+        (mir_leaf.LeafCtx
+          0
+          false
+          regs
+          (no-vars)
+          (no-vars)
+          (__tl_make-array ir.CompilerIrValue 7)
+          (__tl_make-array ir.CompilerIrValue 7)
+          (no-vars)
+          tys
+          (no-vars)
+          (no-vars)
+          (no-vars)
+          (no-vars)
+          (lmap.with-capacity 1)
+          8
+          0
+          -1
+          -1
+          0
+          0
+          (array 0 0 0 0 0 0 0 0)
+          0
+          false
+          0
+          (__tl_make-array bool 0)
+          0
+          0
+          (lmap.with-capacity 1)
+          false
+          0
+          false
+          true
+          false
+          (__tl_make-array mir_leaf.MirAddr 7)
+          false
+          (no-vars)
+          (no-vars)
+          (wrap.wrap-new 0)
+          (__tl_make-array i64 0)
+          0
+          (no-vars)
+          -1
+          0
+          (array 0 0 0 0)
+          (array 0 0 0 0)
+          false
+          mir_leaf.no-slot
+          false
+          false
+          false)]
+      [bregs : (__tl_dyn-array (__tl_dyn-array i64))
+        (__tl_make-array (__tl_dyn-array i64) 3)]
+      ;; Leave only rax (0), rcx (1), and r11 (11) free in loop so s1/s2 take
+      ;; rax/rcx and hoisting picks caller-saved r11.
+      [loop-busy : i64
+        (bit-and
+          mir_leaf.caller-gp-mask
+          (bit-not (bit-or (shl 1 0) (bit-or (shl 1 1) (shl 1 11)))))]
+      [b0 : (__tl_dyn-array i64) (__tl_make-array i64 1)]
+      [b1 : (__tl_dyn-array i64) (__tl_make-array i64 6)]
+      [b2 : (__tl_dyn-array i64) (__tl_make-array i64 1)]
+      (for [k (iterator.range 0 6)]
+        (set! (array-ref b1 k) loop-busy))
+      (set! (array-ref bregs 0) b0)
+      (set! (array-ref bregs 1) b1)
+      (set! (array-ref bregs 2) b2)
+      (let
+        [busy : mir_leaf.Busy (mir_leaf.Busy bregs mir_leaf.caller-gp-mask)]
+        (match (& blks)
+          [(Array seq)
+            (mir_leaf.hoist-loop-consts! (&mut ctx) (&mut busy) seq)
+            (test.assert-i64-eq ctx.hoist-loop 1 "hoists from loop block 1")
+            (test.assert-i64-eq ctx.hoist-cnt 1 "hoists one wide immediate")
+            (let
+              [hr : i64 (array-ref ctx.hoist-regs 0)]
+              [hbit : i64 (shl 1 hr)]
+              (test.assert-i64-eq hr 11 "hoisted reg is caller-saved r11")
+              (for [k (iterator.range 0 6)]
+                (let
+                  [entry : i64 (array-ref (array-ref busy.regs 1) k)]
+                  (test.assert-true
+                    (!= (bit-and entry hbit) 0)
+                    "hoisted reg is pinned in busy.regs low 16 bits")
+                  (test.assert-true
+                    (!= (bit-and entry (shl hbit 16)) 0)
+                    "hoisted reg is pinned in busy.regs high 16 bits")))
+              (mir_leaf.scratch-at! (&mut ctx) (& busy) 1 5 6)
+              (test.assert-true
+                (!= (bit-and ctx.used hbit) 0)
+                "scratch-at! preserves hoisted reg in ctx.used")
+              (test.assert-i64-eq
+                (bit-and (mir_leaf.ctx-free-mask (& ctx)) hbit)
+                0
+                "ctx-free-mask excludes hoisted caller-saved reg for emit-phi-edge!"))])))))

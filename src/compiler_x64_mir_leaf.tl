@@ -3489,35 +3489,58 @@
                     (= (array-ref var-tys pid) 65))
                   (mov! b mo.mir-op-mov-zx 1 svi svi 0 0))
                 (unless
-                  (and (= dki ski) (= dvi svi))
+                  (or
+                    (and (= dki ski) (= dvi svi))
+                    (and
+                      c-export?
+                      (= ski 1)
+                      (= dr reg-spill)
+                      (< pid (array-length var-tys))
+                      (= (array-ref var-tys pid) 65)))
                   (par-add-loc! (&mut pm) dki dvi ski svi)))))]))
-    (unless
-      (emit-par-loc-moves-emerg!
-        b
-        pm.lcnt
-        (&mut pm.loc)
-        (bit-and caller-gp-mask (bit-not (bit-or ldst used-mask)))
-        emerg-off)
-      (return false))
-    (when
-      c-export?
-      (for [pi (it.range 0 params.len)]
-        (match (& (array-ref params.slots pi))
-          [(Param _ _ pid)
-            (when
-              (and
-                (array-ref var-refs pid)
-                (< pid (array-length var-tys))
-                (= (array-ref var-tys pid) 65))
-              (let
-                [dr : i64 (array-ref var-regs pid)]
-                [p : i64
-                  (if (< pi (array-length ppos))
-                    (array-ref ppos pi)
-                    pi)]
-                (when
-                  (and (>= p rcnt) (>= dr 0))
-                  (mov! b mo.mir-op-mov-zx 1 dr dr 0 0))))])))
+    (let
+      [fm : i64 (bit-and caller-gp-mask (bit-not (bit-or ldst used-mask)))]
+      (unless
+        (emit-par-loc-moves-emerg! b pm.lcnt (&mut pm.loc) fm emerg-off)
+        (return false))
+      (when
+        c-export?
+        (for [pi (it.range 0 params.len)]
+          (match (& (array-ref params.slots pi))
+            [(Param _ _ pid)
+              (when
+                (and
+                  (array-ref var-refs pid)
+                  (< pid (array-length var-tys))
+                  (= (array-ref var-tys pid) 65))
+                (let
+                  [dr : i64 (array-ref var-regs pid)]
+                  [p : i64
+                    (if (< pi (array-length ppos))
+                      (array-ref ppos pi)
+                      pi)]
+                  (when
+                    (>= p rcnt)
+                    (cond
+                      [(>= dr 0) (mov! b mo.mir-op-mov-zx 1 dr dr 0 0)]
+                      [(= dr reg-spill)
+                        (let
+                          [svi : i64 (+ in-base (* (- p rcnt) 8))]
+                          [dvi : i64 (array-ref var-slots pid)]
+                          [tmp : i64 (first-free fm)]
+                          (cond
+                            [(>= tmp 0)
+                              (rsp-load! b tmp svi)
+                              (mov! b mo.mir-op-mov-zx 1 tmp tmp 0 0)
+                              (rsp-store-r! b tmp dvi)]
+                            [(!= emerg-off no-slot)
+                              (rsp-store-r! b r-r10 emerg-off)
+                              (rsp-load! b r-r10 svi)
+                              (mov! b mo.mir-op-mov-zx 1 r-r10 r-r10 0 0)
+                              (rsp-store-r! b r-r10 dvi)
+                              (rsp-load! b r-r10 emerg-off)]
+                            [else (return false)]))]
+                      [else unit]))))]))))
     true))
 
 (define (emit-entry-moves!
@@ -6664,11 +6687,30 @@
             (return unit)))
         (-= k 1)))))
 
-;; For a single-use two-word `Pack` immediately preceding an internal direct
-;; call, home a non-coalesced word directly in its caller-saved GP arg reg when
-;; free across the other call arguments.
+(define (count-var-defs
+  [vars : i64]
+  [params : (& ir.CompilerIrParamSeq)]
+  [seq : (& ir.CompilerIrBlockSeq)]) : (__tl_dyn-array i64)
+  (let
+    [defs : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+    (for [p (it.range 0 params.len)]
+      (match (& (array-ref params.slots p))
+        [(Param _ _ pid) (when (var-ok? pid vars) (+= (array-ref defs pid) 1))]))
+    (for [bi (it.range 0 seq.len)]
+      (match (& (array-ref seq.slots bi))
+        [(Block _ ins)
+          (for [i (it.range 0 ins.len)]
+            (let
+              [d : i64 (ir.compiler-ir-instr-dst (& (array-ref ins.slots i)))]
+              (when (var-ok? d vars) (+= (array-ref defs d) 1))))]))
+    defs))
+
+;; For a single-def, single-use two-word `Pack` immediately preceding an
+;; internal direct call, home a non-coalesced word directly in its caller-saved
+;; GP arg reg when free across the other call arguments.
 (define (pack-arg-home!
   [ctx : (&mut c LeafCtx)]
+  [defs : (& (__tl_dyn-array i64))]
   [ins : (& c ir.CompilerIrInstrSeq)]
   [ci : i64]
   [args : (& ir.CompilerIrCallArgs)]
@@ -6687,6 +6729,7 @@
         (< r0 0)
         (< r1 0)
         (!= (array-ref ctx.uses v) 1)
+        (!= (array-ref defs v) 1)
         (not (grp? (array-ref ctx.tys v)))
         (not (abi.compiler-abi-internal? conv))
         (>= (+ p0 1) (abi.compiler-abi-gp-arg-register-count fa conv)))
@@ -6746,53 +6789,67 @@
   [ctx : (&mut c LeafCtx)]
   [fa : abi.CompilerRegTargetAbi]
   [pi : bs.CompilerBackendProgramIndex]
+  [params : (& ir.CompilerIrParamSeq)]
   [seq : (& c ir.CompilerIrBlockSeq)]) : unit
-  (for [bi (it.range 0 seq.len)]
-    (let
-      [ins (blk-instrs seq bi)]
-      (for [ci (it.range 0 ins.len)]
-        (match (& (array-ref ins.slots ci))
-          [(Call _ name args _)
-            (let
-              [conv : abi.CompilerCallConvention
-                (regalloc.compiler-reg-direct-call-convention name)]
-              [ac : i64 (ir.compiler-ir-call-args-count args)]
-              [pos : (__tl_dyn-array i64) (__tl_make-array i64 ac)]
-              [_ : i64 (call-words ctx.bases fa pi name ac (&mut pos))]
-              ;; A bump allocation's size is a constant: no Var to home.
-              (for [i (it.range 0 ac)]
-                (match (call-arg-at args i)
-                  [(Var v)
-                    (if (grp? (array-ref ctx.tys v))
-                      (when
-                        (> ci (array-ref ctx.blk-phi-end bi))
-                        (pack-arg-home!
-                          ctx
-                          ins
-                          ci
-                          args
-                          ac
-                          i
-                          v
-                          (array-ref pos i)
-                          fa
-                          conv))
-                      (when
-                        (<
-                          (array-ref pos i)
-                          (abi.compiler-abi-gp-arg-register-count fa conv))
-                        (arg-home!
-                          ctx
-                          ins
-                          (array-ref ctx.blk-phi-end bi)
-                          ci
-                          v
-                          (abi.compiler-abi-gp-arg-register-id
+  (let
+    [defs : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+    (for [bi (it.range 0 seq.len)]
+      (let
+        [ins (blk-instrs seq bi)]
+        (for [ci (it.range 0 ins.len)]
+          (match (& (array-ref ins.slots ci))
+            [(Call _ name args _)
+              (let
+                [conv : abi.CompilerCallConvention
+                  (regalloc.compiler-reg-direct-call-convention name)]
+                [ac : i64 (ir.compiler-ir-call-args-count args)]
+                [pos : (__tl_dyn-array i64) (__tl_make-array i64 ac)]
+                [_ : i64 (call-words ctx.bases fa pi name ac (&mut pos))]
+                ;; A bump allocation's size is a constant: no Var to home.
+                (for [i (it.range 0 ac)]
+                  (match (call-arg-at args i)
+                    [(Var v)
+                      (if (grp? (array-ref ctx.tys v))
+                        (when
+                          (and
+                            (> ci (array-ref ctx.blk-phi-end bi))
+                            (= (array-ref ctx.uses v) 1))
+                          (when
+                            (= (array-length defs) 0)
+                            (set!
+                              defs
+                              (count-var-defs
+                                (array-length ctx.regs)
+                                params
+                                seq)))
+                          (pack-arg-home!
+                            ctx
+                            (& defs)
+                            ins
+                            ci
+                            args
+                            ac
+                            i
+                            v
+                            (array-ref pos i)
                             fa
-                            conv
-                            (array-ref pos i)))))]
-                  [_ unit])))]
-          [_ unit])))))
+                            conv))
+                        (when
+                          (<
+                            (array-ref pos i)
+                            (abi.compiler-abi-gp-arg-register-count fa conv))
+                          (arg-home!
+                            ctx
+                            ins
+                            (array-ref ctx.blk-phi-end bi)
+                            ci
+                            v
+                            (abi.compiler-abi-gp-arg-register-id
+                              fa
+                              conv
+                              (array-ref pos i)))))]
+                    [_ unit])))]
+            [_ unit]))))))
 
 ;; Positive compile-time slot count for an inline fixed zero fill
 ;; (`tl_mem_fill8(ptr, count > 0, 0)`, Platform conv), or 0.
@@ -7015,8 +7072,10 @@
           (if tail?
             (begin
               (when
-                (and (!= (bit-and rt 128) 0) (= (bit-and ctx.ret-ty 128) 0))
-                (mov! b mo.mir-op-mov-ri 8 r-rax 0 0 0))
+                (and
+                  (!= (bit-and rt 128) 0)
+                  (or (= (bit-and ctx.ret-ty 128) 0) ctx.main?))
+                (mov! b mo.mir-op-mov-ri 4 r-rax 0 0 0))
               (emit-epilogue! b ctx)
               (br! b mo.mir-op-ret 0 0)
               true)
@@ -10113,7 +10172,8 @@
   [regs : (& (__tl_dyn-array i64))]
   [color : (& (__tl_dyn-array i64))]
   [slots : (&mut (__tl_dyn-array i64))]
-  [dparam : (&mut (__tl_dyn-array i64))]) : i64
+  [dparam : (&mut (__tl_dyn-array i64))]
+  [c-export? : bool]) : i64
   (let
     [done : (__tl_dyn-array bool) (__tl_make-array bool vars)]
     [cur-off : i64 0]
@@ -10128,7 +10188,8 @@
               (>= (array-ref scan.ppos p) in-reg-cnt)
               (= (array-ref regs pid) reg-spill)
               (not (array-ref scan.force-stack pid))
-              (not (array-ref scan.var-written pid)))
+              (not (array-ref scan.var-written pid))
+              (not (and c-export? (= (array-ref scan.var-tys pid) 65))))
             (set! (array-ref dparam pid) (- (array-ref scan.ppos p) in-reg-cnt))
             (set! (array-ref done pid) true))]))
     (let
@@ -10144,19 +10205,7 @@
         (any? [v (it.range 0 vars)]
           (and (>= (array-ref dparam v) 0) (grp? (array-ref scan.var-tys v))))
         (let
-          [defs : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
-          (for [p (it.range 0 params.len)]
-            (match (& (array-ref params.slots p))
-              [(Param _ _ pid)
-                (when (var-ok? pid vars) (+= (array-ref defs pid) 1))]))
-          (for [bi (it.range 0 seq.len)]
-            (match (& (array-ref seq.slots bi))
-              [(Block _ ins)
-                (for [i (it.range 0 ins.len)]
-                  (let
-                    [d : i64
-                      (ir.compiler-ir-instr-dst (& (array-ref ins.slots i)))]
-                    (when (var-ok? d vars) (+= (array-ref defs d) 1))))]))
+          [defs : (__tl_dyn-array i64) (count-var-defs vars params seq)]
           (for [bi (it.range 0 seq.len)]
             (match (& (array-ref seq.slots bi))
               [(Block _ ins)
@@ -12988,7 +13037,7 @@
       (set! ctx.hoist-vals best-vals)
       (if per-ins?
         (let
-          [pin : i64 (shl best-mask 16)]
+          [pin : i64 (bit-or best-mask (shl best-mask 16))]
           [blen : i64 (array-length (array-ref busy.regs best-bi))]
           (for [k (it.range 0 blen)]
             (set!
@@ -13480,7 +13529,8 @@
                     (& regs)
                     color
                     (&mut slots)
-                    (&mut dparam))]
+                    (&mut dparam)
+                    c-export?)]
                 [local-bytes : i64 (+ orig-local emerg-bytes)]
                 [free-caller : i64
                   (bit-and
@@ -13767,7 +13817,7 @@
                           false
                           main?
                           c-export?)]
-                      [_ : unit (arg-homes! (&mut ctx) tp.abi pi seq)]
+                      [_ : unit (arg-homes! (&mut ctx) tp.abi pi params seq)]
                       [busy : Busy (busy-build (& ctx) seq use-blocks use-vars)]
                       [_hoist : unit
                         (when
