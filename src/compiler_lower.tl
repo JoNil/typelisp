@@ -1472,10 +1472,13 @@
   (bases i64)
   (active-pool? bool)
   (child-ids ast.AstExprList)
-  ;; The walked body's name-cache key (-1 outside a body) and, per key, each
-  ;; source name whose only reach root is its resolved logical id.
+  ;; The walked body's name-cache key (-1 outside a body). Source names below
+  ;; the creation-time pool length use one interleaved [tag = names-key + 1,
+  ;; value] dense lane keyed by source id; other ids fall back to a lazy map.
   (names-key i64)
-  (resolved (__tl_dyn-array lower_i64_i64_map.Map)))
+  (lane-cap i64)
+  (resolved-lane (__tl_dyn-array i64))
+  (resolved-fallback (__tl_dyn-array lower_i64_i64_map.Map)))
 
 (defenum LowerSpmdInlineHelper
   (No)
@@ -11750,12 +11753,23 @@
   (let
     [key : i64 state.names-key]
     [resolved : i64
-      (if (< key 0)
-        -2
-        (lower_i64_i64_map.get-value-or
-          (& (array-ref state.resolved key))
-          source-id
-          -2))]
+      (cond
+        [(< key 0) -2]
+        [(and (>= source-id 0) (< source-id state.lane-cap))
+          (unsafe
+            (let
+              [lane : (Ptr i64)
+                (ptr-cast (__tl_array-data state.resolved-lane) : (Ptr i64))]
+              [at : i64 (* source-id 2)]
+              (if (= (ptr-read (ptr-offset lane at)) (+ key 1))
+                (ptr-read (ptr-offset lane (+ at 1)))
+                -2)))]
+        [(< key (array-length state.resolved-fallback))
+          (lower_i64_i64_map.get-value-or
+            (& (array-ref state.resolved-fallback key))
+            source-id
+            -2)]
+        [else -2])]
     (when
       (>= resolved -1)
       (lower-reach-add-logical! all-functions state resolved)
@@ -11791,10 +11805,30 @@
             state
             source-id)
           (< state.names-key 0))
-        (lower_i64_i64_map.insert-ref!
-          (&mut (array-ref state.resolved state.names-key))
-          source-id
-          logical-id))
+        (let
+          [key : i64 state.names-key]
+          (if (and (>= source-id 0) (< source-id state.lane-cap))
+            (unsafe
+              (let
+                [lane : (MutPtr i64)
+                  (ptr-cast
+                    (__tl_array-data state.resolved-lane)
+                    : (MutPtr i64))]
+                [at : i64 (* source-id 2)]
+                (ptr-write! (ptr-offset lane at) (+ key 1))
+                (ptr-write! (ptr-offset lane (+ at 1)) logical-id)))
+            (begin
+              (while (<= (array-length state.resolved-fallback) key)
+                (__tl_array-push!
+                  state.resolved-fallback
+                  (lower_i64_i64_map.Map
+                    (__tl_make-array lower_i64_i64_map.GeneratedHashmapSlot 0)
+                    0
+                    0)))
+              (lower_i64_i64_map.insert-ref!
+                (&mut (array-ref state.resolved-fallback key))
+                source-id
+                logical-id)))))
       (begin
         (lower-reach-add-runtime-prelude-string-helper-id!
           all-functions
@@ -12448,8 +12482,6 @@
   [state : (&mut state LowerReachState)]) : unit
   (match (lower-function-body-index-find body-index name)
     [(Some body-id body-names body-path-owner-id names-key)
-      (while (<= (array-length state.resolved) names-key)
-        (__tl_array-push! state.resolved (lower_i64_i64_map.with-capacity 16)))
       (set! state.names-key names-key)
       (let
         [lower-state : CompilerLowerState
@@ -13910,6 +13942,8 @@
                       (= bases (ast.ast-node-pool-active-expr-segment-bases))
                       (ast.ast-expr-list-empty-shared)
                       -1
+                      (ci.intern-pool-len)
+                      (__tl_make-array i64 (* 2 (ci.intern-pool-len)))
                       (__tl_make-array lower_i64_i64_map.Map 0))]
                   (lower-reach-add-logical!
                     (& all-functions)
