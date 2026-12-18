@@ -346,6 +346,24 @@
           (if (= (string.string-length (& target)) 0)
             ""
             (str_cat.str-cat "jmp *" target)))]
+      [(= opcode mir_obj.mir-op-call-r)
+        (let
+          [target : String (reg-name src1 8)]
+          (if (= (string.string-length (& target)) 0)
+            ""
+            (str_cat.str-cat "call *" target)))]
+      [(= opcode mir_obj.mir-op-call-m)
+        (let
+          [mem : String (mem-text src1 src2 scale imm)]
+          (if (= (string.string-length (& mem)) 0)
+            ""
+            (str_cat.str-cat "call *" mem)))]
+      [(= opcode mir_obj.mir-op-sys)
+        (cond
+          [(= cc 0) "syscall"]
+          [(= cc 1) "cpuid"]
+          [(= cc 2) "xgetbv"]
+          [else ""])]
       [(= opcode mir_obj.mir-op-load-sym-idx)
         (let
           [idx : String (reg-name src2 8)]
@@ -495,6 +513,7 @@
                   (= opcode mir_obj.mir-op-alu-mr))
                 6]
               [(= opcode mir_obj.mir-op-muldiv) 5]
+              [(= opcode mir_obj.mir-op-sys) 3]
               [(or
                   (= opcode mir_obj.mir-op-shift-imm)
                   (= opcode mir_obj.mir-op-shift-cl))
@@ -676,3 +695,51 @@
   (test.assert-false (direct-valid? (bt-ins 7 255 256)) "bt imm8 rejects 256")
   (test.assert-false (direct-valid? (bt-ins 16 0 0)) "bt rejects mask 16")
   (test.assert-false (direct-valid? (bt-ins 7 16 0)) "bt rejects count 16"))
+
+(test
+  x64-mir-indirect-call-and-sys-encodings
+  (let
+    [no-reg (cast mir_obj.mir-no-reg : u8)]
+    (bt-bytes-ok
+      (mir_obj.MirInstr (cast mir_obj.mir-op-call-r : u8) 0 0 0 0 0 0 0 0)
+      (& (array 0xff 0xd0 0 0 0 0 0 0))
+      2
+      "call *%rax")
+    (bt-bytes-ok
+      (mir_obj.MirInstr (cast mir_obj.mir-op-call-r : u8) 0 0 0 11 0 0 0 0)
+      (& (array 0x41 0xff 0xd3 0 0 0 0 0))
+      3
+      "call *%r11")
+    (bt-bytes-ok
+      (mir_obj.MirInstr (cast mir_obj.mir-op-call-m : u8) 8 0 0 11 no-reg 0 0 0)
+      (& (array 0x41 0xff 0x13 0 0 0 0 0))
+      3
+      "call *(%r11)")
+    (bt-bytes-ok
+      (mir_obj.MirInstr (cast mir_obj.mir-op-call-m : u8) 8 0 0 5 no-reg 0 0 8)
+      (& (array 0xff 0x55 0x08 0 0 0 0 0))
+      3
+      "call *8(%rbp)")
+    (bt-bytes-ok
+      (mir_obj.MirInstr (cast mir_obj.mir-op-sys : u8) 0 0 0 0 0 0 0 0)
+      (& (array 0x0f 0x05 0 0 0 0 0 0))
+      2
+      "syscall")
+    (bt-bytes-ok
+      (mir_obj.MirInstr (cast mir_obj.mir-op-sys : u8) 0 1 0 0 0 0 0 0)
+      (& (array 0x0f 0xa2 0 0 0 0 0 0))
+      2
+      "cpuid")
+    (bt-bytes-ok
+      (mir_obj.MirInstr (cast mir_obj.mir-op-sys : u8) 0 2 0 0 0 0 0 0)
+      (& (array 0x0f 0x01 0xd0 0 0 0 0 0))
+      3
+      "xgetbv")
+    (test.assert-false
+      (direct-valid?
+        (mir_obj.MirInstr (cast mir_obj.mir-op-call-r : u8) 0 0 0 16 0 0 0 0))
+      "call-r rejects reg 16")
+    (test.assert-false
+      (direct-valid?
+        (mir_obj.MirInstr (cast mir_obj.mir-op-sys : u8) 0 3 0 0 0 0 0 0))
+      "sys rejects unknown cc 3")))

@@ -1736,12 +1736,12 @@
                         (mir_obj.mir-object-unit-assemble (& mir-lin) false))]
                     (if (= opt-lvl 1)
                       (test.assert-true
-                        (>= fn-cnt 6)
-                        "framed/calling/phi/alloc/tailcall functions must route through -O1 MIR")
+                        (>= fn-cnt 7)
+                        "framed/calling/phi/alloc/tailcall/indirect functions must route through -O1 MIR")
                       (test.assert-i64-eq
                         fn-cnt
-                        6
-                        "-O2 routes the framed functions through MIR"))
+                        7
+                        "-O2 routes the framed and indirect-call functions through MIR"))
                     (set! mir-elf-bytes obj-mir.bytes)
                     (lower.compiler-lower-arena-state-release!
                       (lower.compiler-lower-state-arenas owner))))])]
@@ -1824,9 +1824,9 @@
                         (mir_obj.mir-object-unit-assemble (& mir-win) false))]
                     (test.assert-true
                       (if (= opt-lvl 1)
-                        (>= win-cnt 6)
-                        (= win-cnt 6))
-                      "Win64 -O2 routes the framed functions through MIR")
+                        (>= win-cnt 7)
+                        (= win-cnt 7))
+                      "Win64 -O2 routes the framed and indirect-call functions through MIR")
                     (test.assert-true
                       (string.contains (& obj-win.bytes) ".pdata")
                       "Win64 framed COFF64 must emit .pdata")
@@ -4406,6 +4406,7 @@
         (__tl_make-array 0 2 0 0 0)
         (__tl_make-array i64 0)
         (lmap.with-capacity 1)
+        false
         false
         false
         false
@@ -13765,3 +13766,234 @@ join:
         load-w
         4
         "MIR must load 4-byte .long table entry (movslq), not 2-byte movswq"))))
+
+(test
+  mir-indirect-calls-and-tail-indirect-linux-and-win64
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "function @known_add(a=%0:i64, b=%1:i64) -> i64 vars 4 {
+entry:
+  %2 = add %0, %1 : i64
+  return %2
+}
+function @call_clo(f=%0:(-> i64 i64 i64), a=%1:i64, b=%2:i64) -> i64 vars 6 {
+entry:
+  %3 = call* %0(%1, %2) : i64 abi (-> i64 i64 i64)
+  return %3
+}
+function @call_clo_stack(f=%0:(-> i64 i64 i64 i64 i64 i64 i64), a=%1:i64, b=%2:i64, c=%3:i64, d=%4:i64, e=%5:i64, g=%6:i64) -> i64 vars 10 {
+entry:
+  %7 = call* %0(%1, %2, %3, %4, %5, %6) : i64 abi (-> i64 i64 i64 i64 i64 i64 i64)
+  return %7
+}
+function @call_known(a=%0:i64, b=%1:i64) -> i64 vars 6 {
+entry:
+  %2 = call* fn@known_add(%0, %1) : i64 abi (-> i64 i64 i64)
+  return %2
+}
+function @tail_clo(f=%0:(-> i64 i64 i64), a=%1:i64, b=%2:i64) -> i64 vars 6 {
+entry:
+  tailcall* %0(%1, %2) : (-> i64 i64 i64)
+}
+function @tail_clo_stack(f=%0:(-> i64 i64 i64 i64 i64 i64 i64), a=%1:i64, b=%2:i64, c=%3:i64, d=%4:i64, e=%5:i64, g=%6:i64) -> i64 vars 10 {
+entry:
+  tailcall* %0(%1, %2, %3, %4, %5, %6) : (-> i64 i64 i64 i64 i64 i64 i64)
+}
+function @call_c_bool(f=%0:(Ptr u8), a=%1:i64, b=%2:i64, c=%3:i64, d=%4:i64, e=%5:i64) -> bool vars 8 {
+entry:
+  %6 = call_c* %0(%1, %2, %3, %4, %5) : bool
+  return %6
+}
+function @call_c_store(f=%0:(Ptr u8), dst=%1:(MutPtr i64), a=%2:i64, b=%3:i64) -> i64 vars 8 {
+entry:
+  call_c_store* %0(%2, %3) -> %1 [i64 @ 0, i64 @ 8]
+  %4 = load %1 : i64
+  return %4
+}
+function @call_c_store_float(f=%0:(Ptr u8), dst=%1:(MutPtr i64), a=%2:i64) -> i64 vars 6 {
+entry:
+  call_c_store* %0(%2) -> %1 [f64 @ 0]
+  %3 = load %1 : i64
+  return %3
+}"]
+    (for [target
+      (array
+        (be_state.CompilerBackendTarget.Linux)
+        (be_state.CompilerBackendTarget.Windows))]
+      (for [opt-lvl (iterator.range 1 3)]
+        (let
+          [u (ir-exec-unit (& text) target opt-lvl)]
+          [obj (unwrap-object (mir_obj.mir-object-unit-assemble (& u) false))]
+          (test.assert-true
+            (> (string.string-length (& obj.bytes)) 0)
+            "assembles")
+          (test.assert-i64-eq
+            (unit-fn-op-count (& u) "call_clo" mir_obj.mir-op-call-m)
+            1
+            "call_clo emits call *(%r11)")
+          (test.assert-i64-eq
+            (unit-fn-op-count (& u) "call_clo_stack" mir_obj.mir-op-call-m)
+            1
+            "call_clo_stack emits call *(%r11)")
+          (test.assert-i64-eq
+            (unit-fn-op-count (& u) "call_known" mir_obj.mir-op-call-sym)
+            1
+            "call_known emits direct call to closure entry")
+          (test.assert-i64-eq
+            (unit-fn-op-count (& u) "tail_clo" mir_obj.mir-op-jmp-r)
+            1
+            "tail_clo emits indirect tail jump")
+          (test.assert-i64-eq
+            (unit-fn-op-count (& u) "tail_clo_stack" mir_obj.mir-op-call-m)
+            1
+            "tail_clo_stack falls back to call-m + ret")
+          (test.assert-i64-eq
+            (unit-fn-op-count (& u) "call_c_bool" mir_obj.mir-op-call-r)
+            1
+            "call_c_bool emits call-r")
+          (test.assert-true
+            (>= (unit-fn-op-count (& u) "call_c_bool" mir_obj.mir-op-mov-zx) 1)
+            "call_c_bool zero-extends bool result")
+          (test.assert-i64-eq
+            (unit-fn-op-count (& u) "call_c_store" mir_obj.mir-op-call-r)
+            1
+            "call_c_store emits call-r")
+          (test.assert-true
+            (>=
+              (unit-fn-op-count (& u) "call_c_store" mir_obj.mir-op-store-r)
+              2)
+            "call_c_store stores both GP return slots")
+          ;; Float C-ABI return slot must fall back cleanly to legacy.
+          (test.assert-i64-eq
+            (unit-fn-frame (& u) "call_c_store_float")
+            -1
+            "call_c_store_float falls back to legacy")
+          (when
+            (be_state.compiler-backend-target-coff? target)
+            (test.assert-true
+              (>= (unit-fn-frame (& u) "call_c_bool") 40)
+              "Win64 call_c_bool reserves shadow space + 5th stack arg")
+            (test.assert-true
+              (>= (unit-fn-frame (& u) "call_c_store") 48)
+              "Win64 call_c_store reserves shadow space + base save")))))))
+
+(test
+  mir-syscall-entry-cpuid-xgetbv-linux-and-win64
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "function @read_entry() -> i64 vars 6 {
+entry:
+  %0 = entry_argc
+  %1 = entry_argv
+  %2 = entry_envp
+  %3 = cast %1 : (Ptr (Ptr u8)) to i64
+  %4 = cast %2 : (Ptr (Ptr u8)) to i64
+  %5 = add %0, %3 : i64
+  return %5
+}
+function @do_cpuid(leaf=%0:i64, sub=%1:i64) -> i64 vars 6 {
+entry:
+  %2 = cpuid %0, %1 word 1
+  return %2
+}
+function @do_xgetbv(idx=%0:i64) -> i64 vars 4 {
+entry:
+  %1 = xgetbv %0
+  return %1
+}
+function @do_syscall(n=%0:i64, a=%1:i64, b=%2:i64) -> i64 vars 6 {
+entry:
+  %3 = syscall(%0, %1, %2)
+  return %3
+}"]
+    ;; Linux emits all four via MIR.
+    (for [opt-lvl (iterator.range 1 3)]
+      (let
+        [u
+          (ir-exec-unit (& text) (be_state.CompilerBackendTarget.Linux) opt-lvl)]
+        [obj (unwrap-object (mir_obj.mir-object-unit-assemble (& u) false))]
+        (test.assert-true
+          (> (string.string-length (& obj.bytes)) 0)
+          "ELF assembles")
+        (test.assert-i64-eq
+          (unit-fn-op-count (& u) "read_entry" mir_obj.mir-op-load-sym)
+          3
+          "read_entry loads argc/argv/envp via load-sym")
+        (test.assert-i64-eq
+          (unit-fn-op-count (& u) "do_cpuid" mir_obj.mir-op-sys)
+          1
+          "do_cpuid emits mir-op-sys")
+        (when
+          (= opt-lvl 2)
+          (test.assert-i64-eq
+            (unit-fn-op-count (& u) "do_cpuid" mir_obj.mir-op-push-r)
+            0
+            "-O2 do_cpuid preserves rbx in r11 with zero pushes"))
+        (test.assert-i64-eq
+          (unit-fn-op-count (& u) "do_xgetbv" mir_obj.mir-op-sys)
+          1
+          "do_xgetbv emits mir-op-sys")
+        (test.assert-i64-eq
+          (unit-fn-op-count (& u) "do_syscall" mir_obj.mir-op-sys)
+          1
+          "do_syscall emits mir-op-sys on Linux")))
+    ;; Windows emits entry, cpuid (no mid-body push/pop for SEH!), xgetbv, and rejects syscall.
+    (let
+      [win-text
+        "function @read_entry() -> i64 vars 4 {
+entry:
+  %0 = entry_argc
+  return %0
+}
+function @do_cpuid(leaf=%0:i64, sub=%1:i64) -> i64 vars 6 {
+entry:
+  %2 = cpuid %0, %1 word 1
+  return %2
+}
+function @do_xgetbv(idx=%0:i64) -> i64 vars 4 {
+entry:
+  %1 = xgetbv %0
+  return %1
+}"]
+      (for [opt-lvl (iterator.range 1 3)]
+        (let
+          [u
+            (ir-exec-unit
+              (& win-text)
+              (be_state.CompilerBackendTarget.Windows)
+              opt-lvl)]
+          [obj (unwrap-object (mir_obj.mir-object-unit-assemble (& u) false))]
+          (test.assert-true
+            (> (string.string-length (& obj.bytes)) 0)
+            "COFF assembles")
+          (test.assert-i64-eq
+            (unit-fn-op-count (& u) "read_entry" mir_obj.mir-op-load-sym)
+            1
+            "Win64 read_entry uses load-sym")
+          (test.assert-i64-eq
+            (unit-fn-op-count (& u) "do_cpuid" mir_obj.mir-op-sys)
+            1
+            "Win64 do_cpuid uses mir-op-sys")
+          ;; Every push in Win64 do_cpuid must be a prologue push described by
+          ;; SEH (0 pushes at -O2, prologue-only pushes at -O1; never mid-body).
+          (let
+            [pushes (unit-fn-op-count (& u) "do_cpuid" mir_obj.mir-op-push-r)]
+            [pops (unit-fn-op-count (& u) "do_cpuid" mir_obj.mir-op-pop-r)]
+            (test.assert-i64-eq pushes pops "Win64 do_cpuid pushes match pops")
+            (if (= opt-lvl 2)
+              (test.assert-i64-eq pushes 0 "Win64 -O2 do_cpuid has 0 pushes")
+              (for [fi (iterator.range 0 u.fn-units.len)]
+                (let
+                  [fu (& (array-ref u.fn-units.slots fi))]
+                  (when
+                    (string.contains (& fu.symbol) "do_cpuid")
+                    (test.assert-i64-eq
+                      fu.seh-push-count
+                      pushes
+                      "Win64 -O1 do_cpuid pushes are all SEH prologue pushes"))))))
+          (test.assert-i64-eq
+            (unit-fn-op-count (& u) "do_xgetbv" mir_obj.mir-op-sys)
+            1
+            "Win64 do_xgetbv uses mir-op-sys"))))))

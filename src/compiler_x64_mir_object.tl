@@ -209,9 +209,19 @@
 (define mir-op-bt : i64
   56)
 
+;; `call *src1` and `call *disp(src1, src2, 1<<scale)`.
+(define mir-op-call-r : i64
+  57)
+(define mir-op-call-m : i64
+  58)
+
+;; System / special instructions: cc 0 = syscall, 1 = cpuid, 2 = xgetbv.
+(define mir-op-sys : i64
+  59)
+
 ;; One past the last opcode.
 (define mir-op-count : i64
-  57)
+  60)
 (define mir-alu-add : i64
   0)
 (define mir-alu-sub : i64
@@ -901,7 +911,8 @@
     (= op mir-op-alu-mr)
     (= op mir-op-cmp-mr)
     (= op mir-op-load-xmm)
-    (= op mir-op-store-xmm)))
+    (= op mir-op-store-xmm)
+    (= op mir-op-call-m)))
 
 (define (mir-instr-disp [ins : MirInstr]) : i64
   (cond
@@ -958,6 +969,9 @@
           (= opcode mir-op-push-r)
           (= opcode mir-op-call-sym)
           (= opcode mir-op-call-helper)
+          (= opcode mir-op-call-r)
+          (= opcode mir-op-call-m)
+          (= opcode mir-op-sys)
           (= opcode mir-op-jmp-sym)
           (= opcode mir-op-jmp)
           (= opcode mir-op-jcc)
@@ -979,11 +993,27 @@
     [mask : i64 0]
     (for [i (iterator.range lo hi)]
       (let
-        [r : i64 (mir-instr-written-reg (array-ref b.instrs.slots i))]
+        [ins : MirInstr (array-ref b.instrs.slots i)]
+        [op : i64 (cast ins.op : i64)]
+        [r : i64 (mir-instr-written-reg ins)]
         (when (and (>= r 0) (< r 16)) (set! mask (bit-or mask (shl 1 r))))
-        (when
-          (= (cast (array-ref b.instrs.slots i).op : i64) mir-op-muldiv)
-          (set! mask (bit-or mask 5)))))
+        (cond
+          [(= op mir-op-muldiv) (set! mask (bit-or mask 5))]
+          [(or (= op mir-op-call-r) (= op mir-op-call-m))
+            (set! mask (bit-or mask 0x0fc7))]
+          [(= op mir-op-sys)
+            (let
+              [cc : i64 (cast ins.cc : i64)]
+              (set!
+                mask
+                (bit-or
+                  mask
+                  (cond
+                    [(= cc 0) 0x0803]
+                    [(= cc 1) 0x000f]
+                    [(= cc 2) 0x0005]
+                    [else 0x0fc7]))))]
+          [else unit])))
     mask))
 
 (define (mir-fn-builder-clobber-xmm [b : (& MirFnBuilder)]) : i64
@@ -992,13 +1022,14 @@
     (for [i (iterator.range 0 b.instrs.len)]
       (let
         [ins : MirInstr (array-ref b.instrs.slots i)]
-        (when
-          (or
-            (= (cast ins.op : i64) mir-op-xorps-zero)
-            (= (cast ins.op : i64) mir-op-load-xmm))
-          (let
-            [r : i64 (cast ins.dst : i64)]
-            (when (and (>= r 0) (< r 16)) (set! mask (bit-or mask (shl 1 r))))))))
+        [op : i64 (cast ins.op : i64)]
+        (cond
+          [(or (= op mir-op-xorps-zero) (= op mir-op-load-xmm))
+            (let
+              [r : i64 (cast ins.dst : i64)]
+              (when (and (>= r 0) (< r 16)) (set! mask (bit-or mask (shl 1 r)))))]
+          [(or (= op mir-op-call-r) (= op mir-op-call-m)) (set! mask 0xffff)]
+          [else unit])))
     mask))
 
 ;; Opcodes whose `imm` indexes the function's interned symbols.
@@ -1965,6 +1996,22 @@
           (mir-code-mem! c 4 0 0x8b dst false -2 src2 scale 0)
           (mir-code-mem! c 8 1 0xbf dst false -2 src2 scale 0))]
       [(= opcode mir-op-jmp-r) (mir-code-rr! c 4 0 0xff 4 false src1 false)]
+      [(= opcode mir-op-call-r) (mir-code-rr! c 4 0 0xff 2 false src1 false)]
+      [(= opcode mir-op-call-m)
+        (mir-code-mem! c 4 0 0xff 2 false src1 src2 scale imm)]
+      [(= opcode mir-op-sys)
+        (cond
+          [(= cc 0)
+            (mir-code-byte! c 0x0f)
+            (mir-code-byte! c 0x05)]
+          [(= cc 1)
+            (mir-code-byte! c 0x0f)
+            (mir-code-byte! c 0xa2)]
+          [(= cc 2)
+            (mir-code-byte! c 0x0f)
+            (mir-code-byte! c 0x01)
+            (mir-code-byte! c 0xd0)]
+          [else (set! c.valid false)])]
       [(= opcode mir-op-imul-rr)
         (if byte
           (set! c.valid false)
