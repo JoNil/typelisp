@@ -937,6 +937,62 @@ end-file
 file ok-with-unmutated/main.tl
 (define (main) : i64 (with ([f L.noop L.call-in-arena]) 0) (keep) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
 end-file
+file repro-a-foreach-active/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (noop) : unit unit)
+(define (run [f : (-> i64 unit)]) : unit (let [x : (-> unit) noop] (foreach ([i : i64 0 2]) (foreach-active [lane : i64] (scoped x) (set! x (lambda () : unit (f 3)))))))
+end-file
+file repro-a-foreach-active/main.tl
+(define (main) : i64 (L.run keep1) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file repro-b-foreach-param/lib.tl
+(define (noop) : unit unit)
+(define (run [f : (-> unit)] [g : (-> unit)]) : unit (foreach ([i : i64 0 2]) (foreach-active [lane : i64] (with-arena z (g)) (set! g f))))
+end-file
+file repro-b-foreach-param/main.tl
+(define (main) : i64 (L.run keep L.noop) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file foreach2-loop-set/lib.tl
+(define (noop) : unit unit)
+(define (run [f : (-> unit)] [g : (-> unit)]) : unit (foreach ([y : i64 0 2] [x : i64 0 2]) (begin (foreach-active [lane : i64] (with-arena z (g))) (foreach-active [lane : i64] (set! g f)))))
+end-file
+file foreach2-loop-set/main.tl
+(define (main) : i64 (L.run keep L.noop) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file for-loop-set/lib.tl
+(import stdlib.iterator)
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (noop) : unit unit)
+(define (run [f : (-> i64 unit)]) : unit (let [x : (-> unit) noop] (for [i (iterator.range 0 2)] (scoped x) (set! x (lambda () : unit (f 3))))))
+end-file
+file for-loop-set/main.tl
+(define (main) : i64 (L.run keep1) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file spmd-reduce-loop-set/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (run [i : (-> unit)]) : i64 (spmd-reduce sum ([i : i64 (begin (scoped i) 0) 2]) 0 i))
+end-file
+file spmd-reduce-loop-set/main.tl
+(define (main) : i64 (let [_ (L.run keep)] (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99))))
+end-file
+file spmd-scan-loop-set/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (noop) : unit unit)
+(defstruct Box1 (f (-> unit)))
+(define (run [f : (-> unit)]) : unit (let [b : Box1 (Box1 noop)] (spmd-scan sum ([i : i64 0 2] [p : i64 0]) i (begin (scoped b.f) (set! b.f f)))))
+end-file
+file spmd-scan-loop-set/main.tl
+(define (main) : i64 (L.run keep) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file spmd-compact-loop-set/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (noop) : unit unit)
+(defstruct Box1 (f (-> unit)))
+(define (run [f : (-> unit)]) : i64 (let [b : Box1 (Box1 noop)] (spmd-compact ([i : i64 0 2] [s : i64 0]) true (begin (scoped b.f) (set! b.f f)))))
+end-file
+file spmd-compact-loop-set/main.tl
+(define (main) : i64 (let [_ (L.run keep)] (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99))))
+end-file
 
 step direct
 sh sh "{{dir}}/mk.sh" "{{dir}}" direct
@@ -2088,14 +2144,20 @@ sh sh "{{dir}}/mk.sh" "{{dir}}" audit-with-mut-set
 run build --manifest-path "{{dir}}/audit-with-mut-set/app/typelisp.pkg" --target {{host-target}}
 exit 1
 stderr contains error[E0205]
+stderr contains main.tl:8:
+stderr count-fixed = 0 :1:1:
 step audit-with-mut-set-src
 run build --manifest-path "{{dir}}/audit-with-mut-set/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
 exit 1
 stderr contains error[E0205]
+stderr contains main.tl:8:
+stderr count-fixed = 0 :1:1:
 step audit-with-mut-set-one
 run build "{{dir}}/audit-with-mut-set/one.tl" --target {{host-target}}
 exit 1
 stderr contains error[E0205]
+stderr contains one.tl:9:
+stderr count-fixed = 0 :1:1:
 step ok-with-unmutated
 sh sh "{{dir}}/mk.sh" "{{dir}}" ok-with-unmutated
 run run --manifest-path "{{dir}}/ok-with-unmutated/app/typelisp.pkg" --target {{host-target}}
@@ -2106,3 +2168,94 @@ exit 3
 step ok-with-unmutated-one
 run run "{{dir}}/ok-with-unmutated/one.tl" --target {{host-target}}
 exit 3
+step repro-a-foreach-active
+sh sh "{{dir}}/mk.sh" "{{dir}}" repro-a-foreach-active
+run build --manifest-path "{{dir}}/repro-a-foreach-active/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step repro-a-foreach-active-src
+run build --manifest-path "{{dir}}/repro-a-foreach-active/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step repro-a-foreach-active-one
+run build "{{dir}}/repro-a-foreach-active/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step repro-b-foreach-param
+sh sh "{{dir}}/mk.sh" "{{dir}}" repro-b-foreach-param
+run build --manifest-path "{{dir}}/repro-b-foreach-param/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step repro-b-foreach-param-src
+run build --manifest-path "{{dir}}/repro-b-foreach-param/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step repro-b-foreach-param-one
+run build "{{dir}}/repro-b-foreach-param/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step foreach2-loop-set
+sh sh "{{dir}}/mk.sh" "{{dir}}" foreach2-loop-set
+run build --manifest-path "{{dir}}/foreach2-loop-set/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step foreach2-loop-set-src
+run build --manifest-path "{{dir}}/foreach2-loop-set/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step foreach2-loop-set-one
+run build "{{dir}}/foreach2-loop-set/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step for-loop-set
+sh sh "{{dir}}/mk.sh" "{{dir}}" for-loop-set
+run build --manifest-path "{{dir}}/for-loop-set/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step for-loop-set-src
+run build --manifest-path "{{dir}}/for-loop-set/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step for-loop-set-one
+run build "{{dir}}/for-loop-set/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step spmd-reduce-loop-set
+sh sh "{{dir}}/mk.sh" "{{dir}}" spmd-reduce-loop-set
+run build --manifest-path "{{dir}}/spmd-reduce-loop-set/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step spmd-reduce-loop-set-src
+run build --manifest-path "{{dir}}/spmd-reduce-loop-set/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step spmd-reduce-loop-set-one
+run build "{{dir}}/spmd-reduce-loop-set/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step spmd-scan-loop-set
+sh sh "{{dir}}/mk.sh" "{{dir}}" spmd-scan-loop-set
+run build --manifest-path "{{dir}}/spmd-scan-loop-set/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step spmd-scan-loop-set-src
+run build --manifest-path "{{dir}}/spmd-scan-loop-set/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step spmd-scan-loop-set-one
+run build "{{dir}}/spmd-scan-loop-set/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step spmd-compact-loop-set
+sh sh "{{dir}}/mk.sh" "{{dir}}" spmd-compact-loop-set
+run build --manifest-path "{{dir}}/spmd-compact-loop-set/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step spmd-compact-loop-set-src
+run build --manifest-path "{{dir}}/spmd-compact-loop-set/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step spmd-compact-loop-set-one
+run build "{{dir}}/spmd-compact-loop-set/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
