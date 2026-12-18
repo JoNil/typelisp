@@ -24348,38 +24348,31 @@
               (match result
                 [(TcSelectedResult.Err message next)
                   (if (and scoped? semantic-error?)
-                    (tc-selected-unrepresented
-                      (tc-semantic-unobserved
-                        ctx
-                        (tc-selected-project
-                          (tc-check-selected-signature
-                            ctx
-                            env
-                            (tc-context-expr-get ctx func-id)
-                            func-id
-                            key
-                            direct?
-                            constructor?
-                            owner-kind
-                            args
-                            (& params)
-                            (& ret)
-                            (& lifetimes)
-                            false
-                            shadow
-                            allow-region?
-                            spawn?
-                            foreign?
-                            specialized?
-                            open-start
-                            (& first)
-                            (&mut evidence)
-                            (&mut normalized?)
-                            (&mut semantic-error?)
-                            syntax
-                            expected
-                            source
-                            TcSelectedSink.Query)))
+                    (tc-selected-signature-retry
+                      ctx
+                      env
+                      func-id
+                      key
+                      direct?
+                      constructor?
+                      owner-kind
+                      args
+                      (& params)
+                      (& ret)
+                      (& lifetimes)
+                      shadow
+                      allow-region?
+                      spawn?
+                      foreign?
+                      specialized?
+                      open-start
+                      (& first)
+                      (&mut evidence)
+                      (&mut normalized?)
+                      (&mut semantic-error?)
+                      syntax
+                      expected
+                      source
                       next)
                     (TcSelectedResult.Err message next))]
                 [_ result])]
@@ -24398,6 +24391,67 @@
                   [(TcSelectedResult.Ok _ _ next)
                     (TcSelectedResult.Err message next)])])))]
       [_ (TcSelectedResult.Err "typecheck: call target is not a function" sink)])))
+
+(define (tc-selected-signature-retry
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [func-id : i64]
+  [key : i64]
+  [direct? : bool]
+  [constructor? : bool]
+  [owner-kind : i64]
+  [args : (& args ast.AstExprList)]
+  [declared-params : (& declared-params ast.AstTypeList)]
+  [declared-ret : (& declared-ret ast.AstType)]
+  [lifetimes : (& lifetimes ast.AstLifetimeList)]
+  [shadow : i64]
+  [allow-region? : bool]
+  [spawn? : bool]
+  [foreign? : bool]
+  [specialized? : bool]
+  [open-start : i64]
+  [first : (& first ast.AstMaybeType)]
+  [evidence : (&mut evidence TcCallEvidence)]
+  [normalized? : (&mut normalized? bool)]
+  [semantic-error? : (&mut semantic-error? bool)]
+  [syntax : typed.TypedSyntax]
+  [expected : ast.AstMaybeType]
+  [source : ownership.OwnershipSource]
+  [next : (TcSelectedSink store lease intern bind)])
+  (:cold) : (TcSelectedResult store lease intern bind)
+  (tc-selected-unrepresented
+    (tc-semantic-unobserved
+      ctx
+      (tc-selected-project
+        (tc-check-selected-signature
+          ctx
+          env
+          (tc-context-expr-get ctx func-id)
+          func-id
+          key
+          direct?
+          constructor?
+          owner-kind
+          args
+          declared-params
+          declared-ret
+          lifetimes
+          false
+          shadow
+          allow-region?
+          spawn?
+          foreign?
+          specialized?
+          open-start
+          first
+          evidence
+          normalized?
+          semantic-error?
+          syntax
+          expected
+          source
+          TcSelectedSink.Query)))
+    next))
 
 (define (tc-selected-constructor-signature-ok?
   [ctx : TcContext]
@@ -24508,6 +24562,17 @@
     (begin
       (try (tc-call-check-escape-rewound-args ctx env params))
       (Ok (tc-remap-escape-rewound-type env result)))))
+
+(define (tc-lifetime-holding-ctor-error
+  [ctx : TcContext]
+  [declared-ret : (& declared-ret ast.AstType)])
+  (:cold) : String
+  (tc-kind-message
+    (cdiag.CompilerTypecheckKind.LifetimeMismatch)
+    (str_cat.str-cat
+      "typecheck: `"
+      (tc-type-render (tc-resolve-type ctx (deref declared-ret)))
+      "` holds a reference but declares no lifetimes; declare them with (:lifetimes ...)")))
 
 (define (tc-check-selected-signature
   [ctx : TcContext]
@@ -24840,13 +24905,7 @@
                             false))
                           (set! (deref semantic-error?) false)
                           (TcSelectedResult.Err
-                            (tc-kind-message
-                              (cdiag.CompilerTypecheckKind.LifetimeMismatch)
-                              (str_cat.str-cat
-                                "typecheck: `"
-                                (tc-type-render
-                                  (tc-resolve-type ctx (deref declared-ret)))
-                                "` holds a reference but declares no lifetimes; declare them with (:lifetimes ...)"))
+                            (tc-lifetime-holding-ctor-error ctx declared-ret)
                             after)]
                         [else
                           (match staged
@@ -51221,7 +51280,8 @@
   [source-name : String]
   [source-name-id : i64]
   [lookup-name : String]
-  [message : String]) : String
+  [message : String])
+  (:cold) : String
   (match (tc-source-alias-display-key ctx source-name source-name-id)
     [(Some display-name)
       (if (string.eq
@@ -79175,7 +79235,8 @@
   [caller-name-id : i64]
   [callee-name-id : i64]
   [func-id : i64]
-  [message : String]) : String
+  [message : String])
+  (:cold) : String
   (let
     [caller-path-id : i64 (tc-spmd-helper-source-path-id ctx caller-name-id)]
     (tc-framed-error
@@ -142907,7 +142968,8 @@
 (define (macro-generated-opacity-diagnostic
   [ctx : TcContext]
   [decl : (& ast.AstDecl)]
-  [diag : (Box cdiag.CompilerDiagnostic)]) : (Box cdiag.CompilerDiagnostic)
+  [diag : (Box cdiag.CompilerDiagnostic)])
+  (:cold) : (Box cdiag.CompilerDiagnostic)
   (match (ast.ast-decl-generated-meta decl)
     [(No) diag]
     [(Some _ _ _ _)
@@ -149656,7 +149718,7 @@
           (let
             [grown : (__tl_dyn-array
               ownership_normalize.OwnershipNormalizeTypeClass)
-              (__tl_make-array
+              (tc-make-array-uninit
                 ownership_normalize.OwnershipNormalizeTypeClass
                 (* 2 (+ count 1)))]
             [moved : i64 0]

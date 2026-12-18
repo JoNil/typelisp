@@ -1794,7 +1794,8 @@
       (+= count 1))
     (let
       [tokens : (__tl_dyn-array CompilerLzssToken)
-        (__tl_make-array CompilerLzssToken count)]
+        (unsafe
+          (__tl_make-array-uninit CompilerLzssToken count))]
       (set! index (- source-len history))
       (while (> count 0)
         (-= count 1)

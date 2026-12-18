@@ -16898,7 +16898,7 @@
   [alt-places : (& alt-places (__tl_dyn-array i64))]) : NormalizeUnit
   (let
     ;; The loans one use demands, as a packed row.
-    [demanded : (__tl_dyn-array i64) (__tl_make-array i64 words)]
+    [demanded : (__tl_dyn-array i64) (normalize-uninit i64 words)]
     [blocks : i64 (array-length state.body.blocks)]
     [counts : (__tl_dyn-array i32) (__tl_make-array i32 (+ blocks 1))]
     [order : (__tl_dyn-array i32)
@@ -21218,6 +21218,48 @@
       (try (normalize-resolve-mark-live! w.state))
       (Ok lenders))))
 
+(define (normalize-products-failure-result
+  [state : (&mut state NormalizeState)]
+  [store : (&mut store typed.TypedStore)]
+  [lease : (& lease (typed.TypedBodyLease intern))]
+  [failure : own.OwnershipFailure])
+  (:cold) : NormalizeBodyResult
+  (match (& failure.kind)
+    [(own.OwnershipFailureKind.Resource)
+      (NormalizeBodyResult.Err (normalize-err-resource))]
+    [(own.OwnershipFailureKind.Unsupported)
+      (NormalizeBodyResult.Err
+        (normalize-err-unsupported
+          "ownership normalization: core unsupported shape"))]
+    [_
+      (try (normalize-snapshot-children! state store lease))
+      (match (normalize-escape-diagnostic state (& failure))
+        [(NormalizeEscapeResult.Some diagnostic)
+          (return
+            (NormalizeBodyResult.Err
+              (box (OwnershipNormalizeFailure.Escaped diagnostic))))]
+        [(NormalizeEscapeResult.No) unit])
+      (match (normalize-obligation-diagnostic state (& failure))
+        [(NormalizeObligationDiagnosticResult.Some diagnostic)
+          (return
+            (NormalizeBodyResult.Err
+              (box (OwnershipNormalizeFailure.Obligation diagnostic))))]
+        [(NormalizeObligationDiagnosticResult.No) unit])
+      (NormalizeBodyResult.Err
+        (box
+          (match (normalize-move-diagnostic state (& failure))
+            [(NormalizeMoveDiagnosticResult.Some diagnostic)
+              (OwnershipNormalizeFailure.Moved failure diagnostic)]
+            [(NormalizeMoveDiagnosticResult.No)
+              (match (normalize-borrow-diagnostic state (& failure))
+                [(NormalizeBorrowDiagnosticResult.Some diagnostic source)
+                  (let
+                    [located : own.OwnershipFailure failure]
+                    (set! located.source source)
+                    (OwnershipNormalizeFailure.Borrowed located diagnostic))]
+                [(NormalizeBorrowDiagnosticResult.No)
+                  (OwnershipNormalizeFailure.Core failure)])])))]))
+
 (define (ownership-normalize-with-products-boxed!
   [store : (&mut store typed.TypedStore)]
   [lease : (& lease (typed.TypedBodyLease intern))]
@@ -21242,9 +21284,9 @@
     (return (Err (normalize-err-resource))))
   (let
     [types : (__tl_dyn-array own.OwnershipType)
-      (__tl_make-array own.OwnershipType normalize-first-value-type)]
+      (normalize-uninit own.OwnershipType normalize-first-value-type)]
     [keys : (__tl_dyn-array i64)
-      (__tl_make-array i64 normalize-first-value-type)]
+      (normalize-uninit i64 normalize-first-value-type)]
     [type : i64 0]
     ;; The root is the last occurrence minted.
     [occurrences : i64
@@ -21376,7 +21418,7 @@
                 (& state.thread-owners)
                 (& state.thread-markers))]
             [storage-ends : (__tl_dyn-array i64)
-              (__tl_make-array i64 state.retired-blocks.len)]
+              (normalize-uninit i64 state.retired-blocks.len)]
             [ended : i64 0]
             (while (< ended state.retired-blocks.len)
               (set!
@@ -21408,51 +21450,8 @@
         ;; The core's own bounds and unsupported shapes are this route's
         ;; limits, not the program's: such a body is unsupported here.
         [(own.OwnershipResult.Err failure-box)
-          (let
-            [failure : own.OwnershipFailure (deref failure-box)]
-            (Err
-              (box
-                (match (& failure.kind)
-                  [(own.OwnershipFailureKind.Resource)
-                    (return (Err (normalize-err-resource)))]
-                  [(own.OwnershipFailureKind.Unsupported)
-                    (return
-                      (Err
-                        (normalize-err-unsupported
-                          "ownership normalization: core unsupported shape")))]
-                  [_
-                    (try
-                      (normalize-snapshot-children! (&mut state) store lease))
-                    (match (normalize-escape-diagnostic (& state) (& failure))
-                      [(NormalizeEscapeResult.Some diagnostic)
-                        (return
-                          (Err
-                            (box (OwnershipNormalizeFailure.Escaped diagnostic))))]
-                      [(NormalizeEscapeResult.No) unit])
-                    (match (normalize-obligation-diagnostic
-                      (& state)
-                      (& failure))
-                      [(NormalizeObligationDiagnosticResult.Some diagnostic)
-                        (return
-                          (Err
-                            (box
-                              (OwnershipNormalizeFailure.Obligation diagnostic))))]
-                      [(NormalizeObligationDiagnosticResult.No) unit])
-                    (match (normalize-move-diagnostic (& state) (& failure))
-                      [(NormalizeMoveDiagnosticResult.Some diagnostic)
-                        (OwnershipNormalizeFailure.Moved failure diagnostic)]
-                      [(NormalizeMoveDiagnosticResult.No)
-                        (match (normalize-borrow-diagnostic
-                          (& state)
-                          (& failure))
-                          [(NormalizeBorrowDiagnosticResult.Some
-                              diagnostic
-                              source)
-                            (let
-                              [located : own.OwnershipFailure failure]
-                              (set! located.source source)
-                              (OwnershipNormalizeFailure.Borrowed
-                                located
-                                diagnostic))]
-                          [(NormalizeBorrowDiagnosticResult.No)
-                            (OwnershipNormalizeFailure.Core failure)])])]))))]))))
+          (normalize-products-failure-result
+            (&mut state)
+            store
+            lease
+            (deref failure-box))]))))
