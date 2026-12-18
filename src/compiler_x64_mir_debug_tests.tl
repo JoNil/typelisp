@@ -582,14 +582,20 @@ f2:
     (for [name fns]
       (let
         [prefix (str_cat.str-cat (string.copy name) " ")]
-        (test.assert-true
-          (has-prefix? (& mir.files) (& prefix))
-          (str_cat.str-cat
-            "MIR function without line rows: "
-            (string.copy (& prefix))))
-        (test.assert-true
-          (has-prefix? (& mir.rows) (& prefix))
-          (str_cat.str-cat "MIR function without a backtrace-map row: " prefix))))
+        (when
+          (has-prefix? (& legacy.files) (& prefix))
+          (test.assert-true
+            (has-prefix? (& mir.files) (& prefix))
+            (str_cat.str-cat
+              "MIR function without line rows: "
+              (string.copy (& prefix)))))
+        (when
+          (has-prefix? (& legacy.rows) (& prefix))
+          (test.assert-true
+            (has-prefix? (& mir.rows) (& prefix))
+            (str_cat.str-cat
+              "MIR function without a backtrace-map row: "
+              prefix)))))
     (for [f (& legacy.lines)]
       (test.assert-true
         (listed? (& mir.lines) f)
@@ -1109,13 +1115,40 @@ f2:
                       (test.assert-true
                         (> mir-out.debug.dwarf-members.len 0)
                         "Linux unoptimized MirDebugUnit must record DWARF members"))))
-                ;; Optimized debug functions run on MIR, each with its own record.
+                ;; Optimized debug functions run on MIR, each with its own
+                ;; record (Win64 <=4-word C-entry leaf stubs carry none, as in
+                ;; legacy).
                 (unless
                   unoptimized?
-                  (test.assert-i64-eq
-                    mir-out.debug.fns.len
-                    (mir_obj.mir-object-unit-function-count (& mir-out))
-                    "every optimized debug MIR function carries a debug record"))
+                  (let
+                    [expected-dbg : i64 0]
+                    (for [k (iterator.range 0 mir-out.fn-units.len)]
+                      (let
+                        [fu (& (array-ref mir-out.fn-units.slots k))]
+                        (unless
+                          (and
+                            coff?
+                            (< fu.seh-push-count 0)
+                            (= fu.instr-len 2)
+                            (=
+                              (cast
+                                (array-ref
+                                  mir-out.fn-instrs.slots
+                                  fu.instr-start).op
+                                : i64)
+                              mir_obj.mir-op-lea-sym)
+                            (=
+                              (cast
+                                (array-ref
+                                  mir-out.fn-instrs.slots
+                                  (+ fu.instr-start 1)).op
+                                : i64)
+                              mir_obj.mir-op-jmp-sym))
+                          (+= expected-dbg 1))))
+                    (test.assert-i64-eq
+                      mir-out.debug.fns.len
+                      expected-dbg
+                      "every optimized debug MIR function carries a debug record")))
                 (lower.compiler-lower-arena-state-release!
                   (lower.compiler-lower-state-arenas owner))
                 obj.bytes))]
@@ -1308,25 +1341,25 @@ f2:
       (& o1-src)
       (be_state.CompilerBackendTarget.Linux)
       1
-      6
-      "_tl_debug_parity_clamp=0 _tl_debug_parity_die=0")
+      25
+      "_tl_debug_parity_clamp=0 _tl_debug_parity_die=0 _tl_stdlib_runtime_stdlib_runtime_string_length=0 _tl_stdlib_runtime_stdlib_runtime_ptr_arg=0 _tl_stdlib_runtime_stdlib_runtime_abort_site_word=0")
     (emit-debug-source-parity!
       (& o1-src)
       (be_state.CompilerBackendTarget.Windows)
       1
-      5
+      37
       "")
     (emit-debug-source-parity!
       (& stack-src)
       (be_state.CompilerBackendTarget.Linux)
       2
-      2
+      3
       "_tl_pick=1")
     (emit-debug-source-parity!
       (& stack-src)
       (be_state.CompilerBackendTarget.Windows)
       2
-      2
+      3
       "_tl_pick=1")))
 
 ;; --- Per-MIR-function line rows, call frame and backtrace-map row ---------

@@ -73,7 +73,7 @@ entry:
       [(Ok u)
         (test.assert-true
           (and
-            (= (mir.mir-object-unit-function-count (& u)) 1)
+            (= (mir.mir-object-unit-function-count (& u)) 2)
             (not (string.contains (& u.legacy-asm) "_tl_direct:"))
             (string.contains (& u.legacy-asm) "_tl_start:")
             (string.contains (& u.legacy-asm) "    call main\n"))
