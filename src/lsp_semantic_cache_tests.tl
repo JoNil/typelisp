@@ -7,7 +7,6 @@
 (cfg test (import (vector.vector String) as lsp_svec))
 (cfg test (import compiler_semantic_index as sem))
 (cfg test (import compiler_semantic_index_tests as sem_tests))
-(cfg test (import compiler_owned_view as owned_view))
 (cfg test (import lsp_frame_core as lsp))
 (cfg test (import lsp_frame_core_tests as lsp_tests))
 (cfg test (import lsp_vector_families as lvf))
@@ -17,14 +16,14 @@
   test
   (define (lsp-workspace-semantic-smoke-workspace-state
     [state : lvf.LspServerState]
-    [shared-path : String]
-    [shared-text : String]
-    [open-path : String]
-    [open-text : String]
-    [closed-path : String]
-    [closed-text : String]
-    [noise-path : String]
-    [noise-text : String]) : lvf.LspServerState
+    [shared-path : (& shared-path str)]
+    [shared-text : (& shared-text str)]
+    [open-path : (& open-path str)]
+    [open-text : (& open-text str)]
+    [closed-path : (& closed-path str)]
+    [closed-text : (& closed-text str)]
+    [noise-path : (& noise-path str)]
+    [noise-text : (& noise-text str)]) : lvf.LspServerState
     (let
       [previous : i64 (arena.tl_arena_current)]
       [owner : i64 (arena.tl_arena_make)]
@@ -36,26 +35,26 @@
       (lsp.lsp-workspace-index-add-text-source!
         (&mut draft.workspace)
         (& no-root)
-        shared-path
-        shared-text
+        (string.copy shared-path)
+        (string.copy shared-text)
         true)
       (lsp.lsp-workspace-index-add-text-source!
         (&mut draft.workspace)
         (& no-root)
-        open-path
-        open-text
+        (string.copy open-path)
+        (string.copy open-text)
         true)
       (lsp.lsp-workspace-index-add-text-source!
         (&mut draft.workspace)
         (& no-root)
-        closed-path
-        closed-text
+        (string.copy closed-path)
+        (string.copy closed-text)
         false)
       (lsp.lsp-workspace-index-add-text-source!
         (&mut draft.workspace)
         (& no-root)
-        noise-path
-        noise-text
+        (string.copy noise-path)
+        (string.copy noise-text)
         false)
       (lsp.lsp-server-state-finish-swap state draft owner previous))))
 
@@ -63,7 +62,7 @@
   test
   (define (lsp-workspace-semantic-smoke-invalidate-state
     [state : lvf.LspServerState]
-    [path : String]) : lvf.LspServerState
+    [path : (& path str)]) : lvf.LspServerState
     (let
       [previous : i64 (arena.tl_arena_current)]
       [owner : i64 (arena.tl_arena_make)]
@@ -80,8 +79,8 @@
   test
   (define (lsp-workspace-semantic-smoke-add-source-state
     [state : lvf.LspServerState]
-    [path : String]
-    [text : String]
+    [path : (& path str)]
+    [text : (& text str)]
     [overlay : bool]) : lvf.LspServerState
     (let
       [previous : i64 (arena.tl_arena_current)]
@@ -94,8 +93,8 @@
       (lsp.lsp-workspace-index-add-text-source!
         (&mut draft.workspace)
         (& no-root)
-        path
-        text
+        (string.copy path)
+        (string.copy text)
         overlay)
       (lsp.lsp-server-state-finish-swap state draft owner previous))))
 
@@ -135,10 +134,8 @@
             unit)))
       (for [index (iterator.range 0 state.semantic-cache.len)]
         (let
-          [entry : lvf.LspWorkspaceSemanticCacheEntry
-            (owned_view.compiler-owned-array-element-shared-view
-              state.semantic-cache.slots
-              index)]
+          [entry : (& state lvf.LspWorkspaceSemanticCacheEntry)
+            (& (array-ref state.semantic-cache.slots index))]
           (if (> entry.index.owner-arena 0)
             (+= count (sem.compiler-semantic-source-index-len (& entry.index)))
             unit)))
@@ -202,22 +199,20 @@
     [shared-index : sem.CompilerSemanticSourceIndex]
     [open-index : sem.CompilerSemanticSourceIndex]) : bool
     (let
-      [shared-uri : String
-        (lsp.lsp-path-to-file-uri (lsp.lsp-global-shared-view shared-path))]
-      [open-uri : String
-        (lsp.lsp-path-to-file-uri (lsp.lsp-global-shared-view open-path))]
+      [shared-uri : String (lsp.lsp-path-to-file-uri (& shared-path))]
+      [open-uri : String (lsp.lsp-path-to-file-uri (& open-path))]
       [docs : lsp_document_vec.Vec
         (lsp_tests.lsp-semantic-smoke-install
           (lsp_tests.lsp-semantic-smoke-install
             (lsp_document_vec.new)
-            (lsp.lsp-global-shared-view shared-uri)
-            (lsp.lsp-global-shared-view shared-path)
-            (lsp.lsp-global-shared-view shared-text)
+            (& shared-uri)
+            (& shared-path)
+            (& shared-text)
             1
             shared-index)
-          open-uri
-          (lsp.lsp-global-shared-view open-path)
-          (lsp.lsp-global-shared-view open-text)
+          (& open-uri)
+          (& open-path)
+          (& open-text)
           1
           open-index)]
       [empty-state : lvf.LspServerState (lsp.lsp-server-state-new)]
@@ -231,19 +226,19 @@
       [workspace-state : lvf.LspServerState
         (lsp-workspace-semantic-smoke-workspace-state
           document-state
-          (lsp.lsp-global-shared-view shared-path)
-          shared-text
-          (lsp.lsp-global-shared-view open-path)
-          open-text
-          (lsp.lsp-global-shared-view closed-path)
-          closed-text
-          (lsp.lsp-global-shared-view noise-path)
-          noise-text)]
+          (& shared-path)
+          (& shared-text)
+          (& open-path)
+          (& open-text)
+          (& closed-path)
+          (& closed-text)
+          (& noise-path)
+          (& noise-text))]
       [roots : lsp_svec.Vec (lsp_svec.new)]
       [cold-state : lvf.LspServerState
         (lsp.lsp-server-state-refresh-semantic-cache-ref
           workspace-state
-          (& (lsp.lsp-global-shared-view roots)))]
+          (& roots))]
       [shared-doc-index : i64
         (lsp.lsp-documents-find-index (& cold-state.documents) (& shared-uri))]
       [shared-doc-view : (& cold-state (Slice lvf.LspDocument))
@@ -272,9 +267,7 @@
       [cold-source-checks : i64 cold-state.semantic-cache.source-checks]
       [cold-cache-len : i64 cold-state.semantic-cache.len]
       [warm-state : lvf.LspServerState
-        (lsp.lsp-server-state-refresh-semantic-cache-ref
-          cold-state
-          (& (lsp.lsp-global-shared-view roots)))]
+        (lsp.lsp-server-state-refresh-semantic-cache-ref cold-state (& roots))]
       [warm-query : lsp.LspWorkspaceSemanticQuery
         (lsp.lsp-workspace-semantic-query (& warm-state) roots canonical-key)]
       [warm-records : i64
@@ -285,7 +278,7 @@
       [invalidated-state : lvf.LspServerState
         (lsp-workspace-semantic-smoke-invalidate-state
           warm-state
-          (lsp.lsp-global-shared-view shared-path))]
+          (& shared-path))]
       [affected-only : bool (= invalidated-state.semantic-cache.len 1)]
       [final-state : lvf.LspServerState
         (lsp.lsp-server-state-refresh-semantic-cache-ref
@@ -343,14 +336,14 @@
       [owners-before : i64
         (sem_tests.compiler-semantic-source-index-live-owner-count)]
       (match (sem.compiler-check-source-index-with-roots-and-cfg
-        (lsp.lsp-global-shared-view shared-path)
-        (lsp.lsp-global-shared-view shared-text)
+        (string.copy (& shared-path))
+        (string.copy (& shared-text))
         (lsp_svec.new)
         (lsp_tests.lsp-test-default-cfgs))
         [(Ok _ shared-index)
           (match (sem.compiler-check-source-index-with-roots-and-cfg
-            (lsp.lsp-global-shared-view open-path)
-            (lsp.lsp-global-shared-view open-text)
+            (string.copy (& open-path))
+            (string.copy (& open-text))
             (lsp_svec.new)
             (lsp_tests.lsp-test-default-cfgs))
             [(Ok _ open-index)
@@ -394,9 +387,7 @@
           text
           false)]
       [cold-state : lvf.LspServerState
-        (lsp.lsp-server-state-refresh-semantic-cache-ref
-          state
-          (& (lsp.lsp-global-shared-view roots)))]
+        (lsp.lsp-server-state-refresh-semantic-cache-ref state (& roots))]
       [query : lsp.LspWorkspaceSemanticQuery
         (lsp.lsp-workspace-semantic-query
           (& cold-state)
@@ -441,14 +432,13 @@
     [closed-text : String]
     [shared-index : sem.CompilerSemanticSourceIndex]) : bool
     (let
-      [shared-uri : String
-        (lsp.lsp-path-to-file-uri (lsp.lsp-global-shared-view shared-path))]
+      [shared-uri : String (lsp.lsp-path-to-file-uri (& shared-path))]
       [docs : lsp_document_vec.Vec
         (lsp_tests.lsp-semantic-smoke-install
           (lsp_document_vec.new)
-          shared-uri
-          (lsp.lsp-global-shared-view shared-path)
-          (lsp.lsp-global-shared-view shared-text)
+          (& shared-uri)
+          (& shared-path)
+          (& shared-text)
           7
           shared-index)]
       [empty-state : lvf.LspServerState (lsp.lsp-server-state-new)]
@@ -462,20 +452,20 @@
       [overlay-state : lvf.LspServerState
         (lsp-workspace-semantic-smoke-add-source-state
           document-state
-          (lsp.lsp-global-shared-view shared-path)
-          shared-text
+          (& shared-path)
+          (& shared-text)
           true)]
       [workspace-state : lvf.LspServerState
         (lsp-workspace-semantic-smoke-add-source-state
           overlay-state
-          (lsp.lsp-global-shared-view closed-path)
-          closed-text
+          (& closed-path)
+          (& closed-text)
           false)]
       [roots : lsp_svec.Vec (lsp_svec.new)]
       [cold-state : lvf.LspServerState
         (lsp.lsp-server-state-refresh-semantic-cache-ref
           workspace-state
-          (& (lsp.lsp-global-shared-view roots)))]
+          (& roots))]
       [doc-view : (& cold-state (Slice lvf.LspDocument))
         (lsp_document_vec.view (& cold-state.documents))]
       [doc : (& cold-state lvf.LspDocument) (& (array-ref doc-view 0))]
@@ -544,8 +534,8 @@
       [owners-before : i64
         (sem_tests.compiler-semantic-source-index-live-owner-count)]
       (match (sem.compiler-check-source-index-with-roots-and-cfg
-        (lsp.lsp-global-shared-view shared-path)
-        (lsp.lsp-global-shared-view shared-text)
+        (string.copy (& shared-path))
+        (string.copy (& shared-text))
         (lsp_svec.new)
         (lsp_tests.lsp-test-default-cfgs))
         [(Ok _ shared-index)

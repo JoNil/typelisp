@@ -2,7 +2,6 @@
 ;; semantic snapshot cache, diagnostics, completion and call contexts,
 ;; signatures, rename, text patches and the structural form editors.
 (import stdlib.iterator)
-(import compiler_owned_view as owned_view)
 (import stdlib.io)
 (import stdlib.json)
 (import stdlib.arena)
@@ -96,15 +95,15 @@
 (define (lsp-documents-smoke-add [docs : lsp_document_vec.Vec] [uri : String]) : lsp_document_vec.Vec
   (lsp.lsp-documents-set-versioned
     docs
-    (owned_view.compiler-owned-shared-view uri)
-    (owned_view.compiler-owned-shared-view uri)
+    (string.copy (& uri))
+    (string.copy (& uri))
     uri
     -1
     (lsp.lsp-diagnostic-uris-empty)))
 
 (define (lsp-documents-smoke-missing?
   [docs : (& docs lsp_document_vec.Vec)]
-  [uri : String]) : bool
+  [uri : (& uri str)]) : bool
   (match (lsp.lsp-documents-lookup docs uri)
     [(Found _ _ _) false]
     [(Missing) true]))
@@ -131,15 +130,14 @@
           [_ false])))))
 
 (define (lsp-documents-smoke-check-cache-invalid?
-  [docs : lsp_document_vec.Vec]
-  [uri : String]) : bool
+  [docs : (& docs lsp_document_vec.Vec)]
+  [uri : (& uri str)]) : bool
   (let
     [idx : i64 (lsp.lsp-documents-find-index docs uri)]
     (if (< idx 0)
       false
       (let
-        [view : (& docs (Slice lvf.LspDocument))
-          (lsp_document_vec.view (& docs))]
+        [view : (& docs (Slice lvf.LspDocument)) (lsp_document_vec.view docs)]
         (match (& (array-ref view idx).check-cache)
           [(LspCheckCacheInvalid) true]
           [_ false])))))
@@ -150,7 +148,7 @@
     [docs : lsp_document_vec.Vec
       (lsp.lsp-documents-set-versioned
         (lsp_document_vec.new)
-        (owned_view.compiler-owned-shared-view uri)
+        (string.copy (& uri))
         "cached.tl"
         "same"
         -1
@@ -160,7 +158,7 @@
       [preserved-docs : lsp_document_vec.Vec
         (lsp.lsp-documents-set-versioned
           docs
-          (owned_view.compiler-owned-shared-view uri)
+          (string.copy (& uri))
           "cached.tl"
           "same"
           -1
@@ -171,7 +169,7 @@
           [invalidated-docs : lsp_document_vec.Vec
             (lsp.lsp-documents-set-versioned
               preserved-docs
-              (owned_view.compiler-owned-shared-view uri)
+              (string.copy (& uri))
               "cached.tl"
               "changed"
               -1
@@ -266,7 +264,7 @@
   (define (lsp-semantic-smoke-query-ok?
     [docs : (& docs lsp_document_vec.Vec)]
     [uri : (& uri str)]
-    [path : String]
+    [path : (& path str)]
     [version : i64]
     [complete : bool]) : bool
     (let
@@ -331,18 +329,18 @@
   test
   (define (lsp-semantic-smoke-install
     [docs : lsp_document_vec.Vec]
-    [uri : String]
-    [path : String]
-    [source : String]
+    [uri : (& uri str)]
+    [path : (& path str)]
+    [source : (& source str)]
     [version : i64]
     [index : sem.CompilerSemanticSourceIndex]) : lsp_document_vec.Vec
     (lsp.lsp-documents-set-semantic-index
       (lsp.lsp-documents-set-check-cache
         (lsp.lsp-documents-set-versioned
           docs
-          (owned_view.compiler-owned-shared-view uri)
-          path
-          source
+          (string.copy uri)
+          (string.copy path)
+          (string.copy source)
           version
           (lsp.lsp-diagnostic-uris-empty))
         uri
@@ -356,7 +354,7 @@
   (define (lsp-semantic-smoke-server-transfer-ok?
     [docs : lsp_document_vec.Vec]
     [uri : (& uri str)]
-    [path : String]
+    [path : (& path str)]
     [version : i64]
     [baseline : i64]) : bool
     (let
@@ -371,16 +369,16 @@
         [(Continue first-state)
           (let
             [first-docs : lsp_document_vec.Vec
-              (owned_view.compiler-owned-shared-view first-state.documents)]
+              (lsp.lsp-documents-copy (& first-state.documents))]
             [first-ok : bool
               (and
                 (=
                   (sem_tests.compiler-semantic-source-index-live-owner-count)
                   (+ baseline 1))
                 (lsp-semantic-smoke-query-ok?
-                  first-docs
+                  (& first-state.documents)
                   uri
-                  (owned_view.compiler-owned-shared-view path)
+                  path
                   version
                   true))]
             (match (lsp.lsp-server-state-copy-document-result
@@ -392,12 +390,9 @@
                 false]
               [(Continue second-state)
                 (let
-                  [second-docs : lsp_document_vec.Vec
-                    (owned_view.compiler-owned-shared-view
-                      second-state.documents)]
                   [second-ok : bool
                     (lsp-semantic-smoke-query-ok?
-                      second-docs
+                      (& second-state.documents)
                       uri
                       path
                       version
@@ -429,9 +424,9 @@
       [roots : lsp_svec.Vec (lsp_svec.new)]
       [docs : lsp_document_vec.Vec (lsp_document_vec.new)]
       (match (sem.compiler-check-source-index-with-roots-and-cfg
-        (owned_view.compiler-owned-shared-view path)
-        (owned_view.compiler-owned-shared-view source1)
-        (owned_view.compiler-owned-shared-view roots)
+        (string.copy (& path))
+        (string.copy (& source1))
+        (lsp_svec.new)
         (lsp-test-default-cfgs))
         [(Err _) false]
         [(Partial _ unexpected)
@@ -440,32 +435,21 @@
         [(Ok _ first)
           (set!
             docs
-            (lsp-semantic-smoke-install
-              docs
-              (owned_view.compiler-owned-shared-view uri)
-              (owned_view.compiler-owned-shared-view path)
-              source1
-              1
-              first))
+            (lsp-semantic-smoke-install docs (& uri) (& path) source1 1 first))
           (let
             [first-ok : bool
               (and
                 (=
                   (sem_tests.compiler-semantic-source-index-live-owner-count)
                   (+ baseline 1))
-                (lsp-semantic-smoke-query-ok?
-                  docs
-                  uri
-                  (owned_view.compiler-owned-shared-view path)
-                  1
-                  true))]
+                (lsp-semantic-smoke-query-ok? docs uri (& path) 1 true))]
             (set!
               docs
               (lsp.lsp-documents-set-versioned
                 docs
-                (owned_view.compiler-owned-shared-view uri)
-                (owned_view.compiler-owned-shared-view path)
-                (owned_view.compiler-owned-shared-view invalid-source)
+                (string.copy (& uri))
+                (string.copy (& path))
+                (string.copy (& invalid-source))
                 2
                 (lsp.lsp-diagnostic-uris-empty)))
             (let
@@ -488,9 +472,9 @@
                       (+ baseline 1))))]
               [invalid-ok : bool
                 (match (sem.compiler-check-source-index-with-roots-and-cfg
-                  (owned_view.compiler-owned-shared-view path)
+                  (string.copy (& path))
                   invalid-source
-                  (owned_view.compiler-owned-shared-view roots)
+                  (lsp_svec.new)
                   (lsp-test-default-cfgs))
                   [(Err _) false]
                   [(Partial diagnostics current)
@@ -526,7 +510,7 @@
                           (lsp-semantic-smoke-query-ok?
                             docs
                             uri
-                            (owned_view.compiler-owned-shared-view path)
+                            (& path)
                             2
                             false)
                           (=
@@ -537,9 +521,9 @@
                       (&mut unexpected))
                     false])]
               (match (sem.compiler-check-source-index-with-roots-and-cfg
-                (owned_view.compiler-owned-shared-view path)
-                (owned_view.compiler-owned-shared-view source2)
-                (owned_view.compiler-owned-shared-view roots)
+                (string.copy (& path))
+                (string.copy (& source2))
+                (lsp_svec.new)
                 (lsp-test-default-cfgs))
                 [(Err _)
                   (lsp.lsp-documents-release-all! (&mut docs))
@@ -554,8 +538,8 @@
                     docs
                     (lsp-semantic-smoke-install
                       docs
-                      (owned_view.compiler-owned-shared-view uri)
-                      (owned_view.compiler-owned-shared-view path)
+                      (& uri)
+                      (& path)
                       source2
                       3
                       second))
@@ -565,29 +549,20 @@
                         (=
                           (sem_tests.compiler-semantic-source-index-live-owner-count)
                           (+ baseline 1))
-                        (lsp-semantic-smoke-query-ok?
-                          docs
-                          uri
-                          (owned_view.compiler-owned-shared-view path)
-                          3
-                          true))]
+                        (lsp-semantic-smoke-query-ok? docs uri (& path) 3 true))]
                     (set!
                       docs
-                      (lsp.lsp-documents-remove
-                        docs
-                        (owned_view.compiler-owned-shared-view uri)))
+                      (lsp.lsp-documents-remove docs (string.copy (& uri))))
                     (let
                       [close-ok : bool
                         (and
-                          (lsp-documents-smoke-missing?
-                            docs
-                            (owned_view.compiler-owned-shared-view uri))
+                          (lsp-documents-smoke-missing? docs (& uri))
                           (=
                             (sem_tests.compiler-semantic-source-index-live-owner-count)
                             baseline))]
                       (match (sem.compiler-check-source-index-with-roots-and-cfg
-                        (owned_view.compiler-owned-shared-view path)
-                        (owned_view.compiler-owned-shared-view source3)
+                        (string.copy (& path))
+                        (string.copy (& source3))
                         roots
                         (lsp-test-default-cfgs))
                         [(Err _) false]
@@ -600,9 +575,9 @@
                             docs
                             (lsp-semantic-smoke-install
                               docs
-                              (owned_view.compiler-owned-shared-view uri)
-                              (owned_view.compiler-owned-shared-view path)
-                              source3
+                              (& uri)
+                              (& path)
+                              (& source3)
                               4
                               third))
                           (let
@@ -838,9 +813,9 @@
   [char0 : i64]) : lsp.LspCallContextLookup
   (if (or (< line0 0) (< char0 0))
     Missing
-    (lsp.lsp-call-context-at-offset
-      (owned_view.compiler-owned-shared-view text)
-      (lsp.lsp-offset-at-position text line0 char0))))
+    (let
+      [limit : i64 (lsp.lsp-offset-at-position (& text) line0 char0)]
+      (lsp.lsp-call-context-at-offset text limit))))
 
 (define (lsp-call-context-is?
   [lookup : lsp.LspCallContextLookup]
@@ -1580,8 +1555,6 @@
     (let
       [index : sem.CompilerSemanticSourceIndex
         (sem.compiler-semantic-source-index-empty)]
-      [definition : sem.CompilerSemanticRecord
-        (sem.compiler-semantic-record-fallback)]
       [two : lsp_svec.Vec (lsp_svec.new)]
       [zero : lsp_svec.Vec (lsp_svec.new)]
       (lsp_svec.push-ref! (&mut two) "i64")
@@ -1595,7 +1568,7 @@
               (& index)
               "(call"
               (lsp.LspCallContext 0 1 5 1)
-              (lsp.lsp-global-shared-view definition)
+              (sem.compiler-semantic-record-fallback)
               (& two)))]
         [excess : String
           (json.stringify
@@ -1603,7 +1576,7 @@
               (& index)
               "(call"
               (lsp.LspCallContext 0 1 5 2)
-              (lsp.lsp-global-shared-view definition)
+              (sem.compiler-semantic-record-fallback)
               (& two)))]
         [empty : String
           (json.stringify
@@ -1611,7 +1584,7 @@
               (& index)
               "(zero"
               (lsp.LspCallContext 0 1 5 0)
-              definition
+              (sem.compiler-semantic-record-fallback)
               (& zero)))]
         [active-needle : String "\"activeParameter\":1"]
         [field-needle : String "activeParameter"]
@@ -1961,25 +1934,21 @@
   (unless
     (let
       [empty : lvf.LspDiagnosticUris (lsp.lsp-diagnostic-uris-empty)]
-      [one : lvf.LspDiagnosticUris
-        (lsp.lsp-diagnostic-uris-add
-          (owned_view.compiler-owned-shared-view empty)
-          "one")]
+      [empty-len : i64 (lsp.lsp-diagnostic-uris-len (& empty))]
+      [one : lvf.LspDiagnosticUris (lsp.lsp-diagnostic-uris-add empty "one")]
+      [one-len : i64 (lsp.lsp-diagnostic-uris-len (& one))]
       [duplicate : lvf.LspDiagnosticUris
-        (lsp.lsp-diagnostic-uris-add
-          (owned_view.compiler-owned-shared-view one)
-          "one")]
+        (lsp.lsp-diagnostic-uris-add one "one")]
+      [duplicate-len : i64 (lsp.lsp-diagnostic-uris-len (& duplicate))]
       [two : lvf.LspDiagnosticUris
-        (lsp.lsp-diagnostic-uris-add
-          (owned_view.compiler-owned-shared-view duplicate)
-          "two")]
+        (lsp.lsp-diagnostic-uris-add duplicate "two")]
       [many0 : lvf.LspDiagnosticUris (lsp.lsp-diagnostic-uris-add two "three")]
       [many1 : lvf.LspDiagnosticUris (lsp.lsp-diagnostic-uris-add many0 "four")]
       [many : lvf.LspDiagnosticUris (lsp.lsp-diagnostic-uris-add many1 "five")]
       (and
-        (= (lsp.lsp-diagnostic-uris-len empty) 0)
-        (= (lsp.lsp-diagnostic-uris-len one) 1)
-        (= (lsp.lsp-diagnostic-uris-len duplicate) 1)
+        (= empty-len 0)
+        (= one-len 1)
+        (= duplicate-len 1)
         (= (lsp.lsp-diagnostic-uris-len many) 5)
         (lsp.lsp-diagnostic-uris-contains? many "one")
         (lsp.lsp-diagnostic-uris-contains? many "five")
@@ -2080,12 +2049,9 @@
   [line : i64]
   [col : i64]
   [new-text : String]) : lsp.LspEditResult
-  (lsp.lsp-replace-form-at-position-with-decls
-    (owned_view.compiler-owned-shared-view text)
-    (lsp.lsp-scan-decls text)
-    line
-    col
-    new-text))
+  (let
+    [decls : lsp_decl_vec.Vec (lsp.lsp-scan-decls (& text))]
+    (lsp.lsp-replace-form-at-position-with-decls text decls line col new-text)))
 
 (define (lsp-is-whitespace [c : char]) : bool
   (source_text.source-text-space? c))
@@ -2483,7 +2449,7 @@
       (match (lsp.lsp-replace-form-by-path-with-decls
         text
         path
-        (owned_view.compiler-owned-shared-view new-text)
+        (string.copy (& new-text))
         decls)
         [(Ok replaced)
           (and
@@ -2504,7 +2470,7 @@
       (match (lsp.lsp-replace-body-by-path-with-decls
         text
         path
-        (owned_view.compiler-owned-shared-view new-body)
+        (string.copy (& new-body))
         decls)
         [(Ok replaced)
           (and

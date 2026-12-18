@@ -55,10 +55,6 @@
 (import token)
 (import sym_i64_env)
 
-(defmacro (lsp-global-shared-view [place : Expr]) : Expr
-  `(unsafe
-    (ptr-read (ptr-addr-of ,place))))
-
 (defmacro (lsp-str3 [args : String ...]) : String
   `(cat.str-cat ,@args))
 
