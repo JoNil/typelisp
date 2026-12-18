@@ -1801,8 +1801,10 @@
       (cfg
         embedded-stdlib-tlci
         (begin
-          (embedded_tlci.compiler-embedded-stdlib-tlci-surface-bytes
-            (compiler_driver_core.compiler-driver-state-surface-arena state))
+          (embedded_tlci.compiler-embedded-stdlib-tlci-with-surface-bytes
+            (compiler_driver_core.compiler-driver-state-surface-arena state)
+            (lambda ([_bytes : (& (__tl_dyn-array u8))]) : unit
+              unit))
           unit)
         unit))))
 
