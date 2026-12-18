@@ -33203,7 +33203,7 @@
   [target-abi : cabi.CompilerRegTargetAbi]
   [forced-spill-from : i64]
   [split-from : i64]
-  [prepared : (&mut CompilerRegPlanPrepared)]
+  [prepared : (&mut prepared CompilerRegPlanPrepared)]
   [lazy : (&mut CompilerRegPlanLazyCache)]
   [crossing-guard : (&mut crossing-guard CompilerRegCoalesceCrossingGuard)]
   [allow-crossing-retry? : bool]
@@ -33240,37 +33240,22 @@
         prepared.has-phi?
         (or eff-ep-any? prepared.cons-index-valid?))]
     [coalesce-owned : CompilerRegIntervalIndex
-      (if coalesce-owned-needed?
-        (cond
-          [(and eff-ep-any? prepared.cons-index-valid?)
-            (compiler-reg-hybrid-coalesce-index
-              (& prepared.cons-index)
-              (& prepared.ep-coalesce-segs)
-              (& prepared.ep-phi-touched))]
-          [eff-ep-any?
-            (compiler-reg-hybrid-coalesce-index
-              interval-index
-              (& prepared.ep-coalesce-segs)
-              (& prepared.ep-phi-touched))]
-          [else
-            (CompilerRegIntervalIndex
-              (clone-compiler-reg-i64-array (& prepared.cons-index.starts))
-              (clone-compiler-reg-i64-array (& prepared.cons-index.ends))
-              (let
-                [n : i64 (array-length prepared.cons-index.segments)]
-                [out : (__tl_dyn-array CompilerRegIntervalSeq)
-                  (__tl_make-array CompilerRegIntervalSeq n)]
-                (for [i (iterator.range 0 n)]
-                  (set!
-                    (array-ref out i)
-                    (owned_view.compiler-owned-element-view
-                      prepared.cons-index.segments
-                      i)))
-                out))])
+      (if (and coalesce-owned-needed? eff-ep-any?)
+        (if prepared.cons-index-valid?
+          (compiler-reg-hybrid-coalesce-index
+            (& prepared.cons-index)
+            (& prepared.ep-coalesce-segs)
+            (& prepared.ep-phi-touched))
+          (compiler-reg-hybrid-coalesce-index
+            interval-index
+            (& prepared.ep-coalesce-segs)
+            (& prepared.ep-phi-touched)))
         (compiler-reg-interval-index-empty))]
     [coalesce-index : (& coalesce-owned CompilerRegIntervalIndex)
       (if coalesce-owned-needed?
-        (& coalesce-owned)
+        (if eff-ep-any?
+          (& coalesce-owned)
+          (& prepared.cons-index))
         interval-index)]
     [alloc-owned : CompilerRegIntervalIndex
       (if eff-ep-any?
