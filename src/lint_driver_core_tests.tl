@@ -20,7 +20,6 @@
 (import compiler_parse_core as parser)
 (import compiler_target_cfg_core as target_cfg)
 (import package_source_core)
-(import compiler_owned_view as owned_view)
 (import sym_i64_env)
 
 (define (selfhost-lint-write-text [path : (& path str)] [contents : String]) : unit
@@ -199,35 +198,28 @@ end
       (lint_svec.new))))
 
 (define (selfhost-lint-findings-rule-count-from
-  [findings : lint_core.LintFindings]
+  [findings : (& findings lint_core.LintFindings)]
   [rule-id : (& rule-id str)]
   [count : i64]) : i64
-  (for [index
-    (iterator.range
-      0
-      (lint_core.lint-findings-count
-        (owned_view.compiler-owned-shared-view findings)))]
-    (match (lint_core_tests.lint-findings-get
-      (owned_view.compiler-owned-shared-view findings)
-      index)
-      [(Some finding)
-        (set!
-          count
-          (if (string.eq finding.rule-id rule-id)
-            (+ count 1)
-            count))]
-      [(No) unit]))
+  (for [index (iterator.range 0 findings.len)]
+    (let
+      [finding : lint_core.LintFinding
+        (lint_core.lint-findings-ref findings index)]
+      (set!
+        count
+        (if (string.eq (& finding.rule-id) rule-id)
+          (+ count 1)
+          count))))
   count)
 
 (define (selfhost-lint-findings-rule-count
   [findings : (& findings lint_core.LintFindings)]
-  [rule-id : String]) : i64
-  (let
-    [findings : lint_core.LintFindings
-      (owned_view.compiler-owned-reference-shared-view findings)]
-    (selfhost-lint-findings-rule-count-from findings rule-id 0)))
+  [rule-id : (& rule-id str)]) : i64
+  (selfhost-lint-findings-rule-count-from findings rule-id 0))
 
-(define (selfhost-lint-source-rule-count [source : String] [rule-id : String]) : i64
+(define (selfhost-lint-source-rule-count
+  [source : (& source str)]
+  [rule-id : (& rule-id str)]) : i64
   (let
     [arg
       (selfhost-lint-source-with-roots
@@ -236,24 +228,22 @@ end
         (lint_svec.new))]
     (selfhost-lint-findings-rule-count arg rule-id)))
 
-(define (selfhost-lint-source-unused-import-count [source : String]) : i64
+(define (selfhost-lint-source-unused-import-count [source : (& source str)]) : i64
   (selfhost-lint-source-rule-count
     source
     (lint_core.lint-rule-unused-import-id)))
 
 (define (selfhost-lint-unused-import-finding-ok?
-  [findings : lint_core.LintFindings]) : bool
-  (match (lint_core_tests.lint-findings-get
-    (owned_view.compiler-owned-shared-view findings)
-    0)
-    [(Some finding)
-      (let
-        [fspan : ast.AstSourceSpan finding.span]
-        (and
-          (= (lint_core.lint-findings-count findings) 1)
-          (> (ast.ast-source-span-start-line fspan) 0)
-          (string.eq finding.rule-id (lint_core.lint-rule-unused-import-id))))]
-    [(No) false]))
+  [findings : (& findings lint_core.LintFindings)]) : bool
+  (if (= findings.len 0)
+    false
+    (let
+      [finding : lint_core.LintFinding (lint_core.lint-findings-ref findings 0)]
+      [fspan : ast.AstSourceSpan finding.span]
+      (and
+        (= findings.len 1)
+        (> (ast.ast-source-span-start-line fspan) 0)
+        (string.eq finding.rule-id (lint_core.lint-rule-unused-import-id))))))
 
 (define (selfhost-lint-unused-imports-self-test) : i64
   (let
@@ -437,10 +427,7 @@ end
   [unused : i64]
   [redundant : i64]) : bool
   (and
-    (=
-      (selfhost-lint-source-unused-import-count
-        (owned_view.compiler-owned-shared-view source))
-      unused)
+    (= (selfhost-lint-source-unused-import-count (& source)) unused)
     (=
       (selfhost-lint-source-rule-count
         source
@@ -545,8 +532,8 @@ end
     [else 42]))
 
 (define (selfhost-lint-package-dead-code-fixture-decls
-  [source-a : String]
-  [source-b : String]
+  [source-a : (& source-a str)]
+  [source-b : (& source-b str)]
   [kind : (& compiler_load.CompilerPkgKind)]) : lint_driver.SelfhostLintDeadDecls
   (let
     [visible-root : bool
@@ -560,7 +547,7 @@ end
           (lint_driver.selfhost-lint-dead-decls-empty)
           (lint_svec.new))
         "pkg/a.tl"
-        source-a
+        (string.copy source-a)
         visible-root
         reportable
         (& (lint_driver.selfhost-lint-default-invocation true)))]
@@ -568,7 +555,7 @@ end
       (lint_driver.selfhost-lint-dead-scan-source
         scan-a
         "pkg/b.tl"
-        source-b
+        (string.copy source-b)
         visible-root
         reportable
         (& (lint_driver.selfhost-lint-default-invocation true)))]
@@ -611,7 +598,7 @@ end
     [path : String
       (compiler_load.compiler-load-normalize-path
         (compiler_load.compiler-load-join-root-path
-          (owned_view.compiler-owned-shared-view manifest-dir)
+          (& manifest-dir)
           "src/manifest_api.tl"))]
     [source : String (selfhost-lint-package-dead-manifest-root-source)]
     [roots : lint_svec.Vec
@@ -785,32 +772,22 @@ end
   (let
     [root : String "target/lint_dead_root_import_closure"]
     [src-dir : String
-      (compiler_load.compiler-load-join-root-path
-        (owned_view.compiler-owned-shared-view root)
-        "src")]
+      (compiler_load.compiler-load-join-root-path (& root) "src")]
     [test-dir : String
-      (compiler_load.compiler-load-join-root-path
-        (owned_view.compiler-owned-shared-view src-dir)
-        "tests")]
+      (compiler_load.compiler-load-join-root-path (& src-dir) "tests")]
     [manifest-path : String
-      (compiler_load.compiler-load-join-root-path
-        (owned_view.compiler-owned-shared-view root)
-        "typelisp.pkg")]
+      (compiler_load.compiler-load-join-root-path (& root) "typelisp.pkg")]
     [main-path : String
-      (compiler_load.compiler-load-join-root-path
-        (owned_view.compiler-owned-shared-view src-dir)
-        "main.tl")]
+      (compiler_load.compiler-load-join-root-path (& src-dir) "main.tl")]
     [core-path : String
-      (compiler_load.compiler-load-join-root-path
-        (owned_view.compiler-owned-shared-view src-dir)
-        "core.tl")]
+      (compiler_load.compiler-load-join-root-path (& src-dir) "core.tl")]
     [test-path : String
       (compiler_load.compiler-load-join-root-path
-        (owned_view.compiler-owned-shared-view test-dir)
+        (& test-dir)
         "imported_smoke.tl")]
     [second-test-path : String
       (compiler_load.compiler-load-join-root-path
-        (owned_view.compiler-owned-shared-view test-dir)
+        (& test-dir)
         "second_imported_smoke.tl")]
     (compiler_load.compiler-load-test-mkdir (& root))
     (compiler_load.compiler-load-test-mkdir (& src-dir))
@@ -888,23 +865,23 @@ end
     [cfg-source : String (selfhost-lint-package-dead-cfg-source)]
     [bin-decls : lint_driver.SelfhostLintDeadDecls
       (selfhost-lint-package-dead-code-fixture-decls
-        (owned_view.compiler-owned-shared-view source-a)
-        (owned_view.compiler-owned-shared-view source-b)
+        (& source-a)
+        (& source-b)
         (& compiler_load.CompilerPkgKind.CompilerPkgKindBin))]
     [lib-decls : lint_driver.SelfhostLintDeadDecls
       (selfhost-lint-package-dead-code-fixture-decls
-        (owned_view.compiler-owned-shared-view source-a)
-        (owned_view.compiler-owned-shared-view source-b)
+        (& source-a)
+        (& source-b)
         (& compiler_load.CompilerPkgKind.CompilerPkgKindLib))]
     [bin-count-a : i64
       (selfhost-lint-package-dead-count-for-source
         "pkg/a.tl"
-        (owned_view.compiler-owned-shared-view source-a)
+        (& source-a)
         bin-decls)]
     [bin-count-b : i64
       (selfhost-lint-package-dead-count-for-source
         "pkg/b.tl"
-        (owned_view.compiler-owned-shared-view source-b)
+        (& source-b)
         bin-decls)]
     [lib-count-a : i64
       (selfhost-lint-package-dead-count-for-source
@@ -964,7 +941,7 @@ end
     [platform-linux-count : i64
       (selfhost-lint-package-dead-count-for-source
         "pkg/platform_cfg.tl"
-        (owned_view.compiler-owned-string-place-shared-view platform-cfg-source)
+        (& platform-cfg-source)
         platform-linux-decls)]
     [platform-windows-count : i64
       (selfhost-lint-package-dead-count-for-source
@@ -1071,7 +1048,7 @@ end
     (begin
       (set! x 2)
       x)))"
-            (owned_view.compiler-owned-shared-view rule))
+            (& rule))
           1)
         50]
       [(!=
@@ -1083,7 +1060,7 @@ end
       (set! x (+ x 1))
       (set! x 2)
       x)))"
-            (owned_view.compiler-owned-shared-view rule))
+            (& rule))
           1)
         51]
       [(!=
@@ -1094,7 +1071,7 @@ end
     (begin
       (set! x (+ x 1))
       x)))"
-            (owned_view.compiler-owned-shared-view rule))
+            (& rule))
           0)
         52]
       [(!=
@@ -1108,7 +1085,7 @@ end
         unit)
       (set! x 3)
       x)))"
-            (owned_view.compiler-owned-shared-view rule))
+            (& rule))
           0)
         53]
       [(!=
@@ -1119,7 +1096,7 @@ end
     (begin
       (set! _x 2)
       _x)))"
-            (owned_view.compiler-owned-shared-view rule))
+            (& rule))
           0)
         54]
       [(!=
@@ -1131,7 +1108,7 @@ end
     (begin
       (set! x 2)
       x)))"
-            (owned_view.compiler-owned-shared-view rule))
+            (& rule))
           0)
         55]
       [(not
@@ -1153,14 +1130,14 @@ end
     (begin
       (set! (array-ref cur 0) 3)
       (array-ref cur 0))))"
-            (owned_view.compiler-owned-shared-view rule))
+            (& rule))
           1)
         60]
       [(!=
           (selfhost-lint-source-rule-count
             "(define (read-cell [cur : (Array i64 1)]) : i64
   (array-ref cur 0))"
-            (owned_view.compiler-owned-shared-view rule))
+            (& rule))
           1)
         61]
       [(!=
@@ -1171,7 +1148,7 @@ end
     (begin
       (set! (array-ref cur 0) 3)
       (array-ref cur 0))))"
-            (owned_view.compiler-owned-shared-view rule))
+            (& rule))
           1)
         62]
       [(!=
@@ -1182,7 +1159,7 @@ end
     (begin
       (set! (array-ref cur 0) 3)
       (array-ref cur 0))))"
-            (owned_view.compiler-owned-shared-view rule))
+            (& rule))
           1)
         63]
       [(!=
@@ -1191,7 +1168,7 @@ end
   (let
     [cur : (Array i64 2) (array 1 2)]
     (array-ref cur 1)))"
-            (owned_view.compiler-owned-shared-view rule))
+            (& rule))
           0)
         64]
       [(!=
@@ -1200,7 +1177,7 @@ end
   (let
     [cur : (__tl_dyn-array i64) (__tl_make-array i64 1)]
     (array-ref cur index)))"
-            (owned_view.compiler-owned-shared-view rule))
+            (& rule))
           0)
         65]
       [(!=
@@ -1211,7 +1188,7 @@ end
   (let
     [cur : (__tl_dyn-array i64) (__tl_make-array i64 1)]
     (use-array cur)))"
-            (owned_view.compiler-owned-shared-view rule))
+            (& rule))
           0)
         66]
       [(!=
@@ -1220,7 +1197,7 @@ end
   (let
     [cur : (Array String 1) (array \"x\")]
     (array-ref cur 0)))"
-            (owned_view.compiler-owned-shared-view rule))
+            (& rule))
           0)
         67]
       [(!=
@@ -1230,7 +1207,7 @@ end
     ;; lint-allow: single-element-array-cell
     [cur : (Array i64 1) (array 0)]
     (array-ref cur 0)))"
-            (owned_view.compiler-owned-shared-view rule))
+            (& rule))
           0)
         68]
       [(not
@@ -1254,7 +1231,7 @@ end
       (set! (array-ref items 1) b)
       (set! (array-ref items 2) c)
       items)))"
-            (owned_view.compiler-owned-shared-view rule))
+            (& rule))
           1)
         140]
       [(!=
@@ -1266,7 +1243,7 @@ end
       (set! (array-ref items 0) 4)
       (set! (array-ref items 1) 7)
       items)))"
-            (owned_view.compiler-owned-shared-view rule))
+            (& rule))
           1)
         141]
       [(!=
@@ -1278,7 +1255,7 @@ end
       (set! (array-ref items 0) 4)
       (set! (array-ref items 1) 7)
       (return items))))"
-            (owned_view.compiler-owned-shared-view rule))
+            (& rule))
           1)
         152]
       [(!=
@@ -1290,7 +1267,7 @@ end
       (set! (array-ref items 0) 4)
       (set! (array-ref items 1) 7)
       (set! result items))))"
-            (owned_view.compiler-owned-shared-view rule))
+            (& rule))
           1)
         153]
       [(!=
@@ -1302,7 +1279,7 @@ end
       (set! (array-ref items 0) first)
       (set! (array-ref items 1) second)
       items)))"
-            (owned_view.compiler-owned-shared-view rule))
+            (& rule))
           0)
         149]
       [(!=
@@ -1315,7 +1292,7 @@ end
       (array-ref items 0)
       (set! (array-ref items 1) 7)
       items)))"
-            (owned_view.compiler-owned-shared-view rule))
+            (& rule))
           0)
         142]
       [(!=
@@ -1327,7 +1304,7 @@ end
       (set! (array-ref items index) 4)
       (set! (array-ref items 1) 7)
       items)))"
-            (owned_view.compiler-owned-shared-view rule))
+            (& rule))
           0)
         143]
       [(!=
@@ -1340,7 +1317,7 @@ end
       (set! (array-ref items 0) 7)
       (set! (array-ref items 2) 9)
       items)))"
-            (owned_view.compiler-owned-shared-view rule))
+            (& rule))
           0)
         150]
       [(!=
@@ -1353,7 +1330,7 @@ end
       (set! (array-ref items 2) 7)
       (set! (array-ref items 1) 9)
       items)))"
-            (owned_view.compiler-owned-shared-view rule))
+            (& rule))
           0)
         151]
       [(!=
@@ -1364,7 +1341,7 @@ end
     (begin
       (set! (array-ref items 0) 4)
       items)))"
-            (owned_view.compiler-owned-shared-view rule))
+            (& rule))
           0)
         144]
       [(!=
@@ -1378,7 +1355,7 @@ end
       (consume items)
       (set! (array-ref items 1) 7)
       items)))"
-            (owned_view.compiler-owned-shared-view rule))
+            (& rule))
           0)
         145]
       [(!=
@@ -1391,13 +1368,12 @@ end
       (set! (array-ref items 0) 4)
       (set! (array-ref items 1) 7)
       items)))"
-            (owned_view.compiler-owned-shared-view rule))
+            (& rule))
           0)
         146]
       [(not
           (string.eq
-            (lint_core.lint-rule-message
-              (owned_view.compiler-owned-shared-view rule))
+            (lint_core.lint-rule-message (& rule))
             (lint_core.lint-rule-prefer-dynamic-array-literal-message)))
         147]
       [(not
@@ -1409,83 +1385,83 @@ end
 
 ;; Compatibility helper retained for the nested-if-ladder metadata shape.
 (define (selfhost-lint-reported-finding-ok?
-  [findings : lint_core.LintFindings]
+  [findings : (& findings lint_core.LintFindings)]
   [depth : i64]
   [message : String]) : bool
-  (match (lint_core_tests.lint-findings-get findings 0)
-    [(Some finding)
-      (let
-        [fspan : ast.AstSourceSpan finding.span]
-        (and
-          (= finding.depth depth)
-          (> (ast.ast-source-span-start-line fspan) 0)
-          (string.eq finding.rule-id (lint_core.lint-rule-nested-if-ladder-id))
-          (string.eq finding.message message)))]
-    [(No) false]))
+  (if (= findings.len 0)
+    false
+    (let
+      [finding : lint_core.LintFinding (lint_core.lint-findings-ref findings 0)]
+      [fspan : ast.AstSourceSpan finding.span]
+      (and
+        (= finding.depth depth)
+        (> (ast.ast-source-span-start-line fspan) 0)
+        (string.eq finding.rule-id (lint_core.lint-rule-nested-if-ladder-id))
+        (string.eq finding.message message)))))
 
 (define (selfhost-lint-nested-let-finding-ok?
-  [findings : lint_core.LintFindings]) : bool
-  (match (lint_core_tests.lint-findings-get findings 0)
-    [(Some finding)
-      (let
-        [fspan : ast.AstSourceSpan finding.span]
-        (and
-          (> (ast.ast-source-span-start-line fspan) 0)
-          (string.eq finding.rule-id (lint_core.lint-rule-nested-let-id))))]
-    [(No) false]))
+  [findings : (& findings lint_core.LintFindings)]) : bool
+  (if (= findings.len 0)
+    false
+    (let
+      [finding : lint_core.LintFinding (lint_core.lint-findings-ref findings 0)]
+      [fspan : ast.AstSourceSpan finding.span]
+      (and
+        (> (ast.ast-source-span-start-line fspan) 0)
+        (string.eq finding.rule-id (lint_core.lint-rule-nested-let-id))))))
 
 (define (selfhost-lint-return-path-finding-ok?
-  [findings : lint_core.LintFindings]) : bool
-  (match (lint_core_tests.lint-findings-get findings 0)
-    [(Some finding)
-      (let
-        [fspan : ast.AstSourceSpan finding.span]
-        (and
-          (= finding.depth 3)
-          (> (ast.ast-source-span-start-line fspan) 0)
-          (string.eq finding.rule-id (lint_core.lint-rule-return-path-chain-id))))]
-    [(No) false]))
+  [findings : (& findings lint_core.LintFindings)]) : bool
+  (if (= findings.len 0)
+    false
+    (let
+      [finding : lint_core.LintFinding (lint_core.lint-findings-ref findings 0)]
+      [fspan : ast.AstSourceSpan finding.span]
+      (and
+        (= finding.depth 3)
+        (> (ast.ast-source-span-start-line fspan) 0)
+        (string.eq finding.rule-id (lint_core.lint-rule-return-path-chain-id))))))
 
-(define (selfhost-lint-unit-if-finding-ok? [findings : lint_core.LintFindings]) : bool
-  (match (lint_core_tests.lint-findings-get findings 0)
-    [(Some finding)
-      (let
-        [fspan : ast.AstSourceSpan finding.span]
-        (and
-          (= finding.depth 1)
-          (> (ast.ast-source-span-start-line fspan) 0)
-          (string.eq finding.rule-id (lint_core.lint-rule-unit-if-guard-id))))]
-    [(No) false]))
+(define (selfhost-lint-unit-if-finding-ok?
+  [findings : (& findings lint_core.LintFindings)]) : bool
+  (if (= findings.len 0)
+    false
+    (let
+      [finding : lint_core.LintFinding (lint_core.lint-findings-ref findings 0)]
+      [fspan : ast.AstSourceSpan finding.span]
+      (and
+        (= finding.depth 1)
+        (> (ast.ast-source-span-start-line fspan) 0)
+        (string.eq finding.rule-id (lint_core.lint-rule-unit-if-guard-id))))))
 
 (define (selfhost-lint-cascading-and-or-finding-ok?
-  [findings : lint_core.LintFindings]
+  [findings : (& findings lint_core.LintFindings)]
   [message : String]) : bool
-  (match (lint_core_tests.lint-findings-get findings 0)
-    [(Some finding)
-      (let
-        [fspan : ast.AstSourceSpan finding.span]
-        (and
-          (= finding.depth 3)
-          (> (ast.ast-source-span-start-line fspan) 0)
-          (string.eq finding.rule-id (lint_core.lint-rule-cascading-and-or-id))
-          (string.eq finding.message message)))]
-    [(No) false]))
+  (if (= findings.len 0)
+    false
+    (let
+      [finding : lint_core.LintFinding (lint_core.lint-findings-ref findings 0)]
+      [fspan : ast.AstSourceSpan finding.span]
+      (and
+        (= finding.depth 3)
+        (> (ast.ast-source-span-start-line fspan) 0)
+        (string.eq finding.rule-id (lint_core.lint-rule-cascading-and-or-id))
+        (string.eq finding.message message)))))
 
 (define (selfhost-lint-transitional-core-macro-finding-ok?
-  [findings : lint_core.LintFindings]) : bool
-  (match (lint_core_tests.lint-findings-get
-    (owned_view.compiler-owned-shared-view findings)
-    0)
-    [(Some finding)
+  [findings : (& findings lint_core.LintFindings)]) : bool
+  (if (= findings.len 0)
+    false
+    (let
+      [finding : lint_core.LintFinding (lint_core.lint-findings-ref findings 0)]
       (and
-        (= (lint_core.lint-findings-count findings) 5)
+        (= findings.len 5)
         (string.eq
           finding.rule-id
           (lint_core.lint-rule-transitional-core-macro-qualifier-id))
         (string.eq
           finding.message
-          "transitional core macro qualifier: use when instead of core.when"))]
-    [(No) false]))
+          "transitional core macro qualifier: use when instead of core.when")))))
 
 (define (compiler-lint-driver-self-test) : i64
   (let
@@ -1606,10 +1582,7 @@ end
         (lint_svec.new))]
     (cond
       [(or
-          (!=
-            (lint_core.lint-findings-count
-              (owned_view.compiler-owned-shared-view reported))
-            1)
+          (!= reported.len 1)
           (not
             (selfhost-lint-reported-finding-ok?
               reported
@@ -1617,21 +1590,14 @@ end
               (lint_core.lint-rule-nested-if-ladder-value-message))))
         1]
       [(or
-          (!=
-            (lint_core.lint-findings-count
-              (owned_view.compiler-owned-shared-view guard-reported))
-            1)
+          (!= guard-reported.len 1)
           (not
             (selfhost-lint-reported-finding-ok?
               guard-reported
               3
               (lint_core.lint-rule-nested-if-ladder-guard-message))))
         70]
-      [(!=
-          (lint_core.lint-findings-count
-            (owned_view.compiler-owned-shared-view return-reported))
-          1)
-        9]
+      [(!= return-reported.len 1) 9]
       [(not (selfhost-lint-return-path-finding-ok? return-reported)) 10]
       [(!=
           (selfhost-lint-findings-rule-count
@@ -1639,54 +1605,30 @@ end
             (lint_core.lint-rule-nested-if-ladder-id))
           0)
         41]
-      [(!=
-          (lint_core.lint-findings-count
-            (owned_view.compiler-owned-shared-view unit-reported))
-          1)
-        12]
+      [(!= unit-reported.len 1) 12]
       [(not (selfhost-lint-unit-if-finding-ok? unit-reported)) 13]
-      [(!=
-          (lint_core.lint-findings-count
-            (owned_view.compiler-owned-shared-view unit-set-reported))
-          1)
-        16]
+      [(!= unit-set-reported.len 1) 16]
       [(not (selfhost-lint-unit-if-finding-ok? unit-set-reported)) 17]
       [(!= (lint_core.lint-findings-count two-reported) 2) 18]
-      [(!=
-          (lint_core.lint-findings-count
-            (owned_view.compiler-owned-shared-view cascading-and-reported))
-          1)
-        20]
+      [(!= cascading-and-reported.len 1) 20]
       [(not
           (selfhost-lint-cascading-and-or-finding-ok?
             cascading-and-reported
             "cascading and: prefer flat n-ary form (and a b c)"))
         21]
-      [(!=
-          (lint_core.lint-findings-count
-            (owned_view.compiler-owned-shared-view cascading-or-reported))
-          1)
-        22]
+      [(!= cascading-or-reported.len 1) 22]
       [(not
           (selfhost-lint-cascading-and-or-finding-ok?
             cascading-or-reported
             "cascading or: prefer flat n-ary form (or a b c)"))
         23]
-      [(!=
-          (lint_core.lint-findings-count
-            (owned_view.compiler-owned-shared-view cascading-core-and-reported))
-          1)
-        24]
+      [(!= cascading-core-and-reported.len 1) 24]
       [(not
           (selfhost-lint-cascading-and-or-finding-ok?
             cascading-core-and-reported
             "cascading and: prefer flat n-ary form (and a b c)"))
         25]
-      [(!=
-          (lint_core.lint-findings-count
-            (owned_view.compiler-owned-shared-view transitional-core-reported))
-          5)
-        37]
+      [(!= transitional-core-reported.len 5) 37]
       [(not
           (selfhost-lint-transitional-core-macro-finding-ok?
             transitional-core-reported))
@@ -1807,15 +1749,16 @@ end
         5]
       [(not
           (selfhost-lint-nested-let-finding-ok?
-            (selfhost-lint-source-with-roots
-              "lint_driver_self_test.tl"
-              "(define (main) : i64
+            (&
+              (selfhost-lint-source-with-roots
+                "lint_driver_self_test.tl"
+                "(define (main) : i64
   (let
     [a : i64 1]
     (let
       [b : i64 (+ a 1)]
       (+ a b))))"
-              (lint_svec.new))))
+                (lint_svec.new)))))
         9]
       [(!=
           (selfhost-lint-source-finding-count
@@ -1885,10 +1828,6 @@ end
       [(!= (lint_driver.selfhost-lint-enforce-exit false 1) 0) 8]
       [else 42])))
 
-(define (selfhost-lint-typed-unused-unsafe-error-shared-view) : String
-  (unsafe
-    (ptr-read (ptr-addr-of lint_driver.selfhost-lint-typed-error))))
-
 (define (selfhost-lint-unsafe-surface-cache-parse-count) : i64
   lint_driver.selfhost-lint-unsafe-surface-parse-count)
 
@@ -1907,8 +1846,8 @@ end
     lint_driver.selfhost-lint-unused-unsafe-surface-unused-count))
 
 (define (selfhost-lint-source-with-roots-and-all-options
-  [path : String]
-  [source : String]
+  [path : (& path str)]
+  [source : (& source str)]
   [stdlib-roots : lint_svec.Vec]
   [deprecated-string-concat : bool]
   [redundant-function-name : bool]
@@ -1921,7 +1860,7 @@ end
     [findings
       (lint_driver.selfhost-lint-source-with-roots-and-all-options-with-cfg
         path
-        (string.copy (& source))
+        (string.copy source)
         stdlib-roots
         (lint_driver.selfhost-lint-language-cfgs
           (& (lint_driver.selfhost-lint-default-invocation true)))
@@ -1937,14 +1876,14 @@ end
           (lint_core.clone-lint-finding (& (array-ref findings.slots i)))]
         (unless
           (lint_driver.selfhost-lint-suppressed?
-            (& source)
+            source
             (lint_core.clone-lint-finding (& finding)))
           (set! kept (lint_core.lint-findings-add finding kept)))))
     kept))
 
 (define (selfhost-lint-source-with-roots-and-staged-options
-  [path : String]
-  [source : String]
+  [path : (& path str)]
+  [source : (& source str)]
   [stdlib-roots : lint_svec.Vec]
   [deprecated-string-concat : bool]
   [redundant-function-name : bool]
@@ -1960,8 +1899,8 @@ end
     false))
 
 (define (selfhost-lint-source-with-roots-and-options
-  [path : String]
-  [source : String]
+  [path : (& path str)]
+  [source : (& source str)]
   [stdlib-roots : lint_svec.Vec]
   [deprecated-string-concat : bool]) : lint_core.LintFindings
   (selfhost-lint-source-with-roots-and-staged-options
@@ -1976,15 +1915,15 @@ end
 ;; unit only. Imports are linted when their own files are selected by the repo
 ;; lint gate, so a public driver does not duplicate every imported finding.
 (define (selfhost-lint-source-with-roots
-  [path : String]
-  [source : String]
+  [path : (& path str)]
+  [source : (& source str)]
   [stdlib-roots : lint_svec.Vec]) : lint_core.LintFindings
   (selfhost-lint-source-with-roots-and-options path source stdlib-roots false))
 
 (define (selfhost-lint-package-dead-count-for-source-from
-  [path : String]
+  [path : (& path str)]
   [source : (& source str)]
-  [items : lint_driver.SelfhostLintDeadDecls]
+  [items : (& items lint_driver.SelfhostLintDeadDecls)]
   [count : i64]) : i64
   (for [index
     (iterator.range 0 (lint_driver.selfhost-lint-dead-decls-count items))]
@@ -1993,7 +1932,7 @@ end
         (lint_driver.selfhost-lint-dead-decls-ref items index)]
       [next-count : i64
         (if (and
-          (string.eq decl.path path)
+          (string.eq (& decl.path) path)
           decl.reportable
           (not decl.root)
           (not
@@ -2008,13 +1947,10 @@ end
   count)
 
 (define (selfhost-lint-package-dead-count-for-source
-  [path : String]
-  [source : String]
+  [path : (& path str)]
+  [source : (& source str)]
   [items : (& items lint_driver.SelfhostLintDeadDecls)]) : i64
-  (let
-    [items : lint_driver.SelfhostLintDeadDecls
-      (owned_view.compiler-owned-reference-shared-view items)]
-    (selfhost-lint-package-dead-count-for-source-from path source items 0)))
+  (selfhost-lint-package-dead-count-for-source-from path source items 0))
 
 ;; Unreachable match arm fixtures (#9530): `St` carries a local `Src` payload.
 ;; Only one earlier arm alone can make an arm unreachable.
