@@ -112094,42 +112094,77 @@
         (& (ir.CompilerIrValue.Function payload-box.callee)))]
     [_ unit]))
 
-;; Set `looped[callee] = stamp` for each callee `blocks` calls inside a loop.
-(define (opt-cold-infer-mark!
+(define (opt-cold-mark!
   [index : (& index OptFunctionIndex)]
-  [looped : (&mut looped (__tl_dyn-array i64))]
-  [stamp : i64]
-  [name : i64]) : unit
+  [marks : (&mut marks (__tl_dyn-array i64))]
+  [name : i64]
+  [val : i64]) : unit
   (match (opt-function-index-slot index name)
-    [(Some slot) (set! (array-ref looped slot) stamp)]
+    [(Some v) (when (< (array-ref marks v) val) (set! (array-ref marks v) val))]
     [(None) unit]))
 
-(define (opt-cold-infer-mark-looped!
+;; Stamp `marks[v]` for direct callees of `slot` (`+ stamp 1` in loops, `stamp`
+;; in non-cold blocks). Returns 0 if no cold blocks, 2 if entry is cold, else 1.
+(define (opt-cold-stamp!
   [index : (& index OptFunctionIndex)]
-  [blocks : (& blocks ir.CompilerIrBlockList)]
-  [looped : (&mut looped (__tl_dyn-array i64))]
-  [stamp : i64]) : unit
-  (match blocks
-    [(Array seq)
-      (when
-        (>= seq.len 2)
-        (let
-          [depths : (__tl_dyn-array i64)
-            (reg.compiler-reg-function-loop-depths blocks)]
-          (for [i (iterator.range 0 (array-length (& depths)))]
+  [slot : i64]
+  [cc : (& cc opt_i64_i64_map.Map)]
+  [marks : (&mut marks (__tl_dyn-array i64))]
+  [stamp : i64]
+  [check-cold? : bool]) : i64
+  (match (opt-function-index-at-slot index slot)
+    [(Function _ _ _ _ blocks _ _)
+      (match (& blocks)
+        [(Array seq)
+          (when (= seq.len 0) (return 0))
+          (when (and (not check-cold?) (< seq.len 2)) (return 1))
+          (let
+            [mark : arena.ArenaMark (arena.mark)]
+            [cl : (__tl_dyn-array i64)
+              (if check-cold?
+                (ir.compiler-ir-cold-block-labels (& blocks) cc)
+                (__tl_make-array i64 0))]
+            [clen : i64 (array-length (& cl))]
+            [st : i64
+              (cond
+                [(not check-cold?) 1]
+                [(= clen 0) 0]
+                [(match (ir.compiler-ir-block-seq-borrow seq 0)
+                    [(Block e _) (= (array-ref cl 0) e)])
+                  2]
+                [else 1])]
             (when
-              (and (< i seq.len) (> (array-ref depths i) 0))
-              (match (ir.compiler-ir-block-seq-borrow seq i)
-                [(Block _ instrs)
-                  (for [k (iterator.range 0 instrs.len)]
-                    (match (ir.compiler-ir-instr-seq-borrow instrs k)
-                      [(or (Call _ name _ _) (TailCall name _ _))
-                        (opt-cold-infer-mark! index looped stamp name)]
-                      [(CallCAbiStoreResult payload)
-                        (opt-cold-infer-mark! index looped stamp payload.name)]
-                      [(SpmdCall payload)
-                        (opt-cold-infer-mark! index looped stamp payload.callee)]
-                      [_ unit]))])))))]))
+              (= st 1)
+              (let
+                [dp : (__tl_dyn-array i64)
+                  (reg.compiler-reg-function-loop-depths (& blocks))]
+                [dlen : i64 (array-length (& dp))]
+                [ci : i64 0]
+                (for [bi (iterator.range 0 seq.len)]
+                  (match (ir.compiler-ir-block-seq-borrow seq bi)
+                    [(Block lbl iseq)
+                      (let
+                        [c? : bool (and (< ci clen) (= (array-ref cl ci) lbl))]
+                        [l? : bool (and (< bi dlen) (> (array-ref dp bi) 0))]
+                        [val : i64
+                          (if l?
+                            (+ stamp 1)
+                            stamp)]
+                        (when c? (+= ci 1))
+                        (when
+                          (or l? (and check-cold? (not c?)))
+                          (for [k (iterator.range 0 iseq.len)]
+                            (match (ir.compiler-ir-instr-seq-borrow iseq k)
+                              [(or (Call _ n _ _) (TailCall n _ _))
+                                (opt-cold-mark! index marks n val)]
+                              [(CallCAbiStoreResult p)
+                                (opt-cold-mark! index marks p.name val)]
+                              [(SpmdCall p)
+                                (opt-cold-mark! index marks p.callee val)]
+                              [_ unit]))))]))))
+            (unsafe
+              (arena.rewind mark))
+            st)])]))
 
 (define (opt-cold-infer-index!
   [index : (&mut index OptFunctionIndex)]
@@ -112142,10 +112177,20 @@
     [pinned : (__tl_dyn-array bool) (__tl_make-array bool count)]
     [cold : (__tl_dyn-array bool) (__tl_make-array bool count)]
     [hot-callers : (__tl_dyn-array i64) (__tl_make-array i64 count)]
-    [looped : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+    [marks : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+    [released : (__tl_dyn-array bool) (__tl_make-array bool graph.targets.len)]
     [uses : ir.CompilerIrUseList (ir.compiler-ir-use-list-new)]
-    [work : opt_dense_i64_vec.Vec (opt_dense_i64_vec.new)]
+    [cc : opt_i64_i64_map.Map
+      (ir.compiler-ir-cold-callees-build
+        (& (ir.compiler-ir-function-seq-empty))
+        externs)]
+    [ac : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 0)]
+    [work : opt_dense_i64_vec.Vec (opt_dense_i64_vec.with-capacity count)]
     [next : i64 0]
+    [stamp : i64 1]
+    [seeds : i64 0]
+    [rstart : i64 0]
+    [wi : i64 0]
     (for [slot (iterator.range 0 count)]
       (match (opt-function-index-at-slot index slot)
         [(Function name _ _ _ blocks _ cold?)
@@ -112154,7 +112199,8 @@
             (when
               cold?
               (set! (array-ref cold slot) true)
-              (opt_dense_i64_vec.push-ref! (&mut work) slot))
+              (opt_dense_i64_vec.push-ref! (&mut work) slot)
+              (opt_i64_i64_map.insert-ref! (&mut cc) name 1))
             (when (string.eq text "main") (set! has-main? true))
             (when
               (or
@@ -112184,43 +112230,72 @@
             (match (opt-function-index-slot-id index name-id)
               [(Some slot) (set! (array-ref pinned slot) true)]
               [(None) unit]))]))
-    (for [at (iterator.range 0 (opt_dense_i64_vec.len (& graph.targets)))]
+    (for [at (iterator.range 0 graph.targets.len)]
       (+= (array-ref hot-callers (opt-callgraph-target graph at)) 1))
-    (let
-      [seeds : i64 (opt_dense_i64_vec.len (& work))]
-      ;; Each cold caller releases the callees it calls outside its loops.
-      (while (< next (opt_dense_i64_vec.len (& work)))
+    (set! seeds work.len)
+    ;; 2-round fixed point: cold-block exclusion, entry-abort seeds, cold worklist.
+    (for [round (iterator.range 0 2)]
+      (set! rstart work.len)
+      (set! wi 0)
+      (while (or (< wi count) (< next work.len))
         (let
-          [caller : i64 (array-ref work.slots next)]
-          [stamp : i64 (+ caller 1)]
-          (match (opt-function-index-at-slot index caller)
-            [(Function _ _ _ _ blocks _ _)
-              (opt-cold-infer-mark-looped! index (& blocks) (&mut looped) stamp)])
-          (+= next 1)
-          (for [at
-            (iterator.range
-              (opt-callgraph-row-start graph caller)
-              (opt-callgraph-row-end graph caller))]
+          [warm? : bool (< wi count)]
+          [u : i64
+            (if warm?
+              wi
+              (array-ref work.slots next))]
+          (if warm?
+            (+= wi 1)
+            (+= next 1))
+          (when
+            (or (not warm?) (not (array-ref cold u)))
             (let
-              [callee : i64 (opt-callgraph-target graph at)]
-              (when
-                (!= (array-ref looped callee) stamp)
-                (-= (array-ref hot-callers callee) 1)
+              [st : i64
+                (opt-cold-stamp! index u (& cc) (&mut marks) stamp warm?)]
+              (if (= st 1)
+                (for [at
+                  (iterator.range
+                    (opt-callgraph-row-start graph u)
+                    (opt-callgraph-row-end graph u))]
+                  (let
+                    [v : i64 (opt-callgraph-target graph at)]
+                    (when
+                      (and
+                        (not (array-ref released at))
+                        (if warm?
+                          (< (array-ref marks v) stamp)
+                          (!= (array-ref marks v) (+ stamp 1))))
+                      (set! (array-ref released at) true)
+                      (-= (array-ref hot-callers v) 1)
+                      (when
+                        (and
+                          (= (array-ref hot-callers v) 0)
+                          (not (array-ref cold v))
+                          (not (array-ref pinned v)))
+                        (set! (array-ref cold v) true)
+                        (opt_dense_i64_vec.push-ref! (&mut work) v)))))
                 (when
                   (and
-                    (= (array-ref hot-callers callee) 0)
-                    (not (array-ref cold callee))
-                    (not (array-ref pinned callee)))
-                  (set! (array-ref cold callee) true)
-                  (opt_dense_i64_vec.push-ref! (&mut work) callee)))))))
-      (for [at (iterator.range seeds (opt_dense_i64_vec.len (& work)))]
-        (let
-          [slot : i64 (array-ref work.slots at)]
-          (match (opt-function-index-at-slot index slot)
-            [(Function name params ret frame blocks abi _)
-              (set!
-                (array-ref index.values slot)
-                (Function name params ret frame blocks abi true))]))))))
+                    (= st 2)
+                    (not (array-ref pinned u))
+                    (= (opt-cold-stamp! index u (& ac) (&mut marks) 0 true) 2))
+                  (set! (array-ref cold u) true)
+                  (opt_dense_i64_vec.push-ref! (&mut work) u)
+                  (match (opt-function-index-at-slot index u)
+                    [(Function name _ _ _ _ _ _)
+                      (opt_i64_i64_map.insert-ref! (&mut ac) name 1)]))))
+            (+= stamp 2))))
+      (when (or (= round 1) (= work.len rstart)) (break))
+      (for [at (iterator.range rstart work.len)]
+        (match (opt-function-index-at-slot index (array-ref work.slots at))
+          [(Function name _ _ _ _ _ _)
+            (opt_i64_i64_map.insert-ref! (&mut cc) name 1)])))
+    (for [at (iterator.range seeds work.len)]
+      (match (opt-function-index-at-slot index (array-ref work.slots at))
+        [(Function name params ret frame blocks abi _)
+          (set!
+            (array-ref index.values (array-ref work.slots at))
+            (Function name params ret frame blocks abi true))]))))
 
 (define (opt-infer-cold-functions
   [globals : (& globals ir.CompilerIrGlobalSeq)]

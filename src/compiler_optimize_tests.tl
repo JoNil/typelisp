@@ -17387,6 +17387,124 @@
         (opt-cold-infer-test-cold? (& out) "plain")
         (not (opt-cold-infer-test-cold? (& out) "kernel"))))))
 
+;; Callees reached only from non-entry, non-looped cold/abort blocks inside a
+;; warm caller become cold (including transitive and round-2 callees), while
+;; callees also called warmly, address-taken, called in a cold-block loop, or
+;; called alongside a returning cold call in an entry block stay warm.
+(define (compiler-optimize-cold-infer-cold-block-ok?) : bool
+  (match (irt.program
+    "function @main(x=%0:i64) -> i64 vars 6 {
+     entry:
+       branch %0, warm_blk, abort_blk
+     warm_blk:
+       %1 = call shared() : i64
+       %2 = call warm_with_r2(%0) : i64
+       %3 = call cold_loop_caller(%0) : i64
+       %4 = call entry_cold_caller() : i64
+       %5 = mov fn@addr_in_cold : i64
+       return %1
+     abort_blk:
+       %1 = call cold_only() : i64
+       %2 = call shared() : i64
+       %3 = call addr_in_cold() : i64
+       %4 = call tl_oob_abort() : i64
+       return %4
+     }
+     function @cold_only() -> i64 vars 1 {
+     entry:
+       %0 = call cold_trans() : i64
+       return %0
+     }
+     function @cold_trans() -> i64 vars 0 {
+     entry:
+       return 1
+     }
+     function @warm_with_r2(x=%0:i64) -> i64 vars 3 {
+     entry:
+       branch %0, ok, r2_blk
+     ok:
+       %1 = call warm_leaf() : i64
+       return %1
+     r2_blk:
+       %1 = call round2_only() : i64
+       %2 = call abort_wrapper() : i64
+       return %2
+     }
+     function @round2_only() -> i64 vars 0 {
+     entry:
+       return 2
+     }
+     function @abort_wrapper() -> i64 vars 2 {
+     entry:
+       %0 = call abort_trans() : i64
+       %1 = call tl_oob_abort() : i64
+       return %1
+     }
+     function @abort_trans() -> i64 vars 0 {
+     entry:
+       return 8
+     }
+     function @shared() -> i64 vars 0 {
+     entry:
+       return 3
+     }
+     function @addr_in_cold() -> i64 vars 0 {
+     entry:
+       return 4
+     }
+     function @warm_leaf() -> i64 vars 0 {
+     entry:
+       return 5
+     }
+     function @cold_loop_caller(x=%0:i64) -> i64 vars 3 {
+     entry:
+       branch %0, loop_cold, ok
+     loop_cold:
+       %1 = call loop_in_cold() : i64
+       %2 = call seed_cold() : i64
+       branch %0, loop_cold, ok
+     ok:
+       return 0
+     }
+     function @loop_in_cold() -> i64 vars 0 {
+     entry:
+       return 6
+     }
+     function @entry_cold_caller() -> i64 vars 2 {
+     entry:
+       %0 = call entry_sibling() : i64
+       %1 = call seed_cold() : i64
+       return %0
+     }
+     function @entry_sibling() -> i64 vars 0 {
+     entry:
+       return 7
+     }
+     function @seed_cold() -> i64 vars 0 cold {
+     entry:
+       return 0
+     }")
+    [(Program globals functions externs _)
+      (let
+        [out : ir.CompilerIrFunctionSeq
+          (opt.opt-infer-cold-functions (& globals) (& externs) functions)]
+        (and
+          (opt-cold-infer-test-cold? (& out) "cold_only")
+          (opt-cold-infer-test-cold? (& out) "cold_trans")
+          (opt-cold-infer-test-cold? (& out) "abort_wrapper")
+          (opt-cold-infer-test-cold? (& out) "abort_trans")
+          (opt-cold-infer-test-cold? (& out) "round2_only")
+          (opt-cold-infer-test-cold? (& out) "seed_cold")
+          (not (opt-cold-infer-test-cold? (& out) "main"))
+          (not (opt-cold-infer-test-cold? (& out) "shared"))
+          (not (opt-cold-infer-test-cold? (& out) "addr_in_cold"))
+          (not (opt-cold-infer-test-cold? (& out) "warm_with_r2"))
+          (not (opt-cold-infer-test-cold? (& out) "warm_leaf"))
+          (not (opt-cold-infer-test-cold? (& out) "cold_loop_caller"))
+          (not (opt-cold-infer-test-cold? (& out) "loop_in_cold"))
+          (not (opt-cold-infer-test-cold? (& out) "entry_cold_caller"))
+          (not (opt-cold-infer-test-cold? (& out) "entry_sibling"))))]))
+
 (define (compiler-optimize-callgraph-self-test) : i64
   (cond
     [(not (compiler-optimize-callgraph-acyclic-ok?)) 1]
@@ -17395,7 +17513,15 @@
     [(not (compiler-optimize-cold-infer-ok?)) 4]
     [(not (compiler-optimize-cold-infer-spmd-ok?)) 5]
     [(not (compiler-optimize-cold-infer-inline-ok?)) 6]
+    [(not (compiler-optimize-cold-infer-cold-block-ok?)) 7]
     [else 42]))
+
+(test
+  c372-cold-infer-cold-block-exclusion
+  (test.assert-i64-eq
+    (compiler-optimize-callgraph-self-test)
+    42
+    "compiler-optimize-callgraph-self-test"))
 
 (define (opt-inline-frame-params) : ir.CompilerIrParamSeq
   (irt.params "left=%0:i64, right=%1:i64"))
