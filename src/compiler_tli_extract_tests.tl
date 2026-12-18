@@ -65,7 +65,7 @@
 (define (reads-errno) : i64 errno-slot)
 ")
 
-(define (extract-fixture-bundle [source : String]) : tli.TliBundle
+(define (extract-fixture-bundle-flags [source : String] [flags : i64]) : tli.TliBundle
   (api.compiler-typecheck-reset-load-session!)
   (let
     [cfgs : sym_i64_env.SymI64Env (api.typecheck-compiler-source-language-cfgs)]
@@ -88,7 +88,7 @@
               cfgs
               (tc.tc-prefix-default-cache-scope))
             (& sources)
-            tli.tli-is-stdlib-bundle
+            flags
             "test"
             "x86_64-unknown-linux-gnu")
             [(Ok bundle) bundle]
@@ -107,12 +107,18 @@
         decoded]
       [(Err failure) (io.panic failure.message)])))
 
-(define (extract-fixture-module [source : String]) : tli.TliModuleRecord
+(define (extract-fixture-bundle [source : String]) : tli.TliBundle
+  (extract-fixture-bundle-flags source tli.tli-is-stdlib-bundle))
+
+(define (extract-fixture-module-flags [source : String] [flags : i64]) : tli.TliModuleRecord
   (let
-    [decoded : tli.TliBundle (extract-fixture-bundle source)]
+    [decoded : tli.TliBundle (extract-fixture-bundle-flags source flags)]
     [live : (__tl_dyn-array bool) (__tl_make-array true)]
     (test.assert-i64-eq (array-length decoded.modules) 1 "one requested module")
     (tuple-ref (__tl_array-take! decoded.modules live 0) 1)))
+
+(define (extract-fixture-module [source : String]) : tli.TliModuleRecord
+  (extract-fixture-module-flags source tli.tli-is-stdlib-bundle))
 
 (define (extract-assert-impure
   [row : (& row tli.TliModuleRecord)]
@@ -1182,7 +1188,31 @@
     (unsafe (raw-spawn (ptr-cast (ptr-addr-of child) : (Ptr (-> i64 i64)))))))
 (define (id-cb [f : (-> unit)]) : (-> unit) f)
 ")]
-    (extract-assert-arena-mask (& extern-ptr-row) "id-cb" 0)))
+    (extract-assert-arena-mask (& extern-ptr-row) "id-cb" 0))
+  (let
+    [indirect-assumed : tli.TliModuleRecord
+      (extract-fixture-module-flags
+        "(module fixture)
+(defstruct Slot (f (-> i64 unit)))
+(define (noop1 [x : i64]) : unit unit)
+(define gslot : Slot (Slot noop1))
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (call-s [s : Slot]) : unit (s.f 3))
+(define (run-slot [s : Slot]) : unit (with-arena z (call-s s)))
+(define (run-lam [s : Slot]) : unit (scoped (lambda () : unit (s.f 3))))
+(define (reg-slot [s : Slot]) : unit (set! gslot s))
+(define (fire) : unit (scoped (lambda () : unit (gslot.f 3))))
+"
+        0)]
+    (extract-assert-arena-mask (& indirect-assumed) "run-slot" 1)
+    (extract-assert-arena-mask (& indirect-assumed) "run-lam" 1)
+    (extract-assert-arena-mask (& indirect-assumed) "reg-slot" 1)
+    (test.assert-true
+      (>= indirect-assumed.assumed-call-set 0)
+      "indirect helper/lambda arena calls export arena_assumed")
+    (test.assert-true
+      (> (array-length indirect-assumed.arena-call-types) 0)
+      "indirect helper/lambda arena calls export arena_call_types")))
 
 (test
   tli-cleanup-symbols-use-defining-module

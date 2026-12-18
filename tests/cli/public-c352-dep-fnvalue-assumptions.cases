@@ -492,11 +492,11 @@ stderr contains error[E0205]: typecheck: cannot pass `mine` to `reg`: the functi
 step field
 run build --manifest-path "{{dir}}/field/typelisp.pkg" --target {{host-target}}
 exit 1
-stderr contains error[E0205]: typecheck: `mine` may store an allocation where it would outlive an arena, and a package dependency calls function values of its type inside an arena of its own
+stderr contains error[E0205]: typecheck: cannot pass `<indirect call/lambda>` to `runh`: the function may be called inside an arena scope
 step field-src
 run build --manifest-path "{{dir}}/field/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
 exit 1
-stderr contains error[E0205]: typecheck: `mine` may store an allocation where it would outlive an arena, and a package dependency calls function values of its type inside an arena of its own
+stderr contains error[E0205]: typecheck: cannot pass `<indirect call/lambda>` to `runh`: the function may be called inside an arena scope
 step lambda
 run build --manifest-path "{{dir}}/lambda/typelisp.pkg" --target {{host-target}}
 exit 1

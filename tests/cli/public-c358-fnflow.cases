@@ -993,6 +993,128 @@ end-file
 file spmd-compact-loop-set/main.tl
 (define (main) : i64 (let [_ (L.run keep)] (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99))))
 end-file
+file r2-slot-helper/lib.tl
+(defstruct Slot (f (-> i64 unit)))
+(define (call-s [s : Slot]) : unit (s.f 3))
+(define (run-slot [s : Slot]) : unit (with-arena z (call-s s)))
+end-file
+file r2-slot-helper/main.tl
+(define (main) : i64 (L.run-slot (L.Slot keep1)) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file r2-slot-lambda/lib.tl
+(defstruct Slot (f (-> i64 unit)))
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (run-slot [s : Slot]) : unit (scoped (lambda () : unit (s.f 3))))
+end-file
+file r2-slot-lambda/main.tl
+(define (main) : i64 (L.run-slot (L.Slot keep1)) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file r2-tup-lambda/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (run-tup [t : (Tuple (-> i64 unit) i64)]) : unit (scoped (lambda () : unit ((tuple-ref t 0) 3))))
+end-file
+file r2-tup-lambda/main.tl
+(define (main) : i64 (L.run-tup (tuple keep1 1)) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file r2-slot-stored/lib.tl
+(defstruct Slot (f (-> i64 unit)))
+(define (noop1 [x : i64]) : unit unit)
+(define gslot : Slot (Slot noop1))
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (reg-slot [s : Slot]) : unit (set! gslot s))
+(define (fire) : unit (scoped (lambda () : unit (gslot.f 3))))
+end-file
+file r2-slot-stored/main.tl
+(define (main) : i64 (L.reg-slot (L.Slot keep1)) (L.fire) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file r2-nested-enum/lib.tl
+(defstruct Slot (f (-> i64 unit)))
+(defenum CbOpt (Empty) (Hold Slot))
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (run-opt [o : CbOpt]) : unit (match o [(Empty) unit] [(Hold s) (scoped (lambda () : unit (s.f 3)))]))
+end-file
+file r2-nested-enum/main.tl
+(define (main) : i64 (L.run-opt (L.CbOpt.Hold (L.Slot keep1))) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file r2-nested-arr/lib.tl
+(defstruct Slot (f (-> i64 unit)))
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (run-arr [a : (Array Slot 1)]) : unit (scoped (lambda () : unit ((array-ref a 0).f 3))))
+end-file
+file r2-nested-arr/main.tl
+(define (main) : i64 (L.run-arr (array (L.Slot keep1))) 0)
+end-file
+file r2-nested-box/lib.tl
+(defstruct Slot (f (-> i64 unit)))
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (run-box [b : (Box Slot)]) : unit (let [s (deref b)] (scoped (lambda () : unit (s.f 3)))))
+end-file
+file r2-nested-box/main.tl
+(define (main) : i64 (L.run-box (box (L.Slot keep1))) 0)
+end-file
+file r2-nested-ref/lib.tl
+(defstruct Slot (f (-> i64 unit)))
+(define (call-r [r : (& Slot)]) : unit ((deref r).f 3))
+(define (run-ref [r : (& Slot)]) : unit (with-arena z (call-r r)))
+end-file
+file r2-nested-ref/main.tl
+(define (main) : i64 (L.run-ref (& (L.Slot keep1))) 0)
+end-file
+file r2-ret-container/lib.tl
+(defstruct Slot (f (-> i64 unit)))
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (wrap-slot [s : Slot]) : Slot s)
+(define (run-slot [s : Slot]) : unit (scoped (lambda () : unit (s.f 3))))
+end-file
+file r2-ret-container/main.tl
+(define (main) : i64 (let [s (L.wrap-slot (L.Slot keep1))] (L.run-slot s) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99))))
+end-file
+file r2-with-mut-slot/lib.tl
+(defstruct Slot (f (-> i64 unit)))
+(define (noop1 [x : i64]) : unit unit)
+(define (run-slot [s : Slot]) : unit (with-arena z (s.f 3)))
+end-file
+file r2-with-mut-slot/main.tl
+(define (main) : i64 (with ([s (L.Slot L.noop1) L.run-slot]) (set! s.f keep1) 0))
+end-file
+file r2-rec-slot/lib.tl
+(defstruct RecSlot (f (-> i64 unit)) (next (Box RecSlot)))
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (run-rec [r : (& RecSlot)]) : unit (scoped (lambda () : unit ((deref r).f 3))))
+end-file
+file r2-rec-slot/main.tl
+(define (main) : i64 (let [r : (Box L.RecSlot) (unsafe (box (L.RecSlot keep1 (int->ptr (cast 0 : u64) : (Box L.RecSlot)))))] (L.run-rec (& (deref r))) 0))
+end-file
+file r2-cleanup-slot/lib.tl
+(defstruct Slot (f (-> i64 unit)))
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (run-slot [s : Slot]) : unit (scoped (lambda () : unit (s.f 3))))
+(defstruct SlotGuard (:cleanup close-sg) (s Slot (:cleanup run-slot)))
+(define (peek [g : (& SlotGuard)]) : i64 0)
+end-file
+file r2-cleanup-slot/main.tl
+(define (main) : i64 (L.peek (& (L.SlotGuard (L.Slot keep1)))))
+end-file
+file r2-safe-slot/lib.tl
+(defstruct Slot (f (-> i64 unit)))
+(define (noop1 [x : i64]) : unit unit)
+(define gslot : Slot (Slot noop1))
+(define (call-s [s : Slot]) : unit (s.f 3))
+(define (reg-slot [s : Slot]) : unit (set! gslot s))
+(define (fire-out) : unit (gslot.f 3))
+end-file
+file r2-safe-slot/main.tl
+(define (main) : i64 (L.call-s (L.Slot keep1)) (L.reg-slot (L.Slot keep1)) (L.fire-out) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file r2-safe-slot-noop/lib.tl
+(defstruct Slot (f (-> i64 unit)))
+(define (noop1 [x : i64]) : unit unit)
+(define (call-s [s : Slot]) : unit (s.f 3))
+(define (run-slot [s : Slot]) : unit (with-arena z (call-s s)))
+end-file
+file r2-safe-slot-noop/main.tl
+(define (main) : i64 (L.run-slot (L.Slot L.noop1)) (keep1 1) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
 
 step direct
 sh sh "{{dir}}/mk.sh" "{{dir}}" direct
@@ -2259,3 +2381,179 @@ step spmd-compact-loop-set-one
 run build "{{dir}}/spmd-compact-loop-set/one.tl" --target {{host-target}}
 exit 1
 stderr contains error[E0205]
+step r2-slot-helper
+sh sh "{{dir}}/mk.sh" "{{dir}}" r2-slot-helper
+run build --manifest-path "{{dir}}/r2-slot-helper/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step r2-slot-helper-src
+run build --manifest-path "{{dir}}/r2-slot-helper/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step r2-slot-helper-one
+run build "{{dir}}/r2-slot-helper/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step r2-slot-lambda
+sh sh "{{dir}}/mk.sh" "{{dir}}" r2-slot-lambda
+run build --manifest-path "{{dir}}/r2-slot-lambda/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step r2-slot-lambda-src
+run build --manifest-path "{{dir}}/r2-slot-lambda/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step r2-slot-lambda-one
+run build "{{dir}}/r2-slot-lambda/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step r2-tup-lambda
+sh sh "{{dir}}/mk.sh" "{{dir}}" r2-tup-lambda
+run build --manifest-path "{{dir}}/r2-tup-lambda/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step r2-tup-lambda-src
+run build --manifest-path "{{dir}}/r2-tup-lambda/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step r2-tup-lambda-one
+run build "{{dir}}/r2-tup-lambda/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step r2-slot-stored
+sh sh "{{dir}}/mk.sh" "{{dir}}" r2-slot-stored
+run build --manifest-path "{{dir}}/r2-slot-stored/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step r2-slot-stored-src
+run build --manifest-path "{{dir}}/r2-slot-stored/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step r2-slot-stored-one
+run build "{{dir}}/r2-slot-stored/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step r2-nested-enum
+sh sh "{{dir}}/mk.sh" "{{dir}}" r2-nested-enum
+run build --manifest-path "{{dir}}/r2-nested-enum/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step r2-nested-enum-src
+run build --manifest-path "{{dir}}/r2-nested-enum/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step r2-nested-enum-one
+run build "{{dir}}/r2-nested-enum/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step r2-nested-arr
+sh sh "{{dir}}/mk.sh" "{{dir}}" r2-nested-arr
+run build --manifest-path "{{dir}}/r2-nested-arr/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step r2-nested-arr-src
+run build --manifest-path "{{dir}}/r2-nested-arr/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step r2-nested-arr-one
+run build "{{dir}}/r2-nested-arr/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step r2-nested-box
+sh sh "{{dir}}/mk.sh" "{{dir}}" r2-nested-box
+run build --manifest-path "{{dir}}/r2-nested-box/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step r2-nested-box-src
+run build --manifest-path "{{dir}}/r2-nested-box/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step r2-nested-box-one
+run build "{{dir}}/r2-nested-box/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step r2-nested-ref
+sh sh "{{dir}}/mk.sh" "{{dir}}" r2-nested-ref
+run build --manifest-path "{{dir}}/r2-nested-ref/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step r2-nested-ref-src
+run build --manifest-path "{{dir}}/r2-nested-ref/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step r2-nested-ref-one
+run build "{{dir}}/r2-nested-ref/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step r2-ret-container
+sh sh "{{dir}}/mk.sh" "{{dir}}" r2-ret-container
+run build --manifest-path "{{dir}}/r2-ret-container/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step r2-ret-container-src
+run build --manifest-path "{{dir}}/r2-ret-container/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step r2-ret-container-one
+run build "{{dir}}/r2-ret-container/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step r2-with-mut-slot
+sh sh "{{dir}}/mk.sh" "{{dir}}" r2-with-mut-slot
+run build --manifest-path "{{dir}}/r2-with-mut-slot/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step r2-with-mut-slot-src
+run build --manifest-path "{{dir}}/r2-with-mut-slot/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step r2-with-mut-slot-one
+run build "{{dir}}/r2-with-mut-slot/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step r2-rec-slot
+sh sh "{{dir}}/mk.sh" "{{dir}}" r2-rec-slot
+run build --manifest-path "{{dir}}/r2-rec-slot/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step r2-rec-slot-src
+run build --manifest-path "{{dir}}/r2-rec-slot/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step r2-rec-slot-one
+run build "{{dir}}/r2-rec-slot/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step r2-cleanup-slot
+sh sh "{{dir}}/mk.sh" "{{dir}}" r2-cleanup-slot
+run build --manifest-path "{{dir}}/r2-cleanup-slot/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step r2-cleanup-slot-src
+run build --manifest-path "{{dir}}/r2-cleanup-slot/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step r2-cleanup-slot-one
+run build "{{dir}}/r2-cleanup-slot/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step r2-safe-slot
+sh sh "{{dir}}/mk.sh" "{{dir}}" r2-safe-slot
+run run --manifest-path "{{dir}}/r2-safe-slot/app/typelisp.pkg" --target {{host-target}}
+exit 3
+step r2-safe-slot-src
+run run --manifest-path "{{dir}}/r2-safe-slot/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 3
+step r2-safe-slot-one
+run run "{{dir}}/r2-safe-slot/one.tl" --target {{host-target}}
+exit 3
+step r2-safe-slot-noop
+sh sh "{{dir}}/mk.sh" "{{dir}}" r2-safe-slot-noop
+run run --manifest-path "{{dir}}/r2-safe-slot-noop/app/typelisp.pkg" --target {{host-target}}
+exit 3
+step r2-safe-slot-noop-src
+run run --manifest-path "{{dir}}/r2-safe-slot-noop/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 3
+step r2-safe-slot-noop-one
+run run "{{dir}}/r2-safe-slot-noop/one.tl" --target {{host-target}}
+exit 3
