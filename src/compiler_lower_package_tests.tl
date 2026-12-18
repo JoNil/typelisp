@@ -47,20 +47,17 @@
           (let
             [name-text : String (ir.compiler-ir-symbol-text name)]
             (if (or
+              (lower.lower-string-prefix-at? (& name-text) "__tl_spmd_pkg_" 0)
               (lower.lower-string-prefix-at?
-                (ir.compiler-ir-global-shared-view name-text)
-                "__tl_spmd_pkg_"
-                0)
-              (lower.lower-string-prefix-at?
-                (ir.compiler-ir-global-shared-view name-text)
+                (& name-text)
                 "__tl_spmd_ret_uniform___tl_spmd_pkg_"
                 0)
               (lower.lower-string-prefix-at?
-                (ir.compiler-ir-global-shared-view name-text)
+                (& name-text)
                 "__tl_spmd_ret_varying___tl_spmd_pkg_"
                 0)
               (lower.lower-string-prefix-at?
-                name-text
+                (& name-text)
                 "__tl_spmd_ret_mask___tl_spmd_pkg_"
                 0))
               (+= count 1)

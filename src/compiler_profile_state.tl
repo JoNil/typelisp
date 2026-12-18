@@ -78,10 +78,6 @@
     ;; Ordinary builds carry only the `--profile-allocations` session word.
     (allocation-profile i64)))
 
-(defmacro (compiler-profile-state-shared-view [place : Expr]) : Expr
-  `(unsafe
-    (ptr-read (ptr-addr-of ,place))))
-
 (defmacro (compiler-profile-state-storage-field [state : Expr] [field : Expr]) : Expr
   `(let
     [storage (compiler-profile-state-storage ,state)]
@@ -261,11 +257,19 @@
 
 (cfg
   (any compile-profile test)
+  (define (compiler-profile-metrics-add-ref!
+    [metrics : (&mut CompilerProfileMetrics)]
+    [metric : i64]
+    [value : i64]) : unit
+    (+= (array-ref metrics.values metric) value)))
+
+(cfg
+  (any compile-profile test)
   (define (compiler-profile-metrics-add!
     [metrics : CompilerProfileMetrics]
     [metric : i64]
     [value : i64]) : unit
-    (+= (array-ref metrics.values metric) value)))
+    (compiler-profile-metrics-add-ref! (&mut metrics) metric value)))
 
 (cfg
   (any compile-profile test)

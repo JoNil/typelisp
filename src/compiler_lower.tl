@@ -2,6 +2,7 @@
 ;;
 ;; The lowerer accepts the checked program and builds a deterministic
 ;; CompilerIrProgram.
+(import stdlib.comptime)
 (import stdlib.iterator)
 (import stdlib.dense_list)
 (import compiler_abort as abort)
@@ -346,25 +347,6 @@
   ;; process-global current-state selector.
   (owner-address i64))
 
-(defmacro (lower-global-shared-view [place : Expr]) : Expr
-  `(unsafe
-    (ptr-read (ptr-addr-of ,place))))
-
-(defmacro (lower-global-array-element-shared-view [items : Expr] [index : Expr]) : Expr
-  `(unsafe
-    (ptr-read (ptr-offset (__tl_array-data ,items) ,index))))
-
-(defmacro (lower-box-shared-view [value : Expr]) : Expr
-  `(owned_view.compiler-owned-box-shared-view ,value))
-
-(defmacro (lower-box-field-shared-view [value : Expr] [field : Expr]) : Expr
-  `(owned_view.compiler-owned-box-field-shared-view ,value ,field))
-
-(defmacro (lower-boxed-box-field-shared-view [value : Expr] [field : Expr]) : Expr
-  `(let
-    [field-box (lower-box-field-shared-view ,value ,field)]
-    (lower-box-shared-view field-box)))
-
 (defenum LowerSpmdPackageSymbolRegistration
   (:must-use)
   (New)
@@ -434,9 +416,10 @@
   (Ok LowerModuleLocalView)
   (Err String))
 
-(defenum LowerMaybeModuleLocalView
-  (No)
-  (Some LowerModuleLocalView))
+(defenum ResultLowerModuleLocalViewSlot
+  (:must-use)
+  (Ok i64)
+  (Err String))
 
 (defstruct LowerModuleLocalViewStore
   (modules lower_i64_i64_map.Map)
@@ -469,6 +452,11 @@
   (No)
   (Some String))
 
+(defenum LowerVariantArmSlot
+  (:must-use)
+  (Slot i64)
+  (FieldsErr String))
+
 (defenum LowerVariantArmResolution
   (:must-use)
   (Missing String)
@@ -480,7 +468,7 @@
 ;; build fresh arrays so every substitution value stays independent.
 (defstruct LowerSpmdInlineSubst
   (names (__tl_dyn-array i64))
-  (values (__tl_dyn-array ast.AstExpr))
+  (values (__tl_dyn-array i64))
   (len i64))
 
 ;; Reachability keys dense slots; used types: 32 KiB bitset + structural fallback.
@@ -1503,6 +1491,10 @@
 (defenum LowerPrunedProgramWithPlan
   (Program ast.AstProgram ast.AstDeclPathList LowerDeclKeepPlan))
 
+(defenum LowerPrunedModeResult
+  (Filtered ast.AstProgram ast.AstDeclPathList LowerDeclKeepPlan)
+  (KeepAll LowerDeclKeepPlan))
+
 (defenum LowerFilteredReachableWithPlan
   (Filtered ast.AstDeclList ast.AstDeclPathList LowerDeclKeepPlan))
 
@@ -1850,16 +1842,20 @@
     0
     -1))
 
-(define (lower-state-spmd-sites [state : LowerState]) : (Box LowerSpmdSites)
+(define (lower-state-take-spmd-sites! [state : LowerState]) : (Box
+    LowerSpmdSites)
   (let
     [data : (Box LowerStateData) (lower-state-box state)]
-    (match (lower-box-field-shared-view data spmd-sites)
-      [(Some sites) sites]
-      [(No)
-        (let
-          [sites : (Box LowerSpmdSites) (box (lower-spmd-sites-empty))]
-          (__tl-project-set-field (__tl-box-place data) spmd-sites (Some sites))
-          (lower-state-spmd-sites state))])))
+    (match (replace! (deref data).spmd-sites (No))
+      [(Some sites-box) sites-box]
+      [(No) (box (lower-spmd-sites-empty))])))
+
+(define (lower-state-put-spmd-sites!
+  [state : LowerState]
+  [sites-box : (Box LowerSpmdSites)]) : unit
+  (let
+    [data : (Box LowerStateData) (lower-state-box state)]
+    (__tl-project-set-field (__tl-box-place data) spmd-sites (Some sites-box))))
 
 (define (lower-spmd-backend [mode : CompilerLowerMode]) : ir.CompilerSpmdBackend
   (match (lower-mode-simd mode)
@@ -1885,7 +1881,7 @@
   [origin : LowerSpmdOrigin]
   [frames : (& frames ir.CompilerSpmdMacroFrameList)]) : i64
   (let
-    [sites-box : (Box LowerSpmdSites) (lower-state-spmd-sites state)]
+    [sites-box : (Box LowerSpmdSites) (lower-state-take-spmd-sites! state)]
     [sites : (&mut sites-box LowerSpmdSites) (&mut (__tl-box-place sites-box))]
     [ordinal : i64 sites.items.len]
     [key : String (lower-spmd-source-key ctx expr)]
@@ -1931,6 +1927,7 @@
         (set! (array-ref sites.items.slots previous).next-source ordinal)
         (set! (array-ref sites.items.slots head).source-tail ordinal))
       (lower_spmd_key_map.insert-ref! (&mut sites.by-source) key ordinal))
+    (lower-state-put-spmd-sites! state sites-box)
     ordinal))
 
 ;; Captured syntax can reuse one AST node in several source positions. The
@@ -2142,7 +2139,7 @@
     (when
       (> next-parent parent)
       (let
-        [sites-box : (Box LowerSpmdSites) (lower-state-spmd-sites state)]
+        [sites-box : (Box LowerSpmdSites) (lower-state-take-spmd-sites! state)]
         [sites : (&mut sites-box LowerSpmdSites)
           (&mut (__tl-box-place sites-box))]
         [item : LowerSpmdSite
@@ -2151,7 +2148,8 @@
             next-parent
             (lower-spmd-site-fallback))]
         (set! item.subtree-end sites.items.len)
-        (set! (array-ref sites.items.slots next-parent) item)))))
+        (set! (array-ref sites.items.slots next-parent) item)
+        (lower-state-put-spmd-sites! state sites-box)))))
 
 (define (lower-spmd-enumerate-function!
   [ctx : tc_core.TcContext]
@@ -2179,7 +2177,7 @@
   [reason : ir.CompilerSpmdReason]
   [lanes : i64]) : unit
   (let
-    [sites-box : (Box LowerSpmdSites) (lower-state-spmd-sites state)]
+    [sites-box : (Box LowerSpmdSites) (lower-state-take-spmd-sites! state)]
     [sites : (&mut sites-box LowerSpmdSites) (&mut (__tl-box-place sites-box))]
     (when
       (>= sites.active 0)
@@ -2211,7 +2209,8 @@
               (ScalarBackendSelected)
               reason))
           (set! item.decision.lanes lanes)
-          (set! (array-ref sites.items.slots sites.active) item))))))
+          (set! (array-ref sites.items.slots sites.active) item))))
+    (lower-state-put-spmd-sites! state sites-box)))
 
 (define (lower-spmd-site-fallback) : LowerSpmdSite
   (let
@@ -2238,13 +2237,11 @@
         0
         0))))
 
-(define (lower-spmd-finish-site!
-  [state : LowerState]
+(define (lower-spmd-finish-site-in!
+  [sites : (&mut sites LowerSpmdSites)]
   [site : i64]
   [failed : bool]) : unit
   (let
-    [sites-box : (Box LowerSpmdSites) (lower-state-spmd-sites state)]
-    [sites : (&mut sites-box LowerSpmdSites) (&mut (__tl-box-place sites-box))]
     [item : LowerSpmdSite
       (lower-spmd-site-list-get (& sites.items) site (lower-spmd-site-fallback))]
     (when
@@ -2280,7 +2277,7 @@
                 (set! child.decision.reason item.decision.reason)
                 (set! child.decision.lanes item.decision.lanes)
                 (set! (array-ref sites.items.slots index) child)
-                (lower-spmd-finish-site! state index failed)]
+                (lower-spmd-finish-site-in! sites index failed)]
               [_ unit]))
           (set!
             index
@@ -2288,82 +2285,106 @@
               child.subtree-end
               (+ index 1))))))))
 
-(define (lower-spmd-publish-spans [state : LowerState]) : ir.CompilerSourceSpans
+(define (lower-spmd-finish-site!
+  [state : LowerState]
+  [site : i64]
+  [failed : bool]) : unit
+  (let
+    [sites-box : (Box LowerSpmdSites) (lower-state-take-spmd-sites! state)]
+    (lower-spmd-finish-site-in! (&mut (__tl-box-place sites-box)) site failed)
+    (lower-state-put-spmd-sites! state sites-box)))
+
+(define (lower-spmd-publish-spans! [state : LowerState]) : unit
   (let
     [data : (Box LowerStateData) (lower-state-box state)]
-    [_no-sites : unit
-      (when
-        (match (& (__tl-project-field (__tl-box-place data) spmd-sites))
-          [(No) true]
-          [_ false])
-        (return (lower-boxed-box-field-shared-view data spans)))]
-    [sites-box : (Box LowerSpmdSites) (lower-state-spmd-sites state)]
-    [sites : (&mut sites-box LowerSpmdSites) (&mut (__tl-box-place sites-box))]
-    [spans : ir.CompilerSourceSpans
-      (lower-boxed-box-field-shared-view data spans)]
-    [out : ir.CompilerSourceSpans
-      (match spans
-        [(Spans entries instructions count facts)
-          (let
-            [offset : i64
-              (if (>= sites.frame-base 0)
-                sites.frame-base
-                facts.frames.len)]
-            (set! sites.frame-base offset)
-            (for [index (iterator.range sites.flushed-frames sites.frames.len)]
-              (ir.compiler-spmd-macro-frame-list-append!
-                (&mut facts.frames)
-                (ir.clone-compiler-spmd-macro-frame
-                  (& (array-ref sites.frames.slots index)))))
-            (for [index (iterator.range sites.flushed sites.items.len)]
-              (let
-                [site : LowerSpmdSite
-                  (lower-spmd-site-list-get
-                    (& sites.items)
-                    index
-                    (lower-spmd-site-fallback))]
-                (unless site.finished (break))
-                (+= site.decision.frame-start offset)
-                (ir.compiler-spmd-decision-list-append!
-                  (&mut facts.decisions)
-                  site.decision)
-                (set! sites.flushed (+ index 1))))
-            (set! sites.flushed-frames sites.frames.len)
-            (ir.CompilerSourceSpans.Spans entries instructions count facts))])]
-    (__tl-project-set-field
-      (__tl-box-place data)
-      spans
-      (box (lower-global-shared-view out)))
-    out))
+    (match (replace! (deref data).spmd-sites (No))
+      [(No) unit]
+      [(Some sites-box)
+        (let
+          [sites : (&mut sites-box LowerSpmdSites)
+            (&mut (__tl-box-place sites-box))]
+          [spans : ir.CompilerSourceSpans
+            (replace!
+              (deref (__tl-project-field (__tl-box-place data) spans))
+              (ir.compiler-source-spans-empty))]
+          (set!
+            (deref (__tl-project-field (__tl-box-place data) spans))
+            (match spans
+              [(Spans entries instructions count facts)
+                (let
+                  [offset : i64
+                    (if (>= sites.frame-base 0)
+                      sites.frame-base
+                      facts.frames.len)]
+                  (set! sites.frame-base offset)
+                  (for [index
+                    (iterator.range sites.flushed-frames sites.frames.len)]
+                    (ir.compiler-spmd-macro-frame-list-append!
+                      (&mut facts.frames)
+                      (ir.clone-compiler-spmd-macro-frame
+                        (& (array-ref sites.frames.slots index)))))
+                  (for [index (iterator.range sites.flushed sites.items.len)]
+                    (let
+                      [site : LowerSpmdSite
+                        (lower-spmd-site-list-get
+                          (& sites.items)
+                          index
+                          (lower-spmd-site-fallback))]
+                      (unless site.finished (break))
+                      (+= site.decision.frame-start offset)
+                      (ir.compiler-spmd-decision-list-append!
+                        (&mut facts.decisions)
+                        site.decision)
+                      (set! sites.flushed (+ index 1))))
+                  (set! sites.flushed-frames sites.frames.len)
+                  (ir.CompilerSourceSpans.Spans
+                    entries
+                    instructions
+                    count
+                    facts))])))
+        (__tl-project-set-field
+          (__tl-box-place data)
+          spmd-sites
+          (Some sites-box))])))
+
+(define (lower-spmd-publish-spans [state : LowerState]) : ir.CompilerSourceSpans
+  (lower-spmd-publish-spans! state)
+  (let
+    [data : (Box LowerStateData) (lower-state-box state)]
+    (replace!
+      (deref (__tl-project-field (__tl-box-place data) spans))
+      (ir.compiler-source-spans-empty))))
 
 ;; Source sites omitted by control flow or an earlier lowering error still
 ;; own identities. They have no selected lanes or scalar fallback to report.
 (define (lower-spmd-finalize-unvisited! [state : LowerState]) : unit
   (let
     [data : (Box LowerStateData) (lower-state-box state)]
-    (unless
-      (match (& (__tl-project-field (__tl-box-place data) spmd-sites))
-        [(No) true]
-        [_ false])
-      (let
-        [sites-box : (Box LowerSpmdSites) (lower-state-spmd-sites state)]
-        [sites : (&mut sites-box LowerSpmdSites)
-          (&mut (__tl-box-place sites-box))]
-        (for [index (iterator.range 0 sites.items.len)]
-          (let
-            [item : LowerSpmdSite
-              (lower-spmd-site-list-get
-                (& sites.items)
-                index
-                (lower-spmd-site-fallback))]
-            (unless
-              item.entered
-              (set! item.selected true)
-              (set! item.finished true)
-              (set! item.decision.route (Inactive))
-              (set! item.decision.reason (NotLowered))
-              (set! item.decision.lanes 0)
-              (set! (array-ref sites.items.slots index) item))))))))
+    (match (replace! (deref data).spmd-sites (No))
+      [(No) unit]
+      [(Some sites-box)
+        (let
+          [sites : (&mut sites-box LowerSpmdSites)
+            (&mut (__tl-box-place sites-box))]
+          (for [index (iterator.range 0 sites.items.len)]
+            (let
+              [item : LowerSpmdSite
+                (lower-spmd-site-list-get
+                  (& sites.items)
+                  index
+                  (lower-spmd-site-fallback))]
+              (unless
+                item.entered
+                (set! item.selected true)
+                (set! item.finished true)
+                (set! item.decision.route (Inactive))
+                (set! item.decision.reason (NotLowered))
+                (set! item.decision.lanes 0)
+                (set! (array-ref sites.items.slots index) item)))))
+        (__tl-project-set-field
+          (__tl-box-place data)
+          spmd-sites
+          (Some sites-box))])))
 
 (define (lower-spmd-complete-function
   [state : LowerState]
@@ -2467,6 +2488,68 @@
     [handle : LowerState ,state]
     (unsafe
       (ptr-read (ptr-cast (ptr-addr-of handle) : (Ptr (Box LowerStateData)))))))
+
+(define (lower-state-restore-caches!
+  [state : LowerState]
+  [names : (&mut names LowerNameCache)]
+  [type-cache : (&mut type-cache LowerTypeCache)]) : unit
+  (let
+    [data : (Box LowerStateData) (lower-state-box state)]
+    [owner-address : i64
+      (__tl-project-field
+        (__tl-project-field (__tl-box-place data) names)
+        owner-address)]
+    (set!
+      (deref names)
+      (replace!
+        (deref data).names
+        (lower-empty-global-name-cache owner-address)))
+    (set!
+      (deref type-cache)
+      (replace! (deref data).type-cache (LowerTypeCache.No)))))
+
+(defmacro (lower-with-state-caches
+  [state : Expr]
+  [owner-var : Expr]
+  [tc-var : Expr]
+  [names-var : Expr]
+  [body : Expr]) : Expr
+  (let
+    [owner-name : String
+      (match owner-var
+        [(comptime.Expr.Var n) n]
+        [_ ""])]
+    [tc-name : String
+      (match tc-var
+        [(comptime.Expr.Var n) n]
+        [_ ""])]
+    [names-name : String
+      (match names-var
+        [(comptime.Expr.Var n) n]
+        [_ ""])]
+    `(let
+      [__cache-data : (Box LowerStateData) (lower-state-box ,state)]
+      [__cache-owner : i64
+        (__tl-project-field
+          (__tl-project-field (__tl-box-place __cache-data) names)
+          owner-address)]
+      [__cache-tc : LowerTypeCache
+        (replace! (deref __cache-data).type-cache (LowerTypeCache.No))]
+      [__cache-names : LowerNameCache
+        (replace!
+          (deref __cache-data).names
+          (lower-empty-global-name-cache __cache-owner))]
+      [__cache-result
+        ,(comptime.expr-let-scope
+          owner-name
+          `__cache-owner
+          (comptime.expr-let-scope
+            tc-name
+            `(&mut __cache-tc)
+            (comptime.expr-let-scope names-name `(&mut __cache-names) body)))]
+      (set! (deref __cache-data).type-cache __cache-tc)
+      (set! (deref __cache-data).names __cache-names)
+      __cache-result)))
 
 (define (lower-state-new
   [next-var : i64]
@@ -3114,8 +3197,8 @@
             [error : String
               (pointer_proof.pointer-proof-input-error
                 input
-                (lower-global-shared-view program)
-                (lower-global-shared-view spans))]
+                (owned_view.compiler-owned-shared-view program)
+                (owned_view.compiler-owned-shared-view spans))]
             (if (= (string.string-length (& error)) 0)
               (Ok program spans input lower-state)
               (Err
@@ -3395,12 +3478,12 @@
       (tc_core.compiler-typecheck-clear-macro-expanded-source-caches-for-job!
         job-state))))
 
-(define (lower-name-env-copy-active [names : LowerNameEnv]) : LowerNameEnv
-  (match (& names)
+(define (lower-name-env-copy-active [names : (& LowerNameEnv)]) : LowerNameEnv
+  (match names
     [(Nil) Nil]
     [(Inline source-id logical-id symbol-id)
       (Inline source-id logical-id symbol-id)]
-    [_ (lower-name-env-materialize-two names Nil)]))
+    [_ (lower-name-env-materialize-two names (& Nil))]))
 
 (define (lower-checked-dest-pools-commit!
   [lower-state : CompilerLowerState]
@@ -3964,17 +4047,17 @@
   (define (compiler-lower-profile-name-cache-lookup
     [metrics : profile_state.CompilerProfileMetrics]
     [hit : bool]) : unit
-    (profile_state.compiler-profile-metrics-add!
-      (profile_state.compiler-profile-state-shared-view metrics)
+    (profile_state.compiler-profile-metrics-add-ref!
+      (&mut metrics)
       compiler-lower-profile-name-cache-lookups-metric
       1)
     (if hit
-      (profile_state.compiler-profile-metrics-add!
-        metrics
+      (profile_state.compiler-profile-metrics-add-ref!
+        (&mut metrics)
         compiler-lower-profile-name-cache-local-hits-metric
         1)
-      (profile_state.compiler-profile-metrics-add!
-        metrics
+      (profile_state.compiler-profile-metrics-add-ref!
+        (&mut metrics)
         compiler-lower-profile-name-cache-local-misses-metric
         1))))
 
@@ -4055,7 +4138,7 @@
   compile-profile
   (define (compiler-lower-profile-ir-shape
     [point : String]
-    [program : ir.CompilerIrProgram]) : unit
+    [program : (& ir.CompilerIrProgram)]) : unit
     (match program
       [(Program _ functions _ _authority)
         (compiler-lower-profile-counter
@@ -4412,7 +4495,7 @@
     [(Dense _ _ count) count]))
 
 (define (lower-name-env-copy-chain-into!
-  [names : LowerNameEnv]
+  [names : (& LowerNameEnv)]
   [target : (&mut target LowerNameStore)]
   [start : i64]) : unit
   (match names
@@ -4429,7 +4512,7 @@
         (while (>= cursor 0)
           (let
             [binding : LowerNameBinding
-              (lower-name-store-binding-at (& (__tl-box-place store)) cursor)]
+              (lower-name-store-binding-at store cursor)]
             (lower-name-store-write-index!
               target
               write
@@ -4442,8 +4525,8 @@
             (-= write 1))))]))
 
 (define (lower-name-env-materialize-two
-  [left : LowerNameEnv]
-  [right : LowerNameEnv]) : LowerNameEnv
+  [left : (& LowerNameEnv)]
+  [right : (& LowerNameEnv)]) : LowerNameEnv
   (let
     [left-count : i64 (lower-name-env-count left)]
     [right-count : i64 (lower-name-env-count right)]
@@ -4511,7 +4594,7 @@
     [(Nil) right]
     [_
       (match (& right)
-        [(Nil) (lower-name-env-materialize-two left Nil)]
+        [(Nil) (lower-name-env-materialize-two (& left) (& Nil))]
         [_ (lower-name-env-rebuild-over left right)])]))
 
 ;; Profile builds route name-environment operations through the exact lowering
@@ -4559,8 +4642,8 @@
     (let
       [metrics : profile_state.CompilerProfileMetrics
         (compiler-lower-profile-metrics-view state)]
-      (profile_state.compiler-profile-metrics-add!
-        (profile_state.compiler-profile-state-shared-view metrics)
+      (profile_state.compiler-profile-metrics-add-ref!
+        (&mut metrics)
         compiler-lower-profile-name-env-binds-metric
         1)
       (lower-name-env-bind-ids-profile-storage
@@ -4580,8 +4663,8 @@
     (let
       [metrics : profile_state.CompilerProfileMetrics
         (compiler-lower-profile-metrics-view state)]
-      (profile_state.compiler-profile-metrics-add!
-        (profile_state.compiler-profile-state-shared-view metrics)
+      (profile_state.compiler-profile-metrics-add-ref!
+        (&mut metrics)
         compiler-lower-profile-name-env-lookups-metric
         1)
       (if (< source-id 0)
@@ -4589,8 +4672,8 @@
         (match names
           [(Nil) fallback]
           [(Inline bind-id _ symbol-id)
-            (profile_state.compiler-profile-metrics-add!
-              metrics
+            (profile_state.compiler-profile-metrics-add-ref!
+              (&mut metrics)
               compiler-lower-profile-name-env-lookup-steps-metric
               1)
             (if (= bind-id source-id)
@@ -4603,8 +4686,8 @@
                 (let
                   [binding : LowerNameBinding
                     (lower-name-store-binding-at store cursor)]
-                  (profile_state.compiler-profile-metrics-add!
-                    (profile_state.compiler-profile-state-shared-view metrics)
+                  (profile_state.compiler-profile-metrics-add-ref!
+                    (&mut metrics)
                     compiler-lower-profile-name-env-lookup-steps-metric
                     1)
                   (if (= binding.source-id source-id)
@@ -4629,8 +4712,8 @@
   (any compile-profile test)
   (define (lower-name-env-materialize-two-profile
     [state : CompilerLowerState]
-    [left : LowerNameEnv]
-    [right : LowerNameEnv]) : LowerNameEnv
+    [left : (& LowerNameEnv)]
+    [right : (& LowerNameEnv)]) : LowerNameEnv
     (let
       [count : i64 (+ (lower-name-env-count left) (lower-name-env-count right))]
       [metrics : profile_state.CompilerProfileMetrics
@@ -4638,20 +4721,20 @@
       (when
         (> count 0)
         (begin
-          (profile_state.compiler-profile-metrics-add!
-            (profile_state.compiler-profile-state-shared-view metrics)
+          (profile_state.compiler-profile-metrics-add-ref!
+            (&mut metrics)
             compiler-lower-profile-name-env-materializations-metric
             1)
-          (profile_state.compiler-profile-metrics-add!
-            (profile_state.compiler-profile-state-shared-view metrics)
+          (profile_state.compiler-profile-metrics-add-ref!
+            (&mut metrics)
             compiler-lower-profile-name-env-materialized-entries-metric
             count)
-          (profile_state.compiler-profile-metrics-add!
-            (profile_state.compiler-profile-state-shared-view metrics)
+          (profile_state.compiler-profile-metrics-add-ref!
+            (&mut metrics)
             compiler-lower-profile-name-env-stores-metric
             1)
-          (profile_state.compiler-profile-metrics-add!
-            metrics
+          (profile_state.compiler-profile-metrics-add-ref!
+            (&mut metrics)
             compiler-lower-profile-name-env-store-grows-metric
             (/ (- count 1) 16))))
       (lower-name-env-materialize-two left right))))
@@ -4669,12 +4752,12 @@
       (match (& right)
         [(Nil) unit]
         [(Inline _ _ _)
-          (profile_state.compiler-profile-metrics-add!
-            (profile_state.compiler-profile-state-shared-view metrics)
+          (profile_state.compiler-profile-metrics-add-ref!
+            (&mut metrics)
             compiler-lower-profile-name-env-stores-metric
             1)
-          (profile_state.compiler-profile-metrics-add!
-            metrics
+          (profile_state.compiler-profile-metrics-add-ref!
+            (&mut metrics)
             compiler-lower-profile-name-env-store-grows-metric
             (/ append-count 16))]
         [(Dense store _ _)
@@ -4702,7 +4785,8 @@
       [(Nil) right]
       [_
         (match (& right)
-          [(Nil) (lower-name-env-materialize-two-profile state left Nil)]
+          [(Nil)
+            (lower-name-env-materialize-two-profile state (& left) (& Nil))]
           [_ (lower-name-env-rebuild-over-profile state left right)])])))
 
 (defmacro (lower-name-env-lookup-symbol-id-owned
@@ -4788,16 +4872,16 @@
           (compiler-lower-state-from-name-cache after))]
       (when
         (> (lower_i64_i64_map.capacity (& after.ids)) _before-ids)
-        (profile_state.compiler-profile-metrics-add!
-          (profile_state.compiler-profile-state-shared-view metrics)
+        (profile_state.compiler-profile-metrics-add-ref!
+          (&mut metrics)
           compiler-lower-profile-name-cache-id-growth-views-metric
           1))
       (when
         (>
           (lower_i64_i64_map.capacity (& after.logical-symbols))
           _before-logical)
-        (profile_state.compiler-profile-metrics-add!
-          metrics
+        (profile_state.compiler-profile-metrics-add-ref!
+          (&mut metrics)
           compiler-lower-profile-name-cache-logical-growth-views-metric
           1)))))
 
@@ -4836,12 +4920,12 @@
   (ir.compiler-ir-symbol logical-name))
 
 (define (lower-logical-symbol-id-select
-  [logical-name : String]
+  [logical-name : (& str)]
   [logical-id : i64]
   [direct : bool]) : i64
   (if direct
     logical-id
-    (lower-derived-symbol-id logical-name)))
+    (lower-derived-symbol-id (string.copy logical-name))))
 
 (define (lower-logical-symbol-id-direct? [logical-id : i64] [source-id : i64]) : bool
   (and (= logical-id source-id) (tc_core.tc-env-key-has-name-id? logical-id)))
@@ -4950,7 +5034,7 @@
 (define (lower-extern-logical-symbol-id
   [lower-state : CompilerLowerState]
   [logical-id : i64]
-  [logical-name : String]
+  [logical-name : (& str)]
   [source-id : i64]
   [metadata : (& ast.AstExternMetadata)]) : i64
   ;; Dependency functions are represented as extern stubs in the consuming
@@ -4970,7 +5054,7 @@
         [c-abi? : bool (ast.ast-extern-abi-c? (& abi))]
         (cond
           [(not c-abi?) link-id]
-          [(not direct) (lower-derived-symbol-id logical-name)]
+          [(not direct) (lower-derived-symbol-id (string.copy logical-name))]
           [(ast.ast-extern-metadata-symbol-matches-source? metadata) link-id]
           ;; A root C alias must not inherit the source id's runtime effects
           ;; or share a plain derived symbol with an imported declaration.
@@ -4979,7 +5063,7 @@
               [interns (compiler-lower-state-interns lower-state)]
               (ci.intern-compat-state-generated-canonical-qualified-name
                 (&mut interns)
-                logical-name
+                (string.copy logical-name)
                 cbi.compiler-builtin-id-fix-empty
                 source-id))]))]))
 
@@ -5719,15 +5803,15 @@
                   name-id
                   display-name))])))]))
 
-(define (lower-hygiene-source-name [name : String]) : String
+(define (lower-hygiene-source-name [name : (& str)]) : String
   (if (tc_core.tc-hygiene-global-name? name)
-    (match (tc_core.tc-hygiene-global-decode name)
+    (match (tc_core.tc-hygiene-global-decode (string.copy name))
       [(Legacy lookup-name) lookup-name]
       [(Context module lookup-name)
         (if (tc_core.tc-name-qualified? lookup-name)
           lookup-name
           (csym.compiler-symbol-module-key module lookup-name))])
-    name))
+    (string.copy name)))
 
 (define (lower-hygiene-fallback-source-name [name : (& str)]) : tc_core.TcMaybeString
   (if (tc_core.tc-hygiene-global-name? name)
@@ -5763,7 +5847,7 @@
       (match (tc_core.tc-source-name-lookup-key-with-field-check
         (tc_core.tc-context-with-module-id ctx (& module) module-id)
         type-env
-        (lower-global-shared-view lookup-name)
+        (string.copy (& lookup-name))
         lookup-name-id
         true)
         [(Ok resolved-name) resolved-name]
@@ -5832,8 +5916,7 @@
   [name : String]
   [generated-name-id : i64]) : tc_core.ResultTcType
   (let
-    [source-name : String
-      (lower-hygiene-source-name (lower-global-shared-view name))]
+    [source-name : String (lower-hygiene-source-name (& name))]
     [source-name-id : i64
       (tc_core.macro-hygiene-global-source-name-id-or
         session
@@ -6010,7 +6093,7 @@
       (match (tc_core.tc-source-name-lookup-key-with-field-check-lookup
         ctx
         type-env
-        (lower-global-shared-view name)
+        name
         name-id
         false)
         [(Ok lookup-name lookup-id)
@@ -6043,7 +6126,7 @@
                         (&
                           (tc_core.tc-source-unbound-display-message
                             ctx
-                            name
+                            (tc_core.tc-env-key-name-text name-id)
                             name-id
                             lookup-name
                             message)))]))]))]
@@ -6485,67 +6568,6 @@
       alias-id
       member-id)))
 
-(define (lower-name-env-add-decl-import-alias-binding-base-id
-  [lower-state : CompilerLowerState]
-  [names : LowerNameEnv]
-  [position : i64]
-  [entry-path : (& str)]
-  [decl-path : String]
-  [provenance-id : i64]
-  [unqualified? : bool]
-  [alias-id : i64]
-  [module : String]
-  [module-id : i64]
-  [source-name : String]
-  [source-id : i64]
-  [path-aware : bool]) : LowerNameEnv
-  (let
-    [logical-id : i64 (lower-module-name-key-id-by-id module-id source-id)]
-    [memoized : i64 (lower-alias-symbol-memo-get lower-state position)]
-    (if (>= memoized 0)
-      ;; This declaration was already resolved earlier in the pass by another
-      ;; importing alias. Re-rendering its display name would rebuild a string
-      ;; whose every interned constituent is already present -- the composite
-      ;; logical key above, and the canonical name itself -- so the render can
-      ;; only reproduce `memoized`.
-      (lower-name-env-add-import-alias-binding-base-symbol-id
-        lower-state
-        names
-        unqualified?
-        alias-id
-        source-id
-        logical-id
-        memoized)
-      ;; First sight of this declaration: render, derive, and intern in the
-      ;; original order (logical key, display name, alias composite key, then
-      ;; the canonical symbol) so intern ID assignment is unchanged.
-      (let
-        [logical-name : String
-          (lower-alias-logical-name-id
-            lower-state
-            entry-path
-            decl-path
-            provenance-id
-            module
-            module-id
-            source-id
-            source-name
-            path-aware)]
-        [direct : bool
-          (lower-alias-logical-symbol-direct? logical-id source-id path-aware)]
-        [source-key-id : i64
-          (lower-import-member-key-id unqualified? alias-id source-id)]
-        [symbol-id : i64
-          (lower-logical-symbol-id-select logical-name logical-id direct)]
-        (lower-alias-symbol-memo-set! lower-state position symbol-id)
-        (lower-name-env-bind-import-alias
-          lower-state
-          names
-          unqualified?
-          source-key-id
-          logical-id
-          symbol-id)))))
-
 (define (lower-name-env-add-import-alias-binding-base-symbol-id
   [lower-state : CompilerLowerState]
   [names : LowerNameEnv]
@@ -6609,7 +6631,7 @@
 (define (lower-name-cache-alias-symbol-id-or-derived
   [base-cache : (& base-cache LowerNameCache)]
   [logical-id : i64]
-  [module : String]
+  [module : (& str)]
   [source-name : String]
   [source-id : i64]) : i64
   (let
@@ -6632,7 +6654,7 @@
   [alias-id : i64]
   [base-id : i64]
   [logical-id : i64]
-  [module : String]
+  [module : (& str)]
   [source-name : String]
   [source-id : i64]) : LowerNameEnv
   (lower-name-env-add-import-alias-binding-base-cache-symbol-id
@@ -6905,7 +6927,7 @@
   [names : (& names LowerNameCache)]
   [logical-id : i64]
   [source-id : i64]
-  [display-name : String]) : i64
+  [display-name : (& str)]) : i64
   (lower-name-cache-lookup-symbol-id
     (& names)
     logical-id
@@ -6918,7 +6940,7 @@
   [names : (& names LowerNameCache)]
   [logical-id : i64]
   [source-id : i64]
-  [logical-name : String]) : i64
+  [logical-name : (& str)]) : i64
   (if (= logical-id cbi.compiler-builtin-id-fix-main)
     source-id
     (lower-name-cache-ir-symbol names logical-id source-id logical-name)))
@@ -7597,7 +7619,7 @@
   [entry-path : (& str)]
   [decl-path : String]
   [provenance-id : i64]
-  [module : String]
+  [module : (& str)]
   [module-id : i64]
   [source-id : i64]
   [source-name : String]) : String
@@ -7617,7 +7639,7 @@
         [qualified : String
           (if (string.eq module "")
             source-name
-            (csym.compiler-symbol-module-key module source-name))]
+            (str_cat.str-cat module "/" source-name))]
         [logical : String
           (lower-module-logical-name lower-state entry-path decl-path qualified)]
         (if (lower-decl-package-symbol? lower-state (& logical) provenance-id)
@@ -7629,7 +7651,7 @@
   [entry-path : (& str)]
   [decl-path : String]
   [provenance-id : i64]
-  [module : String]
+  [module : (& str)]
   [module-id : i64]
   [source-id : i64]
   [source-name : String]) : String
@@ -7659,7 +7681,7 @@
 
 (define (lower-current-decl-logical-name-cache-id
   [names : (& names LowerNameCache)]
-  [module : String]
+  [module : (& str)]
   [source-name : String]
   [source-id : i64]) : String
   (let
@@ -7668,11 +7690,11 @@
     ;; `compiler-symbol-module-key` is a pure render (no interning), and the two
     ;; branches above it discard the result. Building it eagerly allocated a
     ;; module-key string for every cache hit; render only where it is returned.
-    (if (>= symbol-id 0)
-      (ir.compiler-ir-symbol-text symbol-id)
-      (if (and (string.eq module "main") (string.eq source-name "main"))
-        "main"
-        (csym.compiler-symbol-module-key module source-name)))))
+    (cond
+      [(>= symbol-id 0) (ir.compiler-ir-symbol-text symbol-id)]
+      [(and (string.eq module "main") (string.eq source-name "main")) "main"]
+      [(= (string.string-length module) 0) source-name]
+      [else (str_cat.str-cat module "/" source-name)])))
 
 (define (lower-name-env-add-decl-in-module
   [lower-state : CompilerLowerState]
@@ -7842,7 +7864,7 @@
   [entry-path : (& str)]
   [decl-path : String]
   [provenance-id : i64]
-  [module : String]
+  [module : (& str)]
   [module-id : i64]
   [source-id : i64]
   [source-name : String]
@@ -7857,7 +7879,9 @@
       module-id
       source-id
       source-name)
-    (csym.compiler-symbol-module-key module source-name)))
+    (if (= (string.string-length module) 0)
+      source-name
+      (str_cat.str-cat module "/" source-name))))
 
 (define (lower-alias-logical-symbol-direct?
   [logical-id : i64]
@@ -7872,66 +7896,13 @@
     importer-module-id
     alias-id))
 
-(define (lower-name-env-add-decl-alias-in-module
-  [lower-state : CompilerLowerState]
-  [names : LowerNameEnv]
-  [position : i64]
-  [entry-path : (& str)]
-  [decl-path : String]
-  [provenance-id : i64]
-  [unqualified? : bool]
-  [alias-id : i64]
-  [module : String]
-  [module-id : i64]
-  [decl : (& ast.AstDecl)]
-  [path-aware : bool]) : LowerNameEnv
-  (let
-    [binding : LowerNameCacheMaybeId (lower-decl-lexical-binding-id decl)]
-    (match (ast.ast-decl-unwrapped decl)
-      [(Extern decl-meta name _ metadata _)
-        (let
-          [logical-id : i64 (lower-module-name-key-id-by-id module-id name)]
-          (lower-name-env-add-import-alias-binding-base-symbol-id
-            lower-state
-            names
-            unqualified?
-            alias-id
-            name
-            logical-id
-            (lower-extern-logical-symbol-id
-              lower-state
-              logical-id
-              (lower-name-id-text lower-state logical-id)
-              name
-              (& (deref metadata)))))]
-      [_
-        (match binding
-          [(No) names]
-          [(Some name)
-            (let
-              [name-str : String (lower-name-id-text lower-state name)]
-              (lower-name-env-add-decl-import-alias-binding-base-id
-                lower-state
-                names
-                position
-                entry-path
-                decl-path
-                provenance-id
-                unqualified?
-                alias-id
-                module
-                module-id
-                name-str
-                name
-                path-aware))])])))
-
 (define (lower-name-env-add-decl-alias-in-module-cache
   [names : LowerNameEnv]
   [base-cache : (& base-cache LowerNameCache)]
   [dedup-base : bool]
   [importer-module-id : i64]
   [alias-id : i64]
-  [module : String]
+  [module : (& str)]
   [module-id : i64]
   [decl : (& ast.AstDecl)]) : LowerNameEnv
   (match (lower-decl-lexical-binding-id decl)
@@ -7951,6 +7922,51 @@
           name)
         name)]))
 
+(defmacro (lower-for-module-decls
+  [lower-state : Expr]
+  [decls : Expr]
+  [module-id : Expr]
+  [pos-var : Expr]
+  [decl-var : Expr]
+  [body : Expr]) : Expr
+  (let
+    [pos-name : String
+      (match pos-var
+        [(comptime.Expr.Var n) n]
+        [_ ""])]
+    [decl-name : String
+      (match decl-var
+        [(comptime.Expr.Var n) n]
+        [_ ""])]
+    `(let
+      [__md-state : CompilerLowerState ,lower-state]
+      [_ensure : unit (lower-module-decl-index-ensure! __md-state ,decls)]
+      [__md-slot : i64 (lower-module-decl-index-slot __md-state ,module-id)]
+      (when
+        (>= __md-slot 0)
+        (let
+          [__md-starts : (__tl_dyn-array i64)
+            (compiler-lower-state-module-decl-index-starts __md-state)]
+          [__md-ends : (__tl_dyn-array i64)
+            (compiler-lower-state-module-decl-index-ends __md-state)]
+          [__md-positions : (__tl_dyn-array i64)
+            (compiler-lower-state-module-decl-index-positions __md-state)]
+          (for [__md-idx
+            (iterator.range
+              (array-ref __md-starts __md-slot)
+              (array-ref __md-ends __md-slot))]
+            (let
+              [__md-pos : i64 (array-ref __md-positions __md-idx)]
+              ,(comptime.expr-let-scope
+                pos-name
+                `__md-pos
+                (comptime.expr-let-scope
+                  decl-name
+                  `(ast.ast-decl-list-ref-borrowed ,decls __md-pos)
+                  `(begin
+                    ,body
+                    unit))))))))))
+
 (define (lower-name-env-add-module-aliases
   [lower-state : CompilerLowerState]
   [decls : (& decls ast.AstDeclList)]
@@ -7964,46 +7980,97 @@
   (let
     [cur-names : LowerNameEnv names]
     [target-module : String (lower-name-id-text lower-state target-module-id)]
-    [_ensure : unit (lower-module-decl-index-ensure! lower-state decls)]
-    [slot : i64 (lower-module-decl-index-slot lower-state target-module-id)]
-    [starts : (__tl_dyn-array i64)
-      (compiler-lower-state-module-decl-index-starts lower-state)]
-    [ends : (__tl_dyn-array i64)
-      (compiler-lower-state-module-decl-index-ends lower-state)]
-    [positions : (__tl_dyn-array i64)
-      (compiler-lower-state-module-decl-index-positions lower-state)]
-    (if (< slot 0)
-      cur-names
-      (let
-        [end : i64 (array-ref ends slot)]
-        (for [index (iterator.range (array-ref starts slot) end)]
-          (let
-            [position : i64 (array-ref positions index)]
-            [decl (ast.ast-decl-list-ref-borrowed decls position)]
-            [decl-path : String
-              (lower-decl-path-at (& paths) position entry-path)]
-            (match decl
-              [(or (Module _) (Import _ _) (IncludeStr _ _)
-                   (IncludeStrComptime _ _) (IncludeStrLzss _ _)
-                   (IncludeBin _ _) (Test _ _ _ _))
-                unit]
-              [_
-                (set!
-                  cur-names
-                  (lower-name-env-add-decl-alias-in-module
+    (lower-for-module-decls
+      lower-state
+      decls
+      target-module-id
+      position
+      decl
+      (match decl
+        [(or (Module _) (Import _ _) (IncludeStr _ _) (IncludeStrComptime _ _)
+             (IncludeStrLzss _ _) (IncludeBin _ _) (Test _ _ _ _))
+          unit]
+        [_
+          (set!
+            cur-names
+            (match (ast.ast-decl-unwrapped decl)
+              [(Extern _ name _ metadata _)
+                (let
+                  [logical-id : i64
+                    (lower-module-name-key-id-by-id target-module-id name)]
+                  (lower-name-env-add-import-alias-binding-base-symbol-id
                     lower-state
                     cur-names
-                    position
-                    entry-path
-                    decl-path
-                    (ast.ast-decl-path-list-provenance-id (& paths) position -1)
                     unqualified?
                     alias-id
-                    (lower-global-shared-view target-module)
-                    target-module-id
-                    decl
-                    path-aware))])))
-        cur-names))))
+                    name
+                    logical-id
+                    (lower-extern-logical-symbol-id
+                      lower-state
+                      logical-id
+                      (lower-name-id-text lower-state logical-id)
+                      name
+                      (& (deref metadata)))))]
+              [_
+                (match (lower-decl-lexical-binding-id decl)
+                  [(No) cur-names]
+                  [(Some name)
+                    (let
+                      [logical-id : i64
+                        (lower-module-name-key-id-by-id target-module-id name)]
+                      [memoized : i64
+                        (lower-alias-symbol-memo-get lower-state position)]
+                      (if (>= memoized 0)
+                        (lower-name-env-add-import-alias-binding-base-symbol-id
+                          lower-state
+                          cur-names
+                          unqualified?
+                          alias-id
+                          name
+                          logical-id
+                          memoized)
+                        (let
+                          [logical-name : String
+                            (lower-alias-logical-name-id
+                              lower-state
+                              entry-path
+                              (lower-decl-path-at (& paths) position entry-path)
+                              (ast.ast-decl-path-list-provenance-id
+                                (& paths)
+                                position
+                                -1)
+                              (& target-module)
+                              target-module-id
+                              name
+                              (lower-name-id-text lower-state name)
+                              path-aware)]
+                          [direct : bool
+                            (lower-alias-logical-symbol-direct?
+                              logical-id
+                              name
+                              path-aware)]
+                          [source-key-id : i64
+                            (lower-import-member-key-id
+                              unqualified?
+                              alias-id
+                              name)]
+                          [symbol-id : i64
+                            (lower-logical-symbol-id-select
+                              logical-name
+                              logical-id
+                              direct)]
+                          (lower-alias-symbol-memo-set!
+                            lower-state
+                            position
+                            symbol-id)
+                          (lower-name-env-bind-import-alias
+                            lower-state
+                            cur-names
+                            unqualified?
+                            source-key-id
+                            logical-id
+                            symbol-id))))])]))]))
+    cur-names))
 
 ;; --- per-program module -> decl-position index ------------------
 ;; Import-alias fanout, its cache-backed module-local variant, and
@@ -8153,7 +8220,7 @@
     (lower_i64_i64_map.get-value-or (& modules) module-id -1)))
 
 (define (lower-name-env-add-module-aliases-cache
-  [decls : (& ast.AstDeclList)]
+  [decls : (& decls ast.AstDeclList)]
   [base-cache : (& base-cache LowerNameCache)]
   [dedup-base : bool]
   [names : LowerNameEnv]
@@ -8164,42 +8231,30 @@
     [lower-state : CompilerLowerState
       (compiler-lower-state-from-name-cache base-cache)]
     [cur-names : LowerNameEnv names]
-    [_ensure : unit (lower-module-decl-index-ensure! lower-state decls)]
-    [slot : i64 (lower-module-decl-index-slot lower-state target-module-id)]
-    [starts : (__tl_dyn-array i64)
-      (compiler-lower-state-module-decl-index-starts lower-state)]
-    [ends : (__tl_dyn-array i64)
-      (compiler-lower-state-module-decl-index-ends lower-state)]
-    [positions : (__tl_dyn-array i64)
-      (compiler-lower-state-module-decl-index-positions lower-state)]
-    (if (< slot 0)
-      cur-names
-      (let
-        [end : i64 (array-ref ends slot)]
-        [target-module : String
-          (lower-name-id-text lower-state target-module-id)]
-        (for [j (iterator.range (array-ref starts slot) end)]
-          (let
-            [decl
-              (ast.ast-decl-list-ref-borrowed decls (array-ref positions j))]
-            (match decl
-              [(or (Module _) (Import _ _) (IncludeStr _ _)
-                   (IncludeStrComptime _ _) (IncludeStrLzss _ _)
-                   (IncludeBin _ _) (Test _ _ _ _))
-                unit]
-              [_
-                (set!
-                  cur-names
-                  (lower-name-env-add-decl-alias-in-module-cache
-                    cur-names
-                    base-cache
-                    dedup-base
-                    importer-module-id
-                    alias-id
-                    (lower-global-shared-view target-module)
-                    target-module-id
-                    decl))])))
-        cur-names))))
+    [target-module : String (lower-name-id-text lower-state target-module-id)]
+    (lower-for-module-decls
+      lower-state
+      decls
+      target-module-id
+      _pos
+      decl
+      (match decl
+        [(or (Module _) (Import _ _) (IncludeStr _ _) (IncludeStrComptime _ _)
+             (IncludeStrLzss _ _) (IncludeBin _ _) (Test _ _ _ _))
+          unit]
+        [_
+          (set!
+            cur-names
+            (lower-name-env-add-decl-alias-in-module-cache
+              cur-names
+              base-cache
+              dedup-base
+              importer-module-id
+              alias-id
+              (& target-module)
+              target-module-id
+              decl))]))
+    cur-names))
 
 (define (lower-name-env-add-selected-item-alias
   [lower-state : CompilerLowerState]
@@ -8320,7 +8375,7 @@
 
 (define (lower-name-env-from-import-aliases-in-module-cache
   [all-decls : (& ast.AstDeclList)]
-  [decls : (& ast.AstDeclList)]
+  [decls : (& decls ast.AstDeclList)]
   [names : LowerNameEnv]
   [base-cache : (& base-cache LowerNameCache)]
   [dedup-base : bool]
@@ -8329,52 +8384,41 @@
     [lower-state : CompilerLowerState
       (compiler-lower-state-from-name-cache base-cache)]
     [cur-names : LowerNameEnv names]
-    [_ensure : unit (lower-module-decl-index-ensure! lower-state decls)]
-    [slot : i64
-      (lower-module-decl-index-slot lower-state target-current-module-id)]
-    [starts : (__tl_dyn-array i64)
-      (compiler-lower-state-module-decl-index-starts lower-state)]
-    [ends : (__tl_dyn-array i64)
-      (compiler-lower-state-module-decl-index-ends lower-state)]
-    [positions : (__tl_dyn-array i64)
-      (compiler-lower-state-module-decl-index-positions lower-state)]
     ;; `names` is always a fresh (empty) overlay here, so seed the overlay
     ;; membership set empty; it then mirrors every alias bound below.
     (lower-alias-overlay-reset! lower-state)
-    (if (< slot 0)
-      cur-names
-      (let
-        [end : i64 (array-ref ends slot)]
-        (for [j (iterator.range (array-ref starts slot) end)]
-          (let
-            [decl
-              (ast.ast-decl-list-ref-borrowed decls (array-ref positions j))]
-            (match decl
-              [(Import
-                  decl-meta
-                  (Spec (ModuleItem item) _ (Some target-module) (Some alias) _))
-                (set!
-                  cur-names
-                  (lower-name-env-add-selected-item-alias-cache
-                    cur-names
-                    base-cache
-                    target-current-module-id
-                    target-module
-                    item
-                    alias))]
-              [(Import decl-meta (Spec _ _ (Some target-module) (Some alias) _))
-                (set!
-                  cur-names
-                  (lower-name-env-add-module-aliases-cache
-                    all-decls
-                    base-cache
-                    dedup-base
-                    cur-names
-                    target-current-module-id
-                    target-module
-                    alias))]
-              [_ unit])))
-        cur-names))))
+    (lower-for-module-decls
+      lower-state
+      decls
+      target-current-module-id
+      _pos
+      decl
+      (match decl
+        [(Import
+            decl-meta
+            (Spec (ModuleItem item) _ (Some target-module) (Some alias) _))
+          (set!
+            cur-names
+            (lower-name-env-add-selected-item-alias-cache
+              cur-names
+              base-cache
+              target-current-module-id
+              target-module
+              item
+              alias))]
+        [(Import decl-meta (Spec _ _ (Some target-module) (Some alias) _))
+          (set!
+            cur-names
+            (lower-name-env-add-module-aliases-cache
+              all-decls
+              base-cache
+              dedup-base
+              cur-names
+              target-current-module-id
+              target-module
+              alias))]
+        [_ unit]))
+    cur-names))
 
 (define (lower-name-env-with-import-aliases-in-module-cache
   [decls : (& ast.AstDeclList)]
@@ -8655,95 +8699,117 @@
       (array-ref destination index)
       (owned_view.compiler-owned-element-view source index))))
 
-(define (lower-module-local-view-store-grow [store : LowerModuleLocalViewStore]) : LowerModuleLocalViewStore
+(define (lower-module-local-view-store-grow!
+  [store : (&mut store LowerModuleLocalViewStore)]) : unit
   (let
     [old-capacity : i64 (array-length store.values)]
     [next-capacity : i64
       (if (< old-capacity 1)
         8
         (* old-capacity 2))]
-    [next-values : (__tl_dyn-array LowerModuleLocalView)
-      (__tl_make-array LowerModuleLocalView next-capacity)]
+    [old-values : (__tl_dyn-array LowerModuleLocalView)
+      (replace!
+        store.values
+        (__tl_make-array LowerModuleLocalView next-capacity))]
     (lower-module-local-view-store-copy-prefix!
-      store.values
-      (&mut next-values)
-      store.len)
-    (set! store.values next-values)
-    store))
+      old-values
+      (&mut store.values)
+      store.len)))
 
-(define (lower-module-local-view-store-lookup
-  [store : LowerModuleLocalViewStore]
-  [module-id : i64]) : LowerMaybeModuleLocalView
-  (match (lower_i64_i64_map.get (& store.modules) module-id)
-    [(LookupFound slot)
-      (Some (lower-global-array-element-shared-view store.values slot))]
-    [(LookupMissing) (No)]))
-
-(define (lower-module-local-view-store-insert
-  [store : LowerModuleLocalViewStore]
+(define (lower-module-local-view-store-insert-slot!
+  [store : (&mut store LowerModuleLocalViewStore)]
   [module-id : i64]
-  [view : LowerModuleLocalView]) : LowerModuleLocalViewStore
+  [view : LowerModuleLocalView]) : i64
   (match (lower_i64_i64_map.get (& store.modules) module-id)
     [(LookupFound slot)
       (set! (array-ref store.values slot) view)
-      store]
+      slot]
     [(LookupMissing)
+      (when
+        (>= store.len (array-length store.values))
+        (lower-module-local-view-store-grow! store))
       (let
-        [ready : LowerModuleLocalViewStore
-          (if (>= store.len (array-length store.values))
-            (lower-module-local-view-store-grow store)
-            store)]
-        [slot : i64 ready.len]
-        [modules : lower_i64_i64_map.Map ready.modules]
-        (begin
-          (set!
-            (array-ref ready.values slot)
-            (owned_view.compiler-owned-shared-view view))
-          (lower_i64_i64_map.insert-ref! (&mut modules) module-id slot)
-          (cfg
-            (any compile-profile test)
-            (profile_state.compiler-profile-metrics-add!
-              (compiler-lower-profile-metrics-view
-                (compiler-lower-state-from-name-cache view.name-cache))
-              compiler-lower-profile-module-local-view-entries-metric
-              1))
-          (LowerModuleLocalViewStore modules ready.values (+ slot 1))))]))
+        [slot : i64 store.len]
+        (cfg
+          (any compile-profile test)
+          (profile_state.compiler-profile-metrics-add!
+            (compiler-lower-profile-metrics-view
+              (compiler-lower-state-from-name-cache (& view.name-cache)))
+            compiler-lower-profile-module-local-view-entries-metric
+            1))
+        (set! (array-ref store.values slot) view)
+        (lower_i64_i64_map.insert-ref! (&mut store.modules) module-id slot)
+        (set! store.len (+ slot 1))
+        slot)]))
 
-(define (lower-active-module-local-view-lookup
+(define (lower-active-module-local-view-lookup-slot
   [lower-state : CompilerLowerState]
-  [module-id : i64]) : LowerMaybeModuleLocalView
+  [module-id : i64]) : i64
   (let
-    [result : LowerMaybeModuleLocalView
-      (lower-module-local-view-store-lookup
-        (compiler-lower-state-active-module-local-views lower-state)
-        module-id)]
-    (begin
-      (cfg
-        (any compile-profile test)
-        (begin
+    [store-box : (Box LowerModuleLocalViewStore)
+      (compiler-lower-state-active-module-local-views-box lower-state)]
+    [slot : i64
+      (lower_i64_i64_map.get-value-or
+        (& (__tl-box-place store-box).modules)
+        module-id
+        -1)]
+    (cfg
+      (any compile-profile test)
+      (begin
+        (profile_state.compiler-profile-metrics-add!
+          (compiler-lower-profile-metrics-view lower-state)
+          compiler-lower-profile-module-local-view-lookups-metric
+          1)
+        (when
+          (>= slot 0)
           (profile_state.compiler-profile-metrics-add!
             (compiler-lower-profile-metrics-view lower-state)
-            compiler-lower-profile-module-local-view-lookups-metric
-            1)
-          (match (& result)
-            [(Some _)
-              (profile_state.compiler-profile-metrics-add!
-                (compiler-lower-profile-metrics-view lower-state)
-                compiler-lower-profile-module-local-view-hits-metric
-                1)]
-            [(No) unit])))
-      result)))
+            compiler-lower-profile-module-local-view-hits-metric
+            1))))
+    slot))
+
+(define (lower-active-module-local-view-insert-slot!
+  [lower-state : CompilerLowerState]
+  [module-id : i64]
+  [view : LowerModuleLocalView]) : i64
+  (let
+    [store-box : (Box LowerModuleLocalViewStore)
+      (compiler-lower-state-active-module-local-views-box lower-state)]
+    (lower-module-local-view-store-insert-slot!
+      (&mut (__tl-box-place store-box))
+      module-id
+      view)))
 
 (define (lower-active-module-local-view-insert!
   [lower-state : CompilerLowerState]
   [module-id : i64]
   [view : LowerModuleLocalView]) : unit
-  (compiler-lower-state-set-active-module-local-views!
-    lower-state
-    (lower-module-local-view-store-insert
-      (compiler-lower-state-active-module-local-views lower-state)
-      module-id
-      view)))
+  (let
+    [_slot : i64
+      (lower-active-module-local-view-insert-slot! lower-state module-id view)]
+    unit))
+
+(define (lower-active-module-local-view-take-slot!
+  [lower-state : CompilerLowerState]
+  [slot : i64]) : LowerModuleLocalView
+  (let
+    [store-box : (Box LowerModuleLocalViewStore)
+      (compiler-lower-state-active-module-local-views-box lower-state)]
+    (replace!
+      (array-ref (__tl-box-place store-box).values slot)
+      (LowerModuleLocalView
+        (tc_core.tc-empty-env)
+        (lower-empty-global-name-cache lower-state.address)
+        (LowerTypeCache.No)))))
+
+(define (lower-active-module-local-view-put-slot!
+  [lower-state : CompilerLowerState]
+  [slot : i64]
+  [view : LowerModuleLocalView]) : unit
+  (let
+    [store-box : (Box LowerModuleLocalViewStore)
+      (compiler-lower-state-active-module-local-views-box lower-state)]
+    (set! (array-ref (__tl-box-place store-box).values slot) view)))
 
 (define (lower-module-local-view-build
   [lower-state : CompilerLowerState]
@@ -8857,10 +8923,12 @@
   [top-env : tc_core.TcTypeEnv]
   [module : (& module str)]
   [module-id : i64]
-  [epochs : (&mut epochs LowerModuleViewEpochs)]) : ResultLowerModuleLocalView
-  (match (lower-active-module-local-view-lookup lower-state module-id)
-    [(Some view) (Ok view)]
-    [(No)
+  [epochs : (&mut epochs LowerModuleViewEpochs)]) : ResultLowerModuleLocalViewSlot
+  (let
+    [existing : i64
+      (lower-active-module-local-view-lookup-slot lower-state module-id)]
+    (if (>= existing 0)
+      (Ok existing)
       (let
         [epoch : i64 (lower-module-view-epoch epochs module-id)]
         [view-arena : i64
@@ -8880,14 +8948,15 @@
               module
               module-id
               view-arena))]
-        (lower-active-module-local-view-insert!
-          lower-state
-          module-id
-          (lower-global-shared-view view))
+        [slot : i64
+          (lower-active-module-local-view-insert-slot!
+            lower-state
+            module-id
+            view)]
         (__tl_array-push! epochs.modules module-id)
         (__tl_array-push! epochs.module-epochs epoch)
         (+= epochs.built 1)
-        (Ok view))]))
+        (Ok slot)))))
 
 ;; Release every epoch the loop has passed at marker index MARKER: each one
 ;; whose modules all have their last marker before it. Their views' map entries
@@ -9400,14 +9469,21 @@
   (compiler-lower-function-state-fresh-local-id! function-state source-name-id))
 
 (define (lower-spmd-inline-subst-empty) : LowerSpmdInlineSubst
-  (LowerSpmdInlineSubst
-    (__tl_make-array i64 0)
-    (__tl_make-array ast.AstExpr 0)
-    0))
+  (LowerSpmdInlineSubst (__tl_make-array i64 0) (__tl_make-array i64 0) 0))
 
-(define (lower-spmd-inline-subst-lookup
-  [subs : LowerSpmdInlineSubst]
-  [name : i64]) : LowerMaybeAstExpr
+(define (lower-spmd-inline-subst-copy [subs : (& subs LowerSpmdInlineSubst)]) : LowerSpmdInlineSubst
+  (let
+    [len : i64 subs.len]
+    [names : (__tl_dyn-array i64) (__tl_make-array i64 len)]
+    [values : (__tl_dyn-array i64) (__tl_make-array i64 len)]
+    (for [index (iterator.range 0 len)]
+      (set! (array-ref names index) (array-ref subs.names index))
+      (set! (array-ref values index) (array-ref subs.values index)))
+    (LowerSpmdInlineSubst names values len)))
+
+(define (lower-spmd-inline-subst-lookup-id
+  [subs : (& subs LowerSpmdInlineSubst)]
+  [name : i64]) : i64
   (let
     [index : i64 subs.len]
     [found : i64 -1]
@@ -9418,8 +9494,8 @@
         (set! found index)
         (set! index 0)))
     (if (< found 0)
-      (No)
-      (Some (lower-global-array-element-shared-view subs.values found)))))
+      -1
+      (array-ref subs.values found))))
 
 (define (lower-spmd-inline-subst-remove
   [subs : (& subs LowerSpmdInlineSubst)]
@@ -9427,34 +9503,29 @@
   (let
     [len : i64 subs.len]
     [names : (__tl_dyn-array i64) (__tl_make-array i64 len)]
-    [values : (__tl_dyn-array ast.AstExpr) (__tl_make-array ast.AstExpr len)]
+    [values : (__tl_dyn-array i64) (__tl_make-array i64 len)]
     [kept : i64 0]
     (for [index (iterator.range 0 len)]
       (unless
         (lower-id-set-contains? bound (array-ref subs.names index))
         (set! (array-ref names kept) (array-ref subs.names index))
-        (set!
-          (array-ref values kept)
-          (owned_view.compiler-owned-element-view subs.values index))
+        (set! (array-ref values kept) (array-ref subs.values index))
         (+= kept 1)))
     (LowerSpmdInlineSubst names values kept)))
 
 (define (lower-spmd-inline-subst-cons
   [name : i64]
-  [value : ast.AstExpr]
+  [value-id : i64]
   [rest : LowerSpmdInlineSubst]) : LowerSpmdInlineSubst
   (let
     [len : i64 rest.len]
     [names : (__tl_dyn-array i64) (__tl_make-array i64 (+ len 1))]
-    [values : (__tl_dyn-array ast.AstExpr)
-      (__tl_make-array ast.AstExpr (+ len 1))]
+    [values : (__tl_dyn-array i64) (__tl_make-array i64 (+ len 1))]
     (for [index (iterator.range 0 len)]
       (set! (array-ref names index) (array-ref rest.names index))
-      (set!
-        (array-ref values index)
-        (owned_view.compiler-owned-element-view rest.values index)))
+      (set! (array-ref values index) (array-ref rest.values index)))
     (set! (array-ref names len) name)
-    (set! (array-ref values len) value)
+    (set! (array-ref values len) value-id)
     (LowerSpmdInlineSubst names values (+ len 1))))
 
 (define (lower-spmd-inline-helper-from-decl
@@ -9857,7 +9928,9 @@
                 (lower-spmd-inline-arg-stable? ctx (& arg)))
                 (lower-spmd-inline-subst-cons
                   param-name
-                  (lower-spmd-inline-typed-literal ctx arg-id param-ty)
+                  (lower-context-expr-push
+                    ctx
+                    (lower-spmd-inline-typed-literal ctx arg-id param-ty))
                   subst)
                 (let
                   [local : i64
@@ -9868,7 +9941,10 @@
                       local
                       (lower-spmd-inline-staged-type param-ty)
                       arg-id))
-                  (lower-spmd-inline-subst-cons param-name (Var local) subst)))
+                  (lower-spmd-inline-subst-cons
+                    param-name
+                    (lower-context-expr-push ctx (Var local))
+                    subst)))
               staged
               origin
               stage-all)]))]))
@@ -9941,7 +10017,7 @@
 (define (lower-spmd-inline-expr-list
   [ctx : tc_core.TcContext]
   [type-env : tc_core.TcTypeEnv]
-  [exprs : ast.AstExprList]
+  [exprs : (& ast.AstExprList)]
   [subst : (& LowerSpmdInlineSubst)]
   [shadowed : (& LowerIdSet)]
   [children : (&mut children LowerSpmdInlineChildren)]) : ResultLowerAstExprList
@@ -9950,7 +10026,7 @@
     (for [index (iterator.range 0 exprs.len)]
       (let
         [head : ast.AstExpr
-          (lower-context-expr-get ctx (ast.ast-expr-list-get (& exprs) index 0))]
+          (lower-context-expr-get ctx (ast.ast-expr-list-get exprs index 0))]
         [rewritten-head
           (try
             (lower-spmd-inline-expr-with-children
@@ -9968,16 +10044,18 @@
 (define (lower-spmd-inline-let-bindings
   [ctx : tc_core.TcContext]
   [type-env : tc_core.TcTypeEnv]
-  [bindings : ast.AstLetBindingList]
-  [subst : LowerSpmdInlineSubst]
-  [shadowed : LowerIdSet]
+  [bindings : (& ast.AstLetBindingList)]
+  [subst : (& LowerSpmdInlineSubst)]
+  [shadowed : (& LowerIdSet)]
   [children : (&mut children LowerSpmdInlineChildren)]) : ResultLowerSpmdInlineLetBindings
   (let
-    [len : i64 (ast.ast-let-binding-list-len (& bindings))]
+    [len : i64 (ast.ast-let-binding-list-len bindings)]
     [out : ast.AstLetBindingList (ast.ast-let-binding-list-with-capacity len)]
+    [cur-subst : LowerSpmdInlineSubst (lower-spmd-inline-subst-copy subst)]
+    [cur-shadowed : LowerIdSet (lower-id-set-copy shadowed 0)]
     (for [index (iterator.range 0 len)]
       (match (ast.ast-let-binding-list-get
-        (& bindings)
+        bindings
         index
         (ast.ast-let-binding-fallback))
         [(Binding name maybe-ty init-box)
@@ -9994,12 +10072,12 @@
                   ctx
                   type-env
                   (lower-context-expr-get ctx init-box)
-                  subst
-                  shadowed
+                  (& cur-subst)
+                  (& cur-shadowed)
                   children))]
             [rest : LowerSpmdInlineSubst
               (lower-spmd-inline-subst-remove
-                (& subst)
+                (& cur-subst)
                 (& (lower-id-set-insert (lower-id-set-empty) name)))]
             (ast.ast-let-binding-list-push
               (&mut out)
@@ -10008,12 +10086,15 @@
                 maybe-ty
                 (lower-context-expr-push ctx rewritten-init)))
             (set!
-              subst
+              cur-subst
               (if children.spliced
-                (lower-spmd-inline-subst-cons name (Var bind-id) rest)
+                (lower-spmd-inline-subst-cons
+                  name
+                  (lower-context-expr-push ctx (Var bind-id))
+                  rest)
                 rest))
-            (set! shadowed (lower-id-set-insert shadowed name)))]))
-    (Ok (Bindings out subst shadowed))))
+            (set! cur-shadowed (lower-id-set-insert cur-shadowed name)))]))
+    (Ok (Bindings out cur-subst cur-shadowed))))
 
 (define (lower-spmd-inline-helper-body
   [ctx : tc_core.TcContext]
@@ -10861,9 +10942,9 @@
   [type-env : tc_core.TcTypeEnv]
   [func-id : i64]
   [func : ast.AstExpr]
-  [args : ast.AstExprList]
-  [subst : LowerSpmdInlineSubst]
-  [shadowed : LowerIdSet]
+  [args : (& ast.AstExprList)]
+  [subst : (& LowerSpmdInlineSubst)]
+  [shadowed : (& LowerIdSet)]
   [origin : i64]
   [children : (&mut children LowerSpmdInlineChildren)]) : ResultLowerAstExpr
   (let
@@ -10876,11 +10957,7 @@
         (let
           [kind : i64
             (if (= rewritten-args.len 1)
-              (lower-spmd-bitcast-callee-kind
-                ctx
-                type-env
-                (& shadowed)
-                (& func))
+              (lower-spmd-bitcast-callee-kind ctx type-env shadowed (& func))
               0)]
           (if (> kind 0)
             (lower-spmd-bitcast-canonical-call
@@ -10896,7 +10973,7 @@
           (CompilerLowerFunctionState children.fn-state-id)
           (lower-spmd-scope-env (& children.caller))
           type-env
-          (& shadowed)
+          shadowed
           (& func))
           [(Some name params ret body)
             (let
@@ -10915,7 +10992,7 @@
                     rewritten-args
                     body
                     origin
-                    (& shadowed)
+                    shadowed
                     children)]
                 (set! children.bitcast-mode 1)
                 (match res
@@ -10933,7 +11010,7 @@
             ctx
             (CompilerLowerFunctionState children.fn-state-id)
             type-env
-            (& shadowed)
+            shadowed
             func-id
             (& func)))]
       (match helper
@@ -10949,12 +11026,12 @@
                   (& rewritten-args)
                   (if children.spliced
                     (lower-id-set-copy (& children.outer) 0)
-                    (lower-id-set-copy (& shadowed) 0))))
+                    (lower-id-set-copy shadowed 0))))
               (& (lower-spmd-scope-type-env (& children.caller)))
               (& params)))
             (lower-spmd-preserve-call
               ctx
-              (lower-spmd-spliced-ref ctx func (& shadowed) children)
+              (lower-spmd-spliced-ref ctx func shadowed children)
               rewritten-args)
             (lower-spmd-inline-helper-body
               ctx
@@ -10964,12 +11041,12 @@
               rewritten-args
               body
               origin
-              (& shadowed)
+              shadowed
               children))]
         [(or (Scalar) (Imported _ _ _ _ _))
           (lower-spmd-preserve-call
             ctx
-            (lower-spmd-spliced-ref ctx func (& shadowed) children)
+            (lower-spmd-spliced-ref ctx func shadowed children)
             rewritten-args)]
         [(No)
           (let
@@ -11073,157 +11150,153 @@
   [subst : (& subst LowerSpmdInlineSubst)]
   [shadowed : (& shadowed LowerIdSet)]
   [children : (&mut children LowerSpmdInlineChildren)]) : ResultLowerAstExpr
-  (let
-    [subst : LowerSpmdInlineSubst
-      (owned_view.compiler-owned-reference-shared-view subst)]
-    [shadowed : LowerIdSet
-      (owned_view.compiler-owned-reference-shared-view shadowed)]
-    (match (lower-global-shared-view expr)
-      [(Var name)
-        (match (lower-spmd-inline-subst-lookup subst name)
-          [(Some value) (Ok value)]
-          [(No) (Ok (lower-spmd-spliced-ref ctx expr (& shadowed) children))])]
-      [(ForeachActive _ _) (Ok expr)]
-      [(Call func-box args)
-        (let
-          [func : ast.AstExpr (lower-context-expr-get ctx func-box)]
-          (lower-spmd-inline-call
-            ctx
-            type-env
-            func-box
-            func
-            args
-            subst
-            shadowed
-            -1
-            children))]
-      [(Set name value-box)
-        (when (not children.spliced) (return (Ok expr)))
-        (let
-          [e (lower-context-expr-get ctx value-box)]
-          [v
-            (try
-              (lower-spmd-inline-expr-with-children
-                ctx
-                type-env
-                e
-                (& subst)
-                (& shadowed)
-                children))]
-          [t : i64
-            (match (lower-spmd-inline-subst-lookup subst name)
-              [(Some (Var next)) next]
-              [_ (lower-spmd-spliced-name ctx name (& shadowed) children)])]
-          (Ok (Set t (lower-context-expr-push ctx v))))]
-      [(Match match-box)
-        (when (not children.spliced) (return (Ok expr)))
-        (match (__tl-box-place match-box)
-          [(Match scrutinee arms)
-            (let
-              [se (lower-context-expr-get ctx scrutinee)]
-              [scr
-                (try
-                  (lower-spmd-inline-expr-with-children
-                    ctx
-                    type-env
-                    se
-                    (& subst)
-                    (& shadowed)
-                    children))]
-              [kind : i64 (lower-spmd-match-arms-kind ctx (& arms))]
-              [out (ast.ast-match-arm-list-with-capacity arms.len)]
-              (for [index (iterator.range 0 arms.len)]
-                (match (owned_view.compiler-owned-element-view arms.slots index)
-                  [(Arm pat body)
-                    (let
-                      [bs
-                        (if (= kind 1)
-                          (tc_core.tc-enum-arm-pattern-bound-name-ids
-                            (& pat)
-                            Nil)
-                          (tc_core.tc-pattern-add-bound-name-ids (& pat) Nil))]
-                      [bound : LowerIdSet (lower-id-set-empty)]
-                      [sh : LowerIdSet (lower-id-set-copy (& shadowed) 0)]
-                      [saved-outer : LowerIdSet
-                        (lower-id-set-copy (& children.outer) 0)]
-                      (while (not (tc_core.tc-name-id-list-empty? bs))
-                        (let
-                          [n : i64 (tc_core.tc-name-id-list-head bs)]
-                          (lower-id-set-add! (&mut bound) n)
-                          (lower-id-set-add! (&mut sh) n)
-                          (lower-id-set-add! (&mut children.outer) n))
-                        (set! bs (tc_core.tc-name-id-list-rest bs)))
-                      (let
-                        [be (lower-context-expr-get ctx body)]
-                        [sub
-                          (lower-spmd-inline-subst-remove (& subst) (& bound))]
-                        [res
-                          (lower-spmd-inline-expr-with-children
-                            ctx
-                            type-env
-                            be
-                            (& sub)
-                            (& sh)
-                            children)]
-                        (set! children.outer saved-outer)
-                        (ast.ast-match-arm-list-push
-                          (&mut out)
-                          (ast.ast-match-arm
-                            pat
-                            (lower-context-expr-push ctx (try res))))))]))
-              (Ok
-                (Match
-                  (box
-                    (ast.AstMatch.Match (lower-context-expr-push ctx scr) out)))))])]
-      [(Let let-box)
-        (match (__tl-box-place let-box)
-          [(Let bindings body-box)
-            (let
-              [body : ast.AstExpr (lower-context-expr-get ctx body-box)]
-              [rewritten : LowerSpmdInlineLetBindings
-                (try
-                  (lower-spmd-inline-let-bindings
-                    ctx
-                    type-env
-                    bindings
-                    subst
-                    shadowed
-                    children))]
-              (match rewritten
-                [(Bindings rewritten-bindings body-subst body-shadowed)
+  (match (& expr)
+    [(Var name)
+      (let
+        [found : i64 (lower-spmd-inline-subst-lookup-id subst name)]
+        (if (>= found 0)
+          (Ok (lower-context-expr-get ctx found))
+          (Ok (lower-spmd-spliced-ref ctx expr shadowed children))))]
+    [(ForeachActive _ _) (Ok expr)]
+    [(Call func-box args)
+      (let
+        [func : ast.AstExpr (lower-context-expr-get ctx func-box)]
+        (lower-spmd-inline-call
+          ctx
+          type-env
+          func-box
+          func
+          args
+          subst
+          shadowed
+          -1
+          children))]
+    [(Set name value-box)
+      (when (not children.spliced) (return (Ok expr)))
+      (let
+        [e (lower-context-expr-get ctx value-box)]
+        [v
+          (try
+            (lower-spmd-inline-expr-with-children
+              ctx
+              type-env
+              e
+              subst
+              shadowed
+              children))]
+        [found : i64 (lower-spmd-inline-subst-lookup-id subst name)]
+        [t : i64
+          (if (>= found 0)
+            (match (lower-context-expr-get ctx found)
+              [(Var next) next]
+              [_ (lower-spmd-spliced-name ctx name shadowed children)])
+            (lower-spmd-spliced-name ctx name shadowed children))]
+        (Ok (Set t (lower-context-expr-push ctx v))))]
+    [(Match match-box)
+      (when (not children.spliced) (return (Ok expr)))
+      (match match-box
+        [(Match scrutinee arms)
+          (let
+            [se (lower-context-expr-get ctx scrutinee)]
+            [scr
+              (try
+                (lower-spmd-inline-expr-with-children
+                  ctx
+                  type-env
+                  se
+                  subst
+                  shadowed
+                  children))]
+            [kind : i64 (lower-spmd-match-arms-kind ctx arms)]
+            [out (ast.ast-match-arm-list-with-capacity arms.len)]
+            (for [index (iterator.range 0 arms.len)]
+              (match (owned_view.compiler-owned-element-view arms.slots index)
+                [(Arm pat body)
                   (let
-                    [rewritten-body : ast.AstExpr
-                      (try
+                    [bs
+                      (if (= kind 1)
+                        (tc_core.tc-enum-arm-pattern-bound-name-ids (& pat) Nil)
+                        (tc_core.tc-pattern-add-bound-name-ids (& pat) Nil))]
+                    [bound : LowerIdSet (lower-id-set-empty)]
+                    [sh : LowerIdSet (lower-id-set-copy shadowed 0)]
+                    [saved-outer : LowerIdSet
+                      (lower-id-set-copy (& children.outer) 0)]
+                    (while (not (tc_core.tc-name-id-list-empty? bs))
+                      (let
+                        [n : i64 (tc_core.tc-name-id-list-head bs)]
+                        (lower-id-set-add! (&mut bound) n)
+                        (lower-id-set-add! (&mut sh) n)
+                        (lower-id-set-add! (&mut children.outer) n))
+                      (set! bs (tc_core.tc-name-id-list-rest bs)))
+                    (let
+                      [be (lower-context-expr-get ctx body)]
+                      [sub (lower-spmd-inline-subst-remove subst (& bound))]
+                      [res
                         (lower-spmd-inline-expr-with-children
                           ctx
                           type-env
-                          body
-                          body-subst
-                          body-shadowed
-                          children))]
-                    (Ok
-                      (lower-context-expr-get
-                        ctx
-                        (ast.ast-expr-let-with-pools
-                          (tc_core.tc-context-pools ctx)
-                          rewritten-bindings
-                          (lower-context-expr-push ctx rewritten-body)))))]))])]
-      [_
-        (if (lower-spmd-inline-rebuilds? (& expr))
+                          be
+                          (& sub)
+                          (& sh)
+                          children)]
+                      (set! children.outer saved-outer)
+                      (ast.ast-match-arm-list-push
+                        (&mut out)
+                        (ast.ast-match-arm
+                          pat
+                          (lower-context-expr-push ctx (try res))))))]))
+            (Ok
+              (Match
+                (box (ast.AstMatch.Match (lower-context-expr-push ctx scr) out)))))])]
+    [(Let let-box)
+      (match let-box
+        [(Let bindings body-box)
           (let
-            [start : i64 children.ids.len]
-            [result : ResultLowerAstExpr
-              (lower-spmd-inline-rebuild
-                ctx
-                type-env
-                expr
-                (& subst)
-                (& shadowed)
-                children
-                start)]
-            (ast.ast-expr-list-truncate! (&mut children.ids) start)
-            result)
-          (Ok expr))])))
+            [body : ast.AstExpr (lower-context-expr-get ctx body-box)]
+            [rewritten : LowerSpmdInlineLetBindings
+              (try
+                (lower-spmd-inline-let-bindings
+                  ctx
+                  type-env
+                  bindings
+                  subst
+                  shadowed
+                  children))]
+            (match rewritten
+              [(Bindings rewritten-bindings body-subst body-shadowed)
+                (let
+                  [rewritten-body : ast.AstExpr
+                    (try
+                      (lower-spmd-inline-expr-with-children
+                        ctx
+                        type-env
+                        body
+                        (& body-subst)
+                        (& body-shadowed)
+                        children))]
+                  (Ok
+                    (lower-context-expr-get
+                      ctx
+                      (ast.ast-expr-let-with-pools
+                        (tc_core.tc-context-pools ctx)
+                        rewritten-bindings
+                        (lower-context-expr-push ctx rewritten-body)))))]))])]
+    [_
+      (if (lower-spmd-inline-rebuilds? (& expr))
+        (let
+          [start : i64 children.ids.len]
+          [result : ResultLowerAstExpr
+            (lower-spmd-inline-rebuild
+              ctx
+              type-env
+              expr
+              subst
+              shadowed
+              children
+              start)]
+          (ast.ast-expr-list-truncate! (&mut children.ids) start)
+          result)
+        (Ok expr))]))
 
 ;; Each recursive rebuild owns the suffix it appended to the scratch buffer.
 ;; Reusing each child's slot avoids a second child list and keeps sibling order.
@@ -13455,14 +13528,14 @@
     (while (not done)
       (let
         [before : i64 current.len]
-        [next : LowerUsedTypes
+        (set!
+          current
           (lower-used-types-add-type-decl-deps-in-module
             session
             pools
             decls
             ""
-            (lower-global-shared-view current))]
-        (set! current next)
+            current))
         (+= iterations 1)
         (if (or (= before current.len) (>= iterations 8))
           (set! done true)
@@ -13864,11 +13937,11 @@
   [lower-state : CompilerLowerState]
   [pools : ast.AstNodePoolContext]
   [entry-path : (& str)]
-  [program : ast.AstProgram]
-  [paths : ast.AstDeclPathList]
-  [names : LowerNameEnv]
-  [materialize-program? : bool]) : LowerPrunedProgramWithPlan
-  (match (& program)
+  [program : (& ast.AstProgram)]
+  [paths : (& ast.AstDeclPathList)]
+  [names : (& LowerNameEnv)]
+  [materialize-program? : bool]) : LowerPrunedModeResult
+  (match program
     [(Program decls)
       (let
         ;; Publish the whole-program global name cache so the per-module
@@ -13880,7 +13953,7 @@
           (begin
             (compiler-lower-state-set-active-global-name-cache!
               lower-state
-              (lower-name-cache-from-env-ref lower-state (& names)))
+              (lower-name-cache-from-env-ref lower-state names))
             unit)]
         ;; The reachability scratch (function/dispatch sets, body index and
         ;; its per-module name overlays, the reachable map) is the bulk of the
@@ -13919,7 +13992,7 @@
               entry-path
               name-cache)]
           [main-id : i64 (lower-entry-main-logical-id all-functions)]
-          [result : LowerPrunedProgramWithPlan
+          [result : LowerPrunedModeResult
             (if (>= main-id 0)
               (begin
                 (compiler-lower-state-set-reach-active-runtime-paths!
@@ -14012,7 +14085,7 @@
                                 lower-state
                                 pools
                                 decls
-                                (& paths)
+                                paths
                                 entry-path
                                 ""
                                 cbi.compiler-builtin-id-fix-empty
@@ -14036,10 +14109,10 @@
                           dispatch-variants
                           used-types
                           materialize-program?)]
-                      [pruned : LowerPrunedProgramWithPlan
+                      [pruned : LowerPrunedModeResult
                         (match filtered
                           [(Filtered filtered-decls filtered-paths keep-plan)
-                            (Program
+                            (LowerPrunedModeResult.Filtered
                               (ast.ast-program filtered-decls)
                               filtered-paths
                               keep-plan)])]
@@ -14056,7 +14129,7 @@
                 (let
                   [plan : LowerDeclKeepPlan
                     (lower-decl-keep-plan-all (ast.ast-decl-list-len decls))]
-                  (Program program paths plan))))]
+                  (LowerPrunedModeResult.KeepAll plan))))]
           (lower-reach-scratch-state-reset! lower-state)
           result))]))
 
@@ -14067,22 +14140,26 @@
   [program : ast.AstProgram]
   [paths : ast.AstDeclPathList]
   [names : LowerNameEnv]) : LowerPrunedProgramWithPlan
-  (lower-prune-unreachable-functions-with-plan-mode
+  (match (lower-prune-unreachable-functions-with-plan-mode
     lower-state
     pools
-    entry-path
-    program
-    paths
-    names
-    true))
+    (& entry-path)
+    (& program)
+    (& paths)
+    (& names)
+    true)
+    [(LowerPrunedModeResult.Filtered filtered-program filtered-paths keep-plan)
+      (Program filtered-program filtered-paths keep-plan)]
+    [(LowerPrunedModeResult.KeepAll keep-plan)
+      (Program program paths keep-plan)]))
 
 (define (lower-prune-unreachable-functions-keep-plan
   [lower-state : CompilerLowerState]
   [pools : ast.AstNodePoolContext]
   [entry-path : (& str)]
-  [program : ast.AstProgram]
-  [paths : ast.AstDeclPathList]
-  [names : LowerNameEnv]) : LowerDeclKeepPlan
+  [program : (& ast.AstProgram)]
+  [paths : (& ast.AstDeclPathList)]
+  [names : (& LowerNameEnv)]) : LowerDeclKeepPlan
   (match (lower-prune-unreachable-functions-with-plan-mode
     lower-state
     pools
@@ -14091,36 +14168,41 @@
     paths
     names
     false)
-    [(Program _ _ keep-plan) keep-plan]))
+    [(LowerPrunedModeResult.Filtered _ _ keep-plan) keep-plan]
+    [(LowerPrunedModeResult.KeepAll keep-plan) keep-plan]))
 
 (define (lower-state-next-var [state : LowerState]) : i64
   (let
-    [data : (Box LowerStateData) (lower-state-box state)]
-    (__tl-project-field (__tl-box-place data) next-var)))
+    [d (lower-state-box state)]
+    (deref d).next-var))
 
 (define (lower-state-current-label [state : LowerState]) : i64
   (let
-    [data : (Box LowerStateData) (lower-state-box state)]
-    (__tl-project-field (__tl-box-place data) current-label)))
+    [d (lower-state-box state)]
+    (deref d).current-label))
 
 (define (lower-state-current-function [state : LowerState]) : String
   (let
-    [data : (Box LowerStateData) (lower-state-box state)]
-    (ir.compiler-ir-symbol-text
-      (__tl-project-field (__tl-box-place data) function))))
+    [d (lower-state-box state)]
+    (ir.compiler-ir-symbol-text (deref d).function)))
 
 (define (lower-state-current-function-id [state : LowerState]) : i64
   (let
-    [data : (Box LowerStateData) (lower-state-box state)]
-    (__tl-project-field (__tl-box-place data) function)))
+    [d (lower-state-box state)]
+    (deref d).function))
 
 (define (lower-state-spans [state : LowerState]) : ir.CompilerSourceSpans
   (lower-spmd-publish-spans state))
 
-(define (lower-state-names [state : LowerState]) : LowerNameCache
+(define (lower-state-empty-spans [state : LowerState]) : ir.CompilerSourceSpans
   (let
     [data : (Box LowerStateData) (lower-state-box state)]
-    (__tl-project-field (__tl-box-place data) names)))
+    (ir.compiler-source-spans-empty-with-debug (deref data).debug-info)))
+
+(define (lower-state-names [state : LowerState]) : LowerNameCache
+  (let
+    [d (lower-state-box state)]
+    (deref d).names))
 
 (define (lower-state-owner [state : LowerState]) : CompilerLowerState
   (let
@@ -14194,18 +14276,18 @@
 
 (define (lower-state-type-cache [state : LowerState]) : LowerTypeCache
   (let
-    [data : (Box LowerStateData) (lower-state-box state)]
-    (__tl-project-field (__tl-box-place data) type-cache)))
+    [d (lower-state-box state)]
+    (deref d).type-cache))
 
 (define (lower-state-function-state [state : LowerState]) : CompilerLowerFunctionState
   (let
-    [data : (Box LowerStateData) (lower-state-box state)]
-    (__tl-project-field (__tl-box-place data) function-state)))
+    [d (lower-state-box state)]
+    (deref d).function-state))
 
 (define (lower-state-mode [state : LowerState]) : CompilerLowerMode
   (let
-    [data : (Box LowerStateData) (lower-state-box state)]
-    (__tl-project-field (__tl-box-place data) mode)))
+    [d (lower-state-box state)]
+    (deref d).mode))
 
 (define (lower-masked-preheader-cache-new) : (Box LowerMaskedPreheaderCacheData)
   (box
@@ -14221,8 +14303,8 @@
 
 (define (lower-state-masked-preheader-cache [state : LowerState]) : LowerMaybeMaskedPreheaderCache
   (let
-    [data : (Box LowerStateData) (lower-state-box state)]
-    (__tl-project-field (__tl-box-place data) masked-preheader-cache)))
+    [d (lower-state-box state)]
+    (deref d).masked-preheader-cache))
 
 (define (lower-masked-preheader-cache-set!
   [state : LowerState]
@@ -15994,35 +16076,35 @@
 
 (define (lower-state-deferred-arm-body [state : LowerState]) : i64
   (let
-    [data : (Box LowerStateData) (lower-state-box state)]
-    (__tl-project-field (__tl-box-place data) deferred-arm-body)))
+    [d (lower-state-box state)]
+    (deref d).deferred-arm-body))
 
 (define (lower-state-set-deferred-arm-body!
   [state : LowerState]
   [body-id : i64]) : unit
   (let
-    [data : (Box LowerStateData) (lower-state-box state)]
-    (__tl-project-set-field (__tl-box-place data) deferred-arm-body body-id)))
+    [d (lower-state-box state)]
+    (set! (deref d).deferred-arm-body body-id)))
 
 (define (lower-state-view-match [state : LowerState]) : i64
   (let
-    [data : (Box LowerStateData) (lower-state-box state)]
-    (__tl-project-field (__tl-box-place data) view-match)))
+    [d (lower-state-box state)]
+    (deref d).view-match))
 
 (define (lower-state-set-view-match! [state : LowerState] [view : i64]) : unit
   (let
-    [data : (Box LowerStateData) (lower-state-box state)]
-    (__tl-project-set-field (__tl-box-place data) view-match view)))
+    [d (lower-state-box state)]
+    (set! (deref d).view-match view)))
 
 (define (lower-state-tail-param-start [state : LowerState]) : i64
   (let
-    [data : (Box LowerStateData) (lower-state-box state)]
-    (__tl-project-field (__tl-box-place data) tail-param-start)))
+    [d (lower-state-box state)]
+    (deref d).tail-param-start))
 
 (define (lower-state-tail-param-end [state : LowerState]) : i64
   (let
-    [data : (Box LowerStateData) (lower-state-box state)]
-    (__tl-project-field (__tl-box-place data) tail-param-end)))
+    [d (lower-state-box state)]
+    (deref d).tail-param-end))
 
 (define (lower-state-tail-param-range-contains?
   [state : LowerState]
@@ -16072,8 +16154,8 @@
 
 (define (lower-state-next-label-number [state : LowerState]) : i64
   (let
-    [data : (Box LowerStateData) (lower-state-box state)]
-    (__tl-project-field (__tl-box-place data) next-label)))
+    [d (lower-state-box state)]
+    (deref d).next-label))
 
 (define (lower-state-fresh-label [state : LowerState] [prefix : String]) : LowerLabel
   (let
@@ -16344,40 +16426,45 @@
     [target : i64 (lower_i64_i64_map.get-value-or indexes label -1)]
     (or (< target 0) (array-ref reached target))))
 
-(define (lower-block-without-dropped-inputs
+(define (lower-block-prune-dropped-inputs!
   [indexes : (& indexes lower_i64_i64_map.Map)]
   [reached : (& reached (__tl_dyn-array bool))]
-  [label : i64]
-  [instrs : (& instrs ir.CompilerIrInstrSeq)]) : ir.CompilerIrBlock
-  (let
-    [out : (__tl_dyn-array ir.CompilerIrInstr)
-      (unsafe
-        (__tl_make-array-uninit ir.CompilerIrInstr instrs.len))]
-    [index : i64 0]
-    (while (< index instrs.len)
-      (set!
-        (array-ref out index)
-        (match (ir.compiler-ir-instr-seq-borrow instrs index)
-          [(Phi dst inputs ty)
-            (let
-              [in-len : i64 (ir.compiler-ir-phi-input-seq-count inputs)]
-              [kept : (__tl_dyn-array ir.CompilerIrPhiInput)
-                (ir.compiler-ir-phi-input-storage in-len)]
-              [count : i64 0]
-              [at : i64 0]
-              (while (< at in-len)
-                (let
-                  [input : ir.CompilerIrPhiInput
-                    (ir.compiler-ir-phi-input-seq-ref inputs at)]
-                  (when
-                    (lower-label-kept? indexes reached input.label)
-                    (set! (array-ref kept count) input)
-                    (set! count (+ count 1))))
-                (set! at (+ at 1)))
-              (Phi dst (ir.compiler-ir-phi-input-seq-of kept 0 count) ty))]
-          [_ (lower-global-array-element-shared-view instrs.slots index)]))
-      (set! index (+ index 1)))
-    (Block label (ir.CompilerIrInstrSeq out instrs.len))))
+  [block : (&mut block ir.CompilerIrBlock)]) : unit
+  (match (replace! (deref block) (Block 0 (ir.compiler-ir-instr-seq-empty)))
+    [(Block label instrs)
+      (for [index (iterator.range 0 instrs.len)]
+        (let
+          [is-phi? : bool false]
+          [phi-dst : i64 0]
+          [phi-inputs : ir.CompilerIrPhiInputSeq
+            (ir.compiler-ir-phi-input-seq-empty)]
+          [phi-ty : ast.AstType (ast.AstType.I64)]
+          (match (ir.compiler-ir-instr-seq-borrow instrs index)
+            [(Phi dst inputs ty)
+              (let
+                [in-len : i64 (ir.compiler-ir-phi-input-seq-count inputs)]
+                [kept : (__tl_dyn-array ir.CompilerIrPhiInput)
+                  (ir.compiler-ir-phi-input-storage in-len)]
+                [count : i64 0]
+                (for [at (iterator.range 0 in-len)]
+                  (let
+                    [input : ir.CompilerIrPhiInput
+                      (ir.compiler-ir-phi-input-seq-ref inputs at)]
+                    (when
+                      (lower-label-kept? indexes reached input.label)
+                      (set! (array-ref kept count) input)
+                      (+= count 1))))
+                (set! is-phi? true)
+                (set! phi-dst dst)
+                (set! phi-inputs (ir.compiler-ir-phi-input-seq-of kept 0 count))
+                (set! phi-ty ty))]
+            [_ unit])
+          (when
+            is-phi?
+            (set!
+              (array-ref instrs.slots index)
+              (ir.CompilerIrInstr.Phi phi-dst phi-inputs phi-ty)))))
+      (set! (deref block) (Block label instrs))]))
 
 ;; The blocks control reaches from the entry (the first), in order. A block's
 ;; successors are its branch targets and, when it does not end in a
@@ -16495,28 +16582,26 @@
             (let
               [phi? : bool false]
               (match (& (array-ref blocks.slots i))
-                [(Block l s)
+                [(Block _ s)
                   (for [k (iterator.range 0 s.len)]
                     (match (ir.compiler-ir-instr-seq-borrow s k)
                       [(Phi _ _ _)
                         (set! phi? true)
                         (break)]
-                      [_ unit]))
-                  (when
-                    phi?
-                    (set!
-                      (array-ref blocks.slots w)
-                      (lower-block-without-dropped-inputs
-                        (& indexes)
-                        (& reached)
-                        l
-                        s)))])
+                      [_ unit]))])
               (when
-                (and (not phi?) (!= w i))
-                (unsafe
-                  (ptr-write!
-                    (ptr-offset (__tl_array-data blocks.slots) w)
-                    (ptr-read (ptr-offset (__tl_array-data blocks.slots) i))))))
+                phi?
+                (lower-block-prune-dropped-inputs!
+                  (& indexes)
+                  (& reached)
+                  (&mut (array-ref blocks.slots i))))
+              (when
+                (!= w i)
+                (set!
+                  (array-ref blocks.slots w)
+                  (replace!
+                    (array-ref blocks.slots i)
+                    (Block 0 (ir.compiler-ir-instr-seq-empty))))))
             (+= w 1)))
         (ir.CompilerIrBlockBuilder blocks.slots w)))))
 
@@ -16540,12 +16625,19 @@
   [state : LowerState]
   [new-functions : ir.CompilerIrFunctionSeq]
   [new-spans : ir.CompilerSourceSpans]) : LowerState
+  (lower-spmd-publish-spans! state)
   (let
     [data : (Box LowerStateData) (lower-state-box state)]
+    [base : ir.CompilerSourceSpans
+      (replace!
+        (deref (__tl-project-field (__tl-box-place data) spans))
+        (ir.compiler-source-spans-empty))]
     (ir.compiler-ir-function-builder-append-seq!
       (&mut (__tl-project-field (__tl-box-place data) functions))
       (& new-functions))
-    (__tl-project-set-field (__tl-box-place data) spans (box new-spans))
+    (set!
+      (deref (__tl-project-field (__tl-box-place data) spans))
+      (lower-source-spans-append-delta base (& new-spans)))
     state))
 
 (define (lower-materialize-string-words [text : i64]) : ir.CompilerIrValueSeq
@@ -17336,23 +17428,22 @@
       8)))
 
 (define (lower-nullary-variant-object-symbol
-  [intern-state : ci.InternCompatState]
+  [intern-state : (&mut intern-state ci.InternCompatState)]
   [enum-name-id : i64]
   [variant-name-id : i64]) : i64
   (let
-    [owned-intern-state : ci.InternCompatState intern-state]
     [components : i64
       (ci.intern-compat-state-composite-pair-id
-        (&mut owned-intern-state)
+        intern-state
         enum-name-id
         variant-name-id)]
     (ci.intern-compat-state-generated-role-symbol-id
-      (&mut owned-intern-state)
+      intern-state
       (ci.intern-generated-symbol-role-nullary-enum-object)
       components)))
 
 (define (lower-nullary-variant-globals
-  [intern-state : ci.InternCompatState]
+  [intern-state : (&mut intern-state ci.InternCompatState)]
   [enum-name-id : i64]
   [enum-name : String]
   [variants : (& variants ast.AstVariantDefList)]
@@ -17370,7 +17461,7 @@
           (let
             [object-name : i64
               (lower-nullary-variant-object-symbol
-                (lower-global-shared-view intern-state)
+                intern-state
                 enum-name-id
                 variant-name)]
             (ir.compiler-ir-global-builder-push!
@@ -21746,13 +21837,13 @@
   [bind-mode : LowerBindMode]
   [base : (& ir.CompilerIrValue)]
   [patterns : ast.AstPatternList]
-  [types : ast.AstTypeList]
+  [types : (& ast.AstTypeList)]
   [payload : LowerPayloadContext]
   [enum-name : String]
-  [variant-name : String]
+  [variant-name : (& str)]
   [position : LowerPayloadPosition]) : ResultLowerEnv
   (if (ast.ast-pattern-list-empty? (& patterns))
-    (if (ast.ast-type-list-empty? (& types))
+    (if (>= position.index (ast.ast-type-list-len types))
       (ResultLowerEnv.Ok state scope.env scope.type-env)
       (ResultLowerEnv.Err
         (lower-err "lower: enum payload pattern arity mismatch")))
@@ -21761,13 +21852,15 @@
         (ast.ast-pattern-list-get (& patterns) 0 (ast.ast-pattern-fallback))]
       [rest-patterns : ast.AstPatternList
         (ast.ast-pattern-list-tail (& patterns))]
-      (if (ast.ast-type-list-empty? (& types))
+      (if (>= position.index (ast.ast-type-list-len types))
         (ResultLowerEnv.Err
           (lower-err "lower: enum payload pattern arity mismatch"))
         (let
           [ty-id : i64
-            (ast.ast-type-list-get (& types) 0 (ast.ast-type-id-fallback))]
-          [rest-types : ast.AstTypeList (ast.ast-type-list-slice types 1)]
+            (ast.ast-type-list-get
+              types
+              position.index
+              (ast.ast-type-id-fallback))]
           [ty : ast.AstType (tc_core.tc-context-type-get scope.ctx ty-id)]
           [field-ctx : tc_core.TcContext
             (tc_core.tc-context-with-owner-name-module
@@ -21786,7 +21879,7 @@
               scope.ctx
               payload.enum-id
               enum-name
-              (& variant-name)
+              variant-name
               payload.variant-name-id
               position.index
               position.cursor
@@ -21800,7 +21893,7 @@
                 (str_cat.str-cat
                   "lower: inline enum layout missing payload for "
                   variant-name)))
-            (match (match (lower-global-shared-view pattern)
+            (match (match pattern
               [(Wildcard) (ResultLowerEnv.Ok state scope.env scope.type-env)]
               [(or (Binding name) (Var name _))
                 (match (try
@@ -21979,7 +22072,7 @@
                         state
                         bind-mode
                         base
-                        pattern
+                        (ast.AstPattern.Variant nested-name (box nested-args))
                         resolved
                         payload.enum-id
                         offset
@@ -22079,7 +22172,7 @@
                                                   bind-mode
                                                   (& field-value)
                                                   nested-args
-                                                  nested-fields
+                                                  (& nested-fields)
                                                   (LowerPayloadContext
                                                     payload.mode
                                                     (lower-enum-type-name-id-or
@@ -22095,7 +22188,7 @@
                                                       (= field-words 2)))
                                                   (lower-enum-type-name-or-empty
                                                     (& resolved))
-                                                  nested-name-str
+                                                  (& nested-name-str)
                                                   (LowerPayloadPosition 0 8))])])])]))])))]))]
               [_
                 (ResultLowerEnv.Err
@@ -22107,7 +22200,7 @@
                   bind-mode
                   base
                   rest-patterns
-                  rest-types
+                  types
                   payload
                   enum-name
                   variant-name
@@ -22313,7 +22406,7 @@
             (Borrowed lifetime))
           data-ptr
           (lower-slice-pattern-elements items count)
-          types
+          (& types)
           (LowerPayloadContext mode -1 -1 fail-label false)
           ""
           "slice"
@@ -22521,11 +22614,11 @@
   [borrow-lifetime : tc_core.TcMaybeNameId]
   [base : ir.CompilerIrValue]
   [patterns : ast.AstPatternList]
-  [types : ast.AstTypeList]
+  [types : (& ast.AstTypeList)]
   [mode : CompilerLowerMode]
   [enum-id : i64]
   [enum-name : String]
-  [variant-name : String]
+  [variant-name : (& str)]
   [variant-name-id : i64]
   [index : i64]
   [cursor : i64]
@@ -24197,10 +24290,182 @@
                 ids))))
         (compiler-lower-state-set-debug-types! owner types)))))
 
+(define (lower-function-init-state
+  [ctx : tc_core.TcContext]
+  [function-state : CompilerLowerFunctionState]
+  [logical-name : i64]
+  [params : (& ast.AstParamList)]
+  [source-start : i64]
+  [param-count : i64]
+  [body-id : i64]
+  [spans : ir.CompilerSourceSpans]
+  [names : (&mut LowerNameCache)]
+  [type-cache : (&mut LowerTypeCache)]
+  [mode : CompilerLowerMode]) : LowerState
+  (let
+    [owner-address : i64 (deref names).owner-address]
+    [owner : CompilerLowerState
+      (compiler-lower-state-from-address owner-address)]
+    (lower-record-debug-formals!
+      owner
+      ctx
+      function-state
+      logical-name
+      params
+      source-start)
+    (lower-state-new
+      (+ source-start param-count)
+      0
+      0
+      (ir.compiler-ir-label "entry")
+      (ir.compiler-ir-instr-builder-new)
+      (ir.compiler-ir-block-builder-new)
+      (ir.compiler-ir-function-builder-new)
+      logical-name
+      (box
+        (lower-record-function-span
+          owner
+          (& (tc_core.tc-context-pools ctx))
+          spans
+          (ir.compiler-ir-symbol-typed-id logical-name)
+          body-id))
+      (replace! (deref names) (lower-empty-global-name-cache owner-address))
+      (replace! (deref type-cache) (LowerTypeCache.No))
+      function-state
+      mode
+      (lower_i64_i64_map.with-capacity 8)
+      source-start
+      (+ source-start param-count))))
+
+(define (lower-function-bind-and-finish-body
+  [ctx : tc_core.TcContext]
+  [mode : CompilerLowerMode]
+  [state : LowerState]
+  [base-env : sym_i64_env.SymI64Env]
+  [type-env : tc_core.TcTypeEnv]
+  [logical-name : i64]
+  [cold? : bool]
+  [params : (& ast.AstParamList)]
+  [source-start : i64]
+  [ret-ty : (& ast.AstType)]
+  [ret-ir-ty : ast.AstType]
+  [body : (& ast.AstExpr)]
+  [body-id : i64]
+  [sret-var : i64]
+  [debug-parent : i64]
+  [record-return-root? : bool]
+  [captured-env? : bool]
+  [structural-params? : bool]
+  [sret-name : String]) : ResultLowerFunction
+  (if (>= sret-var 0)
+    (begin
+      (lower-state-storage-root-note! state sret-var lower-storage-kind-result)
+      unit)
+    unit)
+  (let
+    [initial-env : sym_i64_env.SymI64Env
+      (if (>= sret-var 0)
+        (sym_i64_env.sym-i64-bind-id
+          base-env
+          (cis.intern-lower-private-identity-raw
+            (lower-sret-param-marker-id state))
+          sret-var)
+        base-env)]
+    (match (lower-bind-internal-params
+      ctx
+      mode
+      params
+      source-start
+      state
+      initial-env
+      type-env
+      body-id)
+      [(ResultLowerEnv.Err message) (ResultLowerFunction.Err message)]
+      [(ResultLowerEnv.Ok bound-state bound-env bound-type-env)
+        (when
+          record-return-root?
+          (lower-debug-return-root! (lower-state-owner bound-state) ctx ret-ty))
+        (lower-exposure-census!
+          (LowerExprScope ctx bound-env bound-type-env)
+          bound-state
+          body)
+        (match (lower-spmd-complete-function
+          bound-state
+          (lower-tail-expr
+            (LowerExprScope ctx bound-env bound-type-env)
+            bound-state
+            body-id
+            ret-ty
+            sret-var))
+          [(Err message) (ResultLowerFunction.Err message)]
+          [(Ok final-state)
+            (let
+              [sret? : bool (>= sret-var 0)]
+              [all-params : ir.CompilerIrParamSeq
+                (if captured-env?
+                  (if structural-params?
+                    (lower-captured-internal-param-list
+                      ctx
+                      mode
+                      params
+                      source-start
+                      sret?)
+                    (ir.compiler-ir-param-seq-prepend
+                      (ir.CompilerIrParam.Param "__tl_env" (ast.AstType.U64) 0)
+                      (lower-param-list-prepend-sret
+                        sret-name
+                        (lower-param-list ctx params source-start)
+                        sret-var)))
+                  (if structural-params?
+                    (lower-internal-param-list
+                      ctx
+                      mode
+                      params
+                      source-start
+                      sret?)
+                    (lower-param-list-prepend-sret
+                      sret-name
+                      (lower-param-list ctx params source-start)
+                      sret-var)))]
+              [_debug-exit : unit (lower-debug-exit! final-state debug-parent)]
+              [blocks : ir.CompilerIrBlockList
+                (lower-state-build-function-blocks final-state)]
+              (if (lower-result-slot-abi-violated?
+                (& blocks)
+                sret-var
+                (lower-state-next-var final-state))
+                (ResultLowerFunction.Err
+                  (lower-err
+                    (str_cat.str-cat
+                      "lower: a return path of `"
+                      (ir.compiler-ir-symbol-text logical-name)
+                      "` does not return its result slot")))
+                (let
+                  [abi : ir.CompilerIrFunctionAbi
+                    (lower-return-storage-function-abi
+                      ctx
+                      params
+                      (deref ret-ty)
+                      (& all-params)
+                      ret-ir-ty
+                      sret-var)]
+                  (ResultLowerFunction.Ok
+                    (lower-state-build-functions-with
+                      final-state
+                      (ir.CompilerIrFunction.Function
+                        logical-name
+                        all-params
+                        ret-ir-ty
+                        (lower-state-next-var final-state)
+                        blocks
+                        abi
+                        cold?))
+                    (lower-state-spans final-state)))))])])))
+
 (define (lower-function-with-captures
   [ctx : tc_core.TcContext]
   [top-env : tc_core.TcTypeEnv]
-  [type-cache : LowerTypeCache]
+  [type-cache : (&mut LowerTypeCache)]
   [function-state : CompilerLowerFunctionState]
   [logical-name : i64]
   [lexical-parent : i64]
@@ -24210,67 +24475,38 @@
   [body-id : i64]
   [captures : (& LowerCaptureList)]
   [spans : ir.CompilerSourceSpans]
-  [names : LowerNameCache]
+  [names : (&mut LowerNameCache)]
   [mode : CompilerLowerMode]) : ResultLowerFunction
   (lower-function-facts-scan! ctx function-state body)
   (if (or
     (lower-param-list-contains-unsupported-reference? ctx params)
     (not (lower-supported-reference-type-borrowed? ctx (& ret))))
     (ResultLowerFunction.Err
-      (box
-        (cdiag.compiler-diagnostic-emission
-          (ReferenceShape)
-          (lower-diagnostic (lower-reference-support-message)))))
+      (box (lower-function-reference-support-diagnostic)))
     (let
-      [param-count : i64 (lower-param-count params)]
       [ret-ty : ast.AstType
         (tc_core.tc-type-without-regions (tc_core.tc-resolve-type ctx ret))]
       [ret-class : LowerCAbiAggregate
         (lower-internal-return-class-for-symbol
           ctx
           mode
-          names
+          (& (deref names))
           logical-name
           (& ret-ty))]
       [ret-slot : LowerReturnSlot (lower-function-return-slot (& ret-class) 1)]
-      [sret? : bool (>= ret-slot.sret-var 0)]
-      [source-start : i64 ret-slot.source-start]
-      [structural-params? : bool
-        (lower-internal-param-list-contains-structural? ctx params)]
-      [sret-var : i64 ret-slot.sret-var]
-      [_debug-formals : unit
-        (lower-record-debug-formals!
-          (compiler-lower-state-from-name-cache names)
+      [state : LowerState
+        (lower-function-init-state
           ctx
           function-state
           logical-name
           params
-          source-start)]
-      [function-spans : ir.CompilerSourceSpans
-        (lower-record-function-span
-          (compiler-lower-state-from-name-cache names)
-          (& (tc_core.tc-context-pools ctx))
+          ret-slot.source-start
+          (lower-param-count params)
+          body-id
           spans
-          (ir.compiler-ir-symbol-typed-id logical-name)
-          body-id)]
-      [state : LowerState
-        (lower-state-new
-          (+ source-start param-count)
-          0
-          0
-          (ir.compiler-ir-label "entry")
-          (ir.compiler-ir-instr-builder-new)
-          (ir.compiler-ir-block-builder-new)
-          (ir.compiler-ir-function-builder-new)
-          logical-name
-          (box function-spans)
           names
           type-cache
-          function-state
-          mode
-          (lower_i64_i64_map.with-capacity 8)
-          source-start
-          (+ source-start param-count))]
+          mode)]
       [debug-parent : i64
         (lower-debug-enter-with-parent-id!
           ctx
@@ -24278,128 +24514,53 @@
           lexical-parent
           (ir.CompilerDebugScopeKind.Lambda)
           body-id)]
-      (lower-spmd-enumerate-function! ctx state body-id)
-      (if (match (& ret-class)
-        [(LowerCAbiAggregate.Unsupported _) true]
-        [_ false])
-        (match ret-class
+      [_enum : unit (lower-spmd-enumerate-function! ctx state body-id)]
+      [result : ResultLowerFunction
+        (match (& ret-class)
           [(LowerCAbiAggregate.Unsupported message)
-            (ResultLowerFunction.Err (lower-err-at-id (& ctx) body-id message))]
-          [_ (ResultLowerFunction.Err (lower-err-at-id (& ctx) body-id ""))])
-        (let
-          [ret-ir-ty : ast.AstType
-            (lower-internal-return-physical-type-from-class
-              ctx
-              (& ret-ty)
-              ret-class)]
-          (match (lower-load-captures
-            ctx
-            state
-            (ir.CompilerIrValue.Var 0)
-            captures
-            (sym_i64_env.sym-i64-empty)
-            (tc_core.tc-bind-return-type top-env ret-ty))
-            [(ResultLowerEnv.Ok captured-state captured-env captured-type-env)
-              (let
-                [_result-root : unit
-                  (if (>= sret-var 0)
-                    (begin
-                      (lower-state-storage-root-note!
-                        captured-state
-                        sret-var
-                        lower-storage-kind-result)
-                      unit)
-                    unit)]
-                [initial-env : sym_i64_env.SymI64Env
-                  (if (>= sret-var 0)
-                    (sym_i64_env.sym-i64-bind-id
-                      captured-env
-                      (cis.intern-lower-private-identity-raw
-                        (lower-sret-param-marker-id captured-state))
-                      sret-var)
-                    captured-env)]
-                [type-env : tc_core.TcTypeEnv
-                  (tc_core.tc-bind-params ctx captured-type-env params)]
-                (match (lower-bind-internal-params
+            (ResultLowerFunction.Err
+              (lower-err-at-id (& ctx) body-id (string.copy message)))]
+          [_
+            (let
+              [ret-ir-ty : ast.AstType
+                (lower-internal-return-physical-type-from-class
                   ctx
-                  mode
-                  params
-                  source-start
-                  captured-state
-                  initial-env
-                  type-env
-                  body-id)
-                  [(ResultLowerEnv.Ok bound-state bound-env bound-type-env)
-                    (lower-exposure-census!
-                      (LowerExprScope ctx bound-env bound-type-env)
-                      bound-state
-                      body)
-                    (let
-                      [final-state
-                        (try
-                          (lower-spmd-complete-function
-                            bound-state
-                            (lower-tail-expr
-                              (LowerExprScope ctx bound-env bound-type-env)
-                              bound-state
-                              body-id
-                              (& ret-ty)
-                              sret-var)))]
-                      [all-params : ir.CompilerIrParamSeq
-                        (if structural-params?
-                          (lower-captured-internal-param-list
-                            ctx
-                            mode
-                            params
-                            source-start
-                            sret?)
-                          (ir.compiler-ir-param-seq-prepend
-                            (ir.CompilerIrParam.Param
-                              "__tl_env"
-                              (ast.AstType.U64)
-                              0)
-                            (lower-param-list-prepend-sret
-                              (ir.compiler-ir-hidden-sret-param-name)
-                              (lower-param-list ctx params source-start)
-                              sret-var)))]
-                      [_debug-exit : unit
-                        (lower-debug-exit! final-state debug-parent)]
-                      [blocks : ir.CompilerIrBlockList
-                        (lower-state-build-function-blocks final-state)]
-                      (if (lower-result-slot-abi-violated?
-                        (lower-global-shared-view blocks)
-                        sret-var
-                        (lower-state-next-var final-state))
-                        (ResultLowerFunction.Err
-                          (lower-err
-                            (str_cat.str-cat
-                              "lower: a return path of `"
-                              (ir.compiler-ir-symbol-text logical-name)
-                              "` does not return its result slot")))
-                        (ResultLowerFunction.Ok
-                          (lower-state-build-functions-with
-                            final-state
-                            (let
-                              [abi : ir.CompilerIrFunctionAbi
-                                (lower-return-storage-function-abi
-                                  ctx
-                                  params
-                                  ret-ty
-                                  (& all-params)
-                                  ret-ir-ty
-                                  sret-var)]
-                              (ir.CompilerIrFunction.Function
-                                logical-name
-                                all-params
-                                ret-ir-ty
-                                (lower-state-next-var final-state)
-                                blocks
-                                abi
-                                false)))
-                          (lower-state-spans final-state))))]
-                  [(ResultLowerEnv.Err message)
-                    (ResultLowerFunction.Err message)]))]
-            [(ResultLowerEnv.Err message) (ResultLowerFunction.Err message)]))))))
+                  (& ret-ty)
+                  ret-class)]
+              (match (lower-load-captures
+                ctx
+                state
+                (ir.CompilerIrValue.Var 0)
+                captures
+                (sym_i64_env.sym-i64-empty)
+                (tc_core.tc-bind-return-type top-env (deref (& ret-ty))))
+                [(ResultLowerEnv.Ok
+                    captured-state
+                    captured-env
+                    captured-type-env)
+                  (lower-function-bind-and-finish-body
+                    ctx
+                    mode
+                    captured-state
+                    captured-env
+                    (tc_core.tc-bind-params ctx captured-type-env params)
+                    logical-name
+                    false
+                    params
+                    ret-slot.source-start
+                    (& ret-ty)
+                    ret-ir-ty
+                    body
+                    body-id
+                    ret-slot.sret-var
+                    debug-parent
+                    false
+                    true
+                    (lower-internal-param-list-contains-structural? ctx params)
+                    (ir.compiler-ir-hidden-sret-param-name))]
+                [(ResultLowerEnv.Err message) (ResultLowerFunction.Err message)]))])]
+      (lower-state-restore-caches! state names type-cache)
+      result)))
 
 (define (lower-lambda-noncapturing
   [ctx : tc_core.TcContext]
@@ -24412,23 +24573,29 @@
   [expr-ty : ast.AstType]) : ResultLowerExpr
   (match (lower-state-fresh-lambda-name state)
     [(Name named-state lambda-name)
-      (match (lower-function
-        ctx
-        type-env
-        (lower-state-type-cache state)
-        (compiler-lower-function-state-new (lower-state-owner state))
-        lambda-name
-        (lower-debug-scope named-state)
-        (ir.CompilerDebugScopeKind.Lambda)
-        false
-        params
-        ret-ty
-        body
-        body-id
-        body-id
-        (lower-state-spans named-state)
-        (lower-state-names named-state)
-        (lower-state-mode named-state))
+      (match (lower-with-state-caches
+        named-state
+        owner-address
+        saved-type-cache
+        saved-names
+        (lower-function
+          ctx
+          type-env
+          saved-type-cache
+          (compiler-lower-function-state-new
+            (compiler-lower-state-from-address owner-address))
+          lambda-name
+          (lower-debug-scope named-state)
+          (ir.CompilerDebugScopeKind.Lambda)
+          false
+          params
+          ret-ty
+          body
+          body-id
+          body-id
+          (lower-state-empty-spans named-state)
+          saved-names
+          (lower-state-mode named-state)))
         [(Ok lambda-functions lambda-spans)
           (Ok
             (Expr
@@ -24452,21 +24619,27 @@
   [expr-ty : ast.AstType]) : ResultLowerExpr
   (match (lower-state-fresh-lambda-name state)
     [(Name named-state lambda-name)
-      (match (lower-function-with-captures
-        scope.ctx
-        scope.type-env
-        (lower-state-type-cache named-state)
-        (compiler-lower-function-state-new (lower-state-owner named-state))
-        lambda-name
-        (lower-debug-scope named-state)
-        params
-        ret-ty
-        body
-        body-id
-        captures
-        (lower-state-spans named-state)
-        (lower-state-names named-state)
-        (lower-state-mode named-state))
+      (match (lower-with-state-caches
+        named-state
+        owner-address
+        saved-type-cache
+        saved-names
+        (lower-function-with-captures
+          scope.ctx
+          scope.type-env
+          saved-type-cache
+          (compiler-lower-function-state-new
+            (compiler-lower-state-from-address owner-address))
+          lambda-name
+          (lower-debug-scope named-state)
+          params
+          ret-ty
+          body
+          body-id
+          captures
+          (lower-state-empty-spans named-state)
+          saved-names
+          (lower-state-mode named-state)))
         [(Ok lambda-functions lambda-spans)
           (match (try
             (lower-capturing-lambda-value
@@ -24506,7 +24679,7 @@
                 (ast.AstExpr.Lambda
                   (box
                     (ast.AstLambda.Lambda
-                      (lower-global-shared-view params)
+                      (ast.clone-ast-param-list (& params))
                       maybe-ret
                       body-box))))))
             [(Ok ty) ty]
@@ -25436,7 +25609,7 @@
     [err-id : i64 (tc_core.tc-result-info-err-id return-info)]
     [err-name : String
       (tc_core.tc-qualified-variant-name
-        (lower-global-shared-view enum-name)
+        (string.copy (& enum-name))
         (tc_core.tc-env-key-name-text err-id))]
     [handle : i64
       (lower-result-info-variant-handle-or
@@ -28804,7 +28977,7 @@
 ;; Retain word-sized values and place handles without copying backing storage.
 (define (lower-operand-snapshot-type?
   [ctx : tc_core.TcContext]
-  [tail : (& tail LowerSnapshotTail)]
+  [tail : (& tail (LowerSnapshotTail tail-r))]
   [ty : (& ast.AstType)]) : bool
   (match ty
     [(or (Unit) (Never)) false]
@@ -28819,13 +28992,14 @@
 ;; The pending expressions that can overwrite an operand's storage. An
 ;; operator has one; a call shares its existing argument list without copying it.
 (defenum LowerSnapshotTail
+  (:lifetimes r)
   (Operand i64)
-  (Arguments ast.AstExprList i64))
+  (Arguments (& r ast.AstExprList) i64))
 
 (define (lower-snapshot-tail-write-code
   [ctx : tc_core.TcContext]
   [name : i64]
-  [tail : (& tail LowerSnapshotTail)]) : i64
+  [tail : (& tail (LowerSnapshotTail tail-r))]) : i64
   (match tail
     [(Operand expr-box) (lower-call-arg-expr-write-code ctx name expr-box)]
     [(Arguments args index)
@@ -28833,7 +29007,7 @@
 
 (define (lower-snapshot-tail-reads-only?
   [ctx : tc_core.TcContext]
-  [tail : (& tail LowerSnapshotTail)]) : bool
+  [tail : (& tail (LowerSnapshotTail tail-r))]) : bool
   (match tail
     [(Operand expr-box) (lower-call-arg-expr-reads-only? ctx expr-box)]
     [(Arguments args index) (lower-call-args-read-only? ctx args index)]))
@@ -28852,7 +29026,7 @@
   [ctx : tc_core.TcContext]
   [state : LowerState]
   [origin-box : i64]
-  [tail : (& tail LowerSnapshotTail)]
+  [tail : (& tail (LowerSnapshotTail tail-r))]
   [first-var : i64]
   [writes : i64]
   [value : ir.CompilerIrValue]
@@ -30650,61 +30824,12 @@
   [expr-id : i64]
   [expected-ty : (& ast.AstType)]
   [non-integer-message : String]) : ResultLowerExpr
-  (let
-    [expr : ast.AstExpr (tc_core.tc-context-expr-get scope.ctx expr-id)]
-    [resolved-expected : ast.AstType
-      (tc_core.tc-type-without-regions
-        (tc_core.tc-resolve-type scope.ctx (deref expected-ty)))]
-    [data : (Box LowerStateData) (lower-state-box state)]
-    [checked : tc_core.ResultTcType
-      (if (and
-        (lower-integer-type? (& resolved-expected))
-        (lower-integer-literal-expr? scope.ctx (& expr)))
-        (tc_core.tc-integer-literal-expr-with-expected
-          scope.ctx
-          (lower-clone-ast-expr (& expr))
-          (deref (& resolved-expected)))
-        (match (lower-expr-type-id
-          scope
-          (& (__tl-project-field (__tl-box-place data) type-cache))
-          expr-id)
-          [(Ok fast-ty)
-            (if (and
-              (lower-integer-type? (& fast-ty))
-              (or
-                (lower-type-eq-borrowed (& fast-ty) (& resolved-expected))
-                (match (ast.ast-expr-unspan (& expr))
-                  [(or (Var _) (Call _ _) (StructGet _ _) (ArrayRef _ _)
-                       (TupleRef _ _) (Cast _ _) (Ann _ _) (PtrToInt _)
-                       (SpmdProgramIndex) (SpmdProgramCount))
-                    true]
-                  [_ false])))
-              (Ok fast-ty)
-              (lower-query-with-visible-lifetimes
-                scope.type-env
-                (tc_core.tc-expr-with-expected-or-actual
-                  scope.ctx
-                  scope.type-env
-                  (& expr)
-                  (deref expected-ty))))]
-          [(Err _)
-            (lower-query-with-visible-lifetimes
-              scope.type-env
-              (tc_core.tc-expr-with-expected-or-actual
-                scope.ctx
-                scope.type-env
-                (& expr)
-                (deref expected-ty)))]))]
-    (match checked
-      [(Ok expr-ty)
-        (let
-          [resolved-ty : ast.AstType
-            (tc_core.tc-type-without-regions
-              (tc_core.tc-resolve-type scope.ctx expr-ty))]
-          (if (lower-integer-type? (& resolved-ty))
-            (lower-expr-expected-id scope state expr-id (& resolved-ty) expr-id)
-            (Err (lower-err-at-id scope.ctx expr-id non-integer-message))))]
-      [(Err message) (Err (lower-err-at-id scope.ctx expr-id message))])))
+  (lower-integer-expr-with-expected-or-actual-id
+    scope
+    state
+    expr-id
+    expected-ty
+    non-integer-message))
 
 (define (lower-for-owned-name-id [ctx : tc_core.TcContext] [expr-id : i64]) : i64
   (let
@@ -32054,7 +32179,7 @@
     [(or (Foreach _) (SpmdReduce _) (SpmdScan _) (SpmdCompact _)
          (SpmdBroadcast _ _) (SpmdShuffle _ _))
       (let
-        [sites-box : (Box LowerSpmdSites) (lower-state-spmd-sites state)]
+        [sites-box : (Box LowerSpmdSites) (lower-state-take-spmd-sites! state)]
         [sites : (&mut sites-box LowerSpmdSites)
           (&mut (__tl-box-place sites-box))]
         [prior : i64 sites.active]
@@ -32063,6 +32188,10 @@
           (lower-spmd-site-for-source!
             sites
             (lower-spmd-source-key scope.ctx (& expr)))]
+        [inherit-parent? : bool false]
+        [inherit-route : ir.CompilerSpmdRoute (Rejected)]
+        [inherit-reason : ir.CompilerSpmdReason (UnsupportedSource)]
+        [inherit-lanes : i64 1]
         (set! sites.active site)
         (when
           (>= site 0)
@@ -32089,12 +32218,15 @@
                         (lower-spmd-site-fallback))]
                     (when
                       parent.selected
-                      (lower-spmd-select!
-                        state
-                        parent.decision.route
-                        parent.decision.reason
-                        parent.decision.lanes)))]
+                      (set! inherit-parent? true)
+                      (set! inherit-route parent.decision.route)
+                      (set! inherit-reason parent.decision.reason)
+                      (set! inherit-lanes parent.decision.lanes)))]
                 [_ unit]))))
+        (lower-state-put-spmd-sites! state sites-box)
+        (when
+          inherit-parent?
+          (lower-spmd-select! state inherit-route inherit-reason inherit-lanes))
         (let
           [result : ResultLowerExpr
             (lower-spmd-expr-with-type-inner scope state expr origin expr-ty)]
@@ -32108,11 +32240,23 @@
               (lower-spmd-finish-site! state site failed)
               (when
                 failed
-                (compiler-lower-state-set-spmd-rejected-spans!
-                  (lower-state-owner state)
-                  (lower-spmd-publish-spans state)))))
-          (set! sites.active prior)
-          (set! sites.lookup-parent prior-parent)
+                (lower-spmd-publish-spans! state)
+                (let
+                  [data : (Box LowerStateData) (lower-state-box state)]
+                  (compiler-lower-state-set-spmd-rejected-spans!
+                    (lower-state-owner state)
+                    (ir.compiler-source-spans-escape
+                      (&
+                        (__tl-box-place
+                          (__tl-project-field (__tl-box-place data) spans)))))))))
+          (let
+            [restore-box : (Box LowerSpmdSites)
+              (lower-state-take-spmd-sites! state)]
+            [restore : (&mut restore-box LowerSpmdSites)
+              (&mut (__tl-box-place restore-box))]
+            (set! restore.active prior)
+            (set! restore.lookup-parent prior-parent)
+            (lower-state-put-spmd-sites! state restore-box))
           result))]
     [_ (lower-spmd-expr-with-type-inner scope state expr origin expr-ty)]))
 
@@ -34756,58 +34900,6 @@
                     half-size)]
                 (Ok (Expr with-right tuple-ptr result-ty)))])])]))
 
-(define (lower-slice-split-finish
-  [ctx : tc_core.TcContext]
-  [state : LowerState]
-  [src-ptr : (& ir.CompilerIrValue)]
-  [src-len : ir.CompilerIrValue]
-  [mid : ir.CompilerIrValue]
-  [mid-ok-var : i64]
-  [fail-label : i64]
-  [ok-label : i64]
-  [elem-ty : ast.AstType]
-  [half-ty : ast.AstType]
-  [result-ty : ast.AstType]
-  [origin : i64]) : ResultLowerExpr
-  (let
-    [fail-start : LowerState
-      (lower-state-finish-block
-        (lower-state-emit state (Branch (Var mid-ok-var) ok-label fail-label))
-        fail-label)]
-    [ok-start : LowerState
-      (lower-state-record-latest-bounds-check
-        (lower-state-finish-block (lower-oob-abort fail-start) ok-label)
-        "slice_split_at_ok"
-        (& (lower-expression-id-location ctx state origin)))]
-    (match (lower-emit-binop-borrowed ok-start Sub src-len (& mid) (& (I64)))
-      [(Expr remaining-state remaining _)
-        (if (= (lower-type-size ctx elem-ty) 0)
-          (lower-slice-split-pack-result
-            ctx
-            remaining-state
-            src-ptr
-            (deref src-ptr)
-            mid
-            remaining
-            half-ty
-            result-ty)
-          (match (lower-emit-elem-addr-gep
-            ctx
-            remaining-state
-            src-ptr
-            (& mid)
-            elem-ty)
-            [(Expr ptr-state right-ptr _)
-              (lower-slice-split-pack-result
-                ctx
-                ptr-state
-                src-ptr
-                right-ptr
-                mid
-                remaining
-                half-ty
-                result-ty)]))])))
-
 (define (lower-slice-split-bounds-checked
   [ctx : tc_core.TcContext]
   [state : LowerState]
@@ -34833,21 +34925,58 @@
                     fail-state
                     "slice_split_at_ok")
                     [(Label labels-state ok-label)
-                      (lower-slice-split-finish
-                        ctx
-                        (lower-state-emit
-                          labels-state
-                          (ir.ir-binop mid-ok-var Le mid-u len-u (U64)))
-                        (& src-ptr)
-                        src-len
-                        mid
-                        mid-ok-var
-                        fail-label
-                        ok-label
-                        elem-ty
-                        half-ty
-                        result-ty
-                        origin)])])])])]))
+                      (let
+                        [cmp-done : LowerState
+                          (lower-state-emit
+                            labels-state
+                            (ir.ir-binop mid-ok-var Le mid-u len-u (U64)))]
+                        [fail-start : LowerState
+                          (lower-state-finish-block
+                            (lower-state-emit
+                              cmp-done
+                              (Branch (Var mid-ok-var) ok-label fail-label))
+                            fail-label)]
+                        [ok-start : LowerState
+                          (lower-state-record-latest-bounds-check
+                            (lower-state-finish-block
+                              (lower-oob-abort fail-start)
+                              ok-label)
+                            "slice_split_at_ok"
+                            (&
+                              (lower-expression-id-location ctx cmp-done origin)))]
+                        (match (lower-emit-binop-borrowed
+                          ok-start
+                          Sub
+                          src-len
+                          (& mid)
+                          (& (I64)))
+                          [(Expr remaining-state remaining _)
+                            (if (= (lower-type-size ctx elem-ty) 0)
+                              (lower-slice-split-pack-result
+                                ctx
+                                remaining-state
+                                (& src-ptr)
+                                (deref (& src-ptr))
+                                mid
+                                remaining
+                                half-ty
+                                result-ty)
+                              (match (lower-emit-elem-addr-gep
+                                ctx
+                                remaining-state
+                                (& src-ptr)
+                                (& mid)
+                                elem-ty)
+                                [(Expr ptr-state right-ptr _)
+                                  (lower-slice-split-pack-result
+                                    ctx
+                                    ptr-state
+                                    (& src-ptr)
+                                    right-ptr
+                                    mid
+                                    remaining
+                                    half-ty
+                                    result-ty)]))]))])])])])]))
 
 (define (lower-slice-split-call
   [scope : LowerExprScope]
@@ -37294,10 +37423,7 @@
                 scope.ctx
                 lowered-state
                 (ast.ast-expr-list-get args index 0)
-                (&
-                  (LowerSnapshotTail.Arguments
-                    (owned_view.compiler-owned-reference-shared-view args)
-                    (+ index 1)))
+                (& (LowerSnapshotTail.Arguments args (+ index 1)))
                 first-var
                 writes
                 lowered-value
@@ -38241,7 +38367,7 @@
   [ctx : tc_core.TcContext]
   [type-env : tc_core.TcTypeEnv]
   [name-id : i64]
-  [args : ast.AstExprList]
+  [args : (& ast.AstExprList)]
   [params : ast.AstTypeList]) : tc_core.ResultTcTypeList
   (match (tc_core.tc-call-extern-abi-for-name-id ctx name-id)
     [(Some abi)
@@ -38250,7 +38376,7 @@
           ctx
           type-env
           (Var name-id)
-          args
+          (ast.clone-ast-expr-list args)
           params
           abi)
         (Ok params))]
@@ -38381,7 +38507,7 @@
                 scope.ctx
                 scope.type-env
                 names.source-id
-                (lower-global-shared-view args)
+                (& args)
                 (tc_core.tc-resolve-type-list
                   scope.ctx
                   (tc_core.tc-context-type-list scope.ctx param-types)))
@@ -39533,8 +39659,7 @@
   (if (sym_i64_env.sym-i64-contains-id scope.env raw-name-id)
     (No)
     (let
-      [source-name : String
-        (lower-hygiene-source-name (lower-global-shared-view name))]
+      [source-name : String (lower-hygiene-source-name (& name))]
       [lookup-name-id : i64
         (match (tc_core.tc-source-name-lookup-key-with-field-check-lookup
           scope.ctx
@@ -39962,29 +40087,33 @@
                             (match (let
                               [helper-ctx : tc_core.TcContext
                                 (lower-spmd-helper-context scope.ctx handle)]
-                              (lower-spmd-specialized-helper-function
-                                helper-ctx
-                                (tc_core.tc-spmd-inline-helper-env
+                              (lower-with-state-caches
+                                named-state
+                                _owner-address
+                                saved-type-cache
+                                saved-names
+                                (lower-spmd-build-helper-function
                                   helper-ctx
-                                  scope.type-env
-                                  (tc_core.tc-context-module helper-ctx)
-                                  (tc_core.tc-context-module-id helper-ctx))
-                                (lower-state-type-cache named-state)
-                                helper-function-state
-                                hidden-name
-                                params
-                                ret
-                                result-varying
-                                body
-                                (lower-spmd-helper-body-id helper-ctx handle)
-                                (ir.CompilerIrSpmdBackend.Scalar)
-                                call-args
-                                1
-                                -1
-                                -1
-                                (lower-state-spans named-state)
-                                (lower-state-names named-state)
-                                (lower-state-mode named-state)))
+                                  (tc_core.tc-spmd-inline-helper-env
+                                    helper-ctx
+                                    scope.type-env
+                                    (tc_core.tc-context-module helper-ctx)
+                                    (tc_core.tc-context-module-id helper-ctx))
+                                  saved-type-cache
+                                  helper-function-state
+                                  hidden-name
+                                  params
+                                  ret
+                                  result-varying
+                                  (lower-spmd-helper-body-id helper-ctx handle)
+                                  (ir.CompilerIrSpmdBackend.Scalar)
+                                  call-args
+                                  1
+                                  -1
+                                  -1
+                                  (lower-state-empty-spans named-state)
+                                  saved-names
+                                  (lower-state-mode named-state))))
                               [(ResultLowerFunction.Ok functions helper-spans)
                                 (match (lower-spmd-generated-helper-abi
                                   (& functions)
@@ -40124,42 +40253,40 @@
     [(Lambda lambda-box)
       (match (__tl-box-place lambda-box)
         [(Lambda params maybe-ret body-box)
-          (let
-            [body : ast.AstExpr (lower-context-expr-get scope.ctx body-box)]
-            (match (lower-query-with-visible-lifetimes
+          (match (lower-query-with-visible-lifetimes
+            scope.type-env
+            (tc_core.tc-lambda-expr-allow-ref-captures
+              scope.ctx
               scope.type-env
-              (tc_core.tc-lambda-expr-allow-ref-captures
-                scope.ctx
-                scope.type-env
-                (lower-global-shared-view params)
-                maybe-ret
-                (lower-global-shared-view body)))
-              [(Ok fn-ty)
-                (let
-                  [first-var : i64 (lower-state-next-var state)]
-                  [lowered-func
-                    (try
-                      (lower-lambda
-                        scope
-                        state
-                        params
-                        maybe-ret
-                        body
-                        body-box
-                        func-id
-                        (& fn-ty)))]
-                  (match lowered-func
-                    [(Expr func-state func-value _)
-                      (lower-indirect-call
-                        scope
-                        func-state
-                        fn-ty
-                        func-value
-                        (LowerIndirectCallSite -1 first-var)
-                        args
-                        result-ty
-                        origin)]))]
-              [(Err message) (Err (lower-err-at-id scope.ctx func-id message))]))])]
+              (ast.clone-ast-param-list (& params))
+              maybe-ret
+              (lower-context-expr-get scope.ctx body-box)))
+            [(Ok fn-ty)
+              (let
+                [first-var : i64 (lower-state-next-var state)]
+                [lowered-func
+                  (try
+                    (lower-lambda
+                      scope
+                      state
+                      params
+                      maybe-ret
+                      (& (lower-context-expr-get scope.ctx body-box))
+                      body-box
+                      func-id
+                      (& fn-ty)))]
+                (match lowered-func
+                  [(Expr func-state func-value _)
+                    (lower-indirect-call
+                      scope
+                      func-state
+                      fn-ty
+                      func-value
+                      (LowerIndirectCallSite -1 first-var)
+                      args
+                      result-ty
+                      origin)]))]
+            [(Err message) (Err (lower-err-at-id scope.ctx func-id message))])])]
     [(Var raw-name)
       (when
         (lower-shadowed-array-length-call?
@@ -40254,7 +40381,7 @@
                 (match (tc_core.tc-source-name-lookup-key-with-field-check-lookup
                   scope.ctx
                   scope.type-env
-                  (lower-global-shared-view raw-text)
+                  (string.copy (& raw-text))
                   raw-name
                   true)
                   [(Ok _ resolved-id)
@@ -41512,9 +41639,9 @@
 
 (define (lower-atomic-pointer-elem
   [ctx : tc_core.TcContext]
-  [name : String]
+  [name : (& str)]
   [ptr-ty : (& ast.AstType)]) : tc_core.ResultTcType
-  (tc_core.tc-atomic-pointer-elem ctx name (deref ptr-ty)))
+  (tc_core.tc-atomic-pointer-elem ctx (string.copy name) (deref ptr-ty)))
 
 (define (lower-atomic-pointer-load-arity-message [name : String]) : String
   (str_cat.str-cat "lower: " name " expects exactly one argument"))
@@ -41708,10 +41835,7 @@
         scope.type-env
         (tc_core.tc-expr scope.ctx scope.type-env (& ptr)))
         [(Ok ptr-ty)
-          (match (lower-atomic-pointer-elem
-            scope.ctx
-            (lower-global-shared-view name)
-            (& ptr-ty))
+          (match (lower-atomic-pointer-elem scope.ctx (& name) (& ptr-ty))
             [(Ok elem-ty)
               (lower-atomic-pointer-call-with-elem
                 scope
@@ -45275,7 +45399,7 @@
       (tc_core.tc-field-receiver-type
         scope.ctx
         scope.type-env
-        (lower-global-shared-view receiver))])
+        (lower-context-expr-get scope.ctx receiver-id))])
     [(Ok receiver-ty)
       (if (ast.ast-tuple-set-field-id? field-id)
         (lower-tuple-set
@@ -49208,25 +49332,35 @@
       (and
         (lower-mode-simd? (lower-state-mode state))
         (lower-type-i64? (deref (& index-ty))))
-      (match (& vector-plan)
-        [(Scan _ _ _ _ _)
-          (return
-            (lower-simd-spmd-scan-lowered
-              ctx
-              state
-              env
-              type-env
-              op
-              index-id
-              index-ty
-              start-id
-              end-id
-              prefix-id
-              prefix-ty
-              init-id
-              value-id
-              body-id
-              vector-plan))]
+      (match vector-plan
+        [(Scan input-var output-var prefix-op elem-ty lanes)
+          (lower-spmd-select! state (NativeGangs) (ContiguousScan) lanes)
+          (let
+            [scope (LowerSpmdScope ctx env type-env)]
+            [range
+              (try
+                (lower-spmd-range
+                  scope
+                  state
+                  (& prefix-ty)
+                  init-id
+                  end-id
+                  start-id))]
+            (return
+              (lower-simd-spmd-scan-build
+                scope
+                range.state
+                (LowerSpmdScanKernel op prefix-op lanes)
+                (LowerSpmdScanBindings index-id prefix-id)
+                index-ty
+                range.init
+                range.end
+                range.start
+                value-id
+                body-id
+                input-var
+                output-var
+                elem-ty)))]
         [(No reason) (lower-spmd-select! state (CompilerFallback) reason 1)]))
     (lower-spmd-scan-scaffold
       ctx
@@ -56069,46 +56203,6 @@
             [(Expr start-state start-value _)
               (Ok (LowerSpmdRange start-state init-value end-value start-value))])])]))
 
-(define (lower-simd-spmd-scan-lowered
-  [ctx : tc_core.TcContext]
-  [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
-  [op : ast.AstReduceOp]
-  [index-id : i64]
-  [index-ty : ast.AstType]
-  [start-id : i64]
-  [end-id : i64]
-  [prefix-id : i64]
-  [prefix-ty : ast.AstType]
-  [init-id : i64]
-  [value-id : i64]
-  [body-id : i64]
-  [plan : LowerMaybeVectorScan]) : ResultLowerExpr
-  (match plan
-    [(Scan input-var output-var prefix-op elem-ty lanes)
-      (lower-spmd-select! state (NativeGangs) (ContiguousScan) lanes)
-      (let
-        [scope (LowerSpmdScope ctx env type-env)]
-        [range
-          (try
-            (lower-spmd-range scope state (& prefix-ty) init-id end-id start-id))]
-        (lower-simd-spmd-scan-build
-          scope
-          range.state
-          (LowerSpmdScanKernel op prefix-op lanes)
-          (LowerSpmdScanBindings index-id prefix-id)
-          index-ty
-          range.init
-          range.end
-          range.start
-          value-id
-          body-id
-          input-var
-          output-var
-          elem-ty))]
-    [(No _) (Err (lower-err "lower: missing vector scan plan"))]))
-
 ;; Plans of this shape use the gang index only for contiguous array loads of
 ;; the reduction's own element width. Point those loads at the first element of
 ;; the group, allowing the copies to address the other gangs with displacements.
@@ -61930,19 +62024,10 @@
     1
     param-count))
 
-(defenum ResultLowerSpmdHelper
-  (:must-use)
-  (Ok
-    ir.CompilerIrFunctionSeq
-    ir.CompilerSourceSpans
-    LowerTypeCache
-    LowerNameCache)
-  (Err (Box cdiag.CompilerDiagnostic)))
-
 (define (lower-spmd-build-helper-function
   [ctx : tc_core.TcContext]
   [top-env : tc_core.TcTypeEnv]
-  [type-cache : LowerTypeCache]
+  [type-cache : (&mut LowerTypeCache)]
   [function-state : CompilerLowerFunctionState]
   [hidden-name : i64]
   [params : (& ast.AstParamList)]
@@ -61955,8 +62040,8 @@
   [helper-index-id : i64]
   [helper-index-source-param : i64]
   [spans : ir.CompilerSourceSpans]
-  [names : LowerNameCache]
-  [mode : CompilerLowerMode]) : ResultLowerSpmdHelper
+  [names : (&mut LowerNameCache)]
+  [mode : CompilerLowerMode]) : ResultLowerFunction
   (let
     [scalar? : bool
       (match backend
@@ -61978,14 +62063,15 @@
         spans
         (ir.compiler-ir-symbol-typed-id hidden-name)
         body-id)]
+    [owner-address : i64 names.owner-address]
     [state : LowerState
       (lower-spmd-helper-state
         (LowerSpmdHelperScope ctx top-env mode)
         (LowerSpmdHelperEntry hidden-name function-state)
         param-count
         function-spans
-        names
-        type-cache)]
+        (replace! (deref names) (lower-empty-global-name-cache owner-address))
+        (replace! (deref type-cache) (LowerTypeCache.No)))]
     [env : sym_i64_env.SymI64Env
       (lower-bind-params params 1 (sym_i64_env.sym-i64-empty))]
     [type-env : tc_core.TcTypeEnv
@@ -62002,6 +62088,9 @@
         1
         lanes)]
     [index-mapping : ir.CompilerIrSpmdPrivateIndex (None)]
+    [body-err : (Box cdiag.CompilerDiagnostic)
+      (box (cdiag.compiler-diagnostic-at-start "" ""))]
+    [failed? : bool false]
     (if scalar?
       (match (lower-tail-expr
         (LowerExprScope ctx env type-env)
@@ -62009,7 +62098,9 @@
         body-id
         (& ret-ty)
         (- 0 1))
-        [(Err message) (return (Err message))]
+        [(Err message)
+          (set! body-err message)
+          (set! failed? true)]
         [(Ok next-state)
           (set! final-state next-state)
           (set!
@@ -62039,7 +62130,9 @@
           state
           body-id
           (& ret-ty))
-          [(Err message) (return (Err message))]
+          [(Err message)
+            (set! body-err message)
+            (set! failed? true)]
           [(Ok lowered)
             (match (& lowered)
               [(Expr body-state value _)
@@ -62047,146 +62140,118 @@
                   ;; The private uniform ABI returns one scalar value. Masked
                   ;; lowering defines a uniform result only in active lanes
                   ;; (#11828), so read it from an active lane.
-                  [return-expr : LowerExpr
+                  [return-result : ResultLowerExpr
                     (cond
                       [(or
                           result-varying
                           (tc_core.tc-type-eq (deref (& ret-ty)) (Unit)))
-                        lowered]
+                        (Ok lowered)]
                       [(lower-type-bool? ret-ty)
-                        (lower-emit-mask-reduce
-                          body-state
-                          (Any)
-                          (&
-                            (lower-built-value
-                              (lower-emit-mask-binop
-                                body-state
-                                (And)
-                                (& (Var 0))
-                                value
-                                lanes)))
-                          lanes)]
+                        (Ok
+                          (lower-emit-mask-reduce
+                            body-state
+                            (Any)
+                            (&
+                              (lower-built-value
+                                (lower-emit-mask-binop
+                                  body-state
+                                  (And)
+                                  (& (Var 0))
+                                  value
+                                  lanes)))
+                            lanes))]
                       [else
-                        (match (lower-first-active-lane
+                        (lower-first-active-lane
                           body-state
                           (Var 0)
                           (lower-ir-copy-value value)
                           lanes
-                          (& ret-ty))
-                          [(Err message) (return (Err message))]
-                          [(Ok first) first])])]
-                  [source-params : ir.CompilerIrParamSeq
-                    (match (& return-expr)
-                      [(Expr return-state _ _)
-                        (lower-spmd-private-param-list
-                          (lower-state-owner return-state)
-                          ctx
-                          params
-                          call-args
-                          mode
-                          1)])]
-                  (match return-expr
-                    [(Expr return-state return-value _)
-                      (set!
-                        final-state
-                        (lower-state-emit
-                          return-state
-                          (Return
-                            (if (tc_core.tc-type-eq (deref (& ret-ty)) (Unit))
-                              (No)
-                              (Some return-value)))))])
-                  (set!
-                    physical-params
-                    (ir.compiler-ir-param-seq-prepend
-                      (Param
-                        (if (or (lower-mode-avx2? mode) (lower-mode-sse2? mode))
-                          "__tl_spmd_active_mask_avx2"
-                          "__tl_spmd_active_mask")
-                        (Bool)
-                        0)
-                      (if appended-index?
-                        (lower-spmd-private-param-list-append-index
-                          source-params
-                          source-param-count)
-                        source-params)))
-                  (set!
-                    index-mapping
-                    (cond
-                      [(< helper-index-id 0) (None)]
-                      [(>= helper-index-source-param 0)
-                        (ReuseSource helper-index-source-param)]
-                      [else (Appended source-param-count)])))])])))
-    (let
-      [abi : ir.CompilerIrSpmdPrivateAbi
-        (lower-spmd-private-abi
-          hidden-name
-          backend
-          abi-lanes
-          physical-params
-          call-args
-          index-mapping
-          (& ret-ty)
-          result-varying)]
-      [out-type-cache : LowerTypeCache (lower-state-type-cache final-state)]
-      [out-names : LowerNameCache (lower-state-names final-state)]
-      (Ok
-        (lower-state-build-functions-with
-          final-state
-          (Function
+                          (& ret-ty))])]
+                  (match return-result
+                    [(Err message)
+                      (set! body-err message)
+                      (set! failed? true)]
+                    [(Ok return-expr)
+                      (let
+                        [source-params : ir.CompilerIrParamSeq
+                          (match (& return-expr)
+                            [(Expr return-state _ _)
+                              (lower-spmd-private-param-list
+                                (lower-state-owner return-state)
+                                ctx
+                                params
+                                call-args
+                                mode
+                                1)])]
+                        (match return-expr
+                          [(Expr return-state return-value _)
+                            (set!
+                              final-state
+                              (lower-state-emit
+                                return-state
+                                (Return
+                                  (if (tc_core.tc-type-eq
+                                    (deref (& ret-ty))
+                                    (Unit))
+                                    (No)
+                                    (Some return-value)))))])
+                        (set!
+                          physical-params
+                          (ir.compiler-ir-param-seq-prepend
+                            (Param
+                              (if (or
+                                (lower-mode-avx2? mode)
+                                (lower-mode-sse2? mode))
+                                "__tl_spmd_active_mask_avx2"
+                                "__tl_spmd_active_mask")
+                              (Bool)
+                              0)
+                            (if appended-index?
+                              (lower-spmd-private-param-list-append-index
+                                source-params
+                                source-param-count)
+                              source-params)))
+                        (set!
+                          index-mapping
+                          (cond
+                            [(< helper-index-id 0) (None)]
+                            [(>= helper-index-source-param 0)
+                              (ReuseSource helper-index-source-param)]
+                            [else (Appended source-param-count)])))]))])])))
+    (if failed?
+      (begin
+        (lower-state-restore-caches! state names type-cache)
+        (Err body-err))
+      (let
+        [abi : ir.CompilerIrSpmdPrivateAbi
+          (lower-spmd-private-abi
             hidden-name
+            backend
+            abi-lanes
             physical-params
-            ret-ty
-            (lower-state-next-var final-state)
-            (lower-state-build-function-blocks final-state)
-            (ir.compiler-ir-function-abi-private abi)
-            false))
-        (lower-state-spans final-state)
-        out-type-cache
-        out-names))))
-
-(define (lower-spmd-specialized-helper-function
-  [ctx : tc_core.TcContext]
-  [top-env : tc_core.TcTypeEnv]
-  [type-cache : LowerTypeCache]
-  [function-state : CompilerLowerFunctionState]
-  [hidden-name : i64]
-  [params : (& ast.AstParamList)]
-  [ret : ast.AstType]
-  [result-varying : bool]
-  [_body : ast.AstExpr]
-  [body-id : i64]
-  [backend : ir.CompilerIrSpmdBackend]
-  [call-args : (& call-args ir.CompilerIrSpmdCallArgSeq)]
-  [lanes : i64]
-  [helper-index-id : i64]
-  [helper-index-source-param : i64]
-  [spans : ir.CompilerSourceSpans]
-  [names : LowerNameCache]
-  [mode : CompilerLowerMode]) : ResultLowerFunction
-  (match (lower-spmd-build-helper-function
-    ctx
-    top-env
-    type-cache
-    function-state
-    hidden-name
-    params
-    ret
-    result-varying
-    body-id
-    backend
-    call-args
-    lanes
-    helper-index-id
-    helper-index-source-param
-    spans
-    names
-    mode)
-    [(Ok functions next-spans _ _) (Ok functions next-spans)]
-    [(Err message) (Err message)]))
+            call-args
+            index-mapping
+            (& ret-ty)
+            result-varying)]
+        [result : ResultLowerFunction
+          (Ok
+            (lower-state-build-functions-with
+              final-state
+              (Function
+                hidden-name
+                physical-params
+                ret-ty
+                (lower-state-next-var final-state)
+                (lower-state-build-function-blocks final-state)
+                (ir.compiler-ir-function-abi-private abi)
+                false))
+            (lower-state-spans final-state))]
+        (lower-state-restore-caches! final-state names type-cache)
+        result))))
 
 (define (lower-spmd-package-specialization-function-active
   [helper-scope : (& LowerSpmdHelperScope)]
-  [type-cache : LowerTypeCache]
+  [type-cache : (&mut LowerTypeCache)]
   [canonical-name : (& str)]
   [canonical-handle : i64]
   [params : (& ast.AstParamList)]
@@ -62196,7 +62261,7 @@
   [specialization : (& ast.AstSpmdSpecialization)]
   [backend : ir.CompilerIrSpmdBackend]
   [spans : ir.CompilerSourceSpans]
-  [names : LowerNameCache]) : ResultLowerSpmdHelper
+  [names : (&mut LowerNameCache)]) : ResultLowerFunction
   (let
     [ctx : tc_core.TcContext (lower-clone-tc-context (& helper-scope.ctx))]
     [top-env : tc_core.TcTypeEnv
@@ -62278,8 +62343,7 @@
             (& (deref specialization.args))
             0)]
         (match registration
-          [(Existing)
-            (Ok (ir.compiler-ir-function-seq-empty) spans type-cache names)]
+          [(Existing) (Ok (ir.compiler-ir-function-seq-empty) spans)]
           [(Collision collision-error) (Err (lower-err collision-error))]
           [(New)
             (lower-spmd-build-helper-function
@@ -62305,7 +62369,7 @@
 
 (define (lower-spmd-package-specializations
   [helper-scope : (& LowerSpmdHelperScope)]
-  [type-cache : LowerTypeCache]
+  [type-cache : (&mut LowerTypeCache)]
   [canonical-name : (& str)]
   [canonical-handle : i64]
   [params : (& ast.AstParamList)]
@@ -62316,26 +62380,25 @@
   [count : i64]
   [backend : ir.CompilerIrSpmdBackend]
   [spans : ir.CompilerSourceSpans]
-  [names : LowerNameCache]) : ResultLowerFunction
+  [names : (&mut LowerNameCache)]) : ResultLowerFunction
   (let
     [functions : ir.CompilerIrFunctionBuilder
       (ir.compiler-ir-function-builder-with-capacity count)]
     [cur-spans : ir.CompilerSourceSpans spans]
-    [cur-type-cache : LowerTypeCache type-cache]
-    [cur-names : LowerNameCache names]
     (for [index (iterator.range 0 count)]
       (let
-        [fallback : ast.AstSpmdSpecialization
-          (ast.AstSpmdSpecialization
-            2
-            (box (ast.ast-spmd-param-class-list-new))
-            Unit
-            -1)]
         [spec : ast.AstSpmdSpecialization
-          (ast.ast-spmd-specialization-list-get specializations index fallback)]
+          (ast.ast-spmd-specialization-list-get
+            specializations
+            index
+            (ast.AstSpmdSpecialization
+              2
+              (box (ast.ast-spmd-param-class-list-new))
+              Unit
+              -1))]
         (match (lower-spmd-package-specialization-function-active
           helper-scope
-          cur-type-cache
+          type-cache
           canonical-name
           canonical-handle
           params
@@ -62345,21 +62408,19 @@
           (& spec)
           backend
           cur-spans
-          cur-names)
+          names)
           [(Err message) (return (Err message))]
-          [(Ok lowered next-spans next-type-cache next-names)
+          [(Ok lowered next-spans)
             (ir.compiler-ir-function-builder-append-seq!
               (&mut functions)
               (& lowered))
-            (set! cur-spans next-spans)
-            (set! cur-type-cache next-type-cache)
-            (set! cur-names next-names)])))
+            (set! cur-spans next-spans)])))
     (Ok (ir.compiler-ir-function-builder-to-seq functions) cur-spans)))
 
 (define (lower-spmd-package-callable-functions
   [ctx : tc_core.TcContext]
   [top-env : tc_core.TcTypeEnv]
-  [type-cache : LowerTypeCache]
+  [type-cache : (&mut LowerTypeCache)]
   [canonical-name : String]
   [canonical-handle : i64]
   [params : (& ast.AstParamList)]
@@ -62368,7 +62429,7 @@
   [body-id : i64]
   [callable : ast.AstSpmdCallable]
   [spans : ir.CompilerSourceSpans]
-  [names : LowerNameCache]
+  [names : (&mut LowerNameCache)]
   [mode : CompilerLowerMode]) : ResultLowerFunction
   (let
     [lower-state : CompilerLowerState
@@ -62722,27 +62783,31 @@
                           (lower-state-owner named-state)
                           (compiler-lower-function-state-inline-helper-stack
                             (lower-state-function-state named-state)))]
-                      (match (lower-spmd-specialized-helper-function
-                        (lower-spmd-helper-context ctx name)
-                        (lower-spmd-helper-type-env
+                      (match (lower-with-state-caches
+                        named-state
+                        _owner-address
+                        saved-type-cache
+                        saved-names
+                        (lower-spmd-build-helper-function
                           (lower-spmd-helper-context ctx name)
-                          (lower-mctx-type-env m))
-                        (lower-state-type-cache named-state)
-                        helper-function-state
-                        private-name
-                        params
-                        ret
-                        result-varying
-                        body
-                        (lower-spmd-helper-body-id ctx name)
-                        backend
-                        abi-call-args
-                        lanes
-                        helper-index-id
-                        -1
-                        (lower-state-spans named-state)
-                        (lower-state-names named-state)
-                        (lower-state-mode named-state))
+                          (lower-spmd-helper-type-env
+                            (lower-spmd-helper-context ctx name)
+                            (lower-mctx-type-env m))
+                          saved-type-cache
+                          helper-function-state
+                          private-name
+                          params
+                          ret
+                          result-varying
+                          (lower-spmd-helper-body-id ctx name)
+                          backend
+                          abi-call-args
+                          lanes
+                          helper-index-id
+                          -1
+                          (lower-state-empty-spans named-state)
+                          saved-names
+                          (lower-state-mode named-state)))
                         [(Ok functions helper-spans)
                           (match (lower-spmd-generated-helper-abi
                             (& functions)
@@ -63557,7 +63622,9 @@
           (ir.CompilerIrBlock.Block
             preheader-label
             (ir.compiler-ir-instr-builder-to-seq
-              (lower-box-field-shared-view cache uniform-instrs)))))]
+              (replace!
+                (deref cache).uniform-instrs
+                (ir.compiler-ir-instr-builder-with-capacity 0))))))]
     [(No) unit])
   (lower-masked-preheader-cache-disable! s))
 
@@ -68031,67 +68098,66 @@
 (define (lower-match-arm-body
   [scope : LowerExprScope]
   [state : LowerState]
-  [body : ast.AstExpr]
+  [_body : ast.AstExpr]
   [body-id : i64]
   [cont : LowerMatchCont]) : ResultLowerMatchArm
   (let
     [view : i64 (lower-state-view-match state)]
     (lower-state-set-view-match! state 0)
-    (match (lower-match-arm-body-in scope state body body-id cont)
+    (match (match cont
+      [(LowerMatchCont.Place merge-label expr-ty vars reachable?)
+        (match (lower-capture-store-place scope state body-id body-id)
+          [(ResultLowerStorePlace.Ok captured place)
+            (match (lower-publish-store-place
+              scope.ctx
+              captured
+              place
+              vars
+              body-id)
+              [(Err error) (ResultLowerMatchArm.Err error)]
+              [(Ok (LowerExpr.Expr body-state _ ty))
+                (let
+                  [exits? : bool (tc_core.tc-never-type? ty)]
+                  (ResultLowerMatchArm.Ok
+                    (if exits?
+                      body-state
+                      (lower-state-emit
+                        body-state
+                        (ir.CompilerIrInstr.Jump merge-label)))
+                    (LowerMatchCont.Place
+                      merge-label
+                      expr-ty
+                      vars
+                      (or reachable? (not exits?)))))])]
+          [(ResultLowerStorePlace.Err error) (ResultLowerMatchArm.Err error)])]
+      [(Value merge-label expr-ty phi-inputs)
+        (match (lower-expr-expected-id scope state body-id (& expr-ty) body-id)
+          [(Err error) (ResultLowerMatchArm.Err error)]
+          [(Ok (Expr body-state body-value body-ty))
+            (let
+              [body-end-label : i64 (lower-state-current-label body-state)]
+              (if (tc_core.tc-never-type? body-ty)
+                (ResultLowerMatchArm.Ok
+                  body-state
+                  (Value merge-label expr-ty phi-inputs))
+                (ResultLowerMatchArm.Ok
+                  (lower-state-emit body-state (Jump merge-label))
+                  (Value
+                    merge-label
+                    expr-ty
+                    (ir.compiler-ir-phi-input-seq-prepend
+                      body-value
+                      body-end-label
+                      (& phi-inputs))))))])]
+      [(Tail ret-ty sret-var)
+        (match (lower-tail-expr scope state body-id (& ret-ty) sret-var)
+          [(Err error) (ResultLowerMatchArm.Err error)]
+          [(Ok body-state)
+            (ResultLowerMatchArm.Ok body-state (Tail ret-ty sret-var))])])
       [(ResultLowerMatchArm.Ok body-state next)
         (lower-state-set-view-match! body-state view)
         (ResultLowerMatchArm.Ok body-state next)]
       [(ResultLowerMatchArm.Err message) (ResultLowerMatchArm.Err message)])))
-
-(define (lower-match-arm-body-in
-  [scope : LowerExprScope]
-  [state : LowerState]
-  [_body : ast.AstExpr]
-  [body-id : i64]
-  [cont : LowerMatchCont]) : ResultLowerMatchArm
-  (match cont
-    [(LowerMatchCont.Place merge-label expr-ty vars reachable?)
-      (match (lower-capture-store-place scope state body-id body-id)
-        [(ResultLowerStorePlace.Ok captured place)
-          (match (try
-            (lower-publish-store-place scope.ctx captured place vars body-id))
-            [(LowerExpr.Expr body-state _ ty)
-              (let
-                [exits? : bool (tc_core.tc-never-type? ty)]
-                (ResultLowerMatchArm.Ok
-                  (if exits?
-                    body-state
-                    (lower-state-emit
-                      body-state
-                      (ir.CompilerIrInstr.Jump merge-label)))
-                  (LowerMatchCont.Place
-                    merge-label
-                    expr-ty
-                    vars
-                    (or reachable? (not exits?)))))])]
-        [(ResultLowerStorePlace.Err error) (ResultLowerMatchArm.Err error)])]
-    [(Value merge-label expr-ty phi-inputs)
-      (match (try
-        (lower-expr-expected-id scope state body-id (& expr-ty) body-id))
-        [(Expr body-state body-value body-ty)
-          (let
-            [body-end-label : i64 (lower-state-current-label body-state)]
-            (if (tc_core.tc-never-type? body-ty)
-              (Ok body-state (Value merge-label expr-ty phi-inputs))
-              (Ok
-                (lower-state-emit body-state (Jump merge-label))
-                (Value
-                  merge-label
-                  expr-ty
-                  (ir.compiler-ir-phi-input-seq-prepend
-                    body-value
-                    body-end-label
-                    (& phi-inputs))))))])]
-    [(Tail ret-ty sret-var)
-      (let
-        [body-state
-          (try (lower-tail-expr scope state body-id (& ret-ty) sret-var))]
-        (Ok body-state (Tail ret-ty sret-var)))]))
 
 ;; Lower the last arm's body and close the match: a value match builds its
 ;; merge block and phi; a tail match has already returned.
@@ -68873,6 +68939,23 @@
   (fail-label i64)
   (proof? bool))
 
+(define (lower-variant-arm-resolve-slot
+  [ctx : tc_core.TcContext]
+  [state : LowerState]
+  [scrut-ty : (& ast.AstType)]
+  [variant-name-id : i64]) : LowerVariantArmSlot
+  (lower-variant-arm-resolution-slot
+    ctx
+    (lower-state-function-state state)
+    (tc_core.tc-context-symbols-view ctx)
+    scrut-ty
+    variant-name-id))
+
+(define (lower-variant-arm-memo-box [state : LowerState]) : (Box
+    CompilerLowerFunctionMemoStorage)
+  (compiler-lower-state-function-memo-storage-box
+    (compiler-lower-function-state-owner (lower-state-function-state state))))
+
 (define (lower-or-variant-alternative-bind
   [scope : LowerExprScope]
   [state : LowerState]
@@ -68882,57 +68965,64 @@
   [args : ast.AstPatternList]
   [edge : LowerOrFailure]
   [body-id : i64]) : ResultLowerEnv
-  (match (lower-variant-arm-resolution
+  (match (lower-variant-arm-resolve-slot
     scope.ctx
-    (lower-state-function-state state)
-    (tc_core.tc-context-symbols-view scope.ctx)
+    state
     (& scrut-ty)
     variant-name-id)
-    [(LowerVariantArmResolution.Missing variant-name)
-      (ResultLowerEnv.Err
-        (lower-err (str_cat.str-cat "lower: unknown variant " variant-name)))]
-    [(LowerVariantArmResolution.FieldsErr message)
+    [(LowerVariantArmSlot.FieldsErr message)
       (ResultLowerEnv.Err (lower-err message))]
-    [(LowerVariantArmResolution.Some
-        variant-name
-        resolved-scrut-ty
-        handle
-        resolved-fields
-        handle-name-id)
+    [(LowerVariantArmSlot.Slot slot)
       (let
-        [bind-state : LowerState
-          (if edge.test?
-            (match (lower-state-fresh-label state "match_or_alt")
-              [(LowerLabel.Label ok-state ok-label)
-                (lower-state-finish-block
-                  (lower-or-emit-tag-test
-                    ok-state
-                    layout.tag-var
-                    (csym.compiler-registry-handle-child-index handle)
-                    ok-label
-                    edge.fail-label
-                    edge.proof?)
-                  ok-label)])
-            state)]
-        (lower-bind-match-variant-payloads
-          scope
-          bind-state
-          layout.borrow-lifetime
-          (ir.CompilerIrValue.Var layout.scrut-var)
-          args
-          resolved-fields
-          (lower-state-mode bind-state)
-          (lower-enum-type-name-id-or resolved-scrut-ty -1)
-          (lower-enum-type-name-or-empty resolved-scrut-ty)
-          variant-name
-          handle-name-id
-          0
-          8
-          edge.fail-label
-          layout.scrut-reg-group?
-          ;; -1 (no deferred Copy bindings) when the binding feeds the body's
-          ;; phi, which must hold the value.
-          body-id))]))
+        [memo : (Box CompilerLowerFunctionMemoStorage)
+          (lower-variant-arm-memo-box state)]
+        (match (& (array-ref (deref memo).variant-outcomes slot))
+          [(LowerVariantArmResolution.Missing variant-name)
+            (ResultLowerEnv.Err
+              (lower-err
+                (str_cat.str-cat "lower: unknown variant " variant-name)))]
+          [(LowerVariantArmResolution.FieldsErr message)
+            (ResultLowerEnv.Err (lower-err (string.copy message)))]
+          [(LowerVariantArmResolution.Some
+              variant-name
+              resolved-scrut-ty
+              handle
+              resolved-fields
+              handle-name-id)
+            (let
+              [bind-state : LowerState
+                (if edge.test?
+                  (match (lower-state-fresh-label state "match_or_alt")
+                    [(LowerLabel.Label ok-state ok-label)
+                      (lower-state-finish-block
+                        (lower-or-emit-tag-test
+                          ok-state
+                          layout.tag-var
+                          (csym.compiler-registry-handle-child-index handle)
+                          ok-label
+                          edge.fail-label
+                          edge.proof?)
+                        ok-label)])
+                  state)]
+              (lower-bind-match-variant-payloads
+                scope
+                bind-state
+                layout.borrow-lifetime
+                (ir.CompilerIrValue.Var layout.scrut-var)
+                args
+                resolved-fields
+                (lower-state-mode bind-state)
+                (lower-enum-type-name-id-or resolved-scrut-ty -1)
+                (lower-enum-type-name-or-empty resolved-scrut-ty)
+                variant-name
+                handle-name-id
+                0
+                8
+                edge.fail-label
+                layout.scrut-reg-group?
+                ;; -1 (no deferred Copy bindings) when the binding feeds the body's
+                ;; phi, which must hold the value.
+                body-id))]))]))
 
 ;; Emits an or-pattern alternative's tag test: branch to `target-label` when
 ;; the tag is `variant-index`, else to `fail-label`, with TotalEnumBranch proof
@@ -69003,24 +69093,31 @@
                    (ast.AstPattern.Variant name _))
                 name]
               [_ -1])]
-          (match (lower-variant-arm-resolution
+          (match (lower-variant-arm-resolve-slot
             ctx
-            (lower-state-function-state state)
-            (tc_core.tc-context-symbols-view ctx)
+            state
             scrut-ty
             variant-name)
-            [(LowerVariantArmResolution.Some _ _ handle _ _)
-              (ResultLowerState.Ok
-                (lower-or-emit-tag-test
-                  state
-                  tag-var
-                  (csym.compiler-registry-handle-child-index handle)
-                  target-label
-                  edge.fail-label
-                  edge.proof?))]
-            [_
+            [(LowerVariantArmSlot.FieldsErr _)
               (ResultLowerState.Err
-                (lower-err "lower: internal or-pattern alternative test"))]))]
+                (lower-err "lower: internal or-pattern alternative test"))]
+            [(LowerVariantArmSlot.Slot slot)
+              (let
+                [memo : (Box CompilerLowerFunctionMemoStorage)
+                  (lower-variant-arm-memo-box state)]
+                (match (& (array-ref (deref memo).variant-outcomes slot))
+                  [(LowerVariantArmResolution.Some _ _ handle _ _)
+                    (ResultLowerState.Ok
+                      (lower-or-emit-tag-test
+                        state
+                        tag-var
+                        (csym.compiler-registry-handle-child-index handle)
+                        target-label
+                        edge.fail-label
+                        edge.proof?))]
+                  [_
+                    (ResultLowerState.Err
+                      (lower-err "lower: internal or-pattern alternative test"))]))]))]
       [(LowerOrScrutinee.Scalar)
         (match pattern
           [(ast.AstPattern.Literal lit)
@@ -69139,18 +69236,23 @@
     [(ast.AstPattern.Variant variant-name args-box)
       (match scrutinee
         [(LowerOrScrutinee.Enum _ _ _)
-          (match (lower-variant-arm-resolution
+          (match (lower-variant-arm-resolve-slot
             ctx
-            (lower-state-function-state state)
-            (tc_core.tc-context-symbols-view ctx)
+            state
             scrut-ty
             variant-name)
-            [(LowerVariantArmResolution.Some _ _ _ resolved-fields _)
-              (lower-pattern-list-refutable-for-types?
-                ctx
-                args-box
-                resolved-fields)]
-            [_ false])]
+            [(LowerVariantArmSlot.FieldsErr _) false]
+            [(LowerVariantArmSlot.Slot slot)
+              (let
+                [memo : (Box CompilerLowerFunctionMemoStorage)
+                  (lower-variant-arm-memo-box state)]
+                (match (& (array-ref (deref memo).variant-outcomes slot))
+                  [(LowerVariantArmResolution.Some _ _ _ resolved-fields _)
+                    (lower-pattern-list-refutable-for-types?
+                      ctx
+                      (& (deref args-box))
+                      resolved-fields)]
+                  [_ false]))])]
         [(LowerOrScrutinee.Scalar) false])]
     [(ast.AstPattern.Slice items-box has-rest)
       (match (tc_core.tc-slice-pattern-scrutinee ctx (deref scrut-ty))
@@ -69580,90 +69682,97 @@
         (match pattern
           [(ast.AstPattern.Binding _) (= count 0)]
           [(ast.AstPattern.Variant variant-name args-box)
-            (match (lower-variant-arm-resolution
+            (match (lower-variant-arm-resolve-slot
               query.ctx
-              (lower-state-function-state query.state)
-              (tc_core.tc-context-symbols-view query.ctx)
+              query.state
               scrut-ty
               variant-name)
-              [(LowerVariantArmResolution.Some
-                  _
-                  resolved-scrut-ty
-                  _
-                  resolved-fields
-                  handle-name-id)
+              [(LowerVariantArmSlot.FieldsErr _) false]
+              [(LowerVariantArmSlot.Slot slot)
                 (let
-                  [enum-id : i64
-                    (lower-enum-type-name-id-or resolved-scrut-ty -1)]
-                  [enum-name : String
-                    (lower-enum-type-name-or-empty (& resolved-scrut-ty))]
-                  [args : ast.AstPatternList (deref args-box)]
-                  [field-ctx : tc_core.TcContext
-                    (tc_core.tc-context-with-owner-name-module
-                      query.ctx
-                      (lower-variant-owner-id-for-enum
-                        query.ctx
-                        enum-id
-                        handle-name-id))]
-                  [payload-cursor : i64 8]
-                  [found : i64 0]
-                  (unless
-                    (= args.len (ast.ast-type-list-len (& resolved-fields)))
-                    (return false))
-                  (set! (array-ref enum-ids query.row) enum-id)
-                  (for [index (iterator.range 0 args.len)]
-                    (let
-                      [name : i64
-                        (match (ast.ast-pattern-list-get
-                          (& args)
-                          index
-                          (ast.ast-pattern-fallback))
-                          [(ast.AstPattern.Wildcard) -1]
-                          [(or (ast.AstPattern.Binding name)
-                               (ast.AstPattern.Var name _))
-                            name]
-                          [_ (return false)])]
-                      [resolved : ast.AstType
-                        (tc_core.tc-resolve-type
-                          field-ctx
-                          (tc_core.tc-context-type-get
+                  [memo : (Box CompilerLowerFunctionMemoStorage)
+                    (lower-variant-arm-memo-box query.state)]
+                  (match (& (array-ref (deref memo).variant-outcomes slot))
+                    [(LowerVariantArmResolution.Some
+                        _
+                        resolved-scrut-ty
+                        _
+                        resolved-fields
+                        handle-name-id)
+                      (let
+                        [enum-id : i64
+                          (lower-enum-type-name-id-or resolved-scrut-ty -1)]
+                        [enum-name : String
+                          (lower-enum-type-name-or-empty resolved-scrut-ty)]
+                        [args : ast.AstPatternList (deref args-box)]
+                        [field-ctx : tc_core.TcContext
+                          (tc_core.tc-context-with-owner-name-module
                             query.ctx
-                            (ast.ast-type-list-get
-                              (& resolved-fields)
-                              index
-                              (ast.ast-type-id-fallback))))]
-                      [offset : i64
-                        (lower-variant-payload-offset
-                          query.ctx
-                          enum-id
-                          enum-name
-                          ""
-                          handle-name-id
-                          index
-                          payload-cursor
-                          resolved)]
-                      (when (< offset 0) (return false))
-                      (set!
-                        payload-cursor
-                        (+
-                          (lower-align-up
-                            payload-cursor
-                            (lower-type-align query.ctx resolved))
-                          (lower-type-size query.ctx resolved)))
-                      (when
-                        (>= name 0)
-                        (let
-                          [slot : i64 (lower-or-name-slot name-ids name)]
-                          (when (< slot 0) (return false))
-                          (set!
-                            (array-ref offsets (+ (* query.row count) slot))
-                            offset)
-                          (set!
-                            (array-ref types (+ (* query.row count) slot))
-                            resolved)
-                          (+= found 1)))))
-                  (= found count))]
-              [_ false])]
+                            (lower-variant-owner-id-for-enum
+                              query.ctx
+                              enum-id
+                              handle-name-id))]
+                        [payload-cursor : i64 8]
+                        [found : i64 0]
+                        (unless
+                          (= args.len (ast.ast-type-list-len resolved-fields))
+                          (return false))
+                        (set! (array-ref enum-ids query.row) enum-id)
+                        (for [index (iterator.range 0 args.len)]
+                          (let
+                            [name : i64
+                              (match (ast.ast-pattern-list-get
+                                (& args)
+                                index
+                                (ast.ast-pattern-fallback))
+                                [(ast.AstPattern.Wildcard) -1]
+                                [(or (ast.AstPattern.Binding name)
+                                     (ast.AstPattern.Var name _))
+                                  name]
+                                [_ (return false)])]
+                            [resolved : ast.AstType
+                              (tc_core.tc-resolve-type
+                                field-ctx
+                                (tc_core.tc-context-type-get
+                                  query.ctx
+                                  (ast.ast-type-list-get
+                                    resolved-fields
+                                    index
+                                    (ast.ast-type-id-fallback))))]
+                            [offset : i64
+                              (lower-variant-payload-offset
+                                query.ctx
+                                enum-id
+                                enum-name
+                                ""
+                                handle-name-id
+                                index
+                                payload-cursor
+                                resolved)]
+                            (when (< offset 0) (return false))
+                            (set!
+                              payload-cursor
+                              (+
+                                (lower-align-up
+                                  payload-cursor
+                                  (lower-type-align query.ctx resolved))
+                                (lower-type-size query.ctx resolved)))
+                            (when
+                              (>= name 0)
+                              (let
+                                [slot : i64 (lower-or-name-slot name-ids name)]
+                                (when (< slot 0) (return false))
+                                (set!
+                                  (array-ref
+                                    offsets
+                                    (+ (* query.row count) slot))
+                                  offset)
+                                (set!
+                                  (array-ref types (+ (* query.row count) slot))
+                                  resolved)
+                                (+= found 1)))))
+                        (= found count))]
+                    [_ false]))])]
           [_ false])])))
 
 (define (lower-or-name-slot
@@ -70026,139 +70135,92 @@
   [body : ast.AstExpr]
   [body-id : i64]
   [cont : LowerMatchCont]) : ResultLowerExpr
-  (let
-    [symbols : csym.CompilerSymbols (tc_core.tc-context-symbols-view scope.ctx)]
-    (match (lower-variant-arm-resolution
-      scope.ctx
-      (lower-state-function-state state)
-      symbols
-      (& scrut-ty)
-      variant-name-id)
-      [(Missing variant-name)
-        (Err
-          (lower-err (str_cat.str-cat "lower: unknown variant " variant-name)))]
-      [(FieldsErr message) (Err (lower-err message))]
-      [(Some
-          variant-name
-          resolved-scrut-ty
-          handle
-          resolved-fields
-          handle-name-id)
-        (if (lower-pattern-list-refutable-for-types?
-          scope.ctx
-          args
-          resolved-fields)
-          ;; The remaining values are covered by this arm. Reuse the final
-          ;; or-pattern path to bind through payload tests with an unreachable
-          ;; failure edge.
-          (let
-            [alternatives : ast.AstPatternList
-              (ast.ast-pattern-list-with-capacity 1)]
-            (ast.ast-pattern-list-push
-              (&mut alternatives)
-              (ast.ast-pat-variant-id variant-name-id args))
-            (match (lower-or-arm-body-start
-              scope
-              state
-              layout.scrut-var
-              (& scrut-ty)
-              (LowerOrScrutinee.Enum
-                layout.tag-var
+  (match (lower-variant-arm-resolve-slot
+    scope.ctx
+    state
+    (& scrut-ty)
+    variant-name-id)
+    [(LowerVariantArmSlot.FieldsErr message) (Err (lower-err message))]
+    [(LowerVariantArmSlot.Slot slot)
+      (let
+        [memo : (Box CompilerLowerFunctionMemoStorage)
+          (lower-variant-arm-memo-box state)]
+        (match (& (array-ref (deref memo).variant-outcomes slot))
+          [(Missing variant-name)
+            (Err
+              (lower-err
+                (str_cat.str-cat "lower: unknown variant " variant-name)))]
+          [(FieldsErr message) (Err (lower-err (string.copy message)))]
+          [(Some
+              variant-name
+              resolved-scrut-ty
+              handle
+              resolved-fields
+              handle-name-id)
+            (if (lower-pattern-list-refutable-for-types?
+              scope.ctx
+              (& args)
+              resolved-fields)
+              ;; The remaining values are covered by this arm. Reuse the final
+              ;; or-pattern path to bind through payload tests with an unreachable
+              ;; failure edge.
+              (let
+                [alternatives : ast.AstPatternList
+                  (ast.ast-pattern-list-with-capacity 1)]
+                (ast.ast-pattern-list-push
+                  (&mut alternatives)
+                  (ast.ast-pat-variant-id variant-name-id args))
+                (match (lower-or-arm-body-start
+                  scope
+                  state
+                  layout.scrut-var
+                  (& scrut-ty)
+                  (LowerOrScrutinee.Enum
+                    layout.tag-var
+                    layout.borrow-lifetime
+                    layout.scrut-reg-group?)
+                  alternatives
+                  true
+                  -1
+                  false
+                  -2
+                  body-id)
+                  [(ResultLowerEnv.Ok body-start body-env body-type-env)
+                    (lower-match-arm-final
+                      (LowerExprScope scope.ctx body-env body-type-env)
+                      body-start
+                      body
+                      body-id
+                      cont)]
+                  [(ResultLowerEnv.Err message) (Err message)]))
+              (match (lower-bind-match-variant-payloads
+                scope
+                state
                 layout.borrow-lifetime
-                layout.scrut-reg-group?)
-              alternatives
-              true
-              -1
-              false
-              -2
-              body-id)
-              [(ResultLowerEnv.Ok body-start body-env body-type-env)
-                (lower-match-arm-final
-                  (LowerExprScope scope.ctx body-env body-type-env)
-                  body-start
-                  body
-                  body-id
-                  cont)]
-              [(ResultLowerEnv.Err message) (Err message)]))
-          (match (lower-bind-match-variant-payloads
-            scope
-            state
-            layout.borrow-lifetime
-            (Var layout.scrut-var)
-            args
-            resolved-fields
-            (lower-state-mode state)
-            (lower-enum-type-name-id-or resolved-scrut-ty -1)
-            (lower-enum-type-name-or-empty resolved-scrut-ty)
-            variant-name
-            handle-name-id
-            0
-            8
-            (match (& cont)
-              [(Value merge-label _ _) merge-label]
-              [(Place merge-label _ _ _) merge-label]
-              [(Tail _ _) (lower-state-current-label state)])
-            layout.scrut-reg-group?
-            body-id)
-            [(Ok body-start body-env body-type-env)
-              (lower-match-arm-final
-                (LowerExprScope scope.ctx body-env body-type-env)
-                body-start
-                body
-                body-id
-                cont)]
-            [(Err message) (Err message)]))])))
-
-(define (lower-match-variant-body
-  [scope : LowerExprScope]
-  [body-start : LowerState]
-  [next-label : i64]
-  [layout : LowerEnumMatchLayout]
-  [scrut-ty : ast.AstType]
-  [variant-name : String]
-  [variant-name-id : i64]
-  [fields : ast.AstTypeList]
-  [args : ast.AstPatternList]
-  [body : ast.AstExpr]
-  [body-id : i64]
-  [rest : ast.AstMatchArmList]
-  [cont : LowerMatchCont]
-  [total-enum-switch? : bool]) : ResultLowerExpr
-  (match (lower-bind-match-variant-payloads
-    scope
-    body-start
-    layout.borrow-lifetime
-    (Var layout.scrut-var)
-    args
-    fields
-    (lower-state-mode body-start)
-    (lower-enum-type-name-id-or scrut-ty -1)
-    (lower-enum-type-name-or-empty (& scrut-ty))
-    variant-name
-    variant-name-id
-    0
-    8
-    next-label
-    layout.scrut-reg-group?
-    body-id)
-    [(Ok bound-state body-env body-type-env)
-      (match (lower-match-arm-body
-        (LowerExprScope scope.ctx body-env body-type-env)
-        bound-state
-        body
-        body-id
-        cont)
-        [(Ok body-state next-cont)
-          (lower-match-enum-arms
-            scope
-            (lower-state-finish-block body-state next-label)
-            layout
-            scrut-ty
-            rest
-            next-cont
-            total-enum-switch?)]
-        [(Err message) (Err message)])]
-    [(Err message) (Err message)]))
+                (Var layout.scrut-var)
+                args
+                resolved-fields
+                (lower-state-mode state)
+                (lower-enum-type-name-id-or resolved-scrut-ty -1)
+                (lower-enum-type-name-or-empty resolved-scrut-ty)
+                variant-name
+                handle-name-id
+                0
+                8
+                (match (& cont)
+                  [(Value merge-label _ _) merge-label]
+                  [(Place merge-label _ _ _) merge-label]
+                  [(Tail _ _) (lower-state-current-label state)])
+                layout.scrut-reg-group?
+                body-id)
+                [(Ok body-start body-env body-type-env)
+                  (lower-match-arm-final
+                    (LowerExprScope scope.ctx body-env body-type-env)
+                    body-start
+                    body
+                    body-id
+                    cont)]
+                [(Err message) (Err message)]))]))]))
 
 (define (lower-match-variant-arm
   [scope : LowerExprScope]
@@ -70172,73 +70234,102 @@
   [rest : ast.AstMatchArmList]
   [cont : LowerMatchCont]
   [total-enum-switch? : bool]) : ResultLowerExpr
-  (let
-    [symbols : csym.CompilerSymbols (tc_core.tc-context-symbols-view scope.ctx)]
-    (match (lower-variant-arm-resolution
-      scope.ctx
-      (lower-state-function-state state)
-      symbols
-      (& scrut-ty)
-      variant-name-id)
-      [(Missing variant-name)
-        (Err
-          (lower-err (str_cat.str-cat "lower: unknown variant " variant-name)))]
-      [(FieldsErr message) (Err (lower-err message))]
-      [(Some
-          variant-name
-          resolved-scrut-ty
-          handle
-          resolved-fields
-          handle-name-id)
-        (match (lower-state-alloc-var state)
-          [(Alloc eq-alloc eq-var)
-            (let
-              [next-total-enum-switch? : bool
-                (lower-total-enum-switch-next? total-enum-switch? (& rest))]
-              [eq-state : LowerState
-                (lower-state-emit
-                  eq-alloc
-                  (ir.ir-binop
-                    eq-var
-                    Eq
-                    (Var layout.tag-var)
-                    (I64 (csym.compiler-registry-handle-child-index handle))
-                    (I64)))]
-              (match (lower-state-fresh-label eq-state "match_arm")
-                [(Label body-label-state body-label)
-                  (match (lower-state-fresh-label
-                    body-label-state
-                    (lower-enum-match-next-label-base
-                      next-total-enum-switch?
-                      rest))
-                    [(Label next-label-state next-label)
-                      (let
-                        [body-start : LowerState
-                          (lower-state-finish-block
-                            (lower-state-emit
-                              next-label-state
-                              (if next-total-enum-switch?
-                                (TotalEnumBranch
-                                  (Var eq-var)
-                                  body-label
-                                  next-label)
-                                (Branch (Var eq-var) body-label next-label)))
-                            body-label)]
-                        (lower-match-variant-body
-                          scope
-                          body-start
-                          next-label
-                          layout
-                          scrut-ty
-                          variant-name
-                          handle-name-id
-                          resolved-fields
-                          args
-                          body
-                          body-id
-                          rest
-                          cont
-                          next-total-enum-switch?))])]))])])))
+  (match (lower-variant-arm-resolve-slot
+    scope.ctx
+    state
+    (& scrut-ty)
+    variant-name-id)
+    [(LowerVariantArmSlot.FieldsErr message) (Err (lower-err message))]
+    [(LowerVariantArmSlot.Slot slot)
+      (let
+        [memo : (Box CompilerLowerFunctionMemoStorage)
+          (lower-variant-arm-memo-box state)]
+        (match (& (array-ref (deref memo).variant-outcomes slot))
+          [(Missing variant-name)
+            (Err
+              (lower-err
+                (str_cat.str-cat "lower: unknown variant " variant-name)))]
+          [(FieldsErr message) (Err (lower-err (string.copy message)))]
+          [(Some
+              variant-name
+              resolved-scrut-ty
+              handle
+              resolved-fields
+              handle-name-id)
+            (match (lower-state-alloc-var state)
+              [(Alloc eq-alloc eq-var)
+                (let
+                  [next-total-enum-switch? : bool
+                    (lower-total-enum-switch-next? total-enum-switch? (& rest))]
+                  [eq-state : LowerState
+                    (lower-state-emit
+                      eq-alloc
+                      (ir.ir-binop
+                        eq-var
+                        Eq
+                        (Var layout.tag-var)
+                        (I64 (csym.compiler-registry-handle-child-index handle))
+                        (I64)))]
+                  (match (lower-state-fresh-label eq-state "match_arm")
+                    [(Label body-label-state body-label)
+                      (match (lower-state-fresh-label
+                        body-label-state
+                        (lower-enum-match-next-label-base
+                          next-total-enum-switch?
+                          rest))
+                        [(Label next-label-state next-label)
+                          (let
+                            [body-start : LowerState
+                              (lower-state-finish-block
+                                (lower-state-emit
+                                  next-label-state
+                                  (if next-total-enum-switch?
+                                    (TotalEnumBranch
+                                      (Var eq-var)
+                                      body-label
+                                      next-label)
+                                    (Branch (Var eq-var) body-label next-label)))
+                                body-label)]
+                            (match (lower-bind-match-variant-payloads
+                              scope
+                              body-start
+                              layout.borrow-lifetime
+                              (Var layout.scrut-var)
+                              args
+                              resolved-fields
+                              (lower-state-mode body-start)
+                              (lower-enum-type-name-id-or (& scrut-ty) -1)
+                              (lower-enum-type-name-or-empty (& scrut-ty))
+                              variant-name
+                              handle-name-id
+                              0
+                              8
+                              next-label
+                              layout.scrut-reg-group?
+                              body-id)
+                              [(Ok bound-state body-env body-type-env)
+                                (match (lower-match-arm-body
+                                  (LowerExprScope
+                                    scope.ctx
+                                    body-env
+                                    body-type-env)
+                                  bound-state
+                                  body
+                                  body-id
+                                  cont)
+                                  [(Ok body-state next-cont)
+                                    (lower-match-enum-arms
+                                      scope
+                                      (lower-state-finish-block
+                                        body-state
+                                        next-label)
+                                      layout
+                                      scrut-ty
+                                      rest
+                                      next-cont
+                                      next-total-enum-switch?)]
+                                  [(Err message) (Err message)])]
+                              [(Err message) (Err message)]))])]))])]))]))
 
 (define (lower-tail-call-reference-capturing-lambda?
   [ctx : tc_core.TcContext]
@@ -70786,7 +70877,7 @@
 ;; path (`compiler-ir-block-list-slot-return-violations`): callers may hand a
 ;; callee fresh storage as its slot and read the result there.
 (define (lower-result-slot-abi-violated?
-  [blocks : ir.CompilerIrBlockList]
+  [blocks : (& ir.CompilerIrBlockList)]
   [sret-var : i64]
   [var-count : i64]) : bool
   (and
@@ -70870,7 +70961,7 @@
                 scope.ctx
                 scope.type-env
                 name-id
-                (lower-global-shared-view args)
+                (& args)
                 (tc_core.tc-resolve-type-list
                   scope.ctx
                   (tc_core.tc-context-type-list scope.ctx param-types)))
@@ -71962,12 +72053,12 @@
         [(Err message) (FieldsErr message)])
       (Missing variant-name))))
 
-(define (lower-variant-arm-resolution
+(define (lower-variant-arm-resolution-slot
   [ctx : tc_core.TcContext]
   [function-state : CompilerLowerFunctionState]
   [symbols : csym.CompilerSymbols]
   [scrut-ty : (& ast.AstType)]
-  [variant-name-id : i64]) : LowerVariantArmResolution
+  [variant-name-id : i64]) : LowerVariantArmSlot
   (let
     [storage-box : (Box CompilerLowerFunctionMemoStorage)
       (compiler-lower-state-function-memo-storage-box
@@ -71991,9 +72082,7 @@
             (& (array-ref storage.variant-scrutinee-types slot))
             scrut-ty)))]
     (if hit?
-      (lower-global-array-element-shared-view
-        (__tl-project-field (__tl-box-place storage-box) variant-outcomes)
-        slot)
+      (LowerVariantArmSlot.Slot slot)
       (let
         [result : LowerVariantArmResolution
           (lower-variant-arm-resolution-compute
@@ -72001,10 +72090,10 @@
             symbols
             scrut-ty
             variant-name-id)]
-        (match (& result)
+        (match result
           ;; Error results stay recomputed: diagnostics are cold paths and
           ;; must not pin a stale message across scrutinee types.
-          [(FieldsErr _) unit]
+          [(FieldsErr message) (LowerVariantArmSlot.FieldsErr message)]
           [_
             (let
               [storage (&mut (__tl-box-place storage-box))]
@@ -72013,10 +72102,8 @@
               (set!
                 (array-ref storage.variant-scrutinee-types slot)
                 (deref scrut-ty))
-              (set!
-                (array-ref storage.variant-outcomes slot)
-                (owned_view.compiler-owned-shared-view result)))])
-        result))))
+              (set! (array-ref storage.variant-outcomes slot) result)
+              (LowerVariantArmSlot.Slot slot))])))))
 
 ;; A shared borrow of an enum place as a match scrutinee: the place, the
 ;; borrow's lifetime and the enum type, or None for any other scrutinee.
@@ -73286,7 +73373,7 @@
 (define (lower-function
   [ctx : tc_core.TcContext]
   [top-env : tc_core.TcTypeEnv]
-  [type-cache : LowerTypeCache]
+  [type-cache : (&mut LowerTypeCache)]
   [function-state : CompilerLowerFunctionState]
   [logical-name : i64]
   [lexical-parent : i64]
@@ -73298,250 +73385,127 @@
   [body-id : i64]
   [shadow-body-id : i64]
   [spans : ir.CompilerSourceSpans]
-  [names : LowerNameCache]
+  [names : (&mut LowerNameCache)]
   [mode : CompilerLowerMode]) : ResultLowerFunction
   (let
-    [shadow-active? : bool
-      (or
-        (tc_core.tc-persistent-shadow-tracking-enabled?)
-        (tc_core.tc-body-shadowed-binder?
-          (tc_core.tc-context-body-state ctx)
-          shadow-body-id))]
     [saved-shadow : i64
-      (tc_core.tc-persistent-shadow-tracking-enter! shadow-active?)]
+      (tc_core.tc-persistent-shadow-tracking-enter!
+        (or
+          (tc_core.tc-persistent-shadow-tracking-enabled?)
+          (tc_core.tc-body-shadowed-binder?
+            (tc_core.tc-context-body-state ctx)
+            shadow-body-id)))]
     [result : ResultLowerFunction
-      (lower-function-core
-        ctx
-        top-env
-        type-cache
-        function-state
-        logical-name
-        lexical-parent
-        debug-kind
-        cold?
-        params
-        ret
-        body
-        body-id
-        spans
-        names
-        mode)]
-    (tc_core.tc-persistent-shadow-tracking-restore! saved-shadow)
-    result))
-
-(define (lower-function-core
-  [ctx : tc_core.TcContext]
-  [top-env : tc_core.TcTypeEnv]
-  [type-cache : LowerTypeCache]
-  [function-state : CompilerLowerFunctionState]
-  [logical-name : i64]
-  [lexical-parent : i64]
-  [debug-kind : ir.CompilerDebugScopeKind]
-  [cold? : bool]
-  [params : (& ast.AstParamList)]
-  [ret : ast.AstType]
-  [body : (& ast.AstExpr)]
-  [body-id : i64]
-  [spans : ir.CompilerSourceSpans]
-  [names : LowerNameCache]
-  [mode : CompilerLowerMode]) : ResultLowerFunction
-  (lower-function-facts-scan! ctx function-state body)
-  (if (or
-    (lower-param-list-contains-unsupported-reference? ctx params)
-    (not (lower-supported-reference-type? ctx (deref (& ret)))))
-    (ResultLowerFunction.Err
-      (box (lower-function-reference-support-diagnostic)))
-    (let
-      [param-count : i64 (lower-param-count params)]
-      [ret-ty : ast.AstType
-        (tc_core.tc-type-without-regions (tc_core.tc-resolve-type ctx ret))]
-      [ret-class : LowerCAbiAggregate
-        (lower-internal-return-class-for-symbol
-          ctx
-          mode
-          names
-          logical-name
-          (& ret-ty))]
-      ;; A global initializer's result pointer is the global's own cell, which
-      ;; `Global g` also reaches, so it does not carry the exclusive hidden
-      ;; result name the optimizer keys on.
-      [sret-name : String
-        (if (lower-global-init-function-symbol? names logical-name)
-          (ir.compiler-ir-global-init-sret-param-name)
-          (ir.compiler-ir-hidden-sret-param-name))]
-      [ret-slot : LowerReturnSlot (lower-function-return-slot (& ret-class) 0)]
-      [sret? : bool (>= ret-slot.sret-var 0)]
-      [source-start : i64 ret-slot.source-start]
-      [structural-params? : bool
-        (lower-internal-param-list-contains-structural? ctx params)]
-      [sret-var : i64 ret-slot.sret-var]
-      [type-env : tc_core.TcTypeEnv
-        (tc_core.tc-bind-return-type
-          (tc_core.tc-bind-top-params
-            ctx
-            (tc_core.tc-hygiene-global-env top-env)
-            params)
-          (deref (& ret-ty)))]
-      [_debug-formals : unit
-        (lower-record-debug-formals!
-          (compiler-lower-state-from-name-cache names)
-          ctx
-          function-state
-          logical-name
-          params
-          source-start)]
-      [function-spans : ir.CompilerSourceSpans
-        (lower-record-function-span
-          (compiler-lower-state-from-name-cache names)
-          (& (tc_core.tc-context-pools ctx))
-          spans
-          (ir.compiler-ir-symbol-typed-id logical-name)
-          body-id)]
-      [state : LowerState
-        (lower-state-new
-          (+ source-start param-count)
-          0
-          0
-          (ir.compiler-ir-label "entry")
-          (ir.compiler-ir-instr-builder-new)
-          (ir.compiler-ir-block-builder-new)
-          (ir.compiler-ir-function-builder-new)
-          logical-name
-          (box function-spans)
-          names
-          type-cache
-          function-state
-          mode
-          (lower_i64_i64_map.with-capacity 8)
-          source-start
-          (+ source-start param-count))]
-      [_pointer-proof : unit
-        (lower-pointer-proof-capture-function!
-          ctx
-          state
-          type-env
-          params
-          (& ret-ty)
-          body-id)]
-      [debug-parent : i64
-        (lower-debug-enter-with-parent-id!
-          ctx
-          state
-          lexical-parent
-          debug-kind
-          body-id)]
-      (lower-spmd-enumerate-function! ctx state body-id)
-      (if (match (& ret-class)
-        [(LowerCAbiAggregate.Unsupported _) true]
-        [_ false])
-        (match ret-class
-          [(LowerCAbiAggregate.Unsupported message)
-            (ResultLowerFunction.Err (lower-err-at-id (& ctx) body-id message))]
-          [_ (ResultLowerFunction.Err (lower-err-at-id (& ctx) body-id ""))])
-        (let
-          [ret-ir-ty : ast.AstType
-            (lower-internal-return-physical-type-from-class
-              ctx
-              (& ret-ty)
-              ret-class)]
-          (if (lower-supported-function-return-type? ctx (& ret-ty))
-            (let
-              [_result-root : unit
-                (if (>= sret-var 0)
-                  (begin
-                    (lower-state-storage-root-note!
-                      state
-                      sret-var
-                      lower-storage-kind-result)
-                    unit)
-                  unit)]
-              [initial-env : sym_i64_env.SymI64Env
-                (if (>= sret-var 0)
-                  (sym_i64_env.sym-i64-bind-id
-                    (sym_i64_env.sym-i64-empty)
-                    (cis.intern-lower-private-identity-raw
-                      (lower-sret-param-marker-id state))
-                    sret-var)
-                  (sym_i64_env.sym-i64-empty))]
-              (match (lower-bind-internal-params
+      (begin
+        (lower-function-facts-scan! ctx function-state body)
+        (if (or
+          (lower-param-list-contains-unsupported-reference? ctx params)
+          (not (lower-supported-reference-type? ctx (deref (& ret)))))
+          (ResultLowerFunction.Err
+            (box (lower-function-reference-support-diagnostic)))
+          (let
+            [ret-ty : ast.AstType
+              (tc_core.tc-type-without-regions
+                (tc_core.tc-resolve-type ctx ret))]
+            [ret-class : LowerCAbiAggregate
+              (lower-internal-return-class-for-symbol
                 ctx
                 mode
+                (& (deref names))
+                logical-name
+                (& ret-ty))]
+            ;; A global initializer's result pointer is the global's own cell, which
+            ;; `Global g` also reaches, so it does not carry the exclusive hidden
+            ;; result name the optimizer keys on.
+            [sret-name : String
+              (if (lower-global-init-function-symbol?
+                (& (deref names))
+                logical-name)
+                (ir.compiler-ir-global-init-sret-param-name)
+                (ir.compiler-ir-hidden-sret-param-name))]
+            [ret-slot : LowerReturnSlot
+              (lower-function-return-slot (& ret-class) 0)]
+            [type-env : tc_core.TcTypeEnv
+              (tc_core.tc-bind-return-type
+                (tc_core.tc-bind-top-params
+                  ctx
+                  (tc_core.tc-hygiene-global-env top-env)
+                  params)
+                (deref (& ret-ty)))]
+            [state : LowerState
+              (lower-function-init-state
+                ctx
+                function-state
+                logical-name
                 params
-                source-start
+                ret-slot.source-start
+                (lower-param-count params)
+                body-id
+                spans
+                names
+                type-cache
+                mode)]
+            [_pointer-proof : unit
+              (lower-pointer-proof-capture-function!
+                ctx
                 state
-                initial-env
                 type-env
-                body-id)
-                [(ResultLowerEnv.Ok bound-state bound-env bound-type-env)
-                  (lower-debug-return-root!
-                    (lower-state-owner bound-state)
-                    ctx
-                    (& ret-ty))
-                  (lower-exposure-census!
-                    (LowerExprScope ctx bound-env bound-type-env)
-                    bound-state
-                    body)
-                  (let
-                    [final-state
-                      (try
-                        (lower-spmd-complete-function
-                          bound-state
-                          (lower-tail-expr
-                            (LowerExprScope ctx bound-env bound-type-env)
-                            bound-state
-                            body-id
-                            (& ret-ty)
-                            sret-var)))]
-                    [all-params : ir.CompilerIrParamSeq
-                      (if structural-params?
-                        (lower-internal-param-list
+                params
+                (& ret-ty)
+                body-id)]
+            [debug-parent : i64
+              (lower-debug-enter-with-parent-id!
+                ctx
+                state
+                lexical-parent
+                debug-kind
+                body-id)]
+            (lower-spmd-enumerate-function! ctx state body-id)
+            (let
+              [inner : ResultLowerFunction
+                (match (& ret-class)
+                  [(LowerCAbiAggregate.Unsupported message)
+                    (ResultLowerFunction.Err
+                      (lower-err-at-id (& ctx) body-id (string.copy message)))]
+                  [_
+                    (let
+                      [ret-ir-ty : ast.AstType
+                        (lower-internal-return-physical-type-from-class
+                          ctx
+                          (& ret-ty)
+                          ret-class)]
+                      (if (lower-supported-function-return-type? ctx (& ret-ty))
+                        (lower-function-bind-and-finish-body
                           ctx
                           mode
+                          state
+                          (sym_i64_env.sym-i64-empty)
+                          type-env
+                          logical-name
+                          cold?
                           params
-                          source-start
-                          sret?)
-                        (lower-param-list-prepend-sret
-                          sret-name
-                          (lower-param-list ctx params source-start)
-                          sret-var))]
-                    [_debug-exit : unit
-                      (lower-debug-exit! final-state debug-parent)]
-                    [blocks : ir.CompilerIrBlockList
-                      (lower-state-build-function-blocks final-state)]
-                    (if (lower-result-slot-abi-violated?
-                      (lower-global-shared-view blocks)
-                      sret-var
-                      (lower-state-next-var final-state))
-                      (ResultLowerFunction.Err
-                        (lower-err
-                          (str_cat.str-cat
-                            "lower: a return path of `"
-                            (ir.compiler-ir-symbol-text logical-name)
-                            "` does not return its result slot")))
-                      (ResultLowerFunction.Ok
-                        (lower-state-build-functions-with
-                          final-state
-                          (let
-                            [abi : ir.CompilerIrFunctionAbi
-                              (lower-return-storage-function-abi
-                                ctx
-                                params
-                                ret-ty
-                                (& all-params)
-                                ret-ir-ty
-                                sret-var)]
-                            (ir.CompilerIrFunction.Function
-                              logical-name
-                              all-params
-                              ret-ir-ty
-                              (lower-state-next-var final-state)
-                              blocks
-                              abi
-                              cold?)))
-                        (lower-state-spans final-state))))]
-                [(ResultLowerEnv.Err message) (ResultLowerFunction.Err message)]))
-            (ResultLowerFunction.Err
-              (lower-err-at-id ctx body-id "lower: unsupported expression"))))))))
+                          ret-slot.source-start
+                          (& ret-ty)
+                          ret-ir-ty
+                          body
+                          body-id
+                          ret-slot.sret-var
+                          debug-parent
+                          true
+                          false
+                          (lower-internal-param-list-contains-structural?
+                            ctx
+                            params)
+                          sret-name)
+                        (ResultLowerFunction.Err
+                          (lower-err-at-id
+                            ctx
+                            body-id
+                            "lower: unsupported expression"))))])]
+              (lower-state-restore-caches! state names type-cache)
+              inner))))]
+    (tc_core.tc-persistent-shadow-tracking-restore! saved-shadow)
+    result))
 
 (define (lower-global-value-ref
   [ctx : tc_core.TcContext]
@@ -74439,9 +74403,58 @@
   (top-env tc_core.TcTypeEnv)
   (mode CompilerLowerMode))
 
+(define (lower-source-spans-append-delta
+  [base : ir.CompilerSourceSpans]
+  [delta : (& delta ir.CompilerSourceSpans)]) : ir.CompilerSourceSpans
+  (let
+    [out : ir.CompilerSourceSpans base]
+    (match delta
+      [(Spans entries instructions _ facts)
+        (for [i (iterator.range 0 entries.len)]
+          (let
+            [e (& (array-ref entries.slots i))]
+            (set!
+              out
+              (ir.compiler-source-spans-insert-located
+                out
+                (ir.CompilerIrSymbolId e.name.value)
+                e.path-id
+                (ast.clone-ast-source-span (& e.span))))))
+        (for [i (iterator.range 0 instructions.len)]
+          (let
+            [e (& (array-ref instructions.slots i))]
+            (set!
+              out
+              (ir.compiler-source-spans-insert-instr-entry-located
+                out
+                (ir.compiler-source-spans-instr-entry-key e)
+                e.path-id
+                (ast.clone-ast-source-span (& e.span))))))
+        (if (and (= facts.decisions.len 0) (= facts.frames.len 0))
+          out
+          (match out
+            [(Spans out-e out-i out-c output)
+              (let
+                [frame-offset : i64 output.frames.len]
+                (for [i (iterator.range 0 facts.decisions.len)]
+                  (let
+                    [d
+                      (ir.clone-compiler-spmd-decision
+                        (& (array-ref facts.decisions.slots i)))]
+                    (+= d.frame-start frame-offset)
+                    (ir.compiler-spmd-decision-list-append!
+                      (&mut output.decisions)
+                      d)))
+                (for [i (iterator.range 0 facts.frames.len)]
+                  (ir.compiler-spmd-macro-frame-list-append!
+                    (&mut output.frames)
+                    (ir.clone-compiler-spmd-macro-frame
+                      (& (array-ref facts.frames.slots i)))))
+                (ir.CompilerSourceSpans.Spans out-e out-i out-c output))]))])))
+
 (define (lower-function-escaping-with-context
   [pass : LowerDeclPassContext]
-  [type-cache : LowerTypeCache]
+  [type-cache : (&mut LowerTypeCache)]
   [logical-name : i64]
   [cold? : bool]
   [params : (& ast.AstParamList)]
@@ -74450,10 +74463,10 @@
   [body-id : i64]
   [shadow-body-id : i64]
   [spans : ir.CompilerSourceSpans]
-  [names : LowerNameCache]) : ResultLowerFunction
+  [names : (&mut LowerNameCache)]) : ResultLowerFunction
   (let
     [lower-state : CompilerLowerState
-      (compiler-lower-state-from-name-cache names)]
+      (compiler-lower-state-from-name-cache (& (deref names)))]
     [enclosing : i64 (arena.tl_arena_current)]
     [scratch : i64
       (compiler-lower-arena-state-ensure-scratch!
@@ -74485,7 +74498,8 @@
         body
         body-id
         shadow-body-id
-        (lower-global-shared-view spans)
+        (ir.compiler-source-spans-empty-with-debug
+          (ir.compiler-source-spans-debug? (& spans)))
         names
         pass.mode)
         [(Ok fns function-spans)
@@ -74501,7 +74515,7 @@
               (arena.tl_arena_set enclosing))
             (let
               [escaped-spans : ir.CompilerSourceSpans
-                (ir.compiler-source-spans-append-new spans (& function-spans))]
+                (lower-source-spans-append-delta spans (& function-spans))]
               (unsafe
                 (arena.tl_arena_set scratch)
                 (arena.tl_region_reset mark)
@@ -74520,7 +74534,7 @@
               (compiler-lower-state-spmd-rejected-spans owner)]
             (compiler-lower-state-set-spmd-rejected-spans!
               owner
-              (ir.compiler-source-spans-escape (& rejected)))
+              (lower-source-spans-append-delta spans (& rejected)))
             (unsafe
               (arena.tl_arena_set scratch)
               (arena.tl_region_reset mark)
@@ -74544,7 +74558,7 @@
   [mode : CompilerLowerMode]) : ResultLowerFunction
   (lower-function-escaping-with-context
     (LowerDeclPassContext ctx top-env mode)
-    type-cache
+    (&mut type-cache)
     logical-name
     cold?
     params
@@ -74553,7 +74567,7 @@
     body-id
     shadow-body-id
     spans
-    names))
+    (&mut names)))
 
 (define (lower-struct-cleanup-param-id [lower-state : CompilerLowerState]) : i64
   (let
@@ -74807,57 +74821,6 @@
         next
         (+ index 1)))))
 
-(define (lower-struct-cleanup-function
-  [ctx : tc_core.TcContext]
-  [top-env : tc_core.TcTypeEnv]
-  [type-cache : LowerTypeCache]
-  [logical-name : i64]
-  [struct-ty : ast.AstType]
-  [fields : ast.AstFieldDefList]
-  [spans : ir.CompilerSourceSpans]
-  [names : LowerNameCache]
-  [mode : CompilerLowerMode]) : ResultLowerFunction
-  (let
-    [lower-state : CompilerLowerState
-      (compiler-lower-state-from-name-cache names)]
-    [pools : ast.AstNodePoolContext (tc_core.tc-context-pools ctx)]
-    [value-name-id : i64 (lower-struct-cleanup-param-id lower-state)]
-    (match (lower-struct-cleanup-body-fields
-      lower-state
-      pools
-      ctx
-      value-name-id
-      fields
-      (ast.ast-expr-list-new))
-      [(Ok exprs)
-        (let
-          [params : ast.AstParamList
-            (ast.ast-param-cons
-              (& (ast.ast-param-id value-name-id struct-ty false))
-              (& (ast.ast-param-list-new)))]
-          [body-id : i64
-            (ast.ast-node-pool-context-expr-push
-              pools
-              (if (= exprs.len 0)
-                (Literal Unit)
-                (Begin exprs)))]
-          [body : ast.AstExpr
-            (ast.ast-node-pool-context-expr-get pools body-id)]
-          (lower-function-escaping-with-context
-            (LowerDeclPassContext ctx top-env mode)
-            type-cache
-            logical-name
-            false
-            params
-            (& (Unit))
-            body
-            body-id
-            ;; A generated body never uses a shadowed binder's lifetime.
-            -1
-            spans
-            names))]
-      [(Err message) (Err (lower-err message))])))
-
 ;; A hydrated cleanup body lives in its defining archive. Package interfaces
 ;; carry the producer symbol because the consumer sees a relocated source path.
 (define (lower-hydrated-cleanup-extern!
@@ -74907,26 +74870,56 @@
 
 (define (lower-struct-cleanup-decl
   [pass : LowerDeclPassContext]
-  [type-cache : LowerTypeCache]
+  [type-cache : (&mut LowerTypeCache)]
   [logical-name : i64]
   [cleanup : ast.AstStructCleanup]
   [struct-ty : ast.AstType]
   [fields : ast.AstFieldDefList]
   [spans : ir.CompilerSourceSpans]
-  [names : LowerNameCache]) : ResultLowerFunction
+  [names : (&mut LowerNameCache)]) : ResultLowerFunction
   (match cleanup
     [(No) (Ok (ir.compiler-ir-function-seq-empty) spans)]
     [(Fn _)
-      (lower-struct-cleanup-function
-        pass.ctx
-        pass.top-env
-        type-cache
-        logical-name
-        struct-ty
-        fields
-        spans
-        names
-        pass.mode)]))
+      (let
+        [lower-state : CompilerLowerState
+          (compiler-lower-state-from-name-cache (& (deref names)))]
+        [pools : ast.AstNodePoolContext (tc_core.tc-context-pools pass.ctx)]
+        [value-name-id : i64 (lower-struct-cleanup-param-id lower-state)]
+        (match (lower-struct-cleanup-body-fields
+          lower-state
+          pools
+          pass.ctx
+          value-name-id
+          fields
+          (ast.ast-expr-list-new))
+          [(Ok exprs)
+            (let
+              [params : ast.AstParamList
+                (ast.ast-param-cons
+                  (& (ast.ast-param-id value-name-id struct-ty false))
+                  (& (ast.ast-param-list-new)))]
+              [body-id : i64
+                (ast.ast-node-pool-context-expr-push
+                  pools
+                  (if (= exprs.len 0)
+                    (Literal Unit)
+                    (Begin exprs)))]
+              [body : ast.AstExpr
+                (ast.ast-node-pool-context-expr-get pools body-id)]
+              (lower-function-escaping-with-context
+                pass
+                type-cache
+                logical-name
+                false
+                params
+                (& (Unit))
+                body
+                body-id
+                ;; A generated body never uses a shadowed binder's lifetime.
+                -1
+                spans
+                names))]
+          [(Err message) (Err (lower-err message))]))]))
 
 (define (lower-enum-cleanup-payload-id
   [lower-state : CompilerLowerState]
@@ -74991,82 +74984,49 @@
   [ctx : tc_core.TcContext]
   [payloads : (& payloads ast.AstTypeList)]
   [cleanups : ast.AstVariantPayloadCleanupList]) : parser.ResultAstExprList
-  (lower-enum-cleanup-payload-exprs-at
-    lower-state
-    pools
-    ctx
-    (& payloads)
-    (& cleanups)
-    0
-    (ast.ast-expr-list-new)))
-
-(define (lower-enum-cleanup-payload-exprs-at
-  [lower-state : CompilerLowerState]
-  [pools : ast.AstNodePoolContext]
-  [ctx : tc_core.TcContext]
-  [payloads : (& payloads ast.AstTypeList)]
-  [cleanups : (& cleanups ast.AstVariantPayloadCleanupList)]
-  [index : i64]
-  [acc : ast.AstExprList]) : parser.ResultAstExprList
-  (if (>= index (ast.ast-type-list-len payloads))
-    (Ok acc)
-    (let
-      [cleanup : ast.AstVariantPayloadCleanup
-        (ast.ast-variant-payload-cleanup-list-get
-          cleanups
-          index
-          (ast.ast-variant-payload-cleanup-fallback))]
-      [value-name-id : i64 (lower-enum-cleanup-payload-id lower-state index)]
-      (match cleanup
-        [(No)
-          (lower-enum-cleanup-payload-exprs-at
-            lower-state
-            pools
-            ctx
-            payloads
-            cleanups
-            (+ index 1)
-            acc)]
-        [(Fn cleanup-name)
-          (lower-enum-cleanup-payload-exprs-at
-            lower-state
-            pools
-            ctx
-            payloads
-            cleanups
-            (+ index 1)
-            (ast.ast-expr-cons
-              (lower-enum-cleanup-call-expr
-                pools
-                (ci.intern-syntax-id-value cleanup-name)
-                value-name-id)
-              (& acc)))]
-        [(Owned)
-          (let
-            [cleanup-name-id : i64
-              (try
-                (lower-struct-cleanup-id-for-type
-                  lower-state
-                  ctx
-                  (tc_core.tc-context-type-get
-                    ctx
-                    (ast.ast-type-list-get
-                      payloads
-                      index
-                      (ast.ast-type-id-fallback)))))]
-            (lower-enum-cleanup-payload-exprs-at
-              lower-state
-              pools
-              ctx
-              payloads
-              cleanups
-              (+ index 1)
+  (let
+    [acc : ast.AstExprList (ast.ast-expr-list-new)]
+    (for [index (iterator.range 0 (ast.ast-type-list-len payloads))]
+      (let
+        [cleanup : ast.AstVariantPayloadCleanup
+          (ast.ast-variant-payload-cleanup-list-get
+            (& cleanups)
+            index
+            (ast.ast-variant-payload-cleanup-fallback))]
+        [value-name-id : i64 (lower-enum-cleanup-payload-id lower-state index)]
+        (match cleanup
+          [(No) unit]
+          [(Fn cleanup-name)
+            (set!
+              acc
               (ast.ast-expr-cons
                 (lower-enum-cleanup-call-expr
                   pools
-                  (lower-owned-cleanup-callee-id ctx cleanup-name-id)
+                  (ci.intern-syntax-id-value cleanup-name)
                   value-name-id)
-                (& acc))))]))))
+                (& acc)))]
+          [(Owned)
+            (let
+              [cleanup-name-id : i64
+                (try
+                  (lower-struct-cleanup-id-for-type
+                    lower-state
+                    ctx
+                    (tc_core.tc-context-type-get
+                      ctx
+                      (ast.ast-type-list-get
+                        payloads
+                        index
+                        (ast.ast-type-id-fallback)))))]
+              (set!
+                acc
+                (ast.ast-expr-cons
+                  (lower-enum-cleanup-call-expr
+                    pools
+                    (lower-owned-cleanup-callee-id ctx cleanup-name-id)
+                    value-name-id)
+                  (& acc))))])))
+    (Ok acc)))
 
 (define (lower-enum-cleanup-arm
   [lower-state : CompilerLowerState]
@@ -75102,108 +75062,67 @@
   [pools : ast.AstNodePoolContext]
   [ctx : tc_core.TcContext]
   [variants : ast.AstVariantDefList]) : parser.ResultAstMatchArmList
-  (lower-enum-cleanup-arms-at
-    lower-state
-    pools
-    ctx
-    (& variants)
-    0
-    (ast.ast-match-arm-list-with-capacity
-      (ast.ast-variant-def-list-len (& variants)))))
-
-(define (lower-enum-cleanup-arms-at
-  [lower-state : CompilerLowerState]
-  [pools : ast.AstNodePoolContext]
-  [ctx : tc_core.TcContext]
-  [variants : (& variants ast.AstVariantDefList)]
-  [index : i64]
-  [out : ast.AstMatchArmList]) : parser.ResultAstMatchArmList
-  (if (>= index (ast.ast-variant-def-list-len variants))
-    (Ok out)
-    (let
-      [arm : ast.AstMatchArm
+  (let
+    [count : i64 (ast.ast-variant-def-list-len (& variants))]
+    [out : ast.AstMatchArmList (ast.ast-match-arm-list-with-capacity count)]
+    (for [index (iterator.range 0 count)]
+      (ast.ast-match-arm-list-push
+        (&mut out)
         (try
           (lower-enum-cleanup-arm
             lower-state
             pools
             ctx
             (ast.ast-variant-def-list-get
-              variants
+              (& variants)
               index
-              (ast.ast-variant-def-fallback))))]
-      [next : ast.AstMatchArmList out]
-      (ast.ast-match-arm-list-push (&mut next) arm)
-      (lower-enum-cleanup-arms-at
-        lower-state
-        pools
-        ctx
-        variants
-        (+ index 1)
-        next))))
-
-(define (lower-enum-cleanup-function
-  [ctx : tc_core.TcContext]
-  [top-env : tc_core.TcTypeEnv]
-  [type-cache : LowerTypeCache]
-  [logical-name : i64]
-  [enum-ty : ast.AstType]
-  [variants : ast.AstVariantDefList]
-  [spans : ir.CompilerSourceSpans]
-  [names : LowerNameCache]
-  [mode : CompilerLowerMode]) : ResultLowerFunction
-  (let
-    [lower-state : CompilerLowerState
-      (compiler-lower-state-from-name-cache names)]
-    [pools : ast.AstNodePoolContext (tc_core.tc-context-pools ctx)]
-    [value-name-id : i64 (lower-struct-cleanup-param-id lower-state)]
-    (match (lower-enum-cleanup-arms lower-state pools ctx variants)
-      [(Ok arms)
-        (let
-          [match-id : i64
-            (ast.ast-expr-match-with-pools
-              pools
-              (ast.ast-node-pool-context-expr-push pools (Var value-name-id))
-              arms)]
-          (lower-function-escaping-with-context
-            (LowerDeclPassContext ctx top-env mode)
-            type-cache
-            logical-name
-            false
-            (&
-              (ast.ast-param-cons
-                (& (ast.ast-param-id value-name-id enum-ty false))
-                (& (ast.ast-param-list-new))))
-            (& (Unit))
-            (& (ast.ast-node-pool-context-expr-get pools match-id))
-            match-id
-            ;; A generated body never uses a shadowed binder's lifetime.
-            -1
-            spans
-            names))]
-      [(Err message) (Err (lower-err message))])))
+              (ast.ast-variant-def-fallback))))))
+    (Ok out)))
 
 (define (lower-enum-cleanup-decl
   [pass : LowerDeclPassContext]
-  [type-cache : LowerTypeCache]
+  [type-cache : (&mut LowerTypeCache)]
   [logical-name : i64]
   [cleanup : ast.AstEnumCleanup]
   [enum-ty : ast.AstType]
   [variants : ast.AstVariantDefList]
   [spans : ir.CompilerSourceSpans]
-  [names : LowerNameCache]) : ResultLowerFunction
+  [names : (&mut LowerNameCache)]) : ResultLowerFunction
   (match cleanup
     [(No) (Ok (ir.compiler-ir-function-seq-empty) spans)]
     [(Fn _)
-      (lower-enum-cleanup-function
-        pass.ctx
-        pass.top-env
-        type-cache
-        logical-name
-        enum-ty
-        variants
-        spans
-        names
-        pass.mode)]))
+      (let
+        [lower-state : CompilerLowerState
+          (compiler-lower-state-from-name-cache (& (deref names)))]
+        [pools : ast.AstNodePoolContext (tc_core.tc-context-pools pass.ctx)]
+        [value-name-id : i64 (lower-struct-cleanup-param-id lower-state)]
+        (match (lower-enum-cleanup-arms lower-state pools pass.ctx variants)
+          [(Ok arms)
+            (let
+              [match-id : i64
+                (ast.ast-expr-match-with-pools
+                  pools
+                  (ast.ast-node-pool-context-expr-push
+                    pools
+                    (Var value-name-id))
+                  arms)]
+              (lower-function-escaping-with-context
+                pass
+                type-cache
+                logical-name
+                false
+                (&
+                  (ast.ast-param-cons
+                    (& (ast.ast-param-id value-name-id enum-ty false))
+                    (& (ast.ast-param-list-new))))
+                (& (Unit))
+                (& (ast.ast-node-pool-context-expr-get pools match-id))
+                match-id
+                ;; A generated body never uses a shadowed binder's lifetime.
+                -1
+                spans
+                names))]
+          [(Err message) (Err (lower-err message))]))]))
 
 (define (lower-dispatch-cache-name [logical-name : String]) : String
   (str_cat.str-cat "__tl_dispatch_cache_" logical-name))
@@ -75971,7 +75890,7 @@
 (define (lower-dispatch-select-blocks
   [cache-name : i64]
   [fn-ty : (& ast.AstType)]
-  [args : ir.CompilerIrCallArgs]
+  [param-count : i64]
   [ret-ty : (& ast.AstType)]
   [sret-var : i64]
   [scalar-name : i64]
@@ -75990,7 +75909,8 @@
             cache-name
             avx512-name
             fn-ty
-            (lower-global-shared-view args)
+            (ir.compiler-ir-call-args-from-seq
+              (& (lower-dispatch-physical-param-values param-count 0)))
             ret-ty
             sret-var
             (+ base 36)))]
@@ -76004,7 +75924,8 @@
             cache-name
             avx2-name
             fn-ty
-            (lower-global-shared-view args)
+            (ir.compiler-ir-call-args-from-seq
+              (& (lower-dispatch-physical-param-values param-count 0)))
             ret-ty
             sret-var
             (+ base 31)))]
@@ -76016,7 +75937,8 @@
         cache-name
         scalar-name
         fn-ty
-        args
+        (ir.compiler-ir-call-args-from-seq
+          (& (lower-dispatch-physical-param-values param-count 0)))
         ret-ty
         sret-var
         (+ base 26)))
@@ -76133,7 +76055,7 @@
                   (lower-dispatch-select-blocks
                     cache-name
                     (& signature)
-                    (lower-global-shared-view args)
+                    param-count
                     (& physical-ret-ty)
                     sret-var
                     scalar-name
@@ -76196,12 +76118,12 @@
 (define (lower-dispatch-lower-variant-decl
   [ctx : tc_core.TcContext]
   [top-env : tc_core.TcTypeEnv]
-  [type-cache : LowerTypeCache]
+  [type-cache : (&mut LowerTypeCache)]
   [internal-name : i64]
   [isa : ast.AstDispatchIsa]
   [decl : ast.AstDecl]
   [spans : ir.CompilerSourceSpans]
-  [names : LowerNameCache]
+  [names : (&mut LowerNameCache)]
   [mode : CompilerLowerMode]) : ResultLowerFunction
   (let
     [facts : tc_core.TcCheckedLetBindingFactState
@@ -76271,7 +76193,7 @@
   [isa : ast.AstDispatchIsa]
   [decl : ast.AstDecl]
   [spans : ir.CompilerSourceSpans]
-  [names : LowerNameCache]
+  [names : (& LowerNameCache)]
   [mode : CompilerLowerMode]) : ResultLowerFunction
   (let
     [lower-state : CompilerLowerState
@@ -76285,19 +76207,28 @@
       (Err
         (lower-err
           "lower: defdispatch variant from a prebuilt module cannot be specialized"))
-      (match (lower-active-module-local-view-lookup lower-state owner-module-id)
-        [(Some view)
-          (lower-dispatch-lower-variant-decl
-            owner-ctx
-            view.local-top-env
-            view.type-cache
-            internal-name
-            isa
-            decl
-            spans
-            view.name-cache
-            mode)]
-        [(No)
+      (let
+        [slot : i64
+          (lower-active-module-local-view-lookup-slot
+            lower-state
+            owner-module-id)]
+        (if (>= slot 0)
+          (let
+            [view : LowerModuleLocalView
+              (lower-active-module-local-view-take-slot! lower-state slot)]
+            [result : ResultLowerFunction
+              (lower-dispatch-lower-variant-decl
+                owner-ctx
+                view.local-top-env
+                (&mut view.type-cache)
+                internal-name
+                isa
+                decl
+                spans
+                (&mut view.name-cache)
+                mode)]
+            (lower-active-module-local-view-put-slot! lower-state slot view)
+            result)
           (let
             [view-arena : i64 (arena.tl_arena_make_small)]
             [_protect : unit
@@ -76316,34 +76247,34 @@
                   (lower-dispatch-lower-variant-decl
                     owner-ctx
                     view.local-top-env
-                    view.type-cache
+                    (&mut view.type-cache)
                     internal-name
                     isa
                     decl
                     spans
-                    view.name-cache
+                    (&mut view.name-cache)
                     mode)]
                 [(Err message) (Err (lower-err message))])]
             (ast.compiler-arena-retire-protected-owner! view-arena)
-            result)]))))
+            result))))))
 
 (define (lower-dispatch-lower-variant
   [ctx : tc_core.TcContext]
   [top-env : tc_core.TcTypeEnv]
   [global-top-env : tc_core.TcTypeEnv]
-  [type-cache : LowerTypeCache]
+  [type-cache : (&mut LowerTypeCache)]
   [dispatch-symbol : i64]
   [variant : ast.AstDispatchVariant]
   [module-id : i64]
   [spans : ir.CompilerSourceSpans]
-  [names : LowerNameCache]
+  [names : (&mut LowerNameCache)]
   [mode : CompilerLowerMode]) : ResultLowerFunction
   (match variant
     [(Variant isa variant-name)
       (let
         [internal-name : i64
           (lower-dispatch-variant-role-symbol
-            (& names)
+            (& (deref names))
             dispatch-symbol
             module-id
             isa
@@ -76389,7 +76320,7 @@
                       isa
                       decl
                       spans
-                      names
+                      (& (deref names))
                       mode))]
                 [(Err message) (Err (lower-err message))]))]
           [else
@@ -76401,90 +76332,21 @@
                     (tc_core.tc-context-structural-session ctx)
                     variant-name))))]))]))
 
-(define (lower-dispatch-lower-variants-from
-  [pass : LowerDeclPassContext]
-  [global-top-env : tc_core.TcTypeEnv]
-  [type-cache : LowerTypeCache]
-  [dispatch-symbol : i64]
-  [variants : (& variants ast.AstDispatchVariantList)]
-  [index : i64]
-  [module-id : i64]
-  [spans : ir.CompilerSourceSpans]
-  [names : LowerNameCache]
-  [functions : ir.CompilerIrFunctionBuilder]) : ResultLowerFunction
-  (if (>= index variants.len)
-    (Ok (ir.compiler-ir-function-builder-to-seq functions) spans)
-    (match (lower-dispatch-lower-variant
-      pass.ctx
-      pass.top-env
-      global-top-env
-      (lower-global-shared-view type-cache)
-      dispatch-symbol
-      (ast.ast-dispatch-variant-list-get
-        variants
-        index
-        (ast.ast-dispatch-variant-fallback))
-      module-id
-      spans
-      (lower-global-shared-view names)
-      pass.mode)
-      [(Ok lowered-functions function-spans)
-        (let
-          [next-functions : ir.CompilerIrFunctionBuilder functions]
-          (ir.compiler-ir-function-builder-append-seq!
-            (&mut next-functions)
-            (& lowered-functions))
-          (lower-dispatch-lower-variants-from
-            pass
-            global-top-env
-            type-cache
-            dispatch-symbol
-            variants
-            (+ index 1)
-            module-id
-            function-spans
-            names
-            next-functions))]
-      [(Err message) (Err message)])))
-
-(define (lower-dispatch-lower-variants
-  [ctx : tc_core.TcContext]
-  [top-env : tc_core.TcTypeEnv]
-  [global-top-env : tc_core.TcTypeEnv]
-  [type-cache : LowerTypeCache]
-  [dispatch-symbol : i64]
-  [variants : (& variants ast.AstDispatchVariantList)]
-  [module-id : i64]
-  [spans : ir.CompilerSourceSpans]
-  [names : LowerNameCache]
-  [mode : CompilerLowerMode]) : ResultLowerFunction
-  (lower-dispatch-lower-variants-from
-    (LowerDeclPassContext ctx top-env mode)
-    global-top-env
-    type-cache
-    dispatch-symbol
-    (& variants)
-    0
-    module-id
-    spans
-    names
-    (ir.compiler-ir-function-builder-new)))
-
 (define (lower-dispatch-decl
   [pass : LowerDeclPassContext]
   [global-top-env : tc_core.TcTypeEnv]
-  [type-cache : LowerTypeCache]
+  [type-cache : (&mut LowerTypeCache)]
   [name-id : i64]
   [variants : ast.AstDispatchVariantList]
   [spans : ir.CompilerSourceSpans]
-  [name-cache : LowerNameCache]
+  [name-cache : (&mut LowerNameCache)]
   [module : (& str)]
   [module-id : i64]
   [logical-module : String]
   [logical-module-id : i64]) : ResultLowerDispatchDecl
   (let
     [lower-state : CompilerLowerState
-      (compiler-lower-state-from-name-cache name-cache)]
+      (compiler-lower-state-from-name-cache (& (deref name-cache)))]
     [name : String
       (tc_core.tc-env-key-name-text-for-session
         (tc_core.tc-context-structural-session pass.ctx)
@@ -76493,15 +76355,19 @@
       (tc_core.tc-context-with-module-id pass.ctx module module-id)]
     [logical-name : String
       (lower-current-decl-logical-name-cache-id
-        name-cache
+        (& (deref name-cache))
         logical-module
         name
         name-id)]
     [key-id : i64 (lower-module-name-key-id-by-id logical-module-id name-id)]
     [logical-id : i64
-      (lower-name-cache-lookup-logical-id (& name-cache) key-id key-id)]
+      (lower-name-cache-lookup-logical-id (& (deref name-cache)) key-id key-id)]
     [logical-symbol : i64
-      (lower-name-cache-ir-symbol name-cache logical-id name-id logical-name)]
+      (lower-name-cache-ir-symbol
+        (& (deref name-cache))
+        logical-id
+        name-id
+        logical-name)]
     [intern-state : ci.InternCompatState
       (compiler-lower-state-interns lower-state)]
     [cache-id : i64
@@ -76516,65 +76382,79 @@
           [fn-ty : ast.AstType
             (tc_core.tc-type-without-regions
               (tc_core.tc-resolve-type decl-ctx dispatch-ty))]
-          (match (lower-dispatch-lower-variants
-            decl-ctx
-            pass.top-env
-            global-top-env
-            type-cache
-            logical-symbol
-            variants
-            module-id
-            spans
-            (lower-global-shared-view name-cache)
-            pass.mode)
-            [(Ok variant-functions variant-spans)
-              (match (lower-dispatch-thunk-function
-                decl-ctx
-                logical-symbol
-                cache-symbol
-                (& fn-ty)
-                variants
-                module-id
-                name-cache
-                variant-spans
-                pass.mode)
-                [(Ok thunk-functions thunk-spans)
-                  (let
-                    ;; The synthesized thunk is built directly in the enclosing
-                    ;; source arena, so give it the same lifetime as variants
-                    ;; lowered through lower-function-escaping.
-                    [escaped-thunk-functions : ir.CompilerIrFunctionSeq
-                      (lower-function-seq-escape-to-ir-arena
-                        lower-state
-                        thunk-functions)]
-                    [functions : ir.CompilerIrFunctionBuilder
-                      (ir.compiler-ir-function-builder-with-capacity
-                        (+
-                          (ir.compiler-ir-function-seq-count variant-functions)
-                          (ir.compiler-ir-function-seq-count
-                            escaped-thunk-functions)))]
-                    (ir.compiler-ir-function-builder-append-seq!
-                      (&mut functions)
-                      (& variant-functions))
-                    (ir.compiler-ir-function-builder-append-seq!
-                      (&mut functions)
-                      (& escaped-thunk-functions))
-                    (Ok
-                      (box
-                        (Decl
-                          (Global
-                            cache-symbol
-                            (I64)
-                            ;; A non-unit typed Unit initializer is the IR's
-                            ;; zero-filled static-cell form. The backend emits
-                            ;; this pointer-width cache as an 8-byte-aligned
-                            ;; common symbol on Linux and Windows.
-                            (Unit)
-                            (ir.CompilerIrGlobalStorage.Word))
-                          (ir.compiler-ir-function-builder-to-seq functions)
-                          thunk-spans))))]
-                [(Err message) (Err message)])]
-            [(Err message) (Err message)]))]
+          [variant-builder : ir.CompilerIrFunctionBuilder
+            (ir.compiler-ir-function-builder-new)]
+          [variant-spans : ir.CompilerSourceSpans spans]
+          (for [index (iterator.range 0 variants.len)]
+            (match (lower-dispatch-lower-variant
+              decl-ctx
+              pass.top-env
+              global-top-env
+              type-cache
+              logical-symbol
+              (ast.ast-dispatch-variant-list-get
+                (& variants)
+                index
+                (ast.ast-dispatch-variant-fallback))
+              module-id
+              variant-spans
+              name-cache
+              pass.mode)
+              [(Ok lowered-functions function-spans)
+                (ir.compiler-ir-function-builder-append-seq!
+                  (&mut variant-builder)
+                  (& lowered-functions))
+                (set! variant-spans function-spans)]
+              [(Err message) (return (Err message))]))
+          (let
+            [variant-functions : ir.CompilerIrFunctionSeq
+              (ir.compiler-ir-function-builder-to-seq variant-builder)]
+            (match (lower-dispatch-thunk-function
+              decl-ctx
+              logical-symbol
+              cache-symbol
+              (& fn-ty)
+              variants
+              module-id
+              (& (deref name-cache))
+              variant-spans
+              pass.mode)
+              [(Ok thunk-functions thunk-spans)
+                (let
+                  ;; The synthesized thunk is built directly in the enclosing
+                  ;; source arena, so give it the same lifetime as variants
+                  ;; lowered through lower-function-escaping.
+                  [escaped-thunk-functions : ir.CompilerIrFunctionSeq
+                    (lower-function-seq-escape-to-ir-arena
+                      lower-state
+                      thunk-functions)]
+                  [functions : ir.CompilerIrFunctionBuilder
+                    (ir.compiler-ir-function-builder-with-capacity
+                      (+
+                        (ir.compiler-ir-function-seq-count variant-functions)
+                        (ir.compiler-ir-function-seq-count
+                          escaped-thunk-functions)))]
+                  (ir.compiler-ir-function-builder-append-seq!
+                    (&mut functions)
+                    (& variant-functions))
+                  (ir.compiler-ir-function-builder-append-seq!
+                    (&mut functions)
+                    (& escaped-thunk-functions))
+                  (Ok
+                    (box
+                      (Decl
+                        (Global
+                          cache-symbol
+                          (I64)
+                          ;; A non-unit typed Unit initializer is the IR's
+                          ;; zero-filled static-cell form. The backend emits
+                          ;; this pointer-width cache as an 8-byte-aligned
+                          ;; common symbol on Linux and Windows.
+                          (Unit)
+                          (ir.CompilerIrGlobalStorage.Word))
+                        (ir.compiler-ir-function-builder-to-seq functions)
+                        thunk-spans))))]
+              [(Err message) (Err message)])))]
       [(Err message) (Err (lower-err message))])))
 
 (define (lower-rvo-early-return-functions-from-decls
@@ -76694,7 +76574,7 @@
   [debug-info : bool]
   [paths : (& ast.AstDeclPathList)]
   [index : i64]
-  [decl-path : String]) : String
+  [decl-path : (& str)]) : String
   (when
     debug-info
     (let
@@ -76708,7 +76588,7 @@
           (not (string.is-string-prefix-at (& provenance) "<" 0))
           (not (string.is-string-prefix-at (& provenance) "tli:" 0)))
         (return provenance))))
-  decl-path)
+  (string.copy decl-path))
 
 (define (lower-decl-cleanup-logical-name
   [lower-state : CompilerLowerState]
@@ -76917,7 +76797,7 @@
   [lower-state : CompilerLowerState]
   [decl-ctx : tc_core.TcContext]
   [mode : CompilerLowerMode]
-  [decl-name-cache : LowerNameCache]
+  [decl-name-cache : (& LowerNameCache)]
   [logical-module : String]
   [logical-module-id : i64]
   [decl-meta : ast.AstDeclMeta]
@@ -76938,7 +76818,7 @@
       (lower-module-name-key-id-by-id logical-module-id name)]
     [logical-id : i64
       (lower-name-cache-lookup-logical-id
-        (& decl-name-cache)
+        decl-name-cache
         logical-key-id
         logical-key-id)]
     [abi : ast.AstExternAbi
@@ -76996,7 +76876,7 @@
             (lower-extern-logical-symbol-id
               lower-state
               logical-id
-              (lower-global-shared-view logical-name)
+              (& logical-name)
               name
               (& (deref metadata)))
             name
@@ -77330,7 +77210,7 @@
                           lower-state
                           decl-ctx
                           pass.mode
-                          decl-name-cache
+                          (& decl-name-cache)
                           logical-module
                           logical-module-id
                           decl-meta
@@ -77476,6 +77356,51 @@
               (& (deref cur-externs)))
             (lower-warm-deferred-hydrated-type-layouts! pass.ctx deferred-types)))))))
 
+(define (lower-decls-record-hydrated-cleanup!
+  [decl-ctx : tc_core.TcContext]
+  [mode : CompilerLowerMode]
+  [logical-name : i64]
+  [ty : ast.AstType]
+  [cur-externs : (&mut ir.CompilerIrExternBuilder)]
+  [eager-decl-indices : (&mut LowerDeclIndexBuilder)]
+  [decl-index : i64]) : unit
+  (let
+    [before-len : i64 (deref cur-externs).len]
+    (lower-hydrated-cleanup-extern! decl-ctx mode logical-name ty cur-externs)
+    (when
+      (> (deref cur-externs).len before-len)
+      (lower-decl-index-builder-push! eager-decl-indices decl-index))))
+
+(define (lower-decls-record-cleanup-functions!
+  [lower-state : CompilerLowerState]
+  [logical-module-id : i64]
+  [cur-functions : (&mut ir.CompilerIrFunctionBuilder)]
+  [cleanup-functions : (& ir.CompilerIrFunctionSeq)]) : unit
+  (lower-module-ownership-record-functions!
+    lower-state
+    cleanup-functions
+    logical-module-id)
+  (ir.compiler-ir-function-builder-append-seq! cur-functions cleanup-functions))
+
+(define (lower-decls-return-view-slot!
+  [lower-state : CompilerLowerState]
+  [slot : (&mut i64)]
+  [local-top-env : tc_core.TcTypeEnv]
+  [name-cache : (&mut LowerNameCache)]
+  [type-cache : (&mut LowerTypeCache)]) : unit
+  (when
+    (>= (deref slot) 0)
+    (lower-active-module-local-view-put-slot!
+      lower-state
+      (deref slot)
+      (LowerModuleLocalView
+        local-top-env
+        (replace!
+          (deref name-cache)
+          (lower-empty-global-name-cache lower-state.address))
+        (replace! (deref type-cache) (LowerTypeCache.No))))
+    (set! (deref slot) -1)))
+
 (define (lower-decls-in-module
   [pass : LowerDeclPassContext]
   [local-top-env : tc_core.TcTypeEnv]
@@ -77509,6 +77434,7 @@
     [cur-spans : ir.CompilerSourceSpans spans]
     [cur-name-cache : LowerNameCache name-cache]
     [cur-type-cache : LowerTypeCache type-cache]
+    [cur-view-slot : i64 -1]
     [cur-module : String module]
     [cursor : LowerDeclCursor (LowerDeclCursor 0 module-id)]
     [count : i64 (ast.ast-decl-list-len (& decls))]
@@ -77531,6 +77457,12 @@
               (lower-comptime-runtime-skip-module? next-module-str)]
             [marker : i64 marker-index]
             [_next-marker : unit (+= marker-index 1)]
+            (lower-decls-return-view-slot!
+              lower-state
+              (&mut cur-view-slot)
+              cur-local-top-env
+              (&mut cur-name-cache)
+              (&mut cur-type-cache))
             (set!
               cur-hyd-prov
               (tc_core.tc-tli-hydrated-module-provenance-id
@@ -77562,18 +77494,24 @@
                 next-module-str
                 next-module
                 (&mut view-epochs))
-                [(Ok view)
-                  (set! cur-local-top-env view.local-top-env)
-                  (set! cur-name-cache view.name-cache)
-                  (set! cur-type-cache view.type-cache)
-                  (set! cur-module next-module-str)
-                  (set! cursor.module-id next-module)
-                  (set! cur-module-view-ready? true)
-                  (lower-module-view-epochs-release-before!
-                    lower-state
-                    (&mut view-epochs)
-                    marker)
-                  (set! skip-runtime next-skip-runtime)]
+                [(Ok next-slot)
+                  (let
+                    [view : LowerModuleLocalView
+                      (lower-active-module-local-view-take-slot!
+                        lower-state
+                        next-slot)]
+                    (set! cur-local-top-env view.local-top-env)
+                    (set! cur-name-cache view.name-cache)
+                    (set! cur-type-cache view.type-cache)
+                    (set! cur-view-slot next-slot)
+                    (set! cur-module next-module-str)
+                    (set! cursor.module-id next-module)
+                    (set! cur-module-view-ready? true)
+                    (lower-module-view-epochs-release-before!
+                      lower-state
+                      (&mut view-epochs)
+                      marker)
+                    (set! skip-runtime next-skip-runtime))]
                 [(Err message) (return (Err (lower-err message)))])))]
         [_
           (let
@@ -77631,11 +77569,17 @@
                       (& cur-module)
                       cursor.module-id
                       (&mut view-epochs))
-                      [(Ok view)
-                        (set! cur-local-top-env view.local-top-env)
-                        (set! cur-name-cache view.name-cache)
-                        (set! cur-type-cache view.type-cache)
-                        (set! cur-module-view-ready? true)]
+                      [(Ok next-slot)
+                        (let
+                          [view : LowerModuleLocalView
+                            (lower-active-module-local-view-take-slot!
+                              lower-state
+                              next-slot)]
+                          (set! cur-local-top-env view.local-top-env)
+                          (set! cur-name-cache view.name-cache)
+                          (set! cur-type-cache view.type-cache)
+                          (set! cur-view-slot next-slot)
+                          (set! cur-module-view-ready? true))]
                       [(Err message) (return (Err (lower-err message)))]))
                   (let
                     [let-facts : tc_core.TcCheckedLetBindingFactState
@@ -77670,10 +77614,9 @@
                         pass.ctx
                         (& cur-module)
                         cursor.module-id)]
-                    [decl-name-cache : LowerNameCache
-                      (lower-name-cache-with-module-id
-                        (lower-global-shared-view cur-name-cache)
-                        logical-module-id)]
+                    [saved-name-module-id : i64 cur-name-cache.module-id]
+                    [_set-decl-module : unit
+                      (set! cur-name-cache.module-id logical-module-id)]
                     ;; Package ownership can project away the physical source path.
                     ;; Debug locations use provenance, while root-resolved stdlib
                     ;; paths retain their canonical spelling.
@@ -77684,7 +77627,7 @@
                             (compiler-lower-state-debug-info lower-state)
                             (& paths)
                             cursor.index
-                            (lower-global-shared-view decl-path))]
+                            (& decl-path))]
                         (compiler-lower-state-set-current-source-path-id!
                           lower-state
                           (if (> (string.string-length (& source-path)) 0)
@@ -77713,7 +77656,7 @@
                                   (tc_core.tc-type-without-regions ty)]
                                 [global-name : String
                                   (lower-current-decl-logical-name-cache-id
-                                    decl-name-cache
+                                    (& cur-name-cache)
                                     logical-module
                                     (lower-name-id-text lower-state name)
                                     name)]
@@ -77723,12 +77666,12 @@
                                     name)]
                                 [global-id : i64
                                   (lower-name-cache-lookup-logical-id
-                                    (& decl-name-cache)
+                                    (& cur-name-cache)
                                     global-key-id
                                     global-key-id)]
                                 [global-symbol : i64
                                   (lower-name-cache-ir-symbol
-                                    decl-name-cache
+                                    (& cur-name-cache)
                                     global-id
                                     name
                                     global-name)]
@@ -77736,7 +77679,7 @@
                                   (lower-global-value-ref
                                     decl-ctx
                                     pass.mode
-                                    (& decl-name-cache)
+                                    (& cur-name-cache)
                                     (& expr)
                                     (deref (& global-ty)))]
                                 [extern-wrapper? : bool
@@ -77767,8 +77710,7 @@
                                             decl-ctx
                                             cur-local-top-env
                                             pass.mode)
-                                          (lower-global-shared-view
-                                            cur-type-cache)
+                                          (&mut cur-type-cache)
                                           init-symbol
                                           true
                                           (& (ast.ast-param-list-new))
@@ -77777,7 +77719,7 @@
                                           expr-box
                                           -1
                                           cur-spans
-                                          decl-name-cache)
+                                          (&mut cur-name-cache))
                                           [(Ok lowered-funcs init-spans)
                                             (let
                                               ;; A C extern's initializer only returns
@@ -77840,7 +77782,7 @@
                               lower-state
                               decl-ctx
                               pass.mode
-                              decl-name-cache
+                              (& cur-name-cache)
                               logical-module
                               logical-module-id
                               decl-meta
@@ -77878,16 +77820,16 @@
                             (if (= logical-id cbi.compiler-builtin-id-fix-main)
                               "main"
                               (lower-current-decl-logical-name-cache-id
-                                decl-name-cache
+                                (& cur-name-cache)
                                 logical-module
                                 (lower-name-id-text lower-state name)
                                 name))]
                           [function-symbol : i64
                             (lower-decl-function-symbol-id
-                              decl-name-cache
+                              (& cur-name-cache)
                               logical-id
                               name
-                              (lower-global-shared-view logical-name))]
+                              (& logical-name))]
                           (begin
                             (cfg
                               compile-profile
@@ -77897,7 +77839,7 @@
                                 decl-ctx
                                 cur-local-top-env
                                 pass.mode)
-                              (lower-global-shared-view cur-type-cache)
+                              (&mut cur-type-cache)
                               function-symbol
                               (ast.ast-decl-meta-cold? (& decl-meta))
                               (& params)
@@ -77906,18 +77848,20 @@
                               body-box
                               body-box
                               cur-spans
-                              decl-name-cache)
+                              (&mut cur-name-cache))
                               [(Ok lowered-functions function-spans)
+                                (set!
+                                  cur-name-cache.module-id
+                                  saved-name-module-id)
                                 (match (lower-spmd-package-callable-functions
                                   decl-ctx
                                   cur-local-top-env
-                                  (lower-global-shared-view cur-type-cache)
+                                  (&mut cur-type-cache)
                                   (csym.compiler-symbol-module-key
                                     (if (= (string.string-length cur-module) 0)
                                       (compiler-lower-state-spmd-package-name
                                         lower-state)
-                                      (owned_view.compiler-owned-shared-view
-                                        cur-module))
+                                      (string.copy (& cur-module)))
                                     (lower-name-id-text lower-state name))
                                   (csym.compiler-symbols-lookup-value-id-or
                                     (tc_core.tc-context-symbols decl-ctx)
@@ -77933,7 +77877,7 @@
                                   (ast.ast-fn-metadata-spmd-callable
                                     (& metadata))
                                   function-spans
-                                  (lower-global-shared-view cur-name-cache)
+                                  (&mut cur-name-cache)
                                   pass.mode)
                                   [(Err message)
                                     (begin
@@ -78026,8 +77970,8 @@
                                                   (ir.CompilerIrExtern.Extern
                                                     function-symbol
                                                     function-symbol
-                                                    (lower-global-shared-view
-                                                      logical-name)
+                                                    (string.copy
+                                                      (& logical-name))
                                                     (ast.ast-ty-func
                                                       (tc_core.tc-type-list-without-regions
                                                         (tc_core.tc-param-type-list
@@ -78099,11 +78043,11 @@
                             cur-local-top-env
                             pass.mode)
                           pass.top-env
-                          (lower-global-shared-view cur-type-cache)
+                          (&mut cur-type-cache)
                           name
                           variants
                           cur-spans
-                          decl-name-cache
+                          (&mut cur-name-cache)
                           cur-module
                           cursor.module-id
                           logical-module
@@ -78145,7 +78089,7 @@
                           [logical-name : i64
                             (lower-decl-cleanup-logical-name
                               lower-state
-                              decl-name-cache
+                              (& cur-name-cache)
                               (& logical-module)
                               logical-module-id
                               (match cleanup
@@ -78162,10 +78106,12 @@
                             unit
                             (let
                               [globals-before : i64 cur-globals.len]
+                              [intern-box : (Box ci.InternCompatState)
+                                (compiler-lower-state-interns-box lower-state)]
                               (lower-nullary-variant-globals
-                                (compiler-lower-state-interns lower-state)
+                                (&mut (__tl-box-place intern-box))
                                 (lower-name-cache-lookup-logical-id
-                                  (& decl-name-cache)
+                                  (& cur-name-cache)
                                   (lower-module-name-key-id-by-id
                                     logical-module-id
                                     name)
@@ -78173,7 +78119,7 @@
                                     logical-module-id
                                     name))
                                 (lower-current-decl-logical-name-cache-id
-                                  decl-name-cache
+                                  (& cur-name-cache)
                                   logical-module
                                   (lower-name-id-text lower-state name)
                                   name)
@@ -78192,37 +78138,30 @@
                                   (ast.ast-ty-enum-args enum-id lifetimes)]
                                 [_ (Enum enum-id)])]
                             (if row-hydrated?
-                              (let
-                                [before-len : i64 cur-externs.len]
-                                (lower-hydrated-cleanup-extern!
-                                  decl-ctx
-                                  pass.mode
-                                  logical-name
-                                  enum-ty
-                                  (&mut cur-externs))
-                                (when
-                                  (> cur-externs.len before-len)
-                                  (lower-decl-index-builder-push!
-                                    (&mut eager-decl-indices)
-                                    cursor.index)))
+                              (lower-decls-record-hydrated-cleanup!
+                                decl-ctx
+                                pass.mode
+                                logical-name
+                                enum-ty
+                                (&mut cur-externs)
+                                (&mut eager-decl-indices)
+                                cursor.index)
                               (match (lower-enum-cleanup-decl
                                 (LowerDeclPassContext
                                   decl-ctx
                                   cur-local-top-env
                                   pass.mode)
-                                (lower-global-shared-view cur-type-cache)
+                                (&mut cur-type-cache)
                                 logical-name
                                 cleanup
                                 enum-ty
                                 variants
                                 cur-spans
-                                decl-name-cache)
+                                (&mut cur-name-cache))
                                 [(Ok cleanup-functions cleanup-spans)
-                                  (lower-module-ownership-record-functions!
+                                  (lower-decls-record-cleanup-functions!
                                     lower-state
-                                    (& cleanup-functions)
-                                    logical-module-id)
-                                  (ir.compiler-ir-function-builder-append-seq!
+                                    logical-module-id
                                     (&mut cur-functions)
                                     (& cleanup-functions))
                                   (set! cur-spans cleanup-spans)]
@@ -78233,7 +78172,7 @@
                           [logical-name : i64
                             (lower-decl-cleanup-logical-name
                               lower-state
-                              decl-name-cache
+                              (& cur-name-cache)
                               (& logical-module)
                               logical-module-id
                               (match cleanup
@@ -78251,37 +78190,30 @@
                                   (ast.ast-ty-struct-args id lifetimes)]
                                 [_ (Struct id)]))]
                           (if row-hydrated?
-                            (let
-                              [before-len : i64 cur-externs.len]
-                              (lower-hydrated-cleanup-extern!
-                                decl-ctx
-                                pass.mode
-                                logical-name
-                                struct-ty
-                                (&mut cur-externs))
-                              (when
-                                (> cur-externs.len before-len)
-                                (lower-decl-index-builder-push!
-                                  (&mut eager-decl-indices)
-                                  cursor.index)))
+                            (lower-decls-record-hydrated-cleanup!
+                              decl-ctx
+                              pass.mode
+                              logical-name
+                              struct-ty
+                              (&mut cur-externs)
+                              (&mut eager-decl-indices)
+                              cursor.index)
                             (match (lower-struct-cleanup-decl
                               (LowerDeclPassContext
                                 decl-ctx
                                 cur-local-top-env
                                 pass.mode)
-                              (lower-global-shared-view cur-type-cache)
+                              (&mut cur-type-cache)
                               logical-name
                               cleanup
                               struct-ty
                               fields
                               cur-spans
-                              decl-name-cache)
+                              (&mut cur-name-cache))
                               [(Ok cleanup-functions cleanup-spans)
-                                (lower-module-ownership-record-functions!
+                                (lower-decls-record-cleanup-functions!
                                   lower-state
-                                  (& cleanup-functions)
-                                  logical-module-id)
-                                (ir.compiler-ir-function-builder-append-seq!
+                                  logical-module-id
                                   (&mut cur-functions)
                                   (& cleanup-functions))
                                 (set! cur-spans cleanup-spans)]
@@ -78290,7 +78222,8 @@
                            (Import _ _) (IncludeStr _ _)
                            (IncludeStrComptime _ _) (IncludeStrLzss _ _)
                            (IncludeBin _ _) (Test _ _ _ _) (Unsafe _))
-                        unit]))))))])
+                        unit])
+                    (set! cur-name-cache.module-id saved-name-module-id))))))])
       (+= cursor.index 1))
     (lower-emit-module-init-wrappers!
       lower-state
@@ -78310,6 +78243,12 @@
         (& cur-functions)
         (&mut cur-externs)
         (& eager-decl-indices)))
+    (lower-decls-return-view-slot!
+      lower-state
+      (&mut cur-view-slot)
+      cur-local-top-env
+      (&mut cur-name-cache)
+      (&mut cur-type-cache))
     (lower-module-view-epochs-release-before!
       lower-state
       (&mut view-epochs)
@@ -78741,9 +78680,7 @@
         (for [index (iterator.range 0 id)]
           (set!
             (array-ref keys index)
-            (owned_view.compiler-owned-array-element-shared-view
-              types.keys
-              index)))
+            (replace! (array-ref types.keys index) "")))
         (set! types.keys keys)))
     (lower_i64_i64_map.insert-ref!
       (&mut types.index)
@@ -79267,48 +79204,56 @@
   (when
     types.verify
     (let
-      [node : ir.CompilerDebugTypeNode
-        (owned_view.compiler-owned-array-element-shared-view
-          types.graph.nodes
-          id)]
+      [node-name : String
+        (string.copy (& (array-ref types.graph.nodes id).name))]
+      [node-size : i64 (array-ref types.graph.nodes id).size]
+      [node-align : i64 (array-ref types.graph.nodes id).align]
+      [first-member : i64 (array-ref types.graph.nodes id).first-member]
+      [member-end : i64
+        (+ first-member (array-ref types.graph.nodes id).member-count)]
       [layout : tc_core.TcLayoutInfo (lower-debug-type-layout ctx ty)]
-      [member : i64 node.first-member]
+      [member : i64 first-member]
       [variant-id : i64 -1]
       (lower-debug-check!
         types
-        (& node.name)
+        (& node-name)
         "size"
-        node.size
+        node-size
         (tc_core.tc-layout-info-size layout))
       (lower-debug-check!
         types
-        (& node.name)
+        (& node-name)
         "align"
-        node.align
+        node-align
         (tc_core.tc-layout-info-align layout))
       (match (tc_core.tc-inline-aggregate-layout-for-id ctx name-id)
         [(tc_core.ResultTcInlineAggregateLayout.Ok aggregate)
-          (while (< member (+ node.first-member node.member-count))
+          (while (< member member-end)
             (let
-              [row : ir.CompilerDebugTypeMember
-                (owned_view.compiler-owned-array-element-shared-view
-                  types.graph.members
-                  member)]
-              (if (< row.type 0)
-                (set! variant-id row.name-id)
-                (lower-debug-check!
-                  types
-                  (& node.name)
-                  (str_cat.str-cat "member " row.name " offset")
-                  row.offset
-                  (if (< variant-id 0)
-                    (tc_core.tc-inline-aggregate-layout-field-offset-id
-                      aggregate
-                      row.name-id)
-                    (tc_core.tc-inline-aggregate-layout-variant-payload-offset-id
-                      aggregate
-                      variant-id
-                      row.name-id))))
+              [row-type : i64 (array-ref types.graph.members member).type]
+              [row-name-id : i64 (array-ref types.graph.members member).name-id]
+              [row-offset : i64 (array-ref types.graph.members member).offset]
+              (if (< row-type 0)
+                (set! variant-id row-name-id)
+                (let
+                  [member-label : String
+                    (str_cat.str-cat
+                      "member "
+                      (& (array-ref types.graph.members member).name)
+                      " offset")]
+                  (lower-debug-check!
+                    types
+                    (& node-name)
+                    member-label
+                    row-offset
+                    (if (< variant-id 0)
+                      (tc_core.tc-inline-aggregate-layout-field-offset-id
+                        aggregate
+                        row-name-id)
+                      (tc_core.tc-inline-aggregate-layout-variant-payload-offset-id
+                        aggregate
+                        variant-id
+                        row-name-id)))))
               (+= member 1)))]
         [(tc_core.ResultTcInlineAggregateLayout.Err _) unit]))))
 
@@ -79431,8 +79376,9 @@
                             [(Requested input)
                               (pointer_proof.pointer-proof-input-bind!
                                 input
-                                (lower-global-shared-view program)
-                                (lower-global-shared-view success.spans))])
+                                (owned_view.compiler-owned-shared-view program)
+                                (owned_view.compiler-owned-shared-view
+                                  success.spans))])
                           (Ok program success.spans lower-state)))))]
                 [(Err message)
                   (let
@@ -79453,7 +79399,6 @@
   (source-names ci.InternSourceNameSessionHandle)
   (load-state load.CompilerLoadSessionState)
   (prefix-cache tc_core.TcPrefixSnapshotCacheState)
-  (intern-state ci.InternCompatState)
   (builtin-state cbi.CompilerBuiltinIdsState))
 
 (define (lower-driver-context-serial
@@ -79468,7 +79413,6 @@
     (ci.intern-source-name-session-capture-active-handle)
     (load.compiler-load-serial-test-session-state)
     (tc_core.tc-prefix-snapshot-serial-test-cache-state-shared-view)
-    (ci.intern-compat-state-capture-active)
     (cbi.state-capture)))
 
 (defstruct LowerDriverDetachedPayload
@@ -79543,7 +79487,8 @@
   (let
     [let-facts : tc_core.TcCheckedLetBindingFactState
       (tc_core.tc-job-state-checked-let-binding-facts driver.job-state)]
-    [intern-state : ci.InternCompatState driver.intern-state]
+    [intern-box : (Box ci.InternCompatState)
+      (compiler-lower-state-interns-box driver.lower-state)]
     [_begin-let-facts : unit
       (begin
         (tc_core.tc-checked-let-binding-facts-begin! let-facts false)
@@ -79553,13 +79498,14 @@
         driver.load-state
         driver.prefix-cache
         driver.job-state
-        (lower-global-shared-view program)
-        (lower-global-shared-view paths)
+        (owned_view.compiler-owned-shared-view program)
+        (owned_view.compiler-owned-shared-view paths)
         stdlib-roots
         cache-scope
         driver.pools
         driver.source-names
-        (ci.intern-global-shared-view intern-state)
+        (owned_view.compiler-owned-reference-shared-view
+          (& (__tl-box-place intern-box)))
         true
         false)]
     [_end-expr-type-facts : unit
@@ -79619,9 +79565,7 @@
                 (cfg
                   compile-profile
                   (begin
-                    (compiler-lower-profile-ir-shape
-                      "after_decls"
-                      (lower-global-shared-view ir))
+                    (compiler-lower-profile-ir-shape "after_decls" (& ir))
                     (compiler-lower-profile-ir-arena
                       driver.lower-state
                       "after_decls")))
@@ -79638,9 +79582,37 @@
             (compiler-lower-profile-finish driver.lower-state "typecheck"))
           (Err (box (cdiag.compiler-diagnostic-list-first (deref diag))))])]
     (ast.ast-node-pool-context-capture-active! driver.pools)
-    (ci.intern-compat-state-capture-from-globals! (&mut intern-state))
+    (ci.intern-compat-state-capture-from-globals!
+      (&mut (__tl-box-place intern-box)))
     (tc_core.tc-checked-let-binding-facts-finish! let-facts)
     result))
+
+(define (lower-driver-prune-keep-plan-in-scratch
+  [lower-state : CompilerLowerState]
+  [pools : ast.AstNodePoolContext]
+  [entry-path : (& str)]
+  [specialized : (& ast.AstProgram)]
+  [specialized-paths : (& ast.AstDeclPathList)]
+  [names : (& LowerNameEnv)]) : LowerDeclKeepPlan
+  (let
+    [prune-scratch-arena : i64 (arena.tl_arena_make)]
+    [reach-keep-plan-scratch : LowerDeclKeepPlan
+      (in-arena
+        (unsafe
+          (arena.from-raw-handle prune-scratch-arena))
+        (lower-prune-unreachable-functions-keep-plan
+          lower-state
+          pools
+          entry-path
+          specialized
+          specialized-paths
+          names))]
+    [copied-keep-plan : LowerDeclKeepPlan
+      (lower-decl-keep-plan-copy-into-pools reach-keep-plan-scratch (& pools))]
+    (lower-reach-scratch-state-reset! lower-state)
+    (unsafe
+      (arena.tl_arena_destroy prune-scratch-arena))
+    copied-keep-plan))
 
 (define (lower-driver-run-expanded
   [driver : LowerDriverContext]
@@ -79675,7 +79647,8 @@
         (compiler-lower-profile-name-reset driver.lower-state)
         (compiler-lower-profile-start driver.lower-state)))
     (let
-      [intern-state : ci.InternCompatState driver.intern-state]
+      [intern-box : (Box ci.InternCompatState)
+        (compiler-lower-state-interns-box driver.lower-state)]
       [needs-specialization : bool
         (spec.compiler-specialize-needed-with-pools (& program) driver.pools)]
       [names : LowerNameEnv
@@ -79688,7 +79661,8 @@
               entry-path
               Nil)])]
       [_publish-names : unit
-        (ci.intern-compat-state-capture-from-globals! (&mut intern-state))]
+        (ci.intern-compat-state-capture-from-globals!
+          (&mut (__tl-box-place intern-box)))]
       [specialized-result : spec.ResultSpecProgramWithPaths
         (if needs-specialization
           (cfg
@@ -79698,20 +79672,20 @@
               (& paths)
               entry-path
               driver.pools
-              (& intern-state)
+              (& (__tl-box-place intern-box))
               (compiler-lower-state-profile driver.lower-state))
             (spec.compiler-specialize-program-with-paths-and-pools-and-intern-state
               (& program)
               (& paths)
               entry-path
               driver.pools
-              (& intern-state)))
+              (& (__tl-box-place intern-box))))
           (Ok program paths))]
       [_install-after-spec : unit
         (begin
           (unsafe
             (ast.ast-node-pool-context-install! driver.pools))
-          (ci.intern-compat-state-install! intern-state))]
+          (ci.intern-compat-state-install! (& (__tl-box-place intern-box))))]
       [result : ResultCompilerLower
         (match specialized-result
           [(Ok specialized specialized-paths)
@@ -79727,55 +79701,43 @@
                 (if needs-specialization
                   (arena.tl_arena_make)
                   0)]
-              [prune-names : LowerNameEnv
-                (if needs-specialization
-                  (let
-                    [enclosing : i64 (arena.tl_arena_current)]
-                    [_enter : unit
-                      (unsafe
-                        (arena.tl_arena_set prune-names-arena))]
-                    [built : LowerNameEnv
-                      (match (& specialized)
-                        [(Program decls)
-                          (lower-name-env-from-decls-with-state
-                            driver.lower-state
-                            decls
-                            specialized-paths
-                            entry-path
-                            Nil)])]
-                    [_leave : unit
-                      (unsafe
-                        (arena.tl_arena_set enclosing))]
-                    built)
-                  (owned_view.compiler-owned-shared-view names))]
               [reach-keep-plan : LowerDeclKeepPlan
                 (if (lower-source-keep-all-decls? (& driver.load-state))
                   (lower-decl-keep-plan-all
                     (match (& specialized)
                       [(Program decls) (ast.ast-decl-list-len decls)]))
-                  (let
-                    [prune-scratch-arena : i64 (arena.tl_arena_make)]
-                    [reach-keep-plan-scratch : LowerDeclKeepPlan
-                      (in-arena
+                  (if needs-specialization
+                    (let
+                      [enclosing : i64 (arena.tl_arena_current)]
+                      [_enter : unit
                         (unsafe
-                          (arena.from-raw-handle prune-scratch-arena))
-                        (lower-prune-unreachable-functions-keep-plan
-                          driver.lower-state
-                          driver.pools
-                          entry-path
-                          (lower-global-shared-view specialized)
-                          (lower-global-shared-view specialized-paths)
-                          prune-names))]
-                    [copied-keep-plan : LowerDeclKeepPlan
-                      (lower-decl-keep-plan-copy-into-pools
-                        reach-keep-plan-scratch
-                        (& driver.pools))]
-                    [_retire-prune-state : unit
-                      (lower-reach-scratch-state-reset! driver.lower-state)]
-                    [_release-prune-scratch : unit
-                      (unsafe
-                        (arena.tl_arena_destroy prune-scratch-arena))]
-                    copied-keep-plan))]
+                          (arena.tl_arena_set prune-names-arena))]
+                      [built : LowerNameEnv
+                        (match (& specialized)
+                          [(Program decls)
+                            (lower-name-env-from-decls-with-state
+                              driver.lower-state
+                              decls
+                              specialized-paths
+                              entry-path
+                              Nil)])]
+                      [_leave : unit
+                        (unsafe
+                          (arena.tl_arena_set enclosing))]
+                      (lower-driver-prune-keep-plan-in-scratch
+                        driver.lower-state
+                        driver.pools
+                        entry-path
+                        (& specialized)
+                        (& specialized-paths)
+                        (& built)))
+                    (lower-driver-prune-keep-plan-in-scratch
+                      driver.lower-state
+                      driver.pools
+                      entry-path
+                      (& specialized)
+                      (& specialized-paths)
+                      (& names))))]
               (unless
                 (= prune-names-arena 0)
                 (unsafe
@@ -79790,7 +79752,8 @@
                       1))
                   (compiler-lower-profile-finish driver.lower-state "prune")
                   (compiler-lower-profile-start driver.lower-state)))
-              (ci.intern-compat-state-capture-from-globals! (&mut intern-state))
+              (ci.intern-compat-state-capture-from-globals!
+                (&mut (__tl-box-place intern-box)))
               (lower-driver-typecheck-and-lower
                 (LowerDriverContext
                   driver.lower-state
@@ -79800,7 +79763,6 @@
                   driver.source-names
                   driver.load-state
                   driver.prefix-cache
-                  intern-state
                   driver.builtin-state)
                 entry-path
                 specialized
@@ -79837,6 +79799,7 @@
 ;; post-macro detach -> specialize -> prune -> typecheck -> lower.
 (define (lower-driver-run-program
   [driver : LowerDriverContext]
+  [intern-state : ci.InternCompatState]
   [source-root : String]
   [entry-path : String]
   [program : ast.AstProgram]
@@ -79845,12 +79808,13 @@
   [cfgs : sym_i64_env.SymI64Env]
   [cache-scope : String]
   [post-expand : (-> tc_core.ResultMacroExpand tc_core.ResultMacroExpand)]) : ResultCompilerLower
+  (compiler-lower-state-use-intern-state-and-source-names!
+    driver.lower-state
+    intern-state
+    driver.source-names)
   (let
-    [intern-state : ci.InternCompatState driver.intern-state]
-    (compiler-lower-state-use-intern-state-and-source-names!
-      driver.lower-state
-      (ci.intern-global-shared-view intern-state)
-      driver.source-names)
+    [intern-box : (Box ci.InternCompatState)
+      (compiler-lower-state-interns-box driver.lower-state)]
     (lower-comptime-error-ids-ensure! driver.lower-state driver.builtin-state)
     (cfg
       (any compile-profile test)
@@ -79866,9 +79830,11 @@
           (any compile-profile test)
           (spec.spec-owner-context-new-with-profile-state
             driver.pools
-            (& intern-state)
+            (& (__tl-box-place intern-box))
             (compiler-lower-state-profile driver.lower-state))
-          (spec.spec-owner-context-new driver.pools intern-state))]
+          (spec.spec-owner-context-new
+            driver.pools
+            (& (__tl-box-place intern-box))))]
       [generated-result : spec.ResultGenProgramWithPaths
         (spec.gen-normalize-program-with-paths-and-pools-and-intern-state
           (& program)
@@ -79877,7 +79843,7 @@
           generation-owner)]
       (unsafe
         (ast.ast-node-pool-context-install! driver.pools))
-      (ci.intern-compat-state-install! intern-state)
+      (ci.intern-compat-state-install! (& (__tl-box-place intern-box)))
       (match generated-result
         [(Ok generated generated-paths)
           (let
@@ -79945,20 +79911,21 @@
               (let
                 [expanded-result : tc_core.ResultMacroExpand
                   (tc_core.macro-expand-program-with-paths-and-pools-roots-cfg-and-source-names-and-job-state-and-intern-state
-                    (lower-global-shared-view driver.load-state)
-                    (lower-global-shared-view pre-macro.program)
-                    (lower-global-shared-view pre-macro.paths)
+                    (owned_view.compiler-owned-shared-view driver.load-state)
+                    (owned_view.compiler-owned-shared-view pre-macro.program)
+                    (owned_view.compiler-owned-shared-view pre-macro.paths)
                     committed-macro-pools
                     driver.source-names
                     driver.job-state
                     stdlib-roots
                     (& pre-macro.source-root)
                     cfgs
-                    (ci.intern-global-shared-view intern-state))]
+                    (owned_view.compiler-owned-reference-shared-view
+                      (& (__tl-box-place intern-box))))]
                 [macro-result : tc_core.ResultMacroExpand
                   (post-expand expanded-result)]
                 (ci.intern-compat-state-capture-from-globals!
-                  (&mut intern-state))
+                  (&mut (__tl-box-place intern-box)))
                 (let
                   [result : ResultCompilerLower
                     (match macro-result
@@ -80064,7 +80031,6 @@
                               driver.source-names
                               driver.load-state
                               driver.prefix-cache
-                              intern-state
                               (cbi.state-capture))
                             post-macro.entry-path
                             post-macro.program
@@ -80160,6 +80126,9 @@
                                 entry-path
                                 Nil
                                 false)])]
+                        (compiler-lower-state-use-intern-state!
+                          lower-state
+                          (ci.intern-compat-state-capture-active))
                         (lower-driver-typecheck-and-lower
                           (lower-driver-context-serial lower-state mode pools)
                           entry-path
@@ -80204,6 +80173,7 @@
       lower-state
       mode
       (ast.ast-node-pool-context-capture-active))
+    (ci.intern-compat-state-capture-active)
     source-root
     entry-path
     program
@@ -80263,8 +80233,8 @@
       source-names
       load-state
       prefix-cache
-      intern-state-input
       builtin-state)
+    intern-state-input
     source-root
     entry-path
     program
@@ -80289,6 +80259,7 @@
       owner
       (lower-driver-run-program
         (lower-driver-context-serial owner mode pools)
+        (ci.intern-compat-state-capture-active)
         (load.compiler-load-dirname (& entry-path))
         entry-path
         program
@@ -80518,8 +80489,8 @@
                   (& context.load-state))
                 (owned_view.compiler-owned-reference-shared-view
                   (& context.prefix-cache))
-                (ci.intern-compat-state-capture-active)
                 (cbi.state-capture))
+              (ci.intern-compat-state-capture-active)
               (load.compiler-load-dirname (& path))
               path
               (ast.ast-program decls)
