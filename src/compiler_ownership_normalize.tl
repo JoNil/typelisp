@@ -253,7 +253,7 @@
 
 (def-normalize-grown normalize-grown-bools bool)
 
-;; Push `v` as cell `n` of the zeroed i64 array `a`, growing a full backing to
+;; Push `v` as cell `n` of the sparse i64 array `a`, growing a full backing to
 ;; `max(8, 2 * cap)` cells (`cap` its capacity); only `[0..n)` is ever read.
 (defmacro (normalize-zero-push! [a : Expr] [n : Expr] [v : Expr]) : Expr
   `(begin
@@ -262,7 +262,7 @@
       (let
         [cap : i64 (* 2 (array-length ,a))]
         [grown : (__tl_dyn-array i64)
-          (__tl_make-array
+          (normalize-uninit
             i64
             (if (> 8 cap)
               8
@@ -730,7 +730,7 @@
     [(own.OwnershipTypeKind.Product items)
       (let
         [fields : (__tl_dyn-array i64)
-          (__tl_make-array i64 (array-length items.items))]
+          (normalize-uninit i64 (array-length items.items))]
         [index : i64 0]
         (while (< index (array-length fields))
           (set! (array-ref fields index) (array-ref items.items index).index)
@@ -21109,7 +21109,7 @@
           (> count 0)
           (let
             [children : (__tl_dyn-array typed.TypedOccurrenceId)
-              (__tl_make-array typed.TypedOccurrenceId count)]
+              (normalize-uninit typed.TypedOccurrenceId count)]
             (match (typed.typed-children-copy-into!
               store
               lease

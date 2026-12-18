@@ -1532,88 +1532,52 @@
   `(unsafe
     (ptr-write! (int->ptr (cast ,address : u64) : (MutPtr ,_payload)) ,data)))
 
-(define (tc-nominal-cache-state-ptr [state : TcNominalCacheState]) : (MutPtr
-    TcNominalCacheStateData)
-  (tc-state-cell-ptr state.address TcNominalCacheStateData))
+;; State-cell accessors: p ptr+data, v +view, f +view+set!, b body data-value.
+(defmacro (tcs [p : Expr] [T : type] [k : Expr]) : Decls
+  (let
+    [pt : String (comptime.expr-string-value p)]
+    [kt : String (comptime.expr-string-value k)]
+    [rn : String
+      (if (string.eq kt "b")
+        "-data-value"
+        "-data")]
+    [write? : bool
+      (if (string.eq kt "f")
+        true
+        (string.eq kt "b"))]
+    [d : Expr
+      (comptime.expr-var (comptime.string-append (type-nominal-name T) "Data"))]
+    `(begin
+      (define (,(comptime.expr-var (comptime.string-append pt "-ptr"))
+        [state : ,T]) : (MutPtr ,d)
+        (tc-state-cell-ptr state.address ,d))
+      ,(if (string.eq kt "p")
+        `(begin)
+        `(define (,(comptime.expr-var (comptime.string-append pt "-view"))
+          [state : ,T]) : (Ptr ,d)
+          (tc-state-cell-view state.address ,d)))
+      (define (,(comptime.expr-var (comptime.string-append pt rn)) [state : ,T]) : ,d
+        (tc-state-cell-read state.address ,d))
+      ,(if write?
+        `(define (,(comptime.expr-var (comptime.string-append pt "-data-set!"))
+          [state : ,T]
+          [data : ,d]) : unit
+          (tc-state-cell-write! state.address ,d data))
+        `(begin)))))
 
-(define (tc-nominal-cache-state-data [state : TcNominalCacheState]) : TcNominalCacheStateData
-  (tc-state-cell-read state.address TcNominalCacheStateData))
+(tcs "tc-nominal-cache-state" TcNominalCacheState "p")
 
-(define (tc-type-handle-cache-state-ptr [state : TcTypeHandleCacheState]) : (MutPtr
-    TcTypeHandleCacheStateData)
-  (tc-state-cell-ptr state.address TcTypeHandleCacheStateData))
+(tcs "tc-type-handle-cache-state" TcTypeHandleCacheState "p")
 
-(define (tc-type-handle-cache-state-data [state : TcTypeHandleCacheState]) : TcTypeHandleCacheStateData
-  (tc-state-cell-read state.address TcTypeHandleCacheStateData))
+(tcs "tc-scratch-arena-state" TcScratchArenaState "p")
 
-(define (tc-scratch-arena-state-ptr [state : TcScratchArenaState]) : (MutPtr
-    TcScratchArenaStateData)
-  (tc-state-cell-ptr state.address TcScratchArenaStateData))
+(tcs "tc-unused-unsafe-state" TcUnusedUnsafeState "f")
 
-(define (tc-scratch-arena-state-data [state : TcScratchArenaState]) : TcScratchArenaStateData
-  (tc-state-cell-read state.address TcScratchArenaStateData))
+(tcs "tc-inlay-hint-state" TcInlayHintState "v")
 
-(define (tc-unused-unsafe-state-ptr [state : TcUnusedUnsafeState]) : (MutPtr
-    TcUnusedUnsafeStateData)
-  (tc-state-cell-ptr state.address TcUnusedUnsafeStateData))
+(tcs "tc-macro-call-site-state" TcMacroCallSiteState "f")
 
-(define (tc-unused-unsafe-state-view [state : TcUnusedUnsafeState]) : (Ptr
-    TcUnusedUnsafeStateData)
-  (tc-state-cell-view state.address TcUnusedUnsafeStateData))
-
-(define (tc-unused-unsafe-state-data [state : TcUnusedUnsafeState]) : TcUnusedUnsafeStateData
-  (tc-state-cell-read state.address TcUnusedUnsafeStateData))
-
-(define (tc-unused-unsafe-state-data-set!
-  [state : TcUnusedUnsafeState]
-  [data : TcUnusedUnsafeStateData]) : unit
-  (tc-state-cell-write! state.address TcUnusedUnsafeStateData data))
-
-(define (tc-inlay-hint-state-ptr [state : TcInlayHintState]) : (MutPtr
-    TcInlayHintStateData)
-  (tc-state-cell-ptr state.address TcInlayHintStateData))
-
-(define (tc-inlay-hint-state-view [state : TcInlayHintState]) : (Ptr
-    TcInlayHintStateData)
-  (tc-state-cell-view state.address TcInlayHintStateData))
-
-(define (tc-inlay-hint-state-data [state : TcInlayHintState]) : TcInlayHintStateData
-  (tc-state-cell-read state.address TcInlayHintStateData))
-
-(define (tc-macro-call-site-state-ptr [state : TcMacroCallSiteState]) : (MutPtr
-    TcMacroCallSiteStateData)
-  (tc-state-cell-ptr state.address TcMacroCallSiteStateData))
-
-(define (tc-macro-call-site-state-view [state : TcMacroCallSiteState]) : (Ptr
-    TcMacroCallSiteStateData)
-  (tc-state-cell-view state.address TcMacroCallSiteStateData))
-
-(define (tc-macro-call-site-state-data [state : TcMacroCallSiteState]) : TcMacroCallSiteStateData
-  (tc-state-cell-read state.address TcMacroCallSiteStateData))
-
-(define (tc-macro-call-site-state-data-set!
-  [state : TcMacroCallSiteState]
-  [data : TcMacroCallSiteStateData]) : unit
-  (tc-state-cell-write! state.address TcMacroCallSiteStateData data))
-
-(define (tc-checked-let-binding-fact-state-ptr
-  [state : TcCheckedLetBindingFactState]) : (MutPtr
-    TcCheckedLetBindingFactStateData)
-  (tc-state-cell-ptr state.address TcCheckedLetBindingFactStateData))
-
-(define (tc-checked-let-binding-fact-state-view
-  [state : TcCheckedLetBindingFactState]) : (Ptr
-    TcCheckedLetBindingFactStateData)
-  (tc-state-cell-view state.address TcCheckedLetBindingFactStateData))
-
-(define (tc-checked-let-binding-fact-state-data
-  [state : TcCheckedLetBindingFactState]) : TcCheckedLetBindingFactStateData
-  (tc-state-cell-read state.address TcCheckedLetBindingFactStateData))
-
-(define (tc-checked-let-binding-fact-state-data-set!
-  [state : TcCheckedLetBindingFactState]
-  [data : TcCheckedLetBindingFactStateData]) : unit
-  (tc-state-cell-write! state.address TcCheckedLetBindingFactStateData data))
+(tcs "tc-checked-let-binding-fact-state" TcCheckedLetBindingFactState "f")
 
 (define (tc-topenv-membership-state-ptr [state : TcTopEnvMembershipState]) : (MutPtr
     TcTopEnvMembershipStateData)
@@ -1635,59 +1599,15 @@
   [data : TcThreadNameKindStateData]) : unit
   (tc-state-cell-write! state.address TcThreadNameKindStateData data))
 
-(define (tc-type-resolution-cache-state-ptr
-  [state : TcTypeResolutionCacheState]) : (MutPtr
-    TcTypeResolutionCacheStateData)
-  (tc-state-cell-ptr state.address TcTypeResolutionCacheStateData))
+(tcs "tc-type-resolution-cache-state" TcTypeResolutionCacheState "p")
 
-(define (tc-type-resolution-cache-state-data
-  [state : TcTypeResolutionCacheState]) : TcTypeResolutionCacheStateData
-  (tc-state-cell-read state.address TcTypeResolutionCacheStateData))
+(tcs "tc-agg-scalar-cache-state" TcAggScalarCacheState "v")
 
-(define (tc-agg-scalar-cache-state-ptr [state : TcAggScalarCacheState]) : (MutPtr
-    TcAggScalarCacheStateData)
-  (tc-state-cell-ptr state.address TcAggScalarCacheStateData))
+(tcs "tc-body-state" TcBodyState "b")
 
-(define (tc-agg-scalar-cache-state-view [state : TcAggScalarCacheState]) : (Ptr
-    TcAggScalarCacheStateData)
-  (tc-state-cell-view state.address TcAggScalarCacheStateData))
+(tcs "tc-agg-layout-cache-state" TcAggLayoutCacheState "v")
 
-(define (tc-agg-scalar-cache-state-data [state : TcAggScalarCacheState]) : TcAggScalarCacheStateData
-  (tc-state-cell-read state.address TcAggScalarCacheStateData))
-
-(define (tc-body-state-ptr [state : TcBodyState]) : (MutPtr TcBodyStateData)
-  (tc-state-cell-ptr state.address TcBodyStateData))
-
-(define (tc-body-state-view [state : TcBodyState]) : (Ptr TcBodyStateData)
-  (tc-state-cell-view state.address TcBodyStateData))
-
-(define (tc-body-state-data-value [state : TcBodyState]) : TcBodyStateData
-  (tc-state-cell-read state.address TcBodyStateData))
-
-(define (tc-body-state-data-set! [state : TcBodyState] [data : TcBodyStateData]) : unit
-  (tc-state-cell-write! state.address TcBodyStateData data))
-
-(define (tc-agg-layout-cache-state-ptr [state : TcAggLayoutCacheState]) : (MutPtr
-    TcAggLayoutCacheStateData)
-  (tc-state-cell-ptr state.address TcAggLayoutCacheStateData))
-
-(define (tc-agg-layout-cache-state-view [state : TcAggLayoutCacheState]) : (Ptr
-    TcAggLayoutCacheStateData)
-  (tc-state-cell-view state.address TcAggLayoutCacheStateData))
-
-(define (tc-agg-layout-cache-state-data [state : TcAggLayoutCacheState]) : TcAggLayoutCacheStateData
-  (tc-state-cell-read state.address TcAggLayoutCacheStateData))
-
-(define (tc-lazy-import-state-ptr [state : TcLazyImportState]) : (MutPtr
-    TcLazyImportStateData)
-  (tc-state-cell-ptr state.address TcLazyImportStateData))
-
-(define (tc-lazy-import-state-view [state : TcLazyImportState]) : (Ptr
-    TcLazyImportStateData)
-  (tc-state-cell-view state.address TcLazyImportStateData))
-
-(define (tc-lazy-import-state-data [state : TcLazyImportState]) : TcLazyImportStateData
-  (tc-state-cell-read state.address TcLazyImportStateData))
+(tcs "tc-lazy-import-state" TcLazyImportState "v")
 
 (define (tc-macro-module-env-state-address [state : TcMacroState]) : i64
   (tc-macro-state-address-fast
@@ -34346,9 +34266,6 @@
 ;; only ever disable the fast path, never enable it wrongly.
 (define tc-cleanup-owner-marker-bind-count : i64
   0)
-
-(define (tc-cleanup-owner-markers-possible?) : bool
-  (not (= tc-cleanup-owner-marker-bind-count 0)))
 
 (define (tc-cleanup-owner-markers-possible-in-env? [env : TcTypeEnv]) : bool
   (and
