@@ -40,32 +40,14 @@
 (defmacro (compiler-ir-global-shared-view [place : Expr]) : Expr
   `(owned_view.compiler-owned-shared-view ,place))
 
-(defmacro (compiler-ir-array-shared-view [items : Expr] [index : Expr]) : Expr
-  `(unsafe
-    (ptr-read (ptr-offset (__tl_array-data ,items) ,index))))
-
 ;; A value that is not a Box is already the boxed value: a `(Box T)` payload
 ;; matched through a shared reference binds `(& T)` (SPEC section 5.13).
 (defmacro (compiler-ir-box-shared-view [value : Expr]) : Expr
   (let
     [value-ty : comptime.Expr (comptime.expr-type value)]
     (if (string-eq (type-kind value-ty) "box")
-      `(compiler-ir-typed-box-shared-view
-        ,value
-        ,(comptime.box-element-type value-ty))
+      `(deref ,value)
       value)))
-
-(defmacro (compiler-ir-typed-box-shared-view
-  [value : Expr]
-  ;; Spliced into the generated pointer element type.
-  ;; lint-allow: unused-variable
-  [inner-ty : Expr]) : Expr
-  `(let
-    [address : i64
-      (unsafe
-        (ptr-read (ptr-cast (ptr-addr-of ,value) : (Ptr i64))))]
-    (unsafe
-      (ptr-read (int->ptr (cast address : u64) : (Ptr ,inner-ty))))))
 
 (defenum CompilerIrBinOp
   (Add)
@@ -288,9 +270,11 @@
   (cond
     [(< symbol 0) ""]
     [(compiler-ir-symbol-owned? symbol)
-      (compiler-ir-array-shared-view
-        compiler-ir-symbol-slots
-        (compiler-ir-symbol-slot-unchecked symbol))]
+      (string.copy
+        (&
+          (array-ref
+            compiler-ir-symbol-slots
+            (compiler-ir-symbol-slot-unchecked symbol))))]
     [(ci.intern-renderable-id? symbol) (ci.intern-str symbol)]
     [else ""]))
 
@@ -359,7 +343,7 @@
         (for [id (iterator.range 0 compiler-ir-label-count)]
           (set!
             (array-ref slots id)
-            (compiler-ir-array-shared-view compiler-ir-label-slots id))
+            (string.copy (& (array-ref compiler-ir-label-slots id))))
           ;; Spellings are distinct, so each id takes the first empty
           ;; position of its probe sequence.
           (set!
@@ -517,7 +501,7 @@
 (define (compiler-ir-label-text [label : i64]) : String
   (if (or (< label 0) (>= label compiler-ir-label-count))
     ""
-    (compiler-ir-array-shared-view compiler-ir-label-slots label)))
+    (string.copy (& (array-ref compiler-ir-label-slots label)))))
 
 (define (compiler-ir-label-none) : i64
   -1)
@@ -705,8 +689,7 @@
       (+ (compiler-ir-symbol-base) (shr entry 1))
       (let
         [pooled : i64
-          (ci.intern-generated-canonical-name-existing
-            (compiler-ir-global-shared-view name))]
+          (ci.intern-generated-canonical-name-existing (string.copy (& name)))]
         (if (>= pooled 0)
           pooled
           (compiler-ir-symbol-domain-id-for-index
@@ -786,9 +769,8 @@
       slot)))
 
 (define (compiler-ir-payload-text [payload : i64]) : String
-  (compiler-ir-array-shared-view
-    compiler-ir-symbol-slots
-    (compiler-ir-payload-slot payload)))
+  (string.copy
+    (& (array-ref compiler-ir-symbol-slots (compiler-ir-payload-slot payload)))))
 
 (define (compiler-ir-payload-length [payload : i64]) : i64
   (string.string-length
@@ -6158,26 +6140,27 @@
         (when
           (and (>= at 0) (< at canonical.len))
           (let
-            [original : CompilerIrReturnStorageDeclaration
-              (compiler-ir-array-shared-view canonical.declarations at)]
+            [original (& (array-ref canonical.declarations at))]
             (when
               (and
                 (= original.c-abi? claim.c-abi?)
                 (ast.ast-type-eq-with-seg-bases?
                   bases
-                  original.signature
+                  (deref (& original.signature))
                   (deref (& claim.signature))))
-              (match original.storage
+              (match (& original.storage)
                 [(CompilerIrReturnStorage.Some expected)
                   (match (& claim.storage)
                     [(CompilerIrReturnStorage.Some actual)
                       (if (compiler-ir-return-storage-abi-equal?
                         bases
-                        (& (deref expected))
+                        expected
                         actual)
                         (set!
                           permission
-                          (CompilerIrReturnStorage.Some expected))
+                          (CompilerIrReturnStorage.Some
+                            (box
+                              (clone-compiler-ir-return-storage-abi expected))))
                         (set!
                           claims.problem
                           "return-storage ABI differs from canonical lowering evidence"))]
@@ -6649,7 +6632,7 @@
 ;; A by-value shallow copy of the element, for the callers that still
 ;; need an owned value; it reads without a bounds check.
 (defmacro (compiler-ir-instr-seq-ref [instrs : Expr] [index : i64]) : CompilerIrInstr
-  `(compiler-ir-array-shared-view
+  `(owned_view.compiler-owned-array-element-shared-view
     (__tl-project-field-name ,instrs "slots")
     ,index))
 
@@ -7159,7 +7142,7 @@
 ;; A by-value shallow copy of the element, for the callers that still
 ;; need an owned value; it reads without a bounds check.
 (defmacro (compiler-ir-block-seq-ref [blocks : Expr] [index : Expr]) : Expr
-  `(compiler-ir-array-shared-view
+  `(owned_view.compiler-owned-array-element-shared-view
     (__tl-project-field-name ,blocks "slots")
     ,index))
 
@@ -7230,7 +7213,7 @@
 (define (compiler-ir-param-seq-ref
   [params : (& params CompilerIrParamSeq)]
   [index : i64]) : CompilerIrParam
-  (compiler-ir-array-shared-view params.slots index))
+  (owned_view.compiler-owned-array-element-shared-view params.slots index))
 
 (define (compiler-ir-function-seq-empty) : CompilerIrFunctionSeq
   (CompilerIrFunctionSeq (__tl_make-array CompilerIrFunction 0) 0))
@@ -7251,7 +7234,7 @@
 (define (compiler-ir-function-seq-ref
   [functions : (& functions CompilerIrFunctionSeq)]
   [index : i64]) : CompilerIrFunction
-  (compiler-ir-array-shared-view functions.slots index))
+  (owned_view.compiler-owned-array-element-shared-view functions.slots index))
 
 (defstruct CompilerIrInstrBuilder
   (slots (__tl_dyn-array CompilerIrInstr))
@@ -7461,11 +7444,10 @@
     [(Array seq)
       (let
         [count : i64 seq.len]
-        [src : (__tl_dyn-array CompilerIrBlock) seq.slots]
         (for [index (iterator.range 0 count)]
           (compiler-ir-block-builder-push!
             builder
-            (compiler-ir-array-shared-view src index))))]))
+            (compiler-ir-block-seq-take! (&mut seq) index))))]))
 
 (define (compiler-ir-block-builder-append-slice!
   [builder : (&mut builder CompilerIrBlockBuilder)]
@@ -7559,7 +7541,9 @@
     (while (< index functions.len)
       (compiler-ir-function-builder-push!
         builder
-        (compiler-ir-array-shared-view functions.slots index))
+        (owned_view.compiler-owned-array-element-shared-view
+          functions.slots
+          index))
       (set! index (+ index 1)))))
 
 (define (compiler-ir-function-builder-from-seq
@@ -7657,7 +7641,7 @@
 (define (compiler-ir-global-seq-ref
   [globals : (& globals CompilerIrGlobalSeq)]
   [index : i64]) : CompilerIrGlobal
-  (compiler-ir-array-shared-view globals.slots index))
+  (owned_view.compiler-owned-array-element-shared-view globals.slots index))
 
 (compiler-ir-dense-builder
   CompilerIrExtern
@@ -7693,7 +7677,7 @@
 (define (compiler-ir-extern-seq-ref
   [externs : (& externs CompilerIrExternSeq)]
   [index : i64]) : CompilerIrExtern
-  (compiler-ir-array-shared-view externs.slots index))
+  (owned_view.compiler-owned-array-element-shared-view externs.slots index))
 
 (define (compiler-ir-extern-default-id
   [name-id : i64]
@@ -7968,9 +7952,7 @@
   [index : i64]) : CompilerIrInstr
   (compiler-ir-clone-instr
     pools
-    (compiler-ir-array-shared-view
-      (owned_view.compiler-owned-reference-shared-view src)
-      index)))
+    (clone-compiler-ir-instr (& (array-ref src index)))))
 
 (define (compiler-ir-clone-instr-seq-fill
   [pools : ast.AstNodePoolContext]
@@ -9488,7 +9470,7 @@
   [type-segment-bases : i64]
   [instr : (& CompilerIrInstr)])
   (:cold) : String
-  (match (owned_view.compiler-owned-reference-shared-view instr)
+  (match instr
     [(Mov dst value ty)
       (str_cat.str-cat
         (compiler-ir-dst-render dst)
@@ -9622,47 +9604,47 @@
         (string.int->string lanes)
         " : "
         (compiler-ir-type-render structural-session type-segment-bases (& ty)))]
-    [(VectorBinOp (box (fields dst op lhs rhs lanes ty)))
+    [(VectorBinOp p)
       (str_cat.str-cat
-        (compiler-ir-dst-render dst)
+        (compiler-ir-dst-render p.dst)
         "vector_"
-        (compiler-ir-bin-op-render (& op))
+        (compiler-ir-bin-op-render (& p.op))
         " "
-        (compiler-ir-value-render lhs)
+        (compiler-ir-value-render p.lhs)
         ", "
-        (compiler-ir-value-render rhs)
+        (compiler-ir-value-render p.rhs)
         " lanes "
-        (string.int->string lanes)
+        (string.int->string p.lanes)
         " : "
-        (compiler-ir-type-render structural-session type-segment-bases (& ty)))]
-    [(VectorUnOp (box (fields dst op src mask lanes ty)))
+        (compiler-ir-type-render structural-session type-segment-bases (& p.ty)))]
+    [(VectorUnOp p)
       (str_cat.str-cat
-        (compiler-ir-dst-render dst)
+        (compiler-ir-dst-render p.dst)
         "vector_"
-        (compiler-ir-un-op-render op)
+        (compiler-ir-un-op-render (deref (& p.op)))
         " "
-        (compiler-ir-value-render src)
-        (match (& mask)
+        (compiler-ir-value-render p.src)
+        (match (& p.mask)
           [(Some mask-val)
             (str_cat.str-cat " mask " (compiler-ir-value-render mask-val))]
           [(No) ""])
         " lanes "
-        (string.int->string lanes)
+        (string.int->string p.lanes)
         " : "
-        (compiler-ir-type-render structural-session type-segment-bases (& ty)))]
-    [(VectorPrefix (box (fields dst op src carry lanes ty)))
+        (compiler-ir-type-render structural-session type-segment-bases (& p.ty)))]
+    [(VectorPrefix p)
       (str_cat.str-cat
-        (compiler-ir-dst-render dst)
+        (compiler-ir-dst-render p.dst)
         "vector_prefix_"
-        (compiler-ir-vector-prefix-op-render op)
+        (compiler-ir-vector-prefix-op-render (deref (& p.op)))
         " "
-        (compiler-ir-value-render src)
+        (compiler-ir-value-render p.src)
         ", carry "
-        (compiler-ir-value-render carry)
+        (compiler-ir-value-render p.carry)
         " lanes "
-        (string.int->string lanes)
+        (string.int->string p.lanes)
         " : "
-        (compiler-ir-type-render structural-session type-segment-bases (& ty)))]
+        (compiler-ir-type-render structural-session type-segment-bases (& p.ty)))]
     [(VectorReduce dst op value lanes ty)
       (str_cat.str-cat
         (compiler-ir-dst-render dst)
@@ -9674,19 +9656,19 @@
         (string.int->string lanes)
         " : "
         (ir-type-render structural-session type-segment-bases ty))]
-    [(VectorCompare (box (fields dst op lhs rhs lanes ty)))
+    [(VectorCompare p)
       (str_cat.str-cat
-        (compiler-ir-dst-render dst)
+        (compiler-ir-dst-render p.dst)
         "vector_compare_"
-        (compiler-ir-bin-op-render (& op))
+        (compiler-ir-bin-op-render (& p.op))
         " "
-        (compiler-ir-value-render lhs)
+        (compiler-ir-value-render p.lhs)
         ", "
-        (compiler-ir-value-render rhs)
+        (compiler-ir-value-render p.rhs)
         " lanes "
-        (string.int->string lanes)
+        (string.int->string p.lanes)
         " : "
-        (compiler-ir-type-render structural-session type-segment-bases (& ty)))]
+        (compiler-ir-type-render structural-session type-segment-bases (& p.ty)))]
     [(MaskBinOp dst op lhs rhs lanes)
       (str_cat.str-cat
         (compiler-ir-dst-render dst)
@@ -9714,30 +9696,30 @@
         (compiler-ir-value-render value)
         " lanes "
         (string.int->string lanes))]
-    [(Select (box (fields dst mask on-true on-false lanes ty)))
+    [(Select p)
       (str_cat.str-cat
-        (compiler-ir-dst-render dst)
+        (compiler-ir-dst-render p.dst)
         "select "
-        (compiler-ir-value-render mask)
+        (compiler-ir-value-render p.mask)
         ", "
-        (compiler-ir-value-render on-true)
+        (compiler-ir-value-render p.on-true)
         ", "
-        (compiler-ir-value-render on-false)
+        (compiler-ir-value-render p.on-false)
         " lanes "
-        (string.int->string lanes)
+        (string.int->string p.lanes)
         " : "
-        (compiler-ir-type-render structural-session type-segment-bases (& ty)))]
-    [(FloatMulAdd (box (fields dst a b c ty)))
+        (compiler-ir-type-render structural-session type-segment-bases (& p.ty)))]
+    [(FloatMulAdd p)
       (str_cat.str-cat
-        (compiler-ir-dst-render dst)
+        (compiler-ir-dst-render p.dst)
         "float_mul_add "
-        (compiler-ir-value-render a)
+        (compiler-ir-value-render p.a)
         ", "
-        (compiler-ir-value-render b)
+        (compiler-ir-value-render p.b)
         ", "
-        (compiler-ir-value-render c)
+        (compiler-ir-value-render p.c)
         " : "
-        (compiler-ir-type-render structural-session type-segment-bases (& ty)))]
+        (compiler-ir-type-render structural-session type-segment-bases (& p.ty)))]
     [(VectorLoad dst base index lanes ty)
       (str_cat.str-cat
         (compiler-ir-dst-render dst)
@@ -9749,79 +9731,77 @@
         (string.int->string lanes)
         " : "
         (ir-type-render structural-session type-segment-bases ty))]
-    [(VectorStore (box (fields base index value lanes ty)))
+    [(VectorStore p)
       (str_cat.str-cat
         "  vector_store "
-        (compiler-ir-value-render base)
+        (compiler-ir-value-render p.base)
         ", "
-        (compiler-ir-value-render index)
+        (compiler-ir-value-render p.index)
         ", "
-        (compiler-ir-value-render value)
+        (compiler-ir-value-render p.value)
         " lanes "
-        (string.int->string lanes)
+        (string.int->string p.lanes)
         " : "
-        (compiler-ir-type-render structural-session type-segment-bases (& ty)))]
-    [(PredicatedStore (box (fields base index value mask lanes ty)))
+        (compiler-ir-type-render structural-session type-segment-bases (& p.ty)))]
+    [(PredicatedStore p)
       (str_cat.str-cat
         "  predicated_store "
-        (compiler-ir-value-render base)
+        (compiler-ir-value-render p.base)
         ", "
-        (compiler-ir-value-render index)
+        (compiler-ir-value-render p.index)
         ", "
-        (compiler-ir-value-render value)
+        (compiler-ir-value-render p.value)
         " mask "
-        (compiler-ir-value-render mask)
+        (compiler-ir-value-render p.mask)
         " lanes "
-        (string.int->string lanes)
+        (string.int->string p.lanes)
         " : "
-        (compiler-ir-type-render structural-session type-segment-bases (& ty)))]
-    [(PredicatedLoad (box (fields dst base index mask lanes ty)))
+        (compiler-ir-type-render structural-session type-segment-bases (& p.ty)))]
+    [(PredicatedLoad p)
       (str_cat.str-cat
-        (compiler-ir-dst-render dst)
+        (compiler-ir-dst-render p.dst)
         "predicated_load "
-        (compiler-ir-value-render base)
+        (compiler-ir-value-render p.base)
         ", "
-        (compiler-ir-value-render index)
+        (compiler-ir-value-render p.index)
         " mask "
-        (compiler-ir-value-render mask)
+        (compiler-ir-value-render p.mask)
         " lanes "
-        (string.int->string lanes)
+        (string.int->string p.lanes)
         " : "
-        (compiler-ir-type-render structural-session type-segment-bases (& ty)))]
-    [(GatherLoad (box (fields dst base index-base index lane-offset lanes ty)))
+        (compiler-ir-type-render structural-session type-segment-bases (& p.ty)))]
+    [(GatherLoad p)
       (str_cat.str-cat
-        (compiler-ir-dst-render dst)
+        (compiler-ir-dst-render p.dst)
         "gather_load "
-        (compiler-ir-value-render base)
+        (compiler-ir-value-render p.base)
         ", "
-        (compiler-ir-value-render index-base)
+        (compiler-ir-value-render p.index-base)
         ", "
-        (compiler-ir-value-render index)
+        (compiler-ir-value-render p.index)
         " lane_offset "
-        (if lane-offset
+        (if p.lane-offset
           "true"
           "false")
         " lanes "
-        (string.int->string lanes)
+        (string.int->string p.lanes)
         " : "
-        (compiler-ir-type-render structural-session type-segment-bases (& ty)))]
-    [(VectorShuffle
-        (box
-          (fields dst source selector-low selector-high active-lanes lanes ty)))
+        (compiler-ir-type-render structural-session type-segment-bases (& p.ty)))]
+    [(VectorShuffle p)
       (str_cat.str-cat
-        (compiler-ir-dst-render dst)
+        (compiler-ir-dst-render p.dst)
         "vector_shuffle "
-        (compiler-ir-value-render source)
+        (compiler-ir-value-render p.source)
         ", "
-        (compiler-ir-value-render selector-low)
+        (compiler-ir-value-render p.selector-low)
         ", "
-        (compiler-ir-maybe-value-render (& selector-high))
+        (compiler-ir-maybe-value-render (& p.selector-high))
         " active "
-        (compiler-ir-value-render active-lanes)
+        (compiler-ir-value-render p.active-lanes)
         " lanes "
-        (string.int->string lanes)
+        (string.int->string p.lanes)
         " : "
-        (compiler-ir-type-render structural-session type-segment-bases (& ty)))]
+        (compiler-ir-type-render structural-session type-segment-bases (& p.ty)))]
     [(TailMask dst index length lanes)
       (str_cat.str-cat
         (compiler-ir-dst-render dst)
@@ -9855,7 +9835,7 @@
       (str_cat.str-cat
         (compiler-ir-dst-render dst)
         "syscall("
-        (compiler-ir-call-args-render (& args))
+        (compiler-ir-call-args-render args)
         ")")]
     [(Call dst name args ty)
       (str_cat.str-cat
@@ -9863,86 +9843,85 @@
         "call "
         (compiler-ir-symbol-text name)
         "("
-        (compiler-ir-call-args-render (& args))
+        (compiler-ir-call-args-render args)
         ") : "
         (ir-type-render structural-session type-segment-bases ty))]
-    [(CallIndirect (box (fields dst callee args ty signature)))
+    [(CallIndirect p)
       (str_cat.str-cat
-        (compiler-ir-dst-render dst)
+        (compiler-ir-dst-render p.dst)
         "call* "
-        (compiler-ir-value-render callee)
+        (compiler-ir-value-render p.callee)
         "("
-        (compiler-ir-call-args-render (& args))
+        (compiler-ir-call-args-render (& p.args))
         ") : "
-        (compiler-ir-type-render structural-session type-segment-bases (& ty))
+        (compiler-ir-type-render structural-session type-segment-bases (& p.ty))
         " abi "
         (compiler-ir-type-render
           structural-session
           type-segment-bases
-          (& signature)))]
-    [(CallIndirectC (box (fields dst callee args ty)))
+          (& p.signature)))]
+    [(CallIndirectC p)
       (str_cat.str-cat
-        (compiler-ir-dst-render dst)
+        (compiler-ir-dst-render p.dst)
         "call_c* "
-        (compiler-ir-value-render callee)
+        (compiler-ir-value-render p.callee)
         "("
-        (compiler-ir-call-args-render (& args))
+        (compiler-ir-call-args-render (& p.args))
         ") : "
-        (compiler-ir-type-render structural-session type-segment-bases (& ty)))]
-    [(CallCAbiStoreResult (box (fields base name args slots)))
+        (compiler-ir-type-render structural-session type-segment-bases (& p.ty)))]
+    [(CallCAbiStoreResult p)
       (str_cat.str-cat
         "  call_c_store "
-        (compiler-ir-symbol-text name)
+        (compiler-ir-symbol-text p.name)
         "("
-        (compiler-ir-call-args-render (& args))
+        (compiler-ir-call-args-render (& p.args))
         ") -> "
-        (compiler-ir-value-render base)
+        (compiler-ir-value-render p.base)
         " ["
         (compiler-ir-c-abi-return-slot-seq-render
           structural-session
           type-segment-bases
-          (& slots))
+          (& p.slots))
         "]")]
-    [(CallIndirectCAbiStoreResult (box (fields base callee args slots)))
+    [(CallIndirectCAbiStoreResult p)
       (str_cat.str-cat
         "  call_c_store* "
-        (compiler-ir-value-render callee)
+        (compiler-ir-value-render p.callee)
         "("
-        (compiler-ir-call-args-render (& args))
+        (compiler-ir-call-args-render (& p.args))
         ") -> "
-        (compiler-ir-value-render base)
+        (compiler-ir-value-render p.base)
         " ["
         (compiler-ir-c-abi-return-slot-seq-render
           structural-session
           type-segment-bases
-          (& slots))
+          (& p.slots))
         "]")]
     [(TailCall name args ty)
       (compiler-ir-tail-call-render
         structural-session
         type-segment-bases
         name
-        (& args)
+        args
         (& ty))]
     [(TailCallIndirect callee args ty)
       (compiler-ir-tail-call-indirect-render
         structural-session
         type-segment-bases
         (& callee)
-        (& args)
+        args
         (& (ir-type-unpack ty)))]
-    [(SpmdCall
-        (box (fields callee backend lanes active-mask args result origin)))
+    [(SpmdCall p)
       (compiler-ir-spmd-call-render
         structural-session
         type-segment-bases
-        callee
-        backend
-        lanes
-        (& active-mask)
-        (& args)
-        (& result)
-        (& origin))]
+        p.callee
+        (deref (& p.backend))
+        p.lanes
+        (& p.active-mask)
+        (& p.args)
+        (& p.result)
+        (& p.origin))]
     [(Store global value ty)
       (str_cat.str-cat
         "  store @"
@@ -9968,14 +9947,14 @@
       (str_cat.str-cat
         (compiler-ir-dst-render dst)
         "phi "
-        (compiler-ir-phi-input-seq-render (& inputs))
+        (compiler-ir-phi-input-seq-render inputs)
         " : "
         (compiler-ir-type-render structural-session type-segment-bases (& ty)))]
     [(Pack dst values ty)
       (str_cat.str-cat
         (compiler-ir-dst-render dst)
         "pack ["
-        (compiler-ir-value-seq-render (& values))
+        (compiler-ir-value-seq-render values)
         "] : "
         (compiler-ir-type-render structural-session type-segment-bases (& ty)))]
     [(Word dst value index ty)
@@ -12927,8 +12906,8 @@
       backend
       lanes
       (deref active-mask)
-      (owned_view.compiler-owned-reference-shared-view args)
-      (owned_view.compiler-owned-reference-shared-view result)
+      (clone-compiler-ir-spmd-call-arg-seq args)
+      (clone-compiler-ir-spmd-call-result result)
       (compiler-ir-spmd-call-origin-private abi))))
 
 ;; --- debug type graph (#8237) ----------------------------------------------
@@ -13312,9 +13291,9 @@
         (for [index (iterator.range 0 id)]
           (set!
             (array-ref grown index)
-            (owned_view.compiler-owned-array-element-shared-view
-              graph.nodes
-              index)))
+            (replace!
+              (array-ref graph.nodes index)
+              (CompilerDebugTypeNode 0 "" 0 0 0 0 0 0 0))))
         (set! graph.nodes grown)))
     (set! (array-ref graph.nodes id) node)
     (set! graph.node-count (+ id 1))
@@ -13339,9 +13318,9 @@
         (for [copy (iterator.range 0 index)]
           (set!
             (array-ref grown copy)
-            (owned_view.compiler-owned-array-element-shared-view
-              graph.members
-              copy)))
+            (replace!
+              (array-ref graph.members copy)
+              (CompilerDebugTypeMember 0 "" 0 0 0))))
         (set! graph.members grown)))
     (set! (array-ref graph.members index) member)
     (set! graph.member-count (+ index 1))))

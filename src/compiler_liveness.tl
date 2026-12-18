@@ -1163,9 +1163,7 @@
       [_
         (let
           [ids : ir.CompilerIrIdList
-            (ir.CompilerIrIdList
-              (owned_view.compiler-owned-reference-shared-view out)
-              0)]
+            (ir.CompilerIrIdList (__tl_make-array i64 cap) 0)]
           [n : i64 0]
           (ir.compiler-ir-instr-use-var-ids-into! instr (&mut ids))
           (if (> ids.len cap)
@@ -1174,7 +1172,10 @@
               (for [index (iterator.range 0 ids.len)]
                 (set!
                   n
-                  (compiler-live-use-ids-push! out n (array-ref out index))))
+                  (compiler-live-use-ids-push!
+                    out
+                    n
+                    (array-ref ids.slots index))))
               n)))])))
 
 ;; Write the distinct used var ids of `instr` into `out`, returning the count,
@@ -2578,7 +2579,7 @@
     [index : i64]) : CompilerLiveI64Set
     (if (or (< index 0) (>= index (array-length sets.items)))
       (compiler-live-set-empty)
-      (owned_view.compiler-owned-element-view sets.items index))))
+      (clone-compiler-live-i64-set (& (array-ref sets.items index))))))
 
 (define (compiler-live-after
   [liveness : (& CompilerFunctionLiveness)]

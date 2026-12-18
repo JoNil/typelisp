@@ -76,6 +76,9 @@
   (expected-rendered-size i64)
   (expected-rendered-hash i64))
 
+(defmacro (ct) : Expr
+  `(& catalog.compiler-x64-template-catalog-text))
+
 (define (compiler-x64-template-catalog-decode [encoded : String]) : String
   (let
     [length : i64 (string.string-length (& encoded))]
@@ -148,71 +151,42 @@
 (define (compiler-x64-template-registry-row
   [id : x64.CompilerX64ExecutableTemplateId]) : CompilerX64ExecutableTemplate
   (let
-    [data : String (catalog.compiler-x64-template-catalog-data-shared-view)]
     [row-start : i64
       (catalog.compiler-x64-template-catalog-row-start
-        (& data)
+        (ct)
         (catalog.compiler-x64-template-id-index id))]
     [row-end : i64
-      (catalog.compiler-x64-template-catalog-row-end (& data) row-start)]
+      (catalog.compiler-x64-template-catalog-row-end (ct) row-start)]
     [producer : String
-      (catalog.compiler-x64-template-catalog-field (& data) row-start row-end 2)]
+      (catalog.compiler-x64-template-catalog-field (ct) row-start row-end 2)]
     [target : String
-      (catalog.compiler-x64-template-catalog-field (& data) row-start row-end 3)]
+      (catalog.compiler-x64-template-catalog-field (ct) row-start row-end 3)]
     [abi : String
-      (catalog.compiler-x64-template-catalog-field (& data) row-start row-end 4)]
+      (catalog.compiler-x64-template-catalog-field (ct) row-start row-end 4)]
     [feature : String
-      (catalog.compiler-x64-template-catalog-field (& data) row-start row-end 5)]
+      (catalog.compiler-x64-template-catalog-field (ct) row-start row-end 5)]
     [render-kind : String
-      (catalog.compiler-x64-template-catalog-field (& data) row-start row-end 6)]
+      (catalog.compiler-x64-template-catalog-field (ct) row-start row-end 6)]
     [contribution-kind : String
-      (catalog.compiler-x64-template-catalog-field (& data) row-start row-end 7)]
+      (catalog.compiler-x64-template-catalog-field (ct) row-start row-end 7)]
     [entry-anchor : String
-      (catalog.compiler-x64-template-catalog-field (& data) row-start row-end 8)]
+      (catalog.compiler-x64-template-catalog-field (ct) row-start row-end 8)]
     [interior-anchors : String
       (compiler-x64-template-catalog-decode
-        (catalog.compiler-x64-template-catalog-field
-          (& data)
-          row-start
-          row-end
-          9))]
+        (catalog.compiler-x64-template-catalog-field (ct) row-start row-end 9))]
     [end-anchor : String
-      (catalog.compiler-x64-template-catalog-field
-        (& data)
-        row-start
-        row-end
-        10)]
+      (catalog.compiler-x64-template-catalog-field (ct) row-start row-end 10)]
     [terminal : String
-      (catalog.compiler-x64-template-catalog-field
-        (& data)
-        row-start
-        row-end
-        11)]
+      (catalog.compiler-x64-template-catalog-field (ct) row-start row-end 11)]
     [events : String
       (compiler-x64-template-catalog-decode
-        (catalog.compiler-x64-template-catalog-field
-          (& data)
-          row-start
-          row-end
-          12))]
+        (catalog.compiler-x64-template-catalog-field (ct) row-start row-end 12))]
     [event-count : String
-      (catalog.compiler-x64-template-catalog-field
-        (& data)
-        row-start
-        row-end
-        13)]
+      (catalog.compiler-x64-template-catalog-field (ct) row-start row-end 13)]
     [expected-rendered-size : String
-      (catalog.compiler-x64-template-catalog-field
-        (& data)
-        row-start
-        row-end
-        14)]
+      (catalog.compiler-x64-template-catalog-field (ct) row-start row-end 14)]
     [expected-rendered-hash : String
-      (catalog.compiler-x64-template-catalog-field
-        (& data)
-        row-start
-        row-end
-        15)]
+      (catalog.compiler-x64-template-catalog-field (ct) row-start row-end 15)]
     (CompilerX64ExecutableTemplate
       id
       producer
