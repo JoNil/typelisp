@@ -923,25 +923,21 @@
         (ast.ast-decl-with-aggregate-markers
           (ast.clone-ast-decl (& generated-decl))
           0)]
+      [marked-call : ast.AstDecl (ast.clone-ast-decl (& marked))]
+      [comptime-call : ast.AstDecl (ast.clone-ast-decl (& generated-decl))]
+      [unsafe-call : ast.AstDecl (ast.clone-ast-decl (& unsafe-decl))]
+      [cleared-call : ast.AstDecl (ast.clone-ast-decl (& marked))]
       [before : arena.ArenaMark (arena.mark)]
       [same-runtime : ast.AstDecl
         (ast.ast-decl-with-aggregate-markers unmarked 0)]
       [same-marked : ast.AstDecl
-        (ast.ast-decl-with-aggregate-markers
-          (ast.ast-place-shared-view marked)
-          1)]
+        (ast.ast-decl-with-aggregate-markers marked-call 1)]
       [same-comptime : ast.AstDecl
-        (ast.ast-decl-with-aggregate-markers
-          (ast.ast-place-shared-view generated-decl)
-          1)]
+        (ast.ast-decl-with-aggregate-markers comptime-call 1)]
       [same-unsafe : ast.AstDecl
-        (ast.ast-decl-with-aggregate-markers
-          (ast.ast-place-shared-view unsafe-decl)
-          1)]
+        (ast.ast-decl-with-aggregate-markers unsafe-call 1)]
       [cleared-runtime : ast.AstDecl
-        (ast.ast-decl-with-aggregate-markers
-          (ast.ast-place-shared-view marked)
-          0)]
+        (ast.ast-decl-with-aggregate-markers cleared-call 0)]
       [after : arena.ArenaMark (arena.mark)]
       (unless
         (and

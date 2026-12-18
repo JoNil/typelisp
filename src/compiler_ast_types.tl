@@ -245,54 +245,54 @@
 (define (ast-nominal-name-id-display-with-intern-state
   [state : ci.InternCompatState]
   [name-id : i64]) : String
-  (let
-    [mutable-state : ci.InternCompatState (ast-place-shared-view state)]
-    (if (or
-      (ci.intern-compat-state-composite-pair-id? state name-id)
-      (ci.intern-compat-state-composite-triple-id? state name-id))
-      (let
-        [cached : String
-          (ci.intern-compat-state-composite-rendered-name state name-id)]
-        (if (> (string.string-length cached) 0)
-          cached
+  (if (or
+    (ci.intern-compat-state-composite-pair-id? state name-id)
+    (ci.intern-compat-state-composite-triple-id? state name-id))
+    (let
+      [cached : String
+        (ci.intern-compat-state-composite-rendered-name state name-id)]
+      (if (> (string.string-length cached) 0)
+        cached
+        (let
+          [rendered : String
+            (if (ci.intern-compat-state-composite-triple-id? state name-id)
+              (str_cat.str-cat
+                (ci.intern-compat-state-str
+                  state
+                  (ci.intern-compat-state-composite-left-id-unchecked
+                    state
+                    name-id))
+                "/"
+                (ci.intern-compat-state-str
+                  state
+                  (ci.intern-compat-state-composite-middle-id-unchecked
+                    state
+                    name-id))
+                "."
+                (ci.intern-compat-state-str
+                  state
+                  (ci.intern-compat-state-composite-right-id-unchecked
+                    state
+                    name-id)))
+              (str_cat.str-cat
+                (ci.intern-compat-state-str
+                  state
+                  (ci.intern-compat-state-composite-left-id-unchecked
+                    state
+                    name-id))
+                "/"
+                (ci.intern-compat-state-str
+                  state
+                  (ci.intern-compat-state-composite-right-id-unchecked
+                    state
+                    name-id))))]
           (ci.intern-compat-state-composite-rendered-name-record!
-            (&mut mutable-state)
+            (&mut state)
             name-id
-            (&
-              (if (ci.intern-compat-state-composite-triple-id? state name-id)
-                (str_cat.str-cat
-                  (ci.intern-compat-state-str
-                    state
-                    (ci.intern-compat-state-composite-left-id-unchecked
-                      state
-                      name-id))
-                  "/"
-                  (ci.intern-compat-state-str
-                    state
-                    (ci.intern-compat-state-composite-middle-id-unchecked
-                      state
-                      name-id))
-                  "."
-                  (ci.intern-compat-state-str
-                    state
-                    (ci.intern-compat-state-composite-right-id-unchecked
-                      state
-                      name-id)))
-                (str_cat.str-cat
-                  (ci.intern-compat-state-str
-                    state
-                    (ci.intern-compat-state-composite-left-id-unchecked
-                      state
-                      name-id))
-                  "/"
-                  (ci.intern-compat-state-str
-                    state
-                    (ci.intern-compat-state-composite-right-id-unchecked
-                      state
-                      name-id))))))))
-      (if (ci.intern-renderable-id? name-id)
-        (ci.intern-compat-state-str state name-id)
-        "<structural-nominal>"))))
+            rendered))))
+    (if (ci.intern-renderable-id? name-id)
+      (ci.intern-compat-state-str state name-id)
+      "<structural-nominal>")))
 
 (defstruct AstSourceSpan
   (start-line i32)
@@ -924,7 +924,7 @@
     [count : i64 value.len]
     [slots : (__tl_dyn-array AstParam) (__tl_make-array AstParam count)]
     (for [index (iterator.range 0 count)]
-      (set! (array-ref slots index) (ast-array-shared-view value.slots index)))
+      (set! (array-ref slots index) (array-ref value.slots index)))
     (AstParamList slots count)))
 
 (define (ast-lambda-box-owned-copy [value : (Box AstLambda)]) : AstLambda
@@ -969,14 +969,6 @@
 
 (defenum AstWithResource
   (WithResource AstResourceBindingList AstExprList))
-
-(define (ast-with-resource-box-shared-view [value : (Box AstWithResource)]) : AstWithResource
-  (let
-    [address : i64
-      (unsafe
-        (ptr-read (ptr-cast (ptr-addr-of value) : (Ptr i64))))]
-    (unsafe
-      (ptr-read (int->ptr (cast address : u64) : (Ptr AstWithResource))))))
 
 ;; Boxed payload for `AstExpr.Match`. `AstExpr.Match i64 AstMatchArmList` would
 ;; be one of the largest variants (its arm list inlines AstMatchArm ->
@@ -1704,11 +1696,7 @@
   (-
     (cast
       (unsafe
-        (ptr->int
-          (ptr-cast
-            (__tl_array-data
-              (owned_view.compiler-owned-reference-shared-view segment))
-            : (Ptr u8))))
+        (ptr->int (ptr-cast (__tl_array-data (deref segment)) : (Ptr u8))))
       : i64)
     (* segment-index ast-expr-span-slot-segment-bytes)))
 
@@ -2041,11 +2029,7 @@
   (-
     (cast
       (unsafe
-        (ptr->int
-          (ptr-cast
-            (__tl_array-data
-              (owned_view.compiler-owned-reference-shared-view segment))
-            : (Ptr u8))))
+        (ptr->int (ptr-cast (__tl_array-data (deref segment)) : (Ptr u8))))
       : i64)
     (* segment-index ast-expr-node-pool-segment-bytes)))
 
@@ -2141,19 +2125,21 @@
   ;; Bounds plus finite fuel admit that case while cycles still fail closed.
   (if (or (< id 0) (>= id count) (<= fuel 0))
     -1
-    ;; The row view is consumed by this match before recursion. This walker
-    ;; never installs, resets, grows, or rewrites an expression pool, so no
-    ;; view survives a generation or exact-row mutation boundary.
-    (match (ast-expr-segment-bases-shared-view expr-segment-bases id)
-      [(or (Spanned inner _) (MacroExpansion inner _ _))
-        (if (or (< inner 0) (>= inner count) (= inner id))
-          -1
-          (ast-expr-semantic-node-from-bases-fuel
-            expr-segment-bases
-            count
-            inner
-            (- fuel 1)))]
-      [_ id])))
+    ;; The row is read once by the pool accessor and matched through a borrow.
+    ;; This walker never installs, resets, grows, or rewrites an expression
+    ;; pool, so no view survives a generation or exact-row mutation boundary.
+    (let
+      [row : AstExpr (ast-expr-segment-bases-get expr-segment-bases id)]
+      (match (& row)
+        [(or (Spanned inner _) (MacroExpansion inner _ _))
+          (if (or (< inner 0) (>= inner count) (= inner id))
+            -1
+            (ast-expr-semantic-node-from-bases-fuel
+              expr-segment-bases
+              count
+              inner
+              (- fuel 1)))]
+        [_ id]))))
 
 (define (ast-expr-semantic-node-from-bases
   [expr-segment-bases : i64]
@@ -3242,11 +3228,7 @@
   (-
     (cast
       (unsafe
-        (ptr->int
-          (ptr-cast
-            (__tl_array-data
-              (owned_view.compiler-owned-reference-shared-view segment))
-            : (Ptr u8))))
+        (ptr->int (ptr-cast (__tl_array-data (deref segment)) : (Ptr u8))))
       : i64)
     (* segment-index ast-type-node-pool-segment-bytes)))
 
@@ -3920,13 +3902,13 @@
 
 ;; Shallow structural equality between a stored node and a candidate node. Child
 ;; ids compare as plain integers because children are themselves deduplicated.
-(define (ty-node-shallow-value-eq? [a : AstType] [b : AstType]) : bool
+(define (ty-node-shallow-value-eq? [a : (& a AstType)] [b : (& b AstType)]) : bool
   (ast-type-children-eq? a b false ty-node-pool-segment-bases ast-type-id-same?))
 
 (define (ty-node-shallow-eq? [a-id : i64] [b : (& AstType)]) : bool
-  (ty-node-shallow-value-eq?
-    (ty-node-get a-id)
-    (owned_view.compiler-owned-reference-shared-view b)))
+  (let
+    [a : AstType (ty-node-get a-id)]
+    (ty-node-shallow-value-eq? (& a) b)))
 
 ;; Fast multiplicative hash used solely to choose a dedup bucket in
 ;; `ast-type-pool-dedup-*`. Keeps `ty-node-hash-value`'s documented public hash
@@ -5237,15 +5219,6 @@
             (shr row-id ast-expr-node-pool-segment-shift))))
       (* row-id (ast-expr-node-bytes)))))
 
-(defmacro (ast-expr-segment-bases-shared-view
-  [segment-bases : Expr]
-  [id : Expr]) : Expr
-  `(unsafe
-    (ptr-read
-      (int->ptr
-        (ast-expr-segment-bases-row-addr ,segment-bases ,id)
-        : (Ptr AstExpr)))))
-
 ;; Segment-bases pointer of the context's live expr-pool cell. A grow appends to
 ;; this table in place and never moves it, and a push rewrites the cell without
 ;; changing the pointer, so a walk may cache it across reads; only installing a
@@ -5989,18 +5962,12 @@
   (None)
   (Metadata AstTestIgnoreReason bool i64 String))
 
-;; Keep test metadata pointer-sized in `AstDecl`: ordinary declarations share
-;; the allocation-free `None` value, while annotated tests own one boxed row.
-;; Future execution metadata can extend `AstTestMetadataValue` without growing
-;; every declaration slot again.
+;; Keep test metadata pointer-sized in `AstDecl`: ordinary declarations
+;; construct the `None` value directly, while annotated tests own one boxed
+;; row. Future execution metadata can extend `AstTestMetadataValue` without
+;; growing every declaration slot again.
 (defstruct AstTestMetadata
   (value (Box AstTestMetadataValue)))
-
-(define ast-test-metadata-none : AstTestMetadata
-  (AstTestMetadata (box AstTestMetadataValue.None)))
-
-(define (ast-test-metadata-none-shared-view) : AstTestMetadata
-  (ast-global-shared-view ast-test-metadata-none))
 
 (define (ast-test-metadata-new
   [ignore-reason : AstTestIgnoreReason]
@@ -6012,7 +5979,7 @@
       (if (or slow (> timeout-ms 0) (> (string.string-length should-fail) 0))
         (AstTestMetadata
           (box (AstTestMetadataValue.Metadata No slow timeout-ms should-fail)))
-        (ast-test-metadata-none-shared-view))]
+        (AstTestMetadata (box AstTestMetadataValue.None)))]
     [(Some reason)
       (AstTestMetadata
         (box
@@ -6026,9 +5993,11 @@
   [metadata : (& metadata AstTestMetadata)]) : AstTestIgnoreReason
   (match (& (__tl-box-place metadata.value))
     [(None) No]
-    ;; A shallow view: the reason's text stays owned by the metadata row.
     [(Metadata reason _ _ _)
-      (owned_view.compiler-owned-reference-shared-view reason)]))
+      ;; Copy the borrowed text so the returned reason owns its storage.
+      (match reason
+        [(No) No]
+        [(Some text) (Some (string.copy text))])]))
 
 (define (ast-test-metadata-slow? [metadata : (& metadata AstTestMetadata)]) : bool
   (match (__tl-box-place metadata.value)
@@ -6323,7 +6292,8 @@
 
 (define (clone-ast-test-metadata [metadata : (& AstTestMetadata)]) : AstTestMetadata
   (match (& (__tl-box-place metadata.value))
-    [(AstTestMetadataValue.None) (ast-test-metadata-none-shared-view)]
+    [(AstTestMetadataValue.None)
+      (AstTestMetadata (box AstTestMetadataValue.None))]
     [(AstTestMetadataValue.Metadata ignore-reason slow timeout-ms should-fail)
       (AstTestMetadata
         (box
@@ -7033,7 +7003,9 @@
     [out : AstFieldDefList (ast-field-def-list-with-capacity (+ 1 rest.len))]
     (ast-field-def-list-push
       (&mut out)
-      (owned_view.compiler-owned-reference-shared-view head))
+      (match head
+        [(AstFieldDef.Def name ty cleanup opaque?)
+          (AstFieldDef.Def name ty cleanup opaque?)]))
     (ast-field-def-list-append-from (&mut out) rest 0)
     out))
 
@@ -7463,9 +7435,7 @@
   (let
     [out : AstVariantDefList
       (ast-variant-def-list-with-capacity (+ 1 rest.len))]
-    (ast-variant-def-list-push
-      (&mut out)
-      (owned_view.compiler-owned-reference-shared-view head))
+    (ast-variant-def-list-push (&mut out) (clone-ast-variant-def head))
     (ast-variant-def-list-append-from (&mut out) rest 0)
     out))
 
@@ -7502,9 +7472,7 @@
 (define (ast-pattern-cons [head : (& AstPattern)] [rest : (& AstPatternList)]) : AstPatternList
   (let
     [out : AstPatternList (ast-pattern-list-with-capacity (+ 1 rest.len))]
-    (ast-pattern-list-push
-      (&mut out)
-      (owned_view.compiler-owned-reference-shared-view head))
+    (ast-pattern-list-push (&mut out) (clone-ast-pattern head))
     (ast-pattern-list-append-from (&mut out) rest 0)
     out))
 
@@ -7623,9 +7591,7 @@
   [rest : (& AstMatchArmList)]) : AstMatchArmList
   (let
     [out : AstMatchArmList (ast-match-arm-list-with-capacity (+ 1 rest.len))]
-    (ast-match-arm-list-push
-      (&mut out)
-      (owned_view.compiler-owned-reference-shared-view head))
+    (ast-match-arm-list-push (&mut out) (clone-ast-match-arm head))
     (ast-match-arm-list-append-from (&mut out) rest 0)
     out))
 
@@ -11070,7 +11036,7 @@
   (DefDispatch (ast-decl-meta-runtime-with-aggregate-markers 0) name variants))
 
 (define (ast-decl-test-id [name : i64] [body : i64] [span : AstSourceSpan]) : AstDecl
-  (Test name body (ast-test-metadata-none-shared-view) span))
+  (Test name body (AstTestMetadata (box AstTestMetadataValue.None)) span))
 
 (define (ast-decl-test-metadata-id
   [name : i64]
@@ -11134,27 +11100,30 @@
   (not (= (bit-and (ast-decl-aggregate-markers decl) 2) 0)))
 
 (define (ast-decl-with-meta [meta : AstDeclMeta] [inner : AstDecl]) : AstDecl
-  (let
-    [fallback : AstDecl (ast-global-shared-view inner)]
-    (match inner
-      [(Def _ name maybe-ty value) (Def meta name maybe-ty value)]
-      [(DefFn _ name params ret body fn-meta)
-        (DefFn meta name params ret body fn-meta)]
-      [(DefMacro _ name params ret body) (DefMacro meta name params ret body)]
-      [(Extern _ name kind extern-meta ty)
-        (Extern meta name kind extern-meta ty)]
-      [(DefEnum _ name cleanup variants) (DefEnum meta name cleanup variants)]
-      [(DefEnumLifetimes _ name lifetimes cleanup variants)
-        (DefEnumLifetimes meta name lifetimes cleanup variants)]
-      [(DefStruct _ name repr cleanup fields)
-        (DefStruct meta name repr cleanup fields)]
-      [(DefStructLifetimes _ name lifetimes repr cleanup fields)
-        (DefStructLifetimes meta name lifetimes repr cleanup fields)]
-      [(DefDispatch _ name variants) (DefDispatch meta name variants)]
-      [(Import _ spec) (Import meta spec)]
-      [(Unsafe inner-box)
-        (Unsafe (box (ast-decl-with-meta meta (deref inner-box))))]
-      [_ fallback])))
+  (match inner
+    [(Def _ name maybe-ty value) (Def meta name maybe-ty value)]
+    [(DefFn _ name params ret body fn-meta)
+      (DefFn meta name params ret body fn-meta)]
+    [(DefMacro _ name params ret body) (DefMacro meta name params ret body)]
+    [(Extern _ name kind extern-meta ty) (Extern meta name kind extern-meta ty)]
+    [(DefEnum _ name cleanup variants) (DefEnum meta name cleanup variants)]
+    [(DefEnumLifetimes _ name lifetimes cleanup variants)
+      (DefEnumLifetimes meta name lifetimes cleanup variants)]
+    [(DefStruct _ name repr cleanup fields)
+      (DefStruct meta name repr cleanup fields)]
+    [(DefStructLifetimes _ name lifetimes repr cleanup fields)
+      (DefStructLifetimes meta name lifetimes repr cleanup fields)]
+    [(DefDispatch _ name variants) (DefDispatch meta name variants)]
+    [(Import _ spec) (Import meta spec)]
+    [(Unsafe inner-box)
+      (Unsafe (box (ast-decl-with-meta meta (deref inner-box))))]
+    [(Module name) (Module name)]
+    [(ModuleBody name body) (ModuleBody name body)]
+    [(IncludeStr name path) (IncludeStr name path)]
+    [(IncludeStrComptime name path) (IncludeStrComptime name path)]
+    [(IncludeStrLzss name path) (IncludeStrLzss name path)]
+    [(IncludeBin name path) (IncludeBin name path)]
+    [(Test name body metadata span) (Test name body metadata span)]))
 
 (define (ast-decl-comptime-decl [inner : AstDecl]) : AstDecl
   (ast-decl-with-meta
@@ -11399,11 +11368,9 @@
     (let
       [new-offset : i64 (- rest.offset 1)]
       (set! (array-ref rest.slots new-offset) head)
-      (ast-decl-path-list-set-owner-and-provenance-id-at-physical-index!
-        (ast-global-shared-view rest.owner-ids)
-        (array-length rest.slots)
-        new-offset
-        owner-id
+      (set! (array-ref rest.owner-ids new-offset) owner-id)
+      (set!
+        (array-ref rest.owner-ids (+ (array-length rest.slots) new-offset))
         provenance-id)
       (AstDeclPathList rest.slots rest.owner-ids new-offset (+ rest.len 1) true))
     (let
@@ -11951,8 +11918,8 @@
       unit)
     id))
 
-(define (ast-compaction-copy-string [text : String]) : String
-  (string.copy (& text)))
+(define (ast-compaction-copy-string [text : (& text str)]) : String
+  (string.copy text))
 
 (define (ast-lifetime-list-copy [items : (& AstLifetimeList)]) : AstLifetimeList
   (let
@@ -12045,8 +12012,20 @@
 
 (define (ast-compaction-remap-param-list
   [remap : (& remap AstProgramCompactionRemap)]
-  [params : AstParamList]) : AstParamList
-  (ast-param-list-map params ast-compaction-remap-type remap))
+  [params : (& params AstParamList)]) : AstParamList
+  (let
+    [out : AstParamList
+      (ast-param-list-with-capacity (ast-param-list-len params))]
+    (for [index (iterator.range 0 (ast-param-list-len params))]
+      (match (ast-param-list-get params index (ast-param-fallback))
+        [(AstParam.Param name ty is-comptime)
+          (ast-param-list-push
+            (&mut out)
+            (AstParam.Param
+              name
+              (ast-compaction-remap-type remap ty)
+              is-comptime))]))
+    out))
 
 (define (ast-compaction-remap-macro-param
   [remap : (& remap AstProgramCompactionRemap)]
@@ -12180,7 +12159,7 @@
         (box (ast-imported-spmd-callable-list-clone (& (deref callables)))))]
     [(Inline params ret body-id)
       (Inline
-        (ast-compaction-remap-param-list remap (clone-ast-param-list params))
+        (ast-compaction-remap-param-list remap params)
         (ast-compaction-remap-type remap ret)
         (ast-compaction-remap-expr-id remap body-id))]))
 
@@ -12278,19 +12257,19 @@
 
 (define (ast-compaction-remap-import-kind
   [remap : (& remap AstProgramCompactionRemap)]
-  [kind : AstImportKind]) : AstImportKind
+  [kind : (& kind AstImportKind)]) : AstImportKind
   (match kind
     [(Module) Module]
     [(ModuleAll) ModuleAll]
     [(ModuleItem item) (ModuleItem item)]
     [(Macro info)
       (ast-import-kind-macro
-        (ast-compaction-remap-expr-id remap (deref info).call)
-        (clone-ast-maybe-module-name (& (deref info).context)))]
+        (ast-compaction-remap-expr-id remap info.call)
+        (clone-ast-maybe-module-name (& info.context)))]
     [(MacroDecls info)
       (ast-import-kind-macro-decls
-        (ast-compaction-remap-expr-id remap (deref info).call)
-        (clone-ast-maybe-module-name (& (deref info).context)))]))
+        (ast-compaction-remap-expr-id remap info.call)
+        (clone-ast-maybe-module-name (& info.context)))]))
 
 (define (ast-compaction-remap-maybe-import-alias [alias : AstMaybeImportAlias]) : AstMaybeImportAlias
   (match alias
@@ -12299,7 +12278,7 @@
 
 (define (ast-compaction-remap-import-spec
   [remap : (& remap AstProgramCompactionRemap)]
-  [spec : AstImportSpec]) : AstImportSpec
+  [spec : (& spec AstImportSpec)]) : AstImportSpec
   (match spec
     [(Spec kind path module-name alias span)
       (Spec
@@ -12307,7 +12286,7 @@
         (ast-compaction-copy-string path)
         (clone-ast-maybe-module-name (& module-name))
         (ast-compaction-remap-maybe-import-alias alias)
-        (box (__tl-box-place span)))]))
+        (box (clone-ast-source-span span)))]))
 
 (define (ast-compaction-remap-dispatch-variant [variant : AstDispatchVariant]) : AstDispatchVariant
   (match variant
@@ -12496,9 +12475,7 @@
               [new-expr : AstExpr
                 (ast-compaction-remap-expr
                   remap
-                  (ast-expr-segment-bases-shared-view
-                    remap.source-expr-bases
-                    id))]
+                  (ast-expr-segment-bases-get remap.source-expr-bases id))]
               [new-id : i64
                 (ast-compaction-remap-dest-expr-push remap new-expr)]
               (unsafe
@@ -12556,9 +12533,10 @@
             (ast-compaction-remap-generated-meta remap (& generated))
             markers)))]))
 
-(define (ast-compaction-remap-test-metadata [metadata : AstTestMetadata]) : AstTestMetadata
-  (match (__tl-box-place metadata.value)
-    [(None) (ast-test-metadata-none-shared-view)]
+(define (ast-compaction-remap-test-metadata
+  [metadata : (& metadata AstTestMetadata)]) : AstTestMetadata
+  (match (& (__tl-box-place metadata.value))
+    [(None) (AstTestMetadata (box AstTestMetadataValue.None))]
     [(Metadata ignore-reason slow timeout-ms should-fail)
       (AstTestMetadata
         (box
@@ -12573,71 +12551,69 @@
 (define (ast-compaction-remap-decl
   [remap : (& remap AstProgramCompactionRemap)]
   [decl : (& AstDecl)]) : AstDecl
-  (match (owned_view.compiler-owned-reference-shared-view decl)
+  (match decl
     [(Module name) (Module name)]
     [(ModuleBody name body)
-      (ModuleBody
-        name
-        (box (ast-compaction-remap-decl-list remap (deref body))))]
+      (ModuleBody name (box (ast-compaction-remap-decl-list remap body)))]
     [(Def decl-meta name maybe-ty value)
       (Def
-        (ast-compaction-remap-decl-meta remap (& decl-meta))
+        (ast-compaction-remap-decl-meta remap decl-meta)
         name
         (ast-compaction-remap-maybe-type remap maybe-ty)
         (ast-compaction-remap-expr-id remap value))]
     [(DefFn decl-meta name params ret body metadata)
       (DefFn
-        (ast-compaction-remap-decl-meta remap (& decl-meta))
+        (ast-compaction-remap-decl-meta remap decl-meta)
         name
         (ast-compaction-remap-param-list remap params)
         (ast-compaction-remap-type remap ret)
         (ast-compaction-remap-expr-id remap body)
-        (ast-fn-metadata-clone (& metadata)))]
+        (ast-fn-metadata-clone metadata))]
     [(DefMacro decl-meta name params ret body)
       (DefMacro
-        (ast-compaction-remap-decl-meta remap (& decl-meta))
+        (ast-compaction-remap-decl-meta remap decl-meta)
         name
-        (ast-compaction-remap-macro-param-list remap (& params))
+        (ast-compaction-remap-macro-param-list remap params)
         (ast-compaction-remap-type remap ret)
         (ast-compaction-remap-expr-id remap body))]
     [(Extern decl-meta name kind metadata ty)
       (Extern
-        (ast-compaction-remap-decl-meta remap (& decl-meta))
+        (ast-compaction-remap-decl-meta remap decl-meta)
         name
         kind
-        (box (ast-compaction-remap-extern-metadata remap (& (deref metadata))))
+        (box (ast-compaction-remap-extern-metadata remap metadata))
         (ast-compaction-remap-type remap ty))]
     [(DefEnum decl-meta name cleanup variants)
       (DefEnum
-        (ast-compaction-remap-decl-meta remap (& decl-meta))
+        (ast-compaction-remap-decl-meta remap decl-meta)
         name
         (ast-compaction-remap-enum-cleanup cleanup)
-        (ast-compaction-remap-variant-def-list remap (& variants)))]
+        (ast-compaction-remap-variant-def-list remap variants))]
     [(DefEnumLifetimes decl-meta name lifetimes cleanup variants)
       (DefEnumLifetimes
-        (ast-compaction-remap-decl-meta remap (& decl-meta))
+        (ast-compaction-remap-decl-meta remap decl-meta)
         name
-        (ast-lifetime-list-copy (& lifetimes))
+        (ast-lifetime-list-copy lifetimes)
         (ast-compaction-remap-enum-cleanup cleanup)
-        (ast-compaction-remap-variant-def-list remap (& variants)))]
+        (ast-compaction-remap-variant-def-list remap variants))]
     [(DefStruct decl-meta name repr cleanup fields)
       (DefStruct
-        (ast-compaction-remap-decl-meta remap (& decl-meta))
+        (ast-compaction-remap-decl-meta remap decl-meta)
         name
-        (ast-struct-repr-copy (& repr))
+        (ast-struct-repr-copy repr)
         (ast-compaction-remap-struct-cleanup cleanup)
-        (ast-compaction-remap-field-def-list remap (& fields)))]
+        (ast-compaction-remap-field-def-list remap fields))]
     [(DefStructLifetimes decl-meta name lifetimes repr cleanup fields)
       (DefStructLifetimes
-        (ast-compaction-remap-decl-meta remap (& decl-meta))
+        (ast-compaction-remap-decl-meta remap decl-meta)
         name
-        (ast-lifetime-list-copy (& lifetimes))
-        (ast-struct-repr-copy (& repr))
+        (ast-lifetime-list-copy lifetimes)
+        (ast-struct-repr-copy repr)
         (ast-compaction-remap-struct-cleanup cleanup)
-        (ast-compaction-remap-field-def-list remap (& fields)))]
+        (ast-compaction-remap-field-def-list remap fields))]
     [(Import decl-meta spec)
       (Import
-        (ast-compaction-remap-decl-meta remap (& decl-meta))
+        (ast-compaction-remap-decl-meta remap decl-meta)
         (ast-compaction-remap-import-spec remap spec))]
     [(IncludeStr name path) (IncludeStr name (ast-compaction-copy-string path))]
     [(IncludeStrComptime name path)
@@ -12647,17 +12623,16 @@
     [(IncludeBin name path) (IncludeBin name (ast-compaction-copy-string path))]
     [(DefDispatch decl-meta name variants)
       (DefDispatch
-        (ast-compaction-remap-decl-meta remap (& decl-meta))
+        (ast-compaction-remap-decl-meta remap decl-meta)
         name
-        (ast-compaction-remap-dispatch-variant-list (& variants)))]
+        (ast-compaction-remap-dispatch-variant-list variants))]
     [(Test name body metadata span)
       (Test
         name
         (ast-compaction-remap-expr-id remap body)
         (ast-compaction-remap-test-metadata metadata)
         span)]
-    [(Unsafe inner)
-      (Unsafe (box (ast-compaction-remap-decl remap (& (deref inner)))))]))
+    [(Unsafe inner) (Unsafe (box (ast-compaction-remap-decl remap inner)))]))
 
 (define (ast-parsed-payload-remap
   [pools : AstNodePoolContext]
@@ -12746,29 +12721,28 @@
 
 (define (ast-compaction-remap-decl-list
   [remap : (& remap AstProgramCompactionRemap)]
-  [decls : AstDeclList]) : AstDeclList
+  [decls : (& decls AstDeclList)]) : AstDeclList
   ;; Index cursor rather than `ast-decl-list-step`: every row is handed to
   ;; `ast-compaction-remap-decl` anyway, so the step result's 144 B and its
   ;; extra row copy buy nothing.
   (let
-    [count : i64 (ast-decl-list-len (& decls))]
+    [count : i64 (ast-decl-list-len decls)]
     [decl-offset : i64 decls.offset]
-    [decl-slots : (__tl_dyn-array AstDecl) decls.slots]
     [out : AstDeclList (ast-decl-list-with-capacity count)]
     (for [index (iterator.range 0 count)]
       (ast-decl-list-push
         (&mut out)
         (ast-compaction-remap-decl
           remap
-          (& (array-ref decl-slots (+ decl-offset index))))))
+          (& (array-ref decls.slots (+ decl-offset index))))))
     out))
 
 (define (ast-compaction-remap-program
   [remap : (& remap AstProgramCompactionRemap)]
   [program : (& AstProgram)]) : AstProgram
-  (match (owned_view.compiler-owned-reference-shared-view program)
+  (match program
     [(Program decls)
-      (Program (box (ast-compaction-remap-decl-list remap (deref decls))))]))
+      (Program (box (ast-compaction-remap-decl-list remap decls)))]))
 
 ;: Copy `program` from `source-pools` into a reset `dest-pools`, remapping every
 ;: reachable expression id and recursive type id into dense destination ids.
@@ -13326,7 +13300,7 @@
     ast-type-installed-ids-eq?))
 
 (define (ast-extern-abi-eq? [a : (& AstExternAbi)] [b : (& AstExternAbi)]) : bool
-  (match (owned_view.compiler-owned-reference-shared-view a)
+  (match a
     [(C)
       (match b
         [(C) true]
@@ -13336,7 +13310,7 @@
         [(CVarargsOpen) true]
         [_ false])]
     [(CVarargsTyped aty)
-      (match (owned_view.compiler-owned-reference-shared-view b)
+      (match b
         [(CVarargsTyped bty) (ast-type-eq? aty bty)]
         [_ false])]
     [(TypeLisp)

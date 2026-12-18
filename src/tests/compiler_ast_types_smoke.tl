@@ -6,7 +6,6 @@
 (import compiler_builtin_ids as cbi)
 (import compiler_intern as ci)
 (import compiler_intern_state as cis)
-(import compiler_owned_view as owned_view)
 (import stdlib.arena)
 (import stdlib.io)
 (import stdlib.string)
@@ -1163,27 +1162,29 @@
         (Literal (ast.ast-lit-int 7)))]
     [key : String (string.copy "decls:stdlib.clone/Clone(root-a root-b)")]
     [twin : String (string.copy "decls:stdlib.clone/Clone(root-a root-b)")]
+    [third-source : String
+      (string.copy "decls:stdlib.clone/Clone(root-a root-b)")]
     [program : ast.AstProgram
       (ast.ast-program
         (ast.ast-decl-cons
           (&
             (compiler-ast-generated-key-decl
               "clone-a"
-              (owned_view.compiler-owned-shared-view key)
+              "decls:stdlib.clone/Clone(root-a root-b)"
               body))
           (&
             (ast.ast-decl-cons
               (&
                 (compiler-ast-generated-key-decl
                   "clone-b"
-                  (owned_view.compiler-owned-shared-view key)
+                  "decls:stdlib.clone/Clone(root-a root-b)"
                   body))
               (&
                 (ast.ast-decl-cons
                   (&
                     (compiler-ast-generated-key-decl
                       "clone-c"
-                      (owned_view.compiler-owned-shared-view twin)
+                      third-source
                       body))
                   (& (ast.ast-decl-list-new))))))))]
     (match (ast.ast-program-compact-with-pools
