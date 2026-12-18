@@ -9046,7 +9046,7 @@
 
 (define (compiler-lower-make-array-uninit-shape-ok?) : bool
   (and
-    (= (comptime (size-of (type ast.AstExpr))) 40)
+    (= (comptime (size-of (type ast.AstExpr))) 32)
     (= (comptime (size-of (type ir.CompilerIrInstr))) 64)
     (match (lower.lower-compiler-source
       (compiler-lower-make-array-uninit-source))
