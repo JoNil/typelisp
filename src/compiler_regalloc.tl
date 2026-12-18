@@ -949,9 +949,14 @@
   [items : (& CompilerRegIntervalSeq)]
   [item : CompilerRegInterval]) : CompilerRegIntervalSeq
   (let
-    [out : CompilerRegIntervalSeq (clone-compiler-reg-interval-seq items)]
-    (compiler-reg-interval-seq-append! (&mut out) item)
-    out))
+    [len : i64 items.len]
+    [slots : (__tl_dyn-array CompilerRegIntervalPacked)
+      (unsafe
+        (__tl_make-array-uninit CompilerRegIntervalPacked (+ len 1)))]
+    (for [index (iterator.range 0 len)]
+      (set! (array-ref slots index) (array-ref items.slots index)))
+    (set! (array-ref slots len) (compiler-reg-interval-pack item))
+    (CompilerRegIntervalSeq slots (+ len 1))))
 
 (define (compiler-reg-interval-seq-append-all
   [items : CompilerRegIntervalSeq]
@@ -3275,11 +3280,9 @@
               (compiler-reg-interval-one-slot one-slab var packed)
               (__tl_make-array packed))]
           (set! (array-ref segments var) (CompilerRegIntervalSeq slots 1)))
-        (set!
-          (array-ref segments var)
-          (compiler-reg-interval-seq-append
-            existing
-            (CompilerRegInterval var s e))))
+        (compiler-reg-interval-seq-append!
+          (&mut (array-ref segments var))
+          (CompilerRegInterval var s e)))
       (set! (array-ref starts var) -1)
       (set! (array-ref ends var) -1)
       unit)))
@@ -7342,7 +7345,7 @@
       (let
         [count : i64 nest.count]
         [depths : (__tl_dyn-array i64) (__tl_make-array i64 count)]
-        [_d : unit (compiler-reg-loop-nest-depths! nest (&mut depths))]
+        [_d : unit (compiler-reg-loop-nest-depths! (&mut nest) (&mut depths))]
         [points : (__tl_dyn-array i64) (compiler-reg-block-start-points blocks)]
         [loop-used : live.CompilerLiveI64Set (live.compiler-live-set-empty)]
         [uses : ir.CompilerIrIdList (ir.compiler-ir-id-list-new)]
@@ -10053,13 +10056,13 @@
                 [depths : (__tl_dyn-array i64)
                   (__tl_make-array i64 block-count)]
                 [_depths : unit
-                  (compiler-reg-loop-nest-depths! (& nest) (&mut depths))]
+                  (compiler-reg-loop-nest-depths! (&mut nest) (&mut depths))]
                 [best : (__tl_dyn-array i64) (__tl_make-array i64 block-count)]
                 [best-depth : (__tl_dyn-array i64)
                   (__tl_make-array i64 block-count)]
                 [stamp-gen : i64
                   (compiler-reg-call-hole-innermost-headers!
-                    (& nest)
+                    (&mut nest)
                     (& depths)
                     (&mut best)
                     best-depth
@@ -10092,7 +10095,7 @@
                       [header : i64 (array-ref nest.headers hi)]
                       [total : i64
                         (compiler-reg-loop-nest-header-members!
-                          (& nest)
+                          nest
                           header
                           (+ stamp-gen (+ hi 1)))]
                       [has-call? : bool (array-ref block-has-call header)]
@@ -12539,7 +12542,7 @@
 ;; bumps them from `members` rather than rescanning the whole function, so the
 ;; cost is the size of the loop, not the size of the function.
 (define (compiler-reg-loop-nest-walk-preds!
-  [nest : (& nest CompilerRegLoopNest)]
+  [nest : (&mut nest CompilerRegLoopNest)]
   [generation : i64]
   [top : i64]
   [count : i64]) : i64
@@ -12558,10 +12561,10 @@
             [source : i64 (array-ref nest.pred-sources edge)]
             (unless
               (= (array-ref nest.stamp source) generation)
-              (owned_view.compiler-owned-cell-set! nest.stamp source generation)
-              (owned_view.compiler-owned-cell-set! nest.work head source)
+              (set! (array-ref nest.stamp source) generation)
+              (set! (array-ref nest.work head) source)
               (+= head 1)
-              (owned_view.compiler-owned-cell-set! nest.members total source)
+              (set! (array-ref nest.members total) source)
               (+= total 1))))))
     total))
 
@@ -12756,31 +12759,38 @@
 ;; Stamps `header` and every member with `generation`, lists the members in
 ;; `nest.members` -- the header itself excluded, the caller already has it --
 ;; and returns how many there are.
-(define (compiler-reg-loop-nest-header-members!
-  [nest : (& nest CompilerRegLoopNest)]
+(define (compiler-reg-loop-nest-header-members-borrowed!
+  [nest : (&mut nest CompilerRegLoopNest)]
   [header : i64]
   [generation : i64]) : i64
   (let
-    [back-source : (__tl_dyn-array i64) nest.back-source]
-    [back-target : (__tl_dyn-array i64) nest.back-target]
-    [stamp : (__tl_dyn-array i64) nest.stamp]
     [found : i64 nest.back-count]
     [top : i64 0]
     [total : i64 0]
-    (owned_view.compiler-owned-cell-set! nest.stamp header generation)
+    (set! (array-ref nest.stamp header) generation)
     (for [scan (iterator.range 0 found)]
-      (if (= (array-ref back-target scan) header)
+      (if (= (array-ref nest.back-target scan) header)
         (let
-          [latch : i64 (array-ref back-source scan)]
+          [latch : i64 (array-ref nest.back-source scan)]
           (unless
-            (= (array-ref stamp latch) generation)
-            (owned_view.compiler-owned-cell-set! nest.stamp latch generation)
-            (owned_view.compiler-owned-cell-set! nest.work top latch)
+            (= (array-ref nest.stamp latch) generation)
+            (set! (array-ref nest.stamp latch) generation)
+            (set! (array-ref nest.work top) latch)
             (+= top 1)
-            (owned_view.compiler-owned-cell-set! nest.members total latch)
+            (set! (array-ref nest.members total) latch)
             (+= total 1)))
         unit))
     (compiler-reg-loop-nest-walk-preds! nest generation top total)))
+
+;; Place-taking wrapper: reborrows `nest` mutably for the call.
+(defmacro (compiler-reg-loop-nest-header-members!
+  [nest : Expr]
+  [header : Expr]
+  [generation : Expr]) : i64
+  `(compiler-reg-loop-nest-header-members-borrowed!
+    (&mut ,nest)
+    ,header
+    ,generation))
 
 ;; Is `block` in the set the last `header-members!` call stamped under
 ;; `generation`? One array read, so a consumer can afford to ask it per edge.
@@ -12853,11 +12863,10 @@
 ;; the answer -- a block lands on min(cap, how many loops contain it) whichever
 ;; loop charged it first.
 (define (compiler-reg-loop-nest-depths!
-  [nest : (& nest CompilerRegLoopNest)]
+  [nest : (&mut nest CompilerRegLoopNest)]
   [depths : (&mut depths (__tl_dyn-array i64))]) : unit
   (let
     [cap : i64 (compiler-reg-loop-depth-max)]
-    [members : (__tl_dyn-array i64) nest.members]
     [headers : i64 nest.header-count]
     [generation : i64 0]
     (for [index (iterator.range 0 headers)]
@@ -12873,7 +12882,7 @@
           unit)
         (for [member (iterator.range 0 total)]
           (let
-            [block : i64 (array-ref members member)]
+            [block : i64 (array-ref nest.members member)]
             (if (< (array-ref depths block) cap)
               (set! (array-ref depths block) (+ (array-ref depths block) 1))
               unit)))))))
@@ -12890,7 +12899,7 @@
       (begin
         (let
           [nest (compiler-reg-loop-nest-build-seq seq)]
-          (compiler-reg-loop-nest-depths! nest (&mut depths)))
+          (compiler-reg-loop-nest-depths! (&mut nest) (&mut depths)))
         depths))))
 
 ;; --- FREQ-1: block weights = the depth ladder times a static path share --
@@ -13094,12 +13103,11 @@
 ;; Read off the nest's member lists: a block inside several loops takes the
 ;; deepest header's.
 (define (compiler-reg-block-frequency-inner-headers!
-  [nest : (& nest CompilerRegLoopNest)]
+  [nest : (&mut nest CompilerRegLoopNest)]
   [depths : (& depths (__tl_dyn-array i64))]
   [inner-header : (&mut inner-header (__tl_dyn-array i64))]) : unit
   (let
     [count : i64 (array-length inner-header)]
-    [members (& nest.members)]
     [headers : i64 nest.header-count]
     ;; `compiler-reg-loop-nest-depths!` already stamped this nest with
     ;; generations 1..headers; restarting there would find every latch
@@ -13118,7 +13126,7 @@
         (set! (array-ref inner-header header) header)
         (for [member (iterator.range 0 total)]
           (let
-            [block : i64 (array-ref members member)]
+            [block : i64 (array-ref nest.members member)]
             [current : i64 (array-ref inner-header block)]
             (if (or
               (< current 0)
@@ -13246,10 +13254,11 @@
         [depths : (__tl_dyn-array i64) (__tl_make-array i64 count)]
         [inner-header : (__tl_dyn-array i64) (__tl_make-array i64 count)]
         [nest : CompilerRegLoopNest (compiler-reg-loop-nest-build-seq seq)]
-        [_depths : unit (compiler-reg-loop-nest-depths! nest (&mut depths))]
+        [_depths : unit
+          (compiler-reg-loop-nest-depths! (&mut nest) (&mut depths))]
         [_inner : unit
           (compiler-reg-block-frequency-inner-headers!
-            (& nest)
+            (&mut nest)
             depths
             (&mut inner-header))]
         [succ-offsets : (__tl_dyn-array i64)
@@ -16235,7 +16244,7 @@
       h)))
 
 (define (compiler-reg-call-hole-innermost-headers!
-  [nest : (& nest CompilerRegLoopNest)]
+  [nest : (&mut nest CompilerRegLoopNest)]
   [depths : (& depths (__tl_dyn-array i64))]
   [best : (&mut best (__tl_dyn-array i64))]
   [bd : (__tl_dyn-array i64)]
@@ -16265,7 +16274,7 @@
 (define (reg-ch-loop-arm-weights!
   [tsb : i64]
   [seq : (& seq ir.CompilerIrBlockSeq)]
-  [nest : CompilerRegLoopNest]
+  [nest : (&mut nest CompilerRegLoopNest)]
   [depths : (& depths (__tl_dyn-array i64))]
   [cfg : (& cfg CompilerRegCallHoleCfg)]
   [visited : (__tl_dyn-array i64)]
@@ -16278,7 +16287,7 @@
     [best : (__tl_dyn-array i64) (__tl_make-array i64 n)]
     [sgen : i64
       (compiler-reg-call-hole-innermost-headers!
-        (& nest)
+        nest
         depths
         (&mut best)
         (__tl_make-array i64 n)
@@ -16355,7 +16364,7 @@
       [_d : unit
         (unless
           no-loop?
-          (compiler-reg-loop-nest-depths! (& nest) (&mut depths)))]
+          (compiler-reg-loop-nest-depths! (&mut nest) (&mut depths)))]
       [weights : (__tl_dyn-array i64)
         (compiler-reg-call-hole-block-weights depths)]
       [cfg : CompilerRegCallHoleCfg
@@ -16411,7 +16420,7 @@
         (reg-ch-loop-arm-weights!
           tsb
           seq
-          nest
+          (&mut nest)
           (& depths)
           (& cfg)
           visited
@@ -20202,7 +20211,7 @@
 ;; 1 .. headers, and a walk that met its own generation already stamped would
 ;; see no members. The round's generations start above 2 * headers.
 (define (compiler-reg-loop-park-order-headers!
-  [nest : (& nest CompilerRegLoopNest)]
+  [nest : (&mut nest CompilerRegLoopNest)]
   [depths : (& (__tl_dyn-array i64))]
   [order : (&mut order (__tl_dyn-array i64))]
   [used : (__tl_dyn-array bool)]) : i64
@@ -22747,7 +22756,7 @@
   [st : (&mut st CompilerRegLoopOcc)]
   [occ : (&mut occ CompilerRegGreedyOccupancy)]
   [seq : (& seq ir.CompilerIrBlockSeq)]
-  [nest : (& nest CompilerRegLoopNest)]
+  [nest : (&mut nest CompilerRegLoopNest)]
   [lv : (& live.CompilerFunctionLiveness)]
   [prepared : (& prepared CompilerRegPlanPrepared)]
   [interval-index : (& interval-index CompilerRegIntervalIndex)]
@@ -23873,13 +23882,13 @@
                             (and (>= rid 0) (< rid 48))
                             (set! m (bit-or m (reg-lr-reg-bit rid))))))
                       (set! (array-ref pf-mask r) m))))
-                (compiler-reg-loop-nest-depths! (& nest) (&mut depths))
+                (compiler-reg-loop-nest-depths! (&mut nest) (&mut depths))
                 (let
                   [weights : (__tl_dyn-array i64)
                     (compiler-reg-loop-park-block-weights (& depths))]
                   [order-count : i64
                     (compiler-reg-loop-park-order-headers!
-                      (& nest)
+                      (&mut nest)
                       (& depths)
                       (&mut order)
                       used)]
@@ -23971,7 +23980,7 @@
                                     (&mut (deref occ))
                                     (&mut xocc))
                                   (& seq)
-                                  (& nest)
+                                  (&mut nest)
                                   lv
                                   prepared
                                   interval-index

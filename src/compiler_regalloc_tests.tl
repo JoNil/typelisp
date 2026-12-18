@@ -4249,7 +4249,7 @@
           [header : i64 (compiler-reg-loop-park-block-index (& seq) "header")]
           [pre-label : i64 (reg.compiler-reg-loop-park-block-label (& seq) 1)]
           [total : i64
-            (reg.compiler-reg-loop-nest-header-members! (& nest) header 1)]
+            (reg.compiler-reg-loop-nest-header-members! nest header 1)]
           (and
             (=
               (reg.compiler-reg-loop-split-mentions
@@ -4315,10 +4315,10 @@
           [nest : reg.CompilerRegLoopNest
             (reg.compiler-reg-loop-nest-build-seq (& seq))]
           [_depths : unit
-            (reg.compiler-reg-loop-nest-depths! (& nest) (&mut depths))]
+            (reg.compiler-reg-loop-nest-depths! (&mut nest) (&mut depths))]
           [_inner : unit
             (reg.compiler-reg-block-frequency-inner-headers!
-              nest
+              (&mut nest)
               depths
               (&mut inner-header))]
           [outer : i64 (compiler-reg-loop-park-block-index (& seq) "outer")]

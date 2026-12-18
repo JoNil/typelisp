@@ -19614,7 +19614,7 @@
 ;; owns it.
 (define (compiler-backend-placement-loop-info!
   [st : CompilerBackendPlacement]
-  [nest : (& compiler_regalloc.CompilerRegLoopNest)]
+  [nest : (&mut nest compiler_regalloc.CompilerRegLoopNest)]
   [sorted : (&mut sorted (__tl_dyn-array i64))]
   [size : (__tl_dyn-array i64)]
   [header-count : i64]) : unit
@@ -19622,7 +19622,7 @@
     [generation : i64 0]
     (for [i (iterator.range 0 header-count)]
       (let
-        [h : i64 (compiler_regalloc.compiler-reg-loop-nest-header (& nest) i)]
+        [h : i64 (compiler_regalloc.compiler-reg-loop-nest-header nest i)]
         (set! (array-ref sorted i) h)
         (+= generation 1)
         (set!
@@ -20275,7 +20275,7 @@
 ;; would land inside. Its walks stamp the generations above `generation-base`.
 (define (compiler-backend-placement-sink-point
   [st : (&mut st CompilerBackendPlacement)]
-  [nest : (& nest compiler_regalloc.CompilerRegLoopNest)]
+  [nest : (&mut nest compiler_regalloc.CompilerRegLoopNest)]
   [sorted : (& sorted (__tl_dyn-array i64))]
   [header-count : i64]
   [generation-base : i64]
@@ -20436,7 +20436,7 @@
 ;; exits already gone.
 (define (compiler-backend-placement-sink-exits!
   [st : (&mut st CompilerBackendPlacement)]
-  [nest : (& nest compiler_regalloc.CompilerRegLoopNest)]
+  [nest : (&mut nest compiler_regalloc.CompilerRegLoopNest)]
   [sorted : (& sorted (__tl_dyn-array i64))]
   [header-count : i64]
   [generation-base : i64]
@@ -20753,7 +20753,7 @@
 ;; generations above `generation-base`.
 (define (compiler-backend-placement-gather!
   [st : (&mut st CompilerBackendPlacement)]
-  [nest : (& nest compiler_regalloc.CompilerRegLoopNest)]
+  [nest : (&mut nest compiler_regalloc.CompilerRegLoopNest)]
   [header-count : i64]
   [generation-base : i64]
   [pinned : i64]) : unit
@@ -20892,7 +20892,7 @@
 
 (define (compiler-backend-placement-rotate!
   [st : (&mut st CompilerBackendPlacement)]
-  [nest : (& nest compiler_regalloc.CompilerRegLoopNest)]
+  [nest : (&mut nest compiler_regalloc.CompilerRegLoopNest)]
   [seq : (& seq compiler_ir_types.CompilerIrBlockSeq)]
   [sorted : (& sorted (__tl_dyn-array i64))]
   [hc : i64]
@@ -21160,7 +21160,7 @@
 ;; Record loop membership and, when permitted, leave the layout in `st.order`.
 (define (compiler-backend-placement-plan!
   [st : CompilerBackendPlacement]
-  [nest : (& nest compiler_regalloc.CompilerRegLoopNest)]
+  [nest : (&mut nest compiler_regalloc.CompilerRegLoopNest)]
   [header-count : i64]
   [seq : (& seq compiler_ir_types.CompilerIrBlockSeq)]
   [rotate? : bool]
@@ -21390,7 +21390,7 @@
                 (compiler-backend-placement-vars seq))]
             (compiler-backend-placement-plan!
               (be_state.compiler-backend-global-shared-view st)
-              nest
+              (&mut nest)
               header-count
               (& seq)
               (and (= compiler-backend-placement-mode 1) (>= n 3) (= shape 1))

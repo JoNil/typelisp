@@ -9496,7 +9496,7 @@
 
 ;; Rotate the loop headed by `h` (see the block layout note).
 (define (rotate-loop!
-  [nest : (& regalloc.CompilerRegLoopNest)]
+  [nest : (&mut nest regalloc.CompilerRegLoopNest)]
   [seq : (& ir.CompilerIrBlockSeq)]
   [lbls : (& lmap.Map)]
   [order : (&mut (__tl_dyn-array i64))]
@@ -9785,7 +9785,7 @@
           (regalloc.compiler-reg-loop-nest-build-seq seq)]
         (for [k (it.range 0 nest.header-count)]
           (rotate-loop!
-            (& nest)
+            (&mut nest)
             seq
             lbls
             order
