@@ -63,14 +63,14 @@
     (& load.compiler-load-runtime-prelude-path)
     (cfg_env.sym-i64-empty)
     (& roots)
-    (cfg_env.sym-i64-shared-view (& cfgs))
+    cfgs
     pools)
     [(Ok runtime-decls runtime-paths runtime-modules runtime-seen)
       (match (load.compiler-load-core-macro-prelude-with-roots-cfg-with-pools
         (load.compiler-load-session-state-shared-view (& load-state))
         runtime-seen
         (& roots)
-        (cfg_env.sym-i64-shared-view (& cfgs))
+        cfgs
         pools)
         [(Ok macro-decls macro-paths macro-modules macro-seen)
           (Ok
@@ -246,7 +246,7 @@
           job-state
           (owned_view.compiler-owned-shared-view roots)
           ""
-          (cfg_env.sym-i64-shared-view (& cfgs)))
+          cfgs)
           [(Err diag)
             (prelude-surface-facts-error
               "prelude surface expansion failed: "
