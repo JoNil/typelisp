@@ -326,6 +326,53 @@
         ,body
         (ann 0 : i64)))))
 
+(defmacro (twice-r3 [e : Expr]) : Expr
+  `(+ ,e ,e))
+
+(defmacro (splice-r3-cast [body : Expr]) : Expr
+  `(+
+    ,(comptime.expr-let-scope "y" `(ann 255 : i64) `(cast ,body : i64))
+    ,(comptime.expr-let-scope "y" `(ann 255 : u8) `(cast ,body : i64))))
+
+(defmacro (splice-r3-ann [body : Expr]) : Expr
+  `(+
+    ,(comptime.expr-let-scope "y" `(ann 255 : i64) `(ann ,body : i64))
+    ,(comptime.expr-let-scope "y" `(ann 255 : u8) `(ann ,body : i64))))
+
+(defmacro (splice-r3-rev-ann [body : Expr]) : Expr
+  `(+
+    ,(comptime.expr-let-scope "y" `(ann 255 : u8) `(ann ,body : i64))
+    ,(comptime.expr-let-scope "y" `(ann 255 : i64) `(ann ,body : i64))))
+
+(defmacro (splice-r3-shl-ann [body : Expr]) : Expr
+  `(+
+    ,(comptime.expr-let-scope "y" `(ann 4 : i64) `(ann ,body : i64))
+    ,(comptime.expr-let-scope "y" `(ann 4 : u8) `(ann ,body : i64))))
+
+(defmacro (splice-r3-zero-ann [body : Expr]) : Expr
+  `(+
+    ,(comptime.expr-let-scope "y" `(ann 0 : i64) `(ann ,body : i64))
+    ,(comptime.expr-let-scope "y" `(ann 0 : u8) `(ann ,body : i64))))
+
+(defmacro (splice-r3-f32 [body : Expr]) : Expr
+  `(+
+    ,(comptime.expr-let-scope
+      "y"
+      `(ann 16777216.0 : f64)
+      `(cast (ann ,body : f32) : i64))
+    ,(comptime.expr-let-scope
+      "y"
+      `(ann 16777216.0 : f32)
+      `(cast (ann ,body : f32) : i64))))
+
+(defmacro (splice-r3-flt-let [body : Expr]) : Expr
+  `(+
+    ,(comptime.expr-let-scope
+      "y"
+      `(ann 1 : i64)
+      `(cast (ann ,body : f32) : i64))
+    ,(comptime.expr-let-scope "y" `(ann 1 : u8) `(cast (ann ,body : f32) : i64))))
+
 (defmacro (splice-r2-rollback-zero [x : Expr]) : Expr
   `(+
     (cast
@@ -1465,6 +1512,316 @@
       1073741822
       (splice-r2-rollback-zero (shr (bit-not 0) (ann 3 : u8))))))
 
+(define (check-pr-r3-regressions) : i64
+  (+
+    (let
+      [ct (comptime (splice-r3-cast (comptime (+ 1 y))))]
+      [rt (splice-r3-cast (+ 1 y))]
+      (if (and (= ct 256) (= rt 256))
+        0
+        (begin
+          (io.print "r3 spliced (+ 1 y) cast: ct {} rt {}\n" ct rt)
+          1)))
+    (let
+      [ct (comptime (splice-r3-ann (comptime (+ 1 y))))]
+      [rt (splice-r3-cast (+ 1 y))]
+      (if (and (= ct 256) (= rt 256))
+        0
+        (begin
+          (io.print "r3 spliced (+ 1 y) ann: ct {} rt {}\n" ct rt)
+          1)))
+    (let
+      [ct (comptime (splice-r3-rev-ann (comptime (+ 1 y))))]
+      [rt (splice-r3-cast (+ 1 y))]
+      (if (and (= ct 256) (= rt 256))
+        0
+        (begin
+          (io.print "r3 spliced (+ 1 y) rev ann: ct {} rt {}\n" ct rt)
+          1)))
+    (let
+      [ct
+        (comptime
+          (splice-r3-cast
+            (comptime
+              (match 0
+                [0 (+ 1 255)]
+                [_ y]))))]
+      [rt
+        (splice-r3-cast
+          (match 0
+            [0 (+ 1 255)]
+            [_ y]))]
+      (if (and (= ct 256) (= rt 256))
+        0
+        (begin
+          (io.print "r3 spliced match cast: ct {} rt {}\n" ct rt)
+          1)))
+    (let
+      [ct
+        (comptime
+          (splice-r3-ann
+            (comptime
+              (match 0
+                [0 (+ 1 255)]
+                [_ y]))))]
+      [rt
+        (splice-r3-cast
+          (match 0
+            [0 (+ 1 255)]
+            [_ y]))]
+      (if (and (= ct 256) (= rt 256))
+        0
+        (begin
+          (io.print "r3 spliced match ann: ct {} rt {}\n" ct rt)
+          1)))
+    (let
+      [ct
+        (comptime
+          (splice-r3-rev-ann
+            (comptime
+              (match 0
+                [0 (+ 1 255)]
+                [_ y]))))]
+      [rt
+        (splice-r3-cast
+          (match 0
+            [0 (+ 1 255)]
+            [_ y]))]
+      (if (and (= ct 256) (= rt 256))
+        0
+        (begin
+          (io.print "r3 spliced match rev ann: ct {} rt {}\n" ct rt)
+          1)))
+    (let
+      [ct
+        (comptime
+          (splice-r3-ann
+            (comptime
+              (let
+                [z
+                  (if true
+                    1
+                    y)]
+                (+ z 255)))))]
+      [rt
+        (splice-r3-cast
+          (let
+            [z
+              (if true
+                1
+                y)]
+            (+ z 255)))]
+      (if (and (= ct 256) (= rt 256))
+        0
+        (begin
+          (io.print "r3 spliced if let: ct {} rt {}\n" ct rt)
+          1)))
+    (let
+      [ct (comptime (splice-r3-shl-ann (comptime (shl 16 y))))]
+      [rt (splice-r3-shl-ann (shl 16 y))]
+      (if (and (= ct 512) (= rt 512))
+        0
+        (begin
+          (io.print "r3 spliced shl lit: ct {} rt {}\n" ct rt)
+          1)))
+    (let
+      [ct (comptime (splice-r3-shl-ann (comptime (shl (ann 16 : u8) y))))]
+      [rt
+        (+
+          (cast
+            (let
+              [y : i64 4]
+              (shl (ann 16 : u8) y))
+            : i64)
+          (cast
+            (let
+              [y : u8 4]
+              (shl (ann 16 : u8) y))
+            : i64))]
+      (if (and (= ct 0) (= rt 0))
+        0
+        (begin
+          (io.print "r3 spliced shl u8: ct {} rt {}\n" ct rt)
+          1)))
+    (let
+      [ct
+        (comptime
+          (splice-r3-shl-ann
+            (comptime
+              (let
+                [z (shl 16 y)]
+                z))))]
+      [rt
+        (+
+          (cast
+            (let
+              [y : i64 4]
+              [z (shl 16 y)]
+              z)
+            : i64)
+          (cast
+            (let
+              [y : u8 4]
+              [z (shl 16 y)]
+              z)
+            : i64))]
+      (if (and (= ct 256) (= rt 256))
+        0
+        (begin
+          (io.print "r3 spliced shl let: ct {} rt {}\n" ct rt)
+          1)))
+    (let
+      [ct (comptime (splice-r3-zero-ann (comptime (bit-not y))))]
+      [rt
+        (+
+          (cast
+            (let
+              [y : i64 0]
+              (bit-not y))
+            : i64)
+          (cast
+            (let
+              [y : u8 0]
+              (bit-not y))
+            : i64))]
+      (if (and (= ct 254) (= rt 254))
+        0
+        (begin
+          (io.print "r3 spliced bit-not: ct {} rt {}\n" ct rt)
+          1)))
+    (let
+      [ct (comptime (splice-r3-f32 (comptime (+ (+ 0.75 y) 0.75))))]
+      [rt (splice-r3-f32 (cast (+ (+ 0.75 y) 0.75) : f32))]
+      (if (and (= ct 33554434) (= rt 33554434))
+        0
+        (begin
+          (io.print "r3 spliced float f32 ctx: ct {} rt {}\n" ct rt)
+          1)))
+    (let
+      [ct
+        (comptime
+          (splice-r3-flt-let
+            (comptime
+              (let
+                [x 0.75]
+                (if (= y 1)
+                  (+ (+ 16777216.0 x) x)
+                  0.0)))))]
+      [rt
+        (splice-r3-flt-let
+          (cast
+            (let
+              [x 0.75]
+              (if (= y 1)
+                (+ (+ 16777216.0 x) x)
+                0.0))
+            : f32))]
+      (if (and (= ct 33554436) (= rt 33554436))
+        0
+        (begin
+          (io.print "r3 spliced float let f32 ctx: ct {} rt {}\n" ct rt)
+          1)))
+    (let
+      [ct (comptime (twice-r3 (comptime (+ 1 (ann 255 : u8)))))]
+      [rt (twice-r3 (cast (+ 1 (ann 255 : u8)) : i64))]
+      (if (and (= ct 0) (= rt 0))
+        0
+        (begin
+          (io.print "r3 twice non-local nested u8: ct {} rt {}\n" ct rt)
+          1)))
+    (let
+      [ct
+        (comptime
+          (twice-r3
+            (comptime
+              (cast
+                (if true
+                  256
+                  (comptime (ann 1 : u8)))
+                : i64))))]
+      [rt
+        (twice-r3
+          (cast
+            (if true
+              256
+              (comptime (ann 1 : u8)))
+            : i64))]
+      (if (and (= ct 512) (= rt 512))
+        0
+        (begin
+          (io.print "r3 twice nested comptime in if: ct {} rt {}\n" ct rt)
+          1)))
+    (let
+      [ct
+        (comptime
+          (twice-r3
+            (comptime
+              (cast
+                (match 0
+                  [0 256]
+                  [_ (comptime (ann 1 : u8))])
+                : i64))))]
+      [rt
+        (twice-r3
+          (cast
+            (match 0
+              [0 256]
+              [_ (comptime (ann 1 : u8))])
+            : i64))]
+      (if (and (= ct 512) (= rt 512))
+        0
+        (begin
+          (io.print "r3 twice nested comptime in match: ct {} rt {}\n" ct rt)
+          1)))
+    (let
+      [ct (comptime (twice-r3 (comptime (+ 256 (comptime (ann 1 : u8))))))]
+      [rt (twice-r3 (+ 256 (comptime (ann 1 : u8))))]
+      (if (and (= ct 514) (= rt 514))
+        0
+        (begin
+          (io.print "r3 twice nested comptime in add: ct {} rt {}\n" ct rt)
+          1)))
+    (let
+      [ct
+        (comptime
+          (twice-r3
+            (comptime
+              (let
+                [z (comptime (ann 1 : u8))]
+                (+ z 255)))))]
+      [rt
+        (twice-r3
+          (let
+            [z (comptime (ann 1 : u8))]
+            (+ z 255)))]
+      (if (and (= ct 512) (= rt 512))
+        0
+        (begin
+          (io.print "r3 twice nested comptime in let: ct {} rt {}\n" ct rt)
+          1)))
+    (let
+      [ct
+        (comptime
+          (twice-r3
+            (comptime
+              (cast
+                (if true
+                  16777217.0
+                  (comptime (ann 1.0 : f32)))
+                : i64))))]
+      [rt
+        (twice-r3
+          (cast
+            (if true
+              16777217.0
+              (comptime (ann 1.0 : f32)))
+            : i64))]
+      (if (and (= ct 33554432) (= rt 33554432))
+        0
+        (begin
+          (io.print "r3 twice nested f32 comptime in if: ct {} rt {}\n" ct rt)
+          1)))))
+
 (define (main) : i64
   (let
     [direct-11846-a : i64
@@ -1742,6 +2099,10 @@
         (agree
           "nested body that fails its check"
           75000000000
+          (shr (comptime (* (ann 1500000000 : i64) (ann 100 : u16))) 1))
+        (agree
+          "nested body that fails its check (narrow rhs)"
+          11776
           (shr (comptime (* 1500000000 (ann 100 : u16))) 1))
         (agree "splice i64 then u8" 254 (splice-wide-narrow (bit-not 0)))
         (agree "splice u8 then i64" 254 (splice-narrow-wide (bit-not 0)))
@@ -1824,6 +2185,7 @@
         (check-r2-and-audit-regressions)
         (check-pr-r1-regressions)
         (check-pr-r2-regressions)
+        (check-pr-r3-regressions)
         (let
           [a (make-array i64 (comptime (+ 2 (shr (bit-not 0) (ann 3 : u8)))))]
           [b (make-array i64 (+ 2 (shr (bit-not 0) (ann 3 : u8))))]
