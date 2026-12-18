@@ -71,6 +71,21 @@
       2
       0)))
 
+(defmacro (splice-let-int [body : Expr]) : Expr
+  `(+
+    (cast ,(comptime.expr-let-scope "x" `(ann 1 : u8) body) : i64)
+    (cast ,(comptime.expr-let-scope "x" `(ann 1000 : i64) body) : i64)))
+
+(defmacro (splice-let-int-rev [body : Expr]) : Expr
+  `(+
+    (cast ,(comptime.expr-let-scope "x" `(ann 1000 : i64) body) : i64)
+    (cast ,(comptime.expr-let-scope "x" `(ann 1 : u8) body) : i64)))
+
+(defmacro (splice-let-float [body : Expr]) : Expr
+  `(+
+    (cast ,(comptime.expr-let-scope "x" `(ann 0.0 : f32) body) : i64)
+    (cast ,(comptime.expr-let-scope "x" `(ann 0.0 : f64) body) : i64)))
+
 (defmacro (splice-cmp [x : Expr]) : Expr
   `(+
     (if (= (ann -1 : i64) ,x)
@@ -754,6 +769,158 @@
       256
       (+ (comptime (ann 255 : u8)) 1))))
 
+(define (check-pr-r1-regressions) : i64
+  (+
+    (agree
+      "checked float if f32"
+      16777216
+      (if true
+        16777217.0
+        (ann 0.0 : f32)))
+    (agree
+      "checked float match f32"
+      16777216
+      (match 0
+        [0 (+ 16777216.0 1.0)]
+        [_ (ann 0.0 : f32)]))
+    (let
+      [ct-x
+        (comptime
+          (if true
+            16777217.0
+            (ann 0.0 : f32)))]
+      [rt-x
+        (if true
+          16777217.0
+          (ann 0.0 : f32))]
+      [ct (cast ct-x : i64)]
+      [rt (cast rt-x : i64)]
+      (if (and (= ct 16777216) (= rt 16777216))
+        0
+        (begin
+          (io.print
+            "checked float let unannotated f32: comptime {} run {}\n"
+            ct
+            rt)
+          1)))
+    (let
+      [ct
+        (comptime
+          (=
+            (if true
+              16777217.0
+              (ann 0.0 : f32))
+            (ann 16777216.0 : f32)))]
+      [rt
+        (=
+          (if true
+            16777217.0
+            (ann 0.0 : f32))
+          (ann 16777216.0 : f32))]
+      (if (and ct rt)
+        0
+        (begin
+          (io.print "checked float eq f32 mismatch\n")
+          1)))
+    (agree
+      "macro spliced float add f64 and f32"
+      33554433
+      (twice-ann-float (+ 16777216.0 1.0)))
+    (agree
+      "macro spliced float if f64 and f32"
+      33554433
+      (twice-ann-float
+        (if true
+          16777217.0
+          0.0)))
+    (agree
+      "macro spliced float neg f64 and f32"
+      -33554433
+      (twice-ann-float (neg 16777217.0)))
+    (agree
+      "macro spliced float no-expected and f32"
+      33554433
+      (twice-no-f32 (+ 16777216.0 1.0)))
+    (agree
+      "macro spliced float let-scope if"
+      33554433
+      (splice-let-float
+        (if true
+          16777217.0
+          x)))
+    (agree
+      "macro spliced float let-scope match"
+      33554433
+      (splice-let-float
+        (match 0
+          [0 (+ 16777216.0 1.0)]
+          [_ x])))
+    (let
+      [ct
+        (comptime
+          (splice-let-float
+            (comptime
+              (if true
+                16777217.0
+                x))))]
+      [rt
+        (splice-let-float
+          (if true
+            16777217.0
+            x))]
+      (if (and (= ct 33554433) (= rt 33554433))
+        0
+        (begin
+          (io.print
+            "nested comptime let-scope float: comptime {} run {}\n"
+            ct
+            rt)
+          1)))
+    (let
+      [ct (comptime (splice-let-int (comptime (+ x 0))))]
+      [rt (splice-let-int (+ x 0))]
+      (if (and (= ct 1001) (= rt 1001))
+        0
+        (begin
+          (io.print
+            "nested comptime let-scope u8/i64: comptime {} run {}\n"
+            ct
+            rt)
+          1)))
+    (let
+      [ct (comptime (splice-let-int-rev (comptime (+ x 0))))]
+      [rt (splice-let-int-rev (+ x 0))]
+      (if (and (= ct 1001) (= rt 1001))
+        0
+        (begin
+          (io.print
+            "nested comptime let-scope i64/u8: comptime {} run {}\n"
+            ct
+            rt)
+          1)))
+    (agree
+      "inferred f32 let replace!"
+      33554436
+      (let
+        [x
+          (if true
+            16777217.0
+            (ann 0.0 : f32))]
+        [old (replace! x 16777219.0)]
+        (+ (cast old : i64) (cast x : i64))))
+    (agree-fallback
+      "fallback checked float if f32"
+      16777216
+      (if true
+        16777217.0
+        (ann 0.0 : f32)))
+    (agree-fallback
+      "fallback checked float match f32"
+      16777216
+      (match 0
+        [0 (+ 16777216.0 1.0)]
+        [_ (ann 0.0 : f32)]))))
+
 (define (main) : i64
   (let
     [direct-11846-a : i64
@@ -1111,6 +1278,7 @@
               0)))
         (check-r1-regressions)
         (check-r2-and-audit-regressions)
+        (check-pr-r1-regressions)
         (let
           [a (make-array i64 (comptime (+ 2 (shr (bit-not 0) (ann 3 : u8)))))]
           [b (make-array i64 (+ 2 (shr (bit-not 0) (ann 3 : u8))))]
