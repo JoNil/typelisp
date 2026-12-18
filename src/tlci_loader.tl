@@ -648,8 +648,8 @@
         (< slot (array-length tlci-loader-frame-generations))
         (= token (array-ref tlci-loader-frame-generations slot)))]))
 
-(define (tlci-loader-release [loaded : TlciLoadedImage]) : ResultTlciLoaderUnit
-  (if (not (tlci-loader-image-live? (& loaded)))
+(define (tlci-loader-release [loaded : (& loaded TlciLoadedImage)]) : ResultTlciLoaderUnit
+  (if (not (tlci-loader-image-live? loaded))
     (Err "tlci loader: image already released")
     (let
       [_revoke : unit
@@ -660,7 +660,7 @@
             (set! (array-ref tlci-loader-frame-generations slot) 0)])]
       [index-arena : i64 loaded.macro-index-arena]
       [page-result : pages.ResultTlciPageUnit
-        (pages.tlci-pages-release (tlci-loader-loaded-image-region (& loaded)))]
+        (pages.tlci-pages-release (tlci-loader-loaded-image-region loaded))]
       (tlci-loader-destroy-index-arena index-arena)
       (let
         [_ (try page-result)]
@@ -815,7 +815,7 @@
         (__tl_make-array i64 0)
         0
         loaded.lifetime)]
-    (match (tlci-loader-index-macro-entries (& installed))
+    (match (tlci-loader-index-macro-entries-in-arena (& installed) owner-arena)
       [(Err message) (tlci-loader-rollback-loaded installed message)]
       [(Ok indexed) (Ok indexed)])))
 
@@ -885,7 +885,9 @@
                   host-table-addr
                   registration-addr
                   registration)]
-              (match (tlci-loader-index-macro-entries (& registered))
+              (match (tlci-loader-index-macro-entries-in-arena
+                (& registered)
+                owner-arena)
                 [(Err message) (tlci-loader-rollback-loaded registered message)]
                 [(Ok indexed) (Ok indexed)]))])))))
 
@@ -1094,7 +1096,7 @@
         (Err "tlci loader: macro entry index out of range")]
       [(or (< count 0) (> count (/ loaded.image-region-size record-size)))
         (Err "tlci loader: macro entry count is invalid")]
-      [(not (= (% table 8) 0))
+      [(!= (% table 8) 0)
         (Err "tlci loader: macro entry table must be 8-byte aligned")]
       [(not
           (tlci-loader-image-range-contained?
@@ -1239,7 +1241,8 @@
   tlci-loader-macro-index-next-generation)
 
 (define (tlci-loader-loaded-image-with-macro-index
-  [loaded : TlciLoadedImage]
+  [loaded : (& loaded TlciLoadedImage)]
+  [owner-arena : i64]
   [generation : i64]
   [slots : (__tl_dyn-array i64)]
   [name-addrs : (__tl_dyn-array i64)]
@@ -1254,8 +1257,8 @@
     loaded.image-region-writable
     loaded.image-region-executable
     loaded.entry-addr
-    loaded.host-table-storage
-    loaded.registration-storage
+    (__tl_make-array i64 0)
+    (__tl_make-array i64 0)
     loaded.host-table-addr
     loaded.registration-addr
     loaded.image-context
@@ -1275,7 +1278,14 @@
     function-addrs
     entry-states
     index-arena
-    loaded.lifetime))
+    (match (& loaded.lifetime)
+      [(PrivateCell live)
+        (PrivateCell
+          (in-arena
+            (unsafe
+              (arena.from-raw-handle owner-arena))
+            (__tl_make-array (array-ref live 0))))]
+      [(EmbeddedFrame slot token) (EmbeddedFrame slot token)])))
 
 (define (tlci-loader-macro-index-insert!
   [slots : (&mut slots (__tl_dyn-array i64))]
@@ -1323,6 +1333,7 @@
 
 (define (tlci-loader-build-macro-index
   [loaded : (& TlciLoadedImage)]
+  [owner-arena : i64]
   [index-arena : i64]) : ResultTlciLoadedImage
   (let
     [count : i64 loaded.macro-entry-count]
@@ -1359,7 +1370,8 @@
         (Err message)
         (Ok
           (tlci-loader-loaded-image-with-macro-index
-            (owned_view.compiler-owned-reference-shared-view loaded)
+            loaded
+            owner-arena
             (tlci-loader-macro-index-generation-next!)
             slots
             name-addrs
@@ -1368,7 +1380,9 @@
             entry-states
             index-arena))))))
 
-(define (tlci-loader-index-macro-entries [loaded : (& TlciLoadedImage)]) : ResultTlciLoadedImage
+(define (tlci-loader-index-macro-entries-in-arena
+  [loaded : (& TlciLoadedImage)]
+  [owner-arena : i64]) : ResultTlciLoadedImage
   (let
     [count : i64 loaded.macro-entry-count]
     [table : i64 loaded.macro-entry-table]
@@ -1385,7 +1399,8 @@
       [(= count 0)
         (Ok
           (tlci-loader-loaded-image-with-macro-index
-            (owned_view.compiler-owned-reference-shared-view loaded)
+            loaded
+            owner-arena
             (tlci-loader-macro-index-generation-next!)
             (__tl_make-array i64 0)
             (__tl_make-array i64 0)
@@ -1393,7 +1408,7 @@
             (__tl_make-array i64 0)
             (__tl_make-array i64 0)
             0))]
-      [(not (= (% table 8) 0))
+      [(!= (% table 8) 0)
         (Err "tlci loader: macro entry table must be 8-byte aligned")]
       [(not
           (tlci-loader-image-range-contained?
@@ -1408,12 +1423,15 @@
             (in-arena
               (unsafe
                 (arena.from-raw-handle index-arena))
-              (tlci-loader-build-macro-index loaded index-arena))]
+              (tlci-loader-build-macro-index loaded owner-arena index-arena))]
           (match result
             [(Err message)
               (tlci-loader-destroy-index-arena index-arena)
               (Err message)]
             [(Ok indexed) (Ok indexed)]))])))
+
+(define (tlci-loader-index-macro-entries [loaded : (& TlciLoadedImage)]) : ResultTlciLoadedImage
+  (tlci-loader-index-macro-entries-in-arena loaded (arena.tl_arena_current)))
 
 (define (tlci-loader-validate-macro-entries [loaded : (& TlciLoadedImage)]) : ResultTlciLoaderUnit
   (let

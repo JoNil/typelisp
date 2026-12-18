@@ -189,8 +189,19 @@
           (compiler_embedded_stdlib_tlci.compiler-embedded-stdlib-tlci-session-index
             first.catalog-generation)]
         [copy : tlci_loader.TlciLoadedImage
-          (compiler_embedded_stdlib_tlci.compiler-embedded-stdlib-tlci-session-image-shared-view
-            slot)]
+          (tlci_loader.tlci-loader-loaded-image-with-macro-index
+            (&
+              (array-ref
+                compiler_embedded_stdlib_tlci.compiler-embedded-stdlib-tlci-session-image
+                slot))
+            (arena.tl_arena_current)
+            0
+            (__tl_make-array i64 0)
+            (__tl_make-array i64 0)
+            (__tl_make-array i64 0)
+            (__tl_make-array i64 0)
+            (__tl_make-array i64 0)
+            0)]
         [second-ok : bool
           (match (compiler_embedded_stdlib_tlci.compiler-embedded-stdlib-tlci-catalog-lookup
             "stdlib.core_macros/and")
