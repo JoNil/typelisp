@@ -15,6 +15,7 @@
 (import compiler_load as load)
 (import compiler_load_tests as load_tests)
 (import compiler_driver_core as driver)
+(import compiler_owned_view as owned_view)
 (import compiler_parse_core as parser)
 (import lint_core)
 (import lint_driver_core as lint_driver)
@@ -1136,6 +1137,10 @@
           (driver.compiler-driver-package-runtime-capture-frontend!
             (&mut scope))]
         (arena.destroy-safe! owner)
+        (unsafe
+          ;; unsafe: installs global intern state; replaced before this arena ends
+          (driver.compiler-driver-package-runtime-scope-release!
+            (owned_view.compiler-owned-shared-view scope)))
         (unsafe
           ;; unsafe: installs global intern state; replaced before this arena ends
           (driver.compiler-driver-package-runtime-scope-release! scope))

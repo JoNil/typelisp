@@ -14,6 +14,7 @@
 (import compiler_driver_core as driver)
 (import compiler_ast_types as ast)
 (import compiler_parse_core as parser)
+(import compiler_owned_view as owned_view)
 (import compiler_assemble_linux_x64 as linux_asm)
 (import compiler_assemble_windows_x64 as windows_asm)
 
@@ -84,6 +85,10 @@
                               (deref diag)))]))])]))]
         (in-arena
           job
+          (unsafe
+            ;; unsafe: installs global intern state; replaced before this arena ends
+            (driver.compiler-driver-package-runtime-scope-release!
+              (owned_view.compiler-owned-shared-view scope)))
           (unsafe
             ;; unsafe: installs global intern state; replaced before this arena ends
             (driver.compiler-driver-package-runtime-scope-release! scope)))
