@@ -3352,7 +3352,7 @@
               (ast.ast-decl-list-len (& out))
               1
               (parser.compiler-parse-decl-list-storage-key decls)
-              index
+              (+ decls.offset index)
               decl
               false)
             (set! cur-module-id (gen-kept-decl-module-id decl cur-module-id))
@@ -3382,7 +3382,7 @@
                   out-index
                   1
                   (parser.compiler-parse-decl-list-storage-key decls)
-                  index
+                  (+ decls.offset index)
                   decl
                   false)
                 (ast.ast-decl-list-push-from
@@ -3405,7 +3405,7 @@
                     out-index
                     rewritten-count
                     (parser.compiler-parse-decl-list-storage-key decls)
-                    index
+                    (+ decls.offset index)
                     decl
                     (!= rewritten-count 1))
                   (ast.ast-decl-list-append-from
