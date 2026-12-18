@@ -6,7 +6,6 @@
 (import compiler_builtin_ids as cbi)
 (import compiler_intern as ci)
 (import compiler_intern_state as cis)
-(import compiler_owned_view as owned_view)
 (import stdlib.arena)
 (import stdlib.io)
 (import stdlib.string)
@@ -1161,31 +1160,37 @@
       (ast.ast-node-pool-context-expr-push
         source-pools
         (Literal (ast.ast-lit-int 7)))]
-    [key : String (string.copy "decls:stdlib.clone/Clone(root-a root-b)")]
-    [twin : String (string.copy "decls:stdlib.clone/Clone(root-a root-b)")]
+    [third-source : String
+      (string.copy "decls:stdlib.clone/Clone(root-a root-b)")]
     [program : ast.AstProgram
       (ast.ast-program
         (ast.ast-decl-cons
           (&
             (compiler-ast-generated-key-decl
               "clone-a"
-              (owned_view.compiler-owned-shared-view key)
+              "decls:stdlib.clone/Clone(root-a root-b)"
               body))
           (&
             (ast.ast-decl-cons
               (&
                 (compiler-ast-generated-key-decl
                   "clone-b"
-                  (owned_view.compiler-owned-shared-view key)
+                  "decls:stdlib.clone/Clone(root-a root-b)"
                   body))
               (&
                 (ast.ast-decl-cons
                   (&
                     (compiler-ast-generated-key-decl
                       "clone-c"
-                      (owned_view.compiler-owned-shared-view twin)
+                      third-source
                       body))
                   (& (ast.ast-decl-list-new))))))))]
+    [source-first : String
+      (match (& program)
+        [(Program decls) (compiler-ast-generated-key-at decls 0)])]
+    [source-third : String
+      (match (& program)
+        [(Program decls) (compiler-ast-generated-key-at decls 2)])]
     (match (ast.ast-program-compact-with-pools
       source-pools
       dest-pools
@@ -1202,12 +1207,12 @@
               (unsafe
                 (ast.ast-node-pool-context-install! active-before))
               (and
-                (string.eq first key)
-                (string.eq third key)
+                (string.eq first source-first)
+                (string.eq third source-third)
                 (ast.ast-string-same-storage? (& first) (& second))
-                (not (ast.ast-string-same-storage? (& first) (& key)))
+                (not (ast.ast-string-same-storage? (& first) (& source-first)))
                 (not (ast.ast-string-same-storage? (& first) (& third)))
-                (not (ast.ast-string-same-storage? (& third) (& twin)))))])])))
+                (not (ast.ast-string-same-storage? (& third) (& source-third)))))])])))
 
 (define (compiler-ast-macro-type-kind-dense-compaction-smoke?) : bool
   (let
