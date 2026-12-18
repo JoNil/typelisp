@@ -502,6 +502,96 @@
       (mir_obj.mir-fn-builder-clobber-gp (& b-xgetbv))
       0x0005
       "xgetbv clobbers rax/rdx"))
+  ;; rep-stosq and atomic ops report exact GP clobbers and 0 XMM clobbers.
+  (let
+    [b-stosq (mir_obj.mir-fn-builder-new)]
+    [b-xchg (mir_obj.mir-fn-builder-new)]
+    [b-ladd (mir_obj.mir-fn-builder-new)]
+    [b-xadd (mir_obj.mir-fn-builder-new)]
+    [b-cas (mir_obj.mir-fn-builder-new)]
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b-stosq)
+      mir_obj.mir-op-rep-stosq
+      0
+      0
+      0
+      0
+      0
+      0
+      0
+      0)
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b-xchg)
+      mir_obj.mir-op-atomic
+      8
+      0
+      6
+      7
+      mir_obj.mir-no-reg
+      0
+      0
+      0)
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b-ladd)
+      mir_obj.mir-op-atomic
+      8
+      1
+      6
+      7
+      mir_obj.mir-no-reg
+      0
+      0
+      0)
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b-xadd)
+      mir_obj.mir-op-atomic
+      8
+      2
+      0
+      7
+      mir_obj.mir-no-reg
+      0
+      0
+      0)
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b-cas)
+      mir_obj.mir-op-atomic
+      8
+      3
+      8
+      1
+      mir_obj.mir-no-reg
+      0
+      0
+      0)
+    (test.assert-i64-eq
+      (mir_obj.mir-fn-builder-clobber-gp (& b-stosq))
+      0x0082
+      "rep stosq clobbers rcx/rdi")
+    (test.assert-i64-eq
+      (mir_obj.mir-fn-builder-clobber-xmm (& b-stosq))
+      0
+      "rep stosq clobbers 0 XMM regs")
+    (test.assert-i64-eq
+      (mir_obj.mir-fn-builder-clobber-gp (& b-xchg))
+      0x0040
+      "atomic xchg clobbers its reg operand")
+    (test.assert-i64-eq
+      (mir_obj.mir-fn-builder-clobber-gp (& b-ladd))
+      0
+      "atomic lock add clobbers 0 GP regs")
+    (test.assert-i64-eq
+      (mir_obj.mir-fn-builder-clobber-gp (& b-xadd))
+      0x0001
+      "atomic lock xadd clobbers its reg operand")
+    (test.assert-i64-eq
+      (mir_obj.mir-fn-builder-clobber-gp (& b-cas))
+      0x0001
+      "atomic lock cmpxchg clobbers rax only")
+    (test.assert-i64-eq
+      (mir_obj.mir-fn-builder-clobber-xmm (& b-cas))
+      0
+      "atomic ops clobber 0 XMM regs"))
   ;; Recording a fail-closed MIR summary marks scc-fail so callers fail closed.
   (let
     [sym-map : backend_string_i64_map.Map

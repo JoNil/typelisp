@@ -4115,6 +4115,9 @@
             "")
           (if (!= (bit-and mir-kinds 4) 0)
             "    .set .L_tl_abort_used_tl_shift_abort_at, 1\n"
+            "")
+          (if (!= (bit-and mir-kinds 8) 0)
+            "    .set .L_tl_abort_used_tl_panic_at, 1\n"
             "")))
       "    .section .text\n    .ifdef .L_tl_abort_table\n"
       (if (and local-table? (not windows?))
