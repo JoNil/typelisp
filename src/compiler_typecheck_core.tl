@@ -115678,7 +115678,9 @@
         [(Ok registries)
           (set! (array-ref cell 0) registries)
           true]
-        [(Err _) false]))
+        [(Err _)
+          (macro-live-registries-invalidate! state)
+          false]))
     false))
 
 ;; Return the live symbols (building both symbols and registries on demand),
