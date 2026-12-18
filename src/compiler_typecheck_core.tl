@@ -5652,7 +5652,8 @@
             (ctfe_support.ctfe-kinds-put!
               (tc-context-shared-field ,ctx ctfe-int-kinds i64)
               ,expr-id
-              (ctfe_support.ctfe-int-type-kind (& ty))))
+              (ctfe_support.ctfe-scalar-type-kind
+                (& (tc-type-strip-region (tc-resolve-type-ref ,ctx (& ty)))))))
           ;; Record unadjusted intrinsic types and contextual checked facts.
           (match ,expected
             [(ast.AstMaybeType.No)
@@ -86786,11 +86787,15 @@
         [(Some w) (Some (tc-type-strip-region (tc-resolve-type-ref ctx w)))]
         [(No) (No)])]
     [owner (tc-context-shared-field ctx owner-arena i64)]
-    [checks (tc-context-shared-field ctx ctfe-checks i64)]
     [enclosing (tc-context-shared-field ctx ctfe-int-kinds i64)]
     [koff (comptime (offset-of (type TcContextShared) ctfe-int-kinds))]
+    [iso? (not (tc-ctfe-query-allowed? ctx))]
+    [checks
+      (if iso?
+        (tc-context-shared-field ctx ctfe-checks i64)
+        0)]
     (when
-      (= checks 0)
+      (and iso? (= checks 0))
       (set! checks (ctfe_support.ctfe-kinds-new owner -2))
       (tc-context-shared-i64-set!
         ctx.shared
@@ -86803,14 +86808,9 @@
           [cur
             (unsafe
               (ptr-read (int->ptr (cast p : u64) : (Ptr TcCtfeCheck))))]
-          (when
-            (ast.ast-type-eq? cur.want want)
-            (let
-              [_ (ctfe_support.ctfe-kinds-sub! enclosing id (& nexp) cur.kinds)]
-              (return cur)))
+          (when (ast.ast-type-eq? cur.want want) (return cur))
           (set! p cur.next))))
     (let
-      [iso? (not (tc-ctfe-query-allowed? ctx))]
       [cenv env]
       [_c (when iso? (set! cenv (TcTypeEnv env.store -1 env.abi-pad)))]
       [saved
@@ -86840,10 +86840,11 @@
                     [_w (set! w.int-kinds checks)]
                     [e (tc-context-expr-get ctx id)]
                     [k (ctfe_support.ctfe-int-static-kind (& e) w)]
+                    [kt (ctfe_support.ctfe-int-kind-type k)]
                     (ctfe_support.ctfe-kinds-put! checks (- (shl -1 62) id) k)
-                    (when (> k 0) (set! ty (Some (I64))))
+                    (when (> k 0) (set! ty (Some kt)))
                     (if (ctfe_support.ctfe-int-typed-kind? k)
-                      (set! exp (Some (ctfe_support.ctfe-int-kind-type k)))
+                      (set! exp (Some kt))
                       (set! pass 3)))]
                 [else unit])])))
       (when iso? (tc-type-env-scoped-runtime-restore! saved))
@@ -86851,11 +86852,13 @@
       (let
         [done
           (TcCtfeCheck want kinds ty (ctfe_support.ctfe-kinds-get checks id 0))]
-        (unsafe
-          (let
-            [b (in-arena (arena.from-raw-handle owner) (box done))]
-            [p (ptr-read (ptr-cast (ptr-addr-of b) : (Ptr i64)))]
-            (ctfe_support.ctfe-kinds-put! checks id p)))
+        (when
+          iso?
+          (unsafe
+            (let
+              [b (in-arena (arena.from-raw-handle owner) (box done))]
+              [p (ptr-read (ptr-cast (ptr-addr-of b) : (Ptr i64)))]
+              (ctfe_support.ctfe-kinds-put! checks id p))))
         (let
           [_ (ctfe_support.ctfe-kinds-sub! enclosing id (& nexp) kinds)]
           done)))))

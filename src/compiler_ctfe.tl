@@ -3648,6 +3648,12 @@
     [(U64) 8]
     [_ 0]))
 
+(define (ctfe-scalar-type-kind [ty : (& ast.AstType)]) : i64
+  (match ty
+    [(F32) 11]
+    [(F64) 12]
+    [_ (ctfe-int-type-kind ty)]))
+
 ;; A kind's type as a cast source: an untyped result has the i32 default and a
 ;; bare literal keeps its written value.
 (define (ctfe-int-kind-type [kind : i64]) : ast.AstType
@@ -3659,10 +3665,12 @@
     [(or (= kind 5) (= kind ctfe-int-kind-untyped)) (I32)]
     [(= kind 6) (U32)]
     [(= kind 8) (U64)]
+    [(= kind 11) (F32)]
+    [(= kind 12) (F64)]
     [else (I64)]))
 
 (define (ctfe-int-kind-untyped? [kind : i64]) : bool
-  (>= kind ctfe-int-kind-literal))
+  (or (= kind ctfe-int-kind-literal) (= kind ctfe-int-kind-untyped)))
 
 ;; The kind and type an unannotated binding gives an integer of KIND.
 (define (ctfe-int-binding-kind-of [kind : i64]) : i64
@@ -3779,9 +3787,7 @@
       (-
         base
         (match e
-          [(Some (F32)) 9]
-          [(Some (F64)) 10]
-          [(Some ty) (ctfe-int-type-kind ty)]
+          [(Some ty) (ctfe-scalar-type-kind ty)]
           [(No) 0]))]
     (when
       (>= v 0)
@@ -3796,7 +3802,7 @@
         s))))
 
 (define (ctfe-int-typed-kind? [kind : i64]) : bool
-  (and (> kind 0) (< kind ctfe-int-kind-literal)))
+  (and (> kind 0) (not (ctfe-int-kind-untyped? kind))))
 
 ;; The integer kind EXPR's syntax gives its value, read without evaluating it
 ;; along the positions a context type reaches, as the checker merges branch and
@@ -3821,14 +3827,14 @@
           [(Int _ _) ctfe-int-kind-untyped]
           [_ 0])]
       [(or (Ann _ ty-id) (Cast _ ty-id))
-        (ctfe-int-type-kind (& (ctfe-ty-get env ty-id)))]
+        (ctfe-scalar-type-kind (& (ctfe-ty-get env ty-id)))]
       [(Var name)
         (match (ctfe-env-lookup-type-id
           (& env)
           (cis.intern-expression-name-fallback-id
             (ctfe-env-structural-session env)
             name))
-          [(Some ty) (ctfe-int-type-kind (& ty))]
+          [(Some ty) (ctfe-scalar-type-kind (& ty))]
           [(No) 0])]
       [(Binary op left-box right-box)
         (match op
@@ -4008,7 +4014,7 @@
       (ctfe-int-context-reaches? (& (ctfe-ast-get env inner-box)) env)]
     [(Literal lit)
       (match lit
-        [(Int _ _) true]
+        [(or (Int _ _) (Float _)) true]
         [_ false])]
     [(or (Binary _ _ _) (Unary _ _) (If _ _ _) (Let _) (Begin _) (Unsafe _)
          (Match _))
@@ -4033,7 +4039,9 @@
       [(Ok value next-fuel)
         (match (& value)
           [(I64 n)
-            (if (ctfe-int-kind-untyped? ctfe-int-result-kind)
+            (if (and
+              (< kind ctfe-int-kind-literal)
+              (ctfe-int-kind-untyped? ctfe-int-result-kind))
               (ctfe-int-kind-result n kind next-fuel)
               (Ok value next-fuel))]
           [_ (Ok value next-fuel)])]
@@ -5940,7 +5948,14 @@
         (set! ctfe-int-result-kind ctfe-int-kind-untyped))
       (when (= kind 0) (return res))
       (match res
-        [(Ok (I64 n) f) (ctfe-int-kind-result n kind f)]
+        [(Ok (I64 n) f)
+          (if (< kind ctfe-int-kind-literal)
+            (ctfe-int-kind-result n kind f)
+            res)]
+        [(Ok (F64 n) f)
+          (if (= kind 11)
+            (ctfe-float-result n true (& node) f)
+            res)]
         [_ res]))))
 
 (define (compiler-ctfe-eval-id-at-type
@@ -5974,11 +5989,11 @@
   (match context
     [(Some ty) (compiler-ctfe-eval-id-at-type expr-id env fuel ty)]
     [(No)
-      (if (=
-        (ctfe-int-static-kind (& (ctfe-ast-get env expr-id)) (deref env))
-        0)
-        (compiler-ctfe-eval-id expr-id env fuel)
-        (compiler-ctfe-eval-id-at-type expr-id env fuel (& (I64))))]))
+      (let
+        [k (ctfe-int-static-kind (& (ctfe-ast-get env expr-id)) (deref env))]
+        (if (and (> k 0) (<= k ctfe-int-kind-untyped))
+          (compiler-ctfe-eval-id-at-type expr-id env fuel (& (I64)))
+          (compiler-ctfe-eval-id expr-id env fuel)))]))
 
 (define (compiler-ctfe-eval
   [expr : (& ast.AstExpr)]
@@ -11213,20 +11228,20 @@
   [fuel : i64]) : ResultCtfe
   (if (= args.len 3)
     (let
-      [arg0 : ast.AstExpr (ctfe-expr-arg args 0 env)]
-      [arg1 : ast.AstExpr (ctfe-expr-arg args 1 env)]
-      [arg2 : ast.AstExpr (ctfe-expr-arg args 2 env)]
-      (match (compiler-ctfe-eval (& arg0) (& env) fuel)
+      [arg0 : i64 (ast.ast-expr-list-get args 0 0)]
+      [arg1 : i64 (ast.ast-expr-list-get args 1 0)]
+      [arg2 : i64 (ast.ast-expr-list-get args 2 0)]
+      (match (compiler-ctfe-eval-id arg0 (& env) fuel)
         [(Err d) (Err d)]
         [(Ok v0 f1)
           (match v0
             [(F64 a)
-              (match (compiler-ctfe-eval (& arg1) (& env) f1)
+              (match (compiler-ctfe-eval-id arg1 (& env) f1)
                 [(Err d) (Err d)]
                 [(Ok v1 f2)
                   (match v1
                     [(F64 b)
-                      (match (compiler-ctfe-eval (& arg2) (& env) f2)
+                      (match (compiler-ctfe-eval-id arg2 (& env) f2)
                         [(Err d) (Err d)]
                         [(Ok v2 f3)
                           (match v2
@@ -11247,13 +11262,13 @@
             [(F32 a)
               (let
                 [want-f32 : ast.AstMaybeType (ast.AstMaybeType.Some (F32))]
-                (match (ctfe-eval-expected (& arg1) (& env) f1 (& want-f32))
+                (match (ctfe-eval-id-expected arg1 (& env) f1 (& want-f32))
                   [(Err d) (Err d)]
                   [(Ok v1 f2)
                     (match v1
                       [(F32 b)
-                        (match (ctfe-eval-expected
-                          (& arg2)
+                        (match (ctfe-eval-id-expected
+                          arg2
                           (& env)
                           f2
                           (& want-f32))
