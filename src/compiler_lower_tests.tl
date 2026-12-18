@@ -530,8 +530,8 @@
         type-segment-bases
         (& (optimize.opt-cfg-context-build blocks))
         false
-        (& (lower_i64_i64_map.with-capacity 1))
-        (& (lower_i64_i64_map.with-capacity 1))
+        (& (optimize.opt-sym-map-empty))
+        (& (optimize.opt-sym-map-empty))
         (& (optimize.opt-global-cell-summary-empty))
         false
         (&mut (optimize.opt-use-cache-new))
