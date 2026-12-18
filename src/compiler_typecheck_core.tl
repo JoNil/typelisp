@@ -1851,6 +1851,19 @@
           : (Ptr (& state TcMacroGeneratedModuleStateData)))
         tc-macro-state-slot-generated-module))))
 
+(define (tc-macro-generated-module-state-mut
+  [state : (&mut state TcMacroState)]) : (&mut
+    state
+    TcMacroGeneratedModuleStateData)
+  (tc-macro-generated-module-state-address (deref state))
+  (unsafe
+    (ptr-read
+      (ptr-offset
+        (int->ptr
+          (cast state.address : u64)
+          : (Ptr (&mut state TcMacroGeneratedModuleStateData)))
+        tc-macro-state-slot-generated-module))))
+
 (define (tc-macro-generated-decls-state-address [state : TcMacroState]) : i64
   (tc-macro-state-address-fast
     state
@@ -114476,12 +114489,6 @@
   (Ok ast.AstProgram ast.AstDeclPathList)
   (Err (Box cdiag.CompilerDiagnostic)))
 
-(defenum ResultMacroExpandScratch
-  (:must-use)
-  (Unchanged)
-  (Expanded ast.AstProgram ast.AstDeclPathList)
-  (Err (Box cdiag.CompilerDiagnostic)))
-
 ;; Plan P3 (C3.1): result of rebuilding the live symbols/registries/top-env over
 ;; the current program view when the decl walk forces a not-yet-materialized
 ;; generated module inline. Carries the freshly built context + top-env so the
@@ -120079,15 +120086,16 @@
 ;; intern generation changes), which is what makes the identity shortcut
 ;; authoritative. A memoized module is never re-expanded, so there is nothing
 ;; to replay or compare.
-;; First-class immutable catalog owner. `catalogs` holds each complete wrapped
-;; body without its module header; `summaries` holds each currently materialized
-;; surface.
+;; First-class immutable catalog owner. `catalog` is the complete wrapped body
+;; without its module header; `summary` is the currently materialized surface.
+(defenum MacroGeneratedModuleCatalogEntry
+  (Empty)
+  (Catalog i64 ast.AstDeclList ast.AstDeclList))
+
 (defstruct TcMacroGeneratedModuleStateData
   (capacity i64)
   (keys (__tl_dyn-array i64))
-  (target-ids (__tl_dyn-array i64))
-  (catalogs (__tl_dyn-array ast.AstDeclList))
-  (summaries (__tl_dyn-array ast.AstDeclList))
+  (catalog-entries (__tl_dyn-array MacroGeneratedModuleCatalogEntry))
   (count i64)
   (owner-table-id i64)
   (owner-reset-generation i64)
@@ -120102,9 +120110,7 @@
     (TcMacroGeneratedModuleStateData
       4096
       (__tl_make-array i64 0)
-      (__tl_make-array i64 0)
-      (__tl_make-array ast.AstDeclList 0)
-      (__tl_make-array ast.AstDeclList 0)
+      (__tl_make-array MacroGeneratedModuleCatalogEntry 0)
       0
       -1
       -1
@@ -120139,17 +120145,16 @@
                     (deref memo).keys
                     (__tl_make-array i64 (deref memo).capacity))
                   (set!
-                    (deref memo).target-ids
-                    (__tl_make-array i64 (deref memo).capacity))
-                  (set!
-                    (deref memo).catalogs
-                    (__tl_make-array ast.AstDeclList (deref memo).capacity))
-                  (set!
-                    (deref memo).summaries
-                    (__tl_make-array ast.AstDeclList (deref memo).capacity)))]
+                    (deref memo).catalog-entries
+                    (__tl_make-array
+                      MacroGeneratedModuleCatalogEntry
+                      (deref memo).capacity)))]
               [i : i64 0]
               (while (< i (deref memo).capacity)
                 (set! (array-ref (deref memo).keys i) 0)
+                (set!
+                  (array-ref (deref memo).catalog-entries i)
+                  (MacroGeneratedModuleCatalogEntry.Empty))
                 (set! i (+ i 1)))
               (set! (deref memo).count 0)
               (set! (deref memo).owner-table-id table-id)
@@ -120167,6 +120172,53 @@
 ;; identity preserves its immutable catalog, provenance, validation, and closure
 ;; state while refreshing only the current materialized summary. The shortcut
 ;; normally makes the insertion path run once per identity for the whole program.
+(define (macro-generated-module-memo-put-mut!
+  [state : (&mut state TcMacroState)]
+  [identity-id : i64]
+  [cursor : i64]
+  [target-id : i64]
+  [summary : ast.AstDeclList]
+  [catalog : ast.AstDeclList]) : unit
+  (let
+    [memo : (&mut state TcMacroGeneratedModuleStateData)
+      (tc-macro-generated-module-state-mut state)]
+    (if (>= (* memo.count 2) memo.capacity)
+      unit
+      (let
+        [key : i64 (+ identity-id 1)]
+        [steps : i64 0]
+        (while (< steps memo.capacity)
+          (let
+            [slot : i64 (array-ref memo.keys cursor)]
+            (if (= slot 0)
+              (begin
+                (set! (array-ref memo.keys cursor) key)
+                (set!
+                  (array-ref memo.catalog-entries cursor)
+                  (Catalog target-id catalog summary))
+                (set! memo.count (+ memo.count 1))
+                (return unit))
+              (if (= slot key)
+                (begin
+                  ;; A same-identity catalog is immutable. Syntax-sensitive
+                  ;; calls bypass the shortcut and retain the existing
+                  ;; incompatible-output diagnostic instead of replacing it.
+                  (match (replace!
+                    (array-ref memo.catalog-entries cursor)
+                    (Empty))
+                    [(Catalog existing-target existing-catalog _)
+                      (set!
+                        (array-ref memo.catalog-entries cursor)
+                        (Catalog existing-target existing-catalog summary))]
+                    [(Empty)
+                      (set!
+                        (array-ref memo.catalog-entries cursor)
+                        (Catalog target-id catalog summary))])
+                  (return unit))
+                (begin
+                  (set! cursor (bit-and (+ cursor 1) (- memo.capacity 1)))
+                  (+= steps 1))))))))))
+
 (define (macro-generated-module-memo-put!
   [state : TcMacroState]
   [identity : (& str)]
@@ -120182,38 +120234,15 @@
     [_escape : unit
       (macro-decl-generation-escape-note! state 1 (+ identity-id 1))]
     [_ensure : unit (macro-generated-module-memo-ensure! state)]
-    [memo : (MutPtr TcMacroGeneratedModuleStateData)
-      (tc-macro-generated-module-state-ptr state)]
-    (unsafe
-      (if (>= (* (deref memo).count 2) (deref memo).capacity)
-        unit
-        (let
-          [cursor : i64 (macro-generated-module-memo-bucket state identity-id)]
-          [key : i64 (+ identity-id 1)]
-          [steps : i64 0]
-          (while (< steps (deref memo).capacity)
-            (let
-              [slot : i64 (array-ref (deref memo).keys cursor)]
-              (if (= slot 0)
-                (begin
-                  (set! (array-ref (deref memo).keys cursor) key)
-                  (set! (array-ref (deref memo).target-ids cursor) target-id)
-                  (set! (array-ref (deref memo).catalogs cursor) catalog)
-                  (set! (array-ref (deref memo).summaries cursor) summary)
-                  (set! (deref memo).count (+ (deref memo).count 1))
-                  (return unit))
-                (if (= slot key)
-                  (begin
-                    ;; A same-identity catalog is immutable. Syntax-sensitive
-                    ;; calls bypass the shortcut and retain the existing
-                    ;; incompatible-output diagnostic instead of replacing it.
-                    (set! (array-ref (deref memo).summaries cursor) summary)
-                    (return unit))
-                  (begin
-                    (set!
-                      cursor
-                      (bit-and (+ cursor 1) (- (deref memo).capacity 1)))
-                    (+= steps 1)))))))))))
+    [cursor : i64 (macro-generated-module-memo-bucket state identity-id)]
+    [slot-state : TcMacroState state]
+    (macro-generated-module-memo-put-mut!
+      (&mut slot-state)
+      identity-id
+      cursor
+      target-id
+      summary
+      catalog)))
 
 ;; Retrieve the memo slot for a canonical identity, or -1 on miss. Callers
 ;; borrow the catalog or summary directly from the slot without duplicating
@@ -120253,7 +120282,9 @@
   (let
     [memo : (& state TcMacroGeneratedModuleStateData)
       (tc-macro-generated-module-state-ref (& state))]
-    (array-ref memo.target-ids slot)))
+    (match (& (array-ref memo.catalog-entries slot))
+      [(Catalog target-id _ _) target-id]
+      [(Empty) cbi.compiler-builtin-id-fix-empty])))
 
 (define (macro-generated-module-memo-slot-prepend-catalog
   [state : TcMacroState]
@@ -120263,12 +120294,12 @@
   (let
     [memo : (& state TcMacroGeneratedModuleStateData)
       (tc-macro-generated-module-state-ref (& state))]
-    (macro-decl-list-append
-      (&
-        (macro-decl-list-under-module
-          target-id
-          (& (array-ref memo.catalogs slot))))
-      suffix)))
+    (match (& (array-ref memo.catalog-entries slot))
+      [(Catalog _ catalog _)
+        (macro-decl-list-append
+          (& (macro-decl-list-under-module target-id catalog))
+          suffix)]
+      [(Empty) suffix])))
 
 (define (macro-generated-module-memo-slot-summary-nonempty?
   [state : TcMacroState]
@@ -120276,7 +120307,9 @@
   (let
     [memo : (& state TcMacroGeneratedModuleStateData)
       (tc-macro-generated-module-state-ref (& state))]
-    (> (ast.ast-decl-list-len (& (array-ref memo.summaries slot))) 0)))
+    (match (& (array-ref memo.catalog-entries slot))
+      [(Catalog _ _ summary) (> (ast.ast-decl-list-len summary) 0)]
+      [(Empty) false])))
 
 (define (macro-generated-module-memo-slot-build-summary-top-env
   [ctx : TcContext]
@@ -120286,20 +120319,22 @@
     [state : TcMacroState (tc-context-macro-state ctx)]
     [memo : (& state TcMacroGeneratedModuleStateData)
       (tc-macro-generated-module-state-ref (& state))]
-    [summary : (& state ast.AstDeclList) (& (array-ref memo.summaries slot))]
-    (if (= (ast.ast-decl-list-len summary) 0)
-      (ResultTcEnv.Ok base-env)
-      (tc-build-top-env-list-explicit-in-module
-        ctx
-        summary
-        base-env
-        ""
-        cbi.compiler-builtin-id-fix-empty))))
+    (match (& (array-ref memo.catalog-entries slot))
+      [(Catalog _ _ summary)
+        (if (= (ast.ast-decl-list-len summary) 0)
+          (ResultTcEnv.Ok base-env)
+          (tc-build-top-env-list-explicit-in-module
+            ctx
+            summary
+            base-env
+            ""
+            cbi.compiler-builtin-id-fix-empty))]
+      [(Empty) (ResultTcEnv.Ok base-env)])))
 
-(defenum MacroDeclsMemoCheck
-  (Miss)
-  (HitEqual i64)
-  (HitIncompatible))
+(defenum MacroMaybeSpliceDecls
+  (No)
+  (Equal i64)
+  (Incompatible))
 
 ;; Decls-macro splice memo. A Decls-position macro call splices its generated
 ;; declarations inline, and the demand-driven walk rebuilds the whole-program
@@ -120463,19 +120498,19 @@
   [state : TcMacroState]
   [scope : i64]
   [identity : (& str)]
-  [wrapped : (& wrapped ast.AstDeclList)]) : MacroDeclsMemoCheck
+  [wrapped : (& wrapped ast.AstDeclList)]) : MacroMaybeSpliceDecls
   (let
     [slot : i64 (macro-generated-decls-memo-lookup-slot state scope identity)]
     (if (< slot 0)
-      (Miss)
+      (No)
       (let
         [memo : (& state TcMacroGeneratedDeclsStateData)
           (tc-macro-generated-decls-state-ref (& state))]
         (if (macro-generated-decls-splice-equal?
           (& (array-ref memo.decls slot))
           wrapped)
-          (HitEqual (array-ref memo.producer-generations slot))
-          (HitIncompatible))))))
+          (Equal (array-ref memo.producer-generations slot))
+          (Incompatible))))))
 
 (define (macro-generated-decls-memo-put!
   [state : TcMacroState]
@@ -120605,7 +120640,7 @@
   [wrapped : (& wrapped ast.AstDeclList)]
   [call-id : i64]) : MacroDeclsSpliceAdmission
   (match (macro-generated-decls-memo-check state scope identity wrapped)
-    [(Miss)
+    [(No)
       (macro-generated-decls-memo-put!
         state
         scope
@@ -120613,11 +120648,11 @@
         wrapped
         (macro-segmented-program-next-generation job))
       (SpliceAdmission true false)]
-    [(HitEqual generation)
+    [(Equal generation)
       (SpliceAdmission
         false
         (macro-segmented-program-expansion-active? job generation))]
-    [(HitIncompatible)
+    [(Incompatible)
       (SpliceAdmissionError
         (let
           [diag : cdiag.CompilerDiagnostic
@@ -141401,33 +141436,42 @@
                       (if (= slot 0)
                         (set! done true)
                         (if (= slot key)
-                          (let
-                            [owned-catalog : ast.AstDeclList
-                              (macro-decl-generation-persist-decls
-                                pools
-                                (replace!
-                                  (array-ref memo.catalogs cursor)
-                                  (ast.ast-decl-list-new))
-                                shared-expr-base
-                                shared-type-base
-                                expr-map-address
-                                type-map-address)]
-                            [owned-summary : ast.AstDeclList
-                              (macro-decl-generation-persist-decls
-                                pools
-                                (replace!
-                                  (array-ref memo.summaries cursor)
-                                  (ast.ast-decl-list-new))
-                                shared-expr-base
-                                shared-type-base
-                                expr-map-address
-                                type-map-address)]
-                            (set!
-                              (array-ref memo.catalogs cursor)
-                              owned-catalog)
-                            (set!
-                              (array-ref memo.summaries cursor)
-                              owned-summary)
+                          (begin
+                            (match (replace!
+                              (array-ref memo.catalog-entries cursor)
+                              (Empty))
+                              [(Catalog target-id catalog summary)
+                                (let
+                                  [owned-catalog : ast.AstDeclList
+                                    (macro-decl-generation-persist-decls
+                                      pools
+                                      catalog
+                                      shared-expr-base
+                                      shared-type-base
+                                      expr-map-address
+                                      type-map-address)]
+                                  [owned-summary : ast.AstDeclList
+                                    (macro-decl-generation-persist-decls
+                                      pools
+                                      summary
+                                      shared-expr-base
+                                      shared-type-base
+                                      expr-map-address
+                                      type-map-address)]
+                                  [_resume : unit
+                                    (unsafe
+                                      (arena.tl_arena_set
+                                        (ast.ast-node-pool-context-payload-arena
+                                          pools)))]
+                                  [_store : unit
+                                    (set!
+                                      (array-ref memo.catalog-entries cursor)
+                                      (Catalog
+                                        target-id
+                                        owned-catalog
+                                        owned-summary))]
+                                  unit)]
+                              [(Empty) unit])
                             (set! done true))
                           (begin
                             (set!
@@ -145373,7 +145417,7 @@
   [job-state : TcJobState]
   [stdlib-roots : (& svec.Vec)]
   [source-root : (& str)]
-  [cfgs : sym_i64_env.SymI64Env]) : ResultMacroExpandScratch
+  [cfgs : sym_i64_env.SymI64Env]) : ResultMacroExpand
   (tc-install-pools! pools)
   (match program
     [(Program decls-box)
@@ -145574,9 +145618,7 @@
                                 (cfg
                                   compile-profile
                                   (compiler-tc-macro-profile-emit))
-                                (ResultMacroExpandScratch.Expanded
-                                  (ast.ast-program ndecls)
-                                  npaths)]
+                                (Ok (ast.ast-program ndecls) npaths)]
                               [(Err diag)
                                 (tc-context-capture-active-pools! ctx)
                                 (cfg
@@ -145588,21 +145630,21 @@
                                 (cfg
                                   compile-profile
                                   (compiler-tc-macro-profile-emit))
-                                (ResultMacroExpandScratch.Err diag)])]
+                                (Err diag)])]
                           [(Err message)
-                            (ResultMacroExpandScratch.Err
+                            (Err
                               (tc-top-env-error-diagnostic
                                 decls
                                 paths
                                 PendingSelectedImports
                                 message))])]
-                      [(Err message)
-                        (ResultMacroExpandScratch.Err
-                          (box (tc-diag-at-start message)))]))]
+                      [(Err message) (Err (box (tc-diag-at-start message)))]))]
                 [(Err message)
-                  (ResultMacroExpandScratch.Err
+                  (Err
                     (box (csym.compiler-symbols-last-error-diagnostic message)))]))
-            (ResultMacroExpandScratch.Unchanged))))]))
+            (Ok
+              (ast.ast-program (ast.ast-decl-list-new))
+              (ast.ast-decl-path-list-new)))))]))
 
 ;; Macro setup, prescans, top environments, splice contexts, and rebuilt list
 ;; spines have no reader after this pass. Make the existing macro scratch owner
@@ -146252,7 +146294,7 @@
         ;; declarations mid-walk.
         (macro-live-prescan-reset! (tc-job-state-macro-state job-state))
         (let
-          [macro-result : ResultMacroExpandScratch
+          [macro-result : ResultMacroExpand
             (let
               [order : MacroCycleGeneratorOrder
                 (macro-cycle-generators-hoisted (& program) (& paths))]
@@ -146261,7 +146303,7 @@
               [scratch : i64 (macro-expand-scratch-arena-get macro-state)]
               [prev-unsafe-active : i64
                 (tc-macro-unsafe-enforcement-enter! job-state)]
-              [result : ResultMacroExpandScratch
+              [result : ResultMacroExpand
                 (in-arena
                   (unsafe
                     (arena.from-raw-handle scratch))
@@ -146290,10 +146332,9 @@
           [stable-macro-result : ResultMacroExpand
             (let
               [state : TcMacroState (tc-job-state-macro-state job-state)]
-              [raw : ResultMacroExpandScratch macro-result]
+              [raw : ResultMacroExpand macro-result]
               (match raw
-                [(ResultMacroExpandScratch.Unchanged) (Ok program paths)]
-                [(ResultMacroExpandScratch.Expanded expanded expanded-paths)
+                [(Ok expanded expanded-paths)
                   (if (not (macro-expand-program-structurally-changed? state))
                     (Ok program paths)
                     (let
@@ -146325,7 +146366,7 @@
                                 (ast.ast-program copied-decls)
                                 (macro-decl-generation-copy-paths
                                   expanded-paths)))]))))]
-                [(ResultMacroExpandScratch.Err diag)
+                [(Err diag)
                   (let
                     [base-arena : arena.Arena
                       (unsafe
