@@ -160,15 +160,6 @@
   (generated-symbol-records (__tl_dyn-array SpecGeneratedSymbolRecords))
   (profile-state profile_state.CompilerProfileState))
 
-(define (spec-intern-state-borrow-copy
-  [state : (& state spec_ci.InternCompatState)]) : spec_ci.InternCompatState
-  (let
-    [session (spec_ci.intern-source-name-session-from-state state)]
-    (spec_ci.InternCompatState
-      session.core
-      session.reset-generation-cell
-      session.structural-table-cell)))
-
 (define (spec-owner-context-new-with-profile-state
   [pools : ast.AstNodePoolContext]
   [intern-state : (& spec_ci.InternCompatState)]
@@ -178,6 +169,8 @@
       (ast.ast-node-pool-context-expr-segment-bases pools)]
     [records : (__tl_dyn-array SpecGeneratedSymbolRecords)
       (__tl_make-array SpecGeneratedSymbolRecords 1)]
+    [owned-intern-state : spec_ci.InternCompatState
+      (owned_view.compiler-owned-reference-shared-view intern-state)]
     (set!
       (array-ref records 0)
       (SpecGeneratedSymbolRecords
@@ -186,7 +179,7 @@
     (SpecOwnerContext
       pools
       expr-segment-bases
-      (spec-intern-state-borrow-copy intern-state)
+      owned-intern-state
       records
       _state)))
 
@@ -265,20 +258,6 @@
   (define (spec-owner-profile-metrics [owner : (& owner SpecOwnerContext)]) : profile_state.CompilerProfileMetrics
     (profile_state.compiler-profile-state-metrics
       (spec-owner-profile-state owner))))
-
-(define (spec-owner-context-shallow-copy [owner : (& owner SpecOwnerContext)]) : SpecOwnerContext
-  (SpecOwnerContext
-    (spec-owner-pools owner)
-    owner.expr-segment-bases
-    (spec-intern-state-borrow-copy (spec-owner-intern-state owner))
-    (__tl_make-array SpecGeneratedSymbolRecords 0)
-    (cfg
-      (any compile-profile test)
-      (spec-owner-profile-state owner)
-      (profile_state.compiler-profile-state-new))))
-
-(define (spec-owner-intern-state-own [owner : (& owner SpecOwnerContext)]) : spec_ci.InternCompatState
-  (spec-intern-state-borrow-copy (spec-owner-intern-state owner)))
 
 (define (spec-owner-expr-get [owner : (& owner SpecOwnerContext)] [id : i64]) : ast.AstExpr
   (ast.ast-expr-segment-bases-get owner.expr-segment-bases id))
@@ -1120,11 +1099,10 @@
       -1)))
 
 (define (spec-imports-from-decls
-  [owner : (&mut owner SpecOwnerContext)]
+  [intern-state : (&mut intern-state spec_ci.InternCompatState)]
   [decls : (& ast.AstDeclList)]
   [first-shadow-slot : i64]) : SpecImports
   (let
-    [intern-state (spec-owner-intern-state-mut owner)]
     [count : i64 (ast.ast-decl-list-len decls)]
     [module : i64 cbi.compiler-builtin-id-fix-empty]
     [imports : SpecImports
@@ -1235,40 +1213,37 @@
   [owner : (& owner SpecOwnerContext)]
   [decls : (& ast.AstDeclList)]) : SpecTemplateEnv
   (let
-    [owned-templates : SpecTemplateList (spec-template-list-new)]
-    (for [at (iterator.range 0 templates.len)]
-      (spec-template-list-push
-        (&mut owned-templates)
-        (spec-template-clone (& (array-ref templates.slots at)))))
+    [owned-templates : SpecTemplateList (spec-template-list-clone templates)]
+    [intern-state : spec_ci.InternCompatState
+      (owned_view.compiler-owned-reference-shared-view
+        (spec-owner-intern-state owner))]
+    [count : i64 owned-templates.len]
+    [values : (__tl_dyn-array SpecMaybeTemplate)
+      (__tl_make-array SpecMaybeTemplate count)]
+    [next : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+    (spec-template-values-fill-empty (&mut values) 0 count)
     (let
-      [owner-copy : SpecOwnerContext (spec-owner-context-shallow-copy owner)]
-      [count : i64 owned-templates.len]
-      [values : (__tl_dyn-array SpecMaybeTemplate)
-        (__tl_make-array SpecMaybeTemplate count)]
-      [next : (__tl_dyn-array i64) (__tl_make-array i64 count)]
-      (spec-template-values-fill-empty (&mut values) 0 count)
-      (let
-        [index : spec_id_i64_map.Map
-          (spec-template-index-build
-            (& owned-templates)
-            (spec_id_i64_map.with-capacity (+ (* count 2) 16))
-            (&mut values)
-            (&mut next)
-            0
-            0)]
-        [imports : SpecImports
-          (spec-imports-from-decls (&mut owner-copy) decls count)]
-        [shadow-state : SpecTemplateShadowState
-          (spec-template-shadow-state-new imports.next-slot)]
-        (spec-template-env-new
-          index
-          owned-templates
-          values
-          next
-          imports
-          shadow-state
-          -1
-          cbi.compiler-builtin-id-fix-empty)))))
+      [index : spec_id_i64_map.Map
+        (spec-template-index-build
+          (& owned-templates)
+          (spec_id_i64_map.with-capacity (+ (* count 2) 16))
+          (&mut values)
+          (&mut next)
+          0
+          0)]
+      [imports : SpecImports
+        (spec-imports-from-decls (&mut intern-state) decls count)]
+      [shadow-state : SpecTemplateShadowState
+        (spec-template-shadow-state-new imports.next-slot)]
+      (spec-template-env-new
+        index
+        owned-templates
+        values
+        next
+        imports
+        shadow-state
+        -1
+        cbi.compiler-builtin-id-fix-empty))))
 
 ;; `templates` resolving bare names in `module`, with its shadows.
 (define (spec-template-env-in-module
@@ -1556,138 +1531,140 @@
 (define (spec-type-key-with-owner
   [owner : (& owner SpecOwnerContext)]
   [ty : (& ast.AstType)]) : String
-  (match ty
-    [(I64) "i64"]
-    [(I32) "i32"]
-    [(I16) "i16"]
-    [(I8) "i8"]
-    [(U64) "u64"]
-    [(U32) "u32"]
-    [(U16) "u16"]
-    [(U8) "u8"]
-    [(F64) "f64"]
-    [(F32) "f32"]
-    [(Bool) "bool"]
-    [(Char) "char"]
-    [(String) "String"]
-    [(Str) "str"]
-    [(Bytes) "bytes"]
-    [(Unit) "unit"]
-    [(Never) "never"]
-    [(Expr) "Expr"]
-    [(ExprList) "ExprList"]
-    [(Func args ret)
-      (str_cat.str-cat
-        "fn_"
-        (spec-type-list-key-with-owner
-          owner
-          (& (spec-owner-type-list owner args)))
-        "_to_"
-        (spec-type-key-with-owner owner (& (spec-owner-type-get owner ret))))]
-    [(CFunc signature mode)
-      (str_cat.str-cat
-        "cfn_"
-        (ast.ast-c-function-mode-name mode)
-        "_"
-        (spec-type-key-with-owner
-          owner
-          (& (spec-owner-type-get owner signature))))]
-    [(Tuple elems)
-      (str_cat.str-cat
-        "tuple_"
-        (spec-type-list-key-with-owner
-          owner
-          (& (spec-owner-type-list owner elems))))]
-    [(Array elem count)
-      (str_cat.str-cat
-        "array_"
-        (spec-type-key-with-owner owner (& (spec-owner-type-get owner elem)))
-        "_"
-        (spec-int-key count))]
-    [(DynArray elem)
-      (str_cat.str-cat
-        "dynarray_"
-        (spec-type-key-with-owner owner (& (spec-owner-type-get owner elem))))]
-    [(Slice elem)
-      (str_cat.str-cat
-        "slice_"
-        (spec-type-key-with-owner owner (& (spec-owner-type-get owner elem))))]
-    [(Box elem)
-      (str_cat.str-cat
-        "box_"
-        (spec-type-key-with-owner owner (& (spec-owner-type-get owner elem))))]
-    [(Ptr elem)
-      (str_cat.str-cat
-        "ptr_"
-        (spec-type-key-with-owner owner (& (spec-owner-type-get owner elem))))]
-    [(MutPtr elem)
-      (str_cat.str-cat
-        "mutptr_"
-        (spec-type-key-with-owner owner (& (spec-owner-type-get owner elem))))]
-    [(Ref region inner)
-      (str_cat.str-cat
-        "ref_"
-        (spec_ci.intern-compat-state-str (spec-owner-intern-state owner) region)
-        "_"
-        (spec-type-key-with-owner owner (& (spec-owner-type-get owner inner))))]
-    [(MutRef region inner)
-      (str_cat.str-cat
-        "mutref_"
-        (spec_ci.intern-compat-state-str (spec-owner-intern-state owner) region)
-        "_"
-        (spec-type-key-with-owner owner (& (spec-owner-type-get owner inner))))]
-    [(Region region inner)
-      (str_cat.str-cat
-        "region_"
-        (spec_ci.intern-compat-state-str (spec-owner-intern-state owner) region)
-        "_"
-        (spec-type-key-with-owner owner (& (spec-owner-type-get owner inner))))]
-    [(Invalidate lifetime inner)
-      (str_cat.str-cat
-        "invalidate_"
-        (spec_ci.intern-compat-state-str
-          (spec-owner-intern-state owner)
-          lifetime)
-        "_"
-        (spec-type-key-with-owner owner (& (spec-owner-type-get owner inner))))]
-    [(Enum name)
-      (str_cat.str-cat
-        "enum_"
-        (ast.ast-nominal-name-id-display-with-intern-state
-          (spec-owner-intern-state-own owner)
-          name))]
-    [(EnumArgs name lifetimes)
-      (str_cat.str-cat
-        "enumargs_"
-        (ast.ast-nominal-name-id-display-with-intern-state
-          (spec-owner-intern-state-own owner)
-          name)
-        "_"
-        (spec-lifetime-list-key-with-owner owner lifetimes))]
-    [(Struct name)
-      (str_cat.str-cat
-        "struct_"
-        (ast.ast-nominal-name-id-display-with-intern-state
-          (spec-owner-intern-state-own owner)
-          name))]
-    [(StructArgs name lifetimes)
-      (str_cat.str-cat
-        "structargs_"
-        (ast.ast-nominal-name-id-display-with-intern-state
-          (spec-owner-intern-state-own owner)
-          name)
-        "_"
-        (spec-lifetime-list-key-with-owner owner lifetimes))]
-    [(Var name)
-      (str_cat.str-cat
-        "var_"
-        (spec_ci.intern-compat-state-str (spec-owner-intern-state owner) name))]
-    [(VarArgs name lifetimes)
-      (str_cat.str-cat
-        "varargs_"
-        (spec_ci.intern-compat-state-str (spec-owner-intern-state owner) name)
-        "_"
-        (spec-lifetime-list-key-with-owner owner lifetimes))]))
+  (let
+    [intern-state : spec_ci.InternCompatState
+      (owned_view.compiler-owned-reference-shared-view
+        (spec-owner-intern-state owner))]
+    (match ty
+      [(I64) "i64"]
+      [(I32) "i32"]
+      [(I16) "i16"]
+      [(I8) "i8"]
+      [(U64) "u64"]
+      [(U32) "u32"]
+      [(U16) "u16"]
+      [(U8) "u8"]
+      [(F64) "f64"]
+      [(F32) "f32"]
+      [(Bool) "bool"]
+      [(Char) "char"]
+      [(String) "String"]
+      [(Str) "str"]
+      [(Bytes) "bytes"]
+      [(Unit) "unit"]
+      [(Never) "never"]
+      [(Expr) "Expr"]
+      [(ExprList) "ExprList"]
+      [(Func args ret)
+        (str_cat.str-cat
+          "fn_"
+          (spec-type-list-key-with-owner
+            owner
+            (& (spec-owner-type-list owner args)))
+          "_to_"
+          (spec-type-key-with-owner owner (& (spec-owner-type-get owner ret))))]
+      [(CFunc signature mode)
+        (str_cat.str-cat
+          "cfn_"
+          (ast.ast-c-function-mode-name mode)
+          "_"
+          (spec-type-key-with-owner
+            owner
+            (& (spec-owner-type-get owner signature))))]
+      [(Tuple elems)
+        (str_cat.str-cat
+          "tuple_"
+          (spec-type-list-key-with-owner
+            owner
+            (& (spec-owner-type-list owner elems))))]
+      [(Array elem count)
+        (str_cat.str-cat
+          "array_"
+          (spec-type-key-with-owner owner (& (spec-owner-type-get owner elem)))
+          "_"
+          (spec-int-key count))]
+      [(DynArray elem)
+        (str_cat.str-cat
+          "dynarray_"
+          (spec-type-key-with-owner owner (& (spec-owner-type-get owner elem))))]
+      [(Slice elem)
+        (str_cat.str-cat
+          "slice_"
+          (spec-type-key-with-owner owner (& (spec-owner-type-get owner elem))))]
+      [(Box elem)
+        (str_cat.str-cat
+          "box_"
+          (spec-type-key-with-owner owner (& (spec-owner-type-get owner elem))))]
+      [(Ptr elem)
+        (str_cat.str-cat
+          "ptr_"
+          (spec-type-key-with-owner owner (& (spec-owner-type-get owner elem))))]
+      [(MutPtr elem)
+        (str_cat.str-cat
+          "mutptr_"
+          (spec-type-key-with-owner owner (& (spec-owner-type-get owner elem))))]
+      [(Ref region inner)
+        (str_cat.str-cat
+          "ref_"
+          (spec_ci.intern-compat-state-str
+            (spec-owner-intern-state owner)
+            region)
+          "_"
+          (spec-type-key-with-owner owner (& (spec-owner-type-get owner inner))))]
+      [(MutRef region inner)
+        (str_cat.str-cat
+          "mutref_"
+          (spec_ci.intern-compat-state-str
+            (spec-owner-intern-state owner)
+            region)
+          "_"
+          (spec-type-key-with-owner owner (& (spec-owner-type-get owner inner))))]
+      [(Region region inner)
+        (str_cat.str-cat
+          "region_"
+          (spec_ci.intern-compat-state-str
+            (spec-owner-intern-state owner)
+            region)
+          "_"
+          (spec-type-key-with-owner owner (& (spec-owner-type-get owner inner))))]
+      [(Invalidate lifetime inner)
+        (str_cat.str-cat
+          "invalidate_"
+          (spec_ci.intern-compat-state-str
+            (spec-owner-intern-state owner)
+            lifetime)
+          "_"
+          (spec-type-key-with-owner owner (& (spec-owner-type-get owner inner))))]
+      [(Enum name)
+        (str_cat.str-cat
+          "enum_"
+          (ast.ast-nominal-name-id-display-with-intern-state intern-state name))]
+      [(EnumArgs name lifetimes)
+        (str_cat.str-cat
+          "enumargs_"
+          (ast.ast-nominal-name-id-display-with-intern-state intern-state name)
+          "_"
+          (spec-lifetime-list-key-with-owner owner lifetimes))]
+      [(Struct name)
+        (str_cat.str-cat
+          "struct_"
+          (ast.ast-nominal-name-id-display-with-intern-state intern-state name))]
+      [(StructArgs name lifetimes)
+        (str_cat.str-cat
+          "structargs_"
+          (ast.ast-nominal-name-id-display-with-intern-state intern-state name)
+          "_"
+          (spec-lifetime-list-key-with-owner owner lifetimes))]
+      [(Var name)
+        (str_cat.str-cat
+          "var_"
+          (spec_ci.intern-compat-state-str (spec-owner-intern-state owner) name))]
+      [(VarArgs name lifetimes)
+        (str_cat.str-cat
+          "varargs_"
+          (spec_ci.intern-compat-state-str (spec-owner-intern-state owner) name)
+          "_"
+          (spec-lifetime-list-key-with-owner owner lifetimes))])))
 
 (define (spec-value-key-with-owner
   [owner : (& owner SpecOwnerContext)]
@@ -1893,268 +1870,272 @@
 (define (spec-type-structural-key-with-owner
   [owner : (&mut owner SpecOwnerContext)]
   [ty : (& ast.AstType)]) : SpecStructuralKey
-  (match ty
-    [(I64) (spec-structural-node-with-owner owner -100 0 0)]
-    [(I32) (spec-structural-node-with-owner owner -101 0 0)]
-    [(I16) (spec-structural-node-with-owner owner -102 0 0)]
-    [(I8) (spec-structural-node-with-owner owner -103 0 0)]
-    [(U64) (spec-structural-node-with-owner owner -104 0 0)]
-    [(U32) (spec-structural-node-with-owner owner -105 0 0)]
-    [(U16) (spec-structural-node-with-owner owner -106 0 0)]
-    [(U8) (spec-structural-node-with-owner owner -107 0 0)]
-    [(F64) (spec-structural-node-with-owner owner -108 0 0)]
-    [(F32) (spec-structural-node-with-owner owner -109 0 0)]
-    [(Bool) (spec-structural-node-with-owner owner -110 0 0)]
-    [(Char) (spec-structural-node-with-owner owner -111 0 0)]
-    [(String) (spec-structural-node-with-owner owner -112 0 0)]
-    [(Str) (spec-structural-node-with-owner owner -113 0 0)]
-    [(Bytes) (spec-structural-node-with-owner owner -114 0 0)]
-    [(Unit) (spec-structural-node-with-owner owner -115 0 0)]
-    [(Never) (spec-structural-node-with-owner owner -116 0 0)]
-    [(Expr) (spec-structural-node-with-owner owner -117 0 0)]
-    [(ExprList) (spec-structural-node-with-owner owner -118 0 0)]
-    [(Func args ret)
-      (let
-        [arg-key : SpecStructuralKey
-          (spec-type-list-structural-key-with-owner
+  (let
+    [intern-state : spec_ci.InternCompatState
+      (owned_view.compiler-owned-reference-shared-view
+        (spec-owner-intern-state owner))]
+    (match ty
+      [(I64) (spec-structural-node-with-owner owner -100 0 0)]
+      [(I32) (spec-structural-node-with-owner owner -101 0 0)]
+      [(I16) (spec-structural-node-with-owner owner -102 0 0)]
+      [(I8) (spec-structural-node-with-owner owner -103 0 0)]
+      [(U64) (spec-structural-node-with-owner owner -104 0 0)]
+      [(U32) (spec-structural-node-with-owner owner -105 0 0)]
+      [(U16) (spec-structural-node-with-owner owner -106 0 0)]
+      [(U8) (spec-structural-node-with-owner owner -107 0 0)]
+      [(F64) (spec-structural-node-with-owner owner -108 0 0)]
+      [(F32) (spec-structural-node-with-owner owner -109 0 0)]
+      [(Bool) (spec-structural-node-with-owner owner -110 0 0)]
+      [(Char) (spec-structural-node-with-owner owner -111 0 0)]
+      [(String) (spec-structural-node-with-owner owner -112 0 0)]
+      [(Str) (spec-structural-node-with-owner owner -113 0 0)]
+      [(Bytes) (spec-structural-node-with-owner owner -114 0 0)]
+      [(Unit) (spec-structural-node-with-owner owner -115 0 0)]
+      [(Never) (spec-structural-node-with-owner owner -116 0 0)]
+      [(Expr) (spec-structural-node-with-owner owner -117 0 0)]
+      [(ExprList) (spec-structural-node-with-owner owner -118 0 0)]
+      [(Func args ret)
+        (let
+          [arg-key : SpecStructuralKey
+            (spec-type-list-structural-key-with-owner
+              owner
+              (& (spec-owner-type-list owner args)))]
+          [ret-key : SpecStructuralKey
+            (spec-type-structural-key-with-owner
+              owner
+              (& (spec-owner-type-get owner ret)))]
+          (spec-structural-node-with-owner
             owner
-            (& (spec-owner-type-list owner args)))]
-        [ret-key : SpecStructuralKey
-          (spec-type-structural-key-with-owner
+            -119
+            (spec-structural-key-raw arg-key)
+            (spec-structural-key-raw ret-key)))]
+      [(CFunc signature mode)
+        (let
+          [signature-key : SpecStructuralKey
+            (spec-type-structural-key-with-owner
+              owner
+              (& (spec-owner-type-get owner signature)))]
+          (spec-structural-node-with-owner
             owner
-            (& (spec-owner-type-get owner ret)))]
+            -138
+            (spec-structural-key-raw signature-key)
+            (ast.ast-c-function-mode-key mode)))]
+      [(Tuple elems)
+        (let
+          [elem-key : SpecStructuralKey
+            (spec-type-list-structural-key-with-owner
+              owner
+              (& (spec-owner-type-list owner elems)))]
+          (spec-structural-node-with-owner
+            owner
+            -120
+            (spec-structural-key-raw elem-key)
+            0))]
+      [(Array elem count)
+        (let
+          [elem-key : SpecStructuralKey
+            (spec-type-structural-key-with-owner
+              owner
+              (& (spec-owner-type-get owner elem)))]
+          (spec-structural-node-with-owner
+            owner
+            -121
+            (spec-structural-key-raw elem-key)
+            count))]
+      [(DynArray elem)
+        (let
+          [elem-key : SpecStructuralKey
+            (spec-type-structural-key-with-owner
+              owner
+              (& (spec-owner-type-get owner elem)))]
+          (spec-structural-node-with-owner
+            owner
+            -122
+            (spec-structural-key-raw elem-key)
+            0))]
+      [(Slice elem)
+        (let
+          [elem-key : SpecStructuralKey
+            (spec-type-structural-key-with-owner
+              owner
+              (& (spec-owner-type-get owner elem)))]
+          (spec-structural-node-with-owner
+            owner
+            -123
+            (spec-structural-key-raw elem-key)
+            0))]
+      [(Box elem)
+        (let
+          [elem-key : SpecStructuralKey
+            (spec-type-structural-key-with-owner
+              owner
+              (& (spec-owner-type-get owner elem)))]
+          (spec-structural-node-with-owner
+            owner
+            -124
+            (spec-structural-key-raw elem-key)
+            0))]
+      [(Ptr elem)
+        (let
+          [elem-key : SpecStructuralKey
+            (spec-type-structural-key-with-owner
+              owner
+              (& (spec-owner-type-get owner elem)))]
+          (spec-structural-node-with-owner
+            owner
+            -125
+            (spec-structural-key-raw elem-key)
+            0))]
+      [(MutPtr elem)
+        (let
+          [elem-key : SpecStructuralKey
+            (spec-type-structural-key-with-owner
+              owner
+              (& (spec-owner-type-get owner elem)))]
+          (spec-structural-node-with-owner
+            owner
+            -126
+            (spec-structural-key-raw elem-key)
+            0))]
+      [(Ref region inner)
+        (let
+          [inner-key : SpecStructuralKey
+            (spec-type-structural-key-with-owner
+              owner
+              (& (spec-owner-type-get owner inner)))]
+          (spec-structural-node-with-owner
+            owner
+            -127
+            (spec-structural-content-atom-with-owner
+              owner
+              (&
+                (spec_ci.intern-compat-state-str
+                  (spec-owner-intern-state owner)
+                  region)))
+            (spec-structural-key-raw inner-key)))]
+      [(MutRef region inner)
+        (let
+          [inner-key : SpecStructuralKey
+            (spec-type-structural-key-with-owner
+              owner
+              (& (spec-owner-type-get owner inner)))]
+          (spec-structural-node-with-owner
+            owner
+            -128
+            (spec-structural-content-atom-with-owner
+              owner
+              (&
+                (spec_ci.intern-compat-state-str
+                  (spec-owner-intern-state owner)
+                  region)))
+            (spec-structural-key-raw inner-key)))]
+      [(Region region inner)
+        (let
+          [inner-key : SpecStructuralKey
+            (spec-type-structural-key-with-owner
+              owner
+              (& (spec-owner-type-get owner inner)))]
+          (spec-structural-node-with-owner
+            owner
+            -129
+            (spec-structural-content-atom-with-owner
+              owner
+              (&
+                (spec_ci.intern-compat-state-str
+                  (spec-owner-intern-state owner)
+                  region)))
+            (spec-structural-key-raw inner-key)))]
+      [(Invalidate lifetime inner)
+        (let
+          [inner-key : SpecStructuralKey
+            (spec-type-structural-key-with-owner
+              owner
+              (& (spec-owner-type-get owner inner)))]
+          (spec-structural-node-with-owner
+            owner
+            -139
+            (spec-structural-content-atom-with-owner
+              owner
+              (&
+                (spec_ci.intern-compat-state-str
+                  (spec-owner-intern-state owner)
+                  lifetime)))
+            (spec-structural-key-raw inner-key)))]
+      [(Enum name)
         (spec-structural-node-with-owner
           owner
-          -119
-          (spec-structural-key-raw arg-key)
-          (spec-structural-key-raw ret-key)))]
-    [(CFunc signature mode)
-      (let
-        [signature-key : SpecStructuralKey
-          (spec-type-structural-key-with-owner
-            owner
-            (& (spec-owner-type-get owner signature)))]
-        (spec-structural-node-with-owner
-          owner
-          -138
-          (spec-structural-key-raw signature-key)
-          (ast.ast-c-function-mode-key mode)))]
-    [(Tuple elems)
-      (let
-        [elem-key : SpecStructuralKey
-          (spec-type-list-structural-key-with-owner
-            owner
-            (& (spec-owner-type-list owner elems)))]
-        (spec-structural-node-with-owner
-          owner
-          -120
-          (spec-structural-key-raw elem-key)
-          0))]
-    [(Array elem count)
-      (let
-        [elem-key : SpecStructuralKey
-          (spec-type-structural-key-with-owner
-            owner
-            (& (spec-owner-type-get owner elem)))]
-        (spec-structural-node-with-owner
-          owner
-          -121
-          (spec-structural-key-raw elem-key)
-          count))]
-    [(DynArray elem)
-      (let
-        [elem-key : SpecStructuralKey
-          (spec-type-structural-key-with-owner
-            owner
-            (& (spec-owner-type-get owner elem)))]
-        (spec-structural-node-with-owner
-          owner
-          -122
-          (spec-structural-key-raw elem-key)
-          0))]
-    [(Slice elem)
-      (let
-        [elem-key : SpecStructuralKey
-          (spec-type-structural-key-with-owner
-            owner
-            (& (spec-owner-type-get owner elem)))]
-        (spec-structural-node-with-owner
-          owner
-          -123
-          (spec-structural-key-raw elem-key)
-          0))]
-    [(Box elem)
-      (let
-        [elem-key : SpecStructuralKey
-          (spec-type-structural-key-with-owner
-            owner
-            (& (spec-owner-type-get owner elem)))]
-        (spec-structural-node-with-owner
-          owner
-          -124
-          (spec-structural-key-raw elem-key)
-          0))]
-    [(Ptr elem)
-      (let
-        [elem-key : SpecStructuralKey
-          (spec-type-structural-key-with-owner
-            owner
-            (& (spec-owner-type-get owner elem)))]
-        (spec-structural-node-with-owner
-          owner
-          -125
-          (spec-structural-key-raw elem-key)
-          0))]
-    [(MutPtr elem)
-      (let
-        [elem-key : SpecStructuralKey
-          (spec-type-structural-key-with-owner
-            owner
-            (& (spec-owner-type-get owner elem)))]
-        (spec-structural-node-with-owner
-          owner
-          -126
-          (spec-structural-key-raw elem-key)
-          0))]
-    [(Ref region inner)
-      (let
-        [inner-key : SpecStructuralKey
-          (spec-type-structural-key-with-owner
-            owner
-            (& (spec-owner-type-get owner inner)))]
-        (spec-structural-node-with-owner
-          owner
-          -127
-          (spec-structural-content-atom-with-owner
-            owner
-            (&
-              (spec_ci.intern-compat-state-str
-                (spec-owner-intern-state owner)
-                region)))
-          (spec-structural-key-raw inner-key)))]
-    [(MutRef region inner)
-      (let
-        [inner-key : SpecStructuralKey
-          (spec-type-structural-key-with-owner
-            owner
-            (& (spec-owner-type-get owner inner)))]
-        (spec-structural-node-with-owner
-          owner
-          -128
-          (spec-structural-content-atom-with-owner
-            owner
-            (&
-              (spec_ci.intern-compat-state-str
-                (spec-owner-intern-state owner)
-                region)))
-          (spec-structural-key-raw inner-key)))]
-    [(Region region inner)
-      (let
-        [inner-key : SpecStructuralKey
-          (spec-type-structural-key-with-owner
-            owner
-            (& (spec-owner-type-get owner inner)))]
-        (spec-structural-node-with-owner
-          owner
-          -129
-          (spec-structural-content-atom-with-owner
-            owner
-            (&
-              (spec_ci.intern-compat-state-str
-                (spec-owner-intern-state owner)
-                region)))
-          (spec-structural-key-raw inner-key)))]
-    [(Invalidate lifetime inner)
-      (let
-        [inner-key : SpecStructuralKey
-          (spec-type-structural-key-with-owner
-            owner
-            (& (spec-owner-type-get owner inner)))]
-        (spec-structural-node-with-owner
-          owner
-          -139
-          (spec-structural-content-atom-with-owner
-            owner
-            (&
-              (spec_ci.intern-compat-state-str
-                (spec-owner-intern-state owner)
-                lifetime)))
-          (spec-structural-key-raw inner-key)))]
-    [(Enum name)
-      (spec-structural-node-with-owner
-        owner
-        -130
-        (spec-structural-content-atom-with-owner
-          owner
-          (&
-            (ast.ast-nominal-name-id-display-with-intern-state
-              (spec-owner-intern-state-own owner)
-              name)))
-        0)]
-    [(EnumArgs name lifetimes)
-      (let
-        [lifetime-key : SpecStructuralKey
-          (spec-lifetime-list-structural-key-with-owner owner lifetimes)]
-        (spec-structural-node-with-owner
-          owner
-          -131
+          -130
           (spec-structural-content-atom-with-owner
             owner
             (&
               (ast.ast-nominal-name-id-display-with-intern-state
-                (spec-owner-intern-state-own owner)
+                intern-state
                 name)))
-          (spec-structural-key-raw lifetime-key)))]
-    [(Struct name)
-      (spec-structural-node-with-owner
-        owner
-        -132
-        (spec-structural-content-atom-with-owner
-          owner
-          (&
-            (ast.ast-nominal-name-id-display-with-intern-state
-              (spec-owner-intern-state-own owner)
-              name)))
-        0)]
-    [(StructArgs name lifetimes)
-      (let
-        [lifetime-key : SpecStructuralKey
-          (spec-lifetime-list-structural-key-with-owner owner lifetimes)]
+          0)]
+      [(EnumArgs name lifetimes)
+        (let
+          [lifetime-key : SpecStructuralKey
+            (spec-lifetime-list-structural-key-with-owner owner lifetimes)]
+          (spec-structural-node-with-owner
+            owner
+            -131
+            (spec-structural-content-atom-with-owner
+              owner
+              (&
+                (ast.ast-nominal-name-id-display-with-intern-state
+                  intern-state
+                  name)))
+            (spec-structural-key-raw lifetime-key)))]
+      [(Struct name)
         (spec-structural-node-with-owner
           owner
-          -133
+          -132
           (spec-structural-content-atom-with-owner
             owner
             (&
               (ast.ast-nominal-name-id-display-with-intern-state
-                (spec-owner-intern-state-own owner)
+                intern-state
                 name)))
-          (spec-structural-key-raw lifetime-key)))]
-    [(Var name)
-      (spec-structural-node-with-owner
-        owner
-        -134
-        (spec-structural-content-atom-with-owner
-          owner
-          (&
-            (spec_ci.intern-compat-state-str
-              (spec-owner-intern-state owner)
-              name)))
-        0)]
-    [(VarArgs name lifetimes)
-      (let
-        [lifetime-key : SpecStructuralKey
-          (spec-lifetime-list-structural-key-with-owner owner lifetimes)]
+          0)]
+      [(StructArgs name lifetimes)
+        (let
+          [lifetime-key : SpecStructuralKey
+            (spec-lifetime-list-structural-key-with-owner owner lifetimes)]
+          (spec-structural-node-with-owner
+            owner
+            -133
+            (spec-structural-content-atom-with-owner
+              owner
+              (&
+                (ast.ast-nominal-name-id-display-with-intern-state
+                  intern-state
+                  name)))
+            (spec-structural-key-raw lifetime-key)))]
+      [(Var name)
         (spec-structural-node-with-owner
           owner
-          -135
+          -134
           (spec-structural-content-atom-with-owner
             owner
             (&
               (spec_ci.intern-compat-state-str
                 (spec-owner-intern-state owner)
                 name)))
-          (spec-structural-key-raw lifetime-key)))]))
+          0)]
+      [(VarArgs name lifetimes)
+        (let
+          [lifetime-key : SpecStructuralKey
+            (spec-lifetime-list-structural-key-with-owner owner lifetimes)]
+          (spec-structural-node-with-owner
+            owner
+            -135
+            (spec-structural-content-atom-with-owner
+              owner
+              (&
+                (spec_ci.intern-compat-state-str
+                  (spec-owner-intern-state owner)
+                  name)))
+            (spec-structural-key-raw lifetime-key)))])))
 
 (define (spec-value-structural-key-with-owner
   [owner : (&mut owner SpecOwnerContext)]
@@ -2271,25 +2252,72 @@
   [values : (& values SpecValueList)]) : SpecStructuralKey
   (spec-values-structural-key-at-with-owner owner values 0))
 
+(define (spec-specialization-structural-key-with-owner-mut
+  [owner : (&mut owner SpecOwnerContext)]
+  [module : i64]
+  [template-name : (& str)]
+  [values : (& values SpecValueList)]) : SpecStructuralKey
+  (let
+    [template-atom : i64
+      (spec-structural-content-atom-with-owner owner template-name)]
+    [template-key : SpecStructuralKey
+      (spec-structural-node-with-owner owner -301 module template-atom)]
+    [values-key : SpecStructuralKey
+      (spec-values-structural-key-with-owner owner values)]
+    (spec-structural-node-with-owner
+      owner
+      -300
+      (spec-structural-key-raw template-key)
+      (spec-structural-key-raw values-key))))
+
 (define (spec-specialization-structural-key-with-owner
   [owner : (& owner SpecOwnerContext)]
   [module : i64]
   [template-name : (& str)]
   [values : (& values SpecValueList)]) : SpecStructuralKey
   (let
-    [owner-copy : SpecOwnerContext (spec-owner-context-shallow-copy owner)]
-    [owner-mut (&mut owner-copy)]
-    [template-atom : i64
-      (spec-structural-content-atom-with-owner owner-mut template-name)]
-    [template-key : SpecStructuralKey
-      (spec-structural-node-with-owner owner-mut -301 module template-atom)]
-    [values-key : SpecStructuralKey
-      (spec-values-structural-key-with-owner owner-mut values)]
-    (spec-structural-node-with-owner
-      owner-mut
-      -300
-      (spec-structural-key-raw template-key)
-      (spec-structural-key-raw values-key))))
+    [owned-owner : SpecOwnerContext
+      (owned_view.compiler-owned-reference-shared-view owner)]
+    (spec-specialization-structural-key-with-owner-mut
+      (&mut owned-owner)
+      module
+      template-name
+      values)))
+
+(define (spec-render-specialized-name-with-owner-mut
+  [owner : (&mut owner SpecOwnerContext)]
+  [key : SpecStructuralKey]
+  [template-name : (& str)]
+  [values : (& values SpecValueList)]) : String
+  (let
+    [raw : i64 (spec-structural-key-raw key)]
+    [cached : String
+      (spec_ci.intern-compat-state-composite-rendered-name
+        (spec-owner-intern-state owner)
+        raw)]
+    (if (> (string.string-length cached) 0)
+      (begin
+        (cfg
+          (any compile-profile test)
+          (spec-profile-note-name-render
+            (spec-owner-profile-metrics owner)
+            true)
+          unit)
+        cached)
+      (let
+        [rendered : String
+          (spec-specialized-name-with-owner owner template-name values)]
+        (begin
+          (cfg
+            (any compile-profile test)
+            (spec-profile-note-name-render
+              (spec-owner-profile-metrics owner)
+              false)
+            unit)
+          (spec_ci.intern-compat-state-composite-rendered-name-record!
+            (spec-owner-intern-state-mut owner)
+            raw
+            (& rendered)))))))
 
 (define (spec-render-specialized-name-with-owner
   [owner : (& owner SpecOwnerContext)]
@@ -2297,36 +2325,13 @@
   [template-name : (& str)]
   [values : (& values SpecValueList)]) : String
   (let
-    [owner-copy : SpecOwnerContext (spec-owner-context-shallow-copy owner)]
-    [owner-mut (&mut owner-copy)]
-    [raw : i64 (spec-structural-key-raw key)]
-    [cached : String
-      (spec_ci.intern-compat-state-composite-rendered-name
-        (spec-owner-intern-state owner-mut)
-        raw)]
-    (if (> (string.string-length cached) 0)
-      (begin
-        (cfg
-          (any compile-profile test)
-          (spec-profile-note-name-render
-            (spec-owner-profile-metrics owner-mut)
-            true)
-          unit)
-        cached)
-      (let
-        [rendered : String
-          (spec-specialized-name-with-owner owner-mut template-name values)]
-        (begin
-          (cfg
-            (any compile-profile test)
-            (spec-profile-note-name-render
-              (spec-owner-profile-metrics owner-mut)
-              false)
-            unit)
-          (spec_ci.intern-compat-state-composite-rendered-name-record!
-            (spec-owner-intern-state-mut owner-mut)
-            raw
-            (& rendered)))))))
+    [owned-owner : SpecOwnerContext
+      (owned_view.compiler-owned-reference-shared-view owner)]
+    (spec-render-specialized-name-with-owner-mut
+      (&mut owned-owner)
+      key
+      template-name
+      values)))
 
 (define (spec-reserve-specialized-symbol-with-owner
   [owner : (&mut owner SpecOwnerContext)]
@@ -2336,7 +2341,7 @@
   [template-order : i64]) : i64
   (let
     [name : String
-      (spec-render-specialized-name-with-owner
+      (spec-render-specialized-name-with-owner-mut
         owner
         key
         (& template-name)
@@ -2369,6 +2374,45 @@
     (spec_id_i64_map.with-capacity 64)
     (ast.ast-decl-list-with-capacity 64)))
 
+(define (gen-registry-structural-key-with-owner-mut
+  [owner : (&mut owner SpecOwnerContext)]
+  [module-id : i64]
+  [_item-id : i64]
+  [generator : (& str)]
+  [item : (& str)]
+  [arg-key : (& str)]) : SpecStructuralKey
+  (if (gen-full-key? arg-key)
+    ;; An explicitly supplied full key is already the complete identity. Keep
+    ;; its bytes as one tagged content atom without reparsing provenance.
+    (spec-structural-node-with-owner
+      owner
+      -400
+      (spec-structural-content-atom-with-owner owner arg-key)
+      0)
+    (let
+      [module-atom : i64
+        (spec-structural-content-atom-with-owner
+          owner
+          (&
+            (if (< module-id 0)
+              ""
+              (spec_ci.intern-compat-state-str
+                (spec-owner-intern-state owner)
+                module-id))))]
+      [generator-atom : i64
+        (spec-structural-content-atom-with-owner owner generator)]
+      [item-atom : i64 (spec-structural-content-atom-with-owner owner item)]
+      [arg-atom : i64 (spec-structural-content-atom-with-owner owner arg-key)]
+      [scope : SpecStructuralKey
+        (spec-structural-node-with-owner owner -401 module-atom generator-atom)]
+      [payload : SpecStructuralKey
+        (spec-structural-node-with-owner owner -402 item-atom arg-atom)]
+      (spec-structural-node-with-owner
+        owner
+        -403
+        (spec-structural-key-raw scope)
+        (spec-structural-key-raw payload)))))
+
 (define (gen-registry-structural-key-with-owner
   [owner : (& owner SpecOwnerContext)]
   [module-id : i64]
@@ -2377,45 +2421,15 @@
   [item : (& str)]
   [arg-key : (& str)]) : SpecStructuralKey
   (let
-    [owner-copy : SpecOwnerContext (spec-owner-context-shallow-copy owner)]
-    [owner-mut (&mut owner-copy)]
-    (if (gen-full-key? arg-key)
-      ;; An explicitly supplied full key is already the complete identity. Keep
-      ;; its bytes as one tagged content atom without reparsing provenance.
-      (spec-structural-node-with-owner
-        owner-mut
-        -400
-        (spec-structural-content-atom-with-owner owner-mut arg-key)
-        0)
-      (let
-        [module-atom : i64
-          (spec-structural-content-atom-with-owner
-            owner-mut
-            (&
-              (if (< module-id 0)
-                ""
-                (spec_ci.intern-compat-state-str
-                  (spec-owner-intern-state owner-mut)
-                  module-id))))]
-        [generator-atom : i64
-          (spec-structural-content-atom-with-owner owner-mut generator)]
-        [item-atom : i64
-          (spec-structural-content-atom-with-owner owner-mut item)]
-        [arg-atom : i64
-          (spec-structural-content-atom-with-owner owner-mut arg-key)]
-        [scope : SpecStructuralKey
-          (spec-structural-node-with-owner
-            owner-mut
-            -401
-            module-atom
-            generator-atom)]
-        [payload : SpecStructuralKey
-          (spec-structural-node-with-owner owner-mut -402 item-atom arg-atom)]
-        (spec-structural-node-with-owner
-          owner-mut
-          -403
-          (spec-structural-key-raw scope)
-          (spec-structural-key-raw payload))))))
+    [owned-owner : SpecOwnerContext
+      (owned_view.compiler-owned-reference-shared-view owner)]
+    (gen-registry-structural-key-with-owner-mut
+      (&mut owned-owner)
+      module-id
+      _item-id
+      generator
+      item
+      arg-key)))
 
 (define (gen-registry-lookup-slot
   [registry : (& registry GenRegistry)]
@@ -3098,7 +3112,7 @@
           (spec-owner-intern-state owner)
           module-id))]
     [structural-key : SpecStructuralKey
-      (gen-registry-structural-key-with-owner
+      (gen-registry-structural-key-with-owner-mut
         owner
         module-id
         item-id
@@ -3435,7 +3449,7 @@
 (define (gen-normalize-program-with-pools-and-intern-state
   [program : (& ast.AstProgram)]
   [owner : (&mut owner SpecOwnerContext)]) : ResultGenProgram
-  (match (gen-normalize-program-with-paths-and-pools-and-intern-state
+  (match (gen-normalize-program-with-paths-and-pools-and-intern-state-mut
     program
     (& (ast.ast-decl-path-list-new))
     ""
@@ -3443,30 +3457,41 @@
     [(Ok rewritten _) (Ok rewritten)]
     [(Err diag) (Err diag)]))
 
+(define (gen-normalize-program-with-paths-and-pools-and-intern-state-mut
+  [program : (& ast.AstProgram)]
+  [paths : (& ast.AstDeclPathList)]
+  [fallback-path : (& str)]
+  [owner : (&mut owner SpecOwnerContext)]) : ResultGenProgramWithPaths
+  (match program
+    [(Program decls-box)
+      (let
+        [env : GenLazyCtfeEnv (gen-lazy-ctfe-env-new)]
+        (match (gen-rewrite-decls-with-paths-and-owner
+          owner
+          decls-box
+          paths
+          fallback-path
+          -1
+          (gen-registry-empty)
+          (&mut env)
+          program)
+          [(Ok rewritten rewritten-paths _ _)
+            (Ok (ast.ast-program rewritten) rewritten-paths)]
+          [(Err diag) (Err diag)]))]))
+
 (define (gen-normalize-program-with-paths-and-pools-and-intern-state
   [program : (& ast.AstProgram)]
   [paths : (& ast.AstDeclPathList)]
   [fallback-path : (& str)]
   [owner : (& owner SpecOwnerContext)]) : ResultGenProgramWithPaths
   (let
-    [owner-copy : SpecOwnerContext (spec-owner-context-shallow-copy owner)]
-    [owner-mut (&mut owner-copy)]
-    (match program
-      [(Program decls-box)
-        (let
-          [env : GenLazyCtfeEnv (gen-lazy-ctfe-env-new)]
-          (match (gen-rewrite-decls-with-paths-and-owner
-            owner-mut
-            decls-box
-            paths
-            fallback-path
-            -1
-            (gen-registry-empty)
-            (&mut env)
-            program)
-            [(Ok rewritten rewritten-paths _ _)
-              (Ok (ast.ast-program rewritten) rewritten-paths)]
-            [(Err diag) (Err diag)]))])))
+    [owned-owner : SpecOwnerContext
+      (owned_view.compiler-owned-reference-shared-view owner)]
+    (gen-normalize-program-with-paths-and-pools-and-intern-state-mut
+      program
+      paths
+      fallback-path
+      (&mut owned-owner))))
 
 ;; Legacy normalization adapter. It captures the active compatibility views
 ;; once, routes all work through the owner entrypoint above, preserves the
@@ -4476,8 +4501,8 @@
             (spec-owner-intern-state (& state.pools))
             name-id)]
         [structural-key : SpecStructuralKey
-          (spec-specialization-structural-key-with-owner
-            (& state.pools)
+          (spec-specialization-structural-key-with-owner-mut
+            (&mut state.pools)
             module
             (& name)
             values)]
@@ -4564,8 +4589,8 @@
               (spec-owner-intern-state (& state.pools))
               name-id)]
           [structural-key : SpecStructuralKey
-            (spec-specialization-structural-key-with-owner
-              (& state.pools)
+            (spec-specialization-structural-key-with-owner-mut
+              (&mut state.pools)
               module
               (& name)
               values)]
@@ -4575,8 +4600,8 @@
                 (spec-owner-intern-state (& state.pools))
                 alias)
               "."
-              (spec-render-specialized-name-with-owner
-                (& state.pools)
+              (spec-render-specialized-name-with-owner-mut
+                (&mut state.pools)
                 structural-key
                 name
                 values))]
@@ -6029,11 +6054,11 @@
         pools
         intern-state
         profile-state)]
-    (match (gen-normalize-program-with-paths-and-pools-and-intern-state
+    (match (gen-normalize-program-with-paths-and-pools-and-intern-state-mut
       program
       paths
       fallback-path
-      (& owner))
+      (&mut owner))
       [(Ok normalized normalized-paths)
         (match (& normalized)
           [(Program decls-box)
