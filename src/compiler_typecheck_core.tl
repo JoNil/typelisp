@@ -1839,11 +1839,17 @@
     (tc-macro-generated-module-state-address state)
     TcMacroGeneratedModuleStateData))
 
-(define (tc-macro-generated-module-state-view [state : TcMacroState]) : (Ptr
+(define (tc-macro-generated-module-state-ref [state : (& state TcMacroState)]) : (&
+    state
     TcMacroGeneratedModuleStateData)
-  (tc-state-cell-view
-    (tc-macro-generated-module-state-address state)
-    TcMacroGeneratedModuleStateData))
+  (tc-macro-generated-module-state-address (deref state))
+  (unsafe
+    (ptr-read
+      (ptr-offset
+        (int->ptr
+          (cast state.address : u64)
+          : (Ptr (& state TcMacroGeneratedModuleStateData)))
+        tc-macro-state-slot-generated-module))))
 
 (define (tc-macro-generated-decls-state-address [state : TcMacroState]) : i64
   (tc-macro-state-address-fast
@@ -1857,11 +1863,17 @@
     (tc-macro-generated-decls-state-address state)
     TcMacroGeneratedDeclsStateData))
 
-(define (tc-macro-generated-decls-state-view [state : TcMacroState]) : (Ptr
+(define (tc-macro-generated-decls-state-ref [state : (& state TcMacroState)]) : (&
+    state
     TcMacroGeneratedDeclsStateData)
-  (tc-state-cell-view
-    (tc-macro-generated-decls-state-address state)
-    TcMacroGeneratedDeclsStateData))
+  (tc-macro-generated-decls-state-address (deref state))
+  (unsafe
+    (ptr-read
+      (ptr-offset
+        (int->ptr
+          (cast state.address : u64)
+          : (Ptr (& state TcMacroGeneratedDeclsStateData)))
+        tc-macro-state-slot-generated-decls))))
 
 (define (tc-macro-surface-call-state-address [state : TcMacroState]) : i64
   (tc-macro-state-address-fast
@@ -1898,11 +1910,6 @@
 (define (tc-macro-hygiene-produced-state-ptr [state : TcMacroState]) : (MutPtr
     TcMacroHygieneProducedStateData)
   (tc-state-cell-ptr
-    (tc-macro-hygiene-produced-state-address state)
-    TcMacroHygieneProducedStateData))
-
-(define (tc-macro-hygiene-produced-state-data [state : TcMacroState]) : TcMacroHygieneProducedStateData
-  (tc-state-cell-read
     (tc-macro-hygiene-produced-state-address state)
     TcMacroHygieneProducedStateData))
 
@@ -4364,6 +4371,7 @@
         unit
         (unsafe
           (arena.tl_arena_set owner)))]
+    [shared-registries-address : u64 shared.registries-address]
     [block : (Box TcContextShared) (box shared)]
     [_leave : unit
       (if (= owner 0)
@@ -4377,10 +4385,12 @@
       address
       (comptime (offset-of (type TcContextShared) symbols-address))
       (comptime (offset-of (type TcContextShared) symbols)))
-    (tc-context-shared-address-set!
-      address
-      (comptime (offset-of (type TcContextShared) registries-address))
-      (comptime (offset-of (type TcContextShared) registries)))
+    (when
+      (= shared-registries-address 0)
+      (tc-context-shared-address-set!
+        address
+        (comptime (offset-of (type TcContextShared) registries-address))
+        (comptime (offset-of (type TcContextShared) registries))))
     (tc-context-shared-address-set!
       address
       (comptime (offset-of (type TcContextShared) pools-address))
@@ -4493,10 +4503,11 @@
     source-names
     job-state))
 
-(define (tc-context-new-with-source-names-and-body-state
+(define (tc-context-new-with-source-names-and-body-state-raw
   [program : (& ast.AstProgram)]
   [symbols : csym.CompilerSymbols]
   [registries : csym.CompilerRegistries]
+  [registries-address : u64]
   [module : String]
   [module-id : i64]
   [pools : ast.AstNodePoolContext]
@@ -4512,7 +4523,7 @@
         job-state
         (TcContextShared
           0
-          0
+          registries-address
           0
           symbols
           registries
@@ -4528,6 +4539,50 @@
       (tc-context-string-data-bits (& module))
       (string.string-length (& module))
       (tc-context-program-bits program))))
+
+(define (tc-context-new-with-live-registries-and-body-state
+  [program : (& ast.AstProgram)]
+  [symbols : csym.CompilerSymbols]
+  [registries-address : u64]
+  [module : String]
+  [module-id : i64]
+  [pools : ast.AstNodePoolContext]
+  [source-names : ci.InternSourceNameSessionHandle]
+  [body-state : TcBodyState]
+  [observer : TcSemanticObserver]) : TcContext
+  (tc-context-new-with-source-names-and-body-state-raw
+    program
+    symbols
+    (csym.compiler-registries-empty)
+    registries-address
+    module
+    module-id
+    pools
+    source-names
+    body-state
+    observer))
+
+(define (tc-context-new-with-source-names-and-body-state
+  [program : (& ast.AstProgram)]
+  [symbols : csym.CompilerSymbols]
+  [registries : csym.CompilerRegistries]
+  [module : String]
+  [module-id : i64]
+  [pools : ast.AstNodePoolContext]
+  [source-names : ci.InternSourceNameSessionHandle]
+  [body-state : TcBodyState]
+  [observer : TcSemanticObserver]) : TcContext
+  (tc-context-new-with-source-names-and-body-state-raw
+    program
+    symbols
+    registries
+    (cast 0 : u64)
+    module
+    module-id
+    pools
+    source-names
+    body-state
+    observer))
 
 (define (tc-context-new
   [program : ast.AstProgram]
@@ -6335,8 +6390,7 @@
             syntax
             source
             ;; The typed store keeps the literal.
-            (typed.TypedOperation.Literal
-              (owned_view.compiler-owned-reference-shared-view literal))
+            (typed.TypedOperation.Literal literal)
             (tc-selected-no-occurrences)
             sink)])]
     [(Var raw-name)
@@ -99243,7 +99297,7 @@
 
 (define (tc-summary-add-decl
   [summary : CompilerTypecheckSummary]
-  [decl : ast.AstDecl]) : CompilerTypecheckSummary
+  [decl : (& ast.AstDecl)]) : CompilerTypecheckSummary
   (match summary
     [(CompilerTypecheckSummary values functions externs)
       (match decl
@@ -99253,10 +99307,7 @@
           (CompilerTypecheckSummary values (+ functions 1) externs)]
         [(Extern decl-meta _ _ _ _)
           (CompilerTypecheckSummary values functions (+ externs 1))]
-        [(Unsafe inner-box)
-          (let
-            [inner : ast.AstDecl (deref inner-box)]
-            (tc-summary-add-decl summary inner))]
+        [(Unsafe inner-box) (tc-summary-add-decl summary (& (deref inner-box)))]
         [_ summary])]))
 
 ;; Resolve a macro signature type in `ctx` and normalize a resolved
@@ -101273,7 +101324,7 @@
   [name : i64]
   [ctx : TcContext]
   [top-env : TcTypeEnv]
-  [params : ast.AstMacroParamList]
+  [params : (& ast.AstMacroParamList)]
   [ret : ast.AstType]
   [body : ast.AstExpr]) : ResultTcUnit
   (let
@@ -101282,10 +101333,10 @@
       (tc-bind-macro-params-at
         ctx
         (tc-macro-helper-env-cached (tc-context-macro-state ctx) top-env)
-        (& params)
+        params
         0)]
     [expr-result : ResultTcType
-      (tc-defmacro-transformer-body-expr ctx macro-env (& params) (& body))]
+      (tc-defmacro-transformer-body-expr ctx macro-env params (& body))]
     [got (try expr-result)]
     [_
       (try
@@ -101295,7 +101346,7 @@
             ctx
             expr-bases
             env
-            (tc-macro-param-list-add-bound-names-at (& params) 0 Nil)
+            (tc-macro-param-list-add-bound-names-at params 0 Nil)
             (tc-string-list-cons Nil (tc-env-key-name-text name))
             (tc-string-list-add Nil (tc-env-key-name-text name))
             (& body))))]
@@ -101307,7 +101358,7 @@
           expr-bases
           env
           (tc-env-key-name-text name)
-          (& params)
+          params
           0
           (& body)))]
     [_ (try abstract-result)]
@@ -101315,7 +101366,7 @@
       (try
         (tc-expect (& got) (& (Expr)) "typecheck: macro body must return Expr"))]
     [needs-context? : bool
-      (tc-macro-param-list-needs-call-context-at? (& params) 0)]
+      (tc-macro-param-list-needs-call-context-at? params 0)]
     [uses-expr-type? : bool
       (macro-expr-uses-expr-type-ref? (tc-context-expr-bases ctx) (& body))]
     (if (or needs-context? uses-expr-type?)
@@ -101328,7 +101379,7 @@
             (tc-ctfe-env-extend-macro-params-at
               ctx
               base-definition-env
-              (& params)
+              params
               0)]
           [definition-result : ctfe_support.ResultCtfe
             (ctfe_support.compiler-ctfe-eval
@@ -114425,6 +114476,12 @@
   (Ok ast.AstProgram ast.AstDeclPathList)
   (Err (Box cdiag.CompilerDiagnostic)))
 
+(defenum ResultMacroExpandScratch
+  (:must-use)
+  (Unchanged)
+  (Expanded ast.AstProgram ast.AstDeclPathList)
+  (Err (Box cdiag.CompilerDiagnostic)))
+
 ;; Plan P3 (C3.1): result of rebuilding the live symbols/registries/top-env over
 ;; the current program view when the decl walk forces a not-yet-materialized
 ;; generated module inline. Carries the freshly built context + top-env so the
@@ -114445,7 +114502,7 @@
 
 (defenum MacroMaybeGeneratedModuleExtension
   (No)
-  (Some ast.AstDeclList ast.AstDeclList))
+  (Some i64 ast.AstDeclList))
 
 (defenum ResultMacroValue
   (:must-use)
@@ -115114,7 +115171,7 @@
 ;; free template names.
 (defenum MacroHygieneCallee
   (No)
-  (Some TcContext ast.AstDeclList TcTypeEnv))
+  (Some TcContext TcTypeEnv))
 
 (defenum MacroHygieneParams
   (Params ast.AstParamList MacroHygieneEnv))
@@ -115482,17 +115539,15 @@
 ;; Generated modules extend the symbol table at its logical end, keeping every
 ;; prior handle stable. Arbitrary declaration splices and freshly loaded source
 ;; files retain the conservative whole-program rebuild fallback.
-;; TcContext values intentionally share the live macro registry's arena-backed
-;; tables so append-only splices become visible to an in-flight expansion. Raw
-;; pointer copy is confined to this cache boundary: ordinary source must borrow
-;; non-Copy globals, while this internal view has the same lifetime as the live
-;; macro arena and is cleared before that arena is destroyed.
-(define (macro-live-registries-shared-view [state : TcMacroState]) : csym.CompilerRegistries
+;; TcContext values borrow the live macro registry cell by stable slot address
+;; so append-only splices become visible to an in-flight expansion without
+;; duplicating the owned CompilerRegistries value.
+(define (macro-live-registries-address [state : TcMacroState]) : u64
   (let
     [cell : (__tl_dyn-array csym.CompilerRegistries)
       (tc-macro-walk-field state macro-live-registries-cell)]
     (unsafe
-      (ptr-read
+      (ptr->int
         (ptr-cast (__tl_array-data cell) : (Ptr csym.CompilerRegistries))))))
 
 ;; Whole-program symbol/registry rebuilds replace the previous tables, but the
@@ -115609,18 +115664,21 @@
   (if (and
     (tc-macro-walk-field state macro-live-registries-ready)
     (not (tc-macro-walk-field state macro-live-registries-fallback)))
-    (match (csym.compiler-registries-append-decls
-      (macro-live-registries-shared-view state)
-      decls
-      paths
-      (tc-macro-walk-field state macro-live-symbols-last-insert-index)
-      module-id)
-      [(Ok registries)
-        (set!
-          (array-ref (tc-macro-walk-field state macro-live-registries-cell) 0)
-          registries)
-        true]
-      [(Err _) false])
+    (let
+      [cell : (__tl_dyn-array csym.CompilerRegistries)
+        (tc-macro-walk-field state macro-live-registries-cell)]
+      [current : csym.CompilerRegistries
+        (replace! (array-ref cell 0) (csym.compiler-registries-empty))]
+      (match (csym.compiler-registries-append-decls
+        current
+        decls
+        paths
+        (tc-macro-walk-field state macro-live-symbols-last-insert-index)
+        module-id)
+        [(Ok registries)
+          (set! (array-ref cell 0) registries)
+          true]
+        [(Err _) false]))
     false))
 
 ;; Return the live symbols (building both symbols and registries on demand),
@@ -117405,30 +117463,35 @@
         false))
     out))
 
+(define (macro-decl-list-with-prefix-reserve-ref
+  [items : (& items ast.AstDeclList)]
+  [reserve : i64]) : ast.AstDeclList
+  (let
+    [count : i64 (ast.ast-decl-list-len items)]
+    [slots : (__tl_dyn-array ast.AstDecl)
+      (__tl_make-array ast.AstDecl (+ reserve count))]
+    [reserved : ast.AstDeclList (ast.AstDeclList slots reserve count true)]
+    (ast.ast-decl-list-copy-to
+      (&mut reserved.slots)
+      (& items.slots)
+      items.offset
+      reserve
+      0
+      count)
+    ;; Macro expansion reports diagnostics against this copied spine, so
+    ;; keep each source declaration's cold parser-origin record reachable.
+    (parser.compiler-parse-decl-origin-register-list-aliases!
+      (& reserved)
+      0
+      items)
+    reserved))
+
 (define (macro-decl-list-with-prefix-reserve
   [items : ast.AstDeclList]
   [reserve : i64]) : ast.AstDeclList
   (if (and (>= items.offset reserve) items.prependable)
     items
-    (let
-      [count : i64 (ast.ast-decl-list-len (& items))]
-      [slots : (__tl_dyn-array ast.AstDecl)
-        (__tl_make-array ast.AstDecl (+ reserve count))]
-      [reserved : ast.AstDeclList (ast.AstDeclList slots reserve count true)]
-      (ast.ast-decl-list-copy-to
-        (&mut reserved.slots)
-        (& items.slots)
-        items.offset
-        reserve
-        0
-        count)
-      ;; Macro expansion reports diagnostics against this copied spine, so
-      ;; keep each source declaration's cold parser-origin record reachable.
-      (parser.compiler-parse-decl-origin-register-list-aliases!
-        (& reserved)
-        0
-        (& items))
-      reserved)))
+    (macro-decl-list-with-prefix-reserve-ref (& items) reserve)))
 
 (define (macro-decl-list-append-from
   [out : (&mut out ast.AstDeclList)]
@@ -117595,11 +117658,20 @@
           (set! cursor rest)]))
     result))
 
-(define (macro-decl-path-list-reverse [items : (& ast.AstDeclPathList)]) : ast.AstDeclPathList
+(define (macro-decl-path-list-reverse-prefix
+  [items : (& ast.AstDeclPathList)]
+  [count : i64]) : ast.AstDeclPathList
   (let
-    [count : i64 (ast.ast-decl-path-list-len items)]
-    [index : i64 count]
-    [out : ast.AstDeclPathList (ast.ast-decl-path-list-with-capacity count)]
+    [total : i64 (ast.ast-decl-path-list-len items)]
+    [take-count : i64
+      (if (< count total)
+        count
+        total)]
+    [index : i64
+      (if (< take-count 0)
+        0
+        take-count)]
+    [out : ast.AstDeclPathList (ast.ast-decl-path-list-with-capacity index)]
     (while (> index 0)
       (-= index 1)
       (ast.ast-decl-path-list-push-with-owner-and-provenance-id
@@ -117615,39 +117687,47 @@
           cbi.compiler-builtin-id-fix-empty)))
     out))
 
+(define (macro-decl-path-list-reverse [items : (& ast.AstDeclPathList)]) : ast.AstDeclPathList
+  (macro-decl-path-list-reverse-prefix items (ast.ast-decl-path-list-len items)))
+
+(define (macro-decl-path-list-with-prefix-reserve-ref
+  [items : (& items ast.AstDeclPathList)]
+  [reserve : i64]) : ast.AstDeclPathList
+  (let
+    [count : i64 (ast.ast-decl-path-list-len items)]
+    [capacity : i64 (+ reserve count)]
+    [items-capacity : i64 (array-length items.slots)]
+    [slots : (__tl_dyn-array String) (__tl_make-array String capacity)]
+    [owner-ids : (__tl_dyn-array i64) (__tl_make-array i64 (* capacity 2))]
+    (ast.ast-decl-path-list-copy-to
+      (&mut slots)
+      (& items.slots)
+      items.offset
+      reserve
+      0
+      count)
+    (ast.ast-decl-module-list-copy-to
+      (&mut owner-ids)
+      (& items.owner-ids)
+      items.offset
+      reserve
+      0
+      count)
+    (ast.ast-decl-module-list-copy-to
+      (&mut owner-ids)
+      (& items.owner-ids)
+      (+ items-capacity items.offset)
+      (+ capacity reserve)
+      0
+      count)
+    (ast.AstDeclPathList slots owner-ids reserve count true)))
+
 (define (macro-decl-path-list-with-prefix-reserve
   [items : ast.AstDeclPathList]
   [reserve : i64]) : ast.AstDeclPathList
   (if (and (>= items.offset reserve) items.prependable)
     items
-    (let
-      [count : i64 (ast.ast-decl-path-list-len (& items))]
-      [capacity : i64 (+ reserve count)]
-      [items-capacity : i64 (array-length items.slots)]
-      [slots : (__tl_dyn-array String) (__tl_make-array String capacity)]
-      [owner-ids : (__tl_dyn-array i64) (__tl_make-array i64 (* capacity 2))]
-      (ast.ast-decl-path-list-copy-to
-        (&mut slots)
-        (& items.slots)
-        items.offset
-        reserve
-        0
-        count)
-      (ast.ast-decl-module-list-copy-to
-        (&mut owner-ids)
-        (& items.owner-ids)
-        items.offset
-        reserve
-        0
-        count)
-      (ast.ast-decl-module-list-copy-to
-        (&mut owner-ids)
-        (& items.owner-ids)
-        (+ items-capacity items.offset)
-        (+ capacity reserve)
-        0
-        count)
-      (ast.AstDeclPathList slots owner-ids reserve count true))))
+    (macro-decl-path-list-with-prefix-reserve-ref (& items) reserve)))
 
 (define (macro-decl-path-list-append-from
   [out : (&mut out ast.AstDeclPathList)]
@@ -117960,6 +118040,91 @@
 (define (macro-segmented-program-active? [state : TcJobState]) : bool
   (> (tc-job-state-macro-program-view-address state) 0))
 
+(define (macro-segmented-program-view-ref [state : (& state TcJobState)]) : (&
+    state
+    MacroSegmentedProgramViewData)
+  (unsafe
+    (ptr-read
+      (int->ptr
+        (+
+          (cast state.address : u64)
+          (cast
+            (comptime
+              (offset-of (type TcJobStateData) macro-program-view-address))
+            : u64))
+        : (Ptr (& state MacroSegmentedProgramViewData))))))
+
+(define (macro-segmented-program-view-mut [state : (&mut state TcJobState)]) : (&mut
+    state
+    MacroSegmentedProgramViewData)
+  (unsafe
+    (ptr-read
+      (int->ptr
+        (+
+          (cast state.address : u64)
+          (cast
+            (comptime
+              (offset-of (type TcJobStateData) macro-program-view-address))
+            : u64))
+        : (Ptr (&mut state MacroSegmentedProgramViewData))))))
+
+(define (macro-segmented-program-prefix-len [state : TcJobState]) : i64
+  (if (= (tc-job-state-macro-program-view-address state) 0)
+    0
+    (let
+      [data : (& state MacroSegmentedProgramViewData)
+        (macro-segmented-program-view-ref (& state))]
+      (ast.ast-decl-list-len (& data.prefix-rev)))))
+
+(define (macro-segmented-program-prefix-decls-ref
+  [state : (& state TcJobState)]) : (& state ast.AstDeclList)
+  (let
+    [data : (& state MacroSegmentedProgramViewData)
+      (macro-segmented-program-view-ref state)]
+    (& data.prefix-rev)))
+
+(define (macro-segmented-program-prefix-take-mut!
+  [state : (&mut state TcJobState)]) : MacroSegmentedProgramFlatView
+  (let
+    [data : (&mut state MacroSegmentedProgramViewData)
+      (macro-segmented-program-view-mut state)]
+    (MacroSegmentedProgramFlatView
+      (replace! data.prefix-rev (ast.ast-decl-list-new))
+      (replace! data.prefix-paths-rev (ast.ast-decl-path-list-new)))))
+
+(define (macro-segmented-program-prefix-take! [state : TcJobState]) : MacroSegmentedProgramFlatView
+  (if (= (tc-job-state-macro-program-view-address state) 0)
+    (MacroSegmentedProgramFlatView
+      (ast.ast-decl-list-new)
+      (ast.ast-decl-path-list-new))
+    (let
+      [slot : TcJobState state]
+      (macro-segmented-program-prefix-take-mut! (&mut slot)))))
+
+(define (macro-segmented-program-prefix-reverse [state : TcJobState]) : MacroSegmentedProgramFlatView
+  (if (= (tc-job-state-macro-program-view-address state) 0)
+    (MacroSegmentedProgramFlatView
+      (ast.ast-decl-list-new)
+      (ast.ast-decl-path-list-new))
+    (let
+      [data : (& state MacroSegmentedProgramViewData)
+        (macro-segmented-program-view-ref (& state))]
+      (MacroSegmentedProgramFlatView
+        (macro-decl-list-reverse (& data.prefix-rev))
+        (macro-decl-path-list-reverse (& data.prefix-paths-rev))))))
+
+(define (macro-segmented-program-prefix-append-reversed!
+  [state : TcJobState]
+  [decls : (& ast.AstDeclList)]
+  [paths : ast.AstDeclPathList]) : unit
+  (let
+    [prefix : MacroSegmentedProgramFlatView
+      (macro-segmented-program-prefix-take! state)]
+    (macro-segmented-program-prefix-set!
+      state
+      (macro-decl-list-reverse-into decls prefix.decls)
+      (macro-decl-path-list-reverse-into paths prefix.paths))))
+
 (define (macro-segmented-program-prefix-set!
   [state : TcJobState]
   [prefix-rev : ast.AstDeclList]
@@ -118121,8 +118286,8 @@
 
 (define (macro-segmented-program-splice-current-in-scratch!
   [state : TcJobState]
-  [middle : ast.AstDeclList]
-  [middle-paths : ast.AstDeclPathList]
+  [middle : (& ast.AstDeclList)]
+  [middle-paths : (& ast.AstDeclPathList)]
   [macro-expansion? : bool]) : unit
   (let
     [address : i64 (tc-job-state-macro-program-view-address state)]
@@ -118156,9 +118321,9 @@
           node.parent-expansion
           node.next)
         node.next)]
-    [middle-count : i64 (ast.ast-decl-list-len (& middle))]
+    [middle-count : i64 (ast.ast-decl-list-len middle)]
     [stable-middle : ast.AstDeclList
-      (macro-decl-list-append (& middle) (ast.ast-decl-list-new))]
+      (macro-decl-list-append middle (ast.ast-decl-list-new))]
     ;; A generated declaration is located at the call that emitted it.
     [_origins : unit
       (when
@@ -118172,7 +118337,6 @@
     [middle-events-empty? : bool (= (array-length middle-events) 0)]
     [stable-paths : ast.AstDeclPathList
       (let
-        [paths : ast.AstDeclPathList middle-paths]
         [decl-count : i64 middle-count]
         [capacity : i64
           (if (< decl-count 1)
@@ -118183,17 +118347,17 @@
         (for [index (iterator.range 0 decl-count)]
           (set!
             (array-ref slots index)
-            (ast.ast-decl-path-list-get (& paths) index ""))
+            (ast.ast-decl-path-list-get middle-paths index ""))
           (set!
             (array-ref owner-ids index)
             (ast.ast-decl-path-list-owner-id
-              (& paths)
+              middle-paths
               index
               cbi.compiler-builtin-id-fix-empty))
           (set!
             (array-ref owner-ids (+ capacity index))
             (ast.ast-decl-path-list-provenance-id
-              (& paths)
+              middle-paths
               index
               cbi.compiler-builtin-id-fix-empty)))
         (ast.AstDeclPathList slots owner-ids 0 decl-count true))]
@@ -118268,8 +118432,8 @@
 
 (define (macro-segmented-program-splice-current!
   [state : TcJobState]
-  [middle : ast.AstDeclList]
-  [middle-paths : ast.AstDeclPathList]
+  [middle : (& ast.AstDeclList)]
+  [middle-paths : (& ast.AstDeclPathList)]
   [macro-expansion? : bool]) : unit
   (let
     [macro-state : TcMacroState (tc-job-state-macro-state state)]
@@ -119913,16 +120077,15 @@
 ;; intern generation changes), which is what makes the identity shortcut
 ;; authoritative. A memoized module is never re-expanded, so there is nothing
 ;; to replay or compare.
-;; First-class immutable catalog owner. `catalog` is the complete wrapped body
-;; without its module header; `summary` is the currently materialized surface.
-(defenum MacroGeneratedModuleCatalogEntry
-  (Empty)
-  (Catalog i64 ast.AstDeclList ast.AstDeclList))
-
+;; First-class immutable catalog owner. `catalogs` holds each complete wrapped
+;; body without its module header; `summaries` holds each currently materialized
+;; surface.
 (defstruct TcMacroGeneratedModuleStateData
   (capacity i64)
   (keys (__tl_dyn-array i64))
-  (catalog-entries (__tl_dyn-array MacroGeneratedModuleCatalogEntry))
+  (target-ids (__tl_dyn-array i64))
+  (catalogs (__tl_dyn-array ast.AstDeclList))
+  (summaries (__tl_dyn-array ast.AstDeclList))
   (count i64)
   (owner-table-id i64)
   (owner-reset-generation i64)
@@ -119937,7 +120100,9 @@
     (TcMacroGeneratedModuleStateData
       4096
       (__tl_make-array i64 0)
-      (__tl_make-array MacroGeneratedModuleCatalogEntry 0)
+      (__tl_make-array i64 0)
+      (__tl_make-array ast.AstDeclList 0)
+      (__tl_make-array ast.AstDeclList 0)
       0
       -1
       -1
@@ -119972,16 +120137,17 @@
                     (deref memo).keys
                     (__tl_make-array i64 (deref memo).capacity))
                   (set!
-                    (deref memo).catalog-entries
-                    (__tl_make-array
-                      MacroGeneratedModuleCatalogEntry
-                      (deref memo).capacity)))]
+                    (deref memo).target-ids
+                    (__tl_make-array i64 (deref memo).capacity))
+                  (set!
+                    (deref memo).catalogs
+                    (__tl_make-array ast.AstDeclList (deref memo).capacity))
+                  (set!
+                    (deref memo).summaries
+                    (__tl_make-array ast.AstDeclList (deref memo).capacity)))]
               [i : i64 0]
               (while (< i (deref memo).capacity)
                 (set! (array-ref (deref memo).keys i) 0)
-                (set!
-                  (array-ref (deref memo).catalog-entries i)
-                  (MacroGeneratedModuleCatalogEntry.Empty))
                 (set! i (+ i 1)))
               (set! (deref memo).count 0)
               (set! (deref memo).owner-table-id table-id)
@@ -119993,10 +120159,7 @@
   [identity-id : i64]) : i64
   (bit-and
     (* identity-id 2654435761)
-    (-
-      (unsafe
-        (deref (tc-macro-generated-module-state-view state)).capacity)
-      1)))
+    (- (tc-macro-generated-module-state-ref (& state)).capacity 1)))
 
 ;; Store the first canonical catalog for an identity. Re-storing an equal
 ;; identity preserves its immutable catalog, provenance, validation, and closure
@@ -120006,8 +120169,8 @@
   [state : TcMacroState]
   [identity : (& str)]
   [target-id : i64]
-  [summary : (& ast.AstDeclList)]
-  [catalog : (& ast.AstDeclList)]) : unit
+  [summary : ast.AstDeclList]
+  [catalog : ast.AstDeclList]) : unit
   (let
     [identity-id : i64 (tc-macro-identity-intern-for-state state identity)]
     ;; R3-P2b: the stored lists are built from whatever arena is current,
@@ -120026,91 +120189,115 @@
           [cursor : i64 (macro-generated-module-memo-bucket state identity-id)]
           [key : i64 (+ identity-id 1)]
           [steps : i64 0]
-          [done : bool false]
-          (while (if done
-            false
-            (< steps (deref memo).capacity))
+          (while (< steps (deref memo).capacity)
             (let
               [slot : i64 (array-ref (deref memo).keys cursor)]
               (if (= slot 0)
                 (begin
                   (set! (array-ref (deref memo).keys cursor) key)
-                  (set!
-                    (array-ref (deref memo).catalog-entries cursor)
-                    (Catalog
-                      target-id
-                      (owned_view.compiler-owned-reference-shared-view catalog)
-                      (owned_view.compiler-owned-reference-shared-view summary)))
+                  (set! (array-ref (deref memo).target-ids cursor) target-id)
+                  (set! (array-ref (deref memo).catalogs cursor) catalog)
+                  (set! (array-ref (deref memo).summaries cursor) summary)
                   (set! (deref memo).count (+ (deref memo).count 1))
-                  (set! done true))
+                  (return unit))
                 (if (= slot key)
                   (begin
                     ;; A same-identity catalog is immutable. Syntax-sensitive
                     ;; calls bypass the shortcut and retain the existing
                     ;; incompatible-output diagnostic instead of replacing it.
-                    (match (tc-global-array-element-shared-view
-                      (deref memo).catalog-entries
-                      cursor)
-                      [(Catalog entry-target entry-catalog _)
-                        (set!
-                          (array-ref (deref memo).catalog-entries cursor)
-                          (Catalog
-                            entry-target
-                            entry-catalog
-                            (owned_view.compiler-owned-reference-shared-view
-                              summary)))]
-                      [(Empty) unit])
-                    (set! done true))
+                    (set! (array-ref (deref memo).summaries cursor) summary)
+                    (return unit))
                   (begin
                     (set!
                       cursor
                       (bit-and (+ cursor 1) (- (deref memo).capacity 1)))
                     (+= steps 1)))))))))))
 
-;; Retrieve the export-summary (materialized module decl list) recorded for an
-;; identity, or the empty list when the identity is not (yet) memoized. Used by
-;; env-extend-with-module to fold an already-materialized module into the live
-;; top-env without a whole-program rebuild (plan P2).
-;; Retrieve the immutable full catalog for a canonical identity. It is separate
-;; from the materialized summary so later demand selection can reuse parsed
-;; declarations without re-running CTFE or reconstructing them from a program.
-(define (macro-generated-module-memo-get-catalog
+;; Retrieve the memo slot for a canonical identity, or -1 on miss. Callers
+;; borrow the catalog or summary directly from the slot without duplicating
+;; owned AstDeclList handles.
+(define (macro-generated-module-memo-lookup-slot
   [state : TcMacroState]
-  [identity : (& str)]) : MacroGeneratedModuleCatalogEntry
+  [identity : (& str)]) : i64
   (let
     [identity-id : i64 (tc-macro-identity-intern-for-state state identity)]
     [_ensure : unit (macro-generated-module-memo-ensure! state)]
-    [memo : (Ptr TcMacroGeneratedModuleStateData)
-      (tc-macro-generated-module-state-view state)]
+    [memo : (& state TcMacroGeneratedModuleStateData)
+      (tc-macro-generated-module-state-ref (& state))]
     [cursor : i64 (macro-generated-module-memo-bucket state identity-id)]
     [key : i64 (+ identity-id 1)]
     [steps : i64 0]
-    [out : MacroGeneratedModuleCatalogEntry (Empty)]
+    [out : i64 -1]
     [done : bool false]
-    (unsafe
-      (while (if done
-        false
-        (< steps (deref memo).capacity))
-        (let
-          [slot : i64 (array-ref (deref memo).keys cursor)]
-          (if (= slot 0)
-            (set! done true)
-            (if (= slot key)
-              (begin
-                (set!
-                  out
-                  (tc-global-array-element-shared-view
-                    (deref memo).catalog-entries
-                    cursor))
-                (set! done true))
-              (begin
-                (set! cursor (bit-and (+ cursor 1) (- (deref memo).capacity 1)))
-                (+= steps 1))))))
-      out)))
+    (while (if done
+      false
+      (< steps memo.capacity))
+      (let
+        [slot : i64 (array-ref memo.keys cursor)]
+        (if (= slot 0)
+          (set! done true)
+          (if (= slot key)
+            (begin
+              (set! out cursor)
+              (set! done true))
+            (begin
+              (set! cursor (bit-and (+ cursor 1) (- memo.capacity 1)))
+              (+= steps 1))))))
+    out))
 
-(defenum MacroMaybeSpliceDecls
-  (No)
-  (Some ast.AstDeclList i64))
+(define (macro-generated-module-memo-slot-target-id
+  [state : TcMacroState]
+  [slot : i64]) : i64
+  (let
+    [memo : (& state TcMacroGeneratedModuleStateData)
+      (tc-macro-generated-module-state-ref (& state))]
+    (array-ref memo.target-ids slot)))
+
+(define (macro-generated-module-memo-slot-prepend-catalog
+  [state : TcMacroState]
+  [slot : i64]
+  [target-id : i64]
+  [suffix : ast.AstDeclList]) : ast.AstDeclList
+  (let
+    [memo : (& state TcMacroGeneratedModuleStateData)
+      (tc-macro-generated-module-state-ref (& state))]
+    (macro-decl-list-append
+      (&
+        (macro-decl-list-under-module
+          target-id
+          (& (array-ref memo.catalogs slot))))
+      suffix)))
+
+(define (macro-generated-module-memo-slot-summary-nonempty?
+  [state : TcMacroState]
+  [slot : i64]) : bool
+  (let
+    [memo : (& state TcMacroGeneratedModuleStateData)
+      (tc-macro-generated-module-state-ref (& state))]
+    (> (ast.ast-decl-list-len (& (array-ref memo.summaries slot))) 0)))
+
+(define (macro-generated-module-memo-slot-build-summary-top-env
+  [ctx : TcContext]
+  [slot : i64]
+  [base-env : TcTypeEnv]) : ResultTcEnv
+  (let
+    [state : TcMacroState (tc-context-macro-state ctx)]
+    [memo : (& state TcMacroGeneratedModuleStateData)
+      (tc-macro-generated-module-state-ref (& state))]
+    [summary : (& state ast.AstDeclList) (& (array-ref memo.summaries slot))]
+    (if (= (ast.ast-decl-list-len summary) 0)
+      (ResultTcEnv.Ok base-env)
+      (tc-build-top-env-list-explicit-in-module
+        ctx
+        summary
+        base-env
+        ""
+        cbi.compiler-builtin-id-fix-empty))))
+
+(defenum MacroDeclsMemoCheck
+  (Miss)
+  (HitEqual i64)
+  (HitIncompatible))
 
 ;; Decls-macro splice memo. A Decls-position macro call splices its generated
 ;; declarations inline, and the demand-driven walk rebuilds the whole-program
@@ -120203,10 +120390,7 @@
   [identity-id : i64]) : i64
   (bit-and
     (* identity-id 2654435761)
-    (-
-      (unsafe
-        (deref (tc-macro-generated-decls-state-view state)).capacity)
-      1)))
+    (- (tc-macro-generated-decls-state-ref (& state)).capacity 1)))
 
 ;; Decls output is installed in the module that owns it: the consuming module,
 ;; or the module named by the latest `(module ...)` marker. Admission is per
@@ -120237,42 +120421,59 @@
       scope
       (tc-macro-identity-intern-for-state state identity))))
 
-(define (macro-generated-decls-memo-get
+(define (macro-generated-decls-memo-lookup-slot
   [state : TcMacroState]
   [scope : i64]
-  [identity : (& str)]) : MacroMaybeSpliceDecls
+  [identity : (& str)]) : i64
   (let
     [identity-id : i64 (macro-generated-decls-identity-id state scope identity)]
     [_ensure : unit (macro-generated-decls-memo-ensure! state)]
-    [memo : (Ptr TcMacroGeneratedDeclsStateData)
-      (tc-macro-generated-decls-state-view state)]
+    [memo : (& state TcMacroGeneratedDeclsStateData)
+      (tc-macro-generated-decls-state-ref (& state))]
     [cursor : i64 (macro-generated-decls-memo-bucket state identity-id)]
     [key : i64 (+ identity-id 1)]
     [steps : i64 0]
-    [out : MacroMaybeSpliceDecls (No)]
-    [done : bool false]
-    (unsafe
-      (while (if done
-        false
-        (< steps (deref memo).capacity))
-        (let
-          [slot : i64 (array-ref (deref memo).keys cursor)]
-          (if (= slot 0)
-            (set! done true)
-            (if (= slot key)
-              (begin
-                (set!
-                  out
-                  (Some
-                    (tc-global-array-element-shared-view
-                      (deref memo).decls
-                      cursor)
-                    (array-ref (deref memo).producer-generations cursor)))
-                (set! done true))
-              (begin
-                (set! cursor (bit-and (+ cursor 1) (- (deref memo).capacity 1)))
-                (+= steps 1))))))
-      out)))
+    (while (< steps memo.capacity)
+      (let
+        [slot : i64 (array-ref memo.keys cursor)]
+        (cond
+          [(= slot 0) (return -1)]
+          [(= slot key) (return cursor)]
+          [else
+            (set! cursor (bit-and (+ cursor 1) (- memo.capacity 1)))
+            (+= steps 1)])))
+    -1))
+
+(define (macro-generated-decls-memo-decl-len
+  [state : TcMacroState]
+  [scope : i64]
+  [identity : (& str)]) : i64
+  (let
+    [slot : i64 (macro-generated-decls-memo-lookup-slot state scope identity)]
+    (if (< slot 0)
+      -1
+      (let
+        [memo : (& state TcMacroGeneratedDeclsStateData)
+          (tc-macro-generated-decls-state-ref (& state))]
+        (ast.ast-decl-list-len (& (array-ref memo.decls slot)))))))
+
+(define (macro-generated-decls-memo-check
+  [state : TcMacroState]
+  [scope : i64]
+  [identity : (& str)]
+  [wrapped : (& wrapped ast.AstDeclList)]) : MacroDeclsMemoCheck
+  (let
+    [slot : i64 (macro-generated-decls-memo-lookup-slot state scope identity)]
+    (if (< slot 0)
+      (Miss)
+      (let
+        [memo : (& state TcMacroGeneratedDeclsStateData)
+          (tc-macro-generated-decls-state-ref (& state))]
+        (if (macro-generated-decls-splice-equal?
+          (& (array-ref memo.decls slot))
+          wrapped)
+          (HitEqual (array-ref memo.producer-generations slot))
+          (HitIncompatible))))))
 
 (define (macro-generated-decls-memo-put!
   [state : TcMacroState]
@@ -120401,8 +120602,8 @@
   [identity : (& str)]
   [wrapped : (& wrapped ast.AstDeclList)]
   [call-id : i64]) : MacroDeclsSpliceAdmission
-  (match (macro-generated-decls-memo-get state scope identity)
-    [(No)
+  (match (macro-generated-decls-memo-check state scope identity wrapped)
+    [(Miss)
       (macro-generated-decls-memo-put!
         state
         scope
@@ -120410,26 +120611,26 @@
         wrapped
         (macro-segmented-program-next-generation job))
       (SpliceAdmission true false)]
-    [(Some existing generation)
-      (if (macro-generated-decls-splice-equal? existing wrapped)
-        (SpliceAdmission
-          false
-          (macro-segmented-program-expansion-active? job generation))
-        (SpliceAdmissionError
-          (let
-            [diag : cdiag.CompilerDiagnostic
-              (spec.gen-incompatible-diag
-                (macro-generated-decls-splice-first-item wrapped)
-                (macro-decls-generated-key identity))]
-            [located : cdiag.CompilerDiagnostic
-              (tc-expr-id-diag
-                pools
-                call-id
-                (cdiag.compiler-diagnostic-typecheck-error-text (& diag)))]
-            (box
-              (cdiag.compiler-diagnostic-with-primary-span
-                (& diag)
-                (cdiag.compiler-diagnostic-primary-span located))))))]))
+    [(HitEqual generation)
+      (SpliceAdmission
+        false
+        (macro-segmented-program-expansion-active? job generation))]
+    [(HitIncompatible)
+      (SpliceAdmissionError
+        (let
+          [diag : cdiag.CompilerDiagnostic
+            (spec.gen-incompatible-diag
+              (macro-generated-decls-splice-first-item wrapped)
+              (macro-decls-generated-key identity))]
+          [located : cdiag.CompilerDiagnostic
+            (tc-expr-id-diag
+              pools
+              call-id
+              (cdiag.compiler-diagnostic-typecheck-error-text (& diag)))]
+          (box
+            (cdiag.compiler-diagnostic-with-primary-span
+              (& diag)
+              (cdiag.compiler-diagnostic-primary-span located)))))]))
 
 (defstruct MacroDeclsSpliceGroup
   (owner i64)
@@ -123078,21 +123279,25 @@
 
 (defenum MacroSurfaceCallDeclCacheLookup
   (Miss)
-  (Hit MacroMaybeDecl))
+  (Hit i64))
 
 (defstruct TcMacroSurfaceCallStateData
   (capacity i64)
   (module-keys (__tl_dyn-array i64))
   (base-keys (__tl_dyn-array i64))
-  (values (__tl_dyn-array MacroMaybeDecl))
+  ;; Cached surface-index position per (module, base): -1 for a cached miss,
+  ;; or `(physical << 32) | decl-index` for a hit. Storing positions rather
+  ;; than owned `MacroMaybeDecl` values keeps the cache Copy and arena-safe.
+  (positions (__tl_dyn-array i64))
   (count i64)
+  (owner-epoch i64)
+  (owner-session i64)
   (owner-table-id i64)
   (owner-reset-generation i64)
   (ready bool)
   ;; The surface macro index (see `macro-surface-index-ensure!`): open
   ;; addressing over (module + 1, name), each slot holding the winning
-  ;; declaration's position. It stores positions, never values, so it may
-  ;; outlive the expansion scratch arena the value cache above may not.
+  ;; declaration's position.
   (index-modules (__tl_dyn-array i64))
   (index-names (__tl_dyn-array i64))
   (index-positions (__tl_dyn-array i64))
@@ -123111,8 +123316,10 @@
       8192
       (__tl_make-array i64 0)
       (__tl_make-array i64 0)
-      (__tl_make-array MacroMaybeDecl 0)
+      (__tl_make-array i64 0)
       0
+      -1
+      -1
       -1
       -1
       false
@@ -123131,6 +123338,8 @@
 
 (define (macro-surface-call-decl-cache-ensure! [state : TcMacroState]) : unit
   (let
+    [epoch : i64 (cload.compiler-load-surface-summaries-epoch-value)]
+    [session : i64 (cload.compiler-load-active-session-owner-arena)]
     [table-id : i64 (tc-macro-state-source-name-table-id state)]
     [reset-generation : i64 (tc-macro-state-source-name-reset-generation state)]
     [cache : (MutPtr TcMacroSurfaceCallStateData)
@@ -123138,6 +123347,8 @@
     (unsafe
       (if (and
         (deref cache).ready
+        (= (deref cache).owner-epoch epoch)
+        (= (deref cache).owner-session session)
         (= (deref cache).owner-table-id table-id)
         (= (deref cache).owner-reset-generation reset-generation))
         unit
@@ -123157,12 +123368,14 @@
                   (deref cache).base-keys
                   (__tl_make-array i64 (deref cache).capacity))
                 (set!
-                  (deref cache).values
-                  (__tl_make-array MacroMaybeDecl (deref cache).capacity)))
+                  (deref cache).positions
+                  (__tl_make-array i64 (deref cache).capacity)))
               (while (< i (deref cache).capacity)
                 (set! (array-ref (deref cache).module-keys i) 0)
                 (set! i (+ i 1)))
               (set! (deref cache).count 0)
+              (set! (deref cache).owner-epoch epoch)
+              (set! (deref cache).owner-session session)
               (set! (deref cache).owner-table-id table-id)
               (set! (deref cache).owner-reset-generation reset-generation)
               (set! (deref cache).ready true))))))))
@@ -123195,12 +123408,7 @@
               (= slot module-key)
               (= (array-ref (deref cache).base-keys cursor) base-key))
               (begin
-                (set!
-                  out
-                  (Hit
-                    (tc-global-array-element-shared-view
-                      (deref cache).values
-                      cursor)))
+                (set! out (Hit (array-ref (deref cache).positions cursor)))
                 (set! done true))
               (begin
                 (set!
@@ -123213,7 +123421,7 @@
   [state : TcMacroState]
   [module-id : i64]
   [base-id : i64]
-  [value : (& MacroMaybeDecl)]) : unit
+  [position : i64]) : unit
   (let
     [cache : (MutPtr TcMacroSurfaceCallStateData)
       (tc-macro-surface-call-state-ptr state)]
@@ -123245,9 +123453,7 @@
                       module-key)
                     (set! (array-ref (deref cache).base-keys cursor) base-key)
                     (set! (deref cache).count (+ (deref cache).count 1)))
-                  (set!
-                    (array-ref (deref cache).values cursor)
-                    (owned_view.compiler-owned-reference-shared-view value))
+                  (set! (array-ref (deref cache).positions cursor) position)
                   (set! done true))
                 (begin
                   (set!
@@ -123260,7 +123466,8 @@
   [state : TcMacroState]
   [decl : (& decl cload.CompilerLoadSurfaceDecl)]
   [target-module-id : i64]
-  [base-id : i64]) : MacroMaybeDecl
+  [base-id : i64]
+  [record-force? : bool]) : MacroMaybeDecl
   (if (and
     (= decl.module target-module-id)
     (= decl.name base-id)
@@ -123269,7 +123476,9 @@
       [_ false]))
     (match decl.signature
       [(CompilerLoadSurfaceMacroSignature params ret body-box)
-        (tc-lazy-import-summary-macro-force-record-for-state! state)
+        (when
+          record-force?
+          (tc-lazy-import-summary-macro-force-record-for-state! state))
         (Some
           decl.name
           decl.module
@@ -123468,57 +123677,64 @@
             (set! (deref cache).index-table-id table-id)
             (set! (deref cache).index-reset-generation reset-generation)))))))
 
-(define (macro-surface-summaries-call-decl-in-module
+(define (macro-surface-summaries-lookup-position
+  [state : TcMacroState]
+  [summaries : (& summaries cload.CompilerLoadSurfaceSummaryList)]
+  [target-module-id : i64]
+  [base-id : i64]) : i64
+  (macro-surface-index-ensure! state summaries)
+  (let
+    [module-id : i64 target-module-id]
+    [name : i64 base-id]
+    [cache : (Ptr TcMacroSurfaceCallStateData)
+      (tc-macro-surface-call-state-view state)]
+    (unsafe
+      (let
+        [mask : i64 (- (array-length (deref cache).index-modules) 1)]
+        [module-key : i64 (+ module-id 1)]
+        [slot : i64 (macro-surface-index-slot mask module-key name)]
+        [found : i64 -1]
+        [done : bool false]
+        (while (not done)
+          (let
+            [present : i64 (array-ref (deref cache).index-modules slot)]
+            (cond
+              [(= present 0) (set! done true)]
+              [(and
+                (= present module-key)
+                (= (array-ref (deref cache).index-names slot) name))
+                (set! found (array-ref (deref cache).index-positions slot))
+                (set! done true)]
+              [else (set! slot (bit-and (+ slot 1) mask))])))
+        found))))
+
+(define (macro-surface-summaries-call-decl-at-position
   [expr-bases : i64]
   [state : TcMacroState]
   [summaries : cload.CompilerLoadSurfaceSummaryList]
+  [position : i64]
   [target-module-id : i64]
-  [base-id : i64]) : MacroMaybeDecl
-  (macro-surface-index-ensure! state (& summaries))
-  (let
-    [position : i64
-      (let
-        [module-id : i64 target-module-id]
-        [name : i64 base-id]
-        [cache : (Ptr TcMacroSurfaceCallStateData)
-          (tc-macro-surface-call-state-view state)]
-        (unsafe
-          (let
-            [mask : i64 (- (array-length (deref cache).index-modules) 1)]
-            [module-key : i64 (+ module-id 1)]
-            [slot : i64 (macro-surface-index-slot mask module-key name)]
-            [found : i64 -1]
-            [done : bool false]
-            (while (not done)
-              (let
-                [present : i64 (array-ref (deref cache).index-modules slot)]
-                (cond
-                  [(= present 0) (set! done true)]
-                  [(and
-                    (= present module-key)
-                    (= (array-ref (deref cache).index-names slot) name))
-                    (set! found (array-ref (deref cache).index-positions slot))
-                    (set! done true)]
-                  [else (set! slot (bit-and (+ slot 1) mask))])))
-            found)))]
-    (if (< position 0)
-      (No)
-      (let
-        [count : i64
-          (cload.compiler-load-surface-summary-list-count (& summaries))]
-        [physical : i64 (shr position 32)]
-        [decl-index : i64 (bit-and position 4294967295)]
-        [summary : cload.CompilerLoadSurfaceSummary
-          (cload.compiler-load-surface-summary-list-at
-            summaries
-            (- (- count physical) 1))]
-        [decls : cload.CompilerLoadSurfaceDeclList summary.decls]
-        (macro-surface-decl-call-decl-in-module
-          expr-bases
-          state
-          (cload.compiler-load-surface-decl-list-borrow-at (& decls) decl-index)
-          target-module-id
-          base-id)))))
+  [base-id : i64]
+  [record-force? : bool]) : MacroMaybeDecl
+  (if (< position 0)
+    (No)
+    (let
+      [count : i64
+        (cload.compiler-load-surface-summary-list-count (& summaries))]
+      [physical : i64 (shr position 32)]
+      [decl-index : i64 (bit-and position 4294967295)]
+      [summary : cload.CompilerLoadSurfaceSummary
+        (cload.compiler-load-surface-summary-list-at
+          summaries
+          (- (- count physical) 1))]
+      [decls : cload.CompilerLoadSurfaceDeclList summary.decls]
+      (macro-surface-decl-call-decl-in-module
+        expr-bases
+        state
+        (cload.compiler-load-surface-decl-list-borrow-at (& decls) decl-index)
+        target-module-id
+        base-id
+        record-force?))))
 
 (define (macro-surface-call-decl-source-path-id
   [state : TcMacroState]
@@ -123604,40 +123820,24 @@
   [target-module-id : i64]
   [base-id : i64]) : MacroMaybeDecl
   (let
-    [result : MacroMaybeDecl
-      (match (macro-surface-summaries-call-decl-in-module
-        expr-bases
+    [summaries : cload.CompilerLoadSurfaceSummaryList
+      (cload.compiler-load-surface-summaries)]
+    [position : i64
+      (macro-surface-summaries-lookup-position
         state
-        (cload.compiler-load-surface-summaries)
+        (& summaries)
         target-module-id
-        base-id)
-        [(Some macro-name def-module declaration-id params ret body)
-          (Some macro-name def-module declaration-id params ret body)]
-        [(No) (No)])]
-    (macro-surface-call-decl-cache-put! state target-module-id base-id result)
-    result))
+        base-id)]
+    (macro-surface-call-decl-cache-put! state target-module-id base-id position)
+    (macro-surface-summaries-call-decl-at-position
+      expr-bases
+      state
+      summaries
+      position
+      target-module-id
+      base-id
+      true)))
 
-;; R3-P2 hardening of R3-P1's residual hazard class (its section 6.1: "a
-;; per-declaration ambient arena turns every allocate-into-whatever-arena-is-
-;; current cache into a use-after-free").
-;;
-;; This is a VALUE cache: rebuilding `MacroMaybeDecl.Some` heap-copies the enum
-;; payload into whatever arena is current -- the struct-assignment variant of
-;; the grow-while-transient hazard documented in `compiler_ast_types.tl`
-;; ("assigning a struct value heap-copies it in the current arena"). The cache
-;; is cleared at EVERY splice by `macro-alias-derived-cache-reset!` and refilled
-;; from inside the next declaration's expansion, which under R3-P1 runs in that
-;; declaration's generation; the entry then outlives its arena while the cache
-;; keeps handing it out. Nothing on the current workload reads a stale entry
-;; late enough to fault, so this is a latent defect rather than an observed one.
-;;
-;; Its owner is the macro-expansion scratch arena, whose lifetime is exactly
-;; this cache's -- `macro-expand-scratch-clear-owned-caches!` runs the reset
-;; immediately before that arena is destroyed. The payloads the entry points at
-;; (`params`, `ret`, `body`, the name strings) are owned by the load surface
-;; summaries and are untouched; only the enum cell moves. Redirected only while
-;; a generation is live, so every non-generational caller keeps its existing
-;; owner.
 (define (macro-surface-call-decl-in-module
   [expr-bases : i64]
   [state : TcMacroState]
@@ -123645,22 +123845,23 @@
   [base-id : i64]) : MacroMaybeDecl
   (macro-surface-call-decl-cache-ensure! state)
   (match (macro-surface-call-decl-cache-get state target-module-id base-id)
-    [(Hit cached) cached]
-    [(Miss)
-      (if (not (macro-generation-any-live? state))
-        (macro-surface-call-decl-fill-in-module
+    [(Hit position)
+      (if (< position 0)
+        (No)
+        (macro-surface-summaries-call-decl-at-position
           expr-bases
           state
+          (cload.compiler-load-surface-summaries)
+          position
           target-module-id
-          base-id)
-        (in-arena
-          (unsafe
-            (arena.from-raw-handle (macro-expand-scratch-arena-get state)))
-          (macro-surface-call-decl-fill-in-module
-            expr-bases
-            state
-            target-module-id
-            base-id)))]))
+          base-id
+          false))]
+    [(Miss)
+      (macro-surface-call-decl-fill-in-module
+        expr-bases
+        state
+        target-module-id
+        base-id)]))
 
 ;; The comptime reflection helpers a macro body may name, in every spelling the
 ;; body can reach them by. A transformer naming one has its operands captured
@@ -125280,7 +125481,7 @@
                                   env.state
                                   macro-hygiene-callee)
                                   [(No) source-id]
-                                  [(Some ctx _ type-env)
+                                  [(Some ctx type-env)
                                     (let
                                       [lexical? : bool
                                         (tc-name-lexically-bound-id?
@@ -125771,7 +125972,7 @@
       (macro-hygiene-free-local-id env macro-name depth source-id))
     (match (tc-macro-walk-field env.state macro-hygiene-callee)
       [(No) source-id]
-      [(Some ctx decls type-env)
+      [(Some ctx type-env)
         (let
           [session : cis.InternStructuralSessionHandle
             (macro-hygiene-env-structural-session env)]
@@ -125799,18 +126000,18 @@
                       state
                       macro-name
                       source-id)
-                    (match (tc-macro-walk-field state macro-hygiene-callee)
-                      [(Some _ decls _)
-                        (and
-                          tc-macro-hygiene-call-head?
-                          (macro-call-callee-maybe-macro-ref?
-                            (tc-context-expr-bases ctx)
-                            state
-                            (& (ast.AstExpr.Var source-id)))
+                    (and
+                      tc-macro-hygiene-call-head?
+                      (macro-call-callee-maybe-macro-ref?
+                        (tc-context-expr-bases ctx)
+                        state
+                        (& (ast.AstExpr.Var source-id)))
+                      (match (tc-context-program ctx)
+                        [(Program decls-box)
                           (match (macro-call-decl
                             ctx
                             (& (ast.AstExpr.Var source-id))
-                            decls
+                            (& (deref decls-box))
                             (& (ast.AstExpr.Var source-id)))
                             [(Ok
                                 (MacroMaybeDecl.Some
@@ -125823,8 +126024,7 @@
                               (not
                                 (macro-hygiene-prelude-macro-module?
                                   definition-module))]
-                            [_ false]))]
-                      [(No) false])))))]
+                            [_ false])]))))))]
           (cond
             [(and
                 (or captured? (macro-hygiene-cross-module? ctx macro-name))
@@ -125867,11 +126067,13 @@
                       (tc-context-expr-bases ctx)
                       env.state
                       (& (ast.AstExpr.Var source-id)))
-                      (macro-call-decl
-                        definition-ctx
-                        (& (ast.AstExpr.Var source-id))
-                        decls
-                        (& (ast.AstExpr.Var source-id)))
+                      (match (tc-context-program ctx)
+                        [(Program decls-box)
+                          (macro-call-decl
+                            definition-ctx
+                            (& (ast.AstExpr.Var source-id))
+                            (& (deref decls-box))
+                            (& (ast.AstExpr.Var source-id)))])
                       (ResultMacroCallDecl.Ok (MacroMaybeDecl.No)))
                       [(Ok (MacroMaybeDecl.Some _ owner _ _ _ _))
                         (macro-hygiene-global-id session owner source-id false)]
@@ -125995,18 +126197,18 @@
       (set! (deref produced).floor (ast.ast-node-pool-context-expr-len pools)))))
 
 (define (macro-hygiene-produced-note-id!
-  [produced : (& produced TcMacroHygieneProducedStateData)]
+  [produced : (MutPtr TcMacroHygieneProducedStateData)]
   [expr-bases : i64]
   [expr-id : i64]
   [shared-path? : bool]) : unit
-  (let
-    [produced : TcMacroHygieneProducedStateData
-      (owned_view.compiler-owned-reference-shared-view produced)]
-    (if (or (< expr-id produced.floor) (>= expr-id produced.limit))
+  (unsafe
+    (if (or
+      (< expr-id (deref produced).floor)
+      (>= expr-id (deref produced).limit))
       unit
       (let
-        [index : i64 (- expr-id produced.floor)]
-        [old : i64 (array-ref produced.refcounts index)]
+        [index : i64 (- expr-id (deref produced).floor)]
+        [old : i64 (array-ref (deref produced).refcounts index)]
         [next : i64
           (if shared-path?
             2
@@ -126015,22 +126217,22 @@
               2))]
         (unless
           (= old next)
-          (set! (array-ref produced.refcounts index) next)
+          (set! (array-ref (deref produced).refcounts index) next)
           (macro-hygiene-produced-note-children!
-            (& produced)
+            produced
             expr-bases
             (ast.ast-expr-segment-bases-get expr-bases expr-id)
             (= next 2)))))))
 
 (define (macro-hygiene-produced-note-child!
-  [produced : (& produced TcMacroHygieneProducedStateData)]
+  [produced : (MutPtr TcMacroHygieneProducedStateData)]
   [expr-bases : i64]
   [shared-path? : bool]
   [expr-id : i64]) : unit
   (macro-hygiene-produced-note-id! produced expr-bases expr-id shared-path?))
 
 (define (macro-hygiene-produced-note-children!
-  [produced : (& produced TcMacroHygieneProducedStateData)]
+  [produced : (MutPtr TcMacroHygieneProducedStateData)]
   [expr-bases : i64]
   [expr : ast.AstExpr]
   [shared-path? : bool]) : unit
@@ -126079,11 +126281,7 @@
           (for [index (iterator.range 0 needed)]
             (set! (array-ref (deref produced).refcounts index) 0))
           (set! (deref produced).active true)
-          (macro-hygiene-produced-note-id!
-            (& (tc-macro-hygiene-produced-state-data state))
-            expr-bases
-            root-id
-            false))))))
+          (macro-hygiene-produced-note-id! produced expr-bases root-id false))))))
 
 (define (macro-hygiene-produced-owned? [state : TcMacroState] [expr-id : i64]) : bool
   (let
@@ -126724,10 +126922,7 @@
       [previous : MacroHygieneCallee
         (macro-hygiene-callee-install!
           state
-          (MacroHygieneCallee.Some
-            ctx
-            (owned_view.compiler-owned-reference-shared-view decls)
-            type-env))]
+          (MacroHygieneCallee.Some ctx type-env))]
       [renamed : i64
         (macro-hygiene-produced-expr
           expanded
@@ -126909,7 +127104,7 @@
                 in-range?
                 clause?
                 (match (tc-macro-walk-field env.state macro-hygiene-callee)
-                  [(Some ctx _ _)
+                  [(Some ctx _)
                     (macro-param-expr-binding-clause?
                       ctx
                       (& (macro-decl-module-display definition-module-id))
@@ -126950,14 +127145,16 @@
     [head : ast.AstExpr (ast.ast-expr-segment-bases-get expr-bases head-id)]
     (if (macro-call-callee-maybe-macro-ref? expr-bases env.state (& head))
       (match (tc-macro-walk-field env.state macro-hygiene-callee)
-        [(Some ctx decls _)
-          (match (macro-call-decl
-            ctx
-            head
-            decls
-            (& (ast.ast-expr-segment-bases-get expr-bases head-id)))
-            [(Ok maybe-decl) maybe-decl]
-            [(Err _) (MacroMaybeDecl.No)])]
+        [(Some ctx _)
+          (match (tc-context-program ctx)
+            [(Program decls-box)
+              (match (macro-call-decl
+                ctx
+                head
+                (& (deref decls-box))
+                (& (ast.ast-expr-segment-bases-get expr-bases head-id)))
+                [(Ok maybe-decl) maybe-decl]
+                [(Err _) (MacroMaybeDecl.No)])])]
         [(No) (MacroMaybeDecl.No)])
       (MacroMaybeDecl.No)))
     [(Some _ definition-module-id _ params _ _)
@@ -127067,11 +127264,11 @@
 (define (macro-walk-child-ids-into!
   [state : TcMacroState]
   [data : (MutPtr TcMacroWalkStateData)]
-  [expr : ast.AstExpr]) : unit
+  [expr : (& ast.AstExpr)]) : unit
   (let
     [ids : ast.AstExprList (macro-walk-child-ids data)]
     [before : u64 (macro-walk-child-ids-address (& ids))]
-    (ast.ast-expr-child-ids-into! expr (&mut ids))
+    (ast.ast-expr-ref-child-ids-into! expr (&mut ids))
     (unsafe
       (set!
         (deref data).macro-walk-child-ids
@@ -127134,7 +127331,7 @@
     [start : i64
       (unsafe
         (deref data).macro-walk-child-ids.len)]
-    (macro-walk-child-ids-into! env.state data expr)
+    (macro-walk-child-ids-into! env.state data (& expr))
     (let
       [end : i64
         (unsafe
@@ -134523,7 +134720,7 @@
   [type-env : TcTypeEnv]
   [decls : (& ast.AstDeclList)]
   [depth : i64]
-  [args : ast.AstExprList]
+  [args : (& ast.AstExprList)]
   [binding-prefix? : bool]
   [roots : (&mut MacroPendingOperands)]) : ResultMacroExprList
   (let
@@ -134532,7 +134729,7 @@
     [deferred? : bool false]
     (for [index (iterator.range 0 args.len)]
       (let
-        [id : i64 (ast.ast-expr-list-get (& args) index 0)]
+        [id : i64 (ast.ast-expr-list-get args index 0)]
         (tc-macro-walk-set! state macro-expression-observed false)
         (let
           [expanded
@@ -134626,7 +134823,7 @@
   [params : (& ast.AstMacroParamList)]
   [ret : ast.AstType]
   [body : ast.AstExpr]
-  [args : ast.AstExprList]
+  [args : (& ast.AstExprList)]
   [depth : i64]
   [call-id : i64]
   [call-expr : (& ast.AstExpr)]) : ResultMacroValue
@@ -135364,7 +135561,7 @@
   [params : ast.AstMacroParamList]
   [ret : ast.AstType]
   [body : ast.AstExpr]
-  [args : ast.AstExprList]
+  [args : (& ast.AstExprList)]
   [depth : i64]
   [call-id : i64]
   [call-expr : (& ast.AstExpr)]
@@ -135494,7 +135691,7 @@
   [params : ast.AstMacroParamList]
   [ret : ast.AstType]
   [body : ast.AstExpr]
-  [args : ast.AstExprList]
+  [args : (& ast.AstExprList)]
   [depth : i64]
   [call-id : i64]
   [call-expr : (& ast.AstExpr)]
@@ -136494,26 +136691,34 @@
     [(ast.AstExpr.DynArray _) (ast.AstExpr.DynArray items)]
     [_ (ast.AstExpr.Begin items)]))
 
-;; The element type an Array or DynArray literal NODE expects under EXPECTED.
-(define (macro-array-elem-expected
+;; The element type an Array or DynArray literal expects under EXPECTED.
+(define (macro-array-elem-expected-kind
   [ctx : TcContext]
-  [node : (& ast.AstExpr)]
+  [dyn? : bool]
   [expected : ast.AstMaybeType]) : ast.AstMaybeType
   (match expected
     [(Some expected-ty)
       (match (tc-type-strip-region (tc-resolve-type ctx expected-ty))
         [(Array elem-id _)
-          (match node
-            [(ast.AstExpr.Array _)
-              (ast.AstMaybeType.Some (tc-context-type-get ctx elem-id))]
-            [_ (ast.AstMaybeType.No)])]
+          (if dyn?
+            (ast.AstMaybeType.No)
+            (ast.AstMaybeType.Some (tc-context-type-get ctx elem-id)))]
         [(DynArray elem-id)
-          (match node
-            [(ast.AstExpr.DynArray _)
-              (ast.AstMaybeType.Some (tc-context-type-get ctx elem-id))]
-            [_ (ast.AstMaybeType.No)])]
+          (if dyn?
+            (ast.AstMaybeType.Some (tc-context-type-get ctx elem-id))
+            (ast.AstMaybeType.No))]
         [_ (ast.AstMaybeType.No)])]
     [(No) (ast.AstMaybeType.No)]))
+
+(define (macro-array-elem-expected
+  [ctx : TcContext]
+  [node : (& ast.AstExpr)]
+  [expected : ast.AstMaybeType]) : ast.AstMaybeType
+  (match node
+    [(ast.AstExpr.Array _) (macro-array-elem-expected-kind ctx false expected)]
+    [(ast.AstExpr.DynArray _)
+      (macro-array-elem-expected-kind ctx true expected)]
+    [_ (ast.AstMaybeType.No)]))
 
 ;; Begin, Unsafe and WithRegion re-expand only a tail clone-out, in the body
 ;; environment of the form.
@@ -137844,13 +138049,13 @@
   [name : String]
   [args : (& ast.AstExprList)]
   [is-unless : bool]
-  [call-expr : ast.AstExpr]) : ResultMacroCompatCall
+  [call-expr : (& ast.AstExpr)]) : ResultMacroCompatCall
   (if (< args.len 2)
     (Err
       (box
         (ctfe_support.ctfe-diagnostic-at-expr
           (MacroUse)
-          (& call-expr)
+          call-expr
           (if (string.eq name "unless")
             "parse: unless expects a condition and at least one body expression"
             "parse: when expects a condition and at least one body expression"))))
@@ -137878,7 +138083,7 @@
   [depth : i64]
   [func : ast.AstExpr]
   [args : (& ast.AstExprList)]
-  [call-expr : ast.AstExpr]) : ResultMacroCompatCall
+  [call-expr : (& ast.AstExpr)]) : ResultMacroCompatCall
   (match (let
     [structural-session : cis.InternStructuralSessionHandle
       (tc-context-structural-session ctx)]
@@ -138139,7 +138344,6 @@
   [env : TcTypeEnv]
   [decls : (& decls ast.AstDeclList)]
   [depth : i64]
-  [view : ast.AstExpr]
   [expr : ast.AstExpr]) : ResultMacroExpr
   (let
     [state : TcMacroState (tc-context-macro-state ctx)]
@@ -138147,7 +138351,7 @@
     [start : i64
       (unsafe
         (deref data).macro-walk-child-ids.len)]
-    (macro-walk-child-ids-into! state data view)
+    (macro-walk-child-ids-into! state data (& expr))
     (let
       [end : i64
         (unsafe
@@ -138323,9 +138527,92 @@
           [(Some span)
             (Ok (macro-expand-span-wrapper-push ctx spanned-inner ninner span))]
           [(No) (Ok ninner)]))
-      (let
-        [view : ast.AstExpr (tc-global-shared-view expr)]
-        (match view
+      (begin
+        (match (& expr)
+          [(Call func-box args)
+            (let
+              [func : ast.AstExpr (tc-context-expr-get ctx func-box)]
+              [callee-maybe-macro : bool
+                (macro-call-callee-maybe-macro-ref?
+                  (tc-context-expr-bases ctx)
+                  (tc-context-macro-state ctx)
+                  (& func))]
+              (when
+                callee-maybe-macro
+                (let
+                  [maybe-decl
+                    (try (macro-call-decl ctx (& func) decls (& expr)))]
+                  (match maybe-decl
+                    [(Some
+                      macro-name
+                      definition-module
+                      declaration-id
+                      params
+                      ret
+                      body)
+                      (tc-macro-call-site-note!
+                        ctx
+                        func-box
+                        macro-name
+                        definition-module
+                        declaration-id)
+                      (return
+                        (macro-expand-call
+                          ctx
+                          env
+                          decls
+                          macro-name
+                          declaration-id
+                          (&
+                            (macro-decl-name-display
+                              macro-name
+                              definition-module))
+                          (macro-decl-module-display definition-module)
+                          definition-module
+                          params
+                          ret
+                          body
+                          args
+                          depth
+                          expr-id
+                          (& expr)
+                          expected))]
+                    [(No)
+                      (match (macro-expand-compat-call
+                        ctx
+                        env
+                        decls
+                        depth
+                        func
+                        args
+                        (& expr))
+                        [(Ok expanded) (return (Ok expanded))]
+                        [(Err diag) (return (Err diag))]
+                        [(No) unit])]))))]
+          [(or (WithEscape _ _) (WithScratch _))
+            (return
+              (macro-expand-scratch-form ctx env decls depth expr No expected))]
+          [(or (Literal _) (TypeLiteral _) (PtrNull _) (Break) (Continue)
+               (ProgramArgc) (ProgramArgv) (ProgramEnvp) (BinaryData _)
+               (SpmdProgramIndex) (SpmdProgramCount) (Quote _) (Quasiquote _)
+               (Unquote _) (UnquoteSplicing _))
+            (return (Ok (ast.ast-node-push expr)))]
+          [(Comptime _)
+            (let
+              [state : TcMacroState (tc-context-macro-state ctx)]
+              [saved : bool
+                (tc-macro-walk-field state macro-bool-operands-main-checked)]
+              (tc-macro-walk-set! state macro-bool-operands-main-checked false)
+              (let
+                [result : ResultMacroExpr
+                  (macro-expand-expr-children ctx env decls depth expr)]
+                (tc-macro-walk-set!
+                  state
+                  macro-bool-operands-main-checked
+                  saved)
+                (return result)))]
+          [_ unit])
+        (match expr
           [(Var name)
             (Ok
               (ast.ast-node-push
@@ -138396,76 +138683,18 @@
                       [(Err error) (Err error)]))]))]
           [(Call func-box args)
             (let
-              [func : ast.AstExpr (tc-context-expr-get ctx func-box)]
-              [callee-maybe-macro : bool
-                (macro-call-callee-maybe-macro-ref?
-                  (tc-context-expr-bases ctx)
-                  (tc-context-macro-state ctx)
-                  (& func))]
-              (when
-                callee-maybe-macro
-                (let
-                  [maybe-decl (try (macro-call-decl ctx func decls expr))]
-                  (match maybe-decl
-                    [(Some
-                      macro-name
-                      definition-module
-                      declaration-id
-                      params
-                      ret
-                      body)
-                      (tc-macro-call-site-note!
-                        ctx
-                        func-box
-                        macro-name
-                        definition-module
-                        declaration-id)
-                      (return
-                        (macro-expand-call
-                          ctx
-                          env
-                          decls
-                          macro-name
-                          declaration-id
-                          (&
-                            (macro-decl-name-display
-                              macro-name
-                              definition-module))
-                          (macro-decl-module-display definition-module)
-                          definition-module
-                          params
-                          ret
-                          body
-                          args
-                          depth
-                          expr-id
-                          expr
-                          expected))]
-                    [(No)
-                      (match (macro-expand-compat-call
-                        ctx
-                        env
-                        decls
-                        depth
-                        func
-                        args
-                        expr)
-                        [(Ok expanded) (return (Ok expanded))]
-                        [(Err diag) (return (Err diag))]
-                        [(No) unit])])))
-              (let
-                [nfunc (try (macro-expand-node ctx env decls depth func-box))]
-                [nargs
-                  (try
-                    (macro-expand-call-args
-                      ctx
-                      env
-                      decls
-                      depth
-                      nfunc
-                      args
-                      expected))]
-                (Ok (ast.ast-expr-call nfunc nargs))))]
+              [nfunc (try (macro-expand-node ctx env decls depth func-box))]
+              [nargs
+                (try
+                  (macro-expand-call-args
+                    ctx
+                    env
+                    decls
+                    depth
+                    nfunc
+                    args
+                    expected))]
+              (Ok (ast.ast-expr-call nfunc nargs)))]
           [(If cond-box then-branch-box else-branch-box)
             (let
               [ncond (try (macro-expand-node ctx env decls depth cond-box))]
@@ -138834,8 +139063,6 @@
                         scratch-mark)
                       result)))]
               (Ok (ast.ast-expr-ann-id ninner ty-id)))]
-          [(or (WithEscape _ _) (WithScratch _))
-            (macro-expand-scratch-form ctx env decls depth expr No expected)]
           [(CloneOut form-box _)
             (macro-expand-node-expected ctx env decls depth form-box expected)]
           [(InArena arena-box body)
@@ -139087,25 +139314,48 @@
                             ninit
                             nkeep
                             nbody))))))])]
-          [(or (Begin exprs) (Unsafe exprs) (WithRegion _ exprs))
+          [(Begin exprs)
             (let
-              [body-env : TcTypeEnv (macro-list-form-env env (& expr))]
-              [open : i64 (macro-list-form-unsafe-enter! ctx (& expr))]
+              [nexprs
+                (try
+                  (macro-expand-exprs-expected
+                    ctx
+                    env
+                    decls
+                    depth
+                    exprs
+                    expected))]
+              (Ok (ast.ast-node-push (ast.AstExpr.Begin nexprs))))]
+          [(Unsafe exprs)
+            (let
+              [open : i64 (tc-macro-unsafe-block-enter! ctx)]
               [expand-result
                 (macro-expand-exprs-expected
                   ctx
-                  body-env
+                  (tc-enter-unsafe env)
                   decls
                   depth
                   exprs
                   expected)]
-              [_open-restore : unit (macro-list-form-unsafe-leave! ctx open)]
+              [_open-restore : unit (tc-macro-unsafe-block-leave! ctx open)]
               [nexprs (try expand-result)]
-              (Ok (ast.ast-node-push (macro-list-form-with (& expr) nexprs))))]
-          [(or (Array exprs) (DynArray exprs))
+              (Ok (ast.ast-node-push (ast.AstExpr.Unsafe nexprs))))]
+          [(WithRegion region exprs)
+            (let
+              [nexprs
+                (try
+                  (macro-expand-exprs-expected
+                    ctx
+                    (tc-push-region env region)
+                    decls
+                    depth
+                    exprs
+                    expected))]
+              (Ok (ast.ast-node-push (ast.AstExpr.WithRegion region nexprs))))]
+          [(Array exprs)
             (let
               [elem-expected : ast.AstMaybeType
-                (macro-array-elem-expected ctx (& expr) expected)]
+                (macro-array-elem-expected-kind ctx false expected)]
               [nexprs
                 (try
                   (macro-expand-exprs-each-expected
@@ -139115,30 +139365,22 @@
                     depth
                     exprs
                     elem-expected))]
-              (Ok (ast.ast-node-push (macro-list-form-with (& expr) nexprs))))]
-          ;; Leaves have no child expression to expand; quote forms hold syntax as
-          ;; data, so a call inside one is not a call.
-          [(or (Literal _) (Var _) (TypeLiteral _) (PtrNull _) (Break)
-               (Continue) (ProgramArgc) (ProgramArgv) (ProgramEnvp)
-               (BinaryData _) (SpmdProgramIndex) (SpmdProgramCount) (Quote _)
-               (Quasiquote _) (Unquote _) (UnquoteSplicing _))
-            (Ok (ast.ast-node-push expr))]
-          ;; A `comptime` body is evaluated rather than typechecked.
-          [(Comptime _)
+              (Ok (ast.ast-node-push (ast.AstExpr.Array nexprs))))]
+          [(DynArray exprs)
             (let
-              [state : TcMacroState (tc-context-macro-state ctx)]
-              [saved : bool
-                (tc-macro-walk-field state macro-bool-operands-main-checked)]
-              (tc-macro-walk-set! state macro-bool-operands-main-checked false)
-              (let
-                [result : ResultMacroExpr
-                  (macro-expand-expr-children ctx env decls depth view expr)]
-                (tc-macro-walk-set!
-                  state
-                  macro-bool-operands-main-checked
-                  saved)
-                result))]
-          [_ (macro-expand-expr-children ctx env decls depth view expr)])))))
+              [elem-expected : ast.AstMaybeType
+                (macro-array-elem-expected-kind ctx true expected)]
+              [nexprs
+                (try
+                  (macro-expand-exprs-each-expected
+                    ctx
+                    env
+                    decls
+                    depth
+                    exprs
+                    elem-expected))]
+              (Ok (ast.ast-node-push (ast.AstExpr.DynArray nexprs))))]
+          [_ (macro-expand-expr-children ctx env decls depth expr)])))))
 
 (define (macro-expand-module-call-position
   [ctx : TcContext]
@@ -139856,8 +140098,8 @@
   [state : TcMacroState]
   [identity : (& str)]
   [target-module-id : i64]
-  [summary : (& ast.AstDeclList)]
-  [catalog : (& ast.AstDeclList)]
+  [summary : ast.AstDeclList]
+  [catalog : ast.AstDeclList]
   [memoize? : bool]
   [result : ResultMacroDeclExpansion]) : ResultMacroDeclExpansion
   (match (& result)
@@ -140016,13 +140258,7 @@
       (if (macro-segmented-program-active? (tc-context-job-state ctx))
         (tc-tli-hydrated-module-provenance-id ctx target-module-id)
         -1)]
-    (macro-materialized-record-result
-      (tc-context-macro-state ctx)
-      identity
-      target-module-id
-      materialized
-      generated-body
-      memoize?
+    [result : ResultMacroDeclExpansion
       (match (if (macro-segmented-program-active? (tc-context-job-state ctx))
         (macro-segmented-module-body-scan
           (tc-context-job-state ctx)
@@ -140042,7 +140278,7 @@
                   module-id
                   alias
                   span
-                  generated-body
+                  (& generated-body)
                   (& existing-body)))]
             [else
               (let
@@ -140055,7 +140291,9 @@
                 [replay : MacroGeneratedTargetReplay
                   (macro-generated-target-replay
                     existing-body
-                    (macro-decls-filter-generated-key generated-body identity))]
+                    (macro-decls-filter-generated-key
+                      (& generated-body)
+                      identity))]
                 (match replay
                   [(ReplayIncompatible)
                     (Err
@@ -140072,12 +140310,12 @@
                           module-id
                           alias
                           span
-                          generated-body
+                          (& generated-body)
                           existing-body))
                       (macro-expand-module-ok
                         ctx
                         (macro-decl-list-append
-                          materialized
+                          (& materialized)
                           (ast.ast-decl-list-prepend-builder
                             (ast.ast-decl-module-id module-id)
                             (macro-module-import-marker-decls
@@ -140092,16 +140330,24 @@
                         module-id
                         alias
                         span
-                        generated-body
+                        (& generated-body)
                         existing-body))]))])]
         [(No)
           (macro-expand-module-ok
             ctx
             (macro-decl-list-append
-              materialized
+              (& materialized)
               (ast.ast-decl-list-prepend-builder
                 (ast.ast-decl-module-id module-id)
-                (macro-module-import-marker-decls target-module-id alias span))))]))))
+                (macro-module-import-marker-decls target-module-id alias span))))])]
+    (macro-materialized-record-result
+      (tc-context-macro-state ctx)
+      identity
+      target-module-id
+      materialized
+      generated-body
+      memoize?
+      result)))
 
 (define (macro-expand-module-generated-decls
   [ctx : TcContext]
@@ -140326,10 +140572,13 @@
                                   (& params)
                                   (& expanded-args)
                                   0))
-                              (match (macro-generated-module-memo-get-catalog
-                                (tc-context-macro-state call-ctx)
-                                identity)
-                                [(Catalog target-id catalog _)
+                              (let
+                                [memo-slot : i64
+                                  (macro-generated-module-memo-lookup-slot
+                                    (tc-context-macro-state call-ctx)
+                                    identity)]
+                                (when
+                                  (>= memo-slot 0)
                                   (cfg
                                     compile-profile
                                     (compiler-tc-macro-profile-metric-add!
@@ -140343,6 +140592,10 @@
                                       tc-profile-generated-module-catalog-hits
                                       1))
                                   (let
+                                    [target-id : i64
+                                      (macro-generated-module-memo-slot-target-id
+                                        (tc-context-macro-state call-ctx)
+                                        memo-slot)]
                                     [target-module : String
                                       (tc-env-key-name-text target-id)]
                                     [marker : ast.AstDeclList
@@ -140357,11 +140610,10 @@
                                         (& target-module)
                                         target-id)
                                         marker
-                                        (macro-decl-list-append
-                                          (&
-                                            (ast.ast-decl-list-prepend-builder
-                                              (ast.ast-decl-module-id target-id)
-                                              catalog))
+                                        (macro-generated-module-memo-slot-prepend-catalog
+                                          (tc-context-macro-state call-ctx)
+                                          memo-slot
+                                          target-id
                                           (ast.ast-decl-list-prepend-builder
                                             (ast.ast-decl-module-id module-id)
                                             marker)))]
@@ -140372,8 +140624,7 @@
                                         (tc-macro-call-site-state-active-path-id
                                           (tc-job-state-macro-call-sites
                                             (tc-context-job-state call-ctx))))]
-                                    (return (Ok expanded expanded-paths)))]
-                                [(Empty) unit]))
+                                    (return (Ok expanded expanded-paths))))))
                             (macro-decl-expansion-with-frame
                               call-ctx
                               global-env
@@ -141148,42 +141399,33 @@
                       (if (= slot 0)
                         (set! done true)
                         (if (= slot key)
-                          (begin
-                            (match (replace!
-                              (array-ref memo.catalog-entries cursor)
-                              (Empty))
-                              [(Catalog target-id catalog summary)
-                                (let
-                                  [owned-catalog : ast.AstDeclList
-                                    (macro-decl-generation-persist-decls
-                                      pools
-                                      catalog
-                                      shared-expr-base
-                                      shared-type-base
-                                      expr-map-address
-                                      type-map-address)]
-                                  [owned-summary : ast.AstDeclList
-                                    (macro-decl-generation-persist-decls
-                                      pools
-                                      summary
-                                      shared-expr-base
-                                      shared-type-base
-                                      expr-map-address
-                                      type-map-address)]
-                                  [_resume : unit
-                                    (unsafe
-                                      (arena.tl_arena_set
-                                        (ast.ast-node-pool-context-payload-arena
-                                          pools)))]
-                                  [_store : unit
-                                    (set!
-                                      (array-ref memo.catalog-entries cursor)
-                                      (Catalog
-                                        target-id
-                                        owned-catalog
-                                        owned-summary))]
-                                  unit)]
-                              [(Empty) unit])
+                          (let
+                            [owned-catalog : ast.AstDeclList
+                              (macro-decl-generation-persist-decls
+                                pools
+                                (replace!
+                                  (array-ref memo.catalogs cursor)
+                                  (ast.ast-decl-list-new))
+                                shared-expr-base
+                                shared-type-base
+                                expr-map-address
+                                type-map-address)]
+                            [owned-summary : ast.AstDeclList
+                              (macro-decl-generation-persist-decls
+                                pools
+                                (replace!
+                                  (array-ref memo.summaries cursor)
+                                  (ast.ast-decl-list-new))
+                                shared-expr-base
+                                shared-type-base
+                                expr-map-address
+                                type-map-address)]
+                            (set!
+                              (array-ref memo.catalogs cursor)
+                              owned-catalog)
+                            (set!
+                              (array-ref memo.summaries cursor)
+                              owned-summary)
                             (set! done true))
                           (begin
                             (set!
@@ -141357,55 +141599,23 @@
             cbi.compiler-builtin-id-fix-empty)
             [(CompilerSomeString identity)
               (let
-                [summary : ast.AstDeclList
-                  (let
-                    [identity-id : i64
-                      (tc-macro-identity-intern-for-state state identity)]
-                    [_ensure : unit (macro-generated-module-memo-ensure! state)]
-                    [memo : (Ptr TcMacroGeneratedModuleStateData)
-                      (tc-macro-generated-module-state-view state)]
-                    [cursor : i64
-                      (macro-generated-module-memo-bucket state identity-id)]
-                    [key : i64 (+ identity-id 1)]
-                    [steps : i64 0]
-                    [out : ast.AstDeclList (ast.ast-decl-list-new)]
-                    [done : bool false]
-                    (unsafe
-                      (while (if done
-                        false
-                        (< steps (deref memo).capacity))
-                        (let
-                          [slot : i64 (array-ref (deref memo).keys cursor)]
-                          (if (= slot 0)
-                            (set! done true)
-                            (if (= slot key)
-                              (begin
-                                (match (tc-global-array-element-shared-view
-                                  (deref memo).catalog-entries
-                                  cursor)
-                                  [(Catalog _ _ summary) (set! out summary)]
-                                  [(Empty) unit])
-                                (set! done true))
-                              (begin
-                                (set!
-                                  cursor
-                                  (bit-and
-                                    (+ cursor 1)
-                                    (- (deref memo).capacity 1)))
-                                (+= steps 1))))))
-                      out))]
+                [memo-slot : i64
+                  (macro-generated-module-memo-lookup-slot state identity)]
                 [marker : ast.AstDeclList
                   (macro-generated-module-marker-in
                     decls
                     target-module-id
                     importer-module-id
                     cbi.compiler-builtin-id-fix-empty)]
-                (match (ast.ast-decl-list-step summary)
-                  [(Nil) No]
-                  [_
-                    (match (ast.ast-decl-list-step marker)
-                      [(Nil) No]
-                      [_ (Some summary marker)])]))]
+                (if (and
+                  (>= memo-slot 0)
+                  (macro-generated-module-memo-slot-summary-nonempty?
+                    state
+                    memo-slot))
+                  (match (ast.ast-decl-list-step marker)
+                    [(Nil) No]
+                    [_ (Some memo-slot marker)])
+                  No))]
             [CompilerNoString No])]
         [_ No])]))
 
@@ -142771,21 +142981,14 @@
           (& (tc-env-key-name-text module-id))
           module-id)
         (ResultTcEnv.Ok top-env))]
-    [(Some summary marker)
+    [(Some memo-slot marker)
       (let
         [module-env : TcTypeEnv
           (try
-            (let
-              [top-env : TcTypeEnv base-env]
-              (match (ast.ast-decl-list-step (& summary))
-                [(Nil) (ResultTcEnv.Ok top-env)]
-                [(Cons _ _)
-                  (tc-build-top-env-list-explicit-in-module
-                    ctx
-                    (& summary)
-                    top-env
-                    ""
-                    cbi.compiler-builtin-id-fix-empty)])))]
+            (macro-generated-module-memo-slot-build-summary-top-env
+              ctx
+              memo-slot
+              base-env))]
         [marker-env : TcTypeEnv
           (try
             (macro-extend-top-env-with-module-marker
@@ -142846,9 +143049,8 @@
 
 (define (macro-expand-rebuild-context-for-splice
   [cur-ctx : TcContext]
-  [next-decls : (& ast.AstDeclList)]
+  [next-decls : ast.AstDeclList]
   [next-paths : (& ast.AstDeclPathList)]
-  [fallback-decls : ast.AstDeclList]
   [module : (& str)]
   [module-id : i64]
   [base-env : TcTypeEnv]
@@ -142871,8 +143073,8 @@
           (in-arena
             (unsafe
               (arena.from-raw-handle (macro-expand-scratch-arena-get state)))
-            (ast.ast-program fallback-decls))
-          (ast.ast-program fallback-decls)))]
+            (ast.ast-program next-decls))
+          (ast.ast-program next-decls)))]
     [alias-retained? : bool
       (macro-alias-cache-segmented-current? (tc-context-job-state cur-ctx) 0)]
     ;; Existing symbol handles and their cached owner names remain stable
@@ -142901,13 +143103,11 @@
     (match (macro-live-symbols-build-or-reuse! state next-program next-paths)
       [(Ok next-symbols)
         (let
-          [next-registries : csym.CompilerRegistries
-            (macro-live-registries-shared-view state)]
           [next-ctx : TcContext
-            (tc-context-new-with-source-names-and-body-state
+            (tc-context-new-with-live-registries-and-body-state
               next-program
               next-symbols
-              next-registries
+              (macro-live-registries-address state)
               ""
               cbi.compiler-builtin-id-fix-empty
               pools
@@ -142915,7 +143115,14 @@
               (tc-context-body-state cur-ctx)
               (tc-context-semantic-observer cur-ctx))]
           [_definition-paths : unit
-            (macro-definition-paths-index! next-ctx next-decls next-paths)]
+            (unless
+              reuse-segmented?
+              (match (& next-program)
+                [(Program decls-box)
+                  (macro-definition-paths-index!
+                    next-ctx
+                    (& (deref decls-box))
+                    next-paths)]))]
           (tc-macro-walk-set! state macro-expand-active-module "")
           (macro-expand-set-macro-names!
             state
@@ -143882,32 +144089,28 @@
 ;; of a not-yet-loaded module) are loaded inline through the threaded loader
 (defenum ResultMacroSpliceApply
   (:must-use)
-  (Ok TcContext TcTypeEnv ast.AstDeclList bool)
+  (Ok TcContext TcTypeEnv)
   (Err (Box cdiag.CompilerDiagnostic)))
 
-(define (macro-expand-decls-share-current
+(define (macro-expand-decls-share-current!
   [walk-state : TcJobState]
-  [out-rev : ast.AstDeclList]
-  [out-paths-rev : ast.AstDeclPathList]
   [decl-path : String]
   [decl-owner-id : i64]
-  [decl-provenance-id : i64]) : MacroSegmentedProgramFlatView
+  [decl-provenance-id : i64]) : unit
   (cfg compile-profile (compiler-tc-walk-decl-sample-note! 1))
   (let
+    [prefix : MacroSegmentedProgramFlatView
+      (macro-segmented-program-prefix-take! walk-state)]
     [next-out : ast.AstDeclList
-      (macro-segmented-program-prepend-current walk-state out-rev)]
+      (macro-segmented-program-prepend-current walk-state prefix.decls)]
     [next-paths : ast.AstDeclPathList
       (ast.ast-decl-path-list-prepend-builder-with-owner-and-provenance-id
         decl-path
         decl-owner-id
         decl-provenance-id
-        out-paths-rev)]
+        prefix.paths)]
     (macro-segmented-program-advance! walk-state)
-    (macro-segmented-program-prefix-set!
-      walk-state
-      (tc-global-shared-view next-out)
-      (tc-global-shared-view next-paths))
-    (MacroSegmentedProgramFlatView next-out next-paths)))
+    (macro-segmented-program-prefix-set! walk-state next-out next-paths)))
 
 ;; The length of the run after the current `.tli`-hydrated module marker that
 ;; `macro-hydrated-inert-run-length` accepts. The run stays inside the marker's
@@ -144061,11 +144264,8 @@
               (tc-macro-walk-field macro-state macro-live-prescan-has-defmacro))))))
     (match (macro-expand-rebuild-context-for-splice
       cur-ctx
-      (& next-decls)
+      next-decls
       (& next-paths)
-      (if incremental?
-        (ast.ast-decl-list-new)
-        (tc-global-shared-view next-decls))
       cur-module
       cur-module-id
       cur-top-env
@@ -144090,11 +144290,7 @@
                   2
                   1))]
             [_ unit]))
-        (ResultMacroSpliceApply.Ok
-          next-ctx
-          next-top-env
-          next-decls
-          incremental?)]
+        (ResultMacroSpliceApply.Ok next-ctx next-top-env)]
       [(Err diag) (ResultMacroSpliceApply.Err diag)])))
 
 ;; Every macro is known and no template is specialized away yet.
@@ -144147,7 +144343,6 @@
   [load-state : cload.CompilerLoadSessionState]
   [ctx : TcContext]
   [top-env : TcTypeEnv]
-  [orig-decls : ast.AstDeclList]
   [decls : ast.AstDeclList]
   [paths : ast.AstDeclPathList]
   [module : String]
@@ -144171,7 +144366,6 @@
     [macro-state : TcMacroState (tc-job-state-macro-state walk-state)]
     [cur-module : String module]
     [cur-module-id : i64 module-id]
-    [cur-orig-decls : ast.AstDeclList orig-decls]
     [prev-provider : i64 (tc-context-provider-id ctx)]
     [prev-prov-id : i64 (tc-context-provider-provenance-id ctx)]
     [cur-ctx : TcContext ctx]
@@ -144181,8 +144375,6 @@
     ;; cached for the module id it was computed for (-1 otherwise).
     [hydrated-module-id : i64 cbi.compiler-builtin-id-fix-empty]
     [hydrated-provenance-id : i64 -1]
-    [out-rev : ast.AstDeclList initial-out-rev]
-    [out-paths-rev : ast.AstDeclPathList initial-out-paths-rev]
     ;; Declaration-output scopes (macro-decl-output-scope-enter!).
     [output-scopes : effect_words.Vec (effect_words.new)]
     [output-keys : tc_i64_i64_map.Map (tc_i64_i64_map.new)]
@@ -144197,8 +144389,8 @@
     [done : bool false]
     (macro-segmented-program-begin!
       walk-state
-      (tc-global-shared-view out-rev)
-      (tc-global-shared-view out-paths-rev)
+      initial-out-rev
+      initial-out-paths-rev
       decls
       paths)
     (while (not done)
@@ -144207,9 +144399,10 @@
         (cond
           [(macro-segmented-program-empty? walk-state)
             (let
-              [final-decls : ast.AstDeclList (macro-decl-list-reverse out-rev)]
-              [final-paths : ast.AstDeclPathList
-                (macro-decl-path-list-reverse out-paths-rev)]
+              [final-view : MacroSegmentedProgramFlatView
+                (macro-segmented-program-prefix-reverse walk-state)]
+              [final-decls : ast.AstDeclList final-view.decls]
+              [final-paths : ast.AstDeclPathList final-view.paths]
               (begin
                 (cfg
                   compile-profile
@@ -144229,16 +144422,18 @@
                     cur-top-env
                     (if (= (effect_words.len output-deferred) 0)
                       (Ok final-decls final-paths)
-                      (macro-decl-output-finish
-                        cur-ctx
-                        cur-top-env
-                        (& cur-orig-decls)
-                        final-decls
-                        final-paths
-                        (& output-scopes)
-                        (& output-keys)
-                        (& output-deferred)
-                        cfgs))))
+                      (match (tc-context-program cur-ctx)
+                        [(Program orig-decls-box)
+                          (macro-decl-output-finish
+                            cur-ctx
+                            cur-top-env
+                            (& (deref orig-decls-box))
+                            final-decls
+                            final-paths
+                            (& output-scopes)
+                            (& output-keys)
+                            (& output-deferred)
+                            cfgs)]))))
                 (set! done true)))]
           [else
             (let
@@ -144249,7 +144444,7 @@
                   (&mut output-scopes)
                   (&mut output-active)
                   (macro-segmented-program-queue-len walk-state)
-                  (ast.ast-decl-list-len (& out-rev)))]
+                  (macro-segmented-program-prefix-len walk-state))]
               [decls-placeholder? : bool
                 (macro-decl-decls-placeholder? (& decl))]
               [decl-key : i64 (macro-decl-generated-key-id (& decl))]
@@ -144293,30 +144488,19 @@
                         (tc-context-expr-bases cur-ctx)
                         next-module
                         hydrated-provenance-id)]
-                    [shared : MacroSegmentedProgramFlatView
-                      (macro-expand-decls-share-current
-                        walk-state
-                        out-rev
-                        out-paths-rev
-                        decl-path
-                        decl-owner-id
-                        decl-provenance-id)]
-                    (set! out-rev shared.decls)
-                    (set! out-paths-rev shared.paths)
+                    (macro-expand-decls-share-current!
+                      walk-state
+                      decl-path
+                      decl-owner-id
+                      decl-provenance-id)
                     ;; A hydrated module's inert run shares row by row here,
                     ;; past the per-declaration walk.
                     (for [_ (iterator.range 0 run)]
-                      (let
-                        [row : MacroSegmentedProgramFlatView
-                          (macro-expand-decls-share-current
-                            walk-state
-                            out-rev
-                            out-paths-rev
-                            (macro-segmented-program-current-path walk-state)
-                            next-module
-                            hydrated-provenance-id)]
-                        (set! out-rev row.decls)
-                        (set! out-paths-rev row.paths)))
+                      (macro-expand-decls-share-current!
+                        walk-state
+                        (macro-segmented-program-current-path walk-state)
+                        next-module
+                        hydrated-provenance-id))
                     (set! cur-module (tc-env-key-name-text next-module))
                     (set! cur-module-id next-module))]
                 [_
@@ -144340,17 +144524,19 @@
                             (match (& decl)
                               [(Import _ (Spec (Macro _) _ _ _ _)) true]
                               [_ false])]
-                          (match (macro-expand-decl-with-path-in-generation
-                            cur-ctx
-                            cur-top-env
-                            cur-top-env
-                            cur-orig-decls
-                            cur-module
-                            cur-module-id
-                            decl
-                            cfgs
-                            decl-path
-                            true)
+                          (match (match (tc-context-program cur-ctx)
+                            [(Program orig-decls-box)
+                              (macro-expand-decl-with-path-in-generation
+                                cur-ctx
+                                cur-top-env
+                                cur-top-env
+                                (& (deref orig-decls-box))
+                                cur-module
+                                cur-module-id
+                                decl
+                                cfgs
+                                decl-path
+                                true)])
                             [(Ok expanded expanded-paths)
                               ;; An empty or fully deduplicated splice needs no
                               ;; context rebuild. Drop the placeholder and keep
@@ -144395,32 +144581,21 @@
                                       [_segment-splice : unit
                                         (macro-segmented-program-splice-current!
                                           walk-state
-                                          (tc-global-shared-view expanded)
-                                          (tc-global-shared-view expanded-paths)
+                                          (& expanded)
+                                          (& expanded-paths)
                                           true)]
                                       [_commit-marker-prefix : unit
                                         (let
                                           [remaining : i64
                                             (ast.ast-decl-list-len (& expanded))]
-                                          (set!
-                                            out-rev
-                                            (macro-decl-list-reverse-into
-                                              expanded
-                                              out-rev))
-                                          (set!
-                                            out-paths-rev
-                                            (macro-decl-path-list-reverse-into
-                                              expanded-paths
-                                              out-paths-rev))
                                           (while (> remaining 0)
                                             (macro-segmented-program-advance!
                                               walk-state)
                                             (set! remaining (- remaining 1)))
-                                          (macro-segmented-program-prefix-set!
+                                          (macro-segmented-program-prefix-append-reversed!
                                             walk-state
-                                            (tc-global-shared-view out-rev)
-                                            (tc-global-shared-view
-                                              out-paths-rev)))]
+                                            (& expanded)
+                                            expanded-paths))]
                                       ;; Consecutive markers can share one raw
                                       ;; delta prefix. Lookups still see every
                                       ;; imported binding, but the explicit cache
@@ -144514,7 +144689,8 @@
                                             (& expanded)
                                             decl-key
                                             cur-module-id
-                                            (ast.ast-decl-list-len (& out-rev))
+                                            (macro-segmented-program-prefix-len
+                                              walk-state)
                                             (-
                                               (macro-segmented-program-queue-len
                                                 walk-state)
@@ -144523,14 +144699,15 @@
                                             cur-ctx
                                             (& output-scopes)
                                             (& output-keys)
-                                            (& out-rev)
+                                            (macro-segmented-program-prefix-decls-ref
+                                              (& walk-state))
                                             (&mut expanded)
                                             cur-module-id))]
                                       [_segment-splice : unit
                                         (macro-segmented-program-splice-current!
                                           walk-state
-                                          (tc-global-shared-view expanded)
-                                          (tc-global-shared-view expanded-paths)
+                                          (& expanded)
+                                          (& expanded-paths)
                                           true)]
                                       [generated-ext : MacroMaybeGeneratedModuleExtension
                                         (macro-generated-module-extension
@@ -144551,13 +144728,8 @@
                                         false)
                                         [(ResultMacroSpliceApply.Ok
                                           next-ctx
-                                          next-top-env
-                                          next-decls
-                                          incremental?)
+                                          next-top-env)
                                           (set! cur-ctx next-ctx)
-                                          (unless
-                                            incremental?
-                                            (set! cur-orig-decls next-decls))
                                           (set! cur-top-env next-top-env)]
                                         [(ResultMacroSpliceApply.Err diag)
                                           (set! result (Err diag))
@@ -144622,8 +144794,8 @@
                                 [_segment-splice : unit
                                   (macro-segmented-program-splice-current!
                                     walk-state
-                                    (tc-global-shared-view materialized-decls)
-                                    (tc-global-shared-view materialized-paths)
+                                    (& materialized-decls)
+                                    (& materialized-paths)
                                     false)]
                                 (set!
                                   cur-materialize-seen
@@ -144642,13 +144814,8 @@
                                   true)
                                   [(ResultMacroSpliceApply.Ok
                                     next-ctx
-                                    next-top-env
-                                    next-decls
-                                    incremental?)
+                                    next-top-env)
                                     (set! cur-ctx next-ctx)
-                                    (unless
-                                      incremental?
-                                      (set! cur-orig-decls next-decls))
                                     (set! cur-top-env next-top-env)]
                                   [(ResultMacroSpliceApply.Err diag)
                                     (set! result (Err diag))
@@ -144662,10 +144829,11 @@
                           (& output-scopes)
                           (& output-keys)
                           (&mut output-deferred)
-                          (& out-rev)
+                          (macro-segmented-program-prefix-decls-ref
+                            (& walk-state))
                           (& decl)
                           cur-module-id
-                          (ast.ast-decl-list-len (& out-rev)))
+                          (macro-segmented-program-prefix-len walk-state))
                         (and
                           cur-can-share
                           (or
@@ -144722,17 +144890,11 @@
                       ;; Declarations hydrated from a prebuilt `.tli` whose
                       ;; kind the expander passes through unchanged share the
                       ;; same way (see `macro-hydrated-decl-inert-kind?`).
-                      (let
-                        [shared : MacroSegmentedProgramFlatView
-                          (macro-expand-decls-share-current
-                            walk-state
-                            out-rev
-                            out-paths-rev
-                            decl-path
-                            decl-owner-id
-                            decl-provenance-id)]
-                        (set! out-rev shared.decls)
-                        (set! out-paths-rev shared.paths))]
+                      (macro-expand-decls-share-current!
+                        walk-state
+                        decl-path
+                        decl-owner-id
+                        decl-provenance-id)]
                     [else
                       (begin
                         (cfg
@@ -144742,27 +144904,26 @@
                         ;; a declaration body, and its superseded intermediate
                         ;; forms are the macro arena's dominant owner. Expand
                         ;; it in its own generation and commit the survivor.
-                        (match (macro-expand-value-decl
-                          cur-ctx
-                          cur-top-env
-                          (& cur-orig-decls)
-                          cur-module
-                          cur-module-id
-                          decl
-                          cfgs
-                          decl-path)
+                        (match (match (tc-context-program cur-ctx)
+                          [(Program orig-decls-box)
+                            (macro-expand-value-decl
+                              cur-ctx
+                              cur-top-env
+                              (& (deref orig-decls-box))
+                              cur-module
+                              cur-module-id
+                              decl
+                              cfgs
+                              decl-path)])
                           [(Ok expanded expanded-paths)
                             (macro-segmented-program-register-current-origin!
                               walk-state
                               (& expanded))
-                            (set!
-                              out-rev
-                              (macro-decl-list-reverse-into expanded out-rev))
-                            (set!
-                              out-paths-rev
-                              (macro-decl-path-list-reverse-into
-                                expanded-paths
-                                out-paths-rev))
+                            (macro-segmented-program-advance! walk-state)
+                            (macro-segmented-program-prefix-append-reversed!
+                              walk-state
+                              (& expanded)
+                              expanded-paths)
                             (set!
                               cur-module-id
                               (macro-decls-final-module-id
@@ -144770,12 +144931,7 @@
                                 cur-module-id))
                             (set!
                               cur-module
-                              (macro-decl-module-display cur-module-id))
-                            (macro-segmented-program-advance! walk-state)
-                            (macro-segmented-program-prefix-set!
-                              walk-state
-                              (tc-global-shared-view out-rev)
-                              (tc-global-shared-view out-paths-rev))]
+                              (macro-decl-module-display cur-module-id))]
                           [(Err diag)
                             (set!
                               result
@@ -144999,8 +145155,6 @@
       (if (and (> count 0) (< count decl-count) (<= count path-count))
         (let
           [prefix-decls : ast.AstDeclList (tc-decl-list-take decls count)]
-          [prefix-paths : ast.AstDeclPathList
-            (tc-decl-path-list-take paths count)]
           [module : MacroSurfacePrefixModule
             (macro-surface-prefix-module (& prefix-decls))]
           [materialize-seen : sym_i64_env.SymI64Env
@@ -145016,7 +145170,7 @@
               module.name-id
               materialize-seen
               (macro-decl-list-reverse prefix-decls)
-              (macro-decl-path-list-reverse prefix-paths)
+              (macro-decl-path-list-reverse-prefix paths count)
               count)))
         (Cold)))
     (Cold)))
@@ -145210,20 +145364,20 @@
 ;; case.
 (define (macro-expand-program-pass-in-scratch-with-paths-and-pools
   [load-state : cload.CompilerLoadSessionState]
-  [program : ast.AstProgram]
-  [paths : ast.AstDeclPathList]
+  [program : (& program ast.AstProgram)]
+  [paths : (& paths ast.AstDeclPathList)]
   [pools : ast.AstNodePoolContext]
   [source-names : ci.InternSourceNameSessionHandle]
   [job-state : TcJobState]
   [stdlib-roots : (& svec.Vec)]
   [source-root : (& str)]
-  [cfgs : sym_i64_env.SymI64Env]) : ResultMacroExpand
+  [cfgs : sym_i64_env.SymI64Env]) : ResultMacroExpandScratch
   (tc-install-pools! pools)
   (match program
     [(Program decls-box)
       (let
         [macro-state : TcMacroState (tc-job-state-macro-state job-state)]
-        [decls : ast.AstDeclList (deref decls-box)]
+        [decls : (& program ast.AstDeclList) (& (deref decls-box))]
         [_prescan : unit (macro-live-prescan-ensure! macro-state decls)]
         [has-defmacro : bool
           (tc-macro-walk-field macro-state macro-live-prescan-has-defmacro)]
@@ -145305,169 +145459,148 @@
             (let
               [prefix-reserve : i64 1024]
               [active-decls : ast.AstDeclList
-                (macro-decl-list-with-prefix-reserve decls prefix-reserve)]
+                (macro-decl-list-with-prefix-reserve-ref decls prefix-reserve)]
               [active-paths : ast.AstDeclPathList
-                (macro-decl-path-list-with-prefix-reserve paths prefix-reserve)]
-              [active-program : ast.AstProgram
-                (ast.ast-program (tc-global-shared-view active-decls))]
-              (begin
-                (cfg compile-profile (compiler-tc-profile-start macro-state))
-                (match (macro-interface-symbols
-                  job-state
-                  (& active-decls)
-                  (macro-live-symbols-build-or-reuse!
+                (macro-decl-path-list-with-prefix-reserve-ref
+                  paths
+                  prefix-reserve)]
+              (cfg compile-profile (compiler-tc-profile-start macro-state))
+              (match (macro-interface-symbols
+                job-state
+                decls
+                (macro-live-symbols-build-or-reuse! macro-state program paths))
+                [(Ok symbols)
+                  (tc-macro-walk-set! macro-state macro-expand-active-module "")
+                  (macro-expand-set-macro-names!
                     macro-state
-                    active-program
-                    active-paths))
-                  [(Ok symbols)
-                    (let
-                      [registries : csym.CompilerRegistries
-                        (macro-live-registries-shared-view macro-state)]
-                      (tc-macro-walk-set!
-                        macro-state
-                        macro-expand-active-module
-                        "")
-                      (macro-expand-set-macro-names!
-                        macro-state
-                        (tc-macro-walk-field
-                          macro-state
-                          macro-live-prescan-visible-names))
-                      (let
-                        [ctx : TcContext
-                          (tc-context-new-with-source-names-and-job-state-ref
-                            (& active-program)
-                            symbols
-                            registries
-                            ""
-                            cbi.compiler-builtin-id-fix-empty
-                            pools
-                            source-names
-                            job-state)]
-                        [_definition-paths : unit
-                          (macro-definition-paths-index!
-                            ctx
-                            active-decls
-                            active-paths)]
-                        (match (tc-stdlib-comptime-surface-ok-for-macro ctx)
-                          [(Ok)
-                            (match (tc-build-top-env-for-phase
-                              ctx
-                              active-program
-                              true)
-                              [(Ok top-env)
-                                (begin
-                                  (tc-hygiene-reset-active-top-env!
-                                    macro-state
-                                    top-env)
-                                  (tc-context-capture-active-pools! ctx)
-                                  (cfg
-                                    compile-profile
-                                    (compiler-tc-profile-finish "macro_setup"))
-                                  (cfg
-                                    compile-profile
-                                    (compiler-tc-profile-start macro-state))
-                                  (macro-expand-ctfe-env-build-once! ctx)
-                                  (cfg
-                                    compile-profile
-                                    (compiler-tc-profile-finish
-                                      "macro_materialize"))
-                                  (cfg
-                                    compile-profile
-                                    (compiler-tc-profile-start macro-state))
-                                  (match (let
-                                    [decls : ast.AstDeclList active-decls]
-                                    [paths : ast.AstDeclPathList active-paths]
-                                    (match (macro-surface-prefix-plan
-                                      (& decls)
-                                      (& paths))
-                                      [(Cold)
-                                        (let
-                                          [materialize-seen : sym_i64_env.SymI64Env
-                                            (macro-materialize-seen-from
-                                              (& decls)
-                                              (& paths)
-                                              (sym_i64_env.sym-i64-empty)
-                                              cbi.compiler-builtin-id-fix-empty)]
-                                          (macro-expand-decls
-                                            load-state
-                                            ctx
-                                            top-env
-                                            (tc-global-shared-view decls)
-                                            decls
-                                            paths
-                                            ""
-                                            cbi.compiler-builtin-id-fix-empty
-                                            true
-                                            stdlib-roots
-                                            source-root
-                                            cfgs
-                                            materialize-seen
-                                            (ast.ast-decl-list-new)
-                                            (ast.ast-decl-path-list-new)))]
-                                      [(Hydrated
-                                          module
-                                          module-id
-                                          materialize-seen
-                                          prefix-rev
-                                          prefix-paths-rev
-                                          count)
-                                        (macro-expand-decls
-                                          load-state
-                                          ctx
-                                          top-env
-                                          (tc-global-shared-view decls)
-                                          (tc-decl-list-drop decls count)
-                                          (tc-decl-path-list-drop paths count)
-                                          module
-                                          module-id
-                                          true
-                                          stdlib-roots
-                                          source-root
-                                          cfgs
-                                          materialize-seen
-                                          prefix-rev
-                                          prefix-paths-rev)]))
-                                    [(Ok ndecls npaths)
-                                      (begin
-                                        (tc-context-capture-active-pools! ctx)
-                                        (cfg
-                                          compile-profile
-                                          (compiler-tc-profile-finish
-                                            "macro_walk"))
-                                        (cfg
-                                          compile-profile
-                                          (compiler-tc-env-profile-emit-macro-cache-entries))
-                                        (cfg
-                                          compile-profile
-                                          (compiler-tc-macro-profile-emit))
-                                        (Ok (ast.ast-program ndecls) npaths))]
-                                    [(Err diag)
-                                      (begin
-                                        (tc-context-capture-active-pools! ctx)
-                                        (cfg
-                                          compile-profile
-                                          (compiler-tc-profile-finish
-                                            "macro_walk"))
-                                        (cfg
-                                          compile-profile
-                                          (compiler-tc-env-profile-emit-macro-cache-entries))
-                                        (cfg
-                                          compile-profile
-                                          (compiler-tc-macro-profile-emit))
-                                        (Err diag))]))]
-                              [(Err message)
-                                (Err
-                                  (tc-top-env-error-diagnostic
-                                    (& active-decls)
-                                    (& active-paths)
-                                    PendingSelectedImports
-                                    message))])]
-                          [(Err message) (Err (box (tc-diag-at-start message)))])))]
-                  [(Err message)
-                    (Err
-                      (box
-                        (csym.compiler-symbols-last-error-diagnostic message)))])))
-            (Ok (ast.ast-program decls) paths))))]))
+                    (tc-macro-walk-field
+                      macro-state
+                      macro-live-prescan-visible-names))
+                  (let
+                    [ctx : TcContext
+                      (tc-context-new-with-live-registries-and-body-state
+                        program
+                        symbols
+                        (macro-live-registries-address macro-state)
+                        ""
+                        cbi.compiler-builtin-id-fix-empty
+                        pools
+                        source-names
+                        (tc-body-state-new-with-job-state-and-source-names
+                          job-state
+                          source-names)
+                        (TcSemanticObserver 0))]
+                    [_definition-paths : unit
+                      (macro-definition-paths-index! ctx decls paths)]
+                    (match (tc-stdlib-comptime-surface-ok-for-macro ctx)
+                      [(Ok)
+                        (match (tc-build-top-env-for-phase ctx program true)
+                          [(Ok top-env)
+                            (tc-hygiene-reset-active-top-env!
+                              macro-state
+                              top-env)
+                            (tc-context-capture-active-pools! ctx)
+                            (cfg
+                              compile-profile
+                              (compiler-tc-profile-finish "macro_setup"))
+                            (cfg
+                              compile-profile
+                              (compiler-tc-profile-start macro-state))
+                            (macro-expand-ctfe-env-build-once! ctx)
+                            (cfg
+                              compile-profile
+                              (compiler-tc-profile-finish "macro_materialize"))
+                            (cfg
+                              compile-profile
+                              (compiler-tc-profile-start macro-state))
+                            (match (match (macro-surface-prefix-plan
+                              (& active-decls)
+                              (& active-paths))
+                              [(Cold)
+                                (let
+                                  [materialize-seen : sym_i64_env.SymI64Env
+                                    (macro-materialize-seen-from
+                                      (& active-decls)
+                                      (& active-paths)
+                                      (sym_i64_env.sym-i64-empty)
+                                      cbi.compiler-builtin-id-fix-empty)]
+                                  (macro-expand-decls
+                                    load-state
+                                    ctx
+                                    top-env
+                                    active-decls
+                                    active-paths
+                                    ""
+                                    cbi.compiler-builtin-id-fix-empty
+                                    true
+                                    stdlib-roots
+                                    source-root
+                                    cfgs
+                                    materialize-seen
+                                    (ast.ast-decl-list-new)
+                                    (ast.ast-decl-path-list-new)))]
+                              [(Hydrated
+                                  module
+                                  module-id
+                                  materialize-seen
+                                  prefix-rev
+                                  prefix-paths-rev
+                                  count)
+                                (macro-expand-decls
+                                  load-state
+                                  ctx
+                                  top-env
+                                  (tc-decl-list-drop active-decls count)
+                                  (tc-decl-path-list-drop active-paths count)
+                                  module
+                                  module-id
+                                  true
+                                  stdlib-roots
+                                  source-root
+                                  cfgs
+                                  materialize-seen
+                                  prefix-rev
+                                  prefix-paths-rev)])
+                              [(Ok ndecls npaths)
+                                (tc-context-capture-active-pools! ctx)
+                                (cfg
+                                  compile-profile
+                                  (compiler-tc-profile-finish "macro_walk"))
+                                (cfg
+                                  compile-profile
+                                  (compiler-tc-env-profile-emit-macro-cache-entries))
+                                (cfg
+                                  compile-profile
+                                  (compiler-tc-macro-profile-emit))
+                                (ResultMacroExpandScratch.Expanded
+                                  (ast.ast-program ndecls)
+                                  npaths)]
+                              [(Err diag)
+                                (tc-context-capture-active-pools! ctx)
+                                (cfg
+                                  compile-profile
+                                  (compiler-tc-profile-finish "macro_walk"))
+                                (cfg
+                                  compile-profile
+                                  (compiler-tc-env-profile-emit-macro-cache-entries))
+                                (cfg
+                                  compile-profile
+                                  (compiler-tc-macro-profile-emit))
+                                (ResultMacroExpandScratch.Err diag)])]
+                          [(Err message)
+                            (ResultMacroExpandScratch.Err
+                              (tc-top-env-error-diagnostic
+                                decls
+                                paths
+                                PendingSelectedImports
+                                message))])]
+                      [(Err message)
+                        (ResultMacroExpandScratch.Err
+                          (box (tc-diag-at-start message)))]))]
+                [(Err message)
+                  (ResultMacroExpandScratch.Err
+                    (box (csym.compiler-symbols-last-error-diagnostic message)))]))
+            (ResultMacroExpandScratch.Unchanged))))]))
 
 ;; Macro setup, prescans, top environments, splice contexts, and rebuilt list
 ;; spines have no reader after this pass. Make the existing macro scratch owner
@@ -146117,31 +146250,27 @@
         ;; declarations mid-walk.
         (macro-live-prescan-reset! (tc-job-state-macro-state job-state))
         (let
-          [macro-result : ResultMacroExpand
+          [macro-result : ResultMacroExpandScratch
             (let
               [order : MacroCycleGeneratorOrder
                 (macro-cycle-generators-hoisted (& program) (& paths))]
-              [program : ast.AstProgram
-                (if order.hoisted
-                  order.program
-                  (tc-global-shared-view program))]
-              [paths : ast.AstDeclPathList
-                (if order.hoisted
-                  order.paths
-                  (tc-global-shared-view paths))]
               [macro-state : TcMacroState (tc-job-state-macro-state job-state)]
               [_scratch-begin : unit (macro-expand-scratch-begin! macro-state)]
               [scratch : i64 (macro-expand-scratch-arena-get macro-state)]
               [prev-unsafe-active : i64
                 (tc-macro-unsafe-enforcement-enter! job-state)]
-              [result : ResultMacroExpand
+              [result : ResultMacroExpandScratch
                 (in-arena
                   (unsafe
                     (arena.from-raw-handle scratch))
                   (macro-expand-program-pass-in-scratch-with-paths-and-pools
                     load-state
-                    program
-                    paths
+                    (if order.hoisted
+                      (& order.program)
+                      (& program))
+                    (if order.hoisted
+                      (& order.paths)
+                      (& paths))
                     pools
                     source-names
                     job-state
@@ -146159,9 +146288,10 @@
           [stable-macro-result : ResultMacroExpand
             (let
               [state : TcMacroState (tc-job-state-macro-state job-state)]
-              [raw : ResultMacroExpand macro-result]
+              [raw : ResultMacroExpandScratch macro-result]
               (match raw
-                [(Ok expanded expanded-paths)
+                [(ResultMacroExpandScratch.Unchanged) (Ok program paths)]
+                [(ResultMacroExpandScratch.Expanded expanded expanded-paths)
                   (if (not (macro-expand-program-structurally-changed? state))
                     (Ok program paths)
                     (let
@@ -146193,7 +146323,7 @@
                                 (ast.ast-program copied-decls)
                                 (macro-decl-generation-copy-paths
                                   expanded-paths)))]))))]
-                [(Err diag)
+                [(ResultMacroExpandScratch.Err diag)
                   (let
                     [base-arena : arena.Arena
                       (unsafe
@@ -147141,9 +147271,9 @@
   [ctx : TcContext]
   [env : TcTypeEnv]
   [name-id : i64]
-  [_lifetimes : ast.AstLifetimeList]
+  [_lifetimes : (& ast.AstLifetimeList)]
   [cleanup : ast.AstEnumCleanup]
-  [variants : ast.AstVariantDefList]) : ResultTcUnit
+  [variants : (& ast.AstVariantDefList)]) : ResultTcUnit
   (let
     [enum-name : String (tc-nominal-name-id-display name-id)]
     ;; The declared cleanup name denotes the function synthesized by lowering.
@@ -147154,7 +147284,7 @@
       (& enum-name)
       name-id
       cleanup
-      (& variants)
+      variants
       0)))
 
 (define (tc-check-fn-params-from-types-at
@@ -153331,7 +153461,7 @@
   [ctx : TcContext]
   [top-env : TcTypeEnv]
   [global-env : TcTypeEnv]
-  [decl : ast.AstDecl]) : ResultTcUnit
+  [decl : (& ast.AstDecl)]) : ResultTcUnit
   ;; Type-name and owner caches are keyed by text/handle only. Helper passes
   ;; may typecheck with short-lived symbol tables before the final declaration
   ;; walk, so keep cache entries scoped to one checked declaration.
@@ -153339,7 +153469,7 @@
   (match decl
     [(DefFn decl-meta name params ret body-box metadata)
       ;; A template's parameter may be callable only in an instance.
-      (try (tc-callable-params-check ctx (& params)))
+      (try (tc-callable-params-check ctx params))
       (let
         [signature
           (try
@@ -153478,7 +153608,7 @@
   [ctx : TcContext]
   [top-env : TcTypeEnv]
   [global-env : TcTypeEnv]
-  [decl : ast.AstDecl]) : ResultTcUnit
+  [decl : (& ast.AstDecl)]) : ResultTcUnit
   (match decl
     ;; A module value's initializer is checked once by the ownership graph as a
     ;; body without parameters returning the value (#8449 M5).
@@ -153515,7 +153645,7 @@
         ctx
         top-env
         (tc-check-decl-scoped-name-id ctx name)
-        (ast.ast-lifetime-list-new)
+        (& (ast.ast-lifetime-list-new))
         cleanup
         variants)]
     [(DefEnumLifetimes decl-meta name lifetimes cleanup variants)
@@ -153539,7 +153669,7 @@
           (ast.ast-struct-repr-c? repr)
           (for [i (iterator.range 0 fields.len)]
             (match (ast.ast-field-def-list-get
-              (& fields)
+              fields
               i
               (ast.ast-field-def-fallback))
               [(Def _ ty _ _) (try (tc-reject-plain-func-type ctx (& ty)))])))
@@ -153549,19 +153679,21 @@
           (& struct-name)
           name-id
           cleanup
-          (& fields)
+          fields
           0))]
     [(Unsafe inner-box)
-      (let
-        [inner : ast.AstDecl (deref inner-box)]
-        (tc-check-decl-with-global-env ctx top-env global-env inner))]
+      (tc-check-decl-with-global-env
+        ctx
+        top-env
+        global-env
+        (& (deref inner-box)))]
     [_ Ok]))
 
 (define (tc-check-decl-with-global-env
   [ctx : TcContext]
   [top-env : TcTypeEnv]
   [global-env : TcTypeEnv]
-  [decl : ast.AstDecl]) : ResultTcUnit
+  [decl : (& ast.AstDecl)]) : ResultTcUnit
   (tc-unbound-suggestion-snapshot-reset!)
   (let
     [job-state : TcJobState (tc-context-job-state ctx)]
@@ -153570,26 +153702,18 @@
       (if (ast.ast-decl-comptime-only? decl)
         (let
           [generated? : bool
-            (match (ast.ast-decl-generated-meta (& decl))
+            (match (ast.ast-decl-generated-meta decl)
               [(Some _ _ _ _) true]
               [(No) false])]
-          [template : ast.AstDecl
-            (ast.ast-decl-with-meta
-              (ast.AstDeclMeta (box (ast.AstDeclMetaValue.Runtime 0)))
-              decl)]
           (if generated?
-            (tc-check-decl-with-global-env-inner
-              ctx
-              top-env
-              global-env
-              template)
-            (match (tc-check-comptime-decl-purity ctx top-env (& template))
+            (tc-check-decl-with-global-env-inner ctx top-env global-env decl)
+            (match (tc-check-comptime-decl-purity ctx top-env decl)
               [(Ok)
                 (tc-check-decl-with-global-env-inner
                   ctx
                   top-env
                   global-env
-                  template)]
+                  decl)]
               [(Err message) (Err message)])))
         (tc-check-decl-with-global-env-inner ctx top-env global-env decl))]
     (tc-macro-unsafe-enforcement-leave! job-state prev-unsafe-active)
@@ -153786,23 +153910,6 @@
           rows.len)]
       (ast.AstDeclList rows.slots rows.offset take-count false))))
 
-(define (tc-decl-path-list-take [paths : (& ast.AstDeclPathList)] [count : i64]) : ast.AstDeclPathList
-  (if (<= count 0)
-    (ast.ast-decl-path-list-new)
-    (let
-      [rows : ast.AstDeclPathList
-        (owned_view.compiler-owned-reference-shared-view paths)]
-      [take-count : i64
-        (if (< count rows.len)
-          count
-          rows.len)]
-      (ast.AstDeclPathList
-        rows.slots
-        rows.owner-ids
-        rows.offset
-        take-count
-        false))))
-
 (define (tc-decl-list-drop [decls : ast.AstDeclList] [count : i64]) : ast.AstDeclList
   (if (<= count 0)
     decls
@@ -153829,8 +153936,8 @@
 (define (tc-check-decls-with-paths-cold
   [ctx : TcContext]
   [top-env : TcTypeEnv]
-  [decls : ast.AstDeclList]
-  [paths : ast.AstDeclPathList]
+  [decls : (& ast.AstDeclList)]
+  [paths : (& ast.AstDeclPathList)]
   [summary : CompilerTypecheckSummary]) : ResultCompilerTypecheck
   (begin
     (cfg
@@ -153841,6 +153948,8 @@
       top-env
       decls
       paths
+      0
+      (ast.ast-decl-list-len decls)
       summary
       ""
       cbi.compiler-builtin-id-fix-empty
@@ -153849,8 +153958,8 @@
 (define (tc-check-decls-with-prefix-hit-core
   [ctx : TcContext]
   [top-env : TcTypeEnv]
-  [decls : ast.AstDeclList]
-  [paths : ast.AstDeclPathList]
+  [decls : (& ast.AstDeclList)]
+  [paths : (& ast.AstDeclPathList)]
   [count : i64]
   [module : String]
   [module-id : i64]
@@ -153858,22 +153967,27 @@
   (cfg
     compile-profile
     (compiler-tc-decl-profile-reset (tc-context-job-state ctx)))
-  (tc-check-decls-with-paths-in-module
-    ctx
-    top-env
-    (tc-decl-list-drop decls count)
-    (tc-decl-path-list-drop paths count)
-    summary
-    module
-    module-id
-    (tc-empty-module-local-env-cache)))
+  (let
+    [total : i64 (ast.ast-decl-list-len decls)]
+    [start : i64 (cond [(<= count 0) 0] [(>= count total) total] [else count])]
+    (tc-check-decls-with-paths-in-module
+      ctx
+      top-env
+      decls
+      paths
+      start
+      total
+      summary
+      module
+      module-id
+      (tc-empty-module-local-env-cache))))
 
 (define (tc-check-decls-with-prefix-miss
   [prefix-cache : (& TcPrefixSnapshotCacheState)]
   [ctx : TcContext]
   [top-env : TcTypeEnv]
-  [decls : ast.AstDeclList]
-  [paths : ast.AstDeclPathList]
+  [decls : (& ast.AstDeclList)]
+  [paths : (& ast.AstDeclPathList)]
   [key : String]
   [count : i64]
   [module : String]
@@ -153883,46 +153997,54 @@
     (cfg
       compile-profile
       (compiler-tc-decl-profile-reset (tc-context-job-state ctx)))
-    (match (tc-check-decls-with-paths-in-module
-      ctx
-      top-env
-      (tc-decl-list-take (& decls) count)
-      (tc-decl-path-list-take (& paths) count)
-      (CompilerTypecheckSummary 0 0 0)
-      ""
-      cbi.compiler-builtin-id-fix-empty
-      (tc-empty-module-local-env-cache))
-      [(Ok prefix-summary)
-        (begin
-          (tc-prefix-snapshot-cache-store-persistent-for-state
-            prefix-cache
-            key
-            count
-            module
-            module-id
-            prefix-summary)
-          (cfg
-            compile-profile
-            (compiler-tc-decl-profile-reset (tc-context-job-state ctx)))
-          (tc-check-decls-with-paths-in-module
+    (let
+      [total : i64 (ast.ast-decl-list-len decls)]
+      [prefix-end : i64
+        (cond [(<= count 0) 0] [(>= count total) total] [else count])]
+      (match (tc-check-decls-with-paths-in-module
+        ctx
+        top-env
+        decls
+        paths
+        0
+        prefix-end
+        (CompilerTypecheckSummary 0 0 0)
+        ""
+        cbi.compiler-builtin-id-fix-empty
+        (tc-empty-module-local-env-cache))
+        [(Ok prefix-summary)
+          (begin
+            (tc-prefix-snapshot-cache-store-persistent-for-state
+              prefix-cache
+              key
+              count
+              module
+              module-id
+              prefix-summary)
+            (cfg
+              compile-profile
+              (compiler-tc-decl-profile-reset (tc-context-job-state ctx)))
+            (tc-check-decls-with-paths-in-module
+              ctx
+              top-env
+              decls
+              paths
+              prefix-end
+              total
+              prefix-summary
+              module
+              module-id
+              (tc-empty-module-local-env-cache)))]
+        ;; Prefix snapshots only store successful summaries. If an imported
+        ;; prefix is invalid, rerun the complete walk so diagnostic recovery can
+        ;; continue through later imports and the entry source.
+        [(Err _)
+          (tc-check-decls-with-paths-cold
             ctx
             top-env
-            (tc-decl-list-drop decls count)
-            (tc-decl-path-list-drop paths count)
-            prefix-summary
-            module
-            module-id
-            (tc-empty-module-local-env-cache)))]
-      ;; Prefix snapshots only store successful summaries. If an imported
-      ;; prefix is invalid, rerun the complete walk so diagnostic recovery can
-      ;; continue through later imports and the entry source.
-      [(Err _)
-        (tc-check-decls-with-paths-cold
-          ctx
-          top-env
-          decls
-          paths
-          (CompilerTypecheckSummary 0 0 0))])))
+            decls
+            paths
+            (CompilerTypecheckSummary 0 0 0))]))))
 
 (cfg
   compile-profile
@@ -153936,13 +154058,13 @@
 (define (tc-check-decls-with-surface-prefix-hit
   [ctx : TcContext]
   [top-env : TcTypeEnv]
-  [decls : ast.AstDeclList]
-  [paths : ast.AstDeclPathList]
+  [decls : (& ast.AstDeclList)]
+  [paths : (& ast.AstDeclPathList)]
   [count : i64]
   [module : String]
   [module-id : i64]
   [facts : surface_facts.SurfaceTypecheckFacts]) : ResultCompilerTypecheck
-  (if (tc-global-effect-prefix-needs-check? ctx (& decls) count)
+  (if (tc-global-effect-prefix-needs-check? ctx decls count)
     (tc-check-decls-with-paths-cold
       ctx
       top-env
@@ -153969,8 +154091,8 @@
   [prefix-cache-active : bool]
   [ctx : TcContext]
   [top-env : TcTypeEnv]
-  [decls : ast.AstDeclList]
-  [paths : ast.AstDeclPathList]
+  [decls : (& ast.AstDeclList)]
+  [paths : (& ast.AstDeclPathList)]
   [summary : CompilerTypecheckSummary]
   [stdlib-roots : svec.Vec]
   [cache-scope : String]) : ResultCompilerTypecheck
@@ -154020,7 +154142,7 @@
                 [module : String cached-module]
                 [module-id : i64 cached-module-id]
                 [summary : CompilerTypecheckSummary cached-summary]
-                (if (tc-global-effect-prefix-needs-check? ctx (& decls) count)
+                (if (tc-global-effect-prefix-needs-check? ctx decls count)
                   (begin
                     (tc-prefix-snapshot-cache-note-miss-for-state! prefix-cache)
                     (tc-check-decls-with-paths-cold
@@ -154079,20 +154201,6 @@
     pools
     (parser.compiler-parse-decl-list-storage-key decls)
     decls.offset
-    decl
-    path
-    message))
-
-(define (tc-typecheck-diag-with-rest-path
-  [pools : (& pools ast.AstNodePoolContext)]
-  [rest : (& rest ast.AstDeclList)]
-  [decl : (& ast.AstDecl)]
-  [path : String]
-  [message : String]) : cdiag.CompilerDiagnostic
-  (tc-typecheck-diag-with-origin-and-path
-    pools
-    (parser.compiler-parse-decl-list-storage-key rest)
-    (- rest.offset 1)
     decl
     path
     message))
@@ -154292,7 +154400,7 @@
 (define (tc-poison-name-list-add-decl
   [names : TcPoisonNameList]
   [module-id : i64]
-  [decl : ast.AstDecl]) : TcPoisonNameList
+  [decl : (& ast.AstDecl)]) : TcPoisonNameList
   (match (tc-decl-poison-name module-id decl)
     [(No) names]
     [(Some name)
@@ -154342,44 +154450,44 @@
   [module-id : i64]
   [decls : (& decls ast.AstDeclList)]
   [paths : (& paths ast.AstDeclPathList)]
+  [marker-index : i64]
+  [end : i64]
   [summary : CompilerTypecheckSummary]) : TcInertRunSkip
   (let
     [facts : TcCheckedLetBindingFactState
       (tc-job-state-checked-let-binding-facts (tc-context-job-state ctx))]
     [prov : i64 (tc-tli-hydrated-module-provenance-id ctx module-id)]
     [run-summary : CompilerTypecheckSummary summary]
+    [first : i64 (+ marker-index 1)]
     [run-end : i64 0]
     (unless
       (and
         (>= prov 0)
-        (= (ast.ast-decl-path-list-provenance-id paths 0 -1) prov)
+        (= (ast.ast-decl-path-list-provenance-id paths marker-index -1) prov)
         (= (tc-context-semantic-observer ctx).address 0)
         (not (macro-segmented-program-active? (tc-context-job-state ctx)))
         (not (tc-checked-let-binding-facts-complete-required? facts)))
       (return (TcInertRunSkip -1 run-summary)))
-    (while (< run-end (ast.ast-decl-list-len decls))
-      (match (ast.ast-decl-list-ref-borrowed decls run-end)
+    (while (< (+ first run-end) end)
+      (match (ast.ast-decl-list-ref-borrowed decls (+ first run-end))
         [(Module _) (break)]
         [_
           (if (and
             (=
-              (ast.ast-decl-path-list-provenance-id paths (+ run-end 1) -1)
+              (ast.ast-decl-path-list-provenance-id paths (+ first run-end) -1)
               prov)
             (tc-hydrated-decl-check-inert?
-              (ast.ast-decl-list-ref-borrowed decls run-end)))
+              (ast.ast-decl-list-ref-borrowed decls (+ first run-end))))
             (+= run-end 1)
             (return (TcInertRunSkip -1 run-summary)))]))
     (for [count (iterator.range 0 run-end)]
       (let
-        [decl : ast.AstDecl
-          (ast.ast-decl-list-get decls count (ast.ast-decl-fallback))]
+        [decl-index : i64 (+ first count)]
+        [decl (ast.ast-decl-list-ref-borrowed decls decl-index)]
         (tc-checked-let-binding-facts-set-current-declaration!
           facts
-          (+ decls.offset count))
-        (tc-checked-let-binding-facts-record-declaration!
-          facts
-          module-id
-          (& decl))
+          (+ decls.offset decl-index))
+        (tc-checked-let-binding-facts-record-declaration! facts module-id decl)
         (set! run-summary (tc-summary-add-decl run-summary decl))))
     ;; Leave the per-declaration caches as a checked declaration does.
     (tc-unbound-suggestion-snapshot-reset!)
@@ -154391,8 +154499,10 @@
 (define (tc-check-decls-with-paths-in-module
   [ctx : TcContext]
   [top-env : TcTypeEnv]
-  [decls : ast.AstDeclList]
-  [paths : ast.AstDeclPathList]
+  [decls : (& ast.AstDeclList)]
+  [paths : (& ast.AstDeclPathList)]
+  [start : i64]
+  [end : i64]
   [summary : CompilerTypecheckSummary]
   [module : String]
   [module-id : i64]
@@ -154404,6 +154514,8 @@
         top-env
         decls
         paths
+        start
+        end
         summary
         module
         module-id
@@ -154419,16 +154531,26 @@
   (ctx TcContext)
   (local TcTypeEnv)
   (global TcTypeEnv)
-  ;; The declarations and paths from it on.
-  (decls ast.AstDeclList)
-  (paths ast.AstDeclPathList))
+  ;; Index into `ctx`'s program declaration list, plus the path/provenance
+  ;; active when it was checked.
+  (decl-index i64)
+  (path String)
+  (has-path bool)
+  (provenance-id i64))
 
 ;; Keep `decl`, just checked, when it is one, in its program's final check.
-(define (tc-call-flow-assume! [decl : TcAssumedDecl]) : unit
+(define (tc-call-flow-assume!
+  [ctx : TcContext]
+  [local : TcTypeEnv]
+  [global : TcTypeEnv]
+  [decl-index : i64]
+  [path : (& str)]
+  [has-path : bool]
+  [provenance-id : i64]) : unit
   (when
-    (tc-arena-store-final? decl.ctx)
+    (tc-arena-store-final? ctx)
     (let
-      [flow : (MutPtr TcCallFlow) (tc-call-flow decl.ctx)]
+      [flow : (MutPtr TcCallFlow) (tc-call-flow ctx)]
       [enclosing : i64 (arena.tl_arena_current)]
       (unsafe
         (when
@@ -154437,7 +154559,16 @@
           (arena.tl_arena_set (deref flow).arena)
           (let
             [assumed : (__tl_dyn-array TcAssumedDecl) (deref flow).assumed]
-            (__tl_array-push! assumed decl)
+            (__tl_array-push!
+              assumed
+              (TcAssumedDecl
+                ctx
+                local
+                global
+                decl-index
+                (string.copy path)
+                has-path
+                provenance-id))
             (set! (deref flow).assumed assumed))
           (arena.tl_arena_set enclosing))))))
 
@@ -154447,53 +154578,62 @@
   [ctx : TcContext]
   [assumed : TcAssumedDecl]
   [diagnostics : (&mut diagnostics cdiag.CompilerDiagnosticList)]) : unit
-  (match (ast.ast-decl-list-step assumed.decls)
-    [(Nil) unit]
-    [(Cons decl rest)
+  (match (tc-context-program assumed.ctx)
+    [(Program decls-box)
       (let
-        [flow : (MutPtr TcCallFlow) (tc-call-flow ctx)]
-        [provider : i64 (tc-context-provider-id ctx)]
-        [provenance : i64 (tc-context-provider-provenance-id ctx)]
-        [observer : TcSemanticObserver (tc-context-semantic-observer ctx)]
-        [path : String
-          (match (ast.ast-decl-path-list-step assumed.paths)
-            [(Cons path _) path]
-            [(Nil) ""])]
-        [outer : String
-          (tc-selected-source-path-set! assumed.ctx (string.copy (& path)))]
-        (tc-checked-let-binding-facts-set-current-declaration!
-          (tc-job-state-checked-let-binding-facts (tc-context-job-state ctx))
-          (- rest.offset 1))
-        (tc-context-set-decl-path-provenance! ctx (& assumed.paths))
-        (tc-context-set-semantic-observer! ctx (TcSemanticObserver 0))
-        (tc-call-flow-learn!
-          assumed.ctx
-          (tc-global-effect-decl-index assumed.ctx (& decl)))
-        (match (tc-check-decl-with-global-env
-          assumed.ctx
-          assumed.local
-          assumed.global
-          decl)
-          [(Err message)
-            (cdiag.compiler-diagnostic-list-push!
-              diagnostics
-              (cdiag.compiler-diagnostic-with-fallback-path
-                (tc-diag-at-start message)
-                path))]
-          [(Ok) unit])
-        (unsafe
-          (set! (deref flow).moves 0))
-        (tc-context-restore-provider! ctx provider provenance)
-        (tc-context-set-semantic-observer! ctx observer)
-        (let
-          [_ : String (tc-selected-source-path-set! assumed.ctx outer)]
-          unit))]))
+        [decls (& (deref decls-box))]
+        (when
+          (and
+            (>= assumed.decl-index 0)
+            (< assumed.decl-index (ast.ast-decl-list-len decls)))
+          (let
+            [decl (ast.ast-decl-list-ref-borrowed decls assumed.decl-index)]
+            [flow : (MutPtr TcCallFlow) (tc-call-flow ctx)]
+            [provider : i64 (tc-context-provider-id ctx)]
+            [provenance : i64 (tc-context-provider-provenance-id ctx)]
+            [observer : TcSemanticObserver (tc-context-semantic-observer ctx)]
+            [outer : String
+              (tc-selected-source-path-set!
+                assumed.ctx
+                (string.copy (& assumed.path)))]
+            (tc-checked-let-binding-facts-set-current-declaration!
+              (tc-job-state-checked-let-binding-facts
+                (tc-context-job-state ctx))
+              (+ decls.offset assumed.decl-index))
+            (when
+              assumed.has-path
+              (tc-context-set-provenance-id! ctx assumed.provenance-id))
+            (tc-context-set-semantic-observer! ctx (TcSemanticObserver 0))
+            (tc-call-flow-learn!
+              assumed.ctx
+              (tc-global-effect-decl-index assumed.ctx decl))
+            (match (tc-check-decl-with-global-env
+              assumed.ctx
+              assumed.local
+              assumed.global
+              decl)
+              [(Err message)
+                (cdiag.compiler-diagnostic-list-push!
+                  diagnostics
+                  (cdiag.compiler-diagnostic-with-fallback-path
+                    (tc-diag-at-start message)
+                    assumed.path))]
+              [(Ok) unit])
+            (unsafe
+              (set! (deref flow).moves 0))
+            (tc-context-restore-provider! ctx provider provenance)
+            (tc-context-set-semantic-observer! ctx observer)
+            (let
+              [_ : String (tc-selected-source-path-set! assumed.ctx outer)]
+              unit))))]))
 
 (define (tc-check-decls-with-paths-in-module-env
   [ctx : TcContext]
   [top-env : TcTypeEnv]
-  [decls : ast.AstDeclList]
-  [paths : ast.AstDeclPathList]
+  [decls : (& decls ast.AstDeclList)]
+  [paths : (& paths ast.AstDeclPathList)]
+  [start : i64]
+  [end : i64]
   [summary : CompilerTypecheckSummary]
   [module : String]
   [module-id : i64]
@@ -154510,8 +154650,9 @@
       (match (tc-context-program ctx)
         [(Program decls-box)
           (csym.compiler-symbols-dotted-modules (& (deref decls-box)))])]
-    [cur-decls : ast.AstDeclList decls]
-    [cur-paths : ast.AstDeclPathList paths]
+    [path-count : i64 (ast.ast-decl-path-list-len paths)]
+    [cur-index : i64 start]
+    [cur-end : i64 end]
     [cur-summary : CompilerTypecheckSummary summary]
     [cur-module-id : i64 module-id]
     [cur-module : String (string.copy module)]
@@ -154538,109 +154679,109 @@
     [budget : cdiag.CompilerErrorBudget
       (tc-job-state-error-budget (tc-context-job-state ctx))]
     (while (not done)
-      (match (ast.ast-decl-list-step cur-decls)
-        [(Nil)
-          (begin
-            (cfg
-              compile-profile
-              (compiler-tc-dependency-tlci-route-profile-finish
-                (tc-context-macro-state ctx)))
-            (cfg
-              compile-profile
-              (compiler-tc-decl-profile-finish (tc-context-job-state ctx)))
-            (tc-context-restore-provider! ctx prev-provider prev-prov-id)
-            (return
-              (if (= (cdiag.compiler-diagnostic-list-count (& diagnostics)) 0)
-                (Ok cur-summary)
-                (Err (box diagnostics)))))]
-        [(Cons decl rest)
-          (let
-            [rest : ast.AstDeclList rest]
-            [decl-path : String
-              (match (ast.ast-decl-path-list-step cur-paths)
-                [(Cons path _) path]
-                [(Nil) ""])]
-            [rest-paths : ast.AstDeclPathList
-              (match (ast.ast-decl-path-list-step cur-paths)
-                [(Cons _ path-rest)
-                  (let
-                    [path-rest : ast.AstDeclPathList path-rest]
-                    path-rest)]
-                [(Nil) (ast.ast-decl-path-list-new)])]
-            [_select-checked-let-declaration : unit
-              (tc-checked-let-binding-facts-set-current-declaration!
-                (tc-job-state-checked-let-binding-facts
-                  (tc-context-job-state ctx))
-                (- rest.offset 1))]
-            [_record-checked-let-declaration : unit
-              (tc-checked-let-binding-facts-record-declaration!
-                (tc-job-state-checked-let-binding-facts
-                  (tc-context-job-state ctx))
-                cur-module-id
-                (& decl))]
-            (match (& decl)
-              [(Module next-module)
-                (tc-context-capture-active-pools! ctx)
-                (let
-                  [run : TcInertRunSkip
-                    (tc-check-decls-skip-inert-run
-                      ctx
-                      next-module
-                      (& rest)
-                      (& cur-paths)
-                      cur-summary)]
-                  (if (>= run.count 0)
-                    (begin
-                      (set! cur-decls (tc-decl-list-drop rest run.count))
-                      (set!
-                        cur-paths
-                        (tc-decl-path-list-drop rest-paths run.count))
-                      (set! cur-summary run.summary))
-                    (match (tc-module-local-env-cached-id
-                      ctx
-                      top-env
-                      (tc-env-key-name-text next-module)
-                      next-module
-                      cur-cache)
-                      [(Ok next-local-env next-cache)
-                        (let
-                          [entered : TcPoisonModuleEnv
-                            (tc-poison-module-envs-enter!
-                              (&mut poison-module-envs)
-                              next-module
-                              next-local-env
-                              next-local-env
-                              poison-names)]
-                          (set! cur-decls rest)
-                          (set! cur-paths rest-paths)
-                          (set! cur-module (tc-env-key-name-text next-module))
-                          (set! cur-module-id next-module)
-                          (set! cur-cache next-cache)
-                          (set! cur-global-env entered.global-env)
-                          (set! cur-local-env entered.local-env))]
-                      [(Err message)
-                        (cdiag.compiler-diagnostic-list-push!
-                          (&mut diagnostics)
-                          (tc-typecheck-diag-with-rest-path
-                            (tc-context-pools-ref (& ctx))
-                            (& rest)
-                            decl
-                            decl-path
-                            message))
-                        (tc-context-restore-provider!
-                          ctx
-                          prev-provider
-                          prev-prov-id)
-                        (return (Err (box diagnostics)))])))]
-              [_
-                (tc-context-set-decl-path-provenance! ctx (& cur-paths))
+      (if (>= cur-index cur-end)
+        (begin
+          (cfg
+            compile-profile
+            (compiler-tc-dependency-tlci-route-profile-finish
+              (tc-context-macro-state ctx)))
+          (cfg
+            compile-profile
+            (compiler-tc-decl-profile-finish (tc-context-job-state ctx)))
+          (tc-context-restore-provider! ctx prev-provider prev-prov-id)
+          (return
+            (if (= (cdiag.compiler-diagnostic-list-count (& diagnostics)) 0)
+              (Ok cur-summary)
+              (Err (box diagnostics)))))
+        (let
+          [decl (ast.ast-decl-list-ref-borrowed decls cur-index)]
+          [has-path? : bool (< cur-index path-count)]
+          [decl-path : String
+            (if has-path?
+              (ast.ast-decl-path-list-get paths cur-index "")
+              "")]
+          [_select-checked-let-declaration : unit
+            (tc-checked-let-binding-facts-set-current-declaration!
+              (tc-job-state-checked-let-binding-facts
+                (tc-context-job-state ctx))
+              (+ decls.offset cur-index))]
+          [_record-checked-let-declaration : unit
+            (tc-checked-let-binding-facts-record-declaration!
+              (tc-job-state-checked-let-binding-facts
+                (tc-context-job-state ctx))
+              cur-module-id
+              decl)]
+          (match decl
+            [(Module next-module)
+              (tc-context-capture-active-pools! ctx)
+              (let
+                [run : TcInertRunSkip
+                  (tc-check-decls-skip-inert-run
+                    ctx
+                    next-module
+                    decls
+                    paths
+                    cur-index
+                    cur-end
+                    cur-summary)]
+                (if (>= run.count 0)
+                  (begin
+                    (set! cur-index (+ cur-index 1 run.count))
+                    (set! cur-summary run.summary))
+                  (match (tc-module-local-env-cached-id
+                    ctx
+                    top-env
+                    (tc-env-key-name-text next-module)
+                    next-module
+                    cur-cache)
+                    [(Ok next-local-env next-cache)
+                      (let
+                        [entered : TcPoisonModuleEnv
+                          (tc-poison-module-envs-enter!
+                            (&mut poison-module-envs)
+                            next-module
+                            next-local-env
+                            next-local-env
+                            poison-names)]
+                        (+= cur-index 1)
+                        (set! cur-module (tc-env-key-name-text next-module))
+                        (set! cur-module-id next-module)
+                        (set! cur-cache next-cache)
+                        (set! cur-global-env entered.global-env)
+                        (set! cur-local-env entered.local-env))]
+                    [(Err message)
+                      (cdiag.compiler-diagnostic-list-push!
+                        (&mut diagnostics)
+                        (tc-typecheck-diag-with-origin-and-path
+                          (tc-context-pools-ref (& ctx))
+                          (parser.compiler-parse-decl-list-storage-key decls)
+                          (+ decls.offset cur-index)
+                          decl
+                          decl-path
+                          message))
+                      (tc-context-restore-provider!
+                        ctx
+                        prev-provider
+                        prev-prov-id)
+                      (return (Err (box diagnostics)))])))]
+            [_
+              (let
+                [decl-provenance-id : i64
+                  (if has-path?
+                    (ast.ast-decl-path-list-provenance-id paths cur-index -1)
+                    -1)]
+                (when
+                  has-path?
+                  (tc-context-set-provenance-id! ctx decl-provenance-id))
                 (let
                   [decl-base-ctx : TcContext
                     (tc-context-with-module-id ctx (& cur-module) cur-module-id)]
                   [path-owner-id : i64
-                    (ast.ast-decl-path-list-owner-id
-                      (& cur-paths)
-                      0
+                    (if has-path?
+                      (ast.ast-decl-path-list-owner-id
+                        paths
+                        cur-index
+                        cbi.compiler-builtin-id-fix-empty)
                       cbi.compiler-builtin-id-fix-empty)]
                   [type-module-id : i64
                     (if (and
@@ -154707,11 +154848,10 @@
                       decl-ctx
                       cur-local-env
                       (Declaration
-                        (parser.compiler-parse-decl-list-storage-key
-                          (& cur-decls))
-                        cur-decls.offset
+                        (parser.compiler-parse-decl-list-storage-key decls)
+                        (+ decls.offset cur-index)
                         (string.copy (& decl-path))
-                        (ast.clone-ast-decl (& decl)))))
+                        (ast.clone-ast-decl decl))))
                   (let
                     [prev-selected-path : String
                       (tc-selected-source-path-set! decl-ctx decl-path)]
@@ -154720,14 +154860,7 @@
                         decl-ctx
                         cur-local-env
                         cur-global-env
-                        (tc-global-shared-view decl))]
-                    (tc-call-flow-assume!
-                      (TcAssumedDecl
-                        decl-ctx
-                        cur-local-env
-                        cur-global-env
-                        cur-decls
-                        cur-paths))
+                        decl)]
                     (when
                       skip-observation?
                       (tc-context-set-semantic-observer! decl-ctx observer))
@@ -154736,10 +154869,18 @@
                         (tc-selected-source-path-set!
                           decl-ctx
                           prev-selected-path)]
+                      (tc-call-flow-assume!
+                        decl-ctx
+                        cur-local-env
+                        cur-global-env
+                        cur-index
+                        (& decl-path)
+                        has-path?
+                        decl-provenance-id)
                       (tc-global-effect-bind-query-path!
                         decl-ctx
                         (& decl-path)
-                        (& decl))
+                        decl)
                       (when
                         unused-unsafe-enabled?
                         (tc-unused-unsafe-restore-current-path!
@@ -154755,26 +154896,27 @@
                                   budget)
                                 (cdiag.compiler-diagnostic-list-push!
                                   (&mut diagnostics)
-                                  (tc-typecheck-diag-with-rest-path
+                                  (tc-typecheck-diag-with-origin-and-path
                                     (tc-context-pools-ref (& ctx))
-                                    (& rest)
+                                    (parser.compiler-parse-decl-list-storage-key
+                                      decls)
+                                    (+ decls.offset cur-index)
                                     decl
                                     decl-path
                                     message)))
                               true])]
-                        (set! cur-decls rest)
-                        (set! cur-paths rest-paths)
+                        (+= cur-index 1)
                         (when
                           (and
                             failed?
                             (not tc-poison-observed)
                             (cdiag.compiler-error-budget-spend! budget)
-                            (> (ast.ast-decl-list-len (& cur-decls)) 0))
+                            (< cur-index cur-end))
                           ;; Leave through the end-of-list arm.
                           (cdiag.compiler-error-budget-trip!
                             budget
-                            (ast.ast-decl-list-len (& cur-decls)))
-                          (set! cur-decls (ast.ast-decl-list-new)))
+                            (- cur-end cur-index))
+                          (set! cur-index cur-end))
                         (if (or failed? tc-poison-observed)
                           (begin
                             (set!
@@ -154803,7 +154945,7 @@
                                 decl))
                             (set!
                               cur-summary
-                              (tc-summary-add-decl cur-summary decl))))))))]))]))
+                              (tc-summary-add-decl cur-summary decl)))))))))]))))
     (tc-context-restore-provider! ctx prev-provider prev-prov-id)
     result))
 
@@ -154867,10 +155009,10 @@
                   [(Ok)
                     (match (tc-build-top-env ctx (& program))
                       [(Ok top-env)
-                        (match program
+                        (match (& program)
                           [(Program decls-box)
                             (let
-                              [decls : ast.AstDeclList (deref decls-box)]
+                              [decls (& (deref decls-box))]
                               (tc-hygiene-reset-active-top-env!
                                 (tc-context-macro-state ctx)
                                 top-env)
@@ -154887,8 +155029,7 @@
                                 ctx
                                 top-env
                                 decls
-                                ;; The result keeps the paths.
-                                (tc-global-shared-view paths)
+                                (& paths)
                                 (CompilerTypecheckSummary 0 0 0)
                                 stdlib-roots
                                 cache-scope)
