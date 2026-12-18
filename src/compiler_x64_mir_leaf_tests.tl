@@ -13105,3 +13105,566 @@ done:
       (unit-fn-op-count (& u) "reread" mir_obj.mir-op-lea-idx)
       1
       "only the call argument takes a `lea`")))
+
+;; S1c: Gep on String, StrDesc, Bytes, Function, I64 and GlobalAddr bases
+;; (const & Var offsets, closed/open ELF and Win64 COFF, plus runtime parity).
+(test
+  mir-gep-literal-const-and-global-bases
+  (cbi.compiler-builtin-initialize-for-parse!)
+  ;; Part A: I64 const, GlobalAddr Var-offset, and Function bases via IR text.
+  (let
+    [text
+      "global @cell : i64 = 7
+function @callee(x=%0:i64) -> i64 vars 2 cold {
+entry:
+  return %0
+}
+function @gep_i64_const() -> (Ptr u8) vars 2 cold {
+entry:
+  %0 = gep 0, 5 : u8
+  return %0
+}
+function @gep_i64_var(i=%0:i64) -> (Ptr u8) vars 3 cold {
+entry:
+  %1 = gep 64, %0 : u8
+  return %1
+}
+function @gep_gaddr_var(i=%0:i64) -> (Ptr i64) vars 3 cold {
+entry:
+  %1 = gep &@cell, %0 : i64
+  return %1
+}
+function @gep_gaddr_load(i=%0:i64) -> i64 vars 4 cold {
+entry:
+  %1 = gep &@cell, %0 : i64
+  %2 = load %1 : i64
+  return %2
+}
+function @gep_fn_const() -> (Ptr u8) vars 2 cold {
+entry:
+  %0 = gep fn@callee, 8 : u8
+  return %0
+}
+function @gep_fn_var(i=%0:i64) -> (Ptr u8) vars 3 cold {
+entry:
+  %1 = gep fn@callee, %0 : u8
+  return %1
+}"]
+    [lea-sym : i64 mir_obj.mir-op-lea-sym]
+    (for [lvl (iterator.range 1 3)]
+      (for [k (iterator.range 0 3)]
+        (let
+          [u
+            (ir-unit
+              (& text)
+              (if (= k 2)
+                (be_state.CompilerBackendTarget.Windows)
+                (be_state.CompilerBackendTarget.Linux))
+              lvl
+              (!= k 1))]
+          [w4 : i64
+            (if (= k 0)
+              1
+              0)]
+          [w8 : i64
+            (if (= k 0)
+              0
+              1)]
+          (unwrap-object (mir_obj.mir-object-unit-assemble (& u) false))
+          (for [name (array "gep_i64_const" "gep_i64_var")]
+            (test.assert-i64-eq
+              (unit-fn-op-count (& u) name lea-sym)
+              0
+              "I64 Gep base materializes with mov-ri, not lea-sym"))
+          (for [name (array "gep_gaddr_var" "gep_fn_const" "gep_fn_var")]
+            (test.assert-i64-eq
+              (unit-fn-width-count (& u) name lea-sym 4)
+              w4
+              "closed ELF uses 4-byte lea-sym")
+            (test.assert-i64-eq
+              (unit-fn-width-count (& u) name lea-sym 8)
+              w8
+              "open ELF and Win64 use 8-byte lea-sym"))))))
+  ;; Part B: String (non-empty & empty), StrDesc, and Bytes bases via IR builder.
+  (let
+    [pools (ast.ast-node-pool-reader-context-current)]
+    [ps (profile_state.compiler-profile-state-new)]
+    [hello-id (ir.compiler-ir-payload "hello")]
+    [empty-id (ir.compiler-ir-payload "")]
+    [bytes-id (ir.compiler-ir-payload "abcd")]
+    [l0 (ir.compiler-ir-label "entry")]
+    [mk-fn
+      (lambda ([name : (& str)]
+        [has-idx? : bool]
+        [base : ir.CompilerIrValue]
+        [off : ir.CompilerIrValue]
+        [load? : bool]) : ir.CompilerIrFunction
+        (let
+          [pb
+            (ir.compiler-ir-param-builder-with-capacity
+              (if has-idx?
+                1
+                0))]
+          [ib (ir.compiler-ir-instr-builder-with-capacity 3)]
+          [bb (ir.compiler-ir-block-builder-with-capacity 1)]
+          [gd : i64
+            (if has-idx?
+              1
+              0)]
+          (when
+            has-idx?
+            (ir.compiler-ir-param-builder-push!
+              (&mut pb)
+              (ir.CompilerIrParam.Param "i" (ast.AstType.I64) 0)))
+          (ir.compiler-ir-instr-builder-push!
+            (&mut ib)
+            (ir.ir-gep gd base off (ast.AstType.U8)))
+          (if load?
+            (begin
+              (ir.compiler-ir-instr-builder-push!
+                (&mut ib)
+                (ir.CompilerIrInstr.Load
+                  (+ gd 1)
+                  (ir.CompilerIrValue.Var gd)
+                  (ast.AstType.U8)))
+              (ir.compiler-ir-instr-builder-push!
+                (&mut ib)
+                (ir.CompilerIrInstr.Return
+                  (ir.CompilerIrMaybeValue.Some
+                    (ir.CompilerIrValue.Var (+ gd 1))))))
+            (ir.compiler-ir-instr-builder-push!
+              (&mut ib)
+              (ir.CompilerIrInstr.Return
+                (ir.CompilerIrMaybeValue.Some (ir.CompilerIrValue.Var gd)))))
+          (ir.compiler-ir-block-builder-push!
+            (&mut bb)
+            (ir.CompilerIrBlock.Block
+              l0
+              (ir.compiler-ir-instr-builder-to-seq ib)))
+          (ir.CompilerIrFunction.Function
+            (ci.intern (string.copy name))
+            (ir.compiler-ir-param-builder-to-seq pb)
+            (if load?
+              (ast.AstType.U8)
+              (ast.AstType.I64))
+            (+ gd 2)
+            (ir.compiler-ir-block-builder-to-list bb)
+            (ir.CompilerIrFunctionAbi.Ordinary)
+            false)))]
+    (for [k (iterator.range 0 3)]
+      (let
+        [fn-arr (__tl_make-array ir.CompilerIrFunction 8)]
+        [target
+          (if (= k 2)
+            (be_state.CompilerBackendTarget.Windows)
+            (be_state.CompilerBackendTarget.Linux))]
+        [w4 : i64
+          (if (= k 0)
+            1
+            0)]
+        [w8 : i64
+          (if (= k 0)
+            0
+            1)]
+        (set!
+          (array-ref fn-arr 0)
+          (mk-fn
+            "gep_str_const"
+            false
+            (ir.CompilerIrValue.String hello-id)
+            (ir.CompilerIrValue.I64 2)
+            false))
+        (set!
+          (array-ref fn-arr 1)
+          (mk-fn
+            "gep_str_load"
+            false
+            (ir.CompilerIrValue.String hello-id)
+            (ir.CompilerIrValue.I64 1)
+            true))
+        (set!
+          (array-ref fn-arr 2)
+          (mk-fn
+            "gep_str_var"
+            true
+            (ir.CompilerIrValue.String hello-id)
+            (ir.CompilerIrValue.Var 0)
+            false))
+        (set!
+          (array-ref fn-arr 3)
+          (mk-fn
+            "gep_empty_const"
+            false
+            (ir.CompilerIrValue.String empty-id)
+            (ir.CompilerIrValue.I64 3)
+            false))
+        (set!
+          (array-ref fn-arr 4)
+          (mk-fn
+            "gep_empty_var"
+            true
+            (ir.CompilerIrValue.String empty-id)
+            (ir.CompilerIrValue.Var 0)
+            false))
+        (set!
+          (array-ref fn-arr 5)
+          (mk-fn
+            "gep_sdesc_const"
+            false
+            (ir.CompilerIrValue.StrDesc hello-id)
+            (ir.CompilerIrValue.I64 8)
+            false))
+        (set!
+          (array-ref fn-arr 6)
+          (mk-fn
+            "gep_bytes_var"
+            true
+            (ir.CompilerIrValue.Bytes bytes-id)
+            (ir.CompilerIrValue.Var 0)
+            false))
+        (set!
+          (array-ref fn-arr 7)
+          (mk-fn
+            "main"
+            false
+            (ir.CompilerIrValue.I64 0)
+            (ir.CompilerIrValue.I64 0)
+            false))
+        (let
+          [bs-mir
+            (be_state.compiler-backend-state-new
+              (ci.intern-compat-state-capture-active))]
+          [prog
+            (ir.CompilerIrProgram.Program
+              (ir.compiler-ir-global-seq-empty)
+              (ir.CompilerIrFunctionSeq fn-arr 8)
+              (ir.compiler-ir-extern-seq-empty)
+              (ir.CompilerIrReturnStorageAuthority.None))]
+          (be_state.compiler-backend-state-set-opt-level! bs-mir 2)
+          (be_state.compiler-backend-state-set-closed-link! bs-mir (!= k 1))
+          (let
+            [u
+              (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+                bs-mir
+                pools
+                prog
+                target
+                (be_state.CompilerBackendMode.Scalar)
+                (ir.compiler-source-spans-empty)
+                true
+                false
+                ps)
+                [(Ok u) u]
+                [(Err _) (io.panic "literal gep mir emit failed")])]
+            (unwrap-object (mir_obj.mir-object-unit-assemble (& u) false))
+            (for [name
+              (array
+                "gep_str_const"
+                "gep_str_var"
+                "gep_sdesc_const"
+                "gep_bytes_var")]
+              (test.assert-i64-eq
+                (unit-fn-width-count (& u) (& name) mir_obj.mir-op-lea-sym 4)
+                w4
+                (str_cat.str-cat (& name) ":w4"))
+              (test.assert-i64-eq
+                (unit-fn-width-count (& u) (& name) mir_obj.mir-op-lea-sym 8)
+                w8
+                (str_cat.str-cat (& name) ":w8")))
+            (test.assert-i64-eq
+              (unit-fn-op-count (& u) "gep_str_load" mir_obj.mir-op-lea-sym)
+              0
+              "fused String Gep+Load folds into RIP-relative load")
+            (test.assert-i64-eq
+              (unit-fn-rip-count (& u) "gep_str_load" mir_obj.mir-op-load)
+              1
+              "fused String Gep+Load emits one RIP-relative load")
+            (for [name (array "gep_empty_const" "gep_empty_var")]
+              (test.assert-i64-eq
+                (unit-fn-op-count (& u) name mir_obj.mir-op-lea-sym)
+                0
+                "empty string Gep base uses mov-ri 0, not lea-sym")))))))
+  ;; Part C: End-to-end build & run parity for Gep on I64 const & GlobalAddr.
+  (let
+    [run-text
+      "global @cell : i64 = 7
+function @gep_i64_const() -> i64 vars 2 cold {
+entry:
+  %0 = gep 0, 5 : u8
+  return %0
+}
+function @gep_i64_var(i=%0:i64) -> i64 vars 3 cold {
+entry:
+  %1 = gep 64, %0 : u8
+  return %1
+}
+function @gep_gaddr_load(i=%0:i64) -> i64 vars 4 cold {
+entry:
+  %1 = gep &@cell, %0 : i64
+  %2 = load %1 : i64
+  return %2
+}"]
+    [run-body
+      "entry:
+  %0 = call gep_i64_const() : i64
+  %1 = call gep_i64_var(3) : i64
+  %2 = call gep_gaddr_load(0) : i64
+  %3 = add %0, %1 : i64
+  %4 = add %3, %2 : i64
+  return %4"]
+    [mir-out (ir-build-run (& run-text) (& run-body) true)]
+    [txt-out (ir-build-run (& run-text) (& run-body) false)]
+    (test.assert-true
+      (string.eq (& mir-out) (& txt-out))
+      "const/GlobalAddr Gep must match legacy exit code")
+    (when
+      (cfg linux true false)
+      (test.assert-true
+        (string.eq (& mir-out) "79|")
+        "const/GlobalAddr Gep exit code"))))
+
+;; S1d: dense switches whose arms jump to small Phi branch/return joins or
+;; target small Phi merge blocks emit through MIR and duplicate those joins.
+(test
+  mir-switch-join-duplication-branch-return-merge
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "function @sw_branch(x=%0:i64, k=%1:i64) -> i64 vars 12 {
+entry:
+  switch %0 base 0 [0:a0, 1:a1, 2:a2, 3:a3] default def
+a0:
+  %2 = add %1, 1 : i64
+  jump join
+a1:
+  %3 = add %1, 2 : i64
+  jump join
+a2:
+  %4 = add %1, 3 : i64
+  jump join
+a3:
+  %5 = add %1, 4 : i64
+  jump join
+def:
+  %6 = add %1, 5 : i64
+  jump join
+join:
+  %7 = phi [%2, a0], [%3, a1], [%4, a2], [%5, a3], [%6, def] : i64
+  %8 = lt %7, 10 : i64
+  branch %8, small, big
+small:
+  %9 = mul %7, 2 : i64
+  return %9
+big:
+  %10 = sub %7, 1 : i64
+  return %10
+}
+function @sw_ret(x=%0:i64, k=%1:i64) -> i64 vars 10 {
+entry:
+  switch %0 base 0 [0:a0, 1:a1, 2:a2, 3:a3] default def
+a0:
+  %2 = mul %1, 2 : i64
+  jump join
+a1:
+  %3 = mul %1, 3 : i64
+  jump join
+a2:
+  %4 = mul %1, 4 : i64
+  jump join
+a3:
+  %5 = mul %1, 5 : i64
+  jump join
+def:
+  %6 = mul %1, 6 : i64
+  jump join
+join:
+  %7 = phi [%2, a0], [%3, a1], [%4, a2], [%5, a3], [%6, def] : i64
+  %8 = add %7, 1 : i64
+  return %8
+}
+function @sw_merge(x=%0:i64, k=%1:i64) -> i64 vars 12 {
+entry:
+  switch %0 base 0 [0:m0, 1:m1, 2:m2, 3:m3] default def
+m0:
+  %2 = phi [10, entry] : i64
+  %3 = add %2, %1 : i64
+  jump join
+m1:
+  %4 = phi [20, entry] : i64
+  %5 = add %4, %1 : i64
+  jump join
+m2:
+  %6 = phi [30, entry] : i64
+  %7 = add %6, %1 : i64
+  jump join
+m3:
+  %8 = phi [40, entry] : i64
+  %9 = add %8, %1 : i64
+  jump join
+def:
+  jump join
+join:
+  %10 = phi [%3, m0], [%5, m1], [%7, m2], [%9, m3], [5, def] : i64
+  %11 = add %10, 1 : i64
+  return %11
+}"]
+    [body
+      "entry:
+  %0 = call sw_branch(0, 4) : i64
+  %1 = call sw_branch(3, 8) : i64
+  %2 = call sw_ret(2, 3) : i64
+  %3 = call sw_ret(9, 2) : i64
+  %4 = call sw_merge(1, 2) : i64
+  %5 = call sw_merge(7, 2) : i64
+  %6 = add %0, %1 : i64
+  %7 = add %6, %2 : i64
+  %8 = add %7, %3 : i64
+  %9 = add %8, %4 : i64
+  %10 = add %9, %5 : i64
+  return %10"]
+    (for [cfg-i (iterator.range 0 3)]
+      (let
+        [target
+          (if (= cfg-i 2)
+            (be_state.CompilerBackendTarget.Windows)
+            (be_state.CompilerBackendTarget.Linux))]
+        [lvl : i64
+          (if (= cfg-i 0)
+            1
+            2)]
+        [u (ir-exec-unit (& text) target lvl)]
+        (unwrap-object (mir_obj.mir-object-unit-assemble (& u) false))
+        (for [name (array "sw_branch" "sw_ret" "sw_merge")]
+          (test.assert-true
+            (>= (unit-fn-frame (& u) (& name)) 0)
+            "switch join functions must emit via MIR"))
+        (test.assert-true
+          (>= (unit-fn-op-count (& u) "sw_ret" mir_obj.mir-op-ret) 4)
+          "sw_ret duplicates small Phi add+return join into switch arms")
+        (test.assert-true
+          (>= (unit-fn-op-count (& u) "sw_merge" mir_obj.mir-op-ret) 4)
+          "sw_merge duplicates Phi merge + return join into switch edge tramps")))
+    (let
+      [mir-out (ir-build-run (& text) (& body) true)]
+      [txt-out (ir-build-run (& text) (& body) false)]
+      (test.assert-true
+        (string.eq (& mir-out) (& txt-out))
+        "switch join duplication must match legacy exit code")
+      (when
+        (cfg linux true false)
+        (test.assert-true
+          (string.eq (& mir-out) "76|")
+          "switch join duplication exit code")))))
+
+;; S1d: high register pressure at a dense switch (`sw-no-s1`), both with a
+;; narrow dying index and with all usable GP registers live across the switch.
+(test
+  mir-switch-high-register-pressure-no-s1
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "function @sw_narrow_dead(tag=%0:i32, a=%1:i64, b=%2:i64, c=%3:i64, d=%4:i64, e=%5:i64) -> i64 vars 24 {
+entry:
+  %6 = add %1, 1 : i64
+  %7 = add %2, 2 : i64
+  %8 = add %3, 3 : i64
+  %9 = add %4, 4 : i64
+  %10 = add %5, 5 : i64
+  %11 = add %6, %7 : i64
+  %12 = add %8, %9 : i64
+  %13 = add %10, %1 : i64
+  switch %0 base 0 [0:c0, 1:c1, 2:c2, 3:c3] default def
+c0:
+  %14 = add %6, %7 : i64
+  jump done
+c1:
+  %15 = add %8, %9 : i64
+  jump done
+c2:
+  %16 = add %10, %11 : i64
+  jump done
+c3:
+  %17 = add %12, %13 : i64
+  jump done
+def:
+  %18 = add %1, %5 : i64
+  jump done
+done:
+  %19 = phi [%14, c0], [%15, c1], [%16, c2], [%17, c3], [%18, def] : i64
+  %20 = add %19, %6 : i64
+  %21 = add %20, %7 : i64
+  %22 = add %21, %8 : i64
+  %23 = add %22, %9 : i64
+  return %23
+}
+function @sw_sat_live(tag=%0:i64, a=%1:i64, b=%2:i64, c=%3:i64, d=%4:i64, e=%5:i64) -> i64 vars 28 {
+entry:
+  %6 = add %1, 1 : i64
+  %7 = add %2, 2 : i64
+  %8 = add %3, 3 : i64
+  %9 = add %4, 4 : i64
+  %10 = add %5, 5 : i64
+  %11 = add %6, 6 : i64
+  %12 = add %7, 7 : i64
+  %13 = add %8, 8 : i64
+  switch %0 base 0 [0:c0, 1:c1, 2:c2, 3:c3] default def
+c0:
+  %14 = add %0, %6 : i64
+  jump done
+c1:
+  %15 = add %0, %7 : i64
+  jump done
+c2:
+  %16 = add %0, %8 : i64
+  jump done
+c3:
+  %17 = add %0, %9 : i64
+  jump done
+def:
+  %18 = add %0, %10 : i64
+  jump done
+done:
+  %19 = phi [%14, c0], [%15, c1], [%16, c2], [%17, c3], [%18, def] : i64
+  %20 = add %19, %1 : i64
+  %21 = add %20, %2 : i64
+  %22 = add %21, %3 : i64
+  %23 = add %22, %4 : i64
+  %24 = add %23, %5 : i64
+  %25 = add %24, %11 : i64
+  %26 = add %25, %12 : i64
+  %27 = add %26, %13 : i64
+  return %27
+}"]
+    [body
+      "entry:
+  %0 = call sw_narrow_dead(2, 1, 2, 3, 4, 5) : i64
+  %1 = call sw_sat_live(3, 1, 2, 3, 4, 5) : i64
+  %2 = call sw_sat_live(9, 1, 2, 3, 4, 5) : i64
+  %3 = add %0, %1 : i64
+  %4 = add %3, %2 : i64
+  %5 = mod %4, 200 : i64
+  return %5"]
+    (for [cfg-i (iterator.range 0 3)]
+      (let
+        [target
+          (if (= cfg-i 2)
+            (be_state.CompilerBackendTarget.Windows)
+            (be_state.CompilerBackendTarget.Linux))]
+        [lvl : i64
+          (if (= cfg-i 0)
+            1
+            2)]
+        [u (ir-exec-unit (& text) target lvl)]
+        (unwrap-object (mir_obj.mir-object-unit-assemble (& u) false))
+        (test.assert-true
+          (>= (unit-fn-frame (& u) "sw_narrow_dead") 0)
+          "sw_narrow_dead emits via MIR")
+        (test.assert-true
+          (>= (unit-fn-frame (& u) "sw_sat_live") 0)
+          "sw_sat_live emits via MIR")))
+    (let
+      [mir-out (ir-build-run (& text) (& body) true)]
+      [txt-out (ir-build-run (& text) (& body) false)]
+      (test.assert-true
+        (string.eq (& mir-out) (& txt-out))
+        "high-pressure switch must match legacy exit code"))))
