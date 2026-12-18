@@ -8939,14 +8939,12 @@
     [out : compiler_regalloc.CompilerRegIntervalSeq
       (compiler_regalloc.compiler-reg-interval-seq-empty)]
     (for [index (iterator.range i n)]
-      (set!
-        out
-        (compiler_regalloc.compiler-reg-interval-seq-append
-          (& out)
-          (compiler_regalloc.CompilerRegInterval
-            (+ vars index)
-            (array-ref lo index)
-            (array-ref hi index)))))
+      (compiler_regalloc.compiler-reg-interval-seq-append!
+        (&mut out)
+        (compiler_regalloc.CompilerRegInterval
+          (+ vars index)
+          (array-ref lo index)
+          (array-ref hi index))))
     (compiler_regalloc.compiler-reg-interval-seq-append-all out intervals)))
 
 (define (compiler-backend-const-hoist-extend-intervals

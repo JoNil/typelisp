@@ -1077,6 +1077,14 @@
          return %5
        }")))
 
+;; A borrowed block-list test input with the same storage; the rewrite only reads
+;; its input blocks and builds owned blocks when it edits them.
+(cfg
+  test
+  (define (compiler-reg-test-block-list [blocks : (& ir.CompilerIrBlockList)]) : ir.CompilerIrBlockList
+    (ir.CompilerIrBlockList.Array
+      (live.compiler-live-ir-block-list-to-seq blocks))))
+
 ;; Materialize call-hole evictions via E-1 flow + `compiler-reg-caller-save-rewrite-blocks`.
 (cfg
   test
@@ -1084,65 +1092,65 @@
     [func : ir.CompilerIrFunction]
     [selected : (__tl_dyn-array i64)]
     [selected-count : i64]) : ir.CompilerIrBlockSeq
-    (match (& func)
-      [(Function _ params _ vars blocks _ _)
-        (let
-          [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
-          [seq : ir.CompilerIrBlockSeq
-            (live.compiler-live-ir-block-list-to-seq (& blocks))]
-          [liveness : live.CompilerFunctionLiveness
-            (live.compiler-live-analyze-function-edge-precise (& func))]
-          [types : reg.CompilerRegVarTypes
-            (compiler-reg-function-var-types func)]
-          [weights : (__tl_dyn-array i64)
-            (__tl_make-array i64 (ir.compiler-ir-block-seq-count (& seq)))]
-          [max-c : (__tl_dyn-array i64) (__tl_make-array i64 0)]
-          [flow : reg.CompilerRegCallHoleFlow
-            (test-ch-flow-build tsb seq (& liveness) selected selected-count)]
-          [hp : reg.CompilerRegCallHolePlan
-            (reg.compiler-reg-call-hole-plan-build
-              tsb
-              params
-              (& seq)
-              (& liveness)
-              (& weights)
-              (& max-c)
-              (& max-c)
-              (& selected)
-              selected-count
-              (& flow))]
-          [accepted : (__tl_dyn-array bool)
-            (__tl_make-array bool selected-count)]
-          (for [i (iterator.range 0 selected-count)]
-            (set! (array-ref accepted i) true))
+    (let
+      [liveness : live.CompilerFunctionLiveness
+        (live.compiler-live-analyze-function-edge-precise (& func))]
+      [types : reg.CompilerRegVarTypes (compiler-reg-function-var-types func)]
+      (match func
+        [(Function _ params _ vars blocks _ _)
           (let
-            [evicts : reg.CompilerRegCallEvictSeq
-              (reg.compiler-reg-call-hole-plan-append-evicts
-                (& hp)
-                (& accepted)
-                (reg.compiler-reg-call-evict-seq-empty))]
-            [plan : reg.CompilerRegPlan
-              (Plan
-                (reg.compiler-reg-assignment-table-empty)
-                (live.compiler-live-set-empty)
-                (reg.compiler-reg-interval-seq-empty)
-                types
-                (CompilerRegCallSplit
+            [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+            [seq : ir.CompilerIrBlockSeq
+              (live.compiler-live-ir-block-list-to-seq (& blocks))]
+            [weights : (__tl_dyn-array i64)
+              (__tl_make-array i64 (ir.compiler-ir-block-seq-count (& seq)))]
+            [max-c : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+            [flow : reg.CompilerRegCallHoleFlow
+              (test-ch-flow-build tsb seq (& liveness) selected selected-count)]
+            [hp : reg.CompilerRegCallHolePlan
+              (reg.compiler-reg-call-hole-plan-build
+                tsb
+                (& params)
+                (& seq)
+                (& liveness)
+                (& weights)
+                (& max-c)
+                (& max-c)
+                (& selected)
+                selected-count
+                (& flow))]
+            [accepted : (__tl_dyn-array bool)
+              (__tl_make-array bool selected-count)]
+            (for [i (iterator.range 0 selected-count)]
+              (set! (array-ref accepted i) true))
+            (let
+              [evicts : reg.CompilerRegCallEvictSeq
+                (reg.compiler-reg-call-hole-plan-append-evicts
+                  (& hp)
+                  (& accepted)
+                  (reg.compiler-reg-call-evict-seq-empty))]
+              [plan : reg.CompilerRegPlan
+                (Plan
+                  (reg.compiler-reg-assignment-table-empty)
                   (live.compiler-live-set-empty)
-                  (__tl_make-array i64 0)
-                  (reg.compiler-reg-call-region-seq-empty)
-                  evicts
-                  (reg.compiler-reg-loop-edit-empty))
-                0)]
-            [rw : reg.CompilerRegCallSaveRewrite
-              (reg.compiler-reg-caller-save-rewrite-blocks
-                (owned_view.compiler-owned-reference-shared-view blocks)
-                vars
-                types
-                (& plan))]
-            (match (& rw)
-              [(Rewrite out-blocks _ _ _ _)
-                (live.compiler-live-ir-block-list-to-seq out-blocks)])))])))
+                  (reg.compiler-reg-interval-seq-empty)
+                  types
+                  (CompilerRegCallSplit
+                    (live.compiler-live-set-empty)
+                    (__tl_make-array i64 0)
+                    (reg.compiler-reg-call-region-seq-empty)
+                    evicts
+                    (reg.compiler-reg-loop-edit-empty))
+                  0)]
+              [rw : reg.CompilerRegCallSaveRewrite
+                (reg.compiler-reg-caller-save-rewrite-blocks
+                  blocks
+                  vars
+                  types
+                  (& plan))]
+              (match (& rw)
+                [(Rewrite out-blocks _ _ _ _)
+                  (live.compiler-live-ir-block-list-to-seq out-blocks)])))]))))
 
 (cfg
   test
@@ -1799,10 +1807,10 @@
       [split-plan : reg.CompilerRegPlan
         (reg.compiler-reg-call-hole-split-plan split-res)]
       [rw : reg.CompilerRegCallSaveRewrite
-        (match (& func)
+        (match func
           [(Function _ _ _ _ blocks _ _)
             (reg.compiler-reg-caller-save-rewrite-blocks
-              (owned_view.compiler-owned-reference-shared-view blocks)
+              blocks
               vars
               type-info
               (& split-plan))])]
@@ -1909,10 +1917,10 @@
           plan
           (- 0 1))]
       [rw : reg.CompilerRegCallSaveRewrite
-        (match (& func)
+        (match func
           [(Function _ _ _ _ blocks _ _)
             (reg.compiler-reg-caller-save-rewrite-blocks
-              (owned_view.compiler-owned-reference-shared-view blocks)
+              blocks
               8
               type-info
               (& split-plan))])]
@@ -3353,7 +3361,7 @@
               0)]
           [rw : reg.CompilerRegCallSaveRewrite
             (reg.compiler-reg-caller-save-rewrite-blocks
-              (owned_view.compiler-owned-reference-shared-view blocks)
+              (compiler-reg-test-block-list blocks)
               vars
               ti
               (& pre-plan))]
@@ -3364,11 +3372,11 @@
               (reg.CompilerRegCallHoleSplit.Split
                 (ir.CompilerIrFunction.Function
                   name
-                  (owned_view.compiler-owned-reference-shared-view params)
-                  (owned_view.compiler-owned-reference-shared-view ret)
+                  (ir.clone-compiler-ir-param-seq params)
+                  ret
                   out-vars
                   out-blocks
-                  (owned_view.compiler-owned-reference-shared-view attr)
+                  (ir.clone-compiler-ir-function-abi attr)
                   cold?)
                 out-vars
                 out-plan
@@ -3861,7 +3869,7 @@
                 0)]
             [rw : reg.CompilerRegCallSaveRewrite
               (reg.compiler-reg-caller-save-rewrite-blocks
-                (owned_view.compiler-owned-reference-shared-view blocks)
+                blocks
                 vars
                 type-info
                 (& plan))]
@@ -3985,7 +3993,7 @@
                 0)]
             [rw : reg.CompilerRegCallSaveRewrite
               (reg.compiler-reg-caller-save-rewrite-blocks
-                (owned_view.compiler-owned-reference-shared-view blocks)
+                blocks
                 vars
                 type-info
                 (& plan))]
@@ -4241,7 +4249,7 @@
           [header : i64 (compiler-reg-loop-park-block-index (& seq) "header")]
           [pre-label : i64 (reg.compiler-reg-loop-park-block-label (& seq) 1)]
           [total : i64
-            (reg.compiler-reg-loop-nest-header-members! (& nest) header 1)]
+            (reg.compiler-reg-loop-nest-header-members! nest header 1)]
           (and
             (=
               (reg.compiler-reg-loop-split-mentions
@@ -4307,10 +4315,10 @@
           [nest : reg.CompilerRegLoopNest
             (reg.compiler-reg-loop-nest-build-seq (& seq))]
           [_depths : unit
-            (reg.compiler-reg-loop-nest-depths! (& nest) (&mut depths))]
+            (reg.compiler-reg-loop-nest-depths! (&mut nest) (&mut depths))]
           [_inner : unit
             (reg.compiler-reg-block-frequency-inner-headers!
-              nest
+              (&mut nest)
               depths
               (&mut inner-header))]
           [outer : i64 (compiler-reg-loop-park-block-index (& seq) "outer")]
@@ -5682,27 +5690,27 @@
           [ti : reg.CompilerRegVarTypes (compiler-reg-function-var-types func)]
           [rw : reg.CompilerRegCallSaveRewrite
             (reg.compiler-reg-caller-save-rewrite-blocks
-              (owned_view.compiler-owned-reference-shared-view blocks)
+              (compiler-reg-test-block-list blocks)
               vars
               ti
               plan)]
-          [merged-plan : reg.CompilerRegPlan
-            (reg.compiler-reg-plan-with-call-save-rewrite
-              (owned_view.compiler-owned-reference-shared-view plan)
-              (& rw))]
           [asgn : reg.CompilerRegAssignmentTable
-            (reg.compiler-reg-plan-assignments (& merged-plan))]
+            (match (& rw)
+              [(Rewrite _ _ _ extra _)
+                (reg.compiler-reg-assignment-table-merge
+                  extra
+                  (reg.compiler-reg-plan-assignments plan))])]
           (match rw
             [(Rewrite out-blocks _ out-vars _ _)
               (let
                 [out-func : ir.CompilerIrFunction
                   (ir.CompilerIrFunction.Function
                     name
-                    (owned_view.compiler-owned-reference-shared-view params)
-                    (owned_view.compiler-owned-reference-shared-view ret)
+                    (ir.clone-compiler-ir-param-seq params)
+                    ret
                     out-vars
                     out-blocks
-                    (owned_view.compiler-owned-reference-shared-view attr)
+                    (ir.clone-compiler-ir-function-abi attr)
                     cold?)]
                 [lv : live.CompilerFunctionLiveness
                   (live.compiler-live-analyze-function-edge-precise
@@ -10496,7 +10504,8 @@
         (cabi.compiler-abi-xmm-register-id 0)
         (reg.compiler-reg-id-seq-prepend
           (cabi.compiler-abi-xmm-register-id 1)
-          (reg.compiler-reg-xmm-registers-for-abi target-abi)))]
+          (reg.clone-compiler-reg-id-seq
+            (reg.compiler-reg-xmm-registers-for-abi target-abi))))]
     [registers : reg.CompilerRegIdSeq
       (reg.compiler-reg-id-seq-append
         (reg.compiler-reg-greedy-integer-pool-for-abi (Linux))
@@ -14388,11 +14397,11 @@
 
 (define (compiler-reg-xmm-clobbers-ok?) : bool
   (let
-    [sysv-pool : reg.CompilerRegIdSeq
+    [sysv-pool : (& program reg.CompilerRegIdSeq)
       (reg.compiler-reg-xmm-registers-for-abi Linux)]
-    [win-pool : reg.CompilerRegIdSeq
+    [win-pool : (& program reg.CompilerRegIdSeq)
       (reg.compiler-reg-xmm-registers-for-abi Windows)]
-    [win-vector-pool : reg.CompilerRegIdSeq
+    [win-vector-pool : (& program reg.CompilerRegIdSeq)
       (reg.compiler-reg-vector-registers-for-abi Windows)]
     [sysv-callers : reg.CompilerRegIdSeq
       (compiler-reg-sysv-caller-saved-xmm-registers)]
@@ -14414,55 +14423,55 @@
         (= (reg.compiler-reg-xmm-caller-register-count-for-abi Windows) 4)
         (not
           (reg.compiler-reg-id-seq-contains-ref?
-            (& sysv-pool)
+            sysv-pool
             (cabi.compiler-abi-xmm-register-id 0)))
         (not
           (reg.compiler-reg-id-seq-contains-ref?
-            (& sysv-pool)
+            sysv-pool
             (cabi.compiler-abi-xmm-register-id 1)))
         (reg.compiler-reg-id-seq-contains-ref?
-          (& sysv-pool)
+          sysv-pool
           (cabi.compiler-abi-xmm-register-id 2))
         (not
           (reg.compiler-reg-id-seq-contains-ref?
-            (& sysv-pool)
+            sysv-pool
             (cabi.compiler-abi-xmm-register-id 14)))
         (not
           (reg.compiler-reg-id-seq-contains-ref?
-            (& sysv-pool)
+            sysv-pool
             (cabi.compiler-abi-xmm-register-id 15)))
         (reg.compiler-reg-id-seq-contains-ref?
-          (& win-pool)
+          win-pool
           (cabi.compiler-abi-xmm-register-id 2))
         (reg.compiler-reg-id-seq-contains-ref?
-          (& win-pool)
+          win-pool
           (cabi.compiler-abi-xmm-register-id 6))
         (not
           (reg.compiler-reg-id-seq-contains-ref?
-            (& win-pool)
+            win-pool
             (cabi.compiler-abi-xmm-register-id 14)))
         (not
           (reg.compiler-reg-id-seq-contains-ref?
-            (& win-pool)
+            win-pool
             (cabi.compiler-abi-xmm-register-id 15)))
         (reg.compiler-reg-id-seq-contains-ref?
-          (& win-vector-pool)
+          win-vector-pool
           (cabi.compiler-abi-vector-register-id 2))
         (not
           (reg.compiler-reg-id-seq-contains-ref?
-            (& win-vector-pool)
+            win-vector-pool
             (cabi.compiler-abi-vector-register-id 14)))
         (not
           (reg.compiler-reg-id-seq-contains-ref?
-            (& win-vector-pool)
+            win-vector-pool
             (cabi.compiler-abi-vector-register-id 15)))
         (not
           (reg.compiler-reg-id-seq-contains-ref?
-            (& win-vector-pool)
+            win-vector-pool
             (cabi.compiler-abi-vector-register-id 0)))
         (not
           (reg.compiler-reg-id-seq-contains-ref?
-            (& win-vector-pool)
+            win-vector-pool
             (cabi.compiler-abi-vector-register-id 1))))]
     [sysv-ok : bool
       (and
@@ -14524,7 +14533,7 @@
         [shift-points (live.compiler-live-set-empty)]
         (reg.compiler-reg-greedy-state
           (& intervals)
-          (& regs)
+          regs
           assignments
           (& interval-index)
           group-vars
@@ -14537,10 +14546,9 @@
           (& (reg.compiler-reg-call-clobbers-empty))
           div-points
           shift-points
-          (&
-            (if vector
-              (reg.compiler-reg-vector-callee-registers-for-abi target-abi)
-              (reg.compiler-reg-xmm-callee-registers-for-abi target-abi)))
+          (if vector
+            (reg.compiler-reg-vector-callee-registers-for-abi target-abi)
+            (reg.compiler-reg-xmm-callee-registers-for-abi target-abi))
           (if vector
             (reg.compiler-reg-vector-caller-register-count-for-abi target-abi)
             (reg.compiler-reg-xmm-caller-register-count-for-abi target-abi))
@@ -14646,7 +14654,7 @@
           [shift-points (live.compiler-live-set-empty)]
           (reg.compiler-reg-greedy-state
             (& vector-candidates)
-            (& regs)
+            regs
             scalar-assignments
             (& interval-index)
             group-vars
@@ -14702,7 +14710,7 @@
       [shift-points (live.compiler-live-set-empty)]
       (reg.compiler-reg-greedy-state
         (& candidates)
-        (& regs)
+        regs
         assignments
         (& index)
         group-vars
@@ -17912,23 +17920,16 @@
       (compiler-reg-heapsort-fill-golden! (&mut color) 0)
       (compiler-reg-heapsort-fill-sentinels! (&mut range))
       (compiler-reg-heapsort-fill-golden! (&mut range) 3)
-      (reg.compiler-reg-candidate-heapsort!
-        (reg.compiler-reg-global-shared-view candidate)
-        7)
-      (reg.compiler-reg-color-heapsort-unordered!
-        (reg.compiler-reg-global-shared-view color)
-        7)
-      (reg.compiler-reg-scratch-hull-heapsort-range!
-        (reg.compiler-reg-global-shared-view range)
-        3
-        7)
+      (reg.compiler-reg-candidate-heapsort! (&mut candidate) 7)
+      (reg.compiler-reg-color-heapsort-unordered! (&mut color) 7)
+      (reg.compiler-reg-scratch-hull-heapsort-range! (&mut range) 3 7)
       ;; The unordered heap would permute these four equivalent records, so
       ;; exact preservation proves the handwritten ordered scan returned.
       (for [index (iterator.range 0 7)]
         (set!
           (array-ref ordered index)
           (compiler-reg-heapsort-golden-output false index)))
-      (reg.compiler-reg-color-heapsort (& ordered) 7)
+      (reg.compiler-reg-color-heapsort (&mut ordered) 7)
       (and
         (compiler-reg-heapsort-matches-golden? candidate 0 true)
         (compiler-reg-heapsort-matches-golden? color 0 false)
@@ -17945,10 +17946,7 @@
         (__tl_make-array reg.CompilerRegInterval (+ base (+ count 4)))]
       (compiler-reg-heapsort-fill-sentinels! (&mut items))
       (compiler-reg-heapsort-fill-large! (&mut items) base count)
-      (reg.compiler-reg-scratch-hull-heapsort-range!
-        (reg.compiler-reg-global-shared-view items)
-        base
-        count)
+      (reg.compiler-reg-scratch-hull-heapsort-range! (&mut items) base count)
       (and
         (compiler-reg-heapsort-sentinels-ok? (& items) base count)
         (compiler-reg-heapsort-order-permutation-ok? items base count false)))))
@@ -17964,12 +17962,8 @@
         (__tl_make-array reg.CompilerRegInterval count)]
       (compiler-reg-heapsort-fill-large! (&mut candidate) 0 count)
       (compiler-reg-heapsort-fill-large! (&mut color) 0 count)
-      (reg.compiler-reg-candidate-heapsort!
-        (reg.compiler-reg-global-shared-view candidate)
-        count)
-      (reg.compiler-reg-color-heapsort-unordered!
-        (reg.compiler-reg-global-shared-view color)
-        count)
+      (reg.compiler-reg-candidate-heapsort! (&mut candidate) count)
+      (reg.compiler-reg-color-heapsort-unordered! (&mut color) count)
       (and
         (compiler-reg-heapsort-order-permutation-ok? candidate 0 count true)
         (compiler-reg-heapsort-order-permutation-ok? color 0 count false)))))
@@ -17991,16 +17985,9 @@
       (compiler-reg-heapsort-fill-sentinels! (&mut range))
       (compiler-reg-heapsort-fill-golden! (&mut range) 3)
       (set! before (profile.alloc-total))
-      (reg.compiler-reg-candidate-heapsort!
-        (reg.compiler-reg-global-shared-view candidate)
-        7)
-      (reg.compiler-reg-color-heapsort-unordered!
-        (reg.compiler-reg-global-shared-view color)
-        7)
-      (reg.compiler-reg-scratch-hull-heapsort-range!
-        (reg.compiler-reg-global-shared-view range)
-        3
-        7)
+      (reg.compiler-reg-candidate-heapsort! (&mut candidate) 7)
+      (reg.compiler-reg-color-heapsort-unordered! (&mut color) 7)
+      (reg.compiler-reg-scratch-hull-heapsort-range! (&mut range) 3 7)
       (set! after (profile.alloc-total))
       (and
         (= after before)
@@ -18116,12 +18103,9 @@
 
 ;; Drives one generated family through lengths 0..17, which crosses the 0->4
 ;; first growth and the 4->8, 8->16 and 16->32 doublings, checking length,
-;; backing capacity and the whole live prefix after every push. `push`
-;; consumes its sequence, so a pre-push value survives only as an unchecked
-;; shared view, and the contract for a view is not persistence: the view keeps
-;; its own prefix, a second push onto it with spare capacity overwrites the
-;; slot the first push wrote, and a push onto a full sequence copies into
-;; fresh storage. A push with spare capacity allocates nothing.
+;; backing capacity and the whole live prefix after every push. A push with
+;; spare capacity allocates nothing; a push onto a full sequence copies into
+;; fresh storage.
 (cfg
   test
   (defmacro (compiler-reg-dense-seq-contract-ok?
@@ -18153,7 +18137,6 @@
       (let
         [five : ,seq-type (,empty)]
         [full : ,seq-type (,empty)]
-        [spare-item (,item 102)]
         (set! index 0)
         (while (< index 8)
           (if (< index 5)
@@ -18162,20 +18145,10 @@
           (set! full (,push full (,item index)))
           (set! index (+ index 1)))
         (let
-          [view : ,seq-type (reg.compiler-reg-global-shared-view five)]
-          [full-view : ,seq-type (reg.compiler-reg-global-shared-view full)]
-          [first : ,seq-type (,push five (,item 100))]
-          [view-intact : bool
-            (and
-              (= view.len 5)
-              (,same? (array-ref view.slots 0) (,item 0))
-              (,same? (array-ref view.slots 4) (,item 4)))]
-          [second : ,seq-type (,push view (,item 101))]
-          [grown-a : ,seq-type (,push full (,item 200))]
-          [grown-b : ,seq-type (,push full-view (,item 201))]
           [before : i64 (profile.alloc-total)]
-          [extra : ,seq-type (,push second spare-item)]
+          [first : ,seq-type (,push five (,item 100))]
           [after : i64 (profile.alloc-total)]
+          [grown-a : ,seq-type (,push full (,item 200))]
           (set! index 0)
           (while (< index 5)
             (set!
@@ -18184,18 +18157,13 @@
             (set! index (+ index 1)))
           (and
             ok
-            view-intact
             (= first.len 6)
             (= (array-length first.slots) 8)
-            (,same? (array-ref first.slots 5) (,item 101))
+            (,same? (array-ref first.slots 5) (,item 100))
             (= grown-a.len 9)
             (= (array-length grown-a.slots) 16)
             (,same? (array-ref grown-a.slots 7) (,item 7))
             (,same? (array-ref grown-a.slots 8) (,item 200))
-            (= grown-b.len 9)
-            (,same? (array-ref grown-b.slots 8) (,item 201))
-            (= extra.len 7)
-            (,same? (array-ref extra.slots 6) spare-item)
             (= after before)))))))
 
 (cfg
