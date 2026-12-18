@@ -948,6 +948,177 @@
     (extract-assert-arena-mask (& disp-ext) "reg" 1)))
 
 (test
+  tli-fnflow-borrow-cleanup-and-def
+  ;; Mutable borrow aliases widen their returned value, struct/enum :cleanup
+  ;; disposers and borrowed temporaries propagate param-0 and external effects,
+  ;; top-level Def initializers surface deferred arena lambdas, and aliased
+  ;; scoped functions preserve arena calls without widening safe controls.
+  (let
+    [mut-alias : tli.TliModuleRecord
+      (extract-fixture-module
+        "(module fixture)
+(define (noop) : unit unit)
+(defstruct Slot (f (-> unit)))
+(define slot : Slot (Slot noop))
+(define (reg [f : (-> unit)]) : unit (set! slot.f f))
+(define (fill! [r : (&mut r Slot)]) : unit (set! (deref r).f slot.f))
+(define (fire) : unit
+  (let [ops : Slot (Slot noop)]
+    (let [r (&mut ops)]
+      (fill! r)
+      (with-arena z ((deref r).f)))))
+")]
+    (extract-assert-arena-mask (& mut-alias) "reg" 1))
+  (let
+    [imm-alias : tli.TliModuleRecord
+      (extract-fixture-module
+        "(module fixture)
+(define (noop) : unit unit)
+(defstruct Slot (f (-> unit)))
+(define slot : Slot (Slot noop))
+(define (reg [f : (-> unit)]) : unit (set! slot.f f))
+(define (safe-read) : unit
+  (let [ops : Slot (Slot noop)]
+    (let [r (& ops)]
+      (with-arena z ((deref r).f)))))
+")]
+    (extract-assert-arena-mask (& imm-alias) "reg" 0))
+  (let
+    [cleanup-row : tli.TliModuleRecord
+      (extract-fixture-module
+        "(module fixture)
+(define (call-in-arena [f : (-> unit)]) : unit (with-arena z (f)))
+(define (call-outside [f : (-> unit)]) : unit (f))
+(define (drop-noop [f : (-> unit)]) : unit unit)
+(define (run-before [f : (-> unit)]) : i64
+  (with ([x (CbGuard f) close-cbguard]) 0))
+(defstruct CbGuard
+  (:cleanup close-cbguard)
+  (f (-> unit) (:cleanup call-in-arena)))
+(defstruct OuterGuard
+  (:cleanup close-outer)
+  (inner CbGuard (:owned)))
+(defstruct SafeGuard
+  (:cleanup close-safe)
+  (f (-> unit) (:cleanup call-outside)))
+(defstruct NoopGuard
+  (:cleanup close-noop)
+  (f (-> unit) (:cleanup drop-noop)))
+(defenum EGuard
+  (:cleanup close-eguard)
+  (One (-> unit) (:cleanup call-in-arena)))
+(defenum ESafe
+  (:cleanup close-esafe)
+  (One (-> unit) (:cleanup call-outside)))
+(define (touch [g : (& g EGuard)]) : unit unit)
+(define (touch-safe [g : (& g ESafe)]) : unit unit)
+(define (run-direct [f : (-> unit)]) : unit (close-cbguard (CbGuard f)))
+(define (run-owned [f : (-> unit)]) : i64
+  (with ([x (OuterGuard (CbGuard f)) close-outer]) 0))
+(define (run-temp [f : (-> unit)]) : unit (touch (& (EGuard.One f))))
+(define (run-cleanup-in-arena [f : (-> unit)]) : i64
+  (with-arena z (with ([x (SafeGuard f) close-safe]) 0)))
+(define (run-temp-in-arena [f : (-> unit)]) : unit
+  (with-arena z (touch-safe (& (ESafe.One f)))))
+(define (safe-with [f : (-> unit)]) : i64
+  (with ([x (SafeGuard f) close-safe]) 0))
+(define (safe-direct [f : (-> unit)]) : unit (close-safe (SafeGuard f)))
+(define (safe-temp [f : (-> unit)]) : unit (touch-safe (& (ESafe.One f))))
+(define (safe-noop-in-arena [f : (-> unit)]) : i64
+  (with-arena z (with ([x (NoopGuard f) close-noop]) 0)))
+")]
+    (extract-assert-arena-mask (& cleanup-row) "run-before" 1)
+    (extract-assert-arena-mask (& cleanup-row) "run-direct" 1)
+    (extract-assert-arena-mask (& cleanup-row) "run-owned" 1)
+    (extract-assert-arena-mask (& cleanup-row) "run-temp" 1)
+    (extract-assert-arena-mask (& cleanup-row) "run-cleanup-in-arena" 1)
+    (extract-assert-arena-mask (& cleanup-row) "run-temp-in-arena" 1)
+    (extract-assert-arena-mask (& cleanup-row) "safe-with" 0)
+    (extract-assert-arena-mask (& cleanup-row) "safe-direct" 0)
+    (extract-assert-arena-mask (& cleanup-row) "safe-temp" 0)
+    (extract-assert-arena-mask (& cleanup-row) "safe-noop-in-arena" 0))
+  (let
+    [cleanup-ext : tli.TliModuleRecord
+      (extract-fixture-module
+        "(module fixture)
+(define (noop) : unit unit)
+(defstruct Slot (f (-> unit)))
+(define slot : Slot (Slot noop))
+(define (reg [f : (-> unit)]) : unit (set! slot.f f))
+(define (fire-slot [x : i64]) : unit (slot.f))
+(defstruct FdGuard
+  (:cleanup close-fd)
+  (fd i64 (:cleanup fire-slot)))
+(define (trigger) : i64
+  (with-arena z (with ([g (FdGuard 1) close-fd]) 0)))
+")]
+    (extract-assert-arena-mask (& cleanup-ext) "reg" 1))
+  (let
+    [def-lam : tli.TliModuleRecord
+      (extract-fixture-module
+        "(module fixture)
+(define (noop) : unit unit)
+(defstruct Slot (f (-> unit)))
+(define slot : Slot (Slot noop))
+(define (reg [f : (-> unit)]) : unit (set! slot.f f))
+(define runner : (-> unit) (lambda () : unit (with-arena z (slot.f))))
+(define (fire) : unit (runner))
+")]
+    (extract-assert-arena-mask (& def-lam) "reg" 1))
+  (let
+    [def-struct : tli.TliModuleRecord
+      (extract-fixture-module
+        "(module fixture)
+(define (noop) : unit unit)
+(defstruct Slot (f (-> unit)))
+(define slot : Slot (Slot noop))
+(define (reg [f : (-> unit)]) : unit (set! slot.f f))
+(define (helper) : unit (slot.f))
+(define box : Slot (Slot (lambda () : unit (with-arena z (helper)))))
+(define (fire) : unit (box.f))
+")]
+    (extract-assert-arena-mask (& def-struct) "reg" 1))
+  (let
+    [def-arr : tli.TliModuleRecord
+      (extract-fixture-module
+        "(module fixture)
+(define (noop) : unit unit)
+(defstruct Slot (f (-> unit)))
+(define slot : Slot (Slot noop))
+(define (reg [f : (-> unit)]) : unit (set! slot.f f))
+(define runners : (Array (-> unit) 1)
+  (array (lambda () : unit (with-arena z (slot.f)))))
+(define (fire) : unit ((array-ref runners 0)))
+")]
+    (extract-assert-arena-mask (& def-arr) "reg" 1))
+  (let
+    [def-safe : tli.TliModuleRecord
+      (extract-fixture-module
+        "(module fixture)
+(define (noop) : unit unit)
+(defstruct Slot (f (-> unit)))
+(define slot : Slot (Slot noop))
+(define (reg [f : (-> unit)]) : unit (set! slot.f f))
+(define safe-runner : (-> unit) (lambda () : unit (slot.f)))
+(define safe-box : Slot (Slot (lambda () : unit (noop))))
+(define dormant : i64
+  (let [h (lambda () : unit (with-arena z (slot.f)))] 0))
+(define (fire) : unit (safe-runner) (safe-box.f))
+")]
+    (extract-assert-arena-mask (& def-safe) "reg" 0))
+  (let
+    [alias-scoped : tli.TliModuleRecord
+      (extract-fixture-module
+        "(module fixture)
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (plain [g : (-> unit)]) : unit (g))
+(define (via-scoped [f : (-> unit)]) : unit (let [s scoped] (s f)))
+(define (via-plain [f : (-> unit)]) : unit (let [p plain] (p f)))
+")]
+    (extract-assert-arena-mask (& alias-scoped) "via-scoped" 1)
+    (extract-assert-arena-mask (& alias-scoped) "via-plain" 0)))
+
+(test
   tli-cleanup-symbols-use-defining-module
   (let
     [row : tli.TliModuleRecord
