@@ -656,7 +656,7 @@
   (let
     [span : cdiag.CompilerDiagnosticSpan
       (cdiag.compiler-diagnostic-text-edit-span
-        (cdiag.compiler-diagnostic-place-shared-view edit))]
+        (cdiag.clone-compiler-diagnostic-text-edit (& edit)))]
     [start : i64
       (compiler-check-fix-test-position-index
         source
@@ -717,7 +717,7 @@
                     (tc_core.tc-global-array-element-shared-view edits.slots 0)]
                   [span : cdiag.CompilerDiagnosticSpan
                     (cdiag.compiler-diagnostic-text-edit-span
-                      (cdiag.compiler-diagnostic-place-shared-view edit))]
+                      (cdiag.clone-compiler-diagnostic-text-edit (& edit)))]
                   (and
                     (string.eq (cdiag.compiler-diagnostic-span-path span) path)
                     (= (cdiag.compiler-diagnostic-span-start-line span) 5)
@@ -726,7 +726,7 @@
                     (= (cdiag.compiler-diagnostic-span-end-col span) 16)
                     (string.eq
                       (cdiag.compiler-diagnostic-text-edit-replacement
-                        (cdiag.compiler-diagnostic-place-shared-view edit))
+                        (cdiag.clone-compiler-diagnostic-text-edit (& edit)))
                       "render-value")
                     (match (compiler-check-fix-test-apply source edit)
                       [(CompilerDiagnosticSomeString updated)

@@ -1654,9 +1654,10 @@ opt 0 1 2
 file identity/src/main.tl
 (import compiler_build_identity as identity)
 (import stdlib.io)
+(import stdlib.string)
 (define (main) : i64
   (io.print-format "{}\n{}\n"
-    (identity.compiler-build-git-hash-shared-view)
+    (string.copy (& identity.compiler-build-git-hash))
     (identity.compiler-build-producer-identity))
   0)
 end-file

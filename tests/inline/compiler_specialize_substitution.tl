@@ -16,9 +16,8 @@
       (match (spec.compiler-specialize-program (& program))
         [(Err boxed-diag)
           (let
-            [diag : diagnostic.CompilerDiagnostic
-              (diagnostic.compiler-diagnostic-box-shared-view boxed-diag)]
-            (string.eq diag.message message))]
+            [diag (& (deref boxed-diag))]
+            (string.eq (diagnostic.compiler-diagnostic-message diag) message))]
         [(Ok _) false])]
     [(Err _) false]))
 

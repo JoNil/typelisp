@@ -13,10 +13,6 @@
 (import compiler_owned_view as owned_view)
 (import source_text_core as source_text)
 
-(defmacro (compiler-diagnostic-place-shared-view [place : Expr]) : Expr
-  `(unsafe
-    (ptr-read (ptr-addr-of ,place))))
-
 (defenum CompilerDiagnosticLevel
   (CompilerDiagnosticError)
   (CompilerDiagnosticWarning)
@@ -81,14 +77,6 @@
   (secondary CompilerDiagnosticLabelList)
   (notes CompilerDiagnosticNoteList)
   (fixes CompilerDiagnosticFixSeq))
-
-(define (compiler-diagnostic-box-shared-view [value : (Box CompilerDiagnostic)]) : CompilerDiagnostic
-  (let
-    [address : i64
-      (unsafe
-        (ptr-read (ptr-cast (ptr-addr-of value) : (Ptr i64))))]
-    (unsafe
-      (ptr-read (int->ptr (cast address : u64) : (Ptr CompilerDiagnostic))))))
 
 (defstruct CompilerDiagnosticList
   (slots (__tl_dyn-array CompilerDiagnostic))
@@ -201,15 +189,6 @@
           0
           (compiler-advisory-list-empty)
           (+ (deref data).generation 1))))))
-
-(define (compiler-diagnostic-list-box-shared-view
-  [value : (Box CompilerDiagnosticList)]) : CompilerDiagnosticList
-  (let
-    [address : i64
-      (unsafe
-        (ptr-read (ptr-cast (ptr-addr-of value) : (Ptr i64))))]
-    (unsafe
-      (ptr-read (int->ptr (cast address : u64) : (Ptr CompilerDiagnosticList))))))
 
 (define (compiler-diagnostic-list-with-capacity [capacity : i64]) : CompilerDiagnosticList
   (CompilerDiagnosticList (__tl_make-array CompilerDiagnostic capacity) 0))

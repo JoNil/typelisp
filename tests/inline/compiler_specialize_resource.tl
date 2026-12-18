@@ -172,11 +172,10 @@
       (match (spec.compiler-specialize-program (& program))
         [(Err boxed-diag)
           (let
-            [diag : diagnostic.CompilerDiagnostic
-              (diagnostic.compiler-diagnostic-box-shared-view boxed-diag)]
+            [diag (& (deref boxed-diag))]
             (test.assert-true
               (string.eq
-                diag.message
+                (diagnostic.compiler-diagnostic-message diag)
                 "type-valued comptime parameter 'T' cannot be used as a runtime value")
               "initializer error wins over cleanup error"))]
         [_ (test.assert-true false "invalid runtime type use is rejected")])]

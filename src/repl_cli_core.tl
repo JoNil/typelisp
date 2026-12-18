@@ -27,7 +27,6 @@
 (cfg compile-profile (import stdlib.profile))
 (import stdlib.clone as clone_gen)
 (import stdlib.iterator)
-(import compiler_owned_view as owned_view)
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.byte_buf)
 (import stdlib.io)
@@ -754,7 +753,7 @@
               ;; The run owns its own temp dir; this one holds only the source.
               [status : i64
                 (build_run_core.source-tool-run-source
-                  (owned_view.compiler-owned-shared-view source-path)
+                  (string.copy (& source-path))
                   (build_run_core.source-tool-backend-target options.target)
                   options.stdlib-roots
                   options.cfgs

@@ -54,8 +54,7 @@
           [(Ok _) "ok"]
           [(Err boxed)
             (let
-              [diagnostics : diag.CompilerDiagnosticList
-                (diag.compiler-diagnostic-list-box-shared-view boxed)]
+              [diagnostics (& (deref boxed))]
               [first : diag.CompilerDiagnostic
                 (diag.compiler-diagnostic-list-first diagnostics)]
               (cat.str-cat

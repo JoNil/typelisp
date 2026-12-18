@@ -395,8 +395,7 @@
           [(Err diag-box _)
             (driver.compiler-driver-restore-frontend-return-arena!)
             (let
-              [diag : diagnostic.CompilerDiagnostic
-                (diagnostic.compiler-diagnostic-box-shared-view diag-box)]
+              [diag (& (deref diag-box))]
               [labels : diagnostic.CompilerDiagnosticLabelList
                 (diagnostic.compiler-diagnostic-secondary-spans diag)]
               [rendered : String (diagnostic.compiler-diagnostic-render diag)]
