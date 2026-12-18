@@ -2753,36 +2753,55 @@
       (set! (array-ref helpers h) (sym.temporary! (&mut image.table))))
     (for [k (iterator.range 0 object-unit.fn-tail.len)]
       (set! (array-ref anchors k) -1))
-    (for [i (iterator.range 0 object-unit.fn-units.len)]
-      (let
-        [fn-unit : (& u MirFunctionUnit)
-          (& (array-ref object-unit.fn-units.slots i))]
-        [into : i64
-          (if folds?
-            (array-ref object-unit.fn-fold.slots i)
-            -1)]
-        [id : i64
-          (if (>= into 0)
-            (sym.lookup-named (& image.table) (& fn-unit.symbol))
-            -1)]
-        (if (and
-          (>= into 0)
-          (or (< id 0) (>= id (array-length taken)) (not (array-ref taken id))))
-          (try
-            (mir-emit-folded!
-              image
-              fn-unit
-              (& (array-ref object-unit.fn-units.slots into))))
-          (try
-            (mir-emit-function!
-              image
-              unwind-state
-              debug
-              codeview
-              object-unit
-              fn-unit
-              (& helpers)
-              (&mut anchors))))))
+    ;; Emit warm functions first, then cold functions (each keeping folded
+    ;; aliases in their kept twin's bucket), then outliner helpers.
+    (for [pass (iterator.range 0 3)]
+      (for [i (iterator.range 0 n)]
+        (let
+          [fn-unit : (& u MirFunctionUnit)
+            (& (array-ref object-unit.fn-units.slots i))]
+          [into : i64
+            (if folds?
+              (array-ref object-unit.fn-fold.slots i)
+              -1)]
+          [id : i64
+            (if (>= into 0)
+              (sym.lookup-named (& image.table) (& fn-unit.symbol))
+              -1)]
+          [fold? : bool
+            (and
+              (>= into 0)
+              (or
+                (< id 0)
+                (>= id (array-length taken))
+                (not (array-ref taken id))))]
+          [bucket : i64
+            (cond
+              [(>= fn-unit.helper 0) 2]
+              [fold?
+                (if (array-ref object-unit.fn-units.slots into).cold?
+                  1
+                  0)]
+              [fn-unit.cold? 1]
+              [else 0])]
+          (when
+            (= bucket pass)
+            (if fold?
+              (try
+                (mir-emit-folded!
+                  image
+                  fn-unit
+                  (& (array-ref object-unit.fn-units.slots into))))
+              (try
+                (mir-emit-function!
+                  image
+                  unwind-state
+                  debug
+                  codeview
+                  object-unit
+                  fn-unit
+                  (& helpers)
+                  (&mut anchors))))))))
     (Ok unit)))
 
 (define (mir-object-new-reader [object-unit : (& MirObjectUnit)]) : reader.Reader

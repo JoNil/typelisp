@@ -486,7 +486,24 @@
               (set! first false)
               (set! cursor end))
             (set! (array-ref placed i) true)))))
-    (place-sections! g input.code (& placed) cursor)))
+    ;; Defer `.text.cold` behind warm `.text` so cold code never interleaves.
+    (let
+      [cold : (__tl_dyn-array bool) (__tl_make-array bool g.sections.len)]
+      [has-cold? : bool false]
+      (for [i (iterator.range 0 g.sections.len)]
+        (when
+          (and
+            (placeable? g input.code (& placed) i)
+            (string.eq (& (array-ref g.sections.slots i).name) ".text.cold"))
+          (set! (array-ref cold i) true)
+          (set! (array-ref placed i) true)
+          (set! has-cold? true)))
+      (set! cursor (try (place-sections! g input.code (& placed) cursor)))
+      (when
+        has-cold?
+        (for [i (iterator.range 0 g.sections.len)]
+          (when (array-ref cold i) (set! cursor (try (place! g i cursor))))))
+      (Ok cursor))))
 
 (define (place-class! [g : (&mut graph.Graph)] [class : i64] [start : i64]) : Placement
   (place-sections! g class (& (__tl_make-array bool 0)) start))
