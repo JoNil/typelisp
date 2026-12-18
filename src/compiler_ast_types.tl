@@ -3348,14 +3348,15 @@
   (unsafe
     (let
       [mask : i64 (- capacity 1)]
-      [hash : i64
-        (ast-type-pool-list-hash
-          (ptr-cast (ptr-offset words (+ id 1)) : (Ptr i64))
-          (ptr-read (ptr-offset words id)))]
-      [at : i64 (ty-node-dedup-slot-index hash mask)]
+      [at : i64
+        (ty-node-dedup-slot-index
+          (ast-type-pool-list-hash
+            (ptr-cast (ptr-offset words (+ id 1)) : (Ptr i64))
+            (ptr-read (ptr-offset words id)))
+          mask)]
       (while (!= (ptr-read (ptr-offset index at)) 0)
         (set! at (bit-and (+ at 1) mask)))
-      (ptr-write! (ptr-offset index at) (ty-node-dedup-pack hash id)))))
+      (ptr-write! (ptr-offset index at) id))))
 
 ;; Make room for `extra` more words and one more index entry, rehashing the
 ;; index at half load.
@@ -3402,14 +3403,10 @@
           [words : (MutPtr i64) (ast-type-list-store-words bases)]
           (for [i (iterator.range 0 old-capacity)]
             (let
-              [entry : i64 (ptr-read (ptr-offset old-index i))]
+              [id : i64 (ptr-read (ptr-offset old-index i))]
               (when
-                (!= entry 0)
-                (ast-type-pool-list-index-put!
-                  index
-                  new-capacity
-                  words
-                  (bit-and entry 4294967295)))))
+                (> id 0)
+                (ast-type-pool-list-index-put! index new-capacity words id))))
           (set! (deref cursor).list-index index)
           (set! (deref cursor).list-index-capacity new-capacity))))))
 
@@ -3431,14 +3428,13 @@
           (ast-type-list-store-words (deref cursor).segment-bases)]
         [index : (MutPtr i64) (deref cursor).list-index]
         [mask : i64 (- (deref cursor).list-index-capacity 1)]
-        [hash : i64 (ast-type-pool-list-hash source len)]
-        [tag : u64 (shr (cast hash : u64) 32)]
-        [at : i64 (ty-node-dedup-slot-index hash mask)]
+        [at : i64
+          (ty-node-dedup-slot-index (ast-type-pool-list-hash source len) mask)]
         (while true
           (let
-            [slot : i64 (ptr-read (ptr-offset index at))]
+            [id : i64 (ptr-read (ptr-offset index at))]
             (when
-              (= slot 0)
+              (= id 0)
               (let
                 [fresh : i64 (deref cursor).list-len]
                 (ptr-write! (ptr-offset words fresh) len)
@@ -3448,27 +3444,19 @@
                     (ptr-read (ptr-offset source i))))
                 (set! (deref cursor).list-len (+ fresh (+ len 1)))
                 (ptr-write! words (deref cursor).list-len)
-                (when
-                  (< (cast fresh : u64) (cast 4294967295 : u64))
-                  (ptr-write!
-                    (ptr-offset index at)
-                    (ty-node-dedup-pack hash fresh))
-                  (set!
-                    (deref cursor).list-index-count
-                    (+ (deref cursor).list-index-count 1)))
+                (ptr-write! (ptr-offset index at) fresh)
+                (set!
+                  (deref cursor).list-index-count
+                  (+ (deref cursor).list-index-count 1))
                 (return fresh)))
             (when
-              (= (shr (cast slot : u64) 32) tag)
-              (let
-                [id : i64 (bit-and slot 4294967295)]
-                (when
-                  (and
-                    (= (ptr-read (ptr-offset words id)) len)
-                    (ast-type-pool-list-items-eq?
-                      (ptr-cast (ptr-offset words (+ id 1)) : (Ptr i64))
-                      source
-                      len))
-                  (return id))))
+              (and
+                (= (ptr-read (ptr-offset words id)) len)
+                (ast-type-pool-list-items-eq?
+                  (ptr-cast (ptr-offset words (+ id 1)) : (Ptr i64))
+                  source
+                  len))
+              (return id))
             (set! at (bit-and (+ at 1) mask))))
         0))))
 
@@ -3864,9 +3852,6 @@
 (define (ty-node-dedup-slot-index [hash : i64] [mask : i64]) : i64
   (bit-and (* hash 2654435761) mask))
 
-(define (ty-node-dedup-pack [hash : i64] [id32 : i64]) : i64
-  (bit-or (bit-and hash -4294967296) id32))
-
 (define (ty-node-hash-value [node : (& AstType)]) : i64
   (match node
     [(I64) 1]
@@ -4020,11 +4005,11 @@
         [mask : i64 (- new-capacity 1)]
         (for [i (iterator.range 0 old-capacity)]
           (let
-            [entry : i64 (ptr-read (ptr-offset old-slots i))]
+            [slot : i64 (ptr-read (ptr-offset old-slots i))]
             (unless
-              (= entry 0)
+              (= slot 0)
               (let
-                [row-id : i64 (- (bit-and entry 4294967295) 1)]
+                [row-id : i64 (- slot 1)]
                 [biased-base : i64
                   (ptr-read
                     (ptr-offset
@@ -4034,11 +4019,13 @@
                   (int->ptr
                     (+ biased-base (* row-id (ast-type-node-bytes)))
                     : (Ptr AstType))]
-                [hash : i64 (ty-node-dedup-hash (& (ptr-read row-ptr)))]
-                [idx : i64 (ty-node-dedup-slot-index hash mask)]
+                [idx : i64
+                  (ty-node-dedup-slot-index
+                    (ty-node-dedup-hash (& (ptr-read row-ptr)))
+                    mask)]
                 (while (not (= (ptr-read (ptr-offset new-slots idx)) 0))
                   (set! idx (bit-and (+ idx 1) mask)))
-                (ptr-write! (ptr-offset new-slots idx) entry)))))
+                (ptr-write! (ptr-offset new-slots idx) slot)))))
         ;; The rehash fills slots it does not log.
         (ptr-write!
           (ptr-offset new-slots new-capacity)
@@ -4062,9 +4049,7 @@
       [mask : i64 (- capacity 1)]
       [slots : (MutPtr i64) (deref cursor).dedup-slots]
       [segment-bases : i64 (deref cursor).segment-bases]
-      [hash : i64 (ty-node-dedup-hash node)]
-      [tag : u64 (shr (cast hash : u64) 32)]
-      [idx : i64 (ty-node-dedup-slot-index hash mask)]
+      [idx : i64 (ty-node-dedup-slot-index (ty-node-dedup-hash node) mask)]
       [result : i64 -1]
       (while (< result 0)
         (let
@@ -4072,33 +4057,24 @@
           (if (= slot 0)
             (let
               [id : i64 (ast-type-pool-append! cursor node)]
-              [id32 : i64 (+ id 1)]
-              (when
-                (< (cast id32 : u64) (cast 4294967295 : u64))
-                (ptr-write!
-                  (ptr-offset slots idx)
-                  (ty-node-dedup-pack hash id32))
-                (ty-node-dedup-note-filled! slots capacity idx)
-                (set!
-                  (deref cursor).dedup-count
-                  (+ (deref cursor).dedup-count 1)))
+              (ptr-write! (ptr-offset slots idx) (+ id 1))
+              (ty-node-dedup-note-filled! slots capacity idx)
+              (set! (deref cursor).dedup-count (+ (deref cursor).dedup-count 1))
               (set! result id))
-            (if (= (shr (cast slot : u64) 32) tag)
-              (let
-                [row-id : i64 (- (bit-and slot 4294967295) 1)]
-                [biased-base : i64
-                  (ptr-read
-                    (ptr-offset
-                      (int->ptr segment-bases : (Ptr i64))
-                      (shr row-id 10)))]
-                [row-ptr : (Ptr AstType)
-                  (int->ptr
-                    (+ biased-base (* row-id (ast-type-node-bytes)))
-                    : (Ptr AstType))]
-                (if (ty-node-shallow-ptr-eq? row-ptr node)
-                  (set! result row-id)
-                  (set! idx (bit-and (+ idx 1) mask))))
-              (set! idx (bit-and (+ idx 1) mask))))))
+            (let
+              [row-id : i64 (- slot 1)]
+              [biased-base : i64
+                (ptr-read
+                  (ptr-offset
+                    (int->ptr segment-bases : (Ptr i64))
+                    (shr row-id 10)))]
+              [row-ptr : (Ptr AstType)
+                (int->ptr
+                  (+ biased-base (* row-id (ast-type-node-bytes)))
+                  : (Ptr AstType))]
+              (if (ty-node-shallow-ptr-eq? row-ptr node)
+                (set! result row-id)
+                (set! idx (bit-and (+ idx 1) mask)))))))
       result)))
 
 (define (ast-type-pool-push! [cell : u64] [node : (& AstType)]) : i64

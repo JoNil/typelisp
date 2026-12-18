@@ -438,19 +438,19 @@
   (unsafe
     (ptr-cast (__tl_array-data (__tl_make-array u64 2048)) : (MutPtr u64))))
 
-(define (compiler-symbol-map-presence-add!
-  [presence : (MutPtr u64)]
-  [product : u64]) : unit
-  (when
-    (not (ptr-null? presence))
-    (let
-      [bit : i64 (cast (shr product (cast 47 : u64)) : i64)]
-      (unsafe
-        (ptr-write!
-          (ptr-offset presence (shr bit 6))
-          (bit-or
-            (ptr-read (ptr-offset presence (shr bit 6)))
-            (shl (cast 1 : u64) (cast (bit-and bit 63) : u64))))))))
+(defmacro (compiler-symbol-map-presence-add! [presence : Expr] [product : Expr]) : Expr
+  `(let
+    [p : (MutPtr u64) ,presence]
+    (when
+      (not (ptr-null? p))
+      (let
+        [bit : i64 (cast (shr ,product (cast 47 : u64)) : i64)]
+        (unsafe
+          (ptr-write!
+            (ptr-offset p (shr bit 6))
+            (bit-or
+              (ptr-read (ptr-offset p (shr bit 6)))
+              (shl (cast 1 : u64) (cast (bit-and bit 63) : u64)))))))))
 
 (defmacro (symbol-map-slot [product : Expr] [mask : Expr] [shift : Expr]) : i64
   `(bit-and (cast (shr ,product (cast ,shift : u64)) : i64) ,mask))
@@ -468,50 +468,52 @@
   [map : (& map CompilerSymbolMap)]
   [key : i64]) : i64
   (let
-    [slots : (__tl_dyn-array i64) map.slots]
-    [capacity : i64 (shr (array-length slots) 1)]
-    (if (<= capacity 0)
-      (compiler-symbol-map-missing-handle)
+    [product : u64 (compiler-symbol-map-key-product key)]
+    (when
+      (not (ptr-null? map.presence))
       (let
-        ;; The masked slot is always in bounds, so the probe reads raw slot
-        ;; data like the put path instead of paying a bounds check per probe.
-        [data : (Ptr i64)
-          (unsafe
-            (ptr-cast (__tl_array-data slots) : (Ptr i64)))]
-        [encoded : i64 (+ key 1)]
-        [product : u64 (compiler-symbol-map-key-product key)]
-        [mask : i64 (- capacity 1)]
-        [slot : i64 (symbol-map-slot product mask map.shift)]
-        [at : i64 (shl slot 1)]
         [bit : i64 (cast (shr product (cast 47 : u64)) : i64)]
         (when
-          (and
-            (not (ptr-null? map.presence))
+          (unsafe
+            (=
+              (bit-and
+                (ptr-read (ptr-offset map.presence (shr bit 6)))
+                (shl (cast 1 : u64) (cast (bit-and bit 63) : u64)))
+              (cast 0 : u64)))
+          (return (compiler-symbol-map-missing-handle)))))
+    (let
+      [slots : (__tl_dyn-array i64) map.slots]
+      [capacity : i64 (shr (array-length slots) 1)]
+      (if (<= capacity 0)
+        (compiler-symbol-map-missing-handle)
+        (let
+          ;; The masked slot is always in bounds, so the probe reads raw slot
+          ;; data like the put path instead of paying a bounds check per probe.
+          [data : (Ptr i64)
             (unsafe
-              (=
-                (bit-and
-                  (ptr-read (ptr-offset map.presence (shr bit 6)))
-                  (shl (cast 1 : u64) (cast (bit-and bit 63) : u64)))
-                (cast 0 : u64))))
-          (return (compiler-symbol-map-missing-handle)))
-        ;; Put grows before occupied slots reach 75%, so every table always
-        ;; contains an empty slot. Probing therefore terminates on zero without
-        ;; a redundant full-capacity counter in this hot loop.
-        (while true
-          (let
-            [present : i64
-              (unsafe
-                (ptr-read (ptr-offset data at)))]
-            (cond
-              [(= present 0) (return (compiler-symbol-map-missing-handle))]
-              [(= present encoded)
-                (return
-                  (unsafe
-                    (ptr-read (ptr-offset data (+ at 1)))))]
-              [else
-                (set! slot (bit-and (+ slot 1) mask))
-                (set! at (shl slot 1))])))
-        (compiler-symbol-map-missing-handle)))))
+              (ptr-cast (__tl_array-data slots) : (Ptr i64)))]
+          [encoded : i64 (+ key 1)]
+          [mask : i64 (- capacity 1)]
+          [slot : i64 (symbol-map-slot product mask map.shift)]
+          [at : i64 (shl slot 1)]
+          ;; Put grows before occupied slots reach 75%, so every table always
+          ;; contains an empty slot. Probing therefore terminates on zero
+          ;; without a redundant full-capacity counter in this hot loop.
+          (while true
+            (let
+              [present : i64
+                (unsafe
+                  (ptr-read (ptr-offset data at)))]
+              (cond
+                [(= present 0) (return (compiler-symbol-map-missing-handle))]
+                [(= present encoded)
+                  (return
+                    (unsafe
+                      (ptr-read (ptr-offset data (+ at 1)))))]
+                [else
+                  (set! slot (bit-and (+ slot 1) mask))
+                  (set! at (shl slot 1))])))
+          (compiler-symbol-map-missing-handle))))))
 
 (define (compiler-symbol-map-put-no-grow!
   [map : (&mut map CompilerSymbolMap)]
@@ -571,10 +573,9 @@
       (unsafe
         (ptr-cast (__tl_array-data map.slots) : (MutPtr i64)))]
     [copied : i64 0]
+    [fill-presence : bool (and (= new-capacity 4096) (ptr-null? map.presence))]
     (set! map.shift new-shift)
-    (when
-      (and (>= new-capacity 4096) (ptr-null? map.presence))
-      (set! map.presence (compiler-symbol-map-presence-new)))
+    (when fill-presence (set! map.presence (compiler-symbol-map-presence-new)))
     ;; Even an empty reallocation invalidates a captured resolver. Appends
     ;; deliberately invalidate too; no prefix-preservation claim is made.
     (compiler-symbol-map-mutated! map)
@@ -602,7 +603,9 @@
             (unsafe
               (ptr-write! (ptr-offset new-data new-at) encoded)
               (ptr-write! (ptr-offset new-data (+ new-at 1)) value))
-            (compiler-symbol-map-presence-add! map.presence product)
+            (when
+              fill-presence
+              (compiler-symbol-map-presence-add! map.presence product))
             (+= copied 1)))))
     (set! map.len copied)))
 
