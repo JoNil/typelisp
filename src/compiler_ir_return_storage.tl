@@ -608,16 +608,17 @@
   [result : ast.AstType]) : ReturnStorageProof
   (if (> (string.string-length catalog.problem) 0)
     (ReturnStorageProof.Invalid (string.copy catalog.problem))
-    (match (names.get catalog.names callee)
-      [(names.LookupMissing) (ReturnStorageProof.Unavailable)]
-      [(names.LookupFound index)
+    (let
+      [index : i64 (ir.ir-lane-find (& catalog.names) callee)]
+      (if (= index -2)
+        (ReturnStorageProof.Unavailable)
         (if (or (< index 0) (>= index catalog.len))
           (ReturnStorageProof.Invalid "ambiguous sret callee declaration")
           (let
             [decl : ir.CompilerIrReturnStorageDeclaration
               (ir.compiler-ir-array-shared-view catalog.declarations index)]
             (if (or
-              (and (>= expected-c 0) (not (= decl.c-abi? (> expected-c 0))))
+              (and (>= expected-c 0) (!= decl.c-abi? (> expected-c 0)))
               (not
                 (match (& decl.signature)
                   [(ast.AstType.CFunc _ mode)
@@ -627,7 +628,7 @@
                         [(ast.AstCFunctionMode.NonNull) true]
                         [(ast.AstCFunctionMode.UnsafeNonNull) true]
                         [_ false]))]
-                  [_ (not (= expected-c 2))])))
+                  [_ (!= expected-c 2)])))
               (ReturnStorageProof.Invalid
                 "sret callee uses a different calling convention")
               (match decl.storage
@@ -657,7 +658,7 @@
                         (ReturnStorageProof.Invalid
                           "sret callee has a malformed foreign signature")])
                     (ReturnStorageProof.Invalid
-                      "sret callee has no return-storage convention"))]))))])))
+                      "sret callee has no return-storage convention"))]))))))))
 
 (define (storage-equal?
   [bases : i64]
