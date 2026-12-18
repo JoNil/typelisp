@@ -108607,21 +108607,14 @@
   [summaries : (& OptProgramSummaries)]) : OptPassState
   (optimize-function-round-with-summaries-ex pools state summaries 0))
 
-(define (optimize-function-round-with-summaries-ex
+(define (opt-round-stage-0
   [pools : ast.AstNodePoolContext]
-  [state : OptPassState]
   [summaries : (& OptProgramSummaries)]
-  [round-idx : i64]) : OptPassState
-  ;; Standalone rounds have no program catalog. Decline before any rewrite
-  ;; or pass that depends on the CFG established by SSA construction.
-  (unless
-    (opt-return-storage-declaration-valid? pools (& state.func))
-    (return (opt-pass-note-refused state)))
+  [size-opt? : bool]
+  [round-idx : i64]
+  [state : OptPassState]) : OptPassState
   (let
     [type-segment-bases : i64 state.type-segment-bases]
-    [load-cse-profile : profile_state.CompilerProfileMetrics
-      (profile_state.compiler-profile-state-metrics
-        (deref (& summaries.profile-state)))]
     [s : OptPassState (opt-pass-observed state "round_input")]
     ;; Fold first so SCCP can reuse local facts, then simplify the reachable
     ;; CFG and eliminate dead pure assignments.
@@ -108652,6 +108645,7 @@
             [(Function _ _ ret-ty _ _ _ _)
               (opt-const-divisor-rewrite-summary-blocks
                 summaries
+                size-opt?
                 (& ret-ty)
                 (opt-pass-blocks s))]))
         s)]
@@ -108673,7 +108667,9 @@
         s
         (opt-pass-with-block-result
           (optimize-block-list-for-function-pass
-            (& load-cse-profile)
+            (&
+              (profile_state.compiler-profile-state-metrics
+                (deref (& summaries.profile-state))))
             pools
             type-segment-bases
             (opt-pass-frame s)
@@ -108726,6 +108722,15 @@
           (opt-pass-with-immutable-cfg-func
             (opt-loop-promote-function (&mut s.uses) (opt-pass-func s))
             s)))]
+    s))
+
+(define (opt-round-stage-1
+  [pools : ast.AstNodePoolContext]
+  [summaries : (& OptProgramSummaries)]
+  [size-opt? : bool]
+  [round-idx : i64]
+  [s : OptPassState]) : OptPassState
+  (let
     ;; Dominator and natural-loop analyses use the integer CFG index. Their
     ;; admission decisions are loop-local, so an unrelated block elsewhere in
     ;; the enclosing function must not turn the loop pipeline off.
@@ -108747,7 +108752,7 @@
               s)
             s)))]
     [s
-      (if (or (!= round-idx 0) summaries.optimize-for-size)
+      (if (or (!= round-idx 0) size-opt?)
         s
         (opt-stage
           "bounds_bypass"
@@ -108765,7 +108770,7 @@
     ;; whose vector-loop entry branch folded to an unconditional jump in round 1)
     ;; still need rotation so the mutable SIMD unroller can fire.
     [s
-      (if summaries.optimize-for-size
+      (if size-opt?
         s
         (if (= round-idx 0)
           (opt-stage "rotation" (opt-pass-rotation pools s))
@@ -108792,7 +108797,7 @@
           (let
             [split : ir.CompilerIrFunction
               (opt-group-split-function
-                type-segment-bases
+                s.type-segment-bases
                 (& summaries.representations)
                 (&mut s.uses)
                 (opt-pass-func s))]
@@ -108814,13 +108819,12 @@
           s
           (opt-pass-with-ssa-result
             (opt-ssa-construct-function-from-context-and-representations-result
-              type-segment-bases
+              s.type-segment-bases
               (& summaries.representations)
               (opt-pass-func s)
               (opt-pass-ctx-ref s)
               (opt-pass-context-valid? (& s)))
             s)))]
-    [ssa : ir.CompilerIrFunction (opt-pass-func s)]
     [ssa-verdict : OptSsaVerdict (opt-pass-ssa-verdict (& s))]
     ;; Global-capture rewrite runs on the SSA form so what it leaves is
     ;; ordinary SSA-fed instructions for GVN/LICM below without changing the
@@ -108839,6 +108843,15 @@
                 (&mut s.uses)
                 (opt-pass-func s)))
             s)))]
+    s))
+
+(define (opt-round-stage-2
+  [summaries : (& OptProgramSummaries)]
+  [size-opt? : bool]
+  [s : OptPassState]) : OptPassState
+  (let
+    [type-segment-bases : i64 s.type-segment-bases]
+    [ssa-verdict : OptSsaVerdict (opt-pass-ssa-verdict (& s))]
     ;; Whether the SSA function verifies (every var has one definition, which
     ;; dominates its uses). gvn and bounds_dom both read it; see bounds_dom
     ;; below for why it covers the gvn blocks too.
@@ -108847,7 +108860,7 @@
         [(Accepted) true]
         [(Refused) false]
         [(Unchecked)
-          (opt-verify-entry? "bounds_dom" (& ssa) (opt-pass-ctx-ref s))])]
+          (opt-verify-entry? "bounds_dom" (& s.func) (opt-pass-ctx-ref s))])]
     ;; Dominator-scoped load CSE: a load repeated on store-free paths below
     ;; its first occurrence reuses that value, so bounds_dom and the loop
     ;; cluster below see one value for, e.g., a re-read length field.
@@ -108856,7 +108869,8 @@
       (opt-stage
         "gvn"
         (match (opt-dom-load-cse-blocks-with-analysis
-          load-cse-profile
+          (profile_state.compiler-profile-state-metrics
+            (deref (& summaries.profile-state)))
           type-segment-bases
           (opt-pass-ctx-ref s)
           (& (opt-pass-params s))
@@ -108998,7 +109012,7 @@
     ;; which lost every predecessor (the pass also runs it between its own
     ;; rounds).
     [s
-      (if summaries.optimize-for-size
+      (if size-opt?
         s
         (opt-stage
           "thread_branch"
@@ -109113,6 +109127,15 @@
     ;; internal error.
     [_sccp-sw-cvp : unit
       (when (!= s.body-gen sccp-sw-gen) (set! s.cvp-final-needed? true))]
+    s))
+
+(define (opt-round-stage-3
+  [summaries : (& OptProgramSummaries)]
+  [size-opt? : bool]
+  [round-idx : i64]
+  [s : OptPassState]) : OptPassState
+  (let
+    [type-segment-bases : i64 s.type-segment-bases]
     [verified? : bool (opt-pass-verify-entry! "loop_cluster" (&mut s))]
     [s
       (if (= round-idx 0)
@@ -109132,7 +109155,7 @@
         verified?
         (opt-loop-preheaders-function-with-context-result ctx admitted? func))]
     [s
-      (if summaries.optimize-for-size
+      (if size-opt?
         s
         (opt-stage-ssa-loop
           "rotate_ssa"
@@ -109244,7 +109267,7 @@
     [bce-version-start-ms : i64 (cfg compile-profile (profile.now-ms) 0)]
     [bce-gen : i64 s.body-gen]
     [s
-      (if summaries.optimize-for-size
+      (if size-opt?
         s
         (opt-pass-observed
           (opt-loop-only
@@ -109337,7 +109360,7 @@
     ;; rebuilds the context for the new CFG, so the stages below keep valid
     ;; dominance facts.
     [s
-      (if summaries.optimize-for-size
+      (if size-opt?
         s
         (opt-stage
           "unroll"
@@ -109459,6 +109482,15 @@
           (& ctx)
           admitted?
           (& func)))]
+    s))
+
+(define (opt-round-stage-4
+  [summaries : (& OptProgramSummaries)]
+  [size-opt? : bool]
+  [round-idx : i64]
+  [s : OptPassState]) : OptPassState
+  (let
+    [type-segment-bases : i64 s.type-segment-bases]
     ;; Affine chain folding runs after the loop cluster so it sees the
     ;; unroller's output inside the same pipeline iteration. The CFG stays
     ;; valid and the fold retargets the counts for every changed operand.
@@ -109499,7 +109531,7 @@
         (opt-pass-ssa-only
           "global_gvn"
           s
-          verified?
+          (opt-pass-ssa-verified? (& s))
           (opt-pass-global-gvn-with-immutable
             type-segment-bases
             (& summaries.global-cell)
@@ -109588,7 +109620,7 @@
     ;; rotation it was already getting.
     [rot2-gen : i64 s.body-gen]
     [s
-      (if summaries.optimize-for-size
+      (if size-opt?
         s
         (let
           [verdict : OptSsaVerdict (opt-pass-ssa-verdict (& s))]
@@ -109684,6 +109716,22 @@
                 (opt-pass-preserve-accepted accepted? next))
               s)]))]
     s))
+
+(define (optimize-function-round-with-summaries-ex
+  [pools : ast.AstNodePoolContext]
+  [state : OptPassState]
+  [summaries : (& OptProgramSummaries)]
+  [round-idx : i64]) : OptPassState
+  (unless
+    (opt-return-storage-declaration-valid? pools (& state.func))
+    (return (opt-pass-note-refused state)))
+  (let
+    [sz? summaries.optimize-for-size]
+    [s (opt-round-stage-0 pools summaries sz? round-idx state)]
+    [s (opt-round-stage-1 pools summaries sz? round-idx s)]
+    [s (opt-round-stage-2 summaries sz? s)]
+    [s (opt-round-stage-3 summaries sz? round-idx s)]
+    (opt-round-stage-4 summaries sz? round-idx s)))
 
 ;; Level 2 keeps the self-build path lightweight while preserving the explicit
 ;; optimized-level checks for local scalar cleanup, bounds checks, stack
@@ -109925,52 +109973,48 @@
     [(Branch (Var _) _ _) true]
     [_ false]))
 
+(define (opt-round-converge
+  [before : ir.CompilerIrFunction]
+  [before-gen : i64]
+  [left : (&mut i64)]
+  [ri : i64]
+  [s : OptPassState]) : OptPassState
+  (cond
+    [(or (= s.body-gen before-gen) (and (<= (deref left) 1) (> ri 0)))
+      (set! s.changed? (> ri 0))
+      (set! (deref left) 0)
+      s]
+    [(opt-function-eq s.type-segment-bases (& before) (& s.func))
+      (set! s.changed? (> ri 0))
+      (set! (deref left) 0)
+      (opt-pass-with-func before s)]
+    [else
+      (-= (deref left) 1)
+      (set! s.changed? (= (deref left) 0))
+      (when (> (deref left) 0) (opt-function-addr-taken-invalidate!))
+      s]))
+
 (define (optimize-function-fixed-state-with-scratch
   [pools : ast.AstNodePoolContext]
-  [type-segment-bases : i64]
+  [bases : i64]
   [func : ir.CompilerIrFunction]
   [remaining : i64]
   [range-scratch : i64]
-  [summaries : (& OptProgramSummaries)]) : OptPassState
+  [sum : (& OptProgramSummaries)]) : OptPassState
   (let
-    [s : OptPassState
-      (opt-pass-state
-        type-segment-bases
-        (deref (& summaries.profile-state))
-        summaries.priced?
-        func
-        false)]
+    [ps (deref (& sum.profile-state))]
+    [s (opt-pass-state bases ps sum.priced? func false)]
     [left : i64 remaining]
-    [round-idx : i64 0]
-    [changed? : bool false]
+    [ri : i64 0]
     (set! s.memos.range-scratch range-scratch)
     (while (> left 0)
       (let
-        [before : ir.CompilerIrFunction (opt-pass-func s)]
-        [before-gen : i64 s.body-gen]
-        [final-round? : bool (<= left 1)]
+        [before (opt-pass-func s)]
+        [before-gen s.body-gen]
         (set! s.cvp-final-needed? false)
-        (set!
-          s
-          (optimize-function-round-with-summaries-ex
-            pools
-            s
-            summaries
-            round-idx))
-        (when (= s.body-gen before-gen) (set! s.changed? changed?) (return s))
-        (when (and final-round? changed?) (set! s.changed? true) (return s))
-        (when
-          (opt-function-eq type-segment-bases (& before) (& s.func))
-          (set! s.changed? changed?)
-          (return (opt-pass-with-func before s)))
-        (set! changed? true)
-        (-= left 1)
-        (+= round-idx 1)
-        (when
-          (> left 0)
-          (set! s.changed? false)
-          (opt-function-addr-taken-invalidate!))))
-    (set! s.changed? changed?)
+        (set! s (optimize-function-round-with-summaries-ex pools s sum ri))
+        (set! s (opt-round-converge before before-gen (&mut left) ri s))
+        (+= ri 1)))
     s))
 
 (define (optimize-function-fixed-state
@@ -110748,6 +110792,183 @@
                     (Function name params ret-ty frame swept function-abi cold?))
                   (or changed-in? fold? swept-changed?))])]))]))
 
+(define (opt-final-stage-5a
+  [summaries : (& OptProgramSummaries)]
+  [size-opt? : bool]
+  [s : OptPassState]) : OptPassState
+  (let
+    [type-segment-bases : i64 s.type-segment-bases]
+    [pre-sched-gen : i64 s.body-gen]
+    [s
+      (opt-stage
+        "commute_order"
+        (opt-pass-with-reordered-blocks
+          (opt-commute-order-blocks-with-context
+            (& (opt-pass-params s))
+            (opt-pass-frame s)
+            (opt-pass-ctx-ref s)
+            (opt-pass-context-valid? (& s))
+            (&mut s.uses)
+            (opt-pass-blocks s))
+          s))]
+    ;; Pure scheduling, run once below the pipeline fixpoint so converged
+    ;; functions exit at round 1 and nothing inside the loop re-scrambles
+    ;; the sunk pairs. Running below the final round's `dce` means the use
+    ;; tally sees no dead readers, so a load whose only surviving consumer
+    ;; is the fold's BinOp is recognised as single-use.
+    [s
+      (opt-stage
+        "load_sink"
+        (opt-pass-with-reordered-blocks
+          (opt-sink-stores-and-loads
+            (opt-pass-frame s)
+            (&mut s.uses)
+            (opt-pass-blocks s))
+          s))]
+    [s (opt-pass-with-changed (!= s.body-gen pre-sched-gen) s)]
+    [_late-addr-taken : unit (opt-function-addr-taken-invalidate!)]
+    [arg-global-before-gen : i64 s.body-gen]
+    [s
+      (opt-pass-with-immutable-func
+        (opt-arg-global-final-sweep
+          type-segment-bases
+          summaries
+          (&mut s.uses)
+          (opt-pass-func s))
+        s)]
+    [_arg-global-cvp : unit
+      (when
+        (!= s.body-gen arg-global-before-gen)
+        (set! s.cvp-final-needed? true))]
+    [s (opt-cvp-range-final-sweep-state type-segment-bases summaries s)]
+    [s
+      (opt-pass-with-result
+        (opt-join-select-final-pass
+          type-segment-bases
+          (&mut s.uses)
+          (opt-pass-func s))
+        s)]
+    [swept : ir.CompilerIrFunction (opt-pass-func s)]
+    [swept-gen : i64 s.body-gen]
+    [s
+      (if size-opt?
+        s
+        (opt-pass-observed
+          (if (and
+            (not (opt-verify-diagnostics-active?))
+            (opt-pass-context-valid? (& s))
+            (opt-cfg-no-natural-loops?
+              (& (opt-function-blocks (& s.func)))
+              (opt-pass-ctx-ref s)))
+            s
+            (opt-pass-with-immutable-cfg-func
+              (opt-licm-unswitch-final
+                type-segment-bases
+                (not s.priced?)
+                (opt-pass-func s))
+              s))
+          "licm_unswitch"))]
+    ;; A wide power-of-two global multiply becomes a shift only here, after
+    ;; every pass that treats a shift as a possible abort
+    ;; (opt-const-global-mul-shift-final).
+    [s
+      (opt-pass-observed
+        (opt-pass-with-immutable-func
+          (opt-const-global-mul-shift-final
+            (& summaries.const-divisors)
+            (opt-pass-func s))
+          s)
+        "mul_shift")]
+    (opt-pass-with-changed
+      (and
+        (!= swept-gen s.body-gen)
+        (not (opt-function-eq type-segment-bases (& swept) (& s.func))))
+      s)))
+
+(define (opt-final-stage-5b
+  [summaries : (& OptProgramSummaries)]
+  [size-opt? : bool]
+  [run-bg? : bool]
+  [s : OptPassState]) : OptPassState
+  (let
+    [type-segment-bases : i64 s.type-segment-bases]
+    ;; Last CFG pass in the pipeline on purpose: the arm blocks this removes
+    ;; are lowering artifacts, but versioning, unrolling and unswitching all
+    ;; clone blocks after the last CFG cleanup, so running anywhere earlier
+    ;; would leave their copies behind. Only compare/branch fusion runs below
+    ;; it, and that moves instructions inside blocks, never blocks.
+    [pre-straighten-gen : i64 s.body-gen]
+    [s
+      (opt-pass-with-result
+        (opt-cfg-straighten-final-pass
+          type-segment-bases
+          (&mut s.uses)
+          (& (opt-pass-func s)))
+        s)]
+    [s
+      (opt-pass-with-result
+        (opt-identical-block-merge-final-pass
+          type-segment-bases
+          (opt-pass-func s)
+          size-opt?
+          (&mut s.uses))
+        s)]
+    [s
+      (if size-opt?
+        s
+        (opt-pass-with-result
+          (opt-thread-const-branch-final-pass
+            type-segment-bases
+            (&mut s.uses)
+            (& (opt-pass-func s))
+            s.no-mid-term?)
+          s))]
+    ;; ST-2: the threader retargets a jump-only arm's own jump (its phi
+    ;; inputs decided the tree), so an arm that fell through before it no
+    ;; longer does and costs a taken `jmp` on the path around it. Once more,
+    ;; below it.
+    [s
+      (if (or size-opt? (= s.body-gen pre-straighten-gen))
+        s
+        (opt-pass-with-result
+          (opt-cfg-straighten-below-threader-pass
+            type-segment-bases
+            (&mut s.uses)
+            (opt-pass-func s))
+          s))]
+    [s
+      (opt-pass-with-result
+        (opt-cmp-dup-final-pass-cached
+          type-segment-bases
+          (opt-pass-func s)
+          (&mut s.uses))
+        s)]
+    ;; DCE-LATE closes the list: the passes above it are the only ones that
+    ;; run below the pipeline's own `dce`, and it neither moves an
+    ;; instruction inside a block nor merges blocks, so the adjacency
+    ;; `cmp_dup` and `load_sink` established survives it. It is not in the
+    ;; priced pipeline: inlining a small predicate is exactly what mints
+    ;; the `phi of bool literals -> mov literal -> branch` chain it folds
+    ;; away, so it deflates the MERGED side of the checked tier's window.
+    [s
+      (opt-live-only
+        s
+        (opt-pass-with-result
+          (opt-dce-late-final-pass-cached
+            type-segment-bases
+            (& summaries.global-cell)
+            (& s.func)
+            (&mut s.uses))
+          s))]
+    [s
+      (opt-pass-with-result
+        (opt-switch-strip-redundant-casts-final-pass
+          (&mut s.uses)
+          (opt-pass-func s))
+        s)]
+    (when run-bg? (set! s.func (opt-bg-function type-segment-bases (& s.func))))
+    s))
+
 ;; Levels 2 and s run the full optimizer with different code growth policies.
 (define (optimize-function-with-level-and-summaries-pass-with-scratch
   [pools : ast.AstNodePoolContext]
@@ -110803,167 +111024,8 @@
               (optimize-function-max-iterations))
             range-scratch
             (& summaries))]
-        [pre-sched-gen : i64 s.body-gen]
-        [s
-          (opt-stage
-            "commute_order"
-            (opt-pass-with-reordered-blocks
-              (opt-commute-order-blocks-with-context
-                (& (opt-pass-params s))
-                (opt-pass-frame s)
-                (opt-pass-ctx-ref s)
-                (opt-pass-context-valid? (& s))
-                (&mut s.uses)
-                (opt-pass-blocks s))
-              s))]
-        ;; Pure scheduling, run once below the pipeline fixpoint so converged
-        ;; functions exit at round 1 and nothing inside the loop re-scrambles
-        ;; the sunk pairs. Running below the final round's `dce` means the use
-        ;; tally sees no dead readers, so a load whose only surviving consumer
-        ;; is the fold's BinOp is recognised as single-use.
-        [s
-          (opt-stage
-            "load_sink"
-            (opt-pass-with-reordered-blocks
-              (opt-sink-stores-and-loads
-                (opt-pass-frame s)
-                (&mut s.uses)
-                (opt-pass-blocks s))
-              s))]
-        [s (opt-pass-with-changed (!= s.body-gen pre-sched-gen) s)]
-        [_late-addr-taken : unit (opt-function-addr-taken-invalidate!)]
-        [arg-global-before-gen : i64 s.body-gen]
-        [s
-          (opt-pass-with-immutable-func
-            (opt-arg-global-final-sweep
-              type-segment-bases
-              (& summaries)
-              (&mut s.uses)
-              (opt-pass-func s))
-            s)]
-        [_arg-global-cvp : unit
-          (when
-            (!= s.body-gen arg-global-before-gen)
-            (set! s.cvp-final-needed? true))]
-        [s (opt-cvp-range-final-sweep-state type-segment-bases (& summaries) s)]
-        [s
-          (opt-pass-with-result
-            (opt-join-select-final-pass
-              type-segment-bases
-              (&mut s.uses)
-              (opt-pass-func s))
-            s)]
-        [swept : ir.CompilerIrFunction (opt-pass-func s)]
-        [swept-gen : i64 s.body-gen]
-        [s
-          (if size-opt?
-            s
-            (opt-pass-observed
-              (if (and
-                (not (opt-verify-diagnostics-active?))
-                (opt-pass-context-valid? (& s))
-                (opt-cfg-no-natural-loops?
-                  (& (opt-function-blocks (& s.func)))
-                  (opt-pass-ctx-ref s)))
-                s
-                (opt-pass-with-immutable-cfg-func
-                  (opt-licm-unswitch-final
-                    type-segment-bases
-                    (not s.priced?)
-                    (opt-pass-func s))
-                  s))
-              "licm_unswitch"))]
-        ;; A wide power-of-two global multiply becomes a shift only here, after
-        ;; every pass that treats a shift as a possible abort
-        ;; (opt-const-global-mul-shift-final).
-        [s
-          (opt-pass-observed
-            (opt-pass-with-immutable-func
-              (opt-const-global-mul-shift-final
-                (& summaries.const-divisors)
-                (opt-pass-func s))
-              s)
-            "mul_shift")]
-        [s
-          (opt-pass-with-changed
-            (and
-              (!= swept-gen s.body-gen)
-              (not (opt-function-eq type-segment-bases (& swept) (& s.func))))
-            s)]
-        ;; Last CFG pass in the pipeline on purpose: the arm blocks this removes
-        ;; are lowering artifacts, but versioning, unrolling and unswitching all
-        ;; clone blocks after the last CFG cleanup, so running anywhere earlier
-        ;; would leave their copies behind. Only compare/branch fusion runs below
-        ;; it, and that moves instructions inside blocks, never blocks.
-        [pre-straighten-gen : i64 s.body-gen]
-        [s
-          (opt-pass-with-result
-            (opt-cfg-straighten-final-pass
-              type-segment-bases
-              (&mut s.uses)
-              (& (opt-pass-func s)))
-            s)]
-        [s
-          (opt-pass-with-result
-            (opt-identical-block-merge-final-pass
-              type-segment-bases
-              (opt-pass-func s)
-              size-opt?
-              (&mut s.uses))
-            s)]
-        [s
-          (if size-opt?
-            s
-            (opt-pass-with-result
-              (opt-thread-const-branch-final-pass
-                type-segment-bases
-                (&mut s.uses)
-                (& (opt-pass-func s))
-                s.no-mid-term?)
-              s))]
-        ;; ST-2: the threader retargets a jump-only arm's own jump (its phi
-        ;; inputs decided the tree), so an arm that fell through before it no
-        ;; longer does and costs a taken `jmp` on the path around it. Once more,
-        ;; below it.
-        [s
-          (if (or size-opt? (= s.body-gen pre-straighten-gen))
-            s
-            (opt-pass-with-result
-              (opt-cfg-straighten-below-threader-pass
-                type-segment-bases
-                (&mut s.uses)
-                (opt-pass-func s))
-              s))]
-        [s
-          (opt-pass-with-result
-            (opt-cmp-dup-final-pass-cached
-              type-segment-bases
-              (opt-pass-func s)
-              (&mut s.uses))
-            s)]
-        ;; DCE-LATE closes the list: the passes above it are the only ones that
-        ;; run below the pipeline's own `dce`, and it neither moves an
-        ;; instruction inside a block nor merges blocks, so the adjacency
-        ;; `cmp_dup` and `load_sink` established survives it. It is not in the
-        ;; priced pipeline: inlining a small predicate is exactly what mints
-        ;; the `phi of bool literals -> mov literal -> branch` chain it folds
-        ;; away, so it deflates the MERGED side of the checked tier's window.
-        [s
-          (opt-live-only
-            s
-            (opt-pass-with-result
-              (opt-dce-late-final-pass-cached
-                type-segment-bases
-                (& summaries.global-cell)
-                (& s.func)
-                (&mut s.uses))
-              s))]
-        [s
-          (opt-pass-with-result
-            (opt-switch-strip-redundant-casts-final-pass
-              (&mut s.uses)
-              (opt-pass-func s))
-            s)]
+        [s (opt-final-stage-5a (& summaries) size-opt? s)]
+        [s (opt-final-stage-5b (& summaries) size-opt? false s)]
         (Result s.func s.changed?)))))
 
 (define (optimize-function-with-level-and-summaries-pass
@@ -111437,152 +111499,222 @@
                       (arena.tl_arena_set enclosing)))]
                 escaped)])]))))
 
-(define (optimize-function-seq-escaping-with-summaries
-  [pools : ast.AstNodePoolContext]
-  [type-segment-bases : i64]
-  [funcs : (& ir.CompilerIrFunctionSeq)]
-  [level : i64]
-  [scratch : i64]
-  [range-scratch : i64]
-  [summaries : (& OptProgramSummaries)]
-  [input : (&mut input OptOptimizerInput)]
-  [avail-externs : (& opt_i64_i64_map.Map)]) : ir.CompilerIrFunctionSeq
-  (let
-    [release-cursor : i64 0]
-    [has-avail? : bool (> (opt_i64_i64_map.len avail-externs) 0)]
-    [builder : ir.CompilerIrFunctionBuilder
-      (ir.compiler-ir-function-builder-with-capacity funcs.len)]
-    (for [index (iterator.range 0 funcs.len)]
-      (let
-        [func (ir.compiler-ir-function-seq-borrow funcs index)]
-        [skip-avail? : bool
-          (and
-            has-avail?
-            (match func
-              [(Function fn-name _ _ _ _ _ _)
-                (opt_i64_i64_map.contains?
-                  avail-externs
-                  (ir.compiler-ir-symbol-id fn-name))]))]
-        (if skip-avail?
-          (set!
-            release-cursor
-            (opt-optimizer-input-release-passed!
-              (profile_state.compiler-profile-state-allocation-profile
-                (& summaries.profile-state))
-              (&mut input.release)
-              index
-              release-cursor))
-          (let
-            [_start : unit
-              (cfg
-                compile-profile
-                (compiler-opt-profile-detail-start
-                  (deref (& summaries.profile-state))))]
-            [optimized : ir.CompilerIrFunction
-              (if (= level 1)
-                (optimize-function-level1-escaping-with-summaries
-                  pools
-                  type-segment-bases
-                  func
-                  scratch
-                  summaries)
-                (optimize-function-escaping-with-summaries
-                  pools
-                  type-segment-bases
-                  func
-                  level
-                  scratch
-                  range-scratch
-                  summaries))]
-            [_finish : unit
-              (cfg
-                compile-profile
-                (compiler-opt-profile-detail-finish
-                  (deref (& summaries.profile-state))
-                  "function"
-                  (compiler-opt-profile-function-name func)))]
-            (ir.compiler-ir-function-builder-push! (&mut builder) optimized)
-            (set!
-              release-cursor
-              (opt-optimizer-input-release-passed!
-                (profile_state.compiler-profile-state-allocation-profile
-                  (& summaries.profile-state))
-                (&mut input.release)
-                index
-                release-cursor))))))
-    (ir.compiler-ir-function-builder-to-seq builder)))
-
-;; Optimize one function inside `scratch`, compact its blocks there, then escape
-;; the result by deep-cloning it into the enclosing arena and rewinding `scratch`
-;; for reuse. Even a no-op function must cross this ownership boundary: the
-;; optimizer input belongs to the lower-IR arena, which is released before the
-;; backend consumes the optimized program.
-(define (optimize-function-escaping-with-summaries
-  [pools : ast.AstNodePoolContext]
-  [type-segment-bases : i64]
-  [func : (& ir.CompilerIrFunction)]
-  [level : i64]
-  [scratch : i64]
-  [range-scratch : i64]
-  [summaries : (& OptProgramSummaries)]) : ir.CompilerIrFunction
-  (let
-    [enclosing : i64 (arena.tl_arena_current)]
-    [_profile-name : String
-      (cfg compile-profile (compiler-opt-profile-function-name func) "")]
-    (unsafe
-      (arena.tl_arena_set scratch))
-    (let
-      [mark : i64 (arena.tl_region_mark)]
-      (match (compiler-opt-profile-escape-stage
-        "body"
-        level
-        _profile-name
-        (optimize-function-with-level-and-summaries-pass-with-scratch
-          pools
-          type-segment-bases
-          (owned_view.compiler-owned-reference-shared-view func)
-          level
-          range-scratch
-          (owned_view.compiler-owned-reference-shared-view summaries)))
-        [(Result body-optimized _)
-          (let
-            [body : ir.CompilerIrFunction
-              (compiler-opt-profile-escape-stage
-                "bounds_group"
-                level
-                _profile-name
-                (if (opt_level.opt-level-speed? level)
-                  (opt-bg-function type-segment-bases (& body-optimized))
-                  body-optimized))]
-            [optimized : ir.CompilerIrFunction
-              (compiler-opt-profile-escape-stage
-                "compact"
-                level
-                _profile-name
-                body)]
-            (unsafe
-              (arena.tl_arena_set enclosing))
-            (let
-              [escaped : ir.CompilerIrFunction
-                (compiler-opt-profile-escape-stage
-                  "clone"
-                  level
-                  _profile-name
-                  (ir.compiler-ir-clone-function pools (& optimized)))]
-              [_restore : unit
-                (compiler-opt-profile-escape-stage
-                  "restore"
-                  level
-                  _profile-name
-                  (unsafe
-                    (arena.tl_arena_set scratch)
-                    (arena.tl_region_reset mark)
-                    (arena.tl_arena_set enclosing)))]
-              escaped))]))))
+(defenum OptTileState
+  (Empty)
+  (Live OptPassState))
 
 (defenum OptMaybeFunction
   (No)
   (Some ir.CompilerIrFunction))
+
+(defstruct OptTileSlot
+  (state OptTileState)
+  (at OptFunctionAddrTaken)
+  (before OptMaybeFunction)
+  (bgen i64)
+  (left i64)
+  (size-opt? bool))
+
+(define (opt-tile-swap-at!
+  [a : (&mut OptFunctionAddrTaken)]
+  [b : (&mut OptFunctionAddrTaken)]) : unit
+  (let
+    [t
+      (replace!
+        (deref a)
+        (OptFunctionAddrTaken
+          (__tl_make-array bool 0)
+          (opt_dense_i64_vec.new)
+          true
+          false
+          (__tl_make-array bool 0)
+          false))]
+    (set! (deref a) (replace! (deref b) t))))
+
+(define (opt-tile-end
+  [funcs : (& ir.CompilerIrFunctionSeq)]
+  [start : i64]
+  [b-max : i64]
+  [avail : (& opt_i64_i64_map.Map)]) : i64
+  (let
+    [end : i64 (+ start 1)]
+    [ti
+      (match (ir.compiler-ir-function-seq-borrow funcs start)
+        [(Function _ _ _ _ b _ _) (opt-blocks-instr-count b)])]
+    (while (and (<= ti 4096) (< end funcs.len) (< (- end start) b-max))
+      (match (ir.compiler-ir-function-seq-borrow funcs end)
+        [(Function name _ _ _ b _ _)
+          (+= ti (opt-blocks-instr-count b))
+          (when
+            (or
+              (> ti 4096)
+              (opt_i64_i64_map.contains? avail (ir.compiler-ir-symbol-id name)))
+            (return end))
+          (+= end 1)]))
+    end))
+
+(define (opt-tile-stage!
+  [pools : ast.AstNodePoolContext]
+  [sum : (& OptProgramSummaries)]
+  [tiles : (&mut (__tl_dyn-array OptTileSlot))]
+  [stage : i64]
+  [ri : i64]
+  [speed? : bool]) : bool
+  (let
+    [more? false]
+    (for [k (iterator.range 0 (array-length tiles))]
+      (let
+        [t (&mut (array-ref tiles k))]
+        (when
+          (or (>= stage 5) (> t.left 0))
+          (match (replace! t.state (Empty))
+            [(Live s)
+              (opt-tile-swap-at! (&mut t.at) (&mut opt-function-addr-taken))
+              (set!
+                s
+                (match stage
+                  [0
+                    (set! t.before (Some (opt-pass-func s)))
+                    (set! t.bgen s.body-gen)
+                    (set! s.cvp-final-needed? false)
+                    (if (opt-return-storage-declaration-valid? pools (& s.func))
+                      (opt-round-stage-0 pools sum t.size-opt? ri s)
+                      (begin
+                        (set! t.left 0)
+                        (opt-pass-note-refused s)))]
+                  [1 (opt-round-stage-1 pools sum t.size-opt? ri s)]
+                  [2 (opt-round-stage-2 sum t.size-opt? s)]
+                  [3 (opt-round-stage-3 sum t.size-opt? ri s)]
+                  [4
+                    (set! s (opt-round-stage-4 sum t.size-opt? ri s))
+                    (match (replace! t.before (No))
+                      [(Some b)
+                        (set!
+                          s
+                          (opt-round-converge b t.bgen (&mut t.left) ri s))
+                        (when (> t.left 0) (set! more? true))]
+                      [(No) unit])
+                    s]
+                  [5 (opt-final-stage-5a sum t.size-opt? s)]
+                  [_ (opt-final-stage-5b sum t.size-opt? speed? s)]))
+              (opt-tile-swap-at! (&mut t.at) (&mut opt-function-addr-taken))
+              (set! t.state (Live s))]
+            [(Empty) unit]))))
+    more?))
+
+;; Tile consecutive O2/Os functions in `scratch`; Level 1 keeps its escape path.
+(define (optimize-function-seq-escaping-with-summaries
+  [pools : ast.AstNodePoolContext]
+  [bases : i64]
+  [funcs : (& ir.CompilerIrFunctionSeq)]
+  [level : i64]
+  [scratch : i64]
+  [rscratch : i64]
+  [sum : (& OptProgramSummaries)]
+  [input : (&mut input OptOptimizerInput)]
+  [avail : (& opt_i64_i64_map.Map)]) : ir.CompilerIrFunctionSeq
+  (let
+    [cursor : i64 0]
+    [ps (deref (& sum.profile-state))]
+    [b-max : i64
+      (if (or
+        (cfg compile-profile true false)
+        compiler-opt-debug-trace-passes
+        (opt-verify-diagnostics-active?)
+        (>
+          (string.string-length
+            (& compiler-opt-owned-state.debug-state.dump-pass))
+          0))
+        1
+        48)]
+    [iters (optimize-function-max-iterations)]
+    [speed? (opt_level.opt-level-speed? level)]
+    [sz? (opt_level.opt-level-size? level)]
+    [enclosing (arena.tl_arena_current)]
+    [out (ir.compiler-ir-function-builder-with-capacity funcs.len)]
+    [i : i64 0]
+    (while (< i funcs.len)
+      (let
+        [func (ir.compiler-ir-function-seq-borrow funcs i)]
+        [next : i64 (+ i 1)]
+        (unless
+          (opt_i64_i64_map.contains?
+            avail
+            (ir.compiler-ir-symbol-id (opt-function-name func)))
+          (cfg compile-profile (compiler-opt-profile-detail-start ps))
+          (if (= level 1)
+            (ir.compiler-ir-function-builder-push!
+              (&mut out)
+              (optimize-function-level1-escaping-with-summaries
+                pools
+                bases
+                func
+                scratch
+                sum))
+            (begin
+              (when (> b-max 1) (set! next (opt-tile-end funcs i b-max avail)))
+              (unsafe
+                (arena.tl_arena_set scratch))
+              (let
+                [mark (arena.tl_region_mark)]
+                [len (- next i)]
+                [ts (__tl_make-array OptTileSlot len)]
+                [go? (> iters 0)]
+                [ri : i64 0]
+                (for [k (iterator.range 0 len)]
+                  (let
+                    [f (ir.compiler-ir-function-seq-ref funcs (+ i k))]
+                    [s (opt-pass-state bases ps sum.priced? f false)]
+                    [t (&mut (array-ref ts k))]
+                    (match (& s.func)
+                      [(Function _ _ _ _ _ _ c)
+                        (set!
+                          t.left
+                          (if (and c speed?)
+                            1
+                            iters))
+                        (set! t.size-opt? (or sz? c))])
+                    (set! s.memos.range-scratch rscratch)
+                    (set! t.state (Live s))
+                    (set! t.at.stale? true)))
+                (while go?
+                  (for [st (iterator.range 0 5)]
+                    (set!
+                      go?
+                      (opt-tile-stage! pools sum (&mut ts) st ri speed?)))
+                  (+= ri 1))
+                (for [st (iterator.range 5 7)]
+                  (opt-tile-stage! pools sum (&mut ts) st 0 speed?))
+                (opt-function-addr-taken-invalidate!)
+                (unsafe
+                  (arena.tl_arena_set enclosing))
+                (for [k (iterator.range 0 len)]
+                  (match (& (array-ref ts k).state)
+                    [(Live s)
+                      (ir.compiler-ir-function-builder-push!
+                        (&mut out)
+                        (ir.compiler-ir-clone-function pools (& s.func)))]
+                    [(Empty) unit]))
+                (unsafe
+                  (arena.tl_arena_set scratch)
+                  (arena.tl_region_reset mark)
+                  (arena.tl_arena_set enclosing)))))
+          (cfg
+            compile-profile
+            (compiler-opt-profile-detail-finish
+              ps
+              "function"
+              (compiler-opt-profile-function-name func))))
+        (set!
+          cursor
+          (opt-optimizer-input-release-passed!
+            (profile_state.compiler-profile-state-allocation-profile
+              (& sum.profile-state))
+            (&mut input.release)
+            (- next 1)
+            cursor))
+        (set! i next)))
+    (ir.compiler-ir-function-builder-to-seq out)))
 
 (defstruct OptFunctionNameIndex
   (ids opt_i64_i64_map.Map)
@@ -129869,6 +130001,7 @@
 ;; check per function rather than a block walk.
 (define (opt-const-divisor-rewrite-summary-blocks
   [summaries : (& summaries OptProgramSummaries)]
+  [size-opt? : bool]
   [ret-ty : (& ast.AstType)]
   [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
   (let
@@ -129877,7 +130010,7 @@
       blocks
       (match (opt-const-divisor-rewrite-blocks-maybe
         const-divisors
-        summaries.optimize-for-size
+        size-opt?
         ret-ty
         (& blocks))
         [(Some rewritten) rewritten]
