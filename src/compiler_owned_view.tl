@@ -59,32 +59,6 @@
     [owned-cells (compiler-owned-reference-shared-view (& ,cells))]
     (set! (array-ref owned-cells ,index) ,value)))
 
-(defmacro (compiler-owned-string-place-shared-view [place : Expr]) : Expr
-  `(let
-    [shared-ref (& ,place)]
-    (unsafe
-      (string-from-bytes
-        (string-data shared-ref)
-        (string.string-length shared-ref)))))
-
-;; Global and ordinary local places keep the direct shallow load used by the
-;; bootstrap. A projected place rooted in an explicit reference is lifetime-
-;; tagged as `region`; route only that case through the reference-cell bridge.
-(defmacro (compiler-owned-place-shared-view [place : Expr]) : Expr
-  (let
-    [value-ty : comptime.Expr (comptime.expr-type place)]
-    (match (comptime.type-info value-ty)
-      [(comptime.TypeInfo.Builtin kind)
-        (if (string.eq kind "string")
-          `(unsafe
-            (ptr-read (ptr-addr-of ,place)))
-          place)]
-      [_
-        (if (string.eq (type-kind value-ty) "region")
-          `(compiler-owned-shared-view ,place)
-          `(unsafe
-            (ptr-read (ptr-addr-of ,place))))])))
-
 (defmacro (compiler-owned-array-element-shared-view
   [items : Expr]
   [index : Expr]) : Expr
@@ -121,58 +95,3 @@
             (or (< element-index 0) (>= element-index (array-length ,items)))
             (abort.compiler-abort "array index out of bounds in element view\n"))
           (ptr-read (ptr-offset (__tl_array-data ,items) element-index)))))))
-
-(defmacro (compiler-owned-typed-box-shared-view
-  [value : Expr]
-  ;; Spliced into the generated pointer element type.
-  ;; lint-allow: unused-variable
-  [value-ty : Expr]) : Expr
-  `(let
-    [address : u64
-      (unsafe
-        (ptr-read (ptr-cast (ptr-addr-of ,value) : (Ptr u64))))]
-    (unsafe
-      (ptr-read (int->ptr address : (Ptr ,value-ty))))))
-
-;; A value that is not a Box is already the boxed value: a `(Box T)` payload
-;; matched through a shared reference binds `(& T)` (SPEC section 5.13).
-(defmacro (compiler-owned-box-shared-view [value : Expr]) : Expr
-  (let
-    [value-ty : comptime.Expr (comptime.expr-type value)]
-    (if (string-eq (type-kind value-ty) "box")
-      `(compiler-owned-typed-box-shared-view
-        ,value
-        ,(comptime.box-element-type value-ty))
-      value)))
-
-;; One field of a payload, viewed without copying the rest of it: through a
-;; Box, the field alone is read from the payload pointer (a bitwise view, as
-;; `compiler-owned-box-shared-view` gives of the whole payload); a payload
-;; matched through a shared reference is projected through the reference bridge.
-(defmacro (compiler-owned-box-field-shared-view [value : Expr] [field : Expr]) : Expr
-  (let
-    [value-ty : comptime.Expr (comptime.expr-type value)]
-    (if (string-eq (type-kind value-ty) "box")
-      `(compiler-owned-typed-box-field-shared-view
-        ,value
-        ,(comptime.box-element-type value-ty)
-        ,field)
-      `(let
-        [payload ,value]
-        (compiler-owned-reference-shared-view
-          (& (__tl-project-field payload ,field)))))))
-
-(defmacro (compiler-owned-typed-box-field-shared-view
-  [value : Expr]
-  ;; Spliced into the generated pointer element type.
-  ;; lint-allow: unused-variable
-  [value-ty : Expr]
-  [field : Expr]) : Expr
-  `(let
-    [payload : (Ptr ,value-ty)
-      (unsafe
-        (int->ptr
-          (ptr-read (ptr-cast (ptr-addr-of ,value) : (Ptr u64)))
-          : (Ptr ,value-ty)))]
-    (unsafe
-      (__tl-project-field (deref payload) ,field))))
