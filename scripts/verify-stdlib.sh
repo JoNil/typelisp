@@ -70,6 +70,7 @@ stdlib_host_path() {
 }
 
 . "$ROOT/scripts/lib-gate.sh"
+. "$ROOT/scripts/lib-stdlib-check.sh"
 gate_compiler
 gate_require_compiler
 if [ "$HOST_OS" = windows ]; then
@@ -123,7 +124,7 @@ verify_embedded_stdlib_payload() {
 # Every canonical stdlib module must be listed here. Keep this manifest in sync
 # with stdlib/README.md so new modules land with an explicit verification
 # decision. Fixture files under stdlib/tests/ are covered by stdlib_test_manifest
-# or stdlib_check_manifest.
+# or scripts/stdlib-check-expectations.tsv.
 stdlib_manifest() {
     cat <<'EOF'
 arena.tl
@@ -461,230 +462,6 @@ stdlib/tests/vector_api.tl|42|-|-|-
 EOF
 }
 
-# Pipe-separated check-only fixture manifest:
-#   fixture-path|expected-status|expected-stderr-snippet|optional-capability
-#
-# Use these for stdlib fixtures that only need the typechecker, including
-# platform-independent with-arena policy tests. The expected status is `fail`
-# or `pass`; failure rows must include a diagnostic substring that should
-# appear on stderr. Pass rows may use "-" for the diagnostic field.
-stdlib_check_manifest() {
-    cat <<'EOF'
-stdlib/tests/dns_wire.tl|pass|-
-stdlib/tests/net_conformance.tl|pass|-
-stdlib/tests/ssh_credentials_backend_fixture.tl|pass|-
-stdlib/tests/ssh_agent_api.tl|pass|-
-stdlib/tests/arena_policy_escape_string.tl|fail|cannot escape with-arena 'inner'
-stdlib/tests/arena_policy_escape_text_buf.tl|fail|cannot escape with-arena 'inner'
-stdlib/tests/comptime_api.tl|pass|-
-stdlib/tests/concurrency_registry_unsafe_reject.tl|fail|requires unsafe context
-stdlib/tests/concurrency_registry_test_helpers_reject.tl|fail|unbound name registry.concurrency-test-close-ok
-stdlib/tests/sync_channel_faults_inline.tl|pass|-
-stdlib/tests/comptime_string_literal_reject.tl|fail|expr-string-value expects a string literal Expr
-stdlib/tests/args_api.tl|pass|-
-stdlib/tests/core_macros_api.tl|pass|-
-stdlib/tests/crypto_sha1_git_inline.tl|pass|-
-stdlib/tests/crypto_sha1_git_unsafe_adapter_reject.tl|fail|requires unsafe context
-stdlib/tests/crypto_sha256_inline.tl|pass|-
-stdlib/tests/crypto_sha256_unsafe_adapter_reject.tl|fail|requires unsafe context
-stdlib/tests/crypto_hkdf_sha256_construct_reject.tl|fail|construction of sealed handle type stdlib.crypto_hkdf_sha256/HkdfSha256Prk
-stdlib/tests/crypto_hkdf_sha256_consumer_reject.tl|fail|construction of sealed handle type stdlib.crypto_hkdf_sha256/HkdfSha256Prk
-stdlib/tests/crypto_hkdf_sha256_view_reject.tl|fail|opaque type
-stdlib/tests/crypto_hkdf_sha256_okm_reject.tl|fail|construction of sealed handle type stdlib.crypto_hkdf_sha256/HkdfSha256Okm
-stdlib/tests/crypto_hkdf_sha256_okm_view_reject.tl|fail|opaque type
-stdlib/tests/crypto_hkdf_sha256_okm_unsafe_reject.tl|fail|requires unsafe context
-stdlib/tests/crypto_hkdf_sha256_clone_reject.tl|fail|gen-clone: unsupported cleanup-owning type struct_27_stdlibZ2ecrypto_hkdf_sha25613_HkdfSha256Prk at clone.deep
-stdlib/tests/crypto_hkdf_sha256_unsafe_reject.tl|fail|requires unsafe context
-stdlib/tests/crypto_hmac_sha256_storage_reject.tl|fail|opaque type
-stdlib/tests/crypto_hmac_sha256_unsafe_reject.tl|fail|requires unsafe context
-stdlib/tests/crypto_hmac_sha256_clone_reject.tl|fail|gen-clone: unsupported cleanup-owning type struct_27_stdlibZ2ecrypto_hmac_sha25615_HmacSha256State at clone.deep
-stdlib/tests/crypto_hmac_sha256_secret_tag_reject.tl|fail|type mismatch
-stdlib/tests/net_tls_transcript_construct_reject.tl|fail|opaque type
-stdlib/tests/net_tls_transcript_project_reject.tl|fail|opaque type
-stdlib/tests/net_tls_transcript_escape_reject.tl|fail|region-tagged value cannot escape with-arena
-stdlib/tests/crypto_aes_core_inline.tl|pass|-
-stdlib/tests/crypto_aes128_gcm_support.tl|pass|-
-stdlib/tests/crypto_aes128_gcm_inline.tl|pass|-
-stdlib/tests/crypto_aes128_gcm_kat_inline.tl|pass|-
-stdlib/tests/crypto_aes128_gcm_clone_reject.tl|fail|gen-clone: unsupported cleanup-owning type struct_26_stdlibZ2ecrypto_aes128_gcm6_GcmKey at clone.deep
-stdlib/tests/crypto_aes128_gcm_format_reject.tl|fail|format: unsupported nominal type
-stdlib/tests/crypto_aes128_gcm_key_reuse_reject.tl|fail|use of moved value `key`
-stdlib/tests/crypto_aes128_gcm_tag_reject.tl|fail|argument 5 type mismatch
-stdlib/tests/crypto_aes128_gcm_unsafe_reject.tl|fail|requires unsafe context
-stdlib/tests/crypto_ghash_unsafe_reject.tl|fail|requires unsafe context
-stdlib/tests/crypto_aes_fips_inline.tl|pass|-
-stdlib/tests/crypto_aes_kat_inline.tl|pass|-
-stdlib/tests/crypto_aes_lifecycle_inline.tl|pass|-
-stdlib/tests/ssh_kex_exchange_inline.tl|pass|-
-stdlib/tests/ssh_client_transport_inline.tl|pass|-
-stdlib/tests/ssh_client_inline.tl|pass|-
-stdlib/tests/ssh_sources_inline.tl|pass|-
-stdlib/tests/ssh_sources_home.tl|pass|-
-stdlib/tests/crypto_aes_work_inline.tl|pass|-
-stdlib/tests/crypto_aes_key_reuse_reject.tl|fail|use of moved value `key`
-stdlib/tests/crypto_aes_variant_reject.tl|fail|argument 1 type mismatch
-stdlib/tests/crypto_aes_clone_reject.tl|fail|gen-clone: unsupported cleanup-owning type struct_24_stdlibZ2ecrypto_aes_core14_Aes128Schedule at clone.deep
-stdlib/tests/crypto_aes_format_reject.tl|fail|format: unsupported nominal type Aes256Schedule defined in module stdlib.crypto_aes_core
-stdlib/tests/crypto_aes_raw_reject.tl|fail|cannot hold by value the opaque type stdlib.crypto_secret/SecretStorage
-stdlib/tests/crypto_aes_rounds_reject.tl|fail|encrypt-checked! requires unsafe context
-stdlib/tests/crypto_aes_composed_reject.tl|fail|encrypt-composed-128! requires unsafe context
-stdlib/tests/crypto_aes256_ctr_inline.tl|pass|-
-stdlib/tests/crypto_bcrypt_pbkdf_inline.tl|pass|-
-stdlib/tests/crypto_p256_ecdh_inline.tl|pass|-
-stdlib/tests/net_tls_client_inline.tl|pass|-
-stdlib/tests/crypto_aes256_ctr_clone_reject.tl|fail|CtrResult at clone.deep
-stdlib/tests/crypto_aes256_ctr_key_reuse_reject.tl|fail|use of moved value `key`
-stdlib/tests/crypto_aes256_ctr_plaintext_read_reject.tl|fail|cannot hold by value the opaque type stdlib.crypto_secret/SecretStorage
-stdlib/tests/crypto_aes256_ctr_unsafe_reject.tl|fail|ctr/increment-counter! requires unsafe context
-stdlib/tests/crypto_known_hosts_hmac_sha1_inline.tl|pass|-
-stdlib/tests/crypto_known_hosts_hmac_sha1_seam_reject.tl|fail|unbound name hashed.test-message-matches
-stdlib/tests/crypto_known_hosts_hmac_sha1_unsafe_reject.tl|fail|hashed/evaluate-pointer requires unsafe context
-stdlib/tests/crypto_secret_inline.tl|pass|-
-stdlib/tests/ssh_private_key_format/borrow_reject.tl|fail|cannot move borrowed place
-stdlib/tests/ssh_aes128_gcm_equality.tl|pass|-
-stdlib/tests/ssh_aes128_gcm/wrong_role.tl|fail|type mismatch
-stdlib/tests/ssh_aes128_gcm/clone.tl|fail|gen-clone: unsupported cleanup-owning type
-stdlib/tests/ssh_aes128_gcm/moved.tl|fail|use of moved value
-stdlib/tests/ssh_aes128_gcm/iv.tl|fail|opaque
-stdlib/tests/ssh_aes128_gcm/structural_eq_seal.tl|fail|needs its canonical owner hook eq-ssh-seal-state
-stdlib/tests/ssh_aes128_gcm/structural_eq_open.tl|fail|needs its canonical owner hook eq-ssh-open-state
-stdlib/tests/ssh_aes128_gcm/borrow.tl|fail|cannot move borrowed place
-stdlib/tests/crypto_secret_unsafe_accessor_reject.tl|fail|crypto_secret/fixed-read-pointer requires unsafe context
-stdlib/tests/crypto_secret_storage_read_reject.tl|fail|cannot hold by value the opaque type stdlib.crypto_secret/SecretStorage
-stdlib/tests/crypto_secret_clone_reject.tl|fail|gen-clone: unsupported cleanup-owning type struct_22_stdlibZ2ecrypto_secret11_SecretFixed at clone.deep
-stdlib/tests/crypto_secret_use_after_close_reject.tl|fail|use of moved value `owner`
-stdlib/tests/env_nonmatching_count_unsafe_reject.tl|fail|env/linux-nonmatching-count requires unsafe context
-stdlib/tests/env_rebuild_unsafe_reject.tl|fail|env/linux-rebuild! requires unsafe context
-stdlib/tests/env_rebuild_alias_unsafe_reject.tl|fail|e/linux-rebuild! requires unsafe context
-stdlib/tests/env_rebuild_function_value_reject.tl|fail|env/linux-rebuild! is an unsafe callable and cannot be used as a plain function value
-stdlib/tests/env_unlock_unsafe_reject.tl|fail|env/linux-unlock! requires unsafe context
-stdlib/tests/crypto_sha512_inline.tl|pass|-
-stdlib/tests/crypto_sha512_unsafe_adapter_reject.tl|fail|requires unsafe context
-stdlib/tests/env_api.tl|pass|-
-stdlib/tests/local_ipc_forged_connection_reject.tl|fail|construction of sealed handle type stdlib.local_ipc/LocalIpcConnection
-stdlib/tests/local_ipc_connection_copy_reject.tl|fail|cleanup-required resource already has a cleanup owner
-stdlib/tests/local_ipc_raw_helper_reject.tl|fail|local_ipc/io-once requires unsafe context
-stdlib/tests/net_owner_copy_reject.tl|fail|cleanup-required resource already has a cleanup owner
-stdlib/tests/net_owner_forge_reject.tl|fail|construction of sealed handle type stdlib.net/TcpStream
-stdlib/tests/net_raw_helper_reject.tl|fail|net/publish requires unsafe context
-stdlib/tests/local_ipc_linux_api.tl|pass|-
-stdlib/tests/local_ipc_windows_api.tl|pass|-
-stdlib/tests/format_nonliteral_template_reject.tl|fail|format: template must be a string literal
-stdlib/tests/format_println_nonliteral_template_reject.tl|fail|format: template must be a string literal
-stdlib/tests/format_eprintln_nonliteral_template_reject.tl|fail|format: template must be a string literal
-stdlib/tests/format_writeln_nonliteral_template_reject.tl|fail|format: template must be a string literal
-stdlib/tests/format_writeln_missing_writer_reject.tl|fail|macro call has too few arguments
-stdlib/tests/format_bare_capture_reject.tl|fail|format: bare '_' is not a captured identifier
-stdlib/tests/format_duplicate_named_reject.tl|fail|format: duplicate named argument name
-stdlib/tests/format_debug_nominal_reject.tl|fail|format: Debug is not implemented for nominal type
-stdlib/tests/format_debug_unordered_reject.tl|fail|format: Debug is not implemented for nominal type stdlib.hashmap.generated.i64.
-stdlib/tests/format_debug_pointer_safe_reject.tl|fail|requires unsafe context
-stdlib/tests/string_raw_substring_reject.tl|fail|requires unsafe context
-stdlib/tests/string_raw_integer_byte_reject.tl|fail|requires unsafe context
-stdlib/tests/string_raw_integer_digits_reject.tl|fail|requires unsafe context
-stdlib/tests/format_raw_fill_reject.tl|fail|requires unsafe context
-stdlib/tests/format_raw_copy_reject.tl|fail|requires unsafe context
-stdlib/tests/format_raw_debug_read_reject.tl|fail|requires unsafe context
-stdlib/tests/format_raw_debug_length_reject.tl|fail|requires unsafe context
-stdlib/tests/format_raw_debug_write_reject.tl|fail|requires unsafe context
-stdlib/tests/format_raw_debug_byte_reject.tl|fail|requires unsafe context
-stdlib/tests/format_raw_debug_render_reject.tl|fail|requires unsafe context
-stdlib/tests/format_debug_tuple_reject.tl|fail|format: Debug is not implemented for type tuple_
-stdlib/tests/format_debug_box_reject.tl|fail|format: Debug is not implemented for type tuple_
-stdlib/tests/format_exponent_bool_reject.tl|fail|format: 'e' selector requires an integer or float argument; got bool
-stdlib/tests/format_exponent_char_reject.tl|fail|format: 'E' selector requires an integer or float argument; got char
-stdlib/tests/format_exponent_nominal_reject.tl|fail|format: 'e' selector requires an integer or float argument
-stdlib/tests/format_exponent_pointer_reject.tl|fail|format: 'e' selector requires an integer or float argument
-stdlib/tests/format_exponent_reference_reject.tl|fail|format: 'E' selector requires an integer or float argument
-stdlib/tests/format_exponent_string_reject.tl|fail|format: 'e' selector requires an integer or float argument; got String
-stdlib/tests/format_dynamic_precision_integer_type_reject.tl|fail|format: dynamic precision argument must have exact type i64
-stdlib/tests/format_dynamic_precision_index_reject.tl|fail|format: dynamic precision argument index is out of range: 2
-stdlib/tests/format_dynamic_precision_type_reject.tl|fail|format: dynamic precision argument must have exact type i64
-stdlib/tests/format_dynamic_width_index_reject.tl|fail|format: dynamic width argument index is out of range: 2
-stdlib/tests/format_dynamic_width_type_reject.tl|fail|format: dynamic width argument must have exact type i64
-stdlib/tests/format_index_out_of_range_reject.tl|fail|format: positional argument index is out of range: 2
-stdlib/tests/format_index_overflow_reject.tl|fail|format: positional argument index overflow
-stdlib/tests/format_inner_whitespace_reject.tl|fail|format: whitespace is only allowed immediately before '}'
-stdlib/tests/format_malformed_capture_reject.tl|fail|format: malformed captured argument identifier
-stdlib/tests/format_malformed_index_reject.tl|fail|format: malformed positional argument index
-stdlib/tests/format_multibyte_fill_reject.tl|fail|format: fill must be exactly one TypeLisp byte before alignment
-stdlib/tests/format_named_nonidentifier_reject.tl|fail|format: named argument name must be an identifier
-stdlib/tests/format_non_ascii_whitespace_reject.tl|fail|format: placeholder names and whitespace are ASCII-only
-stdlib/tests/format_owner_ambiguous_reject.tl|fail|format: ambiguous owner hooks for
-stdlib/tests/format_owner_missing_reject.tl|fail|format: unsupported nominal type
-stdlib/tests/format_owner_wrong_signature_reject.tl|fail|format: owner hook has wrong signature for
-stdlib/tests/format_positional_after_named_reject.tl|fail|format: positional argument follows named argument
-stdlib/tests/format_precision_duplicate_dollar_reject.tl|fail|format: malformed, duplicated, or out-of-order format specifier
-stdlib/tests/format_precision_duplicate_star_reject.tl|fail|format: malformed, duplicated, or out-of-order format specifier
-stdlib/tests/format_precision_missing_reject.tl|fail|format: precision requires a count or '*'
-stdlib/tests/format_precision_negative_literal_reject.tl|fail|format: malformed precision count
-stdlib/tests/format_precision_overflow_reject.tl|fail|format: precision integer overflow
-stdlib/tests/format_precision_unknown_capture_reject.tl|fail|typecheck: unbound name missing
-stdlib/tests/format_plus_nonnumeric_reject.tl|fail|format: '+' sign requires a numeric argument
-stdlib/tests/format_radix_bool_reject.tl|fail|requires a fixed-width integer argument; got
-stdlib/tests/format_radix_char_reject.tl|fail|requires a fixed-width integer argument; got
-stdlib/tests/format_radix_f32_reject.tl|fail|requires a fixed-width integer argument; got
-stdlib/tests/format_radix_f64_reject.tl|fail|requires a fixed-width integer argument; got
-stdlib/tests/format_radix_nominal_reject.tl|fail|requires a fixed-width integer argument; got
-stdlib/tests/format_radix_pointer_reject.tl|fail|requires a fixed-width integer argument; got
-stdlib/tests/format_radix_reference_reject.tl|fail|requires a fixed-width integer argument; got
-stdlib/tests/format_radix_string_reject.tl|fail|requires a fixed-width integer argument; got
-stdlib/tests/format_raw_capture_reject.tl|fail|format: Rust raw identifiers use the TypeLisp spelling without 'r#'
-stdlib/tests/format_specifier_order_reject.tl|fail|format: malformed, duplicated, or out-of-order format specifier
-stdlib/tests/format_star_precision_too_few_reject.tl|fail|format: not enough arguments for placeholders
-stdlib/tests/format_too_few_args_reject.tl|fail|format: not enough arguments for placeholders
-stdlib/tests/format_too_many_args_reject.tl|fail|format: not enough placeholders for arguments
-stdlib/tests/format_unknown_capture_reject.tl|fail|typecheck: unbound name missing
-stdlib/tests/format_unused_named_reject.tl|fail|format: unused named argument unused
-stdlib/tests/format_width_overflow_reject.tl|fail|format: width integer overflow
-stdlib/tests/fs_api.tl|pass|-
-stdlib/tests/core_macros_cond_flat_reject.tl|fail|typecheck: ExprClause macro operand expects bracket syntax
-stdlib/tests/core_macros_cond_missing_else.tl|fail|cond requires a final [else ...] arm
-stdlib/tests/core_macros_cond_else_not_final.tl|fail|cond allows [else ...] only as the final arm
-stdlib/tests/core_macros_cond_non_bool.tl|fail|typecheck: if condition must be bool
-stdlib/tests/core_macros_cond_branch_mismatch.tl|fail|typecheck: if branches must match
-stdlib/tests/arena_policy_escape_text_buf_borrowed.tl|fail|typecheck: reference value would escape lexical scope
-stdlib/tests/io_stdio_pipe_short_read.tl|pass|-
-stdlib/tests/io_caller_result_escape.tl|fail|typecheck: reference value would escape lexical scope
-stdlib/tests/math_sqrt_non_float_reject.tl|fail|math.sqrt: expected f64 or f32, found i64
-stdlib/tests/math_exp_non_float_reject.tl|fail|math.exp: expected f64 or f32, found i64
-stdlib/tests/math_log_non_float_reject.tl|fail|math.log: expected f64 or f32, found i64
-stdlib/tests/math_pow_non_float_reject.tl|fail|math.pow: expected f64 or f32, found i64
-stdlib/tests/math_pow_mismatched_types_reject.tl|fail|math.pow: exponent type must match base type f64, found f32
-stdlib/tests/math_mul_add_non_float_reject.tl|fail|math.mul-add: expected f64 or f32, found i64
-stdlib/tests/math_mul_add_mismatched_types_reject.tl|fail|math.mul-add: operand types must match f64, found f32
-stdlib/tests/msvc_api.tl|pass|-
-stdlib/tests/hashmap_value_borrow_escape.tl|fail|typecheck: reference value would escape lexical scope
-stdlib/tests/hashmap_value_borrow_insert_live.tl|fail|typecheck: cannot mutably borrow borrowed place `m`
-stdlib/tests/hashmap_value_borrow_remove_live.tl|fail|typecheck: cannot mutably borrow borrowed place `m`
-stdlib/tests/hashmap_value_borrow_put_live.tl|fail|typecheck: cannot mutably borrow borrowed place `m`
-stdlib/tests/hashmap_value_borrow_resize_live.tl|fail|typecheck: cannot mutably borrow borrowed place `m`
-stdlib/tests/hashmap_mut_borrow_insert_or_update_live.tl|fail|typecheck: cannot mutably borrow borrowed place `m`
-stdlib/tests/hashmap_mut_entry_double_live.tl|fail|typecheck: cannot mutably borrow borrowed place `m`
-stdlib/tests/hashmap_mut_entry_put_live.tl|fail|typecheck: cannot mutably borrow borrowed place `m`
-stdlib/tests/hashmap_mut_entry_resize_live.tl|fail|typecheck: cannot mutably borrow borrowed place `m`
-stdlib/tests/hashmap_mut_entry_value_borrow_live.tl|fail|typecheck: cannot mutably borrow borrowed place `m`
-stdlib/tests/hashmap_macro_value_borrow_insert_live.tl|fail|typecheck: cannot mutably borrow borrowed place `m`
-stdlib/tests/hashmap_macro_mut_entry_insert_live.tl|fail|typecheck: cannot mutably borrow borrowed place `m`
-stdlib/tests/core_macros_for_missing_protocol.tl|fail|is missing protocol function
-stdlib/tests/core_macros_for_offset_slots_reject.tl|fail|is missing protocol function iterator
-stdlib/tests/core_macros_for_owned_dyn_array_reject.tl|fail|sources must be borrowed: write (& source) or (&mut source)
-stdlib/tests/core_macros_any_missing_predicate.tl|fail|any? expects one unannotated binding clause [name source] followed by one predicate
-stdlib/tests/process_borrowed_escape.tl|fail|typecheck: reference value would escape lexical scope
-stdlib/tests/queue_cleanup_element_reject.tl|fail|queue.deque: cleanup-owning element type struct_0_19_QueueCleanupElement is unsupported
-stdlib/tests/string_caller_result_escape.tl|fail|typecheck: reference value would escape lexical scope
-stdlib/tests/vector_native_slice_escape.tl|fail|typecheck: reference value would escape lexical scope
-stdlib/tests/vector_native_slice_grow_live.tl|fail|typecheck: cannot mutably borrow borrowed place `items`
-stdlib/tests/vector_native_slice_split_grow_live.tl|fail|typecheck: cannot mutably borrow borrowed place `items`
-stdlib/tests/vector_native_slice_alias_reject.tl|fail|typecheck: cannot immutably borrow mutably borrowed place `items`
-stdlib/tests/string_raw_copy_reject.tl|fail|requires unsafe context
-stdlib/tests/string_raw_owned_copy_reject.tl|fail|requires unsafe context
-stdlib/tests/string_raw_borrowed_copy_reject.tl|fail|requires unsafe context
-stdlib/tests/string_raw_copy_alias_reject.tl|fail|requires unsafe context
-stdlib/tests/string_raw_copy_function_value_reject.tl|fail|is an unsafe callable and cannot be used as a plain function value
-EOF
-}
-
 WORKDIR="$ROOT/target/stdlib-verify"
 rm -rf "$WORKDIR"
 mkdir -p "$WORKDIR"
@@ -714,15 +491,15 @@ fi
 TYPELISP_BIN="$COMPILER" scripts/check-stdlib-concat-lint.sh
 
 TEST_MANIFEST="$WORKDIR/stdlib-test-manifest.psv"
-CHECK_MANIFEST="$WORKDIR/stdlib-check-manifest.psv"
+CHECK_MANIFEST="$WORKDIR/stdlib-check-expectations.tsv"
 TEST_EXPECTED="$WORKDIR/expected-stdlib-tests.txt"
 TEST_ACTUAL="$WORKDIR/actual-stdlib-tests.txt"
 
 stdlib_test_manifest > "$TEST_MANIFEST"
-stdlib_check_manifest > "$CHECK_MANIFEST"
+stdlib_check_load_tsv "$ROOT/scripts/stdlib-check-expectations.tsv" > "$CHECK_MANIFEST"
 {
     sed '/^#/d;/^$/d;s/|.*$//' "$TEST_MANIFEST"
-    sed '/^#/d;/^$/d;s/|.*$//' "$CHECK_MANIFEST"
+    cut -f1 "$CHECK_MANIFEST"
 } | sort > "$TEST_EXPECTED"
 find stdlib/tests -type f -name '*.tl' | sort > "$TEST_ACTUAL"
 
@@ -988,22 +765,21 @@ fi
 # Classify both manifests in one pass using the original module-declaration
 # pattern. A file that cannot be read must fail fixture planning.
 PROVIDER_PATHS="$WORKDIR/source-provider-paths.txt"
-awk -F '|' '
-    /^[[:space:]]*#/ || $0 == "" { next }
+awk '
     {
-        while ((rc = (getline line < $1)) > 0) {
+        while ((rc = (getline line < $0)) > 0) {
             if (line ~ /^\(module stdlib\./) {
-                print $1
+                print $0
                 break
             }
         }
-        close($1)
+        close($0)
         if (rc < 0) {
-            print "FAIL: cannot read stdlib fixture: " $1 > "/dev/stderr"
+            print "FAIL: cannot read stdlib fixture: " $0 > "/dev/stderr"
             exit 1
         }
     }
-' "$TEST_MANIFEST" "$CHECK_MANIFEST" > "$PROVIDER_PATHS"
+' "$TEST_EXPECTED" > "$PROVIDER_PATHS"
 provider_paths=''
 while IFS= read -r fixture; do
     provider_paths="$provider_paths|$fixture|"
@@ -1128,51 +904,13 @@ done < "$TEST_MANIFEST"
 printf 'pipe-001|1\n' >> "$POOL_QUEUE"
 
 check_count=0
-CHECK_ROWS="$WORKDIR/check-rows.psv"
-CHECK_PROVIDER_PATHS="$WORKDIR/check-provider-paths.psv"
+TAB=$(printf '\t')
+CHECK_ROWS="$WORKDIR/check-rows.tsv"
+CHECK_PROVIDER_PATHS="$WORKDIR/check-provider-paths.tsv"
 : > "$CHECK_ROWS"
 : > "$CHECK_PROVIDER_PATHS"
 
-while IFS='|' read -r fixture want stderr_snippet extra; do
-    case "$fixture" in
-        '' | \#*) continue ;;
-    esac
-
-    if [ -z "$want" ] || [ -z "$stderr_snippet" ]; then
-        echo "FAIL: malformed stdlib check manifest row: $fixture" >&2
-        exit 1
-    fi
-
-    case "$want" in
-        pass) ;;
-        fail)
-            if [ "$stderr_snippet" = "-" ]; then
-                echo "FAIL: failing stdlib check fixture needs a diagnostic: $fixture" >&2
-                exit 1
-            fi
-            ;;
-        *)
-            echo "FAIL: stdlib check status must be pass or fail: $fixture" >&2
-            exit 1
-            ;;
-    esac
-
-    case "${extra:-}" in
-        '') ;;
-        *)
-            echo "FAIL: malformed stdlib check manifest row has too many fields: $fixture" >&2
-            exit 1
-            ;;
-    esac
-
-    case "$fixture" in
-        stdlib/tests/*.tl) ;;
-        *)
-            echo "FAIL: stdlib check fixture must live under stdlib/tests/: $fixture" >&2
-            exit 1
-            ;;
-    esac
-
+while IFS="$TAB" read -r fixture want stderr_snippet; do
     if [ ! -f "$fixture" ]; then
         echo "FAIL: stdlib check fixture is missing: $fixture" >&2
         exit 1
@@ -1180,9 +918,9 @@ while IFS='|' read -r fixture want stderr_snippet extra; do
 
     check_count=$((check_count + 1))
     if stdlib_fixture_needs_source_provider "$fixture"; then
-        printf '%s|%s\n' "$fixture" "$STDLIB_ROOT_HOST/$fixture" >> "$CHECK_PROVIDER_PATHS"
+        printf '%s\t%s\n' "$fixture" "$STDLIB_ROOT_HOST/$fixture" >> "$CHECK_PROVIDER_PATHS"
     fi
-    printf '%s|%s|%s\n' "$fixture" "$want" "$stderr_snippet" >> "$CHECK_ROWS"
+    printf '%s\t%s\t%s\n' "$fixture" "$want" "$stderr_snippet" >> "$CHECK_ROWS"
 done < "$CHECK_MANIFEST"
 
 STDLIB_CHECK_CHUNK_SIZE=48
@@ -1192,7 +930,7 @@ if [ "$check_count" -gt 0 ]; then
     mkdir -p "$CHECK_COPIES_ROOT/stdlib"
     cp -R "$ROOT/stdlib/tests" "$CHECK_COPIES_ROOT/stdlib/tests"
     CHECK_COPIES_HOST="$RUN_ROOT_HOST/check-copies"
-    check_batch_count=$(awk -F '|' \
+    check_batch_count=$(awk -F '\t' \
         -v chunk_size="$STDLIB_CHECK_CHUNK_SIZE" \
         -v jobs_dir="$POOL_JOBS_DIR" \
         -v queue_file="$POOL_QUEUE" \
@@ -1473,136 +1211,7 @@ run_stdlib_check_batch_job() {
         return 1
     fi
 
-    if ! awk -v rows_file="$_rows" -v batch_file="$_batch_out" -v out_log="$_job_out" -v job_id="$_job" '
-        function show_entry_streams(out_n, err_n,    k) {
-            if (out_n > 0) {
-                print "stdout:" > "/dev/stderr"
-                for (k = 1; k <= out_n; k++) print "  " out_buf[k] > "/dev/stderr"
-            }
-            if (err_n > 0) {
-                print "stderr:" > "/dev/stderr"
-                for (k = 1; k <= err_n; k++) print "  " err_buf[k] > "/dev/stderr"
-            }
-        }
-        BEGIN {
-            total = 0
-            while ((getline rline < rows_file) > 0) {
-                sub(/\r$/, "", rline)
-                n = split(rline, f, "|")
-                if (n < 3) {
-                    print "FAIL: malformed check batch row in " job_id > "/dev/stderr"
-                    failed = 1
-                    exit 1
-                }
-                m_fix[total] = f[1]
-                m_want[total] = f[2]
-                snip = f[3]
-                for (j = 4; j <= n; j++) snip = snip "|" f[j]
-                m_snip[total] = snip
-                total++
-            }
-            close(rows_file)
-            if (total == 0) {
-                print "FAIL: empty check batch in " job_id > "/dev/stderr"
-                failed = 1
-                exit 1
-            }
-            failed = 0
-            for (i = 0; i < total; i++) {
-                if ((getline hdr < batch_file) <= 0) {
-                    print "FAIL: " job_id " truncated before entry " i " (" m_fix[i] ")" > "/dev/stderr"
-                    failed = 1
-                    exit 1
-                }
-                sub(/\r$/, "", hdr)
-                if (hdr !~ /^CHECK_BATCH_ENTRY\|[0-9]+\|[0-9]+\|[0-9]+\|[0-9]+\|/) {
-                    print "FAIL: " job_id " malformed batch header at entry " i ": " hdr > "/dev/stderr"
-                    failed = 1
-                    exit 1
-                }
-                split(hdr, hf, "|")
-                if ((hf[2] + 0) != i) {
-                    print "FAIL: " job_id " entry index mismatch: expected " i ", got " hf[2] > "/dev/stderr"
-                    failed = 1
-                    exit 1
-                }
-                code = hf[3] + 0
-                out_n = hf[4] + 0
-                err_n = hf[5] + 0
-                delete out_buf
-                delete err_buf
-                for (k = 1; k <= out_n; k++) {
-                    if ((getline line < batch_file) <= 0) {
-                        print "FAIL: " m_fix[i] " truncated batch stdout" > "/dev/stderr"
-                        failed = 1
-                        exit 1
-                    }
-                    sub(/\r$/, "", line)
-                    out_buf[k] = line
-                }
-                for (k = 1; k <= err_n; k++) {
-                    if ((getline line < batch_file) <= 0) {
-                        print "FAIL: " m_fix[i] " truncated batch stderr" > "/dev/stderr"
-                        failed = 1
-                        exit 1
-                    }
-                    sub(/\r$/, "", line)
-                    err_buf[k] = line
-                }
-                print "[stdlib] checking " m_fix[i] " (--stdlib-root)" >> out_log
-                if (m_want[i] == "pass") {
-                    if (code != 0) {
-                        print "FAIL: " m_fix[i] " expected check success, got exit " code > "/dev/stderr"
-                        show_entry_streams(out_n, err_n)
-                        failed = 1
-                        exit 1
-                    }
-                } else {
-                    if (code == 0) {
-                        print "FAIL: " m_fix[i] " expected check failure, got success" > "/dev/stderr"
-                        show_entry_streams(out_n, err_n)
-                        failed = 1
-                        exit 1
-                    }
-                    matched = 0
-                    for (k = 1; k <= err_n; k++) {
-                        if (index(err_buf[k], m_snip[i]) > 0) {
-                            matched = 1
-                            break
-                        }
-                    }
-                    if (!matched) {
-                        print "FAIL: " m_fix[i] " stderr did not contain expected diagnostic" > "/dev/stderr"
-                        print "expected substring: " m_snip[i] > "/dev/stderr"
-                        show_entry_streams(out_n, err_n)
-                        failed = 1
-                        exit 1
-                    }
-                }
-            }
-            if ((getline end_hdr < batch_file) <= 0) {
-                print "FAIL: " job_id " missing CHECK_BATCH_END trailer" > "/dev/stderr"
-                failed = 1
-                exit 1
-            }
-            sub(/\r$/, "", end_hdr)
-            if (end_hdr != ("CHECK_BATCH_END|" total)) {
-                print "FAIL: " job_id " bad CHECK_BATCH_END trailer: " end_hdr > "/dev/stderr"
-                failed = 1
-                exit 1
-            }
-            if ((getline extra_line < batch_file) > 0) {
-                print "FAIL: " job_id " unexpected trailing batch output: " extra_line > "/dev/stderr"
-                failed = 1
-                exit 1
-            }
-            close(batch_file)
-            close(out_log)
-        }
-        END {
-            if (failed) exit 1
-        }
-    ' 2>> "$_job_err"; then
+    if ! stdlib_check_validate_batch "$_rows" "$_batch_out" "$_job" stdlib >> "$_job_out" 2>> "$_job_err"; then
         return 1
     fi
 

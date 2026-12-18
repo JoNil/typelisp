@@ -25,7 +25,7 @@ esac
 
 # Exercise Git's actual Windows checkout filter, including the provenance
 # tables and byte-compared historical paths. Their LF attributes must win.
-set -- scripts/ci-gates.d/*.tsv scripts/ci-affected-paths.d/*.tsv tests/fixtures/ci-affected/*.paths tests/fixtures/ci-affected/history.tsv tests/integration/manifest.d/*.manifest src/compile_manifest.d/*.manifest tests/safety/manifest.d/*.manifest scripts/codegen-target-dispatch.d/*.tsv tools/embedded-stdlib-tlci/identity-fixtures.d/*.tsv tests/codegen/asm-shape.d/*.cases tests/spmd/simd.d/*.cases
+set -- scripts/ci-gates.d/*.tsv scripts/ci-affected-paths.d/*.tsv scripts/stdlib-check-expectations.tsv tests/fixtures/ci-affected/*.paths tests/fixtures/ci-affected/history.tsv tests/integration/manifest.d/*.manifest src/compile_manifest.d/*.manifest tests/safety/manifest.d/*.manifest scripts/codegen-target-dispatch.d/*.tsv tools/embedded-stdlib-tlci/identity-fixtures.d/*.tsv tests/codegen/asm-shape.d/*.cases tests/spmd/simd.d/*.cases
 printf '%s\n' "$@" > "$work/checkout.paths"
 batch_format='%(objectname) %(objecttype) %(objectsize) %(rest)'
 # Batch mode separates the object from the filter path at whitespace.

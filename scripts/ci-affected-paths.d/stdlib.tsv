@@ -54,3 +54,5 @@ stdlib/crypto_stack_scrub.tl	stage2-crypto-stack-residue,stage2-crypto-aes-fixed
 stdlib/crypto_secret.tl	stage2-crypto-stack-residue	@stdlib	Focused both-opt native crypto correctness and residue input.
 stdlib/tests/crypto_aes128_gcm_inline.tl	stage2-crypto-stack-residue	@stdlib	Focused both-opt native crypto correctness and residue input.
 stdlib/tests/crypto_aes128_gcm_kat_inline.tl	stage2-crypto-stack-residue	@stdlib	Focused both-opt native crypto correctness and residue input.
+scripts/lib-stdlib-check.sh	stage2-stdlib-modules-and-fixtures,stage2-stdlib-selfhost-verifier	@stdlib	Shared TSV loader and stderr-only CHECK_BATCH_ENTRY validator for both stdlib verifiers.
+scripts/stdlib-check-expectations.tsv	stage2-stdlib-modules-and-fixtures,stage2-stdlib-selfhost-verifier	@stdlib	Shared check-only expectation table consumed by both stdlib verifiers.
