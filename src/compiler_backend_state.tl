@@ -189,7 +189,7 @@
             (cps.compiler-profile-summary-note!
               state
               cps.compiler-profile-summary-backend-function
-              (owned_view.compiler-owned-shared-view name)
+              (string.copy name)
               elapsed)
             (cps.compiler-profile-summary-note-module!
               state
@@ -309,9 +309,6 @@
   [index : Expr]) : Expr
   `(unsafe
     (ptr-read (ptr-offset (__tl_array-data ,items) ,index))))
-
-(defmacro (compiler-backend-box-field-shared-view [value : Expr] [field : Expr]) : Expr
-  `(owned_view.compiler-owned-box-field-shared-view ,value ,field))
 
 (defenum CompilerBackendMaybePhiCopy
   (No)
@@ -1426,12 +1423,14 @@
   [debug-path-remap : (& str)]) : CompilerBackendState
   (let
     [owner-arena : i64 (arena.tl_arena_current)]
+    [intern-generation : i64 (ci.intern-compat-state-generation intern-state)]
+    [intern-table-id : i64 (ci.intern-compat-state-table-id intern-state)]
     [cell : (__tl_dyn-array CompilerBackendStateData)
       (__tl_make-array CompilerBackendStateData 1)]
     (set!
       (array-ref cell 0)
       (CompilerBackendStateData
-        (compiler-backend-global-shared-view intern-state)
+        intern-state
         owner-arena
         0
         false
@@ -1448,8 +1447,8 @@
         (__tl_make-array i64 0)
         1
         0
-        (ci.intern-compat-state-generation intern-state)
-        (ci.intern-compat-state-table-id intern-state)
+        intern-generation
+        intern-table-id
         false
         0
         0
@@ -2494,20 +2493,16 @@
       (<= path-id 0)
       (not (compiler-backend-state-intern-id-valid? out.backend-state path-id)))
       out
-      (let
-        [numbers : backend_i64_i64_map.Map
-          (compiler-backend-global-shared-view out.numbers)]
-        (if (backend_i64_i64_map.contains? (& numbers) path-id)
-          out
-          (begin
-            (backend_i64_i64_map.insert-ref!
-              (&mut numbers)
-              path-id
-              (+ out.count 1))
-            (set! (array-ref out.paths out.count) path-id)
-            (set! out.numbers numbers)
-            (+= out.count 1)
-            out))))))
+      (if (backend_i64_i64_map.contains? (& out.numbers) path-id)
+        out
+        (begin
+          (backend_i64_i64_map.insert-ref!
+            (&mut out.numbers)
+            path-id
+            (+ out.count 1))
+          (set! (array-ref out.paths out.count) path-id)
+          (+= out.count 1)
+          out)))))
 
 (define (compiler-backend-debug-files-from-function-entries
   [entries : compiler_ir_types.CompilerSourceSpansEntryList]
@@ -2835,15 +2830,17 @@
                   (* capacity 2))
                 (compiler-backend-state-user-symbol-id state name-id))
               (let
+                [emission-owner : arena.Arena
+                  (compiler-backend-state-current-emission-arena state)]
                 [mangled : String
                   (in-arena
-                    (compiler-backend-state-current-emission-arena state)
+                    emission-owner
                     (compiler-backend-user-symbol-uncached
                       (compiler-backend-symbol-text-state state name-id)))]
                 (set! (array-ref keys insert-slot) name-id)
                 (set!
                   (array-ref values insert-slot)
-                  (compiler-backend-global-shared-view mangled))
+                  (in-arena emission-owner (string.copy mangled)))
                 (set! (array-ref epochs insert-slot) epoch)
                 (unsafe
                   (set! (deref data).user-symbol-cache-count (+ count 1)))
@@ -3791,7 +3788,7 @@
     [empty-instr-seq : compiler_ir_types.CompilerIrInstrSeq
       (compiler-backend-empty-instr-seq)]
     [empty-symbol-seq : BackendSymbolSeq
-      (BackendSymbolSeq (compiler-backend-global-shared-view empty-i64-array) 0)]
+      (BackendSymbolSeq (__tl_make-array i64 0) 0)]
     [empty-assignment-index : compiler_regalloc.CompilerRegAssignmentTable
       (compiler_regalloc.compiler-reg-assignment-table-with-min-capacity
         (compiler_regalloc.compiler-reg-assignment-table-empty)
@@ -3852,7 +3849,7 @@
         scratch-bool-arrays
         scratch-string-arrays
         scratch-assignment-indexes
-        (compiler-backend-global-shared-view empty-i64-array)
+        (__tl_make-array i64 0)
         empty-bool-array
         empty-string-array
         empty-scratch-assignment-index)]
@@ -4110,21 +4107,15 @@
       (array-ref i64s compiler-backend-scratch-i64-edge-flags-to)
       (compiler_ir_types.compiler-ir-label-none))
     (while (< index (array-length i64-arrays))
-      (set!
-        (array-ref i64-arrays index)
-        (compiler-backend-global-shared-view scratch.empty-i64-array))
+      (set! (array-ref i64-arrays index) (__tl_make-array i64 0))
       (+= index 1))
     (set! index 0)
     (while (< index (array-length bool-arrays))
-      (set!
-        (array-ref bool-arrays index)
-        (compiler-backend-global-shared-view scratch.empty-bool-array))
+      (set! (array-ref bool-arrays index) (__tl_make-array bool 0))
       (+= index 1))
     (set! index 0)
     (while (< index (array-length string-arrays))
-      (set!
-        (array-ref string-arrays index)
-        (compiler-backend-global-shared-view scratch.empty-string-array))
+      (set! (array-ref string-arrays index) (__tl_make-array String 0))
       (+= index 1))
     (compiler-backend-function-scratch-set-assignment-index!
       state
@@ -4195,7 +4186,7 @@
       (for [i (iterator.range 0 (array-length empty-slots))]
         (set!
           (array-ref data.i64-arrays (array-ref empty-slots i))
-          (compiler-backend-global-shared-view data.empty-i64-array))))
+          (__tl_make-array i64 0))))
     (set!
       (array-ref
         data.i64-arrays
@@ -4215,17 +4206,13 @@
     (for [i (iterator.range 0 (array-length data.live-sets))]
       (set!
         (array-ref data.live-sets i)
-        (compiler-backend-global-shared-view data.empty-live-set)))
+        (compiler_liveness.compiler-live-set-empty)))
     (set! (array-ref data.emit-modes 0) (Normal))
-    (set!
-      (array-ref data.instr-seqs 0)
-      (compiler-backend-global-shared-view data.empty-instr-seq))
+    (set! (array-ref data.instr-seqs 0) (compiler-backend-empty-instr-seq))
     (set!
       (array-ref data.instr-seqs 1)
       (compiler_ir_types.compiler-ir-instr-seq-empty))
-    (set!
-      (array-ref data.phi-targets 0)
-      (compiler-backend-global-shared-view data.empty-symbol-seq))))
+    (set! (array-ref data.phi-targets 0) (compiler-backend-empty-label-seq))))
 
 (define (compiler-backend-function-state-reset!
   [state : CompilerBackendFunctionState]) : unit
@@ -4245,7 +4232,7 @@
     (compiler-backend-function-state-initialize! state)
     (set!
       (array-ref data.i64-arrays compiler-backend-function-i64-array-edge-index)
-      (compiler-backend-global-shared-view data.empty-i64-array))
+      (__tl_make-array i64 0))
     (set! (array-ref data.abort-targets 0) (CompilerBackendTarget.Linux))
     (unsafe
       (ptr-write!
@@ -4554,16 +4541,16 @@
       (compiler-backend-peephole-carry-safe-storage-ensure-with-backend-state!
         backend-state
         stream)]
-    [data : CompilerBackendStreamStateData
-      (compiler-backend-stream-state-data stream)]
-    [offsets : (__tl_dyn-array i64) data.carry-safe-offsets]
+    [data : (MutPtr CompilerBackendStreamStateData)
+      (compiler-backend-stream-state-ptr stream)]
+    [offsets : (__tl_dyn-array i64)
+      (unsafe
+        (deref data).carry-safe-offsets)]
     [cap : i64 (array-length offsets)]
     (for [i (iterator.range 0 cap)]
       (set! (array-ref offsets i) -1))
-    (set! data.carry-safe-bytes-count 0)
-    (compiler-backend-stream-state-data-set!
-      stream
-      (compiler-backend-global-shared-view data))
+    (unsafe
+      (set! (deref data).carry-safe-bytes-count 0))
     unit))
 
 ;; True iff arena bytes [off,off+len) equal `klen` bytes read from `data` at
@@ -4647,9 +4634,11 @@
                 stream
                 (+ start klen)))
               (let
-                [current : CompilerBackendStreamStateData
-                  (compiler-backend-stream-state-data stream)]
-                [current-bytes : (__tl_dyn-array u8) current.carry-safe-bytes]
+                [current : (MutPtr CompilerBackendStreamStateData)
+                  (compiler-backend-stream-state-ptr stream)]
+                [current-bytes : (__tl_dyn-array u8)
+                  (unsafe
+                    (deref current).carry-safe-bytes)]
                 (for [j (iterator.range 0 klen)]
                   (set!
                     (array-ref current-bytes (+ start j))
@@ -4658,14 +4647,12 @@
                       : u8)))
                 (set! (array-ref offsets slot) start)
                 (set! (array-ref lengths slot) klen)
-                (set!
-                  current.carry-safe-bytes-count
-                  (compiler-backend-peephole-carry-safe-counts-pack
-                    (+ start klen)
-                    (+ entry-count 1)))
-                (compiler-backend-stream-state-data-set!
-                  stream
-                  (compiler-backend-global-shared-view current))
+                (unsafe
+                  (set!
+                    (deref current).carry-safe-bytes-count
+                    (compiler-backend-peephole-carry-safe-counts-pack
+                      (+ start klen)
+                      (+ entry-count 1))))
                 (return unit))
               (return unit)))
           (if (compiler-backend-peephole-carry-safe-bytes-eq?
@@ -4841,10 +4828,7 @@
   [text : String]) : unit
   (unless
     (backend_string_i64_map.contains-borrowed? (& set.seen) (& text))
-    (backend_string_i64_map.insert-ref!
-      (&mut set.seen)
-      (compiler-backend-global-shared-view text)
-      1)
+    (backend_string_i64_map.insert-ref! (&mut set.seen) (string.copy text) 1)
     (compiler-backend-string-push! (&mut set.items) text)))
 
 (define (compiler-backend-symbol-set-add!
@@ -5017,7 +5001,7 @@
     (compiler-backend-source-span-index-fill values (+ index 1))))
 
 (define (compiler-backend-source-span-index-add
-  [entries : compiler_ir_types.CompilerSourceSpansEntryList]
+  [entries : (& entries compiler_ir_types.CompilerSourceSpansEntryList)]
   [map : backend_i64_i64_map.Map]
   [values
     : (&mut values (__tl_dyn-array compiler_ir_types.CompilerMaybeSourceSpan))]) : backend_i64_i64_map.Map
@@ -5028,7 +5012,8 @@
     values))
 
 (define (compiler-backend-source-span-index-add-array
-  [slots : (__tl_dyn-array compiler_ir_types.CompilerSourceSpansEntry)]
+  [slots
+    : (& slots (__tl_dyn-array compiler_ir_types.CompilerSourceSpansEntry))]
   [index : i64]
   [map : backend_i64_i64_map.Map]
   [values
@@ -5067,7 +5052,7 @@
 (define (compiler-backend-source-span-index-build-with-backend-state
   [backend-state : CompilerBackendState]
   [spans : compiler_ir_types.CompilerSourceSpans]) : CompilerBackendSourceSpanIndex
-  (match (compiler-backend-global-shared-view spans)
+  (match (& spans)
     [(Spans entries _ _ _)
       (let
         [count : i64 (compiler_ir_types.compiler-source-spans-count (& spans))]

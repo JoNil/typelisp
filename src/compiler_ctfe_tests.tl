@@ -36,12 +36,12 @@
 
 (define (ctfe-env-with-layouts [layouts : ctfe.CtfeLayoutInfoList]) : ctfe.CtfeEnv
   (ctfe.ctfe-env-with-layouts-and-pools
-    (& layouts)
+    layouts
     (ast.ast-node-pool-context-capture-active)))
 
 (define (ctfe-env-with-reflections [reflections : ctfe.CtfeReflectInfoList]) : ctfe.CtfeEnv
   (ctfe.ctfe-env-with-reflections-and-pools
-    (& reflections)
+    reflections
     (ast.ast-node-pool-context-capture-active)))
 
 (define (ctfe-env-with-metadata-and-pools-and-source-names
@@ -356,7 +356,7 @@
   (match (ctfe.ctfe-expr-to-type
     (& (ctfe.ctfe-ast-get env expr-id))
     origin
-    (ctfe.ctfe-env-shared-view env)
+    (deref env)
     (ctfe.ctfe-fuel-limit))
     [(Ok actual _) (ctfe.ctfe-type-eq-in-env env (& actual) expected)]
     [(Err _) false]))
@@ -368,7 +368,7 @@
   (match (ctfe.ctfe-expr-to-type
     (& (ctfe.ctfe-ast-get env expr-id))
     origin
-    (ctfe.ctfe-env-shared-view env)
+    (deref env)
     (ctfe.ctfe-fuel-limit))
     [(Err _) true]
     [(Ok _ _) false]))
@@ -2578,7 +2578,7 @@
           (& (ast.ast-pat-binding-id kind-id))
           (& (ast.ast-pattern-list-new))))
       (& ty)
-      (ctfe.ctfe-env-shared-view env))
+      (deref env))
       [(Matched matched) (compiler-ctfe-env-string-eq? matched kind-id want)]
       [(No) false])))
 
@@ -2602,7 +2602,7 @@
     (& items)
     index
     (& (Literal (Unit)))
-    (ctfe.ctfe-env-shared-view env)
+    (deref env)
     (ctfe.ctfe-fuel-limit))
     [(Ok value _)
       (match value
@@ -3163,7 +3163,7 @@
   [a : i64]
   [b : i64]) : bool
   (ctfe.ctfe-expr-eq-in-env
-    (ctfe.ctfe-env-shared-view env)
+    (deref env)
     (& (ctfe.ctfe-ast-get env a))
     (& (ctfe.ctfe-ast-get env b))))
 

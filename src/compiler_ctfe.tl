@@ -1752,22 +1752,22 @@
   (ctfe-env-empty-with-pools (ast.ast-node-pool-context-capture-active)))
 
 (define (ctfe-env-with-layouts-and-pools
-  [layouts : (& CtfeLayoutInfoList)]
+  [layouts : CtfeLayoutInfoList]
   [pools : ast.AstNodePoolContext]) : CtfeEnv
   (ctfe-env-new
     pools
-    (owned_view.compiler-owned-reference-shared-view layouts)
+    layouts
     (ctfe-reflect-info-list-empty)
     (ci.intern-source-name-session-capture-active-handle)
     (compiler-ctfe-serial-macro-state)))
 
 (define (ctfe-env-with-reflections-and-pools
-  [reflections : (& CtfeReflectInfoList)]
+  [reflections : CtfeReflectInfoList]
   [pools : ast.AstNodePoolContext]) : CtfeEnv
   (ctfe-env-new
     pools
     (ctfe-layout-info-list-empty)
-    (owned_view.compiler-owned-reference-shared-view reflections)
+    reflections
     (ci.intern-source-name-session-capture-active-handle)
     (compiler-ctfe-serial-macro-state)))
 
@@ -3128,7 +3128,7 @@
 
 (define (ctfe-reflect-info-add-names
   [infos : CtfeReflectInfoList]
-  [info : (& CtfeReflectInfo)]
+  [info : CtfeReflectInfo]
   [key-id : i64]
   [name : String]
   [name-id : i64]
@@ -3139,23 +3139,21 @@
         [(LookupFound slot)
           (when
             (ctfe-reflect-info-root-overwrites-slot? (& infos) module slot)
-            (set! (array-ref infos.slots slot) (clone-ctfe-reflect-info info)))
+            (set!
+              (array-ref infos.slots slot)
+              (clone-ctfe-reflect-info (& info))))
           infos]
         [(LookupMissing)
           (ctfe-reflect-info-list-push-id
             infos
-            (clone-ctfe-reflect-info info)
+            (clone-ctfe-reflect-info (& info))
             key-id)])]
     (if (= (string.string-length module) 0)
       with-key
-      (ctfe-reflect-info-add-alias
-        with-key
-        (owned_view.compiler-owned-reference-shared-view info)
-        name
-        name-id))))
+      (ctfe-reflect-info-add-alias with-key info name name-id))))
 
 (define (ctfe-reflections-add-struct
-  [infos : (& CtfeReflectInfoList)]
+  [infos : CtfeReflectInfoList]
   [module : (& str)]
   [module-id : i64]
   [name : i64]
@@ -3185,20 +3183,10 @@
     [with-aligns : CtfeReflectInfoList
       (if (and
         (ast.ast-struct-repr-declares-align? repr)
-        (ctfe-reflect-info-should-record-key? infos module key-id))
-        (ctfe-reflect-info-list-add-aligns
-          (owned_view.compiler-owned-reference-shared-view infos)
-          key-id
-          repr
-          fields.len)
-        (owned_view.compiler-owned-reference-shared-view infos))]
-    (ctfe-reflect-info-add-names
-      with-aligns
-      (& info)
-      key-id
-      name-str
-      name
-      module)))
+        (ctfe-reflect-info-should-record-key? (& infos) module key-id))
+        (ctfe-reflect-info-list-add-aligns infos key-id repr fields.len)
+        infos)]
+    (ctfe-reflect-info-add-names with-aligns info key-id name-str name module)))
 
 (define (ctfe-reflections-add-enum
   [infos : CtfeReflectInfoList]
@@ -3227,7 +3215,7 @@
         (ctfe-reflect-enum-cleanup (& (string.copy module)) cleanup)
         (ctfe-reflect-variant-list-from-variants variants)
         markers)]
-    (ctfe-reflect-info-add-names infos (& info) key-id name-str name module)))
+    (ctfe-reflect-info-add-names infos info key-id name-str name module)))
 
 (define (ctfe-reflections-from-decls
   [decls : (& ast.AstDeclList)]
@@ -3263,7 +3251,7 @@
           (set!
             current-infos
             (ctfe-reflections-add-struct
-              (& current-infos)
+              current-infos
               (& (string.copy current-module))
               current-module-id
               name
