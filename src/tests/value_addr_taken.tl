@@ -112,7 +112,7 @@
           (- 1 mode)
           "ordinary divisor keeps nonzero optimization")))))
 
-(define (constants) : imap.Map
+(define (constants) : opt.OptSymMap
   (let
     [table (imap.with-capacity 1)]
     [instr (irt.instr "%0 = mov @wide_power : i64")]
@@ -123,7 +123,7 @@
           (ir.compiler-ir-symbol-id name)
           4294967296)]
       [_ unit])
-    table))
+    (opt.opt-sym-map-from-map (& table))))
 
 (define (mul-function [mutable : bool]) : ir.CompilerIrFunction
   (irt.func
@@ -158,13 +158,13 @@
         (- 1 mode)
         "ordinary multiplier becomes a shift"))))
 
-(define (call-memory) : imap.Map
+(define (call-memory) : opt.OptSymMap
   (let
     [table (imap.with-capacity 1)]
     (match (irt.instr "%0 = call sink(1) : i64")
       [(Call _ name _ _) (imap.insert-ref! (&mut table) name 0)]
       [_ unit])
-    table))
+    (opt.opt-sym-map-from-map (& table))))
 
 (define (call-function [mutable : bool]) : ir.CompilerIrFunction
   (irt.func
@@ -530,11 +530,11 @@
       [blocks (opt.opt-function-blocks func)]
       [_install (taint! 8 (& blocks))]
       [defs : (__tl_dyn-array i32) (__tl_make-array i32 8)]
-      [env (imap.with-capacity 1)]
+      [env : (__tl_dyn-array i32) (__tl_make-array i32 8)]
       (for [id (iterator.range 0 8)]
         (set! (array-ref defs id) (cast 1 : i32)))
       ;; Old copy knowledge must not hide a mutable original or root.
-      (imap.insert-ref! (&mut env) 0 1)
+      (set! (array-ref env 0) (cast 2 : i32))
       (test.assert-true
         (=
           (opt.opt-pure-call-value-stable?
@@ -581,7 +581,7 @@
       [blocks (opt.opt-function-blocks func)]
       [_install (taint! 8 (& blocks))]
       [defs : (__tl_dyn-array i32) (__tl_make-array i32 8)]
-      [env (imap.with-capacity 1)]
+      [env : (__tl_dyn-array i32) (__tl_make-array i32 8)]
       [changed : (__tl_dyn-array i64) (__tl_make-array i64 1)]
       [empty-sites : opt.OptPureCallTable (opt.opt-pure-call-table-empty)]
       (for [id (iterator.range 0 8)]
