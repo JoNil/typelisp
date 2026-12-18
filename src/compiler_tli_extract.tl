@@ -740,6 +740,7 @@
   (chosen-arena (__tl_dyn-array i64))
   (impure (__tl_dyn-array i64))
   (arena-graph effects.Graph)
+  (fnflow tc.TcFnflow)
   ;; Per declaration: nonzero when the arena-store graph reaches the whole
   ;; callable union, else the `arena-sets` node of the buckets it reaches.
   (arena-any (__tl_dyn-array i64))
@@ -943,6 +944,7 @@
             (effects.summary! (&mut arena-graph) tc.tc-arena-store-chosen-key)
             (effects.summary! (&mut graph) (+ count 1))
             arena-graph
+            (tc.tc-fnflow-export ctx count)
             any
             sets
             parent
@@ -1374,35 +1376,65 @@
 
 ;; The buckets whose function values the library's arena checks took to
 ;; store nothing where it would outlive an arena (`tc-arena-store-assume!`,
-;; #11694). Left out: what a function such a check names calls through a
-;; function value, and a value whose type no call names.
+;; #11694), walking the uncollapsed query DAG so helpers and wrapping lambdas
+;; export the indirect call buckets they actually reach without merging peers.
 (define (tli-extract-assumed
   [ctx : tc.TcContext]
-  [count : i64]
+  [cnt : i64]
   [facts : (& facts TliExtractEffects)])
   (:cold) : indices.Vec
   (let
-    [state : (MutPtr tc.TcGlobalCallEffects)
-      (tc.tc-global-call-effects-ensure! ctx)]
-    [roots : effect_words.Vec
+    [st (tc.tc-global-call-effects-ensure! ctx)]
+    [roots
       (unsafe
-        (deref state).arena-assumed)]
-    [out : indices.Vec (indices.new)]
-    (for [at (iterator.range 0 (effect_words.len (& roots)))]
-      (let
-        [bucket : i64
-          (-
-            (tc.tc-arena-store-remap-node
-              count
-              (&
-                (unsafe
-                  (deref state).arena-bucket-to-tli))
-              (effect_words.get (& roots) at 0))
-            (+ count 2))]
+        (deref st).arena-assumed)]
+    [out (indices.new)]
+    (when (= (effect_words.len (& roots)) 0) (return out))
+    (let
+      [qg (tc.tc-arena-store-query-graph st)]
+      [rm
+        (unsafe
+          (deref st).arena-bucket-to-tli)]
+      [nb (array-length facts.arena-bucket-calls)]
+      [n (array-length qg.callers)]
+      [lam (__tl_make-array bool n)]
+      [vis (__tl_make-array bool n)]
+      [seen (__tl_make-array bool nb)]
+      [lams (effect_words.new)]
+      (tc.tc-arena-store-lambda-nodes! st (&mut lams))
+      (for [i (iterator.range 0 lams.len)]
+        (let
+          [d (effect_words.get (& lams) i -1)]
+          (when (and (>= d 0) (< d n)) (set! (array-ref lam d) true))))
+      (for [i (iterator.range 0 roots.len)]
+        (let
+          [r (effect_words.get (& roots) i 0)]
+          (when
+            (and
+              (>= r 0)
+              (< r n)
+              (or (>= r cnt) (!= (bit-and (array-ref facts.fnflow.ext r) 3) 0)))
+            (set! (array-ref vis r) true))))
+      (tc.tc-arena-store-reach! (& qg) (&mut vis))
+      (for [u (iterator.range cnt n)]
         (when
-          (and (>= bucket 0) (< bucket (array-length facts.arena-bucket-calls)))
-          (indices.push-ref! (&mut out) bucket))))
-    out))
+          (and (array-ref vis u) (not (array-ref lam u)))
+          (let
+            [lo : i64 (- (tc.tc-arena-store-remap-node cnt (& rm) u) (+ cnt 2))]
+            [hi : i64 (+ lo 1)]
+            (when (= u cnt) (set! lo 0) (set! hi nb))
+            (for [bi (iterator.range lo hi)]
+              (when
+                (and
+                  (>= bi 0)
+                  (< bi nb)
+                  (not (array-ref seen bi))
+                  (>
+                    (indices.len (& (array-ref facts.arena-bucket-calls bi)))
+                    0))
+                (set! (array-ref seen bi) true)
+                (indices.push-ref! (&mut out) bi))))))
+      out)))
 
 ;; The record's call-set row of declaration `index`, else -1. Declarations
 ;; that reach the same buckets share it.
@@ -1463,10 +1495,7 @@
     [extra : indices.Vec (indices.new)]
     (for [param (iterator.range 0 params)]
       (when
-        (effects.direct-writer?
-          (& facts.arena-graph)
-          index
-          (tc.tc-arena-store-parameter-key facts.arena-graph.indirect param))
+        (tc.tc-fnflow-argument? (& facts.fnflow) index param)
         (if (< param 64)
           (set! mask (bit-or mask (shl 1 param)))
           (indices.push-ref! (&mut extra) param))))
@@ -1786,24 +1815,6 @@
                 [(Expr child) (indices.push-ref! (&mut pending) child)]
                 [_ unit]))))))
     found))
-
-;; The declaration index of each defdispatch variant, or -1 when unresolved.
-(define (tli-extract-dispatch-variant-indices
-  [ctx : tc.TcContext]
-  [variants : (& ast.AstDispatchVariantList)])
-  (:cold) : (__tl_dyn-array i64)
-  (let
-    [out : (__tl_dyn-array i64) (__tl_make-array i64 variants.len)]
-    (for [slot (iterator.range 0 variants.len)]
-      (set!
-        (array-ref out slot)
-        (match (ast.ast-dispatch-variant-list-get
-          variants
-          slot
-          (ast.ast-dispatch-variant-fallback))
-          [(Variant _ variant-name)
-            (tc.tc-dispatch-variant-decl-index ctx variant-name)])))
-    out))
 
 ;; A dispatch call runs exactly one of its variants, so its summary is their
 ;; join: PURE and NEVER only when every variant has them, every other effect
@@ -3123,7 +3134,7 @@
               decl-path
               (& spelling))]
           [variant-indices : (__tl_dyn-array i64)
-            (tli-extract-dispatch-variant-indices ctx (& variants))]
+            (tc.tc-dispatch-variant-decl-indices ctx (& variants))]
           [sig-ast : ast.AstType
             (match (tc.tc-dispatch-decl-type ctx name variants)
               [(Ok ty) ty]
