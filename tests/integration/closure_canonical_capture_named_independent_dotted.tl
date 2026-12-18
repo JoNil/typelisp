@@ -1,4 +1,4 @@
-;; #9097: a local closure with its own lifetime reads through a captured `&mut`; the place is a dotted field place.
+;; #9097, #9098: a local closure with its own lifetime reads through a captured `&mut`; the place is a dotted field place.
 (defstruct RefBox
   (:lifetimes keep)
   (value (& keep i64)))

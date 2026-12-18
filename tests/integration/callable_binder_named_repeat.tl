@@ -1,5 +1,5 @@
-;; #9098: as callable_binder_repeat, called from a narrower scope than the
-;; lambda's.
+;; #9098: as closure_canonical_capture_named_independent_dotted.tl, called from a
+;; narrower scope than the lambda's.
 (defstruct RefBox
   (:lifetimes keep)
   (value (& keep i64)))
