@@ -2984,6 +2984,39 @@
     [(No) true]
     [(Some _) false]))
 
+(define (opt-dense-test-ssa-sites-index) : opt.OptCfgIndex
+  (opt.opt-cfg-index-build
+    (&
+      (ir.CompilerIrBlockList.Array
+        (ir.CompilerIrBlockSeq
+          (__tl_make-array
+            (ir.CompilerIrBlock.Block 101 (ir.compiler-ir-instr-seq-empty))
+            (ir.CompilerIrBlock.Block 102 (ir.compiler-ir-instr-seq-empty))
+            (ir.CompilerIrBlock.Block 103 (ir.compiler-ir-instr-seq-empty))
+            (ir.CompilerIrBlock.Block 104 (ir.compiler-ir-instr-seq-empty))
+            (ir.CompilerIrBlock.Block 105 (ir.compiler-ir-instr-seq-empty))
+            (ir.CompilerIrBlock.Block 106 (ir.compiler-ir-instr-seq-empty))
+            (ir.CompilerIrBlock.Block 107 (ir.compiler-ir-instr-seq-empty))
+            (ir.CompilerIrBlock.Block 108 (ir.compiler-ir-instr-seq-empty))
+            (ir.CompilerIrBlock.Block 999 (ir.compiler-ir-instr-seq-empty)))
+          9)))))
+
+(define (opt-dense-test-ssa-rename-index) : opt.OptCfgIndex
+  (opt.opt-cfg-index-build
+    (&
+      (ir.CompilerIrBlockList.Array
+        (ir.CompilerIrBlockSeq
+          (__tl_make-array
+            (ir.CompilerIrBlock.Block 1 (ir.compiler-ir-instr-seq-empty))
+            (ir.CompilerIrBlock.Block 2 (ir.compiler-ir-instr-seq-empty))
+            (ir.CompilerIrBlock.Block 3 (ir.compiler-ir-instr-seq-empty))
+            (ir.CompilerIrBlock.Block 4 (ir.compiler-ir-instr-seq-empty))
+            (ir.CompilerIrBlock.Block 5 (ir.compiler-ir-instr-seq-empty))
+            (ir.CompilerIrBlock.Block 6 (ir.compiler-ir-instr-seq-empty))
+            (ir.CompilerIrBlock.Block 7 (ir.compiler-ir-instr-seq-empty))
+            (ir.CompilerIrBlock.Block 8 (ir.compiler-ir-instr-seq-empty)))
+          8)))))
+
 (define (opt-dense-test-ssa-sites
   [sites : opt.OptSsaPhiSites]
   [next : i64]
@@ -2991,7 +3024,13 @@
   (if (> next last)
     sites
     (opt-dense-test-ssa-sites
-      (opt.opt-ssa-phi-sites-prepend sites next (+ 100 next) (I64) (+ 200 next))
+      (opt.opt-ssa-phi-sites-prepend
+        sites
+        (- next 1)
+        next
+        (+ 100 next)
+        (I64)
+        (+ 200 next))
       (+ next 1)
       last)))
 
@@ -3008,6 +3047,7 @@
     [_ false]))
 
 (define (opt-dense-test-ssa-rename-blocks
+  [index : (& opt.OptCfgIndex)]
   [blocks : opt.OptSsaRenameBlocks]
   [next : i64]
   [last : i64]) : opt.OptSsaRenameBlocks
@@ -3016,7 +3056,8 @@
     (let
       [empty : ir.CompilerIrInstrSeq (ir.compiler-ir-instr-seq-empty)]
       (opt-dense-test-ssa-rename-blocks
-        (opt-ssa-rename-blocks-prepend blocks next (& empty))
+        index
+        (opt-ssa-rename-blocks-prepend index blocks next (& empty))
         (+ next 1)
         last))))
 
@@ -3270,21 +3311,28 @@
       (opt-dense-test-global-facts 1 (opt.opt-global-facts-new) 1 8)]
     [global-pack-word : opt.OptGlobalFacts
       (opt-dense-test-global-facts 2 (opt.opt-global-facts-new) 1 8)]
+    [ssa-rename-index : opt.OptCfgIndex (opt-dense-test-ssa-rename-index)]
     [ssa-sites : opt.OptSsaPhiSites
       (opt.opt-ssa-phi-sites-prepend
-        (opt-dense-test-ssa-sites (opt.opt-ssa-phi-sites-new) 1 8)
+        (opt-dense-test-ssa-sites (opt.opt-ssa-phi-sites-new 9) 1 8)
+        3
         4
         104
         (I64)
         204)]
-    [ssa-sites-empty : opt.OptSsaPhiSites (opt.opt-ssa-phi-sites-new)]
+    [ssa-sites-empty : opt.OptSsaPhiSites (opt.opt-ssa-phi-sites-new 0)]
     [ssa-renamed-independent : opt.OptSsaRenameBlocks
-      (opt-ssa-rename-blocks-new)]
+      (opt-ssa-rename-blocks-new 8)]
     [ssa-renamed-body : ir.CompilerIrInstrSeq
       (ir.compiler-ir-instr-seq1 (Return (No)))]
     [ssa-renamed : opt.OptSsaRenameBlocks
       (opt-ssa-rename-blocks-prepend
-        (opt-dense-test-ssa-rename-blocks (opt-ssa-rename-blocks-new) 1 8)
+        (& ssa-rename-index)
+        (opt-dense-test-ssa-rename-blocks
+          (& ssa-rename-index)
+          (opt-ssa-rename-blocks-new 8)
+          1
+          8)
         4
         (& ssa-renamed-body))]
     [ssa-edges : opt.OptSsaEdgeUses (opt-dense-test-ssa-edge-table)]
@@ -3415,9 +3463,23 @@
       [(not (opt-dense-test-ssa-site-is? ssa-sites 8 1)) 36]
       [(not (= (opt.opt-ssa-rename-blocks-count ssa-renamed) 9)) 37]
       [(not (= (opt.opt-ssa-rename-blocks-count ssa-renamed-independent) 0)) 38]
-      [(opt.opt-ssa-rename-blocks-contains? (& ssa-renamed-independent) 1) 39]
-      [(not (opt.opt-ssa-rename-blocks-contains? (& ssa-renamed) 1)) 40]
-      [(not (opt.opt-ssa-rename-blocks-contains? (& ssa-renamed) 8)) 41]
+      [(opt.opt-ssa-rename-blocks-contains?
+          (& ssa-rename-index)
+          (& ssa-renamed-independent)
+          1)
+        39]
+      [(not
+          (opt.opt-ssa-rename-blocks-contains?
+            (& ssa-rename-index)
+            (& ssa-renamed)
+            1))
+        40]
+      [(not
+          (opt.opt-ssa-rename-blocks-contains?
+            (& ssa-rename-index)
+            (& ssa-renamed)
+            8))
+        41]
       [(not (opt-dense-test-ssa-rename-block-newest? ssa-renamed)) 43]
       [(not (opt-dense-test-ssa-rename-block-is? ssa-renamed 1 8)) 44]
       [(not (opt-dense-test-ssa-rename-block-is? ssa-renamed 8 1)) 45]
@@ -93200,25 +93262,30 @@ exit:
       (&mut items))
     items))
 
-(define (opt-ssa-rename-blocks-new) : opt.OptSsaRenameBlocks
-  (opt.opt-ssa-rename-blocks-with-capacity 4))
+(define (opt-ssa-rename-blocks-new [block-count : i64]) : opt.OptSsaRenameBlocks
+  (opt.opt-ssa-rename-blocks-with-capacity block-count))
 
 (test
   ssa-indexed-label-links-preserve-newest-first
   (let
+    [sites-index : opt.OptCfgIndex (opt-dense-test-ssa-sites-index)]
+    [blocks-index : opt.OptCfgIndex (opt-dense-test-ssa-rename-index)]
     [sites : opt.OptSsaPhiSites
       (opt.opt-ssa-phi-sites-prepend
         (opt.opt-ssa-phi-sites-prepend
           (opt.opt-ssa-phi-sites-prepend
-            (opt-dense-test-ssa-sites (opt.opt-ssa-phi-sites-new) 1 8)
+            (opt-dense-test-ssa-sites (opt.opt-ssa-phi-sites-new 9) 1 8)
+            3
             90
             104
             (I64)
             290)
+          8
           91
           999
           (I64)
           291)
+        3
         92
         104
         (I64)
@@ -93226,11 +93293,16 @@ exit:
     [body : ir.CompilerIrInstrSeq (ir.compiler-ir-instr-seq-empty)]
     [blocks : opt.OptSsaRenameBlocks
       (opt-ssa-rename-blocks-prepend
-        (opt-dense-test-ssa-rename-blocks (opt-ssa-rename-blocks-new) 1 8)
+        (& blocks-index)
+        (opt-dense-test-ssa-rename-blocks
+          (& blocks-index)
+          (opt-ssa-rename-blocks-new 8)
+          1
+          8)
         4
         (& body))]
     (test.assert-i64-eq
-      (opt.opt-ssa-phi-sites-first-for-label (& sites) 104)
+      (opt.opt-ssa-phi-sites-first-for-label (& sites-index) (& sites) 104)
       0
       "newest site")
     (test.assert-i64-eq
@@ -93246,35 +93318,37 @@ exit:
       -1
       "oldest site")
     (test.assert-i64-eq
-      (opt.opt-ssa-phi-sites-first-for-label (& sites) 999)
+      (opt.opt-ssa-phi-sites-first-for-label (& sites-index) (& sites) 999)
       1
       "single site")
     (test.assert-i64-eq
-      (opt.opt-ssa-phi-sites-first-for-label (& sites) 1000)
+      (opt.opt-ssa-phi-sites-first-for-label (& sites-index) (& sites) 1000)
       -1
       "missing site")
     (test.assert-i64-eq
-      (opt.opt-ssa-rename-blocks-lookup-index (& blocks) 4)
+      (opt.opt-ssa-rename-blocks-lookup-index (& blocks-index) (& blocks) 4)
       0
       "newest duplicate")
     (test.assert-i64-eq
-      (opt.opt-ssa-rename-blocks-lookup-index (& blocks) 8)
+      (opt.opt-ssa-rename-blocks-lookup-index (& blocks-index) (& blocks) 8)
       1
       "latest unique")
     (test.assert-i64-eq
-      (opt.opt-ssa-rename-blocks-lookup-index (& blocks) 1)
+      (opt.opt-ssa-rename-blocks-lookup-index (& blocks-index) (& blocks) 1)
       8
       "earliest block")
     (test.assert-i64-eq
-      (opt.opt-ssa-rename-blocks-lookup-index (& blocks) 9)
+      (opt.opt-ssa-rename-blocks-lookup-index (& blocks-index) (& blocks) 9)
       -1
       "missing block")))
 
 (define (opt-ssa-rename-blocks-prepend
+  [index : (& opt.OptCfgIndex)]
   [blocks : opt.OptSsaRenameBlocks]
   [label : i64]
   [instrs : (& instrs ir.CompilerIrInstrSeq)]) : opt.OptSsaRenameBlocks
   (opt.opt-ssa-rename-blocks-prepend-owned
+    index
     blocks
     label
     (ir.clone-compiler-ir-instr-seq instrs)))
