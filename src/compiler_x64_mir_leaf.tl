@@ -6768,7 +6768,10 @@
             (bit-and
               (bit-or caller-gp-mask (bit-and ctx.used callee-gp-mask))
               (bit-not (array-ref ctx.sw-out bi)))
-            (bit-not (pick (>= vr 0) (reg-bit vr) 0)))
+            (bit-not
+              (match rv
+                [(Var id) (home-mask ctx id)]
+                [_ 0])))
           0)]
       [f1 : i64
         (if (>= s1 0)
@@ -11524,82 +11527,45 @@
   [sym : (& str)]
   [spans : (& ir.CompilerSourceSpans)]
   [span-index : (& bs.CompilerBackendSourceSpanIndex)]
+  [compact? : bool]
   [ipra-ctx : i64]
   [cur-scc : i64]
   [framed? : bool]) : opt64.Option
   (match func
     [(Function fname params ret-ty orig-vars orig-blocks fabi cold?)
-      (let
-        [compact? : bool
-          (match (& orig-blocks)
-            [(Array oseq)
-              (bf.compiler-backend-compact-switch-blocks?
-                bases
-                pi
-                fname
-                oseq
-                cold?)])]
-        (if (bs.compiler-backend-state-scalar-registers-enabled? st)
-          (let
-            [sunk : ir.CompilerIrBlockList (sink-offset-adds orig-blocks)]
-            [moved? : bool
-              (match (& sunk)
-                [(Array sseq) (> sseq.len 0)])]
-            [sfn : ir.CompilerIrFunction
-              (ir.CompilerIrFunction.Function
-                fname
-                (ir.clone-compiler-ir-param-seq params)
-                ret-ty
-                orig-vars
-                sunk
-                (ir.clone-compiler-ir-function-abi fabi)
-                cold?)]
-            [pf
-              (if moved?
-                (& sfn)
-                func)]
-            [o2p : O2Plan
-              (plan-o2
-                bases
-                tp.abi
-                st
-                pi
-                pf
-                framed?
-                (and
-                  framed?
-                  (not cold?)
-                  (not (bs.compiler-backend-state-debug-info? st))))]
-            ;; A frameless leaf keeps its own blocks: the plan only splits calls.
-            (when (and (not framed?) (!= o2p.vars orig-vars)) (return (None)))
-            (lower-blocks-and-commit!
-              bases
-              target
-              tp
-              st
-              plan
-              pi
-              params
-              ret-ty
-              cold?
-              true
-              o2p.asgn
-              (& o2p.color)
-              o2p.vars
-              (cond
-                [framed? (& o2p.blocks)]
-                [moved?
-                  (match pf
-                    [(Function _ _ _ _ sblocks _ _) sblocks])]
-                [else orig-blocks])
-              sym
-              spans
-              span-index
+      (if (bs.compiler-backend-state-scalar-registers-enabled? st)
+        (let
+          [sunk : ir.CompilerIrBlockList (sink-offset-adds orig-blocks)]
+          [moved? : bool
+            (match (& sunk)
+              [(Array sseq) (> sseq.len 0)])]
+          [sfn : ir.CompilerIrFunction
+            (ir.CompilerIrFunction.Function
               fname
-              compact?
-              ipra-ctx
-              cur-scc
-              framed?))
+              (ir.clone-compiler-ir-param-seq params)
+              ret-ty
+              orig-vars
+              sunk
+              (ir.clone-compiler-ir-function-abi fabi)
+              cold?)]
+          [pf
+            (if moved?
+              (& sfn)
+              func)]
+          [o2p : O2Plan
+            (plan-o2
+              bases
+              tp.abi
+              st
+              pi
+              pf
+              framed?
+              (and
+                framed?
+                (not cold?)
+                (not (bs.compiler-backend-state-debug-info? st))))]
+          ;; A frameless leaf keeps its own blocks: the plan only splits calls.
+          (when (and (not framed?) (!= o2p.vars orig-vars)) (return (None)))
           (lower-blocks-and-commit!
             bases
             target
@@ -11610,11 +11576,16 @@
             params
             ret-ty
             cold?
-            false
-            (regalloc.compiler-reg-assignment-table-empty)
-            (& (__tl_make-array i64 0))
-            orig-vars
-            orig-blocks
+            true
+            o2p.asgn
+            (& o2p.color)
+            o2p.vars
+            (cond
+              [framed? (& o2p.blocks)]
+              [moved?
+                (match pf
+                  [(Function _ _ _ _ sblocks _ _) sblocks])]
+              [else orig-blocks])
             sym
             spans
             span-index
@@ -11622,7 +11593,30 @@
             compact?
             ipra-ctx
             cur-scc
-            framed?)))]))
+            framed?))
+        (lower-blocks-and-commit!
+          bases
+          target
+          tp
+          st
+          plan
+          pi
+          params
+          ret-ty
+          cold?
+          false
+          (regalloc.compiler-reg-assignment-table-empty)
+          (& (__tl_make-array i64 0))
+          orig-vars
+          orig-blocks
+          sym
+          spans
+          span-index
+          fname
+          compact?
+          ipra-ctx
+          cur-scc
+          framed?))]))
 
 ;; Framed MIR lowers the legacy emitter's pre-plan alloc/zero fusion and, under
 ;; a register plan, its split of two-word parameters only read by word (both
@@ -11642,6 +11636,13 @@
   [cur-scc : i64]
   [framed? : bool]) : opt64.Option
   (let
+    ;; Match `compiler-backend-emit-switch-tables-functions-into` and the legacy
+    ;; emitter, which decide compact 16-bit vs 32-bit switch tables on the raw
+    ;; IR blocks before alloc/zero fusion and entry-word projection.
+    [compact? : bool
+      (match func
+        [(Function fname _ _ _ (Array oseq) _ cold?)
+          (bf.compiler-backend-compact-switch-blocks? bases pi fname oseq cold?)])]
     [zero? : bool
       (and
         framed?
@@ -11683,6 +11684,7 @@
           sym
           spans
           span-index
+          compact?
           ipra-ctx
           cur-scc
           framed?))
@@ -11697,6 +11699,7 @@
         sym
         spans
         span-index
+        compact?
         ipra-ctx
         cur-scc
         framed?))))

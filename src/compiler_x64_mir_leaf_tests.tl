@@ -13668,3 +13668,100 @@ done:
       (test.assert-true
         (string.eq (& mir-out) (& txt-out))
         "high-pressure switch must match legacy exit code"))))
+
+;; Win64 regression: compact 16-bit vs 32-bit switch table selection must use
+;; the raw IR blocks (matching `compiler-backend-emit-switch-tables-functions-into`),
+;; not the post-`fuse-alloc-zero-blocks` blocks whose lower byte bound could
+;; flip `compact?` from false to true and emit `movswq` against a `.long` table.
+(test
+  mir-win64-switch-compact-uses-raw-blocks
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [buf : text_buf.TextBuf
+      (text_buf.append
+        (text_buf.empty)
+        "function @sw_win64_az(x=%0:i64, k=%1:i64) -> i64 vars 560 {
+entry:
+  %2 = call __tl_alloc(64) : *u8
+  %3 = call __tl_array_zero(%2, 64) : unit
+  %4 = add %1, 1 : i64\n")]
+    (for [i (iterator.range 0 544)]
+      (set!
+        buf
+        (text_buf.append
+          buf
+          (str_cat.str-cat
+            "  %"
+            (string.int->string (+ 5 i))
+            (str_cat.str-cat
+              " = add %"
+              (string.int->string (+ 4 i))
+              ", 1 : i64\n")))))
+    (set!
+      buf
+      (text_buf.append
+        buf
+        "  switch %0 base 0 [0:a0, 1:a1, 2:a2, 3:a3] default def
+a0:
+  %550 = add %548, 1 : i64
+  jump join
+a1:
+  %551 = add %548, 2 : i64
+  jump join
+a2:
+  %552 = add %548, 3 : i64
+  jump join
+a3:
+  %553 = add %548, 4 : i64
+  jump join
+def:
+  %554 = add %548, 5 : i64
+  jump join
+join:
+  %555 = phi [%550, a0], [%551, a1], [%552, a2], [%553, a3], [%554, def] : i64
+  %556 = add %555, 1 : i64
+  return %556
+}"))
+    (let
+      [text : String (text_buf.render buf)]
+      [u (ir-exec-unit (& text) (be_state.CompilerBackendTarget.Windows) 2)]
+      [load-w : i64 -1]
+      (unwrap-object (mir_obj.mir-object-unit-assemble (& u) false))
+      (test.assert-true
+        (>= (unit-fn-frame (& u) "sw_win64_az") 0)
+        "sw_win64_az emits via MIR on Win64")
+      (test.assert-true
+        (string.contains (& u.legacy-asm) ".long ")
+        "raw-block bound exceeds compact threshold, emitting 32-bit .long table")
+      (test.assert-true
+        (not (string.contains (& u.legacy-asm) ".word "))
+        "prefix must not emit compact 16-bit .word table")
+      (test.assert-i64-eq
+        (unit-fn-op-count (& u) "sw_win64_az" mir_obj.mir-op-label)
+        0
+        "non-compact Win64 switch must not emit compact _switch_base label")
+      (for [fi (iterator.range 0 u.fn-units.len)]
+        (when
+          (string.contains
+            (& (array-ref u.fn-units.slots fi).symbol)
+            "sw_win64_az")
+          (let
+            [istart : i64 (array-ref u.fn-units.slots fi).instr-start]
+            [ilen : i64 (array-ref u.fn-units.slots fi).instr-len]
+            (for [ii (iterator.range istart (+ istart ilen))]
+              (when
+                (=
+                  (cast (array-ref u.fn-instrs.slots ii).op : i64)
+                  mir_obj.mir-op-jmp-r)
+                (for [k (iterator.range istart ii)]
+                  (when
+                    (=
+                      (cast (array-ref u.fn-instrs.slots k).op : i64)
+                      mir_obj.mir-op-load)
+                    (set!
+                      load-w
+                      (cast (array-ref u.fn-instrs.slots k).width : i64)))))))))
+      (test.assert-i64-eq
+        load-w
+        4
+        "MIR must load 4-byte .long table entry (movslq), not 2-byte movswq"))))
