@@ -480,12 +480,12 @@
 (defstruct InternStructuralTable
   (owner i64)
   (entries (__tl_dyn-array InternStructuralEntry))
-  (rendered-names (__tl_dyn-array String))
-  (generated-symbol-handles (__tl_dyn-array InternSlotId))
   (map-slots (__tl_dyn-array u32))
+  (len i64)
+  (generated-symbol-handles (__tl_dyn-array InternSlotId))
+  (rendered-names (__tl_dyn-array String))
   (pair-fast-cache (__tl_dyn-array i64))
   (triple-fast-cache (__tl_dyn-array i64))
-  (len i64)
   (records-arena i64)
   (map-arena i64)
   (owning-arena i64)
@@ -578,12 +578,12 @@
   (InternStructuralTable
     (intern-structural-owner-allocate!)
     (__tl_make-array InternStructuralEntry 256)
-    (__tl_make-array String 256)
-    (__tl_make-array InternSlotId 256)
     (__tl_make-array u32 512)
-    (__tl_make-array i64 0)
-    (__tl_make-array i64 0)
     0
+    (__tl_make-array InternSlotId 256)
+    (__tl_make-array String 256)
+    (__tl_make-array i64 0)
+    (__tl_make-array i64 0)
     0
     0
     arena-handle
