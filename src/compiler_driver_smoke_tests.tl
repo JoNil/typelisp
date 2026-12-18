@@ -38,6 +38,25 @@
 
 (cfg
   test
+  (define (compiler-driver-surface-bytes-length [owner : i64]) : i64
+    (embedded_tlci.compiler-embedded-stdlib-tlci-with-surface-bytes
+      owner
+      (lambda ([bytes : (& (__tl_dyn-array u8))]) : i64
+        (array-length bytes)))))
+
+(cfg
+  test
+  (define (compiler-driver-surface-bytes-address [owner : i64]) : i64
+    (embedded_tlci.compiler-embedded-stdlib-tlci-with-surface-bytes
+      owner
+      (lambda ([bytes : (& (__tl_dyn-array u8))]) : i64
+        (cast
+          (unsafe
+            (ptr->int (__tl_array-data (deref bytes))))
+          : i64)))))
+
+(cfg
+  test
   (test
     compiler-driver-retained-image-owner
     (let
@@ -54,8 +73,8 @@
         [index : i64 0]
         (while (< index 3)
           (let
-            [_bytes : (__tl_dyn-array u8)
-              (embedded_tlci.compiler-embedded-stdlib-tlci-surface-bytes
+            [_length : i64
+              (compiler-driver-surface-bytes-length
                 (array-ref invalid-owners index))]
             unit)
           (test.assert-i64-eq
@@ -64,17 +83,11 @@
             "a nonpositive owner cannot publish retained bytes")
           (set! index (+ index 1))))
       (let
-        [first : (__tl_dyn-array u8)
-          (embedded_tlci.compiler-embedded-stdlib-tlci-surface-bytes a-owner)]
-        [nested : (__tl_dyn-array u8)
-          (embedded_tlci.compiler-embedded-stdlib-tlci-surface-bytes b-owner)]
-        [first-address : i64
-          (cast
-            (unsafe
-              (ptr->int (__tl_array-data first)))
-            : i64)]
+        [first-length : i64 (compiler-driver-surface-bytes-length a-owner)]
+        [first-address : i64 (compiler-driver-surface-bytes-address a-owner)]
+        [nested-address : i64 (compiler-driver-surface-bytes-address b-owner)]
         (test.assert-i64-eq
-          (array-length first)
+          first-length
           (embedded_tlci.compiler-embedded-stdlib-tlci-length)
           "retained expansion preserves the complete image")
         (test.assert-i64-eq
@@ -83,10 +96,7 @@
           "nested users retain the enclosing owner")
         (test.assert-i64-eq
           first-address
-          (cast
-            (unsafe
-              (ptr->int (__tl_array-data nested)))
-            : i64)
+          nested-address
           "nested surfaces borrow the same live bytes")
         (embedded_tlci.compiler-embedded-stdlib-tlci-forget-decoded! b-owner)
         (test.assert-i64-eq
@@ -100,14 +110,13 @@
           0
           "a new owner cannot read the retired byte slot")
         (let
-          [next : (__tl_dyn-array u8)
-            (embedded_tlci.compiler-embedded-stdlib-tlci-surface-bytes b-owner)]
+          [next-length : i64 (compiler-driver-surface-bytes-length b-owner)]
           (test.assert-i64-eq
             embedded_tlci.compiler-embedded-stdlib-tlci-decoded-owner
             b-owner
             "the next batch publishes its own live owner")
           (test.assert-i64-eq
-            (array-length next)
+            next-length
             (embedded_tlci.compiler-embedded-stdlib-tlci-length)
             "a later batch receives the complete image")))
       (embedded_tlci.compiler-embedded-stdlib-tlci-forget-decoded! b-owner)

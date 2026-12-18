@@ -189,7 +189,7 @@
 
 ;; Bind `name` to the generated i64 variable `text`; false when the slot budget
 ;; is exhausted or `name` is empty (the caller then keeps the fallback shell).
-(define (native-data-local-push! [name : String] [text : String])
+(define (native-data-local-push! [name : String] [text : (& str)])
   (:cold) : bool
   (let
     [slot : i64 (array-ref native-data-local-len 0)]
@@ -199,7 +199,7 @@
       false
       (begin
         (set! (array-ref native-data-local-names slot) name)
-        (set! (array-ref native-data-local-texts slot) text)
+        (set! (array-ref native-data-local-texts slot) (string.copy text))
         (set! (array-ref native-data-local-len 0) (+ slot 1))
         true))))
 
@@ -5831,7 +5831,7 @@
                         [(Binding bind-id)
                           (native-data-local-push!
                             (native-intern-str context bind-id)
-                            (owned_view.compiler-owned-shared-view value))]
+                            (& value))]
                         [_ false])]
                     [then-code : String
                       (if (or (< scrut-slot 0) (not bound))
@@ -6348,7 +6348,7 @@
           (< (native-local-index (native-intern-str context name)) 0)
           (native-data-local-push!
             (native-intern-str context name)
-            (owned_view.compiler-owned-shared-view generated)))
+            (& generated)))
           (begin
             (set!
               (array-ref opens 0)
@@ -6760,7 +6760,7 @@
         [(Binding bind-id)
           (native-data-local-push!
             (native-intern-str context bind-id)
-            (owned_view.compiler-owned-shared-view value))]
+            (& value))]
         [_ false])]
     [arm-code : String
       (if bound
@@ -7110,9 +7110,7 @@
   (let
     [saved : i64 (array-ref native-data-local-len 0)]
     [bound : bool
-      (native-data-local-push!
-        (native-intern-str context binder)
-        (string.copy name))]
+      (native-data-local-push! (native-intern-str context binder) name)]
     [code : String
       (if bound
         (native-body-code context params body-node)
