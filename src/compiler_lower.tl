@@ -60902,7 +60902,8 @@
   [pools : ast.AstNodePoolContext]
   [origin : i64]
   [canonical-name : String]
-  [message : String]) : ResultLowerImportedSpmdSpecialization
+  [message : String])
+  (:cold) : ResultLowerImportedSpmdSpecialization
   (Err
     (box
       (cdiag.compiler-diagnostic-emission
@@ -78367,7 +78368,8 @@
 ;; source spellings escape function scratch and the retiring frontend pools.
 (define (lower-debug-record!
   [state : LowerState]
-  [record : ir.CompilerDebugRecord]) : i64
+  [record : ir.CompilerDebugRecord])
+  (:cold) : i64
   (let
     [owner : CompilerLowerState (lower-state-owner state)]
     [types : LowerDebugTypes (compiler-lower-state-debug-types owner)]
@@ -78454,7 +78456,8 @@
 
 (define (lower-debug-index-pop-scope!
   [index : (&mut index LowerDebugBindingIndex)]
-  [scope : i64]) : unit
+  [scope : i64])
+  (:cold) : unit
   (while (> index.len 0)
     (let
       [entry : LowerDebugBinding (array-ref index.stack (- index.len 1))]
@@ -78487,7 +78490,8 @@
   [index : (&mut index LowerDebugBindingIndex)]
   [scope : i64]
   [name : i64]
-  [id : i64]) : unit
+  [id : i64])
+  (:cold) : unit
   (let
     [slot : i64 index.len]
     [previous : i64 (lower_i64_i64_map.get-value-or (& index.names) name -1)]
@@ -78511,7 +78515,8 @@
   [name : i64]
   [ty : ast.AstType]
   [param : i64]
-  [source-id : i64]) : i64
+  [source-id : i64])
+  (:cold) : i64
   (let
     [owner : CompilerLowerState (lower-state-owner state)]
     [type-id : i64 (lower-debug-type-root-id! owner ctx ty)]
@@ -78534,7 +78539,8 @@
   [state : LowerState]
   [name : i64]
   [binding : i64]
-  [location : ir.CompilerDebugLocation]) : unit
+  [location : ir.CompilerDebugLocation])
+  (:cold) : unit
   (let
     [var : i64
       (match location
@@ -78556,7 +78562,8 @@
   [ctx : tc_core.TcContext]
   [state : LowerState]
   [var-id : i64]
-  [ty : (& ast.AstType)]) : ir.CompilerDebugLocation
+  [ty : (& ast.AstType)])
+  (:cold) : ir.CompilerDebugLocation
   (if (or
     (> (lower-state-pattern-place state var-id) 0)
     (lower-inline-aggregate-abi-copy-needed? ctx ty))
@@ -79246,7 +79253,8 @@
   [types : (&mut types LowerDebugTypes)]
   [id : i64]
   [name-id : i64]
-  [ty : ast.AstType]) : unit
+  [ty : ast.AstType])
+  (:cold) : unit
   (when
     types.verify
     (let
