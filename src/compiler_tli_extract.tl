@@ -1420,24 +1420,20 @@
         (when
           (and (array-ref vis u) (not (array-ref lam u)))
           (let
-            [b0 (- (tc.tc-arena-store-remap-node cnt (& rm) u) (+ cnt 2))]
-            [lo
-              (if (= u cnt)
-                0
-                b0)]
-            [hi
-              (if (= u cnt)
-                nb
-                (+ b0 1))]
+            [lo : i64 (- (tc.tc-arena-store-remap-node cnt (& rm) u) (+ cnt 2))]
+            [hi : i64 (+ lo 1)]
+            (when (= u cnt) (set! lo 0) (set! hi nb))
             (for [bi (iterator.range lo hi)]
               (when
-                (and (>= bi 0) (< bi nb) (not (array-ref seen bi)))
-                (when
+                (and
+                  (>= bi 0)
+                  (< bi nb)
+                  (not (array-ref seen bi))
                   (>
                     (indices.len (& (array-ref facts.arena-bucket-calls bi)))
-                    0)
-                  (set! (array-ref seen bi) true)
-                  (indices.push-ref! (&mut out) bi)))))))
+                    0))
+                (set! (array-ref seen bi) true)
+                (indices.push-ref! (&mut out) bi))))))
       out)))
 
 ;; The record's call-set row of declaration `index`, else -1. Declarations

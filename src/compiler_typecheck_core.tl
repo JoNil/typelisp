@@ -77141,33 +77141,7 @@
                     expected-init-ty
                     end-kind
                     init-ty
-                    (let
-                      [m false]
-                      [fb (ast.ast-resource-binding-fallback)]
-                      (when
-                        (tc-fnflow-value? ctx (& init-ty))
-                        (for [i (iterator.range (+ index 1) bindings.len)]
-                          (match (ast.ast-resource-binding-list-get
-                            bindings
-                            i
-                            fb)
-                            [(Binding _ a b _)
-                              (when
-                                (or
-                                  (tc-expr-mutates-name? ctx a name)
-                                  (tc-expr-mutates-name? ctx b name))
-                                (set! m true)
-                                (break))]))
-                        (unless
-                          m
-                          (for [i (iterator.range 0 body.len)]
-                            (let
-                              [e (ast.ast-expr-list-get body i 0)]
-                              (when
-                                (tc-expr-mutates-name? ctx e name)
-                                (set! m true)
-                                (break))))))
-                      m))
+                    (tc-res-mut? ctx (& init-ty) bindings (+ index 1) body name))
                     [(ResultTcEnv.Err message)
                       (TcSelectedResult.Err message next)]
                     [(ResultTcEnv.Ok next-env)
@@ -106008,21 +105982,28 @@
 ;; which arena-store mode types from the scrutinee enum (C277).
 (define (tc-global-effect-typed-payload-pattern?
   [ctx : TcContext]
-  [pattern : (& pattern ast.AstPattern)]) : bool
-  (match pattern
-    [(ast.AstPattern.Variant _ args-box)
+  [p : (& p ast.AstPattern)]) : bool
+  (let
+    [or? false]
+    [as : (& p ast.AstPatternList)
+      (match p
+        [(Variant _ ab) ab]
+        [(Or ab)
+          (set! or? true)
+          ab]
+        [_ (return false)])]
+    (for [i (iterator.range 0 as.len)]
       (let
-        [args : (& pattern ast.AstPatternList) args-box]
-        (for [index (iterator.range 0 args.len)]
-          (match (ast.ast-pattern-list-get
-            args
-            index
-            (ast.ast-pattern-fallback))
-            [(or (ast.AstPattern.Var name (No)) (ast.AstPattern.Binding name))
-              (when (tc-global-effect-pattern-local? ctx name) (return true))]
-            [_ unit]))
-        false)]
-    [_ false]))
+        [it (ast.ast-pattern-list-get as i (ast.ast-pattern-fallback))]
+        (if or?
+          (when
+            (tc-global-effect-typed-payload-pattern? ctx (& it))
+            (return true))
+          (match it
+            [(or (Var nm (No)) (Binding nm))
+              (when (tc-global-effect-pattern-local? ctx nm) (return true))]
+            [_ unit]))))
+    false))
 
 ;; Bare arm names bind locals unless the scrutinee is an enum. When its
 ;; type is unresolved, check both possible scopes. Arena walks also need
@@ -106064,12 +106045,8 @@
               [(or (Var _) (VarArgs _ _)) unit]
               [_ (set! nul false)])]
           [(No) unit])))
-    (let
-      [ps : i64
-        (if nul
-          2
-          1)]
-      (TcEffectMatch -1 emp ps))))
+    (when nul (return (TcEffectMatch -1 emp 2)))
+    (TcEffectMatch -1 emp 1)))
 
 ;; Give plain variant payloads their declared types for arena-store
 ;; bucketing. Nested and annotated patterns keep the untyped bindings.
@@ -106079,7 +106056,9 @@
   [p : (& p ast.AstPattern)]
   [arm : (& arm TcEffectMatch)]
   [pass : i64]) : unit
-  (tc-global-effect-bind-pattern! ctx c p (or (>= arm.name 0) (= pass 1)))
+  (when
+    (>= pass 0)
+    (tc-global-effect-bind-pattern! ctx c p (or (>= arm.name 0) (= pass 1))))
   (unless
     (and
       c.arena
@@ -106087,6 +106066,13 @@
       (tc-global-effect-typed-payload-pattern? ctx p))
     (return unit))
   (match p
+    [(Or ab)
+      (let
+        [xs : (& p ast.AstPatternList) ab]
+        (for [i (iterator.range 0 xs.len)]
+          (let
+            [it (ast.ast-pattern-list-get xs i (ast.ast-pattern-fallback))]
+            (tc-global-effect-bind-arm! ctx c (& it) arm -1))))]
     [(Variant vn ab)
       (match (tc-variant-pattern-payloads ctx arm.name vn (& arm.lifetimes))
         [(Ok ps)
@@ -107359,10 +107345,8 @@
   (when (< nm -1) (return unit))
   (let
     [st out.len]
-    [m : i64
-      (if (and fn? (tc-fnflow-value? c ty))
-        1
-        0)]
+    [m : i64 0]
+    (when (and fn? (tc-fnflow-value? c ty)) (set! m 1))
     (if (= nm -1)
       (tc-collect-cleanup-handles! c ty out)
       (let
@@ -110215,6 +110199,28 @@
         (return true)))
     false))
 
+(define (tc-res-mut?
+  [c : TcContext]
+  [ty : (& ast.AstType)]
+  [bs : (& ast.AstResourceBindingList)]
+  [from : i64]
+  [bd : (& ast.AstExprList)]
+  [nm : i64]) : bool
+  (unless (tc-fnflow-value? c ty) (return false))
+  (let
+    [fb (ast.ast-resource-binding-fallback)]
+    (for [i (iterator.range from bs.len)]
+      (match (ast.ast-resource-binding-list-get bs i fb)
+        [(Binding _ a b _)
+          (when
+            (or (tc-expr-mutates-name? c a nm) (tc-expr-mutates-name? c b nm))
+            (return true))])))
+  (for [i (iterator.range 0 bd.len)]
+    (when
+      (tc-expr-mutates-name? c (ast.ast-expr-list-get bd i 0) nm)
+      (return true)))
+  false)
+
 (define (tc-temporary-cleanup-arena-store-note!
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -110278,10 +110284,8 @@
         nm
         tc-type-handle-lookup-caller-move-kind)]
     [d (csym.compiler-symbol-handle-index h)]
-    [key
-      (if sh?
-        (+ (* d 2) 1)
-        (* d 2))]
+    [key : i64 (* d 2)]
+    (when sh? (+= key 1))
     (unless
       (and
         (csym.compiler-symbols-handle-found? h)
@@ -110302,12 +110306,8 @@
               i
               (ast.ast-variant-def-fallback))
               [(Def _ ps _)
-                (let
-                  [qs
-                    (if res?
-                      (tc-resolve-type-list ow ps)
-                      ps)]
-                  (ast.ast-type-list-append-from out (& qs) 0))]))
+                (when res? (set! ps (tc-resolve-type-list ow ps)))
+                (ast.ast-type-list-append-from out (& ps) 0)]))
           d]
         [_ -2]))))
 
@@ -110338,28 +110338,25 @@
           (when
             (>= fn 0)
             (let
-              [hd
-                (if a.ex?
-                  (tc-arena-store-query-head! cx ev at)
-                  -2)]
-              [c (TcArenaStoreCall hd fn a.call.exempt a.call.primary)]
-              [r? (tc-types-reach-writable-storage? tc ps -1 false true Nil)]
-              (tc-arena-store-record! cx c k a.cl a.idx r?))))]
+              [hd : i64 -2]
+              (when a.ex? (set! hd (tc-arena-store-query-head! cx ev at)))
+              (let
+                [c (TcArenaStoreCall hd fn a.call.exempt a.call.primary)]
+                [r? (tc-types-reach-writable-storage? tc ps -1 false true Nil)]
+                (tc-arena-store-record! cx c k a.cl a.idx r?)))))]
+      [(Slice in) (tc-fnarg-walk! cx tc ev na at (& (ast.ty-node-get in)) sn)]
       [(or (Ref _ in) (MutRef _ in) (Ptr in) (MutPtr in) (Box in) (Array in _)
-           (DynArray in) (Slice in))
+           (DynArray in))
         (let
           [sub : i64 -1]
           [it (ast.ty-node-get in)]
           (when
             a.ex?
-            (match (& rty)
-              [(Slice _) unit]
-              [_
-                (match (ast.ast-expr-unspan-with-segment-bases
-                  (tc-context-expr-bases cx)
-                  at)
-                  [(or (Borrow _ _ s) (PtrAddrOf s) (Box s)) (set! sub s)]
-                  [_ unit])]))
+            (match (ast.ast-expr-unspan-with-segment-bases
+              (tc-context-expr-bases cx)
+              at)
+              [(or (Borrow _ _ s) (PtrAddrOf s) (Box s)) (set! sub s)]
+              [_ unit]))
           (if (>= sub 0)
             (let
               [nx (tc-context-expr-get cx sub)]
@@ -110517,14 +110514,8 @@
               (and fnflow? (< callee indirect))
               (let
                 [sn : TcNameIdList Nil]
-                [a
-                  (TcArenaStoreArg
-                    call
-                    callee
-                    index
-                    indirect
-                    (>= region 0)
-                    true)]
+                [sc? (>= region 0)]
+                [a (TcArenaStoreArg call callee index indirect sc? true)]
                 (tc-fnarg-walk! ctx ctx env a at (& ty) (&mut sn))))])))))
 
 ;; The `index` of a kind 1 query for what the function value called may store
@@ -110684,9 +110675,8 @@
 (define (tc-ff-rd [f : (& f TcFnflow)] [d : i64] [i : i64]) : i64
   (let
     [v (arena_store_nodes.get-value-or (& f.facts) (tuple d i) -1)]
-    (if (>= v 0)
-      v
-      (arena_store_nodes.get-value-or (& f.facts) (tuple d -1) 0))))
+    (when (>= v 0) (return v))
+    (arena_store_nodes.get-value-or (& f.facts) (tuple d -1) 0)))
 
 (define (tc-ff-n! [w : (&mut w TcFnWalk)] [m : i64] [fl : i64]) : unit
   (when (or (= m 0) (= fl 0)) (return unit))
@@ -110700,16 +110690,15 @@
 (define (tc-ff-ret! [f : (& f TcFnflow)] [w : (&mut w TcFnWalk)] [cl : i64]) : i64
   (when (or (= f.external 0) (< cl 0)) (return 0))
   (when (= cl f.graph.indirect) (return f.external))
-  (unless f.propagating (effect_words.push-ref! (&mut w.reads) cl))
   (let
-    [e
-      (if f.propagating
-        (array-ref f.ext cl)
-        0)]
-    (when f.propagating (tc-ff-n! w f.external (bit-and e 3)))
-    (if (!= (bit-and (bit-or e (tc-ff-rd f cl -1)) 8) 0)
-      f.external
-      0)))
+    [e : i64 0]
+    (if f.propagating
+      (begin
+        (set! e (array-ref f.ext cl))
+        (tc-ff-n! w f.external (bit-and e 3)))
+      (effect_words.push-ref! (&mut w.reads) cl))
+    (when (!= (bit-and (bit-or e (tc-ff-rd f cl -1)) 8) 0) (return f.external))
+    0))
 
 (define (tc-ff-p!
   [f : (& f TcFnflow)]
@@ -110725,9 +110714,8 @@
       (effect_words.push-ref! (&mut w.reads) cl)
       (set! eff (tc-ff-rd f cl i)))
     (tc-ff-n! w m (bit-and eff (bit-not 8)))
-    (if (!= (bit-and eff 12) 0)
-      m
-      0)))
+    (when (!= (bit-and eff 12) 0) (return m))
+    0))
 
 (define (tc-ff-inv!
   [f : (& f TcFnflow)]
@@ -111418,9 +111406,9 @@
                         (let
                           [fl : i64 val]
                           (for [s (iterator.range 0 n)]
-                            (let
-                              [v (array-ref ids s)]
-                              (set! fl (bit-or fl (tc-ff-rd f v i)))))
+                            (set!
+                              fl
+                              (bit-or fl (tc-ff-rd f (array-ref ids s) i))))
                           (when (tc-ff-set! f nx i fl) (set! ch true))))
                       (when ch (tc-ff-ch! f nx))))))]
             [(Extern _ _ (Function) _ sig)
@@ -111428,15 +111416,6 @@
                 f.propagating
                 (let
                   [def : i64 15]
-                  (when
-                    (!= f.external 0)
-                    (match (tc-type-strip-region-ref
-                      (& (tc-resolve-type-ref ow sig)))
-                      [(Func _ ret)
-                        (when
-                          (tc-fnflow-value? ow (& (ast.ty-node-get ret)))
-                          (set! (array-ref f.ext nx) 8))]
-                      [_ unit]))
                   (tc-with-tli-facts
                     [facts ow]
                     unit
@@ -111458,6 +111437,28 @@
                               (when (tc-ff-set! f nx i 15) unit)))
                           (for [i (iterator.range 0 (array-length ex))]
                             (when (tc-ff-set! f nx (array-ref ex i) 15) unit))))))
+                  (match (tc-type-strip-region-ref
+                    (& (tc-resolve-type-ref ow sig)))
+                    [(Func ps ret)
+                      (when
+                        (and
+                          (!= f.external 0)
+                          (tc-fnflow-value? ow (& (ast.ty-node-get ret))))
+                        (set! (array-ref f.ext nx) 8))
+                      (when
+                        (= def 13)
+                        (for [i (iterator.range 0 (ast.ty-node-list-len ps))]
+                          (let
+                            [pt (ast.ty-node-get (ast.ty-node-list-get ps i))]
+                            (when
+                              (and
+                                (= (tc-ff-rd f nx i) 0)
+                                (not (tc-fnflow-value? ow (& pt))))
+                              (arena_store_nodes.insert-ref!
+                                (&mut f.facts)
+                                (tuple nx i)
+                                0)))))]
+                    [_ unit])
                   (let
                     [k : (Tuple i64 i64) (tuple nx -1)]
                     (arena_store_nodes.insert-ref! (&mut f.facts) k def)))

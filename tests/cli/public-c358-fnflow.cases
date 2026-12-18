@@ -1181,6 +1181,38 @@ file r1-dispatch-extern-wrap/main.tl
 (defdispatch run-any (scalar L.run) (avx2 L.run))
 (define (main) : i64 (run-any (L.Wrap keep)) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
 end-file
+file r1-or-pattern-scalar-copy/lib.tl
+(import stdlib.string as ls)
+(defstruct Slot (f (-> i64 unit)))
+(define (noop1 [x : i64]) : unit unit)
+(define slot : Slot (Slot noop1))
+(define (unrelated) : unit (with-arena z (slot.f 1)))
+(defenum Prep (NoPrep) (Custom (-> unit)))
+(defenum Input (Source String) (Prepared String Prep))
+(defstruct Req (input Input))
+(define (copy-path [req : Req]) : String
+  (match (& req.input)
+    [(or (Source p) (Prepared p _)) (ls.copy p)]))
+end-file
+file r1-or-pattern-scalar-copy/main.tl
+(define (main) : i64
+  (let [s (L.copy-path (L.Req (L.Input.Prepared (string.copy "ok") (L.Prep.Custom keep))))]
+    (keep)
+    (let [x (string.append "XXXX" "YYYYY")]
+      (if (and (string.eq (& s) "ok") (string.eq (& kk.text) "safe-text")) 3 99))))
+end-file
+file r1-or-pattern-fn-arena/lib.tl
+(defenum FnInput (FnA (-> unit)) (FnB (-> unit) i64))
+(defstruct FnReq (input FnInput))
+(define (run-fn [req : FnReq]) : unit
+  (match (& req.input)
+    [(or (FnA f) (FnB f _)) (with-arena z (f))]))
+end-file
+file r1-or-pattern-fn-arena/main.tl
+(define (main) : i64
+  (L.run-fn (L.FnReq (L.FnInput.FnB keep 1)))
+  (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
 
 step direct
 sh sh "{{dir}}/mk.sh" "{{dir}}" direct
@@ -2700,5 +2732,28 @@ exit 1
 stderr contains error[E0205]
 step r1-dispatch-extern-wrap-one
 run build "{{dir}}/r1-dispatch-extern-wrap/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step r1-or-pattern-scalar-copy
+sh sh "{{dir}}/mk.sh" "{{dir}}" r1-or-pattern-scalar-copy
+run run --manifest-path "{{dir}}/r1-or-pattern-scalar-copy/app/typelisp.pkg" --target {{host-target}}
+exit 3
+step r1-or-pattern-scalar-copy-src
+run run --manifest-path "{{dir}}/r1-or-pattern-scalar-copy/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 3
+step r1-or-pattern-scalar-copy-one
+run run "{{dir}}/r1-or-pattern-scalar-copy/one.tl" --target {{host-target}}
+exit 3
+step r1-or-pattern-fn-arena
+sh sh "{{dir}}/mk.sh" "{{dir}}" r1-or-pattern-fn-arena
+run build --manifest-path "{{dir}}/r1-or-pattern-fn-arena/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step r1-or-pattern-fn-arena-src
+run build --manifest-path "{{dir}}/r1-or-pattern-fn-arena/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step r1-or-pattern-fn-arena-one
+run build "{{dir}}/r1-or-pattern-fn-arena/one.tl" --target {{host-target}}
 exit 1
 stderr contains error[E0205]

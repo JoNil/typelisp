@@ -1897,3 +1897,39 @@
           0
           "tc-call-flow invalidates on generation mismatch")))
     (tc.tc-job-state-retire-owned-storage! js)))
+
+(test
+  tli-fnflow-or-pattern-and-extern-scalar
+  (let
+    [row : tli.TliModuleRecord
+      (extract-fixture-module-flags
+        "(module fixture)
+(import stdlib.arena)
+(import stdlib.string)
+(defstruct Slot (f (-> unit)))
+(define (noop) : unit unit)
+(define slot : Slot (Slot noop))
+(define (unrelated) : unit (with-arena z (slot.f)))
+(defenum Prep (NoPrep) (Custom (-> unit)))
+(defenum Input (Source String) (Prepared String Prep))
+(defstruct Req (input Input))
+(define (copy-path [req : Req]) : String
+  (match (& req.input)
+    [(or (Source p) (Prepared p _)) (string.copy p)]))
+(defenum FnInput (FnA (-> unit)) (FnB (-> unit) i64))
+(defstruct FnReq (input FnInput))
+(define (run-fn [req : FnReq]) : unit
+  (match (& req.input)
+    [(or (FnA f) (FnB f _)) (with-arena z (f))]))
+"
+        0)]
+    [copy-row (extract-fixture-fn (& row) "copy-path")]
+    [run-row (extract-fixture-fn (& row) "run-fn")]
+    (test.assert-i64-eq
+      copy-row.summary.arena-arg-store-mask
+      0
+      "or-pattern scalar payload copied via string.copy stays 0")
+    (test.assert-i64-eq
+      run-row.summary.arena-arg-store-mask
+      1
+      "or-pattern callback payload called under arena sets bit 0")))
