@@ -38,6 +38,10 @@
   `(unsafe
     (__tl_make-array-uninit i64 ,count)))
 
+(defmacro (compiler-reg-array-uninit [T : type] [n : Expr]) : Expr
+  `(unsafe
+    (__tl_make-array-uninit ,T ,n)))
+
 ;; Physical-register IDs and interned block-label IDs are deliberately carried
 ;; by distinct dense wrappers. Both use a contiguous live prefix, but keeping
 ;; separate types prevents an i64 from one identity domain from reaching an API
@@ -39578,7 +39582,8 @@
           (if stack-only?
             (__tl_make-array i64 0)
             (let
-              [merged : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+              [merged : (__tl_dyn-array i64)
+                (compiler-reg-make-i64-uninit vars)]
               (for [i (iterator.range 0 vars)]
                 (set!
                   (array-ref merged i)
@@ -39589,7 +39594,7 @@
                       (- 0 1)))))
               merged))]
         [sorted : (__tl_dyn-array CompilerRegInterval)
-          (__tl_make-array
+          (compiler-reg-array-uninit
             CompilerRegInterval
             (compiler-reg-interval-seq-count intervals))]
         [sorted-count : i64

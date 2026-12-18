@@ -19,6 +19,10 @@
 (import compiler_owned_view as owned_view)
 (import (hashmap.hashmap i64 i64) as ir_i64_i64_map)
 
+(defmacro (ir-uninit [T : type] [n : Expr]) : Expr
+  `(unsafe
+    (__tl_make-array-uninit ,T ,n)))
+
 (defstruct CompilerDebugFormalTypes
   (items (__tl_dyn-array i64)))
 
@@ -5229,11 +5233,55 @@
   (c-abi? bool)
   (storage CompilerIrReturnStorage))
 
+(defstruct CompilerIrLane
+  (ids ir_i64_i64_map.Map)
+  (intern-slots (__tl_dyn-array i32))
+  (ir-slots (__tl_dyn-array i32)))
+
+(define (ir-lane-empty) : CompilerIrLane
+  (CompilerIrLane
+    (ir_i64_i64_map.with-capacity 1)
+    (__tl_make-array i32 0)
+    (__tl_make-array i32 0)))
+
+(define (ir-lane-put! [s : (&mut s (__tl_dyn-array i32))] [i : i64] [v : i32]) : unit
+  (when
+    (>= i (array-length s))
+    (let
+      [c : i64 (ir_i64_i64_map.round-capacity (+ i 1))]
+      [b : (__tl_dyn-array i32) (__tl_make-array i32 c)]
+      (for [k (iterator.range 0 (array-length s))]
+        (set! (array-ref b k) (array-ref s k)))
+      (set! (deref s) b)))
+  (set! (array-ref s i) v))
+
+(define (ir-lane-find [lane : (& lane CompilerIrLane)] [name : i64]) : i64
+  (let
+    [rel : i64 (- name (compiler-ir-symbol-base))]
+    (cond
+      [(< (cast name : u64) (cast (array-length lane.intern-slots) : u64))
+        (- (cast (array-ref lane.intern-slots name) : i64) 2)]
+      [(< (cast rel : u64) (cast (array-length lane.ir-slots) : u64))
+        (- (cast (array-ref lane.ir-slots rel) : i64) 2)]
+      [else (ir_i64_i64_map.get-value-or (& lane.ids) name -2)])))
+
+(define (ir-lane-set! [l : (&mut l CompilerIrLane)] [name : i64] [value : i64]) : unit
+  (let
+    [rel : i64 (- name (compiler-ir-symbol-base))]
+    [width : i64 (ci.intern-compiler-identity-domain-width)]
+    [v : i32 (cast (+ value 2) : i32)]
+    (cond
+      [(< (cast name : u64) (cast (ci.intern-capacity) : u64))
+        (ir-lane-put! (&mut l.intern-slots) name v)]
+      [(< (cast rel : u64) (cast width : u64))
+        (ir-lane-put! (&mut l.ir-slots) rel v)]
+      [else (ir_i64_i64_map.insert-ref! (&mut l.ids) name value)])))
+
 ;; A catalog belongs to the program revision from which it was built. These
 ;; are declarations, never cached call-site proofs: operands and storage are
 ;; checked again against the current function when a declaration is consumed.
 (defstruct CompilerIrReturnStorageIndex
-  (names ir_i64_i64_map.Map)
+  (names CompilerIrLane)
   (declarations (__tl_dyn-array CompilerIrReturnStorageDeclaration))
   (len i64)
   (type-count i64)
@@ -5241,7 +5289,7 @@
 
 (define (compiler-ir-return-storage-index-empty) : CompilerIrReturnStorageIndex
   (CompilerIrReturnStorageIndex
-    (ir_i64_i64_map.with-capacity 1)
+    (ir-lane-empty)
     (__tl_make-array CompilerIrReturnStorageDeclaration 0)
     0
     -1
@@ -5612,28 +5660,28 @@
   (let
     [name : i64 declaration.name]
     [position : i64 index.len]
-    (match (ir_i64_i64_map.get (& index.names) name)
-      [(ir_i64_i64_map.LookupFound at)
-        (unless
-          (and
-            (>= at 0)
-            (< at index.len)
-            declaration.c-abi?
-            (compiler-ir-return-storage-declaration-equal?
-              bases
-              (& (array-ref index.declarations at))
-              (& declaration)))
-          (begin
-            (ir_i64_i64_map.insert-ref! (&mut index.names) name -1)
-            (set!
-              index.problem
-              (str_cat.str-cat
-                "conflicting return-storage declarations of @"
-                (compiler-ir-symbol-text name)))))]
-      [(ir_i64_i64_map.LookupMissing)
-        (ir_i64_i64_map.insert-ref! (&mut index.names) name position)
+    [at : i64 (ir-lane-find (& index.names) name)]
+    (if (!= at -2)
+      (unless
+        (and
+          (>= at 0)
+          (< at index.len)
+          declaration.c-abi?
+          (compiler-ir-return-storage-declaration-equal?
+            bases
+            (& (array-ref index.declarations at))
+            (& declaration)))
+        (begin
+          (ir-lane-set! (&mut index.names) name -1)
+          (set!
+            index.problem
+            (str_cat.str-cat
+              "conflicting return-storage declarations of @"
+              (compiler-ir-symbol-text name)))))
+      (begin
+        (ir-lane-set! (&mut index.names) name position)
         (set! (array-ref index.declarations position) declaration)
-        (set! index.len (+ position 1))])))
+        (set! index.len (+ position 1))))))
 
 (define (compiler-ir-return-storage-abi-equal?
   [bases : i64]
@@ -5779,7 +5827,7 @@
   (let
     [index : CompilerIrReturnStorageIndex
       (CompilerIrReturnStorageIndex
-        (ir_i64_i64_map.with-capacity (+ functions.len externs.len))
+        (ir-lane-empty)
         (__tl_make-array
           CompilerIrReturnStorageDeclaration
           (+ functions.len externs.len))
@@ -5934,8 +5982,8 @@
     [bases : i64 (ast.ast-node-pool-context-type-segment-bases pools)]
     [out : CompilerIrReturnStorageIndex
       (CompilerIrReturnStorageIndex
-        (ir_i64_i64_map.with-capacity source.len)
-        (__tl_make-array CompilerIrReturnStorageDeclaration source.len)
+        (ir-lane-empty)
+        (ir-uninit CompilerIrReturnStorageDeclaration source.len)
         0
         source.type-count
         (string.copy source.problem))]
@@ -6097,37 +6145,35 @@
       (let
         [claim (& (array-ref claims.declarations i))]
         [permission : CompilerIrReturnStorage (CompilerIrReturnStorage.None)]
-        (match (ir_i64_i64_map.get canonical.names claim.name)
-          [(ir_i64_i64_map.LookupFound at)
+        [at : i64 (ir-lane-find (& canonical.names) claim.name)]
+        (when
+          (and (>= at 0) (< at canonical.len))
+          (let
+            [original : CompilerIrReturnStorageDeclaration
+              (compiler-ir-array-shared-view canonical.declarations at)]
             (when
-              (and (>= at 0) (< at canonical.len))
-              (let
-                [original : CompilerIrReturnStorageDeclaration
-                  (compiler-ir-array-shared-view canonical.declarations at)]
-                (when
-                  (and
-                    (= original.c-abi? claim.c-abi?)
-                    (ast.ast-type-eq-with-seg-bases?
-                      bases
-                      original.signature
-                      (deref (& claim.signature))))
-                  (match original.storage
-                    [(CompilerIrReturnStorage.Some expected)
-                      (match (& claim.storage)
-                        [(CompilerIrReturnStorage.Some actual)
-                          (if (compiler-ir-return-storage-abi-equal?
-                            bases
-                            (& (deref expected))
-                            actual)
-                            (set!
-                              permission
-                              (CompilerIrReturnStorage.Some expected))
-                            (set!
-                              claims.problem
-                              "return-storage ABI differs from canonical lowering evidence"))]
-                        [(CompilerIrReturnStorage.None) unit])]
-                    [(CompilerIrReturnStorage.None) unit]))))]
-          [_ unit])
+              (and
+                (= original.c-abi? claim.c-abi?)
+                (ast.ast-type-eq-with-seg-bases?
+                  bases
+                  original.signature
+                  (deref (& claim.signature))))
+              (match original.storage
+                [(CompilerIrReturnStorage.Some expected)
+                  (match (& claim.storage)
+                    [(CompilerIrReturnStorage.Some actual)
+                      (if (compiler-ir-return-storage-abi-equal?
+                        bases
+                        (& (deref expected))
+                        actual)
+                        (set!
+                          permission
+                          (CompilerIrReturnStorage.Some expected))
+                        (set!
+                          claims.problem
+                          "return-storage ABI differs from canonical lowering evidence"))]
+                    [(CompilerIrReturnStorage.None) unit])]
+                [(CompilerIrReturnStorage.None) unit]))))
         (set! (array-ref claims.declarations i).storage permission)
         (set! i (+ i 1))))
     claims))
@@ -6200,7 +6246,7 @@
 ;; object.
 (defenum CompilerIrGlobalTypes
   (Empty)
-  (Dense ir_i64_i64_map.Map (__tl_dyn-array ast.AstType)))
+  (Dense CompilerIrLane (__tl_dyn-array ast.AstType)))
 
 (define (compiler-ir-global-types-build
   [globals : (& CompilerIrGlobalSeq)]
@@ -6210,28 +6256,20 @@
     (if (= count 0)
       Empty
       (let
-        [ids : ir_i64_i64_map.Map
-          (ir_i64_i64_map.with-capacity (+ (* count 2) 16))]
-        [types : (__tl_dyn-array ast.AstType)
-          (__tl_make-array ast.AstType count)]
+        [ids : CompilerIrLane (ir-lane-empty)]
+        [types : (__tl_dyn-array ast.AstType) (ir-uninit ast.AstType count)]
         (for [index (iterator.range 0 externs.len)]
           (match (compiler-ir-extern-seq-borrow externs index)
             [(Extern name _ _ ty _ _ _ _ _ _ _ _)
               (set! (array-ref types index) ty)
-              (ir_i64_i64_map.insert-ref!
-                (&mut ids)
-                (compiler-ir-symbol-id name)
-                index)]))
+              (ir-lane-set! (&mut ids) (compiler-ir-symbol-id name) index)]))
         (for [index (iterator.range 0 globals.len)]
           (match (compiler-ir-global-seq-borrow globals index)
             [(Global name ty _ _)
               (let
                 [slot : i64 (+ externs.len index)]
                 (set! (array-ref types slot) ty)
-                (ir_i64_i64_map.insert-ref!
-                  (&mut ids)
-                  (compiler-ir-symbol-id name)
-                  slot))]))
+                (ir-lane-set! (&mut ids) (compiler-ir-symbol-id name) slot))]))
         (Dense ids types)))))
 
 ;; The declared type of a global, or No for a name the program does not declare.
@@ -6241,9 +6279,11 @@
   (match (& index.global-types)
     [(Empty) (No)]
     [(Dense ids items)
-      (match (ir_i64_i64_map.get ids (compiler-ir-symbol-id name))
-        [(LookupFound index) (Some (array-ref items index))]
-        [(LookupMissing) (No)])]))
+      (let
+        [index : i64 (ir-lane-find ids (compiler-ir-symbol-id name))]
+        (if (>= index 0)
+          (Some (array-ref items index))
+          (No)))]))
 
 (defenum CompilerIrRepresentationKind
   (KnownOneWord)
@@ -6447,7 +6487,7 @@
     [rest-len : i64 (cast rest.len : i64)]
     [count : i64 (+ rest-len 1)]
     [slots : (__tl_dyn-array CompilerIrPhiInput)
-      (__tl_make-array CompilerIrPhiInput count)]
+      (ir-uninit CompilerIrPhiInput count)]
     (set! (array-ref slots 0) (CompilerIrPhiInput value label))
     (for [index (iterator.range 0 rest-len)]
       (set!
@@ -6483,7 +6523,7 @@
       (compiler-ir-phi-input-seq-empty)
       (let
         [slots : (__tl_dyn-array CompilerIrPhiInput)
-          (__tl_make-array CompilerIrPhiInput count)]
+          (ir-uninit CompilerIrPhiInput count)]
         (for [index (iterator.range 0 count)]
           (let
             [input (compiler-ir-phi-input-seq-ref inputs index)]
@@ -7146,8 +7186,7 @@
   [rest : CompilerIrParamSeq]) : CompilerIrParamSeq
   (let
     [count : i64 (+ 1 rest.len)]
-    [slots : (__tl_dyn-array CompilerIrParam)
-      (__tl_make-array CompilerIrParam count)]
+    [slots : (__tl_dyn-array CompilerIrParam) (ir-uninit CompilerIrParam count)]
     (set! (array-ref slots 0) param)
     (for [index (iterator.range 0 rest.len)]
       (set!
@@ -7160,8 +7199,7 @@
   [param : CompilerIrParam]) : CompilerIrParamSeq
   (let
     [count : i64 (+ params.len 1)]
-    [slots : (__tl_dyn-array CompilerIrParam)
-      (__tl_make-array CompilerIrParam count)]
+    [slots : (__tl_dyn-array CompilerIrParam) (ir-uninit CompilerIrParam count)]
     (for [index (iterator.range 0 params.len)]
       (set!
         (array-ref slots index)
@@ -7712,7 +7750,7 @@
   (let
     [count : i64 seq.len]
     [dst : (__tl_dyn-array CompilerIrSpmdCallArg)
-      (__tl_make-array CompilerIrSpmdCallArg count)]
+      (ir-uninit CompilerIrSpmdCallArg count)]
     (compiler-ir-clone-spmd-call-arg-seq-fill
       pools
       (& seq.slots)
@@ -7940,8 +7978,7 @@
   [instrs : (& CompilerIrInstrSeq)]) : CompilerIrInstrSeq
   (let
     [count : i64 instrs.len]
-    [dst : (__tl_dyn-array CompilerIrInstr)
-      (__tl_make-array CompilerIrInstr count)]
+    [dst : (__tl_dyn-array CompilerIrInstr) (ir-uninit CompilerIrInstr count)]
     (compiler-ir-clone-instr-seq-fill pools (& instrs.slots) (&mut dst) 0 count)
     (CompilerIrInstrSeq dst count)))
 
@@ -8009,7 +8046,7 @@
   [functions : (& CompilerIrFunctionSeq)]) : CompilerIrFunctionSeq
   (let
     [slots : (__tl_dyn-array CompilerIrFunction)
-      (__tl_make-array CompilerIrFunction functions.len)]
+      (ir-uninit CompilerIrFunction functions.len)]
     (for [index (iterator.range 0 functions.len)]
       (set!
         (array-ref slots index)
@@ -8032,7 +8069,7 @@
   [globals : (& CompilerIrGlobalSeq)]) : CompilerIrGlobalSeq
   (let
     [slots : (__tl_dyn-array CompilerIrGlobal)
-      (__tl_make-array CompilerIrGlobal globals.len)]
+      (ir-uninit CompilerIrGlobal globals.len)]
     (for [index (iterator.range 0 globals.len)]
       (set!
         (array-ref slots index)
@@ -8077,7 +8114,7 @@
   [externs : (& CompilerIrExternSeq)]) : CompilerIrExternSeq
   (let
     [slots : (__tl_dyn-array CompilerIrExtern)
-      (__tl_make-array CompilerIrExtern externs.len)]
+      (ir-uninit CompilerIrExtern externs.len)]
     (for [index (iterator.range 0 externs.len)]
       (set!
         (array-ref slots index)
@@ -8666,13 +8703,15 @@
   (let
     [declarations : (__tl_dyn-array CompilerIrReturnStorageDeclaration)
       (__tl_make-array CompilerIrReturnStorageDeclaration index.len)]
+    [names : CompilerIrLane (ir-lane-empty)]
     (for [i (iterator.range 0 index.len)]
       (set!
         (array-ref declarations i)
         (clone-compiler-ir-return-storage-declaration
-          (& (array-ref index.declarations i)))))
+          (& (array-ref index.declarations i))))
+      (ir-lane-set! (&mut names) (array-ref declarations i).name i))
     (CompilerIrReturnStorageIndex
-      (ir_i64_i64_map.clone-map (& index.names))
+      names
       declarations
       index.len
       index.type-count
