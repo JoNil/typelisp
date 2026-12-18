@@ -309,9 +309,8 @@
   (distance i64))
 
 ;; The cheapest known way to code the bytes before one source position: its
-;; bits, its last token, and the repeat distances after that token.
+;; last token and repeat distances (its bit cost lives in a parallel `u32` array).
 (defstruct CompilerLzssNode
-  (cost u32)
   (symbol u16)
   (length u16)
   (distance u32)
@@ -1384,17 +1383,17 @@
       length
       15)))
 
-;; Bits of a match's length and distance: row 0 for repeat distances, then one
-;; row per distance symbol up to `max-distance`, each indexed by length.
+;; Bits of a match's length and distance (max 15+5+15+22 = 57 <= 255): row 0
+;; for repeat distances, then one row per distance symbol up to `max-distance`.
 (define (compiler-lzss-match-prices
   [model : (& model CompilerLzssModel)]
-  [max-distance : i64]) : (__tl_dyn-array i64)
+  [max-distance : i64]) : (__tl_dyn-array u8)
   (let
     [stride : i64 (compiler-lzss-price-stride)]
     [slots : i64 (+ (compiler-lzss-distance-slot max-distance) 1)]
-    [prices : (__tl_dyn-array i64)
+    [prices : (__tl_dyn-array u8)
       (unsafe
-        (__tl_make-array-uninit i64 (* (+ slots 1) stride)))]
+        (__tl_make-array-uninit u8 (* (+ slots 1) stride)))]
     [length : i64 (compiler-lzss-min-match)]
     (while (< length stride)
       (let
@@ -1409,28 +1408,31 @@
           (+
             (compiler-lzss-symbol-price model model.length-start slot)
             (compiler-lzss-length-extra slot))]
-        (set! (array-ref prices length) price)
+        (set! (array-ref prices length) (cast price : u8))
         (for [dslot (iterator.range 0 slots)]
           (set!
             (array-ref prices (+ (* (+ dslot 1) stride) length))
-            (+
-              price
-              (compiler-lzss-symbol-price model bucket dslot)
-              (compiler-lzss-distance-extra dslot)))))
+            (cast
+              (+
+                price
+                (compiler-lzss-symbol-price model bucket dslot)
+                (compiler-lzss-distance-extra dslot))
+              : u8))))
       (+= length 1))
     prices))
 
 ;; --- tokenizer ---------------------------------------------------------------
 (define (compiler-lzss-offer!
   [node : (MutPtr CompilerLzssNode)]
+  [cost-ptr : (MutPtr u32)]
   [cost : i64]
   [symbol : i64]
   [length : i64]
   [distance : i64]) : unit
   (unsafe
     (when
-      (< cost (cast (deref node).cost : i64))
-      (set! (deref node).cost (cast cost : u32))
+      (< cost (cast (ptr-read cost-ptr) : i64))
+      (ptr-write! cost-ptr (cast cost : u32))
       (set! (deref node).symbol (cast symbol : u16))
       (set! (deref node).length (cast length : u16))
       (set! (deref node).distance (cast distance : u32)))))
@@ -1441,7 +1443,8 @@
 (define (compiler-lzss-offer-match!
   [data : (Ptr u8)]
   [node : (MutPtr CompilerLzssNode)]
-  [prices : (Ptr i64)]
+  [cost-ptr : (MutPtr u32)]
+  [prices : (Ptr u8)]
   [index : i64]
   [candidate : i64]
   [avail : i64]
@@ -1454,7 +1457,7 @@
       best
       (let
         [distance : i64 (- index candidate)]
-        [row : (Ptr i64)
+        [row : (Ptr u8)
           (unsafe
             (ptr-offset
               prices
@@ -1471,7 +1474,8 @@
           (unsafe
             (compiler-lzss-offer!
               (ptr-offset node reach)
-              (+ cost (ptr-read (ptr-offset row reach)))
+              (ptr-offset cost-ptr reach)
+              (+ cost (cast (ptr-read (ptr-offset row reach)) : i64))
               symbol
               reach
               distance))
@@ -1485,15 +1489,16 @@
   [source-len : i64]
   [heads : (MutPtr u32)]
   [previous : (MutPtr u32)]
-  [prices : (Ptr i64)]
+  [prices : (Ptr u8)]
   [node : (MutPtr CompilerLzssNode)]
+  [cost-ptr : (MutPtr u32)]
   [index : i64]
   [model : (& model CompilerLzssModel)]) : i64
   (let
     [cost : i64
       (cast
         (unsafe
-          (deref node).cost)
+          (ptr-read cost-ptr))
         : i64)]
     [symbol : i64
       (cast
@@ -1565,6 +1570,7 @@
       (set! (deref node).reps reps)
       (compiler-lzss-offer!
         (ptr-offset node 1)
+        (ptr-offset cost-ptr 1)
         (+ cost (compiler-lzss-symbol-price model main byte))
         byte
         1
@@ -1589,6 +1595,7 @@
         (unsafe
           (compiler-lzss-offer!
             (ptr-offset node 1)
+            (ptr-offset cost-ptr 1)
             (+
               cost
               (compiler-lzss-symbol-price model main (compiler-lzss-shortrep)))
@@ -1614,6 +1621,7 @@
               (compiler-lzss-offer-match!
                 data
                 node
+                cost-ptr
                 prices
                 index
                 candidate
@@ -1631,6 +1639,7 @@
           (compiler-lzss-offer-match!
             data
             node
+            cost-ptr
             prices
             index
             (- link 1)
@@ -1677,7 +1686,7 @@
         (string-data source))]
     [cap : i64 (- source-len 7)]
     [span : i64 (- source-len history)]
-    [price-array : (__tl_dyn-array i64)
+    [price-array : (__tl_dyn-array u8)
       (compiler-lzss-match-prices
         model
         (if (< source-len (compiler-lzss-window))
@@ -1686,16 +1695,22 @@
     [nodes : (__tl_dyn-array CompilerLzssNode)
       (unsafe
         (__tl_make-array-uninit CompilerLzssNode (+ span 1)))]
+    [costs : (__tl_dyn-array u32)
+      (unsafe
+        (__tl_make-array-uninit u32 (+ span 1)))]
     [heads : (MutPtr u32) (ptr-null : (MutPtr u32))]
     [previous : (MutPtr u32) (ptr-null : (MutPtr u32))]
     [u : (MutPtr i64) (ptr-null : (MutPtr i64))]
     [u2 : (MutPtr i32) (ptr-null : (MutPtr i32))]
-    [prices : (Ptr i64)
+    [prices : (Ptr u8)
       (unsafe
-        (ptr-cast (__tl_array-data price-array) : (Ptr i64)))]
+        (ptr-cast (__tl_array-data price-array) : (Ptr u8)))]
     [node : (MutPtr CompilerLzssNode)
       (unsafe
         (__tl_array-data nodes))]
+    [cost-ptr : (MutPtr u32)
+      (unsafe
+        (__tl_array-data costs))]
     [index : i64 history]
     [count : i64 0]
     [from : i64 0]
@@ -1724,12 +1739,16 @@
             (set! heads (__tl_array-data (__tl_make-array u32 196608)))
             (set! previous (__tl_array-data pa)))]))
     (compiler-lzss-insert! data cap heads previous from history true u u2)
-    (set! (array-ref nodes 0).cost (cast 0 : u32))
+    (unsafe
+      (rt.mem-fill8
+        (ptr-cast cost-ptr : (MutPtr u8))
+        (shr (+ span 1) 1)
+        (cast -1 : u64))
+      (ptr-write! (ptr-offset cost-ptr span) (cast 4294967295 : u32)))
+    (set! (array-ref costs 0) (cast 0 : u32))
     (set! (array-ref nodes 0).symbol (cast 0 : u16))
     (set! (array-ref nodes 0).length (cast 0 : u16))
     (set! (array-ref nodes 0).reps (array 1 1 1 1))
-    (for [target (iterator.range 1 (array-length nodes))]
-      (set! (array-ref nodes target).cost (cast 4294967295 : u32)))
     (while (< index source-len)
       (let
         [best : i64
@@ -1740,6 +1759,7 @@
             previous
             prices
             node
+            cost-ptr
             index
             model)]
         [start : i64 index]
@@ -1748,12 +1768,14 @@
         (+= index best)
         (unsafe
           (set! node (ptr-offset node best))
-          (set! cost (cast (deref node).cost : i64))
+          (set! cost-ptr (ptr-offset cost-ptr best))
+          (set! cost (cast (ptr-read cost-ptr) : i64))
           (while (and
             (< index source-len)
-            (<= (cast (deref (ptr-offset node 1)).cost : i64) (+ cost 2)))
+            (<= (cast (ptr-read (ptr-offset cost-ptr 1)) : i64) (+ cost 2)))
             (set! node (ptr-offset node 1))
-            (set! cost (cast (deref node).cost : i64))
+            (set! cost-ptr (ptr-offset cost-ptr 1))
+            (set! cost (cast (ptr-read cost-ptr) : i64))
             (+= index 1)))
         (compiler-lzss-insert! data cap heads previous start index false u u2)))
     (unless
