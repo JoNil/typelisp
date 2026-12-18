@@ -2629,7 +2629,9 @@
         name
         (ast.ast-source-span 3 1 3 6))]
     [value : i64
-      (ast.ast-node-pool-context-expr-push pools (Literal (Int 1 "1")))]
+      (ast.ast-node-pool-context-expr-push
+        pools
+        (Literal (ast.ast-lit-int-from-text 1 "1")))]
     [head : i64 (ast.ast-node-pool-context-expr-push pools (Var head-id))]
     [args : ast.AstExprList (ast.ast-expr-list-new)]
     (ast.ast-expr-list-push (&mut args) spanned)
@@ -2851,10 +2853,12 @@
     ;; call classification: a call in A, a literal at the same id in B
     [call-a : i64
       (owned-read-pool-node pools-a (Call 0 (ast.ast-expr-list-new)))]
-    [call-b : i64 (owned-read-pool-node pools-b (Literal (Int 1 "1")))]
+    [call-b : i64
+      (owned-read-pool-node pools-b (Literal (ast.ast-lit-int-from-text 1 "1")))]
     ;; CTFE predicate: a type literal in A, a plain literal in B
     [type-a : i64 (owned-read-pool-node pools-a (TypeLiteral 0))]
-    [type-b : i64 (owned-read-pool-node pools-b (Literal (Int 2 "2")))]
+    [type-b : i64
+      (owned-read-pool-node pools-b (Literal (ast.ast-lit-int-from-text 2 "2")))]
     [spanned-call-a : i64
       (ast.ast-expr-source-view-with-pools pools-a call-a span)]
     [bases-a : i64 (ast.ast-node-pool-context-expr-segment-bases (& pools-a))]
@@ -2889,10 +2893,14 @@
     [pools : ast.AstNodePoolContext
       (ast.ast-node-pool-context-new-with-capacities 8 8)]
     [first : i64
-      (ast.ast-node-pool-context-expr-push pools (Literal (Int 7 "7")))]
+      (ast.ast-node-pool-context-expr-push
+        pools
+        (Literal (ast.ast-lit-int-from-text 7 "7")))]
     [decoy : i64 (ast.ast-node-pool-context-expr-push pools (TypeLiteral 0))]
     [second : i64
-      (ast.ast-node-pool-context-expr-push pools (Literal (Int 42 "42")))]
+      (ast.ast-node-pool-context-expr-push
+        pools
+        (Literal (ast.ast-lit-int-from-text 42 "42")))]
     [items : ast.AstExprList (ast.ast-expr-list-new)]
     [_ (ast.ast-expr-list-push (&mut items) first)]
     [_ (ast.ast-expr-list-push (&mut items) second)]
@@ -2916,7 +2924,7 @@
     (ast.ast-node-pool-context-expr-set!
       pools
       second
-      (& (Literal (Int 42 "42"))))
+      (& (Literal (ast.ast-lit-int-from-text 42 "42"))))
     (ast.ast-node-pool-context-expr-set! pools decoy (& (SpmdProgramIndex)))
     (test.assert-true
       (match (tc_core.tc-spmd-scan-body-no-nested-spmd
@@ -2925,7 +2933,10 @@
         [(Ok) true]
         [(Err _) false])
       "the SPMD scan skips the unrelated program-index at node 1")
-    (ast.ast-node-pool-context-expr-set! pools decoy (& (Literal (Int 0 "0"))))
+    (ast.ast-node-pool-context-expr-set!
+      pools
+      decoy
+      (& (Literal (ast.ast-lit-int-from-text 0 "0"))))
     (ast.ast-node-pool-context-expr-set! pools second (& (SpmdProgramIndex)))
     (test.assert-true
       (match (tc_core.tc-spmd-scan-body-no-nested-spmd
@@ -7678,9 +7689,12 @@
       (ast.ast-node-pool-context-new-with-capacities 8 8)]
     [pools-c : ast.AstNodePoolContext
       (ast.ast-node-pool-context-new-with-capacities 8 8)]
-    [root-a : i64 (tc-literal-pool-test-root pools-a (Int 17 "17") 7)]
-    [root-b : i64 (tc-literal-pool-test-root pools-b (Float "3.5") 41)]
-    [root-c : i64 (tc-literal-pool-test-root pools-c (Float "1e100") 83)]
+    [root-a : i64
+      (tc-literal-pool-test-root pools-a (ast.ast-lit-int-from-text 17 "17") 7)]
+    [root-b : i64
+      (tc-literal-pool-test-root pools-b (ast.ast-lit-float "3.5") 41)]
+    [root-c : i64
+      (tc-literal-pool-test-root pools-c (ast.ast-lit-float "1e100") 83)]
     [ctx-a : tc_core.TcContext (tc-literal-pool-test-context pools-a)]
     [ctx-b : tc_core.TcContext (tc-literal-pool-test-context pools-b)]
     [ctx-c : tc_core.TcContext (tc-literal-pool-test-context pools-c)]
@@ -8406,12 +8420,12 @@
           pools
           (if owner?
             (Literal (Bool true))
-            (Literal (Int 42 "42"))))]
+            (Literal (ast.ast-lit-int-from-text 42 "42"))))]
       [second : i64
         (ast.ast-node-pool-context-expr-push
           pools
           (if owner?
-            (Literal (Int 17 "17"))
+            (Literal (ast.ast-lit-int-from-text 17 "17"))
             (Literal (Bool true))))]
       [line : i64
         (if owner?
@@ -8530,7 +8544,11 @@
         ;; The decoy holds a view where the owner holds a non-view.
         (= (tc_core.tc-call-arg-fact-key ctx-a (& (MacroExpansion 6 0 0))) -1)
         (= (tc_core.tc-call-arg-fact-key ctx-a (& (MacroExpansion 1 0 0))) -1)
-        (= (tc_core.tc-call-arg-fact-key ctx-a (& (Literal (Int 17 "17")))) -1)
+        (=
+          (tc_core.tc-call-arg-fact-key
+            ctx-a
+            (& (Literal (ast.ast-lit-int-from-text 17 "17"))))
+          -1)
         ;; The decoy's own context selects the decoy's keys for the same ids.
         (= (tc_core.tc-call-arg-fact-key ctx-b (& (MacroExpansion 2 0 0))) 0)
         (= (tc_core.tc-call-arg-fact-key ctx-b (& (MacroExpansion 5 0 0))) 0)
@@ -13926,7 +13944,7 @@
             (tc_core.tc-macro-ctfe-state state-a))]
         [failed : ctfe_support.ResultCtfe
           (ctfe_support.compiler-ctfe-eval
-            (& (Literal (Float "not-a-float")))
+            (& (Literal (ast.ast-lit-float "not-a-float")))
             failed-env
             8)]
         (set!
@@ -14116,9 +14134,13 @@
     [pools-b : ast.AstNodePoolContext
       (ast.ast-node-pool-context-new-with-capacities 8 8)]
     [literal-a : i64
-      (ast.ast-node-pool-context-expr-push pools-a (Literal (Int 7 "7")))]
+      (ast.ast-node-pool-context-expr-push
+        pools-a
+        (Literal (ast.ast-lit-int-from-text 7 "7")))]
     [macro-a : i64
-      (ast.ast-node-pool-context-expr-push pools-a (Literal (Int 8 "8")))]
+      (ast.ast-node-pool-context-expr-push
+        pools-a
+        (Literal (ast.ast-lit-int-from-text 8 "8")))]
     [literal-b : i64
       (ast.ast-node-pool-context-expr-push
         pools-b
@@ -15923,7 +15945,7 @@
         (ast.AstExpr.Literal
           (if (or (= mode 0) (= mode 3))
             (ast.ast-lit-int 1)
-            (ast.AstLiteral.Float "1.25"))))]
+            (ast.ast-lit-float "1.25"))))]
     [left-id : i64
       (ast.ast-expr-source-view-with-pools
         pools
@@ -15936,7 +15958,7 @@
           (cond
             [(= mode 0) (ast.ast-lit-int 2)]
             [(= mode 3) (ast.AstLiteral.Bool true)]
-            [else (ast.AstLiteral.Float "2.5")])))]
+            [else (ast.ast-lit-float "2.5")])))]
     [read : i64
       (ast.ast-node-pool-context-expr-push pools (ast.AstExpr.Var name))]
     [right-id : i64
@@ -18046,7 +18068,7 @@
     [literal : i64
       (ast.ast-node-pool-context-expr-push
         pools
-        (ast.AstExpr.Literal (ast.AstLiteral.Int 1 "1")))]
+        (ast.AstExpr.Literal (ast.ast-lit-int-from-text 1 "1")))]
     ;; A sequence holding a runtime `quote` (a fresh syntax value since #8449
     ;; M5): the binary is represented whole, its place operand included.
     [unrepresented : i64
@@ -20534,7 +20556,7 @@
       [inner-id : i64
         (ast.ast-node-pool-context-expr-push
           pools
-          (ast.AstExpr.Literal (ast.AstLiteral.Int 42 "42")))]
+          (ast.AstExpr.Literal (ast.ast-lit-int-from-text 42 "42")))]
       [wrapper-id : i64
         (ast.ast-node-pool-context-expr-push
           pools
@@ -20851,7 +20873,7 @@
       [zero-expr : i64
         (ast.ast-node-pool-context-expr-push
           pools
-          (ast.AstExpr.Literal (ast.AstLiteral.Int 0 "0")))]
+          (ast.AstExpr.Literal (ast.ast-lit-int-from-text 0 "0")))]
       ;; (1) Exact byte-identical key format across stdlib, comptime, unsafe, and module-marked paths.
       (let
         [decls : ast.AstDeclList (ast.ast-decl-list-new)]
@@ -21355,7 +21377,7 @@
         [lit-id : i64
           (ast.ast-node-pool-context-expr-push
             pools
-            (ast.AstExpr.Literal (ast.AstLiteral.Int 1 "1")))]
+            (ast.AstExpr.Literal (ast.ast-lit-int-from-text 1 "1")))]
         [call-fn : i64 (ci.intern "c356_inert_macro_target")]
         [callee-id : i64
           (ast.ast-node-pool-context-expr-push pools (ast.AstExpr.Var call-fn))]
@@ -21394,7 +21416,7 @@
               ctx
               0
               lit-id
-              (& (ast.AstExpr.Literal (ast.AstLiteral.Int 1 "1")))
+              (& (ast.AstExpr.Literal (ast.ast-lit-int-from-text 1 "1")))
               (ctfe_support.ctfe-env-empty))]
           [walk : tc_core.TcMacroWalkStateData
             (tc_core.tc-macro-walk-state-data state)]

@@ -42,17 +42,17 @@
       [count : i64 items.len]
       (codec.surface-ast-write-i64! out count)
       (for [index (iterator.range 0 count)]
-        (codec.surface-ast-write-i64! out (array-ref items.slots index))))))
+        (codec.surface-ast-write-i64! out (ast.ast-expr-list-get items index 0))))))
 
 (define (surface-ast-read-expr-list!
   [reader : (&mut reader codec.SurfaceAstReader)])
   (:cold) : ast.AstExprList
   (let
     [count : i64 (codec.surface-ast-read-count! reader)]
-    [slots : (__tl_dyn-array i64) (__tl_make-array i64 count)]
-    (for [index (iterator.range 0 count)]
-      (set! (array-ref slots index) (codec.surface-ast-read-i64! reader)))
-    (ast.AstExprList slots count)))
+    [out : ast.AstExprList (ast.ast-expr-list-with-capacity count)]
+    (for [_index (iterator.range 0 count)]
+      (ast.ast-expr-list-push (&mut out) (codec.surface-ast-read-i64! reader)))
+    out))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)

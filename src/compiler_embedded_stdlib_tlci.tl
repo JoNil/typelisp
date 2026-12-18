@@ -3558,8 +3558,7 @@
             (host-session-pools)
             (Literal
               (Float
-                (ci.intern-str
-                  (ci.intern-source-slice text 0 (string.string-length text)))))))))))
+                (ci.intern-source-slice text 0 (string.string-length text))))))))))
 
 ;; let-binding: pop the init expression and push a binding for the name in
 ;; `a`/`b` with the template-source mark and no type annotation.
@@ -4528,8 +4527,7 @@
     (if (host-bad-operand? arg-a)
       0
       (match (host-operand-expr arg-a)
-        [(Literal (Int value text))
-          (ast.ast-int-literal-value-or-payload value text)]
+        [(Literal (Int value text-id)) (ast.ast-lit-int-value value text-id)]
         [_ 0]))))
 
 ;; Local-slot twins of the operand-only ExprList callbacks: a destructured
@@ -4623,8 +4621,8 @@
   (host-data-callback
     session
     (match (host-local-expr arg-a)
-      [(Some (Literal (Int value text)))
-        (ast.ast-int-literal-value-or-payload value text)]
+      [(Some (Literal (Int value text-id)))
+        (ast.ast-lit-int-value value text-id)]
       [_ 0])))
 
 (define (compiler-comptime-host-callback-local-expr-var?

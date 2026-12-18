@@ -3447,7 +3447,7 @@
         (& lease)
         int-type
         origin
-        (typed.TypedOperation.Literal (ast.AstLiteral.Int 42 "00042"))
+        (typed.TypedOperation.Literal (ast.ast-lit-int-from-text 42 "00042"))
         (normalize-test-empty))]
     [limits : norm.OwnershipNormalizeLimits
       (norm.ownership-normalize-default-limits)]
@@ -3463,7 +3463,7 @@
       [(norm.OwnershipNormalizeResult.Ok output)
         (set!
           (array-ref store.occurrences root.handle.index).operation
-          (typed.TypedOperation.Literal (ast.AstLiteral.Int 99 "99")))
+          (typed.TypedOperation.Literal (ast.ast-lit-int-from-text 99 "99")))
         (typed.typed-store-retire! (&mut store))
         (and
           (= mode 0)
@@ -3476,8 +3476,11 @@
           (= output.return-type 5)
           (= output.root.handle.serial root.handle.serial)
           (match (& (array-ref output.nodes 0).operation)
-            [(norm.NormalizeOperation.Literal (ast.AstLiteral.Int value text))
-              (and (= value 42) (string.eq text "00042"))]
+            [(norm.NormalizeOperation.Literal
+                (ast.AstLiteral.Int value text-id))
+              (and
+                (= value 42)
+                (string.eq (& (ast.ast-lit-text text-id)) "00042"))]
             [_ false])
           (match (typed.typed-binder-at! (&mut store) (& lease) 0)
             [(typed.TypedBinderResult.Err (typed.TypedError.Lease)) true]

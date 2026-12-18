@@ -3583,18 +3583,20 @@
   [session : cis.InternStructuralSessionHandle]
   [fuel : i64]) : ResultCtfe
   (match lit
-    [(Int n text)
+    [(Int n text-id)
       (set! ctfe-int-result-kind ctfe-int-kind-literal)
-      (Ok (I64 (ast.ast-int-literal-value-or-payload n text)) fuel)]
-    [(Float text)
-      (match (cfloat.compiler-float-parse-f64 (string.copy text))
+      (Ok (I64 (ast.ast-lit-int-value n text-id)) fuel)]
+    [(Float text-id)
+      (match (cfloat.compiler-float-parse-f64
+        (ctfe-name-text-for-session session text-id))
         [(CompilerFloatSomeF64 value)
           (when
             (cfloat.compiler-float-f64-finite? value)
             (return (Ok (F64 value) fuel)))]
         [(CompilerFloatNoF64)
           (unless
-            (cfloat.compiler-float-decimal-syntax? (string.copy text))
+            (cfloat.compiler-float-decimal-syntax?
+              (ctfe-name-text-for-session session text-id))
             (return (ctfe-eval-error expr "comptime: invalid f64 literal")))])
       (ctfe-eval-error
         expr
@@ -12077,12 +12079,13 @@
   [session : cis.InternStructuralSessionHandle]
   [value : (& CompilerCtfeValue)]) : bool
   (match lit
-    [(Int n text)
+    [(Int n text-id)
       (match value
-        [(I64 actual) (= actual (ast.ast-int-literal-value-or-payload n text))]
+        [(I64 actual) (= actual (ast.ast-lit-int-value n text-id))]
         [_ false])]
-    [(Float text)
-      (match (cfloat.compiler-float-parse-f64 (string.copy text))
+    [(Float text-id)
+      (match (cfloat.compiler-float-parse-f64
+        (ctfe-name-text-for-session session text-id))
         [(CompilerFloatSomeF64 want)
           (match value
             [(F64 actual) (= actual want)]
@@ -12170,14 +12173,12 @@
               (& (ctfe-value-list1 (Bool b)))
               env)
             (No))]
-        [(Int n text)
+        [(Int n text-id)
           (if (ctfe-pattern-variant-name? (& env) variant "Int")
             (ctfe-match-pattern-list-at
               args
               0
-              (&
-                (ctfe-value-list1
-                  (I64 (ast.ast-int-literal-value-or-payload n text))))
+              (& (ctfe-value-list1 (I64 (ast.ast-lit-int-value n text-id))))
               env)
             (No))]
         [_ (No)])]
@@ -12906,12 +12907,12 @@
               [len-expr : ast.AstExpr
                 (ctfe-ast-get env (ast.ast-expr-list-get args 1 0))]
               (match (ctfe-expr-unspan env len-expr)
-                [(Literal (Int count text))
+                [(Literal (Int count text-id))
                   (Ok
                     (ast.ast-ty-array-with-pools
                       (ctfe-env-pools env)
                       (& elem-ty)
-                      (ast.ast-int-literal-value-or-payload count text))
+                      (ast.ast-lit-int-value count text-id))
                     elem-fuel)]
                 [_ (ctfe-type-expr-error origin)])))]
         [(Err diag) (Err diag)]))
@@ -14263,8 +14264,8 @@
       (match b
         [(Int b-n b-text)
           (=
-            (ast.ast-int-literal-value-or-payload a-n a-text)
-            (ast.ast-int-literal-value-or-payload b-n b-text))]
+            (ast.ast-lit-int-value a-n a-text)
+            (ast.ast-lit-int-value b-n b-text))]
         [_ false])]
     [(Bool a-b)
       (match b
@@ -14274,9 +14275,12 @@
       (match b
         [(Char b-c) (= a-c b-c)]
         [_ false])]
-    [(Float a-text)
+    [(Float a-id)
       (match b
-        [(Float b-text) (string.eq a-text b-text)]
+        [(Float b-id)
+          (string.eq
+            (ctfe-name-text-for-session session a-id)
+            (ctfe-name-text-for-session session b-id))]
         [_ false])]
     [(String a-id)
       (match b
@@ -14722,11 +14726,12 @@
 (define (ctfe-value-to-literal [value : (& CompilerCtfeValue)]) : ast.AstLiteral
   (match value
     [(I64 n) (ast.ast-lit-int n)]
-    [(F64 n) (Float (cfloat.compiler-float-format-f64 n))]
+    [(F64 n) (ast.ast-lit-float (& (cfloat.compiler-float-format-f64 n)))]
     [(F32 n)
-      (Float
-        (cfloat.compiler-float-format-f64
-          (cfloat.compiler-float-round-f32-as-f64 n)))]
+      (ast.ast-lit-float
+        (&
+          (cfloat.compiler-float-format-f64
+            (cfloat.compiler-float-round-f32-as-f64 n))))]
     [(Bool b) (Bool b)]
     [(Char c) (Char c)]
     [(or (String _ string-id) (Name _ string-id)) (String string-id)]
@@ -14747,9 +14752,10 @@
     [(F32)
       (match (ctfe-value-owned-copy value)
         [(F64 n)
-          (Float
-            (cfloat.compiler-float-format-f64
-              (cfloat.compiler-float-round-f32-as-f64 n)))]
+          (ast.ast-lit-float
+            (&
+              (cfloat.compiler-float-format-f64
+                (cfloat.compiler-float-round-f32-as-f64 n))))]
         [_ (ctfe-value-to-literal value)])]
     [(Region _ inner)
       (ctfe-value-to-literal-for-type value (& (ast.ty-node-get inner)))]

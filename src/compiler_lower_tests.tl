@@ -1684,7 +1684,7 @@
     [expr-id : i64
       (ast.ast-expr-push-with-source-span
         pools
-        (Literal (ast.AstLiteral.Int 0 "0"))
+        (Literal (ast.ast-lit-int-from-text 0 "0"))
         outer)]
     [messages : (Array String 2)
       (array

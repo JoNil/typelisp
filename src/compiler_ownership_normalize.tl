@@ -1602,26 +1602,16 @@
   (match (& node.operation)
     [(typed.TypedOperation.Literal literal)
       (match literal
-        [(ast.AstLiteral.Int value text)
-          (try
-            (normalize-charge!
-              state
-              0
-              (string.string-length text)
-              (string.string-length text)))
-          (Ok
-            (NormalizeOperation.Literal
-              (ast.AstLiteral.Int value (string.copy text))))]
-        [(ast.AstLiteral.Float text)
-          (try
-            (normalize-charge!
-              state
-              0
-              (string.string-length text)
-              (string.string-length text)))
-          (Ok
-            (NormalizeOperation.Literal
-              (ast.AstLiteral.Float (string.copy text))))]
+        [(ast.AstLiteral.Int value text-id)
+          (let
+            [n : i64 (string.string-length (& (ast.ast-lit-text text-id)))]
+            (try (normalize-charge! state 0 n n))
+            (Ok (NormalizeOperation.Literal (ast.AstLiteral.Int value text-id))))]
+        [(ast.AstLiteral.Float text-id)
+          (let
+            [n : i64 (string.string-length (& (ast.ast-lit-text text-id)))]
+            (try (normalize-charge! state 0 n n))
+            (Ok (NormalizeOperation.Literal (ast.AstLiteral.Float text-id))))]
         [(ast.AstLiteral.Bool value)
           (Ok (NormalizeOperation.Literal (ast.AstLiteral.Bool value)))]
         [(ast.AstLiteral.Char value)

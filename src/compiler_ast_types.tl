@@ -324,8 +324,8 @@
   (cast span.end-col : i64))
 
 (defenum AstLiteral
-  (Int i64 String)
-  (Float String)
+  (Int i64 i64)
+  (Float i64)
   (Bool bool)
   (Char char)
   (String i64)
@@ -338,14 +338,40 @@
   (String (ci.intern-generated-canonical-name text)))
 
 (define (ast-lit-int [value : i64]) : AstLiteral
-  (Int value ""))
+  (Int value -1))
+
+;; Int/Float literal spellings MUST be source intern IDs (0..pool-count-1) so
+;; `intern-reset-to!` preserves them across session resets; empty int spellings
+;; use sentinel `-1`.
+(define (ast-lit-int-from-text [value : i64] [text : (& text str)]) : AstLiteral
+  (if (= (string.string-length text) 0)
+    (Int value -1)
+    (Int value (ci.intern-borrowed text))))
+
+(define (ast-lit-float [text : (& text str)]) : AstLiteral
+  (Float (ci.intern-borrowed text)))
+
+(define (ast-lit-text [text-id : i64]) : String
+  (if (< text-id 0)
+    ""
+    (ci.intern-str text-id)))
+
+(define (ast-lit-int-value [payload : i64] [text-id : i64]) : i64
+  (if (< text-id 0)
+    payload
+    (ast-int-literal-value-or-payload payload (& (ci.intern-str text-id)))))
 
 (define (ast-lit-int-text [lit : AstLiteral]) : String
   (match lit
-    [(Int value text)
-      (if (> (string.string-length text) 0)
-        text
+    [(Int value text-id)
+      (if (>= text-id 0)
+        (ci.intern-str text-id)
         (string.int->string value))]
+    [_ ""]))
+
+(define (ast-lit-float-text [lit : AstLiteral]) : String
+  (match lit
+    [(Float text-id) (ast-lit-text text-id)]
     [_ ""]))
 
 (define (ast-int-literal-negative? [text : (& text str)]) : bool
@@ -856,13 +882,7 @@
   (len i64))
 
 (define (clone-ast-literal [literal : (& AstLiteral)]) : AstLiteral
-  (match literal
-    [(AstLiteral.Int value text) (AstLiteral.Int value (string.copy text))]
-    [(AstLiteral.Float text) (AstLiteral.Float (string.copy text))]
-    [(AstLiteral.Bool value) (AstLiteral.Bool value)]
-    [(AstLiteral.Char value) (AstLiteral.Char value)]
-    [(AstLiteral.String id) (AstLiteral.String id)]
-    [(AstLiteral.Unit) AstLiteral.Unit]))
+  (deref literal))
 
 (define (clone-ast-pattern [pattern : (& AstPattern)]) : AstPattern
   (match pattern
@@ -1766,10 +1786,7 @@
 ;; used: naming the stride that way perturbed the seed compiler's inliner, so
 ;; that stage1 miscompiled `tc-move-check-expr`.
 (defmacro (ast-expr-node-bytes) : Expr
-  '(comptime
-    (if (= (size-of (type String)) 16)
-      40
-      32)))
+  '32)
 
 (define (ast-expr-node-words) : i64
   (/ (ast-expr-node-bytes) 8))
@@ -2497,10 +2514,7 @@
         (ptr-write! dest (ptr-read source))
         (ptr-write! (ptr-offset dest 1) (ptr-read (ptr-offset source 1)))
         (ptr-write! (ptr-offset dest 2) (ptr-read (ptr-offset source 2)))
-        (ptr-write! (ptr-offset dest 3) (ptr-read (ptr-offset source 3)))
-        (when
-          (= (comptime (size-of (type String))) 16)
-          (ptr-write! (ptr-offset dest 4) (ptr-read (ptr-offset source 4)))))
+        (ptr-write! (ptr-offset dest 3) (ptr-read (ptr-offset source 3))))
       (set! ast-node-pool-count (+ id 1))
       ;; A truncated slot can still contain its prior generation's index.
       (ast-expr-span-slot-set-in-bases! ast-node-span-slot-segment-bases id 0)
@@ -3056,9 +3070,6 @@
       (ptr-write! (ptr-offset dest 1) (ptr-read (ptr-offset source 1)))
       (ptr-write! (ptr-offset dest 2) (ptr-read (ptr-offset source 2)))
       (ptr-write! (ptr-offset dest 3) (ptr-read (ptr-offset source 3)))
-      (when
-        (= (comptime (size-of (type String))) 16)
-        (ptr-write! (ptr-offset dest 4) (ptr-read (ptr-offset source 4))))
       prior-slot)))
 
 (defmacro (ast-expr-write-row-checked!
@@ -3090,9 +3101,6 @@
       (ptr-write! (ptr-offset __wrd 1) __wrni)
       (ptr-write! (ptr-offset __wrd 2) (ptr-read (ptr-offset __wrsrc 2)))
       (ptr-write! (ptr-offset __wrd 3) (ptr-read (ptr-offset __wrsrc 3)))
-      (when
-        (= (comptime (size-of (type String))) 16)
-        (ptr-write! (ptr-offset __wrd 4) (ptr-read (ptr-offset __wrsrc 4))))
       (when
         (and
           (or (!= __wrot __wrnt) (!= __wroi __wrni))
@@ -5131,9 +5139,6 @@
         (ptr-write! (ptr-offset dest 1) (ptr-read (ptr-offset source 1)))
         (ptr-write! (ptr-offset dest 2) (ptr-read (ptr-offset source 2)))
         (ptr-write! (ptr-offset dest 3) (ptr-read (ptr-offset source 3)))
-        (when
-          (= (comptime (size-of (type String))) 16)
-          (ptr-write! (ptr-offset dest 4) (ptr-read (ptr-offset source 4))))
         (set! (deref cell).count count))
       (if (ast-expr-unwrap-wrapper-tag? storage-tag)
         (ast-expr-node-pool-state-note-span-fields!
@@ -5753,7 +5758,9 @@
     (ty-node-pool-exhausted?)))
 
 (defstruct AstExprList
-  (slots (__tl_dyn-array i64))
+  ;; Points to element 0 when non-empty; word `data[-1]` stores capacity.
+  ;; Empty lists use null data and len 0.
+  (data (MutPtr i64))
   (len i64))
 
 (defstruct AstExprClause
@@ -5790,12 +5797,42 @@
   `(unsafe
     (__tl_make-array-uninit i64 ,n)))
 
+(define (ast-expr-list-alloc-data [cap : i64]) : (MutPtr i64)
+  (unsafe
+    (let
+      [raw : (__tl_dyn-array i64) (ast-uninit-i64s (+ cap 1))]
+      [buf : (MutPtr i64) (ptr-cast (__tl_array-data raw) : (MutPtr i64))]
+      (ptr-write! buf cap)
+      (ptr-offset buf 1))))
+
+(define (ast-expr-list-capacity [v : (& v AstExprList)]) : i64
+  (unsafe
+    (if (= (ptr->int v.data) (cast 0 : u64))
+      0
+      (ptr-read (ptr-offset (ptr-cast v.data : (Ptr i64)) -1)))))
+
+(define (ast-expr-list-data-ptr [v : (& v AstExprList)]) : (Ptr i64)
+  (unsafe
+    (ptr-cast v.data : (Ptr i64))))
+
+(define (ast-expr-list-empty-shared) : AstExprList
+  (AstExprList
+    (unsafe
+      (int->ptr 0 : (MutPtr i64)))
+    0))
+
 (define (clone-ast-expr-list [items : (& AstExprList)]) : AstExprList
-  (let
-    [slots : (__tl_dyn-array i64) (ast-uninit-i64s (array-length items.slots))]
-    (for [index (iterator.range 0 items.len)]
-      (set! (array-ref slots index) (array-ref items.slots index)))
-    (AstExprList slots items.len)))
+  (if (<= items.len 0)
+    (ast-expr-list-empty-shared)
+    (let
+      [data : (MutPtr i64) (ast-expr-list-alloc-data items.len)]
+      (unsafe
+        (string.str-copy-bytes-into
+          (ptr-cast items.data : (Ptr u8))
+          (ptr-cast data : (MutPtr u8))
+          0
+          (* items.len 8)))
+      (AstExprList data items.len))))
 
 (define (clone-ast-expr-clause [item : (& AstExprClause)]) : AstExprClause
   (AstExprClause item.first item.second))
@@ -7596,15 +7633,12 @@
     out))
 
 (define (ast-expr-list-with-capacity [capacity : i64]) : AstExprList
-  (let
-    [cap : i64
-      (if (< capacity 1)
-        1
-        capacity)]
-    (AstExprList (ast-uninit-i64s cap) 0)))
+  (if (<= capacity 0)
+    (ast-expr-list-empty-shared)
+    (AstExprList (ast-expr-list-alloc-data capacity) 0)))
 
 (define (ast-expr-list-new) : AstExprList
-  (ast-expr-list-with-capacity 4))
+  (ast-expr-list-empty-shared))
 
 (define (ast-expr-list-len [v : (& v AstExprList)]) : i64
   v.len)
@@ -7617,38 +7651,37 @@
   [index : i64]
   [fallback : i64]) : i64
   (if (and (>= index 0) (< index v.len))
-    (array-ref v.slots index)
+    (unsafe
+      (ptr-read (ptr-offset (ptr-cast v.data : (Ptr i64)) index)))
     fallback))
-
-(define (ast-expr-list-copy-range
-  [dst : (&mut dst (__tl_dyn-array i64))]
-  [src : (& src (__tl_dyn-array i64))]
-  [index : i64]
-  [count : i64]) : unit
-  (unless
-    (>= index count)
-    (set! (array-ref dst index) (array-ref src index))
-    (ast-expr-list-copy-range dst src (+ index 1) count)))
 
 (define (ast-expr-list-grow [v : (&mut v AstExprList)]) : unit
   (let
     [n : i64 v.len]
-    [old-cap : i64 (array-length v.slots)]
+    [old-cap : i64 (ast-expr-list-capacity (& (deref v)))]
     [new-cap : i64
       (if (< old-cap 1)
-        1
+        4
         (* old-cap 2))]
-    [bigger : (__tl_dyn-array i64) (ast-uninit-i64s new-cap)]
-    (ast-expr-list-copy-range (&mut bigger) (& v.slots) 0 n)
-    (set! v.slots bigger)))
+    [bigger : (MutPtr i64) (ast-expr-list-alloc-data new-cap)]
+    (when
+      (> n 0)
+      (unsafe
+        (string.str-copy-bytes-into
+          (ptr-cast v.data : (Ptr u8))
+          (ptr-cast bigger : (MutPtr u8))
+          0
+          (* n 8))))
+    (set! v.data bigger)))
 
 (define (ast-expr-list-push [v : (&mut v AstExprList)] [value : i64]) : unit
-  (if (< v.len (array-length v.slots))
-    unit
+  (unless
+    (< v.len (ast-expr-list-capacity (& (deref v))))
     (ast-expr-list-grow v))
   (let
     [index : i64 v.len]
-    (set! (array-ref v.slots index) value)
+    (unsafe
+      (ptr-write! (ptr-offset v.data index) value))
     (set! v.len (+ index 1))))
 
 (define (ast-expr-list-set!
@@ -7657,7 +7690,8 @@
   [value : i64]) : unit
   (when
     (and (>= index 0) (< index v.len))
-    (set! (array-ref v.slots index) value)))
+    (unsafe
+      (ptr-write! (ptr-offset v.data index) value))))
 
 (define (ast-expr-list-truncate! [v : (&mut v AstExprList)] [len : i64]) : unit
   (when (and (>= len 0) (< len v.len)) (set! v.len len)))
@@ -7688,15 +7722,15 @@
 (define (ast-expr-cons [head : i64] [rest : (& AstExprList)]) : AstExprList
   (let
     [out : AstExprList (ast-expr-list-with-capacity (+ 1 rest.len))]
-    (set! (array-ref out.slots 0) head)
-    ;; `out` owns fresh storage that covers the tail, so the tail's initialized
-    ;; slots move as bytes rather than through one checked push per element.
-    (when
-      (> rest.len 0)
-      (unsafe
+    (unsafe
+      (ptr-write! out.data head)
+      ;; `out` owns fresh storage that covers the tail, so the tail's initialized
+      ;; slots move as bytes rather than through one checked push per element.
+      (when
+        (> rest.len 0)
         (string.str-copy-bytes-into
-          (ptr-cast (__tl_array-data rest.slots) : (Ptr u8))
-          (ptr-cast (__tl_array-data out.slots) : (MutPtr u8))
+          (ptr-cast rest.data : (Ptr u8))
+          (ptr-cast out.data : (MutPtr u8))
           8
           (* rest.len 8))))
     (set! out.len (+ 1 rest.len))
@@ -8682,11 +8716,7 @@
       [(AstExpr.CloneOut a b) (AstExpr.CloneOut (,e ,@x a) (,e ,@x b))])))
 
 ;; Compiled-once expression-child accessors.
-(define ast-expr-child-ids-empty-storage : (__tl_dyn-array i64)
-  (__tl_make-array i64 0))
-
 (define (ast-expr-child-id-push! [ids : (&mut ids AstExprList)] [child : i64]) : unit
-  (when (= (array-length ids.slots) 0) (set! ids.slots (ast-uninit-i64s 4)))
   (ast-expr-list-push ids child))
 
 ;; Through a shared reference a `(Box T)` payload already binds as `(& T)`.
@@ -8711,12 +8741,6 @@
   [expr : AstExpr]
   [out : (&mut out AstExprList)]) : unit
   (ast-expr-ref-child-ids-into! (& expr) out))
-
-(define (ast-expr-list-empty-shared) : AstExprList
-  (AstExprList
-    (unsafe
-      (ptr-read (ptr-addr-of ast-expr-child-ids-empty-storage)))
-    0))
 
 (define (ast-expr-ref-child-ids [expr : (& AstExpr)]) : AstExprList
   (let
@@ -12317,13 +12341,7 @@
     out))
 
 (define (ast-compaction-remap-literal [lit : AstLiteral]) : AstLiteral
-  (match lit
-    [(Int value text) (Int value (ast-compaction-copy-string text))]
-    [(Float text) (Float (ast-compaction-copy-string text))]
-    [(Bool value) (Bool value)]
-    [(Char value) (Char value)]
-    [(String string-id) (String string-id)]
-    [(Unit) Unit]))
+  lit)
 
 ;; Literal and binary-data hooks for the schema map in ast-compaction-remap-expr.
 (defmacro (ast-compaction-remap-literal-hook [_remap : Expr] [lit : Expr]) : Expr
@@ -12423,9 +12441,8 @@
             (unsafe
               (ptr-read (ptr-cast (ptr-addr-of row-addr) : (Ptr (Box AstExpr)))))]
           (match (& (deref row-box))
-            [(or (Var _) (Literal (Bool _)) (Literal (Char _))
-                 (Literal (String _)) (Literal (Unit)) (Break) (Continue)
-                 (ProgramArgc) (ProgramArgv) (ProgramEnvp) (SpmdProgramIndex)
+            [(or (Var _) (Literal _) (Break) (Continue) (ProgramArgc)
+                 (ProgramArgv) (ProgramEnvp) (SpmdProgramIndex)
                  (SpmdProgramCount))
               (cfg compile-profile (ast-compaction-profile-note-survivor-expr!))
               id]
@@ -12707,8 +12724,9 @@
               (match (ptr-read ptr)
                 ;; These common rows carry only IDs or scalars. Every other
                 ;; variant goes through the exhaustive AST payload copier.
-                [(or (Spanned _ _) (Var _) (Binary _ _ _) (Unary _ _) (If _ _ _)
-                     (StructGet _ _) (BoxGet _) (Borrow _ _ _))
+                [(or (Spanned _ _) (Var _) (Literal _) (Binary _ _ _)
+                     (Unary _ _) (If _ _ _) (StructGet _ _) (BoxGet _)
+                     (Borrow _ _ _))
                   unit]
                 [(Call callee args)
                   (ptr-write! ptr (Call callee (clone-ast-expr-list (& args))))]

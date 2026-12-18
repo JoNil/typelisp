@@ -685,13 +685,13 @@
     [literal : (& ast.AstLiteral)])
     (:cold) : unit
     (match literal
-      [(Int value text)
+      [(Int value text-id)
         (surface-ast-write-i64! out 0)
         (surface-ast-write-i64! out value)
-        (surface-ast-write-string! out text)]
-      [(Float text)
+        (surface-ast-write-string! out (& (ast.ast-lit-text text-id)))]
+      [(Float text-id)
         (surface-ast-write-i64! out 1)
-        (surface-ast-write-string! out text)]
+        (surface-ast-write-string! out (& (ast.ast-lit-text text-id)))]
       [(Bool value)
         (surface-ast-write-i64! out 2)
         (surface-ast-write-bool! out value)]
@@ -709,8 +709,10 @@
     [tag : i64 (surface-ast-read-i64! reader)]
     (cond
       [(= tag 0)
-        (Int (surface-ast-read-i64! reader) (surface-ast-read-string! reader))]
-      [(= tag 1) (Float (surface-ast-read-string! reader))]
+        (ast.ast-lit-int-from-text
+          (surface-ast-read-i64! reader)
+          (& (surface-ast-read-string! reader)))]
+      [(= tag 1) (ast.ast-lit-float (& (surface-ast-read-string! reader)))]
       [(= tag 2) (Bool (surface-ast-read-bool! reader))]
       [(= tag 3) (Char (cast (surface-ast-read-i64! reader) : char))]
       [(= tag 4) (String (surface-ast-read-name! reader))]

@@ -438,7 +438,7 @@
       [out : byte_buf_core.ByteBufBuilder (byte_buf_core.byte-buf-builder-new)]
       [items : ast.AstPatternList
         (ast.ast-pattern-cons
-          (& (Literal (Int 3 "3")))
+          (& (Literal (ast.ast-lit-int-from-text 3 "3")))
           (&
             (ast.ast-pattern-cons
               (& (Wildcard))
@@ -1289,11 +1289,11 @@
       [left : i64
         (ast.ast-node-pool-context-expr-push
           source-pools
-          (Literal (Int 20 "20")))]
+          (Literal (ast.ast-lit-int-from-text 20 "20")))]
       [right : i64
         (ast.ast-node-pool-context-expr-push
           source-pools
-          (Literal (Int 22 "22")))]
+          (Literal (ast.ast-lit-int-from-text 22 "22")))]
       [sum-inner : i64
         (ast.ast-node-pool-context-expr-push
           source-pools
@@ -1377,14 +1377,17 @@
           (surface-ast-push-int source-pools 43)
           (surface-ast-push-int source-pools 44)
           (ast.ast-node-pool-context-expr-push source-pools (Literal Unit)))]
-      [body-items : (__tl_dyn-array i64) (__tl_make-array i64 5)]
+      [body-items : ast.AstExprList
+        (let
+          [items : ast.AstExprList (ast.ast-expr-list-with-capacity 5)]
+          (ast.ast-expr-list-push (&mut items) body)
+          (ast.ast-expr-list-push (&mut items) tuple-set)
+          (ast.ast-expr-list-push (&mut items) compact)
+          (ast.ast-expr-list-push (&mut items) active)
+          (ast.ast-expr-list-push (&mut items) domain)
+          items)]
       [combined-body : i64
-        (ast.ast-node-pool-context-expr-push
-          source-pools
-          (Begin
-            (ast.AstExprList
-              (owned_view.compiler-owned-shared-view body-items)
-              5)))]
+        (ast.ast-node-pool-context-expr-push source-pools (Begin body-items))]
       [macro-type-kinds : ast.AstMacroTypeKindList
         (ast.ast-macro-type-kind-list-with-length 3)]
       [macro-param-slots : (__tl_dyn-array ast.AstMacroParam)
@@ -1397,11 +1400,6 @@
       [owner-slots : (__tl_dyn-array i64) (__tl_make-array i64 8)]
       [module-slots : (__tl_dyn-array i64) (__tl_make-array i64 4)]
       [key-modules : (__tl_dyn-array String) (__tl_make-array String 1)]
-      (set! (array-ref body-items 0) body)
-      (set! (array-ref body-items 1) tuple-set)
-      (set! (array-ref body-items 2) compact)
-      (set! (array-ref body-items 3) active)
-      (set! (array-ref body-items 4) domain)
       (ast.ast-macro-type-kind-list-set! (&mut macro-type-kinds) 0 kind-i64-id)
       (ast.ast-macro-type-kind-list-set!
         (&mut macro-type-kinds)

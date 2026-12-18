@@ -128,8 +128,8 @@
   (let
     [env : ctfe.CtfeEnv (ctfe.ctfe-env-empty)]
     [condition : i64 (ctfe.ctfe-ast-push env (Literal (Bool true)))]
-    [yes : i64 (ctfe.ctfe-ast-push env (Literal (Int 1 "")))]
-    [no : i64 (ctfe.ctfe-ast-push env (Literal (Int 0 "")))]
+    [yes : i64 (ctfe.ctfe-ast-push env (Literal (ast.ast-lit-int 1)))]
+    [no : i64 (ctfe.ctfe-ast-push env (Literal (ast.ast-lit-int 0)))]
     [items : ctfe.CompilerCtfeValue
       (ExprList (ast.ast-expr-cons condition (& (ast.ast-expr-list-new))))]
     [when-true : ctfe.CompilerCtfeValue (Expr yes (I64))]

@@ -4012,7 +4012,9 @@
       (Ok
         (spec-owner-expr-push
           owner
-          (& (Literal (Float (cfloat.compiler-float-format-f64 n))))))]
+          (&
+            (Literal
+              (ast.ast-lit-float (& (cfloat.compiler-float-format-f64 n)))))))]
     [(F32 n)
       (Ok
         (ast.ast-expr-ann-with-pools
@@ -4021,9 +4023,10 @@
             owner
             (&
               (Literal
-                (Float
-                  (cfloat.compiler-float-format-f64
-                    (cfloat.compiler-float-round-f32-as-f64 n))))))
+                (ast.ast-lit-float
+                  (&
+                    (cfloat.compiler-float-format-f64
+                      (cfloat.compiler-float-round-f32-as-f64 n)))))))
           (& (F32))))]
     [(Bool b) (Ok (spec-owner-expr-push owner (& (Literal (Bool b)))))]
     [(Char c) (Ok (spec-owner-expr-push owner (& (Literal (Char c)))))]
