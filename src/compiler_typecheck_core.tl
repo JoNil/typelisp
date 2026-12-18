@@ -31016,7 +31016,8 @@
 
 ;; These assignment errors point to the target. Operand and lifetime
 ;; diagnostics keep their existing spans and caller-origin frames.
-(define (tc-assignment-origin-error? [code : (& str)] [text : (& str)]) : bool
+(define (tc-assignment-origin-error? [code : (& str)] [text : (& str)])
+  (:cold) : bool
   (or
     (and
       (string.eq code "E0206")
@@ -31199,7 +31200,8 @@
   [message : (& str)]
   [help : String]
   [secondary : ast.AstSourceSpan]
-  [secondary-label : String]) : String
+  [secondary-label : String])
+  (:cold) : String
   (str_cat.str-cat
     (tc-rich-error-prefix)
     (tc-rich-error-span-fields primary)
@@ -31376,7 +31378,8 @@
       unit)
     (tc-canonical-diagnostic diag)))
 
-(define (tc-located-error [span : ast.AstSourceSpan] [message : String]) : String
+(define (tc-located-error [span : ast.AstSourceSpan] [message : String])
+  (:cold) : String
   (str_cat.str-cat
     (tc-located-error-prefix)
     (string.int->string (ast.ast-source-span-start-line span))
@@ -33802,7 +33805,8 @@
       (ci.intern-str name)
       (tc-global-storage-lifetime-name-prefix))))
 
-(define (tc-binder-lifetime-display-name [text : String]) : String
+(define (tc-binder-lifetime-display-name [text : String])
+  (:cold) : String
   (if (and
     (> (string.string-length text) 0)
     (= (cast (string.string-ref text 0) : i64) 10))
@@ -33857,7 +33861,8 @@
   [session : cis.InternStructuralSessionHandle]
   [inner : (& ast.AstExpr)]
   [span : ast.AstSourceSpan]
-  [message : (& str)]) : TcMaybeString
+  [message : (& str)])
+  (:cold) : TcMaybeString
   (if (tc-encoded-error? message)
     (No)
     (match inner
@@ -51134,7 +51139,8 @@
 (define (tc-source-alias-display-key
   [ctx : TcContext]
   [_name : String]
-  [name-id : i64]) : TcMaybeString
+  [name-id : i64])
+  (:cold) : TcMaybeString
   (match (tc-dotted-lookup-source ctx name-id)
     [(TcDottedLookupSource.Source source module)
       (tc-source-alias-display-source-key
@@ -51146,7 +51152,8 @@
 (define (tc-source-alias-display-source-key
   [ctx : TcContext]
   [name : String]
-  [name-id : i64]) : TcMaybeString
+  [name-id : i64])
+  (:cold) : TcMaybeString
   (let
     [n : i64 (string.string-length name)]
     [first-dot : i64
@@ -51188,7 +51195,8 @@
   [source-name : String]
   [source-name-id : i64]
   [lookup-name : String]
-  [message : String]) : String
+  [message : String])
+  (:cold) : String
   (match (tc-source-alias-display-key ctx source-name source-name-id)
     [(Some display-name)
       (if (string.eq
@@ -66816,7 +66824,8 @@
                 near-miss)
               (No))))))))
 
-(define (tc-unbound-finalize-located-error [message : String]) : String
+(define (tc-unbound-finalize-located-error [message : String])
+  (:cold) : String
   (begin
     (cfg compile-profile (counters.bump! tc-profile-unbound-finalizers))
     (if (and (tc-located-error? message) (not (tc-rich-error? message)))
@@ -66969,7 +66978,8 @@
   [env : TcTypeEnv]
   [inner : ast.AstExpr]
   [span : ast.AstSourceSpan]
-  [message : String]) : ResultTcType
+  [message : String])
+  (:cold) : ResultTcType
   (cond
     ;; A with-arena collision (#9593) is located at the arena form itself. The
     ;; form's shape is tested first: the message test copies the message text,
@@ -79108,7 +79118,8 @@
   [caller-name-id : i64]
   [callee-name-id : i64]
   [func-id : i64]
-  [message : String]) : String
+  [message : String])
+  (:cold) : String
   (let
     [caller-path-id : i64 (tc-spmd-helper-source-path-id ctx caller-name-id)]
     (tc-framed-error
@@ -89156,7 +89167,8 @@
   [env : TcTypeEnv]
   [arg : (& ast.AstExpr)]
   [want : ast.AstType]
-  [failed : ResultTcType]) : ResultTcType
+  [failed : ResultTcType])
+  (:cold) : ResultTcType
   (if (tc-call-temporary-borrow-arg? ctx env arg)
     (let
       [ty (try (tc-call-temporary-borrow-type ctx env arg want))]
@@ -133009,7 +133021,8 @@
           (string.copy (& (array-ref (deref names) index))))))
     cfgs))
 
-(define (tc-provenance-display-path [provenance-id : i64]) : String
+(define (tc-provenance-display-path [provenance-id : i64])
+  (:cold) : String
   (let
     [stripped : String
       (tli_hydrate.tli-hydrate-strip-stdlib-provenance-prefix
@@ -142855,7 +142868,8 @@
 (define (macro-generated-opacity-diagnostic
   [ctx : TcContext]
   [decl : (& ast.AstDecl)]
-  [diag : (Box cdiag.CompilerDiagnostic)]) : (Box cdiag.CompilerDiagnostic)
+  [diag : (Box cdiag.CompilerDiagnostic)])
+  (:cold) : (Box cdiag.CompilerDiagnostic)
   (match (ast.ast-decl-generated-meta decl)
     [(No) diag]
     [(Some _ _ _ _)

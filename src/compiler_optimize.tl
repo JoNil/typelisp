@@ -12381,7 +12381,8 @@
 
 (define (opt-verify-block-def-set
   [blocks : (& blocks ir.CompilerIrBlockList)]
-  [set : (&mut set (__tl_dyn-array bool))]) : bool
+  [set : (&mut set (__tl_dyn-array bool))])
+  (:cold) : bool
   (opt-blocks-every? blocks opt-verify-instr-def! set))
 
 (define (opt-verify-instr-def!
@@ -12394,7 +12395,8 @@
 (define (opt-verify-single-defs?
   [params : (& ir.CompilerIrParamSeq)]
   [vars : i64]
-  [blocks : (& blocks ir.CompilerIrBlockList)]) : bool
+  [blocks : (& blocks ir.CompilerIrBlockList)])
+  (:cold) : bool
   (if (< vars 0)
     false
     (let
@@ -12574,7 +12576,8 @@
             [(or (= pstatus 1) (= bstatus 1)) (Duplicate items)]
             [else (Index items)]))))))
 
-(define (opt-verify-def-lookup [defs : (& defs OptVerifyDefs)] [var : i64]) : OptMaybeVarDef
+(define (opt-verify-def-lookup [defs : (& defs OptVerifyDefs)] [var : i64])
+  (:cold) : OptMaybeVarDef
   (if (or
     (< var 0)
     (>= var (array-length defs.blocks))
@@ -12592,7 +12595,8 @@
 
 ;; Block labels are unique -- every entry point into this family checks that
 ;; first -- so id equality decides label equality without a `string.eq`.
-(define (opt-verify-use-result [code : i64]) : ResultCompilerOptimizeVerify
+(define (opt-verify-use-result [code : i64])
+  (:cold) : ResultCompilerOptimizeVerify
   (cond
     [(= code 0) (Ok)]
     [(= code 1) (Err "optimizer verify: use before definition")]
@@ -12609,7 +12613,8 @@
   [var : i64]
   [use-block : i64]
   [use-pos : i64]
-  [check-dominance? : bool]) : i64
+  [check-dominance? : bool])
+  (:cold) : i64
   (when
     (or
       (< var 0)
@@ -12656,7 +12661,8 @@
   [value : (& ir.CompilerIrValue)]
   [use-block : i64]
   [use-pos : i64]
-  [check-dominance? : bool]) : ResultCompilerOptimizeVerify
+  [check-dominance? : bool])
+  (:cold) : ResultCompilerOptimizeVerify
   (match value
     [(Var var)
       (opt-verify-use-result
@@ -12679,7 +12685,8 @@
   [use-block : i64]
   [use-pos : i64]
   [index : i64]
-  [check-dominance? : bool]) : ResultCompilerOptimizeVerify
+  [check-dominance? : bool])
+  (:cold) : ResultCompilerOptimizeVerify
   (if (>= index (array-length values))
     (Ok)
     (let
@@ -12706,7 +12713,8 @@
 (define (opt-verify-definition
   [defs : (& defs OptVerifyDefs)]
   [body : (& body ir.CompilerIrBlockList)]
-  [var : i64]) : OptMaybeInstr
+  [var : i64])
+  (:cold) : OptMaybeInstr
   (match (opt-verify-def-lookup defs var)
     [(Some (Def _ block pos))
       (match body
@@ -12734,7 +12742,8 @@
                     found))]))])]
     [_ (No)]))
 
-(define (opt-verify-inline-storage-type? [ty : (& ast.AstType)]) : bool
+(define (opt-verify-inline-storage-type? [ty : (& ast.AstType)])
+  (:cold) : bool
   (match ty
     [(or (Struct _) (StructArgs _ _) (Enum _) (EnumArgs _ _) (Tuple _)
          (Array _ _))
@@ -12758,7 +12767,8 @@
   [defs : (& defs OptVerifyDefs)]
   [proof : (&mut proof (OptSretStorageProof body globals))]
   [value : (& value ir.CompilerIrValue)]
-  [fuel : i64]) : bool
+  [fuel : i64])
+  (:cold) : bool
   (when (<= fuel 0) (return false))
   (match value
     [(Var var)
@@ -12870,7 +12880,8 @@
   [args : (& ir.CompilerIrCallArgs)]
   [use-block : i64]
   [use-pos : i64]
-  [check-dominance? : bool]) : ResultCompilerOptimizeVerify
+  [check-dominance? : bool])
+  (:cold) : ResultCompilerOptimizeVerify
   (match args
     [(Nil) (Ok)]
     [(One value)
@@ -12947,7 +12958,8 @@
 
 (define (opt-verify-call-sret-result
   [args : (& args ir.CompilerIrCallArgs)]
-  [ty : (& ast.AstType)]) : ResultCompilerOptimizeVerify
+  [ty : (& ast.AstType)])
+  (:cold) : ResultCompilerOptimizeVerify
   (match args
     [(Sret _)
       (match ty
@@ -12956,14 +12968,16 @@
         [_ (Err "optimizer verify: sret call has incompatible result type")])]
     [_ (Ok)]))
 
-(define (opt-verify-no-sret-call-args [args : (& args ir.CompilerIrCallArgs)]) : ResultCompilerOptimizeVerify
+(define (opt-verify-no-sret-call-args [args : (& args ir.CompilerIrCallArgs)])
+  (:cold) : ResultCompilerOptimizeVerify
   (match args
     [(Sret _) (Err "optimizer verify: sret role on a non-result call")]
     [_ (Ok)]))
 
 (define (opt-verify-fixed-group-type?
   [type-segment-bases : i64]
-  [ty : (& ast.AstType)]) : bool
+  [ty : (& ast.AstType)])
+  (:cold) : bool
   (match ty
     [(ast.AstType.String) true]
     [(or (ast.AstType.Ref _ inner) (ast.AstType.MutRef _ inner))
@@ -12980,7 +12994,8 @@
   [doms : (& doms OptDomInfo)]
   [inputs : (& inputs ir.CompilerIrPhiInputSeq)]
   [ty : (& ast.AstType)]
-  [check-dominance? : bool]) : ResultCompilerOptimizeVerify
+  [check-dominance? : bool])
+  (:cold) : ResultCompilerOptimizeVerify
   (for [index (iterator.range 0 (cast inputs.len : i64))]
     (let
       [input (ir.compiler-ir-phi-input-seq-borrow inputs index)]
@@ -13005,7 +13020,8 @@
 
 (define (opt-verify-two
   [a : (& ResultCompilerOptimizeVerify)]
-  [b : ResultCompilerOptimizeVerify]) : ResultCompilerOptimizeVerify
+  [b : ResultCompilerOptimizeVerify])
+  (:cold) : ResultCompilerOptimizeVerify
   (match a
     [(Ok) b]
     [(Err message) (Err (string.copy message))]))
@@ -13040,7 +13056,8 @@
   [use-block : i64]
   [use-pos : i64]
   [instr : (& ir.CompilerIrInstr)]
-  [check-dominance? : bool]) : ResultCompilerOptimizeVerify
+  [check-dominance? : bool])
+  (:cold) : ResultCompilerOptimizeVerify
   (let
     [code : i64 0]
     [short : ir.CompilerIrShortVarUses
@@ -13087,7 +13104,8 @@
 
 (define (opt-verify-switch-cases
   [base : i64]
-  [cases : (& ir.CompilerIrSwitchCaseSeq)]) : ResultCompilerOptimizeVerify
+  [cases : (& ir.CompilerIrSwitchCaseSeq)])
+  (:cold) : ResultCompilerOptimizeVerify
   (when (<= cases.len 0) (return (Err "optimizer verify: switch has no cases")))
   (for [i (iterator.range 0 cases.len)]
     (match (ir.compiler-ir-switch-case-seq-borrow cases i)
@@ -13102,7 +13120,8 @@
   [index : (& OptCfgIndex)]
   [label : i64]
   [trap-label : i64]
-  [fuel : i64]) : bool
+  [fuel : i64])
+  (:cold) : bool
   (if (<= fuel 0)
     false
     (match (opt-cfg-index-find-block index label)
@@ -13376,7 +13395,8 @@
   [block-id : i64]
   [instrs : (& ir.CompilerIrInstrSeq)]
   [contextual? : bool]
-  [check-dominance? : bool]) : ResultCompilerOptimizeVerify
+  [check-dominance? : bool])
+  (:cold) : ResultCompilerOptimizeVerify
   (let
     [uses : ir.CompilerIrUseList (ir.compiler-ir-use-list-new)]
     (for [index (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
@@ -13462,7 +13482,8 @@
 (define (opt-verify-phi-predecessors-instr-seq-from
   [pred-map : (& pred-map OptCfgIndex)]
   [block-label : i64]
-  [instrs : (& ir.CompilerIrInstrSeq)]) : ResultCompilerOptimizeVerify
+  [instrs : (& ir.CompilerIrInstrSeq)])
+  (:cold) : ResultCompilerOptimizeVerify
   (for [index (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
     (match (ir.compiler-ir-instr-seq-borrow instrs index)
       [(Phi _ inputs _)
@@ -13476,7 +13497,8 @@
 
 (define (opt-verify-phi-predecessors-blocks
   [pred-map : (& pred-map OptCfgIndex)]
-  [remaining : (& remaining ir.CompilerIrBlockList)]) : ResultCompilerOptimizeVerify
+  [remaining : (& remaining ir.CompilerIrBlockList)])
+  (:cold) : ResultCompilerOptimizeVerify
   (if pred-map.labels-unique
     (opt-verify-phi-predecessors-by-id pred-map remaining)
     (opt-verify-phi-predecessors-by-label
@@ -13495,7 +13517,8 @@
   [stamp : (&mut stamp (__tl_dyn-array i64))]
   [generation : i64]
   [block-label : i64]
-  [inputs : (& ir.CompilerIrPhiInputSeq)]) : bool
+  [inputs : (& ir.CompilerIrPhiInputSeq)])
+  (:cold) : bool
   (match (opt-cfg-index-id index block-label)
     [(None) (<= (cast inputs.len : i64) 0)]
     [(Some id)
@@ -13523,7 +13546,8 @@
 
 (define (opt-verify-phi-predecessors-by-id
   [index : (& OptCfgIndex)]
-  [blocks : (& ir.CompilerIrBlockList)]) : ResultCompilerOptimizeVerify
+  [blocks : (& ir.CompilerIrBlockList)])
+  (:cold) : ResultCompilerOptimizeVerify
   (let
     [stamp : (__tl_dyn-array i64)
       (__tl_make-array i64 (opt-cfg-index-block-count index))]
@@ -13551,7 +13575,8 @@
 
 (define (opt-verify-phi-predecessors-by-label
   [pred-map : (& pred-map OptCfgIndex)]
-  [remaining : (& remaining (Slice ir.CompilerIrBlock))]) : ResultCompilerOptimizeVerify
+  [remaining : (& remaining (Slice ir.CompilerIrBlock))])
+  (:cold) : ResultCompilerOptimizeVerify
   (match remaining
     [(slice) (Ok)]
     [(slice block & rest)
@@ -13574,7 +13599,8 @@
   [blocks : (& blocks (Slice ir.CompilerIrBlock))]
   [block-id : i64]
   [contextual? : bool]
-  [check-dominance? : bool]) : ResultCompilerOptimizeVerify
+  [check-dominance? : bool])
+  (:cold) : ResultCompilerOptimizeVerify
   (match blocks
     [(slice) (Ok)]
     [(slice block & rest)
@@ -13604,7 +13630,8 @@
 
 (define (opt-verify-no-dead-phis
   [vars : i64]
-  [blocks : (& ir.CompilerIrBlockList)]) : ResultCompilerOptimizeVerify
+  [blocks : (& ir.CompilerIrBlockList)])
+  (:cold) : ResultCompilerOptimizeVerify
   (match blocks
     [(Array seq)
       (let
@@ -13675,7 +13702,8 @@
   [globals : (& globals return_storage.GlobalCells)]
   [index : OptCfgIndex]
   [check-dominance? : bool]
-  [check-dead-phis? : bool]) : ResultCompilerOptimizeVerify
+  [check-dead-phis? : bool])
+  (:cold) : ResultCompilerOptimizeVerify
   (match func
     [(Function _ _ _ vars blocks _ _)
       (let
@@ -13709,7 +13737,8 @@
           (opt-verify-no-dead-phis vars blocks)
           (Ok)))]))
 
-(define (opt-verify-scan-post-terminator [blocks : (& ir.CompilerIrBlockList)]) : i64
+(define (opt-verify-scan-post-terminator [blocks : (& ir.CompilerIrBlockList)])
+  (:cold) : i64
   (match blocks
     [(Array seq)
       (for [block (iterator.range 0 seq.len)]
@@ -13727,7 +13756,8 @@
 ;; mark `post-terminator-state[0]` as -1, falling back to a rescan of `blocks`.
 (define (opt-verify-structure
   [index : (& index OptCfgIndex)]
-  [blocks : (& ir.CompilerIrBlockList)]) : ResultCompilerOptimizeVerify
+  [blocks : (& ir.CompilerIrBlockList)])
+  (:cold) : ResultCompilerOptimizeVerify
   (cond
     [(not (opt-cfg-index-labels-unique? index))
       (Err "optimizer verify: duplicate block label")]
@@ -13989,7 +14019,8 @@
 ;; 0 bases). A rewrite keeps the function's parameters, result and ABI, whose
 ;; types `opt-return-storage-declaration-valid?` checks in their own pool.
 (define (opt-verify-function-return-storage
-  [func : (& func ir.CompilerIrFunction)]) : ResultCompilerOptimizeVerify
+  [func : (& func ir.CompilerIrFunction)])
+  (:cold) : ResultCompilerOptimizeVerify
   (let
     [catalog : ir.CompilerIrReturnStorageIndex
       (ir.compiler-ir-return-storage-index-empty)]
@@ -14020,7 +14051,8 @@
 
 (define (opt-verify-function-with-context
   [func : (& func ir.CompilerIrFunction)]
-  [context : (& context OptCfgContext)]) : ResultCompilerOptimizeVerify
+  [context : (& context OptCfgContext)])
+  (:cold) : ResultCompilerOptimizeVerify
   (opt-verify-test-result
     func
     context
@@ -14055,7 +14087,8 @@
     [(opt-cfg-context-all-blocks-reachable? context) (Ok)]
     [else (opt-verify-function-with-context func context)]))
 
-(define (opt-verify-function [func : (& ir.CompilerIrFunction)]) : ResultCompilerOptimizeVerify
+(define (opt-verify-function [func : (& ir.CompilerIrFunction)])
+  (:cold) : ResultCompilerOptimizeVerify
   (match func
     [(Function _ _ _ _ blocks _ _)
       (let
@@ -14066,7 +14099,8 @@
   [type-segment-bases : i64]
   [func : (& func ir.CompilerIrFunction)]
   [globals : (& globals return_storage.GlobalCells)]
-  [check-dead-phis? : bool]) : ResultCompilerOptimizeVerify
+  [check-dead-phis? : bool])
+  (:cold) : ResultCompilerOptimizeVerify
   (opt-verify-test-result
     func
     (& (opt-cfg-context-build (opt-function-blocks func)))
@@ -14115,7 +14149,8 @@
 
 (define (opt-verify-final-function-allowing-dead-phis
   [type-segment-bases : i64]
-  [func : (& func ir.CompilerIrFunction)]) : ResultCompilerOptimizeVerify
+  [func : (& func ir.CompilerIrFunction)])
+  (:cold) : ResultCompilerOptimizeVerify
   (let
     [empty-globals : return_storage.GlobalCells
       (return_storage.global-cells-none)]
@@ -14134,7 +14169,8 @@
   [type-segment-bases : i64]
   [functions : (& ir.CompilerIrFunctionSeq)]
   [globals : (& globals return_storage.GlobalCells)]
-  [check-dead-phis? : bool]) : ResultCompilerOptimizeVerify
+  [check-dead-phis? : bool])
+  (:cold) : ResultCompilerOptimizeVerify
   (for [index (iterator.range 0 functions.len)]
     (match (& (array-ref functions.slots index))
       [(Function name _ _ _ _ _ _)
@@ -14331,7 +14367,8 @@
   [name : i64]
   [label : i64]
   [instruction : i64]
-  [message : String]) : ResultCompilerOptimizeVerify
+  [message : String])
+  (:cold) : ResultCompilerOptimizeVerify
   (ResultCompilerOptimizeVerify.Err
     (str_cat.str-cat
       "function @"
@@ -14365,7 +14402,8 @@
   [bases : i64]
   [func : (& func ir.CompilerIrFunction)]
   [catalog : (& catalog ir.CompilerIrReturnStorageIndex)]
-  [globals : (& globals return_storage.GlobalCells)]) : ResultCompilerOptimizeVerify
+  [globals : (& globals return_storage.GlobalCells)])
+  (:cold) : ResultCompilerOptimizeVerify
   (match (owned_view.compiler-owned-reference-shared-view func)
     [(ir.CompilerIrFunction.Function name params _ vars blocks abi _)
       (let

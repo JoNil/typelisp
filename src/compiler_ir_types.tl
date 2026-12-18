@@ -27,7 +27,8 @@
   (items (__tl_dyn-array i64)))
 
 (define (clone-compiler-debug-formal-types
-  [types : (& CompilerDebugFormalTypes)]) : CompilerDebugFormalTypes
+  [types : (& CompilerDebugFormalTypes)])
+  (:cold) : CompilerDebugFormalTypes
   (let
     [count : i64 (array-length types.items)]
     [items : (__tl_dyn-array i64) (__tl_make-array i64 count)]
@@ -4283,7 +4284,8 @@
 (define (compiler-ir-spmd-private-param-render
   [structural-session : cis.InternStructuralSessionHandle]
   [type-segment-bases : i64]
-  [param : (& CompilerIrSpmdPrivateParam)]) : String
+  [param : (& CompilerIrSpmdPrivateParam)])
+  (:cold) : String
   (match param
     [(Param ordinal role ty)
       (str_cat.str-cat
@@ -5032,7 +5034,8 @@
 ;; descriptor is its callee's is a whole-program question, answered by
 ;; `compiler-ir-spmd-private-abi-program-error`.
 (define (compiler-ir-spmd-call-descriptor-error
-  [payload : CompilerIrInstrSpmdCallPayload]) : String
+  [payload : CompilerIrInstrSpmdCallPayload])
+  (:cold) : String
   (match (& payload.origin)
     [(Private abi) (compiler-ir-spmd-private-call-error-ref (& payload) abi)]
     [(Imported selected)
@@ -8783,7 +8786,8 @@
   [structural-session : cis.InternStructuralSessionHandle]
   [type-segment-bases : i64]
   [types : (& types ast.AstTypeList)]
-  [index : i64]) : String
+  [index : i64])
+  (:cold) : String
   (if (>= index (ast.ast-type-list-len types))
     ""
     (str_cat.str-cat
@@ -8817,7 +8821,8 @@
 (define (compiler-ir-lifetime-list-render-at
   [structural-session : cis.InternStructuralSessionHandle]
   [lifetimes : (& lifetimes ast.AstLifetimeList)]
-  [index : i64]) : String
+  [index : i64])
+  (:cold) : String
   (if (>= index (ast.ast-lifetime-list-len lifetimes))
     ""
     (str_cat.str-cat
@@ -8851,7 +8856,8 @@
 
 (define (compiler-ir-syntax-name-render
   [structural-session : cis.InternStructuralSessionHandle]
-  [name-id : i64]) : String
+  [name-id : i64])
+  (:cold) : String
   ;; Type variables and lifetimes share the source/syntax identity boundary.
   ;; Decoding a structural id is not enough: the resulting source slot still
   ;; belongs to that session, even while a different owner is installed. A
@@ -9074,7 +9080,8 @@
 
 (define (compiler-ir-value-seq-render-from
   [values : (& CompilerIrValueSeq)]
-  [index : i64]) : String
+  [index : i64])
+  (:cold) : String
   (if (>= index values.len)
     ""
     (str_cat.str-cat
@@ -9143,7 +9150,8 @@
 
 (define (compiler-ir-call-args-array-render
   [values : (& (__tl_dyn-array CompilerIrValue))]
-  [index : i64]) : String
+  [index : i64])
+  (:cold) : String
   (if (>= index (array-length values))
     ""
     (str_cat.str-cat
@@ -9210,7 +9218,8 @@
   [structural-session : cis.InternStructuralSessionHandle]
   [type-segment-bases : i64]
   [seq : (& CompilerIrSpmdCallArgSeq)]
-  [index : i64]) : String
+  [index : i64])
+  (:cold) : String
   (let
     [count : i64 seq.len]
     (if (>= index count)
@@ -9261,7 +9270,8 @@
   [type-segment-bases : i64]
   [name : i64]
   [args : (& CompilerIrCallArgs)]
-  [ty : (& ast.AstType)]) : String
+  [ty : (& ast.AstType)])
+  (:cold) : String
   (str_cat.str-cat
     "  tailcall "
     (compiler-ir-symbol-text name)
@@ -9275,7 +9285,8 @@
 (define (compiler-ir-spmd-call-origin-render
   [structural-session : cis.InternStructuralSessionHandle]
   [type-segment-bases : i64]
-  [origin : (& CompilerIrSpmdCallOrigin)]) : String
+  [origin : (& CompilerIrSpmdCallOrigin)])
+  (:cold) : String
   (match origin
     [(Private abi)
       (str_cat.str-cat
@@ -9304,7 +9315,8 @@
   [active-mask : (& CompilerIrValue)]
   [args : (& CompilerIrSpmdCallArgSeq)]
   [result : (& CompilerIrSpmdCallResult)]
-  [origin : (& CompilerIrSpmdCallOrigin)]) : String
+  [origin : (& CompilerIrSpmdCallOrigin)])
+  (:cold) : String
   (str_cat.str-cat
     "  spmd_call "
     (compiler-ir-symbol-text callee)
@@ -10007,7 +10019,8 @@
   [type-segment-bases : i64]
   [buf : text_buf.TextBuf]
   [instrs : (& CompilerIrInstrSeq)]
-  [index : i64]) : text_buf.TextBuf
+  [index : i64])
+  (:cold) : text_buf.TextBuf
   (if (>= index (compiler-ir-instr-seq-count instrs))
     buf
     (compiler-ir-instr-seq-render-into
@@ -10040,7 +10053,8 @@
 (define (compiler-ir-block-render
   [structural-session : cis.InternStructuralSessionHandle]
   [type-segment-bases : i64]
-  [block : (& CompilerIrBlock)]) : String
+  [block : (& CompilerIrBlock)])
+  (:cold) : String
   (match block
     [(Block label instrs)
       (str_cat.str-cat
@@ -10107,7 +10121,8 @@
   [structural-session : cis.InternStructuralSessionHandle]
   [type-segment-bases : i64]
   [params : (& CompilerIrParamSeq)]
-  [index : i64]) : String
+  [index : i64])
+  (:cold) : String
   (if (>= index params.len)
     ""
     (str_cat.str-cat
@@ -10233,7 +10248,8 @@
 (define (compiler-ir-global-render
   [structural-session : cis.InternStructuralSessionHandle]
   [type-segment-bases : i64]
-  [global : (& CompilerIrGlobal)]) : String
+  [global : (& CompilerIrGlobal)])
+  (:cold) : String
   (match global
     [(Global name ty value storage)
       (str_cat.str-cat
@@ -10305,7 +10321,8 @@
 (define (compiler-ir-extern-render
   [structural-session : cis.InternStructuralSessionHandle]
   [type-segment-bases : i64]
-  [extern : (& CompilerIrExtern)]) : String
+  [extern : (& CompilerIrExtern)])
+  (:cold) : String
   (match extern
     [(Extern name _ symbol ty abi _ _ weak storage _ _ cold?)
       (str_cat.str-cat
@@ -10359,7 +10376,8 @@
 (define (compiler-ir-program-render
   [structural-session : cis.InternStructuralSessionHandle]
   [type-segment-bases : i64]
-  [program : (& CompilerIrProgram)]) : String
+  [program : (& CompilerIrProgram)])
+  (:cold) : String
   (match program
     [(Program globals functions externs _authority)
       (let
@@ -10602,7 +10620,8 @@
   (to String))
 
 ;; The first equals sign is the separator so the replacement may contain '='.
-(define (compiler-debug-path-remap-parse [spec : (& str)]) : CompilerDebugPathRemap
+(define (compiler-debug-path-remap-parse [spec : (& str)])
+  (:cold) : CompilerDebugPathRemap
   (let
     [length : i64 (string.string-length spec)]
     [index : i64 0]
@@ -11967,7 +11986,8 @@
 
 (define (compiler-ir-type-name
   [type-segment-bases : i64]
-  [ty : (& ast.AstType)]) : String
+  [ty : (& ast.AstType)])
+  (:cold) : String
   (match ty
     [(I64) "i64"]
     [(I32) "i32"]
@@ -13071,7 +13091,8 @@
 (define (compiler-debug-bindings-empty) : CompilerDebugBindings
   (CompilerDebugBindings (__tl_make-array CompilerDebugRecord 0) 0))
 
-(define (compiler-debug-record-copy [record : (& CompilerDebugRecord)]) : CompilerDebugRecord
+(define (compiler-debug-record-copy [record : (& CompilerDebugRecord)])
+  (:cold) : CompilerDebugRecord
   (match record
     [(Enter parent kind function point source)
       (Enter parent kind function point source)]
@@ -13082,7 +13103,8 @@
 
 (define (compiler-debug-bindings-push!
   [bindings : (&mut bindings CompilerDebugBindings)]
-  [record : CompilerDebugRecord]) : i64
+  [record : CompilerDebugRecord])
+  (:cold) : i64
   (let
     [index : i64 bindings.len]
     (when
@@ -13099,13 +13121,15 @@
     (set! bindings.len (+ index 1))
     index))
 
-(define (compiler-debug-point-render [point : CompilerDebugPoint]) : String
+(define (compiler-debug-point-render [point : CompilerDebugPoint])
+  (:cold) : String
   (str_cat.str-cat
     (compiler-ir-label-text point.block)
     ":"
     (string.int->string point.index)))
 
-(define (compiler-debug-source-render [source : CompilerMaybeSourceLocation]) : String
+(define (compiler-debug-source-render [source : CompilerMaybeSourceLocation])
+  (:cold) : String
   (match source
     [(No) "unknown"]
     [(Some loc)
@@ -13137,7 +13161,8 @@
   (functions ir_i64_i64_map.Map)
   (blocks (__tl_dyn-array ir_i64_i64_map.Map)))
 
-(define (compiler-debug-block-bounds [blocks : (& CompilerIrBlockList)]) : ir_i64_i64_map.Map
+(define (compiler-debug-block-bounds [blocks : (& CompilerIrBlockList)])
+  (:cold) : ir_i64_i64_map.Map
   (match blocks
     [(Array seq)
       (let
@@ -13155,7 +13180,8 @@
 
 (define (compiler-debug-point-bounds
   [program : (& CompilerIrProgram)]
-  [enabled? : bool]) : CompilerDebugPointBounds
+  [enabled? : bool])
+  (:cold) : CompilerDebugPointBounds
   (match program
     [(Program _ functions _ _)
       (let
@@ -13194,7 +13220,8 @@
 
 (define (compiler-debug-scope-function
   [bindings : (& CompilerDebugBindings)]
-  [scope : i64]) : i64
+  [scope : i64])
+  (:cold) : i64
   (if (>= scope 0)
     (match (& (array-ref bindings.slots scope))
       [(Enter _ _ function _ _) function]
@@ -13205,7 +13232,8 @@
   [bindings : (& bindings CompilerDebugBindings)]
   [graph : (& graph CompilerDebugTypeGraph)]
   [program : (& CompilerIrProgram)]
-  [lowered-coordinates? : bool]) : String
+  [lowered-coordinates? : bool])
+  (:cold) : String
   (let
     [bounds : CompilerDebugPointBounds
       (compiler-debug-point-bounds program lowered-coordinates?)]
@@ -13301,7 +13329,8 @@
 ;; Append NODE and return its id.
 (define (compiler-debug-type-graph-push-node!
   [graph : (&mut graph CompilerDebugTypeGraph)]
-  [node : CompilerDebugTypeNode]) : i64
+  [node : CompilerDebugTypeNode])
+  (:cold) : i64
   (let
     [id : i64 graph.node-count]
     (when
@@ -13328,7 +13357,8 @@
 
 (define (compiler-debug-type-graph-push-member!
   [graph : (&mut graph CompilerDebugTypeGraph)]
-  [member : CompilerDebugTypeMember]) : unit
+  [member : CompilerDebugTypeMember])
+  (:cold) : unit
   (let
     [index : i64 graph.member-count]
     (when

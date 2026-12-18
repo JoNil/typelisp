@@ -12037,7 +12037,8 @@
 
 ;; Every parse error becomes a diagnostic through here. A tagged message or a
 ;; lexer or reader error already gave the diagnostic its kind's code.
-(define (parse-ast-canonical-diagnostic [diag : (& cdiag.CompilerDiagnostic)]) : cdiag.CompilerDiagnostic
+(define (parse-ast-canonical-diagnostic [diag : (& cdiag.CompilerDiagnostic)])
+  (:cold) : cdiag.CompilerDiagnostic
   (let
     [code : String
       (match (cdiag.compiler-diagnostic-code diag)
@@ -12263,7 +12264,8 @@
   [src : (& str)]
   [cfgs : sym_i64_env.SymI64Env]
   [pools : ast.AstNodePoolContext]
-  [limit : i64]) : ResultAstProgramRecovery
+  [limit : i64])
+  (:cold) : ResultAstProgramRecovery
   (compiler-parse-source-builtins-prepare!)
   (match (compiler-parse-spanned-result-with-cfg src cfgs)
     [(Ok toks)
