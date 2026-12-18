@@ -45519,13 +45519,11 @@
   [type-segment-bases : i64]
   [blocks : (& ir.CompilerIrBlockList)]
   [frame : i64]
-  [cache : (&mut OptUseCache)]
   [tail-only? : bool]) : bool
   (let
     [context : OptCfgContext
       (opt-cfg-context-build-with-mode blocks tail-only?)]
-    [uses : (__tl_dyn-array i32)
-      (opt-dce-copy-used (opt-use-cache-counts cache frame blocks))]
+    [uses : (__tl_dyn-array i32) (opt-collect-blocks-uses-array frame blocks)]
     [state : OptThreadRoundState
       (opt-thread-round-state-new frame (& context.doms.index))]
     [budget : (__tl_dyn-array i64) (__tl_make-array i64 1)]
@@ -45559,7 +45557,6 @@
   [blocks : ir.CompilerIrBlockList]
   [frame : i64]
   [remaining : i64]
-  [cache : (&mut OptUseCache)]
   [tail-only? : bool]) : ir.CompilerIrBlockList
   (if (<= remaining 0)
     blocks
@@ -45576,19 +45573,16 @@
             type-segment-bases
             (& current)
             frame
-            cache
             tail-only?))
           (let
             [next : ir.CompilerIrBlockList
               (opt-cfg-simplify-blocks-with-mode (& current) tail-only?)]
-            (opt-use-cache-bump! cache)
             (opt-round-regions-enter-next-home! (&mut regions))
             (set! current (opt-round-copy-blocks (& next)))
             (opt-round-regions-commit! (&mut regions))
             (-= left 1))
           (set! running? false)))
       (opt-round-regions-enter-outer! (& regions))
-      (opt-use-cache-bump! cache)
       (let
         [result : ir.CompilerIrBlockList
           (if (opt-round-regions-held? (& regions))
@@ -45661,7 +45655,6 @@
                   to?)
                 frame
                 (- remaining 1)
-                cache
                 to?)
               true)))
         (Result (ir.compiler-ir-block-list-empty) false)))))
