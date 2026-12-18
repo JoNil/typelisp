@@ -24477,7 +24477,7 @@
       result
       (tc-tag-regions
         (try
-          (tc-check-thread-safe-spawn-call-ref
+          (tc-check-thread-safe-spawn-call
             ctx
             env
             func
@@ -24594,13 +24594,7 @@
         [func : ast.AstExpr (tc-context-expr-get ctx func-id)]
         [args : ast.AstExprList (ast.clone-ast-expr-list args)]
         [ret : ast.AstType (deref (& ret))]
-        (match (tc-check-thread-safe-spawn-call-ref
-          ctx
-          env
-          func
-          args
-          params
-          ret)
+        (match (tc-check-thread-safe-spawn-call ctx env func args params ret)
           [(ResultTcNameIdList.Err message)
             (if (string.contains
               (& message)
@@ -51433,12 +51427,13 @@
   [ctx : TcContext]
   [name : String]
   [name-id : i64]) : ResultTcString
-  (if (tc-source-slash-qualified-id?
-    (tc-context-structural-session ctx)
-    name
-    name-id)
-    (Err (tc-source-slash-qualified-message name))
-    (tc-dotted-type-name-lookup-key-from-id ctx name name-id)))
+  (let
+    [session (tc-context-structural-session ctx)]
+    (if (tc-source-slash-qualified-id? session name name-id)
+      (Err (tc-source-slash-qualified-message name))
+      (if (< (tc-name-first-dot-id session name-id) 0)
+        (Ok name)
+        (tc-dotted-type-name-lookup-key-from-id ctx (& name) name-id)))))
 
 (define (tc-source-type-name-lookup-from-id
   [ctx : TcContext]
@@ -52706,36 +52701,43 @@
         (match direct-source-key
           [(Some key-id) key-id]
           [(None)
-            (match (tc-dotted-type-name-lookup-key-from-id ctx (& name) name-id)
-              [(Ok key)
-                (if (string.eq key name)
-                  name-id
-                  (tc-dotted-resolved-key-id-or ctx name-id name-id))]
-              [(Err _)
-                (let
-                  [first-dot : i64
-                    (tc-name-first-dot-id
-                      (tc-context-structural-session ctx)
-                      name-id)]
-                  [n : i64 (string.string-length name)]
-                  (if (or (<= first-dot 0) (>= first-dot (- n 1)))
+            (if (<
+              (tc-name-first-dot-id (tc-context-structural-session ctx) name-id)
+              0)
+              name-id
+              (match (tc-dotted-type-name-lookup-key-from-id
+                ctx
+                (& name)
+                name-id)
+                [(Ok key)
+                  (if (string.eq key name)
                     name-id
-                    (let
-                      [base-id : i64 (ci.intern-dotted-tail-id name-id)]
-                      [symbols (tc-context-symbols ctx)]
-                      (if (or
-                        (< base-id 0)
-                        (not
-                          (tc-symbols-unique-nominal-name-id?
-                            ctx
+                    (tc-dotted-resolved-key-id-or ctx name-id name-id))]
+                [(Err _)
+                  (let
+                    [first-dot : i64
+                      (tc-name-first-dot-id
+                        (tc-context-structural-session ctx)
+                        name-id)]
+                    [n : i64 (string.string-length name)]
+                    (if (or (<= first-dot 0) (>= first-dot (- n 1)))
+                      name-id
+                      (let
+                        [base-id : i64 (ci.intern-dotted-tail-id name-id)]
+                        [symbols (tc-context-symbols ctx)]
+                        (if (or
+                          (< base-id 0)
+                          (not
+                            (tc-symbols-unique-nominal-name-id?
+                              ctx
+                              symbols
+                              base-id)))
+                          name-id
+                          (match (csym.compiler-symbols-lookup-type-id
                             symbols
-                            base-id)))
-                        name-id
-                        (match (csym.compiler-symbols-lookup-type-id
-                          symbols
-                          base-id)
-                          [(Some _) base-id]
-                          [(None) name-id])))))])]))]
+                            base-id)
+                            [(Some _) base-id]
+                            [(None) name-id])))))]))]))]
     [in-current-module : bool
       (and
         (> (string.string-length module) 0)
@@ -72037,7 +72039,7 @@
           spawn-name
           " requires a direct nullary lambda argument so captures can be checked"))]))
 
-(define (tc-check-thread-safe-spawn-call-ref
+(define (tc-check-thread-safe-spawn-call
   [ctx : TcContext]
   [env : TcTypeEnv]
   [func : ast.AstExpr]
@@ -72131,15 +72133,6 @@
                 " expects one argument")))
           (Ok Nil)))]
     [(No) (Ok Nil)]))
-
-(define (tc-check-thread-safe-spawn-call
-  [ctx : TcContext]
-  [env : TcTypeEnv]
-  [func : ast.AstExpr]
-  [args : ast.AstExprList]
-  [params : ast.AstTypeList]
-  [ret : ast.AstType]) : ResultTcNameIdList
-  (tc-check-thread-safe-spawn-call-ref ctx env func args (& params) ret))
 
 (define (tc-sync-owner-proof-message) : String
   (tc-kind-message
@@ -74348,14 +74341,8 @@
               6]
             [(tc-string-ref-helper-call-id? ctx env name-id lookup-id) 7]
             [(and
-                (or
-                  (string.eq (& name) "atomic-load")
-                  (string.eq (& name) "atomic-store!")
-                  (string.eq (& name) "atomic-add!")
-                  (string.eq (& name) "atomic-fetch-add!")
-                  (string.eq (& name) "atomic-cas!")
-                  (string.eq (& name) "volatile-load")
-                  (string.eq (& name) "volatile-store!"))
+                (cbi.compiler-builtin-typecheck-atomic-pointer-name?
+                  (tc-global-shared-view name))
                 (not (tc-source-value-bound-id? ctx env name-id)))
               8]
             [(not (= arena-owner-kind (tc-arena-owner-kind-none))) 9]
@@ -93928,6 +93915,46 @@
         " after a slice pattern that matches every length"
         ": earlier slice patterns already match every length it matches"))))
 
+(define (tc-slice-cover-check-pattern!
+  [ctx : TcContext]
+  [scrut-ty : ast.AstType]
+  [elem-ty : (& elem-ty ast.AstType)]
+  [exact : (&mut exact (__tl_dyn-array bool))]
+  [rest-min : (&mut rest-min i64)]
+  [catchall : (&mut catchall bool)]
+  [pattern : (& ast.AstPattern)]
+  [or-arm? : bool]
+  [alt-index : i64]) : ResultTcUnit
+  (match pattern
+    [(ast.AstPattern.Slice items-box has-rest)
+      (let
+        [items (& (deref items-box))]
+        [count : i64 (tc-slice-pattern-element-count items has-rest)]
+        (when
+          (if has-rest
+            (tc-slice-lengths-from-covered? exact (deref rest-min) count)
+            (tc-slice-length-covered? exact (deref rest-min) count))
+          (return
+            (ResultTcUnit.Err
+              (if or-arm?
+                (tc-slice-unreachable-alternative-message alt-index false)
+                (tc-slice-unreachable-arm-message false)))))
+        (set!
+          (deref catchall)
+          (tc-slice-pattern-irrefutable? ctx items has-rest scrut-ty))
+        (set!
+          (deref rest-min)
+          (tc-slice-cover-add-arm!
+            ctx
+            exact
+            (deref rest-min)
+            items
+            count
+            has-rest
+            elem-ty))
+        ResultTcUnit.Ok)]
+    [_ ResultTcUnit.Ok]))
+
 ;; Length coverage of a slice match (SPEC 5.13). An arm is unreachable when
 ;; earlier arms with irrefutable element patterns already match every length it
 ;; can match; any arm after an irrefutable slice pattern, such as
@@ -93960,17 +93987,14 @@
                   (match (& pattern)
                     [(ast.AstPattern.Or _) true]
                     [_ false])]
-                [alternatives : ast.AstMatchArmList
-                  (ast.ast-match-arm-list-with-capacity
-                    (if or-arm?
-                      4
-                      0))]
                 (when
                   catchall
                   (return
                     (ResultTcUnit.Err (tc-slice-unreachable-arm-message true))))
                 (if or-arm?
-                  (begin
+                  (let
+                    [alternatives : ast.AstMatchArmList
+                      (ast.ast-match-arm-list-with-capacity 4)]
                     (tc-or-pattern-flatten-into! pattern 0 (&mut alternatives))
                     (for [alt-index (iterator.range 0 alternatives.len)]
                       (when
@@ -93980,92 +94004,33 @@
                             (tc-slice-unreachable-alternative-message
                               alt-index
                               true))))
-                      (match (match (ast.ast-match-arm-list-get
+                      (match (ast.ast-match-arm-list-get
                         (& alternatives)
                         alt-index
                         (ast.ast-match-arm-fallback))
-                        [(ast.AstMatchArm.Arm alternative _) alternative])
-                        [(ast.AstPattern.Slice items-box has-rest)
-                          (let
-                            [items (& (deref items-box))]
-                            [count : i64
-                              (tc-slice-pattern-element-count items has-rest)]
-                            (when
-                              (if has-rest
-                                (tc-slice-lengths-from-covered?
-                                  (& exact)
-                                  rest-min
-                                  count)
-                                (tc-slice-length-covered?
-                                  (& exact)
-                                  rest-min
-                                  count))
-                              (return
-                                (ResultTcUnit.Err
-                                  (tc-slice-unreachable-alternative-message
-                                    alt-index
-                                    false))))
-                            (set!
-                              catchall
-                              (tc-slice-pattern-irrefutable?
-                                ctx
-                                items
-                                has-rest
-                                scrut-ty))
-                            (set!
-                              rest-min
-                              (tc-slice-cover-add-arm!
-                                ctx
-                                (&mut exact)
-                                rest-min
-                                items
-                                count
-                                has-rest
-                                (& elem-ty))))]
-                        [_ unit])))
-                  (begin
-                    (when
-                      catchall
-                      (return
-                        (ResultTcUnit.Err
-                          (tc-slice-unreachable-alternative-message 0 true))))
-                    (match pattern
-                      [(ast.AstPattern.Slice items-box has-rest)
-                        (let
-                          [items (& (deref items-box))]
-                          [count : i64
-                            (tc-slice-pattern-element-count items has-rest)]
-                          (when
-                            (if has-rest
-                              (tc-slice-lengths-from-covered?
-                                (& exact)
-                                rest-min
-                                count)
-                              (tc-slice-length-covered?
-                                (& exact)
-                                rest-min
-                                count))
-                            (return
-                              (ResultTcUnit.Err
-                                (tc-slice-unreachable-arm-message false))))
-                          (set!
-                            catchall
-                            (tc-slice-pattern-irrefutable?
+                        [(ast.AstMatchArm.Arm alternative _)
+                          (try
+                            (tc-slice-cover-check-pattern!
                               ctx
-                              items
-                              has-rest
-                              scrut-ty))
-                          (set!
-                            rest-min
-                            (tc-slice-cover-add-arm!
-                              ctx
+                              scrut-ty
+                              (& elem-ty)
                               (&mut exact)
-                              rest-min
-                              items
-                              count
-                              has-rest
-                              (& elem-ty))))]
-                      [_ unit]))))]))
+                              (&mut rest-min)
+                              (&mut catchall)
+                              (& alternative)
+                              true
+                              alt-index))])))
+                  (try
+                    (tc-slice-cover-check-pattern!
+                      ctx
+                      scrut-ty
+                      (& elem-ty)
+                      (&mut exact)
+                      (&mut rest-min)
+                      (&mut catchall)
+                      (& pattern)
+                      false
+                      0))))]))
         ResultTcUnit.Ok)]
     [(TcSlicePatternScrutinee.Invalid) ResultTcUnit.Ok]))
 
@@ -144024,29 +143989,19 @@
             (or
               (tc-macro-walk-field macro-state ctfe-needs-metadata)
               (tc-macro-walk-field macro-state macro-live-prescan-has-defmacro))))))
-    (match (if incremental?
-      (macro-expand-rebuild-context-for-splice
-        cur-ctx
-        (& spliced-decls)
-        (& spliced-paths)
+    (match (macro-expand-rebuild-context-for-splice
+      cur-ctx
+      (& next-decls)
+      (& next-paths)
+      (if incremental?
         (ast.ast-decl-list-new)
-        cur-module
-        cur-module-id
-        cur-top-env
-        (& spliced-decls)
-        generated-ext
-        alias-inert?)
-      (macro-expand-rebuild-context-for-splice
-        cur-ctx
-        (& next-decls)
-        (& next-paths)
-        (tc-global-shared-view next-decls)
-        cur-module
-        cur-module-id
-        cur-top-env
-        (& spliced-decls)
-        generated-ext
-        alias-inert?))
+        (tc-global-shared-view next-decls))
+      cur-module
+      cur-module-id
+      cur-top-env
+      (& spliced-decls)
+      generated-ext
+      alias-inert?)
       [(Ok next-ctx next-top-env)
         (when
           extend-ctfe-metadata?
@@ -152536,7 +152491,7 @@
   [lease : (& lease (typed.TypedBodyLease intern))]) : ResultTcUnit
   (let
     [body : ast.AstExpr (tc-context-expr-get ctx body-box)]
-    [registered-params : ast.AstParamList
+    [registered-params-owned : ast.AstParamList
       (if is-value-def?
         (ast.ast-param-list-new)
         (match (tc-lookup-persistent-id global-env name)
@@ -152558,8 +152513,15 @@
                     0
                     (&mut out))
                   out)
-                (ast.clone-ast-param-list (& params))))]
-          [_ (ast.clone-ast-param-list (& params))]))]
+                (ast.ast-param-list-new)))]
+          [_ (ast.ast-param-list-new)]))]
+    [registered-params : (& registered-params-owned ast.AstParamList)
+      (if (and
+        (not is-value-def?)
+        (= (ast.ast-param-list-len (& registered-params-owned)) 0)
+        (> (ast.ast-param-list-len (& params)) 0))
+        (& params)
+        (& registered-params-owned))]
     [resolved-ret : ast.AstType
       (if has-declared-ret?
         (tc-resolve-type-ref ctx (& ret))
@@ -152620,7 +152582,7 @@
             (FunctionEnter
               name
               body-box
-              (ast.clone-ast-param-list (& registered-params))
+              (ast.clone-ast-param-list registered-params)
               (if has-declared-ret?
                 (Some resolved-ret)
                 ast.AstMaybeType.No))
