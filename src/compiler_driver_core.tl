@@ -4069,8 +4069,8 @@
   [profile-state : profile_state.CompilerProfileState]) : compiler_load.ResultCompilerLoadWithPaths
   (compiler-driver-profile-note-prelude-source-pipeline! profile-state)
   (compiler_load.compiler-load-executable-prelude
-    (owned_view.compiler-owned-reference-shared-view load-state)
-    (owned_view.compiler-owned-reference-shared-view stdlib-roots)
+    load-state
+    stdlib-roots
     cfgs
     pools))
 
@@ -4303,7 +4303,7 @@
     profile-state)
     [(Ok prelude-decls prelude-paths prelude-modules prelude-seen)
       (match (compiler_load.compiler-load-source-with-paths-and-roots-expect-cfg-with-pools
-        (owned_view.compiler-owned-reference-shared-view load-state)
+        load-state
         input-path
         source
         prelude-seen
@@ -4358,7 +4358,7 @@
   [cfgs : sym_i64_env.SymI64Env]
   [pools : compiler_ast_types.AstNodePoolContext]) : compiler_load.ResultCompilerLoadWithPaths
   (match (compiler_load.compiler-load-core-macro-prelude-with-roots-cfg-with-pools
-    (owned_view.compiler-owned-reference-shared-view load-state)
+    load-state
     (sym_i64_env.sym-i64-empty)
     stdlib-roots
     cfgs
@@ -4422,7 +4422,7 @@
               (& stdlib-roots)
               cfgs)]
           (match (compiler_lower.lower-compiler-program-with-decl-paths-mode-cache
-            (owned_view.compiler-owned-shared-view input-path)
+            (string.copy (& input-path))
             (compiler_ast_types.ast-program decls)
             (compiler_ast_types.ast-decl-path-list-with-modules
               paths

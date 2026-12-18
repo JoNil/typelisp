@@ -23,7 +23,6 @@
 (import compiler_backend_program_facts as be_facts)
 (import compiler_backend_state as be_state)
 (import stdlib.iterator)
-(import compiler_owned_view as owned_view)
 (import stdlib.arena)
 (import stdlib.byte_buf)
 (import stdlib.env)
@@ -1642,7 +1641,7 @@
                 false
                 has-target
                 target
-                (owned_view.compiler-owned-shared-view stdlib-roots)
+                (cli_svec.clone-vec (& stdlib-roots))
                 cfgs
                 backend-mode
                 opt-level
@@ -1801,8 +1800,10 @@
       (cfg
         embedded-stdlib-tlci
         (begin
-          (embedded_tlci.compiler-embedded-stdlib-tlci-surface-bytes
-            (compiler_driver_core.compiler-driver-state-surface-arena state))
+          (embedded_tlci.compiler-embedded-stdlib-tlci-with-surface-bytes
+            (compiler_driver_core.compiler-driver-state-surface-arena state)
+            (lambda ([_bytes : (& (__tl_dyn-array u8))]) : unit
+              unit))
           unit)
         unit))))
 
@@ -1895,11 +1896,11 @@
             (arena.set! scratch))
           (compile-cli-run-windows-batch-file
             state
-            (owned_view.compiler-owned-shared-view input-path)
+            (string.copy (& input-path))
             object-path
             assembly-path
             force-assembly
-            (owned_view.compiler-owned-shared-view stdlib-roots)
+            (cli_svec.clone-vec (& stdlib-roots))
             cfgs
             backend-mode
             opt-level

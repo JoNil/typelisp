@@ -2525,8 +2525,13 @@
       (Ok
         (tli.TliSpmdExpr.Literal
           (match lit
-            [(Int n text) (tli.TliSpmdLiteral.Int n (string.copy (& text)))]
-            [(Float text) (tli.TliSpmdLiteral.Float (string.copy (& text)))]
+            [(Int n text-id)
+              (tli.TliSpmdLiteral.Int
+                n
+                (string.copy (& (ast.ast-lit-text text-id))))]
+            [(Float text-id)
+              (tli.TliSpmdLiteral.Float
+                (string.copy (& (ast.ast-lit-text text-id))))]
             [(Bool b) (tli.TliSpmdLiteral.Bool b)]
             [(Char c) (tli.TliSpmdLiteral.Char (cast c : i64))]
             [(String sid) (tli.TliSpmdLiteral.String (tli-extract-name sid))]

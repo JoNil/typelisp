@@ -59194,3 +59194,99 @@ entry:
             [(Ok _) true]
             [(Err _) false])
           "Windows normalized narrow-ext asm assembles cleanly")])))
+
+(test
+  c372-ipra-scc-hot-edge-dfs-order
+  (let
+    [prog : ir.CompilerIrProgram
+      (irt.program
+        "function @caller(x=%0:i64) -> i64 vars 6 {
+         entry:
+           %1 = call hot_repeat() : i64
+           %2 = call hot_repeat() : i64
+           %3 = call warm_once() : i64
+           branch %0, loop_hdr, check_err
+         loop_hdr:
+           %4 = call hot_loop() : i64
+           branch %0, loop_hdr, check_err
+         check_err:
+           branch %0, err_blk, done
+         err_blk:
+           %1 = call cold_blk_only() : i64
+           %2 = call cold_callee() : i64
+           return %2
+         done:
+           %3 = call cyc_a() : i64
+           return %3
+         }
+         function @hot_repeat() -> i64 vars 0 {
+         entry:
+           return 1
+         }
+         function @warm_once() -> i64 vars 0 {
+         entry:
+           return 2
+         }
+         function @cold_callee() -> i64 vars 0 cold {
+         entry:
+           return 3
+         }
+         function @hot_loop() -> i64 vars 0 {
+         entry:
+           return 4
+         }
+         function @cold_blk_only() -> i64 vars 0 {
+         entry:
+           return 5
+         }
+         function @cyc_a() -> i64 vars 1 {
+         entry:
+           %0 = call cyc_b() : i64
+           return %0
+         }
+         function @cyc_b() -> i64 vars 1 {
+         entry:
+           %0 = call cyc_a() : i64
+           return %0
+         }")]
+    (match (& prog)
+      [(Program _ fns externs _)
+        (backend.compiler-backend-cold-callees-install! fns externs)
+        (let
+          [plan : backend.CompilerBackendIpraSccPlan
+            (backend.compiler-backend-ipra-build-scc fns)]
+          [n : i64 (ir.compiler-ir-function-seq-count fns)]
+          [pos : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+          (backend.compiler-backend-cold-callees-clear!)
+          (for [i (iterator.range 0 n)]
+            (set! (array-ref pos (array-ref plan.order i)) i))
+          ;; Indices: 0=caller, 1=hot_repeat, 2=warm_once, 3=cold_callee,
+          ;; 4=hot_loop, 5=cold_blk_only, 6=cyc_a, 7=cyc_b.
+          (test.assert-i64-eq
+            (array-ref plan.scc-id 6)
+            (array-ref plan.scc-id 7)
+            "mutual recursion stays in one SCC")
+          (for [callee (iterator.range 1 7)]
+            (test.assert-true
+              (< (array-ref plan.scc-id callee) (array-ref plan.scc-id 0))
+              "cross-SCC callee SCC precedes caller SCC"))
+          (test.assert-true
+            (< (array-ref pos 3) (array-ref pos 2))
+            "cold callee emitted before warm single-call callee")
+          (test.assert-true
+            (< (array-ref pos 5) (array-ref pos 2))
+            "cold-block-only callee emitted before warm single-call callee")
+          (test.assert-true
+            (< (array-ref pos 2) (array-ref pos 1))
+            "warm single-call callee emitted before repeated callee")
+          (test.assert-true
+            (< (array-ref pos 6) (array-ref pos 1))
+            "warm single-call SCC emitted before hot callees")
+          (test.assert-i64-eq
+            (+ (array-ref pos 1) 1)
+            (array-ref pos 4)
+            "hot_repeat and hot_loop stay adjacent in bucket 2")
+          (test.assert-i64-eq
+            (+ (array-ref pos 4) 1)
+            (array-ref pos 0)
+            "hot loop callee is emitted immediately before caller"))])))

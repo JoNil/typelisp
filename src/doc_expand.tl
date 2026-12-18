@@ -365,8 +365,11 @@
 (define (doc-ast-literal-source [ctx : DocExpandContext] [lit : ast.AstLiteral])
   (:cold) : String
   (match lit
-    [(Int value text) (ast.ast-lit-int-text (Int value text))]
-    [(Float text) text]
+    [(Int value text-id)
+      (if (>= text-id 0)
+        (doc-expand-source-name ctx text-id)
+        (string.int->string value))]
+    [(Float text-id) (doc-expand-source-name ctx text-id)]
     [(Bool value)
       (if value
         "true"
@@ -1220,7 +1223,7 @@
               [source : String (doc-expanded-example-source (& scan.forms))]
               [loaded : compiler_load.ResultCompilerLoadWithPaths
                 (compiler_load.compiler-load-source-with-paths-and-roots-expect-cfg-with-pools
-                  (compiler_load.compiler-load-serial-test-session-state)
+                  load-state
                   (& path)
                   (& source)
                   (sym_i64_env.sym-i64-empty)

@@ -6,7 +6,6 @@
 (import compiler_builtin_ids as cbi)
 (import compiler_intern as ci)
 (import compiler_intern_state as cis)
-(import compiler_owned_view as owned_view)
 (import stdlib.arena)
 (import stdlib.io)
 (import stdlib.string)
@@ -1161,31 +1160,37 @@
       (ast.ast-node-pool-context-expr-push
         source-pools
         (Literal (ast.ast-lit-int 7)))]
-    [key : String (string.copy "decls:stdlib.clone/Clone(root-a root-b)")]
-    [twin : String (string.copy "decls:stdlib.clone/Clone(root-a root-b)")]
+    [third-source : String
+      (string.copy "decls:stdlib.clone/Clone(root-a root-b)")]
     [program : ast.AstProgram
       (ast.ast-program
         (ast.ast-decl-cons
           (&
             (compiler-ast-generated-key-decl
               "clone-a"
-              (owned_view.compiler-owned-shared-view key)
+              "decls:stdlib.clone/Clone(root-a root-b)"
               body))
           (&
             (ast.ast-decl-cons
               (&
                 (compiler-ast-generated-key-decl
                   "clone-b"
-                  (owned_view.compiler-owned-shared-view key)
+                  "decls:stdlib.clone/Clone(root-a root-b)"
                   body))
               (&
                 (ast.ast-decl-cons
                   (&
                     (compiler-ast-generated-key-decl
                       "clone-c"
-                      (owned_view.compiler-owned-shared-view twin)
+                      third-source
                       body))
                   (& (ast.ast-decl-list-new))))))))]
+    [source-first : String
+      (match (& program)
+        [(Program decls) (compiler-ast-generated-key-at decls 0)])]
+    [source-third : String
+      (match (& program)
+        [(Program decls) (compiler-ast-generated-key-at decls 2)])]
     (match (ast.ast-program-compact-with-pools
       source-pools
       dest-pools
@@ -1202,12 +1207,12 @@
               (unsafe
                 (ast.ast-node-pool-context-install! active-before))
               (and
-                (string.eq first key)
-                (string.eq third key)
+                (string.eq first source-first)
+                (string.eq third source-third)
                 (ast.ast-string-same-storage? (& first) (& second))
-                (not (ast.ast-string-same-storage? (& first) (& key)))
+                (not (ast.ast-string-same-storage? (& first) (& source-first)))
                 (not (ast.ast-string-same-storage? (& first) (& third)))
-                (not (ast.ast-string-same-storage? (& third) (& twin)))))])])))
+                (not (ast.ast-string-same-storage? (& third) (& source-third)))))])])))
 
 (define (compiler-ast-macro-type-kind-dense-compaction-smoke?) : bool
   (let
@@ -4749,11 +4754,11 @@
     [e-int : i64
       (ast.ast-node-pool-context-expr-push
         pools
-        (Literal (Int 42 (str_cat.str-cat "4" "2"))))]
+        (Literal (ast.ast-lit-int-from-text 42 (& (str_cat.str-cat "4" "2")))))]
     [e-flt : i64
       (ast.ast-node-pool-context-expr-push
         pools
-        (Literal (Float (str_cat.str-cat "3." "25"))))]
+        (Literal (ast.ast-lit-float (& (str_cat.str-cat "3." "25")))))]
     [e-bin : i64
       (ast.ast-node-pool-context-expr-push pools (Binary (Add) e-int e-flt))]
     [e-if : i64
@@ -4818,21 +4823,23 @@
                 (= (array-ref expr-map (- e-str base)) (cast 0 : i32))
                 (= (array-ref expr-map (- e-unit base)) (cast 0 : i32))
                 (= (array-ref expr-map (- e-brk base)) (cast 0 : i32))
-                (= (array-ref expr-map (- e-cont base)) (cast 0 : i32)))]
+                (= (array-ref expr-map (- e-cont base)) (cast 0 : i32))
+                (= (array-ref expr-map (- e-int base)) (cast 0 : i32))
+                (= (array-ref expr-map (- e-flt base)) (cast 0 : i32)))]
             [non-leaf-marked? : bool
               (and
-                (= (array-ref expr-map (- e-int base)) (cast 1 : i32))
-                (= (array-ref expr-map (- e-flt base)) (cast 1 : i32))
                 (= (array-ref expr-map (- e-if base)) (cast 1 : i32))
                 (= (array-ref expr-map (- e-cyc base)) (cast 1 : i32))
                 (= (array-ref expr-map (- e-cyc-wrap base)) (cast 1 : i32)))]
             [payloads-ok? : bool
               (and
                 (match (ast.ast-node-pool-context-expr-get (& out-pools) e-int)
-                  [(Literal (Int 42 text)) (string.eq text "42")]
+                  [(Literal (Int 42 text-id))
+                    (string.eq (& (ast.ast-lit-text text-id)) "42")]
                   [_ false])
                 (match (ast.ast-node-pool-context-expr-get (& out-pools) e-flt)
-                  [(Literal (Float text)) (string.eq text "3.25")]
+                  [(Literal (Float text-id))
+                    (string.eq (& (ast.ast-lit-text text-id)) "3.25")]
                   [_ false])
                 (match (ast.ast-node-pool-context-expr-get (& out-pools) e-var)
                   [(Var v) (= v var-id)]
@@ -4902,14 +4909,18 @@
                                       (match (ast.ast-node-pool-context-expr-get
                                         (& np-pools)
                                         l)
-                                        [(Literal (Int 42 text))
-                                          (string.eq text "42")]
+                                        [(Literal (Int 42 text-id))
+                                          (string.eq
+                                            (& (ast.ast-lit-text text-id))
+                                            "42")]
                                         [_ false])
                                       (match (ast.ast-node-pool-context-expr-get
                                         (& np-pools)
                                         r)
-                                        [(Literal (Float text))
-                                          (string.eq text "3.25")]
+                                        [(Literal (Float text-id))
+                                          (string.eq
+                                            (& (ast.ast-lit-text text-id))
+                                            "3.25")]
                                         [_ false]))]
                                   [_ false]))]
                             [_ false])]

@@ -1376,7 +1376,8 @@
               (and
                 (= name cbi.compiler-builtin-id-fix-main)
                 (match (ast.ast-expr-unspan (& body))
-                  [(Literal (Float text)) (string.eq text "1.5")]
+                  [(Literal (Float text-id))
+                    (string.eq (& (ast.ast-lit-text text-id)) "1.5")]
                   [_ false])))]
           [_ false]))]
     [(Err _) false]))
@@ -5264,10 +5265,12 @@
     [parsed : parser.ResultAstProgram
       (parser.parse-ast-source
         "(define (literal) : f64 (match 0x2a [0x2a 1.25] [_ 0.0]))")]
-    [_reset : unit (ci.intern-reset!)]
-    [_retire : unit (ci.intern-persistent-arena-reset!)]
+    [floor : i64 (ci.intern-pool-len)]
+    [_post-src : i64 (ci.intern "__parse_post_floor_src")]
+    [_post-gen : i64
+      (ci.intern-generated-canonical-name "__parse_post_floor_gen")]
+    [_reset : unit (ci.intern-reset-to! floor)]
     [_reader-reset : unit (reader.sp-node-pool-reset!)]
-    [_restore : unit (ci.intern-compat-state-install! (& installed))]
     [valid : bool
       (match parsed
         [(Ok (Program decls-box))
@@ -5280,24 +5283,29 @@
                       (and
                         (match (ast.ast-expr-unspan
                           (& (ast.ast-node-get scrutinee)))
-                          [(Literal (Int 42 text)) (string.eq text "0x2a")]
+                          [(Literal (Int 42 text-id))
+                            (string.eq (& (ast.ast-lit-text text-id)) "0x2a")]
                           [_ false])
                         (match (ast.ast-match-arm-list-get
                           (& arms)
                           0
                           (ast.ast-match-arm-fallback))
-                          [(Arm (Literal (Int 42 text)) result)
+                          [(Arm (Literal (Int 42 text-id)) result)
                             (and
-                              (string.eq text "0x2a")
+                              (string.eq (& (ast.ast-lit-text text-id)) "0x2a")
                               (match (ast.ast-expr-unspan
                                 (& (ast.ast-node-get result)))
-                                [(Literal (Float spelling))
-                                  (string.eq spelling "1.25")]
+                                [(Literal (Float spelling-id))
+                                  (string.eq
+                                    (& (ast.ast-lit-text spelling-id))
+                                    "1.25")]
                                 [_ false]))]
                           [_ false]))])]
                 [_ false])]
             [_ false])]
         [(Err _) false])]
+    [_restore : unit (ci.intern-compat-state-install! (& installed))]
     (unless
       valid
-      (io.panic "parse: numeric expression or pattern text died with interner"))))
+      (io.panic
+        "parse: numeric expression or pattern text died across floor reset"))))

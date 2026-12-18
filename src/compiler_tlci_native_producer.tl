@@ -171,6 +171,15 @@
   (:cold) : String
   (ci.intern-compat-state-syntax-name-text-or context.intern-state id ""))
 
+(define (native-canonical-int-literal?
+  [context : (& context TlciNativeSourceContext)]
+  [value : i64]
+  [text-id : i64])
+  (:cold) : bool
+  (or
+    (< text-id 0)
+    (string.eq (native-intern-str context text-id) (string.int->string value))))
+
 ;; The generated i64 variable of a compile-time data local, or "" when unbound.
 (define (native-data-local-text [name : String])
   (:cold) : String
@@ -189,7 +198,7 @@
 
 ;; Bind `name` to the generated i64 variable `text`; false when the slot budget
 ;; is exhausted or `name` is empty (the caller then keeps the fallback shell).
-(define (native-data-local-push! [name : String] [text : String])
+(define (native-data-local-push! [name : String] [text : (& str)])
   (:cold) : bool
   (let
     [slot : i64 (array-ref native-data-local-len 0)]
@@ -199,7 +208,7 @@
       false
       (begin
         (set! (array-ref native-data-local-names slot) name)
-        (set! (array-ref native-data-local-texts slot) text)
+        (set! (array-ref native-data-local-texts slot) (string.copy text))
         (set! (array-ref native-data-local-len 0) (+ slot 1))
         true))))
 
@@ -1528,10 +1537,8 @@
                   (if flag
                     "1"
                     "0"))]
-              [(Int value text)
-                (if (or
-                  (= (string.string-length text) 0)
-                  (string.eq text (string.int->string value)))
+              [(Int value text-id)
+                (if (native-canonical-int-literal? context value text-id)
                   (native-op-spec
                     (tlci_core.tlci-host-callback-name expr-int-literal)
                     (string.int->string value))
@@ -1551,11 +1558,13 @@
                 (native-op-spec
                   (tlci_core.tlci-host-callback-name expr-unit-literal)
                   "0")]
-              [(Float text)
-                (native-text-op-spec
-                  (tlci_core.tlci-host-callback-name expr-float-literal)
-                  text
-                  true)]
+              [(Float text-id)
+                (let
+                  [text : String (native-intern-str context text-id)]
+                  (native-text-op-spec
+                    (tlci_core.tlci-host-callback-name expr-float-literal)
+                    (& text)
+                    true))]
               [_ (native-op-spec "" "0")])]
           (if (= (string.string-length (& spec.op)) 0)
             -1
@@ -3015,10 +3024,8 @@
               [expr-match (binary)]
               [(native-computed-call? head argc expr-int 1)
                 (match (embedded-stdlib-tlci-unwrap-expr context first-arg)
-                  [(Literal (Int value text))
-                    (if (or
-                      (= (string.string-length text) 0)
-                      (string.eq text (string.int->string value)))
+                  [(Literal (Int value text-id))
+                    (if (native-canonical-int-literal? context value text-id)
                       (begin
                         (native-push-op!
                           ops
@@ -3204,10 +3211,8 @@
   [node : i64])
   (:cold) : String
   (match (embedded-stdlib-tlci-unwrap-expr context node)
-    [(Literal (Int value text))
-      (if (or
-        (= (string.string-length text) 0)
-        (string.eq text (string.int->string value)))
+    [(Literal (Int value text-id))
+      (if (native-canonical-int-literal? context value text-id)
         (string.int->string value)
         "")]
     [(Literal (Bool flag))
@@ -5831,7 +5836,7 @@
                         [(Binding bind-id)
                           (native-data-local-push!
                             (native-intern-str context bind-id)
-                            (owned_view.compiler-owned-shared-view value))]
+                            (& value))]
                         [_ false])]
                     [then-code : String
                       (if (or (< scrut-slot 0) (not bound))
@@ -6348,7 +6353,7 @@
           (< (native-local-index (native-intern-str context name)) 0)
           (native-data-local-push!
             (native-intern-str context name)
-            (owned_view.compiler-owned-shared-view generated)))
+            (& generated)))
           (begin
             (set!
               (array-ref opens 0)
@@ -6649,10 +6654,8 @@
         (if (or (< ordinal 5) (> ordinal 10) (< param 0))
           (NoLengthProbe)
           (match (embedded-stdlib-tlci-unwrap-expr context right-node)
-            [(Literal (Int value text))
-              (if (or
-                (= (string.string-length text) 0)
-                (string.eq text (string.int->string value)))
+            [(Literal (Int value text-id))
+              (if (native-canonical-int-literal? context value text-id)
                 (LengthProbe param ordinal value)
                 (NoLengthProbe))]
             [_ (NoLengthProbe)])))]
@@ -6760,7 +6763,7 @@
         [(Binding bind-id)
           (native-data-local-push!
             (native-intern-str context bind-id)
-            (owned_view.compiler-owned-shared-view value))]
+            (& value))]
         [_ false])]
     [arm-code : String
       (if bound
@@ -7073,10 +7076,8 @@
     (match (& (array-ref arms.slots index))
       [(Arm pattern body-node)
         (match pattern
-          [(Literal (Int value text))
-            (if (and
-              (> (string.string-length text) 0)
-              (not (string.eq text (string.int->string value))))
+          [(Literal (Int value text-id))
+            (if (not (native-canonical-int-literal? context value text-id))
               ""
               (let
                 [arm-code : String (native-body-code context params body-node)]
@@ -7110,9 +7111,7 @@
   (let
     [saved : i64 (array-ref native-data-local-len 0)]
     [bound : bool
-      (native-data-local-push!
-        (native-intern-str context binder)
-        (string.copy name))]
+      (native-data-local-push! (native-intern-str context binder) name)]
     [code : String
       (if bound
         (native-body-code context params body-node)

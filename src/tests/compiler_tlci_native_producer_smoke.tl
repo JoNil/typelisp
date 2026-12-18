@@ -1427,8 +1427,10 @@
                               (and
                                 (= name (producer-test-name-id "inner.len"))
                                 (match (producer-test-expr-get (& pools) value)
-                                  [(Literal (Float text))
-                                    (string.eq text "1.5")]
+                                  [(Literal (Float text-id))
+                                    (string.eq
+                                      (& (ast.ast-lit-text text-id))
+                                      "1.5")]
                                   [_ false]))]
                             [_ false])
                           (match (producer-test-expr-get

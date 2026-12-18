@@ -5,7 +5,6 @@
 ;; Main-free, so the unified `main.tl` dispatcher runs the command without a
 ;; duplicate `main`.
 (import stdlib.iterator)
-(import compiler_owned_view as owned_view)
 (import stdlib.byte_buf)
 (import stdlib.io)
 (import stdlib.str_cat_runtime as str_cat)
@@ -157,12 +156,12 @@
   0)
 
 (define (selfhost-check-report-diagnostics
-  [diagnostics : cdiag.CompilerDiagnosticList])
+  [diagnostics : (& diagnostics cdiag.CompilerDiagnosticList)])
   (:cold) : unit
   (when
     (events.machine?)
     (compiler_driver_core.compiler-driver-emit-checked-diagnostics!
-      (& diagnostics)
+      diagnostics
       (tc.tc-job-state-error-budget (tc.tc-serial-job-state)))
     (return unit))
   (let
@@ -670,11 +669,13 @@
     [(CompilerPkgKindLib) false]))
 
 (define (selfhost-check-package-entry-path
-  [manifest-dir : String]
-  [manifest : compiler_load.CompilerPkgManifest])
+  [manifest-dir : (& str)]
+  [manifest : (& manifest compiler_load.CompilerPkgManifest)])
   (:cold) : String
   (compiler_load.compiler-load-normalize-path
-    (compiler_load.compiler-load-join-root-path manifest-dir manifest.entry)))
+    (compiler_load.compiler-load-join-root-path
+      manifest-dir
+      (string.copy (& manifest.entry)))))
 
 ;; The collector of a package check's lint. A configured lint collects lint's
 ;; production sources of the package, each seeded with the syntax lint of a
@@ -983,8 +984,7 @@
           (compiler_driver_core.compiler-driver-print-advisories (& advisories))]
         [(Err diag advisories)
           (compiler_driver_core.compiler-driver-print-advisories (& advisories))
-          (selfhost-check-report-diagnostics
-            (cdiag.compiler-diagnostic-list-box-shared-view diag))])
+          (selfhost-check-report-diagnostics (& (deref diag)))])
       (SelfhostCheckPackageProduction passed reachable sources))))
 
 (define (selfhost-check-package-has-inline-tests? [sources : (& svec.Vec)])
@@ -1024,9 +1024,7 @@
     [manifest : compiler_load.CompilerPkgManifest source-set.manifest]
     [manifest-dir : String source-set.manifest-dir]
     [entry-path : String
-      (selfhost-check-package-entry-path
-        (owned_view.compiler-owned-shared-view manifest-dir)
-        (owned_view.compiler-owned-shared-view manifest))]
+      (selfhost-check-package-entry-path (& manifest-dir) (& manifest))]
     [emit-entry : bool (selfhost-check-package-kind-entry? manifest.kind)]
     ;; The lint policy `typelisp lint` resolves for this package.
     [lint-config : lint_config.ResolvedLintConfig

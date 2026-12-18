@@ -23,7 +23,6 @@
 ;; disk entry, which lets a caller that later writes files detect an input that
 ;; went stale in between.
 (import stdlib.iterator)
-(import compiler_owned_view as owned_view)
 (import stdlib.byte_buf)
 (import stdlib.crypto_sha256 as sha256)
 (import stdlib.fs)
@@ -540,16 +539,16 @@
       (string.copy (& entry.bytes))
       (compiler-source-content-copy (& entry.content)))))
 
-;; The admitted bytes of entry `index`, without copying them: the loader parses
-;; them in place, and the overlay outlives the check.
+;; The admitted bytes of entry `index`, as an owned copy for callers that return
+;; the source text by value. The overlay outlives the check, and this is cold.
 (define (compiler-source-overlay-entry-bytes
   [overlay : (& overlay CompilerSourceOverlay)]
   [index : i64])
   (:cold) : String
   (let
     [slots (overlay_entry_vec.slots (& overlay.entries))]
-    (owned_view.compiler-owned-string-place-shared-view
-      (array-ref slots index).bytes)))
+    [bytes (& (array-ref slots index).bytes)]
+    (string.substring bytes 0 (string.string-length bytes))))
 
 (define (compiler-source-overlay-entry-content
   [overlay : (& overlay CompilerSourceOverlay)]

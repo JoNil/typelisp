@@ -40,10 +40,10 @@
   [id : i64]) : bool
   (match (spec.spec-owner-expr-get owner id)
     [(WithResource resource)
-      (match (ast.ast-with-resource-box-shared-view resource)
+      (match (& (deref resource))
         [(WithResource bindings body)
           (match (ast.ast-resource-binding-list-get
-            (& bindings)
+            bindings
             0
             (ast.ast-resource-binding-fallback))
             [(Binding name init cleanup move-aware?)
@@ -61,7 +61,7 @@
                   [_ false])
                 (match (spec.spec-owner-expr-get
                   owner
-                  (ast.ast-expr-list-get (& body) 0 0))
+                  (ast.ast-expr-list-get body 0 0))
                   [(Var name) (= name cbi.compiler-builtin-id-fix-x)]
                   [_ false]))])])]
     [_ false]))
@@ -172,11 +172,10 @@
       (match (spec.compiler-specialize-program (& program))
         [(Err boxed-diag)
           (let
-            [diag : diagnostic.CompilerDiagnostic
-              (diagnostic.compiler-diagnostic-box-shared-view boxed-diag)]
+            [diag (& (deref boxed-diag))]
             (test.assert-true
               (string.eq
-                diag.message
+                (diagnostic.compiler-diagnostic-message diag)
                 "type-valued comptime parameter 'T' cannot be used as a runtime value")
               "initializer error wins over cleanup error"))]
         [_ (test.assert-true false "invalid runtime type use is rejected")])]

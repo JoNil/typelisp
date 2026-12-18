@@ -2,7 +2,6 @@
 ;; fetched-boundary lexer, directory skips, lock stage names, entries that
 ;; vanish between listing and inspection, source vectors and sorting, and
 ;; source-set binding.
-(cfg test (import compiler_owned_view as owned_view))
 (import stdlib.fs)
 (cfg test (import stdlib.byte_buf))
 (import stdlib.io)
@@ -119,11 +118,14 @@
     (io.panic "package-source: entry sort self-test mismatch")))
 
 (define (package-source-verify-binding-for
-  [command : String]
-  [manifest-path : String]
+  [command : (& command str)]
+  [manifest-path : (& manifest-path str)]
   [has-manifest : bool]
   [rodata : (__tl_dyn-array u8)]) : pkgsrc.PackageSourceBindingVerification
-  (match (pkgsrc.package-source-discover-for command manifest-path has-manifest)
+  (match (pkgsrc.package-source-discover-for
+    (string.copy command)
+    (string.copy manifest-path)
+    has-manifest)
     [(Err message) (Unreadable message)]
     [(Ok source-set) (pkgsrc.package-source-verify-binding source-set rodata)]))
 
@@ -200,18 +202,18 @@
 (cfg
   test
   (define (package-source-binding-test-source-set-from-sources
-    [root : String]
+    [root : (& root str)]
     [sources : svec.Vec]) : pkgsrc.PackageSourceSet
     (pkgsrc.PackageSourceSet
       (pkgsrc.package-source-root-join root "typelisp.pkg")
-      root
+      (string.copy root)
       (package-source-binding-test-manifest)
       sources)))
 
 (cfg
   test
   (define (package-source-binding-test-source-set
-    [root : String]
+    [root : (& root str)]
     [extra : bool]) : pkgsrc.PackageSourceSet
     (let
       [sources : svec.Vec (svec.new)]
@@ -283,9 +285,7 @@
         (io.panic "package-source: unable to create digest fixture")
         (let
           [source-set : pkgsrc.PackageSourceSet
-            (package-source-binding-test-source-set
-              (owned_view.compiler-owned-shared-view root)
-              false)]
+            (package-source-binding-test-source-set root false)]
           [alternate : pkgsrc.PackageSourceSet
             (package-source-binding-test-source-set
               (string.copy (& package-source-binding-test-alternate-root))
@@ -293,7 +293,7 @@
           [baseline : i64 0]
           [binding : (__tl_dyn-array u8) (tlci.tlci-empty-bytes)]
           (match (pkgsrc.package-source-set-digest
-            (owned_view.compiler-owned-shared-view source-set))
+            (package-source-binding-test-source-set root false))
             [(Ok digest) (set! baseline digest)]
             [(Err message) (io.panic message)])
           (if (not (= baseline 1959683407))
@@ -308,8 +308,8 @@
             [(Err message) (io.panic message)])
           (set! binding (package-source-binding-test-bound-pack baseline))
           (match (pkgsrc.package-source-verify-binding
-            (owned_view.compiler-owned-shared-view source-set)
-            (owned_view.compiler-owned-shared-view binding))
+            (package-source-binding-test-source-set root false)
+            (package-source-binding-test-bound-pack baseline))
             [(Match digest)
               (if (not (= digest baseline))
                 (io.panic "package-source: bound digest did not match")
@@ -319,7 +319,7 @@
             (io.panic "package-source: unable to mutate digest fixture")
             unit)
           (match (pkgsrc.package-source-set-digest
-            (owned_view.compiler-owned-shared-view source-set))
+            (package-source-binding-test-source-set root false))
             [(Ok digest)
               (if (= digest baseline)
                 (io.panic
@@ -340,7 +340,7 @@
                 unit)]
             [(Err message) (io.panic message)])
           (match (pkgsrc.package-source-verify-binding
-            (owned_view.compiler-owned-shared-view source-set)
+            (package-source-binding-test-source-set root false)
             (package-source-binding-test-bound-pack 12345))
             [(Mismatch expected actual)
               (if (and (= expected baseline) (= actual 12345))
@@ -349,12 +349,12 @@
                   "package-source: mismatch did not preserve expected/actual order"))]
             [_ (io.panic "package-source: mismatch admission failed")])
           (match (pkgsrc.package-source-verify-binding
-            (owned_view.compiler-owned-shared-view source-set)
+            (package-source-binding-test-source-set root false)
             (tlci.tlci-empty-bytes))
             [(MissingOrLegacy) unit]
             [_ (io.panic "package-source: missing binding admission failed")])
           (match (pkgsrc.package-source-verify-binding
-            (owned_view.compiler-owned-shared-view source-set)
+            (package-source-binding-test-source-set root false)
             (package-source-binding-test-pack
               2
               (tlci.tlci-string->bytes "future")))
@@ -365,15 +365,15 @@
             [_
               (io.panic "package-source: unsupported binding admission failed")])
           (match (pkgsrc.package-source-verify-binding
-            (owned_view.compiler-owned-shared-view source-set)
+            (package-source-binding-test-source-set root false)
             (package-source-binding-test-pack
               tlci.tlci-package-source-binding-schema-version
               (__tl_make-array u8 7)))
             [(Malformed _) unit]
             [_ (io.panic "package-source: malformed binding admission failed")])
           (match (pkgsrc.package-source-verify-binding
-            (owned_view.compiler-owned-shared-view source-set)
-            (owned_view.compiler-owned-shared-view binding))
+            (package-source-binding-test-source-set root false)
+            (package-source-binding-test-bound-pack baseline))
             [(Match _) unit]
             [_ (io.panic "package-source: restore did not recover digest")])
           (if (not (package-source-binding-test-write a "(a)\n"))
@@ -422,9 +422,7 @@
         (let
           [baseline : i64
             (package-source-binding-test-digest
-              (package-source-binding-test-source-set
-                (owned_view.compiler-owned-shared-view root)
-                false))]
+              (package-source-binding-test-source-set root false))]
           [reversed : svec.Vec (svec.new)]
           [duplicate : svec.Vec (svec.new)]
           [collision-left : svec.Vec (svec.new)]
@@ -433,24 +431,20 @@
           (svec.push-ref! (&mut reversed) (string.copy (& b)))
           (svec.push-ref! (&mut reversed) (string.copy (& a)))
           (match (pkgsrc.package-source-set-digest
-            (package-source-binding-test-source-set-from-sources
-              (owned_view.compiler-owned-shared-view root)
-              reversed))
+            (package-source-binding-test-source-set-from-sources root reversed))
             [(Err _) unit]
             [_ (io.panic "package-source: reversed source list was accepted")])
           (svec.push-ref! (&mut duplicate) (string.copy (& a)))
           (svec.push-ref! (&mut duplicate) (string.copy (& a)))
           (match (pkgsrc.package-source-set-digest
-            (package-source-binding-test-source-set-from-sources
-              (owned_view.compiler-owned-shared-view root)
-              duplicate))
+            (package-source-binding-test-source-set-from-sources root duplicate))
             [(Err _) unit]
             [_ (io.panic "package-source: duplicate source list was accepted")])
           (svec.push-ref! (&mut collision-left) collision-a)
           (svec.push-ref! (&mut collision-right) collision-b)
           (match (pkgsrc.package-source-set-digest
             (package-source-binding-test-source-set-from-sources
-              (owned_view.compiler-owned-shared-view collision-root)
+              collision-root
               collision-left))
             [(Ok left)
               (match (pkgsrc.package-source-set-digest
@@ -472,7 +466,7 @@
           (svec.push-ref! (&mut renamed-sources) (string.copy (& renamed)))
           (match (pkgsrc.package-source-set-digest
             (package-source-binding-test-source-set-from-sources
-              (owned_view.compiler-owned-shared-view root)
+              root
               renamed-sources))
             [(Ok changed)
               (if (= changed baseline)
@@ -551,19 +545,19 @@
           (svec.push-ref! (&mut outside-sources) outside)
           (match (pkgsrc.package-source-set-digest
             (package-source-binding-test-source-set-from-sources
-              (owned_view.compiler-owned-shared-view root)
+              root
               empty-sources))
             [(Err _) unit]
             [_ (io.panic "package-source: empty source set was accepted")])
           (match (pkgsrc.package-source-set-digest
             (package-source-binding-test-source-set-from-sources
-              (owned_view.compiler-owned-shared-view root)
+              root
               target-sources))
             [(Err _) unit]
             [_ (io.panic "package-source: target source was accepted")])
           (match (pkgsrc.package-source-set-digest
             (package-source-binding-test-source-set-from-sources
-              (owned_view.compiler-owned-shared-view root)
+              root
               nested-sources))
             [(Err _) unit]
             [_ (io.panic "package-source: nested source was accepted")])
@@ -575,7 +569,7 @@
             [_ (io.panic "package-source: outside source was accepted")])
           (match (pkgsrc.package-source-discover-for
             "test"
-            (owned_view.compiler-owned-shared-view manifest-path)
+            (string.copy (& manifest-path))
             true)
             [(Err message) (io.panic message)]
             [(Ok discovered)
@@ -586,9 +580,9 @@
           (set! binding (package-source-binding-test-bound-pack baseline))
           (match (package-source-verify-binding-for
             "test"
-            (owned_view.compiler-owned-shared-view manifest-path)
+            (& manifest-path)
             true
-            (owned_view.compiler-owned-shared-view binding))
+            (package-source-binding-test-bound-pack baseline))
             [(Match digest)
               (if (= digest baseline)
                 unit
@@ -608,9 +602,9 @@
             unit)
           (match (package-source-verify-binding-for
             "test"
-            (owned_view.compiler-owned-shared-view manifest-path)
+            (& manifest-path)
             true
-            (owned_view.compiler-owned-shared-view binding))
+            (package-source-binding-test-bound-pack baseline))
             [(Match _) unit]
             [_ (io.panic "package-source: excluded source changed digest")])
           (match (fs.try-remove-file (& b))
@@ -618,9 +612,9 @@
             [(ErrIoUnit _) (io.panic "package-source: removal fixture failed")])
           (match (package-source-verify-binding-for
             "test"
-            (owned_view.compiler-owned-shared-view manifest-path)
+            (& manifest-path)
             true
-            (owned_view.compiler-owned-shared-view binding))
+            (package-source-binding-test-bound-pack baseline))
             [(Mismatch expected actual)
               (if (and (not (= expected actual)) (= actual baseline))
                 unit

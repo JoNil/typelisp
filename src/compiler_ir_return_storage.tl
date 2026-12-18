@@ -608,16 +608,16 @@
   [result : ast.AstType]) : ReturnStorageProof
   (if (> (string.string-length catalog.problem) 0)
     (ReturnStorageProof.Invalid (string.copy catalog.problem))
-    (match (names.get catalog.names callee)
-      [(names.LookupMissing) (ReturnStorageProof.Unavailable)]
-      [(names.LookupFound index)
+    (let
+      [index : i64 (ir.ir-lane-find (& catalog.names) callee)]
+      (if (= index -2)
+        (ReturnStorageProof.Unavailable)
         (if (or (< index 0) (>= index catalog.len))
           (ReturnStorageProof.Invalid "ambiguous sret callee declaration")
           (let
-            [decl : ir.CompilerIrReturnStorageDeclaration
-              (ir.compiler-ir-array-shared-view catalog.declarations index)]
+            [decl (& (array-ref catalog.declarations index))]
             (if (or
-              (and (>= expected-c 0) (not (= decl.c-abi? (> expected-c 0))))
+              (and (>= expected-c 0) (!= decl.c-abi? (> expected-c 0)))
               (not
                 (match (& decl.signature)
                   [(ast.AstType.CFunc _ mode)
@@ -627,12 +627,16 @@
                         [(ast.AstCFunctionMode.NonNull) true]
                         [(ast.AstCFunctionMode.UnsafeNonNull) true]
                         [_ false]))]
-                  [_ (not (= expected-c 2))])))
+                  [_ (!= expected-c 2)])))
               (ReturnStorageProof.Invalid
                 "sret callee uses a different calling convention")
-              (match decl.storage
+              (match (& decl.storage)
                 [(ir.CompilerIrReturnStorage.Some abi)
-                  (call-shape bases args result abi)]
+                  (call-shape
+                    bases
+                    args
+                    result
+                    (box (ir.clone-compiler-ir-return-storage-abi abi)))]
                 [(ir.CompilerIrReturnStorage.None)
                   (if (or
                     decl.c-abi?
@@ -644,7 +648,7 @@
                     ;; result still disproves a forged scalar sret claim.
                     (match (ir.compiler-ir-return-storage-foreign-signature
                       bases
-                      decl.signature)
+                      (deref (& decl.signature)))
                       [(ast.AstType.Func _ ret-id)
                         (let
                           [ret : ast.AstType
@@ -657,7 +661,7 @@
                         (ReturnStorageProof.Invalid
                           "sret callee has a malformed foreign signature")])
                     (ReturnStorageProof.Invalid
-                      "sret callee has no return-storage convention"))]))))])))
+                      "sret callee has no return-storage convention"))]))))))))
 
 (define (storage-equal?
   [bases : i64]
@@ -742,10 +746,7 @@
                     (begin
                       (while (< i catalog.len)
                         (let
-                          [decl : ir.CompilerIrReturnStorageDeclaration
-                            (ir.compiler-ir-array-shared-view
-                              catalog.declarations
-                              i)]
+                          [decl (& (array-ref catalog.declarations i))]
                           (when
                             (and
                               decl.c-abi?
@@ -754,8 +755,8 @@
                                 signature
                                 (ir.compiler-ir-return-storage-foreign-signature
                                   bases
-                                  decl.signature)))
-                            (match decl.storage
+                                  (deref (& decl.signature)))))
+                            (match (& decl.storage)
                               [(ir.CompilerIrReturnStorage.None) unit]
                               [(ir.CompilerIrReturnStorage.Some abi)
                                 (match (& found)
@@ -764,12 +765,17 @@
                                       (ir.compiler-ir-return-storage-abi-equal?
                                         bases
                                         previous
-                                        (& (deref abi)))
+                                        abi)
                                       (return
                                         (ReturnStorageProof.Invalid
                                           "conflicting indirect sret ABI declarations")))]
                                   [_
-                                    (set! found (ReturnStorageProof.Known abi))])]))
+                                    (set!
+                                      found
+                                      (ReturnStorageProof.Known
+                                        (box
+                                          (ir.clone-compiler-ir-return-storage-abi
+                                            abi))))])]))
                           (set! i (+ i 1))))
                       (match found
                         [(ReturnStorageProof.Known abi)

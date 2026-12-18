@@ -3095,7 +3095,7 @@ contains main:
 case check-type-errors-memory
 hosts linux
 sh mkdir -p "{{dir}}/tree" && cp -R src "{{dir}}/tree/src"
-sh sed -E 's/^  \(compiler-ir-array-shared-view (seq|values|cases|params)\.slots index\)\)$/  (array-ref \1.slots index))/' src/compiler_ir_types.tl > "{{dir}}/tree/src/compiler_ir_types.tl"
+sh sed -E 's/^  \(owned_view\.compiler-owned-array-element-shared-view (seq|values|cases|params)\.slots index\)\)$/  (array-ref \1.slots index))/' src/compiler_ir_types.tl > "{{dir}}/tree/src/compiler_ir_types.tl"
 cwd {{dir}}/tree
 exec "{{root}}/scripts/run-memory-bounded.sh" --limit-mib 2560 --timeout-seconds 600 --report "{{dir}}/memory.txt" -- "{{compiler}}" check src/main.tl --stdlib-root "{{root}}/stdlib" --stdlib-root src
 exit 1

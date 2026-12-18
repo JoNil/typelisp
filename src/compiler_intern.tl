@@ -480,12 +480,12 @@
 (defstruct InternStructuralTable
   (owner i64)
   (entries (__tl_dyn-array InternStructuralEntry))
-  (rendered-names (__tl_dyn-array String))
-  (generated-symbol-handles (__tl_dyn-array InternSlotId))
   (map-slots (__tl_dyn-array u32))
+  (len i64)
+  (generated-symbol-handles (__tl_dyn-array InternSlotId))
+  (rendered-names (__tl_dyn-array String))
   (pair-fast-cache (__tl_dyn-array i64))
   (triple-fast-cache (__tl_dyn-array i64))
-  (len i64)
   (records-arena i64)
   (map-arena i64)
   (owning-arena i64)
@@ -578,12 +578,12 @@
   (InternStructuralTable
     (intern-structural-owner-allocate!)
     (__tl_make-array InternStructuralEntry 256)
-    (__tl_make-array String 256)
-    (__tl_make-array InternSlotId 256)
     (__tl_make-array u32 512)
-    (__tl_make-array i64 0)
-    (__tl_make-array i64 0)
     0
+    (__tl_make-array InternSlotId 256)
+    (__tl_make-array String 256)
+    (__tl_make-array i64 0)
+    (__tl_make-array i64 0)
     0
     0
     arena-handle
@@ -2276,13 +2276,13 @@
 (define (intern-persistent-copy [text : (& text str)]) : String
   (intern-core-persistent-copy (& (array-ref intern-active-core 0)) text))
 
-(define (intern-persistent-copy-in-arena [arena-handle : i64] [text : String]) : String
-  (if (= (tl_arena_current) arena-handle)
-    text
-    (in-arena
-      (unsafe
-        (arena.from-raw-handle arena-handle))
-      (intern-substring text 0 (string.string-length text)))))
+(define (intern-persistent-copy-in-arena
+  [arena-handle : i64]
+  [text : (& text str)]) : String
+  (in-arena
+    (unsafe
+      (arena.from-raw-handle arena-handle))
+    (intern-substring text 0 (string.string-length text))))
 
 (define (intern-string-slice-eq?
   [name : (& name str)]
@@ -3950,25 +3950,32 @@
 (define (intern-core-generated-symbol-materialize!
   [core : (&mut core CompilerInternCore)]
   [id : i64]
-  [name : (& str)]) : String
+  [name : (& str)]) : (& core str)
   (if (intern-core-generated-id-active? core id)
-    (let
-      [cached : String (intern-core-generated-str-unchecked core id)]
-      (if (> (intern-private-string-length cached) 0)
-        cached
-        (let
-          [persistent : String (intern-core-persistent-copy core name)]
-          [gen-idx : i64 (- (- (intern-capacity) 1) id)]
-          [seg : (&mut core InternGeneratedSegment)
-            (&mut
-              (array-ref
-                core.generated-segments
-                (shr gen-idx (intern-generated-segment-shift))))]
-          [off : i64 (bit-and gen-idx (intern-generated-segment-mask))]
-          (set!
-            (array-ref seg.slots off)
-            (owned_view.compiler-owned-shared-view persistent))
-          persistent)))
+    (if (>
+      (intern-private-string-length
+        (& (intern-core-generated-str-unchecked core id)))
+      0)
+      (let
+        [gen-idx : i64 (- (- (intern-capacity) 1) id)]
+        [seg : (&mut core InternGeneratedSegment)
+          (&mut
+            (array-ref
+              core.generated-segments
+              (shr gen-idx (intern-generated-segment-shift))))]
+        [off : i64 (bit-and gen-idx (intern-generated-segment-mask))]
+        (& (array-ref seg.slots off)))
+      (let
+        [persistent : String (intern-core-persistent-copy core name)]
+        [gen-idx : i64 (- (- (intern-capacity) 1) id)]
+        [seg : (&mut core InternGeneratedSegment)
+          (&mut
+            (array-ref
+              core.generated-segments
+              (shr gen-idx (intern-generated-segment-shift))))]
+        [off : i64 (bit-and gen-idx (intern-generated-segment-mask))]
+        (set! (array-ref seg.slots off) persistent)
+        (& (array-ref seg.slots off))))
     (abort.compiler-abort
       "tl: compiler_intern.intern-compat-state-generated-symbol-materialize!: inactive generated name ID\n")))
 
@@ -4685,7 +4692,7 @@
 (define (intern-compat-state-generated-symbol-materialize!
   [state : (&mut state InternCompatState)]
   [id : i64]
-  [name : (& str)]) : String
+  [name : (& str)]) : (& state str)
   (intern-core-generated-symbol-materialize!
     (&mut (array-ref state.core 0))
     id
@@ -4867,6 +4874,8 @@
       cached
       (let
         [persistent : String (intern-compat-state-persistent-copy state name)]
+        [stored : String
+          (intern-compat-state-persistent-copy state (& persistent))]
         [index : i64 (- (bit-and id (intern-structural-key-index-mask)) 1)]
         (set!
           (array-ref
@@ -4874,7 +4883,7 @@
               (array-ref state.structural-table-cell 0)
               rendered-names)
             index)
-          (owned_view.compiler-owned-shared-view persistent))
+          stored)
         persistent))))
 
 (define (intern-composite-rendered-name [id : i64]) : String
@@ -4897,6 +4906,7 @@
       cached
       (let
         [persistent : String (intern-persistent-copy name)]
+        [stored : String (intern-persistent-copy (& persistent))]
         [index : i64 (- (bit-and id (intern-structural-key-index-mask)) 1)]
         (set!
           (array-ref
@@ -4908,7 +4918,7 @@
                 0)
               rendered-names)
             index)
-          (owned_view.compiler-owned-shared-view persistent))
+          stored)
         persistent))))
 
 (define (intern-generated-id-at-allocation-index [index : i64]) : i64
@@ -5048,7 +5058,7 @@
   [core : (&mut core CompilerInternCore)]
   [role : i64]
   [id : i64]
-  [name : (& str)]) : String
+  [name : (& str)]) : (& core str)
   (if (or
     (< (intern-generated-symbol-role-index role) 0)
     (not (intern-core-generated-id-active? core id)))
@@ -5060,25 +5070,25 @@
           (intern-private-string-length
             (& (intern-core-generated-str-unchecked core id)))
           0)]
-      [rendered : String
-        (intern-core-generated-symbol-materialize! core id name)]
       (when
         cached-empty?
-        (let
-          [gen-idx : i64 (- (- (intern-capacity) 1) id)]
-          [seg : (&mut core InternGeneratedSegment)
-            (&mut
-              (array-ref
-                core.generated-segments
-                (shr gen-idx (intern-generated-segment-shift))))]
-          [off : i64 (bit-and gen-idx (intern-generated-segment-mask))]
-          (set!
-            (array-ref seg.macro-prefix-class-slots off)
-            (intern-private-macro-prefix-class (& rendered)))
-          (set!
-            (array-ref seg.last-slash-slots off)
-            (cast (intern-private-last-slash (& rendered)) : i32))))
-      rendered)))
+        (begin
+          (intern-core-generated-symbol-materialize! core id name)
+          (let
+            [gen-idx : i64 (- (- (intern-capacity) 1) id)]
+            [seg : (&mut core InternGeneratedSegment)
+              (&mut
+                (array-ref
+                  core.generated-segments
+                  (shr gen-idx (intern-generated-segment-shift))))]
+            [off : i64 (bit-and gen-idx (intern-generated-segment-mask))]
+            (set!
+              (array-ref seg.macro-prefix-class-slots off)
+              (intern-private-macro-prefix-class name))
+            (set!
+              (array-ref seg.last-slash-slots off)
+              (cast (intern-private-last-slash name) : i32)))))
+      (intern-core-generated-symbol-materialize! core id name))))
 
 (define (intern-compat-state-generated-role-key
   [state : (&mut state InternCompatState)]
@@ -5142,11 +5152,12 @@
   [role : i64]
   [id : i64]
   [name : (& str)]) : String
-  (intern-core-generated-role-symbol-materialize!
-    (&mut (array-ref state.core 0))
-    role
-    id
-    name))
+  (string.copy
+    (intern-core-generated-role-symbol-materialize!
+      (&mut (array-ref state.core 0))
+      role
+      id
+      name)))
 
 (define (intern-generated-role-key
   [role : i64]
@@ -5324,10 +5335,10 @@
     (&mut (array-ref intern-active-core 0))
     (& name)))
 
-(define (intern-generated-canonical-name-existing [name : String]) : i64
+(define (intern-generated-canonical-name-existing [name : (& str)]) : i64
   (intern-core-generated-canonical-existing
     (& (array-ref intern-active-core 0))
-    (& name)
+    name
     true))
 
 (define (intern-core-generated-canonical-qualified!

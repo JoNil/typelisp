@@ -27,10 +27,6 @@
   `(unsafe
     (ptr-read (ptr-addr-of ,place))))
 
-(defmacro (array-shared-view [items : Expr] [index : Expr]) : Expr
-  `(unsafe
-    (ptr-read (ptr-offset (__tl_array-data ,items) ,index))))
-
 (defenum ResultTokens
   (:must-use)
   (Ok (__tl_dyn-array token.Token))
@@ -1325,8 +1321,9 @@
         [more : bool true]
         (while more
           (let
-            [record : token.SpannedToken (array-shared-view spanned index)]
-            [tok : token.Token record.tok]
+            [tok : token.Token
+              (token.clone-token
+                (token.spanned-token-token-ref (& (array-ref spanned index))))]
             (set! more (!= (token.tag-ref (& tok)) (token.tag-end)))
             (set! (array-ref toks index) tok)
             (+= index 1)))

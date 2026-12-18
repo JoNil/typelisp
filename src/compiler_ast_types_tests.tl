@@ -19,6 +19,12 @@
 (import compiler_ast_types.AstExpr)
 
 ;; lint-allow: unused-import
+(import compiler_ast_types.AstExprList)
+
+;; lint-allow: unused-import
+(import compiler_ast_types.AstLiteral)
+
+;; lint-allow: unused-import
 (import compiler_ast_types.AstExprBindingClause)
 
 ;; lint-allow: unused-import
@@ -867,7 +873,9 @@
         (= (intern_tests.intern-id-size) 4)
         (= (intern_tests.intern-syntax-id-size) 8)
         (= (comptime (size-of (type AstDecl))) 96)
-        (= (comptime (size-of (type AstExpr))) 40)
+        (= (comptime (size-of (type AstExpr))) 32)
+        (= (comptime (size-of (type AstLiteral))) 24)
+        (= (comptime (size-of (type AstExprList))) 16)
         (= (comptime (size-of (type AstStructRepr))) 8)
         (= (comptime (size-of (type AstImportSpec))) 80)
         (= (comptime (size-of (type AstExprBindingClause))) 88)
@@ -923,25 +931,21 @@
         (ast.ast-decl-with-aggregate-markers
           (ast.clone-ast-decl (& generated-decl))
           0)]
+      [marked-call : ast.AstDecl (ast.clone-ast-decl (& marked))]
+      [comptime-call : ast.AstDecl (ast.clone-ast-decl (& generated-decl))]
+      [unsafe-call : ast.AstDecl (ast.clone-ast-decl (& unsafe-decl))]
+      [cleared-call : ast.AstDecl (ast.clone-ast-decl (& marked))]
       [before : arena.ArenaMark (arena.mark)]
       [same-runtime : ast.AstDecl
         (ast.ast-decl-with-aggregate-markers unmarked 0)]
       [same-marked : ast.AstDecl
-        (ast.ast-decl-with-aggregate-markers
-          (ast.ast-place-shared-view marked)
-          1)]
+        (ast.ast-decl-with-aggregate-markers marked-call 1)]
       [same-comptime : ast.AstDecl
-        (ast.ast-decl-with-aggregate-markers
-          (ast.ast-place-shared-view generated-decl)
-          1)]
+        (ast.ast-decl-with-aggregate-markers comptime-call 1)]
       [same-unsafe : ast.AstDecl
-        (ast.ast-decl-with-aggregate-markers
-          (ast.ast-place-shared-view unsafe-decl)
-          1)]
+        (ast.ast-decl-with-aggregate-markers unsafe-call 1)]
       [cleared-runtime : ast.AstDecl
-        (ast.ast-decl-with-aggregate-markers
-          (ast.ast-place-shared-view marked)
-          0)]
+        (ast.ast-decl-with-aggregate-markers cleared-call 0)]
       [after : arena.ArenaMark (arena.mark)]
       (unless
         (and
@@ -1611,3 +1615,51 @@
     (unless
       (compiler-ast-decl-unwrapped-ref-ok?)
       (io.panic "borrowed AstDecl unwrap disagreed with expected decl kind"))))
+
+(cfg
+  test
+  (test
+    compiler-ast-expr-32b-and-literal-reset-survival
+    (let
+      [empty : ast.AstExprList (ast.ast-expr-list-new)]
+      [list : ast.AstExprList (ast.ast-expr-list-with-capacity 0)]
+      [int-empty : ast.AstLiteral (ast.ast-lit-int 7)]
+      [int-hex : ast.AstLiteral (ast.ast-lit-int-from-text 42 "0x2a")]
+      [flt : ast.AstLiteral (ast.ast-lit-float "3.25")]
+      [floor : i64 (ci.intern-pool-len)]
+      [_post-src : i64 (ci.intern "__c372_post_floor_src")]
+      [_post-gen : i64
+        (ci.intern-generated-canonical-name "__c372_post_floor_gen")]
+      [_reset : unit (ci.intern-reset-to! floor)]
+      (ast.ast-expr-list-push (&mut list) 10)
+      (ast.ast-expr-list-push (&mut list) 20)
+      (ast.ast-expr-list-push (&mut list) 30)
+      (ast.ast-expr-list-push (&mut list) 40)
+      (ast.ast-expr-list-push (&mut list) 50)
+      (let
+        [cloned : ast.AstExprList (ast.clone-ast-expr-list (& list))]
+        [empty-clone : ast.AstExprList (ast.clone-ast-expr-list (& empty))]
+        (ast.ast-expr-list-set! (&mut list) 2 99)
+        (ast.ast-expr-list-truncate! (&mut list) 3)
+        (unless
+          (and
+            (= (ast.ast-expr-node-bytes) 32)
+            (= (ast.ast-expr-list-capacity (& empty)) 0)
+            (= (ast.ast-expr-list-get (& empty) 0 -1) -1)
+            (= (ast.ast-expr-list-capacity (& empty-clone)) 0)
+            (= (ast.ast-expr-list-capacity (& list)) 8)
+            (= list.len 3)
+            (= (ast.ast-expr-list-get (& list) 2 -1) 99)
+            (= (ast.ast-expr-list-get (& list) 3 -1) -1)
+            (= cloned.len 5)
+            (= (ast.ast-expr-list-capacity (& cloned)) 5)
+            (= (ast.ast-expr-list-get (& cloned) 2 -1) 30)
+            (= (ast.ast-expr-list-get (& cloned) 4 -1) 50)
+            (match int-empty
+              [(Int 7 -1) true]
+              [_ false])
+            (string.eq (ast.ast-lit-int-text int-empty) "7")
+            (string.eq (ast.ast-lit-int-text int-hex) "0x2a")
+            (string.eq (ast.ast-lit-float-text flt) "3.25"))
+          (io.panic
+            "ast: 32B AstExprList or AstLiteral reset-survival invariant failed"))))))

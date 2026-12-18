@@ -13,10 +13,6 @@
 (import compiler_owned_view as owned_view)
 (import source_text_core as source_text)
 
-(defmacro (compiler-diagnostic-place-shared-view [place : Expr]) : Expr
-  `(unsafe
-    (ptr-read (ptr-addr-of ,place))))
-
 (defenum CompilerDiagnosticLevel
   (CompilerDiagnosticError)
   (CompilerDiagnosticWarning)
@@ -81,14 +77,6 @@
   (secondary CompilerDiagnosticLabelList)
   (notes CompilerDiagnosticNoteList)
   (fixes CompilerDiagnosticFixSeq))
-
-(define (compiler-diagnostic-box-shared-view [value : (Box CompilerDiagnostic)]) : CompilerDiagnostic
-  (let
-    [address : i64
-      (unsafe
-        (ptr-read (ptr-cast (ptr-addr-of value) : (Ptr i64))))]
-    (unsafe
-      (ptr-read (int->ptr (cast address : u64) : (Ptr CompilerDiagnostic))))))
 
 (defstruct CompilerDiagnosticList
   (slots (__tl_dyn-array CompilerDiagnostic))
@@ -201,15 +189,6 @@
           0
           (compiler-advisory-list-empty)
           (+ (deref data).generation 1))))))
-
-(define (compiler-diagnostic-list-box-shared-view
-  [value : (Box CompilerDiagnosticList)]) : CompilerDiagnosticList
-  (let
-    [address : i64
-      (unsafe
-        (ptr-read (ptr-cast (ptr-addr-of value) : (Ptr i64))))]
-    (unsafe
-      (ptr-read (int->ptr (cast address : u64) : (Ptr CompilerDiagnosticList))))))
 
 (define (compiler-diagnostic-list-with-capacity [capacity : i64]) : CompilerDiagnosticList
   (CompilerDiagnosticList (__tl_make-array CompilerDiagnostic capacity) 0))
@@ -933,7 +912,8 @@
   (:cold) : CompilerDiagnostic
   (compiler-diagnostic-package kind (compiler-diagnostic-at-start path message)))
 
-(define (compiler-diagnostic-tool-code [kind : CompilerToolKind]) : CompilerCommandDiagnosticCode
+(define (compiler-diagnostic-tool-code [kind : CompilerToolKind])
+  (:cold) : CompilerCommandDiagnosticCode
   (match kind
     [(ToolUsage)
       (CompilerCommandDiagnosticCode
@@ -1040,7 +1020,8 @@
   (PackageCallable)
   (CAggregateAbi))
 
-(define (compiler-diagnostic-emission-code [kind : CompilerEmissionKind]) : CompilerCommandDiagnosticCode
+(define (compiler-diagnostic-emission-code [kind : CompilerEmissionKind])
+  (:cold) : CompilerCommandDiagnosticCode
   (match kind
     [(SpecializationArgument)
       (CompilerCommandDiagnosticCode
@@ -1217,7 +1198,8 @@
         ""
         (str_cat.str-cat "\nnote: " (string.copy detail))))))
 
-(define (compiler-diagnostic-command-registry-entry [index : i64]) : CompilerCommandDiagnosticCode
+(define (compiler-diagnostic-command-registry-entry [index : i64])
+  (:cold) : CompilerCommandDiagnosticCode
   (match index
     [41 (compiler-diagnostic-tool-code (ToolUsage))]
     [42 (compiler-diagnostic-tool-code (ToolDiscovery))]
@@ -2710,7 +2692,8 @@
 (define (compiler-diagnostic-render-header
   [diag : (& diag CompilerDiagnostic)]
   [level : CompilerDiagnosticLevel]
-  [code : (& CompilerDiagnosticMaybeString)]) : String
+  [code : (& CompilerDiagnosticMaybeString)])
+  (:cold) : String
   (let
     [level-text : String
       (user_config.user-config-colour-label
@@ -3246,7 +3229,8 @@
   [sources : (&mut CompilerDiagnosticSources)]
   [read-source : (-> (& callback-path str) CompilerDiagnosticSource)]
   [resolve : (-> (& callback-path str) bool bool String)]
-  [primary : (& primary CompilerDiagnosticSource)]) : events.EventRecord
+  [primary : (& primary CompilerDiagnosticSource)])
+  (:cold) : events.EventRecord
   (let
     [out : events.EventRecord (events.begin-record "diagnostic")]
     (events.string-field

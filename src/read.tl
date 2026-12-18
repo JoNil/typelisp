@@ -37,9 +37,7 @@
 ;;
 ;; Lifetime: like `Sym` and `Str`, Int and Float text now lives as long as the
 ;; active intern table, not as a String owned by the row. The views render it
-;; with `sp-text`, a shared view of the interned spelling. A consumer that keeps
-;; a spelling past an intern reset copies it out with `sp-text-copy`, as the
-;; parser's literal nodes do.
+;; with `sp-text`, a shared view of the interned spelling.
 ;;
 ;; `SexprView` is the span-free view: it drops spans and reads a bracket list
 ;; like a parenthesized one.
@@ -402,35 +400,19 @@
           (< sp-node-pool-slot-count end-slot)
           (set! sp-node-pool-slot-count end-slot))))))
 
-;; Reader nodes live in the reader's arena-backed segmented pool. This
-;; compatibility accessor exposes an immutable/shared view without transferring
-;; ownership out of its global storage.
-(define (sp-node-pool-shared-view [id : i64]) : SpannedSexpr
-  (unsafe
-    (ptr-read
-      (ptr-offset
-        (int->ptr
-          (ptr-read
-            (ptr-offset
-              (ptr-cast
-                (__tl_array-data sp-node-pool-segment-bases)
-                : (Ptr i64))
-              (shr id sp-node-segment-bits)))
-          : (Ptr SpannedSexpr))
-        id))))
-
-;; The list flush visits initialized rows in [builder.start, sp-builder-count),
-;; within sp-builder-slots. Rows are Copy, so these unchecked reads preserve
-;; the pooled values and their ownership.
-(define (sp-builder-shared-view [id : i64]) : SpannedSexpr
-  (unsafe
-    (ptr-read
-      (ptr-offset
-        (ptr-cast (__tl_array-data sp-builder-slots) : (Ptr SpannedSexpr))
-        id))))
+;; The pool rows and the list flush's builder rows are Copy values, read
+;; through checked segment/slot references.
+(define (sp-node-pool-segment-row
+  [segment : (& (__tl_dyn-array SpannedSexpr))]
+  [index : i64]) : SpannedSexpr
+  (array-ref segment index))
 
 (define (sp-node-get [id : i64]) : SpannedSexpr
-  (sp-node-pool-shared-view id))
+  (let
+    [slot : i64 (shr id sp-node-segment-bits)]
+    (sp-node-pool-segment-row
+      (& (array-ref sp-node-pool-segments slot))
+      (- id (array-ref sp-node-pool-segment-starts slot)))))
 
 (define (sp-node-pool-truncate! [mark : i64]) : unit
   (set! sp-node-pool-count mark))
@@ -643,7 +625,7 @@
           (unsafe
             (ptr-write!
               (ptr-offset dst i)
-              (sp-builder-shared-view (+ builder-start i)))))))
+              (array-ref sp-builder-slots (+ builder-start i)))))))
     (set! sp-node-pool-count (+ start len))
     (set! sp-builder-count builder-start)
     (List start len span)))
@@ -761,13 +743,6 @@
 ;; The spelling as a shared view of the intern table's String.
 (define (sp-text [id : ci.InternId]) : String
   (ci.intern-id-str id))
-
-;; A spelling that must outlive the intern table. The empty spelling stays the
-;; static literal, as `token.int-text` returns it.
-(define (sp-text-copy [text : (& str)]) : String
-  (if (= (string.string-length text) 0)
-    ""
-    (string.copy text)))
 
 ;; --- views ---
 ;; A view's `List` holds a list's children as one borrowed slice of pool rows.

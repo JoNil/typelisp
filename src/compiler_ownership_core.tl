@@ -1697,7 +1697,8 @@
 
 (define (ownership-validate
   [body : (& body OwnershipBody)]
-  [limits : OwnershipLimits]) : OwnershipResult
+  [limits : OwnershipLimits])
+  (:cold) : OwnershipResult
   (let
     [fallback : OwnershipSource
       (OwnershipSource
@@ -2792,6 +2793,240 @@
   (unsafe
     (__tl_make-array-uninit i32 n)))
 
+(define (ownership-uninit-i64 [n : i64]) : (__tl_dyn-array i64)
+  (unsafe
+    (__tl_make-array-uninit i64 n)))
+
+(define (ownership-flag-or!
+  [flags : (&mut flags (__tl_dyn-array u8))]
+  [idx : i64]
+  [bit : u8]) : unit
+  (set! (array-ref flags idx) (bit-or (array-ref flags idx) bit)))
+
+;; Pass 2 + commit; returns >=0 as (b<<32)|j on exhaustion, else negative kill/lend bits.
+(define (ownership-loan-demands-writes!
+  [body : (& body OwnershipBody)]
+  [offsets : (& offsets (__tl_dyn-array i64))]
+  [holder-local : (& holder-local (__tl_dyn-array bool))]
+  [ancestors : (& ancestors (__tl_dyn-array i32))]
+  [killable : (&mut killable (__tl_dyn-array bool))]
+  [lent : (&mut lent (__tl_dyn-array bool))]
+  [kill-block : (&mut kill-block (__tl_dyn-array i32))]
+  [point-kill : (&mut point-kill (__tl_dyn-array i32))]
+  [point-source : (&mut point-source (__tl_dyn-array i32))]
+  [point-run : (&mut point-run (__tl_dyn-array i32))]
+  [block-flags : (&mut block-flags (__tl_dyn-array u8))]
+  [candidates : (&mut candidates i64)]
+  [work : (&mut work i64)]
+  [limit : i64]) : i64
+  (let
+    [places : i64 (array-length body.places)]
+    ;; Per-place flags: bit 0=tainted (incl. 2nd+ Assign), bit 1=assigned.
+    [ta-flags : (__tl_dyn-array u8) (__tl_make-array u8 places)]
+    [assign-point : (__tl_dyn-array i32) (ownership-uninit-i32 places)]
+    [assign-run : (__tl_dyn-array i32) (ownership-uninit-i32 places)]
+    [any-lending? : bool false]
+    [any-killable? : bool false]
+    [b : i64 0]
+    [j : i64 0]
+    (unless
+      (ownership-charge!
+        work
+        limit
+        (+ (* 3 places) (* 2 (array-length point-kill))))
+      (return 0))
+    (while (< j (array-length body.loans))
+      (let
+        [p : i64 (array-ref body.loans j).place]
+        (when
+          (and
+            (ownership-loan-exclusive? (& (array-ref body.loans j)))
+            (array-ref holder-local (array-ref body.places p).local))
+          (unless
+            (ownership-charge! work limit (ownership-place-depth body p))
+            (return 0))
+          (ownership-flag-or! (&mut ta-flags) (ownership-place-root body p) 1)))
+      (set! j (+ j 1)))
+    (set! j 0)
+    (while (< j (array-length body.obligations))
+      (let
+        [p : i64 (array-ref body.obligations j).place.index]
+        (when
+          (array-ref holder-local (array-ref body.places p).local)
+          (unless
+            (ownership-charge! work limit (ownership-place-depth body p))
+            (return 0))
+          (ownership-flag-or! (&mut ta-flags) (ownership-place-root body p) 1)))
+      (set! j (+ j 1)))
+    (while (< b (array-length body.blocks))
+      (when
+        (!= (bit-and (array-ref block-flags b) 16) 0)
+        (let
+          [instructions : (& body (__tl_dyn-array OwnershipInstruction))
+            (& (array-ref body.blocks b).instructions)]
+          [n : i64 (array-length instructions)]
+          [base : i64 (array-ref offsets b)]
+          [b1 : i32 (cast (+ b 1) : i32)]
+          (set! j 0)
+          (while (< j n)
+            (let
+              [op : (& body OwnershipInstruction)
+                (& (array-ref instructions j))]
+              [written : i64
+                (match op
+                  [(or (OwnershipInstruction.Copy _ p)
+                       (OwnershipInstruction.Move _ p)
+                       (OwnershipInstruction.Assign p)
+                       (OwnershipInstruction.Initialize p)
+                       (OwnershipInstruction.WriteThrough _ p))
+                    p]
+                  [_ -1])]
+              (when
+                (and
+                  (>= written 0)
+                  (array-ref holder-local (array-ref body.places written).local))
+                (let
+                  [taint? : bool (not (ownership-root-place? body written))]
+                  (unless
+                    taint?
+                    (match op
+                      [(or (OwnershipInstruction.Copy source _)
+                           (OwnershipInstruction.Move source _))
+                        (let
+                          [point : i64 (+ base j)]
+                          [src-root : i64 (ownership-place-root body source)]
+                          [first : i64 j]
+                          [reads-source? : bool false]
+                          (unless
+                            (ownership-charge!
+                              work
+                              limit
+                              (+ 1 (ownership-place-depth body source)))
+                            (return (bit-or (shl b 32) j)))
+                          (set!
+                            (array-ref kill-block written)
+                            (if (and
+                              (array-ref killable written)
+                              (!= (array-ref kill-block written) b1))
+                              -1
+                              b1))
+                          (set! (array-ref killable written) true)
+                          (set! any-killable? true)
+                          (set!
+                            (array-ref point-kill point)
+                            (cast (+ written 1) : i32))
+                          (set!
+                            (array-ref point-source point)
+                            (cast src-root : i32))
+                          (while (and
+                            (> first 0)
+                            (match (& (array-ref instructions (- first 1)))
+                              [(OwnershipInstruction.RequireEmpty _) true]
+                              [_ false]))
+                            (unless
+                              (ownership-charge! work limit 1)
+                              (return (bit-or (shl b 32) j)))
+                            (set! first (- first 1)))
+                          (let
+                            [scanning : bool true]
+                            (while (and scanning (> first 0))
+                              (match (& (array-ref instructions (- first 1)))
+                                [(OwnershipInstruction.MayUseLoan _ via)
+                                  (unless
+                                    (ownership-charge! work limit 1)
+                                    (return (bit-or (shl b 32) j)))
+                                  (set! first (- first 1))
+                                  (when
+                                    (= via src-root)
+                                    (set! reads-source? true))]
+                                [_ (set! scanning false)])))
+                          (set!
+                            (array-ref point-run point)
+                            (if reads-source?
+                              (cast first : i32)
+                              -1)))]
+                      [(OwnershipInstruction.Assign _)
+                        (let
+                          [ta : u8 (array-ref ta-flags written)]
+                          (set!
+                            (array-ref ta-flags written)
+                            (bit-or
+                              ta
+                              (if (= ta 2)
+                                1
+                                2)))
+                          (when
+                            (and (= ta 0) (not (array-ref killable written)))
+                            (unless
+                              (ownership-charge! work limit 1)
+                              (return (bit-or (shl b 32) j)))
+                            (let
+                              [run : i64
+                                (ownership-reborrow-run
+                                  body
+                                  instructions
+                                  j
+                                  written
+                                  work
+                                  limit)]
+                              (when (= run -2) (return (bit-or (shl b 32) j)))
+                              (set! (array-ref kill-block written) b1)
+                              (set!
+                                (array-ref assign-point written)
+                                (cast (+ base j) : i32))
+                              (set!
+                                (array-ref assign-run written)
+                                (cast run : i32))
+                              (when
+                                (>= run 0)
+                                (ownership-flag-or! block-flags b 2)
+                                (set! any-lending? true)))))]
+                      [_ (set! taint? true)]))
+                  (when
+                    taint?
+                    (unless
+                      (ownership-charge!
+                        work
+                        limit
+                        (ownership-place-depth body written))
+                      (return (bit-or (shl b 32) j)))
+                    (ownership-flag-or!
+                      (&mut ta-flags)
+                      (ownership-place-root body written)
+                      1)))))
+            (set! j (+ j 1)))))
+      (set! b (+ b 1)))
+    ;; Commit single-Assign overwrites and count ancestor pair candidates.
+    (set! j 0)
+    (while (< j places)
+      (when
+        (array-ref holder-local (array-ref body.places j).local)
+        (let
+          [is-lent? : bool false]
+          (if (and (= (array-ref ta-flags j) 2) (not (array-ref killable j)))
+            (let
+              [pt : i64 (cast (array-ref assign-point j) : i64)]
+              [run : i32 (array-ref assign-run j)]
+              (set! (array-ref point-kill pt) (cast (+ j 1) : i32))
+              (set! (array-ref point-source pt) -1)
+              (set! (array-ref point-run pt) run)
+              (when (>= run 0) (set! is-lent? true) (set! any-killable? true)))
+            (when
+              (not (array-ref killable j))
+              (set! (array-ref kill-block j) 0)))
+          (set! (array-ref lent j) is-lent?)
+          (when
+            (and
+              (> (array-length ancestors) 0)
+              (or (array-ref killable j) is-lent?))
+            (set!
+              (deref candidates)
+              (+ (deref candidates) (cast (array-ref ancestors j) : i64))))))
+      (set! j (+ j 1)))
+    (if any-lending?
+      (ownership-pick any-killable? -4 -3)
+      (ownership-pick any-killable? -2 -1))))
+
 (define (ownership-loan-demands
   [body : (& body OwnershipBody)]
   [offsets : (& offsets (__tl_dyn-array i64))]
@@ -2819,9 +3054,12 @@
     [ancestors : (__tl_dyn-array i32)
       (if has-reborrow?
         (__tl_make-array i32 places)
-        (__tl_make-array i32 0))]
+        (ownership-uninit-i32 0))]
     [reissued : (__tl_dyn-array bool) (__tl_make-array bool loans)]
-    [block-flags : (__tl_dyn-array u8) (__tl_make-array u8 blocks)]
+    ;; Uninit: Pass 1 writes block-flags[b] for every 0 <= b < blocks before any read.
+    [block-flags : (__tl_dyn-array u8)
+      (unsafe
+        (__tl_make-array-uninit u8 blocks))]
     [candidates : i64 0]
     [any-reissued? : bool false]
     [b : i64 0]
@@ -2892,243 +3130,50 @@
           (set! j (+ j 1)))
         (set! (array-ref block-flags b) bflags)
         (set! b (+ b 1))))
-    (when
-      (= candidates 0)
-      (return
-        (OwnershipLoanDemandsResult.Ok
-          (OwnershipLoanDemands
-            0
-            (__tl_make-array i64 0)
-            (__tl_make-array i64 0)
-            (__tl_make-array i64 0)
-            (__tl_make-array i64 0)
-            (__tl_make-array i32 0)
-            (__tl_make-array i32 0)
-            (__tl_make-array i32 0)
-            (__tl_make-array i64 0)
-            (__tl_make-array i64 0)
-            (__tl_make-array i64 0)
-            (__tl_make-array i64 0)
-            reissued
-            block-flags
-            4
-            has-reborrow?))))
     (let
-      ;; Uninit: assign-{point,run} gated on assigns=1&!tainted&!killable; point-{source,run} on point-kill>0.
-      [killable : (__tl_dyn-array bool) (__tl_make-array bool places)]
-      [lent : (__tl_dyn-array bool) (__tl_make-array bool places)]
-      [assigns : (__tl_dyn-array i32) (__tl_make-array i32 places)]
-      [assign-point : (__tl_dyn-array i32) (ownership-uninit-i32 places)]
-      [assign-run : (__tl_dyn-array i32) (ownership-uninit-i32 places)]
-      [kill-block : (__tl_dyn-array i32) (__tl_make-array i32 places)]
-      [tainted : (__tl_dyn-array bool) (__tl_make-array bool places)]
-      [point-kill : (__tl_dyn-array i32) (__tl_make-array i32 points)]
-      [point-source : (__tl_dyn-array i32) (ownership-uninit-i32 points)]
-      [point-run : (__tl_dyn-array i32) (ownership-uninit-i32 points)]
-      [pairs : i64 0]
-      [any-lending? : bool false]
-      [any-killable? : bool false]
-      [multi-kill-holder? : bool false]
+      [has-cand? : bool (> candidates 0)]
+      ;; Uninit: lent/kill-block written in commit; point-{source,run} on point-kill>0.
+      [killable : (__tl_dyn-array bool)
+        (if has-cand?
+          (__tl_make-array bool places)
+          (__tl_make-array bool 0))]
+      [lent : (__tl_dyn-array bool)
+        (unsafe
+          (__tl_make-array-uninit bool (ownership-pick has-cand? places 0)))]
+      [kill-block : (__tl_dyn-array i32)
+        (ownership-uninit-i32 (ownership-pick has-cand? places 0))]
+      [point-kill : (__tl_dyn-array i32)
+        (if has-cand?
+          (__tl_make-array i32 points)
+          (__tl_make-array i32 0))]
+      [point-source : (__tl_dyn-array i32)
+        (ownership-uninit-i32 (ownership-pick has-cand? points 0))]
+      [point-run : (__tl_dyn-array i32)
+        (ownership-uninit-i32 (ownership-pick has-cand? points 0))]
+      [wres : i64
+        (if has-cand?
+          (ownership-loan-demands-writes!
+            body
+            offsets
+            (& holder-local)
+            (& ancestors)
+            (&mut killable)
+            (&mut lent)
+            (&mut kill-block)
+            (&mut point-kill)
+            (&mut point-source)
+            (&mut point-run)
+            (&mut block-flags)
+            (&mut candidates)
+            work
+            limit)
+          -1)]
+      (when
+        (>= wres 0)
+        (return
+          (ownership-demands-err body (shr wres 32) (bit-and wres 4294967295))))
       (unless
-        (ownership-charge! work limit (+ (* 3 places) (* 2 points)))
-        (return (ownership-demands-err body 0 0)))
-      (set! j 0)
-      (while (< j loans)
-        (let
-          [p : i64 (array-ref body.loans j).place]
-          (when
-            (and
-              (ownership-loan-exclusive? (& (array-ref body.loans j)))
-              (array-ref holder-local (array-ref body.places p).local))
-            (unless
-              (ownership-charge! work limit (ownership-place-depth body p))
-              (return (ownership-demands-err body 0 0)))
-            (set! (array-ref tainted (ownership-place-root body p)) true)))
-        (set! j (+ j 1)))
-      (set! j 0)
-      (while (< j (array-length body.obligations))
-        (let
-          [p : i64 (array-ref body.obligations j).place.index]
-          (when
-            (array-ref holder-local (array-ref body.places p).local)
-            (unless
-              (ownership-charge! work limit (ownership-place-depth body p))
-              (return (ownership-demands-err body 0 0)))
-            (set! (array-ref tainted (ownership-place-root body p)) true)))
-        (set! j (+ j 1)))
-      ;; Pass 2: record overwrites, runs, and taints only for MayUseLoan holder locals.
-      (set! b 0)
-      (while (< b blocks)
-        (when
-          (!= (bit-and (array-ref block-flags b) 16) 0)
-          (let
-            [instructions : (& body (__tl_dyn-array OwnershipInstruction))
-              (& (array-ref body.blocks b).instructions)]
-            [n : i64 (array-length instructions)]
-            [base : i64 (array-ref offsets b)]
-            [b1 : i32 (cast (+ b 1) : i32)]
-            (set! j 0)
-            (while (< j n)
-              (let
-                [op : (& body OwnershipInstruction)
-                  (& (array-ref instructions j))]
-                [written : i64
-                  (match op
-                    [(or (OwnershipInstruction.Copy _ p)
-                         (OwnershipInstruction.Move _ p)
-                         (OwnershipInstruction.Assign p)
-                         (OwnershipInstruction.Initialize p)
-                         (OwnershipInstruction.WriteThrough _ p))
-                      p]
-                    [_ -1])]
-                (when
-                  (and
-                    (>= written 0)
-                    (array-ref
-                      holder-local
-                      (array-ref body.places written).local))
-                  (let
-                    [taint? : bool (not (ownership-root-place? body written))]
-                    (unless
-                      taint?
-                      (match op
-                        [(or (OwnershipInstruction.Copy source _)
-                             (OwnershipInstruction.Move source _))
-                          (let
-                            [point : i64 (+ base j)]
-                            [src-root : i64 (ownership-place-root body source)]
-                            [first : i64 j]
-                            [reads-source? : bool false]
-                            [kb : i32 (array-ref kill-block written)]
-                            (unless
-                              (ownership-charge!
-                                work
-                                limit
-                                (+ 1 (ownership-place-depth body source)))
-                              (return (ownership-demands-err body b j)))
-                            (set!
-                              (array-ref kill-block written)
-                              (if (and (array-ref killable written) (!= kb b1))
-                                -1
-                                b1))
-                            (set! (array-ref killable written) true)
-                            (set! any-killable? true)
-                            (set!
-                              (array-ref point-kill point)
-                              (cast (+ written 1) : i32))
-                            (set!
-                              (array-ref point-source point)
-                              (cast src-root : i32))
-                            (while (and
-                              (> first 0)
-                              (match (& (array-ref instructions (- first 1)))
-                                [(OwnershipInstruction.RequireEmpty _) true]
-                                [_ false]))
-                              (unless
-                                (ownership-charge! work limit 1)
-                                (return (ownership-demands-err body b j)))
-                              (set! first (- first 1)))
-                            (let
-                              [scanning : bool true]
-                              (while (and scanning (> first 0))
-                                (match (& (array-ref instructions (- first 1)))
-                                  [(OwnershipInstruction.MayUseLoan _ via)
-                                    (unless
-                                      (ownership-charge! work limit 1)
-                                      (return (ownership-demands-err body b j)))
-                                    (set! first (- first 1))
-                                    (when
-                                      (= via src-root)
-                                      (set! reads-source? true))]
-                                  [_ (set! scanning false)])))
-                            (set!
-                              (array-ref point-run point)
-                              (if reads-source?
-                                (cast first : i32)
-                                -1)))]
-                        [(OwnershipInstruction.Assign _)
-                          (let
-                            [prev-assigns : i32 (array-ref assigns written)]
-                            (set!
-                              (array-ref assigns written)
-                              (+ prev-assigns 1))
-                            (when
-                              (and
-                                (= prev-assigns 0)
-                                (not (array-ref tainted written))
-                                (not (array-ref killable written)))
-                              (unless
-                                (ownership-charge! work limit 1)
-                                (return (ownership-demands-err body b j)))
-                              (let
-                                [run : i64
-                                  (ownership-reborrow-run
-                                    body
-                                    instructions
-                                    j
-                                    written
-                                    work
-                                    limit)]
-                                (when
-                                  (= run -2)
-                                  (return (ownership-demands-err body b j)))
-                                (set! (array-ref kill-block written) b1)
-                                (set!
-                                  (array-ref assign-point written)
-                                  (cast (+ base j) : i32))
-                                (set!
-                                  (array-ref assign-run written)
-                                  (cast run : i32))
-                                (when
-                                  (>= run 0)
-                                  (set!
-                                    (array-ref block-flags b)
-                                    (bit-or (array-ref block-flags b) 2))
-                                  (set! any-lending? true)))))]
-                        [_ (set! taint? true)]))
-                    (when
-                      taint?
-                      (unless
-                        (ownership-charge!
-                          work
-                          limit
-                          (ownership-place-depth body written))
-                        (return (ownership-demands-err body b j)))
-                      (set!
-                        (array-ref tainted (ownership-place-root body written))
-                        true)))))
-              (set! j (+ j 1)))))
-        (set! b (+ b 1)))
-      ;; Commit single-Assign overwrites and count ancestor pair candidates.
-      (set! j 0)
-      (while (< j places)
-        (when
-          (array-ref holder-local (array-ref body.places j).local)
-          (if (and
-            (= (array-ref assigns j) 1)
-            (not (array-ref tainted j))
-            (not (array-ref killable j)))
-            (let
-              [pt : i64 (cast (array-ref assign-point j) : i64)]
-              [run : i32 (array-ref assign-run j)]
-              (set! (array-ref point-kill pt) (cast (+ j 1) : i32))
-              (set! (array-ref point-source pt) -1)
-              (set! (array-ref point-run pt) run)
-              (when
-                (>= run 0)
-                (set! (array-ref lent j) true)
-                (set! any-killable? true)))
-            (when
-              (not (array-ref killable j))
-              (set! (array-ref kill-block j) 0)))
-          (when
-            (and has-reborrow? (or (array-ref killable j) (array-ref lent j)))
-            (set!
-              candidates
-              (+ candidates (cast (array-ref ancestors j) : i64)))))
-        (set! j (+ j 1)))
-      (unless
-        (or any-killable? any-reissued?)
+        (and has-cand? (or (!= (bit-and (- -1 wres) 1) 0) any-reissued?))
         (return
           (OwnershipLoanDemandsResult.Ok
             (OwnershipLoanDemands
@@ -3150,14 +3195,17 @@
               has-reborrow?))))
       (let
         [cap : i64 candidates]
+        ;; Uninit pair-* / *-next: slots 0..pairs-1 are written before 1-based linking.
         [point-pair : (__tl_dyn-array i64) (__tl_make-array i64 points)]
         [holder-first : (__tl_dyn-array i64) (__tl_make-array i64 places)]
         [loan-first : (__tl_dyn-array i64) (__tl_make-array i64 loans)]
-        [pair-holder : (__tl_dyn-array i64) (__tl_make-array i64 cap)]
-        [pair-loan : (__tl_dyn-array i64) (__tl_make-array i64 cap)]
-        [pair-parent : (__tl_dyn-array i64) (__tl_make-array i64 cap)]
-        [holder-next : (__tl_dyn-array i64) (__tl_make-array i64 cap)]
-        [loan-next : (__tl_dyn-array i64) (__tl_make-array i64 cap)]
+        [pair-holder : (__tl_dyn-array i64) (ownership-uninit-i64 cap)]
+        [pair-loan : (__tl_dyn-array i64) (ownership-uninit-i64 cap)]
+        [pair-parent : (__tl_dyn-array i64) (ownership-uninit-i64 cap)]
+        [holder-next : (__tl_dyn-array i64) (ownership-uninit-i64 cap)]
+        [loan-next : (__tl_dyn-array i64) (ownership-uninit-i64 cap)]
+        [pairs : i64 0]
+        [multi-kill-holder? : bool false]
         (unless
           (ownership-charge! work limit (+ points places loans (* 5 cap)))
           (return (ownership-demands-err body 0 0)))
@@ -3204,13 +3252,12 @@
                             [kb : i64
                               (cast (array-ref kill-block holder) : i64)]
                             (if (> kb 0)
-                              (set!
-                                (array-ref block-flags (- kb 1))
-                                (bit-or (array-ref block-flags (- kb 1)) 8))
+                              (ownership-flag-or! (&mut block-flags) (- kb 1) 8)
                               (when (< kb 0) (set! multi-kill-holder? true))))
                           (set! found pairs)
                           (set! (array-ref pair-holder found) holder)
                           (set! (array-ref pair-loan found) cursor)
+                          (set! (array-ref pair-parent found) 0)
                           (set!
                             (array-ref holder-next found)
                             (array-ref holder-first holder))
@@ -3236,7 +3283,7 @@
               (set! j (+ j 1))))
           (set! b (+ b 1)))
         (when
-          (and (> pairs 0) any-lending?)
+          (and (> pairs 0) (!= (bit-and (- -1 wres) 2) 0))
           (set!
             b
             (ownership-reborrow-windows!

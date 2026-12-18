@@ -511,7 +511,7 @@
                 (compiler-backend-vector-move-for-width width elem-ty)
                 operand
                 scratch)
-              (be_state.compiler-backend-string-shared-view scratch)))]
+              (string.copy scratch)))]
         [(No)
           (let
             [reg
@@ -1078,7 +1078,7 @@
       (&mut line)
       assignments
       var-id
-      (be_state.compiler-backend-string-shared-view reg)
+      (string.copy reg)
       backend-state)
     (be_state.compiler-backend-asm-buf-finish (& line))))
 
@@ -2650,7 +2650,7 @@
           (&mut line)
           assignments
           value
-          (be_state.compiler-backend-string-shared-view reg)
+          (string.copy reg)
           backend-state))]
     (Ok (be_state.compiler-backend-asm-buf-finish (& line)))))
 
@@ -2710,7 +2710,7 @@
 
 (define (compiler-backend-reg-part [reg : (& str)] [size : i64]) : String
   (if (= size 8)
-    (be_state.compiler-backend-string-shared-view reg)
+    (string.copy reg)
     (compiler-backend-reg-part-ref reg size)))
 
 (define (compiler-backend-vector-reduce-move-scalar
@@ -4062,15 +4062,15 @@
 ;; Exclude an already-chosen register R (so a second scavenge at the same point
 ;; cannot collide with it).
 (define (compiler-backend-one-exclude [r : (& str)]) : (__tl_dyn-array String)
-  (__tl_make-array (be_state.compiler-backend-string-shared-view r)))
+  (__tl_make-array (string.copy r)))
 
 ;; Exclude two already-chosen registers without excluding unrelated pool
 ;; registers. Used for address operands that must survive a load temp.
 (define (compiler-backend-two-exclude [r1 : (& str)] [r2 : (& str)]) : (__tl_dyn-array
     String)
   (let
-    [first : String (be_state.compiler-backend-string-shared-view r1)]
-    [second : String (be_state.compiler-backend-string-shared-view r2)]
+    [first : String (string.copy r1)]
+    [second : String (string.copy r2)]
     [a : (__tl_dyn-array String) (__tl_make-array String 2)]
     (set! (array-ref a 0) first)
     (set! (array-ref a 1) second)
@@ -4082,10 +4082,7 @@
   [r1 : (& str)]
   [r2 : (& str)]
   [r3 : (& str)]) : (__tl_dyn-array String)
-  (__tl_make-array
-    (be_state.compiler-backend-string-shared-view r1)
-    (be_state.compiler-backend-string-shared-view r2)
-    (be_state.compiler-backend-string-shared-view r3)))
+  (__tl_make-array (string.copy r1) (string.copy r2) (string.copy r3)))
 
 ;; Four live-through registers to keep a scavenge off. The select-on-flags path
 ;; needs both select operand homes AND both compare operand homes excluded at
@@ -4096,10 +4093,10 @@
   [r3 : (& str)]
   [r4 : (& str)]) : (__tl_dyn-array String)
   (__tl_make-array
-    (be_state.compiler-backend-string-shared-view r1)
-    (be_state.compiler-backend-string-shared-view r2)
-    (be_state.compiler-backend-string-shared-view r3)
-    (be_state.compiler-backend-string-shared-view r4)))
+    (string.copy r1)
+    (string.copy r2)
+    (string.copy r3)
+    (string.copy r4)))
 
 (define (compiler-backend-emit-call-space-sub [space : i64]) : String
   (if (= space 0)
@@ -4545,7 +4542,7 @@
     [a : (__tl_dyn-array String) (__tl_make-array String (+ n 1))]
     (for [i (iterator.range 0 n)]
       (set! (array-ref a i) (owned_view.compiler-owned-element-view exclude i)))
-    (set! (array-ref a n) (be_state.compiler-backend-string-shared-view extra))
+    (set! (array-ref a n) (string.copy extra))
     a))
 
 ;; Exclude set = the HW-fixed regs PLUS the home registers of two source operands.
@@ -5203,8 +5200,8 @@
 ;; per-instruction position (post-base - length(current-instrs)) instead of a dst
 ;; var's def point -- for instructions that define no variable (compare-branch,
 ;; GEP store/copy, etc.). Returns `fallback` until the fallback register is pooled.
-(define (compiler-backend-scavenge-reg-here
-  [exclude : (__tl_dyn-array String)]
+(define (compiler-backend-scavenge-reg-here-ref
+  [exclude : (& exclude (__tl_dyn-array String))]
   [exclude-n : i64]
   [fallback : String]
   [backend-state : be_state.CompilerBackendState]) : String
@@ -5223,6 +5220,17 @@
         exclude-n
         fallback)]
     reg))
+
+(define (compiler-backend-scavenge-reg-here
+  [exclude : (__tl_dyn-array String)]
+  [exclude-n : i64]
+  [fallback : String]
+  [backend-state : be_state.CompilerBackendState]) : String
+  (compiler-backend-scavenge-reg-here-ref
+    (& exclude)
+    exclude-n
+    fallback
+    backend-state))
 
 ;; Packed control-mnemonic classification shared by the RSP rebase audit and
 ;; the dead-frame-store sweep, so neither asks the generic byte-range

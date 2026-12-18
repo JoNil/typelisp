@@ -1472,10 +1472,13 @@
   (bases i64)
   (active-pool? bool)
   (child-ids ast.AstExprList)
-  ;; The walked body's name-cache key (-1 outside a body) and, per key, each
-  ;; source name whose only reach root is its resolved logical id.
+  ;; The walked body's name-cache key (-1 outside a body). Source names below
+  ;; the creation-time pool length use one interleaved [tag = names-key + 1,
+  ;; value] dense lane keyed by source id; other ids fall back to a lazy map.
   (names-key i64)
-  (resolved (__tl_dyn-array lower_i64_i64_map.Map)))
+  (lane-cap i64)
+  (resolved-lane (__tl_dyn-array i64))
+  (resolved-fallback (__tl_dyn-array lower_i64_i64_map.Map)))
 
 (defenum LowerSpmdInlineHelper
   (No)
@@ -3534,7 +3537,8 @@
   (Ok LowerLoopTarget)
   (Err (Box cdiag.CompilerDiagnostic)))
 
-(define (lower-diagnostic [message : String]) : cdiag.CompilerDiagnostic
+(define (lower-diagnostic [message : String])
+  (:cold) : cdiag.CompilerDiagnostic
   (if (tc_core.tc-encoded-error? message)
     (tc_core.tc-diag-at-start message)
     (cdiag.compiler-diagnostic-at-start "" message)))
@@ -11749,12 +11753,23 @@
   (let
     [key : i64 state.names-key]
     [resolved : i64
-      (if (< key 0)
-        -2
-        (lower_i64_i64_map.get-value-or
-          (& (array-ref state.resolved key))
-          source-id
-          -2))]
+      (cond
+        [(< key 0) -2]
+        [(and (>= source-id 0) (< source-id state.lane-cap))
+          (unsafe
+            (let
+              [lane : (Ptr i64)
+                (ptr-cast (__tl_array-data state.resolved-lane) : (Ptr i64))]
+              [at : i64 (* source-id 2)]
+              (if (= (ptr-read (ptr-offset lane at)) (+ key 1))
+                (ptr-read (ptr-offset lane (+ at 1)))
+                -2)))]
+        [(< key (array-length state.resolved-fallback))
+          (lower_i64_i64_map.get-value-or
+            (& (array-ref state.resolved-fallback key))
+            source-id
+            -2)]
+        [else -2])]
     (when
       (>= resolved -1)
       (lower-reach-add-logical! all-functions state resolved)
@@ -11790,10 +11805,30 @@
             state
             source-id)
           (< state.names-key 0))
-        (lower_i64_i64_map.insert-ref!
-          (&mut (array-ref state.resolved state.names-key))
-          source-id
-          logical-id))
+        (let
+          [key : i64 state.names-key]
+          (if (and (>= source-id 0) (< source-id state.lane-cap))
+            (unsafe
+              (let
+                [lane : (MutPtr i64)
+                  (ptr-cast
+                    (__tl_array-data state.resolved-lane)
+                    : (MutPtr i64))]
+                [at : i64 (* source-id 2)]
+                (ptr-write! (ptr-offset lane at) (+ key 1))
+                (ptr-write! (ptr-offset lane (+ at 1)) logical-id)))
+            (begin
+              (while (<= (array-length state.resolved-fallback) key)
+                (__tl_array-push!
+                  state.resolved-fallback
+                  (lower_i64_i64_map.Map
+                    (__tl_make-array lower_i64_i64_map.GeneratedHashmapSlot 0)
+                    0
+                    0)))
+              (lower_i64_i64_map.insert-ref!
+                (&mut (array-ref state.resolved-fallback key))
+                source-id
+                logical-id)))))
       (begin
         (lower-reach-add-runtime-prelude-string-helper-id!
           all-functions
@@ -12447,8 +12482,6 @@
   [state : (&mut state LowerReachState)]) : unit
   (match (lower-function-body-index-find body-index name)
     [(Some body-id body-names body-path-owner-id names-key)
-      (while (<= (array-length state.resolved) names-key)
-        (__tl_array-push! state.resolved (lower_i64_i64_map.with-capacity 16)))
       (set! state.names-key names-key)
       (let
         [lower-state : CompilerLowerState
@@ -13909,6 +13942,8 @@
                       (= bases (ast.ast-node-pool-active-expr-segment-bases))
                       (ast.ast-expr-list-empty-shared)
                       -1
+                      (ci.intern-pool-len)
+                      (__tl_make-array i64 (* 2 (ci.intern-pool-len)))
                       (__tl_make-array lower_i64_i64_map.Map 0))]
                   (lower-reach-add-logical!
                     (& all-functions)
@@ -16152,16 +16187,11 @@
   (match (ir.compiler-source-spans-instr-key function instr)
     [(No) unit]
     [(Some key)
-      (let
-        [ptr : (MutPtr ir.CompilerSourceSpans) (lower-state-spans-ptr state)]
-        (unsafe
-          (ptr-write!
-            ptr
-            (ir.compiler-source-spans-insert-instr-entry-located
-              (ptr-read ptr)
-              key
-              path-id
-              span))))]))
+      (ir.compiler-source-spans-insert-instr-entry-located!
+        (lower-state-spans-ptr state)
+        key
+        path-id
+        span)]))
 
 (define (lower-state-emit-at-location
   [state : LowerState]
@@ -16605,8 +16635,12 @@
   [lit : (& ast.AstLiteral)]
   [ty : (& ast.AstType)]) : ir.CompilerIrValue
   (match lit
-    [(Int n text) (I64 (ast.ast-int-literal-value-or-payload n text))]
-    [(Float n) (F64 (lower-float-literal-bits (string.copy (& n)) ty))]
+    [(Int n text-id) (I64 (ast.ast-lit-int-value n text-id))]
+    [(Float text-id)
+      (F64
+        (lower-float-literal-bits
+          (ci.intern-source-name-session-handle-str source-names text-id)
+          ty))]
     [(Bool b) (Bool b)]
     [(Char c) (Char c)]
     [(String string-id)
@@ -19349,8 +19383,9 @@
   [pending : (&mut pending ast.AstExprList)]) : i64
   (let
     [index : i64 (- pending.len 1)]
+    [value : i64 (ast.ast-expr-list-get (& (deref pending)) index 0)]
     (set! pending.len index)
-    (array-ref pending.slots index)))
+    value))
 
 ;; Flatten the complete binary concat tree without recursively lowering its
 ;; children. The explicit LIFO worklist pushes right before left, preserving
@@ -26043,9 +26078,13 @@
   [from-ty : ast.AstType]
   [to-ty : (& ast.AstType)]) : LowerMaybeIrValue
   (match lit
-    [(Float text)
+    [(Float text-id)
       (if (lower-literal-float-to-bits? (& from-ty) to-ty)
-        (Some (I64 (cast (lower-float-literal-bits text from-ty) : i64)))
+        (Some
+          (I64
+            (cast
+              (lower-float-literal-bits (ast.ast-lit-text text-id) from-ty)
+              : i64)))
         (No))]
     [_ (No)]))
 
@@ -46620,8 +46659,8 @@
 (define (lower-zero-fill-literal [scope : LowerExprScope] [id : i64]) : i64
   (match (lower-zero-fill-node scope id)
     [(Literal (Int value _)) value]
-    [(Literal (Float text))
-      (if (string.eq text "0.0")
+    [(Literal (Float text-id))
+      (if (string.eq (& (ast.ast-lit-text text-id)) "0.0")
         0
         2)]
     [(Literal _) 2]
@@ -47317,7 +47356,7 @@
         (while (> stack.len 0)
           (let
             [next-len : i64 (- stack.len 1)]
-            [id : i64 (array-ref stack.slots next-len)]
+            [id : i64 (ast.ast-expr-list-get (& stack) next-len -1)]
             (set! stack.len next-len)
             (when
               (and (>= id 0) (< id count))
@@ -50674,8 +50713,7 @@
       (let
         [inner : ast.AstExpr (lower-context-expr-get ctx inner-box)]
         (lower-simple-spmd-broadcast-lane ctx env type-env inner))]
-    [(Literal (Int n text))
-      (Some (I64 (ast.ast-int-literal-value-or-payload n text)))]
+    [(Literal (Int n text-id)) (Some (I64 (ast.ast-lit-int-value n text-id)))]
     [(Var name)
       (let
         [var-id : i64
@@ -50761,9 +50799,9 @@
       (let
         [inner : ast.AstExpr (lower-context-expr-get ctx inner-box)]
         (lower-masked-vector-index-literal-offset ctx inner))]
-    [(Literal (Int n text))
+    [(Literal (Int n text-id))
       (let
-        [value : i64 (ast.ast-int-literal-value-or-payload n text)]
+        [value : i64 (ast.ast-lit-int-value n text-id)]
         (if (>= value 0)
           value
           -1))]
@@ -50777,9 +50815,9 @@
       (let
         [inner : ast.AstExpr (lower-context-expr-get ctx inner-box)]
         (lower-masked-vector-positive-power-two-literal ctx inner))]
-    [(Literal (Int n text))
+    [(Literal (Int n text-id))
       (let
-        [value : i64 (ast.ast-int-literal-value-or-payload n text)]
+        [value : i64 (ast.ast-lit-int-value n text-id)]
         (if (> value 0)
           (if (= (bit-and value (- value 1)) 0)
             value
@@ -53103,7 +53141,8 @@
     (lower-spmd-analysis-numeric-failure (& analysis) numeric-context expr-id)))
 
 (define (lower-spmd-numeric-failure-message
-  [decision : spmd_numeric.CompilerSpmdNumericDecision]) : String
+  [decision : spmd_numeric.CompilerSpmdNumericDecision])
+  (:cold) : String
   (str_cat.str-cat
     "lower: SPMD numeric "
     (match decision.operation
@@ -64705,12 +64744,12 @@
   [left-id : i64]
   [right-id : i64]) : bool
   (match (lower-row-origin-unwrap ctx (lower-context-expr-get ctx left-id))
-    [(Literal (Int n text))
+    [(Literal (Int n text-id))
       (match (lower-row-origin-unwrap ctx (lower-context-expr-get ctx right-id))
-        [(Literal (Int other-n other-text))
+        [(Literal (Int other-n other-text-id))
           (=
-            (ast.ast-int-literal-value-or-payload n text)
-            (ast.ast-int-literal-value-or-payload other-n other-text))]
+            (ast.ast-lit-int-value n text-id)
+            (ast.ast-lit-int-value other-n other-text-id))]
         [_ false])]
     [(Var name)
       (match (lower-row-origin-unwrap ctx (lower-context-expr-get ctx right-id))
@@ -65072,7 +65111,8 @@
               ;; length before returning. Only indices survive recursive growth.
               (for [at (iterator.range start children.len)]
                 (let
-                  [child : i64 (array-ref children.slots at)]
+                  [child : i64
+                    (ast.ast-expr-list-get (& (deref children)) at -1)]
                   [next : i64
                     (lower-row-origin-rewrite-at!
                       ctx
@@ -80288,23 +80328,20 @@
     [prelude : load.ResultCompilerLoadWithPaths
       (if (or (not request.executable) inline-runtime)
         (load.compiler-load-core-macro-prelude-with-roots-cfg-with-pools
-          (owned_view.compiler-owned-reference-shared-view
-            (& context.load-state))
+          (& context.load-state)
           (sym_i64_env.sym-i64-empty)
           (& context.stdlib-roots)
           (lower-clone-sym-i64-env (& context.cfgs))
           (lower-clone-ast-node-pool-context (& context.pools)))
         (load.compiler-load-executable-prelude
-          (owned_view.compiler-owned-reference-shared-view
-            (& context.load-state))
-          (svec.clone-vec (& context.stdlib-roots))
+          (& context.load-state)
+          (& context.stdlib-roots)
           (lower-clone-sym-i64-env (& context.cfgs))
           (lower-clone-ast-node-pool-context (& context.pools))))]
     (match prelude
       [(Ok prelude-decls prelude-paths prelude-modules prelude-seen)
         (match (load.compiler-load-source-with-paths-and-roots-expect-cfg-with-pools
-          (owned_view.compiler-owned-reference-shared-view
-            (& context.load-state))
+          (& context.load-state)
           path
           src
           prelude-seen

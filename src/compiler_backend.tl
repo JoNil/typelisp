@@ -19614,7 +19614,7 @@
 ;; owns it.
 (define (compiler-backend-placement-loop-info!
   [st : CompilerBackendPlacement]
-  [nest : (& compiler_regalloc.CompilerRegLoopNest)]
+  [nest : (&mut nest compiler_regalloc.CompilerRegLoopNest)]
   [sorted : (&mut sorted (__tl_dyn-array i64))]
   [size : (__tl_dyn-array i64)]
   [header-count : i64]) : unit
@@ -19622,7 +19622,7 @@
     [generation : i64 0]
     (for [i (iterator.range 0 header-count)]
       (let
-        [h : i64 (compiler_regalloc.compiler-reg-loop-nest-header (& nest) i)]
+        [h : i64 (compiler_regalloc.compiler-reg-loop-nest-header nest i)]
         (set! (array-ref sorted i) h)
         (+= generation 1)
         (set!
@@ -20275,7 +20275,7 @@
 ;; would land inside. Its walks stamp the generations above `generation-base`.
 (define (compiler-backend-placement-sink-point
   [st : (&mut st CompilerBackendPlacement)]
-  [nest : (& nest compiler_regalloc.CompilerRegLoopNest)]
+  [nest : (&mut nest compiler_regalloc.CompilerRegLoopNest)]
   [sorted : (& sorted (__tl_dyn-array i64))]
   [header-count : i64]
   [generation-base : i64]
@@ -20436,7 +20436,7 @@
 ;; exits already gone.
 (define (compiler-backend-placement-sink-exits!
   [st : (&mut st CompilerBackendPlacement)]
-  [nest : (& nest compiler_regalloc.CompilerRegLoopNest)]
+  [nest : (&mut nest compiler_regalloc.CompilerRegLoopNest)]
   [sorted : (& sorted (__tl_dyn-array i64))]
   [header-count : i64]
   [generation-base : i64]
@@ -20753,7 +20753,7 @@
 ;; generations above `generation-base`.
 (define (compiler-backend-placement-gather!
   [st : (&mut st CompilerBackendPlacement)]
-  [nest : (& nest compiler_regalloc.CompilerRegLoopNest)]
+  [nest : (&mut nest compiler_regalloc.CompilerRegLoopNest)]
   [header-count : i64]
   [generation-base : i64]
   [pinned : i64]) : unit
@@ -20892,7 +20892,7 @@
 
 (define (compiler-backend-placement-rotate!
   [st : (&mut st CompilerBackendPlacement)]
-  [nest : (& nest compiler_regalloc.CompilerRegLoopNest)]
+  [nest : (&mut nest compiler_regalloc.CompilerRegLoopNest)]
   [seq : (& seq compiler_ir_types.CompilerIrBlockSeq)]
   [sorted : (& sorted (__tl_dyn-array i64))]
   [hc : i64]
@@ -21160,7 +21160,7 @@
 ;; Record loop membership and, when permitted, leave the layout in `st.order`.
 (define (compiler-backend-placement-plan!
   [st : CompilerBackendPlacement]
-  [nest : (& nest compiler_regalloc.CompilerRegLoopNest)]
+  [nest : (&mut nest compiler_regalloc.CompilerRegLoopNest)]
   [header-count : i64]
   [seq : (& seq compiler_ir_types.CompilerIrBlockSeq)]
   [rotate? : bool]
@@ -21390,7 +21390,7 @@
                 (compiler-backend-placement-vars seq))]
             (compiler-backend-placement-plan!
               (be_state.compiler-backend-global-shared-view st)
-              nest
+              (&mut nest)
               header-count
               (& seq)
               (and (= compiler-backend-placement-mode 1) (>= n 3) (= shape 1))
@@ -26335,82 +26335,109 @@
                                   rebase-ok
                                   wrap-active?
                                   use-anchor?)
-                                (Ok
-                                  (str_cat.str-cat
-                                    (be_scalar.compiler-backend-function-symbol-map-comment
-                                      program-index
-                                      name)
-                                    (if (be_state.compiler-backend-state-function-sections?
-                                      program-index.backend-state
-                                      target)
-                                      (be_operand.compiler-backend-function-section
-                                        target
-                                        (& symbol))
-                                      "")
-                                    (if (be_state.compiler-backend-state-loop-align-enabled?
-                                      program-index.backend-state)
-                                      (runtime_prune.function-entry-align)
-                                      "")
-                                    ".globl "
-                                    symbol
-                                    "\n"
-                                    (be_scalar.compiler-backend-debug-location-directive
-                                      target
-                                      program-index
-                                      name
-                                      (& debug-position))
-                                    dwarf-function
-                                    ;; Immediately before the entry label:
-                                    ;; the shrinkwrap and ordinary prologues
-                                    ;; both open with `symbol:`.
-                                    (be_operand.compiler-backend-emit-function-type-directive
-                                      target
-                                      symbol)
-                                    (if wrap-active?
-                                      (str_cat.str-cat symbol ":\n" "")
-                                      selected-prologue)
-                                    ""
-                                    ""
-                                    ;; The text is final here (prologue
-                                    ;; spliced, rsp rebased, FPO decided);
-                                    ;; the fallthrough-`jmp` deletion runs
-                                    ;; later, folded into the streaming
-                                    ;; records parse, over the same bytes.
-                                    described-body
-                                    (compiler-backend-debug-function-end-label
-                                      target
-                                      program-index
-                                      name)
-                                    (be_scalar.compiler-backend-backtrace-function-end-label
-                                      program-index
-                                      name)
-                                    (if (and
-                                      (be_state.compiler-backend-state-debug-info?
+                                (let
+                                  [cold-section? : bool
+                                    (and
+                                      cold?
+                                      target-policy.linux
+                                      (not target-policy.shared-object)
+                                      (be_state.compiler-backend-state-closed-executable?
                                         program-index.backend-state)
-                                      target-policy.linux)
-                                      "    .cfi_endproc\n"
-                                      "")
-                                    (compiler-backend-emit-windows-seh-endproc
-                                      target)
-                                    ;; Closes the function at its last
-                                    ;; emitted byte, before the next
-                                    ;; function's `.globl`/`.type`.
-                                    (be_operand.compiler-backend-emit-function-size-directive
-                                      target
-                                      symbol)
-                                    c-entry
-                                    "\n"
-                                    (be_scalar.compiler-backend-debug-cv-line-table
-                                      target
-                                      program-index
-                                      name
-                                      (& symbol))
-                                    (be_scalar.compiler-backend-backtrace-function-entry
-                                      target
-                                      program-index
-                                      spans
-                                      name
-                                      symbol)))))])
+                                      (be_state.compiler-backend-state-absolute-switch-ok?
+                                        program-index.backend-state)
+                                      (not
+                                        (be_state.compiler-backend-state-function-sections?
+                                          program-index.backend-state
+                                          target))
+                                      (not
+                                        (be_state.compiler-backend-state-debug-info?
+                                          program-index.backend-state))
+                                      (not
+                                        (be_state.compiler-backend-state-optimize-for-size?
+                                          program-index.backend-state)))]
+                                  (Ok
+                                    (str_cat.str-cat
+                                      (be_scalar.compiler-backend-function-symbol-map-comment
+                                        program-index
+                                        name)
+                                      (if (be_state.compiler-backend-state-function-sections?
+                                        program-index.backend-state
+                                        target)
+                                        (be_operand.compiler-backend-function-section
+                                          target
+                                          (& symbol))
+                                        (if cold-section?
+                                          "    .section .text.cold,\"ax\",@progbits\n"
+                                          ""))
+                                      (if (and
+                                        (not cold-section?)
+                                        (be_state.compiler-backend-state-loop-align-enabled?
+                                          program-index.backend-state))
+                                        (runtime_prune.function-entry-align)
+                                        "")
+                                      ".globl "
+                                      symbol
+                                      "\n"
+                                      (be_scalar.compiler-backend-debug-location-directive
+                                        target
+                                        program-index
+                                        name
+                                        (& debug-position))
+                                      dwarf-function
+                                      ;; Immediately before the entry label:
+                                      ;; the shrinkwrap and ordinary prologues
+                                      ;; both open with `symbol:`.
+                                      (be_operand.compiler-backend-emit-function-type-directive
+                                        target
+                                        symbol)
+                                      (if wrap-active?
+                                        (str_cat.str-cat symbol ":\n" "")
+                                        selected-prologue)
+                                      ""
+                                      ""
+                                      ;; The text is final here (prologue
+                                      ;; spliced, rsp rebased, FPO decided);
+                                      ;; the fallthrough-`jmp` deletion runs
+                                      ;; later, folded into the streaming
+                                      ;; records parse, over the same bytes.
+                                      described-body
+                                      (compiler-backend-debug-function-end-label
+                                        target
+                                        program-index
+                                        name)
+                                      (be_scalar.compiler-backend-backtrace-function-end-label
+                                        program-index
+                                        name)
+                                      (if (and
+                                        (be_state.compiler-backend-state-debug-info?
+                                          program-index.backend-state)
+                                        target-policy.linux)
+                                        "    .cfi_endproc\n"
+                                        "")
+                                      (compiler-backend-emit-windows-seh-endproc
+                                        target)
+                                      ;; Closes the function at its last
+                                      ;; emitted byte, before the next
+                                      ;; function's `.globl`/`.type`.
+                                      (be_operand.compiler-backend-emit-function-size-directive
+                                        target
+                                        symbol)
+                                      (if cold-section?
+                                        "    .text\n"
+                                        "")
+                                      c-entry
+                                      "\n"
+                                      (be_scalar.compiler-backend-debug-cv-line-table
+                                        target
+                                        program-index
+                                        name
+                                        (& symbol))
+                                      (be_scalar.compiler-backend-backtrace-function-entry
+                                        target
+                                        program-index
+                                        spans
+                                        name
+                                        symbol))))))])
                         (compiler-backend-emit-function
                           type-segment-bases
                           target
@@ -26836,7 +26863,7 @@
   (order (__tl_dyn-array i64))
   (scc-starts (__tl_dyn-array i64))
   (scc-ends (__tl_dyn-array i64))
-  (scc-wave (__tl_dyn-array i64))
+  (scc-max-callee (__tl_dyn-array i64))
   (scc-count i64)
   (scc-id (__tl_dyn-array i64))
   (has-caller (__tl_dyn-array bool))
@@ -26864,106 +26891,120 @@
               n))]
         [has-caller : (__tl_dyn-array bool) (__tl_make-array bool n)]
         [has-tail-indirect : (__tl_dyn-array bool) (__tl_make-array bool n)]
-        [out-deg : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+        [fn-cold : (__tl_dyn-array bool) (__tl_make-array bool n)]
         [last-seen : (__tl_dyn-array i64) (__tl_make-array i64 n)]
-        [total-edges : i64 0]
+        [edge-bucket : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+        [row : (__tl_dyn-array i64) (__tl_make-array i64 n)]
         (for [i (iterator.range 0 n)]
           (set! (array-ref last-seen i) -1)
           (match (& (array-ref functions.slots i))
-            [(Function fname _ _ _ _ _ _)
-              (backend_label_i64_map.insert-ref! (&mut name-to-idx) fname i)]))
-        ;; Pass 1: count deduplicated out-degrees and total edges (zero reallocs).
-        (for [u (iterator.range 0 n)]
-          (match (& (array-ref functions.slots u))
-            [(Function _ _ _ _ blocks _ _)
-              (match (& blocks)
-                [(Array bseq)
-                  (let
-                    [bcount : i64
-                      (compiler_ir_types.compiler-ir-block-seq-count bseq)]
-                    (for [bi (iterator.range 0 bcount)]
-                      (match (compiler_ir_types.compiler-ir-block-seq-borrow
-                        bseq
-                        bi)
-                        [(Block _ instrs)
-                          (for [ii (iterator.range 0 instrs.len)]
-                            (match (compiler_ir_types.compiler-ir-instr-seq-borrow
-                              instrs
-                              ii)
-                              [(or (Call _ callee _ _) (TailCall callee _ _))
-                                (let
-                                  [v : i64
-                                    (backend_label_i64_map.get-value-or
-                                      (& name-to-idx)
-                                      callee
-                                      -1)]
-                                  (when
-                                    (>= v 0)
-                                    (when
-                                      (!= v u)
-                                      (set! (array-ref has-caller v) true))
-                                    (when
-                                      (!= (array-ref last-seen v) u)
-                                      (set! (array-ref last-seen v) u)
-                                      (set!
-                                        (array-ref out-deg u)
-                                        (+ (array-ref out-deg u) 1))
-                                      (+= total-edges 1))))]
-                              [(TailCallIndirect _ _ _)
-                                (set! (array-ref has-tail-indirect u) true)]
-                              [_ unit]))])))])]))
+            [(Function fname _ _ _ _ _ cold?)
+              (backend_label_i64_map.insert-ref! (&mut name-to-idx) fname i)
+              (set! (array-ref fn-cold i) cold?)]))
         (let
           [csr-start : (__tl_dyn-array i64) (__tl_make-array i64 (+ n 1))]
-          [csr-cursor : (__tl_dyn-array i64) (__tl_make-array i64 n)]
-          [csr-to : (__tl_dyn-array i64) (__tl_make-array i64 total-edges)]
-          [acc : i64 0]
-          (for [i (iterator.range 0 n)]
-            (set! (array-ref last-seen i) -1)
-            (set! (array-ref csr-start i) acc)
-            (set! (array-ref csr-cursor i) acc)
-            (+= acc (array-ref out-deg i)))
-          (set! (array-ref csr-start n) acc)
-          ;; Pass 2: fill CSR adjacency directly in deterministic IR order.
+          [csr-cap : i64 (+ (* n 4) 16)]
+          [csr-to : (__tl_dyn-array i64) (__tl_make-array i64 csr-cap)]
+          [csr-len : i64 0]
+          ;; Single-pass CSR ordered [cold, warm-once, warm-hot] per row.
           (for [u (iterator.range 0 n)]
-            (when
-              (> (array-ref out-deg u) 0)
+            (set! (array-ref csr-start u) csr-len)
+            (let
+              [rlen : i64 0]
+              [mark : arena.ArenaMark (arena.mark)]
               (match (& (array-ref functions.slots u))
                 [(Function _ _ _ _ blocks _ _)
                   (match (& blocks)
                     [(Array bseq)
                       (let
-                        [bcount : i64
+                        [bc : i64
                           (compiler_ir_types.compiler-ir-block-seq-count bseq)]
-                        (for [bi (iterator.range 0 bcount)]
+                        [cl : (__tl_dyn-array i64)
+                          (if (and (>= bc 2) (not (array-ref fn-cold u)))
+                            (compiler-backend-cold-block-labels blocks)
+                            (__tl_make-array i64 0))]
+                        [clen : i64 (array-length (& cl))]
+                        [dp : (__tl_dyn-array i64)
+                          (if (>= bc 2)
+                            (compiler_regalloc.compiler-reg-function-loop-depths
+                              blocks)
+                            (__tl_make-array i64 0))]
+                        [dlen : i64 (array-length (& dp))]
+                        [ci : i64 0]
+                        (for [bi (iterator.range 0 bc)]
                           (match (compiler_ir_types.compiler-ir-block-seq-borrow
                             bseq
                             bi)
-                            [(Block _ instrs)
-                              (for [ii (iterator.range 0 instrs.len)]
-                                (match (compiler_ir_types.compiler-ir-instr-seq-borrow
-                                  instrs
-                                  ii)
-                                  [(or (Call _ callee _ _)
-                                       (TailCall callee _ _))
-                                    (let
-                                      [v : i64
-                                        (backend_label_i64_map.get-value-or
-                                          (& name-to-idx)
-                                          callee
-                                          -1)]
-                                      (when
-                                        (and
+                            [(Block lbl iseq)
+                              (when
+                                (and
+                                  (= bi 0)
+                                  (> clen 0)
+                                  (= (array-ref cl 0) lbl))
+                                (set! clen 0))
+                              (let
+                                [bc? : bool
+                                  (and (< ci clen) (= (array-ref cl ci) lbl))]
+                                [bl? : bool
+                                  (and (< bi dlen) (> (array-ref dp bi) 0))]
+                                (when bc? (+= ci 1))
+                                (for [ii (iterator.range 0 iseq.len)]
+                                  (match (compiler_ir_types.compiler-ir-instr-seq-borrow
+                                    iseq
+                                    ii)
+                                    [(or (Call _ callee _ _)
+                                         (TailCall callee _ _))
+                                      (let
+                                        [v : i64
+                                          (backend_label_i64_map.get-value-or
+                                            (& name-to-idx)
+                                            callee
+                                            -1)]
+                                        (when
                                           (>= v 0)
-                                          (!= (array-ref last-seen v) u))
-                                        (set! (array-ref last-seen v) u)
-                                        (let
-                                          [pos : i64 (array-ref csr-cursor u)]
-                                          (set! (array-ref csr-to pos) v)
-                                          (set!
-                                            (array-ref csr-cursor u)
-                                            (+ pos 1)))))]
-                                  [_ unit]))])))])])))
-          ;; Iterative Tarjan SCC in deterministic 0..n-1 root & IR edge order.
+                                          (when
+                                            (!= v u)
+                                            (set! (array-ref has-caller v) true))
+                                          (when
+                                            (!= (array-ref last-seen v) u)
+                                            (set! (array-ref last-seen v) u)
+                                            (set! (array-ref row rlen) v)
+                                            (+= rlen 1)
+                                            (set! (array-ref edge-bucket v) 0))
+                                          (+=
+                                            (array-ref edge-bucket v)
+                                            (cond
+                                              [(or (array-ref fn-cold v) bc?) 0]
+                                              [bl? 2]
+                                              [else 1]))))]
+                                    [(TailCallIndirect _ _ _)
+                                      (set!
+                                        (array-ref has-tail-indirect u)
+                                        true)]
+                                    [_ unit])))])))])])
+              (unsafe
+                (arena.rewind mark))
+              (when
+                (> (+ csr-len rlen) csr-cap)
+                (while (< csr-cap (+ csr-len rlen))
+                  (set! csr-cap (* csr-cap 2)))
+                (let
+                  [grown : (__tl_dyn-array i64) (__tl_make-array i64 csr-cap)]
+                  (for [k (iterator.range 0 csr-len)]
+                    (set! (array-ref grown k) (array-ref csr-to k)))
+                  (set! csr-to grown)))
+              (for [b (iterator.range 0 3)]
+                (for [k (iterator.range 0 rlen)]
+                  (let
+                    [v : i64 (array-ref row k)]
+                    (when
+                      (if (= b 2)
+                        (>= (array-ref edge-bucket v) 2)
+                        (= (array-ref edge-bucket v) b))
+                      (set! (array-ref csr-to csr-len) v)
+                      (+= csr-len 1)))))))
+          (set! (array-ref csr-start n) csr-len)
+          ;; Iterative Tarjan SCC in deterministic 0..n-1 root & bucketed order.
           (let
             [disc : (__tl_dyn-array i64) (__tl_make-array i64 n)]
             [low : (__tl_dyn-array i64) (__tl_make-array i64 n)]
@@ -26983,79 +27024,89 @@
             (for [i (iterator.range 0 n)]
               (set! (array-ref disc i) -1)
               (set! (array-ref scc-id i) -1))
-            (for [root (iterator.range 0 n)]
-              (when
-                (< (array-ref disc root) 0)
-                (set! (array-ref disc root) timer)
-                (set! (array-ref low root) timer)
-                (+= timer 1)
-                (set! (array-ref tstack tstop) root)
-                (+= tstop 1)
-                (set! (array-ref on-stack root) true)
-                (set! (array-ref dfs-node dtop) root)
-                (set! (array-ref dfs-edge dtop) (array-ref csr-start root))
-                (+= dtop 1)
-                (while (> dtop 0)
-                  (let
-                    [frame : i64 (- dtop 1)]
-                    [u : i64 (array-ref dfs-node frame)]
-                    [ei : i64 (array-ref dfs-edge frame)]
-                    [eend : i64 (array-ref csr-start (+ u 1))]
-                    (if (< ei eend)
-                      (let
-                        [v : i64 (array-ref csr-to ei)]
-                        (set! (array-ref dfs-edge frame) (+ ei 1))
-                        (if (< (array-ref disc v) 0)
-                          (begin
-                            (set! (array-ref disc v) timer)
-                            (set! (array-ref low v) timer)
-                            (+= timer 1)
-                            (set! (array-ref tstack tstop) v)
-                            (+= tstop 1)
-                            (set! (array-ref on-stack v) true)
-                            (set! (array-ref dfs-node dtop) v)
-                            (set!
-                              (array-ref dfs-edge dtop)
-                              (array-ref csr-start v))
-                            (+= dtop 1))
-                          (when
-                            (and
-                              (array-ref on-stack v)
-                              (< (array-ref disc v) (array-ref low u)))
-                            (set! (array-ref low u) (array-ref disc v)))))
-                      (begin
-                        (-= dtop 1)
-                        (when
-                          (> dtop 0)
-                          (let
-                            [parent : i64 (array-ref dfs-node (- dtop 1))]
+            ;; Warm-first Tarjan DFS roots in deterministic IR order so warm
+            ;; call graphs stay contiguous with their callees before cold roots.
+            (for [cold-pass (iterator.range 0 2)]
+              (for [root (iterator.range 0 n)]
+                (when
+                  (and
+                    (< (array-ref disc root) 0)
+                    (or
+                      (= cold-pass 1)
+                      (match (& (array-ref functions.slots root))
+                        [(Function _ _ _ _ _ _ cold?) (not cold?)])))
+                  (set! (array-ref disc root) timer)
+                  (set! (array-ref low root) timer)
+                  (+= timer 1)
+                  (set! (array-ref tstack tstop) root)
+                  (+= tstop 1)
+                  (set! (array-ref on-stack root) true)
+                  (set! (array-ref dfs-node dtop) root)
+                  (set! (array-ref dfs-edge dtop) (array-ref csr-start root))
+                  (+= dtop 1)
+                  (while (> dtop 0)
+                    (let
+                      [frame : i64 (- dtop 1)]
+                      [u : i64 (array-ref dfs-node frame)]
+                      [ei : i64 (array-ref dfs-edge frame)]
+                      [eend : i64 (array-ref csr-start (+ u 1))]
+                      (if (< ei eend)
+                        (let
+                          [v : i64 (array-ref csr-to ei)]
+                          (set! (array-ref dfs-edge frame) (+ ei 1))
+                          (if (< (array-ref disc v) 0)
+                            (begin
+                              (set! (array-ref disc v) timer)
+                              (set! (array-ref low v) timer)
+                              (+= timer 1)
+                              (set! (array-ref tstack tstop) v)
+                              (+= tstop 1)
+                              (set! (array-ref on-stack v) true)
+                              (set! (array-ref dfs-node dtop) v)
+                              (set!
+                                (array-ref dfs-edge dtop)
+                                (array-ref csr-start v))
+                              (+= dtop 1))
                             (when
-                              (< (array-ref low u) (array-ref low parent))
-                              (set! (array-ref low parent) (array-ref low u)))))
-                        (when
-                          (= (array-ref low u) (array-ref disc u))
-                          (let
-                            [s-start : i64 order-len]
-                            (while true
-                              (-= tstop 1)
-                              (let
-                                [w : i64 (array-ref tstack tstop)]
-                                (set! (array-ref on-stack w) false)
-                                (set! (array-ref scc-id w) scc-count)
-                                (set! (array-ref order order-len) w)
-                                (+= order-len 1)
-                                (when (= w u) (break))))
-                            (set! (array-ref scc-starts scc-count) s-start)
-                            (set! (array-ref scc-ends scc-count) order-len)
-                            (+= scc-count 1)))))))))
-            ;; Compute bottom-up topological wave for each SCC (Tarjan pops
-            ;; callees before callers, so sv < s whenever SCC s calls SCC sv).
+                              (and
+                                (array-ref on-stack v)
+                                (< (array-ref disc v) (array-ref low u)))
+                              (set! (array-ref low u) (array-ref disc v)))))
+                        (begin
+                          (-= dtop 1)
+                          (when
+                            (> dtop 0)
+                            (let
+                              [parent : i64 (array-ref dfs-node (- dtop 1))]
+                              (when
+                                (< (array-ref low u) (array-ref low parent))
+                                (set! (array-ref low parent) (array-ref low u)))))
+                          (when
+                            (= (array-ref low u) (array-ref disc u))
+                            (let
+                              [s-start : i64 order-len]
+                              (while true
+                                (-= tstop 1)
+                                (let
+                                  [w : i64 (array-ref tstack tstop)]
+                                  (set! (array-ref on-stack w) false)
+                                  (set! (array-ref scc-id w) scc-count)
+                                  (set! (array-ref order order-len) w)
+                                  (+= order-len 1)
+                                  (when (= w u) (break))))
+                              (set! (array-ref scc-starts scc-count) s-start)
+                              (set! (array-ref scc-ends scc-count) order-len)
+                              (+= scc-count 1))))))))))
+            ;; Tarjan DFS postorder already emits callees before callers (sv < s)
+            ;; with call-graph locality. Record each SCC's highest cross-SCC
+            ;; callee index so streaming batches can extend across independent
+            ;; consecutive SCCs in O(1) per SCC.
             (let
-              [raw-wave : (__tl_dyn-array i64) (__tl_make-array i64 scc-count)]
-              [max-wave : i64 0]
+              [scc-max-callee : (__tl_dyn-array i64)
+                (__tl_make-array i64 scc-count)]
               (for [s (iterator.range 0 scc-count)]
                 (let
-                  [w : i64 0]
+                  [mc : i64 -1]
                   [lo : i64 (array-ref scc-starts s)]
                   [hi : i64 (array-ref scc-ends s)]
                   (for [pos (iterator.range lo hi)]
@@ -27066,73 +27117,17 @@
                       (for [ei (iterator.range eb ee)]
                         (let
                           [sv : i64 (array-ref scc-id (array-ref csr-to ei))]
-                          (when
-                            (!= sv s)
-                            (let
-                              [cand : i64 (+ (array-ref raw-wave sv) 1)]
-                              (when (> cand w) (set! w cand))))))))
-                  (set! (array-ref raw-wave s) w)
-                  (when (> w max-wave) (set! max-wave w))))
-              ;; Stable O(N) counting sort of SCCs by ascending wave so mutually
-              ;; independent SCCs in the same wave are contiguous for streaming
-              ;; 64-function batches.
-              (let
-                [wave-counts : (__tl_dyn-array i64)
-                  (__tl_make-array i64 (+ max-wave 1))]
-                [wave-cursor : (__tl_dyn-array i64)
-                  (__tl_make-array i64 (+ max-wave 1))]
-                [old-to-new : (__tl_dyn-array i64)
-                  (__tl_make-array i64 scc-count)]
-                [new-to-old : (__tl_dyn-array i64)
-                  (__tl_make-array i64 scc-count)]
-                [new-order : (__tl_dyn-array i64) (__tl_make-array i64 n)]
-                [new-starts : (__tl_dyn-array i64)
-                  (__tl_make-array i64 scc-count)]
-                [new-ends : (__tl_dyn-array i64)
-                  (__tl_make-array i64 scc-count)]
-                [new-wave : (__tl_dyn-array i64)
-                  (__tl_make-array i64 scc-count)]
-                [w-acc : i64 0]
-                [o-pos : i64 0]
-                (for [s (iterator.range 0 scc-count)]
-                  (let
-                    [w : i64 (array-ref raw-wave s)]
-                    (set!
-                      (array-ref wave-counts w)
-                      (+ (array-ref wave-counts w) 1))))
-                (for [w (iterator.range 0 (+ max-wave 1))]
-                  (set! (array-ref wave-cursor w) w-acc)
-                  (+= w-acc (array-ref wave-counts w)))
-                (for [s (iterator.range 0 scc-count)]
-                  (let
-                    [w : i64 (array-ref raw-wave s)]
-                    [ns : i64 (array-ref wave-cursor w)]
-                    (set! (array-ref wave-cursor w) (+ ns 1))
-                    (set! (array-ref old-to-new s) ns)
-                    (set! (array-ref new-to-old ns) s)
-                    (set! (array-ref new-wave ns) w)))
-                (for [ns (iterator.range 0 scc-count)]
-                  (let
-                    [os : i64 (array-ref new-to-old ns)]
-                    [lo : i64 (array-ref scc-starts os)]
-                    [hi : i64 (array-ref scc-ends os)]
-                    (set! (array-ref new-starts ns) o-pos)
-                    (for [pos (iterator.range lo hi)]
-                      (let
-                        [fidx : i64 (array-ref order pos)]
-                        (set! (array-ref new-order o-pos) fidx)
-                        (set! (array-ref scc-id fidx) ns)
-                        (+= o-pos 1)))
-                    (set! (array-ref new-ends ns) o-pos)))
-                (CompilerBackendIpraSccPlan
-                  new-order
-                  new-starts
-                  new-ends
-                  new-wave
-                  scc-count
-                  scc-id
-                  has-caller
-                  has-tail-indirect)))))))))
+                          (when (and (!= sv s) (> sv mc)) (set! mc sv))))))
+                  (set! (array-ref scc-max-callee s) mc)))
+              (CompilerBackendIpraSccPlan
+                order
+                scc-starts
+                scc-ends
+                scc-max-callee
+                scc-count
+                scc-id
+                has-caller
+                has-tail-indirect))))))))
 
 (define (compiler-backend-ipra-callee-eligible?
   [backend-state : be_state.CompilerBackendState]
@@ -27660,13 +27655,12 @@
       (let
         [batch-s-hi : i64 (+ batch-s-lo 1)]
         [batch-any-needs-scan? : bool false]
-        ;; When IPRA + streaming are active, group consecutive mutually
-        ;; independent SCCs from the same bottom-up topological wave up to the
-        ;; 64-function stream batch limit so peephole/sweep flushes once per
-        ;; wave-batch instead of per SCC.
+        ;; When IPRA + streaming are active, extend the batch across consecutive
+        ;; SCCs up to the 64-function stream limit while each added SCC has no
+        ;; direct call edge into [batch-s-lo .. batch-s-hi) (sv < batch-s-lo
+        ;; since Tarjan outputs callees before callers).
         (if (and ipra-enabled? streaming?)
           (let
-            [wave : i64 (array-ref scc-plan.scc-wave batch-s-lo)]
             [batch-fns : i64
               (-
                 (array-ref scc-plan.scc-ends batch-s-lo)
@@ -27674,7 +27668,7 @@
             (set! batch-any-needs-scan? (array-ref scc-needs-scan batch-s-lo))
             (while (and
               (< batch-s-hi scc-total)
-              (= (array-ref scc-plan.scc-wave batch-s-hi) wave))
+              (< (array-ref scc-plan.scc-max-callee batch-s-hi) batch-s-lo))
               (let
                 [next-fns : i64
                   (-

@@ -20,8 +20,7 @@
         (string.int->string externs))]
     [(Err boxed)
       (let
-        [diagnostics : diag.CompilerDiagnosticList
-          (diag.compiler-diagnostic-list-box-shared-view boxed)]
+        [diagnostics (& (deref boxed))]
         [out : String "error:"]
         [index : i64 0]
         (while (< index diagnostics.len)

@@ -6409,13 +6409,19 @@
       (>= (ci.intern-first-dot written) 0)
       (<= (ci.intern-qualified-last-slash written) 0))))
 
+(define (parse-lit-int [n : i64] [text : (& str)]) : ast.AstLiteral
+  (if (= (string.string-length text) 0)
+    (ast.ast-lit-int n)
+    (Int n (ci.intern-id-value (reader.sp-text-id text)))))
+
 (define (parse-ast-pattern
   [dispatch : sym_i64_env.SymI64Env]
   [pools : ast.AstNodePoolContext]
   [s : reader.SpannedSexpr]) : ResultAstPattern
   (match (reader.sexpr-view s)
-    [(Int n text) (Ok (Literal (Int n (reader.sp-text-copy (& text)))))]
-    [(Float text) (Ok (Literal (Float (reader.sp-text-copy (& text)))))]
+    [(Int n text) (Ok (Literal (parse-lit-int n (& text))))]
+    [(Float text)
+      (Ok (Literal (Float (ci.intern-id-value (reader.sp-text-id (& text))))))]
     [(Str string-id) (Ok (Literal (String (ci.intern-id-value string-id))))]
     [(Char c) (Ok (Literal (Char c)))]
     [(Sym name)
@@ -9088,13 +9094,14 @@
           (Ok
             (ast.ast-expr-push-with-source-span
               pools
-              (Literal (Int n (reader.sp-text-copy (& text))))
+              (Literal (parse-lit-int n (& text)))
               (ast-source-span-from-source-span span)))]
         [(Float text span)
           (Ok
             (ast.ast-expr-push-with-source-span
               pools
-              (Literal (Float (reader.sp-text-copy (& text))))
+              (Literal
+                (Float (ci.intern-id-value (reader.sp-text-id (& text)))))
               (ast-source-span-from-source-span span)))]
         [(Str string-id span)
           (Ok
@@ -10701,7 +10708,7 @@
   [span : ast.AstSourceSpan]) : ResultAstDecl
   (Ok
     (Import
-      (ast.ast-decl-meta-runtime-shared-view)
+      (ast.AstDeclMeta (box (ast.AstDeclMetaValue.Runtime 0)))
       (Spec kind (string.copy (& path)) module-name alias (box span)))))
 
 (define (parse-ast-import-alias

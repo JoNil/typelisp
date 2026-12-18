@@ -68,6 +68,8 @@
         false
         (ast.ast-expr-list-empty-shared)
         -1
+        (ci.intern-pool-len)
+        (__tl_make-array i64 (* 2 (ci.intern-pool-len)))
         (__tl_make-array lower_i64_i64_map.Map 0))]
     ;; A failed resolution is not a function identity, even if a table happens
     ;; to contain that word. This distinguishes rejecting the sentinel before
@@ -126,6 +128,8 @@
               false
               (ast.ast-expr-list-empty-shared)
               -1
+              (ci.intern-pool-len)
+              (__tl_make-array i64 (* 2 (ci.intern-pool-len)))
               (__tl_make-array lower_i64_i64_map.Map 0))]
           (test.assert-i64-eq
             (lower_i64_i64_map.len (& all-functions))
@@ -530,8 +534,8 @@
         type-segment-bases
         (& (optimize.opt-cfg-context-build blocks))
         false
-        (& (lower_i64_i64_map.with-capacity 1))
-        (& (lower_i64_i64_map.with-capacity 1))
+        (& (optimize.opt-sym-map-empty))
+        (& (optimize.opt-sym-map-empty))
         (& (optimize.opt-global-cell-summary-empty))
         false
         (&mut (optimize.opt-use-cache-new))
@@ -1680,7 +1684,7 @@
     [expr-id : i64
       (ast.ast-expr-push-with-source-span
         pools
-        (Literal (ast.AstLiteral.Int 0 "0"))
+        (Literal (ast.ast-lit-int-from-text 0 "0"))
         outer)]
     [messages : (Array String 2)
       (array
@@ -9042,7 +9046,7 @@
 
 (define (compiler-lower-make-array-uninit-shape-ok?) : bool
   (and
-    (= (comptime (size-of (type ast.AstExpr))) 40)
+    (= (comptime (size-of (type ast.AstExpr))) 32)
     (= (comptime (size-of (type ir.CompilerIrInstr))) 64)
     (match (lower.lower-compiler-source
       (compiler-lower-make-array-uninit-source))
@@ -20960,7 +20964,7 @@
           [(Ok _) unit]
           [(Err m) (io.panic m)])))
     (match (load.compiler-load-source-with-paths-and-roots-expect-cfg-with-pools
-      (load.compiler-load-serial-test-session-state)
+      (& (load.compiler-load-serial-test-session-state))
       "<hydrated-test>"
       src
       (sym_i64_env.sym-i64-empty)
@@ -23973,7 +23977,7 @@
       [(Ok _) unit]
       [(Err m) (io.panic m)])
     (match (load.compiler-load-source-with-paths-and-roots-expect-cfg-with-pools
-      (load.compiler-load-serial-test-session-state)
+      (& (load.compiler-load-serial-test-session-state))
       "<hydrated-ownership-test>"
       src
       (sym_i64_env.sym-i64-empty)
@@ -24180,7 +24184,7 @@
       [(Ok _) unit]
       [(Err m) (io.panic m)])
     (match (load.compiler-load-source-with-paths-and-roots-expect-cfg-with-pools
-      (load.compiler-load-serial-test-session-state)
+      (& (load.compiler-load-serial-test-session-state))
       "<hydrated-eager-pkg-vs-deferred-stdlib-test>"
       "(import hyd_own_a)
 (import hyd_pkg_b)

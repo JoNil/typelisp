@@ -209,9 +209,29 @@
 (define mir-op-bt : i64
   56)
 
+;; `call *src1` and `call *disp(src1, src2, 1<<scale)`.
+(define mir-op-call-r : i64
+  57)
+(define mir-op-call-m : i64
+  58)
+
+;; System / special instructions: cc 0 = syscall, 1 = cpuid, 2 = xgetbv.
+(define mir-op-sys : i64
+  59)
+
+;; `rep stosq`: fills %rcx qwords at (%rdi) with %rax; writes %rcx and %rdi.
+(define mir-op-rep-stosq : i64
+  60)
+
+;; Atomic memory-destination RMW at `width` (4 or 8) on `disp(src1,src2,scale)`
+;; with register operand `dst`; cc: 0 = xchg (implicit lock), 1 = lock add,
+;; 2 = lock xadd, 3 = lock cmpxchg (implicit %rax/%eax in/out).
+(define mir-op-atomic : i64
+  61)
+
 ;; One past the last opcode.
 (define mir-op-count : i64
-  57)
+  62)
 (define mir-alu-add : i64
   0)
 (define mir-alu-sub : i64
@@ -224,6 +244,8 @@
   4)
 (define mir-alu-adc : i64
   5)
+(define mir-alu-imul : i64
+  6)
 (define mir-shift-shl : i64
   0)
 (define mir-shift-shr : i64
@@ -901,7 +923,9 @@
     (= op mir-op-alu-mr)
     (= op mir-op-cmp-mr)
     (= op mir-op-load-xmm)
-    (= op mir-op-store-xmm)))
+    (= op mir-op-store-xmm)
+    (= op mir-op-call-m)
+    (= op mir-op-atomic)))
 
 (define (mir-instr-disp [ins : MirInstr]) : i64
   (cond
@@ -958,12 +982,23 @@
           (= opcode mir-op-push-r)
           (= opcode mir-op-call-sym)
           (= opcode mir-op-call-helper)
+          (= opcode mir-op-call-r)
+          (= opcode mir-op-call-m)
+          (= opcode mir-op-sys)
+          (= opcode mir-op-rep-stosq)
           (= opcode mir-op-jmp-sym)
           (= opcode mir-op-jmp)
           (= opcode mir-op-jcc)
           (= opcode mir-op-ret)
           (= opcode mir-op-ud2))
         -1]
+      [(= opcode mir-op-atomic)
+        (let
+          [cc : i64 (cast ins.cc : i64)]
+          (cond
+            [(or (= cc 0) (= cc 2)) (cast ins.dst : i64)]
+            [(= cc 3) abi.compiler-reg-id-rax]
+            [else -1]))]
       [(= opcode mir-op-leave) abi.compiler-reg-id-rbp]
       [else (cast ins.dst : i64)])))
 
@@ -979,11 +1014,28 @@
     [mask : i64 0]
     (for [i (iterator.range lo hi)]
       (let
-        [r : i64 (mir-instr-written-reg (array-ref b.instrs.slots i))]
+        [ins : MirInstr (array-ref b.instrs.slots i)]
+        [op : i64 (cast ins.op : i64)]
+        [r : i64 (mir-instr-written-reg ins)]
         (when (and (>= r 0) (< r 16)) (set! mask (bit-or mask (shl 1 r))))
-        (when
-          (= (cast (array-ref b.instrs.slots i).op : i64) mir-op-muldiv)
-          (set! mask (bit-or mask 5)))))
+        (cond
+          [(= op mir-op-muldiv) (set! mask (bit-or mask 5))]
+          [(or (= op mir-op-call-r) (= op mir-op-call-m))
+            (set! mask (bit-or mask 0x0fc7))]
+          [(= op mir-op-sys)
+            (let
+              [cc : i64 (cast ins.cc : i64)]
+              (set!
+                mask
+                (bit-or
+                  mask
+                  (cond
+                    [(= cc 0) 0x0803]
+                    [(= cc 1) 0x000f]
+                    [(= cc 2) 0x0005]
+                    [else 0x0fc7]))))]
+          [(= op mir-op-rep-stosq) (set! mask (bit-or mask 0x0082))]
+          [else unit])))
     mask))
 
 (define (mir-fn-builder-clobber-xmm [b : (& MirFnBuilder)]) : i64
@@ -992,13 +1044,14 @@
     (for [i (iterator.range 0 b.instrs.len)]
       (let
         [ins : MirInstr (array-ref b.instrs.slots i)]
-        (when
-          (or
-            (= (cast ins.op : i64) mir-op-xorps-zero)
-            (= (cast ins.op : i64) mir-op-load-xmm))
-          (let
-            [r : i64 (cast ins.dst : i64)]
-            (when (and (>= r 0) (< r 16)) (set! mask (bit-or mask (shl 1 r))))))))
+        [op : i64 (cast ins.op : i64)]
+        (cond
+          [(or (= op mir-op-xorps-zero) (= op mir-op-load-xmm))
+            (let
+              [r : i64 (cast ins.dst : i64)]
+              (when (and (>= r 0) (< r 16)) (set! mask (bit-or mask (shl 1 r)))))]
+          [(or (= op mir-op-call-r) (= op mir-op-call-m)) (set! mask 0xffff)]
+          [else unit])))
     mask))
 
 ;; Opcodes whose `imm` indexes the function's interned symbols.
@@ -1142,8 +1195,8 @@
           (set! (deref ptr).fn-syms dst-syms)
           (set! (deref ptr).fn-units dst-units))))))
 
-;; Abort handler kinds (1 bounds, 2 div, 4 shift) whose rows MIR functions record;
-;; the legacy abort trailer defines their entry stubs.
+;; Abort handler kinds (1 bounds, 2 div, 4 shift, 8 panic) whose rows MIR
+;; functions record; the legacy abort trailer defines their entry stubs.
 (define (mir-data-sink-abort-kinds [address : i64]) : i64
   (if (= address 0)
     0
@@ -1811,6 +1864,15 @@
           (= cc mir-alu-adc)
           (!= width 8))
         (set! c.valid false)]
+      [(and
+          (or
+            (= opcode mir-op-alu-rr)
+            (= opcode mir-op-alu-ri)
+            (= opcode mir-op-alu-rm-sym)
+            (= opcode mir-op-alu-mr)
+            (= opcode mir-op-alu-mi))
+          (= cc mir-alu-imul))
+        (set! c.valid false)]
       [(= opcode mir-op-mov-rr)
         (mir-code-rr!
           c
@@ -1878,7 +1940,19 @@
       [(= opcode mir-op-lea-sym)
         (mir-code-mem! c 8 0 0x8d dst false -1 mir-no-reg 0 0)]
       [(= opcode mir-op-lea-idx)
-        (mir-code-mem! c 8 0 0x8d dst false src1 src2 scale imm)]
+        (mir-code-mem!
+          c
+          (if (= width 4)
+            4
+            8)
+          0
+          0x8d
+          dst
+          false
+          src1
+          src2
+          scale
+          imm)]
       [(= opcode mir-op-alu-rr)
         (mir-code-rr!
           c
@@ -1892,17 +1966,21 @@
       [(= opcode mir-op-alu-ri)
         (mir-code-group-imm-reg! c width (mir-alu-group cc) imm dst)]
       [(= opcode mir-op-alu-rm)
-        (mir-code-mem!
-          c
-          width
-          0
-          (+ (* (mir-alu-group cc) 8) (+ lane 2))
-          dst
-          byte
-          src1
-          src2
-          scale
-          imm)]
+        (if (= cc mir-alu-imul)
+          (if byte
+            (set! c.valid false)
+            (mir-code-mem! c width 1 0xaf dst false src1 src2 scale imm))
+          (mir-code-mem!
+            c
+            width
+            0
+            (+ (* (mir-alu-group cc) 8) (+ lane 2))
+            dst
+            byte
+            src1
+            src2
+            scale
+            imm))]
       [(= opcode mir-op-alu-rm-sym)
         (mir-code-mem!
           c
@@ -1965,6 +2043,41 @@
           (mir-code-mem! c 4 0 0x8b dst false -2 src2 scale 0)
           (mir-code-mem! c 8 1 0xbf dst false -2 src2 scale 0))]
       [(= opcode mir-op-jmp-r) (mir-code-rr! c 4 0 0xff 4 false src1 false)]
+      [(= opcode mir-op-call-r) (mir-code-rr! c 4 0 0xff 2 false src1 false)]
+      [(= opcode mir-op-call-m)
+        (mir-code-mem! c 4 0 0xff 2 false src1 src2 scale imm)]
+      [(= opcode mir-op-sys)
+        (cond
+          [(= cc 0)
+            (mir-code-byte! c 0x0f)
+            (mir-code-byte! c 0x05)]
+          [(= cc 1)
+            (mir-code-byte! c 0x0f)
+            (mir-code-byte! c 0xa2)]
+          [(= cc 2)
+            (mir-code-byte! c 0x0f)
+            (mir-code-byte! c 0x01)
+            (mir-code-byte! c 0xd0)]
+          [else (set! c.valid false)])]
+      [(= opcode mir-op-rep-stosq)
+        (mir-code-byte! c 0xf3)
+        (mir-code-byte! c 0x48)
+        (mir-code-byte! c 0xab)]
+      [(= opcode mir-op-atomic)
+        (if (and (or (= width 4) (= width 8)) (<= cc 3))
+          (cond
+            [(= cc 0)
+              (mir-code-mem! c width 0 0x87 dst false src1 src2 scale imm)]
+            [(= cc 1)
+              (mir-code-byte! c 0xf0)
+              (mir-code-mem! c width 0 0x01 dst false src1 src2 scale imm)]
+            [(= cc 2)
+              (mir-code-byte! c 0xf0)
+              (mir-code-mem! c width 1 0xc1 dst false src1 src2 scale imm)]
+            [else
+              (mir-code-byte! c 0xf0)
+              (mir-code-mem! c width 1 0xb1 dst false src1 src2 scale imm)])
+          (set! c.valid false))]
       [(= opcode mir-op-imul-rr)
         (if byte
           (set! c.valid false)
@@ -2753,36 +2866,55 @@
       (set! (array-ref helpers h) (sym.temporary! (&mut image.table))))
     (for [k (iterator.range 0 object-unit.fn-tail.len)]
       (set! (array-ref anchors k) -1))
-    (for [i (iterator.range 0 object-unit.fn-units.len)]
-      (let
-        [fn-unit : (& u MirFunctionUnit)
-          (& (array-ref object-unit.fn-units.slots i))]
-        [into : i64
-          (if folds?
-            (array-ref object-unit.fn-fold.slots i)
-            -1)]
-        [id : i64
-          (if (>= into 0)
-            (sym.lookup-named (& image.table) (& fn-unit.symbol))
-            -1)]
-        (if (and
-          (>= into 0)
-          (or (< id 0) (>= id (array-length taken)) (not (array-ref taken id))))
-          (try
-            (mir-emit-folded!
-              image
-              fn-unit
-              (& (array-ref object-unit.fn-units.slots into))))
-          (try
-            (mir-emit-function!
-              image
-              unwind-state
-              debug
-              codeview
-              object-unit
-              fn-unit
-              (& helpers)
-              (&mut anchors))))))
+    ;; Emit warm functions first, then cold functions (each keeping folded
+    ;; aliases in their kept twin's bucket), then outliner helpers.
+    (for [pass (iterator.range 0 3)]
+      (for [i (iterator.range 0 n)]
+        (let
+          [fn-unit : (& u MirFunctionUnit)
+            (& (array-ref object-unit.fn-units.slots i))]
+          [into : i64
+            (if folds?
+              (array-ref object-unit.fn-fold.slots i)
+              -1)]
+          [id : i64
+            (if (>= into 0)
+              (sym.lookup-named (& image.table) (& fn-unit.symbol))
+              -1)]
+          [fold? : bool
+            (and
+              (>= into 0)
+              (or
+                (< id 0)
+                (>= id (array-length taken))
+                (not (array-ref taken id))))]
+          [bucket : i64
+            (cond
+              [(>= fn-unit.helper 0) 2]
+              [fold?
+                (if (array-ref object-unit.fn-units.slots into).cold?
+                  1
+                  0)]
+              [fn-unit.cold? 1]
+              [else 0])]
+          (when
+            (= bucket pass)
+            (if fold?
+              (try
+                (mir-emit-folded!
+                  image
+                  fn-unit
+                  (& (array-ref object-unit.fn-units.slots into))))
+              (try
+                (mir-emit-function!
+                  image
+                  unwind-state
+                  debug
+                  codeview
+                  object-unit
+                  fn-unit
+                  (& helpers)
+                  (&mut anchors))))))))
     (Ok unit)))
 
 (define (mir-object-new-reader [object-unit : (& MirObjectUnit)]) : reader.Reader

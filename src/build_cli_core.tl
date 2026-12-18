@@ -3671,8 +3671,6 @@
   (:cold) : ResultBuildManifest
   ;; The rebuilt manifest takes the caller's field views.
   (let
-    [manifest : load.CompilerPkgManifest
-      (owned_view.compiler-owned-reference-shared-view manifest)]
     [active : load.CompilerPkgDeps
       (build_run_core.source-tool-package-deps-view
         (& manifest.deps)
@@ -3748,7 +3746,7 @@
             resolved.lock-entries))]
       (Ok
         (build-package-manifest-with-deps
-          manifest
+          (load.clone-compiler-pkg-manifest manifest)
           (load.compiler-pkg-deps-from-list resolved.deps))))))
 
 (define (build-package-normalize-manifest-path [manifest-path : String])
@@ -4580,8 +4578,8 @@
 
 (define (build-package-tlci-specializations-at
   [package-name : (& str)]
-  [canonical-name : String]
-  [signature : String]
+  [canonical-name : (& str)]
+  [signature : (& str)]
   [ret : (& ast.AstType)]
   [items : (& items ast.AstSpmdSpecializationList)]
   [index : i64]
@@ -4614,13 +4612,13 @@
       [logical-symbol : String
         (lower.lower-spmd-package-symbol
           (string.copy package-name)
-          (owned_view.compiler-owned-shared-view canonical-name)
-          (owned_view.compiler-owned-shared-view signature)
-          (owned_view.compiler-owned-reference-shared-view ret)
+          (string.copy canonical-name)
+          (string.copy signature)
+          (deref ret)
           spmd-backend
           lanes
-          (owned_view.compiler-owned-shared-view args)
-          (owned_view.compiler-owned-shared-view result)
+          (string.copy (& args))
+          (string.copy (& result))
           index-param)]
       [logical-symbol-id : i64
         (ci.intern-generated-canonical-name logical-symbol)]
@@ -4663,19 +4661,18 @@
     [signature : String (lower.lower-spmd-source-signature params ret)]
     [spmd-backend : ir.CompilerIrSpmdBackend (build-package-tlci-backend mode)]
     [count : i64 (ast.ast-spmd-specialization-list-len (& specializations))]
-    (tlci.tlci-make-spmd-callable
-      (owned_view.compiler-owned-shared-view canonical-name)
-      (owned_view.compiler-owned-shared-view signature)
+    [built : tlci.TlciSpmdSpecializations
       (build-package-tlci-specializations-at
         package-name
-        canonical-name
-        signature
+        (& canonical-name)
+        (& signature)
         ret
         (& specializations)
         0
         count
         spmd-backend
-        (tlci.tlci-spmd-specializations-empty)))))
+        (tlci.tlci-spmd-specializations-empty))]
+    (tlci.tlci-make-spmd-callable canonical-name signature built)))
 
 (define (build-package-tlci-effective-module
   [module : (& str)]
@@ -6488,15 +6485,14 @@
       1]))
 
 (define (build-package-remove-staged-file
-  [path : String]
+  [path : (& path str)]
   [preserve-backup : bool])
   (:cold) : i64
-  (if (string.eq (& path) "")
+  (if (string.eq path "")
     0
     (let
       [status : i64
-        (build-package-report-stage-cleanup
-          (fs.try-remove-file-if-exists (& path)))]
+        (build-package-report-stage-cleanup (fs.try-remove-file-if-exists path))]
       (if preserve-backup
         status
         (let
@@ -6529,17 +6525,13 @@
         (build-package-remove-staged-file
           (build-package-staged-pdb-path (& paths.artifact))
           false)
-        (build-package-remove-staged-file (string.copy (& paths.asm)) false)
-        (build-package-remove-staged-file (string.copy (& paths.obj)) false)
-        (build-package-remove-staged-file
-          (string.copy (& paths.artifact))
-          false)
-        (build-package-remove-staged-file
-          (string.copy (& paths.fingerprint))
-          false)
-        (build-package-remove-staged-file (string.copy (& paths.tli)) false)
-        (build-package-remove-staged-file (string.copy (& paths.tlci)) false)
-        (build-package-remove-staged-file (string.copy (& paths.lint)) false))]
+        (build-package-remove-staged-file paths.asm false)
+        (build-package-remove-staged-file paths.obj false)
+        (build-package-remove-staged-file paths.artifact false)
+        (build-package-remove-staged-file paths.fingerprint false)
+        (build-package-remove-staged-file paths.tli false)
+        (build-package-remove-staged-file paths.tlci false)
+        (build-package-remove-staged-file paths.lint false))]
     (if (= status 0)
       (build-package-report-stage-cleanup
         (fs.try-remove-dir-if-exists (& paths.dir)))
@@ -6565,11 +6557,11 @@
     preserve))
 
 (define (build-package-remove-staged-file-after-rollback
-  [path : String]
+  [path : (& path str)]
   [rollback : (& rollback BuildPackageRollbackDisposition)])
   (:cold) : unit
   (let
-    [backup : String (str_cat.str-cat (string.copy (& path)) ".previous")]
+    [backup : String (str_cat.str-cat path ".previous")]
     (build-package-remove-staged-file
       path
       (build-package-rollback-preserves-backup? rollback (& backup))))
@@ -6581,27 +6573,24 @@
   (:cold) : unit
   ;; Always discard new staged data. A retained backup keeps the stage
   ;; directory recoverable.
-  (let
-    [paths : BuildPackageStagePaths
-      (owned_view.compiler-owned-reference-shared-view paths)]
-    (build-package-remove-staged-file-after-rollback
-      (build-package-staged-pdb-path (& paths.artifact))
-      rollback)
-    (build-package-remove-staged-file-after-rollback paths.asm rollback)
-    (build-package-remove-staged-file-after-rollback paths.obj rollback)
-    (build-package-remove-staged-file-after-rollback paths.artifact rollback)
-    (build-package-remove-staged-file-after-rollback paths.fingerprint rollback)
-    (build-package-remove-staged-file-after-rollback paths.tli rollback)
-    (build-package-remove-staged-file-after-rollback paths.tlci rollback)
-    (build-package-remove-staged-file-after-rollback paths.lint rollback)
-    (unless
-      (build-package-rollback-recovery-required? rollback)
-      (let
-        [_ : i64
-          (build-package-report-stage-cleanup
-            (fs.try-remove-dir-if-exists (& paths.dir)))]
-        unit))
-    unit))
+  (build-package-remove-staged-file-after-rollback
+    (build-package-staged-pdb-path (& paths.artifact))
+    rollback)
+  (build-package-remove-staged-file-after-rollback paths.asm rollback)
+  (build-package-remove-staged-file-after-rollback paths.obj rollback)
+  (build-package-remove-staged-file-after-rollback paths.artifact rollback)
+  (build-package-remove-staged-file-after-rollback paths.fingerprint rollback)
+  (build-package-remove-staged-file-after-rollback paths.tli rollback)
+  (build-package-remove-staged-file-after-rollback paths.tlci rollback)
+  (build-package-remove-staged-file-after-rollback paths.lint rollback)
+  (unless
+    (build-package-rollback-recovery-required? rollback)
+    (let
+      [_ : i64
+        (build-package-report-stage-cleanup
+          (fs.try-remove-dir-if-exists (& paths.dir)))]
+      unit))
+  unit)
 
 (define (build-package-commit-plan-new)
   (:cold) : BuildPackageCommitPlan
@@ -7605,7 +7594,7 @@
           (& entry-path)
           (compiler_driver_core.compiler-driver-package-runtime-lower
             (&mut scope)
-            (owned_view.compiler-owned-shared-view name)
+            (string.copy (& name))
             target
             mode
             decls
@@ -8963,6 +8952,16 @@
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (defenum BuildPackageObservedEmit
+    ;; The observed path released the runtime scope before returning.
+    (ObservedReleased ResultBuildPackageEmit)
+    ;; The early exit kept the runtime scope live for its caller to release.
+    (ObservedLive
+      ResultBuildPackageEmit
+      compiler_driver_core.CompilerDriverPackageRuntimeScope)))
+
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (define (clone-result-build-package-emit
     [value : (& value ResultBuildPackageEmit)])
     (:cold) : ResultBuildPackageEmit
@@ -8995,17 +8994,10 @@
               (unsafe
                 ;; unsafe: the runtime scope owns the loaded frontend and TLI catalogs
                 (build-package-emit-one-in-runtime-scope
-                  (owned_view.compiler-owned-shared-view scope)
+                  scope
                   request
                   check-closure
                   predict)))]
-          (unsafe
-            ;; unsafe: restores the enclosing load session before the scratch arena ends
-            (match (& result)
-              [(Preflight _ _)
-                (compiler_driver_core.compiler-driver-package-runtime-scope-release!
-                  scope)]
-              [_ (build-package-runtime-scope-release! scope)]))
           result)))))
 
 (define (build-package-profile-lock-path [output-dir : (& str)])
@@ -9215,7 +9207,7 @@
       [released : i64
         (unsafe
           (cast (ptr->int (__tl_array-data scope.released)) : i64))]
-      [result : ResultBuildPackageEmit
+      [outcome : BuildPackageObservedEmit
         (build-package-emit-one-observed
           scope
           request
@@ -9223,7 +9215,7 @@
           (&mut session))]
       ;; A check that ended before the gate delivers nothing. A failure path
       ;; that released the runtime scope released its job with it; the flag
-      ;; outlives the scope, as the caller's own release reads it.
+      ;; outlives the scope, as the release below reads it.
       (unless
         (unsafe
           (ptr-read (int->ptr (cast released : u64) : (Ptr bool))))
@@ -9233,7 +9225,17 @@
             (&mut session.collector)
             false)))
       (arena.destroy-safe! facts-arena)
-      result)))
+      (match outcome
+        [(ObservedReleased result) result]
+        [(ObservedLive result live-scope)
+          (unsafe
+            ;; unsafe: restores the enclosing load session before the scratch arena ends
+            (match (& result)
+              [(Preflight _ _)
+                (compiler_driver_core.compiler-driver-package-runtime-scope-release!
+                  live-scope)]
+              [_ (build-package-runtime-scope-release! live-scope)]))
+          result]))))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
@@ -9300,7 +9302,7 @@
     [request : (& BuildPackageEmitRequest)]
     [check-closure : bool]
     [session : (&mut BuildPackageLintSession)])
-    (:cold) : ResultBuildPackageEmit
+    (:cold) : BuildPackageObservedEmit
     (let
       [cfgs : sym_i64_env.SymI64Env
         (cfg_core.compiler-cfg-snapshot-to-env (& request.compile-cfgs))]
@@ -9323,7 +9325,7 @@
         (not is-lib))
         [(Err diag)
           (build_run_core.source-tool-report-package-diagnostic (deref diag))
-          (return (Finished 1))]
+          (return (ObservedLive (Finished 1) scope))]
         [(Ok) unit])
       (let
         [capture-inputs : bool (and is-lib (not request.interface-only))]
@@ -9375,7 +9377,7 @@
             (events.report-error
               (compiler_driver_core.compiler-driver-emit-or-render-source-diagnostic
                 (deref diag)))
-            (Finished 1)]
+            (ObservedLive (Finished 1) scope)]
           [(Ok decls paths _ seen)
             (events.compiler-cache-lookup!
               "prebuilt-stdlib"
@@ -9430,19 +9432,22 @@
                     (build-package-file-regular? (& request.tlci-path))
                     false)
                   (return
-                    (Finished
-                      (build-package-announce-freshness
-                        (string.copy (& request.artifact-path))
-                        (if (build-package-file-regular? (& request.tlci-path))
-                          (string.copy (& request.tlci-path))
-                          "")
-                        false
-                        false
-                        request.announce)))]
+                    (ObservedLive
+                      (Finished
+                        (build-package-announce-freshness
+                          (string.copy (& request.artifact-path))
+                          (if (build-package-file-regular?
+                            (& request.tlci-path))
+                            (string.copy (& request.tlci-path))
+                            "")
+                          false
+                          false
+                          request.announce))
+                      scope))]
                 [(Stale) unit]))
             ;; A stale archive needs the lint the skipped scan would have
             ;; collected.
-            (when session.pending (return (Rescan)))
+            (when session.pending (return (ObservedLive (Rescan) scope)))
             (when
               check-closure
               (let
@@ -9474,7 +9479,7 @@
                             (deref
                               (load.compiler-load-source-read-diagnostic
                                 (& path)))))
-                        (return (Finished 1))])
+                        (return (ObservedLive (Finished 1) scope))])
                     (unless
                       doctests
                       (match (doc_test.doc-test-discover-package-file (& path))
@@ -9485,10 +9490,11 @@
                               (deref
                                 (load.compiler-load-source-read-diagnostic
                                   (& path)))))
-                          (return (Finished 1))]))))
+                          (return (ObservedLive (Finished 1) scope))]))))
                 (when
                   (or doctests (> (cli_svec.len (& inline-sources)) 0))
-                  (return (Preflight inline-sources doctests)))))
+                  (return
+                    (ObservedLive (Preflight inline-sources doctests) scope)))))
             (let
               [owned-paths : ast.AstDeclPathList
                 (load.compiler-load-package-owned-paths-for-decls
@@ -9499,16 +9505,17 @@
                   (& decls)
                   (& paths))]
               (if is-lib
-                (Finished
-                  (build-package-emit-lib-tli!
-                    scope
-                    request
-                    session
-                    input-transcript
-                    decls
-                    paths
-                    owned-paths
-                    cfgs))
+                (ObservedReleased
+                  (Finished
+                    (build-package-emit-lib-tli!
+                      scope
+                      request
+                      session
+                      input-transcript
+                      decls
+                      paths
+                      owned-paths
+                      cfgs)))
                 (let
                   [_
                     (match (build-package-validate-fetched-extern-links
@@ -9517,7 +9524,7 @@
                       (& paths))
                       [(Err failure)
                         (build-package-print-failure failure)
-                        (return (Finished 1))]
+                        (return (ObservedLive (Finished 1) scope))]
                       [(Ok _) unit])]
                   [metadata-link-inputs : build_run_core.SourceToolLinkInputs
                     (build_run_core.source-tool-link-inputs-from-decls
@@ -9535,43 +9542,44 @@
                         (be_state.clone-compiler-backend-target
                           (& request.target))
                         effective-link-inputs))]
-                  (Finished
-                    (build-package-finish-bin-artifacts
-                      request.resolved.values.debug
-                      (& request.invocation)
-                      (& request.tools)
-                      scope
-                      (& request.manifest-path)
-                      (& request.manifest-dir)
-                      (& request.manifest)
-                      (string.copy (& request.manifest.name))
-                      (load.clone-compiler-pkg-kind (& request.kind))
-                      (be_state.clone-compiler-backend-target
-                        (& request.target))
-                      request.resolved.values.opt-level
-                      (pkg_profile.clone-package-profile
-                        (& request.resolved.values.profile))
-                      (be_state.clone-compiler-backend-mode (& request.mode))
-                      (string.copy (& request.producer-identity))
-                      (string.copy (& request.entry-path))
-                      request.emit-entry
-                      crt-entry
-                      decls
-                      owned-paths
-                      (build-package-output-dir-profile
-                        (string.copy (& request.manifest-dir))
+                  (ObservedReleased
+                    (Finished
+                      (build-package-finish-bin-artifacts
+                        request.resolved.values.debug
+                        (& request.invocation)
+                        (& request.tools)
+                        scope
+                        (& request.manifest-path)
+                        (& request.manifest-dir)
+                        (& request.manifest)
                         (string.copy (& request.manifest.name))
+                        (load.clone-compiler-pkg-kind (& request.kind))
+                        (be_state.clone-compiler-backend-target
+                          (& request.target))
+                        request.resolved.values.opt-level
                         (pkg_profile.clone-package-profile
-                          (& request.resolved.values.profile)))
-                      (string.copy (& request.asm-path))
-                      (string.copy (& request.obj-path))
-                      (string.copy (& request.artifact-path))
-                      effective-link-inputs
-                      request.announce
-                      cfgs
-                      (& request.resolved.stdlib-bindings)
-                      session
-                      (& request.lint))))))])))))
+                          (& request.resolved.values.profile))
+                        (be_state.clone-compiler-backend-mode (& request.mode))
+                        (string.copy (& request.producer-identity))
+                        (string.copy (& request.entry-path))
+                        request.emit-entry
+                        crt-entry
+                        decls
+                        owned-paths
+                        (build-package-output-dir-profile
+                          (string.copy (& request.manifest-dir))
+                          (string.copy (& request.manifest.name))
+                          (pkg_profile.clone-package-profile
+                            (& request.resolved.values.profile)))
+                        (string.copy (& request.asm-path))
+                        (string.copy (& request.obj-path))
+                        (string.copy (& request.artifact-path))
+                        effective-link-inputs
+                        request.announce
+                        cfgs
+                        (& request.resolved.stdlib-bindings)
+                        session
+                        (& request.lint)))))))])))))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
@@ -10668,6 +10676,7 @@
           (build-package-validate-graph-node-checkout (& node))]
         [manifest-path : String node.manifest-path]
         [manifest : load.CompilerPkgManifest node.manifest]
+        [manifest-name : String (string.copy (& manifest.name))]
         [node-status : i64
           (match validation
             [(Err failure)
@@ -10696,16 +10705,18 @@
                       resolved
                       options
                       (& node.provenance))]
+                  [catalog-deps : load.CompilerPkgDepList
+                    (load.clone-compiler-pkg-dep-list (& manifest.deps.ordered))]
                   [result : i64
                     (build-package-emit-one-mode
                       tools
                       manifest-path
-                      (owned_view.compiler-owned-shared-view manifest)
+                      manifest
                       artifact
                       options
                       (build_run_core.source-tool-link-inputs-empty)
-                      (load.compiler-pkg-deps-list manifest.deps)
-                      (owned_view.compiler-owned-shared-view producer-identity)
+                      catalog-deps
+                      (string.copy (& producer-identity))
                       announce
                       interface-only
                       (ValidateAcquired))]
@@ -10717,7 +10728,7 @@
             (events.report-error
               (str_cat.str-cat
                 "build: package dependency `"
-                manifest.name
+                manifest-name
                 "` failed with status "
                 (string.int->string node-status)))
             (set! status node-status)))))

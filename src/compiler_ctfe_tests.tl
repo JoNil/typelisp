@@ -36,12 +36,12 @@
 
 (define (ctfe-env-with-layouts [layouts : ctfe.CtfeLayoutInfoList]) : ctfe.CtfeEnv
   (ctfe.ctfe-env-with-layouts-and-pools
-    (& layouts)
+    layouts
     (ast.ast-node-pool-context-capture-active)))
 
 (define (ctfe-env-with-reflections [reflections : ctfe.CtfeReflectInfoList]) : ctfe.CtfeEnv
   (ctfe.ctfe-env-with-reflections-and-pools
-    (& reflections)
+    reflections
     (ast.ast-node-pool-context-capture-active)))
 
 (define (ctfe-env-with-metadata-and-pools-and-source-names
@@ -356,7 +356,7 @@
   (match (ctfe.ctfe-expr-to-type
     (& (ctfe.ctfe-ast-get env expr-id))
     origin
-    (ctfe.ctfe-env-shared-view env)
+    (deref env)
     (ctfe.ctfe-fuel-limit))
     [(Ok actual _) (ctfe.ctfe-type-eq-in-env env (& actual) expected)]
     [(Err _) false]))
@@ -368,7 +368,7 @@
   (match (ctfe.ctfe-expr-to-type
     (& (ctfe.ctfe-ast-get env expr-id))
     origin
-    (ctfe.ctfe-env-shared-view env)
+    (deref env)
     (ctfe.ctfe-fuel-limit))
     [(Err _) true]
     [(Ok _ _) false]))
@@ -949,10 +949,10 @@
 
 (define (compiler-ctfe-f64-ok?) : bool
   (let
-    [one-five : i64 (ast.ast-node-push (Literal (Float "1.5")))]
-    [two-quarter : i64 (ast.ast-node-push (Literal (Float "2.25")))]
-    [zero : i64 (ast.ast-node-push (Literal (Float "0.0")))]
-    [neg-zero : i64 (ast.ast-node-push (Literal (Float "-0.0")))]
+    [one-five : i64 (ast.ast-node-push (Literal (ast.ast-lit-float "1.5")))]
+    [two-quarter : i64 (ast.ast-node-push (Literal (ast.ast-lit-float "2.25")))]
+    [zero : i64 (ast.ast-node-push (Literal (ast.ast-lit-float "0.0")))]
+    [neg-zero : i64 (ast.ast-node-push (Literal (ast.ast-lit-float "-0.0")))]
     [one-f32 : i64 (ast.ast-expr-cast one-five (& (F32)))]
     [zero-f32 : i64 (ast.ast-expr-cast zero (& (F32)))]
     [sum-f32 : i64 (ast.ast-node-push (Binary (Add) one-f32 zero-f32))]
@@ -960,20 +960,23 @@
     [wide-f32 : i64 (ast.ast-expr-cast one-f32 (& (F64)))]
     [large-f32 : i64
       (ast.ast-expr-cast
-        (ast.ast-node-push (Literal (Float "3.0e+38")))
+        (ast.ast-node-push (Literal (ast.ast-lit-float "3.0e+38")))
         (& (F32)))]
     [two-f32 : i64
-      (ast.ast-expr-cast (ast.ast-node-push (Literal (Float "2.0"))) (& (F32)))]
+      (ast.ast-expr-cast
+        (ast.ast-node-push (Literal (ast.ast-lit-float "2.0")))
+        (& (F32)))]
     [overflow-f32 : i64 (ast.ast-node-push (Binary (Mul) large-f32 two-f32))]
     [overflow-f32-cast : i64
       (ast.ast-expr-cast
-        (ast.ast-node-push (Literal (Float "3.5e+38")))
+        (ast.ast-node-push (Literal (ast.ast-lit-float "3.5e+38")))
         (& (F32)))]
-    [overflow-f64-left : i64 (ast.ast-node-push (Literal (Float "1e+308")))]
+    [overflow-f64-left : i64
+      (ast.ast-node-push (Literal (ast.ast-lit-float "1e+308")))]
     [overflow-f64 : i64
       (ast.ast-node-push (Binary (Mul) overflow-f64-left overflow-f64-left))]
     [non-finite-f64-literal : i64
-      (ast.ast-node-push (Literal (Float "1e+309")))]
+      (ast.ast-node-push (Literal (ast.ast-lit-float "1e+309")))]
     [sum : i64 (ast.ast-node-push (Binary (Add) one-five two-quarter))]
     [neg : i64 (ast.ast-node-push (Unary (Neg) sum))]
     [neg-int : i64 (ast.ast-node-push (Literal (ast.ast-lit-int (- 0 42))))]
@@ -1027,20 +1030,25 @@
     [f64-to-char-to-i64 : i64
       (ast.ast-expr-cast
         (ast.ast-expr-cast
-          (ast.ast-node-push (Literal (Float "65.9")))
+          (ast.ast-node-push (Literal (ast.ast-lit-float "65.9")))
           (& (Char)))
         (& (I64)))]
     [f64-out-of-i64 : i64
       (ast.ast-expr-cast
-        (ast.ast-node-push (Literal (Float "9223372036854775808.0")))
+        (ast.ast-node-push
+          (Literal (ast.ast-lit-float "9223372036854775808.0")))
         (& (I64)))]
     [f64-u64-high-bit : i64
       (ast.ast-expr-cast
-        (ast.ast-node-push (Literal (Float "9223372036854775808.0")))
+        (ast.ast-node-push
+          (Literal (ast.ast-lit-float "9223372036854775808.0")))
         (& (U64)))]
     [lt : i64
       (ast.ast-node-push
-        (Binary (Lt) sum (ast.ast-node-push (Literal (Float "4.0")))))]
+        (Binary
+          (Lt)
+          sum
+          (ast.ast-node-push (Literal (ast.ast-lit-float "4.0")))))]
     [div-zero : i64 (ast.ast-node-push (Binary (Div) one-five zero))]
     [env : ctfe.CtfeEnv (ctfe.ctfe-env-empty)]
     (and
@@ -1103,16 +1111,19 @@
 ;; before the target range applies, matching runtime (#10942).
 (define (compiler-ctfe-f32-binary32-ok?) : bool
   (let
-    [tenth : i64 (ast.ast-node-push (Literal (Float "0.1")))]
+    [tenth : i64 (ast.ast-node-push (Literal (ast.ast-lit-float "0.1")))]
     [tenth-f32 : i64 (ast.ast-expr-ann-id tenth (ast.ty-node-push (& (F32))))]
     [square : i64 (ast.ast-node-push (Binary (Mul) tenth-f32 tenth-f32))]
     [widened : i64 (ast.ast-expr-cast tenth-f32 (& (F64)))]
     [mixed : i64
       (ast.ast-node-push
-        (Binary (Add) tenth-f32 (ast.ast-node-push (Literal (Float "0.2")))))]
+        (Binary
+          (Add)
+          tenth-f32
+          (ast.ast-node-push (Literal (ast.ast-lit-float "0.2")))))]
     [big-f32 : i64
       (ast.ast-expr-ann-id
-        (ast.ast-node-push (Literal (Float "1e20")))
+        (ast.ast-node-push (Literal (ast.ast-lit-float "1e20")))
         (ast.ty-node-push (& (F32))))]
     [overflow : i64 (ast.ast-node-push (Binary (Mul) big-f32 big-f32))]
     [x-id : i64 (ctfe.ctfe-materialize-generated-name-id "x")]
@@ -1125,25 +1136,27 @@
     [f32-to-i32 : i64
       (ast.ast-expr-cast
         (ast.ast-expr-ann-id
-          (ast.ast-node-push (Literal (Float "-3.7")))
+          (ast.ast-node-push (Literal (ast.ast-lit-float "-3.7")))
           (ast.ty-node-push (& (F32))))
         (& (I32)))]
     [f64-to-i32-low : i64
       (ast.ast-expr-cast
-        (ast.ast-node-push (Literal (Float "-2147483648.5")))
+        (ast.ast-node-push (Literal (ast.ast-lit-float "-2147483648.5")))
         (& (I32)))]
     [f64-to-i32-below : i64
       (ast.ast-expr-cast
-        (ast.ast-node-push (Literal (Float "-2147483649.0")))
+        (ast.ast-node-push (Literal (ast.ast-lit-float "-2147483649.0")))
         (& (I32)))]
     [f64-to-u8 : i64
-      (ast.ast-expr-cast (ast.ast-node-push (Literal (Float "-0.5"))) (& (U8)))]
+      (ast.ast-expr-cast
+        (ast.ast-node-push (Literal (ast.ast-lit-float "-0.5")))
+        (& (U8)))]
     [near-one-diff : i64
       (ast.ast-node-push
         (Binary
           (Sub)
-          (ast.ast-node-push (Literal (Float "1.00000001")))
-          (ast.ast-node-push (Literal (Float "1.0")))))]
+          (ast.ast-node-push (Literal (ast.ast-lit-float "1.00000001")))
+          (ast.ast-node-push (Literal (ast.ast-lit-float "1.0")))))]
     [diff-f32 : i64
       (ast.ast-expr-ann-id near-one-diff (ast.ty-node-push (& (F32))))]
     [y-id : i64 (ctfe.ctfe-materialize-generated-name-id "y")]
@@ -1155,7 +1168,7 @@
         (ast.ast-expr-cast (ast.ast-node-push (Var y-id)) (& (F64))))]
     [zero-f32 : i64
       (ast.ast-expr-ann-id
-        (ast.ast-node-push (Literal (Float "0.0")))
+        (ast.ast-node-push (Literal (ast.ast-lit-float "0.0")))
         (ast.ty-node-push (& (F32))))]
     [peer-diff : i64 (ast.ast-node-push (Binary (Add) zero-f32 near-one-diff))]
     [peer-diff-left : i64
@@ -1166,9 +1179,9 @@
           (If
             (ast.ast-node-push (Literal (Bool true)))
             near-one-diff
-            (ast.ast-node-push (Literal (Float "0.5")))))
+            (ast.ast-node-push (Literal (ast.ast-lit-float "0.5")))))
         (ast.ty-node-push (& (F32))))]
-    [big : i64 (ast.ast-node-push (Literal (Float "1e30")))]
+    [big : i64 (ast.ast-node-push (Literal (ast.ast-lit-float "1e30")))]
     [context-overflow : i64
       (ast.ast-expr-ann-id
         (ast.ast-node-push
@@ -1176,7 +1189,10 @@
         (ast.ty-node-push (& (F32))))]
     [bare-left-peer : i64
       (ast.ast-node-push
-        (Binary (Add) (ast.ast-node-push (Literal (Float "0.1"))) zero-f32))]
+        (Binary
+          (Add)
+          (ast.ast-node-push (Literal (ast.ast-lit-float "0.1")))
+          zero-f32))]
     [k-id : i64 (ctfe.ctfe-materialize-generated-name-id "k")]
     [untyped-var-peer : i64
       (ast.ast-expr-let
@@ -1185,16 +1201,19 @@
             (ast.ast-let-binding-id
               k-id
               (No)
-              (ast.ast-node-push (Literal (Float "0.5")))))
+              (ast.ast-node-push (Literal (ast.ast-lit-float "0.5")))))
           (& (ast.ast-let-binding-list-new)))
         (ast.ast-node-push
           (Binary (Add) (ast.ast-node-push (Var k-id)) zero-f32)))]
     [tree-lt-peer : i64
       (ast.ast-node-push (Binary (Lt) near-one-diff zero-f32))]
-    [huge : i64 (ast.ast-node-push (Literal (Float "1e40")))]
+    [huge : i64 (ast.ast-node-push (Literal (ast.ast-lit-float "1e40")))]
     [peer-eq : i64
       (ast.ast-node-push
-        (Binary (Eq) tenth-f32 (ast.ast-node-push (Literal (Float "0.1")))))]
+        (Binary
+          (Eq)
+          tenth-f32
+          (ast.ast-node-push (Literal (ast.ast-lit-float "0.1")))))]
     [env : ctfe.CtfeEnv (ctfe.ctfe-env-empty)]
     (and
       (compiler-ctfe-eval-f32-ok? diff-f32 env 0.0)
@@ -2578,7 +2597,7 @@
           (& (ast.ast-pat-binding-id kind-id))
           (& (ast.ast-pattern-list-new))))
       (& ty)
-      (ctfe.ctfe-env-shared-view env))
+      (deref env))
       [(Matched matched) (compiler-ctfe-env-string-eq? matched kind-id want)]
       [(No) false])))
 
@@ -2602,7 +2621,7 @@
     (& items)
     index
     (& (Literal (Unit)))
-    (ctfe.ctfe-env-shared-view env)
+    (deref env)
     (ctfe.ctfe-fuel-limit))
     [(Ok value _)
       (match value
@@ -3163,7 +3182,7 @@
   [a : i64]
   [b : i64]) : bool
   (ctfe.ctfe-expr-eq-in-env
-    (ctfe.ctfe-env-shared-view env)
+    (deref env)
     (& (ctfe.ctfe-ast-get env a))
     (& (ctfe.ctfe-ast-get env b))))
 
@@ -3269,14 +3288,15 @@
       (ctfe.ctfe-ast-push
         env
         (Literal (ast.ast-lit-generated-string "payload")))]
-    [count : i64 (ctfe.ctfe-ast-push env (Literal (Int 9 "")))]
+    [count : i64 (ctfe.ctfe-ast-push env (Literal (ast.ast-lit-int 9)))]
     [call : i64
       (compiler-ctfe-call2-in-env
         env
         (ctfe.ctfe-builtin "pattern-list-bindings")
         prefix
         count)]
-    [negative-count : i64 (ctfe.ctfe-ast-push env (Literal (Int -1 "")))]
+    [negative-count : i64
+      (ctfe.ctfe-ast-push env (Literal (ast.ast-lit-int -1)))]
     [negative-call : i64
       (compiler-ctfe-call2-in-env
         env
@@ -3284,7 +3304,9 @@
         prefix
         negative-count)]
     [huge-count : i64
-      (ctfe.ctfe-ast-push env (Literal (Int (ctfe.ctfe-fuel-limit) "")))]
+      (ctfe.ctfe-ast-push
+        env
+        (Literal (ast.ast-lit-int (ctfe.ctfe-fuel-limit))))]
     [huge-call : i64
       (compiler-ctfe-call2-in-env
         env
@@ -3430,7 +3452,8 @@
         (ctfe.ctfe-builtin "expr-struct-get")
         point-expr
         field-name-lit)]
-    [tuple-index-lit : i64 (ctfe.ctfe-ast-push env (Literal (Int 1 "")))]
+    [tuple-index-lit : i64
+      (ctfe.ctfe-ast-push env (Literal (ast.ast-lit-int 1)))]
     [tuple-ref-expr : i64
       (compiler-ctfe-call2-in-env
         env
@@ -5633,11 +5656,11 @@
           (Add)
           (ast.ast-expr-push-with-source-span
             pools
-            (Literal (Int 19 ""))
+            (Literal (ast.ast-lit-int 19))
             (ast.ast-source-span 2 3 2 5))
           (ast.ast-expr-push-with-source-span
             pools
-            (Literal (Int 23 ""))
+            (Literal (ast.ast-lit-int 23))
             (ast.ast-source-span 2 6 2 8)))]
       (match (ctfe.compiler-ctfe-eval (& expr) (& env) 6)
         [(Ok (I64 value) fuel)
@@ -5851,8 +5874,9 @@
         (ctfe.ctfe-env-empty)
         (ctfe.ctfe-provider-admitted))]
     [fma-fn : i64 (ast.ast-node-push (Var (ci.intern "__tl_float_mul_add")))]
-    [x64 : i64 (ast.ast-node-push (Literal (Float "1.0000000009313226")))]
-    [neg-one : i64 (ast.ast-node-push (Literal (Float "-1.0")))]
+    [x64 : i64
+      (ast.ast-node-push (Literal (ast.ast-lit-float "1.0000000009313226")))]
+    [neg-one : i64 (ast.ast-node-push (Literal (ast.ast-lit-float "-1.0")))]
     [call64-cancel : i64
       (ast.ast-node-push
         (Call fma-fn (compiler-ctfe-expr-list3 x64 x64 neg-one)))]
@@ -5861,20 +5885,20 @@
         (Call
           fma-fn
           (compiler-ctfe-expr-list3
-            (ast.ast-node-push (Literal (Float "0.1")))
-            (ast.ast-node-push (Literal (Float "10.0")))
+            (ast.ast-node-push (Literal (ast.ast-lit-float "0.1")))
+            (ast.ast-node-push (Literal (ast.ast-lit-float "10.0")))
             neg-one)))]
     [call64-neg0 : i64
       (ast.ast-node-push
         (Call
           fma-fn
           (compiler-ctfe-expr-list3
-            (ast.ast-node-push (Literal (Float "-0.0")))
-            (ast.ast-node-push (Literal (Float "5.0")))
-            (ast.ast-node-push (Literal (Float "-0.0"))))))]
+            (ast.ast-node-push (Literal (ast.ast-lit-float "-0.0")))
+            (ast.ast-node-push (Literal (ast.ast-lit-float "5.0")))
+            (ast.ast-node-push (Literal (ast.ast-lit-float "-0.0"))))))]
     [x32 : i64
       (ast.ast-expr-cast
-        (ast.ast-node-push (Literal (Float "1.00006103515625")))
+        (ast.ast-node-push (Literal (ast.ast-lit-float "1.00006103515625")))
         (& (F32)))]
     [neg-one32 : i64 (ast.ast-expr-cast neg-one (& (F32)))]
     [call32-cancel : i64
@@ -5885,9 +5909,10 @@
         (Call
           fma-fn
           (compiler-ctfe-expr-list3
-            (ast.ast-node-push (Literal (Float "1.7976931348623157e308")))
-            (ast.ast-node-push (Literal (Float "2.0")))
-            (ast.ast-node-push (Literal (Float "0.0"))))))]
+            (ast.ast-node-push
+              (Literal (ast.ast-lit-float "1.7976931348623157e308")))
+            (ast.ast-node-push (Literal (ast.ast-lit-float "2.0")))
+            (ast.ast-node-push (Literal (ast.ast-lit-float "0.0"))))))]
     [call-mismatch : i64
       (ast.ast-node-push
         (Call fma-fn (compiler-ctfe-expr-list3 x64 x32 neg-one)))]

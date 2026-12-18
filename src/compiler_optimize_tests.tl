@@ -1163,7 +1163,9 @@
           (ast.ast-node-pool-reader-type-segment-bases)
           (& fns)
           16)]
-      [clean (opt.opt-direct-call-clean-map (& fns) (& cm) 16)]
+      [cm-sym (opt.opt-sym-map-from-map (& cm))]
+      [clean-raw (opt.opt-direct-call-clean-map (& fns) (& cm-sym) 16)]
+      [clean (opt.opt-sym-map-from-map (& clean-raw))]
       [b0 : i64 (opt.opt-direct-call-param-deref-only-bit 0)]
       [b1 : i64 (opt.opt-direct-call-param-deref-only-bit 1)]
       [cb : i64 (opt.opt-direct-call-clean-memory-bit)]
@@ -1828,7 +1830,7 @@
         type-segment-bases
         (& ctx)
         (& params)
-        (& call-memory)
+        (& (opt.opt-sym-map-from-map (& call-memory)))
         cells
         true
         128
@@ -2534,7 +2536,7 @@
   [type-segment-bases : i64]
   [context : opt.OptCfgContext]
   [params : ir.CompilerIrParamSeq]
-  [call-memory : opt_i64_i64_map.Map]
+  [call-memory : (& opt.OptSymMap)]
   [cells : (& opt.OptGlobalCellSummary)]
   [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
   (let
@@ -2563,7 +2565,7 @@
             type-segment-bases
             (& context)
             (& params)
-            (& call-memory)
+            call-memory
             cells
             verified?
             0
@@ -2580,7 +2582,7 @@
     type-segment-bases
     (opt.opt-cfg-context-build-borrowed (& blocks))
     params
-    (opt_i64_i64_map.with-capacity 1)
+    (& (opt.opt-sym-map-empty))
     (& (opt.opt-global-cell-summary-empty))
     blocks))
 
@@ -11968,7 +11970,7 @@
           (ast.ast-node-pool-reader-type-segment-bases)
           (& ctx)
           (& p)
-          (& call-memory)
+          (& (opt.opt-sym-map-from-map (& call-memory)))
           (& cells)
           verified?
           frame
@@ -17385,6 +17387,124 @@
         (opt-cold-infer-test-cold? (& out) "plain")
         (not (opt-cold-infer-test-cold? (& out) "kernel"))))))
 
+;; Callees reached only from non-entry, non-looped cold/abort blocks inside a
+;; warm caller become cold (including transitive and round-2 callees), while
+;; callees also called warmly, address-taken, called in a cold-block loop, or
+;; called alongside a returning cold call in an entry block stay warm.
+(define (compiler-optimize-cold-infer-cold-block-ok?) : bool
+  (match (irt.program
+    "function @main(x=%0:i64) -> i64 vars 6 {
+     entry:
+       branch %0, warm_blk, abort_blk
+     warm_blk:
+       %1 = call shared() : i64
+       %2 = call warm_with_r2(%0) : i64
+       %3 = call cold_loop_caller(%0) : i64
+       %4 = call entry_cold_caller() : i64
+       %5 = mov fn@addr_in_cold : i64
+       return %1
+     abort_blk:
+       %1 = call cold_only() : i64
+       %2 = call shared() : i64
+       %3 = call addr_in_cold() : i64
+       %4 = call tl_oob_abort() : i64
+       return %4
+     }
+     function @cold_only() -> i64 vars 1 {
+     entry:
+       %0 = call cold_trans() : i64
+       return %0
+     }
+     function @cold_trans() -> i64 vars 0 {
+     entry:
+       return 1
+     }
+     function @warm_with_r2(x=%0:i64) -> i64 vars 3 {
+     entry:
+       branch %0, ok, r2_blk
+     ok:
+       %1 = call warm_leaf() : i64
+       return %1
+     r2_blk:
+       %1 = call round2_only() : i64
+       %2 = call abort_wrapper() : i64
+       return %2
+     }
+     function @round2_only() -> i64 vars 0 {
+     entry:
+       return 2
+     }
+     function @abort_wrapper() -> i64 vars 2 {
+     entry:
+       %0 = call abort_trans() : i64
+       %1 = call tl_oob_abort() : i64
+       return %1
+     }
+     function @abort_trans() -> i64 vars 0 {
+     entry:
+       return 8
+     }
+     function @shared() -> i64 vars 0 {
+     entry:
+       return 3
+     }
+     function @addr_in_cold() -> i64 vars 0 {
+     entry:
+       return 4
+     }
+     function @warm_leaf() -> i64 vars 0 {
+     entry:
+       return 5
+     }
+     function @cold_loop_caller(x=%0:i64) -> i64 vars 3 {
+     entry:
+       branch %0, loop_cold, ok
+     loop_cold:
+       %1 = call loop_in_cold() : i64
+       %2 = call seed_cold() : i64
+       branch %0, loop_cold, ok
+     ok:
+       return 0
+     }
+     function @loop_in_cold() -> i64 vars 0 {
+     entry:
+       return 6
+     }
+     function @entry_cold_caller() -> i64 vars 2 {
+     entry:
+       %0 = call entry_sibling() : i64
+       %1 = call seed_cold() : i64
+       return %0
+     }
+     function @entry_sibling() -> i64 vars 0 {
+     entry:
+       return 7
+     }
+     function @seed_cold() -> i64 vars 0 cold {
+     entry:
+       return 0
+     }")
+    [(Program globals functions externs _)
+      (let
+        [out : ir.CompilerIrFunctionSeq
+          (opt.opt-infer-cold-functions (& globals) (& externs) functions)]
+        (and
+          (opt-cold-infer-test-cold? (& out) "cold_only")
+          (opt-cold-infer-test-cold? (& out) "cold_trans")
+          (opt-cold-infer-test-cold? (& out) "abort_wrapper")
+          (opt-cold-infer-test-cold? (& out) "abort_trans")
+          (opt-cold-infer-test-cold? (& out) "round2_only")
+          (opt-cold-infer-test-cold? (& out) "seed_cold")
+          (not (opt-cold-infer-test-cold? (& out) "main"))
+          (not (opt-cold-infer-test-cold? (& out) "shared"))
+          (not (opt-cold-infer-test-cold? (& out) "addr_in_cold"))
+          (not (opt-cold-infer-test-cold? (& out) "warm_with_r2"))
+          (not (opt-cold-infer-test-cold? (& out) "warm_leaf"))
+          (not (opt-cold-infer-test-cold? (& out) "cold_loop_caller"))
+          (not (opt-cold-infer-test-cold? (& out) "loop_in_cold"))
+          (not (opt-cold-infer-test-cold? (& out) "entry_cold_caller"))
+          (not (opt-cold-infer-test-cold? (& out) "entry_sibling"))))]))
+
 (define (compiler-optimize-callgraph-self-test) : i64
   (cond
     [(not (compiler-optimize-callgraph-acyclic-ok?)) 1]
@@ -17393,7 +17513,15 @@
     [(not (compiler-optimize-cold-infer-ok?)) 4]
     [(not (compiler-optimize-cold-infer-spmd-ok?)) 5]
     [(not (compiler-optimize-cold-infer-inline-ok?)) 6]
+    [(not (compiler-optimize-cold-infer-cold-block-ok?)) 7]
     [else 42]))
+
+(test
+  c372-cold-infer-cold-block-exclusion
+  (test.assert-i64-eq
+    (compiler-optimize-callgraph-self-test)
+    42
+    "compiler-optimize-callgraph-self-test"))
 
 (define (opt-inline-frame-params) : ir.CompilerIrParamSeq
   (irt.params "left=%0:i64, right=%1:i64"))
@@ -34449,7 +34577,7 @@
       (ast.ast-node-pool-reader-type-segment-bases)
       (opt.opt-cfg-context-build-borrowed (& blocks))
       (opt-gvn-pointer-cond-params)
-      (opt_i64_i64_map.with-capacity 1)
+      (& (opt.opt-sym-map-empty))
       (& cells)
       blocks)))
 
@@ -34569,7 +34697,7 @@
       (ast.ast-node-pool-reader-type-segment-bases)
       (opt.opt-cfg-context-build-borrowed (& blocks))
       (opt-gvn-pointer-cond-params)
-      (opt_i64_i64_map.with-capacity 1)
+      (& (opt.opt-sym-map-empty))
       (& cells)
       blocks)))
 
@@ -39058,8 +39186,8 @@
       (ast.ast-node-pool-reader-type-segment-bases)
       (& (opt.opt-cfg-context-build blocks))
       false
-      (& (opt_i64_i64_map.with-capacity 1))
-      (& (opt_i64_i64_map.with-capacity 1))
+      (& (opt.opt-sym-map-empty))
+      (& (opt.opt-sym-map-empty))
       (& (opt.opt-global-cell-summary-empty))
       true
       (&mut (opt.opt-use-cache-new))
@@ -39094,8 +39222,8 @@
       (ast.ast-node-pool-reader-type-segment-bases)
       (& (opt.opt-cfg-context-build blocks))
       false
-      (& (opt_i64_i64_map.with-capacity 1))
-      (& (opt_i64_i64_map.with-capacity 1))
+      (& (opt.opt-sym-map-empty))
+      (& (opt.opt-sym-map-empty))
       (& (opt.opt-global-cell-summary-empty))
       true
       (&mut (opt.opt-use-cache-new))
@@ -39111,8 +39239,8 @@
       (ast.ast-node-pool-reader-type-segment-bases)
       (& (opt.opt-cfg-context-build (opt.opt-function-blocks func)))
       false
-      (& direct-call-clean)
-      (& (opt_i64_i64_map.with-capacity 1))
+      (& (opt.opt-sym-map-from-map (& direct-call-clean)))
+      (& (opt.opt-sym-map-empty))
       (& (opt.opt-global-cell-summary-empty))
       false
       (&mut (opt.opt-use-cache-new))
@@ -39133,8 +39261,8 @@
       (ast.ast-node-pool-reader-type-segment-bases)
       (& (opt.opt-cfg-context-build blocks))
       false
-      (& direct-call-clean)
-      (& (opt_i64_i64_map.with-capacity 1))
+      (& (opt.opt-sym-map-from-map (& direct-call-clean)))
+      (& (opt.opt-sym-map-empty))
       (& (opt.opt-global-cell-summary-empty))
       true
       (&mut (opt.opt-use-cache-new))
@@ -39366,8 +39494,8 @@
           (ast.ast-node-pool-reader-type-segment-bases)
           (& (opt.opt-cfg-context-build (opt.opt-function-blocks func)))
           false
-          (& (opt_i64_i64_map.with-capacity 1))
-          (& (opt_i64_i64_map.with-capacity 1))
+          (& (opt.opt-sym-map-empty))
+          (& (opt.opt-sym-map-empty))
           (& (opt.opt-global-cell-summary-empty))
           true
           (&mut (opt.opt-use-cache-new))
@@ -40549,8 +40677,8 @@
         (ast.ast-node-pool-reader-type-segment-bases)
         (& (opt.opt-cfg-context-build (opt.opt-function-blocks func)))
         false
-        (& (opt_i64_i64_map.with-capacity 1))
-        (& (opt_i64_i64_map.with-capacity 1))
+        (& (opt.opt-sym-map-empty))
+        (& (opt.opt-sym-map-empty))
         (& cells)
         true
         (&mut (opt.opt-use-cache-new))
@@ -40740,8 +40868,8 @@
             (ast.ast-node-pool-reader-type-segment-bases)
             (& (opt.opt-cfg-context-build (opt.opt-function-blocks func)))
             false
-            (& clean-touch-map)
-            (& (opt_i64_i64_map.with-capacity 1))
+            (& (opt.opt-sym-map-from-map (& clean-touch-map)))
+            (& (opt.opt-sym-map-empty))
             (& (opt.opt-global-cell-summary-empty))
             false
             (&mut (opt.opt-use-cache-new))
@@ -40761,8 +40889,8 @@
             (ast.ast-node-pool-reader-type-segment-bases)
             (& (opt.opt-cfg-context-build (opt.opt-function-blocks func)))
             false
-            (& clean-touch-map)
-            (& (opt_i64_i64_map.with-capacity 1))
+            (& (opt.opt-sym-map-from-map (& clean-touch-map)))
+            (& (opt.opt-sym-map-empty))
             (& (opt.opt-global-cell-summary-empty))
             false
             (&mut (opt.opt-use-cache-new))
@@ -41291,7 +41419,10 @@
             (ast.ast-node-pool-reader-type-segment-bases)
             (& (opt-licm-direct-call-clean-test-functions symbols))
             8)]
-        (opt.opt-direct-call-clean-map functions call-memory 8))]
+        (opt.opt-direct-call-clean-map
+          functions
+          (& (opt.opt-sym-map-from-map (& call-memory)))
+          8))]
     (cond
       ;; The cheap gate admits real invariant arithmetic and Word seeds, but
       ;; rejects both a loop whose only arithmetic can trap and a loop without
@@ -41876,7 +42007,7 @@
       ;; it at the lattice bottom and the map admits it as memory-clean.
       [(not
           (opt.opt-direct-call-clean-has-bit?
-            direct-clean-union
+            (& (opt.opt-sym-map-from-map (& direct-clean-union)))
             symbols.probe
             (opt.opt-direct-call-clean-memory-bit)))
         84]
@@ -42103,8 +42234,8 @@
       (ast.ast-node-pool-reader-type-segment-bases)
       (& (opt.opt-cfg-context-build blocks))
       false
-      direct-call-clean
-      return-alias
+      (& (opt.opt-sym-map-from-map direct-call-clean))
+      (& (opt.opt-sym-map-from-map return-alias))
       (& (opt.opt-global-cell-summary-empty))
       true
       (&mut (opt.opt-use-cache-new))
@@ -49641,7 +49772,7 @@ exit:
       (let
         [call-memory (opt-pcd-test-map pure-writes?)]
         (opt.opt-pure-call-dedupe-function-sites
-          call-memory
+          (& (opt.opt-sym-map-from-map (& call-memory)))
           (& (opt.opt-pure-call-table-empty))
           (opt-pcd-test-function)))]
     (opt.opt-function-blocks func)))
@@ -49683,7 +49814,7 @@ exit:
     [_agg : unit (opt_i64_i64_map.insert-ref! (&mut map) (opt-pcd-test-agg) 0)]
     [func
       (opt.opt-pure-call-dedupe-function-sites
-        map
+        (& (opt.opt-sym-map-from-map (& map)))
         (& (opt.opt-pure-call-table-empty))
         (Function
           (opt-test-symbol "pcd_redef_fixture")
@@ -49906,7 +50037,7 @@ exit:
         (let
           [call-memory (opt-pcd-test-map false)]
           (opt.opt-pure-call-dedupe-function-sites
-            call-memory
+            (& (opt.opt-sym-map-from-map (& call-memory)))
             (& (opt.opt-pure-call-table-empty))
             (Function
               (opt-test-symbol "pcd_join_fixture")
@@ -50562,7 +50693,7 @@ exit:
       [(Ok)
         (match (opt.opt-bce-function-budget-result
           (- 0 1)
-          (& (opt_i64_i64_map.with-capacity 1))
+          (& (opt.opt-sym-map-empty))
           (& (opt.opt-global-cell-summary-empty))
           context
           func
@@ -50630,7 +50761,7 @@ exit:
                 type-segment-bases
                 params
                 blocks)
-              (opt_i64_i64_map.with-capacity 1)
+              (opt.opt-sym-map-empty)
               (opt.opt-global-cell-summary-empty)))]
         (opt-bce-version-reason-probe-loops
           (& descriptor)
@@ -56201,7 +56332,7 @@ exit:
 (define (opt-bce-mbcall-test-run [variant : i64]) : ir.CompilerIrFunction
   (opt.opt-bce-version-function-with-types-and-calls
     (ast.ast-node-pool-reader-type-segment-bases)
-    (& (opt-bce-mbcall-test-clean-map))
+    (& (opt.opt-sym-map-from-map (& (opt-bce-mbcall-test-clean-map))))
     (& (opt-bce-mbcall-test-function variant))))
 
 (define (opt-bce-mbcall-test-out [variant : i64]) : ir.CompilerIrBlockList
@@ -56275,7 +56406,7 @@ exit:
         [func
           (opt.opt-bce-version-function-with-types-and-calls
             (ast.ast-node-pool-reader-type-segment-bases)
-            (& (opt-bce-mbcall-test-clean-map))
+            (& (opt.opt-sym-map-from-map (& (opt-bce-mbcall-test-clean-map))))
             (& versioned))]
         (opt.opt-function-blocks func))]
     (cond
@@ -57495,8 +57626,8 @@ exit:
         (ast.ast-node-pool-reader-type-segment-bases)
         (& (opt.opt-cfg-context-build blocks))
         false
-        (& (opt_i64_i64_map.with-capacity 1))
-        (& (opt_i64_i64_map.with-capacity 1))
+        (& (opt.opt-sym-map-empty))
+        (& (opt.opt-sym-map-empty))
         (& (opt.opt-global-cell-summary-empty))
         late?
         (&mut (opt.opt-use-cache-new))
@@ -57600,8 +57731,8 @@ exit:
             (ast.ast-node-pool-reader-type-segment-bases)
             (& context)
             false
-            (& (opt_i64_i64_map.with-capacity 1))
-            (& (opt_i64_i64_map.with-capacity 1))
+            (& (opt.opt-sym-map-empty))
+            (& (opt.opt-sym-map-empty))
             (& (opt.opt-global-cell-summary-empty))
             (= visit 1)
             (&mut (opt.opt-use-cache-new))
@@ -58157,8 +58288,8 @@ exit:
       (ast.ast-node-pool-reader-type-segment-bases)
       (& (opt.opt-cfg-context-build blocks))
       false
-      (& (opt_i64_i64_map.with-capacity 1))
-      (& (opt_i64_i64_map.with-capacity 1))
+      (& (opt.opt-sym-map-empty))
+      (& (opt.opt-sym-map-empty))
       (& (opt.opt-global-cell-summary-empty))
       true
       (&mut (opt.opt-use-cache-new))
@@ -58620,8 +58751,11 @@ exit:
       [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
       [call-memory : opt_i64_i64_map.Map
         (opt-call-memory-build bases (& fn-seq) 16)]
-      [clean : opt_i64_i64_map.Map
-        (opt.opt-direct-call-clean-map (& fn-seq) (& call-memory) 16)]
+      [call-memory-sym : opt.OptSymMap
+        (opt.opt-sym-map-from-map (& call-memory))]
+      [clean-raw : opt_i64_i64_map.Map
+        (opt.opt-direct-call-clean-map (& fn-seq) (& call-memory-sym) 16)]
+      [clean : opt.OptSymMap (opt.opt-sym-map-from-map (& clean-raw))]
       ;; Guarded-trap loop: descriptor length load in header, guarded call to
       ;; `check-sym` inside `body` (only executed when `%1` is true). LICM must
       ;; hoist the header load out of the loop while keeping the guarded call
@@ -58669,7 +58803,7 @@ exit:
           (& (opt.opt-cfg-context-build (opt.opt-function-blocks (& loop-fn))))
           false
           (& clean)
-          (& (opt_i64_i64_map.with-capacity 1))
+          (& (opt.opt-sym-map-empty))
           (& (opt.opt-global-cell-summary-empty))
           true
           (&mut (opt.opt-use-cache-new))
@@ -58718,7 +58852,7 @@ exit:
           [(No) false])]
       [readonly? : bool
         (opt.opt-loop-call-readonly?
-          (& call-memory)
+          (& call-memory-sym)
           (& (__tl_make-array bool 0))
           (ir.compiler-ir-block-list-view (& opt-blocks)))]
       (test.assert-i64-eq
@@ -58839,8 +58973,8 @@ exit:
       (ast.ast-node-pool-reader-type-segment-bases)
       (& (opt.opt-cfg-context-build blocks))
       false
-      (& (opt_i64_i64_map.with-capacity 1))
-      (& (opt_i64_i64_map.with-capacity 1))
+      (& (opt.opt-sym-map-empty))
+      (& (opt.opt-sym-map-empty))
       (& (opt.opt-global-cell-summary-empty))
       false
       (&mut (opt.opt-use-cache-new))
@@ -66478,7 +66612,7 @@ done:
     [sources : opt.OptValueSources
       (opt.opt-call-memory-sources (& params) blocks)]
     [roots : opt.OptLicmRootEnv
-      (opt.opt-licm-root-env-with-capacity 1 (opt_i64_i64_map.with-capacity 1))]
+      (opt.opt-licm-root-env-with-capacity 1 (opt.opt-sym-map-empty))]
     [summaries : opt_i64_i64_map.Map (opt-call-memory-test-map known 1)]
     [descriptor-globals : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 1)]
     [type-segment-bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
@@ -66806,7 +66940,10 @@ done:
         (ast.ast-node-pool-reader-type-segment-bases)
         (& (opt-call-memory-cycle-functions first second cell false))
         8)]
-    (opt.opt-direct-call-clean-map functions call-memory 8)))
+    (opt.opt-direct-call-clean-map
+      functions
+      (& (opt.opt-sym-map-from-map (& call-memory)))
+      8)))
 
 (define (opt-call-memory-summary-is?
   [summaries : (& summaries opt_i64_i64_map.Map)]
@@ -66952,8 +67089,8 @@ done:
         [pad : i64 (ir.compiler-ir-symbol-id (opt-test-symbol "summary_pad0"))]
         (bit-or
           (if (and
-            (opt_i64_i64_map.contains? (& summaries.call-memory) pad)
-            (opt_i64_i64_map.contains? (& summaries.direct-call-clean) pad))
+            (opt.opt-sym-map-contains? (& summaries.call-memory) pad)
+            (opt.opt-sym-map-contains? (& summaries.direct-call-clean) pad))
             1
             0)
           (if summaries.global-cell.mod-ref.built?
@@ -67389,7 +67526,7 @@ done:
           functions
           facts.disq
           8
-          (& (opt_i64_i64_map.with-capacity 1))))]
+          (& (opt.opt-sym-map-empty))))]
     [cl-call-length : i64
       (opt.opt-cl-init-length
         (ast.ast-node-pool-reader-type-segment-bases)
@@ -67735,7 +67872,7 @@ done:
       ;; element-only callee, which is what routes it into LICM's store summary.
       [(not
           (opt.opt-direct-call-clean-has-bit?
-            cycle-clean
+            (& (opt.opt-sym-map-from-map (& cycle-clean)))
             cycle-a
             (opt.opt-direct-call-clean-unconditional-global-bit)))
         217]
@@ -73893,8 +74030,8 @@ done:
       (ast.ast-node-pool-reader-type-segment-bases)
       (& (opt.opt-cfg-context-build (opt.opt-function-blocks func)))
       false
-      (& (opt_i64_i64_map.with-capacity 1))
-      (& (opt_i64_i64_map.with-capacity 1))
+      (& (opt.opt-sym-map-empty))
+      (& (opt.opt-sym-map-empty))
       (& (opt-lp-test-cells symbols))
       false
       (&mut (opt.opt-use-cache-new))
@@ -74004,8 +74141,8 @@ done:
       (ast.ast-node-pool-reader-type-segment-bases)
       (& (opt.opt-cfg-context-build blocks))
       false
-      (& (opt-lp-test-clean-map symbols bits))
-      (& (opt_i64_i64_map.with-capacity 1))
+      (& (opt.opt-sym-map-from-map (& (opt-lp-test-clean-map symbols bits))))
+      (& (opt.opt-sym-map-empty))
       (& (opt-lp-test-cells symbols))
       false
       (&mut (opt.opt-use-cache-new))
@@ -74034,8 +74171,8 @@ done:
       (ast.ast-node-pool-reader-type-segment-bases)
       (& (opt.opt-cfg-context-build blocks))
       false
-      (& clean)
-      (& (opt_i64_i64_map.with-capacity 1))
+      (& (opt.opt-sym-map-from-map (& clean)))
+      (& (opt.opt-sym-map-empty))
       cells
       false
       (&mut (opt.opt-use-cache-new))
@@ -74165,7 +74302,7 @@ done:
             [direct-call-clean (opt-lp-test-clean-map symbols global-bit)]
             [global-cells (opt-lp-test-cells symbols)]
             (opt.opt-licm-direct-call-keeps-globals-clean?
-              direct-call-clean
+              (& (opt.opt-sym-map-from-map (& direct-call-clean)))
               global-cells
               symbols.callee)))
         9]
@@ -74180,7 +74317,7 @@ done:
                   [f (opt-licm-test-function addr-blocks)]
                   (opt-gc-test-functions1 f))))]
           (opt.opt-licm-direct-call-keeps-globals-clean?
-            direct-call-clean
+            (& (opt.opt-sym-map-from-map (& direct-call-clean)))
             global-cells
             symbols.callee))
         10]
@@ -74188,7 +74325,7 @@ done:
           [direct-call-clean (opt-lp-test-clean-map symbols 0)]
           [global-cells (opt-lp-test-cells symbols)]
           (opt.opt-licm-direct-call-keeps-globals-clean?
-            direct-call-clean
+            (& (opt.opt-sym-map-from-map (& direct-call-clean)))
             global-cells
             symbols.callee))
         11]
@@ -74200,7 +74337,7 @@ done:
               (opt-lp-test-clean-map symbols (bit-or memory-bit global-bit))]
             [global-cells (opt-lp-test-cells symbols)]
             (opt.opt-licm-direct-call-keeps-globals-clean?
-              direct-call-clean
+              (& (opt.opt-sym-map-from-map (& direct-call-clean)))
               global-cells
               symbols.callee)))
         21]
@@ -74216,7 +74353,7 @@ done:
                   [f (opt-licm-test-function addr-blocks)]
                   (opt-gc-test-functions1 f))))]
           (opt.opt-licm-direct-call-keeps-globals-clean?
-            direct-call-clean
+            (& (opt.opt-sym-map-from-map (& direct-call-clean)))
             global-cells
             symbols.callee))
         22]
@@ -75135,7 +75272,7 @@ done:
       (& globals)
       functions
       facts
-      (opt-le-test-call-memory symbols)
+      (& (opt.opt-sym-map-from-map (& (opt-le-test-call-memory symbols))))
       (&mut nonneg-discard))))
 
 (define (opt-le-family
@@ -75333,7 +75470,7 @@ done:
             (& globals)
             functions
             facts
-            call-memory
+            (& (opt.opt-sym-map-from-map (& call-memory)))
             (&mut nonneg-discard))]
         (match (opt-function-seq-find functions "read-raw")
           [(No) (test.assert-true false "missing read-raw fixture")]
@@ -75892,7 +76029,7 @@ done:
             (& globals)
             functions
             facts
-            call-memory
+            (& (opt.opt-sym-map-from-map (& call-memory)))
             (&mut nonneg-discard))]
         (tuple
           (opt-le-family cells (opt-test-symbol "sret-a"))
@@ -76699,7 +76836,7 @@ done:
         "the released constant-length analysis leaves its input body intact"))
     (test.assert-true
       (=
-        (match (opt_i64_i64_map.get (& summaries.const-lengths) symbols.array)
+        (match (opt.opt-sym-map-get (& summaries.const-lengths) symbols.array)
           [(LookupFound length) length]
           [(LookupMissing) -1])
         16)
@@ -76738,7 +76875,7 @@ done:
         (test.assert-true
           (opt.opt-function-eq bases (& folded-unstable) (& unstable))
           "redefined or address-taken descriptor captures retain their loads")))
-    (opt_i64_i64_map.insert-ref!
+    (opt.opt-sym-map-insert!
       (&mut summaries.init-functions)
       (opt.opt-function-name (& fixture))
       1)
@@ -76749,7 +76886,7 @@ done:
         "an initializer cannot assume a captured global has its final length"))
     (for [name (array symbols.stored symbols.escaped symbols.header)]
       (test.assert-false
-        (opt_i64_i64_map.contains? (& summaries.const-lengths) name)
+        (opt.opt-sym-map-contains? (& summaries.const-lengths) name)
         "rebound, escaping and header-written arrays retain their checks"))))
 
 (define (opt-snapshot-guard-unchanged? [priced? : bool] [body : String]) : bool
@@ -76970,8 +77107,8 @@ done:
       (ast.ast-node-pool-reader-type-segment-bases)
       (& (opt.opt-cfg-context-build blocks))
       false
-      clean
-      (& (opt_i64_i64_map.with-capacity 1))
+      (& (opt.opt-sym-map-from-map clean))
+      (& (opt.opt-sym-map-empty))
       cells
       true
       (&mut (opt.opt-use-cache-new))
@@ -77322,7 +77459,7 @@ return 0" true)
     (ast.ast-node-pool-reader-type-segment-bases)
     (opt.opt-cfg-context-build-borrowed (& blocks))
     params
-    (opt_i64_i64_map.clone-map (& summaries.call-memory))
+    (& summaries.call-memory)
     (& summaries.global-cell)
     blocks))
 
@@ -77367,7 +77504,7 @@ return 0" true)
             wrapper
             (opt-alias-test-externs opaque matching?))]
         [cells (& summaries.global-cell)]
-        [empty (opt_i64_i64_map.with-capacity 1)]
+        [empty (opt.opt-sym-map-empty)]
         [label
           (if matching?
             "a declaration linked to its own runtime spelling keeps the helper's proof"
@@ -77391,7 +77528,7 @@ return 0" true)
           (string.copy label))
         (test.assert-true
           (=
-            (opt_i64_i64_map.contains?
+            (opt.opt-sym-map-contains?
               (& summaries.call-memory)
               cbi.compiler-builtin-id-tl-alloc)
             matching?)
@@ -77399,7 +77536,7 @@ return 0" true)
         (test.assert-true
           (=
             (opt.opt-call-memory-summary-unknown?
-              (opt_i64_i64_map.get-value-or (& summaries.call-memory) wrapper 0))
+              (opt.opt-sym-map-get-or (& summaries.call-memory) wrapper 0))
             (not matching?))
           (string.copy label))
         (test.assert-true
@@ -78000,8 +78137,8 @@ return 0" true)
       (ast.ast-node-pool-reader-type-segment-bases)
       (& (opt.opt-cfg-context-build blocks))
       false
-      (& (opt_i64_i64_map.with-capacity 1))
-      (& (opt_i64_i64_map.with-capacity 1))
+      (& (opt.opt-sym-map-empty))
+      (& (opt.opt-sym-map-empty))
       cells
       false
       (&mut (opt.opt-use-cache-new))
@@ -79580,7 +79717,10 @@ return 0" true)
         (ast.ast-node-pool-reader-type-segment-bases)
         functions
         16)]
-    (opt.opt-direct-call-clean-map functions call-memory 16)))
+    (opt.opt-direct-call-clean-map
+      functions
+      (& (opt.opt-sym-map-from-map (& call-memory)))
+      16)))
 
 (define (compiler-optimize-call-memory-element-write-self-test) : i64
   (let
@@ -79706,11 +79846,15 @@ return 0" true)
       [(not
           (let
             [direct-call-clean (opt-cm-elem-clean-map lp-functions)]
-            (opt.opt-direct-call-global-clean? direct-call-clean lp.callee)))
+            (opt.opt-direct-call-global-clean?
+              (& (opt.opt-sym-map-from-map (& direct-call-clean)))
+              lp.callee)))
         16]
       [(let
           [direct-call-clean (opt-cm-elem-clean-map lp-functions)]
-          (opt.opt-direct-call-memory-clean? direct-call-clean lp.callee))
+          (opt.opt-direct-call-memory-clean?
+            (& (opt.opt-sym-map-from-map (& direct-call-clean)))
+            lp.callee))
         17]
       ;; (d) element storage is disjoint from cells regardless of the args;
       ;; even taking a cell address elsewhere cannot invalidate this tier.
@@ -79719,7 +79863,7 @@ return 0" true)
             [direct-call-clean (opt-cm-elem-clean-map lp-functions)]
             [global-cells (opt-lp-test-cells lp)]
             (opt.opt-licm-direct-call-keeps-globals-clean?
-              direct-call-clean
+              (& (opt.opt-sym-map-from-map (& direct-call-clean)))
               global-cells
               lp.callee)))
         18]
@@ -79738,7 +79882,7 @@ return 0" true)
                         (opt-licm-test-function blocks))]
                     (opt-gc-test-functions1 f))))]
             (opt.opt-licm-direct-call-keeps-globals-clean?
-              direct-call-clean
+              (& (opt.opt-sym-map-from-map (& direct-call-clean)))
               global-cells
               lp.callee)))
         19]
@@ -79799,8 +79943,8 @@ return 0" true)
             (&
               (opt.opt-cfg-context-build (opt.opt-function-blocks call-fixture)))
             false
-            (& (opt_i64_i64_map.with-capacity 1))
-            (& (opt_i64_i64_map.with-capacity 1))
+            (& (opt.opt-sym-map-empty))
+            (& (opt.opt-sym-map-empty))
             (&
               (opt-global-cell-summary-build
                 (ast.ast-node-pool-reader-type-segment-bases)
@@ -80304,8 +80448,8 @@ return 0" true)
       (ast.ast-node-pool-reader-type-segment-bases)
       (& (opt.opt-cfg-context-build blocks))
       false
-      (& (opt_i64_i64_map.with-capacity 1))
-      (& (opt_i64_i64_map.with-capacity 1))
+      (& (opt.opt-sym-map-empty))
+      (& (opt.opt-sym-map-empty))
       cells
       false
       (&mut (opt.opt-use-cache-new))
@@ -80472,8 +80616,8 @@ return 0" true)
       (ast.ast-node-pool-reader-type-segment-bases)
       (& (opt.opt-cfg-context-build blocks))
       false
-      (& (opt_i64_i64_map.with-capacity 1))
-      (& (opt_i64_i64_map.with-capacity 1))
+      (& (opt.opt-sym-map-empty))
+      (& (opt.opt-sym-map-empty))
       cells
       true
       (&mut (opt.opt-use-cache-new))
@@ -80596,8 +80740,8 @@ return 0" true)
         (ast.ast-node-pool-reader-type-segment-bases)
         (& (opt.opt-cfg-context-build blocks))
         false
-        (& (opt_i64_i64_map.with-capacity 1))
-        (& (opt_i64_i64_map.with-capacity 1))
+        (& (opt.opt-sym-map-empty))
+        (& (opt.opt-sym-map-empty))
         (& cells)
         true
         (&mut (opt.opt-use-cache-new))
@@ -88373,7 +88517,7 @@ done:
     (opt-t22-type-bases)
     (opt.opt-cfg-context-build-borrowed (& blocks))
     params
-    call-memory
+    (& (opt.opt-sym-map-from-map (& call-memory)))
     (& cells)
     blocks))
 
@@ -88917,7 +89061,9 @@ done:
           (opt-const-divisor-test-is-global?
             (let
               [v (ir.CompilerIrValue.Global (opt-test-symbol "t22_wide"))]
-              (opt.opt-const-global-subst-value const-table v))
+              (opt.opt-const-global-subst-value
+                (& (opt.opt-sym-map-from-map (& const-table)))
+                v))
             "t22_wide"))
         16]
       ;; (d) IAG-2: a `(&mut h)` argument at a parameter-write position no
@@ -92147,7 +92293,11 @@ exit:
       (let
         [copies (opt_i64_i64_map.with-capacity 1)]
         [counts (opt_i64_i64_map.with-capacity 1)]
-        (opt.opt-const-global-mul-shift-instr table copies counts product))]
+        (opt.opt-const-global-mul-shift-instr
+          (& (opt.opt-sym-map-from-map (& table)))
+          copies
+          counts
+          product))]
     (and
       (match early
         [(BinOp 9 (Mul) lhs rhs _)
@@ -92164,7 +92314,9 @@ exit:
       (opt-const-divisor-test-is-global?
         (let
           [v (ir.CompilerIrValue.Global name)]
-          (opt.opt-const-global-subst-value table v))
+          (opt.opt-const-global-subst-value
+            (& (opt.opt-sym-map-from-map (& table)))
+            v))
         "wide_power"))))
 
 ;; `instr` passes through the final slot unchanged, with the wide_power table.
@@ -92174,7 +92326,11 @@ exit:
   [counts : opt_i64_i64_map.Map]) : bool
   (match (let
     [constants (opt-wide-power-table 34)]
-    (opt.opt-const-global-mul-shift-instr constants copies counts instr))
+    (opt.opt-const-global-mul-shift-instr
+      (& (opt.opt-sym-map-from-map (& constants)))
+      copies
+      counts
+      instr))
     [(BinOp 9 (Mul) _ _ _) true]
     [_ false]))
 
@@ -92206,7 +92362,7 @@ exit:
     (match (let
       [constants (opt-wide-power-table 34)]
       (opt.opt-const-global-mul-shift-instr
-        constants
+        (& (opt.opt-sym-map-from-map (& constants)))
         copies
         counts
         (irt.instr "%9 = mul %7, %5 : i64")))
@@ -92230,7 +92386,9 @@ exit:
            return %6
          }")]
     [out : ir.CompilerIrFunction
-      (opt.opt-const-global-mul-shift-final (& (opt-wide-power-table 34)) func)]
+      (opt.opt-const-global-mul-shift-final
+        (& (opt.opt-sym-map-from-map (& (opt-wide-power-table 34))))
+        func)]
     [out-blocks : ir.CompilerIrBlockList (opt.opt-function-blocks out)]
     [shifts : i64 0]
     (match (ir.compiler-ir-block-list-view out-blocks)
@@ -92252,7 +92410,7 @@ exit:
     [copies (opt_i64_i64_map.with-capacity 1)]
     [counts (opt_i64_i64_map.with-capacity 1)]
     (opt.opt-const-global-mul-shift-instr
-      constants
+      (& (opt.opt-sym-map-from-map (& constants)))
       copies
       counts
       (irt.instr "%9 = mul @wide_power, @wide_power : i64")))
@@ -94139,7 +94297,7 @@ exit:
         (opt.opt-exclusive-sret-index (& func))
         (& params)
         (& types)
-        (& (opt_i64_i64_map.with-capacity 1))
+        (& (opt.opt-sym-map-empty))
         (& blocks))]
     (match (opt.opt-licm-root-env-offset (& state.roots) (& (Var 1)))
       [(LookupFound offset) (= offset 0)]
@@ -94165,7 +94323,7 @@ exit:
         (opt.opt-exclusive-sret-index (& func))
         (& params)
         (& types)
-        (& (opt_i64_i64_map.with-capacity 1))
+        (& (opt.opt-sym-map-empty))
         (& blocks))]
     (and
       (opt.opt-verify-ok? (& (opt.opt-verify-function (& func))))
@@ -97828,7 +97986,7 @@ i0.cont:
                 (& lib-functions)
                 2)]
             (test.assert-i64-eq
-              (opt_i64_i64_map.len (& lib-summaries.const-divisors))
+              (opt.opt-sym-map-len (& lib-summaries.const-divisors))
               0
               "library module without main builds no closed-world const-divisor facts")
             (test.assert-true
@@ -98211,7 +98369,7 @@ i0.cont:
           [uses : opt.OptUseCache (opt.opt-use-cache-new)]
           (match (opt.opt-bce-version-function-with-context-result
             (ast.ast-node-pool-reader-type-segment-bases)
-            (& (opt_i64_i64_map.with-capacity 1))
+            (& (opt.opt-sym-map-empty))
             (& cells)
             (opt.opt-cfg-context-build (opt.opt-function-blocks (& func)))
             false
@@ -99234,7 +99392,7 @@ i0.cont:
             (& globals)
             functions
             facts
-            call-mem
+            (& (opt.opt-sym-map-from-map (& call-mem)))
             (&mut nonneg-discard))]
         [copy-a : i64 (opt-le-family (& cells) (opt-test-symbol "ig_copy_a"))]
         [copy-b : i64 (opt-le-family (& cells) (opt-test-symbol "ig_copy_b"))]
@@ -104322,7 +104480,7 @@ i0.cont:
       [os-str
         (irt.blocks-text
           (opt.opt-const-divisor-rewrite-blocks-for-size
-            (& table)
+            (& (opt.opt-sym-map-from-map (& table)))
             true
             (& (ast.AstType.I64))
             (& blocks)))]
@@ -104459,7 +104617,7 @@ i0.cont:
           [ret-i64 : ast.AstType (I64)]
           [rewritten : ir.CompilerIrBlockList
             (opt.opt-const-divisor-rewrite-blocks-for-size
-              (& table)
+              (& (opt.opt-sym-map-from-map (& table)))
               true
               (& ret-i64)
               (& blocks))]
@@ -104532,7 +104690,7 @@ i0.cont:
                   (I8)
                   4
                   (opt.opt-const-divisor-rewrite-blocks-for-size
-                    (& raw-table)
+                    (& (opt.opt-sym-map-from-map (& raw-table)))
                     true
                     (& ret-i8)
                     (& b-i8))
@@ -104547,7 +104705,7 @@ i0.cont:
                   (U8)
                   4
                   (opt.opt-const-divisor-rewrite-blocks-for-size
-                    (& raw-table)
+                    (& (opt.opt-sym-map-from-map (& raw-table)))
                     true
                     (& ret-u8)
                     (& b-u8))
@@ -106228,7 +106386,10 @@ i0.cont:
         [(LookupFound _) false])
       "extern :symbol tl_alloc alias must not inherit tl_alloc's summary")
     (test.assert-true
-      (not (opt.opt-pure-call-callee-pure? (& mem) alias-id))
+      (not
+        (opt.opt-pure-call-callee-pure?
+          (& (opt.opt-sym-map-from-map (& mem)))
+          alias-id))
       "extern :symbol tl_alloc alias must not be a pure callee")
     (opt.opt-effect-links-install! (& redirected))
     (let
@@ -107496,7 +107657,7 @@ i0.cont:
         (opt.opt-exclusive-sret-index (& func))
         (& params)
         (& types)
-        (& (opt_i64_i64_map.with-capacity 1))
+        (& (opt.opt-sym-map-empty))
         (& blocks))]
     [mem : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 8)]
     [args
@@ -107880,14 +108041,12 @@ i0.cont:
         (+ 1 (opt.opt-sccp-max-var-blocks blocks -1))
         blocks)]
     [types (opt.opt-ssa-var-types-new)]
-    [calls (opt_i64_i64_map.with-capacity 1)]
+    [calls (opt.opt-sym-map-empty)]
     [cells (opt.opt-global-cell-summary-empty)]
     [provenance
       (opt.OptLicmProvenance
         (opt.opt-licm-ptr-env-new)
-        (opt.opt-licm-root-env-with-capacity
-          17
-          (opt_i64_i64_map.with-capacity 1)))]
+        (opt.opt-licm-root-env-with-capacity 17 (opt.opt-sym-map-empty)))]
     [state
       (opt.opt-licm-store-state-new
         (opt.opt-global-mod-ref-any)
@@ -107953,8 +108112,8 @@ i0.cont:
         type-segment-bases
         (& (opt.opt-cfg-context-build blocks))
         false
-        (& (opt_i64_i64_map.with-capacity 1))
-        (& (opt_i64_i64_map.with-capacity 1))
+        (& (opt.opt-sym-map-empty))
+        (& (opt.opt-sym-map-empty))
         (& (opt.opt-global-cell-summary-empty))
         false
         (&mut (opt.opt-use-cache-new))
@@ -108274,7 +108433,7 @@ i0.cont:
     [ret-ty : ast.AstType (I64)]
     [changed? : bool false]
     (opt.opt-const-divisor-rewrite-instr-with-size
-      const-divisors
+      (& (opt.opt-sym-map-from-map const-divisors))
       false
       (& ret-ty)
       instr
@@ -108286,7 +108445,7 @@ i0.cont:
   (let
     [ret-ty : ast.AstType (I64)]
     (opt.opt-const-divisor-rewrite-blocks-for-size
-      const-divisors
+      (& (opt.opt-sym-map-from-map const-divisors))
       false
       (& ret-ty)
       blocks)))
@@ -108312,7 +108471,7 @@ i0.cont:
       globals
       functions
       facts
-      (opt_i64_i64_map.with-capacity 1)
+      (& (opt.opt-sym-map-empty))
       (&mut nonneg-discard))))
 
 (define (opt-load-cse-no-cells-view) : opt.OptGlobalCellSummary
@@ -108367,8 +108526,9 @@ i0.cont:
   [state : (&mut opt.OptLoadCseState)]
   [instr : (&mut ir.CompilerIrInstr)]) : unit
   (let
+    [cm-sym : opt.OptSymMap (opt.opt-sym-map-from-map call-memory)]
     [load
-      (opt.OptLoadFacts type-segment-bases hs sources call-memory cells gated?)]
+      (opt.OptLoadFacts type-segment-bases hs sources (& cm-sym) cells gated?)]
     [_ : bool
       (opt.opt-load-cse-dispatch-with-facts! rw (& load) canon state instr)]
     unit))
@@ -108397,7 +108557,10 @@ i0.cont:
   [functions : (& opt.OptFunctionIndex)]
   [memory : (& opt_i64_i64_map.Map)]
   [func : ir.CompilerIrFunction]) : ir.CompilerIrFunction
-  (match (opt.opt-loop-call-cache-rewrite functions memory (& func))
+  (match (opt.opt-loop-call-cache-rewrite
+    functions
+    (& (opt.opt-sym-map-from-map memory))
+    (& func))
     [(No) func]
     [(Some rewritten) rewritten]))
 
@@ -109611,7 +109774,10 @@ i0.cont:
         (ir.CompilerIrFunctionAbi.Ordinary)
         false)]
     [out-fn : ir.CompilerIrFunction
-      (opt.opt-str-view-scalarize-function clean mem in-fn)]
+      (opt.opt-str-view-scalarize-function
+        (& (opt.opt-sym-map-from-map clean))
+        (& (opt.opt-sym-map-from-map mem))
+        in-fn)]
     (when
       verify?
       (match (opt.opt-verify-function (& out-fn))
@@ -109665,25 +109831,27 @@ i0.cont:
           (ast.ast-node-pool-reader-type-segment-bases)
           (& fns)
           8)]
-      [clean (opt.opt-direct-call-clean-map (& fns) (& cm) 8)]
+      [cm-sym (opt.opt-sym-map-from-map (& cm))]
+      [clean (opt.opt-direct-call-clean-map (& fns) (& cm-sym) 8)]
+      [clean-sym (opt.opt-sym-map-from-map (& clean))]
       [sv : i64 cbi.compiler-builtin-id-tl-str-view]
       (test.assert-true
         (opt.opt-direct-call-clean-has-bit?
-          (& clean)
+          (& clean-sym)
           s-mut
           (opt.opt-direct-call-param-deref-only-bit 1))
         "mutating callee read-only view param must earn deref-only bit")
       (test.assert-true
         (not
           (opt.opt-direct-call-clean-has-bit?
-            (& clean)
+            (& clean-sym)
             s-mut
             (opt.opt-direct-call-param-deref-only-bit 0)))
         "mutating callee written param must not earn deref-only bit")
       (test.assert-true
         (not
           (opt.opt-direct-call-clean-has-bit?
-            (& clean)
+            (& clean-sym)
             s-cap
             (opt.opt-direct-call-param-deref-only-bit 1)))
         "capturing callee view param must not earn deref-only bit")
@@ -109747,7 +109915,11 @@ i0.cont:
           (ast.ast-node-pool-reader-type-segment-bases)
           (& fns)
           8)]
-      [clean (opt.opt-direct-call-clean-map (& fns) (& cm) 8)]
+      [clean
+        (opt.opt-direct-call-clean-map
+          (& fns)
+          (& (opt.opt-sym-map-from-map (& cm)))
+          8)]
       [sv : i64 cbi.compiler-builtin-id-tl-str-view]
       [cases
         (__tl_make-array
@@ -110606,8 +110778,8 @@ i0.cont:
       [out-fn
         (opt.opt-copy-fwd-function
           sret
-          clean
-          mem
+          (& (opt.opt-sym-map-from-map clean))
+          (& (opt.opt-sym-map-from-map mem))
           (&mut (opt.opt-use-cache-new))
           (&mut (opt.opt-fwd-scratch-empty 0 sret))
           in-fn)]
@@ -110670,17 +110842,19 @@ i0.cont:
             (ast.ast-node-pool-reader-type-segment-bases)
             (& fns)
             16)]
-        [cl (opt.opt-direct-call-clean-map (& fns) (& cm) 16)]
+        [cm-sym (opt.opt-sym-map-from-map (& cm))]
+        [cl (opt.opt-direct-call-clean-map (& fns) (& cm-sym) 16)]
+        [cl-sym (opt.opt-sym-map-from-map (& cl))]
         [b0 : i64 (opt.opt-direct-call-param-deref-only-bit 0)]
         [b1 : i64 (opt.opt-direct-call-param-deref-only-bit 1)]
         (test.assert-true
-          (opt.opt-direct-call-clean-has-bit? (& cl) s-ra b1)
+          (opt.opt-direct-call-clean-has-bit? (& cl-sym) s-ra b1)
           "GFP deref-only must prove read-only param 1 on cyclic unknown-write rec_a")
         (test.assert-true
-          (opt.opt-direct-call-clean-has-bit? (& cl) s-rb b1)
+          (opt.opt-direct-call-clean-has-bit? (& cl-sym) s-rb b1)
           "GFP deref-only must prove read-only param 1 on cyclic unknown-write rec_b")
         (test.assert-false
-          (opt.opt-direct-call-clean-has-bit? (& cl) s-ra b0)
+          (opt.opt-direct-call-clean-has-bit? (& cl-sym) s-ra b0)
           "GFP deref-only must reject written/loaded-store param 0 on rec_a")
         ;; Tier-2 local src forwarded into cyclic unknown-write deref-only callee.
         (let
@@ -111193,7 +111367,11 @@ i0.cont:
             (ast.ast-node-pool-reader-type-segment-bases)
             (& fns)
             8)]
-        [cl (opt.opt-direct-call-clean-map (& fns) (& cm) 8)]
+        [cl
+          (opt.opt-direct-call-clean-map
+            (& fns)
+            (& (opt.opt-sym-map-from-map (& cm)))
+            8)]
         [out
           (opt-c319-run-copy-fwd
             -1
@@ -111280,11 +111458,11 @@ i0.cont:
           false))
       (let
         [fns (ir.compiler-ir-function-builder-to-seq fb)]
-        [empty-mem : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 4)]
+        [empty-mem : opt.OptSymMap (opt.opt-sym-map-empty)]
         [cl (opt.opt-direct-call-clean-map (& fns) (& empty-mem) 8)]
         (test.assert-false
           (opt.opt-direct-call-clean-has-bit?
-            (& cl)
+            (& (opt.opt-sym-map-from-map (& cl)))
             s-nomem
             (opt.opt-direct-call-param-deref-only-bit 0))
           "F4a: missing call-memory row must not earn deref-only bit")))
@@ -114053,7 +114231,7 @@ other:
             tsb
             (& ctx)
             (& params)
-            (& (opt_i64_i64_map.with-capacity 0))
+            (& (opt.opt-sym-map-empty))
             (& (opt.opt-global-cell-summary-empty))
             true
             frame
@@ -114078,7 +114256,15 @@ other:
   [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
   (let
     [sc : opt.OptFwdScratch (opt.opt-fwd-scratch-empty frame sret)]
-    (opt.opt-slot-fwd-run frame sret true params clean cache (&mut sc) blocks)))
+    (opt.opt-slot-fwd-run
+      frame
+      sret
+      true
+      params
+      (& (opt.opt-sym-map-from-map clean))
+      cache
+      (&mut sc)
+      blocks)))
 
 (define (opt-test-slot-fwd-function-blocks
   [frame : i64]
@@ -114092,7 +114278,7 @@ other:
       sret
       false
       (& (ir.compiler-ir-param-seq-empty))
-      (& (opt_i64_i64_map.with-capacity 0))
+      (& (opt.opt-sym-map-empty))
       cache
       (&mut sc)
       blocks)))
@@ -114112,8 +114298,8 @@ other:
       -1
       false
       params
-      clean
-      mem
+      (& (opt.opt-sym-map-from-map clean))
+      (& (opt.opt-sym-map-from-map mem))
       cache
       (&mut sc)
       blocks)))
@@ -114134,8 +114320,8 @@ other:
       sret
       sret-bytes
       params
-      clean
-      mem
+      (& (opt.opt-sym-map-from-map clean))
+      (& (opt.opt-sym-map-from-map mem))
       cache
       (&mut sc)
       blocks)))
@@ -114300,7 +114486,7 @@ other:
   [type-segment-bases : i64]
   [context : (& context opt.OptCfgContext)]
   [params : (& ir.CompilerIrParamSeq)]
-  [call-memory : (& calls opt_i64_i64_map.Map)]
+  [call-memory : (& calls opt.OptSymMap)]
   [cells : (& cells opt.OptGlobalCellSummary)]
   [verified? : bool]
   [frame : i64]
@@ -114560,7 +114746,7 @@ other:
               0
               false
               (& (ir.compiler-ir-param-seq-empty))
-              (& (opt_i64_i64_map.with-capacity 0))
+              (& (opt.opt-sym-map-empty))
               (&mut cache)
               (&mut sc)
               b1)]
@@ -114613,7 +114799,10 @@ other:
         (let
           [sc : opt.OptFwdScratch (opt.opt-fwd-scratch-empty frame -1)]
           [uses (opt.opt-collect-blocks-uses-array frame (& blocks))]
-          [ctx (opt.OptFwdCtx (& blocks) (& uses) (& clean) (& mem) true)]
+          [clean-sym (opt.opt-sym-map-from-map (& clean))]
+          [mem-sym (opt.opt-sym-map-from-map (& mem))]
+          [ctx
+            (opt.OptFwdCtx (& blocks) (& uses) (& clean-sym) (& mem-sym) true)]
           (opt.opt-fwd-ensure-csr! (&mut sc) (& params) (& blocks))
           (opt.opt-mark-reset! (&mut sc.marks) frame 16)
           (opt.opt-mark-push! (&mut sc.marks) 3)
@@ -116486,3 +116675,258 @@ other:
     (test.assert-true
       (opt.opt-inline-structure-ok? (& mid-listed))
       "mid-block jump matching listed phi predecessor preserves legacy CFG scan")))
+
+(define (opt-test-tile-big-fn [name : String]) : ir.CompilerIrFunction
+  (let
+    [count : i64 4110]
+    [b : ir.CompilerIrInstrBuilder
+      (ir.compiler-ir-instr-builder-with-capacity (+ count 2))]
+    [ty : ir.CompilerIrType (ir.ir-type-pack (ast.AstType.I64))]
+    (ir.compiler-ir-instr-builder-push!
+      (&mut b)
+      (ir.CompilerIrInstr.Mov 1 (ir.CompilerIrValue.Var 0) (ast.AstType.I64)))
+    (for [i (iterator.range 0 count)]
+      (let
+        [prev : i64 (+ i 1)]
+        [dst : i64 (+ i 2)]
+        (ir.compiler-ir-instr-builder-push!
+          (&mut b)
+          (ir.CompilerIrInstr.BinOp
+            dst
+            (ir.CompilerIrBinOp.Add)
+            (ir.CompilerIrValue.Var prev)
+            (ir.CompilerIrValue.I64 1)
+            ty))))
+    (ir.compiler-ir-instr-builder-push!
+      (&mut b)
+      (ir.CompilerIrInstr.Return
+        (ir.CompilerIrMaybeValue.Some (ir.CompilerIrValue.Var (+ count 1)))))
+    (ir.CompilerIrFunction.Function
+      (ir.compiler-ir-symbol name)
+      (irt.params "x=%0:i64")
+      (ast.AstType.I64)
+      (+ count 2)
+      (ir.compiler-ir-blocks
+        (ir.CompilerIrBlock.Block
+          (ir.compiler-ir-label "entry")
+          (ir.compiler-ir-instr-builder-to-seq b)))
+      (ir.CompilerIrFunctionAbi.Ordinary)
+      false)))
+
+(define (opt-test-tile-fn
+  [name : String]
+  [params : ir.CompilerIrParamSeq]
+  [frame : i64]
+  [blocks : ir.CompilerIrBlockList]
+  [cold? : bool]) : ir.CompilerIrFunction
+  (ir.CompilerIrFunction.Function
+    (ir.compiler-ir-symbol name)
+    params
+    (ast.AstType.I64)
+    frame
+    blocks
+    (ir.CompilerIrFunctionAbi.Ordinary)
+    cold?))
+
+(define (opt-test-tile-fixture-seq) : ir.CompilerIrFunctionSeq
+  (let
+    [out : ir.CompilerIrFunctionBuilder
+      (ir.compiler-ir-function-builder-with-capacity 10)]
+    [warm-loopless-src : String
+      "entry:
+%1 = add %0, 2 : i64
+%2 = add %1, 3 : i64
+%3 = lt %2, 100 : bool
+branch %3, then, else
+then:
+%4 = mul %2, 4 : i64
+jump done
+else:
+%4 = add %2, 7 : i64
+jump done
+done:
+return %4"]
+    [looped-src : String
+      "entry:
+%2 = mov 0 : i64
+%3 = mov 0 : i64
+jump header
+header:
+%4 = lt %2, %0 : bool
+branch %4, body, exit
+body:
+%5 = mul %1, 3 : i64
+%6 = add %5, 1 : i64
+%3 = add %3, %6 : i64
+%2 = add %2, 1 : i64
+jump header
+exit:
+return %3"]
+    [addr-taken-src : String
+      "entry:
+%1 = alloc i64
+%2 = add %0, 5 : i64
+%3 = mov %2 : i64
+%4 = addr_of %1 storage 1
+store_ptr %4, %3 : i64
+%5 = load %4 : i64
+%6 = add %5, %1 : i64
+return %6"]
+    [cold-loopless-src : String
+      "entry:
+%1 = add %0, 1 : i64
+%2 = add %1, 2 : i64
+%3 = sub %2, 3 : i64
+return %3"]
+    ;; Tile 1: mixed warm loopless, warm looped, cold looped, warm addr-taken, cold loopless
+    (ir.compiler-ir-function-builder-push!
+      (&mut out)
+      (opt-test-tile-fn
+        "tile_warm_loopless"
+        (irt.params "x=%0:i64")
+        5
+        (irt.blocks (string.copy (& warm-loopless-src)))
+        false))
+    (ir.compiler-ir-function-builder-push!
+      (&mut out)
+      (opt-test-tile-fn
+        "tile_warm_looped"
+        (irt.params "n=%0:i64, k=%1:i64")
+        7
+        (irt.blocks (string.copy (& looped-src)))
+        false))
+    (ir.compiler-ir-function-builder-push!
+      (&mut out)
+      (opt-test-tile-fn
+        "tile_cold_looped"
+        (irt.params "n=%0:i64, k=%1:i64")
+        7
+        (irt.blocks (string.copy (& looped-src)))
+        true))
+    (ir.compiler-ir-function-builder-push!
+      (&mut out)
+      (opt-test-tile-fn
+        "tile_warm_addr_taken"
+        (irt.params "x=%0:i64")
+        7
+        (irt.blocks (string.copy (& addr-taken-src)))
+        false))
+    (ir.compiler-ir-function-builder-push!
+      (&mut out)
+      (opt-test-tile-fn
+        "tile_cold_loopless"
+        (irt.params "x=%0:i64")
+        4
+        (irt.blocks (string.copy (& cold-loopless-src)))
+        true))
+    ;; Skipped available-externally function between tiles
+    (ir.compiler-ir-function-builder-push!
+      (&mut out)
+      (opt-test-tile-fn
+        "tile_avail_skip"
+        (irt.params "x=%0:i64")
+        4
+        (irt.blocks (string.copy (& cold-loopless-src)))
+        false))
+    ;; Single >4,096-instr function (must run as 1-fn tile)
+    (ir.compiler-ir-function-builder-push!
+      (&mut out)
+      (opt-test-tile-big-fn "tile_big_over_4096"))
+    ;; Trailing multi-fn tile after the >4,096-instr function
+    (ir.compiler-ir-function-builder-push!
+      (&mut out)
+      (opt-test-tile-fn
+        "tile_tail_addr_taken"
+        (irt.params "x=%0:i64")
+        7
+        (irt.blocks (string.copy (& addr-taken-src)))
+        false))
+    (ir.compiler-ir-function-builder-push!
+      (&mut out)
+      (opt-test-tile-fn
+        "tile_tail_warm_looped"
+        (irt.params "n=%0:i64, k=%1:i64")
+        7
+        (irt.blocks (string.copy (& looped-src)))
+        false))
+    (ir.compiler-ir-function-builder-push!
+      (&mut out)
+      (opt-test-tile-fn
+        "tile_tail_cold_looped"
+        (irt.params "n=%0:i64, k=%1:i64")
+        7
+        (irt.blocks (string.copy (& looped-src)))
+        true))
+    (ir.compiler-ir-function-builder-to-seq out)))
+
+(test
+  opt-tile-multi-function-parity
+  (let
+    [pools (ast.ast-node-pool-reader-context-current)]
+    [bases (ast.ast-node-pool-context-type-segment-bases pools)]
+    [session (cis.InternStructuralSessionHandle 0)]
+    [avail (opt_i64_i64_map.with-capacity 4)]
+    (opt_i64_i64_map.insert-ref!
+      (&mut avail)
+      (ir.compiler-ir-symbol-id (ir.compiler-ir-symbol "tile_avail_skip"))
+      1)
+    (let
+      [probe (opt-test-tile-fixture-seq)]
+      (test.assert-i64-eq
+        (opt.opt-tile-end (& probe) 0 48 (& avail))
+        5
+        "tile 1 batches all 5 mixed functions before avail-extern")
+      (test.assert-i64-eq
+        (opt.opt-tile-end (& probe) 6 48 (& avail))
+        7
+        "single >4096-instr function runs as a 1-fn tile")
+      (test.assert-i64-eq
+        (opt.opt-tile-end (& probe) 7 48 (& avail))
+        10
+        "tile 3 batches all 3 trailing functions"))
+    (for [level (iterator.range 2 4)]
+      (let
+        [sum-tiled (opt.opt-program-summaries-empty)]
+        [sum-serial (opt.opt-program-summaries-empty)]
+        [in-tiled (opt.opt-optimizer-input-new 0 0)]
+        [in-serial (opt.opt-optimizer-input-new 0 0)]
+        [tiled
+          (opt.optimize-function-seq-with-level-and-summaries
+            pools
+            bases
+            (opt-test-tile-fixture-seq)
+            level
+            (& sum-tiled)
+            (&mut in-tiled)
+            (& avail))]
+        [scope
+          (opt.compiler-opt-debug-enter! session false "__tile_bmax_1__" false)]
+        [serial
+          (opt.optimize-function-seq-with-level-and-summaries
+            pools
+            bases
+            (opt-test-tile-fixture-seq)
+            level
+            (& sum-serial)
+            (&mut in-serial)
+            (& avail))]
+        (opt.compiler-opt-debug-leave! scope)
+        (test.assert-i64-eq
+          tiled.len
+          9
+          "tiled output skips avail-extern and preserves all 9 functions")
+        (test.assert-i64-eq
+          tiled.len
+          serial.len
+          "tiled and B_max=1 output lengths match")
+        (for [i (iterator.range 0 tiled.len)]
+          (let
+            [tf (ir.compiler-ir-function-seq-borrow (& tiled) i)]
+            [sf (ir.compiler-ir-function-seq-borrow (& serial) i)]
+            (test.assert-true
+              (opt.opt-function-eq bases tf sf)
+              "tiled function IR equals B_max=1 structurally")
+            (test.assert-string-eq
+              (ir.compiler-ir-function-render session bases tf)
+              (ir.compiler-ir-function-render session bases sf)
+              "tiled function IR text is bit-identical to B_max=1")))))))

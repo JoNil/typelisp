@@ -2,16 +2,15 @@
 ;; allocation-free interval heapsorts.
 ;;
 ;; The generated declarations are concrete direct-call TypeLisp functions.
-;; Ordering, copy, array-view, sift, and public sort names are explicit at each
-;; use; `full-array` and `range` select source shapes at compile time, so the
-;; hot full-array loops never carry or add a runtime base.
+;; Ordering, copy, sift, and public sort names are explicit at each use;
+;; `full-array` and `range` select source shapes at compile time, so the hot
+;; full-array loops never carry or add a runtime base.
 (import stdlib.comptime)
 
 (defmacro (compiler-reg-interval-heapsort
   [T : type (:kind struct)]
   [before-name : Expr]
   [copy-name : Expr]
-  [array-view-name : Expr]
   [sift-name : Expr]
   [sort-name : Expr]
   [shape : Expr]
@@ -29,12 +28,6 @@
         [_
           (comptime-error
             "compiler-reg-interval-heapsort: copy declaration must be a bare name")])]
-    [array-view-expr : Expr
-      (match array-view-name
-        [(Expr.Var value) (comptime.expr-var value)]
-        [_
-          (comptime-error
-            "compiler-reg-interval-heapsort: array-view helper must be a bare name")])]
     [sift-expr : Expr
       (match sift-name
         [(Expr.Var value) (comptime.expr-var value)]
@@ -173,24 +166,24 @@
     [sift-decl : Expr
       (if range?
         `(define (,sift-expr
-          [items : (__tl_dyn-array ,T)]
+          [items : (&mut (__tl_dyn-array ,T))]
           [base : i64]
           [root : i64]
           [count : i64]) : unit
           ,sift-body)
         `(define (,sift-expr
-          [items : (__tl_dyn-array ,T)]
+          [items : (&mut (__tl_dyn-array ,T))]
           [root : i64]
           [count : i64]) : unit
           ,sift-body))]
     [heap-sift : Expr
       (if range?
-        `(,sift-expr (,array-view-expr items) base index count)
-        `(,sift-expr (,array-view-expr items) index count))]
+        `(,sift-expr items base index count)
+        `(,sift-expr items index count))]
     [extract-sift : Expr
       (if range?
-        `(,sift-expr (,array-view-expr items) base 0 last)
-        `(,sift-expr (,array-view-expr items) 0 last))]
+        `(,sift-expr items base 0 last)
+        `(,sift-expr items 0 last))]
     [sort-body : Expr
       `(begin
         (let
@@ -210,11 +203,11 @@
     [sort-decl : Expr
       (if range?
         `(define (,sort-expr
-          [items : (__tl_dyn-array ,T)]
+          [items : (&mut (__tl_dyn-array ,T))]
           [base : i64]
           [count : i64]) : unit
           ,sort-body)
-        `(define (,sort-expr [items : (__tl_dyn-array ,T)] [count : i64]) : unit
+        `(define (,sort-expr [items : (&mut (__tl_dyn-array ,T))] [count : i64]) : unit
           ,sort-body))]
     `(begin
       ,before-decl

@@ -28,21 +28,27 @@
 (import stdlib.string)
 (import stdlib.vector)
 
-;; Native-comptime session cells are process-global owner slots. Read-only
-;; callbacks intentionally share their live contents; make that shallow view
-;; explicit.
-(defmacro (compiler-comptime-host-global-shared-view [place : Expr]) : Expr
-  `(unsafe
-    (ptr-read (ptr-addr-of ,place))))
+;; Borrow one live session-stack or operand cell; the borrow ends with the call.
+(defmacro (host-stack-ref [depth : Expr]) : Expr
+  `(&
+    (array-ref
+      compiler-comptime-host-stack
+      (- compiler-comptime-host-stack-len ,depth))))
 
-;; Global host arrays retain their elements across native callback boundaries.
-;; Reading one is a shallow compiler-owned view, never an ownership transfer
-;; out of the durable session slot.
-(defmacro (compiler-comptime-host-array-element-shared-view
-  [items : Expr]
-  [index : Expr]) : Expr
-  `(unsafe
-    (ptr-read (ptr-offset (__tl_array-data ,items) ,index))))
+(defmacro (host-operand-ref [index : Expr]) : Expr
+  `(& (array-ref compiler-comptime-host-operands ,index)))
+
+;; Take the unique value from a stack slot, leaving `Unit` so the slot can be
+;; restored or replaced after the caller mutates the moved value.
+(defmacro (host-stack-take [index : Expr]) : Expr
+  `(let
+    [slot (&mut (array-ref compiler-comptime-host-stack ,index))]
+    (host-stack-take! slot)))
+
+(defmacro (host-stack-write! [index : Expr] [value : Expr]) : Expr
+  `(let
+    [slot (&mut (array-ref compiler-comptime-host-stack ,index))]
+    (set! (deref slot) ,value)))
 
 (defenum CompilerEmbeddedStdlibTlciValidation
   (Ok i64)
@@ -117,13 +123,6 @@
     (and
       (= compiler-embedded-stdlib-tlci-stress-canary-a 610839776)
       (= compiler-embedded-stdlib-tlci-stress-canary-b 270544960))))
-
-(define (compiler-embedded-stdlib-tlci-session-image-shared-view [index : i64]) : loader.TlciLoadedImage
-  (unsafe
-    (ptr-read
-      (ptr-offset
-        (__tl_array-data compiler-embedded-stdlib-tlci-session-image)
-        index))))
 
 ;; Opening an image can run in a short-lived macro declaration generation.
 ;; Keep the callback tables, image slots and sticky errors in
@@ -476,43 +475,73 @@
 
 ;; Publish the owner only after its immutable bytes are complete. Nested users
 ;; borrow the enclosing owner's bytes and cannot release that owner.
+(defstruct CompilerEmbeddedStdlibTlciDecodedSlot
+  (bytes (__tl_dyn-array u8)))
+
 (define compiler-embedded-stdlib-tlci-decoded-owner : i64
   0)
 (define compiler-embedded-stdlib-tlci-decoded : (__tl_dyn-array
-    (__tl_dyn-array u8))
-  (__tl_make-array (__tl_dyn-array u8) 1))
+    CompilerEmbeddedStdlibTlciDecodedSlot)
+  (__tl_make-array CompilerEmbeddedStdlibTlciDecodedSlot 1))
 
-(define (compiler-embedded-stdlib-tlci-decoded-shared-view) : (__tl_dyn-array
-    u8)
-  (unsafe
-    (ptr-read
-      (ptr-offset (__tl_array-data compiler-embedded-stdlib-tlci-decoded) 0))))
+(define (compiler-embedded-stdlib-tlci-publish-decoded!
+  [bytes : (__tl_dyn-array u8)]
+  [owner : i64]) : unit
+  (set!
+    (array-ref compiler-embedded-stdlib-tlci-decoded 0)
+    (CompilerEmbeddedStdlibTlciDecodedSlot bytes))
+  (set! compiler-embedded-stdlib-tlci-decoded-owner owner))
+
+(define (compiler-embedded-stdlib-tlci-decoded-bytes
+  [slots : (& slots (__tl_dyn-array CompilerEmbeddedStdlibTlciDecodedSlot))]) : (in
+    slots
+    (__tl_dyn-array u8))
+  (let
+    [slot (& (array-ref slots 0))]
+    slot.bytes))
+
+(define (compiler-embedded-stdlib-tlci-surface-prepare! [owner : i64]) : unit
+  (if (> compiler-embedded-stdlib-tlci-decoded-owner 0)
+    unit
+    (let
+      [bytes : (__tl_dyn-array u8)
+        (in-arena
+          (unsafe
+            (arena.from-raw-handle owner))
+          (with-scratch
+            (unsafe
+              ;; unsafe: decode tables live in the arena of the callee's own bare handle, not this one
+              (compiler-embedded-stdlib-tlci-decode-frame 0 false))))]
+      ;; Only decoded bytes belong to the owner; decode tables stay shared.
+      (compiler-embedded-stdlib-tlci-publish-decoded! bytes owner))))
 
 ;; `owner` must stay alive until forget; an enclosing retained owner takes
 ;; precedence and remains responsible for its own lifetime. Nonpositive handles
-;; retain nothing and leave the expansion in the caller's arena.
-(define (compiler-embedded-stdlib-tlci-surface-bytes [owner : i64]) : (__tl_dyn-array
-    u8)
-  (if (> compiler-embedded-stdlib-tlci-decoded-owner 0)
-    (compiler-embedded-stdlib-tlci-decoded-shared-view)
-    (if (<= owner 0)
-      (compiler-embedded-stdlib-tlci-decode-frame 0 false)
-      (in-arena
-        (unsafe
-          (arena.from-raw-handle owner))
+;; retain nothing and decode directly in the caller arena without touching the
+;; process-global cache.
+(defmacro (compiler-embedded-stdlib-tlci-with-surface-bytes
+  [owner : Expr]
+  [use : Expr]) : Expr
+  `(let
+    [owner : i64 ,owner]
+    (if (> compiler-embedded-stdlib-tlci-decoded-owner 0)
+      (let
+        [bytes
+          (compiler-embedded-stdlib-tlci-decoded-bytes
+            (& compiler-embedded-stdlib-tlci-decoded))]
+        (,use (& bytes)))
+      (if (<= owner 0)
         (let
-          ;; Only decoded bytes belong to the retained surface owner;
-          ;; shared decode tables stay in their process arena.
           [bytes : (__tl_dyn-array u8)
-            (with-scratch
-              (unsafe
-                ;; unsafe: decode tables live in the arena of the callee's own bare handle, not this one
-                (compiler-embedded-stdlib-tlci-decode-frame 0 false)))]
-          (set!
-            (array-ref compiler-embedded-stdlib-tlci-decoded 0)
-            (owned_view.compiler-owned-shared-view bytes))
-          (set! compiler-embedded-stdlib-tlci-decoded-owner owner)
-          bytes)))))
+            (compiler-embedded-stdlib-tlci-decode-frame 0 false)]
+          (,use (& bytes)))
+        (begin
+          (compiler-embedded-stdlib-tlci-surface-prepare! owner)
+          (let
+            [bytes
+              (compiler-embedded-stdlib-tlci-decoded-bytes
+                (& compiler-embedded-stdlib-tlci-decoded))]
+            (,use (& bytes))))))))
 
 ;; Called before `owner` is destroyed.
 (define (compiler-embedded-stdlib-tlci-forget-decoded! [owner : i64]) : unit
@@ -523,16 +552,16 @@
 (define (compiler-embedded-stdlib-tlci-surface [owner : i64]) : CompilerEmbeddedStdlibTlciSurface
   (if (= (compiler-embedded-stdlib-tlci-length) 0)
     (Unavailable "embedded stdlib tlci is unavailable in the seed/test build")
-    (let
-      [bytes : (__tl_dyn-array u8)
-        (compiler-embedded-stdlib-tlci-surface-bytes owner)]
-      (match (tlci.tlci-parse-image (& bytes) false)
-        [(Err message) (Unavailable message)]
-        [(Ok image)
-          (Ok
-            image.compiler-build-hash
-            (string.copy (& payload.embedded-stdlib-tlci-source-hash))
-            image.rodata)]))))
+    (compiler-embedded-stdlib-tlci-with-surface-bytes
+      owner
+      (lambda ([bytes : (& (__tl_dyn-array u8))]) : CompilerEmbeddedStdlibTlciSurface
+        (match (tlci.tlci-parse-image bytes false)
+          [(Err message) (Unavailable message)]
+          [(Ok image)
+            (Ok
+              image.compiler-build-hash
+              (string.copy (& payload.embedded-stdlib-tlci-source-hash))
+              image.rodata)])))))
 
 (define (compiler-embedded-stdlib-tlci-session-open! [index : i64]) : bool
   (let
@@ -696,7 +725,7 @@
     (when
       (= (array-ref compiler-embedded-stdlib-tlci-session-state index) 1)
       (match (loader.tlci-loader-release
-        (compiler-embedded-stdlib-tlci-session-image-shared-view index))
+        (& (array-ref compiler-embedded-stdlib-tlci-session-image index)))
         [(or (Ok) (Err _)) unit])
       (cfg
         tlci-native-route-stress
@@ -801,11 +830,21 @@
 (define host-session-macro-state : (__tl_dyn-array
     ctfe_support.CompilerCtfeMacroState)
   (__tl_make-array ctfe_support.CompilerCtfeMacroState 1))
-(define host-stack-base : (__tl_dyn-array ctfe_support.CompilerCtfeValue)
-  (__tl_make-array ctfe_support.CompilerCtfeValue 64))
+
+(defenum MaybeHostStack
+  (None)
+  (Some (__tl_dyn-array ctfe_support.CompilerCtfeValue)))
+
 (define compiler-comptime-host-stack : (__tl_dyn-array
     ctfe_support.CompilerCtfeValue)
   (__tl_make-array ctfe_support.CompilerCtfeValue 64))
+(define compiler-comptime-host-stack-base : MaybeHostStack
+  (MaybeHostStack.None))
+
+;; Transient small arena owning grown host-stack buffers (>64 slots), destroyed
+;; on reset/session-close so the permanent root arena never leaks per dispatch.
+(define compiler-comptime-host-stack-overflow-arena : i64
+  0)
 (define compiler-comptime-host-stack-len : i64
   0)
 (define host-result : (__tl_dyn-array ctfe_support.CompilerCtfeValue)
@@ -847,11 +886,12 @@
     [ok : bool true]
     (while (and ok (< index count))
       (let
-        [value : ctfe_support.CompilerCtfeValue
-          (compiler-comptime-host-stack-value (- count index))]
+        [value (host-stack-ref (- count index))]
         (match value
           [(Pattern pattern)
-            (ast.ast-pattern-list-push (&mut out) pattern)
+            (ast.ast-pattern-list-push
+              (&mut out)
+              (ast.clone-ast-pattern pattern))
             (+= index 1)]
           [_ (set! ok false)])))
     (if ok
@@ -877,6 +917,34 @@
   None)
 (define compiler-comptime-host-reflection-denied? : bool
   false)
+
+(define (host-stack-swap!
+  [slot : (&mut slot (__tl_dyn-array ctfe_support.CompilerCtfeValue))]
+  [next : (__tl_dyn-array ctfe_support.CompilerCtfeValue)]) : (__tl_dyn-array
+    ctfe_support.CompilerCtfeValue)
+  (replace! (deref slot) next))
+
+(define (host-stack-base-take! [slot : (&mut slot MaybeHostStack)]) : MaybeHostStack
+  (replace! (deref slot) (MaybeHostStack.None)))
+
+(define (host-stack-reset!) : unit
+  (let
+    [used : i64 compiler-comptime-host-stack-len]
+    (set! compiler-comptime-host-stack-len 0)
+    (if (!= compiler-comptime-host-stack-overflow-arena 0)
+      (let
+        [owner : i64 compiler-comptime-host-stack-overflow-arena]
+        (set! compiler-comptime-host-stack-overflow-arena 0)
+        (match (host-stack-base-take! (&mut compiler-comptime-host-stack-base))
+          [(Some base) (set! compiler-comptime-host-stack base)]
+          [(None) unit])
+        (unsafe
+          ;; lint-allow: raw-arena-op -- base stack restored before destroying overflow arena.
+          (arena.destroy (arena.from-raw-handle owner))))
+      (for [index (iterator.range 0 used)]
+        (set!
+          (array-ref compiler-comptime-host-stack index)
+          (ctfe_support.CompilerCtfeValue.Unit))))))
 
 (define (compiler-comptime-host-session-open-with-env!
   [pools : ast.AstNodePoolContext]
@@ -913,12 +981,7 @@
     (set! compiler-comptime-host-operand-count operand-count)
     (set! host-session-fuel fuel)
     (set! host-session-status tlci.tlci-host-callback-status-ok)
-    ;; A grown stack belongs to the current compilation arena. Never retain
-    ;; that allocation in this process-global slot across batch entries.
-    (set!
-      compiler-comptime-host-stack
-      (compiler-comptime-host-global-shared-view host-stack-base))
-    (set! compiler-comptime-host-stack-len 0)
+    (host-stack-reset!)
     (set! host-result-ready false)
     (host-locals-clear-from! 0)
     (set! (array-ref host-diagnostic 0) "")
@@ -955,7 +1018,7 @@
         source-names))))
 
 (defmacro (host-session-macro-state-value) : Expr
-  `(compiler-comptime-host-array-element-shared-view host-session-macro-state 0))
+  `(array-ref host-session-macro-state 0))
 
 (define (compiler-comptime-host-session-source-names-value) : ci.InternSourceNameSessionHandle
   (array-ref host-session-source-names 0))
@@ -999,12 +1062,12 @@
     (array-ref host-session-source-names 0)
     (ci.InternSourceNameSessionHandle 0))
   (set! host-session-status tlci.tlci-host-callback-status-ok)
-  (set! compiler-comptime-host-stack-len 0)
+  (host-stack-reset!)
   (set! compiler-comptime-host-operand-count 0)
   (set! host-result-ready false))
 
 (define (compiler-comptime-host-result-value) : ctfe_support.CompilerCtfeValue
-  (compiler-comptime-host-array-element-shared-view host-result 0))
+  (ctfe_support.ctfe-value-owned-copy (& (array-ref host-result 0))))
 
 (define (compiler-comptime-host-result-ready?) : bool
   host-result-ready)
@@ -1013,7 +1076,7 @@
   (set! host-result-ready false))
 
 (define (compiler-comptime-host-diagnostic-text) : String
-  (compiler-comptime-host-array-element-shared-view host-diagnostic 0))
+  (string.copy (& (array-ref host-diagnostic 0))))
 
 (define (host-stack-grow!) : unit
   (let
@@ -1022,15 +1085,28 @@
       (if (< old-cap 1)
         1
         (* old-cap 2))]
-    [bigger : (__tl_dyn-array ctfe_support.CompilerCtfeValue)
-      (__tl_make-array ctfe_support.CompilerCtfeValue new-cap)]
-    (for [index (iterator.range 0 compiler-comptime-host-stack-len)]
+    [first-grow? : bool (= compiler-comptime-host-stack-overflow-arena 0)]
+    (when
+      first-grow?
       (set!
-        (array-ref bigger index)
-        (owned_view.compiler-owned-element-view
-          compiler-comptime-host-stack
-          index)))
-    (set! compiler-comptime-host-stack bigger)))
+        compiler-comptime-host-stack-overflow-arena
+        (arena.tl_arena_make_small)))
+    (let
+      [bigger : (__tl_dyn-array ctfe_support.CompilerCtfeValue)
+        (in-arena
+          (unsafe
+            (arena.from-raw-handle compiler-comptime-host-stack-overflow-arena))
+          (__tl_make-array ctfe_support.CompilerCtfeValue new-cap))]
+      (for [index (iterator.range 0 compiler-comptime-host-stack-len)]
+        (set! (array-ref bigger index) (host-stack-take index)))
+      (let
+        [previous : (__tl_dyn-array ctfe_support.CompilerCtfeValue)
+          (host-stack-swap! (&mut compiler-comptime-host-stack) bigger)]
+        (when
+          first-grow?
+          (set!
+            compiler-comptime-host-stack-base
+            (MaybeHostStack.Some previous)))))))
 
 (define (compiler-comptime-host-push! [value : ctfe_support.CompilerCtfeValue]) : i64
   (when
@@ -1051,15 +1127,13 @@
 ;; read in place (`depth` 1 is the top) after the caller has checked the stack
 ;; length, and replaced by the result once every operand has been read.
 (define (compiler-comptime-host-stack-value [depth : i64]) : ctfe_support.CompilerCtfeValue
-  (compiler-comptime-host-array-element-shared-view
-    compiler-comptime-host-stack
-    (- compiler-comptime-host-stack-len depth)))
+  (ctfe_support.ctfe-value-owned-copy (host-stack-ref depth)))
 
 (define (host-stack-node [depth : i64]) : i64
-  (let
-    [value : ctfe_support.CompilerCtfeValue
-      (compiler-comptime-host-stack-value depth)]
-    (host-value-node value)))
+  (host-value-node (host-stack-ref depth)))
+
+(define (host-stack-take! [slot : (&mut slot ctfe_support.CompilerCtfeValue)]) : ctfe_support.CompilerCtfeValue
+  (replace! (deref slot) (ctfe_support.CompilerCtfeValue.Unit)))
 
 (define (host-drop! [count : i64]) : unit
   (-= compiler-comptime-host-stack-len count))
@@ -1074,8 +1148,8 @@
 (define (host-session-pools) : ast.AstNodePoolContext
   (array-ref host-pools 0))
 
-(define (host-session-reflections) : ctfe_support.CtfeReflectInfoList
-  (compiler-comptime-host-array-element-shared-view host-reflections 0))
+(defmacro (host-session-reflections) : Expr
+  `(& (array-ref host-reflections 0)))
 
 ;; Record an authored diagnostic for the dispatch and answer its status.
 (define (host-diagnostic! [message : String]) : i64
@@ -1097,22 +1171,10 @@
   (Some ast.AstExprList)
   (None))
 
-(defenum CompilerCtfeMaybeExprClauseList
-  (Some ast.AstExprClauseList)
-  (None))
-
 (define (host-value-expr-list
   [value : (& value ctfe_support.CompilerCtfeValue)]) : CompilerCtfeMaybeExprList
   (match value
-    [(or (ExprList items) (CapturedExprList items _))
-      (Some (owned_view.compiler-owned-reference-shared-view items))]
-    [_ (None)]))
-
-(define (host-value-expr-clause-list
-  [value : (& value ctfe_support.CompilerCtfeValue)]) : CompilerCtfeMaybeExprClauseList
-  (match value
-    [(or (ExprClauseList items) (CapturedExprClauseList items _))
-      (Some (owned_view.compiler-owned-reference-shared-view items))]
+    [(or (ExprList items) (CapturedExprList items _)) (Some items)]
     [_ (None)]))
 
 ;; An unspanned expression held in a session local. Captured expressions retain
@@ -1136,20 +1198,23 @@
             pools
             (ast.ast-node-pool-context-expr-get pools node)))))))
 
-;; Comptime String text held in a session local, for the scanner ops that read
-;; a bound template or type key by slot. `live` is checked by the caller, which
-;; distinguishes an out-of-range slot from a slot holding a non-String value.
-;; Refs #5701.
-(define (host-local-string [slot : i64]) : ctfe_support.CtfeMaybeNamed
-  (if (host-bad-local? slot)
-    (None)
-    (ctfe_support.ctfe-value-named
-      (compiler-comptime-host-array-element-shared-view host-locals slot))))
+(defenum CompilerCtfeMaybeNamedRef
+  (:lifetimes r)
+  (Some (& r str) i64)
+  (None))
 
-(define (host-value-name-id [value : ctfe_support.CompilerCtfeValue]) : ctfe_support.CtfeMaybeNameId
+(define (host-value-named-ref
+  [value : (& value ctfe_support.CompilerCtfeValue)]) : (CompilerCtfeMaybeNamedRef
+    value)
+  (match value
+    [(String text string-id) (Some text string-id)]
+    [(Name text name-id) (Some text (ctfe_support.ctfe-public-name-id name-id))]
+    [_ (None)]))
+
+(define (host-value-name-id [value : (& value ctfe_support.CompilerCtfeValue)]) : ctfe_support.CtfeMaybeNameId
   (ctfe_support.ctfe-value-syntax-name-id
     (compiler-comptime-host-session-source-names-value)
-    (& value)))
+    value))
 
 ;; The pools that own an operand's expression nodes: a captured operand keeps
 ;; its caller pools, every other value reads the session pools. Refs #5602.
@@ -1157,7 +1222,7 @@
   (match value
     [(or (CapturedExpr _ _ pools) (CapturedExprList _ pools)
          (CapturedExprClause _ pools) (CapturedExprClauseList _ pools))
-      (owned_view.compiler-owned-reference-shared-view pools)]
+      pools]
     [_ (host-session-pools)]))
 
 (define (host-expr-value-for-owner
@@ -1182,14 +1247,9 @@
 ;; The unspanned expression of operand `index`, or a unit literal when the
 ;; operand is out of range or carries no expression node. Callers probe the
 ;; range separately, so the fallback is only a total-function placeholder.
-(define (host-operand-value [index : i64]) : ctfe_support.CompilerCtfeValue
-  (compiler-comptime-host-array-element-shared-view
-    compiler-comptime-host-operands
-    index))
-
 (define (host-operand-expr [index : i64]) : ast.AstExpr
   (let
-    [value : ctfe_support.CompilerCtfeValue (host-operand-value index)]
+    [value (host-operand-ref index)]
     [node : i64 (host-value-node value)]
     [pools : ast.AstNodePoolContext (host-value-pools value)]
     (if (< node 0)
@@ -1331,13 +1391,12 @@
   (with-host-stack
     2
     (let
-      [type-value : ctfe_support.CompilerCtfeValue
-        (compiler-comptime-host-stack-value 1)]
+      [type-value (host-stack-ref 1)]
       [value-node : i64 (host-stack-node 2)]
       (if (< value-node 0)
         tlci.tlci-host-callback-status-bad-request
         (match (ctfe_support.ctfe-pattern-binding-type-value
-          type-value
+          (ctfe_support.ctfe-value-owned-copy type-value)
           (& (Literal (Unit)))
           (host-ctfe-env)
           host-session-fuel)
@@ -1411,10 +1470,9 @@
       (and (= kind 4) (host-bad-bytes? name-ptr name-len)))
       tlci.tlci-host-callback-status-bad-request
       (let
-        [type-value : ctfe_support.CompilerCtfeValue
-          (compiler-comptime-host-stack-value 1)]
+        [type-value (host-stack-ref 1)]
         (match (ctfe_support.ctfe-pattern-binding-type-value
-          type-value
+          (ctfe_support.ctfe-value-owned-copy type-value)
           (& (Literal (Unit)))
           (host-ctfe-env)
           host-session-fuel)
@@ -1494,7 +1552,7 @@
   [second-index : i64]) : i64
   (with-host-stack
     1
-    (match (compiler-comptime-host-stack-value 1)
+    (match (host-stack-ref 1)
       [(Type ty)
         (unless
           (host-type-query-allowed? (& name) (& ty) index)
@@ -1502,7 +1560,7 @@
         (match (ctfe_support.ctfe-type-reflection
           name
           (host-session-pools)
-          (& (host-session-reflections))
+          (host-session-reflections)
           session
           (& ty)
           index
@@ -1516,13 +1574,13 @@
 (define (host-type-query-data [name : String] [index : i64]) : i64
   (if (< compiler-comptime-host-stack-len 1)
     -3
-    (match (compiler-comptime-host-stack-value 1)
+    (match (host-stack-ref 1)
       [(Type ty)
         (unless (host-type-query-allowed? (& name) (& ty) index) (return -3))
         (match (ctfe_support.ctfe-type-reflection
           name
           (host-session-pools)
-          (& (host-session-reflections))
+          (host-session-reflections)
           (host-structural-session)
           (& ty)
           index
@@ -1737,9 +1795,8 @@
     1
     ;; Interpreted string arguments also accept inspected syntax names,
     ;; normalized to the public String result.
-    (match (ctfe_support.ctfe-value-named
-      (compiler-comptime-host-stack-value 1))
-      [(Some text id) (host-replace! 1 (String text id))]
+    (match (host-value-named-ref (host-stack-ref 1))
+      [(Some text id) (host-replace! 1 (String (string.copy text) id))]
       [(None) tlci.tlci-host-callback-status-bad-request])))
 
 ;; Resolve a named macro hook exactly like interpreted CTFE: the module and
@@ -1749,24 +1806,22 @@
   (compiler-comptime-host-callback-module-hook (status))
   (with-host-stack
     2
-    (match (ctfe_support.ctfe-value-named
-      (compiler-comptime-host-stack-value 2))
+    (match (host-value-named-ref (host-stack-ref 2))
       [(Some module module-id)
-        (match (ctfe_support.ctfe-value-named
-          (compiler-comptime-host-stack-value 1))
+        (match (host-value-named-ref (host-stack-ref 1))
           [(Some name name-id)
             (host-replace-built!
               2
               (ctfe_support.ctfe-module-hook
                 (host-session-macro-state-value)
                 (host-session-pools)
-                module
+                (string.copy module)
                 module-id
-                name
+                (string.copy name)
                 name-id
                 (ctfe_support.ctfe-value-root-authority?
                   (host-structural-session)
-                  (& (compiler-comptime-host-stack-value 2)))))]
+                  (host-stack-ref 2))))]
           [(None) tlci.tlci-host-callback-status-bad-request])]
       [(None) tlci.tlci-host-callback-status-bad-request])))
 
@@ -1783,11 +1838,11 @@
       malformed
       (match (ctfe_support.ctfe-value-module-index
         (compiler-comptime-host-session-source-names-value)
-        (compiler-comptime-host-stack-value 2))
+        (ctfe_support.ctfe-value-owned-copy (host-stack-ref 2)))
         [(Some module module-id)
           (match (ctfe_support.ctfe-value-module-index
             (compiler-comptime-host-session-source-names-value)
-            (compiler-comptime-host-stack-value 1))
+            (ctfe_support.ctfe-value-owned-copy (host-stack-ref 1)))
             [(Some name name-id)
               (let
                 [built : ctfe_support.CtfeBuilt
@@ -1801,7 +1856,7 @@
                     name-id
                     (ctfe_support.ctfe-value-root-authority?
                       (host-structural-session)
-                      (& (compiler-comptime-host-stack-value 2))))]
+                      (host-stack-ref 2)))]
                 (if (= query-kind 0)
                   (begin
                     (host-drop! 2)
@@ -1823,11 +1878,11 @@
   (compiler-comptime-host-callback-borrowed-owner-hook (status))
   (with-host-stack
     3
-    (match (compiler-comptime-host-stack-value 3)
+    (match (host-stack-ref 3)
       [(Type receiver)
-        (match (compiler-comptime-host-stack-value 2)
+        (match (host-stack-ref 2)
           [(or (String name _) (Name name _))
-            (match (compiler-comptime-host-stack-value 1)
+            (match (host-stack-ref 1)
               [(Type tail)
                 (match host-reflection-env
                   [(Some env)
@@ -1836,7 +1891,7 @@
                       (ctfe_support.ctfe-borrowed-owner-hook
                         env
                         (& receiver)
-                        name
+                        (string.copy name)
                         (& tail)))]
                   [(None) tlci.tlci-host-callback-status-bad-request])]
               [_ tlci.tlci-host-callback-status-bad-request])]
@@ -1860,10 +1915,8 @@
   (if (< compiler-comptime-host-stack-len 2)
     -3
     (let
-      [value-type-value : ctfe_support.CompilerCtfeValue
-        (compiler-comptime-host-stack-value 1)]
-      [signature-value : ctfe_support.CompilerCtfeValue
-        (compiler-comptime-host-stack-value 2)]
+      [value-type-value (host-stack-ref 1)]
+      [signature-value (host-stack-ref 2)]
       (match signature-value
         [(Type signature)
           (match value-type-value
@@ -1889,8 +1942,7 @@
   (with-host-stack
     2
     (let
-      [rest-value : ctfe_support.CompilerCtfeValue
-        (compiler-comptime-host-stack-value 1)]
+      [rest-value (host-stack-ref 1)]
       [head-node : i64 (host-stack-node 2)]
       (if (< head-node 0)
         tlci.tlci-host-callback-status-bad-request
@@ -1904,18 +1956,21 @@
   (with-host-stack
     2
     (let
-      [list-value : ctfe_support.CompilerCtfeValue
-        (compiler-comptime-host-stack-value 2)]
+      [index : i64 (- compiler-comptime-host-stack-len 2)]
       [node : i64 (host-stack-node 1)]
       (if (< node 0)
         tlci.tlci-host-callback-status-bad-request
-        (match list-value
-          [(ExprList items)
-            (let
-              [next : ast.AstExprList items]
-              (ast.ast-expr-list-push (&mut next) node)
-              (host-replace! 2 (ExprList next)))]
-          [_ tlci.tlci-host-callback-status-bad-request])))))
+        (let
+          [value : ctfe_support.CompilerCtfeValue (host-stack-take index)]
+          (match value
+            [(ExprList items)
+              (ast.ast-expr-list-push (&mut items) node)
+              (host-stack-write! index (ExprList items))
+              (host-drop! 1)
+              tlci.tlci-host-callback-status-ok]
+            [_
+              (host-stack-write! index value)
+              tlci.tlci-host-callback-status-bad-request]))))))
 
 (define (compiler-comptime-host-callback-push-operand
   [session : i64]
@@ -1927,17 +1982,14 @@
     (if (host-bad-operand? arg-a)
       tlci.tlci-host-callback-status-bad-request
       (compiler-comptime-host-push!
-        (compiler-comptime-host-array-element-shared-view
-          compiler-comptime-host-operands
-          arg-a)))))
+        (ctfe_support.ctfe-value-owned-copy (host-operand-ref arg-a))))))
 
 (define-host-callback
   (compiler-comptime-host-callback-expr-call (status))
   (with-host-stack
     2
     (let
-      [args-value : ctfe_support.CompilerCtfeValue
-        (compiler-comptime-host-stack-value 1)]
+      [args-value (host-stack-ref 1)]
       [callee-node : i64 (host-stack-node 2)]
       (if (< callee-node 0)
         tlci.tlci-host-callback-status-bad-request
@@ -2001,8 +2053,7 @@
   (with-host-stack
     1
     (let
-      [value : ctfe_support.CompilerCtfeValue
-        (compiler-comptime-host-stack-value 1)]
+      [value (host-stack-ref 1)]
       [span : ast.AstSourceSpan
         (ast.ast-source-span
           arg-a
@@ -2045,28 +2096,28 @@
   (compiler-comptime-host-callback-expr-tuple (status))
   (with-host-stack
     1
-    (match (compiler-comptime-host-stack-value 1)
+    (match (host-stack-ref 1)
       [(ExprList items)
         (host-replace-expr!
           1
           (ast.ast-node-pool-context-expr-push
             (host-session-pools)
-            (Tuple items)))]
+            (Tuple (ast.clone-ast-expr-list items))))]
       [_ tlci.tlci-host-callback-status-bad-request])))
 
 (define-host-callback
   (compiler-comptime-host-callback-expr-array (status dynamic))
   (with-host-stack
     1
-    (match (compiler-comptime-host-stack-value 1)
+    (match (host-stack-ref 1)
       [(ExprList items)
         (host-replace-expr!
           1
           (ast.ast-node-pool-context-expr-push
             (host-session-pools)
             (if (= dynamic 1)
-              (DynArray items)
-              (Array items))))]
+              (DynArray (ast.clone-ast-expr-list items))
+              (Array (ast.clone-ast-expr-list items)))))]
       [_ tlci.tlci-host-callback-status-bad-request])))
 
 ;; Intrinsic two-operand place/array nodes: pop the second operand then the
@@ -2113,8 +2164,7 @@
   (with-host-stack
     2
     (let
-      [type-value : ctfe_support.CompilerCtfeValue
-        (compiler-comptime-host-stack-value 2)]
+      [type-value (host-stack-ref 2)]
       [size-node : i64 (host-stack-node 1)]
       (if (< size-node 0)
         tlci.tlci-host-callback-status-bad-request
@@ -2138,8 +2188,7 @@
   (with-host-stack
     2
     (let
-      [type-value : ctfe_support.CompilerCtfeValue
-        (compiler-comptime-host-stack-value 2)]
+      [type-value (host-stack-ref 2)]
       [size-node : i64 (host-stack-node 1)]
       (if (< size-node 0)
         tlci.tlci-host-callback-status-bad-request
@@ -2172,8 +2221,7 @@
           (if (string.eq
             (let
               [host-pools : ast.AstNodePoolContext (host-session-pools)]
-              [host-reflections : ctfe_support.CtfeReflectInfoList
-                (host-session-reflections)]
+              [host-reflections (host-session-reflections)]
               (ctfe_support.ctfe-type-kind-with-reflections-and-pools
                 host-pools
                 host-reflections
@@ -2225,8 +2273,7 @@
                 0)
               (if (string.eq
                 (let
-                  [host-reflections : ctfe_support.CtfeReflectInfoList
-                    (host-session-reflections)]
+                  [host-reflections (host-session-reflections)]
                   (ctfe_support.ctfe-type-kind-with-reflections-and-pools
                     pools
                     host-reflections
@@ -2257,8 +2304,7 @@
           (if (string.eq
             (let
               [host-pools : ast.AstNodePoolContext (host-session-pools)]
-              [host-reflections : ctfe_support.CtfeReflectInfoList
-                (host-session-reflections)]
+              [host-reflections (host-session-reflections)]
               (ctfe_support.ctfe-type-key-with-reflections-and-pools
                 (host-structural-session)
                 host-pools
@@ -2277,11 +2323,10 @@
   (compiler-comptime-host-callback-expr-type (status))
   (with-host-stack
     1
-    (match (compiler-comptime-host-stack-value 1)
+    (match (host-stack-ref 1)
       [(Expr node ty)
         (let
-          [reflections : ctfe_support.CtfeReflectInfoList
-            (host-session-reflections)]
+          [reflections (host-session-reflections)]
           (host-replace-built!
             1
             (ctfe_support.ctfe-expr-type-value
@@ -2299,7 +2344,7 @@
   (compiler-comptime-host-callback-type-expr (status))
   (with-host-stack
     1
-    (match (compiler-comptime-host-stack-value 1)
+    (match (host-stack-ref 1)
       [(Type ty)
         (let
           [pools : ast.AstNodePoolContext (host-session-pools)]
@@ -2316,8 +2361,7 @@
   (with-host-stack
     2
     (let
-      [type-value : ctfe_support.CompilerCtfeValue
-        (compiler-comptime-host-stack-value 1)]
+      [type-value (host-stack-ref 1)]
       [value-node : i64 (host-stack-node 2)]
       (if (< value-node 0)
         tlci.tlci-host-callback-status-bad-request
@@ -2338,8 +2382,7 @@
   (with-host-stack
     2
     (let
-      [type-value : ctfe_support.CompilerCtfeValue
-        (compiler-comptime-host-stack-value 1)]
+      [type-value (host-stack-ref 1)]
       [value-node : i64 (host-stack-node 2)]
       (if (< value-node 0)
         tlci.tlci-host-callback-status-bad-request
@@ -2390,19 +2433,15 @@
   (with-host-stack
     2
     (let
-      [splice-value : ctfe_support.CompilerCtfeValue
-        (compiler-comptime-host-stack-value 1)]
-      [list-value : ctfe_support.CompilerCtfeValue
-        (compiler-comptime-host-stack-value 2)]
+      [splice-value (host-stack-ref 1)]
+      [list-value (host-stack-ref 2)]
       (match list-value
         [(ExprList items)
           (match (host-value-expr-list splice-value)
             [(Some splice-items)
               (let
                 [next : ast.AstExprList
-                  (ctfe_support.ctfe-expr-list-append
-                    (& items)
-                    (& splice-items))]
+                  (ctfe_support.ctfe-expr-list-append items splice-items)]
                 (host-replace! 2 (ExprList next)))]
             [(None) tlci.tlci-host-callback-status-bad-request])]
         [_ tlci.tlci-host-callback-status-bad-request]))))
@@ -2465,10 +2504,11 @@
   (compiler-comptime-host-callback-syntax-name-fresh (status))
   (with-host-stack
     1
-    (match (ctfe_support.ctfe-value-named
-      (compiler-comptime-host-stack-value 1))
+    (match (host-value-named-ref (host-stack-ref 1))
       [(Some text _)
-        (host-replace! 1 (ctfe_support.ctfe-syntax-name-fresh text))]
+        (host-replace!
+          1
+          (ctfe_support.ctfe-syntax-name-fresh (string.copy text)))]
       [(None) tlci.tlci-host-callback-status-bad-request])))
 
 ;; expr-begin-unit: replace an expression-list value with a begin node whose
@@ -2478,8 +2518,7 @@
   (with-host-stack
     1
     (let
-      [value : ctfe_support.CompilerCtfeValue
-        (compiler-comptime-host-stack-value 1)]
+      [value (host-stack-ref 1)]
       (match (host-value-expr-list value)
         [(Some items)
           (host-replace!
@@ -2574,7 +2613,7 @@
 (define (host-expr-binding-clause-project! [selector : i64]) : i64
   (with-host-stack
     1
-    (match (compiler-comptime-host-stack-value 1)
+    (match (host-stack-ref 1)
       [(ExprBindingClause clause)
         (let
           [value : ctfe_support.CompilerCtfeValue
@@ -2592,9 +2631,7 @@
                   (& clause))]
               [else
                 (let
-                  [produced : ast.AstType
-                    (owned_view.compiler-owned-place-shared-view
-                      clause.init-produced)]
+                  [produced : ast.AstType clause.init-produced]
                   [pools : ast.AstNodePoolContext (host-session-pools)]
                   (Expr
                     (ctfe_support.ctfe-caller-origin-expr-node-with-pools
@@ -2645,13 +2682,13 @@
   (compiler-comptime-host-callback-expr-begin (status))
   (with-host-stack
     1
-    (match (compiler-comptime-host-stack-value 1)
+    (match (host-stack-ref 1)
       [(ExprList items)
         (host-replace-expr!
           1
           (ast.ast-node-pool-context-expr-push
             (host-session-pools)
-            (Begin items)))]
+            (Begin (ast.clone-ast-expr-list items))))]
       [_ tlci.tlci-host-callback-status-bad-request])))
 
 ;; Pop the right then the left operand expression and push a binary node
@@ -2737,7 +2774,7 @@
     (begin
       (set!
         (array-ref host-locals arg-a)
-        (compiler-comptime-host-stack-value 1))
+        (ctfe_support.ctfe-value-owned-copy (host-stack-ref 1)))
       (set! (array-ref host-locals-live arg-a) true)
       (host-drop! 1)
       tlci.tlci-host-callback-status-ok)))
@@ -2752,7 +2789,7 @@
     (if (host-bad-local? arg-a)
       tlci.tlci-host-callback-status-bad-request
       (compiler-comptime-host-push!
-        (compiler-comptime-host-array-element-shared-view host-locals arg-a)))))
+        (ctfe_support.ctfe-value-owned-copy (& (array-ref host-locals arg-a)))))))
 
 ;; Pop a comptime String (or Name) value and push the variable node the
 ;; interpreted (comptime.)expr-var builtin produces.
@@ -2762,7 +2799,7 @@
     1
     (match (ctfe_support.ctfe-value-reference-name-id
       (compiler-comptime-host-session-source-names-value)
-      (& (compiler-comptime-host-stack-value 1)))
+      (host-stack-ref 1))
       [(Some name-id)
         (let
           [env : ctfe_support.CtfeEnv (host-ctfe-env)]
@@ -2779,11 +2816,13 @@
   (compiler-comptime-host-callback-expr-bracket-clause (status))
   (with-host-stack
     1
-    (match (compiler-comptime-host-stack-value 1)
+    (match (host-stack-ref 1)
       [(ExprList items)
         (host-replace-expr!
           1
-          (ast.ast-expr-bracket-clause-with-pools (host-session-pools) items))]
+          (ast.ast-expr-bracket-clause-with-pools
+            (host-session-pools)
+            (ast.clone-ast-expr-list items)))]
       [_ tlci.tlci-host-callback-status-bad-request])))
 
 ;; Pop the place expression and push a borrow node; immediate `a` is 1
@@ -2892,20 +2931,18 @@
   (with-host-stack
     2
     (let
-      [right-value : ctfe_support.CompilerCtfeValue
-        (compiler-comptime-host-stack-value 1)]
-      [left-value : ctfe_support.CompilerCtfeValue
-        (compiler-comptime-host-stack-value 2)]
-      (match (ctfe_support.ctfe-value-named left-value)
+      [right-value (host-stack-ref 1)]
+      [left-value (host-stack-ref 2)]
+      (match (host-value-named-ref left-value)
         [(Some left-text left-id)
-          (match (ctfe_support.ctfe-value-named right-value)
+          (match (host-value-named-ref right-value)
             [(Some right-text right-id)
               (host-replace!
                 2
                 (ctfe_support.ctfe-generated-string-append-value
-                  (& left-text)
+                  left-text
                   left-id
-                  (& right-text)
+                  right-text
                   right-id))]
             [(None) tlci.tlci-host-callback-status-bad-request])]
         [(None) tlci.tlci-host-callback-status-bad-request]))))
@@ -2936,7 +2973,7 @@
                 (ci.intern-source-slice name 0 (string.string-length name)))))))
       (with-host-stack
         1
-        (match (host-value-name-id (compiler-comptime-host-stack-value 1))
+        (match (host-value-name-id (host-stack-ref 1))
           [(Some name-id)
             (host-replace!
               1
@@ -2968,12 +3005,13 @@
   (with-host-stack
     2
     (let
-      [type-value : ctfe_support.CompilerCtfeValue
-        (compiler-comptime-host-stack-value 1)]
-      [name-value : ctfe_support.CompilerCtfeValue
-        (compiler-comptime-host-stack-value 2)]
+      [type-value (host-stack-ref 1)]
+      [name-value (host-stack-ref 2)]
       (match (host-value-name-id name-value)
-        [(Some name-id) (host-build-pattern-binding-typed! name-id type-value)]
+        [(Some name-id)
+          (host-build-pattern-binding-typed!
+            name-id
+            (ctfe_support.ctfe-value-owned-copy type-value))]
         [(None) tlci.tlci-host-callback-status-bad-request]))))
 
 (define (compiler-comptime-host-callback-pattern-variant
@@ -3011,37 +3049,39 @@
   (with-host-stack
     2
     (let
-      [pattern-value : ctfe_support.CompilerCtfeValue
-        (compiler-comptime-host-stack-value 1)]
-      [list-value : ctfe_support.CompilerCtfeValue
-        (compiler-comptime-host-stack-value 2)]
-      (match list-value
+      [index : i64 (- compiler-comptime-host-stack-len 2)]
+      [value : ctfe_support.CompilerCtfeValue (host-stack-take index)]
+      (match value
         [(PatternList items)
-          (match pattern-value
-            [(Pattern pattern)
-              (let
-                [next : ast.AstPatternList items]
-                (ast.ast-pattern-list-push (&mut next) pattern)
-                (host-replace! 2 (PatternList next)))]
-            [_ tlci.tlci-host-callback-status-bad-request])]
-        [_ tlci.tlci-host-callback-status-bad-request]))))
+          (let
+            [top : i64 (- compiler-comptime-host-stack-len 1)]
+            [head : ctfe_support.CompilerCtfeValue (host-stack-take top)]
+            (match head
+              [(Pattern pattern)
+                (ast.ast-pattern-list-push (&mut items) pattern)
+                (host-stack-write! index (PatternList items))
+                (host-drop! 1)
+                tlci.tlci-host-callback-status-ok]
+              [_
+                (host-stack-write! top head)
+                (host-stack-write! index (PatternList items))
+                tlci.tlci-host-callback-status-bad-request]))]
+        [_
+          (host-stack-write! index value)
+          tlci.tlci-host-callback-status-bad-request]))))
 
 (define-host-callback
   (compiler-comptime-host-callback-pattern-list-cons-from-values (status))
   (with-host-stack
     2
     (let
-      [rest-value : ctfe_support.CompilerCtfeValue
-        (compiler-comptime-host-stack-value 1)]
-      [head-value : ctfe_support.CompilerCtfeValue
-        (compiler-comptime-host-stack-value 2)]
+      [rest-value (host-stack-ref 1)]
+      [head-value (host-stack-ref 2)]
       (match head-value
         [(Pattern head)
           (match rest-value
             [(PatternList rest)
-              (host-replace!
-                2
-                (PatternList (ast.ast-pattern-cons (& head) (& rest))))]
+              (host-replace! 2 (PatternList (ast.ast-pattern-cons head rest)))]
             [_ tlci.tlci-host-callback-status-bad-request])]
         [_ tlci.tlci-host-callback-status-bad-request]))))
 
@@ -3058,7 +3098,7 @@
       [(> arg-a host-session-fuel)
         tlci.tlci-host-callback-status-fuel-exhausted]
       [else
-        (match (compiler-comptime-host-stack-value 1)
+        (match (host-stack-ref 1)
           [(String prefix _)
             (let
               [patterns : ast.AstPatternList
@@ -3067,7 +3107,7 @@
                 (let
                   [name : String
                     (string.concat3-borrowed
-                      (& prefix)
+                      prefix
                       (string.int->string index)
                       "")]
                   (ast.ast-pattern-list-push
@@ -3083,11 +3123,9 @@
   (with-host-stack
     2
     (let
-      [payloads-value : ctfe_support.CompilerCtfeValue
-        (compiler-comptime-host-stack-value 1)]
-      [name-value : ctfe_support.CompilerCtfeValue
-        (compiler-comptime-host-stack-value 2)]
-      (match (ctfe_support.ctfe-value-named name-value)
+      [payloads-value (host-stack-ref 1)]
+      [name-value (host-stack-ref 2)]
+      (match (host-value-named-ref name-value)
         [(Some text name-id)
           (match payloads-value
             [(PatternList payloads)
@@ -3096,9 +3134,9 @@
                 (Pattern
                   (ctfe_support.ctfe-pattern-variant
                     (compiler-comptime-host-session-source-names-value)
-                    (& text)
+                    text
                     name-id
-                    (& payloads))))]
+                    payloads)))]
             [_ tlci.tlci-host-callback-status-bad-request])]
         [(None) tlci.tlci-host-callback-status-bad-request]))))
 
@@ -3107,17 +3145,15 @@
   (with-host-stack
     2
     (let
-      [rest-value : ctfe_support.CompilerCtfeValue
-        (compiler-comptime-host-stack-value 1)]
-      [head-value : ctfe_support.CompilerCtfeValue
-        (compiler-comptime-host-stack-value 2)]
+      [rest-value (host-stack-ref 1)]
+      [head-value (host-stack-ref 2)]
       (match head-value
         [(MatchArm head)
           (match rest-value
             [(MatchArmList rest)
               (host-replace!
                 2
-                (MatchArmList (ast.ast-match-arm-cons (& head) (& rest))))]
+                (MatchArmList (ast.ast-match-arm-cons head rest)))]
             [_ tlci.tlci-host-callback-status-bad-request])]
         [_ tlci.tlci-host-callback-status-bad-request]))))
 
@@ -3126,14 +3162,16 @@
   (with-host-stack
     2
     (let
-      [pattern-value : ctfe_support.CompilerCtfeValue
-        (compiler-comptime-host-stack-value 2)]
+      [pattern-value (host-stack-ref 2)]
       [body-node : i64 (host-stack-node 1)]
       (if (< body-node 0)
         tlci.tlci-host-callback-status-bad-request
         (match pattern-value
           [(Pattern pattern)
-            (host-replace! 2 (MatchArm (ast.ast-match-arm pattern body-node)))]
+            (host-replace!
+              2
+              (MatchArm
+                (ast.ast-match-arm (ast.clone-ast-pattern pattern) body-node)))]
           [_ tlci.tlci-host-callback-status-bad-request])))))
 
 (define-host-callback
@@ -3145,28 +3183,33 @@
   (with-host-stack
     2
     (let
-      [arm-value : ctfe_support.CompilerCtfeValue
-        (compiler-comptime-host-stack-value 1)]
-      [list-value : ctfe_support.CompilerCtfeValue
-        (compiler-comptime-host-stack-value 2)]
-      (match list-value
+      [index : i64 (- compiler-comptime-host-stack-len 2)]
+      [value : ctfe_support.CompilerCtfeValue (host-stack-take index)]
+      (match value
         [(MatchArmList items)
-          (match arm-value
-            [(MatchArm arm)
-              (let
-                [next : ast.AstMatchArmList items]
-                (ast.ast-match-arm-list-push (&mut next) arm)
-                (host-replace! 2 (MatchArmList next)))]
-            [_ tlci.tlci-host-callback-status-bad-request])]
-        [_ tlci.tlci-host-callback-status-bad-request]))))
+          (let
+            [top : i64 (- compiler-comptime-host-stack-len 1)]
+            [head : ctfe_support.CompilerCtfeValue (host-stack-take top)]
+            (match head
+              [(MatchArm arm)
+                (ast.ast-match-arm-list-push (&mut items) arm)
+                (host-stack-write! index (MatchArmList items))
+                (host-drop! 1)
+                tlci.tlci-host-callback-status-ok]
+              [_
+                (host-stack-write! top head)
+                (host-stack-write! index (MatchArmList items))
+                tlci.tlci-host-callback-status-bad-request]))]
+        [_
+          (host-stack-write! index value)
+          tlci.tlci-host-callback-status-bad-request]))))
 
 (define-host-callback
   (compiler-comptime-host-callback-expr-match (status))
   (with-host-stack
     2
     (let
-      [arms-value : ctfe_support.CompilerCtfeValue
-        (compiler-comptime-host-stack-value 1)]
+      [arms-value (host-stack-ref 1)]
       [scrutinee-node : i64 (host-stack-node 2)]
       (if (< scrutinee-node 0)
         tlci.tlci-host-callback-status-bad-request
@@ -3177,7 +3220,7 @@
               (ast.ast-expr-match-with-pools
                 (host-session-pools)
                 scrutinee-node
-                arms))]
+                (ast.clone-ast-match-arm-list arms)))]
           [_ tlci.tlci-host-callback-status-bad-request])))))
 
 ;; string-value: push the comptime String value for caller bytes, keeping
@@ -3201,11 +3244,13 @@
   (compiler-comptime-host-callback-diagnostic-from-value (status))
   (with-host-stack
     1
-    (match (compiler-comptime-host-stack-value 1)
+    (match (host-stack-ref 1)
       [(String text _)
         (set!
           (array-ref host-diagnostic 0)
-          (cdiag.compiler-diagnostic-macro-tagged (ComptimeAuthorError) text))
+          (cdiag.compiler-diagnostic-macro-tagged
+            (ComptimeAuthorError)
+            (string.copy text)))
         (host-drop! 1)
         tlci.tlci-host-callback-status-diagnostic]
       [_ tlci.tlci-host-callback-status-bad-request])))
@@ -3242,13 +3287,11 @@
   (if (< compiler-comptime-host-stack-len 2)
     -3
     (let
-      [right-value : ctfe_support.CompilerCtfeValue
-        (compiler-comptime-host-stack-value 1)]
-      [left-value : ctfe_support.CompilerCtfeValue
-        (compiler-comptime-host-stack-value 2)]
-      (match (ctfe_support.ctfe-value-named left-value)
+      [right-value (host-stack-ref 1)]
+      [left-value (host-stack-ref 2)]
+      (match (host-value-named-ref left-value)
         [(Some left-text _)
-          (match (ctfe_support.ctfe-value-named right-value)
+          (match (host-value-named-ref right-value)
             [(Some right-text _)
               (host-drop! 2)
               (if (string.eq left-text right-text)
@@ -3312,8 +3355,7 @@
   (with-host-stack
     2
     (let
-      [name-value : ctfe_support.CompilerCtfeValue
-        (compiler-comptime-host-stack-value 1)]
+      [name-value (host-stack-ref 1)]
       [target-node : i64 (host-stack-node 2)]
       (if (< target-node 0)
         tlci.tlci-host-callback-status-bad-request
@@ -3337,8 +3379,7 @@
   (with-host-stack
     3
     (let
-      [name-value : ctfe_support.CompilerCtfeValue
-        (compiler-comptime-host-stack-value 2)]
+      [name-value (host-stack-ref 2)]
       [value-node : i64 (host-stack-node 1)]
       [target-node : i64 (host-stack-node 3)]
       (if (host-or (< value-node 0) (< target-node 0))
@@ -3529,13 +3570,13 @@
   (compiler-comptime-host-callback-expr-unsafe (status))
   (with-host-stack
     1
-    (match (compiler-comptime-host-stack-value 1)
+    (match (host-stack-ref 1)
       [(ExprList items)
         (host-replace-expr!
           1
           (ast.ast-node-pool-context-expr-push
             (host-session-pools)
-            (Unsafe items)))]
+            (Unsafe (ast.clone-ast-expr-list items))))]
       [_ tlci.tlci-host-callback-status-bad-request])))
 
 ;; expr-float-literal: push a float literal node carrying the caller bytes
@@ -3558,8 +3599,7 @@
             (host-session-pools)
             (Literal
               (Float
-                (ci.intern-str
-                  (ci.intern-source-slice text 0 (string.string-length text)))))))))))
+                (ci.intern-source-slice text 0 (string.string-length text))))))))))
 
 ;; let-binding: pop the init expression and push a binding for the name in
 ;; `a`/`b` with the template-source mark and no type annotation.
@@ -3600,20 +3640,26 @@
   (with-host-stack
     2
     (let
-      [binding-value : ctfe_support.CompilerCtfeValue
-        (compiler-comptime-host-stack-value 1)]
-      [list-value : ctfe_support.CompilerCtfeValue
-        (compiler-comptime-host-stack-value 2)]
-      (match list-value
+      [index : i64 (- compiler-comptime-host-stack-len 2)]
+      [value : ctfe_support.CompilerCtfeValue (host-stack-take index)]
+      (match value
         [(LetBindingList items)
-          (match binding-value
-            [(LetBinding binding)
-              (let
-                [next : ast.AstLetBindingList items]
-                (ast.ast-let-binding-list-push (&mut next) binding)
-                (host-replace! 2 (LetBindingList next)))]
-            [_ tlci.tlci-host-callback-status-bad-request])]
-        [_ tlci.tlci-host-callback-status-bad-request]))))
+          (let
+            [top : i64 (- compiler-comptime-host-stack-len 1)]
+            [head : ctfe_support.CompilerCtfeValue (host-stack-take top)]
+            (match head
+              [(LetBinding binding)
+                (ast.ast-let-binding-list-push (&mut items) binding)
+                (host-stack-write! index (LetBindingList items))
+                (host-drop! 1)
+                tlci.tlci-host-callback-status-ok]
+              [_
+                (host-stack-write! top head)
+                (host-stack-write! index (LetBindingList items))
+                tlci.tlci-host-callback-status-bad-request]))]
+        [_
+          (host-stack-write! index value)
+          tlci.tlci-host-callback-status-bad-request]))))
 
 ;; expr-let: pop the body then the binding list and push the let node.
 (define-host-callback
@@ -3621,8 +3667,7 @@
   (with-host-stack
     2
     (let
-      [list-value : ctfe_support.CompilerCtfeValue
-        (compiler-comptime-host-stack-value 2)]
+      [list-value (host-stack-ref 2)]
       [body-node : i64 (host-stack-node 1)]
       (if (< body-node 0)
         tlci.tlci-host-callback-status-bad-request
@@ -3630,7 +3675,10 @@
           [(LetBindingList items)
             (host-replace-expr!
               2
-              (ast.ast-expr-let-with-pools (host-session-pools) items body-node))]
+              (ast.ast-expr-let-with-pools
+                (host-session-pools)
+                (ast.clone-ast-let-binding-list items)
+                body-node))]
           [_ tlci.tlci-host-callback-status-bad-request])))))
 
 ;; Compiled templates carry binder names as `<flag>:<name>\n` payload records.
@@ -3807,16 +3855,24 @@
                     (ast.ast-node-pool-context-expr-push
                       (host-session-pools)
                       (match arg-a
-                        [0 (ast.AstExpr.InArena head items)]
-                        [1 (ast.AstExpr.WithEscape head items)]
-                        [2 (ast.AstExpr.WithScratch items)]
+                        [0
+                          (ast.AstExpr.InArena
+                            head
+                            (ast.clone-ast-expr-list items))]
+                        [1
+                          (ast.AstExpr.WithEscape
+                            head
+                            (ast.clone-ast-expr-list items))]
+                        [2
+                          (ast.AstExpr.WithScratch
+                            (ast.clone-ast-expr-list items))]
                         [_
                           (ast.AstExpr.WithRegion
                             (host-payload-record-name-id
                               (& payload)
                               0
                               region-end)
-                            items)])))))]
+                            (ast.clone-ast-expr-list items))])))))]
             [(None) tlci.tlci-host-callback-status-bad-request]))))))
 
 ;; The binder form `form` with placeholder children: its binder names are
@@ -4058,7 +4114,10 @@
                   (ast.ast-node-pool-context-expr-push
                     (host-session-pools)
                     (ast.AstExpr.WithResource
-                      (box (ast.AstWithResource.WithResource bindings body)))))))]
+                      (box
+                        (ast.AstWithResource.WithResource
+                          bindings
+                          (ast.clone-ast-expr-list body))))))))]
           [(None) tlci.tlci-host-callback-status-bad-request])))))
 
 ;; expr-lambda1: pop a hygienic parameter name, its reflected type, and an
@@ -4068,10 +4127,8 @@
   (with-host-stack
     3
     (let
-      [type-value : ctfe_support.CompilerCtfeValue
-        (compiler-comptime-host-stack-value 2)]
-      [name-value : ctfe_support.CompilerCtfeValue
-        (compiler-comptime-host-stack-value 3)]
+      [type-value (host-stack-ref 2)]
+      [name-value (host-stack-ref 3)]
       [body-node : i64 (host-stack-node 1)]
       (match (host-value-name-id name-value)
         [(Some name-id)
@@ -4255,11 +4312,11 @@
     (if (host-bad-operand? arg-a)
       tlci.tlci-host-callback-status-bad-request
       (let
-        [value : ctfe_support.CompilerCtfeValue (host-operand-value arg-a)]
-        [node : i64 (host-value-node (& value))]
-        [pools : ast.AstNodePoolContext (host-value-pools (& value))]
+        [value (host-operand-ref arg-a)]
+        [node : i64 (host-value-node value)]
+        [pools : ast.AstNodePoolContext (host-value-pools value)]
         [captured : bool
-          (match (& value)
+          (match value
             [(CapturedExpr _ _ _) true]
             [_ false])]
         (if (< node 0)
@@ -4293,11 +4350,11 @@
     (if (host-bad-operand? arg-a)
       tlci.tlci-host-callback-status-bad-request
       (let
-        [value : ctfe_support.CompilerCtfeValue (host-operand-value arg-a)]
-        [node : i64 (host-value-node (& value))]
-        [pools : ast.AstNodePoolContext (host-value-pools (& value))]
+        [value (host-operand-ref arg-a)]
+        [node : i64 (host-value-node value)]
+        [pools : ast.AstNodePoolContext (host-value-pools value)]
         [captured : bool
-          (match (& value)
+          (match value
             [(CapturedExpr _ _ _) true]
             [_ false])]
         (if (< node 0)
@@ -4326,8 +4383,7 @@
   (with-host-stack
     1
     (let
-      [value : ctfe_support.CompilerCtfeValue
-        (compiler-comptime-host-stack-value 1)]
+      [value (host-stack-ref 1)]
       [node : i64 (host-value-node value)]
       [pools : ast.AstNodePoolContext (host-value-pools value)]
       [captured : bool
@@ -4475,8 +4531,7 @@
   (with-host-stack
     1
     (let
-      [value : ctfe_support.CompilerCtfeValue
-        (compiler-comptime-host-stack-value 1)]
+      [value (host-stack-ref 1)]
       (match value
         [(String _ _) tlci.tlci-host-callback-status-ok]
         [(Name text name-id)
@@ -4488,7 +4543,9 @@
                 (host-structural-session)
                 (& text)
                 name-id)))]
-        [_ (host-expr-string-value-step! value)]))))
+        [_
+          (host-expr-string-value-step!
+            (ctfe_support.ctfe-value-owned-copy value))]))))
 
 ;; The `comptime.expr-string?` guard, answering the same 1/0-as-data the
 ;; interpreted inspector answers for an Expr operand. Refs #5701.
@@ -4528,8 +4585,7 @@
     (if (host-bad-operand? arg-a)
       0
       (match (host-operand-expr arg-a)
-        [(Literal (Int value text))
-          (ast.ast-int-literal-value-or-payload value text)]
+        [(Literal (Int value text-id)) (ast.ast-lit-int-value value text-id)]
         [_ 0]))))
 
 ;; Local-slot twins of the operand-only ExprList callbacks: a destructured
@@ -4623,8 +4679,8 @@
   (host-data-callback
     session
     (match (host-local-expr arg-a)
-      [(Some (Literal (Int value text)))
-        (ast.ast-int-literal-value-or-payload value text)]
+      [(Some (Literal (Int value text-id)))
+        (ast.ast-lit-int-value value text-id)]
       [_ 0])))
 
 (define (compiler-comptime-host-callback-local-expr-var?
@@ -4756,11 +4812,11 @@
       2
       (let
         [selected : ctfe_support.CompilerCtfeValue
-          (compiler-comptime-host-array-element-shared-view
-            compiler-comptime-host-stack
-            (if (= arg-a 0)
-              (- compiler-comptime-host-stack-len 1)
-              (- compiler-comptime-host-stack-len 2)))]
+          (ctfe_support.ctfe-value-owned-copy
+            (host-stack-ref
+              (if (= arg-a 0)
+                1
+                2)))]
         (host-replace! 2 selected)))))
 
 ;; int->string: pop a comptime i64 and push its decimal spelling as a
@@ -4770,7 +4826,7 @@
   (compiler-comptime-host-callback-int->string (status))
   (with-host-stack
     1
-    (match (compiler-comptime-host-stack-value 1)
+    (match (host-stack-ref 1)
       [(I64 value)
         (host-replace!
           1
@@ -4823,9 +4879,11 @@
   [_arg-c : i64]) : i64
   (host-data-callback
     session
-    (match (host-local-string arg-a)
-      [(Some text _) (string.string-length text)]
-      [(None) -3])))
+    (if (host-bad-local? arg-a)
+      -3
+      (match (& (array-ref host-locals arg-a))
+        [(or (String text _) (Name text _)) (string.string-length text)]
+        [_ -3]))))
 
 (define (compiler-comptime-host-callback-local-string-ref
   [session : i64]
@@ -4834,12 +4892,14 @@
   [_arg-c : i64]) : i64
   (host-data-callback
     session
-    (match (host-local-string arg-a)
-      [(Some text _)
-        (if (or (< arg-b 0) (>= arg-b (string.string-length text)))
-          -3
-          (cast (string.string-ref text arg-b) : i64))]
-      [(None) -3])))
+    (if (host-bad-local? arg-a)
+      -3
+      (match (& (array-ref host-locals arg-a))
+        [(or (String text _) (Name text _))
+          (if (or (< arg-b 0) (>= arg-b (string.string-length text)))
+            -3
+            (cast (string.string-ref text arg-b) : i64))]
+        [_ -3]))))
 
 ;; The `[b, b+c)` byte range as the generated comptime String value
 ;; `ctfe-eval-comptime-string-slice-call` yields, with the same bounds
@@ -4851,17 +4911,19 @@
   [_arg-c : i64]) : i64
   (host-status-callback
     session
-    (match (host-local-string arg-a)
-      [(Some text _)
-        (if (or
-          (< arg-b 0)
-          (< _arg-c 0)
-          (> (+ arg-b _arg-c) (string.string-length text)))
-          tlci.tlci-host-callback-status-bad-request
-          (compiler-comptime-host-push!
-            (ctfe_support.ctfe-generated-string-value
-              (string.substring text arg-b _arg-c))))]
-      [(None) tlci.tlci-host-callback-status-bad-request])))
+    (if (host-bad-local? arg-a)
+      tlci.tlci-host-callback-status-bad-request
+      (match (& (array-ref host-locals arg-a))
+        [(or (String text _) (Name text _))
+          (if (or
+            (< arg-b 0)
+            (< _arg-c 0)
+            (> (+ arg-b _arg-c) (string.string-length text)))
+            tlci.tlci-host-callback-status-bad-request
+            (compiler-comptime-host-push!
+              (ctfe_support.ctfe-generated-string-value
+                (string.substring text arg-b _arg-c))))]
+        [_ tlci.tlci-host-callback-status-bad-request]))))
 
 ;; Build the same string literal as interpreted CTFE, projecting a Name's
 ;; spelling when the operand came from syntax inspection.
@@ -4871,7 +4933,7 @@
     1
     (match (ctfe_support.ctfe-value-string-literal-id
       (host-structural-session)
-      (& (compiler-comptime-host-stack-value 1)))
+      (host-stack-ref 1))
       [(Some string-id)
         (let
           [env : ctfe_support.CtfeEnv (host-ctfe-env)]
@@ -4901,7 +4963,7 @@
     session
     (with-host-stack
       4
-      (match (host-value-name-id (compiler-comptime-host-stack-value 4))
+      (match (host-value-name-id (host-stack-ref 4))
         [(Some name-id)
           (let
             [init-node : i64 (host-stack-node 3)]
@@ -4927,8 +4989,7 @@
   (with-host-stack
     3
     (let
-      [name-value : ctfe_support.CompilerCtfeValue
-        (compiler-comptime-host-stack-value 3)]
+      [name-value (host-stack-ref 3)]
       [body-node : i64 (host-stack-node 1)]
       [init-node : i64 (host-stack-node 2)]
       (match (host-value-name-id name-value)
@@ -5033,8 +5094,7 @@
     (with-host-stack
       1
       (let
-        [value-value : ctfe_support.CompilerCtfeValue
-          (compiler-comptime-host-stack-value 1)]
+        [value-value (host-stack-ref 1)]
         (if (and (> arg-a 0) (>= arg-b 0))
           (host-build-expr-set-var!
             (compiler-comptime-host-template-source-id
@@ -5043,12 +5103,16 @@
                   (string-from-bytes (int->ptr arg-a : (Ptr u8)) arg-b))
                 0
                 arg-b))
-            value-value
+            (ctfe_support.ctfe-value-owned-copy value-value)
             1)
           (with-host-stack
             2
-            (match (host-value-name-id (compiler-comptime-host-stack-value 2))
-              [(Some name-id) (host-build-expr-set-var! name-id value-value 2)]
+            (match (host-value-name-id (host-stack-ref 2))
+              [(Some name-id)
+                (host-build-expr-set-var!
+                  name-id
+                  (ctfe_support.ctfe-value-owned-copy value-value)
+                  2)]
               [(None) tlci.tlci-host-callback-status-bad-request])))))))
 
 ;; Quasiquote (`arg-a = 1`) retains a list of direct body forms. The public
@@ -5071,15 +5135,16 @@
           tlci.tlci-host-callback-status-bad-request
           (if (= arg-a 1)
             (let
-              [body-value : ctfe_support.CompilerCtfeValue
-                (compiler-comptime-host-stack-value 1)]
+              [body-value (host-stack-ref 1)]
               (match (host-value-expr-list body-value)
                 [(Some body)
                   (host-replace-expr!
                     2
                     (ast.ast-node-pool-context-expr-push
                       (host-session-pools)
-                      (ast.AstExpr.While cond-node body)))]
+                      (ast.AstExpr.While
+                        cond-node
+                        (ast.clone-ast-expr-list body))))]
                 [(None) tlci.tlci-host-callback-status-bad-request]))
             (let
               [body-node : i64 (host-stack-node 1)]
@@ -5110,8 +5175,7 @@
       (< compiler-comptime-host-stack-len 2))
       tlci.tlci-host-callback-status-bad-request
       (let
-        [type-value : ctfe_support.CompilerCtfeValue
-          (compiler-comptime-host-stack-value 1)]
+        [type-value (host-stack-ref 1)]
         [init-node : i64 (host-stack-node 2)]
         (if (< init-node 0)
           tlci.tlci-host-callback-status-bad-request
@@ -5119,7 +5183,7 @@
             [env : ctfe_support.CtfeEnv
               (ctfe_support.ctfe-env-empty-with-pools (host-session-pools))]
             (match (ctfe_support.ctfe-pattern-binding-type-value
-              type-value
+              (ctfe_support.ctfe-value-owned-copy type-value)
               (& (Literal (Unit)))
               env
               host-session-fuel)
@@ -5210,9 +5274,8 @@
         [missing-node : i64 (host-stack-node 2)]
         (if (or (< else-not-final-node 0) (< missing-node 0))
           tlci.tlci-host-callback-status-bad-request
-          (match (host-value-expr-clause-list
-            (& (array-ref compiler-comptime-host-operands arg-a)))
-            [(Some items)
+          (match (host-operand-ref arg-a)
+            [(or (ExprClauseList items) (CapturedExprClauseList items _))
               (let
                 [pools : ast.AstNodePoolContext
                   (host-value-pools
@@ -5230,14 +5293,16 @@
                 (host-fold-push!
                   (& (array-ref compiler-comptime-host-operands arg-a))
                   fold.node))]
-            [(None) tlci.tlci-host-callback-status-bad-request]))))))
+            [_ tlci.tlci-host-callback-status-bad-request]))))))
 
 (define-host-callback
   (compiler-comptime-host-callback-commit-result (status))
   (if (host-or host-result-ready (< compiler-comptime-host-stack-len 1))
     tlci.tlci-host-callback-status-bad-request
     (begin
-      (set! (array-ref host-result 0) (compiler-comptime-host-stack-value 1))
+      (set!
+        (array-ref host-result 0)
+        (ctfe_support.ctfe-value-owned-copy (host-stack-ref 1)))
       (host-drop! 1)
       (set! host-result-ready true)
       tlci.tlci-host-callback-status-ok)))

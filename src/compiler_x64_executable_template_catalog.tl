@@ -16,9 +16,8 @@
 ;; text avoids a process-wide decode and arena just to inspect a few fields.
 (include-str compiler-x64-template-catalog-text "compiler_x64_executable_template_catalog.tsv")
 
-(define (compiler-x64-template-catalog-data-shared-view) : String
-  (unsafe
-    (ptr-read (ptr-addr-of compiler-x64-template-catalog-text))))
+(defmacro (ct) : Expr
+  `(& compiler-x64-template-catalog-text))
 
 (define (compiler-x64-template-id-index
   [id : x64.CompilerX64ExecutableTemplateId]) : i64
@@ -144,20 +143,19 @@
 (define (compiler-x64-template-registry-gate
   [id : x64.CompilerX64ExecutableTemplateId]) : CompilerX64ExecutableTemplateGate
   (let
-    [data : String (compiler-x64-template-catalog-data-shared-view)]
     [row-start : i64
       (compiler-x64-template-catalog-row-start
-        (& data)
+        (ct)
         (compiler-x64-template-id-index id))]
-    [row-end : i64 (compiler-x64-template-catalog-row-end (& data) row-start)]
+    [row-end : i64 (compiler-x64-template-catalog-row-end (ct) row-start)]
     [target : String
-      (compiler-x64-template-catalog-field (& data) row-start row-end 3)]
+      (compiler-x64-template-catalog-field (ct) row-start row-end 3)]
     [render-kind : String
-      (compiler-x64-template-catalog-field (& data) row-start row-end 6)]
+      (compiler-x64-template-catalog-field (ct) row-start row-end 6)]
     [expected-rendered-size : String
-      (compiler-x64-template-catalog-field (& data) row-start row-end 14)]
+      (compiler-x64-template-catalog-field (ct) row-start row-end 14)]
     [expected-rendered-hash : String
-      (compiler-x64-template-catalog-field (& data) row-start row-end 15)]
+      (compiler-x64-template-catalog-field (ct) row-start row-end 15)]
     (CompilerX64ExecutableTemplateGate
       id
       (compiler-x64-template-target-from-catalog (& target))

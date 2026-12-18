@@ -83,6 +83,7 @@
     [(= alu mir_obj.mir-alu-and) (str_cat.str-cat "and" (suffix width))]
     [(= alu mir_obj.mir-alu-or) (str_cat.str-cat "or" (suffix width))]
     [(= alu mir_obj.mir-alu-adc) "adcq"]
+    [(= alu mir_obj.mir-alu-imul) (imul-name width)]
     [else (str_cat.str-cat "xor" (suffix width))]))
 
 (define (imul-name [width : i64]) : String
@@ -204,7 +205,17 @@
       [(= opcode mir_obj.mir-op-lea-sym)
         (line2 "leaq" (string.copy (& rip)) (reg-name dst 8))]
       [(= opcode mir_obj.mir-op-lea-idx)
-        (line2 "leaq" (mem-text src1 src2 scale imm) (reg-name dst 8))]
+        (let
+          [w : i64
+            (if (= width 4)
+              4
+              8)]
+          (line2
+            (if (= w 4)
+              "leal"
+              "leaq")
+            (mem-text src1 src2 scale imm)
+            (reg-name dst w)))]
       [(= opcode mir_obj.mir-op-alu-rr)
         (line2 (alu-name cc width) (reg-name src1 width) (reg-name dst width))]
       [(= opcode mir_obj.mir-op-alu-ri)
@@ -346,6 +357,36 @@
           (if (= (string.string-length (& target)) 0)
             ""
             (str_cat.str-cat "jmp *" target)))]
+      [(= opcode mir_obj.mir-op-call-r)
+        (let
+          [target : String (reg-name src1 8)]
+          (if (= (string.string-length (& target)) 0)
+            ""
+            (str_cat.str-cat "call *" target)))]
+      [(= opcode mir_obj.mir-op-call-m)
+        (let
+          [mem : String (mem-text src1 src2 scale imm)]
+          (if (= (string.string-length (& mem)) 0)
+            ""
+            (str_cat.str-cat "call *" mem)))]
+      [(= opcode mir_obj.mir-op-sys)
+        (cond
+          [(= cc 0) "syscall"]
+          [(= cc 1) "cpuid"]
+          [(= cc 2) "xgetbv"]
+          [else ""])]
+      [(= opcode mir_obj.mir-op-rep-stosq) "rep stosq"]
+      [(= opcode mir_obj.mir-op-atomic)
+        (if (and (or (= width 4) (= width 8)) (<= cc 3))
+          (let
+            [op-name : String
+              (cond
+                [(= cc 0) (str_cat.str-cat "xchg" (suffix width))]
+                [(= cc 1) (str_cat.str-cat "lock add" (suffix width))]
+                [(= cc 2) (str_cat.str-cat "lock xadd" (suffix width))]
+                [else (str_cat.str-cat "lock cmpxchg" (suffix width))])]
+            (line2 op-name (reg-name dst width) (mem-text src1 src2 scale imm)))
+          "")]
       [(= opcode mir_obj.mir-op-load-sym-idx)
         (let
           [idx : String (reg-name src2 8)]
@@ -486,15 +527,17 @@
           [before : i64 accepted]
           [cc-count : i64
             (cond
+              [(= opcode mir_obj.mir-op-alu-rm) 7]
               [(or
                   (= opcode mir_obj.mir-op-alu-rr)
                   (= opcode mir_obj.mir-op-alu-ri)
-                  (= opcode mir_obj.mir-op-alu-rm)
                   (= opcode mir_obj.mir-op-alu-rm-sym)
                   (= opcode mir_obj.mir-op-alu-mi)
                   (= opcode mir_obj.mir-op-alu-mr))
                 6]
               [(= opcode mir_obj.mir-op-muldiv) 5]
+              [(= opcode mir_obj.mir-op-sys) 3]
+              [(= opcode mir_obj.mir-op-atomic) 4]
               [(or
                   (= opcode mir_obj.mir-op-shift-imm)
                   (= opcode mir_obj.mir-op-shift-cl))
@@ -676,3 +719,134 @@
   (test.assert-false (direct-valid? (bt-ins 7 255 256)) "bt imm8 rejects 256")
   (test.assert-false (direct-valid? (bt-ins 16 0 0)) "bt rejects mask 16")
   (test.assert-false (direct-valid? (bt-ins 7 16 0)) "bt rejects count 16"))
+
+(test
+  x64-mir-indirect-call-and-sys-encodings
+  (let
+    [no-reg (cast mir_obj.mir-no-reg : u8)]
+    (bt-bytes-ok
+      (mir_obj.MirInstr (cast mir_obj.mir-op-call-r : u8) 0 0 0 0 0 0 0 0)
+      (& (array 0xff 0xd0 0 0 0 0 0 0))
+      2
+      "call *%rax")
+    (bt-bytes-ok
+      (mir_obj.MirInstr (cast mir_obj.mir-op-call-r : u8) 0 0 0 11 0 0 0 0)
+      (& (array 0x41 0xff 0xd3 0 0 0 0 0))
+      3
+      "call *%r11")
+    (bt-bytes-ok
+      (mir_obj.MirInstr (cast mir_obj.mir-op-call-m : u8) 8 0 0 11 no-reg 0 0 0)
+      (& (array 0x41 0xff 0x13 0 0 0 0 0))
+      3
+      "call *(%r11)")
+    (bt-bytes-ok
+      (mir_obj.MirInstr (cast mir_obj.mir-op-call-m : u8) 8 0 0 5 no-reg 0 0 8)
+      (& (array 0xff 0x55 0x08 0 0 0 0 0))
+      3
+      "call *8(%rbp)")
+    (bt-bytes-ok
+      (mir_obj.MirInstr (cast mir_obj.mir-op-sys : u8) 0 0 0 0 0 0 0 0)
+      (& (array 0x0f 0x05 0 0 0 0 0 0))
+      2
+      "syscall")
+    (bt-bytes-ok
+      (mir_obj.MirInstr (cast mir_obj.mir-op-sys : u8) 0 1 0 0 0 0 0 0)
+      (& (array 0x0f 0xa2 0 0 0 0 0 0))
+      2
+      "cpuid")
+    (bt-bytes-ok
+      (mir_obj.MirInstr (cast mir_obj.mir-op-sys : u8) 0 2 0 0 0 0 0 0)
+      (& (array 0x0f 0x01 0xd0 0 0 0 0 0))
+      3
+      "xgetbv")
+    (test.assert-false
+      (direct-valid?
+        (mir_obj.MirInstr (cast mir_obj.mir-op-call-r : u8) 0 0 0 16 0 0 0 0))
+      "call-r rejects reg 16")
+    (test.assert-false
+      (direct-valid?
+        (mir_obj.MirInstr (cast mir_obj.mir-op-sys : u8) 0 3 0 0 0 0 0 0))
+      "sys rejects unknown cc 3")))
+
+(test
+  x64-mir-rep-stosq-and-atomic-encodings
+  (let
+    [no-reg (cast mir_obj.mir-no-reg : u8)]
+    [at (cast mir_obj.mir-op-atomic : u8)]
+    (bt-bytes-ok
+      (mir_obj.MirInstr (cast mir_obj.mir-op-rep-stosq : u8) 0 0 0 0 0 0 0 0)
+      (& (array 0xf3 0x48 0xab 0 0 0 0 0))
+      3
+      "rep stosq")
+    ;; cc 0: xchg (implicit lock)
+    (bt-bytes-ok
+      (mir_obj.MirInstr at 4 0 6 7 no-reg 0 0 0)
+      (& (array 0x87 0x37 0 0 0 0 0 0))
+      2
+      "xchgl %esi, (%rdi)")
+    (bt-bytes-ok
+      (mir_obj.MirInstr at 8 0 6 7 no-reg 0 0 0)
+      (& (array 0x48 0x87 0x37 0 0 0 0 0))
+      3
+      "xchgq %rsi, (%rdi)")
+    (bt-bytes-ok
+      (mir_obj.MirInstr at 8 0 8 9 no-reg 0 0 16)
+      (& (array 0x4d 0x87 0x41 0x10 0 0 0 0))
+      4
+      "xchgq %r8, 16(%r9)")
+    ;; cc 1: lock add
+    (bt-bytes-ok
+      (mir_obj.MirInstr at 4 1 6 7 no-reg 0 0 0)
+      (& (array 0xf0 0x01 0x37 0 0 0 0 0))
+      3
+      "lock addl %esi, (%rdi)")
+    (bt-bytes-ok
+      (mir_obj.MirInstr at 8 1 6 7 no-reg 0 0 0)
+      (& (array 0xf0 0x48 0x01 0x37 0 0 0 0))
+      4
+      "lock addq %rsi, (%rdi)")
+    (bt-bytes-ok
+      (mir_obj.MirInstr at 4 1 10 12 no-reg 0 0 8)
+      (& (array 0xf0 0x45 0x01 0x54 0x24 0x08 0 0))
+      6
+      "lock addl %r10d, 8(%r12)")
+    ;; cc 2: lock xadd
+    (bt-bytes-ok
+      (mir_obj.MirInstr at 4 2 0 7 no-reg 0 0 0)
+      (& (array 0xf0 0x0f 0xc1 0x07 0 0 0 0))
+      4
+      "lock xaddl %eax, (%rdi)")
+    (bt-bytes-ok
+      (mir_obj.MirInstr at 8 2 0 1 no-reg 0 0 0)
+      (& (array 0xf0 0x48 0x0f 0xc1 0x01 0 0 0))
+      5
+      "lock xaddq %rax, (%rcx)")
+    ;; cc 3: lock cmpxchg
+    (bt-bytes-ok
+      (mir_obj.MirInstr at 4 3 2 7 no-reg 0 0 0)
+      (& (array 0xf0 0x0f 0xb1 0x17 0 0 0 0))
+      4
+      "lock cmpxchgl %edx, (%rdi)")
+    (bt-bytes-ok
+      (mir_obj.MirInstr at 8 3 8 1 no-reg 0 0 0)
+      (& (array 0xf0 0x4c 0x0f 0xb1 0x01 0 0 0))
+      5
+      "lock cmpxchgq %r8, (%rcx)")
+    (bt-bytes-ok
+      (mir_obj.MirInstr at 8 3 15 13 no-reg 0 0 0)
+      (& (array 0xf0 0x4d 0x0f 0xb1 0x7d 0x00 0 0))
+      6
+      "lock cmpxchgq %r15, 0(%r13)")
+    ;; Reject invalid width / cc / register
+    (test.assert-false
+      (direct-valid? (mir_obj.MirInstr at 1 0 0 7 no-reg 0 0 0))
+      "atomic rejects width 1")
+    (test.assert-false
+      (direct-valid? (mir_obj.MirInstr at 2 0 0 7 no-reg 0 0 0))
+      "atomic rejects width 2")
+    (test.assert-false
+      (direct-valid? (mir_obj.MirInstr at 8 4 0 7 no-reg 0 0 0))
+      "atomic rejects cc 4")
+    (test.assert-false
+      (direct-valid? (mir_obj.MirInstr at 8 0 16 7 no-reg 0 0 0))
+      "atomic rejects dst 16")))

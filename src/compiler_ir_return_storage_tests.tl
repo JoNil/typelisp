@@ -991,3 +991,44 @@
       1)
     -1
     "select mixing inline and Word global cells is rejected"))
+
+(define (conflict-clone-preserved?) : bool
+  (let
+    [externs : ir.CompilerIrExternSeq
+      (ir.compiler-ir-extern-seq2 (foreign-callee) (foreign-value-callee false))]
+    [single : ir.CompilerIrExternSeq
+      (ir.compiler-ir-extern-seq1 (foreign-callee))]
+    [functions : ir.CompilerIrFunctionSeq (ir.compiler-ir-function-seq-empty)]
+    [pools : ast.AstNodePoolContext (ast.ast-node-pool-reader-context-current)]
+    [bases : i64 (ast.ast-node-pool-context-type-segment-bases pools)]
+    [type-count : i64 (ir.compiler-ir-type-pool-count pools)]
+    [canonical : ir.CompilerIrReturnStorageIndex
+      (ir.compiler-ir-return-storage-index-claims
+        bases
+        type-count
+        (& functions)
+        (& externs))]
+    [name : i64 (array-ref canonical.declarations 0).name]
+    [cloned : ir.CompilerIrReturnStorageIndex
+      (ir.clone-compiler-ir-return-storage-index (& canonical))]
+    [claims : ir.CompilerIrReturnStorageIndex
+      (ir.compiler-ir-return-storage-index-claims
+        bases
+        type-count
+        (& functions)
+        (& single))]
+    [reconciled : ir.CompilerIrReturnStorageIndex
+      (ir.compiler-ir-return-storage-index-reconcile bases claims (& cloned))]
+    (and
+      (= (ir.ir-lane-find (& cloned.names) name) -1)
+      (> (string.string-length cloned.problem) 0)
+      (string.eq cloned.problem canonical.problem)
+      (match (& (array-ref reconciled.declarations 0).storage)
+        [(ir.CompilerIrReturnStorage.None) true]
+        [_ false]))))
+
+(test
+  return-storage-clone-preserves-conflict
+  (test.assert-true
+    (conflict-clone-preserved?)
+    "cloning preserves conflict sentinels and grants no permission"))

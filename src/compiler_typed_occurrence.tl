@@ -1436,12 +1436,20 @@
   ;; Reached only from `typed-occurrence-add!`, after its entry charge bound
   ;; the lease, so the interner read below is the validated one.
   (match literal
-    [(ast.AstLiteral.Int _ text)
-      (typed-charge-bound! store lease (string.string-length text))
-      (TypedResult.Ok unit)]
-    [(ast.AstLiteral.Float text)
-      (typed-charge-bound! store lease (string.string-length text))
-      (TypedResult.Ok unit)]
+    [(or (ast.AstLiteral.Int _ text-id) (ast.AstLiteral.Float text-id))
+      (if (< text-id 0)
+        (match literal
+          [(ast.AstLiteral.Int _ _) (TypedResult.Ok unit)]
+          [_ (TypedResult.Err TypedError.Unknown)])
+        (if (< text-id (ci.intern-compat-state-pool-len lease.intern-state))
+          (begin
+            (typed-charge-bound!
+              store
+              lease
+              (string.string-length
+                (ci.intern-compat-state-str lease.intern-state text-id)))
+            (TypedResult.Ok unit))
+          (TypedResult.Err TypedError.Unknown)))]
     [(ast.AstLiteral.String id)
       (if (or
         (and

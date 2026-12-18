@@ -11,6 +11,10 @@
 (import stdlib.hashmap)
 (import (hashmap.hashmap i64 i64) as normalize_transfer_map)
 
+(defmacro (normalize-uninit [T : type] [n : Expr]) : Expr
+  `(unsafe
+    (__tl_make-array-uninit ,T ,n)))
+
 (defstruct OwnershipNormalizeLimits
   (records i64)
   (depth i64)
@@ -538,7 +542,7 @@
               (< key (array-length w.state.products))
               (> (array-length (array-ref w.state.products key).fields) 0)))]
         [fields : (__tl_dyn-array own.OwnershipTypeId)
-          (__tl_make-array
+          (normalize-uninit
             own.OwnershipTypeId
             (cond
               [(>= contents 0) 1]
@@ -1598,26 +1602,16 @@
   (match (& node.operation)
     [(typed.TypedOperation.Literal literal)
       (match literal
-        [(ast.AstLiteral.Int value text)
-          (try
-            (normalize-charge!
-              state
-              0
-              (string.string-length text)
-              (string.string-length text)))
-          (Ok
-            (NormalizeOperation.Literal
-              (ast.AstLiteral.Int value (string.copy text))))]
-        [(ast.AstLiteral.Float text)
-          (try
-            (normalize-charge!
-              state
-              0
-              (string.string-length text)
-              (string.string-length text)))
-          (Ok
-            (NormalizeOperation.Literal
-              (ast.AstLiteral.Float (string.copy text))))]
+        [(ast.AstLiteral.Int value text-id)
+          (let
+            [n : i64 (string.string-length (& (ast.ast-lit-text text-id)))]
+            (try (normalize-charge! state 0 n n))
+            (Ok (NormalizeOperation.Literal (ast.AstLiteral.Int value text-id))))]
+        [(ast.AstLiteral.Float text-id)
+          (let
+            [n : i64 (string.string-length (& (ast.ast-lit-text text-id)))]
+            (try (normalize-charge! state 0 n n))
+            (Ok (NormalizeOperation.Literal (ast.AstLiteral.Float text-id))))]
         [(ast.AstLiteral.Bool value)
           (Ok (NormalizeOperation.Literal (ast.AstLiteral.Bool value)))]
         [(ast.AstLiteral.Char value)
@@ -6531,8 +6525,8 @@
         [(typed.TypedCountResult.Err error)
           (return (Err (normalize-err-typed error)))])]
     [index : i64 0]
-    (set! w.state.place-memo-ids (__tl_make-array typed.TypedHandle count))
-    (set! w.state.place-memo-steps (__tl_make-array NormalizePlaceStep count))
+    (set! w.state.place-memo-ids (normalize-uninit typed.TypedHandle count))
+    (set! w.state.place-memo-steps (normalize-uninit NormalizePlaceStep count))
     (while (< index count)
       (let
         [id : typed.TypedPlaceId
@@ -9504,7 +9498,7 @@
     ;; One operand per child: every one is evaluated unless one diverges
     ;; (and then they are not used).
     [child-count : i64 node.child-count]
-    [operands : (__tl_dyn-array i64) (__tl_make-array i64 child-count)]
+    [operands : (__tl_dyn-array i64) (normalize-uninit i64 child-count)]
     [index : i64 0]
     [mark : i64 w.state.reserved-count]
     [owner-mark : i64 w.state.owner-places.len]
@@ -16071,10 +16065,10 @@
   [outlives? : bool]) : NormalizeUnit
   (let
     [starts : (__tl_dyn-array i64) (__tl_make-array i64 (+ count 1))]
-    [fill : (__tl_dyn-array i64) (__tl_make-array i64 (+ count 1))]
-    [targets : (__tl_dyn-array i64) (__tl_make-array i64 edges.from.len)]
-    [queue : (__tl_dyn-array i64) (__tl_make-array i64 (+ count 1))]
-    [queued : (__tl_dyn-array bool) (__tl_make-array bool (+ count 1))]
+    [fill : (__tl_dyn-array i64) (normalize-uninit i64 (+ count 1))]
+    [targets : (__tl_dyn-array i64) (normalize-uninit i64 edges.from.len)]
+    [queue : (__tl_dyn-array i64) (normalize-uninit i64 (+ count 1))]
+    [queued : (__tl_dyn-array bool) (normalize-uninit bool (+ count 1))]
     [head : i64 0]
     [pending : i64 count]
     [index : i64 0]

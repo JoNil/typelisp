@@ -14,7 +14,7 @@
 (import stdlib.test)
 (import stdlib.text_buf)
 
-;; The direct leaf goes to the object. EntryArgc falls back to text and
+;; The direct leaf goes to the object. A float bitcast falls back to text and
 ;; materializes a stack home. Forwarding its return leaves the store dead.
 (test
   backend-frame-stores-mixed-mir-sink
@@ -35,7 +35,7 @@ entry:
       (irt.func
         "function @count() -> i64 vars 1 {
 entry:
-  %0 = entry_argc
+  %0 = bitcast float-bits:4607182418800017408 : f64 to i64
   return %0
 }"))
     ;; Entry validation requires the parser's builtin ID for main.
@@ -83,11 +83,8 @@ entry:
             (string.contains (& u.legacy-asm) "_tl_count:")
             (string.contains
               (& u.legacy-asm)
-              "movq .L_tl_argc(%rip), %r11\n    movq %r11, %rax\n    ret\n    .size _tl_count")
-            (not
-              (string.contains
-                (& u.legacy-asm)
-                "movq .L_tl_argc(%rip), %r11\n    movq %r11, -8(%rsp)")))
+              "movq %xmm2, %r8\n    movq %r8, %rax\n    ret\n    .size _tl_count")
+            (not (string.contains (& u.legacy-asm) "movq %r8, -8(%rsp)")))
           "the mixed sink resolves the fallback's dead stack home")]
       [(Err _) (test.assert-true false "mixed MIR emission failed")])))
 
