@@ -80328,23 +80328,20 @@
     [prelude : load.ResultCompilerLoadWithPaths
       (if (or (not request.executable) inline-runtime)
         (load.compiler-load-core-macro-prelude-with-roots-cfg-with-pools
-          (owned_view.compiler-owned-reference-shared-view
-            (& context.load-state))
+          (& context.load-state)
           (sym_i64_env.sym-i64-empty)
           (& context.stdlib-roots)
           (lower-clone-sym-i64-env (& context.cfgs))
           (lower-clone-ast-node-pool-context (& context.pools)))
         (load.compiler-load-executable-prelude
-          (owned_view.compiler-owned-reference-shared-view
-            (& context.load-state))
-          (svec.clone-vec (& context.stdlib-roots))
+          (& context.load-state)
+          (& context.stdlib-roots)
           (lower-clone-sym-i64-env (& context.cfgs))
           (lower-clone-ast-node-pool-context (& context.pools))))]
     (match prelude
       [(Ok prelude-decls prelude-paths prelude-modules prelude-seen)
         (match (load.compiler-load-source-with-paths-and-roots-expect-cfg-with-pools
-          (owned_view.compiler-owned-reference-shared-view
-            (& context.load-state))
+          (& context.load-state)
           path
           src
           prelude-seen

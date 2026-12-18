@@ -54,12 +54,12 @@
         "os-linux"))))
 
 (define (prelude-surface-load-cold
-  [load-state : load.CompilerLoadSessionState]
+  [load-state : (& load.CompilerLoadSessionState)]
   [roots : surface_svec.Vec]
   [cfgs : cfg_env.SymI64Env]
   [pools : ast.AstNodePoolContext]) : load.ResultCompilerLoadWithPaths
   (match (load.compiler-load-stdlib-prelude-file-with-roots-cfg-with-pools
-    (load.compiler-load-session-state-shared-view (& load-state))
+    load-state
     (& load.compiler-load-runtime-prelude-path)
     (cfg_env.sym-i64-empty)
     (& roots)
@@ -67,7 +67,7 @@
     pools)
     [(Ok runtime-decls runtime-paths runtime-modules runtime-seen)
       (match (load.compiler-load-core-macro-prelude-with-roots-cfg-with-pools
-        (load.compiler-load-session-state-shared-view (& load-state))
+        load-state
         runtime-seen
         (& roots)
         cfgs
@@ -357,7 +357,7 @@
       (load.compiler-load-session-state-new)]
     (surface_svec.push-ref! (&mut roots) root)
     (match (prelude-surface-load-cold
-      (load.compiler-load-session-state-shared-view (& load-state))
+      (& load-state)
       (owned_view.compiler-owned-shared-view roots)
       (prelude-surface-target-cfgs windows-target)
       pools)

@@ -2962,9 +2962,10 @@
     [state-b : load.CompilerLoadSessionState
       (load.compiler-load-session-state-new)]
     [_enable-baseline : unit
-      (load_tests.compiler-load-session-state-cache-enable! baseline-state)]
+      (load_tests.compiler-load-session-state-cache-enable!
+        (&mut baseline-state))]
     [_enable-a : unit
-      (load_tests.compiler-load-session-state-cache-enable! state-a)]
+      (load_tests.compiler-load-session-state-cache-enable! (&mut state-a))]
     [_seed-b : unit (set! (array-ref state-b.program-cache-hit-count 0) 17)]
     [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
     [_fixtures : unit
@@ -3110,7 +3111,7 @@
     [peer-index-arena : i64
       (tc_core.tc-module-decl-index-arena-for-state macro-b)]
     [_enable-a : unit
-      (load_tests.compiler-load-session-state-cache-enable! state-a)]
+      (load_tests.compiler-load-session-state-cache-enable! (&mut state-a))]
     [_seed-b : unit
       (begin
         (set! (array-ref state-b.program-cache-hit-count 0) 23)
@@ -3132,7 +3133,7 @@
     [_select-b : unit (load.compiler-load-session-state-use! state-b)]
     [result : tc_core.ResultCompilerTypecheck
       (match (load.compiler-load-source-with-paths-and-roots-expect-cfg-with-pools
-        (tc_core.tc-global-shared-view state-a)
+        (& (tc_core.tc-global-shared-view state-a))
         (& entry)
         (& source)
         (sym_i64_env.sym-i64-empty)
@@ -3325,7 +3326,7 @@
     [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
     [result : tc_core.ResultCompilerTypecheck
       (match (load.compiler-load-file-with-paths-and-roots-cfg-with-pools
-        (load.compiler-load-session-state-shared-view (& load-state))
+        (& load-state)
         entry
         (sym_i64_env.sym-i64-empty)
         (& roots)

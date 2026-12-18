@@ -1223,7 +1223,7 @@
               [source : String (doc-expanded-example-source (& scan.forms))]
               [loaded : compiler_load.ResultCompilerLoadWithPaths
                 (compiler_load.compiler-load-source-with-paths-and-roots-expect-cfg-with-pools
-                  (compiler_load.compiler-load-serial-test-session-state)
+                  load-state
                   (& path)
                   (& source)
                   (sym_i64_env.sym-i64-empty)

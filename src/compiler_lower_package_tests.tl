@@ -899,8 +899,8 @@
                 (ast.ast-node-pool-context-capture-active)]
               [prelude : load.ResultCompilerLoadWithPaths
                 (load.compiler-load-executable-prelude
-                  (load.compiler-load-serial-test-session-state)
-                  (svec.clone-vec (& stdlib-roots))
+                  (& (load.compiler-load-serial-test-session-state))
+                  (& stdlib-roots)
                   cfgs
                   pools)]
               (match prelude
