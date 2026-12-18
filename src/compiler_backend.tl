@@ -26343,6 +26343,8 @@
                                       (not target-policy.shared-object)
                                       (be_state.compiler-backend-state-closed-executable?
                                         program-index.backend-state)
+                                      (be_state.compiler-backend-state-absolute-switch-ok?
+                                        program-index.backend-state)
                                       (not
                                         (be_state.compiler-backend-state-function-sections?
                                           program-index.backend-state

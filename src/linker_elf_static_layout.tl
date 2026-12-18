@@ -426,6 +426,9 @@
 ;; Input order, except that the sections named after a C identifier follow
 ;; the first of their name, as GNU ld's output sections do, so
 ;; `__start_<name>` and `__stop_<name>` bound one run (`provide-section-bounds!`).
+;; Executable `.text.cold` sections are deferred behind warm `.text` so every
+;; code-offset caller (`place-text!`, `place-class!`, `plan!`, `unwind`, `sframe`)
+;; computes identical code addresses.
 (define (place-sections!
   [g : (&mut graph.Graph)]
   [class : i64]
@@ -434,21 +437,36 @@
   (let
     [cursor : i64 start]
     [grouped : (__tl_dyn-array bool) (__tl_make-array bool g.sections.len)]
+    [defer-cold? : bool (= class input.code)]
+    [has-cold? : bool false]
     (for [i (iterator.range 0 g.sections.len)]
       (when
         (and (placeable? g class placed i) (not (array-ref grouped i)))
-        (set! cursor (try (place! g i cursor)))
-        (when
-          (c-identifier? (& (array-ref g.sections.slots i).name))
-          (for [j (iterator.range (+ i 1) g.sections.len)]
+        (if (and
+          defer-cold?
+          (string.eq (& (array-ref g.sections.slots i).name) ".text.cold"))
+          (set! has-cold? true)
+          (begin
+            (set! cursor (try (place! g i cursor)))
             (when
-              (and
-                (placeable? g class placed j)
-                (string.eq
-                  (& (array-ref g.sections.slots j).name)
-                  (& (array-ref g.sections.slots i).name)))
-              (set! (array-ref grouped j) true)
-              (set! cursor (try (place! g j cursor))))))))
+              (c-identifier? (& (array-ref g.sections.slots i).name))
+              (for [j (iterator.range (+ i 1) g.sections.len)]
+                (when
+                  (and
+                    (placeable? g class placed j)
+                    (string.eq
+                      (& (array-ref g.sections.slots j).name)
+                      (& (array-ref g.sections.slots i).name)))
+                  (set! (array-ref grouped j) true)
+                  (set! cursor (try (place! g j cursor))))))))))
+    (when
+      has-cold?
+      (for [i (iterator.range 0 g.sections.len)]
+        (when
+          (and
+            (placeable? g class placed i)
+            (string.eq (& (array-ref g.sections.slots i).name) ".text.cold"))
+          (set! cursor (try (place! g i cursor))))))
     (Ok cursor)))
 
 ;; Text in a dynamic image starts with the `.init` run, then the `.fini` run,
@@ -486,24 +504,7 @@
               (set! first false)
               (set! cursor end))
             (set! (array-ref placed i) true)))))
-    ;; Defer `.text.cold` behind warm `.text` so cold code never interleaves.
-    (let
-      [cold : (__tl_dyn-array bool) (__tl_make-array bool g.sections.len)]
-      [has-cold? : bool false]
-      (for [i (iterator.range 0 g.sections.len)]
-        (when
-          (and
-            (placeable? g input.code (& placed) i)
-            (string.eq (& (array-ref g.sections.slots i).name) ".text.cold"))
-          (set! (array-ref cold i) true)
-          (set! (array-ref placed i) true)
-          (set! has-cold? true)))
-      (set! cursor (try (place-sections! g input.code (& placed) cursor)))
-      (when
-        has-cold?
-        (for [i (iterator.range 0 g.sections.len)]
-          (when (array-ref cold i) (set! cursor (try (place! g i cursor))))))
-      (Ok cursor))))
+    (place-sections! g input.code (& placed) cursor)))
 
 (define (place-class! [g : (&mut graph.Graph)] [class : i64] [start : i64]) : Placement
   (place-sections! g class (& (__tl_make-array bool 0)) start))
@@ -860,3 +861,52 @@
           (array-ref g.symbols.slots stop).value
           8
           "__stop_mysec past mysec")))))
+
+;; `.text.cold` is deferred behind all warm `.text` sections identically by
+;; `place-sections!`, `place-class!`, and `place-text!`.
+(cfg
+  test
+  (test
+    text-cold-deferred-identically
+    (let
+      [g : graph.Graph (graph.new)]
+      [w0 : i64 (bounds-section! (&mut g) ".text" input.code)]
+      [c0 : i64 (bounds-section! (&mut g) ".text.cold" input.code)]
+      [w1 : i64 (bounds-section! (&mut g) ".text" input.code)]
+      [c1 : i64 (bounds-section! (&mut g) ".text.cold" input.code)]
+      (for [idx (iterator.range 0 4)]
+        (graph.root! (&mut g) idx (gc.Entry)))
+      (match (graph.mark! (&mut g))
+        [(Ok) unit]
+        [(Err why) (test.assert-owned-string-eq why "" "mark")])
+      (match (place-class! (&mut g) input.code 0)
+        [(Ok end) (test.assert-i64-eq end 32 "place-class! total")]
+        [(Err why) (test.assert-owned-string-eq why "" "place-class!")])
+      (let
+        [cls-w0 : i64 (array-ref g.sections.slots w0).offset]
+        [cls-w1 : i64 (array-ref g.sections.slots w1).offset]
+        [cls-c0 : i64 (array-ref g.sections.slots c0).offset]
+        [cls-c1 : i64 (array-ref g.sections.slots c1).offset]
+        (test.assert-i64-eq cls-w0 0 "warm 0 first")
+        (test.assert-i64-eq cls-w1 8 "warm 1 second")
+        (test.assert-i64-eq cls-c0 16 "cold 0 third")
+        (test.assert-i64-eq cls-c1 24 "cold 1 fourth")
+        (match (place-text! (&mut g) 0)
+          [(Ok end) (test.assert-i64-eq end 32 "place-text! total")]
+          [(Err why) (test.assert-owned-string-eq why "" "place-text!")])
+        (test.assert-i64-eq
+          (array-ref g.sections.slots w0).offset
+          cls-w0
+          "place-text! matches place-class! w0")
+        (test.assert-i64-eq
+          (array-ref g.sections.slots w1).offset
+          cls-w1
+          "place-text! matches place-class! w1")
+        (test.assert-i64-eq
+          (array-ref g.sections.slots c0).offset
+          cls-c0
+          "place-text! matches place-class! c0")
+        (test.assert-i64-eq
+          (array-ref g.sections.slots c1).offset
+          cls-c1
+          "place-text! matches place-class! c1")))))
