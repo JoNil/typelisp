@@ -3361,7 +3361,7 @@
         (__tl_array-data words)))))
 
 ;; Index the stored list `id` in a table of `capacity` (a power of two) slots.
-;; Each entry packs `(hash << 32) | id`; id >= 1 keeps zero as the empty marker.
+;; Each entry packs `(id << 32) | hash`; id >= 1 keeps zero as the empty marker.
 (define (ast-type-pool-list-index-put!
   [index : (MutPtr i64)]
   [capacity : i64]
@@ -3472,8 +3472,8 @@
                 (return fresh)))
             (when
               (and
-                (= (ptr-read (ptr-offset words id)) len)
                 (= (cast entry : i32) (cast hash : i32))
+                (= (ptr-read (ptr-offset words id)) len)
                 (ast-type-pool-list-items-eq?
                   (ptr-cast (ptr-offset words (+ id 1)) : (Ptr i64))
                   source

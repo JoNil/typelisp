@@ -68,7 +68,8 @@
         false
         (ast.ast-expr-list-empty-shared)
         -1
-        (__tl_make-array i64 (* 2 (ci.intern-capacity)))
+        (ci.intern-pool-len)
+        (__tl_make-array i64 (* 2 (ci.intern-pool-len)))
         (__tl_make-array lower_i64_i64_map.Map 0))]
     ;; A failed resolution is not a function identity, even if a table happens
     ;; to contain that word. This distinguishes rejecting the sentinel before
@@ -127,7 +128,8 @@
               false
               (ast.ast-expr-list-empty-shared)
               -1
-              (__tl_make-array i64 (* 2 (ci.intern-capacity)))
+              (ci.intern-pool-len)
+              (__tl_make-array i64 (* 2 (ci.intern-pool-len)))
               (__tl_make-array lower_i64_i64_map.Map 0))]
           (test.assert-i64-eq
             (lower_i64_i64_map.len (& all-functions))

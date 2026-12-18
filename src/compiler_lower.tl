@@ -1472,10 +1472,11 @@
   (bases i64)
   (active-pool? bool)
   (child-ids ast.AstExprList)
-  ;; The walked body's name-cache key (-1 outside a body). In-range source
-  ;; names use one interleaved [tag = names-key + 1, value] dense lane keyed by
-  ;; source id; structural/overflow ids fall back to a lazy per-key map.
+  ;; The walked body's name-cache key (-1 outside a body). Source names below
+  ;; the creation-time pool length use one interleaved [tag = names-key + 1,
+  ;; value] dense lane keyed by source id; other ids fall back to a lazy map.
   (names-key i64)
+  (lane-cap i64)
   (resolved-lane (__tl_dyn-array i64))
   (resolved-fallback (__tl_dyn-array lower_i64_i64_map.Map)))
 
@@ -11753,7 +11754,7 @@
     [resolved : i64
       (cond
         [(< key 0) -2]
-        [(and (>= source-id 0) (< source-id (ci.intern-capacity)))
+        [(and (>= source-id 0) (< source-id state.lane-cap))
           (unsafe
             (let
               [lane : (Ptr i64)
@@ -11805,7 +11806,7 @@
           (< state.names-key 0))
         (let
           [key : i64 state.names-key]
-          (if (and (>= source-id 0) (< source-id (ci.intern-capacity)))
+          (if (and (>= source-id 0) (< source-id state.lane-cap))
             (unsafe
               (let
                 [lane : (MutPtr i64)
@@ -13940,7 +13941,8 @@
                       (= bases (ast.ast-node-pool-active-expr-segment-bases))
                       (ast.ast-expr-list-empty-shared)
                       -1
-                      (__tl_make-array i64 (* 2 (ci.intern-capacity)))
+                      (ci.intern-pool-len)
+                      (__tl_make-array i64 (* 2 (ci.intern-pool-len)))
                       (__tl_make-array lower_i64_i64_map.Map 0))]
                   (lower-reach-add-logical!
                     (& all-functions)
