@@ -3537,7 +3537,8 @@
   (Ok LowerLoopTarget)
   (Err (Box cdiag.CompilerDiagnostic)))
 
-(define (lower-diagnostic [message : String]) : cdiag.CompilerDiagnostic
+(define (lower-diagnostic [message : String])
+  (:cold) : cdiag.CompilerDiagnostic
   (if (tc_core.tc-encoded-error? message)
     (tc_core.tc-diag-at-start message)
     (cdiag.compiler-diagnostic-at-start "" message)))
@@ -53137,7 +53138,8 @@
     (lower-spmd-analysis-numeric-failure (& analysis) numeric-context expr-id)))
 
 (define (lower-spmd-numeric-failure-message
-  [decision : spmd_numeric.CompilerSpmdNumericDecision]) : String
+  [decision : spmd_numeric.CompilerSpmdNumericDecision])
+  (:cold) : String
   (str_cat.str-cat
     "lower: SPMD numeric "
     (match decision.operation

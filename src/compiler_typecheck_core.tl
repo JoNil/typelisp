@@ -31223,7 +31223,8 @@
   [message : (& str)]
   [help : String]
   [secondary : ast.AstSourceSpan]
-  [secondary-label : String]) : String
+  [secondary-label : String])
+  (:cold) : String
   (str_cat.str-cat
     (tc-rich-error-prefix)
     (tc-rich-error-span-fields primary)
@@ -31400,7 +31401,8 @@
       unit)
     (tc-canonical-diagnostic diag)))
 
-(define (tc-located-error [span : ast.AstSourceSpan] [message : String]) : String
+(define (tc-located-error [span : ast.AstSourceSpan] [message : String])
+  (:cold) : String
   (str_cat.str-cat
     (tc-located-error-prefix)
     (string.int->string (ast.ast-source-span-start-line span))
@@ -33881,7 +33883,8 @@
   [session : cis.InternStructuralSessionHandle]
   [inner : (& ast.AstExpr)]
   [span : ast.AstSourceSpan]
-  [message : (& str)]) : TcMaybeString
+  [message : (& str)])
+  (:cold) : TcMaybeString
   (if (tc-encoded-error? message)
     (No)
     (match inner
@@ -66842,7 +66845,8 @@
                 near-miss)
               (No))))))))
 
-(define (tc-unbound-finalize-located-error [message : String]) : String
+(define (tc-unbound-finalize-located-error [message : String])
+  (:cold) : String
   (begin
     (cfg compile-profile (counters.bump! tc-profile-unbound-finalizers))
     (if (and (tc-located-error? message) (not (tc-rich-error? message)))

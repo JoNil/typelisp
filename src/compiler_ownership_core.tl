@@ -1697,7 +1697,8 @@
 
 (define (ownership-validate
   [body : (& body OwnershipBody)]
-  [limits : OwnershipLimits]) : OwnershipResult
+  [limits : OwnershipLimits])
+  (:cold) : OwnershipResult
   (let
     [fallback : OwnershipSource
       (OwnershipSource

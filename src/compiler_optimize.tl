@@ -13675,7 +13675,8 @@
   [globals : (& globals return_storage.GlobalCells)]
   [index : OptCfgIndex]
   [check-dominance? : bool]
-  [check-dead-phis? : bool]) : ResultCompilerOptimizeVerify
+  [check-dead-phis? : bool])
+  (:cold) : ResultCompilerOptimizeVerify
   (match func
     [(Function _ _ _ vars blocks _ _)
       (let

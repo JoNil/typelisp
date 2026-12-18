@@ -933,7 +933,8 @@
   (:cold) : CompilerDiagnostic
   (compiler-diagnostic-package kind (compiler-diagnostic-at-start path message)))
 
-(define (compiler-diagnostic-tool-code [kind : CompilerToolKind]) : CompilerCommandDiagnosticCode
+(define (compiler-diagnostic-tool-code [kind : CompilerToolKind])
+  (:cold) : CompilerCommandDiagnosticCode
   (match kind
     [(ToolUsage)
       (CompilerCommandDiagnosticCode
@@ -1040,7 +1041,8 @@
   (PackageCallable)
   (CAggregateAbi))
 
-(define (compiler-diagnostic-emission-code [kind : CompilerEmissionKind]) : CompilerCommandDiagnosticCode
+(define (compiler-diagnostic-emission-code [kind : CompilerEmissionKind])
+  (:cold) : CompilerCommandDiagnosticCode
   (match kind
     [(SpecializationArgument)
       (CompilerCommandDiagnosticCode
@@ -1217,7 +1219,8 @@
         ""
         (str_cat.str-cat "\nnote: " (string.copy detail))))))
 
-(define (compiler-diagnostic-command-registry-entry [index : i64]) : CompilerCommandDiagnosticCode
+(define (compiler-diagnostic-command-registry-entry [index : i64])
+  (:cold) : CompilerCommandDiagnosticCode
   (match index
     [41 (compiler-diagnostic-tool-code (ToolUsage))]
     [42 (compiler-diagnostic-tool-code (ToolDiscovery))]
@@ -2710,7 +2713,8 @@
 (define (compiler-diagnostic-render-header
   [diag : (& diag CompilerDiagnostic)]
   [level : CompilerDiagnosticLevel]
-  [code : (& CompilerDiagnosticMaybeString)]) : String
+  [code : (& CompilerDiagnosticMaybeString)])
+  (:cold) : String
   (let
     [level-text : String
       (user_config.user-config-colour-label
@@ -3246,7 +3250,8 @@
   [sources : (&mut CompilerDiagnosticSources)]
   [read-source : (-> (& callback-path str) CompilerDiagnosticSource)]
   [resolve : (-> (& callback-path str) bool bool String)]
-  [primary : (& primary CompilerDiagnosticSource)]) : events.EventRecord
+  [primary : (& primary CompilerDiagnosticSource)])
+  (:cold) : events.EventRecord
   (let
     [out : events.EventRecord (events.begin-record "diagnostic")]
     (events.string-field

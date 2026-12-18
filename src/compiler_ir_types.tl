@@ -10305,7 +10305,8 @@
 (define (compiler-ir-extern-render
   [structural-session : cis.InternStructuralSessionHandle]
   [type-segment-bases : i64]
-  [extern : (& CompilerIrExtern)]) : String
+  [extern : (& CompilerIrExtern)])
+  (:cold) : String
   (match extern
     [(Extern name _ symbol ty abi _ _ weak storage _ _ cold?)
       (str_cat.str-cat
@@ -10359,7 +10360,8 @@
 (define (compiler-ir-program-render
   [structural-session : cis.InternStructuralSessionHandle]
   [type-segment-bases : i64]
-  [program : (& CompilerIrProgram)]) : String
+  [program : (& CompilerIrProgram)])
+  (:cold) : String
   (match program
     [(Program globals functions externs _authority)
       (let
@@ -13205,7 +13207,8 @@
   [bindings : (& bindings CompilerDebugBindings)]
   [graph : (& graph CompilerDebugTypeGraph)]
   [program : (& CompilerIrProgram)]
-  [lowered-coordinates? : bool]) : String
+  [lowered-coordinates? : bool])
+  (:cold) : String
   (let
     [bounds : CompilerDebugPointBounds
       (compiler-debug-point-bounds program lowered-coordinates?)]
