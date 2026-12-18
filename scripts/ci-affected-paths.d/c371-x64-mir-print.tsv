@@ -1,0 +1,4 @@
+path	required	advisory	reason
+src/compiler_x64_mir_print.tl	stage2-selfhost-compile-manifest,stage2-backend-source-import-context,stage2-static-elf-link,stage2-windows-coff-batch-plan,stage2-codegen-target-parity,stage2-backend-target-assembly-parity	@compiler	Typed x86-64 MIR -> AT&T assembly printer for ELF64 and COFF64 object units.
+src/compiler_x64_mir_print_tests.tl	stage2-inline-typelisp-tests,stage2-codegen-target-parity	@compiler	ELF64/COFF64 MIR printer byte-identical assembly round-trip tests.
+src/compile_manifest.d/c371-x64-mir-print.manifest	stage2-selfhost-compile-manifest	-	Selfhost compile manifest entry for compiler_x64_mir_print.
