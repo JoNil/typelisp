@@ -10,7 +10,6 @@
   (import stdlib.byte_le))
 (import stdlib.iterator)
 (import compiler_ast_types as ast)
-(import compiler_owned_view as owned_view)
 
 ;; lint-allow: unused-import -- used only by the cfg-gated surface codecs.
 (import compiler_intern as ci)
@@ -1110,12 +1109,12 @@
             (codec.surface-ast-reader-fail!
               reader
               "surface ast: invalid declaration marker flags")
-            (ast.ast-decl-meta-runtime-shared-view))))
+            (ast.AstDeclMeta (box (ast.AstDeclMetaValue.Runtime 0))))))
       (begin
         (codec.surface-ast-reader-fail!
           reader
           "surface ast: invalid declaration metadata")
-        (ast.ast-decl-meta-runtime-shared-view)))))
+        (ast.AstDeclMeta (box (ast.AstDeclMetaValue.Runtime 0)))))))
 
 (define (surface-ast-read-comptime-decl-meta!
   [reader : (&mut reader codec.SurfaceAstReader)]
@@ -1180,7 +1179,7 @@
   (let
     [tag : i64 (codec.surface-ast-read-i64! reader)]
     (cond
-      [(= tag 0) (ast.ast-test-metadata-none-shared-view)]
+      [(= tag 0) (ast.AstTestMetadata (box ast.AstTestMetadataValue.None))]
       [(or (= tag 1) (= tag 2))
         (let
           [ignore-tag : i64 (codec.surface-ast-read-i64! reader)]
@@ -1234,7 +1233,7 @@
         (codec.surface-ast-reader-fail!
           reader
           "surface ast: invalid test metadata")
-        (ast.ast-test-metadata-none-shared-view)])))
+        (ast.AstTestMetadata (box ast.AstTestMetadataValue.None))])))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
@@ -1662,13 +1661,15 @@
             (ast.ast-node-pool-context-type-len source-pools))
           (arena.raw-handle surface-arena))]
       [compaction : ast.AstProgramCompaction
-        (ast.ast-program-compact-with-pools
-          source-pools
-          dest-pools
-          (&
-            (ast.ast-program
-              (owned_view.compiler-owned-reference-shared-view decls)))
-          false)]
+        (let
+          [copy : ast.AstDeclList
+            (ast.ast-decl-list-with-capacity (ast.ast-decl-list-len decls))]
+          (ast.ast-decl-list-append-from (&mut copy) decls 0)
+          (ast.ast-program-compact-with-pools
+            source-pools
+            dest-pools
+            (& (ast.ast-program copy))
+            false))]
       [out : byte_buf_core.ByteBufBuilder (byte_buf_core.byte-buf-builder-new)]
       (match compaction
         [(AstProgramCompaction compacted-program compacted-pools)
@@ -1808,6 +1809,15 @@
           reader
           "surface ast: non-canonical serialized expression pool")))))
 
+(define (surface-ast-identity-remap-copy [remap : (& (__tl_dyn-array i64))])
+  (:cold) : (__tl_dyn-array i64)
+  (let
+    [count : i64 (array-length remap)]
+    [out : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+    (for [index (iterator.range 0 count)]
+      (set! (array-ref out index) (array-ref remap index)))
+    out))
+
 (define (surface-ast-decode
   [bytes : (& (__tl_dyn-array u8))]
   [structural-session : cis.InternStructuralSessionHandle]
@@ -1821,7 +1831,7 @@
       (codec.surface-ast-reader-new
         bytes
         structural-session
-        (owned_view.compiler-owned-reference-shared-view identity-remap))]
+        (surface-ast-identity-remap-copy identity-remap))]
     [magic : i64 (codec.surface-ast-read-i64! (&mut reader))]
     [schema : i64 (codec.surface-ast-read-i64! (&mut reader))]
     [identity-count : i64 (codec.surface-ast-read-i64! (&mut reader))]

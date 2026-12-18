@@ -11,28 +11,18 @@
 ;; package name + canonical module set + source hash + compiler build + config
 ;; variant. Later per-package images use the same schema and hydration path.
 (import stdlib.iterator)
+(import stdlib.string)
 (import compiler_intern as ci)
 (import compiler_builtin_ids as cbi)
-(import compiler_owned_view as owned_view)
 (import compiler_intern_state as cis)
 (import compiler_surface_binary as binary)
 (import stdlib.byte_reader)
-
-(defmacro (surface-identity-string-array-shared-view
-  [items : Expr]
-  [index : Expr]) : Expr
-  `(unsafe
-    (ptr-read (ptr-offset (__tl_array-data ,items) ,index))))
-
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (import stdlib.byte_buf_core))
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (import stdlib.byte_le))
-(cfg
-  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
-  (import stdlib.string))
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (import stdlib.hashmap))
@@ -788,12 +778,21 @@
   (:cold) : bool
   (and (>= count 0) (<= count surface-identity-max-count)))
 
+(define (surface-identity-bytes-copy [bytes : (& (__tl_dyn-array u8))])
+  (:cold) : (__tl_dyn-array u8)
+  (let
+    [count : i64 (array-length bytes)]
+    [out : (__tl_dyn-array u8) (__tl_make-array u8 count)]
+    (for [index (iterator.range 0 count)]
+      (set! (array-ref out index) (array-ref bytes index)))
+    out))
+
 (define (surface-identity-decode [bytes : (& (__tl_dyn-array u8))])
   (:cold) : ResultSurfaceIdentityPayload
   (let
     [reader : byte_reader.ByteReader
       (byte_reader.new
-        (owned_view.compiler-owned-reference-shared-view bytes)
+        (surface-identity-bytes-copy bytes)
         byte_reader.unlimited-work)]
     [magic : i64 (surface-identity-reader-u64! (&mut reader))]
     [schema : i64 (surface-identity-reader-u64! (&mut reader))]
@@ -878,11 +877,10 @@
             [else (Ok payload)]))))))
 
 (define (surface-identity-hydrate-generated!
-  [record : SurfaceGeneratedIdentity]
+  [record : (& record SurfaceGeneratedIdentity)]
   [remap : (& remap (__tl_dyn-array i64))])
   (:cold) : i64
   (let
-    [name : String record.name]
     [canonical : bool record.canonical]
     [qualified : bool record.qualified]
     [dotted : bool record.dotted]
@@ -893,27 +891,27 @@
       [qualified
         (if canonical
           (ci.intern-generated-canonical-qualified-name
-            name
+            (string.copy record.name)
             (array-ref remap ref0)
             (array-ref remap ref1))
           (ci.intern-generated-qualified-name
-            (& name)
+            record.name
             (array-ref remap ref0)
             (array-ref remap ref1)))]
       [dotted
         (if canonical
           (ci.intern-generated-canonical-dotted-name
-            name
+            (string.copy record.name)
             (array-ref remap ref0)
             (array-ref remap ref1)
             (array-ref remap ref2))
           (ci.intern-generated-dotted-name
-            (& name)
+            record.name
             (array-ref remap ref0)
             (array-ref remap ref1)
             (array-ref remap ref2)))]
-      [canonical (ci.intern-generated-canonical-name name)]
-      [else (ci.intern-generated-name (& name))])))
+      [canonical (ci.intern-generated-canonical-name (string.copy record.name))]
+      [else (ci.intern-generated-name record.name)])))
 
 (define (surface-identity-hydrate-payload
   [payload : SurfaceIdentityPayload]
@@ -933,7 +931,7 @@
         (set!
           (array-ref remap (+ source-count index))
           (surface-identity-hydrate-generated!
-            (surface-identity-string-array-shared-view payload.generated index)
+            (& (array-ref payload.generated index))
             remap)))
       (Ok (SurfaceIdentityHydration payload.key remap)))))
 

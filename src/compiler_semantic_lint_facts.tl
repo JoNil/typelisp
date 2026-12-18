@@ -3138,7 +3138,7 @@
         [(tc.TcMaybeAstSourceSpan.Some source) source]
         [(tc.TcMaybeAstSourceSpan.No) (ast.ast-source-span 0 0 0 0)])]
     [ty : CompilerSemanticFactType
-      (match (owned_view.compiler-owned-shared-view result)
+      (match (& result)
         [(tc.ResultTcType.Ok resolved)
           (if (tc.tc-poison-type? resolved)
             (compiler-semantic-fact-type-empty)
@@ -3247,7 +3247,9 @@
       (let
         [fact : CompilerSemanticExpressionFact
           (CompilerSemanticExpressionFact
-            expression
+            (if (and (>= source-owner 0) (!= source-owner expression))
+              source-owner
+              expression)
             (clone-compiler-semantic-fact-type (& ty))
             (clone-compiler-semantic-fact-identity (& value))
             frame.function
@@ -3271,13 +3273,7 @@
             frame.sequence-tail
             must-use
             (string.copy (& must-use-type)))]
-        (compiler-semantic-fact-recorder-store!
-          recorder
-          (owned_view.compiler-owned-shared-view fact))
-        (when
-          (and (>= source-owner 0) (!= source-owner expression))
-          (set! fact.expression source-owner)
-          (compiler-semantic-fact-recorder-store! recorder fact))))))
+        (compiler-semantic-fact-recorder-store! recorder fact)))))
 
 ;; The collector is opt-in at the import boundary as well as at runtime. The
 ;; ordinary CLI imports the checked pipeline without loading these records.
@@ -3362,7 +3358,7 @@
   [request : CompilerSemanticCheckRequest]) : check.ResultCompilerCheck
   (let
     [entry-path : String
-      (match (owned_view.compiler-owned-shared-view request.input)
+      (match (& request.input)
         [(or (check.CompilerSemanticCheckInput.Source path _)
              (check.CompilerSemanticCheckInput.PreparedSource path _ _)
              (check.CompilerSemanticCheckInput.PreparedPackageSource
@@ -3373,7 +3369,7 @@
                _
                _) (check.CompilerSemanticCheckInput.File path)
              (check.CompilerSemanticCheckInput.PackageEntry path _ _ _))
-          path])]
+          (string.copy path)])]
     (check.compiler-check-observed-request
       (check.CompilerObservedCheckRequest
         request.input

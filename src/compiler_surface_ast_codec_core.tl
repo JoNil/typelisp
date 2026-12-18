@@ -9,7 +9,6 @@
 (import stdlib.string)
 (import compiler_ast_types as ast)
 (import compiler_intern_state as cis)
-(import compiler_owned_view as owned_view)
 (import compiler_surface_identity as identity)
 (import compiler_surface_binary as binary)
 (cfg
@@ -197,7 +196,7 @@
       (ast.ast-type-list-with-capacity 0))
     (SurfaceAstReader
       (byte_reader.new
-        (owned_view.compiler-owned-reference-shared-view bytes)
+        (identity.surface-identity-bytes-copy bytes)
         byte_reader.unlimited-work)
       structural-session
       identity-remap

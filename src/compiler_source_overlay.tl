@@ -23,7 +23,6 @@
 ;; disk entry, which lets a caller that later writes files detect an input that
 ;; went stale in between.
 (import stdlib.iterator)
-(import compiler_owned_view as owned_view)
 (import stdlib.byte_buf)
 (import stdlib.crypto_sha256 as sha256)
 (import stdlib.fs)
@@ -548,8 +547,9 @@
   (:cold) : String
   (let
     [slots (overlay_entry_vec.slots (& overlay.entries))]
-    (owned_view.compiler-owned-string-place-shared-view
-      (array-ref slots index).bytes)))
+    [bytes (& (array-ref slots index).bytes)]
+    (unsafe
+      (string-from-bytes (string-data bytes) (string.string-length bytes)))))
 
 (define (compiler-source-overlay-entry-content
   [overlay : (& overlay CompilerSourceOverlay)]

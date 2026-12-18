@@ -2,7 +2,6 @@
 ;; package surface producers and consumers.
 (import stdlib.iterator)
 (import stdlib.byte_reader)
-(import compiler_owned_view as owned_view)
 (import compiler_surface_identity as surface_identity)
 (import compiler_intern_state as cis)
 (cfg
@@ -85,14 +84,6 @@
     SurfaceTypecheckFacts)
   (__tl_make-array (surface-typecheck-facts-empty)))
 
-(define (surface-typecheck-facts-installed-shared-view)
-  (:cold) : SurfaceTypecheckFacts
-  (unsafe
-    (ptr-read
-      (ptr-cast
-        (__tl_array-data surface-typecheck-facts-installed-value)
-        : (Ptr SurfaceTypecheckFacts)))))
-
 (define (surface-typecheck-facts-clear!) : unit
   (set! surface-typecheck-facts-installed false)
   (set!
@@ -103,7 +94,8 @@
   surface-typecheck-facts-installed)
 
 (define (surface-typecheck-facts-current) : SurfaceTypecheckFacts
-  (surface-typecheck-facts-installed-shared-view))
+  (clone-surface-typecheck-facts
+    (& (array-ref surface-typecheck-facts-installed-value 0))))
 
 (define (surface-clone-i64-array [src : (& (__tl_dyn-array i64))])
   (:cold) : (__tl_dyn-array i64)
@@ -153,14 +145,6 @@
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (define surface-typecheck-facts-recording-observations : SurfaceCloneObservationSeq
     (surface-clone-observation-seq-empty)))
-
-(cfg
-  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
-  (define (surface-typecheck-facts-recording-observations-shared-view)
-    (:cold) : SurfaceCloneObservationSeq
-    (unsafe
-      (ptr-read (ptr-addr-of surface-typecheck-facts-recording-observations)))))
-
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (define surface-typecheck-facts-recording-next-call : i64
@@ -193,16 +177,15 @@
     [summary-externs : i64])
     (:cold) : SurfaceTypecheckFacts
     (let
-      [observations : SurfaceCloneObservationSeq
-        (surface-typecheck-facts-recording-observations-shared-view)]
+      [observations (& surface-typecheck-facts-recording-observations)]
       [count : i64 observations.len]
       [decl-keys : (__tl_dyn-array i64) (__tl_make-array i64 count)]
       [root-keys : (__tl_dyn-array i64) (__tl_make-array i64 count)]
       [call-indices : (__tl_dyn-array i64) (__tl_make-array i64 count)]
-      [slots : (__tl_dyn-array SurfaceCloneObservation) observations.slots]
       (for [index (iterator.range 0 count)]
         (let
-          [observation : SurfaceCloneObservation (array-ref slots index)]
+          [observation : SurfaceCloneObservation
+            (array-ref observations.slots index)]
           (set! (array-ref decl-keys index) observation.decl-key)
           (set! (array-ref root-keys index) observation.root-key)
           (set! (array-ref call-indices index) observation.call-index)))
@@ -393,7 +376,7 @@
   (let
     [reader : byte_reader.ByteReader
       (byte_reader.new
-        (owned_view.compiler-owned-reference-shared-view bytes)
+        (surface_identity.surface-identity-bytes-copy bytes)
         byte_reader.unlimited-work)]
     [magic : i64 (surface-typecheck-fact-reader-u64! (&mut reader))]
     [schema : i64 (surface-typecheck-fact-reader-u64! (&mut reader))]
