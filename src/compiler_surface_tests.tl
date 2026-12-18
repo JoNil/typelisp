@@ -16,7 +16,6 @@
 (cfg
   compiler-surface-selftest
   (import compiler_surface_ast_codec_core as codec))
-(cfg compiler-surface-selftest (import compiler_owned_view as owned_view))
 (cfg compiler-surface-selftest (import compiler_surface_ast as surface_ast))
 (cfg compiler-surface-selftest (import compiler_surface_ast_expr as expr_codec))
 (cfg compiler-surface-selftest (import compiler_surface_facts as surface_facts))
@@ -958,7 +957,7 @@
     (and
       (surface-ast-while-body-roundtrip-ok?)
       (surface-ast-decl-meta-roundtrip-ok?
-        (ast.ast-decl-meta-runtime-shared-view)
+        (ast.AstDeclMeta (box (ast.AstDeclMetaValue.Runtime 0)))
         false
         0)
       (surface-ast-decl-meta-roundtrip-ok?
@@ -1452,7 +1451,7 @@
       (set!
         (array-ref decl-slots 0)
         (ast.AstDecl.DefFn
-          (ast.ast-decl-meta-runtime-shared-view)
+          (ast.AstDeclMeta (box (ast.AstDeclMetaValue.Runtime 0)))
           fn-id
           (ast.AstParamList view-param-slots 6)
           borrowed-slice
@@ -1461,7 +1460,7 @@
       (set!
         (array-ref decl-slots 1)
         (ast.AstDecl.DefMacro
-          (ast.ast-decl-meta-runtime-shared-view)
+          (ast.AstDeclMeta (box (ast.AstDeclMetaValue.Runtime 0)))
           macro-id
           (ast.AstMacroParamList macro-param-slots 1)
           Unit
@@ -1524,8 +1523,7 @@
             "compiler-build"
             "host")]
         [identity-payload : surface_identity.SurfaceIdentityPayload
-          (surface_identity.surface-identity-capture
-            (owned_view.compiler-owned-shared-view key))]
+          (surface_identity.surface-identity-capture key)]
         [source-count : i64 (array-length identity-payload.source-names)]
         [identity-count : i64
           (+ source-count (array-length identity-payload.generated))]
@@ -1553,7 +1551,7 @@
                   [_unrelated : i64 (ci.intern "unrelated")]
                   (match (surface_identity.surface-identity-hydrate
                     (& identity-bytes)
-                    key)
+                    (& identity-payload.key))
                     [(or (Err _) (KeyMismatch _)) false]
                     [(Ok identity-hydration)
                       (let
@@ -1594,9 +1592,7 @@
                                     0
                                     -1))
                                 "test.tl")
-                              (match (owned_view.compiler-owned-array-element-shared-view
-                                hydration.decls.slots
-                                0)
+                              (match (& (array-ref hydration.decls.slots 0))
                                 [(DefFn
                                     _
                                     hydrated-name
@@ -2478,6 +2474,7 @@
       [decl-id : i64 (ci.intern "decl")]
       [root-id : i64 (ci.intern "root")]
       [package-modules : (__tl_dyn-array String) (__tl_make-array String 1)]
+      [payload-modules : (__tl_dyn-array String) (__tl_make-array String 1)]
       [source-names : (__tl_dyn-array String) (__tl_make-array String 2)]
       [intern-state : ci.InternCompatState
         (ci.intern-compat-state-capture-active)]
@@ -2487,6 +2484,7 @@
       [key : surface_identity.SurfaceIdentityKey
         (begin
           (set! (array-ref package-modules 0) "pkg/main.tl")
+          (set! (array-ref payload-modules 0) "pkg/main.tl")
           (set! (array-ref source-names 0) "decl")
           (set! (array-ref source-names 1) "root")
           (surface_identity.SurfaceIdentityKey
@@ -2497,7 +2495,12 @@
             "host"))]
       [identity-payload : surface_identity.SurfaceIdentityPayload
         (surface_identity.SurfaceIdentityPayload
-          (owned_view.compiler-owned-shared-view key)
+          (surface_identity.SurfaceIdentityKey
+            "pkg"
+            payload-modules
+            "source-hash"
+            "compiler-build"
+            "host")
           source-names
           (__tl_make-array surface_identity.SurfaceGeneratedIdentity 0))]
       [source-pools : ast.AstNodePoolContext
@@ -2583,7 +2586,7 @@
           [ok : bool true]
           (surface_facts.surface-typecheck-facts-clear!)
           (if (surface_facts.surface-typecheck-facts-publish!
-            (owned_view.compiler-owned-shared-view prior))
+            (surface_facts.clone-surface-typecheck-facts (& prior)))
             unit
             (set! ok false))
           (match (surface_hydrate.compiler-surface-hydrate-payloads
@@ -2605,7 +2608,7 @@
             unit
             (set! ok false))
           (if (surface_facts.surface-typecheck-facts-publish!
-            (owned_view.compiler-owned-shared-view first-hydrated))
+            (surface_facts.clone-surface-typecheck-facts (& first-hydrated)))
             unit
             (set! ok false))
           ;; Decode a malformed second fact payload after a valid first one.
@@ -2636,7 +2639,8 @@
             [(Ok hydration)
               (set! second-hydrated hydration.facts)
               (if (surface_facts.surface-typecheck-facts-publish!
-                (owned_view.compiler-owned-shared-view second-hydrated))
+                (surface_facts.clone-surface-typecheck-facts
+                  (& second-hydrated)))
                 unit
                 (set! ok false))]
             [_ (set! ok false)])

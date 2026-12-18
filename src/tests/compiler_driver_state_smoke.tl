@@ -18,7 +18,6 @@
 (import compiler_specialize_tests as spec_tests)
 (import compiler_parse_core as parser)
 (import compiler_diagnostic as cdiag)
-(import compiler_owned_view as owned_view)
 (import stdlib.io)
 (import stdlib.string)
 
@@ -38,23 +37,30 @@
       ;; Grow the installed table without refreshing: a global-path floor
       ;; refresh for session B would move the global mark past mark-a.
       (ci.intern "driver-state-a/name.one.five")
-      (load.compiler-load-session-state-use-with-intern-state!
-        session-b
-        (owned_view.compiler-owned-shared-view b))
+      (load.compiler-load-session-state-use-with-intern-state! session-b b)
       ;; Full module/dotted metadata leaves B at 14 entries. Its owner-local
       ;; floor must observe that value without reading the installed table.
-      (ci.intern-compat-state-intern (&mut b) "driver-state-b/name.two")
-      (ci.intern-compat-state-intern (&mut b) "driver-state-b/name.two.five")
-      (ci.intern-compat-state-intern (&mut b) "driver-state-b/name.two.nine")
+      (load.compiler-load-session-state-intern
+        (&mut session-b)
+        "driver-state-b/name.two")
+      (load.compiler-load-session-state-intern
+        (&mut session-b)
+        "driver-state-b/name.two.five")
+      (load.compiler-load-session-state-intern
+        (&mut session-b)
+        "driver-state-b/name.two.nine")
       (load.compiler-load-session-state-note-persistent-interns! (& session-b))
-      (and
-        (= (driver-state-smoke-global-floor-mark) mark-a)
-        (= (ci.intern-compat-state-table-id a) (ci.intern-active-table-id))
-        (= (ci.intern-compat-state-pool-len b) 14)
-        (=
-          (load.compiler-load-session-state-intern-floor-value session-b)
-          (ci.intern-compat-state-pool-len b))
-        (> (ci.intern-compat-state-persistent-arena-floor-mark b) 0)))))
+      (let
+        [bound : ci.InternCompatState
+          (load.compiler-load-session-state-interns (& session-b))]
+        (and
+          (= (driver-state-smoke-global-floor-mark) mark-a)
+          (= (ci.intern-compat-state-table-id a) (ci.intern-active-table-id))
+          (= (ci.intern-compat-state-pool-len (& bound)) 14)
+          (=
+            (load.compiler-load-session-state-intern-floor-value (& session-b))
+            (ci.intern-compat-state-pool-len (& bound)))
+          (> (ci.intern-compat-state-persistent-arena-floor-mark (& bound)) 0))))))
 
 (define (driver-state-smoke-installed-ok? [a : ci.InternCompatState]) : bool
   (let

@@ -10,7 +10,6 @@
 ;; scheduler, TLCI callables, rollback and commit, and worker arguments.
 (import compiler_backend_state as be_state)
 (import stdlib.iterator)
-(cfg test (import compiler_owned_view as owned_view))
 (cfg test (import stdlib.fs))
 (cfg test (import git_checkout_inventory_core as inventory))
 (cfg test (import git_checkout_inventory_tests as inventory_tests))
@@ -875,7 +874,7 @@
         (fs.try-mkdir (& dir))
         "build package rollback test mkdir stage")
       (build.BuildPackageStagePaths
-        (owned_view.compiler-owned-shared-view dir)
+        (string.copy (& dir))
         (build-package-rollback-test-path dir "a")
         (build-package-rollback-test-path dir "o")
         (build-package-rollback-test-path dir "r")
@@ -909,9 +908,7 @@
     [final-path : (& final-path str)]) : bool
     (if (>= index rollback.len)
       false
-      (match (owned_view.compiler-owned-array-element-shared-view
-        rollback.backups
-        index)
+      (match (& (array-ref rollback.backups index))
         [(Restored backup final)
           (and (string.eq backup backup-path) (string.eq final final-path))]
         [_ false]))))
@@ -925,9 +922,7 @@
     [final-path : (& final-path str)]) : bool
     (if (>= index rollback.len)
       false
-      (match (owned_view.compiler-owned-array-element-shared-view
-        rollback.backups
-        index)
+      (match (& (array-ref rollback.backups index))
         [(Retained backup final error)
           (and
             (string.eq backup backup-path)
@@ -964,13 +959,9 @@
       [final-a : String (build-package-rollback-test-path root "final-a")]
       [final-b : String (build-package-rollback-test-path root "final-b")]
       [backup-a : String
-        (str_cat.str-cat
-          (owned_view.compiler-owned-shared-view stage.asm)
-          ".previous")]
+        (str_cat.str-cat (string.copy (& stage.asm)) ".previous")]
       [backup-b : String
-        (str_cat.str-cat
-          (owned_view.compiler-owned-shared-view stage.obj)
-          ".previous")]
+        (str_cat.str-cat (string.copy (& stage.obj)) ".previous")]
       [plan : build.BuildPackageCommitPlan
         (build.build-package-commit-plan-add
           (build.build-package-commit-plan-add
@@ -1040,9 +1031,7 @@
       [final : String (build-package-rollback-test-path root "final")]
       [unused : String (build-package-rollback-test-path root "unused")]
       [backup : String
-        (str_cat.str-cat
-          (owned_view.compiler-owned-shared-view stage.asm)
-          ".previous")]
+        (str_cat.str-cat (string.copy (& stage.asm)) ".previous")]
       [plan : build.BuildPackageCommitPlan
         (build.build-package-commit-plan-add
           (build.build-package-commit-plan-new)
@@ -1148,9 +1137,7 @@
       [final : String (build-package-rollback-test-path root "final")]
       [unused : String (build-package-rollback-test-path root "unused")]
       [backup : String
-        (str_cat.str-cat
-          (owned_view.compiler-owned-shared-view stage.asm)
-          ".previous")]
+        (str_cat.str-cat (string.copy (& stage.asm)) ".previous")]
       [plan : build.BuildPackageCommitPlan
         (build.build-package-commit-plan-add
           (build.build-package-commit-plan-new)

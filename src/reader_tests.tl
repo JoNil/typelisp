@@ -792,9 +792,7 @@
     [(Ok _) false]
     [(Err err)
       (and
-        (string.eq
-          (token.source-error-message (lexer.global-shared-view err))
-          want-message)
+        (string.eq (& err.message) want-message)
         (span-eq? err.span want-line want-col want-line want-col))]))
 
 (define (error-spans-ok?) : bool

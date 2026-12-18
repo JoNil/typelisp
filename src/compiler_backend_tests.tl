@@ -221,8 +221,6 @@
 
 (define (compiler-backend-resetting-entry-live-session-guard-ok?) : bool
   (let
-    [previous-state : compiler_load.CompilerLoadSessionState
-      (compiler_load.compiler-load-active-session-state-shared-view)]
     [live-state : compiler_load.CompilerLoadSessionState
       (compiler_load.compiler-load-session-state-new)]
     [generation-before : i64 (ci.intern-generation)]
@@ -233,8 +231,7 @@
         "(define (main) : i64 0)"
         (be_state.CompilerBackendTarget.Linux))]
     [generation-after : i64 (ci.intern-generation)]
-    [_restore : unit
-      (compiler_load.compiler-load-session-state-use! previous-state)]
+    [_restore : unit (compiler_load.compiler-load-default-session-use!)]
     (and
       (= generation-before generation-after)
       (match result
@@ -4594,7 +4591,7 @@
       (ci.intern-compat-state-capture-active)]
     [state-a : be_state.CompilerBackendState
       (be_state.compiler-backend-state-new
-        (owned_view.compiler-owned-shared-view intern-state))]
+        (ci.intern-compat-state-capture-active))]
     [state-b : be_state.CompilerBackendState
       (be_state.compiler-backend-state-new intern-state)]
     [_set-a : unit
@@ -42708,7 +42705,7 @@ entry:
       (ci.intern-compat-state-capture-active)]
     [backend-a : be_state.CompilerBackendState
       (be_state.compiler-backend-state-new
-        (owned_view.compiler-owned-shared-view intern-state))]
+        (ci.intern-compat-state-capture-active))]
     [backend-b : be_state.CompilerBackendState
       (be_state.compiler-backend-state-new intern-state)]
     [stream-a : be_state.CompilerBackendStreamState
@@ -43392,7 +43389,7 @@ b_keep:
       (ci.intern-compat-state-capture-active)]
     [state-a : be_state.CompilerBackendState
       (be_state.compiler-backend-state-new
-        (owned_view.compiler-owned-shared-view intern-state))]
+        (ci.intern-compat-state-capture-active))]
     [state-b : be_state.CompilerBackendState
       (be_state.compiler-backend-state-new intern-state)]
     [linux : be_state.CompilerBackendTargetPolicy
@@ -43537,16 +43534,16 @@ b_keep:
       (ci.intern-compat-state-capture-active)]
     [state-a : be_state.CompilerBackendState
       (be_state.compiler-backend-state-new
-        (owned_view.compiler-owned-shared-view intern-state))]
+        (ci.intern-compat-state-capture-active))]
     [state-b : be_state.CompilerBackendState
       (be_state.compiler-backend-state-new
-        (owned_view.compiler-owned-shared-view intern-state))]
+        (ci.intern-compat-state-capture-active))]
     [failure-state-a : be_state.CompilerBackendState
       (be_state.compiler-backend-state-new
-        (owned_view.compiler-owned-shared-view intern-state))]
+        (ci.intern-compat-state-capture-active))]
     [plan-state-a : be_state.CompilerBackendState
       (be_state.compiler-backend-state-new
-        (owned_view.compiler-owned-shared-view intern-state))]
+        (ci.intern-compat-state-capture-active))]
     [plan-state-b : be_state.CompilerBackendState
       (be_state.compiler-backend-state-new intern-state)]
     [function-a : be_state.CompilerBackendFunctionState

@@ -12,7 +12,6 @@
 (import compiler_ast_types as ast)
 (import compiler_ast_types_tests as ast_tests)
 (import compiler_intern as ci)
-(import compiler_owned_view as owned_view)
 (import compiler_diagnostic as cdiag)
 
 ;: Self-test: the nested-`if`-ladder rule and the AST walk.
@@ -54,20 +53,25 @@
         b
         (& (ast.ast-expr-cons c (& (ast.ast-expr-list-new))))))))
 
+(define (lint-test-let-binding-list-one [id : i64] [value : i64]) : ast.AstLetBindingList
+  (ast.ast-let-binding-cons
+    (& (ast.ast-let-binding-id id (No) value))
+    (& (ast.ast-let-binding-list-new))))
+
 (define (lint-name-set-smoke-ok?) : bool
   (let
     [empty : lint_core.LintNameSet (lint_core.lint-name-set-empty)]
     [one : lint_core.LintNameSet
-      (lint_core.lint-name-set-add
-        (owned_view.compiler-owned-shared-view empty)
-        "one")]
+      (lint_core.lint-name-set-add (lint_core.lint-name-set-empty) "one")]
     [duplicate : lint_core.LintNameSet
       (lint_core.lint-name-set-add
-        (owned_view.compiler-owned-shared-view one)
+        (lint_core.lint-name-set-add (lint_core.lint-name-set-empty) "one")
         "one")]
     [two : lint_core.LintNameSet
       (lint_core.lint-name-set-add
-        (owned_view.compiler-owned-shared-view duplicate)
+        (lint_core.lint-name-set-add
+          (lint_core.lint-name-set-add (lint_core.lint-name-set-empty) "one")
+          "one")
         "two")]
     [many0 : lint_core.LintNameSet (lint_core.lint-name-set-add two "three")]
     [many1 : lint_core.LintNameSet (lint_core.lint-name-set-add many0 "four")]
@@ -1093,26 +1097,19 @@
 (define (lint-nested-let-smoke [vx : i64] [one : i64]) : unit
   (let
     [nested-a-id : i64 (ci.intern-generated-name "a")]
+    [nested-b-id : i64 (ci.intern-generated-name "b")]
     [outer-let-bindings : ast.AstLetBindingList
-      (ast.ast-let-binding-cons
-        (& (ast.ast-let-binding-id nested-a-id (No) one))
-        (& (ast.ast-let-binding-list-new)))]
+      (lint-test-let-binding-list-one nested-a-id one)]
     [inner-let-bindings : ast.AstLetBindingList
-      (ast.ast-let-binding-cons
-        (& (ast.ast-let-binding-id (ci.intern-generated-name "b") (No) vx))
-        (& (ast.ast-let-binding-list-new)))]
-    [shadowing-let-bindings : ast.AstLetBindingList
-      (ast.ast-let-binding-cons
-        (& (ast.ast-let-binding-id nested-a-id (No) one))
-        (& (ast.ast-let-binding-list-new)))]
+      (lint-test-let-binding-list-one nested-b-id vx)]
     [nested-let : i64
       (ast.ast-expr-let
-        (ast.ast-global-shared-view outer-let-bindings)
-        (ast.ast-expr-let (ast.ast-global-shared-view inner-let-bindings) vx))]
+        (lint-test-let-binding-list-one nested-a-id one)
+        (ast.ast-expr-let (lint-test-let-binding-list-one nested-b-id vx) vx))]
     [shadowing-nested-let : i64
       (ast.ast-expr-let
-        (ast.ast-global-shared-view outer-let-bindings)
-        (ast.ast-expr-let shadowing-let-bindings vx))]
+        (lint-test-let-binding-list-one nested-a-id one)
+        (ast.ast-expr-let (lint-test-let-binding-list-one nested-a-id one) vx))]
     [begin-inner-let : i64
       (ast.ast-expr-let
         outer-let-bindings
@@ -1217,10 +1214,7 @@
 
 (define (lint-findings-get [items : lint_core.LintFindings] [index : i64]) : lint_core.LintMaybeFinding
   (if (if (>= index 0)
-    (<
-      index
-      (lint_core.lint-findings-count
-        (owned_view.compiler-owned-shared-view items)))
+    (< index items.len)
     false)
-    (Some (lint_core.lint-findings-ref items index))
+    (Some (lint_core.lint-findings-ref (& items) index))
     (No)))

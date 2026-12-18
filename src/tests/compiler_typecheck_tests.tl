@@ -2059,12 +2059,14 @@
       [variants : tc_core.TcInlineVariantLayoutList
         (tc_core.tc-inline-variant-layout-list-with-count-for-state state 2)]
       [after-variants : i64 (arena.raw-handle (arena.current))]
+      [publish-fields : tc_core.TcInlineFieldLayoutList
+        (tc_core.tc-inline-field-layout-list-with-count-for-state state 4)]
       [_publish : unit
         (tc_core.tc-agg-layout-cache-store-for-state!
           state
           0
           4242
-          (Struct 8 8 (tc_core.tc-global-shared-view fields)))]
+          (Struct 8 8 publish-fields))]
       [ok : bool
         (and
           (> storage 0)
@@ -2136,28 +2138,30 @@
       (tc_core.tc-inline-field-layout-list-with-count-for-state state-a 2)]
     [fields-b : tc_core.TcInlineFieldLayoutList
       (tc_core.tc-inline-field-layout-list-with-count-for-state state-b 3)]
+    [publish-fields-a : tc_core.TcInlineFieldLayoutList
+      (tc_core.tc-inline-field-layout-list-with-count-for-state state-a 2)]
+    [publish-fields-b : tc_core.TcInlineFieldLayoutList
+      (tc_core.tc-inline-field-layout-list-with-count-for-state state-b 3)]
     [_field-a : unit
-      (tc_core.tc-inline-field-layout-list-set!
-        (tc_core.tc-global-shared-view fields-a)
-        0
-        (Field 1101 (I64) 0))]
+      (begin
+        (set! (array-ref fields-a.slots 0) (Field 1101 (I64) 0))
+        (set! (array-ref publish-fields-a.slots 0) (Field 1101 (I64) 0)))]
     [_field-b : unit
-      (tc_core.tc-inline-field-layout-list-set!
-        (tc_core.tc-global-shared-view fields-b)
-        0
-        (Field 2202 (U32) 0))]
+      (begin
+        (set! (array-ref fields-b.slots 0) (Field 2202 (U32) 0))
+        (set! (array-ref publish-fields-b.slots 0) (Field 2202 (U32) 0)))]
     [_publish-a : unit
       (tc_core.tc-agg-layout-cache-store-for-state!
         state-a
         0
         101
-        (Struct 16 8 (tc_core.tc-global-shared-view fields-a)))]
+        (Struct 16 8 publish-fields-a))]
     [_publish-b : unit
       (tc_core.tc-agg-layout-cache-store-for-state!
         state-b
         0
         202
-        (Struct 12 4 (tc_core.tc-global-shared-view fields-b)))]
+        (Struct 12 4 publish-fields-b))]
     [storage-a : i64
       (tc_core.tc-agg-layout-cache-storage-arena-handle-value-for-state state-a)]
     [storage-b : i64
@@ -2197,17 +2201,18 @@
       [reused-storage-a : i64
         (tc_core.tc-agg-layout-cache-storage-arena-handle-value-for-state
           state-a)]
+      [publish-reused-a : tc_core.TcInlineFieldLayoutList
+        (tc_core.tc-inline-field-layout-list-with-count-for-state state-a 1)]
       [_reuse-field : unit
-        (tc_core.tc-inline-field-layout-list-set!
-          (tc_core.tc-global-shared-view reused-a)
-          0
-          (Field 3303 (U64) 0))]
+        (begin
+          (set! (array-ref reused-a.slots 0) (Field 3303 (U64) 0))
+          (set! (array-ref publish-reused-a.slots 0) (Field 3303 (U64) 0)))]
       [_reuse-publish : unit
         (tc_core.tc-agg-layout-cache-store-for-state!
           state-a
           0
           303
-          (Struct 8 8 (tc_core.tc-global-shared-view reused-a)))]
+          (Struct 8 8 publish-reused-a))]
       (tc_core.tc-agg-layout-cache-storage-reset-for-state! state-b)
       (let
         [a-after-b-destroy? : bool

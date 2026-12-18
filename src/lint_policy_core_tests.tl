@@ -7,7 +7,6 @@
 (import stdlib.io)
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.string)
-(import compiler_owned_view as owned_view)
 (import stdlib.hashmap)
 (import (hashmap.hashmap String i64) as lint_policy_string_i64_map)
 
@@ -41,7 +40,7 @@
     (for [index
       (iterator.range 0 (lint-policy-diagnostics-count resolution.diagnostics))]
       (let
-        [diagnostic : policy.LintPolicyDiagnostic
+        [diagnostic : (& resolution policy.LintPolicyDiagnostic)
           (lint-policy-diagnostics-ref resolution.diagnostics index)]
         (when
           (= (lint-policy-test-kind-code diagnostic.kind) kind-code)
@@ -56,7 +55,7 @@
     (for [index
       (iterator.range 0 (policy.lint-policy-trace-count resolution.trace))]
       (let
-        [entry : policy.LintPolicyTraceEntry
+        [entry : (& resolution policy.LintPolicyTraceEntry)
           (lint-policy-trace-ref resolution.trace index)]
         (when
           (= (lint-policy-test-outcome-code entry.outcome) outcome-code)
@@ -74,7 +73,7 @@
       (not found)
       (< index (policy.lint-policy-trace-count resolution.trace)))
       (let
-        [entry : policy.LintPolicyTraceEntry
+        [entry : (& resolution policy.LintPolicyTraceEntry)
           (lint-policy-trace-ref resolution.trace index)]
         (when
           (and
@@ -785,8 +784,8 @@
 
 (define (lint-policy-diagnostics-ref
   [items : (& items policy.LintPolicyDiagnostics)]
-  [index : i64]) : policy.LintPolicyDiagnostic
-  (owned_view.compiler-owned-array-element-shared-view items.slots index))
+  [index : i64]) : (& items policy.LintPolicyDiagnostic)
+  (& (array-ref items.slots index)))
 
 (define (lint-policy-decisions-count
   [items : (& items policy.LintPolicyDecisions)]) : i64
@@ -794,8 +793,8 @@
 
 (define (lint-policy-trace-ref
   [items : (& items policy.LintPolicyTrace)]
-  [index : i64]) : policy.LintPolicyTraceEntry
-  (owned_view.compiler-owned-array-element-shared-view items.slots index))
+  [index : i64]) : (& items policy.LintPolicyTraceEntry)
+  (& (array-ref items.slots index)))
 
 (define (lint-policy-resolution-diagnostics-count
   [resolution : (& resolution policy.LintPolicyResolution)]) : i64
