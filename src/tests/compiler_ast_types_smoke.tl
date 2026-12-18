@@ -229,7 +229,7 @@
     [state : ast.AstTypeNodePoolState (ast.ast-type-node-pool-state-create 1)]
     (>= (ast_tests.ast-type-node-pool-test-dedup-capacity (& state)) 131072)))
 
-;; At the half-load boundary a duplicate triggers growth but keeps its id.
+;; At the 3/4-load boundary a duplicate triggers growth but keeps its id.
 ;; The replacement descriptor and data must outlive the caller's scratch arena.
 (define (compiler-ast-context-dedup-half-load-smoke?) : bool
   (let
@@ -244,83 +244,92 @@
     [collision-a : i64 (ast.ast-node-pool-context-type-push pools (Var 0))]
     [collision-b : i64 (ast.ast-node-pool-context-type-push pools (Var 131072))]
     [decoy-first : i64 (ast.ast-node-pool-context-type-push decoy (Bool))]
-    (for [index (iterator.range 0 65533)]
+    (for [index (iterator.range 0 65534)]
       (ast.ast-node-pool-context-type-push pools (Array first index))
       unit)
-    (unsafe
-      (ast.ast-node-pool-context-install! decoy))
     (let
-      [home : arena.Arena (arena.current)]
-      [scratch : arena.Arena (arena.make)]
-      [duplicate-node : ast.AstType (I64)]
-      [duplicate : i64
-        (in-arena
-          scratch
-          (ast.ast-node-pool-context-type-push pools duplicate-node))]
-      [_destroy : unit
-        (unsafe
-          (arena.destroy scratch))]
-      [state : ast.AstTypeNodePoolState
+      [state-past-half : ast.AstTypeNodePoolState
         (ast.ast-type-pool-cell-read pools.type-pool)]
-      [count-at-hit : i64 (ast.ast-type-node-pool-state-len state)]
-      [dedup-at-hit : i64
-        (ast_tests.ast-type-node-pool-test-dedup-count (& state))]
-      [capacity-at-hit : i64
-        (ast_tests.ast-type-node-pool-test-dedup-capacity (& state))]
-      [new-id : i64 (ast.ast-node-pool-context-type-push pools (Char))]
-      [ok : bool
-        (and
-          (= first 0)
-          (= collision-a 1)
-          (= collision-b 2)
-          (= duplicate first)
-          (= count-at-hit 65536)
-          (= dedup-at-hit 65536)
-          (= capacity-at-hit 262144)
-          (= new-id 65536)
-          (=
-            (ast.ast-node-pool-context-type-segment-bases pools)
-            retained-bases)
-          (match (ast.ast-type-segment-bases-get retained-bases 65535)
-            [(Array elem count) (and (= elem first) (= count 65532))]
-            [_ false])
-          (= (ast.ast-node-pool-context-type-push pools (Var 0)) collision-a)
-          (=
-            (ast.ast-node-pool-context-type-push pools (Var 131072))
-            collision-b)
-          (=
-            (ast.ast-node-pool-context-type-push pools (Array first 65532))
-            65535)
-          (compiler-ast-context-type-i64? pools first)
-          (compiler-ast-context-type-char? pools new-id)
-          (= (ast.ast-node-pool-context-type-len pools) 65537)
-          (= decoy-first 0)
-          (= (ast.ast-node-pool-context-type-len decoy) 1)
-          (= (ast.ty-node-push (& (Bool))) decoy-first)
-          (ast.ast-node-pool-context-type-installed? decoy))]
+      [capacity-past-half : i64
+        (ast_tests.ast-type-node-pool-test-dedup-capacity (& state-past-half))]
+      (for [index (iterator.range 65534 98301)]
+        (ast.ast-node-pool-context-type-push pools (Array first index))
+        unit)
       (unsafe
-        (arena.set! home))
-      (unsafe
-        (ast.ast-node-pool-context-install! pools))
-      (set!
-        ok
-        (and
+        (ast.ast-node-pool-context-install! decoy))
+      (let
+        [home : arena.Arena (arena.current)]
+        [scratch : arena.Arena (arena.make)]
+        [duplicate-node : ast.AstType (I64)]
+        [duplicate : i64
+          (in-arena
+            scratch
+            (ast.ast-node-pool-context-type-push pools duplicate-node))]
+        [_destroy : unit
+          (unsafe
+            (arena.destroy scratch))]
+        [state : ast.AstTypeNodePoolState
+          (ast.ast-type-pool-cell-read pools.type-pool)]
+        [count-at-hit : i64 (ast.ast-type-node-pool-state-len state)]
+        [dedup-at-hit : i64
+          (ast_tests.ast-type-node-pool-test-dedup-count (& state))]
+        [capacity-at-hit : i64
+          (ast_tests.ast-type-node-pool-test-dedup-capacity (& state))]
+        [new-id : i64 (ast.ast-node-pool-context-type-push pools (Char))]
+        [ok : bool
+          (and
+            (= first 0)
+            (= collision-a 1)
+            (= collision-b 2)
+            (= capacity-past-half 131072)
+            (= duplicate first)
+            (= count-at-hit 98304)
+            (= dedup-at-hit 98304)
+            (= capacity-at-hit 262144)
+            (= new-id 98304)
+            (=
+              (ast.ast-node-pool-context-type-segment-bases pools)
+              retained-bases)
+            (match (ast.ast-type-segment-bases-get retained-bases 98303)
+              [(Array elem count) (and (= elem first) (= count 98300))]
+              [_ false])
+            (= (ast.ast-node-pool-context-type-push pools (Var 0)) collision-a)
+            (=
+              (ast.ast-node-pool-context-type-push pools (Var 131072))
+              collision-b)
+            (=
+              (ast.ast-node-pool-context-type-push pools (Array first 98300))
+              98303)
+            (compiler-ast-context-type-i64? pools first)
+            (compiler-ast-context-type-char? pools new-id)
+            (= (ast.ast-node-pool-context-type-len pools) 98305)
+            (= decoy-first 0)
+            (= (ast.ast-node-pool-context-type-len decoy) 1)
+            (= (ast.ty-node-push (& (Bool))) decoy-first)
+            (ast.ast-node-pool-context-type-installed? decoy))]
+        (unsafe
+          (arena.set! home))
+        (unsafe
+          (ast.ast-node-pool-context-install! pools))
+        (set!
           ok
-          (= (ast.ty-node-push (& (I64))) first)
-          (= (ast.ty-node-push (& (Char))) new-id)
-          (= (ast.ast-node-pool-context-type-len pools) 65537)))
-      (ast.ty-node-pool-truncate! 1)
-      (set!
-        ok
-        (and
+          (and
+            ok
+            (= (ast.ty-node-push (& (I64))) first)
+            (= (ast.ty-node-push (& (Char))) new-id)
+            (= (ast.ast-node-pool-context-type-len pools) 98305)))
+        (ast.ty-node-pool-truncate! 1)
+        (set!
           ok
-          (= (ast.ast-node-pool-context-type-push pools (String)) 1)
-          (= (ast.ast-node-pool-context-type-push pools (String)) 1)
-          (= (ast.ast-node-pool-context-type-len pools) 2)
-          (= (ast.ty-node-push (& (String))) 1)))
-      (unsafe
-        (ast.ast-node-pool-context-install! active-before))
-      ok)))
+          (and
+            ok
+            (= (ast.ast-node-pool-context-type-push pools (String)) 1)
+            (= (ast.ast-node-pool-context-type-push pools (String)) 1)
+            (= (ast.ast-node-pool-context-type-len pools) 2)
+            (= (ast.ty-node-push (& (String))) 1)))
+        (unsafe
+          (ast.ast-node-pool-context-install! active-before))
+        ok))))
 
 (test
   compiler-ast-context-dedup-half-load
@@ -476,7 +485,7 @@
     "a logged dedup clear leaves the table as empty as a full clear"))
 
 ;; Use a small real index with the existing bound temporarily set to its
-;; capacity. This exercises the maximum-capacity fallback without an 8M-node
+;; capacity. This exercises the maximum-capacity fallback without a 12.6M-node
 ;; fixture; restore the bound and installed owner before reporting assertions.
 (define (compiler-ast-context-dedup-max-capacity-smoke?) : bool
   (let
@@ -492,6 +501,8 @@
     (ast.ast-node-pool-context-type-push pools (Var 0))
     (ast.ast-node-pool-context-type-push pools (Var 8))
     (ast.ast-node-pool-context-type-push pools (Bool))
+    (ast.ast-node-pool-context-type-push pools (U64))
+    (ast.ast-node-pool-context-type-push pools (F64))
     (unsafe
       (ptr-write!
         (ptr-cast (ptr-addr-of ast.ty-node-dedup-max-capacity) : (MutPtr i64))
@@ -517,12 +528,12 @@
       (unsafe
         (ast.ast-node-pool-context-install! active-before))
       (and
-        (= explicit 4)
-        (= after-explicit 5)
-        (= installed 5)
-        (= after-installed 6)
+        (= explicit 6)
+        (= after-explicit 7)
+        (= installed 7)
+        (= after-installed 8)
         (= capacity 8)
-        (= dedup-count 4)))))
+        (= dedup-count 6)))))
 
 (test
   compiler-ast-context-dedup-max-capacity

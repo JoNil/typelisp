@@ -3717,7 +3717,7 @@
 ;; hash-consing collapses the pool by orders of magnitude, shrinking both the
 ;; node-slot footprint and the pre-sized pool itself. The dedup table is a
 ;; growable open-addressing map from node hash to id (+1; 0 = empty), cleared
-;; on pool truncate/reset. Passing half load doubles the table and rehashes
+;; on pool truncate/reset. Passing 3/4 load doubles the table and rehashes
 ;; (`ty-node-dedup-grow!`) instead of degrading: a table that stopped indexing
 ;; left equal types with distinct ids, which both balloons the pool and busts
 ;; every id-keyed downstream cache. Each occupied slot packs a 32-bit hash
@@ -3827,7 +3827,7 @@
       (set! (deref dest).dedup-count (deref source).dedup-count)
       (ast-type-pool-list-store-copy! source dest))))
 
-;; Upper bound on the doubling above: 2^24 slots indexes 8.4M distinct type
+;; Upper bound on the doubling above: 2^24 slots indexes 12.6M distinct type
 ;; nodes for 128 MiB of table. No self-host workload comes within an order of
 ;; magnitude of it; it exists so a pathological input degrades to
 ;; plain-append behaviour rather than to an unbounded table.
@@ -4093,7 +4093,7 @@
         (= (deref cursor).revision 0)
         (ci.intern-runtime-abort-string "tl: append to retired type pool\n"))
       (when
-        (>= (* (deref cursor).dedup-count 2) capacity)
+        (>= (* (deref cursor).dedup-count 4) (* capacity 3))
         (when
           (>= capacity ty-node-dedup-max-capacity)
           (return (ast-type-pool-append! cursor node)))
