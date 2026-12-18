@@ -34,14 +34,15 @@
 
 ;; Specialization contexts are immutable handles over arena-backed storage.
 (defstruct GenRegistry
-  (index spec_id_i64_map.Map))
+  (index spec_id_i64_map.Map)
+  (decls ast.AstDeclList))
 
 ;; A function with comptime parameters: its order among the program's
 ;; templates, its module, its name, parameters, result type and body. A
 ;; template is identified by its module and name, and its instances take its
 ;; place, in its module (#8597).
 (defenum SpecTemplate
-  (Item i64 i64 i64 ast.AstParamList ast.AstType i64 bool))
+  (Item i64 i64 i64 ast.AstParamList ast.AstType ast.AstExpr bool))
 
 ;; Templates are collected once per program and then only counted and indexed,
 ;; so the collection is one contiguous buffer plus a live count.
@@ -55,7 +56,7 @@
 
 (defenum SpecCallTarget
   (None)
-  (Template i64 i64))
+  (Template SpecTemplate i64))
 
 ;; Shadow snapshots form a persistent tree of dense slots. Each lexical child
 ;; appends one `(template slot, parent, depth)` record; siblings retain their
@@ -152,22 +153,12 @@
 ;; Expression reads use the stable segment-bases snapshot; pushes and type
 ;; reads/construction continue through the explicit pool context because the
 ;; type segment table may be replaced by hash-consing growth.
-(cfg
-  (any compile-profile test)
-  (defstruct SpecOwnerContext
-    (pools ast.AstNodePoolContext)
-    (expr-segment-bases i64)
-    (intern-state spec_ci.InternCompatState)
-    (generated-symbol-records (__tl_dyn-array SpecGeneratedSymbolRecords))
-    (profile-state profile_state.CompilerProfileState)))
-
-(cfg
-  (not (any compile-profile test))
-  (defstruct SpecOwnerContext
-    (pools ast.AstNodePoolContext)
-    (expr-segment-bases i64)
-    (intern-state spec_ci.InternCompatState)
-    (generated-symbol-records (__tl_dyn-array SpecGeneratedSymbolRecords))))
+(defstruct SpecOwnerContext
+  (pools ast.AstNodePoolContext)
+  (expr-segment-bases i64)
+  (intern-state spec_ci.InternCompatState)
+  (generated-symbol-records (__tl_dyn-array SpecGeneratedSymbolRecords))
+  (profile-state profile_state.CompilerProfileState))
 
 (define (spec-intern-state-borrow-copy
   [state : (& state spec_ci.InternCompatState)]) : spec_ci.InternCompatState
@@ -187,50 +178,25 @@
       (ast.ast-node-pool-context-expr-segment-bases pools)]
     [records : (__tl_dyn-array SpecGeneratedSymbolRecords)
       (__tl_make-array SpecGeneratedSymbolRecords 1)]
-    (begin
-      (set!
-        (array-ref records 0)
-        (SpecGeneratedSymbolRecords
-          (__tl_make-array SpecGeneratedSymbolRecord 0)
-          0))
-      (cfg
-        (any compile-profile test)
-        (SpecOwnerContext
-          pools
-          expr-segment-bases
-          (spec-intern-state-borrow-copy intern-state)
-          records
-          _state)
-        (SpecOwnerContext
-          pools
-          expr-segment-bases
-          (spec-intern-state-borrow-copy intern-state)
-          records)))))
+    (set!
+      (array-ref records 0)
+      (SpecGeneratedSymbolRecords
+        (__tl_make-array SpecGeneratedSymbolRecord 0)
+        0))
+    (SpecOwnerContext
+      pools
+      expr-segment-bases
+      (spec-intern-state-borrow-copy intern-state)
+      records
+      _state)))
 
 (define (spec-owner-context-new
   [pools : ast.AstNodePoolContext]
   [intern-state : (& intern-state spec_ci.InternCompatState)]) : SpecOwnerContext
-  (cfg
-    (any compile-profile test)
-    (spec-owner-context-new-with-profile-state
-      pools
-      intern-state
-      (profile_state.compiler-profile-state-new))
-    (let
-      [expr-segment-bases : i64
-        (ast.ast-node-pool-context-expr-segment-bases (& pools))]
-      [records : (__tl_dyn-array SpecGeneratedSymbolRecords)
-        (__tl_make-array SpecGeneratedSymbolRecords 1)]
-      (set!
-        (array-ref records 0)
-        (SpecGeneratedSymbolRecords
-          (__tl_make-array SpecGeneratedSymbolRecord 0)
-          0))
-      (SpecOwnerContext
-        pools
-        expr-segment-bases
-        (spec-intern-state-borrow-copy intern-state)
-        records))))
+  (spec-owner-context-new-with-profile-state
+    pools
+    intern-state
+    (profile_state.compiler-profile-state-new)))
 
 (define (spec-generated-symbol-records-copy-range
   [dst : (&mut dst (__tl_dyn-array SpecGeneratedSymbolRecord))]
@@ -293,6 +259,26 @@
     (let
       [state (& owner.profile-state)]
       (profile_state.CompilerProfileState state.storage))))
+
+(cfg
+  (any compile-profile test)
+  (define (spec-owner-profile-metrics [owner : (& owner SpecOwnerContext)]) : profile_state.CompilerProfileMetrics
+    (profile_state.compiler-profile-state-metrics
+      (spec-owner-profile-state owner))))
+
+(define (spec-owner-context-shallow-copy [owner : (& owner SpecOwnerContext)]) : SpecOwnerContext
+  (SpecOwnerContext
+    (spec-owner-pools owner)
+    owner.expr-segment-bases
+    (spec-intern-state-borrow-copy (spec-owner-intern-state owner))
+    (__tl_make-array SpecGeneratedSymbolRecords 0)
+    (cfg
+      (any compile-profile test)
+      (spec-owner-profile-state owner)
+      (profile_state.compiler-profile-state-new))))
+
+(define (spec-owner-intern-state-own [owner : (& owner SpecOwnerContext)]) : spec_ci.InternCompatState
+  (spec-intern-state-borrow-copy (spec-owner-intern-state owner)))
 
 (define (spec-owner-expr-get [owner : (& owner SpecOwnerContext)] [id : i64]) : ast.AstExpr
   (ast.ast-expr-segment-bases-get owner.expr-segment-bases id))
@@ -386,52 +372,40 @@
       spec-profile-end)
     unit))
 
-(define (spec-profile-note-generated-text-materialized
-  [_state : profile_state.CompilerProfileState]) : unit
-  (cfg
-    (any compile-profile test)
-    (profile_state.compiler-profile-state-metric-add!
-      _state
-      spec-profile-generated-text-materialized-metric
-      1)
-    unit))
+(defmacro (spec-profile-bump! [metrics : Expr] [metric : Expr]) : Expr
+  `(let
+    [values (&mut (__tl-project-field-name ,metrics "values"))]
+    (set! (array-ref values ,metric) (+ (array-ref values ,metric) 1))))
 
-(define (spec-profile-note-structural-key
-  [_state : profile_state.CompilerProfileState]
-  [_created? : bool]) : unit
-  (cfg
-    (any compile-profile test)
+(cfg
+  (any compile-profile test)
+  (define (spec-profile-note-generated-text-materialized
+    [_metrics : profile_state.CompilerProfileMetrics]) : unit
+    (spec-profile-bump!
+      _metrics
+      spec-profile-generated-text-materialized-metric)))
+
+(cfg
+  (any compile-profile test)
+  (define (spec-profile-note-structural-key
+    [_metrics : profile_state.CompilerProfileMetrics]
+    [_created? : bool]) : unit
     (if _created?
-      (profile_state.compiler-profile-state-metric-add!
-        _state
-        spec-profile-structural-key-created-metric
-        1)
-      (profile_state.compiler-profile-state-metric-add!
-        _state
-        spec-profile-structural-key-reused-metric
-        1))
-    unit))
+      (spec-profile-bump! _metrics spec-profile-structural-key-created-metric)
+      (spec-profile-bump! _metrics spec-profile-structural-key-reused-metric))))
 
-(define (spec-profile-note-name-render
-  [_state : profile_state.CompilerProfileState]
-  [_cache-hit? : bool]) : unit
-  (cfg
-    (any compile-profile test)
+(cfg
+  (any compile-profile test)
+  (define (spec-profile-note-name-render
+    [_metrics : profile_state.CompilerProfileMetrics]
+    [_cache-hit? : bool]) : unit
     (begin
-      (profile_state.compiler-profile-state-metric-add!
-        _state
-        spec-profile-name-render-calls-metric
-        1)
+      (spec-profile-bump! _metrics spec-profile-name-render-calls-metric)
       (if _cache-hit?
-        (profile_state.compiler-profile-state-metric-add!
-          _state
-          spec-profile-name-render-cache-hits-metric
-          1)
-        (profile_state.compiler-profile-state-metric-add!
-          _state
-          spec-profile-name-render-cache-misses-metric
-          1)))
-    unit))
+        (spec-profile-bump! _metrics spec-profile-name-render-cache-hits-metric)
+        (spec-profile-bump!
+          _metrics
+          spec-profile-name-render-cache-misses-metric)))))
 
 (defenum SpecValueBinding
   (Bind i64 ctfe.CompilerCtfeValue))
@@ -712,9 +686,8 @@
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum GenMaybeEntry
-  (:lifetimes out)
   (None)
-  (Some (& out ast.AstDecl)))
+  (Some ast.AstDecl))
 
 (defenum ResultGenKey
   (:must-use)
@@ -1236,37 +1209,66 @@
           [_ unit])))
     imports))
 
+(define (spec-template-clone [template : (& template SpecTemplate)]) : SpecTemplate
+  (match template
+    [(Item order module name params ret body cold?)
+      (Item
+        order
+        module
+        name
+        (ast.clone-ast-param-list params)
+        ret
+        (ast.ast-expr-clone-node body)
+        cold?)]))
+
+(define (spec-template-list-clone [templates : (& templates SpecTemplateList)]) : SpecTemplateList
+  (let
+    [out : SpecTemplateList (spec-template-list-new)]
+    (for [at (iterator.range 0 templates.len)]
+      (spec-template-list-push
+        (&mut out)
+        (spec-template-clone (& (array-ref templates.slots at)))))
+    out))
+
 (define (spec-template-env-from-list
-  [templates : SpecTemplateList]
-  [owner : (&mut owner SpecOwnerContext)]
+  [templates : (& templates SpecTemplateList)]
+  [owner : (& owner SpecOwnerContext)]
   [decls : (& ast.AstDeclList)]) : SpecTemplateEnv
   (let
-    [count : i64 templates.len]
-    [values : (__tl_dyn-array SpecMaybeTemplate)
-      (__tl_make-array SpecMaybeTemplate count)]
-    [next : (__tl_dyn-array i64) (__tl_make-array i64 count)]
-    (spec-template-values-fill-empty (&mut values) 0 count)
+    [owned-templates : SpecTemplateList (spec-template-list-new)]
+    (for [at (iterator.range 0 templates.len)]
+      (spec-template-list-push
+        (&mut owned-templates)
+        (spec-template-clone (& (array-ref templates.slots at)))))
     (let
-      [index : spec_id_i64_map.Map
-        (spec-template-index-build
-          (& templates)
-          (spec_id_i64_map.with-capacity (+ (* count 2) 16))
-          (&mut values)
-          (&mut next)
-          0
-          0)]
-      [imports : SpecImports (spec-imports-from-decls owner decls count)]
-      [shadow-state : SpecTemplateShadowState
-        (spec-template-shadow-state-new imports.next-slot)]
-      (spec-template-env-new
-        index
-        templates
-        values
-        next
-        imports
-        shadow-state
-        -1
-        cbi.compiler-builtin-id-fix-empty))))
+      [owner-copy : SpecOwnerContext (spec-owner-context-shallow-copy owner)]
+      [count : i64 owned-templates.len]
+      [values : (__tl_dyn-array SpecMaybeTemplate)
+        (__tl_make-array SpecMaybeTemplate count)]
+      [next : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+      (spec-template-values-fill-empty (&mut values) 0 count)
+      (let
+        [index : spec_id_i64_map.Map
+          (spec-template-index-build
+            (& owned-templates)
+            (spec_id_i64_map.with-capacity (+ (* count 2) 16))
+            (&mut values)
+            (&mut next)
+            0
+            0)]
+        [imports : SpecImports
+          (spec-imports-from-decls (&mut owner-copy) decls count)]
+        [shadow-state : SpecTemplateShadowState
+          (spec-template-shadow-state-new imports.next-slot)]
+        (spec-template-env-new
+          index
+          owned-templates
+          values
+          next
+          imports
+          shadow-state
+          -1
+          cbi.compiler-builtin-id-fix-empty)))))
 
 ;; `templates` resolving bare names in `module`, with its shadows.
 (define (spec-template-env-in-module
@@ -1303,10 +1305,10 @@
       -1
       module)))
 
-(define (spec-template-lookup
+(define (spec-template-lookup-slot
   [templates : (& templates SpecTemplateEnv)]
   [intern-state : (&mut intern-state spec_ci.InternCompatState)]
-  [name-id : i64]) : SpecCallTarget
+  [name-id : i64]) : SpecMaybeTemplate
   (let
     [data : SpecTemplateEnvData
       (spec-template-env-data (SpecTemplateEnv templates.address))]
@@ -1360,8 +1362,23 @@
             slot)))
         (None)
         (match (array-ref data.values slot)
-          [(Some template-index _) (Template template-index alias)]
+          [(Some template-index _) (Some template-index alias)]
           [(None) (None)])))))
+
+(define (spec-template-lookup
+  [templates : (& templates SpecTemplateEnv)]
+  [intern-state : (&mut intern-state spec_ci.InternCompatState)]
+  [name-id : i64]) : SpecCallTarget
+  (match (spec-template-lookup-slot templates intern-state name-id)
+    [(Some template-index alias)
+      (let
+        [data : SpecTemplateEnvData
+          (spec-template-env-data (SpecTemplateEnv templates.address))]
+        (Template
+          (spec-template-clone
+            (& (array-ref data.templates.slots template-index)))
+          alias))]
+    [(None) (None)]))
 
 (define (spec-template-env-shadow-name
   [templates : (& templates SpecTemplateEnv)]
@@ -1431,7 +1448,9 @@
 ;; Every function with comptime parameters, in program order, with the module
 ;; its position after the program's module markers gives it. The rewrite drops
 ;; exactly these declarations, in the same order.
-(define (spec-collect-templates-with-pools [decls : (& ast.AstDeclList)]) : SpecTemplateList
+(define (spec-collect-templates-with-pools
+  [pools : ast.AstNodePoolContext]
+  [decls : (& ast.AstDeclList)]) : SpecTemplateList
   (let
     [out : SpecTemplateList (spec-template-list-new)]
     [module : i64 cbi.compiler-builtin-id-fix-empty]
@@ -1454,7 +1473,7 @@
                   name
                   (ast.clone-ast-param-list params)
                   ret
-                  body-box
+                  (ast.ast-node-pool-context-expr-get pools body-box)
                   (ast.ast-decl-meta-cold? decl-meta))))]
           [_ unit])))
     out))
@@ -1533,46 +1552,6 @@
   [owner : (& owner SpecOwnerContext)]
   [lifetimes : i64]) : String
   (spec-lifetime-list-key-at-with-owner owner lifetimes 0))
-
-(define (spec-nominal-name-display
-  [state : (& state spec_ci.InternCompatState)]
-  [name-id : i64]) : String
-  (cond
-    [(spec_ci.intern-compat-state-composite-triple-id? state name-id)
-      (str_cat.str-cat
-        (spec_ci.intern-compat-state-str
-          state
-          (spec_ci.intern-compat-state-composite-left-id-unchecked
-            state
-            name-id))
-        "/"
-        (spec_ci.intern-compat-state-str
-          state
-          (spec_ci.intern-compat-state-composite-middle-id-unchecked
-            state
-            name-id))
-        "."
-        (spec_ci.intern-compat-state-str
-          state
-          (spec_ci.intern-compat-state-composite-right-id-unchecked
-            state
-            name-id)))]
-    [(spec_ci.intern-compat-state-composite-pair-id? state name-id)
-      (str_cat.str-cat
-        (spec_ci.intern-compat-state-str
-          state
-          (spec_ci.intern-compat-state-composite-left-id-unchecked
-            state
-            name-id))
-        "/"
-        (spec_ci.intern-compat-state-str
-          state
-          (spec_ci.intern-compat-state-composite-right-id-unchecked
-            state
-            name-id)))]
-    [(spec_ci.intern-renderable-id? name-id)
-      (spec_ci.intern-compat-state-str state name-id)]
-    [else "<structural-nominal>"]))
 
 (define (spec-type-key-with-owner
   [owner : (& owner SpecOwnerContext)]
@@ -1674,21 +1653,29 @@
     [(Enum name)
       (str_cat.str-cat
         "enum_"
-        (spec-nominal-name-display (spec-owner-intern-state owner) name))]
+        (ast.ast-nominal-name-id-display-with-intern-state
+          (spec-owner-intern-state-own owner)
+          name))]
     [(EnumArgs name lifetimes)
       (str_cat.str-cat
         "enumargs_"
-        (spec-nominal-name-display (spec-owner-intern-state owner) name)
+        (ast.ast-nominal-name-id-display-with-intern-state
+          (spec-owner-intern-state-own owner)
+          name)
         "_"
         (spec-lifetime-list-key-with-owner owner lifetimes))]
     [(Struct name)
       (str_cat.str-cat
         "struct_"
-        (spec-nominal-name-display (spec-owner-intern-state owner) name))]
+        (ast.ast-nominal-name-id-display-with-intern-state
+          (spec-owner-intern-state-own owner)
+          name))]
     [(StructArgs name lifetimes)
       (str_cat.str-cat
         "structargs_"
-        (spec-nominal-name-display (spec-owner-intern-state owner) name)
+        (ast.ast-nominal-name-id-display-with-intern-state
+          (spec-owner-intern-state-own owner)
+          name)
         "_"
         (spec-lifetime-list-key-with-owner owner lifetimes))]
     [(Var name)
@@ -1812,7 +1799,7 @@
       (cfg
         (any compile-profile test)
         (spec-profile-note-structural-key
-          (spec-owner-profile-state owner)
+          (spec-owner-profile-metrics owner)
           (>
             (spec_ci.intern-compat-state-structural-count
               (spec-owner-intern-state owner))
@@ -1841,7 +1828,7 @@
       (cfg
         (any compile-profile test)
         (spec-profile-note-generated-text-materialized
-          (spec-owner-profile-state owner))
+          (spec-owner-profile-metrics owner))
         unit)])
   (spec_ci.intern-compat-state-intern (spec-owner-intern-state-mut owner) text))
 
@@ -2099,7 +2086,10 @@
         -130
         (spec-structural-content-atom-with-owner
           owner
-          (& (spec-nominal-name-display (spec-owner-intern-state owner) name)))
+          (&
+            (ast.ast-nominal-name-id-display-with-intern-state
+              (spec-owner-intern-state-own owner)
+              name)))
         0)]
     [(EnumArgs name lifetimes)
       (let
@@ -2110,7 +2100,10 @@
           -131
           (spec-structural-content-atom-with-owner
             owner
-            (& (spec-nominal-name-display (spec-owner-intern-state owner) name)))
+            (&
+              (ast.ast-nominal-name-id-display-with-intern-state
+                (spec-owner-intern-state-own owner)
+                name)))
           (spec-structural-key-raw lifetime-key)))]
     [(Struct name)
       (spec-structural-node-with-owner
@@ -2118,7 +2111,10 @@
         -132
         (spec-structural-content-atom-with-owner
           owner
-          (& (spec-nominal-name-display (spec-owner-intern-state owner) name)))
+          (&
+            (ast.ast-nominal-name-id-display-with-intern-state
+              (spec-owner-intern-state-own owner)
+              name)))
         0)]
     [(StructArgs name lifetimes)
       (let
@@ -2129,7 +2125,10 @@
           -133
           (spec-structural-content-atom-with-owner
             owner
-            (& (spec-nominal-name-display (spec-owner-intern-state owner) name)))
+            (&
+              (ast.ast-nominal-name-id-display-with-intern-state
+                (spec-owner-intern-state-own owner)
+                name)))
           (spec-structural-key-raw lifetime-key)))]
     [(Var name)
       (spec-structural-node-with-owner
@@ -2273,58 +2272,59 @@
   (spec-values-structural-key-at-with-owner owner values 0))
 
 (define (spec-specialization-structural-key-with-owner
-  [owner : (&mut owner SpecOwnerContext)]
+  [owner : (& owner SpecOwnerContext)]
   [module : i64]
   [template-name : (& str)]
   [values : (& values SpecValueList)]) : SpecStructuralKey
   (let
-    ;; InternCompatState lazily initializes on its first content operation;
-    ;; perform that before allocating structural children because initialization
-    ;; also starts a fresh structural generation.
+    [owner-copy : SpecOwnerContext (spec-owner-context-shallow-copy owner)]
+    [owner-mut (&mut owner-copy)]
     [template-atom : i64
-      (spec-structural-content-atom-with-owner owner template-name)]
-    ;; A template is its module's name: same-named templates of two modules
-    ;; are different templates (#8597).
+      (spec-structural-content-atom-with-owner owner-mut template-name)]
     [template-key : SpecStructuralKey
-      (spec-structural-node-with-owner owner -301 module template-atom)]
+      (spec-structural-node-with-owner owner-mut -301 module template-atom)]
     [values-key : SpecStructuralKey
-      (spec-values-structural-key-with-owner owner values)]
+      (spec-values-structural-key-with-owner owner-mut values)]
     (spec-structural-node-with-owner
-      owner
+      owner-mut
       -300
       (spec-structural-key-raw template-key)
       (spec-structural-key-raw values-key))))
 
 (define (spec-render-specialized-name-with-owner
-  [owner : (&mut owner SpecOwnerContext)]
+  [owner : (& owner SpecOwnerContext)]
   [key : SpecStructuralKey]
   [template-name : (& str)]
-  [values : (& SpecValueList)]) : String
+  [values : (& values SpecValueList)]) : String
   (let
+    [owner-copy : SpecOwnerContext (spec-owner-context-shallow-copy owner)]
+    [owner-mut (&mut owner-copy)]
     [raw : i64 (spec-structural-key-raw key)]
     [cached : String
       (spec_ci.intern-compat-state-composite-rendered-name
-        (spec-owner-intern-state owner)
+        (spec-owner-intern-state owner-mut)
         raw)]
     (if (> (string.string-length cached) 0)
       (begin
         (cfg
           (any compile-profile test)
-          (spec-profile-note-name-render (spec-owner-profile-state owner) true)
+          (spec-profile-note-name-render
+            (spec-owner-profile-metrics owner-mut)
+            true)
           unit)
         cached)
       (let
         [rendered : String
-          (spec-specialized-name-with-owner owner template-name values)]
+          (spec-specialized-name-with-owner owner-mut template-name values)]
         (begin
           (cfg
             (any compile-profile test)
             (spec-profile-note-name-render
-              (spec-owner-profile-state owner)
+              (spec-owner-profile-metrics owner-mut)
               false)
             unit)
           (spec_ci.intern-compat-state-composite-rendered-name-record!
-            (spec-owner-intern-state-mut owner)
+            (spec-owner-intern-state-mut owner-mut)
             raw
             (& rendered)))))))
 
@@ -2365,67 +2365,94 @@
     (&mut (array-ref owner.generated-symbol-records 0))))
 
 (define (gen-registry-empty) : GenRegistry
-  (GenRegistry (spec_id_i64_map.with-capacity 64)))
+  (GenRegistry
+    (spec_id_i64_map.with-capacity 64)
+    (ast.ast-decl-list-with-capacity 64)))
 
 (define (gen-registry-structural-key-with-owner
-  [owner : (&mut owner SpecOwnerContext)]
+  [owner : (& owner SpecOwnerContext)]
   [module-id : i64]
   [_item-id : i64]
   [generator : (& str)]
   [item : (& str)]
   [arg-key : (& str)]) : SpecStructuralKey
-  (if (gen-full-key? arg-key)
-    ;; An explicitly supplied full key is already the complete identity. Keep
-    ;; its bytes as one tagged content atom without reparsing provenance.
-    (spec-structural-node-with-owner
-      owner
-      -400
-      (spec-structural-content-atom-with-owner owner arg-key)
-      0)
-    (let
-      [module-atom : i64
-        (spec-structural-content-atom-with-owner
-          owner
-          (&
-            (if (< module-id 0)
-              ""
-              (spec_ci.intern-compat-state-str
-                (spec-owner-intern-state owner)
-                module-id))))]
-      [generator-atom : i64
-        (spec-structural-content-atom-with-owner owner generator)]
-      [item-atom : i64 (spec-structural-content-atom-with-owner owner item)]
-      [arg-atom : i64 (spec-structural-content-atom-with-owner owner arg-key)]
-      [scope : SpecStructuralKey
-        (spec-structural-node-with-owner owner -401 module-atom generator-atom)]
-      [payload : SpecStructuralKey
-        (spec-structural-node-with-owner owner -402 item-atom arg-atom)]
+  (let
+    [owner-copy : SpecOwnerContext (spec-owner-context-shallow-copy owner)]
+    [owner-mut (&mut owner-copy)]
+    (if (gen-full-key? arg-key)
+      ;; An explicitly supplied full key is already the complete identity. Keep
+      ;; its bytes as one tagged content atom without reparsing provenance.
       (spec-structural-node-with-owner
-        owner
-        -403
-        (spec-structural-key-raw scope)
-        (spec-structural-key-raw payload)))))
+        owner-mut
+        -400
+        (spec-structural-content-atom-with-owner owner-mut arg-key)
+        0)
+      (let
+        [module-atom : i64
+          (spec-structural-content-atom-with-owner
+            owner-mut
+            (&
+              (if (< module-id 0)
+                ""
+                (spec_ci.intern-compat-state-str
+                  (spec-owner-intern-state owner-mut)
+                  module-id))))]
+        [generator-atom : i64
+          (spec-structural-content-atom-with-owner owner-mut generator)]
+        [item-atom : i64
+          (spec-structural-content-atom-with-owner owner-mut item)]
+        [arg-atom : i64
+          (spec-structural-content-atom-with-owner owner-mut arg-key)]
+        [scope : SpecStructuralKey
+          (spec-structural-node-with-owner
+            owner-mut
+            -401
+            module-atom
+            generator-atom)]
+        [payload : SpecStructuralKey
+          (spec-structural-node-with-owner owner-mut -402 item-atom arg-atom)]
+        (spec-structural-node-with-owner
+          owner-mut
+          -403
+          (spec-structural-key-raw scope)
+          (spec-structural-key-raw payload))))))
+
+(define (gen-registry-lookup-slot
+  [registry : (& registry GenRegistry)]
+  [key : SpecStructuralKey]) : SpecMaybeId
+  (match (spec_id_i64_map.get (& registry.index) (spec-structural-key-raw key))
+    [(LookupFound slot) (Some slot)]
+    [(LookupMissing) (None)]))
 
 (define (gen-registry-lookup-with-owner
   [registry : (& registry GenRegistry)]
-  [decls : (& out ast.AstDeclList)]
-  [key : SpecStructuralKey]) : (GenMaybeEntry out)
-  (match (spec_id_i64_map.get (& registry.index) (spec-structural-key-raw key))
-    [(LookupFound slot)
-      (Some (& (array-ref decls.slots (+ decls.offset slot))))]
-    [(LookupMissing) (None)]))
+  [key : SpecStructuralKey]) : GenMaybeEntry
+  (match (gen-registry-lookup-slot registry key)
+    [(Some slot)
+      (Some
+        (ast.clone-ast-decl
+          (ast.ast-decl-list-ref-borrowed (& registry.decls) slot)))]
+    [(None) (None)]))
 
-(define (gen-registry-insert
+(define (gen-registry-insert-index
   [registry : GenRegistry]
   [key : SpecStructuralKey]
   [decl-index : i64]) : GenRegistry
-  (let
-    [index : spec_id_i64_map.Map registry.index]
+  (begin
     (spec_id_i64_map.insert-ref!
-      (&mut index)
+      (&mut registry.index)
       (spec-structural-key-raw key)
       decl-index)
-    (GenRegistry index)))
+    registry))
+
+(define (gen-registry-insert-with-owner
+  [registry : GenRegistry]
+  [key : SpecStructuralKey]
+  [decl : ast.AstDecl]) : GenRegistry
+  (let
+    [slot : i64 (ast.ast-decl-list-len (& registry.decls))]
+    (ast.ast-decl-list-push (&mut registry.decls) decl)
+    (gen-registry-insert-index registry key slot)))
 
 (define (gen-decl-visible-name-id [decl : (& ast.AstDecl)]) : SpecMaybeId
   (match decl
@@ -3079,7 +3106,7 @@
         (& generator)
         (& item)
         (& arg-key))]
-    (match (gen-registry-lookup-with-owner registry decls structural-key)
+    (match (gen-registry-lookup-slot registry structural-key)
       [(None)
         (let
           ;; AstGeneratedDeclMeta is a persisted diagnostic/output boundary and
@@ -3093,33 +3120,35 @@
               (ast.clone-ast-decl template))]
           (Ok
             (gen-single-decl-list (& generated))
-            (gen-registry-insert registry structural-key out-index)
+            (gen-registry-insert-index registry structural-key out-index)
             module-id))]
-      [(Some existing)
-        (if (begin
-          (gen-lazy-ctfe-env-force! owner env program)
-          (gen-decl-eq-with-env (& (array-ref env.env 0)) existing template))
-          (Ok (ast.ast-decl-list-new) registry module-id)
-          (let
-            [key : String
-              (gen-registration-key (& module) (& generator) (& item) arg-key)]
-            (Err
-              (box
-                (spec-generated-context-diagnostic-with-owner
-                  owner
-                  (cdiag.compiler-diagnostic-emission
-                    (GeneratedIdentity)
-                    (spec-generated-origin-diagnostic-with-owner
-                      owner
-                      template
-                      args
-                      (str_cat.str-cat
-                        "generated-decl: duplicate generated key for "
-                        (string.copy (& item))
-                        " has incompatible payload")))
-                  generator
-                  item
-                  key)))))])))
+      [(Some slot)
+        (let
+          [existing (ast.ast-decl-list-ref-borrowed decls slot)]
+          (if (begin
+            (gen-lazy-ctfe-env-force! owner env program)
+            (gen-decl-eq-with-env (& (array-ref env.env 0)) existing template))
+            (Ok (ast.ast-decl-list-new) registry module-id)
+            (let
+              [key : String
+                (gen-registration-key (& module) (& generator) (& item) arg-key)]
+              (Err
+                (box
+                  (spec-generated-context-diagnostic-with-owner
+                    owner
+                    (cdiag.compiler-diagnostic-emission
+                      (GeneratedIdentity)
+                      (spec-generated-origin-diagnostic-with-owner
+                        owner
+                        template
+                        args
+                        (str_cat.str-cat
+                          "generated-decl: duplicate generated key for "
+                          (string.copy (& item))
+                          " has incompatible payload")))
+                    generator
+                    item
+                    key))))))])))
 
 (define (gen-metadata-arg-key-with-owner
   [owner : (& owner SpecOwnerContext)]
@@ -3407,7 +3436,7 @@
 (define (gen-normalize-program-with-pools-and-intern-state
   [program : (& ast.AstProgram)]
   [owner : (&mut owner SpecOwnerContext)]) : ResultGenProgram
-  (match (gen-normalize-program-with-paths-and-pools-and-intern-state-impl
+  (match (gen-normalize-program-with-paths-and-pools-and-intern-state
     program
     (& (ast.ast-decl-path-list-new))
     ""
@@ -3415,38 +3444,30 @@
     [(Ok rewritten _) (Ok rewritten)]
     [(Err diag) (Err diag)]))
 
-(define (gen-normalize-program-with-paths-and-pools-and-intern-state-impl
-  [program : (& ast.AstProgram)]
-  [paths : (& ast.AstDeclPathList)]
-  [fallback-path : (& str)]
-  [owner : (&mut owner SpecOwnerContext)]) : ResultGenProgramWithPaths
-  (match program
-    [(Program decls-box)
-      (let
-        [env : GenLazyCtfeEnv (gen-lazy-ctfe-env-new)]
-        (match (gen-rewrite-decls-with-paths-and-owner
-          owner
-          decls-box
-          paths
-          fallback-path
-          -1
-          (gen-registry-empty)
-          (&mut env)
-          program)
-          [(Ok rewritten rewritten-paths _ _)
-            (Ok (ast.ast-program rewritten) rewritten-paths)]
-          [(Err diag) (Err diag)]))]))
-
 (define (gen-normalize-program-with-paths-and-pools-and-intern-state
   [program : (& ast.AstProgram)]
   [paths : (& ast.AstDeclPathList)]
   [fallback-path : (& str)]
-  [owner : SpecOwnerContext]) : ResultGenProgramWithPaths
-  (gen-normalize-program-with-paths-and-pools-and-intern-state-impl
-    program
-    paths
-    fallback-path
-    (&mut owner)))
+  [owner : (& owner SpecOwnerContext)]) : ResultGenProgramWithPaths
+  (let
+    [owner-copy : SpecOwnerContext (spec-owner-context-shallow-copy owner)]
+    [owner-mut (&mut owner-copy)]
+    (match program
+      [(Program decls-box)
+        (let
+          [env : GenLazyCtfeEnv (gen-lazy-ctfe-env-new)]
+          (match (gen-rewrite-decls-with-paths-and-owner
+            owner-mut
+            decls-box
+            paths
+            fallback-path
+            -1
+            (gen-registry-empty)
+            (&mut env)
+            program)
+            [(Ok rewritten rewritten-paths _ _)
+              (Ok (ast.ast-program rewritten) rewritten-paths)]
+            [(Err diag) (Err diag)]))])))
 
 ;; Legacy normalization adapter. It captures the active compatibility views
 ;; once, routes all work through the owner entrypoint above, preserves the
@@ -4449,16 +4470,15 @@
   [templates : (& templates SpecTemplateEnv)]
   [state : (&mut state SpecState)]) : ResultSpecSubExpr
   (match template
-    [(Item order module name-id params ret body-id cold?)
+    [(Item order module name-id params ret body cold?)
       (let
-        [body-expr : ast.AstExpr (spec-owner-expr-get (& state.pools) body-id)]
         [name : String
           (spec_ci.intern-compat-state-str
             (spec-owner-intern-state (& state.pools))
             name-id)]
         [structural-key : SpecStructuralKey
           (spec-specialization-structural-key-with-owner
-            (&mut state.pools)
+            (& state.pools)
             module
             (& name)
             values)]
@@ -4482,7 +4502,7 @@
                       (try
                         (spec-substitute-expr-with-owner
                           (& state.pools)
-                          (& body-expr)
+                          body
                           (& subs)))]
                     (spec_id_i64_map.insert-ref!
                       (&mut state.cache)
@@ -4546,7 +4566,7 @@
               name-id)]
           [structural-key : SpecStructuralKey
             (spec-specialization-structural-key-with-owner
-              (&mut state.pools)
+              (& state.pools)
               module
               (& name)
               values)]
@@ -4557,7 +4577,7 @@
                 alias)
               "."
               (spec-render-specialized-name-with-owner
-                (&mut state.pools)
+                (& state.pools)
                 structural-key
                 name
                 values))]
@@ -4604,18 +4624,18 @@
     (match (& expr)
       [(Call func-box args)
         (let
-          [target : SpecCallTarget
+          [target : SpecMaybeTemplate
             (match (spec-expr-var-name-id-with-owner
               (& state.pools)
               (& (spec-owner-expr-get (& state.pools) func-box)))
               [(Some name-id)
-                (spec-template-lookup
+                (spec-template-lookup-slot
                   templates
                   (spec-owner-intern-state-mut (&mut state.pools))
                   name-id)]
               [(None) (None)])]
           (match target
-            [(Template template-index alias)
+            [(Some template-index alias)
               (let
                 [data : SpecTemplateEnvData
                   (spec-template-env-data (SpecTemplateEnv templates.address))]
@@ -4886,7 +4906,7 @@
   (let
     [scope : SpecTemplateEnv (deref templates)]
     [out : ast.AstResourceBindingList
-      (ast.ast-resource-binding-list-with-capacity 0)]
+      (ast.ast-resource-binding-list-with-capacity bindings.len)]
     [bch : bool false]
     [i : i64 0]
     (while (< i bindings.len)
@@ -4899,13 +4919,9 @@
             [ni : i64 (try (spec-rewrite-expr (& scope) state init))]
             [nc : i64 (try (spec-rewrite-expr (& scope) state cleanup))]
             (set! scope (spec-template-env-shadow-name (& scope) name))
-            (spec-copy-push!
-              res
-              bch
-              out
-              bindings
-              i
-              (or (!= ni init) (!= nc cleanup))
+            (when (or (!= ni init) (!= nc cleanup)) (set! bch true))
+            (ast.ast-resource-binding-list-push
+              (&mut out)
               (ast.AstResourceBinding.Binding name ni nc mv)))])
       (set! i (+ i 1)))
     (let
@@ -4926,17 +4942,7 @@
               (WithResource
                 (box
                   (ast.AstWithResource.WithResource
-                    (if bch
-                      out
-                      (let
-                        [copy : ast.AstResourceBindingList
-                          (ast.ast-resource-binding-list-with-capacity
-                            bindings.len)]
-                        (ast.ast-resource-binding-list-append-from
-                          (&mut copy)
-                          bindings
-                          0)
-                        copy))
+                    out
                     (if ich
                       bout
                       (ast.clone-ast-expr-list body))))))))
@@ -6024,17 +6030,19 @@
         pools
         intern-state
         profile-state)]
-    (match (gen-normalize-program-with-paths-and-pools-and-intern-state-impl
+    (match (gen-normalize-program-with-paths-and-pools-and-intern-state
       program
       paths
       fallback-path
-      (&mut owner))
+      (& owner))
       [(Ok normalized normalized-paths)
         (match (& normalized)
           [(Program decls-box)
             (let
               [templates : SpecTemplateList
-                (spec-collect-templates-with-pools decls-box)]
+                (spec-collect-templates-with-pools
+                  (spec-owner-pools owner)
+                  decls-box)]
               ;; The reflections CTFE environment is built only when there are
               ;; templates to rewrite.
               (if (= templates.len 0)
@@ -6042,8 +6050,8 @@
                 (let
                   [template-env : SpecTemplateEnv
                     (spec-template-env-from-list
-                      templates
-                      (&mut owner)
+                      (& templates)
+                      (& owner)
                       decls-box)]
                   [state : SpecState
                     (SpecState
@@ -6142,9 +6150,9 @@
 
 (define (compiler-specialize-needed-with-pools
   [program : (& ast.AstProgram)]
-  [_pools : ast.AstNodePoolContext]) : bool
+  [pools : ast.AstNodePoolContext]) : bool
   (match program
     [(Program decls-box)
       (if (gen-decls-needed? decls-box)
         true
-        (> (spec-collect-templates-with-pools decls-box).len 0))]))
+        (> (spec-collect-templates-with-pools pools decls-box).len 0))]))
