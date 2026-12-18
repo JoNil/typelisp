@@ -3299,8 +3299,8 @@
           [occ : reg.CompilerRegGreedyOccupancy
             (reg.compiler-reg-greedy-occupancy-make
               asgn
-              (reg.clone-compiler-reg-interval-index
-                (& init.base.interval-index))
+              (reg.clone-compiler-reg-interval-segments
+                (& init.base.interval-index.segments))
               (& regs)
               rcount)]
           [_lock : unit
@@ -5117,7 +5117,7 @@
           1
           (Register cabi.compiler-reg-id-r12))]
       [occ : reg.CompilerRegGreedyOccupancy
-        (reg.compiler-reg-greedy-occupancy-make asgn idx (& regs) 1)]
+        (reg.compiler-reg-greedy-occupancy-make asgn idx.segments (& regs) 1)]
       [hole-mid : reg.CompilerRegIntervalSeq
         (reg.compiler-reg-interval-seq-append
           (& (reg.compiler-reg-interval-seq-empty))
@@ -10527,10 +10527,7 @@
         [occ
           (reg.compiler-reg-greedy-occupancy-make
             (reg.compiler-reg-assignment-table-make 65)
-            (reg.CompilerRegIntervalIndex
-              (__tl_make-array i64 65)
-              (__tl_make-array i64 65)
-              segments)
+            segments
             (& regs)
             2)]
         ;; Grow both unions past their initial four entries, then rehome bit 63.
@@ -10600,7 +10597,7 @@
       [occupancy : reg.CompilerRegGreedyOccupancy
         (reg.compiler-reg-greedy-occupancy-make
           assignments
-          (reg.clone-compiler-reg-interval-index (& index))
+          (reg.clone-compiler-reg-interval-segments (& index.segments))
           registers
           (array-length registers))]
       [resident-0-ok? : bool false]
@@ -23585,3 +23582,196 @@
     (test.assert-true
       (compiler-reg-call-hole-param-entry-forbidden-split-root-ok?)
       "call-hole init with uninit-filled -1 arrays preserves param-entry guard")))
+
+(cfg
+  test
+  (test
+    c367-regalloc-compact-edges
+    ;; 1. Single-slab `clone-compiler-reg-interval-segments`: empty, all-empty,
+    ;; mixed single/multi segments, outer-array ownership, and append-off-slab isolation.
+    (let
+      [empty-in : (__tl_dyn-array reg.CompilerRegIntervalSeq)
+        (__tl_make-array reg.CompilerRegIntervalSeq 0)]
+      [empty-out : (__tl_dyn-array reg.CompilerRegIntervalSeq)
+        (reg.clone-compiler-reg-interval-segments (& empty-in))]
+      [zeros-in : (__tl_dyn-array reg.CompilerRegIntervalSeq)
+        (__tl_make-array reg.CompilerRegIntervalSeq 3)]
+      (for [i (iterator.range 0 3)]
+        (set! (array-ref zeros-in i) (reg.compiler-reg-interval-seq-empty)))
+      (let
+        [zeros-out : (__tl_dyn-array reg.CompilerRegIntervalSeq)
+          (reg.clone-compiler-reg-interval-segments (& zeros-in))]
+        (test.assert-true
+          (and
+            (= (array-length empty-out) 0)
+            (= (array-length zeros-out) 3)
+            (= (array-ref zeros-out 0).len 0)
+            (= (array-ref zeros-out 2).len 0))
+          "empty and all-empty segment clones preserve lengths")))
+    (let
+      [segs : (__tl_dyn-array reg.CompilerRegIntervalSeq)
+        (__tl_make-array reg.CompilerRegIntervalSeq 5)]
+      (for [i (iterator.range 0 5)]
+        (set! (array-ref segs i) (reg.compiler-reg-interval-seq-empty)))
+      (set!
+        (array-ref segs 1)
+        (reg.compiler-reg-interval-seq-append
+          (& (reg.compiler-reg-interval-seq-empty))
+          (reg.CompilerRegInterval 1 2 8)))
+      (set!
+        (array-ref segs 2)
+        (reg.compiler-reg-interval-seq-append
+          (&
+            (reg.compiler-reg-interval-seq-append
+              (& (reg.compiler-reg-interval-seq-empty))
+              (reg.CompilerRegInterval 2 10 12)))
+          (reg.CompilerRegInterval 2 15 20)))
+      (set!
+        (array-ref segs 4)
+        (reg.compiler-reg-interval-seq-append
+          (& (reg.compiler-reg-interval-seq-empty))
+          (reg.CompilerRegInterval 4 30 36)))
+      (let
+        [cloned : (__tl_dyn-array reg.CompilerRegIntervalSeq)
+          (reg.clone-compiler-reg-interval-segments (& segs))]
+        [appended : reg.CompilerRegIntervalSeq
+          (reg.compiler-reg-interval-seq-append
+            (& (array-ref cloned 1))
+            (reg.CompilerRegInterval 1 9 11))]
+        [s2a : reg.CompilerRegInterval
+          (reg.compiler-reg-interval-seq-ref (array-ref cloned 2) 0)]
+        [s2b : reg.CompilerRegInterval
+          (reg.compiler-reg-interval-seq-ref (array-ref cloned 2) 1)]
+        [s4 : reg.CompilerRegInterval
+          (reg.compiler-reg-interval-seq-ref (array-ref cloned 4) 0)]
+        (set! (array-ref cloned 1) (reg.compiler-reg-interval-seq-empty))
+        (test.assert-true
+          (and
+            (= (array-ref segs 1).len 1)
+            (= (array-ref cloned 0).len 0)
+            (= (array-ref cloned 1).len 0)
+            (= appended.len 2)
+            (= (array-ref cloned 2).len 2)
+            (= s2a.start 10)
+            (= s2a.end 12)
+            (= s2b.start 15)
+            (= s2b.end 20)
+            (= (array-ref cloned 3).len 0)
+            (= s4.start 30)
+            (= s4.end 36))
+          "single-slab segment clone owns outer array and isolates slab appends")))
+    ;; 2. `compiler-reg-loop-nest-fill-succ!` geometric growth past `2*count+4`.
+    (let
+      [func : ir.CompilerIrFunction
+        (irt.func
+          "function @wide_switch(x=%0:i64) -> i64 vars 2 {
+           s0:
+             switch %0 base 0 [0:s0, 1:s1, 2:s2, 3:s3, 4:b0, 5:b1, 6:b2, 7:b3, 8:b4] default b5
+           s1:
+             switch %0 base 0 [0:s0, 1:s2, 2:s3, 3:b0, 4:b1, 5:b2, 6:b3, 7:b4, 8:b5] default b6
+           s2:
+             switch %0 base 0 [0:s0, 1:s1, 2:s3, 3:b0, 4:b1, 5:b2, 6:b3, 7:b4, 8:b5] default b7
+           s3:
+             switch %0 base 0 [0:s0, 1:s1, 2:s2, 3:b0, 4:b1, 5:b2, 6:b3, 7:b4, 8:b5] default b8
+           b0:
+             return 0
+           b1:
+             return 1
+           b2:
+             return 2
+           b3:
+             return 3
+           b4:
+             return 4
+           b5:
+             return 5
+           b6:
+             return 6
+           b7:
+             return 7
+           b8:
+             return 8
+           }")]
+      (match (& func)
+        [(Function _ _ _ _ blocks _ _)
+          (let
+            [seq : ir.CompilerIrBlockSeq
+              (live.compiler-live-ir-block-list-to-seq blocks)]
+            [count : i64 (ir.compiler-ir-block-seq-count (& seq))]
+            [ids : live.CompilerLiveLabelMap
+              (live.compiler-live-label-map-build-seq (& seq))]
+            [offsets : (__tl_dyn-array i64) (__tl_make-array i64 (+ count 1))]
+            [targets : (__tl_dyn-array i64)
+              (__tl_make-array i64 (+ (* 2 count) 4))]
+            [closes? : bool
+              (reg.compiler-reg-loop-nest-fill-succ!
+                (& seq)
+                (& ids)
+                (&mut offsets)
+                (&mut targets))]
+            [cfg : reg.CompilerRegCallHoleCfg
+              (reg.compiler-reg-call-hole-cfg-build (& seq))]
+            [nest : reg.CompilerRegLoopNest
+              (reg.compiler-reg-loop-nest-build blocks)]
+            [order-ok? : bool true]
+            (for [bi (iterator.range 0 count)]
+              (match (live.compiler-live-block-successors
+                (ir.compiler-ir-block-seq-borrow seq bi))
+                [(Nil)
+                  (when
+                    (!= (array-ref offsets bi) (array-ref offsets (+ bi 1)))
+                    (set! order-ok? false))]
+                [(Dense items len)
+                  (let
+                    [start : i64 (array-ref offsets bi)]
+                    [end : i64 (array-ref offsets (+ bi 1))]
+                    (when (!= (- end start) len) (set! order-ok? false))
+                    (when
+                      (= (- end start) len)
+                      (for [k (iterator.range 0 len)]
+                        (let
+                          [want : i64
+                            (live.compiler-live-label-id-map-get
+                              (& ids)
+                              (array-ref items (- (- len 1) k)))]
+                          (when
+                            (!= (array-ref targets (+ start k)) want)
+                            (set! order-ok? false))))))]))
+            (test.assert-true
+              (and
+                closes?
+                (= count 13)
+                (= (array-ref offsets count) 40)
+                (> (array-length targets) (+ (* 2 count) 4))
+                (= (array-ref cfg.succ-offsets count) 40)
+                (> nest.back-count 0)
+                order-ok?)
+              "loop-nest fill-succ geometric growth preserves exact edge count and order"))]))
+    ;; 3. `compiler-reg-invariant-facts-build` u8/bool/uninit stability checks.
+    (let
+      [func : ir.CompilerIrFunction
+        (irt.func
+          "function @inv_stable(x=%0:i64) -> i64 vars 5 {
+           entry:
+             %1 = mov 1 : i64
+             %3 = mov 2 : i64
+             jump loop
+           loop:
+             %2 = phi [%1, entry], [%4, loop] : i64
+             %3 = add %2, 1 : i64
+             %4 = add %2, %3 : i64
+             branch %0, loop, exit
+           exit:
+             return %4
+           }")]
+      [facts : reg.CompilerRegInvariantFacts
+        (reg.compiler-reg-invariant-facts-build
+          (& func)
+          (compiler-reg-function-var-types func))]
+      (test.assert-true
+        (and
+          (reg.compiler-reg-invariant-stable-base? (& facts) (& (Var 1)))
+          (not (reg.compiler-reg-invariant-stable-base? (& facts) (& (Var 2))))
+          (not (reg.compiler-reg-invariant-stable-base? (& facts) (& (Var 3))))
+          (not (reg.compiler-reg-invariant-stable-base? (& facts) (& (Var 99)))))
+        "invariant-facts bool/uninit stable-base distinguishes single-def, phi, multi-def, and oob"))))

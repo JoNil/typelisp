@@ -34,6 +34,10 @@
 (defmacro (compiler-reg-global-shared-view [place : Expr]) : Expr
   `(owned_view.compiler-owned-shared-view ,place))
 
+(defmacro (compiler-reg-make-i64-uninit [count : Expr]) : Expr
+  `(unsafe
+    (__tl_make-array-uninit i64 ,count)))
+
 ;; Physical-register IDs and interned block-label IDs are deliberately carried
 ;; by distinct dense wrappers. Both use a contiguous live prefix, but keeping
 ;; separate types prevents an i64 from one identity domain from reaching an API
@@ -317,30 +321,78 @@
           (set! (array-ref dst index) (array-ref value.slots index)))
         (CompilerRegIntervalSeq dst count)))))
 
+(defstruct CompilerRegIntervalOneView
+  (data (MutPtr CompilerRegIntervalPacked))
+  (len i64))
+
+(define (compiler-reg-interval-slab-view
+  [slab : (& slab (__tl_dyn-array CompilerRegIntervalPacked))]
+  [offset : i64]
+  [len : i64]) : (__tl_dyn-array CompilerRegIntervalPacked)
+  (unsafe
+    (let
+      [ptr : (MutPtr CompilerRegIntervalPacked)
+        (ptr-offset (__tl_array-data (deref slab)) offset)]
+      [view : CompilerRegIntervalOneView (CompilerRegIntervalOneView ptr len)]
+      (ptr-read
+        (ptr-cast
+          (ptr-addr-of view)
+          : (Ptr (__tl_dyn-array CompilerRegIntervalPacked)))))))
+
+;; Clone segments into an owned outer array backed by one contiguous slab
+;; (each slice has `len == capacity`, so any future append grows freshly).
+(define (clone-compiler-reg-interval-segments
+  [segments : (& segments (__tl_dyn-array CompilerRegIntervalSeq))]) : (__tl_dyn-array
+    CompilerRegIntervalSeq)
+  (let
+    [segs-len : i64 (array-length segments)]
+    [total : i64 0]
+    (for [index (iterator.range 0 segs-len)]
+      (+= total (array-ref segments index).len))
+    (let
+      [dst-segs : (__tl_dyn-array CompilerRegIntervalSeq)
+        (unsafe
+          (__tl_make-array-uninit CompilerRegIntervalSeq segs-len))]
+      [slab : (__tl_dyn-array CompilerRegIntervalPacked)
+        (if (> total 0)
+          (unsafe
+            (__tl_make-array-uninit CompilerRegIntervalPacked total))
+          (__tl_make-array CompilerRegIntervalPacked 0))]
+      [cursor : i64 0]
+      (for [index (iterator.range 0 segs-len)]
+        (let
+          [src (& (array-ref segments index))]
+          [len : i64 src.len]
+          [off : i64
+            (if (> len 0)
+              cursor
+              0)]
+          (for [k (iterator.range 0 len)]
+            (set! (array-ref slab (+ cursor k)) (array-ref src.slots k)))
+          (set!
+            (array-ref dst-segs index)
+            (CompilerRegIntervalSeq
+              (compiler-reg-interval-slab-view (& slab) off len)
+              len))
+          (+= cursor len)))
+      dst-segs)))
+
 (define (clone-compiler-reg-interval-index
   [value : (& value CompilerRegIntervalIndex)]) : CompilerRegIntervalIndex
   (let
     [starts-len : i64 (array-length value.starts)]
     [dst-starts : (__tl_dyn-array i64)
-      (unsafe
-        (__tl_make-array-uninit i64 starts-len))]
+      (compiler-reg-make-i64-uninit starts-len)]
     [ends-len : i64 (array-length value.ends)]
-    [dst-ends : (__tl_dyn-array i64)
-      (unsafe
-        (__tl_make-array-uninit i64 ends-len))]
-    [segs-len : i64 (array-length value.segments)]
-    [dst-segs : (__tl_dyn-array CompilerRegIntervalSeq)
-      (unsafe
-        (__tl_make-array-uninit CompilerRegIntervalSeq segs-len))]
+    [dst-ends : (__tl_dyn-array i64) (compiler-reg-make-i64-uninit ends-len)]
     (for [index (iterator.range 0 starts-len)]
       (set! (array-ref dst-starts index) (array-ref value.starts index)))
     (for [index (iterator.range 0 ends-len)]
       (set! (array-ref dst-ends index) (array-ref value.ends index)))
-    (for [index (iterator.range 0 segs-len)]
-      (set!
-        (array-ref dst-segs index)
-        (clone-compiler-reg-interval-seq (& (array-ref value.segments index)))))
-    (CompilerRegIntervalIndex dst-starts dst-ends dst-segs)))
+    (CompilerRegIntervalIndex
+      dst-starts
+      dst-ends
+      (clone-compiler-reg-interval-segments (& value.segments)))))
 
 (define (clone-compiler-reg-interval-selection
   [value : (& value CompilerRegIntervalSelection)]) : CompilerRegIntervalSelection
@@ -2685,9 +2737,7 @@
 (define (compiler-reg-make-i64-filled [count : i64] [value : i64]) : (__tl_dyn-array
     i64)
   (let
-    [items : (__tl_dyn-array i64)
-      (unsafe
-        (__tl_make-array-uninit i64 count))]
+    [items : (__tl_dyn-array i64) (compiler-reg-make-i64-uninit count)]
     (compiler-reg-fill-i64-array (&mut items) value)
     items))
 
@@ -3178,10 +3228,6 @@
       (cast 63 : i64)
       (compiler-reg-low-bit-index32-nonzero word))))
 
-(defstruct CompilerRegIntervalOneView
-  (data (MutPtr CompilerRegIntervalPacked))
-  (len i64))
-
 ;; Store a variable's first live segment into the pre-allocated per-build slab
 ;; and return a 1-element array view pointing at `slab[var]`, avoiding a per-var
 ;; `tl_alloc_zeroed` call. Multi-segment appends allocate a fresh array and
@@ -3192,16 +3238,8 @@
   [interval : CompilerRegIntervalPacked]) : (__tl_dyn-array
     CompilerRegIntervalPacked)
   (unsafe
-    (let
-      [ptr : (MutPtr CompilerRegIntervalPacked)
-        (ptr-offset (__tl_array-data (deref slab)) var)]
-      (ptr-write! ptr interval)
-      (let
-        [view : CompilerRegIntervalOneView (CompilerRegIntervalOneView ptr 1)]
-        (ptr-read
-          (ptr-cast
-            (ptr-addr-of view)
-            : (Ptr (__tl_dyn-array CompilerRegIntervalPacked))))))))
+    (ptr-write! (ptr-offset (__tl_array-data (deref slab)) var) interval))
+  (compiler-reg-interval-slab-view slab var 1))
 
 (define (compiler-reg-segment-flush-var!
   [segments : (&mut rows (__tl_dyn-array CompilerRegIntervalSeq))]
@@ -4145,11 +4183,12 @@
         [vars : i64 (array-length build.segment-starts)]
         (when (or (<= count 0) (<= vars 0)) (return unit))
         (let
-          [block-starts : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+          [block-starts : (__tl_dyn-array i64)
+            (compiler-reg-make-i64-uninit count)]
           [acc : i64 point]
           [word-count : i64 (shr (+ vars 63) 6)]
           [live-words : (__tl_dyn-array i64) (__tl_make-array i64 word-count)]
-          [run-end : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+          [run-end : (__tl_dyn-array i64) (compiler-reg-make-i64-uninit vars)]
           [ids : (__tl_dyn-array i64) (live.compiler-live-instr-ids)]
           [open-active : i64 0]
           [open-min : i64 word-count]
@@ -5079,12 +5118,13 @@
                   (> count 0)
                   (let
                     [block-starts : (__tl_dyn-array i64)
-                      (__tl_make-array i64 count)]
+                      (compiler-reg-make-i64-uninit count)]
                     [acc : i64 0]
                     [word-count : i64 (shr (+ vars 63) 6)]
                     [live-words : (__tl_dyn-array i64)
                       (__tl_make-array i64 word-count)]
-                    [run-end : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+                    [run-end : (__tl_dyn-array i64)
+                      (compiler-reg-make-i64-uninit vars)]
                     [ids : (__tl_dyn-array i64) (live.compiler-live-instr-ids)]
                     (for [i (iterator.range 0 count)]
                       (set! (array-ref block-starts i) acc)
@@ -12268,46 +12308,26 @@
 ;; The DFS is a forest, not a single walk from entry: a block unreachable from
 ;; the entry is still emitted and still allocated, so a loop among unreachable
 ;; blocks is ranked rather than silently flattened to depth zero.
-(define (compiler-reg-loop-nest-succ-bound-instr
-  [instr : (& ir.CompilerIrInstr)]) : i64
-  (match instr
-    [(Jump _) 1]
-    [(or (Branch _ _ _) (TotalEnumBranch _ _ _)) 2]
-    [(or (Return _) (TailCall _ _ _) (TailCallIndirect _ _ _)) 0]
-    [(Call _ _ _ ty)
-      (if (ir.ir-type-never? ty)
-        0
-        1)]
-    [(CallIndirect payload)
-      (match (& payload.ty)
-        [(ast.AstType.Never) 0]
-        [_ 1])]
-    [(CallIndirectC payload)
-      (match (& payload.ty)
-        [(ast.AstType.Never) 0]
-        [_ 1])]
-    [(Switch _ _ cases _) (+ 1 cases.len)]
-    [(TotalEnumSwitch _ _ cases _ _) (+ 2 cases.len)]
-    ;; Not a terminator: one unnamed fall-through edge.
-    [_ 1]))
-
-(define (compiler-reg-loop-nest-succ-bound
-  [seq : (& seq ir.CompilerIrBlockSeq)]) : i64
+(define (compiler-reg-loop-nest-targets-ensure!
+  [targets : (&mut targets (__tl_dyn-array i64))]
+  [used : i64]
+  [need : i64]) : unit
   (let
-    [count : i64 (ir.compiler-ir-block-seq-count seq)]
-    [total : i64 0]
-    (for [index (iterator.range 0 count)]
-      (match (ir.compiler-ir-block-seq-borrow seq index)
-        [(Block _ instrs)
-          (let
-            [len : i64 (ir.compiler-ir-instr-seq-count instrs)]
-            (+=
-              total
-              (if (<= len 0)
-                1
-                (compiler-reg-loop-nest-succ-bound-instr
-                  (ir.compiler-ir-instr-seq-borrow instrs (- len 1))))))]))
-    total))
+    [cap : i64 (array-length targets)]
+    (when
+      (> need cap)
+      (let
+        [next-cap : i64
+          (if (< cap 4)
+            4
+            cap)]
+        (while (< next-cap need)
+          (set! next-cap (* next-cap 2)))
+        (let
+          [grown : (__tl_dyn-array i64) (compiler-reg-make-i64-uninit next-cap)]
+          (for [i (iterator.range 0 used)]
+            (set! (array-ref grown i) (array-ref targets i)))
+          (set! (deref targets) grown))))))
 
 (define (compiler-reg-loop-nest-fill-labels!
   [ids : (& ids live.CompilerLiveLabelMap)]
@@ -12317,6 +12337,7 @@
   (match labels
     [(Nil) write]
     [(Dense items len)
+      (compiler-reg-loop-nest-targets-ensure! targets write (+ write len))
       (let
         [out : i64 write]
         [i : i64 (- len 1)]
@@ -12339,6 +12360,7 @@
     [closes? : bool false]
     (for [index (iterator.range 0 count)]
       (set! (array-ref offsets index) write)
+      (compiler-reg-loop-nest-targets-ensure! targets write (+ write 2))
       (match (ir.compiler-ir-block-seq-borrow seq index)
         [(Block _ instrs)
           (let
@@ -12630,18 +12652,17 @@
       (let
         [ids : live.CompilerLiveLabelMap
           (live.compiler-live-label-map-build-seq seq)]
-        [succ-bound : i64 (compiler-reg-loop-nest-succ-bound seq)]
-        [succ-offsets : (__tl_dyn-array i64) (__tl_make-array i64 (+ count 1))]
+        [succ-offsets : (__tl_dyn-array i64)
+          (compiler-reg-make-i64-uninit (+ count 1))]
         [succ-targets : (__tl_dyn-array i64)
-          (__tl_make-array i64 (+ succ-bound 1))]
-        [closes? : bool false]
-        (set!
-          closes?
+          (compiler-reg-make-i64-uninit (+ (* 2 count) 4))]
+        [closes? : bool
           (compiler-reg-loop-nest-fill-succ!
             seq
             (& ids)
             (&mut succ-offsets)
-            (&mut succ-targets)))
+            (&mut succ-targets))]
+        [edge-count : i64 (array-ref succ-offsets count)]
         ;; Most functions are loop-free, and for those the CSR pass has
         ;; already proved it: stop before the DFS rather than walk a graph
         ;; whose answer is known.
@@ -12654,9 +12675,9 @@
             [stack-edge : (__tl_dyn-array i64)
               (__tl_make-array i64 (+ count 1))]
             [back-source : (__tl_dyn-array i64)
-              (__tl_make-array i64 (+ succ-bound 1))]
+              (__tl_make-array i64 (+ edge-count 1))]
             [back-target : (__tl_dyn-array i64)
-              (__tl_make-array i64 (+ succ-bound 1))]
+              (__tl_make-array i64 (+ edge-count 1))]
             [found : i64
               (compiler-reg-loop-nest-back-edges!
                 count
@@ -12677,7 +12698,7 @@
                 [pred-offsets : (__tl_dyn-array i64)
                   (__tl_make-array i64 (+ count 1))]
                 [pred-sources : (__tl_dyn-array i64)
-                  (__tl_make-array i64 (+ succ-bound 1))]
+                  (__tl_make-array i64 (+ edge-count 1))]
                 [cursor : (__tl_dyn-array i64) (__tl_make-array i64 count)]
                 [stamp : (__tl_dyn-array i64) (__tl_make-array i64 count)]
                 [work : (__tl_dyn-array i64) (__tl_make-array i64 (+ count 1))]
@@ -13247,12 +13268,18 @@
             (& nest)
             depths
             (&mut inner-header))]
-        [succ-bound : i64 (compiler-reg-loop-nest-succ-bound seq)]
-        [succ-offsets : (__tl_dyn-array i64) (__tl_make-array i64 (+ count 1))]
+        [succ-offsets : (__tl_dyn-array i64)
+          (compiler-reg-make-i64-uninit (+ count 1))]
         [succ-targets : (__tl_dyn-array i64)
-          (__tl_make-array i64 (+ succ-bound 1))]
+          (compiler-reg-make-i64-uninit (+ (* 2 count) 4))]
+        [_succ : bool
+          (compiler-reg-loop-nest-fill-succ!
+            seq
+            (& nest.ids)
+            (&mut succ-offsets)
+            (&mut succ-targets))]
         [edge-back : (__tl_dyn-array i64)
-          (__tl_make-array i64 (+ succ-bound 1))]
+          (__tl_make-array i64 (+ (array-ref succ-offsets count) 1))]
         [state : (__tl_dyn-array i64) (__tl_make-array i64 count)]
         [stack-node : (__tl_dyn-array i64) (__tl_make-array i64 (+ count 1))]
         [stack-edge : (__tl_dyn-array i64) (__tl_make-array i64 (+ count 1))]
@@ -13268,12 +13295,6 @@
           (or
             (not compiler-reg-block-weights-frequency?)
             (not (compiler-reg-block-frequency-any-split? splits)))]
-        [_succ : bool
-          (compiler-reg-loop-nest-fill-succ!
-            seq
-            (& nest.ids)
-            (&mut succ-offsets)
-            (&mut succ-targets))]
         [visited : i64
           (compiler-reg-block-frequency-dfs!
             count
@@ -14015,24 +14036,21 @@
 ;; the only writers left are element stores, so a read of a named global CELL is
 ;; invariant across the whole body.
 ;;
-;; Address classification, mirroring `OptLoadLocKind`.
-(define (compiler-reg-invariant-addr-none) : i64
-  0)
-
+;; Address classification, mirroring `OptLoadLocKind` (0 = none).
 ;; Exactly (value of BASE) + INDEX * sizeof(ELEM): a descriptor word.
-(define (compiler-reg-invariant-addr-word) : i64
-  1)
+(define (compiler-reg-invariant-addr-word) : u8
+  (cast 1 : u8))
 
 ;; Points at or into an array/string DATA BUFFER.
-(define (compiler-reg-invariant-addr-element) : i64
-  2)
+(define (compiler-reg-invariant-addr-element) : u8
+  (cast 2 : u8))
 
 (defstruct CompilerRegInvariantFacts
   ;; A var whose VALUE is fixed for the whole activation: exactly one
   ;; definition, and that definition is not a `Phi` (a phi is written once but
   ;; holds a different value per iteration). Only such a var may be re-read as
   ;; the base of a recomputed address.
-  (stable (__tl_dyn-array i64))
+  (stable (__tl_dyn-array bool))
   ;; No instruction of this function can write a named global CELL, so a read of
   ;; one is invariant across the whole body (the per-function version of
   ;; `compiler-reg-global-frozen?`).
@@ -14045,7 +14063,11 @@
   [facts : (& CompilerRegInvariantFacts)]
   [base : (& ir.CompilerIrValue)]) : bool
   (match base
-    [(Var var) (= (compiler-reg-invariant-array-at facts.stable var) 1)]
+    [(Var var)
+      (and
+        (>= var 0)
+        (< var (array-length facts.stable))
+        (array-ref facts.stable var))]
     [_ true]))
 
 ;; A descriptor HANDLE: the pointer word a `(__tl_dyn-array T)` value is,
@@ -14097,10 +14119,17 @@
     0
     (array-ref items index)))
 
-(define (compiler-reg-invariant-set-at!
-  [items : (&mut items (__tl_dyn-array i64))]
+(define (compiler-reg-invariant-u8-at
+  [items : (& items (__tl_dyn-array u8))]
+  [index : i64]) : u8
+  (if (or (< index 0) (>= index (array-length items)))
+    (cast 0 : u8)
+    (array-ref items index)))
+
+(define (compiler-reg-invariant-u8-set-at!
+  [items : (&mut items (__tl_dyn-array u8))]
   [index : i64]
-  [value : i64]) : unit
+  [value : u8]) : unit
   (unless
     (or (< index 0) (>= index (array-length items)))
     (set! (array-ref items index) value)
@@ -14118,8 +14147,8 @@
 ;; Copy one var's address classification onto another (a `mov`/`cast` of a
 ;; pointer keeps naming the same memory).
 (define (compiler-reg-invariant-copy-addr!
-  [addr-kinds : (&mut addr-kinds (__tl_dyn-array i64))]
-  [addr-headers : (&mut addr-headers (__tl_dyn-array i64))]
+  [addr-kinds : (&mut addr-kinds (__tl_dyn-array u8))]
+  [addr-headers : (&mut addr-headers (__tl_dyn-array bool))]
   [dst : i64]
   [src : i64]) : unit
   (unless
@@ -14139,9 +14168,9 @@
   [types : CompilerRegVarTypes]
   [instr : (& ir.CompilerIrInstr)]
   [def-counts : (& def-counts (__tl_dyn-array i64))]
-  [addr-kinds : (&mut addr-kinds (__tl_dyn-array i64))]
-  [addr-headers : (&mut addr-headers (__tl_dyn-array i64))]
-  [phi-defs : (&mut phi-defs (__tl_dyn-array i64))]
+  [addr-kinds : (&mut addr-kinds (__tl_dyn-array u8))]
+  [addr-headers : (&mut addr-headers (__tl_dyn-array bool))]
+  [phi-defs : (&mut phi-defs (__tl_dyn-array bool))]
   [writes : (&mut writes (__tl_dyn-array i64))]) : unit
   (match instr
     [(Gep dst base offset _)
@@ -14166,17 +14195,13 @@
                       (set!
                         (array-ref addr-kinds dst)
                         (compiler-reg-invariant-addr-word))
-                      (set!
-                        (array-ref addr-headers dst)
-                        (if header?
-                          1
-                          0))
+                      (set! (array-ref addr-headers dst) header?)
                       unit)]
                   [_ unit])
                 (if (=
-                  (compiler-reg-invariant-array-at addr-kinds b)
+                  (compiler-reg-invariant-u8-at addr-kinds b)
                   (compiler-reg-invariant-addr-element))
-                  (compiler-reg-invariant-set-at!
+                  (compiler-reg-invariant-u8-set-at!
                     addr-kinds
                     dst
                     (compiler-reg-invariant-addr-element))
@@ -14188,15 +14213,17 @@
           (if (and
             (= (compiler-reg-invariant-array-at def-counts dst) 1)
             (=
-              (compiler-reg-invariant-array-at addr-kinds a)
+              (compiler-reg-invariant-u8-at addr-kinds a)
               (compiler-reg-invariant-addr-word))
             ;; Only the DATA word of a DESCRIPTOR makes an element root --
             ;; exactly `OptLoadLocElement`'s "the loaded data pointer". A raw
             ;; pointer read out of an ordinary struct field may name anything,
             ;; descriptor words included, so stores through it stay opaque.
-            (= (compiler-reg-invariant-array-at addr-headers a) 1)
+            (>= a 0)
+            (< a (array-length addr-headers))
+            (array-ref addr-headers a)
             (compiler-reg-invariant-raw-pointer-type? (& ty)))
-            (compiler-reg-invariant-set-at!
+            (compiler-reg-invariant-u8-set-at!
               addr-kinds
               dst
               (compiler-reg-invariant-addr-element))
@@ -14209,14 +14236,17 @@
           [(Var b)
             (compiler-reg-invariant-copy-addr! addr-kinds addr-headers dst b)]
           [_ unit]))]
-    [(Phi dst _ _) (compiler-reg-invariant-set-at! phi-defs dst 1)]
+    [(Phi dst _ _)
+      (when
+        (and (>= dst 0) (< dst (array-length phi-defs)))
+        (set! (array-ref phi-defs dst) true))]
     [(or (StorePtr addr _ ty) (StoreOwned addr _ ty))
       (let
         [element? : bool
           (match addr
             [(Var p)
               (=
-                (compiler-reg-invariant-array-at addr-kinds p)
+                (compiler-reg-invariant-u8-at addr-kinds p)
                 (compiler-reg-invariant-addr-element))]
             [_ false])]
         [class : i64 (compiler-reg-invariant-alias-class (& ty))]
@@ -14236,11 +14266,12 @@
           (if (< vars 1)
             1
             vars)]
-        [addr-kinds : (__tl_dyn-array i64)
-          (compiler-reg-make-i64-filled n (compiler-reg-invariant-addr-none))]
-        [addr-headers : (__tl_dyn-array i64) (__tl_make-array i64 n)]
-        [phi-defs : (__tl_dyn-array i64) (__tl_make-array i64 n)]
-        [stable : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+        [addr-kinds : (__tl_dyn-array u8) (__tl_make-array u8 n)]
+        [addr-headers : (__tl_dyn-array bool) (__tl_make-array bool n)]
+        [phi-defs : (__tl_dyn-array bool) (__tl_make-array bool n)]
+        [stable : (__tl_dyn-array bool)
+          (unsafe
+            (__tl_make-array-uninit bool n))]
         [writes : (__tl_dyn-array i64) (__tl_make-array i64 1)]
         [def-counts : (__tl_dyn-array i64)
           (compiler-reg-function-def-counts func)]
@@ -14265,11 +14296,9 @@
         (for [v (iterator.range 0 n)]
           (set!
             (array-ref stable v)
-            (if (and
+            (and
               (= (compiler-reg-invariant-array-at def-counts v) 1)
-              (= (array-ref phi-defs v) 0))
-              1
-              0)))
+              (not (array-ref phi-defs v)))))
         (CompilerRegInvariantFacts stable (= (array-ref writes 0) 0)))]))
 
 (define (compiler-reg-remat-status-candidate-add-instr!
@@ -16109,9 +16138,10 @@
     (if (< count 1)
       (CompilerRegCallHoleCfg 0 (__tl_make-array i64 1) (__tl_make-array i64 1))
       (let
-        [bound : i64 (compiler-reg-loop-nest-succ-bound seq)]
-        [offsets : (__tl_dyn-array i64) (__tl_make-array i64 (+ count 1))]
-        [targets : (__tl_dyn-array i64) (__tl_make-array i64 (+ bound 1))]
+        [offsets : (__tl_dyn-array i64)
+          (compiler-reg-make-i64-uninit (+ count 1))]
+        [targets : (__tl_dyn-array i64)
+          (compiler-reg-make-i64-uninit (+ (* 2 count) 4))]
         [_closes? : bool
           (compiler-reg-loop-nest-fill-succ!
             seq
@@ -19257,7 +19287,7 @@
         [occ : CompilerRegGreedyOccupancy
           (compiler-reg-greedy-occupancy-make
             assign
-            (clone-compiler-reg-interval-index (& b.interval-index))
+            (clone-compiler-reg-interval-segments (& b.interval-index.segments))
             (& regs)
             rcnt)]
         [ch : CompilerRegCallHoleOcc
@@ -23676,7 +23706,7 @@
           (set! st.homed (__tl_make-array bool st.vars))
           (compiler-reg-greedy-occupancy-make
             assignments
-            (clone-compiler-reg-interval-index interval-index)
+            (clone-compiler-reg-interval-segments (& interval-index.segments))
             (& st.regs)
             xc))
         (compiler-reg-greedy-occupancy-empty))]
@@ -27128,12 +27158,12 @@
     (__tl_make-array i64 0)
     (__tl_make-array CompilerRegIntervalSeq 0)))
 
-;; `interval-index` seeds the per-register union. Every query against the
-;; returned occupancy MUST pass the same index: the union is a materialised view
-;; of exactly this segment table.
+;; `segments` seeds the per-register union. Every query against the returned
+;; occupancy MUST pass the matching interval index: the union is a materialised
+;; view of exactly this segment table.
 (define (compiler-reg-greedy-occupancy-make
   [assignments : CompilerRegAssignmentTable]
-  [interval-index : CompilerRegIntervalIndex]
+  [segments : (__tl_dyn-array CompilerRegIntervalSeq)]
   [reg-arr : (& reg-arr (__tl_dyn-array i64))]
   [rcount : i64]) : CompilerRegGreedyOccupancy
   (let
@@ -27179,7 +27209,7 @@
         pool-index
         live-union
         live-union-coarse
-        interval-index.segments)]
+        segments)]
     (for [var (iterator.range 0 storage-reg-count)]
       (set!
         (array-ref occupancy.live-union var)
@@ -28787,7 +28817,8 @@
     [occupancy : CompilerRegGreedyOccupancy
       (compiler-reg-greedy-occupancy-make
         assignments
-        (owned_view.compiler-owned-reference-shared-view interval-index)
+        (owned_view.compiler-owned-reference-shared-view
+          (& interval-index.segments))
         reg-arr
         rcount)]
     ;; Scratch pseudos have no stack home. Mark them at the eviction cascade
@@ -33549,7 +33580,7 @@
           (compiler-reg-greedy-id-seq-to-array pseq (&mut rarr) 0)
           (compiler-reg-greedy-occupancy-make
             integer-assignments
-            (clone-compiler-reg-interval-index (& eff-index))
+            (clone-compiler-reg-interval-segments (& eff-index.segments))
             (& rarr)
             rcnt)))]
     [empty-no-evict : (__tl_dyn-array bool) (__tl_make-array bool 0)]
@@ -33917,7 +33948,8 @@
               (compiler-reg-greedy-id-seq-to-array pseq (&mut rarr) 0)
               (compiler-reg-greedy-occupancy-make
                 pair-assignments
-                (clone-compiler-reg-interval-index interval-index)
+                (clone-compiler-reg-interval-segments
+                  (& interval-index.segments))
                 (& rarr)
                 rcnt))
             integer-occ)]
@@ -36788,7 +36820,7 @@
   (let
     [used : i64 from]
     [max-start : i64 9223372036854775807]
-    [order : (__tl_dyn-array i64) (__tl_make-array i64 range-count)]
+    [order : (__tl_dyn-array i64) (compiler-reg-make-i64-uninit range-count)]
     (for [i (iterator.range 0 range-count)]
       (set! (array-ref order i) i))
     ;; Insertion sort by ascending start (breaking ties by range index) so
@@ -36844,23 +36876,15 @@
   [remap : (&mut remap (__tl_dyn-array i64))]
   [vars : i64]
   [from : i64]) : i64
-  ;; Detection reads and writes only the four arrays it is handed, and most
-  ;; functions have no storage range at all, so only those four are allocated
-  ;; and seeded up front; the rest of the pass arrays are built inside the
-  ;; non-empty branch. `range-size` is not seeded: `__tl_make-array`
-  ;; zero-fills, detection writes [0, range-count) itself, and
-  ;; `compiler-reg-color-storage-ranges` reads no element past that bound.
-  ;; `invalid` likewise starts all-false from the zero-fill.
+  ;; Detection writes `range-base`, `range-size`, and `range-alloc-pos` on
+  ;; `[0, range-count)` and no consumer reads past `range-count`. Most functions
+  ;; have no storage range at all, so only those four arrays are allocated up
+  ;; front and only `range-of-var` is seeded to `-1`.
   (let
-    [range-of-var : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
-    [range-base : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
-    [range-size : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
-    [range-alloc-pos : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
-    [_cleared : unit
-      (for [i (iterator.range 0 vars)]
-        (set! (array-ref range-of-var i) (- 0 1))
-        (set! (array-ref range-base i) (- 0 1))
-        (set! (array-ref range-alloc-pos i) (- 0 1)))]
+    [range-of-var : (__tl_dyn-array i64) (compiler-reg-make-i64-filled vars -1)]
+    [range-base : (__tl_dyn-array i64) (compiler-reg-make-i64-uninit vars)]
+    [range-size : (__tl_dyn-array i64) (compiler-reg-make-i64-uninit vars)]
+    [range-alloc-pos : (__tl_dyn-array i64) (compiler-reg-make-i64-uninit vars)]
     [range-count : i64
       (compiler-reg-color-detect-storage-blocks
         blocks
@@ -36872,14 +36896,16 @@
     (if (= range-count 0)
       from
       (let
-        [range-starts : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
-        [range-ends : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+        [max-start : i64 9223372036854775807]
+        [range-starts : (__tl_dyn-array i64)
+          (compiler-reg-make-i64-filled vars max-start)]
+        [range-ends : (__tl_dyn-array i64)
+          (compiler-reg-make-i64-filled vars -1)]
         [range-addr-of-count : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
         [invalid : (__tl_dyn-array bool) (__tl_make-array bool vars)]
-        [roots : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
-        [starts : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
-        [ends : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
-        [max-start : i64 9223372036854775807]
+        [roots : (__tl_dyn-array i64) (compiler-reg-make-i64-filled vars -1)]
+        [starts : (__tl_dyn-array i64) (compiler-reg-make-i64-filled vars -1)]
+        [ends : (__tl_dyn-array i64) (compiler-reg-make-i64-filled vars -1)]
         [storage-facts : return_storage.StorageFacts
           (return_storage.facts
             type-segment-bases
@@ -36898,13 +36924,6 @@
             vars
             (&mut range-addr-of-count)
             (&mut invalid))]
-        [_seeded : unit
-          (for [i (iterator.range 0 vars)]
-            (set! (array-ref range-starts i) max-start)
-            (set! (array-ref range-ends i) (- 0 1))
-            (set! (array-ref roots i) (- 0 1))
-            (set! (array-ref starts i) (- 0 1))
-            (set! (array-ref ends i) (- 0 1)))]
         (compiler-reg-color-fill-interval-bounds
           intervals
           (&mut starts)
