@@ -5102,20 +5102,10 @@
         (set! (array-ref shared 2) alias-b-id)
         (set! (array-ref shared 4) tail-a-id)
         (set! (array-ref shared 5) tail-b-id))]
-    [left-slots : (__tl_dyn-array i64) (__tl_make-array i64 8)]
-    [_left-values : unit
-      (begin
-        (set! (array-ref left-slots 1) alias-a-id)
-        (set! (array-ref left-slots 2) alias-b-id))]
-    [right-slots : (__tl_dyn-array i64) (__tl_make-array i64 8)]
-    [_right-values : unit
-      (begin
-        (set! (array-ref right-slots 4) tail-a-id)
-        (set! (array-ref right-slots 5) tail-b-id))]
     [alias-left : ast.AstDeclModuleList
-      (ast.AstDeclModuleList left-slots 1 2 true)]
+      (ast.AstDeclModuleList (ast.ast-place-shared-view shared) 1 2 true)]
     [alias-right : ast.AstDeclModuleList
-      (ast.AstDeclModuleList right-slots 4 2 true)]
+      (ast.AstDeclModuleList (ast.ast-place-shared-view shared) 4 2 true)]
     [alias-address : i64 (compiler-load-module-list-slots-address alias-right)]
     [copied : ast.AstDeclModuleList
       (load.compiler-load-decl-module-list-append-onto
