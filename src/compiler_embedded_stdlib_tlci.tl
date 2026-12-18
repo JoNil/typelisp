@@ -38,6 +38,18 @@
 (defmacro (host-operand-ref [index : Expr]) : Expr
   `(& (array-ref compiler-comptime-host-operands ,index)))
 
+;; Take the unique value from a stack slot, leaving `Unit` so the slot can be
+;; restored or replaced after the caller mutates the moved value.
+(defmacro (host-stack-take [index : Expr]) : Expr
+  `(let
+    [slot (&mut (array-ref compiler-comptime-host-stack ,index))]
+    (host-stack-take! slot)))
+
+(defmacro (host-stack-write! [index : Expr] [value : Expr]) : Expr
+  `(let
+    [slot (&mut (array-ref compiler-comptime-host-stack ,index))]
+    (set! (deref slot) ,value)))
+
 (defenum CompilerEmbeddedStdlibTlciValidation
   (Ok i64)
   (Err String))
@@ -475,9 +487,8 @@
 (define (compiler-embedded-stdlib-tlci-publish-decoded!
   [bytes : (__tl_dyn-array u8)]
   [owner : i64]) : unit
-  (owned_view.compiler-owned-cell-set!
-    compiler-embedded-stdlib-tlci-decoded
-    0
+  (set!
+    (array-ref compiler-embedded-stdlib-tlci-decoded 0)
     (CompilerEmbeddedStdlibTlciDecodedSlot bytes))
   (set! compiler-embedded-stdlib-tlci-decoded-owner owner))
 
@@ -494,31 +505,43 @@
     unit
     (let
       [bytes : (__tl_dyn-array u8)
-        (if (<= owner 0)
-          (compiler-embedded-stdlib-tlci-decode-frame 0 false)
-          (in-arena
+        (in-arena
+          (unsafe
+            (arena.from-raw-handle owner))
+          (with-scratch
             (unsafe
-              (arena.from-raw-handle owner))
-            (with-scratch
-              (unsafe
-                ;; unsafe: decode tables live in the arena of the callee's own bare handle, not this one
-                (compiler-embedded-stdlib-tlci-decode-frame 0 false)))))]
+              ;; unsafe: decode tables live in the arena of the callee's own bare handle, not this one
+              (compiler-embedded-stdlib-tlci-decode-frame 0 false))))]
       ;; Only decoded bytes belong to the owner; decode tables stay shared.
-      (compiler-embedded-stdlib-tlci-publish-decoded!
-        bytes
-        (if (> owner 0)
-          owner
-          0)))))
+      (compiler-embedded-stdlib-tlci-publish-decoded! bytes owner))))
 
 ;; `owner` must stay alive until forget; an enclosing retained owner takes
 ;; precedence and remains responsible for its own lifetime. Nonpositive handles
-;; retain nothing and leave the expansion in the caller's arena.
-(defmacro (compiler-embedded-stdlib-tlci-surface-bytes [owner : Expr]) : Expr
+;; retain nothing and decode directly in the caller arena without touching the
+;; process-global cache.
+(defmacro (compiler-embedded-stdlib-tlci-with-surface-bytes
+  [owner : Expr]
+  [use : Expr]) : Expr
   `(let
     [owner : i64 ,owner]
-    (compiler-embedded-stdlib-tlci-surface-prepare! owner)
-    (compiler-embedded-stdlib-tlci-decoded-bytes
-      (& compiler-embedded-stdlib-tlci-decoded))))
+    (if (> compiler-embedded-stdlib-tlci-decoded-owner 0)
+      (let
+        [bytes
+          (compiler-embedded-stdlib-tlci-decoded-bytes
+            (& compiler-embedded-stdlib-tlci-decoded))]
+        (,use (& bytes)))
+      (if (<= owner 0)
+        (let
+          [bytes : (__tl_dyn-array u8)
+            (compiler-embedded-stdlib-tlci-decode-frame 0 false)]
+          (,use (& bytes)))
+        (begin
+          (compiler-embedded-stdlib-tlci-surface-prepare! owner)
+          (let
+            [bytes
+              (compiler-embedded-stdlib-tlci-decoded-bytes
+                (& compiler-embedded-stdlib-tlci-decoded))]
+            (,use (& bytes))))))))
 
 ;; Called before `owner` is destroyed.
 (define (compiler-embedded-stdlib-tlci-forget-decoded! [owner : i64]) : unit
@@ -529,16 +552,16 @@
 (define (compiler-embedded-stdlib-tlci-surface [owner : i64]) : CompilerEmbeddedStdlibTlciSurface
   (if (= (compiler-embedded-stdlib-tlci-length) 0)
     (Unavailable "embedded stdlib tlci is unavailable in the seed/test build")
-    (let
-      [bytes : (__tl_dyn-array u8)
-        (compiler-embedded-stdlib-tlci-surface-bytes owner)]
-      (match (tlci.tlci-parse-image (& bytes) false)
-        [(Err message) (Unavailable message)]
-        [(Ok image)
-          (Ok
-            image.compiler-build-hash
-            (string.copy (& payload.embedded-stdlib-tlci-source-hash))
-            image.rodata)]))))
+    (compiler-embedded-stdlib-tlci-with-surface-bytes
+      owner
+      (lambda ([bytes : (& (__tl_dyn-array u8))]) : CompilerEmbeddedStdlibTlciSurface
+        (match (tlci.tlci-parse-image bytes false)
+          [(Err message) (Unavailable message)]
+          [(Ok image)
+            (Ok
+              image.compiler-build-hash
+              (string.copy (& payload.embedded-stdlib-tlci-source-hash))
+              image.rodata)])))))
 
 (define (compiler-embedded-stdlib-tlci-session-open! [index : i64]) : bool
   (let
@@ -810,6 +833,11 @@
 (define compiler-comptime-host-stack : (__tl_dyn-array
     ctfe_support.CompilerCtfeValue)
   (__tl_make-array ctfe_support.CompilerCtfeValue 64))
+
+;; Process-lifetime arena of the stack base buffer; a stack grown past its
+;; initial capacity is reallocated here, never in a transient compilation arena.
+(define compiler-comptime-host-stack-root-arena : i64
+  (arena.tl_arena_current))
 (define compiler-comptime-host-stack-len : i64
   0)
 (define host-result : (__tl_dyn-array ctfe_support.CompilerCtfeValue)
@@ -883,6 +911,23 @@
 (define compiler-comptime-host-reflection-denied? : bool
   false)
 
+(define (host-stack-reset!) : unit
+  (let
+    [used : i64 compiler-comptime-host-stack-len]
+    (for [index (iterator.range 0 used)]
+      (set!
+        (array-ref compiler-comptime-host-stack index)
+        (ctfe_support.CompilerCtfeValue.Unit)))
+    (set! compiler-comptime-host-stack-len 0)
+    (when
+      (!= (array-length compiler-comptime-host-stack) 64)
+      (set!
+        compiler-comptime-host-stack
+        (in-arena
+          (unsafe
+            (arena.from-raw-handle compiler-comptime-host-stack-root-arena))
+          (__tl_make-array ctfe_support.CompilerCtfeValue 64))))))
+
 (define (compiler-comptime-host-session-open-with-env!
   [pools : ast.AstNodePoolContext]
   [operands : (& operands (__tl_dyn-array ctfe_support.CompilerCtfeValue))]
@@ -918,12 +963,7 @@
     (set! compiler-comptime-host-operand-count operand-count)
     (set! host-session-fuel fuel)
     (set! host-session-status tlci.tlci-host-callback-status-ok)
-    ;; A grown stack belongs to the current compilation arena. Never retain
-    ;; that allocation in this process-global slot across batch entries.
-    (set!
-      compiler-comptime-host-stack
-      (__tl_make-array ctfe_support.CompilerCtfeValue 64))
-    (set! compiler-comptime-host-stack-len 0)
+    (host-stack-reset!)
     (set! host-result-ready false)
     (host-locals-clear-from! 0)
     (set! (array-ref host-diagnostic 0) "")
@@ -1028,7 +1068,10 @@
         1
         (* old-cap 2))]
     [bigger : (__tl_dyn-array ctfe_support.CompilerCtfeValue)
-      (__tl_make-array ctfe_support.CompilerCtfeValue new-cap)]
+      (in-arena
+        (unsafe
+          (arena.from-raw-handle compiler-comptime-host-stack-root-arena))
+        (__tl_make-array ctfe_support.CompilerCtfeValue new-cap))]
     (for [index (iterator.range 0 compiler-comptime-host-stack-len)]
       (set!
         (array-ref bigger index)
@@ -1060,6 +1103,9 @@
 
 (define (host-stack-node [depth : i64]) : i64
   (host-value-node (host-stack-ref depth)))
+
+(define (host-stack-take! [slot : (&mut slot ctfe_support.CompilerCtfeValue)]) : ctfe_support.CompilerCtfeValue
+  (replace! (deref slot) (ctfe_support.CompilerCtfeValue.Unit)))
 
 (define (host-drop! [count : i64]) : unit
   (-= compiler-comptime-host-stack-len count))
@@ -1888,17 +1934,21 @@
   (with-host-stack
     2
     (let
-      [list-value (host-stack-ref 2)]
+      [index : i64 (- compiler-comptime-host-stack-len 2)]
       [node : i64 (host-stack-node 1)]
       (if (< node 0)
         tlci.tlci-host-callback-status-bad-request
-        (match list-value
-          [(ExprList items)
-            (let
-              [next : ast.AstExprList (ast.clone-ast-expr-list items)]
-              (ast.ast-expr-list-push (&mut next) node)
-              (host-replace! 2 (ExprList next)))]
-          [_ tlci.tlci-host-callback-status-bad-request])))))
+        (let
+          [value : ctfe_support.CompilerCtfeValue (host-stack-take index)]
+          (match value
+            [(ExprList items)
+              (ast.ast-expr-list-push (&mut items) node)
+              (host-stack-write! index (ExprList items))
+              (host-drop! 1)
+              tlci.tlci-host-callback-status-ok]
+            [_
+              (host-stack-write! index value)
+              tlci.tlci-host-callback-status-bad-request]))))))
 
 (define (compiler-comptime-host-callback-push-operand
   [session : i64]
@@ -2977,20 +3027,26 @@
   (with-host-stack
     2
     (let
-      [pattern-value (host-stack-ref 1)]
-      [list-value (host-stack-ref 2)]
-      (match list-value
+      [index : i64 (- compiler-comptime-host-stack-len 2)]
+      [value : ctfe_support.CompilerCtfeValue (host-stack-take index)]
+      (match value
         [(PatternList items)
-          (match pattern-value
-            [(Pattern pattern)
-              (let
-                [next : ast.AstPatternList (ast.clone-ast-pattern-list items)]
-                (ast.ast-pattern-list-push
-                  (&mut next)
-                  (ast.clone-ast-pattern pattern))
-                (host-replace! 2 (PatternList next)))]
-            [_ tlci.tlci-host-callback-status-bad-request])]
-        [_ tlci.tlci-host-callback-status-bad-request]))))
+          (let
+            [top : i64 (- compiler-comptime-host-stack-len 1)]
+            [head : ctfe_support.CompilerCtfeValue (host-stack-take top)]
+            (match head
+              [(Pattern pattern)
+                (ast.ast-pattern-list-push (&mut items) pattern)
+                (host-stack-write! index (PatternList items))
+                (host-drop! 1)
+                tlci.tlci-host-callback-status-ok]
+              [_
+                (host-stack-write! top head)
+                (host-stack-write! index (PatternList items))
+                tlci.tlci-host-callback-status-bad-request]))]
+        [_
+          (host-stack-write! index value)
+          tlci.tlci-host-callback-status-bad-request]))))
 
 (define-host-callback
   (compiler-comptime-host-callback-pattern-list-cons-from-values (status))
@@ -3105,21 +3161,26 @@
   (with-host-stack
     2
     (let
-      [arm-value (host-stack-ref 1)]
-      [list-value (host-stack-ref 2)]
-      (match list-value
+      [index : i64 (- compiler-comptime-host-stack-len 2)]
+      [value : ctfe_support.CompilerCtfeValue (host-stack-take index)]
+      (match value
         [(MatchArmList items)
-          (match arm-value
-            [(MatchArm arm)
-              (let
-                [next : ast.AstMatchArmList
-                  (ast.clone-ast-match-arm-list items)]
-                (ast.ast-match-arm-list-push
-                  (&mut next)
-                  (ast.clone-ast-match-arm arm))
-                (host-replace! 2 (MatchArmList next)))]
-            [_ tlci.tlci-host-callback-status-bad-request])]
-        [_ tlci.tlci-host-callback-status-bad-request]))))
+          (let
+            [top : i64 (- compiler-comptime-host-stack-len 1)]
+            [head : ctfe_support.CompilerCtfeValue (host-stack-take top)]
+            (match head
+              [(MatchArm arm)
+                (ast.ast-match-arm-list-push (&mut items) arm)
+                (host-stack-write! index (MatchArmList items))
+                (host-drop! 1)
+                tlci.tlci-host-callback-status-ok]
+              [_
+                (host-stack-write! top head)
+                (host-stack-write! index (MatchArmList items))
+                tlci.tlci-host-callback-status-bad-request]))]
+        [_
+          (host-stack-write! index value)
+          tlci.tlci-host-callback-status-bad-request]))))
 
 (define-host-callback
   (compiler-comptime-host-callback-expr-match (status))
@@ -3558,21 +3619,26 @@
   (with-host-stack
     2
     (let
-      [binding-value (host-stack-ref 1)]
-      [list-value (host-stack-ref 2)]
-      (match list-value
+      [index : i64 (- compiler-comptime-host-stack-len 2)]
+      [value : ctfe_support.CompilerCtfeValue (host-stack-take index)]
+      (match value
         [(LetBindingList items)
-          (match binding-value
-            [(LetBinding binding)
-              (let
-                [next : ast.AstLetBindingList
-                  (ast.clone-ast-let-binding-list items)]
-                (ast.ast-let-binding-list-push
-                  (&mut next)
-                  (ast.clone-ast-let-binding binding))
-                (host-replace! 2 (LetBindingList next)))]
-            [_ tlci.tlci-host-callback-status-bad-request])]
-        [_ tlci.tlci-host-callback-status-bad-request]))))
+          (let
+            [top : i64 (- compiler-comptime-host-stack-len 1)]
+            [head : ctfe_support.CompilerCtfeValue (host-stack-take top)]
+            (match head
+              [(LetBinding binding)
+                (ast.ast-let-binding-list-push (&mut items) binding)
+                (host-stack-write! index (LetBindingList items))
+                (host-drop! 1)
+                tlci.tlci-host-callback-status-ok]
+              [_
+                (host-stack-write! top head)
+                (host-stack-write! index (LetBindingList items))
+                tlci.tlci-host-callback-status-bad-request]))]
+        [_
+          (host-stack-write! index value)
+          tlci.tlci-host-callback-status-bad-request]))))
 
 ;; expr-let: pop the body then the binding list and push the let node.
 (define-host-callback

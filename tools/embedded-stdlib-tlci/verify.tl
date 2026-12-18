@@ -180,6 +180,39 @@
             [(Ok) ok]
             [(Err _) false])))]))
 
+;; A synthetic image handle carrying only the embedded-frame lifetime: it
+;; checks the shared revocation slot without cloning any live image storage.
+(define (embedded-verify-frame-copy [slot : i64] [generation : i64]) : tlci_loader.TlciLoadedImage
+  (tlci_loader.TlciLoadedImage
+    0
+    0
+    false
+    false
+    false
+    0
+    (__tl_make-array i64 0)
+    (__tl_make-array i64 0)
+    0
+    0
+    0
+    0
+    0
+    0
+    0
+    0
+    0
+    0
+    0
+    0
+    0
+    (__tl_make-array i64 0)
+    (__tl_make-array i64 0)
+    (__tl_make-array i64 0)
+    (__tl_make-array i64 0)
+    (__tl_make-array i64 0)
+    0
+    (EmbeddedFrame slot generation)))
+
 (define (embedded-verify-indexed-lifetime-ok?) : bool
   (match (compiler_embedded_stdlib_tlci.compiler-embedded-stdlib-tlci-catalog-lookup
     "stdlib.core_macros/__tl-box-place")
@@ -189,19 +222,7 @@
           (compiler_embedded_stdlib_tlci.compiler-embedded-stdlib-tlci-session-index
             first.catalog-generation)]
         [copy : tlci_loader.TlciLoadedImage
-          (tlci_loader.tlci-loader-loaded-image-with-macro-index
-            (&
-              (array-ref
-                compiler_embedded_stdlib_tlci.compiler-embedded-stdlib-tlci-session-image
-                slot))
-            (arena.tl_arena_current)
-            0
-            (__tl_make-array i64 0)
-            (__tl_make-array i64 0)
-            (__tl_make-array i64 0)
-            (__tl_make-array i64 0)
-            (__tl_make-array i64 0)
-            0)]
+          (embedded-verify-frame-copy slot first.catalog-generation)]
         [second-ok : bool
           (match (compiler_embedded_stdlib_tlci.compiler-embedded-stdlib-tlci-catalog-lookup
             "stdlib.core_macros/and")
@@ -219,10 +240,19 @@
         ;; Check the copy's revocation storage while the image is still live.
         ;; A wrong owner must fail here, before any post-close query.
         (unless
-          (match (& copy.lifetime)
-            [(EmbeddedFrame frame generation)
-              (and (= frame slot) (= generation first.catalog-generation))]
-            [_ false])
+          (and
+            (tlci_loader.tlci-loader-image-live? (& copy))
+            (match (& copy.lifetime)
+              [(EmbeddedFrame frame generation)
+                (and (= frame slot) (= generation first.catalog-generation))]
+              [_ false]))
+          (return false))
+        (unless
+          (tlci_loader.tlci-loader-image-live?
+            (&
+              (array-ref
+                compiler_embedded_stdlib_tlci.compiler-embedded-stdlib-tlci-session-image
+                slot)))
           (return false))
         (compiler_embedded_stdlib_tlci.compiler-comptime-host-session-open!
           (compiler_ast_types.ast-node-pool-context-shared-view (& pools))
