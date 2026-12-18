@@ -839,12 +839,103 @@ end-file
 file ok-def-safe-lambda/main.tl
 (define (main) : i64 (L.reg H.keep) (L.fire) (H.check-kk))
 end-file
-file alias-scoped-fn/lib.tl
+file ok-sibling-scoped-pick/lib.tl
+(defstruct Slot (f (-> unit)))
+(define (noop) : unit unit)
+(define slot : Slot (Slot noop))
+(define (reg [f : (-> unit)]) : unit (set! slot.f f))
+(define (fire) : unit (slot.f))
 (define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
-(define (run [f : (-> unit)]) : unit (let [s scoped] (s f)))
+(define (pick [c : bool]) : (-> (-> unit) unit) (if c scoped reg))
 end-file
-file alias-scoped-fn/main.tl
-(define (main) : i64 (L.run keep) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+file ok-sibling-scoped-pick/main.tl
+(define (main) : i64 (L.reg H.keep) (L.fire) (H.check-kk))
+end-file
+file for-drain-local/lib.tl
+(define (noop) : unit unit)
+(define (call-in-arena [f : (-> unit)]) : unit (with-arena z (f)))
+(defstruct CbGuard (:cleanup close-cbguard) (f (-> unit) (:cleanup call-in-arena)))
+(define (run [f : (-> unit)]) : i64
+  (let [arr (array (CbGuard noop) (CbGuard f))]
+    (for [x arr] (with ([g x close-cbguard]) (return 0)))
+    0))
+end-file
+file for-drain-local/main.tl
+(define (main) : i64 (let [_ (L.run keep)] (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99))))
+end-file
+file for-drain-arena/lib.tl
+(define (noop) : unit unit)
+(define (call-out [f : (-> unit)]) : unit (f))
+(defstruct CbSafe (:cleanup close-cbsafe) (f (-> unit) (:cleanup call-out)))
+(define (run [f : (-> unit)]) : i64
+  (with-arena z
+    (let [arr (array (CbSafe noop) (CbSafe f))]
+      (for [x arr] (with ([g x close-cbsafe]) (return 0)))
+      0)))
+end-file
+file for-drain-arena/main.tl
+(define (main) : i64 (let [_ (L.run keep)] (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99))))
+end-file
+file ok-for-drain-safe/lib.tl
+(define (noop) : unit unit)
+(define (call-out [f : (-> unit)]) : unit (f))
+(defstruct CbSafe (:cleanup close-cbsafe) (f (-> unit) (:cleanup call-out)))
+(define (run [f : (-> unit)]) : i64
+  (let [arr (array (CbSafe noop) (CbSafe f))]
+    (for [x arr] (with ([g x close-cbsafe]) (return 0)))
+    0))
+end-file
+file ok-for-drain-safe/main.tl
+(define (main) : i64 (let [_ (L.run keep)] (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99))))
+end-file
+file cleanup-struct-ctor/lib.tl
+(define (call-in-arena [f : (-> unit)]) : unit (with-arena z (f)))
+(defstruct CbGuard (:cleanup close-cbguard) (f (-> unit) (:cleanup call-in-arena)))
+end-file
+file cleanup-struct-ctor/main.tl
+(define (main) : i64 (L.close-cbguard (L.CbGuard keep)) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file cleanup-enum-ctor/lib.tl
+(define (call-in-arena [f : (-> unit)]) : unit (with-arena z (f)))
+(defenum EGuard (:cleanup close-eguard) (One (-> unit) (:cleanup call-in-arena)))
+end-file
+file cleanup-enum-ctor/main.tl
+(define (main) : i64 (L.close-eguard (L.EGuard.One keep)) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file cleanup-struct-fill/lib.tl
+(define (noop) : unit unit)
+(define (call-in-arena [f : (-> unit)]) : unit (with-arena z (f)))
+(defstruct CbGuard (:cleanup close-cbguard) (f (-> unit) (:cleanup call-in-arena)))
+(define (fill! [g : (&mut g CbGuard)] [f : (-> unit)]) : unit (set! g.f f))
+end-file
+file cleanup-struct-fill/main.tl
+(define (main) : i64 (with ([g (L.CbGuard L.noop) L.close-cbguard]) (L.fill! (&mut g) keep) 0) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file audit-for-concrete-arena/lib.tl
+(define (noop) : unit unit)
+(define (call-out [f : (-> unit)]) : unit (f))
+(defstruct CbSafe (:cleanup close-cbsafe) (f (-> unit) (:cleanup call-out)))
+end-file
+file audit-for-concrete-arena/main.tl
+(define (drain-helper) : i64
+  (let [arr (array (L.CbSafe L.noop) (L.CbSafe keep))]
+    (for [x arr] (with ([g x L.close-cbsafe]) (return 0)))
+    0))
+(define (main) : i64 (with-arena z (let [_ (drain-helper)] 0)) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file audit-with-mut-set/lib.tl
+(define (noop) : unit unit)
+(define (call-in-arena [f : (-> unit)]) : unit (with-arena z (f)))
+end-file
+file audit-with-mut-set/main.tl
+(define (main) : i64 (with ([f L.noop L.call-in-arena]) (set! f keep) 0) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file ok-with-unmutated/lib.tl
+(define (noop) : unit unit)
+(define (call-in-arena [f : (-> unit)]) : unit (with-arena z (f)))
+end-file
+file ok-with-unmutated/main.tl
+(define (main) : i64 (with ([f L.noop L.call-in-arena]) 0) (keep) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
 end-file
 
 step direct
@@ -1894,16 +1985,124 @@ exit 3
 step ok-def-safe-lambda-one
 run run "{{dir}}/ok-def-safe-lambda/one.tl" --target {{host-target}}
 exit 3
-step alias-scoped-fn
-sh sh "{{dir}}/mk.sh" "{{dir}}" alias-scoped-fn
-run build --manifest-path "{{dir}}/alias-scoped-fn/app/typelisp.pkg" --target {{host-target}}
+step ok-sibling-scoped-pick
+sh sh "{{dir}}/mk3.sh" "{{dir}}" ok-sibling-scoped-pick
+run run --manifest-path "{{dir}}/ok-sibling-scoped-pick/app/typelisp.pkg" --target {{host-target}}
+exit 3
+step ok-sibling-scoped-pick-src
+run run --manifest-path "{{dir}}/ok-sibling-scoped-pick/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 3
+step ok-sibling-scoped-pick-one
+run run "{{dir}}/ok-sibling-scoped-pick/one.tl" --target {{host-target}}
+exit 3
+step for-drain-local
+sh sh "{{dir}}/mk.sh" "{{dir}}" for-drain-local
+run build --manifest-path "{{dir}}/for-drain-local/app/typelisp.pkg" --target {{host-target}}
 exit 1
 stderr contains error[E0205]
-step alias-scoped-fn-src
-run build --manifest-path "{{dir}}/alias-scoped-fn/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+step for-drain-local-src
+run build --manifest-path "{{dir}}/for-drain-local/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
 exit 1
 stderr contains error[E0205]
-step alias-scoped-fn-one
-run build "{{dir}}/alias-scoped-fn/one.tl" --target {{host-target}}
+step for-drain-local-one
+run build "{{dir}}/for-drain-local/one.tl" --target {{host-target}}
 exit 1
 stderr contains error[E0205]
+step for-drain-arena
+sh sh "{{dir}}/mk.sh" "{{dir}}" for-drain-arena
+run build --manifest-path "{{dir}}/for-drain-arena/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step for-drain-arena-src
+run build --manifest-path "{{dir}}/for-drain-arena/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step for-drain-arena-one
+run build "{{dir}}/for-drain-arena/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step ok-for-drain-safe
+sh sh "{{dir}}/mk.sh" "{{dir}}" ok-for-drain-safe
+run run --manifest-path "{{dir}}/ok-for-drain-safe/app/typelisp.pkg" --target {{host-target}}
+exit 3
+step ok-for-drain-safe-src
+run run --manifest-path "{{dir}}/ok-for-drain-safe/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 3
+step ok-for-drain-safe-one
+run run "{{dir}}/ok-for-drain-safe/one.tl" --target {{host-target}}
+exit 3
+step cleanup-struct-ctor
+sh sh "{{dir}}/mk.sh" "{{dir}}" cleanup-struct-ctor
+run build --manifest-path "{{dir}}/cleanup-struct-ctor/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step cleanup-struct-ctor-src
+run build --manifest-path "{{dir}}/cleanup-struct-ctor/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step cleanup-struct-ctor-one
+run build "{{dir}}/cleanup-struct-ctor/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step cleanup-enum-ctor
+sh sh "{{dir}}/mk.sh" "{{dir}}" cleanup-enum-ctor
+run build --manifest-path "{{dir}}/cleanup-enum-ctor/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step cleanup-enum-ctor-src
+run build --manifest-path "{{dir}}/cleanup-enum-ctor/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step cleanup-enum-ctor-one
+run build "{{dir}}/cleanup-enum-ctor/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step cleanup-struct-fill
+sh sh "{{dir}}/mk.sh" "{{dir}}" cleanup-struct-fill
+run build --manifest-path "{{dir}}/cleanup-struct-fill/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step cleanup-struct-fill-src
+run build --manifest-path "{{dir}}/cleanup-struct-fill/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step cleanup-struct-fill-one
+run build "{{dir}}/cleanup-struct-fill/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step audit-for-concrete-arena
+sh sh "{{dir}}/mk.sh" "{{dir}}" audit-for-concrete-arena
+run build --manifest-path "{{dir}}/audit-for-concrete-arena/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step audit-for-concrete-arena-src
+run build --manifest-path "{{dir}}/audit-for-concrete-arena/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step audit-for-concrete-arena-one
+run build "{{dir}}/audit-for-concrete-arena/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step audit-with-mut-set
+sh sh "{{dir}}/mk.sh" "{{dir}}" audit-with-mut-set
+run build --manifest-path "{{dir}}/audit-with-mut-set/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step audit-with-mut-set-src
+run build --manifest-path "{{dir}}/audit-with-mut-set/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step audit-with-mut-set-one
+run build "{{dir}}/audit-with-mut-set/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step ok-with-unmutated
+sh sh "{{dir}}/mk.sh" "{{dir}}" ok-with-unmutated
+run run --manifest-path "{{dir}}/ok-with-unmutated/app/typelisp.pkg" --target {{host-target}}
+exit 3
+step ok-with-unmutated-src
+run run --manifest-path "{{dir}}/ok-with-unmutated/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 3
+step ok-with-unmutated-one
+run run "{{dir}}/ok-with-unmutated/one.tl" --target {{host-target}}
+exit 3
