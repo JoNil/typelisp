@@ -204,7 +204,7 @@
         (str_cat.str-cat
           (be_facts.compiler-backend-current-arena-load
             target
-            (be_state.compiler-backend-global-shared-view scav))
+            (string.copy scav))
           "    testb $1, 48("
           scav
           ")\n    jnz "
@@ -1895,37 +1895,28 @@
         types
         program-index)]
     ;; Emission saves the result base in another 16 bytes after these arguments.
-    [(compiler_ir_types.CompilerIrInstr.CallCAbiStoreResult payload-box)
-      (let
-        [name
-          (be_state.compiler-backend-box-field-shared-view payload-box name)]
-        [args
-          (be_state.compiler-backend-box-field-shared-view payload-box args)]
-        (+
-          (compiler-backend-named-call-stack-arg-space
-            type-segment-bases
-            target
-            (Platform)
-            name
-            args
-            types
-            program-index)
-          16))]
-    [(compiler_ir_types.CompilerIrInstr.CallIndirectCAbiStoreResult payload-box)
-      (let
-        [func
-          (be_state.compiler-backend-box-field-shared-view payload-box callee)]
-        [args
-          (be_state.compiler-backend-box-field-shared-view payload-box args)]
-        (+
-          (compiler-backend-c-abi-indirect-stack-arg-space
-            type-segment-bases
-            target
-            func
-            args
-            types
-            program-index)
-          16))]
+    [(compiler_ir_types.CompilerIrInstr.CallCAbiStoreResult (box payload))
+      (+
+        (compiler-backend-named-call-stack-arg-space
+          type-segment-bases
+          target
+          (Platform)
+          payload.name
+          payload.args
+          types
+          program-index)
+        16)]
+    [(compiler_ir_types.CompilerIrInstr.CallIndirectCAbiStoreResult
+        (box payload))
+      (+
+        (compiler-backend-c-abi-indirect-stack-arg-space
+          type-segment-bases
+          target
+          payload.callee
+          payload.args
+          types
+          program-index)
+        16)]
     [(compiler_ir_types.CompilerIrInstr.SpmdCall payload-box)
       (compiler-backend-spmd-outgoing-stack-space
         type-segment-bases
@@ -6449,7 +6440,7 @@
             "%r8"
             false
             backend-state))
-        (owned_view.compiler-owned-shared-view dst-home))]
+        (string.copy dst-home))]
     ;; The scavenged staging register may host a value live through the edge even
     ;; when the point-local occupancy mask reads it free. Back edges hit this
     ;; when a loop-carried value's next use is in the next iteration; a drained
@@ -7466,7 +7457,7 @@
 ;; a pair of empty blocks -- terminates instead of spinning; a chain that walks
 ;; back onto its own start is dropped so a self-loop keeps its jump.
 (define (compiler-backend-jump-forward-resolve!
-  [pairs : (__tl_dyn-array i64)]
+  [pairs : (&mut pairs (__tl_dyn-array i64))]
   [used : i64]) : i64
   (let
     [count : i64 0]
@@ -7534,12 +7525,12 @@
           (set! (array-ref raw (* 2 used)) label)
           (set! (array-ref raw (+ (* 2 used) 1)) target)
           (+= used 1))))
-    (compiler-backend-jump-forward-pack
-      (be_state.compiler-backend-global-shared-view raw)
-      (compiler-backend-jump-forward-resolve! raw used))))
+    (let
+      [resolved : i64 (compiler-backend-jump-forward-resolve! (&mut raw) used)]
+      (compiler-backend-jump-forward-pack (& raw) resolved))))
 
 (define (compiler-backend-jump-forward-pack
-  [raw : (__tl_dyn-array i64)]
+  [raw : (& raw (__tl_dyn-array i64))]
   [count : i64]) : (__tl_dyn-array i64)
   (let
     [out : (__tl_dyn-array i64) (__tl_make-array i64 (* 2 count))]
@@ -9206,7 +9197,7 @@
               exclude-n
               "%xmm2"
               backend-state)
-            (owned_view.compiler-owned-shared-view dst-home))]
+            (string.copy dst-home))]
         [load
           (try
             (be_scalar.compiler-backend-emit-load-typed-value-to-reg
@@ -11169,7 +11160,7 @@
     ""
     (let
       [slot : compiler_ir_types.CompilerIrCAbiReturnSlot
-        (be_state.compiler-backend-global-array-element-shared-view slots index)]
+        (array-ref slots index)]
       (match (& slot)
         [(Slot ty _)
           (let

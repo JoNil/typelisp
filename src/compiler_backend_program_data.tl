@@ -893,7 +893,7 @@
   (byte_buf_core.byte-buf-builder-push out (cast (+ 48 (% value 10)) : u8)))
 
 (define (compiler-backend-emit-byte-directives-into
-  [bytes : String]
+  [bytes : (& bytes str)]
   [buf : text_buf.TextBuf]) : text_buf.TextBuf
   (let
     [n : i64 (string.string-length bytes)]
@@ -927,7 +927,7 @@
           (byte_buf_core.byte-buf-builder-finish-string (& text)))))))
 
 (define (compiler-backend-emit-bytes-entry-into
-  [bytes : String]
+  [bytes : (& bytes str)]
   [buf : text_buf.TextBuf]) : text_buf.TextBuf
   (let
     [data-label : String (be_facts.compiler-backend-bytes-data-label bytes)]
@@ -961,9 +961,7 @@
       items
       (+ index 1)
       (compiler-backend-emit-bytes-entry-into
-        (be_state.compiler-backend-global-array-element-shared-view
-          items.slots
-          index)
+        (& (array-ref items.slots index))
         buf))))
 
 (define (compiler-backend-emit-bytes-data-into
@@ -1009,10 +1007,7 @@
     [out : text_buf.TextBuf buf]
     (for [index (iterator.range 0 count)]
       (let
-        [entry : be_state.BackendFloatEntry
-          (be_state.compiler-backend-global-array-element-shared-view
-            slots
-            index)]
+        [entry : be_state.BackendFloatEntry (array-ref slots index)]
         (set!
           out
           (text_buf.append
