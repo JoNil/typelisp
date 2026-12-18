@@ -2438,12 +2438,11 @@
   [registry : GenRegistry]
   [key : SpecStructuralKey]
   [decl-index : i64]) : GenRegistry
-  (begin
-    (spec_id_i64_map.insert-ref!
-      (&mut registry.index)
-      (spec-structural-key-raw key)
-      decl-index)
-    registry))
+  (spec_id_i64_map.insert-ref!
+    (&mut registry.index)
+    (spec-structural-key-raw key)
+    decl-index)
+  registry)
 
 (define (gen-registry-insert-with-owner
   [registry : GenRegistry]
