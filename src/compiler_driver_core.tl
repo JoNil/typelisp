@@ -647,7 +647,7 @@
   ;; The session is a handle: disable its cells through a view, keeping
   ;; `state` whole.
   (compiler_load.compiler-load-session-state-program-cache-disable!
-    (& state.load-session))
+    (owned_view.compiler-owned-shared-view state.load-session))
   state)
 
 (define (compiler-driver-state-apply-session-flags!
@@ -1779,10 +1779,10 @@
   (let
     [interns : ci.InternCompatState (compiler-driver-state-owned-interns state)]
     (compiler_load.compiler-load-session-state-reset-pools-with-pools!
-      (& state.load-session)
+      (owned_view.compiler-owned-reference-shared-view (& state.load-session))
       pools)
     (compiler_load.compiler-load-session-state-reset-interns-with-state!
-      (& state.load-session)
+      (owned_view.compiler-owned-reference-shared-view (& state.load-session))
       (&mut interns))))
 
 (define (compiler-driver-state-reset-file-state!

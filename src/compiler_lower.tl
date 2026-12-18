@@ -80444,7 +80444,7 @@
       (load.compiler-load-serial-test-session-state)]
     (load.compiler-load-session-state-use! (& context.load-state))
     (load.compiler-load-session-state-program-cache-disable!
-      (& context.load-state))
+      (owned_view.compiler-owned-reference-shared-view (& context.load-state)))
     (tc_core.tc-job-state-set-parser-control!
       (lower-clone-tc-job-state (& context.job-state))
       (parser.compiler-parse-control-from-cfg

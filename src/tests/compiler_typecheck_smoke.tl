@@ -2964,9 +2964,10 @@
     [state-b : load.CompilerLoadSessionState
       (load.compiler-load-session-state-new)]
     [_enable-baseline : unit
-      (load_tests.compiler-load-session-state-cache-enable! baseline-state)]
+      (load_tests.compiler-load-session-state-cache-enable!
+        (&mut baseline-state))]
     [_enable-a : unit
-      (load_tests.compiler-load-session-state-cache-enable! state-a)]
+      (load_tests.compiler-load-session-state-cache-enable! (&mut state-a))]
     [_seed-b : unit (set! (array-ref state-b.program-cache-hit-count 0) 17)]
     [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
     [_fixtures : unit
@@ -3112,7 +3113,7 @@
     [peer-index-arena : i64
       (tc_core.tc-module-decl-index-arena-for-state macro-b)]
     [_enable-a : unit
-      (load_tests.compiler-load-session-state-cache-enable! state-a)]
+      (load_tests.compiler-load-session-state-cache-enable! (&mut state-a))]
     [_seed-b : unit
       (begin
         (set! (array-ref state-b.program-cache-hit-count 0) 23)

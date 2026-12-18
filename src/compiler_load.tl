@@ -1312,7 +1312,8 @@
   (let
     [child : CompilerLoadSessionState (compiler-load-serial-test-session-state)]
     [released
-      (compiler-load-session-state-dependency-catalog-release! (& child))]
+      (compiler-load-session-state-dependency-catalog-release!
+        (compiler-load-serial-test-session-state))]
     (compiler-load-session-state-surface-summaries-reset! (& child))
     (compiler-load-session-state-embedded-provenance-reset! (& child))
     (compiler-load-session-state-dotted-path-cache-reset! child)
@@ -2484,12 +2485,12 @@
 ;; release is secondary cleanup: it never replaces the load's own diagnostic.
 ;; The registry keeps the first such error and session release reports it once.
 (define (compiler-load-dependency-catalog-record-owned!
-  [state : (& state CompilerLoadSessionState)]
+  [state : CompilerLoadSessionState]
   [entry : CompilerLoadDependencyCatalogEntry]) : i64
   (let
     [items : CompilerLoadDependencyCatalogList
       (owned_view.compiler-owned-element-view
-        (& state.dependency-catalog.entries)
+        state.dependency-catalog.entries
         0)]
     [slot : i64
       (compiler-load-dependency-catalog-find-root-slot
@@ -2513,24 +2514,24 @@
                           state.dependency-catalog.deferred-release-error
                           0)))
                     0)
-                  (owned_view.compiler-owned-cell-set!
-                    state.dependency-catalog.deferred-release-error
-                    0
+                  (set!
+                    (array-ref
+                      state.dependency-catalog.deferred-release-error
+                      0)
                     (in-arena
                       (unsafe
                         (arena.from-raw-handle
                           (compiler-load-dependency-catalog-owner-arena-ensure!
-                            state)))
+                            (& state))))
                       (string.copy (& message)))))])
             (set! (array-ref items.slots slot) entry)
-            (owned_view.compiler-owned-cell-set!
-              state.dependency-catalog.generation
-              0
+            (set!
+              (array-ref state.dependency-catalog.generation 0)
               (+ (array-ref state.dependency-catalog.generation 0) 1))
             slot)))
       (let
         [owner : i64
-          (compiler-load-dependency-catalog-owner-arena-ensure! state)]
+          (compiler-load-dependency-catalog-owner-arena-ensure! (& state))]
         [ready : CompilerLoadDependencyCatalogList
           (if (< items.len (array-length items.slots))
             items
@@ -2538,13 +2539,9 @@
         [next-slot : i64 ready.len]
         (set! (array-ref ready.slots next-slot) entry)
         (+= ready.len 1)
-        (owned_view.compiler-owned-cell-set!
-          state.dependency-catalog.entries
-          0
-          ready)
-        (owned_view.compiler-owned-cell-set!
-          state.dependency-catalog.generation
-          0
+        (set! (array-ref state.dependency-catalog.entries 0) ready)
+        (set!
+          (array-ref state.dependency-catalog.generation 0)
           (+ (array-ref state.dependency-catalog.generation 0) 1))
         next-slot))))
 
@@ -2570,7 +2567,7 @@
             first-error))])))
 
 (define (compiler-load-session-state-dependency-catalog-release!
-  [state : (& state CompilerLoadSessionState)]) : ResultCompilerLoadDependencyCatalogUnit
+  [state : CompilerLoadSessionState]) : ResultCompilerLoadDependencyCatalogUnit
   (let
     [owner : i64 (array-ref state.dependency-catalog.owner-arena 0)]
     ;; Copy the deferred error out of the owner arena before destroying it.
@@ -2584,21 +2581,13 @@
       (unsafe
         (arena.tl_arena_destroy owner))
       unit)
-    (owned_view.compiler-owned-cell-set!
-      state.dependency-catalog.owner-arena
-      0
-      0)
-    (owned_view.compiler-owned-cell-set!
-      state.dependency-catalog.deferred-release-error
-      0
-      "")
-    (owned_view.compiler-owned-cell-set!
-      state.dependency-catalog.entries
-      0
+    (set! (array-ref state.dependency-catalog.owner-arena 0) 0)
+    (set! (array-ref state.dependency-catalog.deferred-release-error 0) "")
+    (set!
+      (array-ref state.dependency-catalog.entries 0)
       (compiler-load-dependency-catalog-empty-list))
-    (owned_view.compiler-owned-cell-set!
-      state.dependency-catalog.generation
-      0
+    (set!
+      (array-ref state.dependency-catalog.generation 0)
       (+ (array-ref state.dependency-catalog.generation 0) 1))
     (if (= (string.string-length error) 0)
       Ok
@@ -4096,14 +4085,14 @@
         (ci.intern-pool-len))]
     (when
       (> floor (compiler-load-session-state-intern-floor-value state))
-      (if wired
-        (let
-          [interns : ci.InternCompatState
-            (compiler-load-session-state-interns state)]
+      (let
+        [session : CompilerLoadSessionState
+          (owned_view.compiler-owned-reference-shared-view state)]
+        (if wired
           (ci.intern-compat-state-persistent-arena-floor-refresh!
-            (&mut interns)))
-        (ci.intern-persistent-arena-floor-refresh!))
-      (owned_view.compiler-owned-cell-set! state.intern-floor 0 floor))))
+            (&mut (array-ref session.intern-state 0)))
+          (ci.intern-persistent-arena-floor-refresh!))
+        (set! (array-ref session.intern-floor 0) floor)))))
 
 (defstruct CompilerLoadReaderFloor
   (publication i64)
@@ -4354,13 +4343,13 @@
     true))
 
 (define (compiler-load-session-state-program-cache-disable!
-  [state : (& state CompilerLoadSessionState)]) : unit
-  (owned_view.compiler-owned-cell-set! state.program-cache-enabled 0 false)
-  (owned_view.compiler-owned-cell-set! state.program-cache-ready 0 false)
-  (owned_view.compiler-owned-cell-set! state.program-admission-ready 0 false)
-  (owned_view.compiler-owned-cell-set! state.program-cache-hit-count 0 0)
-  (owned_view.compiler-owned-cell-set! state.program-cache-miss-count 0 0)
-  (owned_view.compiler-owned-cell-set! state.program-cache-store-count 0 0))
+  [state : CompilerLoadSessionState]) : unit
+  (set! (array-ref state.program-cache-enabled 0) false)
+  (set! (array-ref state.program-cache-ready 0) false)
+  (set! (array-ref state.program-admission-ready 0) false)
+  (set! (array-ref state.program-cache-hit-count 0) 0)
+  (set! (array-ref state.program-cache-miss-count 0) 0)
+  (set! (array-ref state.program-cache-store-count 0) 0))
 
 (define (compiler-load-session-program-cache-disable!) : unit
   (set!
@@ -4603,6 +4592,8 @@
   [path : (& str)]
   [embedded? : bool]) : unit
   (let
+    [state : CompilerLoadSessionState
+      (owned_view.compiler-owned-reference-shared-view state)]
     [source-path : String (string.copy path)]
     [id : i64
       (compiler-load-session-state-intern
@@ -4610,7 +4601,9 @@
         (compiler-load-canonical-module-id-from-path path))]
     (when
       embedded?
-      (compiler-load-session-state-note-embedded-path! state (& source-path)))
+      (compiler-load-session-state-note-embedded-path!
+        (& state)
+        (& source-path)))
     ;; The map head belongs to this session. Its nodes outlive load-scoped
     ;; scratch arenas and remain valid until the next session intern reset.
     (in-arena
@@ -4628,13 +4621,13 @@
               (compiler-load-normalize-path path))]
           (unless
             (sym_i64_env.sym-i64-contains-id (& paths) path-id)
-            (owned_view.compiler-owned-cell-set!
-              state.embedded-stdlib-provenance.embedded-source-paths
-              0
+            (set!
+              (array-ref
+                state.embedded-stdlib-provenance.embedded-source-paths
+                0)
               (sym_i64_env.sym-i64-bind-id paths path-id 1)))))
-      (owned_view.compiler-owned-cell-set!
-        state.embedded-stdlib-provenance.module-ids
-        0
+      (set!
+        (array-ref state.embedded-stdlib-provenance.module-ids 0)
         (sym_i64_env.sym-i64-bind-id
           (array-ref state.embedded-stdlib-provenance.module-ids 0)
           id
@@ -5266,13 +5259,13 @@
       (set! compiler-load-edit-can-rewind false))))
 
 (define (compiler-load-session-state-reset-pools-with-pools!
-  [state : (& CompilerLoadSessionState)]
+  [state : CompilerLoadSessionState]
   [pools : ast.AstNodePoolContext]) : unit
   (parser.compiler-parse-decl-origin-cache-reset!)
-  (compiler-load-session-state-load-resolution-end! state)
-  (compiler-load-session-state-surface-summaries-reset! state)
-  (compiler-load-session-state-lazy-qualified-observer-reset! state)
-  (owned_view.compiler-owned-cell-set! state.surface-summary-load-depth 0 0)
+  (compiler-load-session-state-load-resolution-end! (& state))
+  (compiler-load-session-state-surface-summaries-reset! (& state))
+  (compiler-load-session-state-lazy-qualified-observer-reset! (&mut state))
+  (set! (array-ref state.surface-summary-load-depth 0) 0)
   (if (compiler-load-session-state-cache-enabled? state)
     (begin
       ;; Cached programs below the floor go back to their parsed form (#8757).
@@ -5305,15 +5298,12 @@
     (ci.intern-reset!)))
 
 (define (compiler-load-session-state-reset-interns-with-state!
-  [load-state : (& CompilerLoadSessionState)]
+  [load-state : CompilerLoadSessionState]
   [intern-state : (&mut intern-state ci.InternCompatState)]) : unit
-  (compiler-load-session-state-embedded-provenance-reset! load-state)
-  (compiler-load-session-state-surface-summaries-reset! load-state)
-  (compiler-load-session-state-lazy-qualified-observer-reset! load-state)
-  (owned_view.compiler-owned-cell-set!
-    load-state.surface-summary-load-depth
-    0
-    0)
+  (compiler-load-session-state-embedded-provenance-reset! (& load-state))
+  (compiler-load-session-state-surface-summaries-reset! (& load-state))
+  (compiler-load-session-state-lazy-qualified-observer-reset! (&mut load-state))
+  (set! (array-ref load-state.surface-summary-load-depth 0) 0)
   (if (compiler-load-session-state-cache-enabled? load-state)
     (begin
       (ci.intern-compat-state-reset-to!
@@ -10611,32 +10601,31 @@
       locals)))
 
 (define (compiler-load-session-state-lazy-qualified-observer-reset!
-  [state : (& state CompilerLoadSessionState)]) : unit
+  [state : (&mut state CompilerLoadSessionState)]) : unit
   (let
-    [observer : (& state CompilerLoadLazyQualifiedObserverState)
-      (& state.lazy-qualified-observer)]
-    (owned_view.compiler-owned-cell-set! observer.flags 0 false)
-    (owned_view.compiler-owned-cell-set! observer.flags 1 false)
-    (owned_view.compiler-owned-cell-set! observer.flags 2 false)
-    (owned_view.compiler-owned-cell-set! observer.flags 3 false)
-    (owned_view.compiler-owned-cell-set! observer.root-ids 0 0)
-    (owned_view.compiler-owned-cell-set! observer.root-ids 1 0)
-    (owned_view.compiler-owned-cell-set!
-      observer.member-sets
+    [observer : (&mut state CompilerLoadLazyQualifiedObserverState)
+      (&mut state.lazy-qualified-observer)]
+    (compiler-load-lazy-qualified-observer-flag-set! observer 0 false)
+    (compiler-load-lazy-qualified-observer-flag-set! observer 1 false)
+    (compiler-load-lazy-qualified-observer-root-id-set! observer 0 0)
+    (compiler-load-lazy-qualified-observer-members-set!
+      observer
       0
       (sym_i64_env.sym-i64-empty))
-    (owned_view.compiler-owned-cell-set!
-      observer.member-sets
+    (compiler-load-lazy-qualified-observer-root-id-set! observer 1 0)
+    (compiler-load-lazy-qualified-observer-members-set!
+      observer
       1
       (sym_i64_env.sym-i64-empty))
-    (owned_view.compiler-owned-cell-set!
-      observer.stack
-      0
+    (compiler-load-lazy-qualified-observer-flag-set! observer 2 false)
+    (compiler-load-lazy-qualified-observer-flag-set! observer 3 false)
+    (set!
+      (array-ref observer.stack 0)
       (compiler-load-lazy-qualified-observer-stack-empty))))
 
 (define (compiler-load-lazy-qualified-observer-reset!) : unit
   (compiler-load-session-state-lazy-qualified-observer-reset!
-    (& compiler-load-active-session-state)))
+    (&mut compiler-load-active-session-state)))
 
 (define (compiler-load-lazy-qualified-observer-members-with-note
   [state : (& CompilerLoadSessionState)]

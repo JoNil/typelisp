@@ -91,27 +91,19 @@
 
 (define (compiler-load-embedded-provenance-observer-ok?) : bool
   (let
+    [state : load.CompilerLoadSessionState
+      (load.compiler-load-active-session-state-shared-view)]
     [previous : bool
-      (load.compiler-load-session-state-embedded-provenance-noted?
-        (& load.compiler-load-active-session-state))]
+      (load.compiler-load-session-state-embedded-provenance-noted? (& state))]
     [false-ok : bool
       (begin
-        (owned_view.compiler-owned-cell-set!
-          load.compiler-load-active-session-state.embedded-stdlib-provenance.noted
-          0
-          false)
+        (set! (array-ref state.embedded-stdlib-provenance.noted 0) false)
         (not (compiler-load-embedded-provenance-noted?)))]
     [true-ok : bool
       (begin
-        (owned_view.compiler-owned-cell-set!
-          load.compiler-load-active-session-state.embedded-stdlib-provenance.noted
-          0
-          true)
+        (set! (array-ref state.embedded-stdlib-provenance.noted 0) true)
         (compiler-load-embedded-provenance-noted?))]
-    (owned_view.compiler-owned-cell-set!
-      load.compiler-load-active-session-state.embedded-stdlib-provenance.noted
-      0
-      previous)
+    (set! (array-ref state.embedded-stdlib-provenance.noted 0) previous)
     (and false-ok true-ok)))
 
 (define (compiler-load-string-vec-one [root : String]) : svec.Vec
@@ -5545,7 +5537,8 @@
       (load.compiler-load-session-state-new)]
     [state-b : load.CompilerLoadSessionState
       (load.compiler-load-session-state-new)]
-    [_enable-a : unit (compiler-load-session-state-cache-enable! state-a)]
+    [_enable-a : unit
+      (compiler-load-session-state-cache-enable! (&mut state-a))]
     [_select-b : unit (load.compiler-load-session-state-use! state-b)]
     [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
     [cfgs : sym_i64_env.SymI64Env (sym_i64_env.sym-i64-empty)]
@@ -6149,7 +6142,7 @@
       offset-reset
       depth)
     (load.compiler-load-session-state-lazy-qualified-observer-reset!
-      state-reset)
+      (&mut state-reset))
     (set!
       ok
       (and
@@ -6597,15 +6590,15 @@
             TrustedMetadataOnly)]
         [outer-slot : i64
           (load.compiler-load-dependency-catalog-record-owned!
-            (& state)
+            (owned_view.compiler-owned-shared-view state)
             outer-entry)]
         [nested-slot : i64
           (load.compiler-load-dependency-catalog-record-owned!
-            (& state)
+            (owned_view.compiler-owned-shared-view state)
             (owned_view.compiler-owned-shared-view nested-entry))]
         [metadata-slot : i64
           (load.compiler-load-dependency-catalog-record-owned!
-            (& state)
+            (owned_view.compiler-owned-shared-view state)
             metadata-entry)]
         [nested-provenance : i64
           (ci.intern
@@ -6622,7 +6615,7 @@
               "__dependency_catalog_test-other/src/lib.tl"))]
         [same-slot : i64
           (load.compiler-load-dependency-catalog-record-owned!
-            (& state)
+            (owned_view.compiler-owned-shared-view state)
             nested-entry)]
         [observation : load.CompilerLoadDependencyCatalogObservation
           (load.compiler-load-dependency-catalog-observe state)]
@@ -6736,7 +6729,7 @@
               (load.compiler-load-dependency-catalog-capability-current?
                 (& capability))))
           (load.compiler-load-dependency-catalog-record-owned!
-            (& state)
+            (owned_view.compiler-owned-shared-view state)
             replacement-entry)
           (set!
             (array-ref checks 0)
@@ -6748,7 +6741,7 @@
     (let
       [release-ok : bool
         (match (load.compiler-load-session-state-dependency-catalog-release!
-          (& state))
+          (owned_view.compiler-owned-shared-view state))
           [(Ok) true]
           [(Err _) false])]
       (and
@@ -6834,7 +6827,7 @@
         (set!
           (array-ref slots 0)
           (load.compiler-load-dependency-catalog-record-owned!
-            (& (compiler-load-test-catalog-child (& parent)))
+            (compiler-load-test-catalog-child (& parent))
             (compiler-load-test-catalog-code-entry
               (& root)
               "target/first.tlci"
@@ -6842,7 +6835,7 @@
         (set!
           (array-ref slots 1)
           (load.compiler-load-dependency-catalog-record-owned!
-            (& (compiler-load-test-catalog-child (& parent)))
+            (compiler-load-test-catalog-child (& parent))
             (compiler-load-test-catalog-code-entry
               (& root)
               "target/second.tlci"
@@ -6850,7 +6843,7 @@
         (set!
           (array-ref slots 2)
           (load.compiler-load-dependency-catalog-record-owned!
-            (& (compiler-load-test-catalog-child (& parent)))
+            (compiler-load-test-catalog-child (& parent))
             (load.CompilerLoadDependencyCatalogEntry
               (load.CompilerLoadDependencyCatalogKey
                 (string.copy (& root))
@@ -6872,10 +6865,10 @@
     (let
       [first
         (load.compiler-load-session-state-dependency-catalog-release!
-          (& (compiler-load-test-catalog-child (& parent))))]
+          (compiler-load-test-catalog-child (& parent)))]
       [second
         (load.compiler-load-session-state-dependency-catalog-release!
-          (& (compiler-load-test-catalog-child (& parent))))]
+          (compiler-load-test-catalog-child (& parent)))]
       (and
         (= (array-ref slots 0) 0)
         (= (array-ref slots 1) 0)
@@ -7763,8 +7756,8 @@
   (load.compiler-load-session-state-bool-cell-set! state.cache-enabled enabled))
 
 (define (compiler-load-session-state-cache-enable!
-  [state : (& state load.CompilerLoadSessionState)]) : unit
-  (owned_view.compiler-owned-cell-set! state.cache-enabled 0 true))
+  [state : (&mut state load.CompilerLoadSessionState)]) : unit
+  (set! (array-ref state.cache-enabled 0) true))
 
 (define (compiler-load-lazy-import-skip-count) : i64
   (load.compiler-load-session-state-lazy-import-skip-count
