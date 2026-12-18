@@ -3698,15 +3698,14 @@
 (defstruct CtfeKinds
   (arena i64)
   (map ctfe_key_map.Map)
-  (undo i64)
-  (retype i64))
+  (undo i64))
 
 (define (ctfe-kinds-new [owner : i64] [undo : i64]) : i64
   (unsafe
     (in-arena
       (arena.from-raw-handle owner)
       (let
-        [b (box (CtfeKinds owner (ctfe_key_map.with-capacity 8) undo 0))]
+        [b (box (CtfeKinds owner (ctfe_key_map.with-capacity 8) undo))]
         (ptr-read (ptr-cast (ptr-addr-of b) : (Ptr i64)))))))
 
 (define (ctfe-kinds-get [kinds : i64] [key : i64] [missing : i64]) : i64
@@ -3730,7 +3729,7 @@
           [(= s.undo -2) val]
           [(and (< key 0) (= val 0)) 16]
           [(or (= prev val) (and (< prev 0) (= val 0))) prev]
-          [(or (<= prev 0) (and (> s.retype 0) (!= prev 16))) val]
+          [(<= prev 0) val]
           [else 16])]
       (when (= next prev) (return unit))
       (in-arena
@@ -3753,8 +3752,6 @@
       [out s.undo]
       (cond
         [(= mark -2) (when (< s.undo 0) (set! s.undo 0))]
-        [(= mark -4) (+= s.retype 1)]
-        [(= mark -5) (-= s.retype 1)]
         [commit? (when (< mark 0) (set! s.undo mark))]
         [else
           (in-arena
@@ -3770,24 +3767,33 @@
       (ptr-write! cell s)
       out)))
 
-;; Tag an expected type (0=none, 1-8=int, 9=f32, 10=f64) and record a nested
-;; comptime's kinds map under (id, tag) plus a unique fallback at slot 15.
-(define (ctfe-kinds-tag [exp : (& ast.AstMaybeType)]) : i64
-  (match exp
-    [(Some (F32)) 9]
-    [(Some (F64)) 10]
-    [(Some ty) (ctfe-int-type-kind ty)]
-    [(No) 0]))
-
+;; Record (v >= 0) or look up (v < 0) a nested comptime's kinds map by (id, e).
 (define (ctfe-kinds-sub!
-  [kinds : i64]
+  [k : i64]
   [id : i64]
-  [exp : (& ast.AstMaybeType)]
-  [val : i64]) : unit
+  [e : (& ast.AstMaybeType)]
+  [v : i64]) : i64
   (let
     [base (- -2 (shl id 4))]
-    (ctfe-kinds-put! kinds (- base (ctfe-kinds-tag exp)) val)
-    (ctfe-kinds-put! kinds (- base 15) val)))
+    [slot
+      (-
+        base
+        (match e
+          [(Some (F32)) 9]
+          [(Some (F64)) 10]
+          [(Some ty) (ctfe-int-type-kind ty)]
+          [(No) 0]))]
+    (when
+      (>= v 0)
+      (ctfe-kinds-put! k slot v)
+      (ctfe-kinds-put! k (- base 15) v)
+      (return 0))
+    (let
+      [s (ctfe-kinds-get k slot 0)]
+      (when (<= s 16) (set! s (ctfe-kinds-get k (- base 15) 0)))
+      (if (<= s 16)
+        0
+        s))))
 
 (define (ctfe-int-typed-kind? [kind : i64]) : bool
   (and (> kind 0) (< kind ctfe-int-kind-literal)))
@@ -3827,24 +3833,19 @@
       [(Binary op left-box right-box)
         (match op
           [(or (Eq) (Ne) (Lt) (Le) (Gt) (Ge) (And) (Or)) 0]
-          [(or (Shl) (Shr))
-            (ctfe-int-static-kind (& (ctfe-ast-get env left-box)) env)]
           [_
             (let
-              [kind : i64
-                (ctfe-int-static-join
-                  (ctfe-int-static-kind (& (ctfe-ast-get env left-box)) env)
-                  right-box
-                  env)]
-              ;; Two untyped operands of these use the i32 default, as
-              ;; `ctfe-eval-bin-int` types them.
-              (if (and
-                (= kind ctfe-int-kind-untyped)
-                (match op
-                  [(or (Div) (Mod)) true]
-                  [_ false]))
-                ctfe-int-kind-i32
-                kind))])]
+              [left (ctfe-ast-get env left-box)]
+              [lk (ctfe-int-static-kind (& left) env)]
+              (if (match op
+                [(or (Shl) (Shr))
+                  (not
+                    (and
+                      (= lk ctfe-int-kind-untyped)
+                      (ctfe-bare-literal? (& left) (& env))))]
+                [_ false])
+                lk
+                (ctfe-int-static-join lk right-box env)))])]
       [(Unary op inner-box)
         (match op
           [(Not) 0]
@@ -3877,6 +3878,8 @@
                     (& (ctfe-ast-get env scrutinee-box))
                     env)))
               env)])]
+      [(Replace place-box _)
+        (ctfe-int-static-kind (& (ctfe-ast-get env place-box)) env)]
       [(or (Call _ _) (ArrayRef _ _) (StructGet _ _) (BoxGet _) (BoxTake _))
         ctfe-int-kind-i64]
       [_ 0])))
@@ -4044,11 +4047,6 @@
       ctfe-int-kind-i64
       kind)))
 
-(define (ctfe-int-var-kind [env : CtfeEnv] [name-id : i64]) : i64
-  (match (ctfe-env-lookup-type-id (& env) name-id)
-    [(Some ty) (ctfe-int-binding-kind (& ty))]
-    [(No) ctfe-int-kind-i64]))
-
 (define (ctfe-int-kind-reset [result : ResultCtfe]) : ResultCtfe
   (set! ctfe-int-result-kind ctfe-int-kind-i64)
   result)
@@ -4058,15 +4056,6 @@
 
 (define (ctfe-int-kind-unsigned? [kind : i64]) : bool
   (and (<= kind 8) (= (% kind 2) 0)))
-
-;; An integer value flowing into a declared integer type (`ann`, a typed
-;; binding) takes that type's representation.
-(define (ctfe-int-value-for-type
-  [value : CompilerCtfeValue]
-  [ty : (& ast.AstType)]) : CompilerCtfeValue
-  (match value
-    [(I64 n) (I64 (ctfe-int-normalize n (ctfe-int-type-kind ty)))]
-    [_ value]))
 
 ;; Resolve an integer operator's kind: an untyped operand takes the context's
 ;; type (EXPECTED-KIND, 0 for none), else the other operand's type (a shifted
@@ -5928,16 +5917,15 @@
     (ctfe-fuel-exhausted-id (& (ctfe-env-pools env)) expr-id)
     (let
       [pools : ast.AstNodePoolContext (ctfe-env-pools env)]
-      [node : ast.AstExpr (ast.ast-node-pool-context-expr-get pools expr-id)]
+      [node (ast.ast-node-pool-context-expr-get pools expr-id)]
+      [lit? (ctfe-bare-literal? (& node) env)]
       [kind
-        (if (= env.int-kinds 0)
+        (if (or (= env.int-kinds 0) lit?)
           0
-          (match (ast.ast-expr-unspan-with-pools (& pools) (& node))
-            [(Literal _) 0]
-            [_ (% (ctfe-kinds-get env.int-kinds expr-id 0) 16)]))]
-      [exp
+          (% (ctfe-kinds-get env.int-kinds expr-id 0) 16))]
+      [exp : ast.AstMaybeType
         (if (> kind 0)
-          (ast.AstMaybeType.Some (ctfe-int-kind-type kind))
+          (Some (ctfe-int-kind-type kind))
           (deref expected))]
       [inner : i64 (ast.ast-expr-ref-span-wrapper-inner (& node))]
       [res : ResultCtfe
@@ -5947,6 +5935,9 @@
             [(Err d)
               (Err (ctfe-diagnostic-fill-expr-id-span d (& pools) expr-id))])
           (ctfe-eval-node-expected (& node) (deref env) (- fuel 1) (& exp)))]
+      (when
+        (and (not lit?) (= ctfe-int-result-kind ctfe-int-kind-literal))
+        (set! ctfe-int-result-kind ctfe-int-kind-untyped))
       (when (= kind 0) (return res))
       (match res
         [(Ok (I64 n) f) (ctfe-int-kind-result n kind f)]
@@ -6039,16 +6030,8 @@
     [(MacroExpansion inner-box _ _)
       (ctfe-eval-id-expected inner-box (& env) fuel expected)]
     [(Comptime inner-box)
-      (let
-        [base (- -2 (shl inner-box 4))]
-        [slot
-          (ctfe-kinds-get env.int-kinds (- base (ctfe-kinds-tag expected)) 0)]
-        (when
-          (<= slot 16)
-          (set! slot (ctfe-kinds-get env.int-kinds (- base 15) 0)))
-        (when (<= slot 16) (set! slot 0))
-        (set! env.int-kinds slot)
-        (ctfe-eval-id-expected inner-box (& env) fuel expected))]
+      (set! env.int-kinds (ctfe-kinds-sub! env.int-kinds inner-box expected -1))
+      (compiler-ctfe-eval-id-in-context inner-box (& env) fuel expected)]
     [(Ann inner-box ty-id)
       (let
         [ty : ast.AstType (ctfe-ty-get env ty-id)]
@@ -6100,7 +6083,8 @@
       (ctfe-eval-while cond-box body-box expr env fuel)]
     [(or (Begin exprs) (Unsafe exprs))
       (ctfe-eval-begin-at exprs 0 env fuel expected)]
-    [(Set name rhs-box) (ctfe-eval-set name rhs-box expr env fuel)]
+    [(Set name rhs-box)
+      (ctfe-eval-mutate-local name rhs-box expr env fuel false)]
     [(Replace place-box replacement-box)
       (ctfe-eval-replace place-box replacement-box expr env fuel)]
     [(Cast inner-box ty-id)
@@ -11805,15 +11789,17 @@
         [right-expected : ast.AstMaybeType
           (match (& lv)
             [(I64 _)
-              (if (ctfe-int-typed-kind? left-kind)
-                (ast.AstMaybeType.Some (ctfe-int-kind-type left-kind))
-                (ast.AstMaybeType.No))]
-            [(F32 _) (ast.AstMaybeType.Some (F32))]
+              (if (and (> left-kind 0) (!= left-kind ctfe-int-kind-literal))
+                (Some (ctfe-int-kind-type left-kind))
+                (No))]
+            [(F32 _) (Some (F32))]
             [(F64 _)
-              (if (ctfe-bare-literal? (& (ctfe-ast-get (& env) left-id)) env)
-                (ast.AstMaybeType.No)
-                (ast.AstMaybeType.Some (F64)))]
-            [_ (ast.AstMaybeType.No)])]
+              (if (ctfe-bare-literal?
+                (& (ctfe-ast-get (& env) left-id))
+                (& env))
+                (No)
+                (Some (F64)))]
+            [_ (No)])]
         (match (ctfe-eval-id-expected
           right-id
           (& env)
@@ -11826,7 +11812,7 @@
                   [(F64 n)
                     (let
                       [left-expr : ast.AstExpr (ctfe-ast-get (& env) left-id)]
-                      (if (ctfe-bare-literal? (& left-expr) env)
+                      (if (ctfe-bare-literal? (& left-expr) (& env))
                         (match (ctfe-float-result
                           n
                           true
@@ -11862,8 +11848,8 @@
           [(Err diag) (Err diag)]))]
     [(Err diag) (Err diag)]))
 
-(define (ctfe-bare-literal? [expr : (& ast.AstExpr)] [env : CtfeEnv]) : bool
-  (match (ast.ast-expr-unspan-with-pools (& (ctfe-env-pools (& env))) expr)
+(define (ctfe-bare-literal? [expr : (& ast.AstExpr)] [env : (& env CtfeEnv)]) : bool
+  (match (ast.ast-expr-unspan-with-pools (& (ctfe-env-pools env)) expr)
     [(Literal _) true]
     [_ false]))
 
@@ -11964,6 +11950,15 @@
 ;; lexical `let` bindings above. The right-hand side has already been evaluated
 ;; to a CompilerCtfeValue, so this cannot materialize or mutate a runtime value.
 ;; `set!` and `replace!` store an integer in the binding's declared type.
+(define (ctfe-mutate-local-error [origin : (& ast.AstExpr)] [replace? : bool]) : ResultCtfe
+  (ctfe-eval-error
+    origin
+    (if replace?
+      (cdiag.compiler-diagnostic-typecheck-tagged
+        (Place)
+        "comptime replace! requires a mutable local let binding")
+      "comptime set! requires a local let binding")))
+
 (define (ctfe-eval-mutate-local
   [name-id : i64]
   [rhs-id : i64]
@@ -11978,14 +11973,7 @@
     [slot : i64 (ctfe-env-find-slot store env.head name-id)]
     (if (< slot 0)
       (match (compiler-ctfe-eval-id rhs-id (& env) fuel)
-        [(Ok _ _)
-          (ctfe-eval-error
-            origin
-            (if replace?
-              (cdiag.compiler-diagnostic-typecheck-tagged
-                (Place)
-                "comptime replace! requires a mutable local let binding")
-              "comptime set! requires a local let binding"))]
+        [(Ok _ _) (ctfe-mutate-local-error origin replace?)]
         [(Err diag) (Err diag)])
       (let
         [binding : CtfeEnvBinding (ctfe-env-arena-binding-at store slot)]
@@ -12027,33 +12015,19 @@
                     (if replace?
                       (ctfe-value-owned-copy (& current.value))
                       (Unit))]
-                  [kind : i64
-                    (if replace?
-                      (ctfe-int-binding-kind (& current.ty))
-                      0)]
+                  (when
+                    replace?
+                    (set!
+                      ctfe-int-result-kind
+                      (ctfe-int-binding-kind (& current.ty))))
                   (set! current.value value)
                   (ctfe-env-arena-write-index!
                     (&mut (__tl-box-place arena))
                     slot
                     current)
-                  (when replace? (set! ctfe-int-result-kind kind))
                   (Ok old rhs-fuel))
-                (ctfe-eval-error
-                  origin
-                  (if replace?
-                    (cdiag.compiler-diagnostic-typecheck-tagged
-                      (Place)
-                      "comptime replace! requires a mutable local let binding")
-                    "comptime set! requires a local let binding"))))]
+                (ctfe-mutate-local-error origin replace?)))]
           [(Err diag) (Err diag)])))))
-
-(define (ctfe-eval-set
-  [name-id : i64]
-  [rhs-id : i64]
-  [origin : (& ast.AstExpr)]
-  [env : CtfeEnv]
-  [fuel : i64]) : ResultCtfe
-  (ctfe-eval-mutate-local name-id rhs-id origin env fuel false))
 
 (define (ctfe-eval-replace
   [place-id : i64]
