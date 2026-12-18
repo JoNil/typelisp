@@ -26891,106 +26891,120 @@
               n))]
         [has-caller : (__tl_dyn-array bool) (__tl_make-array bool n)]
         [has-tail-indirect : (__tl_dyn-array bool) (__tl_make-array bool n)]
-        [out-deg : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+        [fn-cold : (__tl_dyn-array bool) (__tl_make-array bool n)]
         [last-seen : (__tl_dyn-array i64) (__tl_make-array i64 n)]
-        [total-edges : i64 0]
+        [edge-bucket : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+        [row : (__tl_dyn-array i64) (__tl_make-array i64 n)]
         (for [i (iterator.range 0 n)]
           (set! (array-ref last-seen i) -1)
           (match (& (array-ref functions.slots i))
-            [(Function fname _ _ _ _ _ _)
-              (backend_label_i64_map.insert-ref! (&mut name-to-idx) fname i)]))
-        ;; Pass 1: count deduplicated out-degrees and total edges (zero reallocs).
-        (for [u (iterator.range 0 n)]
-          (match (& (array-ref functions.slots u))
-            [(Function _ _ _ _ blocks _ _)
-              (match (& blocks)
-                [(Array bseq)
-                  (let
-                    [bcount : i64
-                      (compiler_ir_types.compiler-ir-block-seq-count bseq)]
-                    (for [bi (iterator.range 0 bcount)]
-                      (match (compiler_ir_types.compiler-ir-block-seq-borrow
-                        bseq
-                        bi)
-                        [(Block _ instrs)
-                          (for [ii (iterator.range 0 instrs.len)]
-                            (match (compiler_ir_types.compiler-ir-instr-seq-borrow
-                              instrs
-                              ii)
-                              [(or (Call _ callee _ _) (TailCall callee _ _))
-                                (let
-                                  [v : i64
-                                    (backend_label_i64_map.get-value-or
-                                      (& name-to-idx)
-                                      callee
-                                      -1)]
-                                  (when
-                                    (>= v 0)
-                                    (when
-                                      (!= v u)
-                                      (set! (array-ref has-caller v) true))
-                                    (when
-                                      (!= (array-ref last-seen v) u)
-                                      (set! (array-ref last-seen v) u)
-                                      (set!
-                                        (array-ref out-deg u)
-                                        (+ (array-ref out-deg u) 1))
-                                      (+= total-edges 1))))]
-                              [(TailCallIndirect _ _ _)
-                                (set! (array-ref has-tail-indirect u) true)]
-                              [_ unit]))])))])]))
+            [(Function fname _ _ _ _ _ cold?)
+              (backend_label_i64_map.insert-ref! (&mut name-to-idx) fname i)
+              (set! (array-ref fn-cold i) cold?)]))
         (let
           [csr-start : (__tl_dyn-array i64) (__tl_make-array i64 (+ n 1))]
-          [csr-cursor : (__tl_dyn-array i64) (__tl_make-array i64 n)]
-          [csr-to : (__tl_dyn-array i64) (__tl_make-array i64 total-edges)]
-          [acc : i64 0]
-          (for [i (iterator.range 0 n)]
-            (set! (array-ref last-seen i) -1)
-            (set! (array-ref csr-start i) acc)
-            (set! (array-ref csr-cursor i) acc)
-            (+= acc (array-ref out-deg i)))
-          (set! (array-ref csr-start n) acc)
-          ;; Pass 2: fill CSR adjacency directly in deterministic IR order.
+          [csr-cap : i64 (+ (* n 4) 16)]
+          [csr-to : (__tl_dyn-array i64) (__tl_make-array i64 csr-cap)]
+          [csr-len : i64 0]
+          ;; Single-pass CSR ordered [cold, warm-once, warm-hot] per row.
           (for [u (iterator.range 0 n)]
-            (when
-              (> (array-ref out-deg u) 0)
+            (set! (array-ref csr-start u) csr-len)
+            (let
+              [rlen : i64 0]
+              [mark : arena.ArenaMark (arena.mark)]
               (match (& (array-ref functions.slots u))
                 [(Function _ _ _ _ blocks _ _)
                   (match (& blocks)
                     [(Array bseq)
                       (let
-                        [bcount : i64
+                        [bc : i64
                           (compiler_ir_types.compiler-ir-block-seq-count bseq)]
-                        (for [bi (iterator.range 0 bcount)]
+                        [cl : (__tl_dyn-array i64)
+                          (if (and (>= bc 2) (not (array-ref fn-cold u)))
+                            (compiler-backend-cold-block-labels blocks)
+                            (__tl_make-array i64 0))]
+                        [clen : i64 (array-length (& cl))]
+                        [dp : (__tl_dyn-array i64)
+                          (if (>= bc 2)
+                            (compiler_regalloc.compiler-reg-function-loop-depths
+                              blocks)
+                            (__tl_make-array i64 0))]
+                        [dlen : i64 (array-length (& dp))]
+                        [ci : i64 0]
+                        (for [bi (iterator.range 0 bc)]
                           (match (compiler_ir_types.compiler-ir-block-seq-borrow
                             bseq
                             bi)
-                            [(Block _ instrs)
-                              (for [ii (iterator.range 0 instrs.len)]
-                                (match (compiler_ir_types.compiler-ir-instr-seq-borrow
-                                  instrs
-                                  ii)
-                                  [(or (Call _ callee _ _)
-                                       (TailCall callee _ _))
-                                    (let
-                                      [v : i64
-                                        (backend_label_i64_map.get-value-or
-                                          (& name-to-idx)
-                                          callee
-                                          -1)]
-                                      (when
-                                        (and
+                            [(Block lbl iseq)
+                              (when
+                                (and
+                                  (= bi 0)
+                                  (> clen 0)
+                                  (= (array-ref cl 0) lbl))
+                                (set! clen 0))
+                              (let
+                                [bc? : bool
+                                  (and (< ci clen) (= (array-ref cl ci) lbl))]
+                                [bl? : bool
+                                  (and (< bi dlen) (> (array-ref dp bi) 0))]
+                                (when bc? (+= ci 1))
+                                (for [ii (iterator.range 0 iseq.len)]
+                                  (match (compiler_ir_types.compiler-ir-instr-seq-borrow
+                                    iseq
+                                    ii)
+                                    [(or (Call _ callee _ _)
+                                         (TailCall callee _ _))
+                                      (let
+                                        [v : i64
+                                          (backend_label_i64_map.get-value-or
+                                            (& name-to-idx)
+                                            callee
+                                            -1)]
+                                        (when
                                           (>= v 0)
-                                          (!= (array-ref last-seen v) u))
-                                        (set! (array-ref last-seen v) u)
-                                        (let
-                                          [pos : i64 (array-ref csr-cursor u)]
-                                          (set! (array-ref csr-to pos) v)
-                                          (set!
-                                            (array-ref csr-cursor u)
-                                            (+ pos 1)))))]
-                                  [_ unit]))])))])])))
-          ;; Iterative Tarjan SCC in deterministic 0..n-1 root & IR edge order.
+                                          (when
+                                            (!= v u)
+                                            (set! (array-ref has-caller v) true))
+                                          (when
+                                            (!= (array-ref last-seen v) u)
+                                            (set! (array-ref last-seen v) u)
+                                            (set! (array-ref row rlen) v)
+                                            (+= rlen 1)
+                                            (set! (array-ref edge-bucket v) 0))
+                                          (+=
+                                            (array-ref edge-bucket v)
+                                            (cond
+                                              [(or (array-ref fn-cold v) bc?) 0]
+                                              [bl? 2]
+                                              [else 1]))))]
+                                    [(TailCallIndirect _ _ _)
+                                      (set!
+                                        (array-ref has-tail-indirect u)
+                                        true)]
+                                    [_ unit])))])))])])
+              (unsafe
+                (arena.rewind mark))
+              (when
+                (> (+ csr-len rlen) csr-cap)
+                (while (< csr-cap (+ csr-len rlen))
+                  (set! csr-cap (* csr-cap 2)))
+                (let
+                  [grown : (__tl_dyn-array i64) (__tl_make-array i64 csr-cap)]
+                  (for [k (iterator.range 0 csr-len)]
+                    (set! (array-ref grown k) (array-ref csr-to k)))
+                  (set! csr-to grown)))
+              (for [b (iterator.range 0 3)]
+                (for [k (iterator.range 0 rlen)]
+                  (let
+                    [v : i64 (array-ref row k)]
+                    (when
+                      (if (= b 2)
+                        (>= (array-ref edge-bucket v) 2)
+                        (= (array-ref edge-bucket v) b))
+                      (set! (array-ref csr-to csr-len) v)
+                      (+= csr-len 1)))))))
+          (set! (array-ref csr-start n) csr-len)
+          ;; Iterative Tarjan SCC in deterministic 0..n-1 root & bucketed order.
           (let
             [disc : (__tl_dyn-array i64) (__tl_make-array i64 n)]
             [low : (__tl_dyn-array i64) (__tl_make-array i64 n)]
