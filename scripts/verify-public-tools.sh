@@ -86,6 +86,7 @@ cli_transcripts_files() {
                 tests/cli/public-c352-dep-fnvalue-assumptions.cases \
                 tests/cli/public-c358-dep-arena-handle.cases \
                 tests/cli/public-c358-fnflow.cases \
+                tests/cli/public-c368-fnflow-pr2.cases \
                 tests/cli/public-package-opaque-provider.cases \
                 tests/cli/public-config-show.cases \
                 tests/cli/public-package-policy.cases \

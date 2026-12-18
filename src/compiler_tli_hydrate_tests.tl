@@ -531,6 +531,8 @@
         0
         (bit-or (shl 1 63) 1)
         (__tl_make-array 64 80)
+        (__tl_make-array i64 0)
+        0
         -1
         (__tl_make-array hydrate.TliHydratedGlobalWrite 0)
         (__tl_make-array hydrate.TliHydratedGlobalWrite 0)
@@ -689,6 +691,8 @@
           0
           0
           (__tl_make-array i64 0)
+          (__tl_make-array i64 0)
+          0
           -1
           -1
           -1
@@ -1502,6 +1506,8 @@
           tli.tli-fn-spmd-inlineable
           0
           (__tl_make-array i64 0)
+          (__tl_make-array i64 0)
+          0
           -1
           -1
           -1
@@ -1722,6 +1728,8 @@
           0
           0
           (__tl_make-array i64 0)
+          (__tl_make-array i64 0)
+          0
           -1
           -1
           -1
@@ -1968,6 +1976,8 @@
             0
             0
             (__tl_make-array i64 0)
+            (__tl_make-array i64 0)
+            0
             -1
             -1
             -1
@@ -2003,6 +2013,8 @@
             0
             0
             (__tl_make-array i64 0)
+            (__tl_make-array i64 0)
+            0
             -1
             -1
             -1
@@ -2706,6 +2718,8 @@
           tli.tli-fn-has-inline-ir
           0
           (__tl_make-array i64 0)
+          (__tl_make-array i64 0)
+          0
           -1
           -1
           -1

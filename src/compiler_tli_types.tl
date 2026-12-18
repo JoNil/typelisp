@@ -7,7 +7,7 @@
 (define tli-magic : i64
   0x00494c54)
 (define tli-schema-version : i64
-  14)
+  15)
 (define tli-header-size : i64
   144)
 
@@ -278,8 +278,21 @@
 ;; its own choice (#11653).
 (define tli-fn-stores-chosen-arena : i64
   262144)
+(define tli-fn-has-arena-forwards : i64
+  524288)
+(define tli-fn-arena-return-runs : i64
+  1048576)
 (define tli-fn-effect-flags-mask : i64
-  524287)
+  2097151)
+
+(define (tli-copy-i64s [xs : (& (__tl_dyn-array i64))]) : (__tl_dyn-array i64)
+  (let
+    [n (array-length (deref xs))]
+    [out (__tl_make-array i64 n)]
+    (for [i (iterator.range 0 n)]
+      (set! (array-ref out i) (array-ref (deref xs) i)))
+    out))
+
 (define tli-macro-uses-expr-type : i64
   16)
 (define tli-compact-body-has-ir : i64
@@ -322,6 +335,8 @@
   (effect-flags i64)
   (arena-arg-store-mask i64)
   (arena-arg-store-extra (__tl_dyn-array i64))
+  (arena-arg-forwards (__tl_dyn-array i64))
+  (arena-return-mask i64)
   ;; The module record's `arena-call-sets` row naming the arena-store call
   ;; buckets the function reaches, else -1.
   (arena-call-set i64)

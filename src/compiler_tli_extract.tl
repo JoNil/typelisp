@@ -1475,6 +1475,11 @@
         (set! cursor edge.next)))
     found))
 
+(define (tli-nz [xs : (& (__tl_dyn-array i64))] [i : i64] [b : i64]) : i64
+  (if (and (< i (array-length (deref xs))) (!= (array-ref (deref xs) i) 0))
+    b
+    0))
+
 (define (tli-extract-summary
   [facts : (& facts TliExtractEffects)]
   [index : i64]
@@ -1493,6 +1498,12 @@
   (let
     [mask : i64 0]
     [extra : indices.Vec (indices.new)]
+    [fw (tli.tli-copy-i64s (& (array-ref facts.fnflow.fwds index)))]
+    [rm (tc.tc-fnflow-ret (& facts.fnflow) index)]
+    [nv?
+      (match ret
+        [(Never) true]
+        [_ false])]
     (for [param (iterator.range 0 params)]
       (when
         (tc.tc-fnflow-argument? (& facts.fnflow) index param)
@@ -1515,30 +1526,16 @@
                 (= (array-ref facts.impure index) 0)
                 (= (array-ref facts.indirect index) 0)
                 (= (indices.len (& (array-ref facts.globals index))) 0)
-                (match ret
-                  [(Never) false]
-                  [_ true]))))
+                (not nv?))))
           4)
-        (tli-extract-flag
-          (match ret
-            [(Never) true]
-            [_ false])
-          8)
-        (tli-extract-flag (!= (array-ref facts.global-arena index) 0) 16)
-        (tli-extract-flag
-          (!= (array-ref facts.indirect index) 0)
-          tli.tli-fn-has-indirect-effects)
+        (tli-extract-flag nv? 8)
+        (tli-nz (& facts.global-arena) index 16)
+        (tli-nz (& facts.indirect) index tli.tli-fn-has-indirect-effects)
         (tli-extract-flag must-use 128)
         (tli-extract-flag cold? tli.tli-fn-cold)
-        (tli-extract-flag
-          (!= (array-ref facts.param-arena index) 0)
-          tli.tli-fn-stores-ambient-arena-arg)
-        (tli-extract-flag
-          (!= (array-ref facts.chosen-arena index) 0)
-          tli.tli-fn-stores-chosen-arena)
-        (tli-extract-flag
-          (!= (array-ref facts.arena-any index) 0)
-          tli.tli-fn-arena-calls-any)
+        (tli-nz (& facts.param-arena) index tli.tli-fn-stores-ambient-arena-arg)
+        (tli-nz (& facts.chosen-arena) index tli.tli-fn-stores-chosen-arena)
+        (tli-nz (& facts.arena-any) index tli.tli-fn-arena-calls-any)
         (tli-extract-flag
           (tli-extract-arena-callback? (& facts.arena-graph) index)
           tli.tli-fn-arena-callback)
@@ -1547,9 +1544,13 @@
           tli.tli-fn-spawn-callback)
         (tli-extract-flag
           (tli-extract-spawn-calls-any? (& (array-ref facts.spawn-calls index)))
-          tli.tli-fn-spawn-calls-any))
+          tli.tli-fn-spawn-calls-any)
+        (tli-extract-flag (> (array-length fw) 0) tli.tli-fn-has-arena-forwards)
+        (tli-extract-flag (!= rm 0) tli.tli-fn-arena-return-runs))
       mask
       (tli-extract-finish-vector i64 extra)
+      fw
+      rm
       call-set
       write-set
       spawn-write-set
@@ -1622,22 +1623,23 @@
       (+
         tli.tli-fn-arena-callback
         (tli-extract-flag spawn-callback? tli.tli-fn-spawn-callback)
-        (tli-extract-flag
-          (or (not known) (tli-extract-node-fact? facts.routed-indirect node))
+        (if known
+          (tli-nz
+            (& facts.routed-indirect)
+            node
+            tli.tli-fn-has-indirect-effects)
           tli.tli-fn-has-indirect-effects)
-        (tli-extract-flag (tli-extract-node-fact? facts.global-arena node) 16)
-        (tli-extract-flag
-          (tli-extract-node-fact? facts.chosen-arena node)
-          tli.tli-fn-stores-chosen-arena)
-        (tli-extract-flag
-          (tli-extract-node-fact? facts.param-arena node)
-          tli.tli-fn-stores-ambient-arena-arg)
-        (tli-extract-flag
-          (or (not known) (!= (array-ref facts.arena-any node) 0))
+        (tli-nz (& facts.global-arena) node 16)
+        (tli-nz (& facts.chosen-arena) node tli.tli-fn-stores-chosen-arena)
+        (tli-nz (& facts.param-arena) node tli.tli-fn-stores-ambient-arena-arg)
+        (if known
+          (tli-nz (& facts.arena-any) node tli.tli-fn-arena-calls-any)
           tli.tli-fn-arena-calls-any)
         (tli-extract-flag spawn-calls-any? tli.tli-fn-spawn-calls-any))
       0
       (__tl_make-array i64 0)
+      (__tl_make-array i64 0)
+      0
       (if known
         (tli-extract-fn-call-set! out ctx roots facts node)
         -1)
@@ -1663,12 +1665,6 @@
 
 ;; Whether arena-store summary `reach` marks `node`; a union node past its
 ;; end was never reached.
-(define (tli-extract-node-fact? [reach : (& (__tl_dyn-array i64))] [node : i64])
-  (:cold) : bool
-  (and
-    (< node (array-length (deref reach)))
-    (!= (array-ref (deref reach) node) 0)))
-
 ;; The callback row of the lambdas with parameters `params` and return `ret`,
 ;; once per arena-store bucket, return type and module. A consumer's spawn
 ;; check files a callback under its parameter and return types, as a source
@@ -1841,6 +1837,8 @@
       (match sig
         [(Func _ result-id) (ast.ty-node-get result-id)]
         [_ (ast.AstType.Unit)])]
+    [fw (tli.tli-copy-i64s (& (array-ref facts.fnflow.fwds index)))]
+    [rm (tc.tc-fnflow-ret (& facts.fnflow) index)]
     [all-flags : i64 12]
     [any-flags : i64
       (+
@@ -1851,7 +1849,9 @@
           tli.tli-fn-arena-callback)
         (tli-extract-flag
           (array-ref facts.spawn-callbacks index)
-          tli.tli-fn-spawn-callback))]
+          tli.tli-fn-spawn-callback)
+        (tli-extract-flag (> (array-length fw) 0) tli.tli-fn-has-arena-forwards)
+        (tli-extract-flag (!= rm 0) tli.tli-fn-arena-return-runs))]
     [mask : i64 0]
     [extra : indices.Vec (indices.new)]
     [writes-out : indices.Vec (indices.new)]
@@ -1892,16 +1892,7 @@
             (set! all-flags (bit-and all-flags row.effect-flags))
             (set!
               any-flags
-              (bit-or
-                any-flags
-                (bit-and
-                  row.effect-flags
-                  (bit-not
-                    (bit-or
-                      12
-                      (bit-or
-                        tli.tli-fn-arena-callback
-                        tli.tli-fn-spawn-callback))))))
+              (bit-or any-flags (bit-and row.effect-flags (bit-not 1736716))))
             (set! mask (bit-or mask row.arena-arg-store-mask))
             (let
               [buckets : indices.Vec (indices.new)]
@@ -1939,6 +1930,8 @@
       (bit-or any-flags all-flags)
       mask
       (tli-extract-finish-vector i64 extra)
+      fw
+      rm
       (if (or
         (!= (bit-and any-flags tli.tli-fn-arena-calls-any) 0)
         (= (indices.len (& reached)) 0))

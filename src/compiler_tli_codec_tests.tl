@@ -161,6 +161,8 @@
         440
         -9223372036854775807
         extra
+        (__tl_make-array i64 0)
+        0
         0
         0
         -1
@@ -278,6 +280,8 @@
           4
           3
           (__tl_make-array i64 0)
+          (__tl_make-array i64 0)
+          0
           -1
           -1
           -1
@@ -304,6 +308,8 @@
           16
           0
           (__tl_make-array i64 0)
+          (__tl_make-array i64 0)
+          0
           -1
           1
           -1
@@ -979,7 +985,7 @@
     (tli-test-invalid-bundle! (& bytes) (tli.TliDecodeError.UnknownTag))))
 
 (test
-  tli-v14-wire-tags-and-digests
+  tli-v15-wire-tags-and-digests
   (let
     [wire : (__tl_dyn-array u8) (tli-test-encode-plain (tli.TliType.I64))]
     [bundle : tli.TliBundle (tli-test-bundle false)]
@@ -989,7 +995,7 @@
         (codec.tli-collect-pool (& bundle))
         (__tl_make-array codec.TliCompactBodyMeta 0))]
     (test.assert-i64-eq (array-length wire) 427 "runtime-only exemplar length")
-    (test.assert-i64-eq (le.read-u32 (& wire) 4) 14 "wire schema")
+    (test.assert-i64-eq (le.read-u32 (& wire) 4) 15 "wire schema")
     (test.assert-i64-eq
       (tli-test-record (& wire))
       284
@@ -1002,7 +1008,7 @@
           [entry (& (array-ref directory.entries 0))]
           (test.assert-owned-string-eq
             (sha256.to-hex (& (sha256.Sha256Digest directory.content-sha256)))
-            "3ba149d2165aa26d3e91fbd2ebadedf628e0bec5101a2cdf7acde25d001423b6"
+            "ea2e069044354593706027dca7c262c8785b04d24245f5ed52698fe4875d5f2b"
             "independently computed content digest")
           (let
             [index : (Array u8 32) (make-array u8 32)]
@@ -1012,7 +1018,7 @@
                 (array-ref wire (+ tli.tli-index-digest-offset byte))))
             (test.assert-owned-string-eq
               (sha256.to-hex (& (sha256.Sha256Digest index)))
-              "62825488af6b679ce634e1075900473f6ebdc5a17120439954e4d50f538b5755"
+              "0801621b70a9c9040e74f96644fedc36b45bb5b21ace3d1c1b8762b5e0e2ffd7"
               "independently computed index digest"))
           (test.assert-owned-string-eq
             (sha256.to-hex (& (sha256.Sha256Digest entry.module-sha256)))
@@ -1272,6 +1278,8 @@
           (+ 1 (+ tli.tli-fn-has-inline-ir tli.tli-fn-spmd-inlineable))
           0
           (__tl_make-array i64 0)
+          (__tl_make-array i64 0)
+          0
           -1
           -1
           -1
@@ -1302,6 +1310,8 @@
           tli.tli-fn-has-inline-ir
           0
           (__tl_make-array i64 0)
+          (__tl_make-array i64 0)
+          0
           -1
           -1
           -1
@@ -1332,6 +1342,8 @@
           (+ 1 tli.tli-fn-spmd-inlineable)
           0
           (__tl_make-array i64 0)
+          (__tl_make-array i64 0)
+          0
           -1
           -1
           -1
@@ -1717,3 +1729,132 @@
     (tli-test-invalid-bundle!
       (& (codec.tli-encode-bundle (& bundle)))
       (tli.TliDecodeError.Flags))))
+
+(test
+  tli-v15-arena-forwards-and-return-mask-roundtrip-and-bounds
+  (let
+    [base : tli.TliBundle (tli-test-compact-bundle)]
+    [base-len (array-length (codec.tli-encode-bundle (& base)))]
+    [good : tli.TliBundle (tli-test-compact-bundle)]
+    [e0 : i64
+      (bit-or (shl (cast 0 : i64) 32) (bit-or (shl (cast 1 : i64) 16) 0))]
+    [e1 : i64
+      (bit-or (shl (cast 1 : i64) 32) (bit-or (shl (cast 0 : i64) 16) 2))]
+    [fw (__tl_make-array i64 2)]
+    (set! (array-ref fw 0) e0)
+    (set! (array-ref fw 1) e1)
+    (let
+      [row (&mut (array-ref (array-ref good.modules 0).functions 0))]
+      (set!
+        row.summary.effect-flags
+        (bit-or
+          row.summary.effect-flags
+          (bit-or tli.tli-fn-has-arena-forwards tli.tli-fn-arena-return-runs)))
+      (set! row.summary.arena-arg-forwards fw)
+      (set! row.summary.arena-return-mask 5))
+    (let
+      [bytes (codec.tli-encode-bundle (& good))]
+      [decoded (tli-test-round-trip (& bytes))]
+      [row (& (array-ref (array-ref decoded.modules 0).functions 0))]
+      (test.assert-i64-eq
+        (- (array-length bytes) base-len)
+        28
+        "4-byte count + 2x8-byte forwards + 8-byte return mask")
+      (test.assert-i64-eq
+        (array-length row.summary.arena-arg-forwards)
+        2
+        "fw len")
+      (test.assert-i64-eq
+        (array-ref row.summary.arena-arg-forwards 0)
+        e0
+        "fw 0")
+      (test.assert-i64-eq
+        (array-ref row.summary.arena-arg-forwards 1)
+        e1
+        "fw 1")
+      (test.assert-i64-eq row.summary.arena-return-mask 5 "ret mask")
+      ;; Schema v14 rejected cleanly.
+      (le.set-u32! (&mut bytes) 4 14)
+      (tli-test-invalid-bundle! (& bytes) (tli.TliDecodeError.SchemaVersion)))
+    ;; Empty forwards with flag set rejected.
+    (let
+      [b (tli-test-compact-bundle)]
+      (let
+        [r (&mut (array-ref (array-ref b.modules 0).functions 0))]
+        (set!
+          r.summary.effect-flags
+          (bit-or r.summary.effect-flags tli.tli-fn-has-arena-forwards)))
+      (tli-test-invalid-bundle!
+        (& (codec.tli-encode-bundle (& b)))
+        (tli.TliDecodeError.Flags)))
+    ;; Zero or negative (bit 63 set) return mask with flag set rejected.
+    (let
+      [b (tli-test-compact-bundle)]
+      [neg (tli-test-compact-bundle)]
+      (let
+        [r (&mut (array-ref (array-ref b.modules 0).functions 0))]
+        (set!
+          r.summary.effect-flags
+          (bit-or r.summary.effect-flags tli.tli-fn-arena-return-runs)))
+      (let
+        [r (&mut (array-ref (array-ref neg.modules 0).functions 0))]
+        (set!
+          r.summary.effect-flags
+          (bit-or r.summary.effect-flags tli.tli-fn-arena-return-runs))
+        (set! r.summary.arena-return-mask -1))
+      (tli-test-invalid-bundle!
+        (& (codec.tli-encode-bundle (& b)))
+        (tli.TliDecodeError.Flags))
+      (tli-test-invalid-bundle!
+        (& (codec.tli-encode-bundle (& neg)))
+        (tli.TliDecodeError.Flags)))
+    ;; src_param >= param_count, callee_param >= param_count, reserved bits,
+    ;; negative edge, duplicate/unsorted edges all rejected.
+    (let
+      [bad-edges (__tl_make-array i64 4)]
+      (set! (array-ref bad-edges 0) (shl (cast 2 : i64) 32))
+      (set! (array-ref bad-edges 1) (shl (cast 2 : i64) 16))
+      (set! (array-ref bad-edges 2) (shl (cast 1 : i64) 48))
+      (set! (array-ref bad-edges 3) (cast -1 : i64))
+      (for [k (iterator.range 0 4)]
+        (let
+          [b (tli-test-compact-bundle)]
+          [one (__tl_make-array i64 1)]
+          (set! (array-ref one 0) (array-ref bad-edges k))
+          (let
+            [r (&mut (array-ref (array-ref b.modules 0).functions 0))]
+            (set!
+              r.summary.effect-flags
+              (bit-or r.summary.effect-flags tli.tli-fn-has-arena-forwards))
+            (set! r.summary.arena-arg-forwards one))
+          (tli-test-invalid-bundle!
+            (& (codec.tli-encode-bundle (& b)))
+            (tli.TliDecodeError.UnknownTag)))))
+    ;; Duplicate / unordered edges rejected.
+    (let
+      [dup (tli-test-compact-bundle)]
+      [unord (tli-test-compact-bundle)]
+      [df (__tl_make-array i64 2)]
+      [uf (__tl_make-array i64 2)]
+      (set! (array-ref df 0) e0)
+      (set! (array-ref df 1) e0)
+      (set! (array-ref uf 0) e1)
+      (set! (array-ref uf 1) e0)
+      (let
+        [r (&mut (array-ref (array-ref dup.modules 0).functions 0))]
+        (set!
+          r.summary.effect-flags
+          (bit-or r.summary.effect-flags tli.tli-fn-has-arena-forwards))
+        (set! r.summary.arena-arg-forwards df))
+      (let
+        [r (&mut (array-ref (array-ref unord.modules 0).functions 0))]
+        (set!
+          r.summary.effect-flags
+          (bit-or r.summary.effect-flags tli.tli-fn-has-arena-forwards))
+        (set! r.summary.arena-arg-forwards uf))
+      (tli-test-invalid-bundle!
+        (& (codec.tli-encode-bundle (& dup)))
+        (tli.TliDecodeError.UnknownTag))
+      (tli-test-invalid-bundle!
+        (& (codec.tli-encode-bundle (& unord)))
+        (tli.TliDecodeError.UnknownTag)))))
