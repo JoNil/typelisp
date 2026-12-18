@@ -18642,19 +18642,31 @@
 (define (opt-global-cse-copy
   [instr : (& ir.CompilerIrInstr)]
   [dst : i64]
-  [earlier : ir.CompilerIrValue]) : OptMaybeInstr
+  [earlier : ir.CompilerIrValue]
+  [out : (&mut out ir.CompilerIrInstr)]) : bool
   (match instr
     ;; A Gep's type is its ELEMENT type (it scales the index); the result is
     ;; an address, typed as the allocator types it.
     [(Gep _ _ _ _)
-      (Some (Mov dst earlier (reg.compiler-reg-addr-of-result-type)))]
-    [(Cast _ _ _ ty) (Some (Mov dst earlier (ir-ty ty)))]
+      (set!
+        (deref out)
+        (Mov dst earlier (reg.compiler-reg-addr-of-result-type)))
+      true]
+    [(Cast _ _ _ ty)
+      (set! (deref out) (Mov dst earlier (ir-ty ty)))
+      true]
     [(or (Mov _ _ ty) (UnOp _ _ _ ty) (Splat _ _ _ ty) (Word _ _ _ ty))
-      (Some (Mov dst earlier ty))]
+      (set! (deref out) (Mov dst earlier ty))
+      true]
     [(BinOp _ op _ _ ty)
-      (Some (Mov dst earlier (ir.compiler-ir-binop-result-type op (ir-ty ty))))]
-    [(FloatMulAdd payload) (Some (Mov dst earlier (deref (& payload.ty))))]
-    [_ (No)]))
+      (set!
+        (deref out)
+        (Mov dst earlier (ir.compiler-ir-binop-result-type op (ir-ty ty))))
+      true]
+    [(FloatMulAdd payload)
+      (set! (deref out) (Mov dst earlier (deref (& payload.ty))))
+      true]
+    [_ false]))
 
 ;; The late And-branch rewrite clones shared pure compares into its source and
 ;; fresh `__bool_and` blocks so both the original branch and the new guard edge
@@ -19108,9 +19120,15 @@
                               (cast ent.calls : i64))
                             (set! found fdst))])))
                   (when (= found none) (continue))
-                  (match (opt-global-cse-copy instr dst (Var found))
-                    [(No) unit]
-                    [(Some rew)
+                  (let
+                    [rewritten : ir.CompilerIrInstr
+                      (ir.CompilerIrInstr.Mov 0 (Var 0) (I64))]
+                    (when
+                      (opt-global-cse-copy
+                        instr
+                        dst
+                        (Var found)
+                        (&mut rewritten))
                       (unless
                         changed?
                         (match (& blocks)
@@ -19139,12 +19157,12 @@
                                 (begin
                                   (set! cloned-bi bi)
                                   (opt-copy-instr-slots (& bi-instrs))))]
-                            (set! (array-ref slots at) rew)
+                            (set! (array-ref slots at) rewritten)
                             (set!
                               (array-ref out bi)
                               (ir.CompilerIrBlock.Block
                                 bl
-                                (ir.CompilerIrInstrSeq slots bi-instrs.len))))])]))])))
+                                (ir.CompilerIrInstrSeq slots bi-instrs.len))))]))))])))
         (let
           [n : i64 (array-length out)]
           (Result
@@ -27289,58 +27307,71 @@
   [args : (& ir.CompilerIrCallArgs)]) : OptLicmStoreState
   (if (opt-direct-call-noreturn? name)
     state
-    (let
-      [called
-        : OptLicmStoreState
-        ;; P18: the callee's own cell-write row, whatever the coarse verdict
-        ;; below decides. A callee proven to write no memory at all, or only
-        ;; element storage, contributes an empty row for the same reasons those
-        ;; tiers keep `global-write?` clear.
-        (opt-licm-store-state-add-obj-writes
-          (opt-licm-store-state-add-cell-writes
-            (opt-licm-store-state-mark-call state)
-            (opt-global-mod-ref-call-mask global-cells.mod-ref name))
-          ;; IAG-2: and the storage rows, which is the half a `(&mut g)`
-          ;; helper's in-place header write lands in.
-          (opt-global-mod-ref-call-mask global-cells.obj-mod-ref name))]
-      [summary : OptLicmStoreSummary
-        (opt-licm-store-summary-for-direct-call direct-call-clean name)]
-      ;; SRET-SITE: asked only where the per-callee verdict fell to
-      ;; `call-or-unknown?`, which is where a parameter write lands it.
-      [frame : OptLicmFrameCall
-        (if summary.call-or-unknown?
-          (opt-licm-call-frame-state
-            (compiler-opt-global-shared-view called)
-            provenance
-            global-cells
-            name
-            args)
-          (No))]
-      (match frame
-        [(Some with-frame-stores)
-          (if (opt-direct-call-global-clean? direct-call-clean name)
-            (opt-licm-store-state-add-summary-keeping-globals
-              with-frame-stores
-              (opt-licm-store-summary-element-only-call))
-            (opt-licm-store-state-add-summary
-              (opt-licm-store-state-mark-global-write with-frame-stores)
-              (opt-licm-store-summary-element-only-call)))]
-        [(No)
-          (if (opt-licm-direct-call-keeps-globals-clean?
-            direct-call-clean
-            global-cells
-            name)
-            (opt-licm-store-state-add-summary-keeping-globals
-              (if (opt-direct-call-memory-clean? direct-call-clean name)
-                (opt-licm-store-state-mark-mem-clean-call called)
-                called)
-              summary)
-            ;; Unproven: the flag is set here rather than left to the summary,
-            ;; because a memory-clean callee contributes the EMPTY summary and
-            ;; would otherwise sail through.
-            (opt-licm-store-state-add-summary
-              (opt-licm-store-state-mark-global-write called)
-              summary))]))))
+    (begin
+      ;; P18: the callee's own cell-write row, whatever the coarse verdict
+      ;; below decides. A callee proven to write no memory at all, or only
+      ;; element storage, contributes an empty row for the same reasons those
+      ;; tiers keep `global-write?` clear.
+      (set! state.any-call? true)
+      (set!
+        state.global-cell-writes
+        (bit-or
+          state.global-cell-writes
+          (opt-global-mod-ref-call-mask global-cells.mod-ref name)))
+      ;; IAG-2: and the storage rows, which is the half a `(&mut g)`
+      ;; helper's in-place header write lands in.
+      (set!
+        state.global-obj-writes
+        (bit-or
+          state.global-obj-writes
+          (opt-global-mod-ref-call-mask global-cells.obj-mod-ref name)))
+      (let
+        [summary : OptLicmStoreSummary
+          (opt-licm-store-summary-for-direct-call direct-call-clean name)]
+        ;; SRET-SITE: asked only where the per-callee verdict fell to
+        ;; `call-or-unknown?`, which is where a parameter write lands it.
+        [frame : OptLicmFrameCall
+          (if summary.call-or-unknown?
+            (opt-licm-call-frame-state
+              (compiler-opt-global-shared-view state)
+              provenance
+              global-cells
+              name
+              args)
+            (No))]
+        (match frame
+          [(Some with-frame-stores)
+            (set!
+              with-frame-stores.summary
+              (opt-licm-store-summary-merge
+                with-frame-stores.summary
+                (opt-licm-store-summary-element-only-call)))
+            (unless
+              (opt-direct-call-global-clean? direct-call-clean name)
+              (set! with-frame-stores.global-write? true))
+            with-frame-stores]
+          [(No)
+            (if (opt-licm-direct-call-keeps-globals-clean?
+              direct-call-clean
+              global-cells
+              name)
+              (begin
+                (when
+                  (opt-direct-call-memory-clean? direct-call-clean name)
+                  (set! state.mem-clean-call? true))
+                (set!
+                  state.summary
+                  (opt-licm-store-summary-merge state.summary summary))
+                state)
+              (begin
+                ;; Unproven: the flag is set here rather than left to the summary,
+                ;; because a memory-clean callee contributes the EMPTY summary and
+                ;; would otherwise sail through.
+                (set! state.global-write? true)
+                (set!
+                  state.summary
+                  (opt-licm-store-summary-merge state.summary summary))
+                state))])))))
 
 (define (opt-licm-store-summary-for-storeptr
   [ptrs : (& ptrs OptLicmPtrEnv)]
@@ -54258,7 +54289,8 @@
   [calls : i64]
   [instr : (&mut ir.CompilerIrInstr)]) : bool
   (let
-    [replacement : OptMaybeInstr (No)]
+    [rewritten : ir.CompilerIrInstr (ir.CompilerIrInstr.Mov 0 (Var 0) (I64))]
+    [rewritten? : bool false]
     (match (opt-global-key-for-instr (& (deref instr)))
       [(Some unplaced)
         (let
@@ -54287,9 +54319,13 @@
                           addrs
                           (OptCopyEntry.Copy dst earlier))]
                       [_
-                        (set!
-                          replacement
-                          (opt-global-cse-copy (& (deref instr)) dst earlier))])]
+                        (when
+                          (opt-global-cse-copy
+                            (& (deref instr))
+                            dst
+                            earlier
+                            (&mut rewritten))
+                          (set! rewritten? true))])]
                   [(No)
                     (opt-global-fact-table-add!
                       type-segment-bases
@@ -54297,11 +54333,11 @@
                       (& (OptGlobalFact.Expr key dst id 0)))]))]
             [(None) unit]))]
       [(No) unit])
-    (match replacement
-      [(Some copy)
-        (set! (deref instr) copy)
-        true]
-      [(No) false])))
+    (if rewritten?
+      (begin
+        (set! (deref instr) rewritten)
+        true)
+      false)))
 
 ;; --- global cell reads as load keys (the `gvn` stage) --------------------------
 ;;
