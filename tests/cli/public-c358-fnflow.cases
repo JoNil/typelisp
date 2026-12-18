@@ -1115,6 +1115,72 @@ end-file
 file r2-safe-slot-noop/main.tl
 (define (main) : i64 (L.run-slot (L.Slot L.noop1)) (keep1 1) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
 end-file
+file r1-unrelated-arena-chain/lib.tl
+(defstruct Slot (f (-> unit)))
+(defstruct Slot2 (g (-> i64 unit)))
+(define (noop) : unit unit)
+(define (noop1 [x : i64]) : unit unit)
+(define slot : Slot (Slot noop))
+(define slot2 : Slot2 (Slot2 noop1))
+(define (unrelated) : unit (with-arena z (slot2.g 1)))
+(define (inner) : unit (slot.f))
+(define (outer) : unit (inner))
+(define (fire) : unit (with-arena z (outer)))
+(define (make-setter) : (-> (-> unit) unit) (lambda ([f : (-> unit)]) : unit (set! slot.f f)))
+end-file
+file r1-unrelated-arena-chain/main.tl
+(define (main) : i64 (let [s (L.make-setter)] (s keep) (L.fire)) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file r1-helper-slot-arg/lib.tl
+(defstruct Slot (f (-> unit)))
+(define (noop) : unit unit)
+(define slot : Slot (Slot noop))
+(define (helper [f : (-> unit)]) : unit (f))
+(define (fire) : unit (with-arena z (helper slot.f)))
+(define (make-setter) : (-> (-> unit) unit) (lambda ([f : (-> unit)]) : unit (set! slot.f f)))
+end-file
+file r1-helper-slot-arg/main.tl
+(define (main) : i64 (let [s (L.make-setter)] (s keep) (L.fire)) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file r1-helper-multihop/lib.tl
+(defstruct Slot (f (-> unit)))
+(define (noop) : unit unit)
+(define slot : Slot (Slot noop))
+(define (helper [f : (-> unit)]) : unit (f))
+(define (helper2 [f : (-> unit)]) : unit (helper f))
+(define (fire) : unit (with-arena z (helper2 slot.f)))
+(define (make-setter) : (-> (-> unit) unit) (lambda ([f : (-> unit)]) : unit (set! slot.f f)))
+end-file
+file r1-helper-multihop/main.tl
+(define (main) : i64 (let [s (L.make-setter)] (s keep) (L.fire)) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file r1-helper-container/lib.tl
+(defstruct Slot (f (-> unit)))
+(define (noop) : unit unit)
+(define gslot : Slot (Slot noop))
+(define (helper-slot [s : Slot]) : unit (s.f))
+(define (fire) : unit (with-arena z (helper-slot gslot)))
+(define (make-setter) : (-> (-> unit) unit) (lambda ([f : (-> unit)]) : unit (set! gslot.f f)))
+end-file
+file r1-helper-container/main.tl
+(define (main) : i64 (let [s (L.make-setter)] (s keep) (L.fire)) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file r1-safe-helper-noop/lib.tl
+(define (noop) : unit unit)
+(define (helper [f : (-> unit)]) : unit (f))
+(define (fire) : unit (with-arena z (helper noop)))
+end-file
+file r1-safe-helper-noop/main.tl
+(define (main) : i64 (let [g : (-> unit) keep] (L.fire) (g)) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+file r1-dispatch-extern-wrap/lib.tl
+(defstruct Wrap (f (-> unit)))
+(define (run [w : Wrap]) : unit (with-arena z (w.f)))
+end-file
+file r1-dispatch-extern-wrap/main.tl
+(defdispatch run-any (scalar L.run) (avx2 L.run))
+(define (main) : i64 (run-any (L.Wrap keep)) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
 
 step direct
 sh sh "{{dir}}/mk.sh" "{{dir}}" direct
@@ -2557,3 +2623,82 @@ exit 3
 step r2-safe-slot-noop-one
 run run "{{dir}}/r2-safe-slot-noop/one.tl" --target {{host-target}}
 exit 3
+step r1-unrelated-arena-chain
+sh sh "{{dir}}/mk.sh" "{{dir}}" r1-unrelated-arena-chain
+run build --manifest-path "{{dir}}/r1-unrelated-arena-chain/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step r1-unrelated-arena-chain-src
+run build --manifest-path "{{dir}}/r1-unrelated-arena-chain/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step r1-unrelated-arena-chain-one
+run build "{{dir}}/r1-unrelated-arena-chain/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step r1-helper-slot-arg
+sh sh "{{dir}}/mk.sh" "{{dir}}" r1-helper-slot-arg
+run build --manifest-path "{{dir}}/r1-helper-slot-arg/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step r1-helper-slot-arg-src
+run build --manifest-path "{{dir}}/r1-helper-slot-arg/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step r1-helper-slot-arg-one
+run build "{{dir}}/r1-helper-slot-arg/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step r1-helper-multihop
+sh sh "{{dir}}/mk.sh" "{{dir}}" r1-helper-multihop
+run build --manifest-path "{{dir}}/r1-helper-multihop/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step r1-helper-multihop-src
+run build --manifest-path "{{dir}}/r1-helper-multihop/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step r1-helper-multihop-one
+run build "{{dir}}/r1-helper-multihop/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step r1-helper-container
+sh sh "{{dir}}/mk.sh" "{{dir}}" r1-helper-container
+run build --manifest-path "{{dir}}/r1-helper-container/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step r1-helper-container-src
+run build --manifest-path "{{dir}}/r1-helper-container/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step r1-helper-container-one
+run build "{{dir}}/r1-helper-container/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step r1-safe-helper-noop
+sh sh "{{dir}}/mk.sh" "{{dir}}" r1-safe-helper-noop
+run run --manifest-path "{{dir}}/r1-safe-helper-noop/app/typelisp.pkg" --target {{host-target}}
+exit 3
+step r1-safe-helper-noop-src
+run run --manifest-path "{{dir}}/r1-safe-helper-noop/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 3
+step r1-safe-helper-noop-one
+run run "{{dir}}/r1-safe-helper-noop/one.tl" --target {{host-target}}
+exit 3
+step r1-dispatch-extern-wrap
+sh sh "{{dir}}/mk.sh" "{{dir}}" r1-dispatch-extern-wrap
+run check --manifest-path "{{dir}}/r1-dispatch-extern-wrap/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step r1-dispatch-extern-wrap-build
+run build --manifest-path "{{dir}}/r1-dispatch-extern-wrap/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step r1-dispatch-extern-wrap-src
+run build --manifest-path "{{dir}}/r1-dispatch-extern-wrap/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step r1-dispatch-extern-wrap-one
+run build "{{dir}}/r1-dispatch-extern-wrap/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]

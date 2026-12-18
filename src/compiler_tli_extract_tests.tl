@@ -5,8 +5,11 @@
 (import tlci_core as tlci)
 (import compiler_typecheck_api as api)
 (import compiler_ast_types as ast)
+(import compiler_builtin_ids as cbi)
 (import compiler_diagnostic as diag)
 (import compiler_incremental_binary as binary)
+(import compiler_intern as ci)
+(import compiler_symbols as csym)
 (import compiler_typecheck_core as tc)
 (import sym_i64_env)
 (import stdlib.byte_buf)
@@ -1742,3 +1745,155 @@
       (& row)
       "foreign"
       (array unknown unknown unknown unknown))))
+
+(test
+  tli-fnflow-r1-regressions
+  ;; Finding 1: unrelated arena-external call must not stop pass-1 propagation
+  ;; of per-decl `f.ext`, so multi-hop helpers still export their assumed bucket.
+  (let
+    [f1 : tli.TliModuleRecord
+      (extract-fixture-module-flags
+        "(module fixture)
+(import stdlib.arena)
+(defstruct Slot (f (-> unit)))
+(defstruct Slot2 (g (-> i64 unit)))
+(define (noop) : unit unit)
+(define (noop1 [x : i64]) : unit unit)
+(define slot : Slot (Slot noop))
+(define slot2 : Slot2 (Slot2 noop1))
+(define (unrelated) : unit (with-arena z (slot2.g 1)))
+(define (inner) : unit (slot.f))
+(define (outer) : unit (inner))
+(define (fire) : unit (with-arena z (outer)))
+(define (make-setter) : (-> (-> unit) unit)
+  (lambda ([f : (-> unit)]) : unit (set! slot.f f)))
+"
+        0)]
+    (test.assert-true (>= f1.assumed-call-set 0) "f1 exports assumed set")
+    (test.assert-i64-eq
+      (array-length (array-ref f1.arena-call-sets f1.assumed-call-set))
+      2
+      "f1 exports both slot2.g and outer->inner->slot.f buckets"))
+  ;; Finding 2: direct, multi-hop, and container helpers called under an arena
+  ;; export assumed buckets for external args without widening `(helper noop)`.
+  (let
+    [f2 : tli.TliModuleRecord
+      (extract-fixture-module-flags
+        "(module fixture)
+(import stdlib.arena)
+(defstruct Slot (f (-> unit)))
+(define (noop) : unit unit)
+(define slot : Slot (Slot noop))
+(define (helper [f : (-> unit)]) : unit (f))
+(define (fire) : unit (with-arena z (helper slot.f)))
+(define (make-setter) : (-> (-> unit) unit)
+  (lambda ([f : (-> unit)]) : unit (set! slot.f f)))
+"
+        0)]
+    (test.assert-true
+      (>= f2.assumed-call-set 0)
+      "f2 exports helper slot.f bucket"))
+  (let
+    [f2-multi : tli.TliModuleRecord
+      (extract-fixture-module-flags
+        "(module fixture)
+(import stdlib.arena)
+(defstruct Slot (f (-> unit)))
+(define (noop) : unit unit)
+(define slot : Slot (Slot noop))
+(define (helper [f : (-> unit)]) : unit (f))
+(define (helper2 [f : (-> unit)]) : unit (helper f))
+(define (fire) : unit (with-arena z (helper2 slot.f)))
+(define (make-setter) : (-> (-> unit) unit)
+  (lambda ([f : (-> unit)]) : unit (set! slot.f f)))
+"
+        0)]
+    (test.assert-true
+      (>= f2-multi.assumed-call-set 0)
+      "f2 multi-hop helper exports slot.f bucket"))
+  (let
+    [f2-slot : tli.TliModuleRecord
+      (extract-fixture-module-flags
+        "(module fixture)
+(import stdlib.arena)
+(defstruct Slot (f (-> unit)))
+(define (noop) : unit unit)
+(define gslot : Slot (Slot noop))
+(define (helper-slot [s : Slot]) : unit (s.f))
+(define (fire) : unit (with-arena z (helper-slot gslot)))
+(define (make-setter) : (-> (-> unit) unit)
+  (lambda ([f : (-> unit)]) : unit (set! gslot.f f)))
+"
+        0)]
+    (test.assert-true
+      (>= f2-slot.assumed-call-set 0)
+      "f2 container helper-slot exports gslot bucket"))
+  (let
+    [f2-safe : tli.TliModuleRecord
+      (extract-fixture-module-flags
+        "(module fixture)
+(import stdlib.arena)
+(define (noop) : unit unit)
+(define (helper [f : (-> unit)]) : unit (f))
+(define (fire) : unit (with-arena z (helper noop)))
+"
+        0)]
+    (test.assert-i64-eq
+      f2-safe.assumed-call-set
+      -1
+      "f2 safe (with-arena z (helper noop)) does not widen assumed set"))
+  ;; Finding 3: tc-call-flow fast path must check symbols and generation.
+  (let
+    [_builtins : unit (cbi.compiler-builtin-initialize-for-parse!)]
+    [pools (ast.ast-node-pool-context-new-with-capacities 8 8)]
+    [js (tc.tc-job-state-new)]
+    [sn (ci.intern-source-name-session-capture-active-handle)]
+    [c1
+      (tc.tc-context-new-with-source-names-and-job-state
+        (ast.ast-program (ast.ast-decl-list-new))
+        (csym.compiler-symbols-empty)
+        (csym.compiler-registries-empty)
+        ""
+        cbi.compiler-builtin-id-fix-empty
+        pools
+        sn
+        js)]
+    [c2
+      (tc.tc-context-new-with-source-names-and-job-state
+        (ast.ast-program (ast.ast-decl-list-new))
+        (csym.compiler-symbols-empty)
+        (csym.compiler-registries-empty)
+        ""
+        cbi.compiler-builtin-id-fix-empty
+        pools
+        sn
+        js)]
+    [fl1 (tc.tc-call-flow c1)]
+    (set! c2.program-decls c1.program-decls)
+    (test.assert-true
+      (= c1.program-decls c2.program-decls)
+      "synthetic contexts share program-decls identity")
+    (unsafe
+      (set! (array-ref (deref fl1).fnflow-vals 0) 2))
+    (let
+      [fl2 (tc.tc-call-flow c2)]
+      (test.assert-i64-eq
+        (cast
+          (unsafe
+            (array-ref (deref fl2).fnflow-vals 0))
+          : i64)
+        0
+        "tc-call-flow invalidates on symbols mismatch")
+      (unsafe
+        (set! (array-ref (deref fl2).fnflow-vals 0) 2))
+      (api.compiler-typecheck-reset-load-session!)
+      (let
+        [fl3 (tc.tc-call-flow c2)]
+        (test.assert-i64-eq
+          (cast
+            (unsafe
+              (array-ref (deref fl3).fnflow-vals 0))
+            : i64)
+          0
+          "tc-call-flow invalidates on generation mismatch")))
+    (tc.tc-job-state-retire-owned-storage! js)))
