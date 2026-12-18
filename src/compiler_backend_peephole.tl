@@ -25082,6 +25082,7 @@
             10)]
         [first : i64 (compiler-backend-cold-line-first data pos nl)]
         [last : i64 (compiler-backend-cold-line-last data first nl)]
+        [ne : i64 (- last 1)]
         [line : i64 st.start.len]
         [kind : i64 0]
         [owner : i64 -1]
@@ -25095,11 +25096,16 @@
         (outline_i64s.push-ref! (&mut st.token) -1)
         (cond
           [(= b0 35) unit]
-          [(and (= first pos) (asm-byte-is? data (- last 1) 58))
+          [(and (= first pos) (asm-byte-is? data ne 58))
+            (when
+              (and complete? (asm-prefix? data first ne ".L_tl_tail_"))
+              (let
+                [n : i64
+                  (compiler-backend-outline-number data (+ first 11) ne 0)]
+                (when (> n st.tail-base) (set! st.tail-base n))))
             (when
               code
               (let
-                [ne : i64 (- last 1)]
                 [quoted : i64
                   (if (= b0 34)
                     (+ first 1)
@@ -25195,12 +25201,6 @@
                   (>= f 0)
                   (set! kind compiler-backend-outline-line-label)
                   (set! owner blk)
-                  (when
-                    (and complete? (asm-prefix? data first ne ".L_tl_tail_"))
-                    (let
-                      [n : i64
-                        (compiler-backend-outline-number data (+ first 11) ne 0)]
-                      (when (> n st.tail-base) (set! st.tail-base n))))
                   (when
                     (and
                       complete?

@@ -76,7 +76,7 @@ after ^_tl_entry_record:$
 next-line ^    pushq %
 match ^    [.]rva _tl_entry_record, [.]L_tl_seh_end_[0-9]+, [.]L_tl_xdata_[0-9]+$
 not-match ^    [.]rva {{entry}},
-in fn main
+in fn-globl main
 count = 2 ^    call {{entry}}$
 count = 2 ^    call _tl_entry_record$
 after ^    movl [$]2, %edx$
@@ -96,7 +96,7 @@ target windows-x86_64
 opt 2
 assemble
 not-contains __tl_arg_entry:
-in fn main
+in fn-globl main
 count = 4 ^    call _tl_arg_entry_record[$]typelisp$
 contains call *(%r10)
 
@@ -107,7 +107,7 @@ target windows-x86_64
 opt 2
 assemble
 not-contains __tl_arg_entry:
-in fn main
+in fn-globl main
 count = 2 ^    movq %(rbx|r1[2-5]), %rsi$
 count = 2 ^    movq %(rbx|r1[2-5]), %rdi$
 count = 2 ^    call _tl_preserve_last$
@@ -121,7 +121,7 @@ assemble
 not-contains __tl_arg_entry:
 after ^_tl_folded_twin_a:$
 next-line ^_tl_folded_twin_b:$
-in fn main
+in fn-globl main
 count = 4 ^    movq %(rbx|r1[2-5]), %r8$
 count = 2 ^    call _tl_folded_twin_a$
 count = 2 ^    call _tl_folded_twin_b$

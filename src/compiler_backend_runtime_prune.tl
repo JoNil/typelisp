@@ -1364,6 +1364,7 @@
   [start : i64]
   [length : i64]
   [coff : bool]
+  [section : i64]
   [units : (&mut i64_vec.Vec)]) : i64
   (let
     [first-end : i64 (line-end data start length)]
@@ -1464,6 +1465,7 @@
     (i64_vec.push-ref! units body)
     (i64_vec.push-ref! units footer)
     (i64_vec.push-ref! units end-of-unit)
+    (set! unwind (+ (* (+ unwind 1) 4) section))
     (i64_vec.push-ref! units (fold-mix hash unwind))
     (i64_vec.push-ref! units unwind)
     end-of-unit))
@@ -1473,56 +1475,66 @@
     [units : i64_vec.Vec (i64_vec.with-capacity 4096)]
     [pos : i64 0]
     [blank : bool true]
-    [text-section : bool false]
+    [section : i64 0]
     [pushed : i64 0]
     (while (< pos length)
       (let
         [end : i64 (line-end data pos length)]
         [next : i64
           (if (and
-            text-section
+            (> section 0)
             (= pushed 0)
             blank
             (has-prefix? data pos end ".globl _tl_"))
-            (fold-scan-unit! data pos length coff (&mut units))
+            (fold-scan-unit! data pos length coff section (&mut units))
             -1)]
         (if (>= next 0)
           (begin
             (set! blank false)
             (set! pos next))
-          (begin
-            ;; Only ordinary .text can share definitions across functions.
-            (let
-              [first : i64
-                (if (has-prefix? data pos end "    ")
-                  (+ pos 4)
-                  pos)]
-              (when
-                (has-prefix? data first end ".")
-                (cond
-                  [(has-prefix? data first end ".pushsection ") (+= pushed 1)]
-                  [(line-is? data first end ".popsection\n") (-= pushed 1)]
-                  [(or
-                      (line-is? data first end ".text\n")
-                      (line-is? data first end ".section .text\n"))
-                    (set! text-section (= pushed 0))]
-                  [(or
-                      (has-prefix? data first end ".section ")
-                      (line-is? data first end ".data\n")
-                      (line-is? data first end ".bss\n")
-                      (has-prefix? data first end ".subsection ")
-                      (line-is? data first end ".previous\n"))
-                    (set! text-section false)]
-                  [else unit])))
+          (let
+            [first : i64
+              (if (has-prefix? data pos end "    ")
+                (+ pos 4)
+                pos)]
+            [cold? : bool
+              (line-is? data first end ".section .text.cold,\"ax\",@progbits\n")]
+            (when
+              (has-prefix? data first end ".")
+              (cond
+                [(has-prefix? data first end ".pushsection ") (+= pushed 1)]
+                [(line-is? data first end ".popsection\n") (-= pushed 1)]
+                [(or
+                    (line-is? data first end ".text\n")
+                    (line-is? data first end ".section .text\n"))
+                  (set!
+                    section
+                    (if (= pushed 0)
+                      1
+                      0))]
+                [cold?
+                  (set!
+                    section
+                    (if (= pushed 0)
+                      2
+                      0))]
+                [(or
+                    (has-prefix? data first end ".section ")
+                    (line-is? data first end ".data\n")
+                    (line-is? data first end ".bss\n")
+                    (has-prefix? data first end ".subsection ")
+                    (line-is? data first end ".previous\n"))
+                  (set! section 0)]
+                [else unit]))
             (set!
               blank
               (or
+                cold?
                 (and blank (line-is? data pos end (& (function-entry-align))))
                 (line-is? data pos end "\n")
-                (line-is? data pos end "    .endm\n")
-                (line-is? data pos end "    .popsection\n")
-                (line-is? data pos end "    .text\n")
-                (line-is? data pos end ".text\n")
+                (line-is? data first end ".endm\n")
+                (line-is? data first end ".popsection\n")
+                (line-is? data first end ".text\n")
                 (has-prefix? data pos end "    .size _tl_")))
             (set! pos end)))))
     units))
@@ -1652,11 +1664,12 @@
   [data : (Ptr u8)]
   [start : i64]
   [footer : i64]
+  [seed : i64]
   [labels : (& labels label_map.Map)]
   [starts : (& starts i64_vec.Vec)]) : i64
   (unsafe
     (let
-      [h : i64 0]
+      [h : i64 seed]
       [pos : i64 start]
       [prev : u8 10]
       (while (< pos footer)
@@ -1729,7 +1742,6 @@
   [table : (MutPtr i64)]
   [u : i64]
   [out : (MutPtr u8)]
-  [write? : bool]
   [written : i64]) : i64
   (let
     [pos : i64 (fold-get table u fold-cursor)]
@@ -1745,7 +1757,7 @@
             result
             (emit-bytes!
               out
-              write?
+              true
               written
               (unsafe
                 (ptr-offset data pos))
@@ -1755,7 +1767,7 @@
     (fold-put! table u fold-cursor pos)
     result))
 
-;; Appends `prefix S middle [S] suffix` for unit `u` when writing.
+;; Appends `prefix S middle [S] suffix` for unit `u`.
 (define (fold-emit-name-line!
   [data : (Ptr u8)]
   [units : (& units i64_vec.Vec)]
@@ -1764,7 +1776,6 @@
   [middle : String]
   [twice : bool]
   [out : (MutPtr u8)]
-  [write? : bool]
   [written : i64]) : i64
   (let
     [name : (Ptr u8)
@@ -1772,12 +1783,11 @@
         (ptr-offset data (fold-field units u fold-name)))]
     [n : i64
       (- (fold-field units u fold-name-end) (fold-field units u fold-name))]
-    [w : i64
-      (emit-bytes! out write? (emit-text! out write? written prefix) name n)]
-    (set! w (emit-text! out write? w middle))
+    [w : i64 (emit-bytes! out true (emit-text! out true written prefix) name n)]
+    (set! w (emit-text! out true w middle))
     (when
       twice
-      (set! w (emit-text! out write? (emit-bytes! out write? w name n) "\n")))
+      (set! w (emit-text! out true (emit-bytes! out true w name n) "\n")))
     w))
 
 ;; Writes the folded text: a folded unit is left out (but for its COFF
@@ -1860,7 +1870,6 @@
                     "\n"
                     false
                     out
-                    true
                     written))
                 (when
                   (not coff)
@@ -1874,7 +1883,6 @@
                       ",@function\n"
                       false
                       out
-                      true
                       written)))
                 (fold-put!
                   table
@@ -1903,14 +1911,7 @@
                   (while (>= twin 0)
                     (set!
                       written
-                      (fold-emit-next-label!
-                        data
-                        units
-                        table
-                        twin
-                        out
-                        true
-                        written))
+                      (fold-emit-next-label! data units table twin out written))
                     (set! twin (fold-get table twin fold-next-twin)))
                   (set! pos end))))
             (set!
@@ -1938,7 +1939,6 @@
                     ", . - "
                     true
                     out
-                    true
                     written))
                 (set! twin (fold-get table twin fold-next-twin))))
             (set! copied end-of-unit)]
@@ -2020,11 +2020,13 @@
                 0)
               0))
           (let
+            [tag : i64 (fold-field (& units) index fold-unwind)]
             [hash : i64
               (fold-exact-hash
                 data
                 (fold-field (& units) index fold-body)
                 (fold-field (& units) index fold-footer)
+                tag
                 (& labels)
                 (& starts))]
             [kept : i64 (- (label_map.get-value-or (& exact) hash 0) 1)]
@@ -2040,9 +2042,7 @@
             (cond
               [(< kept 0) (label_map.insert-ref! (&mut exact) hash (+ index 1))]
               [(and
-                (=
-                  (fold-field (& units) kept fold-unwind)
-                  (fold-field (& units) index fold-unwind))
+                (= (fold-field (& units) kept fold-unwind) tag)
                 (fold-same-body?
                   data
                   (fold-field (& units) kept fold-body)
