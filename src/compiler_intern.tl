@@ -1085,43 +1085,50 @@
   [left : Expr]
   [middle : Expr]
   [right : Expr]) : i64
-  `(if (= ,fast-addr (cast 0 : u64))
-    -1
-    (let
-      [raw0 : i64 (intern-active-i64-ref ,fast-addr (+ ,fast-base 3))]
-      (if (and
-        (> raw0 0)
-        (= (intern-active-i64-ref ,fast-addr ,fast-base) ,left)
-        (= (intern-active-i64-ref ,fast-addr (+ ,fast-base 1)) ,middle)
-        (= (intern-active-i64-ref ,fast-addr (+ ,fast-base 2)) ,right))
-        raw0
-        (let
-          [raw1 : i64 (intern-active-i64-ref ,fast-addr (+ ,fast-base 7))]
-          (if (and
-            (> raw1 0)
-            (= (intern-active-i64-ref ,fast-addr (+ ,fast-base 4)) ,left)
-            (= (intern-active-i64-ref ,fast-addr (+ ,fast-base 5)) ,middle)
-            (= (intern-active-i64-ref ,fast-addr (+ ,fast-base 6)) ,right))
-            raw1
-            -1))))))
+  `(let
+    [addr : u64 ,fast-addr]
+    (if (= addr (cast 0 : u64))
+      -1
+      (let
+        [base : i64 ,fast-base]
+        [l : i64 ,left]
+        [m : i64 ,middle]
+        [r : i64 ,right]
+        [raw0 : i64 (intern-active-i64-ref addr (+ base 3))]
+        (if (and
+          (> raw0 0)
+          (= (intern-active-i64-ref addr base) l)
+          (= (intern-active-i64-ref addr (+ base 1)) m)
+          (= (intern-active-i64-ref addr (+ base 2)) r))
+          raw0
+          (let
+            [raw1 : i64 (intern-active-i64-ref addr (+ base 7))]
+            (if (and
+              (> raw1 0)
+              (= (intern-active-i64-ref addr (+ base 4)) l)
+              (= (intern-active-i64-ref addr (+ base 5)) m)
+              (= (intern-active-i64-ref addr (+ base 6)) r))
+              raw1
+              -1)))))))
 
 (defmacro (intern-active-triple-fast-cache-find-raw
   [left : Expr]
   [middle : Expr]
   [right : Expr]) : i64
   `(let
-    [l : i64 ,left]
-    [m : i64 ,middle]
-    [r : i64 ,right]
-    [fast-addr : u64
-      (unsafe
-        (deref (intern-active-core-ptr)).active-structural-triple-fast-cache-address)]
+    [fast-left : i64 ,left]
+    [fast-middle : i64 ,middle]
+    [fast-right : i64 ,right]
     (intern-active-triple-fast-cache-find-at
-      fast-addr
-      (intern-structural-triple-fast-cache-base l m r)
-      l
-      m
-      r)))
+      (unsafe
+        (deref (intern-active-core-ptr)).active-structural-triple-fast-cache-address)
+      (intern-structural-triple-fast-cache-base
+        fast-left
+        fast-middle
+        fast-right)
+      fast-left
+      fast-middle
+      fast-right)))
 
 (define (intern-composite-triple-id
   [left-id : i64]
