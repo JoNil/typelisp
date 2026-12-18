@@ -219,9 +219,19 @@
 (define mir-op-sys : i64
   59)
 
+;; `rep stosq`: fills %rcx qwords at (%rdi) with %rax; writes %rcx and %rdi.
+(define mir-op-rep-stosq : i64
+  60)
+
+;; Atomic memory-destination RMW at `width` (4 or 8) on `disp(src1,src2,scale)`
+;; with register operand `dst`; cc: 0 = xchg (implicit lock), 1 = lock add,
+;; 2 = lock xadd, 3 = lock cmpxchg (implicit %rax/%eax in/out).
+(define mir-op-atomic : i64
+  61)
+
 ;; One past the last opcode.
 (define mir-op-count : i64
-  60)
+  62)
 (define mir-alu-add : i64
   0)
 (define mir-alu-sub : i64
@@ -234,6 +244,8 @@
   4)
 (define mir-alu-adc : i64
   5)
+(define mir-alu-imul : i64
+  6)
 (define mir-shift-shl : i64
   0)
 (define mir-shift-shr : i64
@@ -912,7 +924,8 @@
     (= op mir-op-cmp-mr)
     (= op mir-op-load-xmm)
     (= op mir-op-store-xmm)
-    (= op mir-op-call-m)))
+    (= op mir-op-call-m)
+    (= op mir-op-atomic)))
 
 (define (mir-instr-disp [ins : MirInstr]) : i64
   (cond
@@ -972,12 +985,20 @@
           (= opcode mir-op-call-r)
           (= opcode mir-op-call-m)
           (= opcode mir-op-sys)
+          (= opcode mir-op-rep-stosq)
           (= opcode mir-op-jmp-sym)
           (= opcode mir-op-jmp)
           (= opcode mir-op-jcc)
           (= opcode mir-op-ret)
           (= opcode mir-op-ud2))
         -1]
+      [(= opcode mir-op-atomic)
+        (let
+          [cc : i64 (cast ins.cc : i64)]
+          (cond
+            [(or (= cc 0) (= cc 2)) (cast ins.dst : i64)]
+            [(= cc 3) abi.compiler-reg-id-rax]
+            [else -1]))]
       [(= opcode mir-op-leave) abi.compiler-reg-id-rbp]
       [else (cast ins.dst : i64)])))
 
@@ -1013,6 +1034,7 @@
                     [(= cc 1) 0x000f]
                     [(= cc 2) 0x0005]
                     [else 0x0fc7]))))]
+          [(= op mir-op-rep-stosq) (set! mask (bit-or mask 0x0082))]
           [else unit])))
     mask))
 
@@ -1173,8 +1195,8 @@
           (set! (deref ptr).fn-syms dst-syms)
           (set! (deref ptr).fn-units dst-units))))))
 
-;; Abort handler kinds (1 bounds, 2 div, 4 shift) whose rows MIR functions record;
-;; the legacy abort trailer defines their entry stubs.
+;; Abort handler kinds (1 bounds, 2 div, 4 shift, 8 panic) whose rows MIR
+;; functions record; the legacy abort trailer defines their entry stubs.
 (define (mir-data-sink-abort-kinds [address : i64]) : i64
   (if (= address 0)
     0
@@ -1842,6 +1864,15 @@
           (= cc mir-alu-adc)
           (!= width 8))
         (set! c.valid false)]
+      [(and
+          (or
+            (= opcode mir-op-alu-rr)
+            (= opcode mir-op-alu-ri)
+            (= opcode mir-op-alu-rm-sym)
+            (= opcode mir-op-alu-mr)
+            (= opcode mir-op-alu-mi))
+          (= cc mir-alu-imul))
+        (set! c.valid false)]
       [(= opcode mir-op-mov-rr)
         (mir-code-rr!
           c
@@ -1909,7 +1940,19 @@
       [(= opcode mir-op-lea-sym)
         (mir-code-mem! c 8 0 0x8d dst false -1 mir-no-reg 0 0)]
       [(= opcode mir-op-lea-idx)
-        (mir-code-mem! c 8 0 0x8d dst false src1 src2 scale imm)]
+        (mir-code-mem!
+          c
+          (if (= width 4)
+            4
+            8)
+          0
+          0x8d
+          dst
+          false
+          src1
+          src2
+          scale
+          imm)]
       [(= opcode mir-op-alu-rr)
         (mir-code-rr!
           c
@@ -1923,17 +1966,21 @@
       [(= opcode mir-op-alu-ri)
         (mir-code-group-imm-reg! c width (mir-alu-group cc) imm dst)]
       [(= opcode mir-op-alu-rm)
-        (mir-code-mem!
-          c
-          width
-          0
-          (+ (* (mir-alu-group cc) 8) (+ lane 2))
-          dst
-          byte
-          src1
-          src2
-          scale
-          imm)]
+        (if (= cc mir-alu-imul)
+          (if byte
+            (set! c.valid false)
+            (mir-code-mem! c width 1 0xaf dst false src1 src2 scale imm))
+          (mir-code-mem!
+            c
+            width
+            0
+            (+ (* (mir-alu-group cc) 8) (+ lane 2))
+            dst
+            byte
+            src1
+            src2
+            scale
+            imm))]
       [(= opcode mir-op-alu-rm-sym)
         (mir-code-mem!
           c
@@ -2012,6 +2059,25 @@
             (mir-code-byte! c 0x01)
             (mir-code-byte! c 0xd0)]
           [else (set! c.valid false)])]
+      [(= opcode mir-op-rep-stosq)
+        (mir-code-byte! c 0xf3)
+        (mir-code-byte! c 0x48)
+        (mir-code-byte! c 0xab)]
+      [(= opcode mir-op-atomic)
+        (if (and (or (= width 4) (= width 8)) (<= cc 3))
+          (cond
+            [(= cc 0)
+              (mir-code-mem! c width 0 0x87 dst false src1 src2 scale imm)]
+            [(= cc 1)
+              (mir-code-byte! c 0xf0)
+              (mir-code-mem! c width 0 0x01 dst false src1 src2 scale imm)]
+            [(= cc 2)
+              (mir-code-byte! c 0xf0)
+              (mir-code-mem! c width 1 0xc1 dst false src1 src2 scale imm)]
+            [else
+              (mir-code-byte! c 0xf0)
+              (mir-code-mem! c width 1 0xb1 dst false src1 src2 scale imm)])
+          (set! c.valid false))]
       [(= opcode mir-op-imul-rr)
         (if byte
           (set! c.valid false)

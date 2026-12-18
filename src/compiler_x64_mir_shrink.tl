@@ -629,6 +629,8 @@
         (= op mir_obj.mir-op-call-r)
         (= op mir_obj.mir-op-call-m)
         (= op mir_obj.mir-op-sys)
+        (= op mir_obj.mir-op-rep-stosq)
+        (= op mir_obj.mir-op-atomic)
         (= op mir_obj.mir-op-jmp-sym)
         (= op mir_obj.mir-op-ret)
         (= op mir_obj.mir-op-push-r)
