@@ -10,7 +10,6 @@
 (import compiler_diagnostic_tests)
 (import compiler_builtin_ids as cbi)
 (import compiler_intern as ci)
-(import compiler_owned_view as owned_view)
 (import stdlib.io)
 
 (define (compiler-parse-test-decl-origin-start-ok?
@@ -979,9 +978,6 @@
   (let
     [home : ci.InternCompatState (ci.intern-compat-state-capture-active)]
     [intern-state : ci.InternCompatState (ci.intern-compat-state-new)]
-    [parse-state : parser.CompilerParseState
-      (parser.compiler-parse-state-new-with-intern-state
-        (owned_view.compiler-owned-shared-view intern-state))]
     [pools : ast.AstNodePoolContext
       (ast.ast-node-pool-context-new-with-capacities 64 32)]
     [first-len : i64 0]
@@ -991,32 +987,36 @@
     ;; globals. Explicit lexing must capture that scalar advance, then publish
     ;; each file's new count so the next file cannot rewind the same owner.
     (ci.intern-compat-state-install! intern-state)
-    (cbi.compiler-builtin-reset!)
-    (cbi.compiler-builtin-initialize-for-parse!)
-    (set!
-      ok
-      (compiler-parse-state-source-ok?
-        "(define (first-owner-fn [first-owner-param : i64]) : i64 first-owner-param)"
-        parse-state
-        pools))
-    (set! first-len (ci.intern-compat-state-pool-len intern-state))
-    (set!
-      ok
-      (and
+    (let
+      [parse-state : parser.CompilerParseState
+        (parser.compiler-parse-state-new-with-intern-state
+          (ci.intern-compat-state-capture-active))]
+      (cbi.compiler-builtin-reset!)
+      (cbi.compiler-builtin-initialize-for-parse!)
+      (set!
         ok
-        (= first-len (ci.intern-pool-len))
         (compiler-parse-state-source-ok?
-          "(define (second-owner-fn [second-owner-param : i64]) : i64 (+ second-owner-param 1))"
+          "(define (first-owner-fn [first-owner-param : i64]) : i64 first-owner-param)"
           parse-state
-          pools)))
-    (set! second-len (ci.intern-compat-state-pool-len intern-state))
-    (set!
-      ok
-      (and ok (> second-len first-len) (= second-len (ci.intern-pool-len))))
-    (ci.intern-compat-state-install! home)
-    (cbi.compiler-builtin-reset!)
-    (cbi.compiler-builtin-initialize-for-parse!)
-    ok))
+          pools))
+      (set! first-len (ci.intern-compat-state-pool-len intern-state))
+      (set!
+        ok
+        (and
+          ok
+          (= first-len (ci.intern-pool-len))
+          (compiler-parse-state-source-ok?
+            "(define (second-owner-fn [second-owner-param : i64]) : i64 (+ second-owner-param 1))"
+            parse-state
+            pools)))
+      (set! second-len (ci.intern-compat-state-pool-len intern-state))
+      (set!
+        ok
+        (and ok (> second-len first-len) (= second-len (ci.intern-pool-len))))
+      (ci.intern-compat-state-install! home)
+      (cbi.compiler-builtin-reset!)
+      (cbi.compiler-builtin-initialize-for-parse!)
+      ok)))
 
 (define (compiler-parse-intern-owner-isolation-ok?) : bool
   (let
@@ -1033,69 +1033,71 @@
     (cbi.compiler-builtin-reset!)
     (cbi.compiler-builtin-initialize-for-parse!)
     (ci.intern-compat-state-capture-from-globals! (&mut state-a))
-    (ci.intern-compat-state-install! state-b)
-    (cbi.compiler-builtin-reset!)
-    (cbi.compiler-builtin-initialize-for-parse!)
-    (ci.intern-compat-state-capture-from-globals! (&mut state-b))
-    (ci.intern-compat-state-install! home)
-    (cbi.compiler-builtin-reset!)
-    (cbi.compiler-builtin-initialize-for-parse!)
     (let
-      [active-table-before : i64 (ci.intern-active-table-id)]
-      [active-generation-before : i64 (ci.intern-generation)]
-      [active-len-before : i64 (ci.intern-pool-len)]
       [parse-state-a : parser.CompilerParseState
         (parser.compiler-parse-state-new-with-intern-state
-          (owned_view.compiler-owned-shared-view state-a))]
-      [parse-state-b : parser.CompilerParseState
-        (parser.compiler-parse-state-new-with-intern-state
-          (owned_view.compiler-owned-shared-view state-b))]
-      [pools-a : ast.AstNodePoolContext
-        (ast.ast-node-pool-context-new-with-capacities 64 32)]
-      [pools-b : ast.AstNodePoolContext
-        (ast.ast-node-pool-context-new-with-capacities 64 32)]
-      (set!
-        message-a
-        (compiler-parse-state-diagnostic-message
-          "owner-a.tl"
-          "(defmacro (bad [T : type (:owner-a)]) : Module unit)"
-          parse-state-a
-          pools-a))
-      (set!
-        message-b
-        (compiler-parse-state-diagnostic-message
-          "owner-b.tl"
-          "(defmacro (bad [T : type (:owner-b)]) : Module unit)"
-          parse-state-b
-          pools-b))
-      (set!
-        ok
-        (and
-          (string.eq
+          (ci.intern-compat-state-capture-active))]
+      (ci.intern-compat-state-install! state-b)
+      (cbi.compiler-builtin-reset!)
+      (cbi.compiler-builtin-initialize-for-parse!)
+      (ci.intern-compat-state-capture-from-globals! (&mut state-b))
+      (let
+        [parse-state-b : parser.CompilerParseState
+          (parser.compiler-parse-state-new-with-intern-state
+            (ci.intern-compat-state-capture-active))]
+        (ci.intern-compat-state-install! home)
+        (cbi.compiler-builtin-reset!)
+        (cbi.compiler-builtin-initialize-for-parse!)
+        (let
+          [active-table-before : i64 (ci.intern-active-table-id)]
+          [active-generation-before : i64 (ci.intern-generation)]
+          [active-len-before : i64 (ci.intern-pool-len)]
+          [pools-a : ast.AstNodePoolContext
+            (ast.ast-node-pool-context-new-with-capacities 64 32)]
+          [pools-b : ast.AstNodePoolContext
+            (ast.ast-node-pool-context-new-with-capacities 64 32)]
+          (set!
             message-a
-            "parse: macro type operand T has unknown constraint form :owner-a")
-          (string.eq
+            (compiler-parse-state-diagnostic-message
+              "owner-a.tl"
+              "(defmacro (bad [T : type (:owner-a)]) : Module unit)"
+              parse-state-a
+              pools-a))
+          (set!
             message-b
-            "parse: macro type operand T has unknown constraint form :owner-b")
-          (compiler-parse-state-import-ok?
-            "(import owner-a.pkg.alpha)"
-            "owner-a.pkg.alpha"
-            "alpha"
-            state-a
-            parse-state-a
-            pools-a)
-          (compiler-parse-state-import-ok?
-            "(import owner-b.pkg.beta)"
-            "owner-b.pkg.beta"
-            "beta"
-            state-b
-            parse-state-b
-            pools-b)
-          (= (ci.intern-active-table-id) active-table-before)
-          (= (ci.intern-generation) active-generation-before)
-          (= (ci.intern-pool-len) active-len-before)
-          (string.eq (ci.intern-str active-decoy-id) "parser-active-decoy"))))
-    ok))
+            (compiler-parse-state-diagnostic-message
+              "owner-b.tl"
+              "(defmacro (bad [T : type (:owner-b)]) : Module unit)"
+              parse-state-b
+              pools-b))
+          (set!
+            ok
+            (and
+              (string.eq
+                message-a
+                "parse: macro type operand T has unknown constraint form :owner-a")
+              (string.eq
+                message-b
+                "parse: macro type operand T has unknown constraint form :owner-b")
+              (compiler-parse-state-import-ok?
+                "(import owner-a.pkg.alpha)"
+                "owner-a.pkg.alpha"
+                "alpha"
+                state-a
+                parse-state-a
+                pools-a)
+              (compiler-parse-state-import-ok?
+                "(import owner-b.pkg.beta)"
+                "owner-b.pkg.beta"
+                "beta"
+                state-b
+                parse-state-b
+                pools-b)
+              (= (ci.intern-active-table-id) active-table-before)
+              (= (ci.intern-generation) active-generation-before)
+              (= (ci.intern-pool-len) active-len-before)
+              (string.eq (ci.intern-str active-decoy-id) "parser-active-decoy")))
+          ok)))))
 
 (define (compiler-diagnostic-test-source-position-index
   [source : String]

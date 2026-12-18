@@ -278,8 +278,6 @@
 (define (in-session-context-ok?) : bool
   (builtins.compiler-builtin-initialize-for-parse!)
   (let
-    [previous : load.CompilerLoadSessionState
-      (load.compiler-load-active-session-state-shared-view)]
     [enclosing : load.CompilerLoadSessionState
       (load.compiler-load-session-state-new)]
     [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
@@ -335,14 +333,14 @@
         (= import-id builtins.compiler-builtin-id-fix-import)
         (=
           enclosing.shared-address
-          (load.compiler-load-active-session-state-shared-view).shared-address)
+          load.compiler-load-active-session-state.shared-address)
         (string.eq
           (intern.intern-id-str (intern.intern-id-from-renderable name-id))
           name)
         (match (ast.ast-node-pool-context-expr-get pools sentinel)
           [(Literal (Int 37 _)) true]
           [_ false])))
-    (load.compiler-load-session-state-use! previous)
+    (load.compiler-load-default-session-use!)
     ok))
 
 (define (self-test) : bool

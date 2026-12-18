@@ -8,7 +8,6 @@
 (import stdlib.io)
 (import stdlib.string)
 (import stdlib.str_cat_runtime as str_cat)
-(import compiler_owned_view as owned_view)
 (import tlci_core as tlci)
 (import stdlib.comptime)
 (import stdlib.test)
@@ -1050,19 +1049,26 @@
     [duplicates : (__tl_dyn-array tlci.TlciAuxSection)
       (__tl_make-array tlci.TlciAuxSection 2)]
     [first : (__tl_dyn-array u8) (tlci.tlci-string->bytes "first")]
+    [first-duplicate-a : (__tl_dyn-array u8) (tlci.tlci-string->bytes "first")]
+    [first-duplicate-b : (__tl_dyn-array u8) (tlci.tlci-string->bytes "first")]
     [unknown : (__tl_dyn-array u8) (tlci.tlci-string->bytes "unknown")]
+    [section-unknown : (__tl_dyn-array u8) (tlci.tlci-string->bytes "unknown")]
     (set!
       (array-ref sections 0)
       (tlci.TlciAuxSection tlci.tlci-aux-kind-package-identity 1 first))
-    (set!
-      (array-ref sections 1)
-      (tlci.TlciAuxSection 99 7 (owned_view.compiler-owned-shared-view unknown)))
+    (set! (array-ref sections 1) (tlci.TlciAuxSection 99 7 section-unknown))
     (set!
       (array-ref duplicates 0)
-      (owned_view.compiler-owned-array-element-shared-view sections 0))
+      (tlci.TlciAuxSection
+        tlci.tlci-aux-kind-package-identity
+        1
+        first-duplicate-a))
     (set!
       (array-ref duplicates 1)
-      (owned_view.compiler-owned-array-element-shared-view sections 0))
+      (tlci.TlciAuxSection
+        tlci.tlci-aux-kind-package-identity
+        1
+        first-duplicate-b))
     (and
       (match (tlci.tlci-aux-pack-rodata (& (tlci.tlci-empty-bytes)) duplicates)
         [(Err _) true]

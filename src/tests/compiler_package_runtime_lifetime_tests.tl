@@ -131,8 +131,8 @@
 (test
   package-runtime-success-error-success-restores-parent
   (let
-    [parent : load.CompilerLoadSessionState
-      (load.compiler-load-active-session-state-shared-view)]
+    [parent-address : u64
+      load.compiler-load-active-session-state.shared-address]
     [table-id : i64 (ci.intern-active-table-id)]
     [sentinel : i64 (ci.intern "runtime-parent-retained-name")]
     [first : String (runtime-owner-smoke "(define (main) : i64 (+ 40 2))")]
@@ -147,10 +147,8 @@
         (= table-id (ci.intern-active-table-id))
         (string.eq (ci.intern-str sentinel) "runtime-parent-retained-name")
         (=
-          parent.shared-address
-          (__tl-project-field
-            (load.compiler-load-active-session-state-shared-view)
-            shared-address)))
+          parent-address
+          load.compiler-load-active-session-state.shared-address))
       (io.panic "package runtime scope did not preserve serial ownership"))))
 
 (test

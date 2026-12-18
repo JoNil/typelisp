@@ -5,7 +5,6 @@
 (import compiler_diagnostic as cdiag)
 (import compiler_load)
 (import compiler_load_tests as load_tests)
-(import compiler_owned_view as owned_view)
 (import compiler_source_overlay as source_overlay)
 (import stdlib.fs)
 (import stdlib.str_cat_runtime as str_cat)
@@ -743,19 +742,22 @@
               second-overlay)
             (let
               [first-read : String
-                (compiler_load.compiler-load-session-state-read-source-text
-                  (owned_view.compiler-owned-shared-view first)
-                  (& b))]
+                (compiler_load.compiler-load-require-source-text
+                  (compiler_load.compiler-load-session-state-try-read-source-text
+                    (& first)
+                    (& b)))]
               [second-read : String
-                (compiler_load.compiler-load-session-state-read-source-text
-                  (owned_view.compiler-owned-shared-view second)
-                  (& b))]
+                (compiler_load.compiler-load-require-source-text
+                  (compiler_load.compiler-load-session-state-try-read-source-text
+                    (& second)
+                    (& b)))]
               [serial-read : String
                 (compiler_load.compiler-load-session-read-source-text (& b))]
               [first-again : String
-                (compiler_load.compiler-load-session-state-read-source-text
-                  (owned_view.compiler-owned-shared-view first)
-                  (& b))]
+                (compiler_load.compiler-load-require-source-text
+                  (compiler_load.compiler-load-session-state-try-read-source-text
+                    (& first)
+                    (& b)))]
               [first-ledger : source_overlay.CompilerSourceLedger
                 (compiler_load.compiler-load-session-state-source-provider-finish!
                   (&mut first))]

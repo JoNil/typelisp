@@ -838,8 +838,6 @@
     (cfg.compiler-cfg-empty))
     [(Ok (Program decls))
       (let
-        [previous-state : load.CompilerLoadSessionState
-          (load.compiler-load-active-session-state-shared-view)]
         [state-a : load.CompilerLoadSessionState
           (load.compiler-load-session-state-new)]
         [state-b : load.CompilerLoadSessionState
@@ -848,10 +846,7 @@
         [member : i64 cbi.compiler-builtin-id-fix-same]
         [pools : ast.AstNodePoolContext
           (ast.ast-node-pool-context-capture-active)]
-        [_select-b : unit
-          (let
-            [state (load.compiler-load-session-state-shared-view (& state-b))]
-            (load.compiler-load-session-state-use! state))]
+        [_select-b : unit (load.compiler-load-session-state-use! (& state-b))]
         [_begin-a : unit
           (load_tests.compiler-load-session-state-lazy-qualified-observer-begin-pair!
             (&mut state-a)
@@ -864,7 +859,7 @@
             cbi.compiler-builtin-id-fix-empty)]
         [demand : load.CompilerLoadLazyAliasDemand
           (load.compiler-load-session-state-lazy-import-preload-demand
-            (& (load.compiler-load-session-state-shared-view (& state-a)))
+            (& state-a)
             true
             (Some alias)
             (& (deref decls))
@@ -889,7 +884,7 @@
               (sym_i64_env.sym-i64-contains-id
                 observed-b.primary-members
                 member)))]
-        (load.compiler-load-session-state-use! previous-state)
+        (load.compiler-load-default-session-use!)
         ok)]
     [(Err _) false]))
 

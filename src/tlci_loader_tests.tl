@@ -785,7 +785,7 @@
 (cfg
   test
   (define (tlci-loader-test-rollback-case?
-    [bytes : (__tl_dyn-array u8)]
+    [bytes : (& bytes (__tl_dyn-array u8))]
     [host-table : tlci.TlciHostCallbackTable]
     [copy? : bool]
     [data-protect? : bool]
@@ -804,7 +804,7 @@
       [result : tlci_loader.ResultTlciLoadedImage
         (tlci_loader.tlci-loader-load-from-bytes-with-host
           (tlci-loader-test-owner-arena)
-          (& bytes)
+          bytes
           (& host-table))]
       [attempts : i64 pages.tlci-pages-test-release-attempts]
       [index-destroys : i64 tlci_loader.tlci-loader-test-index-arena-destroys]
@@ -829,7 +829,7 @@
       [(Ok bytes)
         (and
           (tlci-loader-test-rollback-case?
-            (owned_view.compiler-owned-shared-view bytes)
+            (& bytes)
             (tlci_core_tests.tlci-test-host-callback-table)
             true
             false
@@ -838,7 +838,7 @@
             false
             "tlci pages: injected copy failure")
           (tlci-loader-test-rollback-case?
-            (owned_view.compiler-owned-shared-view bytes)
+            (& bytes)
             (tlci_core_tests.tlci-test-host-callback-table)
             true
             false
@@ -847,7 +847,7 @@
             false
             "tlci pages: injected copy failure; cleanup/release: tlci pages: page release failed")
           (tlci-loader-test-rollback-case?
-            (owned_view.compiler-owned-shared-view bytes)
+            (& bytes)
             (tlci_core_tests.tlci-test-host-callback-table)
             false
             true
@@ -856,7 +856,7 @@
             false
             "tlci pages: data page protection failed; cleanup/release: tlci pages: page release failed")
           (tlci-loader-test-rollback-case?
-            (owned_view.compiler-owned-shared-view bytes)
+            (& bytes)
             (tlci_core_tests.tlci-test-host-callback-table)
             false
             false
@@ -865,7 +865,7 @@
             false
             "tlci pages: code page protection failed; cleanup/release: tlci pages: page release failed")
           (tlci-loader-test-rollback-case?
-            bytes
+            (& bytes)
             (tlci_core_tests.tlci-test-host-callback-table)
             false
             false

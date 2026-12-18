@@ -132,7 +132,7 @@
                 (array-ref session.intern-state-ready 0)
                 (=
                   session.shared-address
-                  (load.compiler-load-active-session-state-shared-view).shared-address))
+                  load.compiler-load-active-session-state.shared-address))
               (io.panic "discovery did not restore enclosing owners"))
             (discovery-test-reuse-storage!)
             (unless
