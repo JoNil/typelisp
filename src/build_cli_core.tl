@@ -8450,8 +8450,9 @@
             (&mut scope))]
         [tc-req : tc_api.TypecheckRequest
           (tc_api.TypecheckRequest
-            (compiler_load.compiler-load-serial-test-session-state)
-            (tc_core.tc-prefix-snapshot-cache-state-new)
+            (owned_view.compiler-owned-shared-view scope.state.load-session)
+            (owned_view.compiler-owned-shared-view
+              scope.state.typecheck-prefix-cache)
             scope.state.typecheck-state
             (ast.AstProgram.Program (box decls))
             owned-paths
@@ -8951,6 +8952,16 @@
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (defenum BuildPackageObservedEmit
+    ;; The observed path released the runtime scope before returning.
+    (ObservedReleased ResultBuildPackageEmit)
+    ;; The early exit kept the runtime scope live for its caller to release.
+    (ObservedLive
+      ResultBuildPackageEmit
+      compiler_driver_core.CompilerDriverPackageRuntimeScope)))
+
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (define (clone-result-build-package-emit
     [value : (& value ResultBuildPackageEmit)])
     (:cold) : ResultBuildPackageEmit
@@ -9196,7 +9207,7 @@
       [released : i64
         (unsafe
           (cast (ptr->int (__tl_array-data scope.released)) : i64))]
-      [result : ResultBuildPackageEmit
+      [outcome : BuildPackageObservedEmit
         (build-package-emit-one-observed
           scope
           request
@@ -9204,7 +9215,7 @@
           (&mut session))]
       ;; A check that ended before the gate delivers nothing. A failure path
       ;; that released the runtime scope released its job with it; the flag
-      ;; outlives the scope, as the caller's own release reads it.
+      ;; outlives the scope, as the release below reads it.
       (unless
         (unsafe
           (ptr-read (int->ptr (cast released : u64) : (Ptr bool))))
@@ -9214,7 +9225,17 @@
             (&mut session.collector)
             false)))
       (arena.destroy-safe! facts-arena)
-      result)))
+      (match outcome
+        [(ObservedReleased result) result]
+        [(ObservedLive result live-scope)
+          (unsafe
+            ;; unsafe: restores the enclosing load session before the scratch arena ends
+            (match (& result)
+              [(Preflight _ _)
+                (compiler_driver_core.compiler-driver-package-runtime-scope-release!
+                  live-scope)]
+              [_ (build-package-runtime-scope-release! live-scope)]))
+          result]))))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
@@ -9281,7 +9302,7 @@
     [request : (& BuildPackageEmitRequest)]
     [check-closure : bool]
     [session : (&mut BuildPackageLintSession)])
-    (:cold) : ResultBuildPackageEmit
+    (:cold) : BuildPackageObservedEmit
     (let
       [cfgs : sym_i64_env.SymI64Env
         (cfg_core.compiler-cfg-snapshot-to-env (& request.compile-cfgs))]
@@ -9304,8 +9325,7 @@
         (not is-lib))
         [(Err diag)
           (build_run_core.source-tool-report-package-diagnostic (deref diag))
-          (build-package-runtime-scope-release! scope)
-          (return (Finished 1))]
+          (return (ObservedLive (Finished 1) scope))]
         [(Ok) unit])
       (let
         [capture-inputs : bool (and is-lib (not request.interface-only))]
@@ -9357,8 +9377,7 @@
             (events.report-error
               (compiler_driver_core.compiler-driver-emit-or-render-source-diagnostic
                 (deref diag)))
-            (build-package-runtime-scope-release! scope)
-            (Finished 1)]
+            (ObservedLive (Finished 1) scope)]
           [(Ok decls paths _ seen)
             (events.compiler-cache-lookup!
               "prebuilt-stdlib"
@@ -9412,24 +9431,23 @@
                     false
                     (build-package-file-regular? (& request.tlci-path))
                     false)
-                  (build-package-runtime-scope-release! scope)
                   (return
-                    (Finished
-                      (build-package-announce-freshness
-                        (string.copy (& request.artifact-path))
-                        (if (build-package-file-regular? (& request.tlci-path))
-                          (string.copy (& request.tlci-path))
-                          "")
-                        false
-                        false
-                        request.announce)))]
+                    (ObservedLive
+                      (Finished
+                        (build-package-announce-freshness
+                          (string.copy (& request.artifact-path))
+                          (if (build-package-file-regular?
+                            (& request.tlci-path))
+                            (string.copy (& request.tlci-path))
+                            "")
+                          false
+                          false
+                          request.announce))
+                      scope))]
                 [(Stale) unit]))
             ;; A stale archive needs the lint the skipped scan would have
             ;; collected.
-            (when
-              session.pending
-              (build-package-runtime-scope-release! scope)
-              (return (Rescan)))
+            (when session.pending (return (ObservedLive (Rescan) scope)))
             (when
               check-closure
               (let
@@ -9461,8 +9479,7 @@
                             (deref
                               (load.compiler-load-source-read-diagnostic
                                 (& path)))))
-                        (build-package-runtime-scope-release! scope)
-                        (return (Finished 1))])
+                        (return (ObservedLive (Finished 1) scope))])
                     (unless
                       doctests
                       (match (doc_test.doc-test-discover-package-file (& path))
@@ -9473,13 +9490,11 @@
                               (deref
                                 (load.compiler-load-source-read-diagnostic
                                   (& path)))))
-                          (build-package-runtime-scope-release! scope)
-                          (return (Finished 1))]))))
+                          (return (ObservedLive (Finished 1) scope))]))))
                 (when
                   (or doctests (> (cli_svec.len (& inline-sources)) 0))
-                  (compiler_driver_core.compiler-driver-package-runtime-scope-release!
-                    scope)
-                  (return (Preflight inline-sources doctests)))))
+                  (return
+                    (ObservedLive (Preflight inline-sources doctests) scope)))))
             (let
               [owned-paths : ast.AstDeclPathList
                 (load.compiler-load-package-owned-paths-for-decls
@@ -9490,16 +9505,17 @@
                   (& decls)
                   (& paths))]
               (if is-lib
-                (Finished
-                  (build-package-emit-lib-tli!
-                    scope
-                    request
-                    session
-                    input-transcript
-                    decls
-                    paths
-                    owned-paths
-                    cfgs))
+                (ObservedReleased
+                  (Finished
+                    (build-package-emit-lib-tli!
+                      scope
+                      request
+                      session
+                      input-transcript
+                      decls
+                      paths
+                      owned-paths
+                      cfgs)))
                 (let
                   [_
                     (match (build-package-validate-fetched-extern-links
@@ -9508,8 +9524,7 @@
                       (& paths))
                       [(Err failure)
                         (build-package-print-failure failure)
-                        (build-package-runtime-scope-release! scope)
-                        (return (Finished 1))]
+                        (return (ObservedLive (Finished 1) scope))]
                       [(Ok _) unit])]
                   [metadata-link-inputs : build_run_core.SourceToolLinkInputs
                     (build_run_core.source-tool-link-inputs-from-decls
@@ -9527,43 +9542,44 @@
                         (be_state.clone-compiler-backend-target
                           (& request.target))
                         effective-link-inputs))]
-                  (Finished
-                    (build-package-finish-bin-artifacts
-                      request.resolved.values.debug
-                      (& request.invocation)
-                      (& request.tools)
-                      scope
-                      (& request.manifest-path)
-                      (& request.manifest-dir)
-                      (& request.manifest)
-                      (string.copy (& request.manifest.name))
-                      (load.clone-compiler-pkg-kind (& request.kind))
-                      (be_state.clone-compiler-backend-target
-                        (& request.target))
-                      request.resolved.values.opt-level
-                      (pkg_profile.clone-package-profile
-                        (& request.resolved.values.profile))
-                      (be_state.clone-compiler-backend-mode (& request.mode))
-                      (string.copy (& request.producer-identity))
-                      (string.copy (& request.entry-path))
-                      request.emit-entry
-                      crt-entry
-                      decls
-                      owned-paths
-                      (build-package-output-dir-profile
-                        (string.copy (& request.manifest-dir))
+                  (ObservedReleased
+                    (Finished
+                      (build-package-finish-bin-artifacts
+                        request.resolved.values.debug
+                        (& request.invocation)
+                        (& request.tools)
+                        scope
+                        (& request.manifest-path)
+                        (& request.manifest-dir)
+                        (& request.manifest)
                         (string.copy (& request.manifest.name))
+                        (load.clone-compiler-pkg-kind (& request.kind))
+                        (be_state.clone-compiler-backend-target
+                          (& request.target))
+                        request.resolved.values.opt-level
                         (pkg_profile.clone-package-profile
-                          (& request.resolved.values.profile)))
-                      (string.copy (& request.asm-path))
-                      (string.copy (& request.obj-path))
-                      (string.copy (& request.artifact-path))
-                      effective-link-inputs
-                      request.announce
-                      cfgs
-                      (& request.resolved.stdlib-bindings)
-                      session
-                      (& request.lint))))))])))))
+                          (& request.resolved.values.profile))
+                        (be_state.clone-compiler-backend-mode (& request.mode))
+                        (string.copy (& request.producer-identity))
+                        (string.copy (& request.entry-path))
+                        request.emit-entry
+                        crt-entry
+                        decls
+                        owned-paths
+                        (build-package-output-dir-profile
+                          (string.copy (& request.manifest-dir))
+                          (string.copy (& request.manifest.name))
+                          (pkg_profile.clone-package-profile
+                            (& request.resolved.values.profile)))
+                        (string.copy (& request.asm-path))
+                        (string.copy (& request.obj-path))
+                        (string.copy (& request.artifact-path))
+                        effective-link-inputs
+                        request.announce
+                        cfgs
+                        (& request.resolved.stdlib-bindings)
+                        session
+                        (& request.lint)))))))])))))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
