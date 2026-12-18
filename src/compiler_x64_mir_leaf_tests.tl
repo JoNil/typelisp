@@ -14804,3 +14804,202 @@ entry:
             (test.assert-true
               (>= (unit-fn-frame (& u) name) 0)
               "literal/const load-ptr routes through MIR")))))))
+
+;; Regression for R1 finding 1: when `ii-1` ends with an emergency restore of
+;; `e1` (`load e1, emerg-off(%rsp)`) and `ii` fails `t=0` (`b1=e1, b2=-1`) after
+;; emitting >=1 instruction into `e1` before succeeding on `t=1` (`b1=e1, b2=e2`),
+;; rollback must not resurrect the aborted instruction at `i0-1` or overwrite
+;; the saved original `e1`.
+(test
+  mir-s1e-emerg-retry-rollback-preserves-coalesced-restore
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "global @er_out : i64 = 0
+global @er_ptr : i64 = 0
+global @er_val : i64 = 19
+global @er_v0 : i64 = 101
+global @er_v1 : i64 = 102
+global @er_v2 : i64 = 103
+global @er_v3 : i64 = 104
+global @er_v4 : i64 = 105
+global @er_v5 : i64 = 106
+global @er_v6 : i64 = 107
+global @er_v7 : i64 = 108
+global @er_v8 : i64 = 109
+global @er_v9 : i64 = 110
+global @er_v10 : i64 = 111
+global @er_v11 : i64 = 112
+global @er_v12 : i64 = 113
+global @er_v13 : i64 = 114
+global @er_v14 : i64 = 115
+function @emerg_retry() -> i64 vars 52 cold {
+entry:
+  %0 = load &@er_v0 : i64
+  %1 = load &@er_v1 : i64
+  %2 = load &@er_v2 : i64
+  %3 = load &@er_v3 : i64
+  %4 = load &@er_v4 : i64
+  %5 = load &@er_v5 : i64
+  %6 = load &@er_v6 : i64
+  %7 = load &@er_v7 : i64
+  %8 = load &@er_v8 : i64
+  %9 = load &@er_v9 : i64
+  %10 = load &@er_v10 : i64
+  %11 = load &@er_v11 : i64
+  %12 = load &@er_v12 : i64
+  %13 = load &@er_v13 : i64
+  %14 = load &@er_v14 : i64
+  %15 = load &@er_ptr : i64
+  %16 = load &@er_val : i64
+  %17 = load &@er_ptr : i64
+  store_ptr %15, 5 : i64
+  store_ptr %17, %16 : i64
+  %18 = add %0, %1 : i64
+  %19 = add %18, %2 : i64
+  %20 = add %19, %3 : i64
+  %21 = add %20, %4 : i64
+  %22 = add %21, %5 : i64
+  %23 = add %22, %6 : i64
+  %24 = add %23, %7 : i64
+  %25 = add %24, %8 : i64
+  %26 = add %25, %9 : i64
+  %27 = add %26, %10 : i64
+  %28 = add %27, %11 : i64
+  %29 = add %28, %12 : i64
+  %30 = add %29, %13 : i64
+  %31 = add %30, %14 : i64
+  %32 = add %31, %0 : i64
+  %33 = add %32, %1 : i64
+  %34 = add %33, %2 : i64
+  %35 = add %34, %3 : i64
+  %36 = add %35, %4 : i64
+  %37 = add %36, %5 : i64
+  %38 = add %37, %6 : i64
+  %39 = add %38, %7 : i64
+  %40 = add %39, %8 : i64
+  %41 = add %40, %9 : i64
+  %42 = add %41, %10 : i64
+  %43 = add %42, %11 : i64
+  %44 = add %43, %12 : i64
+  %45 = add %44, %13 : i64
+  %46 = add %45, %14 : i64
+  %47 = load &@er_out : i64
+  %48 = add %46, %47 : i64
+  %49 = eq %48, 3259 : i64
+  branch %49, ok, bad
+ok:
+  return 42
+bad:
+  return 1
+}"]
+    [body
+      "entry:\n  store @er_ptr, &@er_out : i64\n  %0 = call emerg_retry() : i64\n  return %0"]
+    (for [target
+      (array
+        (be_state.CompilerBackendTarget.Linux)
+        (be_state.CompilerBackendTarget.Windows))]
+      (let
+        [u (ir-exec-unit (& text) target 2)]
+        [obj (unwrap-object (mir_obj.mir-object-unit-assemble (& u) false))]
+        (test.assert-true
+          (> (string.string-length (& obj.bytes)) 0)
+          "emerg_retry object assembles")
+        (test.assert-true
+          (>= (unit-fn-frame (& u) "emerg_retry") 0)
+          "emerg_retry routes through MIR")
+        ;; Structural check: between `ii-1` (`store_ptr %15, 5`) and `ii`
+        ;; (`store_ptr %17, %16`), both borrow the same `e1`, `e1`'s restore+save
+        ;; coalesced with zero resurrected re-save of `e1`, and `e2 != e1` was
+        ;; saved for `t=1`.
+        (for [fi (iterator.range 0 u.fn-units.len)]
+          (let
+            [fu (& (array-ref u.fn-units.slots fi))]
+            (when
+              (string.contains (& fu.symbol) "emerg_retry")
+              (let
+                [end (+ fu.instr-start fu.instr-len)]
+                [ii1-at : i64 -1]
+                [e1 : i64 -1]
+                (for [k (iterator.range fu.instr-start end)]
+                  (let
+                    [ins : mir_obj.MirInstr (array-ref u.fn-instrs.slots k)]
+                    (when
+                      (and
+                        (= (cast ins.op : i64) mir_obj.mir-op-store-i)
+                        (= ins.imm 5))
+                      (set! ii1-at k)
+                      (set! e1 (cast ins.src1 : i64))
+                      (break))))
+                (test.assert-true
+                  (and (>= ii1-at 0) (>= e1 0))
+                  "emerg_retry emits store_ptr %15, 5 via borrowed e1")
+                (let
+                  [ii2-at : i64 -1]
+                  [ii2-base : i64 -1]
+                  [resaved-e1 : i64 0]
+                  [saved-e2 : i64 0]
+                  (for [k (iterator.range (+ ii1-at 1) end)]
+                    (let
+                      [ins : mir_obj.MirInstr (array-ref u.fn-instrs.slots k)]
+                      (when
+                        (= (cast ins.op : i64) mir_obj.mir-op-store-r)
+                        (if (= (cast ins.src1 : i64) abi.compiler-reg-id-rsp)
+                          (if (= (cast ins.src2 : i64) e1)
+                            (+= resaved-e1 1)
+                            (+= saved-e2 1))
+                          (begin
+                            (set! ii2-at k)
+                            (set! ii2-base (cast ins.src1 : i64))
+                            (break))))))
+                  (test.assert-true
+                    (>= ii2-at 0)
+                    "emerg_retry emits store_ptr %17, %16 after ii-1")
+                  (test.assert-i64-eq
+                    ii2-base
+                    e1
+                    "ii borrows the same e1 as ii-1")
+                  (test.assert-i64-eq
+                    resaved-e1
+                    0
+                    "aborted t=0 must not resurrect i0-1 or re-save corrupted e1")
+                  (test.assert-true
+                    (>= saved-e2 1)
+                    "ii must fall through t=0 and save a second borrow e2 on t=1"))))))))
+    ;; Frameless `compact-block!` must not run `rename-dead-copies!` and leave
+    ;; an undropped `mov d, d` self-move (while framed `compact-block!` renames
+    ;; and drops it).
+    (let
+      [b (mir_obj.mir-fn-builder-new)]
+      [ends (mir_leaf.tail-ends-new)]
+      [self-movs : i64 0]
+      (mir_obj.mir-fn-builder-begin-block! (&mut b))
+      (push-ins! (&mut b) mir_obj.mir-op-mov-ri 8 1 255 255 42)
+      (push-ins! (&mut b) mir_obj.mir-op-mov-rr 8 2 1 255 0)
+      (push-ins! (&mut b) mir_obj.mir-op-mov-ri 8 1 255 255 99)
+      (push-ins! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0)
+      (mir_leaf.compact-block! (&mut b) 0 false (&mut ends))
+      (for [k (iterator.range 0 b.instrs.len)]
+        (let
+          [ins : mir_obj.MirInstr (array-ref b.instrs.slots k)]
+          (when
+            (and
+              (= (cast ins.op : i64) mir_obj.mir-op-mov-rr)
+              (= (cast ins.width : i64) 8)
+              (= (cast ins.dst : i64) (cast ins.src1 : i64)))
+            (+= self-movs 1))))
+      (test.assert-i64-eq
+        self-movs
+        0
+        "frameless compact-block! must not leave dead 64-bit mov d, d self-moves"))
+    (let
+      [mir-out (ir-build-run (& text) (& body) true)]
+      [txt-out (ir-build-run (& text) (& body) false)]
+      (test.assert-true
+        (string.eq (& mir-out) (& txt-out))
+        "emerg_retry MIR execution must match legacy (original e1 preserved)")
+      (when
+        (cfg linux true false)
+        (test.assert-true
+          (string.eq (& mir-out) "42|")
+          "emerg_retry must preserve all live GP registers and store 19")))))

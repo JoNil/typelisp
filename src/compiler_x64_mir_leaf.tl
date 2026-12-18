@@ -10072,7 +10072,7 @@
                 (reg-bit (cast h.src1 : i64))
                 (reg-bit (cast h.src2 : i64)))))
           (-= p 1)))))
-  (rename-dead-copies! b start)
+  (when framed? (rename-dead-copies! b start))
   (let
     [end : i64 b.instrs.len]
     [wp : i64 start]
@@ -12023,29 +12023,52 @@
             [_ false]))]
       [_ false])))
 
-;; If the last instruction in this block just restored `reg` from `off(%rsp)`,
-;; drop that restore and skip saving `reg` again (coalesces back-to-back
-;; emergency borrows into one save before the first and one restore after the last).
-(define (emerg-save-coalesce!
+;; After an emergency retry succeeds, drop any adjacent restore/save pairs at
+;; `i0` where `ii-1` just restored `reg` from `off(%rsp)` and `ii` immediately
+;; saved the same `reg` back to `off(%rsp)`. Never mutates below `i0` during
+;; speculative retries, so an aborted `t=0` cannot overwrite `b.instrs[i0-1]`.
+(define (emerg-coalesce-at!
   [b : (&mut mo.MirFnBuilder)]
   [blk-start : i64]
-  [reg : i64]
-  [off : i64]) : unit
-  (when
-    (> b.instrs.len blk-start)
-    (let
-      [last : mo.MirInstr (array-ref b.instrs.slots (- b.instrs.len 1))]
-      (when
-        (and
-          (= (cast last.op : i64) mo.mir-op-load)
-          (= (cast last.width : i64) 8)
-          (= (cast last.dst : i64) reg)
-          (= (cast last.src1 : i64) r-rsp)
-          (= (cast last.src2 : i64) no-reg)
-          (= last.imm off))
-        (-= b.instrs.len 1)
-        (return unit))))
-  (rsp-store-r! b reg off))
+  [i0 : i64]
+  [saves : i64]) : unit
+  (let
+    [drop : i64 0]
+    (while (and (< drop saves) (> (- i0 drop) blk-start))
+      (let
+        [prev : mo.MirInstr (array-ref b.instrs.slots (- i0 (+ drop 1)))]
+        [save : mo.MirInstr (array-ref b.instrs.slots (+ i0 drop))]
+        (if (and
+          (= (cast prev.op : i64) mo.mir-op-load)
+          (= (cast prev.width : i64) 8)
+          (= (cast prev.flags : i64) 0)
+          (= (cast prev.src1 : i64) r-rsp)
+          (= (cast prev.src2 : i64) no-reg)
+          (= (cast save.op : i64) mo.mir-op-store-r)
+          (= (cast save.width : i64) 8)
+          (= (cast save.src1 : i64) r-rsp)
+          (= (cast save.src2 : i64) (cast prev.dst : i64))
+          (= save.imm prev.imm))
+          (+= drop 1)
+          (break))))
+    (when
+      (> drop 0)
+      (let
+        [dst0 : i64 (- i0 drop)]
+        [src0 : i64 (+ i0 drop)]
+        [cnt : i64 (- b.instrs.len src0)]
+        (for [k (it.range 0 cnt)]
+          (set!
+            (array-ref b.instrs.slots (+ dst0 k))
+            (array-ref b.instrs.slots (+ src0 k))))
+        (-= b.instrs.len (* 2 drop))
+        (let
+          [lc : i64 (mo.mir-fn-builder-loc-cursor b dst0)]
+          (when
+            (< lc b.locs.len)
+            (let
+              [_end : i64 (mo.mir-fn-builder-remap-locs! b lc i0 dst0)]
+              (mo.mir-fn-builder-unique-locs! b lc))))))))
 
 (define (try-lower-emerg!
   [b : (&mut mo.MirFnBuilder)]
@@ -12118,14 +12141,9 @@
             (let
               [off1 : i64 ctx.emerg-off]
               [off2 : i64 (+ ctx.emerg-off (pick (>= b1 0) 8 0))]
-              (when
-                (>= b1 0)
-                (emerg-save-coalesce! b blk-start b1 off1)
-                (set! ctx.s1 b1))
-              (when
-                (>= b2 0)
-                (emerg-save-coalesce! b blk-start b2 off2)
-                (set! ctx.s2 b2))
+              [saves : i64 (+ (pick (>= b1 0) 1 0) (pick (>= b2 0) 1 0))]
+              (when (>= b1 0) (rsp-store-r! b b1 off1) (set! ctx.s1 b1))
+              (when (>= b2 0) (rsp-store-r! b b2 off2) (set! ctx.s2 b2))
               (set! ctx.no-fuse? (not pair?))
               (let
                 [nxt : i64
@@ -12149,6 +12167,7 @@
                   (or (= nxt (+ ii 1)) (and pair? (= nxt (+ ii 2))))
                   (when (>= b2 0) (rsp-load! b b2 off2))
                   (when (>= b1 0) (rsp-load! b b1 off1))
+                  (emerg-coalesce-at! b blk-start i0 saves)
                   (return nxt))))))
         -1))))
 
