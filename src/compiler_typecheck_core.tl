@@ -24001,33 +24001,6 @@
           (ownership.ownership-expansion-none))
         TcSelectedSink.Query))))
 
-;; Builds a call from named locals, `&`/`@` marking borrows.
-(defmacro (tc-selected-call [callee : Expr] [spec : Expr]) : Expr
-  (let
-    [name : String (comptime.expr-string-value callee)]
-    [text : String
-      (comptime.string-append " " (comptime.expr-string-value spec))]
-    [end : i64 (string.string-length text)]
-    [index : i64 end]
-    [args : comptime.ExprList (comptime.expr-list-empty)]
-    (while (> index 0)
-      (-= index 1)
-      (when
-        (= (cast (string.string-ref text index) : i64) 32)
-        (let
-          [start : i64 (+ index 1)]
-          [wlen : i64 (- end start)]
-          [head : i64 (cast (string.string-ref text start) : i64)]
-          [base : String (comptime.string-slice text (+ start 1) (- wlen 1))]
-          [arg : comptime.Expr
-            (cond
-              [(= head 38) (comptime.expr-borrow (comptime.expr-var base))]
-              [(= head 64) (comptime.expr-mut-borrow (comptime.expr-var base))]
-              [else (comptime.expr-var (comptime.string-slice text start wlen))])]
-          (set! args (comptime.expr-list-cons arg args))
-          (set! end index))))
-    (comptime.expr-call (comptime.expr-var name) args)))
-
 (define (tc-infer-selected-call-signature
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -24037,11 +24010,11 @@
   [target : ast.AstType]
   [direct? : bool]
   [constructor? : bool]
-  [_owner-kind : i64]
+  [owner-kind : i64]
   [args : (& args ast.AstExprList)]
   [syntax : typed.TypedSyntax]
   [expected : ast.AstMaybeType]
-  [_first : ast.AstMaybeType]
+  [first : ast.AstMaybeType]
   [source : ownership.OwnershipSource]
   [sink : (TcSelectedSink store lease intern bind)]) : (TcSelectedResult
     store
@@ -24118,19 +24091,19 @@
             (if (or region-function? c-pointer?)
               TcMaybeExternAbi.No
               (tc-selected-call-abi ctx key))]
-          [_open-start : i64
+          [open-start : i64
             (match (& abi)
               [(TcMaybeExternAbi.Some (CVarargsOpen))
                 (ast.ast-type-list-len (& params))]
               [_ -1])]
-          [_foreign? : bool
+          [foreign? : bool
             (or
               c-pointer?
               (match (& abi)
                 [(TcMaybeExternAbi.Some (ast.AstExternAbi.TypeLisp)) false]
                 [(TcMaybeExternAbi.Some _) true]
                 [_ false]))]
-          [_specialized? : bool false]
+          [specialized? : bool false]
           (when
             (and
               (not wrapped?)
@@ -24166,7 +24139,7 @@
                     (& types)
                     (ast.ty-node-list-intern (& params.slots) params.len)))
                 (set! ret (tc-type-subst-comptime (& types) ret))
-                (set! _specialized? true))))
+                (set! specialized? true))))
           (match abi
             [(TcMaybeExternAbi.Some tail)
               (when
@@ -24270,7 +24243,7 @@
                   (& params)
                   (deref (& ret))
                   (& lifetimes)))]
-            [_allow-region? : bool
+            [allow-region? : bool
               (and
                 (not direct?)
                 (not region-function?)
@@ -24287,7 +24260,7 @@
                         [(Some _) constructor?]
                         [(No) false]))
                     false)))]
-            [_spawn? : bool
+            [spawn? : bool
               (and
                 (not lifetime?)
                 (not constructor?)
@@ -24323,24 +24296,67 @@
                 (set! tc-call-temporary-borrow-typed false)
                 outer)]
             [semantic-error? : bool true]
-            [_normalized? : bool false]
-            [_evidence : TcCallEvidence TcCallEvidence.Empty]
-            [_signature-func : ast.AstExpr (tc-context-expr-get ctx func-id)]
-            [_retry-func : ast.AstExpr (tc-context-expr-get ctx func-id)]
-            [_check-expected : ast.AstMaybeType (deref (& expected))]
-            [_check-source : ownership.OwnershipSource
-              (tc-ownership-source-copy (& source))]
+            [normalized? : bool false]
+            [evidence : TcCallEvidence TcCallEvidence.Empty]
             [result : (TcSelectedResult store lease intern bind)
-              (tc-selected-call
-                "tc-check-selected-signature"
-                "ctx env _signature-func func-id key direct? constructor? _owner-kind args &params &ret &lifetimes scoped? shadow _allow-region? _spawn? _foreign? _specialized? _open-start &_first @_evidence @_normalized? @semantic-error? syntax _check-expected _check-source sink")]
+              (tc-check-selected-signature
+                ctx
+                env
+                (tc-context-expr-get ctx func-id)
+                func-id
+                key
+                direct?
+                constructor?
+                owner-kind
+                args
+                (& params)
+                (& ret)
+                (& lifetimes)
+                scoped?
+                shadow
+                allow-region?
+                spawn?
+                foreign?
+                specialized?
+                open-start
+                (& first)
+                (&mut evidence)
+                (&mut normalized?)
+                (&mut semantic-error?)
+                syntax
+                (deref (& expected))
+                (tc-ownership-source-copy (& source))
+                sink)]
             [result : (TcSelectedResult store lease intern bind)
               (match result
                 [(TcSelectedResult.Err message next)
                   (if (and scoped? semantic-error?)
-                    (tc-selected-call
-                      "tc-selected-signature-retry"
-                      "ctx env _retry-func func-id key direct? constructor? _owner-kind args &params &ret &lifetimes shadow _allow-region? _spawn? _foreign? _specialized? _open-start &_first @_evidence @_normalized? @semantic-error? syntax expected source next")
+                    (tc-selected-signature-retry
+                      ctx
+                      env
+                      func-id
+                      key
+                      direct?
+                      constructor?
+                      owner-kind
+                      args
+                      (& params)
+                      (& ret)
+                      (& lifetimes)
+                      shadow
+                      allow-region?
+                      spawn?
+                      foreign?
+                      specialized?
+                      open-start
+                      (& first)
+                      (&mut evidence)
+                      (&mut normalized?)
+                      (&mut semantic-error?)
+                      syntax
+                      expected
+                      source
+                      next)
                     (TcSelectedResult.Err message next))]
                 [_ result])]
             (match (tc-call-temporary-borrow-scope-exit
@@ -24360,43 +24376,65 @@
       [_ (TcSelectedResult.Err "typecheck: call target is not a function" sink)])))
 
 (define (tc-selected-signature-retry
-  [_ctx : TcContext]
-  [_env : TcTypeEnv]
-  [_func : ast.AstExpr]
-  [_func-id : i64]
-  [_key : i64]
-  [_direct? : bool]
-  [_constructor? : bool]
-  [_owner-kind : i64]
-  [_args : (& _args ast.AstExprList)]
-  [_declared-params : (& _declared-params ast.AstTypeList)]
-  [_declared-ret : (& _declared-ret ast.AstType)]
-  [_lifetimes : (& _lifetimes ast.AstLifetimeList)]
-  [_shadow : i64]
-  [_allow-region? : bool]
-  [_spawn? : bool]
-  [_foreign? : bool]
-  [_specialized? : bool]
-  [_open-start : i64]
-  [_first : (& _first ast.AstMaybeType)]
-  [_evidence : (&mut _evidence TcCallEvidence)]
-  [_normalized? : (&mut _normalized? bool)]
-  [_semantic-error? : (&mut _semantic-error? bool)]
-  [_syntax : typed.TypedSyntax]
-  [_expected : ast.AstMaybeType]
-  [_source : ownership.OwnershipSource]
-  [_next : (TcSelectedSink store lease intern bind)])
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [func-id : i64]
+  [key : i64]
+  [direct? : bool]
+  [constructor? : bool]
+  [owner-kind : i64]
+  [args : (& args ast.AstExprList)]
+  [declared-params : (& declared-params ast.AstTypeList)]
+  [declared-ret : (& declared-ret ast.AstType)]
+  [lifetimes : (& lifetimes ast.AstLifetimeList)]
+  [shadow : i64]
+  [allow-region? : bool]
+  [spawn? : bool]
+  [foreign? : bool]
+  [specialized? : bool]
+  [open-start : i64]
+  [first : (& first ast.AstMaybeType)]
+  [evidence : (&mut evidence TcCallEvidence)]
+  [normalized? : (&mut normalized? bool)]
+  [semantic-error? : (&mut semantic-error? bool)]
+  [syntax : typed.TypedSyntax]
+  [expected : ast.AstMaybeType]
+  [source : ownership.OwnershipSource]
+  [next : (TcSelectedSink store lease intern bind)])
   (:cold) : (TcSelectedResult store lease intern bind)
-  (let
-    [_retry-scoped? : bool false]
-    (tc-selected-unrepresented
-      (tc-semantic-unobserved
-        _ctx
-        (tc-selected-project
-          (tc-selected-call
-            "tc-check-selected-signature"
-            "_ctx _env _func _func-id _key _direct? _constructor? _owner-kind _args _declared-params _declared-ret _lifetimes _retry-scoped? _shadow _allow-region? _spawn? _foreign? _specialized? _open-start _first _evidence _normalized? _semantic-error? _syntax _expected _source TcSelectedSink.Query")))
-      _next)))
+  (tc-selected-unrepresented
+    (tc-semantic-unobserved
+      ctx
+      (tc-selected-project
+        (tc-check-selected-signature
+          ctx
+          env
+          (tc-context-expr-get ctx func-id)
+          func-id
+          key
+          direct?
+          constructor?
+          owner-kind
+          args
+          declared-params
+          declared-ret
+          lifetimes
+          false
+          shadow
+          allow-region?
+          spawn?
+          foreign?
+          specialized?
+          open-start
+          first
+          evidence
+          normalized?
+          semantic-error?
+          syntax
+          expected
+          source
+          TcSelectedSink.Query)))
+    next))
 
 (define (tc-selected-constructor-signature-ok?
   [ctx : TcContext]
@@ -24508,29 +24546,6 @@
       (try (tc-call-check-escape-rewound-args ctx env params))
       (Ok (tc-remap-escape-rewound-type env result)))))
 
-(define (tc-check-selected-spawn
-  [ctx : TcContext]
-  [env : TcTypeEnv]
-  [func-id : i64]
-  [args : (& args ast.AstExprList)]
-  [params : ast.AstTypeList]
-  [ret : ast.AstType])
-  (:cold) : TcMaybeString
-  (match (tc-check-thread-safe-spawn-call
-    ctx
-    env
-    (tc-context-expr-get ctx func-id)
-    (ast.clone-ast-expr-list args)
-    params
-    ret)
-    [(ResultTcNameIdList.Err message)
-      (if (string.contains
-        (& message)
-        "scoped-region and lifetime-parameterized values cannot cross thread boundaries")
-        (TcMaybeString.Some message)
-        (TcMaybeString.No))]
-    [_ (TcMaybeString.No)]))
-
 (define (tc-lifetime-holding-ctor-error
   [ctx : TcContext]
   [declared-ret : (& declared-ret ast.AstType)])
@@ -24619,15 +24634,20 @@
     [ret : ast.AstType (tc-lifetime-subst-type subst (deref declared-ret))]
     (when
       spawn?
-      (match (tc-check-selected-spawn
-        ctx
-        env
-        func-id
-        args
-        (tc-global-shared-view params)
-        (deref (& ret)))
-        [(TcMaybeString.Some message)
-          (return (TcSelectedResult.Err message sink))]
+      (match (let
+        [func : ast.AstExpr (tc-context-expr-get ctx func-id)]
+        [args : ast.AstExprList (ast.clone-ast-expr-list args)]
+        [params : ast.AstTypeList (tc-global-shared-view params)]
+        [ret : ast.AstType (deref (& ret))]
+        (match (tc-check-thread-safe-spawn-call ctx env func args params ret)
+          [(ResultTcNameIdList.Err message)
+            (if (string.contains
+              (& message)
+              "scoped-region and lifetime-parameterized values cannot cross thread boundaries")
+              (ResultTcUnit.Err message)
+              ResultTcUnit.Ok)]
+          [_ ResultTcUnit.Ok]))
+        [(Err message) (return (TcSelectedResult.Err message sink))]
         [_ unit]))
     (unless
       (deref normalized?)
@@ -33867,8 +33887,7 @@
       (ci.intern-str name)
       (tc-global-storage-lifetime-name-prefix))))
 
-(define (tc-binder-lifetime-display-name [text : String])
-  (:cold) : String
+(define (tc-binder-lifetime-display-name [text : String]) : String
   (if (and
     (> (string.string-length text) 0)
     (= (cast (string.string-ref text 0) : i64) 10))
@@ -51218,8 +51237,7 @@
 (define (tc-source-alias-display-key
   [ctx : TcContext]
   [_name : String]
-  [name-id : i64])
-  (:cold) : TcMaybeString
+  [name-id : i64]) : TcMaybeString
   (match (tc-dotted-lookup-source ctx name-id)
     [(TcDottedLookupSource.Source source module)
       (tc-source-alias-display-source-key
@@ -51231,8 +51249,7 @@
 (define (tc-source-alias-display-source-key
   [ctx : TcContext]
   [name : String]
-  [name-id : i64])
-  (:cold) : TcMaybeString
+  [name-id : i64]) : TcMaybeString
   (let
     [n : i64 (string.string-length name)]
     [first-dot : i64
@@ -71128,8 +71145,7 @@
   [func : ast.AstExpr]
   [args : ast.AstExprList]
   [params : ast.AstTypeList]
-  [abi : ast.AstExternAbi])
-  (:cold) : ResultTcTypeList
+  [abi : ast.AstExternAbi]) : ResultTcTypeList
   (let
     [tail-args : ast.AstExprList
       (try
@@ -73229,8 +73245,7 @@
 (define (tc-decl-comptime-type-args
   [ctx : TcContext]
   [decl : (& ast.AstDecl)]
-  [args : (& args ast.AstExprList)])
-  (:cold) : TcComptimeTypeArgs
+  [args : (& args ast.AstExprList)]) : TcComptimeTypeArgs
   (match decl
     [(DefFn _ _ params _ _ _) (tc-param-comptime-type-args ctx params args)]
     [(Unsafe inner-box) (tc-decl-comptime-type-args ctx inner-box args)]
@@ -73239,8 +73254,7 @@
 (define (tc-param-comptime-type-args
   [ctx : TcContext]
   [params : (& params ast.AstParamList)]
-  [args : (& args ast.AstExprList)])
-  (:cold) : TcComptimeTypeArgs
+  [args : (& args ast.AstExprList)]) : TcComptimeTypeArgs
   (let
     [count : i64 (ast.ast-param-list-len params)]
     [names : (__tl_dyn-array i64) (__tl_make-array i64 count)]
@@ -73267,8 +73281,7 @@
 
 (define (tc-type-subst-comptime
   [subst : (& subst TcComptimeTypeArgs)]
-  [ty : ast.AstType])
-  (:cold) : ast.AstType
+  [ty : ast.AstType]) : ast.AstType
   (match (& ty)
     [(Func params ret)
       (ast.ast-ty-func
@@ -73292,8 +73305,7 @@
 
 (define (tc-type-list-subst-comptime-ref
   [subst : (& subst TcComptimeTypeArgs)]
-  [types : i64])
-  (:cold) : ast.AstTypeList
+  [types : i64]) : ast.AstTypeList
   (let
     [len : i64 (ast.ty-node-list-len types)]
     [out : ast.AstTypeList (ast.ast-type-list-with-capacity len)]
@@ -89253,8 +89265,7 @@
   [env : TcTypeEnv]
   [arg : (& ast.AstExpr)]
   [want : ast.AstType]
-  [failed : ResultTcType])
-  (:cold) : ResultTcType
+  [failed : ResultTcType]) : ResultTcType
   (if (tc-call-temporary-borrow-arg? ctx env arg)
     (let
       [ty (try (tc-call-temporary-borrow-type ctx env arg want))]
