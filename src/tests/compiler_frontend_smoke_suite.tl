@@ -29,7 +29,7 @@
     a
     (& b)
     (& (Literal (Unit)))
-    (compiler_ctfe.ctfe-env-shared-view env)
+    (deref env)
     (compiler_ctfe.ctfe-fuel-limit))
     [(Ok value _)
       (match value

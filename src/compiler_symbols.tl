@@ -107,9 +107,6 @@
     (unsafe
       (ptr-read (int->ptr address : (Ptr CompilerSymbols))))))
 
-(defmacro (compiler-symbols-reference-shared-view [symbols : Expr]) : Expr
-  `(owned_view.compiler-owned-reference-shared-view ,symbols))
-
 (defenum ResultCompilerSymbols
   (:must-use)
   (Ok CompilerSymbols)
@@ -166,21 +163,6 @@
     (match lease.registries
       [(CompilerRegistries _ fields _)
         (compiler-symbol-map-revision-current? fields (& lease.field-revision))])))
-
-(defstruct CompilerRegistriesRef
-  (:lifetimes registries)
-  (value (& registries CompilerRegistries)))
-
-(define (compiler-registries-shared-view
-  [registries : (& registries CompilerRegistries)]) : CompilerRegistries
-  (let
-    [cell : (CompilerRegistriesRef registries)
-      (CompilerRegistriesRef registries)]
-    [address : u64
-      (unsafe
-        (ptr-read (ptr-cast (ptr-addr-of cell) : (Ptr u64))))]
-    (unsafe
-      (ptr-read (int->ptr address : (Ptr CompilerRegistries))))))
 
 (defenum ResultCompilerRegistries
   (:must-use)
@@ -832,13 +814,15 @@
 
 (define (compiler-symbols-decls [symbols : (& symbols CompilerSymbols)]) : (__tl_dyn-array
     ast.AstDecl)
-  (match (compiler-symbols-reference-shared-view symbols)
-    [(CompilerSymbols _ _ _ decls _ _) decls]))
+  (match symbols
+    [(CompilerSymbols _ _ _ decls _ _)
+      (owned_view.compiler-owned-reference-shared-view decls)]))
 
 (define (compiler-symbols-owner-module-ids
   [symbols : (& symbols CompilerSymbols)]) : (__tl_dyn-array i64)
-  (match (compiler-symbols-reference-shared-view symbols)
-    [(CompilerSymbols _ _ _ _ owner-module-ids _) owner-module-ids]))
+  (match symbols
+    [(CompilerSymbols _ _ _ _ owner-module-ids _)
+      (owned_view.compiler-owned-reference-shared-view owner-module-ids)]))
 
 (define (compiler-symbols-decl-count [symbols : (& symbols CompilerSymbols)]) : i64
   (match symbols
@@ -3168,7 +3152,7 @@
   [struct-name-id : i64]
   [field-name-id : i64]
   [handle : i64]) : CompilerRegistries
-  (match (compiler-registries-shared-view registries)
+  (match (owned_view.compiler-owned-reference-shared-view registries)
     [(CompilerRegistries variants fields identity)
       (let
         [key-id : i64
