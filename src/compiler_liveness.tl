@@ -1126,57 +1126,193 @@
               n)]
           [(None) 0])])))
 
+(define (compiler-live-use-ids-push-value!
+  [out : (&mut out (__tl_dyn-array i64))]
+  [n : i64]
+  [value : (& value ir.CompilerIrValue)]) : i64
+  (match value
+    [(Var id) (compiler-live-use-ids-push! out n id)]
+    [_ n]))
+
+(define (compiler-live-use-ids-call-args-after!
+  [args : (& ir.CompilerIrCallArgs)]
+  [out : (&mut out (__tl_dyn-array i64))]
+  [n : i64]) : i64
+  (match args
+    [(Nil) n]
+    [(One value) (compiler-live-use-ids-push-value! out n (& value))]
+    [(Two pair)
+      (let
+        [n : i64 (compiler-live-use-ids-push-value! out n (& pair.first))]
+        (compiler-live-use-ids-push-value! out n (& pair.second)))]
+    [(or (Array _) (Sret _))
+      (match (ir.compiler-ir-call-args-slice args)
+        [(Some values)
+          (let
+            [count : i64 (array-length values)]
+            [n : i64 n]
+            (for [index (iterator.range 0 count)]
+              (match (& (array-ref values index))
+                [(Var id)
+                  (set! n (compiler-live-use-ids-push! out n id))
+                  (when (< n 0) (break))]
+                [_ unit]))
+            n)]
+        [(None) n])]))
+
 ;; Out-of-line slow path for variable-arity and rare instructions so the hot
 ;; 0/1/2-operand path in `compiler-live-instr-use-ids-into!` stays a leaf
 ;; function with zero callee-saved register pushes and zero stack frame.
 (define (compiler-live-instr-use-ids-slow-into!
   [instr : (& ir.CompilerIrInstr)]
   [out : (&mut out (__tl_dyn-array i64))]) : i64
-  (let
-    [cap : i64 (array-length out)]
-    (match instr
-      [(or (Call _ _ args _) (TailCall _ args _) (Syscall _ args))
-        (compiler-live-use-ids-call-args-into! args out)]
-      [(Pack _ words _)
-        (let
-          [count : i64 words.len]
-          [n : i64 0]
-          (for [index (iterator.range 0 count)]
-            (match (& (array-ref words.slots index))
-              [(Var id)
-                (set! n (compiler-live-use-ids-push! out n id))
-                (when (< n 0) (return -1))]
-              [_ unit]))
-          n)]
-      [(Phi _ inputs _)
-        (let
-          [start : i64 (cast inputs.start : i64)]
-          [end : i64 (+ start (cast inputs.len : i64))]
-          [n : i64 0]
-          (for [index (iterator.range start end)]
-            (match (& (array-ref inputs.slots index).value)
-              [(Var id)
-                (set! n (compiler-live-use-ids-push! out n id))
-                (when (< n 0) (return -1))]
-              [_ unit]))
-          n)]
-      [_
-        (let
-          [ids : ir.CompilerIrIdList
-            (ir.CompilerIrIdList (__tl_make-array i64 cap) 0)]
-          [n : i64 0]
-          (ir.compiler-ir-instr-use-var-ids-into! instr (&mut ids))
-          (if (> ids.len cap)
-            -1
-            (begin
-              (for [index (iterator.range 0 ids.len)]
-                (set!
+  (match instr
+    [(or (Call _ _ args _) (TailCall _ args _) (Syscall _ args))
+      (compiler-live-use-ids-call-args-into! args out)]
+    [(Pack _ words _)
+      (let
+        [count : i64 words.len]
+        [n : i64 0]
+        (for [index (iterator.range 0 count)]
+          (match (& (array-ref words.slots index))
+            [(Var id)
+              (set! n (compiler-live-use-ids-push! out n id))
+              (when (< n 0) (return -1))]
+            [_ unit]))
+        n)]
+    [(Phi _ inputs _)
+      (let
+        [start : i64 (cast inputs.start : i64)]
+        [end : i64 (+ start (cast inputs.len : i64))]
+        [n : i64 0]
+        (for [index (iterator.range start end)]
+          (match (& (array-ref inputs.slots index).value)
+            [(Var id)
+              (set! n (compiler-live-use-ids-push! out n id))
+              (when (< n 0) (return -1))]
+            [_ unit]))
+        n)]
+    [_
+      (match instr
+        [(TailCallIndirect callee args _)
+          (let
+            [n : i64 (compiler-live-use-ids-push-value! out 0 callee)]
+            (compiler-live-use-ids-call-args-after! args out n))]
+        [(CallIndirect payload)
+          (let
+            [n : i64
+              (compiler-live-use-ids-push-value! out 0 (& payload.callee))]
+            (compiler-live-use-ids-call-args-after! (& payload.args) out n))]
+        [(CallIndirectC payload)
+          (let
+            [n : i64
+              (compiler-live-use-ids-push-value! out 0 (& payload.callee))]
+            (compiler-live-use-ids-call-args-after! (& payload.args) out n))]
+        [(CallCAbiStoreResult payload)
+          (let
+            [n : i64 (compiler-live-use-ids-push-value! out 0 (& payload.base))]
+            (compiler-live-use-ids-call-args-after! (& payload.args) out n))]
+        [(CallIndirectCAbiStoreResult payload)
+          (let
+            [n : i64 (compiler-live-use-ids-push-value! out 0 (& payload.base))]
+            (let
+              [n : i64
+                (compiler-live-use-ids-push-value! out n (& payload.callee))]
+              (compiler-live-use-ids-call-args-after! (& payload.args) out n)))]
+        [(SpmdCall payload)
+          (let
+            [n : i64
+              (compiler-live-use-ids-push-value! out 0 (& payload.active-mask))]
+            [index : i64 0]
+            (while (< index payload.args.len)
+              (match (& (array-ref payload.args.slots index))
+                [(Arg _ value _)
+                  (set! n (compiler-live-use-ids-push-value! out n value))])
+              (set! index (+ index 1)))
+            n)]
+        [(VectorBinOp payload)
+          (let
+            [n : i64 (compiler-live-use-ids-push-value! out 0 (& payload.lhs))]
+            (compiler-live-use-ids-push-value! out n (& payload.rhs)))]
+        [(VectorUnOp payload)
+          (let
+            [n : i64 (compiler-live-use-ids-push-value! out 0 (& payload.src))]
+            (match (& payload.mask)
+              [(Some mask) (compiler-live-use-ids-push-value! out n mask)]
+              [(No) n]))]
+        [(VectorPrefix payload)
+          (let
+            [n : i64 (compiler-live-use-ids-push-value! out 0 (& payload.src))]
+            (compiler-live-use-ids-push-value! out n (& payload.carry)))]
+        [(VectorCompare payload)
+          (let
+            [n : i64 (compiler-live-use-ids-push-value! out 0 (& payload.lhs))]
+            (compiler-live-use-ids-push-value! out n (& payload.rhs)))]
+        [(Select payload)
+          (let
+            [n : i64 (compiler-live-use-ids-push-value! out 0 (& payload.mask))]
+            (let
+              [n : i64
+                (compiler-live-use-ids-push-value! out n (& payload.on-true))]
+              (compiler-live-use-ids-push-value! out n (& payload.on-false))))]
+        [(FloatMulAdd payload)
+          (let
+            [n : i64 (compiler-live-use-ids-push-value! out 0 (& payload.a))]
+            (let
+              [n : i64 (compiler-live-use-ids-push-value! out n (& payload.b))]
+              (compiler-live-use-ids-push-value! out n (& payload.c))))]
+        [(VectorStore payload)
+          (let
+            [n : i64 (compiler-live-use-ids-push-value! out 0 (& payload.base))]
+            (let
+              [n : i64
+                (compiler-live-use-ids-push-value! out n (& payload.index))]
+              (compiler-live-use-ids-push-value! out n (& payload.value))))]
+        [(PredicatedStore payload)
+          (let
+            [n : i64 (compiler-live-use-ids-push-value! out 0 (& payload.base))]
+            (let
+              [n : i64
+                (compiler-live-use-ids-push-value! out n (& payload.index))]
+              (let
+                [n : i64
+                  (compiler-live-use-ids-push-value! out n (& payload.value))]
+                (compiler-live-use-ids-push-value! out n (& payload.mask)))))]
+        [(PredicatedLoad payload)
+          (let
+            [n : i64 (compiler-live-use-ids-push-value! out 0 (& payload.base))]
+            (let
+              [n : i64
+                (compiler-live-use-ids-push-value! out n (& payload.index))]
+              (compiler-live-use-ids-push-value! out n (& payload.mask))))]
+        [(GatherLoad payload)
+          (let
+            [n : i64 (compiler-live-use-ids-push-value! out 0 (& payload.base))]
+            (let
+              [n : i64
+                (compiler-live-use-ids-push-value! out n (& payload.index-base))]
+              (compiler-live-use-ids-push-value! out n (& payload.index))))]
+        [(VectorShuffle payload)
+          (let
+            [n : i64
+              (compiler-live-use-ids-push-value! out 0 (& payload.source))]
+            (let
+              [n : i64
+                (compiler-live-use-ids-push-value!
+                  out
                   n
-                  (compiler-live-use-ids-push!
-                    out
-                    n
-                    (array-ref ids.slots index))))
-              n)))])))
+                  (& payload.selector-low))]
+              (let
+                [n : i64
+                  (match (& payload.selector-high)
+                    [(Some value)
+                      (compiler-live-use-ids-push-value! out n value)]
+                    [(No) n])]
+                (compiler-live-use-ids-push-value!
+                  out
+                  n
+                  (& payload.active-lanes)))))]
+        [_ 0])]))
 
 ;; Write the distinct used var ids of `instr` into `out`, returning the count,
 ;; or -1 when its uses do not fit (caller falls back to compiler-live-instr-uses).

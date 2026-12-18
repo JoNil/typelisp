@@ -5324,10 +5324,10 @@
     (&mut (array-ref intern-active-core 0))
     (& name)))
 
-(define (intern-generated-canonical-name-existing [name : String]) : i64
+(define (intern-generated-canonical-name-existing [name : (& str)]) : i64
   (intern-core-generated-canonical-existing
     (& (array-ref intern-active-core 0))
-    (& name)
+    name
     true))
 
 (define (intern-core-generated-canonical-qualified!

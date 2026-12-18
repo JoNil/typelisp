@@ -270,7 +270,7 @@
   (cond
     [(< symbol 0) ""]
     [(compiler-ir-symbol-owned? symbol)
-      (string.copy
+      (owned_view.compiler-owned-reference-shared-view
         (&
           (array-ref
             compiler-ir-symbol-slots
@@ -341,9 +341,14 @@
           (set! (array-ref index position) -1)
           (+= position 1))
         (for [id (iterator.range 0 compiler-ir-label-count)]
-          (set!
-            (array-ref slots id)
-            (string.copy (& (array-ref compiler-ir-label-slots id))))
+          (unsafe
+            (let
+              [old-slot
+                (ptr-offset (__tl_array-data compiler-ir-label-slots) id)]
+              (ptr-write!
+                (ptr-offset (__tl_array-data slots) id)
+                (ptr-read old-slot))
+              (ptr-write! old-slot "")))
           ;; Spellings are distinct, so each id takes the first empty
           ;; position of its probe sequence.
           (set!
@@ -501,7 +506,8 @@
 (define (compiler-ir-label-text [label : i64]) : String
   (if (or (< label 0) (>= label compiler-ir-label-count))
     ""
-    (string.copy (& (array-ref compiler-ir-label-slots label)))))
+    (owned_view.compiler-owned-reference-shared-view
+      (& (array-ref compiler-ir-label-slots label)))))
 
 (define (compiler-ir-label-none) : i64
   -1)
@@ -688,8 +694,7 @@
     (if (>= entry 0)
       (+ (compiler-ir-symbol-base) (shr entry 1))
       (let
-        [pooled : i64
-          (ci.intern-generated-canonical-name-existing (string.copy (& name)))]
+        [pooled : i64 (ci.intern-generated-canonical-name-existing (& name))]
         (if (>= pooled 0)
           pooled
           (compiler-ir-symbol-domain-id-for-index
@@ -769,7 +774,7 @@
       slot)))
 
 (define (compiler-ir-payload-text [payload : i64]) : String
-  (string.copy
+  (owned_view.compiler-owned-reference-shared-view
     (& (array-ref compiler-ir-symbol-slots (compiler-ir-payload-slot payload)))))
 
 (define (compiler-ir-payload-length [payload : i64]) : i64
@@ -7922,10 +7927,199 @@
 ;; Deep-clone an instruction into the current arena: every value, type and
 ;; container is rebuilt. The SPMD origin descriptor carries its own types, so
 ;; SpmdCall is cloned field by field.
-(define (compiler-ir-clone-instr
+(define (compiler-ir-clone-packed-type
   [pools : ast.AstNodePoolContext]
-  [instr : CompilerIrInstr]) : CompilerIrInstr
-  (match (& instr)
+  [ty : CompilerIrType]) : CompilerIrType
+  (ir-type-pack (compiler-ir-clone-type pools (ir-type-unpack ty))))
+
+(define (compiler-ir-clone-c-abi-slot-seq
+  [pools : ast.AstNodePoolContext]
+  [seq : (& CompilerIrCAbiReturnSlotSeq)]) : CompilerIrCAbiReturnSlotSeq
+  (let
+    [slots : (__tl_dyn-array CompilerIrCAbiReturnSlot)
+      (compiler-ir-c-abi-return-slot-storage seq.len)]
+    (for [index (iterator.range 0 seq.len)]
+      (match (& (array-ref seq.slots index))
+        [(Slot ty offset)
+          (set!
+            (array-ref slots index)
+            (Slot (compiler-ir-clone-type pools ty) offset))]))
+    (CompilerIrCAbiReturnSlotSeq slots seq.len)))
+
+(define (compiler-ir-clone-instr-ref
+  [pools : ast.AstNodePoolContext]
+  [instr : (& CompilerIrInstr)]) : CompilerIrInstr
+  (match instr
+    [(Mov dst value ty) (Mov dst value (compiler-ir-clone-type pools ty))]
+    [(Alloc dst ty) (Alloc dst (compiler-ir-clone-type pools ty))]
+    [(AddrOf dst src words) (AddrOf dst src words)]
+    [(Gep dst base offset ty)
+      (Gep dst base offset (compiler-ir-clone-packed-type pools ty))]
+    [(Load dst src ty) (Load dst src (compiler-ir-clone-type pools ty))]
+    [(StoreOwned ptr value ty)
+      (StoreOwned ptr value (compiler-ir-clone-type pools ty))]
+    [(StorePtr ptr value ty)
+      (StorePtr ptr value (compiler-ir-clone-type pools ty))]
+    [(CopyBytes dst src size) (CopyBytes dst src size)]
+    [(BoundsCheck index len ok-label) (BoundsCheck index len ok-label)]
+    [(Cast dst value from-ty to-ty)
+      (Cast
+        dst
+        value
+        (compiler-ir-clone-packed-type pools from-ty)
+        (compiler-ir-clone-packed-type pools to-ty))]
+    [(Bitcast dst value from-ty to-ty)
+      (Bitcast
+        dst
+        value
+        (compiler-ir-clone-packed-type pools from-ty)
+        (compiler-ir-clone-packed-type pools to-ty))]
+    [(BinOp dst op lhs rhs ty)
+      (BinOp dst op lhs rhs (compiler-ir-clone-packed-type pools ty))]
+    [(UnOp dst op value ty)
+      (UnOp dst op value (compiler-ir-clone-type pools ty))]
+    [(LaneId dst lanes ty) (LaneId dst lanes (compiler-ir-clone-type pools ty))]
+    [(Splat dst value lanes ty)
+      (Splat dst value lanes (compiler-ir-clone-type pools ty))]
+    [(VectorBinOp payload)
+      (ir-instr-vector-bin-op
+        payload.dst
+        (clone-compiler-ir-bin-op (& payload.op))
+        (deref (& payload.lhs))
+        (deref (& payload.rhs))
+        payload.lanes
+        (compiler-ir-clone-type-ref pools (& payload.ty)))]
+    [(VectorUnOp payload)
+      (ir-instr-vector-un-op-masked
+        payload.dst
+        (clone-compiler-ir-un-op (& payload.op))
+        (deref (& payload.src))
+        (deref (& payload.mask))
+        payload.lanes
+        (compiler-ir-clone-type-ref pools (& payload.ty)))]
+    [(VectorPrefix payload)
+      (ir-instr-vector-prefix
+        payload.dst
+        (match payload.op
+          [(Sum) (Sum)]
+          [(Min) (Min)]
+          [(Max) (Max)]
+          [(All) (All)]
+          [(Any) (Any)]
+          [(SplatLast) (SplatLast)])
+        (deref (& payload.src))
+        (deref (& payload.carry))
+        payload.lanes
+        (compiler-ir-clone-type-ref pools (& payload.ty)))]
+    [(VectorReduce dst op src lanes ty)
+      (VectorReduce dst op src lanes (compiler-ir-clone-packed-type pools ty))]
+    [(VectorCompare payload)
+      (ir-instr-vector-compare
+        payload.dst
+        (clone-compiler-ir-bin-op (& payload.op))
+        (deref (& payload.lhs))
+        (deref (& payload.rhs))
+        payload.lanes
+        (compiler-ir-clone-type-ref pools (& payload.ty)))]
+    [(MaskBinOp dst op lhs rhs lanes) (MaskBinOp dst op lhs rhs lanes)]
+    [(MaskNot dst value lanes) (MaskNot dst value lanes)]
+    [(MaskReduce dst op value lanes) (MaskReduce dst op value lanes)]
+    [(Select payload)
+      (ir-instr-select
+        payload.dst
+        (deref (& payload.mask))
+        (deref (& payload.on-true))
+        (deref (& payload.on-false))
+        payload.lanes
+        (compiler-ir-clone-type-ref pools (& payload.ty)))]
+    [(FloatMulAdd payload)
+      (ir-instr-float-mul-add
+        payload.dst
+        (deref (& payload.a))
+        (deref (& payload.b))
+        (deref (& payload.c))
+        (compiler-ir-clone-type-ref pools (& payload.ty)))]
+    [(VectorLoad dst base index lanes ty)
+      (VectorLoad dst base index lanes (compiler-ir-clone-packed-type pools ty))]
+    [(VectorStore payload)
+      (ir-instr-vector-store
+        (deref (& payload.base))
+        (deref (& payload.index))
+        (deref (& payload.value))
+        payload.lanes
+        (compiler-ir-clone-type-ref pools (& payload.ty)))]
+    [(PredicatedStore payload)
+      (ir-instr-predicated-store
+        (deref (& payload.base))
+        (deref (& payload.index))
+        (deref (& payload.value))
+        (deref (& payload.mask))
+        payload.lanes
+        (compiler-ir-clone-type-ref pools (& payload.ty)))]
+    [(PredicatedLoad payload)
+      (ir-instr-predicated-load
+        payload.dst
+        (deref (& payload.base))
+        (deref (& payload.index))
+        (deref (& payload.mask))
+        payload.lanes
+        (compiler-ir-clone-type-ref pools (& payload.ty)))]
+    [(GatherLoad payload)
+      (ir-instr-gather-load
+        payload.dst
+        (deref (& payload.base))
+        (deref (& payload.index-base))
+        (deref (& payload.index))
+        payload.lane-offset
+        payload.lanes
+        (compiler-ir-clone-type-ref pools (& payload.ty)))]
+    [(VectorShuffle payload)
+      (ir-instr-vector-shuffle
+        payload.dst
+        (deref (& payload.source))
+        (deref (& payload.selector-low))
+        (deref (& payload.selector-high))
+        (deref (& payload.active-lanes))
+        payload.lanes
+        (compiler-ir-clone-type-ref pools (& payload.ty)))]
+    [(TailMask dst index limit lanes) (TailMask dst index limit lanes)]
+    [(EntryArgc dst) (EntryArgc dst)]
+    [(EntryArgv dst) (EntryArgv dst)]
+    [(EntryEnvp dst) (EntryEnvp dst)]
+    [(CpuId dst leaf subleaf reg) (CpuId dst leaf subleaf reg)]
+    [(Xgetbv dst index) (Xgetbv dst index)]
+    [(Syscall dst args) (Syscall dst (clone-compiler-ir-call-args args))]
+    [(Call dst name args ty)
+      (Call
+        dst
+        name
+        (clone-compiler-ir-call-args args)
+        (compiler-ir-clone-packed-type pools ty))]
+    [(CallIndirect payload)
+      (ir-instr-call-indirect
+        payload.dst
+        (deref (& payload.callee))
+        (clone-compiler-ir-call-args (& payload.args))
+        (compiler-ir-clone-type-ref pools (& payload.ty))
+        (compiler-ir-clone-type-ref pools (& payload.signature)))]
+    [(CallIndirectC payload)
+      (ir-instr-call-indirect-c
+        payload.dst
+        (deref (& payload.callee))
+        (clone-compiler-ir-call-args (& payload.args))
+        (compiler-ir-clone-type-ref pools (& payload.ty)))]
+    [(CallCAbiStoreResult payload)
+      (ir-instr-call-cabi-store-result
+        (deref (& payload.base))
+        payload.name
+        (clone-compiler-ir-call-args (& payload.args))
+        (compiler-ir-clone-c-abi-slot-seq pools (& payload.slots)))]
+    [(CallIndirectCAbiStoreResult payload)
+      (ir-instr-call-indirect-cabi-store-result
+        (deref (& payload.base))
+        (deref (& payload.callee))
+        (clone-compiler-ir-call-args (& payload.args))
+        (compiler-ir-clone-c-abi-slot-seq pools (& payload.slots)))]
     [(SpmdCall payload)
       (match payload
         [(fields callee backend lanes active-mask args result origin)
@@ -7937,22 +8131,58 @@
             (compiler-ir-clone-spmd-call-arg-seq pools args)
             (compiler-ir-clone-spmd-call-result pools result)
             (compiler-ir-clone-spmd-call-origin pools origin))])]
-    [_
-      (compiler-ir-instr-map
-        instr
-        compiler-ir-clone-operand
-        _
-        compiler-ir-clone-type
-        compiler-ir-clone-label
-        pools)]))
+    [(TailCall name args ty)
+      (TailCall
+        name
+        (clone-compiler-ir-call-args args)
+        (compiler-ir-clone-type pools ty))]
+    [(Store name value ty) (Store name value (compiler-ir-clone-type pools ty))]
+    [(Jump label) (Jump label)]
+    [(Branch cond true-label false-label) (Branch cond true-label false-label)]
+    [(TotalEnumBranch cond true-label false-label)
+      (TotalEnumBranch cond true-label false-label)]
+    [(Return value) (Return value)]
+    [(Phi dst inputs ty)
+      (Phi
+        dst
+        (clone-compiler-ir-phi-input-seq inputs)
+        (compiler-ir-clone-type pools ty))]
+    [(Pack dst values ty)
+      (Pack
+        dst
+        (clone-compiler-ir-value-seq values)
+        (compiler-ir-clone-type pools ty))]
+    [(Word dst value index ty)
+      (Word dst value index (compiler-ir-clone-type pools ty))]
+    [(TailCallIndirect callee args ty)
+      (TailCallIndirect
+        callee
+        (clone-compiler-ir-call-args args)
+        (compiler-ir-clone-packed-type pools ty))]
+    [(Switch value default-label cases min-tag)
+      (Switch
+        value
+        default-label
+        (clone-compiler-ir-switch-case-seq cases)
+        min-tag)]
+    [(TotalEnumSwitch value default-label cases min-tag trap-label)
+      (TotalEnumSwitch
+        value
+        default-label
+        (clone-compiler-ir-switch-case-seq cases)
+        min-tag
+        trap-label)]))
+
+(define (compiler-ir-clone-instr
+  [pools : ast.AstNodePoolContext]
+  [instr : CompilerIrInstr]) : CompilerIrInstr
+  (compiler-ir-clone-instr-ref pools (& instr)))
 
 (define (compiler-ir-clone-instr-at
   [pools : ast.AstNodePoolContext]
   [src : (& (__tl_dyn-array CompilerIrInstr))]
   [index : i64]) : CompilerIrInstr
-  (compiler-ir-clone-instr
-    pools
-    (clone-compiler-ir-instr (& (array-ref src index)))))
+  (compiler-ir-clone-instr-ref pools (& (array-ref src index))))
 
 (define (compiler-ir-clone-instr-seq-fill
   [pools : ast.AstNodePoolContext]

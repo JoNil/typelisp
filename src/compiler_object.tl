@@ -149,14 +149,5 @@
 (define (compiler-object-data-record-list-ref
   [records : (& records CompilerObjectDataRecordList)]
   [index : i64]) : CompilerObjectDataRecord
-  (match (& (array-ref records.slots index))
-    [(Label text) (Label (string.copy text))]
-    [(Align align) (Align align)]
-    [(Bytes text) (Bytes (string.copy text))]
-    [(String text) (String (string.copy text))]
-    [(F64 bits) (F64 bits)]
-    [(F32 bits) (F32 bits)]
-    [(I64 value) (I64 value)]
-    [(Zero count) (Zero count)]
-    [(SymbolAddress text) (SymbolAddress (string.copy text))]
-    [(SymbolRva32 text) (SymbolRva32 (string.copy text))]))
+  (owned_view.compiler-owned-reference-shared-view
+    (& (array-ref records.slots index))))
