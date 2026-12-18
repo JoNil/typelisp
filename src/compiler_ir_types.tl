@@ -5258,24 +5258,33 @@
 (define (ir-lane-find [lane : (& lane CompilerIrLane)] [name : i64]) : i64
   (let
     [rel : i64 (- name (compiler-ir-symbol-base))]
-    (cond
-      [(< (cast name : u64) (cast (array-length lane.intern-slots) : u64))
-        (- (cast (array-ref lane.intern-slots name) : i64) 2)]
-      [(< (cast rel : u64) (cast (array-length lane.ir-slots) : u64))
-        (- (cast (array-ref lane.ir-slots rel) : i64) 2)]
-      [else (ir_i64_i64_map.get-value-or (& lane.ids) name -2)])))
+    [slot : i64
+      (cond
+        [(< (cast name : u64) (cast (array-length lane.intern-slots) : u64))
+          (cast (array-ref lane.intern-slots name) : i64)]
+        [(< (cast rel : u64) (cast (array-length lane.ir-slots) : u64))
+          (cast (array-ref lane.ir-slots rel) : i64)]
+        [else 0])]
+    (if (> slot 0)
+      (- slot 2)
+      (ir_i64_i64_map.get-value-or (& lane.ids) name -2))))
 
 (define (ir-lane-set! [l : (&mut l CompilerIrLane)] [name : i64] [value : i64]) : unit
   (let
     [rel : i64 (- name (compiler-ir-symbol-base))]
-    [width : i64 (ci.intern-compiler-identity-domain-width)]
     [v : i32 (cast (+ value 2) : i32)]
     (cond
-      [(< (cast name : u64) (cast (ci.intern-capacity) : u64))
+      [(< (cast name : u64) (cast (ci.intern-pool-len) : u64))
         (ir-lane-put! (&mut l.intern-slots) name v)]
-      [(< (cast rel : u64) (cast width : u64))
+      [(< (cast rel : u64) (cast compiler-ir-symbol-count : u64))
         (ir-lane-put! (&mut l.ir-slots) rel v)]
       [else (ir_i64_i64_map.insert-ref! (&mut l.ids) name value)])))
+
+(define (ir-lane-clone [lane : (& CompilerIrLane)]) : CompilerIrLane
+  (CompilerIrLane
+    (ir_i64_i64_map.clone-map (& lane.ids))
+    (clone.deep lane.intern-slots)
+    (clone.deep lane.ir-slots)))
 
 ;; A catalog belongs to the program revision from which it was built. These
 ;; are declarations, never cached call-site proofs: operands and storage are
@@ -8703,15 +8712,13 @@
   (let
     [declarations : (__tl_dyn-array CompilerIrReturnStorageDeclaration)
       (__tl_make-array CompilerIrReturnStorageDeclaration index.len)]
-    [names : CompilerIrLane (ir-lane-empty)]
     (for [i (iterator.range 0 index.len)]
       (set!
         (array-ref declarations i)
         (clone-compiler-ir-return-storage-declaration
-          (& (array-ref index.declarations i))))
-      (ir-lane-set! (&mut names) (array-ref declarations i).name i))
+          (& (array-ref index.declarations i)))))
     (CompilerIrReturnStorageIndex
-      names
+      (ir-lane-clone (& index.names))
       declarations
       index.len
       index.type-count
