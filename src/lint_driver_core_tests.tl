@@ -203,8 +203,8 @@ end
   [count : i64]) : i64
   (for [index (iterator.range 0 findings.len)]
     (let
-      [finding : lint_core.LintFinding
-        (lint_core.lint-findings-ref findings index)]
+      [finding : (& findings lint_core.LintFinding)
+        (& (array-ref findings.slots index))]
       (set!
         count
         (if (string.eq (& finding.rule-id) rule-id)
@@ -238,12 +238,12 @@ end
   (if (= findings.len 0)
     false
     (let
-      [finding : lint_core.LintFinding (lint_core.lint-findings-ref findings 0)]
-      [fspan : ast.AstSourceSpan finding.span]
+      [finding : (& findings lint_core.LintFinding)
+        (& (array-ref findings.slots 0))]
       (and
         (= findings.len 1)
-        (> (ast.ast-source-span-start-line fspan) 0)
-        (string.eq finding.rule-id (lint_core.lint-rule-unused-import-id))))))
+        (> (cast finding.span.start-line : i64) 0)
+        (string.eq (& finding.rule-id) (lint_core.lint-rule-unused-import-id))))))
 
 (define (selfhost-lint-unused-imports-self-test) : i64
   (let
@@ -1391,12 +1391,14 @@ end
   (if (= findings.len 0)
     false
     (let
-      [finding : lint_core.LintFinding (lint_core.lint-findings-ref findings 0)]
-      [fspan : ast.AstSourceSpan finding.span]
+      [finding : (& findings lint_core.LintFinding)
+        (& (array-ref findings.slots 0))]
       (and
         (= finding.depth depth)
-        (> (ast.ast-source-span-start-line fspan) 0)
-        (string.eq finding.rule-id (lint_core.lint-rule-nested-if-ladder-id))
+        (> (cast finding.span.start-line : i64) 0)
+        (string.eq
+          (& finding.rule-id)
+          (lint_core.lint-rule-nested-if-ladder-id))
         (string.eq finding.message message)))))
 
 (define (selfhost-lint-nested-let-finding-ok?
@@ -1404,35 +1406,37 @@ end
   (if (= findings.len 0)
     false
     (let
-      [finding : lint_core.LintFinding (lint_core.lint-findings-ref findings 0)]
-      [fspan : ast.AstSourceSpan finding.span]
+      [finding : (& findings lint_core.LintFinding)
+        (& (array-ref findings.slots 0))]
       (and
-        (> (ast.ast-source-span-start-line fspan) 0)
-        (string.eq finding.rule-id (lint_core.lint-rule-nested-let-id))))))
+        (> (cast finding.span.start-line : i64) 0)
+        (string.eq (& finding.rule-id) (lint_core.lint-rule-nested-let-id))))))
 
 (define (selfhost-lint-return-path-finding-ok?
   [findings : (& findings lint_core.LintFindings)]) : bool
   (if (= findings.len 0)
     false
     (let
-      [finding : lint_core.LintFinding (lint_core.lint-findings-ref findings 0)]
-      [fspan : ast.AstSourceSpan finding.span]
+      [finding : (& findings lint_core.LintFinding)
+        (& (array-ref findings.slots 0))]
       (and
         (= finding.depth 3)
-        (> (ast.ast-source-span-start-line fspan) 0)
-        (string.eq finding.rule-id (lint_core.lint-rule-return-path-chain-id))))))
+        (> (cast finding.span.start-line : i64) 0)
+        (string.eq
+          (& finding.rule-id)
+          (lint_core.lint-rule-return-path-chain-id))))))
 
 (define (selfhost-lint-unit-if-finding-ok?
   [findings : (& findings lint_core.LintFindings)]) : bool
   (if (= findings.len 0)
     false
     (let
-      [finding : lint_core.LintFinding (lint_core.lint-findings-ref findings 0)]
-      [fspan : ast.AstSourceSpan finding.span]
+      [finding : (& findings lint_core.LintFinding)
+        (& (array-ref findings.slots 0))]
       (and
         (= finding.depth 1)
-        (> (ast.ast-source-span-start-line fspan) 0)
-        (string.eq finding.rule-id (lint_core.lint-rule-unit-if-guard-id))))))
+        (> (cast finding.span.start-line : i64) 0)
+        (string.eq (& finding.rule-id) (lint_core.lint-rule-unit-if-guard-id))))))
 
 (define (selfhost-lint-cascading-and-or-finding-ok?
   [findings : (& findings lint_core.LintFindings)]
@@ -1440,12 +1444,14 @@ end
   (if (= findings.len 0)
     false
     (let
-      [finding : lint_core.LintFinding (lint_core.lint-findings-ref findings 0)]
-      [fspan : ast.AstSourceSpan finding.span]
+      [finding : (& findings lint_core.LintFinding)
+        (& (array-ref findings.slots 0))]
       (and
         (= finding.depth 3)
-        (> (ast.ast-source-span-start-line fspan) 0)
-        (string.eq finding.rule-id (lint_core.lint-rule-cascading-and-or-id))
+        (> (cast finding.span.start-line : i64) 0)
+        (string.eq
+          (& finding.rule-id)
+          (lint_core.lint-rule-cascading-and-or-id))
         (string.eq finding.message message)))))
 
 (define (selfhost-lint-transitional-core-macro-finding-ok?
@@ -1453,11 +1459,12 @@ end
   (if (= findings.len 0)
     false
     (let
-      [finding : lint_core.LintFinding (lint_core.lint-findings-ref findings 0)]
+      [finding : (& findings lint_core.LintFinding)
+        (& (array-ref findings.slots 0))]
       (and
         (= findings.len 5)
         (string.eq
-          finding.rule-id
+          (& finding.rule-id)
           (lint_core.lint-rule-transitional-core-macro-qualifier-id))
         (string.eq
           finding.message
@@ -2153,13 +2160,13 @@ end
     [found : bool false]
     (for [index (iterator.range 0 findings.len)]
       (let
-        [finding : lint_core.LintFinding
-          (lint_core.lint-findings-ref findings index)]
+        [finding : (& findings lint_core.LintFinding)
+          (& (array-ref findings.slots index))]
         (when
           (and
             (string.eq (& finding.rule-id) (& rule-id))
-            (= (ast.ast-source-span-start-line finding.span) line)
-            (= (ast.ast-source-span-start-col finding.span) col))
+            (= (cast finding.span.start-line : i64) line)
+            (= (cast finding.span.start-col : i64) col))
           (set! found true))))
     found))
 
