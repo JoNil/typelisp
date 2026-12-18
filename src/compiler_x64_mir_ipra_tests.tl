@@ -1,5 +1,6 @@
 ;; compiler_x64_mir_ipra_tests.tl - Unit tests for structured live-record IPRA.
 (import compiler_x64_mir_ipra as x64_ipra)
+(import compiler_x64_mir_object as mir_obj)
 (import compiler_backend_state as be_state)
 (import compiler_backend_scalar as be_scalar)
 (import compiler_backend_peephole as be_peephole)
@@ -402,3 +403,157 @@
     (mir-ipra-test-fold-single-fn-fails?
       "    jfoo .Lok\n    movq %rdi, %rax\n.Lok:\n")
     "streaming fold fails closed on unknown j* mnemonic"))
+
+(test
+  mir-ipra-indirect-calls-and-sys-clobbers-fail-closed
+  ;; Indirect calls report full caller-saved GP + XMM clobbers; mir-op-sys
+  ;; reports exact implicit GP clobbers (syscall: rax/rcx/r11, cpuid:
+  ;; rax/rbx/rcx/rdx, xgetbv: rax/rdx) and 0 XMM clobbers.
+  (let
+    [b-call-r (mir_obj.mir-fn-builder-new)]
+    [b-call-m (mir_obj.mir-fn-builder-new)]
+    [b-syscall (mir_obj.mir-fn-builder-new)]
+    [b-cpuid (mir_obj.mir-fn-builder-new)]
+    [b-xgetbv (mir_obj.mir-fn-builder-new)]
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b-call-r)
+      mir_obj.mir-op-call-r
+      8
+      0
+      0
+      11
+      0
+      0
+      0
+      0)
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b-call-m)
+      mir_obj.mir-op-call-m
+      8
+      0
+      0
+      11
+      mir_obj.mir-no-reg
+      0
+      0
+      0)
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b-syscall)
+      mir_obj.mir-op-sys
+      0
+      0
+      0
+      0
+      0
+      0
+      0
+      0)
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b-cpuid)
+      mir_obj.mir-op-sys
+      0
+      1
+      0
+      0
+      0
+      0
+      0
+      0)
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b-xgetbv)
+      mir_obj.mir-op-sys
+      0
+      2
+      0
+      0
+      0
+      0
+      0
+      0)
+    (test.assert-i64-eq
+      (mir_obj.mir-fn-builder-clobber-gp (& b-call-r))
+      0x0fc7
+      "call-r clobbers all caller-saved GP regs")
+    (test.assert-i64-eq
+      (mir_obj.mir-fn-builder-clobber-xmm (& b-call-r))
+      0xffff
+      "call-r clobbers all XMM regs")
+    (test.assert-i64-eq
+      (mir_obj.mir-fn-builder-clobber-gp (& b-call-m))
+      0x0fc7
+      "call-m clobbers all caller-saved GP regs")
+    (test.assert-i64-eq
+      (mir_obj.mir-fn-builder-clobber-xmm (& b-call-m))
+      0xffff
+      "call-m clobbers all XMM regs")
+    (test.assert-i64-eq
+      (mir_obj.mir-fn-builder-clobber-gp (& b-syscall))
+      0x0803
+      "syscall clobbers rax/rcx/r11")
+    (test.assert-i64-eq
+      (mir_obj.mir-fn-builder-clobber-xmm (& b-syscall))
+      0
+      "syscall clobbers 0 XMM regs")
+    (test.assert-i64-eq
+      (mir_obj.mir-fn-builder-clobber-gp (& b-cpuid))
+      0x000f
+      "cpuid clobbers rax/rbx/rcx/rdx")
+    (test.assert-i64-eq
+      (mir_obj.mir-fn-builder-clobber-gp (& b-xgetbv))
+      0x0005
+      "xgetbv clobbers rax/rdx"))
+  ;; Recording a fail-closed MIR summary marks scc-fail so callers fail closed.
+  (let
+    [sym-map : backend_string_i64_map.Map
+      (backend_string_i64_map.with-capacity 2)]
+    [_ins0 : unit
+      (backend_string_i64_map.insert-ref! (&mut sym-map) "_tl_indirect_fn" 0)]
+    [sym-cell : (__tl_dyn-array backend_string_i64_map.Map)
+      (__tl_make-array sym-map)]
+    [scc-id : (__tl_dyn-array i64) (__tl_make-array i64 1)]
+    [scc-needs : (__tl_dyn-array bool) (__tl_make-array bool 1)]
+    [scc-gp : (__tl_dyn-array i64) (__tl_make-array i64 1)]
+    [scc-xmm : (__tl_dyn-array i64) (__tl_make-array i64 1)]
+    [scc-fail : (__tl_dyn-array bool) (__tl_make-array bool 1)]
+    [fn-seen : (__tl_dyn-array bool) (__tl_make-array bool 1)]
+    [has-tail : (__tl_dyn-array bool) (__tl_make-array bool 1)]
+    [emitted-known : (__tl_dyn-array bool) (__tl_make-array bool 1)]
+    [emitted-gp : (__tl_dyn-array i64) (__tl_make-array i64 1)]
+    [emitted-xmm : (__tl_dyn-array i64) (__tl_make-array i64 1)]
+    (set! (array-ref scc-needs 0) true)
+    (let
+      [ctx : i64
+        (x64_ipra.mir-ipra-stream-fold-ctx-new
+          (unsafe
+            (__tl_array-data scc-needs))
+          (unsafe
+            (__tl_array-data scc-gp))
+          (unsafe
+            (__tl_array-data scc-xmm))
+          (unsafe
+            (__tl_array-data scc-fail))
+          (unsafe
+            (__tl_array-data fn-seen))
+          (unsafe
+            (__tl_array-data has-tail))
+          (unsafe
+            (__tl_array-data sym-cell))
+          (unsafe
+            (__tl_array-data scc-id))
+          (unsafe
+            (__tl_array-data emitted-known))
+          (unsafe
+            (__tl_array-data emitted-gp))
+          (unsafe
+            (__tl_array-data emitted-xmm)))]
+      (x64_ipra.mir-ipra-record-function-summary! ctx 0 0 0x0fc7 0xffff true)
+      (test.assert-true
+        (and
+          (array-ref fn-seen 0)
+          (array-ref scc-fail 0)
+          (= (array-ref scc-gp 0) 0x0fc7)
+          (= (array-ref scc-xmm 0) 0xffff)
+          (=
+            (x64_ipra.mir-ipra-lookup-callee-clobber ctx "_tl_indirect_fn" 1)
+            -1))
+        "fail-closed MIR summary marks scc-fail and refuses exact lookup"))))

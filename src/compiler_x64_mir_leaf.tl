@@ -99,6 +99,7 @@
   (loop? bool)
   (var-shift? bool)
   (has-calls? bool)
+  (has-sys? bool)
   (has-alloc? bool)
   ;; Per block: a frame address may reach a tail transfer there.
   (tail-frame (__tl_dyn-array bool))
@@ -608,24 +609,21 @@
     (+ rcnt (array-ref cur 1))
     (array-ref cur 0)))
 
-;; Word code (see `word-step!`) of each direct-call arg into `pos` (when long
-;; enough). Returns the word count (stack slots = excess over the register
-;; count).
-(define (call-words
+;; Word code (see `word-step!`) of each call arg into `pos` (when long enough),
+;; starting at ABI GP register index `start-reg` (1 for closure calls).
+(define (call-words-from
   [bases : i64]
   [fa : abi.CompilerRegTargetAbi]
+  [conv : abi.CompilerCallConvention]
   [pi : bs.CompilerBackendProgramIndex]
-  [name : i64]
+  [ptypes : (& ast.AstTypeList)]
   [ac : i64]
+  [start-reg : i64]
   [pos : (&mut (__tl_dyn-array i64))]) : i64
   (let
-    [conv : abi.CompilerCallConvention
-      (regalloc.compiler-reg-direct-call-convention name)]
     [rcnt : i64 (abi.compiler-abi-gp-arg-register-count fa conv)]
     [sysv? : bool (abi.compiler-abi-aggregate-eightbyte-classes? fa conv)]
-    [ptypes : ast.AstTypeList
-      (bc.compiler-backend-call-param-types-index name pi)]
-    [cur : (Array i64 2) (array 0 0)]
+    [cur : (Array i64 2) (array start-reg 0)]
     (for [i (it.range 0 ac)]
       (let
         [g : bool
@@ -643,6 +641,70 @@
         [c : i64 (word-step! sysv? rcnt g (&mut cur))]
         (when (< i (array-length pos)) (set! (array-ref pos i) c))))
     (step-words rcnt (& cur))))
+
+(define (call-words
+  [bases : i64]
+  [fa : abi.CompilerRegTargetAbi]
+  [pi : bs.CompilerBackendProgramIndex]
+  [name : i64]
+  [ac : i64]
+  [pos : (&mut (__tl_dyn-array i64))]) : i64
+  (let
+    [ptypes : ast.AstTypeList
+      (bc.compiler-backend-call-param-types-index name pi)]
+    (call-words-from
+      bases
+      fa
+      (regalloc.compiler-reg-direct-call-convention name)
+      pi
+      (& ptypes)
+      ac
+      0
+      pos)))
+
+(define (c-arg-ok? [v : (& ir.CompilerIrValue)] [vars : i64]) : bool
+  ;; `(Unit)` marks a C-ABI memory-aggregate triple; keep those on legacy.
+  (match v
+    [(Unit) false]
+    [_ (sval-ok? v vars)]))
+
+(define (indirect-call-ok?
+  [bases : i64]
+  [pi : bs.CompilerBackendProgramIndex]
+  [vars : i64]
+  [callee : (& ir.CompilerIrValue)]
+  [args : (& ir.CompilerIrCallArgs)]
+  [ty : (& ast.AstType)]
+  [sig : (& ast.AstType)]) : bool
+  (let
+    [rt : i64 (ty-of bases pi ty true)]
+    [ac : i64 (ir.compiler-ir-call-args-count args)]
+    [ptypes : ast.AstTypeList
+      (bc.compiler-backend-closure-call-param-types bases sig)]
+    (and
+      (!= rt 0)
+      (sval-ok? callee vars)
+      (or (= ptypes.len 0) (= ptypes.len ac))
+      (all? [i (it.range 0 ac)]
+        (let
+          [av : ir.CompilerIrValue (call-arg-at args i)]
+          (sval-ok? (& av) vars)))
+      (all? [i (it.range 0 ptypes.len)]
+        (let
+          [pt : ast.AstType
+            (ast.ast-type-segment-bases-get bases (array-ref ptypes.slots i))]
+          (!= (ty-of bases pi (& pt) false) 0))))))
+
+(define (c-indirect-ok?
+  [vars : i64]
+  [callee : (& ir.CompilerIrValue)]
+  [args : (& ir.CompilerIrCallArgs)]) : bool
+  (and
+    (sval-ok? callee vars)
+    (all? [i (it.range 0 (ir.compiler-ir-call-args-count args))]
+      (let
+        [av : ir.CompilerIrValue (call-arg-at args i)]
+        (c-arg-ok? (& av) vars)))))
 
 ;; The byte size legacy's fast-alloc path serves for this call (the bump
 ;; stub, or its inline form in a loop block), or 0 for an ordinary call.
@@ -814,6 +876,53 @@
           false))]
     [(TailCall name args ty)
       (call-ok? bases tp st plan pi vars has-spans? name args ty true)]
+    [(CallIndirect p)
+      (and
+        (var-ok? p.dst vars)
+        (indirect-call-ok?
+          bases
+          pi
+          vars
+          (& p.callee)
+          (& p.args)
+          (& p.ty)
+          (& p.signature)))]
+    [(TailCallIndirect func args sig)
+      (let
+        [s : ast.AstType (ir-ty sig)]
+        [rt : ast.AstType (ir.compiler-ir-signature-result s)]
+        (indirect-call-ok? bases pi vars func args (& rt) (& s)))]
+    [(CallIndirectC p)
+      (let
+        [rt : i64 (ty-of bases pi (& p.ty) true)]
+        (and
+          (var-ok? p.dst vars)
+          (!= rt 0)
+          (not (grp? rt))
+          (c-indirect-ok? vars (& p.callee) (& p.args))))]
+    [(CallIndirectCAbiStoreResult p)
+      (and
+        (sval-ok? (& p.base) vars)
+        (c-indirect-ok? vars (& p.callee) (& p.args))
+        (<= p.slots.len 2)
+        (all? [k (it.range 0 p.slots.len)]
+          (match (& (array-ref p.slots.slots k))
+            [(Slot sty off) (and (tok? bases pi sty) (imm32? off))])))]
+    [(Syscall d args)
+      (let
+        [ac : i64 (ir.compiler-ir-call-args-count args)]
+        (and
+          tp.linux-syscall
+          (var-ok? d vars)
+          (>= ac 1)
+          (<= ac 7)
+          (all? [k (it.range 0 ac)]
+            (let
+              [av : ir.CompilerIrValue (call-arg-at args k)]
+              (sval-ok? (& av) vars)))))]
+    [(or (EntryArgc d) (EntryArgv d) (EntryEnvp d)) (var-ok? d vars)]
+    [(CpuId d l s _) (and (var-ok? d vars) (val-ok? l vars) (val-ok? s vars))]
+    [(Xgetbv d idx) (and (var-ok? d vars) (val-ok? idx vars))]
     [(Store g v ty)
       (and
         (sval-ok? v vars)
@@ -972,7 +1081,7 @@
   [ins : (& ir.CompilerIrInstr)]) : bool
   (match ins
     [(or (Jump _) (Branch _ _ _) (TotalEnumBranch _ _ _) (TailCall _ _ _)
-         (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
+         (TailCallIndirect _ _ _) (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
       last?]
     [(Return mv)
       (and
@@ -982,10 +1091,24 @@
           [(Some _) true]))]
     ;; A `never` call may end its block: nothing follows a noreturn callee.
     [(Call _ _ _ ty) (or (not last?) (ir.ir-type-never? ty))]
+    [(CallIndirect p)
+      (or
+        (not last?)
+        (match (& p.ty)
+          [(Never) true]
+          [_ false]))]
+    [(CallIndirectC p)
+      (or
+        (not last?)
+        (match (& p.ty)
+          [(Never) true]
+          [_ false]))]
     [(or (Mov _ _ _) (Pack _ _ _) (Word _ _ _ _) (Alloc _ _) (AddrOf _ _ _)
          (Phi _ _ _) (Store _ _ _) (Load _ _ _) (StorePtr _ _ _)
          (StoreOwned _ _ _) (Gep _ _ _ _) (Cast _ _ _ _) (Bitcast _ _ _ _)
-         (BoundsCheck _ _ _) (CopyBytes _ _ _))
+         (BoundsCheck _ _ _) (CopyBytes _ _ _) (CallIndirectCAbiStoreResult _)
+         (Syscall _ _) (EntryArgc _) (EntryArgv _) (EntryEnvp _) (CpuId _ _ _ _)
+         (Xgetbv _ _))
       (not last?)]
     [(BinOp _ op _ _ _)
       (and
@@ -1117,24 +1240,52 @@
       (bo.compiler-backend-index-function-defines? pi name)
       (<= tstack in-stack-args))))
 
+(define (call-out-bytes-from
+  [fa : abi.CompilerRegTargetAbi]
+  [conv : abi.CompilerCallConvention]
+  [aw : i64]) : i64
+  (let
+    [rcnt : i64 (abi.compiler-abi-gp-arg-register-count fa conv)]
+    [sh : i64 (abi.compiler-abi-outgoing-shadow-space fa conv)]
+    [st : i64 (pick (> aw rcnt) (- aw rcnt) 0)]
+    (if (or (> st 0) (> sh 0))
+      (+ sh (* st 8))
+      0)))
+
 (define (call-out-bytes
   [fa : abi.CompilerRegTargetAbi]
   [pi : bs.CompilerBackendProgramIndex]
   [name : i64]
   [ac : i64]) : i64
-  (let
-    ;; The program declares no extern for an implicit runtime abort, whose
-    ;; provider still follows the platform contract.
-    [conv : abi.CompilerCallConvention
-      (if (bf.compiler-backend-runtime-abort-call? pi name)
-        (Platform)
-        (regalloc.compiler-reg-direct-call-convention name))]
-    [rcnt : i64 (abi.compiler-abi-gp-arg-register-count fa conv)]
-    [sh : i64 (abi.compiler-abi-outgoing-shadow-space fa conv)]
-    [st : i64 (pick (> ac rcnt) (- ac rcnt) 0)]
-    (if (or (> st 0) (> sh 0))
-      (+ sh (* st 8))
-      0)))
+  ;; The program declares no extern for an implicit runtime abort, whose
+  ;; provider still follows the platform contract.
+  (call-out-bytes-from
+    fa
+    (if (bf.compiler-backend-runtime-abort-call? pi name)
+      (Platform)
+      (regalloc.compiler-reg-direct-call-convention name))
+    ac))
+
+(define (mark-args!
+  [refs : (&mut (__tl_dyn-array bool))]
+  [uses : (&mut (__tl_dyn-array i64))]
+  [args : (& ir.CompilerIrCallArgs)]) : unit
+  (for [k (it.range 0 (ir.compiler-ir-call-args-count args))]
+    (let
+      [av : ir.CompilerIrValue (call-arg-at args k)]
+      (mark-val! refs uses (& av)))))
+
+(define (note-call-dst!
+  [refs : (&mut (__tl_dyn-array bool))]
+  [written : (&mut (__tl_dyn-array bool))]
+  [tys : (&mut (__tl_dyn-array i64))]
+  [d : i64]
+  [rt : i64]) : bool
+  (if (= (bit-and rt 128) 0)
+    (note-def! refs written tys d rt)
+    (begin
+      (set! (array-ref written d) true)
+      true)))
 
 (define (mark-val!
   [refs : (&mut (__tl_dyn-array bool))]
@@ -1171,6 +1322,30 @@
     [(Var id) (and (var-ok? id (array-length tys)) (grp? (array-ref tys id)))]
     [_ false]))
 
+(define (args-grp-ok-list?
+  [bases : i64]
+  [pi : bs.CompilerBackendProgramIndex]
+  [tys : (& (__tl_dyn-array i64))]
+  [ptypes : (& ast.AstTypeList)]
+  [args : (& ir.CompilerIrCallArgs)]) : bool
+  (for [i (it.range 0 (ir.compiler-ir-call-args-count args))]
+    (let
+      [av : ir.CompilerIrValue (call-arg-at args i)]
+      [pg : bool
+        (and
+          (< i ptypes.len)
+          (grp?
+            (ty-of
+              bases
+              pi
+              (&
+                (ast.ast-type-segment-bases-get
+                  bases
+                  (array-ref ptypes.slots i)))
+              false)))]
+      (when (!= (vgrp? tys (& av)) pg) (return false))))
+  true)
+
 (define (args-grp-ok?
   [bases : i64]
   [pi : bs.CompilerBackendProgramIndex]
@@ -1180,23 +1355,15 @@
   (let
     [ptypes : ast.AstTypeList
       (bc.compiler-backend-call-param-types-index name pi)]
-    (for [i (it.range 0 (ir.compiler-ir-call-args-count args))]
-      (let
-        [av : ir.CompilerIrValue (call-arg-at args i)]
-        [pg : bool
-          (and
-            (< i ptypes.len)
-            (grp?
-              (ty-of
-                bases
-                pi
-                (&
-                  (ast.ast-type-segment-bases-get
-                    bases
-                    (array-ref ptypes.slots i)))
-                false)))]
-        (when (!= (vgrp? tys (& av)) pg) (return false))))
-    true))
+    (args-grp-ok-list? bases pi tys (& ptypes) args)))
+
+(define (no-grp-args?
+  [tys : (& (__tl_dyn-array i64))]
+  [args : (& ir.CompilerIrCallArgs)]) : bool
+  (all? [i (it.range 0 (ir.compiler-ir-call-args-count args))]
+    (let
+      [av : ir.CompilerIrValue (call-arg-at args i)]
+      (not (vgrp? tys (& av))))))
 
 ;; Fail closed unless every operand's word count matches what its instruction
 ;; moves: groups flow only through Mov/Phi/Pack/Word/Call/Return/Load/StorePtr,
@@ -1249,6 +1416,36 @@
                 (and (vgrp? tys src) (not (grp? (array-ref tys d))))]
               [(or (Call _ name args _) (TailCall name args _))
                 (args-grp-ok? bases pi tys name args)]
+              [(CallIndirect p)
+                (let
+                  [pt : ast.AstTypeList
+                    (bc.compiler-backend-closure-call-param-types
+                      bases
+                      (& p.signature))]
+                  (and
+                    (not (vgrp? tys (& p.callee)))
+                    (args-grp-ok-list? bases pi tys (& pt) (& p.args))))]
+              [(TailCallIndirect f args sig)
+                (let
+                  [pt : ast.AstTypeList
+                    (bc.compiler-backend-closure-call-param-types
+                      bases
+                      (& (ir-ty sig)))]
+                  (and
+                    (not (vgrp? tys f))
+                    (args-grp-ok-list? bases pi tys (& pt) args)))]
+              [(CallIndirectC p)
+                (and
+                  (not (vgrp? tys (& p.callee)))
+                  (no-grp-args? tys (& p.args)))]
+              [(CallIndirectCAbiStoreResult p)
+                (and
+                  (not (vgrp? tys (& p.base)))
+                  (not (vgrp? tys (& p.callee)))
+                  (no-grp-args? tys (& p.args)))]
+              [(Syscall _ args) (no-grp-args? tys args)]
+              [(CpuId _ l s _) (and (not (vgrp? tys l)) (not (vgrp? tys s)))]
+              [(Xgetbv _ idx) (not (vgrp? tys idx))]
               [(Return (Some v)) (= (vgrp? tys v) ret-g)]
               [(Load _ p _) (not (vgrp? tys p))]
               [(or (StorePtr p v ty) (StoreOwned p v ty))
@@ -1333,6 +1530,7 @@
     [loop : bool false]
     [var-sh : bool false]
     [has-calls : bool false]
+    [has-sys : bool false]
     [has-alloc : bool false]
     [tails? : bool false]
     ;; Whether a frame address can escape: 0 not yet known, 1 no, 2 yes.
@@ -1362,7 +1560,8 @@
           (for [ii (it.range 0 instrs.len)]
             (match (& (array-ref instrs.slots ii))
               [(or (Alloc _ _) (AddrOf _ _ _)) (set! has-alloc true)]
-              [(TailCall _ _ _) (set! tails? true)]
+              [(or (TailCall _ _ _) (TailCallIndirect _ _ _))
+                (set! tails? true)]
               [_ unit]))]))
     ;; As on the text backend: a tail call retires the frame unless a block
     ;; creating an address of it reaches the call and the address can escape.
@@ -1422,17 +1621,15 @@
                     [aw : i64 (call-words bases tp.abi pi name ac (&mut none))]
                     [ob : i64 (call-out-bytes tp.abi pi name aw)]
                     (when (> ob max-out) (set! max-out ob))
-                    (for [k (it.range 0 ac)]
-                      (let
-                        [av : ir.CompilerIrValue (call-arg-at args k)]
-                        (mark-val! (&mut refs) (&mut uses) (& av)))))
-                  (let
-                    [rt : i64 (ty-of bases pi (& (ir-ty ty)) true)]
-                    (if (= (bit-and rt 128) 0)
-                      (unless
-                        (note-def! (&mut refs) (&mut written) (&mut tys) d rt)
-                        (set! ok false))
-                      (set! (array-ref written d) true)))]
+                    (mark-args! (&mut refs) (&mut uses) args))
+                  (unless
+                    (note-call-dst!
+                      (&mut refs)
+                      (&mut written)
+                      (&mut tys)
+                      d
+                      (ty-of bases pi (& (ir-ty ty)) true))
+                    (set! ok false))]
                 [(TailCall name args _)
                   (let
                     [ac : i64 (ir.compiler-ir-call-args-count args)]
@@ -1447,10 +1644,7 @@
                             2
                             1)))]
                     [fr : bool (and (array-ref tframe bi) (= esc 2))]
-                    (for [k (it.range 0 ac)]
-                      (let
-                        [av : ir.CompilerIrValue (call-arg-at args k)]
-                        (mark-val! (&mut refs) (&mut uses) (& av))))
+                    (mark-args! (&mut refs) (&mut uses) args)
                     (set! (array-ref tframe bi) fr)
                     (unless
                       (direct-tail-ok? tp.abi pi fr in-stack name aw)
@@ -1458,6 +1652,131 @@
                       (let
                         [ob : i64 (call-out-bytes tp.abi pi name aw)]
                         (when (> ob max-out) (set! max-out ob)))))]
+                [(CallIndirect p)
+                  (set! has-calls true)
+                  (mark-val! (&mut refs) (&mut uses) (& p.callee))
+                  (mark-args! (&mut refs) (&mut uses) (& p.args))
+                  (let
+                    [pt : ast.AstTypeList
+                      (bc.compiler-backend-closure-call-param-types
+                        bases
+                        (& p.signature))]
+                    [aw : i64
+                      (call-words-from
+                        bases
+                        tp.abi
+                        (Internal)
+                        pi
+                        (& pt)
+                        (ir.compiler-ir-call-args-count (& p.args))
+                        1
+                        (&mut none))]
+                    [ob : i64 (call-out-bytes-from tp.abi (Internal) aw)]
+                    (when (> ob max-out) (set! max-out ob))
+                    (unless
+                      (note-call-dst!
+                        (&mut refs)
+                        (&mut written)
+                        (&mut tys)
+                        p.dst
+                        (ty-of bases pi (& p.ty) true))
+                      (set! ok false)))]
+                [(TailCallIndirect func args sig)
+                  (mark-val! (&mut refs) (&mut uses) func)
+                  (mark-args! (&mut refs) (&mut uses) args)
+                  (let
+                    [pt : ast.AstTypeList
+                      (bc.compiler-backend-closure-call-param-types
+                        bases
+                        (& (ir-ty sig)))]
+                    [aw : i64
+                      (call-words-from
+                        bases
+                        tp.abi
+                        (Internal)
+                        pi
+                        (& pt)
+                        (ir.compiler-ir-call-args-count args)
+                        1
+                        (&mut none))]
+                    [_ : unit
+                      (when
+                        (and (array-ref tframe bi) (= esc 0))
+                        (set!
+                          esc
+                          (pick
+                            (ir.compiler-ir-block-seq-capture-frame? seq)
+                            2
+                            1)))]
+                    [fr : bool (and (array-ref tframe bi) (= esc 2))]
+                    (set! (array-ref tframe bi) fr)
+                    (when
+                      (or fr (> aw in-reg-cnt))
+                      (set! has-calls true)
+                      (let
+                        [ob : i64 (call-out-bytes-from tp.abi (Internal) aw)]
+                        (when (> ob max-out) (set! max-out ob)))))]
+                [(CallIndirectC p)
+                  (set! has-calls true)
+                  (mark-val! (&mut refs) (&mut uses) (& p.callee))
+                  (mark-args! (&mut refs) (&mut uses) (& p.args))
+                  (let
+                    [ob : i64
+                      (call-out-bytes-from
+                        tp.abi
+                        (Platform)
+                        (ir.compiler-ir-call-args-count (& p.args)))]
+                    (when (> ob max-out) (set! max-out ob))
+                    (unless
+                      (note-call-dst!
+                        (&mut refs)
+                        (&mut written)
+                        (&mut tys)
+                        p.dst
+                        (ty-of bases pi (& p.ty) true))
+                      (set! ok false)))]
+                [(CallIndirectCAbiStoreResult p)
+                  (set! has-calls true)
+                  (mark-val! (&mut refs) (&mut uses) (& p.base))
+                  (mark-val! (&mut refs) (&mut uses) (& p.callee))
+                  (mark-args! (&mut refs) (&mut uses) (& p.args))
+                  (let
+                    [ob : i64
+                      (+
+                        (call-out-bytes-from
+                          tp.abi
+                          (Platform)
+                          (ir.compiler-ir-call-args-count (& p.args)))
+                        16)]
+                    (when (> ob max-out) (set! max-out ob)))]
+                [(Syscall d args)
+                  (set! has-sys true)
+                  (mark-args! (&mut refs) (&mut uses) args)
+                  (unless
+                    (note-def! (&mut refs) (&mut written) (&mut tys) d 24)
+                    (set! ok false))]
+                [(or (EntryArgc d) (EntryArgv d) (EntryEnvp d))
+                  (let
+                    [t : i64
+                      (match (& (array-ref instrs.slots ii))
+                        [(EntryArgc _) 24]
+                        [_ 8])]
+                    (unless
+                      (note-def! (&mut refs) (&mut written) (&mut tys) d t)
+                      (set! ok false)))]
+                [(CpuId d l s _)
+                  (set! has-sys true)
+                  (mark-val! (&mut refs) (&mut uses) l)
+                  (mark-val! (&mut refs) (&mut uses) s)
+                  (unless
+                    (note-def! (&mut refs) (&mut written) (&mut tys) d 24)
+                    (set! ok false))]
+                [(Xgetbv d idx)
+                  (set! has-sys true)
+                  (mark-val! (&mut refs) (&mut uses) idx)
+                  (unless
+                    (note-def! (&mut refs) (&mut written) (&mut tys) d 24)
+                    (set! ok false))]
                 [(Store _ v _) (mark-val! (&mut refs) (&mut uses) v)]
                 [(or (BoundsCheck i l _) (CopyBytes i l _))
                   (mark-val! (&mut refs) (&mut uses) i)
@@ -1581,6 +1900,7 @@
       loop
       var-sh
       has-calls
+      has-sys
       has-alloc
       tframe
       has-phis
@@ -2600,6 +2920,7 @@
                   (set! (array-ref st d) 2))]
               [(or (Mov d _ _) (Phi d _ _) (Call d _ _ _) (Load d _ _))
                 (set! (array-ref st d) 2)]
+              [(CallIndirect p) (set! (array-ref st p.dst) 2)]
               [_ unit]))]))
     (for [v (it.range 0 n)]
       (when
@@ -5519,30 +5840,26 @@
         (set! clob.gp (bit-or clob.gp (bit-and res 65535)))
         (set! clob.xmm (bit-or clob.xmm (bit-and (shr res 16) 65535)))))))
 
-(define (emit-call-args!
+(define (emit-call-args-core!
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& c LeafCtx)]
   [fa : abi.CompilerRegTargetAbi]
+  [conv : abi.CompilerCallConvention]
   [pi : bs.CompilerBackendProgramIndex]
-  [name : i64]
+  [ptypes : (& ast.AstTypeList)]
+  [c-abi? : bool]
   [args : (& c ir.CompilerIrCallArgs)]
-  [ret-ty : (& ast.AstType)]
+  [start-reg : i64]
   [stack-base : i64]
-  [tail-direct? : bool]) : bool
+  [clob-gp : i64]
+  [callee : (& c ir.CompilerIrValue)]
+  [load-callee? : bool]
+  [base : (& c ir.CompilerIrValue)]
+  [save-base-off : i64]) : bool
   (let
-    [conv : abi.CompilerCallConvention
-      (regalloc.compiler-reg-direct-call-convention name)]
     [rcnt : i64 (abi.compiler-abi-gp-arg-register-count fa conv)]
     [ac : i64 (ir.compiler-ir-call-args-count args)]
-    [ptypes : ast.AstTypeList
-      (bc.compiler-backend-call-param-types-index name pi)]
-    [call-clob-gp : i64
-      (if tail-direct?
-        caller-gp-mask
-        (bit-and
-          (regalloc.compiler-reg-ipra-call-clobber-packed fa name args ret-ty)
-          caller-gp-mask))]
-    [pm : ParMoves (par-new (* ac 2))]
+    [pm : ParMoves (par-new (+ (* ac 2) 2))]
     [pos : (__tl_dyn-array i64)
       (if (> ac 0)
         (__tl_make-array i64 ac)
@@ -5550,7 +5867,8 @@
     (when
       (> ac 0)
       (let
-        [_ : i64 (call-words ctx.bases fa pi name ac (&mut pos))]
+        [_ : i64
+          (call-words-from ctx.bases fa conv pi ptypes ac start-reg (&mut pos))]
         unit))
     (for [i (it.range 0 ac)]
       (let
@@ -5560,26 +5878,6 @@
           (if (< p rcnt)
             (abi.compiler-abi-gp-arg-register-id fa conv p)
             (+ stack-base (* (- p rcnt) 8)))]
-        [arg-t : i64
-          (if (< i ptypes.len)
-            (let
-              [pt : ast.AstType
-                (ast.ast-type-segment-bases-get
-                  ctx.bases
-                  (array-ref ptypes.slots i))]
-              [tt : i64
-                (match (& pt)
-                  ;; A C extern's `char` is C's: a constant is already extended
-                  ;; by sign.
-                  [(Char)
-                    (pick
-                      (bo.compiler-backend-extern-call-info-c-abi?
-                        (bo.compiler-backend-index-extern-call-info pi name))
-                      17
-                      33)]
-                  [_ (ty-of ctx.bases pi (& pt) false)])]
-              (pick (!= tt 0) tt 24))
-            24)]
         [av : ir.CompilerIrValue (call-arg-at args i)]
         (when (and (= dki 0) (< dvi 0)) (return false))
         (when
@@ -5601,13 +5899,78 @@
                   (return false)))]
             [_ (return false)])
           (continue))
-        (unless
-          (par-add-val! (&mut pm) ctx dki dvi arg-t (resolve-val ctx (& av)))
-          (return false))))
-    (unless
-      (par-flush! b ctx pi (&mut pm) (bit-or call-clob-gp (ctx-free-mask ctx)))
-      (return false))
-    true))
+        (let
+          [arg-t : i64
+            (cond
+              [(< i ptypes.len)
+                (let
+                  [pt : ast.AstType
+                    (ast.ast-type-segment-bases-get
+                      ctx.bases
+                      (array-ref ptypes.slots i))]
+                  [tt : i64
+                    (match (& pt)
+                      [(Char) (pick c-abi? 17 33)]
+                      [_ (ty-of ctx.bases pi (& pt) false)])]
+                  (pick (!= tt 0) tt 24))]
+              [c-abi? (c-arg-ty ctx (& av))]
+              [else 24])]
+          (unless
+            (par-add-val! (&mut pm) ctx dki dvi arg-t (resolve-val ctx (& av)))
+            (return false)))))
+    (when
+      load-callee?
+      (unless
+        (par-add-val! (&mut pm) ctx 0 r-r11 8 (resolve-val ctx callee))
+        (return false)))
+    (when
+      (>= save-base-off 0)
+      (unless
+        (par-add-val! (&mut pm) ctx 1 save-base-off 8 (resolve-val ctx base))
+        (return false)))
+    (par-flush! b ctx pi (&mut pm) (bit-or clob-gp (ctx-free-mask ctx)))))
+
+(define (emit-call-args!
+  [b : (&mut mo.MirFnBuilder)]
+  [ctx : (& c LeafCtx)]
+  [fa : abi.CompilerRegTargetAbi]
+  [pi : bs.CompilerBackendProgramIndex]
+  [name : i64]
+  [args : (& c ir.CompilerIrCallArgs)]
+  [ret-ty : (& ast.AstType)]
+  [stack-base : i64]
+  [tail-direct? : bool]) : bool
+  (let
+    [conv : abi.CompilerCallConvention
+      (regalloc.compiler-reg-direct-call-convention name)]
+    [ptypes : ast.AstTypeList
+      (bc.compiler-backend-call-param-types-index name pi)]
+    [c-abi? : bool
+      (bo.compiler-backend-extern-call-info-c-abi?
+        (bo.compiler-backend-index-extern-call-info pi name))]
+    [clob-gp : i64
+      (if tail-direct?
+        caller-gp-mask
+        (bit-and
+          (regalloc.compiler-reg-ipra-call-clobber-packed fa name args ret-ty)
+          caller-gp-mask))]
+    [no-val : ir.CompilerIrValue (ir.CompilerIrValue.Unit)]
+    (emit-call-args-core!
+      b
+      ctx
+      fa
+      conv
+      pi
+      (& ptypes)
+      c-abi?
+      args
+      0
+      stack-base
+      clob-gp
+      (& no-val)
+      false
+      (& no-val)
+      -1)))
 
 ;; The registers reading `v` reads: a deferred value's address leaves its home
 ;; unwritten (as `busy-build` counts it).
@@ -5804,6 +6167,304 @@
               true
               (store-var! b ctx dst r-rax))]
           [else true])))))
+
+(define (note-fail-closed! [clob : (&mut ClobberAcc)] [xmm? : bool]) : unit
+  (set! clob.gp (bit-or clob.gp caller-gp-mask))
+  (when xmm? (set! clob.xmm 0xffff))
+  (set! clob.fail-closed? true))
+
+(define (callee-saved-var-reg
+  [ctx : (& c LeafCtx)]
+  [v : (& c ir.CompilerIrValue)]) : i64
+  (match (resolve-val ctx v)
+    [(Var id)
+      (let
+        [r : i64 (array-ref ctx.regs id)]
+        (pick (and (>= r 0) (!= (bit-and callee-gp-mask (shl 1 r)) 0)) r -1))]
+    [_ -1]))
+
+(define (c-arg-ty [ctx : (& LeafCtx)] [v : (& ir.CompilerIrValue)]) : i64
+  (match v
+    [(Var id) (pick (!= (array-ref ctx.tys id) 0) (array-ref ctx.tys id) 24)]
+    [(Char _) 17]
+    [(Bool _) 65]
+    [_ 24]))
+
+(define (lower-call-indirect!
+  [b : (&mut mo.MirFnBuilder)]
+  [ctx : (& c LeafCtx)]
+  [fa : abi.CompilerRegTargetAbi]
+  [pi : bs.CompilerBackendProgramIndex]
+  [clob : (&mut ClobberAcc)]
+  [dst : i64]
+  [callee : (& c ir.CompilerIrValue)]
+  [args : (& c ir.CompilerIrCallArgs)]
+  [ty : (& ast.AstType)]
+  [sig : (& ast.AstType)]
+  [tail-at : i64]) : bool
+  (let
+    [tail? : bool (>= tail-at 0)]
+    [ptypes : ast.AstTypeList
+      (bc.compiler-backend-closure-call-param-types ctx.bases sig)]
+    [rcnt : i64 (abi.compiler-abi-gp-arg-register-count fa (Internal))]
+    [env-reg : i64 (abi.compiler-abi-gp-arg-register-id fa (Internal) 0)]
+    [none : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+    [aw : i64
+      (call-words-from
+        ctx.bases
+        fa
+        (Internal)
+        pi
+        (& ptypes)
+        (ir.compiler-ir-call-args-count args)
+        1
+        (&mut none))]
+    [reg-only? : bool
+      (and
+        tail?
+        (<= aw rcnt)
+        (not
+          (array-ref ctx.tail-frame (array-ref ctx.order (- tail-at ctx.boff)))))]
+    [rt : i64 (ty-of ctx.bases pi ty true)]
+    [known-fn : i64
+      (match callee
+        [(Function name) name]
+        [_ -1])]
+    [no-val : ir.CompilerIrValue (ir.CompilerIrValue.Unit)]
+    (when (< env-reg 0) (return false))
+    (note-fail-closed! clob true)
+    (unless
+      (emit-call-args-core!
+        b
+        ctx
+        fa
+        (Internal)
+        pi
+        (& ptypes)
+        false
+        args
+        1
+        0
+        caller-gp-mask
+        callee
+        (< known-fn 0)
+        (& no-val)
+        -1)
+      (return false))
+    (if (>= known-fn 0)
+      (let
+        [elbl : String
+          (bf.compiler-backend-closure-entry-label
+            (bs.compiler-backend-symbol-text-index pi known-fn))]
+        [sid : i64 (mo.mir-fn-builder-intern-sym! b (& elbl))]
+        (mov! b mo.mir-op-mov-ri 8 env-reg 0 0 0)
+        (when
+          reg-only?
+          (emit-epilogue! b ctx)
+          (br! b mo.mir-op-jmp-sym 0 sid)
+          (return true))
+        (br! b mo.mir-op-call-sym 0 sid))
+      (begin
+        (mem! b mo.mir-op-load 8 env-reg r-r11 no-reg 0 0 8)
+        (when
+          reg-only?
+          (mem! b mo.mir-op-load 8 r-rax r-r11 no-reg 0 0 0)
+          (emit-epilogue! b ctx)
+          (alu! b mo.mir-op-jmp-r 8 0 0 r-rax 0)
+          (return true))
+        (mem! b mo.mir-op-call-m 8 0 r-r11 no-reg 0 0 0)))
+    (if tail?
+      (begin
+        (when
+          (and (!= (bit-and rt 128) 0) (= (bit-and ctx.ret-ty 128) 0))
+          (mov! b mo.mir-op-mov-ri 8 r-rax 0 0 0))
+        (emit-epilogue! b ctx)
+        (br! b mo.mir-op-ret 0 0)
+        true)
+      (cond
+        [(grp? rt) (emit-gcopy! b ctx pi dst -1 r-rax abi.compiler-reg-id-rdx)]
+        [(= (bit-and rt 128) 0)
+          (if (reg-skip? (array-ref ctx.regs dst))
+            true
+            (store-var! b ctx dst r-rax))]
+        [else true]))))
+
+(define (lower-call-indirect-c!
+  [b : (&mut mo.MirFnBuilder)]
+  [ctx : (& c LeafCtx)]
+  [fa : abi.CompilerRegTargetAbi]
+  [pi : bs.CompilerBackendProgramIndex]
+  [clob : (&mut ClobberAcc)]
+  [dst : i64]
+  [base : (& c ir.CompilerIrValue)]
+  [callee : (& c ir.CompilerIrValue)]
+  [args : (& c ir.CompilerIrCallArgs)]
+  [ty : (& ast.AstType)]
+  [slots : (& ir.CompilerIrCAbiReturnSlotSeq)]
+  [store-result? : bool]) : bool
+  (let
+    [sh : i64 (abi.compiler-abi-outgoing-shadow-space fa (Platform))]
+    [save-off : i64
+      (call-out-bytes-from fa (Platform) (ir.compiler-ir-call-args-count args))]
+    [direct-callee : i64 (callee-saved-var-reg ctx callee)]
+    [direct-base : i64
+      (if store-result?
+        (callee-saved-var-reg ctx base)
+        -1)]
+    [empty-pt : ast.AstTypeList (ast.ast-type-list-new)]
+    (note-fail-closed! clob true)
+    (unless
+      (emit-call-args-core!
+        b
+        ctx
+        fa
+        (Platform)
+        pi
+        (& empty-pt)
+        true
+        args
+        0
+        sh
+        (pick ctx.win? 0x0f07 caller-gp-mask)
+        callee
+        (< direct-callee 0)
+        base
+        (if (and store-result? (< direct-base 0))
+          save-off
+          -1))
+      (return false))
+    (alu!
+      b
+      mo.mir-op-call-r
+      8
+      0
+      0
+      (pick (>= direct-callee 0) direct-callee r-r11)
+      0)
+    (if store-result?
+      (let
+        [breg : i64 (pick (>= direct-base 0) direct-base r-r11)]
+        (when (< direct-base 0) (rsp-load! b r-r11 save-off))
+        (for [k (it.range 0 slots.len)]
+          (match (& (array-ref slots.slots k))
+            [(Slot sty off)
+              (mem!
+                b
+                mo.mir-op-store-r
+                (ty-w (ty-of ctx.bases pi sty false))
+                no-reg
+                breg
+                (pick (= k 0) r-rax abi.compiler-reg-id-rdx)
+                0
+                0
+                off)]))
+        true)
+      (let
+        [rt : i64 (ty-of ctx.bases pi ty true)]
+        (when (ty-b? rt) (mov! b mo.mir-op-mov-zx 1 r-rax r-rax 0 0))
+        (if (or (!= (bit-and rt 128) 0) (reg-skip? (array-ref ctx.regs dst)))
+          true
+          (store-var! b ctx dst r-rax))))))
+
+(define (lower-syscall!
+  [b : (&mut mo.MirFnBuilder)]
+  [ctx : (& c LeafCtx)]
+  [pi : bs.CompilerBackendProgramIndex]
+  [clob : (&mut ClobberAcc)]
+  [dst : i64]
+  [args : (& c ir.CompilerIrCallArgs)]) : bool
+  (let
+    [ac : i64 (ir.compiler-ir-call-args-count args)]
+    [sregs : (Array i64 7)
+      (array
+        r-rax
+        abi.compiler-reg-id-rdi
+        abi.compiler-reg-id-rsi
+        abi.compiler-reg-id-rdx
+        abi.compiler-reg-id-r10
+        abi.compiler-reg-id-r8
+        abi.compiler-reg-id-r9)]
+    [pm : ParMoves (par-new ac)]
+    (for [i (it.range 1 ac)]
+      (let
+        [av : ir.CompilerIrValue (call-arg-at args i)]
+        (unless
+          (par-add-val!
+            (&mut pm)
+            ctx
+            0
+            (array-ref sregs i)
+            24
+            (resolve-val ctx (& av)))
+          (return false))))
+    (let
+      [num : ir.CompilerIrValue (call-arg-at args 0)]
+      (unless
+        (par-add-val! (&mut pm) ctx 0 r-rax 24 (resolve-val ctx (& num)))
+        (return false)))
+    (unless
+      (par-flush!
+        b
+        ctx
+        pi
+        (&mut pm)
+        (bit-or caller-gp-mask (ctx-free-mask ctx)))
+      (return false))
+    (br! b mo.mir-op-sys 0 0)
+    (note-fail-closed! clob false)
+    (if (reg-skip? (array-ref ctx.regs dst))
+      true
+      (store-var! b ctx dst r-rax))))
+
+(define (lower-cpuid!
+  [b : (&mut mo.MirFnBuilder)]
+  [ctx : (& c LeafCtx)]
+  [pi : bs.CompilerBackendProgramIndex]
+  [dst : i64]
+  [leaf : (& c ir.CompilerIrValue)]
+  [subleaf : (& c ir.CompilerIrValue)]
+  [reg-index : i64]) : bool
+  (let
+    [pm : ParMoves (par-new 2)]
+    (unless
+      (and
+        (par-add-val! (&mut pm) ctx 0 r-rcx 24 (resolve-val ctx subleaf))
+        (par-add-val! (&mut pm) ctx 0 r-rax 24 (resolve-val ctx leaf))
+        (par-flush!
+          b
+          ctx
+          pi
+          (&mut pm)
+          (bit-or caller-gp-mask (ctx-free-mask ctx))))
+      (return false))
+    (rr! b r-r11 abi.compiler-reg-id-rbx)
+    (br! b mo.mir-op-sys 1 0)
+    (cond
+      [(= reg-index 0) unit]
+      [(= reg-index 1)
+        (mov! b mo.mir-op-mov-rr 4 r-rax abi.compiler-reg-id-rbx 0 0)]
+      [(= reg-index 2) (mov! b mo.mir-op-mov-rr 4 r-rax r-rcx 0 0)]
+      [(= reg-index 3)
+        (mov! b mo.mir-op-mov-rr 4 r-rax abi.compiler-reg-id-rdx 0 0)]
+      [else (mov! b mo.mir-op-mov-ri 8 r-rax 0 0 0)])
+    (rr! b abi.compiler-reg-id-rbx r-r11)
+    (if (reg-skip? (array-ref ctx.regs dst))
+      true
+      (store-var! b ctx dst r-rax))))
+
+(define (lower-xgetbv!
+  [b : (&mut mo.MirFnBuilder)]
+  [ctx : (& c LeafCtx)]
+  [pi : bs.CompilerBackendProgramIndex]
+  [dst : i64]
+  [idx : (& c ir.CompilerIrValue)]) : bool
+  (unless (load! b ctx pi idx 24 r-rcx) (return false))
+  (br! b mo.mir-op-sys 2 0)
+  (alu! b mo.mir-op-shift-imm 8 mo.mir-shift-shl abi.compiler-reg-id-rdx 0 32)
+  (alu! b mo.mir-op-alu-rr 8 mo.mir-alu-or r-rax abi.compiler-reg-id-rdx 0)
+  (if (reg-skip? (array-ref ctx.regs dst))
+    true
+    (store-var! b ctx dst r-rax)))
 
 ;; Target the same argument-free bump stub as the textual emitter.
 (define (lower-fast-alloc!
@@ -7243,6 +7904,106 @@
             ii)))]
     [(TailCall name args ty)
       (ok-next (lower-call! b ctx fa plan pi clob -1 name args ty cur) ii)]
+    [(CallIndirect p)
+      (ok-next
+        (lower-call-indirect!
+          b
+          ctx
+          fa
+          pi
+          clob
+          p.dst
+          (& p.callee)
+          (& p.args)
+          (& p.ty)
+          (& p.signature)
+          -1)
+        ii)]
+    [(TailCallIndirect func args sig)
+      (let
+        [s : ast.AstType (ir-ty sig)]
+        [rt : ast.AstType (ir.compiler-ir-signature-result s)]
+        (ok-next
+          (lower-call-indirect! b ctx fa pi clob -1 func args (& rt) (& s) cur)
+          ii))]
+    [(CallIndirectC p)
+      (let
+        [no-val : ir.CompilerIrValue (ir.CompilerIrValue.Unit)]
+        [empty-slots : ir.CompilerIrCAbiReturnSlotSeq
+          (ir.CompilerIrCAbiReturnSlotSeq
+            (__tl_make-array ir.CompilerIrCAbiReturnSlot 0)
+            0)]
+        (ok-next
+          (lower-call-indirect-c!
+            b
+            ctx
+            fa
+            pi
+            clob
+            p.dst
+            (& no-val)
+            (& p.callee)
+            (& p.args)
+            (& p.ty)
+            (& empty-slots)
+            false)
+          ii))]
+    [(CallIndirectCAbiStoreResult p)
+      (let
+        [u : ast.AstType (ast.AstType.Unit)]
+        (ok-next
+          (lower-call-indirect-c!
+            b
+            ctx
+            fa
+            pi
+            clob
+            -1
+            (& p.base)
+            (& p.callee)
+            (& p.args)
+            (& u)
+            (& p.slots)
+            true)
+          ii))]
+    [(Syscall dst args) (ok-next (lower-syscall! b ctx pi clob dst args) ii)]
+    [(or (EntryArgc dst) (EntryArgv dst) (EntryEnvp dst))
+      (let
+        [dr : i64 (array-ref ctx.regs dst)]
+        (when (reg-skip? dr) (return (+ ii 1)))
+        (let
+          [treg : i64 (pick (>= dr 0) dr ctx.s1)]
+          [lib? : bool
+            (bs.compiler-backend-state-library-object? pi.backend-state)]
+          [sym-name : String
+            (match (& (array-ref instrs.slots ii))
+              [(EntryArgc _)
+                (if lib?
+                  "__tl_argc"
+                  ".L_tl_argc")]
+              [(EntryArgv _)
+                (if lib?
+                  "__tl_argv"
+                  ".L_tl_argv")]
+              [_
+                (if lib?
+                  "__tl_envp"
+                  ".L_tl_envp")])]
+          (when (< treg 0) (return -1))
+          (mem!
+            b
+            mo.mir-op-load-sym
+            8
+            treg
+            0
+            0
+            0
+            0
+            (mo.mir-fn-builder-intern-sym! b (& sym-name)))
+          (ok-next (store-var! b ctx dst treg) ii)))]
+    [(CpuId dst leaf subleaf reg-index)
+      (ok-next (lower-cpuid! b ctx pi dst leaf subleaf reg-index) ii)]
+    [(Xgetbv dst idx) (ok-next (lower-xgetbv! b ctx pi dst idx) ii)]
     [(BinOp dst op lhs rhs raw-ty)
       (let
         [ty-ast : ast.AstType (ir-ty raw-ty)]
@@ -7569,7 +8330,7 @@
     [used : i64 0]
     [rcnt : i64 (abi.compiler-abi-gp-arg-register-count fn-abi (Internal))]
     [callee-order : (Array i64 5) (array 3 12 13 14 15)]
-    (if scan.has-calls?
+    (if (or scan.has-calls? scan.has-sys?)
       (let
         [cc : i64 0]
         (for [p (it.range 0 params.len)]
@@ -8624,7 +9385,12 @@
                     (and (>= wr 0) (< wr 16) (!= (bit-and same (shl 1 wr)) 0)))
                   0]
                 [else same])))
-          (if (or (= op mo.mir-op-call-sym) (= op mo.mir-op-muldiv))
+          (if (or
+            (= op mo.mir-op-call-sym)
+            (= op mo.mir-op-call-r)
+            (= op mo.mir-op-call-m)
+            (= op mo.mir-op-sys)
+            (= op mo.mir-op-muldiv))
             (begin
               (set! z32 0)
               (set! s32 0))
@@ -8783,7 +9549,13 @@
               (set! i j)))
           (begin
             (when
-              (= (cast ins.op : i64) mo.mir-op-call-sym)
+              (let
+                [op : i64 (cast ins.op : i64)]
+                (or
+                  (= op mo.mir-op-call-sym)
+                  (= op mo.mir-op-call-r)
+                  (= op mo.mir-op-call-m)
+                  (= op mo.mir-op-sys)))
               (set! xmm-zero? false))
             (when
               (and
@@ -8834,9 +9606,12 @@
           (and (mo.mir-op-mem? op) (= (cast ins.src1 : i64) r-rsp))
           (set! frame? true))
         (when
-          (and
-            (= op mo.mir-op-call-sym)
-            (not (abort-call? (& (array-ref b.syms.slots ins.imm)))))
+          (or
+            (= op mo.mir-op-call-r)
+            (= op mo.mir-op-call-m)
+            (and
+              (= op mo.mir-op-call-sym)
+              (not (abort-call? (& (array-ref b.syms.slots ins.imm))))))
           (set! calls? true))))
     (for [ci (it.range 0 ctx.saved-cnt)]
       (let
@@ -8853,7 +9628,11 @@
                 (or
                   (= (cast ins.dst : i64) r)
                   (= (cast ins.src1 : i64) r)
-                  (= (cast ins.src2 : i64) r)))
+                  (= (cast ins.src2 : i64) r)
+                  (and
+                    (= op mo.mir-op-sys)
+                    (= (cast ins.cc : i64) 1)
+                    (= r abi.compiler-reg-id-rbx))))
               (set! hit true)
               (break))))
         (unless hit (set! drop (bit-or drop (shl 1 r))) (+= extra 8))))
@@ -8961,7 +9740,12 @@
         [off : i64 -1]
         [lost : i64
           (cond
-            [(= op mo.mir-op-call-sym) caller-gp-mask]
+            [(or
+                (= op mo.mir-op-call-sym)
+                (= op mo.mir-op-call-r)
+                (= op mo.mir-op-call-m))
+              caller-gp-mask]
+            [(= op mo.mir-op-sys) 0x080f]
             [(= op mo.mir-op-muldiv) ar-div-mask]
             [(or
                 (= op mo.mir-op-push-r)
@@ -9052,7 +9836,11 @@
     run-stop-ops
     (bit-or
       (bit-or
-        (bit-or (shl 1 mo.mir-op-call-sym) (shl 1 mo.mir-op-call-helper))
+        (bit-or
+          (bit-or (shl 1 mo.mir-op-call-sym) (shl 1 mo.mir-op-call-helper))
+          (bit-or
+            (shl 1 mo.mir-op-call-r)
+            (bit-or (shl 1 mo.mir-op-call-m) (shl 1 mo.mir-op-sys))))
         (bit-or (shl 1 mo.mir-op-muldiv) (shl 1 mo.mir-op-cxt)))
       (bit-or
         (bit-or (shl 1 mo.mir-op-push-r) (shl 1 mo.mir-op-pop-r))
@@ -9401,8 +10189,16 @@
     [last (& (array-ref instrs.slots (- instrs.len 1)))]
     (cond
       [(match last
-          [(or (Return _) (TailCall _ _ _)) true]
+          [(or (Return _) (TailCall _ _ _) (TailCallIndirect _ _ _)) true]
           [(Call _ _ _ ty) (ir.ir-type-never? ty)]
+          [(CallIndirect p)
+            (match (& p.ty)
+              [(Never) true]
+              [_ false])]
+          [(CallIndirectC p)
+            (match (& p.ty)
+              [(Never) true]
+              [_ false])]
           [_ false])
         1]
       [(not (ir.compiler-ir-instr-terminator? last)) -1]
@@ -9873,7 +10669,7 @@
               (bit-or
                 (run-edge pos (lbl-of lbls t) s q e)
                 (run-edge pos (lbl-of lbls f) s q e))]
-            [(or (Return _) (TailCall _ _ _)) 0]
+            [(or (Return _) (TailCall _ _ _) (TailCallIndirect _ _ _)) 0]
             [_ 2])]
         (when
           (or (= (bit-and k 2) 2) (and (= q (- e 1)) (= (bit-and k 5) 4)))
@@ -10004,8 +10800,10 @@
   [bi : i64]
   [ins : (& ir.CompilerIrInstr)]) : bool
   (match ins
-    [(or (Call _ _ _ _) (CopyBytes _ _ _) (Alloc _ _) (AddrOf _ _ _)
-         (BoundsCheck _ _ _))
+    [(or (Call _ _ _ _) (CallIndirect _) (TailCallIndirect _ _ _)
+         (CallIndirectC _) (CallIndirectCAbiStoreResult _) (Syscall _ _)
+         (CpuId _ _ _ _) (Xgetbv _ _) (CopyBytes _ _ _) (Alloc _ _)
+         (AddrOf _ _ _) (BoundsCheck _ _ _))
       true]
     [(TailCall name args _)
       (let
@@ -10320,6 +11118,10 @@
         (> (divmod-kind op) 0)
         ar-div-mask
         (pick (ir.compiler-ir-binop-shift? op) (shl 1 r-rcx) 0))]
+    [(or (CallIndirect _) (TailCallIndirect _ _ _) (CallIndirectC _)
+         (CallIndirectCAbiStoreResult _) (Syscall _ _) (CpuId _ _ _ _)
+         (Xgetbv _ _))
+      caller-gp-mask]
     [_ 0]))
 
 ;; What is busy at instructions `lo` until `hi` of block `bi`.
@@ -10662,9 +11464,13 @@
       (and
         ctx.win?
         (> b.instrs.len 0)
-        (=
-          (cast (array-ref b.instrs.slots (- b.instrs.len 1)).op : i64)
-          mo.mir-op-call-sym))
+        (let
+          [lop : i64
+            (cast (array-ref b.instrs.slots (- b.instrs.len 1)).op : i64)]
+          (or
+            (= lop mo.mir-op-call-sym)
+            (= lop mo.mir-op-call-r)
+            (= lop mo.mir-op-call-m))))
       (br! b mo.mir-op-ud2 0 0))
     (when
       dbg?
