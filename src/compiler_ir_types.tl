@@ -7458,6 +7458,17 @@
             builder
             (compiler-ir-block-seq-take! (&mut seq) index))))]))
 
+(define (compiler-ir-block-builder-append-slice!
+  [builder : (&mut builder CompilerIrBlockBuilder)]
+  [blocks : (& blocks (Slice CompilerIrBlock))]) : unit
+  (match blocks
+    [(slice) unit]
+    [(slice block & rest)
+      (compiler-ir-block-builder-push!
+        builder
+        (owned_view.compiler-owned-reference-shared-view block))
+      (compiler-ir-block-builder-append-slice! builder rest)]))
+
 ;; Moves a block out of an owned backing array, leaving an empty placeholder.
 (define (compiler-ir-block-array-take!
   [slots : (&mut slots (__tl_dyn-array CompilerIrBlock))]

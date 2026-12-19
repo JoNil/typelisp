@@ -556,13 +556,6 @@
     (,builder (&mut collect-out) ,@contexts)
     (ir.compiler-ir-block-builder-to-list collect-out)))
 
-(define (opt-copied-block [block : ir.CompilerIrBlock]) : ir.CompilerIrBlock
-  block)
-
-;; A fresh owned list holding the same blocks in order.
-(define (opt-blocks-copy [blocks : (& ir.CompilerIrBlockList)]) : ir.CompilerIrBlockList
-  (opt-blocks-map blocks opt-copied-block))
-
 ;; `prefix`'s blocks followed by `tail`'s, as one fresh list.
 (define (opt-blocks-append
   [prefix : (& ir.CompilerIrBlockList)]
@@ -573,12 +566,12 @@
         (+
           (ir.compiler-ir-block-list-count prefix)
           (ir.compiler-ir-block-list-count tail)))]
-    (ir.compiler-ir-block-builder-append-list!
+    (ir.compiler-ir-block-builder-append-slice!
       (&mut out)
-      (opt-blocks-copy prefix))
-    (ir.compiler-ir-block-builder-append-list!
+      (ir.compiler-ir-block-list-view prefix))
+    (ir.compiler-ir-block-builder-append-slice!
       (&mut out)
-      (opt-blocks-copy tail))
+      (ir.compiler-ir-block-list-view tail))
     (ir.compiler-ir-block-builder-to-list out)))
 
 (defenum CompilerOptimizedProgram
@@ -80444,7 +80437,12 @@
     [out : ir.CompilerIrBlockBuilder
       (ir.compiler-ir-block-builder-with-capacity
         (ir.compiler-ir-block-list-count blocks))]
-    (match (opt-bce-mb-wire-exit-blocks! (&mut out) wire blocks cell stubs)
+    (match (opt-bce-mb-wire-exit-blocks!
+      (&mut out)
+      wire
+      (ir.compiler-ir-block-list-view blocks)
+      cell
+      stubs)
       [(No) (No)]
       [(Some wired-stubs)
         (Some (ir.compiler-ir-block-builder-to-list out) wired-stubs)])))
@@ -80452,42 +80450,36 @@
 (define (opt-bce-mb-wire-exit-blocks!
   [out : (&mut out ir.CompilerIrBlockBuilder)]
   [wire : (& (OptBceMbWireInputs pred-map all body defs))]
-  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [blocks : (& blocks (Slice ir.CompilerIrBlock))]
   [cell : (&mut cell (__tl_dyn-array i64))]
   [stubs-input : OptLabelSet]) : OptBceMbMaybeLabels
   (let
     [stubs : OptLabelSet stubs-input]
-    [owned : ir.CompilerIrBlockList (opt-blocks-copy blocks)]
-    (match owned
-      [(Array seq)
-        (for [bi (iterator.range 0 seq.len)]
-          (match (ir.compiler-ir-block-seq-take! (&mut seq) bi)
-            [(Block label instrs)
-              (if (opt-label-contains
-                (opt-bce-label-set-copy (& wire.body-labels))
-                label)
-                (ir.compiler-ir-block-builder-push! out (Block label instrs))
-                (let
-                  [uses : opt_i64_i64_map.Map
-                    (opt-bce-mb-nonphi-uses-seq
-                      (&mut (ir.compiler-ir-id-list-new))
-                      (opt_i64_i64_map.with-capacity 8)
-                      (& instrs)
-                      0)]
-                  (match (opt-bce-mb-wire-block
-                    wire
-                    label
-                    (& instrs)
-                    (& uses)
-                    cell)
-                    [(No) (return (No))]
-                    [(Same)
-                      (ir.compiler-ir-block-builder-push!
-                        out
-                        (Block label instrs))]
-                    [(Some wired-block block-stubs)
-                      (ir.compiler-ir-block-builder-push! out wired-block)
-                      (set! stubs (opt-label-union block-stubs stubs))])))]))])
+    (for [bi (iterator.range 0 (array-length blocks))]
+      (match (& (array-ref blocks bi))
+        [(Block label instrs)
+          (if (opt-label-contains
+            (opt-bce-label-set-copy (& wire.body-labels))
+            label)
+            (ir.compiler-ir-block-builder-append-slice!
+              out
+              (slice-view blocks bi 1))
+            (let
+              [uses : opt_i64_i64_map.Map
+                (opt-bce-mb-nonphi-uses-seq
+                  (&mut (ir.compiler-ir-id-list-new))
+                  (opt_i64_i64_map.with-capacity 8)
+                  instrs
+                  0)]
+              (match (opt-bce-mb-wire-block wire label (& instrs) (& uses) cell)
+                [(No) (return (No))]
+                [(Same)
+                  (ir.compiler-ir-block-builder-append-slice!
+                    out
+                    (slice-view blocks bi 1))]
+                [(Some wired-block block-stubs)
+                  (ir.compiler-ir-block-builder-push! out wired-block)
+                  (set! stubs (opt-label-union block-stubs stubs))])))]))
     (Some stubs)))
 
 ;; --- exit-stub phi escapes ----------------------------------------------------
@@ -81246,28 +81238,16 @@
 ;; The stub blocks in layout order (they join the fast clone group).
 (define (opt-bce-mb-stub-blocks-from!
   [out : (&mut ir.CompilerIrBlockBuilder)]
-  [blocks : (& ir.CompilerIrBlockList)]
+  [blocks : (& (Slice ir.CompilerIrBlock))]
   [stub-labels : OptLabelSet]) : unit
-  (let
-    [owned : ir.CompilerIrBlockList (opt-blocks-copy blocks)]
-    (match owned
-      [(Array seq)
-        (for [bi (iterator.range 0 seq.len)]
-          (match (ir.compiler-ir-block-seq-take! (&mut seq) bi)
-            [(Block label instrs)
-              (when
-                (opt-label-contains stub-labels label)
-                (ir.compiler-ir-block-builder-push! out (Block label instrs)))]))])))
-
-(define (opt-bce-mb-stub-blocks
-  [blocks : (& ir.CompilerIrBlockList)]
-  [stub-labels : OptLabelSet]) : ir.CompilerIrBlockList
-  (let
-    [out : ir.CompilerIrBlockBuilder
-      (ir.compiler-ir-block-builder-with-capacity
-        (ir.compiler-ir-block-list-count blocks))]
-    (opt-bce-mb-stub-blocks-from! (&mut out) blocks stub-labels)
-    (ir.compiler-ir-block-builder-to-list out)))
+  (for [bi (iterator.range 0 (array-length blocks))]
+    (match (& (array-ref blocks bi))
+      [(Block label _)
+        (when
+          (opt-label-contains stub-labels label)
+          (ir.compiler-ir-block-builder-append-slice!
+            out
+            (slice-view blocks bi 1)))])))
 
 ;; --- guard condition derivation ------------------------------------------------
 ;; Seed equality for the bounded header phi: both seeds are preheader-edge
@@ -86656,7 +86636,7 @@
 
 (define (opt-bce-mb-rewrite-blocks!
   [out : (&mut out ir.CompilerIrBlockBuilder)]
-  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [blocks : (& blocks (Slice ir.CompilerIrBlock))]
   [shape : (& (OptBceMbShape body))]
   [rewrite
     : (OptBceMbRewriteInputs
@@ -86674,116 +86654,113 @@
           (str_cat.str-cat
             (ir.compiler-ir-label-text shape.header)
             "__bce_guard")))]
-    [owned : ir.CompilerIrBlockList (opt-blocks-copy blocks)]
-    (match owned
-      [(Array seq)
-        (for [bi (iterator.range 0 seq.len)]
-          (match (ir.compiler-ir-block-seq-take! (&mut seq) bi)
-            [(Block label instrs)
-              (cond
-                [(= label shape.header)
-                  (match rewrite.precheck
-                    [(Skip skip-label real-exit _)
-                      (ir.compiler-ir-block-builder-push!
-                        out
-                        (ir.CompilerIrBlock.Block
-                          skip-label
-                          (ir.compiler-ir-instr-seq1 (Jump real-exit))))]
-                    [_ unit])
+    (for [bi (iterator.range 0 (array-length blocks))]
+      (match (& (array-ref blocks bi))
+        [(Block label instrs)
+          (cond
+            [(= label shape.header)
+              (match rewrite.precheck
+                [(Skip skip-label real-exit _)
+                  (ir.compiler-ir-block-builder-push!
+                    out
+                    (ir.CompilerIrBlock.Block
+                      skip-label
+                      (ir.compiler-ir-instr-seq1 (Jump real-exit))))]
+                [_ unit])
+              (ir.compiler-ir-block-builder-push!
+                out
+                (replace!
+                  (deref rewrite.guard-block)
+                  (ir.CompilerIrBlock.Block
+                    (ir.compiler-ir-label-none)
+                    (ir.compiler-ir-instr-seq-empty))))
+              (match rewrite.split-emitted
+                [(Some part-blocks _)
                   (ir.compiler-ir-block-builder-push!
                     out
                     (replace!
-                      (deref rewrite.guard-block)
+                      (deref rewrite.phi-guard-block)
                       (ir.CompilerIrBlock.Block
                         (ir.compiler-ir-label-none)
                         (ir.compiler-ir-instr-seq-empty))))
-                  (match rewrite.split-emitted
-                    [(Some part-blocks _)
-                      (ir.compiler-ir-block-builder-push!
-                        out
-                        (replace!
-                          (deref rewrite.phi-guard-block)
-                          (ir.CompilerIrBlock.Block
-                            (ir.compiler-ir-label-none)
-                            (ir.compiler-ir-instr-seq-empty))))
-                      (ir.compiler-ir-block-builder-append-list!
-                        out
-                        (opt-blocks-copy rewrite.fast-blocks))
-                      (ir.compiler-ir-block-builder-append-list!
-                        out
-                        (opt-blocks-copy part-blocks))]
+                  (ir.compiler-ir-block-builder-append-slice!
+                    out
+                    (ir.compiler-ir-block-list-view rewrite.fast-blocks))
+                  (ir.compiler-ir-block-builder-append-slice!
+                    out
+                    (ir.compiler-ir-block-list-view (& part-blocks)))]
+                [(No)
+                  (ir.compiler-ir-block-builder-append-slice!
+                    out
+                    (ir.compiler-ir-block-list-view rewrite.fast-blocks))])
+              (ir.compiler-ir-block-builder-push!
+                out
+                (ir.CompilerIrBlock.Block
+                  label
+                  (opt-relabel-phi-instrs
+                    (& instrs)
+                    0
+                    shape.preheader
+                    guard-label)))]
+            [(= label shape.preheader)
+              (ir.compiler-ir-block-builder-push!
+                out
+                (ir.CompilerIrBlock.Block
+                  label
+                  (match rewrite.precheck
                     [(No)
-                      (ir.compiler-ir-block-builder-append-list!
-                        out
-                        (opt-blocks-copy rewrite.fast-blocks))])
-                  (ir.compiler-ir-block-builder-push!
-                    out
-                    (ir.CompilerIrBlock.Block
-                      label
-                      (opt-relabel-phi-instrs
+                      (opt-unroll-retarget-instrs
                         (& instrs)
-                        0
-                        shape.preheader
-                        guard-label)))]
-                [(= label shape.preheader)
-                  (ir.compiler-ir-block-builder-push!
-                    out
-                    (ir.CompilerIrBlock.Block
-                      label
-                      (match rewrite.precheck
-                        [(No)
-                          (opt-unroll-retarget-instrs
-                            (& instrs)
-                            shape.header
-                            guard-label)]
-                        [(Skip skip-label _ _)
-                          (opt-bce-mb-precheck-preheader-instrs
-                            (& instrs)
-                            rewrite.enter-var
-                            (& shape.seed)
-                            (& shape.bound)
-                            guard-label
-                            skip-label)])))]
-                [(opt-label-contains
-                    (opt-bce-label-set-copy (& shape.body-labels))
-                    label)
-                  (ir.compiler-ir-block-builder-push!
-                    out
-                    (ir.CompilerIrBlock.Block label instrs))]
-                [else
-                  (let
-                    [body-labels : OptLabelSet
-                      (opt-bce-label-set-copy (& shape.body-labels))]
-                    [extended1 : ir.CompilerIrInstrSeq
+                        shape.header
+                        guard-label)]
+                    [(Skip skip-label _ _)
+                      (opt-bce-mb-precheck-preheader-instrs
+                        (& instrs)
+                        rewrite.enter-var
+                        (& shape.seed)
+                        (& shape.bound)
+                        guard-label
+                        skip-label)])))]
+            [(opt-label-contains
+                (opt-bce-label-set-copy (& shape.body-labels))
+                label)
+              (ir.compiler-ir-block-builder-append-slice!
+                out
+                (slice-view blocks bi 1))]
+            [else
+              (let
+                [body-labels : OptLabelSet
+                  (opt-bce-label-set-copy (& shape.body-labels))]
+                [extended1 : ir.CompilerIrInstrSeq
+                  (opt-clone-extend-exit-instrs
+                    (& instrs)
+                    0
+                    rewrite.remap
+                    (& (Body body-labels "__bce_fast")))]
+                [extended : ir.CompilerIrInstrSeq
+                  (match rewrite.split-emitted
+                    [(Some _ part-remap)
                       (opt-clone-extend-exit-instrs
-                        (& instrs)
+                        (& extended1)
                         0
-                        rewrite.remap
-                        (& (Body body-labels "__bce_fast")))]
-                    [extended : ir.CompilerIrInstrSeq
-                      (match rewrite.split-emitted
-                        [(Some _ part-remap)
-                          (opt-clone-extend-exit-instrs
-                            (& extended1)
-                            0
-                            (& part-remap)
-                            (& (Body body-labels "__bce_fast_part")))]
-                        [(No) extended1])]
-                    [final-instrs : ir.CompilerIrInstrSeq
-                      (match rewrite.precheck
-                        [(Skip skip-label real-exit exit-edge)
-                          (if (= label real-exit)
-                            (opt-bce-mb-extend-skip-exit-phis
-                              (& extended)
-                              rewrite.header-instrs
-                              shape.preheader
-                              skip-label
-                              exit-edge)
-                            extended)]
-                        [_ extended])]
-                    (ir.compiler-ir-block-builder-push!
-                      out
-                      (ir.CompilerIrBlock.Block label final-instrs)))])]))])))
+                        (& part-remap)
+                        (& (Body body-labels "__bce_fast_part")))]
+                    [(No) extended1])]
+                [final-instrs : ir.CompilerIrInstrSeq
+                  (match rewrite.precheck
+                    [(Skip skip-label real-exit exit-edge)
+                      (if (= label real-exit)
+                        (opt-bce-mb-extend-skip-exit-phis
+                          (& extended)
+                          rewrite.header-instrs
+                          shape.preheader
+                          skip-label
+                          exit-edge)
+                        extended)]
+                    [_ extended])]
+                (ir.compiler-ir-block-builder-push!
+                  out
+                  (ir.CompilerIrBlock.Block label final-instrs)))])]))))
 
 ;; Canonical spelling of a value for cross-block comparison: vars resolved
 ;; through the block list's single-def Mov chains, and through same-width
@@ -86947,24 +86924,19 @@
                 [split-emitted : OptBceMbSplitEmitted
                   (OptBceMbSplitEmitted.Some part-blocks part-remap)]
                 (Some
-                  (let
-                    [out : ir.CompilerIrBlockBuilder
-                      (ir.compiler-ir-block-builder-with-capacity
-                        (ir.compiler-ir-block-list-count blocks))]
-                    (opt-bce-mb-rewrite-blocks!
-                      (&mut out)
-                      blocks
-                      shape
-                      (OptBceMbRewriteInputs
-                        (&mut guard-block)
-                        (&mut phi-guard-block)
-                        (& fast-blocks)
-                        (& remap)
-                        (& precheck)
-                        enter-var
-                        header-instrs
-                        (& split-emitted)))
-                    (ir.compiler-ir-block-builder-to-list out))
+                  (opt-blocks-build
+                    blocks
+                    opt-bce-mb-rewrite-blocks!
+                    shape
+                    (OptBceMbRewriteInputs
+                      (&mut guard-block)
+                      (&mut phi-guard-block)
+                      (& fast-blocks)
+                      (& remap)
+                      (& precheck)
+                      enter-var
+                      header-instrs
+                      (& split-emitted)))
                   (array-ref cell 0)))]
             [(OptBceMbPartSplit.No)
               (let
@@ -86994,24 +86966,19 @@
                     (ir.compiler-ir-instr-seq-empty))]
                 [split-emitted : OptBceMbSplitEmitted (OptBceMbSplitEmitted.No)]
                 (Some
-                  (let
-                    [out : ir.CompilerIrBlockBuilder
-                      (ir.compiler-ir-block-builder-with-capacity
-                        (ir.compiler-ir-block-list-count blocks))]
-                    (opt-bce-mb-rewrite-blocks!
-                      (&mut out)
-                      blocks
-                      shape
-                      (OptBceMbRewriteInputs
-                        (&mut guard-block)
-                        (&mut no-phi-guard)
-                        (& fast-blocks)
-                        (& remap)
-                        (& precheck)
-                        enter-var
-                        header-instrs
-                        (& split-emitted)))
-                    (ir.compiler-ir-block-builder-to-list out))
+                  (opt-blocks-build
+                    blocks
+                    opt-bce-mb-rewrite-blocks!
+                    shape
+                    (OptBceMbRewriteInputs
+                      (&mut guard-block)
+                      (&mut no-phi-guard)
+                      (& fast-blocks)
+                      (& remap)
+                      (& precheck)
+                      enter-var
+                      header-instrs
+                      (& split-emitted)))
                   (array-ref cell 0)))]))])))
 
 ;; Apply with a settled clone group: the loop's own blocks plus every stub the
@@ -87109,7 +87076,10 @@
           [(Some wired-blocks stub-labels)
             (let
               [stub-blocks : ir.CompilerIrBlockList
-                (opt-bce-mb-stub-blocks (& wired-blocks) stub-labels)]
+                (opt-blocks-build
+                  wired-blocks
+                  opt-bce-mb-stub-blocks-from!
+                  stub-labels)]
               [clone-labels : OptLabelSet
                 (opt-label-union stub-labels body-labels)]
               [clone-blocks : ir.CompilerIrBlockList
@@ -87159,8 +87129,9 @@
                           (opt-blocks-append
                             (& clone-blocks)
                             (&
-                              (opt-bce-mb-stub-blocks
-                                (& wired-blocks)
+                              (opt-blocks-build
+                                wired-blocks
+                                opt-bce-mb-stub-blocks-from!
                                 phi-stubs)))]
                         (if (opt-bce-mb-dense-defs-escape?
                           (&mut marks)
@@ -88415,110 +88386,105 @@
 
 (define (opt-bce-tighten-rewrite-blocks!
   [out : (&mut out ir.CompilerIrBlockBuilder)]
-  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [blocks : (& blocks (Slice ir.CompilerIrBlock))]
   [edit : (& OptBceTightenEdit)]) : unit
-  (let
-    [owned : ir.CompilerIrBlockList (opt-blocks-copy blocks)]
-    (match owned
-      [(Array seq)
-        (for [bi (iterator.range 0 seq.len)]
-          (match (ir.compiler-ir-block-seq-take! (&mut seq) bi)
-            [(Block label instrs)
-              (cond
-                [(= label edit.preheader)
-                  (ir.compiler-ir-block-builder-push!
-                    out
-                    (ir.CompilerIrBlock.Block
-                      label
-                      (opt-bce-splice-instrs
-                        (& instrs)
-                        (&
-                          (opt-bce-tighten-checks-at
-                            (& edit.checks)
-                            (& edit.offsets)
-                            (& edit.seed)
-                            false
-                            edit.base
-                            1
-                            (& edit.ty)))
-                        (opt-bce-tighten-step-label edit.header "__pred_min." 0))))
-                  (opt-bce-tighten-min-blocks!
-                    out
-                    (& edit.checks)
-                    (& edit.offsets)
-                    edit.count
+  (for [bi (iterator.range 0 (array-length blocks))]
+    (match (& (array-ref blocks bi))
+      [(Block label instrs)
+        (cond
+          [(= label edit.preheader)
+            (ir.compiler-ir-block-builder-push!
+              out
+              (ir.CompilerIrBlock.Block
+                label
+                (opt-bce-splice-instrs
+                  (& instrs)
+                  (&
+                    (opt-bce-tighten-checks-at
+                      (& edit.checks)
+                      (& edit.offsets)
+                      (& edit.seed)
+                      false
+                      edit.base
+                      1
+                      (& edit.ty)))
+                  (opt-bce-tighten-step-label edit.header "__pred_min." 0))))
+            (opt-bce-tighten-min-blocks!
+              out
+              (& edit.checks)
+              (& edit.offsets)
+              edit.count
+              edit.header
+              edit.base
+              (& edit.limit)
+              (& edit.ty))]
+          [(= label edit.header)
+            (ir.compiler-ir-block-builder-push!
+              out
+              (ir.CompilerIrBlock.Block
+                label
+                (opt-relabel-phi-instrs
+                  (& (opt-bce-hoist-drop-instrs (& instrs) (& edit.drop)))
+                  0
+                  edit.preheader
+                  (opt-bce-tighten-step-label
                     edit.header
-                    edit.base
-                    (& edit.limit)
-                    (& edit.ty))]
-                [(= label edit.header)
-                  (ir.compiler-ir-block-builder-push!
-                    out
-                    (ir.CompilerIrBlock.Block
-                      label
-                      (opt-relabel-phi-instrs
-                        (& (opt-bce-hoist-drop-instrs (& instrs) (& edit.drop)))
-                        0
-                        edit.preheader
-                        (opt-bce-tighten-step-label
-                          edit.header
-                          "__pred_join."
-                          (- edit.count 1)))))]
-                [(= label edit.latch)
-                  (ir.compiler-ir-block-builder-push!
-                    out
-                    (ir.CompilerIrBlock.Block
-                      label
-                      (opt-bce-tighten-latch-instrs
-                        (& instrs)
-                        edit.header
-                        (opt-clone-suffixed edit.header "__pred_exit")
-                        (deref (& edit.inext))
-                        (Var
-                          (opt-bce-tighten-join-var edit.base (- edit.count 1)))
-                        (deref (& edit.ty))
-                        edit.old-cond
-                        (opt-bce-tighten-latch-var edit.base edit.count))))
-                  (ir.compiler-ir-block-builder-push!
-                    out
-                    (ir.CompilerIrBlock.Block
-                      (opt-clone-suffixed edit.header "__pred_exit")
-                      (ir.compiler-ir-instr-seq2
-                        (ir.ir-binop
-                          (opt-bce-tighten-exit-var edit.base edit.count)
-                          (Lt)
-                          (deref (& edit.inext))
-                          (deref (& edit.limit))
-                          (deref (& edit.ty)))
-                        (Branch
-                          (Var (opt-bce-tighten-exit-var edit.base edit.count))
-                          (opt-clone-suffixed edit.header "__pred_abort")
-                          edit.exit-label))))
-                  (ir.compiler-ir-block-builder-push!
-                    out
-                    (ir.CompilerIrBlock.Block
-                      (opt-clone-suffixed edit.header "__pred_abort")
-                      (opt-bce-tighten-abort-instrs
-                        (& edit.checks)
-                        (& edit.offsets)
-                        (& edit.inext)
-                        edit.exit-label
-                        edit.base
-                        (& edit.ty))))]
-                [(= label edit.exit-label)
-                  (ir.compiler-ir-block-builder-push!
-                    out
-                    (ir.CompilerIrBlock.Block
-                      label
-                      (opt-bce-tighten-exit-instrs
-                        (& instrs)
-                        edit.latch
-                        (opt-clone-suffixed edit.header "__pred_exit")
-                        (opt-clone-suffixed edit.header "__pred_abort"))))]
-                [else
-                  (ir.compiler-ir-block-builder-push!
-                    out
-                    (ir.CompilerIrBlock.Block label instrs))])]))])))
+                    "__pred_join."
+                    (- edit.count 1)))))]
+          [(= label edit.latch)
+            (ir.compiler-ir-block-builder-push!
+              out
+              (ir.CompilerIrBlock.Block
+                label
+                (opt-bce-tighten-latch-instrs
+                  (& instrs)
+                  edit.header
+                  (opt-clone-suffixed edit.header "__pred_exit")
+                  (deref (& edit.inext))
+                  (Var (opt-bce-tighten-join-var edit.base (- edit.count 1)))
+                  (deref (& edit.ty))
+                  edit.old-cond
+                  (opt-bce-tighten-latch-var edit.base edit.count))))
+            (ir.compiler-ir-block-builder-push!
+              out
+              (ir.CompilerIrBlock.Block
+                (opt-clone-suffixed edit.header "__pred_exit")
+                (ir.compiler-ir-instr-seq2
+                  (ir.ir-binop
+                    (opt-bce-tighten-exit-var edit.base edit.count)
+                    (Lt)
+                    (deref (& edit.inext))
+                    (deref (& edit.limit))
+                    (deref (& edit.ty)))
+                  (Branch
+                    (Var (opt-bce-tighten-exit-var edit.base edit.count))
+                    (opt-clone-suffixed edit.header "__pred_abort")
+                    edit.exit-label))))
+            (ir.compiler-ir-block-builder-push!
+              out
+              (ir.CompilerIrBlock.Block
+                (opt-clone-suffixed edit.header "__pred_abort")
+                (opt-bce-tighten-abort-instrs
+                  (& edit.checks)
+                  (& edit.offsets)
+                  (& edit.inext)
+                  edit.exit-label
+                  edit.base
+                  (& edit.ty))))]
+          [(= label edit.exit-label)
+            (ir.compiler-ir-block-builder-push!
+              out
+              (ir.CompilerIrBlock.Block
+                label
+                (opt-bce-tighten-exit-instrs
+                  (& instrs)
+                  edit.latch
+                  (opt-clone-suffixed edit.header "__pred_exit")
+                  (opt-clone-suffixed edit.header "__pred_abort"))))]
+          [else
+            (ir.compiler-ir-block-builder-append-slice!
+              out
+              (slice-view blocks bi 1))])])))
 
 (define (opt-bce-tighten-latch-of
   [blocks : (& blocks ir.CompilerIrBlockList)]
@@ -88762,30 +88728,25 @@
                           (opt-clone-suffixed header "__pred_abort")))
                         (No)
                         (Some
-                          (let
-                            [out : ir.CompilerIrBlockBuilder
-                              (ir.compiler-ir-block-builder-with-capacity
-                                (ir.compiler-ir-block-list-count blocks))]
-                            (opt-bce-tighten-rewrite-blocks!
-                              (&mut out)
-                              blocks
-                              (&
-                                (OptBceTightenEdit
-                                  header
-                                  preheader
-                                  latch
-                                  exit-label
-                                  checks
-                                  offsets
-                                  drop
-                                  removed
-                                  frame
-                                  cond-var
-                                  seed
-                                  inext
-                                  limit
-                                  ty)))
-                            (ir.compiler-ir-block-builder-to-list out))
+                          (opt-blocks-build
+                            blocks
+                            opt-bce-tighten-rewrite-blocks!
+                            (&
+                              (OptBceTightenEdit
+                                header
+                                preheader
+                                latch
+                                exit-label
+                                checks
+                                offsets
+                                drop
+                                removed
+                                frame
+                                cond-var
+                                seed
+                                inext
+                                limit
+                                ty)))
                           (opt-bce-tighten-frame frame removed offset?))))]))]
             [_ (No)])))]))
 
@@ -124630,34 +124591,33 @@
   [added-so-far : i64]
   [caller-scc : i64]
   [out-spans : ir.CompilerSourceSpans]) : OptInlineSpanBlocks
-  (let
-    [count : i64 (ir.compiler-ir-block-list-count blocks)]
-    [out : ir.CompilerIrBlockBuilder
-      (ir.compiler-ir-block-builder-with-capacity count)]
-    [at : i64 0]
-    [ctx : (OptInlineSpanSiteCtx blocks)
-      (OptInlineSpanSiteCtx
-        func-name
-        caller-blocks
-        caller-scc
-        0
-        0
-        0
-        0
-        vars
-        added-so-far
-        blocks)]
-    [spans-now : ir.CompilerSourceSpans out-spans]
-    [owned : ir.CompilerIrBlockList (opt-blocks-copy blocks)]
-    (match owned
-      [(Array seq)
+  (match blocks
+    [(Array seq)
+      (let
+        [count : i64 (ir.compiler-ir-block-seq-count seq)]
+        [out : ir.CompilerIrBlockBuilder
+          (ir.compiler-ir-block-builder-with-capacity count)]
+        [at : i64 0]
+        [ctx : (OptInlineSpanSiteCtx blocks)
+          (OptInlineSpanSiteCtx
+            func-name
+            caller-blocks
+            caller-scc
+            0
+            0
+            0
+            0
+            vars
+            added-so-far
+            blocks)]
+        [spans-now : ir.CompilerSourceSpans out-spans]
         (while (< at count)
-          (match (ir.compiler-ir-block-seq-take! (&mut seq) at)
+          (match (ir.compiler-ir-block-seq-borrow seq at)
             [(Block label instrs)
-              (if (opt-inline-instr-seq-has-site-from? (& instrs))
+              (if (opt-inline-instr-seq-has-site-from? instrs)
                 (match (opt-inline-rewrite-block-with-spans
                   label
-                  (& instrs)
+                  instrs
                   phi-predecessors
                   (& ctx)
                   (array-ref block-mb at)
@@ -124673,27 +124633,27 @@
                     (+= at 1)]
                   [(KeepSpanBlockRewrite kept)
                     (set! spans-now kept)
-                    (ir.compiler-ir-block-builder-push!
+                    (ir.compiler-ir-block-builder-append-slice!
                       (&mut out)
-                      (ir.CompilerIrBlock.Block label instrs))
+                      (slice-view seq.slots at 1))
                     (+= at 1)]
                   ;; A refused tail ends the walk, keeping its original block.
                   [(NoSpanBlockRewrite kept)
                     (set! spans-now kept)
-                    (ir.compiler-ir-block-builder-push!
+                    (ir.compiler-ir-block-builder-append-slice!
                       (&mut out)
-                      (ir.CompilerIrBlock.Block label instrs))
+                      (slice-view seq.slots at 1))
                     (set! at count)])
                 (begin
-                  (ir.compiler-ir-block-builder-push!
+                  (ir.compiler-ir-block-builder-append-slice!
                     (&mut out)
-                    (ir.CompilerIrBlock.Block label instrs))
-                  (+= at 1)))]))])
-    (Blocks
-      (ir.compiler-ir-block-builder-to-list out)
-      ctx.vars
-      ctx.added-so-far
-      spans-now)))
+                    (slice-view seq.slots at 1))
+                  (+= at 1)))]))
+        (Blocks
+          (ir.compiler-ir-block-builder-to-list out)
+          ctx.vars
+          ctx.added-so-far
+          spans-now))]))
 
 (define (opt-inline-switch-known?
   [cases : (& ir.CompilerIrSwitchCaseSeq)]
@@ -125301,17 +125261,16 @@
   [vars : i64]
   [source-spans : (& source-spans ir.CompilerSourceSpans)]
   [out-spans : ir.CompilerSourceSpans]) : OptInlineSpanBlocks
-  (let
-    [count : i64 (ir.compiler-ir-block-list-count blocks)]
-    [out : ir.CompilerIrBlockBuilder
-      (ir.compiler-ir-block-builder-with-capacity count)]
-    [vars-now : i64 vars]
-    [spans-now : ir.CompilerSourceSpans out-spans]
-    [owned : ir.CompilerIrBlockList (opt-blocks-copy blocks)]
-    (match owned
-      [(Array seq)
+  (match blocks
+    [(Array seq)
+      (let
+        [count : i64 (ir.compiler-ir-block-seq-count seq)]
+        [out : ir.CompilerIrBlockBuilder
+          (ir.compiler-ir-block-builder-with-capacity count)]
+        [vars-now : i64 vars]
+        [spans-now : ir.CompilerSourceSpans out-spans]
         (for [at (iterator.range 0 count)]
-          (match (ir.compiler-ir-block-seq-take! (&mut seq) at)
+          (match (ir.compiler-ir-block-seq-borrow seq at)
             [(Block label instrs)
               (let
                 [has-site? : bool false]
@@ -125325,7 +125284,7 @@
                     (break)))
                 (if has-site?
                   (match (opt-inline-tiny-leaf-walk-seq-with-spans
-                    (& instrs)
+                    instrs
                     index
                     flags
                     (OptInlineTinySite func-name vars-now)
@@ -125337,10 +125296,10 @@
                         (ir.CompilerIrBlock.Block label next-instrs))
                       (set! vars-now next-vars)
                       (set! spans-now next-spans)])
-                  (ir.compiler-ir-block-builder-push!
+                  (ir.compiler-ir-block-builder-append-slice!
                     (&mut out)
-                    (ir.CompilerIrBlock.Block label instrs))))]))])
-    (Blocks (ir.compiler-ir-block-builder-to-list out) vars-now 0 spans-now)))
+                    (slice-view seq.slots at 1))))]))
+        (Blocks (ir.compiler-ir-block-builder-to-list out) vars-now 0 spans-now))]))
 
 (define (opt-inline-tiny-leaf-function-with-spans
   [func : (& ir.CompilerIrFunction)]
@@ -144779,7 +144738,8 @@
                         [(= label site)
                           (let
                             [call-instr : ir.CompilerIrInstr
-                              (ir.compiler-ir-instr-seq-take! (&mut instrs) at)]
+                              (ir.clone-compiler-ir-instr
+                                (ir.compiler-ir-instr-seq-borrow instrs at))]
                             [before : ir.CompilerIrInstrBuilder
                               (ir.compiler-ir-instr-builder-with-capacity
                                 (+ at 1))]
