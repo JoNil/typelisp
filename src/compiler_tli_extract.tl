@@ -4523,7 +4523,7 @@
           retain-global-call-effects)
         (tli-typecheck-for-extract-and-lower-with-templates
           (api.TypecheckBorrowedRequest
-            (& load-state)
+            (&mut load-state)
             (& prefix-cache)
             job-state
             program
