@@ -1,0 +1,2 @@
+# CTFE static kind must not forge i64 for Call/ArrayRef/StructGet/BoxGet/BoxTake and must match scalar family (#11846, #11942).
+ctfe_static_kind_family|all|0,1,2|tests/integration/ctfe_static_kind_family.tl|42|-|-|stdlib/io.tl|-

@@ -12,6 +12,7 @@
 (import compiler_diagnostic as cdiag)
 (import compiler_load)
 (import compiler_typecheck_core as tc)
+(cfg test (import compiler_ctfe as ctfe))
 (import lsp_vector_families as lvf)
 (import (vector.vector lvf.LspDeclEntry core) as lsp_decl_vec)
 (import (vector.vector lvf.LspDocument core) as lsp_document_vec)
@@ -3390,6 +3391,82 @@
         (unless
           (= warm compiler_load.compiler-load-test-live-cache-owners)
           (io.panic "package workspace edit retained load cache owners"))))
+    (lsp.lsp-server-state-destroy! state)
+    (tc.tc-job-state-retire-owned-storage! job)
+    (lsp.lsp-frame-memory-reset!)
+    (arena.destroy-safe! transport)
+    (lsp.lsp-frame-fresh-session-reset!)))
+
+(test
+  lsp-frame-comptime-repeated-edits-do-not-leak-owners
+  (compiler_load.compiler-load-session-cache-disable-for-test!)
+  (lsp.lsp-frame-session-cache-enable!)
+  (let
+    [transport : arena.Arena (arena.make)]
+    [job : tc.TcJobState (tc.tc-job-state-new)]
+    [state : lvf.LspServerState (lsp.lsp-server-state-new)]
+    [roots : lsp_svec.Vec (lsp_svec.new)]
+    [uri : String
+      (lsp.lsp-resolved-path-to-file-uri "src/tests/ctfe_edit_leak.tl")]
+    [root : i64 (arena.tl_arena_current)]
+    [floor : (Array i64 8) (make-array i64 8)]
+    [source : String
+      "(define a : i64 (comptime (let [x (+ 1 (shr (bit-not 0) (ann 3 : u8)))] (cast (+ x (comptime (+ (let [y 2] y) 3))) : i64))))\n(define b : i64 (comptime (match 0 [0 (ann 1 : u32)] [_ (bit-not 0)])))\n(define c : i64 (comptime (match 0 [0 (ann (+ 1 (+ 2 3)) : u32)] [_ (bit-not 0)])))\n(define (main) : i64 (+ a (+ b c)))"]
+    (for [version (iterator.range 1 9)]
+      (in-arena
+        transport
+        (lsp-test-install-message
+          (&
+            (lsp-test-document-event
+              (if (= version 1)
+                "textDocument/didOpen"
+                "textDocument/didChange")
+              uri
+              (if (= (% version 2) 0)
+                (string.concat3-borrowed source " " "")
+                (string.copy (& source)))
+              version))
+          transport))
+      (set! state (lsp-test-next state (& roots) job))
+      (unless
+        (match (& (array-ref state.documents.slots 0).check-cache)
+          [(LspCheckCacheOk) true]
+          [_ false])
+        (io.panic "comptime edit check failed"))
+      (if (= version 2)
+        (set! floor (lsp-test-retained-owner-sizes root))
+        (when
+          (> version 2)
+          (let
+            [now (lsp-test-retained-owner-sizes root)]
+            (for [i (iterator.range 0 (array-length floor))]
+              (unless
+                (= (array-ref floor i) (array-ref now i))
+                (io.print-format
+                  "owner {} at version {}: {} -> {}\n"
+                  i
+                  version
+                  (array-ref floor i)
+                  (array-ref now i))
+                (io.panic "comptime edit leaked retained owner arena")))))))
+    (let
+      [scratch : arena.Arena (arena.make)]
+      [before (alloc.compiler-allocation-profile-arena-bump-bytes root)]
+      [k (ctfe.ctfe-kinds-new (arena.raw-handle scratch) -1)]
+      [m (ctfe.ctfe-kinds-probe! k -2 false)]
+      (for [i (iterator.range 1 7)]
+        (ctfe.ctfe-kinds-put! k i 5))
+      (ctfe.ctfe-kinds-put! k 99 0)
+      (ctfe.ctfe-kinds-probe! k m false)
+      (unless
+        (= (ctfe.ctfe-kinds-get k 99 -1) -1)
+        (io.panic "ctfe-kinds-probe! rollback did not restore absent over 0"))
+      (let
+        [after (alloc.compiler-allocation-profile-arena-bump-bytes root)]
+        (arena.destroy-safe! scratch)
+        (unless
+          (= before after)
+          (io.panic "ctfe-kinds-probe! rollback allocated in current arena"))))
     (lsp.lsp-server-state-destroy! state)
     (tc.tc-job-state-retire-owned-storage! job)
     (lsp.lsp-frame-memory-reset!)
