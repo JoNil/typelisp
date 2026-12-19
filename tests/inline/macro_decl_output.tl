@@ -102,7 +102,7 @@
     (ast.ast-decl-list-push
       (&mut decls)
       (Def
-        (ast.AstDeclMeta
+        (ast.AstDeclMeta.Rich
           (box (Comptime (tc.macro-generated-meta "gen" "item" key) 0)))
         (ci.intern "item")
         No

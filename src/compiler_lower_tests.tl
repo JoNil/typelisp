@@ -21466,7 +21466,7 @@
       (lower-test-parse-decls-or-panic "(define (main) : i64 0)")]
     [def-decl : ast.AstDecl
       (ast.AstDecl.Def
-        (ast.AstDeclMeta (box (ast.AstDeclMetaValue.Runtime 0)))
+        (ast.AstDeclMeta.Runtime 0)
         (ci.intern "g-test")
         (ast.AstMaybeType.No)
         77)]

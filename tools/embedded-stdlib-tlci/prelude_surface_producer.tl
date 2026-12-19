@@ -106,12 +106,8 @@
   [pools : ast.AstNodePoolContext]) : ResultPreludeSurfaceFacts
   (let
     [decl-count : i64
-      (match (ast.ast-place-shared-view program)
-        [(Program decls-box)
-          (let
-            [decls : ast.AstDeclList
-              (ast.ast-decl-list-box-shared-view decls-box)]
-            (ast.ast-decl-list-len (& decls)))])]
+      (match (& program)
+        [(Program decls) (ast.ast-decl-list-len decls)])]
     [_start-fact-recording : unit
       (surface_facts.surface-typecheck-facts-recording-start!
         (arena.tl_arena_current))]
@@ -164,12 +160,8 @@
   [pools : ast.AstNodePoolContext]) : ResultPreludeSurfaceFacts
   (let
     [macro-decl-count : i64
-      (match (ast.ast-place-shared-view expanded)
-        [(Program decls-box)
-          (let
-            [decls : ast.AstDeclList
-              (ast.ast-decl-list-box-shared-view decls-box)]
-            (ast.ast-decl-list-len (& decls)))])]
+      (match (& expanded)
+        [(Program decls) (ast.ast-decl-list-len decls)])]
     (if (spec.compiler-specialize-needed-with-pools (& expanded) pools)
       (match (spec.compiler-specialize-program-with-paths-and-pools
         (& expanded)
@@ -386,8 +378,7 @@
                 (prelude_shared.prelude-surface-module-set paths)]
               [surface-decls : ast.AstDeclList
                 (match surface-program
-                  [(Program decls-box)
-                    (ast.ast-decl-list-box-shared-view decls-box)])]
+                  [(Program decls-box) (deref decls-box)])]
               [key : surface_identity.SurfaceIdentityKey
                 (surface_identity.SurfaceIdentityKey
                   "stdlib.prelude"

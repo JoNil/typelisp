@@ -1420,7 +1420,7 @@
 
 (define (tli-hydrate-decl-meta [comptime-only : bool] [markers : i64]) : ast.AstDeclMeta
   (if comptime-only
-    (ast.AstDeclMeta (box (ast.AstDeclMetaValue.Comptime No markers)))
+    (ast.AstDeclMeta.Rich (box (ast.AstDeclMetaValue.Comptime No markers)))
     (ast.ast-decl-meta-runtime-with-aggregate-markers markers)))
 
 (define (tli-hydrate-wrap-unsafe [unsafe-decl : bool] [decl : ast.AstDecl]) : ast.AstDecl

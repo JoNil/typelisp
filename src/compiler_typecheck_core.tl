@@ -140782,7 +140782,7 @@
     (ast.ast-decl-cons
       (&
         (Import
-          (ast.AstDeclMeta (box (ast.AstDeclMetaValue.Runtime 0)))
+          (ast.AstDeclMeta.Runtime 0)
           (Spec
             (Module)
             (tc-env-key-name-text target-module-id)
@@ -142022,9 +142022,7 @@
                   decl-ctx
                   local-env
                   orig-decls
-                  (ast.ast-decl-with-meta
-                    (ast.AstDeclMeta (box (ast.AstDeclMetaValue.Runtime 0)))
-                    decl))
+                  (ast.ast-decl-with-meta (ast.AstDeclMeta.Runtime 0) decl))
                   [(Ok expanded)
                     (macro-single-decl-expansion
                       (tc-context-macro-state ctx)

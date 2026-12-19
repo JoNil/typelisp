@@ -2647,7 +2647,7 @@
             (set!
               (array-ref decls.slots (+ decls.offset 3))
               (Import
-                (ast.AstDeclMeta (box (Runtime 0)))
+                (ast.AstDeclMeta.Runtime 0)
                 (Spec
                   (ModuleItem made)
                   "late"

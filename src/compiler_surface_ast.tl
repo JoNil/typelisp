@@ -1073,25 +1073,32 @@
     [_context : (&mut context codec.SurfaceAstWriteContext)]
     [meta : (& ast.AstDeclMeta)])
     (:cold) : unit
-    (match (& (deref meta.value))
-      [(Runtime markers)
+    (match meta
+      [(ast.AstDeclMeta.Runtime markers)
         (codec.surface-ast-write-i64! out 0)
         (codec.surface-ast-write-i64!
           out
           (bit-and markers surface-ast-decl-marker-mask))]
-      [(Comptime generated markers)
-        (codec.surface-ast-write-i64! out 1)
-        (codec.surface-ast-write-i64!
-          out
-          (bit-and markers surface-ast-decl-marker-mask))
-        (match generated
-          [(No) (codec.surface-ast-write-i64! out 0)]
-          [(Some generator item args key)
+      [(ast.AstDeclMeta.Rich value)
+        (match value
+          [(ast.AstDeclMetaValue.Runtime markers)
+            (codec.surface-ast-write-i64! out 0)
+            (codec.surface-ast-write-i64!
+              out
+              (bit-and markers surface-ast-decl-marker-mask))]
+          [(ast.AstDeclMetaValue.Comptime generated markers)
             (codec.surface-ast-write-i64! out 1)
-            (codec.surface-ast-write-string! out generator)
-            (codec.surface-ast-write-string! out item)
-            (expr_codec.surface-ast-write-expr-list! out args)
-            (codec.surface-ast-write-string! out key)])])))
+            (codec.surface-ast-write-i64!
+              out
+              (bit-and markers surface-ast-decl-marker-mask))
+            (match generated
+              [(No) (codec.surface-ast-write-i64! out 0)]
+              [(Some generator item args key)
+                (codec.surface-ast-write-i64! out 1)
+                (codec.surface-ast-write-string! out generator)
+                (codec.surface-ast-write-string! out item)
+                (expr_codec.surface-ast-write-expr-list! out args)
+                (codec.surface-ast-write-string! out key)])])])))
 
 (define (surface-ast-read-decl-meta!
   [reader : (&mut reader codec.SurfaceAstReader)])
@@ -1109,12 +1116,12 @@
             (codec.surface-ast-reader-fail!
               reader
               "surface ast: invalid declaration marker flags")
-            (ast.AstDeclMeta (box (ast.AstDeclMetaValue.Runtime 0))))))
+            (ast.AstDeclMeta.Runtime 0))))
       (begin
         (codec.surface-ast-reader-fail!
           reader
           "surface ast: invalid declaration metadata")
-        (ast.AstDeclMeta (box (ast.AstDeclMetaValue.Runtime 0)))))))
+        (ast.AstDeclMeta.Runtime 0)))))
 
 (define (surface-ast-read-comptime-decl-meta!
   [reader : (&mut reader codec.SurfaceAstReader)]
@@ -1136,7 +1143,8 @@
               reader
               "surface ast: invalid generated declaration metadata")
             No)))]
-    (ast.AstDeclMeta (box (ast.AstDeclMetaValue.Comptime generated markers)))))
+    (ast.AstDeclMeta.Rich
+      (box (ast.AstDeclMetaValue.Comptime generated markers)))))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
