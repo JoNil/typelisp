@@ -307,6 +307,7 @@
   (cache spec_id_i64_map.Map)
   (ctfe-env ctfe.CtfeEnv)
   (pools SpecOwnerContext)
+  (check-argument (-> i64 i64 i64))
   (scratch-ids ast.AstExprList))
 
 ;; Specialization identity is a one-word handle into the compile session's
@@ -787,7 +788,7 @@
 
 (define (spec-state-ctfe-env [state : (& state SpecState)]) : ctfe.CtfeEnv
   (match state
-    [(SpecState _ _ env _ _) env]))
+    [(SpecState _ _ env _ _ _) env]))
 
 (define (spec-state-owner [state : (& state SpecState)]) : (&
     state
@@ -807,9 +808,9 @@
 
 (define (spec-ctfe-eval
   [state : (& state SpecState)]
-  [expr : (& ast.AstExpr)]
+  [id : i64]
   [module : i64]
-  [fuel : i64]) : ctfe.ResultCtfe
+  [param : (& ast.AstType)]) : ctfe.ResultCtfe
   (let
     [ctfe-env : ctfe.CtfeEnv (spec-state-ctfe-env state)]
     [scoped : ctfe.CtfeEnv
@@ -820,7 +821,14 @@
           (ctfe.ctfe-reflect-info-list-in-scope
             (ctfe.ctfe-env-reflections (& ctfe-env))
             module)))]
-    (ctfe.compiler-ctfe-eval expr scoped fuel)))
+    [fuel (ctfe.ctfe-fuel-limit)]
+    (match param
+      [(I64)
+        (let
+          [check state.check-argument]
+          (set! scoped.int-kinds (check id module))
+          (ctfe.compiler-ctfe-eval-id-at-type id (& scoped) fuel param))]
+      [_ (ctfe.compiler-ctfe-eval-id id (& scoped) fuel)])))
 
 (define (spec-type-kind? [ty : (& ast.AstType)]) : bool
   (cbi.compiler-builtin-refresh!)
@@ -4304,15 +4312,10 @@
     [else
       (let
         [arg-id : i64 (ast.ast-expr-list-get args index 0)]
-        [arg : ast.AstExpr (spec-state-expr-get state arg-id)]
         (match (ast.ast-param-list-get params index (ast.ast-param-fallback))
           [(Param param-name param-ty is-comptime)
             (if is-comptime
-              (match (spec-ctfe-eval
-                state
-                (& arg)
-                arg-module
-                (ctfe.ctfe-fuel-limit))
+              (match (spec-ctfe-eval state arg-id arg-module (& param-ty))
                 [(Ok value _)
                   (if (spec-type-kind? (& param-ty))
                     (match (& value)
@@ -4336,7 +4339,7 @@
                           (box
                             (spec-diagnostic-at-expr
                               (SpecializationArgument)
-                              (& arg)
+                              (& (spec-state-expr-get state arg-id))
                               (str_cat.str-cat
                                 "comptime argument '"
                                 (spec_ci.intern-compat-state-str
@@ -4365,7 +4368,7 @@
                         (box
                           (spec-diagnostic-at-expr
                             (SpecializationArgument)
-                            (& arg)
+                            (& (spec-state-expr-get state arg-id))
                             (str_cat.str-cat
                               "comptime argument '"
                               (spec_ci.intern-compat-state-str
@@ -5995,40 +5998,20 @@
     (parser.compiler-parse-decl-origin-alias-vec-register! (& out) (& origins))
     (Ok out out-paths)))
 
-;; Explicit production entrypoints.  The owner is assembled once and is
-;; threaded through normalization, template collection, and the rewrite
-;; graph; no active pool or interner is installed on this path.
-(define (compiler-specialize-program-with-pools-and-intern-state
-  [program : (& ast.AstProgram)]
-  [pools : ast.AstNodePoolContext]
-  [intern-state : (& spec_ci.InternCompatState)]) : ResultSpecProgram
-  (match (compiler-specialize-program-with-paths-and-pools-and-intern-state
-    program
-    (& (ast.ast-decl-path-list-new))
-    ""
-    pools
-    intern-state)
-    [(Ok specialized _) (Ok specialized)]
-    [(Err diag) (Err diag)]))
-
-(define (compiler-specialize-program-with-paths-and-pools-and-intern-state-and-profile-state
+(define (compiler-specialize
   [program : (& ast.AstProgram)]
   [paths : (& ast.AstDeclPathList)]
   [fallback-path : (& str)]
-  [pools : ast.AstNodePoolContext]
-  [intern-state : (& spec_ci.InternCompatState)]
-  [profile-state : profile_state.CompilerProfileState]) : ResultSpecProgramWithPaths
+  [owner : SpecOwnerContext]
+  [check-argument : (-> i64 i64 i64)]) : ResultSpecProgramWithPaths
   (let
-    [owner : SpecOwnerContext
-      (spec-owner-context-new-with-profile-state
-        pools
-        intern-state
-        profile-state)]
-    (match (gen-normalize-program-with-paths-and-pools-and-intern-state-mut
-      program
-      paths
-      fallback-path
-      (&mut owner))
+    [result
+      (gen-normalize-program-with-paths-and-pools-and-intern-state-mut
+        program
+        paths
+        fallback-path
+        (&mut owner))]
+    (match result
       [(Ok normalized normalized-paths)
         (match (& normalized)
           [(Program decls-box)
@@ -6055,6 +6038,7 @@
                         owner
                         (ctfe.ctfe-reflections-from-program (& normalized)))
                       owner
+                      check-argument
                       (ast.ast-expr-list-with-capacity 16))]
                   (match (spec-rewrite-decls-with-paths-with-owner
                     (&mut state)
@@ -6068,79 +6052,6 @@
                       (Ok (ast.ast-program rewritten) rewritten-paths)]
                     [(Err diag) (Err diag)]))))])]
       [(Err diag) (Err diag)])))
-
-(define (compiler-specialize-program-with-paths-and-pools-and-intern-state
-  [program : (& ast.AstProgram)]
-  [paths : (& ast.AstDeclPathList)]
-  [fallback-path : (& str)]
-  [pools : ast.AstNodePoolContext]
-  [intern-state : (& spec_ci.InternCompatState)]) : ResultSpecProgramWithPaths
-  (compiler-specialize-program-with-paths-and-pools-and-intern-state-and-profile-state
-    program
-    paths
-    fallback-path
-    pools
-    intern-state
-    (profile_state.compiler-profile-state-new)))
-
-;; Compatibility adapters for the serial compiler surface. The worker graph
-;; above remains owner-routed; these adapters bridge the active pool and intern
-;; views, restore the prior ambient pool context, and publish mutations on both
-;; Ok and Err returns.
-(define (compiler-specialize-program-with-pools
-  [program : (& ast.AstProgram)]
-  [pools : ast.AstNodePoolContext]) : ResultSpecProgram
-  (let
-    [previous-pools : ast.AstPoolSelection (ast.ast-pool-selection-save)]
-    [intern-state : spec_ci.InternCompatState
-      (spec_ci.intern-compat-state-capture-active)]
-    (unsafe
-      (ast.ast-node-pool-context-install! pools))
-    (spec_ci.intern-compat-state-install! intern-state)
-    (let
-      [result : ResultSpecProgram
-        (compiler-specialize-program-with-pools-and-intern-state
-          program
-          pools
-          (& intern-state))]
-      (unsafe
-        (ast.ast-pool-selection-restore! previous-pools))
-      (spec_ci.intern-compat-state-install! intern-state)
-      result)))
-
-(define (compiler-specialize-program-with-paths-and-pools
-  [program : (& ast.AstProgram)]
-  [paths : (& ast.AstDeclPathList)]
-  [fallback-path : String]
-  [pools : ast.AstNodePoolContext]) : ResultSpecProgramWithPaths
-  (let
-    [previous-pools : ast.AstPoolSelection (ast.ast-pool-selection-save)]
-    [intern-state : spec_ci.InternCompatState
-      (spec_ci.intern-compat-state-capture-active)]
-    (unsafe
-      (ast.ast-node-pool-context-install! pools))
-    (spec_ci.intern-compat-state-install! intern-state)
-    (let
-      [result : ResultSpecProgramWithPaths
-        (compiler-specialize-program-with-paths-and-pools-and-intern-state
-          program
-          paths
-          fallback-path
-          pools
-          (& intern-state))]
-      (unsafe
-        (ast.ast-pool-selection-restore! previous-pools))
-      (spec_ci.intern-compat-state-install! intern-state)
-      result)))
-
-(define (compiler-specialize-program [program : (& ast.AstProgram)]) : ResultSpecProgram
-  (let
-    [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
-    [result : ResultSpecProgram
-      (compiler-specialize-program-with-pools program pools)]
-    (unsafe
-      (ast.ast-node-pool-context-install! pools))
-    result))
 
 (define (compiler-specialize-needed-with-pools
   [program : (& ast.AstProgram)]

@@ -224,7 +224,7 @@
         [(Ok serial-program)
           (let
             [serial-result : spec.ResultSpecProgramWithPaths
-              (spec.compiler-specialize-program-with-paths-and-pools
+              (tc_core.compiler-specialize-program-with-paths-and-pools
                 (& serial-program)
                 (& paths)
                 "specialize-smoke.tl"
@@ -287,12 +287,12 @@
                     [baseline-diagnostic : String
                       (driver-state-specialize-result-diagnostic serial-result)]
                     [owned-result : spec.ResultSpecProgramWithPaths
-                      (spec.compiler-specialize-program-with-paths-and-pools-and-intern-state
+                      (tc_core.tc-specialize
+                        (tc_core.tc-serial-job-state)
                         (& owned-program)
                         (& paths)
                         "specialize-smoke.tl"
-                        owned-pools
-                        (& state-a))]
+                        (spec.spec-owner-context-new owned-pools (& state-a)))]
                     [after-expr-len : i64
                       (ast.ast-node-pool-context-expr-len decoy-pools)]
                     [after-type-len : i64

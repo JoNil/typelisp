@@ -195,6 +195,7 @@
       [(Err diag) (Err diag)])))
 
 (define (typecheck-compiler-specialize-expanded!
+  [job : tc_core.TcJobState]
   [expanded : ast.AstProgram]
   [expanded-paths : ast.AstDeclPathList]
   [pools : ast.AstNodePoolContext]
@@ -232,12 +233,12 @@
                 [(Ok _)
                   (let
                     [specialized-result : spec.ResultSpecProgramWithPaths
-                      (spec.compiler-specialize-program-with-paths-and-pools-and-intern-state
+                      (tc_core.tc-specialize
+                        job
                         (& normalized)
                         (& normalized-paths)
                         (tc_core.tc-decl-path-list-last (& normalized-paths) "")
-                        pools
-                        intern-state)]
+                        (spec.spec-owner-context-new pools intern-state))]
                     (unsafe
                       (ast.ast-node-pool-context-install! pools))
                     (ci.intern-compat-state-install! intern-state)
@@ -349,6 +350,7 @@
                 post-expand)
                 [(Ok expanded expanded-paths)
                   (match (typecheck-compiler-specialize-expanded!
+                    job-state
                     expanded
                     expanded-paths
                     pools

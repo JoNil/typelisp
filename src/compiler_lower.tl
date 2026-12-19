@@ -79739,21 +79739,15 @@
           (&mut (__tl-box-place intern-box)))]
       [specialized-result : spec.ResultSpecProgramWithPaths
         (if needs-specialization
-          (cfg
-            (any compile-profile test)
-            (spec.compiler-specialize-program-with-paths-and-pools-and-intern-state-and-profile-state
-              (& program)
-              (& paths)
-              entry-path
+          (tc_core.tc-specialize
+            driver.job-state
+            (& program)
+            (& paths)
+            entry-path
+            (spec.spec-owner-context-new-with-profile-state
               driver.pools
               (& (__tl-box-place intern-box))
-              (compiler-lower-state-profile driver.lower-state))
-            (spec.compiler-specialize-program-with-paths-and-pools-and-intern-state
-              (& program)
-              (& paths)
-              entry-path
-              driver.pools
-              (& (__tl-box-place intern-box))))
+              (compiler-lower-state-profile driver.lower-state)))
           (Ok program paths))]
       [_install-after-spec : unit
         (begin
@@ -80165,7 +80159,7 @@
               (match (tc_core.macro-expand-program generated)
                 [(Err diag) (Err diag)]
                 [(Ok expanded _)
-                  (match (spec.compiler-specialize-program (& expanded))
+                  (match (tc_core.compiler-specialize-program (& expanded))
                     [(Err diag) (Err diag)]
                     [(Ok specialized)
                       (let
