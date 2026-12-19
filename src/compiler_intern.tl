@@ -4201,8 +4201,7 @@
 ;; --- Compat state, semantic view, and source-name session ---
 (defstruct InternCompatState
   (core (__tl_dyn-array CompilerInternCore))
-  (reset-generation (__tl_dyn-array i64))
-  (structural-table-cell (__tl_dyn-array InternStructuralTable)))
+  (reset-generation (__tl_dyn-array i64)))
 
 (defstruct InternSemanticNameView
   (core (__tl_dyn-array CompilerInternCore)))
@@ -4304,10 +4303,7 @@
   (intern-core-dotted-tail-id (intern-core-cell-ptr view.core) id))
 
 (defstruct InternSourceNameSession
-  (table-id-cell (__tl_dyn-array i64))
-  (reset-generation-cell (__tl_dyn-array i64))
   (core (__tl_dyn-array CompilerInternCore))
-  (structural-table-cell (__tl_dyn-array InternStructuralTable))
   (table-id i64)
   (reset-generation i64)
   (source-count i64)
@@ -4328,22 +4324,17 @@
   (StaleGeneration)
   (InvalidIdentity))
 
-(define (intern-compat-state-from-core-cell-with-reset-gen
+(define (intern-compat-state-with-reset-gen
   [core-cell : (__tl_dyn-array CompilerInternCore)]
   [reset-gen : (__tl_dyn-array i64)]) : InternCompatState
-  (let
-    [structural-cell : (__tl_dyn-array InternStructuralTable)
-      (owned_view.compiler-owned-reference-shared-view
-        (& (array-ref core-cell 0).structural-table-cell))]
-    (InternCompatState core-cell reset-gen structural-cell)))
+  (InternCompatState core-cell reset-gen))
 
 (define (intern-compat-state-from-core-cell
   [core-cell : (__tl_dyn-array CompilerInternCore)]) : InternCompatState
   (let
-    [reset-gen : (__tl_dyn-array i64)
-      (owned_view.compiler-owned-reference-shared-view
-        (& (array-ref core-cell 0).reset-generation-cell))]
-    (intern-compat-state-from-core-cell-with-reset-gen core-cell reset-gen)))
+    [reset-gen : (__tl_dyn-array i64) (__tl_make-array i64 1)]
+    (set! (array-ref reset-gen 0) (array-ref core-cell 0).reset-generation)
+    (intern-compat-state-with-reset-gen core-cell reset-gen)))
 
 (cfg
   (any compile-profile test)
@@ -4373,7 +4364,7 @@
       (intern-global-shared-view intern-active-core)]
     [reset-gen : (__tl_dyn-array i64) (__tl_make-array i64 1)]
     (set! (array-ref reset-gen 0) (array-ref core-cell 0).reset-generation)
-    (intern-compat-state-from-core-cell-with-reset-gen core-cell reset-gen)))
+    (intern-compat-state-with-reset-gen core-cell reset-gen)))
 
 (define (intern-compat-state-pool-len [state : (& state InternCompatState)]) : i64
   (array-ref state.core 0).pool-count)
@@ -4456,21 +4447,18 @@
   (intern-core-intern-ready! (&mut (array-ref state.core 0)) name))
 
 (define (intern-compat-state-intern-slice-ready-ref
-  [state : (& state InternCompatState)]
+  [state : (&mut state InternCompatState)]
   [text : (& text str)]
   [start : i64]
   [len : i64]) : i64
-  (let
-    [core-cell : (__tl_dyn-array CompilerInternCore)
-      (owned_view.compiler-owned-reference-shared-view (& state.core))]
-    (intern-core-intern-slice-ready!
-      (&mut (array-ref core-cell 0))
-      text
-      start
-      len)))
+  (intern-core-intern-slice-ready!
+    (&mut (array-ref state.core 0))
+    text
+    start
+    len))
 
 (define (intern-compat-state-source-slice-id-ready-ref
-  [state : (& state InternCompatState)]
+  [state : (&mut state InternCompatState)]
   [text : (& text str)]
   [start : i64]
   [len : i64]) : InternId
@@ -4596,7 +4584,7 @@
 (define (intern-compat-state-release-structural-generations!
   [state : (&mut state InternCompatState)]) : unit
   (intern-structural-table-release-generations!
-    (&mut state.structural-table-cell)))
+    (&mut (array-ref state.core 0).structural-table-cell)))
 
 (define (intern-core-install-finalize! [core : (&mut core CompilerInternCore)]) : unit
   (set! core.name-cache-ready false)
@@ -4770,19 +4758,23 @@
   (+
     (intern-structural-key-base)
     (*
-      (__tl-project-field (array-ref state.structural-table-cell 0) owner)
+      (__tl-project-field
+        (array-ref (array-ref state.core 0).structural-table-cell 0)
+        owner)
       (intern-structural-key-owner-stride))))
 
 (define (intern-compat-state-structural-count
   [state : (& state InternCompatState)]) : i64
-  (__tl-project-field (array-ref state.structural-table-cell 0) len))
+  (__tl-project-field
+    (array-ref (array-ref state.core 0).structural-table-cell 0)
+    len))
 
 (define (intern-compat-state-composite-pair-id
   [state : (&mut state InternCompatState)]
   [left-id : i64]
   [right-id : i64]) : i64
   (intern-structural-table-intern
-    (&mut state.structural-table-cell)
+    (&mut (array-ref state.core 0).structural-table-cell)
     (intern-structural-kind-pair)
     left-id
     0
@@ -4794,7 +4786,7 @@
   [middle-id : i64]
   [right-id : i64]) : i64
   (intern-structural-table-intern
-    (&mut state.structural-table-cell)
+    (&mut (array-ref state.core 0).structural-table-cell)
     (intern-structural-kind-triple)
     left-id
     middle-id
@@ -4805,7 +4797,7 @@
   [id : i64]) : bool
   (let
     [table : (& state InternStructuralTable)
-      (& (array-ref state.structural-table-cell 0))]
+      (& (array-ref (array-ref state.core 0).structural-table-cell 0))]
     [prefix : i64 (intern-compat-state-structural-prefix state)]
     [encoded-index : i64 (- id prefix)]
     (and
@@ -4820,7 +4812,7 @@
   [id : i64]) : bool
   (let
     [table : (& state InternStructuralTable)
-      (& (array-ref state.structural-table-cell 0))]
+      (& (array-ref (array-ref state.core 0).structural-table-cell 0))]
     [prefix : i64 (intern-compat-state-structural-prefix state)]
     [encoded-index : i64 (- id prefix)]
     (and
@@ -4834,21 +4826,27 @@
   [state : (& state InternCompatState)]
   [id : i64]) : i64
   (array-ref
-    (__tl-project-field (array-ref state.structural-table-cell 0) entries)
+    (__tl-project-field
+      (array-ref (array-ref state.core 0).structural-table-cell 0)
+      entries)
     (- (bit-and id (intern-structural-key-index-mask)) 1)).left)
 
 (define (intern-compat-state-composite-middle-id-unchecked
   [state : (& state InternCompatState)]
   [id : i64]) : i64
   (array-ref
-    (__tl-project-field (array-ref state.structural-table-cell 0) entries)
+    (__tl-project-field
+      (array-ref (array-ref state.core 0).structural-table-cell 0)
+      entries)
     (- (bit-and id (intern-structural-key-index-mask)) 1)).middle)
 
 (define (intern-compat-state-composite-right-id-unchecked
   [state : (& state InternCompatState)]
   [id : i64]) : i64
   (array-ref
-    (__tl-project-field (array-ref state.structural-table-cell 0) entries)
+    (__tl-project-field
+      (array-ref (array-ref state.core 0).structural-table-cell 0)
+      entries)
     (- (bit-and id (intern-structural-key-index-mask)) 1)).right)
 
 (define (intern-compat-state-composite-rendered-name
@@ -4859,7 +4857,7 @@
     (intern-compat-state-composite-triple-id? state id))
     (owned_view.compiler-owned-element-view
       (__tl-project-field
-        (array-ref state.structural-table-cell 0)
+        (array-ref (array-ref state.core 0).structural-table-cell 0)
         rendered-names)
       (- (bit-and id (intern-structural-key-index-mask)) 1))
     ""))
@@ -4880,7 +4878,7 @@
         (set!
           (array-ref
             (__tl-project-field
-              (array-ref state.structural-table-cell 0)
+              (array-ref (array-ref state.core 0).structural-table-cell 0)
               rendered-names)
             index)
           stored)
@@ -5191,14 +5189,16 @@
 
 (define (intern-compat-state-generated-role-record-count
   [state : (& state InternCompatState)]) : i64
-  (__tl-project-field (array-ref state.structural-table-cell 0) len))
+  (__tl-project-field
+    (array-ref (array-ref state.core 0).structural-table-cell 0)
+    len))
 
 (define (intern-compat-state-generated-role-record-handle-at
   [state : (& state InternCompatState)]
   [index : i64]) : i64
   (let
     [table : (& state InternStructuralTable)
-      (& (array-ref state.structural-table-cell 0))]
+      (& (array-ref (array-ref state.core 0).structural-table-cell 0))]
     (if (or (< index 0) (>= index table.len))
       0
       (let
@@ -5212,7 +5212,7 @@
   [index : i64]) : i64
   (let
     [table : (& state InternStructuralTable)
-      (& (array-ref state.structural-table-cell 0))]
+      (& (array-ref (array-ref state.core 0).structural-table-cell 0))]
     (if (or
       (< index 0)
       (>= index table.len)
@@ -5228,7 +5228,7 @@
   [index : i64]) : i64
   (let
     [table : (& state InternStructuralTable)
-      (& (array-ref state.structural-table-cell 0))]
+      (& (array-ref (array-ref state.core 0).structural-table-cell 0))]
     (if (or (< index 0) (>= index table.len))
       0
       (array-ref table.entries index).middle)))
@@ -5238,7 +5238,7 @@
   [index : i64]) : i64
   (let
     [table : (& state InternStructuralTable)
-      (& (array-ref state.structural-table-cell 0))]
+      (& (array-ref (array-ref state.core 0).structural-table-cell 0))]
     (if (or (< index 0) (>= index table.len))
       0
       (array-ref table.entries index).right)))
@@ -5532,30 +5532,22 @@
 ;; --- Source-name session APIs ---
 (define (intern-source-name-session-make
   [core-cell : (& core-cell (__tl_dyn-array CompilerInternCore))]
-  [reset-generation-cell : (& reset-generation-cell (__tl_dyn-array i64))]
-  [structural-table-cell
-    : (& structural-table-cell (__tl_dyn-array InternStructuralTable))]
   [table-id : i64]
   [reset-generation : i64]
   [source-count : i64]) : InternSourceNameSession
   (let
     [core : (& core-cell CompilerInternCore) (& (array-ref core-cell 0))]
     (InternSourceNameSession
-      (owned_view.compiler-owned-reference-shared-view (& core.table-id-cell))
-      (owned_view.compiler-owned-reference-shared-view reset-generation-cell)
       (owned_view.compiler-owned-reference-shared-view core-cell)
-      (owned_view.compiler-owned-reference-shared-view structural-table-cell)
       table-id
       reset-generation
       source-count
-      (__tl-project-field (array-ref structural-table-cell 0) owner))))
+      (__tl-project-field (array-ref core.structural-table-cell 0) owner))))
 
 (define (intern-source-name-session-from-state
   [state : (& state InternCompatState)]) : InternSourceNameSession
   (intern-source-name-session-make
     (& state.core)
-    (& state.reset-generation)
-    (& state.structural-table-cell)
     (intern-compat-state-table-id state)
     (intern-compat-state-generation state)
     (intern-compat-state-pool-len state)))
@@ -5563,8 +5555,6 @@
 (define (intern-source-name-session-capture-active) : InternSourceNameSession
   (intern-source-name-session-make
     (& intern-active-core)
-    (& (array-ref intern-active-core 0).reset-generation-cell)
-    (& (array-ref intern-active-core 0).structural-table-cell)
     (array-ref (array-ref intern-active-core 0).table-id-cell 0)
     (array-ref intern-active-core 0).reset-generation
     (array-ref intern-active-core 0).pool-count))
@@ -5725,9 +5715,14 @@
   [text : (& str)]) : InternSourceNameResolution
   (cond
     [(!= identity.table-id session.table-id) (WrongOwner)]
-    [(!= (array-ref session.table-id-cell 0) session.table-id) (WrongOwner)]
+    [(!=
+        (array-ref (array-ref session.core 0).table-id-cell 0)
+        session.table-id)
+      (WrongOwner)]
     [(!= identity.reset-generation session.reset-generation) (StaleGeneration)]
-    [(!= (array-ref session.reset-generation-cell 0) session.reset-generation)
+    [(!=
+        (array-ref (array-ref session.core 0).reset-generation-cell 0)
+        session.reset-generation)
       (StaleGeneration)]
     [(not (intern-renderable-id? identity.id)) (InvalidIdentity)]
     [(< identity.id session.source-count) (ParsedIdentity identity.id)]
@@ -5909,10 +5904,8 @@
   0)
 
 (defstruct InternExpansionState
-  (first (__tl_dyn-array InternExpansionFrame))
-  (current (__tl_dyn-array InternExpansionFrame))
-  (segments-static (__tl_dyn-array i64))
   (segments (__tl_dyn-array i64))
+  (current-address i64)
   (arena i64)
   (used i64)
   (count i64)
@@ -5920,25 +5913,25 @@
   (last-id i64)
   (last-bytes i64))
 
+(define intern-expansion-metadata-arena : arena.Arena
+  (arena.current))
+
 (define (intern-expansion-state-new) : (__tl_dyn-array InternExpansionState)
   (let
     [first : (__tl_dyn-array InternExpansionFrame)
       (__tl_make-array InternExpansionFrame intern-expansion-segment-capacity)]
-    [current : (__tl_dyn-array InternExpansionFrame)
-      (unsafe
-        (ptr-read (ptr-addr-of first)))]
-    [segments-static : (__tl_dyn-array i64) (__tl_make-array i64 64)]
-    [segments : (__tl_dyn-array i64)
-      (unsafe
-        (ptr-read (ptr-addr-of segments-static)))]
+    [first-address : i64
+      (cast
+        (unsafe
+          (ptr->int (__tl_array-data first)))
+        : i64)]
+    [segments : (__tl_dyn-array i64) (__tl_make-array i64 64)]
     [cell : (__tl_dyn-array InternExpansionState)
       (__tl_make-array InternExpansionState 1)]
-    (set!
-      (array-ref segments-static 0)
-      (cast (intern-i64-array-address first) : i64))
+    (set! (array-ref segments 0) first-address)
     (set!
       (array-ref cell 0)
-      (InternExpansionState first current segments-static segments 0 0 0 1 0 0))
+      (InternExpansionState segments first-address 0 0 0 1 0 0))
     cell))
 
 (define intern-expansion-state : (__tl_dyn-array InternExpansionState)
@@ -5948,8 +5941,7 @@
   (generation i64)
   (count i64)
   (used i64)
-  (current (__tl_dyn-array InternExpansionFrame))
-  (segments (__tl_dyn-array i64))
+  (current-address i64)
   (owner i64)
   (mark i64))
 
@@ -5958,8 +5950,7 @@
     st.generation
     st.count
     st.used
-    (owned_view.compiler-owned-reference-shared-view (& st.current))
-    (owned_view.compiler-owned-reference-shared-view (& st.segments))
+    st.current-address
     st.arena
     (if (= st.arena 0)
       0
@@ -5976,8 +5967,7 @@
   [saved : InternExpansionCheckpoint]) : unit
   (when
     (and (= saved.generation st.generation) (< saved.count st.count))
-    (set! st.current saved.current)
-    (set! st.segments saved.segments)
+    (set! st.current-address saved.current-address)
     (set! st.count saved.count)
     (set! intern-expansion-count saved.count)
     (set! st.used saved.used)
@@ -6092,7 +6082,9 @@
           (let
             [old-length : i64 (array-length st.segments)]
             [grown : (__tl_dyn-array i64)
-              (__tl_make-array i64 (* 2 old-length))]
+              (in-arena
+                intern-expansion-metadata-arena
+                (__tl_make-array i64 (* 2 old-length)))]
             [index : i64 0]
             (while (< index old-length)
               (set! (array-ref grown index) (array-ref st.segments index))
@@ -6100,16 +6092,16 @@
             (set! st.segments grown)))]
       [segment : (__tl_dyn-array InternExpansionFrame)
         (__tl_make-array InternExpansionFrame intern-expansion-segment-capacity)]
-      [_restore : unit
-        (unsafe
-          (tl_arena_set enclosing))]
-      (set!
-        (array-ref st.segments segment-index)
+      [segment-address : i64
         (cast
           (unsafe
             (ptr->int (__tl_array-data segment)))
-          : i64))
-      (set! st.current segment)
+          : i64)]
+      [_restore : unit
+        (unsafe
+          (tl_arena_set enclosing))]
+      (set! (array-ref st.segments segment-index) segment-address)
+      (set! st.current-address segment-address)
       (set! st.used 0))))
 
 (define (intern-expansion-next-segment!) : unit
@@ -6135,9 +6127,7 @@
       (>=
         (unsafe
           (deref st-ptr).used)
-        (array-length
-          (unsafe
-            (deref st-ptr).current)))
+        intern-expansion-segment-capacity)
       (intern-expansion-next-segment!))
     (let
       [previous-bytes : i64
@@ -6177,8 +6167,8 @@
       (unsafe
         (ptr-write!
           (ptr-offset
-            (ptr-cast
-              (__tl_array-data (deref st-ptr).current)
+            (int->ptr
+              (deref st-ptr).current-address
               : (MutPtr InternExpansionFrame))
             index)
           (InternExpansionFrame
@@ -6286,12 +6276,7 @@
       (tl_arena_destroy st.arena)))
   (set! st.arena 0)
   (set! intern-expansion-arena 0)
-  (set!
-    st.current
-    (owned_view.compiler-owned-reference-shared-view (& st.first)))
-  (set!
-    st.segments
-    (owned_view.compiler-owned-reference-shared-view (& st.segments-static)))
+  (set! st.current-address (array-ref st.segments 0))
   (set! st.used 0)
   (set! st.count 0)
   (set! intern-expansion-count 0)
