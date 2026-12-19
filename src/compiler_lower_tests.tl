@@ -19670,8 +19670,8 @@
   [pools : ast.AstNodePoolContext]
   [id : i64]) : unit
   (let
-    [expr : ast.AstExpr (ast.ast-node-pool-context-expr-get (& pools) id)]
-    [plain : ast.AstExpr (ast.ast-expr-unspan-with-pools (& pools) (& expr))]
+    [plain : ast.AstExpr
+      (ast.ast-node-pool-context-expr-get-unspanned (& pools) id)]
     [children : ast.AstExprList
       (ast.ast-expr-child-ids (lower.lower-clone-ast-expr (& plain)))]
     (for [index (iterator.range 0 children.len)]

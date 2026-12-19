@@ -6771,9 +6771,7 @@
 (define (parse-ast-body-single [pools : ast.AstNodePoolContext] [expr : i64]) : i64
   (if (= compiler-parse-quote-depth 0)
     expr
-    (match (ast.ast-expr-unspan-with-pools
-      pools
-      (& (ast.ast-node-pool-context-expr-get pools expr)))
+    (match (ast.ast-node-pool-context-expr-get-unspanned (& pools) expr)
       [(UnquoteSplicing _)
         ;; A lone splice still needs its body-list position. Keep the original
         ;; spanned expression as the element for expansion diagnostics.
@@ -7035,9 +7033,9 @@
             (let
               [parsed-target
                 (try (parse-ast-expr-with-pools dispatch pools target-node))]
-              (match (ast.ast-expr-unspan-with-pools
-                pools
-                (& (ast.ast-node-pool-context-expr-get pools parsed-target)))
+              (match (ast.ast-node-pool-context-expr-get-unspanned
+                (& pools)
+                parsed-target)
                 [(StructGet receiver-box field)
                   (Ok
                     (ast.ast-expr-struct-set-id-with-pools
@@ -7087,9 +7085,7 @@
 (define (parse-ast-replace-place?
   [pools : ast.AstNodePoolContext]
   [expr-id : i64]) : bool
-  (match (ast.ast-expr-unspan-with-pools
-    pools
-    (& (ast.ast-node-pool-context-expr-get pools expr-id)))
+  (match (ast.ast-node-pool-context-expr-get-unspanned (& pools) expr-id)
     [(or (Var _) (StructGet _ _) (ArrayRef _ _) (BoxGet _) (BoxTake _)) true]
     [(TupleRef _ index) (>= index 0)]
     [_ false]))
@@ -10745,9 +10741,7 @@
   [span : ast.AstSourceSpan]) : ResultAstDecl
   (let
     [call-expr (try (parse-ast-expr-with-pools dispatch pools call-form))]
-    (match (ast.ast-expr-unspan-with-pools
-      pools
-      (& (ast.ast-node-pool-context-expr-get pools call-expr)))
+    (match (ast.ast-node-pool-context-expr-get-unspanned (& pools) call-expr)
       [(Call _ _)
         (match (reader.spanned-sexpr-view tail)
           [(List (slice) _)
@@ -11376,9 +11370,7 @@
   [form : reader.SpannedSexpr]) : ResultAstDecl
   (let
     [call-expr (try (parse-ast-expr-with-pools dispatch pools form))]
-    (match (ast.ast-expr-unspan-with-pools
-      pools
-      (& (ast.ast-node-pool-context-expr-get pools call-expr)))
+    (match (ast.ast-node-pool-context-expr-get-unspanned (& pools) call-expr)
       [(Call _ _)
         (parse-ast-import-spec
           (ast.ast-import-kind-macro-decls call-expr No)

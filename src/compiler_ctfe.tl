@@ -378,9 +378,7 @@
   [state : CompilerCtfeMacroState]
   [pools : ast.AstNodePoolContext]
   [callee-node : i64]) : bool
-  (match (ast.ast-expr-unspan-with-pools
-    pools
-    (& (ast.ast-node-pool-context-expr-get pools callee-node)))
+  (match (ast.ast-node-pool-context-expr-get-unspanned (& pools) callee-node)
     [(Var name-id)
       (let
         [base-id : i64
@@ -424,9 +422,7 @@
 (define (ctfe-hygiene-inert-literal-node?
   [pools : ast.AstNodePoolContext]
   [node : i64]) : bool
-  (match (ast.ast-expr-unspan-with-pools
-    (& pools)
-    (& (ast.ast-node-pool-context-expr-get (& pools) node)))
+  (match (ast.ast-node-pool-context-expr-get-unspanned (& pools) node)
     [(Literal _) true]
     [_ false]))
 
@@ -2625,7 +2621,7 @@
       (ast.ast-expr-ref-span-wrapper-inner (& node)))))
 
 (define (ctfe-expr-unspan [env : (& env CtfeEnv)] [expr : ast.AstExpr]) : ast.AstExpr
-  (ast.ast-expr-unspan-with-pools (& (ctfe-env-pools env)) (& expr)))
+  (ast.ast-expr-unspan-owned-with-pools (& (ctfe-env-pools env)) expr))
 
 (define (ctfe-ty-get [env : (& env CtfeEnv)] [id : i64]) : ast.AstType
   (let
@@ -3834,9 +3830,9 @@
   [func-id : i64]
   [args : (& ast.AstExprList)]
   [env : (& env CtfeEnv)]) : bool
-  (match (ast.ast-expr-unspan-with-pools
+  (match (ast.ast-node-pool-context-expr-get-unspanned
     (& (ctfe-env-pools env))
-    (& (ctfe-ast-get env func-id)))
+    func-id)
     [(Var candidate)
       (let
         [session : cis.InternStructuralSessionHandle
@@ -3852,9 +3848,9 @@
                 (or
                   (and (ctfe-builtin-size-align-id? raw-id) (= args.len 1))
                   (and (ctfe-builtin-offset-of-id? raw-id) (= args.len 2)))
-                (match (ast.ast-expr-unspan-with-pools
+                (match (ast.ast-node-pool-context-expr-get-unspanned
                   (& (ctfe-env-pools env))
-                  (& (ctfe-ast-get env (ast.ast-expr-list-get args 0 0))))
+                  (ast.ast-expr-list-get args 0 0))
                   [(TypeLiteral _) true]
                   [_ false])))]))]
     [_ false]))
@@ -3865,9 +3861,9 @@
 (define (ctfe-int-static-kind [id : i64] [env : CtfeEnv] [ctx? : bool]) : i64
   (let
     [unspanned : ast.AstExpr
-      (ast.ast-expr-unspan-with-pools
+      (ast.ast-node-pool-context-expr-get-unspanned
         (& (ctfe-env-pools (& env)))
-        (& (ctfe-ast-get env id)))]
+        id)]
     (match (& unspanned)
       [(Comptime inner-id)
         (let
@@ -4078,17 +4074,20 @@
 ;; Whether a context type reaches into EXPR: only these forms can leave an
 ;; integer untyped. Others have their own type, so their siblings are not read.
 (define (ctfe-int-context-reaches? [expr : (& ast.AstExpr)] [env : CtfeEnv]) : bool
-  (match (ast.ast-expr-unspan-with-pools (& (ctfe-env-pools (& env))) expr)
-    [(Comptime inner-box)
-      (ctfe-int-context-reaches? (& (ctfe-ast-get env inner-box)) env)]
-    [(Literal lit)
-      (match lit
-        [(or (Int _ _) (Float _)) true]
-        [_ false])]
-    [(or (Binary _ _ _) (Unary _ _) (If _ _ _) (Let _) (Begin _) (Unsafe _)
-         (Match _))
-      true]
-    [_ false]))
+  (let
+    [view
+      (ast.ast-expr-unspan-view-with-pools (& (ctfe-env-pools (& env))) expr)]
+    (match (ast.ast-expr-unspan-view-ref (& view))
+      [(Comptime inner-box)
+        (ctfe-int-context-reaches? (& (ctfe-ast-get env inner-box)) env)]
+      [(Literal lit)
+        (match lit
+          [(or (Int _ _) (Float _)) true]
+          [_ false])]
+      [(or (Binary _ _ _) (Unary _ _) (If _ _ _) (Let _) (Begin _) (Unsafe _)
+           (Match _))
+        true]
+      [_ false])))
 
 ;; Evaluate EXPR, a branch or arm without a context, at the integer type its
 ;; siblings state (KIND-OF reads it, only when a context reaches EXPR): its
@@ -4725,16 +4724,19 @@
     [_ (Unit)]))
 
 (define (ctfe-cast-source-type
-  [inner : (& ast.AstExpr)]
+  [inner : (& inner ast.AstExpr)]
   [value : (& CompilerCtfeValue)]
   [env : CtfeEnv]) : ast.AstType
-  (match (ast.ast-expr-unspan-with-pools (& (ctfe-env-pools (& env))) inner)
-    [(or (Ann _ ty-id) (Cast _ ty-id)) (ctfe-ty-get env ty-id)]
-    [(Var name)
-      (match (ctfe-env-lookup-type-id env name)
-        [(Some ty) ty]
-        [(No) (ctfe-value-default-cast-type (ctfe-env-pools env) value)])]
-    [_ (ctfe-value-default-cast-type (ctfe-env-pools env) value)]))
+  (let
+    [view
+      (ast.ast-expr-unspan-view-with-pools (& (ctfe-env-pools (& env))) inner)]
+    (match (ast.ast-expr-unspan-view-ref (& view))
+      [(or (Ann _ ty-id) (Cast _ ty-id)) (ctfe-ty-get env ty-id)]
+      [(Var name)
+        (match (ctfe-env-lookup-type-id env name)
+          [(Some ty) ty]
+          [(No) (ctfe-value-default-cast-type (ctfe-env-pools env) value)])]
+      [_ (ctfe-value-default-cast-type (ctfe-env-pools env) value)])))
 
 (define (ctfe-binding-type
   [maybe-ty : (& ast.AstMaybeType)]
@@ -5984,10 +5986,12 @@
       [pools : ast.AstNodePoolContext (ctfe-env-pools env)]
       [node (ast.ast-node-pool-context-expr-get pools expr-id)]
       [tag
-        (match (ast.ast-expr-unspan-with-pools (& pools) (& node))
-          [(Literal _) 1]
-          [(Comptime _) 2]
-          [_ 0])]
+        (let
+          [view (ast.ast-expr-unspan-view-with-pools (& pools) (& node))]
+          (match (ast.ast-expr-unspan-view-ref (& view))
+            [(Literal _) 1]
+            [(Comptime _) 2]
+            [_ 0]))]
       [kind
         (if (or (= env.int-kinds 0) (= tag 1))
           0
@@ -6591,10 +6595,12 @@
 (define (ctfe-offset-field-name
   [expr : (& ast.AstExpr)]
   [env : (& env CtfeEnv)]) : CtfeMaybeFieldName
-  (match (ast.ast-expr-unspan-with-pools (& (ctfe-env-pools env)) expr)
-    [(Var name)
-      (Some (ctfe-name-spelling-id (ctfe-env-structural-session env) name))]
-    [_ (None)]))
+  (let
+    [view (ast.ast-expr-unspan-view-with-pools (& (ctfe-env-pools env)) expr)]
+    (match (ast.ast-expr-unspan-view-ref (& view))
+      [(Var name)
+        (Some (ctfe-name-spelling-id (ctfe-env-structural-session env) name))]
+      [_ (None)])))
 
 (define (ctfe-layout-info-for-type-with-pools
   [pools : ast.AstNodePoolContext]
@@ -8844,9 +8850,7 @@
 (define (ctfe-expr-borrowable-place-node-with-pools?
   [pools : (& pools ast.AstNodePoolContext)]
   [node : i64]) : bool
-  (match (ast.ast-expr-unspan-with-pools
-    pools
-    (& (ast.ast-node-pool-context-expr-get pools node)))
+  (match (ast.ast-node-pool-context-expr-get-unspanned pools node)
     [(Var _) true]
     [(or (StructGet receiver _) (TupleRef receiver _) (ArrayRef receiver _)
          (BoxGet receiver) (BoxTake receiver))
@@ -9333,9 +9337,7 @@
 (define (ctfe-expr-type-literal-value
   [pools : ast.AstNodePoolContext]
   [node : i64]) : CtfeBuilt
-  (match (ast.ast-expr-unspan-with-pools
-    (& pools)
-    (& (ast.ast-node-pool-context-expr-get pools node)))
+  (match (ast.ast-node-pool-context-expr-get-unspanned (& pools) node)
     [(TypeLiteral ty-id)
       (Ok (Type (ast.ast-node-pool-context-type-get pools ty-id)))]
     [_ (Err "expr-list-type-nth expects a captured type literal")]))
@@ -9774,9 +9776,7 @@
   [session : cis.InternStructuralSessionHandle]
   [pools : (& pools ast.AstNodePoolContext)]
   [node : i64]) : bool
-  (match (ast.ast-expr-unspan-with-pools
-    pools
-    (& (ast.ast-node-pool-context-expr-get pools node)))
+  (match (ast.ast-node-pool-context-expr-get-unspanned pools node)
     [(Var name)
       (= (ctfe-name-spelling-id session name) cbi.compiler-builtin-id-fix-else)]
     [_ false]))
@@ -10761,9 +10761,7 @@
   [fuel : i64]) : ResultCtfe
   (let
     [inspected : ast.AstExpr
-      (ast.ast-expr-unspan-with-pools
-        pools
-        (& (ast.ast-node-pool-context-expr-get pools node)))]
+      (ast.ast-node-pool-context-expr-get-unspanned pools node)]
     (cond
       [(string.eq name "expr-bool?")
         (Ok
@@ -10950,330 +10948,357 @@
       (string.int->string call-id))))
 
 (define (ctfe-eval-call
-  [func : (& ast.AstExpr)]
+  [func : (& func ast.AstExpr)]
   [args : (& ast.AstExprList)]
   [expr : (& ast.AstExpr)]
   [env : CtfeEnv]
   [fuel : i64]) : ResultCtfe
-  (match (ast.ast-expr-unspan-with-pools (& (ctfe-env-pools (& env))) func)
-    [(Var candidate)
-      (let
-        [name : i64
-          (cis.intern-expression-name-fallback-id
-            (ctfe-env-structural-session env)
-            candidate)]
-        ;; A macro identity's spelling: a definition-site global, or a Decls
-        ;; output's free name that its output scope has yet to settle.
-        [raw-id : i64
-          (ctfe-macro-raw-name-id (ctfe-env-structural-session env) name)]
-        [call-id : i64 (ctfe-comptime-helper-call-name-id raw-id)]
-        (cond
-          [(= call-id (ctfe-builtin "expr-bool"))
-            (ctfe-eval-syntax-leaf-call (BoolLeaf) args expr env fuel)]
-          [(= call-id (ctfe-builtin "expr-var"))
-            (ctfe-eval-expr-var-call args expr env fuel)]
-          [(= call-id (ctfe-builtin "expr-list-fold-if"))
-            (ctfe-eval-fold-if-call false args expr env fuel)]
-          [(= call-id (ctfe-builtin "expr-clause-list-fold-if"))
-            (ctfe-eval-fold-if-call true args expr env fuel)]
-          [(= call-id (ctfe-builtin "string-slice"))
-            (ctfe-eval-comptime-string-slice-call args expr env fuel)]
-          [(= call-id (ctfe-builtin "expr-int"))
-            (ctfe-eval-syntax-leaf-call (IntLeaf) args expr env fuel)]
-          [(= call-id (ctfe-builtin "expr-string"))
-            (ctfe-eval-syntax-leaf-call (StringLeaf) args expr env fuel)]
-          [(= call-id (ctfe-builtin "expr-binary-data"))
-            (ctfe-eval-syntax-leaf-call (BinaryDataLeaf) args expr env fuel)]
-          [(= call-id (ctfe-builtin "expr-string?"))
-            (ctfe-eval-expr-string-inspector-call false args expr env fuel)]
-          [(= call-id (ctfe-builtin "expr-string-value"))
-            (ctfe-eval-expr-string-inspector-call true args expr env fuel)]
-          [(= call-id (ctfe-builtin "expr-struct-get"))
-            (ctfe-eval-expr-struct-get-call args expr env fuel)]
-          [(= call-id (ctfe-builtin "expr-tuple-ref"))
-            (ctfe-eval-expr-tuple-ref-call args expr env fuel)]
-          [(= call-id (ctfe-builtin "expr-struct-set"))
-            (ctfe-eval-expr-struct-set-call args expr env fuel)]
-          [(= call-id (ctfe-builtin "expr-mut-borrow"))
-            (ctfe-eval-expr-borrow-call
-              true
-              "expr-mut-borrow"
-              args
-              expr
-              env
-              fuel)]
-          [(= call-id (ctfe-builtin "expr-borrow"))
-            (ctfe-eval-expr-borrow-call false "expr-borrow" args expr env fuel)]
-          [(= call-id (ctfe-builtin "expr-array-ref"))
-            (ctfe-eval-expr-binary-place-call false args expr env fuel)]
-          [(= call-id (ctfe-builtin "expr-replace"))
-            (ctfe-eval-expr-binary-place-call true args expr env fuel)]
-          [(= call-id (ctfe-builtin "expr-call"))
-            (ctfe-eval-expr-call-call args expr env fuel)]
-          [(= call-id (ctfe-builtin "expr-list-empty"))
-            (ctfe-eval-expr-list-empty-call args expr fuel)]
-          [(= call-id (ctfe-builtin "expr-list-cons"))
-            (ctfe-eval-expr-list-cons-call args expr env fuel)]
-          [(= call-id (ctfe-builtin "expr-mut-call0"))
-            (ctfe-eval-expr-mut-call
-              args
-              expr
-              env
-              fuel
-              0
-              "expr-mut-call0 expects exactly two args")]
-          [(= call-id (ctfe-builtin "expr-mut-call1"))
-            (ctfe-eval-expr-mut-call
-              args
-              expr
-              env
-              fuel
-              1
-              "expr-mut-call1 expects exactly three args")]
-          [(= call-id (ctfe-builtin "expr-mut-call2"))
-            (ctfe-eval-expr-mut-call
-              args
-              expr
-              env
-              fuel
-              2
-              "expr-mut-call2 expects exactly four args")]
-          [(= call-id (ctfe-builtin "expr-splice"))
-            (ctfe-eval-syntax-leaf-call (SpliceLeaf) args expr env fuel)]
-          [(= call-id (ctfe-builtin "expr-if"))
-            (ctfe-eval-expr-if-call args expr env fuel)]
-          [(= call-id (ctfe-builtin "pattern-wildcard"))
-            (ctfe-eval-pattern-wildcard-call args expr fuel)]
-          [(= call-id (ctfe-builtin "pattern-binding"))
-            (ctfe-eval-pattern-binding-call args expr env fuel)]
-          [(= call-id (ctfe-builtin "pattern-binding-typed"))
-            (ctfe-eval-pattern-binding-typed-call args expr env fuel)]
-          [(= call-id (ctfe-builtin "pattern-variant"))
-            (ctfe-eval-pattern-variant-call args expr env fuel)]
-          [(= call-id (ctfe-builtin "pattern-list-empty"))
-            (ctfe-eval-pattern-list-empty-call args expr fuel)]
-          [(= call-id (ctfe-builtin "pattern-list-cons"))
-            (ctfe-eval-pattern-list-cons-call args expr env fuel)]
-          [(= call-id (ctfe-builtin "pattern-list-bindings"))
-            (ctfe-eval-pattern-list-bindings-call args expr env fuel)]
-          [(= call-id (ctfe-builtin "match-arm"))
-            (ctfe-eval-match-arm-call args expr env fuel)]
-          [(= call-id (ctfe-builtin "match-arm-list-empty"))
-            (ctfe-eval-match-arm-list-empty-call args expr fuel)]
-          [(= call-id (ctfe-builtin "match-arm-list-cons"))
-            (ctfe-eval-match-arm-list-cons-call args expr env fuel)]
-          [(= call-id (ctfe-builtin "expr-match"))
-            (ctfe-eval-expr-match-call args expr env fuel)]
-          [(= call-id (ctfe-builtin "expr-resource-scope"))
-            (ctfe-eval-expr-resource-scope-call args expr env fuel)]
-          [(= call-id (ctfe-builtin "expr-let-scope"))
-            (ctfe-eval-expr-let-scope-call false args expr env fuel)]
-          [(= call-id (ctfe-builtin "expr-set-var"))
-            (ctfe-eval-expr-set-var-call args expr env fuel)]
-          [(= call-id (ctfe-builtin "expr-begin-unit"))
-            (ctfe-eval-expr-begin-unit-call args expr env fuel)]
-          [(= call-id (ctfe-builtin "expr-not"))
-            (ctfe-eval-expr-not-call args expr env fuel)]
-          [(= call-id (ctfe-builtin "expr-while"))
-            (ctfe-eval-expr-while-call args expr env fuel)]
-          [(= call-id (ctfe-builtin "syntax-name-fresh"))
-            (ctfe-eval-syntax-name-fresh-call args expr env fuel)]
-          [(= call-id (ctfe-builtin "expr-type"))
-            (ctfe-eval-expr-type-call args expr env fuel)]
-          [(= call-id (ctfe-builtin "type-expr"))
-            (ctfe-eval-type-expr-call args expr env fuel)]
-          [(= call-id (ctfe-builtin "expr-lambda1"))
-            (ctfe-eval-expr-lambda1-call args expr env fuel)]
-          [(= call-id (ctfe-builtin "module-name"))
-            (ctfe-eval-module-name-call args expr env fuel)]
-          [(= call-id (ctfe-builtin "module-export-macro?"))
-            (ctfe-eval-module-export-macro-call args expr env fuel)]
-          [(= call-id (ctfe-builtin "module-hook"))
-            (ctfe-eval-module-hook-call args expr env fuel)]
-          [(= call-id (ctfe-builtin "current-module"))
-            (if (= args.len 0)
-              (Ok
-                (ctfe-current-module
-                  (ctfe-env-macro-state (& env))
-                  (ctfe-env-structural-session (& env)))
-                fuel)
-              (ctfe-eval-error expr "current-module expects no arguments"))]
-          [(= call-id (ctfe-builtin "module-value?"))
-            (ctfe-eval-module-value-call "module-value?" 0 args expr env fuel)]
-          [(= call-id (ctfe-builtin "borrowed-owner-hook"))
-            (ctfe-eval-borrowed-owner-hook-call args expr env fuel)]
-          [(= call-id (ctfe-builtin "module-value-type"))
-            (ctfe-eval-module-value-call
-              "module-value-type"
-              1
-              args
-              expr
-              env
-              fuel)]
-          [(= call-id (ctfe-builtin "module-value-expr"))
-            (ctfe-eval-module-value-call
-              "module-value-expr"
-              2
-              args
-              expr
-              env
-              fuel)]
-          [(= call-id (ctfe-builtin "function-shared-borrow-returns-string?"))
-            (ctfe-eval-function-shared-borrow-returns-string-call
-              args
-              expr
-              env
-              fuel)]
-          [(= call-id (ctfe-builtin "expr-shared-call1"))
-            (ctfe-eval-expr-shared-call1-call args expr env fuel)]
-          [(= call-id (ctfe-builtin "expr-shared-let-scope"))
-            (ctfe-eval-expr-let-scope-call true args expr env fuel)]
-          [(= call-id (ctfe-builtin "expr-list-type-nth"))
-            (ctfe-eval-expr-list-type-nth-call args expr env fuel)]
-          [else
-            (let
-              [raw-name : String (ci.intern-str raw-id)]
-              [lookup-name : String
-                (ctfe-hygiene-global-call-name (& raw-name))]
-              [lookup-id : i64 raw-id]
-              [call-name : String
-                (if (= call-id lookup-id)
-                  (string.copy lookup-name)
-                  (ci.intern-str call-id))]
-              [private-admitted? : bool
-                (or
-                  (not (cbi.compiler-builtin-private-intrinsic-id? lookup-id))
-                  (ctfe-private-intrinsic-admitted? (& env) name))]
-              [string-helper-candidate : bool
-                (and
-                  private-admitted?
-                  (ctfe-string-helper-candidate-name-id?
-                    (& lookup-name)
-                    lookup-id))]
-              (cond
-                [(or
-                    (string.eq call-name "expr-for-owned-state")
-                    (string.eq lookup-name "expr-for-owned-state"))
-                  (ctfe-eval-expr-for-owned-call
-                    0
-                    "expr-for-owned-state"
-                    args
-                    expr
-                    env
-                    fuel)]
-                [(or
-                    (string.eq call-name "expr-for-owned-step")
-                    (string.eq lookup-name "expr-for-owned-step"))
-                  (ctfe-eval-expr-for-owned-call
-                    1
-                    "expr-for-owned-step"
-                    args
-                    expr
-                    env
-                    fuel)]
-                [(or
-                    (string.eq call-name "expr-for-owned-step-typed")
-                    (string.eq lookup-name "expr-for-owned-step-typed"))
-                  (ctfe-eval-expr-for-owned-call
-                    2
-                    "expr-for-owned-step-typed"
-                    args
-                    expr
-                    env
-                    fuel)]
-                [(ctfe-builtin-size-align-id? lookup-id)
-                  (ctfe-eval-size-align-query lookup-name args expr env fuel)]
-                [(ctfe-builtin-offset-of-id? lookup-id)
-                  (ctfe-eval-offset-query args expr env fuel)]
-                [(ctfe-builtin-reflection-id? call-id)
-                  (ctfe-eval-reflection-query
-                    call-name
-                    call-id
-                    args
-                    expr
-                    env
-                    fuel)]
-                [(and
-                    string-helper-candidate
-                    (ctfe-string-eq-helper-name-id? (& lookup-name) lookup-id))
-                  (ctfe-eval-string-eq-call lookup-name args expr env fuel)]
-                [(ctfe-builtin-string-build-id? call-id)
-                  (ctfe-eval-string-append-call call-name args expr env fuel)]
-                [(and
-                    string-helper-candidate
-                    (ctfe-string-length-helper-name-id?
-                      (& lookup-name)
-                      lookup-id))
-                  (ctfe-eval-string-length-call lookup-name args expr env fuel)]
-                [(and
-                    string-helper-candidate
-                    (ctfe-string-ref-helper-name-id? (& lookup-name) lookup-id))
-                  (ctfe-eval-string-ref-call lookup-name args expr env fuel)]
-                [(and
-                    string-helper-candidate
-                    (ctfe-string-to-int-helper-name-id?
-                      (& lookup-name)
-                      lookup-id))
-                  (ctfe-eval-string-to-int-call lookup-name args expr env fuel)]
-                [(ctfe-builtin-int-to-string-id? call-id)
-                  (ctfe-eval-int-to-string-call args expr env fuel)]
-                [(ctfe-builtin-sequence-length-id? call-id)
-                  (ctfe-eval-comptime-sequence-length-call
-                    call-name
-                    args
-                    expr
-                    env
-                    fuel)]
-                [(ctfe-builtin-sequence-nth-id? call-id)
-                  (ctfe-eval-comptime-sequence-nth-call
-                    call-name
-                    args
-                    expr
-                    env
-                    fuel)]
-                [(ctfe-builtin-expr-binding-clause-inspector-id? call-id)
-                  (ctfe-eval-expr-binding-clause-inspector-call
-                    call-name
-                    args
-                    expr
-                    env
-                    fuel)]
-                [(ctfe-builtin-direct-inspector-id? call-id)
-                  (ctfe-eval-comptime-direct-inspector-call
-                    call-name
-                    args
-                    expr
-                    env
-                    fuel)]
-                [(ctfe-builtin-expr-clause-list-inspector-id? call-id)
-                  (ctfe-eval-expr-clause-list-inspector-call
-                    call-name
-                    args
-                    expr
-                    env
-                    fuel)]
-                [(ctfe-builtin-expr-binding-clause-list-inspector-id? call-id)
-                  (ctfe-eval-expr-binding-clause-list-inspector-call
-                    call-name
-                    args
-                    expr
-                    env
-                    fuel)]
-                [(ctfe-builtin-comptime-error-id? call-id)
-                  (ctfe-eval-comptime-error-call args expr env fuel)]
-                [(and
+  (let
+    [view
+      (ast.ast-expr-unspan-view-with-pools (& (ctfe-env-pools (& env))) func)]
+    (match (ast.ast-expr-unspan-view-ref (& view))
+      [(Var candidate)
+        (let
+          [name : i64
+            (cis.intern-expression-name-fallback-id
+              (ctfe-env-structural-session env)
+              candidate)]
+          ;; A macro identity's spelling: a definition-site global, or a Decls
+          ;; output's free name that its output scope has yet to settle.
+          [raw-id : i64
+            (ctfe-macro-raw-name-id (ctfe-env-structural-session env) name)]
+          [call-id : i64 (ctfe-comptime-helper-call-name-id raw-id)]
+          (cond
+            [(= call-id (ctfe-builtin "expr-bool"))
+              (ctfe-eval-syntax-leaf-call (BoolLeaf) args expr env fuel)]
+            [(= call-id (ctfe-builtin "expr-var"))
+              (ctfe-eval-expr-var-call args expr env fuel)]
+            [(= call-id (ctfe-builtin "expr-list-fold-if"))
+              (ctfe-eval-fold-if-call false args expr env fuel)]
+            [(= call-id (ctfe-builtin "expr-clause-list-fold-if"))
+              (ctfe-eval-fold-if-call true args expr env fuel)]
+            [(= call-id (ctfe-builtin "string-slice"))
+              (ctfe-eval-comptime-string-slice-call args expr env fuel)]
+            [(= call-id (ctfe-builtin "expr-int"))
+              (ctfe-eval-syntax-leaf-call (IntLeaf) args expr env fuel)]
+            [(= call-id (ctfe-builtin "expr-string"))
+              (ctfe-eval-syntax-leaf-call (StringLeaf) args expr env fuel)]
+            [(= call-id (ctfe-builtin "expr-binary-data"))
+              (ctfe-eval-syntax-leaf-call (BinaryDataLeaf) args expr env fuel)]
+            [(= call-id (ctfe-builtin "expr-string?"))
+              (ctfe-eval-expr-string-inspector-call false args expr env fuel)]
+            [(= call-id (ctfe-builtin "expr-string-value"))
+              (ctfe-eval-expr-string-inspector-call true args expr env fuel)]
+            [(= call-id (ctfe-builtin "expr-struct-get"))
+              (ctfe-eval-expr-struct-get-call args expr env fuel)]
+            [(= call-id (ctfe-builtin "expr-tuple-ref"))
+              (ctfe-eval-expr-tuple-ref-call args expr env fuel)]
+            [(= call-id (ctfe-builtin "expr-struct-set"))
+              (ctfe-eval-expr-struct-set-call args expr env fuel)]
+            [(= call-id (ctfe-builtin "expr-mut-borrow"))
+              (ctfe-eval-expr-borrow-call
+                true
+                "expr-mut-borrow"
+                args
+                expr
+                env
+                fuel)]
+            [(= call-id (ctfe-builtin "expr-borrow"))
+              (ctfe-eval-expr-borrow-call
+                false
+                "expr-borrow"
+                args
+                expr
+                env
+                fuel)]
+            [(= call-id (ctfe-builtin "expr-array-ref"))
+              (ctfe-eval-expr-binary-place-call false args expr env fuel)]
+            [(= call-id (ctfe-builtin "expr-replace"))
+              (ctfe-eval-expr-binary-place-call true args expr env fuel)]
+            [(= call-id (ctfe-builtin "expr-call"))
+              (ctfe-eval-expr-call-call args expr env fuel)]
+            [(= call-id (ctfe-builtin "expr-list-empty"))
+              (ctfe-eval-expr-list-empty-call args expr fuel)]
+            [(= call-id (ctfe-builtin "expr-list-cons"))
+              (ctfe-eval-expr-list-cons-call args expr env fuel)]
+            [(= call-id (ctfe-builtin "expr-mut-call0"))
+              (ctfe-eval-expr-mut-call
+                args
+                expr
+                env
+                fuel
+                0
+                "expr-mut-call0 expects exactly two args")]
+            [(= call-id (ctfe-builtin "expr-mut-call1"))
+              (ctfe-eval-expr-mut-call
+                args
+                expr
+                env
+                fuel
+                1
+                "expr-mut-call1 expects exactly three args")]
+            [(= call-id (ctfe-builtin "expr-mut-call2"))
+              (ctfe-eval-expr-mut-call
+                args
+                expr
+                env
+                fuel
+                2
+                "expr-mut-call2 expects exactly four args")]
+            [(= call-id (ctfe-builtin "expr-splice"))
+              (ctfe-eval-syntax-leaf-call (SpliceLeaf) args expr env fuel)]
+            [(= call-id (ctfe-builtin "expr-if"))
+              (ctfe-eval-expr-if-call args expr env fuel)]
+            [(= call-id (ctfe-builtin "pattern-wildcard"))
+              (ctfe-eval-pattern-wildcard-call args expr fuel)]
+            [(= call-id (ctfe-builtin "pattern-binding"))
+              (ctfe-eval-pattern-binding-call args expr env fuel)]
+            [(= call-id (ctfe-builtin "pattern-binding-typed"))
+              (ctfe-eval-pattern-binding-typed-call args expr env fuel)]
+            [(= call-id (ctfe-builtin "pattern-variant"))
+              (ctfe-eval-pattern-variant-call args expr env fuel)]
+            [(= call-id (ctfe-builtin "pattern-list-empty"))
+              (ctfe-eval-pattern-list-empty-call args expr fuel)]
+            [(= call-id (ctfe-builtin "pattern-list-cons"))
+              (ctfe-eval-pattern-list-cons-call args expr env fuel)]
+            [(= call-id (ctfe-builtin "pattern-list-bindings"))
+              (ctfe-eval-pattern-list-bindings-call args expr env fuel)]
+            [(= call-id (ctfe-builtin "match-arm"))
+              (ctfe-eval-match-arm-call args expr env fuel)]
+            [(= call-id (ctfe-builtin "match-arm-list-empty"))
+              (ctfe-eval-match-arm-list-empty-call args expr fuel)]
+            [(= call-id (ctfe-builtin "match-arm-list-cons"))
+              (ctfe-eval-match-arm-list-cons-call args expr env fuel)]
+            [(= call-id (ctfe-builtin "expr-match"))
+              (ctfe-eval-expr-match-call args expr env fuel)]
+            [(= call-id (ctfe-builtin "expr-resource-scope"))
+              (ctfe-eval-expr-resource-scope-call args expr env fuel)]
+            [(= call-id (ctfe-builtin "expr-let-scope"))
+              (ctfe-eval-expr-let-scope-call false args expr env fuel)]
+            [(= call-id (ctfe-builtin "expr-set-var"))
+              (ctfe-eval-expr-set-var-call args expr env fuel)]
+            [(= call-id (ctfe-builtin "expr-begin-unit"))
+              (ctfe-eval-expr-begin-unit-call args expr env fuel)]
+            [(= call-id (ctfe-builtin "expr-not"))
+              (ctfe-eval-expr-not-call args expr env fuel)]
+            [(= call-id (ctfe-builtin "expr-while"))
+              (ctfe-eval-expr-while-call args expr env fuel)]
+            [(= call-id (ctfe-builtin "syntax-name-fresh"))
+              (ctfe-eval-syntax-name-fresh-call args expr env fuel)]
+            [(= call-id (ctfe-builtin "expr-type"))
+              (ctfe-eval-expr-type-call args expr env fuel)]
+            [(= call-id (ctfe-builtin "type-expr"))
+              (ctfe-eval-type-expr-call args expr env fuel)]
+            [(= call-id (ctfe-builtin "expr-lambda1"))
+              (ctfe-eval-expr-lambda1-call args expr env fuel)]
+            [(= call-id (ctfe-builtin "module-name"))
+              (ctfe-eval-module-name-call args expr env fuel)]
+            [(= call-id (ctfe-builtin "module-export-macro?"))
+              (ctfe-eval-module-export-macro-call args expr env fuel)]
+            [(= call-id (ctfe-builtin "module-hook"))
+              (ctfe-eval-module-hook-call args expr env fuel)]
+            [(= call-id (ctfe-builtin "current-module"))
+              (if (= args.len 0)
+                (Ok
+                  (ctfe-current-module
+                    (ctfe-env-macro-state (& env))
+                    (ctfe-env-structural-session (& env)))
+                  fuel)
+                (ctfe-eval-error expr "current-module expects no arguments"))]
+            [(= call-id (ctfe-builtin "module-value?"))
+              (ctfe-eval-module-value-call "module-value?" 0 args expr env fuel)]
+            [(= call-id (ctfe-builtin "borrowed-owner-hook"))
+              (ctfe-eval-borrowed-owner-hook-call args expr env fuel)]
+            [(= call-id (ctfe-builtin "module-value-type"))
+              (ctfe-eval-module-value-call
+                "module-value-type"
+                1
+                args
+                expr
+                env
+                fuel)]
+            [(= call-id (ctfe-builtin "module-value-expr"))
+              (ctfe-eval-module-value-call
+                "module-value-expr"
+                2
+                args
+                expr
+                env
+                fuel)]
+            [(= call-id (ctfe-builtin "function-shared-borrow-returns-string?"))
+              (ctfe-eval-function-shared-borrow-returns-string-call
+                args
+                expr
+                env
+                fuel)]
+            [(= call-id (ctfe-builtin "expr-shared-call1"))
+              (ctfe-eval-expr-shared-call1-call args expr env fuel)]
+            [(= call-id (ctfe-builtin "expr-shared-let-scope"))
+              (ctfe-eval-expr-let-scope-call true args expr env fuel)]
+            [(= call-id (ctfe-builtin "expr-list-type-nth"))
+              (ctfe-eval-expr-list-type-nth-call args expr env fuel)]
+            [else
+              (let
+                [raw-name : String (ci.intern-str raw-id)]
+                [lookup-name : String
+                  (ctfe-hygiene-global-call-name (& raw-name))]
+                [lookup-id : i64 raw-id]
+                [call-name : String
+                  (if (= call-id lookup-id)
+                    (string.copy lookup-name)
+                    (ci.intern-str call-id))]
+                [private-admitted? : bool
+                  (or
+                    (not (cbi.compiler-builtin-private-intrinsic-id? lookup-id))
+                    (ctfe-private-intrinsic-admitted? (& env) name))]
+                [string-helper-candidate : bool
+                  (and
                     private-admitted?
-                    (cbi.compiler-builtin-typecheck-float-sqrt-id? lookup-id))
-                  (ctfe-eval-error
-                    expr
-                    "compile-time square root is not supported; use __tl_float_sqrt at runtime")]
-                [(and
-                    private-admitted?
-                    (cbi.compiler-builtin-typecheck-float-mul-add-id? lookup-id))
-                  (ctfe-eval-float-mul-add-call args expr env fuel)]
-                [else
-                  (ctfe-unsupported-call expr raw-name raw-id call-name call-id)]))]))]
-    [_ (ctfe-unsupported-form expr)]))
+                    (ctfe-string-helper-candidate-name-id?
+                      (& lookup-name)
+                      lookup-id))]
+                (cond
+                  [(or
+                      (string.eq call-name "expr-for-owned-state")
+                      (string.eq lookup-name "expr-for-owned-state"))
+                    (ctfe-eval-expr-for-owned-call
+                      0
+                      "expr-for-owned-state"
+                      args
+                      expr
+                      env
+                      fuel)]
+                  [(or
+                      (string.eq call-name "expr-for-owned-step")
+                      (string.eq lookup-name "expr-for-owned-step"))
+                    (ctfe-eval-expr-for-owned-call
+                      1
+                      "expr-for-owned-step"
+                      args
+                      expr
+                      env
+                      fuel)]
+                  [(or
+                      (string.eq call-name "expr-for-owned-step-typed")
+                      (string.eq lookup-name "expr-for-owned-step-typed"))
+                    (ctfe-eval-expr-for-owned-call
+                      2
+                      "expr-for-owned-step-typed"
+                      args
+                      expr
+                      env
+                      fuel)]
+                  [(ctfe-builtin-size-align-id? lookup-id)
+                    (ctfe-eval-size-align-query lookup-name args expr env fuel)]
+                  [(ctfe-builtin-offset-of-id? lookup-id)
+                    (ctfe-eval-offset-query args expr env fuel)]
+                  [(ctfe-builtin-reflection-id? call-id)
+                    (ctfe-eval-reflection-query
+                      call-name
+                      call-id
+                      args
+                      expr
+                      env
+                      fuel)]
+                  [(and
+                      string-helper-candidate
+                      (ctfe-string-eq-helper-name-id? (& lookup-name) lookup-id))
+                    (ctfe-eval-string-eq-call lookup-name args expr env fuel)]
+                  [(ctfe-builtin-string-build-id? call-id)
+                    (ctfe-eval-string-append-call call-name args expr env fuel)]
+                  [(and
+                      string-helper-candidate
+                      (ctfe-string-length-helper-name-id?
+                        (& lookup-name)
+                        lookup-id))
+                    (ctfe-eval-string-length-call
+                      lookup-name
+                      args
+                      expr
+                      env
+                      fuel)]
+                  [(and
+                      string-helper-candidate
+                      (ctfe-string-ref-helper-name-id?
+                        (& lookup-name)
+                        lookup-id))
+                    (ctfe-eval-string-ref-call lookup-name args expr env fuel)]
+                  [(and
+                      string-helper-candidate
+                      (ctfe-string-to-int-helper-name-id?
+                        (& lookup-name)
+                        lookup-id))
+                    (ctfe-eval-string-to-int-call
+                      lookup-name
+                      args
+                      expr
+                      env
+                      fuel)]
+                  [(ctfe-builtin-int-to-string-id? call-id)
+                    (ctfe-eval-int-to-string-call args expr env fuel)]
+                  [(ctfe-builtin-sequence-length-id? call-id)
+                    (ctfe-eval-comptime-sequence-length-call
+                      call-name
+                      args
+                      expr
+                      env
+                      fuel)]
+                  [(ctfe-builtin-sequence-nth-id? call-id)
+                    (ctfe-eval-comptime-sequence-nth-call
+                      call-name
+                      args
+                      expr
+                      env
+                      fuel)]
+                  [(ctfe-builtin-expr-binding-clause-inspector-id? call-id)
+                    (ctfe-eval-expr-binding-clause-inspector-call
+                      call-name
+                      args
+                      expr
+                      env
+                      fuel)]
+                  [(ctfe-builtin-direct-inspector-id? call-id)
+                    (ctfe-eval-comptime-direct-inspector-call
+                      call-name
+                      args
+                      expr
+                      env
+                      fuel)]
+                  [(ctfe-builtin-expr-clause-list-inspector-id? call-id)
+                    (ctfe-eval-expr-clause-list-inspector-call
+                      call-name
+                      args
+                      expr
+                      env
+                      fuel)]
+                  [(ctfe-builtin-expr-binding-clause-list-inspector-id? call-id)
+                    (ctfe-eval-expr-binding-clause-list-inspector-call
+                      call-name
+                      args
+                      expr
+                      env
+                      fuel)]
+                  [(ctfe-builtin-comptime-error-id? call-id)
+                    (ctfe-eval-comptime-error-call args expr env fuel)]
+                  [(and
+                      private-admitted?
+                      (cbi.compiler-builtin-typecheck-float-sqrt-id? lookup-id))
+                    (ctfe-eval-error
+                      expr
+                      "compile-time square root is not supported; use __tl_float_sqrt at runtime")]
+                  [(and
+                      private-admitted?
+                      (cbi.compiler-builtin-typecheck-float-mul-add-id?
+                        lookup-id))
+                    (ctfe-eval-float-mul-add-call args expr env fuel)]
+                  [else
+                    (ctfe-unsupported-call
+                      expr
+                      raw-name
+                      raw-id
+                      call-name
+                      call-id)]))]))]
+      [_ (ctfe-unsupported-form expr)])))
 
 ;; Evaluate `__tl_float_mul_add` through the exact integer-arithmetic reference
 ;; routine (`stdlib.math.math-fma-bits`), never via host `a * b + c`.
@@ -11926,9 +11951,11 @@
     [(Err diag) (Err diag)]))
 
 (define (ctfe-bare-literal? [expr : (& ast.AstExpr)] [env : (& env CtfeEnv)]) : bool
-  (match (ast.ast-expr-unspan-with-pools (& (ctfe-env-pools env)) expr)
-    [(Literal _) true]
-    [_ false]))
+  (let
+    [view (ast.ast-expr-unspan-view-with-pools (& (ctfe-env-pools env)) expr)]
+    (match (ast.ast-expr-unspan-view-ref (& view))
+      [(Literal _) true]
+      [_ false])))
 
 (define (ctfe-eval-unary
   [op : ast.AstUnOp]
@@ -12112,9 +12139,9 @@
   [origin : (& ast.AstExpr)]
   [env : CtfeEnv]
   [fuel : i64]) : ResultCtfe
-  (match (ast.ast-expr-unspan-with-pools
+  (match (ast.ast-node-pool-context-expr-get-unspanned
     (& (ctfe-env-pools (& env)))
-    (& (ctfe-ast-get (& env) place-id)))
+    place-id)
     [(Var name-id)
       (ctfe-eval-mutate-local name-id replacement-id origin env fuel true)]
     [_
@@ -13368,96 +13395,90 @@
     (ctfe-type-expr-error origin)))
 
 (define (ctfe-expr-to-type
-  [expr : (& ast.AstExpr)]
+  [expr : (& expr ast.AstExpr)]
   [origin : (& ast.AstExpr)]
   [env : CtfeEnv]
   [fuel : i64]) : ResultCtfeQuoteType
-  (match (ast.ast-expr-unspan-with-pools (& (ctfe-env-pools env)) expr)
-    ;; Bare unit is parsed as a value literal even in a macro invocation.
-    ;; Here the operand has already been requested as type syntax.
-    [(Literal (Unit)) (Ok (Unit) fuel)]
-    [(TypeLiteral ty-id) (Ok (ctfe-ty-get env ty-id) fuel)]
-    [(Var name)
-      (Ok
-        (ctfe-type-name-id-to-type
-          (cis.intern-expression-name-fallback-id
-            (ctfe-env-structural-session env)
-            name))
-        fuel)]
-    [(Call func-box args)
-      (let
-        [func : ast.AstExpr (ctfe-ast-get env func-box)]
-        (match (ctfe-expr-unspan env func)
-          [(Var candidate)
-            (let
-              [name : i64
-                (cis.intern-expression-name-fallback-id
-                  (ctfe-env-structural-session env)
-                  candidate)]
-              (cond
-                [(= name (ctfe-internal-resolved-struct-type-marker-id))
-                  (ctfe-expr-resolved-nominal-type
-                    (& args)
-                    origin
-                    env
-                    fuel
-                    true)]
-                [(= name (ctfe-internal-resolved-enum-type-marker-id))
-                  (ctfe-expr-resolved-nominal-type
-                    (& args)
-                    origin
-                    env
-                    fuel
-                    false)]
-                [(= name (ctfe-builtin "->"))
-                  (ctfe-expr-func-type-at (& args) 0 origin env fuel)]
-                [(= name (ctfe-builtin "CFunc"))
-                  (ctfe-expr-c-function-type (& args) origin env fuel)]
-                [(= name (ctfe-builtin "Array"))
-                  (ctfe-expr-array-type (& args) origin env fuel)]
-                [(or
-                    (= name (ctfe-builtin "__tl_dyn-array"))
-                    (=
-                      name
-                      cbi.compiler-builtin-id-comptime-type-info-slice-variant)
-                    (= name cbi.compiler-builtin-id-fix-Box)
-                    (= name (ctfe-builtin "Ptr"))
-                    (= name (ctfe-builtin "MutPtr")))
-                  (ctfe-expr-unary-type name (& args) origin env fuel)]
-                [(= name (ctfe-builtin "&"))
-                  (ctfe-expr-reference-type (& args) origin env fuel false)]
-                [(= name (ctfe-builtin "&mut"))
-                  (ctfe-expr-reference-type (& args) origin env fuel true)]
-                [(= name (ctfe-builtin "in"))
-                  (ctfe-expr-region-type (& args) origin env fuel false)]
-                [(= name (cbi.compiler-builtin-ctfe ":invalidate"))
-                  (ctfe-expr-region-type (& args) origin env fuel true)]
-                [(= name (ctfe-builtin "Tuple"))
-                  (match (ctfe-expr-list-to-type-list-at
-                    (& args)
-                    0
-                    origin
-                    env
-                    fuel)
-                    [(Ok elems next-fuel)
-                      (Ok
-                        (ast.ast-ty-tuple-with-pools (ctfe-env-pools env) elems)
-                        next-fuel)]
-                    [(Err diag) (Err diag)])]
-                [else (ctfe-type-expr-error origin)]))]
-          [_ (ctfe-type-expr-error origin)]))]
-    ;; In an `Expr` operand, `(& a T)` and `(& T)` parse as borrows (#8581).
-    [(Borrow mutable lifetime-id operand-box)
-      (ctfe-reference-type-of
-        (& (ctfe-ast-get env operand-box))
-        (match (ast.ast-borrow-lifetime-from-id lifetime-id)
-          [(Named region) region]
-          [(Inferred) cbi.compiler-builtin-id-fix-empty])
-        origin
-        env
-        fuel
-        mutable)]
-    [_ (ctfe-type-expr-error origin)]))
+  (let
+    [view (ast.ast-expr-unspan-view-with-pools (& (ctfe-env-pools env)) expr)]
+    (match (ast.ast-expr-unspan-view-ref (& view))
+      ;; Bare unit is parsed as a value literal even in a macro invocation.
+      ;; Here the operand has already been requested as type syntax.
+      [(Literal (Unit)) (Ok (Unit) fuel)]
+      [(TypeLiteral ty-id) (Ok (ctfe-ty-get env ty-id) fuel)]
+      [(Var name)
+        (Ok
+          (ctfe-type-name-id-to-type
+            (cis.intern-expression-name-fallback-id
+              (ctfe-env-structural-session env)
+              name))
+          fuel)]
+      [(Call func-box args)
+        (let
+          [func : ast.AstExpr (ctfe-ast-get env func-box)]
+          (match (ctfe-expr-unspan env func)
+            [(Var candidate)
+              (let
+                [name : i64
+                  (cis.intern-expression-name-fallback-id
+                    (ctfe-env-structural-session env)
+                    candidate)]
+                (cond
+                  [(= name (ctfe-internal-resolved-struct-type-marker-id))
+                    (ctfe-expr-resolved-nominal-type args origin env fuel true)]
+                  [(= name (ctfe-internal-resolved-enum-type-marker-id))
+                    (ctfe-expr-resolved-nominal-type args origin env fuel false)]
+                  [(= name (ctfe-builtin "->"))
+                    (ctfe-expr-func-type-at args 0 origin env fuel)]
+                  [(= name (ctfe-builtin "CFunc"))
+                    (ctfe-expr-c-function-type args origin env fuel)]
+                  [(= name (ctfe-builtin "Array"))
+                    (ctfe-expr-array-type args origin env fuel)]
+                  [(or
+                      (= name (ctfe-builtin "__tl_dyn-array"))
+                      (=
+                        name
+                        cbi.compiler-builtin-id-comptime-type-info-slice-variant)
+                      (= name cbi.compiler-builtin-id-fix-Box)
+                      (= name (ctfe-builtin "Ptr"))
+                      (= name (ctfe-builtin "MutPtr")))
+                    (ctfe-expr-unary-type name args origin env fuel)]
+                  [(= name (ctfe-builtin "&"))
+                    (ctfe-expr-reference-type args origin env fuel false)]
+                  [(= name (ctfe-builtin "&mut"))
+                    (ctfe-expr-reference-type args origin env fuel true)]
+                  [(= name (ctfe-builtin "in"))
+                    (ctfe-expr-region-type args origin env fuel false)]
+                  [(= name (cbi.compiler-builtin-ctfe ":invalidate"))
+                    (ctfe-expr-region-type args origin env fuel true)]
+                  [(= name (ctfe-builtin "Tuple"))
+                    (match (ctfe-expr-list-to-type-list-at
+                      args
+                      0
+                      origin
+                      env
+                      fuel)
+                      [(Ok elems next-fuel)
+                        (Ok
+                          (ast.ast-ty-tuple-with-pools
+                            (ctfe-env-pools env)
+                            elems)
+                          next-fuel)]
+                      [(Err diag) (Err diag)])]
+                  [else (ctfe-type-expr-error origin)]))]
+            [_ (ctfe-type-expr-error origin)]))]
+      ;; In an `Expr` operand, `(& a T)` and `(& T)` parse as borrows (#8581).
+      [(Borrow mutable lifetime-id operand-box)
+        (ctfe-reference-type-of
+          (& (ctfe-ast-get env operand-box))
+          (match (ast.ast-borrow-lifetime-from-id lifetime-id)
+            [(Named region) region]
+            [(Inferred) cbi.compiler-builtin-id-fix-empty])
+          origin
+          env
+          fuel
+          mutable)]
+      [_ (ctfe-type-expr-error origin)])))
 
 (define (ctfe-quote-type-unquote
   [lifetimes : i64]
@@ -13648,9 +13669,9 @@
         [head : i64 (ast.ast-expr-list-get exprs index 0)]
         [splice-box : i64
           (if quasiquote
-            (match (ast.ast-expr-unspan-with-pools
+            (match (ast.ast-node-pool-context-expr-get-unspanned
               (& (ctfe-env-pools env))
-              (& (ctfe-ast-get env head)))
+              head)
               [(UnquoteSplicing inner) inner]
               [_ -1])
             -1)]
@@ -14163,7 +14184,9 @@
   [scratch : (&mut scratch ast.AstExprChildList)]) : ResultCtfeQuoteExpr
   (let
     [inner : ast.AstExpr (ctfe-ast-get env inner-box)]
-    (match (ast.ast-expr-unspan-with-pools (& (ctfe-env-pools env)) (& inner))
+    [view
+      (ast.ast-expr-unspan-view-with-pools (& (ctfe-env-pools env)) (& inner))]
+    (match (ast.ast-expr-unspan-view-ref (& view))
       [(Unquote target-box)
         (if quasiquote
           (match (ctfe-eval-unquote-expr
@@ -14630,12 +14653,16 @@
 
 (define (ctfe-expr-eq-in-env
   [env : CtfeEnv]
-  [a : (& ast.AstExpr)]
-  [b : (& ast.AstExpr)]) : bool
-  (ctfe-expr-eq-inner-in-env
-    env
-    (& (ast.ast-expr-unspan-with-pools (& (ctfe-env-pools env)) a))
-    (& (ast.ast-expr-unspan-with-pools (& (ctfe-env-pools env)) b))))
+  [a : (& a ast.AstExpr)]
+  [b : (& b ast.AstExpr)]) : bool
+  (let
+    [pools : ast.AstNodePoolContext (ctfe-env-pools env)]
+    [a-view (ast.ast-expr-unspan-view-with-pools (& pools) a)]
+    [b-view (ast.ast-expr-unspan-view-with-pools (& pools) b)]
+    (ctfe-expr-eq-inner-in-env
+      env
+      (ast.ast-expr-unspan-view-ref (& a-view))
+      (ast.ast-expr-unspan-view-ref (& b-view)))))
 
 (define (ctfe-expr-list-eq-in-env
   [env : CtfeEnv]

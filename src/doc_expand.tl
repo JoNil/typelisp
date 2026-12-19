@@ -397,9 +397,9 @@
 
 (define (doc-ast-expr-source [ctx : DocExpandContext] [expr-id : i64])
   (:cold) : String
-  (match (ast.ast-expr-unspan-with-segment-bases
+  (match (ast.ast-expr-segment-bases-get-unspanned
     ctx.expr-segment-bases
-    (& (ast.ast-expr-segment-bases-get ctx.expr-segment-bases expr-id)))
+    expr-id)
     [(Literal lit) (doc-ast-literal-source ctx lit)]
     [(Var name) (doc-expand-source-name ctx name)]
     [(Call callee args)

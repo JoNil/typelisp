@@ -1432,9 +1432,7 @@
         (ast-unwrap-memo-range-matches-naive? bases 0 (+ m2 1))
         (= (ast.ast-expr-segment-bases-unwrapped-id bases m2) leaf-a)
         (= (ast.ast-expr-segment-bases-peel-id bases s2 false) m1)
-        (match (ast.ast-expr-unspan-with-pools
-          (& pools)
-          (& (ast.ast-expr-segment-bases-get bases m2)))
+        (match (ast.ast-node-pool-context-expr-get-unspanned (& pools) m2)
           [(Literal _) true]
           [_ false]))]
     [_
@@ -1447,9 +1445,7 @@
     [step2-ok : bool
       (and
         (ast-unwrap-memo-range-matches-naive? bases 0 (+ m2 1))
-        (match (ast.ast-expr-unspan-with-segment-bases
-          bases
-          (& (ast.ast-expr-segment-bases-get bases m2)))
+        (match (ast.ast-expr-segment-bases-get-unspanned bases m2)
           [(Var name) (= name cbi.compiler-builtin-id-fix-input)]
           [_ false]))]
     [_

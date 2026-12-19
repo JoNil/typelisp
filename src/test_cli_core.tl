@@ -1821,7 +1821,7 @@
         [called-names : tltest_name_map.Map
           (tltest-reach-mark-expr session func names)]
         [runtime-names : tltest_name_map.Map
-          (match (ast.ast-expr-unspan (& (ast.ast-node-get func)))
+          (match (ast.ast-expr-get-unspanned func)
             [(Var name)
               (tltest-reach-mark-lowered-runtime-for-call
                 session

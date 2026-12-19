@@ -3242,9 +3242,7 @@
   [expr-bases : i64]
   [call : i64])
   (:cold) : String
-  (match (ast.ast-expr-unspan-with-segment-bases
-    expr-bases
-    (& (ast.ast-expr-segment-bases-get expr-bases call)))
+  (match (ast.ast-expr-segment-bases-get-unspanned expr-bases call)
     [(Call callee _)
       (let
         [id : i64
