@@ -795,6 +795,7 @@
           (= op mir-op-ret)
           (= op mir-op-jmp-sym)
           (= op mir-op-jmp-r)
+          (= op mir-op-ud2)
           (and
             (= op mir-op-jmp)
             (!= (array-ref blocks.slots (+ fu.block-start ins.imm)) lo)))))))

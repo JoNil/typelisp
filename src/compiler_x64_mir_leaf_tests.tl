@@ -4941,6 +4941,26 @@
     (test.assert-i64-eq two.calls 2 "calls of different functions stay apart")))
 
 (test
+  mir-tail-merge-shares-runtime-abort-guards-at-o2-only
+  (let
+    [src
+      "(extern (tl_oob_abort) : never)
+(define (guarded [n : i64]) (:cold) : i64
+  (when (< n 0) (tl_oob_abort))
+  (when (< n 4) (tl_oob_abort))
+  n)
+(define (main) : i64 (guarded 7))
+"]
+    [o1 : MirFnShape (src-fn-shape src 1 "guarded")]
+    [o2 : MirFnShape (src-fn-shape src 2 "guarded")]
+    (test.assert-true (and o1.found o2.found) "both opt levels emit via MIR")
+    (test.assert-i64-eq
+      o1.calls
+      2
+      "o1 keeps each explicit abort guard separate")
+    (test.assert-i64-eq o2.calls 1 "o2 merges identical unlocated abort guards")))
+
+(test
   mir-tail-merge-runs-like-legacy
   ;; Several framed returns that share result stores and epilogues run to
   ;; the legacy exit code at -O1.

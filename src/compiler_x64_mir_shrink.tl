@@ -518,6 +518,7 @@
                   (cast (array-ref view.instrs.slots k).op : i64)
                   -1)]
               [share? : bool (or size? fu.cold?)]
+              [ud2? : bool (= end mir_obj.mir-op-ud2)]
               ;; A block with a `jmp` or fallthrough to the same target shares
               ;; its suffix inside its function in cold code and at -Os.
               ;; On COFF, stay inside the unwind range (never mix pre-prologue
@@ -533,6 +534,7 @@
                       (array-ref view.instrs.slots k).imm)]
                   [(or
                       (tail-end? (array-ref view.instrs.slots k))
+                      ud2?
                       (= (+ b 1) fu.block-count))
                     -1]
                   [else (full-block (& view.blocks) fu (+ b 1))])]
@@ -540,7 +542,7 @@
                 (cond
                   [(>= next 0)
                     (+ tail-local-root (* 2 (+ fu.block-start next)))]
-                  [(or (not cross?) (not share?))
+                  [(or (not cross?) (not share?) ud2?)
                     (+
                       tail-local-root
                       (+
@@ -572,7 +574,7 @@
                   (or
                     (>= next 0)
                     (and
-                      (tail-end? (array-ref view.instrs.slots k))
+                      (or (tail-end? (array-ref view.instrs.slots k)) ud2?)
                       ;; A COFF function keeps its own epilogue and its
                       ;; prologue block, and shares inside its unwind range.
                       (or
@@ -609,7 +611,7 @@
                             (when
                               (and
                                 (>= bytes tail-min-bytes)
-                                (or share? (and (= k lo) jumped?))
+                                (or share? ud2? (and (= k lo) jumped?))
                                 (or
                                   (not coff?)
                                   (not

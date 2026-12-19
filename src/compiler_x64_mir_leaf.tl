@@ -11838,7 +11838,7 @@
         (shl 1 mo.mir-op-jcc-local))
       (bit-or
         (bit-or (shl 1 mo.mir-op-ret) (shl 1 mo.mir-op-jmp-sym))
-        (shl 1 mo.mir-op-jmp-r)))
+        (bit-or (shl 1 mo.mir-op-jmp-r) (shl 1 mo.mir-op-ud2))))
     (bit-or
       (bit-or (shl 1 mo.mir-op-local) (shl 1 mo.mir-op-label))
       (shl 1 mo.mir-op-blk-label))))
@@ -11860,7 +11860,7 @@
         (bit-or (shl 1 mo.mir-op-muldiv) (shl 1 mo.mir-op-cxt)))
       (bit-or
         (bit-or (shl 1 mo.mir-op-push-r) (shl 1 mo.mir-op-pop-r))
-        (bit-or (shl 1 mo.mir-op-leave) (shl 1 mo.mir-op-ud2))))))
+        (shl 1 mo.mir-op-leave)))))
 
 ;; Every `ret` and tail `jmp sym` of a framed function, by position (`at`)
 ;; and the start of its block (`lo`), as `compact-block!` leaves them.
@@ -13828,6 +13828,12 @@
     [clob : ClobberAcc (ClobberAcc 0 0 false)]
     [ret-gp : i64 0]
     [dbg? : bool (bs.compiler-backend-state-debug-info? st)]
+    [merge-ud2? : bool
+      (and
+        (not dbg?)
+        (or
+          (bs.compiler-backend-state-scalar-registers-enabled? st)
+          (bs.compiler-backend-state-optimize-for-size? st)))]
     [tail : i64 (sunk-tail (& ctx) seq)]
     [hit : (__tl_dyn-array bool) (__tl_make-array bool 0)]
     [open? : bool true]
@@ -13975,6 +13981,15 @@
                 need-emerg)
               (return (None)))
             (compact-block! b blk-start ctx.framed? (&mut tails))
+            (when
+              (and
+                merge-ud2?
+                (> b.instrs.len blk-start)
+                (=
+                  (cast (array-ref b.instrs.slots (- b.instrs.len 1)).op : i64)
+                  mo.mir-op-ud2))
+              (tail_ends.push-ref! (&mut tails.at) (- b.instrs.len 1))
+              (tail_ends.push-ref! (&mut tails.lo) blk-start))
             (unless
               skip?
               (set! open? (or (= b.instrs.len blk-start) (falls-in? b)))))]))
@@ -14059,23 +14074,48 @@
                 [shared : i64 (share-abort-stub! b (&mut seen) tr.mir-blk r0)]
                 (set! (array-ref tramps.slots ti).mir-blk shared)
                 (if (= shared tr.mir-blk)
-                  (match (& (array-ref seq.slots tr.from-lbl))
-                    [(Block flbl finstrs)
-                      (let
-                        [ab-lbl : i64
-                          (match (& (array-ref finstrs.slots tr.dst-bi))
-                            [(BoundsCheck _ _ ok-lbl) ok-lbl]
-                            [_ flbl])]
-                        (mo.mir-fn-builder-set-block-label!
-                          b
-                          tr.mir-blk
-                          (mo.mir-encode-block-label ab-lbl true)))])
+                  (begin
+                    (when
+                      (and
+                        merge-ud2?
+                        (= b.rows.len r0)
+                        (> b.instrs.len tstart)
+                        (=
+                          (cast
+                            (array-ref b.instrs.slots (- b.instrs.len 1)).op
+                            : i64)
+                          mo.mir-op-ud2))
+                      (tail_ends.push-ref! (&mut tails.at) (- b.instrs.len 1))
+                      (tail_ends.push-ref! (&mut tails.lo) tstart))
+                    (match (& (array-ref seq.slots tr.from-lbl))
+                      [(Block flbl finstrs)
+                        (let
+                          [ab-lbl : i64
+                            (match (& (array-ref finstrs.slots tr.dst-bi))
+                              [(BoundsCheck _ _ ok-lbl) ok-lbl]
+                              [_ flbl])]
+                          (mo.mir-fn-builder-set-block-label!
+                            b
+                            tr.mir-blk
+                            (mo.mir-encode-block-label ab-lbl true)))]))
                   (mo.mir-fn-builder-set-block-label! b tr.mir-blk 0)))
-              (set!
-                ret-gp
-                (bit-or
+              (begin
+                (when
+                  (and
+                    merge-ud2?
+                    (> b.instrs.len tstart)
+                    (=
+                      (cast
+                        (array-ref b.instrs.slots (- b.instrs.len 1)).op
+                        : i64)
+                      mo.mir-op-ud2))
+                  (tail_ends.push-ref! (&mut tails.at) (- b.instrs.len 1))
+                  (tail_ends.push-ref! (&mut tails.lo) tstart))
+                (set!
                   ret-gp
-                  (mo.mir-fn-builder-clobber-gp-in b t0 b.instrs.len))))))
+                  (bit-or
+                    ret-gp
+                    (mo.mir-fn-builder-clobber-gp-in b t0 b.instrs.len)))))))
         (+= ti 1)))
     ;; Checks jump to their tramp's stub; an emptied block has no label or bytes.
     (for [i (it.range 0 b.instrs.len)]
@@ -14101,7 +14141,7 @@
     ;; Dead stores go first: copies of one return may store to slots of their
     ;; own. `drop-idle-saves!` moves instructions, so `tails` holds until then.
     (drop-dead-spill-stores! b dse (&mut tails) ctx.anchor?)
-    (when ctx.framed? (merge-tails! b (& tails)))
+    (when (or ctx.framed? merge-ud2?) (merge-tails! b (& tails)))
     (when ctx.framed? (drop-idle-saves! b (& ctx)))
     (when ctx.framed? (reuse-bases! b (pick ctx.anchor? (shl 1 r-rbp) 0)))
     ;; Legacy Win64 lowering closes a body that ends in a (noreturn) call with
