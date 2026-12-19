@@ -19887,10 +19887,13 @@
       ;; container's element type without projecting the container's region.
       [(= mode 7)
         (match (tc-type-strip-region (tc-resolve-type-ref ctx (& container)))
-          [(ast.AstType.Array elem _)
-            (ast.AstMaybeType.Some (ast.ty-node-get elem))]
-          [(ast.AstType.DynArray elem)
-            (ast.AstMaybeType.Some (ast.ty-node-get elem))]
+          ;; The array owns each element. Its joined regions describe the
+          ;; result, not the value each operand must supply. Replaying a
+          ;; sibling's tag here loses plain moves and lets a borrowed view
+          ;; stand in for an owned element. Keep reference lifetimes intact.
+          [(or (ast.AstType.Array elem _) (ast.AstType.DynArray elem))
+            (ast.AstMaybeType.Some
+              (tc-selected-strip-regions (& (ast.ty-node-get elem))))]
           [(ast.AstType.Box inner)
             (ast.AstMaybeType.Some (ast.ty-node-get inner))]
           [_ ast.AstMaybeType.No])]

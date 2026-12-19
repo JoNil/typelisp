@@ -12442,8 +12442,8 @@
   ;; shape, -1 for an indirect call's callee.
   (call-shapes NormalizeI64s)
   (call-ret-shapes NormalizeI64s)
-  ;; Lender lane, per call: its result place carries a caller-added
-  ;; allocation tag, one position the signature's result does not have.
+  ;; Per call in a body with arenas: the caller added an allocation tag,
+  ;; one position the signature's result does not have.
   (call-result-tags NormalizeBools)
   ;; Lender lane, per call operand: its formal is an `(:invalidate r T)`
   ;; type, whose head position an operand typed `T` does not have.
@@ -12639,14 +12639,6 @@
       (if ret?
         (array-length shapes.call-ret-shapes.items)
         (array-length shapes.call-shapes.items))]
-    (when
-      (and ret? shapes.lender?)
-      (try
-        (normalize-shape-column!
-          shapes
-          shapes.call-result-tags.len
-          (array-length shapes.call-result-tags.items)
-          1)))
     (when
       (and (not ret?) shapes.lender?)
       (try
@@ -14097,38 +14089,7 @@
                         (& w.state.variances)
                         (ast.ty-node-get ret)))]
                   (try (normalize-shape-call-room! (&mut shapes) true))
-                  (normalize-i64s-push! (&mut shapes.call-ret-shapes) shape)
-                  (when
-                    lender?
-                    (let
-                      [result : i64
-                        (array-ref w.state.call-results.items index)]
-                      [actual : i64
-                        (if (>= result 0)
-                          (array-ref shapes.place-shapes result)
-                          -1)]
-                      ;; The result place is an arena `Region` head with exactly
-                      ;; one position more than the signature's result: the tag
-                      ;; of the arena the caller allocates the result in. The
-                      ;; callee never names it; its lender is seeded at the site.
-                      (normalize-bools-push!
-                        (&mut shapes.call-result-tags)
-                        (and
-                          (>= actual 0)
-                          (=
-                            (array-ref shapes.lens.items actual)
-                            (+ (array-ref shapes.lens.items shape) 1))
-                          (match (& w.state.variances.lenders)
-                            [(OwnershipNormalizeLenderInput.Gated inputs)
-                              (>
-                                (bit-and
-                                  (normalize-lender-flag
-                                    (& w.state)
-                                    (& (array-ref inputs 0))
-                                    result)
-                                  2)
-                                0)]
-                            [_ false])))))))]
+                  (normalize-i64s-push! (&mut shapes.call-ret-shapes) shape)))]
             [_
               (let
                 [operand : i64 0]
@@ -14140,12 +14101,58 @@
                     (normalize-bools-push! (&mut shapes.call-ends) false))
                   (set! operand (+ operand 1)))
                 (try (normalize-shape-call-room! (&mut shapes) true))
-                (normalize-i64s-push! (&mut shapes.call-ret-shapes) -1)
-                (when
-                  lender?
-                  (normalize-bools-push! (&mut shapes.call-result-tags) false)))])]
+                (normalize-i64s-push! (&mut shapes.call-ret-shapes) -1))])]
         [(typed.TypedTypeValueResult.Err error)
           (return (Err (normalize-err-typed error)))])
+      ;; Align the declared result beneath a caller-added allocation tag in
+      ;; both graphs. Otherwise a shape mismatch relates every argument loan
+      ;; to every result region, including an invariant arena brand.
+      (when
+        (or lender? (> (array-length w.store.arena-regions) 0))
+        (let
+          [result : i64 (array-ref w.state.call-results.items index)]
+          [formal : i64 (array-ref shapes.call-ret-shapes.items index)]
+          [actual : i64
+            (if (>= result 0)
+              (array-ref shapes.place-shapes result)
+              -1)]
+          (try
+            (normalize-shape-column!
+              (&mut shapes)
+              shapes.call-result-tags.len
+              (array-length shapes.call-result-tags.items)
+              1))
+          (let
+            [tagged? : bool
+              (and
+                (>= formal 0)
+                (>= actual 0)
+                (=
+                  (array-ref shapes.lens.items actual)
+                  (+ (array-ref shapes.lens.items formal) 1))
+                (match (& w.state.variances.lenders)
+                  [(OwnershipNormalizeLenderInput.Gated inputs)
+                    (>
+                      (bit-and
+                        (normalize-lender-flag
+                          (& w.state)
+                          (& (array-ref inputs 0))
+                          result)
+                        2)
+                      0)]
+                  [_
+                    (and
+                      (array-ref shapes.views.items actual)
+                      (begin
+                        (try
+                          (normalize-shape-charge!
+                            (&mut shapes)
+                            0
+                            (array-length w.store.arena-regions)))
+                        (typed.typed-arena-region?
+                          (& w.store)
+                          (normalize-shape-first (& shapes) actual))))]))]
+            (normalize-bools-push! (&mut shapes.call-result-tags) tagged?))))
       (set! index (+ index 1)))
     ;; The universal names: those of every parameter binder's type and the
     ;; declared return type.
@@ -15830,7 +15837,7 @@
               [res-shape : i64 (array-ref r.shapes.place-shapes res-place)]
               [to-skip : i64
                 (if (and
-                  r.shapes.lender?
+                  (> r.shapes.call-result-tags.len 0)
                   (array-ref r.shapes.call-result-tags.items index))
                   1
                   0)]
