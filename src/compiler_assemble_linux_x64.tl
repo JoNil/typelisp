@@ -169,9 +169,25 @@
   (when
     (and archive? (> image.table.entries.len archive.max-symbols))
     (return (Err "archive assembly exceeds symbol row limit")))
-  (for [i (iterator.range 0 image.items.len)]
-    (try (asm.relax! (&mut (array-ref image.items.slots i)) i (& image.table)))
-    (when (= i 0) (rows.after-text! image archive?)))
+  (let
+    [cold
+      (if archive?
+        -1
+        (rows.cold-section image))]
+    (try (asm.relax! (&mut (array-ref image.items.slots 0)) 0 (& image.table)))
+    (when
+      (> cold 0)
+      (try
+        (asm.relax!
+          (&mut (array-ref image.items.slots cold))
+          cold
+          (& image.table))))
+    (rows.after-text! image archive?)
+    (for [i (iterator.range 1 image.items.len)]
+      (unless
+        (= i cold)
+        (try
+          (asm.relax! (&mut (array-ref image.items.slots i)) i (& image.table))))))
   (let
     [values (try (resolve.resolve-all image))]
     (try (dbg.generate! debug image (&mut values)))
