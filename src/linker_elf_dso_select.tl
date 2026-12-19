@@ -343,6 +343,10 @@
   ;; `needed` row -> SelectFile index
   (retained ints.Vec)
   (by-needed-name names.Map)
+  ;; A file has one stable needed name, and the first retained provider for
+  ;; that name never changes. Its competitor's file index alone keys the
+  ;; comparison for this selection: 0 unchecked, 1 identical, 2 distinct.
+  (provider-match (__tl_dyn-array u8))
   ;; file * member-scale + member -> 1
   (pulled keys.Map)
   (absorbed ints.Vec)
@@ -684,7 +688,16 @@
           [first : i64 (array-ref s.needed.slots prior).file]
           [earlier : (& r SelectFile) (file-at request first)]
           (when (= first file) (return unit))
-          (if (same-provider? request first file)
+          (when
+            (= (array-ref s.provider-match file) (cast 0 : u8))
+            (set!
+              (array-ref s.provider-match file)
+              (cast
+                (if (same-provider? request first file)
+                  1
+                  2)
+                : u8)))
+          (if (= (array-ref s.provider-match file) (cast 1 : u8))
             (trace!
               s
               (cat.str-cat
@@ -1105,6 +1118,7 @@
         (names.new)
         (ints.new)
         (names.new)
+        (__tl_make-array u8 request.files.len)
         (keys.new)
         (ints.new)
         (needed_providers.new)

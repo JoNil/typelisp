@@ -10,6 +10,7 @@
 (import stdlib.byte_buf)
 (import stdlib.clone)
 (import stdlib.io)
+(import stdlib.iterator)
 (import stdlib.string)
 (import stdlib.test)
 
@@ -369,6 +370,53 @@ trace reused /lib/libfixture.so: identical input /usr/lib/libfixture.so
 trace transitive libfixture.so needs libc.so.6: declared
 "
       "a dropped event reserves no name and a later alias keeps the original binding")))
+
+;; Each expansion competes twice with libfixture.so, then visits the same
+;; files under AS_NEEDED. Only the two byte comparisons can be shared.
+(test
+  dso-select-repeated-script-providers
+  (let
+    [r (ordered true true)]
+    [alias (select.add-file! (&mut r) "alias.so" (dso-body (& gcc-both)))]
+    [other (select.add-file! (&mut r) "other.so" (dso-body (& no-sections)))]
+    [text
+      (byte_buf.from-string
+        "INPUT ( /alias /other AS_NEEDED ( /alias /other ) )")]
+    [script
+      (select.add-file! (&mut r) "repeat.ld" (script-body (& text.slots)))]
+    [count : i64 2048]
+    (select.declare! (&mut r) "sys" "alias.so" "/alias" alias)
+    (select.declare! (&mut r) "sys" "other.so" "/other" other)
+    (for [i (iterator.range 0 count)]
+      (use! (&mut r) script))
+    (let
+      [s (select.select (& r))]
+      (test.assert-i64-eq s.needed.len 2 "original providers only")
+      (test.assert-i64-eq s.diagnostics.len count "one collision per expansion")
+      ;; Two original keeps, five traces per expansion, one transitive check.
+      (test.assert-i64-eq
+        s.trace.len
+        (+ 3 (* 5 count))
+        "all occurrences traced")
+      (for [i (iterator.range 0 count)]
+        (let
+          [at (+ 2 (* 5 i))]
+          (test.assert-string-eq
+            (& (array-ref s.trace.slots at))
+            "reused libfixture.so: identical input alias.so"
+            "alias still traced")
+          (test.assert-string-eq
+            (& (array-ref s.trace.slots (+ at 1)))
+            "dropped alias.so: AS_NEEDED and binds no strong unresolved reference"
+            "AS_NEEDED precedes alias reuse")
+          (test.assert-string-eq
+            (& (array-ref s.trace.slots (+ at 3)))
+            "dropped other.so: AS_NEEDED and binds no strong unresolved reference"
+            "AS_NEEDED precedes ambiguity")
+          (test.assert-owned-string-eq
+            (select.diagnostic-message (& (array-ref s.diagnostics.slots i)))
+            "DT_NEEDED libfixture.so is provided by both libfixture.so and other.so"
+            "distinct input still diagnosed"))))))
 
 (test
   dso-select-ambiguous-provider
