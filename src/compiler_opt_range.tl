@@ -93,6 +93,10 @@
   (def-pos i32)
   (copy-src-plus1 i32))
 
+(defenum OptRangeBlockPlan
+  (Keep)
+  (Rewrite (__tl_dyn-array i64)))
+
 (defstruct OptRangeState
   (outer-arena arena.Arena)
   (type-segment-bases i64)
@@ -109,8 +113,7 @@
   (block-dead (__tl_dyn-array bool))
   (dom-child-off (__tl_dyn-array i32))
   (dom-child-ids (__tl_dyn-array i32))
-  (out-blocks (__tl_dyn-array ir.CompilerIrBlock))
-  (out-changed (__tl_dyn-array bool))
+  (out-plans (__tl_dyn-array OptRangeBlockPlan))
   (any-changed bool)
   ;; The next free var id: action 14 adds one var per rewritten shift.
   (next-var i64)
@@ -3572,36 +3575,26 @@
                           cfg
                           (ir.compiler-ir-instr-seq-borrow instrs pos))]
                       (opt-range-var-set! st dst (& r)))))]))
-          ;; Rebuild the block in the caller's outer arena ONLY when changed.
+          ;; Record the per-instruction rewrite plan in the caller's outer
+          ;; arena ONLY when changed; the final pass consumes the owned block
+          ;; sequence in place rather than copying from its borrowed view.
           (when
             changed?
             (in-arena
               st.outer-arena
               (let
-                [builder : ir.CompilerIrInstrBuilder
-                  (ir.compiler-ir-instr-builder-with-capacity n)]
+                [saved : (__tl_dyn-array i64) (__tl_make-array i64 (* 2 n))]
                 (for [pos (iterator.range 0 n)]
                   (let
                     [act : i64 (array-ref actions pos)]
-                    (cond
-                      [(= act 1) unit]
-                      [(= act 14)
-                        (opt-range-push-masked-shift!
-                          st
-                          (&mut builder)
-                          (ir.compiler-ir-instr-seq-ref (& instrs) pos))]
-                      [else
-                        (ir.compiler-ir-instr-builder-push!
-                          (&mut builder)
-                          (if (= act 0)
-                            (ir.compiler-ir-instr-seq-ref (& instrs) pos)
-                            (opt-range-rewrite-instr act (& instrs) pos)))])))
+                    (set! (array-ref saved (* 2 pos)) act)
+                    (when
+                      (= act 14)
+                      (set! (array-ref saved (+ (* 2 pos) 1)) st.next-var)
+                      (set! st.next-var (+ st.next-var 1)))))
                 (set!
-                  (array-ref st.out-blocks bid)
-                  (ir.CompilerIrBlock.Block
-                    label
-                    (ir.compiler-ir-instr-builder-to-seq builder)))
-                (set! (array-ref st.out-changed bid) true)
+                  (array-ref st.out-plans bid)
+                  (OptRangeBlockPlan.Rewrite saved))
                 (set! st.any-changed true)))))])))
 
 ;; A checked shift (it aborts on a count outside [0, width)) whose count var the
@@ -3678,16 +3671,14 @@
           [_ false])])))
 
 (define (opt-range-push-masked-shift!
-  [st : (&mut OptRangeState)]
   [builder : (&mut ir.CompilerIrInstrBuilder)]
+  [masked : i64]
   [instr : ir.CompilerIrInstr]) : unit
   (match (& instr)
     [(BinOp dst op lhs rhs ty)
       (let
-        [masked : i64 st.next-var]
         [count-ty : ast.AstType (ir.compiler-ir-binop-shift-count-type (& op))]
         [width : i64 (opt-range-ir-int-width ty)]
-        (set! st.next-var (+ masked 1))
         (ir.compiler-ir-instr-builder-push!
           builder
           (ir.ir-binop masked (BitAnd) rhs (I64 (- width 1)) count-ty))
@@ -3696,11 +3687,8 @@
           (BinOp dst op lhs (Var masked) ty)))]
     [_ (ir.compiler-ir-instr-builder-push! builder instr)]))
 
-(define (opt-range-rewrite-instr
-  [act : i64]
-  [instrs : (& ir.CompilerIrInstrSeq)]
-  [pos : i64]) : ir.CompilerIrInstr
-  (match (ir.compiler-ir-instr-seq-ref instrs pos)
+(define (opt-range-rewrite-instr [act : i64] [instr : ir.CompilerIrInstr]) : ir.CompilerIrInstr
+  (match instr
     [(BinOp dst op lhs rhs ty)
       (cond
         [(= act 2) (ir.CompilerIrInstr.Mov dst (Bool true) (Bool))]
@@ -3739,7 +3727,7 @@
           [(= act 6) (ir.CompilerIrInstr.Mov sel.dst sel.on-true sel.ty)]
           [(= act 7) (ir.CompilerIrInstr.Mov sel.dst sel.on-false sel.ty)]
           [else (ir.CompilerIrInstr.Select (box sel))]))]
-    [_ (ir.compiler-ir-instr-seq-ref instrs pos)]))
+    [_ instr]))
 
 ;; --- Dominator-tree DFS walk -------------------------------------------------
 (define (opt-range-dfs!
@@ -4057,10 +4045,13 @@
     [outer : arena.Arena
       (unsafe
         (arena.from-raw-handle (arena.raw-handle (arena.current))))]
-    [out-blocks : (__tl_dyn-array ir.CompilerIrBlock)
-      (unsafe
-        (__tl_make-array-uninit ir.CompilerIrBlock block-count))]
-    [out-changed : (__tl_dyn-array bool) (opt-range-bool-arr block-count)]
+    [out-plans : (__tl_dyn-array OptRangeBlockPlan)
+      (let
+        [plans : (__tl_dyn-array OptRangeBlockPlan)
+          (__tl_make-array OptRangeBlockPlan block-count)]
+        (for [bid (iterator.range 0 block-count)]
+          (set! (array-ref plans bid) (OptRangeBlockPlan.Keep)))
+        plans)]
     [out-frame : i64 frame]
     [any-changed : bool
       (in-arena
@@ -4101,8 +4092,7 @@
               (opt-range-bool-arr block-count)
               dom-child-off
               dom-child-ids
-              out-blocks
-              out-changed
+              out-plans
               false
               frame
               (__tl_make-array i32 0)
@@ -4110,8 +4100,7 @@
           (opt-range-prescan! (&mut st) params cfg)
           (opt-range-sort-dom-children! (&mut st) rpo-num)
           (opt-range-dfs! (&mut st) cfg entry-id)
-          (set! out-blocks st.out-blocks)
-          (set! out-changed st.out-changed)
+          (set! out-plans st.out-plans)
           (set! out-frame st.next-var)
           (let
             [changed : bool st.any-changed]
@@ -4121,30 +4110,60 @@
             changed)))]
     (if (not any-changed)
       (Result blocks frame)
-      (match (& blocks)
+      (match blocks
         [(Array bseq)
           (let
-            [builder : ir.CompilerIrBlockBuilder
-              (ir.compiler-ir-block-builder-new)]
             [nblocks : i64 (ir.compiler-ir-block-seq-count (& bseq))]
+            [out : ir.CompilerIrBlockBuilder
+              (ir.compiler-ir-block-builder-with-capacity nblocks)]
             (for [i (iterator.range 0 nblocks)]
-              (let
-                [blk : ir.CompilerIrBlock
-                  (ir.compiler-ir-block-seq-ref (& bseq) i)]
-                (match (& blk)
-                  [(Block lbl _)
-                    (let
-                      [bid : i64
-                        (ir.compiler-ir-label-id-find
-                          block-id-map
-                          block-labels
-                          lbl)]
-                      (if (and
-                        (>= bid 0)
-                        (< bid block-count)
-                        (array-ref out-changed bid))
-                        (ir.compiler-ir-block-builder-push!
-                          (&mut builder)
-                          (replace! (array-ref out-blocks bid) blk))
-                        (ir.compiler-ir-block-builder-push! (&mut builder) blk)))])))
-            (Result (ir.compiler-ir-block-builder-to-list builder) out-frame))]))))
+              (match (ir.compiler-ir-block-seq-take! (&mut bseq) i)
+                [(Block lbl instrs)
+                  (let
+                    [bid : i64
+                      (ir.compiler-ir-label-id-find
+                        block-id-map
+                        block-labels
+                        lbl)]
+                    [block : ir.CompilerIrBlock
+                      (if (and (>= bid 0) (< bid block-count))
+                        (match (replace!
+                          (array-ref out-plans bid)
+                          (OptRangeBlockPlan.Keep))
+                          [(OptRangeBlockPlan.Rewrite actions)
+                            (let
+                              [n : i64 instrs.len]
+                              [ibuilder : ir.CompilerIrInstrBuilder
+                                (ir.compiler-ir-instr-builder-with-capacity n)]
+                              (for [pos (iterator.range 0 n)]
+                                (let
+                                  [act : i64 (array-ref actions (* 2 pos))]
+                                  (unless
+                                    (= act 1)
+                                    (let
+                                      [instr
+                                        (ir.compiler-ir-instr-seq-take!
+                                          (&mut instrs)
+                                          pos)]
+                                      (cond
+                                        [(= act 14)
+                                          (opt-range-push-masked-shift!
+                                            (&mut ibuilder)
+                                            (array-ref actions (+ (* 2 pos) 1))
+                                            instr)]
+                                        [(= act 0)
+                                          (ir.compiler-ir-instr-builder-push!
+                                            (&mut ibuilder)
+                                            instr)]
+                                        [else
+                                          (ir.compiler-ir-instr-builder-push!
+                                            (&mut ibuilder)
+                                            (opt-range-rewrite-instr act instr))])))))
+                              (ir.CompilerIrBlock.Block
+                                lbl
+                                (ir.compiler-ir-instr-builder-to-seq ibuilder)))]
+                          [(OptRangeBlockPlan.Keep)
+                            (ir.CompilerIrBlock.Block lbl instrs)])
+                        (ir.CompilerIrBlock.Block lbl instrs))]
+                    (ir.compiler-ir-block-builder-push! (&mut out) block))]))
+            (Result (ir.compiler-ir-block-builder-to-list out) out-frame))]))))

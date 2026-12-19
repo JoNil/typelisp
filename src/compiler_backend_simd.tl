@@ -2787,15 +2787,19 @@
   [seen : (&mut seen backend_i64_i64_map.Map)]) : CompilerBackendSimdCopyShape
   (for [index
     (iterator.range 0 (compiler_ir_types.compiler-ir-instr-seq-count instrs))]
-    (match (compiler_ir_types.compiler-ir-instr-seq-ref instrs index)
+    (match (compiler_ir_types.compiler-ir-instr-seq-borrow instrs index)
       [(Splat dst _ lanes elem-ty)
         (when (= dst var) (return (Vector lanes elem-ty)))]
-      [(VectorBinOp (box (fields dst lanes [elem-ty ty])))
-        (when (= dst var) (return (Vector lanes elem-ty)))]
-      [(VectorUnOp (box (fields dst lanes [elem-ty ty])))
-        (when (= dst var) (return (Vector lanes elem-ty)))]
-      [(VectorCompare (box (fields dst lanes)))
-        (when (= dst var) (return (Mask lanes)))]
+      [(VectorBinOp payload)
+        (when
+          (= payload.dst var)
+          (return (Vector payload.lanes (deref (& payload.ty)))))]
+      [(VectorUnOp payload)
+        (when
+          (= payload.dst var)
+          (return (Vector payload.lanes (deref (& payload.ty)))))]
+      [(VectorCompare payload)
+        (when (= payload.dst var) (return (Mask payload.lanes)))]
       [(Mov dst src _)
         (match (if (= dst var)
           (match src
@@ -7151,9 +7155,11 @@
       (match (compiler_ir_types.compiler-ir-instr-seq-borrow instrs i)
         [(Splat sdst _ _ _) sdst]
         [_ -1])]
-    (compiler_ir_types.compiler-ir-instr-builder-push!
+    (compiler_ir_types.compiler-ir-instr-builder-append-seq-range!
       builder
-      (compiler_ir_types.compiler-ir-instr-seq-ref instrs i))
+      instrs
+      i
+      (+ i 1))
     (when
       (and
         (compiler-backend-simd-select-factor-var? facts sdst)
@@ -7193,7 +7199,8 @@
   [facts : (& facts (__tl_dyn-array i64))]
   [rebuilt-seq : compiler_ir_types.CompilerIrBlockSeq]) : compiler_ir_types.CompilerIrBlockSeq
   (let
-    [bcount : i64 (compiler_ir_types.compiler-ir-block-seq-count rebuilt-seq)]
+    [bcount : i64
+      (compiler_ir_types.compiler-ir-block-seq-count (& rebuilt-seq))]
     [final-blocks : (__tl_dyn-array compiler_ir_types.CompilerIrBlock)
       (__tl_make-array compiler_ir_types.CompilerIrBlock 0)]
     (for [b (iterator.range 0 bcount)]
@@ -7275,9 +7282,11 @@
                         (set! changed true)
                         (set! i (+ i 3)))
                       (begin
-                        (compiler_ir_types.compiler-ir-instr-builder-push!
+                        (compiler_ir_types.compiler-ir-instr-builder-append-seq-range!
                           (&mut builder)
-                          (compiler_ir_types.compiler-ir-instr-seq-ref instrs i))
+                          instrs
+                          i
+                          (+ i 1))
                         (set! i (+ i 1))))))
                 (__tl_array-push!
                   rebuilt-blocks

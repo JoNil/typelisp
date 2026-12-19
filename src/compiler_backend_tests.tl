@@ -3235,7 +3235,7 @@
             (be_calls.compiler-backend-instr-outgoing-stack-space
               bases
               target
-              (ir.clone-compiler-ir-instr (& (array-ref calls position)))
+              (& (array-ref calls position))
               types
               index)
             (+
@@ -40296,28 +40296,23 @@ entry:
                   [(Block label instrs)
                     (and
                       (= label (ir.compiler-ir-label "loop"))
-                      (match (ir.compiler-ir-instr-seq-ref instrs 0)
+                      (match (ir.compiler-ir-instr-seq-borrow instrs 0)
                         [(Phi _ inputs _)
-                          (let
-                            [phi-inputs-at-49077-29 : ir.CompilerIrPhiInputSeq
-                              inputs]
-                            (if (<= phi-inputs-at-49077-29.len 0)
-                              false
-                              (let
-                                [phi-input-at-49077-29
-                                  (ir.compiler-ir-phi-input-seq-borrow
-                                    phi-inputs-at-49077-29
-                                    0)]
-                                [value : ir.CompilerIrValue
-                                  phi-input-at-49077-29.value]
-                                [input-label : i64 phi-input-at-49077-29.label]
-                                (and
-                                  (=
-                                    input-label
-                                    (ir.compiler-ir-label "preheader"))
-                                  (match value
-                                    [(Var id) (= id 0)]
-                                    [_ false])))))]
+                          (if (<= inputs.len 0)
+                            false
+                            (let
+                              [phi-input-at-49077-29
+                                (ir.compiler-ir-phi-input-seq-borrow inputs 0)]
+                              [value : ir.CompilerIrValue
+                                phi-input-at-49077-29.value]
+                              [input-label : i64 phi-input-at-49077-29.label]
+                              (and
+                                (=
+                                  input-label
+                                  (ir.compiler-ir-label "preheader"))
+                                (match value
+                                  [(Var id) (= id 0)]
+                                  [_ false]))))]
                         [_ false]))])))])))))
 
 ;; Win64 passes the third integer argument in %r8. A non-imm32 guard that
@@ -51418,6 +51413,11 @@ entry:
           "store @pair_sink, %0 : "
           type-name
           "\nreturn 0\n}"))]
+    [store-instr : ir.CompilerIrInstr
+      (let
+        [seq : ir.CompilerIrInstrSeq
+          (irt.instrs (str_cat.str-cat "store @pair_sink, %0 : " type-name))]
+        (ir.compiler-ir-instr-seq-take! (&mut seq) 0))]
     [index : be_state.CompilerBackendProgramIndex
       (compiler-backend-program-index-build
         (ast.ast-node-pool-reader-type-segment-bases)
@@ -51486,9 +51486,7 @@ entry:
               state
               function-state)
             (No)
-            (ir.compiler-ir-instr-seq-ref
-              (irt.instrs (str_cat.str-cat "store @pair_sink, %0 : " type-name))
-              0))])]
+            store-instr)])]
     (be_facts.compiler-backend-group-vars-disable! state)
     (if pressure?
       (and
@@ -52905,30 +52903,38 @@ entry:
 
 (define (compiler-backend-fuse-test-bind-blocks
   [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
-  (match (& blocks)
+  (match blocks
     [(ir.CompilerIrBlockList.Array seq)
       (let
-        [bcount : i64 (ir.compiler-ir-block-seq-count seq)]
+        [bcount : i64 (ir.compiler-ir-block-seq-count (& seq))]
         [out : (__tl_dyn-array ir.CompilerIrBlock)
           (__tl_make-array ir.CompilerIrBlock bcount)]
         (for [b (iterator.range 0 bcount)]
-          (match (ir.compiler-ir-block-seq-borrow seq b)
+          (match (ir.compiler-ir-block-seq-take! (&mut seq) b)
             [(ir.CompilerIrBlock.Block label instrs)
               (let
                 [icount : i64 instrs.len]
                 [iout : (__tl_dyn-array ir.CompilerIrInstr)
                   (__tl_make-array ir.CompilerIrInstr icount)]
                 (for [i (iterator.range 0 icount)]
-                  (set!
-                    (array-ref iout i)
-                    (match (ir.compiler-ir-instr-seq-ref instrs i)
-                      [(ir.CompilerIrInstr.Call dst name args ty)
-                        (ir.CompilerIrInstr.Call
-                          dst
-                          (compiler-backend-fuse-test-builtin-id name)
-                          args
-                          ty)]
-                      [_ (ir.compiler-ir-instr-seq-ref instrs i)])))
+                  (let
+                    [instr (ir.compiler-ir-instr-seq-take! (&mut instrs) i)]
+                    [is-call? : bool
+                      (match (& instr)
+                        [(ir.CompilerIrInstr.Call _ _ _ _) true]
+                        [_ false])]
+                    (if is-call?
+                      (match instr
+                        [(ir.CompilerIrInstr.Call dst name args ty)
+                          (set!
+                            (array-ref iout i)
+                            (ir.CompilerIrInstr.Call
+                              dst
+                              (compiler-backend-fuse-test-builtin-id name)
+                              args
+                              ty))]
+                        [_ unit])
+                      (set! (array-ref iout i) instr))))
                 (set!
                   (array-ref out b)
                   (ir.CompilerIrBlock.Block
@@ -52943,10 +52949,10 @@ entry:
     [out : (__tl_dyn-array ir.CompilerIrExtern)
       (__tl_make-array ir.CompilerIrExtern ecount)]
     (for [i (iterator.range 0 ecount)]
-      (set!
-        (array-ref out i)
-        (match (ir.compiler-ir-extern-seq-ref (& externs) i)
-          [(ir.CompilerIrExtern.Extern a b c d e link g h j k l m)
+      (match (ir.compiler-ir-extern-seq-take! (&mut externs) i)
+        [(ir.CompilerIrExtern.Extern a b c d e link g h j k l m)
+          (set!
+            (array-ref out i)
             (ir.CompilerIrExtern.Extern
               a
               b
@@ -52959,7 +52965,7 @@ entry:
               j
               k
               l
-              m)])))
+              m))]))
     (ir.CompilerIrExternSeq out ecount)))
 
 (define (compiler-backend-fuse-alloc-zero-test-text [source : String]) : String

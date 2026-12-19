@@ -5882,7 +5882,7 @@
     (set! i 0)
     (while (< i externs.len)
       (begin
-        (match (compiler-ir-extern-seq-ref externs i)
+        (match (compiler-ir-extern-seq-borrow externs i)
           [(CompilerIrExtern.Extern
               name
               _
@@ -5965,7 +5965,7 @@
                       name
                       decl-signature
                       (ast.ast-extern-abi-c? abi)
-                      storage)))))])
+                      (clone-compiler-ir-return-storage storage))))))])
         (set! i (+ i 1))))
     index))
 
@@ -7677,13 +7677,6 @@
   [index : i64]) : (& externs CompilerIrExtern)
   (& (array-ref externs.slots index)))
 
-;; A by-value shallow copy of the element, for the callers that still
-;; need an owned value; it reads without a bounds check.
-(define (compiler-ir-extern-seq-ref
-  [externs : (& externs CompilerIrExternSeq)]
-  [index : i64]) : CompilerIrExtern
-  (owned_view.compiler-owned-array-element-shared-view externs.slots index))
-
 (define (compiler-ir-extern-default-id
   [name-id : i64]
   [name : String]
@@ -7701,6 +7694,15 @@
     false
     (CompilerIrGlobalStorage.Word)
     false))
+
+;; Moves the element out of an extern sequence the caller owns, leaving a
+;; placeholder default extern that nothing may read.
+(define (compiler-ir-extern-seq-take!
+  [externs : (&mut externs CompilerIrExternSeq)]
+  [index : i64]) : CompilerIrExtern
+  (replace!
+    (array-ref externs.slots index)
+    (compiler-ir-extern-default-id -1 "" (ast.AstType.Unit))))
 
 (define (compiler-ir-clone-spmd-backend [backend : (& CompilerIrSpmdBackend)]) : CompilerIrSpmdBackend
   (match backend
