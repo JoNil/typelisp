@@ -22818,15 +22818,13 @@
 (define (tc-selected-auto-borrow
   [arg : ast.AstExpr]
   [effective : (& effective ast.AstExpr)]) : TcSelectedAutoBorrow
-  (let
-    [uview (ast.ast-expr-unspan-view arg)]
-    (match (ast.ast-expr-unspan-view-ref (& uview))
-      [(ast.AstExpr.Borrow _ _ _) TcSelectedAutoBorrow.No]
-      [_
-        (match effective
-          [(ast.AstExpr.Borrow false lifetime-id place-id)
-            (TcSelectedAutoBorrow.Some lifetime-id place-id)]
-          [_ TcSelectedAutoBorrow.No])])))
+  (match (ast.ast-expr-unspan-owned arg)
+    [(ast.AstExpr.Borrow _ _ _) TcSelectedAutoBorrow.No]
+    [_
+      (match effective
+        [(ast.AstExpr.Borrow false lifetime-id place-id)
+          (TcSelectedAutoBorrow.Some lifetime-id place-id)]
+        [_ TcSelectedAutoBorrow.No])]))
 
 ;; The entry lambda of a raw `thread.spawn` call, coerced to the entry's
 ;; function type like any lambda argument, except that an atomic arena owner
@@ -23486,14 +23484,11 @@
           (and
             (tc-comptime-params-present?)
             (tc-macro-type-param-kind? (& want))
-            (let
-              [uview
-                (ast.ast-expr-unspan-view-with-segment-bases
-                  (tc-context-expr-bases ctx)
-                  (& arg))]
-              (match (ast.ast-expr-unspan-view-ref (& uview))
-                [(TypeLiteral _) true]
-                [_ false])))]
+            (match (ast.ast-expr-segment-bases-get-unspanned
+              (tc-context-expr-bases ctx)
+              arg-id)
+              [(TypeLiteral _) true]
+              [_ false]))]
         (unless
           comptime?
           (let
@@ -80481,13 +80476,19 @@
 
 (define (tc-spmd-row-major-atom [expr-bases : i64] [expr : (& a ast.AstExpr)]) : (ast.AstExprUnspanned
     a)
-  (let
-    [view (ast.ast-expr-unspan-view-with-segment-bases expr-bases expr)]
-    (match (ast.ast-expr-unspan-view-ref (& view))
-      [(Ann inner-box _)
-        (ast.AstExprUnspanned.Leaf
-          (tc-spmd-row-major-atom-id expr-bases inner-box))]
-      [_ view])))
+  (match (ast.ast-expr-unspan-view-with-segment-bases expr-bases expr)
+    [(ast.AstExprUnspanned.Direct e)
+      (match e
+        [(Ann inner-box _)
+          (ast.AstExprUnspanned.Leaf
+            (tc-spmd-row-major-atom-id expr-bases inner-box))]
+        [_ (ast.AstExprUnspanned.Direct e)])]
+    [(ast.AstExprUnspanned.Leaf leaf)
+      (match (& leaf)
+        [(Ann inner-box _)
+          (ast.AstExprUnspanned.Leaf
+            (tc-spmd-row-major-atom-id expr-bases inner-box))]
+        [_ (ast.AstExprUnspanned.Leaf leaf)])]))
 
 ;; HEADER-ID when that foreach header bound is an integer literal or a
 ;; variable BODY never assigns, else -1.

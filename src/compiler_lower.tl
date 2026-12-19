@@ -30567,23 +30567,23 @@
     (let
       [resolved : ast.AstMaybeType
         (tc_core.tc-let-binding-resolve-maybe-type ctx type-env maybe-ty)]
-      [init-expr : ast.AstExpr (lower-context-expr-get ctx init-id)]
       ;; A lambda needs the binding-specific capture check on a fact miss.
+      (match (ast.ast-expr-segment-bases-get-unspanned
+        (tc_core.tc-context-expr-bases ctx)
+        init-id)
+        [(Lambda _) unit]
+        [_
+          (match (tc_core.tc-checked-expr-type-fact
+            ctx
+            (lower-checked-type-key-id ctx init-id)
+            (& resolved)
+            false)
+            [(Hit ty)
+              (return
+                (Ok (tc_core.tc-let-binding-plain-bind-type ctx resolved ty)))]
+            [(Miss) unit])])
       (let
-        [uview (ast.ast-expr-unspan-view (& init-expr))]
-        (match (ast.ast-expr-unspan-view-ref (& uview))
-          [(Lambda _) unit]
-          [_
-            (match (tc_core.tc-checked-expr-type-fact
-              ctx
-              (lower-checked-type-key-id ctx init-id)
-              (& resolved)
-              false)
-              [(Hit ty)
-                (return
-                  (Ok (tc_core.tc-let-binding-plain-bind-type ctx resolved ty)))]
-              [(Miss) unit])]))
-      (let
+        [init-expr : ast.AstExpr (lower-context-expr-get ctx init-id)]
         [source-ty : ast.AstType
           (try
             (lower-query-with-visible-lifetimes
@@ -41476,20 +41476,31 @@
   [ctx : tc_core.TcContext]
   [expr : (& a ast.AstExpr)]
   [casts? : bool]) : (ast.AstExprUnspanned a)
-  (let
-    [view
-      (ast.ast-expr-unspan-view-with-segment-bases
-        (tc_core.tc-context-expr-bases ctx)
-        expr)]
-    (match (ast.ast-expr-unspan-view-ref (& view))
-      [(ast.AstExpr.Ann inner _)
-        (ast.AstExprUnspanned.Leaf (lower-word-view-unwrap-id ctx inner casts?))]
-      [(ast.AstExpr.PtrCast inner _)
-        (if casts?
+  (match (ast.ast-expr-unspan-view-with-segment-bases
+    (tc_core.tc-context-expr-bases ctx)
+    expr)
+    [(ast.AstExprUnspanned.Direct e)
+      (match e
+        [(ast.AstExpr.Ann inner _)
           (ast.AstExprUnspanned.Leaf
-            (lower-word-view-unwrap-id ctx inner casts?))
-          view)]
-      [_ view])))
+            (lower-word-view-unwrap-id ctx inner casts?))]
+        [(ast.AstExpr.PtrCast inner _)
+          (if casts?
+            (ast.AstExprUnspanned.Leaf
+              (lower-word-view-unwrap-id ctx inner casts?))
+            (ast.AstExprUnspanned.Direct e))]
+        [_ (ast.AstExprUnspanned.Direct e)])]
+    [(ast.AstExprUnspanned.Leaf leaf)
+      (match (& leaf)
+        [(ast.AstExpr.Ann inner _)
+          (ast.AstExprUnspanned.Leaf
+            (lower-word-view-unwrap-id ctx inner casts?))]
+        [(ast.AstExpr.PtrCast inner _)
+          (if casts?
+            (ast.AstExprUnspanned.Leaf
+              (lower-word-view-unwrap-id ctx inner casts?))
+            (ast.AstExprUnspanned.Leaf leaf))]
+        [_ (ast.AstExprUnspanned.Leaf leaf)])]))
 
 ;; A 64-bit integer, or with `pointers?` also a raw pointer or a thin
 ;; reference (a reference to a slice, `str` or `bytes` is two words).
@@ -67106,11 +67117,11 @@
     ;; A view's patterns bind the viewed storage
     ;; (`lower-bind-owned-pattern-name`); a borrowed scrutinee is not one.
     [view : i64
-      (let
-        [uview (ast.ast-expr-unspan-view (& scrutinee))]
-        (match (ast.ast-expr-unspan-view-ref (& uview))
-          [(ast.AstExpr.Borrow _ _ _) 0]
-          [_ (lower-match-view scope.ctx scope.type-env scrutinee-id)]))]
+      (match (ast.ast-expr-segment-bases-get-unspanned
+        (tc_core.tc-context-expr-bases scope.ctx)
+        scrutinee-id)
+        [(ast.AstExpr.Borrow _ _ _) 0]
+        [_ (lower-match-view scope.ctx scope.type-env scrutinee-id)])]
     (match (lower-borrowed-enum-match-scrutinee
       scope.ctx
       scope.type-env

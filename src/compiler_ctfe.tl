@@ -5986,12 +5986,12 @@
       [pools : ast.AstNodePoolContext (ctfe-env-pools env)]
       [node (ast.ast-node-pool-context-expr-get pools expr-id)]
       [tag
-        (let
-          [view (ast.ast-expr-unspan-view-with-pools (& pools) (& node))]
-          (match (ast.ast-expr-unspan-view-ref (& view))
-            [(Literal _) 1]
-            [(Comptime _) 2]
-            [_ 0]))]
+        (match (ast.ast-expr-segment-bases-get-unspanned
+          (ast.ast-node-pool-context-expr-segment-bases (& pools))
+          expr-id)
+          [(Literal _) 1]
+          [(Comptime _) 2]
+          [_ 0])]
       [kind
         (if (or (= env.int-kinds 0) (= tag 1))
           0
