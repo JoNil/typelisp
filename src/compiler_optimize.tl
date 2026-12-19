@@ -1366,7 +1366,14 @@
     (!= (opt-sym-map-dense-raw m.intern-vals m.ir-vals key) 0)
     (and (> m.fallback.len 0) (opt_i64_i64_map.contains? (& m.fallback) key))))
 
-(defmacro (opt-sym-map-put! [a : Expr] [d : Expr] [i : Expr] [v : Expr]) : unit
+(defmacro (opt-sym-map-put!
+  [a : Expr]
+  [d : Expr]
+  [fb : Expr]
+  [fblen : Expr]
+  [i : Expr]
+  [k : Expr]
+  [v : Expr]) : unit
   `(when
     (< (cast ,i : u64) (cast (array-length ,a) : u64))
     (let
@@ -1377,15 +1384,32 @@
         (if (= ,v -1)
           (-= ,d 1)
           (begin
-            (when (= old 0) (+= ,d 1))
+            (when
+              (= old 0)
+              (+= ,d 1)
+              (when
+                (> ,fblen 0)
+                (let
+                  [_ (opt_i64_i64_map.remove-ref! (&mut ,fb) ,k)]
+                  unit)))
             (return unit)))))))
 
 (define (opt-sym-map-insert! [m : (&mut OptSymMap)] [key : i64] [val : i64]) : unit
-  (opt-sym-map-put! m.intern-vals m.dense-len key val)
+  (opt-sym-map-put!
+    m.intern-vals
+    m.dense-len
+    m.fallback
+    m.fallback.len
+    key
+    key
+    val)
   (opt-sym-map-put!
     m.ir-vals
     m.dense-len
+    m.fallback
+    m.fallback.len
     (- key (ir.compiler-ir-symbol-base))
+    key
     val)
   (opt_i64_i64_map.insert-ref! (&mut m.fallback) key val))
 

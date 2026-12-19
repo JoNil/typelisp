@@ -117217,3 +117217,106 @@ return %3"]
         (test.assert-true
           (not (string.eq opt1 before1))
           "load_sink rewrote the optimized copy")))))
+
+(test
+  opt-sym-map-dense-fallback-disjointness
+  (let
+    [intern-key : i64 3]
+    [ir-key : i64 (+ (ir.compiler-ir-symbol-base) 5)]
+    [m : opt.OptSymMap
+      (opt.OptSymMap
+        (__tl_make-array i64 8)
+        (__tl_make-array i64 8)
+        0
+        (opt_i64_i64_map.with-capacity 0))]
+    (opt.opt-sym-map-insert! (&mut m) intern-key -1)
+    (test.assert-i64-eq
+      (opt.opt-sym-map-len (& m))
+      1
+      "intern -1 insert counts once in fallback")
+    (test.assert-i64-eq
+      (opt.opt-sym-map-get-or (& m) intern-key 99)
+      -1
+      "intern -1 lookup hits fallback")
+    (opt.opt-sym-map-insert! (&mut m) intern-key 0)
+    (test.assert-i64-eq
+      (opt.opt-sym-map-len (& m))
+      1
+      "intern -1 -> 0 evicts fallback without double-counting")
+    (test.assert-i64-eq m.dense-len 1 "intern -1 -> 0 populates dense lane")
+    (test.assert-i64-eq m.fallback.len 0 "intern -1 -> 0 empties fallback")
+    (test.assert-i64-eq
+      (opt.opt-sym-map-get-or (& m) intern-key 99)
+      0
+      "intern -1 -> 0 lookup returns 0")
+    (let
+      [cell : opt.OptGlobalCellSummary (opt.opt-global-cell-summary-empty)]
+      (opt.opt-global-cell-import-sym-map! (&mut cell) (& m) 128)
+      (let
+        [r : i64 (opt.opt-global-cell-row (& cell) intern-key 128)]
+        (test.assert-true (>= r 0) "imported intern key row exists")
+        (test.assert-i64-eq
+          (array-ref cell.rows r).call-memory
+          0
+          "import keeps intern value 0 rather than stale -1")))
+    (opt.opt-sym-map-insert! (&mut m) ir-key -1)
+    (opt.opt-sym-map-insert! (&mut m) ir-key 0)
+    (test.assert-i64-eq
+      (opt.opt-sym-map-len (& m))
+      2
+      "ir -1 -> 0 evicts full key from fallback without double-counting")
+    (test.assert-i64-eq m.dense-len 2 "ir -1 -> 0 populates ir dense lane")
+    (test.assert-i64-eq m.fallback.len 0 "ir -1 -> 0 empties fallback")
+    (test.assert-i64-eq
+      (opt.opt-sym-map-get-or (& m) ir-key 99)
+      0
+      "ir -1 -> 0 lookup returns 0")
+    (let
+      [cell : opt.OptGlobalCellSummary (opt.opt-global-cell-summary-empty)]
+      (opt.opt-global-cell-import-sym-map! (&mut cell) (& m) 128)
+      (let
+        [r : i64 (opt.opt-global-cell-row (& cell) ir-key 128)]
+        (test.assert-true (>= r 0) "imported ir key row exists")
+        (test.assert-i64-eq
+          (array-ref cell.rows r).call-memory
+          0
+          "import keeps ir value 0 rather than stale -1")))
+    (opt.opt-sym-map-insert! (&mut m) intern-key -1)
+    (opt.opt-sym-map-insert! (&mut m) ir-key -1)
+    (test.assert-i64-eq
+      (opt.opt-sym-map-len (& m))
+      2
+      "0 -> -1 moves both keys back to fallback without changing len")
+    (test.assert-i64-eq m.dense-len 0 "0 -> -1 decrements dense-len to 0")
+    (test.assert-i64-eq m.fallback.len 2 "0 -> -1 moves both keys to fallback")
+    (test.assert-i64-eq
+      (array-ref m.intern-vals intern-key)
+      0
+      "0 -> -1 clears intern dense slot")
+    (test.assert-i64-eq
+      (array-ref m.ir-vals 5)
+      0
+      "0 -> -1 clears ir dense slot")
+    (test.assert-i64-eq
+      (opt.opt-sym-map-get-or (& m) intern-key 99)
+      -1
+      "intern 0 -> -1 lookup returns -1")
+    (test.assert-i64-eq
+      (opt.opt-sym-map-get-or (& m) ir-key 99)
+      -1
+      "ir 0 -> -1 lookup returns -1")
+    (let
+      [cell : opt.OptGlobalCellSummary (opt.opt-global-cell-summary-empty)]
+      (opt.opt-global-cell-import-sym-map! (&mut cell) (& m) 128)
+      (let
+        [r0 : i64 (opt.opt-global-cell-row (& cell) intern-key 128)]
+        [r1 : i64 (opt.opt-global-cell-row (& cell) ir-key 128)]
+        (test.assert-true (and (>= r0 0) (>= r1 0)) "re-imported -1 rows exist")
+        (test.assert-i64-eq
+          (array-ref cell.rows r0).call-memory
+          -1
+          "import reflects intern transition back to -1")
+        (test.assert-i64-eq
+          (array-ref cell.rows r1).call-memory
+          -1
+          "import reflects ir transition back to -1")))))
