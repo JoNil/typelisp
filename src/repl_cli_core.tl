@@ -800,9 +800,7 @@
             [(Def _ name _ body)
               (when
                 (= name probe-id)
-                (match (ast.ast-expr-unspan-with-segment-bases
-                  bases
-                  (& (ast.ast-expr-segment-bases-get bases body)))
+                (match (ast.ast-expr-segment-bases-get-unspanned bases body)
                   [(Let payload)
                     (match (__tl-box-place payload)
                       [(Let bindings let-body)
@@ -857,7 +855,7 @@
         [(Ok (AstReplExpr expr))
           (let
             [call : ast.AstExpr (ast.ast-node-get expr)]
-            (match (ast.ast-expr-unspan (& call))
+            (match (ast.ast-expr-get-unspanned expr)
               [(Call head _)
                 (match (tc.tc-context-program ctx)
                   [(Program decls)
@@ -994,9 +992,9 @@
             [expr-span : tc.TcMaybeAstSourceSpan
               (tc.tc-expr-id-maybe-span-installed expr)]
             [named-call? : bool
-              (match (ast.ast-expr-unspan (& (ast.ast-node-get expr)))
+              (match (ast.ast-expr-get-unspanned expr)
                 [(Call head _)
-                  (match (ast.ast-expr-unspan (& (ast.ast-node-get head)))
+                  (match (ast.ast-expr-get-unspanned head)
                     [(Var _) true]
                     [_ false])]
                 [_ false])]

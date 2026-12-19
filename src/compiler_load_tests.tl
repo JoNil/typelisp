@@ -8294,7 +8294,7 @@
     (for [i (iterator.range 0 (ast.ast-decl-list-len decls))]
       (match (ast.ast-decl-list-unwrapped-ref-at decls i)
         [(DefFn _ _ _ _ body _)
-          (match (ast.ast-expr-unspan (& (ast.ast-node-get body)))
+          (match (ast.ast-expr-get-unspanned body)
             [(Literal (Int 42 text-id))
               (when
                 (string.eq (& (ast.ast-lit-text text-id)) "0x2a")

@@ -2663,14 +2663,8 @@
     [pools : ast.AstNodePoolContext (ctfe.ctfe-env-pools env)]
     (ctfe.ctfe-expr-eq-in-env
       (deref env)
-      (&
-        (ast.ast-expr-unspan-with-pools
-          pools
-          (& (ast.ast-node-pool-context-expr-get pools a-id))))
-      (&
-        (ast.ast-expr-unspan-with-pools
-          pools
-          (& (ast.ast-node-pool-context-expr-get pools b-id)))))))
+      (& (ast.ast-node-pool-context-expr-get-unspanned (& pools) a-id))
+      (& (ast.ast-node-pool-context-expr-get-unspanned (& pools) b-id)))))
 
 (define (gen-param-list-eq-with-env
   [env : (& env ctfe.CtfeEnv)]
@@ -4166,10 +4160,11 @@
 
 (define (spec-expr-var-name-id-with-owner
   [owner : (& owner SpecOwnerContext)]
-  [expr : (& ast.AstExpr)]) : SpecMaybeId
+  [expr : (& expr ast.AstExpr)]) : SpecMaybeId
   (let
     [pools : ast.AstNodePoolContext (spec-owner-pools owner)]
-    (match (ast.ast-expr-unspan-with-pools pools expr)
+    [view (ast.ast-expr-unspan-view-with-pools (& pools) expr)]
+    (match (ast.ast-expr-unspan-view-ref (& view))
       [(Var name) (Some name)]
       [_ (None)])))
 
@@ -4880,11 +4875,12 @@
 
 (define (spec-ptr-addr-of-place-value-conflict-with-owner
   [owner : (& owner SpecOwnerContext)]
-  [place : (& ast.AstExpr)]
+  [place : (& place ast.AstExpr)]
   [subs : (& subs SpecValueSubst)]) : SpecMaybeId
   (let
     [pools : ast.AstNodePoolContext (spec-owner-pools owner)]
-    (match (ast.ast-expr-unspan-with-pools pools place)
+    [view (ast.ast-expr-unspan-view-with-pools (& pools) place)]
+    (match (ast.ast-expr-unspan-view-ref (& view))
       [(Var name) (spec-value-subst-lookup subs name)]
       [(or (StructGet receiver-box _) (ArrayRef receiver-box _))
         (spec-ptr-addr-of-place-value-conflict-with-owner

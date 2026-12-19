@@ -549,13 +549,13 @@
   [call-expr : i64]
   [name : String]
   [want-args : i64]) : bool
-  (match (ast.ast-expr-unspan (& (ast.ast-node-get call-expr)))
+  (match (ast.ast-expr-get-unspanned call-expr)
     [(Call head args)
       (let
         [head-expr : ast.AstExpr (ast.ast-node-get head)]
         (and
           (= (compiler-parse-expr-list-count args) want-args)
-          (match (ast.ast-expr-unspan (& head-expr))
+          (match (ast.ast-expr-unspan-owned head-expr)
             [(Var found) (string.eq (ci.intern-str found) name)]
             [_ false])))]
     [_ false]))
@@ -1015,7 +1015,7 @@
       "parse: malformed defdispatch variant")))
 
 (define (ast-expr-inner-tag [expr : ast.AstExpr]) : i64
-  (ast_tests.ast-expr-tag (ast.ast-expr-unspan (& expr))))
+  (ast_tests.ast-expr-tag (ast.ast-expr-unspan-owned expr)))
 
 (define (compiler-parse-default-dispatch-tests-ok?) : bool
   (let
@@ -1375,7 +1375,7 @@
               [body : ast.AstExpr (ast.ast-node-get body-box)]
               (and
                 (= name cbi.compiler-builtin-id-fix-main)
-                (match (ast.ast-expr-unspan (& body))
+                (match (ast.ast-expr-unspan-owned body)
                   [(Literal (Float text-id))
                     (string.eq (& (ast.ast-lit-text text-id)) "1.5")]
                   [_ false])))]
@@ -1631,7 +1631,7 @@
               [body : ast.AstExpr (ast.ast-node-get body-box)]
               (and
                 (= name cbi.compiler-builtin-id-fix-main)
-                (match (ast.ast-expr-unspan (& body))
+                (match (ast.ast-expr-unspan-owned body)
                   [(WithRegion region _)
                     (= region cbi.compiler-builtin-id-fix-n)]
                   [_ false])))]
@@ -2281,7 +2281,7 @@
               [rest : ast.AstDeclList rest]
               (match (ast.ast-decl-list-step rest)
                 [(Nil)
-                  (match (ast.ast-expr-unspan (& body))
+                  (match (ast.ast-expr-unspan-owned body)
                     [(Begin exprs)
                       (if (>= exprs.len 2)
                         (let
@@ -2291,24 +2291,24 @@
                           [second : ast.AstExpr
                             (ast.ast-node-get
                               (ast.ast-expr-list-get (& exprs) 1 0))]
-                          (match (ast.ast-expr-unspan (& first))
+                          (match (ast.ast-expr-unspan-owned first)
                             [(Borrow _ first-lifetime-id first-place-box)
                               (let
                                 [first-place : ast.AstExpr
                                   (ast.ast-node-get first-place-box)]
-                                (match (ast.ast-expr-unspan (& first-place))
+                                (match (ast.ast-expr-unspan-owned first-place)
                                   [(Var first-name)
                                     (if (=
                                       first-name
                                       cbi.compiler-builtin-id-fix-x)
-                                      (match (ast.ast-expr-unspan (& second))
+                                      (match (ast.ast-expr-unspan-owned second)
                                         [(Borrow _ lifetime second-place-box)
                                           (let
                                             [second-place : ast.AstExpr
                                               (ast.ast-node-get
                                                 second-place-box)]
-                                            (match (ast.ast-expr-unspan
-                                              (& second-place))
+                                            (match (ast.ast-expr-unspan-owned
+                                              second-place)
                                               [(Var second-name)
                                                 (and
                                                   (= first-lifetime-id -1)
@@ -2341,14 +2341,14 @@
               [rest : ast.AstDeclList rest]
               (match (ast.ast-decl-list-step rest)
                 [(Nil)
-                  (match (ast.ast-expr-unspan (& body))
+                  (match (ast.ast-expr-unspan-owned body)
                     [(Call _ args)
                       (if (= args.len 1)
                         (let
                           [arg : ast.AstExpr
                             (ast.ast-node-get
                               (ast.ast-expr-list-get (& args) 0 0))]
-                          (match (ast.ast-expr-unspan (& arg))
+                          (match (ast.ast-expr-unspan-owned arg)
                             [(Try _) true]
                             [_ false]))
                         false)]
@@ -2369,11 +2369,11 @@
               [rest : ast.AstDeclList rest]
               (match (ast.ast-decl-list-step rest)
                 [(Nil)
-                  (match (ast.ast-expr-unspan (& body))
+                  (match (ast.ast-expr-unspan-owned body)
                     [(Return inner-box)
                       (let
                         [inner : ast.AstExpr (ast.ast-node-get inner-box)]
-                        (match (ast.ast-expr-unspan (& inner))
+                        (match (ast.ast-expr-unspan-owned inner)
                           [(Literal (Int 42 _)) true]
                           [_ false]))]
                     [_ false])]
@@ -2382,12 +2382,12 @@
     [(Err _) false]))
 
 (define (compiler-parse-call-head-name? [expr : ast.AstExpr] [name : String]) : bool
-  (match (ast.ast-expr-unspan (& expr))
+  (match (ast.ast-expr-unspan-owned expr)
     [(Var found) (string.eq (ci.intern-str found) name)]
     [_ false]))
 
 (define (compiler-parse-return-expr? [expr : ast.AstExpr]) : bool
-  (match (ast.ast-expr-unspan (& expr))
+  (match (ast.ast-expr-unspan-owned expr)
     [(Return _) true]
     [_ false]))
 
@@ -2422,7 +2422,7 @@
               [rest : ast.AstDeclList rest]
               (match (ast.ast-decl-list-step rest)
                 [(Nil)
-                  (match (ast.ast-expr-unspan (& body))
+                  (match (ast.ast-expr-unspan-owned body)
                     [(Call func-box args)
                       (let
                         [func : ast.AstExpr (ast.ast-node-get func-box)]
@@ -2806,7 +2806,7 @@
                       [(No) true]
                       [_ false])
                     (not (ast.ast-test-metadata-slow? metadata))
-                    (match (ast.ast-expr-unspan (& body))
+                    (match (ast.ast-expr-unspan-owned body)
                       [(Begin exprs)
                         (= (compiler-parse-expr-list-count exprs) 2)]
                       [_ false]))]
@@ -3768,12 +3768,12 @@
       [(Ok (Program decls-box))
         (match (ast.ast-decl-list-step (deref decls-box))
           [(Cons (DefFn _ _ _ _ body _) _)
-            (match (ast.ast-expr-unspan (& (ast.ast-node-get body)))
+            (match (ast.ast-expr-get-unspanned body)
               [(While _ forms)
                 (and
                   (= forms.len 3)
-                  (match (ast.ast-expr-unspan
-                    (& (ast.ast-node-get (ast.ast-expr-list-get (& forms) 1 0))))
+                  (match (ast.ast-expr-get-unspanned
+                    (ast.ast-expr-list-get (& forms) 1 0))
                     [(Begin explicit-forms) (= explicit-forms.len 2)]
                     [_ false]))]
               [_ false])]
@@ -4028,7 +4028,7 @@
 (define (compiler-parse-match-arm-single-ok? [arm : ast.AstMatchArm]) : bool
   (match arm
     [(Arm _ body)
-      (match (ast.ast-expr-unspan (& (ast.ast-node-get body)))
+      (match (ast.ast-expr-get-unspanned body)
         [(Var _) true]
         [_ false])]))
 
@@ -4041,7 +4041,7 @@
     [(Ok (Program decls-box))
       (match (ast.ast-decl-list-step (deref decls-box))
         [(Cons (DefFn _ _ _ _ body-box _) _)
-          (match (ast.ast-expr-unspan (& (ast.ast-node-get body-box)))
+          (match (ast.ast-expr-get-unspanned body-box)
             [(Match payload)
               (match (__tl-box-place payload)
                 [(Match _ arms)
@@ -4244,7 +4244,7 @@
               [rest : ast.AstDeclList rest]
               (match (ast.ast-decl-list-step rest)
                 [(Nil)
-                  (match (ast.ast-expr-unspan (& body))
+                  (match (ast.ast-expr-unspan-owned body)
                     [(WithResource wr-box)
                       (match (deref wr-box)
                         [(WithResource bindings body-exprs)
@@ -4257,7 +4257,7 @@
                               [nested : ast.AstExpr
                                 (ast.ast-node-get
                                   (ast.ast-expr-list-get (& body-exprs) 1 0))]
-                              (match (ast.ast-expr-unspan (& nested))
+                              (match (ast.ast-expr-unspan-owned nested)
                                 [(WithResource nested-wr-box)
                                   (match (deref nested-wr-box)
                                     [(WithResource nested-bindings nested-body)
@@ -4327,21 +4327,22 @@
                     (match ret-ty
                       [(Var name) (string.eq (ci.intern-str name) "Expr")]
                       [_ false])
-                    (match (ast.ast-expr-unspan (& body))
+                    (match (ast.ast-expr-unspan-owned body)
                       [(Quasiquote template-box)
                         (let
                           [template : ast.AstExpr
                             (ast.ast-node-get template-box)]
-                          (match (ast.ast-expr-unspan (& template))
+                          (match (ast.ast-expr-unspan-owned template)
                             [(If cond-box _ _)
                               (let
                                 [cond : ast.AstExpr (ast.ast-node-get cond-box)]
-                                (match (ast.ast-expr-unspan (& cond))
+                                (match (ast.ast-expr-unspan-owned cond)
                                   [(Unquote unquoted-box)
                                     (let
                                       [unquoted : ast.AstExpr
                                         (ast.ast-node-get unquoted-box)]
-                                      (match (ast.ast-expr-unspan (& unquoted))
+                                      (match (ast.ast-expr-unspan-owned
+                                        unquoted)
                                         [(Var name)
                                           (string.eq (ci.intern-str name) "e")]
                                         [_ false]))]
@@ -5341,13 +5342,12 @@
         [(Ok (Program decls-box))
           (match (ast.ast-decl-list-step (deref decls-box))
             [(Cons (DefFn _ _ _ _ body _) _)
-              (match (ast.ast-expr-unspan (& (ast.ast-node-get body)))
+              (match (ast.ast-expr-get-unspanned body)
                 [(Match payload)
                   (match (deref payload)
                     [(Match scrutinee arms)
                       (and
-                        (match (ast.ast-expr-unspan
-                          (& (ast.ast-node-get scrutinee)))
+                        (match (ast.ast-expr-get-unspanned scrutinee)
                           [(Literal (Int 42 text-id))
                             (string.eq (& (ast.ast-lit-text text-id)) "0x2a")]
                           [_ false])
@@ -5358,8 +5358,7 @@
                           [(Arm (Literal (Int 42 text-id)) result)
                             (and
                               (string.eq (& (ast.ast-lit-text text-id)) "0x2a")
-                              (match (ast.ast-expr-unspan
-                                (& (ast.ast-node-get result)))
+                              (match (ast.ast-expr-get-unspanned result)
                                 [(Literal (Float spelling-id))
                                   (string.eq
                                     (& (ast.ast-lit-text spelling-id))

@@ -13116,20 +13116,38 @@
     (ast-expr-segment-bases-unwrapped-id segment-bases id)
     (ast-expr-segment-bases-peel-id-naive segment-bases id false)))
 
-(define (ast-expr-unspan [expr : (& AstExpr)]) : AstExpr
-  (ast-expr-unspan-with-segment-bases ast-node-pool-segment-bases expr))
+(defenum AstExprUnspanned
+  (:lifetimes a)
+  (Direct (& a AstExpr))
+  (Leaf AstExpr))
 
-(define (ast-expr-unspan-with-pools
-  [pools : (& pools AstNodePoolContext)]
-  [expr : (& AstExpr)]) : AstExpr
-  (ast-expr-unspan-with-segment-bases
-    (ast-node-pool-context-expr-segment-bases pools)
-    expr))
+(define (ast-expr-segment-bases-get-unspanned [segment-bases : i64] [id : i64]) : AstExpr
+  (let
+    [node : AstExpr (ast-expr-segment-bases-get segment-bases id)]
+    (match (& node)
+      [(or (Spanned inner-id _) (MacroExpansion inner-id _ _))
+        (let
+          [leaf : AstExpr (ast-expr-segment-bases-get segment-bases inner-id)]
+          (match (& leaf)
+            [(or (Spanned next-id _) (MacroExpansion next-id _ _))
+              (ast-expr-segment-bases-get
+                segment-bases
+                (ast-expr-segment-bases-unwrapped-id segment-bases next-id))]
+            [_ leaf]))]
+      [_ node])))
 
-(define (ast-expr-unspan-with-segment-bases
+(defmacro (ast-expr-get-unspanned [id : Expr]) : Expr
+  `(ast-expr-segment-bases-get-unspanned ast-node-pool-segment-bases ,id))
+
+(defmacro (ast-node-pool-context-expr-get-unspanned [pools : Expr] [id : Expr]) : Expr
+  `(ast-expr-segment-bases-get-unspanned
+    (ast-node-pool-context-expr-segment-bases ,pools)
+    ,id))
+
+(define (ast-expr-unspan-owned-with-segment-bases
   [segment-bases : i64]
-  [expr : (& AstExpr)]) : AstExpr
-  (match expr
+  [expr : AstExpr]) : AstExpr
+  (match (& expr)
     [(or (Spanned inner-id _) (MacroExpansion inner-id _ _))
       (let
         [leaf : AstExpr (ast-expr-segment-bases-get segment-bases inner-id)]
@@ -13139,7 +13157,44 @@
               segment-bases
               (ast-expr-segment-bases-unwrapped-id segment-bases next-id))]
           [_ leaf]))]
-    [_ (owned_view.compiler-owned-reference-shared-view expr)]))
+    [_ expr]))
+
+(defmacro (ast-expr-unspan-owned [expr : Expr]) : Expr
+  `(ast-expr-unspan-owned-with-segment-bases ast-node-pool-segment-bases ,expr))
+
+(defmacro (ast-expr-unspan-owned-with-pools [pools : Expr] [expr : Expr]) : Expr
+  `(ast-expr-unspan-owned-with-segment-bases
+    (ast-node-pool-context-expr-segment-bases ,pools)
+    ,expr))
+
+(define (ast-expr-unspan-view-with-segment-bases
+  [segment-bases : i64]
+  [expr : (& a AstExpr)]) : (AstExprUnspanned a)
+  (match expr
+    [(or (Spanned inner-id _) (MacroExpansion inner-id _ _))
+      (let
+        [leaf : AstExpr (ast-expr-segment-bases-get segment-bases inner-id)]
+        (match (& leaf)
+          [(or (Spanned next-id _) (MacroExpansion next-id _ _))
+            (Leaf
+              (ast-expr-segment-bases-get
+                segment-bases
+                (ast-expr-segment-bases-unwrapped-id segment-bases next-id)))]
+          [_ (Leaf leaf)]))]
+    [_ (Direct expr)]))
+
+(defmacro (ast-expr-unspan-view [expr : Expr]) : Expr
+  `(ast-expr-unspan-view-with-segment-bases ast-node-pool-segment-bases ,expr))
+
+(defmacro (ast-expr-unspan-view-with-pools [pools : Expr] [expr : Expr]) : Expr
+  `(ast-expr-unspan-view-with-segment-bases
+    (ast-node-pool-context-expr-segment-bases ,pools)
+    ,expr))
+
+(defmacro (ast-expr-unspan-view-ref [view : Expr]) : Expr
+  `(match ,view
+    [(AstExprUnspanned.Direct e) e]
+    [(AstExprUnspanned.Leaf e) e]))
 
 (define (ast-struct-repr-value-ref [repr : (& repr AstStructRepr)]) : (&
     repr
