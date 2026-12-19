@@ -40,15 +40,6 @@
 (defmacro (compiler-ir-global-shared-view [place : Expr]) : Expr
   `(owned_view.compiler-owned-shared-view ,place))
 
-;; A value that is not a Box is already the boxed value: a `(Box T)` payload
-;; matched through a shared reference binds `(& T)` (SPEC section 5.13).
-(defmacro (compiler-ir-box-shared-view [value : Expr]) : Expr
-  (let
-    [value-ty : comptime.Expr (comptime.expr-type value)]
-    (if (string-eq (type-kind value-ty) "box")
-      `(deref ,value)
-      value)))
-
 (defenum CompilerIrBinOp
   (Add)
   (Sub)

@@ -296,7 +296,7 @@
         [out (ir.compiler-ir-instr-builder-new)]
         (for [i (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
           (let
-            [instr (ir.compiler-ir-instr-seq-ref instrs i)]
+            [instr (ir.compiler-ir-instr-seq-take! (&mut instrs) i)]
             (ir.compiler-ir-instr-builder-push!
               (&mut out)
               (match instr

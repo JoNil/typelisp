@@ -210,13 +210,14 @@
 ;; must describe exactly the sets the bitset decode builds. Every id-driven
 ;; consumer rests on this, so it is checked per instruction rather than per
 ;; consumer.
-(define (compiler-live-instr-ids-match-set? [instr : ir.CompilerIrInstr]) : bool
+(define (compiler-live-instr-ids-match-set?
+  [instr : (& instr ir.CompilerIrInstr)]) : bool
   (let
     [uses : live.CompilerLiveI64Set (live.compiler-live-instr-uses instr)]
-    [defs : live.CompilerLiveI64Set (live.compiler-live-instr-defs (& instr))]
+    [defs : live.CompilerLiveI64Set (live.compiler-live-instr-defs instr)]
     [def-var : i64 (ir.compiler-ir-instr-dst instr)]
     [ids : (__tl_dyn-array i64) (live.compiler-live-instr-ids)]
-    [id-count : i64 (live.compiler-live-instr-use-ids! (& instr))]
+    [id-count : i64 (live.compiler-live-instr-use-ids! instr)]
     [ok : bool (= id-count (live.compiler-live-set-count uses))]
     (for [index (iterator.range 0 id-count)]
       (if (live.compiler-live-set-contains? uses (array-ref ids index))
@@ -236,7 +237,7 @@
   (for [index (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
     (unless
       (compiler-live-instr-ids-match-set?
-        (ir.compiler-ir-instr-seq-ref instrs index))
+        (ir.compiler-ir-instr-seq-borrow instrs index))
       (return false))
     unit)
   true)
