@@ -5517,16 +5517,6 @@
 ;; the sound EP block live-out here can only over-exclude (a missed coalesce), never
 ;; under-exclude.
 ;; ---------------------------------------------------------------------------
-(define (compiler-reg-block-live-out-by-label
-  [liveness : (& live.CompilerFunctionLiveness)]
-  [label : i64]) : live.CompilerLiveI64Set
-  (let
-    [slot : i64 (live.compiler-live-function-block-index liveness label)]
-    (if (>= slot 0)
-      (live.clone-compiler-live-i64-set
-        (live.compiler-live-function-block-live-out-borrow liveness slot))
-      (live.compiler-live-set-empty))))
-
 (define (compiler-reg-instr-seq-defines-var?
   [instrs : (& instrs ir.CompilerIrInstrSeq)]
   [var : i64]) : bool
@@ -5694,21 +5684,37 @@
     [(Array seq)
       (let
         [count : i64 (ir.compiler-ir-block-seq-count seq)]
+        [empty-live-out : live.CompilerLiveI64Set
+          (live.compiler-live-set-empty)]
         (for [i (iterator.range 0 count)]
           (match (ir.compiler-ir-block-seq-borrow seq i)
             [(Block label instrs)
-              (compiler-reg-phi-touched-safe-seq!
-                (& instrs)
-                (& (compiler-reg-block-live-out-by-label liveness label))
-                (and
-                  allow-exit-live-self-loop
-                  (live.compiler-live-label-set-contains?
-                    (&
-                      (live.compiler-live-block-successors
-                        (ir.compiler-ir-block-seq-borrow seq i)))
-                    label))
-                label
-                mask)])))]))
+              (let
+                [slot : i64
+                  (live.compiler-live-function-block-index liveness label)]
+                [self-loop? : bool
+                  (and
+                    allow-exit-live-self-loop
+                    (live.compiler-live-label-set-contains?
+                      (&
+                        (live.compiler-live-block-successors
+                          (ir.compiler-ir-block-seq-borrow seq i)))
+                      label))]
+                (if (>= slot 0)
+                  (compiler-reg-phi-touched-safe-seq!
+                    instrs
+                    (live.compiler-live-function-block-live-out-borrow
+                      liveness
+                      slot)
+                    self-loop?
+                    label
+                    mask)
+                  (compiler-reg-phi-touched-safe-seq!
+                    instrs
+                    (& empty-live-out)
+                    self-loop?
+                    label
+                    mask)))])))]))
 
 (define (compiler-reg-function-phi-touched-safe-mode
   [func : (& ir.CompilerIrFunction)]
@@ -22844,13 +22850,8 @@
         (let
           [header-slot : i64
             (live.compiler-live-function-block-index lv header-label)]
-          [header-live-in : live.CompilerLiveI64Set
-            (if (>= header-slot 0)
-              (live.clone-compiler-live-i64-set
-                (live.compiler-live-function-block-live-in-borrow
-                  lv
-                  header-slot))
-              (live.compiler-live-set-empty))]
+          [empty-live-in : live.CompilerLiveI64Set
+            (live.compiler-live-set-empty)]
           [l-segs : CompilerRegIntervalSeq
             (reg-lr-build-loop-segs nest blk-points header total)]
           [has-call? : bool
@@ -23022,9 +23023,13 @@
                                 (= (bit-and mentions 2) 0)
                                 (let
                                   [v-live-in? : bool
-                                    (live.compiler-live-set-contains?
-                                      (& header-live-in)
-                                      v)]
+                                    (if (>= header-slot 0)
+                                      (live.compiler-live-set-contains?
+                                        (live.compiler-live-function-block-live-in-borrow
+                                          lv
+                                          header-slot)
+                                        v)
+                                      false)]
                                   [v-def? : bool (!= (bit-and mentions 1) 0)]
                                   [v-exit-cost : i64
                                     (if v-def?
@@ -23179,27 +23184,54 @@
                           (let
                             [victim : i64
                               (if s3?
-                                (reg-lr-cheapest-s3-resident
-                                  st
-                                  occ
-                                  seq
-                                  lv
-                                  (& header-live-in)
-                                  resident-count
-                                  site-count
-                                  pre-weight
-                                  header-weight
-                                  b-mult
-                                  v-crefs)
-                                (reg-lr-coldest-through
-                                  st
-                                  seq
-                                  lv
-                                  (& header-live-in)
-                                  site-count
-                                  pre-weight
-                                  header-weight
-                                  gen))]
+                                (if (>= header-slot 0)
+                                  (reg-lr-cheapest-s3-resident
+                                    st
+                                    occ
+                                    seq
+                                    lv
+                                    (live.compiler-live-function-block-live-in-borrow
+                                      lv
+                                      header-slot)
+                                    resident-count
+                                    site-count
+                                    pre-weight
+                                    header-weight
+                                    b-mult
+                                    v-crefs)
+                                  (reg-lr-cheapest-s3-resident
+                                    st
+                                    occ
+                                    seq
+                                    lv
+                                    (& empty-live-in)
+                                    resident-count
+                                    site-count
+                                    pre-weight
+                                    header-weight
+                                    b-mult
+                                    v-crefs))
+                                (if (>= header-slot 0)
+                                  (reg-lr-coldest-through
+                                    st
+                                    seq
+                                    lv
+                                    (live.compiler-live-function-block-live-in-borrow
+                                      lv
+                                      header-slot)
+                                    site-count
+                                    pre-weight
+                                    header-weight
+                                    gen)
+                                  (reg-lr-coldest-through
+                                    st
+                                    seq
+                                    lv
+                                    (& empty-live-in)
+                                    site-count
+                                    pre-weight
+                                    header-weight
+                                    gen)))]
                             ;; S3 returns the winning mask and full cost in tmp.
                             ;; Save both before shadow pricing reuses tmp.
                             [victim-mask : i64
@@ -23434,9 +23466,13 @@
                                           (= (bit-and v-ment 2) 0)
                                           (set!
                                             v-live-in?
-                                            (live.compiler-live-set-contains?
-                                              (& header-live-in)
-                                              v))
+                                            (if (>= header-slot 0)
+                                              (live.compiler-live-set-contains?
+                                                (live.compiler-live-function-block-live-in-borrow
+                                                  lv
+                                                  header-slot)
+                                                v)
+                                              false))
                                           (let
                                             [v-def? : bool
                                               (!= (bit-and v-ment 1) 0)]
