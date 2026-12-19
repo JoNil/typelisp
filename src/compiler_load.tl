@@ -6650,12 +6650,10 @@
     [normalized : String (compiler-load-normalize-path dir)]
     (or (= (string.string-length (& normalized)) 0) (string.eq normalized "."))))
 
-;; Start a load whose entry is rooted at IMPORT-ROOT: its local stdlib tree
-;; serves every stdlib resolution until the next entry. The tree lives on the
-;; active session, where the resolver reads it, whichever session the entry
-;; loads into.
-;; Make TREE the local stdlib tree of the load. A different tree starts a new
-;; load, so the sources settled for the previous one are dropped.
+;; Make TREE the local stdlib tree of STATE's load. Its local stdlib tree
+;; serves every stdlib resolution until the next entry on STATE; a different
+;; tree starts a new load, so the sources settled for the previous one are
+;; dropped.
 (define (compiler-load-session-state-fix-local-stdlib-tree!
   [state : (& state CompilerLoadSessionState)]
   [tree : String]) : unit
@@ -16397,7 +16395,7 @@
   [cfgs : sym_i64_env.SymI64Env]
   [pools : ast.AstNodePoolContext]) : ResultCompilerLoadWithPaths
   (compiler-load-session-state-fix-local-stdlib-tree!
-    (& compiler-load-active-session-state)
+    load-state
     (compiler-load-local-stdlib-tree (& (compiler-load-dirname path))))
   (compiler-load-file-with-paths-and-roots-expect-cfg-root-cache-current-with-pools
     load-state
