@@ -4772,14 +4772,16 @@
 ;; A phase may switch wrappers while appending to its caller's storage. Keep
 ;; those appends when reselecting the caller; leave an unrelated owner alone.
 (unsafe
-  (define (ast-pool-selection-restore! [saved : AstPoolSelection]) : unit
-    (unless
-      ast-node-pool-compat-context-explicit?
-      (ast-node-pool-context-capture-writes! saved.pools)
-      (unsafe
-        (ast-node-pool-context-install! saved.pools))
-      (set! ast-node-pool-active-context-installed? saved.installed)
-      (set! ast-node-pool-active-context-owner saved.transient-owner))))
+  (define (ast-pool-selection-restore! [saved : (& AstPoolSelection)]) : unit
+    (match saved
+      [(fields pools installed transient-owner)
+        (unless
+          ast-node-pool-compat-context-explicit?
+          (ast-node-pool-context-capture-writes! pools)
+          (unsafe
+            (ast-node-pool-context-install! pools))
+          (set! ast-node-pool-active-context-installed? installed)
+          (set! ast-node-pool-active-context-owner transient-owner))])))
 
 ;; Commit an alias's completed writes into the selected storage. Helpers
 ;; cannot transfer ownership of a foreign pool or install their wrapper cells.

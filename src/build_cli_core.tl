@@ -7542,7 +7542,8 @@
           (& scope.state.load-session)
           "runtime-finished"
           -1)))
-    (compiler_driver_core.compiler-driver-package-runtime-scope-release! scope)))
+    (compiler_driver_core.compiler-driver-package-runtime-scope-release!
+      (&mut scope))))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
@@ -9233,7 +9234,7 @@
             (match (& result)
               [(Preflight _ _)
                 (compiler_driver_core.compiler-driver-package-runtime-scope-release!
-                  live-scope)]
+                  (&mut live-scope))]
               [_ (build-package-runtime-scope-release! live-scope)]))
           result]))))
 
