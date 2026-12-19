@@ -2662,10 +2662,10 @@
 ;; every snippet made k diagnostics cost k passes over the file (#7895).
 ;;
 ;; Lines are numbered from 1 and split by the shared line-terminator rule
-;; (`source_text.source-text-line-break-end?`): `\r\n`, a lone `\r` and `\n` each
-;; end one line, and a line's text excludes its terminator. There is always one
-;; more line than there are terminators, so the empty text has one empty line
-;; and a text ending in a terminator has an empty last line.
+;; (`source_text.source-text-line-break-end?`): LF and CRLF each end one line,
+;; and a line's text excludes its terminator. There is always one more line than
+;; there are terminators, so the empty text has one empty line and a text ending
+;; in a terminator has an empty last line. A lone `\r` is not a terminator.
 (defstruct CompilerDiagnosticSource
   (text String)
   (line-starts (__tl_dyn-array i64))
