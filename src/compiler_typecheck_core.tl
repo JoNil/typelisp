@@ -147371,7 +147371,7 @@
         (tc-macro-walk-set!
           (tc-job-state-macro-state job-state)
           macro-expand-stdlib-tlci-module-ids
-          (array-ref load-state.embedded-stdlib-provenance.module-ids 0))
+          (cload.compiler-load-session-state-embedded-module-ids load-state))
         (tc-dependency-tlci-route-counters-reset!
           (tc-job-state-macro-state job-state))
         ;; Legacy macro expansion still reads compatibility globals; bridge the

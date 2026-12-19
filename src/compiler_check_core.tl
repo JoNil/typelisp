@@ -1344,7 +1344,9 @@
             cfgs)]
         [status : source_overlay.CompilerSourceOverlayStatus
           (let
-            [provider (& (array-ref state.source-provider 0))]
+            [provider : compiler_load.CompilerLoadSourceProvider
+              (compiler_load.compiler-load-session-state-source-provider
+                (& state))]
             (compiler-check-overlay-ledger-status
               (& provider.overlay)
               (& provider.ledger)
@@ -1391,7 +1393,9 @@
             (tc.tc-serial-job-state))]
         [status : source_overlay.CompilerSourceOverlayStatus
           (let
-            [provider (& (array-ref state.source-provider 0))]
+            [provider : compiler_load.CompilerLoadSourceProvider
+              (compiler_load.compiler-load-session-state-source-provider
+                (& state))]
             (compiler-check-overlay-ledger-status
               (& provider.overlay)
               (& provider.ledger)

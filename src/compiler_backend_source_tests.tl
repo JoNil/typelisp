@@ -135,7 +135,8 @@
         (&mut context.load-state)
         "stdlib.backend_retirement_sentinel")]
     [provenance-owner : i64
-      (array-ref context.load-state.embedded-provenance-owner-arena 0)]
+      (load.compiler-load-session-state-embedded-provenance-owner-arena
+        (& context.load-state))]
     [result : lower.ResultCompilerLower
       (lower.lower-standalone-result
         owner
@@ -156,9 +157,18 @@
       ok
       (> surface-owner 0)
       (> provenance-owner 0)
-      (= (array-ref context.load-state.surface-summary-owner-arena 0) 0)
-      (= (array-ref context.load-state.embedded-provenance-owner-arena 0) 0)
-      (= (array-ref context.load-state.dotted-path-cache-owner-arena 0) 0)
+      (=
+        (load.compiler-load-session-state-surface-summary-owner-arena
+          (& context.load-state))
+        0)
+      (=
+        (load.compiler-load-session-state-embedded-provenance-owner-arena
+          (& context.load-state))
+        0)
+      (=
+        (load.compiler-load-session-state-dotted-path-cache-owner-arena
+          (& context.load-state))
+        0)
       (= (array-ref context.prefix-cache.arena 0) 0))))
 
 (define (request-context-ok?) : bool
