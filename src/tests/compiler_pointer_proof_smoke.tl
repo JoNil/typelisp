@@ -613,7 +613,7 @@
       (ci.intern-compat-state-reset! (&mut interns)))
     (driver.compiler-driver-state-install-pools! state)
     (driver.compiler-driver-state-install-interns! state)
-    (driver.compiler-driver-state-reset-file-state! (& state))
+    (driver.compiler-driver-state-reset-file-state! (&mut state))
     (fs.try-mkdir-if-missing "target")
     (fs.try-mkdir-if-missing "target/exp")
     (fs.try-mkdir-if-missing "target/exp/compiler-pointer-proof")
@@ -623,7 +623,7 @@
       (driver.compiler-driver-state-owned-lower-state state)
       (& request))
     (match (driver.compiler-driver-load-and-lower-escaping-with-state-and-retirement
-      (& state)
+      (&mut state)
       (& path)
       target
       roots
@@ -656,7 +656,7 @@
       (io.panic
         "pointer-proof smoke: retired source pools invalidated semantic facts"))
     (driver.compiler-driver-state-release-lower-arenas! (& state))
-    (driver.compiler-driver-state-release-file-state! (& state))
+    (driver.compiler-driver-state-release-file-state! (&mut state))
     (ast.ast-node-pool-reader-clear!)
     (unless
       (proof-smoke-has-conversion? input)
