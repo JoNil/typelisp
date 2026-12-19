@@ -108240,6 +108240,7 @@ i0.cont:
       (opt.opt-block-scan-mask
         (&mut scan-work)
         (&mut (ir.compiler-ir-id-list-new))
+        (&mut (opt.opt-function-addr-taken-scan-new -1))
         (& block))]
     (if (= mask 0)
       block
@@ -116229,7 +116230,7 @@ other:
               [hi : i64 (cast (array-ref sc.use-offsets (+ v 1)) : i64)]
               (test.assert-i64-eq (- hi lo) 1 "each arg var must have 1 use")
               (test.assert-i64-eq
-                (array-ref sc.use-locs lo)
+                (opt.opt-fwd-loc (& sc) lo)
                 0
                 "each arg use must point to block 0, instr 0")))
           (let
@@ -116237,7 +116238,7 @@ other:
             [hi : i64 (cast (array-ref sc.use-offsets 17) : i64)]
             (test.assert-i64-eq (- hi lo) 1 "call dst %16 must have 1 use")
             (test.assert-i64-eq
-              (array-ref sc.use-locs lo)
+              (opt.opt-fwd-loc (& sc) lo)
               1
               "call dst %16 use must point to block 0, instr 1")))])
     (match (& dup-fn)
@@ -116277,7 +116278,169 @@ other:
       (test.assert-i64-eq
         (array-length sc0.use-locs)
         0
-        "empty CSR must produce 0 use-locs"))))
+        "empty CSR must produce 0 use-locs"))
+    ;; Multi-block packed i32 location decoding (b > 0, p > 0) must preserve (b<<32)|p.
+    (let
+      [mb-fn : ir.CompilerIrFunction
+        (irt.func
+          "function @c378_csr_mb(a=%0:i64) -> i64 vars 3 {
+           entry:
+             %1 = add %0, 1 : i64
+             jump tail
+           tail:
+             %2 = add %1, %0 : i64
+             return %2
+           }")]
+      (match (& mb-fn)
+        [(Function _ params _ frame blocks _ _)
+          (let
+            [sc : opt.OptFwdScratch (opt.opt-fwd-scratch-empty frame -1)]
+            (opt.opt-fwd-ensure-csr! (&mut sc) params blocks)
+            (let
+              [lo : i64 (cast (array-ref sc.use-offsets 1) : i64)]
+              [loc : i64 (opt.opt-fwd-loc (& sc) lo)]
+              (test.assert-i64-eq
+                (shr loc 32)
+                1
+                "packed CSR use block id must decode to block 1")
+              (test.assert-i64-eq
+                (bit-and loc 4294967295)
+                0
+                "packed CSR use instr pos must decode to pos 0"))
+            (let
+              [lo2 : i64 (cast (array-ref sc.use-offsets 2) : i64)]
+              [loc2 : i64 (opt.opt-fwd-loc (& sc) lo2)]
+              (test.assert-i64-eq
+                (shr loc2 32)
+                1
+                "packed CSR return use block id must decode to block 1")
+              (test.assert-i64-eq
+                (bit-and loc2 4294967295)
+                1
+                "packed CSR return use instr pos must decode to pos 1")))]))))
+
+(test
+  c378-opt-fwd-loc-bit31-wide-and-linear-fallback
+  (let
+    [sc : opt.OptFwdScratch (opt.opt-fwd-scratch-empty 1 -1)]
+    ;; (a) pbits = 16 with bit 31 set (b = 32768 and b = 65535): no sign extension.
+    (set! sc.pbits 16)
+    (set! sc.use-locs (__tl_make-array i32 2))
+    (set! (array-ref sc.use-locs 0) (cast (bit-or (shl 32768 16) 7) : i32))
+    (set! (array-ref sc.use-locs 1) (cast (bit-or (shl 65535 16) 65535) : i32))
+    (let
+      [loc0 : i64 (opt.opt-fwd-loc (& sc) 0)]
+      [loc1 : i64 (opt.opt-fwd-loc (& sc) 1)]
+      (test.assert-i64-eq
+        (shr loc0 32)
+        32768
+        "pbits=16 bit-31 block must be 32768")
+      (test.assert-i64-eq
+        (bit-and loc0 4294967295)
+        7
+        "pbits=16 bit-31 pos must be 7")
+      (test.assert-i64-eq
+        (shr loc1 32)
+        65535
+        "pbits=16 max u32 block must be 65535")
+      (test.assert-i64-eq
+        (bit-and loc1 4294967295)
+        65535
+        "pbits=16 max u32 pos must be 65535"))
+    ;; (b) pbits = 17 (wide shift > 16), including bit 31 set.
+    (set! sc.pbits 17)
+    (set! (array-ref sc.use-locs 0) (cast (bit-or (shl 32767 17) 65536) : i32))
+    (set! (array-ref sc.use-locs 1) (cast (bit-or (shl 12345 17) 70000) : i32))
+    (let
+      [w0 : i64 (opt.opt-fwd-loc (& sc) 0)]
+      [w1 : i64 (opt.opt-fwd-loc (& sc) 1)]
+      (test.assert-i64-eq
+        (shr w0 32)
+        32767
+        "pbits=17 bit-31 block must be 32767")
+      (test.assert-i64-eq
+        (bit-and w0 4294967295)
+        65536
+        "pbits=17 bit-31 pos must be 65536")
+      (test.assert-i64-eq (shr w1 32) 12345 "pbits=17 block must be 12345")
+      (test.assert-i64-eq
+        (bit-and w1 4294967295)
+        70000
+        "pbits=17 pos must be 70000"))
+    ;; (c) pbits = 0 linear-index binary search with empty blocks before, between, after.
+    ;; Blocks: [empty, empty, len=2, empty, empty, len=3, empty] -> blk-start = [0,0,0,2,2,2,5,5].
+    (set! sc.pbits 0)
+    (set! sc.blk-start (__tl_make-array i32 8))
+    (set! (array-ref sc.blk-start 0) (cast 0 : i32))
+    (set! (array-ref sc.blk-start 1) (cast 0 : i32))
+    (set! (array-ref sc.blk-start 2) (cast 0 : i32))
+    (set! (array-ref sc.blk-start 3) (cast 2 : i32))
+    (set! (array-ref sc.blk-start 4) (cast 2 : i32))
+    (set! (array-ref sc.blk-start 5) (cast 2 : i32))
+    (set! (array-ref sc.blk-start 6) (cast 5 : i32))
+    (set! (array-ref sc.blk-start 7) (cast 5 : i32))
+    (set! sc.use-locs (__tl_make-array i32 5))
+    (for [i (iterator.range 0 5)]
+      (set! (array-ref sc.use-locs i) (cast i : i32)))
+    (let
+      [l0 : i64 (opt.opt-fwd-loc (& sc) 0)]
+      [l1 : i64 (opt.opt-fwd-loc (& sc) 1)]
+      [l2 : i64 (opt.opt-fwd-loc (& sc) 2)]
+      [l3 : i64 (opt.opt-fwd-loc (& sc) 3)]
+      [l4 : i64 (opt.opt-fwd-loc (& sc) 4)]
+      (test.assert-i64-eq
+        (shr l0 32)
+        2
+        "linear idx 0 must skip leading empty blocks to b=2")
+      (test.assert-i64-eq
+        (bit-and l0 4294967295)
+        0
+        "linear idx 0 pos must be 0")
+      (test.assert-i64-eq (shr l1 32) 2 "linear idx 1 must map to b=2")
+      (test.assert-i64-eq
+        (bit-and l1 4294967295)
+        1
+        "linear idx 1 pos must be 1")
+      (test.assert-i64-eq
+        (shr l2 32)
+        5
+        "linear idx 2 must skip middle empty blocks to b=5")
+      (test.assert-i64-eq
+        (bit-and l2 4294967295)
+        0
+        "linear idx 2 pos must be 0")
+      (test.assert-i64-eq (shr l3 32) 5 "linear idx 3 must map to b=5")
+      (test.assert-i64-eq
+        (bit-and l3 4294967295)
+        1
+        "linear idx 3 pos must be 1")
+      (test.assert-i64-eq
+        (shr l4 32)
+        5
+        "linear idx 4 must not land on trailing empty block")
+      (test.assert-i64-eq
+        (bit-and l4 4294967295)
+        2
+        "linear idx 4 pos must be 2"))
+    ;; (d) pbits = 0 with unsigned u32 linear index >= 2^31 (bit 31 set in blk-start and idx).
+    (set! sc.blk-start (__tl_make-array i32 5))
+    (set! (array-ref sc.blk-start 0) (cast 0 : i32))
+    (set! (array-ref sc.blk-start 1) (cast 0 : i32))
+    (set! (array-ref sc.blk-start 2) (cast 2147483648 : i32))
+    (set! (array-ref sc.blk-start 3) (cast 2147483648 : i32))
+    (set! (array-ref sc.blk-start 4) (cast 2147483651 : i32))
+    (set! sc.use-locs (__tl_make-array i32 1))
+    (set! (array-ref sc.use-locs 0) (cast 2147483650 : i32))
+    (let
+      [hi-loc : i64 (opt.opt-fwd-loc (& sc) 0)]
+      (test.assert-i64-eq
+        (shr hi-loc 32)
+        3
+        "linear u32 bit-31 idx must skip empty block 2 to b=3")
+      (test.assert-i64-eq
+        (bit-and hi-loc 4294967295)
+        2
+        "linear u32 bit-31 pos must be 2"))))
 
 (test
   c364-o2-scan-fusion-addrof-use-cache-and-gep-settle-parity
