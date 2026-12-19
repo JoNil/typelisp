@@ -2,7 +2,7 @@
 
 `scripts/verify-stdlib.sh` runs the fixtures listed in its
 `stdlib_test_manifest` table and type-checks the fixtures listed in
-`stdlib_check_manifest`. Runnable rows map a fixture path to the expected exit
+`scripts/stdlib-check-expectations.tsv`. Runnable rows map a fixture path to the expected exit
 code, stdout, stderr, and optional stdin. Use `-` for an empty stream,
 `literal:<text>` for exact inline text without a trailing newline,
 `printf:<escapes>` for printf-style escapes, `host-line:<text>` for one line
