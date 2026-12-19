@@ -2824,7 +2824,8 @@
       (match target
         [(Linux) (target_cfg.compiler-target-enable-linux-cfgs cfgs)]
         [(Windows) (target_cfg.compiler-target-enable-windows-cfgs cfgs)])]
-    [backtrace-id : i64 (ci.intern "compiler-backtrace")]
+    [backtrace-id : i64
+      (ci.intern-borrowed-explicit-arena "compiler-backtrace")]
     [public-cfgs : sym_i64_env.SymI64Env
       (cfg_core.compiler-cfg-remove-id target-cfgs backtrace-id)]
     (if debug?
@@ -5299,7 +5300,9 @@
       (and
         (be_state.compiler-backend-target-coff? target)
         (opt_level.opt-level-full? opt-level)))
-    (cfg_core.compiler-cfg-enabled? cfgs (ci.intern "closed-executable-image"))))
+    (cfg_core.compiler-cfg-enabled?
+      cfgs
+      (ci.intern-borrowed-explicit-arena "closed-executable-image"))))
 
 (define (compiler-driver-state-emit-file-buffer-with-target-roots-level-mode-and-cfg
   [state : (&mut CompilerDriverState)]
@@ -5509,6 +5512,10 @@
           (&mut (array-ref scope.state.intern-state 0)))
         (unsafe
           (begin
+            ;; unsafe: retires a job-owned slot into the persistent arena-0
+            ;; free list; its persistent arena is destroyed just below
+            (ci.intern-compat-state-retire!
+              (&mut (array-ref scope.state.intern-state 0)))
             (arena.tl_arena_destroy
               (compiler_ast_types.ast-node-pool-context-base-arena retired))
             (arena.tl_arena_destroy intern-arena)
@@ -5909,6 +5916,9 @@
           retired-pools)
         (ci.intern-compat-state-release-structural-generations! (&mut interns))
         (unsafe
+          ;; unsafe: retires a job-owned slot into the persistent arena-0
+          ;; free list; its persistent arena is destroyed just below
+          (ci.intern-compat-state-retire! (&mut interns))
           (arena.tl_arena_destroy intern-arena))
         result))))
 

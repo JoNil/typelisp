@@ -2540,7 +2540,7 @@
       (with-scratch
         (let
           [name : String (str_cat.str-cat "cache.floor." "transient")]
-          [interned : i64 (ci.intern name)]
+          [interned : i64 (ci.intern-borrowed-explicit-arena (& name))]
           (load.compiler-load-session-note-persistent!)
           interned))]
     (load.compiler-load-session-reset-interns!)

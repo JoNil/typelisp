@@ -340,7 +340,7 @@
       (with-scratch
         (let
           [name : String (ci.intern-substring "persist/entry" 0 13)]
-          (ci.intern name)))]
+          (ci.intern-borrowed-explicit-arena (& name))))]
     [again : i64 (ci.intern "persist/entry")]
     [ok : bool
       (and
@@ -2507,6 +2507,76 @@
             (set! ok false)))))
     ok))
 
+(define (intern-compat-state-slot-recycle-tests-ok?) : bool
+  (tl_arena_poison_enable)
+  (let
+    [first : ci.InternCompatState (ci.intern-compat-state-new)]
+    [first-slot : i64 first.core-slot]
+    [first-address : u64 first.core-address]
+    [first-table : i64 (ci.intern-compat-state-table-id first)]
+    [first-id : i64
+      (ci.intern-compat-state-intern (&mut first) "recycle/retired")]
+    [_pair : i64
+      (ci.intern-compat-state-composite-pair-id (&mut first) first-id 7)]
+    [first-session : ci.InternSourceNameSession
+      (ci.intern-source-name-session-from-state (& first))]
+    [first-arena : i64 (ci.intern-compat-state-persistent-arena (& first))]
+    [slot-count-before : i64 ci.intern-core-slot-count]
+    (ci.intern-compat-state-release-structural-generations! (&mut first))
+    (ci.intern-compat-state-retire! (&mut first))
+    (let
+      [retired-table-id-cell : i64
+        (array-ref
+          (array-ref (array-ref ci.intern-core-slots first-slot) 0).table-id-cell
+          0)]
+      [retired-owner : i64
+        (array-ref
+          (array-ref (array-ref ci.intern-core-slots first-slot) 0).structural-table-cell
+          0).owner]
+      (unsafe
+        (ci.tl_arena_destroy first-arena))
+      (let
+        [second : ci.InternCompatState (ci.intern-compat-state-new)]
+        [second-slot : i64 second.core-slot]
+        [second-address : u64 second.core-address]
+        [second-table : i64 (ci.intern-compat-state-table-id second)]
+        [second-id : i64
+          (ci.intern-compat-state-intern (&mut second) "recycle/fresh")]
+        [recycled-table-id-cell : i64
+          (array-ref
+            (array-ref (array-ref ci.intern-core-slots first-slot) 0).table-id-cell
+            0)]
+        [retired-session-wrong-owner? : bool
+          (match (ci.intern-source-name-session-resolve
+            (& first-session)
+            (ci.intern-source-name-session-identity (& first-session) first-id)
+            "recycle/retired")
+            [(WrongOwner) true]
+            [_ false])]
+        [second-arena : i64
+          (ci.intern-compat-state-persistent-arena (& second))]
+        [ok : bool
+          (and
+            (= second-slot first-slot)
+            (= second-address first-address)
+            (= ci.intern-core-slot-count slot-count-before)
+            (= retired-table-id-cell 0)
+            (= retired-owner 0)
+            (!= second-table first-table)
+            (= recycled-table-id-cell second-table)
+            retired-session-wrong-owner?
+            (string.eq
+              (ci.intern-compat-state-str second second-id)
+              "recycle/fresh")
+            (=
+              (ci.intern-compat-state-intern (&mut second) "recycle/fresh")
+              second-id))]
+        (ci.intern-compat-state-release-structural-generations! (&mut second))
+        (ci.intern-compat-state-retire! (&mut second))
+        (unsafe
+          (ci.tl_arena_destroy second-arena))
+        ok))))
+
 (define (intern-qualified-metadata-tests-ok?) : bool
   (ci.intern-reset!)
   (let
@@ -2580,6 +2650,7 @@
         (intern-persistent-floor-growth-tests-ok?)
         (intern-capture-active-generation-isolation-tests-ok?)
         (intern-capture-active-session-scratch-stale-tests-ok?)
-        (intern-persistent-floor-map-reuse-tests-ok?))]
+        (intern-persistent-floor-map-reuse-tests-ok?)
+        (intern-compat-state-slot-recycle-tests-ok?))]
     (ci.intern-reset!)
     ok))

@@ -204,8 +204,13 @@
 
 (define (compiler-cfg-builtin? [name-id : i64]) : bool
   (or
-    (= name-id (ci.intern (compiler-cfg-reborrow-bound-name)))
-    (= name-id (ci.intern (compiler-cfg-float-mul-add-intrinsic-name)))))
+    (=
+      name-id
+      (ci.intern-borrowed-explicit-arena (compiler-cfg-reborrow-bound-name)))
+    (=
+      name-id
+      (ci.intern-borrowed-explicit-arena
+        (compiler-cfg-float-mul-add-intrinsic-name)))))
 
 (define (compiler-cfg-enabled?
   [dispatch : sym_i64_env.SymI64Env]
