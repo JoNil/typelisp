@@ -1,0 +1,2 @@
+path	required	advisory	reason
+src/linker_elf_static_build_id.tl	stage2-inline-typelisp-tests	-	Build-id inline tests are owned by the inline test gate rather than a duplicate standalone run in the static ELF link oracle.

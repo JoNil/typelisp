@@ -96,7 +96,6 @@ verify_note() {
 if ! command -v llvm-readelf >/dev/null 2>&1; then
     echo 'LLVM note reader unavailable; GNU and independent SHA-256 oracles still run.'
 fi
-"$TL" test src/linker_elf_static_build_id.tl --stdlib-root src --stdlib-root stdlib
 mkdir "$RUN/id-fixtures"
 "$RUN/driver" --build-id-fixtures "$RUN/id-fixtures"
 printf 'ABC' > "$RUN/fixture.manifest"
