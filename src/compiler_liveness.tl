@@ -2022,9 +2022,8 @@
     [label : i64
       (match ir-block
         [(Block blk-label _) blk-label])]
-    [copied-blocks : ir.CompilerIrBlockSeq (compiler-live-block-seq-copy seq)]
     [instrs : ir.CompilerIrInstrSeq
-      (match (ir.compiler-ir-block-seq-take! (&mut copied-blocks) 0)
+      (match (ir.compiler-ir-block-seq-ref seq 0)
         [(Block _ blk-instrs) blk-instrs])]
     [use-def : CompilerLiveUseDef
       (compiler-live-block-use-def-seq-with-scratch
@@ -2477,8 +2476,6 @@
                           (__tl_make-array CompilerLiveBlock count)]
                         [starts : (__tl_dyn-array CompilerLiveTransferStarts)
                           (__tl_make-array CompilerLiveTransferStarts count)]
-                        [copied-blocks : ir.CompilerIrBlockSeq
-                          (compiler-live-block-seq-copy seq)]
                         (for [i (iterator.range 0 count)]
                           (if (array-ref block-has-phi i)
                             (let
@@ -2491,9 +2488,7 @@
                                   word-count
                                   word-count)]
                               [ir-instrs : ir.CompilerIrInstrSeq
-                                (match (ir.compiler-ir-block-seq-take!
-                                  (&mut copied-blocks)
-                                  i)
+                                (match (ir.compiler-ir-block-seq-ref seq i)
                                   [(Block _ instrs) instrs])]
                               [use-def : CompilerLiveUseDef
                                 (compiler-live-block-use-def-seq-with-scratch
@@ -2538,9 +2533,7 @@
                                   (compiler-live-set-empty)
                                   (compiler-live-clone-label-set
                                     (& (array-ref base-blocks i).successors))
-                                  (match (ir.compiler-ir-block-seq-take!
-                                    (&mut copied-blocks)
-                                    i)
+                                  (match (ir.compiler-ir-block-seq-ref seq i)
                                     [(Block _ ir-instrs) ir-instrs])
                                   word-count
                                   true
@@ -2701,19 +2694,6 @@
 
 ;; Dense-array path for liveness analysis.
 ;; Avoids linked-list allocation overhead in the hot self-compile path.
-(define (compiler-live-block-seq-copy [seq : (& seq ir.CompilerIrBlockSeq)]) : ir.CompilerIrBlockSeq
-  (let
-    [count : i64 (ir.compiler-ir-block-seq-count seq)]
-    [builder : ir.CompilerIrBlockBuilder
-      (ir.compiler-ir-block-builder-with-capacity count)]
-    (when
-      (> count 0)
-      (ir.compiler-ir-block-builder-append-slice!
-        (&mut builder)
-        (slice-view seq.slots 0 count)))
-    (match (ir.compiler-ir-block-builder-to-list builder)
-      [(Array copy) copy])))
-
 (define (compiler-live-ir-block-list-to-seq
   [blocks : (& ir.CompilerIrBlockList)]) : ir.CompilerIrBlockSeq
   (match (owned_view.compiler-owned-reference-shared-view blocks)
@@ -2732,12 +2712,9 @@
     [word-count : i64 (compiler-live-var-word-count vars)]
     [uses : (__tl_dyn-array i64) (__tl_make-array i64 word-count)]
     [defs : (__tl_dyn-array i64) (__tl_make-array i64 word-count)]
-    [copied-blocks : ir.CompilerIrBlockSeq
-      (compiler-live-block-seq-copy blocks)]
     (for [i (iterator.range 0 count)]
       (let
-        [block : ir.CompilerIrBlock
-          (ir.compiler-ir-block-seq-take! (&mut copied-blocks) i)]
+        [block (ir.compiler-ir-block-seq-ref blocks i)]
         [transfer : CompilerLiveTransferStarts
           (CompilerLiveTransferStarts word-count word-count)]
         [successors : CompilerLiveLabelSet

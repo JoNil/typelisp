@@ -7500,36 +7500,33 @@
   (match block
     [(Block label instrs)
       (let
-        [builder : ir.CompilerIrInstrBuilder
+        [out : ir.CompilerIrInstrBuilder
           (ir.compiler-ir-instr-builder-with-capacity instrs.len)]
-        (ir.compiler-ir-instr-builder-append-seq-range!
-          (&mut builder)
-          (& instrs)
-          0
-          instrs.len)
-        (let
-          [out : ir.CompilerIrInstrSeq
-            (ir.compiler-ir-instr-builder-to-seq builder)]
-          (for [i (iterator.range 0 out.len)]
-            (let
-              [instr (ir.compiler-ir-instr-seq-take! (&mut out) i)]
-              (ir.compiler-ir-instr-seq-set!
-                (&mut out)
-                i
-                (match (& instr)
-                  [(Word dst (Var src) index ty)
-                    (if (> (array-ref words src) 0)
-                      (Mov
-                        dst
-                        (Var
-                          (if (= index 0)
-                            src
-                            (array-ref words src)))
-                        ty)
-                      instr)]
-                  [_ instr]))))
-          (Block label out)))]))
+        (for [i (iterator.range 0 instrs.len)]
+          (let
+            [instr (ir.compiler-ir-instr-seq-ref (& instrs) i)]
+            (ir.compiler-ir-instr-builder-push!
+              (&mut out)
+              (match (& instr)
+                [(Word dst (Var src) index ty)
+                  (if (> (array-ref words src) 0)
+                    (Mov
+                      dst
+                      (Var
+                        (if (= index 0)
+                          src
+                          (array-ref words src)))
+                      ty)
+                    instr)]
+                [_ instr]))))
+        (Block label (ir.compiler-ir-instr-builder-to-seq out)))]))
 
+;; Split each register-passed GP-pair parameter marked 1 in `words` whose only
+;; references are scalar word projections into two U64 parameters, so each word
+;; is pinned, register-homed or spilled by the scalar allocator. The input's
+;; parameter and block storage can be shared with the caller (backend emission
+;; retries reuse the function), so the rewrite produces fresh sequences and
+;; restores each parameter slot it takes.
 (define (compiler-reg-project-entry-words
   [func : ir.CompilerIrFunction]
   [words : (__tl_dyn-array i64)]) : ir.CompilerIrFunction
@@ -7543,50 +7540,49 @@
             [(Param _ _ var)
               (when (= (array-ref words var) 2) (set! must-split? true))]))
         (unless must-split? (return func))
-        (let
-          [next-var : i64 vars]
-          [new-params : ir.CompilerIrParamBuilder
-            (ir.compiler-ir-param-builder-with-capacity params.len)]
-          (for [i (iterator.range 0 params.len)]
-            (match (ir.compiler-ir-param-seq-borrow params i)
-              [(Param param-name ty var)
-                (if (= (array-ref words var) 2)
-                  (begin
-                    (ir.compiler-ir-param-builder-push!
-                      (&mut new-params)
-                      (Param (string.copy param-name) (U64) var))
-                    (ir.compiler-ir-param-builder-push!
-                      (&mut new-params)
-                      (Param "$word1" (U64) next-var))
-                    (set! (array-ref words var) next-var)
-                    (+= next-var 1))
-                  (begin
-                    (set! (array-ref words var) 0)
-                    (ir.compiler-ir-param-builder-push!
-                      (&mut new-params)
-                      (Param (string.copy param-name) ty var))))]))
-          (when (= next-var vars) (return func))
-          (let
-            [copied-blocks : ir.CompilerIrBlockSeq
-              (live.compiler-live-block-seq-copy seq)]
-            [out : ir.CompilerIrBlockBuilder
-              (ir.compiler-ir-block-builder-with-capacity seq.len)]
-            (for [b (iterator.range 0 seq.len)]
-              (ir.compiler-ir-block-builder-push!
-                (&mut out)
-                (compiler-reg-entry-word-block
-                  (& words)
-                  (ir.compiler-ir-block-seq-take! (&mut copied-blocks) b))))
-            (match func
-              [(Function name _ ret _ _ abi cold?)
-                (Function
-                  name
-                  (ir.compiler-ir-param-builder-to-seq new-params)
-                  ret
-                  next-var
-                  (ir.compiler-ir-block-builder-to-list out)
-                  abi
-                  cold?)]))))]
+        (match func
+          [(Function name params ret vars (Array seq) abi cold?)
+            (let
+              [next-var : i64 vars]
+              [new-params : ir.CompilerIrParamBuilder
+                (ir.compiler-ir-param-builder-with-capacity params.len)]
+              [out : ir.CompilerIrBlockBuilder
+                (ir.compiler-ir-block-builder-with-capacity seq.len)]
+              (for [i (iterator.range 0 params.len)]
+                (match (replace!
+                  (array-ref params.slots i)
+                  (ir.CompilerIrParam.Param "" (ast.AstType.I64) 0))
+                  [(Param param-name ty var)
+                    (if (= (array-ref words var) 2)
+                      (begin
+                        (ir.compiler-ir-param-builder-push!
+                          (&mut new-params)
+                          (Param (string.copy param-name) (U64) var))
+                        (ir.compiler-ir-param-builder-push!
+                          (&mut new-params)
+                          (Param "$word1" (U64) next-var))
+                        (set! (array-ref words var) next-var)
+                        (+= next-var 1))
+                      (begin
+                        (set! (array-ref words var) 0)
+                        (ir.compiler-ir-param-builder-push!
+                          (&mut new-params)
+                          (Param (string.copy param-name) ty var))))
+                    (set! (array-ref params.slots i) (Param param-name ty var))]))
+              (for [b (iterator.range 0 seq.len)]
+                (ir.compiler-ir-block-builder-push!
+                  (&mut out)
+                  (compiler-reg-entry-word-block
+                    (& words)
+                    (ir.compiler-ir-block-seq-ref seq b))))
+              (Function
+                name
+                (ir.compiler-ir-param-builder-to-seq new-params)
+                ret
+                next-var
+                (ir.compiler-ir-block-builder-to-list out)
+                abi
+                cold?))]))]
     [_ func]))
 
 (define (compiler-reg-param-assign-plan
@@ -40322,24 +40318,16 @@
   [rw : (&mut ir.CompilerIrInstrRewrite)]) : ir.CompilerIrInstrSeq
   (let
     [count : i64 instrs.len]
-    [builder : ir.CompilerIrInstrBuilder
-      (ir.compiler-ir-instr-builder-with-capacity count)]
-    (ir.compiler-ir-instr-builder-append-seq-range!
-      (&mut builder)
-      instrs
-      0
-      count)
-    (let
-      [out : ir.CompilerIrInstrSeq
-        (ir.compiler-ir-instr-builder-to-seq builder)]
-      (for [index (iterator.range 0 count)]
-        (let
-          [instr (ir.compiler-ir-instr-seq-take! (&mut out) index)]
-          (ir.compiler-ir-instr-seq-set!
-            (&mut out)
-            index
-            (compiler-reg-remap-instr remap instr rw))))
-      out)))
+    [out : (__tl_dyn-array ir.CompilerIrInstr)
+      (__tl_make-array ir.CompilerIrInstr count)]
+    (for [index (iterator.range 0 count)]
+      (set!
+        (array-ref out index)
+        (compiler-reg-remap-instr
+          remap
+          (ir.compiler-ir-instr-seq-ref instrs index)
+          rw)))
+    (ir.CompilerIrInstrSeq out count)))
 
 (define (compiler-reg-remap-blocks
   [remap : (& (__tl_dyn-array i64))]
