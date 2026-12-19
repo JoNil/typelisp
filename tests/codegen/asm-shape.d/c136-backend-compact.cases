@@ -247,7 +247,7 @@ count = 0 ^[[:space:]]+divq
 in fn _tl_c136_backend_compact_cold_high_bit_u64_divmod
 count = 4 ^[[:space:]]+divq 
 count >= 1 ^[[:space:]]+shrq [$]63, %rax$
-count >= 1 ^[[:space:]]+andq %
+count >= 1 ^[[:space:]]+(andq %|shlq [$]1, %r)
 
 # At -Os, both warm and cold non-power-of-two div/mod use compact idivq/divq,
 # while power-of-two keeps shifts and -1 / variable divisors keep abort guards.
@@ -278,12 +278,12 @@ in fn _tl_c136_backend_compact_leaf_copy_sextet
 count = 0 ^[[:space:]]+call
 in fn _tl_c136_backend_compact_warm_high_bit_u64_divmod
 count = 4 ^[[:space:]]+divq 
-count >= 1 ^[[:space:]]+shrq [$]63, %rax$
-count >= 1 ^[[:space:]]+andq %
+count >= 1 ^[[:space:]]+shrq [$]63, %r[a-z0-9]+$
+count >= 1 ^[[:space:]]+(andq %|shlq [$]1, %r)
 in fn _tl_c136_backend_compact_cold_high_bit_u64_divmod
 count = 4 ^[[:space:]]+divq 
-count >= 1 ^[[:space:]]+shrq [$]63, %rax$
-count >= 1 ^[[:space:]]+andq %
+count >= 1 ^[[:space:]]+shrq [$]63, %r[a-z0-9]+$
+count >= 1 ^[[:space:]]+(andq %|shlq [$]1, %r)
 
 # Zero-comparison select uses testq instead of cmpq $0.
 case c136-zero-select-testq

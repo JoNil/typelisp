@@ -13962,112 +13962,9 @@
           (text_buf_borrowed.copy-byte-range-into data from (- n from) dst pos)
           (string-from-bytes (ptr-cast dst : (Ptr u8)) total))))))
 
-;; HOT-LOOP ALIGNMENT. On a group's final text -- after the layout plan, the
-;; tail merge, the branch compaction and COLD-1 have fixed the order of every
-;; line -- a LOOP TOP is a local label some later `jmp`/`j<cc>` of the same
-;; text branches back to. The first label of a loop top's label run gets
-;; `.p2align 4,,10` in front of it (GNU `as` and LLVM alike, ELF and COFF: pad
-;; to 16 when that costs at most 10 bytes), so the loop's first fetch block
-;; starts on a 16-byte boundary.
-;;
-;; A branch back to a block that ends in `ret` is a loop exit laid out above
-;; the loop and is not a top.
-;;
-;; Only a top whose padding can never execute is aligned: the line before its
-;; label run (blank lines aside) must be a `jmp` or a `ret`. A rotated loop is
-;; entered by the preheader's forward jump and the block above its top ends in
-;; an unconditional transfer, so this is the common case; a top reached by
-;; fall-through keeps its place, which keeps the executed instruction count
-;; unchanged. Anything else in between -- a directive, a comment -- refuses.
-;; The result is allocated in `home`, like the Win64 unwind lowering's.
-(define (compiler-backend-align-prev-line [flags : (MutPtr i64)] [line : i64]) : i64
-  (let
-    [p : i64 (- line 1)]
-    (while (and
-      (>= p 0)
-      (has-bits?
-        (unsafe
-          (ptr-read (ptr-offset flags p)))
-        compiler-backend-layout-flag-blank))
-      (-= p 1))
-    p))
-
-;; Whether the block that starts at label line `line` ends in `ret`: such a
-;; block has no successor, so a branch back to it is a loop EXIT laid out above
-;; the loop, not a back edge.
-(define (compiler-backend-align-block-returns?
-  [flags : (MutPtr i64)]
-  [line : i64]
-  [lines : i64]) : bool
-  (let
-    [branch-bits : i64
-      (bit-or compiler-backend-layout-flag-jmp compiler-backend-layout-flag-jcc)]
-    [q : i64 (+ line 1)]
-    [done : bool false]
-    [returns : bool false]
-    (while (and (not done) (< q lines))
-      (cond
-        [(has-bits?
-          (compiler-backend-align-flags-at flags q)
-          compiler-backend-layout-flag-ret)
-          (set! returns true)
-          (set! done true)]
-        [(has-bits?
-            (unsafe
-              (ptr-read (ptr-offset flags q)))
-            branch-bits)
-          (set! done true)]
-        [else (+= q 1)]))
-    returns))
-
 (define (compiler-backend-align-flags-at [flags : (MutPtr i64)] [line : i64]) : i64
   (unsafe
     (ptr-read (ptr-offset flags line))))
-
-;; Whether branch line `line` is the closing `jmp` of a COLD-EDGE block (see
-;; `compiler-backend-branch-cold-edge-side`): its target is in no loop, so the
-;; jump back to it is a loop exit, not a back edge -- the block now sits at the
-;; end of the function, below every loop.
-(define (compiler-backend-align-cold-edge-jump?
-  [data : (Ptr u8)]
-  [starts : (MutPtr i64)]
-  [flags : (MutPtr i64)]
-  [line : i64]) : bool
-  (let
-    [stop : i64 (- line compiler-backend-cold-stub-scan-limit)]
-    [p : i64 (- line 1)]
-    (if (not
-      (has-bits?
-        (compiler-backend-align-flags-at flags line)
-        compiler-backend-layout-flag-jmp))
-      false
-      (begin
-        (while (and
-          (>= p 0)
-          (> p stop)
-          (not
-            (has-bits?
-              (compiler-backend-align-flags-at flags p)
-              (bit-or
-                compiler-backend-layout-flag-label
-                (bit-or
-                  compiler-backend-layout-flag-jmp
-                  compiler-backend-layout-flag-jcc)))))
-          (-= p 1))
-        (and
-          (>= p 0)
-          (> p stop)
-          (has-bits?
-            (compiler-backend-align-flags-at flags p)
-            compiler-backend-layout-flag-label)
-          (compiler-backend-cold-edge-label?
-            data
-            (unsafe
-              (ptr-read (ptr-offset starts p)))
-            (-
-              (unsafe
-                (ptr-read (ptr-offset starts (+ p 1))))
-              1)))))))
 
 (defstruct LayoutLineOffsets
   (starts (__tl_dyn-array i64))
@@ -14098,188 +13995,6 @@
           (unsafe
             (__tl_array-data starts)))))
     (LayoutLineOffsets starts lines)))
-
-(define (compiler-backend-loop-align-text [text : String] [home : arena.Arena]) : String
-  (let
-    [data : (Ptr u8)
-      (unsafe
-        (string-data (& text)))]
-    [n : i64 (string.string-length (& text))]
-    [offsets
-      (layout-line-offsets data n (and (> n 0) (= (asm-byte data (- n 1)) 10)))]
-    [lines : i64 offsets.lines]
-    [starts : (__tl_dyn-array i64) offsets.starts]
-    [flags : (__tl_dyn-array i64) (__tl_make-array i64 lines)]
-    [labels : (__tl_dyn-array i64) (__tl_make-array i64 lines)]
-    [flow : (__tl_dyn-array i64) (__tl_make-array i64 lines)]
-    [counts : (__tl_dyn-array i64) (__tl_make-array i64 3)]
-    [starts-raw : (MutPtr i64)
-      (unsafe
-        (__tl_array-data starts))]
-    [flags-raw : (MutPtr i64)
-      (unsafe
-        (__tl_array-data flags))]
-    [labels-raw : (MutPtr i64)
-      (unsafe
-        (__tl_array-data labels))]
-    [flow-raw : (MutPtr i64)
-      (unsafe
-        (__tl_array-data flow))]
-    [_classify : unit
-      (when
-        (> lines 0)
-        (compiler-backend-layout-classify-lines!
-          data
-          lines
-          starts-raw
-          flags-raw)
-        (compiler-backend-layout-list-lines!
-          lines
-          flags-raw
-          labels-raw
-          flow-raw
-          (&mut counts)))]
-    [label-count : i64 (array-ref counts 0)]
-    [flow-count : i64 (array-ref counts 1)]
-    [branch-bits : i64
-      (bit-or compiler-backend-layout-flag-jmp compiler-backend-layout-flag-jcc)]
-    ;; 1 on a label ordinal some later branch targets.
-    [top : (__tl_dyn-array i64)
-      (__tl_make-array
-        i64
-        (if (and (> label-count 0) (> flow-count 0))
-          label-count
-          0))]
-    ;; The first line of each label run that gets the directive, ascending.
-    [sites : (__tl_dyn-array i64) (__tl_make-array i64 0)]
-    [site-count : i64 0]
-    (when
-      (and (> label-count 0) (> flow-count 0))
-      (let
-        [table-cap : i64 (compiler-backend-layout-table-capacity label-count)]
-        [table : (__tl_dyn-array i64) (__tl_make-array i64 (* 2 table-cap))]
-        [table-raw : (MutPtr i64)
-          (unsafe
-            (__tl_array-data table))]
-        [has-top? : bool false]
-        (compiler-backend-layout-build-table!
-          data
-          starts-raw
-          labels-raw
-          label-count
-          table-raw
-          table-cap)
-        (for [k (iterator.range 0 flow-count)]
-          (let
-            [i : i64 (layout-at flow-raw k)]
-            [line-flags : i64 (compiler-backend-align-flags-at flags-raw i)]
-            (when
-              (has-bits? line-flags branch-bits)
-              (let
-                [ops : i64
-                  (+
-                    (layout-at starts-raw i)
-                    (shr line-flags compiler-backend-layout-flag-ops-shift))]
-                [ope : i64 (- (layout-at starts-raw (+ i 1)) 1)]
-                (when
-                  (compiler-backend-layout-local-label? data ops ope)
-                  (let
-                    [t : i64
-                      (compiler-backend-layout-table-lookup
-                        data
-                        starts-raw
-                        table-raw
-                        table-cap
-                        ops
-                        ope)]
-                    (when
-                      (and
-                        (>= t 0)
-                        (< t i)
-                        (not
-                          (compiler-backend-align-cold-edge-jump?
-                            data
-                            starts-raw
-                            flags-raw
-                            i)))
-                      (set!
-                        (array-ref
-                          top
-                          (shr
-                            (compiler-backend-align-flags-at flags-raw t)
-                            compiler-backend-layout-flag-ops-shift))
-                        1)
-                      (set! has-top? true))))))))
-        (when
-          has-top?
-          (set! sites (__tl_make-array i64 label-count))
-          (for [k (iterator.range 0 label-count)]
-            (when
-              (= (array-ref top k) 1)
-              (let
-                [l : i64 (layout-at labels-raw k)]
-                (when
-                  (not
-                    (compiler-backend-align-block-returns? flags-raw l lines))
-                  (let
-                    [run : i64 l]
-                    (while (and
-                      (> run 0)
-                      (has-bits?
-                        (compiler-backend-align-flags-at flags-raw (- run 1))
-                        compiler-backend-layout-flag-label))
-                      (-= run 1))
-                    (let
-                      [p : i64 (compiler-backend-align-prev-line flags-raw run)]
-                      (when
-                        (and
-                          (>= p 0)
-                          (has-bits?
-                            (compiler-backend-align-flags-at flags-raw p)
-                            (bit-or
-                              compiler-backend-layout-flag-jmp
-                              compiler-backend-layout-flag-ret))
-                          (or
-                            (= site-count 0)
-                            (!= (array-ref sites (- site-count 1)) run)))
-                        (set! (array-ref sites site-count) run)
-                        (+= site-count 1)))))))))))
-    (unsafe
-      (in-arena
-        (arena.from-raw-handle (arena.raw-handle home))
-        (let
-          [directive : String "    .p2align 4,,10\n"]
-          [width : i64 (string.string-length (& directive))]
-          [total : i64 (+ n (* site-count width))]
-          [out : (__tl_dyn-array u8)
-            (__tl_make-array
-              u8
-              (if (< total 1)
-                1
-                total))]
-          [dst : (MutPtr u8) (__tl_array-data out)]
-          [from : i64 0]
-          [pos : i64 0]
-          (for [k (iterator.range 0 site-count)]
-            (let
-              [at : i64 (ptr-read (ptr-offset starts-raw (array-ref sites k)))]
-              (text_buf_borrowed.copy-byte-range-into
-                data
-                from
-                (- at from)
-                dst
-                pos)
-              (+= pos (- at from))
-              (text_buf_borrowed.copy-byte-range-into
-                (string-data (& directive))
-                0
-                width
-                dst
-                pos)
-              (+= pos width)
-              (set! from at)))
-          (text_buf_borrowed.copy-byte-range-into data from (- n from) dst pos)
-          (string-from-bytes (ptr-cast dst : (Ptr u8)) total))))))
 
 ;; ---------------------------------------------------------------------------
 ;; RMW-2/RMW-3: fold an adjacent load / ALU / store of ONE memory location into
@@ -23726,12 +23441,7 @@
   [target : be_state.CompilerBackendTarget]
   [sink-address : i64]
   [metadata : be_state.CompilerBackendArgEntries]
-  [home : arena.Arena]
-  [range-count : i64]
-  [range-chunk-starts : (& (__tl_dyn-array i64))]
-  [range-chunk-ends : (& (__tl_dyn-array i64))]
-  [range-starts : (&mut (__tl_dyn-array i64))]
-  [range-ends : (&mut (__tl_dyn-array i64))]) : text_buf.TextBuf
+  [home : arena.Arena]) : text_buf.TextBuf
   (let
     [chunks : text_buf.TextBufChunkList final.chunks]
     [chunk-count : i64 (text_buf.chunk-count (& chunks) 0)]
@@ -23771,13 +23481,9 @@
           [view : (& events (Slice CompilerBackendArgEntryEvent))
             (arg_entry_events.view (& events))]
           [start : i64 0]
-          [r : i64 0]
           (for [i (iterator.range 0 chunk-count)]
             (let
               [end : i64 (array-ref event-ends i)]
-              (when
-                (and (< r range-count) (= i (array-ref range-chunk-starts r)))
-                (set! (array-ref range-starts r) (text_buf.length (& out))))
               (set!
                 out
                 (compiler-backend-arg-entry-splice
@@ -23790,12 +23496,6 @@
                   (& best)
                   (& defined)
                   (slice-view view start (- end start))))
-              (when
-                (and
-                  (< r range-count)
-                  (= (+ i 1) (array-ref range-chunk-ends r)))
-                (set! (array-ref range-ends r) (text_buf.length (& out)))
-                (+= r 1))
               (set! start end)))
           out)))))
 

@@ -541,6 +541,7 @@
   (let
     [regs : svec.Vec (util.split-words-blank "r12 r13 r14 r15 rbx rbp")]
     [saved : i64 0]
+    [epilogues : i64 -1]
     [err : String ""]
     [k : i64 0]
     (while (and (= (string.string-length (& err)) 0) (< k 6))
@@ -550,9 +551,15 @@
         [pop-pat : String (str_cat.str-cat "popq %" (string.copy (& r)))]
         [pushes : i64 (count-lines-fixed lines (& push-pat))]
         [pops : i64 (count-lines-fixed lines (& pop-pat))]
-        (if (or (!= pushes pops) (> pushes 1))
-          (set! err (str_cat.str-cat "unbalanced-" r))
-          (+= saved pushes)))
+        (cond
+          [(> pushes 1) (set! err (str_cat.str-cat "unbalanced-" r))]
+          [(= pushes 0)
+            (when (!= pops 0) (set! err (str_cat.str-cat "unbalanced-" r)))]
+          [(or (< pops 1) (and (>= epilogues 0) (!= pops epilogues)))
+            (set! err (str_cat.str-cat "unbalanced-" r))]
+          [else
+            (when (< epilogues 0) (set! epilogues pops))
+            (+= saved pushes)]))
       (+= k 1))
     (if (> (string.string-length (& err)) 0)
       err

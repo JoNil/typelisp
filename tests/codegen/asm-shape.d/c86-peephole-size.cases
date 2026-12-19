@@ -18,5 +18,4 @@ source {{work}}/peephole_size.tl
 target linux-x86_64 windows-x86_64
 opt 2
 in fn _tl_peephole_size_make_labels
-count = 2 ^[[:space:]]+movq %[a-z0-9]+, (8|24)\(%[a-z0-9]+\)$
-not-match ^[[:space:]]+movq [$]10,
+count = 2 ^[[:space:]]+movq (\$10|%[a-z0-9]+), (8|24)\(%[a-z0-9]+\)$

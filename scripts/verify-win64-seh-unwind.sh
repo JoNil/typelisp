@@ -101,7 +101,7 @@ echo "win64 SEH savereg oracle rows match"
     --no-prebuilt-stdlib \
     --cfg closed-executable-image \
     -o "$WORK/cold-outline.s"
-grep -q '^    call _tl_outline_' "$WORK/cold-outline.s" \
+grep -q '^    call \.Lmir_helper_' "$WORK/cold-outline.s" \
     || fail "closed Win64 executable did not outline cold instructions"
 "$COMPILER" assemble "$WORK/cold-outline.s" -o "$WORK/cold-outline.obj" --target windows-x86_64
 llvm-readobj --unwind "$WORK/cold-outline.obj" > "$WORK/cold-outline.unwind"

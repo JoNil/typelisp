@@ -1776,7 +1776,14 @@
               (>= callee 0)
               (>=
                 (array-ref counts (+ (* callee 30) (array-ref best callee)))
-                2))
+                2)
+              ;; Outside .pdata, Win64 platform nonvolatiles (rsi=6, rdi=7)
+              ;; must stay intact. Never substitute a different pair.
+              (or
+                (not view.coff)
+                (let
+                  [dst : i64 (arg-entry-destination (array-ref best callee))]
+                  (and (!= dst 6) (!= dst 7)))))
             (set! (array-ref defined callee) true)
             (set! (array-ref units.slots f).entry (arg-entry-symbol callee))
             (set!
@@ -1799,3 +1806,64 @@
       (set! (deref ptr).fn-block-starts view.blocks)
       (set! (deref ptr).fn-syms view.syms)
       (set! (deref ptr).fn-units units))))
+
+(define (coff-arg-entry-excluded? [sym : (& str)]) : bool
+  (let
+    [n : i64 (string.string-length sym)]
+    (or
+      (string.is-string-prefix-at sym "tl_" 0)
+      (string.is-string-prefix-at sym "__tl_" 0)
+      (string.is-string-prefix-at sym "_tl_start" 0)
+      (string.is-string-prefix-at sym "_tl_stdlib_crypto_" 0)
+      (string.is-string-prefix-at sym "_tl_stdlib_runtime_" 0)
+      (string.is-string-prefix-at sym "_tl_crypto_" 0)
+      (and (>= n 10) (string.is-string-prefix-at sym "__ipa_pack" (- n 10))))))
+
+;; Closed-image Win64 MIR arg-entry pass (runs after `fold-identical-functions!`
+;; so folded aliases remain interchangeable and never receive an entry stub).
+(define (take-coff-arg-entries!
+  [sink-address : i64]
+  [export-hashes : (& (__tl_dyn-array i64))]) : unit
+  (when (= sink-address 0) (return unit))
+  (let
+    [ptr : (MutPtr mir_obj.MirDataSinkData) (sink-ptr sink-address)]
+    [view : MirShrinkView (shrink-view ptr)]
+    [n : i64 view.units.len]
+    (when (or (not view.coff) (= n 0)) (return unit))
+    (let
+      [folded : (__tl_dyn-array bool) (__tl_make-array bool n)]
+      [exported : shrink_map.Map
+        (shrink_map.with-capacity (+ (array-length export-hashes) 1))]
+      [symbols : symbol_map.Map (symbol_map.with-capacity n)]
+      [slot : i64 0]
+      (for [i (iterator.range 0 view.fold.len)]
+        (let
+          [into : i64 (array-ref view.fold.slots i)]
+          (when
+            (>= into 0)
+            (set! (array-ref folded i) true)
+            (set! (array-ref folded into) true))))
+      (for [i (iterator.range 0 (array-length export-hashes))]
+        (shrink_map.insert-ref! (&mut exported) (array-ref export-hashes i) 1))
+      (for [f (iterator.range 0 n)]
+        (let
+          [sym (& (array-ref view.units.slots f).symbol)]
+          (unless
+            (or
+              (array-ref folded f)
+              (> (shrink_map.get-value-or (& exported) (sym-hash sym) 0) 0)
+              (coff-arg-entry-excluded? sym))
+            (symbol_map.insert-ref! (&mut symbols) (string.copy sym) slot)
+            (+= slot 1))))
+      (when
+        (> slot 0)
+        (let
+          [counts : (__tl_dyn-array u16) (__tl_make-array u16 (* slot 30))]
+          [best : (__tl_dyn-array i64) (__tl_make-array i64 slot)]
+          [defined : (__tl_dyn-array bool) (__tl_make-array bool slot)]
+          (take-arg-entries!
+            sink-address
+            (& symbols)
+            (&mut counts)
+            (&mut best)
+            (&mut defined)))))))

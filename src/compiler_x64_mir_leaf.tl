@@ -6588,7 +6588,10 @@
     [n : i64
       (match op
         [(Mul) kv]
-        [(or (ShlI64) (ShlU64)) (pick (and (>= kv 1) (<= kv 3)) (shl 1 kv) 0)]
+        [(or (ShlI64) (ShlU64))
+          (if (and (>= kv 1) (<= kv 3))
+            (shl 1 kv)
+            0)]
         [(Add) (pick (imm32? kv) 1 0)]
         [_ 0])]
     [c0 : i64
@@ -11579,6 +11582,55 @@
       [(and (>= disp -128) (< disp 128)) 1]
       [else 4])))
 
+;; Net-byte check for anchoring a cold frame at `%rbp = %rsp + frame-anchor`:
+;; counts base-byte savings on spilled locals and incoming stack params against
+;; `pushq %rbp` (1) + `leaq 112(%rsp), %rbp` (5) + `popq %rbp` (1) + 9B margin.
+(define (cold-anchor-profitable?
+  [use-vars : i64]
+  [saved-cnt : i64]
+  [local-bytes : i64]
+  [scan : (& ScanInfo)]
+  [slots : (& (__tl_dyn-array i64))]
+  [dparam : (& (__tl_dyn-array i64))]) : bool
+  (let
+    [raw-sub : i64 (+ scan.max-out-bytes local-bytes)]
+    (when (<= raw-sub 0) (return false))
+    (let
+      [sc : i64 (+ saved-cnt 1)]
+      [sub-a : i64 (+ raw-sub (bit-and (- (- 8 (* sc 8)) raw-sub) 15))]
+      [in-base : i64 (+ (+ 8 (* sc 8)) sub-a)]
+      [save : i64 0]
+      (for [v (it.range 0 use-vars)]
+        (let
+          [dp : i64 (array-ref dparam v)]
+          [sl : i64 (array-ref slots v)]
+          [disp : i64
+            (cond
+              [(>= dp 0) (+ in-base (* dp 8))]
+              [(>= sl 0) (+ sl scan.max-out-bytes)]
+              [else -1])]
+          (when
+            (>= disp 0)
+            (let
+              [uses : i64
+                (+
+                  (array-ref scan.use-counts v)
+                  (pick (and (< dp 0) (array-ref scan.var-written v)) 1 0))]
+              [gain : i64
+                (-
+                  (base-bytes r-rsp disp 8)
+                  (base-bytes r-rbp (- disp frame-anchor) 8))]
+              (when (and (> uses 0) (> gain 0)) (+= save (* uses gain)))
+              (when
+                (and (> uses 0) (grp? (array-ref scan.var-tys v)))
+                (let
+                  [gain1 : i64
+                    (-
+                      (base-bytes r-rsp (+ disp 8) 8)
+                      (base-bytes r-rbp (- (+ disp 8) frame-anchor) 8))]
+                  (when (> gain1 0) (+= save (* uses gain1)))))))))
+      (>= save 16))))
+
 ;; Address the frame off a register that holds an address in it, where that is
 ;; shorter than off %rsp: until the register or %rsp changes, or a jump may
 ;; enter. The anchor in %rbp holds from the prologue to the end (`keep`). Last:
@@ -14212,23 +14264,14 @@
                 [saved-regs : (Array i64 8)
                   (array (pick fp r-rbp 0) 0 0 0 0 0 0 0)]
                 [saved-cnt : i64 (pick fp 1 0)]
-                [anchor? : bool
+                [red-zone? : bool
                   (and
-                    framed?
-                    (not dbg?)
-                    (or
-                      (and cold? scan.has-calls? (>= local-bytes 80))
-                      (and
-                        (not cold?)
-                        (bs.compiler-backend-state-scalar-registers-enabled? st)
-                        (not
-                          (str.is-string-prefix-at sym "_tl_stdlib_crypto_" 0))
-                        (>=
-                          (+ scan.max-out-bytes local-bytes)
-                          (if (bs.compiler-backend-state-optimize-for-size? st)
-                            128
-                            1024))
-                        (= (bit-and used (shl 1 r-rbp)) 0))))]
+                    (not main?)
+                    (not tp.windows)
+                    (not scan.has-calls?)
+                    (> local-bytes 0)
+                    (<= local-bytes 128))]
+                [anchor? : bool false]
                 (for [ci
                   (it.range
                     0
@@ -14245,6 +14288,36 @@
                       (!= (bit-and saved-mask (shl 1 cr)) 0)
                       (set! (array-ref saved-regs saved-cnt) cr)
                       (+= saved-cnt 1))))
+                (set!
+                  anchor?
+                  (and
+                    framed?
+                    (not dbg?)
+                    (not red-zone?)
+                    (= (bit-and used (shl 1 r-rbp)) 0)
+                    (or
+                      (and
+                        cold?
+                        scan.has-calls?
+                        (or
+                          (>= local-bytes 80)
+                          (cold-anchor-profitable?
+                            use-vars
+                            saved-cnt
+                            local-bytes
+                            (& scan)
+                            (& slots)
+                            (& dparam))))
+                      (and
+                        (not cold?)
+                        (bs.compiler-backend-state-scalar-registers-enabled? st)
+                        (not
+                          (str.is-string-prefix-at sym "_tl_stdlib_crypto_" 0))
+                        (>=
+                          (+ scan.max-out-bytes local-bytes)
+                          (if (bs.compiler-backend-state-optimize-for-size? st)
+                            128
+                            1024))))))
                 ;; A planned %rbp (warm, no --debug) excludes the anchor; it is
                 ;; saved last like any other register.
                 (when
@@ -14264,13 +14337,6 @@
                       (& rloads)))
                   (return (None)))
                 (let
-                  [red-zone? : bool
-                    (and
-                      (not main?)
-                      (not tp.windows)
-                      (not scan.has-calls?)
-                      (> local-bytes 0)
-                      (<= local-bytes 128))]
                   [sb : (__tl_dyn-array i64)
                     (if scan.var-shift?
                       (shift-bounds-for use-vars params use-blocks)
