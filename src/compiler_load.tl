@@ -44,6 +44,7 @@
 (import lint_core)
 (import tlci_core as tlci)
 (import tlci_loader as tlci_loader_support)
+(import compiler_abort as abort)
 (import compiler_owned_view as owned_view)
 (import compiler_source_overlay as source_overlay)
 (import package_cache_core)
@@ -899,6 +900,7 @@
   (len i64))
 
 (defstruct CompilerLoadDependencyCatalogData
+  (id u64)
   ;; The registry owns parsed image/key storage. Native mappings must be
   ;; released before this arena is destroyed.
   (owner-arena (__tl_dyn-array i64))
@@ -908,30 +910,12 @@
   ;; arena; empty when none failed. Session release reports it once.
   (deferred-release-error (__tl_dyn-array String)))
 
-;; Copy handle into `compiler-load-dependency-catalog-slots` so a package child
-;; session shares its enclosing package's admitted dependency catalog by value
-;; without aliasing or copying the underlying storage.
+;; Copy handle into `compiler-load-slot-registry.catalog-slots` so a package
+;; child session shares its enclosing package's admitted dependency catalog by
+;; value without aliasing or copying the underlying storage.
 (defstruct CompilerLoadDependencyCatalogRegistry
-  (slot i64))
-
-;; Process-lifetime arena (`0`) captured at module startup so persistent slot
-;; tables and free lists never allocate inside transient compile/job arenas.
-(define compiler-load-session-slot-arena : arena.Arena
-  (arena.current))
-(define compiler-load-dependency-catalog-slots : (__tl_dyn-array
-    CompilerLoadDependencyCatalogData)
-  (__tl_make-array CompilerLoadDependencyCatalogData 16))
-(define compiler-load-dependency-catalog-slot-count : i64
-  1)
-(define compiler-load-dependency-catalog-free-slots : (__tl_dyn-array i64)
-  (__tl_make-array i64 16))
-(define compiler-load-dependency-catalog-free-count : i64
-  0)
-
-(defmacro (compiler-load-dependency-catalog-data [catalog : Expr]) : Expr
-  `(array-ref
-    compiler-load-dependency-catalog-slots
-    (__tl-project-field ,catalog slot)))
+  (slot i64)
+  (id u64))
 
 ;; Small lifetime-bound capability used by typechecking after dependency
 ;; discovery is complete. The address points at the registry's stable one-slot
@@ -1005,68 +989,11 @@
 
 (define (compiler-load-dependency-catalog-data-empty) : CompilerLoadDependencyCatalogData
   (CompilerLoadDependencyCatalogData
+    (cast 0 : u64)
     (__tl_make-array i64 0)
     (__tl_make-array CompilerLoadDependencyCatalogList 0)
     (__tl_make-array i64 0)
     (__tl_make-array String 0)))
-
-(define (compiler-load-dependency-catalog-slots-move!
-  [old : (&mut (__tl_dyn-array CompilerLoadDependencyCatalogData))]
-  [next : (&mut (__tl_dyn-array CompilerLoadDependencyCatalogData))]
-  [count : i64]) : unit
-  (for [index (iterator.range 0 count)]
-    (set!
-      (array-ref next index)
-      (replace!
-        (array-ref old index)
-        (compiler-load-dependency-catalog-data-empty)))))
-
-(define (compiler-load-dependency-catalog-slots-grow!) : unit
-  (in-arena
-    compiler-load-session-slot-arena
-    (let
-      [old-cap : i64 (array-length compiler-load-dependency-catalog-slots)]
-      [next-cap : i64
-        (if (< old-cap 16)
-          16
-          (* old-cap 2))]
-      [next : (__tl_dyn-array CompilerLoadDependencyCatalogData)
-        (__tl_make-array CompilerLoadDependencyCatalogData next-cap)]
-      (compiler-load-dependency-catalog-slots-move!
-        (&mut compiler-load-dependency-catalog-slots)
-        (&mut next)
-        compiler-load-dependency-catalog-slot-count)
-      (set! compiler-load-dependency-catalog-slots next))))
-
-(define (compiler-load-dependency-catalog-slot-alloc!
-  [data : CompilerLoadDependencyCatalogData]) : CompilerLoadDependencyCatalogRegistry
-  (let
-    [slot : i64
-      (if (> compiler-load-dependency-catalog-free-count 0)
-        (begin
-          (set!
-            compiler-load-dependency-catalog-free-count
-            (- compiler-load-dependency-catalog-free-count 1))
-          (array-ref
-            compiler-load-dependency-catalog-free-slots
-            compiler-load-dependency-catalog-free-count))
-        (let
-          [next : i64 compiler-load-dependency-catalog-slot-count]
-          (when
-            (>= next (array-length compiler-load-dependency-catalog-slots))
-            (compiler-load-dependency-catalog-slots-grow!))
-          (set! compiler-load-dependency-catalog-slot-count (+ next 1))
-          next))]
-    (set! (array-ref compiler-load-dependency-catalog-slots slot) data)
-    (CompilerLoadDependencyCatalogRegistry slot)))
-
-(define (compiler-load-dependency-catalog-registry-new) : CompilerLoadDependencyCatalogRegistry
-  (compiler-load-dependency-catalog-slot-alloc!
-    (CompilerLoadDependencyCatalogData
-      (__tl_make-array 0)
-      (__tl_make-array (compiler-load-dependency-catalog-empty-list))
-      (__tl_make-array 0)
-      (__tl_make-array ""))))
 
 ;; What answers a session's source reads during an overlay check (#7455). While
 ;; `active`, an admitted overlay entry answers its canonical path, every other
@@ -1130,15 +1057,16 @@
   (cfgs sym_i64_env.SymI64Env)
   (stdlib-roots svec.Vec))
 
-;; Copy handle into `compiler-load-session-slots`. `shared-address` carries a
-;; monotonic per-session identity preserved across handle copies and slot reuse.
-;; The 3-word (24-byte) scalar layout stays `Copy` while remaining memory-backed
-;; so callers can borrow `(&mut load CompilerLoadSessionState)` into driver and
-;; lowering context records.
+;; Copy handle into `compiler-load-slot-registry.session-slots`.
+;; `shared-address` carries the single monotonic per-session identity validated
+;; on every slot access, install, and retire. `abi-pad` (always 0) keeps the
+;; `Copy` handle at 24 bytes (> 16 bytes) so TypeLisp classifies it as
+;; memory-backed and permits `(&mut load CompilerLoadSessionState)` borrows
+;; retained inside driver and lowering context records (E0207).
 (defstruct CompilerLoadSessionState
   (slot i64)
   (shared-address u64)
-  (generation u64))
+  (abi-pad u64))
 
 (defstruct CompilerLoadSessionData
   (cache-enabled (__tl_dyn-array bool))
@@ -1208,6 +1136,11 @@
   (parsed-programs (__tl_dyn-array CompilerLoadParsedPrograms))
   (lzss-dict-cache (__tl_dyn-array lzss.CompilerLzssDictCache)))
 
+;; Process-lifetime arena (`0`) captured at module startup so persistent slot
+;; tables and free lists never allocate inside transient compile/job arenas.
+(define compiler-load-session-slot-arena : arena.Arena
+  (arena.current))
+
 (define (compiler-load-session-data-empty) : CompilerLoadSessionData
   (CompilerLoadSessionData
     (__tl_make-array bool 0)
@@ -1250,7 +1183,7 @@
       (__tl_make-array bool 0)
       (__tl_make-array CompilerLoadPreludeFailure 0)
       (__tl_make-array CompilerLoadStdlibProofs 0))
-    (CompilerLoadDependencyCatalogRegistry 0)
+    (CompilerLoadDependencyCatalogRegistry 0 (cast 0 : u64))
     false
     (__tl_make-array bool 0)
     (__tl_make-array bool 0)
@@ -1282,35 +1215,204 @@
       (__tl_array-push! slots (compiler-load-session-data-empty)))
     slots))
 
-(define compiler-load-session-slots : (__tl_dyn-array CompilerLoadSessionData)
-  (compiler-load-session-slots-make 16))
-(define compiler-load-session-slot-count : i64
-  1)
-(define compiler-load-session-next-id : u64
-  1)
-(define compiler-load-session-free-slots : (__tl_dyn-array i64)
-  (__tl_make-array i64 16))
-(define compiler-load-session-free-count : i64
-  0)
+(defstruct CompilerLoadSlotFreeList
+  (slots (__tl_dyn-array i64))
+  (count i64))
+
+;; Process-lifetime arena (`0`) slot tables and free lists consolidated into
+;; one registry so persistent tables never allocate inside transient compile
+;; arenas and module state stays behind a single mutable root.
+;; `free-lists` slot 0 tracks recycled dependency catalog slots; slot 1 tracks
+;; recycled session slots.
+(defstruct CompilerLoadSlotRegistry
+  (catalog-slots (__tl_dyn-array CompilerLoadDependencyCatalogData))
+  (catalog-slot-count i64)
+  (catalog-next-id u64)
+  (session-slots (__tl_dyn-array CompilerLoadSessionData))
+  (session-slot-count i64)
+  (session-next-id u64)
+  (free-lists (__tl_dyn-array CompilerLoadSlotFreeList)))
+
+(define (compiler-load-slot-registry-init) : CompilerLoadSlotRegistry
+  (let
+    [free-lists : (__tl_dyn-array CompilerLoadSlotFreeList)
+      (__tl_make-array (CompilerLoadSlotFreeList (__tl_make-array i64 16) 0))]
+    (__tl_array-push!
+      free-lists
+      (CompilerLoadSlotFreeList (__tl_make-array i64 16) 0))
+    (CompilerLoadSlotRegistry
+      (__tl_make-array CompilerLoadDependencyCatalogData 16)
+      1
+      (cast 1 : u64)
+      (compiler-load-session-slots-make 16)
+      1
+      (cast 1 : u64)
+      free-lists)))
+
+(define compiler-load-slot-registry : CompilerLoadSlotRegistry
+  (compiler-load-slot-registry-init))
+
+(define (compiler-load-slot-free-pop! [kind : i64]) : i64
+  (let
+    [count : i64 (array-ref compiler-load-slot-registry.free-lists kind).count]
+    (if (> count 0)
+      (let
+        [next-count : i64 (- count 1)]
+        (set!
+          (array-ref compiler-load-slot-registry.free-lists kind).count
+          next-count)
+        (array-ref
+          (array-ref compiler-load-slot-registry.free-lists kind).slots
+          next-count))
+      0)))
+
+(define (compiler-load-slot-free-push! [kind : i64] [slot : i64]) : unit
+  (in-arena
+    compiler-load-session-slot-arena
+    (let
+      [count : i64
+        (array-ref compiler-load-slot-registry.free-lists kind).count]
+      [old-cap : i64
+        (array-length
+          (array-ref compiler-load-slot-registry.free-lists kind).slots)]
+      (when
+        (>= count old-cap)
+        (let
+          [next-cap : i64
+            (if (< old-cap 16)
+              16
+              (* old-cap 2))]
+          [next : (__tl_dyn-array i64) (__tl_make-array i64 next-cap)]
+          (for [index (iterator.range 0 count)]
+            (set!
+              (array-ref next index)
+              (array-ref
+                (array-ref compiler-load-slot-registry.free-lists kind).slots
+                index)))
+          (set!
+            (array-ref compiler-load-slot-registry.free-lists kind).slots
+            next)))
+      (set!
+        (array-ref
+          (array-ref compiler-load-slot-registry.free-lists kind).slots
+          count)
+        slot)
+      (set!
+        (array-ref compiler-load-slot-registry.free-lists kind).count
+        (+ count 1)))))
+
+(define (compiler-load-session-slot-abort)
+  (:cold) : never
+  (abort.compiler-abort
+    "tl: compiler_load: stale or invalid CompilerLoadSessionState handle\n"))
+
+(define (compiler-load-catalog-slot-abort)
+  (:cold) : never
+  (abort.compiler-abort
+    "tl: compiler_load: stale or invalid CompilerLoadDependencyCatalogRegistry handle\n"))
+
+(define (compiler-load-session-validated-slot
+  [slot : i64]
+  [shared-address : u64]) : i64
+  (if (and
+    (> slot 0)
+    (< slot compiler-load-slot-registry.session-slot-count)
+    (!= shared-address (cast 0 : u64))
+    (=
+      (array-ref compiler-load-slot-registry.session-slots slot).shared-address
+      shared-address))
+    slot
+    (compiler-load-session-slot-abort)))
+
+(define (compiler-load-catalog-validated-slot [slot : i64] [id : u64]) : i64
+  (if (and
+    (> slot 0)
+    (< slot compiler-load-slot-registry.catalog-slot-count)
+    (!= id (cast 0 : u64))
+    (= (array-ref compiler-load-slot-registry.catalog-slots slot).id id))
+    slot
+    (compiler-load-catalog-slot-abort)))
+
+(define (compiler-load-catalog-validated-slot-for-handle
+  [catalog : CompilerLoadDependencyCatalogRegistry]) : i64
+  (compiler-load-catalog-validated-slot catalog.slot catalog.id))
 
 (defmacro (compiler-load-session-data [state : Expr]) : Expr
-  `(array-ref compiler-load-session-slots (__tl-project-field ,state slot)))
+  `(array-ref
+    compiler-load-slot-registry.session-slots
+    (compiler-load-session-validated-slot
+      (__tl-project-field ,state slot)
+      (__tl-project-field ,state shared-address))))
 
 (defmacro (compiler-load-session-invocation-paths-ref [state : Expr]) : Expr
   `(array-ref
-    (__tl-project-field
-      (array-ref compiler-load-session-slots (__tl-project-field ,state slot))
-      invocation-paths)
+    (__tl-project-field (compiler-load-session-data ,state) invocation-paths)
     0))
 
 (defmacro (compiler-load-session-catalog-data [state : Expr]) : Expr
   `(array-ref
-    compiler-load-dependency-catalog-slots
-    (__tl-project-field
+    compiler-load-slot-registry.catalog-slots
+    (compiler-load-catalog-validated-slot-for-handle
       (__tl-project-field
-        (array-ref compiler-load-session-slots (__tl-project-field ,state slot))
-        dependency-catalog)
-      slot)))
+        (compiler-load-session-data ,state)
+        dependency-catalog))))
+
+(define (compiler-load-dependency-catalog-slots-move!
+  [old : (&mut (__tl_dyn-array CompilerLoadDependencyCatalogData))]
+  [next : (&mut (__tl_dyn-array CompilerLoadDependencyCatalogData))]
+  [count : i64]) : unit
+  (for [index (iterator.range 0 count)]
+    (set!
+      (array-ref next index)
+      (replace!
+        (array-ref old index)
+        (compiler-load-dependency-catalog-data-empty)))))
+
+(define (compiler-load-dependency-catalog-slots-grow!) : unit
+  (in-arena
+    compiler-load-session-slot-arena
+    (let
+      [old-cap : i64 (array-length compiler-load-slot-registry.catalog-slots)]
+      [next-cap : i64
+        (if (< old-cap 16)
+          16
+          (* old-cap 2))]
+      [next : (__tl_dyn-array CompilerLoadDependencyCatalogData)
+        (__tl_make-array CompilerLoadDependencyCatalogData next-cap)]
+      (compiler-load-dependency-catalog-slots-move!
+        (&mut compiler-load-slot-registry.catalog-slots)
+        (&mut next)
+        compiler-load-slot-registry.catalog-slot-count)
+      (set! compiler-load-slot-registry.catalog-slots next))))
+
+(define (compiler-load-dependency-catalog-slot-alloc!
+  [data : CompilerLoadDependencyCatalogData]) : CompilerLoadDependencyCatalogRegistry
+  (let
+    [recycled : i64 (compiler-load-slot-free-pop! 0)]
+    [slot : i64
+      (if (> recycled 0)
+        recycled
+        (let
+          [next : i64 compiler-load-slot-registry.catalog-slot-count]
+          (when
+            (>= next (array-length compiler-load-slot-registry.catalog-slots))
+            (compiler-load-dependency-catalog-slots-grow!))
+          (set! compiler-load-slot-registry.catalog-slot-count (+ next 1))
+          next))]
+    [id : u64 compiler-load-slot-registry.catalog-next-id]
+    (set! compiler-load-slot-registry.catalog-next-id (+ id (cast 1 : u64)))
+    (set! data.id id)
+    (set! (array-ref compiler-load-slot-registry.catalog-slots slot) data)
+    (CompilerLoadDependencyCatalogRegistry slot id)))
+
+(define (compiler-load-dependency-catalog-registry-new) : CompilerLoadDependencyCatalogRegistry
+  (compiler-load-dependency-catalog-slot-alloc!
+    (CompilerLoadDependencyCatalogData
+      (cast 0 : u64)
+      (__tl_make-array 0)
+      (__tl_make-array (compiler-load-dependency-catalog-empty-list))
+      (__tl_make-array 0)
+      (__tl_make-array ""))))
 
 (define (compiler-load-session-slots-move!
   [old : (&mut (__tl_dyn-array CompilerLoadSessionData))]
@@ -1325,7 +1427,7 @@
   (in-arena
     compiler-load-session-slot-arena
     (let
-      [old-cap : i64 (array-length compiler-load-session-slots)]
+      [old-cap : i64 (array-length compiler-load-slot-registry.session-slots)]
       [next-cap : i64
         (if (< old-cap 16)
           16
@@ -1333,34 +1435,29 @@
       [next : (__tl_dyn-array CompilerLoadSessionData)
         (compiler-load-session-slots-make next-cap)]
       (compiler-load-session-slots-move!
-        (&mut compiler-load-session-slots)
+        (&mut compiler-load-slot-registry.session-slots)
         (&mut next)
-        compiler-load-session-slot-count)
-      (set! compiler-load-session-slots next))))
+        compiler-load-slot-registry.session-slot-count)
+      (set! compiler-load-slot-registry.session-slots next))))
 
 (define (compiler-load-session-slot-alloc! [data : CompilerLoadSessionData]) : CompilerLoadSessionState
   (let
+    [recycled : i64 (compiler-load-slot-free-pop! 1)]
     [slot : i64
-      (if (> compiler-load-session-free-count 0)
-        (begin
-          (set!
-            compiler-load-session-free-count
-            (- compiler-load-session-free-count 1))
-          (array-ref
-            compiler-load-session-free-slots
-            compiler-load-session-free-count))
+      (if (> recycled 0)
+        recycled
         (let
-          [next : i64 compiler-load-session-slot-count]
+          [next : i64 compiler-load-slot-registry.session-slot-count]
           (when
-            (>= next (array-length compiler-load-session-slots))
+            (>= next (array-length compiler-load-slot-registry.session-slots))
             (compiler-load-session-slots-grow!))
-          (set! compiler-load-session-slot-count (+ next 1))
+          (set! compiler-load-slot-registry.session-slot-count (+ next 1))
           next))]
-    [id : u64 compiler-load-session-next-id]
-    (set! compiler-load-session-next-id (+ id (cast 1 : u64)))
+    [id : u64 compiler-load-slot-registry.session-next-id]
+    (set! compiler-load-slot-registry.session-next-id (+ id (cast 1 : u64)))
     (set! data.shared-address id)
-    (set! (array-ref compiler-load-session-slots slot) data)
-    (CompilerLoadSessionState slot id id)))
+    (set! (array-ref compiler-load-slot-registry.session-slots slot) data)
+    (CompilerLoadSessionState slot id (cast 0 : u64))))
 
 ;; Per-source traversal data stays explicit without widening the hot recursive
 ;; declaration-loader call for each independently owned field.
@@ -1408,11 +1505,6 @@
 (define (compiler-load-session-state-bool-cell-get
   [cell : (& cell (__tl_dyn-array bool))]) : bool
   (array-ref cell 0))
-
-(define (compiler-load-session-state-bool-cell-set!
-  [cell : (__tl_dyn-array bool)]
-  [value : bool]) : unit
-  (set! (array-ref cell 0) value))
 
 (define compiler-load-no-stdlib-roots-cell : (__tl_dyn-array String)
   (__tl_make-array String 0))
@@ -1586,24 +1678,29 @@
 (define (compiler-command-session-finish
   [previous : CompilerCommandSession]
   [status : i64]) : i64
-  (compiler-load-default-session-use!)
-  (compiler-load-tli-release!)
   (let
-    [child : CompilerLoadSessionState (compiler-load-serial-test-session-state)]
-    [released
-      (compiler-load-session-state-dependency-catalog-release!
-        (&mut (compiler-load-serial-test-session-state)))]
-    (compiler-load-session-state-surface-summaries-reset! (& child))
-    (compiler-load-session-state-embedded-provenance-reset! (& child))
-    (compiler-load-session-state-dotted-path-cache-reset! child)
-    (compiler-load-default-session-state-set! previous.previous-default)
-    (compiler-load-session-state-restore! previous.active)
-    (compiler-load-session-state-retire! child)
-    (match released
-      [(Ok) status]
-      [(Err message)
-        (io.print-error message)
-        1])))
+    [displaced-active : CompilerLoadSessionState
+      compiler-load-active-session-state]
+    (compiler-load-default-session-use!)
+    (compiler-load-tli-release!)
+    (let
+      [child : CompilerLoadSessionState
+        (compiler-load-serial-test-session-state)]
+      [released
+        (compiler-load-session-state-dependency-catalog-release!
+          (&mut (compiler-load-serial-test-session-state)))]
+      (compiler-load-session-state-surface-summaries-reset! (& child))
+      (compiler-load-session-state-embedded-provenance-reset! (& child))
+      (compiler-load-session-state-dotted-path-cache-reset! child)
+      (compiler-load-default-session-state-set! previous.previous-default)
+      (compiler-load-session-state-restore! previous.active)
+      (compiler-load-session-state-retire! (& child))
+      (compiler-load-session-state-retire! (& displaced-active))
+      (match released
+        [(Ok) status]
+        [(Err message)
+          (io.print-error message)
+          1]))))
 
 (define (compiler-load-clone-manifest-inputs
   [source : (& (__tl_dyn-array CompilerPackageManifestInput))]) : (__tl_dyn-array
@@ -1629,12 +1726,9 @@
     (compiler-load-clone-manifest-inputs
       (& (compiler-load-session-data parent).manifests))))
 
-;; A package child owns fresh parse caches and hydrated surfaces, but borrows the
-;; enclosing package's admitted images. Its teardown must release only those
-;; derived surfaces, never the enclosing catalog or its executable mappings.
-(define (compiler-load-session-state-new-for-package-child
+(define (compiler-load-session-state-new-for-package-child-with-owned-paths
   [parent : (& CompilerLoadSessionState)]
-  [paths : (& cli_option.CompilerInvocationPaths)]) : CompilerLoadSessionState
+  [paths : cli_option.CompilerInvocationPaths]) : CompilerLoadSessionState
   (let
     [force-source : bool
       (compiler-load-session-state-dependency-tlci-force-source? parent)]
@@ -1646,7 +1740,7 @@
         (compiler-load-session-data parent).dependency-catalog
         false
         profile
-        (cli_option.clone-compiler-invocation-paths paths)
+        paths
         (compiler-load-clone-manifest-inputs
           (& (compiler-load-session-data parent).manifests)))]
     (set!
@@ -1655,6 +1749,16 @@
         0)
       force-source)
     state))
+
+;; A package child owns fresh parse caches and hydrated surfaces, but borrows the
+;; enclosing package's admitted images. Its teardown must release only those
+;; derived surfaces, never the enclosing catalog or its executable mappings.
+(define (compiler-load-session-state-new-for-package-child
+  [parent : (& CompilerLoadSessionState)]
+  [paths : (& cli_option.CompilerInvocationPaths)]) : CompilerLoadSessionState
+  (compiler-load-session-state-new-for-package-child-with-owned-paths
+    parent
+    (cli_option.clone-compiler-invocation-paths paths)))
 
 (define (compiler-load-session-state-new) : CompilerLoadSessionState
   (compiler-load-session-state-new-with-standalone-reset-safety false))
@@ -3386,7 +3490,10 @@
 ;; writes its globals; test harnesses swap the default through this function.
 (define (compiler-load-default-session-state-set!
   [state : CompilerLoadSessionState]) : unit
-  (set! (array-ref compiler-load-default-session-state 0) state))
+  (let
+    [_valid : i64
+      (compiler-load-session-validated-slot state.slot state.shared-address)]
+    (set! (array-ref compiler-load-default-session-state 0) state)))
 
 ;; Serial/test compatibility selector. Production call sites are migrated to
 ;; explicit state APIs incrementally; do not add new compile-job dependencies.
@@ -3458,124 +3565,67 @@
   [catalog : CompilerLoadDependencyCatalogRegistry]) : unit
   (in-arena
     compiler-load-session-slot-arena
-    (when
-      (and
-        (> catalog.slot 0)
-        (< catalog.slot compiler-load-dependency-catalog-slot-count)
-        (!=
-          catalog.slot
-          (compiler-load-session-data compiler-load-active-session-state).dependency-catalog.slot)
-        (!=
-          catalog.slot
-          (compiler-load-session-data
-            (array-ref compiler-load-default-session-state 0)).dependency-catalog.slot))
-      (set!
-        (array-ref compiler-load-dependency-catalog-slots catalog.slot)
-        (compiler-load-dependency-catalog-data-empty))
+    (let
+      [default-session : CompilerLoadSessionState
+        (array-ref compiler-load-default-session-state 0)]
       (when
-        (>=
-          compiler-load-dependency-catalog-free-count
-          (array-length compiler-load-dependency-catalog-free-slots))
-        (let
-          [old-cap : i64
-            (array-length compiler-load-dependency-catalog-free-slots)]
-          [next-cap : i64
-            (if (< old-cap 16)
-              16
-              (* old-cap 2))]
-          [next : (__tl_dyn-array i64) (__tl_make-array i64 next-cap)]
-          (for [index
-            (iterator.range 0 compiler-load-dependency-catalog-free-count)]
-            (set!
-              (array-ref next index)
-              (array-ref compiler-load-dependency-catalog-free-slots index)))
-          (set! compiler-load-dependency-catalog-free-slots next)))
-      (set!
-        (array-ref
-          compiler-load-dependency-catalog-free-slots
-          compiler-load-dependency-catalog-free-count)
-        catalog.slot)
-      (set!
-        compiler-load-dependency-catalog-free-count
-        (+ compiler-load-dependency-catalog-free-count 1)))))
+        (and
+          (> catalog.slot 0)
+          (< catalog.slot compiler-load-slot-registry.catalog-slot-count)
+          (!= catalog.id (cast 0 : u64))
+          (=
+            (array-ref compiler-load-slot-registry.catalog-slots catalog.slot).id
+            catalog.id)
+          (!=
+            catalog.id
+            (compiler-load-session-data compiler-load-active-session-state).dependency-catalog.id)
+          (!=
+            catalog.id
+            (compiler-load-session-data default-session).dependency-catalog.id))
+        (set!
+          (array-ref compiler-load-slot-registry.catalog-slots catalog.slot)
+          (compiler-load-dependency-catalog-data-empty))
+        (compiler-load-slot-free-push! 0 catalog.slot)))))
 
 (define (compiler-load-session-state-retire!
   [state : (& CompilerLoadSessionState)]) : unit
   (in-arena
     compiler-load-session-slot-arena
-    (when
-      (and
-        (> state.slot 0)
-        (< state.slot compiler-load-session-slot-count)
-        (!= state.shared-address (cast 0 : u64))
-        (!= state.slot compiler-load-active-session-state.slot)
-        (!= state.slot (array-ref compiler-load-default-session-state 0).slot)
-        (=
-          (array-ref compiler-load-session-slots state.slot).shared-address
-          state.shared-address))
-      (let
-        [owns-catalog : bool
-          (array-ref compiler-load-session-slots state.slot).owns-dependency-catalog]
-        [catalog : CompilerLoadDependencyCatalogRegistry
-          (array-ref compiler-load-session-slots state.slot).dependency-catalog]
-        (set!
-          (array-ref compiler-load-session-slots state.slot)
-          (compiler-load-session-data-empty))
-        (when owns-catalog (compiler-load-dependency-catalog-retire! catalog))
-        (when
-          (>=
-            compiler-load-session-free-count
-            (array-length compiler-load-session-free-slots))
-          (let
-            [old-cap : i64 (array-length compiler-load-session-free-slots)]
-            [next-cap : i64
-              (if (< old-cap 16)
-                16
-                (* old-cap 2))]
-            [next : (__tl_dyn-array i64) (__tl_make-array i64 next-cap)]
-            (for [index (iterator.range 0 compiler-load-session-free-count)]
-              (set!
-                (array-ref next index)
-                (array-ref compiler-load-session-free-slots index)))
-            (set! compiler-load-session-free-slots next)))
-        (set!
-          (array-ref
-            compiler-load-session-free-slots
-            compiler-load-session-free-count)
-          state.slot)
-        (set!
-          compiler-load-session-free-count
-          (+ compiler-load-session-free-count 1))))))
+    (let
+      [default-session : CompilerLoadSessionState
+        (array-ref compiler-load-default-session-state 0)]
+      (when
+        (and
+          (> state.slot 0)
+          (< state.slot compiler-load-slot-registry.session-slot-count)
+          (!= state.shared-address (cast 0 : u64))
+          (!=
+            state.shared-address
+            compiler-load-active-session-state.shared-address)
+          (!= state.shared-address default-session.shared-address)
+          (=
+            (array-ref compiler-load-slot-registry.session-slots state.slot).shared-address
+            state.shared-address))
+        (let
+          [owns-catalog : bool
+            (array-ref compiler-load-slot-registry.session-slots state.slot).owns-dependency-catalog]
+          [catalog : CompilerLoadDependencyCatalogRegistry
+            (array-ref compiler-load-slot-registry.session-slots state.slot).dependency-catalog]
+          (set!
+            (array-ref compiler-load-slot-registry.session-slots state.slot)
+            (compiler-load-session-data-empty))
+          (when owns-catalog (compiler-load-dependency-catalog-retire! catalog))
+          (compiler-load-slot-free-push! 1 state.slot))))))
 
 (define (compiler-load-session-state-new-for-package-child-inheriting-paths
   [parent : (& CompilerLoadSessionState)]) : CompilerLoadSessionState
   (let
-    [force-source : bool
-      (compiler-load-session-state-dependency-tlci-force-source? parent)]
-    [profile : pkg_profile.PackageProfile
-      (compiler-load-session-package-profile parent)]
-    [catalog : CompilerLoadDependencyCatalogRegistry
-      (compiler-load-session-data parent).dependency-catalog]
     [paths : cli_option.CompilerInvocationPaths
       (cli_option.clone-compiler-invocation-paths
         (& (compiler-load-session-invocation-paths-ref parent)))]
-    [manifests : (__tl_dyn-array CompilerPackageManifestInput)
-      (compiler-load-clone-manifest-inputs
-        (& (compiler-load-session-data parent).manifests))]
-    [state : CompilerLoadSessionState
-      (compiler-load-session-state-new-with-reset-safety-and-catalog
-        true
-        catalog
-        false
-        profile
-        paths
-        manifests)]
-    (set!
-      (array-ref
-        (compiler-load-session-data state).dependency-tlci-force-source
-        0)
-      force-source)
-    state))
+    (compiler-load-session-state-new-for-package-child-with-owned-paths
+      parent
+      paths)))
 
 (define (compiler-load-session-state-verify-dependency-tlci?
   [state : (& CompilerLoadSessionState)]) : bool
@@ -5131,10 +5181,7 @@
   [state : (& state CompilerLoadSessionState)]) : unit
   (let
     [handle : CompilerLoadSessionState
-      (CompilerLoadSessionState
-        state.slot
-        state.shared-address
-        state.generation)]
+      (CompilerLoadSessionState state.slot state.shared-address (cast 0 : u64))]
     (set!
       (array-ref (compiler-load-session-data handle).intern-state-ready 0)
       false)
@@ -5144,17 +5191,17 @@
 ;; intern-state flags. Only this module may write the active-session global.
 (define (compiler-load-session-state-restore!
   [state : CompilerLoadSessionState]) : unit
-  (set! compiler-load-active-session-state state))
+  (let
+    [_valid : i64
+      (compiler-load-session-validated-slot state.slot state.shared-address)]
+    (set! compiler-load-active-session-state state)))
 
 (define (compiler-load-session-state-use-with-intern-state!
   [state : (& state CompilerLoadSessionState)]
   [intern-state : ci.InternCompatState]) : unit
   (let
     [handle : CompilerLoadSessionState
-      (CompilerLoadSessionState
-        state.slot
-        state.shared-address
-        state.generation)]
+      (CompilerLoadSessionState state.slot state.shared-address (cast 0 : u64))]
     (set!
       (array-ref (compiler-load-session-data handle).intern-state 0)
       intern-state)
@@ -5253,10 +5300,12 @@
     true))
 
 (define (compiler-load-session-cache-disable-for-test!) : unit
-  (set!
-    compiler-load-active-session-state
-    (compiler-load-session-state-new-for-invocation
-      (& compiler-load-active-session-state)))
+  (let
+    [previous : CompilerLoadSessionState compiler-load-active-session-state]
+    (set!
+      compiler-load-active-session-state
+      (compiler-load-session-state-new-for-invocation (& previous)))
+    (compiler-load-session-state-retire! (& previous)))
   (set!
     (array-ref
       (compiler-load-session-data compiler-load-active-session-state).cache-enabled
@@ -5276,10 +5325,12 @@
 ;; those resets cannot preserve the old session's floors. Callers must invoke
 ;; this while allocating in the arena that will outlive the retired session.
 (define (compiler-load-session-fresh-reset!) : unit
-  (set!
-    compiler-load-active-session-state
-    (compiler-load-session-state-new-for-invocation
-      (& compiler-load-active-session-state)))
+  (let
+    [previous : CompilerLoadSessionState compiler-load-active-session-state]
+    (set!
+      compiler-load-active-session-state
+      (compiler-load-session-state-new-for-invocation (& previous)))
+    (compiler-load-session-state-retire! (& previous)))
   (compiler-load-session-reset-pools!)
   ;; Fresh sessions retire every cached AST owner, so no declaration-origin
   ;; sidecar keyed by a retired storage address may survive into the next run.

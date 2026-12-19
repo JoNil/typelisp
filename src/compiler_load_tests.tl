@@ -8413,3 +8413,196 @@
       ok
       (io.panic
         "compiler-load: cached numeric literal spellings did not survive session reset"))))
+
+(test
+  compiler-load-dependency-catalog-double-retire-safe
+  (let
+    [c1 : load.CompilerLoadDependencyCatalogRegistry
+      (load.compiler-load-dependency-catalog-registry-new)]
+    [free-before : i64
+      (array-ref load.compiler-load-slot-registry.free-lists 0).count]
+    (unless
+      (and
+        (> c1.slot 0)
+        (!= c1.id (cast 0 : u64))
+        (=
+          (array-ref load.compiler-load-slot-registry.catalog-slots c1.slot).id
+          c1.id))
+      (io.panic "compiler-load: fresh catalog slot id mismatch"))
+    (load.compiler-load-dependency-catalog-retire! c1)
+    (let
+      [free-after-first : i64
+        (array-ref load.compiler-load-slot-registry.free-lists 0).count]
+      (unless
+        (and
+          (= free-after-first (+ free-before 1))
+          (=
+            (array-ref load.compiler-load-slot-registry.catalog-slots c1.slot).id
+            (cast 0 : u64)))
+        (io.panic "compiler-load: first catalog retire did not free slot"))
+      (load.compiler-load-dependency-catalog-retire! c1)
+      (unless
+        (=
+          (array-ref load.compiler-load-slot-registry.free-lists 0).count
+          free-after-first)
+        (io.panic "compiler-load: catalog double-retire must be a no-op"))
+      (let
+        [c2 : load.CompilerLoadDependencyCatalogRegistry
+          (load.compiler-load-dependency-catalog-registry-new)]
+        [c3 : load.CompilerLoadDependencyCatalogRegistry
+          (load.compiler-load-dependency-catalog-registry-new)]
+        [free-after-realloc : i64
+          (array-ref load.compiler-load-slot-registry.free-lists 0).count]
+        (unless
+          (and
+            (= c2.slot c1.slot)
+            (!= c2.id c1.id)
+            (!= c3.slot c2.slot)
+            (!= c3.id c2.id))
+          (io.panic "compiler-load: catalog reallocation aliased or reused id"))
+        (load.compiler-load-dependency-catalog-retire! c1)
+        (unless
+          (and
+            (=
+              (array-ref load.compiler-load-slot-registry.catalog-slots c2.slot).id
+              c2.id)
+            (=
+              (array-ref load.compiler-load-slot-registry.free-lists 0).count
+              free-after-realloc))
+          (io.panic
+            "compiler-load: stale catalog handle corrupted recycled slot"))
+        (load.compiler-load-dependency-catalog-retire! c2)
+        (load.compiler-load-dependency-catalog-retire! c3)))))
+
+(test
+  compiler-load-session-slot-reuse-and-stale-retire
+  (let
+    [s1 : load.CompilerLoadSessionState (load.compiler-load-session-state-new)]
+    [s1-copy : load.CompilerLoadSessionState s1]
+    [free-before : i64
+      (array-ref load.compiler-load-slot-registry.free-lists 1).count]
+    (load.compiler-load-session-state-retire! (& s1))
+    (let
+      [free-after-first : i64
+        (array-ref load.compiler-load-slot-registry.free-lists 1).count]
+      (unless
+        (and
+          (= free-after-first (+ free-before 1))
+          (=
+            (array-ref load.compiler-load-slot-registry.session-slots s1.slot).shared-address
+            (cast 0 : u64)))
+        (io.panic "compiler-load: first session retire did not free slot"))
+      (load.compiler-load-session-state-retire! (& s1-copy))
+      (unless
+        (=
+          (array-ref load.compiler-load-slot-registry.free-lists 1).count
+          free-after-first)
+        (io.panic "compiler-load: session double-retire must be a no-op"))
+      (let
+        [s2 : load.CompilerLoadSessionState
+          (load.compiler-load-session-state-new)]
+        (unless
+          (and (= s2.slot s1.slot) (!= s2.shared-address s1.shared-address))
+          (io.panic
+            "compiler-load: recycled session slot must get fresh shared-address"))
+        (load.compiler-load-session-state-program-cache-set-enabled-cell!
+          s2
+          false)
+        (load.compiler-load-session-state-retire! (& s1-copy))
+        (unless
+          (and
+            (=
+              (array-ref load.compiler-load-slot-registry.session-slots s2.slot).shared-address
+              s2.shared-address)
+            (not
+              (load.compiler-load-session-state-program-cache-enabled? (& s2))))
+          (io.panic
+            "compiler-load: stale session handle corrupted recycled slot"))
+        (let
+          [previous : load.CompilerLoadSessionState
+            load.compiler-load-active-session-state]
+          [default-session : load.CompilerLoadSessionState
+            (array-ref load.compiler-load-default-session-state 0)]
+          (load.compiler-load-session-state-use! (& s2))
+          (load.compiler-load-session-state-retire! (& s2))
+          (unless
+            (=
+              (array-ref load.compiler-load-slot-registry.session-slots s2.slot).shared-address
+              s2.shared-address)
+            (io.panic
+              "compiler-load: active session must be protected from retire"))
+          (load.compiler-load-session-state-retire! (& default-session))
+          (unless
+            (=
+              (array-ref
+                load.compiler-load-slot-registry.session-slots
+                default-session.slot).shared-address
+              default-session.shared-address)
+            (io.panic
+              "compiler-load: default session must be protected from retire"))
+          (load.compiler-load-session-state-restore! previous)
+          (load.compiler-load-session-state-retire! (& s2))
+          (unless
+            (=
+              (array-ref load.compiler-load-slot-registry.session-slots s2.slot).shared-address
+              (cast 0 : u64))
+            (io.panic
+              "compiler-load: restored inactive session did not retire cleanly")))))))
+
+(test
+  compiler-load-session-reset-retires-displaced-slots
+  (load.compiler-load-session-cache-disable-for-test!)
+  (load.compiler-load-session-cache-disable-for-test!)
+  (let
+    [sess-after-disable : i64
+      load.compiler-load-slot-registry.session-slot-count]
+    [cat-after-disable : i64
+      load.compiler-load-slot-registry.catalog-slot-count]
+    (for [_i (iterator.range 0 8)]
+      (load.compiler-load-session-cache-disable-for-test!))
+    (unless
+      (and
+        (=
+          load.compiler-load-slot-registry.session-slot-count
+          sess-after-disable)
+        (=
+          load.compiler-load-slot-registry.catalog-slot-count
+          cat-after-disable))
+      (io.panic
+        "compiler-load: cache-disable-for-test leaked session or catalog slots")))
+  (load.compiler-load-session-fresh-reset!)
+  (load.compiler-load-session-fresh-reset!)
+  (let
+    [sess-after-fresh : i64 load.compiler-load-slot-registry.session-slot-count]
+    [cat-after-fresh : i64 load.compiler-load-slot-registry.catalog-slot-count]
+    (for [_i (iterator.range 0 8)]
+      (load.compiler-load-session-fresh-reset!))
+    (unless
+      (and
+        (= load.compiler-load-slot-registry.session-slot-count sess-after-fresh)
+        (= load.compiler-load-slot-registry.catalog-slot-count cat-after-fresh))
+      (io.panic
+        "compiler-load: session-fresh-reset leaked session or catalog slots")))
+  (for [_w (iterator.range 0 2)]
+    (let
+      [paths (load.compiler-load-active-invocation-paths)]
+      [saved : load.CompilerCommandSession
+        (load.compiler-command-session-enter (& paths))]
+      (load.compiler-load-session-cache-disable-for-test!)
+      (load.compiler-command-session-finish saved 0)))
+  (let
+    [sess-after-cmd : i64 load.compiler-load-slot-registry.session-slot-count]
+    [cat-after-cmd : i64 load.compiler-load-slot-registry.catalog-slot-count]
+    (for [_i (iterator.range 0 6)]
+      (let
+        [paths (load.compiler-load-active-invocation-paths)]
+        [saved : load.CompilerCommandSession
+          (load.compiler-command-session-enter (& paths))]
+        (load.compiler-load-session-cache-disable-for-test!)
+        (load.compiler-command-session-finish saved 0)))
+    (unless
+      (and
+        (= load.compiler-load-slot-registry.session-slot-count sess-after-cmd)
+        (= load.compiler-load-slot-registry.catalog-slot-count cat-after-cmd))
+      (io.panic
+        "compiler-load: command-session-finish leaked displaced active slots"))))
