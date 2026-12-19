@@ -9264,7 +9264,7 @@ entry:
     (when (>= shape 2) (mir_obj.mir-fn-builder-begin-block! (&mut b)))
     (push-ins! (&mut b) mir_obj.mir-op-load 8 10 rsp none 72)
     (push-ins! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0)
-    (mir_leaf.reuse-bases! (&mut b) keep)
+    (mir_leaf.reuse-bases! (&mut b) keep false)
     (let
       [n : i64 b.instrs.len]
       [ahead : mir_obj.MirInstr (array-ref b.instrs.slots (- n 4))]
@@ -9475,7 +9475,7 @@ entry:
         mir_leaf.r-rsp
         none
         (+ 4096 (* 8 (% k 64)))))
-    (mir_leaf.reuse-bases! (&mut b) 0)
+    (mir_leaf.reuse-bases! (&mut b) 0 false)
     (for [k (iterator.range 0 n)]
       (let
         [ins : mir_obj.MirInstr (array-ref b.instrs.slots (+ 8 k))]
@@ -12453,6 +12453,183 @@ entry:
     bad))
 "
     "0|"))
+
+;; One comparison feeds both branches on fallthrough. In bypass the second
+;; comparison can also be reached with the flags of the entry test. In
+;; dispatch a switch enters via an empty block at the second comparison.
+(test
+  mir-compare-reuses-flags-across-fallthrough
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "function @order(a=%0:i64, b=%1:i64) -> i64 vars 4 {
+entry:
+  %2 = lt %0, %1 : i64
+  branch %2, less, next
+next:
+  %3 = eq %0, %1 : i64
+  branch %3, same, more
+more:
+  return 3
+same:
+  return 2
+less:
+  return 1
+}
+function @bypass(a=%0:i64, b=%1:i64) -> i64 vars 5 {
+entry:
+  %4 = eq %0, 5 : i64
+  branch %4, next, first
+first:
+  %2 = lt %0, %1 : i64
+  branch %2, less, next
+next:
+  %3 = eq %0, %1 : i64
+  branch %3, same, more
+more:
+  return 3
+same:
+  return 2
+less:
+  return 1
+}
+function @dispatch(a=%0:i64, b=%1:i64, k=%2:i64) -> i64 vars 5 {
+entry:
+  switch %2 base 0 [0:first, 1:middle, 2:less] default more
+first:
+  %3 = lt %0, %1 : i64
+  branch %3, less, middle
+middle:
+  jump next
+next:
+  %4 = eq %0, %1 : i64
+  branch %4, same, more
+more:
+  return 3
+same:
+  return 2
+less:
+  return 1
+}
+function @limits(x=%0:i64) -> i64 vars 5 {
+entry:
+  %1 = lt %0, 7 : i64
+  branch %1, out, low
+low:
+  %2 = eq %0, 7 : i64
+  branch %2, exact, high
+high:
+  %3 = gt %0, 19 : i64
+  branch %3, out, last
+last:
+  %4 = eq %0, 19 : i64
+  branch %4, exact, between
+between:
+  return 3
+exact:
+  return 2
+out:
+  return 1
+}
+function @sign(x=%0:i64) -> i64 vars 5 {
+entry:
+  %1 = lt %0, 0 : i64
+  branch %1, neg, next
+next:
+  %2 = eq %0, 0 : i64
+  branch %2, zero, pos
+pos:
+  %3 = bit_test_eq %0, 7 : i64
+  branch %3, zero, masked
+masked:
+  %4 = bit_test_ne %0, 7 : i64
+  branch %4, more, neg
+neg:
+  return 1
+more:
+  return 3
+zero:
+  return 2
+}
+function @reread(p=%0:(Ptr i64)) -> i64 vars 5 {
+entry:
+  %1 = load %0 : i64
+  %2 = lt %1, 7 : i64
+  branch %2, less, next
+next:
+  %3 = load %0 : i64
+  %4 = eq %3, 7 : i64
+  branch %4, same, more
+more:
+  return 3
+same:
+  return 2
+less:
+  return 1
+}
+function @check_flags() -> i64 vars 13 {
+entry:
+  %0 = call order(1, 2) : i64
+  %1 = call order(2, 2) : i64
+  %2 = call order(3, 2) : i64
+  %3 = call bypass(5, 9) : i64
+  %4 = call limits(19) : i64
+  %5 = call sign(0) : i64
+  %6 = add %0, %1 : i64
+  %7 = add %2, %3 : i64
+  %8 = add %4, %5 : i64
+  %9 = add %6, %7 : i64
+  %10 = add %9, %8 : i64
+  %11 = call dispatch(7, 7, 1) : i64
+  %12 = add %10, %11 : i64
+  return %12
+}"]
+    [body "entry:
+  %0 = call check_flags() : i64
+  return %0"]
+    (for [target
+      (array
+        (be_state.CompilerBackendTarget.Linux)
+        (be_state.CompilerBackendTarget.Windows))]
+      (let
+        [u (ir-exec-unit (& text) target 2)]
+        (test.assert-i64-eq
+          (unit-fn-op-count (& u) "order" mir_obj.mir-op-cmp-rr)
+          1
+          "one register compare")
+        (test.assert-i64-eq
+          (unit-fn-op-count (& u) "order" mir_obj.mir-op-jcc)
+          2
+          "both branches")
+        (test.assert-i64-eq
+          (unit-fn-op-count (& u) "bypass" mir_obj.mir-op-cmp-rr)
+          2
+          "alternate entry")
+        (test.assert-i64-eq
+          (unit-fn-op-count (& u) "dispatch" mir_obj.mir-op-cmp-rr)
+          2
+          "switch table entry")
+        (test.assert-i64-eq
+          (unit-fn-op-count (& u) "limits" mir_obj.mir-op-cmp-ri)
+          2
+          "one compare per immediate")
+        (test.assert-i64-eq
+          (unit-fn-op-count (& u) "sign" mir_obj.mir-op-test-rr)
+          1
+          "one zero test")
+        (test.assert-i64-eq
+          (unit-fn-op-count (& u) "sign" mir_obj.mir-op-test-ri)
+          1
+          "one mask test")
+        (test.assert-i64-eq
+          (unit-fn-op-count (& u) "reread" mir_obj.mir-op-cmp-mi)
+          2
+          "both memory reads")))
+    (when
+      (cfg linux true false)
+      (test.assert-true
+        (string.eq (& (ir-build-run (& text) (& body) true)) "15|")
+        "fallthrough and alternate entry"))))
 
 ;; A compare right after `d = sub a, b` of its operands branches on the sub's
 ;; flags (those of `cmp a, b`), swapped operands too; `d ==/!= 0` after a `dec`

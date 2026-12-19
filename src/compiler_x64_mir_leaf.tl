@@ -11032,6 +11032,18 @@
                 (array-ref b.instrs.slots i)
                 (mk-ins mo.mir-op-mov-rr 8 d d 0 0 0)))))))))
 
+(define (jcc-at? [b : (& mo.MirFnBuilder)] [i : i64]) : bool
+  (let
+    [op : i64 (cast (array-ref b.instrs.slots i).op : i64)]
+    (or (= op mo.mir-op-jcc) (= op mo.mir-op-jcc-local))))
+
+(define (reg-compare? [op : i64]) : bool
+  (or
+    (= op mo.mir-op-cmp-rr)
+    (= op mo.mir-op-cmp-ri)
+    (= op mo.mir-op-test-rr)
+    (= op mo.mir-op-test-ri)))
+
 (define (compact-block!
   [b : (&mut mo.MirFnBuilder)]
   [start : i64]
@@ -11095,11 +11107,7 @@
                   (= op mo.mir-op-store-r)
                   (set! rd (bit-or rd (reg-bit (cast h.src2 : i64)))))
                 (-= p 1))]
-            [(or
-              (= op mo.mir-op-cmp-rr)
-              (= op mo.mir-op-cmp-ri)
-              (= op mo.mir-op-test-rr)
-              (= op mo.mir-op-test-ri))
+            [(reg-compare? op)
               (set!
                 rd
                 (bit-or
@@ -11583,7 +11591,7 @@
 ;; shorter than off %rsp: until the register or %rsp changes, or a jump may
 ;; enter. The anchor in %rbp holds from the prologue to the end (`keep`). Last:
 ;; the other passes know the frame by its %rsp operands.
-(define (reuse-bases! [b : (&mut mo.MirFnBuilder)] [keep : i64]) : unit
+(define (reuse-bases! [b : (&mut mo.MirFnBuilder)] [keep : i64] [flags? : bool]) : unit
   (let
     ;; The registers that hold one, and its %rsp offset.
     [known : i64 0]
@@ -11591,10 +11599,43 @@
     [nb : i64 b.block-starts.len]
     [hit : (__tl_dyn-array bool) (blk-targets b nb)]
     [bk : i64 0]
-    (for [i (it.range 0 b.instrs.len)]
+    [entry : i64 0]
+    [n : i64 b.instrs.len]
+    [from : i64 0]
+    [wp : i64 0]
+    [bj : i64 0]
+    [lc : i64 0]
+    (for [i (it.range 0 n)]
       (while (and (< bk nb) (<= (array-ref b.block-starts.slots bk) i))
-        (when (array-ref hit bk) (set! known (bit-and known keep)))
+        (when
+          (array-ref hit bk)
+          (set! known (bit-and known keep))
+          (set! entry i))
         (+= bk 1))
+      ;; cmp; jcc; cmp; jcc. No jump or table entry, even via an empty
+      ;; block, enters at the first jcc or the second cmp. Local labels
+      ;; break adjacency. The jcc preserves both the registers and flags.
+      (when
+        (and
+          flags?
+          (reg-compare? (cast (array-ref b.instrs.slots i).op : i64))
+          (>= (- i 2) entry)
+          (< (+ i 1) n)
+          (jcc-at? b (- i 1))
+          (jcc-at? b (+ i 1))
+          ;; Leave a repeated condition for branch simplification. Dropping
+          ;; only its compare leaves a never-taken branch and changes layout.
+          (!=
+            (array-ref b.instrs.slots (- i 1)).cc
+            (array-ref b.instrs.slots (+ i 1)).cc)
+          (ins=? b (- i 2) i))
+        ;; Move only completed spans. A dropped compare's block starts
+        ;; and line rows land on the branch that takes its flags.
+        (set! bj (shift-down! (&mut b.block-starts) bj 1 i (- from wp)))
+        (set! lc (shift-down! (&mut b.locs) lc 2 i (- from wp)))
+        (set! wp (move-span! b from i wp))
+        (set! from (+ i 1))
+        (continue))
       ;; With no base known, only a `lea` matters.
       (when
         (and
@@ -11675,7 +11716,12 @@
         (when
           (and (>= off 0) (!= dst r-rsp))
           (set! known (bit-or known (shl 1 dst)))
-          (set! (array-ref at dst) off))))))
+          (set! (array-ref at dst) off))))
+    (when (= from 0) (return unit))
+    (shift-down! (&mut b.block-starts) bj 1 n (- from wp))
+    (shift-down! (&mut b.locs) lc 2 n (- from wp))
+    (set! b.instrs.len (move-span! b from n wp))
+    (mo.mir-fn-builder-unique-locs! b 0)))
 
 (define (anchor-lea? [ins : (& mo.MirInstr)]) : bool
   (and (= (cast ins.op : i64) mo.mir-op-lea-idx) (= (cast ins.dst : i64) r-rbp)))
@@ -13964,7 +14010,12 @@
     (drop-dead-spill-stores! b dse (&mut tails) ctx.anchor?)
     (when ctx.framed? (merge-tails! b (& tails)))
     (when ctx.framed? (drop-idle-saves! b (& ctx)))
-    (when ctx.framed? (reuse-bases! b (pick ctx.anchor? (shl 1 r-rbp) 0)))
+    (when
+      ctx.framed?
+      (reuse-bases!
+        b
+        (pick ctx.anchor? (shl 1 r-rbp) 0)
+        (and dup? (bs.compiler-backend-state-scalar-registers-enabled? st))))
     ;; Legacy Win64 lowering closes a body that ends in a (noreturn) call with
     ;; `ud2`, keeping the return address inside the function's unwind range.
     (when
