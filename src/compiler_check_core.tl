@@ -741,7 +741,9 @@
 
 (define (compiler-check-target-from-cfgs [cfgs : sym_i64_env.SymI64Env])
   (:cold) : target_cfg.CompilerTargetCfg
-  (if (cfg_core.compiler-cfg-enabled? cfgs (ci.intern "windows"))
+  (if (cfg_core.compiler-cfg-enabled?
+    cfgs
+    (ci.intern-borrowed-explicit-arena "windows"))
     (target_cfg.CompilerTargetCfg.Windows)
     (target_cfg.CompilerTargetCfg.Linux)))
 

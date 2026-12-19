@@ -865,9 +865,7 @@
           ;; unsafe: drops the scratch-owned global load session as this arena's
           ;; last act, so no global outlives the state it points into
           (compiler_driver_core.compiler-driver-reset-file-state!))
-        (unsafe
-          ;; unsafe: resets the global persistent intern arena
-          (ci.intern-persistent-arena-reset!))
+        (ci.intern-persistent-arena-reset!)
         production))))
 
 (define (selfhost-check-package-production-in

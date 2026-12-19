@@ -106,25 +106,9 @@
   `(unsafe
     (ptr-write! (ptr-offset (int->ptr ,address : (MutPtr u32)) ,index) ,value)))
 
-;; A few compatibility snapshots intentionally share live process-global
-;; storage. Require an explicit raw-pointer read for those shallow views;
-;; ordinary non-Copy global reads remain rejected.
-(defmacro (intern-global-shared-view [place : Expr]) : Expr
-  `(unsafe
-    (ptr-read (ptr-addr-of ,place))))
-
 (defmacro (intern-core-cell-ptr [cell : Expr]) : (Ptr CompilerInternCore)
   `(unsafe
     (ptr-cast (__tl_array-data ,cell) : (Ptr CompilerInternCore))))
-
-(defmacro (intern-active-core-ptr) : (Ptr CompilerInternCore)
-  `(intern-core-cell-ptr intern-active-core))
-
-(defmacro (intern-active-core-mut-ptr) : (MutPtr CompilerInternCore)
-  `(unsafe
-    (ptr-cast
-      (__tl_array-data intern-active-core)
-      : (MutPtr CompilerInternCore))))
 
 (defmacro (intern-source-fast-read
   [core-ptr : Expr]
@@ -610,6 +594,29 @@
     (intern-structural-table-reinitialize-in-arena! (&mut cell) arena-handle)
     cell))
 
+;; Clear a retired table's descriptors before its owning arena is destroyed.
+;; The table cell itself stays in arena 0 so the slot can be reused in place.
+(define (intern-structural-table-retire!
+  [cell : (&mut cell (__tl_dyn-array InternStructuralTable))]) : unit
+  (in-arena
+    intern-core-slots-arena
+    (let
+      [table : (&mut cell InternStructuralTable) (&mut (array-ref cell 0))]
+      (set! table.owner 0)
+      (set! table.entries (__tl_make-array InternStructuralEntry 0))
+      (set! table.map-slots (__tl_make-array u32 0))
+      (set! table.len 0)
+      (set! table.generated-symbol-handles (__tl_make-array InternSlotId 0))
+      (set! table.rendered-names (__tl_make-array String 0))
+      (set! table.pair-fast-cache (__tl_make-array i64 0))
+      (set! table.triple-fast-cache (__tl_make-array i64 0))
+      (set! table.records-arena 0)
+      (set! table.map-arena 0)
+      (set! table.owning-arena 0)
+      (set! table.cache-alloc-gen 0)
+      (set! table.floor-cache-alloc-gen 0)
+      (set! (array-ref cell 1) (owned_view.compiler-owned-element-view cell 0)))))
+
 ;; --- DOD growable intern core ---
 (defstruct InternSourceArrays
   (slots (__tl_dyn-array String))
@@ -714,6 +721,87 @@
   (gen-map-resizes i64)
   (floor-gen-map-resizes i64))
 
+(define (intern-core-init-cell!
+  [core-cell : (&mut core-cell (__tl_dyn-array CompilerInternCore))]
+  [table-id-cell : (__tl_dyn-array i64)]
+  [reset-generation-cell : (__tl_dyn-array i64)]
+  [structural-table-cell : (__tl_dyn-array InternStructuralTable)]
+  [table-id : i64]
+  [reset-generation : i64]
+  [profile-metrics-address : u64]) : unit
+  (let
+    [persistent-arena-handle : i64 (tl_arena_make)]
+    (set! (array-ref table-id-cell 0) table-id)
+    (set! (array-ref reset-generation-cell 0) reset-generation)
+    (intern-structural-table-reinitialize-in-arena!
+      (&mut structural-table-cell)
+      persistent-arena-handle)
+    (let
+      [owner : i64
+        (__tl-project-field (array-ref structural-table-cell 0) owner)]
+      [first-raw : i64 (intern-structural-raw-for-index owner 0)]
+      (set!
+        (array-ref core-cell 0)
+        (CompilerInternCore
+          0
+          (cast 0 : u64)
+          (cast 0 : u64)
+          first-raw
+          0
+          table-id
+          reset-generation
+          (- (intern-capacity) 1)
+          (__tl_make-array String 0)
+          (__tl_make-array bool 0)
+          (__tl_make-array i32 0)
+          (__tl_make-array i32 0)
+          (__tl_make-array InternSlotId 0)
+          (__tl_make-array InternSlotId 0)
+          (__tl_make-array InternSlotId 0)
+          (__tl_make-array InternSlotId 0)
+          (__tl_make-array u8 0)
+          table-id-cell
+          reset-generation-cell
+          structural-table-cell
+          persistent-arena-handle
+          0
+          false
+          -1
+          false
+          profile-metrics-address
+          0
+          0
+          0
+          0
+          (intern-source-arrays-empty)
+          (__tl_make-array InternGeneratedSegment 0)
+          0
+          0
+          false
+          0
+          0
+          (__tl_make-array InternSlotId 0)
+          (__tl_make-array i64 0)
+          (__tl_make-array i32 0)
+          0
+          0
+          0
+          0
+          0
+          0
+          (__tl_make-array InternSlotId 0)
+          (__tl_make-array i64 0)
+          (__tl_make-array InternSlotId 0)
+          (__tl_make-array i64 0)
+          (__tl_make-array i32 0)
+          0
+          0
+          0
+          0
+          0
+          0
+          0)))))
+
 (define (intern-core-new-cell
   [table-id : i64]
   [reset-generation : i64]
@@ -721,80 +809,212 @@
   (let
     [table-id-cell : (__tl_dyn-array i64) (__tl_make-array i64 1)]
     [reset-generation-cell : (__tl_dyn-array i64) (__tl_make-array i64 1)]
-    [persistent-arena-handle : i64 (tl_arena_make)]
     [structural-table-cell : (__tl_dyn-array InternStructuralTable)
-      (intern-structural-table-cell-new-in-arena persistent-arena-handle)]
-    [owner : i64 (__tl-project-field (array-ref structural-table-cell 0) owner)]
-    [first-raw : i64 (intern-structural-raw-for-index owner 0)]
+      (__tl_make-array InternStructuralTable 2)]
     [core-cell : (__tl_dyn-array CompilerInternCore)
       (__tl_make-array CompilerInternCore 1)]
-    (set! (array-ref table-id-cell 0) table-id)
-    (set! (array-ref reset-generation-cell 0) reset-generation)
-    (set!
-      (array-ref core-cell 0)
-      (CompilerInternCore
-        0
-        (cast 0 : u64)
-        (cast 0 : u64)
-        first-raw
-        0
-        table-id
-        reset-generation
-        (- (intern-capacity) 1)
-        (__tl_make-array String 0)
-        (__tl_make-array bool 0)
-        (__tl_make-array i32 0)
-        (__tl_make-array i32 0)
-        (__tl_make-array InternSlotId 0)
-        (__tl_make-array InternSlotId 0)
-        (__tl_make-array InternSlotId 0)
-        (__tl_make-array InternSlotId 0)
-        (__tl_make-array u8 0)
-        table-id-cell
-        reset-generation-cell
-        structural-table-cell
-        persistent-arena-handle
-        0
-        false
-        -1
-        false
-        profile-metrics-address
-        0
-        0
-        0
-        0
-        (intern-source-arrays-empty)
-        (__tl_make-array InternGeneratedSegment 0)
-        0
-        0
-        false
-        0
-        0
-        (__tl_make-array InternSlotId 0)
-        (__tl_make-array i64 0)
-        (__tl_make-array i32 0)
-        0
-        0
-        0
-        0
-        0
-        0
-        (__tl_make-array InternSlotId 0)
-        (__tl_make-array i64 0)
-        (__tl_make-array InternSlotId 0)
-        (__tl_make-array i64 0)
-        (__tl_make-array i32 0)
-        0
-        0
-        0
-        0
-        0
-        0
-        0))
+    (intern-core-init-cell!
+      (&mut core-cell)
+      table-id-cell
+      reset-generation-cell
+      structural-table-cell
+      table-id
+      reset-generation
+      profile-metrics-address)
     core-cell))
 
-(define intern-active-core : (__tl_dyn-array CompilerInternCore)
-  (intern-core-new-cell 0 0 (cast 0 : u64)))
+;; Reinitialize an existing slot's 1-element core cell, reusing its arena-0
+;; identity/structure cells so repeated jobs do not pin or grow arena-0 storage.
+(define (intern-core-reuse-cell!
+  [core-cell : (&mut core-cell (__tl_dyn-array CompilerInternCore))]
+  [table-id : i64]
+  [reset-generation : i64]
+  [profile-metrics-address : u64]) : unit
+  (let
+    [core (&mut (array-ref core-cell 0))]
+    [persistent-arena-handle : i64 (tl_arena_make)]
+    (intern-core-clear-retired! core)
+    (set! (array-ref core.table-id-cell 0) table-id)
+    (set! (array-ref core.reset-generation-cell 0) reset-generation)
+    (intern-structural-table-reinitialize-in-arena!
+      (&mut core.structural-table-cell)
+      persistent-arena-handle)
+    (let
+      [owner : i64 (array-ref core.structural-table-cell 0).owner]
+      (set!
+        core.active-structural-first-raw
+        (intern-structural-raw-for-index owner 0)))
+    (set! core.table-id table-id)
+    (set! core.reset-generation reset-generation)
+    (set! core.generated-next-id (- (intern-capacity) 1))
+    (set! core.persistent-arena persistent-arena-handle)
+    (set! core.profile-metrics-address profile-metrics-address)))
+
+;; Invalidate every descriptor and dangling pointer in a retired core cell.
+(define (intern-core-clear-retired! [core : (&mut core CompilerInternCore)]) : unit
+  (in-arena
+    intern-core-slots-arena
+    (set! core.pool-count 0)
+    (set! core.active-structural-pair-fast-cache-address (cast 0 : u64))
+    (set! core.active-structural-triple-fast-cache-address (cast 0 : u64))
+    (set! core.active-structural-first-raw 0)
+    (set! core.active-structural-len 0)
+    (set! core.table-id 0)
+    (set! core.reset-generation 0)
+    (set! core.generated-next-id 0)
+    (set! (array-ref core.table-id-cell 0) 0)
+    (set! (array-ref core.reset-generation-cell 0) 0)
+    (intern-structural-table-retire! (&mut core.structural-table-cell))
+    (set! core.persistent-arena 0)
+    (set! core.persistent-arena-floor-mark 0)
+    (set! core.map-ready false)
+    (set! core.name-cache-id -1)
+    (set! core.name-cache-ready false)
+    (set! core.profile-metrics-address (cast 0 : u64))
+    (set! core.source-slots (__tl_make-array String 0))
+    (set! core.source-qualified-slots (__tl_make-array bool 0))
+    (set! core.source-last-slash-slots (__tl_make-array i32 0))
+    (set! core.source-first-dot-slots (__tl_make-array i32 0))
+    (set! core.source-leading-dot-id-slots (__tl_make-array InternSlotId 0))
+    (set! core.source-dotted-prefix-id-slots (__tl_make-array InternSlotId 0))
+    (set! core.source-module-id-slots (__tl_make-array InternSlotId 0))
+    (set! core.source-base-id-slots (__tl_make-array InternSlotId 0))
+    (set! core.source-macro-prefix-class-slots (__tl_make-array u8 0))
+    (set! core.source-alloc-gen 0)
+    (set! core.floor-source-alloc-gen 0)
+    (set! core.source-resizes 0)
+    (set! core.floor-source-resizes 0)
+    (set! core.floor-source-arrays (intern-source-arrays-empty))
+    (set! core.generated-segments (__tl_make-array InternGeneratedSegment 0))
+    (set! core.generated-seg-count 0)
+    (set! core.floor-generated-seg-count 0)
+    (set! core.floor-generated-dir-ready false)
+    (set! core.generated-resizes 0)
+    (set! core.floor-generated-resizes 0)
+    (set! core.map-id-slots (__tl_make-array InternSlotId 0))
+    (set! core.map-hash-slots (__tl_make-array i64 0))
+    (set! core.map-dirty-log (__tl_make-array i32 0))
+    (set! core.map-alloc-gen 0)
+    (set! core.floor-map-alloc-gen 0)
+    (set! core.map-dirty-alloc-gen 0)
+    (set! core.floor-map-dirty-alloc-gen 0)
+    (set! core.map-resizes 0)
+    (set! core.floor-map-resizes 0)
+    (set! core.floor-map-id-slots (__tl_make-array InternSlotId 0))
+    (set! core.floor-map-hash-slots (__tl_make-array i64 0))
+    (set! core.gen-map-id-slots (__tl_make-array InternSlotId 0))
+    (set! core.gen-map-hash-slots (__tl_make-array i64 0))
+    (set! core.gen-map-dirty-log (__tl_make-array i32 0))
+    (set! core.gen-map-live 0)
+    (set! core.gen-map-alloc-gen 0)
+    (set! core.floor-gen-map-alloc-gen 0)
+    (set! core.gen-map-dirty-alloc-gen 0)
+    (set! core.floor-gen-map-dirty-alloc-gen 0)
+    (set! core.gen-map-resizes 0)
+    (set! core.floor-gen-map-resizes 0)))
+
+;; Every compatibility table owns one stable slot in a process-lifetime outer
+;; table. The outer descriptor moves between arena-0 generations, while each
+;; 1-element core cell keeps its allocation address across growth.
+(define intern-core-slots : (__tl_dyn-array (__tl_dyn-array CompilerInternCore))
+  (let
+    [slots : (__tl_dyn-array (__tl_dyn-array CompilerInternCore))
+      (__tl_make-array (__tl_dyn-array CompilerInternCore) 8)]
+    (set! (array-ref slots 0) (intern-core-new-cell 0 0 (cast 0 : u64)))
+    slots))
+(define intern-core-slots-arena : arena.Arena
+  (arena.current))
+
+;; Retired slots form a persistent LIFO free list; each retired core's
+;; name-cache-id holds the next slot and -1 ends the list.
+(define intern-core-slot-free-head : i64
+  -1)
+(define intern-core-slot-count : i64
+  1)
+(define intern-active-core-slot : i64
+  0)
+(define intern-active-core-address : u64
+  (intern-i64-array-address (array-ref intern-core-slots 0)))
+
+(define (intern-core-slot-address [slot : i64]) : u64
+  (intern-i64-array-address (array-ref intern-core-slots slot)))
+
+(defmacro (intern-active-core-ptr) : (Ptr CompilerInternCore)
+  `(unsafe
+    (int->ptr intern-active-core-address : (Ptr CompilerInternCore))))
+
+(defmacro (intern-active-core-mut-ptr) : (MutPtr CompilerInternCore)
+  `(unsafe
+    (int->ptr intern-active-core-address : (MutPtr CompilerInternCore))))
+
+(define (intern-core-slots-grow-copy!
+  [slots : (&mut slots (__tl_dyn-array (__tl_dyn-array CompilerInternCore)))]
+  [new-capacity : i64]
+  [count : i64]) : (__tl_dyn-array (__tl_dyn-array CompilerInternCore))
+  (let
+    [grown : (__tl_dyn-array (__tl_dyn-array CompilerInternCore))
+      (__tl_make-array (__tl_dyn-array CompilerInternCore) new-capacity)]
+    [index : i64 0]
+    (while (< index count)
+      (let
+        [moved : (__tl_dyn-array CompilerInternCore)
+          (replace!
+            (array-ref slots index)
+            (__tl_make-array CompilerInternCore 0))]
+        (set! (array-ref grown index) moved))
+      (+= index 1))
+    grown))
+
+(define (intern-core-slots-grow!) : unit
+  (let
+    [old-capacity : i64 (array-length intern-core-slots)]
+    [new-capacity : i64
+      (if (< old-capacity 8)
+        8
+        (* old-capacity 2))]
+    (set!
+      intern-core-slots
+      (in-arena
+        intern-core-slots-arena
+        (intern-core-slots-grow-copy!
+          (&mut intern-core-slots)
+          new-capacity
+          intern-core-slot-count)))))
+
+(define (intern-core-slot-register!
+  [table-id : i64]
+  [reset-generation : i64]
+  [profile-metrics-address : u64]) : i64
+  (if (>= intern-core-slot-free-head 0)
+    (let
+      [slot : i64 intern-core-slot-free-head]
+      (set!
+        intern-core-slot-free-head
+        (array-ref (array-ref intern-core-slots slot) 0).name-cache-id)
+      (in-arena
+        intern-core-slots-arena
+        (intern-core-reuse-cell!
+          (&mut (array-ref intern-core-slots slot))
+          table-id
+          reset-generation
+          profile-metrics-address))
+      slot)
+    (begin
+      (when
+        (>= intern-core-slot-count (array-length intern-core-slots))
+        (intern-core-slots-grow!))
+      (let
+        [slot : i64 intern-core-slot-count]
+        (set!
+          (array-ref intern-core-slots slot)
+          (in-arena
+            intern-core-slots-arena
+            (intern-core-new-cell
+              table-id
+              reset-generation
+              profile-metrics-address)))
+        (set! intern-core-slot-count (+ slot 1))
+        slot))))
 
 ;; Read-only synced mirror globals retained for external tests and hot macros.
 (define intern-persistent-arena-floor-mark : i64
@@ -803,7 +1023,7 @@
   (__tl-project-field
     (array-ref
       (__tl-project-field
-        (array-ref intern-active-core 0)
+        (array-ref (array-ref intern-core-slots intern-active-core-slot) 0)
         structural-table-cell)
       0)
     owner))
@@ -812,7 +1032,7 @@
     (__tl-project-field
       (array-ref
         (__tl-project-field
-          (array-ref intern-active-core 0)
+          (array-ref (array-ref intern-core-slots intern-active-core-slot) 0)
           structural-table-cell)
         0)
       entries)))
@@ -888,15 +1108,18 @@
 
 (define (intern-active-structural-sync-slow!
   [cell : (& cell (__tl_dyn-array InternStructuralTable))]) : unit
-  (let
-    [table : (& cell InternStructuralTable) (& (array-ref cell 0))]
-    (intern-core-sync-active-structural-fields!
-      (&mut (array-ref intern-active-core 0))
-      table.owner
-      table.len
-      (intern-i64-array-address table.entries)
-      (intern-structural-cache-address (& table.pair-fast-cache))
-      (intern-structural-cache-address (& table.triple-fast-cache)))))
+  (in-arena
+    intern-core-slots-arena
+    (let
+      [table : (& cell InternStructuralTable) (& (array-ref cell 0))]
+      (intern-core-sync-active-structural-fields!
+        (&mut
+          (array-ref (array-ref intern-core-slots intern-active-core-slot) 0))
+        table.owner
+        table.len
+        (intern-i64-array-address table.entries)
+        (intern-structural-cache-address (& table.pair-fast-cache))
+        (intern-structural-cache-address (& table.triple-fast-cache))))))
 
 (define (intern-active-structural-sync!
   [cell : (& cell (__tl_dyn-array InternStructuralTable))]) : unit
@@ -1000,7 +1223,8 @@
   (let
     [raw : i64
       (intern-structural-table-intern
-        (&mut (array-ref intern-active-core 0).structural-table-cell)
+        (&mut
+          (array-ref (array-ref intern-core-slots intern-active-core-slot) 0).structural-table-cell)
         (intern-structural-kind-pair)
         left-id
         0
@@ -1013,7 +1237,8 @@
       (set!
         fast-addr
         (intern-structural-ensure-fast-cache!
-          (&mut (array-ref intern-active-core 0).structural-table-cell)
+          (&mut
+            (array-ref (array-ref intern-core-slots intern-active-core-slot) 0).structural-table-cell)
           pair-fast-cache
           (intern-structural-pair-fast-cache-words)))
       (unsafe
@@ -1159,7 +1384,8 @@
   (let
     [raw : i64
       (intern-structural-table-intern
-        (&mut (array-ref intern-active-core 0).structural-table-cell)
+        (&mut
+          (array-ref (array-ref intern-core-slots intern-active-core-slot) 0).structural-table-cell)
         (intern-structural-kind-triple)
         left-id
         middle-id
@@ -1172,7 +1398,8 @@
       (set!
         fast-addr
         (intern-structural-ensure-fast-cache!
-          (&mut (array-ref intern-active-core 0).structural-table-cell)
+          (&mut
+            (array-ref (array-ref intern-core-slots intern-active-core-slot) 0).structural-table-cell)
           triple-fast-cache
           (intern-structural-triple-fast-cache-words)))
       (unsafe
@@ -2076,7 +2303,7 @@
   (define (intern-profile-note-active-source-bytes [len : i64]) : unit
     (intern-profile-note-source-bytes
       (__tl-project-field
-        (array-ref intern-active-core 0)
+        (array-ref (array-ref intern-core-slots intern-active-core-slot) 0)
         profile-metrics-address)
       len)))
 
@@ -2141,7 +2368,7 @@
     compile-profile
     (intern-hash-words-with-profile
       (__tl-project-field
-        (array-ref intern-active-core 0)
+        (array-ref (array-ref intern-core-slots intern-active-core-slot) 0)
         profile-metrics-address)
       src
       start
@@ -2274,7 +2501,9 @@
     (intern-private-string-length text)))
 
 (define (intern-persistent-copy [text : (& text str)]) : String
-  (intern-core-persistent-copy (& (array-ref intern-active-core 0)) text))
+  (intern-core-persistent-copy
+    (& (array-ref (array-ref intern-core-slots intern-active-core-slot) 0))
+    text))
 
 (define (intern-persistent-copy-in-arena
   [arena-handle : i64]
@@ -4200,111 +4429,77 @@
 
 ;; --- Compat state, semantic view, and source-name session ---
 (defstruct InternCompatState
-  (core (__tl_dyn-array CompilerInternCore))
-  (reset-generation (__tl_dyn-array i64))
-  (reset-generation-snapshotted bool))
+  (core-slot i64)
+  (core-address u64)
+  (reset-generation i64)
+  (reset-generation-snapshotted bool)
+  (table-id i64))
 
 (defstruct InternSemanticNameView
-  (core (__tl_dyn-array CompilerInternCore)))
+  (core-slot i64))
 
 (define (intern-semantic-name-view-empty) : InternSemanticNameView
-  (InternSemanticNameView
-    (__tl_make-array
-      (CompilerInternCore
-        0
-        (cast 0 : u64)
-        (cast 0 : u64)
-        0
-        0
-        0
-        0
-        (- (intern-capacity) 1)
-        (__tl_make-array String 0)
-        (__tl_make-array bool 0)
-        (__tl_make-array i32 0)
-        (__tl_make-array i32 0)
-        (__tl_make-array InternSlotId 0)
-        (__tl_make-array InternSlotId 0)
-        (__tl_make-array InternSlotId 0)
-        (__tl_make-array InternSlotId 0)
-        (__tl_make-array u8 0)
-        (__tl_make-array i64 0)
-        (__tl_make-array i64 0)
-        (__tl_make-array InternStructuralTable 0)
-        0
-        0
-        false
-        -1
-        false
-        (cast 0 : u64)
-        0
-        0
-        0
-        0
-        (intern-source-arrays-empty)
-        (__tl_make-array InternGeneratedSegment 0)
-        0
-        0
-        false
-        0
-        0
-        (__tl_make-array InternSlotId 0)
-        (__tl_make-array i64 0)
-        (__tl_make-array i32 0)
-        0
-        0
-        0
-        0
-        0
-        0
-        (__tl_make-array InternSlotId 0)
-        (__tl_make-array i64 0)
-        (__tl_make-array InternSlotId 0)
-        (__tl_make-array i64 0)
-        (__tl_make-array i32 0)
-        0
-        0
-        0
-        0
-        0
-        0
-        0))))
+  (InternSemanticNameView -1))
 
 (define (intern-compat-state-semantic-name-view [state : InternCompatState]) : InternSemanticNameView
-  (InternSemanticNameView state.core))
+  (InternSemanticNameView state.core-slot))
 
 (define (intern-semantic-name-view-str
   [view : (& view InternSemanticNameView)]
   [id : i64]) : String
-  (intern-core-str-at (intern-core-cell-ptr view.core) id))
+  (if (< view.core-slot 0)
+    ""
+    (intern-core-str-at
+      (intern-core-cell-ptr (array-ref intern-core-slots view.core-slot))
+      id)))
 
 (define (intern-semantic-name-view-qualified?
   [view : (& view InternSemanticNameView)]
   [id : i64]) : bool
-  (intern-core-qualified? (intern-core-cell-ptr view.core) id))
+  (and
+    (>= view.core-slot 0)
+    (intern-core-qualified?
+      (intern-core-cell-ptr (array-ref intern-core-slots view.core-slot))
+      id)))
 
 (define (intern-semantic-name-view-qualified-base-id
   [view : (& view InternSemanticNameView)]
   [id : i64]) : i64
-  (intern-core-base-id (intern-core-cell-ptr view.core) id))
+  (if (< view.core-slot 0)
+    -1
+    (intern-core-base-id
+      (intern-core-cell-ptr (array-ref intern-core-slots view.core-slot))
+      id)))
 
 (define (intern-semantic-name-view-first-dot
   [view : (& view InternSemanticNameView)]
   [id : i64]) : i64
-  (intern-core-first-dot (intern-core-cell-ptr view.core) id))
+  (if (< view.core-slot 0)
+    -1
+    (intern-core-first-dot
+      (intern-core-cell-ptr (array-ref intern-core-slots view.core-slot))
+      id)))
 
 (define (intern-semantic-name-view-leading-dot-id
   [view : (& view InternSemanticNameView)]
   [id : i64]) : i64
-  (intern-core-leading-dot-id (intern-core-cell-ptr view.core) id))
+  (if (< view.core-slot 0)
+    -1
+    (intern-core-leading-dot-id
+      (intern-core-cell-ptr (array-ref intern-core-slots view.core-slot))
+      id)))
 
 (define (intern-semantic-name-view-dotted-tail-id
   [view : (& view InternSemanticNameView)]
   [id : i64]) : i64
-  (intern-core-dotted-tail-id (intern-core-cell-ptr view.core) id))
+  (if (< view.core-slot 0)
+    -1
+    (intern-core-dotted-tail-id
+      (intern-core-cell-ptr (array-ref intern-core-slots view.core-slot))
+      id)))
 
 (defstruct InternSourceNameSession
-  (core (__tl_dyn-array CompilerInternCore))
+  (core-slot i64)
   (table-id i64)
   (reset-generation i64)
   (source-count i64)
@@ -4326,29 +4521,34 @@
   (StaleGeneration)
   (InvalidIdentity))
 
-(define (intern-compat-state-from-core-cell
-  [core-cell : (__tl_dyn-array CompilerInternCore)]) : InternCompatState
-  (let
-    [reset-gen : (__tl_dyn-array i64) (__tl_make-array i64 1)]
-    (set! (array-ref reset-gen 0) (array-ref core-cell 0).reset-generation)
-    (InternCompatState core-cell reset-gen false)))
-
 (cfg
   (any compile-profile test)
   (define (intern-compat-state-new-with-profile-metrics-address
     [profile-metrics-address : u64]) : InternCompatState
-    (intern-compat-state-from-core-cell
-      (intern-core-new-cell
-        (intern-table-id-allocate!)
-        (intern-generation-allocate!)
-        profile-metrics-address))))
+    (let
+      [table-id : i64 (intern-table-id-allocate!)]
+      [reset-gen : i64 (intern-generation-allocate!)]
+      [core-slot : i64
+        (intern-core-slot-register! table-id reset-gen profile-metrics-address)]
+      (InternCompatState
+        core-slot
+        (intern-core-slot-address core-slot)
+        reset-gen
+        false
+        table-id))))
 
 (define (intern-compat-state-new) : InternCompatState
-  (intern-compat-state-from-core-cell
-    (intern-core-new-cell
-      (intern-table-id-allocate!)
-      (intern-generation-allocate!)
-      (cast 0 : u64))))
+  (let
+    [table-id : i64 (intern-table-id-allocate!)]
+    [reset-gen : i64 (intern-generation-allocate!)]
+    [core-slot : i64
+      (intern-core-slot-register! table-id reset-gen (cast 0 : u64))]
+    (InternCompatState
+      core-slot
+      (intern-core-slot-address core-slot)
+      reset-gen
+      false
+      table-id)))
 
 ;; Capture the currently installed compatibility table as a serial/test view.
 ;; The underlying core cell is shared with the active table while
@@ -4356,33 +4556,52 @@
 ;; resets on another standalone job do not mutate a captured view's observed
 ;; generation.
 (define (intern-compat-state-capture-active) : InternCompatState
-  (let
-    [core-cell : (__tl_dyn-array CompilerInternCore)
-      (intern-global-shared-view intern-active-core)]
-    [reset-gen : (__tl_dyn-array i64) (__tl_make-array i64 1)]
-    (set! (array-ref reset-gen 0) (array-ref core-cell 0).reset-generation)
-    (InternCompatState core-cell reset-gen true)))
+  (InternCompatState
+    intern-active-core-slot
+    intern-active-core-address
+    (array-ref (array-ref intern-core-slots intern-active-core-slot) 0).reset-generation
+    true
+    (array-ref (array-ref intern-core-slots intern-active-core-slot) 0).table-id))
+
+(define (intern-compat-state-copy [state : (& state InternCompatState)]) : InternCompatState
+  (InternCompatState
+    state.core-slot
+    state.core-address
+    state.reset-generation
+    state.reset-generation-snapshotted
+    state.table-id))
 
 (define (intern-compat-state-pool-len [state : (& state InternCompatState)]) : i64
-  (array-ref state.core 0).pool-count)
+  (array-ref (array-ref intern-core-slots state.core-slot) 0).pool-count)
 
 (define (intern-compat-state-generation [state : (& state InternCompatState)]) : i64
   (if state.reset-generation-snapshotted
-    (array-ref state.reset-generation 0)
-    (array-ref (array-ref state.core 0).reset-generation-cell 0)))
+    state.reset-generation
+    (array-ref
+      (array-ref (array-ref intern-core-slots state.core-slot) 0).reset-generation-cell
+      0)))
 
 (define (intern-compat-state-table-id [state : (& state InternCompatState)]) : i64
-  (array-ref (array-ref state.core 0).table-id-cell 0))
+  state.table-id)
+
+(define (intern-compat-state-generated-next-id
+  [state : (& state InternCompatState)]) : i64
+  (array-ref (array-ref intern-core-slots state.core-slot) 0).generated-next-id)
+
+(define (intern-compat-state-core-ptr [state : (& state InternCompatState)]) : (Ptr
+    CompilerInternCore)
+  (unsafe
+    (int->ptr state.core-address : (Ptr CompilerInternCore))))
 
 (cfg
   (any compile-profile test)
   (define (intern-compat-state-profile-metrics-address-ref
     [state : (& state InternCompatState)]) : u64
-    (array-ref state.core 0).profile-metrics-address))
+    (array-ref (array-ref intern-core-slots state.core-slot) 0).profile-metrics-address))
 
 (define (intern-compat-state-persistent-arena
   [state : (& state InternCompatState)]) : i64
-  (array-ref state.core 0).persistent-arena)
+  (array-ref (array-ref intern-core-slots state.core-slot) 0).persistent-arena)
 
 (define (intern-compat-state-persistent-arena-current-head
   [state : (& state InternCompatState)]) : i64
@@ -4395,55 +4614,81 @@
 
 (define (intern-compat-state-persistent-arena-floor-mark
   [state : (& state InternCompatState)]) : i64
-  (array-ref state.core 0).persistent-arena-floor-mark)
+  (array-ref (array-ref intern-core-slots state.core-slot) 0).persistent-arena-floor-mark)
 
 (define (intern-compat-state-persistent-arena-floor-refresh!
   [state : (&mut state InternCompatState)]) : unit
-  (intern-core-persistent-arena-floor-refresh! (&mut state.core)))
+  (in-arena
+    intern-core-slots-arena
+    (intern-core-persistent-arena-floor-refresh!
+      (&mut (array-ref intern-core-slots state.core-slot)))))
 
 (define (intern-compat-state-persistent-arena-reset-to-floor!
   [state : (&mut state InternCompatState)]) : unit
-  (intern-core-persistent-arena-reset-to-floor! (&mut state.core)))
+  (in-arena
+    intern-core-slots-arena
+    (intern-core-persistent-arena-reset-to-floor!
+      (&mut (array-ref intern-core-slots state.core-slot)))))
 
 (define (intern-compat-state-persistent-arena-reset!
   [state : (&mut state InternCompatState)]) : unit
-  (intern-core-persistent-arena-reset! (&mut state.core)))
+  (in-arena
+    intern-core-slots-arena
+    (intern-core-persistent-arena-reset!
+      (&mut (array-ref intern-core-slots state.core-slot)))))
 
 (define (intern-compat-state-reset! [state : (&mut state InternCompatState)]) : unit
-  (intern-core-reset! (&mut (array-ref state.core 0)))
-  (set!
-    (array-ref state.reset-generation 0)
-    (array-ref state.core 0).reset-generation))
+  (in-arena
+    intern-core-slots-arena
+    (intern-core-reset!
+      (&mut (array-ref (array-ref intern-core-slots state.core-slot) 0)))
+    (set!
+      state.reset-generation
+      (array-ref (array-ref intern-core-slots state.core-slot) 0).reset-generation)))
 
 (define (intern-compat-state-reset-to!
   [state : (&mut state InternCompatState)]
   [mark : i64]) : unit
-  (intern-core-reset-to! (&mut (array-ref state.core 0)) mark)
-  (set!
-    (array-ref state.reset-generation 0)
-    (array-ref state.core 0).reset-generation))
+  (in-arena
+    intern-core-slots-arena
+    (intern-core-reset-to!
+      (&mut (array-ref (array-ref intern-core-slots state.core-slot) 0))
+      mark)
+    (set!
+      state.reset-generation
+      (array-ref (array-ref intern-core-slots state.core-slot) 0).reset-generation)))
 
 (define (intern-compat-state-persistent-substring
   [state : (&mut state InternCompatState)]
   [text : (& text str)]
   [start : i64]
   [len : i64]) : String
-  (intern-core-persistent-substring (& (array-ref state.core 0)) text start len))
+  (intern-core-persistent-substring
+    (& (array-ref (array-ref intern-core-slots state.core-slot) 0))
+    text
+    start
+    len))
 
 (define (intern-compat-state-persistent-copy
   [state : (&mut state InternCompatState)]
   [text : (& text str)]) : String
-  (intern-core-persistent-copy (& (array-ref state.core 0)) text))
+  (intern-core-persistent-copy
+    (& (array-ref (array-ref intern-core-slots state.core-slot) 0))
+    text))
 
 (define (intern-compat-state-ensure-ready!
   [state : (&mut state InternCompatState)]) : unit
-  (unless (array-ref state.core 0).map-ready (intern-compat-state-reset! state)))
+  (unless
+    (array-ref (array-ref intern-core-slots state.core-slot) 0).map-ready
+    (intern-compat-state-reset! state)))
 
 (define (intern-compat-state-intern
   [state : (&mut state InternCompatState)]
   [name : (& str)]) : i64
   (intern-compat-state-ensure-ready! state)
-  (intern-core-intern-ready! (&mut (array-ref state.core 0)) name))
+  (intern-core-intern-ready!
+    (&mut (array-ref (array-ref intern-core-slots state.core-slot) 0))
+    name))
 
 (define (intern-compat-state-intern-slice-ready-ref
   [state : (&mut state InternCompatState)]
@@ -4451,7 +4696,7 @@
   [start : i64]
   [len : i64]) : i64
   (intern-core-intern-slice-ready!
-    (&mut (array-ref state.core 0))
+    (&mut (array-ref (array-ref intern-core-slots state.core-slot) 0))
     text
     start
     len))
@@ -4464,7 +4709,8 @@
   (cfg
     compile-profile
     (let
-      [metrics : u64 (array-ref state.core 0).profile-metrics-address]
+      [metrics : u64
+        (array-ref (array-ref intern-core-slots state.core-slot) 0).profile-metrics-address]
       (intern-profile-add! metrics intern-profile-source-symbol-metric 1)
       (intern-profile-add!
         metrics
@@ -4484,11 +4730,16 @@
 (define (intern-compat-state-lookup
   [state : (& state InternCompatState)]
   [name : (& name str)]) : InternLookup
-  (intern-core-lookup (& (array-ref state.core 0)) name))
+  (intern-core-lookup
+    (& (array-ref (array-ref intern-core-slots state.core-slot) 0))
+    name))
 
 (defmacro (intern-compat-state-str [state : Expr] [id : Expr]) : String
   `(intern-core-str-at
-    (intern-core-cell-ptr (__tl-project-field-name ,state "core"))
+    (unsafe
+      (int->ptr
+        (__tl-project-field-name ,state "core-address")
+        : (Ptr CompilerInternCore)))
     ,id))
 
 (define (intern-compat-state-address-str [address : i64] [id : i64]) : String
@@ -4500,7 +4751,9 @@
 (define (intern-compat-state-id-str
   [state : (& state InternCompatState)]
   [id : InternId]) : String
-  (intern-core-str-at (intern-core-cell-ptr state.core) (intern-id-value id)))
+  (intern-core-str-at
+    (intern-core-cell-ptr (array-ref intern-core-slots state.core-slot))
+    (intern-id-value id)))
 
 (define (intern-compat-state-syntax-name-text-or
   [state : (& state InternCompatState)]
@@ -4509,7 +4762,9 @@
   (let
     [source-id : i64 (intern-syntax-source-name-id-or id -1)]
     (if (>= source-id 0)
-      (intern-core-str-at (intern-core-cell-ptr state.core) source-id)
+      (intern-core-str-at
+        (intern-core-cell-ptr (array-ref intern-core-slots state.core-slot))
+        source-id)
       fallback)))
 
 (define (intern-compat-state-syntax-id-text
@@ -4520,48 +4775,65 @@
 (define (intern-compat-state-qualified?
   [state : (& state InternCompatState)]
   [id : i64]) : bool
-  (intern-core-qualified? (intern-core-cell-ptr state.core) id))
+  (intern-core-qualified?
+    (intern-core-cell-ptr (array-ref intern-core-slots state.core-slot))
+    id))
 
 (define (intern-compat-state-qualified-module-id
   [state : (& state InternCompatState)]
   [id : i64]) : i64
-  (intern-core-module-id (intern-core-cell-ptr state.core) id))
+  (intern-core-module-id
+    (intern-core-cell-ptr (array-ref intern-core-slots state.core-slot))
+    id))
 
 (define (intern-compat-state-qualified-base-id
   [state : (& state InternCompatState)]
   [id : i64]) : i64
-  (intern-core-base-id (intern-core-cell-ptr state.core) id))
+  (intern-core-base-id
+    (intern-core-cell-ptr (array-ref intern-core-slots state.core-slot))
+    id))
 
 (define (intern-compat-state-first-dot
   [state : (& state InternCompatState)]
   [id : i64]) : i64
-  (intern-core-first-dot (intern-core-cell-ptr state.core) id))
+  (intern-core-first-dot
+    (intern-core-cell-ptr (array-ref intern-core-slots state.core-slot))
+    id))
 
 (define (intern-compat-state-leading-dot-id
   [state : (& state InternCompatState)]
   [id : i64]) : i64
-  (intern-core-leading-dot-id (intern-core-cell-ptr state.core) id))
+  (intern-core-leading-dot-id
+    (intern-core-cell-ptr (array-ref intern-core-slots state.core-slot))
+    id))
 
 (define (intern-compat-state-dotted-prefix-id
   [state : (& state InternCompatState)]
   [id : i64]) : i64
-  (intern-core-dotted-prefix-id (intern-core-cell-ptr state.core) id))
+  (intern-core-dotted-prefix-id
+    (intern-core-cell-ptr (array-ref intern-core-slots state.core-slot))
+    id))
 
 (define (intern-compat-state-dotted-tail-id
   [state : (& state InternCompatState)]
   [id : i64]) : i64
-  (intern-core-dotted-tail-id (intern-core-cell-ptr state.core) id))
+  (intern-core-dotted-tail-id
+    (intern-core-cell-ptr (array-ref intern-core-slots state.core-slot))
+    id))
 
 (define (intern-compat-state-dotted-final-id
   [state : (& state InternCompatState)]
   [id : i64]) : i64
-  (intern-core-dotted-final-id (intern-core-cell-ptr state.core) id))
+  (intern-core-dotted-final-id
+    (intern-core-cell-ptr (array-ref intern-core-slots state.core-slot))
+    id))
 
 (define (intern-compat-state-dotted?
   [state : (& state InternCompatState)]
   [id : i64]) : bool
   (let
-    [core-ptr : (Ptr CompilerInternCore) (intern-core-cell-ptr state.core)]
+    [core-ptr : (Ptr CompilerInternCore)
+      (intern-core-cell-ptr (array-ref intern-core-slots state.core-slot))]
     (if (<
       (cast id : u64)
       (cast
@@ -4577,13 +4849,42 @@
   [state : (& state InternCompatState)]
   [id : i64]) : bool
   (=
-    (intern-core-macro-prefix-class (intern-core-cell-ptr state.core) id)
+    (intern-core-macro-prefix-class
+      (intern-core-cell-ptr (array-ref intern-core-slots state.core-slot))
+      id)
     (cast (intern-macro-prefix-class-local) : u8)))
 
 (define (intern-compat-state-release-structural-generations!
   [state : (&mut state InternCompatState)]) : unit
-  (intern-structural-table-release-generations!
-    (&mut (array-ref state.core 0).structural-table-cell)))
+  (in-arena
+    intern-core-slots-arena
+    (intern-structural-table-release-generations!
+      (&mut
+        (array-ref (array-ref intern-core-slots state.core-slot) 0).structural-table-cell))))
+
+;; Retire a job-owned compatibility slot after its structural generations and
+;; before its persistent arena is destroyed. The slot stays at its stable
+;; arena-0 index and is reused in place by the next intern-compat-state-new.
+(define (intern-compat-state-retire! [state : (&mut state InternCompatState)]) : unit
+  (let
+    [slot : i64 state.core-slot]
+    (when
+      (and
+        (> slot 0)
+        (< slot intern-core-slot-count)
+        (!= slot intern-active-core-slot))
+      (in-arena
+        intern-core-slots-arena
+        (let
+          [core (&mut (array-ref (array-ref intern-core-slots slot) 0))]
+          (when
+            (!= (array-ref core.table-id-cell 0) 0)
+            (intern-core-clear-retired! core)
+            (set! core.name-cache-id intern-core-slot-free-head)
+            (set! intern-core-slot-free-head slot)
+            (set! state.core-slot -1)
+            (set! state.core-address (cast 0 : u64))
+            (set! state.table-id 0)))))))
 
 (define (intern-core-install-finalize! [core : (&mut core CompilerInternCore)]) : unit
   (set! core.name-cache-ready false)
@@ -4591,35 +4892,44 @@
   (intern-core-sync-active-structural! core))
 
 (define (intern-compat-state-install! [state : (& state InternCompatState)]) : unit
-  (let
-    [core-cell : (__tl_dyn-array CompilerInternCore)
-      (owned_view.compiler-owned-reference-shared-view (& state.core))]
-    (set! intern-active-core core-cell)
-    (intern-core-install-finalize! (&mut (array-ref intern-active-core 0)))))
+  (in-arena
+    intern-core-slots-arena
+    (set! intern-active-core-slot state.core-slot)
+    (set!
+      intern-active-core-address
+      (intern-i64-array-address
+        (array-ref intern-core-slots intern-active-core-slot)))
+    (intern-core-install-finalize!
+      (&mut (array-ref (array-ref intern-core-slots intern-active-core-slot) 0)))))
 
-;; `state.core` is shared live with `intern-active-core` whenever installed, so
-;; only a snapshotted `reset-generation` cell (from `capture-active`) needs
-;; resynchronization.
+;; A state's slot owns its core for the registry lifetime, so only a snapshotted
+;; `reset-generation` (from `capture-active`) needs resynchronization.
 (define (intern-compat-state-capture-from-globals!
   [state : (&mut state InternCompatState)]) : unit
   (set!
-    (array-ref state.reset-generation 0)
-    (array-ref state.core 0).reset-generation))
+    state.reset-generation
+    (array-ref (array-ref intern-core-slots state.core-slot) 0).reset-generation))
 
 (define (intern-persistent-arena-reset!) : unit
-  (intern-core-persistent-arena-reset! (&mut intern-active-core)))
+  (in-arena
+    intern-core-slots-arena
+    (intern-core-persistent-arena-reset!
+      (&mut (array-ref intern-core-slots intern-active-core-slot)))))
 
 (define (intern-persistent-arena-floor-refresh!) : unit
   (intern-core-persistent-arena-floor-refresh-ptr! (intern-active-core-mut-ptr)))
 
 (define (intern-persistent-arena-reset-to-floor!) : unit
-  (intern-core-persistent-arena-reset-to-floor! (&mut intern-active-core)))
+  (in-arena
+    intern-core-slots-arena
+    (intern-core-persistent-arena-reset-to-floor!
+      (&mut (array-ref intern-core-slots intern-active-core-slot)))))
 
 (define (intern-compat-state-generated-name
   [state : (&mut state InternCompatState)]
   [name : (& str)]) : i64
   (intern-core-generated-name-store!
-    (&mut (array-ref state.core 0))
+    (&mut (array-ref (array-ref intern-core-slots state.core-slot) 0))
     name
     false
     -1
@@ -4629,7 +4939,7 @@
   [state : (&mut state InternCompatState)]
   [name : String]) : i64
   (let
-    [core : (&mut state CompilerInternCore) (&mut (array-ref state.core 0))]
+    [core (&mut (array-ref (array-ref intern-core-slots state.core-slot) 0))]
     [hash : i64 (intern-core-hash core (& name))]
     (intern-core-generated-canonical-name!
       core
@@ -4653,7 +4963,7 @@
     (abort.compiler-abort
       "tl: compiler_intern.intern-compat-state-generated-canonical-qualified-name: invalid qualified name component\n"))
   (let
-    [core : (&mut state CompilerInternCore) (&mut (array-ref state.core 0))]
+    [core (&mut (array-ref (array-ref intern-core-slots state.core-slot) 0))]
     [hash : i64
       (bit-xor
         (intern-core-hash core (& name))
@@ -4674,16 +4984,18 @@
 
 (define (intern-compat-state-generated-symbol-handle
   [state : (&mut state InternCompatState)]) : i64
-  (intern-core-generated-symbol-handle! (&mut (array-ref state.core 0))))
+  (intern-core-generated-symbol-handle!
+    (&mut (array-ref (array-ref intern-core-slots state.core-slot) 0))))
 
 (define (intern-compat-state-generated-symbol-materialize!
   [state : (&mut state InternCompatState)]
   [id : i64]
-  [name : (& str)]) : (& state str)
+  [name : (& str)]) : unit
   (intern-core-generated-symbol-materialize!
-    (&mut (array-ref state.core 0))
+    (&mut (array-ref (array-ref intern-core-slots state.core-slot) 0))
     id
-    name))
+    name)
+  unit)
 
 (define (intern-compat-state-generated-alias-member
   [state : (&mut state InternCompatState)]
@@ -4692,12 +5004,12 @@
   [module : i64]
   [name : (& str)]) : i64
   (let
-    [core : (&mut state CompilerInternCore) (&mut (array-ref state.core 0))]
+    [core (&mut (array-ref (array-ref intern-core-slots state.core-slot) 0))]
     [id : i64 (intern-core-generated-symbol-handle! core)]
     (intern-core-generated-symbol-materialize! core id name)
     (let
       [gen-idx : i64 (- (- (intern-capacity) 1) id)]
-      [seg : (&mut state InternGeneratedSegment)
+      [seg
         (&mut
           (array-ref
             core.generated-segments
@@ -4729,7 +5041,9 @@
 (define (intern-compat-state-generated-id-active?
   [state : (& state InternCompatState)]
   [id : i64]) : bool
-  (intern-core-generated-id-active? (& (array-ref state.core 0)) id))
+  (intern-core-generated-id-active?
+    (& (array-ref (array-ref intern-core-slots state.core-slot) 0))
+    id))
 
 (define (intern-generated-id-active? [id : i64]) : bool
   (let
@@ -4758,22 +5072,76 @@
     (intern-structural-key-base)
     (*
       (__tl-project-field
-        (array-ref (array-ref state.core 0).structural-table-cell 0)
+        (array-ref
+          (array-ref (array-ref intern-core-slots state.core-slot) 0).structural-table-cell
+          0)
         owner)
       (intern-structural-key-owner-stride))))
 
 (define (intern-compat-state-structural-count
   [state : (& state InternCompatState)]) : i64
   (__tl-project-field
-    (array-ref (array-ref state.core 0).structural-table-cell 0)
+    (array-ref
+      (array-ref (array-ref intern-core-slots state.core-slot) 0).structural-table-cell
+      0)
     len))
+
+(define (intern-compat-state-structural-table-owner
+  [state : (& state InternCompatState)]) : i64
+  (__tl-project-field
+    (array-ref
+      (array-ref (array-ref intern-core-slots state.core-slot) 0).structural-table-cell
+      0)
+    owner))
+
+(define (intern-compat-state-structural-table-entries-address
+  [state : (& state InternCompatState)]) : u64
+  (intern-i64-array-address
+    (__tl-project-field
+      (array-ref
+        (array-ref (array-ref intern-core-slots state.core-slot) 0).structural-table-cell
+        0)
+      entries)))
+
+(define (intern-compat-state-structural-entries-capacity
+  [state : (& state InternCompatState)]) : i64
+  (array-length
+    (__tl-project-field
+      (array-ref
+        (array-ref (array-ref intern-core-slots state.core-slot) 0).structural-table-cell
+        0)
+      entries)))
+
+(define (intern-compat-state-structural-map-capacity
+  [state : (& state InternCompatState)]) : i64
+  (array-length
+    (__tl-project-field
+      (array-ref
+        (array-ref (array-ref intern-core-slots state.core-slot) 0).structural-table-cell
+        0)
+      map-slots)))
+
+(define (intern-compat-state-structural-table-intern!
+  [state : (&mut state InternCompatState)]
+  [kind : i64]
+  [left-id : i64]
+  [middle-id : i64]
+  [right-id : i64]) : i64
+  (intern-structural-table-intern
+    (&mut
+      (array-ref (array-ref intern-core-slots state.core-slot) 0).structural-table-cell)
+    kind
+    left-id
+    middle-id
+    right-id))
 
 (define (intern-compat-state-composite-pair-id
   [state : (&mut state InternCompatState)]
   [left-id : i64]
   [right-id : i64]) : i64
   (intern-structural-table-intern
-    (&mut (array-ref state.core 0).structural-table-cell)
+    (&mut
+      (array-ref (array-ref intern-core-slots state.core-slot) 0).structural-table-cell)
     (intern-structural-kind-pair)
     left-id
     0
@@ -4785,7 +5153,8 @@
   [middle-id : i64]
   [right-id : i64]) : i64
   (intern-structural-table-intern
-    (&mut (array-ref state.core 0).structural-table-cell)
+    (&mut
+      (array-ref (array-ref intern-core-slots state.core-slot) 0).structural-table-cell)
     (intern-structural-kind-triple)
     left-id
     middle-id
@@ -4795,8 +5164,11 @@
   [state : (& state InternCompatState)]
   [id : i64]) : bool
   (let
-    [table : (& state InternStructuralTable)
-      (& (array-ref (array-ref state.core 0).structural-table-cell 0))]
+    [table
+      (&
+        (array-ref
+          (array-ref (array-ref intern-core-slots state.core-slot) 0).structural-table-cell
+          0))]
     [prefix : i64 (intern-compat-state-structural-prefix state)]
     [encoded-index : i64 (- id prefix)]
     (and
@@ -4810,8 +5182,11 @@
   [state : (& state InternCompatState)]
   [id : i64]) : bool
   (let
-    [table : (& state InternStructuralTable)
-      (& (array-ref (array-ref state.core 0).structural-table-cell 0))]
+    [table
+      (&
+        (array-ref
+          (array-ref (array-ref intern-core-slots state.core-slot) 0).structural-table-cell
+          0))]
     [prefix : i64 (intern-compat-state-structural-prefix state)]
     [encoded-index : i64 (- id prefix)]
     (and
@@ -4826,7 +5201,9 @@
   [id : i64]) : i64
   (array-ref
     (__tl-project-field
-      (array-ref (array-ref state.core 0).structural-table-cell 0)
+      (array-ref
+        (array-ref (array-ref intern-core-slots state.core-slot) 0).structural-table-cell
+        0)
       entries)
     (- (bit-and id (intern-structural-key-index-mask)) 1)).left)
 
@@ -4835,7 +5212,9 @@
   [id : i64]) : i64
   (array-ref
     (__tl-project-field
-      (array-ref (array-ref state.core 0).structural-table-cell 0)
+      (array-ref
+        (array-ref (array-ref intern-core-slots state.core-slot) 0).structural-table-cell
+        0)
       entries)
     (- (bit-and id (intern-structural-key-index-mask)) 1)).middle)
 
@@ -4844,7 +5223,9 @@
   [id : i64]) : i64
   (array-ref
     (__tl-project-field
-      (array-ref (array-ref state.core 0).structural-table-cell 0)
+      (array-ref
+        (array-ref (array-ref intern-core-slots state.core-slot) 0).structural-table-cell
+        0)
       entries)
     (- (bit-and id (intern-structural-key-index-mask)) 1)).right)
 
@@ -4856,7 +5237,9 @@
     (intern-compat-state-composite-triple-id? state id))
     (owned_view.compiler-owned-element-view
       (__tl-project-field
-        (array-ref (array-ref state.core 0).structural-table-cell 0)
+        (array-ref
+          (array-ref (array-ref intern-core-slots state.core-slot) 0).structural-table-cell
+          0)
         rendered-names)
       (- (bit-and id (intern-structural-key-index-mask)) 1))
     ""))
@@ -4877,7 +5260,9 @@
         (set!
           (array-ref
             (__tl-project-field
-              (array-ref (array-ref state.core 0).structural-table-cell 0)
+              (array-ref
+                (array-ref (array-ref intern-core-slots state.core-slot) 0).structural-table-cell
+                0)
               rendered-names)
             index)
           stored)
@@ -4889,7 +5274,7 @@
       (__tl-project-field
         (array-ref
           (__tl-project-field
-            (array-ref intern-active-core 0)
+            (array-ref (array-ref intern-core-slots intern-active-core-slot) 0)
             structural-table-cell)
           0)
         rendered-names)
@@ -4910,7 +5295,9 @@
             (__tl-project-field
               (array-ref
                 (__tl-project-field
-                  (array-ref intern-active-core 0)
+                  (array-ref
+                    (array-ref intern-core-slots intern-active-core-slot)
+                    0)
                   structural-table-cell)
                 0)
               rendered-names)
@@ -4925,7 +5312,7 @@
 
 (define (intern-generated-canonical-id-at? [id : i64]) : bool
   (intern-core-generated-canonical-id-at?
-    (& (array-ref intern-active-core 0))
+    (& (array-ref (array-ref intern-core-slots intern-active-core-slot) 0))
     id))
 
 (define (intern-generated-canonical-id? [id : i64]) : bool
@@ -5109,7 +5496,7 @@
   (let
     [key : i64 (intern-compat-state-generated-role-key state role 0 components)]
     (intern-core-generated-role-symbol-id-from-key!
-      (&mut (array-ref state.core 0))
+      (&mut (array-ref (array-ref intern-core-slots state.core-slot) 0))
       role
       key
       false
@@ -5137,7 +5524,7 @@
             qualification
             components)]
         (intern-core-generated-role-symbol-id-from-key!
-          (&mut (array-ref state.core 0))
+          (&mut (array-ref (array-ref intern-core-slots state.core-slot) 0))
           role
           key
           true
@@ -5151,7 +5538,7 @@
   [name : (& str)]) : String
   (string.copy
     (intern-core-generated-role-symbol-materialize!
-      (&mut (array-ref state.core 0))
+      (&mut (array-ref (array-ref intern-core-slots state.core-slot) 0))
       role
       id
       name)))
@@ -5166,11 +5553,12 @@
     (intern-composite-triple-id role qualification components)))
 
 (define (intern-generated-role-symbol-id [role : i64] [components : i64]) : i64
-  (intern-core-ensure-ready! (&mut (array-ref intern-active-core 0)))
+  (intern-core-ensure-ready!
+    (&mut (array-ref (array-ref intern-core-slots intern-active-core-slot) 0)))
   (let
     [key : i64 (intern-generated-role-key role 0 components)]
     (intern-core-generated-role-symbol-id-from-key!
-      (&mut (array-ref intern-active-core 0))
+      (&mut (array-ref (array-ref intern-core-slots intern-active-core-slot) 0))
       role
       key
       false
@@ -5184,20 +5572,29 @@
   (and
     (>= (intern-generated-symbol-role-index role) 0)
     (intern-compat-state-generated-id-active? state id)
-    (= (intern-core-first-dot (intern-core-cell-ptr state.core) id) role)))
+    (=
+      (intern-core-first-dot
+        (intern-core-cell-ptr (array-ref intern-core-slots state.core-slot))
+        id)
+      role)))
 
 (define (intern-compat-state-generated-role-record-count
   [state : (& state InternCompatState)]) : i64
   (__tl-project-field
-    (array-ref (array-ref state.core 0).structural-table-cell 0)
+    (array-ref
+      (array-ref (array-ref intern-core-slots state.core-slot) 0).structural-table-cell
+      0)
     len))
 
 (define (intern-compat-state-generated-role-record-handle-at
   [state : (& state InternCompatState)]
   [index : i64]) : i64
   (let
-    [table : (& state InternStructuralTable)
-      (& (array-ref (array-ref state.core 0).structural-table-cell 0))]
+    [table
+      (&
+        (array-ref
+          (array-ref (array-ref intern-core-slots state.core-slot) 0).structural-table-cell
+          0))]
     (if (or (< index 0) (>= index table.len))
       0
       (let
@@ -5210,8 +5607,11 @@
   [state : (& state InternCompatState)]
   [index : i64]) : i64
   (let
-    [table : (& state InternStructuralTable)
-      (& (array-ref (array-ref state.core 0).structural-table-cell 0))]
+    [table
+      (&
+        (array-ref
+          (array-ref (array-ref intern-core-slots state.core-slot) 0).structural-table-cell
+          0))]
     (if (or
       (< index 0)
       (>= index table.len)
@@ -5226,8 +5626,11 @@
   [state : (& state InternCompatState)]
   [index : i64]) : i64
   (let
-    [table : (& state InternStructuralTable)
-      (& (array-ref (array-ref state.core 0).structural-table-cell 0))]
+    [table
+      (&
+        (array-ref
+          (array-ref (array-ref intern-core-slots state.core-slot) 0).structural-table-cell
+          0))]
     (if (or (< index 0) (>= index table.len))
       0
       (array-ref table.entries index).middle)))
@@ -5236,27 +5639,32 @@
   [state : (& state InternCompatState)]
   [index : i64]) : i64
   (let
-    [table : (& state InternStructuralTable)
-      (& (array-ref (array-ref state.core 0).structural-table-cell 0))]
+    [table
+      (&
+        (array-ref
+          (array-ref (array-ref intern-core-slots state.core-slot) 0).structural-table-cell
+          0))]
     (if (or (< index 0) (>= index table.len))
       0
       (array-ref table.entries index).right)))
 
 ;; --- Global generated-symbol APIs ---
 (define (intern-generated-name [name : (& str)]) : i64
-  (intern-core-generated-name-store!
-    (&mut (array-ref intern-active-core 0))
-    name
-    false
-    -1
-    -1))
+  (in-arena
+    intern-core-slots-arena
+    (intern-core-generated-name-store!
+      (&mut (array-ref (array-ref intern-core-slots intern-active-core-slot) 0))
+      name
+      false
+      -1
+      -1)))
 
 (define (intern-generated-qualified-name
   [name : (& str)]
   [module-id : i64]
   [base-id : i64]) : i64
   (intern-core-generated-name-store!
-    (&mut (array-ref intern-active-core 0))
+    (&mut (array-ref (array-ref intern-core-slots intern-active-core-slot) 0))
     name
     true
     module-id
@@ -5305,7 +5713,8 @@
       (abort.compiler-abort
         "tl: compiler_intern.intern-generated-dotted-name: invalid dotted name component\n")
       (intern-core-generated-dotted-name!
-        (&mut (array-ref intern-active-core 0))
+        (&mut
+          (array-ref (array-ref intern-core-slots intern-active-core-slot) 0))
         name
         first-dot
         leading-dot-id
@@ -5331,12 +5740,12 @@
 
 (define (intern-generated-canonical-name [name : String]) : i64
   (intern-core-generated-canonical-simple!
-    (&mut (array-ref intern-active-core 0))
+    (&mut (array-ref (array-ref intern-core-slots intern-active-core-slot) 0))
     (& name)))
 
 (define (intern-generated-canonical-name-existing [name : (& str)]) : i64
   (intern-core-generated-canonical-existing
-    (& (array-ref intern-active-core 0))
+    (& (array-ref (array-ref intern-core-slots intern-active-core-slot) 0))
     name
     true))
 
@@ -5373,7 +5782,7 @@
     (abort.compiler-abort
       "tl: compiler_intern.intern-generated-canonical-qualified-name: invalid qualified name component\n"))
   (intern-core-generated-canonical-qualified!
-    (&mut (array-ref intern-active-core 0))
+    (&mut (array-ref (array-ref intern-core-slots intern-active-core-slot) 0))
     (& name)
     module-id
     base-id))
@@ -5412,7 +5821,7 @@
     (abort.compiler-abort
       "tl: compiler_intern.intern-generated-canonical-dotted-name: invalid dotted name component\n"))
   (intern-core-generated-canonical-dotted!
-    (&mut (array-ref intern-active-core 0))
+    (&mut (array-ref (array-ref intern-core-slots intern-active-core-slot) 0))
     (& name)
     leading-dot-id
     dotted-prefix-id
@@ -5422,7 +5831,7 @@
   (let
     [found : i64
       (intern-core-generated-canonical-existing
-        (& (array-ref intern-active-core 0))
+        (& (array-ref (array-ref intern-core-slots intern-active-core-slot) 0))
         (& name)
         false)]
     (if (< found 0)
@@ -5431,10 +5840,17 @@
 
 ;; --- Global source interning, lookup, and rendering APIs ---
 (define (intern-reset!) : unit
-  (intern-core-reset! (&mut (array-ref intern-active-core 0))))
+  (in-arena
+    intern-core-slots-arena
+    (intern-core-reset!
+      (&mut (array-ref (array-ref intern-core-slots intern-active-core-slot) 0)))))
 
 (define (intern-reset-to! [mark : i64]) : unit
-  (intern-core-reset-to! (&mut (array-ref intern-active-core 0)) mark))
+  (in-arena
+    intern-core-slots-arena
+    (intern-core-reset-to!
+      (&mut (array-ref (array-ref intern-core-slots intern-active-core-slot) 0))
+      mark)))
 
 ;; Interns a borrowed name. A repeat of the last name interned returns its id
 ;; without hashing, which `intern-slice` does not do.
@@ -5442,7 +5858,11 @@
   (unless
     (unsafe
       (deref (intern-active-core-ptr)).map-ready)
-    (intern-core-reset! (&mut (array-ref intern-active-core 0))))
+    (in-arena
+      intern-core-slots-arena
+      (intern-core-reset!
+        (&mut
+          (array-ref (array-ref intern-core-slots intern-active-core-slot) 0)))))
   (let
     [core-ptr : (Ptr CompilerInternCore) (intern-active-core-ptr)]
     (when
@@ -5472,7 +5892,10 @@
           (deref core-ptr).profile-metrics-address)))
     (let
       [id : i64
-        (intern-core-intern-ready! (&mut (array-ref intern-active-core 0)) name)]
+        (intern-core-intern-ready!
+          (&mut
+            (array-ref (array-ref intern-core-slots intern-active-core-slot) 0))
+          name)]
       (let
         [mut-ptr : (MutPtr CompilerInternCore) (intern-active-core-mut-ptr)]
         (unsafe
@@ -5483,13 +5906,17 @@
 (define (intern [name : String]) : i64
   (intern-borrowed (& name)))
 
+(define (intern-borrowed-explicit-arena [name : (& str)]) : i64
+  (in-arena intern-core-slots-arena (intern-borrowed name)))
+
 (define (intern-slice [text : (& text str)] [start : i64] [len : i64]) : i64
   (unless
     (unsafe
       (deref (intern-active-core-ptr)).map-ready)
-    (intern-core-reset! (&mut (array-ref intern-active-core 0))))
+    (intern-core-reset!
+      (&mut (array-ref (array-ref intern-core-slots intern-active-core-slot) 0))))
   (intern-core-intern-slice-ready!
-    (&mut (array-ref intern-active-core 0))
+    (&mut (array-ref (array-ref intern-core-slots intern-active-core-slot) 0))
     text
     start
     len))
@@ -5508,6 +5935,12 @@
         len)))
   (intern-slice text start len))
 
+(define (intern-source-slice-explicit-arena
+  [text : (& text str)]
+  [start : i64]
+  [len : i64]) : i64
+  (in-arena intern-core-slots-arena (intern-source-slice text start len)))
+
 (define (intern-source-slice-id [text : (& text str)] [start : i64] [len : i64]) : InternId
   (intern-id-from-renderable (intern-source-slice text start len)))
 
@@ -5520,7 +5953,9 @@
   (intern-core-lookup core name))
 
 (define (intern-lookup-content [name : String]) : InternLookup
-  (intern-core-lookup-content (& (array-ref intern-active-core 0)) (& name)))
+  (intern-core-lookup-content
+    (& (array-ref (array-ref intern-core-slots intern-active-core-slot) 0))
+    (& name)))
 
 (define (intern-lookup [name : String]) : InternLookup
   (if (unsafe
@@ -5530,25 +5965,27 @@
 
 ;; --- Source-name session APIs ---
 (define (intern-source-name-session-make
-  [core-cell : (& core-cell (__tl_dyn-array CompilerInternCore))]
+  [core-slot : i64]
   [table-id : i64]
   [reset-generation : i64]
   [source-count : i64]
   [reset-generation-snapshotted : bool]) : InternSourceNameSession
-  (let
-    [core : (& core-cell CompilerInternCore) (& (array-ref core-cell 0))]
-    (InternSourceNameSession
-      (owned_view.compiler-owned-reference-shared-view core-cell)
-      table-id
-      reset-generation
-      source-count
-      (__tl-project-field (array-ref core.structural-table-cell 0) owner)
-      reset-generation-snapshotted)))
+  (InternSourceNameSession
+    core-slot
+    table-id
+    reset-generation
+    source-count
+    (__tl-project-field
+      (array-ref
+        (array-ref (array-ref intern-core-slots core-slot) 0).structural-table-cell
+        0)
+      owner)
+    reset-generation-snapshotted))
 
 (define (intern-source-name-session-from-state
   [state : (& state InternCompatState)]) : InternSourceNameSession
   (intern-source-name-session-make
-    (& state.core)
+    state.core-slot
     (intern-compat-state-table-id state)
     (intern-compat-state-generation state)
     (intern-compat-state-pool-len state)
@@ -5556,17 +5993,21 @@
 
 (define (intern-source-name-session-capture-active) : InternSourceNameSession
   (intern-source-name-session-make
-    (& intern-active-core)
-    (array-ref (array-ref intern-active-core 0).table-id-cell 0)
-    (array-ref intern-active-core 0).reset-generation
-    (array-ref intern-active-core 0).pool-count
+    intern-active-core-slot
+    (array-ref
+      (array-ref (array-ref intern-core-slots intern-active-core-slot) 0).table-id-cell
+      0)
+    (array-ref (array-ref intern-core-slots intern-active-core-slot) 0).reset-generation
+    (array-ref (array-ref intern-core-slots intern-active-core-slot) 0).pool-count
     false))
 
 (define (intern-source-name-session-current-reset-generation
   [session : (& session InternSourceNameSession)]) : i64
   (if session.reset-generation-snapshotted
     session.reset-generation
-    (array-ref (array-ref session.core 0).reset-generation-cell 0)))
+    (array-ref
+      (array-ref (array-ref intern-core-slots session.core-slot) 0).reset-generation-cell
+      0)))
 
 (define (intern-source-name-session-handle [session : InternSourceNameSession]) : InternSourceNameSessionHandle
   (in-arena
@@ -5605,16 +6046,18 @@
 (define (intern-source-name-session-str
   [session : (& session InternSourceNameSession)]
   [id : i64]) : String
-  (intern-core-str-at (intern-core-cell-ptr session.core) id))
+  (intern-core-str-at
+    (intern-core-cell-ptr (array-ref intern-core-slots session.core-slot))
+    id))
 
 (define (intern-source-name-session-handle-core-ptr
   [handle : InternSourceNameSessionHandle]) : (Ptr CompilerInternCore)
-  (unsafe
-    (ptr-cast
-      (__tl_array-data
+  (let
+    [slot : i64
+      (unsafe
         (deref
-          (int->ptr (cast handle.address : u64) : (Ptr InternSourceNameSession))).core)
-      : (Ptr CompilerInternCore))))
+          (int->ptr (cast handle.address : u64) : (Ptr InternSourceNameSession))).core-slot)]
+    (intern-core-cell-ptr (array-ref intern-core-slots slot))))
 
 (define (intern-source-name-session-handle-str
   [handle : InternSourceNameSessionHandle]
@@ -5683,6 +6126,49 @@
   (intern-source-name-session-handle
     (intern-source-name-session-capture-active)))
 
+(define (intern-source-name-session-structural-table-len
+  [session : (& session InternSourceNameSession)]) : i64
+  (array-ref
+    (array-ref (array-ref intern-core-slots session.core-slot) 0).structural-table-cell
+    0).len)
+
+(define (intern-source-name-session-structural-table-entry
+  [session : (& session InternSourceNameSession)]
+  [index : i64]) : InternStructuralEntry
+  (array-ref
+    (array-ref
+      (array-ref (array-ref intern-core-slots session.core-slot) 0).structural-table-cell
+      0).entries
+    index))
+
+(define (intern-source-name-session-structural-table-intern!
+  [session : (& session InternSourceNameSession)]
+  [kind : i64]
+  [left-id : i64]
+  [middle-id : i64]
+  [right-id : i64]) : i64
+  (intern-structural-table-intern
+    (&mut
+      (array-ref (array-ref intern-core-slots session.core-slot) 0).structural-table-cell)
+    kind
+    left-id
+    middle-id
+    right-id))
+
+(define (intern-source-name-session-structural-table-probe
+  [session : (& session InternSourceNameSession)]
+  [kind : i64]
+  [left-id : i64]
+  [middle-id : i64]
+  [right-id : i64]) : InternStructuralProbe
+  (intern-structural-table-probe
+    (&
+      (array-ref (array-ref intern-core-slots session.core-slot) 0).structural-table-cell)
+    kind
+    left-id
+    middle-id
+    right-id))
+
 (define (intern-source-name-session-identity
   [session : (& session InternSourceNameSession)]
   [id : i64]) : InternSyntaxTextIdentity
@@ -5692,7 +6178,7 @@
   [session : (& session InternSourceNameSession)]
   [name : (& name str)]) : InternLookup
   (let
-    [core : (& session CompilerInternCore) (& (array-ref session.core 0))]
+    [core (& (array-ref (array-ref intern-core-slots session.core-slot) 0))]
     [capacity : i64 (array-length core.map-id-slots)]
     (if (or (not core.map-ready) (= capacity 0))
       (InternLookupMissing)
@@ -5718,6 +6204,12 @@
                   (set! cursor (bit-and (+ cursor 1) mask)))))))
         (InternLookupMissing)))))
 
+(define (intern-source-name-session-live-table-id
+  [session : (& session InternSourceNameSession)]) : i64
+  (array-ref
+    (array-ref (array-ref intern-core-slots session.core-slot) 0).table-id-cell
+    0))
+
 (define (intern-source-name-session-resolve
   [session : (& session InternSourceNameSession)]
   [identity : InternSyntaxTextIdentity]
@@ -5725,7 +6217,9 @@
   (cond
     [(!= identity.table-id session.table-id) (WrongOwner)]
     [(!=
-        (array-ref (array-ref session.core 0).table-id-cell 0)
+        (array-ref
+          (array-ref (array-ref intern-core-slots session.core-slot) 0).table-id-cell
+          0)
         session.table-id)
       (WrongOwner)]
     [(!= identity.reset-generation session.reset-generation) (StaleGeneration)]
@@ -6308,7 +6802,7 @@
   compile-profile
   (define (intern-structural-records-arena-handle) : i64
     (intern-core-structural-records-arena-handle
-      (& (array-ref intern-active-core 0)))))
+      (& (array-ref (array-ref intern-core-slots intern-active-core-slot) 0)))))
 
 (cfg
   compile-profile
@@ -6322,7 +6816,7 @@
   compile-profile
   (define (intern-structural-map-arena-handle) : i64
     (intern-core-structural-map-arena-handle
-      (& (array-ref intern-active-core 0)))))
+      (& (array-ref (array-ref intern-core-slots intern-active-core-slot) 0)))))
 
 (cfg
   compile-profile

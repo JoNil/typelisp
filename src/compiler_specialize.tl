@@ -170,7 +170,7 @@
     [records : (__tl_dyn-array SpecGeneratedSymbolRecords)
       (__tl_make-array SpecGeneratedSymbolRecords 1)]
     [owned-intern-state : spec_ci.InternCompatState
-      (owned_view.compiler-owned-reference-shared-view intern-state)]
+      (spec_ci.intern-compat-state-copy intern-state)]
     (set!
       (array-ref records 0)
       (SpecGeneratedSymbolRecords

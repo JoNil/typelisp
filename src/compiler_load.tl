@@ -20158,7 +20158,9 @@
         target
         (target_cfg.compiler-target-user-cfgs names))]
     [public : sym_i64_env.SymI64Env
-      (cfg_core.compiler-cfg-remove-id cfgs (ci.intern "compiler-backtrace"))]
+      (cfg_core.compiler-cfg-remove-id
+        cfgs
+        (ci.intern-borrowed-explicit-arena "compiler-backtrace"))]
     (if debug
       (cfg_core.compiler-cfg-enable public "compiler-backtrace")
       public)))
@@ -20178,7 +20180,9 @@
         [(Release) settings.release.debug])]
     (cond
       [disable-debug
-        (cfg_core.compiler-cfg-remove-id cfgs (ci.intern "compiler-backtrace"))]
+        (cfg_core.compiler-cfg-remove-id
+          cfgs
+          (ci.intern-borrowed-explicit-arena "compiler-backtrace"))]
       [debug (cfg_core.compiler-cfg-enable cfgs "compiler-backtrace")]
       [else cfgs])))
 

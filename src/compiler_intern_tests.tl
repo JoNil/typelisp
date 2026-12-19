@@ -31,10 +31,7 @@
 (define (intern-compat-state-qualified-last-slash
   [state : (& state ci.InternCompatState)]
   [id : i64]) : i64
-  (ci.intern-core-last-slash
-    (unsafe
-      (ptr-cast (__tl_array-data state.core) : (Ptr ci.CompilerInternCore)))
-    id))
+  (ci.intern-core-last-slash (ci.intern-compat-state-core-ptr state) id))
 
 (define (intern-qualified-module [id : i64]) : String
   (let
@@ -88,11 +85,17 @@
     [gen-seg-size : i64 (ci.intern-generated-segment-size)]
     [source-map-len : i64
       (array-length
-        (__tl-project-field (array-ref ci.intern-active-core 0) map-id-slots))]
+        (__tl-project-field
+          (array-ref
+            (array-ref ci.intern-core-slots ci.intern-active-core-slot)
+            0)
+          map-id-slots))]
     [gen-map-len : i64
       (array-length
         (__tl-project-field
-          (array-ref ci.intern-active-core 0)
+          (array-ref
+            (array-ref ci.intern-core-slots ci.intern-active-core-slot)
+            0)
           gen-map-id-slots))]
     [ok : bool
       (and
@@ -142,9 +145,7 @@
       (with-scratch
         (let
           [temporary : String (ci.intern-substring "xxhygiene/localyy" 2 13)]
-          (unsafe
-            ;; unsafe: interned names live in the persistent intern arena, not this one
-            (ci.intern-generated-name (& temporary)))))]
+          (ci.intern-generated-name (& temporary))))]
     [opaque-again-id : i64 (ci.intern-generated-name "hygiene/local")]
     [duplicate-display-id : i64
       (ci.intern-generated-name
@@ -339,9 +340,7 @@
       (with-scratch
         (let
           [name : String (ci.intern-substring "persist/entry" 0 13)]
-          (unsafe
-            ;; unsafe: interned names live in the persistent intern arena, not this one
-            (ci.intern name))))]
+          (ci.intern-borrowed-explicit-arena (& name))))]
     [again : i64 (ci.intern "persist/entry")]
     [ok : bool
       (and
@@ -371,13 +370,13 @@
 (define (intern-structural-generation-table
   [state : (& state ci.InternCompatState)]) : ci.InternStructuralTable
   (owned_view.compiler-owned-element-view
-    (array-ref state.core 0).structural-table-cell
+    (array-ref (array-ref ci.intern-core-slots state.core-slot) 0).structural-table-cell
     0))
 
 (define (intern-active-structural-table) : ci.InternStructuralTable
   (owned_view.compiler-owned-element-view
     (__tl-project-field
-      (array-ref ci.intern-active-core 0)
+      (array-ref (array-ref ci.intern-core-slots ci.intern-active-core-slot) 0)
       structural-table-cell)
     0))
 
@@ -390,8 +389,8 @@
     (for [index (iterator.range 0 count)]
       (let
         [raw : i64
-          (ci.intern-structural-table-intern
-            (&mut (array-ref state.core 0).structural-table-cell)
+          (ci.intern-compat-state-structural-table-intern!
+            state
             (ci.intern-structural-kind-pair)
             (+ base index)
             0
@@ -574,7 +573,9 @@
     [pair : i64 (ci.intern-composite-pair-id left right)]
     [fast-addr : u64
       (__tl-project-field
-        (array-ref ci.intern-active-core 0)
+        (array-ref
+          (array-ref ci.intern-core-slots ci.intern-active-core-slot)
+          0)
         active-structural-pair-fast-cache-address)]
     [pair-other : i64 (ci.intern-composite-pair-id left pair-other-right)]
     [pair-third : i64 (ci.intern-composite-pair-id left pair-third-right)]
@@ -585,7 +586,9 @@
       (ci.intern-composite-triple-id left middle triple-third-right)]
     [triple-fast-addr : u64
       (__tl-project-field
-        (array-ref ci.intern-active-core 0)
+        (array-ref
+          (array-ref ci.intern-core-slots ci.intern-active-core-slot)
+          0)
         active-structural-triple-fast-cache-address)]
     [table : ci.InternStructuralTable (intern-active-structural-table)]
     [ok : bool
@@ -633,7 +636,9 @@
           triple-other)
         (=
           (__tl-project-field
-            (array-ref ci.intern-active-core 0)
+            (array-ref
+              (array-ref ci.intern-core-slots ci.intern-active-core-slot)
+              0)
             active-structural-len)
           6))]
     ;; Re-lookup evicted pair and triple: map hit republishes into caches.
@@ -651,7 +656,9 @@
           triple-third)
         (=
           (__tl-project-field
-            (array-ref ci.intern-active-core 0)
+            (array-ref
+              (array-ref ci.intern-core-slots ci.intern-active-core-slot)
+              0)
             active-structural-len)
           6)))
     ;; Clear both ways in each cache to require canonical `map-slots` refill.
@@ -669,7 +676,9 @@
         (= (ci.intern-active-i64-ref triple-fast-addr (+ triple-base 3)) triple)
         (=
           (__tl-project-field
-            (array-ref ci.intern-active-core 0)
+            (array-ref
+              (array-ref ci.intern-core-slots ci.intern-active-core-slot)
+              0)
             active-structural-len)
           6)))
     (ci.intern-reset!)
@@ -696,12 +705,16 @@
     (let
       [addr-before : u64
         (__tl-project-field
-          (array-ref ci.intern-active-core 0)
+          (array-ref
+            (array-ref ci.intern-core-slots ci.intern-active-core-slot)
+            0)
           active-structural-triple-fast-cache-address)]
       [id-a : i64 (ci.intern-composite-triple-id left middle right)]
       [addr-a : u64
         (__tl-project-field
-          (array-ref ci.intern-active-core 0)
+          (array-ref
+            (array-ref ci.intern-core-slots ci.intern-active-core-slot)
+            0)
           active-structural-triple-fast-cache-address)]
       [table-a : ci.InternStructuralTable (intern-active-structural-table)]
       (when
@@ -719,12 +732,16 @@
       (let
         [addr-before-b : u64
           (__tl-project-field
-            (array-ref ci.intern-active-core 0)
+            (array-ref
+              (array-ref ci.intern-core-slots ci.intern-active-core-slot)
+              0)
             active-structural-triple-fast-cache-address)]
         [id-b : i64 (ci.intern-composite-triple-id left middle right)]
         [addr-b : u64
           (__tl-project-field
-            (array-ref ci.intern-active-core 0)
+            (array-ref
+              (array-ref ci.intern-core-slots ci.intern-active-core-slot)
+              0)
             active-structural-triple-fast-cache-address)]
         [table-b : ci.InternStructuralTable (intern-active-structural-table)]
         (when
@@ -743,7 +760,9 @@
           (or
             (!=
               (__tl-project-field
-                (array-ref ci.intern-active-core 0)
+                (array-ref
+                  (array-ref ci.intern-core-slots ci.intern-active-core-slot)
+                  0)
                 active-structural-triple-fast-cache-address)
               addr-a)
             (!= (ci.intern-composite-triple-id left middle right) id-a)
@@ -754,7 +773,9 @@
           (or
             (!=
               (__tl-project-field
-                (array-ref ci.intern-active-core 0)
+                (array-ref
+                  (array-ref ci.intern-core-slots ci.intern-active-core-slot)
+                  0)
                 active-structural-triple-fast-cache-address)
               addr-b)
             (!= (ci.intern-composite-triple-id left middle right) id-b)
@@ -775,7 +796,9 @@
           (__tl-project-field
             (array-ref
               (__tl-project-field
-                (array-ref ci.intern-active-core 0)
+                (array-ref
+                  (array-ref ci.intern-core-slots ci.intern-active-core-slot)
+                  0)
                 structural-table-cell)
               0)
             map-slots))
@@ -785,7 +808,9 @@
         (&
           (array-ref
             (__tl-project-field
-              (array-ref ci.intern-active-core 0)
+              (array-ref
+                (array-ref ci.intern-core-slots ci.intern-active-core-slot)
+                0)
               structural-table-cell)
             0)))]
     [used? : bool
@@ -794,7 +819,9 @@
           (&
             (array-ref
               (__tl-project-field
-                (array-ref ci.intern-active-core 0)
+                (array-ref
+                  (array-ref ci.intern-core-slots ci.intern-active-core-slot)
+                  0)
                 structural-table-cell)
               0))))]
     (ci.intern-reset!)
@@ -804,7 +831,9 @@
           (&
             (array-ref
               (__tl-project-field
-                (array-ref ci.intern-active-core 0)
+                (array-ref
+                  (array-ref ci.intern-core-slots ci.intern-active-core-slot)
+                  0)
                 structural-table-cell)
               0)))]
       [pair-again : i64 (ci.intern-composite-pair-id 1000005 2000005)]
@@ -821,7 +850,11 @@
               (&
                 (array-ref
                   (__tl-project-field
-                    (array-ref ci.intern-active-core 0)
+                    (array-ref
+                      (array-ref
+                        ci.intern-core-slots
+                        ci.intern-active-core-slot)
+                      0)
                     structural-table-cell)
                   0))))]
         (ci.intern-reset!)
@@ -837,7 +870,9 @@
             (&
               (array-ref
                 (__tl-project-field
-                  (array-ref ci.intern-active-core 0)
+                  (array-ref
+                    (array-ref ci.intern-core-slots ci.intern-active-core-slot)
+                    0)
                   structural-table-cell)
                 0))))))))
 
@@ -857,8 +892,8 @@
         pair
         "generation/left+right")]
     [wide : i64
-      (ci.intern-structural-table-intern
-        (&mut (array-ref state.core 0).structural-table-cell)
+      (ci.intern-compat-state-structural-table-intern!
+        (&mut state)
         255
         left
         7
@@ -913,8 +948,8 @@
           (ci.intern-compat-state-composite-rendered-name state pair)
           "generation/left+right")
         (=
-          (ci.intern-structural-table-intern
-            (&mut (array-ref state.core 0).structural-table-cell)
+          (ci.intern-compat-state-structural-table-intern!
+            (&mut state)
             255
             left
             7
@@ -1089,8 +1124,8 @@
       ;; Force both retained structural arrays and the open-addressing map
       ;; through their checker-visible target-arena growth extents.
       (for [structural-grow-index (iterator.range 0 600)]
-        (ci.intern-structural-table-intern
-          (&mut (array-ref state.core 0).structural-table-cell)
+        (ci.intern-compat-state-structural-table-intern!
+          (&mut state)
           (ci.intern-structural-kind-pair)
           (+ 1000000 structural-grow-index)
           0
@@ -1124,7 +1159,10 @@
           (= (ci.tl_arena_current) home)))
       (let
         [grown-structural-table
-          (& (array-ref (array-ref state.core 0).structural-table-cell 0))]
+          (&
+            (array-ref
+              (array-ref (array-ref ci.intern-core-slots state.core-slot) 0).structural-table-cell
+              0))]
         (set!
           ok
           (and
@@ -1188,7 +1226,7 @@
   [state : (& state ci.InternCompatState)]
   [mark : i64]) : (__tl_dyn-array i64)
   (let
-    [core : (& state ci.CompilerInternCore) (& (array-ref state.core 0))]
+    [core (& (array-ref (array-ref ci.intern-core-slots state.core-slot) 0))]
     [capacity : i64 (array-length core.map-id-slots)]
     [model : (__tl_dyn-array i64) (__tl_make-array i64 capacity)]
     (when
@@ -1206,7 +1244,7 @@
   [state : (& state ci.InternCompatState)]
   [mark : i64]) : bool
   (let
-    [core : (& state ci.CompilerInternCore) (& (array-ref state.core 0))]
+    [core (& (array-ref (array-ref ci.intern-core-slots state.core-slot) 0))]
     [model : (__tl_dyn-array i64) (intern-map-rebuilt-model state mark)]
     [ok : bool true]
     (for [index (iterator.range 0 (array-length core.map-id-slots))]
@@ -1221,8 +1259,7 @@
         (set! ok false)))
     (for [seg-idx (iterator.range 0 core.generated-seg-count)]
       (let
-        [seg : (& state ci.InternGeneratedSegment)
-          (& (array-ref core.generated-segments seg-idx))]
+        [seg (& (array-ref core.generated-segments seg-idx))]
         (for [index (iterator.range 0 (array-length seg.canonical-words))]
           (unless (= (array-ref seg.canonical-words index) 0) (set! ok false)))))
     ok))
@@ -1897,9 +1934,12 @@
 (define (intern-lazy-startup-tests-ok?) : bool
   (let
     [state : ci.InternCompatState (ci.intern-compat-state-new)]
-    [core : (& state ci.CompilerInternCore) (& (array-ref state.core 0))]
-    [table : (& state ci.InternStructuralTable)
-      (& (array-ref (array-ref state.core 0).structural-table-cell 0))]
+    [core (& (array-ref (array-ref ci.intern-core-slots state.core-slot) 0))]
+    [table
+      (&
+        (array-ref
+          (array-ref (array-ref ci.intern-core-slots state.core-slot) 0).structural-table-cell
+          0))]
     (and
       (= (array-length core.source-slots) 0)
       (= (array-length core.source-qualified-slots) 0)
@@ -1951,7 +1991,7 @@
           [(= i 8999) (set! id-last id)]
           [else unit])))
     (let
-      [core : (& state ci.CompilerInternCore) (& (array-ref state.core 0))]
+      [core (& (array-ref (array-ref ci.intern-core-slots state.core-slot) 0))]
       (unless
         (and
           (>= (array-length core.source-slots) 16384)
@@ -2022,7 +2062,7 @@
               [(= i 1023) (set! canon-1023 id)]
               [else unit])))))
     (let
-      [core : (& state ci.CompilerInternCore) (& (array-ref state.core 0))]
+      [core (& (array-ref (array-ref ci.intern-core-slots state.core-slot) 0))]
       (unless
         (and
           (>= core.generated-seg-count 3)
@@ -2034,22 +2074,22 @@
       (and
         (not
           (ci.intern-core-generated-canonical-id-at?
-            (& (array-ref state.core 0))
+            (& (array-ref (array-ref ci.intern-core-slots state.core-slot) 0))
             opaque-0))
         (ci.intern-core-generated-canonical-id-at?
-          (& (array-ref state.core 0))
+          (& (array-ref (array-ref ci.intern-core-slots state.core-slot) 0))
           canon-63)
         (ci.intern-core-generated-canonical-id-at?
-          (& (array-ref state.core 0))
+          (& (array-ref (array-ref ci.intern-core-slots state.core-slot) 0))
           canon-64)
         (ci.intern-core-generated-canonical-id-at?
-          (& (array-ref state.core 0))
+          (& (array-ref (array-ref ci.intern-core-slots state.core-slot) 0))
           canon-1023)
         (ci.intern-core-generated-canonical-id-at?
-          (& (array-ref state.core 0))
+          (& (array-ref (array-ref ci.intern-core-slots state.core-slot) 0))
           canon-1024)
         (ci.intern-core-generated-canonical-id-at?
-          (& (array-ref state.core 0))
+          (& (array-ref (array-ref ci.intern-core-slots state.core-slot) 0))
           canon-2048)
         (=
           (ci.intern-compat-state-generated-canonical-name
@@ -2090,7 +2130,8 @@
     [count : i64 (ci.intern-compat-state-pool-len (& state))]
     [core-check : bool
       (let
-        [core : (& state ci.CompilerInternCore) (& (array-ref state.core 0))]
+        [core
+          (& (array-ref (array-ref ci.intern-core-slots state.core-slot) 0))]
         (and
           (>= (array-length core.map-id-slots) 16384)
           (>= core.map-resizes 1)
@@ -2108,7 +2149,7 @@
         (unless
           (and
             (ci.intern-core-generated-canonical-id-at?
-              (& (array-ref state.core 0))
+              (& (array-ref (array-ref ci.intern-core-slots state.core-slot) 0))
               id1)
             (string.eq (ci.intern-compat-state-str state id1) gname))
           (set! ok false))))
@@ -2230,9 +2271,12 @@
     (ci.intern-compat-state-reset-to! (&mut state) (+ kept-id 1))
     (ci.intern-compat-state-persistent-arena-reset-to-floor! (&mut state))
     (let
-      [core : (& state ci.CompilerInternCore) (& (array-ref state.core 0))]
-      [table : (& state ci.InternStructuralTable)
-        (& (array-ref (array-ref state.core 0).structural-table-cell 0))]
+      [core (& (array-ref (array-ref ci.intern-core-slots state.core-slot) 0))]
+      [table
+        (&
+          (array-ref
+            (array-ref (array-ref ci.intern-core-slots state.core-slot) 0).structural-table-cell
+            0))]
       (unless
         (and
           (= (array-length core.source-slots) 4096)
@@ -2337,11 +2381,16 @@
     [ok : bool true]
     (ci.intern-compat-state-persistent-arena-floor-refresh! (&mut state))
     (let
-      [floor-map-cap : i64 (array-length (array-ref state.core 0).map-id-slots)]
+      [floor-map-cap : i64
+        (array-length
+          (array-ref (array-ref ci.intern-core-slots state.core-slot) 0).map-id-slots)]
       [floor-map-addr : u64
         (unsafe
-          (ptr->int (__tl_array-data (array-ref state.core 0).map-id-slots)))]
-      [floor-map-gen : i64 (array-ref state.core 0).floor-map-alloc-gen]
+          (ptr->int
+            (__tl_array-data
+              (array-ref (array-ref ci.intern-core-slots state.core-slot) 0).map-id-slots)))]
+      [floor-map-gen : i64
+        (array-ref (array-ref ci.intern-core-slots state.core-slot) 0).floor-map-alloc-gen]
       [floor-mark : i64
         (ci.intern-compat-state-persistent-arena-floor-mark (& state))]
       (for [cycle (iterator.range 0 2)]
@@ -2356,7 +2405,8 @@
                 (string.int->string i))))
           unit)
         (let
-          [core : (& state ci.CompilerInternCore) (& (array-ref state.core 0))]
+          [core
+            (& (array-ref (array-ref ci.intern-core-slots state.core-slot) 0))]
           (when
             (or
               (<= (array-length core.map-id-slots) floor-map-cap)
@@ -2365,7 +2415,8 @@
         (ci.intern-compat-state-reset-to! (&mut state) (+ kept-id 1))
         (ci.intern-compat-state-persistent-arena-reset-to-floor! (&mut state))
         (let
-          [core : (& state ci.CompilerInternCore) (& (array-ref state.core 0))]
+          [core
+            (& (array-ref (array-ref ci.intern-core-slots state.core-slot) 0))]
           [restored-addr : u64
             (unsafe
               (ptr->int (__tl_array-data core.map-id-slots)))]
@@ -2401,12 +2452,17 @@
         (ci.intern-compat-state-persistent-arena-floor-refresh! (&mut state))
         (let
           [pre16k-cap : i64
-            (array-length (array-ref state.core 0).map-id-slots)]
+            (array-length
+              (array-ref (array-ref ci.intern-core-slots state.core-slot) 0).map-id-slots)]
           [pre16k-addr : u64
             (unsafe
-              (ptr->int (__tl_array-data (array-ref state.core 0).map-id-slots)))]
-          [pre16k-gen : i64 (array-ref state.core 0).floor-map-alloc-gen]
-          [pre16k-resizes : i64 (array-ref state.core 0).floor-map-resizes]
+              (ptr->int
+                (__tl_array-data
+                  (array-ref (array-ref ci.intern-core-slots state.core-slot) 0).map-id-slots)))]
+          [pre16k-gen : i64
+            (array-ref (array-ref ci.intern-core-slots state.core-slot) 0).floor-map-alloc-gen]
+          [pre16k-resizes : i64
+            (array-ref (array-ref ci.intern-core-slots state.core-slot) 0).floor-map-resizes]
           [pre16k-floor-mark : i64
             (ci.intern-compat-state-persistent-arena-floor-mark (& state))]
           (for [i (iterator.range 0 5000)]
@@ -2415,13 +2471,16 @@
               (& (str_cat.str-cat "floor_post32k_" (string.int->string i))))
             unit)
           (when
-            (<= (array-length (array-ref state.core 0).map-id-slots) pre16k-cap)
+            (<=
+              (array-length
+                (array-ref (array-ref ci.intern-core-slots state.core-slot) 0).map-id-slots)
+              pre16k-cap)
             (set! ok false))
           (ci.intern-compat-state-reset-to! (&mut state) pre16k-mark)
           (ci.intern-compat-state-persistent-arena-reset-to-floor! (&mut state))
           (let
-            [core : (& state ci.CompilerInternCore)
-              (& (array-ref state.core 0))]
+            [core
+              (& (array-ref (array-ref ci.intern-core-slots state.core-slot) 0))]
             [restored-addr : u64
               (unsafe
                 (ptr->int (__tl_array-data core.map-id-slots)))]
@@ -2447,6 +2506,76 @@
                 (+ kept-id 1)))
             (set! ok false)))))
     ok))
+
+(define (intern-compat-state-slot-recycle-tests-ok?) : bool
+  (tl_arena_poison_enable)
+  (let
+    [first : ci.InternCompatState (ci.intern-compat-state-new)]
+    [first-slot : i64 first.core-slot]
+    [first-address : u64 first.core-address]
+    [first-table : i64 (ci.intern-compat-state-table-id first)]
+    [first-id : i64
+      (ci.intern-compat-state-intern (&mut first) "recycle/retired")]
+    [_pair : i64
+      (ci.intern-compat-state-composite-pair-id (&mut first) first-id 7)]
+    [first-session : ci.InternSourceNameSession
+      (ci.intern-source-name-session-from-state (& first))]
+    [first-arena : i64 (ci.intern-compat-state-persistent-arena (& first))]
+    [slot-count-before : i64 ci.intern-core-slot-count]
+    (ci.intern-compat-state-release-structural-generations! (&mut first))
+    (ci.intern-compat-state-retire! (&mut first))
+    (let
+      [retired-table-id-cell : i64
+        (array-ref
+          (array-ref (array-ref ci.intern-core-slots first-slot) 0).table-id-cell
+          0)]
+      [retired-owner : i64
+        (array-ref
+          (array-ref (array-ref ci.intern-core-slots first-slot) 0).structural-table-cell
+          0).owner]
+      (unsafe
+        (ci.tl_arena_destroy first-arena))
+      (let
+        [second : ci.InternCompatState (ci.intern-compat-state-new)]
+        [second-slot : i64 second.core-slot]
+        [second-address : u64 second.core-address]
+        [second-table : i64 (ci.intern-compat-state-table-id second)]
+        [second-id : i64
+          (ci.intern-compat-state-intern (&mut second) "recycle/fresh")]
+        [recycled-table-id-cell : i64
+          (array-ref
+            (array-ref (array-ref ci.intern-core-slots first-slot) 0).table-id-cell
+            0)]
+        [retired-session-wrong-owner? : bool
+          (match (ci.intern-source-name-session-resolve
+            (& first-session)
+            (ci.intern-source-name-session-identity (& first-session) first-id)
+            "recycle/retired")
+            [(WrongOwner) true]
+            [_ false])]
+        [second-arena : i64
+          (ci.intern-compat-state-persistent-arena (& second))]
+        [ok : bool
+          (and
+            (= second-slot first-slot)
+            (= second-address first-address)
+            (= ci.intern-core-slot-count slot-count-before)
+            (= retired-table-id-cell 0)
+            (= retired-owner 0)
+            (!= second-table first-table)
+            (= recycled-table-id-cell second-table)
+            retired-session-wrong-owner?
+            (string.eq
+              (ci.intern-compat-state-str second second-id)
+              "recycle/fresh")
+            (=
+              (ci.intern-compat-state-intern (&mut second) "recycle/fresh")
+              second-id))]
+        (ci.intern-compat-state-release-structural-generations! (&mut second))
+        (ci.intern-compat-state-retire! (&mut second))
+        (unsafe
+          (ci.tl_arena_destroy second-arena))
+        ok))))
 
 (define (intern-qualified-metadata-tests-ok?) : bool
   (ci.intern-reset!)
@@ -2521,6 +2650,7 @@
         (intern-persistent-floor-growth-tests-ok?)
         (intern-capture-active-generation-isolation-tests-ok?)
         (intern-capture-active-session-scratch-stale-tests-ok?)
-        (intern-persistent-floor-map-reuse-tests-ok?))]
+        (intern-persistent-floor-map-reuse-tests-ok?)
+        (intern-compat-state-slot-recycle-tests-ok?))]
     (ci.intern-reset!)
     ok))

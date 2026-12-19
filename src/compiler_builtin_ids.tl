@@ -1334,7 +1334,10 @@
         (set!
           (array-ref ids slot)
           (if insert-missing
-            (ci.intern-source-slice rows (+ colon 1) (- bar (+ colon 1)))
+            (ci.intern-source-slice-explicit-arena
+              rows
+              (+ colon 1)
+              (- bar (+ colon 1)))
             (io.panic
               "compiler builtin IDs must be installed with their intern table")))
         (set! index (+ bar 1))))))
