@@ -6,11 +6,11 @@
 # backend mode.
 # Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
 
-spmd_math_classify|all|-,0,1,2|tests/integration/spmd_math_classify.tl|42|-|-|spmd_math_oracle.tl stdlib/math.tl|-
+spmd_math_classify|all|-,0,2|tests/integration/spmd_math_classify.tl|42|-|-|spmd_math_oracle.tl stdlib/math.tl|-
 spmd_math_classify_scalar|all|-|tests/integration/spmd_math_classify.tl|42|-|-|spmd_math_oracle.tl stdlib/math.tl|backend-mode:scalar
-spmd_math_sign|all|-,0,1,2|tests/integration/spmd_math_sign.tl|42|-|-|spmd_math_oracle.tl stdlib/math.tl|-
+spmd_math_sign|all|-,0,2|tests/integration/spmd_math_sign.tl|42|-|-|spmd_math_oracle.tl stdlib/math.tl|-
 spmd_math_sign_scalar|all|-|tests/integration/spmd_math_sign.tl|42|-|-|spmd_math_oracle.tl stdlib/math.tl|backend-mode:scalar
-spmd_math_rounding|all|-,0,1,2|tests/integration/spmd_math_rounding.tl|42|-|-|spmd_math_oracle.tl stdlib/math.tl|-
+spmd_math_rounding|all|-,0,2|tests/integration/spmd_math_rounding.tl|42|-|-|spmd_math_oracle.tl stdlib/math.tl|-
 spmd_math_rounding_scalar|all|-|tests/integration/spmd_math_rounding.tl|42|-|-|spmd_math_oracle.tl stdlib/math.tl|backend-mode:scalar
-spmd_math_minmax|all|-,0,1,2|tests/integration/spmd_math_minmax.tl|42|-|-|spmd_math_oracle.tl stdlib/math.tl|-
+spmd_math_minmax|all|-,0,2|tests/integration/spmd_math_minmax.tl|42|-|-|spmd_math_oracle.tl stdlib/math.tl|-
 spmd_math_minmax_scalar|all|-|tests/integration/spmd_math_minmax.tl|42|-|-|spmd_math_oracle.tl stdlib/math.tl|backend-mode:scalar

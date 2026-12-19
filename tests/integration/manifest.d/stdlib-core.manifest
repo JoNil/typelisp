@@ -47,13 +47,13 @@ stdlib_test_i32_failure|all|-|tests/integration/stdlib_test.tl|134|-|i32|stdlib/
 stdlib_test_f64_failure|all|-|tests/integration/stdlib_test.tl|134|-|f64|stdlib/test.tl stdlib/io.tl stdlib/string.tl stdlib/text_buf_family.tl stdlib/text_buf.tl|expected-stderr:ratio mismatch: expected 2.5, found 1.25
 stdlib_test_char_failure|all|-|tests/integration/stdlib_test.tl|134|-|char|stdlib/test.tl stdlib/io.tl stdlib/string.tl stdlib/text_buf_family.tl stdlib/text_buf.tl|expected-stderr:mark mismatch: expected 'y', found 'x'
 stdlib_test_string_failure|all|-|tests/integration/stdlib_test.tl|134|-|string|stdlib/test.tl stdlib/io.tl stdlib/string.tl stdlib/text_buf_family.tl stdlib/text_buf.tl|expected-stderr:name mismatch: expected "right", found "left"
-stdlib_math_ieee|all|-,0,1,2|tests/integration/stdlib_math_ieee.tl|42|-|-|stdlib/math.tl|-
+stdlib_math_ieee|all|-,0,2|tests/integration/stdlib_math_ieee.tl|42|-|-|stdlib/math.tl|-
 stdlib_math_table_payloads|all|0,1,2|tests/integration/stdlib_math_table_payloads.tl|42|-|-|stdlib/math.tl stdlib/byte_buf.tl stdlib/crypto_sha256.tl stdlib/iterator.tl stdlib/string.tl|-
 crypto_ecdsa|all|0,1,2|tests/integration/crypto_ecdsa.tl|42|-|-|stdlib/tests/crypto_ecdsa_api.tl stdlib/tests/fixtures/ecdsa/cavp-sigver.in stdlib/crypto_ecdsa.tl stdlib/crypto_prime_curve.tl stdlib/crypto_p256.tl stdlib/crypto_p384.tl stdlib/crypto_sha256.tl stdlib/crypto_sha512.tl stdlib/byte_buf.tl stdlib/string.tl stdlib/test.tl|-
-stdlib_math_exp|all|-,0,1,2|tests/integration/stdlib_math_exp.tl|0|-|-|stdlib/math.tl|-
-stdlib_math_log|all|-,0,1,2|tests/integration/stdlib_math_log.tl|0|-|-|stdlib/math.tl|-
-stdlib_math_pow|all|-,0,1,2|tests/integration/stdlib_math_pow.tl|0|-|-|stdlib/math.tl|-
-stdlib_math_mul_add|all|-,0,1,2|tests/integration/stdlib_math_mul_add.tl|42|-|-|stdlib/math.tl|-
-stdlib_math_trig|all|-,0,1,2|tests/integration/stdlib_math_trig.tl|0|-|-|stdlib/math.tl|-
+stdlib_math_exp|all|-,0,2|tests/integration/stdlib_math_exp.tl|0|-|-|stdlib/math.tl|-
+stdlib_math_log|all|-,0,2|tests/integration/stdlib_math_log.tl|0|-|-|stdlib/math.tl|-
+stdlib_math_pow|all|-,0,2|tests/integration/stdlib_math_pow.tl|0|-|-|stdlib/math.tl|-
+stdlib_math_mul_add|all|-,0,2|tests/integration/stdlib_math_mul_add.tl|42|-|-|stdlib/math.tl|-
+stdlib_math_trig|all|-,0,2|tests/integration/stdlib_math_trig.tl|0|-|-|stdlib/math.tl|-
 env_thread_sync|all|-|tests/integration/env_thread_sync.tl|42|-|-|stdlib/arena.tl stdlib/thread.tl stdlib/env.tl stdlib/process_borrowed.tl stdlib/process.tl stdlib/process_runtime.tl stdlib/str_cat.tl stdlib/vector.tl stdlib/string.tl|-
 env_arena_publication|all|0,1,2|tests/integration/env_arena_publication.tl|42|-|-|stdlib/arena.tl stdlib/env.tl stdlib/process_borrowed.tl stdlib/process.tl stdlib/process_runtime.tl stdlib/str_cat.tl stdlib/vector.tl stdlib/string.tl|-

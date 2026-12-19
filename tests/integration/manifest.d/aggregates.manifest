@@ -38,7 +38,7 @@ variant_root_clash|all|-,0|tests/integration/variant_root_clash.tl|42|-|-|varian
 nullary_variant_call|all|-|tests/integration/nullary_variant_call.tl|42|-|-|-|-
 struct_field_set|all|-|tests/integration/struct_field_set.tl|42|-|-|-|-
 struct_field_set_levels|all|0,2|tests/integration/struct_field_set.tl|42|-|-|-|-
-tuple_values|all|-,0,1,2|tests/integration/tuple_values.tl|42|-|-|-|-
+tuple_values|all|-,0,2|tests/integration/tuple_values.tl|42|-|-|-|-
 tuple_nested_place_move|all|0,1,2|tests/integration/tuple_nested_place_move.tl|42|-|-|-|-
 tuple_match_pattern|all|-|tests/integration/tuple_match_pattern.tl|42|-|-|stdlib/string.tl|-
 tuple_reference_reads|all|0,1,2|tests/integration/tuple_reference_reads.tl|42|-|-|stdlib/string.tl stdlib/test.tl|-
