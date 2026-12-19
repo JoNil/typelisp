@@ -1,0 +1,73 @@
+# Only the archive calls decode. Its first stdlib import has a different
+# source path, and the harness has no direct call to decode either (#11970).
+do none
+target -
+opt 0 1 2 s
+
+case package-source-stdlib-link
+file typelisp.pkg
+(package (name "app") (version "1") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "dep")))
+end-file
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind "staticlib") (entry "src/lib.tl"))
+end-file
+file dep/src/lib.tl
+(import stdlib.arena)
+(import stdlib.base64)
+(import stdlib.byte_buf)
+(import stdlib.leb128)
+
+(define (decoded-length [raw : (& bytes)]) : i64
+  (match (base64.decode raw 64)
+    [(base64.Base64DecodeOk buf) (+ leb128.max-length (byte_buf.len (& buf)))]
+    [(base64.Base64DecodeErr _) -1]))
+end-file
+file src/main.tl
+(import dep.src.lib as dep)
+(import stdlib.byte_buf)
+(cfg test (import stdlib.test))
+
+(define (answer) : i64
+  (let [raw : String "YWJj"]
+    (+ 29 (dep.decoded-length (byte_buf.str-as-bytes (& raw))))))
+
+(define (main) : i64 (answer))
+(test archive-call (test.assert-i64-eq (answer) 42 "archive call"))
+end-file
+step source
+run build --manifest-path "{{dir}}/typelisp.pkg" --no-prebuilt-stdlib --opt-level {{opt}}
+exec "{{dir}}/target/dev/app{{exe}}"
+exit 42
+step harness
+run test --manifest-path "{{dir}}/typelisp.pkg" --no-prebuilt-stdlib --opt-level {{opt}} --jobs 1
+stderr contains TypeLisp tests: 1 passed; 0 failed
+step prebuilt
+run build --manifest-path "{{dir}}/typelisp.pkg" --opt-level {{opt}}
+exec "{{dir}}/target/dev/app{{exe}}"
+exit 42
+
+case package-source-stdlib-undefined
+hosts linux
+opt 1
+file typelisp.pkg
+(package (name "app") (version "1") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "dep")))
+end-file
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind "lib") (entry "src/lib.tl"))
+end-file
+file dep/src/lib.tl
+(import stdlib.string)
+(extern (missing) : i64 (:symbol "missing_archive_function"))
+(define (f) : i64 (begin (string.append "a" "b") (missing)))
+end-file
+file src/main.tl
+(import dep.src.lib as dep)
+(define (main) : i64 (dep.f))
+end-file
+run build --manifest-path "{{dir}}/typelisp.pkg" --no-prebuilt-stdlib --opt-level {{opt}} --message-format json-telemetry
+exit nonzero
+stdout contains E0804
+stderr contains undefined reference to `missing_archive_function
+stderr not-contains undefined reference to `_tl_stdlib_

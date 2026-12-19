@@ -4208,18 +4208,6 @@
         (set! (array-ref arr i) (string.copy (& (array-ref out.slots i)))))
       arr)))
 
-(define (tli-multi-take-pending-source-stdlib! [multi : (&mut TliMultiCatalog)]) : (__tl_dyn-array
-    String)
-  (let
-    [n : i64 (tli_svec.len (& multi.pending-source-stdlib))]
-    [out : (__tl_dyn-array String) (__tl_make-array String n)]
-    (for [i (iterator.range 0 n)]
-      (set!
-        (array-ref out i)
-        (string.copy (& (array-ref multi.pending-source-stdlib.slots i)))))
-    (set! multi.pending-source-stdlib.len 0)
-    out))
-
 (define (tli-multi-bundle-count [multi : (& TliMultiCatalog)]) : i64
   (tli_bundle_vec.len (& multi.bundles)))
 

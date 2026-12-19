@@ -73292,9 +73292,8 @@
 
 (define (lower-source-keep-all-decls?
   [load-state : (& load.CompilerLoadSessionState)]) : bool
-  (>
-    (array-length
-      (load.compiler-load-session-state-tli-source-stdlib-needed load-state))
+  (>=
+    (load.compiler-load-session-state-tli-source-stdlib-needed load-state).head
     0))
 
 (define (lower-reachable-unsupported-callable-reference-parameter?

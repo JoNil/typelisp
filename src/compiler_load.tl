@@ -970,7 +970,7 @@
 (defstruct CompilerLoadTliCatalogBox
   (multi tli_hydrate.TliMultiCatalog)
   (facts tli_hydrate.TliHydratedFacts)
-  (source-stdlib-needed svec.Vec)
+  (source-stdlib-needed sym_i64_env.SymI64Env)
   (package-tli-hits i64))
 
 (defenum ResultCompilerLoadPackageTliHydrate
@@ -1455,7 +1455,11 @@
             (__tl_make-array CompilerLoadTliCatalogBox 1)]
           (set!
             (array-ref cell 0)
-            (CompilerLoadTliCatalogBox multi facts (svec.new) 0))
+            (CompilerLoadTliCatalogBox
+              multi
+              facts
+              (sym_i64_env.sym-i64-empty)
+              0))
           (let
             [addr : i64
               (unsafe
@@ -2250,78 +2254,39 @@
               (ResultCompilerLoadPackageTliHydrate.Err diag)]))))))
 
 (define (compiler-load-session-state-tli-take-pending-source-stdlib!
-  [state : (& CompilerLoadSessionState)]) : (__tl_dyn-array String)
+  [state : (& CompilerLoadSessionState)]) : (__tl_dyn-array i64)
   (let
-    [addr : i64 (array-ref state.tli-catalog-ptr 0)]
-    (if (= addr 0)
-      (__tl_make-array String 0)
-      (unsafe
-        (let
-          [p-ro : (Ptr CompilerLoadTliCatalogBox)
-            (int->ptr (cast addr : u64) : (Ptr CompilerLoadTliCatalogBox))]
-          [p-rw : (MutPtr CompilerLoadTliCatalogBox)
-            (int->ptr (cast addr : u64) : (MutPtr CompilerLoadTliCatalogBox))]
-          [holder : CompilerLoadTliCatalogBox (ptr-read p-ro)]
-          (match holder
-            [(CompilerLoadTliCatalogBox multi-v facts-v needed-v hits-v)
-              (let
-                [out : (__tl_dyn-array String)
-                  (tli_hydrate.tli-multi-take-pending-source-stdlib!
-                    (&mut multi-v))]
-                (ptr-write!
-                  p-rw
-                  (CompilerLoadTliCatalogBox multi-v facts-v needed-v hits-v))
-                out)]))))))
-
-(define (compiler-load-session-state-tli-note-source-stdlib-needed!
-  [state : (& CompilerLoadSessionState)]
-  [module-name : (& str)]) : unit
-  (let
-    [addr : i64 (array-ref state.tli-catalog-ptr 0)]
-    (when
-      (!= addr 0)
-      (unsafe
-        (let
-          [p-ro : (Ptr CompilerLoadTliCatalogBox)
-            (int->ptr (cast addr : u64) : (Ptr CompilerLoadTliCatalogBox))]
-          [p-rw : (MutPtr CompilerLoadTliCatalogBox)
-            (int->ptr (cast addr : u64) : (MutPtr CompilerLoadTliCatalogBox))]
-          [holder : CompilerLoadTliCatalogBox (ptr-read p-ro)]
-          (match holder
-            [(CompilerLoadTliCatalogBox multi-v facts-v needed-v hits-v)
-              (let
-                [found : bool false]
-                (for [i (iterator.range 0 (svec.len (& needed-v)))]
-                  (when
-                    (string.eq (& (array-ref needed-v.slots i)) module-name)
-                    (set! found true)))
-                (unless
-                  found
-                  (in-arena
-                    (arena.from-raw-handle multi-v.root-arena)
-                    (svec.push-ref! (&mut needed-v) (string.copy module-name))))
-                (ptr-write!
-                  p-rw
-                  (CompilerLoadTliCatalogBox multi-v facts-v needed-v hits-v)))]))))))
+    [addr (array-ref state.tli-catalog-ptr 0)]
+    (when (= addr 0) (return (__tl_make-array i64 0)))
+    (unsafe
+      (let
+        [box-ptr
+          (int->ptr (cast addr : u64) : (MutPtr CompilerLoadTliCatalogBox))]
+        [pending (deref box-ptr).multi.pending-source-stdlib]
+        [out (__tl_make-array i64 pending.len)]
+        [needed (deref box-ptr).source-stdlib-needed]
+        ;; Drain the queue once. The harness queries these same ids before lowering.
+        (in-arena
+          (arena.from-raw-handle (deref box-ptr).multi.root-arena)
+          (for [i (iterator.range 0 pending.len)]
+            (let
+              [id (ci.intern-borrowed (& (array-ref pending.slots i)))]
+              (set! (array-ref out i) id)
+              (unless
+                (sym_i64_env.sym-i64-contains-id (& needed) id)
+                (set! needed (sym_i64_env.sym-i64-bind-id needed id 1))))))
+        (set! (deref box-ptr).multi.pending-source-stdlib.len 0)
+        (set! (deref box-ptr).source-stdlib-needed needed)
+        out))))
 
 (define (compiler-load-session-state-tli-source-stdlib-needed
-  [state : (& CompilerLoadSessionState)]) : (__tl_dyn-array String)
+  [state : (& CompilerLoadSessionState)]) : sym_i64_env.SymI64Env
   (let
     [addr : i64 (array-ref state.tli-catalog-ptr 0)]
     (if (= addr 0)
-      (__tl_make-array String 0)
+      (sym_i64_env.sym-i64-empty)
       (unsafe
-        (let
-          [holder : CompilerLoadTliCatalogBox
-            (ptr-read
-              (int->ptr (cast addr : u64) : (Ptr CompilerLoadTliCatalogBox)))]
-          [n : i64 (svec.len (& holder.source-stdlib-needed))]
-          [out : (__tl_dyn-array String) (__tl_make-array String n)]
-          (for [i (iterator.range 0 n)]
-            (set!
-              (array-ref out i)
-              (string.copy (& (array-ref holder.source-stdlib-needed.slots i)))))
-          out)))))
+        (deref (int->ptr (cast addr : u64) : (Ptr CompilerLoadTliCatalogBox))).source-stdlib-needed))))
 
 (define (compiler-load-tli-active?) : bool
   (compiler-load-session-state-tli-active?
@@ -15903,7 +15868,7 @@
   [modules : ast.AstDeclModuleList]
   [seen : sym_i64_env.SymI64Env]) : ResultCompilerLoadWithPaths
   (let
-    [pending : (__tl_dyn-array String)
+    [pending : (__tl_dyn-array i64)
       (compiler-load-session-state-tli-take-pending-source-stdlib! state)]
     [out-decls : ast.AstDeclList (ast.ast-decl-list-new)]
     [out-paths : ast.AstDeclPathList (ast.ast-decl-path-list-new)]
@@ -15911,11 +15876,9 @@
     [out-seen : sym_i64_env.SymI64Env seen]
     (for [idx (iterator.range 0 (array-length pending))]
       (let
-        [module-name : (& pending str) (& (array-ref pending idx))]
-        [module-id : i64 (ci.intern (string.copy module-name))]
-        (compiler-load-session-state-tli-note-source-stdlib-needed!
-          state
-          module-name)
+        [module-id : i64 (array-ref pending idx)]
+        [name (ci.intern-str module-id)]
+        [module-name (& name)]
         (unless
           (sym_i64_env.sym-i64-contains-id out-seen module-id)
           (let
@@ -16335,11 +16298,9 @@
       (let
         [decl-path : String
           (ast.ast-decl-path-list-get paths index (string.copy entry-path))]
-        [decl-path-id : i64
-          (ast.ast-decl-path-list-owner-id
-            paths
-            index
-            cbi.compiler-builtin-id-fix-empty)]
+        ;; The projection is keyed by source path. Separate stdlib imports
+        ;; completed for an archive can share the empty linkage owner.
+        [decl-path-id : i64 (compiler-load-source-path-id (& decl-path))]
         [decl-provenance-id : i64
           (ast.ast-decl-path-list-provenance-id
             paths
