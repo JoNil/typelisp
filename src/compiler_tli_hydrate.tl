@@ -3174,6 +3174,13 @@
 
 (import (vector.vector TliMultiBundle core) as tli_bundle_vec)
 
+(defstruct TliSourceImport
+  (module-id i64)
+  (bundle i64)
+  (importer String))
+
+(import (vector.vector TliSourceImport core) as source_imports)
+
 (defstruct TliMultiCatalog
   (root-arena i64)
   (bundles tli_bundle_vec.Vec)
@@ -3185,7 +3192,7 @@
   (states tli_i64_vec.Vec)
   (startup-order tli_i64_vec.Vec)
   (projected-cursor i64)
-  (pending-source-stdlib tli_svec.Vec)
+  (pending-source-stdlib source_imports.Vec)
   (failed bool))
 
 (define (tli-hydrate-digest-zero? [digest : (& (Array u8 32))]) : bool
@@ -3208,7 +3215,7 @@
       (tli_i64_vec.new)
       (tli_i64_vec.new)
       0
-      (tli_svec.new)
+      (source_imports.new)
       false)))
 
 ;; The active cfg names a bundle was opened under, owned by the catalog arena.
@@ -3686,24 +3693,6 @@
           (set! (array-ref out i) (array-ref matches.slots i)))
         out))))
 
-(define (tli-multi-push-pending-source-stdlib!
-  [multi : (&mut TliMultiCatalog)]
-  [module-name : (& str)]) : unit
-  (let
-    [count : i64 (tli_svec.len (& multi.pending-source-stdlib))]
-    (for [i (iterator.range 0 count)]
-      (when
-        (string.eq
-          (& (array-ref multi.pending-source-stdlib.slots i))
-          module-name)
-        (return unit)))
-    (in-arena
-      (unsafe
-        (arena.from-raw-handle multi.root-arena))
-      (tli_svec.push-ref!
-        (&mut multi.pending-source-stdlib)
-        (string.copy module-name)))))
-
 (define (tli-multi-catalog-hydrate-gid!
   [multi : (&mut TliMultiCatalog)]
   [root-gid : i64]) : TliHydrateResult
@@ -3849,7 +3838,21 @@
                     (not multi.has-stdlib-bundle)
                     (tli-hydrate-digest-zero? (& imp-sha))))
                   (begin
-                    (tli-multi-push-pending-source-stdlib! multi (& imp-name))
+                    (in-arena
+                      (unsafe
+                        (arena.from-raw-handle multi.root-arena))
+                      (let
+                        [bundle (& (array-ref multi.bundles.slots b-idx))]
+                        (source_imports.push-ref!
+                          (&mut multi.pending-source-stdlib)
+                          (TliSourceImport
+                            (tli-hydrate-name (& imp-name))
+                            b-idx
+                            (tli-hydrate-physical-path
+                              false
+                              (& bundle.package-name)
+                              (& bundle.package-root)
+                              (& (array-ref bundle.records local).source-path))))))
                     (+= (array-ref next-edge.slots top) 1))
                   (return
                     (tli-catalog-fail!

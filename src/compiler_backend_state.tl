@@ -1237,6 +1237,7 @@
   ;; Hydration is a link input. The selected provider is per emission.
   (stdlib-archive bool)
   (runtime-member bool)
+  (source-stdlib-member bool)
   (library-object bool)
   (function-sections bool)
   (test-harness-entry bool)
@@ -1487,6 +1488,7 @@
         false
         false
         false
+        false
         (__tl_make-array String 0)
         (compiler_ir_types.compiler-debug-path-remap-parse debug-path-remap)
         compiler_ir_types.CompilerDebugFormals.None
@@ -1582,6 +1584,32 @@
   (unsafe
     (deref (compiler-backend-state-view state)).library-object))
 
+(define (compiler-backend-state-set-source-stdlib-member!
+  [state : CompilerBackendState]
+  [enabled : bool]) : unit
+  (unsafe
+    (set!
+      (deref (compiler-backend-state-ptr state)).source-stdlib-member
+      enabled)))
+
+(define (compiler-backend-state-source-archive? [state : CompilerBackendState]) : bool
+  (unsafe
+    (let
+      [p (compiler-backend-state-view state)]
+      (or
+        (deref p).source-stdlib-member
+        (and (deref p).archive-runtime (not (deref p).stdlib-archive))))))
+
+;; Source stdlib definitions in an entry object are independently collectible
+;; just like a library member. Both require section GC for correctness and use
+;; the assembler's actual COFF section count guard, not the optional COMDAT
+;; budget for a standalone executable. The entry still owns the runtime.
+(define (compiler-backend-state-sectioned-object?
+  [state : CompilerBackendState]) : bool
+  (or
+    (compiler-backend-state-library-object? state)
+    (compiler-backend-state-source-archive? state)))
+
 ;; Whether each function gets its own section. A library object's members
 ;; let the linker keep only what it reaches. A COFF object puts each function
 ;; in a `one_only` COMDAT whose `.pdata`, abort rows, and backtrace rows are
@@ -1591,7 +1619,7 @@
   [target : CompilerBackendTarget]) : bool
   (unsafe
     (or
-      (deref (compiler-backend-state-view state)).library-object
+      (compiler-backend-state-sectioned-object? state)
       (and
         (compiler-backend-target-coff? target)
         (deref (compiler-backend-state-view state)).function-sections))))

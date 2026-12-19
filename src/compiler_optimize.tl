@@ -126880,14 +126880,12 @@
     ;; reads need not appear in the current function bodies.
     (for [i (iterator.range 0 externs.len)]
       (match (ir.compiler-ir-extern-seq-borrow externs i)
-        [(Extern id _ _ ty _ _ _ provided? _ _ _ _)
+        [(Extern id _ _ _ _ _ _ provided? _ _ _ _)
           (when
             provided?
-            (match ty
-              [(Func _ _) unit]
-              [_
-                (opt_i64_i64_map.insert-ref! (&mut facts.disq) id 1)
-                (opt_i64_i64_map.insert-ref! (&mut facts.addr-taken) id 1)]))]))
+            ;; A function-valued cell has Func type too. Only globals consult these maps.
+            (opt_i64_i64_map.insert-ref! (&mut facts.disq) id 1)
+            (opt_i64_i64_map.insert-ref! (&mut facts.addr-taken) id 1))]))
     facts))
 
 ;; The program's functions, keyed by symbol id.

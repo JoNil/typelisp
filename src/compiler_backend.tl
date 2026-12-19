@@ -27996,7 +27996,12 @@
             (mir_leaf.mir-emit-c-entry-shared! program-index.backend-state)
             buf)
           (text_buf.append
-            buf
+            ;; Streaming flushes the functions and adapters before this
+            ;; shared bridge. Its live unwind row must not root the last one.
+            (if (be_state.compiler-backend-state-source-archive?
+              program-index.backend-state)
+              (text_buf.append buf ".text\n")
+              buf)
             (be_scalar.compiler-backend-emit-c-entry-shared
               (be_state.compiler-backend-state-debug-info?
                 program-index.backend-state))))

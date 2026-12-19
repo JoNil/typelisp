@@ -1,0 +1,165 @@
+# A shared source module has one provider even under unrelated package cfgs.
+# Changing the actual selected definition must invalidate that sharing (#12266).
+do none
+target -
+opt 0 1 2 s
+
+case package-source-stdlib-identity
+file typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "dep") (peer "peer")))
+end-file
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (cfg "dep-mode"))
+end-file
+file peer/typelisp.pkg
+(package (name "peer") (version "1") (kind staticlib))
+end-file
+file dep/src/lib.tl
+(import stdlib.variant)
+(define (answer) : i64 (variant.bump))
+end-file
+file peer/src/lib.tl
+(import stdlib.variant)
+(define (answer) : i64 (variant.read))
+end-file
+file source/stdlib/variant.tl
+(import stdlib.detail)
+(define (bump) : i64 (detail.bump))
+(define (read) : i64 detail.cell)
+end-file
+file source/stdlib/detail.tl
+(define (initial) : i64 (cfg (any dep-mode (not dep-mode)) 40 0))
+(define cell : i64 (initial))
+(define (bump) : i64 (set! cell (+ 1 cell)) cell)
+end-file
+file src/main.tl
+(import dep.src.lib as dep)
+(import peer.src.lib as peer)
+(cfg test (import stdlib.test))
+(define (answer) : i64 (let [n (dep.answer)] (+ n (peer.answer))))
+(define (main) : i64 (answer))
+(test shared (test.assert-i64-eq (answer) 82 "shared state"))
+end-file
+step shared
+run run --manifest-path "{{dir}}/typelisp.pkg" --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level {{opt}}
+exit 82
+step shared-harness
+run test --manifest-path "{{dir}}/typelisp.pkg" --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level {{opt}} --jobs 1
+stderr contains TypeLisp tests: 1 passed; 0 failed
+step incompatible-data
+file source/stdlib/detail.tl
+(cfg dep-mode (define cell : i64 42))
+(cfg (not dep-mode) (define cell : i64 9))
+(define (bump) : i64 (set! cell (+ 1 cell)) cell)
+end-file
+run build --manifest-path "{{dir}}/typelisp.pkg" --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level {{opt}}
+exit nonzero
+stderr contains incompatible source stdlib providers for stdlib.detail
+step incompatible-body
+file source/stdlib/detail.tl
+(define (initial) : i64 (cfg dep-mode 42 9))
+(define cell : i64 (initial))
+(define (bump) : i64 (set! cell (+ 1 cell)) cell)
+end-file
+run test --manifest-path "{{dir}}/typelisp.pkg" --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level {{opt}} --jobs 1
+exit nonzero
+stderr contains incompatible source stdlib providers for stdlib.detail
+step incompatible-call
+file src/main.tl
+(import peer.src.lib as peer)
+(import dep.src.lib as dep)
+(define (main) : i64 (+ (dep.answer) (peer.answer)))
+end-file
+file source/stdlib/variant.tl
+(cfg dep-mode (define (choose [x : i64] [y : i64]) : i64 y))
+(cfg (not dep-mode) (define (choose [x : i64]) : i64 x))
+end-file
+file dep/src/lib.tl
+(import stdlib.variant)
+(define (answer) : i64 (variant.choose 7 42))
+end-file
+file peer/src/lib.tl
+(import stdlib.variant)
+(define (answer) : i64 (variant.choose 9))
+end-file
+run build --manifest-path "{{dir}}/typelisp.pkg" --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level {{opt}}
+exit nonzero
+stderr contains incompatible source stdlib providers for stdlib.variant
+step incompatible-roots
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (stdlib-root "../private"))
+end-file
+file peer/typelisp.pkg
+(package (name "peer") (version "1") (kind staticlib) (stdlib-root "../source/stdlib"))
+end-file
+file private/variant.tl
+(define (choose [x : i64]) : i64 42)
+end-file
+file source/stdlib/variant.tl
+(define (choose [x : i64]) : i64 x)
+end-file
+file dep/src/lib.tl
+(import stdlib.variant)
+(define (answer) : i64 (variant.choose 9))
+end-file
+run build --manifest-path "{{dir}}/typelisp.pkg" --no-prebuilt-stdlib --opt-level {{opt}}
+exit nonzero
+stderr contains incompatible source stdlib providers for stdlib.variant
+
+# The same archive member holds both functions. Only one reaches a native call.
+case package-source-stdlib-section-gc
+file typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "dep")))
+end-file
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib))
+end-file
+file dep/src/lib.tl
+(import stdlib.provider)
+(define (answer) : i64 (let [f : (-> i64 i64) provider.add] (f 40)))
+(define (unneeded) : i64 (provider.unused))
+end-file
+file source/stdlib/provider.tl
+(extern (optional-native) : i64 (:symbol "only_in_unused"))
+(define (add [n : i64]) : i64 (+ n 2))
+(define (helper) : i64 (optional-native))
+(define (unused) : i64 (helper))
+end-file
+file src/main.tl
+(import dep.src.lib as dep)
+(cfg test (import stdlib.test))
+(define (main) : i64 (dep.answer))
+(test live (test.assert-i64-eq (dep.answer) 42 "archive function value"))
+end-file
+step discarded
+run run --manifest-path "{{dir}}/typelisp.pkg" --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level {{opt}}
+exit 42
+step discarded-harness
+run test --manifest-path "{{dir}}/typelisp.pkg" --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level {{opt}} --jobs 1
+stderr contains TypeLisp tests: 1 passed; 0 failed
+step discarded-callbacks
+file source/stdlib/provider.tl
+(extern (optional-native) : i64 (:symbol "only_in_unused"))
+(define (live) : i64 21)
+(define (unused) : i64 (optional-native))
+(define selected : (-> i64) live)
+(define dormant : (-> i64) unused)
+end-file
+file dep/src/lib.tl
+(import stdlib.provider)
+(define selected : (-> i64) provider.live)
+(define dormant : (-> i64) provider.unused)
+(define (answer) : i64 (+ (selected) (provider.selected)))
+(define (unneeded) : i64 (+ (dormant) (provider.dormant)))
+end-file
+run run --manifest-path "{{dir}}/typelisp.pkg" --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level {{opt}}
+exit 42
+step live
+file src/main.tl
+(import dep.src.lib as dep)
+(define (main) : i64 (dep.unneeded))
+end-file
+run build --manifest-path "{{dir}}/typelisp.pkg" --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level {{opt}} --message-format json-telemetry
+exit nonzero
+stdout contains E0804
+stderr contains only_in_unused

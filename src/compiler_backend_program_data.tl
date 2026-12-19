@@ -1299,7 +1299,7 @@
             program-index.backend-state
             name)]
         [library? : bool
-          (be_state.compiler-backend-state-library-object?
+          (be_state.compiler-backend-state-sectioned-object?
             program-index.backend-state)]
         [zeroed? : bool (compiler-backend-runtime-global? ty value)]
         [visibility : String
@@ -1750,7 +1750,7 @@
   (let
     [elf? : bool (be_state.compiler-backend-target-elf? target)]
     [library? : bool
-      (be_state.compiler-backend-state-library-object?
+      (be_state.compiler-backend-state-sectioned-object?
         program-index.backend-state)]
     (for [index (iterator.range 0 globals.len)]
       (match (compiler_ir_types.compiler-ir-global-seq-borrow globals index)
@@ -3797,7 +3797,7 @@
             program-index.backend-state).shared-object))]
     [sectioned-rodata : bool
       (and
-        (be_state.compiler-backend-state-library-object?
+        (be_state.compiler-backend-state-sectioned-object?
           program-index.backend-state)
         (be_state.compiler-backend-target-elf? target))]
     [string-buf : text_buf.TextBuf

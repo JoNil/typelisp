@@ -1,10 +1,5 @@
 ;; Stage 1/3 shared TLI producer. The checked context and its process-local IDs stay here.
 (import compiler_abi as abi)
-(import compiler_archive as archive)
-(import linker_archive_core as ar)
-(import linker_coff_object_reader as coff)
-(import linker_elf_object_reader as elf)
-(import linker_elf_static_input as elf_input)
 (import compiler_tli_types as tli)
 (import compiler_tli_codec as codec)
 (import compiler_tli_hydrate as hydrate)
@@ -4202,76 +4197,14 @@
         (ir.compiler-ir-global-storage-clone storage)
         false)]))
 
-;; Package interfaces describe imports by module. The partitioned objects
-;; carry the precise edges left after inlining, including function addresses.
-;; Leave unreadable inputs to the linker's ordinary diagnostics.
-(define (tli-archive-references!
-  [refs : (&mut str_map.Map)]
-  [path : (& str)]
-  [target : be_state.CompilerBackendTarget]) : unit
-  (match (io.try-read-file path)
-    [(ErrIoBytes _) unit]
-    [(OkIoBytes data)
-      (let
-        [bytes (byte_buf.to-string data)]
-        (match (archive.decode
-          (& bytes)
-          target
-          (ar.ArchiveIdentity 0 0)
-          (archive.default-limits))
-          [(DecodeFailed _) unit]
-          [(Decoded lib)
-            (for [member (& lib.members)]
-              (let
-                [raw
-                  (elf_input.member-bytes
-                    (& bytes)
-                    member.content-offset
-                    member.content-size)]
-                (match target
-                  [(Linux)
-                    (match (elf.read-object
-                      (& raw)
-                      (& (elf_input.compiler-request member.content-offset)))
-                      [(ReadFailed _) unit]
-                      [(ReadObject obj)
-                        (for [sym (& obj.symbols)]
-                          (match (& sym.section)
-                            [(Undefined)
-                              (str_map.insert-ref!
-                                refs
-                                (elf_input.span-name (& raw) (& sym.name))
-                                1)]
-                            [_ unit]))])]
-                  [(Windows)
-                    (match (coff.read (& raw) (& (coff.default-limits)))
-                      [(Object obj)
-                        (for [i (iterator.range 0 obj.symbols.len)]
-                          (let
-                            [sym (& (array-ref obj.symbols.slots i))]
-                            (when
-                              (= sym.section 0)
-                              (str_map.insert-ref!
-                                refs
-                                (string.copy (& sym.name))
-                                1))))]
-                      [_ unit])])))]))]))
-
-(define (tli-archive-references
-  [paths : (& (__tl_dyn-array String))]
-  [target : be_state.CompilerBackendTarget]) : str_map.Map
+(define (tli-source-stdlib-link [name : i64]) : i64
   (let
-    [refs (str_map.with-capacity 64)]
-    (for [path paths]
-      (tli-archive-references! (&mut refs) path target))
-    refs))
-
-(define (tli-archive-stdlib-link [refs : (& str_map.Map)] [text : (& str)]) : i64
-  (unless (load.compiler-load-stdlib-import? text) (return -1))
-  (let
-    [link (be_state.compiler-backend-user-symbol-uncached (string.copy text))]
-    (if (str_map.contains-borrowed? refs (& link))
-      (ir.compiler-ir-symbol link)
+    [text (ir.compiler-ir-symbol-text name)]
+    (if (and
+      (load.compiler-load-stdlib-import? (& text))
+      (not (be_operand.compiler-backend-stdlib-runtime-function-name? (& text))))
+      (ir.compiler-ir-symbol
+        (be_state.compiler-backend-user-symbol-uncached text))
       -1)))
 
 ;; The entry object supplies source stdlib definitions to the dependency
@@ -4280,13 +4213,11 @@
 (define (tli-provide-source-stdlib
   [program : ir.CompilerIrProgram]
   [pools : ast.AstNodePoolContext]
-  [target : be_state.CompilerBackendTarget]
-  [paths : (& (__tl_dyn-array String))]) : ir.CompilerIrProgram
-  (when (= (array-length (deref paths)) 0) (return program))
+  [needed? : bool]) : ir.CompilerIrProgram
+  (unless needed? (return program))
   (match program
     [(Program globals functions externs authority)
       (let
-        [refs (with-scratch (tli-archive-references paths target))]
         [out (ir.compiler-ir-extern-builder-from-seq (& externs))]
         (for [i (iterator.range 0 functions.len)]
           (let
@@ -4294,10 +4225,7 @@
             [name
               (match func
                 [(Function id _ _ _ _ _ _) id])]
-            [link
-              (tli-archive-stdlib-link
-                (& refs)
-                (& (ir.compiler-ir-symbol-text name)))]
+            [link (tli-source-stdlib-link name)]
             (when
               (>= link 0)
               (ir.compiler-ir-extern-builder-push!
@@ -4309,10 +4237,7 @@
             [name
               (match global
                 [(Global id _ _ _) id])]
-            [link
-              (tli-archive-stdlib-link
-                (& refs)
-                (& (ir.compiler-ir-symbol-text name)))]
+            [link (tli-source-stdlib-link name)]
             (when
               (>= link 0)
               (ir.compiler-ir-extern-builder-push!
@@ -4870,6 +4795,7 @@
       (__tl_make-array String module-count)]
     [name-to-slot : str_map.Map
       (str_map.with-capacity (+ (* module-count 2) 4))]
+    [source-stdlib? false]
     [expected-inits : (__tl_dyn-array bool) (__tl_make-array bool module-count)]
     (intern.intern-compat-state-install! (& interns))
     (unsafe
@@ -4948,6 +4874,13 @@
                           " (owner="
                           owner-name
                           ")"))))
+                  ;; An unowned stdlib body is emitted by the source entry.
+                  ;; Keep its callback descriptors collectible in the caller too.
+                  (when
+                    (and
+                      (< slot 0)
+                      (string.is-string-prefix-at (& owner-name) "stdlib." 0))
+                    (set! source-stdlib? true))
                   (set! (array-ref fn-owners i) slot)
                   (when
                     (>= slot 0)
@@ -5406,6 +5339,9 @@
                           (ir.compiler-ir-clone-representation-index
                             pools
                             (& base-reps)))]
+                      (be_state.compiler-backend-state-set-source-stdlib-member!
+                        be-state-mod
+                        source-stdlib?)
                       (be_state.compiler-backend-state-set-opt-level!
                         be-state-mod
                         opt-level)

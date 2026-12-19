@@ -3080,42 +3080,6 @@
       (be_state.compiler-backend-function-state-reset!
         (be_state.CompilerBackendFunctionState function-state-address)))))
 
-(define (compiler-backend-emit-closure-descriptor-entry [name : String]) : String
-  (str_cat.str-cat
-    (be_operand.compiler-backend-closure-descriptor-label-ref (& name))
-    ":\n    .quad "
-    (compiler-backend-closure-entry-label name)
-    "\n    .quad 0\n"
-    ""))
-
-(define (compiler-backend-emit-closure-descriptor-entry-into
-  [name : i64]
-  [program-index : be_state.CompilerBackendProgramIndex]
-  [buf : text_buf.TextBuf]) : text_buf.TextBuf
-  (match (compiler-backend-index-signature program-index name)
-    [(Some _ _)
-      (text_buf.append
-        buf
-        (compiler-backend-emit-closure-descriptor-entry
-          (be_state.compiler-backend-symbol-text-index program-index name)))]
-    [(No) buf]))
-
-(define (compiler-backend-emit-closure-descriptor-entries-into
-  [names : (& names be_state.BackendSymbolSeq)]
-  [index : i64]
-  [program-index : be_state.CompilerBackendProgramIndex]
-  [buf : text_buf.TextBuf]) : text_buf.TextBuf
-  (if (>= index names.len)
-    buf
-    (compiler-backend-emit-closure-descriptor-entries-into
-      names
-      (+ index 1)
-      program-index
-      (compiler-backend-emit-closure-descriptor-entry-into
-        (array-ref names.slots index)
-        program-index
-        buf))))
-
 (define (compiler-backend-emit-closure-descriptors-into
   [names : (& be_state.BackendSymbolSeq)]
   [_functions : (& compiler_ir_types.CompilerIrFunctionSeq)]
@@ -3123,17 +3087,63 @@
   [program-index : be_state.CompilerBackendProgramIndex]
   [target : be_state.CompilerBackendTarget]
   [buf : text_buf.TextBuf]) : text_buf.TextBuf
-  (if (= names.len 0)
-    buf
-    (compiler-backend-emit-closure-descriptor-entries-into
-      names
-      0
-      program-index
-      (text_buf.append
+  (when (= names.len 0) (return buf))
+  ;; A shared descriptor section would retain every adapter and its callee
+  ;; when even one function value survives.
+  (let
+    [split?
+      (be_state.compiler-backend-state-source-archive?
+        program-index.backend-state)]
+    [out
+      (if split?
+        buf
         (text_buf.append
           buf
-          (be_operand.compiler-backend-rodata-section target))
-        "    .balign 8\n"))))
+          (str_cat.str-cat
+            (be_operand.compiler-backend-rodata-section target)
+            "    .balign 8\n")))]
+    (for [name names]
+      (match (compiler-backend-index-signature program-index (deref name))
+        [(Some _ _)
+          (let
+            [text
+              (be_state.compiler-backend-symbol-text-index
+                program-index
+                (deref name))]
+            [label
+              (be_operand.compiler-backend-closure-descriptor-label-ref
+                (& text))]
+            (when
+              split?
+              (set!
+                out
+                (text_buf.append
+                  out
+                  (match target
+                    [(Linux)
+                      (be_operand.compiler-backend-elf-symbol-section
+                        ".rodata"
+                        (& label)
+                        "\"a\",@progbits")]
+                    [(Windows)
+                      (str_cat.str-cat
+                        ".section .rdata,\"dr\",discard,"
+                        (string.copy (& label))
+                        "\n")]))))
+            (set!
+              out
+              (text_buf.append
+                out
+                (str_cat.str-cat
+                  (if split?
+                    "    .balign 8\n"
+                    "")
+                  label
+                  ":\n    .quad "
+                  (compiler-backend-closure-entry-label text)
+                  "\n    .quad 0\n"))))]
+        [(No) unit]))
+    out))
 
 (define (compiler-backend-collect-float-both-collections!
   [collections : (&mut be_state.CompilerBackendProgramCollections)]

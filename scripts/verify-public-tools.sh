@@ -70,6 +70,7 @@ cli_transcripts_files() {
             printf '%s\n' \
                 tests/cli/public-package.cases \
                 tests/cli/public-package-stdlib-link.cases \
+                tests/cli/public-package-stdlib-providers.cases \
                 tests/cli/public-package-profiles.cases \
                 tests/cli/public-package-dep-contexts.cases \
                 tests/cli/public-package-lint-doctest.cases \
