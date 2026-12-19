@@ -380,8 +380,8 @@
       (load.compiler-load-importer-scan-decls (& decls))]
     [result : load.ResultCompilerLoadWithPaths
       (load.compiler-load-decls-with-module-and-roots-cfg-root-with-pools
+        (&mut active-state)
         (load.CompilerLoadTraversalContext
-          (& active-state)
           importer-path-id
           importer-decl-owner-id
           (& scan-decls))
@@ -2541,8 +2541,8 @@
         (let
           [name : String (str_cat.str-cat "cache.floor." "transient")]
           [interned : i64 (ci.intern-borrowed-explicit-arena (& name))]
-          (load.compiler-load-session-note-persistent!)
           interned))]
+    (load.compiler-load-session-note-persistent!)
     (load.compiler-load-session-reset-interns!)
     (let
       [again : i64 (ci.intern "cache.floor.transient")]
@@ -5126,7 +5126,7 @@
     [program : ast.AstProgram (ast.ast-program (ast.ast-decl-list-new))]
     [_store-program : bool
       (load.compiler-load-session-state-program-cache-store
-        (& state-a)
+        (&mut state-a)
         program-key
         (& program))]
     [_note-hit : unit
@@ -5141,7 +5141,7 @@
         cfgs)]
     [_store-prelude : unit
       (load.compiler-load-session-state-runtime-prelude-cache-store
-        (& state-a)
+        (&mut state-a)
         (& prelude-key)
         (& (ast.ast-decl-list-new))
         (& (ast.ast-decl-path-list-new))
@@ -5171,7 +5171,7 @@
           (& state-a)
           program-key)
         (match (load.compiler-load-session-state-runtime-prelude-cache-lookup
-          (& state-a)
+          (&mut state-a)
           prelude-key)
           [(CompilerLoadPreludeCacheHit _ _ _ _) true]
           [_ false])
@@ -5352,10 +5352,10 @@
     ;; decoy and make the colliding ids appear to belong to the wrong job.
     (ci.intern-compat-state-install! intern-decoy)
     (load.compiler-load-session-state-note-embedded-module!
-      state-a
+      (&mut state-a)
       "stdlib/state_a.tl")
     (load.compiler-load-session-state-note-embedded-module!
-      state-b
+      (&mut state-b)
       "stdlib/state_b.tl")
     (set! (array-ref state-a.embedded-stdlib-provenance.noted 0) true)
     (set! (array-ref state-b.embedded-stdlib-provenance.noted 0) true)
@@ -5417,7 +5417,7 @@
       (ci.intern-compat-state-install! intern-a)
       (load.compiler-load-session-state-use-with-intern-state! state-a intern-a)
       (load.compiler-load-session-state-note-embedded-module!
-        state-a
+        (&mut state-a)
         "stdlib/state_active.tl")
       (set!
         ok
@@ -5453,13 +5453,13 @@
         "/roots/a/io.tl")]
     [_note-root : unit
       (load.compiler-load-session-state-note-stdlib-path!
-        (& state)
+        (&mut state)
         io-id
         "io.tl"
         "/roots/a/./io.tl")]
     [_note-identity : unit
       (load.compiler-load-session-state-note-stdlib-path!
-        (& state)
+        (&mut state)
         string-id
         "string.tl"
         "stdlib/string.tl")]
@@ -5476,13 +5476,13 @@
           "/roots/a/main.tl"))]
     [_note-second-io : unit
       (load.compiler-load-session-state-note-stdlib-path!
-        (& state)
+        (&mut state)
         io-id
         "io.tl"
         "/roots/b/io.tl")]
     [_note-second-string : unit
       (load.compiler-load-session-state-note-stdlib-path!
-        (& state)
+        (&mut state)
         string-id
         "string.tl"
         "/roots/a/string.tl")]
@@ -5505,7 +5505,7 @@
         (& load.compiler-load-active-session-state))]
     [_note-after-reset : unit
       (load.compiler-load-session-state-note-stdlib-path!
-        (& state)
+        (&mut state)
         io-id
         "io.tl"
         "/roots/b/io.tl")]
@@ -5534,7 +5534,7 @@
     [ok-id : i64 (load.compiler-load-source-path-id (string.copy ok-path))]
     [first : parser.ResultAstProgramDiagnostic
       (load.compiler-load-parse-embedded-source-diagnostic-session-id-with-pools
-        (& state-a)
+        (&mut state-a)
         (string.copy ok-path)
         ok-id
         "(define value : i64 42)"
@@ -5542,7 +5542,7 @@
         pools)]
     [second : parser.ResultAstProgramDiagnostic
       (load.compiler-load-parse-embedded-source-diagnostic-session-id-with-pools
-        (& state-a)
+        (&mut state-a)
         (string.copy ok-path)
         ok-id
         "(define value : i64 42)"
@@ -5551,7 +5551,7 @@
     [bad-path : String "explicit-state-a-bad.tl"]
     [bad : parser.ResultAstProgramDiagnostic
       (load.compiler-load-parse-embedded-source-diagnostic-session-id-with-pools
-        (& state-a)
+        (&mut state-a)
         (string.copy bad-path)
         (load.compiler-load-source-path-id (string.copy bad-path))
         "("
@@ -6574,15 +6574,15 @@
             TrustedMetadataOnly)]
         [outer-slot : i64
           (load.compiler-load-dependency-catalog-record-owned!
-            (owned_view.compiler-owned-shared-view state)
+            (&mut state)
             outer-entry)]
         [nested-slot : i64
           (load.compiler-load-dependency-catalog-record-owned!
-            (owned_view.compiler-owned-shared-view state)
+            (&mut state)
             (owned_view.compiler-owned-shared-view nested-entry))]
         [metadata-slot : i64
           (load.compiler-load-dependency-catalog-record-owned!
-            (owned_view.compiler-owned-shared-view state)
+            (&mut state)
             metadata-entry)]
         [nested-provenance : i64
           (ci.intern
@@ -6599,7 +6599,7 @@
               "__dependency_catalog_test-other/src/lib.tl"))]
         [same-slot : i64
           (load.compiler-load-dependency-catalog-record-owned!
-            (owned_view.compiler-owned-shared-view state)
+            (&mut state)
             nested-entry)]
         [observation : load.CompilerLoadDependencyCatalogObservation
           (load.compiler-load-dependency-catalog-observe state)]
@@ -6713,7 +6713,7 @@
               (load.compiler-load-dependency-catalog-capability-current?
                 (& capability))))
           (load.compiler-load-dependency-catalog-record-owned!
-            (owned_view.compiler-owned-shared-view state)
+            (&mut state)
             replacement-entry)
           (set!
             (array-ref checks 0)
@@ -6725,7 +6725,7 @@
     (let
       [release-ok : bool
         (match (load.compiler-load-session-state-dependency-catalog-release!
-          (owned_view.compiler-owned-shared-view state))
+          (&mut state))
           [(Ok) true]
           [(Err _) false])]
       (and
@@ -6811,7 +6811,7 @@
         (set!
           (array-ref slots 0)
           (load.compiler-load-dependency-catalog-record-owned!
-            (compiler-load-test-catalog-child (& parent))
+            (&mut (compiler-load-test-catalog-child (& parent)))
             (compiler-load-test-catalog-code-entry
               (& root)
               "target/first.tlci"
@@ -6819,7 +6819,7 @@
         (set!
           (array-ref slots 1)
           (load.compiler-load-dependency-catalog-record-owned!
-            (compiler-load-test-catalog-child (& parent))
+            (&mut (compiler-load-test-catalog-child (& parent)))
             (compiler-load-test-catalog-code-entry
               (& root)
               "target/second.tlci"
@@ -6827,7 +6827,7 @@
         (set!
           (array-ref slots 2)
           (load.compiler-load-dependency-catalog-record-owned!
-            (compiler-load-test-catalog-child (& parent))
+            (&mut (compiler-load-test-catalog-child (& parent)))
             (load.CompilerLoadDependencyCatalogEntry
               (load.CompilerLoadDependencyCatalogKey
                 (string.copy (& root))
@@ -6849,10 +6849,10 @@
     (let
       [first
         (load.compiler-load-session-state-dependency-catalog-release!
-          (compiler-load-test-catalog-child (& parent)))]
+          (&mut (compiler-load-test-catalog-child (& parent))))]
       [second
         (load.compiler-load-session-state-dependency-catalog-release!
-          (compiler-load-test-catalog-child (& parent)))]
+          (&mut (compiler-load-test-catalog-child (& parent))))]
       (and
         (= (array-ref slots 0) 0)
         (= (array-ref slots 1) 0)
@@ -7957,8 +7957,7 @@
       ;; suffix resolves for `math.tl` only, never for sibling `evil.tl`.
       [math-suffix-id : i64 (ci.intern "math.tl")]
       [_note-win-rel : unit
-        (load.compiler-load-session-state-note-stdlib-path!
-          (& load.compiler-load-active-session-state)
+        (load.compiler-load-session-note-stdlib-path!
           math-suffix-id
           "math.tl"
           "stdlib\\math.tl")]
@@ -7978,8 +7977,7 @@
         (load.compiler-load-session-state-embedded-provenance-reset!
           (& load.compiler-load-active-session-state))]
       [_note-win-drive : unit
-        (load.compiler-load-session-state-note-stdlib-path!
-          (& load.compiler-load-active-session-state)
+        (load.compiler-load-session-note-stdlib-path!
           math-suffix-id
           "math.tl"
           "D:\\work\\stdlib\\math.tl")]

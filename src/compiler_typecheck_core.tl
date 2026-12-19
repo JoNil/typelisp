@@ -145524,7 +145524,7 @@
 ;; context (stdlib-roots + cfgs) -- there is no deferred
 ;; fallback pass and no follow-up worklist.
 (define (macro-expand-decls
-  [load-state : (& cload.CompilerLoadSessionState)]
+  [load-state : (&mut load-state cload.CompilerLoadSessionState)]
   [ctx : TcContext]
   [top-env : TcTypeEnv]
   [decls : ast.AstDeclList]
@@ -146548,7 +146548,7 @@
 ;; rebuilding the AST, so the expansion phase adds no allocation for the common
 ;; case.
 (define (macro-expand-program-pass-in-scratch-with-paths-and-pools
-  [load-state : (& cload.CompilerLoadSessionState)]
+  [load-state : (&mut cload.CompilerLoadSessionState)]
   [program : (& program ast.AstProgram)]
   [paths : (& paths ast.AstDeclPathList)]
   [pools : ast.AstNodePoolContext]
@@ -146897,7 +146897,7 @@
 ;; module already has its identity, so filesystem prefix probing must not
 ;; reinterpret a dotted module name as a selected item from another module.
 (define (macro-resolve-generated-import
-  [load-state : (& cload.CompilerLoadSessionState)]
+  [load-state : (&mut cload.CompilerLoadSessionState)]
   [decl-path : (& str)]
   [import-root : (& str)]
   [kind : ast.AstImportKind]
@@ -146936,7 +146936,7 @@
       stdlib-roots)))
 
 (define (macro-materialize-generated-import-with-provenance
-  [load-state : (& cload.CompilerLoadSessionState)]
+  [load-state : (&mut cload.CompilerLoadSessionState)]
   [decl : ast.AstDecl]
   [decl-path : String]
   [decl-owner-id : i64]
@@ -147302,7 +147302,7 @@
 ;; table may be bound: run it unbound (the exact structural walk, as before
 ;; this table existed) and restore the caller's binding on return.
 (define (macro-expand-program-with-paths-and-pools-roots-cfg-and-source-names-and-job-state-and-intern-state
-  [load-state : (& cload.CompilerLoadSessionState)]
+  [load-state : (&mut cload.CompilerLoadSessionState)]
   [program : ast.AstProgram]
   [paths : ast.AstDeclPathList]
   [pools : ast.AstNodePoolContext]
@@ -147330,7 +147330,7 @@
     result))
 
 (define (macro-expand-program-bound
-  [load-state : (& cload.CompilerLoadSessionState)]
+  [load-state : (&mut cload.CompilerLoadSessionState)]
   [program : ast.AstProgram]
   [paths : ast.AstDeclPathList]
   [pools : ast.AstNodePoolContext]
@@ -147643,7 +147643,7 @@
     phase-result))
 
 (define (macro-expand-program-with-paths-and-pools-roots-cfg-and-source-names-and-job-state
-  [load-state : (& cload.CompilerLoadSessionState)]
+  [load-state : (&mut cload.CompilerLoadSessionState)]
   [program : ast.AstProgram]
   [paths : ast.AstDeclPathList]
   [pools : ast.AstNodePoolContext]
@@ -147668,7 +147668,7 @@
       (&mut intern-state))))
 
 (define (macro-expand-program-with-paths-and-pools-roots-cfg-with-load-state-and-job-state-and-intern-state
-  [load-state : (& cload.CompilerLoadSessionState)]
+  [load-state : (&mut cload.CompilerLoadSessionState)]
   [job-state : TcJobState]
   [program : ast.AstProgram]
   [paths : ast.AstDeclPathList]
@@ -147696,7 +147696,7 @@
 ;; explicit load-state, job-state, and intern-state entry above.
 (define (macro-expand-program [program : ast.AstProgram]) : ResultMacroExpand
   (macro-expand-program-with-paths-and-pools-roots-cfg-and-source-names-and-job-state
-    (& (cload.compiler-load-serial-test-session-state))
+    (&mut (cload.compiler-load-serial-test-session-state))
     program
     (ast.ast-decl-path-list-new)
     (ast.ast-node-pool-context-capture-active)

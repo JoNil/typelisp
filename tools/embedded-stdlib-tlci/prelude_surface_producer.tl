@@ -54,7 +54,7 @@
         "os-linux"))))
 
 (define (prelude-surface-load-cold
-  [load-state : (& load.CompilerLoadSessionState)]
+  [load-state : (&mut load.CompilerLoadSessionState)]
   [roots : surface_svec.Vec]
   [cfgs : cfg_env.SymI64Env]
   [pools : ast.AstNodePoolContext]) : load.ResultCompilerLoadWithPaths
@@ -232,7 +232,7 @@
           diag)]
       [(Ok generated generated-paths)
         (match (tc.macro-expand-program-with-paths-and-pools-roots-cfg-and-source-names-and-job-state
-          (& load-state)
+          (&mut load-state)
           generated
           generated-paths
           pools
@@ -351,7 +351,7 @@
       (load.compiler-load-session-state-new)]
     (surface_svec.push-ref! (&mut roots) root)
     (match (prelude-surface-load-cold
-      (& load-state)
+      (&mut load-state)
       (owned_view.compiler-owned-shared-view roots)
       (prelude-surface-target-cfgs windows-target)
       pools)

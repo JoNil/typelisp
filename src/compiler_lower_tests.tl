@@ -21100,7 +21100,7 @@
           [(Ok _) unit]
           [(Err m) (io.panic m)])))
     (match (load.compiler-load-source-with-paths-and-roots-expect-cfg-with-pools
-      (& (load.compiler-load-serial-test-session-state))
+      (&mut (load.compiler-load-serial-test-session-state))
       "<hydrated-test>"
       src
       (sym_i64_env.sym-i64-empty)
@@ -21121,7 +21121,7 @@
           [result : lower.ResultCompilerLower
             (lower.lower-compiler-program-with-decl-paths-mode-cache-and-pools-and-source-names-and-load-state-and-intern-state
               lower-owner
-              (& (load.compiler-load-serial-test-session-state))
+              (&mut (load.compiler-load-serial-test-session-state))
               (& (tc_core.tc-prefix-snapshot-cache-state-new))
               tc-job
               ""
@@ -24113,7 +24113,7 @@
       [(Ok _) unit]
       [(Err m) (io.panic m)])
     (match (load.compiler-load-source-with-paths-and-roots-expect-cfg-with-pools
-      (& (load.compiler-load-serial-test-session-state))
+      (&mut (load.compiler-load-serial-test-session-state))
       "<hydrated-ownership-test>"
       src
       (sym_i64_env.sym-i64-empty)
@@ -24134,7 +24134,7 @@
           [result : lower.ResultCompilerLower
             (lower.lower-compiler-program-with-decl-paths-mode-cache-and-pools-and-source-names-and-load-state-and-intern-state
               lower-owner
-              (& (load.compiler-load-serial-test-session-state))
+              (&mut (load.compiler-load-serial-test-session-state))
               (& (tc_core.tc-prefix-snapshot-cache-state-new))
               tc-job
               ""
@@ -24320,7 +24320,7 @@
       [(Ok _) unit]
       [(Err m) (io.panic m)])
     (match (load.compiler-load-source-with-paths-and-roots-expect-cfg-with-pools
-      (& (load.compiler-load-serial-test-session-state))
+      (&mut (load.compiler-load-serial-test-session-state))
       "<hydrated-eager-pkg-vs-deferred-stdlib-test>"
       "(import hyd_own_a)
 (import hyd_pkg_b)
@@ -24343,7 +24343,7 @@
           [result : lower.ResultCompilerLower
             (lower.lower-compiler-program-with-decl-paths-mode-cache-and-pools-and-source-names-and-load-state-and-intern-state
               lower-owner
-              (& (load.compiler-load-serial-test-session-state))
+              (&mut (load.compiler-load-serial-test-session-state))
               (& (tc_core.tc-prefix-snapshot-cache-state-new))
               tc-job
               ""

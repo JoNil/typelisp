@@ -220,7 +220,7 @@
     (Ok modules)))
 
 (define (doc-generated-modules-from-source-paths
-  [load-state : (& compiler_load.CompilerLoadSessionState)]
+  [load-state : (&mut compiler_load.CompilerLoadSessionState)]
   [job-state : tc.TcJobState]
   [pools : ast.AstNodePoolContext]
   [paths : ast.AstDeclPathList]
@@ -285,7 +285,7 @@
 ;; closure, so temporarily make this loader session eager and restore its prior
 ;; mode before rendering or reporting a diagnostic.
 (define (doc-load-file-with-all-import-paths
-  [load-state : (& compiler_load.CompilerLoadSessionState)]
+  [load-state : (&mut compiler_load.CompilerLoadSessionState)]
   [pools : ast.AstNodePoolContext]
   [intern-state : ci.InternCompatState]
   [input-path : (& input-path str)]
@@ -343,14 +343,14 @@
     [intern-state : ci.InternCompatState
       (ci.intern-compat-state-capture-active)]
     (match (doc-load-file-with-all-import-paths
-      load-state
+      (&mut load-state)
       pools
       intern-state
       input-path
       stdlib-roots)
       [(Ok decls paths _ _)
         (match (doc-generated-modules-from-source-paths
-          load-state
+          (&mut load-state)
           job-state
           pools
           (ast.ast-decl-root-path-cons

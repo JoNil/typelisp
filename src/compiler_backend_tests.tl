@@ -2355,18 +2355,17 @@
       (Program
         (ir.compiler-ir-global-seq-empty)
         (ir.compiler-ir-function-seq-prepend
-          (&
-            (Function
-              (ci.intern "main")
-              (ir.compiler-ir-param-seq-prepend
-                (Param "tag" (I64) 0)
-                (ir.compiler-ir-param-seq-empty))
-              (I64)
-              2
-              blocks
-              (Ordinary)
-              false))
-          (& (ir.compiler-ir-function-seq-empty)))
+          (Function
+            (ci.intern "main")
+            (ir.compiler-ir-param-seq-prepend
+              (Param "tag" (I64) 0)
+              (ir.compiler-ir-param-seq-empty))
+            (I64)
+            2
+            blocks
+            (Ordinary)
+            false)
+          (ir.compiler-ir-function-seq-empty))
         (ir.compiler-ir-extern-seq-empty)
         (ir.CompilerIrReturnStorageAuthority.None))]
     [result (backend.compiler-backend-emit-program-for-target program target)]
@@ -4547,37 +4546,34 @@
   (Program
     (compiler-backend-call-save-test-globals)
     (ir.compiler-ir-function-seq-prepend
-      (&
+      (Function
+        (ci.intern "side_effect")
+        (ir.compiler-ir-param-seq-empty)
+        (Unit)
+        1
+        (ir.compiler-ir-blocks
+          (ir.CompilerIrBlock.Block
+            (ir.compiler-ir-label "entry")
+            (compiler-backend-test-instr-seq-prepend
+              (ir.CompilerIrInstr.Xgetbv 0 (ir.CompilerIrValue.I64 0))
+              (compiler-backend-test-instr-seq-prepend
+                (Return No)
+                (ir.compiler-ir-instr-seq-empty)))))
+        Ordinary
+        false)
+      (ir.compiler-ir-function-seq-prepend
         (Function
-          (ci.intern "side_effect")
+          (ci.intern "main")
           (ir.compiler-ir-param-seq-empty)
-          (Unit)
-          1
+          (I64)
+          8
           (ir.compiler-ir-blocks
             (ir.CompilerIrBlock.Block
               (ir.compiler-ir-label "entry")
-              (compiler-backend-test-instr-seq-prepend
-                (ir.CompilerIrInstr.Xgetbv 0 (ir.CompilerIrValue.I64 0))
-                (compiler-backend-test-instr-seq-prepend
-                  (Return No)
-                  (ir.compiler-ir-instr-seq-empty)))))
+              (compiler-backend-call-save-main-instrs)))
           Ordinary
-          false))
-      (&
-        (ir.compiler-ir-function-seq-prepend
-          (&
-            (Function
-              (ci.intern "main")
-              (ir.compiler-ir-param-seq-empty)
-              (I64)
-              8
-              (ir.compiler-ir-blocks
-                (ir.CompilerIrBlock.Block
-                  (ir.compiler-ir-label "entry")
-                  (compiler-backend-call-save-main-instrs)))
-              Ordinary
-              false))
-          (& (ir.compiler-ir-function-seq-empty)))))
+          false)
+        (ir.compiler-ir-function-seq-empty)))
     (ir.compiler-ir-extern-seq-empty)
     (ir.CompilerIrReturnStorageAuthority.None)))
 
@@ -8214,16 +8210,15 @@ entry:
         (ir.CompilerIrBlock.Block (ir.compiler-ir-label "entry") instrs))]
     [functions : ir.CompilerIrFunctionSeq
       (ir.compiler-ir-function-seq-prepend
-        (&
-          (Function
-            (ir.compiler-ir-symbol "__tl_internal_abi_ir_owned_6219_fixture")
-            (ir.compiler-ir-param-seq-empty)
-            (I64)
-            2
-            blocks
-            Ordinary
-            false))
-        (& (ir.compiler-ir-function-seq-empty)))]
+        (Function
+          (ir.compiler-ir-symbol "__tl_internal_abi_ir_owned_6219_fixture")
+          (ir.compiler-ir-param-seq-empty)
+          (I64)
+          2
+          blocks
+          Ordinary
+          false)
+        (ir.compiler-ir-function-seq-empty))]
     [index : be_state.CompilerBackendProgramIndex
       (compiler-backend-program-index-build
         bases
@@ -8314,16 +8309,15 @@ entry:
               (ir.compiler-ir-param-seq-empty)))))]
     [functions : ir.CompilerIrFunctionSeq
       (ir.compiler-ir-function-seq-prepend
-        (&
-          (Function
-            (ci.intern "private_group_signature")
-            params
-            (deref (& type3))
-            4
-            (ir.compiler-ir-block-list-empty)
-            Ordinary
-            false))
-        (& (ir.compiler-ir-function-seq-empty)))]
+        (Function
+          (ci.intern "private_group_signature")
+          params
+          (deref (& type3))
+          4
+          (ir.compiler-ir-block-list-empty)
+          Ordinary
+          false)
+        (ir.compiler-ir-function-seq-empty))]
     [index : be_state.CompilerBackendProgramIndex
       (compiler-backend-program-index-build
         bases
@@ -9338,29 +9332,28 @@ entry:
     (compiler-backend-program-index-build
       (ast.ast-node-pool-reader-type-segment-bases)
       (ir.compiler-ir-function-seq-prepend
-        (&
-          (Function
-            (ci.intern "main")
-            (ir.compiler-ir-param-seq-empty)
-            (I64)
-            3
-            (ir.compiler-ir-blocks
-              (ir.CompilerIrBlock.Block
-                (ir.compiler-ir-label "entry")
-                (compiler-backend-test-instr-seq-prepend
-                  (Pack
-                    2
-                    (ir.compiler-ir-value-seq-prepend
-                      (& (I64 1))
-                      (&
-                        (ir.compiler-ir-value-seq-prepend
-                          (& (I64 2))
-                          (& (ir.compiler-ir-value-seq-empty)))))
-                    ty)
-                  (ir.compiler-ir-instr-seq-empty))))
-            Ordinary
-            false))
-        (& (ir.compiler-ir-function-seq-empty)))
+        (Function
+          (ci.intern "main")
+          (ir.compiler-ir-param-seq-empty)
+          (I64)
+          3
+          (ir.compiler-ir-blocks
+            (ir.CompilerIrBlock.Block
+              (ir.compiler-ir-label "entry")
+              (compiler-backend-test-instr-seq-prepend
+                (Pack
+                  2
+                  (ir.compiler-ir-value-seq-prepend
+                    (& (I64 1))
+                    (&
+                      (ir.compiler-ir-value-seq-prepend
+                        (& (I64 2))
+                        (& (ir.compiler-ir-value-seq-empty)))))
+                  ty)
+                (ir.compiler-ir-instr-seq-empty))))
+          Ordinary
+          false)
+        (ir.compiler-ir-function-seq-empty))
       (ir.compiler-ir-extern-seq-empty))))
 
 (define (compiler-backend-register-group-f64-test-type) : ast.AstType
@@ -9372,29 +9365,28 @@ entry:
     (compiler-backend-program-index-build
       (ast.ast-node-pool-reader-type-segment-bases)
       (ir.compiler-ir-function-seq-prepend
-        (&
-          (Function
-            (ci.intern "main")
-            (ir.compiler-ir-param-seq-empty)
-            (I64)
-            3
-            (ir.compiler-ir-blocks
-              (ir.CompilerIrBlock.Block
-                (ir.compiler-ir-label "entry")
-                (compiler-backend-test-instr-seq-prepend
-                  (Pack
-                    2
-                    (ir.compiler-ir-value-seq-prepend
-                      (& (F64 (compiler-backend-test-f64-bits "1.0")))
-                      (&
-                        (ir.compiler-ir-value-seq-prepend
-                          (& (F64 (compiler-backend-test-f64-bits "2.0")))
-                          (& (ir.compiler-ir-value-seq-empty)))))
-                    ty)
-                  (ir.compiler-ir-instr-seq-empty))))
-            Ordinary
-            false))
-        (& (ir.compiler-ir-function-seq-empty)))
+        (Function
+          (ci.intern "main")
+          (ir.compiler-ir-param-seq-empty)
+          (I64)
+          3
+          (ir.compiler-ir-blocks
+            (ir.CompilerIrBlock.Block
+              (ir.compiler-ir-label "entry")
+              (compiler-backend-test-instr-seq-prepend
+                (Pack
+                  2
+                  (ir.compiler-ir-value-seq-prepend
+                    (& (F64 (compiler-backend-test-f64-bits "1.0")))
+                    (&
+                      (ir.compiler-ir-value-seq-prepend
+                        (& (F64 (compiler-backend-test-f64-bits "2.0")))
+                        (& (ir.compiler-ir-value-seq-empty)))))
+                  ty)
+                (ir.compiler-ir-instr-seq-empty))))
+          Ordinary
+          false)
+        (ir.compiler-ir-function-seq-empty))
       (ir.compiler-ir-extern-seq-empty))))
 
 (define (compiler-backend-register-group-mov-error-ok?
@@ -9560,11 +9552,10 @@ entry:
   (Program
     (ir.compiler-ir-global-seq-empty)
     (ir.compiler-ir-function-seq-prepend
-      (& (compiler-backend-descriptor-pair-main))
-      (&
-        (ir.compiler-ir-function-seq-prepend
-          (& (compiler-backend-descriptor-pair-consumer))
-          (& (ir.compiler-ir-function-seq-empty)))))
+      (compiler-backend-descriptor-pair-main)
+      (ir.compiler-ir-function-seq-prepend
+        (compiler-backend-descriptor-pair-consumer)
+        (ir.compiler-ir-function-seq-empty)))
     (ir.compiler-ir-extern-seq-empty)
     (ir.CompilerIrReturnStorageAuthority.None)))
 
@@ -9742,8 +9733,8 @@ entry:
   (Program
     (ir.compiler-ir-global-seq-empty)
     (ir.compiler-ir-function-seq-prepend
-      (& (compiler-backend-descriptor-pair-object-main))
-      (& (ir.compiler-ir-function-seq-empty)))
+      (compiler-backend-descriptor-pair-object-main)
+      (ir.compiler-ir-function-seq-empty))
     (ir.compiler-ir-extern-seq-empty)
     (ir.CompilerIrReturnStorageAuthority.None)))
 
@@ -10168,16 +10159,15 @@ entry:
           (ir.CompilerIrBlock.Block (ir.compiler-ir-label "entry") instrs))]
       [functions : ir.CompilerIrFunctionSeq
         (ir.compiler-ir-function-seq-prepend
-          (&
-            (Function
-              (ci.intern "main")
-              (ir.compiler-ir-param-seq-empty)
-              (I64)
-              3
-              blocks
-              Ordinary
-              false))
-          (& (ir.compiler-ir-function-seq-empty)))]
+          (Function
+            (ci.intern "main")
+            (ir.compiler-ir-param-seq-empty)
+            (I64)
+            3
+            blocks
+            Ordinary
+            false)
+          (ir.compiler-ir-function-seq-empty))]
       [globals : ir.CompilerIrGlobalSeq
         (compiler-backend-test-global-seq-single
           "global_text"
@@ -10285,16 +10275,15 @@ entry:
         (ir.CompilerIrBlock.Block (ir.compiler-ir-label "entry") instrs))]
     [functions : ir.CompilerIrFunctionSeq
       (ir.compiler-ir-function-seq-prepend
-        (&
-          (Function
-            (ci.intern "main")
-            (ir.compiler-ir-param-seq-empty)
-            (I64)
-            5
-            blocks
-            Ordinary
-            false))
-        (& (ir.compiler-ir-function-seq-empty)))]
+        (Function
+          (ci.intern "main")
+          (ir.compiler-ir-param-seq-empty)
+          (I64)
+          5
+          blocks
+          Ordinary
+          false)
+        (ir.compiler-ir-function-seq-empty))]
     [index : be_state.CompilerBackendProgramIndex
       (compiler-backend-program-index-build
         bases
@@ -13059,42 +13048,39 @@ g:
     (compiler-backend-program-index-build
       (ast.ast-node-pool-reader-type-segment-bases)
       (ir.compiler-ir-function-seq-prepend
-        (&
+        (Function
+          (ci.intern "group_seed")
+          (ir.compiler-ir-param-seq-empty)
+          (Unit)
+          3
+          (ir.compiler-ir-blocks
+            (ir.CompilerIrBlock.Block
+              (ir.compiler-ir-label "entry")
+              (compiler-backend-test-instr-seq-prepend
+                (Pack
+                  2
+                  (ir.compiler-ir-value-seq-prepend
+                    (& (I64 1))
+                    (&
+                      (ir.compiler-ir-value-seq-prepend
+                        (& (I64 2))
+                        (& (ir.compiler-ir-value-seq-empty)))))
+                  (deref (& ty)))
+                (ir.compiler-ir-instr-seq-empty))))
+          Ordinary
+          false)
+        (ir.compiler-ir-function-seq-prepend
           (Function
-            (ci.intern "group_seed")
-            (ir.compiler-ir-param-seq-empty)
-            (Unit)
-            3
-            (ir.compiler-ir-blocks
-              (ir.CompilerIrBlock.Block
-                (ir.compiler-ir-label "entry")
-                (compiler-backend-test-instr-seq-prepend
-                  (Pack
-                    2
-                    (ir.compiler-ir-value-seq-prepend
-                      (& (I64 1))
-                      (&
-                        (ir.compiler-ir-value-seq-prepend
-                          (& (I64 2))
-                          (& (ir.compiler-ir-value-seq-empty)))))
-                    (deref (& ty)))
-                  (ir.compiler-ir-instr-seq-empty))))
+            (ci.intern "consume_group")
+            (ir.compiler-ir-param-seq-prepend
+              (Param "value" ty 0)
+              (ir.compiler-ir-param-seq-empty))
+            (I64)
+            1
+            (ir.compiler-ir-block-list-empty)
             Ordinary
-            false))
-        (&
-          (ir.compiler-ir-function-seq-prepend
-            (&
-              (Function
-                (ci.intern "consume_group")
-                (ir.compiler-ir-param-seq-prepend
-                  (Param "value" ty 0)
-                  (ir.compiler-ir-param-seq-empty))
-                (I64)
-                1
-                (ir.compiler-ir-block-list-empty)
-                Ordinary
-                false))
-            (& (ir.compiler-ir-function-seq-empty)))))
+            false)
+          (ir.compiler-ir-function-seq-empty)))
       (ir.compiler-ir-extern-seq-empty))))
 
 (define (compiler-backend-call-arg-rax-group-consumer-not-forwardable?) : bool
@@ -15149,26 +15135,25 @@ f:
   (Program
     (ir.compiler-ir-global-seq-empty)
     (ir.compiler-ir-function-seq-prepend
-      (&
-        (Function
-          (ci.intern "main")
-          (ir.compiler-ir-param-seq-empty)
-          (I64)
-          0
-          (ir.compiler-ir-blocks
-            (ir.CompilerIrBlock.Block
-              (ir.compiler-ir-label "entry")
-              (compiler-backend-test-instr-seq-prepend
-                (Jump (ir.compiler-ir-label "done"))
-                (ir.compiler-ir-instr-seq-empty)))
-            (ir.CompilerIrBlock.Block
-              (ir.compiler-ir-label "done")
-              (compiler-backend-test-instr-seq-prepend
-                (Return (Some (I64 7)))
-                (ir.compiler-ir-instr-seq-empty))))
-          Ordinary
-          false))
-      (& (ir.compiler-ir-function-seq-empty)))
+      (Function
+        (ci.intern "main")
+        (ir.compiler-ir-param-seq-empty)
+        (I64)
+        0
+        (ir.compiler-ir-blocks
+          (ir.CompilerIrBlock.Block
+            (ir.compiler-ir-label "entry")
+            (compiler-backend-test-instr-seq-prepend
+              (Jump (ir.compiler-ir-label "done"))
+              (ir.compiler-ir-instr-seq-empty)))
+          (ir.CompilerIrBlock.Block
+            (ir.compiler-ir-label "done")
+            (compiler-backend-test-instr-seq-prepend
+              (Return (Some (I64 7)))
+              (ir.compiler-ir-instr-seq-empty))))
+        Ordinary
+        false)
+      (ir.compiler-ir-function-seq-empty))
     (ir.compiler-ir-extern-seq-empty)
     (ir.CompilerIrReturnStorageAuthority.None)))
 
@@ -15698,39 +15683,36 @@ f:
   (Program
     (ir.compiler-ir-global-seq-empty)
     (ir.compiler-ir-function-seq-prepend
-      (&
+      (Function
+        (ci.intern "callee")
+        (ir.compiler-ir-param-seq-empty)
+        (I64)
+        0
+        (ir.compiler-ir-blocks
+          (ir.CompilerIrBlock.Block
+            (ir.compiler-ir-label "entry")
+            (compiler-backend-test-instr-seq-prepend
+              (Return (Some (I64 7)))
+              (ir.compiler-ir-instr-seq-empty))))
+        Ordinary
+        false)
+      (ir.compiler-ir-function-seq-prepend
         (Function
-          (ci.intern "callee")
+          (ci.intern "main")
           (ir.compiler-ir-param-seq-empty)
           (I64)
-          0
+          1
           (ir.compiler-ir-blocks
             (ir.CompilerIrBlock.Block
               (ir.compiler-ir-label "entry")
               (compiler-backend-test-instr-seq-prepend
-                (Return (Some (I64 7)))
-                (ir.compiler-ir-instr-seq-empty))))
+                (ir.ir-call 0 (ci.intern "callee") (Nil) (I64))
+                (compiler-backend-test-instr-seq-prepend
+                  (Return (Some (Var 0)))
+                  (ir.compiler-ir-instr-seq-empty)))))
           Ordinary
-          false))
-      (&
-        (ir.compiler-ir-function-seq-prepend
-          (&
-            (Function
-              (ci.intern "main")
-              (ir.compiler-ir-param-seq-empty)
-              (I64)
-              1
-              (ir.compiler-ir-blocks
-                (ir.CompilerIrBlock.Block
-                  (ir.compiler-ir-label "entry")
-                  (compiler-backend-test-instr-seq-prepend
-                    (ir.ir-call 0 (ci.intern "callee") (Nil) (I64))
-                    (compiler-backend-test-instr-seq-prepend
-                      (Return (Some (Var 0)))
-                      (ir.compiler-ir-instr-seq-empty)))))
-              Ordinary
-              false))
-          (& (ir.compiler-ir-function-seq-empty)))))
+          false)
+        (ir.compiler-ir-function-seq-empty)))
     (ir.compiler-ir-extern-seq-empty)
     (ir.CompilerIrReturnStorageAuthority.None)))
 
@@ -18638,21 +18620,20 @@ f:
   (Program
     (ir.compiler-ir-global-seq-empty)
     (ir.compiler-ir-function-seq-prepend
-      (&
-        (Function
-          name-id
-          (ir.compiler-ir-param-seq-empty)
-          (I64)
-          0
-          (ir.compiler-ir-blocks
-            (ir.CompilerIrBlock.Block
-              0
-              (compiler-backend-test-instr-seq-prepend
-                (Return (Some (I64 0)))
-                (ir.compiler-ir-instr-seq-empty))))
-          Ordinary
-          false))
-      (& (ir.compiler-ir-function-seq-empty)))
+      (Function
+        name-id
+        (ir.compiler-ir-param-seq-empty)
+        (I64)
+        0
+        (ir.compiler-ir-blocks
+          (ir.CompilerIrBlock.Block
+            0
+            (compiler-backend-test-instr-seq-prepend
+              (Return (Some (I64 0)))
+              (ir.compiler-ir-instr-seq-empty))))
+        Ordinary
+        false)
+      (ir.compiler-ir-function-seq-empty))
     (ir.compiler-ir-extern-seq-empty)
     (ir.CompilerIrReturnStorageAuthority.None)))
 
@@ -18661,7 +18642,20 @@ f:
   (Program
     (ir.compiler-ir-global-seq-empty)
     (ir.compiler-ir-function-seq-prepend
-      (&
+      (Function
+        name-id
+        (ir.compiler-ir-param-seq-empty)
+        (I64)
+        0
+        (ir.compiler-ir-blocks
+          (ir.CompilerIrBlock.Block
+            0
+            (compiler-backend-test-instr-seq-prepend
+              (Return (Some (I64 0)))
+              (ir.compiler-ir-instr-seq-empty))))
+        Ordinary
+        false)
+      (ir.compiler-ir-function-seq-prepend
         (Function
           name-id
           (ir.compiler-ir-param-seq-empty)
@@ -18674,24 +18668,8 @@ f:
                 (Return (Some (I64 0)))
                 (ir.compiler-ir-instr-seq-empty))))
           Ordinary
-          false))
-      (&
-        (ir.compiler-ir-function-seq-prepend
-          (&
-            (Function
-              name-id
-              (ir.compiler-ir-param-seq-empty)
-              (I64)
-              0
-              (ir.compiler-ir-blocks
-                (ir.CompilerIrBlock.Block
-                  0
-                  (compiler-backend-test-instr-seq-prepend
-                    (Return (Some (I64 0)))
-                    (ir.compiler-ir-instr-seq-empty))))
-              Ordinary
-              false))
-          (& (ir.compiler-ir-function-seq-empty)))))
+          false)
+        (ir.compiler-ir-function-seq-empty)))
     (ir.compiler-ir-extern-seq-empty)
     (ir.CompilerIrReturnStorageAuthority.None)))
 
@@ -19225,21 +19203,20 @@ f:
       (Program
         (ir.compiler-ir-global-seq-empty)
         (ir.compiler-ir-function-seq-prepend
-          (&
-            (Function
-              (ci.intern "main")
-              (ir.compiler-ir-param-seq-empty)
-              (I64)
-              4
-              (ir.compiler-ir-blocks
-                (ir.CompilerIrBlock.Block
-                  (ir.compiler-ir-label "entry")
-                  (compiler-backend-test-instr-seq-prepend
-                    instr
-                    (ir.compiler-ir-instr-seq-empty))))
-              Ordinary
-              false))
-          (& (ir.compiler-ir-function-seq-empty)))
+          (Function
+            (ci.intern "main")
+            (ir.compiler-ir-param-seq-empty)
+            (I64)
+            4
+            (ir.compiler-ir-blocks
+              (ir.CompilerIrBlock.Block
+                (ir.compiler-ir-label "entry")
+                (compiler-backend-test-instr-seq-prepend
+                  instr
+                  (ir.compiler-ir-instr-seq-empty))))
+            Ordinary
+            false)
+          (ir.compiler-ir-function-seq-empty))
         (ir.compiler-ir-extern-seq-empty)
         (ir.CompilerIrReturnStorageAuthority.None))]
     (match (backend.compiler-backend-emit-program-target-with-mode
@@ -19274,16 +19251,15 @@ f:
   (Program
     (ir.compiler-ir-global-seq-empty)
     (ir.compiler-ir-function-seq-prepend
-      (&
-        (Function
-          (ci.intern "main")
-          (ir.compiler-ir-param-seq-empty)
-          (I64)
-          1
-          (compiler-backend-switch-test-blocks)
-          Ordinary
-          false))
-      (& (ir.compiler-ir-function-seq-empty)))
+      (Function
+        (ci.intern "main")
+        (ir.compiler-ir-param-seq-empty)
+        (I64)
+        1
+        (compiler-backend-switch-test-blocks)
+        Ordinary
+        false)
+      (ir.compiler-ir-function-seq-empty))
     (ir.compiler-ir-extern-seq-empty)
     (ir.CompilerIrReturnStorageAuthority.None)))
 
@@ -19373,16 +19349,15 @@ f:
   (Program
     (ir.compiler-ir-global-seq-empty)
     (ir.compiler-ir-function-seq-prepend
-      (&
-        (Function
-          (ci.intern "main")
-          (ir.compiler-ir-param-seq-empty)
-          (I64)
-          2
-          (compiler-backend-total-switch-test-blocks true)
-          Ordinary
-          false))
-      (& (ir.compiler-ir-function-seq-empty)))
+      (Function
+        (ci.intern "main")
+        (ir.compiler-ir-param-seq-empty)
+        (I64)
+        2
+        (compiler-backend-total-switch-test-blocks true)
+        Ordinary
+        false)
+      (ir.compiler-ir-function-seq-empty))
     (ir.compiler-ir-extern-seq-empty)
     (ir.CompilerIrReturnStorageAuthority.None)))
 
@@ -19438,16 +19413,15 @@ f:
   (Program
     (ir.compiler-ir-global-seq-empty)
     (ir.compiler-ir-function-seq-prepend
-      (&
-        (Function
-          (ci.intern "main")
-          (ir.compiler-ir-param-seq-empty)
-          (I64)
-          2
-          (compiler-backend-forwarded-total-switch-test-blocks)
-          Ordinary
-          false))
-      (& (ir.compiler-ir-function-seq-empty)))
+      (Function
+        (ci.intern "main")
+        (ir.compiler-ir-param-seq-empty)
+        (I64)
+        2
+        (compiler-backend-forwarded-total-switch-test-blocks)
+        Ordinary
+        false)
+      (ir.compiler-ir-function-seq-empty))
     (ir.compiler-ir-extern-seq-empty)
     (ir.CompilerIrReturnStorageAuthority.None)))
 
@@ -19455,16 +19429,15 @@ f:
   (Program
     (ir.compiler-ir-global-seq-empty)
     (ir.compiler-ir-function-seq-prepend
-      (&
-        (Function
-          (ci.intern "main")
-          (ir.compiler-ir-param-seq-empty)
-          (I64)
-          2
-          (compiler-backend-total-switch-test-blocks false)
-          Ordinary
-          false))
-      (& (ir.compiler-ir-function-seq-empty)))
+      (Function
+        (ci.intern "main")
+        (ir.compiler-ir-param-seq-empty)
+        (I64)
+        2
+        (compiler-backend-total-switch-test-blocks false)
+        Ordinary
+        false)
+      (ir.compiler-ir-function-seq-empty))
     (ir.compiler-ir-extern-seq-empty)
     (ir.CompilerIrReturnStorageAuthority.None)))
 
@@ -19716,50 +19689,49 @@ f:
   (Program
     (ir.compiler-ir-global-seq-empty)
     (ir.compiler-ir-function-seq-prepend
-      (&
-        (Function
-          (ci.intern "main")
-          (ir.compiler-ir-param-seq-empty)
-          (I64)
-          4
-          (ir.compiler-ir-blocks-with-tail
+      (Function
+        (ci.intern "main")
+        (ir.compiler-ir-param-seq-empty)
+        (I64)
+        4
+        (ir.compiler-ir-blocks-with-tail
+          (compiler-backend-total-switch-return-block
+            (ir.compiler-ir-label "one")
+            1
             (compiler-backend-total-switch-return-block
-              (ir.compiler-ir-label "one")
-              1
+              (ir.compiler-ir-label "two")
+              2
               (compiler-backend-total-switch-return-block
-                (ir.compiler-ir-label "two")
-                2
+                (ir.compiler-ir-label "three")
+                3
                 (compiler-backend-total-switch-return-block
-                  (ir.compiler-ir-label "three")
-                  3
+                  (ir.compiler-ir-label "four")
+                  4
                   (compiler-backend-total-switch-return-block
-                    (ir.compiler-ir-label "four")
-                    4
-                    (compiler-backend-total-switch-return-block
-                      (ir.compiler-ir-label "five")
-                      5
-                      (ir.compiler-ir-blocks
-                        (ir.CompilerIrBlock.Block
-                          (ir.compiler-ir-label "zero")
+                    (ir.compiler-ir-label "five")
+                    5
+                    (ir.compiler-ir-blocks
+                      (ir.CompilerIrBlock.Block
+                        (ir.compiler-ir-label "zero")
+                        (compiler-backend-test-instr-seq-prepend
+                          (CopyBytes (Var 1) (Var 2) 8192)
                           (compiler-backend-test-instr-seq-prepend
-                            (CopyBytes (Var 1) (Var 2) 8192)
-                            (compiler-backend-test-instr-seq-prepend
-                              (Return (Some (I64 0)))
-                              (ir.compiler-ir-instr-seq-empty))))
-                        (compiler-backend-total-switch-trap-test-block)))))))
-            (ir.CompilerIrBlock.Block
-              (ir.compiler-ir-label "entry")
-              (compiler-backend-test-instr-seq-prepend
-                (TotalEnumSwitch
-                  (Var 0)
-                  0
-                  (compiler-backend-total-switch-test-cases)
-                  (ir.compiler-ir-label "match_total_trap")
-                  (ir.compiler-ir-label "match_total_trap"))
-                (ir.compiler-ir-instr-seq-empty))))
-          Ordinary
-          false))
-      (& (ir.compiler-ir-function-seq-empty)))
+                            (Return (Some (I64 0)))
+                            (ir.compiler-ir-instr-seq-empty))))
+                      (compiler-backend-total-switch-trap-test-block)))))))
+          (ir.CompilerIrBlock.Block
+            (ir.compiler-ir-label "entry")
+            (compiler-backend-test-instr-seq-prepend
+              (TotalEnumSwitch
+                (Var 0)
+                0
+                (compiler-backend-total-switch-test-cases)
+                (ir.compiler-ir-label "match_total_trap")
+                (ir.compiler-ir-label "match_total_trap"))
+              (ir.compiler-ir-instr-seq-empty))))
+        Ordinary
+        false)
+      (ir.compiler-ir-function-seq-empty))
     (ir.compiler-ir-extern-seq-empty)
     (ir.CompilerIrReturnStorageAuthority.None)))
 
@@ -19793,26 +19765,25 @@ f:
       (Program
         (ir.compiler-ir-global-seq-empty)
         (ir.compiler-ir-function-seq-prepend
-          (&
-            (Function
-              (ci.intern "main")
-              (ir.compiler-ir-param-seq-empty)
-              (I64)
-              22
-              (ir.compiler-ir-blocks
-                (ir.CompilerIrBlock.Block
-                  entry-label
-                  (compiler-backend-test-instr-seq-prepend
-                    (Switch
-                      (Var 0)
-                      0
-                      (ir.compiler-ir-switch-case-builder-to-seq case-builder)
-                      join-label)
-                    (ir.compiler-ir-instr-seq-empty)))
-                (ir.CompilerIrBlock.Block join-label join-instrs))
-              Ordinary
-              false))
-          (& (ir.compiler-ir-function-seq-empty)))
+          (Function
+            (ci.intern "main")
+            (ir.compiler-ir-param-seq-empty)
+            (I64)
+            22
+            (ir.compiler-ir-blocks
+              (ir.CompilerIrBlock.Block
+                entry-label
+                (compiler-backend-test-instr-seq-prepend
+                  (Switch
+                    (Var 0)
+                    0
+                    (ir.compiler-ir-switch-case-builder-to-seq case-builder)
+                    join-label)
+                  (ir.compiler-ir-instr-seq-empty)))
+              (ir.CompilerIrBlock.Block join-label join-instrs))
+            Ordinary
+            false)
+          (ir.compiler-ir-function-seq-empty))
         (ir.compiler-ir-extern-seq-empty)
         (ir.CompilerIrReturnStorageAuthority.None)))))
 
@@ -19943,42 +19914,41 @@ f:
   (Program
     (ir.compiler-ir-global-seq-empty)
     (ir.compiler-ir-function-seq-prepend
-      (&
-        (Function
-          (ci.intern "main")
-          (ir.compiler-ir-param-seq-empty)
-          (I64)
-          1
-          (ir.compiler-ir-blocks
-            (ir.CompilerIrBlock.Block
-              (ir.compiler-ir-label "entry")
-              (compiler-backend-test-instr-seq-prepend
-                (Switch
-                  (Var 0)
-                  4
-                  (ir.compiler-ir-switch-case-seq2
-                    (Case 4 (ir.compiler-ir-label "four"))
-                    (Case 5 (ir.compiler-ir-label "five")))
-                  (ir.compiler-ir-label "other"))
-                (ir.compiler-ir-instr-seq-empty)))
-            (ir.CompilerIrBlock.Block
-              (ir.compiler-ir-label "four")
-              (compiler-backend-test-instr-seq-prepend
-                (Return (Some (I64 4)))
-                (ir.compiler-ir-instr-seq-empty)))
-            (ir.CompilerIrBlock.Block
-              (ir.compiler-ir-label "five")
-              (compiler-backend-test-instr-seq-prepend
-                (Return (Some (I64 5)))
-                (ir.compiler-ir-instr-seq-empty)))
-            (ir.CompilerIrBlock.Block
-              (ir.compiler-ir-label "other")
-              (compiler-backend-test-instr-seq-prepend
-                (Return (Some (I64 0)))
-                (ir.compiler-ir-instr-seq-empty))))
-          Ordinary
-          false))
-      (& (ir.compiler-ir-function-seq-empty)))
+      (Function
+        (ci.intern "main")
+        (ir.compiler-ir-param-seq-empty)
+        (I64)
+        1
+        (ir.compiler-ir-blocks
+          (ir.CompilerIrBlock.Block
+            (ir.compiler-ir-label "entry")
+            (compiler-backend-test-instr-seq-prepend
+              (Switch
+                (Var 0)
+                4
+                (ir.compiler-ir-switch-case-seq2
+                  (Case 4 (ir.compiler-ir-label "four"))
+                  (Case 5 (ir.compiler-ir-label "five")))
+                (ir.compiler-ir-label "other"))
+              (ir.compiler-ir-instr-seq-empty)))
+          (ir.CompilerIrBlock.Block
+            (ir.compiler-ir-label "four")
+            (compiler-backend-test-instr-seq-prepend
+              (Return (Some (I64 4)))
+              (ir.compiler-ir-instr-seq-empty)))
+          (ir.CompilerIrBlock.Block
+            (ir.compiler-ir-label "five")
+            (compiler-backend-test-instr-seq-prepend
+              (Return (Some (I64 5)))
+              (ir.compiler-ir-instr-seq-empty)))
+          (ir.CompilerIrBlock.Block
+            (ir.compiler-ir-label "other")
+            (compiler-backend-test-instr-seq-prepend
+              (Return (Some (I64 0)))
+              (ir.compiler-ir-instr-seq-empty))))
+        Ordinary
+        false)
+      (ir.compiler-ir-function-seq-empty))
     (ir.compiler-ir-extern-seq-empty)
     (ir.CompilerIrReturnStorageAuthority.None)))
 
@@ -20003,27 +19973,26 @@ f:
   (Program
     (ir.compiler-ir-global-seq-empty)
     (ir.compiler-ir-function-seq-prepend
-      (&
-        (Function
-          (ci.intern "main")
-          (ir.compiler-ir-param-seq-empty)
-          (I64)
-          1
-          (ir.compiler-ir-blocks
-            (ir.CompilerIrBlock.Block
-              (ir.compiler-ir-label "entry")
-              (compiler-backend-test-instr-seq-prepend
-                (Switch
-                  (Var 0)
-                  0
-                  (ir.compiler-ir-switch-case-seq2
-                    (Case 0 (ir.compiler-ir-label "zero"))
-                    (Case 2 (ir.compiler-ir-label "two")))
-                  (ir.compiler-ir-label "other"))
-                (ir.compiler-ir-instr-seq-empty))))
-          Ordinary
-          false))
-      (& (ir.compiler-ir-function-seq-empty)))
+      (Function
+        (ci.intern "main")
+        (ir.compiler-ir-param-seq-empty)
+        (I64)
+        1
+        (ir.compiler-ir-blocks
+          (ir.CompilerIrBlock.Block
+            (ir.compiler-ir-label "entry")
+            (compiler-backend-test-instr-seq-prepend
+              (Switch
+                (Var 0)
+                0
+                (ir.compiler-ir-switch-case-seq2
+                  (Case 0 (ir.compiler-ir-label "zero"))
+                  (Case 2 (ir.compiler-ir-label "two")))
+                (ir.compiler-ir-label "other"))
+              (ir.compiler-ir-instr-seq-empty))))
+        Ordinary
+        false)
+      (ir.compiler-ir-function-seq-empty))
     (ir.compiler-ir-extern-seq-empty)
     (ir.CompilerIrReturnStorageAuthority.None)))
 
@@ -20040,40 +20009,39 @@ f:
   (Program
     (ir.compiler-ir-global-seq-empty)
     (ir.compiler-ir-function-seq-prepend
-      (&
-        (Function
-          (ci.intern "main")
-          (ir.compiler-ir-param-seq-empty)
-          (I64)
-          2
-          (ir.compiler-ir-blocks
-            (ir.CompilerIrBlock.Block
-              (ir.compiler-ir-label "entry")
+      (Function
+        (ci.intern "main")
+        (ir.compiler-ir-param-seq-empty)
+        (I64)
+        2
+        (ir.compiler-ir-blocks
+          (ir.CompilerIrBlock.Block
+            (ir.compiler-ir-label "entry")
+            (compiler-backend-test-instr-seq-prepend
+              (Switch
+                (Var 0)
+                0
+                (ir.compiler-ir-switch-case-seq2
+                  (Case 0 (ir.compiler-ir-label "join"))
+                  (Case 1 (ir.compiler-ir-label "join")))
+                (ir.compiler-ir-label "join"))
+              (ir.compiler-ir-instr-seq-empty)))
+          (ir.CompilerIrBlock.Block
+            (ir.compiler-ir-label "join")
+            (compiler-backend-test-instr-seq-prepend
+              (Phi
+                1
+                (ir.compiler-ir-phi-input-seq-prepend
+                  (I64 1)
+                  (ir.compiler-ir-label "entry")
+                  (& (ir.compiler-ir-phi-input-seq-empty)))
+                (I64))
               (compiler-backend-test-instr-seq-prepend
-                (Switch
-                  (Var 0)
-                  0
-                  (ir.compiler-ir-switch-case-seq2
-                    (Case 0 (ir.compiler-ir-label "join"))
-                    (Case 1 (ir.compiler-ir-label "join")))
-                  (ir.compiler-ir-label "join"))
-                (ir.compiler-ir-instr-seq-empty)))
-            (ir.CompilerIrBlock.Block
-              (ir.compiler-ir-label "join")
-              (compiler-backend-test-instr-seq-prepend
-                (Phi
-                  1
-                  (ir.compiler-ir-phi-input-seq-prepend
-                    (I64 1)
-                    (ir.compiler-ir-label "entry")
-                    (& (ir.compiler-ir-phi-input-seq-empty)))
-                  (I64))
-                (compiler-backend-test-instr-seq-prepend
-                  (Return (Some (Var 1)))
-                  (ir.compiler-ir-instr-seq-empty)))))
-          Ordinary
-          false))
-      (& (ir.compiler-ir-function-seq-empty)))
+                (Return (Some (Var 1)))
+                (ir.compiler-ir-instr-seq-empty)))))
+        Ordinary
+        false)
+      (ir.compiler-ir-function-seq-empty))
     (ir.compiler-ir-extern-seq-empty)
     (ir.CompilerIrReturnStorageAuthority.None)))
 
@@ -20107,41 +20075,40 @@ f:
   (Program
     (ir.compiler-ir-global-seq-empty)
     (ir.compiler-ir-function-seq-prepend
-      (&
-        (Function
-          (ci.intern "main")
-          (ir.compiler-ir-param-seq-empty)
-          (I64)
-          2
-          (ir.compiler-ir-blocks
-            (ir.CompilerIrBlock.Block
-              (ir.compiler-ir-label "entry")
+      (Function
+        (ci.intern "main")
+        (ir.compiler-ir-param-seq-empty)
+        (I64)
+        2
+        (ir.compiler-ir-blocks
+          (ir.CompilerIrBlock.Block
+            (ir.compiler-ir-label "entry")
+            (compiler-backend-test-instr-seq-prepend
+              (Switch
+                (Var 0)
+                (- 0 1)
+                (ir.compiler-ir-switch-case-seq3
+                  (Case (- 0 1) (ir.compiler-ir-label "join"))
+                  (Case 0 (ir.compiler-ir-label "join"))
+                  (Case 1 (ir.compiler-ir-label "join")))
+                (ir.compiler-ir-label "join"))
+              (ir.compiler-ir-instr-seq-empty)))
+          (ir.CompilerIrBlock.Block
+            (ir.compiler-ir-label "join")
+            (compiler-backend-test-instr-seq-prepend
+              (Phi
+                1
+                (ir.compiler-ir-phi-input-seq-prepend
+                  (I64 1)
+                  (ir.compiler-ir-label "entry")
+                  (& (ir.compiler-ir-phi-input-seq-empty)))
+                (I64))
               (compiler-backend-test-instr-seq-prepend
-                (Switch
-                  (Var 0)
-                  (- 0 1)
-                  (ir.compiler-ir-switch-case-seq3
-                    (Case (- 0 1) (ir.compiler-ir-label "join"))
-                    (Case 0 (ir.compiler-ir-label "join"))
-                    (Case 1 (ir.compiler-ir-label "join")))
-                  (ir.compiler-ir-label "join"))
-                (ir.compiler-ir-instr-seq-empty)))
-            (ir.CompilerIrBlock.Block
-              (ir.compiler-ir-label "join")
-              (compiler-backend-test-instr-seq-prepend
-                (Phi
-                  1
-                  (ir.compiler-ir-phi-input-seq-prepend
-                    (I64 1)
-                    (ir.compiler-ir-label "entry")
-                    (& (ir.compiler-ir-phi-input-seq-empty)))
-                  (I64))
-                (compiler-backend-test-instr-seq-prepend
-                  (Return (Some (Var 1)))
-                  (ir.compiler-ir-instr-seq-empty)))))
-          Ordinary
-          false))
-      (& (ir.compiler-ir-function-seq-empty)))
+                (Return (Some (Var 1)))
+                (ir.compiler-ir-instr-seq-empty)))))
+        Ordinary
+        false)
+      (ir.compiler-ir-function-seq-empty))
     (ir.compiler-ir-extern-seq-empty)
     (ir.CompilerIrReturnStorageAuthority.None)))
 
@@ -22555,11 +22522,10 @@ f:
   (Program
     (ir.compiler-ir-global-seq-empty)
     (ir.compiler-ir-function-seq-prepend
-      (& (compiler-backend-test-main-function))
-      (&
-        (ir.compiler-ir-function-seq-prepend
-          (& func)
-          (& (ir.compiler-ir-function-seq-empty)))))
+      (compiler-backend-test-main-function)
+      (ir.compiler-ir-function-seq-prepend
+        func
+        (ir.compiler-ir-function-seq-empty)))
     (ir.compiler-ir-extern-seq-empty)
     (ir.CompilerIrReturnStorageAuthority.None)))
 
@@ -25387,23 +25353,22 @@ entry:
       (Program
         (ir.compiler-ir-global-seq-empty)
         (ir.compiler-ir-function-seq-prepend
-          (&
-            (Function
-              (ci.intern "main")
-              (ir.compiler-ir-param-seq-empty)
-              (I64)
-              4
-              (ir.compiler-ir-blocks
-                (irt.block "entry:
+          (Function
+            (ci.intern "main")
+            (ir.compiler-ir-param-seq-empty)
+            (I64)
+            4
+            (ir.compiler-ir-blocks
+              (irt.block "entry:
                    jump join")
-                (ir.CompilerIrBlock.Block
-                  (ir.compiler-ir-label "join")
-                  (compiler-backend-test-instr-seq-prepend
-                    (ir.clone-compiler-ir-instr (& phi))
-                    (irt.instrs "return %0"))))
-              Ordinary
-              false))
-          (& (ir.compiler-ir-function-seq-empty)))
+              (ir.CompilerIrBlock.Block
+                (ir.compiler-ir-label "join")
+                (compiler-backend-test-instr-seq-prepend
+                  (ir.clone-compiler-ir-instr (& phi))
+                  (irt.instrs "return %0"))))
+            Ordinary
+            false)
+          (ir.compiler-ir-function-seq-empty))
         (ir.compiler-ir-extern-seq-empty)
         (ir.CompilerIrReturnStorageAuthority.None))]
     [spans : ir.CompilerSourceSpans
@@ -26301,27 +26266,26 @@ entry:
   (let
     [functions : ir.CompilerIrFunctionSeq
       (ir.compiler-ir-function-seq-prepend
-        (&
-          (Function
-            (ci.intern "aligned-alloc-plan-test")
-            (ir.compiler-ir-param-seq-empty)
-            (I64)
-            1
-            (ir.compiler-ir-blocks
-              (ir.CompilerIrBlock.Block
-                (ir.compiler-ir-label "entry")
+        (Function
+          (ci.intern "aligned-alloc-plan-test")
+          (ir.compiler-ir-param-seq-empty)
+          (I64)
+          1
+          (ir.compiler-ir-blocks
+            (ir.CompilerIrBlock.Block
+              (ir.compiler-ir-label "entry")
+              (compiler-backend-test-instr-seq-prepend
+                (ir.ir-call
+                  0
+                  cbi.compiler-builtin-id-tl-alloc-aligned
+                  (ir.compiler-ir-call-args-two (I64 17) (I64 64))
+                  (I64))
                 (compiler-backend-test-instr-seq-prepend
-                  (ir.ir-call
-                    0
-                    cbi.compiler-builtin-id-tl-alloc-aligned
-                    (ir.compiler-ir-call-args-two (I64 17) (I64 64))
-                    (I64))
-                  (compiler-backend-test-instr-seq-prepend
-                    (Return (Some (Var 0)))
-                    (ir.compiler-ir-instr-seq-empty)))))
-            Ordinary
-            false))
-        (& (ir.compiler-ir-function-seq-empty)))]
+                  (Return (Some (Var 0)))
+                  (ir.compiler-ir-instr-seq-empty)))))
+          Ordinary
+          false)
+        (ir.compiler-ir-function-seq-empty))]
     (match (compiler-backend-runtime-plan-for
       functions
       (ir.compiler-ir-extern-seq-empty))
@@ -26406,23 +26370,22 @@ entry:
       (ci.intern "compiler-arena-debug-plan-local-operation")]
     [functions : ir.CompilerIrFunctionSeq
       (ir.compiler-ir-function-seq-prepend
-        (&
-          (Function
-            (ci.intern "arena-debug-plan-test")
-            (ir.compiler-ir-param-seq-empty)
-            (Unit)
-            1
-            (ir.compiler-ir-blocks
-              (ir.CompilerIrBlock.Block
-                (ir.compiler-ir-label "entry")
+        (Function
+          (ci.intern "arena-debug-plan-test")
+          (ir.compiler-ir-param-seq-empty)
+          (Unit)
+          1
+          (ir.compiler-ir-blocks
+            (ir.CompilerIrBlock.Block
+              (ir.compiler-ir-label "entry")
+              (compiler-backend-test-instr-seq-prepend
+                (ir.ir-call 0 local-debug-id (One (I64 1)) (Unit))
                 (compiler-backend-test-instr-seq-prepend
-                  (ir.ir-call 0 local-debug-id (One (I64 1)) (Unit))
-                  (compiler-backend-test-instr-seq-prepend
-                    (Return No)
-                    (ir.compiler-ir-instr-seq-empty)))))
-            Ordinary
-            false))
-        (& (ir.compiler-ir-function-seq-empty)))]
+                  (Return No)
+                  (ir.compiler-ir-instr-seq-empty)))))
+          Ordinary
+          false)
+        (ir.compiler-ir-function-seq-empty))]
     [externs : ir.CompilerIrExternSeq
       (ir.compiler-ir-extern-seq1
         (Extern
@@ -26511,25 +26474,18 @@ entry:
   (let
     [functions : ir.CompilerIrFunctionSeq
       (ir.compiler-ir-function-seq-prepend
-        (&
+        (compiler-backend-runtime-prelude-test-function
+          "stdlib/runtime.tl::stdlib.runtime/substring")
+        (ir.compiler-ir-function-seq-prepend
           (compiler-backend-runtime-prelude-test-function
-            "stdlib/runtime.tl::stdlib.runtime/substring"))
-        (&
+            "stdlib/runtime.tl::stdlib.runtime/str-view")
           (ir.compiler-ir-function-seq-prepend
-            (&
+            (compiler-backend-runtime-prelude-test-function
+              "stdlib/runtime.tl::stdlib.runtime/string-concat")
+            (ir.compiler-ir-function-seq-prepend
               (compiler-backend-runtime-prelude-test-function
-                "stdlib/runtime.tl::stdlib.runtime/str-view"))
-            (&
-              (ir.compiler-ir-function-seq-prepend
-                (&
-                  (compiler-backend-runtime-prelude-test-function
-                    "stdlib/runtime.tl::stdlib.runtime/string-concat"))
-                (&
-                  (ir.compiler-ir-function-seq-prepend
-                    (&
-                      (compiler-backend-runtime-prelude-test-function
-                        "stdlib/runtime.tl::stdlib.runtime/int-to-string"))
-                    (& (ir.compiler-ir-function-seq-empty)))))))))]
+                "stdlib/runtime.tl::stdlib.runtime/int-to-string")
+              (ir.compiler-ir-function-seq-empty)))))]
     (match (compiler-backend-runtime-plan-for
       functions
       (ir.compiler-ir-extern-seq-empty))
@@ -35155,41 +35111,40 @@ entry:
   (Program
     (compiler-backend-test-two-i64-globals "g_next" 1 "g_cap" 1024)
     (ir.compiler-ir-function-seq-prepend
-      (&
-        (Function
-          (ci.intern "main")
-          (ir.compiler-ir-param-seq-empty)
-          (I64)
-          1
-          (ir.compiler-ir-blocks
-            (ir.CompilerIrBlock.Block
-              (ir.compiler-ir-label "entry")
+      (Function
+        (ci.intern "main")
+        (ir.compiler-ir-param-seq-empty)
+        (I64)
+        1
+        (ir.compiler-ir-blocks
+          (ir.CompilerIrBlock.Block
+            (ir.compiler-ir-label "entry")
+            (compiler-backend-test-instr-seq-prepend
+              (ir.ir-binop
+                0
+                (Ge)
+                (Global (ci.intern "g_next"))
+                (Global (ci.intern "g_cap"))
+                (Bool))
               (compiler-backend-test-instr-seq-prepend
-                (ir.ir-binop
-                  0
-                  (Ge)
-                  (Global (ci.intern "g_next"))
-                  (Global (ci.intern "g_cap"))
-                  (Bool))
-                (compiler-backend-test-instr-seq-prepend
-                  (Branch
-                    (Var 0)
-                    (ir.compiler-ir-label "full")
-                    (ir.compiler-ir-label "ok"))
-                  (ir.compiler-ir-instr-seq-empty))))
-            (ir.CompilerIrBlock.Block
-              (ir.compiler-ir-label "full")
-              (compiler-backend-test-instr-seq-prepend
-                (Return (Some (I64 1)))
-                (ir.compiler-ir-instr-seq-empty)))
-            (ir.CompilerIrBlock.Block
-              (ir.compiler-ir-label "ok")
-              (compiler-backend-test-instr-seq-prepend
-                (Return (Some (I64 42)))
+                (Branch
+                  (Var 0)
+                  (ir.compiler-ir-label "full")
+                  (ir.compiler-ir-label "ok"))
                 (ir.compiler-ir-instr-seq-empty))))
-          Ordinary
-          false))
-      (& (ir.compiler-ir-function-seq-empty)))
+          (ir.CompilerIrBlock.Block
+            (ir.compiler-ir-label "full")
+            (compiler-backend-test-instr-seq-prepend
+              (Return (Some (I64 1)))
+              (ir.compiler-ir-instr-seq-empty)))
+          (ir.CompilerIrBlock.Block
+            (ir.compiler-ir-label "ok")
+            (compiler-backend-test-instr-seq-prepend
+              (Return (Some (I64 42)))
+              (ir.compiler-ir-instr-seq-empty))))
+        Ordinary
+        false)
+      (ir.compiler-ir-function-seq-empty))
     (ir.compiler-ir-extern-seq-empty)
     (ir.CompilerIrReturnStorageAuthority.None)))
 
@@ -35742,17 +35697,15 @@ entry:
     (compiler-backend-program-index-build
       (ast.ast-node-pool-reader-type-segment-bases)
       (ir.compiler-ir-function-seq-prepend
-        (&
-          (Function
-            (ir.compiler-ir-symbol
-              "__tl_internal_abi_linux_atomic_group_fixture")
-            params
-            (I64)
-            2
-            (ir.compiler-ir-block-list-empty)
-            Ordinary
-            false))
-        (& (ir.compiler-ir-function-seq-empty)))
+        (Function
+          (ir.compiler-ir-symbol "__tl_internal_abi_linux_atomic_group_fixture")
+          params
+          (I64)
+          2
+          (ir.compiler-ir-block-list-empty)
+          Ordinary
+          false)
+        (ir.compiler-ir-function-seq-empty))
       (ir.compiler-ir-extern-seq-empty))))
 
 (define (compiler-backend-linux-atomic-pressure-types
@@ -36586,18 +36539,16 @@ entry:
     [functions : ir.CompilerIrFunctionSeq
       (ir.compiler-ir-function-seq-prepend
         caller
-        (&
-          (ir.compiler-ir-function-seq1
-            (&
-              (ir.CompilerIrFunction.Function
-                (ci.intern "main")
-                (ir.compiler-ir-param-seq-empty)
-                (ast.AstType.I64)
-                0
-                (irt.blocks "entry:
+        (ir.compiler-ir-function-seq1
+          (ir.CompilerIrFunction.Function
+            (ci.intern "main")
+            (ir.compiler-ir-param-seq-empty)
+            (ast.AstType.I64)
+            0
+            (irt.blocks "entry:
                return 42")
-                ir.CompilerIrFunctionAbi.Ordinary
-                false)))))]
+            ir.CompilerIrFunctionAbi.Ordinary
+            false)))]
     [externs : ir.CompilerIrExternSeq (ir.compiler-ir-extern-seq-empty)]
     (if (= route 1)
       (set!
@@ -36613,20 +36564,19 @@ entry:
       (set!
         functions
         (ir.compiler-ir-function-seq-prepend
-          (&
-            (ir.CompilerIrFunction.Function
-              reader-id
-              (ir.compiler-ir-param-seq-prepend
-                (ir.CompilerIrParam.Param "value" pointer-type 0)
-                (ir.compiler-ir-param-seq-empty))
-              (ast.AstType.I64)
-              2
-              (irt.blocks
-                "entry:
+          (ir.CompilerIrFunction.Function
+            reader-id
+            (ir.compiler-ir-param-seq-prepend
+              (ir.CompilerIrParam.Param "value" pointer-type 0)
+              (ir.compiler-ir-param-seq-empty))
+            (ast.AstType.I64)
+            2
+            (irt.blocks
+              "entry:
                  %1 = load %0 : i64
                  return %1")
-              ir.CompilerIrFunctionAbi.Ordinary
-              false))
+            ir.CompilerIrFunctionAbi.Ordinary
+            false)
           functions)))
     (ir.CompilerIrProgram.Program
       (ir.compiler-ir-global-seq-empty)
@@ -37102,18 +37052,17 @@ entry:
 
 (define (compiler-backend-known-function-call-functions) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (&
-      (Function
-        (ci.intern "known_target")
-        (ir.compiler-ir-param-seq-prepend
-          (Param "x" (I64) 0)
-          (ir.compiler-ir-param-seq-empty))
-        (I64)
-        1
-        (ir.compiler-ir-block-list-empty)
-        Ordinary
-        false))
-    (& (ir.compiler-ir-function-seq-empty))))
+    (Function
+      (ci.intern "known_target")
+      (ir.compiler-ir-param-seq-prepend
+        (Param "x" (I64) 0)
+        (ir.compiler-ir-param-seq-empty))
+      (I64)
+      1
+      (ir.compiler-ir-block-list-empty)
+      Ordinary
+      false)
+    (ir.compiler-ir-function-seq-empty)))
 
 (define (compiler-backend-known-function-call-index) : be_state.CompilerBackendProgramIndex
   (compiler-backend-program-index-build
@@ -37497,40 +37446,36 @@ entry:
   (Program
     (ir.compiler-ir-global-seq-empty)
     (ir.compiler-ir-function-seq-prepend
-      (& (compiler-backend-test-main-function))
-      (&
+      (compiler-backend-test-main-function)
+      (ir.compiler-ir-function-seq-prepend
+        (Function
+          (ci.intern "pkg/a.tl::helper")
+          (ir.compiler-ir-param-seq-empty)
+          (I64)
+          0
+          (ir.compiler-ir-blocks
+            (ir.CompilerIrBlock.Block
+              (ir.compiler-ir-label "entry")
+              (compiler-backend-test-instr-seq-prepend
+                (Return (Some (I64 1)))
+                (ir.compiler-ir-instr-seq-empty))))
+          Ordinary
+          false)
         (ir.compiler-ir-function-seq-prepend
-          (&
-            (Function
-              (ci.intern "pkg/a.tl::helper")
-              (ir.compiler-ir-param-seq-empty)
-              (I64)
-              0
-              (ir.compiler-ir-blocks
-                (ir.CompilerIrBlock.Block
-                  (ir.compiler-ir-label "entry")
-                  (compiler-backend-test-instr-seq-prepend
-                    (Return (Some (I64 1)))
-                    (ir.compiler-ir-instr-seq-empty))))
-              Ordinary
-              false))
-          (&
-            (ir.compiler-ir-function-seq-prepend
-              (&
-                (Function
-                  (ci.intern "pkg_a.tl::helper")
-                  (ir.compiler-ir-param-seq-empty)
-                  (I64)
-                  0
-                  (ir.compiler-ir-blocks
-                    (ir.CompilerIrBlock.Block
-                      (ir.compiler-ir-label "entry")
-                      (compiler-backend-test-instr-seq-prepend
-                        (Return (Some (I64 2)))
-                        (ir.compiler-ir-instr-seq-empty))))
-                  Ordinary
-                  false))
-              (& (ir.compiler-ir-function-seq-empty)))))))
+          (Function
+            (ci.intern "pkg_a.tl::helper")
+            (ir.compiler-ir-param-seq-empty)
+            (I64)
+            0
+            (ir.compiler-ir-blocks
+              (ir.CompilerIrBlock.Block
+                (ir.compiler-ir-label "entry")
+                (compiler-backend-test-instr-seq-prepend
+                  (Return (Some (I64 2)))
+                  (ir.compiler-ir-instr-seq-empty))))
+            Ordinary
+            false)
+          (ir.compiler-ir-function-seq-empty))))
     (ir.compiler-ir-extern-seq-empty)
     (ir.CompilerIrReturnStorageAuthority.None)))
 
@@ -37611,43 +37556,42 @@ entry:
   (Program
     (ir.compiler-ir-global-seq-empty)
     (ir.compiler-ir-function-seq1
-      (&
-        (Function
-          cbi.compiler-builtin-id-fix-main
-          (ir.compiler-ir-param-seq-empty)
-          (I64)
-          4
-          (ir.compiler-ir-blocks
-            ;; IR text assigns user symbol IDs. Bind these two allocator calls
-            ;; to the actual runtime builtin.
-            (ir.CompilerIrBlock.Block
-              (ir.compiler-ir-label "entry")
-              (ir.compiler-ir-instr-seq2
-                (ir.ir-call
-                  0
-                  cbi.compiler-builtin-id-tl-alloc
-                  (One (I64 16))
-                  (U64))
-                (irt.instr "jump header")))
-            (irt.block
-              "header:
+      (Function
+        cbi.compiler-builtin-id-fix-main
+        (ir.compiler-ir-param-seq-empty)
+        (I64)
+        4
+        (ir.compiler-ir-blocks
+          ;; IR text assigns user symbol IDs. Bind these two allocator calls
+          ;; to the actual runtime builtin.
+          (ir.CompilerIrBlock.Block
+            (ir.compiler-ir-label "entry")
+            (ir.compiler-ir-instr-seq2
+              (ir.ir-call
+                0
+                cbi.compiler-builtin-id-tl-alloc
+                (One (I64 16))
+                (U64))
+              (irt.instr "jump header")))
+          (irt.block
+            "header:
                %1 = phi [0, entry], [%3, body] : i64
                branch %1, exit, body")
-            (ir.CompilerIrBlock.Block
-              (ir.compiler-ir-label "body")
-              (compiler-backend-test-instr-seq-prepend
-                (ir.ir-call
-                  2
-                  cbi.compiler-builtin-id-tl-alloc
-                  (One (I64 24))
-                  (U64))
-                (irt.instrs
-                  "%3 = add %1, 1 : i64
+          (ir.CompilerIrBlock.Block
+            (ir.compiler-ir-label "body")
+            (compiler-backend-test-instr-seq-prepend
+              (ir.ir-call
+                2
+                cbi.compiler-builtin-id-tl-alloc
+                (One (I64 24))
+                (U64))
+              (irt.instrs
+                "%3 = add %1, 1 : i64
                          jump header")))
-            (irt.block "exit:
+          (irt.block "exit:
                return %1"))
-          Ordinary
-          false)))
+        Ordinary
+        false))
     (ir.compiler-ir-extern-seq1
       (ir.compiler-ir-extern-default-id
         cbi.compiler-builtin-id-tl-alloc
@@ -38488,29 +38432,26 @@ entry:
 
 (define (compiler-backend-program-index-test-functions) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (&
+    (Function
+      (ci.intern "pkg/really-long-backend-index-function")
+      (ir.compiler-ir-param-seq-prepend
+        (Param "x" (I64) 0)
+        (ir.compiler-ir-param-seq-empty))
+      (I64)
+      1
+      (ir.compiler-ir-block-list-empty)
+      Ordinary
+      false)
+    (ir.compiler-ir-function-seq-prepend
       (Function
-        (ci.intern "pkg/really-long-backend-index-function")
-        (ir.compiler-ir-param-seq-prepend
-          (Param "x" (I64) 0)
-          (ir.compiler-ir-param-seq-empty))
-        (I64)
-        1
+        (ci.intern "short_fn")
+        (ir.compiler-ir-param-seq-empty)
+        (Unit)
+        0
         (ir.compiler-ir-block-list-empty)
         Ordinary
-        false))
-    (&
-      (ir.compiler-ir-function-seq-prepend
-        (&
-          (Function
-            (ci.intern "short_fn")
-            (ir.compiler-ir-param-seq-empty)
-            (Unit)
-            0
-            (ir.compiler-ir-block-list-empty)
-            Ordinary
-            false))
-        (& (ir.compiler-ir-function-seq-empty))))))
+        false)
+      (ir.compiler-ir-function-seq-empty))))
 
 (define (compiler-backend-program-index-test-externs
   [provided-id : i64]
@@ -39059,16 +39000,15 @@ entry:
       (compiler-backend-program-index-build
         (ast.ast-node-pool-reader-type-segment-bases)
         (ir.compiler-ir-function-seq-prepend
-          (&
-            (Function
-              fn-id
-              (ir.compiler-ir-param-seq-empty)
-              (I64)
-              0
-              (ir.compiler-ir-block-list-empty)
-              Ordinary
-              false))
-          (& (ir.compiler-ir-function-seq-empty)))
+          (Function
+            fn-id
+            (ir.compiler-ir-param-seq-empty)
+            (I64)
+            0
+            (ir.compiler-ir-block-list-empty)
+            Ordinary
+            false)
+          (ir.compiler-ir-function-seq-empty))
         (ir.compiler-ir-extern-seq-empty))]
     (and
       (string.eq
@@ -39177,16 +39117,15 @@ entry:
       (compiler-backend-program-index-build
         (ast.ast-node-pool-reader-type-segment-bases)
         (ir.compiler-ir-function-seq-prepend
-          (&
-            (Function
-              fn-id
-              (ir.compiler-ir-param-seq-empty)
-              (Unit)
-              0
-              (ir.compiler-ir-block-list-empty)
-              Ordinary
-              false))
-          (& (ir.compiler-ir-function-seq-empty)))
+          (Function
+            fn-id
+            (ir.compiler-ir-param-seq-empty)
+            (Unit)
+            0
+            (ir.compiler-ir-block-list-empty)
+            Ordinary
+            false)
+          (ir.compiler-ir-function-seq-empty))
         (ir.compiler-ir-extern-seq2
           (Extern
             extern-id
@@ -44601,11 +44540,10 @@ b_keep:
   (Program
     (ir.compiler-ir-global-seq-empty)
     (ir.compiler-ir-function-seq-prepend
-      (& (compiler-backend-placement-seh-function))
-      (&
-        (ir.compiler-ir-function-seq-prepend
-          (& (compiler-backend-placement-seh-main))
-          (& (ir.compiler-ir-function-seq-empty)))))
+      (compiler-backend-placement-seh-function)
+      (ir.compiler-ir-function-seq-prepend
+        (compiler-backend-placement-seh-main)
+        (ir.compiler-ir-function-seq-empty)))
     (ir.compiler-ir-extern-seq-empty)
     (ir.CompilerIrReturnStorageAuthority.None)))
 
@@ -47088,27 +47026,24 @@ entry:
   (Program
     (ir.compiler-ir-global-seq-empty)
     (ir.compiler-ir-function-seq-prepend
-      (&
-        (irt.func
-          "function @stdlib/runtime.tl::stdlib.runtime/str-view() -> i64 vars 0 {
+      (irt.func
+        "function @stdlib/runtime.tl::stdlib.runtime/str-view() -> i64 vars 0 {
          entry:
            return 7
-         }"))
-      (&
-        (ir.compiler-ir-function-seq-prepend
-          (&
-            (Function
-              cbi.compiler-builtin-id-fix-main
-              (ir.compiler-ir-param-seq-empty)
-              (I64)
-              0
-              (ir.compiler-ir-blocks
-                (ir.CompilerIrBlock.Block
-                  (ir.compiler-ir-label "entry")
-                  (ir.compiler-ir-instr-seq1 (Return (Some (I64 42))))))
-              Ordinary
-              false))
-          (& (ir.compiler-ir-function-seq-empty)))))
+         }")
+      (ir.compiler-ir-function-seq-prepend
+        (Function
+          cbi.compiler-builtin-id-fix-main
+          (ir.compiler-ir-param-seq-empty)
+          (I64)
+          0
+          (ir.compiler-ir-blocks
+            (ir.CompilerIrBlock.Block
+              (ir.compiler-ir-label "entry")
+              (ir.compiler-ir-instr-seq1 (Return (Some (I64 42))))))
+          Ordinary
+          false)
+        (ir.compiler-ir-function-seq-empty)))
     (ir.compiler-ir-extern-seq1
       (ir.compiler-ir-extern-default-id
         cbi.compiler-builtin-id-tl-str-view
@@ -47131,19 +47066,18 @@ entry:
     (Program
       (ir.compiler-ir-global-seq-empty)
       (ir.compiler-ir-function-seq-prepend
-        (&
-          (Function
-            cbi.compiler-builtin-id-fix-main
-            (ir.compiler-ir-param-seq-empty)
-            (I64)
-            0
-            (ir.compiler-ir-blocks
-              (ir.CompilerIrBlock.Block
-                (ir.compiler-ir-label "entry")
-                (ir.compiler-ir-instr-seq1 (Return (Some (I64 42))))))
-            Ordinary
-            false))
-        (& (ir.compiler-ir-function-seq-empty)))
+        (Function
+          cbi.compiler-builtin-id-fix-main
+          (ir.compiler-ir-param-seq-empty)
+          (I64)
+          0
+          (ir.compiler-ir-blocks
+            (ir.CompilerIrBlock.Block
+              (ir.compiler-ir-label "entry")
+              (ir.compiler-ir-instr-seq1 (Return (Some (I64 42))))))
+          Ordinary
+          false)
+        (ir.compiler-ir-function-seq-empty))
       (ir.compiler-ir-extern-seq1
         (Extern
           name-id
@@ -47184,19 +47118,18 @@ entry:
     (Program
       (ir.compiler-ir-global-builder-to-seq globals)
       (ir.compiler-ir-function-seq-prepend
-        (&
-          (Function
-            cbi.compiler-builtin-id-fix-main
-            (ir.compiler-ir-param-seq-empty)
-            (I64)
-            0
-            (ir.compiler-ir-blocks
-              (ir.CompilerIrBlock.Block
-                (ir.compiler-ir-label "entry")
-                (ir.compiler-ir-instr-seq1 (Return (Some (I64 42))))))
-            Ordinary
-            false))
-        (& (ir.compiler-ir-function-seq-empty)))
+        (Function
+          cbi.compiler-builtin-id-fix-main
+          (ir.compiler-ir-param-seq-empty)
+          (I64)
+          0
+          (ir.compiler-ir-blocks
+            (ir.CompilerIrBlock.Block
+              (ir.compiler-ir-label "entry")
+              (ir.compiler-ir-instr-seq1 (Return (Some (I64 42))))))
+          Ordinary
+          false)
+        (ir.compiler-ir-function-seq-empty))
       (ir.compiler-ir-extern-seq1
         (Extern
           name-id
@@ -47293,39 +47226,36 @@ entry:
   (Program
     (ir.compiler-ir-global-seq-empty)
     (ir.compiler-ir-function-seq-prepend
-      (&
+      (Function
+        (compiler-backend-test-symbol "tl_alloc")
+        (ir.compiler-ir-param-seq-empty)
+        (I64)
+        0
+        (ir.compiler-ir-blocks
+          (ir.CompilerIrBlock.Block
+            (ir.compiler-ir-label "entry")
+            (ir.compiler-ir-instr-seq1 (Return (Some (I64 7))))))
+        Ordinary
+        false)
+      (ir.compiler-ir-function-seq-prepend
         (Function
-          (compiler-backend-test-symbol "tl_alloc")
+          cbi.compiler-builtin-id-fix-main
           (ir.compiler-ir-param-seq-empty)
           (I64)
-          0
+          1
           (ir.compiler-ir-blocks
             (ir.CompilerIrBlock.Block
               (ir.compiler-ir-label "entry")
-              (ir.compiler-ir-instr-seq1 (Return (Some (I64 7))))))
+              (ir.compiler-ir-instr-seq2
+                (ir.ir-call
+                  0
+                  (compiler-backend-test-symbol "tl_alloc")
+                  (Nil)
+                  (I64))
+                (Return (Some (Var 0))))))
           Ordinary
-          false))
-      (&
-        (ir.compiler-ir-function-seq-prepend
-          (&
-            (Function
-              cbi.compiler-builtin-id-fix-main
-              (ir.compiler-ir-param-seq-empty)
-              (I64)
-              1
-              (ir.compiler-ir-blocks
-                (ir.CompilerIrBlock.Block
-                  (ir.compiler-ir-label "entry")
-                  (ir.compiler-ir-instr-seq2
-                    (ir.ir-call
-                      0
-                      (compiler-backend-test-symbol "tl_alloc")
-                      (Nil)
-                      (I64))
-                    (Return (Some (Var 0))))))
-              Ordinary
-              false))
-          (& (ir.compiler-ir-function-seq-empty)))))
+          false)
+        (ir.compiler-ir-function-seq-empty)))
     (ir.compiler-ir-extern-seq-empty)
     (ir.CompilerIrReturnStorageAuthority.None)))
 
@@ -47345,39 +47275,36 @@ entry:
   (Program
     (ir.compiler-ir-global-seq-empty)
     (ir.compiler-ir-function-seq-prepend
-      (&
-        (irt.func
-          "function @tl_alloc() -> i64 vars 0 {
+      (irt.func
+        "function @tl_alloc() -> i64 vars 0 {
          entry:
            return 7
-         }"))
-      (&
-        (ir.compiler-ir-function-seq-prepend
-          (&
-            (Function
-              cbi.compiler-builtin-id-fix-main
-              (ir.compiler-ir-param-seq-empty)
-              (I64)
-              2
-              (ir.compiler-ir-blocks
-                (ir.CompilerIrBlock.Block
-                  (ir.compiler-ir-label "entry")
-                  (ir.compiler-ir-instr-seq3
-                    (ir.ir-call
-                      0
-                      (compiler-backend-test-symbol "tl_alloc")
-                      (Nil)
-                      (I64))
-                    (ir.ir-call
-                      1
-                      cbi.compiler-builtin-id-tl-substring
-                      (ir.compiler-ir-call-args-from-seq
-                        (& (ir.compiler-ir-value-seq3 (I64 0) (I64 0) (I64 0))))
-                      (I64))
-                    (Return (Some (Var 0))))))
-              Ordinary
-              false))
-          (& (ir.compiler-ir-function-seq-empty)))))
+         }")
+      (ir.compiler-ir-function-seq-prepend
+        (Function
+          cbi.compiler-builtin-id-fix-main
+          (ir.compiler-ir-param-seq-empty)
+          (I64)
+          2
+          (ir.compiler-ir-blocks
+            (ir.CompilerIrBlock.Block
+              (ir.compiler-ir-label "entry")
+              (ir.compiler-ir-instr-seq3
+                (ir.ir-call
+                  0
+                  (compiler-backend-test-symbol "tl_alloc")
+                  (Nil)
+                  (I64))
+                (ir.ir-call
+                  1
+                  cbi.compiler-builtin-id-tl-substring
+                  (ir.compiler-ir-call-args-from-seq
+                    (& (ir.compiler-ir-value-seq3 (I64 0) (I64 0) (I64 0))))
+                  (I64))
+                (Return (Some (Var 0))))))
+          Ordinary
+          false)
+        (ir.compiler-ir-function-seq-empty)))
     (ir.compiler-ir-extern-seq1
       (ir.compiler-ir-extern-default-id
         cbi.compiler-builtin-id-tl-substring
@@ -47407,39 +47334,36 @@ entry:
   (Program
     (ir.compiler-ir-global-seq-empty)
     (ir.compiler-ir-function-seq-prepend
-      (&
+      (Function
+        (compiler-backend-test-symbol "lib.tl::helper")
+        (ir.compiler-ir-param-seq-empty)
+        (I64)
+        0
+        (ir.compiler-ir-blocks
+          (ir.CompilerIrBlock.Block
+            (ir.compiler-ir-label "entry")
+            (ir.compiler-ir-instr-seq1 (Return (Some (I64 7))))))
+        Ordinary
+        false)
+      (ir.compiler-ir-function-seq-prepend
         (Function
-          (compiler-backend-test-symbol "lib.tl::helper")
+          cbi.compiler-builtin-id-fix-main
           (ir.compiler-ir-param-seq-empty)
           (I64)
-          0
+          1
           (ir.compiler-ir-blocks
             (ir.CompilerIrBlock.Block
               (ir.compiler-ir-label "entry")
-              (ir.compiler-ir-instr-seq1 (Return (Some (I64 7))))))
+              (ir.compiler-ir-instr-seq2
+                (ir.ir-call
+                  0
+                  (compiler-backend-test-symbol "lib.tl::helper")
+                  (Nil)
+                  (I64))
+                (Return (Some (Var 0))))))
           Ordinary
-          false))
-      (&
-        (ir.compiler-ir-function-seq-prepend
-          (&
-            (Function
-              cbi.compiler-builtin-id-fix-main
-              (ir.compiler-ir-param-seq-empty)
-              (I64)
-              1
-              (ir.compiler-ir-blocks
-                (ir.CompilerIrBlock.Block
-                  (ir.compiler-ir-label "entry")
-                  (ir.compiler-ir-instr-seq2
-                    (ir.ir-call
-                      0
-                      (compiler-backend-test-symbol "lib.tl::helper")
-                      (Nil)
-                      (I64))
-                    (Return (Some (Var 0))))))
-              Ordinary
-              false))
-          (& (ir.compiler-ir-function-seq-empty)))))
+          false)
+        (ir.compiler-ir-function-seq-empty)))
     (ir.compiler-ir-extern-seq-empty)
     (ir.CompilerIrReturnStorageAuthority.None)))
 
@@ -49216,7 +49140,7 @@ user_fn:
           "tl_thread_init"
           (I64)
           (I64 42))
-        (ir.compiler-ir-function-seq1 (& worker))
+        (ir.compiler-ir-function-seq1 worker)
         (ir.compiler-ir-extern-seq1
           (irt.ir-text-extern-line
             "extern @observe symbol \"observe\" : (-> (MutPtr i64) i64 i64) abi c"))
@@ -49910,19 +49834,18 @@ entry:
             ;; Rows 4-6 cover function precedence and both export protocols.
             (if (>= kind 4)
               (ir.compiler-ir-function-seq-prepend
-                (&
-                  (Function
-                    (if (= kind 4)
-                      link
-                      logical)
-                    (irt.params
-                      "a=%0:i64, b=%1:i64, c=%2:i64, d=%3:i64, e=%4:i64, f=%5:i64, g=%6:i64, h=%7:i64")
-                    (I64)
-                    8
-                    (irt.blocks "entry:\nreturn %0")
-                    Ordinary
-                    false))
-                (& (ir.compiler-ir-function-seq-empty)))
+                (Function
+                  (if (= kind 4)
+                    link
+                    logical)
+                  (irt.params
+                    "a=%0:i64, b=%1:i64, c=%2:i64, d=%3:i64, e=%4:i64, f=%5:i64, g=%6:i64, h=%7:i64")
+                  (I64)
+                  8
+                  (irt.blocks "entry:\nreturn %0")
+                  Ordinary
+                  false)
+                (ir.compiler-ir-function-seq-empty))
               (ir.compiler-ir-function-seq-empty))
             (ir.compiler-ir-extern-builder-snapshot-seq (& externs)))]
         (for [alias (iterator.range 0 3)]
@@ -49969,23 +49892,21 @@ entry:
     [name : i64 (ci.intern "convention_private")]
     [functions : ir.CompilerIrFunctionSeq
       (ir.compiler-ir-function-seq-prepend
-        (&
-          (Function
-            name
-            (ir.compiler-ir-param-seq-prepend
-              (ir.CompilerIrParam.Param
-                "value"
-                (Struct
-                  (ir.compiler-ir-symbol
-                    "__tl_internal_abi_mem_s24__convention"))
-                0)
-              (ir.compiler-ir-param-seq-empty))
-            (I64)
-            1
-            (irt.blocks "entry:\nreturn 0")
-            Ordinary
-            false))
-        (& (ir.compiler-ir-function-seq-empty)))]
+        (Function
+          name
+          (ir.compiler-ir-param-seq-prepend
+            (ir.CompilerIrParam.Param
+              "value"
+              (Struct
+                (ir.compiler-ir-symbol "__tl_internal_abi_mem_s24__convention"))
+              0)
+            (ir.compiler-ir-param-seq-empty))
+          (I64)
+          1
+          (irt.blocks "entry:\nreturn 0")
+          Ordinary
+          false)
+        (ir.compiler-ir-function-seq-empty))]
     [index : be_state.CompilerBackendProgramIndex
       (compiler-backend-program-index-build
         (ast.ast-node-pool-reader-type-segment-bases)
@@ -50437,19 +50358,16 @@ entry:
       (ir.compiler-ir-extern-builder-with-capacity 2)]
     [functions : ir.CompilerIrFunctionSeq
       (ir.compiler-ir-function-seq-prepend
-        (&
+        (compiler-backend-convention-site-builtin-call
+          "conv_rt"
+          cbi.compiler-builtin-id-tl-arena-make
+          (I64))
+        (ir.compiler-ir-function-seq-prepend
           (compiler-backend-convention-site-builtin-call
-            "conv_rt"
-            cbi.compiler-builtin-id-tl-arena-make
-            (I64)))
-        (&
-          (ir.compiler-ir-function-seq-prepend
-            (&
-              (compiler-backend-convention-site-builtin-call
-                "conv_tls"
-                cbi.compiler-builtin-id-tl-tls-current-arena-store
-                (Unit)))
-            (& (ir.compiler-ir-function-seq-empty)))))]
+            "conv_tls"
+            cbi.compiler-builtin-id-tl-tls-current-arena-store
+            (Unit))
+          (ir.compiler-ir-function-seq-empty)))]
     [texts : (__tl_dyn-array String)
       (__tl_make-array
         "function @conv_tl_six(a=%0:i64, b=%1:i64, c=%2:i64, d=%3:i64, e=%4:i64, f=%5:i64) -> i64 vars 6 {
@@ -50490,26 +50408,25 @@ entry:
       (set!
         functions
         (ir.compiler-ir-function-seq-prepend
-          (& (irt.func (string.copy text)))
-          (& functions))))
+          (irt.func (string.copy text))
+          functions)))
     ;; Both function values get closure entry adapters: one forwards to C and
     ;; one to TypeLisp.
     (Program
       (ir.compiler-ir-global-seq-empty)
       (ir.compiler-ir-function-seq-prepend
-        (&
-          (Function
-            cbi.compiler-builtin-id-fix-main
-            (ir.compiler-ir-param-seq-empty)
-            (I64)
-            1
-            (irt.blocks
-              "entry:
+        (Function
+          cbi.compiler-builtin-id-fix-main
+          (ir.compiler-ir-param-seq-empty)
+          (I64)
+          1
+          (irt.blocks
+            "entry:
                %0 = call conv_sink(fn@conv_c_six, fn@conv_tl_six) : i64
                return %0")
-            Ordinary
-            false))
-        (& functions))
+          Ordinary
+          false)
+        functions)
       (ir.compiler-ir-extern-builder-snapshot-seq (& externs))
       (ir.CompilerIrReturnStorageAuthority.None))))
 
@@ -51040,22 +50957,19 @@ entry:
           (Program
             (ir.compiler-ir-global-seq-empty)
             (ir.compiler-ir-function-seq-prepend
-              (&
-                (irt.func
-                  "function @bridge(a=%0:i64, b=%1:i64, c=%2:i64, d=%3:i64, e=%4:i64, f=%5:i64, g=%6:i64, h=%7:i64) -> i64 vars 8 {
+              (irt.func
+                "function @bridge(a=%0:i64, b=%1:i64, c=%2:i64, d=%3:i64, e=%4:i64, f=%5:i64, g=%6:i64, h=%7:i64) -> i64 vars 8 {
           entry:
             return %7
-          }"))
-              (&
-                (ir.compiler-ir-function-seq-prepend
-                  (&
-                    (irt.func
-                      "function @main() -> i64 vars 1 {
+          }")
+              (ir.compiler-ir-function-seq-prepend
+                (irt.func
+                  "function @main() -> i64 vars 1 {
             entry:
               %0 = call bridge(1, 2, 3, 4, 5, 6, 7, 8) : i64
               return %0
-            }"))
-                  (& (ir.compiler-ir-function-seq-empty)))))
+            }")
+                (ir.compiler-ir-function-seq-empty)))
             (ir.compiler-ir-extern-seq1 provided)
             (ir.CompilerIrReturnStorageAuthority.None))))]
     (match (backend.compiler-backend-emit-program-target-with-mode
@@ -51422,8 +51336,8 @@ entry:
       (compiler-backend-program-index-build
         (ast.ast-node-pool-reader-type-segment-bases)
         (ir.compiler-ir-function-seq-prepend
-          (& func)
-          (& (ir.compiler-ir-function-seq-empty)))
+          (ir.clone-compiler-ir-function (& func))
+          (ir.compiler-ir-function-seq-empty))
         (ir.compiler-ir-extern-seq-empty))]
     [state : be_state.CompilerBackendState index.backend-state]
     [function-state : be_state.CompilerBackendFunctionState
@@ -51717,11 +51631,10 @@ entry:
         false)]
     [fns : ir.CompilerIrFunctionSeq
       (ir.compiler-ir-function-seq-prepend
-        (& callee)
-        (&
-          (ir.compiler-ir-function-seq-prepend
-            (& caller)
-            (& (ir.compiler-ir-function-seq1 (& main-fn))))))]
+        callee
+        (ir.compiler-ir-function-seq-prepend
+          caller
+          (ir.compiler-ir-function-seq1 main-fn)))]
     (ir.CompilerIrProgram.Program
       (ir.compiler-ir-global-seq-empty)
       fns
@@ -51922,11 +51835,10 @@ entry:
         false)]
     [fns : ir.CompilerIrFunctionSeq
       (ir.compiler-ir-function-seq-prepend
-        (& ext-tc-fn)
-        (&
-          (ir.compiler-ir-function-seq-prepend
-            (& win-bare-fn)
-            (& (ir.compiler-ir-function-seq1 (& main-fn))))))]
+        ext-tc-fn
+        (ir.compiler-ir-function-seq-prepend
+          win-bare-fn
+          (ir.compiler-ir-function-seq1 main-fn)))]
     (ir.CompilerIrProgram.Program
       (ir.compiler-ir-global-seq-empty)
       fns
@@ -52754,13 +52666,12 @@ entry:
       (Program
         (ir.compiler-ir-global-seq-empty)
         (ir.compiler-ir-function-seq-prepend
-          (&
-            (irt.func
-              "function @tail_caller(a=%0:i64, b=%1:i64) -> i64 vars 2 {
+          (irt.func
+            "function @tail_caller(a=%0:i64, b=%1:i64) -> i64 vars 2 {
         entry:
           tailcall ext_tail_c(%0, %1) : i64
-        }"))
-          (& (ir.compiler-ir-function-seq-empty)))
+        }")
+          (ir.compiler-ir-function-seq-empty))
         (ir.compiler-ir-extern-seq1 c-ext)
         (ir.CompilerIrReturnStorageAuthority.None))]
     (match (backend.compiler-backend-emit-program-target-with-mode
@@ -52974,7 +52885,8 @@ entry:
     [(ir.CompilerIrProgram.Program _ functions externs _)
       (let
         [func : ir.CompilerIrFunction
-          (ir.compiler-ir-function-seq-ref (& functions) 0)]
+          (ir.clone-compiler-ir-function
+            (ir.compiler-ir-function-seq-borrow (& functions) 0))]
         [index : be_state.CompilerBackendProgramIndex
           (compiler-backend-program-index-build
             (ast.ast-node-pool-reader-type-segment-bases)
@@ -53409,8 +53321,8 @@ entry:
         false)]
     [functions : ir.CompilerIrFunctionSeq
       (ir.compiler-ir-function-seq-prepend
-        (& main-fn)
-        (& (ir.compiler-ir-function-seq-empty)))]
+        main-fn
+        (ir.compiler-ir-function-seq-empty))]
     (Program
       (ir.compiler-ir-global-seq-empty)
       functions
@@ -54382,11 +54294,10 @@ entry:
         false)]
     [functions : ir.CompilerIrFunctionSeq
       (ir.compiler-ir-function-seq-prepend
-        (& fn-big)
-        (&
-          (ir.compiler-ir-function-seq-prepend
-            (& fn-small)
-            (& (ir.compiler-ir-function-seq-empty)))))]
+        fn-big
+        (ir.compiler-ir-function-seq-prepend
+          fn-small
+          (ir.compiler-ir-function-seq-empty)))]
     [index : be_state.CompilerBackendProgramIndex
       (be_facts.compiler-backend-program-index-build-with-backend-state-and-profile-state
         state
@@ -56093,8 +56004,8 @@ entry:
         (ir.CompilerIrProgram.Program
           (ir.compiler-ir-global-seq-empty)
           (ir.compiler-ir-function-seq-prepend
-            (& ir-fn)
-            (& (ir.compiler-ir-function-seq1 (& main-fn))))
+            ir-fn
+            (ir.compiler-ir-function-seq1 main-fn))
           (ir.compiler-ir-extern-seq-empty)
           (ir.CompilerIrReturnStorageAuthority.None))]
       [spans : ir.CompilerSourceSpans (ir.compiler-source-spans-empty)]
@@ -56162,8 +56073,8 @@ entry:
         (ir.CompilerIrProgram.Program
           (ir.compiler-ir-global-seq-empty)
           (ir.compiler-ir-function-seq-prepend
-            (& ir-fn)
-            (& (ir.compiler-ir-function-seq1 (& main-fn))))
+            ir-fn
+            (ir.compiler-ir-function-seq1 main-fn))
           (ir.compiler-ir-extern-seq-empty)
           (ir.CompilerIrReturnStorageAuthority.None))]
       [spans : ir.CompilerSourceSpans (ir.compiler-source-spans-empty)]
@@ -56270,8 +56181,8 @@ entry:
         (ir.CompilerIrProgram.Program
           (ir.compiler-ir-global-seq-empty)
           (ir.compiler-ir-function-seq-prepend
-            (& ir-fn)
-            (& (ir.compiler-ir-function-seq1 (& main-fn))))
+            ir-fn
+            (ir.compiler-ir-function-seq1 main-fn))
           (ir.compiler-ir-extern-seq-empty)
           (ir.CompilerIrReturnStorageAuthority.None))]
       [spans : ir.CompilerSourceSpans (ir.compiler-source-spans-empty)]
@@ -56594,25 +56505,22 @@ entry:
           (Program
             (ir.compiler-ir-global-seq-empty)
             (ir.compiler-ir-function-seq-prepend
-              (&
-                (irt.func
-                  "function @raw_bool(x=%0:bool) -> i64 vars 2 {
+              (irt.func
+                "function @raw_bool(x=%0:bool) -> i64 vars 2 {
           entry:
             branch %0, t, f
           t:
             return 1
           f:
             return 0
-          }"))
-              (&
-                (ir.compiler-ir-function-seq-prepend
-                  (&
-                    (irt.func
-                      "function @main() -> i64 vars 1 {
+          }")
+              (ir.compiler-ir-function-seq-prepend
+                (irt.func
+                  "function @main() -> i64 vars 1 {
             entry:
               return 0
-            }"))
-                  (& (ir.compiler-ir-function-seq-empty)))))
+            }")
+                (ir.compiler-ir-function-seq-empty)))
             (ir.compiler-ir-extern-seq1 provided)
             (ir.CompilerIrReturnStorageAuthority.None))))]
     (match (backend.compiler-backend-emit-program-target-with-mode
@@ -57231,17 +57139,16 @@ entry:
     [caller-id : i64 (ci.intern "tail_em_caller")]
     [functions : ir.CompilerIrFunctionSeq
       (ir.compiler-ir-function-seq1
-        (&
-          (ir.CompilerIrFunction.Function
-            direct-id
-            (ir.compiler-ir-param-seq-prepend
-              (ir.CompilerIrParam.Param "x" (I64) 0)
-              (ir.compiler-ir-param-seq-empty))
-            (I64)
-            1
-            (ir.compiler-ir-block-list-empty)
-            Ordinary
-            false)))]
+        (ir.CompilerIrFunction.Function
+          direct-id
+          (ir.compiler-ir-param-seq-prepend
+            (ir.CompilerIrParam.Param "x" (I64) 0)
+            (ir.compiler-ir-param-seq-empty))
+          (I64)
+          1
+          (ir.compiler-ir-block-list-empty)
+          Ordinary
+          false))]
     [externs : ir.CompilerIrExternSeq
       (ir.compiler-ir-extern-seq1
         (compiler-backend-non-direct-tail-call-extern
@@ -58353,10 +58260,9 @@ entry:
     (Program
       (ir.compiler-ir-global-seq-empty)
       (ir.compiler-ir-function-seq-prepend
-        (& (compiler-backend-test-main-function))
-        (&
-          (ir.compiler-ir-function-seq1
-            (& (compiler-backend-test-exported-fn "replace")))))
+        (compiler-backend-test-main-function)
+        (ir.compiler-ir-function-seq1
+          (compiler-backend-test-exported-fn "replace")))
       (ir.compiler-ir-extern-seq2
         (compiler-backend-test-extern-row
           "replace"
@@ -58379,7 +58285,7 @@ entry:
     [fn-ty : ast.AstType (compiler-backend-test-i64-fn-type)]
     (Program
       (ir.compiler-ir-global-seq-empty)
-      (ir.compiler-ir-function-seq1 (& (compiler-backend-test-main-function)))
+      (ir.compiler-ir-function-seq1 (compiler-backend-test-main-function))
       (ir.compiler-ir-extern-seq2
         (compiler-backend-test-extern-row
           "pkg_a/exp"
@@ -58400,7 +58306,7 @@ entry:
     [fn-ty : ast.AstType (compiler-backend-test-i64-fn-type)]
     (Program
       (ir.compiler-ir-global-seq-empty)
-      (ir.compiler-ir-function-seq1 (& (compiler-backend-test-main-function)))
+      (ir.compiler-ir-function-seq1 (compiler-backend-test-main-function))
       (ir.compiler-ir-extern-seq2
         (compiler-backend-test-extern-row
           "pkg_a/exp"
@@ -58422,10 +58328,9 @@ entry:
     (Program
       (ir.compiler-ir-global-seq-empty)
       (ir.compiler-ir-function-seq-prepend
-        (& (compiler-backend-test-main-function))
-        (&
-          (ir.compiler-ir-function-seq1
-            (& (compiler-backend-test-exported-fn "exported_entry")))))
+        (compiler-backend-test-main-function)
+        (ir.compiler-ir-function-seq1
+          (compiler-backend-test-exported-fn "exported_entry")))
       (ir.compiler-ir-extern-seq4
         (compiler-backend-test-extern-row
           "exported_entry"
@@ -58458,7 +58363,7 @@ entry:
     [fn-ty : ast.AstType (compiler-backend-test-i64-fn-type)]
     (Program
       (ir.compiler-ir-global-seq-empty)
-      (ir.compiler-ir-function-seq1 (& (compiler-backend-test-main-function)))
+      (ir.compiler-ir-function-seq1 (compiler-backend-test-main-function))
       (ir.compiler-ir-extern-seq2
         (compiler-backend-test-extern-row
           "stdlib.crypto_secret/close-fixed"
@@ -58479,7 +58384,7 @@ entry:
     [fn-ty : ast.AstType (compiler-backend-test-i64-fn-type)]
     (Program
       (ir.compiler-ir-global-seq-empty)
-      (ir.compiler-ir-function-seq1 (& (compiler-backend-test-main-function)))
+      (ir.compiler-ir-function-seq1 (compiler-backend-test-main-function))
       (ir.compiler-ir-extern-seq2
         (compiler-backend-test-extern-row
           "c_alias_a"

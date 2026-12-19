@@ -11,7 +11,6 @@
 (import stdlib.io)
 (import stdlib.string)
 (import stdlib.str_cat_runtime as str_cat)
-(import compiler_owned_view as owned_view)
 (import compiler_load as load)
 (import package_source_core as package_source)
 (import tlci_core as tlci)
@@ -126,11 +125,11 @@
     (compiler-dependency-tlci-own-text compiler-identity)))
 
 (define (compiler-dependency-tlci-record-unavailable!
-  [state : (& load.CompilerLoadSessionState)]
+  [state : (&mut load.CompilerLoadSessionState)]
   [key : load.CompilerLoadDependencyCatalogKey]
   [failure : load.CompilerLoadDependencyCatalogFailure]) : i64
   (load.compiler-load-dependency-catalog-record-owned!
-    (owned_view.compiler-owned-reference-shared-view state)
+    state
     (load.CompilerLoadDependencyCatalogEntry
       key
       None
@@ -139,7 +138,7 @@
       (Unavailable failure))))
 
 (define (compiler-dependency-tlci-record-image!
-  [state : (& load.CompilerLoadSessionState)]
+  [state : (&mut load.CompilerLoadSessionState)]
   [key : load.CompilerLoadDependencyCatalogKey]
   [image : tlci.TlciImage]
   [catalog-sha256 : (Array u8 32)]
@@ -148,7 +147,7 @@
     [callables
       (load.compiler-load-copy-spmd-callables (& image.metadata.spmd-callables))]
     (load.compiler-load-dependency-catalog-record-owned!
-      (owned_view.compiler-owned-reference-shared-view state)
+      state
       (load.CompilerLoadDependencyCatalogEntry
         key
         (Some image)
@@ -241,7 +240,7 @@
         (tlci.tlci-package-source-binding-admit rodata digest))]))
 
 (define (compiler-dependency-tlci-admit-parsed!
-  [state : (& load.CompilerLoadSessionState)]
+  [state : (&mut load.CompilerLoadSessionState)]
   [owner : i64]
   [source-set : (& source-set package_source.PackageSourceSet)]
   [artifact-path : (& str)]
@@ -338,7 +337,7 @@
                 (Malformed (compiler-dependency-tlci-own-text message)))]))))))
 
 (define (compiler-dependency-tlci-prepare-source-set-owned!
-  [state : (& load.CompilerLoadSessionState)]
+  [state : (&mut load.CompilerLoadSessionState)]
   [source-set : (& package_source.PackageSourceSet)]) : i64
   (let
     [artifact-path : String
@@ -413,7 +412,7 @@
                         image)]))])))])))
 
 (define (compiler-dependency-tlci-prepare-source-set!
-  [state : (& load.CompilerLoadSessionState)]
+  [state : (&mut load.CompilerLoadSessionState)]
   [source-set : (& package_source.PackageSourceSet)]) : i64
   (let
     [owner : i64
@@ -424,7 +423,7 @@
       (compiler-dependency-tlci-prepare-source-set-owned! state source-set))))
 
 (define (compiler-dependency-tlci-prepare-dep-transitive!
-  [state : (& load.CompilerLoadSessionState)]
+  [state : (&mut load.CompilerLoadSessionState)]
   [manifest-dir : String]
   [dep : load.CompilerPkgDep]) : i64
   (let
@@ -481,7 +480,7 @@
               (Malformed (compiler-dependency-tlci-own-text message)))))])))
 
 (define (compiler-dependency-tlci-prepare-deps-from!
-  [state : (& load.CompilerLoadSessionState)]
+  [state : (&mut load.CompilerLoadSessionState)]
   [manifest-dir : String]
   [deps : (& deps load.CompilerPkgDepList)]) : unit
   (for [index (iterator.range 0 (load.compiler-pkg-dep-list-count deps))]
@@ -492,7 +491,7 @@
     unit))
 
 (define (compiler-dependency-tlci-prepare-deps!
-  [state : (& state load.CompilerLoadSessionState)]
+  [state : (&mut state load.CompilerLoadSessionState)]
   [manifest-dir : String]
   [deps : load.CompilerPkgDeps]) : unit
   (let
@@ -643,10 +642,20 @@
 (cfg
   test
   (define (compiler-dependency-tlci-test-release!
-    [state : load.CompilerLoadSessionState]) : unit
+    [state : (&mut load.CompilerLoadSessionState)]) : unit
     (match (load.compiler-load-session-state-dependency-catalog-release! state)
       [(Ok) unit]
       [(Err message) (io.panic message)])))
+
+(cfg
+  test
+  (define (compiler-dependency-tlci-test-prepare-admitted-image!
+    [state : (&mut load.CompilerLoadSessionState)]
+    [source-set : (& package_source.PackageSourceSet)]) : load.CompilerLoadDependencyCatalogAdmittedImage
+    (let
+      [slot : i64
+        (compiler-dependency-tlci-prepare-source-set! state source-set)]
+      (load.compiler-load-dependency-catalog-admitted-image state slot))))
 
 (cfg
   test
@@ -708,11 +717,11 @@
         (let
           [first : i64
             (compiler-dependency-tlci-prepare-source-set!
-              (& state)
+              (&mut state)
               (& source-set))]
           [second : i64
             (compiler-dependency-tlci-prepare-source-set!
-              (& state)
+              (&mut state)
               (& source-set))]
           [observed : load.CompilerLoadDependencyCatalogObservation
             (load.compiler-load-dependency-catalog-observe state)]
@@ -752,11 +761,9 @@
           (return
             (io.panic "dependency tlci: unable to write cross-host image")))
         (unless
-          (match (load.compiler-load-dependency-catalog-admitted-image
-            opposite-state
-            (compiler-dependency-tlci-prepare-source-set!
-              (& opposite-state)
-              (& source-set)))
+          (match (compiler-dependency-tlci-test-prepare-admitted-image!
+            (&mut opposite-state)
+            (& source-set))
             [(TrustedMetadataOnly image)
               (and
                 (=
@@ -780,11 +787,9 @@
                   8))))
           (return (io.panic "dependency tlci: unable to write stale image")))
         (unless
-          (match (load.compiler-load-dependency-catalog-admitted-image
-            stale-state
-            (compiler-dependency-tlci-prepare-source-set!
-              (& stale-state)
-              (& source-set)))
+          (match (compiler-dependency-tlci-test-prepare-admitted-image!
+            (&mut stale-state)
+            (& source-set))
             [(Unavailable (StaleSource expected actual))
               (and (= expected digest) (= actual wrong-digest))]
             [_ false])
@@ -803,11 +808,9 @@
           (return
             (io.panic "dependency tlci: unable to write identity mismatch")))
         (unless
-          (match (load.compiler-load-dependency-catalog-admitted-image
-            mismatch-state
-            (compiler-dependency-tlci-prepare-source-set!
-              (& mismatch-state)
-              (& source-set)))
+          (match (compiler-dependency-tlci-test-prepare-admitted-image!
+            (&mut mismatch-state)
+            (& source-set))
             [(Unavailable (PackageMismatch expected-name _ actual-name _))
               (and
                 (string.eq expected-name "metadata_dep")
@@ -826,11 +829,9 @@
           (return
             (io.panic "dependency tlci: unable to write unsupported schema")))
         (unless
-          (match (load.compiler-load-dependency-catalog-admitted-image
-            unsupported-state
-            (compiler-dependency-tlci-prepare-source-set!
-              (& unsupported-state)
-              (& source-set)))
+          (match (compiler-dependency-tlci-test-prepare-admitted-image!
+            (&mut unsupported-state)
+            (& source-set))
             [(Unavailable (Unsupported _)) true]
             [_ false])
           (return
@@ -849,11 +850,9 @@
           (return
             (io.panic "dependency tlci: unable to write malformed schema")))
         (unless
-          (match (load.compiler-load-dependency-catalog-admitted-image
-            malformed-state
-            (compiler-dependency-tlci-prepare-source-set!
-              (& malformed-state)
-              (& source-set)))
+          (match (compiler-dependency-tlci-test-prepare-admitted-image!
+            (&mut malformed-state)
+            (& source-set))
             [(Unavailable (Malformed _)) true]
             [_ false])
           (return
@@ -862,11 +861,9 @@
           [(OkIoUnit) unit]
           [(ErrIoUnit error) (return (io.panic (io.error-message error)))])
         (unless
-          (match (load.compiler-load-dependency-catalog-admitted-image
-            missing-state
-            (compiler-dependency-tlci-prepare-source-set!
-              (& missing-state)
-              (& source-set)))
+          (match (compiler-dependency-tlci-test-prepare-admitted-image!
+            (&mut missing-state)
+            (& source-set))
             [(Unavailable (Missing path)) (string.eq path artifact)]
             [_ false])
           (return
@@ -875,17 +872,14 @@
           (compiler-dependency-tlci-test-write-text artifact "not a tlci")
           (return (io.panic "dependency tlci: unable to write parse failure")))
         (unless
-          (match (load.compiler-load-dependency-catalog-admitted-image
-            parse-state
-            (compiler-dependency-tlci-prepare-source-set!
-              (& parse-state)
-              (& source-set)))
+          (match (compiler-dependency-tlci-test-prepare-admitted-image!
+            (&mut parse-state)
+            (& source-set))
             [(Unavailable (Malformed _)) true]
             [_ false])
           (return
             (io.panic "dependency tlci: malformed image was not classified")))
-        (compiler-dependency-tlci-test-release!
-          (owned_view.compiler-owned-shared-view state))
+        (compiler-dependency-tlci-test-release! (&mut state))
         (unless
           (and
             (= (load.compiler-load-dependency-catalog-observe state).entries 0)
@@ -893,12 +887,12 @@
               (load.compiler-load-dependency-catalog-observe opposite-state).entries
               1))
           (return (io.panic "dependency tlci: session release leaked state")))
-        (compiler-dependency-tlci-test-release! opposite-state)
-        (compiler-dependency-tlci-test-release! stale-state)
-        (compiler-dependency-tlci-test-release! mismatch-state)
-        (compiler-dependency-tlci-test-release! unsupported-state)
-        (compiler-dependency-tlci-test-release! malformed-state)
-        (compiler-dependency-tlci-test-release! missing-state)
-        (compiler-dependency-tlci-test-release! parse-state)
+        (compiler-dependency-tlci-test-release! (&mut opposite-state))
+        (compiler-dependency-tlci-test-release! (&mut stale-state))
+        (compiler-dependency-tlci-test-release! (&mut mismatch-state))
+        (compiler-dependency-tlci-test-release! (&mut unsupported-state))
+        (compiler-dependency-tlci-test-release! (&mut malformed-state))
+        (compiler-dependency-tlci-test-release! (&mut missing-state))
+        (compiler-dependency-tlci-test-release! (&mut parse-state))
         (compiler-dependency-tlci-test-write-bytes artifact good-bytes)
         unit))))
