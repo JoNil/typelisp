@@ -295,6 +295,7 @@
 
 (defstruct MirFunctionUnit
   (symbol String)
+  (readable-symbol String)
   (helper i64)
   (function-section bool)
   (cold? bool)
@@ -687,7 +688,8 @@
   (thunk-bodies mir_strings.Vec)
   (locs mir_i64s.Vec)
   (debug-fn i64)
-  (optional bool))
+  (optional bool)
+  (readable-symbol String))
 
 (define (mir-fn-builder-new) : MirFnBuilder
   (mir-fn-builder-with-capacity 4))
@@ -710,7 +712,8 @@
     (mir_strings.new)
     (mir_i64s.new)
     -1
-    false))
+    false
+    ""))
 
 ;; Queue a copy thunk for registration when the function commits.
 (define (mir-fn-builder-add-thunk!
@@ -1168,6 +1171,10 @@
           [block-base : i64 dst-blocks.len]
           [sym-base : i64 dst-syms.len]
           [fn-sym : String (string.copy symbol)]
+          [readable-sym : String
+            (if (> (string.string-length (& b.readable-symbol)) 0)
+              (string.copy (& b.readable-symbol))
+              "")]
           (for [i (iterator.range 0 b.syms.len)]
             (mir_strings.push-ref!
               (&mut dst-syms)
@@ -1217,6 +1224,7 @@
             (&mut dst-units)
             (MirFunctionUnit
               fn-sym
+              readable-sym
               -1
               function-section
               cold?

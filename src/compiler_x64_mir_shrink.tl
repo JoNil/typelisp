@@ -1367,6 +1367,7 @@
                   (mir_obj.MirFunctionUnit
                     (string.copy
                       (& (array-ref syms.slots (array-ref thunk-sym t))))
+                    ""
                     -1
                     false
                     true
@@ -1526,6 +1527,7 @@
             (mir_fn_units.push-ref!
               (&mut units)
               (mir_obj.MirFunctionUnit
+                ""
                 ""
                 (+ helper-base h)
                 false

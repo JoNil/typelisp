@@ -1464,6 +1464,13 @@
         helper?
         (mark-symbol-name! interned (& fn-sym))
         (when
+          (> (string.string-length (& fn-unit.readable-symbol)) 0)
+          (push-str! out "#t ")
+          (push-str! out (& fn-sym))
+          (push-char! out ' ')
+          (push-str! out (& fn-unit.readable-symbol))
+          (push-nl! out))
+        (when
           (not (string.eq (& fn-sym) "__tl$c_entry"))
           (push-str! out ".globl ")
           (push-str! out (& fn-sym))
@@ -1483,8 +1490,16 @@
       (for [fi-pos (iterator.range 0 inline-folds.len)]
         (let
           [fi : i64 (array-ref inline-folds.slots fi-pos)]
-          [fsym (& (array-ref object-unit.fn-units.slots fi).symbol)]
+          [fu-fold (& (array-ref object-unit.fn-units.slots fi))]
+          [fsym (& fu-fold.symbol)]
           (mark-symbol-name! interned fsym)
+          (when
+            (> (string.string-length (& fu-fold.readable-symbol)) 0)
+            (push-str! out "#t ")
+            (push-str! out fsym)
+            (push-char! out ' ')
+            (push-str! out (& fu-fold.readable-symbol))
+            (push-nl! out))
           (push-str! out ".globl ")
           (push-str! out fsym)
           (push-nl! out)

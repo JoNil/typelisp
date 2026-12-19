@@ -14176,6 +14176,9 @@
         (bs.compiler-backend-state-closed-executable? st)
         (not (bs.compiler-backend-state-archive-runtime? st))
         (bsc.compiler-backend-optional-runtime-function? st ctx.fname)))
+    (set!
+      b.readable-symbol
+      (bsc.compiler-backend-function-readable-symbol pi ctx.fname))
     (let
       [sink-handle : mo.MirDataSinkHandle
         (mo.mir-data-sink-from-address

@@ -1765,3 +1765,43 @@
           (if coff?
             "static-byte-directives-coff"
             "static-byte-directives-elf"))))))
+
+(test
+  mir-print-compact-symbol-map-comments-and-folded-twins
+  (for [c (iterator.range 0 2)]
+    (let
+      [coff? : bool (= c 1)]
+      [sink (mir_obj.mir-data-sink-new coff? false)]
+      [b1 (mir_obj.mir-fn-builder-new)]
+      [b2 (mir_obj.mir-fn-builder-new)]
+      [exports : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+      (mir_obj.mir-fn-builder-begin-block! (&mut b1))
+      (push-op! (&mut b1) mir_obj.mir-op-mov-ri 8 0 0 0 0 0 0 7)
+      (push-op! (&mut b1) mir_obj.mir-op-ret 0 0 0 0 0 0 0 0)
+      (set! b1.readable-symbol "_tl___tl_specialized_alloc_type_i64_none")
+      (mir_obj.mir-fn-builder-commit! sink "_tl_f0" true false 1 (& b1))
+      (mir_obj.mir-fn-builder-begin-block! (&mut b2))
+      (push-op! (&mut b2) mir_obj.mir-op-mov-ri 8 0 0 0 0 0 0 7)
+      (push-op! (&mut b2) mir_obj.mir-op-ret 0 0 0 0 0 0 0 0)
+      (set! b2.readable-symbol "_tl___tl_specialized_alloc_type_u64_none")
+      (mir_obj.mir-fn-builder-commit! sink "_tl_f1" true false 1 (& b2))
+      (mir_shrink.fold-identical-functions! sink.address (& exports))
+      (let
+        [u (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+        [printed (mir_print.mir-object-unit-print-asm (& u))]
+        (test.assert-true
+          (string.contains
+            (& printed)
+            "#t _tl_f0 _tl___tl_specialized_alloc_type_i64_none\n.globl _tl_f0\n")
+          "primary compacted MIR function prints #t symbol-map comment")
+        (test.assert-true
+          (string.contains
+            (& printed)
+            "#t _tl_f1 _tl___tl_specialized_alloc_type_u64_none\n.globl _tl_f1\n")
+          "folded twin compacted MIR function prints #t symbol-map comment")
+        (assert-roundtrip-identical!
+          (& u)
+          false
+          (if coff?
+            "compact-symbol-map-coff"
+            "compact-symbol-map-elf"))))))
