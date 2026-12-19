@@ -165,7 +165,7 @@
       (match (& expanded)
         [(Program decls) (ast.ast-decl-list-len decls)])]
     (if (spec.compiler-specialize-needed-with-pools (& expanded) pools)
-      (match (spec.compiler-specialize-program-with-paths-and-pools
+      (match (tc.compiler-specialize-program-with-paths-and-pools
         (& expanded)
         (& expanded-paths)
         ""

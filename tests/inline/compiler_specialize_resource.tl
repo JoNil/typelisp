@@ -1,5 +1,6 @@
 ;; Owner isolation and diagnostic order for resource specialization.
 (import compiler_specialize as spec)
+(import compiler_typecheck_core as tc)
 (import compiler_ast_types as ast)
 (import compiler_builtin_ids as cbi)
 (import compiler_intern as ci)
@@ -118,11 +119,15 @@
       [(Ok program)
         (let
           [ambient-count : i64 (ast.ast-node-pool-len)]
-          (match (spec.compiler-specialize-program-with-pools-and-intern-state
+          (match (tc.tc-specialize
+            (tc.tc-serial-job-state)
             (& program)
-            pools
-            (& (ci.intern-compat-state-capture-active)))
-            [(Ok specialized)
+            (& (ast.ast-decl-path-list-new))
+            ""
+            (spec.spec-owner-context-new
+              pools
+              (& (ci.intern-compat-state-capture-active))))
+            [(Ok specialized _)
               (match specialized
                 [(Program boxed-decls)
                   (let
@@ -168,7 +173,7 @@
        (with ([r T U]) 0))
      (define (main) : i64 (bad (type i64) (type bool)))")
     [(Ok program)
-      (match (spec.compiler-specialize-program (& program))
+      (match (tc.compiler-specialize-program (& program))
         [(Err boxed-diag)
           (let
             [diag (& (deref boxed-diag))]

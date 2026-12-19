@@ -2,6 +2,7 @@
 ;; together (#7534). It reports what the former type-then-value passes did and
 ;; rebuilds each expression row once.
 (import compiler_specialize as spec)
+(import compiler_typecheck_core as tc)
 (import compiler_ast_types as ast)
 (import compiler_builtin_ids as cbi)
 (import compiler_intern as ci)
@@ -13,7 +14,7 @@
 (define (specialize-rejects-with? [source : String] [message : String]) : bool
   (match (parser.parse-ast-source (& source))
     [(Ok program)
-      (match (spec.compiler-specialize-program (& program))
+      (match (tc.compiler-specialize-program (& program))
         [(Err boxed-diag)
           (let
             [diag (& (deref boxed-diag))]

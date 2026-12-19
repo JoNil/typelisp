@@ -15,6 +15,7 @@
 (cfg test (import compiler_profile_state as profile_state))
 (cfg test (import stdlib.test))
 (import compiler_specialize as spec)
+(import compiler_typecheck_core as tc)
 
 ;; Layout queries need the struct names unqualified. Lint does not count a use
 ;; inside `(type ...)`.
@@ -365,7 +366,7 @@
   (let
     [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
     [result : spec.ResultSpecProgramWithPaths
-      (spec.compiler-specialize-program-with-paths-and-pools
+      (tc.compiler-specialize-program-with-paths-and-pools
         (& program)
         (& paths)
         fallback-path
@@ -386,7 +387,7 @@
 (define (main) : (__tl_dyn-array i64)
   (alloc (type i64) 4))")
     [(Ok program)
-      (match (spec.compiler-specialize-program (& program))
+      (match (tc.compiler-specialize-program (& program))
         [(Ok specialized)
           (match specialized
             [(Program decls-box)
@@ -406,7 +407,7 @@
     "(define (bad [comptime T : type] [n : i64]) : i64 T)
 (define (main) : i64 (bad (type i64) 4))")
     [(Ok program)
-      (match (spec.compiler-specialize-program (& program))
+      (match (tc.compiler-specialize-program (& program))
         [(Ok _) false]
         [(Err _) true])]
     [(Err _) false]))
@@ -416,7 +417,7 @@
     "(define (scale [comptime n : i64] [x : i64]) : i64 (* n x))
 (define (use-shadow [scale : (-> i64 i64)]) : i64 (scale 7))")
     [(Ok program)
-      (match (spec.compiler-specialize-program (& program))
+      (match (tc.compiler-specialize-program (& program))
         [(Ok _) true]
         [(Err _) false])]
     [(Err _) false]))
@@ -427,7 +428,7 @@
 (define (main) : i64
   (+ (let [scale : i64 3] scale) (scale 2 7)))")
     [(Ok program)
-      (match (spec.compiler-specialize-program (& program))
+      (match (tc.compiler-specialize-program (& program))
         [(Ok specialized)
           (match specialized
             [(Program decls-box)
@@ -710,7 +711,7 @@
   (let [T : i64 x] T))
 (define (main) : i64 (pick (type i64) 7))")
     [(Ok program)
-      (match (spec.compiler-specialize-program (& program))
+      (match (tc.compiler-specialize-program (& program))
         [(Ok specialized)
           (match specialized
             [(Program decls-box)
@@ -998,7 +999,7 @@
 (define (compiler-specialize-reuse-ok?) : bool
   (match (parser.parse-ast-source (& (compiler-specialize-reuse-source)))
     [(Ok program)
-      (match (spec.compiler-specialize-program (& program))
+      (match (tc.compiler-specialize-program (& program))
         [(Ok specialized)
           (match specialized
             [(Program decls-box)
@@ -1321,7 +1322,7 @@
         [expr-len-before : i64
           (ast.ast-node-pool-context-expr-len pools-before)]
         [specialized-result : spec.ResultSpecProgram
-          (spec.compiler-specialize-program (& program))]
+          (tc.compiler-specialize-program (& program))]
         (match specialized-result
           [(Ok specialized)
             (let
@@ -1479,7 +1480,7 @@
                 (& (ast.ast-decl-list-ref decls 1)))]
             (and
               (= equal? reuse?)
-              (match (spec.compiler-specialize-program (& program))
+              (match (tc.compiler-specialize-program (& program))
                 [(Ok normalized)
                   (and
                     reuse?
@@ -1546,7 +1547,7 @@
     [(Ok program)
       (and
         (compiler-specialize-needed? program)
-        (match (spec.compiler-specialize-program (& program))
+        (match (tc.compiler-specialize-program (& program))
           [(Ok normalized)
             (match normalized
               [(Program decls-box)
@@ -1563,7 +1564,7 @@
 (define (compiler-generated-decl-function-reuse-ok?) : bool
   (match (compiler-generated-decl-function-reuse-program)
     [(Ok program)
-      (match (spec.compiler-specialize-program (& program))
+      (match (tc.compiler-specialize-program (& program))
         [(Ok normalized)
           (match normalized
             [(Program decls-box)
@@ -1580,7 +1581,7 @@
 (define (compiler-generated-decl-incompatible-rejected?) : bool
   (match (compiler-generated-decl-incompatible-program)
     [(Ok program)
-      (match (spec.compiler-specialize-program (& program))
+      (match (tc.compiler-specialize-program (& program))
         [(Ok _) false]
         [(Err _) true])]
     [(Err _) false]))
@@ -1588,7 +1589,7 @@
 (define (compiler-generated-decl-incompatible-note-ok?) : bool
   (match (compiler-generated-decl-incompatible-program)
     [(Ok program)
-      (match (spec.compiler-specialize-program (& program))
+      (match (tc.compiler-specialize-program (& program))
         [(Ok _) false]
         [(Err diag)
           (let
@@ -1663,7 +1664,7 @@
 (define (compiler-generated-decl-origin-preserved-ok?) : bool
   (match (compiler-generated-decl-reuse-program)
     [(Ok program)
-      (match (spec.compiler-specialize-program (& program))
+      (match (tc.compiler-specialize-program (& program))
         [(Ok normalized)
           (match normalized
             [(Program decls-box)
@@ -1866,7 +1867,7 @@
         body
         ") (define (main) : i64 (bad (type i64)))")))
     [(Ok program)
-      (match (spec.compiler-specialize-program (& program))
+      (match (tc.compiler-specialize-program (& program))
         [(Err _) true]
         [_ false])]
     [_ false]))
@@ -1949,7 +1950,7 @@
       "(define (pick [comptime n : i64]) : i64 n)
        (define (main) : i64 (with ([r 0 (pick 7)]) 0))")
       [(Ok program)
-        (match (spec.compiler-specialize-program (& program))
+        (match (tc.compiler-specialize-program (& program))
           [(Ok specialized)
             (match specialized
               [(Program decls)

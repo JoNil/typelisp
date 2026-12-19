@@ -4333,6 +4333,7 @@
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (define (tli-package-specialize
+    [job : tc.TcJobState]
     [program : ast.AstProgram]
     [paths : ast.AstDeclPathList]
     [pools : ast.AstNodePoolContext]
@@ -4348,12 +4349,12 @@
         (intern.intern-compat-state-capture-from-globals! interns)
         (let
           [result : spec.ResultSpecProgramWithPaths
-            (spec.compiler-specialize-program-with-paths-and-pools-and-intern-state
+            (tc.tc-specialize
+              job
               (& program)
               (& paths)
               ""
-              pools
-              interns)]
+              (spec.spec-owner-context-new pools interns))]
           (set!
             (deref templates)
             (TliPackageTemplates.Expanded program paths table))
@@ -4460,6 +4461,7 @@
                                   (& expanded)
                                   pools))
                                 (tli-package-specialize
+                                  job-state
                                   expanded
                                   expanded-paths
                                   pools

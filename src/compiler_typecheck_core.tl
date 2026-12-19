@@ -34676,9 +34676,14 @@
   (tc-type-env-new))
 
 (define (tc-empty-env-with-job-state [state : TcJobState]) : TcTypeEnv
+  (tc-empty-env-for-session
+    state
+    (tc-macro-state-source-names (tc-job-state-macro-state state))))
+
+(define (tc-empty-env-for-session
+  [state : TcJobState]
+  [source-names : ci.InternSourceNameSessionHandle]) : TcTypeEnv
   (let
-    [source-names : ci.InternSourceNameSessionHandle
-      (tc-macro-state-source-names (tc-job-state-macro-state state))]
     [scoped-state : TcTypeEnvScopedState
       (tc-job-state-type-env-scoped-state state)]
     (TcTypeEnv
@@ -87081,6 +87086,87 @@
     (if (ast.ast-type-list-empty? (& resolutions.written))
       env
       (ctfe_support.ctfe-env-with-type-literals env resolutions))))
+
+;; Integer template arguments are closed comptime expressions. Specialization
+;; consumes them before the program check, so supply that check here, with
+;; the same pools and job but no runtime bindings or retained body facts.
+(define (tc-specialize
+  [job : TcJobState]
+  [program : (& ast.AstProgram)]
+  [paths : (& ast.AstDeclPathList)]
+  [fallback : (& str)]
+  [owner : spec.SpecOwnerContext]) : spec.ResultSpecProgramWithPaths
+  (let
+    [names
+      (ci.intern-source-name-session-handle-from-state
+        (spec.spec-owner-intern-state owner))]
+    [ctx
+      (tc-context-new-with-source-names-and-job-state-ref
+        program
+        (csym.compiler-symbols-empty)
+        (csym.compiler-registries-empty)
+        ""
+        cbi.compiler-builtin-id-fix-empty
+        (spec.spec-owner-pools owner)
+        names
+        job)]
+    [env (tc-empty-env-for-session job names)]
+    (spec.compiler-specialize
+      program
+      paths
+      fallback
+      owner
+      (lambda ([id : i64] [module : i64]) : i64
+        (tc-ctfe-comptime-check
+          (tc-context-with-module-id
+            ctx
+            (ci.intern-source-name-session-handle-str names module)
+            module)
+          env
+          id
+          (Some (I64))).kinds))))
+
+;; Standalone source helpers use the serial job. Restore the selected pool
+;; on both outcomes and publish any generated names to the same interner.
+(define (compiler-specialize-program-with-paths-and-pools
+  [program : (& ast.AstProgram)]
+  [paths : (& ast.AstDeclPathList)]
+  [fallback-path : String]
+  [pools : ast.AstNodePoolContext]) : spec.ResultSpecProgramWithPaths
+  (let
+    [previous-pools : ast.AstPoolSelection (ast.ast-pool-selection-save)]
+    [intern-state : ci.InternCompatState
+      (ci.intern-compat-state-capture-active)]
+    (unsafe
+      (ast.ast-node-pool-context-install! pools))
+    (ci.intern-compat-state-install! intern-state)
+    (let
+      [result
+        (tc-specialize
+          (tc-serial-job-state)
+          program
+          paths
+          fallback-path
+          (spec.spec-owner-context-new pools (& intern-state)))]
+      (unsafe
+        (ast.ast-pool-selection-restore! previous-pools))
+      (ci.intern-compat-state-install! intern-state)
+      result)))
+
+(define (compiler-specialize-program [program : (& ast.AstProgram)]) : spec.ResultSpecProgram
+  (let
+    [pools (ast.ast-node-pool-context-capture-active)]
+    [result
+      (compiler-specialize-program-with-paths-and-pools
+        program
+        (& (ast.ast-decl-path-list-new))
+        ""
+        pools)]
+    (unsafe
+      (ast.ast-node-pool-context-install! pools))
+    (match result
+      [(Ok specialized _) (Ok specialized)]
+      [(Err diag) (Err diag)])))
 
 ;; Cached check of a comptime body at WANT and linked checks at other types.
 (defstruct TcCtfeCheck
