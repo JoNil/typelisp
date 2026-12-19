@@ -16,6 +16,7 @@
 (import compiler_symbols as symbols)
 (import compiler_typecheck_api as api)
 (import compiler_typecheck_core as tc)
+(import compiler_ffi_abi as ffi_abi)
 (import compiler_global_effects as effects)
 (import compiler_intern as intern)
 (import compiler_diagnostic as diag)
@@ -2753,7 +2754,7 @@
     [meta-kind : i64
       (match meta
         [(No) 0]
-        [(Export symbol)
+        [(or (Export symbol) (CExport symbol))
           (if (lower.lower-c-export-needs-wrapper?
             ctx
             (tli-extract-mode roots.windows)
@@ -2765,7 +2766,8 @@
         [(SpmdCallable _) 2])]
     [export : String
       (match meta
-        [(Export symbol) (string.copy (intern.intern-id-str symbol))]
+        [(or (Export symbol) (CExport symbol))
+          (string.copy (intern.intern-id-str symbol))]
         [_ ""])]
     [tli-params : (__tl_dyn-array tli.TliParam)
       (tli-extract-params ctx roots (& signature.params))]
@@ -4483,19 +4485,20 @@
                                   (intern.intern-source-name-session-handle-from-state
                                     (& intern-state))]
                                 [checked : tc.ResultCompilerTypecheckChecked
-                                  (tc.tc-typecheck-specialized-program-with-selected-lowering
-                                    load-state
-                                    prefix-cache
-                                    job-state
-                                    (& specialized)
-                                    specialized-paths
-                                    stdlib-roots
-                                    cache-scope
-                                    pools
-                                    source-names
-                                    (&mut intern-state)
-                                    true
-                                    retain-global-call-effects)]
+                                  (ffi_abi.ffi-abi-validate-checked-result
+                                    (tc.tc-typecheck-specialized-program-with-selected-lowering
+                                      load-state
+                                      prefix-cache
+                                      job-state
+                                      (& specialized)
+                                      specialized-paths
+                                      stdlib-roots
+                                      cache-scope
+                                      pools
+                                      source-names
+                                      (&mut intern-state)
+                                      true
+                                      retain-global-call-effects))]
                                 (tc.tc-checked-expr-type-fact-recording-end!)
                                 checked)]))]))]))))])))
 

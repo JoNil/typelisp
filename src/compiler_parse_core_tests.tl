@@ -4798,6 +4798,70 @@
               [(Err _) false])))]
       [(Err _) false])))
 
+(define (compiler-parse-c-export-metadata-ok?) : bool
+  (and
+    (match (parser.parse-ast-source
+      "(define (add [a : i32] [b : i32]) (:c-export \"pub_add\") (:cold) : i32 (+ a b))")
+      [(Ok (Program decls-box))
+        (let
+          [decls : ast.AstDeclList (deref decls-box)]
+          (match (ast.ast-decl-list-get (& decls) 0 (ast.ast-decl-fallback))
+            [(DefFn decl-meta _ _ _ _ metadata)
+              (and
+                (ast.ast-decl-meta-cold? (& decl-meta))
+                (match (ast.ast-fn-metadata-c-export (& metadata))
+                  [(CExport sym) (string.eq (ci.intern-id-str sym) "pub_add")]
+                  [_ false]))]
+            [_ false]))]
+      [(Err _) false])
+    ;; Raw :export-symbol is distinct from :c-export.
+    (match (parser.parse-ast-source
+      "(define (raw) (:export-symbol \"raw_sym\") : i64 0)")
+      [(Ok (Program decls-box))
+        (let
+          [decls : ast.AstDeclList (deref decls-box)]
+          (match (ast.ast-decl-list-get (& decls) 0 (ast.ast-decl-fallback))
+            [(DefFn _ _ _ _ _ metadata)
+              (match (ast.ast-fn-metadata-c-export (& metadata))
+                [(No) true]
+                [_ false])]
+            [_ false]))]
+      [(Err _) false])
+    (match (parser.parse-ast-source "(define (f) (:c-export \"\") : i64 0)")
+      [(Err msg) (string.contains (& msg) "define :c-export must not be empty")]
+      [(Ok _) false])
+    (match (parser.parse-ast-source "(define (f) (:c-export 123) : i64 0)")
+      [(Err msg) (string.contains (& msg) "malformed define :c-export")]
+      [(Ok _) false])
+    (match (parser.parse-ast-source
+      "(define (f) (:c-export \"a\") (:c-export \"b\") : i64 0)")
+      [(Err msg) (string.contains (& msg) "duplicate define :c-export")]
+      [(Ok _) false])
+    (match (parser.parse-ast-source
+      "(define (f) (:c-export \"a\") (:export-symbol \"b\") : i64 0)")
+      [(Err msg)
+        (string.contains
+          (& msg)
+          "define :c-export cannot be combined with :export-symbol")]
+      [(Ok _) false])
+    (match (parser.parse-ast-source
+      "(define (f [x : i64]) (:c-export \"a\") (:spmd-callable (specialization (result uniform) (args uniform) (index-param none) (lanes 4))) : i64 x)")
+      [(Err msg)
+        (string.contains
+          (& msg)
+          "define :spmd-callable cannot be combined with :c-export")]
+      [(Ok _) false])
+    (match (parser.parse-ast-source
+      "(define (f [comptime T : type] [x : T]) (:c-export \"a\") : T x)")
+      [(Err msg)
+        (string.contains
+          (& msg)
+          "define :c-export cannot be used on functions with comptime parameters")]
+      [(Ok _) false])
+    (match (parser.parse-ast-source "(extern (ext-fn) : i64 (:c-export \"a\"))")
+      [(Err msg) (string.contains (& msg) "unknown extern metadata :c-export")]
+      [(Ok _) false])))
+
 (define (compiler-parse-spmd-callable-metadata-ok?) : bool
   (and
     (match (parser.parse-ast-source
@@ -5230,6 +5294,7 @@
         (compiler-parse-borrow-ok?)
         (compiler-parse-resource-with-shape-ok?)
         (compiler-parse-spmd-callable-metadata-ok?)
+        (compiler-parse-c-export-metadata-ok?)
         (compiler-parse-quote-syntax-shape-ok?))
         (if (and
           (compiler-parse-error-tests-ok?)

@@ -23,19 +23,19 @@
   (value i64))
 
 (define (add [a : i32] [b : i32])
-  (:export-symbol "fh_add") : i32
+  (:c-export "fh_add") : i32
   (+ a b))
 
 (define (widen [a : i8] [b : u16] [c : u32] [d : i64])
-  (:export-symbol "fh_widen") : i64
+  (:c-export "fh_widen") : i64
   (+ (cast a : i64) (cast b : i64) (cast c : i64) d))
 
 (define (mix [a : f32] [b : f64] [c : u8])
-  (:export-symbol "fh_mix") : f64
+  (:c-export "fh_mix") : f64
   (+ (cast a : f64) b (cast c : f64)))
 
 (define (vec-dot [a : (Ptr Vec3)] [b : (Ptr Vec3)])
-  (:export-symbol "fh_vec_dot") : i64
+  (:c-export "fh_vec_dot") : i64
   (unsafe
     (+
       (* (cast (deref a).x : i64) (cast (deref b).x : i64))
@@ -43,7 +43,7 @@
       (* (cast (deref a).z : i64) (cast (deref b).z : i64)))))
 
 (define (rec-fill [r : (MutPtr sample-rec)] [seed : i32])
-  (:export-symbol "fh_rec_fill") : unit
+  (:c-export "fh_rec_fill") : unit
   (unsafe
     (begin
       (set! (deref r).pos (Vec3 seed (+ seed 1) (+ seed 2)))
@@ -53,18 +53,18 @@
       (set! (deref r).next r))))
 
 (define (is-positive [x : i64])
-  (:export-symbol "fh_is_positive") : bool
+  (:c-export "fh_is_positive") : bool
   (> x 0))
 
 (define (counter-bump [c : (MutPtr Counter)])
-  (:export-symbol "fh_counter_bump") : i64
+  (:c-export "fh_counter_bump") : i64
   (unsafe
     (begin
       (set! (deref c).value (+ (deref c).value 1))
       (deref c).value)))
 
 (define (answer)
-  (:export-symbol "fh_answer") : i64
+  (:c-export "fh_answer") : i64
   42)
 
 ;; Seven integer and three float arguments: the seventh integer goes on the
@@ -80,7 +80,7 @@
   [h : i16]
   [i : i64]
   [j : u32])
-  (:export-symbol "fh_spill") : f64
+  (:c-export "fh_spill") : f64
   (+
     (cast a : f64)
     (* b 2.0)

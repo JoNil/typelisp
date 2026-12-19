@@ -3957,6 +3957,43 @@ Example:
 (extern (native-add [a : i64] [b : i64]) : i64 (:link-search "native/lib") (:link-lib "native_math"))
 ```
 
+#### Explicit C function exports (`:c-export`)
+
+An ordinary top-level function `define` may carry `(:c-export "public_name")`
+metadata before its return type to export a stable platform C ABI entry point
+and record it in the canonical C ABI table consumed by `typelisp header` and
+downstream C artifacts:
+
+```lisp test=check name=c-export-declaration
+(define (c-add [a : i32] [b : i32])
+  (:c-export "my_c_add") : i32
+  (+ a b))
+```
+
+- `(:c-export "public_name")` requires a non-empty string literal that is a
+  valid portable C/C++ identifier (no leading `_`, no `__`, no C11/C23/C++
+  keywords, and no standard header reserved names such as `uint8_t`, `size_t`,
+  `NULL`, or `main`). Public names must be unique across declarations and must
+  not collide with exported C type names or raw `:export-symbol` declarations.
+- `:c-export` is distinct from raw `(:export-symbol "...")`: raw
+  `:export-symbol` remains an internal/fixed linker-name mechanism and never
+  enters the canonical C ABI table or generated C headers.
+- `:c-export` may combine with `(:cold)`, and cannot be combined with
+  `:export-symbol`, `:spmd-callable`, comptime parameters, `main`, value
+  definitions, or `extern` declarations.
+- Every `(:c-export ...)` declaration is validated during typecheck (`check`,
+  `compile`, `build`, `test`, and `header`). Admitted types are fixed-width
+  signed/unsigned integers (`i8..i64`, `u8..u64`), `f32`, `f64`, `bool`, `unit`
+  (as a return type or `void` pointee), raw pointers (`Ptr`/`MutPtr`),
+  `(:repr c)` structs with natural C layout (no explicit `(:align N)`, no
+  zero-length arrays, no `(:cleanup ...)`), and `(:opaque)` types behind
+  pointers only. `String`, slices, dynamic arrays, non-`(:repr c)` structs,
+  enums, closures/`CFunc`, references (`&`/`&mut`), `char`, `never`, tuples,
+  and generic/polymorphic types are rejected at the declaration span.
+- `typelisp header <file.tl>` automatically emits all `(:c-export ...)`
+  declarations in deterministic canonical order (and fails if the entry file
+  declares none).
+
 ### 4.3.1 `(unsafe declaration)` - unsafe functions and externs
 
 An unsafe declaration is written by wrapping exactly one function `define` or

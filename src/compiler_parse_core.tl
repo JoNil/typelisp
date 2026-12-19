@@ -9617,6 +9617,28 @@
           (MalformedForm)
           "parse: malformed define :export-symbol metadata"))]))
 
+(define (parse-ast-define-fn-c-export-tail
+  [dispatch : sym_i64_env.SymI64Env]
+  [tail : (& program (Slice reader.SpannedSexpr))]) : ResultAstFnExport
+  (match tail
+    [(slice (Str value-id _))
+      (if (>
+        (string.string-length
+          (ci.intern-compat-state-id-str
+            (& (compiler-parse-dispatch-intern-state dispatch))
+            value-id))
+        0)
+        (Ok (ast.ast-fn-c-export-id value-id))
+        (Err
+          (parse-kind-message
+            (MalformedForm)
+            "parse: define :c-export must not be empty")))]
+    [_
+      (Err
+        (parse-kind-message
+          (MalformedForm)
+          "parse: malformed define :c-export metadata"))]))
+
 (define (parse-ast-metadata-form?
   [dispatch : sym_i64_env.SymI64Env]
   [item : reader.SpannedSexpr]) : bool
@@ -9630,6 +9652,7 @@
   [ret : ast.AstType]
   [body : i64]
   [export : ast.AstFnExport]
+  [c-export : ast.AstFnExport]
   [spmd-callable : ast.AstSpmdCallable]
   [cold? : bool]) : ResultAstDecl
   (let
@@ -9637,22 +9660,41 @@
       (match export
         [(Export _) true]
         [_ false])]
+    [c-export?
+      (match c-export
+        [(CExport _) true]
+        [_ false])]
     [callable?
       (match spmd-callable
         [(Callable _) true]
         [_ false])]
     [comptime? (ast-param-list-has-comptime? (& params))]
     (cond
+      [(and c-export? export?)
+        (Err
+          (parse-kind-message
+            (MalformedForm)
+            "parse: define :c-export cannot be combined with :export-symbol"))]
       [(and export? callable?)
         (Err
           (parse-kind-message
             (MalformedForm)
             "parse: define :spmd-callable cannot be combined with :export-symbol"))]
+      [(and c-export? callable?)
+        (Err
+          (parse-kind-message
+            (MalformedForm)
+            "parse: define :spmd-callable cannot be combined with :c-export"))]
       [(and comptime? export?)
         (Err
           (parse-kind-message
             (MalformedForm)
             "parse: define :export-symbol cannot be used on functions with comptime parameters"))]
+      [(and comptime? c-export?)
+        (Err
+          (parse-kind-message
+            (MalformedForm)
+            "parse: define :c-export cannot be used on functions with comptime parameters"))]
       [(and comptime? callable?)
         (Err
           (parse-kind-message
@@ -9669,7 +9711,12 @@
             params
             ret
             body
-            (& (ast.ast-fn-metadata-full export spmd-callable))))])))
+            (&
+              (ast.ast-fn-metadata-full
+                (if c-export?
+                  c-export
+                  export)
+                spmd-callable))))])))
 
 (define (parse-ast-define-fn-rest
   [dispatch : sym_i64_env.SymI64Env]
@@ -9678,6 +9725,8 @@
   [params : ast.AstParamList]
   [export : ast.AstFnExport]
   [seen-export : bool]
+  [c-export : ast.AstFnExport]
+  [seen-c-export : bool]
   [spmd-callable : ast.AstSpmdCallable]
   [seen-spmd-callable : bool]
   [cold? : bool]
@@ -9705,6 +9754,7 @@
                   parsed-ret
                   parsed-body
                   export
+                  c-export
                   spmd-callable
                   cold?))]
             [_
@@ -9735,6 +9785,35 @@
                           params
                           parsed-export
                           true
+                          c-export
+                          seen-c-export
+                          spmd-callable
+                          seen-spmd-callable
+                          cold?
+                          tail)))]
+                  [(=
+                      (ci.intern-syntax-id-value key)
+                      (cbi.compiler-builtin-ctfe ":c-export"))
+                    (if seen-c-export
+                      (Err
+                        (parse-kind-message
+                          (DuplicateMetadata)
+                          "parse: duplicate define :c-export metadata"))
+                      (let
+                        [parsed-c-export
+                          (try
+                            (parse-ast-define-fn-c-export-tail
+                              dispatch
+                              after-key))]
+                        (parse-ast-define-fn-rest
+                          dispatch
+                          pools
+                          name
+                          params
+                          export
+                          seen-export
+                          parsed-c-export
+                          true
                           spmd-callable
                           seen-spmd-callable
                           cold?
@@ -9761,6 +9840,8 @@
                           params
                           export
                           seen-export
+                          c-export
+                          seen-c-export
                           parsed-callable
                           true
                           cold?
@@ -9787,6 +9868,8 @@
                           params
                           export
                           seen-export
+                          c-export
+                          seen-c-export
                           spmd-callable
                           seen-spmd-callable
                           true
@@ -9822,6 +9905,7 @@
                 (Unit)
                 parsed-body
                 export
+                c-export
                 spmd-callable
                 cold?)))))]
     [_
@@ -9844,6 +9928,8 @@
       pools
       name
       parsed-params
+      No
+      false
       No
       false
       (No)

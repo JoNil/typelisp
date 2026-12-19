@@ -3,6 +3,7 @@
 (import stdlib.io)
 (import stdlib.test)
 (import stdlib.string)
+(import stdlib.str_cat_runtime as str_cat)
 (import stdlib.vector)
 (import compiler_abi)
 (import compiler_diagnostic as cdiag)
@@ -96,7 +97,14 @@
   [path : String]
   [ret : abi.FfiAbiType]
   [params : test_type_vec.Vec]) : abi.FfiAbiExport
-  (abi.FfiAbiExport name link ret params path (abi.FfiAbiSpan line 1 line 9)))
+  (abi.FfiAbiExport
+    (abi.FfiAbiExportKind.Function)
+    name
+    link
+    ret
+    params
+    path
+    (abi.FfiAbiSpan line 1 line 9)))
 
 (define (ffi-abi-test-order-table) : abi.FfiAbiTable
   (let
@@ -170,12 +178,12 @@ end
 struct A 8 8
 field n 0 0 u64
 end
-export zz zz
+export function zz zz
 at 3 1 3 9 order.tl
 ret void
 param mutptr opaque Zeta
 end
-export aa aa
+export function aa aa
 at 1 1 1 9 order.tl
 ret ptr ptr void
 end
@@ -194,11 +202,11 @@ struct Z 16 8
 field a 0 0 struct A
 field p 8 0 ptr struct Z
 end
-export aa aa
+export function aa aa
 at 1 1 1 9 order.tl
 ret ptr ptr void
 end
-export zz zz
+export function zz zz
 at 3 1 3 9 order.tl
 ret void
 param mutptr opaque Zeta
@@ -292,3 +300,65 @@ end
           (& (cdiag.compiler-diagnostic-list-get diagnostics 1)))
         "C export: public name `Db` collides with an exported C type name"
         "type collision")]))
+
+(define (ffi-abi-test-decode-rejects [text : String] [expected : String]) : unit
+  (match (abi.ffi-abi-table-deserialize (& text))
+    [(Ok _)
+      (io.panic (str_cat.str-cat "decoded malformed ABI table: " expected))]
+    [(Err msg)
+      (test.assert-true
+        (string.contains (& msg) (& expected))
+        (str_cat.str-cat msg " != " expected))]))
+
+(test
+  ffi-abi-deserialize-round-trips-canonical-table
+  (match (abi.ffi-abi-table-deserialize (& (ffi-abi-test-canonical-text)))
+    [(Err msg) (io.panic msg)]
+    [(Ok decoded)
+      (ffi-abi-test-eq
+        (abi.ffi-abi-table-serialize (& decoded))
+        (ffi-abi-test-canonical-text)
+        "round-trip canonical table")]))
+
+(test
+  ffi-abi-deserialize-fails-closed
+  (ffi-abi-test-decode-rejects "" "malformed or empty table")
+  (ffi-abi-test-decode-rejects
+    "typelisp-ffi-abi 2\ntarget linux-x86_64\nmodule m\n"
+    "unknown or missing schema")
+  (ffi-abi-test-decode-rejects
+    "typelisp-ffi-abi 01\ntarget linux-x86_64\nmodule m\n"
+    "unknown or missing schema")
+  (ffi-abi-test-decode-rejects
+    "typelisp-ffi-abi 1\ntarget macos-arm64\nmodule m\n"
+    "unknown or missing target")
+  (ffi-abi-test-decode-rejects
+    "typelisp-ffi-abi 1\ntarget linux-x86_64\nmodule m\nextension foo\n"
+    "unknown or trailing record")
+  (ffi-abi-test-decode-rejects
+    "typelisp-ffi-abi 1\ntarget linux-x86_64\nmodule m\nexport data g g\nat 1 1 1 9 m.tl\nret i64\nend\n"
+    "unknown export kind")
+  (ffi-abi-test-decode-rejects
+    "typelisp-ffi-abi 1\ntarget linux-x86_64\nmodule m\nexport function f wrong_link\nat 1 1 1 9 m.tl\nret i64\nend\n"
+    "invalid internal link identity")
+  (ffi-abi-test-decode-rejects
+    "typelisp-ffi-abi 1\ntarget linux-x86_64\nmodule m\nexport function f f\nat 1 1 1 9 m.tl\nret string\nend\n"
+    "unknown type")
+  (ffi-abi-test-decode-rejects
+    "typelisp-ffi-abi 1\ntarget linux-x86_64\nmodule m\nexport function f f\nat 1 1 1 9 m.tl\nret i64\nparam void\nend\n"
+    "void is not allowed")
+  (ffi-abi-test-decode-rejects
+    "typelisp-ffi-abi 1\ntarget linux-x86_64\nmodule m\nopaque H\nexport function f f\nat 1 1 1 9 m.tl\nret opaque H\nend\n"
+    "opaque type must be behind a pointer")
+  (ffi-abi-test-decode-rejects
+    "typelisp-ffi-abi 1\ntarget linux-x86_64\nmodule m\nexport function f f\nat 1 1 1 9 m.tl\nret i64\nextra 1\nend\n"
+    "unknown export record field")
+  (ffi-abi-test-decode-rejects
+    "typelisp-ffi-abi 1\ntarget linux-x86_64\nmodule m\nexport function f f\nat 1 1 1 9 m.tl\nret i64\n"
+    "truncated export record")
+  (ffi-abi-test-decode-rejects
+    (ffi-abi-test-table-text)
+    "out of order or duplicated")
+  (ffi-abi-test-decode-rejects
+    "typelisp-ffi-abi 1\ntarget linux-x86_64\nmodule m\nexport function f f\nat 1 1 1 9 m.tl\nret ptr opaque Missing\nend\n"
+    "undeclared type"))

@@ -11,6 +11,7 @@
 (import (vector.vector String) as svec)
 (import compiler_typecheck_core as tc_core)
 (import compiler_typecheck_api as tc_api)
+(import compiler_ffi_abi as ffi_abi)
 (import compiler_symbols as csym)
 (import compiler_specialize as spec)
 (import compiler_parse_core as parser)
@@ -13894,7 +13895,7 @@
       (let
         [logical-name-id : i64 (lower-module-name-key-id-by-id module-id name)]
         (match (ast.ast-fn-metadata-export metadata)
-          [(Export symbol)
+          [(or (Export symbol) (CExport symbol))
             (unless
               (lower-runtime-prelude-selective-export-id?
                 module-id
@@ -47565,7 +47566,7 @@
     [(ast.AstDecl.Unsafe inner) (lower-decl-has-export? module-id inner)]
     [(ast.AstDecl.DefFn _ _ _ _ _ metadata)
       (match (ast.ast-fn-metadata-export metadata)
-        [(ast.AstFnExport.Export _)
+        [(or (ast.AstFnExport.Export _) (ast.AstFnExport.CExport _))
           (!= module-id cbi.compiler-builtin-id-runtime-module)]
         [(ast.AstFnExport.No) false])]
     [(ast.AstDecl.ModuleBody next-module inner)
@@ -77956,7 +77957,7 @@
                                         (match (ast.ast-fn-metadata-export
                                           (& metadata))
                                           [(No) unit]
-                                          [(Export symbol)
+                                          [(or (Export symbol) (CExport symbol))
                                             (let
                                               [export-sym-id : i64
                                                 (ci.intern-id-value symbol)]
@@ -79569,19 +79570,20 @@
         (tc_core.tc-checked-let-binding-facts-begin! let-facts false)
         (tc_core.tc-checked-expr-type-fact-recording-begin!))]
     [checked-program : tc_core.ResultCompilerTypecheckChecked
-      (tc_core.tc-typecheck-specialized-program-with-selected-lowering
-        driver.load-state
-        driver.prefix-cache
-        driver.job-state
-        (& program)
-        paths
-        stdlib-roots
-        cache-scope
-        driver.pools
-        driver.source-names
-        (&mut (__tl-box-place intern-box))
-        true
-        false)]
+      (ffi_abi.ffi-abi-validate-checked-result
+        (tc_core.tc-typecheck-specialized-program-with-selected-lowering
+          driver.load-state
+          driver.prefix-cache
+          driver.job-state
+          (& program)
+          paths
+          stdlib-roots
+          cache-scope
+          driver.pools
+          driver.source-names
+          (&mut (__tl-box-place intern-box))
+          true
+          false))]
     [_end-expr-type-facts : unit
       (tc_core.tc-checked-expr-type-fact-recording-end!)]
     [result : ResultCompilerLower
