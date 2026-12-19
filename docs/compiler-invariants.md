@@ -2879,7 +2879,9 @@ Level 0 skips IR optimization. Level 1 uses the cheap stack-only pipeline.
 Levels 2 and s use full register allocation and the full scalar optimization
 pipeline, including SSA, GVN, SCCP, LICM, DCE, memory forwarding and
 dominance-based bounds-check elimination. Level s skips loop versioning,
-unrolling, rotation, unswitching and jump threading. It inlines eligible
+unrolling, rotation, unswitching and late jump threading. Before CFG cleanup,
+it threads known branch outcomes in non-cold functions by redirecting edges
+and repairing phi inputs without cloning instructions. It inlines eligible
 single-site callees and tiny single-block callees whose estimated body cost is
 below the call overhead. Small arena allocations use shared runtime helpers.
 Optimization levels preserve program semantics.
