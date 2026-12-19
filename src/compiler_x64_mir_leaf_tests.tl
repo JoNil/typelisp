@@ -7532,6 +7532,7 @@ ok:
             (match (pe_link.link
               (& obj)
               (& (process.args-empty))
+              (& (process.args-empty))
               (& (manifest.default))
               0
               false
