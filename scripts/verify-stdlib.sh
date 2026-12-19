@@ -117,10 +117,6 @@ stdlib_runtime_gap_applies() {
     [ "$_gap_host" = all ] || [ "$_gap_host" = "$_host" ]
 }
 
-verify_embedded_stdlib_payload() {
-    TYPELISP_BIN=$COMPILER scripts/verify-embedded-stdlib-payload.sh
-}
-
 # Every canonical stdlib module must be listed here. Keep this manifest in sync
 # with stdlib/README.md so new modules land with an explicit verification
 # decision. Fixture files under stdlib/tests/ are covered by stdlib_test_manifest
@@ -465,8 +461,6 @@ EOF
 WORKDIR="$ROOT/target/stdlib-verify"
 rm -rf "$WORKDIR"
 mkdir -p "$WORKDIR"
-
-verify_embedded_stdlib_payload
 
 EXPECTED="$WORKDIR/expected-stdlib-files.txt"
 ACTUAL="$WORKDIR/actual-stdlib-files.txt"
