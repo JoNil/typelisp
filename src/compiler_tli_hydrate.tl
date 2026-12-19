@@ -1439,10 +1439,15 @@
         [row (& (array-ref items index))]
         (set!
           (array-ref slots index)
-          (match row.kind
-            [0 (ast.AstExternLinkInput.Lib (string.copy (& row.name)))]
-            [1 (ast.AstExternLinkInput.Search (string.copy (& row.name)))]
-            [_ (ast.AstExternLinkInput.Arg (string.copy (& row.name)))]))))
+          (ast.AstExternLinkInput
+            (ast.ast-extern-link-kind row.kind)
+            (string.copy (& row.name))
+            (ast.ast-source-span
+              row.start-line
+              row.start-col
+              row.end-line
+              row.end-col)
+            row.decl-order))))
     (ast.AstExternLinkInputList slots count)))
 
 (define (tli-hydrate-const-expr

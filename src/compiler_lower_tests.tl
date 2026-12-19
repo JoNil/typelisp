@@ -7879,25 +7879,26 @@
 (define (compiler-lower-extern-link-inputs-ok?
   [inputs : (& ast.AstExternLinkInputList)]) : bool
   (and
-    (= (ast.ast-extern-link-input-list-len inputs) 3)
-    (match (ast.ast-extern-link-input-list-get
-      inputs
-      0
-      (ast.ast-extern-link-input-fallback))
-      [(Lib lib) (string.eq lib "ffi")]
-      [_ false])
-    (match (ast.ast-extern-link-input-list-get
-      inputs
-      1
-      (ast.ast-extern-link-input-fallback))
-      [(Search dir) (string.eq dir "native")]
-      [_ false])
-    (match (ast.ast-extern-link-input-list-get
-      inputs
-      2
-      (ast.ast-extern-link-input-fallback))
-      [(Arg arg-value) (string.eq arg-value "-Wl,--as-needed")]
-      [_ false])))
+    (= inputs.len 3)
+    (ast.ast-extern-link-input-eq?
+      (& (array-ref inputs.slots 0))
+      (& (ast.AstExternLinkInput Lib "ffi" (ast.ast-source-span 1 67 1 83) 0)))
+    (ast.ast-extern-link-input-eq?
+      (& (array-ref inputs.slots 1))
+      (&
+        (ast.AstExternLinkInput
+          Search
+          "native"
+          (ast.ast-source-span 1 85 1 107)
+          0)))
+    (ast.ast-extern-link-input-eq?
+      (& (array-ref inputs.slots 2))
+      (&
+        (ast.AstExternLinkInput
+          Arg
+          "-Wl,--as-needed"
+          (ast.ast-source-span 1 109 1 137)
+          0)))))
 
 (define (compiler-lower-extern-link-metadata-ok?) : bool
   (match (lower.lower-compiler-source
@@ -20805,7 +20806,7 @@
           "c_foreign_linked"
           1
           true
-          (__tl_make-array (tli.TliExternLinkInput 0 "m"))
+          (__tl_make-array (tli.TliExternLinkInput 0 "m" 1 4 2 4 17))
           (__tl_make-array (tli.TliParam "x" (tli.TliType.I64) false))
           (tli.TliType.I64)
           0))]
@@ -20883,7 +20884,7 @@
         "hyd_lib.tl"
         (make-array u8 32)
         cfg-digest
-        1
+        9
         (__tl_make-array tli.TliImport 0)
         (__tl_make-array "__tl_mod_init_hyd_lib")
         (__tl_make-array
@@ -21004,7 +21005,17 @@
       [(ir.CompilerIrExtern.Extern _ _ _ _ _ link-id inputs _ _ _ _ _)
         (when
           (string.eq (ci.intern-str link-id) wanted)
-          (return (> (cast inputs.len : i64) 0)))]))
+          (return
+            (and
+              (= inputs.len 1)
+              (ast.ast-extern-link-input-eq?
+                (& (array-ref inputs.slots 0))
+                (&
+                  (ast.AstExternLinkInput
+                    Lib
+                    "m"
+                    (ast.ast-source-span 4 2 4 17)
+                    1))))))]))
   false)
 
 (define (lower-test-hydrated-compile-and-check

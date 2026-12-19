@@ -1945,6 +1945,44 @@
       (& root)
       "unit"
       (& records))
+    ;; A corrupt hydrated range or a name absent from the inventory must
+    ;; never be used to index the diagnostic or select a different file.
+    (for [i (iterator.range 0 4)]
+      (let
+        [line : i64
+          (if (= i 1)
+            99
+            1)]
+        [diag
+          (compiler_diagnostic.compiler-diagnostic-from-ast-span
+            (if (= i 0)
+              (string.copy (& importer))
+              (string.copy (& path)))
+            (ast.ast-source-span
+              line
+              1
+              line
+              (if (= i 2)
+                999
+                3))
+            "fixture")]
+        (match (build.build-package-index-extern-error
+          (& (array-ref paths.fetched-sources.indexes.slots 0))
+          (& diag))
+          [(PackageFailure failure)
+            (unless
+              (and
+                (< i 3)
+                (string.eq
+                  (compiler_diagnostic.compiler-diagnostic-path
+                    (& (deref failure)))
+                  (& root)))
+              (io.panic "untrusted diagnostic path"))]
+          [(FetchedExternFailure _ _)
+            (unless
+              (= i 3)
+              (io.panic "accepted invalid fetched source location"))]
+          [_ (io.panic "unexpected fetched source diagnostic")])))
     (match (load.compiler-command-session-finish
       (load.compiler-command-session-enter (& paths))
       (build-package-source-snapshot-check

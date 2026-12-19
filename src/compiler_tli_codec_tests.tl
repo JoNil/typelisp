@@ -140,9 +140,15 @@
       (set!
         (array-ref params i)
         (tli.TliParam "param" (tli.TliType.I64) (= i 1))))
-    (set! (array-ref inputs 0) (tli.TliExternLinkInput 2 "-lfixture"))
-    (set! (array-ref inputs 1) (tli.TliExternLinkInput 0 "fixture"))
-    (set! (array-ref inputs 2) (tli.TliExternLinkInput 1 "/fixture"))
+    (set!
+      (array-ref inputs 0)
+      (tli.TliExternLinkInput 2 "-lfixture" (+ abi 1) 3 2 3 14))
+    (set!
+      (array-ref inputs 1)
+      (tli.TliExternLinkInput 0 "fixture" (+ abi 1) 3 15 3 22))
+    (set!
+      (array-ref inputs 2)
+      (tli.TliExternLinkInput 1 "/fixture" (+ abi 1) 3 23 3 40))
     (set! (array-ref extra 0) 64)
     (set! (array-ref extra 1) 65)
     (tli.TliFnDecl
@@ -710,6 +716,8 @@
     (le.set-u32! (&mut bytes) 0 tli.tli-magic)
     (le.set-u32! (&mut bytes) 4 1)
     (tli-test-invalid-bundle! (& bytes) (tli.TliDecodeError.SchemaVersion))
+    (le.set-u32! (&mut bytes) 4 14)
+    (tli-test-invalid-bundle! (& bytes) (tli.TliDecodeError.SchemaVersion))
     (le.set-u32! (&mut bytes) 4 tli.tli-schema-version)
     (le.set-u32! (&mut bytes) 8 8)
     (tli-test-invalid-bundle! (& bytes) (tli.TliDecodeError.Flags))
@@ -979,7 +987,7 @@
     (tli-test-invalid-bundle! (& bytes) (tli.TliDecodeError.UnknownTag))))
 
 (test
-  tli-v14-wire-tags-and-digests
+  tli-v15-wire-tags-and-digests
   (let
     [wire : (__tl_dyn-array u8) (tli-test-encode-plain (tli.TliType.I64))]
     [bundle : tli.TliBundle (tli-test-bundle false)]
@@ -989,7 +997,7 @@
         (codec.tli-collect-pool (& bundle))
         (__tl_make-array codec.TliCompactBodyMeta 0))]
     (test.assert-i64-eq (array-length wire) 427 "runtime-only exemplar length")
-    (test.assert-i64-eq (le.read-u32 (& wire) 4) 14 "wire schema")
+    (test.assert-i64-eq (le.read-u32 (& wire) 4) 15 "wire schema")
     (test.assert-i64-eq
       (tli-test-record (& wire))
       284
@@ -1002,7 +1010,7 @@
           [entry (& (array-ref directory.entries 0))]
           (test.assert-owned-string-eq
             (sha256.to-hex (& (sha256.Sha256Digest directory.content-sha256)))
-            "3ba149d2165aa26d3e91fbd2ebadedf628e0bec5101a2cdf7acde25d001423b6"
+            "ea2e069044354593706027dca7c262c8785b04d24245f5ed52698fe4875d5f2b"
             "independently computed content digest")
           (let
             [index : (Array u8 32) (make-array u8 32)]
@@ -1012,7 +1020,7 @@
                 (array-ref wire (+ tli.tli-index-digest-offset byte))))
             (test.assert-owned-string-eq
               (sha256.to-hex (& (sha256.Sha256Digest index)))
-              "62825488af6b679ce634e1075900473f6ebdc5a17120439954e4d50f538b5755"
+              "0801621b70a9c9040e74f96644fedc36b45bb5b21ace3d1c1b8762b5e0e2ffd7"
               "independently computed index digest"))
           (test.assert-owned-string-eq
             (sha256.to-hex (& (sha256.Sha256Digest entry.module-sha256)))
@@ -1077,6 +1085,34 @@
     (tli-test-refresh-module! (&mut bytes) 0)
     (tli-test-invalid-bundle! (& bytes) (tli.TliDecodeError.UnknownTag))
     (set! (array-ref bytes (+ first-fn 13)) (cast 1 : u8))
+    ;; is_extern, flags, count, declaration order, then 21-byte forms.
+    (let
+      [order : i64 (+ first-fn 31)]
+      [tag : i64 (+ order 4)]
+      [line : i64 (+ tag 5)]
+      [bad-orders : (Array i64 3) (array 0 2 5)]
+      [bad-lines : (Array i64 3) (array 0 4 2147483648)]
+      (for [bad (& bad-orders)]
+        (le.set-u32! (&mut bytes) order (deref bad))
+        (tli-test-refresh-module! (&mut bytes) 0)
+        (tli-test-invalid-bundle! (& bytes) (tli.TliDecodeError.UnknownTag)))
+      (le.set-u32! (&mut bytes) order 1)
+      (set! (array-ref bytes tag) (cast 3 : u8))
+      (tli-test-refresh-module! (&mut bytes) 0)
+      (tli-test-invalid-bundle! (& bytes) (tli.TliDecodeError.UnknownTag))
+      (set! (array-ref bytes tag) (cast 2 : u8))
+      (for [bad (& bad-lines)]
+        (le.set-u32! (&mut bytes) line (deref bad))
+        (tli-test-refresh-module! (&mut bytes) 0)
+        (tli-test-invalid-bundle! (& bytes) (tli.TliDecodeError.UnknownTag)))
+      (le.set-u32! (&mut bytes) line 3)
+      (le.set-u32! (&mut bytes) (+ first-fn 27) 10000)
+      (tli-test-refresh-module! (&mut bytes) 0)
+      (tli-test-invalid-bundle! (& bytes) (tli.TliDecodeError.Truncated))
+      (le.set-u32! (&mut bytes) (+ first-fn 27) 3)
+      (set! (array-ref bytes (+ first-fn 18)) (cast 0 : u8))
+      (tli-test-refresh-module! (&mut bytes) 0)
+      (tli-test-invalid-bundle! (& bytes) (tli.TliDecodeError.UnknownTag)))
     (set! (array-ref bytes (+ first-fn 18)) (cast 2 : u8))
     (tli-test-refresh-module! (&mut bytes) 0)
     (tli-test-invalid-bundle! (& bytes) (tli.TliDecodeError.UnknownTag))))

@@ -3040,17 +3040,19 @@
         (string.copy span.path))]
     (events.append out "{\"path\":")
     (events.json-quote out (& path))
+    ;; A fetched extern can carry an authenticated primary index even for
+    ;; E0410. The guard below still forbids any fallback read for that code.
+    (when
+      (and (> primary.lines 0) (string.eq (& path) fallback))
+      (diagnostic-json-span-range out span primary)
+      (events.append out "}")
+      (return unit))
     (when
       (compiler-diagnostic-source-read-failure? diag)
       (diagnostic-json-span-range
         out
         span
         (& (compiler-diagnostic-source-unavailable)))
-      (events.append out "}")
-      (return unit))
-    (when
-      (and (> primary.lines 0) (string.eq (& path) fallback))
-      (diagnostic-json-span-range out span primary)
       (events.append out "}")
       (return unit))
     (let

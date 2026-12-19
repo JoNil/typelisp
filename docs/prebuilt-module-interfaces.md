@@ -66,8 +66,8 @@ rows and the 15,000,000-byte limit from
 - **Canonical order.** Modules are sorted by module name; inside a module the
   imports, types, functions, values, macros, dispatches and global-write rows
   are sorted deterministically (byte order for strings, then kind, then
-  symbol). `global_inits` is the one order-significant table: it preserves
-  startup order. A fixed writer is bit-identical on every host; a decoder
+  symbol). `global_inits` preserves startup order. Extern link inputs preserve
+  lexical order and carry the declaration order across the two sorted tables. A fixed writer is bit-identical on every host; a decoder
   verifies order instead of sorting.
 - **Fail-closed decoding.** Magic, `schema_version`, flag bits, section
   offsets/lengths, string-pool references, UTF-8 validity, counts, list
@@ -77,7 +77,7 @@ rows and the 15,000,000-byte limit from
   `Utf8`, `Limit`, `StringIdOutOfRange`, `UnknownTag`, `DigestMismatch`,
   `CfgFingerprintMismatch`, `CompilerBuildMismatch`, `TargetMismatch`,
   `TrailingBytes`). Nothing is left partially decoded into a useable state.
-  `schema_version` is `14` and there is no compatibility reader, so a newer
+  `schema_version` is `15` and there is no compatibility reader, so a newer
   reader rejects an older version instead of guessing.
 - **Lazy, job-scoped decoding.** The Module Directory alone answers
   `inspect`-style summaries. A record decodes on first use into the current
@@ -87,7 +87,7 @@ rows and the 15,000,000-byte limit from
   `scripts/verify-compile-profile.sh` keeps its `<= 1 MiB` post-emission pool
   release and `<= 4 MiB` batch-live drift bounds.
 
-## `.tli` v14 wire format
+## `.tli` v15 wire format
 
 Bytes are packed in this order with no padding and no gaps: header, string
 pool, module directory, module records, compact IR. Offsets and lengths are
@@ -98,7 +98,7 @@ absolute from byte `0`.
 | Bytes | Field | Meaning |
 | --- | --- | --- |
 | `[0..4]` | `magic` | `"TLI\0"` (`0x00494C54`, little-endian) |
-| `[4..8]` | `schema_version: u32` | `14` |
+| `[4..8]` | `schema_version: u32` | `15` |
 | `[8..12]` | `flags: u32` | bit0 `IS_STDLIB_BUNDLE`, bit1 `HAS_COMPACT_IR`, bit2 `HAS_TLCI_COMPANION`; other bits `0` |
 | `[12..16]` | `module_count: u32` | directory entries |
 | `[16..24]` | `total_byte_len: u64` | must equal the file length |
@@ -182,6 +182,29 @@ and declaration nesting is limited to depth 64, with roots at depth zero.
 The producer rejects templates above either bound, and the reader reports
 `Limit` when a payload exceeds one.
 
+For both functions and data, `extern_link_inputs` begins with a `u32 count`.
+Zero ends the field. A nonzero count requires an extern declaration and
+adds one `u32 decl_order` followed by `count` rows of 21 bytes each.
+
+```
+u8 kind  s:name  u32 start_line  u32 start_col  u32 end_line  u32 end_col
+```
+
+The tags are 0 for library, 1 for search path and 2 for raw argument. Each
+row describes the complete parenthesized form, including its closing delimiter.
+Lines and UTF-8 byte columns are one-based positive signed-32-bit values.
+Readers check the end follows the start before narrowing. Repeated inputs
+remain distinct. The declaration orders across both tables must form a
+permutation of 1 through the number of link-bearing declarations in the module.
+The reader checks this and the `HAS_EXTERN_LINKS` bit before projection.
+The enclosing module supplies the source path and digest.
+
+Surface AST schema 25 uses the same count and conditional declaration order,
+with i64 integers, inline length-prefixed strings and four i64 coordinates.
+Order zero denotes a source declaration already in program order. Function
+metadata tag 3 encodes `CExport` and its renderable name. The reader rejects
+older schemas before decoding any declaration.
+
 a) `imports`: `import = s:module u8:kind s:alias s:item sha256:import_tli_sha256`, where
    `kind` is the `AstImportKind` tag (0 `Module`, 1 `ModuleAll`,
    2 `ModuleItem`, 3 `Macro`, 4 `MacroDecls`). The digest pins the dependency
@@ -221,7 +244,7 @@ d) `functions` (`TliFnDecl`): `s:name`, `s:module`, `s:link_symbol`, `u8 abi`
    (0 `No`, 1 `Export`, 2 `SpmdCallable`, 3 `Export` behind a C entry that
    converts `bool` or `(:repr c)` struct values, so an importer calls
    `link_symbol`), `s:export_symbol`, `u8 is_extern`,
-   `u64 extern_flags`, `list<(u8 kind, s:name)> extern_link_inputs`,
+   `u64 extern_flags`, `extern_link_inputs`,
    `list<(s:name, t:type, u8 is_mut)> params`, `t:return_type`, then
    `TliFnSummary`: `u32 effect_flags` (bit0 `UNSAFE`, bit1 `COMPTIME`,
    bit2 `PURE` for a checked comptime declaration or a runtime function that
@@ -353,11 +376,10 @@ d) `functions` (`TliFnDecl`): `s:name`, `s:module`, `s:link_symbol`, `u8 abi`
 e) `values` (`TliValueDecl`): `s:name`, `s:module`, `s:link_symbol`,
    `t:value_type`, `u32 flags` (bit0 `COMPTIME`, bit1 `IS_UNSAFE`, bit2
    `HAS_GLOBAL_INIT`, bit3 `HAS_CONST_VALUE`), `u8 is_extern`,
-   `list<(u8 kind, s:name)> extern_link_inputs`, then `u8 const_kind` and payload:
+   `extern_link_inputs`, then `u8 const_kind` and payload:
    0 `None` —, 1 `I64` `u64`, 2 `U64` `u64`, 3 `F64Bits` `u64`, 4 `Bool` `u8`,
    5 `String` `u32 len + utf8`, 6 `Bytes` `u32 len + bytes`. Only extern
-   values may carry link inputs. The link-input tags are 0 `Lib`, 1
-   `Search`, and 2 `Arg`, as for functions.
+   values may carry link inputs.
 f) `macros` (`TliMacroHandle`): `s:name`, `s:module`, `s:macro_identity`,
    `u32 flags` (bit0 `HAS_NATIVE_TLCI`, bit1 `IS_SHELL_TLCI`, bit2
    `COMPTIME_ONLY`, bit3 `EMITS_DECLS`, bit4 `USES_EXPR_TYPE`), `u8 result_kind` (0 expression,

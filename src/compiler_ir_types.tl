@@ -8345,9 +8345,9 @@
         source-name-id
         (string.copy name)
         (compiler-ir-clone-type-ref pools ty)
-        (clone-ast-extern-abi abi)
+        (ast.clone-ast-extern-abi abi)
         symbol-id
-        (clone-ast-extern-link-input-list links)
+        (ast.clone-ast-extern-link-input-list links)
         provided
         (compiler-ir-clone-return-storage pools storage)
         body-available
@@ -8367,34 +8367,6 @@
           pools
           (compiler-ir-extern-seq-borrow externs index))))
     (CompilerIrExternSeq slots externs.len)))
-
-(define (clone-ast-extern-abi [abi : (& ast.AstExternAbi)]) : ast.AstExternAbi
-  (match abi
-    [(ast.AstExternAbi.C) ast.AstExternAbi.C]
-    [(ast.AstExternAbi.CVarargsOpen) ast.AstExternAbi.CVarargsOpen]
-    [(ast.AstExternAbi.CVarargsTyped inner)
-      (ast.AstExternAbi.CVarargsTyped inner)]
-    [(ast.AstExternAbi.TypeLisp) ast.AstExternAbi.TypeLisp]))
-
-(define (clone-ast-extern-link-input [item : (& ast.AstExternLinkInput)]) : ast.AstExternLinkInput
-  (match item
-    [(ast.AstExternLinkInput.Lib name)
-      (ast.AstExternLinkInput.Lib (string.copy name))]
-    [(ast.AstExternLinkInput.Search path)
-      (ast.AstExternLinkInput.Search (string.copy path))]
-    [(ast.AstExternLinkInput.Arg arg)
-      (ast.AstExternLinkInput.Arg (string.copy arg))]))
-
-(define (clone-ast-extern-link-input-list
-  [items : (& ast.AstExternLinkInputList)]) : ast.AstExternLinkInputList
-  (let
-    [slots : (__tl_dyn-array ast.AstExternLinkInput)
-      (__tl_make-array ast.AstExternLinkInput items.len)]
-    (for [index (iterator.range 0 items.len)]
-      (set!
-        (array-ref slots index)
-        (clone-ast-extern-link-input (& (array-ref items.slots index)))))
-    (ast.AstExternLinkInputList slots items.len)))
 
 (define (clone-compiler-ir-un-op [op : (& CompilerIrUnOp)]) : CompilerIrUnOp
   (deref op))
@@ -8916,9 +8888,9 @@
         source-name-id
         (string.copy name)
         ty
-        (clone-ast-extern-abi abi)
+        (ast.clone-ast-extern-abi abi)
         symbol-id
-        (clone-ast-extern-link-input-list links)
+        (ast.clone-ast-extern-link-input-list links)
         provided
         (clone-compiler-ir-return-storage storage)
         body-available

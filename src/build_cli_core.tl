@@ -71,6 +71,7 @@
 (import package_lock_core)
 (import (vector.vector package_lock_core.PackageLockEntry core) as package_lock_entry_vec)
 (import compiler_diagnostic)
+(import token)
 (import compiler_parse_core)
 (import compiler_driver_core)
 (import native_link_manifest_profiles as native_profiles)
@@ -119,6 +120,9 @@
   (Err String))
 
 (defenum BuildPackageFailure
+  (FetchedExternFailure
+    (Box compiler_diagnostic.CompilerDiagnostic)
+    (Box compiler_diagnostic.CompilerDiagnosticSource))
   (FetchedManifestFailure
     String
     (Box compiler_diagnostic.CompilerDiagnostic)
@@ -710,7 +714,7 @@
       (build_run_core.source-tool-dependency-error
         (& alias)
         (build-invalid-manifest-message (deref diag)))]
-    [(PackageFailure diag)
+    [(or (PackageFailure diag) (FetchedExternFailure diag _))
       (compiler_diagnostic.compiler-diagnostic-render-tool-source
         (& (deref diag)))]
     [(OperationalFailure message) message]))
@@ -719,6 +723,11 @@
   (:cold) : unit
   (if (events.machine?)
     (match failure
+      [(FetchedExternFailure diag source)
+        (compiler_diagnostic.compiler-diagnostic-emit-indexed!
+          (& (deref diag))
+          ""
+          (& (deref source)))]
       [(FetchedManifestFailure _ diag source)
         (compiler_diagnostic.compiler-diagnostic-emit-indexed!
           (& (deref diag))
@@ -1914,9 +1923,6 @@
         "build: cannot authenticate fetched manifest "
         (string.copy path)))))
 
-;; Extern link metadata from a fetched dependency's sources follows the same
-;; policy as its manifest `(link ...)`: no raw arguments, plain library names
-;; and search paths confined to the checkout inventory.
 ;; The checkout's package name, read and authenticated once per checkout.
 (define (build-package-fetched-checkout-name
   [index : (& package_cache_core.PackageSourceIndex)]
@@ -1940,59 +1946,138 @@
         (Ok manifest.name)]
       [(Err failure) (Err failure)])))
 
+;; The reader includes the closing delimiter. Diagnostics use an exclusive
+;; end, so widen the byte column before advancing it.
+(define (build-package-fetched-extern-error
+  [path : (& str)]
+  [span : (& ast.AstSourceSpan)]
+  [kind : compiler_diagnostic.CompilerPackageKind]
+  [message : String])
+  (:cold) : BuildPackageFailure
+  (PackageFailure
+    (box
+      (compiler_diagnostic.compiler-diagnostic-package
+        kind
+        (compiler_diagnostic.compiler-diagnostic-from-span
+          (string.copy path)
+          (token.SourceSpan
+            (cast span.start-line : i64)
+            (cast span.start-col : i64)
+            (cast span.end-line : i64)
+            (+ (cast span.end-col : i64) 1))
+          message)))))
+
+;; Only index the selected failure, even when TLI lists many declarations
+;; in reverse order. No link item can supply a path. Authenticate the declaring
+;; file against the checkout and give JSON the same bytes we checked.
+(define (build-package-index-extern-error
+  [index : (& package_cache_core.PackageSourceIndex)]
+  [diag : (& compiler_diagnostic.CompilerDiagnostic)])
+  (:cold) : BuildPackageFailure
+  (let
+    [span (& diag.primary)]
+    (match (if (source_overlay.compiler-source-path-under?
+      (& index.root)
+      (& span.path))
+      (load.compiler-load-fetched-index-member index (& span.path))
+      package_cache_core.PackageSourceMembership.OutsideCheckout)
+      [(Tracked id)
+        (match (load.compiler-load-checked-disk-source
+          (OkIoString id)
+          (& span.path))
+          [(OkIoString text)
+            (let
+              [source
+                (compiler_diagnostic.compiler-diagnostic-source-index text)]
+              [start
+                (compiler_diagnostic.diagnostic-json-byte-offset
+                  (& source)
+                  span.start-line
+                  span.start-col)]
+              [end
+                (compiler_diagnostic.diagnostic-json-byte-offset
+                  (& source)
+                  span.end-line
+                  span.end-col)]
+              (when
+                (and (>= start 0) (> end start))
+                (return
+                  (FetchedExternFailure
+                    (box
+                      (compiler_diagnostic.compiler-diagnostic-with-path
+                        diag
+                        (& (events.redacted-cache-path (& span.path)))))
+                    (box source)))))]
+          [(ErrIoString _) unit])]
+      [_ unit]))
+  (build-package-failure
+    CacheIntegrity
+    (events.redacted-cache-path (& index.root))
+    "build: invalid fetched extern source location"))
+
+;; Fetched source metadata follows the manifest policy. Reuse the same
+;; checkout checks, replacing only the primary location on search errors.
 (define (build-package-fetched-extern-links
-  [root : (& str)]
+  [index : (& package_cache_core.PackageSourceIndex)]
   [name : (& str)]
-  [decl-path : (& str)]
+  [path : (& str)]
   [symbol : String]
   [items : (& ast.AstExternLinkInputList)])
   (:cold) : ResultBuildPackageString
-  (for [i (iterator.range 0 (ast.ast-extern-link-input-list-len items))]
-    (match (ast.ast-extern-link-input-list-get
-      items
-      i
-      (ast.ast-extern-link-input-fallback))
-      [(Arg _)
-        (return
-          (Err
-            (build-package-failure
-              DependencyPolicy
-              (string.copy decl-path)
-              (build-package-fetched-raw-args-message
-                name
-                (str_cat.str-cat-scoped
-                  "extern `"
-                  (string.copy (& symbol))
-                  "` `(:link-arg ...)`")))))]
-      [(Lib library)
-        (unless
-          (build-package-native-library-name? (& library))
+  (for [i (iterator.range 0 items.len)]
+    (let
+      [row (& (array-ref items.slots i))]
+      (match row.kind
+        [(Arg)
           (return
             (Err
-              (build-package-failure
-                CacheIntegrity
-                (string.copy decl-path)
-                (str_cat.str-cat-scoped
-                  "build: fetched package `"
-                  (string.copy name)
-                  "` extern `"
-                  (string.copy (& symbol))
-                  "` `:link-lib` requires a plain native library name, got `"
-                  library
-                  "`")))))]
-      [(Search path)
-        (let
-          [paths : fs.FsStringVector (fs.string-vector-new)]
-          (fs.string-vector-push! (&mut paths) path)
-          (let
-            [_
-              (try
-                (build-package-fetched-search-paths
-                  root
+              (build-package-fetched-extern-error
+                path
+                (& row.span)
+                DependencyPolicy
+                (build-package-fetched-raw-args-message
                   name
-                  ":link-search"
-                  (& paths)))]
-            unit))]))
+                  (str_cat.str-cat-scoped
+                    "extern `"
+                    (string.copy (& symbol))
+                    "` `(:link-arg ...)`")))))]
+        [(Lib)
+          (unless
+            (build-package-native-library-name? (& row.text))
+            (return
+              (Err
+                (build-package-fetched-extern-error
+                  path
+                  (& row.span)
+                  CacheIntegrity
+                  (str_cat.str-cat-scoped
+                    "build: fetched package `"
+                    (string.copy name)
+                    "` extern `"
+                    (string.copy (& symbol))
+                    "` `:link-lib` requires a plain native library name, got `"
+                    (string.copy (& row.text))
+                    "`")))))]
+        [(Search)
+          (let
+            [paths : fs.FsStringVector (fs.string-vector-new)]
+            (fs.string-vector-push! (&mut paths) (string.copy (& row.text)))
+            (match (build-package-fetched-search-paths
+              (& index.root)
+              name
+              ":link-search"
+              (& paths))
+              [(Err (PackageFailure diag))
+                (return
+                  (Err
+                    (build-package-fetched-extern-error
+                      path
+                      (& row.span)
+                      CacheIntegrity
+                      (compiler_diagnostic.compiler-diagnostic-message
+                        (& (deref diag))))))]
+              [(Err failure) (return (Err failure))]
+              [(Ok _) unit]))])))
   (Ok ""))
 
 (define (build-package-validate-fetched-extern-links
@@ -2003,55 +2088,68 @@
   (when (= invocation.fetched-sources.indexes.len 0) (return (Ok "")))
   (let
     [names : cli_svec.Vec (cli_svec.new)]
+    ;; Hydration starts every record with Module. Keep its earliest failure
+    ;; without reordering projected declarations or changing linker inputs.
+    [first : i64 0]
+    [owner : i64 -1]
+    [result : ResultBuildPackageString (Ok "")]
     (for [_ (iterator.range 0 invocation.fetched-sources.indexes.len)]
       (cli_svec.push-ref! (&mut names) ""))
     (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
       (match (ast.ast-decl-unwrapped-ref
         (ast.ast-decl-list-ref-borrowed decls index))
+        [(Module _) (when (> first 0) (break))]
         [(Extern _ _ _ metadata _)
           (match (& (deref metadata))
             [(Metadata _ _ items _ _)
-              (when
-                (> (ast.ast-extern-link-input-list-len items) 0)
+              (when (= items.len 0) (continue))
+              (let
+                [order (array-ref items.slots 0).decl-order]
+                (when (and (> first 0) (>= order first)) (continue))
                 (let
-                  [path : String (ast.ast-decl-path-list-get paths index "")]
-                  [checkout : i64
+                  [path
+                    (source_overlay.compiler-source-canonical-path
+                      (& invocation.cwd)
+                      (& (ast.ast-decl-path-list-get paths index "")))]
+                  [checkout
                     (load.compiler-load-fetched-source-index
                       invocation
-                      (&
-                        (source_overlay.compiler-source-canonical-path
-                          (& invocation.cwd)
-                          (& path))))]
-                  (when
-                    (>= checkout 0)
-                    (let
-                      [root : String
-                        (string.copy
+                      (& path))]
+                  (when (< checkout 0) (continue))
+                  (let
+                    [name : String
+                      (try
+                        (build-package-fetched-checkout-name
                           (&
                             (array-ref
                               invocation.fetched-sources.indexes.slots
-                              checkout).root))]
-                      [name : String
-                        (try
-                          (build-package-fetched-checkout-name
-                            (&
-                              (array-ref
-                                invocation.fetched-sources.indexes.slots
-                                checkout))
-                            (&mut names)
-                            checkout))]
-                      [_
-                        (try
-                          (build-package-fetched-extern-links
-                            (& root)
-                            (& name)
-                            (& path)
-                            (ast.ast-extern-metadata-symbol
-                              (& (deref metadata)))
-                            items))]
-                      unit))))])]
-        [_ unit])))
-  (Ok ""))
+                              checkout))
+                          (&mut names)
+                          checkout))]
+                    (match (build-package-fetched-extern-links
+                      (&
+                        (array-ref
+                          invocation.fetched-sources.indexes.slots
+                          checkout))
+                      (& name)
+                      (& path)
+                      (ast.ast-extern-metadata-symbol (& (deref metadata)))
+                      items)
+                      [(Err failure)
+                        (set! first order)
+                        (set! owner checkout)
+                        (set! result (Err failure))
+                        (when (<= order 1) (break))]
+                      [(Ok _) unit]))))])]
+        [_ unit]))
+    (match result
+      [(Err (PackageFailure diag))
+        (Err
+          (build-package-index-extern-error
+            (& (array-ref invocation.fetched-sources.indexes.slots owner))
+            (& (deref diag))))]
+      [(Err failure) (Err failure)]
+      [(Ok _) (Ok "")])))
 
 (define (build-package-validate-fetched-manifest
   [alias : (& str)]

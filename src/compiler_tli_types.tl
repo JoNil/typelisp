@@ -7,7 +7,7 @@
 (define tli-magic : i64
   0x00494c54)
 (define tli-schema-version : i64
-  14)
+  15)
 (define tli-header-size : i64
   144)
 
@@ -141,7 +141,12 @@
 
 (defstruct TliExternLinkInput
   (kind i64)
-  (name String))
+  (name String)
+  (decl-order i64)
+  (start-line i64)
+  (start-col i64)
+  (end-line i64)
+  (end-col i64))
 
 (defstruct TliParam
   (name String)

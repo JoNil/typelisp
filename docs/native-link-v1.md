@@ -172,6 +172,23 @@ discovery (`msvc.find-tool`) reads the live process environment when the
 Windows tools are first needed. Removing ambient lookup from ordinary builds
 is [#7424](https://github.com/JoNil/typelisp/issues/7424).
 
+## Source extern diagnostics
+
+The parser keeps the complete span of every `(:link-lib ...)`,
+`(:link-search ...)` and `(:link-arg ...)` form on function and data externs.
+The list retains lexical order and duplicates through AST compaction, IR
+copying and [interface projection](prebuilt-module-interfaces.md#per-module-record-tlimodulerecord).
+Fetched-package validation reports the first offending form in declaration
+order within each module, even when the interface projects functions before
+data. Raw arguments still produce E0404 without quoting the argument. Invalid
+library names and unconfined search paths still produce E0410.
+
+The declaration supplies the path. The validator checks the range against
+the tracked checkout bytes and reuses them for JSON byte offsets, with an
+exclusive end just after the closing delimiter. No per-form path is decoded.
+The build driver still groups and deduplicates inputs for execution. Ordered
+manifest production remains part of [#7421](https://github.com/JoNil/typelisp/issues/7421).
+
 ## Semantic and operational ownership
 
 `NativeLinkManifest` binds a target, ABI, output kind, logical artifact,

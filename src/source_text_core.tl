@@ -39,6 +39,22 @@
 (define (source-text-line-break-end? [text : (& text str)] [i : i64] [n : i64]) : bool
   (and (< i n) (= (string.string-ref text i) '\n')))
 
+;; Check portable, nonempty source ranges before narrowing to i32 AST fields.
+;; File bounds are checked separately where source bytes are available.
+(define (source-text-span-valid?
+  [line : i64]
+  [col : i64]
+  [end-line : i64]
+  [end-col : i64]) : bool
+  (and
+    (> line 0)
+    (> col 0)
+    (> end-col 0)
+    (<= end-line 2147483647)
+    (<= col 2147483647)
+    (<= end-col 2147483647)
+    (or (> end-line line) (and (= end-line line) (> end-col col)))))
+
 ;; Offset just past the `\n` that ends the `;` line comment containing `i`, or
 ;; `n`. A comment runs to the next `\n` (SPEC 2.2); a lone `\r` is not a line
 ;; break, and the lexer rejects one inside a comment.

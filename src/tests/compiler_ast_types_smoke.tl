@@ -1443,12 +1443,11 @@
             (ast.ast-extern-metadata-flags-explicit-abi? flags)
             (not (ast.ast-extern-metadata-flags-symbol-matches-source? flags))
             (string.eq (ci.intern-id-str symbol) "native_symbol")
-            (match (ast.ast-extern-link-input-list-get
-              (& links)
-              0
-              (ast.ast-extern-link-input-fallback))
-              [(Lib name) (string.eq name "m")]
-              [_ false]))]
+            (= links.len 1)
+            (ast.ast-extern-link-input-eq?
+              (& (array-ref links.slots 0))
+              (&
+                (ast.AstExternLinkInput Lib "m" (ast.ast-source-span 2 5 3 8) 2))))]
         [_ false])]
     [_ false]))
 
@@ -1521,7 +1520,7 @@
           (ast.ast-extern-link-input-list-new)]
         (ast.ast-extern-link-input-list-push
           (&mut items)
-          (ast.AstExternLinkInput.Lib "m"))
+          (ast.AstExternLinkInput Lib "m" (ast.ast-source-span 2 5 3 8) 2))
         items)]
     [variants : ast.AstDispatchVariantList
       (let
@@ -2621,8 +2620,12 @@
       (ast.ast-extern-link-input-list-push
         (&mut links)
         (if (= (bit-and index 1) 0)
-          (ast.AstExternLinkInput.Lib "m")
-          (ast.AstExternLinkInput.Search "native"))))
+          (ast.AstExternLinkInput Lib "m" (ast.ast-source-span 2 5 3 8) 2)
+          (ast.AstExternLinkInput
+            Search
+            "native"
+            (ast.ast-source-span 3 9 3 32)
+            2))))
     (ast.ast-variant-payload-cleanup-list-append-from
       (&mut cleanup-copy)
       (& cleanups)
@@ -2657,18 +2660,29 @@
             16
             (ast.ast-expr-clause-fallback))]
         (and (= clause.first 16) (= clause.second 48)))
-      (match (ast.ast-extern-link-input-list-get
-        (& links)
-        0
-        (ast.AstExternLinkInput.Arg "fallback"))
-        [(Lib value) (string.eq value "m")]
-        [_ false])
-      (match (ast.ast-extern-link-input-list-get
-        (& links)
-        17
-        (ast.AstExternLinkInput.Arg "fallback"))
-        [(Arg value) (string.eq value "fallback")]
-        [_ false]))))
+      (ast.ast-extern-link-input-eq?
+        (&
+          (ast.ast-extern-link-input-list-get
+            (& links)
+            0
+            (ast.ast-extern-link-input-fallback)))
+        (& (ast.AstExternLinkInput Lib "m" (ast.ast-source-span 2 5 3 8) 2)))
+      (ast.ast-extern-link-input-eq?
+        (&
+          (ast.ast-extern-link-input-list-get
+            (& links)
+            17
+            (ast.AstExternLinkInput
+              Arg
+              "fallback"
+              (ast.ast-source-span 0 0 0 0)
+              0)))
+        (&
+          (ast.AstExternLinkInput
+            Arg
+            "fallback"
+            (ast.ast-source-span 0 0 0 0)
+            0))))))
 
 (test
   compiler-ast-generated-dense-list-operations

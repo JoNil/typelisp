@@ -84,6 +84,7 @@
 
 (defstruct TliExtractModule
   (flags i64)
+  (link-decls i64)
   (imports imports.Vec)
   (types types.Vec)
   (functions functions.Vec)
@@ -2014,18 +2015,26 @@
       [_ unit])
     out))
 
-(define (tli-extract-link-inputs [items : (& ast.AstExternLinkInputList)])
+(define (tli-extract-link-inputs
+  [items : (& ast.AstExternLinkInputList)]
+  [order : i64])
   (:cold) : (__tl_dyn-array tli.TliExternLinkInput)
   (let
     [out : (__tl_dyn-array tli.TliExternLinkInput)
       (__tl_make-array tli.TliExternLinkInput items.len)]
     (for [index (iterator.range 0 items.len)]
-      (set!
-        (array-ref out index)
-        (match (& (array-ref items.slots index))
-          [(Lib name) (tli.TliExternLinkInput 0 (string.copy name))]
-          [(Search name) (tli.TliExternLinkInput 1 (string.copy name))]
-          [(Arg name) (tli.TliExternLinkInput 2 (string.copy name))])))
+      (let
+        [row (& (array-ref items.slots index))]
+        (set!
+          (array-ref out index)
+          (tli.TliExternLinkInput
+            (ast.ast-extern-link-tag (& row.kind))
+            (string.copy (& row.text))
+            order
+            (ast.ast-source-span-start-line (deref (& row.span)))
+            (ast.ast-source-span-start-col (deref (& row.span)))
+            (ast.ast-source-span-end-line (deref (& row.span)))
+            (ast.ast-source-span-end-col (deref (& row.span)))))))
     out))
 
 (define (tli-extract-bytes [text : (& str)])
@@ -2859,7 +2868,10 @@
       [(Metadata abi symbol links flags _)
         (let
           [link : String (string.copy (intern.intern-id-str symbol))]
-          (when (> links.len 0) (set! out.flags (bit-or out.flags 8)))
+          (when
+            (> links.len 0)
+            (set! out.flags (bit-or out.flags 8))
+            (+= out.link-decls 1))
           (match kind
             [(Function)
               (match (tc.tc-resolve-type ctx ty)
@@ -2906,7 +2918,7 @@
                         ""
                         true
                         flags
-                        (tli-extract-link-inputs links)
+                        (tli-extract-link-inputs links out.link-decls)
                         (tli-extract-extern-params
                           ctx
                           roots
@@ -2941,7 +2953,7 @@
                     (tli-extract-flag comptime-only 1)
                     (tli-extract-flag unsafe-decl 2))
                   true
-                  (tli-extract-link-inputs links)
+                  (tli-extract-link-inputs links out.link-decls)
                   (tli.TliConst.None)))]))])))
 
 (define (tli-extract-decl!
@@ -3355,6 +3367,7 @@
   (match record
     [(TliExtractModule
         flags
+        _
         imps
         tys
         fns
@@ -3406,6 +3419,7 @@
         (string.eq path "stdlib/runtime.tl")
         (string.eq path "stdlib/core_macros.tl"))
       16)
+    0
     (imports.new)
     (types.new)
     (functions.new)

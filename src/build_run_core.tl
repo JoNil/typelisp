@@ -494,21 +494,22 @@
         (string.copy (& right.explain-path))
         (string.copy (& left.explain-path))))))
 
-(define (source-tool-link-inputs-add-ast
+(define (source-tool-link-inputs-add
   [inputs : SourceToolLinkInputs]
-  [item : ast.AstExternLinkInput])
+  [kind : ast.AstExternLinkKind]
+  [value : String])
   (:cold) : SourceToolLinkInputs
-  (match item
-    [(Lib name)
-      (set! inputs.libs (source-tool-args-append-unique inputs.libs name))]
-    [(Search dir)
+  (match kind
+    [(Lib)
+      (set! inputs.libs (source-tool-args-append-unique inputs.libs value))]
+    [(Search)
       (set!
         inputs.search-dirs
-        (source-tool-args-append-unique inputs.search-dirs dir))]
-    [(Arg arg-value)
+        (source-tool-args-append-unique inputs.search-dirs value))]
+    [(Arg)
       (set!
         inputs.raw-args
-        (source-tool-args-append-unique inputs.raw-args arg-value))])
+        (source-tool-args-append-unique inputs.raw-args value))])
   inputs)
 
 (defstruct ExternLinkOrigins
@@ -526,23 +527,21 @@
     [out : SourceToolLinkInputs inputs]
     (for [index (iterator.range 0 (ast.ast-extern-link-input-list-len items))]
       (let
-        [item : ast.AstExternLinkInput
-          (ast.ast-extern-link-input-list-get
-            items
-            index
-            (ast.ast-extern-link-input-fallback))]
-        (match (& item)
-          [(Lib value)
-            (cli_svec.push-ref! (&mut origins.kinds) "library")
-            (cli_svec.push-ref! (&mut origins.values) (string.copy value))]
-          [(Search value)
-            (cli_svec.push-ref! (&mut origins.kinds) "search-path")
-            (cli_svec.push-ref! (&mut origins.values) (string.copy value))]
-          [(Arg value)
-            (cli_svec.push-ref! (&mut origins.kinds) "arg")
-            (cli_svec.push-ref! (&mut origins.values) (string.copy value))])
+        [item (& (array-ref items.slots index))]
+        (cli_svec.push-ref!
+          (&mut origins.kinds)
+          (match item.kind
+            [(Lib) "library"]
+            [(Search) "search-path"]
+            [(Arg) "arg"]))
+        (cli_svec.push-ref! (&mut origins.values) (string.copy (& item.text)))
         (cli_svec.push-ref! (&mut origins.declared-by) (string.copy owner))
-        (set! out (source-tool-link-inputs-add-ast out item))))
+        (set!
+          out
+          (source-tool-link-inputs-add
+            out
+            (deref (& item.kind))
+            (string.copy (& item.text))))))
     out))
 
 (define (source-tool-link-inputs-from-decls
@@ -671,9 +670,7 @@
   (if (>= idx (fs.string-vector-len vec))
     inputs
     (build-package-link-add-libs
-      (source-tool-link-inputs-add-ast
-        inputs
-        (Lib (fs.string-vector-get vec idx "")))
+      (source-tool-link-inputs-add inputs Lib (fs.string-vector-get vec idx ""))
       vec
       (+ idx 1))))
 
@@ -686,12 +683,12 @@
   (if (>= idx (fs.string-vector-len vec))
     inputs
     (build-package-link-add-search-paths
-      (source-tool-link-inputs-add-ast
+      (source-tool-link-inputs-add
         inputs
-        (Search
-          (build-package-link-resolve-search-path
-            (& manifest-dir)
-            (fs.string-vector-get vec idx ""))))
+        Search
+        (build-package-link-resolve-search-path
+          (& manifest-dir)
+          (fs.string-vector-get vec idx "")))
       manifest-dir
       vec
       (+ idx 1))))
@@ -704,9 +701,7 @@
   (if (>= idx (fs.string-vector-len vec))
     inputs
     (build-package-link-add-args
-      (source-tool-link-inputs-add-ast
-        inputs
-        (Arg (fs.string-vector-get vec idx "")))
+      (source-tool-link-inputs-add inputs Arg (fs.string-vector-get vec idx ""))
       vec
       (+ idx 1))))
 

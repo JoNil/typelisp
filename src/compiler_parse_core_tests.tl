@@ -1742,25 +1742,26 @@
 (define (compiler-parse-extern-link-inputs-ok?
   [inputs : ast.AstExternLinkInputList]) : bool
   (and
-    (= (ast.ast-extern-link-input-list-len (& inputs)) 3)
-    (match (ast.ast-extern-link-input-list-get
-      (& inputs)
-      0
-      (ast.ast-extern-link-input-fallback))
-      [(Lib lib) (string.eq lib "m")]
-      [_ false])
-    (match (ast.ast-extern-link-input-list-get
-      (& inputs)
-      1
-      (ast.ast-extern-link-input-fallback))
-      [(Search dir) (string.eq dir "native/lib")]
-      [_ false])
-    (match (ast.ast-extern-link-input-list-get
-      (& inputs)
-      2
-      (ast.ast-extern-link-input-fallback))
-      [(Arg arg-value) (string.eq arg-value "-Wl,--as-needed")]
-      [_ false])))
+    (= inputs.len 3)
+    (ast.ast-extern-link-input-eq?
+      (& (array-ref inputs.slots 0))
+      (& (ast.AstExternLinkInput Lib "m" (ast.ast-source-span 1 76 1 90) 0)))
+    (ast.ast-extern-link-input-eq?
+      (& (array-ref inputs.slots 1))
+      (&
+        (ast.AstExternLinkInput
+          Search
+          "native/lib"
+          (ast.ast-source-span 1 92 1 118)
+          0)))
+    (ast.ast-extern-link-input-eq?
+      (& (array-ref inputs.slots 2))
+      (&
+        (ast.AstExternLinkInput
+          Arg
+          "-Wl,--as-needed"
+          (ast.ast-source-span 1 120 1 148)
+          0)))))
 
 (define (compiler-parse-extern-metadata-ok?) : bool
   (match (parser.parse-ast-source

@@ -5,6 +5,7 @@
 (import tlci_core as tlci)
 (import compiler_typecheck_api as api)
 (import compiler_ast_types as ast)
+(import compiler_parse_core as parser)
 (import compiler_builtin_ids as cbi)
 (import compiler_diagnostic as diag)
 (import compiler_incremental_binary as binary)
@@ -148,6 +149,75 @@
       (string.eq (& (array-ref row.values index).name) name)
       (return (& (array-ref row.values index)))))
   (io.panic name))
+
+(define (extract-test-links [decls : (& ast.AstDeclList)] [i : i64]) : ast.AstExternLinkInputList
+  (match (ast.ast-decl-list-ref-borrowed decls i)
+    [(Extern _ _ _ meta _)
+      (match (& (deref meta))
+        [(Metadata _ _ links _ _) (ast.clone-ast-extern-link-input-list links)])]
+    [_ (io.panic "expected link-bearing extern")]))
+
+(test
+  tli-extern-provenance
+  (let
+    [source
+      "(module fixture)
+;; café
+(extern (z) (:link-lib \"m\") : i32 (:link-arg
+  \"-Wl,x\") (:link-lib \"m\"))
+(extern zz (:link-search \"dir\") (:link-lib \"zz\") : i32)
+(extern (a) : i32 (:link-lib \"a\"))
+(extern aa (:link-lib \"aa\") : i32)"]
+    [record (extract-fixture-module (string.copy (& source)))]
+    [facts (hydrate.tli-hydrated-facts-new 1)]
+    [decls (ast.ast-decl-list-new)]
+    [paths (ast.ast-decl-path-list-new)]
+    [modules (ast.ast-decl-module-list-new)]
+    [pools (ast.ast-node-pool-context-new-with-capacities 8 8)]
+    ;; Module, then a, z, aa, zz. Projection order remains canonical.
+    [source-order : (Array i64 4) (array 3 1 4 2)]
+    (hydrate.tli-hydrate-project-record-with-context!
+      (&mut facts)
+      pools
+      0
+      (&mut decls)
+      (&mut paths)
+      (&mut modules)
+      (& record)
+      0
+      false
+      true
+      ""
+      ""
+      ""
+      (& (tlci.tlci-spmd-callables-empty))
+      (& (__tl_make-array String 0)))
+    (test.assert-i64-eq
+      (ast.ast-decl-list-len (& decls))
+      5
+      "all externs projected")
+    (match (parser.parse-ast-source (& source))
+      [(Err message) (io.panic message)]
+      [(Ok (Program parsed))
+        (for [i (iterator.range 0 4)]
+          (let
+            [order (array-ref source-order i)]
+            [expected (extract-test-links (& (deref parsed)) order)]
+            [actual (extract-test-links (& decls) (+ i 1))]
+            (for [j (iterator.range 0 expected.len)]
+              (set! (array-ref expected.slots j).decl-order order))
+            (test.assert-true
+              (ast.ast-extern-link-input-list-eq? (& actual) (& expected))
+              "each projected form matches its original kind, payload, position and declaration")
+            (when
+              (= order 1)
+              (test.assert-i64-eq actual.len 3 "duplicate retained")
+              (test.assert-true
+                (ast.ast-source-span-eq?
+                  (array-ref actual.slots 1).span
+                  (ast.ast-source-span 3 35 4 10))
+                "multiline argument"))))])
+    (ast.ast-node-pool-context-destroy-storage! pools)))
 
 (test
   tli-checked-program-roundtrip

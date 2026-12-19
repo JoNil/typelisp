@@ -9,6 +9,7 @@
 (cfg compiler-surface-selftest (import compiler_ast_types as ast))
 (cfg compiler-surface-selftest (import stdlib.byte_buf_core))
 (cfg compiler-surface-selftest (import stdlib.byte_reader))
+(cfg compiler-surface-selftest (import stdlib.byte_le as le))
 (cfg compiler-surface-selftest (import stdlib.string))
 (cfg compiler-surface-selftest (import compiler_intern as ci))
 (cfg compiler-surface-selftest (import compiler_builtin_ids as cbi))
@@ -551,7 +552,7 @@
 
 (cfg
   compiler-surface-selftest
-  (define (surface-ast-old-schema-rejected?) : bool
+  (define (surface-ast-old-schema-rejected? [schema : i64]) : bool
     (let
       [intern-state : ci.InternCompatState
         (ci.intern-compat-state-capture-active)]
@@ -560,17 +561,82 @@
           (ci.intern-source-name-session-handle-from-state intern-state))]
       [out : byte_buf_core.ByteBufBuilder (byte_buf_core.byte-buf-builder-new)]
       (codec.surface-ast-write-i64! (&mut out) surface_ast.surface-ast-magic)
-      (codec.surface-ast-write-i64! (&mut out) 9)
-      (codec.surface-ast-write-i64! (&mut out) 0)
-      (codec.surface-ast-write-i64! (&mut out) 0)
-      (codec.surface-ast-write-i64! (&mut out) 0)
+      (codec.surface-ast-write-i64! (&mut out) schema)
+      ;; An otherwise complete empty payload must fail at schema admission.
+      (for [_ (iterator.range 0 7)]
+        (codec.surface-ast-write-i64! (&mut out) 0))
       (match (surface_ast.surface-ast-decode
         (& (byte_buf_core.byte-buf-builder-finish-array (& out)))
         structural-session
         (& (__tl_make-array i64 0))
         (ast.ast-node-pool-context-new-with-capacities 1 1))
-        [(or (Err _) (Limit _)) true]
-        [(Ok _) false]))))
+        [(Err message)
+          (string.eq
+            (& message)
+            "surface ast: bad magic, schema, or identity binding")]
+        [_ false]))))
+
+(cfg
+  compiler-surface-selftest
+  (define (surface-ast-extern-links-ok?) : bool
+    (let
+      [session
+        (cis.intern-structural-session-handle-from-source-names
+          (ci.intern-source-name-session-capture-active-handle))]
+      [out (byte_buf_core.byte-buf-builder-new)]
+      [links
+        (ast.AstExternLinkInputList
+          (__tl_make-array
+            (ast.AstExternLinkInput Lib "m" (ast.ast-source-span 2 3 2 17) 4)
+            (ast.AstExternLinkInput
+              Search
+              "lib"
+              (ast.ast-source-span 3 3 4 9)
+              4)
+            (ast.AstExternLinkInput Lib "m" (ast.ast-source-span 5 3 5 17) 4))
+          3)]
+      (surface_ast.surface-ast-write-extern-link-list! (&mut out) (& links))
+      (let
+        [bytes (byte_buf_core.byte-buf-builder-finish-array (& out))]
+        [rd
+          (codec.surface-ast-reader-new
+            (& bytes)
+            session
+            (__tl_make-array i64 0))]
+        [copy (surface_ast.surface-ast-read-extern-link-list! (&mut rd))]
+        (unless
+          (and
+            (codec.surface-ast-reader-valid? (& rd))
+            (= (codec.surface-ast-reader-offset (& rd)) (array-length bytes))
+            (ast.ast-extern-link-input-list-eq? (& links) (& copy)))
+          (return false))
+        (set! (array-ref copy.slots 0).span (array-ref copy.slots 2).span)
+        (when
+          (ast.ast-extern-link-input-list-eq? (& links) (& copy))
+          (return false))
+        ;; Each corruption starts from the complete frame. The first span
+        ;; follows count, order, tag, length and the one-byte name.
+        (let
+          [offsets : (Array i64 6) (array 0 8 16 33 41 49)]
+          [bad : (Array i64 6) (array 100 -1 3 4294967298 0 1)]
+          (for [i (iterator.range 0 6)]
+            (let
+              [offset (array-ref offsets i)]
+              [saved (le.read-u64 (& bytes) offset)]
+              (le.set-u64! (&mut bytes) offset (array-ref bad i))
+              (let
+                [reader
+                  (codec.surface-ast-reader-new
+                    (& bytes)
+                    session
+                    (__tl_make-array i64 0))]
+                [_
+                  (surface_ast.surface-ast-read-extern-link-list! (&mut reader))]
+                (when
+                  (codec.surface-ast-reader-valid? (& reader))
+                  (return false)))
+              (le.set-u64! (&mut bytes) offset saved)))
+          true)))))
 
 (cfg
   compiler-surface-selftest
@@ -985,7 +1051,10 @@
       (surface-ast-or-fields-pattern-roundtrip-ok?)
       (surface-ast-or-slice-pattern-roundtrip-ok?)
       (surface-ast-declared-align-tests-ok?)
-      (surface-ast-old-schema-rejected?)
+      (= surface_ast.surface-ast-schema-version 25)
+      (surface-ast-old-schema-rejected? 9)
+      (surface-ast-old-schema-rejected? 24)
+      (surface-ast-extern-links-ok?)
       (surface-ast-c-function-reference-decode-ok? 1)
       (surface-ast-c-function-reference-decode-ok? 0)
       (surface-ast-c-function-reference-decode-ok? 2)
@@ -1452,7 +1521,7 @@
           (ast.AstParamList view-param-slots 6)
           borrowed-slice
           combined-body
-          No))
+          (CExport (ci.intern-id-from-renderable fn-id))))
       (set!
         (array-ref decl-slots 1)
         (ast.AstDecl.DefMacro
@@ -1595,8 +1664,9 @@
                                     hydrated-params
                                     hydrated-ret
                                     hydrated-body
-                                    _)
+                                    (CExport symbol))
                                   (and
+                                    (string.eq (ci.intern-id-str symbol) "main")
                                     (surface_identity.surface-identity-string-eq?
                                       (ci.intern-str hydrated-name)
                                       "main")

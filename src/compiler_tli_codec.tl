@@ -1,6 +1,7 @@
 ;; .tli is a standalone wire format. Callers own the arena in which they
 ;; open a directory and decode its records.
 (import compiler_tli_types as tli)
+(import source_text_core as source_text)
 (import compiler_incremental_binary as binary)
 (import compiler_abort as abort)
 (import stdlib.byte_buf_core as buf)
@@ -514,11 +515,22 @@
   (tli-write-name! ctx (& row.item))
   (tli-write-digest! ctx (& row.interface-sha256)))
 
-(define (tli-write-extern-link-input!
+(define (tli-write-extern-link-inputs!
   [ctx : (&mut ctx TliWriteContext)]
-  [row : (& row tli.TliExternLinkInput)]) : unit
-  (tli-write-u8! ctx row.kind)
-  (tli-write-name! ctx (& row.name)))
+  [rows : (& (__tl_dyn-array tli.TliExternLinkInput))]) : unit
+  (tli-write-u32! ctx (array-length rows))
+  (when
+    (> (array-length rows) 0)
+    (tli-write-u32! ctx (array-ref rows 0).decl-order))
+  (for [index (iterator.range 0 (array-length rows))]
+    (let
+      [row (& (array-ref rows index))]
+      (tli-write-u8! ctx row.kind)
+      (tli-write-name! ctx (& row.name))
+      (tli-write-u32! ctx row.start-line)
+      (tli-write-u32! ctx row.start-col)
+      (tli-write-u32! ctx row.end-line)
+      (tli-write-u32! ctx row.end-col))))
 
 (define (tli-write-param!
   [ctx : (&mut ctx TliWriteContext)]
@@ -627,11 +639,7 @@
   (tli-write-name! ctx (& row.export-symbol))
   (tli-write-bool! ctx row.is-extern)
   (tli-write-u64! ctx row.extern-flags)
-  (tli-write-u32! ctx (array-length row.extern-link-inputs))
-  (for [index (iterator.range 0 (array-length row.extern-link-inputs))]
-    (tli-write-extern-link-input!
-      ctx
-      (& (array-ref row.extern-link-inputs index))))
+  (tli-write-extern-link-inputs! ctx (& row.extern-link-inputs))
   (tli-write-u32! ctx (array-length row.params))
   (for [index (iterator.range 0 (array-length row.params))]
     (tli-write-param! ctx (& (array-ref row.params index))))
@@ -678,11 +686,7 @@
   (tli-write-type! ctx (& row.ty))
   (tli-write-u32! ctx row.flags)
   (tli-write-bool! ctx row.is-extern)
-  (tli-write-u32! ctx (array-length row.extern-link-inputs))
-  (for [index (iterator.range 0 (array-length row.extern-link-inputs))]
-    (tli-write-extern-link-input!
-      ctx
-      (& (array-ref row.extern-link-inputs index))))
+  (tli-write-extern-link-inputs! ctx (& row.extern-link-inputs))
   (tli-write-const! ctx (& row.const-value)))
 
 (define (tli-write-macro-param!
@@ -2464,19 +2468,80 @@
       item.kind
       (& item.alias))))
 
-(define (tli-read-extern-link-input!
-  [rd : (&mut rd binary.CompilerIncrementalBinaryReader)]
-  [pool : (& pool TliPool)]) : tli.TliExternLinkInput
-  (tli.TliExternLinkInput (tli-read-tag! rd 2) (tli-read-name! rd pool)))
-
 (define (tli-read-extern-link-inputs!
   [rd : (&mut rd binary.CompilerIncrementalBinaryReader)]
-  [pool : (& pool TliPool)]) : (__tl_dyn-array tli.TliExternLinkInput)
-  (read-counted!
-    rd
-    tli.TliExternLinkInput
-    5
-    (tli-read-extern-link-input! rd pool)))
+  [pool : (& pool TliPool)]
+  [extern? : bool]) : (__tl_dyn-array tli.TliExternLinkInput)
+  (let
+    [n : i64 (tli-read-u32! rd)]
+    [order : i64
+      (if (> n 0)
+        (tli-read-u32! rd)
+        0)]
+    (when
+      (and (> n 0) (or (not extern?) (= order 0)))
+      (tli-fail! rd tli-error-tag "TLI invalid extern link declaration"))
+    (let
+      [count : i64
+        (tli-check-count!
+          rd
+          n
+          21
+          (comptime (size-of (type tli.TliExternLinkInput))))]
+      [rows : (__tl_dyn-array tli.TliExternLinkInput)
+        (__tl_make-array tli.TliExternLinkInput count)]
+      (for [i (iterator.range 0 count)]
+        (let
+          [kind : i64 (tli-read-tag! rd 2)]
+          [name : String (tli-read-name! rd pool)]
+          [line : i64 (tli-read-u32! rd)]
+          [col : i64 (tli-read-u32! rd)]
+          [end-line : i64 (tli-read-u32! rd)]
+          [end-col : i64 (tli-read-u32! rd)]
+          (unless
+            (source_text.source-text-span-valid? line col end-line end-col)
+            (tli-fail! rd tli-error-tag "TLI invalid extern link span"))
+          (unless (tli-reader-ok? rd) (return rows))
+          (set!
+            (array-ref rows i)
+            (tli.TliExternLinkInput kind name order line col end-line end-col))))
+      rows)))
+
+;; Link-bearing declarations form one permutation across both sorted tables.
+(define (tli-check-link-order!
+  [rd : (&mut binary.CompilerIncrementalBinaryReader)]
+  [record : (& tli.TliModuleRecord)]) : unit
+  (unless (tli-reader-ok? rd) (return unit))
+  (let
+    [fns : i64 (array-length record.functions)]
+    [total : i64 (+ fns (array-length record.values))]
+    [seen : (__tl_dyn-array bool) (__tl_make-array bool 0)]
+    [count : i64 0]
+    [highest : i64 0]
+    (for [i (iterator.range 0 total)]
+      (let
+        [rows
+          (if (< i fns)
+            (& (array-ref record.functions i).extern-link-inputs)
+            (& (array-ref record.values (- i fns)).extern-link-inputs))]
+        (when
+          (> (array-length rows) 0)
+          (when
+            (= count 0)
+            (unless (tli-reserve! rd (+ total 16)) (return unit))
+            (set! seen (__tl_make-array bool total)))
+          (let
+            [order : i64 (array-ref rows 0).decl-order]
+            (when
+              (or (> order total) (array-ref seen (- order 1)))
+              (tli-fail! rd tli-error-tag "TLI invalid extern link order")
+              (return unit))
+            (set! (array-ref seen (- order 1)) true)
+            (when (> order highest) (set! highest order))
+            (+= count 1)))))
+    (unless
+      (and (= count highest) (= (> count 0) (!= (bit-and record.flags 8) 0)))
+      (tli-fail! rd tli-error-tag "TLI inconsistent extern link declarations"))))
 
 (define (tli-read-param!
   [rd : (&mut rd binary.CompilerIncrementalBinaryReader)]
@@ -2631,7 +2696,7 @@
     [extern? : bool (tli-read-bool! rd)]
     [extern-flags : i64 (cursor.read-u64! (&mut rd.cursor))]
     [extern-inputs : (__tl_dyn-array tli.TliExternLinkInput)
-      (tli-read-extern-link-inputs! rd pool)]
+      (tli-read-extern-link-inputs! rd pool extern?)]
     [params : (__tl_dyn-array tli.TliParam) (tli-read-params! rd pool true)]
     [ret : tli.TliType (tli-read-type! rd pool true 1)]
     [effect-flags : i64 (tli-read-flags! rd tli.tli-fn-effect-flags-mask)]
@@ -2727,10 +2792,7 @@
     (let
       [is-extern : bool (tli-read-bool! rd)]
       [links : (__tl_dyn-array tli.TliExternLinkInput)
-        (tli-read-extern-link-inputs! rd pool)]
-      (when
-        (and (not is-extern) (> (array-length links) 0))
-        (tli-fail! rd tli-error-tag "TLI local value has extern link inputs"))
+        (tli-read-extern-link-inputs! rd pool is-extern)]
       (tli.TliValueDecl
         name
         module-name
@@ -3603,6 +3665,7 @@
             9
             (tli-read-global-write-set! rd pool))
           (tli-read-template-payload! rd flags directory.flags))]
+      (tli-check-link-order! rd (& record))
       (tli-check-arena-call-sets! rd (& record))
       (tli-check-global-write-sets! rd (& record))
       record)))
