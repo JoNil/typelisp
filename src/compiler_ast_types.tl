@@ -38,7 +38,10 @@
   (list-capacity i64)
   (list-index (MutPtr i64))
   (list-index-capacity i64)
-  (list-index-count i64))
+  (list-index-count i64)
+  ;; Inline cache for nullary scalar AstTypes (tags 0..18): 0 = absent,
+  ;; id + 1 = present. Cleared on truncate; copied on dedup-copy.
+  (scalar-ids (Array i32 20)))
 
 (define ast-type-pool-next-revision : i64
   1)
@@ -76,7 +79,8 @@
           0
           (ptr-null : (MutPtr i64))
           0
-          0))]
+          0
+          (make-array i32 20)))]
     (unsafe
       (ptr->int (__tl_array-data cell)))))
 
@@ -3240,6 +3244,105 @@
       (set! (deref cursor).storage-arena (arena.tl_arena_make)))
     (deref cursor).storage-arena))
 
+;; --- type-pool structural flags ---------------------------------------------
+;; Immutable per-node u8 flags parallel to the AstType segments (1 KiB per
+;; 1024-node segment; base-pointer table at segment-bases[4097]). Computed
+;; bottom-up on append. Never stored in the shared list store because lifetime-ID
+;; and type-ID lists can share a list ID.
+(define ast-type-flag-has-var : u8
+  (cast 1 : u8))
+(define ast-type-flag-has-region : u8
+  (cast 2 : u8))
+(define ast-type-flag-has-ref-or-lifetime : u8
+  (cast 4 : u8))
+(define ast-type-flag-has-func : u8
+  (cast 8 : u8))
+(define ast-type-pool-flags-table-slot : i64
+  (+ ast-node-pool-max-segments 1))
+
+(define (ast-type-node-pool-segment-base-table-new) : (__tl_dyn-array i64)
+  (__tl_make-array i64 (+ ast-node-pool-max-segments 2)))
+
+(define (ast-type-storage-tag [ty : (& ty AstType)]) : i64
+  (unsafe
+    (ptr-read (int->ptr (ast-place-address ty) : (Ptr i64)))))
+
+(define (ast-type-pool-flags-table [bases : i64]) : (MutPtr i64)
+  (unsafe
+    (int->ptr
+      (ptr-read
+        (ptr-offset (int->ptr bases : (Ptr i64)) ast-type-pool-flags-table-slot))
+      : (MutPtr i64))))
+
+(define (ast-type-pool-flags-seg-alloc!
+  [storage : i64]
+  [table : (MutPtr i64)]
+  [seg : i64]) : i64
+  (unsafe
+    (let
+      [arr : (__tl_dyn-array u8)
+        (in-arena
+          (arena.from-raw-handle storage)
+          (__tl_make-array-uninit u8 ast-type-node-pool-segment-size))]
+      [biased : i64
+        (-
+          (cast (ptr->int (__tl_array-data arr)) : i64)
+          (* seg ast-type-node-pool-segment-size))]
+      (ptr-write! (ptr-offset table seg) biased)
+      biased)))
+
+(define (ast-type-segment-bases-flags-get [bases : i64] [id : i64]) : u8
+  (unsafe
+    (ptr-read
+      (int->ptr
+        (+
+          (ptr-read (ptr-offset (ast-type-pool-flags-table bases) (shr id 10)))
+          id)
+        : (Ptr u8)))))
+
+(define (ast-type-list-flags [bases : i64] [list : i64]) : u8
+  (let
+    [acc : u8 (cast 0 : u8)]
+    (for [i (iterator.range 0 (ast-type-list-store-len bases list))]
+      (set!
+        acc
+        (bit-or
+          acc
+          (ast-type-segment-bases-flags-get
+            bases
+            (ast-type-list-store-get bases list i)))))
+    acc))
+
+(define (ast-type-ref-flags [bases : i64] [node : (& AstType)]) : u8
+  (match node
+    [(Func args ret)
+      (bit-or
+        ast-type-flag-has-func
+        (bit-or
+          (ast-type-list-flags bases args)
+          (ast-type-segment-bases-flags-get bases ret)))]
+    [(Tuple elems) (ast-type-list-flags bases elems)]
+    [(or (Array elem _) (DynArray elem) (Box elem) (Ptr elem) (MutPtr elem)
+         (Slice elem))
+      (ast-type-segment-bases-flags-get bases elem)]
+    [(Region _ inner)
+      (bit-or
+        ast-type-flag-has-region
+        (ast-type-segment-bases-flags-get bases inner))]
+    [(or (Ref _ inner) (MutRef _ inner) (Invalidate _ inner))
+      (bit-or
+        ast-type-flag-has-ref-or-lifetime
+        (ast-type-segment-bases-flags-get bases inner))]
+    [(or (EnumArgs _ _) (StructArgs _ _)) ast-type-flag-has-ref-or-lifetime]
+    [(Var _) ast-type-flag-has-var]
+    [(VarArgs _ _)
+      (bit-or ast-type-flag-has-var ast-type-flag-has-ref-or-lifetime)]
+    [(CFunc sig _)
+      (bit-or
+        ast-type-flag-has-func
+        (ast-type-segment-bases-flags-get bases sig))]
+    [_ (cast 0 : u8)]))
+
 ;; The append cursor only ever needs the next segment. Its storage arena and
 ;; segment table are shared by every writer.
 (define (ast-type-pool-cursor-cover! [cursor : (MutPtr AstTypePoolCursor)]) : unit
@@ -3251,15 +3354,19 @@
         (ci.intern-runtime-abort-string
           "tl: type pool segment table exhausted\n"))
       (let
+        [storage : i64 (ast-type-pool-cursor-storage! cursor)]
         [new-segment : (__tl_dyn-array AstType)
           (in-arena
-            (arena.from-raw-handle (ast-type-pool-cursor-storage! cursor))
+            (arena.from-raw-handle storage)
             (__tl_make-array-uninit AstType ast-type-node-pool-segment-size))]
+        [bases : i64 (deref cursor).segment-bases]
         (ptr-write!
-          (ptr-offset
-            (int->ptr (deref cursor).segment-bases : (MutPtr i64))
-            segment-index)
-          (ast-type-node-pool-biased-segment-base new-segment segment-index))
+          (ptr-offset (int->ptr bases : (MutPtr i64)) segment-index)
+          (ast-type-node-pool-biased-segment-base (& new-segment) segment-index))
+        (ast-type-pool-flags-seg-alloc!
+          storage
+          (ast-type-pool-flags-table bases)
+          segment-index)
         (set! (deref cursor).segment-count (+ segment-index 1))))))
 
 ;; --- type-pool list store ----------------------------------------------------
@@ -3514,14 +3621,24 @@
   (__tl_make-array AstType ast-type-node-pool-segment-size))
 (define ty-node-pool-segment-bases : i64
   (let
-    [bases : (__tl_dyn-array i64) (ast-node-pool-segment-base-table-new)]
+    [bases : (__tl_dyn-array i64) (ast-type-node-pool-segment-base-table-new)]
+    [flags-bases : (__tl_dyn-array i64)
+      (__tl_make-array i64 ast-node-pool-max-segments)]
+    [flags-first : (__tl_dyn-array u8)
+      (__tl_make-array u8 ast-type-node-pool-segment-size)]
     (set!
       (array-ref bases 0)
       (ast-type-node-pool-biased-segment-base (& ty-node-pool-first-segment) 0))
-    (cast
+    (set!
+      (array-ref flags-bases 0)
       (unsafe
-        (ptr->int (ptr-cast (__tl_array-data bases) : (Ptr u8))))
-      : i64)))
+        (cast (ptr->int (__tl_array-data flags-first)) : i64)))
+    (set!
+      (array-ref bases ast-type-pool-flags-table-slot)
+      (unsafe
+        (cast (ptr->int (__tl_array-data flags-bases)) : i64)))
+    (unsafe
+      (cast (ptr->int (__tl_array-data bases)) : i64))))
 (define ty-node-pool-revision-cell : u64
   (ast-type-pool-cursor-new
     (ast-type-pool-revision-fresh!)
@@ -3609,7 +3726,12 @@
       (in-arena
         (unsafe
           (arena.from-raw-handle base-arena))
-        (ast-node-pool-segment-base-table-new))]
+        (ast-type-node-pool-segment-base-table-new))]
+    [flags-bases : (__tl_dyn-array i64)
+      (in-arena
+        (unsafe
+          (arena.from-raw-handle base-arena))
+        (__tl_make-array i64 ast-node-pool-max-segments))]
     [base-address : i64
       (unsafe
         (cast (ptr->int (__tl_array-data segment-bases)) : i64))]
@@ -3626,6 +3748,10 @@
           base-arena
           storage-root
           dedup-cap))]
+    (set!
+      (array-ref segment-bases ast-type-pool-flags-table-slot)
+      (unsafe
+        (cast (ptr->int (__tl_array-data flags-bases)) : i64)))
     (for [segment-index (iterator.range 0 segment-count)]
       (let
         [segment : (__tl_dyn-array AstType)
@@ -3635,7 +3761,12 @@
             (__tl_make-array AstType ast-type-node-pool-segment-size))]
         (set!
           (array-ref segment-bases segment-index)
-          (ast-type-node-pool-biased-segment-base (& segment) segment-index))))
+          (ast-type-node-pool-biased-segment-base (& segment) segment-index))
+        (ast-type-pool-flags-seg-alloc!
+          storage-root
+          (unsafe
+            (__tl_array-data flags-bases))
+          segment-index)))
     (AstTypeNodePoolState base-address base-arena false revision revision-cell)))
 
 (define (ast-type-node-pool-state-create [capacity : i64]) : AstTypeNodePoolState
@@ -3664,11 +3795,12 @@
         (>= (shr id 10) (deref cursor).segment-count)
         (ast-type-pool-cursor-cover! cursor))
       (let
+        [bases : i64 (deref cursor).segment-bases]
+        [seg-idx : i64 (shr id 10)]
         [biased-base : i64
-          (ptr-read
-            (ptr-offset
-              (int->ptr (deref cursor).segment-bases : (Ptr i64))
-              (shr id 10)))]
+          (ptr-read (ptr-offset (int->ptr bases : (Ptr i64)) seg-idx))]
+        [flags-biased : i64
+          (ptr-read (ptr-offset (ast-type-pool-flags-table bases) seg-idx))]
         [dest : (MutPtr i64)
           (int->ptr (+ biased-base (* id (ast-type-node-bytes))) : (MutPtr i64))]
         [row : AstType (deref node)]
@@ -3676,6 +3808,9 @@
         (ptr-write! dest (ptr-read source))
         (ptr-write! (ptr-offset dest 1) (ptr-read (ptr-offset source 1)))
         (ptr-write! (ptr-offset dest 2) (ptr-read (ptr-offset source 2)))
+        (ptr-write!
+          (int->ptr (+ flags-biased id) : (MutPtr u8))
+          (ast-type-ref-flags bases (& row)))
         (set! (deref cursor).count (+ id 1))
         id))))
 
@@ -3782,6 +3917,11 @@
     [drops-ids? : bool (< mark (ast-type-pool-cursor-count cell))]
     [revision : i64 (ast-type-pool-revision-truncate! cell mark)]
     (ast-type-pool-dedup-clear! cell)
+    (unsafe
+      (let
+        [cursor : (MutPtr AstTypePoolCursor) (ast-type-pool-cursor-ptr cell)]
+        (for [i (iterator.range 0 20)]
+          (set! (array-ref (deref cursor).scalar-ids i) (cast 0 : i32)))))
     (when
       (and
         (= cell ty-node-pool-revision-cell)
@@ -3816,6 +3956,36 @@
       (set! (deref dest).dedup-slots copy)
       (set! (deref dest).dedup-capacity capacity)
       (set! (deref dest).dedup-count (deref source).dedup-count)
+      (set! (deref dest).scalar-ids (deref source).scalar-ids)
+      (let
+        [node-count : i64 (deref source).count]
+        [src-flags : (MutPtr i64)
+          (ast-type-pool-flags-table (deref source).segment-bases)]
+        [dst-flags : (MutPtr i64)
+          (ast-type-pool-flags-table (deref dest).segment-bases)]
+        (for [seg (iterator.range 0 (shr (+ node-count 1023) 10))]
+          (let
+            [b : i64 (ptr-read (ptr-offset dst-flags seg))]
+            [dst-biased : i64
+              (if (= b 0)
+                (ast-type-pool-flags-seg-alloc!
+                  (ast-type-pool-cursor-storage! dest)
+                  dst-flags
+                  seg)
+                b)]
+            [base-id : i64 (shl seg 10)]
+            [rem : i64 (- node-count base-id)]
+            [n : i64
+              (if (< rem 1024)
+                rem
+                1024)]
+            [sp : (Ptr u8)
+              (int->ptr
+                (+ (ptr-read (ptr-offset src-flags seg)) base-id)
+                : (Ptr u8))]
+            [dp : (MutPtr u8) (int->ptr (+ dst-biased base-id) : (MutPtr u8))]
+            (for [i (iterator.range 0 n)]
+              (ptr-write! (ptr-offset dp i) (ptr-read (ptr-offset sp i)))))))
       (ast-type-pool-list-store-copy! source dest))))
 
 ;; Upper bound on the doubling above: 2^24 slots indexes 12.6M distinct type
@@ -3914,77 +4084,51 @@
 ;; contract intact while avoiding `stdlib.hash.combine`/`normalize` overhead on
 ;; every type interning probe. Because dedup equality is exact structural
 ;; equality, bucket choice never changes assigned type IDs.
+(defmacro (ast-type-word-arity [tag : Expr]) : Expr
+  ;; 0..18 nullary; 1-word bitmask covers Tuple(20), DynArray(22), Box(23),
+  ;; Enum(27), Struct(29), Var(31), Ptr(33), MutPtr(34), Slice(35).
+  `(if (< ,tag 19)
+    0
+    (if (!=
+      (bit-and (shl (cast 1 : u64) (cast ,tag : u64)) (cast 62961745920 : u64))
+      (cast 0 : u64))
+      1
+      2)))
+
 (define (ty-node-dedup-hash [node : (& node AstType)]) : i64
-  (let
-    [words : (Ptr i64)
-      (unsafe
-        (int->ptr (ast-place-address node) : (Ptr i64)))]
-    [tag : i64
-      (unsafe
-        (ptr-read words))]
-    (match node
-      [(or (I64) (I32) (I16) (I8) (U64) (U32) (U16) (U8) (F64) (F32) (Bool)
-           (Char) (String) (Str) (Bytes) (Unit) (Never) (Expr) (ExprList))
-        (+ tag 1)]
-      [(or (DynArray _) (Box _) (Enum _) (Struct _) (Var _) (Ptr _) (MutPtr _)
-           (Slice _) (Tuple _))
-        (bit-xor
-          (* (+ tag 1) 6364136223846793005)
-          (unsafe
-            (ptr-read (ptr-offset words 1))))]
-      [(or (Array _ _) (Region _ _) (Ref _ _) (MutRef _ _) (CFunc _ _)
-           (Invalidate _ _) (EnumArgs _ _) (StructArgs _ _) (VarArgs _ _)
-           (Func _ _))
-        (bit-xor
-          (*
+  (unsafe
+    (let
+      [w : (Ptr i64) (int->ptr (ast-place-address node) : (Ptr i64))]
+      [t : i64 (ptr-read w)]
+      [a : i64 (ast-type-word-arity t)]
+      (if (= a 0)
+        (+ t 1)
+        (let
+          [h1 : i64
             (bit-xor
-              (* (+ tag 1) 6364136223846793005)
-              (unsafe
-                (ptr-read (ptr-offset words 1))))
-            1442695040888963407)
-          (unsafe
-            (ptr-read (ptr-offset words 2))))])))
+              (* (+ t 1) 6364136223846793005)
+              (ptr-read (ptr-offset w 1)))]
+          (if (= a 1)
+            h1
+            (bit-xor (* h1 1442695040888963407) (ptr-read (ptr-offset w 2)))))))))
 
 (define (ty-node-shallow-ptr-eq? [a : (Ptr AstType)] [b : (& b AstType)]) : bool
-  (let
-    [aw : (Ptr i64)
-      (unsafe
-        (ptr-cast a : (Ptr i64)))]
-    [bw : (Ptr i64)
-      (unsafe
-        (int->ptr (ast-place-address b) : (Ptr i64)))]
-    (if (not
-      (=
-        (unsafe
-          (ptr-read aw))
-        (unsafe
-          (ptr-read bw))))
-      false
-      (match b
-        [(or (I64) (I32) (I16) (I8) (U64) (U32) (U16) (U8) (F64) (F32) (Bool)
-             (Char) (String) (Str) (Bytes) (Unit) (Never) (Expr) (ExprList))
-          true]
-        [(or (DynArray _) (Box _) (Enum _) (Struct _) (Var _) (Ptr _) (MutPtr _)
-             (Slice _) (Tuple _))
-          (=
-            (unsafe
-              (ptr-read (ptr-offset aw 1)))
-            (unsafe
-              (ptr-read (ptr-offset bw 1))))]
-        [(or (Array _ _) (Region _ _) (Ref _ _) (MutRef _ _) (CFunc _ _)
-             (Invalidate _ _) (EnumArgs _ _) (StructArgs _ _) (VarArgs _ _)
-             (Func _ _))
-          (and
-            (=
-              (unsafe
-                (ptr-read (ptr-offset aw 1)))
-              (unsafe
-                (ptr-read (ptr-offset bw 1))))
-            (=
-              (unsafe
-                (ptr-read (ptr-offset aw 2)))
-              (unsafe
-                (ptr-read (ptr-offset bw 2)))))]))))
+  (unsafe
+    (let
+      [aw : (Ptr i64) (ptr-cast a : (Ptr i64))]
+      [bw : (Ptr i64) (int->ptr (ast-place-address b) : (Ptr i64))]
+      [t : i64 (ptr-read aw)]
+      (if (!= t (ptr-read bw))
+        false
+        (let
+          [ar : i64 (ast-type-word-arity t)]
+          (or
+            (= ar 0)
+            (and
+              (= (ptr-read (ptr-offset aw 1)) (ptr-read (ptr-offset bw 1)))
+              (or
+                (= ar 1)
+                (= (ptr-read (ptr-offset aw 2)) (ptr-read (ptr-offset bw 2)))))))))))
 
 ;; `ty-node-shallow-ptr-eq?` over two places: the pool's exact dedup equality.
 (define (ty-node-shallow-ref-eq? [a : (& a AstType)] [b : (& b AstType)]) : bool
@@ -4035,14 +4179,33 @@
 ;; truncation clears the same index seen by all writers.
 (define (ast-type-pool-dedup-probe-push!
   [cursor : (MutPtr AstTypePoolCursor)]
-  [node : (& AstType)]) : i64
+  [node : (& node AstType)]) : i64
   (unsafe
     (let
       [capacity : i64 (deref cursor).dedup-capacity]
       [mask : i64 (- capacity 1)]
       [slots : (MutPtr i64) (deref cursor).dedup-slots]
       [segment-bases : i64 (deref cursor).segment-bases]
-      [hash : i64 (bit-and (ty-node-dedup-hash node) 4294967295)]
+      [nw : (Ptr i64) (int->ptr (ast-place-address node) : (Ptr i64))]
+      [w0 : i64 (ptr-read nw)]
+      [arity : i64 (ast-type-word-arity w0)]
+      [w1 : i64
+        (if (>= arity 1)
+          (ptr-read (ptr-offset nw 1))
+          0)]
+      [w2 : i64
+        (if (= arity 2)
+          (ptr-read (ptr-offset nw 2))
+          0)]
+      [raw-hash : i64
+        (if (= arity 0)
+          (+ w0 1)
+          (let
+            [h1 : i64 (bit-xor (* (+ w0 1) 6364136223846793005) w1)]
+            (if (= arity 1)
+              h1
+              (bit-xor (* h1 1442695040888963407) w2))))]
+      [hash : i64 (bit-and raw-hash 4294967295)]
       [idx : i64 (ty-node-dedup-slot-index hash mask)]
       [result : i64 -1]
       (while (< result 0)
@@ -4065,17 +4228,23 @@
                     (ptr-offset
                       (int->ptr segment-bases : (Ptr i64))
                       (shr row-id 10)))]
-                [row-ptr : (Ptr AstType)
+                [rw : (Ptr i64)
                   (int->ptr
                     (+ biased-base (* row-id (ast-type-node-bytes)))
-                    : (Ptr AstType))]
-                (if (ty-node-shallow-ptr-eq? row-ptr node)
+                    : (Ptr i64))]
+                (if (and
+                  (= (ptr-read rw) w0)
+                  (or
+                    (= arity 0)
+                    (and
+                      (= (ptr-read (ptr-offset rw 1)) w1)
+                      (or (= arity 1) (= (ptr-read (ptr-offset rw 2)) w2)))))
                   (set! result row-id)
                   (set! idx (bit-and (+ idx 1) mask))))
               (set! idx (bit-and (+ idx 1) mask))))))
       result)))
 
-(define (ast-type-pool-push! [cell : u64] [node : (& AstType)]) : i64
+(define (ast-type-pool-push! [cell : u64] [node : (& node AstType)]) : i64
   (unsafe
     (let
       [cursor : (MutPtr AstTypePoolCursor) (ast-type-pool-cursor-ptr cell)]
@@ -4089,6 +4258,22 @@
           (>= capacity ty-node-dedup-max-capacity)
           (return (ast-type-pool-append! cursor node)))
         (ast-type-pool-dedup-grow! cursor))
+      (let
+        [tag : i64 (ast-type-storage-tag node)]
+        (when
+          (and (>= tag 0) (< tag 19))
+          (let
+            [cached : i64
+              (cast (array-ref (deref cursor).scalar-ids tag) : i64)]
+            (when (> cached 0) (return (- cached 1)))
+            (let
+              [id : i64 (ast-type-pool-dedup-probe-push! cursor node)]
+              (when
+                (< id 2147483647)
+                (set!
+                  (array-ref (deref cursor).scalar-ids tag)
+                  (cast (+ id 1) : i32)))
+              (return id)))))
       (ast-type-pool-dedup-probe-push! cursor node))))
 
 ;: Append a type to the installed pool, reusing its canonical ID on a hit.
@@ -5663,6 +5848,9 @@
         new-arena)]
     (let
       [cloned : AstTypeNodePoolState (ast-type-pool-cell-read dest.type-pool)]
+      (ast-type-pool-dedup-copy!
+        source-state.revision-cell
+        cloned.revision-cell)
       (unsafe
         (let
           [cursor : (MutPtr AstTypePoolCursor)
@@ -5670,10 +5858,7 @@
           (for [i (iterator.range 0 count)]
             (ast-type-pool-append!
               cursor
-              (& (ast-type-node-pool-state-get source-state i))))))
-      (ast-type-pool-dedup-copy!
-        source-state.revision-cell
-        cloned.revision-cell))
+              (& (ast-type-node-pool-state-get source-state i)))))))
     (unsafe
       (arena.tl_arena_set previous-arena))
     dest))
