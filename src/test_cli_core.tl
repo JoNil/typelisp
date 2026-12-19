@@ -41,6 +41,7 @@
 (import compiler_check_core)
 (import compiler_diagnostic as cdiag)
 (import compiler_driver_core as driver)
+(import compiler_tli_extract as tli_extract)
 (import tli_cli_core as tli_cli)
 (import compiler_intern as ci)
 (import compiler_intern_state as cis)
@@ -1903,20 +1904,23 @@
       (string.is-string-prefix-at (& (ci.intern-str name-id)) "__tl_inline_" 0))))
 
 (define (tltest-reach-mark-root
-  [decl : ast.AstDecl]
+  [decl : (& ast.AstDecl)]
+  [archive? : bool]
   [names : tltest_name_map.Map])
   (:cold) : tltest_name_map.Map
   (match decl
     [(or (DefFn _ name _ _ _ _) (Extern _ name _ _ _))
       (if (or
+        archive?
         (tltest-runtime-string-helper-impl-name-id? name)
         (tltest-harness-root-name-id? name))
         (tltest-reach-mark-name-id names name)
         names)]
-    [(Unsafe inner-box)
-      (let
-        [inner : ast.AstDecl (deref inner-box)]
-        (tltest-reach-mark-root inner names))]
+    [(Unsafe inner-box) (tltest-reach-mark-root inner-box archive? names)]
+    [(Def _ name _ _)
+      (if archive?
+        (tltest-reach-mark-name-id names name)
+        names)]
     [_ names]))
 
 (define (tltest-reach-mark-roots
@@ -1925,15 +1929,19 @@
   (:cold) : tltest_name_map.Map
   (let
     [result : tltest_name_map.Map names]
-    [count : i64 (ast.ast-decl-list-len decls)]
-    (for [i (iterator.range 0 count)]
+    ;; Harness pruning precedes lowering. Follow the source modules imported
+    ;; by archives here, then resolve their individual link symbols in IR.
+    [needed
+      (compiler_load.compiler-load-session-state-tli-source-stdlib-needed
+        (& (compiler_load.compiler-load-serial-test-session-state)))]
+    [archive? false]
+    (for [i (iterator.range 0 (ast.ast-decl-list-len decls))]
       (let
-        [decl : ast.AstDecl
-          (ast.ast-decl-list-get
-            decls
-            i
-            (ast.ast-decl-module-id cbi.compiler-builtin-id-fix-empty))]
-        (set! result (tltest-reach-mark-root decl result))))
+        [decl (ast.ast-decl-list-ref-borrowed decls i)]
+        (match decl
+          [(Module id)
+            (set! archive? (sym_i64_env.sym-i64-contains-id (& needed) id))]
+          [_ (set! result (tltest-reach-mark-root decl archive? result))])))
     result))
 
 (define (tltest-reach-mark-test-harness-runtime [names : tltest_name_map.Map])
@@ -2669,6 +2677,7 @@
 
 (define (tltest-hydrate-and-finish-tli-serial!
   [program : ir.CompilerIrProgram]
+  [target : be_state.CompilerBackendTarget]
   [opt-level : i64])
   (:cold) : ir.CompilerIrProgram
   (let
@@ -2678,7 +2687,11 @@
       (driver.compiler-driver-hydrate-tli-compact-ir!
         (& load-state)
         (ast.ast-node-pool-reader-context-current)
-        program
+        (tli_extract.tli-provide-source-stdlib
+          program
+          (ast.ast-node-pool-reader-context-current)
+          target
+          (& (driver.compiler-driver-source-stdlib-archives (& load-state))))
         opt-level)]
     (driver.compiler-driver-finish-tli-hydrated-serial-session!)
     hydrated))
@@ -5627,7 +5640,7 @@
         [(Ok ir spans lower-state)
           (let
             [hydrated-ir : ir.CompilerIrProgram
-              (tltest-hydrate-and-finish-tli-serial! ir opt-level)]
+              (tltest-hydrate-and-finish-tli-serial! ir target opt-level)]
             [link-inputs : build_run_core.SourceToolLinkInputs
               (build_run_core.source-tool-link-inputs-with-hydrated-archives
                 (build_run_core.clone-source-tool-link-inputs
@@ -8013,7 +8026,10 @@
                 [(Ok ir spans lowered-state)
                   (let
                     [hydrated-ir : ir.CompilerIrProgram
-                      (tltest-hydrate-and-finish-tli-serial! ir opt-level)]
+                      (tltest-hydrate-and-finish-tli-serial!
+                        ir
+                        backend-target
+                        opt-level)]
                     [link-inputs : build_run_core.SourceToolLinkInputs
                       (build_run_core.source-tool-link-inputs-with-hydrated-archives
                         (build_run_core.clone-source-tool-link-inputs

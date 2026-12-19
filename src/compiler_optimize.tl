@@ -126236,7 +126236,8 @@
 ;; Exported functions are lowered to a `provided` CompilerIrExtern.Extern whose name
 ;; is the function's logical name. Such functions may be called only from outside
 ;; TypeLisp IR (e.g. the backend-emitted bounds/division/shift checks call the
-;; runtime-prelude handlers), so seed them as roots for the function-level DCE.
+;; runtime-prelude handlers). An archive can also read a provided global, even
+;; when its defining object contains no reads of that cell.
 (define (opt-reach-add-provided-externs
   [index : (& OptFunctionIndex)]
   [externs : (& ir.CompilerIrExternSeq)]
@@ -126248,7 +126249,7 @@
           provided
           (match (opt-function-index-slot-id index name-id)
             [(Some slot) (opt-reach-add-function-slot state slot)]
-            [(None) (opt-reach-add-function index state name-id)]))])))
+            [(None) (opt-reach-add-read-global state name-id)]))])))
 
 ;; Return the byte offset just past the last '/' or ':' separator in `name`
 ;; (0 when there is none). Scanning backward from the end stops at the final
@@ -126869,6 +126870,25 @@
 
 (define (opt-program-index-count [index : (& index (OptProgramIndex funcs))]) : i64
   index.calls.count)
+
+(define (opt-program-facts-with-exports
+  [functions : (& funcs ir.CompilerIrFunctionSeq)]
+  [externs : (& ir.CompilerIrExternSeq)]) : (OptProgramFacts funcs)
+  (let
+    [facts (opt-program-facts-build functions)]
+    ;; A provided cell's address escapes to another object. Its stores and
+    ;; reads need not appear in the current function bodies.
+    (for [i (iterator.range 0 externs.len)]
+      (match (ir.compiler-ir-extern-seq-borrow externs i)
+        [(Extern id _ _ ty _ _ _ provided? _ _ _ _)
+          (when
+            provided?
+            (match ty
+              [(Func _ _) unit]
+              [_
+                (opt_i64_i64_map.insert-ref! (&mut facts.disq) id 1)
+                (opt_i64_i64_map.insert-ref! (&mut facts.addr-taken) id 1)]))]))
+    facts))
 
 ;; The program's functions, keyed by symbol id.
 (define (opt-program-function-set [index : (& index (OptProgramIndex funcs))]) : opt_i64_i64_map.Map
@@ -130423,7 +130443,7 @@
         (let
           [count : i64 (opt-function-seq-count reachable-functions)]
           [capacity : i64 (opt-function-index-capacity count)]
-          [facts (opt-program-facts-build reachable-functions)]
+          [facts (opt-program-facts-with-exports reachable-functions externs)]
           [_externs : unit (opt-effect-links-install! externs)]
           [summaries : OptProgramSummaries
             (if (<= count (opt-program-summary-function-limit))
@@ -135752,7 +135772,7 @@
       (let
         [capacity : i64 (opt-function-index-capacity count)]
         ;; Address facts come from operands independently of direct stores.
-        [facts (opt-program-facts-build (& functions))]
+        [facts (opt-program-facts-with-exports (& functions) externs)]
         [addr-taken : opt_i64_i64_map.Map facts.addr-taken]
         [mod-ref : OptGlobalModRef
           (opt-global-mod-ref-build

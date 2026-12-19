@@ -36,6 +36,7 @@
 (import compiler_load)
 (import compiler_check_core)
 (import compiler_tli_compact_ir as tli_compact_ir)
+(import compiler_tli_extract as tli_extract)
 (import tli_cli_core as tli_cli)
 (cfg embedded-stdlib-tlci (import compiler_build_identity as build_identity))
 (cfg
@@ -5617,6 +5618,13 @@
           diag)]
       [(Ok decls paths modules seen) (Ok decls paths modules seen)])))
 
+(define (compiler-driver-source-stdlib-archives
+  [state : (& compiler_load.CompilerLoadSessionState)]) : (__tl_dyn-array
+    String)
+  (if (compiler_lower.lower-source-keep-all-decls? state)
+    (compiler_load.compiler-load-session-state-tli-archive-paths state)
+    (__tl_make-array String 0)))
+
 (define (compiler-driver-package-runtime-lower
   [scope : (&mut CompilerDriverPackageRuntimeScope)]
   [package-name : String]
@@ -5689,6 +5697,8 @@
         pools
         handoff
         raw)]
+    [archives
+      (compiler-driver-source-stdlib-archives (& scope.state.load-session))]
     [_finish-tli : unit
       (compiler-driver-finish-tli-hydrated-session! (& scope.state))]
     [_frontend : unit
@@ -5705,7 +5715,11 @@
       [(Ok program spans lower-state)
         (compiler-driver-state-retain-lowered-types!
           (& scope.state)
-          program
+          (tli_extract.tli-provide-source-stdlib
+            program
+            checked.pools
+            target
+            (& archives))
           spans
           checked.pools)]
       [(Err diag) (Err diag (compiler-driver-state-advisories (& scope.state)))])))

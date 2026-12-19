@@ -1,5 +1,10 @@
 ;; Stage 1/3 shared TLI producer. The checked context and its process-local IDs stay here.
 (import compiler_abi as abi)
+(import compiler_archive as archive)
+(import linker_archive_core as ar)
+(import linker_coff_object_reader as coff)
+(import linker_elf_object_reader as elf)
+(import linker_elf_static_input as elf_input)
 (import compiler_tli_types as tli)
 (import compiler_tli_codec as codec)
 (import compiler_tli_hydrate as hydrate)
@@ -4154,6 +4159,171 @@
       [ret-copy : ast.AstType (ir.compiler-ir-clone-type pools (deref ret))]
       (ast.ast-ty-func-with-pools pools list (& ret-copy)))))
 
+(define (tli-partition-function-extern
+  [pools : ast.AstNodePoolContext]
+  [func : (& ir.CompilerIrFunction)]
+  [link : i64]
+  [provided? : bool]
+  [available? : bool]) : ir.CompilerIrExtern
+  (match func
+    [(Function name params ret _ _ _ cold?)
+      (ir.CompilerIrExtern.Extern
+        name
+        name
+        (ir.compiler-ir-symbol-text name)
+        (tli-partition-fn-physical-signature pools params ret)
+        (TypeLisp)
+        link
+        (ast.ast-extern-link-input-list-new)
+        provided?
+        (None)
+        available?
+        (Word)
+        cold?)]))
+
+(define (tli-partition-global-extern
+  [pools : ast.AstNodePoolContext]
+  [global : (& ir.CompilerIrGlobal)]
+  [link : i64]
+  [provided? : bool]) : ir.CompilerIrExtern
+  (match global
+    [(Global name ty _ storage)
+      (ir.CompilerIrExtern.Extern
+        name
+        name
+        (ir.compiler-ir-symbol-text name)
+        (ir.compiler-ir-clone-type pools ty)
+        (TypeLisp)
+        link
+        (ast.ast-extern-link-input-list-new)
+        provided?
+        (None)
+        false
+        (ir.compiler-ir-global-storage-clone storage)
+        false)]))
+
+;; Package interfaces describe imports by module. The partitioned objects
+;; carry the precise edges left after inlining, including function addresses.
+;; Leave unreadable inputs to the linker's ordinary diagnostics.
+(define (tli-archive-references!
+  [refs : (&mut str_map.Map)]
+  [path : (& str)]
+  [target : be_state.CompilerBackendTarget]) : unit
+  (match (io.try-read-file path)
+    [(ErrIoBytes _) unit]
+    [(OkIoBytes data)
+      (let
+        [bytes (byte_buf.to-string data)]
+        (match (archive.decode
+          (& bytes)
+          target
+          (ar.ArchiveIdentity 0 0)
+          (archive.default-limits))
+          [(DecodeFailed _) unit]
+          [(Decoded lib)
+            (for [member (& lib.members)]
+              (let
+                [raw
+                  (elf_input.member-bytes
+                    (& bytes)
+                    member.content-offset
+                    member.content-size)]
+                (match target
+                  [(Linux)
+                    (match (elf.read-object
+                      (& raw)
+                      (& (elf_input.compiler-request member.content-offset)))
+                      [(ReadFailed _) unit]
+                      [(ReadObject obj)
+                        (for [sym (& obj.symbols)]
+                          (match (& sym.section)
+                            [(Undefined)
+                              (str_map.insert-ref!
+                                refs
+                                (elf_input.span-name (& raw) (& sym.name))
+                                1)]
+                            [_ unit]))])]
+                  [(Windows)
+                    (match (coff.read (& raw) (& (coff.default-limits)))
+                      [(Object obj)
+                        (for [i (iterator.range 0 obj.symbols.len)]
+                          (let
+                            [sym (& (array-ref obj.symbols.slots i))]
+                            (when
+                              (= sym.section 0)
+                              (str_map.insert-ref!
+                                refs
+                                (string.copy (& sym.name))
+                                1))))]
+                      [_ unit])])))]))]))
+
+(define (tli-archive-references
+  [paths : (& (__tl_dyn-array String))]
+  [target : be_state.CompilerBackendTarget]) : str_map.Map
+  (let
+    [refs (str_map.with-capacity 64)]
+    (for [path paths]
+      (tli-archive-references! (&mut refs) path target))
+    refs))
+
+(define (tli-archive-stdlib-link [refs : (& str_map.Map)] [text : (& str)]) : i64
+  (unless (load.compiler-load-stdlib-import? text) (return -1))
+  (let
+    [link (be_state.compiler-backend-user-symbol-uncached (string.copy text))]
+    (if (str_map.contains-borrowed? refs (& link))
+      (ir.compiler-ir-symbol link)
+      -1)))
+
+;; The entry object supplies source stdlib definitions to the dependency
+;; archives. Publish the same Internal signatures and link names as partitioning
+;; so every optimizer pass sees these callers outside the current program.
+(define (tli-provide-source-stdlib
+  [program : ir.CompilerIrProgram]
+  [pools : ast.AstNodePoolContext]
+  [target : be_state.CompilerBackendTarget]
+  [paths : (& (__tl_dyn-array String))]) : ir.CompilerIrProgram
+  (when (= (array-length (deref paths)) 0) (return program))
+  (match program
+    [(Program globals functions externs authority)
+      (let
+        [refs (with-scratch (tli-archive-references paths target))]
+        [out (ir.compiler-ir-extern-builder-from-seq (& externs))]
+        (for [i (iterator.range 0 functions.len)]
+          (let
+            [func (ir.compiler-ir-function-seq-borrow (& functions) i)]
+            [name
+              (match func
+                [(Function id _ _ _ _ _ _) id])]
+            [link
+              (tli-archive-stdlib-link
+                (& refs)
+                (& (ir.compiler-ir-symbol-text name)))]
+            (when
+              (>= link 0)
+              (ir.compiler-ir-extern-builder-push!
+                (&mut out)
+                (tli-partition-function-extern pools func link true false)))))
+        (for [i (iterator.range 0 globals.len)]
+          (let
+            [global (ir.compiler-ir-global-seq-borrow (& globals) i)]
+            [name
+              (match global
+                [(Global id _ _ _) id])]
+            [link
+              (tli-archive-stdlib-link
+                (& refs)
+                (& (ir.compiler-ir-symbol-text name)))]
+            (when
+              (>= link 0)
+              (ir.compiler-ir-extern-builder-push!
+                (&mut out)
+                (tli-partition-global-extern pools global link true)))))
+        (Program
+          globals
+          functions
+          (ir.compiler-ir-extern-builder-snapshot-seq (& out))
+          authority))]))
+
 (define (tli-partition-intern-symbol!
   [interns : (&mut intern.InternCompatState)]
   [text : String])
@@ -4838,13 +5008,11 @@
                   (str_cat.str-cat
                     "tli-partition: .tli and archive disagree on startup init for module "
                     (string.copy (& (array-ref sorted-names m))))))))
-          ;; Precompute cross-module extern descriptors for all functions and
-          ;; non-private globals.
+          ;; Intern link symbols once. Construct the typed extern only for
+          ;; each actual edge, using the same ABI on both sides.
           (let
-            [fn-cross-externs : (__tl_dyn-array ir.CompilerIrExtern)
-              (__tl_make-array ir.CompilerIrExtern fn-count)]
-            [gl-cross-externs : (__tl_dyn-array ir.CompilerIrExtern)
-              (__tl_make-array ir.CompilerIrExtern gl-count)]
+            [fn-links (__tl_make-array i64 fn-count)]
+            [gl-links (__tl_make-array i64 gl-count)]
             [fn-link-syms : (__tl_dyn-array String)
               (__tl_make-array String fn-count)]
             [gl-link-syms : (__tl_dyn-array String)
@@ -4860,21 +5028,9 @@
             [skipped-modules : i64 0]
             (for [i (iterator.range 0 fn-count)]
               (match (& (array-ref whole-functions.slots i))
-                [(ir.CompilerIrFunction.Function
-                    fn-name
-                    fn-params
-                    fn-ret
-                    _
-                    _
-                    _
-                    cold?)
+                [(Function fn-name _ _ _ _ _ _)
                   (let
                     [fn-name-str : String (ir.compiler-ir-symbol-text fn-name)]
-                    [fn-sig : ast.AstType
-                      (tli-partition-fn-physical-signature
-                        pools
-                        fn-params
-                        fn-ret)]
                     [provided-idx : i64
                       (i64_map.get-value-or
                         (& provided-by-fn)
@@ -4919,26 +5075,12 @@
                         (&mut interns)
                         (string.copy (& link-sym-str)))]
                     (set! (array-ref fn-link-syms i) link-sym-str)
-                    (set!
-                      (array-ref fn-cross-externs i)
-                      (ir.CompilerIrExtern.Extern
-                        fn-name
-                        fn-name
-                        fn-name-str
-                        fn-sig
-                        (ast.AstExternAbi.TypeLisp)
-                        link-sym-id
-                        (ast.ast-extern-link-input-list-new)
-                        false
-                        (ir.CompilerIrReturnStorage.None)
-                        false
-                        (ir.CompilerIrGlobalStorage.Word)
-                        cold?)))]))
+                    (set! (array-ref fn-links i) link-sym-id))]))
             (for [i (iterator.range 0 gl-count)]
               (when
                 (not (array-ref gl-private i))
                 (match (& (array-ref whole-globals.slots i))
-                  [(ir.CompilerIrGlobal.Global gl-name gl-ty _ gl-storage)
+                  [(Global gl-name _ _ _)
                     (let
                       [gl-name-str : String
                         (ir.compiler-ir-symbol-text gl-name)]
@@ -4950,23 +5092,7 @@
                           (&mut interns)
                           (string.copy (& link-sym-str)))]
                       (set! (array-ref gl-link-syms i) link-sym-str)
-                      (set!
-                        (array-ref gl-cross-externs i)
-                        (ir.CompilerIrExtern.Extern
-                          gl-name
-                          gl-name
-                          gl-name-str
-                          (ir.compiler-ir-clone-type pools gl-ty)
-                          (ast.AstExternAbi.TypeLisp)
-                          link-sym-id
-                          (ast.ast-extern-link-input-list-new)
-                          false
-                          (ir.CompilerIrReturnStorage.None)
-                          false
-                          ;; Another module reads this cell; an inline one is
-                          ;; read by address.
-                          (ir.compiler-ir-global-storage-clone (& gl-storage))
-                          false)))])))
+                      (set! (array-ref gl-links i) link-sym-id))])))
             ;; The stdlib sysroot attaches v3 compact_ir + packed optimizer
             ;; summaries, pins module digests, verifies, and writes its `.tli`
             ;; here. Package builders write their own `.tli` (no `compact_ir`).
@@ -5203,44 +5329,16 @@
                                   (not
                                     (i64_map.contains? (& added-externs) fid)))
                                 (i64_map.insert-ref! (&mut added-externs) fid 1)
-                                (let
-                                  [cloned-ext : ir.CompilerIrExtern
-                                    (ir.compiler-ir-clone-extern
-                                      pools
-                                      (& (array-ref fn-cross-externs i)))]
-                                  (if (i64_map.contains? (& cross-avail) i)
-                                    (match cloned-ext
-                                      [(ir.CompilerIrExtern.Extern
-                                          en
-                                          es
-                                          enm
-                                          ety
-                                          eabi
-                                          elink
-                                          elinks
-                                          eprov
-                                          estor
-                                          _
-                                          ecell
-                                          cold?)
-                                        (ir.compiler-ir-extern-builder-push!
-                                          (&mut e-builder)
-                                          (ir.CompilerIrExtern.Extern
-                                            en
-                                            es
-                                            enm
-                                            ety
-                                            eabi
-                                            elink
-                                            elinks
-                                            eprov
-                                            estor
-                                            true
-                                            ecell
-                                            cold?))])
-                                    (ir.compiler-ir-extern-builder-push!
-                                      (&mut e-builder)
-                                      cloned-ext)))))])))
+                                (ir.compiler-ir-extern-builder-push!
+                                  (&mut e-builder)
+                                  (tli-partition-function-extern
+                                    pools
+                                    (ir.compiler-ir-function-seq-borrow
+                                      (& whole-functions)
+                                      i)
+                                    (array-ref fn-links i)
+                                    false
+                                    (i64_map.contains? (& cross-avail) i)))))])))
                     ;; 4. Other modules' non-private globals referenced by this module.
                     (for [i (iterator.range 0 gl-count)]
                       (when
@@ -5261,9 +5359,13 @@
                                 (i64_map.insert-ref! (&mut added-externs) gid 1)
                                 (ir.compiler-ir-extern-builder-push!
                                   (&mut e-builder)
-                                  (ir.compiler-ir-clone-extern
+                                  (tli-partition-global-extern
                                     pools
-                                    (& (array-ref gl-cross-externs i))))))])))
+                                    (ir.compiler-ir-global-seq-borrow
+                                      (& whole-globals)
+                                      i)
+                                    (array-ref gl-links i)
+                                    false))))])))
                     (let
                       [mod-globals : ir.CompilerIrGlobalSeq
                         (ir.compiler-ir-global-builder-snapshot-seq
