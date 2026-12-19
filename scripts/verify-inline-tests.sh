@@ -1487,6 +1487,15 @@ if [ "$HOST_OS" = linux ]; then
     fi
 fi
 
+# The Linux probe above already ran this source under its 1 GiB cap, so the
+# aggregate batch omits it there and folds the probe result into the same
+# accounting instead of executing it a second time.
+DISCOVERED_BATCH="$DISCOVERED"
+if [ "$HOST_OS" = linux ]; then
+    DISCOVERED_BATCH="$WORKDIR/discovered.batch.txt"
+    grep -vxF 'src/compiler_profile_summary.tl' "$DISCOVERED" > "$DISCOVERED_BATCH" || true
+fi
+
 run_stdout="$WORKDIR/run.batch.stdout"
 run_stderr="$WORKDIR/run.batch.stderr"
 run_counts="$WORKDIR/run.counts.txt"
@@ -1509,7 +1518,7 @@ inline_test_merge_pool_timing() {
     done < "$INLINE_TEST_QUEUE"
 }
 
-inline_test_plan_chunks "$DISCOVERED" "$WORKDIR" "$INLINE_TEST_QUEUE"
+inline_test_plan_chunks "$DISCOVERED_BATCH" "$WORKDIR" "$INLINE_TEST_QUEUE"
 chunk_count=$(wc -l < "$INLINE_TEST_QUEUE" | tr -d ' ')
 bounded_pool_init "$INLINE_TEST_POOL_DIR" "$INLINE_TEST_POOL_BUDGET_MIB" \
     "$INLINE_TEST_QUEUE" || exit 1
@@ -1535,6 +1544,20 @@ inline_test_merge_pool_timing required
 
 : > "$run_stdout"
 : > "$run_stderr"
+if [ "$HOST_OS" = linux ]; then
+    profile_summary_total=$(sed -n 's/^TypeLisp tests: .* passed; 0 failed; .* ignored; .* slow-skipped; \([0-9][0-9]*\) total$/\1/p' "$profile_summary_stderr")
+    if [ -z "$profile_summary_total" ] ||
+        [ "$(printf '%s\n' "$profile_summary_total" | wc -l)" -ne 1 ] ||
+        [ "$profile_summary_total" -eq 0 ]; then
+        echo "compiler_profile_summary inline test reported no single passing summary" >&2
+        show_streams "$profile_summary_stdout" "$profile_summary_stderr"
+        exit 1
+    fi
+    printf 'TypeLisp test file: src/compiler_profile_summary.tl (%s test(s))\n' \
+        "$profile_summary_total" >> "$run_stdout"
+    cat "$profile_summary_stdout" >> "$run_stdout"
+    cat "$profile_summary_stderr" >> "$run_stderr"
+fi
 while IFS='|' read -r settle_job settle_cap; do
     inline_test_settle_job "$settle_job" "$WORKDIR" "$run_stdout" "$run_stderr" "$settle_cap" || exit 1
 done < "$INLINE_TEST_QUEUE"
