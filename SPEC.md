@@ -5053,6 +5053,30 @@ Example:
   - `linux-libraries`, `linux-search-paths`, `linux-args` and
     `windows-libraries`, `windows-search-paths`, `windows-args` add inputs only
     when building for that target.
+  - `(windows-resources "app.res" ...)` declares one or more compiled `.res`
+    paths relative to the declaring package's manifest directory (Windows
+    targets only; empty lists, empty strings, non-strings, duplicate paths, and
+    paths escaping the manifest directory are rejected). `(windows-manifest
+    none | default | (file "app.manifest") | (structured ...))` sets the
+    application manifest policy (Windows targets only; omitting the key means
+    `default`, which embeds `asInvoker` and `UTF-8` as `RT_MANIFEST` 1 in
+    language 1033). In `(structured ...)`, `(execution-level
+    as-invoker|highest-available|require-administrator)` and
+    `(active-code-page utf-8)` are accepted in any order (at least one field
+    required; omitted `execution-level` defaults to `as-invoker`; omitting
+    `active-code-page` omits the `<application>` block; unknown/duplicate fields
+    and invalid values are rejected). Both keys are accepted directly in
+    `(link ...)` or inside a nested `(windows ...)` scope (duplicates across
+    scopes are rejected), and are rejected inside `(linux ...)`. No `mt.exe`,
+    `rc.exe`, or `cvtres` tool is invoked. The root package owns the
+    application manifest; dependencies declaring a non-default
+    `windows-manifest` are rejected cleanly. Declared `.res` files merge across
+    the package graph with package provenance, and missing/unreadable/invalid
+    `.res` files, invalid manifest files, and duplicate Type/Name/Language
+    resource leaves (including `RT_MANIFEST` conflicts) are diagnosed before PE
+    serialization and before invoking any host linker. The `.runtime-inputs`
+    freshness sidecar hashes every `.res` file's bytes, the manifest mode and
+    structured fields, and any `(file ...)` manifest's bytes.
   - Each field is a list of one or more non-empty strings. Unknown field names,
     a repeated `link` section, a repeated field, empty strings, and non-string
     values are rejected with manifest diagnostics.

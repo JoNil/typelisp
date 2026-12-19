@@ -875,6 +875,27 @@
               (set! data (align8 (+ data l.size)))))
           (Ok (Tree out entries)))))))
 
+;; Validate every live resource input and diagnose any duplicate leaf before
+;; PE serialization or host-linker invocation.
+(define (validate! [g : (& graph.Graph)]) : graph.Status
+  (let
+    [inputs : i64 0]
+    [ls (leaves.new)]
+    (for [i (iterator.range 1 g.sections.len)]
+      (when
+        (and
+          (graph.section-live? g (& (array-ref g.sections.slots i)))
+          (= (array-ref g.sections.slots i).class input.resource))
+        (+= inputs 1)))
+    (when (= inputs 0) (return (Ok)))
+    (try (inputs! g (&mut ls)))
+    (let
+      [rows (order (& ls))]
+      [why (conflict g (& ls) (& rows))]
+      (if (string.eq (& why) "")
+        (Ok)
+        (Err why)))))
+
 ;; Replace every live resource input with one linker-built `.rsrc` section
 ;; holding the merged tree; each input is retired into it.
 (define (merge! [g : (&mut graph.Graph)]) : graph.Status

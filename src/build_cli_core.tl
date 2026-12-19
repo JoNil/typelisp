@@ -791,6 +791,63 @@
       [has-output (Err "build: -o requires a source file argument")]
       [else (Ok (Package manifest has-manifest options))])))
 
+(define (build-package-worker-windows-manifest-add!
+  [manifest : (&mut load.CompilerPkgWindowsManifest)]
+  [args : (&mut cli_option.CliArgs)]
+  [field : (& str)]
+  [value : String]) : unit
+  (cond
+    [(string.eq field "manifest")
+      (cond
+        [(string.eq (& value) "none")
+          (set! (deref manifest) (load.compiler-pkg-windows-manifest-none))]
+        [(string.eq (& value) "default")
+          (set! (deref manifest) (load.compiler-pkg-windows-manifest-default))]
+        [else
+          (cli_option.cli-args-fail!
+            args
+            "build: invalid worker windows-manifest value")])]
+    [(string.eq field "manifest-file")
+      (set! (deref manifest) (load.compiler-pkg-windows-manifest-file value))]
+    [(string.eq field "manifest-structured")
+      (let
+        [sep (string.index-of-byte (& value) 0 (cast 58 : u8))]
+        (if (< sep 0)
+          (cli_option.cli-args-fail!
+            args
+            "build: invalid worker windows-manifest structured value")
+          (let
+            [level-name (string.substring (& value) 0 sep)]
+            [cp-name
+              (string.substring
+                (& value)
+                (+ sep 1)
+                (string.string-length (& value)))]
+            [code
+              (load.compiler-pkg-windows-execution-level-code (& level-name))]
+            (cond
+              [(< code 0)
+                (cli_option.cli-args-fail!
+                  args
+                  "build: invalid worker windows-manifest execution level")]
+              [(string.eq (& cp-name) "utf-8")
+                (set!
+                  (deref manifest)
+                  (load.compiler-pkg-windows-manifest-structured
+                    (load.compiler-pkg-windows-execution-level-from-code code)
+                    true))]
+              [(string.eq (& cp-name) "none")
+                (set!
+                  (deref manifest)
+                  (load.compiler-pkg-windows-manifest-structured
+                    (load.compiler-pkg-windows-execution-level-from-code code)
+                    false))]
+              [else
+                (cli_option.cli-args-fail!
+                  args
+                  "build: invalid worker windows-manifest active code page")]))))]
+    [else (cli_option.cli-args-fail! args "build: invalid worker link field")]))
+
 (define (build-package-worker-link-add!
   [set : (&mut load.CompilerPkgLinkSet)]
   [args : (&mut cli_option.CliArgs)]
@@ -1169,11 +1226,26 @@
                   field
                   value)]
               [(string.eq scope "windows")
-                (build-package-worker-link-add!
-                  (&mut manifest.link.windows)
-                  (&mut args)
-                  field
-                  value)]
+                (cond
+                  [(string.eq (& field) "res")
+                    (fs.string-vector-push!
+                      (&mut manifest.link.windows-resources)
+                      value)]
+                  [(or
+                      (string.eq (& field) "manifest")
+                      (string.eq (& field) "manifest-file")
+                      (string.eq (& field) "manifest-structured"))
+                    (build-package-worker-windows-manifest-add!
+                      (&mut manifest.link.windows-manifest)
+                      (&mut args)
+                      (& field)
+                      value)]
+                  [else
+                    (build-package-worker-link-add!
+                      (&mut manifest.link.windows)
+                      (&mut args)
+                      field
+                      value)])]
               [else
                 (cli_option.cli-args-fail!
                   (&mut args)
@@ -1729,6 +1801,45 @@
     (& (str_cat.str-cat-scoped prefix "search-paths"))
     (& set.search-paths)))
 
+(define (build-package-fetched-files
+  [root : (& str)]
+  [name : (& str)]
+  [field : (& str)]
+  [paths : (& fs.FsStringVector)])
+  (:cold) : ResultBuildPackageString
+  (for [index (iterator.range 0 (fs.string-vector-len paths))]
+    (let
+      [path : String (fs.string-vector-get paths index "")]
+      [normalized : String (fs.path-normalize (& path))]
+      (unless
+        (cache_inventory.package-inventory-native-search-path? (& normalized))
+        (return
+          (Err
+            (build-package-failure
+              CacheIntegrity
+              (string.copy root)
+              (str_cat.str-cat-scoped
+                "build: fetched package `"
+                (string.copy name)
+                "` field `"
+                (string.copy field)
+                "` path `"
+                (string.copy (& path))
+                "` is outside the committed checkout inventory")))))
+      (let
+        [_
+          (try
+            (build-package-checkout-result
+              root
+              (package_source_core.package-source-confined-existing-path
+                (string.copy name)
+                (string.copy field)
+                (string.copy (& path))
+                (string.copy root)
+                (package_source_core.PackageSourceConfinedPathKind.File))))]
+        unit)))
+  (Ok ""))
+
 (define (build-package-validate-fetched-native-link
   [root : (& str)]
   [manifest : (& load.CompilerPkgManifest)])
@@ -1748,11 +1859,33 @@
           (& manifest.name)
           "linux-"
           (& manifest.link.linux)))]
-    (build-package-fetched-link-set
-      root
-      (& manifest.name)
-      "windows-"
-      (& manifest.link.windows))))
+    [_
+      (try
+        (build-package-fetched-link-set
+          root
+          (& manifest.name)
+          "windows-"
+          (& manifest.link.windows)))]
+    [_
+      (try
+        (build-package-fetched-files
+          root
+          (& manifest.name)
+          "windows-resources"
+          (& manifest.link.windows-resources)))]
+    (match (& manifest.link.windows-manifest.mode)
+      [(File)
+        (let
+          [paths : fs.FsStringVector (fs.string-vector-new)]
+          (fs.string-vector-push!
+            (&mut paths)
+            (string.copy (& manifest.link.windows-manifest.path)))
+          (build-package-fetched-files
+            root
+            (& manifest.name)
+            "windows-manifest"
+            (& paths)))]
+      [_ (Ok "")])))
 
 ;; Use the same bytes for the Git object check, the parse and any error
 ;; excerpt. The graph carries the parsed manifest into worker metadata.
@@ -4334,6 +4467,20 @@
                 (& node.manifest))
                 [(Err failure) (return (Err failure))]
                 [(Ok _) unit])])
+          (when
+            (and
+              (be_facts.compiler-backend-target-windows? target)
+              (load.compiler-pkg-windows-manifest-non-default?
+                (& node.manifest.link.windows-manifest)))
+            (return
+              (Err
+                (build-package-failure
+                  DependencyPolicy
+                  (string.copy (& node.manifest-path))
+                  (str_cat.str-cat-scoped
+                    "build: dependency package `"
+                    (string.copy (& node.manifest.name))
+                    "` declares a non-default `windows-manifest`; only the root package may own the application manifest")))))
           (set!
             out
             (let
@@ -5762,6 +5909,72 @@
       (Ok out)
       (Err error))))
 
+(define (build-package-link-windows-resources-transcript
+  [target : be_state.CompilerBackendTarget]
+  [inputs : (& build_run_core.SourceToolLinkInputs)])
+  (:cold) : ResultBuildString
+  (match target
+    [(Linux) (Ok "")]
+    [(Windows)
+      (let
+        [res-files : process.ProcessStringList
+          (build_run_core.source-tool-link-inputs-windows-resources inputs)]
+        [count : i64 (process.args-count res-files)]
+        [out : String ""]
+        [ok : bool true]
+        [error : String ""]
+        [index : i64 0]
+        (while (and ok (< index count))
+          (let
+            [path : String (process.args-ref res-files index)]
+            (match (build-package-link-path-transcript path)
+              [(Err message)
+                (set! ok false)
+                (set! error message)]
+              [(Ok text) (set! out (str_cat.str-cat out text))])
+            (+= index 1)))
+        (unless ok (return (Err error)))
+        (let
+          [mf (& inputs.windows-manifest)]
+          [manifest-text : String
+            (match (& mf.mode)
+              [(Unset)
+                (build-package-transcript-field
+                  "windows-manifest-mode"
+                  "default")]
+              [(Default)
+                (build-package-transcript-field
+                  "windows-manifest-mode"
+                  "default")]
+              [(None)
+                (build-package-transcript-field "windows-manifest-mode" "none")]
+              [(Structured)
+                (str_cat.str-cat
+                  (build-package-transcript-field
+                    "windows-manifest-mode"
+                    "structured")
+                  (build-package-transcript-field
+                    "windows-manifest-execution-level"
+                    (load.compiler-pkg-windows-execution-level-name
+                      (& mf.execution-level)))
+                  (build-package-transcript-field
+                    "windows-manifest-active-code-page"
+                    (if mf.active-code-page-utf8
+                      "utf-8"
+                      "none")))]
+              [(File)
+                (let
+                  [file-text
+                    (try
+                      (build-package-link-path-transcript
+                        (string.copy (& mf.path))))]
+                  (str_cat.str-cat
+                    (build-package-transcript-field
+                      "windows-manifest-mode"
+                      "file")
+                    file-text))])]
+          (Ok (str_cat.str-cat out manifest-text))))]))
+
 (define (build-package-link-file-transcript
   [target : be_state.CompilerBackendTarget]
   [inputs : (& build_run_core.SourceToolLinkInputs)])
@@ -5770,10 +5983,13 @@
     [raw-text (try (build-package-link-raw-file-transcript inputs))]
     [library-text
       (try (build-package-link-library-files-transcript target inputs))]
+    [windows-res-text
+      (try (build-package-link-windows-resources-transcript target inputs))]
     (Ok
       (str_cat.str-cat
         raw-text
         library-text
+        windows-res-text
         (build-package-link-origins-transcript inputs)))))
 
 ;; Each link input's kind, value and declaring package, manifest and field, in
