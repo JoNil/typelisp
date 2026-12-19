@@ -623,6 +623,24 @@
     (ast.ty-node-pool-reset!)
     ok))
 
+(define (compiler-ast-c-export-metadata-smoke?) : bool
+  (let
+    [sym : ci.InternId (ci.intern-id-from-renderable (ci.intern "pub_c_fn"))]
+    [raw : ast.AstFnMetadata (ast.ast-fn-metadata (ast.ast-fn-export-id sym))]
+    [cexp : ast.AstFnMetadata
+      (ast.ast-fn-metadata (ast.ast-fn-c-export-id sym))]
+    [cloned : ast.AstFnMetadata (ast.ast-fn-metadata-clone (& cexp))]
+    (and
+      (match (ast.ast-fn-metadata-c-export (& raw))
+        [(No) true]
+        [_ false])
+      (match (ast.ast-fn-metadata-c-export (& cloned))
+        [(CExport got) (ci.intern-id-eq? got sym)]
+        [_ false])
+      (match (ast.ast-fn-metadata-export (& cloned))
+        [(CExport got) (ci.intern-id-eq? got sym)]
+        [_ false]))))
+
 (define (compiler-ast-spmd-metadata-clone-smoke?) : bool
   (let
     [classes : ast.AstSpmdParamClassList (ast.ast-spmd-param-class-list-new)]
@@ -834,6 +852,7 @@
     [pool-exhaustion-ok? : bool (compiler-ast-type-pool-exhaustion-smoke?)]
     [node-stride-ok? : bool (ast-node-stride-pinned?)]
     [spmd-metadata-clone-ok? : bool (compiler-ast-spmd-metadata-clone-smoke?)]
+    [c-export-metadata-ok? : bool (compiler-ast-c-export-metadata-smoke?)]
     [imported-spmd-metadata-clone-ok? : bool
       (compiler-ast-imported-spmd-metadata-clone-smoke?)]
     [param : ast.AstParam
@@ -858,6 +877,7 @@
           pool-exhaustion-ok?
           node-stride-ok?
           spmd-metadata-clone-ok?
+          c-export-metadata-ok?
           imported-spmd-metadata-clone-ok?)
           (+
             (ast.ast-type-tag (& fn-ty))
@@ -1432,9 +1452,7 @@
         (ast-unwrap-memo-range-matches-naive? bases 0 (+ m2 1))
         (= (ast.ast-expr-segment-bases-unwrapped-id bases m2) leaf-a)
         (= (ast.ast-expr-segment-bases-peel-id bases s2 false) m1)
-        (match (ast.ast-expr-unspan-with-pools
-          (& pools)
-          (& (ast.ast-expr-segment-bases-get bases m2)))
+        (match (ast.ast-node-pool-context-expr-get-unspanned (& pools) m2)
           [(Literal _) true]
           [_ false]))]
     [_
@@ -1447,9 +1465,7 @@
     [step2-ok : bool
       (and
         (ast-unwrap-memo-range-matches-naive? bases 0 (+ m2 1))
-        (match (ast.ast-expr-unspan-with-segment-bases
-          bases
-          (& (ast.ast-expr-segment-bases-get bases m2)))
+        (match (ast.ast-expr-segment-bases-get-unspanned bases m2)
           [(Var name) (= name cbi.compiler-builtin-id-fix-input)]
           [_ false]))]
     [_

@@ -3,6 +3,7 @@
 (import stdlib.string)
 (import (vector.vector String) as svec)
 (import compiler_typecheck_core as tc_core)
+(import compiler_ffi_abi as ffi_abi)
 (import compiler_load as load)
 (import compiler_specialize as spec)
 (import compiler_ast_types as ast)
@@ -359,18 +360,19 @@
                           (ci.intern-source-name-session-handle
                             (ci.intern-source-name-session-from-state
                               (& intern-state)))]
-                        (tc_core.typecheck-compiler-specialized-program-with-paths-checked-cache-with-pools-and-source-names-and-prefix-cache-state-and-intern-state
-                          load-state
-                          prefix-cache
-                          job-state
-                          (& final-program)
-                          final-paths
-                          stdlib-roots
-                          cache-scope
-                          pools
-                          source-names
-                          (&mut intern-state)
-                          retain-global-call-effects))]
+                        (ffi_abi.ffi-abi-validate-checked-result
+                          (tc_core.typecheck-compiler-specialized-program-with-paths-checked-cache-with-pools-and-source-names-and-prefix-cache-state-and-intern-state
+                            load-state
+                            prefix-cache
+                            job-state
+                            (& final-program)
+                            final-paths
+                            stdlib-roots
+                            cache-scope
+                            pools
+                            source-names
+                            (&mut intern-state)
+                            retain-global-call-effects)))]
                     [(Err diag)
                       (Err (cdiag.compiler-diagnostic-list-box-single diag))])]
                 [(Err diag)

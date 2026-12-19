@@ -1576,7 +1576,9 @@
       (load.CompilerPkgLink
         (build-package-graph-test-link-set "m" "vendor" "-Wl,--as-needed")
         (build-package-graph-test-link-set linux-library "" "")
-        (build-package-graph-test-link-set windows-library "" ""))
+        (build-package-graph-test-link-set windows-library "" "")
+        (fs.string-vector-new)
+        (load.compiler-pkg-windows-manifest-unset))
       (Local))))
 
 (cfg
@@ -1622,7 +1624,9 @@
       (load.CompilerPkgLink
         (build-package-graph-test-link-set "" "" "")
         (build-package-graph-test-link-set "" linux-search-path "")
-        (build-package-graph-test-link-set "" "" ""))
+        (build-package-graph-test-link-set "" "" "")
+        (fs.string-vector-new)
+        (load.compiler-pkg-windows-manifest-unset))
       (Fetched "fetched" (fs.current-dir) (events.CacheRemote "" false)))))
 
 ;; A direct dependency's `(link ...)` section reaches the binary's link (#6982):
@@ -2170,7 +2174,9 @@
             ""
             (if (= scope 2)
               "-o"
-              "")))
+              ""))
+          (fs.string-vector-new)
+          (load.compiler-pkg-windows-manifest-unset))
         provenance))))
 
 (test
@@ -2606,3 +2612,84 @@
           (= imported.span.start-line 4)
           (= imported.span.start-col 26))
         (io.panic "package diagnostic paths were not made physical")))))
+
+(test
+  build-package-windows-resources-and-manifest-policy
+  (let
+    [dep-res : fs.FsStringVector (fs.string-vector-new)]
+    (fs.string-vector-push! (&mut dep-res) "res/dep.res")
+    (let
+      [dep-ok : build.BuildPackageGraphNode
+        (build-package-graph-test-link-node
+          "dep/typelisp.pkg"
+          "dep"
+          (load.CompilerPkgLink
+            (build-package-graph-test-link-set "" "" "")
+            (build-package-graph-test-link-set "" "" "")
+            (build-package-graph-test-link-set "" "" "")
+            dep-res
+            (load.compiler-pkg-windows-manifest-default))
+          (Local))]
+      [dep-non-default : build.BuildPackageGraphNode
+        (build-package-graph-test-link-node
+          "bad/typelisp.pkg"
+          "bad"
+          (load.CompilerPkgLink
+            (build-package-graph-test-link-set "" "" "")
+            (build-package-graph-test-link-set "" "" "")
+            (build-package-graph-test-link-set "" "" "")
+            (fs.string-vector-new)
+            (load.compiler-pkg-windows-manifest-none))
+          (Local))]
+      [dep-ok-nodes : build.BuildPackageGraphNodeVec
+        (build.build-package-graph-node-vec-push
+          (build.build-package-graph-node-vec-with-capacity 1)
+          dep-ok)]
+      [merged : build_run_core.SourceToolLinkInputs
+        (match (build.build-package-graph-link-inputs
+          false
+          true
+          (& dep-ok-nodes)
+          (Release)
+          (Windows))
+          [(Ok inputs) inputs]
+          [(Err failure)
+            (io.panic (build.build-package-render-failure failure))])]
+      [res-list : process.ProcessStringList
+        (build_run_core.source-tool-link-inputs-windows-resources (& merged))]
+      [origins : build_run_core.SourceToolLinkOrigins
+        (build_run_core.source-tool-link-inputs-origins (& merged))]
+      [has-res-origin? : bool false]
+      (for [i (iterator.range 0 (process.args-count origins.kinds))]
+        (when
+          (and
+            (string.eq (process.args-ref origins.kinds i) "windows-resource")
+            (string.contains
+              (& (process.args-ref origins.declared-by i))
+              "windows-resources"))
+          (set! has-res-origin? true)))
+      (unless
+        (and
+          (= (process.args-count res-list) 1)
+          (string.contains (& (process.args-ref res-list 0)) "dep.res")
+          has-res-origin?)
+        (io.panic "dependency windows-resources did not merge with provenance"))
+      (let
+        [bad-nodes : build.BuildPackageGraphNodeVec
+          (build.build-package-graph-node-vec-push
+            (build.build-package-graph-node-vec-with-capacity 1)
+            dep-non-default)]
+        (match (build.build-package-graph-link-inputs
+          false
+          true
+          (& bad-nodes)
+          (Release)
+          (Windows))
+          [(Ok _)
+            (io.panic "non-default dependency windows-manifest was accepted")]
+          [(Err failure)
+            (unless
+              (string.contains
+                (& (build.build-package-render-failure failure))
+                "only the root package may own the application manifest")
+              (io.panic "unexpected non-default dependency manifest diagnostic"))])))))

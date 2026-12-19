@@ -242,7 +242,7 @@
     (string.substring text start (- (string.string-length text) start))))
 
 (define (manual-result-unspan [id : i64]) : ast.AstExpr
-  (ast.ast-expr-unspan (& (ast.ast-node-get id))))
+  (ast.ast-expr-get-unspanned id))
 
 (define (manual-result-payload-binder [subs : (& ast.AstPatternList)]) : ManualResultBinder
   (if (= subs.len 1)

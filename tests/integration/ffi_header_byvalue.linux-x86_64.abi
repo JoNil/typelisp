@@ -37,20 +37,20 @@ field x 0 0 i32
 field y 4 0 i32
 field z 8 0 i32
 end
-export fb_big_shift fb_big_shift
+export function fb_big_shift fb_big_shift
 at 112 1 114 42 tests/integration/ffi_header_byvalue.tl
 ret struct Big
 param struct Big
 param i64
 end
-export fb_big_sum fb_big_sum
+export function fb_big_sum fb_big_sum
 at 116 1 118 63 tests/integration/ffi_header_byvalue.tl
 ret i64
 param i64
 param struct Big
 param i64
 end
-export fb_bool_count fb_bool_count
+export function fb_bool_count fb_bool_count
 at 55 1 89 11 tests/integration/ffi_header_byvalue.tl
 ret i64
 param bool
@@ -62,39 +62,39 @@ param bool
 param bool
 param bool
 end
-export fb_bool_xor fb_bool_xor
+export function fb_bool_xor fb_bool_xor
 at 51 1 53 12 tests/integration/ffi_header_byvalue.tl
 ret bool
 param bool
 param bool
 end
-export fb_int_float_step fb_int_float_step
+export function fb_int_float_step fb_int_float_step
 at 95 1 97 36 tests/integration/ffi_header_byvalue.tl
 ret struct IntFloat
 param struct IntFloat
 end
-export fb_mixed_swap fb_mixed_swap
+export function fb_mixed_swap fb_mixed_swap
 at 120 1 122 45 tests/integration/ffi_header_byvalue.tl
 ret struct Mixed
 param struct Mixed
 end
-export fb_rgb_bright fb_rgb_bright
+export function fb_rgb_bright fb_rgb_bright
 at 108 1 110 66 tests/integration/ffi_header_byvalue.tl
 ret bool
 param struct Rgb
 end
-export fb_rgb_invert fb_rgb_invert
+export function fb_rgb_invert fb_rgb_invert
 at 99 1 106 30 tests/integration/ffi_header_byvalue.tl
 ret struct Rgb
 param struct Rgb
 param bool
 end
-export fb_segment_flip fb_segment_flip
+export function fb_segment_flip fb_segment_flip
 at 124 1 126 25 tests/integration/ffi_header_byvalue.tl
 ret struct Segment
 param struct Segment
 end
-export fb_spill fb_spill
+export function fb_spill fb_spill
 at 139 1 165 31 tests/integration/ffi_header_byvalue.tl
 ret f64
 param i32
@@ -108,13 +108,13 @@ param struct Rgb
 param bool
 param struct Pair
 end
-export fb_tagged_bump fb_tagged_bump
+export function fb_tagged_bump fb_tagged_bump
 at 128 1 135 17 tests/integration/ffi_header_byvalue.tl
 ret struct Tagged
 param struct Tagged
 param bool
 end
-export fb_vec3_scale fb_vec3_scale
+export function fb_vec3_scale fb_vec3_scale
 at 91 1 93 40 tests/integration/ffi_header_byvalue.tl
 ret struct Vec3
 param struct Vec3

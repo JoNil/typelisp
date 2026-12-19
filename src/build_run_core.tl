@@ -117,12 +117,29 @@
   ;; linker group, so an archive may need a library named before it and two
   ;; archives may reference each other.
   (archives process.ProcessStringList)
+  ;; Declared Windows compiled `.res` resource files (absolute/resolved paths).
+  (windows-resources process.ProcessStringList)
+  ;; Declared Windows application manifest policy (`Unset` means `Default`).
+  (windows-manifest load.CompilerPkgWindowsManifest)
+  ;; Declaring package/manifest label for `windows-manifest` diagnostics.
+  (windows-manifest-origin String)
   ;; Every declaration, kept even when a merge drops its input as a duplicate.
   (origins SourceToolLinkOrigins)
   ;; Where `--link-explain` writes the link's explanation, or "".
   (explain-path String))
 
-(clone_gen.gen-clone SourceToolLinkInputs)
+(define (clone-source-tool-link-inputs [inputs : (& SourceToolLinkInputs)])
+  (:cold) : SourceToolLinkInputs
+  (SourceToolLinkInputs
+    (process.clone-process-string-list (& inputs.libs))
+    (process.clone-process-string-list (& inputs.search-dirs))
+    (process.clone-process-string-list (& inputs.raw-args))
+    (process.clone-process-string-list (& inputs.archives))
+    (process.clone-process-string-list (& inputs.windows-resources))
+    (load.clone-compiler-pkg-windows-manifest (& inputs.windows-manifest))
+    (string.copy (& inputs.windows-manifest-origin))
+    (clone-source-tool-link-origins (& inputs.origins))
+    (string.copy (& inputs.explain-path))))
 
 (defenum ResultSourceToolLinkInputs
   (:must-use)
@@ -255,6 +272,9 @@
     (process.args-empty)
     (process.args-empty)
     (process.args-empty)
+    (process.args-empty)
+    (load.compiler-pkg-windows-manifest-unset)
+    ""
     (source-tool-link-origins-empty)
     ""))
 
@@ -267,6 +287,9 @@
     (process.args-empty)
     (process.args-empty)
     archives
+    (process.args-empty)
+    (load.compiler-pkg-windows-manifest-unset)
+    ""
     (source-tool-link-origins-empty)
     ""))
 
@@ -289,6 +312,11 @@
   [inputs : (& inputs SourceToolLinkInputs)])
   (:cold) : process.ProcessStringList
   (process.clone-process-string-list (& inputs.archives)))
+
+(define (source-tool-link-inputs-windows-resources
+  [inputs : (& inputs SourceToolLinkInputs)])
+  (:cold) : process.ProcessStringList
+  (process.clone-process-string-list (& inputs.windows-resources)))
 
 (define (source-tool-link-inputs-origins
   [inputs : (& inputs SourceToolLinkInputs)])
@@ -339,37 +367,22 @@
   [inputs : SourceToolLinkInputs]
   [name : String])
   (:cold) : SourceToolLinkInputs
-  (SourceToolLinkInputs
-    (source-tool-args-append inputs.libs (& name))
-    inputs.search-dirs
-    inputs.raw-args
-    inputs.archives
-    inputs.origins
-    (string.copy (& inputs.explain-path))))
+  (set! inputs.libs (source-tool-args-append inputs.libs (& name)))
+  inputs)
 
 (define (source-tool-link-inputs-add-search-dir
   [inputs : SourceToolLinkInputs]
   [dir : String])
   (:cold) : SourceToolLinkInputs
-  (SourceToolLinkInputs
-    inputs.libs
-    (source-tool-args-append inputs.search-dirs (& dir))
-    inputs.raw-args
-    inputs.archives
-    inputs.origins
-    (string.copy (& inputs.explain-path))))
+  (set! inputs.search-dirs (source-tool-args-append inputs.search-dirs (& dir)))
+  inputs)
 
 (define (source-tool-link-inputs-add-raw-arg
   [inputs : SourceToolLinkInputs]
   [arg-value : String])
   (:cold) : SourceToolLinkInputs
-  (SourceToolLinkInputs
-    inputs.libs
-    inputs.search-dirs
-    (source-tool-args-append inputs.raw-args (& arg-value))
-    inputs.archives
-    inputs.origins
-    (string.copy (& inputs.explain-path))))
+  (set! inputs.raw-args (source-tool-args-append inputs.raw-args (& arg-value)))
+  inputs)
 
 (define (source-tool-link-inputs-add-archive-unique
   [inputs : SourceToolLinkInputs]
@@ -377,13 +390,25 @@
   (:cold) : SourceToolLinkInputs
   (if (source-tool-string-list-contains? (& inputs.archives) (& archive))
     inputs
-    (SourceToolLinkInputs
-      inputs.libs
-      inputs.search-dirs
-      inputs.raw-args
-      (source-tool-args-append inputs.archives (& archive))
-      inputs.origins
-      (string.copy (& inputs.explain-path)))))
+    (begin
+      (set!
+        inputs.archives
+        (source-tool-args-append inputs.archives (& archive)))
+      inputs)))
+
+(define (source-tool-link-inputs-add-windows-resource-unique
+  [inputs : SourceToolLinkInputs]
+  [res-path : String])
+  (:cold) : SourceToolLinkInputs
+  (if (source-tool-string-list-contains?
+    (& inputs.windows-resources)
+    (& res-path))
+    inputs
+    (begin
+      (set!
+        inputs.windows-resources
+        (source-tool-args-append inputs.windows-resources (& res-path)))
+      inputs)))
 
 (define (source-tool-link-inputs-with-hydrated-archives
   [inputs : SourceToolLinkInputs])
@@ -445,17 +470,29 @@
   [right : (& SourceToolLinkInputs)]
   [dedup-raw? : bool])
   (:cold) : SourceToolLinkInputs
-  (SourceToolLinkInputs
-    (source-tool-string-list-merge-unique left.libs right.libs)
-    (source-tool-string-list-merge-unique left.search-dirs right.search-dirs)
-    (if dedup-raw?
-      (source-tool-string-list-merge-unique left.raw-args right.raw-args)
-      (source-tool-args-concat left.raw-args right.raw-args))
-    (source-tool-string-list-merge-unique left.archives right.archives)
-    (source-tool-link-origins-append left.origins right.origins)
-    (if (string.eq (& left.explain-path) "")
-      (string.copy (& right.explain-path))
-      (string.copy (& left.explain-path)))))
+  (let
+    [keep-left-manifest?
+      (load.compiler-pkg-windows-manifest-set? (& left.windows-manifest))]
+    (SourceToolLinkInputs
+      (source-tool-string-list-merge-unique left.libs right.libs)
+      (source-tool-string-list-merge-unique left.search-dirs right.search-dirs)
+      (if dedup-raw?
+        (source-tool-string-list-merge-unique left.raw-args right.raw-args)
+        (source-tool-args-concat left.raw-args right.raw-args))
+      (source-tool-string-list-merge-unique left.archives right.archives)
+      (source-tool-string-list-merge-unique
+        left.windows-resources
+        right.windows-resources)
+      (if keep-left-manifest?
+        (load.clone-compiler-pkg-windows-manifest (& left.windows-manifest))
+        (load.clone-compiler-pkg-windows-manifest (& right.windows-manifest)))
+      (if keep-left-manifest?
+        (string.copy (& left.windows-manifest-origin))
+        (string.copy (& right.windows-manifest-origin)))
+      (source-tool-link-origins-append left.origins right.origins)
+      (if (string.eq (& left.explain-path) "")
+        (string.copy (& right.explain-path))
+        (string.copy (& left.explain-path))))))
 
 (define (source-tool-link-inputs-add-ast
   [inputs : SourceToolLinkInputs]
@@ -463,29 +500,16 @@
   (:cold) : SourceToolLinkInputs
   (match item
     [(Lib name)
-      (SourceToolLinkInputs
-        (source-tool-args-append-unique inputs.libs name)
-        inputs.search-dirs
-        inputs.raw-args
-        inputs.archives
-        inputs.origins
-        (string.copy (& inputs.explain-path)))]
+      (set! inputs.libs (source-tool-args-append-unique inputs.libs name))]
     [(Search dir)
-      (SourceToolLinkInputs
-        inputs.libs
-        (source-tool-args-append-unique inputs.search-dirs dir)
-        inputs.raw-args
-        inputs.archives
-        inputs.origins
-        (string.copy (& inputs.explain-path)))]
-    [(Arg arg-value)
-      (SourceToolLinkInputs
-        inputs.libs
+      (set!
         inputs.search-dirs
-        (source-tool-args-append-unique inputs.raw-args arg-value)
-        inputs.archives
-        inputs.origins
-        (string.copy (& inputs.explain-path)))]))
+        (source-tool-args-append-unique inputs.search-dirs dir))]
+    [(Arg arg-value)
+      (set!
+        inputs.raw-args
+        (source-tool-args-append-unique inputs.raw-args arg-value))])
+  inputs)
 
 (defstruct ExternLinkOrigins
   (kinds cli_svec.Vec)
@@ -707,6 +731,89 @@
     prefix
     set))
 
+(define (build-package-link-add-windows-resources
+  [inputs : SourceToolLinkInputs]
+  [manifest-dir : (& str)]
+  [owner : (& str)]
+  [vec : (& fs.FsStringVector)])
+  (:cold) : SourceToolLinkInputs
+  (let
+    [out : SourceToolLinkInputs inputs]
+    [declared : String
+      (build-package-link-declared-by (string.copy owner) "windows-resources")]
+    (for [idx (iterator.range 0 (fs.string-vector-len vec))]
+      (let
+        [raw : String (fs.string-vector-get vec idx "")]
+        [resolved : String
+          (build-package-link-resolve-search-path
+            (string.copy manifest-dir)
+            raw)]
+        (set!
+          out
+          (source-tool-link-inputs-add-windows-resource-unique
+            (source-tool-link-inputs-add-origin
+              out
+              "windows-resource"
+              (string.copy (& resolved))
+              (& declared))
+            resolved))))
+    out))
+
+(define (build-package-windows-manifest-summary
+  [manifest : (& load.CompilerPkgWindowsManifest)]
+  [resolved-path : (& str)])
+  (:cold) : String
+  (match (& manifest.mode)
+    [(Unset) ""]
+    [(None) "none"]
+    [(Default) "default"]
+    [(File) (str_cat.str-cat "file:" (string.copy resolved-path))]
+    [(Structured)
+      (str_cat.str-cat
+        "structured:"
+        (load.compiler-pkg-windows-execution-level-name
+          (& manifest.execution-level))
+        (if manifest.active-code-page-utf8
+          ":utf-8"
+          ":no-active-code-page"))]))
+
+(define (build-package-link-set-windows-manifest
+  [inputs : SourceToolLinkInputs]
+  [manifest-dir : (& str)]
+  [owner : (& str)]
+  [manifest : (& load.CompilerPkgWindowsManifest)])
+  (:cold) : SourceToolLinkInputs
+  (let
+    [resolved : load.CompilerPkgWindowsManifest
+      (load.clone-compiler-pkg-windows-manifest manifest)]
+    (when
+      (match (& resolved.mode)
+        [(File) true]
+        [_ false])
+      (set!
+        resolved.path
+        (build-package-link-resolve-search-path
+          (string.copy manifest-dir)
+          resolved.path)))
+    (set! inputs.windows-manifest resolved)
+    (if (load.compiler-pkg-windows-manifest-set? (& inputs.windows-manifest))
+      (let
+        [declared : String
+          (build-package-link-declared-by
+            (string.copy owner)
+            "windows-manifest")]
+        [summary : String
+          (build-package-windows-manifest-summary
+            (& inputs.windows-manifest)
+            (& inputs.windows-manifest.path))]
+        (set! inputs.windows-manifest-origin (string.copy (& declared)))
+        (source-tool-link-inputs-add-origin
+          inputs
+          "windows-manifest"
+          summary
+          (& declared)))
+      inputs)))
+
 ;: Convert a manifest `(link ...)` section into link inputs for `target`:
 ;: all-target inputs first, then the per-target (linux / windows) inputs,
 ;: preserving first-seen order and dropping exact duplicates within each class.
@@ -734,12 +841,20 @@
           "linux-"
           (& link.linux))]
       [(Windows)
-        (build-package-link-add-scope
-          inputs
+        (build-package-link-set-windows-manifest
+          (build-package-link-add-windows-resources
+            (build-package-link-add-scope
+              inputs
+              manifest-dir
+              owner
+              "windows-"
+              (& link.windows))
+            manifest-dir
+            owner
+            (& link.windows-resources))
           manifest-dir
           owner
-          "windows-"
-          (& link.windows))])))
+          (& link.windows-manifest))])))
 
 ;; Options a package build accepts.
 (define (build-package-cli-options)
@@ -1671,11 +1786,14 @@
 (define (source-tool-link-inputs-windows-args
   [inputs : (& SourceToolLinkInputs)])
   (:cold) : process.ProcessStringList
-  (process.args-append
-    (source-tool-decorated-args inputs.search-dirs "/LIBPATH:" "" 0)
+  (let
+    [tail : process.ProcessStringList
+      (source-tool-args-concat inputs.archives inputs.windows-resources)]
     (process.args-append
-      (source-tool-decorated-args inputs.libs "" ".lib" 0)
-      (source-tool-args-concat inputs.raw-args inputs.archives))))
+      (source-tool-decorated-args inputs.search-dirs "/LIBPATH:" "" 0)
+      (process.args-append
+        (source-tool-decorated-args inputs.libs "" ".lib" 0)
+        (source-tool-args-concat inputs.raw-args (& tail))))))
 
 ;; A Windows debug image and its PDB share a directory and a stem.
 (define (source-tool-pdb-path [bin-path : (& str)])
@@ -1696,29 +1814,35 @@
   [pdb-name : String])
   (:cold) : process.ProcessStringList
   (let
+    [include-manifest?
+      (match (& link-inputs.windows-manifest.mode)
+        [(None) false]
+        [_ true])]
     [manifest : String (source-tool-windows-manifest-path (& obj-path))]
+    [tail : process.ProcessStringList
+      (process.args-cons
+        (str_cat.str-cat "/OUT:" bin-path)
+        (process.args-cons
+          "/SUBSYSTEM:CONSOLE"
+          (process.args-cons
+            (str_cat.str-cat
+              "/ENTRY:"
+              (string.copy (& runtime_bindings.windows-process-entry)))
+            (process.args-cons
+              "/NODEFAULTLIB"
+              (process.args-cons
+                "/DYNAMICBASE:NO"
+                (process.args-cons
+                  (source-tool-windows-stack-reserve-arg)
+                  (process.args-append
+                    (source-tool-link-inputs-windows-args link-inputs)
+                    (source-tool-windows-link-libs))))))))]
     [args : process.ProcessStringList
       (process.args-cons
         obj-path
-        (process.args-cons
-          manifest
-          (process.args-cons
-            (str_cat.str-cat "/OUT:" bin-path)
-            (process.args-cons
-              "/SUBSYSTEM:CONSOLE"
-              (process.args-cons
-                (str_cat.str-cat
-                  "/ENTRY:"
-                  (string.copy (& runtime_bindings.windows-process-entry)))
-                (process.args-cons
-                  "/NODEFAULTLIB"
-                  (process.args-cons
-                    "/DYNAMICBASE:NO"
-                    (process.args-cons
-                      (source-tool-windows-stack-reserve-arg)
-                      (process.args-append
-                        (source-tool-link-inputs-windows-args link-inputs)
-                        (source-tool-windows-link-libs))))))))))]
+        (if include-manifest?
+          (process.args-cons manifest tail)
+          tail))]
     (process.args-cons
       "/NOLOGO"
       ;; The image timestamp and debug GUID derive from the inputs, so linking
@@ -2299,6 +2423,87 @@
     [notes : String (source-tool-link-failure-notes (& why) inputs)]
     (Err (str_cat.str-cat "Error: dynamic ELF link: " why notes))))
 
+(defenum ResultPeManifestRequest
+  (:must-use)
+  (Ok pe_manifest.Request)
+  (Err String))
+
+;; Resolve a package's declared Windows application manifest into a validated
+;; PE manifest request. File manifests are read and checked immediately so
+;; missing, unreadable, or invalid XML never falls through to a host linker.
+(define (source-tool-resolve-windows-manifest
+  [inputs : (& SourceToolLinkInputs)])
+  (:cold) : ResultPeManifestRequest
+  (let
+    [mf (& inputs.windows-manifest)]
+    (match (& mf.mode)
+      [(Unset) (Ok (pe_manifest.default))]
+      [(Default) (Ok (pe_manifest.default))]
+      [(None) (Ok (pe_manifest.none))]
+      [(Structured)
+        (let
+          [level : pe_manifest.ExecutionLevel
+            (match (& mf.execution-level)
+              [(AsInvoker) (pe_manifest.ExecutionLevel.AsInvoker)]
+              [(HighestAvailable) (pe_manifest.ExecutionLevel.HighestAvailable)]
+              [(RequireAdministrator)
+                (pe_manifest.ExecutionLevel.RequireAdministrator)])]
+          (Ok
+            (pe_manifest.structured
+              level
+              mf.active-code-page-utf8
+              "structured manifest")))]
+      [(File)
+        (match (fs.try-file-metadata (& mf.path))
+          [(ErrFsMetadata error)
+            (return
+              (Err
+                (str_cat.str-cat
+                  "Error: windows-manifest `"
+                  (string.copy (& mf.path))
+                  "`: "
+                  (io.error-message error))))]
+          [(OkFsMetadata meta)
+            (when
+              (and
+                (fs.file-kind-regular? (fs.metadata-kind meta))
+                (> (fs.metadata-size meta) pe_manifest.max-bytes))
+              (return
+                (Err
+                  (str_cat.str-cat
+                    "Error: windows-manifest `"
+                    (string.copy (& mf.path))
+                    "`: supplied manifest size out of range"))))])
+        (match (io.try-read-file (& mf.path))
+          [(ErrIoBytes error)
+            (Err
+              (str_cat.str-cat
+                "Error: windows-manifest `"
+                (string.copy (& mf.path))
+                "`: "
+                (io.error-message error)))]
+          [(OkIoBytes contents)
+            (if (> (byte_buf.len (& contents)) pe_manifest.max-bytes)
+              (Err
+                (str_cat.str-cat
+                  "Error: windows-manifest `"
+                  (string.copy (& mf.path))
+                  "`: supplied manifest size out of range"))
+              (let
+                [request : pe_manifest.Request
+                  (pe_manifest.supplied
+                    (byte_buf.to-string contents)
+                    (string.copy (& mf.path)))]
+                [why : String (pe_manifest.fault (& request))]
+                (if (string.eq (& why) "")
+                  (Ok request)
+                  (Err
+                    (str_cat.str-cat
+                      "Error: windows-manifest `"
+                      (string.copy (& mf.path))
+                      "`: "
+                      why)))))])])))
+
 (define (source-tool-link
   [tools : (& native_tools.SourceToolBindings)]
   [target : be_state.CompilerBackendTarget]
@@ -2404,6 +2609,8 @@
               (Err message))]))]
     [(Windows)
       (let
+        [manifest-request : pe_manifest.Request
+          (try (source-tool-resolve-windows-manifest (& link-inputs)))]
         [native : SourceToolLinkInputs
           (source-tool-pe-native-inputs (& link-inputs))]
         [reason (source-tool-pe-host-reason (& native))]
@@ -2418,7 +2625,8 @@
                     (static_pe.link-debug
                       (& obj-path)
                       (& native.archives)
-                      (& (pe_manifest.default))
+                      (& link-inputs.windows-resources)
+                      (& manifest-request)
                       (process.args-count link-inputs.libs)
                       (& (source-tool-fs-basename (& bin-path)))
                       (& pdb-name)
@@ -2442,7 +2650,8 @@
                     (static_pe.link
                       (& obj-path)
                       (& native.archives)
-                      (& (pe_manifest.default))
+                      (& link-inputs.windows-resources)
+                      (& manifest-request)
                       (process.args-count link-inputs.libs)
                       (source-tool-explaining? (& link-inputs))
                       (& (source-tool-fs-basename (& bin-path)))))
@@ -2474,10 +2683,25 @@
             (match result
               [(Err why) (set! reason why)]
               [(Ok) unit])))
+        (match (static_pe.validate-resource-inputs
+          (& link-inputs.windows-resources)
+          (& manifest-request)
+          false)
+          [(Ok) unit]
+          [(Err why)
+            (return
+              (Err
+                (source-tool-static-link-error
+                  "static PE link"
+                  (& (link_graph.Failure (link_graph.Invariant) why)))))])
         (source-tool-link-plan! target (& link-inputs.origins) (& reason))
         (try (source-tool-explain-host-link! (& link-inputs) (& reason)))
         (let
-          ;; The default manifest the command names lives only for the link.
+          ;; The resolved manifest `.res` lives only for the link when enabled.
+          [include-manifest?
+            (match (& manifest-request.mode)
+              [(None) false]
+              [_ true])]
           [manifest-path : String
             (source-tool-windows-manifest-path (& obj-path))]
           [command
@@ -2489,14 +2713,17 @@
                 (& link-inputs)
                 debug?
                 pdb-name))]
-          [manifest : byte_buf.ByteBuf
-            (byte_buf.from-array
-              (pe_manifest.res (& (pe_manifest.default)) false))]
-          (match (io.try-write-file
-            (& manifest-path)
-            (byte_buf.as-bytes (& manifest)))
-            [(OkIoUnit) unit]
-            [(ErrIoUnit error) (return (Err (io.error-message error)))])
+          (when
+            include-manifest?
+            (let
+              [manifest : byte_buf.ByteBuf
+                (byte_buf.from-array
+                  (pe_manifest.res (& manifest-request) false))]
+              (match (io.try-write-file
+                (& manifest-path)
+                (byte_buf.as-bytes (& manifest)))
+                [(OkIoUnit) unit]
+                [(ErrIoUnit error) (return (Err (io.error-message error)))])))
           (let
             [result : SourceToolCommandStatus
               (match (source-tool-run-command-for
@@ -2513,7 +2740,9 @@
                       message
                       "\nnote: Windows host linker selected for "
                       reason))])]
-            (fs.remove-file-status (& manifest-path))
+            (if include-manifest?
+              (fs.remove-file-status (& manifest-path))
+              0)
             result)))]))
 
 (define (source-tool-assemble-and-link
@@ -3551,6 +3780,42 @@
     "arg"
     (& set.args)))
 
+(define (source-tool-worker-append-windows-manifest
+  [args : process.ProcessStringList]
+  [manifest : (& load.CompilerPkgWindowsManifest)]) : process.ProcessStringList
+  (match (& manifest.mode)
+    [(Unset) args]
+    [(None)
+      (source-tool-args-append
+        (source-tool-args-append
+          (source-tool-worker-append-option args "--package-link" "windows")
+          "manifest")
+        "none")]
+    [(Default)
+      (source-tool-args-append
+        (source-tool-args-append
+          (source-tool-worker-append-option args "--package-link" "windows")
+          "manifest")
+        "default")]
+    [(File)
+      (source-tool-args-append
+        (source-tool-args-append
+          (source-tool-worker-append-option args "--package-link" "windows")
+          "manifest-file")
+        (& manifest.path))]
+    [(Structured)
+      (source-tool-args-append
+        (source-tool-args-append
+          (source-tool-worker-append-option args "--package-link" "windows")
+          "manifest-structured")
+        (&
+          (str_cat.str-cat
+            (load.compiler-pkg-windows-execution-level-name
+              (& manifest.execution-level))
+            (if manifest.active-code-page-utf8
+              ":utf-8"
+              ":none"))))]))
+
 (define (source-tool-worker-append-manifest
   [args : process.ProcessStringList]
   [manifest : (& load.CompilerPkgManifest)]) : process.ProcessStringList
@@ -3572,19 +3837,25 @@
           (& manifest.entry))
         (& manifest.source-digest))]
     (source-tool-worker-append-resolved-deps
-      (source-tool-worker-append-link-set
-        (source-tool-worker-append-link-set
+      (source-tool-worker-append-windows-manifest
+        (source-tool-worker-append-link-values
           (source-tool-worker-append-link-set
-            (source-tool-worker-append-option
-              metadata
-              "--worker-entry-boundary"
-              (string.copy (& manifest.entry-boundary)))
-            "all"
-            (& manifest.link.all))
-          "linux"
-          (& manifest.link.linux))
-        "windows"
-        (& manifest.link.windows))
+            (source-tool-worker-append-link-set
+              (source-tool-worker-append-link-set
+                (source-tool-worker-append-option
+                  metadata
+                  "--worker-entry-boundary"
+                  (string.copy (& manifest.entry-boundary)))
+                "all"
+                (& manifest.link.all))
+              "linux"
+              (& manifest.link.linux))
+            "windows"
+            (& manifest.link.windows))
+          "windows"
+          "res"
+          (& manifest.link.windows-resources))
+        (& manifest.link.windows-manifest))
       (& manifest.deps.ordered)
       0)))
 

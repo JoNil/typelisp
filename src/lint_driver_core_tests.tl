@@ -2119,9 +2119,9 @@ end
       11]
     [else 42]))
 
-;; `\n`, `\r\n` and a lone `\r` each end one line (#11031): dead-code and the
-;; syntax lints report the same positions, and `lint-allow` reads the line
-;; above, whatever the file's line endings.
+;; LF and CRLF each end one line (#11031): dead-code and the syntax lints
+;; report the same positions, and `lint-allow` reads the line above. A raw bare
+;; `\r` is rejected by lexing instead of ending a line.
 (define (selfhost-lint-line-terminator-source [eol : (& eol str)]) : String
   (str_cat.str-cat
     "(define (main) : i64 0)"
@@ -2202,22 +2202,32 @@ end
         (selfhost-lint-clean-source)
         (& compiler_load.CompilerPkgKind.CompilerPkgKindBin)))))
 
+(define (selfhost-lint-bare-cr-rejected? [source : String]) : bool
+  (match (parser.parse-ast-source-diagnostic "pkg/a.tl" (& source))
+    [(Err _) true]
+    [_ false]))
+
 (define (selfhost-lint-line-terminator-self-test) : i64
   (cond
     [(not (selfhost-lint-line-terminator-positions-ok? "\n")) 1]
     [(not (selfhost-lint-line-terminator-positions-ok? "\r\n")) 2]
-    [(not (selfhost-lint-line-terminator-positions-ok? "\r")) 3]
-    ;; A `;` comment runs to its `\n`; the lone `\r` before it ends line 1.
-    [(!=
-        (selfhost-lint-line-terminator-dead-count
-          "(define (main) : i64 0)\r;; lint-allow: dead-code\n(define (allowed-helper) : i64 1)\n")
-        0)
+    [(not
+        (selfhost-lint-bare-cr-rejected?
+          "(define (main) : i64 0)\r;; lint-allow: dead-code\n(define (allowed-helper) : i64 1)\n"))
+      3]
+    ;; A bare CR in a `;` comment cannot hide the form after it.
+    [(not
+        (selfhost-lint-bare-cr-rejected?
+          "; note\r(define (main) : i64 missing)"))
       4]
-    ;; The line above `late-helper` ends at its `\r`, so the `lint-allow` on
-    ;; `late-helper`'s own line suppresses neither finding.
+    [(not
+        (selfhost-lint-bare-cr-rejected?
+          "(define (main) : i64 0)\n(define (early-helper) : i64 1)\r(define (late-helper) : i64 2) ;; lint-allow: dead-code\n"))
+      5]
+    ;; CRLF comments still run to their LF and `lint-allow` reads the line above.
     [(!=
         (selfhost-lint-line-terminator-dead-count
-          "(define (main) : i64 0)\n(define (early-helper) : i64 1)\r(define (late-helper) : i64 2) ;; lint-allow: dead-code\n")
-        2)
-      5]
+          "(define (main) : i64 0)\r\n;; lint-allow: dead-code\r\n(define (allowed-helper) : i64 1)\r\n")
+        0)
+      6]
     [else 42]))

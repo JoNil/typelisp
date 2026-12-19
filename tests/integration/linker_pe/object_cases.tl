@@ -145,6 +145,7 @@
       (linker.link
         (& in.object)
         (& in.libraries)
+        (& (process.args-empty))
         (& (mf.none))
         0
         true
@@ -170,6 +171,7 @@
       (linker.link-debug
         (& in.object)
         (& in.libraries)
+        (& (process.args-empty))
         (& (mf.none))
         0
         "primary.exe"
@@ -202,6 +204,7 @@
       (linker.resolve-graph!
         (& in.object)
         (& in.libraries)
+        (& (process.args-empty))
         (& (mf.none))
         (&mut s)
         (&mut inspect)
@@ -234,6 +237,7 @@
       (linker.resolve-graph!
         (& in.object)
         (& in.libraries)
+        (& (process.args-empty))
         (& (mf.none))
         (&mut s)
         (&mut inspect)
@@ -488,6 +492,7 @@
       (linker.resolve-graph!
         (& in.object)
         (& in.libraries)
+        (& (process.args-empty))
         (& (mf.none))
         (&mut s)
         (&mut inspect)
@@ -518,6 +523,7 @@
       (linker.link
         (& in.object)
         (& in.libraries)
+        (& (process.args-empty))
         (& (mf.none))
         0
         true
@@ -575,6 +581,7 @@
         (linker.resolve-graph!
           (& object)
           (& libraries)
+          (& (process.args-empty))
           (& (mf.none))
           (&mut s)
           (&mut inspect)
@@ -604,6 +611,7 @@
           (linker.link
             (& object)
             (& libraries)
+            (& (process.args-empty))
             (& (mf.none))
             0
             true

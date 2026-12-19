@@ -99,6 +99,7 @@
   (match (linker.link-with-exports
     object
     (& (process.args-empty))
+    (& (process.args-empty))
     (& (mf.none))
     0
     false
