@@ -169,7 +169,10 @@
   [value : i64]) : sym_i64_env.SymI64Env
   (compiler-cfg-bind-id
     cfgs
-    (ci.intern-source-slice name 0 (ci.intern-private-string-length name))
+    (ci.intern-source-slice-explicit-arena
+      name
+      0
+      (ci.intern-private-string-length name))
     value))
 
 (define (compiler-cfg-enable-with-intern-state

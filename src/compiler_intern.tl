@@ -792,18 +792,16 @@
   1)
 (define intern-active-core-slot : i64
   0)
-
-(define (intern-active-core-pointer) : (Ptr CompilerInternCore)
-  (intern-core-cell-ptr (array-ref intern-core-slots intern-active-core-slot)))
+(define intern-active-core-address : u64
+  (intern-i64-array-address (array-ref intern-core-slots 0)))
 
 (defmacro (intern-active-core-ptr) : (Ptr CompilerInternCore)
-  `(intern-active-core-pointer))
+  `(unsafe
+    (int->ptr intern-active-core-address : (Ptr CompilerInternCore))))
 
 (defmacro (intern-active-core-mut-ptr) : (MutPtr CompilerInternCore)
   `(unsafe
-    (ptr-cast
-      (__tl_array-data (array-ref intern-core-slots intern-active-core-slot))
-      : (MutPtr CompilerInternCore))))
+    (int->ptr intern-active-core-address : (MutPtr CompilerInternCore))))
 
 (define (intern-core-slots-grow-copy!
   [slots : (&mut slots (__tl_dyn-array (__tl_dyn-array CompilerInternCore)))]
@@ -981,52 +979,6 @@
             (deref core-ptr).active-structural-len)))
       (intern-active-structural-sync-slow! cell))))
 
-(define (intern-structural-sync-slot! [core-slot : i64]) : unit
-  (in-arena
-    intern-core-slots-arena
-    (let
-      [owner : i64
-        (array-ref
-          (array-ref (array-ref intern-core-slots core-slot) 0).structural-table-cell
-          0).owner]
-      [len : i64
-        (array-ref
-          (array-ref (array-ref intern-core-slots core-slot) 0).structural-table-cell
-          0).len]
-      [entries-addr : u64
-        (intern-i64-array-address
-          (__tl-project-field
-            (array-ref
-              (array-ref (array-ref intern-core-slots core-slot) 0).structural-table-cell
-              0)
-            entries))]
-      [fast-addr : u64
-        (intern-structural-cache-address
-          (&
-            (array-ref
-              (array-ref (array-ref intern-core-slots core-slot) 0).structural-table-cell
-              0).pair-fast-cache))]
-      [triple-addr : u64
-        (intern-structural-cache-address
-          (&
-            (array-ref
-              (array-ref (array-ref intern-core-slots core-slot) 0).structural-table-cell
-              0).triple-fast-cache))]
-      [active-len : i64
-        (if (= owner intern-active-structural-owner)
-          (array-ref (array-ref intern-core-slots intern-active-core-slot) 0).active-structural-len
-          -1)]
-      (when
-        (and (= owner intern-active-structural-owner) (!= active-len len))
-        (intern-core-sync-active-structural-fields!
-          (&mut
-            (array-ref (array-ref intern-core-slots intern-active-core-slot) 0))
-          owner
-          len
-          entries-addr
-          fast-addr
-          triple-addr)))))
-
 ;; --- Structural cache & composite helpers ---
 (defmacro (intern-structural-slot-mix [hash : Expr]) : i64
   `(shr (* ,hash -7046029254386353131) 32))
@@ -1106,48 +1058,43 @@
   [left-id : i64]
   [right-id : i64]
   [fast-base : i64]) : i64
-  (in-arena
-    intern-core-slots-arena
-    (let
-      [raw : i64
-        (intern-structural-table-intern
+  (let
+    [raw : i64
+      (intern-structural-table-intern
+        (&mut
+          (array-ref (array-ref intern-core-slots intern-active-core-slot) 0).structural-table-cell)
+        (intern-structural-kind-pair)
+        left-id
+        0
+        right-id)]
+    [fast-addr : u64
+      (unsafe
+        (deref (intern-active-core-ptr)).active-structural-pair-fast-cache-address)]
+    (when
+      (= fast-addr (cast 0 : u64))
+      (set!
+        fast-addr
+        (intern-structural-ensure-fast-cache!
           (&mut
             (array-ref (array-ref intern-core-slots intern-active-core-slot) 0).structural-table-cell)
-          (intern-structural-kind-pair)
-          left-id
-          0
-          right-id)]
-      [_sync : unit (intern-structural-sync-slot! intern-active-core-slot)]
-      [fast-addr : u64
-        (unsafe
-          (deref (intern-active-core-ptr)).active-structural-pair-fast-cache-address)]
-      (when
-        (= fast-addr (cast 0 : u64))
+          pair-fast-cache
+          (intern-structural-pair-fast-cache-words)))
+      (unsafe
         (set!
-          fast-addr
-          (intern-structural-ensure-fast-cache!
-            (&mut
-              (array-ref
-                (array-ref intern-core-slots intern-active-core-slot)
-                0).structural-table-cell)
-            pair-fast-cache
-            (intern-structural-pair-fast-cache-words)))
-        (unsafe
-          (set!
-            (deref (intern-active-core-mut-ptr)).active-structural-pair-fast-cache-address
-            fast-addr)))
-      ;; Fill the empty way, else evict way 0 for the new entry.
-      (let
-        [way : i64
-          (if (and
-            (!= (intern-active-i64-ref fast-addr (+ fast-base 2)) 0)
-            (= (intern-active-i64-ref fast-addr (+ fast-base 6)) 0))
-            (+ fast-base 4)
-            fast-base)]
-        (intern-active-i64-set! fast-addr way left-id)
-        (intern-active-i64-set! fast-addr (+ way 1) right-id)
-        (intern-active-i64-set! fast-addr (+ way 2) raw))
-      raw)))
+          (deref (intern-active-core-mut-ptr)).active-structural-pair-fast-cache-address
+          fast-addr)))
+    ;; Fill the empty way, else evict way 0 for the new entry.
+    (let
+      [way : i64
+        (if (and
+          (!= (intern-active-i64-ref fast-addr (+ fast-base 2)) 0)
+          (= (intern-active-i64-ref fast-addr (+ fast-base 6)) 0))
+          (+ fast-base 4)
+          fast-base)]
+      (intern-active-i64-set! fast-addr way left-id)
+      (intern-active-i64-set! fast-addr (+ way 1) right-id)
+      (intern-active-i64-set! fast-addr (+ way 2) raw))
+    raw))
 
 (defmacro (intern-composite-pair-id? [id : Expr]) : bool
   `(let
@@ -1272,58 +1219,53 @@
   [middle-id : i64]
   [right-id : i64]
   [fast-base : i64]) : i64
-  (in-arena
-    intern-core-slots-arena
-    (let
-      [raw : i64
-        (intern-structural-table-intern
+  (let
+    [raw : i64
+      (intern-structural-table-intern
+        (&mut
+          (array-ref (array-ref intern-core-slots intern-active-core-slot) 0).structural-table-cell)
+        (intern-structural-kind-triple)
+        left-id
+        middle-id
+        right-id)]
+    [fast-addr : u64
+      (unsafe
+        (deref (intern-active-core-ptr)).active-structural-triple-fast-cache-address)]
+    (when
+      (= fast-addr (cast 0 : u64))
+      (set!
+        fast-addr
+        (intern-structural-ensure-fast-cache!
           (&mut
             (array-ref (array-ref intern-core-slots intern-active-core-slot) 0).structural-table-cell)
-          (intern-structural-kind-triple)
-          left-id
-          middle-id
-          right-id)]
-      [_sync : unit (intern-structural-sync-slot! intern-active-core-slot)]
-      [fast-addr : u64
-        (unsafe
-          (deref (intern-active-core-ptr)).active-structural-triple-fast-cache-address)]
-      (when
-        (= fast-addr (cast 0 : u64))
+          triple-fast-cache
+          (intern-structural-triple-fast-cache-words)))
+      (unsafe
         (set!
-          fast-addr
-          (intern-structural-ensure-fast-cache!
-            (&mut
-              (array-ref
-                (array-ref intern-core-slots intern-active-core-slot)
-                0).structural-table-cell)
-            triple-fast-cache
-            (intern-structural-triple-fast-cache-words)))
-        (unsafe
-          (set!
-            (deref (intern-active-core-mut-ptr)).active-structural-triple-fast-cache-address
-            fast-addr)))
-      ;; Shift way 0 into way 1 and publish the new entry into way 0 (2-way FIFO).
-      (intern-active-i64-set!
-        fast-addr
-        (+ fast-base 4)
-        (intern-active-i64-ref fast-addr fast-base))
-      (intern-active-i64-set!
-        fast-addr
-        (+ fast-base 5)
-        (intern-active-i64-ref fast-addr (+ fast-base 1)))
-      (intern-active-i64-set!
-        fast-addr
-        (+ fast-base 6)
-        (intern-active-i64-ref fast-addr (+ fast-base 2)))
-      (intern-active-i64-set!
-        fast-addr
-        (+ fast-base 7)
-        (intern-active-i64-ref fast-addr (+ fast-base 3)))
-      (intern-active-i64-set! fast-addr fast-base left-id)
-      (intern-active-i64-set! fast-addr (+ fast-base 1) middle-id)
-      (intern-active-i64-set! fast-addr (+ fast-base 2) right-id)
-      (intern-active-i64-set! fast-addr (+ fast-base 3) raw)
-      raw)))
+          (deref (intern-active-core-mut-ptr)).active-structural-triple-fast-cache-address
+          fast-addr)))
+    ;; Shift way 0 into way 1 and publish the new entry into way 0 (2-way FIFO).
+    (intern-active-i64-set!
+      fast-addr
+      (+ fast-base 4)
+      (intern-active-i64-ref fast-addr fast-base))
+    (intern-active-i64-set!
+      fast-addr
+      (+ fast-base 5)
+      (intern-active-i64-ref fast-addr (+ fast-base 1)))
+    (intern-active-i64-set!
+      fast-addr
+      (+ fast-base 6)
+      (intern-active-i64-ref fast-addr (+ fast-base 2)))
+    (intern-active-i64-set!
+      fast-addr
+      (+ fast-base 7)
+      (intern-active-i64-ref fast-addr (+ fast-base 3)))
+    (intern-active-i64-set! fast-addr fast-base left-id)
+    (intern-active-i64-set! fast-addr (+ fast-base 1) middle-id)
+    (intern-active-i64-set! fast-addr (+ fast-base 2) right-id)
+    (intern-active-i64-set! fast-addr (+ fast-base 3) raw)
+    raw))
 
 (defmacro (intern-composite-triple-id? [id : Expr]) : bool
   `(let
@@ -1757,6 +1699,12 @@
             index
             (intern-id-slot-empty))
           (set! next-table.len (+ index 1))
+          (when
+            (= next-table.owner intern-active-structural-owner)
+            (unsafe
+              (set!
+                (deref (intern-active-core-mut-ptr)).active-structural-len
+                (+ index 1))))
           (intern-structural-table-map-put-index! next-table index)
           (intern-structural-raw-for-index next-table.owner index))))))
 
@@ -4321,7 +4269,8 @@
 (defstruct InternCompatState
   (core-slot i64)
   (reset-generation i64)
-  (reset-generation-snapshotted bool))
+  (reset-generation-snapshotted bool)
+  (table-id i64))
 
 (defstruct InternSemanticNameView
   (core-slot i64))
@@ -4418,7 +4367,7 @@
       [reset-gen : i64 (intern-generation-allocate!)]
       [core-slot : i64
         (intern-core-slot-register! table-id reset-gen profile-metrics-address)]
-      (InternCompatState core-slot reset-gen false))))
+      (InternCompatState core-slot reset-gen false table-id))))
 
 (define (intern-compat-state-new) : InternCompatState
   (let
@@ -4426,7 +4375,7 @@
     [reset-gen : i64 (intern-generation-allocate!)]
     [core-slot : i64
       (intern-core-slot-register! table-id reset-gen (cast 0 : u64))]
-    (InternCompatState core-slot reset-gen false)))
+    (InternCompatState core-slot reset-gen false table-id)))
 
 ;; Capture the currently installed compatibility table as a serial/test view.
 ;; The underlying core cell is shared with the active table while
@@ -4437,13 +4386,15 @@
   (InternCompatState
     intern-active-core-slot
     (array-ref (array-ref intern-core-slots intern-active-core-slot) 0).reset-generation
-    true))
+    true
+    (array-ref (array-ref intern-core-slots intern-active-core-slot) 0).table-id))
 
 (define (intern-compat-state-copy [state : (& state InternCompatState)]) : InternCompatState
   (InternCompatState
     state.core-slot
     state.reset-generation
-    state.reset-generation-snapshotted))
+    state.reset-generation-snapshotted
+    state.table-id))
 
 (define (intern-compat-state-pool-len [state : (& state InternCompatState)]) : i64
   (array-ref (array-ref intern-core-slots state.core-slot) 0).pool-count)
@@ -4456,9 +4407,7 @@
       0)))
 
 (define (intern-compat-state-table-id [state : (& state InternCompatState)]) : i64
-  (array-ref
-    (array-ref (array-ref intern-core-slots state.core-slot) 0).table-id-cell
-    0))
+  state.table-id)
 
 (define (intern-compat-state-generated-next-id
   [state : (& state InternCompatState)]) : i64
@@ -4560,25 +4509,21 @@
 (define (intern-compat-state-intern
   [state : (&mut state InternCompatState)]
   [name : (& str)]) : i64
-  (in-arena
-    intern-core-slots-arena
-    (intern-compat-state-ensure-ready! state)
-    (intern-core-intern-ready!
-      (&mut (array-ref (array-ref intern-core-slots state.core-slot) 0))
-      name)))
+  (intern-compat-state-ensure-ready! state)
+  (intern-core-intern-ready!
+    (&mut (array-ref (array-ref intern-core-slots state.core-slot) 0))
+    name))
 
 (define (intern-compat-state-intern-slice-ready-ref
   [state : (&mut state InternCompatState)]
   [text : (& text str)]
   [start : i64]
   [len : i64]) : i64
-  (in-arena
-    intern-core-slots-arena
-    (intern-core-intern-slice-ready!
-      (&mut (array-ref (array-ref intern-core-slots state.core-slot) 0))
-      text
-      start
-      len)))
+  (intern-core-intern-slice-ready!
+    (&mut (array-ref (array-ref intern-core-slots state.core-slot) 0))
+    text
+    start
+    len))
 
 (define (intern-compat-state-source-slice-id-ready-ref
   [state : (&mut state InternCompatState)]
@@ -4752,6 +4697,10 @@
   (in-arena
     intern-core-slots-arena
     (set! intern-active-core-slot state.core-slot)
+    (set!
+      intern-active-core-address
+      (intern-i64-array-address
+        (array-ref intern-core-slots intern-active-core-slot)))
     (intern-core-install-finalize!
       (&mut (array-ref (array-ref intern-core-slots intern-active-core-slot) 0)))))
 
@@ -4781,84 +4730,74 @@
 (define (intern-compat-state-generated-name
   [state : (&mut state InternCompatState)]
   [name : (& str)]) : i64
-  (in-arena
-    intern-core-slots-arena
-    (intern-core-generated-name-store!
-      (&mut (array-ref (array-ref intern-core-slots state.core-slot) 0))
-      name
-      false
-      -1
-      -1)))
+  (intern-core-generated-name-store!
+    (&mut (array-ref (array-ref intern-core-slots state.core-slot) 0))
+    name
+    false
+    -1
+    -1))
 
 (define (intern-compat-state-generated-canonical-name
   [state : (&mut state InternCompatState)]
   [name : String]) : i64
-  (in-arena
-    intern-core-slots-arena
-    (let
-      [core (&mut (array-ref (array-ref intern-core-slots state.core-slot) 0))]
-      [hash : i64 (intern-core-hash core (& name))]
-      (intern-core-generated-canonical-name!
-        core
-        (& name)
-        hash
-        false
-        -1
-        -1
-        false
-        -1
-        -1
-        -1))))
+  (let
+    [core (&mut (array-ref (array-ref intern-core-slots state.core-slot) 0))]
+    [hash : i64 (intern-core-hash core (& name))]
+    (intern-core-generated-canonical-name!
+      core
+      (& name)
+      hash
+      false
+      -1
+      -1
+      false
+      -1
+      -1
+      -1)))
 
 (define (intern-compat-state-generated-canonical-qualified-name
   [state : (&mut state InternCompatState)]
   [name : String]
   [module-id : i64]
   [base-id : i64]) : i64
-  (in-arena
-    intern-core-slots-arena
-    (when
-      (or (< module-id 0) (< base-id 0))
-      (abort.compiler-abort
-        "tl: compiler_intern.intern-compat-state-generated-canonical-qualified-name: invalid qualified name component\n"))
-    (let
-      [core (&mut (array-ref (array-ref intern-core-slots state.core-slot) 0))]
-      [hash : i64
+  (when
+    (or (< module-id 0) (< base-id 0))
+    (abort.compiler-abort
+      "tl: compiler_intern.intern-compat-state-generated-canonical-qualified-name: invalid qualified name component\n"))
+  (let
+    [core (&mut (array-ref (array-ref intern-core-slots state.core-slot) 0))]
+    [hash : i64
+      (bit-xor
+        (intern-core-hash core (& name))
         (bit-xor
-          (intern-core-hash core (& name))
-          (bit-xor
-            4611686018427387904
-            (bit-xor (shl module-id 1) (shl base-id 18))))]
-      (intern-core-generated-canonical-name!
-        core
-        (& name)
-        hash
-        true
-        module-id
-        base-id
-        false
-        -1
-        -1
-        -1))))
+          4611686018427387904
+          (bit-xor (shl module-id 1) (shl base-id 18))))]
+    (intern-core-generated-canonical-name!
+      core
+      (& name)
+      hash
+      true
+      module-id
+      base-id
+      false
+      -1
+      -1
+      -1)))
 
 (define (intern-compat-state-generated-symbol-handle
   [state : (&mut state InternCompatState)]) : i64
-  (in-arena
-    intern-core-slots-arena
-    (intern-core-generated-symbol-handle!
-      (&mut (array-ref (array-ref intern-core-slots state.core-slot) 0)))))
+  (intern-core-generated-symbol-handle!
+    (&mut (array-ref (array-ref intern-core-slots state.core-slot) 0))))
 
 (define (intern-compat-state-generated-symbol-materialize!
   [state : (&mut state InternCompatState)]
   [id : i64]
   [name : (& str)]) : unit
-  (in-arena
-    intern-core-slots-arena
-    (intern-core-generated-symbol-materialize!
-      (&mut (array-ref (array-ref intern-core-slots state.core-slot) 0))
-      id
-      name)
-    unit))
+  (intern-core-generated-symbol-materialize!
+    (&mut (array-ref (array-ref intern-core-slots state.core-slot) 0))
+    id
+    name)
+  unit)
 
 (define (intern-compat-state-generated-alias-member
   [state : (&mut state InternCompatState)]
@@ -4866,34 +4805,30 @@
   [member : i64]
   [module : i64]
   [name : (& str)]) : i64
-  (in-arena
-    intern-core-slots-arena
+  (let
+    [core (&mut (array-ref (array-ref intern-core-slots state.core-slot) 0))]
+    [id : i64 (intern-core-generated-symbol-handle! core)]
+    (intern-core-generated-symbol-materialize! core id name)
     (let
-      [core (&mut (array-ref (array-ref intern-core-slots state.core-slot) 0))]
-      [id : i64 (intern-core-generated-symbol-handle! core)]
-      (intern-core-generated-symbol-materialize! core id name)
-      (let
-        [gen-idx : i64 (- (- (intern-capacity) 1) id)]
-        [seg
-          (&mut
-            (array-ref
-              core.generated-segments
-              (shr gen-idx (intern-generated-segment-shift))))]
-        [off : i64 (bit-and gen-idx (intern-generated-segment-mask))]
-        (set!
-          (array-ref seg.first-dot-slots off)
-          (cast (intern-private-first-dot name) : i32))
-        (set!
-          (array-ref seg.leading-dot-id-slots off)
-          (intern-id-slot-encode alias))
-        (set!
-          (array-ref seg.dotted-prefix-id-slots off)
-          (intern-id-slot-encode alias))
-        (set! (array-ref seg.base-id-slots off) (intern-id-slot-encode member))
-        (set!
-          (array-ref seg.module-id-slots off)
-          (intern-id-slot-encode module)))
-      id)))
+      [gen-idx : i64 (- (- (intern-capacity) 1) id)]
+      [seg
+        (&mut
+          (array-ref
+            core.generated-segments
+            (shr gen-idx (intern-generated-segment-shift))))]
+      [off : i64 (bit-and gen-idx (intern-generated-segment-mask))]
+      (set!
+        (array-ref seg.first-dot-slots off)
+        (cast (intern-private-first-dot name) : i32))
+      (set!
+        (array-ref seg.leading-dot-id-slots off)
+        (intern-id-slot-encode alias))
+      (set!
+        (array-ref seg.dotted-prefix-id-slots off)
+        (intern-id-slot-encode alias))
+      (set! (array-ref seg.base-id-slots off) (intern-id-slot-encode member))
+      (set! (array-ref seg.module-id-slots off) (intern-id-slot-encode module)))
+    id))
 
 (define (intern-compat-state-generated-alias-member-target
   [state : (& state InternCompatState)]
@@ -4994,56 +4929,38 @@
   [left-id : i64]
   [middle-id : i64]
   [right-id : i64]) : i64
-  (in-arena
-    intern-core-slots-arena
-    (let
-      [raw : i64
-        (intern-structural-table-intern
-          (&mut
-            (array-ref (array-ref intern-core-slots state.core-slot) 0).structural-table-cell)
-          kind
-          left-id
-          middle-id
-          right-id)]
-      (intern-structural-sync-slot! state.core-slot)
-      raw)))
+  (intern-structural-table-intern
+    (&mut
+      (array-ref (array-ref intern-core-slots state.core-slot) 0).structural-table-cell)
+    kind
+    left-id
+    middle-id
+    right-id))
 
 (define (intern-compat-state-composite-pair-id
   [state : (&mut state InternCompatState)]
   [left-id : i64]
   [right-id : i64]) : i64
-  (in-arena
-    intern-core-slots-arena
-    (let
-      [raw : i64
-        (intern-structural-table-intern
-          (&mut
-            (array-ref (array-ref intern-core-slots state.core-slot) 0).structural-table-cell)
-          (intern-structural-kind-pair)
-          left-id
-          0
-          right-id)]
-      (intern-structural-sync-slot! state.core-slot)
-      raw)))
+  (intern-structural-table-intern
+    (&mut
+      (array-ref (array-ref intern-core-slots state.core-slot) 0).structural-table-cell)
+    (intern-structural-kind-pair)
+    left-id
+    0
+    right-id))
 
 (define (intern-compat-state-composite-triple-id
   [state : (&mut state InternCompatState)]
   [left-id : i64]
   [middle-id : i64]
   [right-id : i64]) : i64
-  (in-arena
-    intern-core-slots-arena
-    (let
-      [raw : i64
-        (intern-structural-table-intern
-          (&mut
-            (array-ref (array-ref intern-core-slots state.core-slot) 0).structural-table-cell)
-          (intern-structural-kind-triple)
-          left-id
-          middle-id
-          right-id)]
-      (intern-structural-sync-slot! state.core-slot)
-      raw)))
+  (intern-structural-table-intern
+    (&mut
+      (array-ref (array-ref intern-core-slots state.core-slot) 0).structural-table-cell)
+    (intern-structural-kind-triple)
+    left-id
+    middle-id
+    right-id))
 
 (define (intern-compat-state-composite-pair-id?
   [state : (& state InternCompatState)]
@@ -5377,19 +5294,16 @@
   [state : (&mut state InternCompatState)]
   [role : i64]
   [components : i64]) : i64
-  (in-arena
-    intern-core-slots-arena
-    (intern-compat-state-ensure-ready! state)
-    (let
-      [key : i64
-        (intern-compat-state-generated-role-key state role 0 components)]
-      (intern-core-generated-role-symbol-id-from-key!
-        (&mut (array-ref (array-ref intern-core-slots state.core-slot) 0))
-        role
-        key
-        false
-        -1
-        -1))))
+  (intern-compat-state-ensure-ready! state)
+  (let
+    [key : i64 (intern-compat-state-generated-role-key state role 0 components)]
+    (intern-core-generated-role-symbol-id-from-key!
+      (&mut (array-ref (array-ref intern-core-slots state.core-slot) 0))
+      role
+      key
+      false
+      -1
+      -1)))
 
 (define (intern-compat-state-generated-role-qualified-symbol-id
   [state : (&mut state InternCompatState)]
@@ -5397,29 +5311,27 @@
   [components : i64]
   [module-id : i64]
   [base-id : i64]) : i64
-  (in-arena
-    intern-core-slots-arena
-    (if (or (< module-id 0) (< base-id 0))
-      (abort.compiler-abort
-        "tl: compiler_intern.intern-compat-state-generated-role-qualified-symbol-id: invalid qualified role name component\n")
-      (begin
-        (intern-compat-state-ensure-ready! state)
-        (let
-          [qualification : i64
-            (intern-compat-state-composite-pair-id state module-id base-id)]
-          [key : i64
-            (intern-compat-state-generated-role-key
-              state
-              role
-              qualification
-              components)]
-          (intern-core-generated-role-symbol-id-from-key!
-            (&mut (array-ref (array-ref intern-core-slots state.core-slot) 0))
+  (if (or (< module-id 0) (< base-id 0))
+    (abort.compiler-abort
+      "tl: compiler_intern.intern-compat-state-generated-role-qualified-symbol-id: invalid qualified role name component\n")
+    (begin
+      (intern-compat-state-ensure-ready! state)
+      (let
+        [qualification : i64
+          (intern-compat-state-composite-pair-id state module-id base-id)]
+        [key : i64
+          (intern-compat-state-generated-role-key
+            state
             role
-            key
-            true
-            module-id
-            base-id))))))
+            qualification
+            components)]
+        (intern-core-generated-role-symbol-id-from-key!
+          (&mut (array-ref (array-ref intern-core-slots state.core-slot) 0))
+          role
+          key
+          true
+          module-id
+          base-id)))))
 
 (define (intern-compat-state-generated-role-symbol-materialize!
   [state : (&mut state InternCompatState)]
@@ -5427,13 +5339,11 @@
   [id : i64]
   [name : (& str)]) : String
   (string.copy
-    (in-arena
-      intern-core-slots-arena
-      (intern-core-generated-role-symbol-materialize!
-        (&mut (array-ref (array-ref intern-core-slots state.core-slot) 0))
-        role
-        id
-        name))))
+    (intern-core-generated-role-symbol-materialize!
+      (&mut (array-ref (array-ref intern-core-slots state.core-slot) 0))
+      role
+      id
+      name)))
 
 (define (intern-generated-role-key
   [role : i64]
@@ -5445,20 +5355,17 @@
     (intern-composite-triple-id role qualification components)))
 
 (define (intern-generated-role-symbol-id [role : i64] [components : i64]) : i64
-  (in-arena
-    intern-core-slots-arena
-    (intern-core-ensure-ready!
-      (&mut (array-ref (array-ref intern-core-slots intern-active-core-slot) 0)))
-    (let
-      [key : i64 (intern-generated-role-key role 0 components)]
-      (intern-core-generated-role-symbol-id-from-key!
-        (&mut
-          (array-ref (array-ref intern-core-slots intern-active-core-slot) 0))
-        role
-        key
-        false
-        -1
-        -1))))
+  (intern-core-ensure-ready!
+    (&mut (array-ref (array-ref intern-core-slots intern-active-core-slot) 0)))
+  (let
+    [key : i64 (intern-generated-role-key role 0 components)]
+    (intern-core-generated-role-symbol-id-from-key!
+      (&mut (array-ref (array-ref intern-core-slots intern-active-core-slot) 0))
+      role
+      key
+      false
+      -1
+      -1)))
 
 (define (intern-compat-state-generated-role-symbol?
   [state : (& state InternCompatState)]
@@ -5558,14 +5465,12 @@
   [name : (& str)]
   [module-id : i64]
   [base-id : i64]) : i64
-  (in-arena
-    intern-core-slots-arena
-    (intern-core-generated-name-store!
-      (&mut (array-ref (array-ref intern-core-slots intern-active-core-slot) 0))
-      name
-      true
-      module-id
-      base-id)))
+  (intern-core-generated-name-store!
+    (&mut (array-ref (array-ref intern-core-slots intern-active-core-slot) 0))
+    name
+    true
+    module-id
+    base-id))
 
 (define (intern-core-generated-dotted-name!
   [core : (&mut core CompilerInternCore)]
@@ -5600,25 +5505,23 @@
   [leading-dot-id : i64]
   [dotted-prefix-id : i64]
   [dotted-tail-id : i64]) : i64
-  (in-arena
-    intern-core-slots-arena
-    (let
-      [first-dot : i64 (intern-private-first-dot name)]
-      (if (or
-        (< first-dot 1)
-        (< leading-dot-id 0)
-        (< dotted-prefix-id 0)
-        (< dotted-tail-id 0))
-        (abort.compiler-abort
-          "tl: compiler_intern.intern-generated-dotted-name: invalid dotted name component\n")
-        (intern-core-generated-dotted-name!
-          (&mut
-            (array-ref (array-ref intern-core-slots intern-active-core-slot) 0))
-          name
-          first-dot
-          leading-dot-id
-          dotted-prefix-id
-          dotted-tail-id)))))
+  (let
+    [first-dot : i64 (intern-private-first-dot name)]
+    (if (or
+      (< first-dot 1)
+      (< leading-dot-id 0)
+      (< dotted-prefix-id 0)
+      (< dotted-tail-id 0))
+      (abort.compiler-abort
+        "tl: compiler_intern.intern-generated-dotted-name: invalid dotted name component\n")
+      (intern-core-generated-dotted-name!
+        (&mut
+          (array-ref (array-ref intern-core-slots intern-active-core-slot) 0))
+        name
+        first-dot
+        leading-dot-id
+        dotted-prefix-id
+        dotted-tail-id))))
 
 (define (intern-core-generated-canonical-simple!
   [core : (&mut core CompilerInternCore)]
@@ -5638,11 +5541,9 @@
       -1)))
 
 (define (intern-generated-canonical-name [name : String]) : i64
-  (in-arena
-    intern-core-slots-arena
-    (intern-core-generated-canonical-simple!
-      (&mut (array-ref (array-ref intern-core-slots intern-active-core-slot) 0))
-      (& name))))
+  (intern-core-generated-canonical-simple!
+    (&mut (array-ref (array-ref intern-core-slots intern-active-core-slot) 0))
+    (& name)))
 
 (define (intern-generated-canonical-name-existing [name : (& str)]) : i64
   (intern-core-generated-canonical-existing
@@ -5678,17 +5579,15 @@
   [name : String]
   [module-id : i64]
   [base-id : i64]) : i64
-  (in-arena
-    intern-core-slots-arena
-    (when
-      (or (< module-id 0) (< base-id 0))
-      (abort.compiler-abort
-        "tl: compiler_intern.intern-generated-canonical-qualified-name: invalid qualified name component\n"))
-    (intern-core-generated-canonical-qualified!
-      (&mut (array-ref (array-ref intern-core-slots intern-active-core-slot) 0))
-      (& name)
-      module-id
-      base-id)))
+  (when
+    (or (< module-id 0) (< base-id 0))
+    (abort.compiler-abort
+      "tl: compiler_intern.intern-generated-canonical-qualified-name: invalid qualified name component\n"))
+  (intern-core-generated-canonical-qualified!
+    (&mut (array-ref (array-ref intern-core-slots intern-active-core-slot) 0))
+    (& name)
+    module-id
+    base-id))
 
 (define (intern-core-generated-canonical-dotted!
   [core : (&mut core CompilerInternCore)]
@@ -5715,22 +5614,20 @@
   [leading-dot-id : i64]
   [dotted-prefix-id : i64]
   [dotted-tail-id : i64]) : i64
-  (in-arena
-    intern-core-slots-arena
-    (when
-      (or
-        (< (intern-private-first-dot (& name)) 0)
-        (< leading-dot-id 0)
-        (< dotted-prefix-id 0)
-        (< dotted-tail-id 0))
-      (abort.compiler-abort
-        "tl: compiler_intern.intern-generated-canonical-dotted-name: invalid dotted name component\n"))
-    (intern-core-generated-canonical-dotted!
-      (&mut (array-ref (array-ref intern-core-slots intern-active-core-slot) 0))
-      (& name)
-      leading-dot-id
-      dotted-prefix-id
-      dotted-tail-id)))
+  (when
+    (or
+      (< (intern-private-first-dot (& name)) 0)
+      (< leading-dot-id 0)
+      (< dotted-prefix-id 0)
+      (< dotted-tail-id 0))
+    (abort.compiler-abort
+      "tl: compiler_intern.intern-generated-canonical-dotted-name: invalid dotted name component\n"))
+  (intern-core-generated-canonical-dotted!
+    (&mut (array-ref (array-ref intern-core-slots intern-active-core-slot) 0))
+    (& name)
+    leading-dot-id
+    dotted-prefix-id
+    dotted-tail-id))
 
 (define (intern-generated-canonical-lookup [name : String]) : InternLookup
   (let
@@ -5760,73 +5657,72 @@
 ;; Interns a borrowed name. A repeat of the last name interned returns its id
 ;; without hashing, which `intern-slice` does not do.
 (define (intern-borrowed [name : (& str)]) : i64
-  (in-arena
-    intern-core-slots-arena
-    (unless
-      (unsafe
-        (deref (intern-active-core-ptr)).map-ready)
+  (unless
+    (unsafe
+      (deref (intern-active-core-ptr)).map-ready)
+    (in-arena
+      intern-core-slots-arena
       (intern-core-reset!
         (&mut
-          (array-ref (array-ref intern-core-slots intern-active-core-slot) 0))))
-    (let
-      [core-ptr : (Ptr CompilerInternCore) (intern-active-core-ptr)]
-      (when
-        (unsafe
-          (deref core-ptr).name-cache-ready)
-        (let
-          [cached-id : i64
-            (unsafe
-              (deref core-ptr).name-cache-id)]
-          (when
-            (<
-              (cast cached-id : u64)
-              (cast
-                (unsafe
-                  (deref core-ptr).pool-count)
-                : u64))
-            (let
-              [cached-str : String
-                (intern-source-fast-read core-ptr source-slots String cached-id)]
-              (when
-                (intern-private-string-eq (& cached-str) name)
-                (return cached-id))))))
-      (cfg
-        compile-profile
-        (intern-profile-note-intern
-          (unsafe
-            (deref core-ptr).profile-metrics-address)))
+          (array-ref (array-ref intern-core-slots intern-active-core-slot) 0)))))
+  (let
+    [core-ptr : (Ptr CompilerInternCore) (intern-active-core-ptr)]
+    (when
+      (unsafe
+        (deref core-ptr).name-cache-ready)
       (let
-        [id : i64
+        [cached-id : i64
+          (unsafe
+            (deref core-ptr).name-cache-id)]
+        (when
+          (<
+            (cast cached-id : u64)
+            (cast
+              (unsafe
+                (deref core-ptr).pool-count)
+              : u64))
+          (let
+            [cached-str : String
+              (intern-source-fast-read core-ptr source-slots String cached-id)]
+            (when
+              (intern-private-string-eq (& cached-str) name)
+              (return cached-id))))))
+    (cfg
+      compile-profile
+      (intern-profile-note-intern
+        (unsafe
+          (deref core-ptr).profile-metrics-address)))
+    (let
+      [id : i64
+        (in-arena
+          intern-core-slots-arena
           (intern-core-intern-ready!
             (&mut
               (array-ref
                 (array-ref intern-core-slots intern-active-core-slot)
                 0))
-            name)]
-        (let
-          [mut-ptr : (MutPtr CompilerInternCore) (intern-active-core-mut-ptr)]
-          (unsafe
-            (set! (deref mut-ptr).name-cache-id id)
-            (set! (deref mut-ptr).name-cache-ready true)))
-        id))))
+            name))]
+      (let
+        [mut-ptr : (MutPtr CompilerInternCore) (intern-active-core-mut-ptr)]
+        (unsafe
+          (set! (deref mut-ptr).name-cache-id id)
+          (set! (deref mut-ptr).name-cache-ready true)))
+      id)))
 
 (define (intern [name : String]) : i64
   (intern-borrowed (& name)))
 
 (define (intern-slice [text : (& text str)] [start : i64] [len : i64]) : i64
-  (in-arena
-    intern-core-slots-arena
-    (unless
-      (unsafe
-        (deref (intern-active-core-ptr)).map-ready)
-      (intern-core-reset!
-        (&mut
-          (array-ref (array-ref intern-core-slots intern-active-core-slot) 0))))
-    (intern-core-intern-slice-ready!
-      (&mut (array-ref (array-ref intern-core-slots intern-active-core-slot) 0))
-      text
-      start
-      len)))
+  (unless
+    (unsafe
+      (deref (intern-active-core-ptr)).map-ready)
+    (intern-core-reset!
+      (&mut (array-ref (array-ref intern-core-slots intern-active-core-slot) 0))))
+  (intern-core-intern-slice-ready!
+    (&mut (array-ref (array-ref intern-core-slots intern-active-core-slot) 0))
+    text
+    start
+    len))
 
 (define (intern-source-slice [text : (& text str)] [start : i64] [len : i64]) : i64
   (cfg
@@ -5841,6 +5737,12 @@
         intern-profile-source-symbol-bytes-metric
         len)))
   (intern-slice text start len))
+
+(define (intern-source-slice-explicit-arena
+  [text : (& text str)]
+  [start : i64]
+  [len : i64]) : i64
+  (in-arena intern-core-slots-arena (intern-source-slice text start len)))
 
 (define (intern-source-slice-id [text : (& text str)] [start : i64] [len : i64]) : InternId
   (intern-id-from-renderable (intern-source-slice text start len)))
@@ -6067,19 +5969,13 @@
   [left-id : i64]
   [middle-id : i64]
   [right-id : i64]) : i64
-  (in-arena
-    intern-core-slots-arena
-    (let
-      [raw : i64
-        (intern-structural-table-intern
-          (&mut
-            (array-ref (array-ref intern-core-slots session.core-slot) 0).structural-table-cell)
-          kind
-          left-id
-          middle-id
-          right-id)]
-      (intern-structural-sync-slot! session.core-slot)
-      raw)))
+  (intern-structural-table-intern
+    (&mut
+      (array-ref (array-ref intern-core-slots session.core-slot) 0).structural-table-cell)
+    kind
+    left-id
+    middle-id
+    right-id))
 
 (define (intern-source-name-session-structural-table-probe
   [session : (& session InternSourceNameSession)]
