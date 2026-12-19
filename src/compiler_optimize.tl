@@ -62088,9 +62088,8 @@
   [first : i64]
   [bi : i64]
   [instrs : (& ir.CompilerIrInstrSeq)]) : OptMaybeInstrSeq
-  (when (< bi first) (return (OptMaybeInstrSeq.No)))
-  (when
-    (and (> bi first) (not (opt-affine-seq-candidate? instrs)))
+  (unless
+    (or (= bi first) (and (> bi first) (opt-affine-seq-candidate? instrs)))
     (return (OptMaybeInstrSeq.No)))
   (opt-affine-env-clear! env)
   (set! env.changed? false)
@@ -62924,24 +62923,21 @@
     [ids : ir.CompilerIrIdList (ir.compiler-ir-id-list-new)]
     [masks : (__tl_dyn-array i64)
       (__tl_make-array i64 (ir.compiler-ir-block-list-count (& blocks)))]
-    [at-scan : OptFunctionAddrTakenScan
-      (opt-function-addr-taken-scan-new
-        (if opt-function-addr-taken.stale?
-          frame
-          -1))]
+    [at-scan (opt-function-addr-taken-scan-new -1)]
+    [view (ir.compiler-ir-block-list-view (& blocks))]
     [flags : i64 0]
-    (match (& blocks)
-      [(Array seq)
-        (for [index (iterator.range 0 seq.len)]
-          (let
-            [mask : i64
-              (opt-block-scan-mask
-                (&mut scan-work)
-                (&mut ids)
-                (&mut at-scan)
-                (ir.compiler-ir-block-seq-borrow seq index))]
-            (set! (array-ref masks index) mask)
-            (set! flags (bit-or flags mask))))])
+    (when
+      opt-function-addr-taken.stale?
+      (set! at-scan (opt-function-addr-taken-scan-new frame)))
+    (for [i (iterator.range 0 (array-length view))]
+      (set!
+        (array-ref masks i)
+        (opt-block-scan-mask
+          (&mut scan-work)
+          (&mut ids)
+          (&mut at-scan)
+          (& (array-ref view i))))
+      (set! flags (bit-or flags (array-ref masks i))))
     (when
       (and (>= at-scan.frame 0) (= (bit-and flags 1) 0))
       (opt-function-addr-taken-install-scan! at-scan))
@@ -101094,16 +101090,28 @@
 (define (opt-fwd-reach? [sc : (& OptFwdScratch)] [b : i64]) : bool
   (array-ref (array-ref sc.doms 0).index.reachable b))
 
-(define (opt-fwd-loc-wide [v : i64] [sh : i64])
+(define (opt-fwd-loc-wide [sc : (& OptFwdScratch)] [v : i64])
   (:cold) : i64
-  (bit-or (shl (shr v sh) 32) (bit-and v (- (shl 1 sh) 1))))
+  (if (!= sc.pbits 0)
+    (bit-or (shl (shr v sc.pbits) 32) (bit-and v (- (shl 1 sc.pbits) 1)))
+    (let
+      [bs (& sc.blk-start)]
+      [lo : i64 0]
+      [hi : i64 (- (array-length bs) 1)]
+      (while (< (+ lo 1) hi)
+        (let
+          [m : i64 (shr (+ lo hi) 1)]
+          (if (<= (bit-and (opt-i32-at bs m) 4294967295) v)
+            (set! lo m)
+            (set! hi m))))
+      (bit-or (shl lo 32) (- v (bit-and (opt-i32-at bs lo) 4294967295))))))
 
 (define (opt-fwd-loc [sc : (& OptFwdScratch)] [e : i64]) : i64
   (let
     [v : i64 (bit-and (opt-i32-at (& sc.use-locs) e) 4294967295)]
     (if (= sc.pbits 16)
       (bit-or (shl (shr v 16) 32) (bit-and v 65535))
-      (opt-fwd-loc-wide v sc.pbits))))
+      (opt-fwd-loc-wide sc v))))
 
 (define (opt-fwd-csr-grow!
   [pv : (&mut (__tl_dyn-array i32))]
@@ -101181,7 +101189,7 @@
           (when (>= v 0) (opt-used-array-add (&mut sc.defs) v))
           (when (< (cast v : u64) flim) (set! (array-ref sc.is-param v) true))]))
     (let
-      [pbits : i64 16]
+      [pb : i64 16]
       [dst-at
         (unsafe
           (__tl_make-array-uninit i32 total))]
@@ -101195,19 +101203,21 @@
           (__tl_make-array-uninit i32 (* total 2)))]
       [pn : i64 0]
       [empty-marks (__tl_make-array bool 0)]
-      (when (>= bc 65536) (set! pbits 1))
-      (while (and (< pbits 31) (<= (shl 1 pbits) max-len))
-        (+= pbits 1))
+      (when (> bc 65536) (set! pb 1))
+      (while (and (< pb 31) (< (shl 1 pb) max-len))
+        (+= pb 1))
+      (when (or (< (shl 1 pb) max-len) (> bc (shl 1 (- 32 pb)))) (set! pb 0))
       (for [b (iterator.range 0 bc)]
         (let
-          [bstart : i64 (opt-i32-at (& blk-start) b)]
-          [bhi : i64 (shl b pbits)]
+          [bstart : i64 (bit-and (opt-i32-at (& blk-start) b) 4294967295)]
+          [bhi : i64 (shl b pb)]
+          (when (= pb 0) (set! bhi bstart))
           (match (& (array-ref view b))
             [(Block _ ins)
               (for [p (iterator.range 0 ins.len)]
                 (let
                   [instr (ir.compiler-ir-instr-seq-borrow ins p)]
-                  [loc : i64 (bit-or bhi p)]
+                  [loc : i64 (+ bhi p)]
                   [d : i64 -1]
                   [u0 : i64 -1]
                   [u1 : i64 -1]
@@ -101301,7 +101311,7 @@
         (set! sc.dst-at dst-at)
         (set! sc.use-offsets uo)
         (set! sc.use-locs use-locs)
-        (set! sc.pbits pbits)
+        (set! sc.pbits pb)
         (set! sc.hit-stamp (__tl_make-array i32 0))
         (set! sc.hit-gen (cast 0 : i32))))
     (set! sc.ready true)))
@@ -105208,7 +105218,7 @@
   (if (= (array-length opt-function-addr-taken.taint) 0)
     false
     (let
-      [loops : opt_natural_loop_vec.Vec
+      [loops
         (opt-cfg-natural-loops-build
           blocks
           (& (opt-cfg-context-build-tail-only blocks)))]
@@ -122815,10 +122825,8 @@
                 (opt-exclusive-sret-index callee)
                 -1)]
             [_sret-alias : unit
-              (begin
-                (when
-                  (opt-inline-sret-arg-alias-hazard? cargs sret-index)
-                  (return (NoSitePlan)))
+              (if (opt-inline-sret-arg-alias-hazard? cargs sret-index)
+                (return (NoSitePlan))
                 (opt-addr-taken-refresh! site-ctx.vars site-ctx.caller-body))]
             [staging : OptInlineArgStaging
               (opt-inline-arg-staging
