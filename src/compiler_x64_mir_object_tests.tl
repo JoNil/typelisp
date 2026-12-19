@@ -3122,3 +3122,206 @@ fb:
             (test.assert-true
               (> (string.string-length (& obj.bytes)) 0)
               "pruned MirObjectUnit assembles cleanly on ELF64 and COFF64")))))))
+
+(test
+  mir-object-empty-base-sib-encoding-and-op-budget
+  (test.assert-i64-eq
+    mir_obj.mir-op-count
+    62
+    "MIR opcode budget stays at 62 < 64")
+  (for [c (iterator.range 0 2)]
+    (let
+      [coff? : bool (= c 1)]
+      [sink (mir_obj.mir-data-sink-new coff? false)]
+      [b (mir_obj.mir-fn-builder-new)]
+      [no-reg : i64 mir_obj.mir-no-reg]
+      (mir_obj.mir-fn-builder-begin-block! (&mut b))
+      ;; leaq 3(,%rdi,4), %rax
+      (mir_obj.mir-fn-builder-push-instr!
+        (&mut b)
+        mir_obj.mir-op-lea-idx
+        8
+        0
+        0
+        no-reg
+        7
+        2
+        0
+        3)
+      ;; leaq (,%r12,8), %r11 -> 4e 8d 1c e5 00 00 00 00
+      (mir_obj.mir-fn-builder-push-instr!
+        (&mut b)
+        mir_obj.mir-op-lea-idx
+        8
+        0
+        11
+        no-reg
+        12
+        3
+        0
+        0)
+      ;; leaq -16(,%r8,2), %r9
+      (mir_obj.mir-fn-builder-push-instr!
+        (&mut b)
+        mir_obj.mir-op-lea-idx
+        8
+        0
+        9
+        no-reg
+        8
+        1
+        0
+        -16)
+      (mir_obj.mir-fn-builder-push-instr!
+        (&mut b)
+        mir_obj.mir-op-ret
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0)
+      (mir_obj.mir-fn-builder-commit! sink "sib_empty_base" false false 1 (& b))
+      (let
+        [ou (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+        [obj (unwrap-object (mir_obj.mir-object-unit-assemble (& ou) false))]
+        (test.assert-true
+          (string.contains
+            (& obj.bytes)
+            (&
+              (bytes-string
+                (&
+                  (array
+                    0x4e
+                    0x8d
+                    0x1c
+                    0xe5
+                    0x00
+                    0x00
+                    0x00
+                    0x00
+                    -1
+                    -1
+                    -1
+                    -1
+                    -1
+                    -1
+                    -1
+                    -1
+                    -1
+                    -1
+                    -1
+                    -1)))))
+          "empty-base SIB encodes leaq (,%r12,8), %r11 with mod=00 rm=4 base=5 disp32")
+        (unless
+          coff?
+          (let
+            [reference
+              (unwrap-object
+                (linux_asm.assemble-linux-x64-object
+                  ".text
+.globl sib_empty_base
+.type sib_empty_base,@function
+sib_empty_base:
+    leaq 3(,%rdi,4), %rax
+    leaq (,%r12,8), %r11
+    leaq -16(,%r8,2), %r9
+    ret
+.size sib_empty_base, .-sib_empty_base
+"
+                  false))]
+            (test.assert-true
+              (string.eq (& obj.bytes) (& reference.bytes))
+              "ELF empty-base SIB bytes match assembler byte-for-byte")))))))
+
+(test
+  mir-object-comdat-oob-abort-thunk-and-pruning
+  (for [c (iterator.range 0 2)]
+    (let
+      [coff? : bool (= c 1)]
+      [sink (mir_obj.mir-data-sink-new coff? false)]
+      [b-root (mir_obj.mir-fn-builder-new)]
+      [b-oob (mir_obj.mir-fn-builder-new)]
+      [s-thunk
+        (mir_obj.mir-fn-builder-intern-sym!
+          (&mut b-root)
+          "tl_abort_thunk.o.I2_rsi")]
+      (mir_obj.mir-fn-builder-begin-block! (&mut b-root))
+      (mir_obj.mir-fn-builder-push-instr!
+        (&mut b-root)
+        mir_obj.mir-op-call-sym
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        s-thunk)
+      (mir_obj.mir-fn-builder-push-instr!
+        (&mut b-root)
+        mir_obj.mir-op-ret
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0)
+      (mir_obj.mir-fn-builder-commit!
+        sink
+        "root_caller"
+        false
+        false
+        1
+        (& b-root))
+      ;; Idempotent COMDAT thunk registration.
+      (mir_obj.mir-data-sink-ensure-oob-const-thunk!
+        sink
+        "tl_abort_thunk.o.I2_rsi"
+        6
+        2)
+      (mir_obj.mir-data-sink-ensure-oob-const-thunk!
+        sink
+        "tl_abort_thunk.o.I2_rsi"
+        6
+        2)
+      ;; Optional `tl_oob_abort_at` must survive pruning via `tl_site_tl_oob_abort_at`.
+      (set! b-oob.optional true)
+      (mir_obj.mir-fn-builder-begin-block! (&mut b-oob))
+      (mir_obj.mir-fn-builder-push-instr!
+        (&mut b-oob)
+        mir_obj.mir-op-ret
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0)
+      (mir_obj.mir-fn-builder-commit!
+        sink
+        "tl_oob_abort_at"
+        false
+        true
+        1
+        (& b-oob))
+      (test.assert-true
+        (mir_obj.mir-data-sink-cold-symbol? sink.address "tl_oob_abort_at")
+        "cold symbol table records committed cold function")
+      (mir_obj.mir-prune-optional-functions! sink.address "")
+      (let
+        [ou (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+        (test.assert-i64-eq
+          ou.fn-units.len
+          3
+          "root + deduped COMDAT thunk + live tl_oob_abort_at survive pruning")
+        (let
+          [obj (unwrap-object (mir_obj.mir-object-unit-assemble (& ou) false))]
+          (test.assert-true
+            (> (string.string-length (& obj.bytes)) 0)
+            "COMDAT abort thunk assembles cleanly on ELF64 and COFF64"))))))
