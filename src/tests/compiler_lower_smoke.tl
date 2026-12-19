@@ -341,7 +341,7 @@
           [(Err _ _)
             (driver.compiler-driver-restore-frontend-return-arena!)
             false]))]
-    (driver.compiler-driver-package-runtime-scope-release! scope)
+    (driver.compiler-driver-package-runtime-scope-release! (&mut scope))
     ok))
 
 (define (compiler-lower-smoke-macro-prepass-diagnostic-path-ok?) : bool
@@ -421,7 +421,7 @@
                       leaf))
                   (string.contains rendered leaf)
                   (not (string.contains rendered entry))))]))]
-      (driver.compiler-driver-package-runtime-scope-release! scope)
+      (driver.compiler-driver-package-runtime-scope-release! (&mut scope))
       ok)))
 
 (define (compiler-lower-smoke-module-macro-stdlib-vector-import-no-main-source) : String

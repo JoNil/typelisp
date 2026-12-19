@@ -1200,7 +1200,7 @@
                 advisories-out)))]
         (unsafe
           ;; unsafe: restore the enclosing load session before scratch ends
-          (driver.compiler-driver-package-runtime-scope-release! scope))
+          (driver.compiler-driver-package-runtime-scope-release! (&mut scope)))
         result))))
 
 (define (doc-test-runnable-output-record!
@@ -1920,7 +1920,7 @@
                   (doc-test-join-advisories (& advisories))))))]
         (unsafe
           ;; unsafe: restore the enclosing load session before scratch ends
-          (driver.compiler-driver-package-runtime-scope-release! scope))
+          (driver.compiler-driver-package-runtime-scope-release! (&mut scope)))
         report))))
 
 ;; Exit status for a report: 0 when every example passed (or there were none),

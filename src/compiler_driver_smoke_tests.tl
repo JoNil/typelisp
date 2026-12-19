@@ -667,7 +667,7 @@
               (compiler-driver-pic-smoke-contains?
                 (& rendered)
                 "compiler_driver_module_macro_diagnostic_fixture.tl:9:1")))])]
-    (driver.compiler-driver-package-runtime-scope-release! scope)
+    (driver.compiler-driver-package-runtime-scope-release! (&mut scope))
     ok))
 
 (define (compiler-driver-reader-context-smoke-write-fixture) : String
