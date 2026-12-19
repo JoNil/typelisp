@@ -23,10 +23,6 @@
 (import source_text_core as source_text)
 (import (result.result i64 String) as result_lex_i64)
 
-(defmacro (global-shared-view [place : Expr]) : Expr
-  `(unsafe
-    (ptr-read (ptr-addr-of ,place))))
-
 (defenum ResultTokens
   (:must-use)
   (Ok (__tl_dyn-array token.Token))
@@ -1145,7 +1141,7 @@
       (token.source-span-new at.line at.col at.line at.col)
       TokenError)))
 
-;; Reusable spanned-token buffer, sized by TOKEN COUNT.
+;; Lexer spanned-token buffer, sized by TOKEN COUNT.
 ;;
 ;; Reserving from the SOURCE BYTE COUNT (`srclen + 1`, a safe upper bound since
 ;; a token spans >= 1 byte) oversizes it many times over, because a typical
@@ -1153,16 +1149,14 @@
 ;; reserves, all of it into slots that no consumer ever reads.
 ;;
 ;; So: no source-derived reservation and no cap. The lexer grows this buffer
-;; on demand while it scans (geometric, contents preserved), which makes the
-;; steady-state size the largest TOKEN count seen, not the largest file. Every
-;; caller consumes the token array immediately (lex -> read -> parse,
-;; sequentially per module) and never lexes again while one is live, so a
-;; single program-lifetime buffer backs them all. The backing allocations live
-;; in a dedicated arena replaced on growth, so a
-;; grow while a transient driver arena is active cannot leave this global
-;; pointing at reclaimed storage. A caller that can prove no parse is in flight
-;; may retire that arena outright with `spanned-token-buffer-release!`; the next
-;; scan simply grows a fresh one from zero.
+;; on demand while it scans (geometric, contents preserved). `spanned-result`
+;; moves the finished buffer to its result and leaves an empty buffer in the
+;; global; the next scan grows a fresh one from zero. The backing allocations
+;; live in a dedicated arena replaced on growth, so a grow while a transient
+;; driver arena is active cannot leave this global pointing at reclaimed
+;; storage. A caller that can prove no parse is in flight may retire that
+;; arena outright with `spanned-token-buffer-release!`; the next scan simply
+;; grows a fresh one from zero.
 (define lex-spanned-token-buffer : (__tl_dyn-array token.SpannedToken)
   (__tl_make-array token.SpannedToken 0))
 (define lex-spanned-token-buffer-arena : i64
@@ -1239,11 +1233,14 @@
 
 ;; Unmap the dedicated growth arena and reinstall the zero-length buffer.
 ;;
-;; No-dangling argument (the buffer array is aliased, so this needs one):
+;; No-dangling argument (a returned buffer handle lives outside this global,
+;; so release must only retire storage no parse is still consuming):
 ;;
-;;   - `spanned-result` is the ONLY entry point that hands out this global; the
-;;     plain `result`/`lex` entries copy the tokens into a fresh `token.Token`
-;;     array per call (see `result-with-intern-owner` below).
+;;   - `spanned-result` is the ONLY entry point that hands out this buffer; it
+;;     moves the global handle to the result and leaves an empty buffer, so the
+;;     returned handle is the sole owner. The plain `result`/`lex` entries copy
+;;     the tokens into a fresh `token.Token` array per call (see
+;;     `result-with-intern-owner` below).
 ;;   - No `(__tl_dyn-array token.SpannedToken)` is ever a struct field anywhere
 ;;     in the tree: every occurrence outside this module is a parameter or a
 ;;     `let` local of the reader/parser (`read.tl` `form-spanned-result` and
@@ -1285,16 +1282,24 @@
         (arena.tl_arena_destroy retire-arena)
         (arena.tl_arena_set retained-arena)))))
 
+;; Move the current shared scan buffer out to its caller and install an empty
+;; buffer in its place. The caller owns the returned handle until the next scan
+;; or release.
+(define (spanned-token-buffer-take!
+  [buffer : (&mut (__tl_dyn-array token.SpannedToken))]) : (__tl_dyn-array
+    token.SpannedToken)
+  (replace! (deref buffer) (__tl_make-array token.SpannedToken 0)))
+
 ;; `spanned-result : (-> String ResultSpannedTokens)` - lex into the shared
-;; spanned-token buffer and hand back that buffer; slot `count` holds the
-;; trailing `token.Token.End`. The buffer identity can change during the scan
-;; (growth), so it is re-read from the global here rather than captured before.
+;; spanned-token buffer and move that buffer to the result; slot `count` holds
+;; the trailing `token.Token.End`. The global receives a fresh empty buffer so
+;; the returned handle is the sole owner until the next scan or release.
 (define (spanned-result-with-intern-owner
   [src : (& str)]
   [owner : (LexerInternOwner intern-state)]) : ResultSpannedTokens
   (let
     [_ (try (into-spanned-tokens-result-with-intern-owner src owner))]
-    (Ok (global-shared-view lex-spanned-token-buffer))))
+    (Ok (spanned-token-buffer-take! (&mut lex-spanned-token-buffer)))))
 
 ;; Serial/tool compatibility adapter. Compile jobs use the explicit twin below.
 (define (spanned-result [src : (& str)]) : ResultSpannedTokens

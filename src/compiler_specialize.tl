@@ -293,7 +293,7 @@
 
 (define (spec-owner-ctfe-env
   [owner : (& owner SpecOwnerContext)]
-  [reflections : (& ctfe.CtfeReflectInfoList)]) : ctfe.CtfeEnv
+  [reflections : ctfe.CtfeReflectInfoList]) : ctfe.CtfeEnv
   (ctfe.ctfe-env-with-reflections-and-pools-and-source-names
     reflections
     (spec-owner-pools owner)
@@ -3053,9 +3053,7 @@
     (array-ref lazy.built 0)
     (set!
       (array-ref lazy.env 0)
-      (spec-owner-ctfe-env
-        owner
-        (& (ctfe.ctfe-reflections-from-program program))))
+      (spec-owner-ctfe-env owner (ctfe.ctfe-reflections-from-program program)))
     (set! (array-ref lazy.built 0) true)))
 
 (define (gen-register-generated-decl-with-owner
@@ -6051,7 +6049,7 @@
                       (spec_id_i64_map.with-capacity 64)
                       (spec-owner-ctfe-env
                         owner
-                        (& (ctfe.ctfe-reflections-from-program (& normalized))))
+                        (ctfe.ctfe-reflections-from-program (& normalized)))
                       owner
                       (ast.ast-expr-list-with-capacity 16))]
                   (match (spec-rewrite-decls-with-paths-with-owner

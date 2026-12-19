@@ -1013,7 +1013,7 @@
       fuel
       cookie
       (ctfe_support.ctfe-env-with-reflections-and-pools-and-source-names
-        (& reflections)
+        reflections
         pools
         source-names))))
 
