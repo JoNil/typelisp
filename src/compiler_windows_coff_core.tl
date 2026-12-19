@@ -148,7 +148,7 @@
                   advisories)))]))]))
 
 (define (compiler-windows-batch-state-emit-file
-  [state : (& compiler_driver_core.CompilerDriverState)]
+  [state : (&mut compiler_driver_core.CompilerDriverState)]
   [input-path : String]
   [stdlib-roots : windows_coff_svec.Vec]
   [opt-level : i64]
@@ -158,6 +158,8 @@
   [force-assembly : bool]) : ResultCompilerWindowsBatchArtifact
   (let
     [target : be_state.CompilerBackendTarget (Windows)]
+    [target-cfgs : sym_i64_env.SymI64Env
+      (compiler_driver_core.compiler-driver-state-target-cfgs state target cfgs)]
     [lowered : compiler_driver_core.ResultCompilerDriverLowered
       (compiler_driver_core.compiler-driver-load-and-lower-escaping-with-state-and-retirement
         state
@@ -165,10 +167,7 @@
         target
         stdlib-roots
         mode
-        (compiler_driver_core.compiler-driver-state-target-cfgs
-          state
-          target
-          cfgs)
+        target-cfgs
         (>= opt-level 1)
         opt-level
         compiler_driver_core.CompilerDriverAfterLoadObserver.None)]

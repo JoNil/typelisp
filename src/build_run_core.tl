@@ -831,7 +831,7 @@
 ;; Derive the native inputs before lowering can retire the declarations.
 ;; Keep the inputs in the caller's scope for CRT selection and the linker.
 (define (source-tool-lower-source
-  [state : (& compiler_driver_core.CompilerDriverState)]
+  [state : (&mut compiler_driver_core.CompilerDriverState)]
   [source : (& str)]
   [target : be_state.CompilerBackendTarget]
   [stdlib-roots : cli_svec.Vec]
@@ -984,7 +984,7 @@
       (compiler_driver_core.compiler-driver-profile-total
         (compiler_driver_core.compiler-driver-state-profile (& scope.state))
         (source-tool-emit-assembly-for-job
-          (& scope.state)
+          (&mut scope.state)
           source
           target
           stdlib-roots
@@ -997,7 +997,7 @@
     result))
 
 (define (source-tool-emit-assembly-for-job
-  [state : (& compiler_driver_core.CompilerDriverState)]
+  [state : (&mut compiler_driver_core.CompilerDriverState)]
   [source : String]
   [target : be_state.CompilerBackendTarget]
   [stdlib-roots : cli_svec.Vec]
