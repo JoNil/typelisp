@@ -12912,6 +12912,241 @@ no:
 "
     "0|"))
 
+(test
+  mir-zero-flags-use-the-last-instruction-of-this-block
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [b (mir_obj.mir-fn-builder-new)]
+    [st
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    [pi
+      (facts.compiler-backend-program-index-build-with-backend-state-and-profile-state
+        st
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (& (ir.compiler-ir-global-seq-empty))
+        (ir.compiler-ir-function-seq-empty)
+        (ir.compiler-ir-extern-seq-empty)
+        (profile_state.compiler-profile-state-new))]
+    [ctx (division-ctx 7 6)]
+    [zero (ir.CompilerIrValue.I64 0)]
+    (mir_obj.mir-fn-builder-begin-block! (&mut b))
+    (for [mode (iterator.range 0 3)]
+      (be_state.compiler-backend-state-set-opt-level!
+        st
+        (if (= mode 0)
+          1
+          2))
+      (set! ctx.no-fuse? (= mode 1))
+      (mir_leaf.alu! (&mut b) mir_obj.mir-op-dec 8 0 7 0 0)
+      (let
+        [cc
+          (mir_leaf.emit-cmp-rv! (&mut b) (& ctx) pi 7 (& zero) 24 false 12 8)]
+        (test.assert-i64-eq
+          cc
+          (if (= mode 2)
+            8
+            12)
+          "only full fusion uses SF")))
+    (test.assert-i64-eq
+      (count-ops (& b) mir_obj.mir-op-test-rr)
+      2
+      "two explicit tests")
+    (for [cc (array 2 3 6 7 14 15)]
+      (test.assert-i64-eq
+        (mir_leaf.last-zero-cc (& b) 7 8 (cast cc : i64))
+        -1
+        "needs other flags"))
+    (test.assert-i64-eq
+      (mir_leaf.last-zero-cc (& b) 6 8 4)
+      -1
+      "different register")
+    (test.assert-i64-eq
+      (mir_leaf.last-zero-cc (& b) 7 4 4)
+      -1
+      "different width")
+    (mir_obj.mir-fn-builder-begin-block! (&mut b))
+    (mir_obj.mir-fn-builder-begin-block! (&mut b))
+    (test.assert-i64-eq
+      (mir_leaf.last-zero-cc (& b) 7 8 4)
+      -1
+      "empty block at entry")
+    (for [op
+      (array mir_obj.mir-op-local mir_obj.mir-op-label mir_obj.mir-op-jcc)]
+      (mir_leaf.alu! (&mut b) mir_obj.mir-op-neg 8 0 7 0 0)
+      (mir_leaf.br! (&mut b) op 0 0)
+      (test.assert-i64-eq
+        (mir_leaf.last-zero-cc (& b) 7 8 4)
+        -1
+        "label or branch"))
+    (for [op
+      (array
+        mir_obj.mir-op-shift-imm
+        mir_obj.mir-op-shift-cl
+        mir_obj.mir-op-imul-rr
+        mir_obj.mir-op-alu-mr
+        mir_obj.mir-op-not)]
+      (mir_leaf.alu! (&mut b) op 8 0 7 6 0)
+      (test.assert-i64-eq (mir_leaf.last-zero-cc (& b) 7 8 4) -1 "no result ZF"))
+    (mir_leaf.alu! (&mut b) mir_obj.mir-op-alu-rm 8 mir_obj.mir-alu-imul 7 6 0)
+    (test.assert-i64-eq
+      (mir_leaf.last-zero-cc (& b) 7 8 12)
+      -1
+      "imul from memory")))
+
+(test
+  mir-zero-flags-after-negation-and-decrement
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "function @nz_set(x=%0:i32) -> bool vars 3 cold {
+entry:
+  %1 = sub %0, 1 : i32
+  %2 = le 0, %1 : i32
+  return %2
+}
+function @nz_pick(x=%0:i64, y=%1:i64) -> i64 vars 5 cold {
+entry:
+  %2 = neg %0 : i64
+  %3 = ne %2, 0 : i64
+  %4 = select %3, %1, 0 lanes 0 : i64
+  return %4
+}
+function @nz_branch(x=%0:i64) -> i64 vars 3 cold {
+entry:
+  %1 = neg %0 : i64
+  %2 = ne %1, 0 : i64
+  branch %2, yes, no
+yes:
+  return %1
+no:
+  return 7
+}
+function @nz_eq(x=%0:i64) -> bool vars 3 cold {
+entry:
+  %1 = neg %0 : i64
+  %2 = eq %1, 0 : i64
+  return %2
+}
+function @nz_small(x=%0:i32) -> bool vars 3 cold {
+entry:
+  %1 = neg %0 : i32
+  %2 = eq %1, 0 : i32
+  return %2
+}
+function @nz_sign(x=%0:i64) -> i64 vars 3 cold {
+entry:
+  %1 = neg %0 : i64
+  %2 = ge %1, 0 : i64
+  branch %2, yes, no
+yes:
+  return %1
+no:
+  return 7
+}
+function @nz_join(x=%0:i32, take=%1:bool) -> bool vars 5 cold {
+entry:
+  branch %1, flip, join
+flip:
+  %2 = sub %0, 1 : i32
+  jump join
+join:
+  %3 = phi [%0, entry], [%2, flip] : i32
+  %4 = lt %3, 0 : i32
+  return %4
+}
+function @nz_loop(n=%0:i64) -> i64 vars 6 {
+entry:
+  jump head
+head:
+  %1 = phi [%0, entry], [%4, latch] : i64
+  %2 = ge %1, 0 : i64
+  branch %2, body, done
+body:
+  %3 = eq %1, 7 : i64
+  branch %3, esc, latch
+esc:
+  jump done
+latch:
+  %4 = sub %1, 1 : i64
+  jump head
+done:
+  %5 = phi [%1, head], [100, esc] : i64
+  return %5
+}"]
+    [u (ir-unit (& text) (be_state.CompilerBackendTarget.Linux) 2 true)]
+    (for [name (array "nz_pick" "nz_branch" "nz_eq")]
+      (test.assert-i64-eq
+        (unit-fn-op-count (& u) name mir_obj.mir-op-neg)
+        1
+        "neg")
+      (test.assert-i64-eq
+        (unit-fn-op-count (& u) name mir_obj.mir-op-test-rr)
+        0
+        "uses neg flags"))
+    (test.assert-i64-eq
+      (unit-fn-cc (& u) "nz_set" mir_obj.mir-op-setcc)
+      9
+      "swapped >= uses NS")
+    (test.assert-i64-eq (unit-fn-cc (& u) "nz_eq" mir_obj.mir-op-setcc) 4 "ZF")
+    (test.assert-i64-eq
+      (unit-fn-zero-mov-ok (& u) "nz_pick")
+      0
+      "select preserves ZF")
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "nz_small" mir_obj.mir-op-test-rr)
+      1
+      "negq cannot supply a narrow zero test")
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "nz_sign" mir_obj.mir-op-test-rr)
+      1
+      "keep the signed test after neg")
+    (test.assert-i64-eq
+      (unit-fn-cc (& u) "nz_join" mir_obj.mir-op-setcc)
+      12
+      "join tests its own value")
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "nz_loop" mir_obj.mir-op-dec)
+      1
+      "decrement on back edge")
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "nz_loop" mir_obj.mir-op-test-rr)
+      1
+      "entry tests n, duplicated compare uses SF"))
+  (assert-runs-like-legacy
+    "(define (flip [x : i64]) (:cold) : bool (>= (neg x) 0))
+(define (pick [x : i64] [y : i64]) (:cold) : i64 (if (!= (neg x) 0) y 0))
+(define (below [x : i64]) (:cold) : bool (< (- x 1) 0))
+(define (join [x : i64] [take : bool]) (:cold) : bool
+  (< (if take (neg x) x) 0))
+(define (scan [n : i64]) : i64
+  (let [i : i64 n]
+    (while (>= i 0)
+      (if (= i 7) (return 100) unit)
+      (set! i (- i 1)))
+    i))
+(define (main) : i64
+  (let [lo : i64 -9223372036854775808]
+    (if (flip lo) (return 1) unit)
+    (if (flip 0) unit (return 2))
+    (if (flip -1) unit (return 3))
+    (if (flip 1) (return 4) unit)
+    (if (!= (pick lo 7) 7) (return 5) unit)
+    (if (!= (pick 0 7) 0) (return 6) unit)
+    (if (join lo true) unit (return 7))
+    (if (join -1 false) unit (return 8))
+    (if (join -1 true) (return 9) unit)
+    (if (join 1 false) (return 10) unit)
+    (if (join 1 true) unit (return 11))
+    (if (!= (scan 2) -1) (return 12) unit)
+    (if (!= (scan 9) 100) (return 13) unit)
+    (if (!= (scan lo) lo) (return 14) unit)
+    (if (below lo) (return 15) unit)
+    (if (below 0) unit (return 16))
+    0))
+"
+    "0|"))
+
 ;; The values live through a lone call that clobbers every caller-saved GP
 ;; register, on a side path before a loop, are carried through stack temps on
 ;; that path alone: the loop keeps them in caller-saved registers, with no
