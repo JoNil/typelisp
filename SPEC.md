@@ -231,9 +231,16 @@ spelling is still accepted for compatibility.
 
 ### 2.2 Comments
 
+Valid source line endings are LF (`\n`) and CRLF (`\r\n`) only. A raw
+carriage return (`\r`, byte `0x0d`) not immediately followed by `\n` is a
+lexer `TokenError` at that byte, whether it appears in code, inside a `;`
+comment, or inside a string literal. The escapes `"\r"` and `'\r'` produce a
+carriage-return character without a raw `\r` byte and remain valid.
+
 Semicolon starts a line comment: the lexer skips everything from `;` through
-the next newline. Double semicolons are simply two semicolon characters; the
-first one starts the comment.
+the next LF (`\n`); the `\r` of a CRLF line ending is consumed with that
+break. Double semicolons are simply two semicolon characters; the first one
+starts the comment.
 
 The documentation extractor recognizes public documentation comments before
 comments are discarded:
@@ -247,8 +254,9 @@ comments are discarded:
 - A documentation line is a line outside any top-level form whose first
   characters after any spaces and tabs are `;#` or `;:`. Lines inside a
   top-level form, including its comments and string literals, belong to that
-  form and are never documentation lines. Lines end at LF, CRLF, or a lone CR,
-  and the line break is not part of the line. The text after the marker, minus one leading space, is
+  form and are never documentation lines. Lines end at LF or CRLF, and the
+  whole line break is not part of the line. The text after the marker, minus
+  one leading space, is
   that line of documentation. A marker after code on the same line is an
   ordinary trailing comment.
 - Successive `;:` lines collect into one pending item doc block, one

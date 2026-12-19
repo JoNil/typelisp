@@ -34,32 +34,39 @@
     "(define x\n  ]"
     "error[E0605]: bad.tl:2:3: format cst: unexpected closing delimiter"))
 
-;; A lone `\r` ends a line for `fmt` as it does for `check`: the error on line 3
-;; of a CR-only file is reported at 3:3 under either line ending.
+;; LF and CRLF report the same diagnostic position; a raw bare `\r` is a lexer
+;; error at the `\r` in code, comments and string literals rather than a line
+;; break.
 (test
-  fmt-cr-only-diagnostic-position-matches-check
-  (fmt-assert-source-diagnostic
-    "(define x 1)\r(define y\r  ]"
-    "error[E0605]: bad.tl:3:3: format cst: unexpected closing delimiter")
+  fmt-line-terminator-diagnostics
   (fmt-assert-source-diagnostic
     "(define x 1)\r\n(define y\r\n  ]"
-    "error[E0605]: bad.tl:3:3: format cst: unexpected closing delimiter"))
+    "error[E0605]: bad.tl:3:3: format cst: unexpected closing delimiter")
+  (fmt-assert-source-diagnostic
+    "(define x 1)\r(define y\r  ]"
+    "error[E0605]: bad.tl:1:13: lexer: bare carriage return (\\r) is not allowed; use \\n or \\r\\n")
+  (fmt-assert-source-diagnostic
+    "; note\r(define (main) : i64 0)"
+    "error[E0605]: bad.tl:1:7: lexer: bare carriage return (\\r) is not allowed; use \\n or \\r\\n")
+  (fmt-assert-source-diagnostic
+    "(define s : String \"a\rb\")"
+    "error[E0605]: bad.tl:1:22: lexer: bare carriage return (\\r) is not allowed; use \\n or \\r\\n"))
 
-;; A comment after a lone `\r` starts its own line, so a CR-only file formats to
-;; the bytes of its LF twin and formatting the result again changes nothing.
+;; CRLF input formats to the bytes of its LF twin, and formatting again changes
+;; nothing.
 (test
-  fmt-cr-only-output-is-stable
+  fmt-crlf-output-is-stable
   (let
     [lf : String
       (fmt-render-80
         "(define x 1)\n; note\n(define (f [a : i64]) : i64\n  (+ a 1))\n")]
-    [cr : String
+    [crlf : String
       (fmt-render-80
-        "(define x 1)\r; note\n(define (f [a : i64]) : i64\r  (+ a 1))\r")]
-    (unless (string.eq (& cr) (& lf)) (io.panic cr))
+        "(define x 1)\r\n; note\r\n(define (f [a : i64]) : i64\r\n  (+ a 1))\r\n")]
+    (unless (string.eq (& crlf) (& lf)) (io.panic crlf))
     (unless
-      (string.eq (& (fmt-render-80 (string.copy (& cr)))) (& cr))
-      (io.panic "fmt: CR-only output is not stable"))))
+      (string.eq (& (fmt-render-80 (string.copy (& crlf)))) (& crlf))
+      (io.panic "fmt: CRLF output is not stable"))))
 
 (test
   fmt-propagates-nested-sequence-and-prefix-errors

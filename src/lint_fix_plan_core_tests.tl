@@ -98,7 +98,8 @@
       (= batch.edits.len 1)
       (string.eq (array-ref applied.slots 0).source "aZdef\n"))))
 
-;; Edit lines end as the compiler's do: at `\n`, `\r\n` or a lone `\r`.
+;; Edit lines end as the compiler's do: at `\n` or `\r\n`; a lone `\r` is not a
+;; line break and its line coordinates are rejected.
 (define (line-edit-applies? [text : String] [want : String]) : bool
   (let
     [source : planner.LintFixSnapshot (planner.snapshot "lines.tl" text 7 true)]
@@ -123,7 +124,7 @@
   (and
     (line-edit-applies? "a\nbc\nd" "a\nbZ\nd")
     (line-edit-applies? "a\r\nbc\r\nd" "a\r\nbZ\r\nd")
-    (line-edit-applies? "a\rbc\rd" "a\rbZ\rd")))
+    (not (line-edit-applies? "a\rbc\rd" "a\rbZ\rd"))))
 
 (define (stale-and-uncertain-ok?) : bool
   (let

@@ -441,7 +441,7 @@
         \"
 \"
         (if (= code 13)
-          \"\r\"
+          \"\\r\"
           (if (and (>= code 32) (<= code 126))
             (string.substring __tl_repl_ascii_printable_table (- code 32) 1)
             \"?\"))))))
