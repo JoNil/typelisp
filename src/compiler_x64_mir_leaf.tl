@@ -4594,6 +4594,32 @@
           [_ false]))]
     [_ false]))
 
+;; Leave repeated constants in scratch for `compact-block!` to reuse.
+;; Stop at the next wide arithmetic RHS in each direction so the scans
+;; between consecutive sites take linear time over the block. Duplicated
+;; edge code must not rescan the target's leading phis on every edge.
+(define (shared-wide-imm?
+  [ctx : (& c LeafCtx)]
+  [instrs : (& c ir.CompilerIrInstrSeq)]
+  [ii : i64]
+  [imm : i64]) : bool
+  (for [step (array (cast -1 : i64) 1)]
+    (let
+      [j : i64 (+ ii step)]
+      (while (and (>= j 0) (< j instrs.len))
+        (match (& (array-ref instrs.slots j))
+          [(Phi _ _ _) (break)]
+          [(BinOp d op _ r _)
+            (when
+              (and (= (var-w ctx d) 8) (>= (alu-kind op) 0))
+              (match (resolve-val ctx (& r))
+                [(I64 n)
+                  (unless (imm32? n) (when (= n imm) (return true)) (break))]
+                [_ unit]))]
+          [_ unit])
+        (+= j step))))
+  false)
+
 (define (emit-arith!
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& c LeafCtx)]
@@ -4604,6 +4630,8 @@
   [scr : i64]
   [rl : (& c ir.CompilerIrValue)]
   [rr : (& c ir.CompilerIrValue)]
+  [instrs : (& c ir.CompilerIrInstrSeq)]
+  [ii : i64]
   [no-lea? : bool]) : bool
   (let
     [mul? : bool (= ak 5)]
@@ -4635,7 +4663,7 @@
                           (return false))
                         (alu! b orr w cc dr scr 0)
                         true]))]
-                [_ (emit-arith! b ctx pi ak t dr scr rhs lhs no-lea?)])]
+                [_ (emit-arith! b ctx pi ak t dr scr rhs lhs instrs ii no-lea?)])]
             [(and (>= rreg 0) (= ak mo.mir-alu-sub) (= rreg dr))
               (match lhs
                 [(Var lid)
@@ -4699,8 +4727,10 @@
           [(Some raw)
             (let
               [imm : i64 (mask-w raw w)]
+              [lr : i64 (var-home ctx lhs)]
+              [wide? : bool (and (= w 8) (not (imm32? imm)))]
               (when
-                (and ctx.in-hoist? (= w 8) (not (imm32? imm)))
+                (and ctx.in-hoist? wide?)
                 (for [hi (it.range 0 ctx.hoist-cnt)]
                   (when
                     (= (array-ref ctx.hoist-vals hi) imm)
@@ -4720,6 +4750,26 @@
                       (unless (load! b ctx pi lhs t dr) (return false))
                       (alu! b orr 8 cc dr hreg 0)
                       (return true)))))
+              ;; A wide immediate needs a register. When the operands commute,
+              ;; start with it in dr and read the other operand in place.
+              (when
+                (and
+                  wide?
+                  (or
+                    mul?
+                    (= ak mo.mir-alu-add)
+                    (= ak mo.mir-alu-or)
+                    (= ak mo.mir-alu-xor)
+                    (and (= ak mo.mir-alu-and) (!= imm 0xffffffff)))
+                  (gp-home-ok? lr)
+                  (!= lr dr)
+                  (match lhs
+                    [(Var lid) (not (deferred? ctx lid))]
+                    [_ false])
+                  (or (< scr 0) (not (shared-wide-imm? ctx instrs ii imm))))
+                (mir-mov-ri! b 8 dr imm)
+                (alu! b orr 8 cc dr lr 0)
+                (return true))
               (when
                 (and
                   (not mul?)
@@ -4753,18 +4803,13 @@
                         (return true)))]
                   [_ unit]))
               (when
-                (and mul? (or (< w 8) (imm32? imm)))
-                (let
-                  [lr : i64
-                    (match lhs
-                      [(Var lid) (array-ref ctx.regs lid)]
-                      [_ -1])]
-                  (when
-                    (< lr 0)
-                    (unless (load! b ctx pi lhs t dr) (return false))
-                    (set! lr dr))
-                  (emit-mul-imm! b w dr lr imm)
-                  (return true)))
+                (and mul? (not wide?))
+                (when
+                  (< lr 0)
+                  (unless (load! b ctx pi lhs t dr) (return false))
+                  (set! lr dr))
+                (emit-mul-imm! b w dr lr imm)
+                (return true))
               (unless
                 mul?
                 (when
@@ -4821,7 +4866,7 @@
                     0)
                   (return true))
                 (when
-                  (or (< w 8) (imm32? imm))
+                  (not wide?)
                   (alu! b mo.mir-op-alu-ri w ak dr 0 imm)
                   (return true))))]
           [(None)
@@ -9718,6 +9763,8 @@
                     iscr
                     lhs
                     rhs
+                    instrs
+                    ii
                     (next-reuses-flags? ctx instrs ii dst)))
                 (return -1))
               (ok-next (store-var! b ctx dst treg) ii))]))]
