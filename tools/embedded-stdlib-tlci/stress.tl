@@ -155,14 +155,14 @@
       (compiler_ast_types.ast-expr-spanned-with-pools
         pools
         (compiler_ast_types.ast-node-pool-context-expr-push
-          (compiler_ast_types.ast-node-pool-context-shared-view (& pools))
+          pools
           (Var (ci.intern "buf")))
         (compiler_ast_types.ast-source-span 900 7 900 10))]
     [chunk-node : i64
       (compiler_ast_types.ast-expr-spanned-with-pools
         pools
         (compiler_ast_types.ast-node-pool-context-expr-push
-          (compiler_ast_types.ast-node-pool-context-shared-view (& pools))
+          pools
           (Literal (String (ci.intern "x"))))
         (compiler_ast_types.ast-source-span 900 12 900 15))]
     (__tl_make-array
@@ -182,8 +182,7 @@
     [pools : compiler_ast_types.AstNodePoolContext
       (compiler_ast_types.ast-node-pool-context-capture-active)]
     [operands : (__tl_dyn-array compiler_ctfe.CompilerCtfeValue)
-      (stress-tier1-operands
-        (compiler_ast_types.ast-node-pool-context-shared-view (& pools)))]
+      (stress-tier1-operands pools)]
     [i : i64 0]
     [outcome : i64 stress-status-ok]
     (set! (array-ref canaries 0) stress-canary-a)
@@ -201,7 +200,7 @@
           (array-ref canaries 0)
           (array-ref canaries 1)))
       (compiler_embedded_stdlib_tlci.compiler-comptime-host-session-open!
-        (compiler_ast_types.ast-node-pool-context-shared-view (& pools))
+        pools
         (stress-global-shared-view operands)
         2
         64
@@ -268,10 +267,7 @@
     [expr : compiler_ast_types.AstExpr
       (compiler_ast_types.ast-node-pool-context-expr-get pools node)]
     (match (& expr)
-      [(Spanned inner _)
-        (stress-expr-get
-          (compiler_ast_types.ast-node-pool-context-shared-view (& pools))
-          inner)]
+      [(Spanned inner _) (stress-expr-get pools inner)]
       [_ expr])))
 
 ;; The operand is the node a parsed call site would hand over, so it carries
@@ -281,7 +277,7 @@
   (compiler_ast_types.ast-expr-spanned-with-pools
     pools
     (compiler_ast_types.ast-node-pool-context-expr-push
-      (compiler_ast_types.ast-node-pool-context-shared-view (& pools))
+      pools
       (Var (ci.intern "xs")))
     (compiler_ast_types.ast-source-span 900 7 900 9)))
 
@@ -292,9 +288,7 @@
   [operand-node : i64]) : bool
   (match (compiler_embedded_stdlib_tlci.compiler-comptime-host-result-value)
     [(Expr node _)
-      (match (stress-expr-get
-        (compiler_ast_types.ast-node-pool-context-shared-view (& pools))
-        node)
+      (match (stress-expr-get pools node)
         [(BoxGet inner) (= inner operand-node)]
         [_ false])]
     [_ false]))
@@ -364,9 +358,7 @@
     [canaries : (__tl_dyn-array i64) (__tl_make-array i64 2)]
     [pools : compiler_ast_types.AstNodePoolContext
       (compiler_ast_types.ast-node-pool-context-capture-active)]
-    [operand-node : i64
-      (stress-operand-node
-        (compiler_ast_types.ast-node-pool-context-shared-view (& pools)))]
+    [operand-node : i64 (stress-operand-node pools)]
     [operands : (__tl_dyn-array compiler_ctfe.CompilerCtfeValue)
       (__tl_make-array compiler_ctfe.CompilerCtfeValue 1)]
     [detail : (__tl_dyn-array i64) (__tl_make-array stress-status-ok)]
@@ -390,7 +382,7 @@
       ;; Keep the mapped image, pools, and operand storage alive across the
       ;; run, but give each entry invocation its transactional result slot.
       (compiler_embedded_stdlib_tlci.compiler-comptime-host-session-open!
-        (compiler_ast_types.ast-node-pool-context-shared-view (& pools))
+        pools
         (stress-global-shared-view operands)
         1
         64
@@ -417,11 +409,7 @@
             [(not
                 (compiler_embedded_stdlib_tlci.compiler-comptime-host-result-ready?))
               (set! outcome stress-status-tier2-no-result)]
-            [(not
-                (stress-tier3-result-ok?
-                  (compiler_ast_types.ast-node-pool-context-shared-view
-                    (& pools))
-                  operand-node))
+            [(not (stress-tier3-result-ok? pools operand-node))
               (set! outcome stress-status-tier2-shape)]
             [(not
                 (stress-tier2-session-ok?
@@ -462,9 +450,7 @@
       (let
         [pools : compiler_ast_types.AstNodePoolContext
           (compiler_ast_types.ast-node-pool-context-capture-active)]
-        [operand-node : i64
-          (stress-operand-node
-            (compiler_ast_types.ast-node-pool-context-shared-view (& pools)))]
+        [operand-node : i64 (stress-operand-node pools)]
         [operands : (__tl_dyn-array compiler_ctfe.CompilerCtfeValue)
           (__tl_make-array compiler_ctfe.CompilerCtfeValue 1)]
         (when
@@ -480,7 +466,7 @@
           (array-ref operands 0)
           (compiler_ctfe.CompilerCtfeValue.Expr operand-node (Expr)))
         (compiler_embedded_stdlib_tlci.compiler-comptime-host-session-open!
-          (compiler_ast_types.ast-node-pool-context-shared-view (& pools))
+          pools
           (stress-global-shared-view operands)
           1
           64
@@ -507,11 +493,7 @@
               [(not
                   (compiler_embedded_stdlib_tlci.compiler-comptime-host-result-ready?))
                 (set! outcome stress-status-tier3-no-result)]
-              [(not
-                  (stress-tier3-result-ok?
-                    (compiler_ast_types.ast-node-pool-context-shared-view
-                      (& pools))
-                    operand-node))
+              [(not (stress-tier3-result-ok? pools operand-node))
                 (set! outcome stress-status-tier3-shape)]
               [(not (stress-canaries-ok? (stress-global-shared-view canaries)))
                 (set! outcome stress-status-canary-clobbered)]

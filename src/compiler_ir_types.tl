@@ -5019,9 +5019,9 @@
 ;; descriptor is its callee's is a whole-program question, answered by
 ;; `compiler-ir-spmd-private-abi-program-error`.
 (define (compiler-ir-spmd-call-descriptor-error
-  [payload : CompilerIrInstrSpmdCallPayload]) : String
+  [payload : (& payload CompilerIrInstrSpmdCallPayload)]) : String
   (match (& payload.origin)
-    [(Private abi) (compiler-ir-spmd-private-call-error-ref (& payload) abi)]
+    [(Private abi) (compiler-ir-spmd-private-call-error-ref payload abi)]
     [(Imported selected)
       (let
         [backend : String
@@ -5031,38 +5031,38 @@
             [(Avx2) "avx2"]
             [(Avx512) "avx512"])]
         (if (and
-          (> (string.string-length selected.package-owner) 0)
-          (> (string.string-length selected.package-version) 0)
-          (> (string.string-length selected.canonical-helper) 0)
+          (> (string.string-length (& selected.package-owner)) 0)
+          (> (string.string-length (& selected.package-version)) 0)
+          (> (string.string-length (& selected.canonical-helper)) 0)
           (compiler-ir-spmd-call-signature-valid?
-            selected.signature
-            (& payload))
-          (string.eq selected.abi "spmd-call-v1")
-          (string.eq selected.backend backend)
+            (& selected.signature)
+            payload)
+          (string.eq (& selected.abi) "spmd-call-v1")
+          (string.eq (& selected.backend) (& backend))
           (or
-            (and (string.eq backend "scalar") (= payload.lanes 1))
+            (and (string.eq (& backend) "scalar") (= payload.lanes 1))
             (and
-              (string.eq backend "sse2")
+              (string.eq (& backend) "sse2")
               (or
                 (= payload.lanes 2)
                 (= payload.lanes 4)
                 (= payload.lanes 8)
                 (= payload.lanes 16)))
             (and
-              (string.eq backend "avx512")
+              (string.eq (& backend) "avx512")
               (or
                 (= payload.lanes 8)
                 (= payload.lanes 16)
                 (= payload.lanes 32)
                 (= payload.lanes 64))))
           (= selected.lanes payload.lanes)
-          (= (string.string-length selected.args) payload.args.len)
+          (= (string.string-length (& selected.args)) payload.args.len)
           (compiler-ir-spmd-call-args-code-valid-from?
             (& selected.args)
             (& payload.args))
           (string.eq
-            selected.result
-            (match payload.result
+            (& selected.result)
+            (match (& payload.result)
               [(Unit) "unit"]
               [(Value _ class _)
                 (match class
@@ -5083,13 +5083,16 @@
                       [(I64) true]
                       [_ false]))])))
           (=
-            (string.string-length selected.link-symbol)
+            (string.string-length (& selected.link-symbol))
             (+
               4
               (string.string-length (compiler-ir-symbol-text payload.callee))))
-          (compiler-ir-spmd-call-segment-eq-at? selected.link-symbol 0 "_tl_")
           (compiler-ir-spmd-call-segment-eq-at?
-            selected.link-symbol
+            (& selected.link-symbol)
+            0
+            "_tl_")
+          (compiler-ir-spmd-call-segment-eq-at?
+            (& selected.link-symbol)
             4
             (& (compiler-ir-symbol-text payload.callee))))
           ""
@@ -5882,7 +5885,7 @@
     (set! i 0)
     (while (< i externs.len)
       (begin
-        (match (compiler-ir-extern-seq-ref externs i)
+        (match (compiler-ir-extern-seq-borrow externs i)
           [(CompilerIrExtern.Extern
               name
               _
@@ -5965,7 +5968,7 @@
                       name
                       decl-signature
                       (ast.ast-extern-abi-c? abi)
-                      storage)))))])
+                      (clone-compiler-ir-return-storage storage))))))])
         (set! i (+ i 1))))
     index))
 
@@ -7677,13 +7680,6 @@
   [index : i64]) : (& externs CompilerIrExtern)
   (& (array-ref externs.slots index)))
 
-;; A by-value shallow copy of the element, for the callers that still
-;; need an owned value; it reads without a bounds check.
-(define (compiler-ir-extern-seq-ref
-  [externs : (& externs CompilerIrExternSeq)]
-  [index : i64]) : CompilerIrExtern
-  (owned_view.compiler-owned-array-element-shared-view externs.slots index))
-
 (define (compiler-ir-extern-default-id
   [name-id : i64]
   [name : String]
@@ -7701,6 +7697,15 @@
     false
     (CompilerIrGlobalStorage.Word)
     false))
+
+;; Moves the element out of an extern sequence the caller owns, leaving a
+;; placeholder default extern that nothing may read.
+(define (compiler-ir-extern-seq-take!
+  [externs : (&mut externs CompilerIrExternSeq)]
+  [index : i64]) : CompilerIrExtern
+  (replace!
+    (array-ref externs.slots index)
+    (compiler-ir-extern-default-id -1 "" (ast.AstType.Unit))))
 
 (define (compiler-ir-clone-spmd-backend [backend : (& CompilerIrSpmdBackend)]) : CompilerIrSpmdBackend
   (match backend

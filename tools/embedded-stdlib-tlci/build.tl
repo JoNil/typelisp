@@ -119,14 +119,10 @@
             ret)
           body))]
     [(Unsafe inner)
-      (embedded-stdlib-tlci-collect-decl!
-        (ast.ast-decl-box-shared-view inner)
-        module
-        names
-        captures)]
+      (embedded-stdlib-tlci-collect-decl! (deref inner) module names captures)]
     [(ModuleBody nested body)
       (embedded-stdlib-tlci-collect-decls!
-        (ast.ast-decl-list-box-shared-view body)
+        (deref body)
         (ci.intern-str nested)
         names
         captures)]
@@ -179,7 +175,7 @@
             (match program
               [(Program decls)
                 (embedded-stdlib-tlci-collect-decls!
-                  (ast.ast-decl-list-box-shared-view decls)
+                  (deref decls)
                   module
                   names
                   captures)])])))))

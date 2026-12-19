@@ -685,20 +685,20 @@
 
 (define (function-abi-equal?
   [bases : i64]
-  [left : ir.CompilerIrFunctionAbi]
-  [right : ir.CompilerIrFunctionAbi]) : bool
-  (match (& left)
+  [left : (& left ir.CompilerIrFunctionAbi)]
+  [right : (& right ir.CompilerIrFunctionAbi)]) : bool
+  (match left
     [(ir.CompilerIrFunctionAbi.Ordinary)
-      (match (& right)
+      (match right
         [(ir.CompilerIrFunctionAbi.Ordinary) true]
         [_ false])]
     [(ir.CompilerIrFunctionAbi.ReturnStorage a)
-      (match (& right)
+      (match right
         [(ir.CompilerIrFunctionAbi.ReturnStorage b)
           (ir.compiler-ir-return-storage-abi-equal? bases a b)]
         [_ false])]
     [(ir.CompilerIrFunctionAbi.SpmdPrivate a)
-      (match (& right)
+      (match right
         [(ir.CompilerIrFunctionAbi.SpmdPrivate b)
           (ir.compiler-ir-spmd-private-abi-eq-ref? bases a b)]
         [_ false])]))

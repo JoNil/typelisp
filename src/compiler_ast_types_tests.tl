@@ -872,7 +872,7 @@
       (and
         (= (intern_tests.intern-id-size) 4)
         (= (intern_tests.intern-syntax-id-size) 8)
-        (= (comptime (size-of (type AstDecl))) 96)
+        (= (comptime (size-of (type AstDecl))) 104)
         (= (comptime (size-of (type AstExpr))) 32)
         (= (comptime (size-of (type AstLiteral))) 24)
         (= (comptime (size-of (type AstExprList))) 16)

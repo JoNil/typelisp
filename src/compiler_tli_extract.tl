@@ -3420,8 +3420,10 @@
     (i64_map.with-capacity 0)
     (indices.new)))
 
-(define (tli-extract-open-modules
-  [request : (& request api.TypecheckRequest)]
+(define (tli-extract-open-modules-for-program
+  [program : (& ast.AstProgram)]
+  [paths : (& ast.AstDeclPathList)]
+  [pools : (& ast.AstNodePoolContext)]
   [sources : (& sources (__tl_dyn-array TliSource))])
   (:cold) : (__tl_dyn-array TliExtractModule)
   (let
@@ -3432,17 +3434,27 @@
       (let
         [path (& (array-ref sources slot).path)]
         (set! (array-ref records slot) (tli-extract-empty-module path))))
-    (match (& request.program)
+    (match program
       [(Program decls)
         (tli-extract-imports!
           (&mut records)
           sources
           (& (deref decls))
-          (& request.paths)
+          paths
           true
           (symbols.compiler-symbol-root-module-id)
-          (ast.ast-node-pool-context-expr-segment-bases (& request.pools)))])
+          (ast.ast-node-pool-context-expr-segment-bases pools))])
     records))
+
+(define (tli-extract-open-modules
+  [request : (& request api.TypecheckRequest)]
+  [sources : (& sources (__tl_dyn-array TliSource))])
+  (:cold) : (__tl_dyn-array TliExtractModule)
+  (tli-extract-open-modules-for-program
+    (& request.program)
+    (& request.paths)
+    (& request.pools)
+    sources))
 
 (define (tli-extract-find-record
   [modules : (& modules (__tl_dyn-array tli.TliModuleRecord))]
@@ -4348,7 +4360,7 @@
           result)])))
 
 (define (tli-typecheck-for-extract-and-lower-with-templates
-  [request : api.TypecheckRequest]
+  [request : (api.TypecheckBorrowedRequest load prefix)]
   [capture-templates? : bool]
   [templates : (&mut TliPackageTemplates)])
   (:cold) : tc.ResultCompilerTypecheckChecked
@@ -4367,7 +4379,7 @@
     result))
 
 (define (tli-typecheck-for-extract-and-lower-bound
-  [request : api.TypecheckRequest]
+  [request : (api.TypecheckBorrowedRequest load prefix)]
   [_capture-templates? : bool]
   [_templates : (&mut TliPackageTemplates)])
   (:cold) : tc.ResultCompilerTypecheckChecked
@@ -4377,7 +4389,7 @@
       observer-job
       (parser.compiler-parse-control-from-cfg request.cfgs))
     (match request
-      [(api.TypecheckRequest
+      [(api.TypecheckBorrowedRequest
           load-state
           prefix-cache
           job-state
@@ -4417,18 +4429,9 @@
                     (diag.compiler-diagnostic-list-box-single diag-box))]
                 [(Ok generated generated-paths)
                   (let
-                    [load-state-addr : u64 load-state.shared-address]
-                    [macro-load-state : load.CompilerLoadSessionState
-                      (if (= load-state-addr 0)
-                        (load.compiler-load-serial-test-session-state)
-                        (unsafe
-                          (ptr-read
-                            (int->ptr
-                              load-state-addr
-                              : (Ptr load.CompilerLoadSessionState)))))]
                     [macro-result : tc.ResultMacroExpand
                       (tc.macro-expand-program-with-paths-and-pools-roots-cfg-with-load-state-and-job-state-and-intern-state
-                        macro-load-state
+                        load-state
                         job-state
                         generated
                         generated-paths
@@ -4436,7 +4439,7 @@
                         (& stdlib-roots)
                         (& source-root)
                         cfgs
-                        (intern.intern-compat-state-capture-active))]
+                        (&mut intern-state))]
                     (intern.intern-compat-state-capture-from-globals!
                       (&mut intern-state))
                     (match macro-result
@@ -4476,19 +4479,21 @@
                               (let
                                 [_begin : unit
                                   (tc.tc-checked-expr-type-fact-recording-begin!)]
+                                [source-names : intern.InternSourceNameSessionHandle
+                                  (intern.intern-source-name-session-handle-from-state
+                                    (& intern-state))]
                                 [checked : tc.ResultCompilerTypecheckChecked
                                   (tc.tc-typecheck-specialized-program-with-selected-lowering
                                     load-state
                                     prefix-cache
                                     job-state
-                                    specialized
+                                    (& specialized)
                                     specialized-paths
                                     stdlib-roots
                                     cache-scope
                                     pools
-                                    (intern.intern-source-name-session-handle-from-state
-                                      (& intern-state))
-                                    (intern.intern-compat-state-capture-active)
+                                    source-names
+                                    (&mut intern-state)
                                     true
                                     retain-global-call-effects)]
                                 (tc.tc-checked-expr-type-fact-recording-end!)
@@ -4498,10 +4503,38 @@
   (:cold) : tc.ResultCompilerTypecheckChecked
   (let
     [templates : TliPackageTemplates (None)]
-    (tli-typecheck-for-extract-and-lower-with-templates
-      request
-      false
-      (&mut templates))))
+    (match request
+      [(api.TypecheckRequest
+          load-state
+          prefix-cache
+          job-state
+          program
+          paths
+          stdlib-roots
+          source-root
+          cfgs
+          cache-scope
+          pools
+          intern-state
+          semantic-observer
+          retain-global-call-effects)
+        (tli-typecheck-for-extract-and-lower-with-templates
+          (api.TypecheckBorrowedRequest
+            (&mut load-state)
+            (& prefix-cache)
+            job-state
+            program
+            paths
+            stdlib-roots
+            source-root
+            cfgs
+            cache-scope
+            pools
+            intern-state
+            semantic-observer
+            retain-global-call-effects)
+          false
+          (&mut templates))])))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)

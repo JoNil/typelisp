@@ -8448,27 +8448,18 @@
         [_capture-fe : unit
           (compiler_driver_core.compiler-driver-package-runtime-capture-frontend!
             (&mut scope))]
-        [tc-req : tc_api.TypecheckRequest
-          (tc_api.TypecheckRequest
-            (owned_view.compiler-owned-shared-view scope.state.load-session)
-            (owned_view.compiler-owned-shared-view
-              scope.state.typecheck-prefix-cache)
-            scope.state.typecheck-state
-            (ast.AstProgram.Program (box decls))
-            owned-paths
-            (cli_svec.clone-vec (& request.resolved.stdlib-bindings))
-            (load.compiler-load-dirname (& request.entry-path))
-            (compiler_check_core.compiler-check-observer-cfgs
-              (& session.state)
-              cfgs)
-            (tc_core.tc-prefix-default-cache-scope)
-            (ast.ast-node-pool-context-capture-active)
-            (ci.intern-compat-state-capture-active)
-            (tc_core.tc-job-state-semantic-observer scope.state.typecheck-state)
-            true)]
+        [tc-program : ast.AstProgram (ast.AstProgram.Program (box decls))]
+        [tc-pools : ast.AstNodePoolContext
+          (ast.ast-node-pool-context-capture-active)]
+        [tc-interns : ci.InternCompatState
+          (ci.intern-compat-state-capture-active)]
         [cfg-digest : (Array u8 32) (tli_extract.tli-extract-cfg-digest cfgs)]
         [records : (__tl_dyn-array tli_extract.TliExtractModule)
-          (tli_extract.tli-extract-open-modules (& tc-req) (& pre-sources))]
+          (tli_extract.tli-extract-open-modules-for-program
+            (& tc-program)
+            (& owned-paths)
+            (& tc-pools)
+            (& pre-sources))]
         [job : tc_core.TcJobState scope.state.typecheck-state]
         [let-facts : tc_core.TcCheckedLetBindingFactState
           (tc_core.tc-job-state-checked-let-binding-facts job)]
@@ -8505,7 +8496,23 @@
           "typecheck"
           (& request.entry-path)
           (tli_extract.tli-typecheck-for-extract-and-lower-with-templates
-            tc-req
+            (tc_api.TypecheckBorrowedRequest
+              (&mut scope.state.load-session)
+              (& scope.state.typecheck-prefix-cache)
+              scope.state.typecheck-state
+              tc-program
+              owned-paths
+              (cli_svec.clone-vec (& request.resolved.stdlib-bindings))
+              (load.compiler-load-dirname (& request.entry-path))
+              (compiler_check_core.compiler-check-observer-cfgs
+                (& session.state)
+                cfgs)
+              (tc_core.tc-prefix-default-cache-scope)
+              tc-pools
+              tc-interns
+              (tc_core.tc-job-state-semantic-observer
+                scope.state.typecheck-state)
+              true)
             true
             (&mut templates)))
           [(or (Partial diagnostics _ _ _) (Err diagnostics))

@@ -3045,7 +3045,7 @@
       [else true])))
 
 (define (compiler-typecheck-request-under-peer
-  [request : tc_api.TypecheckRequest]) : tc_core.ResultCompilerTypecheck
+  [request : (tc_api.TypecheckBorrowedRequest load prefix)]) : tc_core.ResultCompilerTypecheck
   (let
     [saved : ast.AstPoolSelection (ast.ast-pool-selection-save)]
     [peer : ast.AstNodePoolContext
@@ -3055,7 +3055,7 @@
       (unsafe
         (ast.ast-node-pool-context-install! peer))]
     [result : tc_core.ResultCompilerTypecheck
-      (tc_api.typecheck-compiler-request request)]
+      (tc_api.typecheck-compiler-borrowed-request request)]
     [restored : bool
       (and
         (ast.ast-node-pool-context-expr-installed? peer)
@@ -3127,9 +3127,9 @@
         pools)
         [(Ok decls paths modules _)
           (compiler-typecheck-request-under-peer
-            (tc_api.TypecheckRequest
-              (tc_core.tc-global-shared-view state-a)
-              (tc_core.tc-global-shared-view prefix-cache-a)
+            (tc_api.TypecheckBorrowedRequest
+              (&mut state-a)
+              (& prefix-cache-a)
               job-state-a
               (ast.ast-program decls)
               (ast.ast-decl-path-list-with-modules paths (& modules))
@@ -3150,9 +3150,9 @@
         "(define broken : i64 true)")
         [(Ok bad-program)
           (compiler-typecheck-request-under-peer
-            (tc_api.TypecheckRequest
-              (tc_core.tc-global-shared-view state-a)
-              (tc_core.tc-global-shared-view prefix-cache-a)
+            (tc_api.TypecheckBorrowedRequest
+              (&mut state-a)
+              (& prefix-cache-a)
               job-state-a
               bad-program
               (ast.ast-decl-root-path-cons
@@ -3317,10 +3317,10 @@
         cfgs
         pools)
         [(Ok decls paths modules _)
-          (tc_api.typecheck-compiler-request
-            (tc_api.TypecheckRequest
-              load-state
-              (tc_core.tc-global-shared-view prefix-cache)
+          (tc_api.typecheck-compiler-borrowed-request
+            (tc_api.TypecheckBorrowedRequest
+              (&mut load-state)
+              (& prefix-cache)
               job-state
               (ast.ast-program decls)
               (ast.ast-decl-path-list-with-modules paths (& modules))

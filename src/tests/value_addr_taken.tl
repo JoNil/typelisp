@@ -26,7 +26,7 @@
 (define (install! [func : (& func ir.CompilerIrFunction)]) : unit
   (opt.opt-function-addr-taken-install!
     (opt.opt-function-frame func)
-    (& (opt.opt-function-blocks func))))
+    (opt.opt-function-blocks func)))
 
 (define (valid! [func : (& ir.CompilerIrFunction)]) : unit
   (test.assert-true
@@ -81,11 +81,10 @@
       (let
         [_addr-taken : unit
           (opt.opt-function-addr-taken-install! frame (& blocks))]
+        [ctx : opt.OptCfgContext (opt.opt-cfg-context-build (& blocks))]
         (match (opt.opt-cvp-range-blocks-with-context
           (ast.ast-node-pool-reader-type-segment-bases)
-          (&
-            (opt.opt-cfg-context-build
-              (opt.opt-bool-branch-clone-blocks (& blocks))))
+          (&mut ctx)
           (& params)
           frame
           (& (opt.opt-sym-map-empty))
@@ -328,15 +327,14 @@
     (reset!)
     (let
       [func (gep-function mode true)]
-      [blocks (opt.opt-function-blocks func)]
+      [blocks (opt.opt-function-blocks (& func))]
       [_addr-taken (install! (& func))]
-      [_install (taint! 24 (& blocks))]
+      [_install (taint! 24 blocks)]
       [out
         (opt.opt-gep-offset-prepare-preheaders
           (ast.ast-node-pool-reader-type-segment-bases)
-          (opt.opt-bool-branch-clone-blocks (& blocks))
-          (opt.opt-cfg-context-build
-            (opt.opt-bool-branch-clone-blocks (& blocks)))
+          (opt.opt-bool-branch-clone-blocks blocks)
+          (opt.opt-cfg-context-build blocks)
           24
           8
           (&mut (opt.opt-use-cache-new)))]
@@ -350,8 +348,8 @@
   value-gate-installs-clear-prior-function
   (let
     [tainted (loop-function 1 false)]
-    [blocks (opt.opt-function-blocks tainted)]
-    [_install (taint! 24 (& blocks))]
+    [blocks (opt.opt-function-blocks (& tainted))]
+    [_install (taint! 24 blocks)]
     [out (div-run (div-function false))]
     (test.assert-i64-eq
       (count (& out) 1)
@@ -481,7 +479,7 @@
   (let
     [func (mul-function true)]
     [blocks (opt.opt-function-blocks func)]
-    [_install (taint! 8 (& blocks))]
+    [_install (taint! 8 blocks)]
     [copies (imap.with-capacity 1)]
     [counts (imap.with-capacity 1)]
     [mov (irt.instr "%1 = mov @wide_power : i64")]
@@ -528,7 +526,7 @@
     (let
       [func (fact-function mode)]
       [blocks (opt.opt-function-blocks func)]
-      [_install (taint! 8 (& blocks))]
+      [_install (taint! 8 blocks)]
       [defs : (__tl_dyn-array i32) (__tl_make-array i32 8)]
       [env : (__tl_dyn-array i32) (__tl_make-array i32 8)]
       (for [id (iterator.range 0 8)]
@@ -555,7 +553,7 @@
     (let
       [func (fact-function mode)]
       [blocks (opt.opt-function-blocks func)]
-      [_install (taint! 8 (& blocks))]
+      [_install (taint! 8 blocks)]
       [sites : opt.OptPureCallTable (opt.opt-pure-call-table-empty)]
       [out : opt.OptPureCallTable (opt.opt-pure-call-table-empty)]
       (opt.opt-pure-call-table-push!
@@ -579,7 +577,7 @@
             3
             0))]
       [blocks (opt.opt-function-blocks func)]
-      [_install (taint! 8 (& blocks))]
+      [_install (taint! 8 blocks)]
       [defs : (__tl_dyn-array i32) (__tl_make-array i32 8)]
       [env : (__tl_dyn-array i32) (__tl_make-array i32 8)]
       [changed : (__tl_dyn-array i64) (__tl_make-array i64 1)]
@@ -630,7 +628,7 @@
       (let
         [func (fact-function mode)]
         [blocks (opt.opt-function-blocks func)]
-        [_install (taint! 8 (& blocks))]
+        [_install (taint! 8 blocks)]
         [args : ir.CompilerIrCallArgs
           (cond
             [(= form 0) (Nil)]
@@ -662,7 +660,7 @@
   (let
     [old (div-function true)]
     [old-blocks (opt.opt-function-blocks old)]
-    [_old (taint! 8 (& old-blocks))]
+    [_old (taint! 8 old-blocks)]
     [no-mul
       (opt.opt-const-global-mul-shift-final
         (& (constants))
@@ -679,7 +677,7 @@
         (count (& clean) 2)
         1
         "next Mul candidate reads the installed set"))
-    (taint! 8 (& old-blocks))
+    (taint! 8 old-blocks)
     (let
       [func
         (irt.func
@@ -734,9 +732,8 @@
   (let
     [func (refresh-function)]
     [_valid (valid! (& func))]
-    [blocks (opt.opt-function-blocks func)]
-    [context
-      (opt.opt-cfg-context-build (opt.opt-bool-branch-clone-blocks (& blocks)))]
+    [blocks (opt.opt-function-take-blocks! (&mut func))]
+    [context (opt.opt-cfg-context-build (& blocks))]
     (match (opt.opt-gep-offset-prepare-preheaders
       (ast.ast-node-pool-reader-type-segment-bases)
       blocks
@@ -747,10 +744,11 @@
       [(Result staged staged-context _ changed)
         (test.assert-true changed "the fixture synthesizes a preheader")
         (let
-          [loops
+          [loops-guard
             (opt.opt-cfg-natural-loops-with-context
               (& (opt.opt-bool-branch-clone-blocks (& staged)))
               (& staged-context))]
+          [loops (opt.opt-cfg-natural-loops-ref (& loops-guard))]
           [loop (& (array-ref loops.slots 0))]
           [labels
             (opt.opt-label-add
@@ -810,17 +808,14 @@
 (define (outside-gep-region-clean? [func : (& ir.CompilerIrFunction)]) : bool
   (let
     [blocks (opt.opt-function-blocks func)]
-    [_install (taint! 24 (& blocks))]
-    [loops
-      (opt.opt-cfg-natural-loops-with-context
-        (& (opt.opt-bool-branch-clone-blocks (& blocks)))
-        (&
-          (opt.opt-cfg-context-build
-            (opt.opt-bool-branch-clone-blocks (& blocks)))))]
+    [_install (taint! 24 blocks)]
+    [ctx : opt.OptCfgContext (opt.opt-cfg-context-build blocks)]
+    [loops-guard (opt.opt-cfg-natural-loops-with-context blocks (& ctx))]
+    [loops (opt.opt-cfg-natural-loops-ref (& loops-guard))]
     [loop (& (array-ref loops.slots 0))]
     (not
       (opt.opt-loop-tainted?
-        (& blocks)
+        blocks
         (opt.opt-label-add
           (opt.opt-natural-loop-body loop)
           (opt.opt-natural-loop-header loop))))))

@@ -73,7 +73,7 @@
   (compiler_ast_types.ast-expr-spanned-with-pools
     pools
     (compiler_ast_types.ast-node-pool-context-expr-push
-      (compiler_ast_types.ast-node-pool-context-shared-view (& pools))
+      pools
       (Var (ci.intern "xs")))
     (compiler_ast_types.ast-source-span 900 7 900 9)))
 
@@ -82,9 +82,7 @@
   [operand-node : i64]) : bool
   (match (compiler_embedded_stdlib_tlci.compiler-comptime-host-result-value)
     [(Expr node _)
-      (match (embedded-verify-expr-get
-        (compiler_ast_types.ast-node-pool-context-shared-view (& pools))
-        node)
+      (match (embedded-verify-expr-get pools node)
         [(BoxGet inner) (= inner operand-node)]
         [_ false])]
     [_ false]))
@@ -99,16 +97,14 @@
       (let
         [pools : compiler_ast_types.AstNodePoolContext
           (compiler_ast_types.ast-node-pool-context-capture-active)]
-        [operand-node : i64
-          (embedded-verify-operand-node
-            (compiler_ast_types.ast-node-pool-context-shared-view (& pools)))]
+        [operand-node : i64 (embedded-verify-operand-node pools)]
         [operands : (__tl_dyn-array compiler_ctfe.CompilerCtfeValue)
           (__tl_make-array compiler_ctfe.CompilerCtfeValue 1)]
         (set!
           (array-ref operands 0)
           (compiler_ctfe.CompilerCtfeValue.Expr operand-node (Expr)))
         (compiler_embedded_stdlib_tlci.compiler-comptime-host-session-open!
-          (compiler_ast_types.ast-node-pool-context-shared-view (& pools))
+          pools
           operands
           1
           32
@@ -146,9 +142,7 @@
       (let
         [pools : compiler_ast_types.AstNodePoolContext
           (compiler_ast_types.ast-node-pool-context-capture-active)]
-        [operand-node : i64
-          (embedded-verify-operand-node
-            (compiler_ast_types.ast-node-pool-context-shared-view (& pools)))]
+        [operand-node : i64 (embedded-verify-operand-node pools)]
         [operands : (__tl_dyn-array compiler_ctfe.CompilerCtfeValue)
           (__tl_make-array compiler_ctfe.CompilerCtfeValue 1)]
         (set!
@@ -231,9 +225,7 @@
             [_ false])]
         [pools : compiler_ast_types.AstNodePoolContext
           (compiler_ast_types.ast-node-pool-context-capture-active)]
-        [operand : i64
-          (embedded-verify-operand-node
-            (compiler_ast_types.ast-node-pool-context-shared-view (& pools)))]
+        [operand : i64 (embedded-verify-operand-node pools)]
         [operands : (__tl_dyn-array compiler_ctfe.CompilerCtfeValue)
           (__tl_make-array
             (compiler_ctfe.CompilerCtfeValue.Expr operand (Expr)))]
@@ -259,7 +251,7 @@
                 slot)))
           (return false))
         (compiler_embedded_stdlib_tlci.compiler-comptime-host-session-open!
-          (compiler_ast_types.ast-node-pool-context-shared-view (& pools))
+          pools
           operands
           1
           32
