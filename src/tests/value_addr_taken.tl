@@ -744,10 +744,11 @@
       [(Result staged staged-context _ changed)
         (test.assert-true changed "the fixture synthesizes a preheader")
         (let
-          [loops
+          [loops-guard
             (opt.opt-cfg-natural-loops-with-context
               (& (opt.opt-bool-branch-clone-blocks (& staged)))
               (& staged-context))]
+          [loops (opt.opt-cfg-natural-loops-ref (& loops-guard))]
           [loop (& (array-ref loops.slots 0))]
           [labels
             (opt.opt-label-add
@@ -809,7 +810,8 @@
     [blocks (opt.opt-function-blocks func)]
     [_install (taint! 24 blocks)]
     [ctx : opt.OptCfgContext (opt.opt-cfg-context-build blocks)]
-    [loops (opt.opt-cfg-natural-loops-with-context blocks (& ctx))]
+    [loops-guard (opt.opt-cfg-natural-loops-with-context blocks (& ctx))]
+    [loops (opt.opt-cfg-natural-loops-ref (& loops-guard))]
     [loop (& (array-ref loops.slots 0))]
     (not
       (opt.opt-loop-tainted?

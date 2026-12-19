@@ -39410,8 +39410,9 @@
     [blocks : ir.CompilerIrBlockList (opt-licm-hot-use-test-blocks)]
     [context : opt.OptCfgContext
       (opt.opt-cfg-context-build-borrowed (& blocks))]
-    [loops : opt_natural_loop_vec.Vec
-      (opt.opt-cfg-natural-loops-with-context (& blocks) context)]
+    [loops-guard
+      (opt.opt-cfg-natural-loops-with-context (& blocks) (& context))]
+    [loops (opt.opt-cfg-natural-loops-ref (& loops-guard))]
     (match (opt.opt-natural-loop-find
       (opt_natural_loop_vec.view loops)
       (ir.compiler-ir-label "outer")
@@ -50698,10 +50699,11 @@ exit:
         [_taint : unit (opt.opt-loop-taint-install! frame blocks)]
         [context : opt.OptCfgContext
           (opt.opt-cfg-context-build (opt.opt-function-blocks func))]
-        [loops : opt_natural_loop_vec.Vec
+        [loops-guard
           (opt.opt-cfg-natural-loops-with-context
             (opt.opt-function-blocks func)
             (& context))]
+        [loops (opt.opt-cfg-natural-loops-ref (& loops-guard))]
         [empty-calls : opt.OptSymMap (opt.opt-sym-map-empty)]
         [empty-cells : opt.OptGlobalCellSummary
           (opt.opt-global-cell-summary-empty)]
@@ -50720,8 +50722,8 @@ exit:
           (& descriptor)
           (& context)
           blocks
-          (& loops)
-          (opt_natural_loop_vec.view (& loops))
+          loops
+          (opt_natural_loop_vec.view loops)
           frame))]))
 
 ;; Test-only driver: the clone-free hoist and tightening alone, without the
@@ -53507,9 +53509,11 @@ exit:
         (ir.clone-compiler-ir-block-list (& blocks)))
         [(Result out _) out])]
     ;; flag_exit's half: one header's forward seed.
+    [_refresh : unit
+      (opt.opt-cfg-index-refresh-blocks! (&mut context.doms.index) (& blocks))]
     [seeded : ir.CompilerIrBlockList
       (match (opt.opt-flag-facts-rewrite-seeds
-        (&mut context.doms)
+        (& context.doms)
         (& sources)
         (ir.compiler-ir-label "head")
         (& blocks))
@@ -60884,11 +60888,13 @@ exit:
         [context : opt.OptCfgContext
           (opt.opt-cfg-context-build
             (& (irt.blocks (string.copy (& (array-ref sources id))))))]
-        [loops : opt_natural_loop_vec.Vec
+        [loops-guard
           (opt.opt-cfg-natural-loops-with-context
             (& (irt.blocks (string.copy (& (array-ref sources id)))))
-            context)]
-        [seq (opt_natural_loop_vec.view loops)]
+            (& context))]
+        [seq
+          (opt_natural_loop_vec.view
+            (opt.opt-cfg-natural-loops-ref (& loops-guard)))]
         [work : opt.OptNaturalLoopWork
           (opt.OptNaturalLoopWork
             (__tl_make-array i64 0)
@@ -60899,7 +60905,7 @@ exit:
           "empty, acyclic, self, sibling, unreachable and malformed CFG loop counts")
         (for [pos (iterator.range 0 (array-length seq))]
           (let
-            [loop : (& loops opt.OptNaturalLoop) (& (array-ref seq pos))]
+            [loop : (& loops-guard opt.OptNaturalLoop) (& (array-ref seq pos))]
             [header : i64 (opt.opt-natural-loop-header loop)]
             [latch : i64 (opt.opt-natural-loop-latch loop)]
             [oracle : opt.OptNaturalLoop
@@ -60943,8 +60949,7 @@ exit:
       [home : i64 (arena.tl_arena_current)]
       [start : i64
         (allocation_profile.compiler-allocation-profile-arena-bump-bytes home)]
-      [_loops : opt_natural_loop_vec.Vec
-        (opt.opt-cfg-natural-loops-with-context (& blocks) context)]
+      [_loops (opt.opt-cfg-natural-loops-with-context (& blocks) context)]
       (-
         (allocation_profile.compiler-allocation-profile-arena-bump-bytes home)
         start))))
@@ -62706,17 +62711,18 @@ done:
         false)]
     [context : opt.OptCfgContext
       (opt.opt-cfg-context-build (opt.opt-function-blocks func))]
-    [loops
+    [loops-guard
       (opt.opt-cfg-natural-loops-with-context
         (opt.opt-function-blocks func)
-        context)]
+        (& context))]
     (opt.opt-function-addr-taken-install! frame (opt.opt-function-blocks func))
     (opt-test-rotate-ssa-loops
       regions
       true
       func
       (& context)
-      (opt_natural_loop_vec.view loops))))
+      (opt_natural_loop_vec.view
+        (opt.opt-cfg-natural-loops-ref (& loops-guard))))))
 
 (test
   opt-rotate-ssa-homed-candidate-commits-only-when-verified
@@ -94667,17 +94673,18 @@ exit:
   natural-loop-queries-accept-empty-context-for-one-block
   (let
     [blocks : ir.CompilerIrBlockList (irt.blocks "entry:\nreturn 0")]
+    [empty-context : opt.OptCfgContext (opt.opt-cfg-context-empty)]
     (test.assert-true
-      (opt.opt-cfg-no-natural-loops? (& blocks) (& (opt.opt-cfg-context-empty)))
+      (opt.opt-cfg-no-natural-loops? (& blocks) (& empty-context))
       "the absence query accepts an empty CFG context")
-    (test.assert-i64-eq
-      (opt_natural_loop_vec.len
-        (&
-          (opt.opt-cfg-natural-loops-with-context
-            (& blocks)
-            (& (opt.opt-cfg-context-empty)))))
-      0
-      "the loop query accepts an empty CFG context")))
+    (let
+      [empty-loops
+        (opt.opt-cfg-natural-loops-with-context (& blocks) (& empty-context))]
+      (test.assert-i64-eq
+        (opt_natural_loop_vec.len
+          (opt.opt-cfg-natural-loops-ref (& empty-loops)))
+        0
+        "the loop query accepts an empty CFG context"))))
 
 (test
   natural-loop-workspace-empty-sentinel-is-immutable
@@ -100925,10 +100932,11 @@ i0.cont:
         (ir.compiler-ir-block-builder-to-list builder)]
       [context : opt.OptCfgContext
         (opt.opt-cfg-context-build-borrowed (& blocks))]
-      [loops : opt_natural_loop_vec.Vec
-        (opt.opt-cfg-natural-loops-with-context (& blocks) context)]
+      [loops-guard
+        (opt.opt-cfg-natural-loops-with-context (& blocks) (& context))]
       (match (opt.opt-natural-loop-find
-        (opt_natural_loop_vec.view loops)
+        (opt_natural_loop_vec.view
+          (opt.opt-cfg-natural-loops-ref (& loops-guard)))
         (ir.compiler-ir-label "head")
         (ir.compiler-ir-label "latch"))
         [(No) -1]
@@ -113304,24 +113312,34 @@ i0.cont:
         [ctx0 (opt.opt-pass-ctx-ref s0)]
         (opt.opt-cfg-index-refresh-epoch (& ctx0.doms.index)))]
     ;; Populate OptCfgLoopTopology cache before in-place mutation.
-    [loops-before : opt_natural_loop_vec.Vec
-      (opt.opt-cfg-natural-loops-with-context
-        (opt.opt-function-blocks (& s0.func))
-        (opt.opt-pass-ctx-ref s0))]
+    [before-loop-count : i64
+      (let
+        [loops-before
+          (opt.opt-cfg-natural-loops-with-context
+            (opt.opt-function-blocks (& s0.func))
+            (opt.opt-pass-ctx-ref s0))]
+        (opt_natural_loop_vec.len
+          (opt.opt-cfg-natural-loops-ref (& loops-before))))]
     [before-body-len : i64
-      (match (opt_natural_loop_vec.view (& loops-before))
-        [(slice l & _)
-          (let
-            [bidx
-              (opt.opt-cfg-index-build (opt.opt-natural-loop-body-blocks l))]
-            (match (opt.opt-cfg-index-find-block
-              (& bidx)
-              (ir.compiler-ir-label "body"))
-              [(Some opt-blk)
-                (match opt-blk
-                  [(ir.CompilerIrBlock.Block _ ins) ins.len])]
-              [(No) -1]))]
-        [_ -1])]
+      (let
+        [loops-before
+          (opt.opt-cfg-natural-loops-with-context
+            (opt.opt-function-blocks (& s0.func))
+            (opt.opt-pass-ctx-ref s0))]
+        (match (opt_natural_loop_vec.view
+          (opt.opt-cfg-natural-loops-ref (& loops-before)))
+          [(slice l & _)
+            (let
+              [bidx
+                (opt.opt-cfg-index-build (opt.opt-natural-loop-body-blocks l))]
+              (match (opt.opt-cfg-index-find-block
+                (& bidx)
+                (ir.compiler-ir-label "body"))
+                [(Some opt-blk)
+                  (match opt-blk
+                    [(ir.CompilerIrBlock.Block _ ins) ins.len])]
+                [(No) -1]))]
+          [_ -1]))]
     ;; Consecutive refresh on unchanged blocks hits memo without bumping epoch.
     [_memo-hit : unit
       (opt.opt-pass-with-ctx-mut
@@ -113347,26 +113365,28 @@ i0.cont:
       (let
         [ctx1 (opt.opt-pass-ctx-ref s1)]
         (opt.opt-cfg-index-refresh-epoch (& ctx1.doms.index)))]
-    [loops-after : opt_natural_loop_vec.Vec
-      (opt.opt-cfg-natural-loops-with-context
-        (opt.opt-function-blocks (& s1.func))
-        (opt.opt-pass-ctx-ref s1))]
     [after-body-len : i64
-      (match (opt_natural_loop_vec.view (& loops-after))
-        [(slice l & _)
-          (let
-            [bidx
-              (opt.opt-cfg-index-build (opt.opt-natural-loop-body-blocks l))]
-            (match (opt.opt-cfg-index-find-block
-              (& bidx)
-              (ir.compiler-ir-label "body"))
-              [(Some opt-blk)
-                (match opt-blk
-                  [(ir.CompilerIrBlock.Block _ ins) ins.len])]
-              [(No) -1]))]
-        [_ -1])]
+      (let
+        [loops-after
+          (opt.opt-cfg-natural-loops-with-context
+            (opt.opt-function-blocks (& s1.func))
+            (opt.opt-pass-ctx-ref s1))]
+        (match (opt_natural_loop_vec.view
+          (opt.opt-cfg-natural-loops-ref (& loops-after)))
+          [(slice l & _)
+            (let
+              [bidx
+                (opt.opt-cfg-index-build (opt.opt-natural-loop-body-blocks l))]
+              (match (opt.opt-cfg-index-find-block
+                (& bidx)
+                (ir.compiler-ir-label "body"))
+                [(Some opt-blk)
+                  (match opt-blk
+                    [(ir.CompilerIrBlock.Block _ ins) ins.len])]
+                [(No) -1]))]
+          [_ -1]))]
     (test.assert-i64-eq
-      (opt_natural_loop_vec.len (& loops-before))
+      before-loop-count
       1
       "fixture must contain one natural loop")
     (test.assert-i64-eq

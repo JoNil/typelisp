@@ -9088,26 +9088,6 @@
         (return false)))
     true))
 
-(define (opt-function-abi-equal?
-  [bases : i64]
-  [left : (& ir.CompilerIrFunctionAbi)]
-  [right : (& ir.CompilerIrFunctionAbi)]) : bool
-  (match left
-    [(ir.CompilerIrFunctionAbi.Ordinary)
-      (match right
-        [(ir.CompilerIrFunctionAbi.Ordinary) true]
-        [_ false])]
-    [(ir.CompilerIrFunctionAbi.ReturnStorage a)
-      (match right
-        [(ir.CompilerIrFunctionAbi.ReturnStorage b)
-          (ir.compiler-ir-return-storage-abi-equal? bases a b)]
-        [_ false])]
-    [(ir.CompilerIrFunctionAbi.SpmdPrivate a)
-      (match right
-        [(ir.CompilerIrFunctionAbi.SpmdPrivate b)
-          (ir.compiler-ir-spmd-private-abi-eq-ref? bases a b)]
-        [_ false])]))
-
 (define (opt-function-eq
   [type-segment-bases : i64]
   [a : (& a ir.CompilerIrFunction)]
@@ -9120,7 +9100,7 @@
             (= acold? bcold?)
             (ir.compiler-ir-symbol-eq? aname bname)
             (= aframe bframe)
-            (opt-function-abi-equal? type-segment-bases aabi babi)
+            (return_storage.function-abi-equal? type-segment-bases aabi babi)
             (opt-param-seq-eq type-segment-bases (& aparams) (& bparams))
             (opt-type-eq type-segment-bases aret (& bret))
             (opt-block-list-eq type-segment-bases ablocks bblocks))])]))
@@ -13316,92 +13296,6 @@
         pos
         check-dominance?))))
 
-(define (opt-spmd-call-descriptor-error
-  [payload : (& ir.CompilerIrInstrSpmdCallPayload)]) : String
-  (match (& payload.origin)
-    [(Private abi) (ir.compiler-ir-spmd-private-call-error-ref payload abi)]
-    [(Imported selected)
-      (let
-        [backend : String
-          (match payload.backend
-            [(Scalar) "scalar"]
-            [(Sse2) "sse2"]
-            [(Avx2) "avx2"]
-            [(Avx512) "avx512"])]
-        (if (and
-          (> (string.string-length (& selected.package-owner)) 0)
-          (> (string.string-length (& selected.package-version)) 0)
-          (> (string.string-length (& selected.canonical-helper)) 0)
-          (ir.compiler-ir-spmd-call-signature-valid?
-            (& selected.signature)
-            payload)
-          (string.eq (& selected.abi) "spmd-call-v1")
-          (string.eq (& selected.backend) (& backend))
-          (or
-            (and (string.eq (& backend) "scalar") (= payload.lanes 1))
-            (and
-              (string.eq (& backend) "sse2")
-              (or
-                (= payload.lanes 2)
-                (= payload.lanes 4)
-                (= payload.lanes 8)
-                (= payload.lanes 16)))
-            (and
-              (string.eq (& backend) "avx512")
-              (or
-                (= payload.lanes 8)
-                (= payload.lanes 16)
-                (= payload.lanes 32)
-                (= payload.lanes 64))))
-          (= selected.lanes payload.lanes)
-          (= (string.string-length (& selected.args)) payload.args.len)
-          (ir.compiler-ir-spmd-call-args-code-valid-from?
-            (& selected.args)
-            (& payload.args))
-          (string.eq
-            (& selected.result)
-            (match (& payload.result)
-              [(Unit) "unit"]
-              [(Value _ class _)
-                (match class
-                  [(Uniform) "u"]
-                  [_ "v"])]))
-          (or
-            (= selected.index-param -1)
-            (and
-              (>= selected.index-param 0)
-              (< selected.index-param payload.args.len)
-              (match (& (array-ref payload.args.slots selected.index-param))
-                [(Arg class _ ty)
-                  (and
-                    (match class
-                      [(Varying) true]
-                      [_ false])
-                    (match ty
-                      [(I64) true]
-                      [_ false]))])))
-          (=
-            (string.string-length (& selected.link-symbol))
-            (+
-              4
-              (string.string-length (ir.compiler-ir-symbol-text payload.callee))))
-          (ir.compiler-ir-spmd-call-segment-eq-at?
-            (& selected.link-symbol)
-            0
-            "_tl_")
-          (ir.compiler-ir-spmd-call-segment-eq-at?
-            (& selected.link-symbol)
-            4
-            (& (ir.compiler-ir-symbol-text payload.callee))))
-          ""
-          (str_cat.str-cat
-            "IR SPMD catalog descriptor mismatch for package "
-            (& selected.package-owner)
-            "@"
-            (& selected.package-version)
-            " helper "
-            (& selected.canonical-helper))))]))
-
 (define (opt-verify-instr-uses
   [uses : (&mut uses ir.CompilerIrUseList)]
   [type-segment-bases : i64]
@@ -13498,7 +13392,7 @@
     [(SpmdCall payload-box)
       (let
         [descriptor-error : String
-          (opt-spmd-call-descriptor-error (& (deref payload-box)))]
+          (ir.compiler-ir-spmd-call-descriptor-error (& (deref payload-box)))]
         (if (> (string.string-length descriptor-error) 0)
           (Err descriptor-error)
           (opt-verify-uses uses defs doms block-id pos instr check-dominance?)))]
@@ -20415,66 +20309,8 @@
   (Empty i64)
   (Known OptCfgLoopTopology))
 
-(define (opt-copy-bool-array [src : (& (__tl_dyn-array bool))]) : (__tl_dyn-array
-    bool)
-  (let
-    [n : i64 (array-length src)]
-    [out : (__tl_dyn-array bool) (__tl_make-array bool n)]
-    (for [i (iterator.range 0 n)]
-      (set! (array-ref out i) (array-ref src i)))
-    out))
-
-(define (opt-copy-i32-array [src : (& (__tl_dyn-array i32))]) : (__tl_dyn-array
-    i32)
-  (let
-    [n : i64 (array-length src)]
-    [out : (__tl_dyn-array i32) (__tl_make-array i32 n)]
-    (for [i (iterator.range 0 n)]
-      (set! (array-ref out i) (array-ref src i)))
-    out))
-
-(define (opt-label-set-clone [labels : (& OptLabelSet)]) : OptLabelSet
-  (match labels
-    [(Nil) (Nil)]
-    [(Dense buf len)
-      (let
-        [out : OptLabelSet (Nil)]
-        [i : i64 0]
-        (while (< i len)
-          (set! out (opt-label-cons (opt-label-buf-get buf (+ i 2)) out))
-          (+= i 1))
-        out)]))
-
-(define (opt-cfg-loop-vec-clone-with-seq
-  [src : (& opt_natural_loop_vec.Vec)]
-  [seq : (& ir.CompilerIrBlockSeq)]) : opt_natural_loop_vec.Vec
-  (if (= (opt_natural_loop_vec.len src) 0)
-    (opt-natural-loops-empty)
-    (let
-      [out : opt_natural_loop_vec.Vec
-        (opt_natural_loop_vec.with-capacity (opt_natural_loop_vec.len src))]
-      (for [loop (opt_natural_loop_vec.view src)]
-        (match loop
-          [(Loop header latch body preheader latch-count)
-            (let
-              [next-blocks : ir.CompilerIrBlockList
-                (opt-loop-body-blocks-from-ids seq (& body.member-ids))]
-              (opt_natural_loop_vec.push-ref!
-                (&mut out)
-                (Loop
-                  header
-                  latch
-                  (OptLoopBody
-                    (opt-label-set-clone (& body.labels))
-                    (opt-copy-bool-array (& body.members))
-                    (opt-copy-i32-array (& body.member-ids))
-                    next-blocks)
-                  preheader
-                  latch-count)))]))
-      out)))
-
 (define (opt-cfg-loop-topology
-  [loops : (& loops opt_natural_loop_vec.Vec)]
+  [loops : opt_natural_loop_vec.Vec]
   [seq : (& ir.CompilerIrBlockSeq)]
   [storage : i64]
   [epoch : i64]) : OptCfgLoopTopology
@@ -20484,14 +20320,14 @@
     [loops-cell : (__tl_dyn-array opt_natural_loop_vec.Vec)
       (__tl_make-array opt_natural_loop_vec.Vec 1)]
     [cache-key : (__tl_dyn-array i64) (__tl_make-array i64 2)]
-    (for [loop (opt_natural_loop_vec.view loops)]
+    (for [loop (opt_natural_loop_vec.view (& loops))]
       (let
         [members (opt-natural-loop-body-members loop)]
         (for [id (iterator.range 0 block-count)]
           (when
             (opt-loop-body-member-array-contains-id? members id)
             (opt_dense_i64_vec.push-ref! (&mut ids) id)))))
-    (set! (array-ref loops-cell 0) (opt-cfg-loop-vec-clone-with-seq loops seq))
+    (set! (array-ref loops-cell 0) loops)
     (set! (array-ref cache-key 0) storage)
     (set! (array-ref cache-key 1) epoch)
     (OptCfgLoopTopology loops-cell block-count ids cache-key)))
@@ -20532,12 +20368,39 @@
                             "optimizer: internal error: OptCfgLoopTopology cached loop body is stale"))])])
                 (+= at 1)))])))))
 
-;; The cached loops with the bodies of the current `seq`: the blocks a fresh
-;; query would collect, since an instruction rewrite keeps every block id.
-(define (opt-cfg-loop-topology-loops
-  [topology : (& topology OptCfgLoopTopology)]
-  [seq : (& ir.CompilerIrBlockSeq)]) : opt_natural_loop_vec.Vec
-  (opt-cfg-loop-vec-clone-with-seq (& (array-ref topology.loops 0)) seq))
+;; Refresh the cached loop body block slots in place from `seq`: an instruction
+;; rewrite preserves every block id, so `labels`, `members`, and `member-ids`
+;; stay unchanged and only `body.blocks` slots are updated.
+(define (opt-cfg-loop-topology-refresh-blocks!
+  [topology : (& OptCfgLoopTopology)]
+  [seq : (& ir.CompilerIrBlockSeq)]) : unit
+  (for [loop (opt_natural_loop_vec.view (& (array-ref topology.loops 0)))]
+    (match loop
+      [(Loop _ _ body _ _)
+        (match (& body.blocks)
+          [(Array body-seq)
+            (let
+              [n : i64 (array-length body.member-ids)]
+              (for [i (iterator.range 0 n)]
+                (owned_view.compiler-owned-cell-set!
+                  body-seq.slots
+                  i
+                  (ir.compiler-ir-block-seq-ref
+                    seq
+                    (cast (array-ref body.member-ids i) : i64)))))])])))
+
+(defenum OptCfgNaturalLoops
+  (:lifetimes context)
+  (Borrowed (& context opt_natural_loop_vec.Vec))
+  (Owned opt_natural_loop_vec.Vec))
+
+(define (opt-cfg-natural-loops-ref
+  [loops : (& loops (OptCfgNaturalLoops loops))]) : (&
+    loops
+    opt_natural_loop_vec.Vec)
+  (match loops
+    [(Borrowed vec) vec]
+    [(Owned vec) vec]))
 
 ;; The natural loops of `blocks`, whose CFG `context` describes. Loop topology
 ;; reads the CFG alone, and an instruction-only rewrite keeps the context
@@ -20551,18 +20414,18 @@
 ;; its own.
 (define (opt-cfg-natural-loops-with-context
   [blocks : (& blocks ir.CompilerIrBlockList)]
-  [context : (& context OptCfgContext)]) : opt_natural_loop_vec.Vec
+  [context : (& context OptCfgContext)]) : (OptCfgNaturalLoops context)
   (match blocks
     [(Array seq)
       (let
-        [count : i64 (ir.compiler-ir-block-seq-count (& seq))]
+        [count : i64 (ir.compiler-ir-block-seq-count seq)]
         [storage : i64 (cast (opt-pass-block-storage blocks) : i64)]
         [epoch : i64 (opt-cfg-index-refresh-epoch (& context.doms.index))]
         (match (array-ref context.loops 0)
           [(Empty cached-count)
             (if (= cached-count count)
-              (opt-natural-loops-empty)
-              (opt-cfg-natural-loops-build blocks context))]
+              (Owned (opt-natural-loops-empty))
+              (Owned (opt-cfg-natural-loops-build blocks context)))]
           [(Known topology)
             (if (= topology.block-count count)
               (if (and
@@ -20571,25 +20434,15 @@
                 (begin
                   (cfg
                     test
-                    (opt-cfg-loop-topology-assert-cached-match!
-                      topology
-                      (& seq))
+                    (opt-cfg-loop-topology-assert-cached-match! topology seq)
                     unit)
-                  (opt-cfg-loop-vec-clone-with-seq
-                    (& (array-ref topology.loops 0))
-                    (& seq)))
-                (let
-                  [rebuilt : opt_natural_loop_vec.Vec
-                    (opt-cfg-loop-topology-loops topology (& seq))]
-                  (when
-                    (and
-                      (!= context.arena -1)
-                      (!= context.arena 0)
-                      (= (arena.tl_arena_current) context.arena))
-                    (owned_view.compiler-owned-cell-set!
-                      topology.loops
-                      0
-                      (opt-cfg-loop-vec-clone-with-seq (& rebuilt) (& seq)))
+                  (Borrowed (& (array-ref topology.loops 0))))
+                (if (and
+                  (!= context.arena -1)
+                  (!= context.arena 0)
+                  (= (arena.tl_arena_current) context.arena))
+                  (begin
+                    (opt-cfg-loop-topology-refresh-blocks! topology seq)
                     (owned_view.compiler-owned-cell-set!
                       topology.cache-key
                       0
@@ -20597,9 +20450,10 @@
                     (owned_view.compiler-owned-cell-set!
                       topology.cache-key
                       1
-                      epoch))
-                  rebuilt))
-              (opt-cfg-natural-loops-build blocks context))]
+                      epoch)
+                    (Borrowed (& (array-ref topology.loops 0))))
+                  (Owned (opt-cfg-natural-loops-build blocks context))))
+              (Owned (opt-cfg-natural-loops-build blocks context)))]
           [(Unknown)
             (let
               ;; A single entry block is loop-free only if it has no edge
@@ -20616,19 +20470,27 @@
                       (cast 0 : i32))))
                   (opt-natural-loops-empty)
                   (opt-cfg-natural-loops-build blocks context))]
-              (when
-                (and
-                  (!= context.arena -1)
-                  (!= context.arena 0)
-                  (= (arena.tl_arena_current) context.arena))
-                (owned_view.compiler-owned-cell-set!
-                  context.loops
-                  0
-                  (if (= (opt_natural_loop_vec.len (& loops)) 0)
-                    (Empty count)
-                    (Known
-                      (opt-cfg-loop-topology (& loops) (& seq) storage epoch)))))
-              loops)]))]))
+              (if (and
+                (!= context.arena -1)
+                (!= context.arena 0)
+                (= (arena.tl_arena_current) context.arena))
+                (if (= (opt_natural_loop_vec.len (& loops)) 0)
+                  (begin
+                    (owned_view.compiler-owned-cell-set!
+                      context.loops
+                      0
+                      (Empty count))
+                    (Owned loops))
+                  (begin
+                    (owned_view.compiler-owned-cell-set!
+                      context.loops
+                      0
+                      (Known (opt-cfg-loop-topology loops seq storage epoch)))
+                    (match (array-ref context.loops 0)
+                      [(Known topology)
+                        (Borrowed (& (array-ref topology.loops 0)))]
+                      [_ (Owned (opt-natural-loops-empty))])))
+                (Owned loops)))]))]))
 
 ;; Query absence without reconstructing the block bodies of a cached loop.
 (define (opt-cfg-no-natural-loops?
@@ -20638,10 +20500,11 @@
     [(Empty count) (= count (ir.compiler-ir-block-list-count blocks))]
     [(Known _) false]
     [(Unknown)
-      (=
-        (opt_natural_loop_vec.len
-          (& (opt-cfg-natural-loops-with-context blocks context)))
-        0)]))
+      (let
+        [loops-guard (opt-cfg-natural-loops-with-context blocks context)]
+        (=
+          (opt_natural_loop_vec.len (opt-cfg-natural-loops-ref (& loops-guard)))
+          0))]))
 
 ;; --- loop-scoped promotion of a non-escaping local array (loop_promote) ------
 ;;
@@ -21086,16 +20949,16 @@
   (match blocks
     [(Array seq)
       (let
-        [loops : opt_natural_loop_vec.Vec
-          (opt-cfg-natural-loops-with-context blocks ctx)]
-        [loop-count : i64 (opt_natural_loop_vec.len (& loops))]
+        [loops-guard (opt-cfg-natural-loops-with-context blocks ctx)]
+        [loops (opt-cfg-natural-loops-ref (& loops-guard))]
+        [loop-count : i64 (opt_natural_loop_vec.len loops)]
         [headers : (__tl_dyn-array i64) (__tl_make-array i64 loop-count)]
         [li : i64 0]
-        (for [loop (opt_natural_loop_vec.view (& loops))]
+        (for [loop (opt_natural_loop_vec.view loops)]
           (set! (array-ref headers li) (opt-natural-loop-header loop))
           (+= li 1))
         (set! li 0)
-        (for [loop (opt_natural_loop_vec.view (& loops))]
+        (for [loop (opt_natural_loop_vec.view loops)]
           (let
             [header : i64 (opt-natural-loop-header loop)]
             [members (opt-natural-loop-body-members loop)]
@@ -22421,12 +22284,12 @@
   [context : (& context OptCfgContext)]) : OptLoopPreheadersPlan
   ;; `context` must be valid for `blocks`.
   (let
-    [natural-loops : opt_natural_loop_vec.Vec
-      (opt-cfg-natural-loops-with-context blocks context)]
+    [natural-loops-guard (opt-cfg-natural-loops-with-context blocks context)]
     (opt-loop-preheaders-first-plan-from
       blocks
       context
-      (opt_natural_loop_vec.view (& natural-loops)))))
+      (opt_natural_loop_vec.view
+        (opt-cfg-natural-loops-ref (& natural-loops-guard))))))
 
 ;; One preheader for a loop that has none, for the passes that hold their
 ;; blocks only by reference (gep_offset, bounds_group): they get synthesis on a
@@ -22935,17 +22798,19 @@
       (let
         [context : OptCfgContext
           (opt-cfg-context-build-with-mode (& current) clean?)]
-        [loops : opt_natural_loop_vec.Vec
-          (opt-cfg-natural-loops-with-context (& current) (& context))]
         (set!
           clean?
           (or clean? (opt-cfg-index-no-mid-term? (& context.doms.index))))
-        (match (opt-loop-rotation-loops
-          pools
-          (& current)
-          (& context)
-          (opt_natural_loop_vec.view (& loops))
-          normalize?)
+        (match (let
+          [loops-guard
+            (opt-cfg-natural-loops-with-context (& current) (& context))]
+          (opt-loop-rotation-loops
+            pools
+            (& current)
+            (& context)
+            (opt_natural_loop_vec.view
+              (opt-cfg-natural-loops-ref (& loops-guard)))
+            normalize?))
           [(Some next)
             (set! current next)
             (-= left 1)]
@@ -22988,14 +22853,14 @@
   (let
     [remaining : i64 (+ 1 (ir.compiler-ir-block-list-count blocks))]
     [context : OptCfgContext (opt-cfg-context-build-with-mode blocks false)]
-    [loops : opt_natural_loop_vec.Vec
-      (opt-cfg-natural-loops-with-context blocks (& context))]
-    (match (opt-loop-rotation-loops
-      pools
-      blocks
-      (& context)
-      (opt_natural_loop_vec.view (& loops))
-      true)
+    (match (let
+      [loops-guard (opt-cfg-natural-loops-with-context blocks (& context))]
+      (opt-loop-rotation-loops
+        pools
+        blocks
+        (& context)
+        (opt_natural_loop_vec.view (opt-cfg-natural-loops-ref (& loops-guard)))
+        true))
       [(Some next)
         (match (opt-loop-rotation-blocks-fixed-result
           pools
@@ -24294,9 +24159,11 @@
   [func : (& func ir.CompilerIrFunction)]
   [context : (& context OptCfgContext)]) : OptFunctionCtxMaybe
   (let
-    [natural-loops : opt_natural_loop_vec.Vec
+    [natural-loops-guard
       (opt-cfg-natural-loops-with-context (opt-function-blocks func) context)]
-    [loops (opt_natural_loop_vec.view (& natural-loops))]
+    [loops
+      (opt_natural_loop_vec.view
+        (opt-cfg-natural-loops-ref (& natural-loops-guard)))]
     (for [i (iterator.range 0 (array-length loops))]
       (match (opt-rotate-ssa-loop-verified
         regions
@@ -32840,21 +32707,22 @@
               ;; Recorded through the trace guard, so an ordinary compile pays
               ;; one boolean test per function.
               [_refuse-name : unit (opt-licm-trace-function! name)]
-              [loops : opt_natural_loop_vec.Vec
+              [loops-guard
                 (opt-cfg-natural-loops-with-context blocks (& context))]
+              [loops (opt-cfg-natural-loops-ref (& loops-guard))]
               ;; The loop defs read the installed ids: refresh once there is a loop
               ;; to examine. Off-pipeline callers install for their own function
               ;; (`opt-licm-unswitch-final`, the test drivers).
               [_addr-taken : unit
                 (when
-                  (> (opt_natural_loop_vec.len (& loops)) 0)
+                  (> (opt_natural_loop_vec.len loops) 0)
                   (opt-addr-taken-refresh! frame blocks))]
               [precheck : OptLicmLoopPrecheck
                 (opt-licm-precheck-loops
                   frame
                   (!= global-cells.word-cell 0)
                   late?
-                  (opt_natural_loop_vec.view (& loops)))]
+                  (opt_natural_loop_vec.view loops))]
               (if (not precheck.may-change?)
                 (OptBlockRewriteResult.Result
                   (ir.compiler-ir-block-list-empty)
@@ -32898,7 +32766,7 @@
                     calls
                     cells
                     context
-                    loops
+                    loops-guard
                     func)
                     (OptLicmApplyFacts
                       type-segment-bases
@@ -32906,7 +32774,7 @@
                       global-cells
                       late?
                       (& context)
-                      (& loops)
+                      loops
                       frame
                       (& func))]
                   (match (opt-licm-apply-loops
@@ -32916,7 +32784,7 @@
                     (&mut pressure)
                     uses-cache
                     true
-                    (opt_natural_loop_vec.view (& loops))
+                    (opt_natural_loop_vec.view loops)
                     blocks)
                     [(Result hoisted-blocks licm-changed?)
                       (OptBlockRewriteResult.Result
@@ -34439,13 +34307,13 @@
     (match (& func)
       [(Function name params _ frame blocks _ _)
         (let
-          [loops : opt_natural_loop_vec.Vec
-            (opt-cfg-natural-loops-with-context blocks (& context))]
+          [loops-guard (opt-cfg-natural-loops-with-context blocks (& context))]
+          [loops (opt-cfg-natural-loops-ref (& loops-guard))]
           (match (opt-licm-unswitch-loops
             blocks
             (& context)
-            (& loops)
-            (opt_natural_loop_vec.view (& loops))
+            loops
+            (opt_natural_loop_vec.view loops)
             params
             frame)
             [(Result next next-frame changed)
@@ -36095,16 +35963,17 @@
     (match (& func)
       [(Function _ _ _ frame blocks _ _)
         (match (let
-          [natural-loops : opt_natural_loop_vec.Vec
+          [natural-loops-guard
             (opt-cfg-natural-loops-with-context blocks (& context))]
+          [natural-loops (opt-cfg-natural-loops-ref (& natural-loops-guard))]
           (opt-loop-taint-install-for-loops!
             frame
             blocks
-            (opt_natural_loop_vec.view (& natural-loops)))
+            (opt_natural_loop_vec.view natural-loops))
           (opt-induction-apply-loops
             type-segment-bases
             (& context)
-            (opt_natural_loop_vec.view (& natural-loops))
+            (opt_natural_loop_vec.view natural-loops)
             blocks
             frame
             false))
@@ -40249,17 +40118,15 @@
 
 (define (opt-flag-exit-seed-trial
   [blocks : (& ir.CompilerIrBlockList)]
-  [context : (&mut OptCfgContext)]
+  [context : (& OptCfgContext)]
   [frame : i64]
   [loop : (& OptNaturalLoop)]) : OptFlagExitPassResult
   (match (opt-flag-facts-rewrite-seeds
-    (&mut context.doms)
+    (& context.doms)
     (& (opt-gvn-sources-blocks blocks (opt-value-sources-new)))
     (opt-natural-loop-header loop)
     blocks)
-    [(No)
-      (opt-cfg-index-refresh-blocks! (&mut context.doms.index) blocks)
-      (Result (ir.compiler-ir-block-list-empty) frame false)]
+    [(No) (Result (ir.compiler-ir-block-list-empty) frame false)]
     [(Some seeded)
       (let
         [def-label : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
@@ -40283,13 +40150,11 @@
               loop
               frame
               (& plan))]
-          [(No)
-            (opt-cfg-index-refresh-blocks! (&mut context.doms.index) blocks)
-            (Result (ir.compiler-ir-block-list-empty) frame false)]))]))
+          [(No) (Result (ir.compiler-ir-block-list-empty) frame false)]))]))
 
 (define (opt-flag-exit-convert-loops
   [blocks : (& ir.CompilerIrBlockList)]
-  [context : (&mut OptCfgContext)]
+  [context : (& OptCfgContext)]
   [frame : i64]
   [use-facts : (& use-facts OptFlagExitUseFacts)]
   [loops : (& loops (Slice OptNaturalLoop))]) : OptFlagExitPassResult
@@ -40399,36 +40264,39 @@
   [uses-cache : (&mut OptUseCache)]) : OptFlagExitPassResult
   (if (not (opt-flag-exit-blocks-have-candidate? blocks))
     (Result (ir.compiler-ir-block-list-empty) frame false)
-    (let
-      [loops : opt_natural_loop_vec.Vec
-        (opt-cfg-natural-loops-with-context blocks context)]
-      (match (opt_natural_loop_vec.view (& loops))
-        [(slice) (Result (ir.compiler-ir-block-list-empty) frame false)]
-        [_
-          (let
-            [def-label : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
-            [_fill : unit (opt-cfg-fill-i64! (&mut def-label) frame (- 0 1))]
-            [_defs : unit (opt-flag-exit-def-labels! blocks (&mut def-label))]
-            (if (not
-              (opt-flag-exit-loops-have-candidate?
-                blocks
-                context
-                def-label
-                (opt_natural_loop_vec.view (& loops))))
-              (Result (ir.compiler-ir-block-list-empty) frame false)
-              (let
-                [raw-uses : (__tl_dyn-array i32)
-                  (opt-dce-copy-used
-                    (opt-use-cache-counts uses-cache frame blocks))]
-                [uses : (__tl_dyn-array i32)
-                  (opt-gep-offset-effective-uses blocks frame (& raw-uses))]
-                [use-facts (OptFlagExitUseFacts uses raw-uses def-label)]
-                (opt-flag-exit-convert-loops
+    (begin
+      (opt-cfg-index-refresh-blocks! (&mut context.doms.index) blocks)
+      (let
+        [ctx (& (deref context))]
+        [loops-guard (opt-cfg-natural-loops-with-context blocks ctx)]
+        [loops (opt-cfg-natural-loops-ref (& loops-guard))]
+        (match (opt_natural_loop_vec.view loops)
+          [(slice) (Result (ir.compiler-ir-block-list-empty) frame false)]
+          [_
+            (let
+              [def-label : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
+              [_fill : unit (opt-cfg-fill-i64! (&mut def-label) frame (- 0 1))]
+              [_defs : unit (opt-flag-exit-def-labels! blocks (&mut def-label))]
+              (if (not
+                (opt-flag-exit-loops-have-candidate?
                   blocks
-                  context
-                  frame
-                  (& use-facts)
-                  (opt_natural_loop_vec.view (& loops))))))]))))
+                  ctx
+                  def-label
+                  (opt_natural_loop_vec.view loops)))
+                (Result (ir.compiler-ir-block-list-empty) frame false)
+                (let
+                  [raw-uses : (__tl_dyn-array i32)
+                    (opt-dce-copy-used
+                      (opt-use-cache-counts uses-cache frame blocks))]
+                  [uses : (__tl_dyn-array i32)
+                    (opt-gep-offset-effective-uses blocks frame (& raw-uses))]
+                  [use-facts (OptFlagExitUseFacts uses raw-uses def-label)]
+                  (opt-flag-exit-convert-loops
+                    blocks
+                    ctx
+                    frame
+                    (& use-facts)
+                    (opt_natural_loop_vec.view loops)))))])))))
 
 ;; One conversion per round, then a fresh context: the rewrite changes the CFG,
 ;; so the loop set and the dominance facts have to be rebuilt before the next
@@ -41493,15 +41361,16 @@
     (match (& func)
       [(Function _ _ _ frame blocks _ _)
         (match (let
-          [natural-loops : opt_natural_loop_vec.Vec
+          [natural-loops-guard
             (opt-cfg-natural-loops-with-context blocks (& context))]
+          [natural-loops (opt-cfg-natural-loops-ref (& natural-loops-guard))]
           (opt-loop-taint-install-for-loops!
             frame
             blocks
-            (opt_natural_loop_vec.view (& natural-loops)))
+            (opt_natural_loop_vec.view natural-loops))
           (opt-lftr-apply-loops
             type-segment-bases
-            (opt_natural_loop_vec.view (& natural-loops))
+            (opt_natural_loop_vec.view natural-loops)
             blocks
             frame
             false
@@ -47793,13 +47662,13 @@
         (let
           [context : OptCfgContext
             (opt-cfg-context-build-with-mode blocks tail-only?)]
-          [loops : opt_natural_loop_vec.Vec
-            (opt-cfg-natural-loops-with-context blocks (& context))]
+          [loops-guard (opt-cfg-natural-loops-with-context blocks (& context))]
           [out : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 8)]
           (opt-cfg-straighten-loop-boundary-fill!
             (& context.doms.index)
             (opt-cfg-index-block-count (& context.doms.index))
-            (opt_natural_loop_vec.view (& loops))
+            (opt_natural_loop_vec.view
+              (opt-cfg-natural-loops-ref (& loops-guard)))
             (&mut out))
           (set! opt-cfg-straighten-protected out)
           (set! opt-cfg-straighten-protect-on? true)
@@ -50257,10 +50126,10 @@
     (when
       (opt-sccp-env-any-float-const? env)
       (let
-        [loops : opt_natural_loop_vec.Vec
-          (opt-cfg-natural-loops-with-context blocks context)]
+        [loops-guard (opt-cfg-natural-loops-with-context blocks context)]
+        [loops (opt-cfg-natural-loops-ref (& loops-guard))]
         (when
-          (> (opt_natural_loop_vec.len (& loops)) 0)
+          (> (opt_natural_loop_vec.len loops) 0)
           (match blocks
             [(Array seq)
               (for [index (iterator.range 0 count)]
@@ -50270,7 +50139,7 @@
                       (array-ref marks index)
                       (opt-successor-sink-in-loop?
                         (& context.doms.index)
-                        (opt_natural_loop_vec.view (& loops))
+                        (opt_natural_loop_vec.view loops)
                         label))]))]))))
     marks))
 
@@ -60724,11 +60593,10 @@
 
 ;; Rewrite forward-edge Phi seeds in loop `header` decided by a dominating branch.
 (define (opt-flag-facts-rewrite-seeds
-  [doms : (&mut OptDomInfo)]
+  [doms : (& OptDomInfo)]
   [sources : (& OptValueSources)]
   [header : i64]
   [blocks : (& ir.CompilerIrBlockList)]) : OptFlagSeeded
-  (opt-cfg-index-refresh-blocks! (&mut doms.index) blocks)
   (let
     [index (& doms.index)]
     (match (opt-cfg-index-id index header)
@@ -63489,10 +63357,10 @@
 (define (opt-ipa-build-cfg-loops [blocks : (& blocks ir.CompilerIrBlockList)]) : opt_ipa_pack.IpaCfgLoops
   (let
     [context : OptCfgContext (opt-cfg-context-build-borrowed blocks)]
-    [nat-loops : opt_natural_loop_vec.Vec
-      (opt-cfg-natural-loops-with-context blocks (& context))]
+    [nat-loops-guard (opt-cfg-natural-loops-with-context blocks (& context))]
+    [nat-loops (opt-cfg-natural-loops-ref (& nat-loops-guard))]
     [bcount : i64 (opt-cfg-index-block-count (& context.doms.index))]
-    [lcount : i64 (opt_natural_loop_vec.len (& nat-loops))]
+    [lcount : i64 (opt_natural_loop_vec.len nat-loops)]
     [loop-header : (__tl_dyn-array i64) (__tl_make-array i64 lcount)]
     [loop-preheader : (__tl_dyn-array i64) (__tl_make-array i64 lcount)]
     [loop-size : (__tl_dyn-array i64) (__tl_make-array i64 lcount)]
@@ -68443,10 +68311,10 @@
             shape.phi-count
             last))
           (let
-            [loops : opt_natural_loop_vec.Vec
-              (opt-cfg-natural-loops-with-context blocks context)]
+            [loops-guard (opt-cfg-natural-loops-with-context blocks context)]
             (if (opt-bce-mb-preheader-outside-loops?
-              (opt_natural_loop_vec.view (& loops))
+              (opt_natural_loop_vec.view
+                (opt-cfg-natural-loops-ref (& loops-guard)))
               shape.pred-label)
               base
               (opt-unroll-cascade-copies)))
@@ -73343,12 +73211,13 @@
               ;; records when the straight-line scan misses. That path keeps
               ;; its single slot per invocation.
               (let
-                [loops : opt_natural_loop_vec.Vec
+                [loops-guard
                   (opt-cfg-natural-loops-with-context blocks (& context))]
+                [loops (opt-cfg-natural-loops-ref (& loops-guard))]
                 (match (opt-unroll-mb-loops-scan
                   blocks
-                  (& loops)
-                  (opt_natural_loop_vec.view (& loops))
+                  loops
+                  (opt_natural_loop_vec.view loops)
                   (opt-cfg-entry-label blocks)
                   frame)
                   [(Result mb-blocks mb-frame mb-changed)
@@ -87336,9 +87205,9 @@
   (if (= (opt-cfg-index-block-count (& context.doms.index)) 0)
     (opt-bce-mb-blocks-have-check? (ir.compiler-ir-block-list-view blocks))
     (let
-      [loops : opt_natural_loop_vec.Vec
-        (opt-cfg-natural-loops-with-context blocks context)]
-      [loop-view (opt_natural_loop_vec.view (& loops))]
+      [loops-guard (opt-cfg-natural-loops-with-context blocks context)]
+      [loop-view
+        (opt_natural_loop_vec.view (opt-cfg-natural-loops-ref (& loops-guard)))]
       [index (& context.doms.index)]
       (for [i (iterator.range 0 (array-length loop-view))]
         (let
@@ -88752,12 +88621,13 @@
     (match (& func)
       [(Function _ _ _ frame blocks _ _)
         (match (let
-          [natural-loops : opt_natural_loop_vec.Vec
+          [natural-loops-guard
             (opt-cfg-natural-loops-with-context blocks (& context))]
+          [natural-loops (opt-cfg-natural-loops-ref (& natural-loops-guard))]
           (opt-bce-hoist-loops-scan
             (& blocks)
-            (& natural-loops)
-            (opt_natural_loop_vec.view (& natural-loops))
+            natural-loops
+            (opt_natural_loop_vec.view natural-loops)
             rejected
             frame))
           [(No) (Result func context)]
@@ -88841,7 +88711,7 @@
         [(Function name params _ frame blocks _ _)
           (opt-bce-trace-function! name)
           (let
-            [loops : opt_natural_loop_vec.Vec
+            [loops-guard
               (opt-cfg-natural-loops-with-context blocks (& context))]
             [descriptor : (OptBceMbDescriptor calls cells)
               (if (< type-segment-bases 0)
@@ -88860,7 +88730,7 @@
               (& context.doms.index)
               (& context.doms)
               blocks
-              (& loops)
+              (opt-cfg-natural-loops-ref (& loops-guard))
               (opt-cfg-entry-label blocks)
               (> self-budget 0)
               (> multi-budget 0)
@@ -89291,12 +89161,13 @@
       (if (not (opt-bce-guard-min-any-candidate? (& blocks)))
         (Result func context)
         (let
-          [natural-loops : opt_natural_loop_vec.Vec
+          [natural-loops-guard
             (opt-cfg-natural-loops-with-context blocks (& context))]
           (match (opt-bce-guard-min-blocks
             frame
             (& blocks)
-            (opt_natural_loop_vec.view (& natural-loops))
+            (opt_natural_loop_vec.view
+              (opt-cfg-natural-loops-ref (& natural-loops-guard)))
             uses-cache)
             [(Result next-blocks next-frame changed)
               (if (not changed)
@@ -90893,14 +90764,15 @@
         cur-blocks
         frame
         (opt-use-cache-counts uses-cache frame cur-blocks))]
-    [natural-loops : opt_natural_loop_vec.Vec
+    [natural-loops-guard
       (opt-cfg-natural-loops-with-context cur-blocks cur-context)]
+    [natural-loops (opt-cfg-natural-loops-ref (& natural-loops-guard))]
     (opt-loop-taint-install-for-loops!
       frame
       cur-blocks
-      (opt_natural_loop_vec.view (& natural-loops)))
+      (opt_natural_loop_vec.view natural-loops))
     (opt-gep-offset-synthesize-first-candidate
-      (opt_natural_loop_vec.view (& natural-loops))
+      (opt_natural_loop_vec.view natural-loops)
       cur-blocks
       cur-context
       (& census)
@@ -91541,9 +91413,11 @@
         cell)]
     [derived : OptGepOffsetDerivedList
       (let
-        [natural-loops : opt_natural_loop_vec.Vec
+        [natural-loops-guard
           (opt-cfg-natural-loops-with-context blocks context)]
-        [loops (opt_natural_loop_vec.view (& natural-loops))]
+        [loops
+          (opt_natural_loop_vec.view
+            (opt-cfg-natural-loops-ref (& natural-loops-guard)))]
         [acc : OptGepOffsetDerivedList (Nil)]
         (for [li (iterator.range 0 (array-length loops))]
           (set!
@@ -93649,8 +93523,7 @@
               (opt-phi-pre-block-can-split-edge? index mat-pred-id mat-tgt-lbl)))
           (return (opt-phi-pre-no-change frame))))
       (let
-        [loops : opt_natural_loop_vec.Vec
-          (opt-cfg-natural-loops-with-context blocks context)]
+        [loops-guard (opt-cfg-natural-loops-with-context blocks context)]
         (when
           (>
             (opt-phi-pre-active-live-gp
@@ -93658,7 +93531,8 @@
               params
               blocks
               index
-              (opt_natural_loop_vec.view (& loops))
+              (opt_natural_loop_vec.view
+                (opt-cfg-natural-loops-ref (& loops-guard)))
               frame
               join-id
               join-label)
@@ -94096,9 +93970,10 @@
   (let
     [index (& context.doms.index)]
     [doms (& context.doms)]
-    [natural-loops : opt_natural_loop_vec.Vec
-      (opt-cfg-natural-loops-with-context blocks context)]
-    [loops (opt_natural_loop_vec.view (& natural-loops))]
+    [natural-loops-guard (opt-cfg-natural-loops-with-context blocks context)]
+    [loops
+      (opt_natural_loop_vec.view
+        (opt-cfg-natural-loops-ref (& natural-loops-guard)))]
     (for [li (iterator.range 0 (array-length loops))]
       (let
         [header-lbl : i64 (opt-natural-loop-header (& (array-ref loops li)))]
@@ -95834,15 +95709,15 @@
     (not (opt-commute-order-blocks-have-candidate? (& blocks))))
     blocks
     (let
-      [loops : opt_natural_loop_vec.Vec
+      [loops-guard : (OptCfgNaturalLoops context)
         (if context-valid?
           (opt-cfg-natural-loops-with-context (& blocks) context)
-          (opt-cfg-natural-loops (& blocks)))]
+          (Owned (opt-cfg-natural-loops (& blocks))))]
       (opt-commute-order-blocks-with-loops
         params
         frame
         (opt-use-cache-counts cache frame (& blocks))
-        (& loops)
+        (opt-cfg-natural-loops-ref (& loops-guard))
         blocks))))
 
 (define (opt-load-sink-blocks-pass
@@ -98614,8 +98489,8 @@
     (opt-successor-sink-has-single-pred-edge? (& context.doms.index))
     (return (No)))
   (let
-    [loops : opt_natural_loop_vec.Vec
-      (opt-cfg-natural-loops-with-context ready context)]
+    [loops-guard (opt-cfg-natural-loops-with-context ready context)]
+    [loops (opt-cfg-natural-loops-ref (& loops-guard))]
     [all-defs : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
     [_all-defs : unit
       (opt-successor-sink-fill-all-defs! frame ready (&mut all-defs))]
@@ -98650,7 +98525,7 @@
               (&mut plan)
               ready
               (& context.doms.index)
-              (& loops)
+              loops
               (ir.compiler-ir-block-seq-borrow seq bi)
               moves)))])
     (if (= (opt-successor-sink-moves-count (& moves)) 0)
@@ -98918,8 +98793,7 @@
       [index (& context.doms.index)]
       [doms (& context.doms)]
       [count : i64 (opt-cfg-index-block-count index)]
-      [loops : opt_natural_loop_vec.Vec
-        (opt-cfg-natural-loops-with-context (& blocks) context)]
+      [loops-guard (opt-cfg-natural-loops-with-context (& blocks) context)]
       [in-loop : (__tl_dyn-array bool) (__tl_make-array bool count)]
       [masks : (__tl_dyn-array i64) (__tl_make-array i64 count)]
       [st : OptCellReadSink
@@ -98930,7 +98804,8 @@
           (__tl_make-array i64 frame)
           (__tl_make-array bool count))]
       [any? : bool false]
-      [loop-view (opt_natural_loop_vec.view (& loops))]
+      [loop-view
+        (opt_natural_loop_vec.view (opt-cfg-natural-loops-ref (& loops-guard)))]
       (for [i (iterator.range 0 (array-length loop-view))]
         (let
           [members (opt-natural-loop-body-members (& (array-ref loop-view i)))]
@@ -99330,11 +99205,11 @@
       (if (not (opt-ssa-blocks-have-phi? blocks))
         (No)
         (let
-          [loops : opt_natural_loop_vec.Vec
-            (opt-cfg-natural-loops-with-context blocks context)]
+          [loops-guard (opt-cfg-natural-loops-with-context blocks context)]
           (match (opt-uniform-phi-rounds
             (opt-function-blocks func)
-            (opt_natural_loop_vec.view (& loops))
+            (opt_natural_loop_vec.view
+              (opt-cfg-natural-loops-ref (& loops-guard)))
             (opt-uniform-phi-round-max)
             false)
             [(Result next folded)
@@ -106872,11 +106747,11 @@
   (let
     [width : i64
       (opt-bg-max-instr-count (ir.compiler-ir-block-list-view blocks))]
-    [loops : opt_natural_loop_vec.Vec
-      (opt-cfg-natural-loops-with-context blocks context)]
+    [loops-guard (opt-cfg-natural-loops-with-context blocks context)]
+    [loops (opt-cfg-natural-loops-ref (& loops-guard))]
     (if (or
       (<= width 0)
-      (not (opt-bg-loops-need-preheader? (opt_natural_loop_vec.view (& loops)))))
+      (not (opt-bg-loops-need-preheader? (opt_natural_loop_vec.view loops))))
       (OptLoopPreheadersSynthResult.Result
         (ir.compiler-ir-block-list-empty)
         frame
@@ -106885,7 +106760,7 @@
         [analysis : OptBgAnalysis
           (opt-bg-analysis-build blocks frame width uses-cache)]
         (opt-bg-synthesize-first-candidate
-          (& loops)
+          loops
           blocks
           context
           (&mut analysis)
@@ -106940,18 +106815,16 @@
     (if (or (<= frame 0) (<= width 0))
       (Result (ir.compiler-ir-block-list-empty) frame false)
       (let
-        [loops : opt_natural_loop_vec.Vec
-          (opt-cfg-natural-loops-with-context blocks context)]
+        [loops-guard (opt-cfg-natural-loops-with-context blocks context)]
+        [loops (opt-cfg-natural-loops-ref (& loops-guard))]
         [marks : (__tl_dyn-array bool)
           (__tl_make-array bool (ir.compiler-ir-block-list-count blocks))]
         [_marks : unit
-          (opt-bg-loop-marks!
-            (opt_natural_loop_vec.view (& loops))
-            (&mut marks))]
+          (opt-bg-loop-marks! (opt_natural_loop_vec.view loops) (&mut marks))]
         [analysis : OptBgAnalysis
           (opt-bg-analysis-build blocks frame width uses-cache)]
         [widest : (__tl_dyn-array i64)
-          (opt-bg-loops-widest-first (opt_natural_loop_vec.view (& loops)))]
+          (opt-bg-loops-widest-first (opt_natural_loop_vec.view loops))]
         [empty-body : OptLoopBody
           (OptLoopBody
             (Nil)
@@ -106961,7 +106834,7 @@
         [after-loops : OptBgPlanState
           (opt-bg-plan-loops
             (& widest)
-            (& loops)
+            loops
             blocks
             (& context.doms.index)
             (& marks)
@@ -118245,10 +118118,11 @@
     [context : OptCfgContext (opt-cfg-context-build-borrowed blocks)]
     [header-label : i64
       (let
-        [natural-loops : opt_natural_loop_vec.Vec
+        [natural-loops-guard
           (opt-cfg-natural-loops-with-context blocks (& context))]
         (opt-inline-innermost-loop-header
-          (opt_natural_loop_vec.view (& natural-loops))
+          (opt_natural_loop_vec.view
+            (opt-cfg-natural-loops-ref (& natural-loops-guard)))
           site-label
           (- 0 1)
           0))]
@@ -144586,10 +144460,10 @@
           (return (opt-phi-pre-no-change frame)))
         (let
           [context : OptCfgContext (opt-cfg-context-build-borrowed blocks)]
-          [loops : opt_natural_loop_vec.Vec
-            (opt-cfg-natural-loops-with-context blocks (& context))]
+          [loops-guard (opt-cfg-natural-loops-with-context blocks (& context))]
+          [loops (opt-cfg-natural-loops-ref (& loops-guard))]
           (when
-            (= (opt_natural_loop_vec.len (& loops)) 0)
+            (= (opt_natural_loop_vec.len loops) 0)
             (return (opt-phi-pre-no-change frame)))
           ;; This phase runs outside the per-function optimizer pipeline.
           (opt-function-addr-taken-install! frame blocks)
@@ -144602,7 +144476,7 @@
               memory
               defs
               (& opt-function-addr-taken.marks)
-              (opt_natural_loop_vec.view (& loops)))
+              (opt_natural_loop_vec.view loops))
               [(No) (opt-phi-pre-no-change frame)]
               [(Some pre site at)
                 (match (opt-cfg-index-find-block-in
