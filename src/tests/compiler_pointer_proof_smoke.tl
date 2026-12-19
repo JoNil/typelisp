@@ -6,7 +6,6 @@
 (import compiler_ast_types as ast)
 (import compiler_intern as ci)
 (import compiler_intern_state as cis)
-(import compiler_owned_view as owned_view)
 (import compiler_diagnostic as diagnostic)
 (import compiler_driver_core as driver)
 (import stdlib.string)
@@ -38,13 +37,6 @@
     [request : lower.CompilerLowerRequest (lower.compiler-lower-request mode)]
     (set! request.pointer-proof (Requested input))
     request))
-
-(define (proof-smoke-release-lower!
-  [result : (& result lower.ResultCompilerLower)]) : unit
-  (match result
-    [(Ok _ _ owner)
-      (driver.compiler-driver-release-lower-arenas-after-emit! owner)]
-    [_ unit]))
 
 (define (proof-smoke-lower
   [input : proof.PointerProofInput]
@@ -158,14 +150,42 @@
       (lower.lower-compiler-source-with-mode
         "(define (main [p : (Ptr i64)]) : (Ptr i64) p)"
         mode)]
-    (match (lower.lower-compiler-pointer-proof-result
-      (& request)
-      (owned_view.compiler-owned-shared-view plain))
+    [owner-address : i64
+      (match (& plain)
+        [(Ok _ _ owner) owner.address]
+        [(Err _) 0])]
+    (match (lower.lower-compiler-pointer-proof-result (& request) plain)
       [(Err _) unit]
       [_
         (io.panic
           "pointer-proof smoke: ordinary lowering admitted missing input")])
-    (proof-smoke-release-lower! (& plain))))
+    (when
+      (!= owner-address 0)
+      (driver.compiler-driver-release-lower-arenas-after-emit!
+        (lower.compiler-lower-state-from-address owner-address)))))
+
+(define (proof-smoke-emit-lowered
+  [program : ir.CompilerIrProgram]
+  [spans : ir.CompilerSourceSpans]
+  [target : be_state.CompilerBackendTarget]
+  [level : i64]
+  [lower-owner : lower.CompilerLowerState]) : String
+  (let
+    [emitted : driver.ResultCompilerDriver
+      (driver.compiler-driver-emit-lowered-with-level-and-mode
+        "proof-parity.tl"
+        program
+        spans
+        target
+        true
+        Scalar
+        level
+        lower-owner)]
+    (driver.compiler-driver-release-lower-arenas-after-emit! lower-owner)
+    (ast.ast-node-pool-reader-clear!)
+    (match emitted
+      [(Ok assembly _) assembly]
+      [_ (io.panic "pointer-proof smoke: parity emission failed")])))
 
 (define (proof-smoke-emit
   [input : proof.PointerProofInput]
@@ -186,35 +206,18 @@
           "proof-parity.tl"
           source
           mode))]
-    (match lowered
+    (match (& lowered)
       [(Err _) (io.panic "pointer-proof smoke: parity source did not lower")]
-      [(Ok program spans lower-owner)
-        (when
-          requested?
-          (match (lower.lower-compiler-pointer-proof-result
-            (& request)
-            (Ok
-              (owned_view.compiler-owned-shared-view program)
-              (owned_view.compiler-owned-shared-view spans)
-              lower-owner))
-            [(Ok _ _ _ _lower-owner) unit]
-            [_ (io.panic "pointer-proof smoke: parity proof is incomplete")]))
-        (let
-          [emitted : driver.ResultCompilerDriver
-            (driver.compiler-driver-emit-lowered-with-level-and-mode
-              "proof-parity.tl"
-              program
-              spans
-              target
-              true
-              Scalar
-              level
-              lower-owner)]
-          (driver.compiler-driver-release-lower-arenas-after-emit! lower-owner)
-          (ast.ast-node-pool-reader-clear!)
-          (match emitted
-            [(Ok assembly _) assembly]
-            [_ (io.panic "pointer-proof smoke: parity emission failed")]))])))
+      [_ unit])
+    (if requested?
+      (match (lower.lower-compiler-pointer-proof-result (& request) lowered)
+        [(Err _) (io.panic "pointer-proof smoke: parity proof is incomplete")]
+        [(Ok program spans _input lower-owner)
+          (proof-smoke-emit-lowered program spans target level lower-owner)])
+      (match lowered
+        [(Err _) (io.panic "pointer-proof smoke: parity source did not lower")]
+        [(Ok program spans lower-owner)
+          (proof-smoke-emit-lowered program spans target level lower-owner)]))))
 
 (define (proof-smoke-parity
   [source : String]
@@ -311,21 +314,19 @@
         "unsupported-proof.tl"
         source
         (& request))]
-    (match (lower.lower-compiler-pointer-proof-result
-      (& request)
-      (owned_view.compiler-owned-shared-view lowered))
+    (match (lower.lower-compiler-pointer-proof-result (& request) lowered)
       [(Err error)
         (let
           [message : diagnostic.CompilerDiagnostic (deref error)]
           (io.println "{}" (diagnostic.compiler-diagnostic-render (& message)))
           (io.panic
             "pointer-proof smoke: unmodelled form aborted the whole input"))]
-      [_
+      [(Ok _ _ _ lower-owner)
         (unless
           (proof-smoke-unsupported-recorded? input)
           (io.panic
-            "pointer-proof smoke: unmodelled form lacks a sourced Unsupported occurrence"))])
-    (proof-smoke-release-lower! (& lowered))
+            "pointer-proof smoke: unmodelled form lacks a sourced Unsupported occurrence"))
+        (driver.compiler-driver-release-lower-arenas-after-emit! lower-owner)])
     (proof.pointer-proof-input-release! input)))
 
 (define (proof-smoke-bindings [mode : lower.CompilerLowerMode]) : unit
@@ -491,33 +492,26 @@
       [_
         (io.panic
           "pointer-proof smoke: a foreign semantic reference was admitted")])
-    (match (lower.lower-compiler-pointer-proof-result
-      (& request)
-      (owned_view.compiler-owned-shared-view second-result))
-      [(Err _) unit]
-      [_
-        (io.panic
-          "pointer-proof smoke: another program reused the first job's evidence")])
-    (match (owned_view.compiler-owned-shared-view first-result)
-      [(Ok program _ first-owner)
-        (match (owned_view.compiler-owned-shared-view second-result)
-          [(Ok _ spans _lower-owner)
-            (match (lower.lower-compiler-pointer-proof-result
-              (& request)
-              (Ok program spans first-owner))
-              [(Err _) unit]
-              [_
-                (io.panic
-                  "pointer-proof smoke: foreign source provenance was admitted")])]
-          [_ (io.panic "pointer-proof smoke: second guard source failed")])]
+    (match (& second-result)
+      [(Ok program spans _)
+        (unless
+          (>
+            (string.string-length
+              (& (proof.pointer-proof-input-error first program spans)))
+            0)
+          (io.panic
+            "pointer-proof smoke: another program reused the first job's evidence"))]
+      [_ (io.panic "pointer-proof smoke: second guard source failed")])
+    (match (& first-result)
+      [(Ok program spans _)
+        (unless
+          (>
+            (string.string-length
+              (& (proof.pointer-proof-input-error missing program spans)))
+            0)
+          (io.panic
+            "pointer-proof smoke: incomplete requested owner was admitted"))]
       [_ (io.panic "pointer-proof smoke: first guard source failed")])
-    (match (lower.lower-compiler-pointer-proof-result
-      (& (proof-smoke-request missing mode))
-      (owned_view.compiler-owned-shared-view first-result))
-      [(Err _) unit]
-      [_
-        (io.panic
-          "pointer-proof smoke: incomplete requested owner was admitted")])
     (match (lower.lower-compiler-source-with-request
       "reuse.tl"
       (string.copy (& source))
@@ -536,8 +530,36 @@
       [_
         (io.panic
           "pointer-proof smoke: retired owner entered another lowering job")])
-    (proof-smoke-release-lower! (& first-result))
-    (proof-smoke-release-lower! (& second-result))
+    (let
+      [first-owner-address : i64
+        (match (& first-result)
+          [(Ok _ _ owner) owner.address]
+          [(Err _) 0])]
+      [second-owner-address : i64
+        (match (& second-result)
+          [(Ok _ _ owner) owner.address]
+          [(Err _) 0])]
+      (match first-result
+        [(Ok program _ first-owner)
+          (match second-result
+            [(Ok _ spans _second-owner)
+              (match (lower.lower-compiler-pointer-proof-result
+                (& request)
+                (Ok program spans first-owner))
+                [(Err _) unit]
+                [_
+                  (io.panic
+                    "pointer-proof smoke: foreign source provenance was admitted")])]
+            [_ (io.panic "pointer-proof smoke: second guard source failed")])]
+        [_ (io.panic "pointer-proof smoke: first guard source failed")])
+      (when
+        (!= first-owner-address 0)
+        (driver.compiler-driver-release-lower-arenas-after-emit!
+          (lower.compiler-lower-state-from-address first-owner-address)))
+      (when
+        (!= second-owner-address 0)
+        (driver.compiler-driver-release-lower-arenas-after-emit!
+          (lower.compiler-lower-state-from-address second-owner-address))))
     (proof.pointer-proof-input-release! second)
     (proof.pointer-proof-input-release! missing)))
 
@@ -591,7 +613,7 @@
       (ci.intern-compat-state-reset! (&mut interns)))
     (driver.compiler-driver-state-install-pools! state)
     (driver.compiler-driver-state-install-interns! state)
-    (driver.compiler-driver-state-reset-file-state! (& state))
+    (driver.compiler-driver-state-reset-file-state! (&mut state))
     (fs.try-mkdir-if-missing "target")
     (fs.try-mkdir-if-missing "target/exp")
     (fs.try-mkdir-if-missing "target/exp/compiler-pointer-proof")
@@ -634,7 +656,7 @@
       (io.panic
         "pointer-proof smoke: retired source pools invalidated semantic facts"))
     (driver.compiler-driver-state-release-lower-arenas! (& state))
-    (driver.compiler-driver-state-release-file-state! (& state))
+    (driver.compiler-driver-state-release-file-state! (&mut state))
     (ast.ast-node-pool-reader-clear!)
     (unless
       (proof-smoke-has-conversion? input)

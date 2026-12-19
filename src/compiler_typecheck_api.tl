@@ -66,7 +66,7 @@
       (load.compiler-load-serial-test-session-state)]
     (TypecheckRequest
       load-state
-      (tc_core.tc-prefix-snapshot-serial-test-cache-state-shared-view)
+      (tc_core.tc-prefix-snapshot-serial-test-cache-state-handle)
       (tc_core.tc-serial-job-state)
       program
       paths

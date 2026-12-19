@@ -22,6 +22,7 @@
 (import compiler_ast_types)
 (import compiler_typecheck_core)
 (import compiler_parse_core)
+(import read as reader)
 (import compiler_lower)
 (import compiler_ir_types)
 (import compiler_ctfe)
@@ -635,10 +636,13 @@
 
 (define (compiler-driver-state-session-program-cache-disable
   [state : CompilerDriverState]) : CompilerDriverState
-  ;; The session is a handle: disable its cells through a view, keeping
-  ;; `state` whole.
-  (compiler_load.compiler-load-session-state-program-cache-disable!
-    (owned_view.compiler-owned-shared-view state.load-session))
+  ;; `state` owns the session handle here; disable its cells in place.
+  (set! (array-ref state.load-session.program-cache-enabled 0) false)
+  (set! (array-ref state.load-session.program-cache-ready 0) false)
+  (set! (array-ref state.load-session.program-admission-ready 0) false)
+  (set! (array-ref state.load-session.program-cache-hit-count 0) 0)
+  (set! (array-ref state.load-session.program-cache-miss-count 0) 0)
+  (set! (array-ref state.load-session.program-cache-store-count 0) 0)
   state)
 
 (define (compiler-driver-state-apply-session-flags!
@@ -1160,7 +1164,7 @@
         (compiler-driver-state-adopt-pools! state pools)))))
 
 (define (compiler-driver-state-reset-owned-intern-arena-if-uncached!
-  [state : (& CompilerDriverState)]) : unit
+  [state : (&mut CompilerDriverState)]) : unit
   (if (or
     (not (compiler-driver-state-has-owned-pool-arena? state))
     (compiler-driver-state-session-cache-enabled? state))
@@ -1169,15 +1173,10 @@
       (compiler_parse_core.compiler-parse-origin-reset!
         (compiler_parse_core.compiler-parse-array-data-addr
           state.parser-state.semantic-origins))
-      ;; The driver state is shared; its intern cell is explicit interior
-      ;; mutability.
-      (let
-        [cells : (__tl_dyn-array ci.InternCompatState)
-          (owned_view.compiler-owned-reference-shared-view
-            (& state.intern-state))]
-        (ci.intern-compat-state-persistent-arena-reset!
-          (&mut (array-ref cells 0)))
-        unit))))
+      ;; The intern cell is explicit interior mutability.
+      (ci.intern-compat-state-persistent-arena-reset!
+        (&mut (array-ref state.intern-state 0)))
+      unit)))
 
 ;; The state's owned builtin/CTFE id snapshot.
 (define (compiler-driver-state-owned-builtins [state : (& CompilerDriverState)]) : cbi.CompilerBuiltinIdsState
@@ -1191,12 +1190,10 @@
 
 ;; Legacy/test capture paired with `compiler-driver-state-install-interns!`.
 (define (compiler-driver-state-capture-active-interns!
-  [state : (& CompilerDriverState)]) : unit
-  (let
-    [cells : (__tl_dyn-array ci.InternCompatState)
-      (owned_view.compiler-owned-reference-shared-view (& state.intern-state))]
-    (ci.intern-compat-state-capture-from-globals! (&mut (array-ref cells 0)))
-    unit))
+  [state : (&mut CompilerDriverState)]) : unit
+  (ci.intern-compat-state-capture-from-globals!
+    (&mut (array-ref state.intern-state 0)))
+  unit)
 
 (define (compiler-driver-state-intern-generation
   [state : (& state CompilerDriverState)]) : i64
@@ -1206,12 +1203,14 @@
   [state : (& state CompilerDriverState)]) : ci.InternCompatState
   (owned_view.compiler-owned-element-view state.intern-state 0))
 
-;; The state's one-element intern cell array, a shallow view: the intern cell
+;; The state's one-element intern cell array, borrowed in place: the intern cell
 ;; is explicit interior mutability. A caller binds it and mutates
-;; `(array-ref cells 0)`; a reference into a by-value state cannot be returned.
-(define (compiler-driver-state-intern-cells [state : (& CompilerDriverState)]) : (__tl_dyn-array
-    ci.InternCompatState)
-  (owned_view.compiler-owned-reference-shared-view (& state.intern-state)))
+;; `(array-ref cells 0)`.
+(define (compiler-driver-state-intern-cells
+  [state : (&mut state CompilerDriverState)]) : (&mut
+    state
+    (__tl_dyn-array ci.InternCompatState))
+  (&mut state.intern-state))
 
 ;; Allocate an immutable source-name snapshot in an explicit owner. Production
 ;; batch entries keep their snapshot in the rotating entry scratch arena; only
@@ -1244,24 +1243,18 @@
     (compiler-driver-state-surface-arena state)))
 
 (define (compiler-driver-state-capture-active-builtins!
-  [state : (& CompilerDriverState)]) : unit
-  (let
-    [cells : (__tl_dyn-array cbi.CompilerBuiltinIdsState)
-      (owned_view.compiler-owned-reference-shared-view (& state.builtin-ids))]
-    (cbi.state-capture-from-globals! (&mut (array-ref cells 0)))
-    unit))
+  [state : (&mut CompilerDriverState)]) : unit
+  (cbi.state-capture-from-globals! (&mut (array-ref state.builtin-ids 0)))
+  unit)
 
 ;; State-owned builtin reset: clears the state's own metadata and, only when
 ;; this state's table is the installed one, invalidates the compatibility
 ;; globals (CTFE builtin ids share the table and invalidate with it). No
 ;; install bridge: the next parse of this state re-derives the table.
 (define (compiler-driver-state-reset-builtins!
-  [state : (& CompilerDriverState)]) : unit
-  (let
-    [cells : (__tl_dyn-array cbi.CompilerBuiltinIdsState)
-      (owned_view.compiler-owned-reference-shared-view (& state.builtin-ids))]
-    (cbi.state-reset! (&mut (array-ref cells 0)))
-    unit))
+  [state : (&mut CompilerDriverState)]) : unit
+  (cbi.state-reset! (&mut (array-ref state.builtin-ids 0)))
+  unit)
 
 ;; Release only the arenas named by this job's own cells.
 (define (compiler-driver-state-release-lower-arenas!
@@ -1274,7 +1267,7 @@
     (compiler-driver-state-owned-lower-state state)))
 
 (define (compiler-driver-state-capture-session-floors!
-  [state : (& CompilerDriverState)]) : unit
+  [state : (&mut CompilerDriverState)]) : unit
   ;; Load/typecheck/lower mutate the state-owned context cells directly; do
   ;; not overwrite them from whichever compatibility pool happens to be
   ;; installed when a batch entry finishes, and do not install the loader's
@@ -1766,22 +1759,55 @@
   (compiler_lower.lower-reset-file-state!))
 
 ;; Reset the load session's pools and interns for the next file. The load
-;; session and intern cell are the state's explicit interior mutability.
+;; session and intern cell stay in place and are mutated through mutable
+;; borrows.
 (define (compiler-driver-state-reset-load-session!
-  [state : (& CompilerDriverState)]
+  [state : (&mut CompilerDriverState)]
   [pools : compiler_ast_types.AstNodePoolContext]) : unit
-  (let
-    [cells : (__tl_dyn-array ci.InternCompatState)
-      (owned_view.compiler-owned-reference-shared-view (& state.intern-state))]
-    (compiler_load.compiler-load-session-state-reset-pools-with-pools!
-      (owned_view.compiler-owned-reference-shared-view (& state.load-session))
-      pools)
-    (compiler_load.compiler-load-session-state-reset-interns-with-state!
-      (owned_view.compiler-owned-reference-shared-view (& state.load-session))
-      (&mut (array-ref cells 0)))))
+  ;; Same sequence as compiler_load's reset-pools-with-pools!.
+  (compiler_parse_core.compiler-parse-decl-origin-cache-reset!)
+  (compiler_load.compiler-load-session-state-load-resolution-end!
+    (& state.load-session))
+  (compiler_load.compiler-load-session-state-surface-summaries-reset!
+    (& state.load-session))
+  (compiler_load.compiler-load-session-state-lazy-qualified-observer-reset!
+    (&mut state.load-session))
+  (set! (array-ref state.load-session.surface-summary-load-depth 0) 0)
+  (if (compiler_load.compiler-load-session-state-cache-enabled?
+    (& state.load-session))
+    (begin
+      (compiler_ast_types.ast-node-protected-restore!)
+      (compiler_ast_types.ast-node-pool-context-reset-to!
+        pools
+        (compiler_load.compiler-load-session-state-ast-floor-value
+          (& state.load-session))
+        (compiler_load.compiler-load-session-state-ty-floor-value
+          (& state.load-session))))
+    (begin
+      (reader.sp-node-pool-reset!)
+      (compiler_ast_types.ast-node-protected-floor-set! 0)
+      (compiler_ast_types.ast-node-pool-context-reset-to! pools 0 0)))
+  ;; Same sequence as compiler_load's reset-interns-with-state!.
+  (compiler_load.compiler-load-session-state-embedded-provenance-reset!
+    (& state.load-session))
+  (compiler_load.compiler-load-session-state-surface-summaries-reset!
+    (& state.load-session))
+  (compiler_load.compiler-load-session-state-lazy-qualified-observer-reset!
+    (&mut state.load-session))
+  (set! (array-ref state.load-session.surface-summary-load-depth 0) 0)
+  (if (compiler_load.compiler-load-session-state-cache-enabled?
+    (& state.load-session))
+    (begin
+      (ci.intern-compat-state-reset-to!
+        (&mut (array-ref state.intern-state 0))
+        (compiler_load.compiler-load-session-state-intern-floor-value
+          (& state.load-session)))
+      (ci.intern-compat-state-persistent-arena-reset-to-floor!
+        (&mut (array-ref state.intern-state 0))))
+    (ci.intern-compat-state-reset! (&mut (array-ref state.intern-state 0)))))
 
 (define (compiler-driver-state-reset-file-state!
-  [state : (& CompilerDriverState)]) : unit
+  [state : (&mut CompilerDriverState)]) : unit
   (compiler_load.compiler-load-session-state-tli-release!
     (& state.load-session))
   (compiler-driver-clear-last-hydrated-archive-path!)
@@ -1818,7 +1844,7 @@
 ;; entry's normal reset grows a fresh load pool after the old scratch chain is
 ;; gone instead of keeping a full-size replacement live between entries.
 (define (compiler-driver-state-release-file-state!
-  [state : (& CompilerDriverState)]) : unit
+  [state : (&mut CompilerDriverState)]) : unit
   (compiler_load.compiler-load-session-state-tli-release!
     (& state.load-session))
   (compiler-driver-clear-pending-external-summaries!)
@@ -1844,7 +1870,7 @@
 (cfg
   compile-profile
   (define (compiler-driver-state-release-file-state-profiled!
-    [state : (& CompilerDriverState)]
+    [state : (&mut CompilerDriverState)]
     [ordinal : i64]) : unit
     (compiler-driver-state-apply-session-flags! state)
     ;; Post-emission cleanup deliberately installs only the compact one-slot
@@ -2806,26 +2832,23 @@
       public-cfgs)))
 
 (define (compiler-driver-state-target-cfgs
-  [state : (& CompilerDriverState)]
+  [state : (&mut CompilerDriverState)]
   [target : be_state.CompilerBackendTarget]
   [cfgs : sym_i64_env.SymI64Env]) : sym_i64_env.SymI64Env
   (let
-    ;; The intern cell is the state's explicit interior mutability.
-    [cells : (__tl_dyn-array ci.InternCompatState)
-      (owned_view.compiler-owned-reference-shared-view (& state.intern-state))]
     [target-cfgs : sym_i64_env.SymI64Env
       (match target
         [(Linux)
           (target_cfg.compiler-target-enable-linux-cfgs-with-intern-state
             cfgs
-            (&mut (array-ref cells 0)))]
+            (&mut (array-ref state.intern-state 0)))]
         [(Windows)
           (target_cfg.compiler-target-enable-windows-cfgs-with-intern-state
             cfgs
-            (&mut (array-ref cells 0)))])]
+            (&mut (array-ref state.intern-state 0)))])]
     [backtrace-id : i64
       (ci.intern-compat-state-intern
-        (&mut (array-ref cells 0))
+        (&mut (array-ref state.intern-state 0))
         "compiler-backtrace")]
     [public-cfgs : sym_i64_env.SymI64Env
       (cfg_core.compiler-cfg-remove-id target-cfgs backtrace-id)]
@@ -2833,7 +2856,7 @@
       (cfg_core.compiler-cfg-enable-with-intern-state
         public-cfgs
         "compiler-backtrace"
-        (&mut (array-ref cells 0)))
+        (&mut (array-ref state.intern-state 0)))
       public-cfgs)))
 
 ;; `mode` must be the backend mode the program was lowered for: SIMD lower
@@ -3927,7 +3950,7 @@
     [(Err diag) (Err diag)]))
 
 (define (compiler-driver-load-runtime-prelude-cache-miss-and-profile-state
-  [key : compiler_load.CompilerLoadPreludeCacheKey]
+  [key : (& compiler_load.CompilerLoadPreludeCacheKey)]
   [stdlib-roots : (& svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]
   [profile-state : profile_state.CompilerProfileState]) : compiler_load.ResultCompilerLoadWithPaths
@@ -5287,6 +5310,8 @@
   [cfgs : sym_i64_env.SymI64Env]
   [emit-entry : bool]) : ResultCompilerDriverBuffer
   (let
+    [target-cfgs : sym_i64_env.SymI64Env
+      (compiler-driver-state-target-cfgs state target cfgs)]
     [lowered : ResultCompilerDriverLowered
       (compiler-driver-load-and-lower-escaping-with-state-and-retirement
         state
@@ -5294,7 +5319,7 @@
         target
         stdlib-roots
         mode
-        (compiler-driver-state-target-cfgs state target cfgs)
+        target-cfgs
         (>= opt-level 1)
         opt-level
         CompilerDriverAfterLoadObserver.None)]
@@ -5326,6 +5351,8 @@
   [mode : be_state.CompilerBackendMode]
   [cfgs : sym_i64_env.SymI64Env]) : ResultCompilerDriverPic
   (let
+    [target-cfgs : sym_i64_env.SymI64Env
+      (compiler-driver-state-target-cfgs state target cfgs)]
     [lowered : ResultCompilerDriverLowered
       (compiler-driver-load-and-lower-pic-image-with-state-and-retirement
         state
@@ -5333,7 +5360,7 @@
         target
         stdlib-roots
         mode
-        (compiler-driver-state-target-cfgs state target cfgs)
+        target-cfgs
         (>= opt-level 1)
         opt-level)]
     ;; No builtin reinstall here; see the normal emit wrapper above.
@@ -5440,7 +5467,7 @@
       (__tl_make-array bool 1))))
 
 (define (compiler-driver-package-runtime-release-file-state!
-  [state : (& CompilerDriverState)]) : unit
+  [state : (&mut CompilerDriverState)]) : unit
   (compiler-driver-retire-lowered-source-arena!)
   (compiler-driver-retire-frontend-arena!)
   (compiler-driver-state-release-file-state! state))
@@ -5456,7 +5483,7 @@
       (set! (array-ref scope.released 0) true)
       (let
         [state : CompilerDriverState scope.state]
-        (compiler-driver-package-runtime-release-file-state! (& state))
+        (compiler-driver-package-runtime-release-file-state! (&mut state))
         (compiler-driver-state-prefix-cache-clear! state)
         (compiler_backend.compiler-backend-state-release-final-arenas!
           (compiler-driver-state-backend state))
@@ -5507,8 +5534,8 @@
   (compiler-driver-state-adopt-pools!
     (& scope.state)
     (compiler_ast_types.ast-node-pool-context-capture-active))
-  (compiler-driver-state-capture-active-interns! (& scope.state))
-  (compiler-driver-state-capture-active-builtins! (& scope.state)))
+  (compiler-driver-state-capture-active-interns! (&mut scope.state))
+  (compiler-driver-state-capture-active-builtins! (&mut scope.state)))
 
 ;; Retire an entry's owners before its scratch scope ends. The replacement
 ;; selectors are installed from the driver's cells in the replacement pool
@@ -5516,7 +5543,7 @@
 (define (compiler-driver-package-runtime-release-entry!
   [scope : (&mut CompilerDriverPackageRuntimeScope)]) : unit
   (compiler-driver-package-runtime-capture-frontend! scope)
-  (compiler-driver-package-runtime-release-file-state! (& scope.state))
+  (compiler-driver-package-runtime-release-file-state! (&mut scope.state))
   (compiler_load.compiler-load-transfer-frontend-handoff!)
   (in-arena
     (unsafe
@@ -6211,19 +6238,22 @@
   [dump-ir : bool]
   [dump-pass : (& str)])
   (:cold) : ResultCompilerDriver
-  (compiler-driver-emit-ir-lowered-result-with-level
-    (compiler-driver-load-and-lower-pic-image-with-state-and-retirement
-      state
-      input-path
-      target
-      stdlib-roots
-      mode
-      (compiler-driver-state-target-cfgs state target cfgs)
-      false
-      opt-level)
-    opt-level
-    dump-ir
-    dump-pass))
+  (let
+    [target-cfgs : sym_i64_env.SymI64Env
+      (compiler-driver-state-target-cfgs state target cfgs)]
+    (compiler-driver-emit-ir-lowered-result-with-level
+      (compiler-driver-load-and-lower-pic-image-with-state-and-retirement
+        state
+        input-path
+        target
+        stdlib-roots
+        mode
+        target-cfgs
+        false
+        opt-level)
+      opt-level
+      dump-ir
+      dump-pass)))
 
 (define (compiler-driver-emit-ir-summary-file-with-target-roots-level-mode-and-cfg
   [input-path : String]

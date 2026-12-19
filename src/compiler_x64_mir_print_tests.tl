@@ -3,6 +3,7 @@
 (import compiler_abi as abi)
 (import compiler_assemble_linux_x64 as linux_asm)
 (import compiler_assemble_windows_x64 as windows_asm)
+(import compiler_ir_types as ir_types)
 (import compiler_object_archive as archive)
 (import compiler_x64_mir_debug as mir_dbg)
 (import compiler_x64_mir_object as mir_obj)
@@ -1084,8 +1085,11 @@
         (not (string.contains (& printed) ".globl __tl$c_entry"))
         "ELF __tl$c_entry must remain local (no .globl)")
       (test.assert-true
-        (string.contains (& printed) ".type __tl$c_entry, @function")
+        (string.contains (& printed) "    .type __tl$c_entry,@function\n")
         "ELF __tl$c_entry keeps @function type")
+      (test.assert-true
+        (string.contains (& printed) "    jmp __tl$c_entry\n")
+        "ELF jmp-sym to local __tl$c_entry prints plain jmp")
       (test.assert-true
         (not (string.contains (& printed) "__tl$c_entry@PLT"))
         "ELF jmp-sym to local __tl$c_entry avoids @PLT")
@@ -1093,3 +1097,564 @@
         (string.contains (& printed) "tl_backtrace_map_data")
         "ELF function-id == -2 emits backtrace map row")
       (assert-roundtrip-identical! (& u) false "elf-c-entry-local-neg2-bt"))))
+
+(test
+  mir-print-s2b-formatting-arg-entry-icf-ir-labels-and-win64-unwind
+  ;; 1. ELF: `.type ,@function` (no space), arg-entry stub order (`.globl`/`.type`
+  ;;    preceding `"__tl_arg_entry:N":` and `.size` immediately before target),
+  ;;    ICF adjacent labels (no `.set`), IR block-label emission (`.LfN_entry:`,
+  ;;    `.LfN_while_body.1:`, `.LfN__i1.bounds_ok.2.cold:`), inline `.tl_abort_row`,
+  ;;    `cmov<cc>`, `0(%rsp)`, `0(%rdi)` for `movups`, `31( %rbp)` for `leaq`,
+  ;;    `.section .rodata`, and plain `jmp sym` (no `@PLT`/`.byte 0xe9`).
+  (let
+    [sink (mir_obj.mir-data-sink-new false false)]
+    [lbl-entry (ir_types.compiler-ir-label "entry")]
+    [lbl-body (ir_types.compiler-ir-label "while_body.1")]
+    [lbl-bounds (ir_types.compiler-ir-label "_i1.bounds_ok.2")]
+    ;; Data unit in .rodata to verify `.section .rodata` and `.type ,@object`.
+    (let
+      [ro-st (mir_obj.mir-data-sink-begin-unit sink)]
+      (mir_obj.mir-data-sink-push-type-object! sink "ro_item")
+      (mir_obj.mir-data-sink-push-label! sink "ro_item")
+      (mir_obj.mir-data-sink-push-word-const! sink 7 8)
+      (mir_obj.mir-data-sink-end-unit! sink (& (mir_obj.Rodata)) 0 ro-st))
+    ;; Function 0: target with IR block labels, abort row, cmov, zero-disp, leaq ( %rbp), jmp-sym.
+    (let
+      [b (mir_obj.mir-fn-builder-new)]
+      [s-abort
+        (mir_obj.mir-fn-builder-intern-sym!
+          (&mut b)
+          ".L_tl_abort_tl_oob_abort_at")]
+      [s-tail (mir_obj.mir-fn-builder-intern-sym! (&mut b) "ext_tail")]
+      (mir_obj.mir-fn-builder-begin-block! (&mut b))
+      (mir_obj.mir-fn-builder-set-block-label!
+        (&mut b)
+        0
+        (mir_obj.mir-encode-block-label lbl-entry false))
+      ;; movq %rax, 0(%rsp)
+      (push-op!
+        (&mut b)
+        mir_obj.mir-op-store-r
+        8
+        0
+        mir_obj.mir-no-reg
+        4
+        0
+        0
+        0
+        0)
+      ;; movups %xmm0, 0(%rdi)
+      (push-op!
+        (&mut b)
+        mir_obj.mir-op-store-xmm
+        16
+        0
+        mir_obj.mir-no-reg
+        7
+        0
+        0
+        0
+        0)
+      ;; leaq 31( %rbp), %rax
+      (push-op!
+        (&mut b)
+        mir_obj.mir-op-lea-idx
+        8
+        0
+        0
+        5
+        mir_obj.mir-no-reg
+        0
+        0
+        31)
+      ;; cmovl %rsi, %rax
+      (push-op! (&mut b) mir_obj.mir-op-cmovcc 8 12 0 6 0 0 0 0)
+      (push-op! (&mut b) mir_obj.mir-op-jcc 0 3 0 0 0 0 0 2)
+      ;; Block 1: while_body.1
+      (mir_obj.mir-fn-builder-begin-block! (&mut b))
+      (mir_obj.mir-fn-builder-set-block-label!
+        (&mut b)
+        1
+        (mir_obj.mir-encode-block-label lbl-body false))
+      (push-op! (&mut b) mir_obj.mir-op-jmp-sym 0 0 0 0 0 0 0 s-tail)
+      ;; Block 2: _i1.bounds_ok.2.cold (abort stub)
+      (mir_obj.mir-fn-builder-begin-block! (&mut b))
+      (mir_obj.mir-fn-builder-set-block-label!
+        (&mut b)
+        2
+        (mir_obj.mir-encode-block-label lbl-bounds true))
+      (push-op! (&mut b) mir_obj.mir-op-call-sym 0 0 0 0 0 0 0 s-abort)
+      (mir_obj.mir-fn-builder-add-abort-row!
+        (&mut b)
+        1
+        4097
+        ".L_tl_abort_path_demo"
+        "src/demo.tl")
+      (mir_obj.mir-fn-builder-commit! sink "fn_main_shape" false false 1 (& b)))
+    ;; Functions 1 & 2: identical twins that fold via ICF into adjacent labels.
+    (for [nm (array "twin_a" "twin_b")]
+      (let
+        [b (mir_obj.mir-fn-builder-new)]
+        (mir_obj.mir-fn-builder-begin-block! (&mut b))
+        (push-op! (&mut b) mir_obj.mir-op-mov-ri 8 0 0 0 0 0 0 11)
+        (push-op! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0 0 0 0)
+        (mir_obj.mir-fn-builder-commit! sink (& nm) false false 1 (& b))))
+    ;; Function 3: callee with arg-entry stub.
+    (let
+      [b (mir_obj.mir-fn-builder-new)]
+      (mir_obj.mir-fn-builder-begin-block! (&mut b))
+      (push-op! (&mut b) mir_obj.mir-op-mov-rr 8 0 0 7 0 0 0 0)
+      (push-op! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0 0 0 0)
+      (mir_obj.mir-fn-builder-commit! sink "arg_callee" false false 1 (& b)))
+    (mir_shrink.fold-identical-functions!
+      sink.address
+      (& (__tl_make-array i64 0)))
+    (let
+      [u (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+      (set! (array-ref u.fn-units.slots 3).entry "\"__tl_arg_entry:7\"")
+      (set! (array-ref u.fn-units.slots 3).entry-move (+ (* 15 16) 7))
+      (let
+        [printed (mir_print.mir-object-unit-print-asm (& u))]
+        (test.assert-true
+          (string.contains (& printed) ".section .rodata\n")
+          "ELF rodata uses .section .rodata")
+        (test.assert-true
+          (string.contains (& printed) "    .type ro_item,@object\n")
+          "ELF data .type omits space after comma")
+        (test.assert-true
+          (string.contains (& printed) "    movq %rax, 0(%rsp)\n")
+          "stack zero-disp prints 0(%rsp)")
+        (test.assert-true
+          (string.contains (& printed) "    movups %xmm0, 0(%rdi)\n")
+          "movups store zero-disp prints 0(%rdi)")
+        (test.assert-true
+          (string.contains (& printed) "    leaq 31( %rbp), %rax\n")
+          "leaq disp(%rbp) uses legacy space before %rbp")
+        (test.assert-true
+          (string.contains (& printed) "    cmovl %rsi, %rax\n")
+          "cmov omits q suffix")
+        (test.assert-true
+          (string.contains (& printed) "    jmp ext_tail\n")
+          "jmp-sym prints plain jmp without @PLT")
+        (test.assert-true
+          (not (string.contains (& printed) "@PLT"))
+          "no @PLT suffix emitted")
+        (test.assert-true
+          (string.contains (& printed) ".Lf0_entry:\n")
+          "IR entry block label emitted")
+        (test.assert-true
+          (string.contains (& printed) ".Lf0_while_body.1:\n")
+          "IR while_body block label emitted")
+        (test.assert-true
+          (string.contains (& printed) "    jae .Lf0__i1.bounds_ok.2.cold\n")
+          "branch targets IR .cold abort stub label")
+        (test.assert-true
+          (string.contains (& printed) ".Lf0__i1.bounds_ok.2.cold:\n")
+          "IR .cold abort stub label defined")
+        (test.assert-true
+          (string.contains
+            (& printed)
+            ".L_tl_abort_site_1_bounds:\n    .tl_abort_row fn_main_shape, .L_tl_abort_site_1_bounds, .L_tl_abort_path_demo, \"src/demo.tl\", 4097, tl_oob_abort_at\n")
+          "inline .tl_abort_row and .L_tl_abort_site_1_bounds emitted")
+        (test.assert-true
+          (string.contains
+            (& printed)
+            ".globl twin_a\n    .type twin_a,@function\n.globl twin_b\n    .type twin_b,@function\ntwin_a:\ntwin_b:\n")
+          "ICF folded twin emitted as adjacent label without .set")
+        (test.assert-true
+          (not (string.contains (& printed) ".set twin_b"))
+          "ICF does not emit .set alias")
+        (test.assert-true
+          (string.contains
+            (& printed)
+            ".globl arg_callee\n    .type arg_callee,@function\n    .local \"__tl_arg_entry:7\"\n    .type \"__tl_arg_entry:7\",@function\n\"__tl_arg_entry:7\":\n    movq %r15, %rdi\n    .size \"__tl_arg_entry:7\", . - \"__tl_arg_entry:7\"\narg_callee:\n")
+          "ELF arg-entry stub sits after .globl/.type and directly before target label")
+        (assert-roundtrip-identical!
+          (& u)
+          false
+          "elf-s2b-format-icf-arg-ir-labels"))))
+  ;; 2. Win64 COFF: lowered .xdata/.pdata (.rva ... __tl_xdata_<hex> for COMDAT
+  ;;    with dedup & reuse of legacy __tl_xdata_<hex>, and .L_tl_xdata_<N> for
+  ;;    non-COMDAT without colliding with legacy .L_tl_seh_end_0 / .L_tl_xdata_0),
+  ;;    plus 4-line COFF arg-entry stub order.
+  (let
+    [legacy-comdat
+      (str_cat.str-cat
+        ".section .text,\"xr\",one_only,leg_fn\n.globl leg_fn\nleg_fn:\n    subq $40, %rsp\n    addq $40, %rsp\n    ret\n.L_tl_seh_end_0:\n"
+        "    .pushsection .xdata,\"dr\",discard,__tl_xdata_0104010004420000\n    .globl __tl_xdata_0104010004420000\n    .p2align 2\n__tl_xdata_0104010004420000:\n    .byte 1, 4, 1, 0\n    .byte 4, 66\n    .byte 0, 0\n    .popsection\n"
+        "    .pushsection .pdata,\"dr\",associative,leg_fn\n    .rva leg_fn, .L_tl_seh_end_0, __tl_xdata_0104010004420000\n    .popsection\n")]
+    [sink (mir_obj.mir-data-sink-new true false)]
+    ;; Function 0 (COMDAT): reuses legacy __tl_xdata_0104010004420000 without redefining it.
+    (let
+      [b (mir_obj.mir-fn-builder-new)]
+      (mir_obj.mir-fn-builder-begin-block! (&mut b))
+      (push-op!
+        (&mut b)
+        mir_obj.mir-op-alu-ri
+        8
+        mir_obj.mir-alu-sub
+        4
+        0
+        0
+        0
+        0
+        40)
+      (mir_obj.mir-fn-builder-set-seh! (&mut b) 0 40 b.instrs.len)
+      (push-op!
+        (&mut b)
+        mir_obj.mir-op-alu-ri
+        8
+        mir_obj.mir-alu-add
+        4
+        0
+        0
+        0
+        0
+        40)
+      (push-op! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0 0 0 0)
+      (mir_obj.mir-fn-builder-commit! sink "mir_reuse" true false 1 (& b)))
+    ;; Functions 1 & 2 (COMDAT): fresh push %rbx + subq $40 -> deduplicated __tl_xdata_<hex>.
+    (for [nm (array "mir_new_a" "mir_new_b")]
+      (let
+        [b (mir_obj.mir-fn-builder-new)]
+        (mir_obj.mir-fn-builder-begin-block! (&mut b))
+        (push-op! (&mut b) mir_obj.mir-op-push-r 8 0 0 3 0 0 0 0)
+        (push-op!
+          (&mut b)
+          mir_obj.mir-op-alu-ri
+          8
+          mir_obj.mir-alu-sub
+          4
+          0
+          0
+          0
+          0
+          40)
+        (mir_obj.mir-fn-builder-set-seh! (&mut b) 1 40 b.instrs.len)
+        (push-op!
+          (&mut b)
+          mir_obj.mir-op-alu-ri
+          8
+          mir_obj.mir-alu-add
+          4
+          0
+          0
+          0
+          0
+          40)
+        (push-op! (&mut b) mir_obj.mir-op-pop-r 8 0 3 0 0 0 0 0)
+        (push-op! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0 0 0 0)
+        (mir_obj.mir-fn-builder-commit! sink (& nm) true false 1 (& b))))
+    (let
+      [u
+        (mir_obj.mir-data-sink-finish
+          sink
+          (text_buf.append (text_buf.empty) legacy-comdat))]
+      [printed (mir_print.mir-object-unit-print-asm (& u))]
+      (test.assert-true
+        (not (string.contains (& printed) ".seh_"))
+        "Win64 lowered unwind emits no .seh_ directives")
+      (test.assert-true
+        (string.contains
+          (& printed)
+          "    .rva mir_reuse, .L_tl_seh_end_1, __tl_xdata_0104010004420000\n")
+        "Win64 COMDAT reuses legacy __tl_xdata_ record and advances .L_tl_seh_end_ id")
+      (test.assert-true
+        (string.contains (& printed) "    # UWOP_PUSH_NONVOL %rbx\n")
+        "Win64 .xdata emits UWOP_PUSH_NONVOL comment")
+      (test.assert-true
+        (string.contains (& printed) "    # UWOP_ALLOC_SMALL 40\n")
+        "Win64 .xdata emits UWOP_ALLOC_SMALL comment")
+      (test.assert-true
+        (string.contains
+          (& printed)
+          "    .rva mir_new_a, .L_tl_seh_end_2, __tl_xdata_0105020005420130\n")
+        "Win64 COMDAT emits __tl_xdata_<hex> for mir_new_a")
+      (test.assert-true
+        (string.contains
+          (& printed)
+          "    .rva mir_new_b, .L_tl_seh_end_3, __tl_xdata_0105020005420130\n")
+        "Win64 COMDAT deduplicates __tl_xdata_<hex> for mir_new_b")
+      (assert-roundtrip-identical! (& u) false "coff-s2b-lowered-comdat-unwind")))
+  ;; 3. Win64 COFF closed executable (non-COMDAT): `.L_tl_xdata_N` + 4-line arg-entry.
+  (let
+    [sink (mir_obj.mir-data-sink-new true false)]
+    (let
+      [b (mir_obj.mir-fn-builder-new)]
+      (mir_obj.mir-fn-builder-begin-block! (&mut b))
+      (push-op! (&mut b) mir_obj.mir-op-push-r 8 0 0 3 0 0 0 0)
+      (push-op!
+        (&mut b)
+        mir_obj.mir-op-alu-ri
+        8
+        mir_obj.mir-alu-sub
+        4
+        0
+        0
+        0
+        0
+        40)
+      (mir_obj.mir-fn-builder-set-seh! (&mut b) 1 40 b.instrs.len)
+      (push-op!
+        (&mut b)
+        mir_obj.mir-op-alu-ri
+        8
+        mir_obj.mir-alu-add
+        4
+        0
+        0
+        0
+        0
+        40)
+      (push-op! (&mut b) mir_obj.mir-op-pop-r 8 0 3 0 0 0 0 0)
+      (push-op! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0 0 0 0)
+      (mir_obj.mir-fn-builder-commit! sink "closed_rec" false false 1 (& b)))
+    (let
+      [u (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+      (set! (array-ref u.fn-units.slots 0).entry "\"__tl_arg_entry:3\"")
+      (set! (array-ref u.fn-units.slots 0).entry-move (+ (* 12 16) 1))
+      (let
+        [printed (mir_print.mir-object-unit-print-asm (& u))]
+        (test.assert-true
+          (string.contains
+            (& printed)
+            ".globl closed_rec\n\"__tl_arg_entry:3\":\n    movq %r12, %rcx\nclosed_rec:\n    pushq %rbx\n")
+          "Win64 closed arg-entry has 4-line header and pushq directly after label")
+        (test.assert-true
+          (string.contains
+            (& printed)
+            "    .rva closed_rec, .L_tl_seh_end_0, .L_tl_xdata_0\n")
+          "Win64 non-COMDAT uses .L_tl_xdata_0")
+        (assert-roundtrip-identical!
+          (& u)
+          false
+          "coff-s2b-closed-arg-entry-unwind")))))
+
+(define (build-framed-os-shrink-unit [coff : bool]) : mir_obj.MirObjectUnit
+  (let
+    [sink (mir_obj.mir-data-sink-new coff false)]
+    (for [f (iterator.range 0 2)]
+      (let
+        [b (mir_obj.mir-fn-builder-new)]
+        ;; Block 0: prologue (`push %rbx; sub $48, %rsp`) + branch.
+        (mir_obj.mir-fn-builder-begin-block! (&mut b))
+        (push-op! (&mut b) mir_obj.mir-op-push-r 8 0 0 3 0 0 0 0)
+        (push-op!
+          (&mut b)
+          mir_obj.mir-op-alu-ri
+          8
+          mir_obj.mir-alu-sub
+          4
+          0
+          0
+          0
+          0
+          48)
+        (when coff (mir_obj.mir-fn-builder-set-seh! (&mut b) 1 48 b.instrs.len))
+        (push-op! (&mut b) mir_obj.mir-op-cmp-ri 8 0 0 7 0 0 0 0)
+        (push-op! (&mut b) mir_obj.mir-op-jcc 0 4 0 0 0 0 0 2)
+        ;; Block 1: shared zero-fill + packed store-i run, then epilogue + ret.
+        (mir_obj.mir-fn-builder-begin-block! (&mut b))
+        (push-op! (&mut b) mir_obj.mir-op-xorps-zero 16 0 4 0 0 0 0 0)
+        (push-op! (&mut b) mir_obj.mir-op-store-xmm 16 0 255 4 4 0 0 0)
+        (push-op! (&mut b) mir_obj.mir-op-store-xmm 16 0 255 4 4 0 0 16)
+        (push-op! (&mut b) mir_obj.mir-op-store-i 8 0 255 4 0 0 0 99)
+        (push-op! (&mut b) mir_obj.mir-op-mov-ri 8 0 0 0 0 0 0 (+ 10 f))
+        (push-op!
+          (&mut b)
+          mir_obj.mir-op-alu-ri
+          8
+          mir_obj.mir-alu-add
+          4
+          0
+          0
+          0
+          0
+          48)
+        (push-op! (&mut b) mir_obj.mir-op-pop-r 8 0 3 0 0 0 0 0)
+        (push-op! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0 0 0 0)
+        ;; Block 2: intra-function warm tail matching Block 1's epilogue + ret.
+        (mir_obj.mir-fn-builder-begin-block! (&mut b))
+        (push-op! (&mut b) mir_obj.mir-op-mov-ri 8 0 0 0 0 0 0 (+ 20 f))
+        (push-op!
+          (&mut b)
+          mir_obj.mir-op-alu-ri
+          8
+          mir_obj.mir-alu-add
+          4
+          0
+          0
+          0
+          0
+          48)
+        (push-op! (&mut b) mir_obj.mir-op-pop-r 8 0 3 0 0 0 0 0)
+        (push-op! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0 0 0 0)
+        (mir_obj.mir-fn-builder-commit!
+          sink
+          (& (str_cat.str-cat "framed_os_" (string.int->string f)))
+          false
+          false
+          16
+          (& b))))
+    (mir_shrink.merge-tails! sink.address true)
+    (mir_shrink.outline-runs! sink.address true)
+    (mir_obj.mir-data-sink-finish sink (text_buf.empty))))
+
+(test
+  mir-print-framed-multiblock-and-coff-helper-tail-parity
+  (for [coff (array false true)]
+    (let
+      [u (build-framed-os-shrink-unit coff)]
+      [printed (mir_print.mir-object-unit-print-asm (& u))]
+      (test.assert-i64-eq u.fn-units.len 3 "two framed functions + one helper")
+      (test.assert-true (> u.fn-tail.len 0) "warm tails shared in ELF and COFF")
+      (test.assert-true
+        (string.contains (& printed) "call .Lmir_helper_0")
+        "printed asm calls private helper")
+      (assert-roundtrip-identical!
+        (& u)
+        false
+        (if coff
+          "framed-os-shrink-coff"
+          "framed-os-shrink-elf")))))
+
+(test
+  mir-print-located-abort-thunk-parity-elf-and-coff
+  (for [coff (array false true)]
+    (let
+      [sink (mir_obj.mir-data-sink-new coff false)]
+      (for [f (iterator.range 0 2)]
+        (let
+          [b (mir_obj.mir-fn-builder-new)]
+          [abort-sym
+            (mir_obj.mir-fn-builder-intern-sym!
+              (&mut b)
+              ".L_tl_abort_tl_oob_abort_at")]
+          (mir_obj.mir-fn-builder-begin-block! (&mut b))
+          (push-op! (&mut b) mir_obj.mir-op-push-r 8 0 0 3 0 0 0 0)
+          (push-op!
+            (&mut b)
+            mir_obj.mir-op-alu-ri
+            8
+            mir_obj.mir-alu-sub
+            4
+            0
+            0
+            0
+            0
+            32)
+          (when
+            coff
+            (mir_obj.mir-fn-builder-set-seh! (&mut b) 1 32 b.instrs.len))
+          (push-op! (&mut b) mir_obj.mir-op-cmp-ri 8 0 0 7 0 0 0 0)
+          (push-op! (&mut b) mir_obj.mir-op-jcc 0 4 0 0 0 0 0 2)
+          (mir_obj.mir-fn-builder-begin-block! (&mut b))
+          (push-op! (&mut b) mir_obj.mir-op-mov-ri 8 0 0 0 0 0 0 f)
+          (push-op!
+            (&mut b)
+            mir_obj.mir-op-alu-ri
+            8
+            mir_obj.mir-alu-add
+            4
+            0
+            0
+            0
+            0
+            32)
+          (push-op! (&mut b) mir_obj.mir-op-pop-r 8 0 3 0 0 0 0 0)
+          (push-op! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0 0 0 0)
+          (mir_obj.mir-fn-builder-begin-block! (&mut b))
+          (push-op! (&mut b) mir_obj.mir-op-load 8 0 6 4 255 0 0 16)
+          (push-op! (&mut b) mir_obj.mir-op-load 8 0 2 4 255 0 0 24)
+          (push-op! (&mut b) mir_obj.mir-op-call-sym 0 0 0 0 0 0 1 abort-sym)
+          (mir_obj.mir-fn-builder-add-abort-row!
+            (&mut b)
+            1
+            (+ 4096 f)
+            ".L_tl_abort_path_t"
+            "t.tl")
+          (when coff (push-op! (&mut b) mir_obj.mir-op-ud2 0 0 0 0 0 0 0 0))
+          (mir_obj.mir-fn-builder-commit!
+            sink
+            (& (str_cat.str-cat "ab_print_" (string.int->string f)))
+            false
+            false
+            16
+            (& b))))
+      (mir_shrink.merge-tails! sink.address true)
+      (mir_shrink.outline-runs! sink.address true)
+      (let
+        [legacy
+          (text_buf.append
+            (text_buf.empty)
+            ".text\n.L_tl_abort_tl_oob_abort_at:\n    ret\n")]
+        [u (mir_obj.mir-data-sink-finish sink legacy)]
+        [printed (mir_print.mir-object-unit-print-asm (& u))]
+        (test.assert-i64-eq u.fn-units.len 3 "two callers + one abort thunk")
+        (test.assert-true
+          (string.contains (& printed) "call tl_mir_athunk_0")
+          "printed asm calls shared abort thunk")
+        (assert-roundtrip-identical!
+          (& u)
+          false
+          (if coff
+            "abort-thunk-coff"
+            "abort-thunk-elf"))))))
+
+(test
+  mir-print-empty-base-sib-and-comdat-abort-thunk-parity
+  (for [c (iterator.range 0 2)]
+    (let
+      [coff? : bool (= c 1)]
+      [sink (mir_obj.mir-data-sink-new coff? false)]
+      [b (mir_obj.mir-fn-builder-new)]
+      [no-reg : i64 mir_obj.mir-no-reg]
+      [thunk-name : String
+        (if coff?
+          "tl_abort_thunk.o.I2_rdx"
+          "tl_abort_thunk.o.I2_rsi")]
+      [arg1-reg : i64
+        (if coff?
+          2
+          6)]
+      [s-thunk (mir_obj.mir-fn-builder-intern-sym! (&mut b) (& thunk-name))]
+      (mir_obj.mir-fn-builder-begin-block! (&mut b))
+      ;; Empty-base SIB with zero, positive, and negative disp + low/high regs.
+      (push-op! (&mut b) mir_obj.mir-op-lea-idx 8 0 0 no-reg 7 2 0 3)
+      (push-op! (&mut b) mir_obj.mir-op-lea-idx 8 0 11 no-reg 12 3 0 0)
+      (push-op! (&mut b) mir_obj.mir-op-lea-idx 8 0 9 no-reg 8 1 0 -16)
+      (push-op! (&mut b) mir_obj.mir-op-call-sym 0 0 0 0 0 0 0 s-thunk)
+      (push-op! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0 0 0 0)
+      (mir_obj.mir-fn-builder-commit!
+        sink
+        "sib_and_thunk_fn"
+        false
+        false
+        16
+        (& b))
+      (mir_obj.mir-data-sink-ensure-oob-const-thunk!
+        sink
+        (& thunk-name)
+        arg1-reg
+        2)
+      (let
+        [u (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+        [printed (mir_print.mir-object-unit-print-asm (& u))]
+        (test.assert-true
+          (string.contains (& printed) "3(,%rdi,4)")
+          "empty-base SIB prints disp(,%idx,scale)")
+        (test.assert-true
+          (string.contains (& printed) "(,%r12,8)")
+          "zero-disp empty-base SIB prints (,%idx,scale)")
+        (test.assert-true
+          (string.contains (& printed) "-16(,%r8,2)")
+          "negative-disp empty-base SIB prints -disp(,%idx,scale)")
+        (test.assert-true
+          (string.contains (& printed) (& thunk-name))
+          "COMDAT abort thunk symbol is printed")
+        (assert-roundtrip-identical!
+          (& u)
+          false
+          (if coff?
+            "empty-base-sib-comdat-coff"
+            "empty-base-sib-comdat-elf"))))))

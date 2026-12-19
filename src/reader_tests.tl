@@ -564,7 +564,7 @@
   (ci.intern-compat-state-ensure-ready! intern-state)
   (lexer.result-with-intern-owner
     (& src)
-    (lexer.LexerInternOwner.State (& intern-state))))
+    (lexer.LexerInternOwner.State (&mut (deref intern-state)))))
 
 (define (percent-symbol-ok?) : bool
   (match (lexer.result "(% n 16)")

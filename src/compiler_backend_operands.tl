@@ -836,8 +836,7 @@
 (define (compiler-backend-asm-label [function : (& str)] [label : i64]) : String
   (str_cat.str-cat
     ".L"
-    (compiler-backend-asm-safe-symbol
-      (be_state.compiler-backend-string-shared-view function))
+    (compiler-backend-asm-safe-symbol function)
     "_"
     (compiler_ir_types.compiler-ir-label-text label)))
 
@@ -1918,14 +1917,14 @@
     [(Unit) (Some 0)]
     [_ (None)]))
 
-(define (compiler-backend-asm-safe-symbol [name : String]) : String
+(define (compiler-backend-asm-safe-symbol [name : (& name str)]) : String
   (let
     [i : i64 0]
     [n : i64 (string.string-length name)]
     [start : i64 0]
     [changed : bool false]
     [buf : (text_buf_borrowed.TextBufBorrowed name)
-      (text_buf_borrowed.empty-like (& name))]
+      (text_buf_borrowed.empty-like name)]
     (while (< i n)
       (let
         [c : char (string.string-ref name i)]
@@ -1950,7 +1949,7 @@
     (if changed
       (text_buf_borrowed.render
         (be_state.compiler-backend-asm-safe-symbol-flush-run name start n buf))
-      name)))
+      (string.copy name))))
 
 ;; Where the text after the last `/` or `:` starts. Found from the end, so
 ;; only the leaf is scanned rather than the whole qualified name.
@@ -2141,8 +2140,7 @@
         -1)]
     (if (< slot 0)
       (compiler-backend-function-symbol-uncached index name -1)
-      (be_state.compiler-backend-string-shared-view
-        (& (array-ref tables.function-symbols slot))))))
+      (string.copy (& (array-ref tables.function-symbols slot))))))
 
 (define (compiler-backend-closure-descriptor-label-ref [name : (& str)]) : String
   (str_cat.str-cat
@@ -4534,16 +4532,22 @@
     hit))
 
 ;; Append one register to an exclude array (returns a fresh size-(n+1) array).
-(define (compiler-backend-scavenge-exclude-append
-  [exclude : (__tl_dyn-array String)]
+(define (compiler-backend-scavenge-exclude-append-ref
+  [exclude : (& exclude (__tl_dyn-array String))]
   [n : i64]
   [extra : (& str)]) : (__tl_dyn-array String)
   (let
     [a : (__tl_dyn-array String) (__tl_make-array String (+ n 1))]
     (for [i (iterator.range 0 n)]
-      (set! (array-ref a i) (owned_view.compiler-owned-element-view exclude i)))
+      (set! (array-ref a i) (string.copy (& (array-ref exclude i)))))
     (set! (array-ref a n) (string.copy extra))
     a))
+
+(define (compiler-backend-scavenge-exclude-append
+  [exclude : (__tl_dyn-array String)]
+  [n : i64]
+  [extra : (& str)]) : (__tl_dyn-array String)
+  (compiler-backend-scavenge-exclude-append-ref (& exclude) n extra))
 
 ;; Exclude set = the HW-fixed regs PLUS the home registers of two source operands.
 ;; Robustly prevents a scavenged scratch from clobbering an operand whose value is
@@ -4935,11 +4939,11 @@
     fallback
     (& compiler-backend-scavenge-candidate-pool)))
 
-(define (compiler-backend-scavenge-pick-from-mask
+(define (compiler-backend-scavenge-pick-from-mask-ref
   [function-state : be_state.CompilerBackendFunctionState]
   [commit : bool]
   [occupied-mask : i64]
-  [exclude : (__tl_dyn-array String)]
+  [exclude : (& exclude (__tl_dyn-array String))]
   [exclude-n : i64]
   [fallback : String]
   [cands : (& cands (__tl_dyn-array i64))]) : String
@@ -4949,6 +4953,23 @@
     occupied-mask
     occupied-mask
     exclude
+    exclude-n
+    fallback
+    cands))
+
+(define (compiler-backend-scavenge-pick-from-mask
+  [function-state : be_state.CompilerBackendFunctionState]
+  [commit : bool]
+  [occupied-mask : i64]
+  [exclude : (__tl_dyn-array String)]
+  [exclude-n : i64]
+  [fallback : String]
+  [cands : (& cands (__tl_dyn-array i64))]) : String
+  (compiler-backend-scavenge-pick-from-mask-ref
+    function-state
+    commit
+    occupied-mask
+    (& exclude)
     exclude-n
     fallback
     cands))
@@ -5022,10 +5043,79 @@
 ;; Shared staging-window scavenge setup for GP and XMM picks: query the forward
 ;; live span [point, point + staging-window] so reordered sibling loads cannot
 ;; clobber already-homed siblings, and exclude `dst-var`'s home register.
-(define (compiler-backend-scavenge-staging-pick
+(define (compiler-backend-scavenge-staging-pick-from-exclude
+  [xmm? : bool]
+  [function-state : be_state.CompilerBackendFunctionState]
+  [empty-plan? : bool]
+  [exclude : (& exclude (__tl_dyn-array String))]
+  [exclude-n : i64]
+  [fallback : String]
+  [commit : bool]
+  [scalar-compute? : bool]
+  [backend-state : be_state.CompilerBackendState]) : String
+  (let
+    [point : i64
+      (if empty-plan?
+        0
+        (be_state.compiler-backend-function-state-emission-point function-state))]
+    [occupied : i64
+      (if empty-plan?
+        0
+        (compiler-backend-scavenge-occupied-mask-over-range
+          function-state
+          point
+          (+ point compiler-backend-scavenge-staging-window)))]
+    (if xmm?
+      (let
+        [extra : String
+          (if scalar-compute?
+            (compiler-backend-scavenge-extra-xmm
+              function-state
+              occupied
+              (compiler-backend-scavenge-exclude-mask exclude exclude-n)
+              (& fallback)
+              (if (be_state.compiler-backend-current-fn-win64? backend-state)
+                6
+                16)
+              (& compiler-backend-scavenge-xmm-candidate-pool))
+            "")]
+        (if (string.eq (& extra) "")
+          (compiler-backend-scavenge-pick-from-mask-ref
+            function-state
+            commit
+            occupied
+            exclude
+            exclude-n
+            fallback
+            (& compiler-backend-scavenge-xmm-candidate-pool))
+          extra))
+      (let
+        [narrow-mask : i64
+          (if empty-plan?
+            occupied
+            (compiler-backend-scavenge-occupied-mask-over-range
+              function-state
+              point
+              (+
+                point
+                ;; A fused pair is at most gep, load, gep, load. Its scratch is
+                ;; dead after them, and both words are defined inside them.
+                (if (compiler-backend-scavenge-narrow-window? function-state)
+                  2
+                  8))))]
+        (compiler-backend-scavenge-pick-with-mask
+          function-state
+          commit
+          occupied
+          narrow-mask
+          exclude
+          exclude-n
+          fallback)))))
+
+(define (compiler-backend-scavenge-staging-pick-ref
   [xmm? : bool]
   [dst-var : i64]
-  [exclude : (__tl_dyn-array String)]
+  [exclude : (& exclude (__tl_dyn-array String))]
   [exclude-n : i64]
   [fallback : String]
   [commit : bool]
@@ -5044,10 +5134,7 @@
         (not (and xmm? scalar-compute?))
         (= (compiler-backend-scavenge-phi-edge-mask function-state) 0)
         (not
-          (compiler-backend-scavenge-excluded?
-            (& exclude)
-            exclude-n
-            (& fallback))))
+          (compiler-backend-scavenge-excluded? exclude exclude-n (& fallback))))
       (return fallback))
     (let
       [vars : i64
@@ -5061,73 +5148,52 @@
               function-state)
             dst-var)
           "")]
-      [dst-empty? : bool (string.eq (& dst-home) "")]
-      [ex : (__tl_dyn-array String)
-        (if dst-empty?
+      (if (string.eq (& dst-home) "")
+        (compiler-backend-scavenge-staging-pick-from-exclude
+          xmm?
+          function-state
+          empty-plan?
           exclude
-          (compiler-backend-scavenge-exclude-append exclude exclude-n dst-home))]
-      [ex-n : i64
-        (if dst-empty?
           exclude-n
-          (+ exclude-n 1))]
-      [point : i64
-        (if empty-plan?
-          0
-          (be_state.compiler-backend-function-state-emission-point
-            function-state))]
-      [occupied : i64
-        (if empty-plan?
-          0
-          (compiler-backend-scavenge-occupied-mask-over-range
-            function-state
-            point
-            (+ point compiler-backend-scavenge-staging-window)))]
-      (if xmm?
+          fallback
+          commit
+          scalar-compute?
+          backend-state)
         (let
-          [extra : String
-            (if scalar-compute?
-              (compiler-backend-scavenge-extra-xmm
-                function-state
-                occupied
-                (compiler-backend-scavenge-exclude-mask (& ex) ex-n)
-                (& fallback)
-                (if (be_state.compiler-backend-current-fn-win64? backend-state)
-                  6
-                  16)
-                (& compiler-backend-scavenge-xmm-candidate-pool))
-              "")]
-          (if (string.eq (& extra) "")
-            (compiler-backend-scavenge-pick-from-mask
-              function-state
-              commit
-              occupied
-              ex
-              ex-n
-              fallback
-              (& compiler-backend-scavenge-xmm-candidate-pool))
-            extra))
-        (let
-          [narrow-mask : i64
-            (if empty-plan?
-              occupied
-              (compiler-backend-scavenge-occupied-mask-over-range
-                function-state
-                point
-                (+
-                  point
-                  ;; A fused pair is at most gep, load, gep, load. Its scratch is
-                  ;; dead after them, and both words are defined inside them.
-                  (if (compiler-backend-scavenge-narrow-window? function-state)
-                    2
-                    8))))]
-          (compiler-backend-scavenge-pick-with-mask
+          [ex : (__tl_dyn-array String)
+            (compiler-backend-scavenge-exclude-append-ref
+              exclude
+              exclude-n
+              dst-home)]
+          (compiler-backend-scavenge-staging-pick-from-exclude
+            xmm?
             function-state
+            empty-plan?
+            (& ex)
+            (+ exclude-n 1)
+            fallback
             commit
-            occupied
-            narrow-mask
-            ex
-            ex-n
-            fallback))))))
+            scalar-compute?
+            backend-state))))))
+
+(define (compiler-backend-scavenge-staging-pick
+  [xmm? : bool]
+  [dst-var : i64]
+  [exclude : (__tl_dyn-array String)]
+  [exclude-n : i64]
+  [fallback : String]
+  [commit : bool]
+  [scalar-compute? : bool]
+  [backend-state : be_state.CompilerBackendState]) : String
+  (compiler-backend-scavenge-staging-pick-ref
+    xmm?
+    dst-var
+    (& exclude)
+    exclude-n
+    fallback
+    commit
+    scalar-compute?
+    backend-state))
 
 (define (compiler-backend-scavenge-xmm-reg-for-staging
   [dst-var : i64]
@@ -5165,14 +5231,14 @@
 
 ;; Return a register free at dst-var's def point, excluding `exclude`,
 ;; preferring `fallback`. `commit` false is a side-effect-free peek.
-(define (compiler-backend-scavenge-reg-pick
+(define (compiler-backend-scavenge-reg-pick-ref
   [dst-var : i64]
-  [exclude : (__tl_dyn-array String)]
+  [exclude : (& exclude (__tl_dyn-array String))]
   [exclude-n : i64]
   [fallback : String]
   [commit : bool]
   [backend-state : be_state.CompilerBackendState]) : String
-  (compiler-backend-scavenge-staging-pick
+  (compiler-backend-scavenge-staging-pick-ref
     false
     dst-var
     exclude
@@ -5182,18 +5248,46 @@
     false
     backend-state))
 
+(define (compiler-backend-scavenge-reg-pick
+  [dst-var : i64]
+  [exclude : (__tl_dyn-array String)]
+  [exclude-n : i64]
+  [fallback : String]
+  [commit : bool]
+  [backend-state : be_state.CompilerBackendState]) : String
+  (compiler-backend-scavenge-reg-pick-ref
+    dst-var
+    (& exclude)
+    exclude-n
+    fallback
+    commit
+    backend-state))
+
+(define (compiler-backend-scavenge-reg-ref
+  [dst-var : i64]
+  [exclude : (& exclude (__tl_dyn-array String))]
+  [exclude-n : i64]
+  [fallback : String]
+  [backend-state : be_state.CompilerBackendState]) : String
+  (compiler-backend-scavenge-reg-pick-ref
+    dst-var
+    exclude
+    exclude-n
+    fallback
+    true
+    backend-state))
+
 (define (compiler-backend-scavenge-reg
   [dst-var : i64]
   [exclude : (__tl_dyn-array String)]
   [exclude-n : i64]
   [fallback : String]
   [backend-state : be_state.CompilerBackendState]) : String
-  (compiler-backend-scavenge-reg-pick
+  (compiler-backend-scavenge-reg-ref
     dst-var
-    exclude
+    (& exclude)
     exclude-n
     fallback
-    true
     backend-state))
 
 ;; No-dst scavenge: same as scavenge-reg but the point comes from the drift-proof

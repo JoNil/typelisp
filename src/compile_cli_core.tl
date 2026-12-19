@@ -722,8 +722,7 @@
       (compiler_driver_core.compiler-driver-state-intern-generation state)
       0)
       (let
-        [cells : (__tl_dyn-array ci.InternCompatState)
-          (compiler_driver_core.compiler-driver-state-intern-cells state)]
+        [cells (compiler_driver_core.compiler-driver-state-intern-cells state)]
         (ci.intern-compat-state-reset! (&mut (array-ref cells 0))))
       unit)
     (compiler_driver_core.compiler-driver-state-install-pools! state)
@@ -783,7 +782,7 @@
                     request.trace-passes
                     (string.copy (& request.dump-ir-pass))
                     request.verify-ir)]
-                [intern-cells : (__tl_dyn-array ci.InternCompatState)
+                [intern-cells
                   (compiler_driver_core.compiler-driver-state-intern-cells
                     state)]
                 [emit-cfgs : sym_i64_env.SymI64Env
@@ -805,7 +804,7 @@
                       (compiler_driver_core.compiler-driver-state-profile state)
                       (if emit-ir
                         (let
-                          [result : compiler_driver_core.ResultCompilerDriver
+                          [emitted : compiler_driver_core.ResultCompilerDriver
                             (compiler_driver_core.compiler-driver-state-emit-ir-file-with-target-roots-level-mode-and-cfg
                               state
                               input-path
@@ -818,12 +817,12 @@
                               (& request.dump-ir-pass))]
                           (compile-cli-write-result-with-ir-verification
                             state
-                            result
+                            emitted
                             output-path
                             target))
                         (if pic
                           (let
-                            [result : compiler_driver_core.ResultCompilerDriverPic
+                            [emitted : compiler_driver_core.ResultCompilerDriverPic
                               (compiler_driver_core.compiler-driver-state-emit-file-pic-with-target-roots-level-mode-and-cfg
                                 state
                                 input-path
@@ -835,11 +834,11 @@
                                 emit-cfgs)]
                             (compile-cli-write-pic-result-with-ir-verification
                               state
-                              result
+                              emitted
                               output-path
                               target))
                           (let
-                            [result : compiler_driver_core.ResultCompilerDriverBuffer
+                            [emitted : compiler_driver_core.ResultCompilerDriverBuffer
                               (compiler_driver_core.compiler-driver-state-emit-file-buffer-with-target-roots-level-mode-and-cfg
                                 state
                                 input-path
@@ -852,7 +851,7 @@
                                 (not request.no-entry))]
                             (compile-cli-write-buffer-result-with-ir-verification
                               state
-                              result
+                              emitted
                               output-path
                               target))))))]
                 (opt.compiler-opt-debug-leave! previous-debug)
@@ -998,8 +997,7 @@
       (compiler_driver_core.compiler-driver-state-intern-generation state)
       0)
       (let
-        [cells : (__tl_dyn-array ci.InternCompatState)
-          (compiler_driver_core.compiler-driver-state-intern-cells state)]
+        [cells (compiler_driver_core.compiler-driver-state-intern-cells state)]
         (ci.intern-compat-state-reset! (&mut (array-ref cells 0))))
       unit)
     (compiler_driver_core.compiler-driver-state-install-pools! state)
@@ -1036,7 +1034,7 @@
                 request.trace-passes
                 (string.copy (& request.dump-ir-pass))
                 request.verify-ir)]
-            [intern-cells : (__tl_dyn-array ci.InternCompatState)
+            [intern-cells
               (compiler_driver_core.compiler-driver-state-intern-cells state)]
             [emit-cfgs : sym_i64_env.SymI64Env
               (target_cfg.compiler-target-user-cfgs-with-intern-state
@@ -1056,7 +1054,7 @@
                 (compiler_driver_core.compiler-driver-profile-total
                   (compiler_driver_core.compiler-driver-state-profile state)
                   (let
-                    [result : compiler_windows_coff_core.ResultCompilerWindowsBatchArtifact
+                    [emitted : compiler_windows_coff_core.ResultCompilerWindowsBatchArtifact
                       (compiler_windows_coff_core.compiler-windows-batch-state-emit-file
                         state
                         input-path
@@ -1068,7 +1066,7 @@
                         force-assembly)]
                     (compile-cli-write-windows-batch-artifact
                       state
-                      result
+                      emitted
                       object-path
                       assembly-path))))]
             (opt.compiler-opt-debug-leave! previous-debug)

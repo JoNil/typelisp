@@ -91,8 +91,7 @@ case "$STDLIB_WORKERS" in
 esac
 
 TYPELISP_BIN="$COMPILER" scripts/verify-codegen-cases.sh tests/codegen/for-source-macro.cases
-TYPELISP_BIN="$COMPILER" scripts/verify-codegen-cases.sh --only 'secret-generation-*' tests/codegen/crypto-secret.cases
-TYPELISP_BIN="$COMPILER" scripts/verify-codegen-cases.sh --only 'secret-copy-transfer-*' tests/codegen/crypto-secret.cases
+TYPELISP_BIN="$COMPILER" scripts/verify-codegen-cases.sh tests/codegen/crypto-secret-lifecycle.cases
 
 # The generated `(hashmap K V)` modules are the only supported scalar hashmap
 # surface. Keep the removed flat family spellings from returning in source,

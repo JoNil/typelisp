@@ -28,7 +28,6 @@
 (import compiler_builtin_ids as cbi)
 (import compiler_intern as ci)
 (import compiler_profile_state as profile_state)
-(import compiler_owned_view as owned_view)
 (import stdlib.arena)
 (cfg compile-profile (import stdlib.profile))
 (cfg test (import stdlib.test))
@@ -374,7 +373,7 @@
           (lower.lower-extern-logical-symbol-id
             lower-state
             module-logical-id
-            (owned_view.compiler-owned-shared-view module-name)
+            (& module-name)
             source-id
             (& (lower-symbol-smoke-extern-metadata link-id true)))]
         (unless (not (= module-symbol link-id)) (set! ok false))
@@ -991,35 +990,31 @@
         functions
         externs
         (match authority
-          [(compiler_ir_types.CompilerIrReturnStorageAuthority.Captured boxed)
-            (let
-              [data : compiler_ir_types.CompilerIrReturnStorageAuthorityData
-                (compiler_ir_types.compiler-ir-box-shared-view boxed)]
-              (cond
-                [(not
-                    (and
-                      (=
-                        data.intern-table
-                        (ci.intern-compat-state-table-id old))
-                      (=
-                        data.intern-generation
-                        (ci.intern-compat-state-generation old))))
-                  (compiler_ir_types.CompilerIrReturnStorageAuthority.Invalid
-                    "stale return-storage source-name authority")]
-                [(not (compiler-driver-smoke-interns-mirror? old next))
-                  (compiler_ir_types.CompilerIrReturnStorageAuthority.Invalid
-                    "return-storage intern handoff to a non-mirroring table")]
-                [else
-                  (compiler_ir_types.CompilerIrReturnStorageAuthority.Captured
-                    (box
-                      (compiler_ir_types.CompilerIrReturnStorageAuthorityData
-                        data.stamp
-                        (ci.intern-compat-state-table-id next)
-                        (ci.intern-compat-state-generation next)
-                        data.target
-                        (compiler_ir_types.compiler-ir-clone-return-storage-index
-                          pools
-                          data.catalog))))]))]
+          [(compiler_ir_types.CompilerIrReturnStorageAuthority.Captured
+              (box data))
+            (cond
+              [(not
+                  (and
+                    (= data.intern-table (ci.intern-compat-state-table-id old))
+                    (=
+                      data.intern-generation
+                      (ci.intern-compat-state-generation old))))
+                (compiler_ir_types.CompilerIrReturnStorageAuthority.Invalid
+                  "stale return-storage source-name authority")]
+              [(not (compiler-driver-smoke-interns-mirror? old next))
+                (compiler_ir_types.CompilerIrReturnStorageAuthority.Invalid
+                  "return-storage intern handoff to a non-mirroring table")]
+              [else
+                (compiler_ir_types.CompilerIrReturnStorageAuthority.Captured
+                  (box
+                    (compiler_ir_types.CompilerIrReturnStorageAuthorityData
+                      data.stamp
+                      (ci.intern-compat-state-table-id next)
+                      (ci.intern-compat-state-generation next)
+                      data.target
+                      (compiler_ir_types.compiler-ir-clone-return-storage-index
+                        pools
+                        data.catalog))))])]
           [(compiler_ir_types.CompilerIrReturnStorageAuthority.None)
             (compiler_ir_types.CompilerIrReturnStorageAuthority.None)]
           [(compiler_ir_types.CompilerIrReturnStorageAuthority.Invalid problem)
@@ -1221,7 +1216,7 @@
     ok))
 
 (define (compiler-driver-reader-context-smoke-prepare-state!
-  [state : (& driver.CompilerDriverState)]) : unit
+  [state : (&mut driver.CompilerDriverState)]) : unit
   (let
     [intern-state : ci.InternCompatState
       (driver.compiler-driver-state-owned-interns state)]
@@ -1251,8 +1246,13 @@
       (compiler-driver-reader-context-smoke-fail
         "fresh backend state is not idle/owned")
       (begin
-        (compiler-driver-reader-context-smoke-prepare-state! (& state-a))
+        (compiler-driver-reader-context-smoke-prepare-state! (&mut state-a))
         (let
+          [cfgs-a : sym_i64_env.SymI64Env
+            (driver.compiler-driver-state-target-cfgs
+              (&mut state-a)
+              target
+              (compiler_cfg_core.compiler-cfg-empty))]
           [lowered-a : driver.ResultCompilerDriverLowered
             (driver.compiler-driver-load-and-lower-pic-image-with-state-and-retirement
               (&mut state-a)
@@ -1260,17 +1260,14 @@
               target
               roots-a
               mode
-              (driver.compiler-driver-state-target-cfgs
-                state-a
-                target
-                (compiler_cfg_core.compiler-cfg-empty))
+              cfgs-a
               true
               1)]
           ;; The frontend still has separately tracked state-isolation work
           ;; (#4723, #4960-#4962). Fork the completed lower result into a second
           ;; state-owned reader context here, then interleave the phases covered
           ;; by this smoke: optimizer, regalloc, and backend.
-          (match (owned_view.compiler-owned-shared-view lowered-a)
+          (match (& lowered-a)
             [(Ok
                 program-a
                 spans-a
@@ -1293,7 +1290,7 @@
                     pools-b
                     (compiler_ir_types.compiler-ir-clone-program-shell
                       pools-a
-                      (& program-a)))
+                      program-a))
                     [(Program globals functions externs authority)
                       (Program
                         globals
@@ -1308,7 +1305,7 @@
                         externs
                         authority)])]
                 [spans-b : compiler_ir_types.CompilerSourceSpans
-                  (driver.clone-compiler-source-spans (& spans-a))]
+                  (driver.clone-compiler-source-spans spans-a)]
                 (driver.compiler-driver-state-adopt-pools! state-b pools-b)
                 (compiler-driver-reader-context-smoke-lowered-ok?
                   lowered-a
@@ -1325,7 +1322,7 @@
               (compiler-driver-reader-context-smoke-fail
                 (str_cat.str-cat
                   "state A lower failed: "
-                  (cdiag.compiler-diagnostic-render (deref diag))))]))))))
+                  (cdiag.compiler-diagnostic-render diag)))]))))))
 
 (cfg
   test
@@ -1376,8 +1373,7 @@
     (cbi.compiler-builtin-reset!)
     (cbi.compiler-builtin-initialize-for-parse!)
     (let
-      [state : driver.CompilerDriverState
-        (driver.compiler-driver-state-new-for-compile)]
+      [state (driver.compiler-driver-state-new-for-compile)]
       [text (compiler-driver-reachability-ir (&mut state) false)]
       [summary (compiler-driver-reachability-ir (&mut state) true)]
       [cfgs (compiler-driver-reachability-cfgs (&mut state))]
@@ -1425,35 +1421,32 @@
   [path : String]
   [target : be_state.CompilerBackendTarget]
   [enabled : bool]) : String
+  (compiler-driver-reader-context-smoke-prepare-state! state)
   (let
-    [state : driver.CompilerDriverState
-      (owned_view.compiler-owned-reference-shared-view state)]
-    (compiler-driver-reader-context-smoke-prepare-state! (& state))
-    (let
-      [intern-cells : (__tl_dyn-array ci.InternCompatState)
-        (driver.compiler-driver-state-intern-cells (& state))]
-      [cfgs : sym_i64_env.SymI64Env
-        (if enabled
+    [cfgs : sym_i64_env.SymI64Env
+      (if enabled
+        (let
+          [intern-cells (driver.compiler-driver-state-intern-cells state)]
           (compiler_cfg_core.compiler-cfg-enable-with-intern-state
             (compiler_cfg_core.compiler-cfg-empty)
             "generated-cfg-feature"
-            (&mut (array-ref intern-cells 0)))
-          (compiler_cfg_core.compiler-cfg-empty))]
-      (match (driver.compiler-driver-state-emit-file-buffer-with-target-roots-level-mode-and-cfg
-        (&mut state)
-        path
-        target
-        true
-        (compiler-driver-pic-smoke-roots)
-        0
-        Scalar
-        cfgs
-        true)
-        [(Ok buffer _) (text_buf.render buffer)]
-        [(Err diagnostic _)
-          (compiler-driver-reader-context-smoke-fail
-            (cdiag.compiler-diagnostic-render (deref diagnostic)))
-          ""]))))
+            (&mut (array-ref intern-cells 0))))
+        (compiler_cfg_core.compiler-cfg-empty))]
+    (match (driver.compiler-driver-state-emit-file-buffer-with-target-roots-level-mode-and-cfg
+      state
+      path
+      target
+      true
+      (compiler-driver-pic-smoke-roots)
+      0
+      Scalar
+      cfgs
+      true)
+      [(Ok buffer _) (text_buf.render buffer)]
+      [(Err diagnostic _)
+        (compiler-driver-reader-context-smoke-fail
+          (cdiag.compiler-diagnostic-render (deref diagnostic)))
+        ""])))
 
 (define (compiler-driver-generated-cfg-job-ok?
   [state : (&mut state driver.CompilerDriverState)]
@@ -1635,20 +1628,23 @@
     [target : be_state.CompilerBackendTarget (Linux)]
     ;; The emit wrappers retire the frontend only above opt0; keep that route.
     [emitted? : bool
-      (match (driver.compiler-driver-load-and-lower-pic-image-with-state-and-retirement
-        state
-        input
-        target
-        (compiler-driver-pic-smoke-roots)
-        Scalar
-        (driver.compiler-driver-state-target-cfgs
+      (let
+        [cfgs : sym_i64_env.SymI64Env
+          (driver.compiler-driver-state-target-cfgs
+            state
+            target
+            (compiler_cfg_core.compiler-cfg-empty))]
+        (match (driver.compiler-driver-load-and-lower-pic-image-with-state-and-retirement
           state
+          input
           target
-          (compiler_cfg_core.compiler-cfg-empty))
-        (>= level 1)
-        level)
-        [(Ok _ _ _ _ _ _ _) true]
-        [(Err _ _) false])]
+          (compiler-driver-pic-smoke-roots)
+          Scalar
+          cfgs
+          (>= level 1)
+          level)
+          [(Ok _ _ _ _ _ _ _) true]
+          [(Err _ _) false]))]
     ;; Mirror the outer emit boundary: retire pending source storage, drop the
     ;; retained reader, and return from a frontend only if one was installed.
     [_emit-boundary : unit
@@ -1669,7 +1665,7 @@
       [else
         ;; Mirror batch cleanup: file state is released while the entry's
         ;; scratch is still mapped, then the retained job context returns.
-        (driver.compiler-driver-state-release-file-state! (& state))
+        (driver.compiler-driver-state-release-file-state! state)
         (driver.compiler-driver-state-install-pools! state)
         (driver.compiler-driver-state-install-interns! state)
         (if (= (arena.tl_arena_current) caller)
@@ -1692,7 +1688,7 @@
     [home : i64 (arena.tl_arena_current)]
     [caller : i64 (arena.tl_arena_make)]
     [_prepare : unit
-      (compiler-driver-reader-context-smoke-prepare-state! (& state))]
+      (compiler-driver-reader-context-smoke-prepare-state! (&mut state))]
     [_enter : unit
       (unsafe
         (arena.tl_arena_set caller))]
@@ -1805,7 +1801,7 @@
     [macro-state : tc.TcMacroState (tc.tc-job-state-macro-state job-state)]
     (driver.compiler-driver-state-install-pools! state)
     (driver.compiler-driver-state-install-interns! state)
-    (driver.compiler-driver-state-reset-file-state! (& state))
+    (driver.compiler-driver-state-reset-file-state! (&mut state))
     (let
       [intern-state : ci.InternCompatState
         (driver.compiler-driver-state-owned-interns state)]
@@ -1870,7 +1866,7 @@
     [decls-b : ast.AstDeclList (ast.ast-decl-list-new)]
     (driver.compiler-driver-state-install-pools! state-a)
     (driver.compiler-driver-state-install-interns! state-a)
-    (driver.compiler-driver-state-reset-file-state! (& state-a))
+    (driver.compiler-driver-state-reset-file-state! (&mut state-a))
     (tc.tc-lazy-import-stub-record-for-job! job-a 11 12 13 true)
     (tc.tc-lazy-import-summary-macro-force-record-for-state! macro-a)
     (ast.ast-decl-list-push (&mut decls-a) (Module 11))
@@ -1878,7 +1874,7 @@
     (tc.tc-module-decl-index-ensure! macro-a (& decls-a))
     (driver.compiler-driver-state-install-pools! state-b)
     (driver.compiler-driver-state-install-interns! state-b)
-    (driver.compiler-driver-state-reset-file-state! (& state-b))
+    (driver.compiler-driver-state-reset-file-state! (&mut state-b))
     (tc.tc-lazy-import-stub-record-for-job! job-b 11 12 14 false)
     (tc.tc-lazy-import-summary-macro-force-record-for-state! macro-b)
     (ast.ast-decl-list-push (&mut decls-b) (Module 11))
@@ -2217,7 +2213,7 @@
               (= (lower.compiler-lower-arena-state-ir-arena lower-b) 0))]
           (driver.compiler-driver-state-release-lower-arenas! (& state-a))
           (driver.compiler-driver-state-release-lower-arenas! (& state-b))
-          (driver.compiler-driver-state-release-file-state! (& fresh))
+          (driver.compiler-driver-state-release-file-state! (&mut fresh))
           (compiler_load.compiler-load-session-state-restore! restore-load)
           (and
             grown?
@@ -2399,8 +2395,8 @@
     (ci.intern-compat-state-install! intern-a)
     (cbi.compiler-builtin-reset!)
     (cbi.compiler-builtin-initialize-for-parse!)
-    (driver.compiler-driver-state-capture-active-builtins! (& state-a))
-    (driver.compiler-driver-state-capture-active-interns! (& state-a))
+    (driver.compiler-driver-state-capture-active-builtins! (&mut state-a))
+    (driver.compiler-driver-state-capture-active-interns! (&mut state-a))
     (let
       [gen-a : i64 (driver.compiler-driver-state-intern-generation state-a)]
       [gen-b0 : i64 (driver.compiler-driver-state-intern-generation state-b)]
@@ -2418,7 +2414,7 @@
           (not (cbi.state-table-current-with? builtins-b gen-b0 table-b)))]
       ;; CTFE failure/reset: A is installed, so its state-owned reset
       ;; invalidates the compatibility table too.
-      (driver.compiler-driver-state-reset-builtins! (& state-a))
+      (driver.compiler-driver-state-reset-builtins! (&mut state-a))
       (let
         [reset-ok? : bool
           (and
@@ -2428,12 +2424,12 @@
         (ci.intern-compat-state-install! intern-b)
         (cbi.compiler-builtin-reset!)
         (cbi.compiler-builtin-initialize-for-parse!)
-        (driver.compiler-driver-state-capture-active-builtins! (& state-b))
-        (driver.compiler-driver-state-capture-active-interns! (& state-b))
+        (driver.compiler-driver-state-capture-active-builtins! (&mut state-b))
+        (driver.compiler-driver-state-capture-active-interns! (&mut state-b))
         ;; Isolation: resetting uninstalled A must not disturb B's
         ;; installed compatibility table -- the retired install/reset
         ;; bridge invalidated it unconditionally.
-        (driver.compiler-driver-state-reset-builtins! (& state-a))
+        (driver.compiler-driver-state-reset-builtins! (&mut state-a))
         (let
           [gen-b : i64 (driver.compiler-driver-state-intern-generation state-b)]
           [isolated-ok? : bool
@@ -2888,7 +2884,7 @@
   [stdlib-roots : svec.Vec]
   [cfgs : sym_i64_env.SymI64Env]) : compiler_load.ResultCompilerLoadWithPaths
   (driver.compiler-driver-load-runtime-prelude-cache-miss-and-profile-state
-    (owned_view.compiler-owned-reference-shared-view key)
+    key
     stdlib-roots
     cfgs
     (profile_state.compiler-profile-state-new)))

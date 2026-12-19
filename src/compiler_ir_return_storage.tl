@@ -64,9 +64,10 @@
     (names.contains? (& globals.index) symbol-id)))
 
 (defstruct StorageFacts
+  (:lifetimes blocks params)
   (bases i64)
-  (blocks ir.CompilerIrBlockSeq)
-  (params ir.CompilerIrParamSeq)
+  (blocks (& blocks ir.CompilerIrBlockSeq))
+  (params (& params ir.CompilerIrParamSeq))
   (abi ir.CompilerIrFunctionAbi)
   (definition-block (__tl_dyn-array i64))
   (definition-pos (__tl_dyn-array i64))
@@ -84,21 +85,23 @@
 
 (define (facts
   [bases : i64]
-  [params : ir.CompilerIrParamSeq]
+  [params : (& params ir.CompilerIrParamSeq)]
   [abi : ir.CompilerIrFunctionAbi]
-  [blocks : ir.CompilerIrBlockList]
-  [vars : i64]) : StorageFacts
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [vars : i64]) : (StorageFacts blocks params)
   (let
-    [dense : ir.CompilerIrBlockSeq (ir.compiler-ir-block-list-seq blocks)]
+    [dense : (& blocks ir.CompilerIrBlockSeq)
+      (match blocks
+        [(ir.CompilerIrBlockList.Array seq) seq])]
     [hidden-return-var : i64
       (match (& abi)
         [(ir.CompilerIrFunctionAbi.ReturnStorage boxed)
           (if (and (>= boxed.index 0) (< boxed.index params.len))
-            (match (ir.compiler-ir-param-seq-borrow (& params) boxed.index)
+            (match (ir.compiler-ir-param-seq-borrow params boxed.index)
               [(ir.CompilerIrParam.Param _ _ hidden) hidden])
             -1)]
         [_ -1])]
-    [out : StorageFacts
+    [out : (StorageFacts blocks params)
       (StorageFacts
         bases
         dense
@@ -219,7 +222,7 @@
 ;; The declaration must sit immediately after its complete physical run.
 ;; Returns true when at least one `storage-owner` slot was claimed.
 (define (storage-declare!
-  [facts : (&mut facts StorageFacts)]
+  [facts : (&mut facts (StorageFacts blocks params))]
   [block : i64]
   [position : i64]
   [dst : i64]
@@ -298,7 +301,7 @@
       (when (> owner 0) (set! (array-ref invalid (- owner 1)) true)))))
 
 (define (storage-facts!
-  [facts : (&mut facts StorageFacts)]
+  [facts : (&mut facts (StorageFacts blocks params))]
   [extents : (& extents (__tl_dyn-array DeclaredExtent))]
   [extent-count : i64]) : unit
   (let
@@ -375,17 +378,19 @@
                     (set! i (+ i 1)))))])
           (set! b (+ b 1)))))))
 
-(define (single? [facts : (& facts StorageFacts)] [var : i64]) : bool
+(define (single? [facts : (& facts (StorageFacts blocks params))] [var : i64]) : bool
   (and
     (>= var 0)
     (< var (array-length facts.definition-count))
     (= (array-ref facts.definition-count var) 1)))
 
-(define (incoming-range [facts : (& facts StorageFacts)] [var : i64]) : StorageRange
+(define (incoming-range
+  [facts : (& facts (StorageFacts blocks params))]
+  [var : i64]) : StorageRange
   (match (& facts.abi)
     [(ir.CompilerIrFunctionAbi.ReturnStorage boxed)
       (if (and (>= boxed.index 0) (< boxed.index facts.params.len))
-        (match (ir.compiler-ir-param-seq-borrow (& facts.params) boxed.index)
+        (match (ir.compiler-ir-param-seq-borrow facts.params boxed.index)
           [(ir.CompilerIrParam.Param _ _ hidden)
             (if (= hidden var)
               (StorageRange.Range (- 0 (+ var 1)) boxed.bytes)
@@ -394,7 +399,7 @@
     [_ (StorageRange.Unknown)]))
 
 (define (addressed-range
-  [facts : (& facts StorageFacts)]
+  [facts : (& facts (StorageFacts blocks params))]
   [dst : i64]
   [source : i64]) : StorageRange
   (if (or (not (single? facts dst)) (not (single? facts source)))
@@ -410,7 +415,7 @@
           [else (StorageRange.Unknown)])))))
 
 (define (range-output?
-  [facts : (& facts StorageFacts)]
+  [facts : (& facts (StorageFacts blocks params))]
   [root : i64]
   [output : ast.AstType]) : bool
   (if (< root 0)
@@ -474,7 +479,7 @@
 ;; has the same one (`range-join`), and GEP admits only zero offsets; interior
 ;; pointers cannot borrow root capacity.
 (define (range-with-globals
-  [facts : (& facts StorageFacts)]
+  [facts : (& facts (StorageFacts blocks params))]
   [globals : (& globals GlobalCells)]
   [value : ir.CompilerIrValue]
   [budget : (&mut budget i64)]) : StorageRange
@@ -564,7 +569,7 @@
         [_ (StorageRange.Unknown)]))))
 
 (define (range
-  [facts : (& facts StorageFacts)]
+  [facts : (& facts (StorageFacts blocks params))]
   [value : ir.CompilerIrValue]
   [budget : (&mut budget i64)]) : StorageRange
   (let
@@ -795,7 +800,7 @@
   (Typed ast.AstType))
 
 (define (callee-evidence
-  [facts : (& facts StorageFacts)]
+  [facts : (& facts (StorageFacts blocks params))]
   [value : ir.CompilerIrValue]
   [fuel : i64]) : CalleeEvidence
   (if (<= fuel 0)
@@ -825,7 +830,7 @@
 (define (indirect
   [bases : i64]
   [catalog : (& catalog ir.CompilerIrReturnStorageIndex)]
-  [facts : (& facts StorageFacts)]
+  [facts : (& facts (StorageFacts blocks params))]
   [value : ir.CompilerIrValue]
   [c? : bool]
   [args : (& args ir.CompilerIrCallArgs)]
@@ -864,7 +869,7 @@
 (define (instruction-contract
   [bases : i64]
   [catalog : (& catalog ir.CompilerIrReturnStorageIndex)]
-  [facts : (& facts StorageFacts)]
+  [facts : (& facts (StorageFacts blocks params))]
   [instr : (& instr ir.CompilerIrInstr)]) : ReturnStorageProof
   (if (> (string.string-length catalog.problem) 0)
     (ReturnStorageProof.Invalid "invalid return-storage declaration catalog")
@@ -899,7 +904,7 @@
 (define (instruction-proof-with-globals
   [bases : i64]
   [catalog : (& catalog ir.CompilerIrReturnStorageIndex)]
-  [facts : (& facts StorageFacts)]
+  [facts : (& facts (StorageFacts blocks params))]
   [globals : (& globals GlobalCells)]
   [instr : (& instr ir.CompilerIrInstr)]) : ReturnStorageProof
   (match (marked-pointer instr)
@@ -953,7 +958,7 @@
 (define (instruction-proof
   [bases : i64]
   [catalog : (& catalog ir.CompilerIrReturnStorageIndex)]
-  [facts : (& facts StorageFacts)]
+  [facts : (& facts (StorageFacts blocks params))]
   [instr : (& instr ir.CompilerIrInstr)]) : ReturnStorageProof
   (let
     [empty : GlobalCells (global-cells-none)]

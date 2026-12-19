@@ -116,9 +116,9 @@
     [done : bool false]
     (while (and (not done) (< index count))
       (let
-        [record : cobj.CompilerObjectDataRecord
+        [record : (& records cobj.CompilerObjectDataRecord)
           (cobj.compiler-object-data-record-list-ref records index)]
-        (match (& record)
+        (match record
           [(Label found)
             (if (string.eq found label)
               (begin
@@ -128,15 +128,13 @@
           [_
             (set!
               cur-offset
-              (cobj.compiler-object-data-record-end-offset
-                (& record)
-                cur-offset))
+              (cobj.compiler-object-data-record-end-offset record cur-offset))
             (+= index 1)])))
     result))
 
 (define (compiler-object-layout-render-data-record!
   [out : (&mut out byte_buf_core.ByteBufBuilder)]
-  [record : cobj.CompilerObjectDataRecord]
+  [record : (& record cobj.CompilerObjectDataRecord)]
   [offset : i64]) : i64
   (match record
     [(Label _) offset]
@@ -151,7 +149,7 @@
     [(String text)
       (compiler-object-layout-push-string-bytes! out text)
       (compiler-object-layout-push-u8! out 0)
-      (cobj.compiler-object-data-record-end-offset (& (String text)) offset)]
+      (cobj.compiler-object-data-record-end-offset record offset)]
     [(F64 bits)
       (compiler-object-layout-push-u64! out (cast bits : i64))
       (+ offset 8)]

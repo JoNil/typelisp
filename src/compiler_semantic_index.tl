@@ -2010,7 +2010,7 @@
   (:cold) : i64
   (let
     [index : i64 (csym.compiler-symbol-handle-index handle)]
-    [owners : (__tl_dyn-array i64)
+    [owners : (& ctx (__tl_dyn-array i64))
       (csym.compiler-symbols-owner-module-ids (tc.tc-context-symbols ctx))]
     (if (and (>= index 0) (< index (array-length owners)))
       (array-ref owners index)
@@ -2020,7 +2020,7 @@
   (:cold) : ast.AstDecl
   (let
     [index : i64 (csym.compiler-symbol-handle-index handle)]
-    [decls : (__tl_dyn-array ast.AstDecl)
+    [decls : (& ctx (__tl_dyn-array ast.AstDecl))
       (csym.compiler-symbols-decls (tc.tc-context-symbols ctx))]
     (if (and (>= index 0) (< index (array-length decls)))
       (owned_view.compiler-owned-element-view decls index)

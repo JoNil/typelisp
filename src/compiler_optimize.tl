@@ -1366,24 +1366,84 @@
     (!= (opt-sym-map-dense-raw m.intern-vals m.ir-vals key) 0)
     (and (> m.fallback.len 0) (opt_i64_i64_map.contains? (& m.fallback) key))))
 
+(defmacro (opt-sym-map-put!
+  [a : Expr]
+  [d : Expr]
+  [fb : Expr]
+  [fblen : Expr]
+  [i : Expr]
+  [k : Expr]
+  [v : Expr]) : unit
+  `(when
+    (< (cast ,i : u64) (cast (array-length ,a) : u64))
+    (let
+      [old : i64 (array-ref ,a ,i)]
+      (when
+        (or (!= old 0) (!= ,v -1))
+        (set! (array-ref ,a ,i) (+ ,v 1))
+        (if (= ,v -1)
+          (-= ,d 1)
+          (begin
+            (when
+              (= old 0)
+              (+= ,d 1)
+              (when
+                (> ,fblen 0)
+                (let
+                  [_ (opt_i64_i64_map.remove-ref! (&mut ,fb) ,k)]
+                  unit)))
+            (return unit)))))))
+
 (define (opt-sym-map-insert! [m : (&mut OptSymMap)] [key : i64] [val : i64]) : unit
+  (opt-sym-map-put!
+    m.intern-vals
+    m.dense-len
+    m.fallback
+    m.fallback.len
+    key
+    key
+    val)
+  (opt-sym-map-put!
+    m.ir-vals
+    m.dense-len
+    m.fallback
+    m.fallback.len
+    (- key (ir.compiler-ir-symbol-base))
+    key
+    val)
+  (opt_i64_i64_map.insert-ref! (&mut m.fallback) key val))
+
+(define (opt-sym-map-clone [m : (& OptSymMap)]) : OptSymMap
+  (unsafe
+    (let
+      [iv (__tl_make-array-uninit i64 (array-length m.intern-vals))]
+      [rv (__tl_make-array-uninit i64 (array-length m.ir-vals))]
+      (for [i (iterator.range 0 (array-length iv))]
+        (set! (array-ref iv i) (array-ref m.intern-vals i)))
+      (for [i (iterator.range 0 (array-length rv))]
+        (set! (array-ref rv i) (array-ref m.ir-vals i)))
+      (OptSymMap iv rv m.dense-len (opt_i64_i64_map.clone-map (& m.fallback))))))
+
+(define (opt-sym-map-for-globals [globals : (& ir.CompilerIrGlobalSeq)]) : OptSymMap
+  (when (< globals.len 32) (return (opt-sym-map-empty)))
   (let
-    [rel : i64 (- key (ir.compiler-ir-symbol-base))]
-    (when
-      (and
-        (< (cast key : u64) (cast (array-length m.intern-vals) : u64))
-        (!= (array-ref m.intern-vals key) 0))
-      (set! (array-ref m.intern-vals key) (+ val 1))
-      (when (!= val -1) (return unit))
-      (-= m.dense-len 1))
-    (when
-      (and
-        (< (cast rel : u64) (cast (array-length m.ir-vals) : u64))
-        (!= (array-ref m.ir-vals rel) 0))
-      (set! (array-ref m.ir-vals rel) (+ val 1))
-      (when (!= val -1) (return unit))
-      (-= m.dense-len 1))
-    (opt_i64_i64_map.insert-ref! (&mut m.fallback) key val)))
+    [lim : u64 (cast (* globals.len 8) : u64)]
+    [base : i64 (ir.compiler-ir-symbol-base)]
+    [mi : i64 -1]
+    [mr : i64 -1]
+    (for [i (iterator.range 0 globals.len)]
+      (match (ir.compiler-ir-global-seq-borrow globals i)
+        [(Global name _ _ _)
+          (let
+            [k : i64 (ir.compiler-ir-symbol-id name)]
+            [r : i64 (- k base)]
+            (when (and (< (cast k : u64) lim) (> k mi)) (set! mi k))
+            (when (and (< (cast r : u64) lim) (> r mr)) (set! mr r)))]))
+    (OptSymMap
+      (__tl_make-array i64 (+ mi 1))
+      (__tl_make-array i64 (+ mr 1))
+      0
+      (opt_i64_i64_map.with-capacity 0))))
 
 (define (opt-sym-map-from-map [src : (& opt_i64_i64_map.Map)]) : OptSymMap
   (when (= src.len 0) (return (opt-sym-map-empty)))
@@ -9347,57 +9407,168 @@
 ;; Full hashes map to row chains. Exact equality remains the caller's job.
 (defstruct OptHashedRow
   (key i64)
-  (previous i64)
-  (next i64))
+  (previous i32)
+  (next i32))
 
 (import (vector.vector OptHashedRow core) as opt_hashed_row_vec)
 
 (defstruct OptHashedRows
-  (heads opt_i64_i64_map.Map)
-  (links opt_hashed_row_vec.Vec))
+  (heads (__tl_dyn-array i32))
+  (links opt_hashed_row_vec.Vec)
+  (live i64))
 
 (define (opt-hashed-rows-new) : OptHashedRows
-  (OptHashedRows
-    (opt_i64_i64_map.with-capacity 0)
-    (opt_hashed_row_vec.with-capacity 1)))
+  (OptHashedRows (__tl_make-array i32 0) (opt_hashed_row_vec.with-capacity 0) 0))
 
-(define (opt-hashed-row-head [index : (& OptHashedRows)] [key : i64]) : i64
-  (opt_i64_i64_map.get-value-or (& index.heads) key -1))
+(define (opt-hashed-row-bucket [k : i64] [m : i64]) : i64
+  (cast
+    (bit-and
+      (shr (* (cast k : u64) (cast 2654435761 : u64)) (cast 16 : u64))
+      (cast m : u64))
+    : i64))
 
-(define (opt-hashed-row-next [index : (& OptHashedRows)] [row : i64]) : i64
-  (array-ref index.links.slots row).next)
+(define (opt-hashed-row-head [ix : (& OptHashedRows)] [key : i64]) : i64
+  (let
+    [cap : i64 (array-length ix.heads)]
+    (if (= cap 0)
+      -1
+      (-
+        (cast (array-ref ix.heads (opt-hashed-row-bucket key (- cap 1))) : i64)
+        1))))
+
+(define (opt-hashed-row-next [ix : (& OptHashedRows)] [row : i64]) : i64
+  (cast (array-ref ix.links.slots row).next : i64))
+
+(define (opt-row-link-node!
+  [links : (&mut opt_hashed_row_vec.Vec)]
+  [row : i64]
+  [k : i64]
+  [h : i64]) : unit
+  (while (<= links.len row)
+    (opt_hashed_row_vec.push-ref!
+      links
+      (OptHashedRow 0 (cast -1 : i32) (cast -1 : i32))))
+  (set!
+    (array-ref links.slots row)
+    (OptHashedRow k (cast -1 : i32) (cast h : i32)))
+  (when (>= h 0) (set! (array-ref links.slots h).previous (cast row : i32))))
+
+(define (opt-row-unlink-node!
+  [s : (&mut (__tl_dyn-array OptHashedRow))]
+  [row : i64]) : i64
+  (let
+    [p : i64 (cast (array-ref s row).previous : i64)]
+    [n : i64 (cast (array-ref s row).next : i64)]
+    (when (>= n 0) (set! (array-ref s n).previous (cast p : i32)))
+    (if (>= p 0)
+      (begin
+        (set! (array-ref s p).next (cast n : i32))
+        -2)
+      n)))
+
+(define (opt-hashed-row-put! [ix : (&mut OptHashedRows)] [row : i64] [k : i64]) : unit
+  (let
+    [b : i64 (opt-hashed-row-bucket k (- (array-length ix.heads) 1))]
+    (opt-row-link-node!
+      (&mut ix.links)
+      row
+      k
+      (- (cast (array-ref ix.heads b) : i64) 1))
+    (set! (array-ref ix.heads b) (cast (+ row 1) : i32))))
+
+(define (opt-hashed-rows-grow! [ix : (&mut OptHashedRows)]) : unit
+  (let
+    [oc : i64 (array-length ix.heads)]
+    [nc : i64
+      (if (= oc 0)
+        16
+        (* oc 2))]
+    [oh (replace! ix.heads (__tl_make-array i32 nc))]
+    (for [b (iterator.range 0 oc)]
+      (let
+        [t : i64 (- (cast (array-ref oh b) : i64) 1)]
+        (when
+          (>= t 0)
+          (while (>= (cast (array-ref ix.links.slots t).next : i64) 0)
+            (set! t (cast (array-ref ix.links.slots t).next : i64)))
+          (while (>= t 0)
+            (let
+              [p : i64 (cast (array-ref ix.links.slots t).previous : i64)]
+              (opt-hashed-row-put! ix t (array-ref ix.links.slots t).key)
+              (set! t p))))))))
 
 (define (opt-hashed-row-link!
-  [index : (&mut OptHashedRows)]
+  [ix : (&mut OptHashedRows)]
   [row : i64]
   [key : i64]) : unit
-  (let
-    [head : i64 (opt-hashed-row-head (& index) key)]
-    (while (<= index.links.len row)
-      (opt_hashed_row_vec.push-ref! (&mut index.links) (OptHashedRow 0 -1 -1)))
-    (set! (array-ref index.links.slots row) (OptHashedRow key -1 head))
-    (when (>= head 0) (set! (array-ref index.links.slots head).previous row))
-    (opt_i64_i64_map.insert-ref! (&mut index.heads) key row)))
+  (when (>= ix.live (array-length ix.heads)) (opt-hashed-rows-grow! ix))
+  (opt-hashed-row-put! ix row key)
+  (+= ix.live 1))
 
-;; Updating the head in place keeps base-map slots stable while filtering a
-;; store. Inserting an existing key can grow the map before it probes the key.
 (define (opt-hashed-row-unlink! [index : (&mut OptHashedRows)] [row : i64]) : unit
   (let
-    [key : i64 (array-ref index.links.slots row).key]
-    [previous : i64 (array-ref index.links.slots row).previous]
-    [next : i64 (array-ref index.links.slots row).next]
-    (if (>= previous 0)
-      (set! (array-ref index.links.slots previous).next next)
-      (if (>= next 0)
-        (opt_i64_i64_map.mut-entry-set!
-          (opt_i64_i64_map.get-mut-entry (&mut index.heads) key)
-          next)
-        (let
-          [_removed (opt_i64_i64_map.remove-ref! (&mut index.heads) key)]
-          unit)))
+    [next : i64 (opt-row-unlink-node! (&mut index.links.slots) row)]
     (when
-      (>= next 0)
-      (set! (array-ref index.links.slots next).previous previous))))
+      (>= next -1)
+      (set!
+        (array-ref
+          index.heads
+          (opt-hashed-row-bucket
+            (array-ref index.links.slots row).key
+            (- (array-length index.heads) 1)))
+        (cast (+ next 1) : i32)))
+    (-= index.live 1)))
+
+(defstruct OptVarRows
+  (heads OptStampedSlots)
+  (links opt_hashed_row_vec.Vec)
+  (active opt_dense_i64_vec.Vec))
+
+(define (opt-var-rows-new) : OptVarRows
+  (OptVarRows
+    (opt-stamped-slots-new)
+    (opt_hashed_row_vec.with-capacity 0)
+    (opt_dense_i64_vec.with-capacity 0)))
+
+(define (opt-var-row-head [index : (& OptVarRows)] [var : i64]) : i64
+  (opt-stamped-slot-get
+    (& index.heads)
+    (if (< var 0)
+      0
+      (+ var 1))))
+
+(define (opt-var-row-link! [index : (&mut OptVarRows)] [row : i64] [var : i64]) : unit
+  (let
+    [slot : i64
+      (if (< var 0)
+        0
+        (+ var 1))]
+    [raw : i64 (opt-stamped-slot-get (& index.heads) slot)]
+    (when (= raw -1) (opt_dense_i64_vec.push-ref! (&mut index.active) var))
+    (opt-stamped-slot-set! (&mut index.heads) slot row)
+    (opt-row-link-node!
+      (&mut index.links)
+      row
+      var
+      (if (< raw 0)
+        -1
+        raw))))
+
+(define (opt-var-row-unlink! [index : (&mut OptVarRows)] [row : i64]) : unit
+  (let
+    [next : i64 (opt-row-unlink-node! (&mut index.links.slots) row)]
+    (when
+      (>= next -1)
+      (let
+        [v : i64 (array-ref index.links.slots row).key]
+        (opt-stamped-slot-set!
+          (&mut index.heads)
+          (if (< v 0)
+            0
+            (+ v 1))
+          (if (< next 0)
+            -2
+            next))))))
 
 (defstruct OptCopyIndex
   (top i64)
@@ -14497,8 +14668,7 @@
           (ResultCompilerOptimizeVerify.Err
             "optimizer verify: invalid variable count")
           (let
-            [facts : return_storage.StorageFacts
-              (return_storage.facts bases params abi blocks vars)]
+            [facts (return_storage.facts bases (& params) abi blocks vars)]
             (while (< b facts.blocks.len)
               (begin
                 (match (ir.compiler-ir-block-seq-ref facts.blocks b)
@@ -31256,7 +31426,7 @@
 ;; loop's cell-write row leaves out; a body with no such operand never asks,
 ;; so its loop skips the estimate.
 (define (opt-licm-cell-operand-free?
-  [index : (& index opt_i64_i64_map.Map)]
+  [index : (& index OptSymMap)]
   [cells : (& cells OptGlobalCellSummary)]
   [cell-writes : i64]
   [value : (& value ir.CompilerIrValue)]) : bool
@@ -31268,7 +31438,7 @@
     [_ false]))
 
 (define (opt-licm-cell-arith-instr?
-  [index : (& index opt_i64_i64_map.Map)]
+  [index : (& index OptSymMap)]
   [immutable : (& immutable OptGlobalCellSummary)]
   [cell-writes : i64]
   [instr : (& instr ir.CompilerIrInstr)]) : bool
@@ -60685,7 +60855,7 @@
   (call-memory i64))
 
 (defstruct OptGlobalCellSummary
-  (ids opt_i64_i64_map.Map)
+  (ids OptSymMap)
   (rows (__tl_dyn-array OptGlobalCellRow))
   (row-len i64)
   (present-flags i64)
@@ -60699,7 +60869,7 @@
   [row-cap : i64]
   [type-cap : i64]) : OptGlobalCellSummary
   (OptGlobalCellSummary
-    (opt_i64_i64_map.with-capacity map-cap)
+    (opt-sym-map-fallback (opt_i64_i64_map.with-capacity map-cap))
     (__tl_make-array OptGlobalCellRow row-cap)
     0
     0
@@ -60718,7 +60888,7 @@
   [val : i64]) : unit
   (let
     [row : i64
-      (match (opt_i64_i64_map.get (& cell.ids) key)
+      (match (opt-sym-map-get (& cell.ids) key)
         [(LookupFound r) r]
         [(LookupMissing)
           (let
@@ -60737,7 +60907,7 @@
                   (set! (array-ref next i) (array-ref cell.rows i)))
                 (set! cell.rows next)))
             (set! cell.row-len (+ r 1))
-            (opt_i64_i64_map.insert-ref! (&mut cell.ids) key r)
+            (opt-sym-map-insert! (&mut cell.ids) key r)
             r)])]
     [slot (&mut (array-ref cell.rows row))]
     (set! slot.flags (cast (bit-or (cast slot.flags : i64) bit) : u8))
@@ -60784,7 +60954,7 @@
   [cell : (& cell OptGlobalCellSummary)]
   [key : i64]
   [bit : i64]) : i64
-  (match (opt_i64_i64_map.get (& cell.ids) key)
+  (match (opt-sym-map-get (& cell.ids) key)
     [(LookupFound r)
       (if (!= (bit-and (cast (array-ref cell.rows r).flags : i64) bit) 0)
         r
@@ -60822,7 +60992,7 @@
     (for [i (iterator.range 0 tlen)]
       (set! (array-ref types i) (array-ref cell.types i)))
     (OptGlobalCellSummary
-      (opt_i64_i64_map.clone-map (& cell.ids))
+      (opt-sym-map-clone (& cell.ids))
       rows
       cell.row-len
       cell.present-flags
@@ -60830,12 +61000,12 @@
       cell.word-cell
       (OptGlobalModRef
         cell.mod-ref.built?
-        (opt_i64_i64_map.clone-map (& cell.mod-ref.index))
-        (opt_i64_i64_map.clone-map (& cell.mod-ref.writes)))
+        (opt-sym-map-clone (& cell.mod-ref.index))
+        (opt-sym-map-clone (& cell.mod-ref.writes)))
       (OptGlobalModRef
         cell.obj-mod-ref.built?
-        (opt_i64_i64_map.clone-map (& cell.obj-mod-ref.index))
-        (opt_i64_i64_map.clone-map (& cell.obj-mod-ref.writes))))))
+        (opt-sym-map-clone (& cell.obj-mod-ref.index))
+        (opt-sym-map-clone (& cell.obj-mod-ref.writes))))))
 
 (defstruct OptProgramSummaries
   ;; Set only for the inliner's checked tier, which runs the frozen priced
@@ -111897,9 +112067,9 @@
 (defstruct OptReachState
   (reachable (__tl_dyn-array bool))
   (worklist OptReachWorklist)
-  (globals opt_i64_i64_map.Map)
+  (globals OptSymMap)
   (runtime-helper-mask i64)
-  (reads opt_i64_i64_map.Map))
+  (reads OptSymMap))
 
 (defenum OptRuntimeStringHelper
   (No)
@@ -124985,8 +125155,8 @@
   (let
     [id : i64 (ir.compiler-ir-symbol-id name)]
     (when
-      (and (>= id 0) (not (opt_i64_i64_map.contains? (& state.globals) id)))
-      (opt_i64_i64_map.insert-ref! (&mut state.globals) id 1))))
+      (and (>= id 0) (not (opt-sym-map-contains? (& state.globals) id)))
+      (opt-sym-map-insert! (&mut state.globals) id 1))))
 
 ;; A `Global`/`GlobalAddr` operand names a cell something can observe: a read of
 ;; it, an escape of its address, or (from a global's initializer) an address it
@@ -124997,8 +125167,8 @@
   (let
     [name-id : i64 (ir.compiler-ir-symbol-id name)]
     (unless
-      (or (< name-id 0) (opt_i64_i64_map.contains? (& state.reads) name-id))
-      (opt_i64_i64_map.insert-ref! (&mut state.reads) name-id 1))))
+      (or (< name-id 0) (opt-sym-map-contains? (& state.reads) name-id))
+      (opt-sym-map-insert! (&mut state.reads) name-id 1))))
 
 (define (opt-reach-add-function-leaf
   [index : (& OptFunctionIndex)]
@@ -125210,7 +125380,7 @@
 
 (define (opt-filter-reachable-globals
   [globals : (& ir.CompilerIrGlobalSeq)]
-  [reachable : (& opt_i64_i64_map.Map)]
+  [reachable : (& OptSymMap)]
   [store-only : (& store-only opt_i64_i64_map.Map)]
   [static-arrays-only? : bool]) : ir.CompilerIrGlobalSeq
   (let
@@ -125230,7 +125400,7 @@
                   [(StaticArray _) false]
                   [_ (or static-arrays-only? (opt-common-global? ty value))])
                 (and
-                  (opt_i64_i64_map.contains?
+                  (opt-sym-map-contains?
                     reachable
                     (ir.compiler-ir-symbol-id name))
                   (not
@@ -125338,15 +125508,13 @@
   [externs : (& ir.CompilerIrExternSeq)]
   [all-functions? : bool]) : OptReachState
   (let
-    [global-capacity : i64
-      (opt-function-index-capacity (ir.compiler-ir-global-seq-count globals))]
     [state : OptReachState
       (OptReachState
         (__tl_make-array bool (opt-function-index-count index))
         (opt-reach-worklist-new)
-        (opt_i64_i64_map.with-capacity global-capacity)
+        (opt-sym-map-for-globals globals)
         0
-        (opt_i64_i64_map.with-capacity global-capacity))]
+        (opt-sym-map-for-globals globals))]
     ;; Opt0 emits every function and retains every non-static global. Scan
     ;; all those bodies and initializer values so none can name omitted data.
     (if all-functions?
@@ -129361,8 +129529,8 @@
 (define (opt-store-only-globals
   [globals : (& ir.CompilerIrGlobalSeq)]
   [externs : (& ir.CompilerIrExternSeq)]
-  [stored : (& stored opt_i64_i64_map.Map)]
-  [reads : (& reads opt_i64_i64_map.Map)]
+  [stored : (& stored OptSymMap)]
+  [reads : (& reads OptSymMap)]
   [capacity : i64]) : opt_i64_i64_map.Map
   (let
     [declared : opt_i64_i64_map.Map (opt-extern-name-set externs capacity)]
@@ -129374,8 +129542,8 @@
             [id : i64 (ir.compiler-ir-symbol-id name)]
             (when
               (and
-                (opt_i64_i64_map.contains? (& stored) id)
-                (not (opt_i64_i64_map.contains? (& reads) id))
+                (opt-sym-map-contains? stored id)
+                (not (opt-sym-map-contains? reads id))
                 (not (opt_i64_i64_map.contains? (& declared) id))
                 (not (opt-common-global? (& ty) (& value))))
               (opt_i64_i64_map.insert-ref! (&mut out) id 1)))]))
@@ -129494,6 +129662,7 @@
                 (!= (bit-and cell.present-flags 1) 0)
                 capacity))
             (opt-global-cell-import-map! (&mut cell) (& arg-global) 64)
+            (set! cell.ids (opt-sym-map-from-map (& cell.ids.fallback)))
             (set! summaries.global-cell cell))
           summaries)))))
 
@@ -130599,10 +130768,10 @@
   ;; direct `Store` target ANYWHERE in the program get one; a global absent from
   ;; this map is never stored, so no execution writes its cell at all and every
   ;; query for it is false. The storage table indexes every non-scalar global.
-  (index opt_i64_i64_map.Map)
+  (index OptSymMap)
   ;; Function or declared extern identity -> packed write set, including re-entry.
   ;; Every program function has a row; absent names use the external-call rule.
-  (writes opt_i64_i64_map.Map))
+  (writes OptSymMap))
 
 ;; One bit per directly-stored global; bit 62 is the "any cell" marker, so a
 ;; program with more `Store` targets than this gets no table.
@@ -130616,23 +130785,16 @@
   (not (= (bit-and mask (opt-global-mod-ref-any)) 0)))
 
 (define (opt-global-mod-ref-none) : OptGlobalModRef
-  (OptGlobalModRef
-    false
-    (opt_i64_i64_map.with-capacity 0)
-    (opt_i64_i64_map.with-capacity 0)))
+  (OptGlobalModRef false (opt-sym-map-empty) (opt-sym-map-empty)))
 
 ;; The bit that stands for global id `id`, or 0 when the index has no bit for it
 ;; (in the cell table: the program never stores it).
-(define (opt-global-mod-ref-id-bit
-  [index : (& index opt_i64_i64_map.Map)]
-  [id : i64]) : i64
-  (match (opt_i64_i64_map.get (& index) id)
+(define (opt-global-mod-ref-id-bit [index : (& index OptSymMap)] [id : i64]) : i64
+  (match (opt-sym-map-get index id)
     [(LookupFound bit) (shl 1 bit)]
     [(LookupMissing) 0]))
 
-(define (opt-global-mod-ref-cell-bit
-  [index : (& index opt_i64_i64_map.Map)]
-  [name : i64]) : i64
+(define (opt-global-mod-ref-cell-bit [index : (& index OptSymMap)] [name : i64]) : i64
   (opt-global-mod-ref-id-bit index (ir.compiler-ir-symbol-id name)))
 
 ;; The mask a `Store g` contributes. The index is built from the program's whole
@@ -130640,7 +130802,7 @@
 ;; mean the two walks disagree about which globals exist, and the safe answer to
 ;; that is "any cell", never "no cell".
 (define (opt-global-mod-ref-store-mask
-  [index : (& index opt_i64_i64_map.Map)]
+  [index : (& index OptSymMap)]
   [name : i64]) : i64
   (let
     [bit : i64 (opt-global-mod-ref-cell-bit index name)]
@@ -130649,7 +130811,7 @@
       bit)))
 
 (define (opt-global-mod-ref-mask-may-write?
-  [index : (& index opt_i64_i64_map.Map)]
+  [index : (& index OptSymMap)]
   [mask : i64]
   [name : i64]) : bool
   (or
@@ -130699,9 +130861,7 @@
   [name : i64]) : i64
   (if (not mod-ref.built?)
     (opt-global-mod-ref-any)
-    (match (opt_i64_i64_map.get
-      (& mod-ref.writes)
-      (ir.compiler-ir-symbol-id name))
+    (match (opt-sym-map-get (& mod-ref.writes) (ir.compiler-ir-symbol-id name))
       [(LookupFound mask) mask]
       ;; Every declared extern whose storage row is nonzero has one, and a zero
       ;; storage row implies a zero cell row, so the cell rule answers here.
@@ -130715,9 +130875,7 @@
   [name : i64]) : bool
   (and
     mod-ref.built?
-    (opt_i64_i64_map.contains?
-      (& mod-ref.writes)
-      (ir.compiler-ir-symbol-id name))))
+    (opt-sym-map-contains? (& mod-ref.writes) (ir.compiler-ir-symbol-id name))))
 
 ;; The cells a `Store name` writes: exactly name's, when there is a table.
 (define (opt-global-mod-ref-instr-store-mask
@@ -130725,7 +130883,7 @@
   [name : i64]) : i64
   (if (not mod-ref.built?)
     (opt-global-mod-ref-any)
-    (opt-global-mod-ref-store-mask mod-ref.index name)))
+    (opt-global-mod-ref-store-mask (& mod-ref.index) name)))
 
 (defenum OptGlobalModRefIndex
   (No)
@@ -130750,7 +130908,7 @@
 ;; seed their re-entry effect here so it propagates through internal callers.
 (define (opt-global-mod-ref-instr-mask
   [program : (& program OptProgramIndex)]
-  [index : (& index opt_i64_i64_map.Map)]
+  [index : (& index OptSymMap)]
   [mask : i64]
   [instr : (& ir.CompilerIrInstr)]) : i64
   (bit-or
@@ -130774,8 +130932,8 @@
 ;; Every function's row: its own writes, closed over its direct calls.
 (define (opt-global-mod-ref-writes
   [program : (& program OptProgramIndex)]
-  [index : (& index opt_i64_i64_map.Map)]
-  [capacity : i64]) : opt_i64_i64_map.Map
+  [index : (& index OptSymMap)]
+  [capacity : i64]) : OptSymMap
   (let
     [count : i64 (opt-program-index-count program)]
     [rows : (__tl_dyn-array i64) (__tl_make-array i64 count)]
@@ -130793,7 +130951,8 @@
                   opt-global-mod-ref-instr-mask
                   program
                   index)]))]))
-    (opt-program-closed-rows-map program (&mut rows) 0 false capacity)))
+    (opt-sym-map-from-map
+      (& (opt-program-closed-rows-map program (&mut rows) 0 false capacity)))))
 
 ;; P18-2: the stored globals of one POOL -- the scalars, or the non-scalars.
 (define (opt-global-mod-ref-store-count-pool
@@ -130946,10 +131105,11 @@
     (opt-global-mod-ref-none)
     (match (opt-global-mod-ref-index-build globals stores capacity)
       [(No) (opt-global-mod-ref-none)]
-      [(Some index _)
+      [(Some index-raw _)
         (let
-          [writes : opt_i64_i64_map.Map
-            (opt-global-mod-ref-writes program index capacity)]
+          [index : OptSymMap (opt-sym-map-from-map (& index-raw))]
+          [writes : OptSymMap
+            (opt-global-mod-ref-writes program (& index) capacity)]
           (OptGlobalModRef true index writes))])))
 
 ;; --- memory-class global candidates (P-B's length families) -------------------
@@ -131087,9 +131247,7 @@
   (cond [(= a b) a] [(= a 0) b] [(= b 0) a] [else (opt-global-obj-owner-mixed)]))
 
 ;; The mask a write through a pointer with this owner contributes.
-(define (opt-global-obj-owner-mask
-  [index : (& index opt_i64_i64_map.Map)]
-  [owner : i64]) : i64
+(define (opt-global-obj-owner-mask [index : (& index OptSymMap)] [owner : i64]) : i64
   (cond
     [(= owner 0) 0]
     [(< owner 0) (opt-global-mod-ref-any)]
@@ -131344,7 +131502,7 @@
 
 (define (opt-global-obj-escape!
   [escaped : (&mut escaped (__tl_dyn-array i64))]
-  [index : (& index opt_i64_i64_map.Map)]
+  [index : (& index OptSymMap)]
   [owner : i64]) : unit
   (if (= owner 0)
     unit
@@ -131354,7 +131512,7 @@
 
 (define (opt-global-obj-escape-id!
   [escaped : (&mut escaped (__tl_dyn-array i64))]
-  [index : (& index opt_i64_i64_map.Map)]
+  [index : (& index OptSymMap)]
   [id : i64]) : unit
   (set!
     (array-ref escaped 0)
@@ -131364,7 +131522,7 @@
   [owners : (& OptStampedSlots)]
   [allowed : i64]
   [escaped : (&mut escaped (__tl_dyn-array i64))]
-  [index : (& index opt_i64_i64_map.Map)]
+  [index : (& index OptSymMap)]
   [var : i64]) : unit
   (when
     (!= var allowed)
@@ -131376,7 +131534,7 @@
   [owners : (& OptStampedSlots)]
   [allowed : i64]
   [escaped : (&mut escaped (__tl_dyn-array i64))]
-  [index : (& index opt_i64_i64_map.Map)]
+  [index : (& index OptSymMap)]
   [var : i64]) : unit
   (when
     (>= var 0)
@@ -131389,7 +131547,7 @@
 (define (opt-global-obj-escape-instr-refs!
   [uses : (&mut ir.CompilerIrUseList)]
   [escaped : (&mut escaped (__tl_dyn-array i64))]
-  [index : (& index opt_i64_i64_map.Map)]
+  [index : (& index OptSymMap)]
   [instr : (& instr ir.CompilerIrInstr)]) : unit
   (match instr
     [(or (Call _ _ _ _) (TailCall _ _ _) (Phi _ _ _) (Load _ _ _) (Mov _ _ _)
@@ -131421,7 +131579,7 @@
 ;; One instruction's OWN storage writes, callees excluded.
 (define (opt-global-obj-instr-own-mask
   [program : (& program OptProgramIndex)]
-  [index : (& index opt_i64_i64_map.Map)]
+  [index : (& index OptSymMap)]
   [owners : (& OptStampedSlots)]
   [has-any? : bool]
   [instr : (& ir.CompilerIrInstr)]) : i64
@@ -131454,7 +131612,7 @@
   [has-any? : bool]
   [param-owners : (&mut param-owners opt_i64_i64_map.Map)]
   [escaped : (&mut escaped (__tl_dyn-array i64))]
-  [index : (& index opt_i64_i64_map.Map)]
+  [index : (& index OptSymMap)]
   [fnset : (& fnset opt_i64_i64_map.Map)]
   [id : i64]
   [args : (& args ir.CompilerIrCallArgs)]
@@ -131496,7 +131654,7 @@
   [has-any? : bool]
   [param-owners : (&mut param-owners opt_i64_i64_map.Map)]
   [escaped : (&mut escaped (__tl_dyn-array i64))]
-  [index : (& index opt_i64_i64_map.Map)]
+  [index : (& index OptSymMap)]
   [fnset : (& fnset opt_i64_i64_map.Map)]
   [instr : (& ir.CompilerIrInstr)]) : unit
   (match instr
@@ -131531,7 +131689,7 @@
   [functions : (& functions ir.CompilerIrFunctionSeq)]
   [param-owners : (&mut param-owners opt_i64_i64_map.Map)]
   [escaped : (&mut escaped (__tl_dyn-array i64))]
-  [index : (& index opt_i64_i64_map.Map)]
+  [index : (& index OptSymMap)]
   [opaque : (& opaque opt_i64_i64_map.Map)]
   [fnset : (& fnset opt_i64_i64_map.Map)]
   [scratch : (&mut OptGlobalObjScratch)]) : unit
@@ -131639,7 +131797,7 @@
   [program : (& program OptProgramIndex)]
   [param-owners : (& param-owners opt_i64_i64_map.Map)]
   [escaped : (&mut escaped (__tl_dyn-array i64))]
-  [index : (& index opt_i64_i64_map.Map)]
+  [index : (& index OptSymMap)]
   [opaque : (& opaque opt_i64_i64_map.Map)]
   [scratch : (&mut OptGlobalObjScratch)]) : (__tl_dyn-array i64)
   (let
@@ -131859,8 +132017,9 @@
       (opt_i64_i64_map.with-capacity capacity)
       0)
       [(No) (opt-global-mod-ref-none)]
-      [(Some index _)
+      [(Some index-raw _)
         (let
+          [index : OptSymMap (opt-sym-map-from-map (& index-raw))]
           [escaped : (__tl_dyn-array i64) (__tl_make-array i64 1)]
           [param-owners : opt_i64_i64_map.Map
             (opt_i64_i64_map.with-capacity capacity)]
@@ -131872,7 +132031,7 @@
               functions
               (&mut param-owners)
               (&mut escaped)
-              index
+              (& index)
               roots.opaque
               fnset
               (&mut scratch))]
@@ -131882,17 +132041,20 @@
               program
               param-owners
               (&mut escaped)
-              index
+              (& index)
               roots.opaque
               (&mut scratch))]
-          [writes : opt_i64_i64_map.Map
-            (opt-program-closed-rows-map
-              program
-              (&mut rows)
-              (array-ref escaped 0)
-              true
-              capacity)]
-          (OptGlobalModRef true index writes))])))
+          (OptGlobalModRef
+            true
+            index
+            (opt-sym-map-from-map
+              (&
+                (opt-program-closed-rows-map
+                  program
+                  (&mut rows)
+                  (array-ref escaped 0)
+                  true
+                  capacity)))))])))
 
 ;; --- P-B: static length families over global Vec and raw array cells ---------
 ;;
@@ -132545,7 +132707,7 @@
 
 (define (opt-len-eq-length-of
   [tables : (& tables OptLenEqDefs)]
-  [ctors : (& ctors opt_i64_i64_map.Map)]
+  [ctors : (& ctors OptSymMap)]
   [var : i64]
   [depth : i64]
   [raw? : bool]) : OptLenEqLength
@@ -132565,7 +132727,7 @@
 
 (define (opt-len-eq-vec-length
   [tables : (& tables OptLenEqDefs)]
-  [ctors : (& ctors opt_i64_i64_map.Map)]
+  [ctors : (& ctors OptSymMap)]
   [var : i64]
   [depth : i64]) : OptLenEqLength
   (cond
@@ -132666,7 +132828,7 @@
         [(No) (No)])]))
 
 (define (opt-len-eq-ctor-length
-  [ctors : (& ctors opt_i64_i64_map.Map)]
+  [ctors : (& ctors OptSymMap)]
   [name : i64]
   [args : (& args ir.CompilerIrCallArgs)]) : OptLenEqLength
   (let
@@ -132674,7 +132836,7 @@
     [encoded : i64
       (if (< sym 0)
         0
-        (opt_i64_i64_map.get-value-or ctors sym 0))]
+        (opt-sym-map-get-or ctors sym 0))]
     (if (<= encoded 0)
       (No)
       (match (opt-call-memory-arg-at
@@ -132717,7 +132879,7 @@
           [count : i64 (ir.compiler-ir-param-seq-count params)]
           (match (opt-len-eq-length-of
             (& tables)
-            (& (opt_i64_i64_map.with-capacity 0))
+            (& (opt-sym-map-empty))
             ret
             0
             false)
@@ -132827,14 +132989,14 @@
 
 ;; --- call-graph closures -----------------------------------------------------
 (define (opt-len-eq-global-use?
-  [set : (& opt_i64_i64_map.Map)]
+  [set : (& OptSymMap)]
   [use : (& ir.CompilerIrUse)]) : bool
   (and
     (= use.kind (GlobalUse))
-    (opt_i64_i64_map.contains? set (ir.compiler-ir-symbol-id use.id))))
+    (opt-sym-map-contains? set (ir.compiler-ir-symbol-id use.id))))
 
 (define (opt-len-eq-mentions?
-  [set : (& opt_i64_i64_map.Map)]
+  [set : (& OptSymMap)]
   [uses : (&mut ir.CompilerIrUseList)]
   [instr : (& ir.CompilerIrInstr)]) : bool
   (set! uses.len 0)
@@ -132846,11 +133008,11 @@
   false)
 
 (define (opt-len-eq-callee-clean?
-  [known : (& known opt_i64_i64_map.Map)]
-  [clean : (& clean opt_i64_i64_map.Map)]
+  [known : (& known OptSymMap)]
+  [clean : (& clean OptSymMap)]
   [callee : i64]) : bool
-  (if (opt_i64_i64_map.contains? known callee)
-    (opt_i64_i64_map.contains? clean callee)
+  (if (opt-sym-map-contains? known callee)
+    (opt-sym-map-contains? clean callee)
     (match (opt-direct-call-effect callee)
       [(Unknown)
         (and
@@ -132859,18 +133021,18 @@
       [_ true])))
 
 (define (opt-len-eq-instr-clean?
-  [set : (& set opt_i64_i64_map.Map)]
+  [set : (& set OptSymMap)]
   [reads? : bool]
-  [clean : (& clean opt_i64_i64_map.Map)]
-  [known : (& known opt_i64_i64_map.Map)]
+  [clean : (& clean OptSymMap)]
+  [known : (& known OptSymMap)]
   [uses : (&mut ir.CompilerIrUseList)]
   [instr : (& ir.CompilerIrInstr)]) : bool
   (and
     (match instr
       [(Store name _ _)
-        (not (opt_i64_i64_map.contains? set (ir.compiler-ir-symbol-id name)))]
+        (not (opt-sym-map-contains? set (ir.compiler-ir-symbol-id name)))]
       [(CopyBytes (Global name) _ _)
-        (not (opt_i64_i64_map.contains? set (ir.compiler-ir-symbol-id name)))]
+        (not (opt-sym-map-contains? set (ir.compiler-ir-symbol-id name)))]
       [_ true])
     (or (not reads?) (not (opt-len-eq-mentions? set uses instr)))
     (match (opt-len-eq-call (& instr))
@@ -132879,10 +133041,10 @@
       [(Direct callee) (opt-len-eq-callee-clean? known clean callee)])))
 
 (define (opt-len-eq-blocks-clean?
-  [set : (& set opt_i64_i64_map.Map)]
+  [set : (& set OptSymMap)]
   [reads? : bool]
-  [clean : (& clean opt_i64_i64_map.Map)]
-  [known : (& known opt_i64_i64_map.Map)]
+  [clean : (& clean OptSymMap)]
+  [known : (& known OptSymMap)]
   [blocks : (& blocks ir.CompilerIrBlockList)]) : bool
   (let
     [uses : ir.CompilerIrUseList (ir.compiler-ir-use-list-new)]
@@ -132897,12 +133059,13 @@
 
 (define (opt-len-eq-clean-map
   [program : (& program OptProgramIndex)]
-  [set : (& set opt_i64_i64_map.Map)]
+  [set : (& set OptSymMap)]
   [reads? : bool]
   [capacity : i64]) : opt_i64_i64_map.Map
   (let
     [count : i64 (opt-program-index-count program)]
-    [known : opt_i64_i64_map.Map (opt-program-function-set program)]
+    [known : OptSymMap
+      (opt-sym-map-from-map (& (opt-program-function-set program)))]
     [refused : (__tl_dyn-array i64) (__tl_make-array i64 count)]
     (for [slot (iterator.range 0 count)]
       (match (opt-function-index-at-slot (& program.functions) slot)
@@ -132950,12 +133113,12 @@
 (defstruct OptLenEqCtx
   (:lifetimes calls)
   (type-segment-bases i64)
-  (cand opt_i64_i64_map.Map)
-  (raw opt_i64_i64_map.Map)
-  (ctors opt_i64_i64_map.Map)
+  (cand OptSymMap)
+  (raw OptSymMap)
+  (ctors OptSymMap)
   (call-memory (& calls OptSymMap))
-  (known opt_i64_i64_map.Map)
-  (read-free opt_i64_i64_map.Map)
+  (known OptSymMap)
+  (read-free OptSymMap)
   (writes OptLenEqWrites)
   (region i64))
 
@@ -132966,7 +133129,7 @@
     [(or (Global name) (GlobalAddr name))
       (let
         [id : i64 (ir.compiler-ir-symbol-id name)]
-        (if (opt_i64_i64_map.contains? (& ctx.cand) id)
+        (if (opt-sym-map-contains? (& ctx.cand) id)
           id
           (- 0 1)))]
     [_ (- 0 1)]))
@@ -133031,7 +133194,7 @@
                 (opt-len-eq-arg-safe? ctx callee index)
                 (or
                   returns-unit?
-                  (not (opt_i64_i64_map.contains? (& ctx.raw) named))))
+                  (not (opt-sym-map-contains? (& ctx.raw) named))))
               (opt-len-eq-refuse! bad named))))]
       [(No) unit])))
 
@@ -133102,7 +133265,7 @@
     (if (>= named 0)
       (unless
         load?
-        (if (opt_i64_i64_map.contains? (& ctx.raw) named)
+        (if (opt-sym-map-contains? (& ctx.raw) named)
           (opt-len-eq-taint-raw! bad tables (&mut taint.desc) dst named)
           (opt-len-eq-taint-set! (&mut taint.box) dst named)))
       (match source
@@ -133124,7 +133287,7 @@
                     (> d 0)
                     (let
                       [owner : i64 (- d 1)]
-                      (if (opt_i64_i64_map.contains? (& ctx.raw) owner)
+                      (if (opt-sym-map-contains? (& ctx.raw) owner)
                         (opt-len-eq-taint-raw!
                           bad
                           tables
@@ -133147,7 +133310,7 @@
         (& ctx.ctors)
         var
         2
-        (opt_i64_i64_map.contains? (& ctx.raw) id))
+        (opt-sym-map-contains? (& ctx.raw) id))
         [(Some len fits?)
           (if (opt-len-eq-token-ok? tables ctx.region (& len))
             (opt-len-eq-writes-push! (&mut ctx.writes) id ctx.region len fits?)
@@ -133186,11 +133349,11 @@
       (opt-len-eq-refuse-value! ctx taint bad (& value))
       (let
         [id : i64 (ir.compiler-ir-symbol-id name)]
-        (if (and (>= size 16) (opt_i64_i64_map.contains? (& ctx.cand) id))
+        (if (and (>= size 16) (opt-sym-map-contains? (& ctx.cand) id))
           (opt-len-eq-record-write! ctx tables bad id (& value))
           (opt-len-eq-refuse!
             bad
-            (if (opt_i64_i64_map.contains? (& ctx.cand) id)
+            (if (opt-sym-map-contains? (& ctx.cand) id)
               id
               (- 0 1)))))]
     [(or (StorePtr address value _) (StoreOwned address value _)
@@ -133203,7 +133366,7 @@
       (let
         [id : i64 (ir.compiler-ir-symbol-id name)]
         (when
-          (opt_i64_i64_map.contains? (& ctx.cand) id)
+          (opt-sym-map-contains? (& ctx.cand) id)
           (opt-len-eq-record-write! ctx tables bad id (& value))))]
     [(or (Call _ name args _) (TailCall name args _))
       (opt-len-eq-check-args!
@@ -133287,12 +133450,12 @@
     found?))
 
 (define (opt-len-eq-raw-write?
-  [raw : (& raw opt_i64_i64_map.Map)]
+  [raw : (& raw OptSymMap)]
   [instr : (& ir.CompilerIrInstr)]) : bool
   (match instr
     [(or (Store name _ _) (CopyBytes (Global name) _ _)
          (CopyBytes (GlobalAddr name) _ _))
-      (opt_i64_i64_map.contains? raw (ir.compiler-ir-symbol-id name))]
+      (opt-sym-map-contains? raw (ir.compiler-ir-symbol-id name))]
     [_ false]))
 
 (define (opt-len-eq-scan-blocks!
@@ -133366,11 +133529,11 @@
             ctx.type-segment-bases
             frame
             blocks
-            (> (opt_i64_i64_map.len (& ctx.raw)) 0))]
+            (> (opt-sym-map-len (& ctx.raw)) 0))]
         [unmodelled : (__tl_dyn-array i64) (__tl_make-array i64 1)]
         [join? : bool
           (and
-            (> (opt_i64_i64_map.len (& ctx.raw)) 0)
+            (> (opt-sym-map-len (& ctx.raw)) 0)
             (opt-blocks-any? blocks opt-len-eq-raw-write? (& ctx.raw)))]
         (opt-len-eq-scan-blocks!
           ctx
@@ -133423,7 +133586,7 @@
 ;; result slot: the cell holds that constructor's result, whose length its
 ;; summary names.
 (define (opt-len-eq-init-tail-length
-  [ctors : (& ctors opt_i64_i64_map.Map)]
+  [ctors : (& ctors OptSymMap)]
   [params : (& params ir.CompilerIrParamSeq)]
   [blocks : (& blocks ir.CompilerIrBlockList)]) : OptLenEqLength
   (if (= params.len 0)
@@ -133475,7 +133638,7 @@
               blocks)))
           (opt_i64_i64_map.insert-ref! bad owner 1)
           (let
-            [raw? : bool (opt_i64_i64_map.contains? (& ctx.raw) owner)]
+            [raw? : bool (opt-sym-map-contains? (& ctx.raw) owner)]
             [tables : OptLenEqDefs
               (opt-len-eq-defs-build ctx.type-segment-bases frame blocks raw?)]
             (match (if (= returns 1)
@@ -133573,7 +133736,7 @@
     raw))
 
 (define (opt-len-eq-assign
-  [raw : (& raw opt_i64_i64_map.Map)]
+  [raw : (& raw OptSymMap)]
   [writes : (& writes OptLenEqWrites)]
   [bad : (& bad opt_i64_i64_map.Map)]
   [names : OptLabelSet]
@@ -133643,7 +133806,7 @@
             (opt-len-eq-encode
               (opt-len-eq-encode
                 (array-ref families i)
-                (opt_i64_i64_map.contains? raw member))
+                (opt-sym-map-contains? raw member))
               (opt-len-eq-writes-fit? writes member)))))
       out)))
 
@@ -133672,21 +133835,24 @@
       (if (= (opt_i64_i64_map.len (& cand.map)) 0)
         (opt_i64_i64_map.with-capacity 0)
         (let
-          [clean : opt_i64_i64_map.Map
-            (opt-len-eq-clean-map program (& cand.map) true capacity)]
-          [raw : opt_i64_i64_map.Map
-            (opt-len-eq-raw-candidates globals (& cand.map) capacity)]
+          [cand-sym : OptSymMap (opt-sym-map-from-map (& cand.map))]
+          [clean : OptSymMap
+            (opt-sym-map-from-map
+              (& (opt-len-eq-clean-map program (& cand-sym) true capacity)))]
           [ctx : (OptLenEqCtx calls)
             (OptLenEqCtx
               type-segment-bases
-              cand.map
-              raw
-              (opt-len-eq-ctors-build
-                type-segment-bases
-                functions
-                (opt_i64_i64_map.with-capacity capacity))
+              cand-sym
+              (opt-sym-map-from-map
+                (& (opt-len-eq-raw-candidates globals (& cand.map) capacity)))
+              (opt-sym-map-from-map
+                (&
+                  (opt-len-eq-ctors-build
+                    type-segment-bases
+                    functions
+                    (opt_i64_i64_map.with-capacity capacity))))
               call-memory
-              (opt-program-function-set program)
+              (opt-sym-map-from-map (& (opt-program-function-set program)))
               clean
               (opt-len-eq-writes-new)
               1)]
@@ -133711,7 +133877,11 @@
   [capacity : i64]) : opt_i64_i64_map.Map
   (if (= (opt_i64_i64_map.len table) 0)
     (opt_i64_i64_map.with-capacity 0)
-    (opt-len-eq-clean-map program table false capacity)))
+    (opt-len-eq-clean-map
+      program
+      (& (opt-sym-map-from-map table))
+      false
+      capacity)))
 
 ;; --- GAP-1: proving a parameter is a global ----------------------------------
 ;;
@@ -134324,12 +134494,10 @@
 ;; value: a name the fixpoint did not fill is one the walks disagree about, and
 ;; the safe answer to that is "writes everything".
 (define (opt-lga-row
-  [writes : (& writes opt_i64_i64_map.Map)]
+  [writes : (& writes OptSymMap)]
   [name : i64]
   [absent : i64]) : i64
-  (match (opt_i64_i64_map.get (& writes) name)
-    [(LookupFound mask) mask]
-    [(LookupMissing) absent]))
+  (opt-sym-map-get-or writes name absent))
 
 ;; `--trace-passes` observability: one line per reference parameter the census
 ;; considered, naming the global its sites agreed on and the clause that decided
@@ -135364,7 +135532,7 @@
         (or
           (not cell-value?)
           (not
-            (opt_i64_i64_map.contains?
+            (opt-sym-map-contains?
               (& mod-ref.writes)
               (ir.compiler-ir-symbol-id target)))
           (opt-global-mod-ref-mask-may-write?
@@ -137711,7 +137879,8 @@
 ;; local `Struct` `AddrOf` bases to their nominal `stable-word-masks` (never
 ;; raw pointers, enums, or unknown bases).
 (defenum OptLoadStructMasks
-  (OptLoadStructMasksNone)
+  (OptLoadStructMasksNone i64)
+  (OptLoadStructMasksDense (__tl_dyn-array i64))
   (OptLoadStructMasksSome opt_i64_i64_map.Map))
 
 (defstruct OptLoadHeaderSet
@@ -137725,14 +137894,14 @@
     false
     (__tl_make-array u8 0)
     (OptLoadStructMasksSome (opt_i64_i64_map.with-capacity 17))
-    (OptLoadStructMasksNone)))
+    (OptLoadStructMasksNone -1)))
 
 (define (opt-load-header-set-with-size [count : i64]) : OptLoadHeaderSet
   (OptLoadHeaderSet
     true
     (__tl_make-array u8 count)
-    (OptLoadStructMasksNone)
-    (OptLoadStructMasksNone)))
+    (OptLoadStructMasksNone -1)
+    (OptLoadStructMasksNone count)))
 
 (define (opt-load-header-set-merge-code [current : i64] [code : i64]) : i64
   (cond
@@ -138018,7 +138187,10 @@
 
 (define (opt-load-header-defs-for-frame [frame : i64]) : OptLoadHeaderDefs
   (if (>= frame 0)
-    (OptLoadHeaderDefs true (__tl_make-array u8 frame) (OptLoadStructMasksNone))
+    (OptLoadHeaderDefs
+      true
+      (__tl_make-array u8 frame)
+      (OptLoadStructMasksNone -1))
     (OptLoadHeaderDefs
       false
       (__tl_make-array u8 0)
@@ -138103,7 +138275,9 @@
           (if (= cap 0)
             32
             (* cap 2))]
-        [next : (__tl_dyn-array i64) (__tl_make-array i64 next-cap)]
+        [next : (__tl_dyn-array i64)
+          (unsafe
+            (__tl_make-array-uninit i64 next-cap))]
         (for [i (iterator.range 0 len)]
           (set! (array-ref next i) (array-ref deferred.items i)))
         (set! deferred.items next)))
@@ -138113,11 +138287,6 @@
     (set! (array-ref deferred.items (+ len 3)) extra)
     (set! deferred.len (+ len 4))))
 
-(define (opt-load-header-map-get [map : (& opt_i64_i64_map.Map)] [key : i64]) : i64
-  (if (= (opt_i64_i64_map.len map) 0)
-    0
-    (opt_i64_i64_map.get-value-or map key 0)))
-
 ;; Lazily built only when a function actually contains a `{i32,u32,i16,u16}`
 ;; `Slice`/`DynArray` buffer (code 8/9), so functions without subword buffers
 ;; pay zero map allocations and zero nominal struct-mask queries.
@@ -138126,10 +138295,11 @@
   [params : (& ir.CompilerIrParamSeq)]
   [blocks : (& ir.CompilerIrBlockList)]
   [defs : (& OptLoadHeaderDefs)]
-  [deferred : (& OptLoadHeaderDeferred)]) : OptLoadStructMasks
+  [deferred : (& OptLoadHeaderDeferred)]
+  [frame : i64]) : OptLoadStructMasks
   (let
-    [alloc-struct-masks : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 0)]
-    [struct-masks : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 0)]
+    [alloc-struct-masks : OptLoadStructMasks (OptLoadStructMasksNone frame)]
+    [struct-masks : OptLoadStructMasks (OptLoadStructMasksNone frame)]
     [pcount : i64 (ir.compiler-ir-param-seq-count params)]
     (for [pi (iterator.range 0 pcount)]
       (match (ir.compiler-ir-param-seq-borrow params pi)
@@ -138139,9 +138309,7 @@
             (let
               [sm : i64
                 (opt-load-struct-ref-stable-mask type-segment-bases (& ty))]
-              (when
-                (!= sm 0)
-                (opt_i64_i64_map.insert-ref! (&mut struct-masks) var sm))))]))
+              (when (!= sm 0) (opt-lh-put! (&mut struct-masks) var sm))))]))
     (match blocks
       [(Array seq)
         (let
@@ -138163,10 +138331,7 @@
                                 ty)]
                             (when
                               (!= sm 0)
-                              (opt_i64_i64_map.insert-ref!
-                                (&mut struct-masks)
-                                dst
-                                sm))))]
+                              (opt-lh-put! (&mut struct-masks) dst sm))))]
                       [(Call dst _ _ ty)
                         (when
                           (and
@@ -138179,10 +138344,7 @@
                                 (& (ir-ty ty)))]
                             (when
                               (!= sm 0)
-                              (opt_i64_i64_map.insert-ref!
-                                (&mut struct-masks)
-                                dst
-                                sm))))]
+                              (opt-lh-put! (&mut struct-masks) dst sm))))]
                       [(Alloc dst ty)
                         (when
                           (opt-load-header-defs-single-def? defs dst)
@@ -138193,15 +138355,12 @@
                                 (& ty))]
                             (when
                               (!= asm 0)
-                              (opt_i64_i64_map.insert-ref!
-                                (&mut alloc-struct-masks)
-                                dst
-                                asm))))]
+                              (opt-lh-put! (&mut alloc-struct-masks) dst asm))))]
                       [_ unit])))])))])
     (when
       (> deferred.len 0)
       (when
-        (> (opt_i64_i64_map.len (& alloc-struct-masks)) 0)
+        (opt-lh-present? (& alloc-struct-masks))
         (let
           [at : i64 0]
           (while (< at deferred.len)
@@ -138215,14 +138374,11 @@
                     (opt-load-header-defs-single-stable? defs dst)
                     (opt-load-header-defs-single-def? defs src))
                   (let
-                    [asm : i64
-                      (opt-load-header-map-get (& alloc-struct-masks) src)]
-                    (when
-                      (!= asm 0)
-                      (opt_i64_i64_map.insert-ref! (&mut struct-masks) dst asm))))))
+                    [asm : i64 (opt-lh-get (& alloc-struct-masks) src)]
+                    (when (!= asm 0) (opt-lh-put! (&mut struct-masks) dst asm))))))
             (+= at 4))))
       (when
-        (> (opt_i64_i64_map.len (& struct-masks)) 0)
+        (opt-lh-present? (& struct-masks))
         (let
           [pass : i64 0]
           [changed? : bool true]
@@ -138244,8 +138400,7 @@
                         (opt-load-header-defs-single-stable? defs dst)
                         (opt-load-header-defs-single-stable? defs base-var))
                       (let
-                        [sm : i64
-                          (opt-load-header-map-get (& struct-masks) base-var)]
+                        [sm : i64 (opt-lh-get (& struct-masks) base-var)]
                         [word-off : i64 (/ byte-off 8)]
                         (when
                           (and (!= sm 0) (< word-off 64))
@@ -138257,31 +138412,49 @@
                             (when
                               (and
                                 (!= shifted 0)
-                                (!=
-                                  (opt-load-header-map-get (& struct-masks) dst)
-                                  shifted))
-                              (opt_i64_i64_map.insert-ref!
-                                (&mut struct-masks)
-                                dst
-                                shifted)
+                                (!= (opt-lh-get (& struct-masks) dst) shifted))
+                              (opt-lh-put! (&mut struct-masks) dst shifted)
                               (set! changed? true))))))))
                 (+= at 4)))
             (+= pass 1)))))
-    (if (> (opt_i64_i64_map.len (& struct-masks)) 0)
-      (OptLoadStructMasksSome struct-masks)
-      (OptLoadStructMasksNone))))
+    struct-masks))
+
+(define (opt-lh-present? [opt : (& OptLoadStructMasks)]) : bool
+  (match opt
+    [(OptLoadStructMasksNone _) false]
+    [_ true]))
 
 (define (opt-lh-get [opt : (& OptLoadStructMasks)] [key : i64]) : i64
   (match opt
+    [(OptLoadStructMasksDense slots)
+      (if (and (>= key 0) (< key (array-length slots)))
+        (array-ref slots key)
+        0)]
     [(OptLoadStructMasksSome map) (opt_i64_i64_map.get-value-or map key 0)]
-    [(OptLoadStructMasksNone) 0]))
+    [(OptLoadStructMasksNone _) 0]))
 
 (define (opt-lh-put! [opt : (&mut OptLoadStructMasks)] [key : i64] [val : i64]) : unit
   (let
     [map : opt_i64_i64_map.Map
-      (match (replace! (deref opt) (OptLoadStructMasksNone))
-        [(OptLoadStructMasksSome existing) existing]
-        [(OptLoadStructMasksNone) (opt_i64_i64_map.with-capacity 8)])]
+      (match (replace! (deref opt) (OptLoadStructMasksNone -1))
+        [(OptLoadStructMasksDense slots)
+          (when
+            (and (>= key 0) (< key (array-length slots)))
+            (set! (array-ref slots key) val))
+          (set! (deref opt) (OptLoadStructMasksDense slots))
+          (return unit)]
+        [(OptLoadStructMasksNone frame)
+          (when
+            (and (>= frame 0) (<= frame 512))
+            (let
+              [slots (__tl_make-array i64 frame)]
+              (when
+                (and (>= key 0) (< key frame))
+                (set! (array-ref slots key) val))
+              (set! (deref opt) (OptLoadStructMasksDense slots))
+              (return unit)))
+          (opt_i64_i64_map.with-capacity 8)]
+        [(OptLoadStructMasksSome existing) existing])]
     (opt_i64_i64_map.insert-ref! (&mut map) key val)
     (set! (deref opt) (OptLoadStructMasksSome map))))
 
@@ -138347,11 +138520,11 @@
         (opt-load-header-set-with-size frame)
         (opt-load-header-set-empty))]
     [defs : OptLoadHeaderDefs (opt-load-header-defs-for-frame frame)]
-    [alloc-direct : OptLoadStructMasks (OptLoadStructMasksNone)]
-    [alloc-masks : OptLoadStructMasks (OptLoadStructMasksNone)]
-    [alloc-free-masks : OptLoadStructMasks (OptLoadStructMasksNone)]
-    [masks : OptLoadStructMasks (OptLoadStructMasksNone)]
-    [free-masks : OptLoadStructMasks (OptLoadStructMasksNone)]
+    [alloc-direct : OptLoadStructMasks (OptLoadStructMasksNone frame)]
+    [alloc-masks : OptLoadStructMasks (OptLoadStructMasksNone frame)]
+    [alloc-free-masks : OptLoadStructMasks (OptLoadStructMasksNone frame)]
+    [masks : OptLoadStructMasks (OptLoadStructMasksNone frame)]
+    [free-masks : OptLoadStructMasks (OptLoadStructMasksNone frame)]
     [deferred : OptLoadHeaderDeferred (opt-load-header-deferred-empty)]
     [has-subword-buffer? : bool false]
     [pcount : i64 (ir.compiler-ir-param-seq-count params)]
@@ -138707,7 +138880,8 @@
           params
           blocks
           (& defs)
-          (& deferred))))
+          (& deferred)
+          frame)))
     work))
 
 (define (opt-load-header-set-from-function
@@ -139119,13 +139293,14 @@
 ;; fresh arrays already read as "nothing is live" and an explicit zeroing pass
 ;; only repeats what the allocation just did.
 (define (opt-load-kinds-dense-work-with-size [count : i64]) : OptLoadKindsDenseWork
-  (OptLoadKindsDenseWork
-    (__tl_make-array i64 count)
-    (__tl_make-array i64 count)
-    (__tl_make-array i64 count)
-    (__tl_make-array i64 count)
-    (__tl_make-array i64 count)
-    (__tl_make-array i64 count)))
+  (unsafe
+    (OptLoadKindsDenseWork
+      (__tl_make-array-uninit i64 count)
+      (__tl_make-array i64 count)
+      (__tl_make-array-uninit i64 count)
+      (__tl_make-array-uninit i64 count)
+      (__tl_make-array i64 count)
+      (__tl_make-array-uninit i64 count))))
 
 (define (opt-load-kinds-dense-state [generation : i64] [cap : i64]) : OptLoadPtrKinds
   (let
@@ -139946,9 +140121,9 @@
   (keys OptHashedRows)
   (values OptHashedRows)
   (reverse OptReverseRows)
-  (bases OptHashedRows)
+  (bases OptVarRows)
   (locations OptHashedRows)
-  (slow OptHashedRows))
+  (slow OptVarRows))
 
 (defenum OptMaybeLoadIndexes
   (NoIndex)
@@ -140390,7 +140565,7 @@
         [(ScaledField _ index _ _ _ _) index]
         [_ opt-no-reverse-var])
       (opt-reverse-value-var (& entry.value)))
-    (opt-hashed-row-link! (&mut index.bases) row base)
+    (opt-var-row-link! (&mut index.bases) row base)
     (if narrow?
       (match (& entry.key)
         [(Field _ off _ _)
@@ -140399,7 +140574,7 @@
             row
             (opt-copy-pack-hash base off))]
         [_ unit])
-      (opt-hashed-row-link! (&mut index.slow) row base))
+      (opt-var-row-link! (&mut index.slow) row base))
     narrow?))
 
 (define (opt-load-table-promote! [bases : i64] [table : (&mut OptLoadTable)]) : unit
@@ -140409,9 +140584,9 @@
         (opt-hashed-rows-new)
         (opt-hashed-rows-new)
         (opt-reverse-rows-new)
+        (opt-var-rows-new)
         (opt-hashed-rows-new)
-        (opt-hashed-rows-new)
-        (opt-hashed-rows-new))]
+        (opt-var-rows-new))]
     [row : i64 table.oldest]
     (while (>= row 0)
       (set!
@@ -140470,10 +140645,10 @@
   (opt-hashed-row-unlink! (&mut index.keys) row)
   (opt-hashed-row-unlink! (&mut index.values) row)
   (opt-reverse-row-unlink! (&mut index.reverse) row)
-  (opt-hashed-row-unlink! (&mut index.bases) row)
+  (opt-var-row-unlink! (&mut index.bases) row)
   (if narrow?
     (opt-hashed-row-unlink! (&mut index.locations) row)
-    (opt-hashed-row-unlink! (&mut index.slow) row)))
+    (opt-var-row-unlink! (&mut index.slow) row)))
 
 (define (opt-load-table-remove! [table : (&mut OptLoadTable)] [row : i64]) : unit
   (let
@@ -140524,38 +140699,42 @@
   (Locations)
   (Slow))
 
-(define (opt-load-index-lane
-  [index : (& index OptLoadIndexes)]
-  [lane : OptLoadIndexLane]) : (& index OptHashedRows)
-  (match lane
-    [(Keys) (& index.keys)]
-    [(Values) (& index.values)]
-    [(Bases) (& index.bases)]
-    [(Locations) (& index.locations)]
-    [(Slow) (& index.slow)]))
-
 (define (opt-load-table-indexed? [table : (& OptLoadTable)]) : bool
   (match (& table.index)
     [(NoIndex) false]
     [(Indexed _) true]))
 
 (define (opt-load-index-head
-  [table : (& OptLoadTable)]
+  [t : (& OptLoadTable)]
   [lane : OptLoadIndexLane]
   [key : i64]) : i64
-  (match (& table.index)
+  (match (& t.index)
     [(NoIndex) -1]
     [(Indexed state)
-      (opt-hashed-row-head (opt-load-index-lane (& (deref state)) lane) key)]))
+      (match lane
+        [(Keys) (opt-hashed-row-head (& (deref state).keys) key)]
+        [(Values) (opt-hashed-row-head (& (deref state).values) key)]
+        [(Bases) (opt-var-row-head (& (deref state).bases) key)]
+        [(Locations) (opt-hashed-row-head (& (deref state).locations) key)]
+        [(Slow) (opt-var-row-head (& (deref state).slow) key)])]))
 
 (define (opt-load-index-next
-  [table : (& OptLoadTable)]
+  [t : (& OptLoadTable)]
   [lane : OptLoadIndexLane]
   [row : i64]) : i64
-  (match (& table.index)
+  (match (& t.index)
     [(NoIndex) -1]
     [(Indexed state)
-      (opt-hashed-row-next (opt-load-index-lane (& (deref state)) lane) row)]))
+      (cast
+        (array-ref
+          (match lane
+            [(Keys) (& (deref state).keys.links.slots)]
+            [(Values) (& (deref state).values.links.slots)]
+            [(Bases) (& (deref state).bases.links.slots)]
+            [(Locations) (& (deref state).locations.links.slots)]
+            [(Slow) (& (deref state).slow.links.slots)])
+          row).next
+        : i64)]))
 
 (define (opt-load-table-find-index
   [type-segment-bases : i64]
@@ -140932,7 +141111,7 @@
 (defenum OptLoadCellWrites
   (:lifetimes index)
   (Single i64)
-  (Row (& index opt_i64_i64_map.Map) i64))
+  (Row (& index OptSymMap) i64))
 
 (define (opt-load-entry-survives-cell-writes?
   [writes : (OptLoadCellWrites index)]
@@ -141102,22 +141281,13 @@
           row)
         (set! row next)))))
 
-(define (opt-load-next-base [table : (& OptLoadTable)] [from : i64]) : i64
+(define (opt-load-base-slot [table : (& OptLoadTable)] [idx : i64]) : i64
   (match (& table.index)
-    [(NoIndex) -1]
+    [(NoIndex) 0]
     [(Indexed state)
-      (let
-        [at : i64
-          (opt_i64_i64_map.next-occupied (& (deref state).bases.heads) from)]
-        (if (< at (opt_i64_i64_map.iter-end (& (deref state).bases.heads)))
-          at
-          -1))]))
-
-(define (opt-load-base-at [table : (& OptLoadTable)] [at : i64]) : opt_i64_i64_map.Entry
-  (match (& table.index)
-    [(NoIndex) (EntryNone)]
-    [(Indexed state)
-      (opt_i64_i64_map.entry-at (& (deref state).bases.heads) at)]))
+      (if (< idx 0)
+        (deref state).bases.active.len
+        (array-ref (deref state).bases.active.slots idx))]))
 
 (define (opt-load-table-filter-store!
   [type-segment-bases : i64]
@@ -141132,10 +141302,13 @@
     [_ unit])
   (if (opt-load-table-indexed? (& (deref table)))
     (let
-      [at : i64 (opt-load-next-base (& (deref table)) 0)]
-      (while (>= at 0)
-        (match (opt-load-base-at (& (deref table)) at)
-          [(EntrySome base head)
+      [idx : i64 (- (opt-load-base-slot (& (deref table)) -1) 1)]
+      (while (>= idx 0)
+        (let
+          [base : i64 (opt-load-base-slot (& (deref table)) idx)]
+          [head : i64 (opt-load-index-head (& (deref table)) (Bases) base)]
+          (when
+            (>= head 0)
             (opt-load-table-filter-store-base!
               type-segment-bases
               hs
@@ -141144,9 +141317,8 @@
               store-root
               class
               base
-              head)]
-          [(EntryNone) unit])
-        (set! at (opt-load-next-base (& (deref table)) (+ at 1)))))
+              head)))
+        (-= idx 1)))
     (let
       [row : i64 table.newest]
       (while (>= row 0)
@@ -141625,7 +141797,7 @@
             (& (OptLoadStoreUnknown)))]))))
 
 (define (opt-load-global-bases-filter-cell-writes!
-  [index : (& index opt_i64_i64_map.Map)]
+  [index : (& index OptSymMap)]
   [row : i64]
   [bases : (&mut OptLoadGlobalBases)]) : unit
   (when (and (= bases.len 0) (< bases.cell 0)) (return unit))

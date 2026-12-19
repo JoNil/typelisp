@@ -9368,14 +9368,14 @@
   (tc-inline-variant-layout-list-size-exact-id-at variants name-id))
 
 (define (tc-inline-variant-layout-list-size-exact-id-at
-  [variants : (& tc_core.TcInlineVariantLayoutList)]
+  [variants : (& variants tc_core.TcInlineVariantLayoutList)]
   [name-id : i64]) : i64
   (for [index
     (iterator.range 0 (tc_core.tc-inline-variant-layout-list-count variants))]
     (let
-      [variant : tc_core.TcInlineVariantLayout
+      [variant : (& variants tc_core.TcInlineVariantLayout)
         (tc_core.tc-inline-variant-layout-list-ref variants index)]
-      [size : i64 (tc-inline-variant-layout-size (& variant))]
+      [size : i64 (tc-inline-variant-layout-size variant)]
       (when
         (= (tc_core.tc-inline-variant-layout-name-id variant) name-id)
         (return size))))
@@ -9387,14 +9387,14 @@
   (tc-inline-variant-layout-list-size-fallback-id-at variants name-id))
 
 (define (tc-inline-variant-layout-list-size-fallback-id-at
-  [variants : (& tc_core.TcInlineVariantLayoutList)]
+  [variants : (& variants tc_core.TcInlineVariantLayoutList)]
   [name-id : i64]) : i64
   (for [index
     (iterator.range 0 (tc_core.tc-inline-variant-layout-list-count variants))]
     (let
-      [variant : tc_core.TcInlineVariantLayout
+      [variant : (& variants tc_core.TcInlineVariantLayout)
         (tc_core.tc-inline-variant-layout-list-ref variants index)]
-      [size : i64 (tc-inline-variant-layout-size (& variant))]
+      [size : i64 (tc-inline-variant-layout-size variant)]
       (when
         (tc_core.tc-inline-variant-layout-name-matches-id?
           (tc_core.tc-inline-variant-layout-name-id variant)
