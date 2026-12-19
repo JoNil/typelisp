@@ -5222,12 +5222,14 @@
                     cbi.compiler-builtin-id-fix-n
                     (& (ast.ast-lifetime-list-new))))
                 (Struct name-id))]
-            ;; Fill the four-entry index before testing the fallback: parsing
-            ;; plain field names may have needed only the shared I64 node.
+            ;; Fill the six-entry 3/4-load index before testing the fallback:
+            ;; parsing plain field names may have needed only the shared I64 node.
             [_ : i64 (ast.ast-node-pool-context-type-push pools (Var 0))]
             [_ : i64 (ast.ast-node-pool-context-type-push pools (Var 1))]
             [_ : i64 (ast.ast-node-pool-context-type-push pools (Var 2))]
             [_ : i64 (ast.ast-node-pool-context-type-push pools (Var 3))]
+            [_ : i64 (ast.ast-node-pool-context-type-push pools (Var 4))]
+            [_ : i64 (ast.ast-node-pool-context-type-push pools (Var 5))]
             [first : i64 (ast.ast-node-pool-context-type-push pools (I64))]
             [second : i64 (ast.ast-node-pool-context-type-push pools (I64))]
             [before-finite : i64 (ast.ast-node-pool-context-type-len pools)]
@@ -5253,7 +5255,7 @@
             (and
               (!= first second)
               (= (ast_tests.ast-type-node-pool-test-dedup-capacity (& final)) 8)
-              (= (ast_tests.ast-type-node-pool-test-dedup-count (& final)) 4)
+              (= (ast_tests.ast-type-node-pool-test-dedup-count (& final)) 6)
               (match finite
                 [(Ok) true]
                 [(Err _) false])
