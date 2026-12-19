@@ -3438,10 +3438,10 @@
               "target/exp/c293/stack_txt.bin")
             "stack-passed group MIR binary exit code must match legacy"))))))
 
-;; -Os never routes framed or calling functions (groups included) through MIR,
-;; so typed MIR cannot widen size-optimized code (#11479 is the leaf case).
+;; -Os routes framed and calling functions (groups included) through MIR,
+;; while -O0 stays off the framed MIR path.
 (test
-  mir-os-routes-no-framed-functions
+  mir-os-routes-framed-functions
   (let
     [src
       "(defstruct Pair (x i64) (y i64))
@@ -3455,15 +3455,24 @@
 (define (main) : i64
   (bit-and (outer 7) 255))
 "]
-    [cnt : i64 -1]
-    [_obj : String
+    [cnt-os : i64 -1]
+    [cnt-o0 : i64 -1]
+    [_obj-os : String
       (mir-group-emit-object
         (& src)
         (be_state.CompilerBackendTarget.Linux)
         3
         true
-        (&mut cnt))]
-    (test.assert-i64-eq cnt 0 "-Os must not emit framed MIR functions")))
+        (&mut cnt-os))]
+    [_obj-o0 : String
+      (mir-group-emit-object
+        (& src)
+        (be_state.CompilerBackendTarget.Linux)
+        0
+        true
+        (&mut cnt-o0))]
+    (test.assert-true (>= cnt-os 2) "-Os emits framed MIR functions")
+    (test.assert-i64-eq cnt-o0 0 "-O0 stays off framed MIR")))
 
 (defstruct MirBackEdges
   (found bool)
@@ -9867,9 +9876,8 @@ entry:
       2
       "a string used whole keeps both words")))
 
-;; At -O2 a warm function that calls uses MIR as at -O1, with or without a loop,
-;; which may be a block that branches to itself. -Os keeps the warm switch on
-;; the legacy path.
+;; At -O2 and -Os a warm function that calls uses MIR as at -O1, with or
+;; without a loop, which may be a block that branches to itself.
 (test
   mir-warm-functions-use-framed-mir
   (cbi.compiler-builtin-initialize-for-parse!)
@@ -9970,10 +9978,9 @@ out:
         (test.assert-true
           (>= (unit-fn-frame (& sw) "warm_pick") 0)
           "a warm switch uses MIR")
-        (test.assert-i64-eq
-          (unit-fn-frame (& sw-os) "warm_pick")
-          -1
-          "-Os keeps a warm switch on the legacy path")
+        (test.assert-true
+          (>= (unit-fn-frame (& sw-os) "warm_pick") 0)
+          "-Os routes a warm switch through framed MIR")
         (test.assert-true
           (>= (unit-fn-frame (& sw) "cold_pick") 0)
           "a cold switch uses MIR")

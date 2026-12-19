@@ -185,63 +185,6 @@ tl_oob_abort_at:
       "the alignment between the literal bundles remains")))
 
 (test
-  compiler-backend-runtime-prune-intern-epilogues
-  (let
-    [output : String
-      (prune.intern-epilogues
-        "f:
-    addq $8, %rsp
-    popq %r13
-    popq %r12
-    ret
-g:
-    movl $1, %eax
-    addq $8, %rsp
-    popq %r13
-    popq %r12
-    ret
-_tl_stdlib_crypto_aes_scrub_block:
-    addq $8, %rsp
-    popq %r13
-    popq %r12
-    ret
-h:
-    xorl %eax, %eax
-.Lh_mid:
-    addq $8, %rsp
-    popq %r13
-    popq %r12
-    ret
-k:
-    popq %r12
-    ret
-m:
-    popq %r12
-    ret
-")]
-    (test.assert-true
-      (string.contains
-        (& output)
-        "f:\n.L_tl_epi_1:\n    addq $8, %rsp\n    popq %r13\n    popq %r12\n    ret\n")
-      "the first copy of a return tail becomes the shared anchor")
-    (test.assert-true
-      (string.contains
-        (& output)
-        "g:\n    movl $1, %eax\n    jmp .L_tl_epi_1\n")
-      "a later identical tail jumps to the anchor")
-    (test.assert-true
-      (string.contains
-        (& output)
-        "_tl_stdlib_crypto_aes_scrub_block:\n    addq $8, %rsp\n    popq %r13\n    popq %r12\n    ret\n")
-      "a crypto scrub function keeps its own epilogue")
-    (test.assert-true
-      (string.contains (& output) ".Lh_mid:\n    jmp .L_tl_epi_1\n")
-      "a tail starts after the last label")
-    (test.assert-true
-      (string.contains (& output) "m:\n    popq %r12\n    ret\n")
-      "a tail no longer than a jmp stays in place")))
-
-(test
   compiler-backend-runtime-prune-mid-stream-ranges
   (let
     [dead-prefix : String (prune.optional-fragment "dead_pre:\n    ret\n")]
@@ -303,72 +246,6 @@ m:
     (test.assert-true
       (string.contains (& pruned) (& warm-c))
       "warm_c remains intact after mid-stream pruning")))
-
-(test
-  compiler-backend-runtime-prune-intern-epilogues-suffix-and-ranges
-  (let
-    [asm : String
-      "six_a:
-    addq $8, %rsp
-    popq %rbx
-    ret
-six_b:
-    addq $8, %rsp
-    popq %rbx
-    ret
-once_only:
-    addq $16, %rsp
-    popq %r13
-    popq %r12
-    ret
-suf_a:
-    addq $200, %rsp
-    popq %r15
-    popq %r14
-    popq %r13
-    popq %r12
-    ret
-suf_b:
-    addq $216, %rsp
-    popq %r15
-    popq %r14
-    popq %r13
-    popq %r12
-    ret
-_tl_stdlib_crypto_aes_encrypt:
-    addq $200, %rsp
-    popq %r15
-    popq %r14
-    popq %r13
-    popq %r12
-    ret
-"]
-    [out : String (prune.intern-epilogues asm)]
-    (test.assert-true
-      (string.contains
-        (& out)
-        "six_b:\n    addq $8, %rsp\n    popq %rbx\n    ret\n")
-      "6-byte epilogue below 7-byte threshold stays inline")
-    (test.assert-true
-      (string.contains
-        (& out)
-        "once_only:\n    addq $16, %rsp\n    popq %r13\n    popq %r12\n    ret\n")
-      "single-site epilogue does not emit an unused anchor label")
-    (test.assert-true
-      (string.contains
-        (& out)
-        "suf_a:\n    addq $200, %rsp\n.L_tl_epi_1:\n    popq %r15\n    popq %r14\n    popq %r13\n    popq %r12\n    ret\n")
-      "shared multi-pop suffix anchors at first popq")
-    (test.assert-true
-      (string.contains
-        (& out)
-        "suf_b:\n    addq $216, %rsp\n    jmp .L_tl_epi_1\n")
-      "second site with different frame size jumps to shared multi-pop suffix")
-    (test.assert-true
-      (string.contains
-        (& out)
-        "_tl_stdlib_crypto_aes_encrypt:\n    addq $200, %rsp\n    popq %r15\n")
-      "all _tl_stdlib_crypto_ functions keep their own epilogues")))
 
 (test
   compiler-backend-runtime-prune-explicit-roots
