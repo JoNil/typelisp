@@ -256,24 +256,19 @@
 (defmacro (intern-session-ptr-valid? [session-ptr : Expr]) : bool
   `(unsafe
     (let
-      [table-ptr : (Ptr ci.InternStructuralTable)
-        (ptr-cast
-          (__tl_array-data (deref ,session-ptr).structural-table-cell)
-          : (Ptr ci.InternStructuralTable))]
+      [session : ci.InternSourceNameSession (ptr-read ,session-ptr)]
       (and
         (=
-          (ptr-read
-            (ptr-cast
-              (__tl_array-data (deref ,session-ptr).table-id-cell)
-              : (Ptr i64)))
-          (deref ,session-ptr).table-id)
+          (array-ref (array-ref session.core 0).table-id-cell 0)
+          session.table-id)
         (=
-          (ptr-read
-            (ptr-cast
-              (__tl_array-data (deref ,session-ptr).reset-generation-cell)
-              : (Ptr i64)))
-          (deref ,session-ptr).reset-generation)
-        (= (deref table-ptr).owner (deref ,session-ptr).structural-owner)))))
+          (ci.intern-source-name-session-current-reset-generation (& session))
+          session.reset-generation)
+        (=
+          (__tl-project-field
+            (array-ref (array-ref session.core 0).structural-table-cell 0)
+            owner)
+          session.structural-owner)))))
 
 (define (intern-structural-session-valid?
   [handle : InternStructuralSessionHandle]) : bool
@@ -301,7 +296,7 @@
     (let
       [session : ci.InternSourceNameSession
         (intern-structural-session-handle-session handle)]
-      (array-ref session.reset-generation-cell 0))
+      (ci.intern-source-name-session-current-reset-generation (& session)))
     -1))
 
 ;; Match a durable stamp against the live generation without copying the
@@ -312,14 +307,15 @@
   [generation : i64]) : bool
   (and
     (> handle.address 0)
-    (unsafe
-      (let
-        [session : (Ptr ci.InternSourceNameSession)
-          (int->ptr handle.address : (Ptr ci.InternSourceNameSession))]
-        (and
-          (= (deref session).structural-owner owner)
-          (= (deref session).reset-generation generation)
-          (= (array-ref (deref session).reset-generation-cell 0) generation))))))
+    (let
+      [session : ci.InternSourceNameSession
+        (intern-structural-session-handle-session handle)]
+      (and
+        (= session.structural-owner owner)
+        (= session.reset-generation generation)
+        (=
+          (ci.intern-source-name-session-current-reset-generation (& session))
+          generation)))))
 
 (define (intern-structural-session-key
   [handle : InternStructuralSessionHandle]
@@ -331,25 +327,28 @@
     (abort.compiler-abort
       "tl: compiler_intern_state.intern-structural-session-key: invalid structural session handle or kind\n")
     (let
-      [session-ptr : (Ptr ci.InternSourceNameSession)
-        (unsafe
-          (int->ptr
-            (cast handle.address : u64)
-            : (Ptr ci.InternSourceNameSession)))]
-      [table-id : i64
-        (unsafe
-          (deref session-ptr).table-id)]
+      [session : ci.InternSourceNameSession
+        (intern-structural-session-handle-session handle)]
+      [table-id : i64 session.table-id]
       (unless
-        (intern-session-ptr-valid? session-ptr)
+        (and
+          (=
+            (array-ref (array-ref session.core 0).table-id-cell 0)
+            session.table-id)
+          (=
+            (ci.intern-source-name-session-current-reset-generation (& session))
+            session.reset-generation)
+          (=
+            (__tl-project-field
+              (array-ref (array-ref session.core 0).structural-table-cell 0)
+              owner)
+            session.structural-owner))
         (abort.compiler-abort
           "tl: compiler_intern_state.intern-structural-session-key: stale structural session table or generation\n"))
       (let
-        [structural-table-cell : (__tl_dyn-array ci.InternStructuralTable)
-          (unsafe
-            (__tl-project-field (ptr-read session-ptr) structural-table-cell))]
         [raw : i64
           (ci.intern-structural-table-intern
-            (&mut structural-table-cell)
+            (&mut (array-ref session.core 0).structural-table-cell)
             kind
             left-id
             middle-id
@@ -359,7 +358,8 @@
         ;; coherent without touching an unrelated installed table.
         (when
           (= (ci.intern-active-table-id) table-id)
-          (ci.intern-active-structural-sync! structural-table-cell))
+          (ci.intern-active-structural-sync!
+            (& (array-ref session.core 0).structural-table-cell)))
         (InternStructuralKey raw)))))
 
 (define (intern-structural-session-composite-pair-key
@@ -424,23 +424,12 @@
     (abort.compiler-abort
       "tl: compiler_intern_state.intern-structural-session-find-composite-triple-raw: invalid or stale structural session\n"))
   (let
-    [session-ptr : (Ptr ci.InternSourceNameSession)
-      (unsafe
-        (int->ptr
-          (cast handle.address : u64)
-          : (Ptr ci.InternSourceNameSession)))]
+    [session : ci.InternSourceNameSession
+      (intern-structural-session-handle-session handle)]
     (if (and
-      (ci.intern-active-structural-session?
-        (unsafe
-          (deref session-ptr).structural-owner))
-      (=
-        (unsafe
-          (deref session-ptr).table-id)
-        (ci.intern-active-table-id))
-      (=
-        (unsafe
-          (deref session-ptr).reset-generation)
-        (ci.intern-generation)))
+      (ci.intern-active-structural-session? session.structural-owner)
+      (= session.table-id (ci.intern-active-table-id))
+      (= session.reset-generation (ci.intern-generation)))
       (let
         [fast-raw : i64
           (ci.intern-active-triple-fast-cache-find-raw
@@ -449,15 +438,24 @@
             right-id)]
         (when (> fast-raw 0) (return fast-raw)))
       (unless
-        (intern-session-ptr-valid? session-ptr)
+        (and
+          (=
+            (array-ref (array-ref session.core 0).table-id-cell 0)
+            session.table-id)
+          (=
+            (ci.intern-source-name-session-current-reset-generation (& session))
+            session.reset-generation)
+          (=
+            (__tl-project-field
+              (array-ref (array-ref session.core 0).structural-table-cell 0)
+              owner)
+            session.structural-owner))
         (abort.compiler-abort
           "tl: compiler_intern_state.intern-structural-session-find-composite-triple-raw: invalid or stale structural session\n")))
     (let
       [probe : ci.InternStructuralProbe
         (ci.intern-structural-table-probe
-          (&
-            (unsafe
-              (deref session-ptr).structural-table-cell))
+          (& (array-ref session.core 0).structural-table-cell)
           (ci.intern-structural-kind-triple)
           left-id
           middle-id
@@ -480,8 +478,8 @@
       (let
         [session : ci.InternSourceNameSession
           (intern-structural-session-handle-session handle)]
-        [table : (& session ci.InternStructuralTable)
-          (& (array-ref session.structural-table-cell 0))]
+        [table
+          (& (array-ref (array-ref session.core 0).structural-table-cell 0))]
         [raw : i64 (intern-structural-key-raw key)]
         [prefix : i64
           (+
@@ -528,13 +526,11 @@
                 (ci.intern-composite-middle-id-unchecked raw)
                 (ci.intern-composite-right-id-unchecked raw)))))
         (let
-          [table-cell : (__tl_dyn-array ci.InternStructuralTable)
-            (unsafe
-              (__tl-project-field (ptr-read session-ptr) structural-table-cell))]
           [table-ptr : (Ptr ci.InternStructuralTable)
             (unsafe
               (ptr-cast
-                (__tl_array-data table-cell)
+                (__tl_array-data
+                  (array-ref (deref session-ptr).core 0).structural-table-cell)
                 : (Ptr ci.InternStructuralTable)))]
           [table-owner : i64
             (unsafe
@@ -589,17 +585,13 @@
   [handle : InternStructuralSessionHandle]
   [raw : i64]) : String
   (let
-    [session-ptr : (Ptr ci.InternSourceNameSession)
-      (unsafe
-        (int->ptr
-          (cast handle.address : u64)
-          : (Ptr ci.InternSourceNameSession)))]
-    [table-cell : (__tl_dyn-array ci.InternStructuralTable)
-      (unsafe
-        (__tl-project-field (ptr-read session-ptr) structural-table-cell))]
+    [session : ci.InternSourceNameSession
+      (intern-structural-session-handle-session handle)]
     [table-ptr : (Ptr ci.InternStructuralTable)
       (unsafe
-        (ptr-cast (__tl_array-data table-cell) : (Ptr ci.InternStructuralTable)))]
+        (ptr-cast
+          (__tl_array-data (array-ref session.core 0).structural-table-cell)
+          : (Ptr ci.InternStructuralTable)))]
     [rendered-names : (__tl_dyn-array String)
       (unsafe
         (__tl-project-field (ptr-read table-ptr) rendered-names))]
@@ -620,18 +612,12 @@
     (if (> (ci.intern-private-string-length cached) 0)
       cached
       (let
-        [session-ptr : (Ptr ci.InternSourceNameSession)
-          (unsafe
-            (int->ptr
-              (cast handle.address : u64)
-              : (Ptr ci.InternSourceNameSession)))]
-        [table-cell : (__tl_dyn-array ci.InternStructuralTable)
-          (unsafe
-            (__tl-project-field (ptr-read session-ptr) structural-table-cell))]
+        [session : ci.InternSourceNameSession
+          (intern-structural-session-handle-session handle)]
         [table-ptr : (Ptr ci.InternStructuralTable)
           (unsafe
             (ptr-cast
-              (__tl_array-data table-cell)
+              (__tl_array-data (array-ref session.core 0).structural-table-cell)
               : (Ptr ci.InternStructuralTable)))]
         [persistent-arena : i64
           (unsafe
@@ -672,21 +658,17 @@
             (int->ptr
               (cast kind-session-address : u64)
               : (Ptr ci.InternSourceNameSession)))]
-        [structural-owner : i64
+        [session : ci.InternSourceNameSession
           (unsafe
-            (__tl-project-field (ptr-read session-ptr) structural-owner))]
-        (if (ci.intern-active-structural-session? structural-owner)
+            (ptr-read session-ptr))]
+        (if (ci.intern-active-structural-session? session.structural-owner)
           (ci.intern-active-structural-record-kind-or kind-raw kind-fallback)
           (let
-            [table-cell : (__tl_dyn-array ci.InternStructuralTable)
-              (unsafe
-                (__tl-project-field
-                  (ptr-read session-ptr)
-                  structural-table-cell))]
             [table-ptr : (Ptr ci.InternStructuralTable)
               (unsafe
                 (ptr-cast
-                  (__tl_array-data table-cell)
+                  (__tl_array-data
+                    (array-ref session.core 0).structural-table-cell)
                   : (Ptr ci.InternStructuralTable)))]
             [table-owner : i64
               (unsafe
@@ -699,9 +681,11 @@
                 kind-raw
                 (+
                   (ci.intern-structural-key-base)
-                  (* structural-owner (ci.intern-structural-key-owner-stride))))]
+                  (*
+                    session.structural-owner
+                    (ci.intern-structural-key-owner-stride))))]
             (if (or
-              (not (= table-owner structural-owner))
+              (not (= table-owner session.structural-owner))
               (<= encoded-index 0)
               (> encoded-index table-len))
               kind-fallback
@@ -731,8 +715,7 @@
     (let
       [session : ci.InternSourceNameSession
         (intern-structural-session-handle-session handle)]
-      [table : (& session ci.InternStructuralTable)
-        (& (array-ref session.structural-table-cell 0))]
+      [table (& (array-ref (array-ref session.core 0).structural-table-cell 0))]
       [count : i64 0]
       (for [index (iterator.range 0 table.len)]
         (if (= (cast (array-ref table.entries index).kind : i64) kind)
@@ -1498,8 +1481,8 @@
       (let
         [session : ci.InternSourceNameSession
           (intern-structural-session-handle-session handle)]
-        [table : (& session ci.InternStructuralTable)
-          (& (array-ref session.structural-table-cell 0))]
+        [table
+          (& (array-ref (array-ref session.core 0).structural-table-cell 0))]
         [index : i64 (intern-structural-session-key-index key)]
         [entry : (& session ci.InternStructuralEntry)
           (& (array-ref table.entries index))]

@@ -8766,7 +8766,7 @@
     [decls : ast.AstDeclList (ast.ast-decl-list-new)]
     [import : ast.AstDecl
       (Import
-        (ast.AstDeclMeta (box (Runtime 0)))
+        (ast.AstDeclMeta.Runtime 0)
         (Spec
           (Module)
           "index-test"
@@ -9368,14 +9368,14 @@
   (tc-inline-variant-layout-list-size-exact-id-at variants name-id))
 
 (define (tc-inline-variant-layout-list-size-exact-id-at
-  [variants : (& tc_core.TcInlineVariantLayoutList)]
+  [variants : (& variants tc_core.TcInlineVariantLayoutList)]
   [name-id : i64]) : i64
   (for [index
     (iterator.range 0 (tc_core.tc-inline-variant-layout-list-count variants))]
     (let
-      [variant : tc_core.TcInlineVariantLayout
+      [variant : (& variants tc_core.TcInlineVariantLayout)
         (tc_core.tc-inline-variant-layout-list-ref variants index)]
-      [size : i64 (tc-inline-variant-layout-size (& variant))]
+      [size : i64 (tc-inline-variant-layout-size variant)]
       (when
         (= (tc_core.tc-inline-variant-layout-name-id variant) name-id)
         (return size))))
@@ -9387,14 +9387,14 @@
   (tc-inline-variant-layout-list-size-fallback-id-at variants name-id))
 
 (define (tc-inline-variant-layout-list-size-fallback-id-at
-  [variants : (& tc_core.TcInlineVariantLayoutList)]
+  [variants : (& variants tc_core.TcInlineVariantLayoutList)]
   [name-id : i64]) : i64
   (for [index
     (iterator.range 0 (tc_core.tc-inline-variant-layout-list-count variants))]
     (let
-      [variant : tc_core.TcInlineVariantLayout
+      [variant : (& variants tc_core.TcInlineVariantLayout)
         (tc_core.tc-inline-variant-layout-list-ref variants index)]
-      [size : i64 (tc-inline-variant-layout-size (& variant))]
+      [size : i64 (tc-inline-variant-layout-size variant)]
       (when
         (tc_core.tc-inline-variant-layout-name-matches-id?
           (tc_core.tc-inline-variant-layout-name-id variant)
@@ -10688,7 +10688,7 @@
             (csym.compiler-symbols-empty-with-decls 1)
             (&
               (DefMacro
-                (ast.AstDeclMeta (box (Runtime 0)))
+                (ast.AstDeclMeta.Runtime 0)
                 item
                 (ast.ast-macro-param-list-new)
                 (I64)
@@ -10755,7 +10755,7 @@
         (set!
           (array-ref source.slots (+ source.offset 4))
           (Import
-            (ast.AstDeclMeta (box (Runtime 0)))
+            (ast.AstDeclMeta.Runtime 0)
             (Spec
               (ModuleItem item)
               "selected"
@@ -11919,7 +11919,7 @@
     [span : ast.AstSourceSpan (ast.ast-source-span 1 1 1 2)]
     [placeholder : ast.AstDecl
       (Import
-        (ast.AstDeclMeta (box (ast.AstDeclMetaValue.Runtime 0)))
+        (ast.AstDeclMeta.Runtime 0)
         (Spec
           (Macro (box (ast.AstMacroImport 0 (No))))
           ""
@@ -20884,12 +20884,12 @@
 (cfg
   test
   (define (tc-prefix-test-rt-meta) : ast.AstDeclMeta
-    (ast.AstDeclMeta (box (ast.AstDeclMetaValue.Runtime 0)))))
+    (ast.AstDeclMeta.Runtime 0)))
 
 (cfg
   test
   (define (tc-prefix-test-ct-meta) : ast.AstDeclMeta
-    (ast.AstDeclMeta
+    (ast.AstDeclMeta.Rich
       (box (ast.AstDeclMetaValue.Comptime (ast.AstGeneratedDeclMeta.No) 0)))))
 
 (cfg

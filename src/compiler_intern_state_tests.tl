@@ -349,7 +349,7 @@
     (let
       [session : ci.InternSourceNameSession
         (cis.intern-structural-session-handle-session handle)]
-      [table (& (array-ref session.structural-table-cell 0))]
+      [table (& (array-ref (array-ref session.core 0).structural-table-cell 0))]
       (array-ref table.entries (cis.intern-structural-session-key-index key)).middle)
     (ci.tl_oob_abort)))
 
@@ -360,7 +360,7 @@
     (let
       [session : ci.InternSourceNameSession
         (cis.intern-structural-session-handle-session handle)]
-      [table (& (array-ref session.structural-table-cell 0))]
+      [table (& (array-ref (array-ref session.core 0).structural-table-cell 0))]
       table.len)))
 
 (define (intern-structural-session-record-capacity
@@ -370,7 +370,7 @@
     (let
       [session : ci.InternSourceNameSession
         (cis.intern-structural-session-handle-session handle)]
-      [table (& (array-ref session.structural-table-cell 0))]
+      [table (& (array-ref (array-ref session.core 0).structural-table-cell 0))]
       (array-length table.entries))))
 
 (define (intern-structural-session-record-reserved-bytes
@@ -404,7 +404,7 @@
   (let
     [core : (& state ci.CompilerInternCore) (& (array-ref state.core 0))]
     [table : (& state ci.InternStructuralTable)
-      (& (array-ref state.structural-table-cell 0))]
+      (& (array-ref (array-ref state.core 0).structural-table-cell 0))]
     [image : (__tl_dyn-array i64)
       (__tl_make-array
         i64
@@ -500,7 +500,7 @@
     [persistent : i64
       (__tl-project-field (array-ref state.core 0) persistent-arena)]
     [table : (& state ci.InternStructuralTable)
-      (& (array-ref state.structural-table-cell 0))]
+      (& (array-ref (array-ref state.core 0).structural-table-cell 0))]
     [current-bump : i64
       (allocation_profile.compiler-allocation-profile-arena-bump-bytes current)]
     [persistent-bump : i64
@@ -572,7 +572,7 @@
           middle
           right))]
     [table : (& state ci.InternStructuralTable)
-      (& (array-ref state.structural-table-cell 0))]
+      (& (array-ref (array-ref state.core 0).structural-table-cell 0))]
     [bucket : i64
       (ci.intern-structural-table-first-slot
         table
@@ -681,15 +681,15 @@
           middle
           right))]
     [inactive-table-len : i64
-      (array-ref inactive-state.structural-table-cell 0).len]
+      (array-ref (array-ref inactive-state.core 0).structural-table-cell 0).len]
     [active-table-lazy-len : i64
-      (array-ref active-state.structural-table-cell 0).len]
+      (array-ref (array-ref active-state.core 0).structural-table-cell 0).len]
     [active-pair-lazy-len : i64
       (array-length
-        (array-ref active-state.structural-table-cell 0).pair-fast-cache)]
+        (array-ref (array-ref active-state.core 0).structural-table-cell 0).pair-fast-cache)]
     [active-triple-lazy-len : i64
       (array-length
-        (array-ref active-state.structural-table-cell 0).triple-fast-cache)]
+        (array-ref (array-ref active-state.core 0).structural-table-cell 0).triple-fast-cache)]
     [active-pair-lazy-addr : u64
       (__tl-project-field
         (array-ref ci.intern-active-core 0)
@@ -729,13 +729,13 @@
         [(Some record) record.middle-id]
         [(No) -1])]
     [active-key-table-len : i64
-      (array-ref active-state.structural-table-cell 0).len]
+      (array-ref (array-ref active-state.core 0).structural-table-cell 0).len]
     [active-key-pair-len : i64
       (array-length
-        (array-ref active-state.structural-table-cell 0).pair-fast-cache)]
+        (array-ref (array-ref active-state.core 0).structural-table-cell 0).pair-fast-cache)]
     [active-key-triple-len : i64
       (array-length
-        (array-ref active-state.structural-table-cell 0).triple-fast-cache)]
+        (array-ref (array-ref active-state.core 0).structural-table-cell 0).triple-fast-cache)]
     [active-key-pair-addr : u64
       (__tl-project-field
         (array-ref ci.intern-active-core 0)
@@ -751,10 +751,11 @@
           active-session
           left
           right))]
-    [active-pair-len : i64 (array-ref active-state.structural-table-cell 0).len]
+    [active-pair-len : i64
+      (array-ref (array-ref active-state.core 0).structural-table-cell 0).len]
     [active-pair-cache-len : i64
       (array-length
-        (array-ref active-state.structural-table-cell 0).pair-fast-cache)]
+        (array-ref (array-ref active-state.core 0).structural-table-cell 0).pair-fast-cache)]
     [active-pair-addr : u64
       (__tl-project-field
         (array-ref ci.intern-active-core 0)
@@ -768,7 +769,7 @@
           left
           right))]
     [active-pair-hit-len : i64
-      (array-ref active-state.structural-table-cell 0).len]
+      (array-ref (array-ref active-state.core 0).structural-table-cell 0).len]
     [active-pair-composite : i64 (ci.intern-composite-pair-id left right)]
     [_clear-pair : unit
       (ci.intern-active-i64-set! active-pair-addr (+ pair-base 2) 0)]
@@ -781,7 +782,7 @@
     [active-pair-cache-after-clear : i64
       (ci.intern-active-i64-ref active-pair-addr (+ pair-base 2))]
     [active-pair-len-after-clear : i64
-      (array-ref active-state.structural-table-cell 0).len]
+      (array-ref (array-ref active-state.core 0).structural-table-cell 0).len]
     [active-triple : i64
       (cis.intern-structural-key-raw
         (cis.intern-structural-session-composite-triple-key
@@ -790,10 +791,10 @@
           middle
           right))]
     [active-triple-len : i64
-      (array-ref active-state.structural-table-cell 0).len]
+      (array-ref (array-ref active-state.core 0).structural-table-cell 0).len]
     [active-triple-cache-len : i64
       (array-length
-        (array-ref active-state.structural-table-cell 0).triple-fast-cache)]
+        (array-ref (array-ref active-state.core 0).structural-table-cell 0).triple-fast-cache)]
     [active-triple-addr : u64
       (__tl-project-field
         (array-ref ci.intern-active-core 0)
@@ -808,7 +809,7 @@
           middle
           right))]
     [active-triple-hit-len : i64
-      (array-ref active-state.structural-table-cell 0).len]
+      (array-ref (array-ref active-state.core 0).structural-table-cell 0).len]
     [active-triple-composite : i64
       (ci.intern-composite-triple-id left middle right)]
     [_clear-triple : unit
@@ -823,9 +824,9 @@
     [active-triple-cache-after-clear : i64
       (ci.intern-active-i64-ref active-triple-addr (+ triple-base 3))]
     [active-triple-len-after-clear : i64
-      (array-ref active-state.structural-table-cell 0).len]
+      (array-ref (array-ref active-state.core 0).structural-table-cell 0).len]
     [active-table-used-len : i64
-      (array-ref active-state.structural-table-cell 0).len]
+      (array-ref (array-ref active-state.core 0).structural-table-cell 0).len]
     ;; Reset invalidates the cached owner ids and the old session.
     [_reset : unit (ci.intern-compat-state-reset! (&mut active-state))]
     [stale-session-valid? : bool
@@ -849,7 +850,8 @@
           left
           middle
           right))]
-    [fresh-table-len : i64 (array-ref active-state.structural-table-cell 0).len]
+    [fresh-table-len : i64
+      (array-ref (array-ref active-state.core 0).structural-table-cell 0).len]
     [fresh-pair-cache : i64
       (ci.intern-active-i64-ref active-pair-addr (+ pair-base 2))]
     [fresh-triple-cache : i64
@@ -883,7 +885,7 @@
       (= active-triple-lazy-addr (cast 0 : u64))
       "inactive fallback does not install the active triple cache")
     (test.assert-i64-eq
-      (array-ref inactive-state.structural-table-cell 0).len
+      (array-ref (array-ref inactive-state.core 0).structural-table-cell 0).len
       2
       "active composite routing does not touch the inactive table")
     (test.assert-i64-eq
@@ -1198,7 +1200,7 @@
           middle
           right-a))]
     [len-after-triples : i64
-      (array-ref active-state.structural-table-cell 0).len]
+      (array-ref (array-ref active-state.core 0).structural-table-cell 0).len]
     ;; Generic session-key hits remain canonical and distinct across kinds.
     [gen-a : i64
       (cis.intern-structural-key-raw
@@ -1225,7 +1227,7 @@
           22
           33))]
     [len-after-generic : i64
-      (array-ref active-state.structural-table-cell 0).len]
+      (array-ref (array-ref active-state.core 0).structural-table-cell 0).len]
     ;; Reset invalidates active cache entries and mints fresh distinct ids.
     [_reset : unit (ci.intern-compat-state-reset! (&mut active-state))]
     [stale-valid? : bool (cis.intern-structural-session-valid? active-session)]

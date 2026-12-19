@@ -3510,7 +3510,7 @@
                   [added-ex-seq : ir.CompilerIrExternSeq
                     (ir.compiler-ir-extern-builder-snapshot-seq (& ex-builder))]
                   (for [i (iterator.range 0 externs.len)]
-                    (match (ir.compiler-ir-extern-seq-ref (& externs) i)
+                    (match (ir.compiler-ir-extern-seq-take! (&mut externs) i)
                       [(ir.CompilerIrExtern.Extern
                           nid
                           snid
@@ -3549,7 +3549,9 @@
                               cell
                               cold?)))]))
                   (for [i (iterator.range 0 added-ex-seq.len)]
-                    (match (ir.compiler-ir-extern-seq-ref (& added-ex-seq) i)
+                    (match (ir.compiler-ir-extern-seq-take!
+                      (&mut added-ex-seq)
+                      i)
                       [(ir.CompilerIrExtern.Extern
                           nid
                           snid

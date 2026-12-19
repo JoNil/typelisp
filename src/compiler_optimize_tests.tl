@@ -74559,7 +74559,7 @@ done:
       [(No) 0]
       [(Some index _)
         (opt.opt-global-mod-ref-cell-bit
-          index
+          (& (opt.opt-sym-map-from-map (& index)))
           (opt-test-symbol (str_cat.str-cat "mr_wide_" (string.int->string at))))])))
 
 (define (opt-mr-wide-index-built? [count : i64]) : bool
@@ -74574,7 +74574,7 @@ done:
     [(No) 0]
     [(Some index _)
       (opt.opt-global-mod-ref-cell-bit
-        index
+        (& (opt.opt-sym-map-from-map (& index)))
         (opt-test-symbol (str_cat.str-cat "mr_wide_" (string.int->string at))))]))
 
 (define (compiler-optimize-licm-global-mod-ref-self-test) : i64
@@ -77570,7 +77570,7 @@ return 0" true)
                 0
                 "a runtime copy cannot re-enter a cell writer")
               (test.assert-true
-                (not (opt_i64_i64_map.contains? (& cells.writes) copy))
+                (not (opt.opt-sym-map-contains? (& cells.writes) copy))
                 "an extern whose row would be empty has none")
               (test.assert-true
                 (=
@@ -88894,10 +88894,7 @@ done:
     [_builtins : unit (cbi.compiler-builtin-initialize-for-parse!)]
     [name cbi.compiler-builtin-id-tl-mem-fill8]
     [row
-      (opt.OptGlobalModRef
-        true
-        (opt_i64_i64_map.with-capacity 1)
-        (opt_i64_i64_map.with-capacity 1))]
+      (opt.OptGlobalModRef true (opt.opt-sym-map-empty) (opt.opt-sym-map-empty))]
     (test.assert-i64-eq
       (opt.opt-global-mod-ref-call-mask (& row) name)
       0
@@ -88905,7 +88902,7 @@ done:
     (test.assert-true
       (not (opt.opt-global-mod-ref-has-row? (& row) name))
       "a built table alone does not contain a callee row")
-    (opt_i64_i64_map.insert-ref! (&mut row.writes) name 0)
+    (opt.opt-sym-map-insert! (&mut row.writes) name 0)
     (test.assert-true
       (opt.opt-global-mod-ref-has-row? (& row) name)
       "an installed zero write set is still a row")
@@ -108188,8 +108185,8 @@ i0.cont:
 (define (clone-opt-global-mod-ref [mr : (& opt.OptGlobalModRef)]) : opt.OptGlobalModRef
   (opt.OptGlobalModRef
     mr.built?
-    (opt_i64_i64_map.clone-map (& mr.index))
-    (opt_i64_i64_map.clone-map (& mr.writes))))
+    (opt.opt-sym-map-clone (& mr.index))
+    (opt.opt-sym-map-clone (& mr.writes))))
 
 (define (opt-fold-strength-cse-instr-seq-rewrite!
   [type-segment-bases : i64]
@@ -109058,9 +109055,9 @@ i0.cont:
   (opt.OptReachState
     (__tl_make-array bool 8)
     (opt.opt-reach-worklist-new)
-    (opt_i64_i64_map.with-capacity 8)
+    (opt.opt-sym-map-empty)
     0
-    (opt_i64_i64_map.with-capacity 8)))
+    (opt.opt-sym-map-empty)))
 
 (define (opt-reach-test-abi) : ir.CompilerIrSpmdPrivateAbi
   (ir.CompilerIrSpmdPrivateAbi
@@ -109376,10 +109373,10 @@ i0.cont:
           (& (ir.CompilerIrInstr.Store stored (I64 1) (I64))))
         (test.assert-true
           (and
-            (opt_i64_i64_map.contains?
+            (opt.opt-sym-map-contains?
               (& state.globals)
               (ir.compiler-ir-symbol-id stored))
-            (= (opt_i64_i64_map.len (& state.reads)) 0))
+            (= (opt.opt-sym-map-len (& state.reads)) 0))
           "a store of a constant still names its global, as a store only")))))
 
 ;; Regression tests for extracted call-memory fixpoint propagation and
@@ -117165,3 +117162,106 @@ return %3"]
         (test.assert-true
           (not (string.eq opt1 before1))
           "load_sink rewrote the optimized copy")))))
+
+(test
+  opt-sym-map-dense-fallback-disjointness
+  (let
+    [intern-key : i64 3]
+    [ir-key : i64 (+ (ir.compiler-ir-symbol-base) 5)]
+    [m : opt.OptSymMap
+      (opt.OptSymMap
+        (__tl_make-array i64 8)
+        (__tl_make-array i64 8)
+        0
+        (opt_i64_i64_map.with-capacity 0))]
+    (opt.opt-sym-map-insert! (&mut m) intern-key -1)
+    (test.assert-i64-eq
+      (opt.opt-sym-map-len (& m))
+      1
+      "intern -1 insert counts once in fallback")
+    (test.assert-i64-eq
+      (opt.opt-sym-map-get-or (& m) intern-key 99)
+      -1
+      "intern -1 lookup hits fallback")
+    (opt.opt-sym-map-insert! (&mut m) intern-key 0)
+    (test.assert-i64-eq
+      (opt.opt-sym-map-len (& m))
+      1
+      "intern -1 -> 0 evicts fallback without double-counting")
+    (test.assert-i64-eq m.dense-len 1 "intern -1 -> 0 populates dense lane")
+    (test.assert-i64-eq m.fallback.len 0 "intern -1 -> 0 empties fallback")
+    (test.assert-i64-eq
+      (opt.opt-sym-map-get-or (& m) intern-key 99)
+      0
+      "intern -1 -> 0 lookup returns 0")
+    (let
+      [cell : opt.OptGlobalCellSummary (opt.opt-global-cell-summary-empty)]
+      (opt.opt-global-cell-import-sym-map! (&mut cell) (& m) 128)
+      (let
+        [r : i64 (opt.opt-global-cell-row (& cell) intern-key 128)]
+        (test.assert-true (>= r 0) "imported intern key row exists")
+        (test.assert-i64-eq
+          (array-ref cell.rows r).call-memory
+          0
+          "import keeps intern value 0 rather than stale -1")))
+    (opt.opt-sym-map-insert! (&mut m) ir-key -1)
+    (opt.opt-sym-map-insert! (&mut m) ir-key 0)
+    (test.assert-i64-eq
+      (opt.opt-sym-map-len (& m))
+      2
+      "ir -1 -> 0 evicts full key from fallback without double-counting")
+    (test.assert-i64-eq m.dense-len 2 "ir -1 -> 0 populates ir dense lane")
+    (test.assert-i64-eq m.fallback.len 0 "ir -1 -> 0 empties fallback")
+    (test.assert-i64-eq
+      (opt.opt-sym-map-get-or (& m) ir-key 99)
+      0
+      "ir -1 -> 0 lookup returns 0")
+    (let
+      [cell : opt.OptGlobalCellSummary (opt.opt-global-cell-summary-empty)]
+      (opt.opt-global-cell-import-sym-map! (&mut cell) (& m) 128)
+      (let
+        [r : i64 (opt.opt-global-cell-row (& cell) ir-key 128)]
+        (test.assert-true (>= r 0) "imported ir key row exists")
+        (test.assert-i64-eq
+          (array-ref cell.rows r).call-memory
+          0
+          "import keeps ir value 0 rather than stale -1")))
+    (opt.opt-sym-map-insert! (&mut m) intern-key -1)
+    (opt.opt-sym-map-insert! (&mut m) ir-key -1)
+    (test.assert-i64-eq
+      (opt.opt-sym-map-len (& m))
+      2
+      "0 -> -1 moves both keys back to fallback without changing len")
+    (test.assert-i64-eq m.dense-len 0 "0 -> -1 decrements dense-len to 0")
+    (test.assert-i64-eq m.fallback.len 2 "0 -> -1 moves both keys to fallback")
+    (test.assert-i64-eq
+      (array-ref m.intern-vals intern-key)
+      0
+      "0 -> -1 clears intern dense slot")
+    (test.assert-i64-eq
+      (array-ref m.ir-vals 5)
+      0
+      "0 -> -1 clears ir dense slot")
+    (test.assert-i64-eq
+      (opt.opt-sym-map-get-or (& m) intern-key 99)
+      -1
+      "intern 0 -> -1 lookup returns -1")
+    (test.assert-i64-eq
+      (opt.opt-sym-map-get-or (& m) ir-key 99)
+      -1
+      "ir 0 -> -1 lookup returns -1")
+    (let
+      [cell : opt.OptGlobalCellSummary (opt.opt-global-cell-summary-empty)]
+      (opt.opt-global-cell-import-sym-map! (&mut cell) (& m) 128)
+      (let
+        [r0 : i64 (opt.opt-global-cell-row (& cell) intern-key 128)]
+        [r1 : i64 (opt.opt-global-cell-row (& cell) ir-key 128)]
+        (test.assert-true (and (>= r0 0) (>= r1 0)) "re-imported -1 rows exist")
+        (test.assert-i64-eq
+          (array-ref cell.rows r0).call-memory
+          -1
+          "import reflects intern transition back to -1")
+        (test.assert-i64-eq
+          (array-ref cell.rows r1).call-memory
+          -1
+          "import reflects ir transition back to -1")))))

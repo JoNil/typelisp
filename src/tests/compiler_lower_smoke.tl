@@ -314,30 +314,33 @@
     [scope : driver.CompilerDriverPackageRuntimeScope
       (driver.compiler-driver-package-runtime-scope-new home)]
     [ok : bool
-      (match (driver.compiler-driver-load-and-lower-escaping-with-state-and-retirement
-        (& scope.state)
-        "stdlib/args.tl"
-        (Linux)
-        roots
-        (Scalar)
-        (driver.compiler-driver-state-target-cfgs
-          (& scope.state)
+      (let
+        [cfgs : sym_i64_env.SymI64Env
+          (driver.compiler-driver-state-target-cfgs
+            (&mut scope.state)
+            (Linux)
+            (parser.compiler-cfg-empty))]
+        (match (driver.compiler-driver-load-and-lower-escaping-with-state-and-retirement
+          (&mut scope.state)
+          "stdlib/args.tl"
           (Linux)
-          (parser.compiler-cfg-empty))
-        true
-        2
-        driver.CompilerDriverAfterLoadObserver.None)
-        [(Ok _ _ _ _ _ _ lower-owner)
-          (lower.compiler-lower-arena-state-release!
-            (lower.compiler-lower-state-arenas lower-owner))
-          ;; Retirement left the scope's retained pools as the explicit reader;
-          ;; detach it before the scope release frees that storage.
-          (ast.ast-node-pool-reader-clear!)
-          (driver.compiler-driver-restore-frontend-return-arena!)
-          true]
-        [(Err _ _)
-          (driver.compiler-driver-restore-frontend-return-arena!)
-          false])]
+          roots
+          (Scalar)
+          cfgs
+          true
+          2
+          driver.CompilerDriverAfterLoadObserver.None)
+          [(Ok _ _ _ _ _ _ lower-owner)
+            (lower.compiler-lower-arena-state-release!
+              (lower.compiler-lower-state-arenas lower-owner))
+            ;; Retirement left the scope's retained pools as the explicit reader;
+            ;; detach it before the scope release frees that storage.
+            (ast.ast-node-pool-reader-clear!)
+            (driver.compiler-driver-restore-frontend-return-arena!)
+            true]
+          [(Err _ _)
+            (driver.compiler-driver-restore-frontend-return-arena!)
+            false]))]
     (driver.compiler-driver-package-runtime-scope-release! scope)
     ok))
 
@@ -371,50 +374,53 @@
       [scope : driver.CompilerDriverPackageRuntimeScope
         (driver.compiler-driver-package-runtime-scope-new home)]
       [ok : bool
-        (match (driver.compiler-driver-load-and-lower-escaping-with-state-and-retirement
-          (& scope.state)
-          entry
-          (Linux)
-          roots
-          (Scalar)
-          (driver.compiler-driver-state-target-cfgs
-            (& scope.state)
+        (let
+          [cfgs : sym_i64_env.SymI64Env
+            (driver.compiler-driver-state-target-cfgs
+              (&mut scope.state)
+              (Linux)
+              (parser.compiler-cfg-empty))]
+          (match (driver.compiler-driver-load-and-lower-escaping-with-state-and-retirement
+            (&mut scope.state)
+            entry
             (Linux)
-            (parser.compiler-cfg-empty))
-          true
-          2
-          driver.CompilerDriverAfterLoadObserver.None)
-          [(Ok _ _ _ _ _ _ lower-owner)
-            (lower.compiler-lower-arena-state-release!
-              (lower.compiler-lower-state-arenas lower-owner))
-            ;; Retirement left the scope's retained pools as the explicit reader;
-            ;; detach it before the scope release frees that storage.
-            (ast.ast-node-pool-reader-clear!)
-            (driver.compiler-driver-restore-frontend-return-arena!)
-            false]
-          [(Err diag-box _)
-            (driver.compiler-driver-restore-frontend-return-arena!)
-            (let
-              [diag (& (deref diag-box))]
-              [labels : diagnostic.CompilerDiagnosticLabelList
-                (diagnostic.compiler-diagnostic-secondary-spans diag)]
-              [rendered : String (diagnostic.compiler-diagnostic-render diag)]
-              (and
-                (string.eq (diagnostic.compiler-diagnostic-path diag) leaf)
-                (= (diagnostic.compiler-diagnostic-line diag) 5)
-                (= (diagnostic.compiler-diagnostic-col diag) 22)
-                (string.contains
-                  (diagnostic.compiler-diagnostic-message diag)
-                  "typecheck: unbound name missing")
-                (= (diagnostic.compiler-diagnostic-label-list-count labels) 1)
-                (let
-                  [label : diagnostic.CompilerDiagnosticLabel
-                    (diagnostic.compiler-diagnostic-label-list-get labels 0)]
-                  (string.eq
-                    (diagnostic.compiler-diagnostic-span-path (& label.span))
-                    leaf))
-                (string.contains rendered leaf)
-                (not (string.contains rendered entry))))])]
+            roots
+            (Scalar)
+            cfgs
+            true
+            2
+            driver.CompilerDriverAfterLoadObserver.None)
+            [(Ok _ _ _ _ _ _ lower-owner)
+              (lower.compiler-lower-arena-state-release!
+                (lower.compiler-lower-state-arenas lower-owner))
+              ;; Retirement left the scope's retained pools as the explicit reader;
+              ;; detach it before the scope release frees that storage.
+              (ast.ast-node-pool-reader-clear!)
+              (driver.compiler-driver-restore-frontend-return-arena!)
+              false]
+            [(Err diag-box _)
+              (driver.compiler-driver-restore-frontend-return-arena!)
+              (let
+                [diag (& (deref diag-box))]
+                [labels : diagnostic.CompilerDiagnosticLabelList
+                  (diagnostic.compiler-diagnostic-secondary-spans diag)]
+                [rendered : String (diagnostic.compiler-diagnostic-render diag)]
+                (and
+                  (string.eq (diagnostic.compiler-diagnostic-path diag) leaf)
+                  (= (diagnostic.compiler-diagnostic-line diag) 5)
+                  (= (diagnostic.compiler-diagnostic-col diag) 22)
+                  (string.contains
+                    (diagnostic.compiler-diagnostic-message diag)
+                    "typecheck: unbound name missing")
+                  (= (diagnostic.compiler-diagnostic-label-list-count labels) 1)
+                  (let
+                    [label : diagnostic.CompilerDiagnosticLabel
+                      (diagnostic.compiler-diagnostic-label-list-get labels 0)]
+                    (string.eq
+                      (diagnostic.compiler-diagnostic-span-path (& label.span))
+                      leaf))
+                  (string.contains rendered leaf)
+                  (not (string.contains rendered entry))))]))]
       (driver.compiler-driver-package-runtime-scope-release! scope)
       ok)))
 
@@ -498,7 +504,7 @@
     (let
       [ok : bool
         (match (driver.compiler-driver-state-emit-file-buffer-with-target-roots-level-mode-and-cfg
-          (& state)
+          (&mut state)
           path
           (Linux)
           true
@@ -516,7 +522,7 @@
           [(Err diag _)
             (io.panic
               (diagnostic.compiler-diagnostic-message (__tl-box-place diag)))])]
-      (driver.compiler-driver-state-release-file-state! (& state))
+      (driver.compiler-driver-state-release-file-state! (&mut state))
       (load.compiler-load-session-state-restore! previous-load)
       ok)))
 

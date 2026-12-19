@@ -60,7 +60,7 @@
 (defenum LexerInternOwner
   (:lifetimes intern-state)
   (Active)
-  (State (& intern-state ci.InternCompatState)))
+  (State (&mut intern-state ci.InternCompatState)))
 
 (define (ok? [message : (& message str)]) : bool
   (string.eq message ""))
@@ -143,23 +143,34 @@
   [owner : (LexerInternOwner intern-state)]
   [src : (& src str)]
   [start : i64]
-  [len : i64]) : ci.InternId
+  [len : i64]) : (Tuple ci.InternId (LexerInternOwner intern-state))
   (match owner
-    [(Active) (ci.intern-source-slice-id src start len)]
+    [(Active) (tuple (ci.intern-source-slice-id src start len) Active)]
     [(State state)
-      (ci.intern-compat-state-source-slice-id-ready-ref state src start len)]))
+      (tuple
+        (ci.intern-compat-state-source-slice-id-ready-ref
+          (&mut (deref state))
+          src
+          start
+          len)
+        (LexerInternOwner.State state))]))
 
 (cfg
   compile-profile
   (define (lexer-intern-profile-note-source-bytes
     [owner : (LexerInternOwner intern-state)]
-    [len : i64]) : unit
+    [len : i64]) : (LexerInternOwner intern-state)
     (match owner
-      [(Active) (ci.intern-profile-note-active-source-bytes len)]
+      [(Active)
+        (begin
+          (ci.intern-profile-note-active-source-bytes len)
+          Active)]
       [(State state)
-        (ci.intern-profile-note-source-bytes
-          (ci.intern-compat-state-profile-metrics-address-ref state)
-          len)])))
+        (begin
+          (ci.intern-profile-note-source-bytes
+            (ci.intern-compat-state-profile-metrics-address-ref state)
+            len)
+          (LexerInternOwner.State state))])))
 
 ;; The lexer is also used by standalone tools that do not initialize the
 ;; compiler builtin-ID catalog. Keep the direct builtin fast path when it is
@@ -167,12 +178,14 @@
 (define (colon-intern-id
   [owner : (LexerInternOwner intern-state)]
   [src : (& src str)]
-  [start : i64]) : ci.InternId
+  [start : i64]) : (Tuple ci.InternId (LexerInternOwner intern-state))
   (match owner
     [(Active)
-      (if (ci.intern-renderable-id? cbi.compiler-builtin-id-fix-colon)
-        (ci.intern-id-from-renderable cbi.compiler-builtin-id-fix-colon)
-        (ci.intern-source-slice-id src start 1))]
+      (tuple
+        (if (ci.intern-renderable-id? cbi.compiler-builtin-id-fix-colon)
+          (ci.intern-id-from-renderable cbi.compiler-builtin-id-fix-colon)
+          (ci.intern-source-slice-id src start 1))
+        Active)]
     [(State _) (lexer-intern-source-slice-id owner src start 1)]))
 
 ;; `c` is ASCII whitespace.
@@ -739,6 +752,16 @@
 ;; the guard at the top of the loop reserves room for this iteration's token AND
 ;; the trailing `token.Token.End`, so every `array-set!` below is in range
 ;; without a per-write capacity test.
+(defmacro (lexer-intern-next-slice
+  [owner : Expr]
+  [src : Expr]
+  [start : Expr]
+  [len : Expr]) : Expr
+  `(let
+    [slice-result (lexer-intern-source-slice-id ,owner ,src ,start ,len)]
+    (set! ,owner (tuple-ref slice-result 1))
+    (tuple-ref slice-result 0)))
+
 (define (into-spanned-tokens-result-with-intern-owner
   [src : (& src str)]
   [owner : (LexerInternOwner intern-state)]) : ResultLexIntoSpanned
@@ -772,7 +795,9 @@
           (__tl_array-data lex-spanned-token-buffer)
           : (MutPtr token.SpannedToken)))]
     (begin
-      (cfg compile-profile (lexer-intern-profile-note-source-bytes owner n))
+      (cfg
+        compile-profile
+        (set! owner (lexer-intern-profile-note-source-bytes owner n)))
       (while (and (< i n) ok)
         (when
           (> (+ count 2) limit)
@@ -870,7 +895,7 @@
                     (token.SpannedToken
                       (Sym
                         (token.token-intern-payload
-                          (lexer-intern-source-slice-id owner src i (- end i))))
+                          (lexer-intern-next-slice owner src i (- end i))))
                       (cast line : i32)
                       (cast col : i32))))
                 (+= count 1)
@@ -887,11 +912,7 @@
                         (token.SpannedToken
                           (Sym
                             (token.token-intern-payload
-                              (lexer-intern-source-slice-id
-                                owner
-                                src
-                                i
-                                (- end i))))
+                              (lexer-intern-next-slice owner src i (- end i))))
                           (cast line : i32)
                           (cast col : i32))))
                     (+= count 1)
@@ -900,7 +921,10 @@
                   (begin
                     (unless
                       colon-ready
-                      (set! colon-id (colon-intern-id owner src i))
+                      (let
+                        [colon-result (colon-intern-id owner src i)]
+                        (set! owner (tuple-ref colon-result 1))
+                        (set! colon-id (tuple-ref colon-result 0)))
                       (set! colon-ready true))
                     (unsafe
                       (ptr-write!
@@ -951,7 +975,7 @@
                       [(Ok text)
                         (let
                           [string-id : ci.InternId
-                            (lexer-intern-source-slice-id
+                            (lexer-intern-next-slice
                               owner
                               text
                               0
@@ -1095,7 +1119,7 @@
                     (token.SpannedToken
                       (Sym
                         (token.token-intern-payload
-                          (lexer-intern-source-slice-id owner src i (- end i))))
+                          (lexer-intern-next-slice owner src i (- end i))))
                       (cast line : i32)
                       (cast col : i32))))
                 (+= count 1)
@@ -1309,7 +1333,7 @@
   [src : (& str)]
   [intern-state : (&mut intern-state ci.InternCompatState)]) : ResultSpannedTokens
   (ci.intern-compat-state-ensure-ready! intern-state)
-  (spanned-result-with-intern-owner src (State (& intern-state))))
+  (spanned-result-with-intern-owner src (State (&mut (deref intern-state)))))
 
 ;; The spanned token stream without positions, copied into a fresh array that
 ;; ends in `token.Token.End`, for callers that compare token streams.

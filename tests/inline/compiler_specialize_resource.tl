@@ -126,8 +126,7 @@
               (match specialized
                 [(Program boxed-decls)
                   (let
-                    [decls : ast.AstDeclList
-                      (ast.ast-decl-list-box-shared-view boxed-decls)]
+                    [decls : ast.AstDeclList (deref boxed-decls)]
                     (test.assert-true
                       (spec.compiler-specialize-decl-list-defines?
                         decls

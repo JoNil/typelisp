@@ -370,7 +370,9 @@
 ;; logical reset keeps them for reuse; two states grow and reset independently.
 (define (intern-structural-generation-table
   [state : (& state ci.InternCompatState)]) : ci.InternStructuralTable
-  (owned_view.compiler-owned-element-view state.structural-table-cell 0))
+  (owned_view.compiler-owned-element-view
+    (array-ref state.core 0).structural-table-cell
+    0))
 
 (define (intern-active-structural-table) : ci.InternStructuralTable
   (owned_view.compiler-owned-element-view
@@ -389,7 +391,7 @@
       (let
         [raw : i64
           (ci.intern-structural-table-intern
-            (&mut state.structural-table-cell)
+            (&mut (array-ref state.core 0).structural-table-cell)
             (ci.intern-structural-kind-pair)
             (+ base index)
             0
@@ -856,7 +858,7 @@
         "generation/left+right")]
     [wide : i64
       (ci.intern-structural-table-intern
-        (&mut state.structural-table-cell)
+        (&mut (array-ref state.core 0).structural-table-cell)
         255
         left
         7
@@ -912,7 +914,7 @@
           "generation/left+right")
         (=
           (ci.intern-structural-table-intern
-            (&mut state.structural-table-cell)
+            (&mut (array-ref state.core 0).structural-table-cell)
             255
             left
             7
@@ -1088,7 +1090,7 @@
       ;; through their checker-visible target-arena growth extents.
       (for [structural-grow-index (iterator.range 0 600)]
         (ci.intern-structural-table-intern
-          (&mut state.structural-table-cell)
+          (&mut (array-ref state.core 0).structural-table-cell)
           (ci.intern-structural-kind-pair)
           (+ 1000000 structural-grow-index)
           0
@@ -1121,7 +1123,8 @@
           post-copy-restored?
           (= (ci.tl_arena_current) home)))
       (let
-        [grown-structural-table (& (array-ref state.structural-table-cell 0))]
+        [grown-structural-table
+          (& (array-ref (array-ref state.core 0).structural-table-cell 0))]
         (set!
           ok
           (and
@@ -1896,7 +1899,7 @@
     [state : ci.InternCompatState (ci.intern-compat-state-new)]
     [core : (& state ci.CompilerInternCore) (& (array-ref state.core 0))]
     [table : (& state ci.InternStructuralTable)
-      (& (array-ref state.structural-table-cell 0))]
+      (& (array-ref (array-ref state.core 0).structural-table-cell 0))]
     (and
       (= (array-length core.source-slots) 0)
       (= (array-length core.source-qualified-slots) 0)
@@ -2229,7 +2232,7 @@
     (let
       [core : (& state ci.CompilerInternCore) (& (array-ref state.core 0))]
       [table : (& state ci.InternStructuralTable)
-        (& (array-ref state.structural-table-cell 0))]
+        (& (array-ref (array-ref state.core 0).structural-table-cell 0))]
       (unless
         (and
           (= (array-length core.source-slots) 4096)
