@@ -69,6 +69,12 @@ Passing `HttpExchangeCancel` or `HttpExchangeTimeout` closes the current
 connection at once and fails with `GitHttpCancelled` or `GitHttpTimedOut`.
 Dropping a transport also closes its connection.
 
+On each wait the acquisition driver reports `git-http-wire-bytes`, the sum
+of accepted request bytes and consumed response bytes for the current HTTP
+exchange. Each new request starts at zero, even on a reused connection.
+Only increases indicate transfer progress. An `HttpExchangeAdvance` can
+also mean that the session has buffered work to do.
+
 ## Version 1 policy
 
 - No retries. A redirect (3xx) fails as `GitHttpRedirect`, and `401` or `407`

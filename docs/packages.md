@@ -298,8 +298,17 @@ with platform trust, no redirects and no credentials. TypeLisp runs no host
 Git and reads no Git configuration. It requests the exact pinned or listed
 commit with a depth-one fetch. A server may refuse an unadvertised commit:
 TypeLisp then fails without retrying, weakening the request or falling back.
-The pack is verified as that commit before its tree is written. Valid complete
-cache hits require no Git process or network access. Before reading package
+The pack is verified as that commit before its tree is written.
+
+An active checkout can take longer than ten minutes. It times out after
+600 seconds without progress across connection setup, transfer, verification
+and staging. Successful connections, transferred HTTP bytes, completed fetch
+phases and progress through the tree renew that interval. Waiting for a
+socket or checking for cancellation does not renew it. Shorter connection
+phase deadlines and the existing byte and work limits still apply.
+
+Valid complete cache hits require no Git process or network access.
+Before reading package
 inputs, TypeLisp checks the stored commit object and inventory against the
 locked ID, then verifies the checkout's names, file contents, and Git mode
 intent. Git line-ending or filter conversions that change committed bytes are
@@ -467,8 +476,8 @@ recorded commit even after the ref moves. An inactive dependency is never
 fetched or checked out. It uses the manifest revision, a matching named pin's
 recorded commit, or native [smart HTTPS ref discovery](git-http-transport.md)
 for a missing or refreshed branch or tag. The client uses platform trust
-and the server's hostname, with a 60-second deadline per pin. It follows
-no redirects and sends no credentials. Active checkouts use the same
+and the server's hostname, with a separate 60-second deadline per inactive
+pin. It follows no redirects and sends no credentials. Active checkouts use the same
 transport and mirror.
 
 The configured mirror is trusted to name the object ID. Lock rows always

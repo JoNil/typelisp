@@ -41,7 +41,11 @@ written as polls are asked to store nothing. Pass `never-cancelled` when there
 is no cancellation source. The writer checks for cancellation before opening
 the stage, at entry boundaries, after lookup and after closing the root.
 Rooted calls also receive the callback, as `(-> bool)`, for cancellable native
-work.
+work. The callback receives `Polled` for ordinary checks and `Advanced` after
+verifying a blob, creating a directory or finishing a file. The acquisition
+coordinator also reports `Advanced` for successful bounded object lookups.
+This lets the package checkout track progress independently of how often
+the filesystem polls.
 
 Success borrows the exact canonical inventory from the plan after all
 operations and closes succeed. Failures report the entry index and either
