@@ -229,8 +229,8 @@
     (match source
       [(ir.CompilerIrFunction.Function _ params _ vars blocks abi _)
         (let
-          [facts : storage.StorageFacts
-            (storage.facts bases params abi blocks vars)]
+          [facts : (storage.StorageFacts blocks params)
+            (storage.facts bases (& params) abi (& blocks) vars)]
           [seen : i64 0]
           [b : i64 0]
           [ok? : bool true]
@@ -523,8 +523,8 @@
                   9223372036854775807
                   (ast.AstCFunctionMode.NonNull))
                 6))]
-          [facts : storage.StorageFacts
-            (storage.facts bases params abi blocks vars)]
+          [facts : (storage.StorageFacts blocks params)
+            (storage.facts bases (& params) abi (& blocks) vars)]
           [instruction : ir.CompilerIrInstr
             (irt.instr "%4 = call_c* %6([sret arg 0] %3) : u64")]
           (=
@@ -802,12 +802,12 @@
       "\nreturn %0\n}"))
     [(ir.CompilerIrFunction.Function _ params _ vars blocks abi _)
       (let
-        [facts : storage.StorageFacts
+        [facts : (storage.StorageFacts blocks params)
           (storage.facts
             (ast.ast-node-pool-reader-type-segment-bases)
-            params
+            (& params)
             abi
-            blocks
+            (& blocks)
             vars)]
         [budget : i64 256]
         (match (storage.range facts (ir.CompilerIrValue.Var var) (&mut budget))
@@ -880,8 +880,8 @@
         (match (ir.compiler-ir-function-seq-ref functions caller-index)
           [(ir.CompilerIrFunction.Function _ params _ vars blocks abi _)
             (let
-              [facts : storage.StorageFacts
-                (storage.facts bases params abi blocks vars)]
+              [facts : (storage.StorageFacts blocks params)
+                (storage.facts bases (& params) abi (& blocks) vars)]
               [code : i64 0]
               [b : i64 0]
               (while (< b facts.blocks.len)

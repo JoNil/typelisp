@@ -14497,8 +14497,7 @@
           (ResultCompilerOptimizeVerify.Err
             "optimizer verify: invalid variable count")
           (let
-            [facts : return_storage.StorageFacts
-              (return_storage.facts bases params abi blocks vars)]
+            [facts (return_storage.facts bases (& params) abi blocks vars)]
             (while (< b facts.blocks.len)
               (begin
                 (match (ir.compiler-ir-block-seq-ref facts.blocks b)
