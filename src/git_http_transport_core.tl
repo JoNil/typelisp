@@ -281,6 +281,20 @@
     proto.GitSession)
   (& transport.state.session))
 
+;: Wire progress in the current request and response. Each exchange starts
+;: at zero. Staging upload input or polling readiness moves no wire bytes.
+(define (git-http-wire-bytes [transport : (& GitHttpTransport)]) : i64
+  (let
+    [counts
+      (match (& transport.stage)
+        [(GitHttpHead pending) (exchange.exchange-head-counts pending)]
+        [(GitHttpBody response)
+          (exchange.exchange-body-snapshot response).counts]
+        [_ (return 0)])]
+    (+
+      (+ counts.request-head-accepted counts.request-body-accepted)
+      (+ counts.response-head-consumed counts.response-body-consumed))))
+
 ;: Give an ls-refs session the wants `GitHttpNeedWants` asked for.
 (define (git-http-want
   [transport : GitHttpTransport]

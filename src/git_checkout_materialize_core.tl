@@ -35,7 +35,10 @@
 ;; interface of this module names the type, and every program that imports it
 ;; checks its own functions of that type (#11999).
 (defenum Poll
-  (Polled))
+  (Polled)
+  ;; A completed lookup, verified blob, created directory or finished file.
+  ;; Plain cancellation checks, including rooted I/O polls, stay Polled.
+  (Advanced))
 
 (define (never-cancelled [_poll : Poll]) : bool
   false)
@@ -91,7 +94,7 @@
   (match (plan.verify-planned-blob row found digest)
     [(Err failure) (Err (Blob index failure))]
     [(Ok content)
-      (when (cancel Polled) (return (Err (Cancelled index))))
+      (when (cancel Advanced) (return (Err (Cancelled index))))
       (with
         ([file
             (rooted.create-file
@@ -113,9 +116,11 @@
                 mode
                 options.flush-files
                 (rooted-poll cancel))]
-            (if (rooted.finished? finished)
-              (Ok)
-              (Err (Filesystem index (FinishFile) finished.status))))))]))
+            (cond
+              [(not (rooted.finished? finished))
+                (Err (Filesystem index (FinishFile) finished.status))]
+              [(cancel Advanced) (Err (Cancelled index))]
+              [else (Ok)]))))]))
 
 (define (matches-parent? [row : (& plan.Entry)] [index : i64]) : bool
   (match (plan.entry-parent row)
@@ -229,6 +234,7 @@
       (unless
         (rooted.ok? status.operation)
         (return (Err (Filesystem index (CreateDirectory) status))))
+      (when (cancel Advanced) (return (Err (Cancelled index))))
       (let
         [children
           (stage-children

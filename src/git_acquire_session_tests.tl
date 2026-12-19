@@ -177,7 +177,7 @@
             http-close
             (body.HttpBodyPlainTransport)))))))
 
-(define (http-wait [_interest : exchange.HttpExchangeInterest]) : exchange.HttpExchangeControl
+(define (http-wait [_interest : exchange.HttpExchangeInterest] [_wire : i64]) : exchange.HttpExchangeControl
   (+= waits 1)
   (if (< waits 100000)
     (exchange.HttpExchangeContinue)

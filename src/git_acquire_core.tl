@@ -860,17 +860,22 @@
           (ptr-cast (ptr-addr-of store) : (Ptr (Ptr pack.GitPackStore)))))]
     [read
       (lambda ([hex : String] [ceiling : i64]) : plan.SourceResult
-        (if (cancel checkout.Polled)
-          (Missing)
-          (unsafe
-            (source-lookup
-              (ptr-read
-                (ptr-cast
-                  (ptr-addr-of address)
-                  : (Ptr (& source pack.GitPackStore))))
-              format
-              (& hex)
-              ceiling))))]
+        (when (cancel checkout.Polled) (return (Missing)))
+        (let
+          [found
+            (unsafe
+              (source-lookup
+                (ptr-read
+                  (ptr-cast
+                    (ptr-addr-of address)
+                    : (Ptr (& source pack.GitPackStore))))
+                format
+                (& hex)
+                ceiling))]
+          (match (& found)
+            [(Object _ _) (when (cancel checkout.Advanced) (return (Missing)))]
+            [_ unit])
+          found))]
     (match (plan.build-plan
       verified
       limits
