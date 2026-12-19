@@ -1,0 +1,2 @@
+# A comptime body is evaluated at the integer types the checker gives it (#11846, #11942).
+ctfe_checked_types|all|0,1,2|tests/integration/ctfe_checked_types.tl|42|-|-|stdlib/comptime.tl stdlib/io.tl stdlib/string.tl|-

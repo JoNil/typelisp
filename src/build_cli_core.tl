@@ -1873,7 +1873,7 @@
     (for [_ (iterator.range 0 invocation.fetched-sources.indexes.len)]
       (cli_svec.push-ref! (&mut names) ""))
     (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
-      (match (ast.ast-decl-unwrapped
+      (match (ast.ast-decl-unwrapped-ref
         (ast.ast-decl-list-ref-borrowed decls index))
         [(Extern _ _ _ metadata _)
           (match (& (deref metadata))
@@ -8792,28 +8792,32 @@
   [paths : ast.AstDeclPathList])
   (:cold) : ast.AstDeclPathList
   (let
-    [owner-id : i64
-      (ast.ast-decl-path-list-owner-id
-        (& paths)
-        0
-        cbi.compiler-builtin-id-fix-empty)]
-    [provenance-id : i64
-      (ast.ast-decl-path-list-provenance-id
-        (& paths)
-        0
-        cbi.compiler-builtin-id-fix-empty)]
-    (match (ast.ast-decl-path-list-step paths)
-      [(Nil) (ast.ast-decl-path-list-new)]
-      [(Cons path rest)
-        (let
-          [tail : ast.AstDeclPathList (build-package-doctest-paths owner rest)]
-          (if (build-package-tlci-stdlib-path? owner path)
-            tail
+    [out : ast.AstDeclPathList (ast.ast-decl-path-list-new)]
+    [index : i64 (ast.ast-decl-path-list-len (& paths))]
+    (while (> index 0)
+      (-= index 1)
+      (let
+        [path : String (ast.ast-decl-path-list-get (& paths) index "")]
+        [owner-id : i64
+          (ast.ast-decl-path-list-owner-id
+            (& paths)
+            index
+            cbi.compiler-builtin-id-fix-empty)]
+        [provenance-id : i64
+          (ast.ast-decl-path-list-provenance-id
+            (& paths)
+            index
+            cbi.compiler-builtin-id-fix-empty)]
+        (unless
+          (build-package-tlci-stdlib-path? owner path)
+          (set!
+            out
             (ast.ast-decl-path-list-prepend-builder-with-owner-and-provenance-id
               path
               owner-id
               provenance-id
-              tail)))])))
+              out)))))
+    out))
 
 (define (build-package-closure-doctest-status
   [owner : String]

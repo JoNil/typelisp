@@ -336,7 +336,7 @@
             (tc.tc-context-symbols (& ctx))
             index)
             [(Ok decl)
-              (match (ast.ast-decl-unwrapped (& decl))
+              (match (ast.ast-decl-unwrapped-ref (& decl))
                 [(or (DefStruct _ _ _ (Fn cleanup) _)
                      (DefStructLifetimes _ _ _ _ (Fn cleanup) _)
                      (DefEnum _ _ (Fn cleanup) _)
@@ -1163,7 +1163,7 @@
     (tc.tc-context-symbols (& ctx))
     index)
     [(Ok decl)
-      (match (ast.ast-decl-unwrapped (& decl))
+      (match (ast.ast-decl-unwrapped-ref (& decl))
         [(or (DefFn _ _ _ _ body _) (Def _ _ _ body)) body]
         [_ -1])]
     [(Err _) -1]))
@@ -2260,10 +2260,10 @@
           name))
         [(Ok ty) ty]
         [(Err _)
-          (match (tc.tc-top-decl-type-with-env
+          (match (tc.tc-top-decl-type-with-env-ref
             ctx
             env
-            (ast.ast-decl-unwrapped decl))
+            (ast.ast-decl-unwrapped-ref decl))
             [(Ok ty) ty]
             [(Err message) (io.panic message)])])]
     [const : tli.TliConst (tli.TliConst.None)]
@@ -2408,7 +2408,7 @@
     (symbols.compiler-symbols-comptime-module-id? (tc.tc-context-module-id ctx))
     (and
       (ast.ast-decl-comptime-only? decl)
-      (match (ast.ast-decl-generated-meta decl)
+      (match (ast.ast-decl-generated-meta-ref decl)
         [(No) true]
         [_ false]))))
 
@@ -2688,7 +2688,7 @@
   [package-archive : bool]
   [index : i64]
   [name : i64]
-  [params : ast.AstParamList]
+  [params : (& params ast.AstParamList)]
   [ret : ast.AstType]
   [body-box : i64]
   [meta : (& ast.AstFnMetadata)]
@@ -2749,7 +2749,7 @@
         (tli-extract-comptime? ctx original)
         unsafe-decl
         (ast.ast-decl-must-use? original)
-        (ast.ast-decl-meta-cold? (& (ast.ast-decl-meta original))))]
+        (ast.ast-decl-meta-cold? (ast.ast-decl-meta-ref original)))]
     [meta-kind : i64
       (match meta
         [(No) 0]
@@ -2758,7 +2758,7 @@
             ctx
             (tli-extract-mode roots.windows)
             (intern.intern-id-value symbol)
-            (& params)
+            params
             (& ret))
             tli.tli-fn-meta-wrapped-export
             1)]
@@ -2843,7 +2843,7 @@
   [index : i64]
   [name : i64]
   [kind : ast.AstExternKind]
-  [meta : ast.AstExternMetadata]
+  [meta : (& meta ast.AstExternMetadata)]
   [ty : ast.AstType]
   [facts : (& facts TliExtractEffects)]
   [original : (& ast.AstDecl)]
@@ -2903,7 +2903,7 @@
                         ""
                         true
                         flags
-                        (tli-extract-link-inputs (& links))
+                        (tli-extract-link-inputs links)
                         (tli-extract-extern-params
                           ctx
                           roots
@@ -2924,7 +2924,7 @@
                           unsafe-decl
                           (ast.ast-decl-must-use? original)
                           (ast.ast-decl-meta-cold?
-                            (& (ast.ast-decl-meta original)))))))]
+                            (ast.ast-decl-meta-ref original))))))]
                 [_ (io.panic "TLI expected an extern function signature")])]
             [(Value)
               (values.push-ref!
@@ -2938,7 +2938,7 @@
                     (tli-extract-flag comptime-only 1)
                     (tli-extract-flag unsafe-decl 2))
                   true
-                  (tli-extract-link-inputs (& links))
+                  (tli-extract-link-inputs links)
                   (tli.TliConst.None)))]))])))
 
 (define (tli-extract-decl!
@@ -2972,10 +2972,10 @@
     (unless
       (and
         (ast.ast-decl-comptime-only? decl)
-        (match (ast.ast-decl-generated-meta decl)
+        (match (ast.ast-decl-generated-meta-ref decl)
           [(No) true]
           [_ false]))
-      (match (ast.ast-decl-unwrapped decl)
+      (match (ast.ast-decl-unwrapped-ref decl)
         [(or (DefFn _ _ _ _ body _) (Def _ _ _ body))
           ;; Few bodies hold a lambda: find them without keeping the walk.
           (when
@@ -3009,7 +3009,7 @@
                 true)
               unit))]
         [_ unit]))
-    (match (ast.ast-decl-unwrapped decl)
+    (match (ast.ast-decl-unwrapped-ref decl)
       [(Def _ name _ expr)
         (tli-extract-value!
           out
@@ -3048,7 +3048,7 @@
           params
           ret
           body-box
-          (& meta)
+          meta
           facts
           decl
           unsafe-decl)]
@@ -3061,7 +3061,7 @@
           index
           name
           kind
-          (deref meta)
+          meta
           ty
           facts
           decl
@@ -3075,9 +3075,9 @@
           name
           type-flags
           (& (ast.ast-lifetime-list-new))
-          (& repr)
+          repr
           cleanup
-          (& fields))]
+          fields)]
       [(DefStructLifetimes _ name lives repr cleanup fields)
         (tli-extract-struct!
           (&mut out.types)
@@ -3086,10 +3086,10 @@
           module-name
           name
           type-flags
-          (& lives)
-          (& repr)
+          lives
+          repr
           cleanup
-          (& fields))]
+          fields)]
       [(DefEnum _ name cleanup variants)
         (tli-extract-enum!
           (&mut out.types)
@@ -3100,7 +3100,7 @@
           type-flags
           (& (ast.ast-lifetime-list-new))
           cleanup
-          (& variants))]
+          variants)]
       [(DefEnumLifetimes _ name lives cleanup variants)
         (tli-extract-enum!
           (&mut out.types)
@@ -3109,9 +3109,9 @@
           module-name
           name
           type-flags
-          (& lives)
+          lives
           cleanup
-          (& variants))]
+          variants)]
       [(DefMacro _ name params ret body-box)
         (set! out.flags (bit-or out.flags 2))
         (macros.push-ref!
@@ -3123,7 +3123,7 @@
             is-stdlib
             module-name
             (tli-extract-name name)
-            (& params)
+            params
             ret
             body-box))]
       [(DefDispatch _ name variants)
@@ -3138,7 +3138,7 @@
               decl-path
               (& spelling))]
           [variant-indices : (__tl_dyn-array i64)
-            (tc.tc-dispatch-variant-decl-indices ctx (& variants))]
+            (tc.tc-dispatch-variant-decl-indices ctx variants)]
           [sig-ast : ast.AstType
             (match (tc.tc-dispatch-decl-type ctx name variants)
               [(Ok ty) ty]
@@ -3682,7 +3682,7 @@
                   [include-stdlib?
                     (match (symbols.compiler-symbols-decl-at-index table index)
                       [(Ok decl)
-                        (match (ast.ast-decl-generated-meta (& decl))
+                        (match (ast.ast-decl-generated-meta-ref (& decl))
                           [(Some _ _ _ _)
                             (let
                               [source-path : String
@@ -3873,7 +3873,7 @@
                   (tc.tc-context-symbols (& ctx))
                   index)
                   [(Ok decl)
-                    (match (ast.ast-decl-unwrapped (& decl))
+                    (match (ast.ast-decl-unwrapped-ref (& decl))
                       [(or (DefStruct _ name _ _ _)
                            (DefStructLifetimes _ name _ _ _ _)
                            (DefEnum _ name _ _) (DefEnumLifetimes _ name _ _ _))

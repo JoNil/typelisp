@@ -501,12 +501,17 @@
 (define (compiler-driver-pic-smoke-paths-contain?
   [paths : ast.AstDeclPathList]
   [needle : String]) : bool
-  (match (ast.ast-decl-path-list-step paths)
-    [(Nil) false]
-    [(Cons path rest)
-      (or
-        (compiler-driver-pic-smoke-contains? (& path) (& needle))
-        (compiler-driver-pic-smoke-paths-contain? rest needle))]))
+  (let
+    [count : i64 (ast.ast-decl-path-list-len (& paths))]
+    [index : i64 0]
+    (while (< index count)
+      (let
+        [path : String (ast.ast-decl-path-list-get (& paths) index "")]
+        (when
+          (compiler-driver-pic-smoke-contains? (& path) (& needle))
+          (return true)))
+      (+= index 1)))
+  false)
 
 ;; A cache miss builds its persistent key and runtime-prelude result in the
 ;; process-lifetime node-pool arena. Verify that this nested target restores the

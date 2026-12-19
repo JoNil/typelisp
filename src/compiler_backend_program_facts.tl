@@ -833,7 +833,7 @@
   [type-segment-bases : i64]
   [params : compiler_ir_types.CompilerIrParamSeq]) : bool
   (for [position (iterator.range 0 params.len)]
-    (match (compiler_ir_types.compiler-ir-param-seq-ref params position)
+    (match (compiler_ir_types.compiler-ir-param-seq-borrow (& params) position)
       [(Param _ ty _)
         (when
           (> (compiler-backend-abi-memory-size type-segment-bases ty) 0)

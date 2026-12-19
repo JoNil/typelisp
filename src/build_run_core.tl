@@ -530,7 +530,7 @@
     [origins : ExternLinkOrigins
       (ExternLinkOrigins (cli_svec.new) (cli_svec.new) (cli_svec.new))]
     (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
-      (match (ast.ast-decl-unwrapped
+      (match (ast.ast-decl-unwrapped-ref
         (ast.ast-decl-list-ref-borrowed decls index))
         [(Extern _ _ _ metadata _)
           (match (& (deref metadata))

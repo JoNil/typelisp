@@ -3214,7 +3214,7 @@
         (I64)
         (ast.ast-node-push (Literal (ast.ast-lit-int 1))))]
     [decl : ast.AstDecl (ast.ast-decl-comptime-decl-with-meta meta inner)]
-    (match (ast.ast-decl-generated-meta decl)
+    (match (ast.ast-decl-generated-meta-ref decl)
       [(Some generator item arg-keys _)
         (and
           (string.eq generator "gen")
@@ -4765,14 +4765,7 @@
 (define (compiler-load-test-path-at
   [paths : (& ast.AstDeclPathList)]
   [index : i64]) : String
-  (match (ast.ast-decl-path-list-step paths)
-    [(Nil) ""]
-    [(Cons path rest)
-      (if (= index 0)
-        path
-        (let
-          [rest : ast.AstDeclPathList rest]
-          (compiler-load-test-path-at (& rest) (- index 1))))]))
+  (ast.ast-decl-path-list-get paths index ""))
 
 (define (compiler-load-package-owner-paths-ok?) : bool
   (let

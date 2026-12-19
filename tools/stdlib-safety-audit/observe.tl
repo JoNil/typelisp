@@ -152,7 +152,7 @@
   (set! owner-unresolved 0)
   (let
     [kind : i64
-      (match (ast.ast-decl-unwrapped (& decl))
+      (match (ast.ast-decl-unwrapped-ref (& decl))
         [(DefFn _ name _ _ _ _)
           (set! owner-name name)
           0]
@@ -176,7 +176,7 @@
           6]
         [_ (return unit)])]
     (set! owner-kind kind)
-    (match (ast.ast-decl-unwrapped (& decl))
+    (match (ast.ast-decl-unwrapped-ref (& decl))
       [(Extern _ _ _ meta _)
         (let
           [symbol (ast.ast-extern-metadata-symbol (& (deref meta)))]
@@ -200,7 +200,7 @@
         (match decl
           [(Unsafe _) "unsafe"]
           [_ "ordinary"]))
-      (match (ast.ast-decl-generated-meta (& decl))
+      (match (ast.ast-decl-generated-meta-ref (& decl))
         [(Some generator item _ specialization)
           (io.print
             "\t{}\t{}\t{}\n"
