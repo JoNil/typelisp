@@ -49580,8 +49580,12 @@
     ;; type occurrence. Preserve the session ownership/generation checks that
     ;; keep retained IDs from being mistaken for names in a reset table.
     (if (and
-      (= (array-ref session.table-id-cell 0) session.table-id)
-      (= (array-ref session.reset-generation-cell 0) session.reset-generation)
+      (=
+        (array-ref (array-ref session.core 0).table-id-cell 0)
+        session.table-id)
+      (=
+        (ci.intern-source-name-session-current-reset-generation (& session))
+        session.reset-generation)
       (>= source-name 0)
       (< source-name session.source-count))
       source-name
