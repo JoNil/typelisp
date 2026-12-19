@@ -540,9 +540,84 @@
   (Ok graph.Graph)
   (Err String))
 
+;; Read and validate an explicit compiled `.res` input file, admitting it into
+;; `g` against `budget`. Rejects missing, unreadable, oversized, or non-`.res`
+;; files immediately rather than treating them as archives.
+(define (admit-res-file!
+  [g : (&mut graph.Graph)]
+  [budget : (&mut i64)]
+  [path : (& str)]) : graph.Status
+  (match (fs.try-file-metadata path)
+    [(ErrFsMetadata error)
+      (return
+        (Err
+          (cat.str-cat
+            (explain.quoted (& (fs.basename path)))
+            ": "
+            (io.error-message error))))]
+    [(OkFsMetadata meta)
+      (when
+        (and
+          (fs.file-kind-regular? (fs.metadata-kind meta))
+          (> (fs.metadata-size meta) (- input.max-bytes (deref budget))))
+        (return
+          (Err
+            (cat.str-cat
+              (explain.quoted (& (fs.basename path)))
+              ": resource file exceeds input limit"))))])
+  (match (io.try-read-file path)
+    [(ErrIoBytes error)
+      (Err
+        (cat.str-cat
+          (explain.quoted (& (fs.basename path)))
+          ": "
+          (io.error-message error)))]
+    [(OkIoBytes contents)
+      (if (> (buf.len (& contents)) (- input.max-bytes (deref budget)))
+        (Err
+          (cat.str-cat
+            (explain.quoted (& (fs.basename path)))
+            ": resource file exceeds input limit"))
+        (if (resources.res? (& contents))
+          (let
+            [raw (buf.to-array contents)]
+            (+= (deref budget) (array-length raw))
+            (resources.admit-res! g path raw)
+            (Ok))
+          (Err
+            (cat.str-cat
+              (explain.quoted (& (fs.basename path)))
+              ": invalid compiled .res file"))))]))
+
+;; Validate explicit `.res` inputs and the application manifest before PE
+;; serialization or invoking a host linker. Returns `Err` on missing,
+;; unreadable, or malformed `.res` files, invalid manifest policy, or any
+;; duplicate Type/Name/Language leaf (including RT_MANIFEST conflicts).
+(define (validate-resource-inputs
+  [res-files : (& process.ProcessStringList)]
+  [manifest : (& mf.Request)]
+  [dll? : bool]) : graph.Status
+  (let
+    [g (graph.new)]
+    [budget : i64 0]
+    (graph.add-section!
+      (&mut g)
+      (graph.LinkSection "" 0 1 0 (__tl_make-array u8 0) -1 -1 0))
+    (graph.discard! (&mut g) 0 (gc.NotAllocated))
+    (for [i (iterator.range 0 (process.args-count res-files))]
+      (try
+        (admit-res-file!
+          (&mut g)
+          (&mut budget)
+          (& (process.args-ref res-files i)))))
+    (try (mf.add! (&mut g) manifest dll?))
+    (try (graph.mark! (&mut g)))
+    (resources.validate! (& g))))
+
 (define (resolve-graph!
   [object : (& str)]
   [libraries : (& process.ProcessStringList)]
+  [res-files : (& process.ProcessStringList)]
   [manifest : (& mf.Request)]
   [s : (&mut imp.State)]
   [inspect : (&mut resolve.Inspection)]
@@ -552,6 +627,7 @@
     (resolve-graph-with-exports!
       object
       libraries
+      res-files
       manifest
       s
       inspect
@@ -609,6 +685,7 @@
 (define (resolve-graph-with-exports!
   [object : (& str)]
   [libraries : (& process.ProcessStringList)]
+  [res-files : (& process.ProcessStringList)]
   [manifest : (& mf.Request)]
   [s : (&mut imp.State)]
   [inspect : (&mut resolve.Inspection)]
@@ -652,6 +729,9 @@
                   (&mut libs)
                   (& path)
                   (buf.to-string contents))))])))
+    (for [i (iterator.range 0 (process.args-count res-files))]
+      (try
+        (admit-res-file! g (&mut libs.bytes) (& (process.args-ref res-files i)))))
     (try (mf.add! g manifest dll?))
     (when
       (> (fs.file-size-status object) input.max-bytes)
@@ -691,22 +771,25 @@
 (define (resolve-graph
   [object : (& str)]
   [libraries : (& process.ProcessStringList)]
+  [res-files : (& process.ProcessStringList)]
   [manifest : (& mf.Request)]
   [s : (&mut imp.State)]
   [inspect : (&mut resolve.Inspection)]) : ResultGraph
   (let
     [g (graph.new)]
-    (try (resolve-graph! object libraries manifest s inspect (&mut g)))
+    (try
+      (resolve-graph! object libraries res-files manifest s inspect (&mut g)))
     (Ok g)))
 
 (define (resolve-image
   [object : (& str)]
   [libraries : (& process.ProcessStringList)]
+  [res-files : (& process.ProcessStringList)]
   [manifest : (& mf.Request)]
   [s : (&mut imp.State)]
   [inspect : (&mut resolve.Inspection)]) : ResultImage
   (let
-    [g (try (resolve-graph object libraries manifest s inspect))]
+    [g (try (resolve-graph object libraries res-files manifest s inspect))]
     (image! (&mut g) s inspect.enabled (reloc.Fixed))))
 
 (defenum ResultLink
@@ -746,6 +829,7 @@
 (define (link
   [object : (& str)]
   [libraries : (& process.ProcessStringList)]
+  [res-files : (& process.ProcessStringList)]
   [manifest : (& mf.Request)]
   [natives : i64]
   [explain? : bool]
@@ -755,6 +839,7 @@
     (link-with-exports
       object
       libraries
+      res-files
       manifest
       natives
       explain?
@@ -771,6 +856,7 @@
 (define (link-with-exports
   [object : (& str)]
   [libraries : (& process.ProcessStringList)]
+  [res-files : (& process.ProcessStringList)]
   [manifest : (& mf.Request)]
   [natives : i64]
   [explain? : bool]
@@ -787,6 +873,7 @@
       (resolve-graph-with-exports!
         object
         libraries
+        res-files
         manifest
         (&mut s)
         (&mut inspect)
@@ -908,6 +995,7 @@
 (define (resolve-debug-image
   [object : (& str)]
   [libraries : (& process.ProcessStringList)]
+  [res-files : (& process.ProcessStringList)]
   [manifest : (& mf.Request)]
   [s : (&mut imp.State)]
   [name : (& str)]
@@ -923,6 +1011,7 @@
       (resolve-graph-with-exports!
         object
         libraries
+        res-files
         manifest
         s
         (&mut inspect)
@@ -1001,6 +1090,7 @@
 (define (link-debug
   [object : (& str)]
   [libraries : (& process.ProcessStringList)]
+  [res-files : (& process.ProcessStringList)]
   [manifest : (& mf.Request)]
   [natives : i64]
   [name : (& str)]
@@ -1013,6 +1103,7 @@
       (match (resolve-debug-image
         object
         libraries
+        res-files
         manifest
         (&mut s)
         name
@@ -1077,3 +1168,27 @@
     (match (debug-failure (& state) 0 (pdb-failure (msf.failed "invalid C13")))
       [(Failed _) unit]
       [_ (test.assert-true false "malformed debug input selected the host")])))
+
+(test
+  admit-res-file-rejects-over-budget
+  (let
+    [root : String
+      (match (fs.try-create-temp-dir "typelisp pe res budget")
+        [(OkIoString path) path]
+        [(ErrIoString error) (io.panic (io.error-message error))])]
+    [res-path : String (fs.path-join (& root) "big.res")]
+    [g (graph.new)]
+    [budget : i64 (- input.max-bytes 4)]
+    (match (io.try-write-file (& res-path) (buf.str-as-bytes "12345678"))
+      [(OkIoUnit) unit]
+      [(ErrIoUnit error) (io.panic (io.error-message error))])
+    (match (admit-res-file! (&mut g) (&mut budget) (& res-path))
+      [(Ok) (test.assert-true false "over-budget .res file accepted")]
+      [(Err message)
+        (test.assert-true
+          (string.contains (& message) "resource file exceeds input limit")
+          message)])
+    (let
+      [_rm-file (fs.try-remove-file-if-exists (& res-path))]
+      [_rm-dir (fs.try-remove-dir-if-exists (& root))]
+      unit)))
