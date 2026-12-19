@@ -120,10 +120,6 @@
 (define (ast-type-pool-revision-invalidate! [cell : u64]) : i64
   (ast-type-pool-revision-truncate! cell (ast-type-pool-cursor-count cell)))
 
-(defmacro (ast-global-shared-view [place : Expr]) : Expr
-  `(unsafe
-    (ptr-read (ptr-addr-of ,place))))
-
 (defmacro (ast-array-shared-view [items : Expr] [index : Expr]) : Expr
   `(unsafe
     (ptr-read (ptr-offset (__tl_array-data ,items) ,index))))
@@ -142,14 +138,6 @@
 (defmacro (ast-place-shared-view [place : Expr]) : Expr
   `(unsafe
     (ptr-read (ptr-addr-of ,place))))
-
-(define (ast-decl-box-shared-view [value : (Box AstDecl)]) : AstDecl
-  (let
-    [address : i64
-      (unsafe
-        (ptr-read (ptr-cast (ptr-addr-of value) : (Ptr i64))))]
-    (unsafe
-      (ptr-read (int->ptr (cast address : u64) : (Ptr AstDecl))))))
 
 (cfg
   compiler-arena-debug
@@ -4267,10 +4255,6 @@
       (unsafe
         (ast-node-pools-state-install! expr-pool type-pool owner-arena)))))
 
-(define (ast-node-pool-context-shared-view
-  [pools : (& pools AstNodePoolContext)]) : AstNodePoolContext
-  (AstNodePoolContext pools.expr-pool pools.type-pool pools.owner-arena))
-
 ;; Clone the wrapper cells while retaining their backing storage and cursor.
 (define (ast-node-pool-context-clone [pools : AstNodePoolContext]) : AstNodePoolContext
   (let
@@ -5978,18 +5962,10 @@
 (defstruct AstDeclMeta
   (value (Box AstDeclMetaValue)))
 
-(define ast-decl-meta-runtime : AstDeclMeta
-  (AstDeclMeta (box (Runtime 0))))
-
-(define (ast-decl-meta-runtime-shared-view) : AstDeclMeta
-  (ast-global-shared-view ast-decl-meta-runtime))
-
 ;; Parsing and surface hydration share the same allocation rule: the ordinary
-;; unmarked runtime declaration uses the singleton metadata box.
+;; unmarked runtime declaration constructs the Runtime value directly.
 (define (ast-decl-meta-runtime-with-aggregate-markers [markers : i64]) : AstDeclMeta
-  (if (= markers 0)
-    (ast-decl-meta-runtime-shared-view)
-    (AstDeclMeta (box (Runtime markers)))))
+  (AstDeclMeta (box (Runtime markers))))
 
 (defenum AstTestIgnoreReason
   (No)
@@ -6094,14 +6070,6 @@
   (offset i64)
   (len i64)
   (prependable bool))
-
-(define (ast-decl-list-box-shared-view [value : (Box AstDeclList)]) : AstDeclList
-  (let
-    [address : i64
-      (unsafe
-        (ptr-read (ptr-cast (ptr-addr-of value) : (Ptr i64))))]
-    (unsafe
-      (ptr-read (int->ptr (cast address : u64) : (Ptr AstDeclList))))))
 
 (defenum AstDeclListStep
   (Nil)
@@ -6480,27 +6448,12 @@
 (define (ast-type-id-fallback) : i64
   0)
 
-;; Shared zero-length backing store for the empty i64-slot lists below.
-;;
-;; `(__tl_make-array i64 0)` is not free: it still runs `tl_alloc` and the
-;; `tl_array_zero` call the make-array lowering emits for a non-literal length,
-;; and the self-compile builds millions of empty lists (`ast-variant-def-fallback`
-;; alone builds one type list and one cleanup list per call). A zero-length array
-;; can never be indexed and never be written -- `push` only stores after `grow`
-;; has replaced `slots` with private storage, because `len < array-length slots`
-;; is false at capacity 0 -- so one program-lifetime array is safe to hand to
-;; every empty list. Only the `slots` fat pointer is shared; the list struct
-;; itself is a per-value copy, so a later `grow` rebinds that copy's field and
-;; leaves this array untouched.
-;;
-;; This global is initialized at startup in the program arena, so it outlives
-;; every per-phase arena that can hold a list pointing at it.
-(define ast-empty-i64-slots : (__tl_dyn-array i64)
-  (__tl_make-array i64 0))
-
+;; Empty i64-slot lists use a literal zero-length array descriptor, which the
+;; make-array lowering emits without allocating; positive capacities allocate
+;; uninitialized backing.
 (define (ast-id-slots-with-capacity [capacity : i64]) : (__tl_dyn-array i64)
   (if (<= capacity 0)
-    (ast-global-shared-view ast-empty-i64-slots)
+    (__tl_make-array i64 0)
     (ast-uninit-i64s capacity)))
 
 (define (ast-type-list-with-capacity [capacity : i64]) : AstTypeList
@@ -7435,25 +7388,12 @@
   [cleanups : AstVariantPayloadCleanupList]) : AstVariantDef
   (Def name fields cleanups))
 
-;; One shared fallback value instead of one per call.
-;;
-;; Every one of this function's call sites is the default argument of a
-;; bounds-checked `ast-variant-def-list-get`, so the value is built eagerly on
-;; every lookup and discarded on every hit, each construction allocating two
-;; list structs plus the enum. Sharing is safe
-;; for the same reason the hit path is: `ast-variant-def-list-get` hands back a
-;; value callers only destructure and read (a caller that mutated it would
-;; already be writing into the stored element on the hit path), and both payload
-;; lists are empty with the shared zero-length backing, so even a `push` on a
-;; copy grows into private storage before it stores anything.
-;;
-;; Declared after `ast-empty-i64-slots` and
-;; `ast-empty-variant-payload-cleanup-slots`, which its initializer reads.
-(define ast-variant-def-fallback-value : AstVariantDef
-  (Def 0 (ast-type-list-new) (ast-variant-payload-cleanup-list-new)))
-
+;; Every call site is the default argument of a bounds-checked
+;; `ast-variant-def-list-get`, so the value is built eagerly on every lookup and
+;; discarded on every hit. Both payload lists are empty descriptors over
+;; zero-length backing, so constructing the fallback allocates nothing.
 (define (ast-variant-def-fallback) : AstVariantDef
-  (ast-global-shared-view ast-variant-def-fallback-value))
+  (Def 0 (ast-type-list-new) (ast-variant-payload-cleanup-list-new)))
 
 (dense_list.compiler-dense-list-operations
   AstVariantDef
@@ -11710,9 +11650,14 @@
   (shared-expr-base i64)
   (shared-type-base i64)
   (persist-in-place bool)
-  ;; Two String slots owned by the compaction entry point: the last generated
-  ;; identity key seen and its destination copy (ast-compaction-copy-generated-key).
+  ;; Cache owned by the compaction entry point: the last generated identity key's
+  ;; source storage and its destination copy (ast-compaction-copy-generated-key).
   (generated-key-cache-address u64))
+
+(defstruct AstGeneratedKeyCache
+  (copy String)
+  (source-address u64)
+  (source-length i64))
 
 ;; Return the backing address, not the address of the dynamic-array descriptor.
 ;; Compaction maps are allocated at their final length, never grow, and remain
@@ -12427,8 +12372,14 @@
 
 (define (ast-compaction-remap-expr-list
   [remap : (& remap AstProgramCompactionRemap)]
-  [exprs : AstExprList]) : AstExprList
-  (ast-expr-list-map exprs ast-compaction-remap-expr-id remap))
+  [exprs : (& exprs AstExprList)]) : AstExprList
+  (let
+    [out : AstExprList (ast-expr-list-with-capacity (ast-expr-list-len exprs))]
+    (for [index (iterator.range 0 (ast-expr-list-len exprs))]
+      (ast-expr-list-push
+        (&mut out)
+        (ast-compaction-remap-expr-id remap (ast-expr-list-get exprs index 0))))
+    out))
 
 (define (ast-compaction-remap-expr
   [remap : (& remap AstProgramCompactionRemap)]
@@ -12534,24 +12485,29 @@
 ;; key copied is the same immutable text, so sharing its copy is unobservable.
 (define (ast-compaction-copy-generated-key
   [remap : (& remap AstProgramCompactionRemap)]
-  [key : String]) : String
+  [key : (& key str)]) : String
   (unsafe
     (let
-      [slots : (MutPtr String)
-        (int->ptr remap.generated-key-cache-address : (MutPtr String))]
-      [cached-source : String (ptr-read slots)]
-      (if (ast-string-same-storage? (& key) (& cached-source))
-        (ptr-read (ptr-offset slots 1))
-        (let
-          [copy : String (string.copy (& key))]
-          (ptr-write! slots key)
-          (ptr-write! (ptr-offset slots 1) (ast-global-shared-view copy))
-          copy)))))
+      [cache : (MutPtr AstGeneratedKeyCache)
+        (int->ptr
+          remap.generated-key-cache-address
+          : (MutPtr AstGeneratedKeyCache))]
+      [slots : (MutPtr String) (ptr-cast cache : (MutPtr String))]
+      [source-address : u64 (ptr->int (string-data key))]
+      [source-length : i64 (string.string-length key)]
+      (unless
+        (and
+          (= (deref cache).source-address source-address)
+          (= (deref cache).source-length source-length))
+        (set! (deref cache).source-address source-address)
+        (set! (deref cache).source-length source-length)
+        (ptr-write! slots (string.copy key)))
+      (ptr-read slots))))
 
 (define (ast-compaction-remap-generated-meta
   [remap : (& remap AstProgramCompactionRemap)]
   [meta : (& AstGeneratedDeclMeta)]) : AstGeneratedDeclMeta
-  (match (owned_view.compiler-owned-reference-shared-view meta)
+  (match meta
     [(No) No]
     [(Some generator item args key)
       (Some
@@ -12696,12 +12652,9 @@
   [count : i64]) : AstDeclList
   (let
     [out : AstDeclList (ast-decl-list-with-capacity count)]
-    [key-cache : (Array String 2) (array "" "")]
+    [key-cache : AstGeneratedKeyCache (AstGeneratedKeyCache "" 0 -1)]
     [remap : AstProgramCompactionRemap
-      (ast-parsed-payload-remap
-        pools
-        (unsafe
-          (ptr->int (__tl_array-data key-cache))))]
+      (ast-parsed-payload-remap pools (ast-place-address key-cache))]
     (for [i (iterator.range 0 count)]
       (let
         [decl : AstDecl (owned_view.compiler-owned-element-view slots i)]
@@ -12832,7 +12785,7 @@
     [type-map : (__tl_dyn-array i32)
       (ast-compaction-id-map-create
         (ast-node-pool-context-type-len source-pools))]
-    [key-cache : (Array String 2) (array "" "")]
+    [key-cache : AstGeneratedKeyCache (AstGeneratedKeyCache "" 0 -1)]
     [remap : AstProgramCompactionRemap
       (AstProgramCompactionRemap
         source-pools
@@ -12848,8 +12801,7 @@
         0
         0
         false
-        (unsafe
-          (ptr->int (__tl_array-data key-cache))))]
+        (ast-place-address key-cache))]
     [dest-arena : i64 (ast-node-pool-context-base-arena dest-pools)]
     [out-program : AstProgram
       (begin
@@ -12952,7 +12904,7 @@
   [persist-in-place : bool]) : AstProgramCompaction
   (let
     [prev-arena : i64 (arena.tl_arena_current)]
-    [key-cache : (Array String 2) (array "" "")]
+    [key-cache : AstGeneratedKeyCache (AstGeneratedKeyCache "" 0 -1)]
     [remap : AstProgramCompactionRemap
       (AstProgramCompactionRemap
         source-pools
@@ -12964,8 +12916,7 @@
         shared-expr-base
         shared-type-base
         persist-in-place
-        (unsafe
-          (ptr->int (__tl_array-data key-cache))))]
+        (ast-place-address key-cache))]
     [dest-arena : i64 (ast-node-pool-context-payload-arena dest-pools)]
     [out-program : AstProgram
       (begin

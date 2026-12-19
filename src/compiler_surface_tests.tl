@@ -409,14 +409,11 @@
             (& bytes)
             structural-session
             (__tl_make-array i64 0))]
-        [before : arena.ArenaMark (arena.mark)]
         [decoded : ast.AstDeclMeta
           (surface_ast.surface-ast-read-decl-meta! (&mut reader))]
-        [after : arena.ArenaMark (arena.mark)]
         (and
           (codec.surface-ast-reader-valid? (& reader))
           (= (codec.surface-ast-reader-offset (& reader)) byte-count)
-          (or comptime? (!= expected-markers 0) (arena.mark-eq? before after))
           (match (__tl-box-place decoded.value)
             [(Runtime markers)
               (and (= markers expected-markers) (not comptime?))]
