@@ -28,8 +28,8 @@
 ;;   in its own DT_NEEDED. References from DSOs are not modelled here, so such
 ;;   a DSO is dropped; every drop where no retained DSO lists the dropped name
 ;;   adds an `unmodelled` trace entry, so the case is never silent.
-;; - Two retained inputs with one DT_NEEDED name are an `AmbiguousProvider`:
-;;   the loader can load only one of them.
+;; - For one DT_NEEDED name, byte-identical inputs keep the first retained
+;;   provider. Different contents are an `AmbiguousProvider`.
 ;; - The DT_NEEDED names of retained DSOs must be declared by the profile or be
 ;;   another input's DT_NEEDED name. They are checked, never recorded.
 ;;
@@ -113,7 +113,8 @@
 (defenum InputBody
   (ObjectInput ObjectView)
   (ArchiveInput object_views.Vec)
-  (DsoInput DsoView)
+  ;; The same bytes back the view, provider identity and final binding.
+  (DsoInput DsoView (__tl_dyn-array u8))
   (ScriptInput script.LinkerScript))
 
 (defstruct SelectFile
@@ -369,8 +370,29 @@
   (let
     [f : (& r SelectFile) (file-at request file)]
     (match f.body
-      [(DsoInput view) (& view)]
+      [(DsoInput view _) (& view)]
       [_ (io.panic "linker_elf_dso_select: retained input is not a DSO")])))
+
+(define (dso-bytes [request : (& r SelectRequest)] [file : i64]) : (&
+    r
+    (__tl_dyn-array u8))
+  (match (file-at request file).body
+    [(DsoInput _ bytes) (& bytes)]
+    [_ (io.panic "linker_elf_dso_select: retained input is not a DSO")]))
+
+;; Compare only competing providers, after AS_NEEDED. Input labels and the
+;; reader's caller-local provenance tokens cannot establish byte identity.
+(define (same-provider?
+  [request : (& SelectRequest)]
+  [first : i64]
+  [file : i64]) : bool
+  (let
+    [a (dso-bytes request first)]
+    [b (dso-bytes request file)]
+    (and
+      (= (array-length a) (array-length b))
+      (all? [i (iterator.range 0 (array-length a))]
+        (= (array-ref a i) (array-ref b i))))))
 
 ;: `name`, `name@V` or `name@@V` split into its parts.
 (define (new-binding [reference : (& str)] [weak : bool] [local : bool]) : Binding
@@ -661,8 +683,15 @@
         (let
           [first : i64 (array-ref s.needed.slots prior).file]
           [earlier : (& r SelectFile) (file-at request first)]
-          (unless
-            (= first file)
+          (when (= first file) (return unit))
+          (if (same-provider? request first file)
+            (trace!
+              s
+              (cat.str-cat
+                "reused "
+                (& earlier.label)
+                ": identical input "
+                (& f.label)))
             (diagnose!
               s
               (AmbiguousProvider
@@ -920,7 +949,7 @@
     [(ArchiveInput _)
       (scan-archive! s request file)
       (when (> s.group-depth 0) (ints.push-ref! (&mut s.group) file))]
-    [(DsoInput _) (load-dso! s request file as-needed)]
+    [(DsoInput _ _) (load-dso! s request file as-needed)]
     [(ScriptInput _) (expand-script! s request file as-needed depth)]))
 
 (define (version-row!
