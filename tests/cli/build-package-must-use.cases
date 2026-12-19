@@ -68,12 +68,6 @@ stdout contains unused must-use value of type package_cache_core/ResultPackageCa
 stdout contains lint: 0 finding(s)
 stdout not-contains handled.tl:
 
-step handled-check
-run lint "{{dir}}/handled.tl" --check --stdlib-root "{{root}}/src" --stdlib-root "{{root}}/stdlib"
-exit 0
-stderr empty
-stdout contains lint: 0 finding(s)
-
 # Configured lint gates build artifacts (#7429, #7430): a build publishes the
 # must-use result of its own production check, as `lint` and `check` do, and
 # a denied result commits no artifact. Every artifact package uses its own

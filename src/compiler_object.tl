@@ -148,6 +148,5 @@
 
 (define (compiler-object-data-record-list-ref
   [records : (& records CompilerObjectDataRecordList)]
-  [index : i64]) : CompilerObjectDataRecord
-  (owned_view.compiler-owned-reference-shared-view
-    (& (array-ref records.slots index))))
+  [index : i64]) : (& records CompilerObjectDataRecord)
+  (& (array-ref records.slots index)))

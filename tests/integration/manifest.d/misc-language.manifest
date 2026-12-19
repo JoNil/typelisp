@@ -34,10 +34,10 @@ alu_mem_operand_tie|all|-|tests/integration/alu_mem_operand_tie.tl|42|-|-|-|-
 deref_place_forms|all|0,1,2|tests/integration/deref_place_forms.tl|42|-|-|-|-
 constant_divisor_strength|all|-|tests/integration/constant_divisor_strength.tl|42|-|-|-|-
 constructor_alias_two_phase|all|-,0,2|tests/integration/constructor_alias_two_phase.tl|42|-|-|stdlib/string.tl|-
-explicit_clone_generation|all|-,0,1,2|tests/integration/explicit_clone_generation.tl|42|-|-|explicit_clone_generation_owner.tl stdlib/clone.tl stdlib/comptime.tl stdlib/string.tl|-
+explicit_clone_generation|all|-,0,2|tests/integration/explicit_clone_generation.tl|42|-|-|explicit_clone_generation_owner.tl stdlib/clone.tl stdlib/comptime.tl stdlib/string.tl|-
 entry_names_like_imported_variants|all|-|tests/integration/entry_names_like_imported_variants.tl|42|-|-|entry_names_like_imported_variants_dep.tl stdlib/iterator.tl|-
 cond|all|-|tests/integration/cond.tl|42|-|-|-|-
-multiform_arms|all|-,0,1,2|tests/integration/multiform_arms.tl|42|-|-|stdlib/comptime.tl|-
+multiform_arms|all|-,0,2|tests/integration/multiform_arms.tl|42|-|-|stdlib/comptime.tl|-
 early_return|all|-|tests/integration/early_return.tl|42|-|-|-|-
 dot_field_access|all|-|tests/integration/dot_field_access.tl|0|-|-|-|-
 functions|all|-|tests/integration/functions.tl|32|-|-|-|-

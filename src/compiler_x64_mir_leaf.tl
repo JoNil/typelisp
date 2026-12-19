@@ -994,14 +994,10 @@
       [(Some k) (< k 32)]
       [(None) false])))
 
-;; Whether a function may call or use a frame in MIR: every function at -O1
-;; and -O2. -Os keeps the frameless leaf scope, as the MIR lowering still lacks
-;; legacy patterns.
+;; Whether a function may call or use a frame in MIR: every optimized level
+;; (-O1, -O2, -Os). -O0 stays on the fast-compile path.
 (define (framed-mir? [st : bs.CompilerBackendState]) : bool
-  (cond
-    [(bs.compiler-backend-state-unoptimized? st) false]
-    [(not (bs.compiler-backend-state-scalar-registers-enabled? st)) true]
-    [else (not (bs.compiler-backend-state-optimize-for-size? st))]))
+  (not (bs.compiler-backend-state-unoptimized? st)))
 
 ;; A scalar, pointer or thin-reference type: the frameless leaf scope.
 (define (leaf-ty? [bases : i64] [ty : (& ast.AstType)]) : bool
@@ -7990,13 +7986,21 @@
       (return 0))
     (let
       [b0 : i64 b.instrs.len]
-      ;; No value lives in the cold pair: addresses are formed right there.
-      [pair? : bool (and o2? ctx.cold? (= (bit-and ctx.used 0xc00) 0))]
+      ;; No value lives in the canonical pair: addresses are formed right there.
+      [pair? : bool (and o2? (or ctx.cold? os?) (= (bit-and ctx.used 0xc00) 0))]
+      [canon? : bool (and os? (or pair? (and (>= ctx.s1 0) (>= ctx.s2 0))))]
       [s1 : i64 (pick pair? 11 ctx.s1)]
       [da : MirAddr (copy-addr! b ctx pi dv s1)]
-      ;; A thunk reads no %rsp base (its call moves %rsp) nor %rip.
+      ;; A thunk reads no %rsp base (its call moves %rsp) nor %rip. At -Os
+      ;; canonicalize into scratch registers with zero displacement so sites
+      ;; share one thunk per size.
       [plain? : bool
-        (and da.ok (= da.idx no-reg) (!= da.base r-rsp) (< da.base 16))]
+        (and
+          (not canon?)
+          da.ok
+          (= da.idx no-reg)
+          (!= da.base r-rsp)
+          (< da.base 16))]
       [dr : i64
         (cond
           [(not da.ok) -1]
@@ -8015,6 +8019,7 @@
         (cond
           [(not sa.ok) -1]
           [(and
+              (not canon?)
               (= sa.idx no-reg)
               (= sa.disp 0)
               (!= sa.base r-rsp)
@@ -8705,6 +8710,11 @@
           (alu! b mo.mir-op-shift-imm 8 mo.mir-shift-sar out 0 k)
           (when neg? (alu! b mo.mir-op-neg 8 0 out 0 0))))
       (return out))
+    ;; At -Os prefer the 11-byte hardware div/idiv over the ~40-byte magic
+    ;; multiply expansion (matching `compiler-backend-size-opt-active?`).
+    (when
+      (bs.compiler-backend-state-optimize-for-size? pi.backend-state)
+      (return -2))
     ;; `fix?`: the multiply leaves a correction that reads the dividend
     ;; (signed) or the magic (unsigned) again.
     (if sgn
@@ -13624,7 +13634,11 @@
                         (bs.compiler-backend-state-scalar-registers-enabled? st)
                         (not
                           (str.is-string-prefix-at sym "_tl_stdlib_crypto_" 0))
-                        (>= (+ scan.max-out-bytes local-bytes) 1024)
+                        (>=
+                          (+ scan.max-out-bytes local-bytes)
+                          (if (bs.compiler-backend-state-optimize-for-size? st)
+                            128
+                            1024))
                         (= (bit-and used (shl 1 r-rbp)) 0))))]
                 (for [ci
                   (it.range
@@ -13862,7 +13876,10 @@
                       [busy : Busy (busy-build (& ctx) seq use-blocks use-vars)]
                       [_hoist : unit
                         (when
-                          o2?
+                          (and
+                            o2?
+                            (not
+                              (bs.compiler-backend-state-optimize-for-size? st)))
                           (hoist-loop-consts! (&mut ctx) (&mut busy) seq))]
                       (match (emit-fn-body!
                         (&mut b)
@@ -14188,6 +14205,10 @@
               (and
                 framed?
                 (not cold?)
+                (not
+                  (and
+                    (bs.compiler-backend-state-optimize-for-size? st)
+                    (>= orig-vars 32)))
                 (not (bs.compiler-backend-state-debug-info? st))))]
           ;; A frameless leaf keeps its own blocks: the plan only splits calls.
           (when (and (not framed?) (!= o2p.vars orig-vars)) (return (None)))

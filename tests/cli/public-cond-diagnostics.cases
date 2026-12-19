@@ -371,6 +371,7 @@ stderr after ^error\[E0206\]:
 next-line .*main.tl:9:3$
 
 case generated-binding-cond-message-valid
+opt -
 each -
 file main.tl
 (import stdlib.comptime)
@@ -389,12 +390,30 @@ end-file
 run check "{{dir}}/main.tl" --target {{target}} --stdlib-root "{{root}}/stdlib"
 exit 0
 stdout contains Type checking passed!
+
+case generated-binding-cond-message-valid-compile
+each -
+file main.tl
+(import stdlib.comptime)
+(defmacro (generated-binding) : Expr
+  (comptime.expr-let-scope
+    "cond allows [else ...] only as the final arm"
+    (comptime.expr-int 7)
+    (comptime.expr-var "cond allows [else ...] only as the final arm")))
+
+(define (seven) : i32
+  (generated-binding))
+
+(define (main) : i64
+  (if (= (seven) 7) 0 1))
+end-file
 run compile "{{dir}}/main.tl" --target {{target}} --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" -o "{{dir}}/valid.s"
 exit 0
 stdout contains Wrote
 
 # A valid cond inside comptime still folds.
 case cond-comptime-valid
+opt -
 each -
 file main.tl
 (define k : i64 (comptime (cond [false 1] [else 2])))
@@ -405,6 +424,15 @@ end-file
 run check "{{dir}}/main.tl" --target {{target}} --stdlib-root "{{root}}/stdlib"
 exit 0
 stdout contains Type checking passed!
+
+case cond-comptime-valid-compile
+each -
+file main.tl
+(define k : i64 (comptime (cond [false 1] [else 2])))
+
+(define (main) : i64
+  (- (comptime (+ 1 (cond [false 1] [true 1] [else 3]))) k))
+end-file
 run compile "{{dir}}/main.tl" --target {{target}} --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" -o "{{dir}}/valid.s"
 exit 0
 stdout contains Wrote
@@ -423,12 +451,16 @@ next-line .*main.tl:2:20$
 stderr not-contains core-cond-missing-else
 
 case cond-valid
-opt 0 1 2
+opt -
 each -
 run check "{{root}}/tests/integration/cond.tl" --target {{target}} --stdlib-root "{{root}}/stdlib"
 exit 0
 stdout contains Type checking passed!
 stderr empty
+
+case cond-valid-compile
+opt 0 1 2
+each -
 run compile "{{root}}/tests/integration/cond.tl" --target {{target}} --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" -o "{{dir}}/valid.s"
 exit 0
 stdout contains Wrote

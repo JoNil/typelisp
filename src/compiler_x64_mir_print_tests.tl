@@ -1429,3 +1429,174 @@
           (& u)
           false
           "coff-s2b-closed-arg-entry-unwind")))))
+
+(define (build-framed-os-shrink-unit [coff : bool]) : mir_obj.MirObjectUnit
+  (let
+    [sink (mir_obj.mir-data-sink-new coff false)]
+    (for [f (iterator.range 0 2)]
+      (let
+        [b (mir_obj.mir-fn-builder-new)]
+        ;; Block 0: prologue (`push %rbx; sub $48, %rsp`) + branch.
+        (mir_obj.mir-fn-builder-begin-block! (&mut b))
+        (push-op! (&mut b) mir_obj.mir-op-push-r 8 0 0 3 0 0 0 0)
+        (push-op!
+          (&mut b)
+          mir_obj.mir-op-alu-ri
+          8
+          mir_obj.mir-alu-sub
+          4
+          0
+          0
+          0
+          0
+          48)
+        (when coff (mir_obj.mir-fn-builder-set-seh! (&mut b) 1 48 b.instrs.len))
+        (push-op! (&mut b) mir_obj.mir-op-cmp-ri 8 0 0 7 0 0 0 0)
+        (push-op! (&mut b) mir_obj.mir-op-jcc 0 4 0 0 0 0 0 2)
+        ;; Block 1: shared zero-fill + packed store-i run, then epilogue + ret.
+        (mir_obj.mir-fn-builder-begin-block! (&mut b))
+        (push-op! (&mut b) mir_obj.mir-op-xorps-zero 16 0 4 0 0 0 0 0)
+        (push-op! (&mut b) mir_obj.mir-op-store-xmm 16 0 255 4 4 0 0 0)
+        (push-op! (&mut b) mir_obj.mir-op-store-xmm 16 0 255 4 4 0 0 16)
+        (push-op! (&mut b) mir_obj.mir-op-store-i 8 0 255 4 0 0 0 99)
+        (push-op! (&mut b) mir_obj.mir-op-mov-ri 8 0 0 0 0 0 0 (+ 10 f))
+        (push-op!
+          (&mut b)
+          mir_obj.mir-op-alu-ri
+          8
+          mir_obj.mir-alu-add
+          4
+          0
+          0
+          0
+          0
+          48)
+        (push-op! (&mut b) mir_obj.mir-op-pop-r 8 0 3 0 0 0 0 0)
+        (push-op! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0 0 0 0)
+        ;; Block 2: intra-function warm tail matching Block 1's epilogue + ret.
+        (mir_obj.mir-fn-builder-begin-block! (&mut b))
+        (push-op! (&mut b) mir_obj.mir-op-mov-ri 8 0 0 0 0 0 0 (+ 20 f))
+        (push-op!
+          (&mut b)
+          mir_obj.mir-op-alu-ri
+          8
+          mir_obj.mir-alu-add
+          4
+          0
+          0
+          0
+          0
+          48)
+        (push-op! (&mut b) mir_obj.mir-op-pop-r 8 0 3 0 0 0 0 0)
+        (push-op! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0 0 0 0)
+        (mir_obj.mir-fn-builder-commit!
+          sink
+          (& (str_cat.str-cat "framed_os_" (string.int->string f)))
+          false
+          false
+          16
+          (& b))))
+    (mir_shrink.merge-tails! sink.address true)
+    (mir_shrink.outline-runs! sink.address true)
+    (mir_obj.mir-data-sink-finish sink (text_buf.empty))))
+
+(test
+  mir-print-framed-multiblock-and-coff-helper-tail-parity
+  (for [coff (array false true)]
+    (let
+      [u (build-framed-os-shrink-unit coff)]
+      [printed (mir_print.mir-object-unit-print-asm (& u))]
+      (test.assert-i64-eq u.fn-units.len 3 "two framed functions + one helper")
+      (test.assert-true (> u.fn-tail.len 0) "warm tails shared in ELF and COFF")
+      (test.assert-true
+        (string.contains (& printed) "call .Lmir_helper_0")
+        "printed asm calls private helper")
+      (assert-roundtrip-identical!
+        (& u)
+        false
+        (if coff
+          "framed-os-shrink-coff"
+          "framed-os-shrink-elf")))))
+
+(test
+  mir-print-located-abort-thunk-parity-elf-and-coff
+  (for [coff (array false true)]
+    (let
+      [sink (mir_obj.mir-data-sink-new coff false)]
+      (for [f (iterator.range 0 2)]
+        (let
+          [b (mir_obj.mir-fn-builder-new)]
+          [abort-sym
+            (mir_obj.mir-fn-builder-intern-sym!
+              (&mut b)
+              ".L_tl_abort_tl_oob_abort_at")]
+          (mir_obj.mir-fn-builder-begin-block! (&mut b))
+          (push-op! (&mut b) mir_obj.mir-op-push-r 8 0 0 3 0 0 0 0)
+          (push-op!
+            (&mut b)
+            mir_obj.mir-op-alu-ri
+            8
+            mir_obj.mir-alu-sub
+            4
+            0
+            0
+            0
+            0
+            32)
+          (when
+            coff
+            (mir_obj.mir-fn-builder-set-seh! (&mut b) 1 32 b.instrs.len))
+          (push-op! (&mut b) mir_obj.mir-op-cmp-ri 8 0 0 7 0 0 0 0)
+          (push-op! (&mut b) mir_obj.mir-op-jcc 0 4 0 0 0 0 0 2)
+          (mir_obj.mir-fn-builder-begin-block! (&mut b))
+          (push-op! (&mut b) mir_obj.mir-op-mov-ri 8 0 0 0 0 0 0 f)
+          (push-op!
+            (&mut b)
+            mir_obj.mir-op-alu-ri
+            8
+            mir_obj.mir-alu-add
+            4
+            0
+            0
+            0
+            0
+            32)
+          (push-op! (&mut b) mir_obj.mir-op-pop-r 8 0 3 0 0 0 0 0)
+          (push-op! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0 0 0 0)
+          (mir_obj.mir-fn-builder-begin-block! (&mut b))
+          (push-op! (&mut b) mir_obj.mir-op-load 8 0 6 4 255 0 0 16)
+          (push-op! (&mut b) mir_obj.mir-op-load 8 0 2 4 255 0 0 24)
+          (push-op! (&mut b) mir_obj.mir-op-call-sym 0 0 0 0 0 0 1 abort-sym)
+          (mir_obj.mir-fn-builder-add-abort-row!
+            (&mut b)
+            1
+            (+ 4096 f)
+            ".L_tl_abort_path_t"
+            "t.tl")
+          (when coff (push-op! (&mut b) mir_obj.mir-op-ud2 0 0 0 0 0 0 0 0))
+          (mir_obj.mir-fn-builder-commit!
+            sink
+            (& (str_cat.str-cat "ab_print_" (string.int->string f)))
+            false
+            false
+            16
+            (& b))))
+      (mir_shrink.merge-tails! sink.address true)
+      (mir_shrink.outline-runs! sink.address true)
+      (let
+        [legacy
+          (text_buf.append
+            (text_buf.empty)
+            ".text\n.L_tl_abort_tl_oob_abort_at:\n    ret\n")]
+        [u (mir_obj.mir-data-sink-finish sink legacy)]
+        [printed (mir_print.mir-object-unit-print-asm (& u))]
+        (test.assert-i64-eq u.fn-units.len 3 "two callers + one abort thunk")
+        (test.assert-true
+          (string.contains (& printed) "call tl_mir_athunk_0")
+          "printed asm calls shared abort thunk")
+        (assert-roundtrip-identical!
+          (& u)
+          false
+          (if coff
+            "abort-thunk-coff"
+            "abort-thunk-elf"))))))

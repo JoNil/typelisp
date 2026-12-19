@@ -15161,19 +15161,19 @@
 ;; source is admissible, and whether register death permits the one-instruction
 ;; form or the result must be reloaded.
 (define (compiler-backend-peephole-rmw-fold-candidates!
-  [backend-state : be_state.CompilerBackendState]
+  [state : be_state.CompilerBackendState]
   [stream : be_state.CompilerBackendStreamState]
   [v : be_state.CompilerBackendPeepholeLineVec]) : unit
   ;; A group the walk found no window in reaches this and stops: no array is
   ;; allocated, no record is read, and nothing below runs.
   (unless
     (= v.rmw-cand-len 0)
-    (compiler-backend-peephole-rmw-fold-candidate-spans! backend-state stream v)))
+    (compiler-backend-peephole-rmw-fold-candidate-spans! state stream (&mut v))))
 
 (define (compiler-backend-peephole-rmw-fold-candidate-spans!
   [backend-state : be_state.CompilerBackendState]
   [stream : be_state.CompilerBackendStreamState]
-  [v : be_state.CompilerBackendPeepholeLineVec]) : unit
+  [v : (&mut v be_state.CompilerBackendPeepholeLineVec)]) : unit
   (let
     [cands : (__tl_dyn-array i64) v.rmw-cands]
     [cand-count : i64 v.rmw-cand-len]

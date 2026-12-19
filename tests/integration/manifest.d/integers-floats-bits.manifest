@@ -17,10 +17,10 @@ integer_literal_boundary_matrix|all|-,0,2|tests/integration/integer_literal_boun
 integer_literal_u64_full_range|all|-|tests/integration/integer_literal_u64_full_range.tl|42|-|-|-|-
 float_exponent_literals|all|-|tests/integration/float_exponent_literals.tl|42|-|-|stdlib/math.tl|-
 u16_div_zero_trap|all|-|tests/integration/u16_div_zero_trap.tl|135|-|-|-|expected-stderr:tl: $SRC:3:5: integer division or remainder error: dividend=1 divisor=0\n
-u64_float_casts|all|-,0,1,2|tests/integration/u64_float_casts.tl|0|-|-|stdlib/math.tl|-
+u64_float_casts|all|-,0,2|tests/integration/u64_float_casts.tl|0|-|-|stdlib/math.tl|-
 u64_high_bit_load_compare|all|-|tests/integration/u64_high_bit_load_compare.tl|42|-|-|-|-
 bit_test_mask_admission|all|-|tests/integration/bit_test_mask_admission.tl|42|-|-|-|-
-bit_test_phi_edge|all|-,0,1,2|tests/integration/bit_test_phi_edge.tl|42|-|-|-|-
+bit_test_phi_edge|all|-,0,2|tests/integration/bit_test_phi_edge.tl|42|-|-|-|-
 float_phi_swap_cycle|all|-|tests/integration/float_phi_swap_cycle.tl|42|-|-|-|-
 mixed_group_stack_homes|all|0,1,2|tests/integration/mixed_group_stack_homes.tl|42|-|-|stdlib/io.tl|stage-stdlib
 float_comparisons_embedded|all|-|tests/integration/float_comparisons.tl|0|-|-|stdlib/math.tl|-

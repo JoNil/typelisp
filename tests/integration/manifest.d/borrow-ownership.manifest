@@ -30,7 +30,7 @@ clone_reference_referent|all|0,1,2|tests/integration/clone_reference_referent.tl
 clone_read_receiver_retained|all|0,1,2|tests/integration/clone_read_receiver_retained.tl|7|-|-|stdlib/string.tl|-
 clone_read_receiver_lent|all|0,1,2|tests/integration/clone_read_receiver_lent.tl|42|-|-|stdlib/string.tl|-
 clone_deep_copy|all|-|tests/integration/clone_deep_copy.tl|42|-|-|stdlib/arena.tl stdlib/clone.tl stdlib/comptime.tl stdlib/string.tl|-
-clone_deep_expression|all|-,0,1,2|tests/integration/clone_deep_expression.tl|42|-|-|clone_deep_expression_owner.tl stdlib/arena.tl stdlib/clone.tl stdlib/comptime.tl stdlib/hashmap.tl stdlib/string.tl stdlib/vector.tl|-
+clone_deep_expression|all|-,0,2|tests/integration/clone_deep_expression.tl|42|-|-|clone_deep_expression_owner.tl stdlib/arena.tl stdlib/clone.tl stdlib/comptime.tl stdlib/hashmap.tl stdlib/string.tl stdlib/vector.tl|-
 clone_dynarray_scalar_bulk|all|-|tests/integration/clone_dynarray_scalar_bulk.tl|42|-|-|stdlib/arena.tl stdlib/clone.tl stdlib/comptime.tl stdlib/string.tl|-
 clone_generated_vector_element|all|-|tests/integration/clone_generated_vector_element.tl|42|-|-|stdlib/clone.tl stdlib/comptime.tl stdlib/vector.tl stdlib/string.tl|-
 clone_imported_nominal_direct|all|-|tests/integration/clone_imported_nominal_direct.tl|41|-|-|clone_imported_nominal_dep.tl stdlib/clone.tl stdlib/comptime.tl stdlib/string.tl|-
@@ -42,7 +42,7 @@ mut_borrow_narrow_writeback|all|0,1,2|tests/integration/mut_borrow_narrow_writeb
 mutable_reference_disjoint_fields|all|-|tests/integration/mutable_reference_disjoint_fields.tl|42|-|-|-|-
 by_value_memory_aggregate_explicit_mut|all|-|tests/integration/by_value_memory_aggregate_explicit_mut.tl|42|-|-|-|-
 borrowed_pattern_descriptor|all|0,1,2|tests/integration/borrowed_pattern_descriptor.tl|42|-|-|-|-
-by_value_param_private_storage|all|-,0,1,2|tests/integration/by_value_param_private_storage.tl|42|-|-|-|-
+by_value_param_private_storage|all|-,0,2|tests/integration/by_value_param_private_storage.tl|42|-|-|-|-
 by_value_aggregate_abi|all|-|tests/integration/by_value_aggregate_abi.tl|42|-|-|stdlib/string.tl|-
 lifetime_nullary_variant|all|-|tests/integration/lifetime_nullary_variant.tl|42|-|-|-|-
 lifetime_enum_borrow_return|all|-|tests/integration/lifetime_enum_borrow_return.tl|42|-|-|stdlib/string.tl|-

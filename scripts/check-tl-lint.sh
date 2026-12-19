@@ -237,8 +237,13 @@ if ! [ "$LINT_BATCH_SIZE" -gt 0 ] 2>/dev/null; then
     exit 2
 fi
 src_concat_count=$(awk '/^src\// { count++ } END { print count + 0 }' "$FILES")
+stdlib_concat_count=$(awk '/^stdlib\// { count++ } END { print count + 0 }' "$FILES")
 if [ "$src_concat_count" -eq 0 ] && [ "$TL_LINT_SCOPED" -eq 0 ]; then
     echo "src deprecated-concat lint selected no tracked TypeLisp files" >&2
+    exit 1
+fi
+if [ "$stdlib_concat_count" -eq 0 ] && [ "$TL_LINT_SCOPED" -eq 0 ]; then
+    echo "stdlib deprecated-concat lint selected no tracked TypeLisp files" >&2
     exit 1
 fi
 echo "Linting TypeLisp sources for $count file(s) in batches of $LINT_BATCH_SIZE."
@@ -269,9 +274,10 @@ emit_src_core_tli() {
 # independently, so chunking preserves coverage while releasing compiler heap
 # state between batches on memory-constrained CI hosts. Materialize the same
 # ordered chunks so opt-in timing can attribute individual outliers. Split at
-# src/ boundaries as well as the size bound: compiler sources receive the union
-# of normal, deprecated-concat and redundant-begin rules in one parse/traversal,
-# while the other source units retain their existing opt-in rule scope.
+# src/ and stdlib/ boundaries as well as the size bound: compiler sources
+# receive normal, deprecated-concat and redundant-begin rules in one
+# parse/traversal; stdlib sources (including stdlib/tests/) receive normal and
+# deprecated-concat rules; other source units keep their existing rule scope.
 # Compiler importers outside src/ need the same import root and target as their builds.
 LINT_CHUNK_DIR="$WORKDIR/chunks"
 # Deterministic lint debt (docs/lint-baselines.md). A chunk whose files have no
@@ -432,6 +438,7 @@ fi
 
 lint_chunk_index=0
 src_concat_chunk_index=0
+stdlib_concat_chunk_index=0
 for lint_chunk in "$LINT_CHUNK_DIR"/lint.*.txt; do
     [ -f "$lint_chunk" ] || continue
     lint_chunk_index=$((lint_chunk_index + 1))
@@ -443,6 +450,9 @@ for lint_chunk in "$LINT_CHUNK_DIR"/lint.*.txt; do
             src/*) chunk_is_src=1; break ;;
         esac
     done < "$lint_chunk"
+    if [ -f "$lint_chunk.stdlib" ]; then
+        stdlib_concat_chunk_index=$((stdlib_concat_chunk_index + 1))
+    fi
     if [ -f "$lint_chunk.windows" ]; then
         # Source-only compiler consumers use the compiler reservation without a TLI dependency.
         printf '%s|%s\n' "$chunk_id" "$LINT_WINDOWS_CAP_MIB" >> "$LINT_POOL_SRC_QUEUE"
@@ -585,7 +595,7 @@ bounded_pool_run_job() {
     elif [ -f "$_lint_chunk.compiler" ]; then
         set -- --stdlib-root "$ROOT/src" "$@"
     elif [ -f "$_lint_chunk.stdlib" ]; then
-        set -- --stdlib-root "$ROOT/stdlib" "$@"
+        set -- --deprecated-string-concat --stdlib-root "$ROOT/stdlib" "$@"
     fi
     if [ "$NAME_CASE_CURRENT" -eq 1 ]; then
         set -- --name-case "$@"
@@ -690,7 +700,7 @@ debt=$(cat "$LINT_CHUNK_DIR"/lint.*.stdout 2>/dev/null | grep -c '^matched-debt 
 skipped=$(cat "$LINT_CHUNK_DIR"/lint.*.stdout 2>/dev/null | grep -c '^semantic-skipped ' || true)
 echo "TypeLisp lint check passed for $count file(s); 0 new finding(s); $debt baselined finding(s); $skipped baseline-checked file(s) skipped semantic findings after a typecheck failure, as --check does."
 
-if [ "$TL_LINT_SCOPED" -eq 1 ] && [ "$src_concat_count" -eq 0 ]; then
+if [ "$TL_LINT_SCOPED" -eq 1 ] && [ "$src_concat_count" -eq 0 ] && [ "$stdlib_concat_count" -eq 0 ]; then
     exit 0
 fi
 
@@ -733,4 +743,4 @@ if ! grep -F 'deprecated string concatenation primitive' \
     exit 1
 fi
 
-echo "TypeLisp src deprecated-concat lint passed for $src_concat_count file(s) in $src_concat_chunk_index batch(es); 0 finding(s); rejection probe passed."
+echo "TypeLisp deprecated-concat lint passed for $src_concat_count src file(s) in $src_concat_chunk_index batch(es) and $stdlib_concat_count stdlib file(s) in $stdlib_concat_chunk_index batch(es); 0 finding(s); rejection probe passed."

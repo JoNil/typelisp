@@ -98,13 +98,13 @@
           id))]))
 
 (define (compiler-parallel-move-seq-has-blocked?
-  [edges : CompilerParallelMoveEdgeSeq]
-  [blockers : CompilerParallelMoveEdgeSeq]) : bool
+  [edges : (& edges CompilerParallelMoveEdgeSeq)]
+  [blockers : (& blockers CompilerParallelMoveEdgeSeq)]) : bool
   (for [index (iterator.range 0 edges.len)]
     (when
       (compiler-parallel-move-edge-blocked?
         (array-ref edges.slots index)
-        (& blockers))
+        blockers)
       (return true)))
   false)
 
