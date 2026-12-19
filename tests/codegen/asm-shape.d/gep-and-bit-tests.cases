@@ -49,14 +49,14 @@ match movb[ ]
 case mask-test-admission
 source tests/integration/bit_test_mask_admission.tl
 in fn _tl_bit_test_mask_admission_parity_set
-count = 1 ^[[:space:]]+testb [$]1, %([abcd]l|[sd]il|[bs]pl|r[0-9]+b)$
-after ^[[:space:]]+testb [$]1, %([abcd]l|[sd]il|[bs]pl|r[0-9]+b)$
+count = 1 ^[[:space:]]+test[bq] [$]1, %([abcd]l|[sd]il|[bs]pl|r[0-9]+b|r[a-z0-9]+)$
+after ^[[:space:]]+test[bq] [$]1, %([abcd]l|[sd]il|[bs]pl|r[0-9]+b|r[a-z0-9]+)$
 next-line ^[[:space:]]+je[ ]
 not-match ^[[:space:]]+and[bwlq] [$]1, %[a-z0-9]+$
 not-match ^[[:space:]]+cmp[bwlq] [$]1, %[a-z0-9]+$
 in fn _tl_bit_test_mask_admission_bit3_clear
-count = 1 ^[[:space:]]+testb [$]8, %([abcd]l|[sd]il|[bs]pl|r[0-9]+b)$
-after ^[[:space:]]+testb [$]8, %([abcd]l|[sd]il|[bs]pl|r[0-9]+b)$
+count = 1 ^[[:space:]]+test[bq] [$]8, %([abcd]l|[sd]il|[bs]pl|r[0-9]+b|r[a-z0-9]+)$
+after ^[[:space:]]+test[bq] [$]8, %([abcd]l|[sd]il|[bs]pl|r[0-9]+b|r[a-z0-9]+)$
 next-line ^[[:space:]]+jne[ ]
 not-match ^[[:space:]]+and[bwlq] [$]8, %[a-z0-9]+$
 in fn _tl_bit_test_mask_admission_pair_both_set
@@ -119,7 +119,7 @@ exit 0
 case gep-load-cmp-spilled-stage
 source tests/integration/gep_load_cmp_spilled_stage.tl
 in fn _tl_gep_load_cmp_spilled_stage_changed_question
-count >= 4 ^[[:space:]]+cmpq \(%r[a-z0-9]+,%r[a-z0-9]+,8\), %r[a-z0-9]+$
+count >= 4 ^[[:space:]]+cmpq (\(%r[a-z0-9]+,%r[a-z0-9]+,8\), %r[a-z0-9]+|%r[a-z0-9]+, \(%r[a-z0-9]+,%r[a-z0-9]+,8\))$
 metric store-then-cmp-same-slot = 0
 in fn _tl_gep_load_cmp_spilled_stage_refused
 count = 0 ^[[:space:]]+cmpq \(%r[a-z0-9]+,%r[a-z0-9]+,8\), %r[a-z0-9]+$
@@ -140,8 +140,8 @@ count = 1 ^[[:space:]]+jae[ ]
 count = 2 ^[[:space:]]+j(l|ge)[ ]
 count = 2 ^[[:space:]]+cmpq %r[a-z0-9]+, %r[a-z0-9]+$
 in fn _tl_range_merge_unsigned_global_window
-match ^[[:space:]]+cmpq _tl_range_merge_unsigned_rm_len\(%rip\), %r[a-z0-9]+$
-count = 1 ^[[:space:]]+jae[ ]
+match ^[[:space:]]+cmpq (_tl_range_merge_unsigned_rm_len\(%rip\), %r[a-z0-9]+|%r[a-z0-9]+, _tl_range_merge_unsigned_rm_len\(%rip\))$
+count = 1 ^[[:space:]]+j(ae|be)[ ]
 not-match ^[[:space:]]+testq %r[a-z0-9]+, %r[a-z0-9]+$
 not-match ^[[:space:]]+j(l|ge)[ ]
 

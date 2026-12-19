@@ -53,6 +53,8 @@
       (regex.regex-compile "^\\.globl[[:space:]]" false)]
     [re-size : regex.RegexProg
       (regex.regex-compile "^[[:space:]]*\\.size[[:space:]]" false)]
+    [re-section : regex.RegexProg
+      (regex.regex-compile "^[[:space:]]*\\.section[[:space:]]" false)]
     [re-globl-any : regex.RegexProg
       (regex.regex-compile "^[[:space:]]*\\.globl[[:space:]]" false)]
     [out : bbc.ByteBufBuilder (bbc.byte-buf-builder-new)]
@@ -73,6 +75,8 @@
               (regex.regex-match-line? (& re-globl-col0) (& line)))
             (set! done true)]
           [(and in-fn is-fn (regex.regex-match-line? (& re-size) (& line)))
+            (set! done true)]
+          [(and in-fn (regex.regex-match-line? (& re-section) (& line)))
             (set! done true)]
           [(and
               in-fn
@@ -541,6 +545,7 @@
   (let
     [regs : svec.Vec (util.split-words-blank "r12 r13 r14 r15 rbx rbp")]
     [saved : i64 0]
+    [epilogues : i64 -1]
     [err : String ""]
     [k : i64 0]
     (while (and (= (string.string-length (& err)) 0) (< k 6))
@@ -550,9 +555,15 @@
         [pop-pat : String (str_cat.str-cat "popq %" (string.copy (& r)))]
         [pushes : i64 (count-lines-fixed lines (& push-pat))]
         [pops : i64 (count-lines-fixed lines (& pop-pat))]
-        (if (or (!= pushes pops) (> pushes 1))
-          (set! err (str_cat.str-cat "unbalanced-" r))
-          (+= saved pushes)))
+        (cond
+          [(> pushes 1) (set! err (str_cat.str-cat "unbalanced-" r))]
+          [(= pushes 0)
+            (when (!= pops 0) (set! err (str_cat.str-cat "unbalanced-" r)))]
+          [(or (< pops 1) (and (>= epilogues 0) (!= pops epilogues)))
+            (set! err (str_cat.str-cat "unbalanced-" r))]
+          [else
+            (when (< epilogues 0) (set! epilogues pops))
+            (+= saved pushes)]))
       (+= k 1))
     (if (> (string.string-length (& err)) 0)
       err
@@ -935,6 +946,7 @@
                 [(util.starts-with? (& mn) "ret")
                   (+= count (win64-dirty-count dirty))
                   (set! live false)]
+                [(string.eq (& mn) "ud2") (set! live false)]
                 [(util.starts-with? (& mn) "j")
                   (cond
                     [(util.starts-with? (& src) ".")
@@ -982,16 +994,22 @@
     (while (<= i n)
       (let
         [raw : String (svec.get lines i "")]
+        [trimmed : String (util.trim-blanks (& raw))]
         [first : i64
           (if (> (string.string-length (& raw)) 0)
             (util.byte-at (& raw) 0)
             0)]
+        [section? : bool
+          (and
+            (< i n)
+            (util.starts-with? (& trimmed) ".section")
+            (> (string.string-length (& trimmed)) 8)
+            (util.is-blank-byte? (util.byte-at (& trimmed) 8)))]
+        [label? : bool (and (< i n) (is-label? (& raw)))]
+        [fn-label? : bool
+          (and label? (or (< start 0) (util.is-alpha-byte? first) (= first 95)))]
         (when
-          (or
-            (= i n)
-            (and
-              (is-label? (& raw))
-              (or (util.is-alpha-byte? first) (= first 95))))
+          (or (= i n) section? fn-label?)
           (when
             (>= start 0)
             (let
@@ -1012,7 +1030,11 @@
                     (+= cur (ivec.get (& masks) k 0))
                     (+= k 1))))
               (+= count fn-count)))
-          (set! start i)))
+          (set!
+            start
+            (if fn-label?
+              i
+              -1))))
       (+= i 1))
     (string.int->string count)))
 

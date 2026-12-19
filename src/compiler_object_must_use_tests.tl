@@ -209,6 +209,10 @@
           "ResultCompilerDriverPackagePaths"
           true)
         (MustUseDecision
+          "compiler_driver_core"
+          "ResultCompilerDriverWindowsMirCoff"
+          true)
+        (MustUseDecision
           "compile_cli_core"
           "ResultCompileCliBatchEntryList"
           true)
