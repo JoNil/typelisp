@@ -4664,8 +4664,8 @@
       (& paths compiler_ast_types.AstDeclPathList)
       unit)))
 
-;; The lowerer still owns its load and prefix-cache handles by value. Keep
-;; that boundary here, borrowing the enclosing job on every route.
+;; Lower a loaded program while borrowing the enclosing job's load session and
+;; prefix cache on every route.
 (define (compiler-driver-lower-loaded-program
   [state : (& CompilerDriverState)]
   [source-root : String]
@@ -4680,9 +4680,8 @@
   [source-names : ci.InternSourceNameSessionHandle]) : compiler_lower.ResultCompilerLower
   (compiler_lower.lower-compiler-program-with-decl-paths-mode-cache-and-pools-and-source-names-and-load-state-and-intern-state
     (compiler-driver-state-owned-lower-state state)
-    (owned_view.compiler-owned-reference-shared-view (& state.load-session))
-    (owned_view.compiler-owned-reference-shared-view
-      (& state.typecheck-prefix-cache))
+    (& state.load-session)
+    (& state.typecheck-prefix-cache)
     (compiler-driver-state-typecheck state)
     source-root
     entry-path
@@ -5382,10 +5381,10 @@
 ;; frontend/job arena that the caller is about to retire.
 (define (compiler-driver-restore-parent-session!
   [home : arena.Arena]
-  [parent : compiler_load.CompilerLoadSessionState]
-  [pools : compiler_ast_types.AstPoolSelection]
-  [interns : ci.InternCompatState]
-  [builtins : cbi.CompilerBuiltinIdsState]) : unit
+  [parent : (& compiler_load.CompilerLoadSessionState)]
+  [pools : (& compiler_ast_types.AstPoolSelection)]
+  [interns : (& ci.InternCompatState)]
+  [builtins : (& cbi.CompilerBuiltinIdsState)]) : unit
   (in-arena
     home
     (ci.intern-compat-state-install! interns)
@@ -5404,7 +5403,7 @@
     (unsafe
       ;; unsafe: resets global analysis state; it holds no allocation of this arena
       (compiler-driver-reset-analysis-state!))
-    (cbi.state-install! (& builtins))))
+    (cbi.state-install! builtins)))
 
 ;; This scope's carrier belongs to the outer package-job scratch arena. Its
 ;; frontend and pool arenas can be retired while that carrier remains live.
@@ -5476,56 +5475,57 @@
 ;; Call while the package-job carrier arena is current, after every escaped
 ;; output has been copied to home and before native export compilation begins.
 (define (compiler-driver-package-runtime-scope-release!
-  [scope : CompilerDriverPackageRuntimeScope]) : unit
+  [scope : (&mut CompilerDriverPackageRuntimeScope)]) : unit
   (if (array-ref scope.released 0)
     unit
     (in-arena
       scope.job
       (set! (array-ref scope.released 0) true)
+      (compiler-driver-package-runtime-release-file-state! (&mut scope.state))
+      (compiler-driver-state-prefix-cache-clear! (& scope.state))
+      (compiler_backend.compiler-backend-state-release-final-arenas!
+        (compiler-driver-state-backend (& scope.state)))
+      (compiler_load.compiler-load-transfer-frontend-handoff!)
       (let
-        [state : CompilerDriverState scope.state]
-        (compiler-driver-package-runtime-release-file-state! (&mut state))
-        (compiler-driver-state-prefix-cache-clear! state)
-        (compiler_backend.compiler-backend-state-release-final-arenas!
-          (compiler-driver-state-backend state))
-        (compiler_load.compiler-load-transfer-frontend-handoff!)
-        (let
-          [retired : compiler_ast_types.AstNodePoolContext
-            (compiler-driver-state-pool-context state)]
-          [intern-arena : i64
-            (ci.intern-compat-state-persistent-arena
-              (& (array-ref state.intern-state 0)))]
-          (compiler-driver-restore-parent-session!
-            scope.home
-            scope.parent
-            scope.home-pools
-            scope.home-interns
-            scope.home-builtins)
-          (set!
-            (array-ref compiler-driver-active-state-pool-arena 0)
-            scope.home-profile-pool)
-          (set!
-            (array-ref compiler-driver-active-state-surface-arena 0)
-            scope.home-profile-surface)
-          (compiler_ast_types.ast-node-pool-context-destroy-storage! retired)
-          (ci.intern-compat-state-release-structural-generations!
-            (&mut (array-ref state.intern-state 0)))
-          (unsafe
-            (begin
-              (arena.tl_arena_destroy
-                (compiler_ast_types.ast-node-pool-context-base-arena retired))
-              (arena.tl_arena_destroy intern-arena)
-              (cfg
-                embedded-stdlib-tlci
-                (embedded_tlci.compiler-embedded-stdlib-tlci-forget-decoded!
-                  state.surface-arena))
-              (arena.tl_arena_destroy state.surface-arena)
-              (unless
-                (= (array-ref scope.frontend-arena 0) 0)
-                (arena.tl_arena_destroy (array-ref scope.frontend-arena 0)))))
-          (set! (array-ref scope.frontend-arena 0) 0)
-          (compiler_load.compiler-load-session-state-retire-child-cache-owners!
-            state.load-session))))))
+        [retired : compiler_ast_types.AstNodePoolContext
+          (compiler-driver-state-pool-context (& scope.state))]
+        [intern-arena : i64
+          (ci.intern-compat-state-persistent-arena
+            (& (array-ref scope.state.intern-state 0)))]
+        (compiler-driver-restore-parent-session!
+          scope.home
+          (& scope.parent)
+          (& scope.home-pools)
+          (& scope.home-interns)
+          (& scope.home-builtins))
+        (set!
+          (array-ref compiler-driver-active-state-pool-arena 0)
+          scope.home-profile-pool)
+        (set!
+          (array-ref compiler-driver-active-state-surface-arena 0)
+          scope.home-profile-surface)
+        (compiler_ast_types.ast-node-pool-context-destroy-storage! retired)
+        (ci.intern-compat-state-release-structural-generations!
+          (&mut (array-ref scope.state.intern-state 0)))
+        (unsafe
+          (begin
+            (arena.tl_arena_destroy
+              (compiler_ast_types.ast-node-pool-context-base-arena retired))
+            (arena.tl_arena_destroy intern-arena)
+            (cfg
+              embedded-stdlib-tlci
+              (embedded_tlci.compiler-embedded-stdlib-tlci-forget-decoded!
+                (compiler-driver-state-surface-arena (& scope.state))))
+            (arena.tl_arena_destroy
+              (compiler-driver-state-surface-arena (& scope.state)))
+            (unless
+              (= (array-ref scope.frontend-arena 0) 0)
+              (arena.tl_arena_destroy (array-ref scope.frontend-arena 0)))))
+        (set! (array-ref scope.frontend-arena 0) 0)
+        (compiler_load.compiler-load-session-state-embedded-provenance-clear!
+          (& scope.state.load-session))
+        (compiler_load.compiler-load-session-state-dotted-path-cache-reset!
+          (& scope.state.load-session))))))
 
 ;; Serial loading can update the live pool/interner carriers even when a
 ;; later import fails. Capture immediately after load, before matching its

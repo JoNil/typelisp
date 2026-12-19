@@ -1387,7 +1387,7 @@
             (repl-loop (&mut scope))))
         (tc.tc-serial-job-state-set! previous-job)
         (unsafe
-          (driver.compiler-driver-package-runtime-scope-release! scope)))))
+          (driver.compiler-driver-package-runtime-scope-release! (&mut scope))))))
   0)
 
 (define (repl-run-from [start : i64] [count : i64])

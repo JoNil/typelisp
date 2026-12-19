@@ -993,7 +993,8 @@
           (cfg_core.compiler-cfg-snapshot-to-env (& cfg-snapshot))
           lint
           link-inputs))]
-    (compiler_driver_core.compiler-driver-package-runtime-scope-release! scope)
+    (compiler_driver_core.compiler-driver-package-runtime-scope-release!
+      (&mut scope))
     result))
 
 (define (source-tool-emit-assembly-for-job

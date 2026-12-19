@@ -5,7 +5,6 @@
 (import stdlib.iterator)
 
 ;; lint-allow: unused-import -- used only by cfg-gated code.
-(import compiler_owned_view as owned_view)
 (import stdlib.arena)
 (import stdlib.string)
 (import stdlib.str_cat_runtime as str_cat)
@@ -932,21 +931,19 @@
           [(Err _) false]
           [(Ok loaded)
             (let
-              [stale : tlci_loader.TlciLoadedImage
-                (owned_view.compiler-owned-shared-view loaded)]
               [_inject : unit
                 (pages.tlci-pages-test-inject! false false false release-fails?)]
               [result : tlci_loader.ResultTlciLoaderUnit
                 (tlci_loader.tlci-loader-release loaded)]
               [dispatch : tlci_loader.ResultTlciMacroDispatch
                 (tlci_loader.tlci-loader-dispatch-macro
-                  (& stale)
+                  (& loaded)
                   "missing"
                   0
                   (& (__tl_make-array i64 0))
                   0)]
               [second : tlci_loader.ResultTlciLoaderUnit
-                (tlci_loader.tlci-loader-release stale)]
+                (tlci_loader.tlci-loader-release loaded)]
               [attempts : i64 pages.tlci-pages-test-release-attempts]
               [_reset : unit
                 (pages.tlci-pages-test-inject! false false false false)]
@@ -1040,8 +1037,6 @@
         [(Err _) false]
         [(Ok)
           (let
-            [stale : tlci_loader.TlciLoadedImage
-              (owned_view.compiler-owned-shared-view loaded)]
             [_inject : unit
               (begin
                 (tlci_loader.tlci-loader-test-index-arena-destroys-reset!)
@@ -1049,7 +1044,7 @@
             [result : tlci_loader.ResultTlciLoaderUnit
               (tlci_loader.tlci-loader-release loaded)]
             [second : tlci_loader.ResultTlciLoaderUnit
-              (tlci_loader.tlci-loader-release stale)]
+              (tlci_loader.tlci-loader-release loaded)]
             [attempts : i64 pages.tlci-pages-test-release-attempts]
             [destroys : i64 tlci_loader.tlci-loader-test-index-arena-destroys]
             [_reset : unit
