@@ -18,7 +18,6 @@
 (import compiler_specialize_tests as spec_tests)
 (import compiler_parse_core as parser)
 (import compiler_diagnostic as cdiag)
-(import compiler_owned_view as owned_view)
 (import stdlib.io)
 (import stdlib.string)
 
@@ -38,9 +37,7 @@
       ;; Grow the installed table without refreshing: a global-path floor
       ;; refresh for session B would move the global mark past mark-a.
       (ci.intern "driver-state-a/name.one.five")
-      (load.compiler-load-session-state-use-with-intern-state!
-        session-b
-        (owned_view.compiler-owned-shared-view b))
+      (load.compiler-load-session-state-use-with-intern-state! session-b b)
       ;; Full module/dotted metadata leaves B at 14 entries. Its owner-local
       ;; floor must observe that value without reading the installed table.
       (ci.intern-compat-state-intern (&mut b) "driver-state-b/name.two")

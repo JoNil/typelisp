@@ -392,12 +392,12 @@
             (compiler_typecheck_core.tc-job-state-new))
           (__tl-project-field
             (compiler_lower.compiler-lower-state-new-with-intern-state-and-profile-state
-              (owned_view.compiler-owned-shared-view intern-state)
+              intern-state
               profile-state
               load-session.invocation-paths.debug-info)
             address)
           (be_state.compiler-backend-state-new-with-metrics
-            (owned_view.compiler-owned-shared-view intern-state)
+            intern-state
             (profile_state.compiler-profile-state-metrics profile-state)
             (& load-session.invocation-paths.debug-path-remap))))]
     (match surface-state
@@ -5388,9 +5388,7 @@
   [builtins : cbi.CompilerBuiltinIdsState]) : unit
   (in-arena
     home
-    (unsafe
-      ;; unsafe: installs global intern state; replaced before this arena ends
-      (ci.intern-compat-state-install! interns))
+    (ci.intern-compat-state-install! interns)
     (unsafe
       (compiler_ast_types.ast-pool-selection-restore! pools))
     (if (array-ref parent.intern-state-ready 0)
@@ -5820,10 +5818,7 @@
         [_install-pools : unit
           (unsafe
             (compiler_ast_types.ast-node-pool-context-install! pools))]
-        [_install-interns : unit
-          (unsafe
-            ;; unsafe: installs global intern state; replaced before this arena ends
-            (ci.intern-compat-state-install! interns))]
+        [_install-interns : unit (ci.intern-compat-state-install! interns)]
         [_install-session
           : unit
           ;; This boundary uses the serial loader, whose parser advances the
@@ -5839,12 +5834,10 @@
             ;; unsafe: resets global analysis state; it holds no allocation of this arena
             (compiler-driver-reset-analysis-state!))]
         [discovery-cfgs : sym_i64_env.SymI64Env
-          (unsafe
-            ;; unsafe: interned cfg names live in the persistent intern arena
-            (compiler-driver-target-cfgs-with-debug
-              target
-              (target_cfg.compiler-target-user-cfgs cfg-names)
-              debug?))]
+          (compiler-driver-target-cfgs-with-debug
+            target
+            (target_cfg.compiler-target-user-cfgs cfg-names)
+            debug?)]
         [_open-tli : unit
           (unsafe
             ;; unsafe: TLI bundles own their own arenas and are released below

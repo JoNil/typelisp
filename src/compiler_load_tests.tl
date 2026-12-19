@@ -2540,10 +2540,7 @@
       (with-scratch
         (let
           [name : String (str_cat.str-cat "cache.floor." "transient")]
-          [interned : i64
-            (unsafe
-              ;; unsafe: interned names live in the persistent intern arena, not this one
-              (ci.intern name))]
+          [interned : i64 (ci.intern name)]
           (load.compiler-load-session-note-persistent!)
           interned))]
     (load.compiler-load-session-reset-interns!)
@@ -5352,9 +5349,7 @@
     [id-decoy : i64
       (ci.intern-compat-state-intern (&mut intern-decoy) "stdlib.decoy")]
     [_bind-a : unit
-      (load.compiler-load-session-state-use-with-intern-state!
-        state-a
-        (owned_view.compiler-owned-shared-view intern-a))]
+      (load.compiler-load-session-state-use-with-intern-state! state-a intern-a)]
     [_bind-b : unit
       (load.compiler-load-session-state-use-with-intern-state! state-b intern-b)]
     [decoy-pool-before : i64 (ci.intern-compat-state-pool-len (& intern-decoy))]
@@ -5791,13 +5786,9 @@
     [alias-b : i64 (ci.intern-compat-state-intern (&mut intern-b) "beta")]
     [name-b : i64 (ci.intern-compat-state-intern (&mut intern-b) "beta.right")]
     [_bind-a : unit
-      (load.compiler-load-session-state-use-with-intern-state!
-        state-a
-        (owned_view.compiler-owned-shared-view intern-a))]
+      (load.compiler-load-session-state-use-with-intern-state! state-a intern-a)]
     [_bind-b : unit
-      (load.compiler-load-session-state-use-with-intern-state!
-        state-b
-        (owned_view.compiler-owned-shared-view intern-b))]
+      (load.compiler-load-session-state-use-with-intern-state! state-b intern-b)]
     [decoy-index : i64 0]
     [ok : bool false]
     (while (<= (ci.intern-compat-state-pool-len (& decoy)) name-a)

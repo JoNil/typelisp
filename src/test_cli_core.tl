@@ -2858,9 +2858,7 @@
       (unsafe
         ;; unsafe: installs the global load session; replaced before this arena ends
         (driver.compiler-driver-reset-file-state!))
-      (unsafe
-        ;; unsafe: resets the global persistent intern arena
-        (ci.intern-persistent-arena-reset!))
+      (ci.intern-persistent-arena-reset!)
       (unsafe
         ;; unsafe: releases the global token buffers; they keep no allocation of this arena
         (compiler_load.compiler-load-transfer-frontend-handoff!))
@@ -2896,9 +2894,7 @@
             ;; unsafe: installs the global load session; replaced before this arena ends
             (driver.compiler-driver-reset-file-state!))
           (driver.compiler-driver-state-destroy-uncommitted-pools! retired)
-          (unsafe
-            ;; unsafe: resets the global persistent intern arena
-            (ci.intern-persistent-arena-reset!))
+          (ci.intern-persistent-arena-reset!)
           (unsafe
             ;; unsafe: releases the global token buffers; they keep no allocation of this arena
             (compiler_load.compiler-load-transfer-frontend-handoff!)))

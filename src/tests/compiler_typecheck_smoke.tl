@@ -5435,20 +5435,12 @@
           (= (ci.intern-compat-state-structural-count intern-a) 1407)
           (= (ci.intern-compat-state-structural-count intern-b) 2)
           (>=
-            (array-length
-              (__tl-project-field
-                (array-ref (array-ref intern-a.core 0).structural-table-cell 0)
-                entries))
+            (ci.intern-compat-state-structural-entries-capacity intern-a)
             2048)
           (=
             (ci.intern-structural-record-slot-bytes)
             (+ 36 (comptime (size-of (type String)))))
-          (>=
-            (array-length
-              (__tl-project-field
-                (array-ref (array-ref intern-a.core 0).structural-table-cell 0)
-                map-slots))
-            2048)
+          (>= (ci.intern-compat-state-structural-map-capacity intern-a) 2048)
           (=
             (ci.intern-active-table-id)
             (ci.intern-compat-state-table-id intern-b)))))

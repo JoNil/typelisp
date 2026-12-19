@@ -12455,7 +12455,9 @@
         (string.contains (& message) fragment))]))
 
 (define (intern-compat-state-generated-count [state : (& ci.InternCompatState)]) : i64
-  (- (- (ci.intern-capacity) 1) (array-ref state.core 0).generated-next-id))
+  (-
+    (- (ci.intern-capacity) 1)
+    (ci.intern-compat-state-generated-next-id state)))
 
 ;; Selection, generated linker-name canonicalization, source metadata, and
 ;; diagnostic spans all belong to the caller's compile job. A same-shaped

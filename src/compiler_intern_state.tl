@@ -259,15 +259,13 @@
       [session : ci.InternSourceNameSession (ptr-read ,session-ptr)]
       (and
         (=
-          (array-ref (array-ref session.core 0).table-id-cell 0)
+          (ci.intern-source-name-session-live-table-id (& session))
           session.table-id)
         (=
           (ci.intern-source-name-session-current-reset-generation (& session))
           session.reset-generation)
         (=
-          (__tl-project-field
-            (array-ref (array-ref session.core 0).structural-table-cell 0)
-            owner)
+          (ci.intern-source-name-session-live-structural-owner (& session))
           session.structural-owner)))))
 
 (define (intern-structural-session-valid?
@@ -333,22 +331,20 @@
       (unless
         (and
           (=
-            (array-ref (array-ref session.core 0).table-id-cell 0)
+            (ci.intern-source-name-session-live-table-id (& session))
             session.table-id)
           (=
             (ci.intern-source-name-session-current-reset-generation (& session))
             session.reset-generation)
           (=
-            (__tl-project-field
-              (array-ref (array-ref session.core 0).structural-table-cell 0)
-              owner)
+            (ci.intern-source-name-session-live-structural-owner (& session))
             session.structural-owner))
         (abort.compiler-abort
           "tl: compiler_intern_state.intern-structural-session-key: stale structural session table or generation\n"))
       (let
         [raw : i64
-          (ci.intern-structural-table-intern
-            (&mut (array-ref session.core 0).structural-table-cell)
+          (ci.intern-source-name-session-structural-table-intern!
+            (& session)
             kind
             left-id
             middle-id
@@ -358,8 +354,7 @@
         ;; coherent without touching an unrelated installed table.
         (when
           (= (ci.intern-active-table-id) table-id)
-          (ci.intern-active-structural-sync!
-            (& (array-ref session.core 0).structural-table-cell)))
+          (ci.intern-structural-sync-slot! session.core-slot))
         (InternStructuralKey raw)))))
 
 (define (intern-structural-session-composite-pair-key
@@ -440,22 +435,20 @@
       (unless
         (and
           (=
-            (array-ref (array-ref session.core 0).table-id-cell 0)
+            (ci.intern-source-name-session-live-table-id (& session))
             session.table-id)
           (=
             (ci.intern-source-name-session-current-reset-generation (& session))
             session.reset-generation)
           (=
-            (__tl-project-field
-              (array-ref (array-ref session.core 0).structural-table-cell 0)
-              owner)
+            (ci.intern-source-name-session-live-structural-owner (& session))
             session.structural-owner))
         (abort.compiler-abort
           "tl: compiler_intern_state.intern-structural-session-find-composite-triple-raw: invalid or stale structural session\n")))
     (let
       [probe : ci.InternStructuralProbe
-        (ci.intern-structural-table-probe
-          (& (array-ref session.core 0).structural-table-cell)
+        (ci.intern-source-name-session-structural-table-probe
+          (& session)
           (ci.intern-structural-kind-triple)
           left-id
           middle-id
@@ -478,15 +471,15 @@
       (let
         [session : ci.InternSourceNameSession
           (intern-structural-session-handle-session handle)]
-        [table
-          (& (array-ref (array-ref session.core 0).structural-table-cell 0))]
+        [table-len : i64
+          (ci.intern-source-name-session-structural-table-len (& session))]
         [raw : i64 (intern-structural-key-raw key)]
         [prefix : i64
           (+
             (ci.intern-structural-key-base)
             (* session.structural-owner (ci.intern-structural-key-owner-stride)))]
         [encoded-index : i64 (- raw prefix)]
-        (and (> encoded-index 0) (<= encoded-index table.len))))))
+        (and (> encoded-index 0) (<= encoded-index table-len))))))
 
 (define (intern-structural-session-key-index [key : InternStructuralKey]) : i64
   (-
@@ -498,22 +491,14 @@
 (define (intern-structural-session-record-for-raw
   [handle : InternStructuralSessionHandle]
   [raw : i64]) : InternMaybeStructuralRecord
-  ;; This is the pervasive mixed-name boundary. Keep all safety checks, but do
-  ;; them in one pass: layering record -> ownership -> validity repeatedly
-  ;; materialized the large session value and table record at every level.
+  ;; This is the pervasive mixed-name boundary. The session handle is compact,
+  ;; so its fields stay in registers across the one table-owner check.
   (if (or (< raw (ci.intern-structural-key-base)) (<= handle.address 0))
     No
     (let
-      [session-ptr : (Ptr ci.InternSourceNameSession)
-        (unsafe
-          (int->ptr
-            (cast handle.address : u64)
-            : (Ptr ci.InternSourceNameSession)))]
-      ;; Focused projections from the handle avoid copying the combined
-      ;; source-name session (ten arrays) and structural table (nine arrays).
-      [structural-owner : i64
-        (unsafe
-          (__tl-project-field (ptr-read session-ptr) structural-owner))]
+      [session : ci.InternSourceNameSession
+        (intern-structural-session-handle-session handle)]
+      [structural-owner : i64 session.structural-owner]
       (if (ci.intern-active-structural-session? structural-owner)
         (let
           [kind : i64 (ci.intern-active-structural-record-kind-or raw -1)]
@@ -526,18 +511,10 @@
                 (ci.intern-composite-middle-id-unchecked raw)
                 (ci.intern-composite-right-id-unchecked raw)))))
         (let
-          [table-ptr : (Ptr ci.InternStructuralTable)
-            (unsafe
-              (ptr-cast
-                (__tl_array-data
-                  (array-ref (deref session-ptr).core 0).structural-table-cell)
-                : (Ptr ci.InternStructuralTable)))]
           [table-owner : i64
-            (unsafe
-              (__tl-project-field (ptr-read table-ptr) owner))]
+            (ci.intern-source-name-session-live-structural-owner (& session))]
           [table-len : i64
-            (unsafe
-              (__tl-project-field (ptr-read table-ptr) len))]
+            (ci.intern-source-name-session-structural-table-len (& session))]
           [prefix : i64
             (+
               (ci.intern-structural-key-base)
@@ -554,28 +531,16 @@
             No
             (let
               [index : i64 (- encoded-index 1)]
-              [entries : (__tl_dyn-array ci.InternStructuralEntry)
-                (unsafe
-                  (__tl-project-field (ptr-read table-ptr) entries))]
-              [entry-ptr : (Ptr ci.InternStructuralEntry)
-                (unsafe
-                  (ptr-offset
-                    (ptr-cast
-                      (__tl_array-data entries)
-                      : (Ptr ci.InternStructuralEntry))
-                    index))]
+              [entry : ci.InternStructuralEntry
+                (ci.intern-source-name-session-structural-table-entry
+                  (& session)
+                  index)]
               (Some
                 (InternStructuralRecord
-                  (cast
-                    (unsafe
-                      (deref entry-ptr).kind)
-                    : i64)
-                  (unsafe
-                    (deref entry-ptr).left)
-                  (unsafe
-                    (deref entry-ptr).middle)
-                  (unsafe
-                    (deref entry-ptr).right))))))))))
+                  (cast entry.kind : i64)
+                  entry.left
+                  entry.middle
+                  entry.right)))))))))
 
 ;; The caller has just decoded `raw` through the explicit session and checked
 ;; that its record is a pair or triple. These cache projections deliberately do
@@ -587,20 +552,13 @@
   (let
     [session : ci.InternSourceNameSession
       (intern-structural-session-handle-session handle)]
-    [table-ptr : (Ptr ci.InternStructuralTable)
-      (unsafe
-        (ptr-cast
-          (__tl_array-data (array-ref session.core 0).structural-table-cell)
-          : (Ptr ci.InternStructuralTable)))]
-    [rendered-names : (__tl_dyn-array String)
-      (unsafe
-        (__tl-project-field (ptr-read table-ptr) rendered-names))]
+    [rendered-names-address : u64
+      (ci.intern-source-name-session-structural-rendered-names-address
+        (& session))]
     [index : i64 (- (bit-and raw (ci.intern-structural-key-index-mask)) 1)]
     (unsafe
       (ptr-read
-        (ptr-offset
-          (ptr-cast (__tl_array-data rendered-names) : (Ptr String))
-          index)))))
+        (ptr-offset (int->ptr rendered-names-address : (Ptr String)) index)))))
 
 (define (intern-structural-session-composite-rendered-name-record-unchecked!
   [handle : InternStructuralSessionHandle]
@@ -614,17 +572,12 @@
       (let
         [session : ci.InternSourceNameSession
           (intern-structural-session-handle-session handle)]
-        [table-ptr : (Ptr ci.InternStructuralTable)
-          (unsafe
-            (ptr-cast
-              (__tl_array-data (array-ref session.core 0).structural-table-cell)
-              : (Ptr ci.InternStructuralTable)))]
+        [rendered-names-address : u64
+          (ci.intern-source-name-session-structural-rendered-names-address
+            (& session))]
         [persistent-arena : i64
-          (unsafe
-            (__tl-project-field (ptr-read table-ptr) owning-arena))]
-        [rendered-names : (__tl_dyn-array String)
-          (unsafe
-            (__tl-project-field (ptr-read table-ptr) rendered-names))]
+          (ci.intern-source-name-session-structural-table-owning-arena
+            (& session))]
         [index : i64 (- (bit-and raw (ci.intern-structural-key-index-mask)) 1)]
         [persistent : String
           (ci.intern-persistent-copy-in-arena persistent-arena name)]
@@ -633,7 +586,7 @@
         (unsafe
           (ptr-write!
             (ptr-offset
-              (ptr-cast (__tl_array-data rendered-names) : (MutPtr String))
+              (int->ptr rendered-names-address : (MutPtr String))
               index)
             stored))
         persistent))))
@@ -664,18 +617,10 @@
         (if (ci.intern-active-structural-session? session.structural-owner)
           (ci.intern-active-structural-record-kind-or kind-raw kind-fallback)
           (let
-            [table-ptr : (Ptr ci.InternStructuralTable)
-              (unsafe
-                (ptr-cast
-                  (__tl_array-data
-                    (array-ref session.core 0).structural-table-cell)
-                  : (Ptr ci.InternStructuralTable)))]
             [table-owner : i64
-              (unsafe
-                (__tl-project-field (ptr-read table-ptr) owner))]
+              (ci.intern-source-name-session-live-structural-owner (& session))]
             [table-len : i64
-              (unsafe
-                (__tl-project-field (ptr-read table-ptr) len))]
+              (ci.intern-source-name-session-structural-table-len (& session))]
             [encoded-index : i64
               (-
                 kind-raw
@@ -689,19 +634,11 @@
               (<= encoded-index 0)
               (> encoded-index table-len))
               kind-fallback
-              (let
-                [entries : (__tl_dyn-array ci.InternStructuralEntry)
-                  (unsafe
-                    (__tl-project-field (ptr-read table-ptr) entries))]
-                (cast
-                  (unsafe
-                    (deref
-                      (ptr-offset
-                        (ptr-cast
-                          (__tl_array-data entries)
-                          : (Ptr ci.InternStructuralEntry))
-                        (- encoded-index 1))).kind)
-                  : i64)))))))))
+              (cast
+                (ci.intern-source-name-session-structural-table-entry
+                  (& session)
+                  (- encoded-index 1)).kind
+                : i64))))))))
 
 ;; Measurement/test boundary: report exact retained records by structural kind
 ;; without exposing table storage or making callers classify raw handles.
@@ -715,10 +652,18 @@
     (let
       [session : ci.InternSourceNameSession
         (intern-structural-session-handle-session handle)]
-      [table (& (array-ref (array-ref session.core 0).structural-table-cell 0))]
       [count : i64 0]
-      (for [index (iterator.range 0 table.len)]
-        (if (= (cast (array-ref table.entries index).kind : i64) kind)
+      (for [index
+        (iterator.range
+          0
+          (ci.intern-source-name-session-structural-table-len (& session)))]
+        (if (=
+          (cast
+            (ci.intern-source-name-session-structural-table-entry
+              (& session)
+              index).kind
+            : i64)
+          kind)
           (+= count 1)
           unit))
       count)))
@@ -1481,11 +1426,11 @@
       (let
         [session : ci.InternSourceNameSession
           (intern-structural-session-handle-session handle)]
-        [table
-          (& (array-ref (array-ref session.core 0).structural-table-cell 0))]
         [index : i64 (intern-structural-session-key-index key)]
-        [entry : (& session ci.InternStructuralEntry)
-          (& (array-ref table.entries index))]
+        [entry : ci.InternStructuralEntry
+          (ci.intern-source-name-session-structural-table-entry
+            (& session)
+            index)]
         [kind : i64 (cast entry.kind : i64)]
         [role : i64 entry.left]
         [first-id : i64 entry.middle]
