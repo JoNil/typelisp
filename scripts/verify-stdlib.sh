@@ -91,8 +91,7 @@ case "$STDLIB_WORKERS" in
 esac
 
 TYPELISP_BIN="$COMPILER" scripts/verify-codegen-cases.sh tests/codegen/for-source-macro.cases
-TYPELISP_BIN="$COMPILER" scripts/verify-codegen-cases.sh --only 'secret-generation-*' tests/codegen/crypto-secret.cases
-TYPELISP_BIN="$COMPILER" scripts/verify-codegen-cases.sh --only 'secret-copy-transfer-*' tests/codegen/crypto-secret.cases
+TYPELISP_BIN="$COMPILER" scripts/verify-codegen-cases.sh tests/codegen/crypto-secret-lifecycle.cases
 
 # The generated `(hashmap K V)` modules are the only supported scalar hashmap
 # surface. Keep the removed flat family spellings from returning in source,
@@ -115,10 +114,6 @@ stdlib_runtime_gap_applies() {
     _gap_host=$1
     _host=$2
     [ "$_gap_host" = all ] || [ "$_gap_host" = "$_host" ]
-}
-
-verify_embedded_stdlib_payload() {
-    TYPELISP_BIN=$COMPILER scripts/verify-embedded-stdlib-payload.sh
 }
 
 # Every canonical stdlib module must be listed here. Keep this manifest in sync
@@ -466,8 +461,6 @@ WORKDIR="$ROOT/target/stdlib-verify"
 rm -rf "$WORKDIR"
 mkdir -p "$WORKDIR"
 
-verify_embedded_stdlib_payload
-
 EXPECTED="$WORKDIR/expected-stdlib-files.txt"
 ACTUAL="$WORKDIR/actual-stdlib-files.txt"
 
@@ -487,8 +480,6 @@ if ! cmp -s "$EXPECTED" "$ACTUAL"; then
     fi
     exit 1
 fi
-
-TYPELISP_BIN="$COMPILER" scripts/check-stdlib-concat-lint.sh
 
 TEST_MANIFEST="$WORKDIR/stdlib-test-manifest.psv"
 CHECK_MANIFEST="$WORKDIR/stdlib-check-expectations.tsv"

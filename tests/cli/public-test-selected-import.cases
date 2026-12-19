@@ -56,6 +56,7 @@ stderr not-contains ok uses-table
 stderr contains TypeLisp tests: 1 passed; 0 failed; 0 ignored; 0 slow-skipped; 1 total
 
 case selected-import-transitive-aliases
+opt -
 sh CCV_roots=; if [ "{{each}}" = source ]; then CCV_roots="--stdlib-root {{root}}/stdlib"; fi
 file dep.tl
 (define seed : i64 4)
@@ -81,6 +82,29 @@ step check
 run check "{{dir}}/entry.tl" --target {{host-target}} {{roots}}
 stdout contains Type checking passed!
 stderr empty
+
+case selected-import-transitive-aliases-matrix
+sh CCV_roots=; if [ "{{each}}" = source ]; then CCV_roots="--stdlib-root {{root}}/stdlib"; fi
+file dep.tl
+(define seed : i64 4)
+(define (length) : i64 seed)
+(define table : (__tl_dyn-array i64) (__tl_make-array i64 (length)))
+(define (read-length) : i64 (array-length table))
+end-file
+file entry.tl
+(import dep as m)
+(import dep.table as slots)
+(import dep.table)
+(import dep.read-length as size)
+(import stdlib.test)
+(test uses-table
+  (test.assert-i64-eq (array-length slots) 4 "renamed global")
+  (test.assert-i64-eq (array-length table) 4 "duplicate global")
+  (test.assert-i64-eq (size) 4 "selected function"))
+(test unrelated unit)
+(define (main) : i64 (m.read-length))
+end-file
+cwd {{dir}}
 step compile
 run compile "{{dir}}/entry.tl" --target {{host-target}} --opt-level {{opt}} {{roots}} -o "{{dir}}/entry.s"
 stderr empty

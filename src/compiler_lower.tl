@@ -3197,8 +3197,8 @@
             [error : String
               (pointer_proof.pointer-proof-input-error
                 input
-                (owned_view.compiler-owned-shared-view program)
-                (owned_view.compiler-owned-shared-view spans))]
+                (& program)
+                (& spans))]
             (if (= (string.string-length (& error)) 0)
               (Ok program spans input lower-state)
               (Err
@@ -79376,9 +79376,8 @@
                             [(Requested input)
                               (pointer_proof.pointer-proof-input-bind!
                                 input
-                                (owned_view.compiler-owned-shared-view program)
-                                (owned_view.compiler-owned-shared-view
-                                  success.spans))])
+                                (& program)
+                                (& success.spans))])
                           (Ok program success.spans lower-state)))))]
                 [(Err message)
                   (let

@@ -7,12 +7,15 @@ target linux-x86_64 windows-x86_64
 opt 0 1 2
 
 case arena-end-with-owner-destroy-reject
+opt -
 run check "{{root}}/tests/safety/with_owner_destroy_unannotated_reject.tl" --target {{target}} --stdlib-root "{{root}}/stdlib"
 exit 1
 stdout empty
 stderr contains error[E0212]: typecheck: arena.destroy-safe! cannot invalidate `o` while `with` cleanup owner `w` holds values from it
 stderr contains tests/safety/with_owner_destroy_unannotated_reject.tl:26:30
 stderr not-contains arena-brand/
+
+case arena-end-with-owner-destroy-reject-compile
 run compile "{{root}}/tests/safety/with_owner_destroy_unannotated_reject.tl" --target {{target}} --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" -o "{{dir}}/rejected.s"
 exit 1
 stdout empty
@@ -20,11 +23,14 @@ stderr contains error[E0212]: typecheck: arena.destroy-safe! cannot invalidate `
 stderr contains tests/safety/with_owner_destroy_unannotated_reject.tl:26:30
 
 case arena-end-with-owner-rewind-reject
+opt -
 run check "{{root}}/tests/safety/with_owner_rewind_reject.tl" --target {{target}} --stdlib-root "{{root}}/stdlib"
 exit 1
 stdout empty
 stderr contains error[E0212]: typecheck: arena.rewind-safe! cannot invalidate `scratch` while `with` cleanup owner `owner` holds values from it
 stderr contains tests/safety/with_owner_rewind_reject.tl:23:29
+
+case arena-end-with-owner-rewind-reject-compile
 run compile "{{root}}/tests/safety/with_owner_rewind_reject.tl" --target {{target}} --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" -o "{{dir}}/rejected.s"
 exit 1
 stdout empty
@@ -32,11 +38,14 @@ stderr contains error[E0212]: typecheck: arena.rewind-safe! cannot invalidate `s
 stderr contains tests/safety/with_owner_rewind_reject.tl:23:29
 
 case arena-end-with-owner-invalidate-call-reject
+opt -
 run check "{{root}}/tests/safety/with_owner_invalidate_call_reject.tl" --target {{target}} --stdlib-root "{{root}}/stdlib"
 exit 1
 stdout empty
 stderr contains error[E0212]: typecheck: an :invalidate call cannot invalidate `o` while `with` cleanup owner `w` holds values from it
 stderr contains tests/safety/with_owner_invalidate_call_reject.tl:27:18
+
+case arena-end-with-owner-invalidate-call-reject-compile
 run compile "{{root}}/tests/safety/with_owner_invalidate_call_reject.tl" --target {{target}} --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" -o "{{dir}}/rejected.s"
 exit 1
 stdout empty
@@ -47,12 +56,8 @@ stderr contains tests/safety/with_owner_invalidate_call_reject.tl:27:18
 # holds; a call through an owner place names the owner local of its brand; a
 # borrow of the owner in scope does not rename the argument.
 case arena-end-with-owner-invalidate-call-arguments-reject
+opt -
 run check "{{root}}/tests/safety/with_owner_invalidate_call_second_brand_reject.tl" --target {{target}} --stdlib-root "{{root}}/stdlib"
-exit 1
-stdout empty
-stderr contains error[E0212]: typecheck: an :invalidate call cannot invalidate `second` while `with` cleanup owner `w` holds values from it
-stderr contains tests/safety/with_owner_invalidate_call_second_brand_reject.tl:30:29
-run compile "{{root}}/tests/safety/with_owner_invalidate_call_second_brand_reject.tl" --target {{target}} --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" -o "{{dir}}/rejected.s"
 exit 1
 stdout empty
 stderr contains error[E0212]: typecheck: an :invalidate call cannot invalidate `second` while `with` cleanup owner `w` holds values from it
@@ -62,16 +67,23 @@ exit 1
 stdout empty
 stderr contains error[E0212]: typecheck: an :invalidate call cannot invalidate `o` while `with` cleanup owner `w` holds values from it
 stderr contains tests/safety/with_owner_invalidate_call_place_reject.tl:32:20
-run compile "{{root}}/tests/safety/with_owner_invalidate_call_place_reject.tl" --target {{target}} --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" -o "{{dir}}/rejected.s"
-exit 1
-stdout empty
-stderr contains error[E0212]: typecheck: an :invalidate call cannot invalidate `o` while `with` cleanup owner `w` holds values from it
-stderr contains tests/safety/with_owner_invalidate_call_place_reject.tl:32:20
 run check "{{root}}/tests/safety/with_owner_invalidate_call_alias_reject.tl" --target {{target}} --stdlib-root "{{root}}/stdlib"
 exit 1
 stdout empty
 stderr contains error[E0212]: typecheck: an :invalidate call cannot invalidate `o` while `with` cleanup owner `w` holds values from it
 stderr contains tests/safety/with_owner_invalidate_call_alias_reject.tl:28:20
+
+case arena-end-with-owner-invalidate-call-arguments-reject-compile
+run compile "{{root}}/tests/safety/with_owner_invalidate_call_second_brand_reject.tl" --target {{target}} --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" -o "{{dir}}/rejected.s"
+exit 1
+stdout empty
+stderr contains error[E0212]: typecheck: an :invalidate call cannot invalidate `second` while `with` cleanup owner `w` holds values from it
+stderr contains tests/safety/with_owner_invalidate_call_second_brand_reject.tl:30:29
+run compile "{{root}}/tests/safety/with_owner_invalidate_call_place_reject.tl" --target {{target}} --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" -o "{{dir}}/rejected.s"
+exit 1
+stdout empty
+stderr contains error[E0212]: typecheck: an :invalidate call cannot invalidate `o` while `with` cleanup owner `w` holds values from it
+stderr contains tests/safety/with_owner_invalidate_call_place_reject.tl:32:20
 run compile "{{root}}/tests/safety/with_owner_invalidate_call_alias_reject.tl" --target {{target}} --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" -o "{{dir}}/rejected.s"
 exit 1
 stdout empty
@@ -81,12 +93,15 @@ stderr contains tests/safety/with_owner_invalidate_call_alias_reject.tl:28:20
 # Typing's in-arena self-check runs before the end operator for every end
 # kind: inside its own arena, each end reports that error, not the `with` owner.
 case arena-end-inside-arena-destroy-before-operator
+opt -
 run check "{{root}}/tests/safety/with_owner_end_inside_arena_destroy_reject.tl" --target {{target}} --stdlib-root "{{root}}/stdlib"
 exit 1
 stdout empty
 stderr contains error[E0212]: typecheck: arena.destroy-safe! cannot run inside the arena it destroys
 stderr contains tests/safety/with_owner_end_inside_arena_destroy_reject.tl:26:32
 stderr not-contains cleanup owner
+
+case arena-end-inside-arena-destroy-before-operator-compile
 run compile "{{root}}/tests/safety/with_owner_end_inside_arena_destroy_reject.tl" --target {{target}} --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" -o "{{dir}}/rejected.s"
 exit 1
 stdout empty
@@ -95,12 +110,15 @@ stderr contains tests/safety/with_owner_end_inside_arena_destroy_reject.tl:26:32
 stderr not-contains cleanup owner
 
 case arena-end-inside-arena-rewind-before-operator
+opt -
 run check "{{root}}/tests/safety/with_owner_end_inside_arena_rewind_reject.tl" --target {{target}} --stdlib-root "{{root}}/stdlib"
 exit 1
 stdout empty
 stderr contains error[E0212]: typecheck: arena.rewind-safe! cannot run inside the arena it rewinds
 stderr contains tests/safety/with_owner_end_inside_arena_rewind_reject.tl:27:31
 stderr not-contains cleanup owner
+
+case arena-end-inside-arena-rewind-before-operator-compile
 run compile "{{root}}/tests/safety/with_owner_end_inside_arena_rewind_reject.tl" --target {{target}} --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" -o "{{dir}}/rejected.s"
 exit 1
 stdout empty
@@ -109,12 +127,15 @@ stderr contains tests/safety/with_owner_end_inside_arena_rewind_reject.tl:27:31
 stderr not-contains cleanup owner
 
 case arena-end-inside-arena-invalidate-call-before-operator
+opt -
 run check "{{root}}/tests/safety/with_owner_end_inside_arena_invalidate_call_reject.tl" --target {{target}} --stdlib-root "{{root}}/stdlib"
 exit 1
 stdout empty
 stderr contains error[E0212]: typecheck: an :invalidate call cannot run inside the arena it destroys
 stderr contains tests/safety/with_owner_end_inside_arena_invalidate_call_reject.tl:29:20
 stderr not-contains cleanup owner
+
+case arena-end-inside-arena-invalidate-call-before-operator-compile
 run compile "{{root}}/tests/safety/with_owner_end_inside_arena_invalidate_call_reject.tl" --target {{target}} --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" -o "{{dir}}/rejected.s"
 exit 1
 stdout empty
@@ -123,10 +144,13 @@ stderr contains tests/safety/with_owner_end_inside_arena_invalidate_call_reject.
 stderr not-contains cleanup owner
 
 case arena-end-with-owner-accepted
+opt -
 run check "{{root}}/tests/integration/arena_invalidate_with_owner.tl" --target {{target}} --stdlib-root "{{root}}/stdlib"
 exit 0
 stdout contains Type checking passed!
 stderr empty
+
+case arena-end-with-owner-accepted-compile
 run compile "{{root}}/tests/integration/arena_invalidate_with_owner.tl" --target {{target}} --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" -o "{{dir}}/accepted.s"
 exit 0
 stdout contains Wrote {{native-dir}}/accepted.s

@@ -2293,9 +2293,7 @@
         assignments
         moves
         0)]
-    (pmove.compiler-parallel-move-seq-has-blocked?
-      (be_state.compiler-backend-global-shared-view edges)
-      edges)))
+    (pmove.compiler-parallel-move-seq-has-blocked? (& edges) (& edges))))
 
 (define (compiler-backend-arg-move-list-find
   [moves : (& CompilerBackendArgMoveSeq)]
@@ -5592,32 +5590,24 @@
   [want : i64]) : be_state.CompilerBackendMaybePhiCopy
   (for [i (iterator.range 0 copies.len)]
     (match (& (array-ref copies.slots i))
-      [(Copy dst _ _)
-        (when
-          (= dst want)
-          (return
-            (Some
-              (be_state.compiler-backend-global-array-element-shared-view
-                copies.slots
-                i))))]))
+      [(Copy dst source ty)
+        (when (= dst want) (return (Some (Copy dst source ty))))]))
   No)
 
 (define (compiler-backend-phi-copy-list-remove-dst
-  [copies : be_state.CompilerBackendPhiCopySeq]
+  [copies : (& copies be_state.CompilerBackendPhiCopySeq)]
   [dst : i64]) : be_state.CompilerBackendPhiCopySeq
   (let
     [out : be_state.CompilerBackendPhiCopySeq
       (be_state.compiler-backend-phi-copy-seq-with-capacity copies.len)]
     (for [i (iterator.range 0 copies.len)]
       (match (& (array-ref copies.slots i))
-        [(Copy found-dst _ _)
+        [(Copy found-dst source ty)
           (if (= found-dst dst)
             unit
             (be_state.compiler-backend-phi-copy-push!
               (&mut out)
-              (be_state.compiler-backend-global-array-element-shared-view
-                copies.slots
-                i)))]))
+              (Copy found-dst source ty)))]))
     out))
 
 ;; `loc` is the staging location threaded into the Temp this break creates:
@@ -5713,20 +5703,17 @@
     [out : be_state.CompilerBackendPhiCopySeq
       (be_state.compiler-backend-phi-copy-seq-with-capacity copies.len)]
     (for [i (iterator.range 0 copies.len)]
-      (let
-        [phi-copy : be_state.CompilerBackendPhiCopy
-          (be_state.compiler-backend-global-array-element-shared-view
-            copies.slots
-            i)]
-        (match (& phi-copy)
-          [(Copy dst _ _)
-            (if (compiler-backend-phi-copy-source-uses-home?
-              backend-state
-              assignments
-              phi-copy
-              dst)
-              unit
-              (be_state.compiler-backend-phi-copy-push! (&mut out) phi-copy))])))
+      (match (& (array-ref copies.slots i))
+        [(Copy dst source ty)
+          (if (compiler-backend-phi-copy-source-uses-home?
+            backend-state
+            assignments
+            (& (array-ref copies.slots i))
+            dst)
+            unit
+            (be_state.compiler-backend-phi-copy-push!
+              (&mut out)
+              (Copy dst source ty)))]))
     out))
 
 (define (compiler-backend-phi-copy-list-replace-source-var

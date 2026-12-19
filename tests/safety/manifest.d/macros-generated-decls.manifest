@@ -46,7 +46,6 @@ generated_module_substituted_condition_reject|check-fail|tests/safety/generated_
 generated_module_fixed_constructor_argument_reject|check-fail|tests/safety/generated_module_fixed_constructor_argument_reject.tl|-|typecheck: call `Box` argument 1 (parameter `fixed`) type mismatch: expected i64, found u8
 generated_module_partial_catalog_ok|check-ok|tests/safety/generated_module_partial_catalog_ok.tl|-|-
 generated_module_sibling_value_dependency_reject|check-fail|tests/safety/generated_module_sibling_value_dependency_reject.tl|tests/safety/generated_module_sibling_value_dependency_reject.tl:27:11|error[E0206]: typecheck: integer operator expects matching integer operands
-generated_module_sibling_value_dependency_reject_message|check-fail|tests/safety/generated_module_sibling_value_dependency_reject.tl|-|error[E0206]: typecheck: integer operator expects matching integer operands
 comptime_lambda_package_temporary_escape_reject|check-fail|tests/safety/comptime_lambda_package_temporary_escape_reject.tl|-|reference value would escape lexical scope
 comptime_lambda_reference_escape_reject|check-fail|tests/safety/comptime_lambda_reference_escape_reject.tl|-|lambda cannot capture immutable reference; reference value would escape lexical scope
 macro_reference_type_unquote_ok|run-exit|tests/safety/macro_reference_type_unquote_ok.tl|42|-
@@ -62,9 +61,7 @@ decls_generated_selected_conflict_reject|check-fail|tests/safety/decls_generated
 macro_operand_unbound_suggestion_reject|check-fail|tests/safety/macro_operand_unbound_suggestion_reject.tl|-|did you mean alpha?
 source_selected_generated_ok|check-ok|tests/safety/source_selected_generated_ok.tl|-|-
 source_selected_generated_missing_reject|check-fail|tests/safety/source_selected_generated_missing_reject.tl|-|module 'source_selected_generated_provider' has no selected item 'nothing'
-source_selected_generated_seen_missing_reject|check-fail|tests/safety/source_selected_generated_seen_missing_reject.tl|-|module 'source_selected_generated_provider' has no selected item 'nothing'
 source_selected_generated_seen_missing_span_reject|check-fail|tests/safety/source_selected_generated_seen_missing_reject.tl|tests/safety/source_selected_generated_seen_missing_reject.tl:3:1|module 'source_selected_generated_provider' has no selected item 'nothing'
-source_selected_generated_macro_missing_reject|check-fail|tests/safety/source_selected_generated_macro_missing_reject.tl|-|has no selected item 'missing-macro'
 source_selected_generated_macro_missing_span_reject|check-fail|tests/safety/source_selected_generated_macro_missing_reject.tl|tests/safety/source_selected_generated_macro_missing_reject.tl:2:1|module 'source_selected_generated_provider' has no selected item 'missing-macro'
 source_selected_generated_macro_conflict_reject|check-fail|tests/safety/source_selected_generated_macro_conflict_reject.tl|-|ambiguous import alias 'selected'
 source_selected_generated_macro_local_conflict_reject|check-fail|tests/safety/source_selected_generated_macro_local_conflict_reject.tl|-|collides with the declaration of 'selected' in the entry module

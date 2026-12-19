@@ -1044,18 +1044,11 @@
         (&mut extern-provided)
         0
         0)]
-    [representations : compiler_ir_types.CompilerIrRepresentationIndex
-      (be_state.compiler-backend-state-representations
-        backend-state
-        type-segment-bases
-        globals
-        (be_state.compiler-backend-global-shared-view functions)
-        externs)]
-    [tables : (Box be_state.CompilerBackendProgramTables)
+    [tables-box : (Box be_state.CompilerBackendProgramTables)
       (box
         (be_state.CompilerBackendProgramTables
           0
-          representations
+          (compiler_ir_types.compiler-ir-representation-index-empty)
           function-ids
           function-names
           (__tl_make-array String function-count)
@@ -1071,7 +1064,7 @@
           extern-provided))]
     [address : u64
       (unsafe
-        (ptr-read (ptr-cast (ptr-addr-of tables) : (Ptr u64))))]
+        (ptr-read (ptr-cast (ptr-addr-of tables-box) : (Ptr u64))))]
     (unsafe
       (ptr-write! (int->ptr address : (MutPtr u64)) address))
     (let
@@ -1100,7 +1093,16 @@
                   index
                   name
                   slot))])))
-      index)))
+      (let
+        [representations : compiler_ir_types.CompilerIrRepresentationIndex
+          (be_state.compiler-backend-state-representations
+            backend-state
+            type-segment-bases
+            globals
+            functions
+            externs)]
+        (set! (deref tables-box).representations representations)
+        index))))
 
 (define (compiler-backend-group-representation-kind
   [type-segment-bases : i64]
