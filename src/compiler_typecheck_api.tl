@@ -52,7 +52,7 @@
 ;; One typecheck run borrowing caller-owned loader and prefix-cache state.
 (defstruct TypecheckBorrowedRequest
   (:lifetimes load prefix)
-  (load-state (& load load.CompilerLoadSessionState))
+  (load-state (&mut load load.CompilerLoadSessionState))
   (prefix-cache (& prefix tc_core.TcPrefixSnapshotCacheState))
   (job-state tc_core.TcJobState)
   (program ast.AstProgram)
@@ -147,7 +147,7 @@
 ;; POST-EXPAND sees the expanded program before specialization: a test harness
 ;; prunes it to what its tests reach (#11196); other callers keep it whole.
 (define (typecheck-compiler-generate-and-expand!
-  [load-state : (& load.CompilerLoadSessionState)]
+  [load-state : (&mut load.CompilerLoadSessionState)]
   [job-state : tc_core.TcJobState]
   [program : (& ast.AstProgram)]
   [paths : (& ast.AstDeclPathList)]
@@ -263,7 +263,7 @@
     [intern-state : ci.InternCompatState intern-state]
     [phase-result : ResultCompilerDocExpand
       (match (typecheck-compiler-generate-and-expand!
-        (& load-state)
+        (&mut load-state)
         job-state
         (& program)
         (& paths)
@@ -411,7 +411,7 @@
         retain-global-call-effects)
       (typecheck-compiler-borrowed-request-checked-with-post-expand
         (TypecheckBorrowedRequest
-          (& load-state)
+          (&mut load-state)
           (& prefix-cache)
           job-state
           program

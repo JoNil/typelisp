@@ -1910,17 +1910,14 @@
       (let
         [bound-arg-1
           (ir.compiler-ir-function-seq-prepend
-            (&
+            (ot.opt-test-function-named
+              (string.copy qualified)
+              (ir.compiler-ir-instr-seq-empty))
+            (ir.compiler-ir-function-seq-prepend
               (ot.opt-test-function-named
-                (string.copy qualified)
-                (ir.compiler-ir-instr-seq-empty)))
-            (&
-              (ir.compiler-ir-function-seq-prepend
-                (&
-                  (ot.opt-test-function-named
-                    (string.copy plain)
-                    (ir.compiler-ir-instr-seq-empty)))
-                (& (ir.compiler-ir-function-seq-empty)))))]
+                (string.copy plain)
+                (ir.compiler-ir-instr-seq-empty))
+              (ir.compiler-ir-function-seq-empty)))]
         (opt.opt-function-index-build bound-arg-1))]
     [starts : (__tl_dyn-array i64) index.leaf-starts]
     (cond
@@ -2037,11 +2034,10 @@
 
 (define (smoke-inline-phi-functions [symbols : ot.OptInlineMultiTestSymbols]) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (& (smoke-inline-phi-caller symbols))
-    (&
-      (ir.compiler-ir-function-seq-prepend
-        (& (smoke-inline-phi-callee symbols))
-        (& (ir.compiler-ir-function-seq-empty))))))
+    (smoke-inline-phi-caller symbols)
+    (ir.compiler-ir-function-seq-prepend
+      (smoke-inline-phi-callee symbols)
+      (ir.compiler-ir-function-seq-empty))))
 
 (define (smoke-inline-phi-loop-repaired?
   [blocks : (& blocks ir.CompilerIrBlockList)]) : bool
@@ -2190,8 +2186,8 @@
       (ot.opt-test-inline-program-functions
         (ast.ast-node-pool-reader-type-segment-bases)
         (ir.compiler-ir-function-seq-prepend
-          (& caller)
-          (& (ir.compiler-ir-function-seq-empty)))
+          (ir.clone-compiler-ir-function (& caller))
+          (ir.compiler-ir-function-seq-empty))
         2)]
     (match (ot.opt-function-seq-find optimized "main")
       [(Some main)
@@ -2217,11 +2213,10 @@
       (ot.opt-test-inline-program-functions
         (ast.ast-node-pool-reader-type-segment-bases)
         (ir.compiler-ir-function-seq-prepend
-          (& caller)
-          (&
-            (ir.compiler-ir-function-seq-prepend
-              (& (ot.opt-inline-nonleaf-callee symbols))
-              (& (ir.compiler-ir-function-seq-empty)))))
+          caller
+          (ir.compiler-ir-function-seq-prepend
+            (ot.opt-inline-nonleaf-callee symbols)
+            (ir.compiler-ir-function-seq-empty)))
         2)]
     (match (ot.opt-function-seq-find optimized "main")
       [(Some main)

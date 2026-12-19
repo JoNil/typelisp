@@ -8714,7 +8714,7 @@
           (& request.entry-path)
           (tli_extract.tli-typecheck-for-extract-and-lower-with-templates
             (tc_api.TypecheckBorrowedRequest
-              (& scope.state.load-session)
+              (&mut scope.state.load-session)
               (& scope.state.typecheck-prefix-cache)
               scope.state.typecheck-state
               tc-program
@@ -9980,7 +9980,7 @@
           profile)]
       [_dependency-catalogs : unit
         (compiler_dependency_tlci.compiler-dependency-tlci-prepare-deps!
-          (& (load.compiler-load-serial-test-session-state))
+          (&mut (load.compiler-load-serial-test-session-state))
           (string.copy (& manifest-dir))
           (load.compiler-pkg-deps-from-list catalog-deps))]
       (if (or
@@ -10136,7 +10136,8 @@
       (load.compiler-load-serial-test-session-state)]
     (compiler_dependency_tlci.compiler-dependency-tlci-verification-finish!
       (& state))
-    (match (load.compiler-load-session-state-dependency-catalog-release! state)
+    (match (load.compiler-load-session-state-dependency-catalog-release!
+      (&mut state))
       [(Ok) status]
       [(Err message)
         (events.report-error

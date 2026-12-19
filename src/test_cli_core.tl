@@ -2696,7 +2696,7 @@
   [require-archive : bool])
   (:cold) : tli_cli.ResultTliPackageCatalogOpen
   (compiler_dependency_tlci.compiler-dependency-tlci-prepare-deps!
-    (& (compiler_load.compiler-load-serial-test-session-state))
+    (&mut (compiler_load.compiler-load-serial-test-session-state))
     (string.copy manifest-dir)
     (compiler_load.clone-compiler-pkg-deps deps))
   (match (tltest-open-stdlib-tli-for-session!
@@ -2738,7 +2738,7 @@
         -1))
     (compiler_load.compiler-load-tli-release!)
     (match (compiler_load.compiler-load-session-state-dependency-catalog-release!
-      load-state)
+      (&mut load-state))
       [(Ok) unit]
       [(Err _) unit])))
 

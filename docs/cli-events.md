@@ -152,8 +152,9 @@ require a schema version increment.
   evaluated. `package-runtime-assembly` reports the freshness decision for
   assembly and runtime artifacts after assembly emission. For these two caches,
   `path` is the runtime artifact path. `prebuilt-stdlib` reports `hit` when
-  the build hydrated prebuilt stdlib and `miss` when it used source stdlib.
-  Its `path` is the build entry source. `typecheck-prefix` reports `hits`,
+  the loader hydrated prebuilt stdlib and `miss` otherwise. Its `path` is the
+  build entry source or the file being checked. Single-file and batch checks
+  report it after each file's `load` phase. `typecheck-prefix` reports `hits`,
   `misses`, and `stores` from the prefix snapshot cache at the end of a compile
   batch, including a batch that stopped at a failed entry. Its `path` is the
   batch list. The counters have the same scope as `--prefix-cache-stats`.

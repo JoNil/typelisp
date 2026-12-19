@@ -27,7 +27,9 @@ step check
 exec "{{compiler}}" check main.tl --message-format json > plain
 exec "{{compiler}}" check main.tl --message-format json-telemetry > measured
 sh jq -e -s 'map(.kind) == ["command-status"]' "{{dir}}/plain" >/dev/null
-sh jq -e -s 'map(.kind) == ["compiler-phase","compiler-phase","compiler-phase","compiler-phase","command-status"] and (.[0:4] | map(.phase)) == ["read","parse","load","typecheck"] and all(.[0:4][]; .path == "main.tl" and (.duration_ms | type == "number" and . >= 0)) and .[-1].exit_code == 0' "{{dir}}/measured" >/dev/null
+sh jq -e -s 'map(.kind) == ["compiler-phase","compiler-phase","compiler-phase","compiler-cache","compiler-phase","command-status"] and (.[3] | [.cache,.path,.result]) == ["prebuilt-stdlib","main.tl","hit"] and (map(select(.kind == "compiler-phase")) | map(.phase) == ["read","parse","load","typecheck"] and all(.[]; .path == "main.tl" and (.duration_ms | type == "number" and . >= 0))) and .[-1].exit_code == 0' "{{dir}}/measured" >/dev/null
+exec "{{compiler}}" check main.tl --no-prebuilt-stdlib --message-format json-telemetry > measured
+sh jq -e -s '[.[] | select(.kind == "compiler-cache") | [.cache,.path,.result]] == [["prebuilt-stdlib","main.tl","miss"]] and .[-1].kind == "command-status" and .[-1].exit_code == 0' "{{dir}}/measured" >/dev/null
 step build
 exec "{{compiler}}" build main.tl -o main{{exe}} --message-format json > plain
 exec "{{compiler}}" build main.tl -o main{{exe}} --message-format json-telemetry > measured
@@ -67,6 +69,7 @@ sh jq -e -n --slurpfile events "{{dir}}/measured" --rawfile stats "{{dir}}/stats
 step check
 exec "{{compiler}}" check --batch check.txt --message-format json-telemetry > measured
 exit 0
+sh jq -e -s '[.[] | select(.kind == "compiler-cache" and .cache == "prebuilt-stdlib") | .path] == ["good.tl","bad.tl","good.tl"]' "{{dir}}/measured" >/dev/null
 sh jq -e -s '([.[] | select(.kind == "check-result") | [.index,.exit_code]] == [[0,0],[1,1],[2,1],[3,0]]) and ([.[] | select(.kind == "compiler-phase" and .path == "absent.tl") | .phase] == ["read"]) and any(.[]; .kind == "diagnostic") and .[-1].kind == "command-status" and .[-1].exit_code == 0' "{{dir}}/measured" >/dev/null
 
 case package-worker-telemetry
