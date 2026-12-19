@@ -23195,3 +23195,249 @@
           (array-ref s6.counts 3)
           0
           "(f) skipped source 0 discards")))))
+
+(test
+  macro-alias-cache-epoch-invalidation
+  (let
+    [job : tc_core.TcJobState (tc_core.tc-job-state-new)]
+    [state : tc_core.TcMacroState (tc_core.tc-job-state-macro-state job)]
+    [root : i64 (ci.intern "alias-epoch-root")]
+    [t1 : i64 (ci.intern "alias-epoch-t1")]
+    [t2 : i64 (ci.intern "alias-epoch-t2")]
+    [t3 : i64 (ci.intern "alias-epoch-t3")]
+    [t4 : i64 (ci.intern "alias-epoch-t4")]
+    [specs : (__tl_dyn-array i64) (__tl_make-array i64 10)]
+    [_specs : unit
+      (begin
+        (set! (array-ref specs 0) 0)
+        (set! (array-ref specs 1) root)
+        (set! (array-ref specs 2) 1)
+        (set! (array-ref specs 3) t1)
+        (set! (array-ref specs 4) 1)
+        (set! (array-ref specs 5) t2)
+        (set! (array-ref specs 6) 1)
+        (set! (array-ref specs 7) t3)
+        (set! (array-ref specs 8) 1)
+        (set! (array-ref specs 9) t4))]
+    [source : ast.AstDeclList (macro-segmented-event-rows (& specs))]
+    [paths : ast.AstDeclPathList
+      (tc_core.macro-paths-for-decls state (& source) (ci.intern "alias-epoch"))]
+    (tc_core.macro-expand-scratch-begin! state)
+    (tc_core.macro-segmented-program-begin!
+      job
+      (ast.ast-decl-list-new)
+      (ast.ast-decl-path-list-new)
+      (tc-test-copy-decl-list (& source))
+      (ast.clone-ast-decl-path-list (& paths)))
+    (macro-segmented-events-emit! job 3)
+    (tc_core.macro-alias-cache-build-segmented! job tc_core.IndexModuleAliases)
+    (let
+      [prefix-epoch : i64 (tc_core.tc-macro-import-index-control state 21)]
+      [tail-epoch : i64 (tc_core.tc-macro-import-index-control state 22)]
+      (tc_core.macro-alias-index-invalidate! state)
+      (tc_core.macro-alias-cache-build-segmented!
+        job
+        tc_core.IndexModuleAliases)
+      (test.assert-true
+        (and
+          (> prefix-epoch 0)
+          (= (tc_core.tc-macro-import-index-control state 21) prefix-epoch)
+          (> (tc_core.tc-macro-import-index-control state 22) tail-epoch)
+          (= (tc_core.macro-alias-cache-get state root (+ t1 1)) t1)
+          (= (tc_core.macro-alias-cache-get state root (+ t2 1)) t2)
+          (= (tc_core.macro-alias-cache-get state root (+ t3 1)) t3)
+          (= (tc_core.macro-alias-cache-get state root (+ t4 1)) t4))
+        "invalidation keeps the prefix epoch and rebuilds only the tail"))
+    (tc_core.macro-segmented-program-end! job)
+    (tc_core.macro-live-symbols-clear! state)
+    (tc_core.macro-expand-scratch-release! state)))
+
+(test
+  macro-alias-cache-prefix-overwrite-fallback
+  (let
+    [job : tc_core.TcJobState (tc_core.tc-job-state-new)]
+    [state : tc_core.TcMacroState (tc_core.tc-job-state-macro-state job)]
+    [root : i64 (ci.intern "alias-overwrite-root")]
+    [self-id : i64 (ci.intern "alias-overwrite-self")]
+    [other-id : i64 (ci.intern "alias-overwrite-other")]
+    [alias-id : i64 (ci.intern "alias-overwrite-alias")]
+    [span : ast.AstSourceSpan (ast.ast-source-span 1 1 1 2)]
+    [self-marker : ast.AstDeclList
+      (tc_core.macro-module-import-marker-decls self-id (Some self-id) span)]
+    [other-marker : ast.AstDeclList
+      (tc_core.macro-module-import-marker-decls other-id (Some alias-id) span)]
+    [source : ast.AstDeclList (ast.ast-decl-list-with-capacity 3)]
+    [_source : unit
+      (begin
+        (ast.ast-decl-list-push (&mut source) (Module root))
+        (ast.ast-decl-list-push
+          (&mut source)
+          (ast.ast-decl-list-ref self-marker 0))
+        (ast.ast-decl-list-push
+          (&mut source)
+          (ast.ast-decl-list-ref other-marker 0)))]
+    [paths : ast.AstDeclPathList
+      (tc_core.macro-paths-for-decls
+        state
+        (& source)
+        (ci.intern "alias-overwrite"))]
+    (tc_core.macro-expand-scratch-begin! state)
+    (tc_core.macro-segmented-program-begin!
+      job
+      (ast.ast-decl-list-new)
+      (ast.ast-decl-path-list-new)
+      (tc-test-copy-decl-list (& source))
+      (ast.clone-ast-decl-path-list (& paths)))
+    (macro-segmented-events-emit! job 2)
+    (tc_core.macro-alias-cache-build-segmented! job tc_core.IndexModuleAliases)
+    (test.assert-i64-eq
+      (tc_core.macro-alias-cache-get state root self-id)
+      self-id
+      "self prefix alias is indexed")
+    (tc_core.macro-alias-cache-put! state root self-id -3)
+    (test.assert-i64-eq
+      (tc_core.tc-macro-import-index-control state 23)
+      1
+      "tail overwrite marks the prefix entry")
+    (test.assert-i64-eq
+      (tc_core.macro-alias-cache-get state root self-id)
+      -3
+      "tail overwrite value applied")
+    (tc_core.macro-alias-index-invalidate! state)
+    (tc_core.macro-alias-cache-build-segmented! job tc_core.IndexModuleAliases)
+    (test.assert-i64-eq
+      (tc_core.tc-macro-import-index-control state 23)
+      0
+      "rebuild clears overwrite flag")
+    (test.assert-i64-eq
+      (tc_core.macro-alias-cache-get state root self-id)
+      self-id
+      "overwritten prefix entry falls back to a clear rebuild")
+    (test.assert-i64-eq
+      (tc_core.macro-alias-cache-get state root alias-id)
+      other-id
+      "suffix alias rebuilt after fallback")
+    (tc_core.macro-segmented-program-end! job)
+    (tc_core.macro-live-symbols-clear! state)
+    (tc_core.macro-expand-scratch-release! state)))
+
+(test
+  macro-alias-cache-epoch-wrap-fallback
+  (let
+    [job : tc_core.TcJobState (tc_core.tc-job-state-new)]
+    [state : tc_core.TcMacroState (tc_core.tc-job-state-macro-state job)]
+    [root : i64 (ci.intern "alias-wrap-root")]
+    [t1 : i64 (ci.intern "alias-wrap-t1")]
+    [t2 : i64 (ci.intern "alias-wrap-t2")]
+    [t3 : i64 (ci.intern "alias-wrap-t3")]
+    [t4 : i64 (ci.intern "alias-wrap-t4")]
+    [specs : (__tl_dyn-array i64) (__tl_make-array i64 10)]
+    [_specs : unit
+      (begin
+        (set! (array-ref specs 0) 0)
+        (set! (array-ref specs 1) root)
+        (set! (array-ref specs 2) 1)
+        (set! (array-ref specs 3) t1)
+        (set! (array-ref specs 4) 1)
+        (set! (array-ref specs 5) t2)
+        (set! (array-ref specs 6) 1)
+        (set! (array-ref specs 7) t3)
+        (set! (array-ref specs 8) 1)
+        (set! (array-ref specs 9) t4))]
+    [source : ast.AstDeclList (macro-segmented-event-rows (& specs))]
+    [paths : ast.AstDeclPathList
+      (tc_core.macro-paths-for-decls state (& source) (ci.intern "alias-wrap"))]
+    (tc_core.macro-expand-scratch-begin! state)
+    (tc_core.macro-segmented-program-begin!
+      job
+      (ast.ast-decl-list-new)
+      (ast.ast-decl-path-list-new)
+      (tc-test-copy-decl-list (& source))
+      (ast.clone-ast-decl-path-list (& paths)))
+    (macro-segmented-events-emit! job 3)
+    (tc_core.macro-alias-cache-build-segmented! job tc_core.IndexModuleAliases)
+    (tc_core.tc-macro-import-index-control-set! state 21 2147483647)
+    (tc_core.macro-alias-index-invalidate! state)
+    (tc_core.macro-alias-cache-build-segmented! job tc_core.IndexModuleAliases)
+    (test.assert-true
+      (and
+        (> (tc_core.tc-macro-import-index-control state 21) 0)
+        (< (tc_core.tc-macro-import-index-control state 21) 2147483647)
+        (= (tc_core.macro-alias-cache-get state root (+ t1 1)) t1)
+        (= (tc_core.macro-alias-cache-get state root (+ t2 1)) t2)
+        (= (tc_core.macro-alias-cache-get state root (+ t3 1)) t3)
+        (= (tc_core.macro-alias-cache-get state root (+ t4 1)) t4))
+      "epoch wrap clears stamps and rebuilds the whole table")
+    (tc_core.macro-segmented-program-end! job)
+    (tc_core.macro-live-symbols-clear! state)
+    (tc_core.macro-expand-scratch-release! state)))
+
+(test
+  tc-type-env-scoped-carrier-in-place-lookup-save-restore
+  (let
+    [job : tc_core.TcJobState (tc_core.tc-job-state-new)]
+    [env : tc_core.TcTypeEnv (tc_core.tc-empty-env-with-job-state job)]
+    [state : tc_core.TcTypeEnvScopedState
+      (tc_core.tc-type-env-scoped-state env)]
+    [name : i64 (ci.intern "carrier-in-place-name")]
+    [second : i64 (ci.intern "carrier-in-place-second")]
+    [carrier : tc_core.TcTypeEnvScopedCarrier
+      (tc_core.tc-type-env-scoped-carrier-bind-id
+        (tc_core.tc-type-env-scoped-carrier-from-env env)
+        name
+        ast.AstType.I64)]
+    [_entered : tc_core.TcTypeEnvScopedRuntimeSave
+      (tc_core.tc-type-env-scoped-runtime-enter! carrier)]
+    [pointer : (Box tc_core.TcTypeEnvScopedCarrier)
+      (tc_core.tc-type-env-scoped-state-carrier-ptr state)]
+    [mut-pointer : (Box tc_core.TcTypeEnvScopedCarrier)
+      (tc_core.tc-type-env-scoped-state-carrier-mut-ptr state)]
+    [address : i64
+      (unsafe
+        (deref (tc_core.tc-type-env-scoped-state-ptr state)).runtime-carrier-address)]
+    [index-ok : bool
+      (>= (tc_core.tc-type-env-scoped-runtime-lookup-index env name) 0)]
+    [bound-ok : bool (tc_core.tc-name-bound-selected-id? env name name)]
+    [lookup-ok : bool
+      (match (tc_core.tc-lookup-binding-selected-id-core
+        env
+        name
+        name
+        name
+        true
+        false)
+        [(tc_core.ResultTcBinding.Ok (ast.AstType.I64) _ _) true]
+        [_ false])]
+    [mutated : bool
+      (begin
+        (set! (deref mut-pointer).dirty false)
+        (not (deref pointer).dirty))]
+    [saved : tc_core.TcTypeEnvScopedRuntimeSave
+      (tc_core.tc-type-env-scoped-runtime-save env)]
+    [_bound : tc_core.TcTypeEnv
+      (tc_core.tc-bind-id env second ast.AstType.Bool)]
+    [second-bound : bool
+      (>= (tc_core.tc-type-env-scoped-runtime-lookup-index env second) 0)]
+    [exhausted : bool
+      (begin
+        (set! (deref mut-pointer).sidecar.stack.lookup-epoch 0)
+        (tc_core.tc-type-env-scoped-identity-exhausted? env))]
+    [_restored : unit (tc_core.tc-type-env-scoped-runtime-restore! saved)]
+    [second-restored : bool
+      (= (tc_core.tc-type-env-scoped-runtime-lookup-index env second) -1)]
+    [name-kept : bool
+      (>= (tc_core.tc-type-env-scoped-runtime-lookup-index env name) 0)]
+    [dirty-restored : bool (not (deref pointer).dirty)]
+    (test.assert-true
+      (and
+        (> address 0)
+        index-ok
+        bound-ok
+        lookup-ok
+        mutated
+        second-bound
+        exhausted
+        second-restored
+        name-kept
+        dirty-restored)
+      "carrier pointer lookup, save, bind and restore operate in place")))

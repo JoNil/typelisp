@@ -2684,6 +2684,21 @@
           : u64)
         : (Ptr TcTypeEnvScopedCarrier)))))
 
+(define (tc-type-env-scoped-state-carrier-ptr [state : TcTypeEnvScopedState]) : (Box
+    TcTypeEnvScopedCarrier)
+  (let
+    [address : u64
+      (cast
+        (tc-type-env-scoped-state-field state runtime-carrier-address i64)
+        : u64)]
+    (unsafe
+      (ptr-read
+        (ptr-cast (ptr-addr-of address) : (Ptr (Box TcTypeEnvScopedCarrier)))))))
+
+(define (tc-type-env-scoped-state-carrier-mut-ptr
+  [state : TcTypeEnvScopedState]) : (Box TcTypeEnvScopedCarrier)
+  (tc-type-env-scoped-state-carrier-ptr state))
+
 (define (tc-type-env-scoped-state-carrier-set!
   [state : TcTypeEnvScopedState]
   [carrier : TcTypeEnvScopedCarrier]) : unit
@@ -35138,23 +35153,18 @@
           (let
             [_rest-env : TcTypeEnv env]
             [state : TcTypeEnvScopedState (tc-type-env-scoped-state next-env)]
-            [carrier : TcTypeEnvScopedCarrier
-              (tc-type-env-scoped-state-carrier state)]
-            (tc-type-env-scoped-stack-push-slot!
-              (&mut
-                (__tl-project-field (__tl-project-field carrier sidecar) stack))
-              name-id
-              ty
-              0
-              None)
-            (tc-semantic-observe-binding! (& carrier.sidecar.stack))
+            [carrier : (Box TcTypeEnvScopedCarrier)
+              (tc-type-env-scoped-state-carrier-mut-ptr state)]
+            [_dirty : unit (set! (deref carrier).dirty true)]
+            [stack : (&mut carrier TcTypeEnvScopedStack)
+              (&mut (deref carrier).sidecar.stack)]
+            (tc-type-env-scoped-stack-push-slot! stack name-id ty 0 None)
+            (tc-semantic-observe-binding! stack)
             (tc-semantic-observe-binding-transfer!
-              (& carrier.sidecar.stack)
-              (- carrier.sidecar.stack.slot-count 1)
+              stack
+              (- stack.slot-count 1)
               next-env
-              false)
-            (set! carrier.dirty true)
-            (tc-type-env-scoped-state-carrier-set! state carrier))
+              false))
           unit)
         next-env))))
 
@@ -35833,13 +35843,12 @@
     (if (tc-type-env-scoped-runtime-active? next-env)
       (let
         [state : TcTypeEnvScopedState (tc-type-env-scoped-state next-env)]
-        [carrier : TcTypeEnvScopedCarrier
-          (tc-type-env-scoped-state-carrier state)]
+        [carrier : (Box TcTypeEnvScopedCarrier)
+          (tc-type-env-scoped-state-carrier-mut-ptr state)]
         (tc-type-env-scoped-stack-mark-latest-marker-id!
-          (&mut (__tl-project-field (__tl-project-field carrier sidecar) stack))
+          (&mut (deref carrier).sidecar.stack)
           name-id
-          marker-kind)
-        (tc-type-env-scoped-state-carrier-set! state carrier))
+          marker-kind))
       unit)
     next-env))
 
@@ -35981,14 +35990,15 @@
   [name-id : i64]
   [ty : ast.AstType]) : TcTypeEnv
   (let
-    [carrier : TcTypeEnvScopedCarrier (tc-type-env-scoped-runtime-current env)]
+    [carrier : (Box TcTypeEnvScopedCarrier)
+      (tc-type-env-scoped-state-carrier-ptr (tc-type-env-scoped-state env))]
     [carrier-kind : i64
       (if (and
         (or
           (tc-program-lifetime-id? name-id)
           (tc-scoped-stack-has-lifetime?
-            (& carrier.sidecar.stack)
-            (tc-type-env-structural-session carrier.env)
+            (& (deref carrier).sidecar.stack)
+            (tc-type-env-structural-session (deref carrier).env)
             name-id))
         (not (tc-internal-marker-name-id? name-id))
         (not (tc-env-head-is-own-arena-marker? env name-id)))
@@ -36077,13 +36087,12 @@
         [env : TcTypeEnv next-env]
         [flags : i64 tc-type-env-scoped-flag-unsafe]
         [state : TcTypeEnvScopedState (tc-type-env-scoped-state env)]
-        [carrier : TcTypeEnvScopedCarrier
-          (tc-type-env-scoped-state-carrier state)]
+        [carrier : (Box TcTypeEnvScopedCarrier)
+          (tc-type-env-scoped-state-carrier-mut-ptr state)]
         (tc-type-env-scoped-stack-mark-latest-flags-id!
-          (&mut (__tl-project-field (__tl-project-field carrier sidecar) stack))
+          (&mut (deref carrier).sidecar.stack)
           name-id
-          flags)
-        (tc-type-env-scoped-state-carrier-set! state carrier))
+          flags))
       unit)
     next-env))
 
@@ -37277,14 +37286,6 @@
           stack.cache-generation))
       carrier.dirty)))
 
-(define (tc-type-env-scoped-carrier-restore
-  [carrier : TcTypeEnvScopedCarrier]
-  [mark : TcTypeEnvScopedCarrierMark]) : TcTypeEnvScopedCarrier
-  (let
-    [sidecar : TcTypeEnvScopedSidecar carrier.sidecar]
-    (tc-type-env-scoped-sidecar-restore! (&mut sidecar) mark.sidecar-mark)
-    (TcTypeEnvScopedCarrier mark.env sidecar mark.dirty)))
-
 (define (tc-type-env-scoped-carrier-bind-id
   [carrier : TcTypeEnvScopedCarrier]
   [name-id : i64]
@@ -37648,11 +37649,11 @@
 (define (tc-type-env-scoped-identity-exhausted? [env : TcTypeEnv]) : bool
   (if (tc-type-env-scoped-runtime-active? env)
     (let
-      [carrier : TcTypeEnvScopedCarrier
-        (tc-type-env-scoped-runtime-current env)]
+      [carrier : (Box TcTypeEnvScopedCarrier)
+        (tc-type-env-scoped-state-carrier-ptr (tc-type-env-scoped-state env))]
       (or
-        (<= carrier.sidecar.stack.lookup-epoch 0)
-        (< carrier.sidecar.stack.cache-generation 0)))
+        (<= (deref carrier).sidecar.stack.lookup-epoch 0)
+        (< (deref carrier).sidecar.stack.cache-generation 0)))
     false))
 
 (define (tc-type-env-scoped-carrier-lookup-index
@@ -37664,8 +37665,11 @@
   [env : TcTypeEnv]
   [name-id : i64]) : i64
   (let
-    [carrier (tc-type-env-scoped-runtime-current env)]
-    (tc-type-env-scoped-carrier-lookup-index carrier name-id)))
+    [carrier : (Box TcTypeEnvScopedCarrier)
+      (tc-type-env-scoped-state-carrier-ptr (tc-type-env-scoped-state env))]
+    (tc-type-env-scoped-stack-lookup-index
+      (& (deref carrier).sidecar.stack)
+      name-id)))
 
 (define (tc-type-env-scoped-runtime-slot-generation
   [env : TcTypeEnv]
@@ -37684,11 +37688,12 @@
 (define (tc-type-env-scoped-runtime-save [env : TcTypeEnv]) : TcTypeEnvScopedRuntimeSave
   (let
     [state : TcTypeEnvScopedState (tc-type-env-scoped-state env)]
+    [carrier : (Box TcTypeEnvScopedCarrier)
+      (tc-type-env-scoped-state-carrier-ptr state)]
     (if (tc-type-env-scoped-state-active? state)
       (Scope
         state
-        (tc-type-env-scoped-carrier-snapshot-mark
-          (& (tc-type-env-scoped-state-carrier state))))
+        (tc-type-env-scoped-carrier-snapshot-mark (& (deref carrier))))
       (Inactive state))))
 
 (define (tc-type-env-scoped-runtime-suspend! [env : TcTypeEnv]) : TcTypeEnvScopedRuntimeSave
@@ -37704,11 +37709,14 @@
       (tc-type-env-scoped-cache-clear! state)
       (tc-type-env-scoped-state-set-active! state false)]
     [(Scope state mark)
-      (tc-type-env-scoped-state-carrier-set!
-        state
-        (tc-type-env-scoped-carrier-restore
-          (tc-type-env-scoped-state-carrier state)
-          mark))
+      (let
+        [carrier : (Box TcTypeEnvScopedCarrier)
+          (tc-type-env-scoped-state-carrier-mut-ptr state)]
+        (set! (deref carrier).env mark.env)
+        (tc-type-env-scoped-sidecar-restore!
+          (&mut (deref carrier).sidecar)
+          mark.sidecar-mark)
+        (set! (deref carrier).dirty mark.dirty))
       (tc-type-env-scoped-state-set-active! state true)]
     [(Replaced state carrier)
       (tc-type-env-scoped-cache-clear! state)
@@ -37810,13 +37818,12 @@
       (let
         [env : TcTypeEnv next-env]
         [state : TcTypeEnvScopedState (tc-type-env-scoped-state env)]
-        [carrier : TcTypeEnvScopedCarrier
-          (tc-type-env-scoped-state-carrier state)]
+        [carrier : (Box TcTypeEnvScopedCarrier)
+          (tc-type-env-scoped-state-carrier-mut-ptr state)]
         (tc-type-env-scoped-stack-mark-latest-marker-id!
-          (&mut (__tl-project-field (__tl-project-field carrier sidecar) stack))
+          (&mut (deref carrier).sidecar.stack)
           name-id
-          marker-kind)
-        (tc-type-env-scoped-state-carrier-set! state carrier))
+          marker-kind))
       unit)
     next-env))
 
@@ -43990,21 +43997,21 @@
   [persistent-id : i64]) : bool
   (if (tc-type-env-scoped-runtime-active? env)
     (let
-      [carrier : TcTypeEnvScopedCarrier
-        (tc-type-env-scoped-runtime-current env)]
-      [scoped : bool
-        (if (>= (tc-type-env-scoped-carrier-lookup-index carrier scoped-id) 0)
-          true
-          (begin
-            (cfg
-              compile-profile
-              (counters.bump! tc-profile-env-scoped-tail-fallbacks))
-            (tc-name-bound-persistent-key-id?
-              (__tl-project-field
-                (__tl-project-field carrier sidecar)
-                persistent)
-              persistent-id)))]
-      scoped)
+      [carrier : (Box TcTypeEnvScopedCarrier)
+        (tc-type-env-scoped-state-carrier-ptr (tc-type-env-scoped-state env))]
+      (if (>=
+        (tc-type-env-scoped-stack-lookup-index
+          (& (deref carrier).sidecar.stack)
+          scoped-id)
+        0)
+        true
+        (begin
+          (cfg
+            compile-profile
+            (counters.bump! tc-profile-env-scoped-tail-fallbacks))
+          (tc-name-bound-persistent-key-id?
+            (deref (& (deref carrier).sidecar.persistent))
+            persistent-id))))
     (tc-name-bound-persistent-key-id? env persistent-id)))
 
 (define (tc-name-bound-id? [env : TcTypeEnv] [name-id : i64]) : bool
@@ -44090,62 +44097,67 @@
   [display-id : i64]
   [include-unsafe? : bool]
   [format-err? : bool]) : ResultTcBinding
-  (if (tc-type-env-scoped-identity-exhausted? env)
-    (ResultTcBinding.Fault typed.TypedError.Exhausted)
-    (if (tc-type-env-scoped-runtime-active? env)
+  (let
+    [state : TcTypeEnvScopedState (tc-type-env-scoped-state env)]
+    (if (tc-type-env-scoped-state-active? state)
       (let
-        [carrier : TcTypeEnvScopedCarrier
-          (tc-type-env-scoped-runtime-current env)]
-        [index : i64
-          (tc-type-env-scoped-carrier-lookup-index carrier scoped-id)]
-        [scoped : ResultTcBinding
-          (if (>= index 0)
-            (if (or
-              (>= index carrier.sidecar.stack.slot-count)
-              (>= index (array-length carrier.sidecar.stack.slots)))
-              (ResultTcBinding.Fault typed.TypedError.Shape)
-              (let
-                [slot : TcTypeEnvScopedSlot
-                  (array-ref
-                    (__tl-project-field
-                      (__tl-project-field
-                        (__tl-project-field carrier sidecar)
-                        stack)
-                      slots)
-                    index)]
-                [origin : TcBindingOrigin
-                  (tc-lookup-binding-origin env (& carrier) index (& slot))]
+        [carrier : (Box TcTypeEnvScopedCarrier)
+          (tc-type-env-scoped-state-carrier-ptr state)]
+        (if (or
+          (<= (deref carrier).sidecar.stack.lookup-epoch 0)
+          (< (deref carrier).sidecar.stack.cache-generation 0))
+          (ResultTcBinding.Fault typed.TypedError.Exhausted)
+          (let
+            [index : i64
+              (tc-type-env-scoped-stack-lookup-index
+                (& (deref carrier).sidecar.stack)
+                scoped-id)]
+            [scoped : ResultTcBinding
+              (if (>= index 0)
+                (if (or
+                  (>= index (deref carrier).sidecar.stack.slot-count)
+                  (>= index (array-length (deref carrier).sidecar.stack.slots)))
+                  (ResultTcBinding.Fault typed.TypedError.Shape)
+                  (let
+                    [slot : (& carrier TcTypeEnvScopedSlot)
+                      (& (array-ref (deref carrier).sidecar.stack.slots index))]
+                    [origin : TcBindingOrigin
+                      (tc-lookup-binding-origin
+                        env
+                        (& (deref carrier))
+                        index
+                        slot)]
+                    (begin
+                      (cfg
+                        compile-profile
+                        (counters.bump! tc-profile-env-lookups))
+                      (match origin
+                        [(TcBindingOrigin.Exhausted)
+                          (ResultTcBinding.Fault typed.TypedError.Exhausted)]
+                        [_
+                          (ResultTcBinding.Ok
+                            (deref (& slot.ty))
+                            (and
+                              include-unsafe?
+                              (tc-type-env-scoped-flag?
+                                slot.flags
+                                tc-type-env-scoped-flag-unsafe))
+                            origin)]))))
                 (begin
-                  (cfg compile-profile (counters.bump! tc-profile-env-lookups))
-                  (match origin
-                    [(TcBindingOrigin.Exhausted)
-                      (ResultTcBinding.Fault typed.TypedError.Exhausted)]
-                    [_
-                      (ResultTcBinding.Ok
-                        slot.ty
-                        (and
-                          include-unsafe?
-                          (tc-type-env-scoped-flag?
-                            slot.flags
-                            tc-type-env-scoped-flag-unsafe))
-                        origin)]))))
-            (begin
-              (cfg
-                compile-profile
-                (counters.bump! tc-profile-env-scoped-tail-fallbacks))
-              (tc-lookup-binding-persistent-id
-                (__tl-project-field
-                  (__tl-project-field carrier sidecar)
-                  persistent)
-                persistent-id
-                display-id
-                include-unsafe?
-                format-err?)))]
-        (match (& scoped)
-          [(ResultTcBinding.Ok ty _ _) (tc-poison-observation-note! (& ty))]
-          [(ResultTcBinding.Fault _) unit]
-          [(ResultTcBinding.Err _) unit])
-        scoped)
+                  (cfg
+                    compile-profile
+                    (counters.bump! tc-profile-env-scoped-tail-fallbacks))
+                  (tc-lookup-binding-persistent-id
+                    (deref (& (deref carrier).sidecar.persistent))
+                    persistent-id
+                    display-id
+                    include-unsafe?
+                    format-err?)))]
+            (match (& scoped)
+              [(ResultTcBinding.Ok ty _ _) (tc-poison-observation-note! (& ty))]
+              [(ResultTcBinding.Fault _) unit]
+              [(ResultTcBinding.Err _) unit])
+            scoped)))
       (tc-lookup-binding-persistent-id
         env
         persistent-id
@@ -52885,111 +52897,98 @@
     [symbols : (& ctx csym.CompilerSymbols) (tc-context-symbols ctx)]
     [module : String (tc-context-module ctx)]
     [module-id : i64 (tc-context-module-id ctx)]
+    [module-len : i64 (string.string-length module)]
+    [name-len : i64 (string.string-length name)]
+    [first-dot : i64
+      (tc-name-first-dot-id (tc-context-structural-session ctx) name-id)]
     [current-dotted-id : i64
-      (let
-        [module : String (tc-context-module ctx)]
-        [module-id : i64 (tc-context-module-id ctx)]
-        [module-len : i64 (string.string-length module)]
-        [name-len : i64 (string.string-length name)]
-        [base-start : i64 (+ module-len 1)]
-        (if (and
-          (> module-len 0)
-          (> name-len base-start)
-          (string.char-eq (string.string-ref name module-len) '.')
-          (string.is-string-prefix-at (& name) (& module) 0))
-          (let
-            [base-id : i64 (ci.intern-dotted-final-id name-id)]
-            (if (< base-id 0)
-              -1
-              (tc-qualified-name-key-id module-id base-id)))
-          -1))]
+      (if (< first-dot 0)
+        -1
+        (let
+          [base-start : i64 (+ module-len 1)]
+          (if (and
+            (> module-len 0)
+            (> name-len base-start)
+            (string.char-eq (string.string-ref name module-len) '.')
+            (string.is-string-prefix-at (& name) (& module) 0))
+            (let
+              [base-id : i64 (ci.intern-dotted-final-id name-id)]
+              (if (< base-id 0)
+                -1
+                (tc-qualified-name-key-id module-id base-id)))
+            -1)))]
     [direct-source-key : option_i64.Option
       (if (>= current-dotted-id 0)
         None
-        (let
-          [first-dot : i64
-            (tc-name-first-dot-id (tc-context-structural-session ctx) name-id)]
-          [n : i64 (string.string-length name)]
-          (if (or (<= first-dot 0) (>= first-dot (- n 1)))
-            None
-            (let
-              [alias-id : i64 (ci.intern-leading-dot-id name-id)]
-              [base-id : i64 (ci.intern-dotted-tail-id name-id)]
-              (if (or (< alias-id 0) (< base-id 0))
-                None
-                (match (tc-context-program ctx)
-                  [(Program decls-box)
-                    (let
-                      [target : TcMaybeNameId
-                        (tc-source-dotted-alias-target-id-in-context
-                          ctx
-                          (deref decls-box)
-                          (tc-context-module-id ctx)
-                          alias-id)]
-                      [segmented-active : bool
-                        (macro-segmented-program-active?
-                          (tc-context-job-state ctx))]
-                      [symbols (tc-context-symbols ctx)]
-                      (match target
-                        [(Some target-module-id)
-                          (let
-                            [key-id : i64
-                              (csym.compiler-symbol-module-key-id-by-id
-                                target-module-id
-                                base-id)]
-                            (match (csym.compiler-symbols-lookup-type-id
-                              symbols
-                              key-id)
-                              [(Some _) (Some key-id)]
-                              [(None)
-                                ;; A generated module's nested import is present in
-                                ;; the segmented view before its target module is
-                                ;; materialized. Its temporary self-target is an
-                                ;; explicit unresolved alias, not permission to pick
-                                ;; the sole same-base nominal from another generated
-                                ;; module (for example i64 `vec.Vec` while building
-                                ;; the later i32 specialization). Keep the signature
-                                ;; unresolved until the alias delta publishes its
-                                ;; canonical target; the splice re-resolution pass
-                                ;; then resolves it to the right specialization.
-                                (if (and
-                                  segmented-active
-                                  (= target-module-id alias-id))
-                                  None
-                                  (match (tc-lazy-import-unique-type-key-id
-                                    (tc-context-macro-state ctx)
-                                    symbols
-                                    alias-id
-                                    base-id)
-                                    [(Some unique-key-id) (Some unique-key-id)]
-                                    [(No) None]))]))]
-                        [(No)
-                          (let
-                            [key-id : i64
-                              (csym.compiler-symbol-module-key-id-by-id
-                                alias-id
-                                base-id)]
-                            (match (csym.compiler-symbols-lookup-type-id
-                              symbols
-                              key-id)
-                              [(Some _) (Some key-id)]
-                              [(None)
+        (if (or (<= first-dot 0) (>= first-dot (- name-len 1)))
+          None
+          (let
+            [alias-id : i64 (ci.intern-leading-dot-id name-id)]
+            [base-id : i64 (ci.intern-dotted-tail-id name-id)]
+            (if (or (< alias-id 0) (< base-id 0))
+              None
+              (match (tc-context-program ctx)
+                [(Program decls-box)
+                  (let
+                    [target : TcMaybeNameId
+                      (tc-source-dotted-alias-target-id-in-context
+                        ctx
+                        (deref decls-box)
+                        module-id
+                        alias-id)]
+                    [segmented-active : bool
+                      (macro-segmented-program-active?
+                        (tc-context-job-state ctx))]
+                    (match target
+                      [(Some target-module-id)
+                        (let
+                          [key-id : i64
+                            (csym.compiler-symbol-module-key-id-by-id
+                              target-module-id
+                              base-id)]
+                          (match (csym.compiler-symbols-lookup-type-id
+                            symbols
+                            key-id)
+                            [(Some _) (Some key-id)]
+                            [(None)
+                              ;; A generated module's nested self-target waits
+                              ;; for its splice to publish the canonical target.
+                              (if (and
+                                segmented-active
+                                (= target-module-id alias-id))
+                                None
                                 (match (tc-lazy-import-unique-type-key-id
                                   (tc-context-macro-state ctx)
                                   symbols
                                   alias-id
                                   base-id)
                                   [(Some unique-key-id) (Some unique-key-id)]
-                                  [(No) None])]))]))]))))))]
+                                  [(No) None]))]))]
+                      [(No)
+                        (let
+                          [key-id : i64
+                            (csym.compiler-symbol-module-key-id-by-id
+                              alias-id
+                              base-id)]
+                          (match (csym.compiler-symbols-lookup-type-id
+                            symbols
+                            key-id)
+                            [(Some _) (Some key-id)]
+                            [(None)
+                              (match (tc-lazy-import-unique-type-key-id
+                                (tc-context-macro-state ctx)
+                                symbols
+                                alias-id
+                                base-id)
+                                [(Some unique-key-id) (Some unique-key-id)]
+                                [(No) None])]))]))])))))]
     [source-id : i64
       (if (>= current-dotted-id 0)
         current-dotted-id
         (match direct-source-key
           [(Some key-id) key-id]
           [(None)
-            (if (<
-              (tc-name-first-dot-id (tc-context-structural-session ctx) name-id)
-              0)
+            (if (< first-dot 0)
               name-id
               (match (tc-dotted-type-name-lookup-key-from-id
                 ctx
@@ -53000,33 +52999,26 @@
                     name-id
                     (tc-dotted-resolved-key-id-or ctx name-id name-id))]
                 [(Err _)
-                  (let
-                    [first-dot : i64
-                      (tc-name-first-dot-id
-                        (tc-context-structural-session ctx)
-                        name-id)]
-                    [n : i64 (string.string-length name)]
-                    (if (or (<= first-dot 0) (>= first-dot (- n 1)))
-                      name-id
-                      (let
-                        [base-id : i64 (ci.intern-dotted-tail-id name-id)]
-                        [symbols (tc-context-symbols ctx)]
-                        (if (or
-                          (< base-id 0)
-                          (not
-                            (tc-symbols-unique-nominal-name-id?
-                              ctx
-                              symbols
-                              base-id)))
-                          name-id
-                          (match (csym.compiler-symbols-lookup-type-id
+                  (if (or (<= first-dot 0) (>= first-dot (- name-len 1)))
+                    name-id
+                    (let
+                      [base-id : i64 (ci.intern-dotted-tail-id name-id)]
+                      (if (or
+                        (< base-id 0)
+                        (not
+                          (tc-symbols-unique-nominal-name-id?
+                            ctx
                             symbols
-                            base-id)
-                            [(Some _) base-id]
-                            [(None) name-id])))))]))]))]
+                            base-id)))
+                        name-id
+                        (match (csym.compiler-symbols-lookup-type-id
+                          symbols
+                          base-id)
+                          [(Some _) base-id]
+                          [(None) name-id]))))]))]))]
     [in-current-module : bool
       (and
-        (> (string.string-length module) 0)
+        (> module-len 0)
         (not
           (tc-name-qualified-id? (tc-context-structural-session ctx) source-id)))]
     [lookup-id : i64
@@ -53153,20 +53145,14 @@
           (Enum source-id))]
       [has-args (ast.ast-ty-var-args name-id lifetimes)]
       [else
-        (cond
-          [(string.eq name "Expr") (Expr)]
-          [(string.eq name "ExprList") (ExprList)]
-          [(string.eq name "ExprClause") (tc-macro-expr-clause-type)]
-          [(string.eq name "ExprClauseList") (tc-macro-expr-clause-list-type)]
-          [(string.eq name "ExprBindingClause")
-            (tc-macro-expr-binding-clause-type)]
-          [(string.eq name "ExprBindingClauseList")
-            (tc-macro-expr-binding-clause-list-type)]
-          [(string.eq name "Pattern") (tc-macro-pattern-type)]
-          [(string.eq name "PatternList") (tc-macro-pattern-list-type)]
-          [(string.eq name "MatchArm") (tc-macro-match-arm-type)]
-          [(string.eq name "MatchArmList") (tc-macro-match-arm-list-type)]
-          [else (Var name-id)])])))
+        (match (tc-stdlib-comptime-syntax-base-type name-id)
+          [(Some ty) ty]
+          [(No)
+            (if (< cbi.compiler-builtin-id-fix-Expr 0)
+              (match (tc-stdlib-comptime-syntax-alias-type name)
+                [(Some ty) ty]
+                [(No) (Var name-id)])
+              (Var name-id))])])))
 
 (define (tc-resolve-type-name-mode
   [ctx : TcContext]
@@ -98909,8 +98895,23 @@
                   (let
                     [module-key-id : i64
                       (tc-module-name-id-by-id module-id name)]
+                    [carrier : (Box TcTypeEnvScopedCarrier)
+                      (tc-type-env-scoped-state-carrier-ptr
+                        (tc-type-env-scoped-state env))]
                     [second : ResultTcBinding
-                      (tc-try-lookup-binding-selected-id env module-key-id true)]
+                      (if (and
+                        (tc-type-env-scoped-runtime-active? env)
+                        (not (deref carrier).sidecar.stack.has-high-non-dense?))
+                        (tc-lookup-binding-persistent-id
+                          (deref (& (deref carrier).sidecar.persistent))
+                          module-key-id
+                          module-key-id
+                          true
+                          false)
+                        (tc-try-lookup-binding-selected-id
+                          env
+                          module-key-id
+                          true))]
                     (match (& second)
                       [(ResultTcBinding.Err _) second]
                       [_
@@ -129530,36 +129531,17 @@
           result)))))
 
 ;; --- import-aware macro resolution caches -------------------------------------
-;;
-;; Even with id compares, each resolution walks the ENTIRE declaration list
-;; (most declarations are neither modules nor imports), and the same
-;; (current-module, qualifier) pair resolves identically for the whole
-;; program: the mapping is derived only from AstDecl.Module/AstDecl.Import
-;; declarations, which macro expansion, comptime generation, and
-;; specialization never insert or reorder mid-compile. Memoize per
-;; generation (same idiom as the marker name-id memos), open-addressed and
-;; keyed by the two intern ids. Module key slots store module-id+1 so the zeroed
-;; table is empty; qualifier slots store qualifier-id+1, and values store the
-;; resolved target's intern id, -1 for "no alias import", or -3 for an alias
-;; definitively resolved to its own qualifier id. The distinct self sentinel
-;; prevents every later query from rescanning that module while still allowing
-;; a subsequently materialized lazy-import stub to replace it. Inserts stop at
-;; half load -- only memoization, never correctness, degrades.
+;; Memoized (module, alias) -> target mapping; values are target ids, -1 for
+;; missing and -3 for a self alias. Epoch stamps retire stale slots without clear.
 (defstruct TcMacroImportIndexStateData
-  ;; 16384 slots, three words each: module key, qualifier key, value.
+  ;; 16384 slots: module key, qualifier key, value.
   (alias-entries (__tl_dyn-array i64))
-  ;; The alias table's occupied slots right after a segmented build indexed the
-  ;; first control-15 prefix events, four words each: slot, module key,
-  ;; qualifier key, value.
+  ;; One epoch stamp per slot; 0 is empty, live slots carry prefix or tail epoch.
+  (alias-epochs (__tl_dyn-array i32))
+  ;; Prefix slots: slot, module key, qualifier key, value.
   (alias-prefix-snapshot (__tl_dyn-array i64))
-  ;; Occupied slot indices in alias-entries (at most half-load 8192) for O(count) clear.
-  (alias-used-slots (__tl_dyn-array i32))
-  ;; Scalar slots, kept in shared storage so nested index builders can update
-  ;; them without a process-global selector or copying the state carrier.
-  ;; 0..10 alias;
-  ;; 11..14 alias segmented view, splice generation, resolution and stub count;
-  ;; 15..20 alias prefix snapshot: prefix events (-1 none), slot count, the
-  ;; table's slots 0 and 6, the module after the prefix, and the view.
+  ;; 0..10 alias; 11..14 segmented view, splice, resolution, stub count;
+  ;; 15..20 prefix snapshot; 21..23 prefix epoch, tail epoch, overwritten.
   (control (__tl_dyn-array i64)))
 
 (define (tc-macro-import-index-state-address-initialize [state : TcMacroState]) : i64
@@ -129568,7 +129550,7 @@
     TcMacroImportIndexStateData
     tc-macro-state-slot-import-index
     (let
-      [control : (__tl_dyn-array i64) (__tl_make-array i64 21)]
+      [control : (__tl_dyn-array i64) (__tl_make-array i64 24)]
       (set! (array-ref control 1) -1)
       (set! (array-ref control 2) -1)
       (set! (array-ref control 7) -1)
@@ -129576,10 +129558,11 @@
       (set! (array-ref control 9) -1)
       (set! (array-ref control 10) -1)
       (set! (array-ref control 15) -1)
+      (set! (array-ref control 22) 1)
       (TcMacroImportIndexStateData
         (__tl_make-array i64 0)
-        (__tl_make-array i64 0)
         (__tl_make-array i32 0)
+        (__tl_make-array i64 0)
         control))))
 
 (defmacro (tc-macro-import-index-control [state : Expr] [index : Expr]) : Expr
@@ -129619,26 +129602,19 @@
       (ptr->int (ptr-cast (__tl_array-data decls.slots) : (Ptr u8))))
     : i64))
 
-;; The mapping is program-derived, so the cache must not survive into the next
-;; program of a multi-program process (smoke batteries, REPL, LSP, package
-;; builds). macro-expand-program and the REPL typecheck entry reset it at the
-;; same per-program boundary that resets the CTFE-env and clone-able caches;
-;; the intern generation gate additionally covers intern-reset! boundaries.
+;; The mapping is program-derived; reset it at every per-program boundary.
 (define (macro-alias-derived-cache-reset-for-state! [state : TcMacroState]) : unit
   (tc-module-decl-index-reset! state)
   (tc-program-enum-index-reset!)
   (macro-import-derived-cache-reset-for-state! state))
 
-;; A splice that keeps the context's flat program keeps its module decl index
-;; and program enum index: both cover only that flat list, while the
-;; import-derived caches below also read the segmented view the splice changed.
+;; A splice invalidates the import-derived caches below.
 (define (macro-alias-index-invalidate! [state : TcMacroState]) : unit
   (when
     (> (tc-macro-state-slot-address state tc-macro-state-slot-import-index) 0)
     (tc-macro-import-index-control-set! state 3 0)))
 
-;; A new or ended view, or a prefix that no longer extends the one indexed,
-;; leaves the prefix snapshot describing other rows.
+;; A new or ended view leaves the prefix snapshot describing other rows.
 (define (macro-alias-prefix-snapshot-invalidate! [state : TcMacroState]) : unit
   (when
     (> (tc-macro-state-slot-address state tc-macro-state-slot-import-index) 0)
@@ -129650,11 +129626,9 @@
 
 (define (macro-import-derived-cache-reset-except-alias! [state : TcMacroState]) : unit
   (macro-surface-call-decl-cache-reset! state)
-  ;; Drops the serial job's source key caches with its derived file state.
   (tc-job-state-reset-derived-file-state! (tc-serial-job-state))
   (set! tc-imported-module-identity-cache-ready false))
 
-;; Standalone callers and focused smoke tests use the serial compatibility job.
 (define (macro-alias-derived-cache-reset!) : unit
   (macro-alias-derived-cache-reset-for-state!
     (tc-job-state-macro-state (tc-serial-job-state))))
@@ -129672,45 +129646,80 @@
         (in-arena
           (arena.from-raw-handle (tc-macro-state-owner-arena state))
           (set! (deref data).alias-entries (__tl_make-array i64 (* 16384 3)))
-          (set! (deref data).alias-used-slots (__tl_make-array-uninit i32 8192)))))))
+          (set! (deref data).alias-epochs (__tl_make-array i32 16384)))))))
+
+;; Retires live slots by advancing the tail epoch; wrap clears all stamps.
+(define (macro-alias-cache-retire!
+  [data : (MutPtr TcMacroImportIndexStateData)]
+  [keep : bool]) : unit
+  (let
+    [c : (__tl_dyn-array i64)
+      (unsafe
+        (deref data).control)]
+    [p : i64
+      (if keep
+        (array-ref c 21)
+        0)]
+    [t : i64 (array-ref c 22)]
+    [next : i64
+      (+
+        1
+        (if (> p t)
+          p
+          t))]
+    (set! (array-ref c 0) 0)
+    (set! (array-ref c 23) 0)
+    (if (> next 2147483647)
+      (begin
+        (let
+          [e : (__tl_dyn-array i32)
+            (unsafe
+              (deref data).alias-epochs)]
+          (for [i (iterator.range 0 16384)]
+            (set! (array-ref e i) 0)))
+        (set! (array-ref c 21) 0)
+        (set! (array-ref c 22) 1))
+      (begin
+        (set! (array-ref c 21) p)
+        (set! (array-ref c 22) next)))))
 
 (define (macro-alias-cache-ensure! [state : TcMacroState]) : unit
   (let
     [data : (MutPtr TcMacroImportIndexStateData)
       (tc-macro-import-index-state-ptr state)]
+    [c : (__tl_dyn-array i64)
+      (unsafe
+        (deref data).control)]
     [table-id : i64 (tc-macro-state-source-name-table-id state)]
-    [reset-generation : i64 (tc-macro-state-source-name-reset-generation state)]
-    (unsafe
-      (unless
-        (and
-          (= (array-ref (deref data).control 3) 1)
-          (= (array-ref (deref data).control 1) table-id)
-          (= (array-ref (deref data).control 2) reset-generation))
-        (when
-          (or
-            (!= (array-ref (deref data).control 1) table-id)
-            (!= (array-ref (deref data).control 2) reset-generation))
-          (set! (array-ref (deref data).control 15) -1))
-        (macro-alias-cache-storage-ensure! state)
-        (let
-          [entries : (__tl_dyn-array i64) (deref data).alias-entries]
-          [used : (__tl_dyn-array i32) (deref data).alias-used-slots]
-          [used-count : i64 (array-ref (deref data).control 0)]
-          (for [i (iterator.range 0 used-count)]
-            (set! (array-ref entries (* (cast (array-ref used i) : i64) 3)) 0)))
-        (set! (array-ref (deref data).control 0) 0)
-        (set! (array-ref (deref data).control 1) table-id)
-        (set! (array-ref (deref data).control 2) reset-generation)
-        (set! (array-ref (deref data).control 3) 1)
-        (set! (array-ref (deref data).control 4) 0)
-        (set! (array-ref (deref data).control 5) 0)
-        (set! (array-ref (deref data).control 6) 0)
-        (set! (array-ref (deref data).control 11) 0)))))
+    [reset-gen : i64 (tc-macro-state-source-name-reset-generation state)]
+    (when
+      (or
+        (!= (array-ref c 3) 1)
+        (!= (array-ref c 1) table-id)
+        (!= (array-ref c 2) reset-gen))
+      (macro-alias-cache-storage-ensure! state)
+      (let
+        [same-source? : bool
+          (and (= (array-ref c 1) table-id) (= (array-ref c 2) reset-gen))]
+        (macro-alias-cache-retire!
+          data
+          (and
+            same-source?
+            (> (array-ref c 21) 0)
+            (> (array-ref c 15) 0)
+            (= (array-ref c 23) 0)))
+        (unless same-source? (set! (array-ref c 15) -1))
+        (set! (array-ref c 1) table-id)
+        (set! (array-ref c 2) reset-gen)
+        (set! (array-ref c 3) 1)
+        (set! (array-ref c 4) 0)
+        (set! (array-ref c 5) 0)
+        (set! (array-ref c 6) 0)
+        (set! (array-ref c 11) 0)))))
 
 (define (macro-alias-cache-bucket [module-id : i64] [qualifier-id : i64]) : i64
   (bit-and (+ (* module-id 2654435761) (* qualifier-id 40503)) 16383))
 
-;; Returns the cached value for `(module-id, qualifier-id)`, or -2 when absent.
 (define (macro-alias-cache-get
   [state : TcMacroState]
   [module-id : i64]
@@ -129719,6 +129728,11 @@
     [entries : (__tl_dyn-array i64)
       (unsafe
         (deref (tc-macro-import-index-state-view state)).alias-entries)]
+    [epochs : (__tl_dyn-array i32)
+      (unsafe
+        (deref (tc-macro-import-index-state-view state)).alias-epochs)]
+    [prefix-epoch : i64 (tc-macro-import-index-control state 21)]
+    [tail-epoch : i64 (tc-macro-import-index-control state 22)]
     [cursor : i64 (macro-alias-cache-bucket module-id qualifier-id)]
     [module-key : i64 (+ module-id 1)]
     [qualifier-key : i64 (+ qualifier-id 1)]
@@ -129730,18 +129744,23 @@
       (< steps 16384))
       (let
         [base : i64 (* cursor 3)]
-        [slot : i64 (array-ref entries base)]
-        (if (= slot 0)
+        [epoch : i64 (cast (array-ref epochs cursor) : i64)]
+        (if (not
+          (or
+            (and (> prefix-epoch 0) (= epoch prefix-epoch))
+            (= epoch tail-epoch)))
           (set! done true)
-          (if (and
-            (= slot module-key)
-            (= (array-ref entries (+ base 1)) qualifier-key))
-            (begin
-              (set! out (array-ref entries (+ base 2)))
-              (set! done true))
-            (begin
-              (set! cursor (bit-and (+ cursor 1) 16383))
-              (+= steps 1))))))
+          (let
+            [slot : i64 (array-ref entries base)]
+            (if (and
+              (= slot module-key)
+              (= (array-ref entries (+ base 1)) qualifier-key))
+              (begin
+                (set! out (array-ref entries (+ base 2)))
+                (set! done true))
+              (begin
+                (set! cursor (bit-and (+ cursor 1) 16383))
+                (+= steps 1)))))))
     out))
 
 (define (macro-alias-cache-put!
@@ -129768,6 +129787,9 @@
           (< (* count 2) 16384)
           (let
             [entries : (__tl_dyn-array i64) (deref data).alias-entries]
+            [epochs : (__tl_dyn-array i32) (deref data).alias-epochs]
+            [prefix-epoch : i64 (array-ref control 21)]
+            [tail-epoch : i64 (array-ref control 22)]
             [cursor : i64 (macro-alias-cache-bucket module-id qualifier-id)]
             [module-key : i64 (+ module-id 1)]
             [qualifier-key : i64 (+ qualifier-id 1)]
@@ -129777,14 +129799,21 @@
               (let
                 [base : i64 (* cursor 3)]
                 [slot : i64 (array-ref entries base)]
-                (if (= slot 0)
+                [epoch : i64 (cast (array-ref epochs cursor) : i64)]
+                [live? : bool
+                  (or
+                    (and (> prefix-epoch 0) (= epoch prefix-epoch))
+                    (= epoch tail-epoch))]
+                [stamp : i64
+                  (if record-prefix?
+                    prefix-epoch
+                    tail-epoch)]
+                (if (not live?)
                   (begin
+                    (set! (array-ref epochs cursor) (cast stamp : i32))
                     (set! (array-ref entries base) module-key)
                     (set! (array-ref entries (+ base 1)) qualifier-key)
                     (set! (array-ref entries (+ base 2)) value)
-                    (set!
-                      (array-ref (deref data).alias-used-slots count)
-                      (cast cursor : i32))
                     (when
                       record-prefix?
                       (let
@@ -129811,8 +129840,7 @@
                             (or (< existing 0) (= existing qualifier-id))
                             (!= value existing))
                           (set! (array-ref entries (+ base 2)) value)
-                          (when
-                            record-prefix?
+                          (if record-prefix?
                             (let
                               [snapshot : (__tl_dyn-array i64)
                                 (deref data).alias-prefix-snapshot]
@@ -129822,7 +129850,10 @@
                                   (= (array-ref snapshot (* entry 4)) cursor)
                                   (set!
                                     (array-ref snapshot (+ (* entry 4) 3))
-                                    value)))))))
+                                    value))))
+                            (when
+                              (and (> prefix-epoch 0) (= epoch prefix-epoch))
+                              (set! (array-ref control 23) 1)))))
                       (set! done true))
                     (begin
                       (set! cursor (bit-and (+ cursor 1) 16383))
@@ -129917,18 +129948,16 @@
         [_ unit]))
     cur-module-id))
 
-;; One-pass eager index over the program's aliased imports: record every
-;; (module, alias) -> target mapping in program order (first import wins,
-;; matching macro-import-alias-target-ids' first-match scan). An incompatible
-;; splice rebuilds this index; an event-free function commit can retain it.
-;; One pass makes every later query O(1); if the table's
-;; half-load insert cap is ever hit, complete stays false and misses fall back
-;; to the exact scan, so only memoization -- never correctness -- degrades.
+;; One-pass eager index over the program's aliased imports, first import wins.
+;; The half-load insert cap leaves misses to the exact scan when incomplete.
 (define (macro-alias-cache-build!
   [state : TcMacroState]
   [decls : (& decls ast.AstDeclList)]) : unit
   (let
     [count : i64 (ast.ast-decl-list-len (& decls))]
+    (when
+      (> (tc-macro-import-index-control state 21) 0)
+      (macro-alias-cache-retire! (tc-macro-import-index-state-ptr state) false))
     (tc-macro-import-index-control-set! state 6 1)
     (tc-macro-import-index-control-set!
       state
@@ -130069,11 +130098,8 @@
         tc-top-env-resolution-generation)
       (tc-macro-import-index-control-set! state 14 stub-count))))
 
-;; A segmented build indexes the emitted prefix's events first, from an empty
-;; table. The prefix only grows at its end and its rows do not change, so the
-;; table after its first events is the same in every build of one view: keep
-;; its occupied slots, and let the next build restore them and index only the
-;; events since.
+;; A segmented build indexes the emitted prefix's events; a matching snapshot
+;; keeps those slots and advances only the tail epoch for the newer events.
 (define (macro-alias-prefix-snapshot-restore!
   [state : TcMacroState]
   [view-address : i64]
@@ -130103,33 +130129,25 @@
             (array-ref control 2)
             (tc-macro-state-source-name-reset-generation state)))
           (begin
+            (macro-alias-cache-retire! data false)
+            (set! (array-ref control 21) (+ (array-ref control 22) 1))
             (set! (array-ref control 15) -1)
             (set! (array-ref control 16) 0)
             0)
           (let
-            [snapshot : (__tl_dyn-array i64) (deref data).alias-prefix-snapshot]
-            [entries : (__tl_dyn-array i64) (deref data).alias-entries]
-            [used : (__tl_dyn-array i32) (deref data).alias-used-slots]
-            [old-count : i64 (array-ref control 0)]
-            [entry-count : i64 (array-ref control 16)]
-            (for [i (iterator.range 0 old-count)]
-              (set! (array-ref entries (* (cast (array-ref used i) : i64) 3)) 0))
-            (for [entry (iterator.range 0 entry-count)]
-              (let
-                [sb : i64 (* entry 4)]
-                [slot : i64 (array-ref snapshot sb)]
-                [base : i64 (* slot 3)]
-                (set! (array-ref used entry) (cast slot : i32))
-                (set! (array-ref entries base) (array-ref snapshot (+ sb 1)))
-                (set!
-                  (array-ref entries (+ base 1))
-                  (array-ref snapshot (+ sb 2)))
-                (set!
-                  (array-ref entries (+ base 2))
-                  (array-ref snapshot (+ sb 3)))))
-            (set! (array-ref control 0) (array-ref control 17))
-            (set! (array-ref control 6) (array-ref control 18))
-            events))))))
+            [keep? : bool
+              (and (= (array-ref control 23) 0) (> (array-ref control 21) 0))]
+            (macro-alias-cache-retire! data keep?)
+            (if (> (array-ref control 21) 0)
+              (begin
+                (set! (array-ref control 0) (array-ref control 17))
+                (set! (array-ref control 6) (array-ref control 18))
+                events)
+              (begin
+                (set! (array-ref control 21) (+ (array-ref control 22) 1))
+                (set! (array-ref control 15) -1)
+                (set! (array-ref control 16) 0)
+                0))))))))
 
 (define (macro-alias-prefix-snapshot-record!
   [state : TcMacroState]
@@ -130150,10 +130168,7 @@
       (set! (array-ref control 19) cur-module-id)
       (set! (array-ref control 20) view-address))))
 
-;; The table belongs to this macro state, not to a segment or a declaration
-;; generation. Source identity and the exact view/splice stamp protect both
-;; complete and half-full indexes. Resolution/stub stamps also protect negative
-;; and lazy-derived answers, which are not determined by event rows alone.
+;; Protected by source identity and exact view/splice/resolution/stub stamps.
 (define (macro-alias-cache-segmented-current?
   [job-state : TcJobState]
   [splice-delta : i64]) : bool
@@ -143403,8 +143418,11 @@
   [expr-bases : i64]
   [expr-id : i64]) : bool
   (let
-    [node : ast.AstExpr (tc-expr-get-unspanned-bases expr-bases expr-id)]
-    (match (& node)
+    [node-box
+      (tc-expr-row-box
+        expr-bases
+        (ast.ast-expr-segment-bases-unwrapped-id expr-bases expr-id))]
+    (match (& (deref node-box))
       [(Var name) (macro-expression-may-settle? state name)]
       [(Set name rhs)
         (or
@@ -143418,15 +143436,21 @@
       [(or (WithScratch _) (WithEscape _ _) (Break) (Continue)) true]
       [(Call func-box args)
         (let
-          [func : ast.AstExpr (tc-expr-get-unspanned-bases expr-bases func-box)]
+          [func-box-ref
+            (tc-expr-row-box
+              expr-bases
+              (ast.ast-expr-segment-bases-unwrapped-id expr-bases func-box))]
           ;; Declaration syntax handed to a macro as an operand (`(define (f
           ;; [k : i64]) ...)`) is no expression: its binders are invisible
           ;; here, so it expands once spliced as a declaration, with them bound.
-          (match (& func)
+          (match (& (deref func-box-ref))
             [(Var name)
               (when (macro-declaration-head-name? state name) (return false))
               (or
-                (macro-call-callee-maybe-macro-ref? expr-bases state (& func))
+                (macro-call-callee-maybe-macro-ref?
+                  expr-bases
+                  state
+                  (& (deref func-box-ref)))
                 (macro-expression-may-settle? state name)
                 (macro-expr-list-might-fire? state expr-bases args))]
             [_
@@ -143507,7 +143531,8 @@
               (ast.ast-for-owned-step-body payload))))]
       [_
         (let
-          [ids : ast.AstExprList (ast.ast-expr-child-ids node)]
+          [ids : ast.AstExprList
+            (ast.ast-expr-ref-child-ids (& (deref node-box)))]
           (macro-expr-list-might-fire? state expr-bases (& ids)))])))
 
 ;; The flags that can make a name pending once set (both only ever turn on).
