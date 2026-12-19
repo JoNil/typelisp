@@ -466,7 +466,9 @@
         [(or
             (string.eq reason "target default")
             (string.eq reason "in-process Linux assembler")
-            (string.eq reason "in-process Windows assembler"))
+            (string.eq reason "in-process Windows assembler")
+            (string.eq reason "in-process Linux archive producer")
+            (string.eq reason "in-process Windows archive producer"))
           "builtin"]
         [(string.eq reason "MSVC toolchain discovery") "derived"]
         [else "environment"])]
@@ -488,6 +490,10 @@
     [tools : native_tools.SourceToolBindings
       (native_tools.sealed-bindings (& paths.native-tools) target)]
     [selected : String (native_tools.selection-config-origin (& tools))]
+    [archive-reason : String
+      (match target
+        [(Linux) "in-process Linux archive producer"]
+        [(Windows) "in-process Windows archive producer"])]
     (config-emit-native-tool output "assembler" (& tools.origins.assembler) "")
     (config-emit-native-tool
       output
@@ -503,11 +509,7 @@
         (& selected)))
     (when
       package
-      (config-emit-native-tool
-        output
-        "archiver"
-        (& tools.origins.archiver)
-        (& selected))
+      (config-emit-native-tool output "archiver" (& archive-reason) "")
       (config-emit
         output
         "git"

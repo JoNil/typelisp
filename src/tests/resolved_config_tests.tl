@@ -466,6 +466,10 @@
 (test
   windows-native-tool-environment-reaches-worker
   (let
+    [poison-name : String "TYPELISP_WINDOWS_LIB"]
+    [saved-poison : env.EnvMaybeString (env.get (& poison-name))]
+    [poison : String "missing tools/unknown archiver.exe"]
+    [_previous : bool (env.set! (& poison-name) (& poison))]
     [tools : native_tools.SourceToolBindings
       (native_tools.bindings (& (native_tools.capture ".")) Windows)]
     [received : native_tools.SourceToolBindings
@@ -484,29 +488,86 @@
     (let
       [args : process.ProcessStringList
         (native.source-tool-worker-append-tools (process.args-empty) (& tools))]
+      [_restored : bool
+        (match saved-poison
+          [(EnvSomeString value) (env.set! (& poison-name) (& value))]
+          [(EnvNoString) (env.unset! (& poison-name))])]
+      [count : i64 (process.args-count (& args))]
+      [tools-index : i64 -1]
+      [found-linker : bool false]
+      [archiver-role : bool false]
+      [poison-absent : bool true]
       [i : i64 0]
-      (while (< i (- (process.args-count (& args)) 3))
+      (while (< i count)
+        (let
+          [arg : String (process.args-ref (& args) i)]
+          (when (string.eq (& arg) poison) (set! poison-absent false))
+          (when (string.eq (& arg) "--worker-tools") (set! tools-index i)))
         (when
-          (string.eq (process.args-ref (& args) i) "--worker-tool-env")
-          (when
-            (string.eq (process.args-ref (& args) (+ i 1)) "linker")
-            (match (native.source-tool-worker-add-env
-              received
-              "linker"
-              (process.args-ref (& args) (+ i 2))
-              (process.args-ref (& args) (+ i 3)))
-              [(Ok updated) (set! received updated)]
-              [(Err message) (io.panic message)]))
+          (and
+            (< i (- count 3))
+            (string.eq (process.args-ref (& args) i) "--worker-tool-env"))
+          (let
+            [role : String (process.args-ref (& args) (+ i 1))]
+            (when (string.eq (& role) "archiver") (set! archiver-role true))
+            (when
+              (string.eq (& role) "linker")
+              (set! found-linker true)
+              (match (native.source-tool-worker-add-env
+                received
+                "linker"
+                (process.args-ref (& args) (+ i 2))
+                (process.args-ref (& args) (+ i 3)))
+                [(Ok updated) (set! received updated)]
+                [(Err message) (io.panic message)])))
           (set! i (+ i 3)))
-        (set! i (+ i 1)))
+        (+= i 1))
       (let
         [actual : process.ProcessEnvList
           (process.command-env (& received.linker))]
+        [archiver-rejected : bool
+          (match (native.source-tool-worker-add-env
+            (native_tools.clone-source-tool-bindings (& tools))
+            "archiver"
+            "PATH"
+            "poison")
+            [(Err message)
+              (string.eq
+                (& message)
+                "build: invalid worker tool environment role")]
+            [(Ok _) false])]
+        [tools-shape : bool
+          (and
+            (>= tools-index 0)
+            (< (+ tools-index 7) count)
+            (string.eq (process.args-ref (& args) (+ tools-index 1)) "link.exe")
+            (string.eq (process.args-ref (& args) (+ tools-index 2)) "")
+            (string.eq
+              (process.args-ref (& args) (+ tools-index 3))
+              (& tools.cwd))
+            (string.eq
+              (process.args-ref (& args) (+ tools-index 4))
+              (& tools.origins.assembler))
+            (string.eq
+              (process.args-ref (& args) (+ tools-index 5))
+              (& tools.origins.linker))
+            (string.eq
+              (process.args-ref (& args) (+ tools-index 6))
+              (& tools.origins.crt-linker))
+            (string.is-string-prefix-at
+              (process.args-ref (& args) (+ tools-index 7))
+              "--"
+              0))]
         (config-test-check
           (and
             (= (process.env-count (& actual)) 2)
             (string.eq (process.env-name-ref (& actual) 0) "PATH")
             (string.eq (process.env-value-ref (& actual) 0) "tool/bin")
             (string.eq (process.env-name-ref (& actual) 1) "LIB")
-            (string.eq (process.env-value-ref (& actual) 1) "tool/lib"))
-          "the worker must retain MSVC command-specific environment values and order")))))
+            (string.eq (process.env-value-ref (& actual) 1) "tool/lib")
+            tools-shape
+            found-linker
+            poison-absent
+            (not archiver-role)
+            archiver-rejected)
+          "the worker must retain MSVC command-specific environment values and order without transporting an archiver")))))
