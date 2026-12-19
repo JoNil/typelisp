@@ -1061,7 +1061,7 @@
       (not (compiler_ir_types.compiler-ir-instr-seq-bounds-check? seq 0))
       (compiler_ir_types.compiler-ir-instr-seq-bounds-check? seq 1)
       (compiler-ir-instr-seq-return? seq 3)
-      (match (compiler_ir_types.compiler-ir-instr-seq-ref seq 2)
+      (match (compiler_ir_types.compiler-ir-instr-seq-borrow seq 2)
         [(BinOp dst _ (Var lhs) _ _) (and (= dst 8) (= lhs 7))]
         [_ false]))))
 
@@ -3640,7 +3640,7 @@
       (compiler_ir_types.compiler-ir-instr-seq-set!
         instrs
         index
-        (rewrite (compiler_ir_types.compiler-ir-instr-seq-ref instrs index))))))
+        (rewrite (compiler_ir_types.compiler-ir-instr-seq-take! instrs index))))))
 
 (define (compiler-ir-instr-seq-compact!
   [instrs : (&mut instrs compiler_ir_types.CompilerIrInstrSeq)]

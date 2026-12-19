@@ -19699,7 +19699,7 @@
                       (& decls)
                       index
                       (ast.ast-decl-fallback))]
-                  (match (ast.ast-decl-unwrapped (& decl))
+                  (match (ast.ast-decl-unwrapped-ref (& decl))
                     [(DefFn _ _ _ _ body _)
                       (compiler-lower-spmd-unspan-tree! pools body)]
                     [_ unit])))

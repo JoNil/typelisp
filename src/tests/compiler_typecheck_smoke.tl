@@ -2124,14 +2124,15 @@
 (define (compiler-typecheck-smoke-paths-contain?
   [paths : (& ast.AstDeclPathList)]
   [needle : String]) : bool
-  (match (ast.ast-decl-path-list-step paths)
-    [(Nil) false]
-    [(Cons path rest)
-      (or
+  (for [index (iterator.range 0 (ast.ast-decl-path-list-len paths))]
+    (let
+      [path : String (ast.ast-decl-path-list-get paths index "")]
+      (when
         (load.compiler-load-string-contains?
           (load.compiler-load-normalize-path path)
           needle)
-        (compiler-typecheck-smoke-paths-contain? (& rest) needle))]))
+        (return true))))
+  false)
 
 (define (compiler-typecheck-smoke-prefix-cache-check-cfg
   [src : String]

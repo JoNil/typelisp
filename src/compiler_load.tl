@@ -9179,7 +9179,7 @@
   [source-module : i64]
   [decl : (& ast.AstDecl)]
   [local-index : i64]) : CompilerLoadUnqualifiedImportStep
-  (match (ast.ast-decl-unwrapped decl)
+  (match (ast.ast-decl-unwrapped-ref decl)
     [(or (Def _ name _ _) (DefFn _ name _ _ _ _) (DefMacro _ name _ _ _)
          (DefDispatch _ name _) (Extern _ name _ _ _) (DefStruct _ name _ _ _)
          (DefStructLifetimes _ name _ _ _ _))
@@ -9203,7 +9203,7 @@
             state
             importer-module
             source-module
-            (& variants)
+            variants
             local-index)]
         [(Collision collision) (Collision collision)])]
     [_ (Ok)]))
@@ -12395,7 +12395,7 @@
         summary
         locals)]
     [(Unsafe inner)
-      ;; ast-decl-comptime-only? and ast-decl-generated-meta recurse through
+      ;; ast-decl-comptime-only? and ast-decl-generated-meta-ref recurse through
       ;; Unsafe, so the outer dispatcher has already accounted for metadata.
       (compiler-load-session-state-lazy-decl-demand-inner
         state
@@ -12419,7 +12419,7 @@
       (compiler-load-lazy-alias-demand-merge
         (compiler-load-session-state-lazy-generated-meta-demand
           state
-          (& (ast.ast-decl-generated-meta decl))
+          (ast.ast-decl-generated-meta-ref decl)
           alias
           canonical
           summary
@@ -13289,7 +13289,7 @@
     (or
       generated
       (compiler-load-surface-generated-meta?
-        (& (ast.ast-decl-generated-meta decl))))
+        (ast.ast-decl-generated-meta-ref decl)))
     was-unsafe
     build))
 
@@ -13420,7 +13420,7 @@
 (define (compiler-load-decl-defines-selected-item?
   [decl : (& ast.AstDecl)]
   [item : i64]) : bool
-  (match (ast.ast-decl-unwrapped decl)
+  (match (ast.ast-decl-unwrapped-ref decl)
     [(or (Def _ name _ _) (DefFn _ name _ _ _ _) (DefMacro _ name _ _ _)
          (DefDispatch _ name _) (Extern _ name _ _ _) (DefStruct _ name _ _ _)
          (DefStructLifetimes _ name _ _ _ _))
@@ -13428,7 +13428,7 @@
     [(or (DefEnum _ name _ variants) (DefEnumLifetimes _ name _ _ variants))
       (or
         (= name item)
-        (compiler-load-lazy-surface-variant-direct-name? (& variants) item))]
+        (compiler-load-lazy-surface-variant-direct-name? variants item))]
     [_ false]))
 
 (define (compiler-load-module-defines-selected-item?
@@ -13468,7 +13468,7 @@
 ;; call. Until the fixed-point expansion has run it, the module's parsed
 ;; declarations are not its final export set.
 (define (compiler-load-decl-pending-generator? [decl : (& ast.AstDecl)]) : bool
-  (match (ast.ast-decl-unwrapped decl)
+  (match (ast.ast-decl-unwrapped-ref decl)
     [(Import _ (Spec kind _ _ _ _))
       (match kind
         [(or (Macro _) (MacroDecls _)) true]

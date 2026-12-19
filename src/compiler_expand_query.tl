@@ -479,7 +479,7 @@
   (:cold) : String
   (let
     [generated? : bool
-      (match (ast.ast-decl-generated-meta (& decl))
+      (match (ast.ast-decl-generated-meta-ref (& decl))
         [(No) false]
         [_ true])]
     [kind : semantic.CompilerSemanticSymbolKind
@@ -510,7 +510,7 @@
     [generated? : bool
       (and
         walk.declarations?
-        (match (ast.ast-decl-generated-meta (& decl))
+        (match (ast.ast-decl-generated-meta-ref (& decl))
           [(No) false]
           [_ true]))]
     (match decl

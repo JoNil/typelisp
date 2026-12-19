@@ -1795,11 +1795,12 @@
   [count : i64]
   [advisories-out : (&mut advisories-out doc_svec.Vec)])
   (:cold) : DocTestRunReport
-  (match (ast.ast-decl-path-list-step paths)
-    [(Nil) (Report count (doc_run_failure_vec.new) "")]
-    [(Cons path rest)
+  (let
+    [total : i64 count]
+    [previous-path : String last-path]
+    (for [index (iterator.range 0 (ast.ast-decl-path-list-len (& paths)))]
       (let
-        [rest : ast.AstDeclPathList rest]
+        [path : String (ast.ast-decl-path-list-get (& paths) index "")]
         [normalized : String (compiler_load.compiler-load-normalize-path path)]
         [rooted : String
           (if (or
@@ -1836,7 +1837,8 @@
             (not (doc-test-path-under-root? rooted manifest-stdlib-root))
             (not (doc-test-dep-list-path? rooted manifest-dir (& deps.ordered)))
             manifest-local)]
-        (if (and package-local (not (string.eq rooted last-path)))
+        (when
+          (and package-local (not (string.eq rooted previous-path)))
           (let
             [report : DocTestRunReport
               (doc-test-check-extraction
@@ -1846,25 +1848,13 @@
                 execution
                 advisories-out)]
             (if (doc-test-run-report-ok? (& report))
-              (doc-test-typecheck-package-path-list-with-roots-from
-                rest
-                stdlib-roots
-                manifest-dir
-                deps
-                execution
-                rooted
-                (+ count (doc-test-run-report-count-ref (& report)))
-                advisories-out)
-              (doc-test-run-report-add-prefix-count count report)))
-          (doc-test-typecheck-package-path-list-with-roots-from
-            rest
-            stdlib-roots
-            manifest-dir
-            deps
-            execution
-            last-path
-            count
-            advisories-out)))]))
+              (begin
+                (set!
+                  total
+                  (+ total (doc-test-run-report-count-ref (& report))))
+                (set! previous-path rooted))
+              (return (doc-test-run-report-add-prefix-count total report)))))))
+    (Report total (doc_run_failure_vec.new) "")))
 
 (define (doc-test-run-package-file-with-roots
   [path : String]

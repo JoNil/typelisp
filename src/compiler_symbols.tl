@@ -1779,8 +1779,7 @@
   [decl : (& ast.AstDecl)]
   [index : i64]) : ResultCompilerSymbols
   (let
-    [generated-meta : ast.AstGeneratedDeclMeta
-      (ast.ast-decl-generated-meta decl)]
+    [generated-meta (ast.ast-decl-generated-meta-ref decl)]
     (match (compiler-symbols-add-decl-in-module-inner
       symbols
       module-id
@@ -1788,8 +1787,7 @@
       index)
       [(Ok next) (Ok next)]
       [(Err message)
-        (Err
-          (compiler-symbols-with-generated-context message (& generated-meta)))])))
+        (Err (compiler-symbols-with-generated-context message generated-meta))])))
 
 (define (compiler-symbols-add-variant-value-aliases
   [symbols : CompilerSymbols]
