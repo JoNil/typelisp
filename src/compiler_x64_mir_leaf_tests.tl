@@ -12549,9 +12549,9 @@ same:
   return 2
 less:
   return 1
-}"]
-    [body
-      "entry:
+}
+function @check_flags() -> i64 vars 13 {
+entry:
   %0 = call order(1, 2) : i64
   %1 = call order(2, 2) : i64
   %2 = call order(3, 2) : i64
@@ -12565,7 +12565,11 @@ less:
   %10 = add %9, %8 : i64
   %11 = call dispatch(7, 7, 1) : i64
   %12 = add %10, %11 : i64
-  return %12"]
+  return %12
+}"]
+    [body "entry:
+  %0 = call check_flags() : i64
+  return %0"]
     (for [target
       (array
         (be_state.CompilerBackendTarget.Linux)

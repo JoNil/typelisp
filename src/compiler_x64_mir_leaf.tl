@@ -11032,6 +11032,11 @@
                 (array-ref b.instrs.slots i)
                 (mk-ins mo.mir-op-mov-rr 8 d d 0 0 0)))))))))
 
+(define (jcc-at? [b : (& mo.MirFnBuilder)] [i : i64]) : bool
+  (let
+    [op : i64 (cast (array-ref b.instrs.slots i).op : i64)]
+    (or (= op mo.mir-op-jcc) (= op mo.mir-op-jcc-local))))
+
 (define (reg-compare? [op : i64]) : bool
   (or
     (= op mo.mir-op-cmp-rr)
@@ -11581,11 +11586,6 @@
       [(and (= disp 0) (!= (bit-and base 7) 5)) 0]
       [(and (>= disp -128) (< disp 128)) 1]
       [else 4])))
-
-(define (jcc-at? [b : (& mo.MirFnBuilder)] [i : i64]) : bool
-  (let
-    [op : i64 (cast (array-ref b.instrs.slots i).op : i64)]
-    (or (= op mo.mir-op-jcc) (= op mo.mir-op-jcc-local))))
 
 ;; Address the frame off a register that holds an address in it, where that is
 ;; shorter than off %rsp: until the register or %rsp changes, or a jump may
