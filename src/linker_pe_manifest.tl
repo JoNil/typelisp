@@ -14,29 +14,84 @@
 (import stdlib.string_utf8 as utf8)
 (import stdlib.str_cat_runtime as cat)
 
+(defenum ExecutionLevel
+  (AsInvoker)
+  (HighestAvailable)
+  (RequireAdministrator))
+
+(defstruct StructuredFields
+  (execution-level ExecutionLevel)
+  (active-code-page-utf8 bool))
+
 (defenum Mode
   (None)
   (Default)
-  (Supplied))
+  (Supplied)
+  (Structured))
 
 ;; `id` 0 names the manifest by output kind: 1 for an executable, 2 for a
-;; DLL. `bytes` are the supplied manifest's; `origin` labels the request in
-;; diagnostics.
+;; DLL. `bytes` are the supplied manifest's; `structured` holds structured
+;; policy fields; `origin` labels the request in diagnostics.
 (defstruct Request
   (mode Mode)
   (id i64)
   (bytes String)
+  (structured StructuredFields)
   (origin String))
 
+(define (default-structured) : StructuredFields
+  (StructuredFields (AsInvoker) true))
+
 (define (none) : Request
-  (Request (None) 0 "" ""))
+  (Request (None) 0 "" (default-structured) ""))
 
 (define (default) : Request
-  (Request (Default) 0 "" "default manifest"))
+  (Request (Default) 0 "" (default-structured) "default manifest"))
 
 ;; Supplied bytes are embedded exactly as admitted.
 (define (supplied [bytes : String] [origin : String]) : Request
-  (Request (Supplied) 0 bytes origin))
+  (Request (Supplied) 0 bytes (default-structured) origin))
+
+;; Structured fields serialize deterministically to canonical XML.
+(define (structured
+  [level : ExecutionLevel]
+  [active-code-page-utf8 : bool]
+  [origin : String]) : Request
+  (Request
+    (Structured)
+    0
+    ""
+    (StructuredFields level active-code-page-utf8)
+    origin))
+
+(define (execution-level-xml [level : (& ExecutionLevel)]) : String
+  (match level
+    [(AsInvoker) "asInvoker"]
+    [(HighestAvailable) "highestAvailable"]
+    [(RequireAdministrator) "requireAdministrator"]))
+
+(define (execution-level-name [level : (& ExecutionLevel)]) : String
+  (match level
+    [(AsInvoker) "as-invoker"]
+    [(HighestAvailable) "highest-available"]
+    [(RequireAdministrator) "require-administrator"]))
+
+;; Canonical XML for structured manifest fields. With `as-invoker` and UTF-8
+;; active code page, this matches `default-text` byte for byte; omitting
+;; `active-code-page` omits the `<application>` block.
+(define (render-structured [fields : (& StructuredFields)]) : String
+  (let
+    [level-xml (execution-level-xml (& fields.execution-level))]
+    [base
+      (cat.str-cat
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n<assembly xmlns=\"urn:schemas-microsoft-com:asm.v1\" manifestVersion=\"1.0\">\r\n  <trustInfo xmlns=\"urn:schemas-microsoft-com:asm.v3\">\r\n    <security>\r\n      <requestedPrivileges>\r\n        <requestedExecutionLevel level=\""
+        level-xml
+        "\" uiAccess=\"false\"/>\r\n      </requestedPrivileges>\r\n    </security>\r\n  </trustInfo>\r\n")]
+    (if fields.active-code-page-utf8
+      (cat.str-cat
+        base
+        "  <application xmlns=\"urn:schemas-microsoft-com:asm.v3\">\r\n    <windowsSettings>\r\n      <activeCodePage xmlns=\"http://schemas.microsoft.com/SMI/2019/WindowsSettings\">UTF-8</activeCodePage>\r\n    </windowsSettings>\r\n  </application>\r\n</assembly>\r\n")
+      (cat.str-cat base "</assembly>\r\n"))))
 
 (define max-bytes : i64
   65536)
@@ -93,6 +148,7 @@
     [text : String
       (match r.mode
         [(Supplied) (string.copy (& r.bytes))]
+        [(Structured) (render-structured (& r.structured))]
         [_ (string.copy (& default-text))])]
     [n (string.string-length (& text))]
     [out

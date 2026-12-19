@@ -16,6 +16,7 @@
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.test)
 (import build_run_core as build_run)
+(import compiler_load as load)
 (import package_policy_core as pkg_policy)
 (import compiler_backend_source_tests as source_tests)
 (import compiler_backend_final_tests as final_tests)
@@ -601,3 +602,43 @@
           true)
         (build_run.source-tool-deps-worker-needed? 0 true (& update) true false))
       (io.panic "dependency worker policy table changed"))))
+
+(test
+  source-tool-windows-resources-and-manifest-args
+  (let
+    [inputs : build_run.SourceToolLinkInputs
+      (build_run.source-tool-link-inputs-add-windows-resource-unique
+        (build_run.source-tool-link-inputs-empty)
+        "app.res")]
+    [none-inputs : build_run.SourceToolLinkInputs
+      (build_run.clone-source-tool-link-inputs (& inputs))]
+    (set!
+      none-inputs.windows-manifest
+      (load.compiler-pkg-windows-manifest-none))
+    (let
+      [default-args : process.ProcessStringList
+        (build_run.source-tool-windows-linker-args
+          "input.obj"
+          "output.exe"
+          (& inputs)
+          false
+          "")]
+      [none-args : process.ProcessStringList
+        (build_run.source-tool-windows-linker-args
+          "input.obj"
+          "output.exe"
+          (& none-inputs)
+          false
+          "")]
+      (unless
+        (and
+          (build_run.source-tool-string-list-contains? default-args "app.res")
+          (build_run.source-tool-string-list-contains?
+            default-args
+            "input.obj.manifest.res")
+          (build_run.source-tool-string-list-contains? none-args "app.res")
+          (not
+            (build_run.source-tool-string-list-contains?
+              none-args
+              "input.obj.manifest.res")))
+        (io.panic "windows-resources / windows-manifest linker args mismatch")))))

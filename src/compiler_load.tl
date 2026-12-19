@@ -18142,12 +18142,52 @@
   (search-paths fs.FsStringVector)
   (args fs.FsStringVector))
 
+;: Windows application manifest policy declared in `(link (windows-manifest ...))`.
+;: `Unset` means the key was omitted (which behaves identically to `Default`).
+(defenum CompilerPkgWindowsManifestMode
+  (Unset)
+  (None)
+  (Default)
+  (File)
+  (Structured))
+
+(clone_gen.gen-clone CompilerPkgWindowsManifestMode)
+
+(defenum CompilerPkgWindowsExecutionLevel
+  (AsInvoker)
+  (HighestAvailable)
+  (RequireAdministrator))
+
+(clone_gen.gen-clone CompilerPkgWindowsExecutionLevel)
+
+(defstruct CompilerPkgWindowsManifest
+  (mode CompilerPkgWindowsManifestMode)
+  (path String)
+  (execution-level CompilerPkgWindowsExecutionLevel)
+  (active-code-page-utf8 bool))
+
+(define (clone-compiler-pkg-windows-manifest
+  [manifest : (& CompilerPkgWindowsManifest)]) : CompilerPkgWindowsManifest
+  (CompilerPkgWindowsManifest
+    (clone-compiler-pkg-windows-manifest-mode (& manifest.mode))
+    (string.copy (& manifest.path))
+    (clone-compiler-pkg-windows-execution-level (& manifest.execution-level))
+    manifest.active-code-page-utf8))
+
+(defenum ResultCompilerPkgWindowsManifest
+  (:must-use)
+  (Ok CompilerPkgWindowsManifest)
+  (Err String))
+
 ;: Parsed `(link ...)` manifest section. `all` applies to every target; `linux`
 ;: and `windows` add per-target inputs. Empty lists mean the field was omitted.
+;: `windows-resources` and `windows-manifest` are Windows-only.
 (defstruct CompilerPkgLink
   (all CompilerPkgLinkSet)
   (linux CompilerPkgLinkSet)
-  (windows CompilerPkgLinkSet))
+  (windows CompilerPkgLinkSet)
+  (windows-resources fs.FsStringVector)
+  (windows-manifest CompilerPkgWindowsManifest))
 
 (defenum ResultCompilerPkgLink
   (:must-use)
@@ -18971,12 +19011,65 @@
     (fs.string-vector-new)
     (fs.string-vector-new)))
 
+(define (compiler-pkg-windows-manifest-unset) : CompilerPkgWindowsManifest
+  (CompilerPkgWindowsManifest (Unset) "" (AsInvoker) true))
+
+(define (compiler-pkg-windows-manifest-none) : CompilerPkgWindowsManifest
+  (CompilerPkgWindowsManifest (None) "" (AsInvoker) true))
+
+(define (compiler-pkg-windows-manifest-default) : CompilerPkgWindowsManifest
+  (CompilerPkgWindowsManifest (Default) "" (AsInvoker) true))
+
+(define (compiler-pkg-windows-manifest-file [path : String]) : CompilerPkgWindowsManifest
+  (CompilerPkgWindowsManifest (File) path (AsInvoker) true))
+
+(define (compiler-pkg-windows-manifest-structured
+  [level : CompilerPkgWindowsExecutionLevel]
+  [active-code-page-utf8 : bool]) : CompilerPkgWindowsManifest
+  (CompilerPkgWindowsManifest (Structured) "" level active-code-page-utf8))
+
+(define (compiler-pkg-windows-manifest-set?
+  [manifest : (& CompilerPkgWindowsManifest)]) : bool
+  (match (& manifest.mode)
+    [(Unset) false]
+    [_ true]))
+
+(define (compiler-pkg-windows-manifest-non-default?
+  [manifest : (& CompilerPkgWindowsManifest)]) : bool
+  (match (& manifest.mode)
+    [(Unset) false]
+    [(Default) false]
+    [_ true]))
+
+(define (compiler-pkg-windows-execution-level-name
+  [level : (& CompilerPkgWindowsExecutionLevel)]) : String
+  (match level
+    [(AsInvoker) "as-invoker"]
+    [(HighestAvailable) "highest-available"]
+    [(RequireAdministrator) "require-administrator"]))
+
+;: Parse a structured execution-level token, or -1 if invalid.
+(define (compiler-pkg-windows-execution-level-code [name : (& str)]) : i64
+  (cond
+    [(string.eq name "as-invoker") 0]
+    [(string.eq name "highest-available") 1]
+    [(string.eq name "require-administrator") 2]
+    [else -1]))
+
+(define (compiler-pkg-windows-execution-level-from-code [code : i64]) : CompilerPkgWindowsExecutionLevel
+  (cond
+    [(= code 1) (HighestAvailable)]
+    [(= code 2) (RequireAdministrator)]
+    [else (AsInvoker)]))
+
 ;: An empty `(link ...)` section (every scope empty).
 (define (compiler-pkg-link-empty) : CompilerPkgLink
   (CompilerPkgLink
     (compiler-pkg-link-set-empty)
     (compiler-pkg-link-set-empty)
-    (compiler-pkg-link-set-empty)))
+    (compiler-pkg-link-set-empty)
+    (fs.string-vector-new)
+    (compiler-pkg-windows-manifest-unset)))
 
 ;: Map a `link` sub-field name to its scope index, or -1 when unknown.
 ;: scope: 0 all-target, 1 linux, 2 windows.
@@ -19078,7 +19171,9 @@
   (CompilerPkgLink
     (clone-compiler-pkg-link-set (& link.all))
     (clone-compiler-pkg-link-set (& link.linux))
-    (clone-compiler-pkg-link-set (& link.windows))))
+    (clone-compiler-pkg-link-set (& link.windows))
+    (clone-compiler-pkg-link-vec (& link.windows-resources))
+    (clone-compiler-pkg-windows-manifest (& link.windows-manifest))))
 
 ;: The value list for a (scope, category) pair.
 (define (compiler-pkg-link-get-vec
@@ -19157,11 +19252,206 @@
   (Ok CompilerPkgLink)
   (Err (Box cdiag.CompilerDiagnostic)))
 
-(define (compiler-load-manifest-parse-link
-  [path : (& str)]
-  [entries : (& program (Slice reader.SpannedSexpr))]) : ResultCompilerPkgSpannedLink
+;: Parse and validate `(windows-resources "app.res" ...)`: one or more
+;: non-empty, unique, safe relative `.res` paths.
+(define (compiler-load-manifest-windows-resources
+  [values : (& program (Slice reader.SpannedSexpr))]
+  [existing : (& fs.FsStringVector)]) : ResultPkgStrVec
+  (when
+    (> (fs.string-vector-len existing) 0)
+    (return (Err "duplicate `link` field `windows-resources`")))
   (let
-    [out : CompilerPkgLink (compiler-pkg-link-empty)]
+    [parsed : fs.FsStringVector
+      (try
+        (compiler-load-manifest-link-values
+          values
+          "windows-resources"
+          (fs.string-vector-new)))]
+    [count : i64 (fs.string-vector-len (& parsed))]
+    (for [i (iterator.range 0 count)]
+      (let
+        [item : String (fs.string-vector-get (& parsed) i "")]
+        (unless
+          (compiler-load-safe-relative? (& item))
+          (return
+            (Err
+              (str_cat.str-cat
+                "`link` field `windows-resources` value `"
+                item
+                "` must be a normal relative path below the manifest directory"))))
+        (for [j (iterator.range 0 i)]
+          (when
+            (string.eq (& item) (& (fs.string-vector-get (& parsed) j "")))
+            (return
+              (Err
+                (str_cat.str-cat
+                  "duplicate path `"
+                  item
+                  "` in `link` field `windows-resources`")))))))
+    (Ok parsed)))
+
+;: Parse `(windows-manifest (structured ...))`: requires at least one field,
+;: allows `(execution-level ...)` and `(active-code-page utf-8)` in any order,
+;: defaults omitted `execution-level` to `as-invoker`, and rejects unknown or
+;: duplicate fields and invalid values.
+(define (compiler-load-manifest-windows-manifest-structured
+  [fields : (& program (Slice reader.SpannedSexpr))]) : ResultCompilerPkgWindowsManifest
+  (when
+    (= (length fields) 0)
+    (return
+      (Err
+        "`link` field `windows-manifest` `(structured ...)` requires at least one field")))
+  (let
+    [has-level : bool false]
+    [has-code-page : bool false]
+    [level : CompilerPkgWindowsExecutionLevel (AsInvoker)]
+    [utf8? : bool false]
+    (for [i (iterator.range 0 (length fields))]
+      (let
+        [field : reader.SpannedSexpr (array-ref fields i)]
+        (match (reader.spanned-sexpr-view field)
+          [(List (slice (Sym fid _) & fvals) _)
+            (let
+              [fname : String (compiler-load-symbol-text fid)]
+              (cond
+                [(string.eq (& fname) "execution-level")
+                  (when
+                    has-level
+                    (return
+                      (Err
+                        "duplicate field `execution-level` in `windows-manifest` `(structured ...)`")))
+                  (match fvals
+                    [(slice (Sym vid _))
+                      (let
+                        [vname : String (compiler-load-symbol-text vid)]
+                        [code : i64
+                          (compiler-pkg-windows-execution-level-code (& vname))]
+                        (when
+                          (< code 0)
+                          (return
+                            (Err
+                              (str_cat.str-cat
+                                "invalid `execution-level` value `"
+                                vname
+                                "`; expected `as-invoker`, `highest-available`, or `require-administrator`"))))
+                        (set!
+                          level
+                          (compiler-pkg-windows-execution-level-from-code code))
+                        (set! has-level true))]
+                    [_
+                      (return
+                        (Err
+                          "`execution-level` in `windows-manifest` `(structured ...)` expects one symbol: `as-invoker`, `highest-available`, or `require-administrator`"))])]
+                [(string.eq (& fname) "active-code-page")
+                  (when
+                    has-code-page
+                    (return
+                      (Err
+                        "duplicate field `active-code-page` in `windows-manifest` `(structured ...)`")))
+                  (match fvals
+                    [(slice (Sym vid _))
+                      (let
+                        [vname : String (compiler-load-symbol-text vid)]
+                        (unless
+                          (string.eq (& vname) "utf-8")
+                          (return
+                            (Err
+                              (str_cat.str-cat
+                                "invalid `active-code-page` value `"
+                                vname
+                                "`; expected `utf-8`"))))
+                        (set! utf8? true)
+                        (set! has-code-page true))]
+                    [_
+                      (return
+                        (Err
+                          "`active-code-page` in `windows-manifest` `(structured ...)` expects the symbol `utf-8`"))])]
+                [else
+                  (return
+                    (Err
+                      (str_cat.str-cat
+                        "unknown field `"
+                        fname
+                        "` in `windows-manifest` `(structured ...)`; expected `execution-level` or `active-code-page`")))]))]
+          [_
+            (return
+              (Err
+                "`windows-manifest` `(structured ...)` entries must be lists like `(execution-level as-invoker)`"))])))
+    (Ok (compiler-pkg-windows-manifest-structured level utf8?))))
+
+;: Parse `(windows-manifest none | default | (file "...") | (structured ...))`.
+(define (compiler-load-manifest-windows-manifest
+  [values : (& program (Slice reader.SpannedSexpr))]
+  [existing : (& CompilerPkgWindowsManifest)]) : ResultCompilerPkgWindowsManifest
+  (when
+    (compiler-pkg-windows-manifest-set? existing)
+    (return (Err "duplicate `link` field `windows-manifest`")))
+  (match values
+    [(slice single)
+      (match (reader.spanned-sexpr-view single)
+        [(Sym id _)
+          (let
+            [mode : String (compiler-load-symbol-text id)]
+            (cond
+              [(string.eq (& mode) "none")
+                (Ok (compiler-pkg-windows-manifest-none))]
+              [(string.eq (& mode) "default")
+                (Ok (compiler-pkg-windows-manifest-default))]
+              [else
+                (Err
+                  (str_cat.str-cat
+                    "invalid `windows-manifest` value `"
+                    mode
+                    "`; expected `none`, `default`, `(file \"...\")`, or `(structured ...)`"))]))]
+        [(List (slice (Sym id _) & args) _)
+          (let
+            [head : String (compiler-load-symbol-text id)]
+            (cond
+              [(string.eq (& head) "file")
+                (match args
+                  [(slice (Str path-id _))
+                    (let
+                      [rel : String
+                        (compiler-load-manifest-owned-intern-text path-id)]
+                      (cond
+                        [(string.eq (& rel) "")
+                          (Err
+                            "`link` field `windows-manifest` `(file ...)` path must not be empty")]
+                        [(not (compiler-load-safe-relative? (& rel)))
+                          (Err
+                            (str_cat.str-cat
+                              "`link` field `windows-manifest` `(file ...)` path `"
+                              rel
+                              "` must be a normal relative path below the manifest directory"))]
+                        [else (Ok (compiler-pkg-windows-manifest-file rel))]))]
+                  [_
+                    (Err
+                      "`link` field `windows-manifest` `(file ...)` expects a single string path")])]
+              [(string.eq (& head) "structured")
+                (compiler-load-manifest-windows-manifest-structured args)]
+              [else
+                (Err
+                  (str_cat.str-cat
+                    "invalid `windows-manifest` form `"
+                    head
+                    "`; expected `none`, `default`, `(file \"...\")`, or `(structured ...)`"))]))]
+        [_
+          (Err
+            "`link` field `windows-manifest` expects `none`, `default`, `(file \"...\")`, or `(structured ...)`")])]
+    [_
+      (Err
+        "`link` field `windows-manifest` expects exactly one value: `none`, `default`, `(file \"...\")`, or `(structured ...)`")]))
+
+;: Parse entries inside a `(link ...)` form, or a nested `(windows ...)` or
+;: `(linux ...)` scope inside `(link ...)`. `scope` is 0 for top-level `link`,
+;: 1 for nested `linux`, and 2 for nested `windows`.
+(define (compiler-load-manifest-parse-link-entries
+  [path : (& str)]
+  [entries : (& program (Slice reader.SpannedSexpr))]
+  [scope : i64]
+  [acc : CompilerPkgLink]) : ResultCompilerPkgSpannedLink
+  (let
+    [out : CompilerPkgLink acc]
     (for [index (iterator.range 0 (length entries))]
       (let
         [entry : reader.SpannedSexpr (array-ref entries index)]
@@ -19169,34 +19459,106 @@
           [(List (slice (Sym id _) & values) _)
             (let
               [key : String (compiler-load-symbol-text id)]
-              [parsed : fs.FsStringVector
-                (match (compiler-load-manifest-link-values
-                  values
-                  (string.copy (& key))
-                  (fs.string-vector-new))
-                  [(Ok list) list]
-                  [(Err message)
+              (cond
+                [(and
+                    (= scope 0)
+                    (or
+                      (string.eq (& key) "linux")
+                      (string.eq (& key) "windows")))
+                  (set!
+                    out
+                    (try
+                      (compiler-load-manifest-parse-link-entries
+                        path
+                        values
+                        (if (string.eq (& key) "linux")
+                          1
+                          2)
+                        out)))]
+                [(or
+                  (string.eq (& key) "windows-resources")
+                  (string.eq (& key) "windows-manifest"))
+                  (when
+                    (= scope 1)
                     (return
                       (Err
                         (compiler-load-manifest-setting-error
                           path
                           entry
-                          message)))])]
-              (match (compiler-load-manifest-link-store
-                (& out)
-                (string.copy (& key))
-                (& parsed))
-                [(Ok next) (set! out next)]
-                [(Err message)
+                          (str_cat.str-cat
+                            "`link` field `"
+                            key
+                            "` is only valid for Windows and cannot appear inside `(linux ...)`")))))
+                  (if (string.eq (& key) "windows-resources")
+                    (match (compiler-load-manifest-windows-resources
+                      values
+                      (& out.windows-resources))
+                      [(Ok vec) (set! out.windows-resources vec)]
+                      [(Err message)
+                        (return
+                          (Err
+                            (compiler-load-manifest-setting-error
+                              path
+                              entry
+                              message)))])
+                    (match (compiler-load-manifest-windows-manifest
+                      values
+                      (& out.windows-manifest))
+                      [(Ok mf) (set! out.windows-manifest mf)]
+                      [(Err message)
+                        (return
+                          (Err
+                            (compiler-load-manifest-setting-error
+                              path
+                              entry
+                              message)))]))]
+                [(!= scope 0)
                   (return
                     (Err
                       (compiler-load-manifest-setting-expected
                         path
                         entry
-                        message
-                        (compiler-load-manifest-key-help
-                          (& key)
-                          "libraries search-paths args linux-libraries linux-search-paths linux-args windows-libraries windows-search-paths windows-args"))))]))]
+                        (str_cat.str-cat
+                          "unknown `link` field `"
+                          key
+                          "` inside `"
+                          (if (= scope 1)
+                            "(linux ...)"
+                            "(windows ...)")
+                          "`")
+                        (if (= scope 2)
+                          "expected `windows-resources` or `windows-manifest`"
+                          "Windows resource and manifest keys are only valid for Windows"))))]
+                [else
+                  (let
+                    [parsed : fs.FsStringVector
+                      (match (compiler-load-manifest-link-values
+                        values
+                        (string.copy (& key))
+                        (fs.string-vector-new))
+                        [(Ok list) list]
+                        [(Err message)
+                          (return
+                            (Err
+                              (compiler-load-manifest-setting-error
+                                path
+                                entry
+                                message)))])]
+                    (match (compiler-load-manifest-link-store
+                      (& out)
+                      (string.copy (& key))
+                      (& parsed))
+                      [(Ok next) (set! out next)]
+                      [(Err message)
+                        (return
+                          (Err
+                            (compiler-load-manifest-setting-expected
+                              path
+                              entry
+                              message
+                              (compiler-load-manifest-key-help
+                                (& key)
+                                "libraries search-paths args linux-libraries linux-search-paths linux-args windows-libraries windows-search-paths windows-args windows-resources windows-manifest"))))]))]))]
           [(List (slice _ & _) _)
             (return
               (Err
@@ -19212,6 +19574,15 @@
                   entry
                   "`link` entries must be lists like `(libraries \"...\")`")))])))
     (Ok out)))
+
+(define (compiler-load-manifest-parse-link
+  [path : (& str)]
+  [entries : (& program (Slice reader.SpannedSexpr))]) : ResultCompilerPkgSpannedLink
+  (compiler-load-manifest-parse-link-entries
+    path
+    entries
+    0
+    (compiler-pkg-link-empty)))
 
 (define (compiler-load-manifest-default-entry [kind : CompilerPkgKind]) : String
   (match kind

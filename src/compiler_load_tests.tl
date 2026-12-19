@@ -8369,3 +8369,144 @@
       ok
       (io.panic
         "compiler-load: cached numeric literal spellings did not survive session reset"))))
+
+(test
+  compiler-load-manifest-windows-resources-and-manifest
+  (let
+    [ok-res
+      (match (compiler-load-parse-manifest
+        "(package (name \"w\") (version \"1\") (kind \"bin\") (entry \"src/main.tl\") (link (windows-resources \"a.res\" \"res/b.res\") (windows-manifest none)))")
+        [(Ok m)
+          (and
+            (compiler-load-link-vec-pair?
+              (& m.link.windows-resources)
+              "a.res"
+              "res/b.res")
+            (match (& m.link.windows-manifest.mode)
+              [(None) true]
+              [_ false]))]
+        [(Err _) false])]
+    [ok-default
+      (match (compiler-load-parse-manifest
+        "(package (name \"w\") (version \"1\") (kind \"bin\") (entry \"src/main.tl\") (link (windows-manifest default)))")
+        [(Ok m)
+          (match (& m.link.windows-manifest.mode)
+            [(Default) true]
+            [_ false])]
+        [(Err _) false])]
+    [ok-file
+      (match (compiler-load-parse-manifest
+        "(package (name \"w\") (version \"1\") (kind \"bin\") (entry \"src/main.tl\") (link (windows-manifest (file \"app.manifest\"))))")
+        [(Ok m)
+          (and
+            (match (& m.link.windows-manifest.mode)
+              [(File) true]
+              [_ false])
+            (string.eq (& m.link.windows-manifest.path) "app.manifest"))]
+        [(Err _) false])]
+    [ok-structured-both
+      (match (compiler-load-parse-manifest
+        "(package (name \"w\") (version \"1\") (kind \"bin\") (entry \"src/main.tl\") (link (windows (windows-manifest (structured (active-code-page utf-8) (execution-level highest-available))) (windows-resources \"icon.res\"))))")
+        [(Ok m)
+          (and
+            (compiler-load-link-vec-single?
+              (& m.link.windows-resources)
+              "icon.res")
+            (match (& m.link.windows-manifest.mode)
+              [(Structured) true]
+              [_ false])
+            (match (& m.link.windows-manifest.execution-level)
+              [(HighestAvailable) true]
+              [_ false])
+            m.link.windows-manifest.active-code-page-utf8)]
+        [(Err _) false])]
+    [ok-structured-partial
+      (match (compiler-load-parse-manifest
+        "(package (name \"w\") (version \"1\") (kind \"bin\") (entry \"src/main.tl\") (link (windows-manifest (structured (execution-level require-administrator)))))")
+        [(Ok m)
+          (and
+            (match (& m.link.windows-manifest.mode)
+              [(Structured) true]
+              [_ false])
+            (match (& m.link.windows-manifest.execution-level)
+              [(RequireAdministrator) true]
+              [_ false])
+            (not m.link.windows-manifest.active-code-page-utf8))]
+        [(Err _) false])]
+    [ok-structured-cp-only
+      (match (compiler-load-parse-manifest
+        "(package (name \"w\") (version \"1\") (kind \"bin\") (entry \"src/main.tl\") (link (windows-manifest (structured (active-code-page utf-8)))))")
+        [(Ok m)
+          (and
+            (match (& m.link.windows-manifest.mode)
+              [(Structured) true]
+              [_ false])
+            (match (& m.link.windows-manifest.execution-level)
+              [(AsInvoker) true]
+              [_ false])
+            m.link.windows-manifest.active-code-page-utf8)]
+        [(Err _) false])]
+    [rejections
+      (and
+        (compiler-load-manifest-rejects?
+          "(package (name \"w\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (link (windows-resources)))"
+          "`link` field `windows-resources` requires at least one value")
+        (compiler-load-manifest-rejects?
+          "(package (name \"w\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (link (windows-resources \"\")))"
+          "`link` field `windows-resources` values must not be empty")
+        (compiler-load-manifest-rejects?
+          "(package (name \"w\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (link (windows-resources app.res)))"
+          "`link` field `windows-resources` values must be strings")
+        (compiler-load-manifest-rejects?
+          "(package (name \"w\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (link (windows-resources \"a.res\" \"a.res\")))"
+          "duplicate path `a.res` in `link` field `windows-resources`")
+        (compiler-load-manifest-rejects?
+          "(package (name \"w\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (link (windows-resources \"../a.res\")))"
+          "`link` field `windows-resources` value `../a.res` must be a normal relative path below the manifest directory")
+        (compiler-load-manifest-rejects?
+          "(package (name \"w\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (link (linux (windows-resources \"a.res\"))))"
+          "`link` field `windows-resources` is only valid for Windows and cannot appear inside `(linux ...)`")
+        (compiler-load-manifest-rejects?
+          "(package (name \"w\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (link (linux (windows-manifest none))))"
+          "`link` field `windows-manifest` is only valid for Windows and cannot appear inside `(linux ...)`")
+        (compiler-load-manifest-rejects?
+          "(package (name \"w\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (link (windows-resources \"a.res\") (windows (windows-resources \"b.res\"))))"
+          "duplicate `link` field `windows-resources`")
+        (compiler-load-manifest-rejects?
+          "(package (name \"w\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (link (windows-manifest default) (windows (windows-manifest none))))"
+          "duplicate `link` field `windows-manifest`")
+        (compiler-load-manifest-rejects?
+          "(package (name \"w\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (link (windows-manifest (structured))))"
+          "`link` field `windows-manifest` `(structured ...)` requires at least one field")
+        (compiler-load-manifest-rejects?
+          "(package (name \"w\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (link (windows-manifest (structured (execution-level admin)))))"
+          "invalid `execution-level` value `admin`; expected `as-invoker`, `highest-available`, or `require-administrator`")
+        (compiler-load-manifest-rejects?
+          "(package (name \"w\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (link (windows-manifest (structured (active-code-page ansi)))))"
+          "invalid `active-code-page` value `ansi`; expected `utf-8`")
+        (compiler-load-manifest-rejects?
+          "(package (name \"w\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (link (windows-manifest (structured (execution-level as-invoker) (execution-level highest-available)))))"
+          "duplicate field `execution-level` in `windows-manifest` `(structured ...)`")
+        (compiler-load-manifest-rejects?
+          "(package (name \"w\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (link (windows-manifest (structured (bogus x)))))"
+          "unknown field `bogus` in `windows-manifest` `(structured ...)`; expected `execution-level` or `active-code-page`")
+        (compiler-load-manifest-rejects?
+          "(package (name \"w\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (link (windows-manifest (file \"../bad.manifest\"))))"
+          "`link` field `windows-manifest` `(file ...)` path `../bad.manifest` must be a normal relative path below the manifest directory"))]
+    (unless ok-res (io.panic "windows-resources/manifest ok-res failed"))
+    (unless
+      ok-default
+      (io.panic "windows-resources/manifest ok-default failed"))
+    (unless ok-file (io.panic "windows-resources/manifest ok-file failed"))
+    (unless
+      ok-structured-both
+      (io.panic "windows-resources/manifest ok-structured-both failed"))
+    (unless
+      ok-structured-partial
+      (io.panic "windows-resources/manifest ok-structured-partial failed"))
+    (unless
+      ok-structured-cp-only
+      (io.panic "windows-resources/manifest ok-structured-cp-only failed"))
+    (unless
+      rejections
+      (io.panic "windows-resources/manifest rejections failed"))))
