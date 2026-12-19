@@ -438,15 +438,15 @@ Summary:
     "Render the C header of a source file's C exports"
     ""
     "Usage:
-    typelisp header <file.tl> --export <name>... [--out <file>] [--emit-abi] [--target <target>] [--cfg <name>...] [--stdlib-root <dir>...]
+    typelisp header <file.tl> [--out <file>] [--emit-abi] [--target <target>] [--cfg <name>...] [--stdlib-root <dir>...]
 
 Summary:
-    Check a source file and print the deterministic C header for the named
-    C exports: functions carrying (:export-symbol \"<name>\") that --export
-    names. Rendering never assembles, links or needs a C compiler.
+    Check a source file and print the deterministic C header for every
+    top-level function carrying (:c-export \"<name>\") in canonical order.
+    Raw (:export-symbol \"...\") functions are never included. Rendering never
+    assembles, links or needs a C compiler.
 "
-    "    --export <name>\t                Export the function with this :export-symbol name (repeatable)
-    --out <file>\t                   Write the header to a file instead of stdout
+    "    --out <file>\t                   Atomically write the header to a file instead of stdout
     --emit-abi\t                     Print the canonical C ABI table instead of the header
     --target <target>\t              linux-x86_64 or windows-x86_64
     --cfg <name>\t                   Enable a compile-time cfg predicate name

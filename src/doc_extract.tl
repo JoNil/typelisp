@@ -7,7 +7,9 @@
 ;; `;;` and `;` ordinary comments are ignored, and so is any comment that
 ;; follows code on the same line.
 ;;
-;; Lines end at LF, CRLF or a lone CR; the break is never part of a doc line.
+;; Lines end at LF or CRLF; the break is never part of a doc line. A raw bare
+;; carriage return is rejected by the lexer, and the file-reading doc entry
+;; points reject it with the same TokenError before extraction.
 ;; Lines of only spaces and tabs are skipped: they neither add doc text nor
 ;; clear pending item docs, so `typelisp fmt`, which deletes blank lines inside
 ;; a comment run, never changes which item a doc attaches to. Ordinary comment
@@ -735,9 +737,34 @@
   (Ok String)
   (Err String))
 
+;; Render the first raw bare carriage return in `src` as the lexer TokenError at
+;; its byte position, or "" when none exists.
+(define (doc-source-bare-cr-error [path : (& path str)] [src : (& src str)]) : String
+  (let
+    [n : i64 (string.string-length src)]
+    [at : i64 (lexer.scan-bare-carriage-return-offset src 0 n n)]
+    (if (< at 0)
+      ""
+      (str_cat.str-cat
+        (cdiag.compiler-diagnostic-render-tool-source
+          (&
+            (cdiag.compiler-diagnostic-from-source-error
+              (string.copy path)
+              (lexer.source-error-at
+                src
+                at
+                (lexer.bare-carriage-return-message)))))
+        "\n"))))
+
 (define (doc-read-text [path : (& str)]) : ResultDocText
   (match (io.try-read-file path)
-    [(OkIoBytes contents) (Ok (byte_buf.to-string contents))]
+    [(OkIoBytes contents)
+      (let
+        [text : String (byte_buf.to-string contents)]
+        [error : String (doc-source-bare-cr-error path (& text))]
+        (if (string.eq (& error) "")
+          (Ok text)
+          (Err error)))]
     [(ErrIoBytes error)
       (unless (events.machine?) (cli_option.cli-tool-panic-read error))
       (Err

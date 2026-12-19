@@ -569,3 +569,42 @@
     (lexer-assert-char-eq (token.char (& (array-ref toks 0))) '\0' "escape 0"))
   ;; ordinary letters are direct character payloads in the apostrophe syntax
   )
+
+;; ---- 10. Bare carriage return rejection (S7) ----------------------------
+(define (lexer-bare-cr-error-is? [source : String] [line : i64] [col : i64]) : bool
+  (match (lex.spanned-result source)
+    [(Ok _) false]
+    [(Err err)
+      (and
+        (string.eq err.message (lex.bare-carriage-return-message))
+        (= err.span.start-line line)
+        (= err.span.start-col col)
+        (match err.kind
+          [(TokenError) true]
+          [_ false]))]))
+
+(define (lexer-source-accepted? [source : String]) : bool
+  (match (lex.spanned-result source)
+    [(Ok _) true]
+    [(Err _) false]))
+
+(test
+  lexer-bare-cr-rejected
+  (unless
+    (and
+      (lexer-bare-cr-error-is? "(define x : i64 0)\r(define y : i64 0)" 1 19)
+      (lexer-bare-cr-error-is? "; note\r(define (main) : i64 missing)" 1 7)
+      (lexer-bare-cr-error-is? "(define s : String \"a\rb\")" 1 22)
+      (lexer-bare-cr-error-is? "(define (main) : i64 0)\r" 1 24))
+    (io.panic "bare carriage return must be a TokenError at the CR")))
+
+(test
+  lexer-line-endings-and-escapes-accepted
+  (unless
+    (and
+      (lexer-source-accepted? "; note\n(define (main) : i64 0)\n")
+      (lexer-source-accepted? "; note\r\n(define (main) : i64 0)\r\n")
+      (lexer-source-accepted? "(define s : String \"a\r\nb\")\r\n")
+      (lexer-source-accepted? "(define r : char '\\r')\n")
+      (lexer-source-accepted? "(define s : String \"a\\rb\")\n"))
+    (io.panic "LF, CRLF and escaped \\r must lex")))

@@ -1,14 +1,15 @@
 ;# Bounded streaming unified diff between two in-memory texts.
 ;#
 ;# Each text is compared as its lines under the shared line-terminator rule
-;# (`source-text-line-starts`: `\r\n`, a lone `\r` and `\n` each end one line),
-;# indexed by start offset over the caller's borrowed buffer. The segment after
-;# the last terminator (empty when the text ends with one) is a line too. A
-;# line's content is its bytes up to the next line start less a final `\n`, so
-;# the `\r` of a CRLF or lone-CR terminator stays content, and every rendered
-;# line ends with `\n`. For LF and CRLF text, joining one side's rendered lines
-;# with `\n` therefore reproduces its exact bytes: a missing final newline is
-;# the absence of that trailing empty line. Non-ASCII bytes are ordinary content.
+;# (`source-text-line-starts`: LF and CRLF each end one line), indexed by start
+;# offset over the caller's borrowed buffer. The segment after the last
+;# terminator (empty when the text ends with one) is a line too. A line's
+;# content is its bytes up to the next line start less a final `\n`, so the
+;# `\r` of a CRLF terminator stays content, and every rendered line ends with
+;# `\n`. A lone `\r` is not a line break. For LF and CRLF text, joining one
+;# side's rendered lines with `\n` therefore reproduces its exact bytes: a
+;# missing final newline is the absence of that trailing empty line. Non-ASCII
+;# bytes are ordinary content.
 ;#
 ;# Resynchronization is deliberately bounded rather than a whole-file LCS.
 ;# Local edits resynchronize on a short run of equal lines, and equal runs

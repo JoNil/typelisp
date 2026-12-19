@@ -13185,7 +13185,7 @@
 (define (compiler-load-surface-fn-export? [export : ast.AstFnExport]) : bool
   (match export
     [(No) false]
-    [(Export _) true]))
+    [(or (Export _) (CExport _)) true]))
 
 (define (compiler-load-surface-generated-meta?
   [meta : (& ast.AstGeneratedDeclMeta)]) : bool

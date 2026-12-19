@@ -13865,6 +13865,64 @@
             cfg-test-tampered-rejected?
             blanker-diff-tampered-rejected?)))]))
 
+(define (compiler-typecheck-c-export-validation-ok?) : bool
+  (let
+    [ok-src : String
+      "(defstruct Vec2 (:repr c) (x f32) (y f32))
+(defstruct Handle (:opaque) (raw u64))
+(define (c-add [a : i32] [b : i32]) (:c-export \"tc_c_add\") : i32 (+ a b))
+(define (c-cold [h : (Ptr Handle)] [v : Vec2]) (:c-export \"tc_c_cold\") (:cold) : Vec2 v)
+(define (raw-str [s : String]) (:export-symbol \"tc_raw_str\") : i64 0)
+(define (main) : i64 0)"]
+    [ok? : bool
+      (match (tc_api.typecheck-compiler-source ok-src)
+        [(Ok _) true]
+        [(Err _) false])]
+    [reject-msg? : (-> String String bool)
+      (lambda ([src : String] [needle : String]) : bool
+        (match (tc_api.typecheck-compiler-source src)
+          [(Ok _) false]
+          [(Err diags)
+            (and
+              (> (cdiag.compiler-diagnostic-list-count (deref diags)) 0)
+              (string.contains
+                (&
+                  (cdiag.compiler-diagnostic-message
+                    (& (cdiag.compiler-diagnostic-list-get (deref diags) 0))))
+                (& needle)))]))]
+    (and
+      ok?
+      (reject-msg?
+        "(define (f [s : String]) (:c-export \"tc_bad_str\") : i64 0)"
+        "has no C ABI form")
+      (reject-msg?
+        "(define (f [r : (& i64)]) (:c-export \"tc_bad_ref\") : i64 0)"
+        "has no C ABI form")
+      (reject-msg?
+        "(define (f [r : (&mut i64)]) (:c-export \"tc_bad_mref\") : i64 0)"
+        "has no C ABI form")
+      (reject-msg?
+        "(defstruct NonC (x i64))\n(define (f [p : (Ptr NonC)]) (:c-export \"tc_non_c\") : i64 0)"
+        "is not (:repr c)")
+      (reject-msg?
+        "(defstruct Op (:opaque) (x i64))\n(define (f [o : Op]) (:c-export \"tc_op_val\") : i64 0)"
+        "is (:opaque)")
+      (reject-msg?
+        "(defstruct SecretC (:repr c) (pub-x i32) (priv-fd i64 (:opaque)))\n(define (f [p : (Ptr SecretC)]) (:c-export \"tc_opaque_field\") : i64 0)"
+        "has (:opaque) fields")
+      (reject-msg?
+        "(defenum E (A) (B))\n(define (f [e : E]) (:c-export \"tc_enum\") : i64 0)"
+        "is an enum")
+      (reject-msg?
+        "(define (f) (:c-export \"class\") : i64 0)"
+        "is a C/C++ keyword")
+      (reject-msg?
+        "(define (a) (:c-export \"tc_dup\") : i64 0)\n(define (b) (:c-export \"tc_dup\") : i64 1)"
+        "is exported more than once")
+      (reject-msg?
+        "(define (main) (:c-export \"tc_main\") : i64 0)"
+        "main cannot use :c-export"))))
+
 (define (compiler-typecheck-self-test) : i64
   (if (compiler-typecheck-lazy-table-storage-ok?)
     unit
@@ -13888,4 +13946,7 @@
   (compiler-typecheck-self-test-diagnostics)
   (compiler-typecheck-self-test-models)
   (compiler-typecheck-self-test-builtins)
+  (if (compiler-typecheck-c-export-validation-ok?)
+    unit
+    (io.panic "typecheck: :c-export validation test failed"))
   42)

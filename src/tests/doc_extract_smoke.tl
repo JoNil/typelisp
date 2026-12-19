@@ -212,11 +212,11 @@
       (+= expected 1))
     ok))
 
-;; A lone `\r` ends a line as `\n` and `\r\n` do, so item and member source
-;; lines of a CR-only file match the same file with LF endings.
-(define (doc-extract-cr-only-source-lines-ok?) : bool
+;; CRLF ends a line as LF does, so item and member source lines of a CRLF file
+;; match the same file with LF endings.
+(define (doc-extract-crlf-source-lines-ok?) : bool
   (match (doc_extract.doc-extract-source
-    ";: docs\r\r(define answer : i64 42)\r;: point\r(defstruct Point\r  (x i64)\r  (y i64))\r")
+    ";: docs\r\n\r\n(define answer : i64 42)\r\n;: point\r\n(defstruct Point\r\n  (x i64)\r\n  (y i64))\r\n")
     [(Extraction _ items)
       (and
         (= (doc_item_vec.len (& items)) 2)
@@ -229,6 +229,20 @@
             (& (doc_extract.doc-item-list-ref items 1)))
           2
           6))]))
+
+;; The doc file-reading entry rejects a raw bare CR with the lexer TokenError at
+;; the CR, including in a comment that would otherwise hide the next form.
+(define (doc-extract-bare-cr-rejected?) : bool
+  (let
+    [error : String
+      (doc_extract.doc-source-bare-cr-error
+        "bad.tl"
+        "; note\r(define (main) : i64 missing)")]
+    (and
+      (string.contains
+        (& error)
+        "error[E0102]: bad.tl:1:7: lexer: bare carriage return")
+      (string.contains (& error) "lexer: bare carriage return (\\r)"))))
 
 (define (doc-extract-smoke) : i64
   (match (doc_extract.doc-extract-source
@@ -284,8 +298,11 @@
         (doc-extract-interruption-smoke-ok?)
         (return (io.panic "doc-extract: pending doc interruption mismatch")))
       (unless
-        (doc-extract-cr-only-source-lines-ok?)
-        (return (io.panic "doc-extract: CR-only source line mismatch")))
+        (doc-extract-crlf-source-lines-ok?)
+        (return (io.panic "doc-extract: CRLF source line mismatch")))
+      (unless
+        (doc-extract-bare-cr-rejected?)
+        (return (io.panic "doc-extract: bare CR was not rejected")))
       (match (doc_extract.doc-extract-source
         ";# Legacy module
 ;: legacy item
