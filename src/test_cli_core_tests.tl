@@ -2218,33 +2218,32 @@
                 (tltest-combined-run-index (& files.bin) 0 0 ""))]
             ;; Bypass the staged-cleanup helpers so the stdlib Windows delete
             ;; retry itself must remove the just-run image and its directory.
-            (let
-              [removed-asm? : bool
-                (match (fs.try-remove-file-if-exists (& files.asm))
-                  [(OkIoUnit) true]
-                  [_ false])]
-              [removed-obj? : bool
-                (match (fs.try-remove-file-if-exists (& files.obj))
-                  [(OkIoUnit) true]
-                  [_ false])]
-              [removed-bin? : bool
-                (match (fs.try-remove-file-if-exists (& files.bin))
-                  [(OkIoUnit) true]
-                  [_ false])]
-              [removed-dir? : bool
-                (match (fs.try-remove-dir-if-exists (& out-dir))
-                  [(OkIoUnit) true]
-                  [_ false])]
-              (match (fs.try-remove-file-if-exists (& src))
-                [(OkIoUnit) unit]
-                [_ unit])
-              (match (fs.try-remove-dir-if-exists (& root))
-                [(OkIoUnit) unit]
-                [_ unit])
-              (driver.compiler-driver-reset-file-state!)
-              (unless
-                (and ran? removed-asm? removed-obj? removed-bin? removed-dir?)
-                (io.panic "test: direct Windows cleanup of just-run exe failed")))))])
+            [removed-asm? : bool
+              (match (fs.try-remove-file-if-exists (& files.asm))
+                [(OkIoUnit) true]
+                [_ false])]
+            [removed-obj? : bool
+              (match (fs.try-remove-file-if-exists (& files.obj))
+                [(OkIoUnit) true]
+                [_ false])]
+            [removed-bin? : bool
+              (match (fs.try-remove-file-if-exists (& files.bin))
+                [(OkIoUnit) true]
+                [_ false])]
+            [removed-dir? : bool
+              (match (fs.try-remove-dir-if-exists (& out-dir))
+                [(OkIoUnit) true]
+                [_ false])]
+            (match (fs.try-remove-file-if-exists (& src))
+              [(OkIoUnit) unit]
+              [_ unit])
+            (match (fs.try-remove-dir-if-exists (& root))
+              [(OkIoUnit) unit]
+              [_ unit])
+            (driver.compiler-driver-reset-file-state!)
+            (unless
+              (and ran? removed-asm? removed-obj? removed-bin? removed-dir?)
+              (io.panic "test: direct Windows cleanup of just-run exe failed"))))])
     unit))
 
 (test
