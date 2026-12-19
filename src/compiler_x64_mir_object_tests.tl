@@ -860,7 +860,7 @@ entry_fn:
     [win-sm-obj
       (unwrap-object (mir_obj.mir-object-unit-assemble (& win-sm) false))]
     [win-sm-ref-asm
-      ".text\n.globl mir_caller\n.seh_proc mir_caller\nmir_caller:\n    pushq %rbx\n    .seh_pushreg %rbx\n    subq $40, %rsp\n    .seh_stackalloc 40\n    .seh_endprologue\n    call ext_callee\n    incq %rax\n    decq %rax\n    addq $40, %rsp\n    popq %rbx\n    jmp ext_tail\n    .seh_endproc\n"]
+      ".text\n.globl mir_caller\nmir_caller:\n    pushq %rbx\n    subq $40, %rsp\n    call ext_callee\n    incq %rax\n    decq %rax\n    addq $40, %rsp\n    popq %rbx\n    jmp ext_tail\n.L_tl_seh_end_0:\n    .pushsection .xdata,\"dr\"\n    .p2align 2\n.L_tl_xdata_0:\n    .byte 1, 5, 2, 0\n    .byte 5, 66\n    .byte 1, 48\n    .popsection\n    .pushsection .pdata,\"dr\"\n    .rva mir_caller, .L_tl_seh_end_0, .L_tl_xdata_0\n    .popsection\n"]
     [win-sm-ref
       (unwrap-object
         (windows_asm.assemble-windows-x64-object (& win-sm-ref-asm) false))]
@@ -868,7 +868,7 @@ entry_fn:
     [win-big-obj
       (unwrap-object (mir_obj.mir-object-unit-assemble (& win-big) false))]
     [win-big-ref-asm
-      ".text\n.globl mir_caller\n.seh_proc mir_caller\nmir_caller:\n    pushq %rbx\n    .seh_pushreg %rbx\n    movl $4104, %eax\n    call __chkstk\n    subq %rax, %rsp\n    .seh_stackalloc 4104\n    .seh_endprologue\n    call ext_callee\n    incq %rax\n    decq %rax\n    addq $4104, %rsp\n    popq %rbx\n    jmp ext_tail\n    .seh_endproc\n"]
+      ".text\n.globl mir_caller\nmir_caller:\n    pushq %rbx\n    movl $4104, %eax\n    call __chkstk\n    subq %rax, %rsp\n    call ext_callee\n    incq %rax\n    decq %rax\n    addq $4104, %rsp\n    popq %rbx\n    jmp ext_tail\n.L_tl_seh_end_0:\n    .pushsection .xdata,\"dr\"\n    .p2align 2\n.L_tl_xdata_0:\n    .byte 1, 14, 3, 0\n    .byte 14, 1, 1, 2\n    .byte 1, 48\n    .byte 0, 0\n    .popsection\n    .pushsection .pdata,\"dr\"\n    .rva mir_caller, .L_tl_seh_end_0, .L_tl_xdata_0\n    .popsection\n"]
     [win-big-ref
       (unwrap-object
         (windows_asm.assemble-windows-x64-object (& win-big-ref-asm) false))]

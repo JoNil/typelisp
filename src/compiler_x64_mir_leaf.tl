@@ -3933,6 +3933,7 @@
 ;; needs, and keeps to its frame.
 (define (dup-block?
   [ctx : (& c LeafCtx)]
+  [pi : bs.CompilerBackendProgramIndex]
   [seq : (& c ir.CompilerIrBlockSeq)]
   [bi : i64]
   [t : i64]) : bool
@@ -3980,6 +3981,12 @@
           [(BinOp _ op _ _ _) (ir.compiler-ir-binop-compare? (& op))]
           [_ false]))]
     (when (or (< end pe) (and (> (- end k) 1) (not latch2?))) (return false))
+    (when
+      (and
+        (= pe 0)
+        (not
+          (bs.compiler-backend-state-scalar-registers-enabled? pi.backend-state)))
+      (return false))
     (when
       (= (- end k) 1)
       (if (> pe 0)
@@ -4057,7 +4064,7 @@
                         (not (phi-edge-moves? ctx pi seq (blk-label seq o) ub))))]
                   [_ false]))))))
       (return -1))
-    (pick (dup-block? ctx seq bi t) t -1)))
+    (pick (dup-block? ctx pi seq bi t) t -1)))
 
 (define (emit-hoist-loads! [b : (&mut mo.MirFnBuilder)] [ctx : (& LeafCtx)]) : unit
   (for [hi (it.range 0 ctx.hoist-cnt)]
@@ -4181,7 +4188,7 @@
         (not fp?)
         (= mfb nxt)
         (not (jumps-to? ctx seq fb tb))
-        (not (dup-block? ctx seq (lbl-blk ctx from-lbl) tb)))
+        (not (dup-block? ctx pi seq (lbl-blk ctx from-lbl) tb)))
         (br! b mo.mir-op-jcc cc (edge-tramp! ctx tramps from-lbl tb))
         true]
       [(and tp? (not fp?))
@@ -4192,7 +4199,7 @@
         fp?
         (= mtb nxt)
         (not (jumps-to? ctx seq tb fb))
-        (not (dup-block? ctx seq (lbl-blk ctx from-lbl) fb)))
+        (not (dup-block? ctx pi seq (lbl-blk ctx from-lbl) fb)))
         (br!
           b
           mo.mir-op-jcc
@@ -4993,8 +5000,16 @@
       [(Var id)
         (let
           [r : i64 (array-ref ctx.regs id)]
-          (set! w (var-w ctx id))
-          (when (>= r 0) (cmp! b mo.mir-op-test-rr w r r 0) (return true)))]
+          [ty : i64 (array-ref ctx.tys id)]
+          (set!
+            w
+            (if (= ty 65)
+              8
+              (var-w ctx id)))
+          (when (>= r 0) (cmp! b mo.mir-op-test-rr w r r 0) (return true))
+          ;; A rematerialized static `bool` global is 1 byte in memory; a stack
+          ;; spill slot is 8 bytes and always zero-extended.
+          (when (= r reg-remat-load) (set! w (var-w ctx id))))]
       [_ unit])
     (let
       [m : MirAddr (value-mem! b ctx pi v)]
@@ -7953,7 +7968,10 @@
     [o2? : bool (bs.compiler-backend-state-scalar-registers-enabled? st)]
     [os? : bool (bs.compiler-backend-state-optimize-for-size? st)]
     [sites : i64
-      (cond [(or (>= size 64) os? o2?) 2] [(>= size 56) 8] [else 32])]
+      (cond
+        [(or (>= size 64) os? (and o2? (or ctx.cold? (>= size 56)))) 2]
+        [(or (>= size 56) (and o2? (>= size 48))) 8]
+        [else 32])]
     (when
       (or
         (not ctx.calls?)
@@ -9446,7 +9464,15 @@
             (match rc
               [(Var cid)
                 (unless
-                  (emit-test-or-emerg! b ctx pi rc 24 (var-w ctx cid))
+                  (emit-test-or-emerg!
+                    b
+                    ctx
+                    pi
+                    rc
+                    24
+                    (if (= (array-ref ctx.tys cid) 65)
+                      8
+                      (var-w ctx cid)))
                   (return -1))
                 (ok-next
                   (emit-phi-br! b ctx pi seq tramps from-lbl 5 tb fb cur)
@@ -13071,7 +13097,7 @@
   [params : (& ir.CompilerIrParamSeq)]
   [ppos : (& (__tl_dyn-array i64))]
   [refs : (&mut (__tl_dyn-array bool))]
-  [b0-hit? : bool]
+  [_b0-hit? : bool]
   [need-emerg : (&mut bool)]) : opt64.Option
   (let
     [ctx : LeafCtx ctx-in]
@@ -13178,13 +13204,9 @@
                 (unless
                   wrapped?
                   (when
-                    (and
-                      b0-hit?
-                      (>
-                        b.instrs.len
-                        (array-ref
-                          b.block-starts.slots
-                          (- b.block-starts.len 1))))
+                    (>
+                      b.instrs.len
+                      (array-ref b.block-starts.slots (- b.block-starts.len 1)))
                     (mo.mir-fn-builder-begin-block! b))
                   (set! ctx.boff (- b.block-starts.len 1))))]
             [blk-start : i64 b.instrs.len]
@@ -13203,6 +13225,12 @@
                   (not (array-ref hit cur))
                   (not open?)))]
             [ii : i64 (pick skip? instrs.len 0)]
+            (unless
+              skip?
+              (mo.mir-fn-builder-set-block-label!
+                b
+                cur
+                (mo.mir-encode-block-label blbl false)))
             (unless
               (lower-blk-loop!
                 b
@@ -13311,9 +13339,22 @@
                     (return (None))))))
             (compact-block! b tstart ctx.framed? (&mut tails))
             (if tr.abort?
-              (set!
-                (array-ref tramps.slots ti).mir-blk
-                (share-abort-stub! b (&mut seen) tr.mir-blk r0))
+              (let
+                [shared : i64 (share-abort-stub! b (&mut seen) tr.mir-blk r0)]
+                (set! (array-ref tramps.slots ti).mir-blk shared)
+                (if (= shared tr.mir-blk)
+                  (match (& (array-ref seq.slots tr.from-lbl))
+                    [(Block flbl finstrs)
+                      (let
+                        [ab-lbl : i64
+                          (match (& (array-ref finstrs.slots tr.dst-bi))
+                            [(BoundsCheck _ _ ok-lbl) ok-lbl]
+                            [_ flbl])]
+                        (mo.mir-fn-builder-set-block-label!
+                          b
+                          tr.mir-blk
+                          (mo.mir-encode-block-label ab-lbl true)))])
+                  (mo.mir-fn-builder-set-block-label! b tr.mir-blk 0)))
               (set!
                 ret-gp
                 (bit-or

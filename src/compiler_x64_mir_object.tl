@@ -26,6 +26,7 @@
 (import stdlib.text_buf)
 (import stdlib.vector)
 (import (hashmap.hashmap i64 i64) as sym_map)
+(import (hashmap.hashmap String i64) as xdata_map)
 
 ;; Target-neutral section identity for direct static data units.
 (defenum MirSectionSpec
@@ -328,6 +329,7 @@
   (units data_units.Vec)
   (fn-instrs mir_instrs.Vec)
   (fn-block-starts mir_i64s.Vec)
+  (fn-block-labels mir_i64s.Vec)
   (fn-syms mir_strings.Vec)
   (fn-units mir_fn_units.Vec)
   (fn-rows mir_rows.Vec)
@@ -350,6 +352,7 @@
   (units data_units.Vec)
   (fn-instrs mir_instrs.Vec)
   (fn-block-starts mir_i64s.Vec)
+  (fn-block-labels mir_i64s.Vec)
   (fn-syms mir_strings.Vec)
   (fn-units mir_fn_units.Vec)
   (fn-rows mir_rows.Vec)
@@ -401,6 +404,7 @@
         (data_items.new)
         (data_units.new)
         (mir_instrs.new)
+        (mir_i64s.new)
         (mir_i64s.new)
         (mir_strings.new)
         (mir_fn_units.new)
@@ -667,6 +671,7 @@
 (defstruct MirFnBuilder
   (instrs mir_instrs.Vec)
   (block-starts mir_i64s.Vec)
+  (block-labels mir_i64s.Vec)
   (syms mir_strings.Vec)
   (rows mir_rows.Vec)
   (seh-push-count i64)
@@ -688,6 +693,7 @@
 (define (mir-fn-builder-with-capacity [capacity : i64]) : MirFnBuilder
   (MirFnBuilder
     (mir_instrs.with-capacity capacity)
+    (mir_i64s.new)
     (mir_i64s.new)
     (mir_strings.new)
     (mir_rows.new)
@@ -717,6 +723,29 @@
     [k : i64 b.labels]
     (set! b.labels (+ k 1))
     k))
+
+;; Encode `(ir-label, cold?)` into a positive i64 (`0` means unnamed, so
+;; label id 0 — typically `"entry"` — encodes as 2 or 3).
+(define (mir-encode-block-label [ir-lbl : i64] [cold? : bool]) : i64
+  (if (< ir-lbl 0)
+    0
+    (+
+      (shl (+ ir-lbl 1) 1)
+      (if cold?
+        1
+        0))))
+
+;; Record an encoded IR block label for block `blk` (`0` for unnamed).
+;; Zero-cost when never called.
+(define (mir-fn-builder-set-block-label!
+  [b : (&mut MirFnBuilder)]
+  [blk : i64]
+  [encoded : i64]) : unit
+  (when
+    (>= blk 0)
+    (while (<= b.block-labels.len blk)
+      (mir_i64s.push-ref! (&mut b.block-labels) 0))
+    (set! (array-ref b.block-labels.slots blk) encoded)))
 
 ;; Attach an abort row to the `call` just pushed.
 (define (mir-fn-builder-add-abort-row!
@@ -1122,6 +1151,7 @@
         (let
           [dst-instrs : mir_instrs.Vec (deref ptr).fn-instrs]
           [dst-blocks : mir_i64s.Vec (deref ptr).fn-block-starts]
+          [dst-block-labels : mir_i64s.Vec (deref ptr).fn-block-labels]
           [dst-syms : mir_strings.Vec (deref ptr).fn-syms]
           [dst-units : mir_fn_units.Vec (deref ptr).fn-units]
           [dst-rows : mir_rows.Vec (deref ptr).fn-rows]
@@ -1140,6 +1170,16 @@
             (mir_i64s.push-ref!
               (&mut dst-blocks)
               (+ instr-base (array-ref b.block-starts.slots i))))
+          (when
+            (or (> b.block-labels.len 0) (> dst-block-labels.len 0))
+            (while (< dst-block-labels.len block-base)
+              (mir_i64s.push-ref! (&mut dst-block-labels) 0))
+            (for [i (iterator.range 0 b.block-starts.len)]
+              (mir_i64s.push-ref!
+                (&mut dst-block-labels)
+                (if (< i b.block-labels.len)
+                  (array-ref b.block-labels.slots i)
+                  0))))
           (for [i (iterator.range 0 b.instrs.len)]
             (let
               [ins : MirInstr (array-ref b.instrs.slots i)]
@@ -1200,6 +1240,7 @@
           (set! (deref ptr).label-base (+ label-base b.labels))
           (set! (deref ptr).fn-instrs dst-instrs)
           (set! (deref ptr).fn-block-starts dst-blocks)
+          (set! (deref ptr).fn-block-labels dst-block-labels)
           (set! (deref ptr).fn-syms dst-syms)
           (set! (deref ptr).fn-units dst-units))))))
 
@@ -1762,6 +1803,7 @@
         [units : data_units.Vec (deref ptr).units]
         [fn-instrs : mir_instrs.Vec (deref ptr).fn-instrs]
         [fn-block-starts : mir_i64s.Vec (deref ptr).fn-block-starts]
+        [fn-block-labels : mir_i64s.Vec (deref ptr).fn-block-labels]
         [fn-syms : mir_strings.Vec (deref ptr).fn-syms]
         [fn-units : mir_fn_units.Vec (deref ptr).fn-units]
         [fn-rows : mir_rows.Vec (deref ptr).fn-rows]
@@ -1774,6 +1816,7 @@
         (set! (deref ptr).units (data_units.new))
         (set! (deref ptr).fn-instrs (mir_instrs.new))
         (set! (deref ptr).fn-block-starts (mir_i64s.new))
+        (set! (deref ptr).fn-block-labels (mir_i64s.new))
         (set! (deref ptr).fn-syms (mir_strings.new))
         (set! (deref ptr).fn-units (mir_fn_units.new))
         (set! (deref ptr).fn-rows (mir_rows.new))
@@ -1791,6 +1834,7 @@
           units
           fn-instrs
           fn-block-starts
+          fn-block-labels
           fn-syms
           fn-units
           fn-rows
@@ -1807,6 +1851,7 @@
     (data_items.new)
     (data_units.new)
     (mir_instrs.new)
+    (mir_i64s.new)
     (mir_i64s.new)
     (mir_strings.new)
     (mir_fn_units.new)
@@ -2809,8 +2854,9 @@
           image
           (sym.named! (&mut image.table) (& (array-ref fn-syms.slots ins.imm))))]
       [(= opcode mir-op-jmp-sym)
-        (asm.emit-jmp-sym-direct!
+        (asm.emit-branch-direct!
           image
+          0xeb
           (sym.named! (&mut image.table) (& (array-ref fn-syms.slots ins.imm))))]
       [else
         (let
@@ -2961,53 +3007,264 @@
         mir_dbg.mir-debug-kind-exit]
       [else mir_dbg.mir-debug-kind-other])))
 
+;; One Win64 UNWIND_CODE entry computed from a MIR prologue (`kind`: 0 push,
+;; 1 alloc_small, 2 alloc_large u16, 3 alloc_large u32).
+(defstruct MirWin64UnwindCode
+  (offset i64)
+  (opcode i64)
+  (operand i64)
+  (extra i64)
+  (kind i64)
+  (value i64))
+
+(import (vector.vector MirWin64UnwindCode core) as mir_unwind_codes)
+
+(defstruct MirWin64UnwindInfo
+  (valid bool)
+  (prolog-size i64)
+  (slots i64)
+  (bytes buf.ByteBufBuilder)
+  (hex String)
+  (codes mir_unwind_codes.Vec))
+
+(define (mir-win64-push-hex! [out : (&mut buf.ByteBufBuilder)] [v : i64]) : unit
+  (let
+    [hi : i64 (bit-and (shr v 4) 15)]
+    [lo : i64 (bit-and v 15)]
+    (buf.byte-buf-builder-push
+      out
+      (cast
+        (if (< hi 10)
+          (+ 48 hi)
+          (+ 87 hi))
+        : u8))
+    (buf.byte-buf-builder-push
+      out
+      (cast
+        (if (< lo 10)
+          (+ 48 lo)
+          (+ 87 lo))
+        : u8))))
+
+(define (mir-win64-push-u8!
+  [raw : (&mut buf.ByteBufBuilder)]
+  [hex : (&mut buf.ByteBufBuilder)]
+  [v : i64]) : unit
+  (let
+    [b : i64 (bit-and v 0xff)]
+    (buf.byte-buf-builder-push raw (cast b : u8))
+    (mir-win64-push-hex! hex b)))
+
+;; Build the exact Win64 UNWIND_INFO byte sequence and reverse-ordered codes
+;; for a MIR function with `seh-push-count >= 0`. Shared by direct COFF
+;; assembly (`mir-emit-function!`) and the AT&T printer (`compiler_x64_mir_print`).
+(define (mir-win64-build-unwind
+  [object-unit : (& MirObjectUnit)]
+  [fn-unit : (& MirFunctionUnit)]) : MirWin64UnwindInfo
+  (let
+    [fwd (mir_unwind_codes.new)]
+    [rev (mir_unwind_codes.new)]
+    [raw (buf.byte-buf-builder-with-capacity 16)]
+    [hex (buf.byte-buf-builder-with-capacity 32)]
+    [b : i64 fn-unit.seh-at]
+    [lo : i64
+      (if (and (>= b 0) (< b fn-unit.block-count))
+        (array-ref object-unit.fn-block-starts.slots (+ fn-unit.block-start b))
+        fn-unit.instr-start)]
+    [prolog-size : i64 0]
+    [slots : i64 0]
+    [ok? : bool true]
+    (for [rel (iterator.range 0 fn-unit.seh-prolog-end)]
+      (let
+        [ins : MirInstr (array-ref object-unit.fn-instrs.slots (+ lo rel))]
+        [op : i64 (cast ins.op : i64)]
+        [ilen : i64
+          (if (= op mir-op-call-sym)
+            5
+            (let
+              [code (mir-code-new)]
+              (mir-encode-instr! (&mut code) (& ins))
+              (if code.valid
+                code.len
+                -1)))]
+        (if (< ilen 0)
+          (set! ok? false)
+          (begin
+            (+= prolog-size ilen)
+            (when
+              (< rel fn-unit.seh-push-count)
+              (let
+                [reg : i64 (cast ins.src1 : i64)]
+                (when (> prolog-size 255) (set! ok? false))
+                (mir_unwind_codes.push-ref!
+                  (&mut fwd)
+                  (MirWin64UnwindCode prolog-size (shl reg 4) 0 0 0 reg))
+                (+= slots 1)))
+            (when
+              (and
+                (> fn-unit.seh-stack-alloc 0)
+                (= (+ rel 1) fn-unit.seh-prolog-end))
+              (let
+                [n : i64 fn-unit.seh-stack-alloc]
+                (when
+                  (or (> prolog-size 255) (!= (% n 8) 0) (> n 0xffffffff))
+                  (set! ok? false))
+                (cond
+                  [(<= n 128)
+                    (mir_unwind_codes.push-ref!
+                      (&mut fwd)
+                      (MirWin64UnwindCode
+                        prolog-size
+                        (+ 2 (shl (- (/ n 8) 1) 4))
+                        0
+                        0
+                        1
+                        n))
+                    (+= slots 1)]
+                  [(<= n 524280)
+                    (mir_unwind_codes.push-ref!
+                      (&mut fwd)
+                      (MirWin64UnwindCode prolog-size 1 (/ n 8) 1 2 n))
+                    (+= slots 2)]
+                  [else
+                    (mir_unwind_codes.push-ref!
+                      (&mut fwd)
+                      (MirWin64UnwindCode prolog-size 17 n 2 3 n))
+                    (+= slots 3)])))))))
+    (when (or (> prolog-size 255) (> slots 255)) (set! ok? false))
+    (when
+      ok?
+      (mir-win64-push-u8! (&mut raw) (&mut hex) 1)
+      (mir-win64-push-u8! (&mut raw) (&mut hex) prolog-size)
+      (mir-win64-push-u8! (&mut raw) (&mut hex) slots)
+      (mir-win64-push-u8! (&mut raw) (&mut hex) 0)
+      (for [j (iterator.range 0 fwd.len)]
+        (let
+          [c : MirWin64UnwindCode (array-ref fwd.slots (- (- fwd.len 1) j))]
+          (mir_unwind_codes.push-ref! (&mut rev) c)
+          (mir-win64-push-u8! (&mut raw) (&mut hex) c.offset)
+          (mir-win64-push-u8! (&mut raw) (&mut hex) c.opcode)
+          (when
+            (>= c.extra 1)
+            (mir-win64-push-u8! (&mut raw) (&mut hex) c.operand)
+            (mir-win64-push-u8! (&mut raw) (&mut hex) (shr c.operand 8)))
+          (when
+            (>= c.extra 2)
+            (mir-win64-push-u8! (&mut raw) (&mut hex) (shr c.operand 16))
+            (mir-win64-push-u8! (&mut raw) (&mut hex) (shr c.operand 24)))))
+      (cond
+        [(= slots 0)
+          (for [_ (iterator.range 0 4)]
+            (mir-win64-push-u8! (&mut raw) (&mut hex) 0))]
+        [(= (% slots 2) 1)
+          (mir-win64-push-u8! (&mut raw) (&mut hex) 0)
+          (mir-win64-push-u8! (&mut raw) (&mut hex) 0)]
+        [else unit]))
+    (MirWin64UnwindInfo
+      ok?
+      prolog-size
+      slots
+      raw
+      (buf.byte-buf-builder-finish-string (& hex))
+      rev)))
+
+(define (mir-emit-win64-unwind!
+  [image : (&mut asm.Image)]
+  [object-unit : (& MirObjectUnit)]
+  [fn-unit : (& MirFunctionUnit)]
+  [fn-id : i64]
+  [seh-start-id : i64]
+  [xdata-ids : (&mut xdata_map.Map)]) : asm.Status
+  (let
+    [info (mir-win64-build-unwind object-unit fn-unit)]
+    (unless info.valid (return (Err "invalid Win64 SEH unwind info")))
+    (let
+      [seh-end-id : i64 (sym.temporary! (&mut image.table))]
+      [cur-sec : i64 image.current]
+      [comdat? : bool fn-unit.function-section]
+      [xid : i64
+        (xdata_map.lookup-value-or
+          (xdata_map.get-borrowed xdata-ids (& info.hex))
+          -1)]
+      (try (asm.define-label-id! image seh-end-id))
+      (when
+        (< xid 0)
+        (if comdat?
+          (let
+            [xname : String
+              (str_cat.str-cat "__tl_xdata_" (string.copy (& info.hex)))]
+            [existing : i64 (sym.lookup (& image.table) (& xname))]
+            (if (and
+              (>= existing 0)
+              (>=
+                (array-ref image.table.entries.slots existing).position.section
+                0))
+              (set! xid existing)
+              (begin
+                (set! xid (sym.named! (&mut image.table) (& xname)))
+                (when (< xid 0) (return (Err "invalid xdata symbol")))
+                (try (asm.select-coff-section! image ".xdata" 1 0 2 xid))
+                (sym.set-symbol-global! (&mut image.table) xid)
+                (try (asm.emit-align! image 4))
+                (try (asm.define-label-id! image xid))
+                (for [i (iterator.range 0 info.bytes.len)]
+                  (try
+                    (asm.emit-data-le!
+                      image
+                      (cast (array-ref info.bytes.slots i) : i64)
+                      1)))
+                (set! image.current cur-sec))))
+          (begin
+            (set! xid (sym.temporary! (&mut image.table)))
+            (try (asm.select-coff-section! image ".xdata" 1 0 0 -1))
+            (try (asm.emit-align! image 4))
+            (try (asm.define-label-id! image xid))
+            (for [i (iterator.range 0 info.bytes.len)]
+              (try
+                (asm.emit-data-le!
+                  image
+                  (cast (array-ref info.bytes.slots i) : i64)
+                  1)))
+            (set! image.current cur-sec)))
+        (xdata_map.insert-ref! xdata-ids (string.copy (& info.hex)) xid))
+      (if comdat?
+        (try (asm.select-coff-section! image ".pdata" 1 0 5 fn-id))
+        (try (asm.select-coff-section! image ".pdata" 1 0 0 -1)))
+      (try
+        (asm.emit-data-expr!
+          image
+          (sym.Expression seh-start-id -1 0 "IMGREL")
+          4))
+      (try
+        (asm.emit-data-expr! image (sym.Expression seh-end-id -1 0 "IMGREL") 4))
+      (try (asm.emit-data-expr! image (sym.Expression xid -1 0 "IMGREL") 4))
+      (set! image.current cur-sec)
+      (Ok unit))))
+
 (define (mir-emit-function!
   [image : (&mut asm.Image)]
-  [unwind-state : (&mut unwind.Unwind)]
   [debug : (&mut dbg.Debug)]
   [codeview : (&mut cv.Debug)]
   [object-unit : (& u MirObjectUnit)]
   [fn-unit : (& MirFunctionUnit)]
   [helpers : (& (__tl_dyn-array i64))]
-  [anchors : (&mut (__tl_dyn-array i64))]) : asm.Status
+  [anchors : (&mut (__tl_dyn-array i64))]
+  [inline-folds : (& mir_i64s.Vec)]
+  [xdata-ids : (&mut xdata_map.Map)]) : asm.Status
   (try (mir-select-function-section! image fn-unit))
   (when (> fn-unit.align 1) (try (asm.emit-align! image fn-unit.align)))
-  (when
-    (> (string.string-length (& fn-unit.entry)) 0)
-    (let
-      [id : i64 (sym.named! (&mut image.table) (& fn-unit.entry))]
-      (when (< id 0) (return (Err "invalid function entry")))
-      (sym.set-symbol-type! (&mut image.table) id 2)
-      (try (asm.define-label-id! image id))
-      (try
-        (mir-emit-instr!
-          image
-          (&
-            (MirInstr
-              (cast mir-op-mov-rr : u8)
-              (cast 8 : u8)
-              (cast 0 : u8)
-              (cast (bit-and fn-unit.entry-move 15) : u8)
-              (cast (shr fn-unit.entry-move 4) : u8)
-              (cast 0 : u8)
-              (cast 0 : u8)
-              (cast 0 : u8)
-              0))
-          (& (__tl_make-array i64 0))
-          helpers
-          (& object-unit.fn-syms)))
-      (sym.set-symbol-size! (&mut image.table) id (asm.current-position image))))
   (let
     [fn-id : i64
       (if (< fn-unit.helper 0)
         (sym.named! (&mut image.table) (& fn-unit.symbol))
         (array-ref helpers fn-unit.helper))]
+    [fold-ids : (__tl_dyn-array i64) (__tl_make-array i64 inline-folds.len)]
     [dbg? : bool (>= fn-unit.debug-fn 0)]
     [dst : mir_dbg.MirDebugEmit (mir_dbg.mir-debug-emit-none)]
     [seh? : bool (and image.coff (>= fn-unit.seh-push-count 0))]
+    [seh-start-id : i64 fn-id]
     [ri : i64 fn-unit.row-start]
     [row-end : i64 (+ fn-unit.row-start fn-unit.row-count)]
-    [row-labels : (__tl_dyn-array i64) (__tl_make-array i64 fn-unit.row-count)]
     (when (< fn-id 0) (return (Err "invalid function symbol")))
     (when
       (and
@@ -3015,7 +3272,48 @@
         (not (string.eq (& fn-unit.symbol) "__tl$c_entry")))
       (sym.set-symbol-global! (&mut image.table) fn-id))
     (unless image.coff (sym.set-symbol-type! (&mut image.table) fn-id 2))
+    (for [fi-pos (iterator.range 0 inline-folds.len)]
+      (let
+        [fi : i64 (array-ref inline-folds.slots fi-pos)]
+        [fsym (& (array-ref object-unit.fn-units.slots fi).symbol)]
+        [fid : i64 (sym.named! (&mut image.table) fsym)]
+        (when (< fid 0) (return (Err "mir: invalid folded function symbol")))
+        (sym.set-symbol-global! (&mut image.table) fid)
+        (unless image.coff (sym.set-symbol-type! (&mut image.table) fid 2))
+        (set! (array-ref fold-ids fi-pos) fid)))
+    (when
+      (> (string.string-length (& fn-unit.entry)) 0)
+      (let
+        [id : i64 (sym.named! (&mut image.table) (& fn-unit.entry))]
+        (when (< id 0) (return (Err "invalid function entry")))
+        (unless image.coff (sym.set-symbol-type! (&mut image.table) id 2))
+        (try (asm.define-label-id! image id))
+        (try
+          (mir-emit-instr!
+            image
+            (&
+              (MirInstr
+                (cast mir-op-mov-rr : u8)
+                (cast 8 : u8)
+                (cast 0 : u8)
+                (cast (bit-and fn-unit.entry-move 15) : u8)
+                (cast (shr fn-unit.entry-move 4) : u8)
+                (cast 0 : u8)
+                (cast 0 : u8)
+                (cast 0 : u8)
+                0))
+            (& (__tl_make-array i64 0))
+            helpers
+            (& object-unit.fn-syms)))
+        (unless
+          image.coff
+          (sym.set-symbol-size!
+            (&mut image.table)
+            id
+            (asm.current-position image)))))
     (try (asm.define-label-id! image fn-id))
+    (for [fi-pos (iterator.range 0 inline-folds.len)]
+      (try (asm.define-label-id! image (array-ref fold-ids fi-pos))))
     (when
       dbg?
       (set!
@@ -3140,17 +3438,9 @@
           (>= (array-ref block-labels b) 0)
           (try (asm.define-label-id! image (array-ref block-labels b))))
         (when
-          (and seh? (= (mir-seh-range fn-unit b) b))
-          (try (unwind.begin-range! unwind-state image))
-          (when
-            (= fn-unit.seh-prolog-end 0)
-            (try
-              (unwind.record!
-                unwind-state
-                image
-                ".seh_endprologue"
-                ""
-                (arena.current)))))
+          (and seh? (> b 0) (= (mir-seh-range fn-unit b) b))
+          (set! seh-start-id (sym.temporary! (&mut image.table)))
+          (try (asm.define-label-id! image seh-start-id)))
         (let
           [lo : i64
             (array-ref
@@ -3219,46 +3509,15 @@
                   (return (Err "mir: abort call without row")))
                 (let
                   [lid : i64 (sym.temporary! (&mut image.table))]
+                  [saved-sec : i64 image.current]
                   (try (asm.define-label-id! image lid))
-                  (set! (array-ref row-labels (- ri fn-unit.row-start)) lid)
-                  (+= ri 1)))
-              (when
-                (and seh? (= (mir-seh-range fn-unit b) b))
-                (let
-                  [rel : i64 (- k lo)]
-                  (when
-                    (< rel fn-unit.seh-prolog-end)
-                    (when
-                      (< rel fn-unit.seh-push-count)
-                      (try
-                        (unwind.record!
-                          unwind-state
-                          image
-                          ".seh_pushreg"
-                          (&
-                            (abi.compiler-abi-register-spelling
-                              (cast ins.src1 : i64)))
-                          (arena.current))))
-                    (when
-                      (and
-                        (> fn-unit.seh-stack-alloc 0)
-                        (= (+ rel 1) fn-unit.seh-prolog-end))
-                      (try
-                        (unwind.record!
-                          unwind-state
-                          image
-                          ".seh_stackalloc"
-                          (& (string.int->string fn-unit.seh-stack-alloc))
-                          (arena.current))))
-                    (when
-                      (= (+ rel 1) fn-unit.seh-prolog-end)
-                      (try
-                        (unwind.record!
-                          unwind-state
-                          image
-                          ".seh_endprologue"
-                          ""
-                          (arena.current))))))))))))
+                  (try
+                    (mir-emit-abort-row!
+                      image
+                      (& (array-ref object-unit.fn-rows.slots ri))
+                      lid))
+                  (set! image.current saved-sec)
+                  (+= ri 1))))))))
     (let
       [end-id : i64
         (if (< dst.fn 0)
@@ -3280,20 +3539,25 @@
       (when
         seh?
         (try
-          (unwind.record! unwind-state image ".seh_endproc" "" (arena.current))))
+          (mir-emit-win64-unwind!
+            image
+            object-unit
+            fn-unit
+            fn-id
+            seh-start-id
+            xdata-ids)))
       (unless
         image.coff
         (sym.set-symbol-size!
           (&mut image.table)
           fn-id
-          (asm.current-position image)))
+          (asm.current-position image))
+        (for [fi-pos (iterator.range 0 inline-folds.len)]
+          (sym.set-symbol-size!
+            (&mut image.table)
+            (array-ref fold-ids fi-pos)
+            (asm.current-position image))))
       (when (!= ri row-end) (return (Err "mir: abort row without call")))
-      (for [r (iterator.range 0 fn-unit.row-count)]
-        (try
-          (mir-emit-abort-row!
-            image
-            (& (array-ref object-unit.fn-rows.slots (+ fn-unit.row-start r)))
-            (array-ref row-labels r))))
       (if (< dst.fn 0)
         (Ok unit)
         (mir_dbg.mir-debug-emit-backtrace-row!
@@ -3342,42 +3606,11 @@
       (< expression.negative (array-length taken)))
     (set! (array-ref taken expression.negative) true)))
 
-;; A folded function is its kept twin's body under one more global symbol
-;; (no code, SEH record or abort rows of its own).
-(define (mir-emit-folded!
-  [image : (&mut asm.Image)]
-  [fn-unit : (& MirFunctionUnit)]
-  [kept : (& MirFunctionUnit)]) : asm.Status
-  (let
-    [kept-id : i64 (sym.lookup-named (& image.table) (& kept.symbol))]
-    [fn-id : i64 (sym.named! (&mut image.table) (& fn-unit.symbol))]
-    (when
-      (or
-        (< kept-id 0)
-        (< fn-id 0)
-        (>= (array-ref image.table.entries.slots fn-id).position.section 0))
-      (return (Err "mir: invalid folded function symbol")))
-    (sym.set-symbol-global! (&mut image.table) fn-id)
-    (set!
-      (array-ref image.table.entries.slots fn-id).position
-      (array-ref image.table.entries.slots kept-id).position)
-    (unless
-      image.coff
-      (sym.set-symbol-type! (&mut image.table) fn-id 2)
-      (sym.set-symbol-size!
-        (&mut image.table)
-        fn-id
-        (sym.Position
-          (array-ref image.table.entries.slots kept-id).size-origin.section
-          (array-ref image.table.entries.slots kept-id).size-origin.fragment
-          (array-ref image.table.entries.slots kept-id).size-origin.delta)))
-    (Ok unit)))
-
 ;; `fn-fold` (compiler_x64_mir_shrink) names an earlier identical function
 ;; per folded function; the legacy text may still take its address.
 (define (mir-emit-all-functions!
   [image : (&mut img asm.Image)]
-  [unwind-state : (&mut unwind.Unwind)]
+  [_unwind-state : (&mut unwind.Unwind)]
   [debug : (&mut dbg.Debug)]
   [codeview : (&mut cv.Debug)]
   [object-unit : (& u MirObjectUnit)]) : asm.Status
@@ -3391,65 +3624,65 @@
       (__tl_make-array i64 object-unit.fn-tail.len)]
     ;; The outliner appends consecutive helpers after all named functions.
     [n : i64 object-unit.fn-units.len]
+    [is-fold : (__tl_dyn-array bool) (__tl_make-array bool n)]
+    [inline-folds : (__tl_dyn-array mir_i64s.Vec)
+      (__tl_make-array mir_i64s.Vec n)]
+    [xdata-ids : xdata_map.Map (xdata_map.new)]
     [helpers : (__tl_dyn-array i64)
       (__tl_make-array
         i64
         (if (= n 0)
           0
           (+ 1 (array-ref object-unit.fn-units.slots (- n 1)).helper)))]
-    (for [h (iterator.range 0 (array-length helpers))]
-      (set! (array-ref helpers h) (sym.temporary! (&mut image.table))))
-    (for [k (iterator.range 0 object-unit.fn-tail.len)]
-      (set! (array-ref anchors k) -1))
-    ;; Emit warm functions first, then cold functions (each keeping folded
-    ;; aliases in their kept twin's bucket), then outliner helpers.
-    (for [pass (iterator.range 0 3)]
+    (for [i (iterator.range 0 n)]
+      (set! (array-ref inline-folds i) (mir_i64s.new)))
+    (when
+      folds?
       (for [i (iterator.range 0 n)]
         (let
           [fn-unit : (& u MirFunctionUnit)
             (& (array-ref object-unit.fn-units.slots i))]
-          [into : i64
-            (if folds?
-              (array-ref object-unit.fn-fold.slots i)
-              -1)]
+          [into : i64 (array-ref object-unit.fn-fold.slots i)]
           [id : i64
             (if (>= into 0)
               (sym.lookup-named (& image.table) (& fn-unit.symbol))
               -1)]
-          [fold? : bool
+          (when
             (and
               (>= into 0)
               (or
                 (< id 0)
                 (>= id (array-length taken))
-                (not (array-ref taken id))))]
+                (not (array-ref taken id))))
+            (set! (array-ref is-fold i) true)
+            (mir_i64s.push-ref! (&mut (array-ref inline-folds into)) i)))))
+    (for [h (iterator.range 0 (array-length helpers))]
+      (set! (array-ref helpers h) (sym.temporary! (&mut image.table))))
+    (for [k (iterator.range 0 object-unit.fn-tail.len)]
+      (set! (array-ref anchors k) -1))
+    ;; Emit warm functions first, then cold functions (each emitting its folded
+    ;; aliases inline as adjacent labels), then outliner helpers.
+    (for [pass (iterator.range 0 3)]
+      (for [i (iterator.range 0 n)]
+        (when (array-ref is-fold i) (continue))
+        (let
+          [fn-unit : (& u MirFunctionUnit)
+            (& (array-ref object-unit.fn-units.slots i))]
           [bucket : i64
-            (cond
-              [(>= fn-unit.helper 0) 2]
-              [fold?
-                (if (array-ref object-unit.fn-units.slots into).cold?
-                  1
-                  0)]
-              [fn-unit.cold? 1]
-              [else 0])]
+            (cond [(>= fn-unit.helper 0) 2] [fn-unit.cold? 1] [else 0])]
           (when
             (= bucket pass)
-            (if fold?
-              (try
-                (mir-emit-folded!
-                  image
-                  fn-unit
-                  (& (array-ref object-unit.fn-units.slots into))))
-              (try
-                (mir-emit-function!
-                  image
-                  unwind-state
-                  debug
-                  codeview
-                  object-unit
-                  fn-unit
-                  (& helpers)
-                  (&mut anchors))))))))
+            (try
+              (mir-emit-function!
+                image
+                debug
+                codeview
+                object-unit
+                fn-unit
+                (& helpers)
+                (&mut anchors)
+                (& (array-ref inline-folds i))
+                (&mut xdata-ids)))))))
     (Ok unit)))
 
 (define (mir-object-new-reader [object-unit : (& MirObjectUnit)]) : reader.Reader

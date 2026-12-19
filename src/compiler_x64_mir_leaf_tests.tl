@@ -11783,12 +11783,12 @@ out:
                   (return true)))))))))
   false)
 
-;; Warm -O2 code copies 32-47 bytes inline, as the legacy thresholds do: two
-;; `movups` pairs run fewer instructions than a thunk's setup, call and ret.
+;; Warm -O2 code copies 32-47 bytes inline, and requires >= 8 sites for 48-55 B
+;; copies (>= 2 sites for >= 56 B), matching legacy `compiler_backend.tl`.
 (test
   mir-warm-short-copies-stay-inline
   (cbi.compiler-builtin-initialize-for-parse!)
-  (for [size (array (cast 40 : i64) 48)]
+  (for [size (array (cast 40 : i64) 48 56)]
     (let
       [n : String (string.int->string size)]
       [text
@@ -11815,10 +11815,10 @@ entry:
         (+
           (unit-fn-op-count (& u) "out" mir_obj.mir-op-call-sym)
           (unit-fn-op-count (& u) "back" mir_obj.mir-op-call-sym))
-        (if (= size 40)
+        (if (< size 56)
           2
           4)
-        "only copies of 48 bytes or more call a thunk"))))
+        "with 2 sites, warm copies below 56 bytes stay inline while >= 56 bytes call a thunk"))))
 
 ;; An edge into a Phi join that only returns returns in place, and a jump
 ;; into a join that only jumps on, with nothing to move, goes straight on.
