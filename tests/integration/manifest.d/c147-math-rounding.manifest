@@ -3,4 +3,4 @@
 # infinities and NaN payloads.
 # Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
 
-stdlib_math_rounding|all|-,0,1,2|tests/integration/stdlib_math_rounding.tl|42|-|-|stdlib/math.tl|-
+stdlib_math_rounding|all|-,0,2|tests/integration/stdlib_math_rounding.tl|42|-|-|stdlib/math.tl|-

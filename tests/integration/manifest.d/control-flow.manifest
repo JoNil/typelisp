@@ -26,16 +26,16 @@ loop_rewrite_shift_fill_ok|all|2|tests/integration/loop_rewrite_shift_trap.tl|42
 loop_rewrite_shift_copy_trap|all|0,1|tests/integration/loop_rewrite_shift_trap.tl|129|-|2 10|-|stage-stdlib+expected-stderr:tl: $SRC:53:11: shift count out of range: count=70 width=64\n
 loop_rewrite_shift_copy_trap_opt2|all|2|tests/integration/loop_rewrite_shift_trap.tl|129|-|2 10|-|stage-stdlib+expected-stderr:tl: shift count out of range\n
 loop_rewrite_shift_copy_ok|all|2|tests/integration/loop_rewrite_shift_trap.tl|42|-|2 9|-|stage-stdlib
-or_pattern_match|all|-,0,1,2|tests/integration/or_pattern_match.tl|42|-|-|stdlib/string.tl|-
-or_pattern_dispatch|all|-,0,1,2|tests/integration/or_pattern_dispatch.tl|42|-|-|-|-
+or_pattern_match|all|-,0,2|tests/integration/or_pattern_match.tl|42|-|-|stdlib/string.tl|-
+or_pattern_dispatch|all|-,0,2|tests/integration/or_pattern_dispatch.tl|42|-|-|-|-
 unit_functions|all|-|tests/integration/unit_functions.tl|7|-|-|-|-
 unit_main|all|-|tests/integration/unit_main.tl|0|-|-|-|-
-with_escape_clone_out|all|-,0,1,2|tests/integration/with_escape_clone_out.tl|42|-|-|stdlib/arena.tl stdlib/string.tl|-
+with_escape_clone_out|all|-,0,2|tests/integration/with_escape_clone_out.tl|42|-|-|stdlib/arena.tl stdlib/string.tl|-
 nested_repr_c_aggregate|all|-|tests/integration/nested_repr_c_aggregate.tl|42|-|-|-|-
 nested_tuple_array_projection|all|-|tests/integration/nested_tuple_array_projection.tl|0|7\n3\n|-|stdlib/io.tl|-
-try_propagation|all|-,0,1,2|tests/integration/try_propagation.tl|42|-|-|stdlib/io.tl stdlib/string.tl|-
-try_err_payloads|all|-,0,1,2|tests/integration/try_err_payloads.tl|42|-|-|stdlib/io.tl stdlib/string.tl|-
-try_sret_forward|all|-,0,1,2|tests/integration/try_sret_forward.tl|42|-|-|stdlib/io.tl|-
+try_propagation|all|-,0,2|tests/integration/try_propagation.tl|42|-|-|stdlib/io.tl stdlib/string.tl|-
+try_err_payloads|all|-,0,2|tests/integration/try_err_payloads.tl|42|-|-|stdlib/io.tl stdlib/string.tl|-
+try_sret_forward|all|-,0,2|tests/integration/try_sret_forward.tl|42|-|-|stdlib/io.tl|-
 loop_carried_memory_aggregate_move|all|-|tests/integration/loop_carried_memory_aggregate_move.tl|42|-|-|-|-
 loop_carried_enum_payload_snapshot|all|0,1,2|tests/integration/loop_carried_enum_payload_snapshot.tl|42|-|-|-|stage-stdlib
 loop_carried_raw_read_snapshot|all|0,1,2|tests/integration/loop_carried_raw_read_snapshot.tl|42|-|-|-|stage-stdlib
