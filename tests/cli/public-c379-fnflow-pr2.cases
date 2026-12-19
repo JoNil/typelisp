@@ -1126,6 +1126,232 @@ file call64-safe/main.tl
   (check-kk))
 end-file
 
+# --- R3-1: Mutated global holding global-mutating fn + query-order masking ---
+
+file r3-mut-gins/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (skip [g : (-> unit)]) : unit (g))
+(define g-runner : (-> (-> unit) unit) skip)
+(define (install [k : (-> (-> unit) unit)]) : unit (set! g-runner k))
+(define (noop-ins [k : (-> (-> unit) unit)]) : unit unit)
+end-file
+file r3-mut-gins/main.tl
+(define g-ins : (-> (-> (-> unit) unit) unit) L.noop-ins)
+(define (wire) : unit (set! g-ins L.install))
+(define (setup) : unit (g-ins L.scoped))
+(define (run-it [g : (-> unit)]) : unit (L.g-runner g))
+(define (do-setup) : unit (wire) (setup))
+(define (main) : i64 (do-setup) (run-it keep) (check-kk))
+end-file
+
+file r3-mut-gins-dep/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (skip [g : (-> unit)]) : unit (g))
+(define g-runner : (-> (-> unit) unit) skip)
+(define (install [k : (-> (-> unit) unit)]) : unit (set! g-runner k))
+(define (noop-ins [k : (-> (-> unit) unit)]) : unit unit)
+(define g-ins : (-> (-> (-> unit) unit) unit) noop-ins)
+(define (wire) : unit (set! g-ins install))
+end-file
+file r3-mut-gins-dep/main.tl
+(define (setup) : unit (L.g-ins L.scoped))
+(define (run-it [g : (-> unit)]) : unit (L.g-runner g))
+(define (do-setup) : unit (L.wire) (setup))
+(define (main) : i64 (do-setup) (run-it keep) (check-kk))
+end-file
+
+file r3-topdef-gins/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (skip [g : (-> unit)]) : unit (g))
+(define g-runner : (-> (-> unit) unit) skip)
+(define (install [k : (-> (-> unit) unit)]) : unit (set! g-runner k))
+(define (noop-ins [k : (-> (-> unit) unit)]) : unit unit)
+end-file
+file r3-topdef-gins/main.tl
+(define g-ins : (-> (-> (-> unit) unit) unit) L.noop-ins)
+(define _w : i64 (begin (set! g-ins L.install) 0))
+(define (setup) : unit (g-ins L.scoped))
+(define (run-it [g : (-> unit)]) : unit (L.g-runner g))
+(define (main) : i64 (setup) (run-it keep) (+ _w (check-kk)))
+end-file
+
+file r3-wire-arg/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (skip [g : (-> unit)]) : unit (g))
+(define g-runner : (-> (-> unit) unit) skip)
+(define (install [k : (-> (-> unit) unit)]) : unit (set! g-runner k))
+(define (noop-ins [k : (-> (-> unit) unit)]) : unit unit)
+end-file
+file r3-wire-arg/main.tl
+(define g-ins : (-> (-> (-> unit) unit) unit) L.noop-ins)
+(define (wire-arg [f : (-> (-> (-> unit) unit) unit)]) : unit (set! g-ins f))
+(define (setup) : unit (g-ins L.scoped))
+(define (run-it [g : (-> unit)]) : unit (L.g-runner g))
+(define (do-setup) : unit (wire-arg L.install) (setup))
+(define (main) : i64 (do-setup) (run-it keep) (check-kk))
+end-file
+
+file r3-transitive-gins/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (skip [g : (-> unit)]) : unit (g))
+(define g-runner : (-> (-> unit) unit) skip)
+(define (install [k : (-> (-> unit) unit)]) : unit (set! g-runner k))
+(define (noop-ins [k : (-> (-> unit) unit)]) : unit unit)
+end-file
+file r3-transitive-gins/main.tl
+(define g-ins : (-> (-> (-> unit) unit) unit) L.noop-ins)
+(define g-ins2 : (-> (-> (-> unit) unit) unit) L.noop-ins)
+(define (wire1) : unit (set! g-ins L.install))
+(define (wire2) : unit (set! g-ins2 g-ins))
+(define (setup) : unit (g-ins2 L.scoped))
+(define (run-it [g : (-> unit)]) : unit (L.g-runner g))
+(define (do-setup) : unit (wire1) (wire2) (setup))
+(define (main) : i64 (do-setup) (run-it keep) (check-kk))
+end-file
+
+file r3-query-order/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (skip [g : (-> unit)]) : unit (g))
+(define g-runner : (-> (-> unit) unit) skip)
+(define (install [k : (-> (-> unit) unit)]) : unit (set! g-runner k))
+(define (apply-scoped [f : (-> (-> (-> unit) unit) unit)]) : unit (f scoped))
+end-file
+file r3-query-order/main.tl
+(define (run-it [g : (-> unit)]) : unit (L.g-runner g))
+(define (main) : i64
+  (let [h L.apply-scoped] (h L.install))
+  (run-it keep)
+  (check-kk))
+end-file
+
+file r3-mut-gins-safe/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (skip [g : (-> unit)]) : unit (g))
+(define g-runner : (-> (-> unit) unit) skip)
+(define (noop-ins [k : (-> (-> unit) unit)]) : unit unit)
+end-file
+file r3-mut-gins-safe/main.tl
+(define g-ins : (-> (-> (-> unit) unit) unit) L.noop-ins)
+(define (setup) : unit (g-ins L.scoped))
+(define (run-it [g : (-> unit)]) : unit (L.g-runner g))
+(define (main) : i64 (setup) (run-it keep) (check-kk))
+end-file
+
+# --- R3-2: HOF passing an arena-runner to its callback param ---
+
+file r3-apply-scoped-lam/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (apply-scoped [f : (-> (-> (-> unit) unit) unit)]) : unit (f scoped))
+end-file
+file r3-apply-scoped-lam/main.tl
+(define (main) : i64
+  (L.apply-scoped (lambda ([k : (-> (-> unit) unit)]) : unit (k keep)))
+  (check-kk))
+end-file
+
+file r3-apply-scoped-fn/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (apply-scoped [f : (-> (-> (-> unit) unit) unit)]) : unit (f scoped))
+end-file
+file r3-apply-scoped-fn/main.tl
+(define (use-k [k : (-> (-> unit) unit)]) : unit (k keep))
+(define (main) : i64 (L.apply-scoped use-k) (check-kk))
+end-file
+
+file r3-apply-scoped-let/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (apply-scoped [f : (-> (-> (-> unit) unit) unit)]) : unit (f scoped))
+end-file
+file r3-apply-scoped-let/main.tl
+(define (main) : i64
+  (let [h L.apply-scoped]
+    (h (lambda ([k : (-> (-> unit) unit)]) : unit (k keep))))
+  (check-kk))
+end-file
+
+file r3-apply-scoped-install/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (skip [g : (-> unit)]) : unit (g))
+(define g-runner : (-> (-> unit) unit) skip)
+(define (install [k : (-> (-> unit) unit)]) : unit (set! g-runner k))
+(define (apply-scoped [f : (-> (-> (-> unit) unit) unit)]) : unit (f scoped))
+end-file
+file r3-apply-scoped-install/main.tl
+(define (main) : i64
+  (L.apply-scoped L.install)
+  (L.g-runner keep)
+  (check-kk))
+end-file
+
+file r3-apply-scoped-let-ins/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (skip [g : (-> unit)]) : unit (g))
+(define g-runner : (-> (-> unit) unit) skip)
+(define (install [k : (-> (-> unit) unit)]) : unit (set! g-runner k))
+(define (apply-scoped [f : (-> (-> (-> unit) unit) unit)]) : unit (f scoped))
+end-file
+file r3-apply-scoped-let-ins/main.tl
+(define (main) : i64
+  (let [x L.install] (L.apply-scoped x))
+  (L.g-runner keep)
+  (check-kk))
+end-file
+
+file r3-apply-scoped-lam-ins/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (skip [g : (-> unit)]) : unit (g))
+(define (apply-scoped [f : (-> (-> (-> unit) unit) unit)]) : unit (f scoped))
+end-file
+file r3-apply-scoped-lam-ins/main.tl
+(define g-runner : (-> (-> unit) unit) L.skip)
+(define (main) : i64
+  (L.apply-scoped (lambda ([k : (-> (-> unit) unit)]) : unit (set! g-runner k)))
+  (g-runner keep)
+  (check-kk))
+end-file
+
+file r3-apply2-lam/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (apply2 [f : (-> (-> (-> unit) unit) unit)] [r : (-> (-> unit) unit)]) : unit (f r))
+end-file
+file r3-apply2-lam/main.tl
+(define (main) : i64
+  (L.apply2 (lambda ([k : (-> (-> unit) unit)]) : unit (k keep)) L.scoped)
+  (check-kk))
+end-file
+
+file r3-apply2-safe/lib.tl
+(define (skip [g : (-> unit)]) : unit (g))
+(define (apply2 [f : (-> (-> (-> unit) unit) unit)] [r : (-> (-> unit) unit)]) : unit (f r))
+end-file
+file r3-apply2-safe/main.tl
+(define (main) : i64
+  (L.apply2 (lambda ([k : (-> (-> unit) unit)]) : unit (k keep)) L.skip)
+  (check-kk))
+end-file
+
+file r3-apply-scoped-safe-cb/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (apply-scoped [f : (-> (-> (-> unit) unit) unit)]) : unit (f scoped))
+end-file
+file r3-apply-scoped-safe-cb/main.tl
+(define (main) : i64
+  (L.apply-scoped (lambda ([k : (-> (-> unit) unit)]) : unit (k noop)))
+  (keep)
+  (check-kk))
+end-file
+
+file r3-apply-scoped-safe-unit/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (apply-scoped [f : (-> (-> (-> unit) unit) unit)]) : unit (f scoped))
+end-file
+file r3-apply-scoped-safe-unit/main.tl
+(define (main) : i64
+  (L.apply-scoped (lambda ([k : (-> (-> unit) unit)]) : unit unit))
+  (keep)
+  (check-kk))
+end-file
+
 # --- Steps ---
 
 step wrap-alias
@@ -1875,4 +2101,168 @@ run run --manifest-path "{{dir}}/call64-safe/app/typelisp.pkg" --target {{host-t
 exit 3
 step call64-safe-one
 run run "{{dir}}/call64-safe/one.tl" --target {{host-target}}
+exit 3
+
+# --- R3-1 steps ---
+step r3-mut-gins
+sh sh "{{dir}}/mk.sh" "{{dir}}" r3-mut-gins
+run build --manifest-path "{{dir}}/r3-mut-gins/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step r3-mut-gins-one
+run build "{{dir}}/r3-mut-gins/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+
+step r3-mut-gins-dep
+sh sh "{{dir}}/mk.sh" "{{dir}}" r3-mut-gins-dep
+run build --manifest-path "{{dir}}/r3-mut-gins-dep/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step r3-mut-gins-dep-one
+run build "{{dir}}/r3-mut-gins-dep/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+
+step r3-topdef-gins
+sh sh "{{dir}}/mk.sh" "{{dir}}" r3-topdef-gins
+run build --manifest-path "{{dir}}/r3-topdef-gins/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step r3-topdef-gins-one
+run build "{{dir}}/r3-topdef-gins/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+
+step r3-wire-arg
+sh sh "{{dir}}/mk.sh" "{{dir}}" r3-wire-arg
+run build --manifest-path "{{dir}}/r3-wire-arg/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step r3-wire-arg-one
+run build "{{dir}}/r3-wire-arg/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+
+step r3-transitive-gins
+sh sh "{{dir}}/mk.sh" "{{dir}}" r3-transitive-gins
+run build --manifest-path "{{dir}}/r3-transitive-gins/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step r3-transitive-gins-one
+run build "{{dir}}/r3-transitive-gins/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+
+step r3-query-order
+sh sh "{{dir}}/mk.sh" "{{dir}}" r3-query-order
+run build --manifest-path "{{dir}}/r3-query-order/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step r3-query-order-one
+run build "{{dir}}/r3-query-order/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+
+step r3-mut-gins-safe
+sh sh "{{dir}}/mk.sh" "{{dir}}" r3-mut-gins-safe
+run run --manifest-path "{{dir}}/r3-mut-gins-safe/app/typelisp.pkg" --target {{host-target}}
+exit 3
+step r3-mut-gins-safe-one
+run run "{{dir}}/r3-mut-gins-safe/one.tl" --target {{host-target}}
+exit 3
+
+# --- R3-2 steps ---
+step r3-apply-scoped-lam
+sh sh "{{dir}}/mk.sh" "{{dir}}" r3-apply-scoped-lam
+run build --manifest-path "{{dir}}/r3-apply-scoped-lam/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step r3-apply-scoped-lam-one
+run build "{{dir}}/r3-apply-scoped-lam/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+
+step r3-apply-scoped-fn
+sh sh "{{dir}}/mk.sh" "{{dir}}" r3-apply-scoped-fn
+run build --manifest-path "{{dir}}/r3-apply-scoped-fn/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step r3-apply-scoped-fn-one
+run build "{{dir}}/r3-apply-scoped-fn/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+
+step r3-apply-scoped-let
+sh sh "{{dir}}/mk.sh" "{{dir}}" r3-apply-scoped-let
+run build --manifest-path "{{dir}}/r3-apply-scoped-let/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step r3-apply-scoped-let-one
+run build "{{dir}}/r3-apply-scoped-let/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+
+step r3-apply-scoped-install
+sh sh "{{dir}}/mk.sh" "{{dir}}" r3-apply-scoped-install
+run build --manifest-path "{{dir}}/r3-apply-scoped-install/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step r3-apply-scoped-install-one
+run build "{{dir}}/r3-apply-scoped-install/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+
+step r3-apply-scoped-let-ins
+sh sh "{{dir}}/mk.sh" "{{dir}}" r3-apply-scoped-let-ins
+run build --manifest-path "{{dir}}/r3-apply-scoped-let-ins/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step r3-apply-scoped-let-ins-one
+run build "{{dir}}/r3-apply-scoped-let-ins/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+
+step r3-apply-scoped-lam-ins
+sh sh "{{dir}}/mk.sh" "{{dir}}" r3-apply-scoped-lam-ins
+run build --manifest-path "{{dir}}/r3-apply-scoped-lam-ins/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step r3-apply-scoped-lam-ins-one
+run build "{{dir}}/r3-apply-scoped-lam-ins/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+
+step r3-apply2-lam
+sh sh "{{dir}}/mk.sh" "{{dir}}" r3-apply2-lam
+run build --manifest-path "{{dir}}/r3-apply2-lam/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step r3-apply2-lam-one
+run build "{{dir}}/r3-apply2-lam/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+
+step r3-apply2-safe
+sh sh "{{dir}}/mk.sh" "{{dir}}" r3-apply2-safe
+run run --manifest-path "{{dir}}/r3-apply2-safe/app/typelisp.pkg" --target {{host-target}}
+exit 3
+step r3-apply2-safe-one
+run run "{{dir}}/r3-apply2-safe/one.tl" --target {{host-target}}
+exit 3
+
+step r3-apply-scoped-safe-cb
+sh sh "{{dir}}/mk.sh" "{{dir}}" r3-apply-scoped-safe-cb
+run run --manifest-path "{{dir}}/r3-apply-scoped-safe-cb/app/typelisp.pkg" --target {{host-target}}
+exit 3
+step r3-apply-scoped-safe-cb-one
+run run "{{dir}}/r3-apply-scoped-safe-cb/one.tl" --target {{host-target}}
+exit 3
+
+step r3-apply-scoped-safe-unit
+sh sh "{{dir}}/mk.sh" "{{dir}}" r3-apply-scoped-safe-unit
+run run --manifest-path "{{dir}}/r3-apply-scoped-safe-unit/app/typelisp.pkg" --target {{host-target}}
+exit 3
+step r3-apply-scoped-safe-unit-one
+run run "{{dir}}/r3-apply-scoped-safe-unit/one.tl" --target {{host-target}}
 exit 3

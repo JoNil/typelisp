@@ -2351,3 +2351,47 @@
           tli.tli-fn-arena-callback)
         0)
       "install escaped into g-ins")))
+
+(test
+  tli-fnflow-pr2-r3-soundness-fixes
+  (let
+    [row : tli.TliModuleRecord
+      (extract-fixture-module
+        "(module fixture)
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (skip [g : (-> unit)]) : unit (g))
+(define g-runner : (-> (-> unit) unit) skip)
+(define (install [k : (-> (-> unit) unit)]) : unit (set! g-runner k))
+(define (noop-ins [k : (-> (-> unit) unit)]) : unit unit)
+(define g-ins : (-> (-> (-> unit) unit) unit) noop-ins)
+(define (wire) : unit (set! g-ins install))
+(define (setup) : unit (g-ins scoped))
+(define (apply-scoped [f : (-> (-> (-> unit) unit) unit)]) : unit (f scoped))
+(define (apply-skip [f : (-> (-> (-> unit) unit) unit)]) : unit (f skip))
+")]
+    [idle : tli.TliModuleRecord
+      (extract-fixture-module
+        "(module fixture)
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (skip [g : (-> unit)]) : unit (g))
+(define g-runner : (-> (-> unit) unit) skip)
+(define (install [k : (-> (-> unit) unit)]) : unit (set! g-runner k))
+(define (noop-ins [k : (-> (-> unit) unit)]) : unit unit)
+(define g-ins : (-> (-> (-> unit) unit) unit) noop-ins)
+(define (wire) : unit (set! g-ins install))
+")]
+    (test.assert-i64-eq
+      (extract-fixture-fn (& row) "apply-scoped").summary.arena-arg-store-mask
+      1
+      "apply-scoped marks callback param 0")
+    (test.assert-i64-eq
+      (extract-fixture-fn (& row) "apply-skip").summary.arena-arg-store-mask
+      0
+      "apply-skip safe mask stays 0")
+    (test.assert-true
+      (!= (extract-fixture-value (& row) "g-runner").arena-run-mask 0)
+      "mutated g-ins + setup propagates runner to g-runner")
+    (test.assert-i64-eq
+      (extract-fixture-value (& idle) "g-runner").arena-run-mask
+      0
+      "uncalled mutated g-ins leaves g-runner run mask 0")))
