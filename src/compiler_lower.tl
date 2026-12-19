@@ -76743,9 +76743,12 @@
     [(or (DefEnum meta name cleanup _) (DefEnumLifetimes meta name _ cleanup _))
       (let
         [comptime-only? : bool
-          (match (& (deref meta.value))
-            [(ast.AstDeclMetaValue.Comptime _ _) true]
-            [(ast.AstDeclMetaValue.Runtime _) false])]
+          (match meta
+            [(ast.AstDeclMeta.Runtime _) false]
+            [(ast.AstDeclMeta.Rich value)
+              (match value
+                [(ast.AstDeclMetaValue.Comptime _ _) true]
+                [(ast.AstDeclMetaValue.Runtime _) false])])]
         (match cleanup
           [(No)
             (if comptime-only?
@@ -76764,9 +76767,12 @@
          (DefStructLifetimes meta name _ _ cleanup _))
       (let
         [comptime-only? : bool
-          (match (& (deref meta.value))
-            [(ast.AstDeclMetaValue.Comptime _ _) true]
-            [(ast.AstDeclMetaValue.Runtime _) false])]
+          (match meta
+            [(ast.AstDeclMeta.Runtime _) false]
+            [(ast.AstDeclMeta.Rich value)
+              (match value
+                [(ast.AstDeclMetaValue.Comptime _ _) true]
+                [(ast.AstDeclMetaValue.Runtime _) false])])]
         (match cleanup
           [(No)
             (if comptime-only?

@@ -872,7 +872,7 @@
       (and
         (= (intern_tests.intern-id-size) 4)
         (= (intern_tests.intern-syntax-id-size) 8)
-        (= (comptime (size-of (type AstDecl))) 96)
+        (= (comptime (size-of (type AstDecl))) 104)
         (= (comptime (size-of (type AstExpr))) 32)
         (= (comptime (size-of (type AstLiteral))) 24)
         (= (comptime (size-of (type AstExprList))) 16)
@@ -935,6 +935,7 @@
       [comptime-call : ast.AstDecl (ast.clone-ast-decl (& generated-decl))]
       [unsafe-call : ast.AstDecl (ast.clone-ast-decl (& unsafe-decl))]
       [cleared-call : ast.AstDecl (ast.clone-ast-decl (& marked))]
+      [before : arena.ArenaMark (arena.mark)]
       [same-runtime : ast.AstDecl
         (ast.ast-decl-with-aggregate-markers unmarked 0)]
       [same-marked : ast.AstDecl
@@ -945,8 +946,10 @@
         (ast.ast-decl-with-aggregate-markers unsafe-call 1)]
       [cleared-runtime : ast.AstDecl
         (ast.ast-decl-with-aggregate-markers cleared-call 0)]
+      [after : arena.ArenaMark (arena.mark)]
       (unless
         (and
+          (arena.mark-eq? before after)
           (not (ast.ast-decl-must-use? same-runtime))
           (ast.ast-decl-must-use? same-marked)
           (ast.ast-decl-must-use? same-comptime)
@@ -959,7 +962,7 @@
           (ast.ast-decl-must-use? generated-decl)
           (ast.ast-decl-must-use? unsafe-decl)
           (ast.ast-decl-comptime-only? unsafe-decl))
-        (io.panic "aggregate marker wrapper semantics changed")))))
+        (io.panic "aggregate marker wrapper semantics or allocation changed")))))
 
 ;; In-place writes below the protected floor are undone by the restore (#8757).
 ;; Two writes to one persistent node restore to its parsed form, a write above

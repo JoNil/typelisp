@@ -1558,7 +1558,7 @@
                 (ast.ast-decl-cons
                   (&
                     (Import
-                      (ast.AstDeclMeta (box (Runtime 0)))
+                      (ast.AstDeclMeta.Runtime 0)
                       (Spec
                         (Module)
                         "pkg.module"
@@ -1583,7 +1583,7 @@
                         (ast.ast-decl-cons
                           (&
                             (Import
-                              (ast.AstDeclMeta (box (Runtime 0)))
+                              (ast.AstDeclMeta.Runtime 0)
                               (Spec
                                 (ast.ast-import-kind-macro macro-call No)
                                 ""
@@ -1594,7 +1594,7 @@
                             (ast.ast-decl-cons
                               (&
                                 (Import
-                                  (ast.AstDeclMeta (box (Runtime 0)))
+                                  (ast.AstDeclMeta.Runtime 0)
                                   (Spec
                                     (ast.ast-import-kind-macro-decls
                                       macro-call
@@ -1613,7 +1613,7 @@
                                     (ast.ast-decl-cons
                                       (&
                                         (DefStructLifetimes
-                                          (ast.AstDeclMeta (box (Runtime 0)))
+                                          (ast.AstDeclMeta.Runtime 0)
                                           0
                                           lifetimes
                                           (ast.ast-struct-repr-default)

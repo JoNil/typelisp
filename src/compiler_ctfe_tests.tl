@@ -2476,7 +2476,7 @@
         (ast.ast-decl-cons-boxed
           (&
             (DefStruct
-              (ast.AstDeclMeta (box (ast.AstDeclMetaValue.Runtime 1)))
+              (ast.AstDeclMeta.Runtime 1)
               cbi.compiler-builtin-id-fix-Record
               (ast.ast-struct-repr-default)
               (No)
@@ -2485,7 +2485,7 @@
             (ast.ast-decl-cons-boxed
               (&
                 (DefEnum
-                  (ast.AstDeclMeta (box (ast.AstDeclMetaValue.Runtime 1)))
+                  (ast.AstDeclMeta.Runtime 1)
                   cbi.compiler-builtin-id-fix-Status
                   (No)
                   variants))

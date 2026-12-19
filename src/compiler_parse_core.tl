@@ -10708,7 +10708,7 @@
   [span : ast.AstSourceSpan]) : ResultAstDecl
   (Ok
     (Import
-      (ast.AstDeclMeta (box (ast.AstDeclMetaValue.Runtime 0)))
+      (ast.AstDeclMeta.Runtime 0)
       (Spec kind (string.copy (& path)) module-name alias (box span)))))
 
 (define (parse-ast-import-alias

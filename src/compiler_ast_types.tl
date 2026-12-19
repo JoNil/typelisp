@@ -5956,16 +5956,17 @@
   (Runtime i64)
   (Comptime AstGeneratedDeclMeta i64))
 
-;; Keep the per-declaration metadata field pointer-sized. An inline tagged
-;; AstDeclMeta adds both a tag and a payload word to every AstDecl slot, while
-;; only compile-time or marked declarations need their own tagged storage.
-(defstruct AstDeclMeta
-  (value (Box AstDeclMetaValue)))
+;; Runtime metadata stays inline in the declaration slot so ordinary unmarked
+;; and aggregate-marked declarations allocate nothing; only compile-time rows
+;; own boxed storage.
+(defenum AstDeclMeta
+  (Runtime i64)
+  (Rich (Box AstDeclMetaValue)))
 
 ;; Parsing and surface hydration share the same allocation rule: the ordinary
 ;; unmarked runtime declaration constructs the Runtime value directly.
 (define (ast-decl-meta-runtime-with-aggregate-markers [markers : i64]) : AstDeclMeta
-  (AstDeclMeta (box (Runtime markers))))
+  (AstDeclMeta.Runtime markers))
 
 (defenum AstTestIgnoreReason
   (No)
@@ -6285,15 +6286,17 @@
         (string.copy key))]))
 
 (define (clone-ast-decl-meta [meta : (& AstDeclMeta)]) : AstDeclMeta
-  (match (& (__tl-box-place meta.value))
-    [(AstDeclMetaValue.Runtime markers)
-      (ast-decl-meta-runtime-with-aggregate-markers markers)]
-    [(AstDeclMetaValue.Comptime generated markers)
-      (AstDeclMeta
-        (box
-          (AstDeclMetaValue.Comptime
-            (clone-ast-generated-decl-meta generated)
-            markers)))]))
+  (match meta
+    [(AstDeclMeta.Runtime markers) (AstDeclMeta.Runtime markers)]
+    [(AstDeclMeta.Rich value)
+      (match value
+        [(AstDeclMetaValue.Runtime markers) (AstDeclMeta.Runtime markers)]
+        [(AstDeclMetaValue.Comptime generated markers)
+          (AstDeclMeta.Rich
+            (box
+              (AstDeclMetaValue.Comptime
+                (clone-ast-generated-decl-meta generated)
+                markers)))])]))
 
 (define (clone-ast-test-metadata [metadata : (& AstTestMetadata)]) : AstTestMetadata
   (match (& (__tl-box-place metadata.value))
@@ -11046,18 +11049,28 @@
     [_ (ast-decl-meta-runtime-with-aggregate-markers 0)]))
 
 (define (ast-decl-generated-meta [decl : (& decl AstDecl)]) : AstGeneratedDeclMeta
-  (match (__tl-box-place (__tl-project-field (ast-decl-meta decl) value))
-    [(Runtime _) No]
-    [(Comptime meta _) meta]))
+  (match (ast-decl-meta decl)
+    [(AstDeclMeta.Runtime _) No]
+    [(AstDeclMeta.Rich value)
+      (match (deref value)
+        [(AstDeclMetaValue.Runtime _) No]
+        [(AstDeclMetaValue.Comptime meta _) meta])]))
 
 (define (ast-decl-comptime-only? [decl : (& decl AstDecl)]) : bool
-  (match (__tl-box-place (__tl-project-field (ast-decl-meta decl) value))
-    [(Runtime _) false]
-    [(Comptime _ _) true]))
+  (match (ast-decl-meta decl)
+    [(AstDeclMeta.Runtime _) false]
+    [(AstDeclMeta.Rich value)
+      (match (deref value)
+        [(AstDeclMetaValue.Runtime _) false]
+        [(AstDeclMetaValue.Comptime _ _) true])]))
 
 (define (ast-decl-meta-markers [meta : (& AstDeclMeta)]) : i64
-  (match (__tl-box-place meta.value)
-    [(or (Runtime markers) (Comptime _ markers)) markers]))
+  (match meta
+    [(AstDeclMeta.Runtime markers) markers]
+    [(AstDeclMeta.Rich value)
+      (match value
+        [(AstDeclMetaValue.Runtime markers) markers]
+        [(AstDeclMetaValue.Comptime _ markers) markers])]))
 
 ;; Only :must-use and :opaque are whole-aggregate markers on the public surface.
 ;; The parser also records qualified type literals on macros and opaque fields on structs.
@@ -11113,14 +11126,15 @@
 
 (define (ast-decl-comptime-decl [inner : AstDecl]) : AstDecl
   (ast-decl-with-meta
-    (AstDeclMeta (box (AstDeclMetaValue.Comptime No (ast-decl-markers inner))))
+    (AstDeclMeta.Rich
+      (box (AstDeclMetaValue.Comptime No (ast-decl-markers inner))))
     inner))
 
 (define (ast-decl-comptime-decl-with-meta
   [meta : AstGeneratedDeclMeta]
   [inner : AstDecl]) : AstDecl
   (ast-decl-with-meta
-    (AstDeclMeta
+    (AstDeclMeta.Rich
       (box (AstDeclMetaValue.Comptime meta (ast-decl-markers inner))))
     inner))
 
@@ -11128,10 +11142,14 @@
   (if (= markers (ast-decl-markers inner))
     inner
     (ast-decl-with-meta
-      (match (__tl-box-place (__tl-project-field (ast-decl-meta inner) value))
-        [(Runtime _) (ast-decl-meta-runtime-with-aggregate-markers markers)]
-        [(Comptime generated _)
-          (AstDeclMeta (box (AstDeclMetaValue.Comptime generated markers)))])
+      (match (ast-decl-meta inner)
+        [(AstDeclMeta.Runtime _) (AstDeclMeta.Runtime markers)]
+        [(AstDeclMeta.Rich value)
+          (match (deref value)
+            [(AstDeclMetaValue.Runtime _) (AstDeclMeta.Runtime markers)]
+            [(AstDeclMetaValue.Comptime generated _)
+              (AstDeclMeta.Rich
+                (box (AstDeclMetaValue.Comptime generated markers)))])])
       inner)))
 
 (define (ast-decl-unwrapped-ref [decl : (& decl AstDecl)]) : (& decl AstDecl)
@@ -12519,14 +12537,19 @@
 (define (ast-compaction-remap-decl-meta
   [remap : (& remap AstProgramCompactionRemap)]
   [meta : (& AstDeclMeta)]) : AstDeclMeta
-  (match (__tl-box-place meta.value)
-    [(Runtime markers) (ast-decl-meta-runtime-with-aggregate-markers markers)]
-    [(Comptime generated markers)
-      (AstDeclMeta
-        (box
-          (AstDeclMetaValue.Comptime
-            (ast-compaction-remap-generated-meta remap (& generated))
-            markers)))]))
+  (match meta
+    [(AstDeclMeta.Runtime markers)
+      (ast-decl-meta-runtime-with-aggregate-markers markers)]
+    [(AstDeclMeta.Rich value)
+      (match value
+        [(AstDeclMetaValue.Runtime markers)
+          (ast-decl-meta-runtime-with-aggregate-markers markers)]
+        [(AstDeclMetaValue.Comptime generated markers)
+          (AstDeclMeta.Rich
+            (box
+              (AstDeclMetaValue.Comptime
+                (ast-compaction-remap-generated-meta remap generated)
+                markers)))])]))
 
 (define (ast-compaction-remap-test-metadata
   [metadata : (& metadata AstTestMetadata)]) : AstTestMetadata

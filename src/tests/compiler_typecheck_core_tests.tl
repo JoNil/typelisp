@@ -8766,7 +8766,7 @@
     [decls : ast.AstDeclList (ast.ast-decl-list-new)]
     [import : ast.AstDecl
       (Import
-        (ast.AstDeclMeta (box (Runtime 0)))
+        (ast.AstDeclMeta.Runtime 0)
         (Spec
           (Module)
           "index-test"
@@ -10688,7 +10688,7 @@
             (csym.compiler-symbols-empty-with-decls 1)
             (&
               (DefMacro
-                (ast.AstDeclMeta (box (Runtime 0)))
+                (ast.AstDeclMeta.Runtime 0)
                 item
                 (ast.ast-macro-param-list-new)
                 (I64)
@@ -10755,7 +10755,7 @@
         (set!
           (array-ref source.slots (+ source.offset 4))
           (Import
-            (ast.AstDeclMeta (box (Runtime 0)))
+            (ast.AstDeclMeta.Runtime 0)
             (Spec
               (ModuleItem item)
               "selected"
@@ -11919,7 +11919,7 @@
     [span : ast.AstSourceSpan (ast.ast-source-span 1 1 1 2)]
     [placeholder : ast.AstDecl
       (Import
-        (ast.AstDeclMeta (box (ast.AstDeclMetaValue.Runtime 0)))
+        (ast.AstDeclMeta.Runtime 0)
         (Spec
           (Macro (box (ast.AstMacroImport 0 (No))))
           ""
@@ -20884,12 +20884,12 @@
 (cfg
   test
   (define (tc-prefix-test-rt-meta) : ast.AstDeclMeta
-    (ast.AstDeclMeta (box (ast.AstDeclMetaValue.Runtime 0)))))
+    (ast.AstDeclMeta.Runtime 0)))
 
 (cfg
   test
   (define (tc-prefix-test-ct-meta) : ast.AstDeclMeta
-    (ast.AstDeclMeta
+    (ast.AstDeclMeta.Rich
       (box (ast.AstDeclMetaValue.Comptime (ast.AstGeneratedDeclMeta.No) 0)))))
 
 (cfg

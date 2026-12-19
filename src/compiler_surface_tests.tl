@@ -409,15 +409,23 @@
             (& bytes)
             structural-session
             (__tl_make-array i64 0))]
+        [before : arena.ArenaMark (arena.mark)]
         [decoded : ast.AstDeclMeta
           (surface_ast.surface-ast-read-decl-meta! (&mut reader))]
+        [after : arena.ArenaMark (arena.mark)]
         (and
           (codec.surface-ast-reader-valid? (& reader))
           (= (codec.surface-ast-reader-offset (& reader)) byte-count)
-          (match (__tl-box-place decoded.value)
-            [(Runtime markers)
+          (or comptime? (!= expected-markers 0) (arena.mark-eq? before after))
+          (match decoded
+            [(ast.AstDeclMeta.Runtime markers)
               (and (= markers expected-markers) (not comptime?))]
-            [(Comptime _ markers) (and (= markers expected-markers) comptime?)]))))))
+            [(ast.AstDeclMeta.Rich value)
+              (match (deref value)
+                [(ast.AstDeclMetaValue.Runtime markers)
+                  (and (= markers expected-markers) (not comptime?))]
+                [(ast.AstDeclMetaValue.Comptime _ markers)
+                  (and (= markers expected-markers) comptime?)])]))))))
 
 ;; `(slice 3 _ & _)` keeps its rest flag and its items through tag 7.
 (cfg
@@ -953,24 +961,15 @@
   (define (surface-ast-decl-meta-tests-ok?) : bool
     (and
       (surface-ast-while-body-roundtrip-ok?)
+      (surface-ast-decl-meta-roundtrip-ok? (ast.AstDeclMeta.Runtime 0) false 0)
+      (surface-ast-decl-meta-roundtrip-ok? (ast.AstDeclMeta.Runtime 1) false 1)
       (surface-ast-decl-meta-roundtrip-ok?
-        (ast.AstDeclMeta (box (ast.AstDeclMetaValue.Runtime 0)))
-        false
-        0)
-      (surface-ast-decl-meta-roundtrip-ok?
-        (ast.AstDeclMeta (box (ast.AstDeclMetaValue.Runtime 1)))
-        false
-        1)
-      (surface-ast-decl-meta-roundtrip-ok?
-        (ast.AstDeclMeta (box (ast.AstDeclMetaValue.Comptime No 1)))
+        (ast.AstDeclMeta.Rich (box (ast.AstDeclMetaValue.Comptime No 1)))
         true
         1)
+      (surface-ast-decl-meta-roundtrip-ok? (ast.AstDeclMeta.Runtime 2) false 2)
       (surface-ast-decl-meta-roundtrip-ok?
-        (ast.AstDeclMeta (box (ast.AstDeclMetaValue.Runtime 2)))
-        false
-        2)
-      (surface-ast-decl-meta-roundtrip-ok?
-        (ast.AstDeclMeta (box (ast.AstDeclMetaValue.Comptime No 3)))
+        (ast.AstDeclMeta.Rich (box (ast.AstDeclMetaValue.Comptime No 3)))
         true
         3)
       (surface-ast-decl-meta-roundtrip-ok?
@@ -1448,7 +1447,7 @@
       (set!
         (array-ref decl-slots 0)
         (ast.AstDecl.DefFn
-          (ast.AstDeclMeta (box (ast.AstDeclMetaValue.Runtime 0)))
+          (ast.AstDeclMeta.Runtime 0)
           fn-id
           (ast.AstParamList view-param-slots 6)
           borrowed-slice
@@ -1457,7 +1456,7 @@
       (set!
         (array-ref decl-slots 1)
         (ast.AstDecl.DefMacro
-          (ast.AstDeclMeta (box (ast.AstDeclMetaValue.Runtime 0)))
+          (ast.AstDeclMeta.Runtime 0)
           macro-id
           (ast.AstMacroParamList macro-param-slots 1)
           Unit
