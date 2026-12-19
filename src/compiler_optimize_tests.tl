@@ -108240,6 +108240,7 @@ i0.cont:
       (opt.opt-block-scan-mask
         (&mut scan-work)
         (&mut (ir.compiler-ir-id-list-new))
+        (&mut (opt.opt-function-addr-taken-scan-new -1))
         (& block))]
     (if (= mask 0)
       block
@@ -116229,7 +116230,7 @@ other:
               [hi : i64 (cast (array-ref sc.use-offsets (+ v 1)) : i64)]
               (test.assert-i64-eq (- hi lo) 1 "each arg var must have 1 use")
               (test.assert-i64-eq
-                (array-ref sc.use-locs lo)
+                (opt.opt-fwd-loc (& sc) lo)
                 0
                 "each arg use must point to block 0, instr 0")))
           (let
@@ -116237,7 +116238,7 @@ other:
             [hi : i64 (cast (array-ref sc.use-offsets 17) : i64)]
             (test.assert-i64-eq (- hi lo) 1 "call dst %16 must have 1 use")
             (test.assert-i64-eq
-              (array-ref sc.use-locs lo)
+              (opt.opt-fwd-loc (& sc) lo)
               1
               "call dst %16 use must point to block 0, instr 1")))])
     (match (& dup-fn)
@@ -116277,7 +116278,46 @@ other:
       (test.assert-i64-eq
         (array-length sc0.use-locs)
         0
-        "empty CSR must produce 0 use-locs"))))
+        "empty CSR must produce 0 use-locs"))
+    ;; Multi-block packed i32 location decoding (b > 0, p > 0) must preserve (b<<32)|p.
+    (let
+      [mb-fn : ir.CompilerIrFunction
+        (irt.func
+          "function @c378_csr_mb(a=%0:i64) -> i64 vars 3 {
+           entry:
+             %1 = add %0, 1 : i64
+             jump tail
+           tail:
+             %2 = add %1, %0 : i64
+             return %2
+           }")]
+      (match (& mb-fn)
+        [(Function _ params _ frame blocks _ _)
+          (let
+            [sc : opt.OptFwdScratch (opt.opt-fwd-scratch-empty frame -1)]
+            (opt.opt-fwd-ensure-csr! (&mut sc) params blocks)
+            (let
+              [lo : i64 (cast (array-ref sc.use-offsets 1) : i64)]
+              [loc : i64 (opt.opt-fwd-loc (& sc) lo)]
+              (test.assert-i64-eq
+                (shr loc 32)
+                1
+                "packed CSR use block id must decode to block 1")
+              (test.assert-i64-eq
+                (bit-and loc 4294967295)
+                0
+                "packed CSR use instr pos must decode to pos 0"))
+            (let
+              [lo2 : i64 (cast (array-ref sc.use-offsets 2) : i64)]
+              [loc2 : i64 (opt.opt-fwd-loc (& sc) lo2)]
+              (test.assert-i64-eq
+                (shr loc2 32)
+                1
+                "packed CSR return use block id must decode to block 1")
+              (test.assert-i64-eq
+                (bit-and loc2 4294967295)
+                1
+                "packed CSR return use instr pos must decode to pos 1")))]))))
 
 (test
   c364-o2-scan-fusion-addrof-use-cache-and-gep-settle-parity
