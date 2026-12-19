@@ -13692,12 +13692,24 @@
 (define (compiler-ir-cold-stamp) : i64
   (+
     (* (ci.intern-generation) 8589934592)
-    (ci.intern-pool-len)
-    (ci.intern-generated-count)
+    (+ (ci.intern-pool-len) (ci.intern-generated-count))
     (compiler-ir-symbol-count-value)))
 
 (define (compiler-ir-cold-ready? [cold : (& ir_i64_i64_map.Map)]) : bool
   (= (ir_i64_i64_map.get-value-or cold -1234 -1) (compiler-ir-cold-stamp)))
+
+(define (ir-cold-seed-id! [out : (&mut ir_i64_i64_map.Map)] [id : i64]) : unit
+  (ir_i64_i64_map.insert-ref! out id 1))
+
+(define (ir-cold-seed-name! [out : (&mut ir_i64_i64_map.Map)] [raw : String]) : unit
+  (match (ci.intern-lookup (string.copy (& raw)))
+    [(InternLookupFound id) (ir_i64_i64_map.insert-ref! out id 1)]
+    [_ unit])
+  (match (ci.intern-generated-canonical-lookup (string.copy (& raw)))
+    [(InternLookupFound id) (ir_i64_i64_map.insert-ref! out id 1)]
+    [_ unit])
+  (compiler-ir-symbol-seed!)
+  (ir_i64_i64_map.insert-ref! out (compiler-ir-symbol-lookup raw) 1))
 
 (define (compiler-ir-cold-callees-build
   [functions : (& CompilerIrFunctionSeq)]
@@ -13729,35 +13741,18 @@
               (when
                 (or cold? (compiler-ir-runtime-control-flow-id? link))
                 (ir_i64_i64_map.insert-ref! (&mut out) name 1))]))
-        (let
-          [session (ci.intern-source-name-session-capture-active)]
-          (for [raw
-            (array
-              "tl_oob_abort"
-              "tl_div_abort"
-              "tl_shift_abort"
-              ".L_tl_abort"
-              "stdlib/io.tl::stdlib.io/panic"
-              "stdlib\\io.tl::stdlib.io/panic"
-              "stdlib.io/panic"
-              "_tl_stdlib_io_stdlib_io_panic")]
-            (match (ci.intern-source-name-session-lookup (& session) (& raw))
-              [(InternLookupFound id)
-                (ir_i64_i64_map.insert-ref! (&mut out) id 1)]
-              [_ unit])))
-        (for [id
-          (iterator.range
-            (- (ci.intern-capacity) (ci.intern-generated-count))
-            (ci.intern-capacity))]
-          (when
-            (compiler-ir-cold-abort-callee? id)
-            (ir_i64_i64_map.insert-ref! (&mut out) id 1)))
-        (for [i (iterator.range 0 (compiler-ir-symbol-count-value))]
-          (let
-            [id : i64 (+ (compiler-ir-symbol-base) i)]
-            (when
-              (compiler-ir-cold-abort-callee? id)
-              (ir_i64_i64_map.insert-ref! (&mut out) id 1))))
+        (ir-cold-seed-id! (&mut out) cbi.compiler-builtin-id-tl-abort-label)
+        (ir-cold-seed-id! (&mut out) cbi.compiler-builtin-id-tl-oob-abort)
+        (ir-cold-seed-id! (&mut out) cbi.compiler-builtin-id-tl-div-abort)
+        (ir-cold-seed-id! (&mut out) cbi.compiler-builtin-id-tl-shift-abort)
+        (ir-cold-seed-name! (&mut out) "tl_oob_abort")
+        (ir-cold-seed-name! (&mut out) "tl_div_abort")
+        (ir-cold-seed-name! (&mut out) "tl_shift_abort")
+        (ir-cold-seed-name! (&mut out) ".L_tl_abort")
+        (ir-cold-seed-name! (&mut out) "stdlib/io.tl::stdlib.io/panic")
+        (ir-cold-seed-name! (&mut out) "stdlib\\io.tl::stdlib.io/panic")
+        (ir-cold-seed-name! (&mut out) "stdlib.io/panic")
+        (ir-cold-seed-name! (&mut out) "_tl_stdlib_io_stdlib_io_panic")
         (ir_i64_i64_map.insert-ref! (&mut out) -1234 (compiler-ir-cold-stamp))
         out))))
 
@@ -13781,19 +13776,8 @@
   [cold : (& ir_i64_i64_map.Map)]
   [ready? : bool]) : bool
   (or
-    (and (not ready?) (compiler-ir-cold-abort-callee? cname))
-    (ir_i64_i64_map.contains? cold cname)))
-
-(define (compiler-ir-instr-cold-seed?
-  [instr : (& CompilerIrInstr)]
-  [cold : (& ir_i64_i64_map.Map)]
-  [ready? : bool]) : bool
-  (match instr
-    [(Call _ cname _ _) (compiler-ir-cold-callee-seed? cname cold ready?)]
-    [(TailCall cname _ _) (compiler-ir-cold-callee-seed? cname cold ready?)]
-    [(CallCAbiStoreResult payload-box)
-      (compiler-ir-cold-callee-seed? (deref payload-box).name cold ready?)]
-    [_ false]))
+    (and (>= cname 0) (not ready?) (compiler-ir-cold-abort-callee? cname))
+    (and (>= cname 0) (ir_i64_i64_map.contains? cold cname))))
 
 (define (compiler-ir-block-cold-seed?
   [instrs : (& CompilerIrInstrSeq)]
@@ -13802,12 +13786,21 @@
   (let
     [m : i64 (compiler-ir-instr-seq-count instrs)]
     (for [j (iterator.range 0 m)]
-      (when
-        (compiler-ir-instr-cold-seed?
-          (compiler-ir-instr-seq-borrow instrs j)
-          cold
-          ready?)
-        (return true)))
+      (let
+        [instr (compiler-ir-instr-seq-borrow instrs j)]
+        (when
+          (match (& instr)
+            [(Call _ cname _ _)
+              (compiler-ir-cold-callee-seed? cname cold ready?)]
+            [(TailCall cname _ _)
+              (compiler-ir-cold-callee-seed? cname cold ready?)]
+            [(CallCAbiStoreResult payload-box)
+              (compiler-ir-cold-callee-seed?
+                (deref payload-box).name
+                cold
+                ready?)]
+            [_ false])
+          (return true))))
     false))
 
 (define (compiler-ir-cold-target-is-cold?
@@ -13865,13 +13858,14 @@
       (let
         [n : i64 (compiler-ir-block-seq-count seq)]
         [seeded? : bool (compiler-ir-cold-ready? cold-callees)]
-        [cold : (__tl_dyn-array bool) (__tl_make-array bool n)]
+        [cold : (__tl_dyn-array bool) (__tl_make-array bool 0)]
         [cold-count : i64 0]
         (for [i (iterator.range 0 n)]
           (match (compiler-ir-block-seq-borrow seq i)
             [(Block _ instrs)
               (when
                 (compiler-ir-block-cold-seed? instrs cold-callees seeded?)
+                (when (= cold-count 0) (set! cold (__tl_make-array bool n)))
                 (set! (array-ref cold i) true)
                 (+= cold-count 1))]))
         (if (= cold-count 0)
