@@ -1600,3 +1600,61 @@
           (if coff
             "abort-thunk-coff"
             "abort-thunk-elf"))))))
+
+(test
+  mir-print-empty-base-sib-and-comdat-abort-thunk-parity
+  (for [c (iterator.range 0 2)]
+    (let
+      [coff? : bool (= c 1)]
+      [sink (mir_obj.mir-data-sink-new coff? false)]
+      [b (mir_obj.mir-fn-builder-new)]
+      [no-reg : i64 mir_obj.mir-no-reg]
+      [thunk-name : String
+        (if coff?
+          "tl_abort_thunk.o.I2_rdx"
+          "tl_abort_thunk.o.I2_rsi")]
+      [arg1-reg : i64
+        (if coff?
+          2
+          6)]
+      [s-thunk (mir_obj.mir-fn-builder-intern-sym! (&mut b) (& thunk-name))]
+      (mir_obj.mir-fn-builder-begin-block! (&mut b))
+      ;; Empty-base SIB with zero, positive, and negative disp + low/high regs.
+      (push-op! (&mut b) mir_obj.mir-op-lea-idx 8 0 0 no-reg 7 2 0 3)
+      (push-op! (&mut b) mir_obj.mir-op-lea-idx 8 0 11 no-reg 12 3 0 0)
+      (push-op! (&mut b) mir_obj.mir-op-lea-idx 8 0 9 no-reg 8 1 0 -16)
+      (push-op! (&mut b) mir_obj.mir-op-call-sym 0 0 0 0 0 0 0 s-thunk)
+      (push-op! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0 0 0 0)
+      (mir_obj.mir-fn-builder-commit!
+        sink
+        "sib_and_thunk_fn"
+        false
+        false
+        16
+        (& b))
+      (mir_obj.mir-data-sink-ensure-oob-const-thunk!
+        sink
+        (& thunk-name)
+        arg1-reg
+        2)
+      (let
+        [u (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+        [printed (mir_print.mir-object-unit-print-asm (& u))]
+        (test.assert-true
+          (string.contains (& printed) "3(,%rdi,4)")
+          "empty-base SIB prints disp(,%idx,scale)")
+        (test.assert-true
+          (string.contains (& printed) "(,%r12,8)")
+          "zero-disp empty-base SIB prints (,%idx,scale)")
+        (test.assert-true
+          (string.contains (& printed) "-16(,%r8,2)")
+          "negative-disp empty-base SIB prints -disp(,%idx,scale)")
+        (test.assert-true
+          (string.contains (& printed) (& thunk-name))
+          "COMDAT abort thunk symbol is printed")
+        (assert-roundtrip-identical!
+          (& u)
+          false
+          (if coff?
+            "empty-base-sib-comdat-coff"
+            "empty-base-sib-comdat-elf"))))))

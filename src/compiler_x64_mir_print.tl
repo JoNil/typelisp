@@ -267,6 +267,27 @@
       (if (= idx mir_obj.mir-no-reg)
         (rip-text sym-name rip-disp)
         (str_cat.str-cat (string.copy sym-name) "(%rip,%rax,1)"))))
+  (when
+    (= base mir_obj.mir-no-reg)
+    (when (= idx mir_obj.mir-no-reg) (return ""))
+    (let
+      [iname : String (reg-name idx 8)]
+      (when (= (string.string-length (& iname)) 0) (return ""))
+      (return
+        (if (= disp 0)
+          (str_cat.str-cat
+            "(,"
+            iname
+            ","
+            (string.int->string (shl (cast 1 : i64) scale))
+            ")")
+          (str_cat.str-cat
+            (string.int->string disp)
+            "(,"
+            iname
+            ","
+            (string.int->string (shl (cast 1 : i64) scale))
+            ")")))))
   (let
     [bname : String (reg-name base 8)]
     (when (= (string.string-length (& bname)) 0) (return ""))
@@ -1243,18 +1264,30 @@
   [coff : bool]
   [fn-unit : (& mir_obj.MirFunctionUnit)]
   [interned : (&mut name_map.Map)]) : unit
-  (if (not fn-unit.function-section)
-    (push-str! out ".text\n")
-    (if coff
-      (begin
-        (mark-symbol-name! interned (& fn-unit.symbol))
-        (push-str! out ".section .text,\"xr\",one_only,")
-        (push-str! out (& fn-unit.symbol))
-        (push-nl! out))
-      (begin
-        (push-str! out ".section \".text.")
-        (push-str! out (& (mir_obj.mir-unquote-symbol (& fn-unit.symbol))))
-        (push-str! out "\",\"ax\",@progbits\n")))))
+  (cond
+    [(string.is-string-prefix-at (& fn-unit.symbol) "tl_abort_thunk." 0)
+      (mark-symbol-name! interned (& fn-unit.symbol))
+      (if coff
+        (begin
+          (push-str! out ".section .text,\"xr\",discard,")
+          (push-str! out (& fn-unit.symbol))
+          (push-nl! out))
+        (begin
+          (push-str! out ".section .text.")
+          (push-str! out (& fn-unit.symbol))
+          (push-str! out ",\"axG\",@progbits,")
+          (push-str! out (& fn-unit.symbol))
+          (push-str! out ",comdat\n")))]
+    [(not fn-unit.function-section) (push-str! out ".text\n")]
+    [coff
+      (mark-symbol-name! interned (& fn-unit.symbol))
+      (push-str! out ".section .text,\"xr\",one_only,")
+      (push-str! out (& fn-unit.symbol))
+      (push-nl! out)]
+    [else
+      (push-str! out ".section \".text.")
+      (push-str! out (& (mir_obj.mir-unquote-symbol (& fn-unit.symbol))))
+      (push-str! out "\",\"ax\",@progbits\n")]))
 
 (define (print-mir-instr!
   [out : (&mut buf.ByteBufBuilder)]
@@ -1378,7 +1411,14 @@
           (not (string.eq (& fn-sym) "__tl$c_entry"))
           (push-str! out ".globl ")
           (push-str! out (& fn-sym))
-          (push-nl! out))
+          (push-nl! out)
+          (when
+            (and
+              (not coff)
+              (string.is-string-prefix-at (& fn-sym) "tl_abort_thunk." 0))
+            (push-str! out ".hidden ")
+            (push-str! out (& fn-sym))
+            (push-nl! out)))
         (unless
           coff
           (push-str! out "    .type ")

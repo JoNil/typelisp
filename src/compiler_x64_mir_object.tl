@@ -338,6 +338,8 @@
   (abort-kinds i64)
   (label-base i64)
   (pruned bool)
+  (cold-syms sym_map.Map)
+  (abort-thunks sym_map.Map)
   (debug mir_dbg.MirDebugSinkHandle))
 
 (defstruct MirDataSinkHandle
@@ -414,6 +416,8 @@
         0
         0
         false
+        (sym_map.with-capacity 8)
+        (sym_map.with-capacity 8)
         (mir_dbg.mir-debug-sink-new home)))
     (MirDataSinkHandle
       (cast
@@ -1154,6 +1158,7 @@
           [dst-block-labels : mir_i64s.Vec (deref ptr).fn-block-labels]
           [dst-syms : mir_strings.Vec (deref ptr).fn-syms]
           [dst-units : mir_fn_units.Vec (deref ptr).fn-units]
+          [unit-idx : i64 dst-units.len]
           [dst-rows : mir_rows.Vec (deref ptr).fn-rows]
           [row-base : i64 dst-rows.len]
           [kinds : i64 (deref ptr).abort-kinds]
@@ -1242,7 +1247,105 @@
           (set! (deref ptr).fn-block-starts dst-blocks)
           (set! (deref ptr).fn-block-labels dst-block-labels)
           (set! (deref ptr).fn-syms dst-syms)
-          (set! (deref ptr).fn-units dst-units))))))
+          (set! (deref ptr).fn-units dst-units)
+          (when
+            (and
+              cold?
+              (not (string.is-string-prefix-at symbol "tl_abort_thunk." 0)))
+            (let
+              [cs : sym_map.Map (deref ptr).cold-syms]
+              (sym_map.insert-ref!
+                (&mut cs)
+                (mir-prune-sym-hash symbol)
+                unit-idx)
+              (set! (deref ptr).cold-syms cs))))))))
+
+;; Whether the MIR data sink has recorded any `:cold` function unit.
+(define (mir-data-sink-has-cold? [address : i64]) : bool
+  (if (= address 0)
+    false
+    (unsafe
+      (>
+        (deref (mir-data-sink-ptr (MirDataSinkHandle address))).cold-syms.len
+        0))))
+
+;; Whether `sym` was committed to the MIR data sink as a `:cold` function.
+(define (mir-data-sink-cold-symbol? [address : i64] [sym : (& str)]) : bool
+  (if (= address 0)
+    false
+    (unsafe
+      (let
+        [ptr : (MutPtr MirDataSinkData)
+          (mir-data-sink-ptr (MirDataSinkHandle address))]
+        [cs : sym_map.Map (deref ptr).cold-syms]
+        [units : mir_fn_units.Vec (deref ptr).fn-units]
+        (if (= cs.len 0)
+          false
+          (let
+            [idx : i64
+              (sym_map.get-value-or (& cs) (mir-prune-sym-hash sym) -1)]
+            (and
+              (>= idx 0)
+              (< idx units.len)
+              (string.eq (& (array-ref units.slots idx).symbol) sym))))))))
+
+;; Ensure a shared COMDAT immediate-index bounds-abort thunk `sym` exists in
+;; `handle`, staging `imm` into `reg` and tail-jumping to `tl_site_tl_oob_abort_at`.
+(define (mir-data-sink-ensure-oob-const-thunk!
+  [handle : MirDataSinkHandle]
+  [sym : (& str)]
+  [reg : i64]
+  [imm : i64]) : unit
+  (let
+    [ptr : (MutPtr MirDataSinkData) (mir-data-sink-ptr handle)]
+    [home : arena.Arena (mir-data-sink-home-arena ptr)]
+    [h : i64 (mir-prune-sym-hash sym)]
+    (unsafe
+      (let
+        [at : sym_map.Map (deref ptr).abort-thunks]
+        [units : mir_fn_units.Vec (deref ptr).fn-units]
+        [existing : i64 (sym_map.get-value-or (& at) h -1)]
+        (when
+          (>= existing 0)
+          (when
+            (and
+              (< existing units.len)
+              (string.eq (& (array-ref units.slots existing).symbol) sym))
+            (return unit))
+          (for [i (iterator.range 0 units.len)]
+            (when
+              (string.eq (& (array-ref units.slots i).symbol) sym)
+              (return unit))))))
+    (in-arena
+      home
+      (let
+        [tb : MirFnBuilder (mir-fn-builder-with-capacity 2)]
+        [unit-idx : i64
+          (unsafe
+            (deref ptr).fn-units.len)]
+        (mir-fn-builder-begin-block! (&mut tb))
+        (mir-fn-builder-push-instr! (&mut tb) mir-op-mov-ri 8 0 reg 0 0 0 0 imm)
+        (let
+          [target-sym : i64
+            (mir-fn-builder-intern-sym! (&mut tb) "tl_site_tl_oob_abort_at")]
+          (mir-fn-builder-push-instr!
+            (&mut tb)
+            mir-op-jmp-sym
+            0
+            0
+            0
+            0
+            0
+            0
+            0
+            target-sym))
+        (set! tb.optional true)
+        (mir-fn-builder-commit! handle sym true true 1 (& tb))
+        (unsafe
+          (let
+            [at : sym_map.Map (deref ptr).abort-thunks]
+            (sym_map.insert-ref! (&mut at) h unit-idx)
+            (set! (deref ptr).abort-thunks at)))))))
 
 ;; Abort handler kinds (1 bounds, 2 div, 4 shift, 8 panic) whose rows MIR
 ;; functions record; the legacy abort trailer defines their entry stubs.
@@ -1641,8 +1744,16 @@
                         (str_cat.str-cat
                           ".L_tl_abort_"
                           (string.copy (& fu.symbol)))]
+                      [site : String
+                        (str_cat.str-cat "tl_site_" (string.copy (& fu.symbol)))]
                       (mir-prune-index-hash!
                         (mir-prune-sym-hash (& stub))
+                        i
+                        (&mut labels)
+                        (&mut owners)
+                        (&mut next))
+                      (mir-prune-index-hash!
+                        (mir-prune-sym-hash (& site))
                         i
                         (&mut labels)
                         (&mut owners)
@@ -2156,9 +2267,10 @@
   (mir-code-byte! c (+ 0xc0 (+ (* (bit-and reg 7) 8) (bit-and rm 7)))))
 
 ;; Memory ModRM for `disp(base,idx,1<<scale)`. `idx` = `mir-no-reg` has no
-;; index (%rsp cannot be one). Base -1 or 254 selects `sym(%rip)` and base -2 the
-;; absolute `sym(,idx,1<<scale)`, each with a 32-bit symbol field. Register
-;; numbers above 15 have no legacy encoding.
+;; index (%rsp cannot be one); `base` = `mir-no-reg` is empty-base SIB
+;; `disp(,idx,1<<scale)` with a 32-bit signed displacement. Base -1 or 254
+;; selects `sym(%rip)` and base -2 the absolute `sym(,idx,1<<scale)`, each with
+;; a 32-bit symbol field. Register numbers above 15 have no legacy encoding.
 (define (mir-code-mem!
   [c : (&mut MirCode)]
   [width : i64]
@@ -2196,6 +2308,20 @@
         (set! c.fixup-at c.len)
         (set! c.fixup (SignedAbsolute))
         (mir-code-le! c 0 4)]
+      [(= base mir-no-reg)
+        (when
+          (or (= idx mir-no-reg) (= idx 4) (> idx 15) (< scale 0) (> scale 3))
+          (set! c.valid false))
+        (mir-code-op!
+          c
+          width
+          (+ rex-r (* 2 (mir-reg-bit idx)))
+          byte-rex
+          map
+          opcode)
+        (mir-code-byte! c (+ reg-field 4))
+        (mir-code-byte! c (+ (* scale 64) (+ (* (bit-and idx 7) 8) 5)))
+        (mir-code-field! c disp 4 true)]
       [else
         (let
           [b : i64 (bit-and base 7)]
@@ -2887,17 +3013,30 @@
 (define (mir-select-function-section!
   [image : (&mut asm.Image)]
   [fn-unit : (& MirFunctionUnit)]) : asm.Status
-  (if (not fn-unit.function-section)
-    (asm.select-section! image ".text" 0 0 0 -1 "")
-    (if image.coff
+  (cond
+    [(string.is-string-prefix-at (& fn-unit.symbol) "tl_abort_thunk." 0)
+      (if image.coff
+        (let
+          [key-id : i64 (sym.named! (&mut image.table) (& fn-unit.symbol))]
+          (when (< key-id 0) (return (Err "missing COMDAT key")))
+          (asm.select-coff-section! image ".text" 1 4 2 key-id))
+        (let
+          [name : String
+            (str_cat.str-cat ".text." (string.copy (& fn-unit.symbol)))]
+          [group : i64 (sym.intern! (&mut image.table) (& fn-unit.symbol))]
+          (asm.select-section! image (& name) 1 518 0 group "")))]
+    [(not fn-unit.function-section)
+      (asm.select-section! image ".text" 0 0 0 -1 "")]
+    [image.coff
       (let
         [key-id : i64 (sym.named! (&mut image.table) (& fn-unit.symbol))]
         (when (< key-id 0) (return (Err "missing COMDAT key")))
-        (asm.select-coff-section! image ".text" 1 4 1 key-id))
+        (asm.select-coff-section! image ".text" 1 4 1 key-id))]
+    [else
       (let
         [name : String
           (str_cat.str-cat ".text." (mir-unquote-symbol (& fn-unit.symbol)))]
-        (asm.select-elf-section! image (& name) 1 6)))))
+        (asm.select-elf-section! image (& name) 1 6))]))
 
 (define (mir-defined? [image : (& asm.Image)] [name : (& str)]) : bool
   (let
@@ -3270,7 +3409,12 @@
       (and
         (< fn-unit.helper 0)
         (not (string.eq (& fn-unit.symbol) "__tl$c_entry")))
-      (sym.set-symbol-global! (&mut image.table) fn-id))
+      (sym.set-symbol-global! (&mut image.table) fn-id)
+      (when
+        (and
+          (not image.coff)
+          (string.is-string-prefix-at (& fn-unit.symbol) "tl_abort_thunk." 0))
+        (set! (array-ref image.table.entries.slots fn-id).visibility 2)))
     (unless image.coff (sym.set-symbol-type! (&mut image.table) fn-id 2))
     (for [fi-pos (iterator.range 0 inline-folds.len)]
       (let
