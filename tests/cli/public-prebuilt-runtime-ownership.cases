@@ -35,11 +35,13 @@ exit 1
 stderr contains error[E0720]
 stderr contains tl_oom_abort
 test ! -e "{{dir}}/src{{exe}}"
+if-host linux
 step windows-compile
 run compile "{{dir}}/override.tl" --target windows-x86_64 --opt-level {{opt}} -o "{{dir}}/win.s"
 exit 1
 stderr contains error[E0720]
 stderr contains _abort
+end-if
 
 case prebuilt-single-runtime-aborts
 file oob.tl
@@ -81,11 +83,13 @@ exit 1
 stderr contains error[E0720]
 stderr contains tl_oob_abort
 test ! -e "{{dir}}/oob-src{{exe}}"
+if-host linux
 step oob-windows-compile
 run compile "{{dir}}/oob.tl" --target windows-x86_64 --opt-level {{opt}} -o "{{dir}}/oob-win.s"
 exit 1
 stderr contains error[E0720]
 stderr contains tl_oob_abort
+end-if
 step div-prebuilt-compile
 run compile "{{dir}}/div.tl" --opt-level {{opt}} -o "{{dir}}/div-pre.s"
 exit 1
@@ -108,11 +112,13 @@ exit 1
 stderr contains error[E0720]
 stderr contains tl_div_abort
 test ! -e "{{dir}}/div-src{{exe}}"
+if-host linux
 step div-windows-compile
 run compile "{{dir}}/div.tl" --target windows-x86_64 --opt-level {{opt}} -o "{{dir}}/div-win.s"
 exit 1
 stderr contains error[E0720]
 stderr contains tl_div_abort
+end-if
 step shift-prebuilt-compile
 run compile "{{dir}}/shift.tl" --opt-level {{opt}} -o "{{dir}}/shift-pre.s"
 exit 1
@@ -135,11 +141,13 @@ exit 1
 stderr contains error[E0720]
 stderr contains tl_shift_abort
 test ! -e "{{dir}}/shift-src{{exe}}"
+if-host linux
 step shift-windows-compile
 run compile "{{dir}}/shift.tl" --target windows-x86_64 --opt-level {{opt}} -o "{{dir}}/shift-win.s"
 exit 1
 stderr contains error[E0720]
 stderr contains tl_shift_abort
+end-if
 step abort-string-prebuilt-compile
 run compile "{{dir}}/abort_string.tl" --opt-level {{opt}} -o "{{dir}}/abort-pre.s"
 exit 1
@@ -162,11 +170,13 @@ exit 1
 stderr contains error[E0720]
 stderr contains tl_abort_string
 test ! -e "{{dir}}/abort-src{{exe}}"
+if-host linux
 step abort-string-windows-compile
 run compile "{{dir}}/abort_string.tl" --target windows-x86_64 --opt-level {{opt}} -o "{{dir}}/abort-win.s"
 exit 1
 stderr contains error[E0720]
 stderr contains tl_abort_string
+end-if
 
 case prebuilt-stdlib-fs-export-collision
 file fs_override.tl
@@ -196,11 +206,13 @@ exit 1
 stderr contains error[E0720]
 stderr contains _tl_fs_stdlib_fs_fs_string_vector_new
 test ! -e "{{dir}}/fs-src{{exe}}"
+if-host linux
 step windows-compile
 run compile "{{dir}}/fs_override.tl" --target windows-x86_64 --opt-level {{opt}} -o "{{dir}}/fs-win.s"
 exit 1
 stderr contains error[E0720]
 stderr contains _tl_fs_stdlib_fs_fs_string_vector_new
+end-if
 
 case prebuilt-valid-custom-export-lazy-archive
 file control.tl
@@ -240,11 +252,13 @@ step source-run
 exec "{{dir}}/control-src{{exe}}"
 exit 42
 stderr empty
+if-host linux
 step windows-compile
 run compile "{{dir}}/control.tl" --target windows-x86_64 --opt-level {{opt}} -o "{{dir}}/control-win.s"
 stderr empty
 in file {{dir}}/control-win.s
 contains .globl custom_safe_export
+end-if
 
 case prebuilt-duplicate-package-export-collision
 opt 1

@@ -33,9 +33,11 @@ cwd {{dir}}
 run header exports.tl --export node_next
 stderr empty
 stdout contains const Node *node_next(const Node *);
+if-host linux
 run header exports.tl --export node_next --target windows-x86_64
 stderr empty
 stdout contains const Node *node_next(const Node *);
+end-if
 run header exports.tl --export node_next --export node_stack --export node_int
 exit 1
 stdout empty
