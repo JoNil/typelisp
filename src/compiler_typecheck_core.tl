@@ -86790,13 +86790,7 @@
       (and (not root?) (< (tc-ctfe-layout-slot (& layouts) name-id) 0))]
     [alias : TcCtfePendingAlias result.alias]
     [next : ctfe_support.CtfeLayoutInfoList
-      (tc-ctfe-layout-add-entries
-        layouts
-        result.info
-        key-id
-        (string.copy name)
-        name-id
-        root?)]
+      (tc-ctfe-layout-add-entries layouts result.info key-id name-id root?)]
     ;; An entry this declaration recorded as waiting for an unpublished
     ;; `alias.Name` is retried once that name resolves
     ;; (tc-ctfe-layouts-retry-pending).
@@ -86823,7 +86817,6 @@
   [layouts : ctfe_support.CtfeLayoutInfoList]
   [info : ctfe_support.CtfeLayoutInfo]
   [key-id : i64]
-  [name : String]
   [name-id : i64]
   [root? : bool]) : ctfe_support.CtfeLayoutInfoList
   (if root?
@@ -86836,18 +86829,11 @@
         layouts]
       [(LookupMissing)
         (ctfe_support.ctfe-layout-info-list-push-id layouts info key-id)])
-    (let
-      [with-key : ctfe_support.CtfeLayoutInfoList
-        (ctfe_support.ctfe-layout-info-list-add-if-missing-id
-          layouts
-          (& info)
-          key-id)]
-      (match info
-        [(Info _ repr-c? size align fields)
-          (ctfe_support.ctfe-layout-info-list-add-if-missing-id
-            with-key
-            (& (Info name repr-c? size align fields))
-            name-id)]))))
+    (ctfe_support.ctfe-layout-info-list-add-with-alias
+      layouts
+      info
+      key-id
+      name-id)))
 
 ;; Recompute each pending entry of `layouts` whose `alias.Name` now resolves in
 ;; `ctx`. A declaration whose field names a generated module that macro
@@ -87122,26 +87108,23 @@
               (unsafe
                 (arena.from-raw-handle owner))
               (ctfe_support.ctfe-env-with-metadata-and-pools-and-source-names-and-macro-state
-                (&
-                  (let
-                    [program : ast.AstProgram (tc-context-program ctx)]
-                    (match program
-                      [(Program decls-box)
-                        (let
-                          [decls : ast.AstDeclList (deref decls-box)]
-                          (ctfe_support.ctfe-build-seen-reset!)
-                          (tc-ctfe-layouts-from-decls
-                            ctx
-                            (& decls)
-                            cbi.compiler-builtin-id-fix-empty
-                            (ctfe_support.ctfe-layout-info-list-with-capacity
-                              ;; Splice extension grows this owner-arena vector
-                              ;; geometrically; reserve only the known program surface.
-                              (ctfe_support.ctfe-metadata-decl-capacity
-                                (& decls)))))])))
-                (&
-                  (ctfe_support.ctfe-reflections-from-program
-                    (& (tc-context-program ctx))))
+                (let
+                  [program : ast.AstProgram (tc-context-program ctx)]
+                  (match program
+                    [(Program decls-box)
+                      (let
+                        [decls : ast.AstDeclList (deref decls-box)]
+                        (ctfe_support.ctfe-build-seen-reset!)
+                        (tc-ctfe-layouts-from-decls
+                          ctx
+                          (& decls)
+                          cbi.compiler-builtin-id-fix-empty
+                          (ctfe_support.ctfe-layout-info-list-with-capacity
+                            ;; Splice extension grows this owner-arena vector
+                            ;; geometrically; reserve only the known program surface.
+                            (ctfe_support.ctfe-metadata-decl-capacity (& decls)))))]))
+                (ctfe_support.ctfe-reflections-from-program
+                  (& (tc-context-program ctx)))
                 (tc-context-pools ctx)
                 (tc-context-source-names ctx)
                 (tc-macro-ctfe-state state)))]
@@ -116342,8 +116325,8 @@
                       state
                       macro-expand-ctfe-env-value
                       (ctfe_support.ctfe-env-with-metadata-and-pools-and-source-names-and-macro-state
-                        (& next-layouts)
-                        (& next-reflections)
+                        next-layouts
+                        next-reflections
                         (ctfe_support.ctfe-env-pools ctfe-env-value)
                         (ctfe_support.ctfe-env-source-names ctfe-env-value)
                         (tc-macro-ctfe-state state)))

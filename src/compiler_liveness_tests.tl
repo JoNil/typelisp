@@ -498,10 +498,15 @@
     [liveness : live.CompilerFunctionLiveness
       (live.compiler-live-analyze-function
         (& (compiler-live-straight-function)))]
-    (match (live.compiler-live-function-find-block
-      (& liveness)
-      (ir.compiler-ir-label "entry"))
-      [(Some block)
+    [entry-slot : i64
+      (live.compiler-live-function-block-index
+        (& liveness)
+        (ir.compiler-ir-label "entry"))]
+    (if (< entry-slot 0)
+      false
+      (let
+        [block
+          (live.compiler-live-function-block-borrow (& liveness) entry-slot)]
         (and
           (live.compiler-live-set-eq?
             (compiler-live-block-uses block)
@@ -511,7 +516,7 @@
             (compiler-live-set2 0 1))
           (live.compiler-live-set-eq?
             (live.compiler-live-block-live-in
-              (compiler-live-test-block-copy (& block)))
+              (& (compiler-live-test-block-copy block)))
             (live.compiler-live-set1 2))
           (live.compiler-live-set-eq?
             (live.clone-compiler-live-i64-set (& block.live-out))
@@ -533,17 +538,21 @@
               (& liveness)
               (ir.compiler-ir-label "entry")
               2)
-            (live.compiler-live-set-empty)))]
-      [(No) false])))
+            (live.compiler-live-set-empty)))))))
 
 (define (compiler-live-branch-ok?) : bool
   (let
     [liveness : live.CompilerFunctionLiveness
       (live.compiler-live-analyze-function (& (compiler-live-branch-function)))]
-    (match (live.compiler-live-function-find-block
-      (& liveness)
-      (ir.compiler-ir-label "entry"))
-      [(Some block)
+    [entry-slot : i64
+      (live.compiler-live-function-block-index
+        (& liveness)
+        (ir.compiler-ir-label "entry"))]
+    (if (< entry-slot 0)
+      false
+      (let
+        [block
+          (live.compiler-live-function-block-borrow (& liveness) entry-slot)]
         (and
           (=
             (live.compiler-live-label-set-count
@@ -557,17 +566,27 @@
             (ir.compiler-ir-label "else"))
           (live.compiler-live-set-eq?
             (live.compiler-live-block-live-in block)
-            (compiler-live-set3 0 1 2)))]
-      [(No) false])))
+            (compiler-live-set3 0 1 2)))))))
 
 (define (compiler-live-phi-ok?) : bool
   (let
     [liveness : live.CompilerFunctionLiveness
       (live.compiler-live-analyze-function (& (compiler-live-phi-function)))]
-    (match (live.compiler-live-function-find-block
-      (& liveness)
-      (ir.compiler-ir-label "join"))
-      [(Some block)
+    [join-slot : i64
+      (live.compiler-live-function-block-index
+        (& liveness)
+        (ir.compiler-ir-label "join"))]
+    [left-slot : i64
+      (live.compiler-live-function-block-index
+        (& liveness)
+        (ir.compiler-ir-label "left"))]
+    (if (or (< join-slot 0) (< left-slot 0))
+      false
+      (let
+        [block
+          (live.compiler-live-function-block-borrow (& liveness) join-slot)]
+        [left-block
+          (live.compiler-live-function-block-borrow (& liveness) left-slot)]
         (and
           (live.compiler-live-set-eq?
             (compiler-live-block-uses block)
@@ -584,15 +603,9 @@
               (ir.compiler-ir-label "join")
               0)
             (live.compiler-live-set1 3))
-          (match (live.compiler-live-function-find-block
-            (& liveness)
-            (ir.compiler-ir-label "left"))
-            [(Some left-block)
-              (live.compiler-live-label-set-contains?
-                (& (compiler-live-block-successor-labels left-block))
-                (ir.compiler-ir-label "join"))]
-            [(No) false]))]
-      [(No) false])))
+          (live.compiler-live-label-set-contains?
+            (& (compiler-live-block-successor-labels left-block))
+            (ir.compiler-ir-label "join")))))))
 
 (define (compiler-live-phi-edge-precise-ok?) : bool
   (let
@@ -601,53 +614,73 @@
     [edge-precise : live.CompilerFunctionLiveness
       (live.compiler-live-analyze-function-edge-precise
         (& (compiler-live-phi-function)))]
-    (match (live.compiler-live-function-find-block
-      (& baseline)
-      (ir.compiler-ir-label "join"))
-      [(Some baseline-join)
-        (match (live.compiler-live-function-find-block
-          (& edge-precise)
-          (ir.compiler-ir-label "join"))
-          [(Some edge-precise-join)
-            (match (live.compiler-live-function-find-block
-              (& baseline)
-              (ir.compiler-ir-label "left"))
-              [(Some baseline-left)
-                (match (live.compiler-live-function-find-block
-                  (& edge-precise)
-                  (ir.compiler-ir-label "left"))
-                  [(Some edge-precise-left)
-                    (match (live.compiler-live-function-find-block
-                      (& edge-precise)
-                      (ir.compiler-ir-label "right"))
-                      [(Some edge-precise-right)
-                        (and
-                          (live.compiler-live-set-eq?
-                            (compiler-live-block-uses baseline-join)
-                            (compiler-live-set2 1 2))
-                          (live.compiler-live-set-eq?
-                            (compiler-live-block-uses edge-precise-join)
-                            (live.compiler-live-set-empty))
-                          (live.compiler-live-set-eq?
-                            (live.compiler-live-block-live-in edge-precise-join)
-                            (live.compiler-live-set-empty))
-                          (live.compiler-live-set-eq?
-                            (live.clone-compiler-live-i64-set
-                              (& baseline-left.live-out))
-                            (compiler-live-set2 1 2))
-                          (live.compiler-live-set-eq?
-                            (live.clone-compiler-live-i64-set
-                              (& edge-precise-left.live-out))
-                            (live.compiler-live-set1 1))
-                          (live.compiler-live-set-eq?
-                            (live.clone-compiler-live-i64-set
-                              (& edge-precise-right.live-out))
-                            (live.compiler-live-set1 2)))]
-                      [(No) false])]
-                  [(No) false])]
-              [(No) false])]
-          [(No) false])]
-      [(No) false])))
+    [baseline-join-slot : i64
+      (live.compiler-live-function-block-index
+        (& baseline)
+        (ir.compiler-ir-label "join"))]
+    [edge-precise-join-slot : i64
+      (live.compiler-live-function-block-index
+        (& edge-precise)
+        (ir.compiler-ir-label "join"))]
+    [baseline-left-slot : i64
+      (live.compiler-live-function-block-index
+        (& baseline)
+        (ir.compiler-ir-label "left"))]
+    [edge-precise-left-slot : i64
+      (live.compiler-live-function-block-index
+        (& edge-precise)
+        (ir.compiler-ir-label "left"))]
+    [edge-precise-right-slot : i64
+      (live.compiler-live-function-block-index
+        (& edge-precise)
+        (ir.compiler-ir-label "right"))]
+    (if (or
+      (< baseline-join-slot 0)
+      (< edge-precise-join-slot 0)
+      (< baseline-left-slot 0)
+      (< edge-precise-left-slot 0)
+      (< edge-precise-right-slot 0))
+      false
+      (let
+        [baseline-join
+          (live.compiler-live-function-block-borrow
+            (& baseline)
+            baseline-join-slot)]
+        [edge-precise-join
+          (live.compiler-live-function-block-borrow
+            (& edge-precise)
+            edge-precise-join-slot)]
+        [baseline-left
+          (live.compiler-live-function-block-borrow
+            (& baseline)
+            baseline-left-slot)]
+        [edge-precise-left
+          (live.compiler-live-function-block-borrow
+            (& edge-precise)
+            edge-precise-left-slot)]
+        [edge-precise-right
+          (live.compiler-live-function-block-borrow
+            (& edge-precise)
+            edge-precise-right-slot)]
+        (and
+          (live.compiler-live-set-eq?
+            (compiler-live-block-uses baseline-join)
+            (compiler-live-set2 1 2))
+          (live.compiler-live-set-eq?
+            (compiler-live-block-uses edge-precise-join)
+            (live.compiler-live-set-empty))
+          (live.compiler-live-set-eq?
+            (live.compiler-live-block-live-in edge-precise-join)
+            (live.compiler-live-set-empty))
+          (live.compiler-live-set-eq?
+            (live.clone-compiler-live-i64-set (& baseline-left.live-out))
+            (compiler-live-set2 1 2))
+          (live.compiler-live-set-eq?
+            (live.clone-compiler-live-i64-set (& edge-precise-left.live-out))
+            (live.compiler-live-set1 1))
+          (live.compiler-live-set-eq?
+            (live.clone-compiler-live-i64-set (& edge-precise-right.live-out))
+            (live.compiler-live-set1 2)))))))
 
 (define (compiler-live-switch-ok?) : bool
   (let

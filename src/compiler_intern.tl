@@ -541,9 +541,9 @@
       (comptime (size-of (type String)))
       (comptime (size-of (type InternSlotId))))))
 
-;; 4096 sets x 2 ways x 32 B = 256 KiB (one cache line per set).
+;; 1024 sets x 2 ways x 32 B = 64 KiB (one cache line per set).
 (defmacro (intern-structural-pair-fast-cache-sets) : i64
-  `4096)
+  `1024)
 
 (define (intern-structural-pair-fast-cache-capacity) : i64
   (* (intern-structural-pair-fast-cache-sets) 2))
@@ -551,9 +551,9 @@
 (define (intern-structural-pair-fast-cache-words) : i64
   (* (intern-structural-pair-fast-cache-capacity) 4))
 
-;; 2048 sets x 2 ways x 32 B = 128 KiB (one cache line per set).
+;; 512 sets x 2 ways x 32 B = 32 KiB (one cache line per set).
 (defmacro (intern-structural-triple-fast-cache-sets) : i64
-  `2048)
+  `512)
 
 (define (intern-structural-triple-fast-cache-capacity) : i64
   (* (intern-structural-triple-fast-cache-sets) 2))
