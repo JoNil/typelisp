@@ -88,6 +88,9 @@
           "-Wl,a"
           (process.args-cons "-Wl,b" (process.args-empty)))
         (process.args-empty)
+        (process.args-empty)
+        (load.compiler-pkg-windows-manifest-unset)
+        ""
         (build_run.source-tool-link-origins-empty)
         "")]
     (source-tool-link-inputs-eq?
