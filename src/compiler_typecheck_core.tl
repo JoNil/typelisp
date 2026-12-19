@@ -145175,7 +145175,7 @@
 ;; context (stdlib-roots + cfgs) -- there is no deferred
 ;; fallback pass and no follow-up worklist.
 (define (macro-expand-decls
-  [load-state : cload.CompilerLoadSessionState]
+  [load-state : (&mut load-state cload.CompilerLoadSessionState)]
   [ctx : TcContext]
   [top-env : TcTypeEnv]
   [decls : ast.AstDeclList]
@@ -146360,7 +146360,7 @@
                                       (sym_i64_env.sym-i64-empty)
                                       cbi.compiler-builtin-id-fix-empty)]
                                   (macro-expand-decls
-                                    load-state
+                                    (&mut load-state)
                                     ctx
                                     top-env
                                     active-decls
@@ -146382,7 +146382,7 @@
                                   prefix-paths-rev
                                   count)
                                 (macro-expand-decls
-                                  load-state
+                                  (&mut load-state)
                                   ctx
                                   top-env
                                   (tc-decl-list-drop active-decls count)
@@ -146542,7 +146542,7 @@
 ;; module already has its identity, so filesystem prefix probing must not
 ;; reinterpret a dotted module name as a selected item from another module.
 (define (macro-resolve-generated-import
-  [load-state : (& cload.CompilerLoadSessionState)]
+  [load-state : (&mut cload.CompilerLoadSessionState)]
   [decl-path : (& str)]
   [import-root : (& str)]
   [kind : ast.AstImportKind]
@@ -146581,7 +146581,7 @@
       stdlib-roots)))
 
 (define (macro-materialize-generated-import-with-provenance
-  [load-state : (& cload.CompilerLoadSessionState)]
+  [load-state : (&mut cload.CompilerLoadSessionState)]
   [decl : ast.AstDecl]
   [decl-path : String]
   [decl-owner-id : i64]

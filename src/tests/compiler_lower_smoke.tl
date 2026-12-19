@@ -315,7 +315,7 @@
       (driver.compiler-driver-package-runtime-scope-new home)]
     [ok : bool
       (match (driver.compiler-driver-load-and-lower-escaping-with-state-and-retirement
-        (& scope.state)
+        (&mut scope.state)
         "stdlib/args.tl"
         (Linux)
         roots
@@ -372,7 +372,7 @@
         (driver.compiler-driver-package-runtime-scope-new home)]
       [ok : bool
         (match (driver.compiler-driver-load-and-lower-escaping-with-state-and-retirement
-          (& scope.state)
+          (&mut scope.state)
           entry
           (Linux)
           roots
@@ -498,7 +498,7 @@
     (let
       [ok : bool
         (match (driver.compiler-driver-state-emit-file-buffer-with-target-roots-level-mode-and-cfg
-          (& state)
+          (&mut state)
           path
           (Linux)
           true

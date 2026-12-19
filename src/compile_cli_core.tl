@@ -695,7 +695,7 @@
     [(EnvNoString) false]))
 
 (define (compile-cli-run-compile-file
-  [state : (& compiler_driver_core.CompilerDriverState)]
+  [state : (&mut compiler_driver_core.CompilerDriverState)]
   [input-path : (& str)]
   [output-path : String]
   [emit-ir : bool]
@@ -804,48 +804,57 @@
                     (compiler_driver_core.compiler-driver-profile-total
                       (compiler_driver_core.compiler-driver-state-profile state)
                       (if emit-ir
-                        (compile-cli-write-result-with-ir-verification
-                          state
-                          (compiler_driver_core.compiler-driver-state-emit-ir-file-with-target-roots-level-mode-and-cfg
-                            state
-                            input-path
-                            target
-                            stdlib-roots
-                            opt-level
-                            backend-mode
-                            emit-cfgs
-                            request.dump-ir
-                            (& request.dump-ir-pass))
-                          output-path
-                          target)
-                        (if pic
-                          (compile-cli-write-pic-result-with-ir-verification
-                            state
-                            (compiler_driver_core.compiler-driver-state-emit-file-pic-with-target-roots-level-mode-and-cfg
+                        (let
+                          [result : compiler_driver_core.ResultCompilerDriver
+                            (compiler_driver_core.compiler-driver-state-emit-ir-file-with-target-roots-level-mode-and-cfg
                               state
                               input-path
                               target
-                              true
-                              stdlib-roots
-                              opt-level
-                              backend-mode
-                              emit-cfgs)
-                            output-path
-                            target)
-                          (compile-cli-write-buffer-result-with-ir-verification
-                            state
-                            (compiler_driver_core.compiler-driver-state-emit-file-buffer-with-target-roots-level-mode-and-cfg
-                              state
-                              input-path
-                              target
-                              true
                               stdlib-roots
                               opt-level
                               backend-mode
                               emit-cfgs
-                              (not request.no-entry))
+                              request.dump-ir
+                              (& request.dump-ir-pass))]
+                          (compile-cli-write-result-with-ir-verification
+                            state
+                            result
                             output-path
-                            target)))))]
+                            target))
+                        (if pic
+                          (let
+                            [result : compiler_driver_core.ResultCompilerDriverPic
+                              (compiler_driver_core.compiler-driver-state-emit-file-pic-with-target-roots-level-mode-and-cfg
+                                state
+                                input-path
+                                target
+                                true
+                                stdlib-roots
+                                opt-level
+                                backend-mode
+                                emit-cfgs)]
+                            (compile-cli-write-pic-result-with-ir-verification
+                              state
+                              result
+                              output-path
+                              target))
+                          (let
+                            [result : compiler_driver_core.ResultCompilerDriverBuffer
+                              (compiler_driver_core.compiler-driver-state-emit-file-buffer-with-target-roots-level-mode-and-cfg
+                                state
+                                input-path
+                                target
+                                true
+                                stdlib-roots
+                                opt-level
+                                backend-mode
+                                emit-cfgs
+                                (not request.no-entry))]
+                            (compile-cli-write-buffer-result-with-ir-verification
+                              state
+                              result
+                              output-path
+                              target))))))]
                 (opt.compiler-opt-debug-leave! previous-debug)
                 (compiler_driver_core.compiler-driver-state-capture-session-floors!
                   state)
@@ -970,7 +979,7 @@
         (Err 1)])))
 
 (define (compile-cli-run-windows-batch-file
-  [state : (& compiler_driver_core.CompilerDriverState)]
+  [state : (&mut compiler_driver_core.CompilerDriverState)]
   [input-path : String]
   [object-path : String]
   [assembly-path : String]
@@ -1046,19 +1055,22 @@
                   unit)
                 (compiler_driver_core.compiler-driver-profile-total
                   (compiler_driver_core.compiler-driver-state-profile state)
-                  (compile-cli-write-windows-batch-artifact
-                    state
-                    (compiler_windows_coff_core.compiler-windows-batch-state-emit-file
+                  (let
+                    [result : compiler_windows_coff_core.ResultCompilerWindowsBatchArtifact
+                      (compiler_windows_coff_core.compiler-windows-batch-state-emit-file
+                        state
+                        input-path
+                        stdlib-roots
+                        opt-level
+                        backend-mode
+                        emit-cfgs
+                        (not request.no-entry)
+                        force-assembly)]
+                    (compile-cli-write-windows-batch-artifact
                       state
-                      input-path
-                      stdlib-roots
-                      opt-level
-                      backend-mode
-                      emit-cfgs
-                      (not request.no-entry)
-                      force-assembly)
-                    object-path
-                    assembly-path)))]
+                      result
+                      object-path
+                      assembly-path))))]
             (opt.compiler-opt-debug-leave! previous-debug)
             (compiler_driver_core.compiler-driver-state-capture-session-floors!
               state)
@@ -1584,7 +1596,7 @@
       1]))
 
 (define (compile-cli-run-batch-entries-from
-  [state : (& compiler_driver_core.CompilerDriverState)]
+  [state : (&mut compiler_driver_core.CompilerDriverState)]
   [entries : (& entries cli_svec.Vec)]
   [index : i64]
   [emit-ir : bool]
@@ -1808,7 +1820,7 @@
         unit))))
 
 (define (compile-cli-run-batch-entries
-  [state : (& compiler_driver_core.CompilerDriverState)]
+  [state : (&mut compiler_driver_core.CompilerDriverState)]
   [entries : cli_svec.Vec]
   [emit-ir : bool]
   [has-target : bool]
@@ -1859,7 +1871,7 @@
     status))
 
 (define (compile-cli-run-windows-batch-entries-from
-  [state : (& compiler_driver_core.CompilerDriverState)]
+  [state : (&mut compiler_driver_core.CompilerDriverState)]
   [entries : (& entries cli_svec.Vec)]
   [index : i64]
   [stdlib-roots : cli_svec.Vec]
@@ -2065,7 +2077,7 @@
         1])))
 
 (define (compile-cli-run-windows-batch-entries
-  [state : (& compiler_driver_core.CompilerDriverState)]
+  [state : (&mut compiler_driver_core.CompilerDriverState)]
   [entries : cli_svec.Vec]
   [result-plan-path : String]
   [stdlib-roots : cli_svec.Vec]
@@ -2117,7 +2129,7 @@
       status)))
 
 (define (compile-cli-run-batch-from
-  [state : (& compiler_driver_core.CompilerDriverState)]
+  [state : (&mut compiler_driver_core.CompilerDriverState)]
   [text : String]
   [manifest : (& str)]
   [start : i64]
@@ -2179,7 +2191,7 @@
     [(Err status) status]))
 
 (define (compile-cli-run-windows-batch-from
-  [state : (& compiler_driver_core.CompilerDriverState)]
+  [state : (&mut compiler_driver_core.CompilerDriverState)]
   [text : String]
   [start : i64]
   [line : i64]
@@ -2294,7 +2306,7 @@
                     [(OkIoBytes contents)
                       (if has-windows-coff-plan
                         (compile-cli-run-windows-batch-from
-                          (& state)
+                          (&mut state)
                           (byte_buf.to-string contents)
                           0
                           1
@@ -2306,7 +2318,7 @@
                           opt-level
                           request)
                         (compile-cli-run-batch-from
-                          (& state)
+                          (&mut state)
                           (byte_buf.to-string contents)
                           (& batch-path)
                           0
@@ -2692,7 +2704,7 @@
                   unit)]
               [status : i64
                 (compile-cli-run-compile-file
-                  (& state)
+                  (&mut state)
                   input-path
                   output-path
                   emit-ir

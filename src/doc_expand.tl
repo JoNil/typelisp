@@ -1194,7 +1194,7 @@
     (text_buf.render out)))
 
 (define (doc-expanded-generated-modules-from-source-docs-with-state-and-pools
-  [load-state : (& compiler_load.CompilerLoadSessionState)]
+  [load-state : (&mut compiler_load.CompilerLoadSessionState)]
   [job-state : tc.TcJobState]
   [source-path : String]
   [docs : doc_extract.DocExtraction]

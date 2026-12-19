@@ -546,9 +546,7 @@
         cfgs)]
     [home-restored? : bool (= (arena.tl_arena_current) home-handle)]
     (arena.destroy-safe! caller)
-    (match (driver.compiler-driver-runtime-prelude-cache-lookup-with-state
-      (& (compiler_load.compiler-load-active-session-state-shared-view))
-      key)
+    (match (compiler_load.compiler-load-runtime-prelude-cache-lookup key)
       [(CompilerLoadPreludeCacheHit _ paths _ _)
         (and
           scoped-ok?
@@ -647,7 +645,7 @@
       (driver.compiler-driver-package-runtime-scope-new home)]
     [ok : bool
       (match (driver.compiler-driver-state-emit-file-buffer-with-target-roots-level-mode-and-cfg
-        (& scope.state)
+        (&mut scope.state)
         (compiler-driver-smoke-write-module-macro-diagnostic-fixture)
         (Linux)
         true
@@ -1257,7 +1255,7 @@
         (let
           [lowered-a : driver.ResultCompilerDriverLowered
             (driver.compiler-driver-load-and-lower-pic-image-with-state-and-retirement
-              (& state-a)
+              (&mut state-a)
               (& source)
               target
               roots-a
@@ -1332,7 +1330,7 @@
 (cfg
   test
   (define (compiler-driver-reachability-cfgs
-    [state : (& driver.CompilerDriverState)]) : sym_i64_env.SymI64Env
+    [state : (&mut driver.CompilerDriverState)]) : sym_i64_env.SymI64Env
     (compiler-driver-reader-context-smoke-prepare-state! state)
     (let
       [cells (driver.compiler-driver-state-intern-cells state)]
@@ -1349,7 +1347,7 @@
 (cfg
   test
   (define (compiler-driver-reachability-ir
-    [state : (& driver.CompilerDriverState)]
+    [state : (&mut driver.CompilerDriverState)]
     [summary? : bool]) : String
     (let
       [cfgs (compiler-driver-reachability-cfgs state)]
@@ -1378,12 +1376,13 @@
     (cbi.compiler-builtin-reset!)
     (cbi.compiler-builtin-initialize-for-parse!)
     (let
-      [state (driver.compiler-driver-state-new-for-compile)]
-      [text (compiler-driver-reachability-ir (& state) false)]
-      [summary (compiler-driver-reachability-ir (& state) true)]
-      [cfgs (compiler-driver-reachability-cfgs (& state))]
+      [state : driver.CompilerDriverState
+        (driver.compiler-driver-state-new-for-compile)]
+      [text (compiler-driver-reachability-ir (&mut state) false)]
+      [summary (compiler-driver-reachability-ir (&mut state) true)]
+      [cfgs (compiler-driver-reachability-cfgs (&mut state))]
       (match (driver.compiler-driver-state-emit-file-buffer-with-target-roots-level-mode-and-cfg
-        (& state)
+        (&mut state)
         "tests/integration/closed_reachability.tl"
         Windows
         true
@@ -1408,12 +1407,12 @@
       (test.assert-true
         (string.eq
           (& text)
-          (& (compiler-driver-reachability-ir (& state) false)))
+          (& (compiler-driver-reachability-ir (&mut state) false)))
         "IR text survives a closed entry")
       (test.assert-true
         (string.eq
           (& summary)
-          (& (compiler-driver-reachability-ir (& state) true)))
+          (& (compiler-driver-reachability-ir (&mut state) true)))
         "IR summary survives a closed entry"))))
 
 ;; Reuse two real compile states with different target/custom cfg sets. Main's
@@ -1422,7 +1421,7 @@
 ;; Emit PATH on STATE at opt0 in scalar mode; the custom cfg flag is on when
 ;; ENABLED. Returns the assembly, or "" after reporting the diagnostic.
 (define (compiler-driver-state-job-asm
-  [state : (& state driver.CompilerDriverState)]
+  [state : (&mut state driver.CompilerDriverState)]
   [path : String]
   [target : be_state.CompilerBackendTarget]
   [enabled : bool]) : String
@@ -1441,7 +1440,7 @@
             (&mut (array-ref intern-cells 0)))
           (compiler_cfg_core.compiler-cfg-empty))]
       (match (driver.compiler-driver-state-emit-file-buffer-with-target-roots-level-mode-and-cfg
-        state
+        (&mut state)
         path
         target
         true
@@ -1457,7 +1456,7 @@
           ""]))))
 
 (define (compiler-driver-generated-cfg-job-ok?
-  [state : (& state driver.CompilerDriverState)]
+  [state : (&mut state driver.CompilerDriverState)]
   [target : be_state.CompilerBackendTarget]
   [enabled : bool]
   [debug? : bool]) : bool
@@ -1496,7 +1495,7 @@
     [state-b : driver.CompilerDriverState
       (driver.compiler-driver-state-new-for-compile)]
     [a-enabled : bool
-      (compiler-driver-generated-cfg-job-ok? state-a Linux true true)]
+      (compiler-driver-generated-cfg-job-ok? (&mut state-a) Linux true true)]
     [a-intern : ci.InternCompatState
       (driver.compiler-driver-state-owned-interns state-a)]
     [a-table : i64 (ci.intern-compat-state-table-id a-intern)]
@@ -1506,7 +1505,7 @@
     [a-exprs : i64 (ast.ast-node-pool-context-expr-len a-pools)]
     [a-types : i64 (ast.ast-node-pool-context-type-len a-pools)]
     [b-disabled : bool
-      (compiler-driver-generated-cfg-job-ok? state-b Windows false false)]
+      (compiler-driver-generated-cfg-job-ok? (&mut state-b) Windows false false)]
     [a-unchanged : bool
       (let
         [intern : ci.InternCompatState
@@ -1519,11 +1518,11 @@
           (= (ast.ast-node-pool-context-expr-len pools) a-exprs)
           (= (ast.ast-node-pool-context-type-len pools) a-types)))]
     [a-reused : bool
-      (compiler-driver-generated-cfg-job-ok? state-a Linux true true)]
+      (compiler-driver-generated-cfg-job-ok? (&mut state-a) Linux true true)]
     [a-disabled : bool
-      (compiler-driver-generated-cfg-job-ok? state-a Windows false true)]
+      (compiler-driver-generated-cfg-job-ok? (&mut state-a) Windows false true)]
     [b-enabled : bool
-      (compiler-driver-generated-cfg-job-ok? state-b Linux true false)]
+      (compiler-driver-generated-cfg-job-ok? (&mut state-b) Linux true false)]
     (and a-enabled b-disabled a-unchanged a-reused a-disabled b-enabled)))
 
 (define (compiler-driver-reader-context-smoke-main [level : i64]) : i64
@@ -1564,19 +1563,19 @@
       (driver.compiler-driver-state-new-for-compile)]
     [first : String
       (compiler-driver-state-job-asm
-        state-a
+        (&mut state-a)
         "tests/fixtures/dwarf-parameters/structs.tl"
         Linux
         false)]
     [other : String
       (compiler-driver-state-job-asm
-        state-b
+        (&mut state-b)
         "tests/fixtures/dwarf-parameters/structs.tl"
         Windows
         false)]
     [again : String
       (compiler-driver-state-job-asm
-        state-a
+        (&mut state-a)
         "tests/fixtures/dwarf-parameters/structs.tl"
         Linux
         false)]
@@ -1626,7 +1625,7 @@
         fallback-path))))
 
 (define (compiler-driver-caller-arena-job-ok?
-  [state : (& state driver.CompilerDriverState)]
+  [state : (&mut state driver.CompilerDriverState)]
   [caller : i64]
   [input : (& str)]
   [level : i64]
@@ -1700,56 +1699,56 @@
     [jobs-ok? : bool
       (and
         (compiler-driver-caller-arena-job-ok?
-          (& state)
+          (&mut state)
           caller
           (& source)
           0
           true
           "opt0 #1")
         (compiler-driver-caller-arena-job-ok?
-          (& state)
+          (&mut state)
           caller
           (& source)
           0
           true
           "opt0 #2")
         (compiler-driver-caller-arena-job-ok?
-          (& state)
+          (&mut state)
           caller
           (& macros)
           0
           true
           "opt0 generated cfg")
         (compiler-driver-caller-arena-job-ok?
-          (& state)
+          (&mut state)
           caller
           (& bad)
           0
           false
           "opt0 error")
         (compiler-driver-caller-arena-job-ok?
-          (& state)
+          (&mut state)
           caller
           (& source)
           1
           true
           "opt1")
         (compiler-driver-caller-arena-job-ok?
-          (& state)
+          (&mut state)
           caller
           (& bad)
           1
           false
           "opt1 error")
         (compiler-driver-caller-arena-job-ok?
-          (& state)
+          (&mut state)
           caller
           (& source)
           2
           true
           "opt2")
         (compiler-driver-caller-arena-job-ok?
-          (& state)
+          (&mut state)
           caller
           (& source)
           0
@@ -1771,7 +1770,7 @@
       (and
         jobs-ok?
         (compiler-driver-caller-arena-job-ok?
-          (& state)
+          (&mut state)
           next
           (& source)
           0

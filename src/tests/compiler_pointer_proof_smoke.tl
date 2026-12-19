@@ -601,7 +601,7 @@
       (driver.compiler-driver-state-owned-lower-state state)
       (& request))
     (match (driver.compiler-driver-load-and-lower-escaping-with-state-and-retirement
-      (& state)
+      (&mut state)
       (& path)
       target
       roots

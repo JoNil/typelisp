@@ -21096,7 +21096,7 @@
           [(Ok _) unit]
           [(Err m) (io.panic m)])))
     (match (load.compiler-load-source-with-paths-and-roots-expect-cfg-with-pools
-      (& (load.compiler-load-serial-test-session-state))
+      (&mut (load.compiler-load-serial-test-session-state))
       "<hydrated-test>"
       src
       (sym_i64_env.sym-i64-empty)
@@ -24109,7 +24109,7 @@
       [(Ok _) unit]
       [(Err m) (io.panic m)])
     (match (load.compiler-load-source-with-paths-and-roots-expect-cfg-with-pools
-      (& (load.compiler-load-serial-test-session-state))
+      (&mut (load.compiler-load-serial-test-session-state))
       "<hydrated-ownership-test>"
       src
       (sym_i64_env.sym-i64-empty)
@@ -24316,7 +24316,7 @@
       [(Ok _) unit]
       [(Err m) (io.panic m)])
     (match (load.compiler-load-source-with-paths-and-roots-expect-cfg-with-pools
-      (& (load.compiler-load-serial-test-session-state))
+      (&mut (load.compiler-load-serial-test-session-state))
       "<hydrated-eager-pkg-vs-deferred-stdlib-test>"
       "(import hyd_own_a)
 (import hyd_pkg_b)

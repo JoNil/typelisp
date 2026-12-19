@@ -757,7 +757,7 @@
     (unless
       overlay-active
       (compiler_dependency_tlci.compiler-dependency-tlci-prepare-deps!
-        (& load-state)
+        (&mut load-state)
         (string.copy manifest-dir)
         (compiler_load.clone-compiler-pkg-deps deps)))
     (match (tli_cli.tli-open-catalog-for-session!
@@ -815,7 +815,7 @@
       (& load-state))
     (compiler_load.compiler-load-tli-release!)
     (match (compiler_load.compiler-load-session-state-dependency-catalog-release!
-      load-state)
+      (&mut load-state))
       [(Ok) unit]
       [(Err _) unit])))
 

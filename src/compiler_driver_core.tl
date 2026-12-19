@@ -1348,14 +1348,14 @@
       lower-state)))
 
 (define (compiler-driver-runtime-prelude-cache-lookup-with-state
-  [load-state : (& compiler_load.CompilerLoadSessionState)]
+  [load-state : (&mut compiler_load.CompilerLoadSessionState)]
   [key : (& key compiler_load.CompilerLoadPreludeCacheKey)]) : compiler_load.CompilerLoadPreludeCacheLookup
   (compiler_load.compiler-load-session-state-runtime-prelude-cache-lookup
     load-state
     key))
 
 (define (compiler-driver-runtime-prelude-cache-store-with-state
-  [load-state : (& compiler_load.CompilerLoadSessionState)]
+  [load-state : (&mut compiler_load.CompilerLoadSessionState)]
   [key : compiler_load.CompilerLoadPreludeCacheKey]
   [decls : (& compiler_ast_types.AstDeclList)]
   [paths : (& compiler_ast_types.AstDeclPathList)]
@@ -1370,7 +1370,7 @@
     seen))
 
 (define (compiler-driver-runtime-prelude-cache-store-with-state-and-pools
-  [load-state : (& compiler_load.CompilerLoadSessionState)]
+  [load-state : (&mut compiler_load.CompilerLoadSessionState)]
   [key : compiler_load.CompilerLoadPreludeCacheKey]
   [decls : (& compiler_ast_types.AstDeclList)]
   [paths : (& compiler_ast_types.AstDeclPathList)]
@@ -3944,8 +3944,7 @@
           profile-state)]
       (match (& cold)
         [(Ok decls paths modules seen)
-          (compiler-driver-runtime-prelude-cache-store-with-state
-            (& compiler_load.compiler-load-active-session-state)
+          (compiler_load.compiler-load-runtime-prelude-cache-store
             persistent-key
             decls
             paths
@@ -3966,9 +3965,7 @@
         (compiler_load.compiler-load-runtime-prelude-cache-key
           stdlib-roots
           cfgs)]
-      (match (compiler-driver-runtime-prelude-cache-lookup-with-state
-        (& compiler_load.compiler-load-active-session-state)
-        key)
+      (match (compiler_load.compiler-load-runtime-prelude-cache-lookup key)
         [(CompilerLoadPreludeCacheHit decls paths modules seen)
           (Ok decls paths modules seen)]
         [(CompilerLoadPreludeCacheMiss)
@@ -4062,7 +4059,7 @@
         diag)]))
 
 (define (compiler-driver-load-runtime-prelude-cold-with-pools
-  [load-state : (& compiler_load.CompilerLoadSessionState)]
+  [load-state : (&mut compiler_load.CompilerLoadSessionState)]
   [stdlib-roots : (& svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]
   [pools : compiler_ast_types.AstNodePoolContext]
@@ -4075,7 +4072,7 @@
     pools))
 
 (define (compiler-driver-load-runtime-prelude-cache-miss-with-state-and-pools
-  [load-state : (& compiler_load.CompilerLoadSessionState)]
+  [load-state : (&mut compiler_load.CompilerLoadSessionState)]
   [key : compiler_load.CompilerLoadPreludeCacheKey]
   [stdlib-roots : (& svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]
@@ -4109,7 +4106,7 @@
       cold)))
 
 (define (compiler-driver-load-runtime-prelude-ordinary-with-state-and-pools
-  [load-state : (& compiler_load.CompilerLoadSessionState)]
+  [load-state : (&mut compiler_load.CompilerLoadSessionState)]
   [stdlib-roots : (& svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]
   [pools : compiler_ast_types.AstNodePoolContext]
@@ -4142,7 +4139,7 @@
       profile-state)))
 
 (define (compiler-driver-load-runtime-prelude-with-state-pools-and-surface
-  [load-state : (& compiler_load.CompilerLoadSessionState)]
+  [load-state : (&mut compiler_load.CompilerLoadSessionState)]
   [stdlib-roots : (& svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]
   [pools : compiler_ast_types.AstNodePoolContext]
@@ -4220,7 +4217,7 @@
         profile-state))))
 
 (define (compiler-driver-load-file-with-runtime-with-state-pools-and-surface
-  [load-state : (& compiler_load.CompilerLoadSessionState)]
+  [load-state : (&mut compiler_load.CompilerLoadSessionState)]
   [input-path : (& input-path str)]
   [stdlib-roots : (& svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]
@@ -4287,7 +4284,7 @@
           diag)])))
 
 (define (compiler-driver-load-source-with-runtime-with-state-and-pools
-  [load-state : (& compiler_load.CompilerLoadSessionState)]
+  [load-state : (&mut compiler_load.CompilerLoadSessionState)]
   [input-path : (& str)]
   [source : (& str)]
   [stdlib-roots : (& svec.Vec)]
@@ -4343,7 +4340,7 @@
   [cfgs : sym_i64_env.SymI64Env]
   [pools : compiler_ast_types.AstNodePoolContext]) : compiler_load.ResultCompilerLoadWithPaths
   (compiler-driver-load-source-with-runtime-with-state-and-pools
-    (& (compiler_load.compiler-load-active-session-state-shared-view))
+    (&mut (compiler_load.compiler-load-active-session-state-shared-view))
     input-path
     source
     stdlib-roots
@@ -4352,7 +4349,7 @@
     (profile_state.compiler-profile-state-new)))
 
 (define (compiler-driver-load-file-for-pic-image-with-pools
-  [load-state : (& compiler_load.CompilerLoadSessionState)]
+  [load-state : (&mut compiler_load.CompilerLoadSessionState)]
   [input-path : (& input-path str)]
   [stdlib-roots : (& svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]
@@ -4708,7 +4705,7 @@
       source-names)))
 
 (define (compiler-driver-load-and-lower-escaping-with-state-and-retirement
-  [state : (& CompilerDriverState)]
+  [state : (&mut CompilerDriverState)]
   [input-path : (& str)]
   [target : be_state.CompilerBackendTarget]
   [stdlib-roots : svec.Vec]
@@ -4803,7 +4800,7 @@
         (match (let
           [loaded : compiler_load.ResultCompilerLoadWithPaths
             (compiler-driver-load-file-with-runtime-with-state-pools-and-surface
-              (& state.load-session)
+              (&mut state.load-session)
               input-path
               (& stdlib-roots)
               parse-cfgs
@@ -5069,7 +5066,7 @@
               (Err diag (compiler-driver-state-advisories state)))])])))
 
 (define (compiler-driver-load-and-lower-pic-image-with-state-and-retirement
-  [state : (& CompilerDriverState)]
+  [state : (&mut CompilerDriverState)]
   [input-path : (& str)]
   [target : be_state.CompilerBackendTarget]
   [stdlib-roots : svec.Vec]
@@ -5103,7 +5100,7 @@
       "load"
       input-path
       (compiler-driver-load-file-for-pic-image-with-pools
-        (& state.load-session)
+        (&mut state.load-session)
         input-path
         (& stdlib-roots)
         parse-cfgs
@@ -5280,7 +5277,7 @@
     (cfg_core.compiler-cfg-enabled? cfgs (ci.intern "closed-executable-image"))))
 
 (define (compiler-driver-state-emit-file-buffer-with-target-roots-level-mode-and-cfg
-  [state : (& CompilerDriverState)]
+  [state : (&mut CompilerDriverState)]
   [input-path : (& str)]
   [target : be_state.CompilerBackendTarget]
   [has-target : bool]
@@ -5320,7 +5317,7 @@
         emit-entry))))
 
 (define (compiler-driver-state-emit-file-pic-with-target-roots-level-mode-and-cfg
-  [state : (& CompilerDriverState)]
+  [state : (&mut CompilerDriverState)]
   [input-path : (& str)]
   [target : be_state.CompilerBackendTarget]
   [has-target : bool]
@@ -6204,7 +6201,7 @@
       (Err diag advisories)]))
 
 (define (compiler-driver-state-emit-ir-file-with-target-roots-level-mode-and-cfg
-  [state : (& CompilerDriverState)]
+  [state : (&mut CompilerDriverState)]
   [input-path : (& str)]
   [target : be_state.CompilerBackendTarget]
   [stdlib-roots : svec.Vec]

@@ -14276,7 +14276,7 @@
 ;; Compatibility entry point for focused callers that construct generated
 ;; declarations without a distinct physical provenance lane.
 (define (macro-materialize-generated-import
-  [load-state : (& load-state cload.CompilerLoadSessionState)]
+  [load-state : (&mut load-state cload.CompilerLoadSessionState)]
   [decl : (& ast.AstDecl)]
   [decl-path : (& str)]
   [decl-owner-id : i64]
