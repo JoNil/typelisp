@@ -4596,7 +4596,8 @@
 
 ;; Leave repeated constants in scratch for `compact-block!` to reuse.
 ;; Stop at the next wide arithmetic RHS in each direction so the scans
-;; between consecutive sites take linear time over the block.
+;; between consecutive sites take linear time over the block. Duplicated
+;; edge code must not rescan the target's leading phis on every edge.
 (define (shared-wide-imm?
   [ctx : (& c LeafCtx)]
   [instrs : (& c ir.CompilerIrInstrSeq)]
@@ -4607,6 +4608,7 @@
       [j : i64 (+ ii step)]
       (while (and (>= j 0) (< j instrs.len))
         (match (& (array-ref instrs.slots j))
+          [(Phi _ _ _) (break)]
           [(BinOp d op _ r _)
             (when
               (and (= (var-w ctx d) 8) (>= (alu-kind op) 0))

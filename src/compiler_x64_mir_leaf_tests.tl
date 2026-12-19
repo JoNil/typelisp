@@ -12298,6 +12298,8 @@ entry:
   %2 = bit_and %0, 4294967295 : i64
   %1 = bit_xor %1, 8589934599 : i64
   %3 = add %1, %2 : i64
+  %2 = shr %3, 32 : i64
+  %3 = bit_xor %3, %2 : i64
   return %3
 }"]
     [body
@@ -12321,7 +12323,7 @@ entry:
     (when
       (cfg linux true false)
       (test.assert-true
-        (string.eq (& (ir-build-run (& text) (& body) true)) "60|")
+        (string.eq (& (ir-build-run (& text) (& body) true)) "203|")
         "wide arithmetic, including tied and noncommutative operands"))))
 
 ;; `%3 = mul x, 2` is reassigned by the first sum, which the second reads, so
