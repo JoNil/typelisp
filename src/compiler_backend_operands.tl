@@ -1556,9 +1556,6 @@
       (return (!= (bit-and mask bit) 0))))
   (or
     (compiler-backend-plan-uses-reg? backend-state assignments reg)
-    (compiler-backend-const-hoist-uses-reg?
-      (be_state.compiler-backend-state-function-state backend-state)
-      reg)
     (compiler-backend-win64-simd-scratch-reg?
       (be_state.compiler-backend-state-function-state backend-state)
       reg)
@@ -3651,73 +3648,14 @@
         "\n")
       (str_cat.str-cat (str_cat.str-cat "    cmp" suffix " " rhs ", ") lhs "\n"))))
 
-(define (compiler-backend-const-hoist-uses-reg-id-from?
-  [function-state : be_state.CompilerBackendFunctionState]
-  [reg : i64]
-  [i : i64]) : bool
-  (if (>=
-    i
-    (be_state.compiler-backend-function-scratch-i64
-      function-state
-      be_state.compiler-backend-scratch-i64-const-hoist-site-count))
-    false
-    (or
-      (=
-        (array-ref
-          (be_state.compiler-backend-function-scratch-i64-array
-            function-state
-            be_state.compiler-backend-scratch-i64-array-const-hoist-site-regs)
-          i)
-        reg)
-      (compiler-backend-const-hoist-uses-reg-id-from?
-        function-state
-        reg
-        (+ i 1)))))
-
-(define (compiler-backend-const-hoist-uses-reg?
-  [function-state : be_state.CompilerBackendFunctionState]
-  [reg : i64]) : bool
-  (or
-    (compiler-backend-const-hoist-uses-reg-id-from? function-state reg 0)
-    (and
-      (be_state.compiler-backend-function-scratch-bool?
-        function-state
-        be_state.compiler-backend-scratch-bool-const-hoist-frame-rbx)
-      (= reg compiler_abi.compiler-reg-id-rbx))))
-
 ;; The callee-saved registers the installed plan reserves only as early divmod
 ;; scratch (regalloc strips the model's synthetic homes) and the frame therefore
-;; saves, so the scavenger may hand them to the expansion. A frame-home magic
-;; hoist leaves %rbx saved and free at every site after its one store; when no
-;; home or hoisted constant owns %rbx, it is the expansion's sole dividend copy
-;; and the modeled scratch needs no save.
+;; saves, so the scavenger may hand them to the expansion.
 (define (compiler-backend-scratch-csr-save-mask
   [function-state : be_state.CompilerBackendFunctionState]) : i64
-  (let
-    [scratch : i64
-      (be_state.compiler-backend-function-state-i64
-        function-state
-        be_state.compiler-backend-function-i64-emit-scratch-csr-mask)]
-    [rbx-bit : i64 (shl 1 compiler_abi.compiler-reg-id-rbx)]
-    (if (and
-      (!= scratch 0)
-      (be_state.compiler-backend-function-scratch-bool?
-        function-state
-        be_state.compiler-backend-scratch-bool-const-hoist-frame-rbx)
-      (=
-        (bit-and
-          (be_state.compiler-backend-function-state-i64
-            function-state
-            be_state.compiler-backend-function-i64-emit-plan-reg-mask)
-          rbx-bit)
-        0)
-      (not
-        (compiler-backend-const-hoist-uses-reg-id-from?
-          function-state
-          compiler_abi.compiler-reg-id-rbx
-          0)))
-      0
-      scratch)))
+  (be_state.compiler-backend-function-state-i64
+    function-state
+    be_state.compiler-backend-function-i64-emit-scratch-csr-mask))
 
 ;; The scalar register home of a value if it is a var the
 ;; allocator placed in a single GP register, else "". Used by the direct binop
@@ -4679,15 +4617,7 @@
         0)
       (or
         (not (compiler-backend-callee-saved-reg? reg))
-        (not (= (bit-and plan-mask bit) 0))
-        ;; A frame-home divmod hoist makes %rbx part of the same immutable
-        ;; function plan: the prologue saves it, but no synthetic interval owns
-        ;; it after the preheader store, so sites may use it as their one copy.
-        (and
-          (be_state.compiler-backend-function-scratch-bool?
-            function-state
-            be_state.compiler-backend-scratch-bool-const-hoist-frame-rbx)
-          (= reg compiler_abi.compiler-reg-id-rbx)))
+        (not (= (bit-and plan-mask bit) 0)))
       (= (bit-and occupied-mask bit) 0))))
 
 ;; Emergency scratch register when no candidate is free. Soundness rule: the

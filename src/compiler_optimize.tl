@@ -18427,14 +18427,11 @@
 ;; lowering handles by placing a non-register-homed mask
 ;; (compiler-backend-bit-test-load-mask).
 ;;
-;; Scope: the LEFT operand of a BinOp only. The backend's own wide-constant
-;; relief reads the RIGHT operand exclusively
-;; (compiler-backend-const-hoist-instr-wide?, which hoists a wide RHS out of a
-;; loop region), and several lowerings need the right operand to still BE a
-;; literal to fire at all -- the div/mod magic-multiply expansion, shift by a
-;; constant count, `imul $imm, r, r`. A LEFT literal unlocks no lowering in any
-;; of them; it is materialized unconditionally, so suppressing it can only
-;; remove work. This is why the rule is stated by operand position rather than
+;; Scope: the LEFT operand of a BinOp only. Several lowerings need the right
+;; operand to still BE a literal to fire at all -- the div/mod magic-multiply
+;; expansion, shift by a constant count, `imul $imm, r, r`. A LEFT literal
+;; unlocks no lowering in any of them; it is materialized unconditionally, so
+;; suppressing it can only remove work. This is why the rule is stated by operand position rather than
 ;; by loop position: a wide left literal is never encodable, whatever block it
 ;; lands in, and the position test needs no loop analysis at this point in the
 ;; pipeline.
