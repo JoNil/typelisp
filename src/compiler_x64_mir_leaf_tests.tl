@@ -5184,23 +5184,48 @@
   (match (ir.compiler-ir-function-seq-ref fns 0)
     [(Function _ _ _ _ (Array blocks) _ _)
       (for [b (iterator.range 0 blocks.len)]
-        (match (ir.compiler-ir-block-seq-ref (& blocks) b)
-          [(Block _ instrs)
+        (match (ir.compiler-ir-block-seq-take! (&mut blocks) b)
+          [(Block label instrs)
             (for [i (iterator.range 0 instrs.len)]
-              (match (ir.compiler-ir-instr-seq-ref (& instrs) i)
-                [(Call dst name args ty)
-                  (when
-                    (string.eq (ir.compiler-ir-symbol-text name) "guard")
-                    (set!
-                      (array-ref instrs.slots i)
-                      (Call dst cbi.compiler-builtin-id-tl-oob-abort args ty)))]
-                [(TailCall name args ty)
-                  (when
-                    (string.eq (ir.compiler-ir-symbol-text name) "guard")
-                    (set!
-                      (array-ref instrs.slots i)
-                      (TailCall cbi.compiler-builtin-id-tl-oob-abort args ty)))]
-                [_ unit]))]))]))
+              (let
+                [instr (ir.compiler-ir-instr-seq-take! (&mut instrs) i)]
+                [mode : i64
+                  (match (& instr)
+                    [(Call _ name _ _)
+                      (if (string.eq (ir.compiler-ir-symbol-text name) "guard")
+                        1
+                        0)]
+                    [(TailCall name _ _)
+                      (if (string.eq (ir.compiler-ir-symbol-text name) "guard")
+                        2
+                        0)]
+                    [_ 0])]
+                (cond
+                  [(= mode 1)
+                    (match instr
+                      [(Call dst _ args ty)
+                        (set!
+                          (array-ref instrs.slots i)
+                          (Call
+                            dst
+                            cbi.compiler-builtin-id-tl-oob-abort
+                            args
+                            ty))]
+                      [_ unit])]
+                  [(= mode 2)
+                    (match instr
+                      [(TailCall _ args ty)
+                        (set!
+                          (array-ref instrs.slots i)
+                          (TailCall
+                            cbi.compiler-builtin-id-tl-oob-abort
+                            args
+                            ty))]
+                      [_ unit])]
+                  [else (set! (array-ref instrs.slots i) instr)])))
+            (set!
+              (array-ref blocks.slots b)
+              (ir.CompilerIrBlock.Block label instrs))]))]))
 
 ;; Small COFF programs admit plain guards in function sections. Located
 ;; ones use MIR above the section limit. Pass the count directly to the
@@ -5262,7 +5287,7 @@ entry:
         ;; the parsed spelling as the source id, where the alias can collide
         ;; with a fixed fault builtin.
         (for [i (iterator.range 0 exts.len)]
-          (match (ir.compiler-ir-extern-seq-ref (& exts) i)
+          (match (ir.compiler-ir-extern-seq-take! (&mut exts) i)
             [(Extern
                 id
                 _
@@ -5846,7 +5871,7 @@ entry:
   (match (irt.program (string.copy text))
     [(Program globals fns exts auth)
       (for [i (iterator.range 0 exts.len)]
-        (match (ir.compiler-ir-extern-seq-ref (& exts) i)
+        (match (ir.compiler-ir-extern-seq-take! (&mut exts) i)
           [(Extern
               id
               source
