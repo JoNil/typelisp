@@ -2,6 +2,8 @@
 (import compiler_assemble_windows_x64 as win_asm)
 (import compiler_backend_scalar as scalar)
 (import compiler_backend_state as state)
+(import compiler_x64_mir_object as mir)
+(import compiler_x64_mir_print as printer)
 (import linker_coff_object_reader as coff)
 (import linker_elf_object_reader as reader)
 (import linker_elf_static as elf)
@@ -130,18 +132,24 @@ tl_shift_abort_at:
   (let
     [_dir (fs.mkdir-status "target/exp")]
     [_suite (fs.mkdir-status "target/exp/c299")]
-    [obj "target/exp/c299/abort-rows.obj"]
+    [base
+      (cat.str-cat
+        "target/exp/c299/abort-rows-"
+        (string.int->string (fs.process-id)))]
+    [obj (cat.str-cat (& base) ".obj")]
     [bin
-      (if windows?
-        "target/exp/c299/abort-rows.exe"
-        "target/exp/c299/abort-rows.bin")]
+      (cat.str-cat
+        (& base)
+        (if windows?
+          ".exe"
+          ".bin"))]
     [_prior (fs.remove-file-status (& bin))]
-    (match (io.try-write-file obj (buf.str-as-bytes bytes))
+    (match (io.try-write-file (& obj) (buf.str-as-bytes bytes))
       [(OkIoUnit) unit]
       [(ErrIoUnit e) (io.panic (io.error-message e))])
     (if windows?
       (match (pe.link
-        obj
+        (& obj)
         (& (process.args-empty))
         (& (manifest.default))
         0
@@ -153,7 +161,7 @@ tl_shift_abort_at:
           (match (io.try-write-file (& bin) (buf.as-bytes (& image.bytes)))
             [(OkIoUnit) unit]
             [(ErrIoUnit e) (io.panic (io.error-message e))])])
-      (match (elf.link obj "" (& bin) (elf.compiler-link-origins) false)
+      (match (elf.link (& obj) "" (& bin) (elf.compiler-link-origins) false)
         [(Linked) unit]
         [(Failed f) (io.panic f.message)]))
     (when
@@ -165,7 +173,7 @@ tl_shift_abort_at:
         [(ErrProcessOutput err) (io.panic (process.error-message err))]))
     (let
       [_r1 (fs.remove-file-status (& bin))]
-      [_r2 (fs.remove-file-status obj)]
+      [_r2 (fs.remove-file-status (& obj))]
       unit)))
 
 (define (fallback
@@ -255,3 +263,148 @@ tl_shift_abort_at:
         ".Lrun:"
         ".Lrun:\n    .quad .L_tl_abort_table + 4")
       (fallback win (& src) (& plain) ".Lrun:" ".Lrun:\n    .quad other_input"))))
+
+;; Cross a promoted jump and alignment in cold code. The same path then
+;; returns to hot code and repeats the cold PC with a different location.
+(define (split-text [compact? : bool] [cold-hit? : bool]) : String
+  (let
+    [code
+      (string.replace
+        (fixture false compact? 704)
+        "    call .L_tl_abort_tl_shift_abort_at\n.L_tl_abort_site_hit:"
+        (cat.str-cat
+          (if cold-hit?
+            "    jmp .Lcold\n"
+            "    jmp .Lhot\n")
+          "    .section .text.cold,\"ax\",@progbits
+    call .L_tl_abort_tl_shift_abort_at
+.L_tl_abort_site_c:
+    jmp .Lcold
+    .zero 170
+    .p2align 4
+.Lcold:
+    call .L_tl_abort_tl_shift_abort_at
+.L_tl_abort_site_d:
+    ud2
+    .text
+.Lhot:
+    call .L_tl_abort_tl_shift_abort_at
+.L_tl_abort_site_hit:"))]
+    (string.replace
+      (string.replace
+        code
+        "    .tl_abort_row f, .L_tl_abort_site_hit,"
+        "    .tl_abort_row f, .L_tl_abort_site_c, .L_tl_abort_path_l1_A, \"A\", 4097, tl_shift_abort_at
+    .tl_abort_row f, .L_tl_abort_site_d, .L_tl_abort_path_l1_A, \"A\", 4294963327, tl_shift_abort_at
+    .tl_abort_row f, .L_tl_abort_site_hit,")
+      "\ntl_shift_abort_at:"
+      "
+    .tl_abort_row f, .L_tl_abort_site_d, .L_tl_abort_path_l1_A, \"A\", 0, tl_shift_abort_at
+tl_shift_abort_at:")))
+
+(define (archive-object [src : (& str)]) : String
+  (match (linux_asm.assemble-linux-x64-object src true)
+    [(Ok obj) obj.bytes]
+    [(Err why) (io.panic why)]))
+
+;; The direct emitter supplies an anonymous hot PC after the last cold
+;; record. Its printed counterpart has a named .L_tl_abort_site_ label.
+(define (split-mir [src : String]) : String
+  (let
+    [sink (mir.mir-data-sink-new false false)]
+    [b (mir.mir-fn-builder-new)]
+    [stub
+      (mir.mir-fn-builder-intern-sym! (&mut b) ".L_tl_abort_tl_shift_abort_at")]
+    (mir.mir-fn-builder-begin-block! (&mut b))
+    (mir.mir-fn-builder-push-instr!
+      (&mut b)
+      mir.mir-op-call-sym
+      0
+      0
+      0
+      0
+      0
+      0
+      0
+      stub)
+    (mir.mir-fn-builder-add-abort-row!
+      (&mut b)
+      4
+      4294963327
+      ".L_tl_abort_path_l1_A"
+      "A")
+    (mir.mir-fn-builder-commit! sink "mir_hit" false false 16 (& b))
+    (let
+      [legacy (string.replace src "jmp .Lhot" "jmp mir_hit")]
+      [u
+        (mir.mir-data-sink-finish
+          sink
+          (text_buf.append (text_buf.empty) legacy))]
+      (match (printer.mir-object-unit-assemble-verified (& u) false)
+        [(Err why) (io.panic why)]
+        [(Ok obj)
+          (test.assert-true
+            (string.eq
+              (& obj.bytes)
+              (& (object false (& (printer.mir-object-unit-print-asm (& u))))))
+            "mixed path direct and printed objects agree")
+          obj.bytes]))))
+
+(test
+  compact-abort-split-text
+  (for [cold-hit? (array true false)]
+    (let
+      [src (split-text true cold-hit?)]
+      [packed (object false (& src))]
+      (test.assert-true (owns-reader? false (& packed)) "pack mixed path")
+      (link-run false (& packed))))
+  (let
+    [packed (split-mir (split-text true false))]
+    (test.assert-true (owns-reader? false (& packed)) "pack mixed MIR path")
+    (link-run false (& packed)))
+  (let
+    [src (split-text true true)]
+    [plain (split-text false true)]
+    [cold ".text.cold,\"ax\",@progbits"]
+    (test.assert-true
+      (string.eq (& (archive-object (& src))) (& (archive-object (& plain))))
+      "archive keeps symbolic rows")
+    (fallback false (& src) (& plain) (& cold) ".text.other,\"ax\",@progbits")
+    (fallback false (& src) (& plain) (& cold) ".text.cold,\"awx\",@progbits")
+    (fallback
+      false
+      (& src)
+      (& plain)
+      (& cold)
+      ".text.cold,\"axG\",@progbits,owner,comdat\n.globl owner\nowner:")
+    (fallback
+      false
+      (& src)
+      (& plain)
+      ".Lcold:"
+      ".globl .L_tl_abort_site_d\n.Lcold:")
+    (fallback
+      false
+      (& src)
+      (& plain)
+      ".L_tl_abort_site_d:"
+      "nop\n.L_tl_abort_site_d:")
+    (fallback
+      false
+      (& src)
+      (& plain)
+      ".Lcold:"
+      ".quad .L_tl_abort_head.L_tl_abort_path_l1_A + 8\n.Lcold:")
+    (fallback
+      false
+      (& src)
+      (& plain)
+      ".Lcold:"
+      ".quad __start_tl_abort_sites + 4\n.Lcold:")
+    (fallback
+      false
+      (& src)
+      (& plain)
+      ".Lcold:"
+      ".set .Lalias, __stop_tl_abort_sites - 8\n.Lcold:")
+    (fallback false (& src) (& plain) "4294963327" "4294963328")))

@@ -1,7 +1,7 @@
 ;; One executable path contribution is headed by a path relocation, then
 ;; pc - ., location pairs. Both producers use the same fields and alignments.
-;; Only base .text has been relaxed here. Its local PCs can move together
-;; at link time, never individually. Other sections still have symbolic fields.
+;; Local PCs in a relaxed text section move together at link time. Preserve
+;; row order and start a new run at each change of section.
 (import compiler_linux_asm_layout as asm)
 (import compiler_linux_asm_symbols as sym)
 (import compiler_object_layout as layout)
@@ -13,10 +13,23 @@
 (import stdlib.leb128)
 (import stdlib.str_cat_runtime as cat)
 (import stdlib.string)
+(import stdlib.vector)
+(import (vector.vector asm.Field core) as fields)
 
-;; Require the original local label minus dot with no adjustment. Keeping
-;; the first two fields unchanged leaves both RELA and COFF addends to the
-;; normal resolver, including COFF's four-byte bias.
+;; Only the ordinary ELF cold section can join base .text in early layout.
+;; COMDAT and link-order sections have distinct keys in the section index.
+(define (cold-section [image : (& asm.Image)]) : i64
+  (when image.coff (return -1))
+  (let
+    [id (asm.section-index image ".text.cold")]
+    (when (<= id 0) (return -1))
+    (let
+      [s (& (array-ref image.items.slots id))]
+      (if (and (= s.ty 1) (= s.flags 6) (< s.group 0) (= s.entry-size 0))
+        id
+        -1))))
+
+;; Require the original local label minus dot with no adjustment.
 (define (target [f : (& asm.Field)] [fragment : i64] [delta : i64]) : i64
   (if (and
     (= f.fragment fragment)
@@ -82,6 +95,51 @@
             (>= key 0)
             (local? (& (array-ref image.table.entries.slots key)) 0)))))))
 
+(define (return-pc
+  [image : (& img asm.Image)]
+  [label : (& sym.Symbol)]
+  [cold : i64]) : i64
+  (let
+    [pos (& label.position)]
+    (unless
+      (and
+        (or (= pos.section 0) (= pos.section cold))
+        (local? label pos.section)
+        (>= pos.delta 5)
+        (or
+          (string.eq (& label.name) ".L")
+          (string.is-string-prefix-at (& label.name) ".L_tl_abort_site_" 0)))
+      (return -1))
+    (let
+      [text (& (array-ref image.items.slots pos.section))]
+      (when (or (= text.size 0) (>= pos.fragment text.runs.len)) (return -1))
+      (let
+        [run (& (array-ref text.runs.slots pos.fragment))]
+        (if (and
+          (<= pos.delta run.count)
+          (= (array-ref text.raw.slots (+ run.start (- pos.delta 5))) 0xe8))
+          (asm.label-address text pos)
+          -1)))))
+
+;; The packed bytes follow the first alignment fragment. Keep a symbolic
+;; path and first PC for every run, leaving addends to the normal resolver.
+(define (relocate!
+  [out : (&mut buf.ByteBufBuilder)]
+  [fixups : (&mut fields.Vec)]
+  [id : i64]) : unit
+  (fields.push-ref!
+    fixups
+    (asm.Field 1 out.len 4 0 9 (Absolute) (sym.Expression id -2 0 "")))
+  (le.push-u32! out 0))
+
+(define (finish-run!
+  [out : (&mut buf.ByteBufBuilder)]
+  [count-at : i64]
+  [count : i64]) : unit
+  (le.set-u32! (&mut out.slots) count-at (- count 1))
+  (while (!= (bit-and out.len 3) 0)
+    (buf.byte-buf-builder-push out 0)))
+
 ;; Tag 3, path - ., first PC - ., line<<7 | column, count of following
 ;; pairs. Each pair is two signed LEBs relative to the preceding row. The
 ;; order is significant even for duplicate PCs. Never narrow a coordinate.
@@ -89,17 +147,21 @@
   [image : (& img asm.Image)]
   [s : (& sec asm.Section)]
   [section : i64]
-  [out : (&mut buf.ByteBufBuilder)]) : bool
+  [cold : i64]
+  [out : (&mut buf.ByteBufBuilder)]
+  [fixups : (&mut fields.Vec)]) : bool
   (let
     [n s.runs.len]
-    [text (& (array-ref image.items.slots 0))]
+    [last : i64 -1]
+    [first : i64 0]
+    [count-at : i64 0]
     [prev : i64 0]
     [loc : i64 0]
     (unless
       (and
         (>= n 3)
         (< n (/ layout.compiler-object-max-file-size 8))
-        (< text.group 0)
+        (< (array-ref image.items.slots 0).group 0)
         (< s.group 0)
         (= s.ty 1)
         (= s.alignment 4)
@@ -111,8 +173,6 @@
         (path? image s section))
       (return false))
     (set! (deref out) (buf.byte-buf-builder-with-capacity s.raw.len))
-    (le.push-u32! out 3)
-    (le.push-u64! out 0)
     (for [i (iterator.range 0 n)]
       (let
         [run (& (array-ref s.runs.slots i))]
@@ -141,38 +201,58 @@
           (return false))
         (let
           [label (& (array-ref image.table.entries.slots id))]
-          (unless
-            (and
-              (local? label 0)
-              (>= label.position.delta 5)
-              (=
-                (array-ref
-                  text.raw.slots
-                  (+
-                    (array-ref text.runs.slots label.position.fragment).start
-                    (- label.position.delta 5)))
-                0xe8)
-              (or
-                (string.eq (& label.name) ".L")
-                (string.is-string-prefix-at
-                  (& label.name)
-                  ".L_tl_abort_site_"
-                  0)))
-            (return false))
-          (let
-            [pc (asm.label-address text (& label.position))]
-            (if (= i 0)
-              (begin
-                (le.push-u32! out next)
-                (le.push-u32! out (- n 1)))
-              (begin
-                (leb128.push-signed! out (- pc prev))
-                (leb128.push-signed! out (- next loc))))
-            (set! prev pc)
-            (set! loc next)))))
-    (while (!= (bit-and out.len 3) 0)
-      (buf.byte-buf-builder-push out 0))
+          [code label.position.section]
+          [pc (return-pc image label cold)]
+          (when (< pc 0) (return false))
+          (if (!= code last)
+            (begin
+              (when (> i 0) (finish-run! out count-at (- i first)))
+              (when (>= (+ out.len 20) s.raw.len) (return false))
+              (set! first i)
+              (set! last code)
+              (le.push-u32! out 3)
+              (relocate!
+                out
+                fixups
+                (array-ref s.fixups.slots 0).expression.positive)
+              (relocate! out fixups id)
+              (le.push-u32! out next)
+              (set! count-at out.len)
+              (le.push-u32! out 0))
+            (begin
+              (leb128.push-signed! out (- pc prev))
+              (leb128.push-signed! out (- next loc))))
+          (set! prev pc)
+          (set! loc next))))
+    (finish-run! out count-at (- n first))
     (< out.len s.raw.len)))
+
+(define (boundary? [s : (& sym.Symbol)]) : bool
+  (or
+    (string.eq (& s.name) "__start_tl_abort_sites")
+    (string.eq (& s.name) "__stop_tl_abort_sites")))
+
+;; Only the lookup's two initial RIP-relative LEAs may use the linker
+;; boundaries. An extra reference can address a row without naming it.
+(define (reader-bound?
+  [table : (& sym.Table)]
+  [f : (& asm.Field)]
+  [name : (& str)]) : bool
+  (let
+    [id f.expression.positive]
+    (and
+      (>= id 0)
+      (< (array-ref table.entries.slots id).position.section 0)
+      (= (array-ref table.entries.slots id).common-align 0)
+      (string.eq (& (array-ref table.entries.slots id).name) name)
+      (= f.expression.negative -1)
+      (= f.expression.constant 0)
+      (string.eq (& f.expression.modifier) "")
+      (= f.width 4)
+      (= f.end-distance 4)
+      (match f.intent
+        [(PcRelative) true]
+        [_ false]))))
 
 (define (points-into?
   [table : (& sym.Table)]
@@ -180,8 +260,10 @@
   [id : i64]) : bool
   (when (< id 0) (return false))
   (let
-    [section (array-ref table.entries.slots id).position.section]
-    (and (>= section 0) (> (array-ref (deref packed) section).len 0))))
+    [s (& (array-ref table.entries.slots id))]
+    (if (< s.position.section 0)
+      (and (= s.common-align 0) (boundary? s))
+      (> (array-ref (deref packed) s.position.section).len 0))))
 
 (define (references?
   [table : (& sym.Table)]
@@ -196,6 +278,7 @@
 ;; A live unknown external could still select a host library at link time.
 (define (private?
   [image : (& img asm.Image)]
+  [reader : i64]
   [packed : (& (__tl_dyn-array buf.ByteBufBuilder))]) : bool
   (let
     [table (& image.table)]
@@ -214,13 +297,10 @@
                 (string.eq (& item.symbol) (& s.name)))
               (return false))
             (unless
-              (or
-                (string.eq (& s.name) "__start_tl_abort_sites")
-                (string.eq (& s.name) "__stop_tl_abort_sites")
-                (string.eq (& s.name) "_GLOBAL_OFFSET_TABLE_"))
+              (or (boundary? s) (string.eq (& s.name) "_GLOBAL_OFFSET_TABLE_"))
               (return false))))
         (when
-          (points-into? table packed i)
+          (and (>= s.position.section 0) (points-into? table packed i))
           (unless
             (and
               (local? s s.position.section)
@@ -244,12 +324,32 @@
     (for [i (iterator.range 0 image.items.len)]
       (let
         [s (& (array-ref image.items.slots i))]
+        [bounds (and (not image.coff) (= i reader))]
         (when
           (or
             (points-into? table packed s.group)
             (points-into? table packed (sym.lookup table (& s.link-name))))
           (return false))
-        (for [f (iterator.range 0 s.fixups.len)]
+        (when
+          bounds
+          (unless
+            (and
+              (>= s.fixups.len 2)
+              (reader-bound?
+                table
+                (& (array-ref s.fixups.slots 0))
+                "__start_tl_abort_sites")
+              (reader-bound?
+                table
+                (& (array-ref s.fixups.slots 1))
+                "__stop_tl_abort_sites"))
+            (return false)))
+        (for [f
+          (iterator.range
+            (if bounds
+              2
+              0)
+            s.fixups.len)]
           (when
             (references?
               table
@@ -263,9 +363,11 @@
             [_ unit]))))
     true))
 
-(define (pack! [image : (&mut img asm.Image)]) : bool
+(define (pack! [image : (&mut img asm.Image)] [reader : i64]) : bool
   (let
+    [cold (cold-section image)]
     [packed (__tl_make-array buf.ByteBufBuilder image.items.len)]
+    [fixups (__tl_make-array fields.Vec image.items.len)]
     [saved : i64 0]
     (for [i (iterator.range 0 image.items.len)]
       (let
@@ -275,7 +377,13 @@
             (if image.coff
               (string.is-string-prefix-at (& s.name) ".rdata$TLAS." 0)
               (string.eq (& s.name) "tl_abort_sites"))
-            (encode! image s i (&mut (array-ref packed i))))
+            (encode!
+              image
+              s
+              i
+              cold
+              (&mut (array-ref packed i))
+              (&mut (array-ref fixups i))))
           (+= saved (- s.raw.len (array-ref packed i).len))
           (continue))
         (set! (array-ref packed i).len 0)))
@@ -289,7 +397,7 @@
           (if image.coff
             512
             4096))
-        (private? image (& packed)))
+        (private? image reader (& packed)))
       (return false))
     (for [i (iterator.range 1 image.items.len)]
       (when
@@ -301,13 +409,13 @@
             (replace! (array-ref packed i) (buf.byte-buf-builder-new)))
           (set! s.start 0)
           (set! s.runs.len 1)
-          (set! s.fixups.len 2))))
+          (set! s.fixups (replace! (array-ref fixups i) (fields.new))))))
     true))
 
 ;; The two private markers delimit whole runs, from the jne bypass through
 ;; the jmp to the common length calculation. Never infer support from the
 ;; presence of an old lookup symbol or from the shape of the rows alone.
-;; The base text section is always first. The reader and every path section
+;; Both eligible text sections are relaxed. The reader and every path section
 ;; are still unrelaxed; the caller will lay them out once in the normal way.
 (define (after-text! [image : (&mut img asm.Image)] [archive? : bool]) : unit
   (let
@@ -348,7 +456,7 @@
       (let
         [first (array-ref image.table.entries.slots start).position.fragment]
         [past (array-ref image.table.entries.slots end).position.fragment]
-        [used (and (not archive?) (pack! image))]
+        [used (and (not archive?) (pack! image id))]
         [reader (&mut (array-ref image.items.slots id))]
         ;; A competing old COMDAT must never win a packed executable's
         ;; lookup. Keep Win64's associative unwind records on their leader.
