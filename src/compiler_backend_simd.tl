@@ -1480,9 +1480,9 @@
       (let
         [no-exclude : (__tl_dyn-array String) (__tl_make-array String 0)]
         [gp-reg : String
-          (be_operand.compiler-backend-scavenge-reg
+          (be_operand.compiler-backend-scavenge-reg-ref
             dst
-            (be_state.compiler-backend-global-shared-view no-exclude)
+            (& no-exclude)
             0
             "%r8"
             backend-state)]
@@ -4871,9 +4871,9 @@
         src
         carry)]
     [carry-gp : String
-      (be_operand.compiler-backend-scavenge-reg
+      (be_operand.compiler-backend-scavenge-reg-ref
         -1
-        (be_state.compiler-backend-global-shared-view exclude)
+        (& exclude)
         7
         "%r10"
         backend-state)]
@@ -8492,9 +8492,9 @@
       [result-peek : String
         (if use-dst-home?
           (string.copy dst-home)
-          (be_operand.compiler-backend-scavenge-reg-pick
+          (be_operand.compiler-backend-scavenge-reg-pick-ref
             dst
-            (be_state.compiler-backend-global-shared-view result-exclude)
+            (& result-exclude)
             4
             "%rax"
             false
@@ -8517,9 +8517,9 @@
       [conditional-peek : String
         (if conditional-direct?
           ""
-          (be_operand.compiler-backend-scavenge-reg-pick
+          (be_operand.compiler-backend-scavenge-reg-pick-ref
             dst
-            (be_state.compiler-backend-global-shared-view conditional-exclude)
+            (& conditional-exclude)
             4
             "%r8"
             false
