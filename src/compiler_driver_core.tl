@@ -4664,8 +4664,8 @@
       (& paths compiler_ast_types.AstDeclPathList)
       unit)))
 
-;; The lowerer still owns its load and prefix-cache handles by value. Keep
-;; that boundary here, borrowing the enclosing job on every route.
+;; Lower a loaded program while borrowing the enclosing job's load session and
+;; prefix cache on every route.
 (define (compiler-driver-lower-loaded-program
   [state : (& CompilerDriverState)]
   [source-root : String]
@@ -4680,9 +4680,8 @@
   [source-names : ci.InternSourceNameSessionHandle]) : compiler_lower.ResultCompilerLower
   (compiler_lower.lower-compiler-program-with-decl-paths-mode-cache-and-pools-and-source-names-and-load-state-and-intern-state
     (compiler-driver-state-owned-lower-state state)
-    (owned_view.compiler-owned-reference-shared-view (& state.load-session))
-    (owned_view.compiler-owned-reference-shared-view
-      (& state.typecheck-prefix-cache))
+    (& state.load-session)
+    (& state.typecheck-prefix-cache)
     (compiler-driver-state-typecheck state)
     source-root
     entry-path

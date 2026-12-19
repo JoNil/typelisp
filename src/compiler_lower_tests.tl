@@ -21119,8 +21119,8 @@
           [result : lower.ResultCompilerLower
             (lower.lower-compiler-program-with-decl-paths-mode-cache-and-pools-and-source-names-and-load-state-and-intern-state
               lower-owner
-              (load.compiler-load-serial-test-session-state)
-              (tc_core.tc-prefix-snapshot-cache-state-new)
+              (& (load.compiler-load-serial-test-session-state))
+              (& (tc_core.tc-prefix-snapshot-cache-state-new))
               tc-job
               ""
               "<hydrated-test>"
@@ -24132,8 +24132,8 @@
           [result : lower.ResultCompilerLower
             (lower.lower-compiler-program-with-decl-paths-mode-cache-and-pools-and-source-names-and-load-state-and-intern-state
               lower-owner
-              (load.compiler-load-serial-test-session-state)
-              (tc_core.tc-prefix-snapshot-cache-state-new)
+              (& (load.compiler-load-serial-test-session-state))
+              (& (tc_core.tc-prefix-snapshot-cache-state-new))
               tc-job
               ""
               "<hydrated-ownership-test>"
@@ -24341,8 +24341,8 @@
           [result : lower.ResultCompilerLower
             (lower.lower-compiler-program-with-decl-paths-mode-cache-and-pools-and-source-names-and-load-state-and-intern-state
               lower-owner
-              (load.compiler-load-serial-test-session-state)
-              (tc_core.tc-prefix-snapshot-cache-state-new)
+              (& (load.compiler-load-serial-test-session-state))
+              (& (tc_core.tc-prefix-snapshot-cache-state-new))
               tc-job
               ""
               "<hydrated-eager-pkg-vs-deferred-stdlib-test>"
