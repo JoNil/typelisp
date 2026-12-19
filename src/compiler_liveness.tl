@@ -211,10 +211,6 @@
   (match liveness
     [(Liveness ids _) ids]))
 
-(defenum CompilerLiveMaybeBlock
-  (No)
-  (Some CompilerLiveBlock))
-
 (defstruct CompilerLiveUseDef
   (uses CompilerLiveI64Set)
   (defs CompilerLiveI64Set))
@@ -2619,19 +2615,11 @@
   (match liveness
     [(Liveness ids _) (compiler-live-label-id-map-get (& ids) label)]))
 
-(define (compiler-live-function-find-block
-  [liveness : (& CompilerFunctionLiveness)]
-  [label : i64]) : CompilerLiveMaybeBlock
+(define (compiler-live-function-block-borrow
+  [liveness : (& liveness CompilerFunctionLiveness)]
+  [slot : i64]) : (& liveness CompilerLiveBlock)
   (match liveness
-    [(Liveness ids blocks)
-      (let
-        [index : i64 (compiler-live-label-id-map-get ids label)]
-        (if (>= index 0)
-          (Some
-            (owned_view.compiler-owned-array-element-shared-view
-              (deref blocks)
-              index))
-          No))]))
+    [(Liveness _ blocks) (& (array-ref blocks slot))]))
 
 ;; O(1) index-checked block lookup for sequential block walkers that hold both
 ;; the IR block index and its label. Falls back to label-map lookup on mismatch.
@@ -2684,27 +2672,32 @@
   (match liveness
     [(Liveness _ blocks) (array-ref blocks slot).edge-precise?]))
 
-(define (compiler-live-block-live-in [block : CompilerLiveBlock]) : CompilerLiveI64Set
-  block.live-in)
+(define (compiler-live-block-live-in [block : (& CompilerLiveBlock)]) : CompilerLiveI64Set
+  (clone-compiler-live-i64-set (& block.live-in)))
 
 ;; Legacy dense per-block live-after API (zero production callers; gated
 ;; to test builds for differential fixtures).
 (cfg
   test
-  (define (compiler-live-block-instr-after [block : CompilerLiveBlock]) : CompilerLiveInstrSetVec
+  (define (compiler-live-block-instr-after [block : (& CompilerLiveBlock)]) : CompilerLiveInstrSetVec
     (let
-      [count : i64 (ir.compiler-ir-instr-seq-count block.ir-instrs)]
+      [count : i64 (ir.compiler-ir-instr-seq-count (& block.ir-instrs))]
       (if (= count 0)
         (compiler-live-instr-set-vec-empty)
         (let
+          [positions : (__tl_dyn-array i64) (__tl_make-array i64 count)]
           [words : (__tl_dyn-array i64) (__tl_make-array i64 block.word-count)]
           [items : (__tl_dyn-array CompilerLiveI64Set)
             (__tl_make-array CompilerLiveI64Set count)]
-          (compiler-live-instr-seq-fill-after!
-            block.ir-instrs
-            block.live-out
+          (for [i (iterator.range 0 count)]
+            (set! (array-ref positions i) i))
+          (compiler-live-instr-seq-fill-after-at!
+            (& block.ir-instrs)
+            (& block.live-out)
+            (& positions)
+            count
             (&mut items)
-            words
+            (&mut words)
             block.edge-precise?)
           (CompilerLiveInstrSetVec items))))))
 

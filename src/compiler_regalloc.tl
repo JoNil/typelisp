@@ -3464,9 +3464,12 @@
   (define (compiler-reg-live-intervals-find-afters
     [liveness : (& live.CompilerFunctionLiveness)]
     [label : i64]) : live.CompilerLiveInstrSetVec
-    (match (live.compiler-live-function-find-block liveness label)
-      [(Some live-block) (live.compiler-live-block-instr-after live-block)]
-      [(No) (live.compiler-live-instr-set-vec-empty)])))
+    (let
+      [slot : i64 (live.compiler-live-function-block-index liveness label)]
+      (if (>= slot 0)
+        (live.compiler-live-block-instr-after
+          (live.compiler-live-function-block-borrow liveness slot))
+        (live.compiler-live-instr-set-vec-empty)))))
 
 ;; Block-entry point for the live-in bridge: instruction points step by two, so
 ;; the odd point just below a block's first instruction is a slot no instruction
@@ -5517,9 +5520,12 @@
 (define (compiler-reg-block-live-out-by-label
   [liveness : (& live.CompilerFunctionLiveness)]
   [label : i64]) : live.CompilerLiveI64Set
-  (match (live.compiler-live-function-find-block liveness label)
-    [(Some lb) lb.live-out]
-    [(No) (live.compiler-live-set-empty)]))
+  (let
+    [slot : i64 (live.compiler-live-function-block-index liveness label)]
+    (if (>= slot 0)
+      (live.clone-compiler-live-i64-set
+        (live.compiler-live-function-block-live-out-borrow liveness slot))
+      (live.compiler-live-set-empty))))
 
 (define (compiler-reg-instr-seq-defines-var?
   [instrs : (& instrs ir.CompilerIrInstrSeq)]
@@ -22836,10 +22842,15 @@
             (&mut st.tmp))]
         (when (< site-count 0) (return unit))
         (let
+          [header-slot : i64
+            (live.compiler-live-function-block-index lv header-label)]
           [header-live-in : live.CompilerLiveI64Set
-            (match (live.compiler-live-function-find-block lv header-label)
-              [(No) (live.compiler-live-set-empty)]
-              [(Some block) (live.compiler-live-block-live-in block)])]
+            (if (>= header-slot 0)
+              (live.clone-compiler-live-i64-set
+                (live.compiler-live-function-block-live-in-borrow
+                  lv
+                  header-slot))
+              (live.compiler-live-set-empty))]
           [l-segs : CompilerRegIntervalSeq
             (reg-lr-build-loop-segs nest blk-points header total)]
           [has-call? : bool
@@ -36608,7 +36619,7 @@
 (define (compiler-reg-color-invalidate-unproved-sret!
   [type-segment-bases : i64]
   [catalog : (& catalog ir.CompilerIrReturnStorageIndex)]
-  [facts : (& facts return_storage.StorageFacts)]
+  [facts : (& facts (return_storage.StorageFacts blocks params))]
   [roots : (& (__tl_dyn-array i64))]
   [invalid : (&mut (__tl_dyn-array bool))]) : unit
   (let
@@ -36834,7 +36845,7 @@
 (define (compiler-reg-color-inline-storage
   [origins : (& CompilerRegColorOrigins)]
   [type-segment-bases : i64]
-  [params : ir.CompilerIrParamSeq]
+  [params : (& ir.CompilerIrParamSeq)]
   [representations : ir.CompilerIrRepresentationIndex]
   [blocks : (& ir.CompilerIrBlockList)]
   [intervals : (& CompilerRegIntervalSeq)]
@@ -36872,12 +36883,12 @@
         [roots : (__tl_dyn-array i64) (compiler-reg-make-i64-filled vars -1)]
         [starts : (__tl_dyn-array i64) (compiler-reg-make-i64-filled vars -1)]
         [ends : (__tl_dyn-array i64) (compiler-reg-make-i64-filled vars -1)]
-        [storage-facts : return_storage.StorageFacts
+        [storage-facts
           (return_storage.facts
             type-segment-bases
             params
             (ir.CompilerIrFunctionAbi.Ordinary)
-            (owned_view.compiler-owned-reference-shared-view blocks)
+            blocks
             vars)]
         [_validated : unit
           (compiler-reg-color-validate-storage-ranges!
@@ -39605,7 +39616,7 @@
           (compiler-reg-color-inline-storage
             origins
             type-segment-bases
-            (owned_view.compiler-owned-reference-shared-view params)
+            params
             (compiler-reg-var-types-representations
               (compiler-reg-plan-types plan))
             blocks
