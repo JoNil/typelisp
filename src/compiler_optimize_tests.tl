@@ -74683,7 +74683,7 @@ done:
       [(No) 0]
       [(Some index _)
         (opt.opt-global-mod-ref-cell-bit
-          index
+          (& (opt.opt-sym-map-from-map (& index)))
           (opt-test-symbol (str_cat.str-cat "mr_wide_" (string.int->string at))))])))
 
 (define (opt-mr-wide-index-built? [count : i64]) : bool
@@ -74698,7 +74698,7 @@ done:
     [(No) 0]
     [(Some index _)
       (opt.opt-global-mod-ref-cell-bit
-        index
+        (& (opt.opt-sym-map-from-map (& index)))
         (opt-test-symbol (str_cat.str-cat "mr_wide_" (string.int->string at))))]))
 
 (define (compiler-optimize-licm-global-mod-ref-self-test) : i64
@@ -77695,7 +77695,7 @@ return 0" true)
                 0
                 "a runtime copy cannot re-enter a cell writer")
               (test.assert-true
-                (not (opt_i64_i64_map.contains? (& cells.writes) copy))
+                (not (opt.opt-sym-map-contains? (& cells.writes) copy))
                 "an extern whose row would be empty has none")
               (test.assert-true
                 (=
@@ -89016,10 +89016,7 @@ done:
     [_builtins : unit (cbi.compiler-builtin-initialize-for-parse!)]
     [name cbi.compiler-builtin-id-tl-mem-fill8]
     [row
-      (opt.OptGlobalModRef
-        true
-        (opt_i64_i64_map.with-capacity 1)
-        (opt_i64_i64_map.with-capacity 1))]
+      (opt.OptGlobalModRef true (opt.opt-sym-map-empty) (opt.opt-sym-map-empty))]
     (test.assert-i64-eq
       (opt.opt-global-mod-ref-call-mask (& row) name)
       0
@@ -89027,7 +89024,7 @@ done:
     (test.assert-true
       (not (opt.opt-global-mod-ref-has-row? (& row) name))
       "a built table alone does not contain a callee row")
-    (opt_i64_i64_map.insert-ref! (&mut row.writes) name 0)
+    (opt.opt-sym-map-insert! (&mut row.writes) name 0)
     (test.assert-true
       (opt.opt-global-mod-ref-has-row? (& row) name)
       "an installed zero write set is still a row")
@@ -108308,8 +108305,8 @@ i0.cont:
 (define (clone-opt-global-mod-ref [mr : (& opt.OptGlobalModRef)]) : opt.OptGlobalModRef
   (opt.OptGlobalModRef
     mr.built?
-    (opt_i64_i64_map.clone-map (& mr.index))
-    (opt_i64_i64_map.clone-map (& mr.writes))))
+    (opt.opt-sym-map-clone (& mr.index))
+    (opt.opt-sym-map-clone (& mr.writes))))
 
 (define (opt-fold-strength-cse-instr-seq-rewrite!
   [type-segment-bases : i64]
@@ -109172,9 +109169,9 @@ i0.cont:
   (opt.OptReachState
     (__tl_make-array bool 8)
     (opt.opt-reach-worklist-new)
-    (opt_i64_i64_map.with-capacity 8)
+    (opt.opt-sym-map-empty)
     0
-    (opt_i64_i64_map.with-capacity 8)))
+    (opt.opt-sym-map-empty)))
 
 (define (opt-reach-test-abi) : ir.CompilerIrSpmdPrivateAbi
   (ir.CompilerIrSpmdPrivateAbi
@@ -109490,10 +109487,10 @@ i0.cont:
           (& (ir.CompilerIrInstr.Store stored (I64 1) (I64))))
         (test.assert-true
           (and
-            (opt_i64_i64_map.contains?
+            (opt.opt-sym-map-contains?
               (& state.globals)
               (ir.compiler-ir-symbol-id stored))
-            (= (opt_i64_i64_map.len (& state.reads)) 0))
+            (= (opt.opt-sym-map-len (& state.reads)) 0))
           "a store of a constant still names its global, as a store only")))))
 
 ;; Regression tests for extracted call-memory fixpoint propagation and
