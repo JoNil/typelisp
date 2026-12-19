@@ -1265,15 +1265,16 @@
         [units : mir_fn_units.Vec (deref ptr).fn-units]
         [existing : i64 (sym_map.get-value-or (& at) h -1)]
         (when
-          (and
-            (>= existing 0)
-            (< existing units.len)
-            (string.eq (& (array-ref units.slots existing).symbol) sym))
-          (return unit))
-        (for [i (iterator.range 0 units.len)]
+          (>= existing 0)
           (when
-            (string.eq (& (array-ref units.slots i).symbol) sym)
-            (return unit)))))
+            (and
+              (< existing units.len)
+              (string.eq (& (array-ref units.slots existing).symbol) sym))
+            (return unit))
+          (for [i (iterator.range 0 units.len)]
+            (when
+              (string.eq (& (array-ref units.slots i).symbol) sym)
+              (return unit))))))
     (in-arena
       home
       (let

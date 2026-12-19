@@ -10701,7 +10701,7 @@ good:
       [ctx (division-ctx 7 0)]
       (set!
         (array-ref ctx.daddr 0)
-        (mir_leaf.MirAddr true 7 mir_leaf.no-reg 0 16))
+        (mir_leaf.MirAddr true false 7 mir_leaf.no-reg 0 16))
       (test.assert-i64-eq
         (mir_leaf.emit-shift!
           (&mut b)
@@ -15785,8 +15785,37 @@ entry:
   %0 = gep @ext_huge, 131072 : u8
   %1 = load %0 : i64
   return %1
+}
+function @chained_huge_ext() -> i64 vars 4 {
+entry:
+  %0 = gep @ext_huge, 65536 : u8
+  %1 = gep %0, 8388608 : u8
+  %2 = load %1 : i64
+  return %2
+}
+function @chained_over_cap_ext() -> i64 vars 4 {
+entry:
+  %0 = gep @ext_huge, 65536 : u8
+  %1 = gep %0, 1 : u8
+  %2 = load %1 : i64
+  return %2
+}
+function @chained_in_cap_ext() -> i64 vars 4 {
+entry:
+  %0 = gep @ext_huge, 32768 : u8
+  %1 = gep %0, 32768 : u8
+  %2 = load %1 : i64
+  return %2
+}
+function @chained_neg_ext() -> i64 vars 4 {
+entry:
+  %0 = gep @ext_huge, 16 : u8
+  %1 = gep %0, -32 : u8
+  %2 = load %1 : i64
+  return %2
 }"]
     [u (ir-unit (& text) (be_state.CompilerBackendTarget.Linux) 2 true)]
+    [u0 (ir-unit (& text) (be_state.CompilerBackendTarget.Linux) 0 true)]
     (test.assert-i64-eq
       (unit-fn-op-count (& u) "cmp_ext" mir_obj.mir-op-lea-sym)
       0
@@ -15803,7 +15832,40 @@ entry:
       "extern +4 field load emits RIP+disp load")
     (test.assert-true
       (>= (unit-fn-op-count (& u) "huge_ext" mir_obj.mir-op-lea-sym) 1)
-      "extern >64KiB offset stays off RIP+disp to avoid PC32 overflow"))
+      "extern >64KiB offset stays off RIP+disp to avoid PC32 overflow")
+    ;; Chained GEPs from extern globals must preserve extern provenance and
+    ;; keep every RIP+disp offset within [0, 65536] at both -O2 and -O0.
+    (test.assert-i64-eq
+      (unit-fn-rip-count (& u) "chained_huge_ext" mir_obj.mir-op-load)
+      0
+      "chained extern GEP 65536+8388608 must not fold into RIP+disp load")
+    (test.assert-i64-eq
+      (unit-fn-rip-count (& u) "chained_over_cap_ext" mir_obj.mir-op-load)
+      0
+      "chained extern GEP 65536+1 must not fold into RIP+disp load")
+    (test.assert-true
+      (>= (unit-fn-rip-count (& u) "chained_in_cap_ext" mir_obj.mir-op-load) 1)
+      "chained extern GEP 32768+32768 still folds within 64KiB cap")
+    (test.assert-i64-eq
+      (unit-fn-rip-count (& u) "chained_neg_ext" mir_obj.mir-op-load)
+      0
+      "chained extern GEP 16-32 must not fold negative RIP+disp load")
+    (for [pass (iterator.range 0 2)]
+      (let
+        [uu
+          (if (= pass 0)
+            (& u)
+            (& u0))]
+        (for [i (iterator.range 0 uu.fn-instrs.len)]
+          (let
+            [ins : mir_obj.MirInstr (array-ref uu.fn-instrs.slots i)]
+            (when
+              (= (cast ins.src1 : i64) mir_obj.mir-rip-reg)
+              (let
+                [d : i64 (mir_obj.mir-instr-disp ins)]
+                (test.assert-true
+                  (and (>= d 0) (<= d 65536))
+                  "all extern RIP+disp operands stay in [0, 65536]"))))))))
   ;; Item 2: power-of-two empty-base SIB, colliding-dest swap, and 40=5*8 GEP.
   (let
     [src

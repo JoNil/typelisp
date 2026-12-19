@@ -207,6 +207,7 @@
 
 (defstruct MirAddr
   (ok bool)
+  (extern? bool)
   (base i64)
   (idx i64)
   (scale i64)
@@ -340,11 +341,14 @@
         (mem! b op w d base s2 sc 0 imm)]
       [else (mem! b op w d base s2 sc 1 (mo.mir-pack-disp-imm disp imm))])))
 
-;; Whether `disp` can be the displacement off `base`. Off a symbol that is up to
-;; 16 MiB: the small code model keeps symbols that far below its 2 GiB.
-(define (disp-ok? [base : i64] [disp : i64]) : bool
+;; Whether `disp` can be the displacement off `base`. Off a local symbol that is
+;; up to 16 MiB (small code model); off an extern symbol it is capped at 64 KiB
+;; because a static link may place an imported symbol near 2 GiB.
+(define (disp-ok? [base : i64] [extern? : bool] [disp : i64]) : bool
   (if (= base mo.mir-rip-reg)
-    (= (bit-and disp 0xff000000) 0)
+    (and
+      (= (bit-and disp 0xff000000) 0)
+      (or (not extern?) (<= (bit-and disp 0xffffffff) 65536)))
     (imm32? disp)))
 
 ;; `cmp $imm, a` at width `w`.
@@ -2209,7 +2213,7 @@
 ;; the registers it was formed from, as the legacy emitter does. The scan
 ;; proves those registers are not written before the last use.
 (define (no-addr) : MirAddr
-  (MirAddr false -1 mo.mir-no-reg 0 0))
+  (MirAddr false false -1 mo.mir-no-reg 0 0))
 
 (define (scan-addr
   [regs : (& (__tl_dyn-array i64))]
@@ -2220,7 +2224,7 @@
       (cond
         [(array-ref da id).ok (array-ref da id)]
         [(>= (array-ref regs id) 0)
-          (MirAddr true (array-ref regs id) mo.mir-no-reg 0 0)]
+          (MirAddr true false (array-ref regs id) mo.mir-no-reg 0 0)]
         [else (no-addr)])]
     [_ (no-addr)]))
 
@@ -2234,8 +2238,8 @@
     [(I64 n)
       (let
         [disp : i64 (+ ba.disp (* n esz))]
-        (if (and (imm32? (* n esz)) (disp-ok? ba.base disp))
-          (MirAddr true ba.base ba.idx ba.scale disp)
+        (if (and (imm32? (* n esz)) (disp-ok? ba.base ba.extern? disp))
+          (MirAddr true ba.extern? ba.base ba.idx ba.scale disp)
           (no-addr)))]
     [(Var _)
       (let
@@ -2250,7 +2254,7 @@
           ;; %rsp is no index register.
           (!= oa.base r-rsp)
           (imm32? disp))
-          (MirAddr true ba.base oa.base sh disp)
+          (MirAddr true false ba.base oa.base sh disp)
           (no-addr)))]
     [_ (no-addr)]))
 
@@ -2258,16 +2262,6 @@
 (define (wide-int-ty? [ty : (& ast.AstType)]) : bool
   (match ty
     [(or (I64) (U64)) true]
-    [_ false]))
-
-;; Whether `v` names an extern global symbol (whose address may sit near 2 GiB
-;; in a static link, so large RIP+disp offsets cannot fold safely).
-(define (extern-global-val?
-  [pi : bs.CompilerBackendProgramIndex]
-  [v : (& ir.CompilerIrValue)]) : bool
-  (match v
-    [(or (GlobalAddr g) (Global g))
-      (bo.compiler-backend-index-extern-references? pi g)]
     [_ false]))
 
 (define (defer-cand
@@ -2279,22 +2273,13 @@
   [ins : (& ir.CompilerIrInstr)]) : MirAddr
   (match ins
     [(Gep _ base off ety)
-      (let
-        [a : MirAddr
-          (compose-gep
-            (match base
-              [(Var _) (scan-addr regs da base)]
-              [_ (rip-addr! b pi base)])
-            off
-            (scan-addr regs da off)
-            (bo.compiler-backend-type-size bases (& (ir-ty ety))))]
-        (if (and
-          a.ok
-          (= a.base mo.mir-rip-reg)
-          (extern-global-val? pi base)
-          (> (bit-and a.disp 0xffffffff) 65536))
-          (no-addr)
-          a))]
+      (compose-gep
+        (match base
+          [(Var _) (scan-addr regs da base)]
+          [_ (rip-addr! b pi base)])
+        off
+        (scan-addr regs da off)
+        (bo.compiler-backend-type-size bases (& (ir-ty ety))))]
     [(BinOp _ op (Var x) (I64 c) aty)
       (let
         [k : i64 (offset-of op c)]
@@ -2304,7 +2289,7 @@
           (>= (array-ref regs x) 0)
           (not (array-ref da x).ok)
           (imm32? k))
-          (MirAddr true (array-ref regs x) mo.mir-no-reg 0 k)
+          (MirAddr true false (array-ref regs x) mo.mir-no-reg 0 k)
           (no-addr)))]
     [_ (no-addr)]))
 
@@ -2631,7 +2616,13 @@
         (set!
           (array-ref da v)
           (if a.ok
-            (MirAddr true r-rsp no-reg 0 (+ (array-ref slots a.idx) a.disp))
+            (MirAddr
+              true
+              false
+              r-rsp
+              no-reg
+              0
+              (+ (array-ref slots a.idx) a.disp))
             a))))
     (when
       on?
@@ -2738,17 +2729,25 @@
                 g
                 (return (no-addr)))]
             [_ (return (no-addr))])]
-        (sym-addr!
+        (sym-addr-ext!
           b
-          (& (bo.compiler-backend-function-or-global-addr-symbol pi g))))]))
+          (& (bo.compiler-backend-function-or-global-addr-symbol pi g))
+          (bo.compiler-backend-index-extern-references? pi g)))]))
 
-(define (sym-addr! [b : (&mut mo.MirFnBuilder)] [sym : (& str)]) : MirAddr
+(define (sym-addr-ext!
+  [b : (&mut mo.MirFnBuilder)]
+  [sym : (& str)]
+  [extern? : bool]) : MirAddr
   (MirAddr
     true
+    extern?
     mo.mir-rip-reg
     no-reg
     0
     (shl (+ (mo.mir-fn-builder-intern-sym! b sym) 1) 32)))
+
+(define (sym-addr! [b : (&mut mo.MirFnBuilder)] [sym : (& str)]) : MirAddr
+  (sym-addr-ext! b sym false))
 
 ;; What `p` points to, as a memory operand, if no instruction need form it.
 (define (pointee!
@@ -2777,14 +2776,18 @@
             [r : i64 (array-ref ctx.regs id)]
             (when
               (= r reg-spill)
-              (return (MirAddr true r-rsp no-reg 0 (array-ref ctx.slots id))))
+              (return
+                (MirAddr true false r-rsp no-reg 0 (array-ref ctx.slots id))))
             (if (= r reg-remat-load)
               (array-ref ctx.remat-loads id)
               (return (no-addr))))]
         [_ (return (no-addr))])]
     (if (bs.compiler-backend-inline-aggregate-global? pi.backend-state g)
       (no-addr)
-      (sym-addr! b (& (bo.compiler-backend-global-symbol-index pi g))))))
+      (sym-addr-ext!
+        b
+        (& (bo.compiler-backend-global-symbol-index pi g))
+        (bo.compiler-backend-index-extern-references? pi g)))))
 
 (define (load-f!
   [b : (&mut mo.MirFnBuilder)]
@@ -5237,11 +5240,15 @@
           [a : MirAddr (var-addr ctx rb)]
           [_ : unit
             (when
-              (and a.ok (!= disp 0) (imm32? (+ a.disp disp)))
+              (and
+                a.ok
+                (!= disp 0)
+                (!= a.base mo.mir-rip-reg)
+                (imm32? (+ a.disp disp)))
               (lea-addr!
                 b
                 dr
-                (MirAddr true a.base a.idx a.scale (+ a.disp disp)))
+                (MirAddr true false a.base a.idx a.scale (+ a.disp disp)))
               (return true))]
           [brg : i64 (load-ptr! b ctx pi rb dr)]
           (when (or (not (imm32? disp)) (< brg 0)) (return false))
@@ -5312,24 +5319,16 @@
     [off : (& c ir.CompilerIrValue) (resolve-val ctx ro)]
     [ba : MirAddr (pointee! b ctx pi rb)]
     ;; A spilled base or index is `reg-spill`, which `reload-addr!` replaces.
-    [spilled : MirAddr (MirAddr true reg-spill no-reg 0 0)]
-    [res : MirAddr
-      (compose-gep
-        (if (!= (spill-slot ctx rb) no-slot)
-          spilled
-          ba)
-        off
-        (if (!= (spill-slot ctx off) no-slot)
-          spilled
-          (var-addr ctx off))
-        (bo.compiler-backend-type-size ctx.bases ety))]
-    (if (and
-      res.ok
-      (= res.base mo.mir-rip-reg)
-      (extern-global-val? pi (resolve-val ctx rb))
-      (> (bit-and res.disp 0xffffffff) 65536))
-      (no-addr)
-      res)))
+    [spilled : MirAddr (MirAddr true false reg-spill no-reg 0 0)]
+    (compose-gep
+      (if (!= (spill-slot ctx rb) no-slot)
+        spilled
+        ba)
+      off
+      (if (!= (spill-slot ctx off) no-slot)
+        spilled
+        (var-addr ctx off))
+      (bo.compiler-backend-type-size ctx.bases ety))))
 
 ;; No spill slot: a frameless one may be below %rsp.
 (define no-slot : i64
@@ -5401,6 +5400,7 @@
               [a : MirAddr
                 (MirAddr
                   true
+                  addr.extern?
                   addr.base
                   addr.idx
                   addr.scale
@@ -5413,7 +5413,13 @@
           (load8!
             b
             scr
-            (MirAddr true addr.base addr.idx addr.scale (+ addr.disp (* k 8))))
+            (MirAddr
+              true
+              addr.extern?
+              addr.base
+              addr.idx
+              addr.scale
+              (+ addr.disp (* k 8))))
           (rsp-store-r! b scr (gdv ctx dst k)))
         true])))
 
@@ -5501,6 +5507,7 @@
                                   8
                                   (MirAddr
                                     true
+                                    addr.extern?
                                     addr.base
                                     addr.idx
                                     addr.scale
@@ -5518,6 +5525,7 @@
                       8
                       (MirAddr
                         true
+                        addr.extern?
                         addr.base
                         addr.idx
                         addr.scale
@@ -6446,7 +6454,7 @@
                 (< yr 16)
                 (not (deferred? ctx y))
                 (>= (scale-shift n) 0))
-                (MirAddr true yr xr (scale-shift n) 0)
+                (MirAddr true false yr xr (scale-shift n) 0)
                 (no-addr)))]
           [_
             (match (const-val o)
@@ -6454,9 +6462,9 @@
                 (cond
                   [(not (imm32? k)) (no-addr)]
                   [(>= (scale-shift (- n 1)) 0)
-                    (MirAddr true xr xr (scale-shift (- n 1)) k)]
+                    (MirAddr true false xr xr (scale-shift (- n 1)) k)]
                   [(and (>= n 4) (>= (scale-shift n) 0))
-                    (MirAddr true no-reg xr (scale-shift n) k)]
+                    (MirAddr true false no-reg xr (scale-shift n) k)]
                   [else (no-addr)])]
               [(None) (no-addr)])]))]
     [_ (no-addr)]))
@@ -8121,6 +8129,7 @@
                     tmp
                     (MirAddr
                       true
+                      false
                       base
                       ix
                       (pick rip? 0 (bit-and (shr tr.aux 24) 0xff))
@@ -8240,7 +8249,7 @@
     [r : i64 (load-ptr! b ctx pi v scr)]
     (if (< r 0)
       (no-addr)
-      (MirAddr true r no-reg 0 0))))
+      (MirAddr true false r no-reg 0 0))))
 
 (define (addr-mask [a : MirAddr]) : i64
   (bit-or
@@ -8380,7 +8389,7 @@
           (not (copy-thunk-known? b st (& (copy-thunk-key size sr dr bias)))))
         (when (!= sr 10) (rr! b 10 sr))
         (if (!= bias 0)
-          (lea-addr! b 11 (MirAddr true dr no-reg 0 bias))
+          (lea-addr! b 11 (MirAddr true false dr no-reg 0 bias))
           (when (!= dr 11) (rr! b 11 dr)))
         (set! sr 10)
         (set! dr 11)
@@ -8519,7 +8528,7 @@
         (store-addr-r!
           b
           c
-          (MirAddr true da.base da.idx da.scale (+ da.disp off))
+          (MirAddr true da.extern? da.base da.idx da.scale (+ da.disp off))
           gp)
         (+= off c)))
     true))
@@ -9326,7 +9335,7 @@
               ii
               cur
               dst
-              (MirAddr true r-rsp no-reg 0 soff)
+              (MirAddr true false r-rsp no-reg 0 soff)
               no-slot
               no-slot))]
         (when (!= fused -2) (return fused))
@@ -9778,7 +9787,9 @@
           (when
             (grp? t)
             (return
-              (ok-next (emit-gload! b ctx dst (MirAddr true brg no-reg 0 0)) ii)))
+              (ok-next
+                (emit-gload! b ctx dst (MirAddr true false brg no-reg 0 0))
+                ii)))
           (mem! b mo.mir-op-load (ty-w t) treg brg no-reg 0 (ty-s t) 0)
           (ok-next (store-var! b ctx dst treg) ii)))]
     [(or (StorePtr p v ty) (StoreOwned p v ty))
@@ -10450,13 +10461,14 @@
                       (-= (array-ref defs d) 1))]
                   [(AddrOf _ src _)
                     (set! (array-ref dblk d) bi)
-                    (set! (array-ref da d) (MirAddr true no-reg src 0 0))]
+                    (set! (array-ref da d) (MirAddr true false no-reg src 0 0))]
                   [(Gep _ (Var base) (I64 k) ety)
                     (set! (array-ref dblk d) bi)
                     (set!
                       (array-ref da d)
                       (MirAddr
                         (imm32? k)
+                        false
                         base
                         -1
                         0
@@ -10475,7 +10487,7 @@
               (if (< a.base v)
                 (array-ref da a.base)
                 (no-addr))]
-            (set! a (MirAddr up.ok no-reg up.idx 0 (+ up.disp a.disp)))))
+            (set! a (MirAddr up.ok false no-reg up.idx 0 (+ up.disp a.disp)))))
         (unless
           (and
             a.ok
@@ -10770,7 +10782,7 @@
     ctx.calls?)
   (when
     ctx.anchor?
-    (lea-addr! b r-rbp (MirAddr true r-rsp no-reg 0 frame-anchor)))
+    (lea-addr! b r-rbp (MirAddr true false r-rsp no-reg 0 frame-anchor)))
   (when
     ctx.main?
     (emit-main-prologue-body! b ctx.bases tp st pi globals emit-entry crt-entry))
