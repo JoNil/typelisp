@@ -1433,7 +1433,10 @@
   (len i64))
 
 (defenum CtfeLayoutInfo
-  (Info String bool i64 i64 CtfeLayoutFieldList))
+  (Info String bool i64 i64 CtfeLayoutFieldList)
+  ;; Points at the canonical entry's slot after a module's declaration added a
+  ;; bare-name alias; resolved by `ctfe-layout-info-list-ref`.
+  (Alias i64))
 
 ;; A nominal declaration whose layout was unknown when its entry was recorded:
 ;; `slot`, and `alias-slot` (the bare-name entry it added, or -1), hold the -1
@@ -2007,7 +2010,12 @@
 (define (ctfe-layout-info-list-ref
   [items : (& CtfeLayoutInfoList)]
   [index : i64]) : CtfeLayoutInfo
-  (owned_view.compiler-owned-element-view items.slots index))
+  (let
+    [entry : CtfeLayoutInfo
+      (owned_view.compiler-owned-element-view items.slots index)]
+    (match (& entry)
+      [(Alias target) (ctfe-layout-info-list-ref items target)]
+      [_ entry])))
 
 (define (ctfe-layout-info-list-push-id
   [items : CtfeLayoutInfoList]
@@ -2200,7 +2208,9 @@
   unit)
 
 ;; Ensure `key-id` is present (storing `info` when absent) and point a missing
-;; `alias-id` at that same slot, sharing the layout without copying it.
+;; `alias-id` at its own slot holding a reference to the canonical slot, so the
+;; metadata stays copy-free while a later root declaration may overwrite the
+;; alias slot independently.
 (define (ctfe-layout-info-list-add-with-alias
   [layouts : CtfeLayoutInfoList]
   [info : CtfeLayoutInfo]
@@ -2213,16 +2223,10 @@
         [(LookupMissing) (ctfe-layout-info-list-push-id layouts info key-id)])]
     (if (ctfe_key_map.contains? (& with-key.index) alias-id)
       with-key
-      (let
-        [slots : (__tl_dyn-array CtfeLayoutInfo) with-key.slots]
-        [index : ctfe_key_map.Map with-key.index]
-        [pending : (__tl_dyn-array CtfeLayoutPending) with-key.pending]
-        [len : i64 with-key.len]
-        (match (ctfe_key_map.get (& index) key-id)
-          [(LookupFound slot)
-            (ctfe_key_map.insert-ref! (&mut index) alias-id slot)
-            (CtfeLayoutInfoList slots index len pending)]
-          [(LookupMissing) (CtfeLayoutInfoList slots index len pending)])))))
+      (match (ctfe_key_map.get (& with-key.index) key-id)
+        [(LookupFound slot)
+          (ctfe-layout-info-list-push-id with-key (Alias slot) alias-id)]
+        [(LookupMissing) with-key]))))
 
 (define (ctfe-layout-info-lookup-name-id
   [layouts : (& CtfeLayoutInfoList)]
@@ -6000,7 +6004,8 @@
         [(Info _ _ size align _)
           (if alignment?
             align
-            size)])]
+            size)]
+        [(Alias _) missing])]
     [(None) missing]))
 
 ;; Distinguish an oversized array from an unknown or unsized element (-1).
@@ -6405,7 +6410,8 @@
                 (str_cat.str-cat
                   "offset-of unknown field "
                   (ci.intern-str field-name-id)))]))
-        (ctfe-eval-error expr "offset-of requires struct layout type"))]))
+        (ctfe-eval-error expr "offset-of requires struct layout type"))]
+    [(Alias _) (ctfe-eval-error expr "offset-of requires struct layout type")]))
 
 (define (ctfe-opaque-field-diagnostic [expr : (& ast.AstExpr)]) : cdiag.CompilerDiagnostic
   (ctfe-diagnostic-at-expr
