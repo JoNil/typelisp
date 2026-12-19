@@ -2563,6 +2563,10 @@
       (match b
         [(Export b-symbol) (spec_ci.intern-id-eq? a-symbol b-symbol)]
         [_ false])]
+    [(CExport a-symbol)
+      (match b
+        [(CExport b-symbol) (spec_ci.intern-id-eq? a-symbol b-symbol)]
+        [_ false])]
     [(SpmdCallable a-items)
       (match b
         [(SpmdCallable b-items)

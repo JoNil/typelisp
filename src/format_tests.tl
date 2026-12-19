@@ -140,6 +140,16 @@
         "(define (main) : i64\n  (begin\n    (array-ref items 0).value\n    (tuple-ref items 0).value\n    (deref item).inner.value))"))))
 
 (test
+  fmt-c-export-metadata-preserved
+  (unless
+    (and
+      (fmt-render-80-fixpoint?
+        "(define (c-add [a : i32] [b : i32])\n  (:c-export \"c_add\") : i32\n  (+ a b))")
+      (fmt-render-80-fixpoint?
+        "(define (c-cold [a : i32])\n  (:c-export \"c_cold\")\n  (:cold) : i32\n  a)"))
+    (io.panic "fmt :c-export metadata regression")))
+
+(test
   fmt-variadic-parameter-ellipsis-stays-attached
   (unless
     (fmt-variadic-params-ok?)

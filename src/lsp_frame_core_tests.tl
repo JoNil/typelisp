@@ -4728,3 +4728,69 @@
               (string.copy (& (array-ref expected index).name)))))))))
 
 (cfg test (test lsp-must-use-inventory (lsp-must-use-check-inventory!)))
+
+(cfg
+  test
+  (test
+    lsp-c-export-metadata-semantic-tokens-and-check
+    (let
+      [transport : arena.Arena (arena.make)]
+      [job : tc.TcJobState (tc.tc-job-state-new)]
+      [state : lvf.LspServerState (lsp.lsp-server-state-new)]
+      [ok-uri : String "file:///virtual/c_export_ok.tl"]
+      [bad-uri : String "file:///virtual/c_export_bad.tl"]
+      (set!
+        state
+        (lsp-test-deliver
+          state
+          (lsp-test-document-event
+            "textDocument/didOpen"
+            (& ok-uri)
+            "(define (c-add [a : i32] [b : i32])\n  (:c-export \"pub_c_add\") : i32\n  (+ a b))\n(define (main) : i64 0)\n"
+            1)
+          transport
+          job))
+      (let
+        [ok-diag : String (lsp.lsp-frame-memory-copy-stdout)]
+        (unless
+          (string.contains (& ok-diag) "\"diagnostics\":[]")
+          (io.panic "LSP should accept valid :c-export declaration")))
+      (set!
+        state
+        (lsp-test-deliver
+          state
+          (lsp.lsp-json-obj
+            "jsonrpc"
+            (JsonString "2.0")
+            "id"
+            (lsp.lsp-json-number 2)
+            "method"
+            (JsonString "textDocument/semanticTokens/full")
+            "params"
+            (lsp.lsp-json-obj
+              "textDocument"
+              (lsp.lsp-json-obj "uri" (JsonString (string.copy (& ok-uri))))))
+          transport
+          job))
+      (let
+        [toks : String (lsp.lsp-frame-memory-copy-stdout)]
+        (unless
+          (string.contains (& toks) "\"data\":[")
+          (io.panic
+            "LSP semanticTokens/full should return token data for :c-export")))
+      (set!
+        state
+        (lsp-test-deliver
+          state
+          (lsp-test-document-event
+            "textDocument/didOpen"
+            (& bad-uri)
+            "(define (c-bad [s : String])\n  (:c-export \"pub_c_bad\") : i64\n  0)\n(define (main) : i64 0)\n"
+            1)
+          transport
+          job))
+      (let
+        [bad-diag : String (lsp.lsp-frame-memory-copy-stdout)]
+        (unless
+          (string.contains (& bad-diag) "has no C ABI form")
+          (io.panic "LSP should diagnose invalid :c-export signature"))))))

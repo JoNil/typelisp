@@ -10996,6 +10996,7 @@
                 (= head-position 3)
                 (= start (+ metadata-colon 1))
                 (or
+                  (string.eq spelling "c-export")
                   (string.eq spelling "cold")
                   (string.eq spelling "ignore")
                   (string.eq spelling "slow")

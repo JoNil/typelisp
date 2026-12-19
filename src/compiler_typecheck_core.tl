@@ -108189,7 +108189,7 @@
         (match (csym.compiler-symbols-decl-unwrapped-ref-at-index
           (tc-context-symbols ctx)
           index)
-          [(DefFn _ _ _ _ _ (Export export))
+          [(DefFn _ _ _ _ _ (or (Export export) (CExport export)))
             (when (ci.intern-id-eq? export symbol) (return true))]
           [(Extern _ _ (Function) metadata _)
             (match metadata
@@ -109085,7 +109085,7 @@
                 (and
                   (>= collector.foreign 0)
                   (match metadata
-                    [(Export _) true]
+                    [(or (Export _) (CExport _)) true]
                     [_ false]))
                 (tc-arena-store-foreign-decl! owner collector index))
               (set! collector.params params.len)
@@ -154613,7 +154613,7 @@
             (tc-elide-function-signature (tc-context-type-bases ctx) params ret))]
         [rt (ast.AstMaybeType.Some s.ret)]
         (match metadata
-          [(Export _)
+          [(or (Export _) (CExport _))
             (try (tc-reject-plain-func-type ctx (& s.ret)))
             (for [i (iterator.range 0 (ast.ast-param-list-len (& s.params)))]
               (match (ast.ast-param-list-get

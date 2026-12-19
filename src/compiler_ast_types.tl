@@ -705,7 +705,8 @@
 ;; sentinels cannot reach render or surface-serialization paths.
 (defenum AstFnExport
   (No)
-  (Export ci.InternId))
+  (Export ci.InternId)
+  (CExport ci.InternId))
 
 (defenum AstSpmdParamClass
   (Uniform)
@@ -775,12 +776,14 @@
   ;; without loading their source modules.
   (Inline AstParamList AstType i64))
 
-;; Export and callable metadata are mutually exclusive. Keep the common `No`
-;; and export cases inline at the old `AstFnExport` footprint, while boxing the
-;; rare specialization list so every ordinary function remains allocation-free.
+;; Export, C-export, and callable metadata are mutually exclusive. Keep the
+;; common `No` and export cases inline at the old `AstFnExport` footprint,
+;; while boxing the rare specialization list so every ordinary function remains
+;; allocation-free.
 (defenum AstFnMetadata
   (No)
   (Export ci.InternId)
+  (CExport ci.InternId)
   (SpmdCallable (Box AstSpmdSpecializationList)))
 
 (defenum AstExternMetadata
@@ -7015,6 +7018,9 @@
 (define (ast-fn-export-id [name : ci.InternId]) : AstFnExport
   (Export name))
 
+(define (ast-fn-c-export-id [name : ci.InternId]) : AstFnExport
+  (CExport name))
+
 (define (ast-spmd-param-class-list-with-capacity [capacity : i64]) : AstSpmdParamClassList
   (AstSpmdParamClassList
     (__tl_make-array
@@ -7334,6 +7340,7 @@
   (match metadata
     [(No) No]
     [(Export symbol) (Export symbol)]
+    [(CExport symbol) (CExport symbol)]
     [(SpmdCallable items)
       (SpmdCallable
         (box (ast-spmd-specialization-list-clone (& (deref items)))))]))
@@ -7341,7 +7348,8 @@
 (define (ast-fn-metadata [export : AstFnExport]) : AstFnMetadata
   (match export
     [(No) No]
-    [(Export symbol) (Export symbol)]))
+    [(Export symbol) (Export symbol)]
+    [(CExport symbol) (CExport symbol)]))
 
 (define (ast-fn-metadata-full
   [export : AstFnExport]
@@ -7353,6 +7361,12 @@
 (define (ast-fn-metadata-export [metadata : (& AstFnMetadata)]) : AstFnExport
   (match metadata
     [(Export symbol) (Export symbol)]
+    [(CExport symbol) (CExport symbol)]
+    [_ No]))
+
+(define (ast-fn-metadata-c-export [metadata : (& AstFnMetadata)]) : AstFnExport
+  (match metadata
+    [(CExport symbol) (CExport symbol)]
     [_ No]))
 
 (define (ast-fn-metadata-spmd-callable [metadata : (& AstFnMetadata)]) : AstSpmdCallable

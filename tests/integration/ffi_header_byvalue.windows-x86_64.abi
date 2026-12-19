@@ -37,20 +37,20 @@ field x 0 0 i32
 field y 4 0 i32
 field z 8 0 i32
 end
-export fb_big_shift fb_big_shift$typelisp
+export function fb_big_shift fb_big_shift$typelisp
 at 112 1 114 42 tests/integration/ffi_header_byvalue.tl
 ret struct Big
 param struct Big
 param i64
 end
-export fb_big_sum fb_big_sum$typelisp
+export function fb_big_sum fb_big_sum$typelisp
 at 116 1 118 63 tests/integration/ffi_header_byvalue.tl
 ret i64
 param i64
 param struct Big
 param i64
 end
-export fb_bool_count fb_bool_count$typelisp
+export function fb_bool_count fb_bool_count$typelisp
 at 55 1 89 11 tests/integration/ffi_header_byvalue.tl
 ret i64
 param bool
@@ -62,39 +62,39 @@ param bool
 param bool
 param bool
 end
-export fb_bool_xor fb_bool_xor$typelisp
+export function fb_bool_xor fb_bool_xor$typelisp
 at 51 1 53 12 tests/integration/ffi_header_byvalue.tl
 ret bool
 param bool
 param bool
 end
-export fb_int_float_step fb_int_float_step$typelisp
+export function fb_int_float_step fb_int_float_step$typelisp
 at 95 1 97 36 tests/integration/ffi_header_byvalue.tl
 ret struct IntFloat
 param struct IntFloat
 end
-export fb_mixed_swap fb_mixed_swap$typelisp
+export function fb_mixed_swap fb_mixed_swap$typelisp
 at 120 1 122 45 tests/integration/ffi_header_byvalue.tl
 ret struct Mixed
 param struct Mixed
 end
-export fb_rgb_bright fb_rgb_bright$typelisp
+export function fb_rgb_bright fb_rgb_bright$typelisp
 at 108 1 110 66 tests/integration/ffi_header_byvalue.tl
 ret bool
 param struct Rgb
 end
-export fb_rgb_invert fb_rgb_invert$typelisp
+export function fb_rgb_invert fb_rgb_invert$typelisp
 at 99 1 106 30 tests/integration/ffi_header_byvalue.tl
 ret struct Rgb
 param struct Rgb
 param bool
 end
-export fb_segment_flip fb_segment_flip$typelisp
+export function fb_segment_flip fb_segment_flip$typelisp
 at 124 1 126 25 tests/integration/ffi_header_byvalue.tl
 ret struct Segment
 param struct Segment
 end
-export fb_spill fb_spill$typelisp
+export function fb_spill fb_spill$typelisp
 at 139 1 165 31 tests/integration/ffi_header_byvalue.tl
 ret f64
 param i32
@@ -108,13 +108,13 @@ param struct Rgb
 param bool
 param struct Pair
 end
-export fb_tagged_bump fb_tagged_bump$typelisp
+export function fb_tagged_bump fb_tagged_bump$typelisp
 at 128 1 135 17 tests/integration/ffi_header_byvalue.tl
 ret struct Tagged
 param struct Tagged
 param bool
 end
-export fb_vec3_scale fb_vec3_scale$typelisp
+export function fb_vec3_scale fb_vec3_scale$typelisp
 at 91 1 93 40 tests/integration/ffi_header_byvalue.tl
 ret struct Vec3
 param struct Vec3
