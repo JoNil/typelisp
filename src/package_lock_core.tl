@@ -1775,11 +1775,14 @@
 ;; The private owner marker survives removal of derived outputs. Discard that
 ;; read and capture again under the writer's guard.
 (define (package-edit-admit-files
+  [comptime T : type]
   [path : (& str)]
-  [read-text : (-> (& str) io.ResultIoString)]
+  [ctx : (& ctx T)]
+  [overlay : bool]
+  [read-text : (-> (& ctx T) bool (& str) io.ResultIoString)]
   [lock-input : (&mut ResultPackageLockSnapshot)]) : io.ResultIoString
   (let
-    [source (try (read-text path))]
+    [source (try (read-text ctx overlay path))]
     (set!
       (deref lock-input)
       (package-edit-read-file
@@ -1787,8 +1790,11 @@
     (OkIoString source)))
 
 (define (package-edit-manifest-text
+  [comptime T : type]
   [path : (& str)]
-  [read-text : (-> (& str) io.ResultIoString)]
+  [ctx : (& ctx T)]
+  [overlay : bool]
+  [read-text : (-> (& ctx T) bool (& str) io.ResultIoString)]
   [lock-input : (&mut ResultPackageLockSnapshot)])
   (:cold) : io.ResultIoString
   (let
@@ -1798,7 +1804,13 @@
       (try (package-edit-enrolled? (& root) (& candidate)))
       (let
         [first : io.ResultIoString
-          (package-edit-admit-files path read-text lock-input)]
+          (package-edit-admit-files
+            (type T)
+            path
+            ctx
+            overlay
+            read-text
+            lock-input)]
         (unless
           (try (package-edit-enrolled? (& root) (& candidate)))
           (return first))))
@@ -1814,7 +1826,14 @@
       [result : io.ResultIoString
         (match (package-edit-recover (& guard) (& root) true)
           [(Err message) (ErrIoString (IoUnknown message))]
-          [(Ok _) (package-edit-admit-files path read-text lock-input)])]
+          [(Ok _)
+            (package-edit-admit-files
+              (type T)
+              path
+              ctx
+              overlay
+              read-text
+              lock-input)])]
       (match (package-edit-release lock)
         [(Err message) (ErrIoString (IoUnknown message))]
         [(Ok _) result]))))
