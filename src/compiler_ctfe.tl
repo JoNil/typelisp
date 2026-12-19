@@ -3851,7 +3851,12 @@
                 (cbi.compiler-builtin-table-current?)
                 (or
                   (and (ctfe-builtin-size-align-id? raw-id) (= args.len 1))
-                  (and (ctfe-builtin-offset-of-id? raw-id) (= args.len 2)))))]))]
+                  (and (ctfe-builtin-offset-of-id? raw-id) (= args.len 2)))
+                (match (ast.ast-expr-unspan-with-pools
+                  (& (ctfe-env-pools env))
+                  (& (ctfe-ast-get env (ast.ast-expr-list-get args 0 0))))
+                  [(TypeLiteral _) true]
+                  [_ false])))]))]
     [_ false]))
 
 ;; Static scalar kind of ID without evaluating it (1-8 ints, 10 untyped int,
@@ -3871,9 +3876,10 @@
             (if (and (>= k 0) (< k 16))
               k
               (ctfe-int-static-kind inner-id env false))]
-          (if (and (> c 0) (<= c ctfe-int-kind-untyped))
-            ctfe-int-kind-i64
-            c))]
+          (cond
+            [(and (> c 0) (<= c ctfe-int-kind-untyped)) ctfe-int-kind-i64]
+            [(= c 12) 13]
+            [else c]))]
       [(Literal lit)
         (match lit
           [(Int _ _) ctfe-int-kind-untyped]
@@ -3950,9 +3956,9 @@
       [o : i64 (ctfe-int-static-kind id env c)]
       (cond
         [(ctfe-int-typed-kind? o) o]
-        [(or (ctfe-int-kind-untyped? k) (ctfe-int-kind-untyped? o))
+        [(and (ctfe-int-kind-untyped? k) (ctfe-int-kind-untyped? o))
           ctfe-int-kind-untyped]
-        [(or (= k 13) (= o 13)) 13]
+        [(and (= k 13) (= o 13)) 13]
         [else 0]))))
 
 (define (ctfe-int-static-binding-type [kind : i64]) : ast.AstType
@@ -3988,7 +3994,8 @@
                   (ctfe-int-static-kind value-box env false))]))
           ctx?)])))
 
-;; The first scalar type an arm other than SKIP states, else untyped int/float.
+;; The first scalar type an arm other than SKIP states, else untyped int/float
+;; only when every non-skipped arm agrees (never when any arm is unknown 0).
 (define (ctfe-int-static-arms-kind
   [arms : (& arms ast.AstMatchArmList)]
   [skip : i64]
@@ -3997,6 +4004,7 @@
   [ctx? : bool]) : i64
   (let
     [kind : i64 0]
+    [unknown? : bool false]
     (for [index (iterator.range 0 arms.len)]
       (unless
         (= index skip)
@@ -4014,10 +4022,17 @@
               (cond
                 [(ctfe-int-typed-kind? arm-kind) (return arm-kind)]
                 [(ctfe-int-kind-untyped? arm-kind)
-                  (set! kind ctfe-int-kind-untyped)]
-                [(and (= kind 0) (= arm-kind 13)) (set! kind 13)]
-                [else unit]))])))
-    kind))
+                  (if (or (= kind 0) (ctfe-int-kind-untyped? kind))
+                    (set! kind ctfe-int-kind-untyped)
+                    (set! unknown? true))]
+                [(= arm-kind 13)
+                  (if (or (= kind 0) (= kind 13))
+                    (set! kind 13)
+                    (set! unknown? true))]
+                [else (set! unknown? true)]))])))
+    (if unknown?
+      0
+      kind)))
 
 (define (ctfe-int-static-pattern-env
   [pattern : ast.AstPattern]

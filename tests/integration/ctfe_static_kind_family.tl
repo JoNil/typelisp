@@ -20,6 +20,12 @@
 (define (dummy-i8) : i8
   1)
 
+(define (dummy-i64) : i64
+  1)
+
+(define (size-of [x : i64]) : u32
+  (cast x : u32))
+
 (defmacro (twice [e : Expr]) : Expr
   `(+ ,e ,e))
 
@@ -636,6 +642,294 @@
           (comptime (offset-of (type FloatBox) val))
           (shl 1 31))))))
 
+(define (check-r1-regressions) : i64
+  (+
+    ;; Finding 1: joining unknown (0) with untyped float (13) must not forge f64.
+    (check-pair
+      "unknown+float let add under f32"
+      33554432
+      (comptime
+        (let
+          [_unused 1]
+          (twice
+            (cast
+              (ann
+                (comptime
+                  (if true
+                    (+ (+ 16777216.0 0.75) 0.75)
+                    (let
+                      [x (+ (dummy-f32) 1.0)]
+                      x)))
+                : f32)
+              : i64))))
+      (let
+        [_unused 1]
+        (twice
+          (cast
+            (ann
+              (if true
+                (+ (+ 16777216.0 0.75) 0.75)
+                (let
+                  [x (+ (dummy-f32) 1.0)]
+                  x))
+              : f32)
+            : i64))))
+    (check-pair
+      "unknown+float let if under f32"
+      33554432
+      (comptime
+        (let
+          [_unused 1]
+          (twice
+            (cast
+              (ann
+                (comptime
+                  (if true
+                    (+ (+ 16777216.0 0.75) 0.75)
+                    (let
+                      [x
+                        (if false
+                          (dummy-f32)
+                          1.0)]
+                      x)))
+                : f32)
+              : i64))))
+      (let
+        [_unused 1]
+        (twice
+          (cast
+            (ann
+              (if true
+                (+ (+ 16777216.0 0.75) 0.75)
+                (let
+                  [x
+                    (if false
+                      (dummy-f32)
+                      1.0)]
+                  x))
+              : f32)
+            : i64))))
+    ;; Finding 1: joining unknown (0) with untyped int (10) must not forge i32.
+    (check-pair
+      "unknown+int let add under u32"
+      1073741822
+      (comptime
+        (let
+          [_unused 1]
+          (twice
+            (comptime
+              (ann
+                (if true
+                  (shr (bit-not 0) (ann 3 : u8))
+                  (let
+                    [x (+ (dummy-u32) 1)]
+                    x))
+                : u32)))))
+      (let
+        [_unused 1]
+        (twice
+          (cast
+            (ann
+              (if true
+                (shr (bit-not 0) (ann 3 : u8))
+                (let
+                  [x (+ (dummy-u32) 1)]
+                  x))
+              : u32)
+            : i64))))
+    (check-pair
+      "unknown+int let match arms under u32"
+      1073741822
+      (comptime
+        (let
+          [_unused 1]
+          (twice
+            (comptime
+              (ann
+                (if true
+                  (shr (bit-not 0) (ann 3 : u8))
+                  (let
+                    [x
+                      (match 1
+                        [1 (dummy-u32)]
+                        [_ 1])]
+                    x))
+                : u32)))))
+      (let
+        [_unused 1]
+        (twice
+          (cast
+            (ann
+              (if true
+                (shr (bit-not 0) (ann 3 : u8))
+                (let
+                  [x
+                    (match 1
+                      [1 (dummy-u32)]
+                      [_ 1])]
+                  x))
+              : u32)
+            : i64))))
+    (check-pair
+      "unknown+int match scrutinee binder under u32"
+      1073741822
+      (comptime
+        (let
+          [_unused 1]
+          (twice
+            (comptime
+              (ann
+                (if true
+                  (shr (bit-not 0) (ann 3 : u8))
+                  (match (+ (dummy-u32) 1)
+                    [x x]))
+                : u32)))))
+      (let
+        [_unused 1]
+        (twice
+          (cast
+            (ann
+              (if true
+                (shr (bit-not 0) (ann 3 : u8))
+                (match (+ (dummy-u32) 1)
+                  [x x]))
+              : u32)
+            : i64))))
+    (check-pair
+      "unknown+int let add with shl under i64"
+      4294967296
+      (comptime
+        (let
+          [_unused 1]
+          (twice
+            (comptime
+              (ann
+                (if true
+                  (shl 1 31)
+                  (let
+                    [x (+ (dummy-i64) 1)]
+                    x))
+                : i64)))))
+      (let
+        [_unused 1]
+        (twice
+          (ann
+            (if true
+              (shl 1 31)
+              (let
+                [x (+ (dummy-i64) 1)]
+                x))
+            : i64))))
+    ;; Finding 2: comptime f64 adapts to f32 without suppressing f32 context.
+    (check-pair
+      "comptime f64 sibling adapts to f32"
+      33554432
+      (comptime
+        (let
+          [_unused 1]
+          (twice
+            (cast
+              (ann
+                (comptime
+                  (if true
+                    (+ (+ 16777216.0 0.75) 0.75)
+                    (comptime (ann 1.0 : f64))))
+                : f32)
+              : i64))))
+      (let
+        [_unused 1]
+        (twice
+          (cast
+            (ann
+              (if true
+                (+ (+ 16777216.0 0.75) 0.75)
+                (comptime (ann 1.0 : f64)))
+              : f32)
+            : i64))))
+    (check-pair
+      "comptime f64 in unknown+float let adapts to f32"
+      33554432
+      (comptime
+        (let
+          [_unused 1]
+          (twice
+            (cast
+              (ann
+                (comptime
+                  (if true
+                    (+ (+ 16777216.0 0.75) 0.75)
+                    (let
+                      [x (+ (dummy-f32) (comptime (ann 1.0 : f64)))]
+                      x)))
+                : f32)
+              : i64))))
+      (let
+        [_unused 1]
+        (twice
+          (cast
+            (ann
+              (if true
+                (+ (+ 16777216.0 0.75) 0.75)
+                (let
+                  [x (+ (dummy-f32) (comptime (ann 1.0 : f64)))]
+                  x))
+              : f32)
+            : i64))))
+    (check-pair
+      "comptime f64 sibling without ctx keeps f64"
+      16777217
+      (cast
+        (comptime
+          (if false
+            (comptime (ann 1.0 : f64))
+            (+ (+ 16777216.0 0.75) 0.75)))
+        : i64)
+      (cast
+        (if false
+          (comptime (ann 1.0 : f64))
+          (+ (+ 16777216.0 0.75) 0.75))
+        : i64))
+    (check-pair
+      "comptime f32 sibling without ctx stays f32"
+      16777216
+      (cast
+        (comptime
+          (if false
+            (comptime (ann 1.0 : f32))
+            (+ (+ 16777216.0 0.75) 0.75)))
+        : i64)
+      (cast
+        (ann
+          (if false
+            (comptime (ann 1.0 : f32))
+            (+ (+ 16777216.0 0.75) 0.75))
+          : f32)
+        : i64))
+    ;; Finding 3: top-level user (size-of 1) must not forge i64 or suppress u32.
+    (check-pair
+      "top-level user size-of does not suppress u32"
+      1073741822
+      (comptime
+        (let
+          [_unused 1]
+          (twice
+            (comptime
+              (ann
+                (if true
+                  (shr (bit-not 0) (ann 3 : u8))
+                  (size-of 1))
+                : u32)))))
+      (let
+        [_unused 1]
+        (twice
+          (cast
+            (ann
+              (if true
+                (shr (bit-not 0) (ann 3 : u8))
+                (size-of 1))
+              : u32)
+            : i64))))))
+
 (define (main) : i64
   (let
     [failures : i64
@@ -643,7 +937,9 @@
         (check-readme-repros)
         (+
           (check-struct-get-cases)
-          (+ (check-box-cases) (check-family-and-layout-cases))))]
+          (+
+            (check-box-cases)
+            (+ (check-family-and-layout-cases) (check-r1-regressions)))))]
     (if (= failures 0)
       42
       failures)))

@@ -6644,3 +6644,469 @@
             -128
             "same-family i8 static kind still suppresses i64 context")]
         [_ (io.panic "i8 static kind in i64 context failed")]))))
+
+(test
+  compiler-ctfe-static-kind-unknown-join-comptime-and-layout-arg
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [env : ctfe.CtfeEnv (ctfe.ctfe-env-empty)]
+    [dummy-fn : i64 (ctfe.ctfe-materialize-generated-name-id "dummy-unknown")]
+    [x-id : i64 (ctfe.ctfe-materialize-generated-name-id "x-unknown-join")]
+    [field-id : i64 (ctfe.ctfe-materialize-generated-name-id "val")]
+    [size-id : i64 (ctfe.ctfe-builtin "size-of")]
+    [align-id : i64 (ctfe.ctfe-builtin "align-of")]
+    [offset-id : i64 (ctfe.ctfe-builtin "offset-of")]
+    [one-i : i64 (ctfe.ctfe-ast-push (& env) (Literal (ast.ast-lit-int 1)))]
+    [two-i : i64 (ctfe.ctfe-ast-push (& env) (Literal (ast.ast-lit-int 2)))]
+    [one-f : i64
+      (ctfe.ctfe-ast-push (& env) (Literal (ast.ast-lit-float "1.0")))]
+    [two-f : i64
+      (ctfe.ctfe-ast-push (& env) (Literal (ast.ast-lit-float "2.0")))]
+    [bool-false : i64 (ctfe.ctfe-ast-push (& env) (Literal (Bool false)))]
+    [bool-true : i64 (ctfe.ctfe-ast-push (& env) (Literal (Bool true)))]
+    [x-var : i64 (ctfe.ctfe-ast-push (& env) (Var x-id))]
+    [unknown-call : i64
+      (ctfe.ctfe-ast-push
+        (& env)
+        (Call
+          (ctfe.ctfe-ast-push (& env) (Var dummy-fn))
+          (ast.ast-expr-list-new)))]
+    [add-unk-f : i64
+      (ctfe.ctfe-ast-push (& env) (Binary (Add) unknown-call one-f))]
+    [add-f-unk : i64
+      (ctfe.ctfe-ast-push (& env) (Binary (Add) one-f unknown-call))]
+    [add-unk-i : i64
+      (ctfe.ctfe-ast-push (& env) (Binary (Add) unknown-call one-i))]
+    [add-i-unk : i64
+      (ctfe.ctfe-ast-push (& env) (Binary (Add) one-i unknown-call))]
+    [if-unk-f : i64
+      (ctfe.ctfe-ast-push (& env) (If bool-false unknown-call one-f))]
+    [if-f-unk : i64
+      (ctfe.ctfe-ast-push (& env) (If bool-false one-f unknown-call))]
+    [shl-lit-unk : i64
+      (ctfe.ctfe-ast-push (& env) (Binary (Shl) one-i unknown-call))]
+    [let-add-unk-f : i64
+      (ctfe.ctfe-ast-push
+        (& env)
+        (Let
+          (box
+            (ast.AstLet.Let
+              (ast.ast-let-binding-cons
+                (& (ast.ast-let-binding-id x-id (No) add-unk-f))
+                (& (ast.ast-let-binding-list-new)))
+              x-var))))]
+    [let-if-unk-f : i64
+      (ctfe.ctfe-ast-push
+        (& env)
+        (Let
+          (box
+            (ast.AstLet.Let
+              (ast.ast-let-binding-cons
+                (& (ast.ast-let-binding-id x-id (No) if-unk-f))
+                (& (ast.ast-let-binding-list-new)))
+              x-var))))]
+    [let-add-unk-i : i64
+      (ctfe.ctfe-ast-push
+        (& env)
+        (Let
+          (box
+            (ast.AstLet.Let
+              (ast.ast-let-binding-cons
+                (& (ast.ast-let-binding-id x-id (No) add-unk-i))
+                (& (ast.ast-let-binding-list-new)))
+              x-var))))]
+    [match-unk-int : i64
+      (ctfe.ctfe-ast-push
+        (& env)
+        (Match
+          (box
+            (ast.AstMatch.Match
+              one-i
+              (ast.ast-match-arm-cons
+                (&
+                  (ast.ast-match-arm (Literal (ast.ast-lit-int 1)) unknown-call))
+                (&
+                  (ast.ast-match-arm-cons
+                    (& (ast.ast-match-arm Wildcard one-i))
+                    (& (ast.ast-match-arm-list-new)))))))))]
+    [match-int-unk : i64
+      (ctfe.ctfe-ast-push
+        (& env)
+        (Match
+          (box
+            (ast.AstMatch.Match
+              one-i
+              (ast.ast-match-arm-cons
+                (& (ast.ast-match-arm (Literal (ast.ast-lit-int 1)) one-i))
+                (&
+                  (ast.ast-match-arm-cons
+                    (& (ast.ast-match-arm Wildcard unknown-call))
+                    (& (ast.ast-match-arm-list-new)))))))))]
+    [let-match-unk-int : i64
+      (ctfe.ctfe-ast-push
+        (& env)
+        (Let
+          (box
+            (ast.AstLet.Let
+              (ast.ast-let-binding-cons
+                (& (ast.ast-let-binding-id x-id (No) match-unk-int))
+                (& (ast.ast-let-binding-list-new)))
+              x-var))))]
+    [match-scrut-unk-add : i64
+      (ctfe.ctfe-ast-push
+        (& env)
+        (Match
+          (box
+            (ast.AstMatch.Match
+              add-unk-i
+              (ast.ast-match-arm-cons
+                (& (ast.ast-match-arm (ast.ast-pat-binding-id x-id) x-var))
+                (& (ast.ast-match-arm-list-new)))))))]
+    [match-unk-then-u32 : i64
+      (ctfe.ctfe-ast-push
+        (& env)
+        (Match
+          (box
+            (ast.AstMatch.Match
+              one-i
+              (ast.ast-match-arm-cons
+                (&
+                  (ast.ast-match-arm (Literal (ast.ast-lit-int 1)) unknown-call))
+                (&
+                  (ast.ast-match-arm-cons
+                    (& (ast.ast-match-arm (Literal (ast.ast-lit-int 2)) one-i))
+                    (&
+                      (ast.ast-match-arm-cons
+                        (&
+                          (ast.ast-match-arm
+                            Wildcard
+                            (ctfe.ctfe-ast-push
+                              (& env)
+                              (Ann one-i (ast.ty-node-push (& (U32)))))))
+                        (& (ast.ast-match-arm-list-new)))))))))))]
+    [match-all-int : i64
+      (ctfe.ctfe-ast-push
+        (& env)
+        (Match
+          (box
+            (ast.AstMatch.Match
+              one-i
+              (ast.ast-match-arm-cons
+                (& (ast.ast-match-arm (Literal (ast.ast-lit-int 1)) one-i))
+                (&
+                  (ast.ast-match-arm-cons
+                    (& (ast.ast-match-arm Wildcard two-i))
+                    (& (ast.ast-match-arm-list-new)))))))))]
+    [match-all-flt : i64
+      (ctfe.ctfe-ast-push
+        (& env)
+        (Match
+          (box
+            (ast.AstMatch.Match
+              one-i
+              (ast.ast-match-arm-cons
+                (& (ast.ast-match-arm (Literal (ast.ast-lit-int 1)) one-f))
+                (&
+                  (ast.ast-match-arm-cons
+                    (& (ast.ast-match-arm Wildcard two-f))
+                    (& (ast.ast-match-arm-list-new)))))))))]
+    [let-all-int : i64
+      (ctfe.ctfe-ast-push
+        (& env)
+        (Let
+          (box
+            (ast.AstLet.Let
+              (ast.ast-let-binding-cons
+                (&
+                  (ast.ast-let-binding-id
+                    x-id
+                    (No)
+                    (ctfe.ctfe-ast-push (& env) (Binary (Add) one-i two-i))))
+                (& (ast.ast-let-binding-list-new)))
+              x-var))))]
+    [let-all-flt : i64
+      (ctfe.ctfe-ast-push
+        (& env)
+        (Let
+          (box
+            (ast.AstLet.Let
+              (ast.ast-let-binding-cons
+                (&
+                  (ast.ast-let-binding-id
+                    x-id
+                    (No)
+                    (ctfe.ctfe-ast-push (& env) (Binary (Add) one-f two-f))))
+                (& (ast.ast-let-binding-list-new)))
+              x-var))))]
+    ;; Finding 1: joining 0 with untyped 10/13 must stay 0 and never forge i32/f64.
+    (test.assert-i64-eq
+      (ctfe.ctfe-int-static-kind add-unk-f env false)
+      0
+      "(+ unknown 1.0) stays unknown 0")
+    (test.assert-i64-eq
+      (ctfe.ctfe-int-static-kind add-f-unk env false)
+      0
+      "(+ 1.0 unknown) stays unknown 0")
+    (test.assert-i64-eq
+      (ctfe.ctfe-int-static-kind add-unk-i env false)
+      0
+      "(+ unknown 1) stays unknown 0")
+    (test.assert-i64-eq
+      (ctfe.ctfe-int-static-kind add-i-unk env false)
+      0
+      "(+ 1 unknown) stays unknown 0")
+    (test.assert-i64-eq
+      (ctfe.ctfe-int-static-kind if-unk-f env false)
+      0
+      "(if false unknown 1.0) stays unknown 0")
+    (test.assert-i64-eq
+      (ctfe.ctfe-int-static-kind if-f-unk env false)
+      0
+      "(if false 1.0 unknown) stays unknown 0")
+    (test.assert-i64-eq
+      (ctfe.ctfe-int-static-kind shl-lit-unk env false)
+      0
+      "(shl 1 unknown) stays unknown 0 without ctx")
+    (test.assert-i64-eq
+      (ctfe.ctfe-int-static-kind let-add-unk-f env true)
+      0
+      "(let [x (+ unknown 1.0)] x) does not forge f64")
+    (test.assert-i64-eq
+      (ctfe.ctfe-int-static-kind let-if-unk-f env true)
+      0
+      "(let [x (if false unknown 1.0)] x) does not forge f64")
+    (test.assert-i64-eq
+      (ctfe.ctfe-int-static-kind let-add-unk-i env true)
+      0
+      "(let [x (+ unknown 1)] x) does not forge i32")
+    (test.assert-i64-eq
+      (ctfe.ctfe-int-static-kind match-unk-int env false)
+      0
+      "match [unknown, 1] stays unknown 0")
+    (test.assert-i64-eq
+      (ctfe.ctfe-int-static-kind match-int-unk env false)
+      0
+      "match [1, unknown] stays unknown 0")
+    (test.assert-i64-eq
+      (ctfe.ctfe-int-static-kind let-match-unk-int env true)
+      0
+      "(let [x (match ... [unknown, 1])] x) does not forge i32")
+    (test.assert-i64-eq
+      (ctfe.ctfe-int-static-kind match-scrut-unk-add env true)
+      0
+      "(match (+ unknown 1) [x x]) does not forge i32")
+    (test.assert-i64-eq
+      (ctfe.ctfe-int-static-kind match-unk-then-u32 env false)
+      6
+      "match [unknown, 1, u32] still discovers concrete u32")
+    (test.assert-i64-eq
+      (ctfe.ctfe-int-static-kind match-all-int env false)
+      10
+      "match [1, 2] stays untyped int 10")
+    (test.assert-i64-eq
+      (ctfe.ctfe-int-static-kind match-all-flt env false)
+      13
+      "match [1.0, 2.0] stays untyped float 13")
+    (test.assert-i64-eq
+      (ctfe.ctfe-int-static-kind let-all-int env true)
+      5
+      "(let [x (+ 1 2)] x) still defaults to i32")
+    (test.assert-i64-eq
+      (ctfe.ctfe-int-static-kind let-all-flt env true)
+      12
+      "(let [x (+ 1.0 2.0)] x) still defaults to f64")
+    ;; Finding 2: Comptime static kind parity with tc-infer-comptime-value-type.
+    (let
+      [ct-i8 : i64
+        (ctfe.ctfe-ast-push
+          (& env)
+          (Comptime
+            (ctfe.ctfe-ast-push (& env) (Ann one-i (ast.ty-node-push (& (I8)))))))]
+      [ct-u32 : i64
+        (ctfe.ctfe-ast-push
+          (& env)
+          (Comptime
+            (ctfe.ctfe-ast-push
+              (& env)
+              (Ann one-i (ast.ty-node-push (& (U32)))))))]
+      [ct-untyped-int : i64 (ctfe.ctfe-ast-push (& env) (Comptime one-i))]
+      [ct-f32 : i64
+        (ctfe.ctfe-ast-push
+          (& env)
+          (Comptime
+            (ctfe.ctfe-ast-push
+              (& env)
+              (Ann one-f (ast.ty-node-push (& (F32)))))))]
+      [ct-f64 : i64
+        (ctfe.ctfe-ast-push
+          (& env)
+          (Comptime
+            (ctfe.ctfe-ast-push
+              (& env)
+              (Ann one-f (ast.ty-node-push (& (F64)))))))]
+      [ct-untyped-flt : i64 (ctfe.ctfe-ast-push (& env) (Comptime one-f))]
+      [ct-unk : i64 (ctfe.ctfe-ast-push (& env) (Comptime unknown-call))]
+      [f-sum : i64
+        (ctfe.ctfe-ast-push
+          (& env)
+          (Binary
+            (Add)
+            (ctfe.ctfe-ast-push
+              (& env)
+              (Binary
+                (Add)
+                (ctfe.ctfe-ast-push
+                  (& env)
+                  (Literal (ast.ast-lit-float "16777216.0")))
+                (ctfe.ctfe-ast-push
+                  (& env)
+                  (Literal (ast.ast-lit-float "0.75")))))
+            (ctfe.ctfe-ast-push (& env) (Literal (ast.ast-lit-float "0.75")))))]
+      [if-f32-vs-ct-f64 : i64
+        (ctfe.ctfe-ast-push (& env) (If bool-true f-sum ct-f64))]
+      [let-unk-plus-ct-f64 : i64
+        (ctfe.ctfe-ast-push
+          (& env)
+          (Let
+            (box
+              (ast.AstLet.Let
+                (ast.ast-let-binding-cons
+                  (&
+                    (ast.ast-let-binding-id
+                      x-id
+                      (No)
+                      (ctfe.ctfe-ast-push
+                        (& env)
+                        (Binary (Add) unknown-call ct-f64))))
+                  (& (ast.ast-let-binding-list-new)))
+                x-var))))]
+      (test.assert-i64-eq
+        (ctfe.ctfe-int-static-kind ct-i8 env true)
+        7
+        "comptime i8 yields i64 kind 7")
+      (test.assert-i64-eq
+        (ctfe.ctfe-int-static-kind ct-u32 env true)
+        7
+        "comptime u32 yields i64 kind 7")
+      (test.assert-i64-eq
+        (ctfe.ctfe-int-static-kind ct-untyped-int env false)
+        7
+        "comptime untyped int yields i64 kind 7")
+      (test.assert-i64-eq
+        (ctfe.ctfe-int-static-kind ct-f32 env true)
+        11
+        "comptime f32 remains rigid f32 kind 11")
+      (test.assert-i64-eq
+        (ctfe.ctfe-int-static-kind ct-f64 env true)
+        13
+        "comptime f64 yields adaptable float kind 13 under ctx")
+      (test.assert-i64-eq
+        (ctfe.ctfe-int-static-kind ct-f64 env false)
+        13
+        "comptime f64 yields adaptable float kind 13 without ctx")
+      (test.assert-i64-eq
+        (ctfe.ctfe-int-static-kind ct-untyped-flt env true)
+        13
+        "comptime untyped float yields kind 13")
+      (test.assert-i64-eq
+        (ctfe.ctfe-int-static-kind ct-unk env true)
+        0
+        "comptime unknown yields kind 0")
+      (test.assert-i64-eq
+        (ctfe.ctfe-int-static-kind let-unk-plus-ct-f64 env true)
+        0
+        "(let [x (+ unknown (comptime (ann 1.0 : f64)))] x) does not forge f64")
+      (match (ctfe.compiler-ctfe-eval-id-at-type
+        if-f32-vs-ct-f64
+        (& env)
+        (ctfe.ctfe-fuel-limit)
+        (& (F32)))
+        [(Ok (F32 v) _)
+          (test.assert-true
+            (= v 16777216.0)
+            "comptime f64 sibling does not suppress f32 context")]
+        [_ (io.panic "f32 context with comptime f64 sibling failed")]))
+    ;; Finding 3: layout-query static kind requires args[0] to be TypeLiteral.
+    (let
+      [field-arg : i64 (ctfe.ctfe-ast-push (& env) (Var field-id))]
+      [call-size-user : i64
+        (ctfe.ctfe-ast-push
+          (& env)
+          (Call
+            (ctfe.ctfe-ast-push (& env) (Var size-id))
+            (ast.ast-expr-cons one-i (& (ast.ast-expr-list-new)))))]
+      [call-align-user : i64
+        (ctfe.ctfe-ast-push
+          (& env)
+          (Call
+            (ctfe.ctfe-ast-push (& env) (Var align-id))
+            (ast.ast-expr-cons one-i (& (ast.ast-expr-list-new)))))]
+      [call-offset-user : i64
+        (ctfe.ctfe-ast-push
+          (& env)
+          (Call
+            (ctfe.ctfe-ast-push (& env) (Var offset-id))
+            (ast.ast-expr-cons
+              one-i
+              (& (ast.ast-expr-cons field-arg (& (ast.ast-expr-list-new)))))))]
+      [spanned-ty : i64
+        (ctfe.ctfe-ast-push
+          (& env)
+          (Spanned
+            (ctfe.ctfe-ast-push
+              (& env)
+              (TypeLiteral (ast.ty-node-push (& (I64)))))
+            (ast.ast-source-span 1 1 1 1)))]
+      [call-size-spanned : i64
+        (ctfe.ctfe-ast-push
+          (& env)
+          (Call
+            (ctfe.ctfe-ast-push (& env) (Var size-id))
+            (ast.ast-expr-cons spanned-ty (& (ast.ast-expr-list-new)))))]
+      [if-u32-vs-size-user : i64
+        (ctfe.ctfe-ast-push
+          (& env)
+          (If
+            bool-true
+            (ctfe.ctfe-ast-push
+              (& env)
+              (Binary
+                (Shr)
+                (ctfe.ctfe-ast-push
+                  (& env)
+                  (Unary
+                    (BitNot)
+                    (ctfe.ctfe-ast-push (& env) (Literal (ast.ast-lit-int 0)))))
+                (ctfe.ctfe-ast-push
+                  (& env)
+                  (Ann
+                    (ctfe.ctfe-ast-push (& env) (Literal (ast.ast-lit-int 3)))
+                    (ast.ty-node-push (& (U8)))))))
+            call-size-user))]
+      (test.assert-i64-eq
+        (ctfe.ctfe-int-static-kind call-size-user env false)
+        0
+        "(size-of 1) with non-TypeLiteral arg returns unknown 0")
+      (test.assert-i64-eq
+        (ctfe.ctfe-int-static-kind call-align-user env false)
+        0
+        "(align-of 1) with non-TypeLiteral arg returns unknown 0")
+      (test.assert-i64-eq
+        (ctfe.ctfe-int-static-kind call-offset-user env false)
+        0
+        "(offset-of 1 val) with non-TypeLiteral arg returns unknown 0")
+      (test.assert-i64-eq
+        (ctfe.ctfe-int-static-kind call-size-spanned env false)
+        7
+        "(size-of (Spanned (type i64))) still yields i64 kind 7")
+      (match (ctfe.compiler-ctfe-eval-id-at-type
+        if-u32-vs-size-user
+        (& env)
+        (ctfe.ctfe-fuel-limit)
+        (& (U32)))
+        [(Ok (I64 v) _)
+          (test.assert-i64-eq
+            v
+            536870911
+            "user (size-of 1) does not suppress u32 context")]
+        [_ (io.panic "u32 context with user (size-of 1) failed")]))))
