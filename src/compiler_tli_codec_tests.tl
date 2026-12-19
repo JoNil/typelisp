@@ -235,7 +235,9 @@
             8)
           false
           (__tl_make-array tli.TliExternLinkInput 0)
-          (tli-test-const i))))
+          (tli-test-const i)
+          0
+          0)))
     (set! (array-ref kinds 1) (cast 29 : u8))
     (set!
       (array-ref macro-params 0)
@@ -389,7 +391,9 @@
         0
         false
         (__tl_make-array tli.TliExternLinkInput 0)
-        (tli.TliConst.None)))
+        (tli.TliConst.None)
+        0
+        0))
     (tli.TliModuleRecord
       name
       "src/plain.tl"
@@ -1123,7 +1127,9 @@
         8
         false
         (__tl_make-array tli.TliExternLinkInput 0)
-        (tli.TliConst.String (string.copy (& text)))))
+        (tli.TliConst.String (string.copy (& text)))
+        0
+        0))
     (let
       [modules : (__tl_dyn-array tli.TliModuleRecord)
         (__tl_make-array tli.TliModuleRecord 1)]
@@ -1858,3 +1864,81 @@
       (tli-test-invalid-bundle!
         (& (codec.tli-encode-bundle (& unord)))
         (tli.TliDecodeError.UnknownTag)))))
+
+(test
+  tli-v15-value-arena-masks-and-wildcard-forward
+  (let
+    [base (tli-test-bundle false)]
+    [base-len (array-length (codec.tli-encode-bundle (& base)))]
+    [good (tli-test-bundle false)]
+    (let
+      [v (&mut (array-ref (array-ref good.modules 0).values 0))]
+      (set!
+        v.flags
+        (bit-or
+          v.flags
+          (bit-or tli.tli-val-arena-runs tli.tli-val-arena-return-runs)))
+      (set! v.arena-run-mask 1)
+      (set! v.arena-return-mask 3))
+    (let
+      [bytes (codec.tli-encode-bundle (& good))]
+      [decoded (tli-test-round-trip (& bytes))]
+      [v (& (array-ref (array-ref decoded.modules 0).values 0))]
+      (test.assert-i64-eq
+        (- (array-length bytes) base-len)
+        16
+        "2x8-byte value arena masks")
+      (test.assert-i64-eq v.arena-run-mask 1 "val run mask")
+      (test.assert-i64-eq v.arena-return-mask 3 "val ret mask"))
+    ;; Zero or negative value arena masks rejected.
+    (let
+      [zrun (tli-test-bundle false)]
+      [nrun (tli-test-bundle false)]
+      [zret (tli-test-bundle false)]
+      [nret (tli-test-bundle false)]
+      (let
+        [v (&mut (array-ref (array-ref zrun.modules 0).values 0))]
+        (set! v.flags (bit-or v.flags tli.tli-val-arena-runs)))
+      (let
+        [v (&mut (array-ref (array-ref nrun.modules 0).values 0))]
+        (set! v.flags (bit-or v.flags tli.tli-val-arena-runs))
+        (set! v.arena-run-mask -1))
+      (let
+        [v (&mut (array-ref (array-ref zret.modules 0).values 0))]
+        (set! v.flags (bit-or v.flags tli.tli-val-arena-return-runs)))
+      (let
+        [v (&mut (array-ref (array-ref nret.modules 0).values 0))]
+        (set! v.flags (bit-or v.flags tli.tli-val-arena-return-runs))
+        (set! v.arena-return-mask -1))
+      (tli-test-invalid-bundle!
+        (& (codec.tli-encode-bundle (& zrun)))
+        (tli.TliDecodeError.Flags))
+      (tli-test-invalid-bundle!
+        (& (codec.tli-encode-bundle (& nrun)))
+        (tli.TliDecodeError.Flags))
+      (tli-test-invalid-bundle!
+        (& (codec.tli-encode-bundle (& zret)))
+        (tli.TliDecodeError.Flags))
+      (tli-test-invalid-bundle!
+        (& (codec.tli-encode-bundle (& nret)))
+        (tli.TliDecodeError.Flags)))
+    ;; Wildcard forward edge (arg_index = 65535) round-trips cleanly.
+    (let
+      [b (tli-test-compact-bundle)]
+      [ew : i64
+        (bit-or (shl (cast 0 : i64) 32) (bit-or (shl (cast 1 : i64) 16) 65535))]
+      [fw (__tl_make-array i64 1)]
+      (set! (array-ref fw 0) ew)
+      (let
+        [r (&mut (array-ref (array-ref b.modules 0).functions 0))]
+        (set!
+          r.summary.effect-flags
+          (bit-or r.summary.effect-flags tli.tli-fn-has-arena-forwards))
+        (set! r.summary.arena-arg-forwards fw))
+      (let
+        [dec (tli-test-round-trip (& (codec.tli-encode-bundle (& b))))]
+        [r (& (array-ref (array-ref dec.modules 0).functions 0))]
+        (test.assert-i64-eq
+          (array-ref r.summary.arena-arg-forwards 0)
+          ew
+          "wildcard edge")))))

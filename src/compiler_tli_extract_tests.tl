@@ -2083,3 +2083,112 @@
         (array-length f8.summary.arena-arg-forwards)
         0
         "safe len"))))
+
+(test
+  tli-fnflow-pr2-r2-fixes
+  (let
+    [row : tli.TliModuleRecord
+      (extract-fixture-module
+        "(module fixture)
+(defstruct BoxR (f (-> (-> unit) unit)))
+(define (noop) : unit unit)
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (skip [g : (-> unit)]) : unit unit)
+(define (pick) : (-> (-> unit) unit) scoped)
+(define (pick2) : (-> (-> (-> unit) unit)) pick)
+(define (pick2-lam) : (-> (-> (-> unit) unit))
+  (lambda () : (-> (-> unit) unit) scoped))
+(define (fwd [a : (-> unit)] [b : (-> (-> unit) unit)]) : unit (b a))
+(define (wrap-alias [f : (-> unit)] [k : (-> (-> unit) unit)]) : unit
+  (let [r fwd] (r f k)))
+(define (wrap-lam [f : (-> unit)] [k : (-> (-> unit) unit)]) : unit
+  (let [r (lambda ([a : (-> unit)] [b : (-> (-> unit) unit)]) : unit (b a))]
+    (r f k)))
+(define (apply2
+  [f : (-> unit)]
+  [k : (-> (-> unit) unit)]
+  [ap : (-> (-> unit) (-> (-> unit) unit) unit)]) : unit
+  (ap f k))
+(define (wrap-apply2 [f : (-> unit)] [k : (-> (-> unit) unit)]) : unit
+  (apply2 f k fwd))
+(define (put [b : (&mut BoxR)] [k : (-> (-> unit) unit)]) : unit
+  (set! (deref b).f k))
+(define (put-const [b : (&mut BoxR)]) : unit
+  (put b scoped))
+(define g-scoped : (-> (-> unit) unit) scoped)
+(define g-pick : (-> (-> (-> unit) unit)) pick)
+(define g-pick2 : (-> (-> (-> (-> unit) unit))) pick2)
+(define g-box : BoxR (BoxR scoped))
+(define g-skip : (-> (-> unit) unit) skip)
+")]
+    [w01 : i64
+      (bit-or (shl (cast 0 : i64) 32) (bit-or (shl (cast 1 : i64) 16) 65535))]
+    [w10 : i64
+      (bit-or (shl (cast 1 : i64) 32) (bit-or (shl (cast 0 : i64) 16) 65535))]
+    (test.assert-i64-eq
+      (extract-fixture-fn (& row) "pick2").summary.arena-return-mask
+      1
+      "pick2 ret mask")
+    (test.assert-i64-eq
+      (extract-fixture-fn (& row) "pick2-lam").summary.arena-return-mask
+      1
+      "pick2-lam ret mask")
+    (test.assert-i64-eq
+      (extract-fixture-fn (& row) "put-const").summary.arena-return-mask
+      1
+      "put-const ret mask")
+    (let
+      [fa (extract-fixture-fn (& row) "wrap-alias")]
+      [fl (extract-fixture-fn (& row) "wrap-lam")]
+      [f2 (extract-fixture-fn (& row) "wrap-apply2")]
+      (test.assert-i64-eq
+        (array-length fa.summary.arena-arg-forwards)
+        2
+        "wa len")
+      (test.assert-i64-eq
+        (array-ref fa.summary.arena-arg-forwards 0)
+        w01
+        "wa 0")
+      (test.assert-i64-eq
+        (array-ref fa.summary.arena-arg-forwards 1)
+        w10
+        "wa 1")
+      (test.assert-i64-eq
+        (array-length fl.summary.arena-arg-forwards)
+        2
+        "wl len")
+      (test.assert-i64-eq
+        (array-ref fl.summary.arena-arg-forwards 0)
+        w01
+        "wl 0")
+      (test.assert-i64-eq
+        (array-ref fl.summary.arena-arg-forwards 1)
+        w10
+        "wl 1")
+      (test.assert-i64-eq
+        (array-length f2.summary.arena-arg-forwards)
+        2
+        "w2 len")
+      (test.assert-i64-eq
+        (array-ref f2.summary.arena-arg-forwards 0)
+        w01
+        "w2 0")
+      (test.assert-i64-eq
+        (array-ref f2.summary.arena-arg-forwards 1)
+        w10
+        "w2 1"))
+    (let
+      [vs (extract-fixture-value (& row) "g-scoped")]
+      [vp (extract-fixture-value (& row) "g-pick")]
+      [vp2 (extract-fixture-value (& row) "g-pick2")]
+      [vb (extract-fixture-value (& row) "g-box")]
+      [vk (extract-fixture-value (& row) "g-skip")]
+      (test.assert-i64-eq vs.arena-run-mask 1 "g-scoped run")
+      (test.assert-i64-eq vs.arena-return-mask 0 "g-scoped ret")
+      (test.assert-i64-eq vp.arena-run-mask 0 "g-pick run")
+      (test.assert-i64-eq vp.arena-return-mask 1 "g-pick ret")
+      (test.assert-i64-eq vp2.arena-run-mask 0 "g-pick2 run")
+      (test.assert-i64-eq vp2.arena-return-mask 1 "g-pick2 ret")
+      (test.assert-i64-eq vb.arena-run-mask 1 "g-box run")
+      (test.assert-i64-eq vk.arena-run-mask 0 "g-skip run")
+      (test.assert-i64-eq vk.arena-return-mask 0 "g-skip ret"))))

@@ -391,6 +391,11 @@
   (String String)
   (Bytes (__tl_dyn-array u8)))
 
+(define tli-val-arena-runs : i64
+  16)
+(define tli-val-arena-return-runs : i64
+  32)
+
 (defstruct TliValueDecl
   (name String)
   (module-name String)
@@ -399,7 +404,9 @@
   (flags i64)
   (is-extern bool)
   (extern-link-inputs (__tl_dyn-array TliExternLinkInput))
-  (const-value TliConst))
+  (const-value TliConst)
+  (arena-run-mask i64)
+  (arena-return-mask i64))
 
 (defstruct TliMacroParam
   (name String)

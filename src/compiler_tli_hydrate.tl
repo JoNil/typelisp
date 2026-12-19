@@ -1210,7 +1210,10 @@
   (arena-assumed tli_i64_vec.Vec)
   ;; The `global-write-sets` of the record being projected, each symbol
   ;; interned once.
-  (record-write-sets (__tl_dyn-array (__tl_dyn-array TliHydratedGlobalWrite))))
+  (record-write-sets (__tl_dyn-array (__tl_dyn-array TliHydratedGlobalWrite)))
+  ;; Canonical value id -> arena-run / arena-return masks for non-zero values.
+  (value-arena-runs tli_i64_map.Map)
+  (value-arena-rets tli_i64_map.Map))
 
 (define (tli-hydrated-facts-new [module-count : i64]) : TliHydratedFacts
   (TliHydratedFacts
@@ -1238,7 +1241,19 @@
     (archive_symbols_vec.new)
     0
     (tli_i64_vec.new)
-    (__tl_make-array (__tl_dyn-array TliHydratedGlobalWrite) 0)))
+    (__tl_make-array (__tl_dyn-array TliHydratedGlobalWrite) 0)
+    (tli_i64_map.with-capacity 0)
+    (tli_i64_map.with-capacity 0)))
+
+(define (tli-hydrated-facts-value-arena-run
+  [facts : (& TliHydratedFacts)]
+  [canonical-id : i64]) : i64
+  (tli_i64_map.get-value-or (& facts.value-arena-runs) canonical-id 0))
+
+(define (tli-hydrated-facts-value-arena-ret
+  [facts : (& TliHydratedFacts)]
+  [canonical-id : i64]) : i64
+  (tli_i64_map.get-value-or (& facts.value-arena-rets) canonical-id 0))
 
 (define (tli-hydrated-facts-fn-summary-slot-by-link
   [facts : (& TliHydratedFacts)]
@@ -2578,6 +2593,7 @@
     archive-sym-id))
 
 (define (tli-hydrate-project-value-with-mode!
+  [facts : (&mut TliHydratedFacts)]
   [pools : ast.AstNodePoolContext]
   [decls : (&mut ast.AstDeclList)]
   [paths : (&mut ast.AstDeclPathList)]
@@ -2660,6 +2676,26 @@
           source-path
           mod-id
           prov-id)
+        (when
+          (or (!= row.arena-run-mask 0) (!= row.arena-return-mask 0))
+          (in-arena
+            (unsafe
+              (arena.from-raw-handle facts.owner-arena))
+            (let
+              [cid
+                (csym.compiler-symbol-module-key-id-by-id mod-id val-info.name)]
+              (when
+                (!= row.arena-run-mask 0)
+                (tli_i64_map.insert-ref!
+                  (&mut facts.value-arena-runs)
+                  cid
+                  row.arena-run-mask))
+              (when
+                (!= row.arena-return-mask 0)
+                (tli_i64_map.insert-ref!
+                  (&mut facts.value-arena-rets)
+                  cid
+                  row.arena-return-mask)))))
         archive-sym-id))))
 
 (define (tli-hydrate-macro-param [p : (& tli.TliMacroParam)]) : ast.AstMacroParam
@@ -3097,6 +3133,7 @@
       (set!
         (array-ref archive-symbols (+ fn-count i))
         (tli-hydrate-project-value-with-mode!
+          facts
           pools
           decls
           paths
