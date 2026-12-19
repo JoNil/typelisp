@@ -262,7 +262,7 @@
           (array-ref (array-ref session.core 0).table-id-cell 0)
           session.table-id)
         (=
-          (array-ref (array-ref session.core 0).reset-generation-cell 0)
+          (ci.intern-source-name-session-current-reset-generation (& session))
           session.reset-generation)
         (=
           (__tl-project-field
@@ -296,7 +296,7 @@
     (let
       [session : ci.InternSourceNameSession
         (intern-structural-session-handle-session handle)]
-      (array-ref (array-ref session.core 0).reset-generation-cell 0))
+      (ci.intern-source-name-session-current-reset-generation (& session)))
     -1))
 
 ;; Match a durable stamp against the live generation without copying the
@@ -314,7 +314,7 @@
         (= session.structural-owner owner)
         (= session.reset-generation generation)
         (=
-          (array-ref (array-ref session.core 0).reset-generation-cell 0)
+          (ci.intern-source-name-session-current-reset-generation (& session))
           generation)))))
 
 (define (intern-structural-session-key
@@ -336,7 +336,7 @@
             (array-ref (array-ref session.core 0).table-id-cell 0)
             session.table-id)
           (=
-            (array-ref (array-ref session.core 0).reset-generation-cell 0)
+            (ci.intern-source-name-session-current-reset-generation (& session))
             session.reset-generation)
           (=
             (__tl-project-field
@@ -443,7 +443,7 @@
             (array-ref (array-ref session.core 0).table-id-cell 0)
             session.table-id)
           (=
-            (array-ref (array-ref session.core 0).reset-generation-cell 0)
+            (ci.intern-source-name-session-current-reset-generation (& session))
             session.reset-generation)
           (=
             (__tl-project-field

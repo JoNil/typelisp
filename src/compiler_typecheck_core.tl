@@ -49584,7 +49584,7 @@
         (array-ref (array-ref session.core 0).table-id-cell 0)
         session.table-id)
       (=
-        (array-ref (array-ref session.core 0).reset-generation-cell 0)
+        (ci.intern-source-name-session-current-reset-generation (& session))
         session.reset-generation)
       (>= source-name 0)
       (< source-name session.source-count))

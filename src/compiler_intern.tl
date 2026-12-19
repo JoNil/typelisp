@@ -4201,7 +4201,8 @@
 ;; --- Compat state, semantic view, and source-name session ---
 (defstruct InternCompatState
   (core (__tl_dyn-array CompilerInternCore))
-  (reset-generation (__tl_dyn-array i64)))
+  (reset-generation (__tl_dyn-array i64))
+  (reset-generation-snapshotted bool))
 
 (defstruct InternSemanticNameView
   (core (__tl_dyn-array CompilerInternCore)))
@@ -4307,7 +4308,8 @@
   (table-id i64)
   (reset-generation i64)
   (source-count i64)
-  (structural-owner i64))
+  (structural-owner i64)
+  (reset-generation-snapshotted bool))
 
 (defstruct InternSourceNameSessionHandle
   (address i64))
@@ -4324,17 +4326,12 @@
   (StaleGeneration)
   (InvalidIdentity))
 
-(define (intern-compat-state-with-reset-gen
-  [core-cell : (__tl_dyn-array CompilerInternCore)]
-  [reset-gen : (__tl_dyn-array i64)]) : InternCompatState
-  (InternCompatState core-cell reset-gen))
-
 (define (intern-compat-state-from-core-cell
   [core-cell : (__tl_dyn-array CompilerInternCore)]) : InternCompatState
   (let
     [reset-gen : (__tl_dyn-array i64) (__tl_make-array i64 1)]
     (set! (array-ref reset-gen 0) (array-ref core-cell 0).reset-generation)
-    (intern-compat-state-with-reset-gen core-cell reset-gen)))
+    (InternCompatState core-cell reset-gen false)))
 
 (cfg
   (any compile-profile test)
@@ -4364,13 +4361,15 @@
       (intern-global-shared-view intern-active-core)]
     [reset-gen : (__tl_dyn-array i64) (__tl_make-array i64 1)]
     (set! (array-ref reset-gen 0) (array-ref core-cell 0).reset-generation)
-    (intern-compat-state-with-reset-gen core-cell reset-gen)))
+    (InternCompatState core-cell reset-gen true)))
 
 (define (intern-compat-state-pool-len [state : (& state InternCompatState)]) : i64
   (array-ref state.core 0).pool-count)
 
 (define (intern-compat-state-generation [state : (& state InternCompatState)]) : i64
-  (array-ref state.reset-generation 0))
+  (if state.reset-generation-snapshotted
+    (array-ref state.reset-generation 0)
+    (array-ref (array-ref state.core 0).reset-generation-cell 0)))
 
 (define (intern-compat-state-table-id [state : (& state InternCompatState)]) : i64
   (array-ref (array-ref state.core 0).table-id-cell 0))
@@ -5534,7 +5533,8 @@
   [core-cell : (& core-cell (__tl_dyn-array CompilerInternCore))]
   [table-id : i64]
   [reset-generation : i64]
-  [source-count : i64]) : InternSourceNameSession
+  [source-count : i64]
+  [reset-generation-snapshotted : bool]) : InternSourceNameSession
   (let
     [core : (& core-cell CompilerInternCore) (& (array-ref core-cell 0))]
     (InternSourceNameSession
@@ -5542,7 +5542,8 @@
       table-id
       reset-generation
       source-count
-      (__tl-project-field (array-ref core.structural-table-cell 0) owner))))
+      (__tl-project-field (array-ref core.structural-table-cell 0) owner)
+      reset-generation-snapshotted)))
 
 (define (intern-source-name-session-from-state
   [state : (& state InternCompatState)]) : InternSourceNameSession
@@ -5550,14 +5551,22 @@
     (& state.core)
     (intern-compat-state-table-id state)
     (intern-compat-state-generation state)
-    (intern-compat-state-pool-len state)))
+    (intern-compat-state-pool-len state)
+    state.reset-generation-snapshotted))
 
 (define (intern-source-name-session-capture-active) : InternSourceNameSession
   (intern-source-name-session-make
     (& intern-active-core)
     (array-ref (array-ref intern-active-core 0).table-id-cell 0)
     (array-ref intern-active-core 0).reset-generation
-    (array-ref intern-active-core 0).pool-count))
+    (array-ref intern-active-core 0).pool-count
+    false))
+
+(define (intern-source-name-session-current-reset-generation
+  [session : (& session InternSourceNameSession)]) : i64
+  (if session.reset-generation-snapshotted
+    session.reset-generation
+    (array-ref (array-ref session.core 0).reset-generation-cell 0)))
 
 (define (intern-source-name-session-handle [session : InternSourceNameSession]) : InternSourceNameSessionHandle
   (in-arena
@@ -5721,7 +5730,7 @@
       (WrongOwner)]
     [(!= identity.reset-generation session.reset-generation) (StaleGeneration)]
     [(!=
-        (array-ref (array-ref session.core 0).reset-generation-cell 0)
+        (intern-source-name-session-current-reset-generation session)
         session.reset-generation)
       (StaleGeneration)]
     [(not (intern-renderable-id? identity.id)) (InvalidIdentity)]
