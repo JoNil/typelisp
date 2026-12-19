@@ -2566,13 +2566,11 @@
   (match liveness
     [(Liveness ids _) (compiler-live-label-id-map-get (& ids) label)]))
 
-(cfg
-  test
-  (define (compiler-live-function-block-borrow
-    [liveness : (& liveness CompilerFunctionLiveness)]
-    [slot : i64]) : (& liveness CompilerLiveBlock)
-    (match liveness
-      [(Liveness _ blocks) (& (array-ref blocks slot))])))
+(define (compiler-live-function-block-borrow
+  [liveness : (& liveness CompilerFunctionLiveness)]
+  [slot : i64]) : (& liveness CompilerLiveBlock)
+  (match liveness
+    [(Liveness _ blocks) (& (array-ref blocks slot))]))
 
 ;; O(1) index-checked block lookup for sequential block walkers that hold both
 ;; the IR block index and its label. Falls back to label-map lookup on mismatch.
@@ -2625,10 +2623,8 @@
   (match liveness
     [(Liveness _ blocks) (array-ref blocks slot).edge-precise?]))
 
-(cfg
-  test
-  (define (compiler-live-block-live-in [block : (& CompilerLiveBlock)]) : CompilerLiveI64Set
-    (clone-compiler-live-i64-set (& block.live-in))))
+(define (compiler-live-block-live-in [block : (& CompilerLiveBlock)]) : CompilerLiveI64Set
+  (clone-compiler-live-i64-set (& block.live-in)))
 
 ;; Legacy dense per-block live-after API (zero production callers; gated
 ;; to test builds for differential fixtures).
