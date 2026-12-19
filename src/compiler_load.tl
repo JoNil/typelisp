@@ -19279,15 +19279,21 @@
                 "`link` field `windows-resources` value `"
                 item
                 "` must be a normal relative path below the manifest directory"))))
-        (for [j (iterator.range 0 i)]
-          (when
-            (string.eq (& item) (& (fs.string-vector-get (& parsed) j "")))
-            (return
-              (Err
-                (str_cat.str-cat
-                  "duplicate path `"
-                  item
-                  "` in `link` field `windows-resources`")))))))
+        (let
+          [norm : String (compiler-load-normalize-path (& item))]
+          (for [j (iterator.range 0 i)]
+            (when
+              (string.eq
+                (& norm)
+                (&
+                  (compiler-load-normalize-path
+                    (& (fs.string-vector-get (& parsed) j "")))))
+              (return
+                (Err
+                  (str_cat.str-cat
+                    "duplicate path `"
+                    item
+                    "` in `link` field `windows-resources`"))))))))
     (Ok parsed)))
 
 ;: Parse `(windows-manifest (structured ...))`: requires at least one field,
@@ -19461,10 +19467,19 @@
               [key : String (compiler-load-symbol-text id)]
               (cond
                 [(and
-                    (= scope 0)
-                    (or
-                      (string.eq (& key) "linux")
-                      (string.eq (& key) "windows")))
+                  (= scope 0)
+                  (or (string.eq (& key) "linux") (string.eq (& key) "windows")))
+                  (when
+                    (= (length values) 0)
+                    (return
+                      (Err
+                        (compiler-load-manifest-setting-error
+                          path
+                          entry
+                          (str_cat.str-cat
+                            "`link` field `"
+                            key
+                            "` requires at least one entry")))))
                   (set!
                     out
                     (try

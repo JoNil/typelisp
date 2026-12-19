@@ -547,23 +547,37 @@
   [g : (&mut graph.Graph)]
   [budget : (&mut i64)]
   [path : (& str)]) : graph.Status
-  (let
-    [size (fs.file-size-status path)]
-    (when
-      (> size (- input.max-bytes (deref budget)))
+  (match (fs.try-file-metadata path)
+    [(ErrFsMetadata error)
       (return
         (Err
           (cat.str-cat
             (explain.quoted (& (fs.basename path)))
-            ": resource file exceeds input limit"))))
-    (match (io.try-read-file path)
-      [(ErrIoBytes error)
+            ": "
+            (io.error-message error))))]
+    [(OkFsMetadata meta)
+      (when
+        (and
+          (fs.file-kind-regular? (fs.metadata-kind meta))
+          (> (fs.metadata-size meta) (- input.max-bytes (deref budget))))
+        (return
+          (Err
+            (cat.str-cat
+              (explain.quoted (& (fs.basename path)))
+              ": resource file exceeds input limit"))))])
+  (match (io.try-read-file path)
+    [(ErrIoBytes error)
+      (Err
+        (cat.str-cat
+          (explain.quoted (& (fs.basename path)))
+          ": "
+          (io.error-message error)))]
+    [(OkIoBytes contents)
+      (if (> (buf.len (& contents)) (- input.max-bytes (deref budget)))
         (Err
           (cat.str-cat
             (explain.quoted (& (fs.basename path)))
-            ": "
-            (io.error-message error)))]
-      [(OkIoBytes contents)
+            ": resource file exceeds input limit"))
         (if (resources.res? (& contents))
           (let
             [raw (buf.to-array contents)]
@@ -573,7 +587,7 @@
           (Err
             (cat.str-cat
               (explain.quoted (& (fs.basename path)))
-              ": invalid compiled .res file")))])))
+              ": invalid compiled .res file"))))]))
 
 ;; Validate explicit `.res` inputs and the application manifest before PE
 ;; serialization or invoking a host linker. Returns `Err` on missing,
@@ -1154,3 +1168,27 @@
     (match (debug-failure (& state) 0 (pdb-failure (msf.failed "invalid C13")))
       [(Failed _) unit]
       [_ (test.assert-true false "malformed debug input selected the host")])))
+
+(test
+  admit-res-file-rejects-over-budget
+  (let
+    [root : String
+      (match (fs.try-create-temp-dir "typelisp pe res budget")
+        [(OkIoString path) path]
+        [(ErrIoString error) (io.panic (io.error-message error))])]
+    [res-path : String (fs.path-join (& root) "big.res")]
+    [g (graph.new)]
+    [budget : i64 (- input.max-bytes 4)]
+    (match (io.try-write-file (& res-path) (buf.str-as-bytes "12345678"))
+      [(OkIoUnit) unit]
+      [(ErrIoUnit error) (io.panic (io.error-message error))])
+    (match (admit-res-file! (&mut g) (&mut budget) (& res-path))
+      [(Ok) (test.assert-true false "over-budget .res file accepted")]
+      [(Err message)
+        (test.assert-true
+          (string.contains (& message) "resource file exceeds input limit")
+          message)])
+    (let
+      [_rm-file (fs.try-remove-file-if-exists (& res-path))]
+      [_rm-dir (fs.try-remove-dir-if-exists (& root))]
+      unit)))

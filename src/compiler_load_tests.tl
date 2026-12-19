@@ -8461,6 +8461,18 @@
           "(package (name \"w\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (link (windows-resources \"a.res\" \"a.res\")))"
           "duplicate path `a.res` in `link` field `windows-resources`")
         (compiler-load-manifest-rejects?
+          "(package (name \"w\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (link (windows-resources \"a.res\" \"./a.res\")))"
+          "duplicate path `./a.res` in `link` field `windows-resources`")
+        (compiler-load-manifest-rejects?
+          "(package (name \"w\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (link (windows-resources \"res/a.res\" \"res\\\\a.res\")))"
+          "duplicate path `res\\a.res` in `link` field `windows-resources`")
+        (compiler-load-manifest-rejects?
+          "(package (name \"w\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (link (linux)))"
+          "`link` field `linux` requires at least one entry")
+        (compiler-load-manifest-rejects?
+          "(package (name \"w\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (link (windows)))"
+          "`link` field `windows` requires at least one entry")
+        (compiler-load-manifest-rejects?
           "(package (name \"w\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (link (windows-resources \"../a.res\")))"
           "`link` field `windows-resources` value `../a.res` must be a normal relative path below the manifest directory")
         (compiler-load-manifest-rejects?

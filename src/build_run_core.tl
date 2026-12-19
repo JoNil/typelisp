@@ -344,9 +344,7 @@
     (= (process.args-count inputs.libs) 0)
     (= (process.args-count inputs.search-dirs) 0)
     (= (process.args-count inputs.raw-args) 0)
-    (= (process.args-count inputs.archives) 0)
-    (= (process.args-count inputs.windows-resources) 0)
-    (not (load.compiler-pkg-windows-manifest-set? (& inputs.windows-manifest)))))
+    (= (process.args-count inputs.archives) 0)))
 
 (define (source-tool-link-inputs-have-archives?
   [inputs : (& SourceToolLinkInputs)])
@@ -2438,10 +2436,6 @@
   (:cold) : ResultPeManifestRequest
   (let
     [mf (& inputs.windows-manifest)]
-    [origin : String
-      (if (string.eq (& inputs.windows-manifest-origin) "")
-        "default manifest"
-        (string.copy (& inputs.windows-manifest-origin)))]
     (match (& mf.mode)
       [(Unset) (Ok (pe_manifest.default))]
       [(Default) (Ok (pe_manifest.default))]
@@ -2454,8 +2448,32 @@
               [(HighestAvailable) (pe_manifest.ExecutionLevel.HighestAvailable)]
               [(RequireAdministrator)
                 (pe_manifest.ExecutionLevel.RequireAdministrator)])]
-          (Ok (pe_manifest.structured level mf.active-code-page-utf8 origin)))]
+          (Ok
+            (pe_manifest.structured
+              level
+              mf.active-code-page-utf8
+              "structured manifest")))]
       [(File)
+        (match (fs.try-file-metadata (& mf.path))
+          [(ErrFsMetadata error)
+            (return
+              (Err
+                (str_cat.str-cat
+                  "Error: windows-manifest `"
+                  (string.copy (& mf.path))
+                  "`: "
+                  (io.error-message error))))]
+          [(OkFsMetadata meta)
+            (when
+              (and
+                (fs.file-kind-regular? (fs.metadata-kind meta))
+                (> (fs.metadata-size meta) pe_manifest.max-bytes))
+              (return
+                (Err
+                  (str_cat.str-cat
+                    "Error: windows-manifest `"
+                    (string.copy (& mf.path))
+                    "`: supplied manifest size out of range"))))])
         (match (io.try-read-file (& mf.path))
           [(ErrIoBytes error)
             (Err
@@ -2465,20 +2483,26 @@
                 "`: "
                 (io.error-message error)))]
           [(OkIoBytes contents)
-            (let
-              [request : pe_manifest.Request
-                (pe_manifest.supplied
-                  (byte_buf.to-string contents)
-                  (string.copy (& mf.path)))]
-              [why : String (pe_manifest.fault (& request))]
-              (if (string.eq (& why) "")
-                (Ok request)
-                (Err
-                  (str_cat.str-cat
-                    "Error: windows-manifest `"
-                    (string.copy (& mf.path))
-                    "`: "
-                    why))))])])))
+            (if (> (byte_buf.len (& contents)) pe_manifest.max-bytes)
+              (Err
+                (str_cat.str-cat
+                  "Error: windows-manifest `"
+                  (string.copy (& mf.path))
+                  "`: supplied manifest size out of range"))
+              (let
+                [request : pe_manifest.Request
+                  (pe_manifest.supplied
+                    (byte_buf.to-string contents)
+                    (string.copy (& mf.path)))]
+                [why : String (pe_manifest.fault (& request))]
+                (if (string.eq (& why) "")
+                  (Ok request)
+                  (Err
+                    (str_cat.str-cat
+                      "Error: windows-manifest `"
+                      (string.copy (& mf.path))
+                      "`: "
+                      why)))))])])))
 
 (define (source-tool-link
   [tools : (& native_tools.SourceToolBindings)]
@@ -2587,18 +2611,6 @@
       (let
         [manifest-request : pe_manifest.Request
           (try (source-tool-resolve-windows-manifest (& link-inputs)))]
-        [_
-          (match (static_pe.validate-resource-inputs
-            (& link-inputs.windows-resources)
-            (& manifest-request)
-            false)
-            [(Ok) unit]
-            [(Err why)
-              (return
-                (Err
-                  (source-tool-static-link-error
-                    "static PE link"
-                    (& (link_graph.Failure (link_graph.Invariant) why)))))])]
         [native : SourceToolLinkInputs
           (source-tool-pe-native-inputs (& link-inputs))]
         [reason (source-tool-pe-host-reason (& native))]
@@ -2671,6 +2683,17 @@
             (match result
               [(Err why) (set! reason why)]
               [(Ok) unit])))
+        (match (static_pe.validate-resource-inputs
+          (& link-inputs.windows-resources)
+          (& manifest-request)
+          false)
+          [(Ok) unit]
+          [(Err why)
+            (return
+              (Err
+                (source-tool-static-link-error
+                  "static PE link"
+                  (& (link_graph.Failure (link_graph.Invariant) why)))))])
         (source-tool-link-plan! target (& link-inputs.origins) (& reason))
         (try (source-tool-explain-host-link! (& link-inputs) (& reason)))
         (let

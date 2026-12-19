@@ -687,6 +687,7 @@ PKG
 
     # Pre-serialization conflicts and diagnostics.
     pkg_res_expect_fail rt-manifest-conflict '(windows-manifest default)' '(windows-resources "app.res" "manifest.res")' 'duplicate resource 24/1/1033'
+    pkg_res_expect_fail structured-rt-manifest-conflict '(windows-manifest (structured (execution-level as-invoker)))' '(windows-resources "app.res" "manifest.res")' 'structured manifest'
     cp "$RES/tree.res" "$PKG_RES/dup-tree.res"
     pkg_res_expect_fail dup-res-leaf '(windows-manifest none)' '(windows-resources "dup-tree.res")' 'duplicate resource "ASM"/5/1033'
     pkg_res_expect_fail missing-res '(windows-manifest none)' '(windows-resources "missing.res")' 'missing.res'

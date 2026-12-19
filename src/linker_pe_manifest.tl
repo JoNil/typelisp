@@ -70,12 +70,6 @@
     [(HighestAvailable) "highestAvailable"]
     [(RequireAdministrator) "requireAdministrator"]))
 
-(define (execution-level-name [level : (& ExecutionLevel)]) : String
-  (match level
-    [(AsInvoker) "as-invoker"]
-    [(HighestAvailable) "highest-available"]
-    [(RequireAdministrator) "require-administrator"]))
-
 ;; Canonical XML for structured manifest fields. With `as-invoker` and UTF-8
 ;; active code page, this matches `default-text` byte for byte; omitting
 ;; `active-code-page` omits the `<application>` block.
