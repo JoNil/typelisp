@@ -19887,10 +19887,13 @@
       ;; container's element type without projecting the container's region.
       [(= mode 7)
         (match (tc-type-strip-region (tc-resolve-type-ref ctx (& container)))
-          [(ast.AstType.Array elem _)
-            (ast.AstMaybeType.Some (ast.ty-node-get elem))]
-          [(ast.AstType.DynArray elem)
-            (ast.AstMaybeType.Some (ast.ty-node-get elem))]
+          ;; The array owns each element. Its joined regions describe the
+          ;; result, not the value each operand must supply. Replaying a
+          ;; sibling's tag here loses plain moves and lets a borrowed view
+          ;; stand in for an owned element. Keep reference lifetimes intact.
+          [(or (ast.AstType.Array elem _) (ast.AstType.DynArray elem))
+            (ast.AstMaybeType.Some
+              (tc-selected-strip-regions (& (ast.ty-node-get elem))))]
           [(ast.AstType.Box inner)
             (ast.AstMaybeType.Some (ast.ty-node-get inner))]
           [_ ast.AstMaybeType.No])]
@@ -19904,6 +19907,64 @@
                 (ast.ty-node-get inner)))]
           [_ (ast.AstMaybeType.Some container)])]
       [else ast.AstMaybeType.No])))
+
+;; A field may itself store a view, and a call can return one under an
+;; allocation tag. The contextual type of either expression can already
+;; be the plain element type. Take the published value's referent in that
+;; case, just as for a named view, without re-evaluating the operand.
+(define (tc-infer-selected-element
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [id : i64]
+  [expected : ast.AstMaybeType]
+  [outer : (& ownership.OwnershipSource)]
+  [sink : (TcSelectedSink store lease intern bind)]) : (TcSelectedResult
+    store
+    lease
+    intern
+    bind)
+  (match (tc-infer-selected-operand-id
+    ctx
+    env
+    id
+    (deref (& expected))
+    outer
+    sink)
+    [(TcSelectedResult.Err message next) (TcSelectedResult.Err message next)]
+    [(TcSelectedResult.Ok ty occurrence next)
+      (match next
+        [(TcSelectedSink.Query)
+          (TcSelectedResult.Ok ty occurrence TcSelectedSink.Query)]
+        [(TcSelectedSink.Capture cap)
+          (when
+            (tc-selected-occ-selected? occurrence)
+            (let
+              [value : typed.TypedOccurrenceId (tc-selected-occ-id occurrence)]
+              [actual : ast.AstType
+                (tc-selected-occurrence-type! cap.store cap.lease (& value))]
+              (when
+                (and
+                  (match (& actual)
+                    [(ast.AstType.Region _ _) true]
+                    [_ false])
+                  (match expected
+                    [(ast.AstMaybeType.Some want)
+                      (tc-selected-view-move-out? ctx env (& want) (& actual))]
+                    [_ false]))
+                (let
+                  [source : ownership.OwnershipSource
+                    (tc-selected-read-operand-source
+                      ctx
+                      id
+                      (tc-ownership-source-copy outer))]
+                  (return
+                    (tc-selected-take-view
+                      ctx
+                      (tc-selected-strip-regions (& actual))
+                      (typed.TypedSyntax.Source id)
+                      (tc-ownership-source-copy (& source))
+                      (tc-selected-temporary-place! actual value (& source) cap)))))))
+          (TcSelectedResult.Ok ty occurrence (TcSelectedSink.Capture cap))])]))
 
 (define (tc-infer-selected-form-operands
   [ctx : TcContext]
@@ -19931,6 +19992,14 @@
           (tc-infer-selected-write-operand-at ctx env operand source false sink)]
         [(= mode 8)
           (tc-infer-selected-write-operand-at ctx env operand source true sink)]
+        [(= mode 7)
+          (tc-infer-selected-element
+            ctx
+            env
+            operand
+            (tc-selected-operand-expected ctx mode (deref first))
+            source
+            sink)]
         [else
           (tc-infer-selected-sequence-child
             ctx
@@ -25215,8 +25284,37 @@
                                     (& expected)
                                     step4)))])])]))]))]))))
 
-;; The referent of the view binder a name read `syntax` reads (of view type
-;; `actual`), taken.
+;; Take the referent of a view held in a name or temporary.
+(define (tc-selected-take-view
+  [ctx : TcContext]
+  [owned : ast.AstType]
+  [syntax : typed.TypedSyntax]
+  [source : ownership.OwnershipSource]
+  [result : (TcSelectedPlaceResult store lease intern bind)]) : (TcSelectedResult
+    store
+    lease
+    intern
+    bind)
+  (match result
+    [(TcSelectedPlaceResult.Err message sink)
+      (TcSelectedResult.Err message sink)]
+    [(TcSelectedPlaceResult.Ok _ place sink)
+      (match (tc-selected-place-project
+        (& owned)
+        (& owned)
+        place
+        typed.TypedProjectionKind.Deref
+        (& source)
+        sink)
+        [(TcSelectedPlaceResult.Err message after)
+          (TcSelectedResult.Err message after)]
+        [(TcSelectedPlaceResult.Ok _ derefed after)
+          (match derefed
+            [(TcSelectedPlace.Selected id indices)
+              (tc-selected-place-read ctx owned id indices syntax source after)]
+            [(TcSelectedPlace.Unrepresented)
+              (tc-selected-unrepresented (ResultTcType.Ok owned) after)])])]))
+
 ;; BINDING of NAME, with a module-level nullary variant read under EXPECTED
 ;; taking the expected enum's lifetimes (`tc-nullary-variant-at-expected`).
 (define (tc-binding-nullary-variant-at-expected
@@ -25359,30 +25457,12 @@
                                   (ResultTcType.Ok owned)
                                   checked)])]
                           [(TcSelectedCounted.Counted _ checked)
-                            (match (tc-selected-place-project
-                              (& owned)
-                              (& owned)
-                              place
-                              typed.TypedProjectionKind.Deref
-                              (& source)
-                              checked)
-                              [(TcSelectedPlaceResult.Err message after)
-                                (TcSelectedResult.Err message after)]
-                              [(TcSelectedPlaceResult.Ok _ derefed after)
-                                (match derefed
-                                  [(TcSelectedPlace.Selected id indices)
-                                    (tc-selected-place-read
-                                      ctx
-                                      owned
-                                      id
-                                      indices
-                                      syntax
-                                      source
-                                      after)]
-                                  [(TcSelectedPlace.Unrepresented)
-                                    (tc-selected-unrepresented
-                                      (ResultTcType.Ok owned)
-                                      after)])])])]))]))))
+                            (tc-selected-take-view
+                              ctx
+                              owned
+                              syntax
+                              source
+                              (TcSelectedPlaceResult.Ok actual place checked))])]))]))))
         (match (match expected
           [(ast.AstMaybeType.No) (ResultTcType.Ok actual)]
           [(ast.AstMaybeType.Some want)
@@ -148859,10 +148939,10 @@
   [ctx : TcContext]
   [resolved : (& resolved ast.AstType)]) : bool
   (match resolved
-    [(ast.AstType.Region _ inner)
+    [(ast.AstType.Region _ _)
       (let
         [target : ast.AstType
-          (tc-resolve-type ctx (tc-context-type-get ctx inner))]
+          (tc-resolve-type ctx (tc-selected-referent-ref ctx resolved))]
         (and
           (tc-region-taggable-type? (& target))
           (or
@@ -148878,10 +148958,10 @@
   [ctx : TcContext]
   [resolved : (& ast.AstType)]) : bool
   (match resolved
-    [(ast.AstType.Region _ inner)
+    [(ast.AstType.Region _ _)
       (let
         [target : ast.AstType
-          (tc-resolve-type ctx (tc-context-type-get ctx inner))]
+          (tc-resolve-type ctx (tc-selected-referent-ref ctx resolved))]
         (match (& target)
           [(or (ast.AstType.StructArgs _ _) (ast.AstType.EnumArgs _ _))
             (tc-selected-holding-type? ctx (& target))]
@@ -148941,12 +149021,13 @@
           (tc-resolve-type ctx (ast.ty-node-get elem)))]
       [_ false])))
 
-;; An array element carrying loans: a reference-holding aggregate, or itself
-;; an array of references or of such elements.
+;; An inferred array can still name a view in its element type. Keep its
+;; loan positions while the element moves are checked.
 (define (tc-selected-loan-element? [ctx : TcContext] [resolved : ast.AstType]) : bool
   (or
     (tc-selected-holding-type? ctx (& resolved))
     (match (& resolved)
+      [(ast.AstType.Region _ _) (tc-selected-view-type? ctx (& resolved))]
       [(ast.AstType.Array _ _) (tc-selected-loan-array? ctx (& resolved))]
       [(ast.AstType.DynArray _) (tc-selected-loan-array? ctx (& resolved))]
       [_ false])))
@@ -149499,9 +149580,11 @@
   [ctx : TcContext]
   [resolved : (& resolved ast.AstType)]) : ast.AstType
   (match resolved
-    [(or (ast.AstType.Ref _ inner) (ast.AstType.MutRef _ inner)
-         (ast.AstType.Region _ inner))
+    [(or (ast.AstType.Ref _ inner) (ast.AstType.MutRef _ inner))
       (tc-context-type-get ctx inner)]
+    ;; Reading a tagged field through a reference stacks constraints on
+    ;; one referent. Keep every tag on the view for alignment and loan flow.
+    [(ast.AstType.Region _ _) (tc-selected-strip-regions resolved)]
     [_ ast.AstType.Unit]))
 
 (define (tc-selected-referent [ctx : TcContext] [resolved : ast.AstType]) : ast.AstType
@@ -149975,16 +150058,16 @@
   [target : (& target ast.AstType)]
   [actual : (& actual ast.AstType)]) : bool
   (let
-    [resolved : ast.AstType (tc-resolve-type-ref ctx actual)]
+    [resolved : ast.AstType
+      (tc-resolve-type ctx (tc-selected-strip-arena-tags-ref ctx env actual))]
     [want : ast.AstType (tc-resolve-type-ref ctx target)]
     (match (& resolved)
-      [(ast.AstType.Region region _)
+      [(ast.AstType.Region _ _)
         (and
           (match (& want)
             [(ast.AstType.Region _ _) false]
             [(ast.AstType.Never) false]
             [_ true])
-          (not (tc-selected-arena-region? env region))
           (tc-selected-same-type? (tc-selected-strip-regions (& resolved)) want)
           (not (tc-type-copyable-ref? ctx (& want))))]
       [_ false])))
