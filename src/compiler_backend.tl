@@ -30064,14 +30064,18 @@ tl_shared_object_init:
         (be_state.compiler-backend-state-mir-data-sink-address backend-state)]
       (mir_shrink.fold-identical-functions! sink export-hashes)
       (when
-        (and
-          (be_state.compiler-backend-state-closed-executable? backend-state)
-          (be_state.compiler-backend-state-scalar-registers-enabled?
+        (be_state.compiler-backend-state-closed-executable? backend-state)
+        (cond
+          [(be_state.compiler-backend-state-optimize-for-size? backend-state)
+            (mir_shrink.merge-tails! sink true)
+            (unless
+              (be_state.compiler-backend-state-debug-info? backend-state)
+              (mir_shrink.outline-runs! sink true))]
+          [(be_state.compiler-backend-state-scalar-registers-enabled?
             backend-state)
-          (not
-            (be_state.compiler-backend-state-optimize-for-size? backend-state)))
-        (mir_shrink.outline-runs! sink false)
-        (mir_shrink.merge-tails! sink false)))))
+            (mir_shrink.outline-runs! sink false)
+            (mir_shrink.merge-tails! sink false)]
+          [else unit])))))
 
 (define (compiler-backend-fold-closed-image
   [backend-state : be_state.CompilerBackendState]
@@ -30088,8 +30092,7 @@ tl_shared_object_init:
     asm))
 
 ;; The closed program is the whole text, so only now are helper fragments
-;; known dead and every surviving return tail known. Size-mode epilogue
-;; interning follows pruning so every shared tail survives it.
+;; known dead.
 ;; A program linked against a prebuilt stdlib archive is not the whole text:
 ;; archive members call runtime entry points (`tl_alloc16`, `tl_array_zero`,
 ;; ...) this text never names, so every helper stays and the linker's section
@@ -30139,13 +30142,6 @@ tl_shared_object_init:
             (&mut compiler-backend-cold-outline-starts)
             (&mut compiler-backend-cold-outline-ends)
             (& mir-roots))))]
-    (when
-      (and opt-size? (not coff?))
-      (let
-        [sink
-          (be_state.compiler-backend-state-mir-data-sink-address backend-state)]
-        (mir_shrink.merge-tails! sink true)
-        (unless debug-info? (mir_shrink.outline-runs! sink true))))
     (cond
       [cold-outline?
         (let
@@ -30183,15 +30179,11 @@ tl_shared_object_init:
         (let
           [outlined : String
             (be_peephole.compiler-backend-machine-outline kept coff? true)]
-          [folded : String
-            (compiler-backend-fold-closed-image
-              backend-state
-              target
-              export-hashes
-              outlined)]
-          (if (not coff?)
-            (runtime_prune.intern-epilogues folded)
-            folded))])))
+          (compiler-backend-fold-closed-image
+            backend-state
+            target
+            export-hashes
+            outlined))])))
 
 (define (compiler-backend-lower-mode-for-target
   [target : be_state.CompilerBackendTarget]

@@ -483,7 +483,7 @@
           (Literal (ast.ast-lit-int 2))
           false))]
     [base : spec.SpecTemplateEnv
-      (spec.spec-template-env-from-list (& items) (& owner) (& decls))]
+      (spec.spec-template-env-from-list (& items) (&mut owner) (& decls))]
     [shadow-x : spec.SpecTemplateEnv
       (spec.spec-template-env-shadow-name base cbi.compiler-builtin-id-fix-x)]
     [duplicate-x : spec.SpecTemplateEnv
@@ -556,7 +556,7 @@
     [unrelated : spec.SpecTemplateEnv
       (spec.spec-template-env-shadow-name base cbi.compiler-builtin-id-fix-flag)]
     [wide : spec.SpecTemplateEnv
-      (spec.spec-template-env-from-list (& items) (& owner) (& decls))]
+      (spec.spec-template-env-from-list (& items) (&mut owner) (& decls))]
     [ok : bool true]
     ;; Cross multiple dense-record growth boundaries with repeated names.
     (for [index (iterator.range 0 64)]
@@ -854,7 +854,7 @@
           (spec.spec-value-cons (Name "a b" 4) (spec.spec-value-list-new))))]
     [key-a : spec.SpecStructuralKey
       (spec.spec-specialization-structural-key-with-owner
-        owner-a
+        (&mut owner-a)
         cbi.compiler-builtin-id-fix-empty
         "alloc"
         values-a)]
@@ -862,7 +862,7 @@
       (spec_ci.intern-compat-state-structural-count intern-a)]
     [key-a-again : spec.SpecStructuralKey
       (spec.spec-specialization-structural-key-with-owner
-        owner-a
+        (&mut owner-a)
         cbi.compiler-builtin-id-fix-empty
         "alloc"
         values-a-name)]
@@ -876,13 +876,13 @@
           (spec.spec-value-cons (String "a b" 1) (spec.spec-value-list-new))))]
     [different : spec.SpecStructuralKey
       (spec.spec-specialization-structural-key-with-owner
-        owner-a
+        (&mut owner-a)
         cbi.compiler-builtin-id-fix-empty
         "alloc"
         different-values)]
     [key-b : spec.SpecStructuralKey
       (spec.spec-specialization-structural-key-with-owner
-        owner-b
+        (&mut owner-b)
         cbi.compiler-builtin-id-fix-empty
         "alloc"
         values-b)]
@@ -904,7 +904,7 @@
     [rendered : String (spec_ci.intern-compat-state-str intern-a symbol-handle)]
     [rendered-again : String
       (spec.spec-render-specialized-name-with-owner
-        owner-a
+        (&mut owner-a)
         key-a
         "alloc"
         (& values-a))]
@@ -940,15 +940,14 @@
             (spec_ci.intern-compat-state-generated-id-active?
               intern-a
               symbol-handle))
-          (not
-            (=
-              old-raw
-              (spec.spec-structural-key-raw
-                (spec.spec-specialization-structural-key-with-owner
-                  owner-a
-                  cbi.compiler-builtin-id-fix-empty
-                  "alloc"
-                  post-reset-values)))))))))
+          (!=
+            old-raw
+            (spec.spec-structural-key-raw
+              (spec.spec-specialization-structural-key-with-owner
+                (&mut owner-a)
+                cbi.compiler-builtin-id-fix-empty
+                "alloc"
+                post-reset-values))))))))
 
 ;: Count function declarations named `name` in `decls` (specialized decls are
 ;: emitted as ordinary `AstDecl.DefFn`s, so reuse means a count of exactly 1).
@@ -1250,7 +1249,7 @@
             false))
         out)]
     [template-env : spec.SpecTemplateEnv
-      (spec.spec-template-env-from-list (& templates) (& owner) (& decls))]
+      (spec.spec-template-env-from-list (& templates) (&mut owner) (& decls))]
     [cache : spec_id_i64_map.Map
       (let
         [seed-cache : spec_id_i64_map.Map (spec_id_i64_map.with-capacity 8)]
@@ -1704,7 +1703,7 @@
         (ast.ast-field-def-list-new))]
     [key : spec.SpecStructuralKey
       (spec.gen-registry-structural-key-with-owner
-        owner
+        (&mut owner)
         -1
         cbi.compiler-builtin-id-fix-x
         "registry-test"
@@ -1821,7 +1820,7 @@
           (spec.spec-value-cons (I64 index) (spec.spec-value-list-new))]
         [key : spec.SpecStructuralKey
           (spec.spec-specialization-structural-key-with-owner
-            owner
+            (&mut owner)
             cbi.compiler-builtin-id-fix-empty
             "wide"
             values)]

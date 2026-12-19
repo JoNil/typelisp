@@ -12245,7 +12245,7 @@
             pass
             (opt-verify-function-with-context (& next) context))]
         [full-verify? (opt-verify-function-with-context (& next) context)]
-        [else (opt-verify-function-return-storage-mut (&mut next))])
+        [else (opt-verify-function-return-storage (& next))])
         [(Ok) (Result next true)]
         [(Err reason)
           (opt-cfg-index-force-refresh-blocks!
@@ -14185,18 +14185,6 @@
 ;; declaration, and the empty catalog has none, so this needs no type pool (the
 ;; 0 bases). A rewrite keeps the function's parameters, result and ABI, whose
 ;; types `opt-return-storage-declaration-valid?` checks in their own pool.
-(define (opt-verify-function-return-storage-mut
-  [func : (&mut ir.CompilerIrFunction)]) : ResultCompilerOptimizeVerify
-  (let
-    [catalog : ir.CompilerIrReturnStorageIndex
-      (ir.compiler-ir-return-storage-index-empty)]
-    [globals : return_storage.GlobalCells (return_storage.global-cells-none)]
-    (opt-verify-return-storage-function-with-globals-mut
-      0
-      func
-      (& catalog)
-      (& globals))))
-
 (define (opt-verify-function-return-storage
   [func : (& func ir.CompilerIrFunction)]) : ResultCompilerOptimizeVerify
   (let
@@ -14400,18 +14388,15 @@
             (return (ResultCompilerOptimizeVerify.Err message))]
           [(ResultCompilerOptimizeVerify.Ok) unit])
         (while (< i functions.len)
-          (let
-            [func : ir.CompilerIrFunction
-              (ir.compiler-ir-function-seq-ref functions i)]
-            (match (opt-verify-return-storage-function-with-globals-mut
-              bases
-              (&mut func)
-              catalog
-              (& global-cells))
-              [(ResultCompilerOptimizeVerify.Ok) unit]
-              [(ResultCompilerOptimizeVerify.Err message)
-                (return (ResultCompilerOptimizeVerify.Err message))])
-            (set! i (+ i 1))))
+          (match (opt-verify-return-storage-function-with-globals
+            bases
+            (ir.compiler-ir-function-seq-borrow functions i)
+            (& catalog)
+            (& global-cells))
+            [(ResultCompilerOptimizeVerify.Ok) unit]
+            [(ResultCompilerOptimizeVerify.Err message)
+              (return (ResultCompilerOptimizeVerify.Err message))])
+          (set! i (+ i 1)))
         (ResultCompilerOptimizeVerify.Ok))]))
 
 ;; An inline global cell is written by its initializer through the leading
@@ -14579,174 +14564,6 @@
     (ir.CompilerIrFunctionAbi.Ordinary)
     false))
 
-(define (opt-return-storage-hidden-var
-  [params : (& ir.CompilerIrParamSeq)]
-  [abi : (& ir.CompilerIrFunctionAbi)]) : i64
-  (match abi
-    [(ir.CompilerIrFunctionAbi.ReturnStorage boxed)
-      (if (and (>= (deref boxed).index 0) (< (deref boxed).index params.len))
-        (match (ir.compiler-ir-param-seq-borrow params (deref boxed).index)
-          [(ir.CompilerIrParam.Param _ _ var) var])
-        -1)]
-    [_ -1]))
-
-(define (opt-verify-return-storage-facts
-  [bases : i64]
-  [name : i64]
-  [hidden : i64]
-  [facts : (& return_storage.StorageFacts)]
-  [catalog : (& catalog ir.CompilerIrReturnStorageIndex)]
-  [globals : (& globals return_storage.GlobalCells)]) : ResultCompilerOptimizeVerify
-  (let
-    [b : i64 0]
-    (while (< b facts.blocks.len)
-      (begin
-        (match (ir.compiler-ir-block-seq-borrow facts.blocks b)
-          [(ir.CompilerIrBlock.Block label instrs)
-            (let
-              [i : i64 0]
-              (while (< i (ir.compiler-ir-instr-seq-count instrs))
-                (let
-                  [instr (ir.compiler-ir-instr-seq-borrow instrs i)]
-                  (match instr
-                    [(ir.CompilerIrInstr.AddrOf dst _ _)
-                      (when
-                        (and
-                          (>= dst 0)
-                          (< dst (array-length facts.storage-invalid))
-                          (array-ref facts.storage-invalid dst))
-                        (return
-                          (opt-return-storage-error
-                            name
-                            label
-                            i
-                            "invalid or overlapping inline storage extent")))]
-                    [_ unit])
-                  ;; Every other instruction has no marked pointer
-                  ;; and instruction-proof returns Unavailable.
-                  (when
-                    (match instr
-                      [(ir.CompilerIrInstr.Call
-                          _
-                          _
-                          (ir.CompilerIrCallArgs.Sret _)
-                          _)
-                        true]
-                      [(ir.CompilerIrInstr.CallIndirect payload)
-                        (match (& payload.args)
-                          [(ir.CompilerIrCallArgs.Sret _) true]
-                          [_ false])]
-                      [(ir.CompilerIrInstr.CallIndirectC payload)
-                        (match (& payload.args)
-                          [(ir.CompilerIrCallArgs.Sret _) true]
-                          [_ false])]
-                      [_ false])
-                    (match (return_storage.instruction-proof-with-globals
-                      bases
-                      catalog
-                      facts
-                      globals
-                      instr)
-                      [(return_storage.ReturnStorageProof.Invalid message)
-                        (return (opt-return-storage-error name label i message))]
-                      [_ unit]))
-                  (when
-                    (>= hidden 0)
-                    (match instr
-                      [(ir.CompilerIrInstr.Return value)
-                        (match value
-                          [(ir.CompilerIrMaybeValue.Some returned)
-                            (let
-                              [budget : i64 256]
-                              [same? : bool
-                                (match (return_storage.range-with-globals
-                                  facts
-                                  globals
-                                  returned
-                                  (&mut budget))
-                                  [(return_storage.StorageRange.Range root _)
-                                    (= root (- 0 (+ hidden 1)))]
-                                  [_ false])]
-                              (unless
-                                same?
-                                (return
-                                  (opt-return-storage-error
-                                    name
-                                    label
-                                    i
-                                    "return-storage definition returns a different address"))))]
-                          [(ir.CompilerIrMaybeValue.No)
-                            (return
-                              (opt-return-storage-error
-                                name
-                                label
-                                i
-                                "return-storage definition omits its result"))])]
-                      [_ unit]))
-                  (set! i (+ i 1)))))])
-        (set! b (+ b 1))))
-    (ResultCompilerOptimizeVerify.Ok)))
-
-;; Zero-clone return-storage check: moves `func` through `StorageFacts` and
-;; unconditionally restores `(deref func)` before returning on both Ok and Err.
-(define (opt-verify-return-storage-function-with-globals-mut
-  [bases : i64]
-  [func : (&mut ir.CompilerIrFunction)]
-  [catalog : (& catalog ir.CompilerIrReturnStorageIndex)]
-  [globals : (& globals return_storage.GlobalCells)]) : ResultCompilerOptimizeVerify
-  (let
-    [hidden : i64 -1]
-    [vars : i64 0]
-    [needs? : bool false]
-    (match (& (deref func))
-      [(ir.CompilerIrFunction.Function _ params _ v blocks abi _)
-        (set! vars v)
-        (set! hidden (opt-return-storage-hidden-var params abi))
-        (set!
-          needs?
-          (or
-            (>= hidden 0)
-            (opt-blocks-any-borrowed?
-              blocks
-              opt-return-storage-instr-needs-proof?)))])
-    (when (not needs?) (return (ResultCompilerOptimizeVerify.Ok)))
-    (when
-      (< vars 0)
-      (return
-        (ResultCompilerOptimizeVerify.Err
-          "optimizer verify: invalid variable count")))
-    (match (replace! (deref func) (opt-empty-function))
-      [(ir.CompilerIrFunction.Function
-          name
-          params
-          ret-ty
-          fvars
-          blocks
-          abi
-          cold?)
-        (let
-          [facts : return_storage.StorageFacts
-            (return_storage.facts bases params abi blocks fvars)]
-          [verdict : ResultCompilerOptimizeVerify
-            (opt-verify-return-storage-facts
-              bases
-              name
-              hidden
-              (& facts)
-              catalog
-              globals)]
-          (set!
-            (deref func)
-            (ir.CompilerIrFunction.Function
-              name
-              facts.params
-              ret-ty
-              fvars
-              (ir.CompilerIrBlockList.Array facts.blocks)
-              facts.abi
-              cold?))
-          verdict)])))
-
 ;; The catalog build already checked the declaration's types in the owner pool.
 (define (opt-verify-return-storage-function-with-globals
   [bases : i64]
@@ -14756,7 +14573,19 @@
   (match func
     [(ir.CompilerIrFunction.Function name params _ vars blocks abi _)
       (let
-        [hidden : i64 (opt-return-storage-hidden-var params abi)]
+        [hidden : i64 -1]
+        [b : i64 0]
+        (match abi
+          [(ir.CompilerIrFunctionAbi.ReturnStorage boxed)
+            (when
+              (and
+                (>= (deref boxed).index 0)
+                (< (deref boxed).index params.len))
+              (match (ir.compiler-ir-param-seq-borrow
+                params
+                (deref boxed).index)
+                [(ir.CompilerIrParam.Param _ _ var) (set! hidden var)]))]
+          [_ unit])
         ;; Most scalar functions have neither an asserted allocation extent
         ;; nor a marked call. Do not allocate six per-variable proof tables
         ;; for them at each verifier boundary.
@@ -14772,20 +14601,108 @@
           (ResultCompilerOptimizeVerify.Err
             "optimizer verify: invalid variable count")
           (let
-            [facts : return_storage.StorageFacts
+            [facts
               (return_storage.facts
                 bases
-                (ir.clone-compiler-ir-param-seq params)
+                params
                 (ir.clone-compiler-ir-function-abi abi)
-                (ir.clone-compiler-ir-block-list blocks)
+                blocks
                 vars)]
-            (opt-verify-return-storage-facts
-              bases
-              name
-              hidden
-              (& facts)
-              catalog
-              globals))))]))
+            (while (< b facts.blocks.len)
+              (begin
+                (match (ir.compiler-ir-block-seq-borrow facts.blocks b)
+                  [(ir.CompilerIrBlock.Block label instrs)
+                    (let
+                      [i : i64 0]
+                      (while (< i (ir.compiler-ir-instr-seq-count instrs))
+                        (let
+                          [instr (ir.compiler-ir-instr-seq-borrow instrs i)]
+                          (match instr
+                            [(ir.CompilerIrInstr.AddrOf dst _ _)
+                              (when
+                                (and
+                                  (>= dst 0)
+                                  (< dst (array-length facts.storage-invalid))
+                                  (array-ref facts.storage-invalid dst))
+                                (return
+                                  (opt-return-storage-error
+                                    name
+                                    label
+                                    i
+                                    "invalid or overlapping inline storage extent")))]
+                            [_ unit])
+                          ;; Every other instruction has no marked pointer
+                          ;; and instruction-proof returns Unavailable.
+                          (when
+                            (match instr
+                              [(ir.CompilerIrInstr.Call
+                                  _
+                                  _
+                                  (ir.CompilerIrCallArgs.Sret _)
+                                  _)
+                                true]
+                              [(ir.CompilerIrInstr.CallIndirect payload)
+                                (match (& payload.args)
+                                  [(ir.CompilerIrCallArgs.Sret _) true]
+                                  [_ false])]
+                              [(ir.CompilerIrInstr.CallIndirectC payload)
+                                (match (& payload.args)
+                                  [(ir.CompilerIrCallArgs.Sret _) true]
+                                  [_ false])]
+                              [_ false])
+                            (match (return_storage.instruction-proof-with-globals
+                              bases
+                              catalog
+                              (& facts)
+                              globals
+                              instr)
+                              [(return_storage.ReturnStorageProof.Invalid
+                                  message)
+                                (return
+                                  (opt-return-storage-error
+                                    name
+                                    label
+                                    i
+                                    message))]
+                              [_ unit]))
+                          (when
+                            (>= hidden 0)
+                            (match instr
+                              [(ir.CompilerIrInstr.Return value)
+                                (match value
+                                  [(ir.CompilerIrMaybeValue.Some returned)
+                                    (let
+                                      [budget : i64 256]
+                                      [same? : bool
+                                        (match (return_storage.range-with-globals
+                                          (& facts)
+                                          globals
+                                          returned
+                                          (&mut budget))
+                                          [(return_storage.StorageRange.Range
+                                              root
+                                              _)
+                                            (= root (- 0 (+ hidden 1)))]
+                                          [_ false])]
+                                      (unless
+                                        same?
+                                        (return
+                                          (opt-return-storage-error
+                                            name
+                                            label
+                                            i
+                                            "return-storage definition returns a different address"))))]
+                                  [(ir.CompilerIrMaybeValue.No)
+                                    (return
+                                      (opt-return-storage-error
+                                        name
+                                        label
+                                        i
+                                        "return-storage definition omits its result"))])]
+                              [_ unit]))
+                          (set! i (+ i 1)))))])
+                (set! b (+ b 1))))
+            (ResultCompilerOptimizeVerify.Ok))))]))
 
 (define (compiler-opt-debug-finish-program-with-mode
   [pools : ast.AstNodePoolContext]

@@ -10,8 +10,17 @@
 
 (define (compiler-object-asm-append!
   [out : (&mut out byte_buf_core.ByteBufBuilder)]
-  [text : String]) : unit
-  (byte_buf_core.byte-buf-builder-append-string out text))
+  [text : (& text str)]) : unit
+  (let
+    [n : i64 (string.string-length text)]
+    (byte_buf_core.byte-buf-builder-reserve out n)
+    (let
+      [start : i64 out.len]
+      (for [i (iterator.range 0 n)]
+        (set!
+          (array-ref out.slots (+ start i))
+          (cast (string.string-ref text i) : u8)))
+      (set! out.len (+ start n)))))
 
 (define (compiler-object-asm-append-int!
   [out : (&mut out byte_buf_core.ByteBufBuilder)]
@@ -38,7 +47,7 @@
 
 (define (compiler-object-asm-append-bytes!
   [out : (&mut out byte_buf_core.ByteBufBuilder)]
-  [bytes : String]) : unit
+  [bytes : (& bytes str)]) : unit
   (let
     [count : i64 (string.string-length bytes)]
     [index : i64 0]
@@ -64,13 +73,13 @@
 
 (define (compiler-object-asm-append-label!
   [out : (&mut out byte_buf_core.ByteBufBuilder)]
-  [label : String]) : unit
+  [label : (& label str)]) : unit
   (compiler-object-asm-append! out label)
   (compiler-object-asm-append! out ":\n"))
 
 (define (compiler-object-asm-render-data-record!
   [out : (&mut out byte_buf_core.ByteBufBuilder)]
-  [record : cobj.CompilerObjectDataRecord]) : unit
+  [record : (& record cobj.CompilerObjectDataRecord)]) : unit
   (match record
     [(Label label) (compiler-object-asm-append-label! out label)]
     [(Align alignment)
@@ -125,11 +134,15 @@
       [out : byte_buf_core.ByteBufBuilder
         (byte_buf_core.byte-buf-builder-with-capacity 64)]
       [_empty : unit
-        (compiler-object-asm-render-data-record! (&mut out) (String ""))]
+        (compiler-object-asm-render-data-record!
+          (&mut out)
+          (& (cobj.CompilerObjectDataRecord.String "")))]
       [_interior-nul : unit
         (compiler-object-asm-render-data-record!
           (&mut out)
-          (String (compiler-object-asm-interior-nul-string)))]
+          (&
+            (cobj.CompilerObjectDataRecord.String
+              (compiler-object-asm-interior-nul-string))))]
       [rendered : String (byte_buf_core.byte-buf-builder-finish-string (& out))]
       (test.assert-true
         (string.eq

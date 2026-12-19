@@ -3464,9 +3464,12 @@
   (define (compiler-reg-live-intervals-find-afters
     [liveness : (& live.CompilerFunctionLiveness)]
     [label : i64]) : live.CompilerLiveInstrSetVec
-    (match (live.compiler-live-function-find-block liveness label)
-      [(Some live-block) (live.compiler-live-block-instr-after live-block)]
-      [(No) (live.compiler-live-instr-set-vec-empty)])))
+    (let
+      [slot : i64 (live.compiler-live-function-block-index liveness label)]
+      (if (>= slot 0)
+        (live.compiler-live-block-instr-after
+          (live.compiler-live-function-block-borrow liveness slot))
+        (live.compiler-live-instr-set-vec-empty)))))
 
 ;; Block-entry point for the live-in bridge: instruction points step by two, so
 ;; the odd point just below a block's first instruction is a slot no instruction
@@ -5514,13 +5517,6 @@
 ;; the sound EP block live-out here can only over-exclude (a missed coalesce), never
 ;; under-exclude.
 ;; ---------------------------------------------------------------------------
-(define (compiler-reg-block-live-out-by-label
-  [liveness : (& live.CompilerFunctionLiveness)]
-  [label : i64]) : live.CompilerLiveI64Set
-  (match (live.compiler-live-function-find-block liveness label)
-    [(Some lb) lb.live-out]
-    [(No) (live.compiler-live-set-empty)]))
-
 (define (compiler-reg-instr-seq-defines-var?
   [instrs : (& instrs ir.CompilerIrInstrSeq)]
   [var : i64]) : bool
@@ -5688,21 +5684,37 @@
     [(Array seq)
       (let
         [count : i64 (ir.compiler-ir-block-seq-count seq)]
+        [empty-live-out : live.CompilerLiveI64Set
+          (live.compiler-live-set-empty)]
         (for [i (iterator.range 0 count)]
           (match (ir.compiler-ir-block-seq-borrow seq i)
             [(Block label instrs)
-              (compiler-reg-phi-touched-safe-seq!
-                (& instrs)
-                (& (compiler-reg-block-live-out-by-label liveness label))
-                (and
-                  allow-exit-live-self-loop
-                  (live.compiler-live-label-set-contains?
-                    (&
-                      (live.compiler-live-block-successors
-                        (ir.compiler-ir-block-seq-borrow seq i)))
-                    label))
-                label
-                mask)])))]))
+              (let
+                [slot : i64
+                  (live.compiler-live-function-block-index liveness label)]
+                [self-loop? : bool
+                  (and
+                    allow-exit-live-self-loop
+                    (live.compiler-live-label-set-contains?
+                      (&
+                        (live.compiler-live-block-successors
+                          (ir.compiler-ir-block-seq-borrow seq i)))
+                      label))]
+                (if (>= slot 0)
+                  (compiler-reg-phi-touched-safe-seq!
+                    instrs
+                    (live.compiler-live-function-block-live-out-borrow
+                      liveness
+                      slot)
+                    self-loop?
+                    label
+                    mask)
+                  (compiler-reg-phi-touched-safe-seq!
+                    instrs
+                    (& empty-live-out)
+                    self-loop?
+                    label
+                    mask)))])))]))
 
 (define (compiler-reg-function-phi-touched-safe-mode
   [func : (& ir.CompilerIrFunction)]
@@ -22836,10 +22848,10 @@
             (&mut st.tmp))]
         (when (< site-count 0) (return unit))
         (let
-          [header-live-in : live.CompilerLiveI64Set
-            (match (live.compiler-live-function-find-block lv header-label)
-              [(No) (live.compiler-live-set-empty)]
-              [(Some block) (live.compiler-live-block-live-in block)])]
+          [header-slot : i64
+            (live.compiler-live-function-block-index lv header-label)]
+          [empty-live-in : live.CompilerLiveI64Set
+            (live.compiler-live-set-empty)]
           [l-segs : CompilerRegIntervalSeq
             (reg-lr-build-loop-segs nest blk-points header total)]
           [has-call? : bool
@@ -23011,9 +23023,13 @@
                                 (= (bit-and mentions 2) 0)
                                 (let
                                   [v-live-in? : bool
-                                    (live.compiler-live-set-contains?
-                                      (& header-live-in)
-                                      v)]
+                                    (if (>= header-slot 0)
+                                      (live.compiler-live-set-contains?
+                                        (live.compiler-live-function-block-live-in-borrow
+                                          lv
+                                          header-slot)
+                                        v)
+                                      false)]
                                   [v-def? : bool (!= (bit-and mentions 1) 0)]
                                   [v-exit-cost : i64
                                     (if v-def?
@@ -23168,27 +23184,54 @@
                           (let
                             [victim : i64
                               (if s3?
-                                (reg-lr-cheapest-s3-resident
-                                  st
-                                  occ
-                                  seq
-                                  lv
-                                  (& header-live-in)
-                                  resident-count
-                                  site-count
-                                  pre-weight
-                                  header-weight
-                                  b-mult
-                                  v-crefs)
-                                (reg-lr-coldest-through
-                                  st
-                                  seq
-                                  lv
-                                  (& header-live-in)
-                                  site-count
-                                  pre-weight
-                                  header-weight
-                                  gen))]
+                                (if (>= header-slot 0)
+                                  (reg-lr-cheapest-s3-resident
+                                    st
+                                    occ
+                                    seq
+                                    lv
+                                    (live.compiler-live-function-block-live-in-borrow
+                                      lv
+                                      header-slot)
+                                    resident-count
+                                    site-count
+                                    pre-weight
+                                    header-weight
+                                    b-mult
+                                    v-crefs)
+                                  (reg-lr-cheapest-s3-resident
+                                    st
+                                    occ
+                                    seq
+                                    lv
+                                    (& empty-live-in)
+                                    resident-count
+                                    site-count
+                                    pre-weight
+                                    header-weight
+                                    b-mult
+                                    v-crefs))
+                                (if (>= header-slot 0)
+                                  (reg-lr-coldest-through
+                                    st
+                                    seq
+                                    lv
+                                    (live.compiler-live-function-block-live-in-borrow
+                                      lv
+                                      header-slot)
+                                    site-count
+                                    pre-weight
+                                    header-weight
+                                    gen)
+                                  (reg-lr-coldest-through
+                                    st
+                                    seq
+                                    lv
+                                    (& empty-live-in)
+                                    site-count
+                                    pre-weight
+                                    header-weight
+                                    gen)))]
                             ;; S3 returns the winning mask and full cost in tmp.
                             ;; Save both before shadow pricing reuses tmp.
                             [victim-mask : i64
@@ -23423,9 +23466,13 @@
                                           (= (bit-and v-ment 2) 0)
                                           (set!
                                             v-live-in?
-                                            (live.compiler-live-set-contains?
-                                              (& header-live-in)
-                                              v))
+                                            (if (>= header-slot 0)
+                                              (live.compiler-live-set-contains?
+                                                (live.compiler-live-function-block-live-in-borrow
+                                                  lv
+                                                  header-slot)
+                                                v)
+                                              false))
                                           (let
                                             [v-def? : bool
                                               (!= (bit-and v-ment 1) 0)]
@@ -36608,7 +36655,7 @@
 (define (compiler-reg-color-invalidate-unproved-sret!
   [type-segment-bases : i64]
   [catalog : (& catalog ir.CompilerIrReturnStorageIndex)]
-  [facts : (& facts return_storage.StorageFacts)]
+  [facts : (& facts (return_storage.StorageFacts blocks params))]
   [roots : (& (__tl_dyn-array i64))]
   [invalid : (&mut (__tl_dyn-array bool))]) : unit
   (let
@@ -36834,7 +36881,7 @@
 (define (compiler-reg-color-inline-storage
   [origins : (& CompilerRegColorOrigins)]
   [type-segment-bases : i64]
-  [params : ir.CompilerIrParamSeq]
+  [params : (& ir.CompilerIrParamSeq)]
   [representations : ir.CompilerIrRepresentationIndex]
   [blocks : (& ir.CompilerIrBlockList)]
   [intervals : (& CompilerRegIntervalSeq)]
@@ -36872,12 +36919,12 @@
         [roots : (__tl_dyn-array i64) (compiler-reg-make-i64-filled vars -1)]
         [starts : (__tl_dyn-array i64) (compiler-reg-make-i64-filled vars -1)]
         [ends : (__tl_dyn-array i64) (compiler-reg-make-i64-filled vars -1)]
-        [storage-facts : return_storage.StorageFacts
+        [storage-facts
           (return_storage.facts
             type-segment-bases
             params
             (ir.CompilerIrFunctionAbi.Ordinary)
-            (owned_view.compiler-owned-reference-shared-view blocks)
+            blocks
             vars)]
         [_validated : unit
           (compiler-reg-color-validate-storage-ranges!
@@ -39605,7 +39652,7 @@
           (compiler-reg-color-inline-storage
             origins
             type-segment-bases
-            (owned_view.compiler-owned-reference-shared-view params)
+            params
             (compiler-reg-var-types-representations
               (compiler-reg-plan-types plan))
             blocks

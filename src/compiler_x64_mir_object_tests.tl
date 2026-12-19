@@ -1781,8 +1781,8 @@ entry_fn:
               named?)
             "a block a table names keeps its label"))))))
 
-;; At -Os an anchor leaves the labels of other blocks alone, and a warm Win64
-;; function shares nothing.
+;; At -Os an anchor leaves the labels of other blocks alone. Warm ELF and COFF
+;; functions both share intra-function tails; only ELF shares cross-function.
 (test
   mir-shrink-keeps-block-labels-at-os
   (for [mode (iterator.range 0 2)]
@@ -1790,40 +1790,52 @@ entry_fn:
       [coff? : bool (= mode 1)]
       [sink (mir_obj.mir-data-sink-new coff? false)]
       (warm-test-commit! sink "fa" coff? 0)
+      (warm-test-commit! sink "fb" coff? 0)
       (mir_shrink.merge-tails! sink.address true)
       (let
         [ou (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
         [obj (unwrap-object (mir_obj.mir-object-unit-assemble (& ou) false))]
-        (test.assert-true (= (= ou.fn-tail.len 0) coff?) "ELF tails are shared")
+        [fb (& (array-ref ou.fn-units.slots 1))]
+        (test.assert-true (> ou.fn-tail.len 0) "ELF and warm COFF tails share")
+        (for [k (iterator.range fb.instr-start (+ fb.instr-start fb.instr-len))]
+          (let
+            [t : i64 (array-ref ou.fn-tail.slots k)]
+            (when
+              (and coff? (< t 0))
+              (let
+                [anchor : i64 (- -2 t)]
+                (test.assert-true
+                  (and
+                    (>= anchor fb.instr-start)
+                    (< anchor (+ fb.instr-start fb.instr-len)))
+                  "COFF warm tail cut stays inside its own function")))))
         (test.assert-true
-          (=
-            (string.contains
-              (& obj.bytes)
-              (&
-                (bytes-string
-                  (&
-                    (array
-                      0xc3
-                      0xeb
-                      0xf7
-                      0xbb
-                      4
-                      0
-                      0
-                      0
-                      0xeb
-                      -1
-                      0
-                      0
-                      0
-                      0
-                      0
-                      0
-                      0
-                      0
-                      0
-                      0)))))
-            (not coff?))
+          (string.contains
+            (& obj.bytes)
+            (&
+              (bytes-string
+                (&
+                  (array
+                    0xc3
+                    0xeb
+                    0xf7
+                    0xbb
+                    4
+                    0
+                    0
+                    0
+                    0xeb
+                    -1
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0)))))
           "block 3 is a jmp")))))
 
 ;; A framed function: three blocks end alike and go on to one return, the last
@@ -2424,71 +2436,497 @@ fb:
       unit)))
 
 (test
-  mir-shrink-size-vetoes-unsafe-leaves
+  mir-shrink-size-vetoes-unsafe-callers-and-ops
+  ;; Runtime/crypto prefixes, function-sections, debug units, red-zone units,
+  ;; and unaligned or no-.pdata COFF functions are never outlined at -Os.
+  (for [coff? (array false true)]
+    (let
+      [sink (mir_obj.mir-data-sink-new coff? false)]
+      [names
+        (array
+          "_tl_stdlib_crypto_a"
+          "_tl_stdlib_crypto_b"
+          "tl_rt_a"
+          "tl_rt_b"
+          "sec_a"
+          "sec_b"
+          "dbg_a"
+          "dbg_b"
+          "rz_a"
+          "rz_b")]
+      (for [i (iterator.range 0 10)]
+        (let
+          [b (mir_obj.mir-fn-builder-new)]
+          (mir_obj.mir-fn-builder-begin-block! (&mut b))
+          (mir_leaf.push-reg! (&mut b) 3)
+          (mir_leaf.alu!
+            (&mut b)
+            mir_obj.mir-op-alu-ri
+            8
+            mir_obj.mir-alu-sub
+            4
+            0
+            32)
+          (when
+            coff?
+            (mir_obj.mir-fn-builder-set-seh! (&mut b) 1 32 b.instrs.len))
+          (when
+            (>= i 8)
+            (mir_leaf.mem! (&mut b) mir_obj.mir-op-load 8 0 4 255 0 0 -8))
+          (for [j (iterator.range 0 4)]
+            (tail-test-push! (&mut b) mir_obj.mir-op-alu-ri 0 (+ 1024 j)))
+          (tail-test-push! (&mut b) mir_obj.mir-op-alu-ri 0 (+ i 1))
+          (mir_leaf.alu!
+            (&mut b)
+            mir_obj.mir-op-alu-ri
+            8
+            mir_obj.mir-alu-add
+            4
+            0
+            32)
+          (mir_leaf.pop-reg! (&mut b) 3)
+          (mir_leaf.br! (&mut b) mir_obj.mir-op-ret 0 0)
+          (when (and (>= i 6) (< i 8)) (set! b.debug-fn 0))
+          (mir_obj.mir-fn-builder-commit!
+            sink
+            (& (array-ref names i))
+            (and (>= i 4) (< i 6))
+            false
+            1
+            (& b))))
+      ;; On COFF also add two misaligned push-only units (2 pushes, 0 alloc ->
+      ;; 16 mod 16, not 8 mod 16).
+      (when
+        coff?
+        (for [i (iterator.range 0 2)]
+          (let
+            [b (mir_obj.mir-fn-builder-new)]
+            (mir_obj.mir-fn-builder-begin-block! (&mut b))
+            (mir_leaf.push-reg! (&mut b) 3)
+            (mir_leaf.push-reg! (&mut b) 12)
+            (mir_obj.mir-fn-builder-set-seh! (&mut b) 2 0 b.instrs.len)
+            (for [j (iterator.range 0 4)]
+              (tail-test-push! (&mut b) mir_obj.mir-op-alu-ri 0 (+ 1024 j)))
+            (tail-test-push! (&mut b) mir_obj.mir-op-alu-ri 0 (+ i 1))
+            (mir_leaf.pop-reg! (&mut b) 12)
+            (mir_leaf.pop-reg! (&mut b) 3)
+            (mir_leaf.br! (&mut b) mir_obj.mir-op-ret 0 0)
+            (mir_obj.mir-fn-builder-commit!
+              sink
+              (if (= i 0)
+                "mis_a"
+                "mis_b")
+              false
+              false
+              1
+              (& b)))))
+      (mir_shrink.merge-tails! sink.address true)
+      (mir_shrink.outline-runs! sink.address true)
+      (let
+        [u (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+        (test.assert-i64-eq
+          u.fn-units.len
+          (if coff?
+            12
+            10)
+          "no excluded caller is outlined")
+        ;; Crypto functions also keep their own tails (never merged).
+        (when
+          (> u.fn-tail.len 0)
+          (let
+            [c0 (& (array-ref u.fn-units.slots 0))]
+            [c1 (& (array-ref u.fn-units.slots 1))]
+            (for [k
+              (iterator.range c0.instr-start (+ c0.instr-start c0.instr-len))]
+              (test.assert-i64-eq
+                (array-ref u.fn-tail.slots k)
+                0
+                "crypto_a keeps tail"))
+            (for [k
+              (iterator.range c1.instr-start (+ c1.instr-start c1.instr-len))]
+              (test.assert-i64-eq
+                (array-ref u.fn-tail.slots k)
+                0
+                "crypto_b keeps tail")))))))
+  ;; Opcode audit: XMM4 zero-fill ops are outlinable (register 4 is %xmm4, not
+  ;; %rsp), while GP %rsp writes/reads, calls, push/pop/leave/ret/sys/atomic
+  ;; are rejected, and 7B leaf wraps also reject %rsp bases and %rbx writes.
+  (let
+    [xor-xmm4
+      (mir_obj.MirInstr (cast mir_obj.mir-op-xorps-zero : u8) 16 0 4 0 0 0 0 0)]
+    [sto-xmm4
+      (mir_obj.MirInstr
+        (cast mir_obj.mir-op-store-xmm : u8)
+        16
+        0
+        255
+        4
+        4
+        0
+        0
+        16)]
+    [sto-xmm4-rdi
+      (mir_obj.MirInstr
+        (cast mir_obj.mir-op-store-xmm : u8)
+        16
+        0
+        255
+        7
+        4
+        0
+        0
+        16)]
+    [mov-rbx
+      (mir_obj.MirInstr (cast mir_obj.mir-op-mov-ri : u8) 8 0 3 0 0 0 0 7)]
+    [add-rsp
+      (mir_obj.MirInstr (cast mir_obj.mir-op-alu-ri : u8) 8 0 4 0 0 0 0 16)]
+    [mov-from-rsp
+      (mir_obj.MirInstr (cast mir_obj.mir-op-mov-rr : u8) 8 0 0 4 0 0 0 0)]
+    (test.assert-true
+      (mir_shrink.outlinable? xor-xmm4)
+      "xorps %xmm4 is outlinable")
+    (test.assert-true
+      (mir_shrink.outlinable? sto-xmm4)
+      "movups %xmm4, 16(%rsp) is outlinable")
+    (test.assert-true
+      (mir_shrink.leaf-wrap-op? xor-xmm4)
+      "xorps %xmm4 ok in leaf wrap")
+    (test.assert-true
+      (mir_shrink.leaf-wrap-op? sto-xmm4-rdi)
+      "movups %xmm4, 16(%rdi) ok in leaf wrap")
+    (test.assert-true
+      (not (mir_shrink.leaf-wrap-op? sto-xmm4))
+      "leaf wrap rejects %rsp base")
+    (test.assert-true
+      (not (mir_shrink.leaf-wrap-op? mov-rbx))
+      "leaf wrap rejects %rbx write")
+    (test.assert-true
+      (not (mir_shrink.outlinable? add-rsp))
+      "add %rsp is not outlinable")
+    (test.assert-true
+      (not (mir_shrink.outlinable? mov-from-rsp))
+      "mov %rsp, %rax is not outlinable")))
+
+;; Framed multi-block outlining at -Os on both ELF and COFF:
+;; - Direct 5B `call` (not 7B push/call/pop) for framed sites.
+;; - `%rsp` memory operands (including packed `store-i` and `movups %xmm4`)
+;;   rebase by +8 in the helper and charge the rebased helper size.
+;; - COFF helpers stay private (`seh-push-count = -1`, 1 block, 0 rows, no
+;;   debug), never touch pre-prologue blocks (`b < seh-at`), `seh-prolog-end`,
+;;   or epilogues, and never outline no-.pdata leaves.
+(test
+  mir-shrink-size-outlines-framed-multiblock-and-coff-helpers
+  (for [coff? (array false true)]
+    (let
+      [sink (mir_obj.mir-data-sink-new coff? false)]
+      (for [i (iterator.range 0 2)]
+        (let
+          [b (mir_obj.mir-fn-builder-new)]
+          ;; Block 0: early exit (frameless on COFF/ELF) before late prologue.
+          (mir_obj.mir-fn-builder-begin-block! (&mut b))
+          (mir_leaf.cmp! (&mut b) mir_obj.mir-op-cmp-ri 8 7 0 0)
+          (mir_leaf.br! (&mut b) mir_obj.mir-op-jcc 4 2)
+          ;; Block 1: late prologue (push %rbx; sub $48, %rsp -> 56 == 8 mod 16)
+          ;; followed by a repeated %rsp-rebasing zero-fill + packed store-i run.
+          (mir_obj.mir-fn-builder-begin-block! (&mut b))
+          (mir_leaf.push-reg! (&mut b) 3)
+          (mir_leaf.alu!
+            (&mut b)
+            mir_obj.mir-op-alu-ri
+            8
+            mir_obj.mir-alu-sub
+            4
+            0
+            48)
+          (when
+            coff?
+            (mir_obj.mir-fn-builder-set-seh! (&mut b) 1 48 b.instrs.len))
+          (mir_leaf.mem! (&mut b) mir_obj.mir-op-xorps-zero 16 4 0 0 0 0 0)
+          (mir_leaf.mem! (&mut b) mir_obj.mir-op-store-xmm 16 255 4 4 0 0 0)
+          (mir_leaf.mem! (&mut b) mir_obj.mir-op-store-xmm 16 255 4 4 0 0 16)
+          (mir_leaf.mem! (&mut b) mir_obj.mir-op-store-i 8 255 4 0 0 0 42)
+          (tail-test-push! (&mut b) mir_obj.mir-op-mov-ri 0 (+ 10 i))
+          (mir_leaf.alu!
+            (&mut b)
+            mir_obj.mir-op-alu-ri
+            8
+            mir_obj.mir-alu-add
+            4
+            0
+            48)
+          (mir_leaf.pop-reg! (&mut b) 3)
+          (mir_leaf.br! (&mut b) mir_obj.mir-op-ret 0 0)
+          ;; Block 2: early return.
+          (mir_obj.mir-fn-builder-begin-block! (&mut b))
+          (tail-test-push! (&mut b) mir_obj.mir-op-mov-ri 0 0)
+          (mir_leaf.br! (&mut b) mir_obj.mir-op-ret 0 0)
+          (mir_obj.mir-fn-builder-commit!
+            sink
+            (if (= i 0)
+              "framed_a"
+              "framed_b")
+            false
+            false
+            1
+            (& b))))
+      ;; On COFF, a no-.pdata leaf with an identical body must NOT be touched.
+      (when
+        coff?
+        (let
+          [b (mir_obj.mir-fn-builder-new)]
+          (mir_obj.mir-fn-builder-begin-block! (&mut b))
+          (for [j (iterator.range 0 4)]
+            (tail-test-push! (&mut b) mir_obj.mir-op-alu-ri 0 (+ 2048 j)))
+          (mir_leaf.br! (&mut b) mir_obj.mir-op-ret 0 0)
+          (mir_obj.mir-fn-builder-commit! sink "leaf_a" false false 1 (& b))
+          (mir_obj.mir-fn-builder-commit! sink "leaf_b" false false 1 (& b))))
+      (mir_shrink.merge-tails! sink.address true)
+      (mir_shrink.outline-runs! sink.address true)
+      (let
+        [u (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+        [hidx (- u.fn-units.len 1)]
+        [hu (& (array-ref u.fn-units.slots hidx))]
+        [f0 (& (array-ref u.fn-units.slots 0))]
+        (test.assert-i64-eq
+          u.fn-units.len
+          (if coff?
+            5
+            3)
+          "exactly one framed helper emitted; COFF no-.pdata leaves untouched")
+        (test.assert-i64-eq hu.helper 0 "private helper id 0")
+        (test.assert-i64-eq hu.block-count 1 "helper is 1 block")
+        (test.assert-i64-eq hu.seh-push-count -1 "helper has no .seh/.pdata")
+        (test.assert-i64-eq hu.row-count 0 "helper has no abort rows")
+        (test.assert-i64-eq hu.debug-fn -1 "helper has no debug fn")
+        ;; Helper body: xorps %xmm4; movups %xmm4, 8(%rsp); movups %xmm4, 24(%rsp);
+        ;; movq $42, 8(%rsp) (flags=1); ret.
+        (test.assert-i64-eq hu.instr-len 5 "helper holds 4 rebased ops + ret")
+        (let
+          [h1 (array-ref u.fn-instrs.slots (+ hu.instr-start 1))]
+          [h2 (array-ref u.fn-instrs.slots (+ hu.instr-start 2))]
+          [h3 (array-ref u.fn-instrs.slots (+ hu.instr-start 3))]
+          (test.assert-i64-eq h1.imm 8 "0(%rsp) movups rebased to 8(%rsp)")
+          (test.assert-i64-eq h2.imm 24 "16(%rsp) movups rebased to 24(%rsp)")
+          (test.assert-i64-eq
+            (cast h3.flags : i64)
+            1
+            "packed store-i sets flags=1")
+          (test.assert-i64-eq
+            (mir_obj.mir-instr-disp h3)
+            8
+            "store-i disp rebased +8"))
+        ;; Caller framed_a keeps its prologue intact and emits a direct 5B
+        ;; `call-helper` right after `push %rbx; sub $48, %rsp` (no extra push/pop).
+        (let
+          [b1-start (array-ref u.fn-block-starts.slots (+ f0.block-start 1))]
+          [call-ins (array-ref u.fn-instrs.slots (+ b1-start 2))]
+          (test.assert-i64-eq
+            (cast (array-ref u.fn-instrs.slots b1-start).op : i64)
+            mir_obj.mir-op-push-r
+            "prologue push intact")
+          (test.assert-i64-eq
+            (cast (array-ref u.fn-instrs.slots (+ b1-start 1)).op : i64)
+            mir_obj.mir-op-alu-ri
+            "prologue sub %rsp intact")
+          (test.assert-i64-eq
+            (cast call-ins.op : i64)
+            mir_obj.mir-op-call-helper
+            "framed site uses direct 5B call-helper"))
+        (unwrap-object (mir_obj.mir-object-unit-assemble (& u) false))
+        unit))))
+
+;; Located abort stubs (`.L_tl_abort_*`, flagged 1) share repeated setup runs
+;; through leaf `tl_mir_athunk_N` tail-jump thunks (no `.pdata` on COFF), while
+;; preserving the caller's flagged call and abort row.
+(test
+  mir-shrink-size-outlines-located-abort-thunks-elf-and-coff
+  (for [coff? (array false true)]
+    (let
+      [sink (mir_obj.mir-data-sink-new coff? false)]
+      (for [i (iterator.range 0 2)]
+        (let
+          [b (mir_obj.mir-fn-builder-new)]
+          [abort-sym
+            (mir_obj.mir-fn-builder-intern-sym!
+              (&mut b)
+              ".L_tl_abort_tl_oob_abort_at")]
+          ;; Block 0: aligned prologue + branch to abort stub.
+          (mir_obj.mir-fn-builder-begin-block! (&mut b))
+          (mir_leaf.push-reg! (&mut b) 3)
+          (mir_leaf.alu!
+            (&mut b)
+            mir_obj.mir-op-alu-ri
+            8
+            mir_obj.mir-alu-sub
+            4
+            0
+            32)
+          (when
+            coff?
+            (mir_obj.mir-fn-builder-set-seh! (&mut b) 1 32 b.instrs.len))
+          (mir_leaf.cmp! (&mut b) mir_obj.mir-op-cmp-ri 8 7 0 0)
+          (mir_leaf.br! (&mut b) mir_obj.mir-op-jcc 4 2)
+          ;; Block 1: normal return.
+          (mir_obj.mir-fn-builder-begin-block! (&mut b))
+          (tail-test-push! (&mut b) mir_obj.mir-op-mov-ri 0 i)
+          (mir_leaf.alu!
+            (&mut b)
+            mir_obj.mir-op-alu-ri
+            8
+            mir_obj.mir-alu-add
+            4
+            0
+            32)
+          (mir_leaf.pop-reg! (&mut b) 3)
+          (mir_leaf.br! (&mut b) mir_obj.mir-op-ret 0 0)
+          ;; Block 2: located abort stub with repeated 14B setup + flagged call.
+          (mir_obj.mir-fn-builder-begin-block! (&mut b))
+          (mir_leaf.mem! (&mut b) mir_obj.mir-op-load 8 6 4 255 0 0 16)
+          (mir_leaf.mem! (&mut b) mir_obj.mir-op-load 8 2 4 255 0 0 24)
+          (mir_obj.mir-fn-builder-push-instr!
+            (&mut b)
+            mir_obj.mir-op-call-sym
+            0
+            0
+            0
+            0
+            0
+            0
+            1
+            abort-sym)
+          (mir_obj.mir-fn-builder-add-abort-row!
+            (&mut b)
+            1
+            (+ 4096 i)
+            ".L_tl_abort_path_t"
+            "t.tl")
+          (when coff? (mir_leaf.br! (&mut b) mir_obj.mir-op-ud2 0 0))
+          (mir_obj.mir-fn-builder-commit!
+            sink
+            (if (= i 0)
+              "ab_a"
+              "ab_b")
+            false
+            false
+            1
+            (& b))))
+      (mir_shrink.merge-tails! sink.address true)
+      (mir_shrink.outline-runs! sink.address true)
+      (let
+        [u (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+        [th (& (array-ref u.fn-units.slots (- u.fn-units.len 1)))]
+        (test.assert-i64-eq u.fn-units.len 3 "two callers + one abort thunk")
+        (test.assert-true
+          (string.eq (& th.symbol) "tl_mir_athunk_0")
+          "abort thunk symbol")
+        (test.assert-i64-eq th.seh-push-count -1 "abort thunk has no .pdata")
+        (test.assert-i64-eq th.instr-len 3 "two rebased loads + jmp-sym")
+        (test.assert-i64-eq
+          (array-ref u.fn-instrs.slots th.instr-start).imm
+          24
+          "first abort load rebased +8")
+        (test.assert-i64-eq
+          (array-ref u.fn-instrs.slots (+ th.instr-start 1)).imm
+          32
+          "second abort load rebased +8")
+        (test.assert-i64-eq
+          (cast (array-ref u.fn-instrs.slots (+ th.instr-start 2)).op : i64)
+          mir_obj.mir-op-jmp-sym
+          "abort thunk tail-jumps to abort entry")
+        ;; Both callers keep flagged call-sym to tl_mir_athunk_0.
+        (for [f (iterator.range 0 2)]
+          (let
+            [fu (& (array-ref u.fn-units.slots f))]
+            [b2 (array-ref u.fn-block-starts.slots (+ fu.block-start 2))]
+            [cins (array-ref u.fn-instrs.slots b2)]
+            (test.assert-i64-eq
+              (cast cins.op : i64)
+              mir_obj.mir-op-call-sym
+              "caller stub starts with call-sym")
+            (test.assert-i64-eq (cast cins.flags : i64) 1 "abort row flag kept")
+            (test.assert-true
+              (string.eq
+                (& (array-ref u.fn-syms.slots cins.imm))
+                "tl_mir_athunk_0")
+              "caller invokes shared abort thunk")))))))
+
+;; Linux >4 KiB stack-probe prologues (`lea -pages(%rsp), %r11` + probe loop)
+;; are recognized as framed rather than vetoed as red-zone accesses.
+(test
+  mir-shrink-size-outlines-linux-probed-frame
   (let
     [sink (mir_obj.mir-data-sink-new false false)]
-    [b (mir_obj.mir-fn-builder-new)]
-    (mir_obj.mir-fn-builder-begin-block! (&mut b))
-    (for [j (iterator.range 0 4)]
-      (tail-test-push! (&mut b) mir_obj.mir-op-alu-ri 0 (+ 1024 j)))
-    (mir_leaf.mem! (&mut b) mir_obj.mir-op-lea-idx 8 0 7 6 1 0 0)
-    (mir_leaf.br! (&mut b) mir_obj.mir-op-ret 0 0)
-    (for [_ (iterator.range 0 10)]
-      (mir_obj.mir-fn-builder-commit! sink "fa" false false 1 (& b)))
+    (for [i (iterator.range 0 2)]
+      (let
+        [b (mir_obj.mir-fn-builder-new)]
+        ;; Block 0: push %rbx; lea -4096(%rsp), %r11
+        (mir_obj.mir-fn-builder-begin-block! (&mut b))
+        (mir_leaf.push-reg! (&mut b) 3)
+        (mir_leaf.mem! (&mut b) mir_obj.mir-op-lea-idx 8 11 4 255 0 0 -4096)
+        ;; Block 1: probe loop
+        (mir_obj.mir-fn-builder-begin-block! (&mut b))
+        (mir_leaf.alu!
+          (&mut b)
+          mir_obj.mir-op-alu-ri
+          8
+          mir_obj.mir-alu-sub
+          4
+          0
+          4096)
+        (mir_leaf.mem! (&mut b) mir_obj.mir-op-test-mi 1 255 4 0 0 0 0)
+        (mir_leaf.cmp! (&mut b) mir_obj.mir-op-cmp-rr 8 4 11 0)
+        (mir_leaf.br! (&mut b) mir_obj.mir-op-jcc 5 1)
+        ;; Block 2: tail alloc + repeated body
+        (mir_obj.mir-fn-builder-begin-block! (&mut b))
+        (mir_leaf.alu!
+          (&mut b)
+          mir_obj.mir-op-alu-ri
+          8
+          mir_obj.mir-alu-sub
+          4
+          0
+          64)
+        (mir_leaf.mem! (&mut b) mir_obj.mir-op-test-mi 1 255 4 0 0 0 0)
+        (mir_leaf.mem! (&mut b) mir_obj.mir-op-xorps-zero 16 4 0 0 0 0 0)
+        (mir_leaf.mem! (&mut b) mir_obj.mir-op-store-xmm 16 255 4 4 0 0 16)
+        (mir_leaf.mem! (&mut b) mir_obj.mir-op-store-xmm 16 255 4 4 0 0 32)
+        (tail-test-push! (&mut b) mir_obj.mir-op-mov-ri 0 i)
+        (mir_leaf.alu!
+          (&mut b)
+          mir_obj.mir-op-alu-ri
+          8
+          mir_obj.mir-alu-add
+          4
+          0
+          4160)
+        (mir_leaf.pop-reg! (&mut b) 3)
+        (mir_leaf.br! (&mut b) mir_obj.mir-op-ret 0 0)
+        (mir_obj.mir-fn-builder-commit!
+          sink
+          (if (= i 0)
+            "probe_a"
+            "probe_b")
+          false
+          false
+          1
+          (& b))))
+    (mir_shrink.merge-tails! sink.address true)
+    (mir_shrink.outline-runs! sink.address true)
     (let
       [u (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
-      [lea (array-ref u.fn-instrs.slots 4)]
-      (for [i (iterator.range 0 9)]
-        (let
-          [bad (&mut (array-ref u.fn-units.slots (+ i 1)))]
-          (cond
-            [(= i 0) (set! bad.function-section true)]
-            [(= i 1) (set! bad.debug-fn 0)]
-            [(= i 2) (set! bad.seh-at 1)]
-            [(= i 3) (set! bad.seh-push-count 0)]
-            [(= i 4) (set! bad.row-count 1)]
-            [(= i 5) (set! bad.block-count 2)]
-            [(= i 6) (set! bad.symbol "_tl_stdlib_crypto_secret")]
-            [(= i 7) (set! bad.symbol "tl_start")]
-            [else (set! bad.entry "other")])
-          (test.assert-i64-eq
-            (mir_shrink.leaf-prefix-end (& u.fn-instrs) (& u.fn-tail) bad)
-            bad.instr-start
-            "excluded caller")))
       (test.assert-i64-eq
-        (mir_shrink.leaf-prefix-end
-          (& u.fn-instrs)
-          (& u.fn-tail)
-          (& (array-ref u.fn-units.slots 0)))
-        5
-        "plain register leaf")
-      (for [i (iterator.range 0 12)]
-        (let
-          [bad lea]
-          (cond
-            [(= i 0) (set! bad.dst 3)]
-            [(= i 1) (set! bad.src1 3)]
-            [(= i 2) (set! bad.src2 3)]
-            [(= i 3) (set! bad.src1 4)]
-            [(= i 4) (set! bad.src2 4)]
-            [(= i 5) (set! bad.src1 (cast mir_obj.mir-rip-reg : u8))]
-            [(= i 6) (set! bad.op (cast mir_obj.mir-op-load : u8))]
-            [(= i 7)
-              (set! bad.op (cast mir_obj.mir-op-store-r : u8))
-              (set! bad.src1 4)
-              (set! bad.imm -8)]
-            [(= i 8) (set! bad.op (cast mir_obj.mir-op-call-sym : u8))]
-            [(= i 9) (set! bad.op (cast mir_obj.mir-op-jcc : u8))]
-            [(= i 10) (set! bad.flags 1)]
-            [else (set! bad.dst 4)])
-          (set! (array-ref u.fn-instrs.slots 4) bad)
-          (test.assert-i64-eq
-            (mir_shrink.leaf-prefix-end
-              (& u.fn-instrs)
-              (& u.fn-tail)
-              (& (array-ref u.fn-units.slots 0)))
-            0
-            "unsafe instruction vetoes the entire prefix"))))))
+        u.fn-units.len
+        3
+        "probed Linux frames share one helper")
+      (let
+        [f0 (& (array-ref u.fn-units.slots 0))]
+        [b2 (array-ref u.fn-block-starts.slots (+ f0.block-start 2))]
+        (test.assert-i64-eq
+          (cast (array-ref u.fn-instrs.slots (+ b2 2)).op : i64)
+          mir_obj.mir-op-call-helper
+          "helper call placed right after probe tail alloc+touch"))
+      (unwrap-object (mir_obj.mir-object-unit-assemble (& u) false))
+      unit)))
 
 ;; A `jmp` to a later block that the code after it starts emits nothing, also
 ;; past blocks that hold only such a `jmp`: block 0's `jmp` past block 1's to

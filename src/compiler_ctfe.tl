@@ -1433,7 +1433,10 @@
   (len i64))
 
 (defenum CtfeLayoutInfo
-  (Info String bool i64 i64 CtfeLayoutFieldList))
+  (Info String bool i64 i64 CtfeLayoutFieldList)
+  ;; Points at the canonical entry's slot after a module's declaration added a
+  ;; bare-name alias; resolved by `ctfe-layout-info-list-ref`.
+  (Alias i64))
 
 ;; A nominal declaration whose layout was unknown when its entry was recorded:
 ;; `slot`, and `alias-slot` (the bare-name entry it added, or -1), hold the -1
@@ -1772,28 +1775,23 @@
     (compiler-ctfe-serial-macro-state)))
 
 (define (ctfe-env-with-reflections-and-pools-and-source-names
-  [reflections : (& CtfeReflectInfoList)]
+  [reflections : CtfeReflectInfoList]
   [pools : ast.AstNodePoolContext]
   [source-names : ci.InternSourceNameSessionHandle]) : CtfeEnv
   (ctfe-env-new
     pools
     (ctfe-layout-info-list-empty)
-    (owned_view.compiler-owned-reference-shared-view reflections)
+    reflections
     source-names
     (compiler-ctfe-serial-macro-state)))
 
 (define (ctfe-env-with-metadata-and-pools-and-source-names-and-macro-state
-  [layouts : (& CtfeLayoutInfoList)]
-  [reflections : (& CtfeReflectInfoList)]
+  [layouts : CtfeLayoutInfoList]
+  [reflections : CtfeReflectInfoList]
   [pools : ast.AstNodePoolContext]
   [source-names : ci.InternSourceNameSessionHandle]
   [macro-state : CompilerCtfeMacroState]) : CtfeEnv
-  (ctfe-env-new
-    pools
-    (owned_view.compiler-owned-reference-shared-view layouts)
-    (owned_view.compiler-owned-reference-shared-view reflections)
-    source-names
-    macro-state))
+  (ctfe-env-new pools layouts reflections source-names macro-state))
 
 (define (ctfe-env-arena-segments-copy-range!
   [dst : (&mut dst (__tl_dyn-array (__tl_dyn-array CtfeEnvBinding)))]
@@ -2012,7 +2010,12 @@
 (define (ctfe-layout-info-list-ref
   [items : (& CtfeLayoutInfoList)]
   [index : i64]) : CtfeLayoutInfo
-  (owned_view.compiler-owned-element-view items.slots index))
+  (let
+    [entry : CtfeLayoutInfo
+      (owned_view.compiler-owned-element-view items.slots index)]
+    (match (& entry)
+      [(Alias target) (ctfe-layout-info-list-ref items target)]
+      [_ entry])))
 
 (define (ctfe-layout-info-list-push-id
   [items : CtfeLayoutInfoList]
@@ -2204,16 +2207,26 @@
 (define (ctfe-build-seen-reset!) : unit
   unit)
 
-(define (ctfe-layout-info-list-add-if-missing-id
+;; Ensure `key-id` is present (storing `info` when absent) and point a missing
+;; `alias-id` at its own slot holding a reference to the canonical slot, so the
+;; metadata stays copy-free while a later root declaration may overwrite the
+;; alias slot independently.
+(define (ctfe-layout-info-list-add-with-alias
   [layouts : CtfeLayoutInfoList]
-  [info : (& CtfeLayoutInfo)]
-  [name-id : i64]) : CtfeLayoutInfoList
-  (if (ctfe_key_map.contains? (& layouts.index) name-id)
-    layouts
-    (ctfe-layout-info-list-push-id
-      layouts
-      (owned_view.compiler-owned-reference-shared-view info)
-      name-id)))
+  [info : CtfeLayoutInfo]
+  [key-id : i64]
+  [alias-id : i64]) : CtfeLayoutInfoList
+  (let
+    [with-key : CtfeLayoutInfoList
+      (match (ctfe_key_map.get (& layouts.index) key-id)
+        [(LookupFound _) layouts]
+        [(LookupMissing) (ctfe-layout-info-list-push-id layouts info key-id)])]
+    (if (ctfe_key_map.contains? (& with-key.index) alias-id)
+      with-key
+      (match (ctfe_key_map.get (& with-key.index) key-id)
+        [(LookupFound slot)
+          (ctfe-layout-info-list-push-id with-key (Alias slot) alias-id)]
+        [(LookupMissing) with-key]))))
 
 (define (ctfe-layout-info-lookup-name-id
   [layouts : (& CtfeLayoutInfoList)]
@@ -5632,7 +5645,7 @@
     (ctfe-match-pattern-list-at
       args
       0
-      (&
+      (&mut
         (ctfe-value-list1
           (ctfe-generated-string-value (ctfe-type-info-key-in-env env ty))))
       env)
@@ -5660,7 +5673,7 @@
                     (ctfe-match-pattern-list-at
                       args
                       0
-                      (&
+                      (&mut
                         (ctfe-value-list2
                           (ctfe-generated-string-value
                             (ctfe-type-info-key-in-env env ty))
@@ -5679,7 +5692,7 @@
                     (ctfe-match-pattern-list-at
                       args
                       0
-                      (&
+                      (&mut
                         (ctfe-value-list2
                           (ctfe-generated-string-value
                             (ctfe-type-info-key-in-env env ty))
@@ -5705,7 +5718,7 @@
           (ctfe-match-pattern-list-at
             args
             0
-            (&
+            (&mut
               (ctfe-value-list2
                 (TypeInfoBox (ast.ast-node-pool-context-type-get pools elem))
                 (I64 count)))
@@ -5716,7 +5729,7 @@
           (ctfe-match-pattern-list-at
             args
             0
-            (&
+            (&mut
               (ctfe-value-list1
                 (TypeInfoBox (ast.ast-node-pool-context-type-get pools elem))))
             env)
@@ -5726,7 +5739,7 @@
           (ctfe-match-pattern-list-at
             args
             0
-            (&
+            (&mut
               (ctfe-value-list1
                 (TypeInfoBox (ast.ast-node-pool-context-type-get pools elem))))
             env)
@@ -5736,7 +5749,7 @@
           (ctfe-match-pattern-list-at
             args
             0
-            (&
+            (&mut
               (ctfe-value-list2
                 (TypeInfoList
                   (ast.ast-node-pool-context-type-list pools params))
@@ -5748,7 +5761,7 @@
           (ctfe-match-pattern-list-at
             args
             0
-            (&
+            (&mut
               (ctfe-value-list1
                 (TypeInfoList (ast.ast-node-pool-context-type-list pools elems))))
             env)
@@ -5763,7 +5776,7 @@
             (ctfe-match-pattern-list-at
               args
               0
-              (& (ctfe-value-list1 (ctfe-generated-string-value kind)))
+              (&mut (ctfe-value-list1 (ctfe-generated-string-value kind)))
               env)
             (No))
           (ctfe-match-type-info-opaque variant args (& resolved) env))])))
@@ -5991,7 +6004,8 @@
         [(Info _ _ size align _)
           (if alignment?
             align
-            size)])]
+            size)]
+        [(Alias _) missing])]
     [(None) missing]))
 
 ;; Distinguish an oversized array from an unknown or unsized element (-1).
@@ -6396,7 +6410,8 @@
                 (str_cat.str-cat
                   "offset-of unknown field "
                   (ci.intern-str field-name-id)))]))
-        (ctfe-eval-error expr "offset-of requires struct layout type"))]))
+        (ctfe-eval-error expr "offset-of requires struct layout type"))]
+    [(Alias _) (ctfe-eval-error expr "offset-of requires struct layout type")]))
 
 (define (ctfe-opaque-field-diagnostic [expr : (& ast.AstExpr)]) : cdiag.CompilerDiagnostic
   (ctfe-diagnostic-at-expr
@@ -12089,7 +12104,7 @@
 (define (ctfe-match-pattern-list-at
   [patterns : (& patterns ast.AstPatternList)]
   [index : i64]
-  [values : (& CtfeValueSeq)]
+  [values : (&mut CtfeValueSeq)]
   [env : CtfeEnv]) : CtfePatternMatch
   (if (>= index patterns.len)
     (if (= index values.len)
@@ -12099,7 +12114,7 @@
       (No)
       (let
         [value : CompilerCtfeValue
-          (ast.ast-array-shared-view values.slots index)]
+          (replace! (array-ref values.slots index) (Unit))]
         [value-ty : ast.AstType
           (ctfe-value-default-cast-type (ctfe-env-pools env) (& value))]
         (match (ctfe-match-pattern
@@ -12108,7 +12123,11 @@
           (& value-ty)
           env)
           [(Matched next-env)
-            (ctfe-match-pattern-list-at patterns (+ index 1) values next-env)]
+            (ctfe-match-pattern-list-at
+              patterns
+              (+ index 1)
+              (&mut (deref values))
+              next-env)]
           [(No) (No)])))))
 
 (define (ctfe-match-quoted-child
@@ -12119,7 +12138,7 @@
   (ctfe-match-pattern-list-at
     args
     0
-    (&
+    (&mut
       (ctfe-value-list1
         (Expr
           (ctfe-expr-project-child-with-pools
@@ -12144,7 +12163,7 @@
             (ctfe-match-pattern-list-at
               args
               0
-              (& (ctfe-value-list1 (Bool b)))
+              (&mut (ctfe-value-list1 (Bool b)))
               env)
             (No))]
         [(Int n text-id)
@@ -12152,7 +12171,7 @@
             (ctfe-match-pattern-list-at
               args
               0
-              (& (ctfe-value-list1 (I64 (ast.ast-lit-int-value n text-id))))
+              (&mut (ctfe-value-list1 (I64 (ast.ast-lit-int-value n text-id))))
               env)
             (No))]
         [_ (No)])]
@@ -12161,7 +12180,7 @@
         (ctfe-match-pattern-list-at
           args
           0
-          (&
+          (&mut
             (ctfe-value-list1
               (ctfe-name-value-for-session
                 (ctfe-env-structural-session env)
@@ -12175,7 +12194,7 @@
           (ctfe-match-pattern-list-at
             args
             0
-            (&
+            (&mut
               (ctfe-value-list3
                 (Expr
                   (ctfe-expr-rewrap-macro-expansions-with-pools pools node cond)
@@ -12201,7 +12220,7 @@
           (ctfe-match-pattern-list-at
             args
             0
-            (&
+            (&mut
               (ctfe-value-list2
                 (Expr
                   (ctfe-expr-rewrap-macro-expansions-with-pools
@@ -12223,7 +12242,7 @@
           (ctfe-match-pattern-list-at
             args
             0
-            (&
+            (&mut
               (ctfe-value-list1
                 (ExprList
                   (ctfe-expr-list-rewrap-macro-expansions-with-pools
@@ -12297,7 +12316,7 @@
               (ctfe-match-pattern-list-at
                 (& args)
                 0
-                (& (ctfe-value-list1 (TypeInfo ty)))
+                (&mut (ctfe-value-list1 (TypeInfo ty)))
                 env)
               (No))]
           [(ExprClause clause)
@@ -12305,7 +12324,7 @@
               (ctfe-match-pattern-list-at
                 (& args)
                 0
-                (&
+                (&mut
                   (ctfe-value-list2
                     (Expr
                       (ctfe-expr-clause-first clause)
@@ -12320,7 +12339,7 @@
               (ctfe-match-pattern-list-at
                 (& args)
                 0
-                (&
+                (&mut
                   (ctfe-value-list2
                     (CapturedExpr
                       (ctfe-expr-clause-first clause)

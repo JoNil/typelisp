@@ -700,7 +700,7 @@
               (byte_buf_core.byte-buf-builder-append-string
                 out
                 (str_cat.str-cat label ":\n"))
-              (when (= i start) (set! first label)))
+              (when (= i start) (set! first (string.copy label))))
             (byte_buf_core.byte-buf-builder-append-string
               out
               (str_cat.str-cat
@@ -713,8 +713,8 @@
                 "\n")))
           (+= i 1)]
         [(Bytes text)
-          (+= offset (string.string-length (& text)))
-          (set! bytes (text_buf.append bytes text))
+          (+= offset (string.string-length text))
+          (set! bytes (text_buf.append bytes (string.copy text)))
           (+= i 1)]
         [_ (set! open false)]))
     (when
@@ -757,45 +757,42 @@
         (&mut out)
         (runtime_prune.literal-begin))
       (while (< i records.len)
-        (match (cobj.compiler-object-data-record-list-ref (& records) i)
-          [(Align alignment)
-            (when
-              unit-open
-              (byte_buf_core.byte-buf-builder-append-string
-                (&mut out)
-                (runtime_prune.literal-unit-end))
-              (set! unit-open false))
-            (when
-              (= alignment 1)
+        (let
+          [record : (& records cobj.CompilerObjectDataRecord)
+            (cobj.compiler-object-data-record-list-ref (& records) i)]
+          (match record
+            [(Align alignment)
               (when
-                sectioned
-                (match (cobj.compiler-object-data-record-list-ref
-                  (& records)
-                  (+ i 1))
-                  [(Label label)
-                    (byte_buf_core.byte-buf-builder-append-string
-                      (&mut out)
-                      (compiler-backend-literal-section (& label)))]
-                  [_ unit]))
-              (set! unit-open true)
-              (set!
-                i
-                (-
-                  (compiler-backend-emit-literal-unit!
-                    (&mut out)
+                unit-open
+                (byte_buf_core.byte-buf-builder-append-string
+                  (&mut out)
+                  (runtime_prune.literal-unit-end))
+                (set! unit-open false))
+              (when
+                (= alignment 1)
+                (when
+                  sectioned
+                  (match (cobj.compiler-object-data-record-list-ref
                     (& records)
                     (+ i 1))
-                  1)))]
-          [(Label label)
-            (object_asm.compiler-object-asm-render-data-record!
-              (&mut out)
-              (Label label))]
-          [_
-            (object_asm.compiler-object-asm-render-data-record!
-              (&mut out)
-              (be_state.compiler-backend-global-array-element-shared-view
-                records.slots
-                i))])
+                    [(Label label)
+                      (byte_buf_core.byte-buf-builder-append-string
+                        (&mut out)
+                        (compiler-backend-literal-section label))]
+                    [_ unit]))
+                (set! unit-open true)
+                (set!
+                  i
+                  (-
+                    (compiler-backend-emit-literal-unit!
+                      (&mut out)
+                      (& records)
+                      (+ i 1))
+                    1)))]
+            [_
+              (object_asm.compiler-object-asm-render-data-record!
+                (&mut out)
+                record)]))
         (+= i 1))
       (when
         unit-open
@@ -1441,18 +1438,17 @@
         [(Label label)
           (if (= offset 0)
             (begin
-              (mir_obj.mir-data-sink-push-label! sink (& label))
-              (when (= i start) (set! first label)))
-            (mir_obj.mir-data-sink-push-alias! sink (& label) (& first) offset))
+              (mir_obj.mir-data-sink-push-label! sink label)
+              (when (= i start) (set! first (string.copy label))))
+            (mir_obj.mir-data-sink-push-alias! sink label (& first) offset))
           (+= i 1)]
         [(Bytes text)
           (let
-            [n : i64 (string.string-length (& text))]
+            [n : i64 (string.string-length text)]
             (when
               (> n 0)
               (let
-                [_off : i64
-                  (mir_obj.mir-data-sink-append-raw-str! sink (& text))]
+                [_off : i64 (mir_obj.mir-data-sink-append-raw-str! sink text)]
                 (+= offset n))))
           (+= i 1)]
         [_ (set! open false)]))

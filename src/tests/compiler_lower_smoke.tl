@@ -722,7 +722,7 @@
             (ast.ast-decl-path-list-new)))))))
 
 (define (compiler-lower-smoke-stdlib-runtime-substring-defined?
-  [functions : ir.CompilerIrFunctionSeq]) : bool
+  [functions : (& functions ir.CompilerIrFunctionSeq)]) : bool
   (or
     (lower_tests.lower-test-function-defined?
       functions
@@ -739,7 +739,7 @@
       "stdlib.runtime/substring")))
 
 (define (compiler-lower-smoke-stdlib-string-public-substring-defined?
-  [functions : ir.CompilerIrFunctionSeq]) : bool
+  [functions : (& functions ir.CompilerIrFunctionSeq)]) : bool
   (or
     (lower_tests.lower-test-function-defined?
       functions
@@ -764,9 +764,9 @@
                   (and
                     (not
                       (compiler-lower-smoke-stdlib-runtime-substring-defined?
-                        (ir.compiler-ir-global-shared-view functions)))
+                        (& functions)))
                     (compiler-lower-smoke-stdlib-string-public-substring-defined?
-                      functions))])]
+                      (& functions)))])]
             (lower.compiler-lower-arena-state-release!
               (lower.compiler-lower-state-arenas lower-owner))
             ok)]

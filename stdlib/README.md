@@ -31,11 +31,11 @@ storage.
 ## Source Conventions
 
 Runtime stdlib code uses `str-cat` for fixed-arity string construction and
-`text_buf` for incremental building. CI runs
-`scripts/check-stdlib-concat-lint.sh` through `verify-stdlib.sh`; the helper
-lints every git-tracked `stdlib/**/*.tl` file with
-`--deprecated-string-concat` in deterministic bounded batches and includes a
-rejection probe for an ordinary `string.append` call.
+`text_buf` for incremental building. CI runs `scripts/check-tl-lint.sh`
+(`typelisp-source-lint`), which lints every git-tracked `stdlib/**/*.tl` file
+(including `stdlib/tests/`) with `--deprecated-string-concat` in deterministic
+bounded batches and includes a rejection probe for an ordinary `string.append`
+call.
 
 Only the low-level `stdlib.runtime/string-concat` compatibility primitive and
 the `stdlib.comptime` `string-concat` / `string-append` declaration heads have

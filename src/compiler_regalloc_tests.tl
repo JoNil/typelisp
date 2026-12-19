@@ -15813,7 +15813,7 @@
         (reg.compiler-reg-color-inline-storage
           (& (reg.compiler-reg-color-origins vars 0))
           (ast.ast-node-pool-reader-type-segment-bases)
-          params
+          (& params)
           (ir.compiler-ir-representation-index-empty)
           (& blocks)
           (& intervals)
@@ -16081,7 +16081,7 @@
     (reg.compiler-reg-color-inline-storage
       (& (reg.compiler-reg-color-origins 14 0))
       (ast.ast-node-pool-reader-type-segment-bases)
-      (ir.compiler-ir-param-seq-empty)
+      (& (ir.compiler-ir-param-seq-empty))
       (if available?
         (compiler-reg-sret-color-representations)
         (ir.compiler-ir-representation-index-empty))
@@ -16205,7 +16205,7 @@
         (reg.compiler-reg-color-inline-storage
           (& origins)
           (ast.ast-node-pool-reader-type-segment-bases)
-          params
+          (& params)
           (ir.compiler-ir-representation-index-empty)
           (& blocks)
           (& intervals)
@@ -21499,7 +21499,7 @@
               (reg.compiler-reg-color-inline-storage
                 (& (reg.compiler-reg-color-origins vars 0))
                 (ast.ast-node-pool-reader-type-segment-bases)
-                params
+                (& params)
                 (ir.compiler-ir-representation-index-empty)
                 (& blocks)
                 (& disjoint-intervals)
@@ -21512,7 +21512,7 @@
               (reg.compiler-reg-color-inline-storage
                 (& (reg.compiler-reg-color-origins vars 0))
                 (ast.ast-node-pool-reader-type-segment-bases)
-                params
+                (& params)
                 (ir.compiler-ir-representation-index-empty)
                 (& blocks)
                 (& escape-intervals)
@@ -21525,7 +21525,7 @@
               (reg.compiler-reg-color-inline-storage
                 (& (reg.compiler-reg-color-origins vars 0))
                 (ast.ast-node-pool-reader-type-segment-bases)
-                params
+                (& params)
                 (ir.compiler-ir-representation-index-empty)
                 (& blocks)
                 (& fill-escape-intervals)
@@ -21643,7 +21643,7 @@
         (reg.compiler-reg-color-inline-storage
           (& (reg.compiler-reg-color-origins vars 0))
           (ast.ast-node-pool-reader-type-segment-bases)
-          params
+          (& params)
           (ir.compiler-ir-representation-index-empty)
           (& blocks)
           (& iv-d)
@@ -21656,7 +21656,7 @@
         (reg.compiler-reg-color-inline-storage
           (& (reg.compiler-reg-color-origins vars 0))
           (ast.ast-node-pool-reader-type-segment-bases)
-          params
+          (& params)
           (ir.compiler-ir-representation-index-empty)
           (& blocks)
           (& iv-o)
@@ -21669,7 +21669,7 @@
         (reg.compiler-reg-color-inline-storage
           (& (reg.compiler-reg-color-origins vars 0))
           (ast.ast-node-pool-reader-type-segment-bases)
-          params
+          (& params)
           (ir.compiler-ir-representation-index-empty)
           (& blocks)
           (& iv-l)
@@ -21757,7 +21757,7 @@
         (reg.compiler-reg-color-inline-storage
           (& (reg.compiler-reg-color-origins vars 0))
           (ast.ast-node-pool-reader-type-segment-bases)
-          params
+          (& params)
           (ir.compiler-ir-representation-index-empty)
           (& blocks)
           (& iv-hz)
@@ -21770,7 +21770,7 @@
         (reg.compiler-reg-color-inline-storage
           (& (reg.compiler-reg-color-origins vars 0))
           (ast.ast-node-pool-reader-type-segment-bases)
-          params
+          (& params)
           (ir.compiler-ir-representation-index-empty)
           (& blocks)
           (& iv-bh)
@@ -22456,25 +22456,28 @@
               (for [bi (iterator.range 0 bcount)]
                 (match (ir.compiler-ir-block-seq-borrow seq bi)
                   [(Block label instrs)
-                    (match (live.compiler-live-function-find-block
-                      liveness
-                      label)
-                      [(Some lb)
-                        (let
-                          [dense : live.CompilerLiveInstrSetVec
-                            (live.compiler-live-block-instr-after lb)]
-                          (for [ii (iterator.range 0 instrs.len)]
-                            (let
-                              [sp : live.CompilerLiveI64Set
-                                (live.compiler-live-after liveness label ii)]
-                              [dn : live.CompilerLiveI64Set
-                                (live.compiler-live-instr-set-vec-nth
-                                  (& dense)
-                                  ii)]
-                              (when
-                                (not (live.compiler-live-set-eq? sp dn))
-                                (return false)))))]
-                      [(No) (return false)])]))
+                    (let
+                      [slot : i64
+                        (live.compiler-live-function-block-index liveness label)]
+                      (when (< slot 0) (return false))
+                      (let
+                        [lb
+                          (live.compiler-live-function-block-borrow
+                            liveness
+                            slot)]
+                        [dense : live.CompilerLiveInstrSetVec
+                          (live.compiler-live-block-instr-after lb)]
+                        (for [ii (iterator.range 0 instrs.len)]
+                          (let
+                            [sp : live.CompilerLiveI64Set
+                              (live.compiler-live-after liveness label ii)]
+                            [dn : live.CompilerLiveI64Set
+                              (live.compiler-live-instr-set-vec-nth
+                                (& dense)
+                                ii)]
+                            (when
+                              (not (live.compiler-live-set-eq? sp dn))
+                              (return false))))))]))
               true)])])))
 
 (cfg

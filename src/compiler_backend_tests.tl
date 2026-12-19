@@ -46591,10 +46591,12 @@ entry:
             ;; RMW-2 folds the recognized triples on the FINAL record stream of
             ;; the group -- see the PLACEMENT note on the pass.
             [_folded : unit
-              (be_peephole.compiler-backend-peephole-rmw-fold-candidates!
-                backend-state
-                stream
-                (be_state.compiler-backend-global-shared-view records))]
+              (when
+                (> records.rmw-cand-len 0)
+                (be_peephole.compiler-backend-peephole-rmw-fold-candidate-spans!
+                  backend-state
+                  stream
+                  (&mut records)))]
             [rendered : String
               (be_peephole.compiler-backend-peephole-records-render
                 records
@@ -46766,10 +46768,12 @@ entry:
         (string.copy (& asm))
         false)]
     [_folded : unit
-      (be_peephole.compiler-backend-peephole-rmw-fold-candidates!
-        backend-state
-        stream
-        (be_state.compiler-backend-global-shared-view records))]
+      (when
+        (> records.rmw-cand-len 0)
+        (be_peephole.compiler-backend-peephole-rmw-fold-candidate-spans!
+          backend-state
+          stream
+          (&mut records)))]
     [result : String
       (text_buf_borrowed.render
         (be_peephole.compiler-backend-peephole-records-buffer
@@ -48914,14 +48918,14 @@ entry:
         [(CompilerParallelMoveUnblocked id) (= id 4)]
         [_ false])
       (pmove.compiler-parallel-move-seq-has-blocked?
-        (compiler-parallel-move-test-seq-copy (& pair))
-        pair)
+        (& (compiler-parallel-move-test-seq-copy (& pair)))
+        (& pair))
       (match (pmove.compiler-parallel-move-decision pair-source pair-source)
         [(CompilerParallelMoveUnblocked id) (= id 5)]
         [_ false])
       (pmove.compiler-parallel-move-seq-has-blocked?
-        (compiler-parallel-move-test-seq-copy (& pair-source))
-        pair-source))))
+        (& (compiler-parallel-move-test-seq-copy (& pair-source)))
+        (& pair-source)))))
 
 (define (compiler-backend-collect-program-collections
   [program : ir.CompilerIrProgram]) : be_state.CompilerBackendProgramCollections
