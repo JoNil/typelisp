@@ -10895,7 +10895,10 @@
     ctx.calls?)
   (when
     ctx.anchor?
-    (lea-addr! b r-rbp (MirAddr true false r-rsp no-reg 0 frame-anchor)))
+    (lea-addr! b r-rbp (MirAddr true false r-rsp no-reg 0 frame-anchor))
+    (when
+      (and ctx.win? (>= b.seh-push-count 0))
+      (mo.mir-fn-builder-set-seh! b ctx.saved-cnt ctx.sub-bytes b.instrs.len)))
   (when
     ctx.main?
     (emit-main-prologue-body! b ctx.bases tp st pi globals emit-entry crt-entry))

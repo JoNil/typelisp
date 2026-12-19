@@ -489,7 +489,84 @@
           (bit-or 4 (shl (shl 5 4) 8))
           (bit-or 3 (shl (shl 15 4) 8))
           (bit-or 1 (shl (shl 3 4) 8)))]
-      (assert-unwind (& got) (& want) 8 "Win64 %rbp push unwind codes"))))
+      (assert-unwind (& got) (& want) 8 "Win64 %rbp push unwind codes"))
+    ;; push rbp (1) / sub $160,%rsp (7) / leaq 112(%rsp),%rbp (5): anchored
+    ;; frame emits FrameRegister=RBP(5), FrameOffset=7 (byte 117),
+    ;; UWOP_SET_FPREG at 13, UWOP_ALLOC_LARGE 160 at 8, UWOP_PUSH_NONVOL rbp at 1.
+    (let
+      [sink (mir_obj.mir-data-sink-new true false)]
+      [b (mir_obj.mir-fn-builder-new)]
+      [got : i64_vec.Vec (i64_vec.new)]
+      [only-rbp : (Array i64 8) (make-array i64 8)]
+      (set! (array-ref only-rbp 0) abi.compiler-reg-id-rbp)
+      (mir_obj.mir-fn-builder-begin-block! (&mut b))
+      (mir_leaf.emit-prologue! (&mut b) true (& only-rbp) 1 false 160 true)
+      (mir_obj.mir-fn-builder-push-instr!
+        (&mut b)
+        mir_obj.mir-op-lea-idx
+        8
+        0
+        abi.compiler-reg-id-rbp
+        abi.compiler-reg-id-rsp
+        mir_obj.mir-no-reg
+        0
+        0
+        112)
+      (mir_obj.mir-fn-builder-set-seh! (&mut b) 1 160 b.instrs.len)
+      (mir_obj.mir-fn-builder-push-instr!
+        (&mut b)
+        mir_obj.mir-op-ret
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0)
+      (mir_obj.mir-fn-builder-commit! sink "seh_anchored" false false 1 (& b))
+      (let
+        [ou (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+        [obj (unwrap-object (mir_obj.mir-object-unit-assemble (& ou) false))]
+        [bytes (& obj.bytes)]
+        [x : i64 -1]
+        (for [i
+          (iterator.range 0 (layout.compiler-object-layout-u16-at bytes 2))]
+          (when
+            (string.is-string-prefix-at bytes ".xdata" (+ 20 (* i 40)))
+            (set!
+              x
+              (layout.compiler-object-layout-u32-at
+                bytes
+                (+ 20 (+ (* i 40) 20))))))
+        (test.assert-true
+          (>= x 0)
+          "Win64 anchored MIR object must carry .xdata")
+        (for [k (iterator.range 0 4)]
+          (i64_vec.push-ref!
+            (&mut got)
+            (layout.compiler-object-layout-u8-at bytes (+ x k))))
+        (for [k
+          (iterator.range 0 (layout.compiler-object-layout-u8-at bytes (+ x 2)))]
+          (i64_vec.push-ref!
+            (&mut got)
+            (layout.compiler-object-layout-u16-at bytes (+ x (+ 4 (* k 2))))))
+        (let
+          [want : (__tl_dyn-array i64)
+            (__tl_make-array
+              1
+              13
+              4
+              117
+              (bit-or 13 (shl 3 8))
+              (bit-or 8 (shl 1 8))
+              20
+              (bit-or 1 (shl (shl 5 4) 8)))]
+          (assert-unwind
+            (& got)
+            (& want)
+            8
+            "Win64 anchored %rbp UWOP_SET_FPREG unwind codes"))))))
 
 (test
   mir-leaf-entry-arg-move-cycles
@@ -6319,8 +6396,10 @@ entry:
                         (= base mir_leaf.r-rsp)
                         (= ins.imm 112)
                         (= anchor -1)
-                        (>= (- i fu.instr-start) fu.seh-prolog-end))
-                      "%rbp is set once, after the described prologue")
+                        (if (= (% k 2) 0)
+                          (= fu.seh-prolog-end 0)
+                          (= (- i fu.instr-start) (- fu.seh-prolog-end 1))))
+                      "%rbp is set once, closing the Win64 SEH prologue")
                     (set! anchor i)]
                   [(mir_obj.mir-op-mem? op)
                     (when (= base mir_leaf.r-rbp) (+= uses 1))

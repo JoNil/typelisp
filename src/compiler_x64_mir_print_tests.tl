@@ -1428,7 +1428,63 @@
         (assert-roundtrip-identical!
           (& u)
           false
-          "coff-s2b-closed-arg-entry-unwind")))))
+          "coff-s2b-closed-arg-entry-unwind"))))
+  ;; 4. Win64 COFF anchored %rbp prologue: emits UWOP_SET_FPREG + frame-byte 117.
+  (let
+    [sink (mir_obj.mir-data-sink-new true false)]
+    (let
+      [b (mir_obj.mir-fn-builder-new)]
+      (mir_obj.mir-fn-builder-begin-block! (&mut b))
+      (push-op! (&mut b) mir_obj.mir-op-push-r 8 0 0 5 0 0 0 0)
+      (push-op!
+        (&mut b)
+        mir_obj.mir-op-alu-ri
+        8
+        mir_obj.mir-alu-sub
+        4
+        0
+        0
+        0
+        0
+        160)
+      (push-op!
+        (&mut b)
+        mir_obj.mir-op-lea-idx
+        8
+        0
+        5
+        4
+        mir_obj.mir-no-reg
+        0
+        0
+        112)
+      (mir_obj.mir-fn-builder-set-seh! (&mut b) 1 160 b.instrs.len)
+      (push-op!
+        (&mut b)
+        mir_obj.mir-op-alu-ri
+        8
+        mir_obj.mir-alu-add
+        4
+        0
+        0
+        0
+        0
+        160)
+      (push-op! (&mut b) mir_obj.mir-op-pop-r 8 0 5 0 0 0 0 0)
+      (push-op! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0 0 0 0)
+      (mir_obj.mir-fn-builder-commit! sink "anchored_fn" true true 1 (& b)))
+    (let
+      [u (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+      [printed (mir_print.mir-object-unit-print-asm (& u))]
+      (test.assert-true
+        (string.contains (& printed) "    .byte 1, 13, 4, 117\n")
+        "Win64 anchored .xdata header encodes FrameRegister=RBP FrameOffset=7 (117)")
+      (test.assert-true
+        (string.contains
+          (& printed)
+          "    .byte 13, 3    # UWOP_SET_FPREG %rbp, 112\n")
+        "Win64 anchored .xdata emits UWOP_SET_FPREG %rbp, 112")
+      (assert-roundtrip-identical! (& u) false "coff-s2b-anchored-set-fpreg"))))
 
 (define (build-framed-os-shrink-unit [coff : bool]) : mir_obj.MirObjectUnit
   (let

@@ -3162,6 +3162,7 @@
   (valid bool)
   (prolog-size i64)
   (slots i64)
+  (frame-byte i64)
   (bytes buf.ByteBufBuilder)
   (hex String)
   (codes mir_unwind_codes.Vec))
@@ -3213,6 +3214,36 @@
     [prolog-size : i64 0]
     [slots : i64 0]
     [ok? : bool true]
+    [fpreg-off : i64
+      (if (and
+        (> fn-unit.seh-prolog-end fn-unit.seh-push-count)
+        (< (+ lo (- fn-unit.seh-prolog-end 1)) object-unit.fn-instrs.len))
+        (let
+          [last : MirInstr
+            (array-ref
+              object-unit.fn-instrs.slots
+              (+ lo (- fn-unit.seh-prolog-end 1)))]
+          (if (and
+            (= (cast last.op : i64) mir-op-lea-idx)
+            (= (cast last.width : i64) 8)
+            (= (cast last.dst : i64) 5)
+            (= (cast last.src1 : i64) 4)
+            (= (cast last.src2 : i64) mir-no-reg)
+            (= (cast last.scale : i64) 0)
+            (>= last.imm 0)
+            (<= last.imm 240)
+            (= (% last.imm 16) 0))
+            last.imm
+            -1))
+        -1)]
+    [alloc-end : i64
+      (if (>= fpreg-off 0)
+        (- fn-unit.seh-prolog-end 1)
+        fn-unit.seh-prolog-end)]
+    [frame-byte : i64
+      (if (>= fpreg-off 0)
+        (+ fpreg-off 5)
+        0)]
     (for [rel (iterator.range 0 fn-unit.seh-prolog-end)]
       (let
         [ins : MirInstr (array-ref object-unit.fn-instrs.slots (+ lo rel))]
@@ -3240,9 +3271,7 @@
                   (MirWin64UnwindCode prolog-size (shl reg 4) 0 0 0 reg))
                 (+= slots 1)))
             (when
-              (and
-                (> fn-unit.seh-stack-alloc 0)
-                (= (+ rel 1) fn-unit.seh-prolog-end))
+              (and (> fn-unit.seh-stack-alloc 0) (= (+ rel 1) alloc-end))
               (let
                 [n : i64 fn-unit.seh-stack-alloc]
                 (when
@@ -3269,14 +3298,21 @@
                     (mir_unwind_codes.push-ref!
                       (&mut fwd)
                       (MirWin64UnwindCode prolog-size 17 n 2 3 n))
-                    (+= slots 3)])))))))
+                    (+= slots 3)])))
+            (when
+              (and (>= fpreg-off 0) (= (+ rel 1) fn-unit.seh-prolog-end))
+              (when (> prolog-size 255) (set! ok? false))
+              (mir_unwind_codes.push-ref!
+                (&mut fwd)
+                (MirWin64UnwindCode prolog-size 3 0 0 4 fpreg-off))
+              (+= slots 1))))))
     (when (or (> prolog-size 255) (> slots 255)) (set! ok? false))
     (when
       ok?
       (mir-win64-push-u8! (&mut raw) (&mut hex) 1)
       (mir-win64-push-u8! (&mut raw) (&mut hex) prolog-size)
       (mir-win64-push-u8! (&mut raw) (&mut hex) slots)
-      (mir-win64-push-u8! (&mut raw) (&mut hex) 0)
+      (mir-win64-push-u8! (&mut raw) (&mut hex) frame-byte)
       (for [j (iterator.range 0 fwd.len)]
         (let
           [c : MirWin64UnwindCode (array-ref fwd.slots (- (- fwd.len 1) j))]
@@ -3303,6 +3339,7 @@
       ok?
       prolog-size
       slots
+      frame-byte
       raw
       (buf.byte-buf-builder-finish-string (& hex))
       rev)))

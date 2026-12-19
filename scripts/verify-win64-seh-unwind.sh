@@ -456,8 +456,8 @@ echo "win64 unwind left the late frame and the code ahead of it"
     -o "$WORK/cold-sink.s" || fail "cold-sink fixture compile failed"
 awk '
     /^_tl_shrinkwrap_cold_sink_f:/ { infn = 1; next }
-    infn && /^\.size _tl_shrinkwrap_cold_sink_f,/ { exit }
-    infn && /__shrinkwrap_save:/ { seen = 1; next }
+    infn && (/^\.size _tl_shrinkwrap_cold_sink_f,/ || /^\.section / || /^\.L_tl_seh_end_/) { exit }
+    infn && (/__shrinkwrap_save:/ || /^\.Lmir_seh_[0-9]+:$/) { seen = 1; next }
     infn && !seen && (/call/ || /%rsp/) { bad = 1 }
     infn && seen && /^    subq \$[0-9]+, %rsp$/ { pro = 1 }
     END { exit !(seen && !bad && pro) }

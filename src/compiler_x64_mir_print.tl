@@ -1089,7 +1089,9 @@
   (push-i64! out info.prolog-size)
   (push-str! out ", ")
   (push-i64! out info.slots)
-  (push-str! out ", 0\n")
+  (push-str! out ", ")
+  (push-i64! out info.frame-byte)
+  (push-nl! out)
   (for [i (iterator.range 0 info.codes.len)]
     (let
       [c : mir_obj.MirWin64UnwindCode (array-ref info.codes.slots i)]
@@ -1115,6 +1117,9 @@
           (push-str! out (& (abi.compiler-abi-register-spelling c.value)))]
         [(= c.kind 1)
           (push-str! out "    # UWOP_ALLOC_SMALL ")
+          (push-i64! out c.value)]
+        [(= c.kind 4)
+          (push-str! out "    # UWOP_SET_FPREG %rbp, ")
           (push-i64! out c.value)]
         [else
           (push-str! out "    # UWOP_ALLOC_LARGE ")
