@@ -1658,3 +1658,54 @@
           (if coff?
             "empty-base-sib-comdat-coff"
             "empty-base-sib-comdat-elf"))))))
+
+(test
+  mir-print-static-bytes-emit-byte-directives-and-strings-emit-ascii
+  (for [c (iterator.range 0 2)]
+    (let
+      [coff? : bool (= c 1)]
+      [sink (mir_obj.mir-data-sink-new coff? false)]
+      [raw-b (buf.byte-buf-builder-with-capacity 20)]
+      [b (mir_obj.mir-fn-builder-new)]
+      (let
+        [word : (Array u8 18)
+          (array 0 0 0 0 0 160 246 63 61 136 175 74 237 113 245 63 7 8)]
+        (for [k (iterator.range 0 18)]
+          (buf.byte-buf-builder-push (&mut raw-b) (array-ref word k))))
+      (let
+        [raw-str : String (buf.byte-buf-builder-finish-string (& raw-b))]
+        [off-data (mir_obj.mir-data-sink-append-raw-str! sink (& raw-str))]
+        [st-data (mir_obj.mir-data-sink-begin-unit sink)]
+        (mir_obj.mir-data-sink-push-global! sink "tbl_data")
+        (mir_obj.mir-data-sink-push-label! sink "tbl_data")
+        (mir_obj.mir-data-sink-push-bytes! sink off-data 18)
+        (mir_obj.mir-data-sink-end-unit! sink (& (mir_obj.Data)) 0 st-data))
+      (let
+        [off-str (mir_obj.mir-data-sink-append-raw-str! sink "hello")]
+        [st-str (mir_obj.mir-data-sink-begin-unit sink)]
+        (mir_obj.mir-data-sink-push-label! sink ".L_str_hello")
+        (mir_obj.mir-data-sink-push-bytes! sink off-str 5)
+        (mir_obj.mir-data-sink-end-unit! sink (& (mir_obj.Rodata)) 2 st-str))
+      (mir_obj.mir-fn-builder-begin-block! (&mut b))
+      (let
+        [s-str (mir_obj.mir-fn-builder-intern-sym! (&mut b) ".L_str_hello")]
+        (push-op! (&mut b) mir_obj.mir-op-lea-sym 8 0 0 0 0 0 0 s-str)
+        (push-op! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0 0 0 0))
+      (mir_obj.mir-fn-builder-commit! sink "use_str" false false 16 (& b))
+      (let
+        [u (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+        [printed (mir_print.mir-object-unit-print-asm (& u))]
+        (test.assert-true
+          (string.contains
+            (& printed)
+            "    .byte 0,0,0,0,0,160,246,63,61,136,175,74,237,113,245,63\n    .byte 7,8\n")
+          "tier-0 binary bytes print as 16-per-line decimal .byte directives")
+        (test.assert-true
+          (string.contains (& printed) "    .ascii \"hello\"\n")
+          "tier-2 string bytes print as .ascii directives")
+        (assert-roundtrip-identical!
+          (& u)
+          false
+          (if coff?
+            "static-byte-directives-coff"
+            "static-byte-directives-elf"))))))

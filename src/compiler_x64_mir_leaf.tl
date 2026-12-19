@@ -684,14 +684,39 @@
       0
       pos)))
 
-(define (c-arg-ok? [v : (& ir.CompilerIrValue)] [vars : i64]) : bool
+(define (c-global-arg-ok?
+  [bases : i64]
+  [st : bs.CompilerBackendState]
+  [pi : bs.CompilerBackendProgramIndex]
+  [g : i64]) : bool
+  (and
+    (not (bs.compiler-backend-inline-aggregate-global? st g))
+    (match (ir.compiler-ir-representation-index-global-type
+      (& (bs.compiler-backend-program-index-representations pi))
+      g)
+      [(Some gty)
+        (let
+          [gt : i64 (ty-of bases pi (& gty) false)]
+          (and (!= gt 0) (not (grp? gt))))]
+      [(No) false])))
+
+(define (c-arg-ok?
+  [bases : i64]
+  [st : bs.CompilerBackendState]
+  [pi : bs.CompilerBackendProgramIndex]
+  [v : (& ir.CompilerIrValue)]
+  [vars : i64]) : bool
   ;; `(Unit)` marks a C-ABI memory-aggregate triple; keep those on legacy.
+  ;; Globals whose declared type is not a single GP scalar (e.g. f32/f64,
+  ;; inline aggregates, register groups) also stay on legacy.
   (match v
     [(Unit) false]
+    [(Global g) (c-global-arg-ok? bases st pi g)]
     [_ (sval-ok? v vars)]))
 
 (define (indirect-call-ok?
   [bases : i64]
+  [st : bs.CompilerBackendState]
   [pi : bs.CompilerBackendProgramIndex]
   [vars : i64]
   [callee : (& ir.CompilerIrValue)]
@@ -710,7 +735,13 @@
       (all? [i (it.range 0 ac)]
         (let
           [av : ir.CompilerIrValue (call-arg-at args i)]
-          (sval-ok? (& av) vars)))
+          (and
+            (sval-ok? (& av) vars)
+            (or
+              (> ptypes.len 0)
+              (match (& av)
+                [(Global g) (c-global-arg-ok? bases st pi g)]
+                [_ true])))))
       (all? [i (it.range 0 ptypes.len)]
         (let
           [pt : ast.AstType
@@ -718,6 +749,9 @@
           (!= (ty-of bases pi (& pt) false) 0))))))
 
 (define (c-indirect-ok?
+  [bases : i64]
+  [st : bs.CompilerBackendState]
+  [pi : bs.CompilerBackendProgramIndex]
   [vars : i64]
   [callee : (& ir.CompilerIrValue)]
   [args : (& ir.CompilerIrCallArgs)]) : bool
@@ -726,7 +760,7 @@
     (all? [i (it.range 0 (ir.compiler-ir-call-args-count args))]
       (let
         [av : ir.CompilerIrValue (call-arg-at args i)]
-        (c-arg-ok? (& av) vars)))))
+        (c-arg-ok? bases st pi (& av) vars)))))
 
 ;; The byte size legacy's fast-alloc path serves for this call (the bump
 ;; stub, or its inline form in a loop block), or 0 for an ordinary call.
@@ -810,11 +844,19 @@
         (bf.compiler-backend-extern-call-info-memory-args? ext-info)
         (return false))
       (when (and (> ptypes.len 0) (!= ptypes.len ac)) (return false))
-      (for [i (it.range 0 ptypes.len)]
-        (let
-          [pt : ast.AstType
-            (ast.ast-type-segment-bases-get bases (array-ref ptypes.slots i))]
-          (when (= (ty-of bases pi (& pt) false) 0) (return false))))
+      (if (> ptypes.len 0)
+        (for [i (it.range 0 ptypes.len)]
+          (let
+            [pt : ast.AstType
+              (ast.ast-type-segment-bases-get bases (array-ref ptypes.slots i))]
+            (when (= (ty-of bases pi (& pt) false) 0) (return false))))
+        (for [i (it.range 0 ac)]
+          (let
+            [av : ir.CompilerIrValue (call-arg-at args i)]
+            (match (& av)
+              [(Global g)
+                (unless (c-global-arg-ok? bases st pi g) (return false))]
+              [_ unit]))))
       true)))
 
 (define (instr-ok?
@@ -869,6 +911,7 @@
         (var-ok? p.dst vars)
         (indirect-call-ok?
           bases
+          st
           pi
           vars
           (& p.callee)
@@ -879,7 +922,7 @@
       (let
         [s : ast.AstType (ir-ty sig)]
         [rt : ast.AstType (ir.compiler-ir-signature-result s)]
-        (indirect-call-ok? bases pi vars func args (& rt) (& s)))]
+        (indirect-call-ok? bases st pi vars func args (& rt) (& s)))]
     [(CallIndirectC p)
       (let
         [rt : i64 (ty-of bases pi (& p.ty) true)]
@@ -887,11 +930,11 @@
           (var-ok? p.dst vars)
           (!= rt 0)
           (not (grp? rt))
-          (c-indirect-ok? vars (& p.callee) (& p.args))))]
+          (c-indirect-ok? bases st pi vars (& p.callee) (& p.args))))]
     [(CallIndirectCAbiStoreResult p)
       (and
         (sval-ok? (& p.base) vars)
-        (c-indirect-ok? vars (& p.callee) (& p.args))
+        (c-indirect-ok? bases st pi vars (& p.callee) (& p.args))
         (<= p.slots.len 2)
         (all? [k (it.range 0 p.slots.len)]
           (match (& (array-ref p.slots.slots k))
@@ -6846,7 +6889,7 @@
                       [(Char) (pick c-abi? 17 33)]
                       [_ (ty-of ctx.bases pi (& pt) false)])]
                   (pick (!= tt 0) tt 24))]
-              [c-abi? (c-arg-ty ctx (& av))]
+              [c-abi? (c-arg-ty ctx pi (& av))]
               [else 24])]
           (unless
             (par-add-val! (&mut pm) ctx dki dvi arg-t (resolve-val ctx (& av)))
@@ -7505,9 +7548,24 @@
         (pick (and (>= r 0) (!= (bit-and callee-gp-mask (shl 1 r)) 0)) r -1))]
     [_ -1]))
 
-(define (c-arg-ty [ctx : (& LeafCtx)] [v : (& ir.CompilerIrValue)]) : i64
+(define (c-arg-ty
+  [ctx : (& LeafCtx)]
+  [pi : bs.CompilerBackendProgramIndex]
+  [v : (& ir.CompilerIrValue)]) : i64
   (match v
     [(Var id) (pick (!= (array-ref ctx.tys id) 0) (array-ref ctx.tys id) 24)]
+    [(Global g)
+      (match (ir.compiler-ir-representation-index-global-type
+        (& (bs.compiler-backend-program-index-representations pi))
+        g)
+        [(Some gty)
+          (let
+            [tt : i64
+              (match (& gty)
+                [(Char) 17]
+                [_ (ty-of ctx.bases pi (& gty) false)])]
+            (pick (!= tt 0) tt 24))]
+        [(No) 24])]
     [(Char _) 17]
     [(Bool _) 65]
     [_ 24]))

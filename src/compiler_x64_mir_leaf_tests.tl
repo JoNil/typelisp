@@ -16308,3 +16308,34 @@ exit:
           (test.assert-true
             (< (array-ref pos 3) (array-ref pos 4))
             "loop-internal positive clamp arm stays inline before merge"))])))
+
+(test
+  mir-win64-indirect-c-call-global-float-args-fall-back-to-xmm
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [src
+      "(defstruct Words24 (:repr c) (a i64) (b i64) (c i64))
+(define global-f64 : f64 9.0)
+(define global-f32 : f32 (cast 8.0 : f32))
+(extern words-f64 (:symbol \"tl_cabi_gf_words_f64\") : (CFunc non-null (-> Words24 f64 i64)))
+(extern words-f32 (:symbol \"tl_cabi_gf_words_f32\") : (CFunc non-null (-> Words24 f32 i64)))
+(define (pointer-f64) (:cold) : i64 (words-f64 (Words24 1 2 3) global-f64))
+(define (pointer-f32) (:cold) : i64 (words-f32 (Words24 1 2 3) global-f32))
+(define (main) : i64 (+ (pointer-f64) (pointer-f32)))"]
+    [u (src-unit (& src) (be_state.CompilerBackendTarget.Windows) 2)]
+    ;; Neither function may be emitted by GP-only MIR leaf because global-f64 /
+    ;; global-f32 must pass in %xmm1 via movsd/movss, not in %rdx via movq.
+    (for [fi (iterator.range 0 u.fn-units.len)]
+      (let
+        [sym (& (array-ref u.fn-units.slots fi).symbol)]
+        (test.assert-true
+          (and
+            (not (string.contains sym "_pointer_f64"))
+            (not (string.contains sym "_pointer_f32")))
+          "Win64 CallIndirectC with float global arg stays off GP-only MIR leaf")))
+    (test.assert-true
+      (string.contains (& u.legacy-asm) "movsd ")
+      "legacy emitter loads global-f64 with movsd into xmm1")
+    (test.assert-true
+      (string.contains (& u.legacy-asm) "movss ")
+      "legacy emitter loads global-f32 with movss into xmm1")))

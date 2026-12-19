@@ -126,6 +126,23 @@
     (push-escaped-byte! out (cast (array-ref raw (+ start i)) : i64)))
   (push-char! out '"'))
 
+(define (push-byte-directives!
+  [out : (&mut buf.ByteBufBuilder)]
+  [raw : (& (__tl_dyn-array u8))]
+  [start : i64]
+  [count : i64]) : unit
+  (let
+    [i : i64 0]
+    [col : i64 0]
+    (while (< i count)
+      (if (= col 0)
+        (push-str! out "    .byte ")
+        (push-char! out ','))
+      (push-i64! out (cast (array-ref raw (+ start i)) : i64))
+      (+= i 1)
+      (+= col 1)
+      (when (or (= col 16) (= i count)) (push-nl! out) (set! col 0)))))
+
 (define (push-sym-offset!
   [out : (&mut buf.ByteBufBuilder)]
   [name : (& str)]
@@ -2014,23 +2031,29 @@
               alignment))
           (push-nl! out)]
         [(Bytes start len)
-          (let
-            [pos : i64 0]
-            (while (< pos len)
-              (let
-                [rem : i64 (- len pos)]
-                [chunk : i64
-                  (if (> rem 256)
-                    256
-                    rem)]
-                (push-str! out "    .ascii ")
-                (push-quoted-bytes!
-                  out
-                  (& object-unit.raw-bytes.slots)
-                  (+ start pos)
-                  chunk)
-                (push-nl! out)
-                (+= pos chunk))))]
+          (if (= data-unit.optional-tier 2)
+            (let
+              [pos : i64 0]
+              (while (< pos len)
+                (let
+                  [rem : i64 (- len pos)]
+                  [chunk : i64
+                    (if (> rem 256)
+                      256
+                      rem)]
+                  (push-str! out "    .ascii ")
+                  (push-quoted-bytes!
+                    out
+                    (& object-unit.raw-bytes.slots)
+                    (+ start pos)
+                    chunk)
+                  (push-nl! out)
+                  (+= pos chunk))))
+            (push-byte-directives!
+              out
+              (& object-unit.raw-bytes.slots)
+              start
+              len))]
         [(Zero size)
           (push-str! out "    .zero ")
           (push-i64! out size)
