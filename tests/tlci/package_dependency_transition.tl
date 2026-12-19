@@ -5,7 +5,6 @@
 ;; invalidated before the rebuilt image is admitted.
 (import compiler_dependency_tlci as dependency_tlci)
 (import compiler_load as load)
-(import compiler_owned_view as owned_view)
 (import package_source_core as package_source)
 (import stdlib.byte_buf)
 (import stdlib.io)
@@ -37,7 +36,7 @@
     [(Err message) (io.panic message)]))
 
 (define (package-dependency-transition-prepare!
-  [state : (& load.CompilerLoadSessionState)]
+  [state : (&mut load.CompilerLoadSessionState)]
   [manifest-path : String]) : i64
   (let
     [source-set : package_source.PackageSourceSet
@@ -50,18 +49,15 @@
   [state : (& state load.CompilerLoadSessionState)]
   [slot : i64]
   [identity : String]) : load.CompilerLoadDependencyCatalogCapability
-  (let
-    [state : load.CompilerLoadSessionState
-      (owned_view.compiler-owned-reference-shared-view state)]
-    (match (load.compiler-load-dependency-catalog-lookup-macro
-      (& state)
-      slot
-      (& identity))
-      [(Resolved capability) capability]
-      [_ (io.panic "package tlci transition: macro was not a native result")])))
+  (match (load.compiler-load-dependency-catalog-lookup-macro
+    state
+    slot
+    (& identity))
+    [(Resolved capability) capability]
+    [_ (io.panic "package tlci transition: macro was not a native result")]))
 
 (define (package-dependency-transition-stale
-  [state : load.CompilerLoadSessionState]
+  [state : (& state load.CompilerLoadSessionState)]
   [slot : i64]) : PackageDependencyTransitionStale
   (match (load.compiler-load-dependency-catalog-admitted-image state slot)
     [(Unavailable failure)
@@ -101,8 +97,8 @@
     (= observed.import-bytes 0)))
 
 (define (package-dependency-transition-rebuilt-key?
-  [old : load.CompilerLoadDependencyCatalogKey]
-  [rebuilt : load.CompilerLoadDependencyCatalogKey]
+  [old : (& old load.CompilerLoadDependencyCatalogKey)]
+  [rebuilt : (& rebuilt load.CompilerLoadDependencyCatalogKey)]
   [stale : PackageDependencyTransitionStale]) : bool
   (and
     (string.eq old.canonical-root rebuilt.canonical-root)
@@ -131,7 +127,7 @@
       (load.compiler-load-session-state-new)]
     [old-slot : i64
       (package-dependency-transition-prepare!
-        (& state)
+        (&mut state)
         (string.copy manifest-path))]
     [old-observed : load.CompilerLoadDependencyCatalogObservation
       (load.compiler-load-dependency-catalog-observe state)]
@@ -151,14 +147,12 @@
     (let
       [stale-slot : i64
         (package-dependency-transition-prepare!
-          (& state)
+          (&mut state)
           (string.copy manifest-path))]
       [stale-observed : load.CompilerLoadDependencyCatalogObservation
         (load.compiler-load-dependency-catalog-observe state)]
       [stale : PackageDependencyTransitionStale
-        (package-dependency-transition-stale
-          (owned_view.compiler-owned-shared-view state)
-          stale-slot)]
+        (package-dependency-transition-stale state stale-slot)]
       (package-dependency-transition-require
         (and
           (= stale-slot old-slot)
@@ -173,7 +167,7 @@
       (let
         [rebuilt-slot : i64
           (package-dependency-transition-prepare!
-            (& state)
+            (&mut state)
             (string.copy manifest-path))]
         [rebuilt-observed : load.CompilerLoadDependencyCatalogObservation
           (load.compiler-load-dependency-catalog-observe state)]
@@ -189,8 +183,8 @@
               rebuilt-observed
               3)
             (package-dependency-transition-rebuilt-key?
-              (owned_view.compiler-owned-shared-view old-capability.key)
-              (owned_view.compiler-owned-shared-view rebuilt-capability.key)
+              (& old-capability.key)
+              (& rebuilt-capability.key)
               stale))
           "package tlci transition: rebuilt image key was not admitted")
         (package-dependency-transition-copy-file
@@ -202,7 +196,7 @@
         (let
           [restored-slot : i64
             (package-dependency-transition-prepare!
-              (& state)
+              (&mut state)
               (string.copy manifest-path))]
           [restored-observed : load.CompilerLoadDependencyCatalogObservation
             (load.compiler-load-dependency-catalog-observe state)]
@@ -212,7 +206,7 @@
               restored-slot
               (string.copy identity))]
           [reused-slot : i64
-            (package-dependency-transition-prepare! (& state) manifest-path)]
+            (package-dependency-transition-prepare! (&mut state) manifest-path)]
           [reused-observed : load.CompilerLoadDependencyCatalogObservation
             (load.compiler-load-dependency-catalog-observe state)]
           (package-dependency-transition-require
@@ -248,7 +242,7 @@
               (string.int->string rebuilt-capability.key.image-content-hash)
               "\n"))
           (match (load.compiler-load-session-state-dependency-catalog-release!
-            (owned_view.compiler-owned-shared-view state))
+            (&mut state))
             [(Ok) 0]
             [(Err message) (io.panic message)]))))))
 

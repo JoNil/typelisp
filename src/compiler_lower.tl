@@ -79470,7 +79470,7 @@
   (mode CompilerLowerMode)
   (pools ast.AstNodePoolContext)
   (source-names ci.InternSourceNameSessionHandle)
-  (load-state (& load load.CompilerLoadSessionState))
+  (load-state (&mut load load.CompilerLoadSessionState))
   (prefix-cache (& prefix tc_core.TcPrefixSnapshotCacheState))
   (builtin-state cbi.CompilerBuiltinIdsState))
 
@@ -79478,7 +79478,7 @@
   [lower-state : CompilerLowerState]
   [mode : CompilerLowerMode]
   [pools : ast.AstNodePoolContext]
-  [load-state : (& load load.CompilerLoadSessionState)]
+  [load-state : (&mut load load.CompilerLoadSessionState)]
   [prefix-cache : (& prefix tc_core.TcPrefixSnapshotCacheState)]) : (LowerDriverContext
     load
     prefix)
@@ -80220,7 +80220,7 @@
                             lower-state
                             mode
                             pools
-                            (& serial-load-state)
+                            (&mut serial-load-state)
                             (& serial-prefix-cache))
                           entry-path
                           specialized
@@ -80269,7 +80269,7 @@
         lower-state
         mode
         (ast.ast-node-pool-context-capture-active)
-        (& serial-load-state)
+        (&mut serial-load-state)
         (& serial-prefix-cache))
       (ci.intern-compat-state-capture-active)
       source-root
@@ -80307,7 +80307,7 @@
 
 (define (lower-compiler-program-with-decl-paths-mode-cache-and-pools-and-source-names-and-load-state-and-intern-state
   [lower-state : CompilerLowerState]
-  [load-state : (& load.CompilerLoadSessionState)]
+  [load-state : (&mut load.CompilerLoadSessionState)]
   [prefix-cache : (& tc_core.TcPrefixSnapshotCacheState)]
   [job-state : tc_core.TcJobState]
   [source-root : String]
@@ -80364,7 +80364,7 @@
           owner
           mode
           pools
-          (& serial-load-state)
+          (&mut serial-load-state)
           (& serial-prefix-cache))
         (ci.intern-compat-state-capture-active)
         (load.compiler-load-dirname (& entry-path))
@@ -80404,7 +80404,7 @@
 (define (lower-source-load
   [path : (& str)]
   [src : (& str)]
-  [context : (& context tc_api.TypecheckRequest)]
+  [context : (&mut context tc_api.TypecheckRequest)]
   [request : (& request CompilerLowerRequest)]) : load.ResultCompilerLoadWithPaths
   (let
     [inline-runtime : bool
@@ -80414,20 +80414,20 @@
     [prelude : load.ResultCompilerLoadWithPaths
       (if (or (not request.executable) inline-runtime)
         (load.compiler-load-core-macro-prelude-with-roots-cfg-with-pools
-          (& context.load-state)
+          (&mut context.load-state)
           (sym_i64_env.sym-i64-empty)
           (& context.stdlib-roots)
           (lower-clone-sym-i64-env (& context.cfgs))
           (lower-clone-ast-node-pool-context (& context.pools)))
         (load.compiler-load-executable-prelude
-          (& context.load-state)
+          (&mut context.load-state)
           (& context.stdlib-roots)
           (lower-clone-sym-i64-env (& context.cfgs))
           (lower-clone-ast-node-pool-context (& context.pools))))]
     (match prelude
       [(Ok prelude-decls prelude-paths prelude-modules prelude-seen)
         (match (load.compiler-load-source-with-paths-and-roots-expect-cfg-with-pools
-          (& context.load-state)
+          (&mut context.load-state)
           path
           src
           prelude-seen
@@ -80564,7 +80564,7 @@
   [path : String]
   [src : (& str)]
   [request : (& request CompilerLowerRequest)]
-  [context : (& context tc_api.TypecheckRequest)]) : ResultCompilerLower
+  [context : (&mut context tc_api.TypecheckRequest)]) : ResultCompilerLower
   (let
     [previous-load : load.CompilerLoadSessionState
       (load.compiler-load-serial-test-session-state)]
@@ -80591,7 +80591,7 @@
                 (lower-request-mode request)
                 (lower-clone-ast-node-pool-context (& context.pools))
                 (ci.intern-source-name-session-capture-active-handle)
-                (& context.load-state)
+                (&mut context.load-state)
                 (& context.prefix-cache)
                 (cbi.state-capture))
               (ci.intern-compat-state-capture-active)
@@ -80657,7 +80657,7 @@
         (string.copy path)
         src
         request
-        (&
+        (&mut
           (tc_api.TypecheckRequest
             (load.compiler-load-standalone-session-state-new)
             (tc_core.tc-prefix-snapshot-cache-state-new)
