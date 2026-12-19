@@ -6630,16 +6630,17 @@
       (compiler_load.compiler-load-serial-test-session-state)]
     ;; Save the canonical parent session before reusing the default slot.
     [parent-default : compiler_load.CompilerLoadSessionState
-      (compiler_load.compiler-load-session-state-shared-view
-        (& (array-ref compiler_load.compiler-load-default-session-state 0)))]
+      (array-ref compiler_load.compiler-load-default-session-state 0)]
     [parent-job : tc_core.TcJobState (tc_core.tc-serial-job-state)]
     [profile : pkg_profile.PackageProfile
       (compiler_load.compiler-load-session-package-profile (& parent-load))]
     [entry-load : compiler_load.CompilerLoadSessionState
       (in-arena
         owner
-        (compiler_load.compiler-load-session-state-new-for-invocation
-          (& parent-load)))]
+        (unsafe
+          ;; unsafe: session slot is retired by tltest-entry-finish before `owner` is destroyed
+          (compiler_load.compiler-load-session-state-new-for-invocation
+            (& parent-load))))]
     [entry-job : tc_core.TcJobState (in-arena owner (tc_core.tc-job-state-new))]
     [pools : ast.AstNodePoolContext
       (driver.compiler-driver-state-new-checked-lower-pools)]
@@ -6684,11 +6685,20 @@
       (compiler_load.compiler-load-session-fresh-reset!)
       (tc_core.tc-job-state-retire-owned-storage! (tc_core.tc-serial-job-state))
       (driver.compiler-driver-state-destroy-uncommitted-pools! pools)))
-  (tc_core.tc-serial-job-state-set! entry.parent-job)
-  (compiler_load.compiler-load-default-session-state-set! entry.parent-default)
-  (if (array-ref entry.parent-load.intern-state-ready 0)
-    (compiler_load.compiler-load-session-state-restore! entry.parent-load)
-    (compiler_load.compiler-load-session-state-use! entry.parent-load))
+  (let
+    [entry-default : compiler_load.CompilerLoadSessionState
+      (array-ref compiler_load.compiler-load-default-session-state 0)]
+    [entry-active : compiler_load.CompilerLoadSessionState
+      compiler_load.compiler-load-active-session-state]
+    (tc_core.tc-serial-job-state-set! entry.parent-job)
+    (compiler_load.compiler-load-default-session-state-set!
+      entry.parent-default)
+    (if (compiler_load.compiler-load-session-state-intern-state-ready?
+      (& entry.parent-load))
+      (compiler_load.compiler-load-session-state-restore! entry.parent-load)
+      (compiler_load.compiler-load-session-state-use! entry.parent-load))
+    (compiler_load.compiler-load-session-state-retire! entry-default)
+    (compiler_load.compiler-load-session-state-retire! entry-active))
   (unsafe
     (arena.destroy entry.owner))
   (driver.compiler-driver-clear-last-hydrated-archive-path!)

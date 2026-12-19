@@ -49,7 +49,7 @@
     [state : (& state load.CompilerLoadSessionState)]
     [phase : String]
     [requests : i64]) : unit
-    (if (not state.invocation-paths.verify-dependency-tlci)
+    (if (not (load.compiler-load-session-state-verify-dependency-tlci? state))
       unit
       (let
         [observed : load.CompilerLoadDependencyCatalogObservation
@@ -499,7 +499,7 @@
     (begin
       (load.compiler-load-session-state-set-dependency-tlci-force-source!
         state
-        state.invocation-paths.force-dependency-source)
+        (load.compiler-load-session-state-force-dependency-source? state))
       (compiler-dependency-tlci-prepare-deps-from! state manifest-dir items)
       (cfg
         dependency-tlci-verification
