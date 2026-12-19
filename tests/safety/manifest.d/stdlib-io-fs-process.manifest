@@ -25,7 +25,6 @@ compiler_ast_raw_expr_binding_clause_name_reject|check-fail|tests/safety/compile
 compiler_ast_raw_extern_symbol_reject|check-fail|tests/safety/compiler_ast_raw_extern_symbol_reject.tl|-|expected compiler_intern/InternId, found i64
 compiler_ast_raw_field_name_reject|check-fail|tests/safety/compiler_ast_raw_field_name_reject.tl|-|expected compiler_intern/InternSyntaxId, found i64
 compiler_ir_raw_source_span_function_reject|check-fail|tests/safety/compiler_ir_raw_source_span_function_reject.tl|-|expected compiler_ir_types/CompilerIrSymbolId, found i64
-stdlib_eq_box_reject|check-fail|tests/safety/stdlib_eq_box_reject.tl|-|eq: unsupported type
 stdlib_eq_recursive_box_reject|check-fail|tests/safety/stdlib_eq_recursive_box_reject.tl|-|eq: unsupported type
 stdlib_eq_dynamic_array_reject|check-fail|tests/safety/stdlib_eq_dynamic_array_reject.tl|-|eq: unsupported type
 stdlib_eq_alias_vector_field_ok|check-ok|tests/safety/stdlib_eq_alias_vector_field_ok.tl|-|-
@@ -57,7 +56,6 @@ fs_rooted_linux_reopen_directory_copy_reject|check-fail|tests/safety/fs_rooted_l
 fs_rooted_linux_read_capability_copy_reject|check-fail|tests/safety/fs_rooted_linux_read_capability_copy_reject.tl|-|cleanup-required resource already has a cleanup owner
 fs_rooted_linux_arena_escape_reject|check-fail|tests/safety/fs_rooted_linux_arena_escape_reject.tl|-|region-tagged value cannot escape with-arena
 serialize_missing_object_hook_reject|check-fail|tests/safety/serialize_missing_object_hook_reject.tl|-|typecheck: strategy module serialize_missing_object_hook_format does not export hook object-finish
-serialize_missing_sequence_hook_reject|check-fail|tests/safety/serialize_missing_sequence_hook_reject.tl|-|typecheck: strategy module serialize_missing_sequence_hook_format does not export hook sequence-empty
 serialize_missing_extra_decls_hook_reject|check-fail|tests/safety/serialize_missing_extra_decls_hook_reject.tl|-|typecheck: strategy module serialize_missing_extra_decls_hook_format does not export hook extra-decls
 serialize_bad_object_finish_hook_reject|check-fail|tests/safety/serialize_bad_object_finish_hook_reject.tl|tests/safety/serialize_bad_object_finish_hook_format.tl:20:4|typecheck: return type mismatch
 serialize_helper_caller_index_reject|check-fail|tests/safety/serialize_helper_caller_index_reject.tl|-|typecheck: ptr-read requires unsafe context

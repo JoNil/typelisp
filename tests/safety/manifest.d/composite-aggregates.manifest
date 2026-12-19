@@ -82,7 +82,6 @@ wide_struct_1002_next_reject|check-fail|tests/safety/wide_struct_1002_next_rejec
 wide_struct_1002_alone_reject|check-fail|tests/safety/wide_struct_1002_alone_reject.tl|-|if condition must be bool: expected bool, found i64
 wide_struct_1003_next_reject|check-fail|tests/safety/wide_struct_1003_next_reject.tl|-|if condition must be bool: expected bool, found i64
 wide_struct_1003_alone_reject|check-fail|tests/safety/wide_struct_1003_alone_reject.tl|-|if condition must be bool: expected bool, found i64
-wide_struct_2500_next_reject|check-fail|tests/safety/wide_struct_2500_next_reject.tl|-|if condition must be bool: expected bool, found i64
 wide_struct_2500_next_span_reject|check-fail|tests/safety/wide_struct_2500_next_reject.tl|tests/safety/wide_struct_2500_next_reject.tl:20:3|if condition must be bool: expected bool, found i64
 wide_struct_2500_alone_reject|check-fail|tests/safety/wide_struct_2500_alone_reject.tl|-|if condition must be bool: expected bool, found i64
 wide_struct_literal_reject|check-fail|tests/safety/wide_struct_literal_reject.tl|-|if condition must be bool: expected bool, found i64

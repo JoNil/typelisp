@@ -170,6 +170,8 @@ classify_check_status() {
 
 # Single-pass CRLF-safe classifier for one `typelisp check --batch` stream.
 # Meta rows are `row_order|case_id|mode|source|diagnostic_source|stderr_contains`.
+# Duplicate `source` meta rows share one batch entry in first-seen source order;
+# every meta row is still evaluated independently against that entry's output.
 # Each entry in BATCH_OUT is framed by line counts:
 #   CHECK_BATCH_ENTRY|<index>|<status>|<out_lines>|<err_lines>|<path>
 # followed by exact <out_lines> stdout lines and <err_lines> stderr lines,
@@ -326,6 +328,7 @@ classify_check_batch_stream() {
         }
         BEGIN {
             total = 0
+            n_entries = 0
             while ((getline mline < meta_file) > 0) {
                 sub(/\r$/, "", mline)
                 n = split(mline, f, "|")
@@ -344,6 +347,14 @@ classify_check_batch_stream() {
                 needle_text = f[6]
                 for (j = 7; j <= n; j++) needle_text = needle_text "|" f[j]
                 m_needle[total] = needle_text
+                if (!(m_src[total] in src_to_entry)) {
+                    src_to_entry[m_src[total]] = n_entries
+                    entry_src[n_entries] = m_src[total]
+                    entry_row_count[n_entries] = 0
+                    n_entries++
+                }
+                ei = src_to_entry[m_src[total]]
+                entry_rows[ei, ++entry_row_count[ei]] = total
                 total++
             }
             close(meta_file)
@@ -353,15 +364,22 @@ classify_check_batch_stream() {
                 exit 1
             }
 
-            for (i = 0; i < total; i++) {
+            for (i = 0; i < n_entries; i++) {
                 if ((getline hdr) <= 0)
-                    fail_entry(label " truncated before entry " i " (" m_id[i] ")", 0, 0)
+                    fail_entry(label " truncated before entry " i " (" entry_src[i] ")", 0, 0)
                 sub(/\r$/, "", hdr)
                 if (hdr !~ /^CHECK_BATCH_ENTRY\|[0-9]+\|[0-9]+\|[0-9]+\|[0-9]+\|/)
                     fail_entry(label " malformed batch header at entry " i ": " hdr, 0, 0)
-                split(hdr, hf, "|")
+                hf_n = split(hdr, hf, "|")
                 if ((hf[2] + 0) != i)
                     fail_entry(label " entry index mismatch: expected " i ", got " hf[2], 0, 0)
+                entry_path = hf[6]
+                for (j = 7; j <= hf_n; j++) entry_path = entry_path "|" hf[j]
+                gsub(/\\/, "/", entry_path)
+                expected_src = entry_src[i]
+                gsub(/\\/, "/", expected_src)
+                if (!same_path(entry_path, expected_src))
+                    fail_entry(label " entry path mismatch at entry " i ": expected " expected_src ", got " entry_path, 0, 0)
                 code = hf[3] + 0
                 out_n = hf[4] + 0
                 err_n = hf[5] + 0
@@ -369,73 +387,76 @@ classify_check_batch_stream() {
                 delete err_buf
                 for (k = 1; k <= out_n; k++) {
                     if ((getline line) <= 0)
-                        fail_entry(m_id[i] " truncated batch stdout", k - 1, 0)
+                        fail_entry(entry_src[i] " truncated batch stdout", k - 1, 0)
                     sub(/\r$/, "", line)
                     out_buf[k] = line
                 }
                 for (k = 1; k <= err_n; k++) {
                     if ((getline line) <= 0)
-                        fail_entry(m_id[i] " truncated batch stderr", out_n, k - 1)
+                        fail_entry(entry_src[i] " truncated batch stderr", out_n, k - 1)
                     sub(/\r$/, "", line)
                     err_buf[k] = normalize_diagnostic_paths(line)
                 }
 
-                cid = m_id[i]
-                mode = m_mode[i]
-                if (mode == "check-ok") {
-                    obs = classify_status(code)
-                    if (obs != "normal")
-                        fail_entry(cid " " obs " (exit " code ")", out_n, err_n)
-                    if (code != 0)
-                        fail_entry(cid " rejected-valid (exit " code ")", out_n, err_n)
-                    if (err_n != 0)
-                        fail_entry(cid " expected empty check stderr", out_n, err_n)
-                    if (out_n != 1 || out_buf[1] != "Type checking passed!")
-                        fail_entry(cid " malformed-output: missing check success record", out_n, err_n)
-                } else if (mode == "check-fail") {
-                    obs = classify_rejection(code, out_n, err_n, m_diag[i], m_needle[i])
-                    printf "%s\t%s\t%d\t%s\n", m_order[i], cid, code, obs >> rej_file
-                    if (obs != "rejected-invalid")
-                        fail_entry(cid " " obs " (exit " code "; expected located diagnostic: " m_needle[i] ")", out_n, err_n)
-                    check_decoded(cid, err_n, out_n)
-                } else if (mode == "check-ok-windows") {
-                    if (code != 0)
-                        fail_entry(cid " expected Windows-target check success (" route " stdlib), got " code, out_n, err_n)
-                    if (err_n != 0)
-                        fail_entry(cid " expected empty Windows-target check stderr (" route " stdlib)", out_n, err_n)
-                } else if (mode == "check-fail-windows") {
-                    if (code == 0)
-                        fail_entry(cid " expected Windows-target check failure (" route " stdlib)", out_n, err_n)
-                    found_needle = 0
-                    for (k = 1; k <= err_n; k++) {
-                        if (index(err_buf[k], m_needle[i]) > 0) {
-                            found_needle = 1
-                            break
+                for (ri = 1; ri <= entry_row_count[i]; ri++) {
+                    r = entry_rows[i, ri]
+                    cid = m_id[r]
+                    mode = m_mode[r]
+                    if (mode == "check-ok") {
+                        obs = classify_status(code)
+                        if (obs != "normal")
+                            fail_entry(cid " " obs " (exit " code ")", out_n, err_n)
+                        if (code != 0)
+                            fail_entry(cid " rejected-valid (exit " code ")", out_n, err_n)
+                        if (err_n != 0)
+                            fail_entry(cid " expected empty check stderr", out_n, err_n)
+                        if (out_n != 1 || out_buf[1] != "Type checking passed!")
+                            fail_entry(cid " malformed-output: missing check success record", out_n, err_n)
+                    } else if (mode == "check-fail") {
+                        obs = classify_rejection(code, out_n, err_n, m_diag[r], m_needle[r])
+                        printf "%s\t%s\t%d\t%s\n", m_order[r], cid, code, obs >> rej_file
+                        if (obs != "rejected-invalid")
+                            fail_entry(cid " " obs " (exit " code "; expected located diagnostic: " m_needle[r] ")", out_n, err_n)
+                        check_decoded(cid, err_n, out_n)
+                    } else if (mode == "check-ok-windows") {
+                        if (code != 0)
+                            fail_entry(cid " expected Windows-target check success (" route " stdlib), got " code, out_n, err_n)
+                        if (err_n != 0)
+                            fail_entry(cid " expected empty Windows-target check stderr (" route " stdlib)", out_n, err_n)
+                    } else if (mode == "check-fail-windows") {
+                        if (code == 0)
+                            fail_entry(cid " expected Windows-target check failure (" route " stdlib)", out_n, err_n)
+                        found_needle = 0
+                        for (k = 1; k <= err_n; k++) {
+                            if (index(err_buf[k], m_needle[r]) > 0) {
+                                found_needle = 1
+                                break
+                            }
                         }
+                        if (!found_needle)
+                            fail_entry(cid " Windows-target stderr did not match expectation (" route " stdlib): " m_needle[r], out_n, err_n)
+                        check_decoded(cid " (" route " stdlib)", err_n, out_n)
+                    } else {
+                        fail_entry(cid " unexpected mode in check batch: " mode, out_n, err_n)
                     }
-                    if (!found_needle)
-                        fail_entry(cid " Windows-target stderr did not match expectation (" route " stdlib): " m_needle[i], out_n, err_n)
-                    check_decoded(cid " (" route " stdlib)", err_n, out_n)
-                } else {
-                    fail_entry(cid " unexpected mode in check batch: " mode, out_n, err_n)
-                }
-                if (parity_file != "") {
-                    printf "%s|exit|%d\n", cid, code >> parity_file
-                    delete diagnostic_ids
-                    diagnostic_id_count = 0
-                    primary = 1
-                    for (k = 1; k <= err_n; k++) {
-                        line = err_buf[k]
-                        # The excerpt and unlabelled caret are presentation.
-                        # Keep every location and every text-bearing line.
-                        if (line ~ /^ *[0-9]+ *\|/ || line ~ /^ *\|[ ^~]*$/) continue
-                        if (line ~ /^(error|warning|note)(\[[A-Z][0-9]+\])?: /) primary = 1
-                        kind = "stderr"
-                        if (line ~ /^  --> / && primary) {
-                            kind = "primary"
-                            primary = 0
+                    if (parity_file != "") {
+                        printf "%s|exit|%d\n", cid, code >> parity_file
+                        delete diagnostic_ids
+                        diagnostic_id_count = 0
+                        primary = 1
+                        for (k = 1; k <= err_n; k++) {
+                            line = err_buf[k]
+                            # The excerpt and unlabelled caret are presentation.
+                            # Keep every location and every text-bearing line.
+                            if (line ~ /^ *[0-9]+ *\|/ || line ~ /^ *\|[ ^~]*$/) continue
+                            if (line ~ /^(error|warning|note)(\[[A-Z][0-9]+\])?: /) primary = 1
+                            kind = "stderr"
+                            if (line ~ /^  --> / && primary) {
+                                kind = "primary"
+                                primary = 0
+                            }
+                            printf "%s|%s|%s\n", cid, kind, normalize_diagnostic_ids(line) >> parity_file
                         }
-                        printf "%s|%s|%s\n", cid, kind, normalize_diagnostic_ids(line) >> parity_file
                     }
                 }
             }
@@ -443,8 +464,8 @@ classify_check_batch_stream() {
             if ((getline end_line) <= 0)
                 fail_entry(label " missing CHECK_BATCH_END sentinel", 0, 0)
             sub(/\r$/, "", end_line)
-            if (end_line != "CHECK_BATCH_END|" total)
-                fail_entry(label " unexpected CHECK_BATCH_END sentinel: " end_line " (expected " total ")", 0, 0)
+            if (end_line != "CHECK_BATCH_END|" n_entries)
+                fail_entry(label " unexpected CHECK_BATCH_END sentinel: " end_line " (expected " n_entries ")", 0, 0)
             if ((getline trailing) > 0)
                 fail_entry(label " unexpected trailing line after CHECK_BATCH_END: " trailing, 0, 0)
             close(rej_file)
@@ -730,7 +751,33 @@ batch_framing_self_test() {
     fi
     assert_contains "$bf_dir/span.diff" 'FAIL: span_case host-embedded differs from interpreted host'
 
-    echo "safety batch framing self-test passed (CRLF + 7 mutations)"
+    # Mutation 6 & 7: deduplicated multi-row source shares one batch entry,
+    # evaluates every row against that entry's stderr, fails on a second-row
+    # needle mismatch, and rejects an entry path mismatch.
+    printf '1|ok_case|check-ok|ok.tl|ok.tl|-\n2|fail_case|check-fail|fail.tl|fail.tl:3:1|intended move\n3|fail_case_secondary|check-fail|fail.tl|fail.tl:3:1|secondary label\n' > "$bf_dir/dedup.meta"
+    printf 'CHECK_BATCH_ENTRY|0|0|1|0|ok.tl\r\nType checking passed!\r\nCHECK_BATCH_ENTRY|1|1|0|3|fail.tl\r\nerror[E0214]: intended move\r\n  --> fail.tl:3:1\r\n   = label: secondary label\r\nCHECK_BATCH_END|2\r\n' > "$bf_dir/dedup.out"
+    classify_check_batch_stream "$bf_dir/dedup.meta" "$bf_dir/dedup.out" "$bf_err" 0 host "$bf_rej" "self-test-dedup" "$bf_dir/dedup.parity" ||
+        fail "batch framing self-test rejected valid deduplicated multi-row stream"
+    grep -Fq 'fail_case	1	rejected-invalid' "$bf_rej" ||
+        fail "batch framing self-test did not record first dedup rejection row"
+    grep -Fq 'fail_case_secondary	1	rejected-invalid' "$bf_rej" ||
+        fail "batch framing self-test did not record second dedup rejection row"
+    grep -Fq 'fail_case_secondary|exit|1' "$bf_dir/dedup.parity" ||
+        fail "batch framing self-test did not record second dedup parity row"
+    sed 's/secondary label/wrong secondary needle/' "$bf_dir/dedup.meta" > "$bf_dir/dedup-bad-needle.meta"
+    if classify_check_batch_stream "$bf_dir/dedup-bad-needle.meta" "$bf_dir/dedup.out" "$bf_err" 0 host "$bf_rej" "self-test-dedup-needle" 2> "$bf_dir/dedup-bad-needle.diag"; then
+        fail "batch framing self-test accepted non-matching second dedup needle"
+    fi
+    grep -Fq 'fail_case_secondary wrong-diagnostic' "$bf_dir/dedup-bad-needle.diag" ||
+        fail "batch framing self-test did not attribute bad dedup needle to fail_case_secondary"
+    sed 's/|fail\.tl/|other.tl/' "$bf_dir/dedup.out" > "$bf_dir/dedup-bad-path.out"
+    if classify_check_batch_stream "$bf_dir/dedup.meta" "$bf_dir/dedup-bad-path.out" "$bf_err" 0 host "$bf_rej" "self-test-dedup-path" 2> "$bf_dir/dedup-bad-path.diag"; then
+        fail "batch framing self-test accepted mismatched entry path"
+    fi
+    grep -Fq 'entry path mismatch at entry 1' "$bf_dir/dedup-bad-path.diag" ||
+        fail "batch framing self-test did not report entry path mismatch"
+
+    echo "safety batch framing self-test passed (CRLF + dedup + 9 mutations)"
 }
 
 count_and_validate_manifest() {
@@ -997,9 +1044,12 @@ plan_safety_pool() {
                 ejob = "check-win-emb-01"
                 for (i = 1; i <= win_n; i++) {
                     print win_rows[i] > (jobs_dir "/" sjob ".meta")
-                    print win_srcs[i] > (jobs_dir "/" sjob ".list")
                     print win_rows[i] > (jobs_dir "/" ejob ".meta")
-                    print root_host "/" win_srcs[i] > (jobs_dir "/" ejob ".list")
+                    if (!(win_srcs[i] in win_seen)) {
+                        win_seen[win_srcs[i]] = 1
+                        print win_srcs[i] > (jobs_dir "/" sjob ".list")
+                        print root_host "/" win_srcs[i] > (jobs_dir "/" ejob ".list")
+                    }
                 }
                 close(jobs_dir "/" sjob ".meta")
                 close(jobs_dir "/" sjob ".list")
@@ -1009,19 +1059,33 @@ plan_safety_pool() {
                 emit_job(ejob, "-")
             }
 
-            # 4. Remaining host check-ok / check-fail chunks, LPT-sorted so
-            # compiler-importing and larger chunks start before light chunks.
-            host_chunks = int((host_n + check_chunk_size - 1) / check_chunk_size)
+            # 4. Remaining host check-ok / check-fail chunks, grouped by source so
+            # duplicate-source rows (including across manifest fragments) share one
+            # chunk and one batch entry, then LPT-sorted so compiler-importing and
+            # larger chunks start before light chunks.
+            host_uniq_n = 0
+            host_chunks = 0
+            for (i = 1; i <= host_n; i++) {
+                src_file = host_srcs[i]
+                if (!(src_file in host_src_chunk)) {
+                    c = int(host_uniq_n / check_chunk_size) + 1
+                    host_uniq_n++
+                    if (c > host_chunks) host_chunks = c
+                    host_src_chunk[src_file] = c
+                    host_chunk_srcs[c, ++host_chunk_src_n[c]] = src_file
+                }
+                c = host_src_chunk[src_file]
+                host_chunk_rows[c, ++host_chunk_row_n[c]] = host_rows[i]
+            }
             for (c = 1; c <= host_chunks; c++) {
                 job = sprintf("check-host-%02d", c)
-                start = (c - 1) * check_chunk_size + 1
-                end = c * check_chunk_size
-                if (end > host_n) end = host_n
                 w = 0
-                for (i = start; i <= end; i++) {
-                    print host_rows[i] > (jobs_dir "/" job ".meta")
-                    print root_host "/" host_srcs[i] > (jobs_dir "/" job ".list")
-                    src_file = host_srcs[i]
+                for (ri = 1; ri <= host_chunk_row_n[c]; ri++) {
+                    print host_chunk_rows[c, ri] > (jobs_dir "/" job ".meta")
+                }
+                for (si = 1; si <= host_chunk_src_n[c]; si++) {
+                    src_file = host_chunk_srcs[c, si]
+                    print root_host "/" src_file > (jobs_dir "/" job ".list")
                     while ((getline fline < src_file) > 0) {
                         w += length(fline) + 1
                         if (fline ~ /\(import[[:space:]]+compiler_/) {
