@@ -12386,6 +12386,63 @@ entry:
               (unwrap-object (linux_asm.assemble-linux-x64-object (& s) false)).bytes]
             [(Err d) (io.panic (deref d).message)]))))))
 
+;; Both wide operands of `mixwide` can start in their result registers while
+;; x stays live. Subtraction keeps its order, the xor in `guards` overwrites
+;; its input, and the low 32 bits still need only a move.
+(test
+  mir-wide-immediates-use-a-distinct-destination
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "function @mixwide(x=%0:i64) -> i64 vars 5 cold {
+entry:
+  %1 = add %0, 2147483651 : i64
+  %2 = mul %0, -4294967293 : i64
+  %3 = bit_xor %1, %2 : i64
+  %4 = bit_xor %3, %0 : i64
+  return %4
+}
+function @repeatwide(x=%0:i64) -> i64 vars 3 cold {
+entry:
+  %0 = mul %0, 2147483651 : i64
+  %1 = bit_xor %0, 2147483651 : i64
+  %2 = add %1, %0 : i64
+  return %2
+}
+function @guards(x=%0:i64) -> i64 vars 4 cold {
+entry:
+  %1 = sub %0, 4294967301 : i64
+  %2 = bit_and %0, 4294967295 : i64
+  %1 = bit_xor %1, 8589934599 : i64
+  %3 = add %1, %2 : i64
+  %2 = shr %3, 32 : i64
+  %3 = bit_xor %3, %2 : i64
+  return %3
+}"]
+    [body
+      "entry:
+  %0 = call mixwide(11) : i64
+  %0 = call guards(%0) : i64
+  return %0"]
+    [u (ir-exec-unit (& text) (be_state.CompilerBackendTarget.Linux) 2)]
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "mixwide" mir_obj.mir-op-mov-rr)
+      0
+      "no copies of the live input")
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "repeatwide" mir_obj.mir-op-mov-ri)
+      1
+      "reuse the constant already loaded by the tied multiply")
+    (test.assert-i64-eq
+      (unit-fn-width-count (& u) "guards" mir_obj.mir-op-mov-rr 4)
+      1
+      "zero-extend the low 32 bits")
+    (when
+      (cfg linux true false)
+      (test.assert-true
+        (string.eq (& (ir-build-run (& text) (& body) true)) "203|")
+        "wide arithmetic, including tied and noncommutative operands"))))
+
 ;; `%3 = mul x, 2` is reassigned by the first sum, which the second reads, so
 ;; the pair is not folded into two `lea`s off `x`: `f` is `y + 2x + 1`.
 (test
