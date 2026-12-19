@@ -361,4 +361,7 @@ end
     "out of order or duplicated")
   (ffi-abi-test-decode-rejects
     "typelisp-ffi-abi 1\ntarget linux-x86_64\nmodule m\nexport function f f\nat 1 1 1 9 m.tl\nret ptr opaque Missing\nend\n"
-    "undeclared type"))
+    "undeclared type")
+  (ffi-abi-test-decode-rejects
+    "typelisp-ffi-abi 1\ntarget linux-x86_64\nmodule m\nstruct S 32 8\nfield a 0 0 i64\nfield b 8 0 i64\nfield c 16 0 i64\nfield d 24 0 i64\nend\nstruct Evil 32 8\nfield x 0 576460752303423489 struct S\nend\nexport function f f\nat 1 1 1 9 m.tl\nret i64\nparam ptr struct Evil\nend\n"
+    "struct layout mismatch"))

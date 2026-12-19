@@ -8,6 +8,7 @@
 (import compiler_abi)
 (import compiler_check_core as check_core)
 (import compiler_diagnostic as cdiag)
+(import compiler_ffi_abi as abi)
 (import header_cli_core as header_cli)
 
 (define (header-test-eq
@@ -380,7 +381,13 @@ end
     "struct `R` field `s`: type `String` has no C ABI form")
   (header-test-rejects
     "(define (drop-r [_r : R]) : unit unit)\n(defstruct R (:repr c) (:cleanup drop-r) (x i32))\n(define (f [r : R]) (:c-export \"f\") : i64 0)"
-    "defstruct cannot combine :repr c with :cleanup metadata"))
+    "defstruct cannot combine :repr c with :cleanup metadata")
+  (header-test-rejects
+    "(defstruct SecretC (:repr c) (pub-x i32) (priv-fd i64 (:opaque)))\n(define (f [p : (Ptr SecretC)]) (:c-export \"f\") : i64 0)"
+    "has (:opaque) fields: structs with (:opaque) fields cannot be exposed as transparent C structs")
+  (header-test-rejects
+    "(defstruct SecretC (:repr c) (pub-x i32) (priv-fd i64 (:opaque)))\n(define (f [s : SecretC]) (:c-export \"f\") : i64 0)"
+    "has (:opaque) fields: structs with (:opaque) fields cannot be exposed as transparent C structs"))
 
 (test
   header-rejects-bad-c-names
@@ -578,3 +585,100 @@ end
       "(define (h [t : (Tuple)]) : i64\n  0)\n(define (f [p : (Ptr i64)])\n  (:c-export \"f\") : (Ptr i64)\n  (begin\n    (h (tuple))\n    p))")
     "!3: C export `f`: raw-pointer result is not post-return safe: result may be an unknown origin (no semantic evidence: lower: unsupported linux-x86_64 internal aggregate ABI for (Tuple ); tuple/fixed-array parameters and returns require a non-zero finite inline layout)\n!2: lower: unsupported linux-x86_64 internal aggregate ABI for (Tuple ); tuple/fixed-array parameters and returns require a non-zero finite inline layout\n"
     "lowering failure"))
+
+;; Generic instantiations expand before typecheck, shifting entry declaration
+;; slots; both Ok and Partial paths must use post-specialization checked paths.
+(test
+  header-handles-generic-instantiation-before-c-export
+  (let
+    [ok-src : String
+      "(import stdlib.vector)\n(import (vector.vector i64 core) as ivec)\n(define (gen-add [x : i64])\n  (:c-export \"gen_add\") : i64\n  (let\n    [v : ivec.Vec (ivec.new)]\n    (ivec.push-ref! (&mut v) x)\n    (ivec.len (& v))))\n(define (main) : i64 0)\n"]
+    (match (header_cli.header-table-from-source
+      "fixture.tl"
+      ok-src
+      (svec.new)
+      (svec.new)
+      (check_core.compiler-check-language-cfgs)
+      compiler_abi.CompilerRegTargetAbi.Linux)
+      [(Err _) (io.panic "generic instantiation header rejected")]
+      [(Ok table)
+        (let
+          [hdr : String (header_cli.header-output (& table) false)]
+          [abi-text : String (header_cli.header-output (& table) true)]
+          (test.assert-true
+            (string.contains (& hdr) "int64_t gen_add(int64_t);")
+            (string.copy (& hdr)))
+          (test.assert-true
+            (string.contains (& hdr) "#ifndef TYPELISP_FIXTURE_H")
+            hdr)
+          (match (abi.ffi-abi-table-deserialize (& abi-text))
+            [(Err msg)
+              (io.panic
+                (str_cat.str-cat "abi round-trip failed: " msg "\n" abi-text))]
+            [(Ok decoded)
+              (header-test-eq
+                (abi.ffi-abi-table-serialize (& decoded))
+                abi-text
+                "generic instantiation abi round-trip")]))]))
+  ;; On Partial (invalid :c-export after generic instantiation), report the real
+  ;; spanned diagnostic rather than losing the entry slot.
+  (let
+    [bad-out : String
+      (header-test-output
+        "(import stdlib.vector)\n(import (vector.vector i32 core) as i32vec)\n(define (gen-bad [s : String])\n  (:c-export \"gen_bad\") : i64\n  (let\n    [v : i32vec.Vec (i32vec.new)]\n    (i32vec.len (& v))))\n(define (main) : i64 0)\n"
+        compiler_abi.CompilerRegTargetAbi.Linux
+        false)]
+    (test.assert-true
+      (string.contains
+        (& bad-out)
+        "!3: C export `gen_bad`: parameter 1: type `String` has no C ABI form")
+      (string.copy (& bad-out)))
+    (test.assert-true
+      (not
+        (string.contains
+          (& bad-out)
+          "no top-level function in this file carries"))
+      bad-out)))
+
+;; A moduleless entry importing a named module gets a root-module reset
+;; `(Module "")` from the loader; header-module-name must skip it and fall
+;; through to the filename stem so guard and `--emit-abi` stay valid.
+(test
+  header-moduleless-entry-importing-named-module-uses-stem
+  (let
+    [src : String
+      "(import stdlib.string)\n(define (modless-len)\n  (:c-export \"modless_len\") : i64\n  (string.string-length \"hi\"))\n(define (main) : i64 0)\n"]
+    (match (header_cli.header-table-from-source
+      "fixture.tl"
+      src
+      (svec.new)
+      (svec.new)
+      (check_core.compiler-check-language-cfgs)
+      compiler_abi.CompilerRegTargetAbi.Linux)
+      [(Err _) (io.panic "moduleless entry header rejected")]
+      [(Ok table)
+        (let
+          [hdr : String (header_cli.header-output (& table) false)]
+          [abi-text : String (header_cli.header-output (& table) true)]
+          (test.assert-true
+            (string.contains (& hdr) "#ifndef TYPELISP_FIXTURE_H\n")
+            (string.copy (& hdr)))
+          (test.assert-true
+            (string.contains (& hdr) "#define TYPELISP_FIXTURE_H\n")
+            (string.copy (& hdr)))
+          (test.assert-true
+            (string.contains (& hdr) "#endif /* TYPELISP_FIXTURE_H */\n")
+            (string.copy (& hdr)))
+          (test.assert-true (not (string.contains (& hdr) "TYPELISP__H")) hdr)
+          (test.assert-true
+            (string.contains (& abi-text) "module fixture\n")
+            (string.copy (& abi-text)))
+          (match (abi.ffi-abi-table-deserialize (& abi-text))
+            [(Err msg)
+              (io.panic
+                (str_cat.str-cat "abi round-trip failed: " msg "\n" abi-text))]
+            [(Ok decoded)
+              (header-test-eq
+                (abi.ffi-abi-table-serialize (& decoded))
+                abi-text
+                "moduleless abi round-trip")]))])))

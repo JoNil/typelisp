@@ -66,7 +66,10 @@
       (when
         (string.eq (& (ast.ast-decl-path-list-get paths i "")) path)
         (match (ast.ast-decl-list-ref-borrowed decls i)
-          [(Module name) (return (ci.intern-syntax-name-text-or name ""))]
+          [(Module name)
+            (let
+              [text : String (ci.intern-syntax-name-text-or name "")]
+              (when (> (string.string-length (& text)) 0) (return text)))]
           [_ unit]))
       (+= i 1))
     (let
@@ -205,15 +208,15 @@
                     (header-module-name (& decls) (& paths) (& path))]
                   (match (tc_api.typecheck-compiler-program-with-paths-checked-cache
                     (ast.ast-program decls)
-                    (ast.clone-ast-decl-path-list paths)
+                    paths
                     (header_svec.clone-vec (& stdlib-roots))
                     (& (cload.compiler-load-dirname (& path)))
                     cfgs
                     "typecheck-prefix-header")
-                    [(Ok _ ctx _ _)
+                    [(Ok _ ctx _ checked-paths)
                       (match (abi.ffi-abi-table-from-checked
                         ctx
-                        (& paths)
+                        (& checked-paths)
                         (& path)
                         (& source)
                         module
@@ -227,12 +230,12 @@
                             target
                             table)]
                         [(Err diagnostics) (Err diagnostics)])]
-                    [(Partial diagnostics ctx _ _)
+                    [(Partial diagnostics ctx _ checked-paths)
                       (if (abi.ffi-abi-diagnostics-all-c-export?
                         (& (deref diagnostics)))
                         (match (abi.ffi-abi-table-from-checked
                           ctx
-                          (& paths)
+                          (& checked-paths)
                           (& path)
                           (& source)
                           module

@@ -1397,6 +1397,10 @@
             (ffi-abi-unsupported
               resolved
               "has (:cleanup): cleanup-owning structs cannot cross the C boundary directly")]
+          [(ast.ast-decl-has-opaque-field? (& decl))
+            (ffi-abi-unsupported
+              resolved
+              "has (:opaque) fields: structs with (:opaque) fields cannot be exposed as transparent C structs; use type-level (:opaque) behind pointers")]
           [(>= known 0)
             (Ok (Struct (string.copy (& (array-ref build.names.slots known)))))]
           [else
@@ -1453,8 +1457,19 @@
           -1))]
     [_ (ffi-abi-c-size structs ty)]))
 
-(define (ffi-abi-round-up [value : i64] [align : i64]) : i64
-  (* (/ (+ value (- align 1)) align) align))
+;; Round non-negative VALUE up to a multiple of positive ALIGN, or -1 if the
+;; result would exceed LIMIT (avoiding signed i64 overflow).
+(define (ffi-abi-round-up-bounded [value : i64] [align : i64] [limit : i64]) : i64
+  (when (or (< value 0) (<= align 0) (> value limit)) (return -1))
+  (let
+    [rem : i64 (- value (* (/ value align) align))]
+    [pad : i64
+      (if (= rem 0)
+        0
+        (- align rem))]
+    (if (> pad (- limit value))
+      -1
+      (+ value pad))))
 
 ;; Why the checked SIZE, ALIGN and field offsets of FIELDS differ from the
 ;; natural C layout of the rendered member declarations, or "" when they agree.
@@ -1463,6 +1478,9 @@
   [fields : (& ffi_field_vec.Vec)]
   [size : i64]
   [align : i64]) : String
+  (when
+    (or (<= size 0) (<= align 0))
+    (return "checked size or alignment must be positive"))
   (let
     [end : i64 0]
     [c-align : i64 1]
@@ -1474,6 +1492,7 @@
         [field-align : i64
           (ffi-abi-c-align structs (& (array-ref fields.slots k).ty))]
         [offset : i64 (array-ref fields.slots k).offset]
+        [raw-count : i64 (array-ref fields.slots k).count]
         (when
           (or (<= field-size 0) (<= field-align 0))
           (return
@@ -1481,8 +1500,27 @@
               "field `"
               (& (array-ref fields.slots k).name)
               "` has no C layout")))
+        (when
+          (< raw-count 0)
+          (return
+            (str_cat.str-cat
+              "field `"
+              (& (array-ref fields.slots k).name)
+              "` has negative array count")))
         (let
-          [c-offset : i64 (ffi-abi-round-up end field-align)]
+          [c-offset : i64 (ffi-abi-round-up-bounded end field-align size)]
+          [count : i64
+            (if (> raw-count 0)
+              raw-count
+              1)]
+          (when
+            (or (< c-offset 0) (> c-offset size))
+            (return
+              (str_cat.str-cat
+                "field `"
+                (& (array-ref fields.slots k).name)
+                "` exceeds checked struct size "
+                (string.int->string size))))
           (when
             (!= c-offset offset)
             (return
@@ -1493,31 +1531,38 @@
                 (string.int->string offset)
                 " differs from its C offset "
                 (string.int->string c-offset))))
-          (set!
-            end
-            (+
-              c-offset
-              (*
-                field-size
-                (if (> (array-ref fields.slots k).count 0)
-                  (array-ref fields.slots k).count
-                  1))))
+          (when
+            (> count (/ (- size c-offset) field-size))
+            (return
+              (str_cat.str-cat
+                "field `"
+                (& (array-ref fields.slots k).name)
+                "` exceeds checked struct size "
+                (string.int->string size))))
+          (set! end (+ c-offset (* field-size count)))
           (when (> field-align c-align) (set! c-align field-align))))
       (+= k 1))
-    (cond
-      [(!= c-align align)
-        (str_cat.str-cat
-          "checked alignment "
-          (string.int->string align)
-          " differs from its C alignment "
-          (string.int->string c-align))]
-      [(!= (ffi-abi-round-up end c-align) size)
-        (str_cat.str-cat
-          "checked size "
-          (string.int->string size)
-          " differs from its C size "
-          (string.int->string (ffi-abi-round-up end c-align)))]
-      [else ""])))
+    (let
+      [c-size : i64 (ffi-abi-round-up-bounded end c-align size)]
+      (cond
+        [(!= c-align align)
+          (str_cat.str-cat
+            "checked alignment "
+            (string.int->string align)
+            " differs from its C alignment "
+            (string.int->string c-align))]
+        [(< c-size 0)
+          (str_cat.str-cat
+            "checked size "
+            (string.int->string size)
+            " is smaller than its C size")]
+        [(!= c-size size)
+          (str_cat.str-cat
+            "checked size "
+            (string.int->string size)
+            " differs from its C size "
+            (string.int->string c-size))]
+        [else ""]))))
 
 ;; Record the checked layout of repr-c struct NAME-ID, declared with REPR and
 ;; already named C-NAME. Fails when the rendered C declaration would not have

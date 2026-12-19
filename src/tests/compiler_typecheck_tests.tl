@@ -13908,6 +13908,9 @@
         "(defstruct Op (:opaque) (x i64))\n(define (f [o : Op]) (:c-export \"tc_op_val\") : i64 0)"
         "is (:opaque)")
       (reject-msg?
+        "(defstruct SecretC (:repr c) (pub-x i32) (priv-fd i64 (:opaque)))\n(define (f [p : (Ptr SecretC)]) (:c-export \"tc_opaque_field\") : i64 0)"
+        "has (:opaque) fields")
+      (reject-msg?
         "(defenum E (A) (B))\n(define (f [e : E]) (:c-export \"tc_enum\") : i64 0)"
         "is an enum")
       (reject-msg?
