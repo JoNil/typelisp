@@ -5437,7 +5437,7 @@
           (>=
             (array-length
               (__tl-project-field
-                (array-ref intern-a.structural-table-cell 0)
+                (array-ref (array-ref intern-a.core 0).structural-table-cell 0)
                 entries))
             2048)
           (=
@@ -5446,7 +5446,7 @@
           (>=
             (array-length
               (__tl-project-field
-                (array-ref intern-a.structural-table-cell 0)
+                (array-ref (array-ref intern-a.core 0).structural-table-cell 0)
                 map-slots))
             2048)
           (=
