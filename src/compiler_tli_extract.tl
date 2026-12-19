@@ -611,7 +611,7 @@
   [name : i64]
   [flags : i64]
   [is-struct : bool])
-  (:cold) : tc.TcInlineAggregateLayout
+  (:cold) : tc.TcInlineAggregateLayoutHandle
   (let
     [id : i64
       (ast.ast-nominal-name-id-key
@@ -622,17 +622,18 @@
       [(Ok info) info]
       [(Err message)
         (if (!= (bit-and flags 4) 0)
-          (if is-struct
-            (tc.TcInlineAggregateLayout.Struct
-              0
-              0
-              (tc.TcInlineFieldLayoutList
-                (__tl_make-array tc.TcInlineFieldLayout 0)))
-            (tc.TcInlineAggregateLayout.Enum
-              0
-              0
-              (tc.TcInlineVariantLayoutList
-                (__tl_make-array tc.TcInlineVariantLayout 0))))
+          (tc.TcInlineAggregateLayoutHandle.Owned
+            (if is-struct
+              (tc.TcInlineAggregateLayout.Struct
+                0
+                0
+                (tc.TcInlineFieldLayoutList
+                  (__tl_make-array tc.TcInlineFieldLayout 0)))
+              (tc.TcInlineAggregateLayout.Enum
+                0
+                0
+                (tc.TcInlineVariantLayoutList
+                  (__tl_make-array tc.TcInlineVariantLayout 0)))))
           (io.panic message))])))
 
 (define (tli-extract-struct!
@@ -648,9 +649,9 @@
   [fields : (& ast.AstFieldDefList)])
   (:cold) : unit
   (let
-    [layout : tc.TcInlineAggregateLayout
+    [layout-handle : tc.TcInlineAggregateLayoutHandle
       (tli-extract-aggregate-layout ctx name flags true)]
-    (match (& layout)
+    (match (tc.tc-inline-aggregate-layout-handle-ref (& layout-handle))
       [(Struct size alignment offsets)
         (let
           [cleanup-row : tli.TliCleanup
@@ -689,28 +690,31 @@
   [cleanup : ast.AstEnumCleanup]
   [variants : (& ast.AstVariantDefList)])
   (:cold) : unit
-  (match (tli-extract-aggregate-layout ctx name flags false)
-    [(Enum size alignment _)
-      (let
-        [cleanup-row : tli.TliCleanup
-          (match cleanup
-            [(No) (tli.TliCleanup.No)]
-            [(Fn fn-name)
-              (tli-extract-aggregate-cleanup (& module-name) fn-name)])]
-        (types.push-ref!
-          out
-          (tli-extract-type-row
-            module-name
-            name
-            flags
-            lifetimes
-            cleanup-row
-            size
-            alignment
-            0
-            0
-            (tli-extract-variants ctx roots variants))))]
-    [_ (io.panic "TLI expected a checked enum layout")]))
+  (let
+    [layout-handle : tc.TcInlineAggregateLayoutHandle
+      (tli-extract-aggregate-layout ctx name flags false)]
+    (match (tc.tc-inline-aggregate-layout-handle-ref (& layout-handle))
+      [(Enum size alignment _)
+        (let
+          [cleanup-row : tli.TliCleanup
+            (match cleanup
+              [(No) (tli.TliCleanup.No)]
+              [(Fn fn-name)
+                (tli-extract-aggregate-cleanup (& module-name) fn-name)])]
+          (types.push-ref!
+            out
+            (tli-extract-type-row
+              module-name
+              name
+              flags
+              lifetimes
+              cleanup-row
+              size
+              alignment
+              0
+              0
+              (tli-extract-variants ctx roots variants))))]
+      [_ (io.panic "TLI expected a checked enum layout")])))
 
 (defstruct TliExtractEffects
   ;; Per node, the globals it writes as `tli-extract-global-lists` packs

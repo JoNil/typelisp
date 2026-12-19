@@ -17965,7 +17965,10 @@
         (I64))]
     [(or (Struct name) (StructArgs name _) (Enum name) (EnumArgs name _))
       (match (tc_core.tc-inline-aggregate-layout-for-id ctx name)
-        [(Ok layout) (lower-register-layout-word-type layout word-index)]
+        [(Ok layout-handle)
+          (lower-register-layout-word-type
+            (tc_core.tc-inline-aggregate-layout-handle-ref (& layout-handle))
+            word-index)]
         [(Err _) (I64)])]
     [_ (I64)]))
 
@@ -18161,7 +18164,7 @@
   [acc-ty : ast.AstType]
   [values : ir.CompilerIrValueSeq]
   [fields : ast.AstFieldDefList]
-  [layout : tc_core.TcInlineAggregateLayout]) : ResultLowerExpr
+  [layout : (& tc_core.TcInlineAggregateLayout)]) : ResultLowerExpr
   (lower-pack-inline-struct-word-at
     ctx
     state
@@ -18529,7 +18532,7 @@
   [state : LowerState]
   [values : (& ir.CompilerIrValueSeq)]
   [fields : ast.AstFieldDefList]
-  [layout : tc_core.TcInlineAggregateLayout]
+  [layout : (& tc_core.TcInlineAggregateLayout)]
   [struct-ty : ast.AstType]) : ResultLowerExpr
   (match (try
     (lower-pack-inline-struct-word
@@ -20814,7 +20817,7 @@
   [base : (& ir.CompilerIrValue)]
   [values : ir.CompilerIrValueSeq]
   [fields : ast.AstFieldDefList]
-  [layout : tc_core.TcInlineAggregateLayout]) : ResultLowerState
+  [layout : (& tc_core.TcInlineAggregateLayout)]) : ResultLowerState
   (for [index (iterator.range 0 values.len)]
     (when
       (>= index fields.len)
@@ -20830,7 +20833,7 @@
           [resolved : ast.AstType (tc_core.tc-resolve-type ctx ty)]
           [offset : i64
             (tc_core.tc-inline-aggregate-layout-field-offset-at
-              (& layout)
+              layout
               index
               name-id)]
           (when
@@ -20862,7 +20865,7 @@
   [base : (& ir.CompilerIrValue)]
   [values : ir.CompilerIrValueSeq]
   [types : ast.AstTypeList]
-  [layout : tc_core.TcInlineAggregateLayout]
+  [layout : (& tc_core.TcInlineAggregateLayout)]
   [variant-name-id : i64]
   [index : i64]) : ResultLowerState
   (let
@@ -21104,9 +21107,9 @@
   [resolved : (& ast.AstType)]) : i64
   (if (> (string.string-length enum-name) 0)
     (match (tc_core.tc-inline-aggregate-layout-for-id ctx enum-id)
-      [(Ok layout)
+      [(Ok layout-handle)
         (tc_core.tc-inline-aggregate-layout-variant-payload-offset-id
-          layout
+          (tc_core.tc-inline-aggregate-layout-handle-ref (& layout-handle))
           variant-name-id
           index)]
       [(Err _) (- 0 1)])
@@ -22831,11 +22834,12 @@
       (ast.ast-field-def-fallback))
       [(Def name ty _ _)
         (match (tc_core.tc-inline-aggregate-layout-for-id ctx struct-id)
-          [(Ok layout)
+          [(Ok layout-handle)
             (Ok
               (Info
                 (tc_core.tc-inline-aggregate-layout-field-offset-at
-                  (& layout)
+                  (tc_core.tc-inline-aggregate-layout-handle-ref
+                    (& layout-handle))
                   index
                   (ci.intern-syntax-id-value name))
                 (tc_core.tc-resolve-type ctx ty)))]
@@ -23715,42 +23719,46 @@
           (match (tc_core.tc-inline-aggregate-layout-for-id
             scope.ctx
             struct-name-id)
-            [(Ok layout)
-              (match (& layout)
-                [(Struct size _ _)
-                  (let
-                    [owner-scope : LowerExprScope
-                      (LowerExprScope owner-ctx scope.env scope.type-env)]
-                    [storage-size : i64
-                      (lower-align-up
-                        (if (= size 0)
-                          1
-                          size)
-                        8)]
-                    (match (lower-reserve-heap-storage
-                      state
-                      storage-size
-                      result-ty
-                      (lower-tl-alloc-symbol))
-                      [(Expr dst-state dst _)
-                        (let
-                          [done-state
-                            (try
-                              (lower-capture-snapshot-struct-fields
-                                owner-scope
-                                dst-state
-                                (& value)
-                                (& dst)
-                                (& fields)
-                                (& layout)
-                                0))]
-                          (Ok (Expr done-state dst result-ty)))]))]
-                [(Enum _ _ _)
-                  (Err
-                    (lower-err
-                      (str_cat.str-cat
-                        "lower: inline layout for struct is enum "
-                        struct-name)))])]
+            [(Ok layout-handle)
+              (let
+                [layout
+                  (tc_core.tc-inline-aggregate-layout-handle-ref
+                    (& layout-handle))]
+                (match layout
+                  [(Struct size _ _)
+                    (let
+                      [owner-scope : LowerExprScope
+                        (LowerExprScope owner-ctx scope.env scope.type-env)]
+                      [storage-size : i64
+                        (lower-align-up
+                          (if (= size 0)
+                            1
+                            size)
+                          8)]
+                      (match (lower-reserve-heap-storage
+                        state
+                        storage-size
+                        result-ty
+                        (lower-tl-alloc-symbol))
+                        [(Expr dst-state dst _)
+                          (let
+                            [done-state
+                              (try
+                                (lower-capture-snapshot-struct-fields
+                                  owner-scope
+                                  dst-state
+                                  (& value)
+                                  (& dst)
+                                  (& fields)
+                                  layout
+                                  0))]
+                            (Ok (Expr done-state dst result-ty)))]))]
+                  [(Enum _ _ _)
+                    (Err
+                      (lower-err
+                        (str_cat.str-cat
+                          "lower: inline layout for struct is enum "
+                          struct-name)))]))]
             [(Err message) (Err (lower-err message))])]
         [(Err message) (Err (lower-err message))]))))
 
@@ -23895,8 +23903,9 @@
         (match (tc_core.tc-inline-aggregate-layout-for-id
           scope.ctx
           enum-name-id)
-          [(Ok layout)
-            (match layout
+          [(Ok layout-handle)
+            (match (tc_core.tc-inline-aggregate-layout-handle-ref
+              (& layout-handle))
               [(Enum size _ layout-variants)
                 (let
                   [owner-scope : LowerExprScope
@@ -23934,7 +23943,7 @@
                                       (& dst)
                                       (& tag)
                                       (& ast-variants)
-                                      (& layout-variants)
+                                      layout-variants
                                       0
                                       done-label))]
                                 (Ok (Expr final-state dst result-ty)))])])]))]
@@ -26487,11 +26496,14 @@
   (match ty
     [(or (Struct name) (StructArgs name _) (Enum name) (EnumArgs name _))
       (match (tc_core.tc-inline-aggregate-layout-for-id ctx name)
-        [(Ok layout)
-          (Ok
-            (tc_core.TcLayoutInfo
-              (tc_core.tc-inline-aggregate-layout-size layout)
-              (tc_core.tc-inline-aggregate-layout-align layout)))]
+        [(Ok layout-handle)
+          (let
+            [layout
+              (tc_core.tc-inline-aggregate-layout-handle-ref (& layout-handle))]
+            (Ok
+              (tc_core.TcLayoutInfo
+                (tc_core.tc-inline-aggregate-layout-size layout)
+                (tc_core.tc-inline-aggregate-layout-align layout))))]
         [(Err message) (Err message)])]
     [_ (tc_core.tc-inline-aggregate-type-layout ctx (deref ty))]))
 
@@ -29193,58 +29205,61 @@
   (match (tc_core.tc-inline-aggregate-layout-for-id
     ctx
     (lower-struct-type-name-id-or struct-ty -1))
-    [(Ok layout)
-      (match (& layout)
-        [(Struct size _ _)
-          ;; A register-resident struct is built directly in registers by
-          ;; packing its fields with shift/or; no stack slot, no stores. A 2-word
-          ;; struct packs each word and combines them with
-          ;; CompilerIrInstr.Pack.
-          (if (tc_core.tc-inline-aggregate-layout-register-resident? layout)
-            (if (lower-type-register-group? ctx struct-ty)
-              (lower-construct-struct-register-group
-                ctx
-                state
-                values
-                fields
-                layout
-                struct-ty)
-              (match (try
-                (lower-pack-inline-struct-values
+    [(Ok layout-handle)
+      (let
+        [layout
+          (tc_core.tc-inline-aggregate-layout-handle-ref (& layout-handle))]
+        (match layout
+          [(Struct size _ _)
+            ;; A register-resident struct is built directly in registers by
+            ;; packing its fields with shift/or; no stack slot, no stores. A 2-word
+            ;; struct packs each word and combines them with
+            ;; CompilerIrInstr.Pack.
+            (if (tc_core.tc-inline-aggregate-layout-register-resident? layout)
+              (if (lower-type-register-group? ctx struct-ty)
+                (lower-construct-struct-register-group
                   ctx
                   state
-                  (I64 0)
-                  (I64)
                   values
                   fields
-                  layout))
-                [(Expr packed-state packed-value packed-ty)
-                  (match (lower-materialize-register-word
-                    packed-state
-                    packed-value
-                    packed-ty
-                    (lower-register-word-type ctx struct-ty 0))
-                    [(Expr word-state word-value _)
-                      (Ok (Expr word-state word-value struct-ty))])]))
-            (match (try (lower-reserve-inline-storage state size struct-ty))
-              [(Expr base-state base _)
-                (let
-                  [done-state
-                    (try
-                      (lower-store-inline-struct-values
-                        ctx
-                        base-state
-                        (& base)
-                        values
-                        fields
-                        layout))]
-                  (Ok (Expr done-state base struct-ty)))]))]
-        [(Enum _ _ _)
-          (Err
-            (lower-err
-              (str_cat.str-cat
-                "lower: inline layout for struct is enum "
-                struct-name)))])]
+                  layout
+                  struct-ty)
+                (match (try
+                  (lower-pack-inline-struct-values
+                    ctx
+                    state
+                    (I64 0)
+                    (I64)
+                    values
+                    fields
+                    layout))
+                  [(Expr packed-state packed-value packed-ty)
+                    (match (lower-materialize-register-word
+                      packed-state
+                      packed-value
+                      packed-ty
+                      (lower-register-word-type ctx struct-ty 0))
+                      [(Expr word-state word-value _)
+                        (Ok (Expr word-state word-value struct-ty))])]))
+              (match (try (lower-reserve-inline-storage state size struct-ty))
+                [(Expr base-state base _)
+                  (let
+                    [done-state
+                      (try
+                        (lower-store-inline-struct-values
+                          ctx
+                          base-state
+                          (& base)
+                          values
+                          fields
+                          layout))]
+                    (Ok (Expr done-state base struct-ty)))]))]
+          [(Enum _ _ _)
+            (Err
+              (lower-err
+                (str_cat.str-cat
+                  "lower: inline layout for struct is enum "
+                  struct-name)))]))]
     [(Err message) (Err (lower-err message))]))
 
 ;; TWO-PHASE CONSTRUCTOR LOWERING -- THE ORDER IS LOAD-BEARING (issue #6930).
@@ -29295,16 +29310,25 @@
   [values : ir.CompilerIrValueSeq]
   [fields : ast.AstFieldDefList]) : ResultLowerState
   (match (tc_core.tc-inline-aggregate-layout-for-id ctx struct-id)
-    [(Ok layout)
-      (match (& layout)
-        [(Struct _ _ _)
-          (lower-store-inline-struct-values ctx state dst values fields layout)]
-        [(Enum _ _ _)
-          (Err
-            (lower-err
-              (str_cat.str-cat
-                "lower: inline layout for struct is enum "
-                struct-name)))])]
+    [(Ok layout-handle)
+      (let
+        [layout
+          (tc_core.tc-inline-aggregate-layout-handle-ref (& layout-handle))]
+        (match layout
+          [(Struct _ _ _)
+            (lower-store-inline-struct-values
+              ctx
+              state
+              dst
+              values
+              fields
+              layout)]
+          [(Enum _ _ _)
+            (Err
+              (lower-err
+                (str_cat.str-cat
+                  "lower: inline layout for struct is enum "
+                  struct-name)))]))]
     [(Err message) (Err (lower-err message))]))
 
 (define (lower-store-enum-tag-and-payloads
@@ -29314,7 +29338,7 @@
   [handle : i64]
   [values : ir.CompilerIrValueSeq]
   [fields : ast.AstTypeList]
-  [layout : tc_core.TcInlineAggregateLayout]) : ResultLowerState
+  [layout : (& tc_core.TcInlineAggregateLayout)]) : ResultLowerState
   (let
     [tag-state : LowerState
       (lower-store-at-offset
@@ -29344,43 +29368,46 @@
   (match (tc_core.tc-inline-aggregate-layout-for-id
     ctx
     (lower-enum-type-name-id-or enum-ty -1))
-    [(Ok layout)
-      (match (& layout)
-        [(Enum size _ _)
-          (if (tc_core.tc-inline-aggregate-layout-register-resident? layout)
-            (if (= size 16)
-              (lower-construct-enum-register-group
-                ctx
-                state
-                handle
-                values
-                fields
-                enum-ty)
-              (Ok
-                (Expr
+    [(Ok layout-handle)
+      (let
+        [layout
+          (tc_core.tc-inline-aggregate-layout-handle-ref (& layout-handle))]
+        (match layout
+          [(Enum size _ _)
+            (if (tc_core.tc-inline-aggregate-layout-register-resident? layout)
+              (if (= size 16)
+                (lower-construct-enum-register-group
+                  ctx
                   state
-                  (I64 (csym.compiler-registry-handle-child-index handle))
-                  enum-ty)))
-            (match (try (lower-reserve-inline-storage state size enum-ty))
-              [(Expr base-state base _)
-                (let
-                  [done-state
-                    (try
-                      (lower-store-enum-tag-and-payloads
-                        ctx
-                        base-state
-                        (& base)
-                        handle
-                        values
-                        fields
-                        layout))]
-                  (Ok (Expr done-state base enum-ty)))]))]
-        [(Struct _ _ _)
-          (Err
-            (lower-err
-              (str_cat.str-cat
-                "lower: inline layout for enum is struct "
-                enum-name)))])]
+                  handle
+                  values
+                  fields
+                  enum-ty)
+                (Ok
+                  (Expr
+                    state
+                    (I64 (csym.compiler-registry-handle-child-index handle))
+                    enum-ty)))
+              (match (try (lower-reserve-inline-storage state size enum-ty))
+                [(Expr base-state base _)
+                  (let
+                    [done-state
+                      (try
+                        (lower-store-enum-tag-and-payloads
+                          ctx
+                          base-state
+                          (& base)
+                          handle
+                          values
+                          fields
+                          layout))]
+                    (Ok (Expr done-state base enum-ty)))]))]
+          [(Struct _ _ _)
+            (Err
+              (lower-err
+                (str_cat.str-cat
+                  "lower: inline layout for enum is struct "
+                  enum-name)))]))]
     [(Err message) (Err (lower-err message))]))
 
 (define (lower-construct-enum-inline-into-from-values
@@ -29393,23 +29420,26 @@
   [enum-id : i64]
   [enum-name : String]) : ResultLowerState
   (match (tc_core.tc-inline-aggregate-layout-for-id ctx enum-id)
-    [(Ok layout)
-      (match (& layout)
-        [(Enum _ _ _)
-          (lower-store-enum-tag-and-payloads
-            ctx
-            state
-            (& dst)
-            handle
-            values
-            fields
-            layout)]
-        [(Struct _ _ _)
-          (Err
-            (lower-err
-              (str_cat.str-cat
-                "lower: inline layout for enum is struct "
-                enum-name)))])]
+    [(Ok layout-handle)
+      (let
+        [layout
+          (tc_core.tc-inline-aggregate-layout-handle-ref (& layout-handle))]
+        (match layout
+          [(Enum _ _ _)
+            (lower-store-enum-tag-and-payloads
+              ctx
+              state
+              (& dst)
+              handle
+              values
+              fields
+              layout)]
+          [(Struct _ _ _)
+            (Err
+              (lower-err
+                (str_cat.str-cat
+                  "lower: inline layout for enum is struct "
+                  enum-name)))]))]
     [(Err message) (Err (lower-err message))]))
 
 (define (lower-enum-constructor-fields-for-result
@@ -31680,66 +31710,68 @@
       (or (< name 0) (not (lower-type-register-resident? ctx ty)))
       (return false))
     (match (tc_core.tc-inline-aggregate-layout-for-id ctx name)
-      [(Ok (Struct size _ fields))
-        (let
-          [end : i64 0]
-          (for [i
-            (iterator.range
-              0
-              (tc_core.tc-inline-field-layout-list-count (& fields)))]
-            (match (tc_core.tc-inline-field-layout-list-ref (& fields) i)
-              [(Field _ child offset)
-                (set!
-                  end
-                  (lower-equality-register-field-end
-                    ctx
-                    child
-                    offset
-                    end
-                    (= size 16)))]))
-          (and (= end size) (or (= size 8) (= size 16))))]
-      [(Ok (Enum size _ variants))
-        (when (= size 8) (return true))
-        (unless (= size 16) (return false))
-        (let
-          [saw-f64? : bool false]
-          [saw-int? : bool false]
-          (for [i
-            (iterator.range
-              0
-              (tc_core.tc-inline-variant-layout-list-count (& variants)))]
-            (match (tc_core.tc-inline-variant-layout-list-ref (& variants) i)
-              [(Variant _ _ _ payloads)
-                (let
-                  [end : i64 8]
-                  [variant-f64? : bool false]
-                  (for [j
-                    (iterator.range
-                      0
-                      (tc_core.tc-inline-payload-layout-list-count payloads))]
-                    (match (tc_core.tc-inline-payload-layout-list-ref
-                      payloads
-                      j)
-                      [(Payload _ child offset)
-                        (when
-                          (match (& child)
-                            [(F64) true]
-                            [_ false])
-                          (set! variant-f64? true))
-                        (set!
-                          end
-                          (lower-equality-register-field-end
-                            ctx
-                            child
-                            offset
-                            end
-                            true))]))
-                  (unless (= end size) (return false))
-                  (if variant-f64?
-                    (set! saw-f64? true)
-                    (set! saw-int? true))
-                  (when (and saw-f64? saw-int?) (return false)))]))
-          true)]
+      [(Ok layout-handle)
+        (match (tc_core.tc-inline-aggregate-layout-handle-ref (& layout-handle))
+          [(Struct size _ fields)
+            (let
+              [end : i64 0]
+              (for [i
+                (iterator.range
+                  0
+                  (tc_core.tc-inline-field-layout-list-count fields))]
+                (match (tc_core.tc-inline-field-layout-list-ref fields i)
+                  [(Field _ child offset)
+                    (set!
+                      end
+                      (lower-equality-register-field-end
+                        ctx
+                        child
+                        offset
+                        end
+                        (= size 16)))]))
+              (and (= end size) (or (= size 8) (= size 16))))]
+          [(Enum size _ variants)
+            (when (= size 8) (return true))
+            (unless (= size 16) (return false))
+            (let
+              [saw-f64? : bool false]
+              [saw-int? : bool false]
+              (for [i
+                (iterator.range
+                  0
+                  (tc_core.tc-inline-variant-layout-list-count variants))]
+                (match (tc_core.tc-inline-variant-layout-list-ref variants i)
+                  [(Variant _ _ _ payloads)
+                    (let
+                      [end : i64 8]
+                      [variant-f64? : bool false]
+                      (for [j
+                        (iterator.range
+                          0
+                          (tc_core.tc-inline-payload-layout-list-count payloads))]
+                        (match (tc_core.tc-inline-payload-layout-list-ref
+                          payloads
+                          j)
+                          [(Payload _ child offset)
+                            (when
+                              (match (& child)
+                                [(F64) true]
+                                [_ false])
+                              (set! variant-f64? true))
+                            (set!
+                              end
+                              (lower-equality-register-field-end
+                                ctx
+                                child
+                                offset
+                                end
+                                true))]))
+                      (unless (= end size) (return false))
+                      (if variant-f64?
+                        (set! saw-f64? true)
+                        (set! saw-int? true))
+                      (when (and saw-f64? saw-int?) (return false)))]))
+              true)])]
       [(Err _) false])))
 
 (defstruct LowerEquality
@@ -31845,59 +31877,74 @@
               (lower-equality-at comparison lhs rhs (+ base offset) child))))]
       [(or (Struct name) (StructArgs name _) (Enum name) (EnumArgs name _))
         (match (tc_core.tc-inline-aggregate-layout-for-id ctx name)
-          [(Ok (Struct _ _ fields))
-            (for [i
-              (iterator.range
-                0
-                (tc_core.tc-inline-field-layout-list-count (& fields)))]
-              (match (tc_core.tc-inline-field-layout-list-ref (& fields) i)
-                [(Field _ child offset)
-                  (lower-equality-at comparison lhs rhs (+ base offset) child)]))]
-          [(Ok (Enum _ _ variants))
-            (let
-              [tag (lower-equality-test comparison lhs rhs base (I64))]
-              [done (lower-fresh-block-id state "eq_enum_done")]
-              (for [i
-                (iterator.range
-                  0
-                  (tc_core.tc-inline-variant-layout-list-count (& variants)))]
-                (match (tc_core.tc-inline-variant-layout-list-ref
-                  (& variants)
-                  i)
-                  [(Variant _ _ _ payloads)
-                    (when
-                      (>
-                        (tc_core.tc-inline-payload-layout-list-count payloads)
-                        0)
-                      (let
-                        [active
-                          (lower-row-origin-binop state Eq tag (I64 i) (I64))]
-                        [body (lower-fresh-block-id state "eq_payload")]
-                        [next (lower-fresh-block-id state "eq_next_variant")]
-                        (lower-row-origin-close
-                          state
-                          (Branch (Var active) body next)
-                          body)
-                        (for [j
-                          (iterator.range
-                            0
+          [(Ok layout-handle)
+            (match (tc_core.tc-inline-aggregate-layout-handle-ref
+              (& layout-handle))
+              [(Struct _ _ fields)
+                (for [i
+                  (iterator.range
+                    0
+                    (tc_core.tc-inline-field-layout-list-count fields))]
+                  (match (tc_core.tc-inline-field-layout-list-ref fields i)
+                    [(Field _ child offset)
+                      (lower-equality-at
+                        comparison
+                        lhs
+                        rhs
+                        (+ base offset)
+                        child)]))]
+              [(Enum _ _ variants)
+                (let
+                  [tag (lower-equality-test comparison lhs rhs base (I64))]
+                  [done (lower-fresh-block-id state "eq_enum_done")]
+                  (for [i
+                    (iterator.range
+                      0
+                      (tc_core.tc-inline-variant-layout-list-count variants))]
+                    (match (tc_core.tc-inline-variant-layout-list-ref
+                      variants
+                      i)
+                      [(Variant _ _ _ payloads)
+                        (when
+                          (>
                             (tc_core.tc-inline-payload-layout-list-count
-                              payloads))]
-                          (match (tc_core.tc-inline-payload-layout-list-ref
-                            payloads
-                            j)
-                            [(Payload _ child offset)
-                              (lower-equality-at
-                                comparison
-                                lhs
-                                rhs
-                                (+ base offset)
-                                (tc_core.tc-equality-payload-type
-                                  ctx
-                                  name
-                                  child))]))
-                        (lower-row-origin-close state (Jump done) next)))]))
-              (lower-row-origin-close state (Jump done) done))]
+                              payloads)
+                            0)
+                          (let
+                            [active
+                              (lower-row-origin-binop
+                                state
+                                Eq
+                                tag
+                                (I64 i)
+                                (I64))]
+                            [body (lower-fresh-block-id state "eq_payload")]
+                            [next
+                              (lower-fresh-block-id state "eq_next_variant")]
+                            (lower-row-origin-close
+                              state
+                              (Branch (Var active) body next)
+                              body)
+                            (for [j
+                              (iterator.range
+                                0
+                                (tc_core.tc-inline-payload-layout-list-count
+                                  payloads))]
+                              (match (tc_core.tc-inline-payload-layout-list-ref
+                                payloads
+                                j)
+                                [(Payload _ child offset)
+                                  (lower-equality-at
+                                    comparison
+                                    lhs
+                                    rhs
+                                    (+ base offset)
+                                    (tc_core.tc-equality-payload-type
+                                      ctx
+                                      name
+                                      child))]))
+                            (lower-row-origin-close state (Jump done) next)))]))
+                  (lower-row-origin-close state (Jump done) done))])]
           [(Err _) unit])]
       [_
         (lower-equality-test comparison lhs rhs base resolved)
@@ -35123,8 +35170,8 @@
   [ctx : tc_core.TcContext]
   [name-id : i64]) : bool
   (match (tc_core.tc-inline-aggregate-layout-for-id ctx name-id)
-    [(Ok layout)
-      (match layout
+    [(Ok layout-handle)
+      (match (tc_core.tc-inline-aggregate-layout-handle-ref (& layout-handle))
         [(Struct _ _ fields)
           (lower-c-abi-inline-fields-win64-register?
             (lower-context-with-nominal-owner-module-id ctx name-id)
@@ -35384,7 +35431,7 @@
 (define (lower-sysv-classify-fields
   [abi : LowerSysvAbi]
   [ctx : tc_core.TcContext]
-  [fields : tc_core.TcInlineFieldLayoutList]
+  [fields : (& fields tc_core.TcInlineFieldLayoutList)]
   [base-offset : i64]
   [slots : LowerCAbiSysvSlots]) : LowerCAbiSysvSlots
   (lower-sysv-classify-fields-at abi ctx fields base-offset slots 0))
@@ -35392,7 +35439,7 @@
 (define (lower-sysv-classify-fields-at
   [abi : LowerSysvAbi]
   [ctx : tc_core.TcContext]
-  [fields : tc_core.TcInlineFieldLayoutList]
+  [fields : (& fields tc_core.TcInlineFieldLayoutList)]
   [base-offset : i64]
   [slots : LowerCAbiSysvSlots]
   [index : i64]) : LowerCAbiSysvSlots
@@ -35477,7 +35524,7 @@
 (define (lower-sysv-classify-layout
   [abi : LowerSysvAbi]
   [ctx : tc_core.TcContext]
-  [layout : tc_core.TcInlineAggregateLayout]
+  [layout : (& layout tc_core.TcInlineAggregateLayout)]
   [base-offset : i64]
   [slots : LowerCAbiSysvSlots]) : LowerCAbiSysvSlots
   (match layout
@@ -35500,11 +35547,11 @@
   [base-offset : i64]
   [slots : LowerCAbiSysvSlots]) : LowerCAbiSysvSlots
   (match (tc_core.tc-inline-aggregate-layout-for-id ctx name-id)
-    [(Ok layout)
+    [(Ok layout-handle)
       (lower-sysv-classify-layout
         abi
         (lower-context-with-nominal-owner-module-id ctx name-id)
-        layout
+        (tc_core.tc-inline-aggregate-layout-handle-ref (& layout-handle))
         base-offset
         slots)]
     [(Err _) (Unsupported)]))
@@ -35680,7 +35727,7 @@
   [mode : CompilerLowerMode]
   [resolved : ast.AstType]
   [size : i64]
-  [fields : tc_core.TcInlineFieldLayoutList]
+  [fields : (& fields tc_core.TcInlineFieldLayoutList)]
   [allow-return? : bool]) : LowerCAbiAggregate
   (cond
     [(<= size 0) (Unsupported (lower-c-abi-unsupported-message mode resolved))]
@@ -35710,8 +35757,7 @@
   [mode : CompilerLowerMode]
   [resolved : ast.AstType]
   [size : i64]
-  [align : i64]
-  [variants : tc_core.TcInlineVariantLayoutList]
+  [variants : (& variants tc_core.TcInlineVariantLayoutList)]
   [allow-return? : bool]) : LowerCAbiAggregate
   (if (tc_core.tc-inline-enum-layout-tag-only? size variants)
     (Integer (lower-c-abi-integer-scalar-type size) size)
@@ -35719,12 +35765,12 @@
       mode
       resolved
       size
-      (lower-sysv-classify-layout
+      (lower-sysv-classify-variants
         (LowerSysvAbi.C)
         ctx
-        (Enum size align variants)
+        variants
         0
-        (Slots (Empty) (Empty)))
+        (lower-c-abi-sysv-mark-integer-range (Slots (Empty) (Empty)) 0 8))
       allow-return?)))
 
 (define (lower-c-abi-win64-aggregate-class
@@ -35748,7 +35794,7 @@
   [ctx : tc_core.TcContext]
   [mode : CompilerLowerMode]
   [resolved : ast.AstType]
-  [layout : tc_core.TcInlineAggregateLayout]
+  [layout : (& layout tc_core.TcInlineAggregateLayout)]
   [allow-sret? : bool]
   [allow-byref? : bool]) : LowerCAbiAggregate
   (match layout
@@ -35768,7 +35814,7 @@
           size
           fields
           allow-sret?))]
-    [(Enum size align variants)
+    [(Enum size _ variants)
       (if (lower-mode-windows-c-abi? mode)
         ;; Model the default enum layout as a synthetic C aggregate:
         ;; int64 tag at offset 0 plus the max-sized payload union at offset 8.
@@ -35785,7 +35831,6 @@
             mode
             resolved
             size
-            align
             variants
             allow-sret?)
           (Unsupported (lower-c-abi-unsupported-message mode resolved))))]))
@@ -35798,12 +35843,12 @@
   [allow-sret? : bool]
   [allow-byref? : bool]) : LowerCAbiAggregate
   (match (tc_core.tc-inline-aggregate-layout-for-id ctx name-id)
-    [(Ok layout)
+    [(Ok layout-handle)
       (lower-c-abi-aggregate-class-from-layout
         (lower-context-with-nominal-owner-module-id ctx name-id)
         mode
         resolved
-        layout
+        (tc_core.tc-inline-aggregate-layout-handle-ref (& layout-handle))
         allow-sret?
         allow-byref?)]
     [(Err message) (Unsupported message)]))
@@ -73872,8 +73917,10 @@
   [layout-id : i64]
   [name-id : i64]) : i64
   (match (tc_core.tc-inline-aggregate-layout-for-id ctx layout-id)
-    [(Ok layout)
-      (tc_core.tc-inline-aggregate-layout-field-offset-id layout name-id)]
+    [(Ok layout-handle)
+      (tc_core.tc-inline-aggregate-layout-field-offset-id
+        (tc_core.tc-inline-aggregate-layout-handle-ref (& layout-handle))
+        name-id)]
     [(Err _) -1]))
 
 (define (lower-static-data-payload-offset
@@ -73882,9 +73929,9 @@
   [variant-name-id : i64]
   [index : i64]) : i64
   (match (tc_core.tc-inline-aggregate-layout-for-id ctx layout-id)
-    [(Ok layout)
+    [(Ok layout-handle)
       (tc_core.tc-inline-aggregate-layout-variant-payload-offset-id
-        layout
+        (tc_core.tc-inline-aggregate-layout-handle-ref (& layout-handle))
         variant-name-id
         index)]
     [(Err _) -1]))
@@ -79009,13 +79056,13 @@
       ;; Built before the store: building may add the fields' own nodes.
       [node : ir.CompilerDebugTypeNode
         (match (tc_core.tc-inline-aggregate-layout-for-id ctx name-id)
-          [(tc_core.ResultTcInlineAggregateLayout.Ok layout)
+          [(tc_core.ResultTcInlineAggregateLayoutHandle.Ok layout-handle)
             (lower-debug-aggregate-node
               (lower-context-with-nominal-owner-module-id ctx name-id)
               types
               name
-              layout)]
-          [(tc_core.ResultTcInlineAggregateLayout.Err _)
+              (tc_core.tc-inline-aggregate-layout-handle-ref (& layout-handle)))]
+          [(tc_core.ResultTcInlineAggregateLayoutHandle.Err _)
             (lower-debug-node ir.compiler-debug-type-opaque name 0 1 -1 -1)])]
       (ir.compiler-debug-type-graph-set-node! (&mut types.graph) id node))
     (lower-debug-nominal-check! ctx types id name-id ty)
@@ -79025,7 +79072,7 @@
   [ctx : tc_core.TcContext]
   [types : (&mut types LowerDebugTypes)]
   [name : String]
-  [layout : tc_core.TcInlineAggregateLayout])
+  [layout : (& layout tc_core.TcInlineAggregateLayout)])
   (:cold) : ir.CompilerDebugTypeNode
   (let
     [resident : bool
@@ -79033,10 +79080,10 @@
     (match layout
       [(tc_core.TcInlineAggregateLayout.Struct size align fields)
         (let
-          [count : i64 (tc_core.tc-inline-field-layout-list-count (& fields))]
+          [count : i64 (tc_core.tc-inline-field-layout-list-count fields)]
           [ids : (__tl_dyn-array i64) (__tl_make-array i64 count)]
           (for [index (iterator.range 0 count)]
-            (match (tc_core.tc-inline-field-layout-list-ref (& fields) index)
+            (match (tc_core.tc-inline-field-layout-list-ref fields index)
               [(tc_core.TcInlineFieldLayout.Field _ field-ty _)
                 (set!
                   (array-ref ids index)
@@ -79044,7 +79091,7 @@
           (let
             [first : i64 types.graph.member-count]
             (for [index (iterator.range 0 count)]
-              (match (tc_core.tc-inline-field-layout-list-ref (& fields) index)
+              (match (tc_core.tc-inline-field-layout-list-ref fields index)
                 [(tc_core.TcInlineFieldLayout.Field field-id _ offset)
                   (lower-debug-member!
                     types
@@ -79074,16 +79121,16 @@
   [name : String]
   [size : i64]
   [align : i64]
-  [variants : tc_core.TcInlineVariantLayoutList]
+  [variants : (& variants tc_core.TcInlineVariantLayoutList)]
   [resident : bool])
   (:cold) : ir.CompilerDebugTypeNode
   (let
     [tag : i64 (lower-debug-type-id! ctx types (ast.AstType.I64))]
-    [count : i64 (tc_core.tc-inline-variant-layout-list-count (& variants))]
+    [count : i64 (tc_core.tc-inline-variant-layout-list-count variants)]
     [total : i64 0]
     [variant : i64 0]
     (while (< variant count)
-      (match (tc_core.tc-inline-variant-layout-list-ref (& variants) variant)
+      (match (tc_core.tc-inline-variant-layout-list-ref variants variant)
         [(tc_core.TcInlineVariantLayout.Variant _ _ _ payloads)
           (+= total (tc_core.tc-inline-payload-layout-list-count payloads))])
       (+= variant 1))
@@ -79092,7 +79139,7 @@
       [slot : i64 0]
       (set! variant 0)
       (while (< variant count)
-        (match (tc_core.tc-inline-variant-layout-list-ref (& variants) variant)
+        (match (tc_core.tc-inline-variant-layout-list-ref variants variant)
           [(tc_core.TcInlineVariantLayout.Variant _ _ _ payloads)
             (for [index
               (iterator.range
@@ -79110,9 +79157,7 @@
         (set! variant 0)
         (set! slot 0)
         (while (< variant count)
-          (match (tc_core.tc-inline-variant-layout-list-ref
-            (& variants)
-            variant)
+          (match (tc_core.tc-inline-variant-layout-list-ref variants variant)
             [(tc_core.TcInlineVariantLayout.Variant variant-id _ _ payloads)
               (lower-debug-member!
                 types
@@ -79223,35 +79268,40 @@
         node-align
         (tc_core.tc-layout-info-align layout))
       (match (tc_core.tc-inline-aggregate-layout-for-id ctx name-id)
-        [(tc_core.ResultTcInlineAggregateLayout.Ok aggregate)
-          (while (< member member-end)
-            (let
-              [row-type : i64 (array-ref types.graph.members member).type]
-              [row-name-id : i64 (array-ref types.graph.members member).name-id]
-              [row-offset : i64 (array-ref types.graph.members member).offset]
-              (if (< row-type 0)
-                (set! variant-id row-name-id)
-                (let
-                  [member-label : String
-                    (str_cat.str-cat
-                      "member "
-                      (& (array-ref types.graph.members member).name)
-                      " offset")]
-                  (lower-debug-check!
-                    types
-                    (& node-name)
-                    member-label
-                    row-offset
-                    (if (< variant-id 0)
-                      (tc_core.tc-inline-aggregate-layout-field-offset-id
-                        aggregate
-                        row-name-id)
-                      (tc_core.tc-inline-aggregate-layout-variant-payload-offset-id
-                        aggregate
-                        variant-id
-                        row-name-id)))))
-              (+= member 1)))]
-        [(tc_core.ResultTcInlineAggregateLayout.Err _) unit]))))
+        [(tc_core.ResultTcInlineAggregateLayoutHandle.Ok aggregate-handle)
+          (let
+            [aggregate
+              (tc_core.tc-inline-aggregate-layout-handle-ref
+                (& aggregate-handle))]
+            (while (< member member-end)
+              (let
+                [row-type : i64 (array-ref types.graph.members member).type]
+                [row-name-id : i64
+                  (array-ref types.graph.members member).name-id]
+                [row-offset : i64 (array-ref types.graph.members member).offset]
+                (if (< row-type 0)
+                  (set! variant-id row-name-id)
+                  (let
+                    [member-label : String
+                      (str_cat.str-cat
+                        "member "
+                        (& (array-ref types.graph.members member).name)
+                        " offset")]
+                    (lower-debug-check!
+                      types
+                      (& node-name)
+                      member-label
+                      row-offset
+                      (if (< variant-id 0)
+                        (tc_core.tc-inline-aggregate-layout-field-offset-id
+                          aggregate
+                          row-name-id)
+                        (tc_core.tc-inline-aggregate-layout-variant-payload-offset-id
+                          aggregate
+                          variant-id
+                          row-name-id)))))
+                (+= member 1))))]
+        [(tc_core.ResultTcInlineAggregateLayoutHandle.Err _) unit]))))
 
 (define (lower-driver-pointer-proof-begin!
   [request : (& pointer_proof.PointerProofRequest)]

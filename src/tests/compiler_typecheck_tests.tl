@@ -1237,95 +1237,109 @@
                 (match (tc_core.tc-inline-aggregate-layout-for-id
                   ctx
                   (compiler-typecheck-fixture-nominal-id program "Packet"))
-                  [(Ok packet)
-                    (match (tc_core.tc-inline-aggregate-layout-for-id
-                      ctx
-                      (compiler-typecheck-fixture-nominal-id program "Outer"))
-                      [(Ok outer)
-                        (match (tc_core.tc-inline-aggregate-layout-for-id
-                          ctx
-                          (compiler-typecheck-fixture-nominal-id
-                            program
-                            "WideC"))
-                          [(Ok wide)
-                            (match (& wide)
-                              [(Struct _ _ wide-fields)
-                                (and
-                                  (=
-                                    (tc_core.tc-inline-aggregate-layout-size
-                                      packet)
-                                    24)
-                                  (=
-                                    (tc_core.tc-inline-aggregate-layout-align
-                                      packet)
-                                    8)
-                                  (=
-                                    (core_tests.tc-inline-layout-field-offset
-                                      (& packet)
-                                      "tag")
-                                    0)
-                                  (=
-                                    (core_tests.tc-inline-layout-field-offset
-                                      (& packet)
-                                      "count")
-                                    8)
-                                  (=
-                                    (core_tests.tc-inline-layout-field-offset
-                                      (& packet)
-                                      "flag")
-                                    16)
-                                  (=
-                                    (tc_core.tc-inline-aggregate-layout-size
-                                      outer)
-                                    16)
-                                  (=
-                                    (tc_core.tc-inline-aggregate-layout-align
-                                      outer)
-                                    4)
-                                  (=
-                                    (core_tests.tc-inline-layout-field-offset
-                                      (& outer)
-                                      "inner")
-                                    4)
-                                  (=
-                                    (core_tests.tc-inline-layout-field-offset
-                                      (& outer)
-                                      "tail")
-                                    12)
-                                  (=
-                                    (tc_core.tc-inline-aggregate-layout-size
-                                      wide)
-                                    48)
-                                  (=
-                                    (tc_core.tc-inline-aggregate-layout-align
-                                      wide)
-                                    8)
-                                  (=
-                                    (tc_core.tc-inline-field-layout-list-count
-                                      wide-fields)
-                                    12)
-                                  (=
-                                    (array-length
-                                      (__tl-project-field wide-fields slots))
-                                    12)
-                                  (=
-                                    (core_tests.tc-inline-field-list-offset
-                                      wide-fields
-                                      "f0")
-                                    0)
-                                  (=
-                                    (core_tests.tc-inline-field-list-offset
-                                      wide-fields
-                                      "f8")
-                                    24)
-                                  (=
-                                    (core_tests.tc-inline-field-list-offset
-                                      wide-fields
-                                      "f11")
-                                    42))]
-                              [_ false])]
-                          [(Err _) false])]
-                      [(Err _) false])]
+                  [(Ok packet-handle)
+                    (let
+                      [packet
+                        (tc_core.tc-inline-aggregate-layout-handle-ref
+                          (& packet-handle))]
+                      (match (tc_core.tc-inline-aggregate-layout-for-id
+                        ctx
+                        (compiler-typecheck-fixture-nominal-id program "Outer"))
+                        [(Ok outer-handle)
+                          (let
+                            [outer
+                              (tc_core.tc-inline-aggregate-layout-handle-ref
+                                (& outer-handle))]
+                            (match (tc_core.tc-inline-aggregate-layout-for-id
+                              ctx
+                              (compiler-typecheck-fixture-nominal-id
+                                program
+                                "WideC"))
+                              [(Ok wide-handle)
+                                (let
+                                  [wide
+                                    (tc_core.tc-inline-aggregate-layout-handle-ref
+                                      (& wide-handle))]
+                                  (match wide
+                                    [(Struct _ _ wide-fields)
+                                      (and
+                                        (=
+                                          (tc_core.tc-inline-aggregate-layout-size
+                                            packet)
+                                          24)
+                                        (=
+                                          (tc_core.tc-inline-aggregate-layout-align
+                                            packet)
+                                          8)
+                                        (=
+                                          (core_tests.tc-inline-layout-field-offset
+                                            packet
+                                            "tag")
+                                          0)
+                                        (=
+                                          (core_tests.tc-inline-layout-field-offset
+                                            packet
+                                            "count")
+                                          8)
+                                        (=
+                                          (core_tests.tc-inline-layout-field-offset
+                                            packet
+                                            "flag")
+                                          16)
+                                        (=
+                                          (tc_core.tc-inline-aggregate-layout-size
+                                            outer)
+                                          16)
+                                        (=
+                                          (tc_core.tc-inline-aggregate-layout-align
+                                            outer)
+                                          4)
+                                        (=
+                                          (core_tests.tc-inline-layout-field-offset
+                                            outer
+                                            "inner")
+                                          4)
+                                        (=
+                                          (core_tests.tc-inline-layout-field-offset
+                                            outer
+                                            "tail")
+                                          12)
+                                        (=
+                                          (tc_core.tc-inline-aggregate-layout-size
+                                            wide)
+                                          48)
+                                        (=
+                                          (tc_core.tc-inline-aggregate-layout-align
+                                            wide)
+                                          8)
+                                        (=
+                                          (tc_core.tc-inline-field-layout-list-count
+                                            wide-fields)
+                                          12)
+                                        (=
+                                          (array-length
+                                            (__tl-project-field
+                                              wide-fields
+                                              slots))
+                                          12)
+                                        (=
+                                          (core_tests.tc-inline-field-list-offset
+                                            wide-fields
+                                            "f0")
+                                          0)
+                                        (=
+                                          (core_tests.tc-inline-field-list-offset
+                                            wide-fields
+                                            "f8")
+                                          24)
+                                        (=
+                                          (core_tests.tc-inline-field-list-offset
+                                            wide-fields
+                                            "f11")
+                                          42))]
+                                    [_ false]))]
+                              [(Err _) false]))]
+                        [(Err _) false]))]
                   [(Err _) false]))]
             [(Err _) false])]
         [(Err _) false])]
@@ -1351,25 +1365,25 @@
                 (match (tc_core.tc-inline-aggregate-layout-for-id
                   ctx
                   (compiler-typecheck-fixture-nominal-id program "Vec2"))
-                  [(Ok layout)
-                    (and
-                      (= (tc_core.tc-inline-aggregate-layout-size layout) 16)
-                      (= (tc_core.tc-inline-aggregate-layout-align layout) 8)
-                      (=
-                        (core_tests.tc-inline-layout-field-offset
-                          (& layout)
-                          "x")
-                        0)
-                      (=
-                        (core_tests.tc-inline-layout-field-offset
-                          (& layout)
-                          "y")
-                        4)
-                      (=
-                        (core_tests.tc-inline-layout-field-offset
-                          (& layout)
-                          "tag")
-                        8))]
+                  [(Ok layout-handle)
+                    (let
+                      [layout
+                        (tc_core.tc-inline-aggregate-layout-handle-ref
+                          (& layout-handle))]
+                      (and
+                        (= (tc_core.tc-inline-aggregate-layout-size layout) 16)
+                        (= (tc_core.tc-inline-aggregate-layout-align layout) 8)
+                        (=
+                          (core_tests.tc-inline-layout-field-offset layout "x")
+                          0)
+                        (=
+                          (core_tests.tc-inline-layout-field-offset layout "y")
+                          4)
+                        (=
+                          (core_tests.tc-inline-layout-field-offset
+                            layout
+                            "tag")
+                          8)))]
                   [(Err _) false]))]
             [(Err _) false])]
         [(Err _) false])]
@@ -1436,30 +1450,34 @@
                 (match (tc_core.tc-inline-aggregate-layout-for-id
                   ctx
                   (compiler-typecheck-fixture-nominal-id program "Mixed"))
-                  [(Ok layout)
-                    (and
-                      (= (tc_core.tc-inline-aggregate-layout-size layout) 48)
-                      (= (tc_core.tc-inline-aggregate-layout-align layout) 8)
-                      (=
-                        (core_tests.tc-inline-layout-field-offset
-                          (& layout)
-                          "lead")
-                        0)
-                      (=
-                        (core_tests.tc-inline-layout-field-offset
-                          (& layout)
-                          "point")
-                        8)
-                      (=
-                        (core_tests.tc-inline-layout-field-offset
-                          (& layout)
-                          "tag")
-                        24)
-                      (=
-                        (core_tests.tc-inline-layout-field-offset
-                          (& layout)
-                          "tail")
-                        40))]
+                  [(Ok layout-handle)
+                    (let
+                      [layout
+                        (tc_core.tc-inline-aggregate-layout-handle-ref
+                          (& layout-handle))]
+                      (and
+                        (= (tc_core.tc-inline-aggregate-layout-size layout) 48)
+                        (= (tc_core.tc-inline-aggregate-layout-align layout) 8)
+                        (=
+                          (core_tests.tc-inline-layout-field-offset
+                            layout
+                            "lead")
+                          0)
+                        (=
+                          (core_tests.tc-inline-layout-field-offset
+                            layout
+                            "point")
+                          8)
+                        (=
+                          (core_tests.tc-inline-layout-field-offset
+                            layout
+                            "tag")
+                          24)
+                        (=
+                          (core_tests.tc-inline-layout-field-offset
+                            layout
+                            "tail")
+                          40)))]
                   [(Err _) false]))]
             [(Err _) false])]
         [(Err _) false])]
@@ -1512,13 +1530,16 @@
   [field : String]
   [want-offset : i64]) : bool
   (match (tc_core.tc-inline-aggregate-layout-for-id ctx name-id)
-    [(Ok layout)
-      (and
-        (= (tc_core.tc-inline-aggregate-layout-size layout) want-size)
-        (= (tc_core.tc-inline-aggregate-layout-align layout) want-align)
-        (=
-          (core_tests.tc-inline-layout-field-offset (& layout) field)
-          want-offset))]
+    [(Ok layout-handle)
+      (let
+        [layout
+          (tc_core.tc-inline-aggregate-layout-handle-ref (& layout-handle))]
+        (and
+          (= (tc_core.tc-inline-aggregate-layout-size layout) want-size)
+          (= (tc_core.tc-inline-aggregate-layout-align layout) want-align)
+          (=
+            (core_tests.tc-inline-layout-field-offset layout field)
+            want-offset)))]
     [(Err _) false]))
 
 (define (compiler-typecheck-repr-c-aligned-layout-ok?) : bool
@@ -1995,8 +2016,12 @@
                 (match (tc_core.tc-inline-aggregate-layout-for-id
                   ctx
                   (compiler-typecheck-fixture-nominal-id program name))
-                  [(Ok layout)
-                    (= (tc_core.tc-inline-aggregate-layout-size layout) want)]
+                  [(Ok layout-handle)
+                    (=
+                      (tc_core.tc-inline-aggregate-layout-size
+                        (tc_core.tc-inline-aggregate-layout-handle-ref
+                          (& layout-handle)))
+                      want)]
                   [(Err _) false]))]
             [(Err _) false])]
         [(Err _) false])]
@@ -2299,10 +2324,13 @@
                 (match (tc_core.tc-inline-aggregate-layout-for-id
                   ctx
                   (compiler-typecheck-fixture-nominal-id program "InlinePacket"))
-                  [(Ok layout)
+                  [(Ok layout-handle)
                     (let
+                      [layout
+                        (tc_core.tc-inline-aggregate-layout-handle-ref
+                          (& layout-handle))]
                       [small-id : i64
-                        (match (& layout)
+                        (match layout
                           [(Struct _ _ fields)
                             (compiler-typecheck-inline-field-id-at fields 3)]
                           [_ -1])]
@@ -2348,25 +2376,28 @@
                 (match (tc_core.tc-inline-aggregate-layout-for-id
                   ctx
                   (compiler-typecheck-fixture-nominal-id program "InlineChoice"))
-                  [(Ok layout)
+                  [(Ok layout-handle)
                     (let
+                      [layout
+                        (tc_core.tc-inline-aggregate-layout-handle-ref
+                          (& layout-handle))]
                       [empty-id : i64
-                        (match (& layout)
+                        (match layout
                           [(Enum _ _ variants)
                             (compiler-typecheck-inline-variant-id-at variants 0)]
                           [_ -1])]
                       [byte-id : i64
-                        (match (& layout)
+                        (match layout
                           [(Enum _ _ variants)
                             (compiler-typecheck-inline-variant-id-at variants 1)]
                           [_ -1])]
                       [wide-id : i64
-                        (match (& layout)
+                        (match layout
                           [(Enum _ _ variants)
                             (compiler-typecheck-inline-variant-id-at variants 2)]
                           [_ -1])]
                       [pair-id : i64
-                        (match (& layout)
+                        (match layout
                           [(Enum _ _ variants)
                             (compiler-typecheck-inline-variant-id-at variants 3)]
                           [_ -1])]
@@ -2429,51 +2460,59 @@
                 (match (tc_core.tc-inline-aggregate-layout-for-id
                   ctx
                   (compiler-typecheck-fixture-nominal-id program "WidePacket"))
-                  [(Ok layout)
-                    (match (& layout)
-                      [(Struct size align fields)
-                        (let
-                          [first-id : i64
-                            (compiler-typecheck-inline-field-id-at fields 0)]
-                          [last-id : i64
-                            (compiler-typecheck-inline-field-id-at fields 11)]
-                          (if (and
-                            (= size 56)
-                            (= align 8)
-                            (=
-                              (tc_core.tc-inline-field-layout-list-count fields)
-                              12)
-                            (= (array-length fields.slots) 12)
-                            (string.eq
-                              (tc_core.tc-env-key-name-text first-id)
-                              "f0")
-                            (string.eq
-                              (tc_core.tc-env-key-name-text last-id)
-                              "f11")
-                            (=
-                              (tc_core.tc-inline-aggregate-layout-field-offset-id
-                                layout
-                                first-id)
-                              0)
-                            (=
-                              (tc_core.tc-inline-aggregate-layout-field-offset-id
-                                layout
-                                (compiler-typecheck-inline-field-id-at fields 8))
-                              24)
-                            (=
-                              (tc_core.tc-inline-aggregate-layout-field-offset-id
-                                layout
-                                last-id)
-                              50))
-                            unit
-                            (set! ok false)))]
-                      [_ (set! ok false)])]
+                  [(Ok layout-handle)
+                    (let
+                      [layout
+                        (tc_core.tc-inline-aggregate-layout-handle-ref
+                          (& layout-handle))]
+                      (match layout
+                        [(Struct size align fields)
+                          (let
+                            [first-id : i64
+                              (compiler-typecheck-inline-field-id-at fields 0)]
+                            [last-id : i64
+                              (compiler-typecheck-inline-field-id-at fields 11)]
+                            (if (and
+                              (= size 56)
+                              (= align 8)
+                              (=
+                                (tc_core.tc-inline-field-layout-list-count
+                                  fields)
+                                12)
+                              (= (array-length fields.slots) 12)
+                              (string.eq
+                                (tc_core.tc-env-key-name-text first-id)
+                                "f0")
+                              (string.eq
+                                (tc_core.tc-env-key-name-text last-id)
+                                "f11")
+                              (=
+                                (tc_core.tc-inline-aggregate-layout-field-offset-id
+                                  layout
+                                  first-id)
+                                0)
+                              (=
+                                (tc_core.tc-inline-aggregate-layout-field-offset-id
+                                  layout
+                                  (compiler-typecheck-inline-field-id-at
+                                    fields
+                                    8))
+                                24)
+                              (=
+                                (tc_core.tc-inline-aggregate-layout-field-offset-id
+                                  layout
+                                  last-id)
+                                50))
+                              unit
+                              (set! ok false)))]
+                        [_ (set! ok false)]))]
                   [(Err _) (set! ok false)])
                 (match (tc_core.tc-inline-aggregate-layout-for-id
                   ctx
                   (compiler-typecheck-fixture-nominal-id program "WideChoice"))
-                  [(Ok layout)
-                    (match layout
+                  [(Ok layout-handle)
+                    (match (tc_core.tc-inline-aggregate-layout-handle-ref
+                      (& layout-handle))
                       [(Enum size align variants)
                         (let
                           [first-id : i64
@@ -2483,10 +2522,10 @@
                               variants
                               11)]
                           [payloads : (&
-                            variants
+                            layout-handle
                             tc_core.TcInlinePayloadLayoutList)
                             (match (tc_core.tc-inline-variant-layout-list-ref
-                              (& variants)
+                              variants
                               11)
                               [(Variant _ _ _ items) items])]
                           (if (and
@@ -2530,8 +2569,12 @@
                 (match (tc_core.tc-inline-aggregate-layout-for-id
                   ctx
                   (compiler-typecheck-fixture-nominal-id program "Tree"))
-                  [(Ok layout)
-                    (if (= (tc_core.tc-inline-aggregate-layout-size layout) 24)
+                  [(Ok layout-handle)
+                    (if (=
+                      (tc_core.tc-inline-aggregate-layout-size
+                        (tc_core.tc-inline-aggregate-layout-handle-ref
+                          (& layout-handle)))
+                      24)
                       unit
                       (set! ok false))]
                   [(Err _) (set! ok false)])

@@ -921,8 +921,8 @@
           (ffi-abi-explicit-align-message)))))
   (match (tc.tc-inline-aggregate-layout-for-id ctx name-id)
     [(Err message) (Err message)]
-    [(Ok layout)
-      (match layout
+    [(Ok layout-handle)
+      (match (tc.tc-inline-aggregate-layout-handle-ref (& layout-handle))
         [(Enum _ _ _)
           (Err
             (str_cat.str-cat "type `" (& c-name) "` " (ffi-abi-enum-message)))]
@@ -930,8 +930,7 @@
           (let
             [fields : ffi_field_vec.Vec (ffi_field_vec.new)]
             [field-names : ffi_svec.Vec (ffi_svec.new)]
-            [count : i64
-              (tc.tc-inline-field-layout-list-count (& field-layouts))]
+            [count : i64 (tc.tc-inline-field-layout-list-count field-layouts)]
             [i : i64 0]
             (when
               (= count 0)
@@ -942,7 +941,7 @@
                     (& c-name)
                     "` has no fields: C has no empty struct"))))
             (while (< i count)
-              (match (tc.tc-inline-field-layout-list-ref (& field-layouts) i)
+              (match (tc.tc-inline-field-layout-list-ref field-layouts i)
                 [(Field field-name-id field-ty offset)
                   (let
                     [declared : String

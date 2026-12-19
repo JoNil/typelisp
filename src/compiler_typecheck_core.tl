@@ -30157,6 +30157,25 @@
   (Empty)
   (Full i64 TcInlineAggregateLayout))
 
+(defenum TcInlineAggregateLayoutHandle
+  (Cached (__tl_dyn-array TcAggLayoutCacheSlot) i64)
+  (Owned TcInlineAggregateLayout))
+
+(defenum ResultTcInlineAggregateLayoutHandle
+  (Ok TcInlineAggregateLayoutHandle)
+  (Err String))
+
+(define (tc-inline-aggregate-layout-handle-ref
+  [handle : (& handle TcInlineAggregateLayoutHandle)]) : (&
+    handle
+    TcInlineAggregateLayout)
+  (match handle
+    [(Cached slots slot)
+      (match (& (array-ref slots slot))
+        [(Full _ layout) layout]
+        [(Empty) (io.panic "typecheck: empty aggregate layout cache slot")])]
+    [(Owned layout) layout]))
+
 ;; Complete aggregate layouts are mutable job-local memo state. The slot table
 ;; lives in the compiler job's retained arena, while nested field/payload/
 ;; variant arrays use a separately resettable arena kept beside the views that
@@ -30344,52 +30363,6 @@
   [items : (& items TcInlineVariantLayoutList)]
   [index : i64]) : (& items TcInlineVariantLayout)
   (& (array-ref items.slots index)))
-
-(define (tc-inline-field-layout-list-clone
-  [items : (& items TcInlineFieldLayoutList)]) : TcInlineFieldLayoutList
-  (let
-    [count : i64 (array-length items.slots)]
-    [slots : (__tl_dyn-array TcInlineFieldLayout)
-      (__tl_make-array TcInlineFieldLayout count)]
-    (for [i (iterator.range 0 count)]
-      (set! (array-ref slots i) (array-ref items.slots i)))
-    (TcInlineFieldLayoutList slots)))
-
-(define (tc-inline-payload-layout-list-clone
-  [items : (& items TcInlinePayloadLayoutList)]) : TcInlinePayloadLayoutList
-  (let
-    [count : i64 (array-length items.slots)]
-    [slots : (__tl_dyn-array TcInlinePayloadLayout)
-      (__tl_make-array TcInlinePayloadLayout count)]
-    (for [i (iterator.range 0 count)]
-      (set! (array-ref slots i) (array-ref items.slots i)))
-    (TcInlinePayloadLayoutList slots)))
-
-(define (tc-inline-variant-layout-list-clone
-  [items : (& items TcInlineVariantLayoutList)]) : TcInlineVariantLayoutList
-  (let
-    [count : i64 (array-length items.slots)]
-    [slots : (__tl_dyn-array TcInlineVariantLayout)
-      (__tl_make-array TcInlineVariantLayout count)]
-    (for [i (iterator.range 0 count)]
-      (match (& (array-ref items.slots i))
-        [(Variant name-id size align payloads)
-          (set!
-            (array-ref slots i)
-            (Variant
-              name-id
-              size
-              align
-              (tc-inline-payload-layout-list-clone payloads)))]))
-    (TcInlineVariantLayoutList slots)))
-
-(define (tc-inline-aggregate-layout-clone
-  [layout : (& layout TcInlineAggregateLayout)]) : TcInlineAggregateLayout
-  (match layout
-    [(Struct size align fields)
-      (Struct size align (tc-inline-field-layout-list-clone fields))]
-    [(Enum size align variants)
-      (Enum size align (tc-inline-variant-layout-list-clone variants))]))
 
 (defenum CompilerTypecheckSummary
   (CompilerTypecheckSummary i64 i64 i64))
@@ -65879,33 +65852,37 @@
             (tc-foreign-field-construction? ctx name))
           (set! (deref hidden) name))
         (match (tc-inline-aggregate-layout-for-id ctx name)
-          [(Ok (Struct _ _ fields))
-            (for [i
-              (iterator.range 0 (tc-inline-field-layout-list-count (& fields)))]
-              (match (tc-inline-field-layout-list-ref (& fields) i)
-                [(Field _ child _)
-                  (unless (tc-plain-equality? ctx child hidden) (return false))]))
-            true]
-          [(Ok (Enum _ _ variants))
-            (for [i
-              (iterator.range
-                0
-                (tc-inline-variant-layout-list-count (& variants)))]
-              (match (tc-inline-variant-layout-list-ref (& variants) i)
-                [(Variant _ _ _ payloads)
-                  (for [j
-                    (iterator.range
-                      0
-                      (tc-inline-payload-layout-list-count payloads))]
-                    (match (tc-inline-payload-layout-list-ref payloads j)
-                      [(Payload _ child _)
-                        (unless
-                          (tc-plain-equality?
-                            ctx
-                            (tc-equality-payload-type ctx name child)
-                            hidden)
-                          (return false))]))]))
-            true]
+          [(Ok layout-handle)
+            (match (tc-inline-aggregate-layout-handle-ref (& layout-handle))
+              [(Struct _ _ fields)
+                (for [i
+                  (iterator.range 0 (tc-inline-field-layout-list-count fields))]
+                  (match (tc-inline-field-layout-list-ref fields i)
+                    [(Field _ child _)
+                      (unless
+                        (tc-plain-equality? ctx child hidden)
+                        (return false))]))
+                true]
+              [(Enum _ _ variants)
+                (for [i
+                  (iterator.range
+                    0
+                    (tc-inline-variant-layout-list-count variants))]
+                  (match (tc-inline-variant-layout-list-ref variants i)
+                    [(Variant _ _ _ payloads)
+                      (for [j
+                        (iterator.range
+                          0
+                          (tc-inline-payload-layout-list-count payloads))]
+                        (match (tc-inline-payload-layout-list-ref payloads j)
+                          [(Payload _ child _)
+                            (unless
+                              (tc-plain-equality?
+                                ctx
+                                (tc-equality-payload-type ctx name child)
+                                hidden)
+                              (return false))]))]))
+                true])]
           [(Err _) false])]
       [_ false])))
 
@@ -85982,7 +85959,7 @@
   [handle : i64]
   [stack : TcStringList]
   [name-id : i64]
-  [slot : i64]) : ResultTcInlineAggregateLayout
+  [slot : i64]) : ResultTcInlineAggregateLayoutHandle
   (let
     [state : TcAggLayoutCacheState
       (tc-job-state-agg-layout-cache (tc-context-job-state ctx))]
@@ -86006,18 +85983,20 @@
     ;; A layout that lays out a not-yet-published `alias.Name` as a word is
     ;; returned but not cached: once a splice publishes that module the next
     ;; query computes the real layout (#11055).
-    (when (tc-ctfe-pending-alias? (& pending)) (return (Ok layout)))
-    (let
-      [cached : TcInlineAggregateLayout
-        (tc-inline-aggregate-layout-clone (& layout))]
-      (tc-agg-layout-cache-store-for-state! state slot name-id layout)
-      (Ok cached))))
+    (when
+      (tc-ctfe-pending-alias? (& pending))
+      (return (Ok (TcInlineAggregateLayoutHandle.Owned layout))))
+    (tc-agg-layout-cache-store-for-state! state slot name-id layout)
+    (Ok
+      (TcInlineAggregateLayoutHandle.Cached
+        (tc-agg-layout-cache-slots state)
+        slot))))
 
 (define (tc-inline-aggregate-layout-for-with-stack
   [ctx : TcContext]
   [name : String]
   [name-id : i64]
-  [stack : TcStringList]) : ResultTcInlineAggregateLayout
+  [stack : TcStringList]) : ResultTcInlineAggregateLayoutHandle
   (let
     [state : TcAggLayoutCacheState
       (tc-job-state-agg-layout-cache (tc-context-job-state ctx))]
@@ -86036,31 +86015,33 @@
           (ci.intern-source-name-session-handle-table-id source-names)
           (ci.intern-source-name-session-handle-reset-generation source-names))
         (let
-          [data : (Ptr TcAggLayoutCacheStateData)
-            (tc-agg-layout-cache-state-view state)]
           [slots : (__tl_dyn-array TcAggLayoutCacheSlot)
-            (unsafe
-              (deref data).agg-layout-cache)]
+            (tc-agg-layout-cache-slots state)]
           [slot : i64 (tc-agg-layout-cache-probe-slot-for-state state name-id)]
           (if (< slot 0)
             (begin
               (cfg
                 compile-profile
                 (counters.bump! tc-profile-layout-cache-bypasses))
-              (tc-inline-aggregate-layout-kind-dispatch
+              (match (tc-inline-aggregate-layout-kind-dispatch
                 ctx
                 name
                 name-id
                 handle
-                (& stack)))
-            (match (& (array-ref slots slot))
-              [(Full _ layout)
+                (& stack))
+                [(Ok layout) (Ok (TcInlineAggregateLayoutHandle.Owned layout))]
+                [(Err message) (Err message)]))
+            (let
+              [hit? : bool
+                (match (& (array-ref slots slot))
+                  [(Full _ _) true]
+                  [(Empty) false])]
+              (if hit?
                 (begin
                   (cfg
                     compile-profile
                     (counters.bump! tc-profile-layout-cache-hits))
-                  (Ok (tc-inline-aggregate-layout-clone layout)))]
-              [(Empty)
+                  (Ok (TcInlineAggregateLayoutHandle.Cached slots slot)))
                 (begin
                   (cfg
                     compile-profile
@@ -86071,15 +86052,17 @@
                     handle
                     stack
                     name-id
-                    slot))]))))
+                    slot)))))))
       (match (tc-context-enum-variants-id ctx name-id (& name))
         [(Ok _)
-          (tc-inline-aggregate-enum-layout-with-stack
+          (match (tc-inline-aggregate-enum-layout-with-stack
             (tc-inline-aggregate-context-for-name-id ctx name-id)
             name
             name-id
             -1
-            stack)]
+            stack)
+            [(Ok layout) (Ok (TcInlineAggregateLayoutHandle.Owned layout))]
+            [(Err message) (Err message)])]
         [(Err _) (Err (str_cat.str-cat "typecheck: unknown aggregate " name))]))))
 
 (define (tc-inline-aggregate-type-layout-with-stack
@@ -86155,13 +86138,14 @@
               align))))]
     [(or (Struct name) (StructArgs name _) (Enum name) (EnumArgs name _))
       (let
-        [layout : TcInlineAggregateLayout
+        [layout-handle : TcInlineAggregateLayoutHandle
           (try
             (tc-inline-aggregate-layout-for-with-stack
               ctx
               (tc-nominal-name-id-display name)
               name
               (tc-string-list-copy-ref stack)))]
+        [layout (tc-inline-aggregate-layout-handle-ref (& layout-handle))]
         (Ok
           (TcLayoutInfo
             (tc-inline-aggregate-layout-size layout)
@@ -86170,7 +86154,7 @@
 (define (tc-inline-aggregate-type-layout [ctx : TcContext] [ty : ast.AstType]) : ResultTcLayoutInfo
   (tc-inline-aggregate-type-layout-with-stack ctx (& ty) (& (Nil))))
 
-(define (tc-inline-aggregate-layout-for-id [ctx : TcContext] [name-id : i64]) : ResultTcInlineAggregateLayout
+(define (tc-inline-aggregate-layout-for-id [ctx : TcContext] [name-id : i64]) : ResultTcInlineAggregateLayoutHandle
   (tc-inline-aggregate-layout-for-with-stack
     ctx
     (tc-nominal-name-id-display name-id)
@@ -86427,8 +86411,9 @@
           (tc-nominal-name-id-display name-id)
           name-id
           Nil)
-          [(Ok layout)
+          [(Ok layout-handle)
             (let
+              [layout (tc-inline-aggregate-layout-handle-ref (& layout-handle))]
               [metric : i64
                 (cond
                   [(= metric-kind 0) (tc-inline-aggregate-layout-size layout)]
@@ -86528,7 +86513,9 @@
 
 (define (tc-name-register-resident-id? [ctx : TcContext] [name-id : i64]) : bool
   (match (tc-inline-aggregate-layout-for-id ctx name-id)
-    [(Ok layout) (tc-inline-aggregate-layout-register-resident? layout)]
+    [(Ok layout-handle)
+      (tc-inline-aggregate-layout-register-resident?
+        (tc-inline-aggregate-layout-handle-ref (& layout-handle)))]
     [(Err _) false]))
 
 (define (tc-ctfe-inline-layout-fields-into-at
@@ -86643,7 +86630,7 @@
     [outer : TcCtfePendingAlias (tc-ctfe-pending-alias-take! ctx)]
     [result : TcCtfeLayoutResult
       (match (tc-inline-aggregate-layout-for-id ctx type-name-id)
-        [(Ok layout)
+        [(Ok layout-handle)
           (let
             [alias : TcCtfePendingAlias
               (tc-ctfe-pending-alias-owned
@@ -86654,7 +86641,9 @@
                 (tc-ctfe-unknown-layout-info ctx type-name type-name-id)
                 alias)
               (TcCtfeLayoutResult
-                (tc-ctfe-known-layout-info type-name layout)
+                (tc-ctfe-known-layout-info
+                  type-name
+                  (tc-inline-aggregate-layout-handle-ref (& layout-handle)))
                 alias)))]
         ;; A layout that cannot be computed or represented is unknown (-1),
         ;; never a guessed word: comptime queries report it at the type
@@ -86668,7 +86657,7 @@
 
 (define (tc-ctfe-known-layout-info
   [type-name : String]
-  [layout : TcInlineAggregateLayout]) : ctfe_support.CtfeLayoutInfo
+  [layout : (& layout TcInlineAggregateLayout)]) : ctfe_support.CtfeLayoutInfo
   (match layout
     [(Struct size align fields)
       (Info
@@ -99230,7 +99219,10 @@
           (tc-nominal-name-id-display name)
           name
           Nil)
-          [(Ok (Enum _ _ _)) true]
+          [(Ok layout-handle)
+            (match (tc-inline-aggregate-layout-handle-ref (& layout-handle))
+              [(Enum _ _ _) true]
+              [_ false])]
           [_ false]))]
     [_ false]))
 
@@ -101724,11 +101716,13 @@
       [(LookupFound known) (= known 1)]
       [(LookupMissing)
         (match (tc-inline-aggregate-layout-for-id ctx name-id)
-          [(Ok layout)
+          [(Ok layout-handle)
             (let
               [memory? : bool
                 (and
-                  (not (tc-inline-aggregate-layout-register-resident? layout))
+                  (not
+                    (tc-inline-aggregate-layout-register-resident?
+                      (tc-inline-aggregate-layout-handle-ref (& layout-handle))))
                   (tc-type-copyable? ctx ty))]
               [arena-id : i64
                 (unsafe
