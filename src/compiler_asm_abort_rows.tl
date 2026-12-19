@@ -2,6 +2,9 @@
 ;; pc - ., location pairs. Both producers use the same fields and alignments.
 ;; Local PCs in a relaxed text section move together at link time. Preserve
 ;; row order and start a new run at each change of section.
+(import compiler_coff_asm_codeview as cv)
+(import compiler_coff_asm_unwind as unwind)
+(import compiler_linux_asm_debug as dbg)
 (import compiler_linux_asm_layout as asm)
 (import compiler_linux_asm_symbols as sym)
 (import compiler_object_layout as layout)
@@ -363,7 +366,10 @@
             [_ unit]))))
     true))
 
-(define (pack! [image : (&mut img asm.Image)] [reader : i64]) : bool
+(define (pack!
+  [image : (&mut img asm.Image)]
+  [reader : i64]
+  [keep : (& (__tl_dyn-array bool))]) : bool
   (let
     [cold (cold-section image)]
     [packed (__tl_make-array buf.ByteBufBuilder image.items.len)]
@@ -374,6 +380,7 @@
         [s (& (array-ref image.items.slots i))]
         (when
           (and
+            (not (array-ref (deref keep) i))
             (if image.coff
               (string.is-string-prefix-at (& s.name) ".rdata$TLAS." 0)
               (string.eq (& s.name) "tl_abort_sites"))
@@ -412,12 +419,62 @@
           (set! s.fixups (replace! (array-ref fixups i) (fields.new))))))
     true))
 
+;; Debug and unwind writers resolve fragment positions after relaxation.
+;; A table loses all but its first run. In the reader only positions inside
+;; the removable range are at risk, not the surrounding prologue and end.
+(defenum Records
+  (:lifetimes debug frame)
+  (Dwarf (& debug dbg.Debug))
+  (Coff (& debug cv.Debug) (& frame unwind.Unwind)))
+
+(define (inside? [p : (& sym.Position)] [a : (& sym.Position)] [past : i64]) : bool
+  (and (= p.section a.section) (>= p.fragment a.fragment) (< p.fragment past)))
+
+(define (protected-sections
+  [records : (Records debug frame)]
+  [n : i64]
+  [a : (& sym.Position)]
+  [past : i64]) : (__tl_dyn-array bool)
+  (let
+    [keep (__tl_make-array bool n)]
+    (match records
+      [(Dwarf d)
+        (for [i (iterator.range 0 d.by-section.len)]
+          (let
+            [events (& (array-ref d.by-section.slots i))]
+            (set!
+              (array-ref keep i)
+              (if (= i a.section)
+                (any? [e events]
+                  (inside? (& e.at) a past))
+                (> events.len 0)))))]
+      [(Coff d u)
+        (for [f (& d.functions)]
+          (for [row (& f.rows)]
+            (when
+              (or (!= row.at.section a.section) (inside? (& row.at) a past))
+              (set! (array-ref keep row.at.section) true))))
+        (when
+          (or
+            (any? [p (& u.procedures)]
+              (or
+                (inside? (& p.start) a past)
+                (inside? (& p.prologue) a past)
+                (inside? (& p.end) a past)))
+            (any? [op (& u.actions)]
+              (inside? (& op.at) a past)))
+          (set! (array-ref keep a.section) true))])
+    keep))
+
 ;; The two private markers delimit whole runs, from the jne bypass through
 ;; the jmp to the common length calculation. Never infer support from the
 ;; presence of an old lookup symbol or from the shape of the rows alone.
 ;; Both eligible text sections are relaxed. The reader and every path section
 ;; are still unrelaxed; the caller will lay them out once in the normal way.
-(define (after-text! [image : (&mut img asm.Image)] [archive? : bool]) : unit
+(define (after-text!
+  [image : (&mut img asm.Image)]
+  [archive? : bool]
+  [records : (Records debug frame)]) : unit
   (let
     [start (sym.lookup (& image.table) ".L_tl_abort_delta_v1")]
     (when (< start 0) (return unit))
@@ -452,21 +509,44 @@
             (if image.coff
               (= s.entry-size 2)
               (= s.flags 518)))
-          (return unit)))
+          (return unit))
+        ;; Even an archive resolves every field. Deleting its run would
+        ;; apply the fixup to unrelated bytes in the ordinary lookup.
+        (when
+          (any? [f (& s.fixups)]
+            (and (>= f.fragment a.fragment) (< f.fragment b.fragment)))
+          (return unit))
+        (for [i (iterator.range 0 image.table.entries.len)]
+          (let
+            [label (& (array-ref image.table.entries.slots i))]
+            (when
+              (or
+                (inside? (& label.size-origin) (& a) b.fragment)
+                (and
+                  (inside? (& label.position) (& a) b.fragment)
+                  (or
+                    label.is-alias
+                    (> label.binding 0)
+                    label.retain-name
+                    (not (string.is-string-prefix-at (& label.name) ".L" 0)))))
+              (return unit)))))
       (let
-        [first (array-ref image.table.entries.slots start).position.fragment]
+        [a (array-ref image.table.entries.slots start).position]
         [past (array-ref image.table.entries.slots end).position.fragment]
-        [used (and (not archive?) (pack! image id))]
-        [reader (&mut (array-ref image.items.slots id))]
-        ;; A competing old COMDAT must never win a packed executable's
-        ;; lookup. Keep Win64's associative unwind records on their leader.
-        (cond
-          [(not used)
-            (for [i (iterator.range first past)]
-              (set!
-                (array-ref reader.runs.slots i)
-                (asm.Fragment 0 0 (Fixed) 0 0)))]
-          [image.coff (set! reader.entry-size 1)]
-          [else
-            (set! reader.group -1)
-            (set! reader.flags 6)])))))
+        [keep (protected-sections records image.items.len (& a) past)]
+        (when (array-ref keep id) (return unit))
+        (let
+          [used (and (not archive?) (pack! image id (& keep)))]
+          [reader (&mut (array-ref image.items.slots id))]
+          ;; A competing old COMDAT must never win a packed executable's
+          ;; lookup. Keep Win64's associative unwind records on their leader.
+          (cond
+            [(not used)
+              (for [i (iterator.range a.fragment past)]
+                (set!
+                  (array-ref reader.runs.slots i)
+                  (asm.Fragment 0 0 (Fixed) 0 0)))]
+            [image.coff (set! reader.entry-size 1)]
+            [else
+              (set! reader.group -1)
+              (set! reader.flags 6)]))))))

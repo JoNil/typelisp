@@ -30,7 +30,12 @@
         (when
           (> size coff.compiler-object-coff-max-output-size)
           (return (Err "COFF object exceeds size limit"))))
-      (when (= i 0) (rows.after-text! image archive?)))
+      (when
+        (= i 0)
+        (rows.after-text!
+          image
+          archive?
+          (rows.Records.Coff codeview-state unwind-state))))
     (let
       [values (try (resolve.resolve-all image))]
       (for [i (iterator.range 0 n)]

@@ -302,10 +302,88 @@ tl_shift_abort_at:
     .tl_abort_row f, .L_tl_abort_site_d, .L_tl_abort_path_l1_A, \"A\", 0, tl_shift_abort_at
 tl_shift_abort_at:")))
 
-(define (archive-object [src : (& str)]) : String
-  (match (linux_asm.assemble-linux-x64-object src true)
+(define (archive-object [win : bool] [src : (& str)]) : String
+  (match (if win
+    (win_asm.assemble-windows-x64-object src true)
+    (linux_asm.assemble-linux-x64-object src true))
     [(Ok obj) obj.bytes]
     [(Err why) (io.panic why)]))
+
+;; Hide the private marker to get the untouched reader, including all
+;; relocations and line records, alongside ordinary rows.
+(define (preserve-reader [win : bool] [src : String]) : unit
+  (let
+    [original
+      (string.replace (string.copy (& src)) ".L_tl_abort_delta_v1:" ".Lkeep:")]
+    (test.assert-true
+      (string.eq (& (object win (& src))) (& (object win (& original))))
+      "keep the reader and its recorded positions")
+    (test.assert-true
+      (string.eq
+        (& (archive-object win (& src)))
+        (& (archive-object win (& original))))
+      "archive keeps the reader and its recorded positions")))
+
+(test
+  compact-abort-reader-fixup
+  (for [win (array false true)]
+    (preserve-reader
+      win
+      (string.replace
+        (fixture win true 704)
+        "jne .L_tl_abort_delta_end\n"
+        (if win
+          "jne .L_tl_abort_delta_end\n    leaq tl_abort_rows_begin(%rip), %rax\n"
+          "jne .L_tl_abort_delta_end\n    leaq __start_tl_abort_sites(%rip), %rax\n")))))
+
+(test
+  compact-abort-reader-size
+  (preserve-reader
+    false
+    (string.replace
+      (fixture false true 1)
+      "jne .L_tl_abort_delta_end\n"
+      "jne .L_tl_abort_delta_end\n    .size tl_abort_lookup, . - tl_abort_lookup\n")))
+
+(test
+  compact-abort-reader-lines
+  (preserve-reader
+    false
+    (string.replace
+      (fixture false true 1)
+      "movq %rcx, %rdi"
+      "movq %rcx, %rdi\n    .file 1 \"reader.tl\"\n    .loc 1 11 2"))
+  (preserve-reader
+    true
+    (cat.str-cat
+      ".section .debug$S,\"dr\"\n.long 4\n.cv_stringtable\n.cv_file 1 \"reader.tl\"\n.cv_func_id 0\n"
+      (string.replace
+        (string.replace
+          (fixture true true 1)
+          "jne .L_tl_abort_delta_end\n"
+          "jne .L_tl_abort_delta_end\n    .cv_loc 0 1 11 2\n")
+        ".seh_endproc"
+        ".Lend:\n    .seh_endproc")
+      ".section .debug$S,\"dr\"\n.cv_filechecksums\n.cv_linetable 0, tl_abort_lookup, .Lend\n")))
+
+(test
+  compact-abort-table-lines
+  ;; Spell out just the second row. Its .loc must still designate the PC
+  ;; field at offset 16 when the other rows would justify a packed reader.
+  (let
+    [src (split-text true false)]
+    [plain (split-text false false)]
+    (fallback
+      false
+      (& src)
+      (& plain)
+      ".tl_abort_row f, .L_tl_abort_site_b, .L_tl_abort_path_l1_A, \"A\", 4097, tl_shift_abort_at"
+      ".pushsection tl_abort_sites,\"ao\",@progbits,.L_tl_abort_key.L_tl_abort_path_l1_A
+    .balign 4
+    .file 1 \"rows.tl\"
+    .loc 1 23 5
+    .long .L_tl_abort_site_b - ., 4097
+    .popsection")))
 
 ;; The direct emitter supplies an anonymous hot PC after the last cold
 ;; record. Its printed counterpart has a named .L_tl_abort_site_ label.
@@ -367,7 +445,9 @@ tl_shift_abort_at:")))
     [plain (split-text false true)]
     [cold ".text.cold,\"ax\",@progbits"]
     (test.assert-true
-      (string.eq (& (archive-object (& src))) (& (archive-object (& plain))))
+      (string.eq
+        (& (archive-object false (& src)))
+        (& (archive-object false (& plain))))
       "archive keeps symbolic rows")
     (fallback false (& src) (& plain) (& cold) ".text.other,\"ax\",@progbits")
     (fallback false (& src) (& plain) (& cold) ".text.cold,\"awx\",@progbits")

@@ -182,7 +182,7 @@
           (&mut (array-ref image.items.slots cold))
           cold
           (& image.table))))
-    (rows.after-text! image archive?)
+    (rows.after-text! image archive? (rows.Records.Dwarf debug))
     (for [i (iterator.range 1 image.items.len)]
       (unless
         (= i cold)
