@@ -2233,7 +2233,9 @@
   [package-archive : bool]
   [name : i64]
   [expr : i64]
-  [flags : i64])
+  [flags : i64]
+  [index : i64]
+  [facts : (& facts TliExtractEffects)])
   (:cold) : unit
   (let
     [spelling : String (tli-extract-name name)]
@@ -2270,22 +2272,29 @@
       [(Ok value) (set! const (tli-extract-const (& value) (deref (& ty))))]
       [(Err _) (set! runtime-init (= (bit-and flags 1) 0))])
     (when runtime-init (set! out.flags (bit-or out.flags 1)))
-    (values.push-ref!
-      (&mut out.values)
-      (tli.TliValueDecl
-        spelling
-        module-name
-        symbol
-        (tli-extract-type-in ctx roots ty)
-        (+
-          flags
-          (tli-extract-flag runtime-init 4)
-          (match (& const)
-            [(None) 0]
-            [_ 8]))
-        false
-        (__tl_make-array tli.TliExternLinkInput 0)
-        const))))
+    (let
+      [ar (tc.tc-fnflow-arun (& facts.fnflow) index)]
+      [rr (tc.tc-fnflow-ret (& facts.fnflow) index)]
+      (values.push-ref!
+        (&mut out.values)
+        (tli.TliValueDecl
+          spelling
+          module-name
+          symbol
+          (tli-extract-type-in ctx roots ty)
+          (+
+            flags
+            (tli-extract-flag runtime-init 4)
+            (match (& const)
+              [(None) 0]
+              [_ 8])
+            (tli-extract-flag (!= ar 0) tli.tli-val-arena-runs)
+            (tli-extract-flag (!= rr 0) tli.tli-val-arena-return-runs))
+          false
+          (__tl_make-array tli.TliExternLinkInput 0)
+          const
+          ar
+          rr)))))
 
 (defmacro (tli-extract-finish-vector [element-type : Expr] [source : Expr]) : Expr
   `(let
@@ -2920,19 +2929,26 @@
                             (ast.ast-decl-meta-ref original))))))]
                 [_ (io.panic "TLI expected an extern function signature")])]
             [(Value)
-              (values.push-ref!
-                (&mut out.values)
-                (tli.TliValueDecl
-                  spelling
-                  module-name
-                  link
-                  (tli-extract-type-in ctx roots ty)
-                  (+
-                    (tli-extract-flag comptime-only 1)
-                    (tli-extract-flag unsafe-decl 2))
-                  true
-                  (tli-extract-link-inputs links)
-                  (tli.TliConst.None)))]))])))
+              (let
+                [ar (tc.tc-fnflow-arun (& facts.fnflow) index)]
+                [rr (tc.tc-fnflow-ret (& facts.fnflow) index)]
+                (values.push-ref!
+                  (&mut out.values)
+                  (tli.TliValueDecl
+                    spelling
+                    module-name
+                    link
+                    (tli-extract-type-in ctx roots ty)
+                    (+
+                      (tli-extract-flag comptime-only 1)
+                      (tli-extract-flag unsafe-decl 2)
+                      (tli-extract-flag (!= ar 0) tli.tli-val-arena-runs)
+                      (tli-extract-flag (!= rr 0) tli.tli-val-arena-return-runs))
+                    true
+                    (tli-extract-link-inputs links)
+                    (tli.TliConst.None)
+                    ar
+                    rr)))]))])))
 
 (define (tli-extract-decl!
   [out : (&mut TliExtractModule)]
@@ -3023,7 +3039,9 @@
           expr
           (+
             (tli-extract-flag comptime-only 1)
-            (tli-extract-flag unsafe-decl 2)))]
+            (tli-extract-flag unsafe-decl 2))
+          index
+          facts)]
       [(DefFn _ name params ret body-box meta)
         (tli-extract-local-fn!
           out

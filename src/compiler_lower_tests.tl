@@ -20821,7 +20821,9 @@
           4
           false
           (__tl_make-array tli.TliExternLinkInput 0)
-          (tli.TliConst.None))
+          (tli.TliConst.None)
+          0
+          0)
         (tli.TliValueDecl
           "unused-cell"
           (string.copy (& mod-name))
@@ -20830,7 +20832,9 @@
           4
           false
           (__tl_make-array tli.TliExternLinkInput 0)
-          (tli.TliConst.None)))]
+          (tli.TliConst.None)
+          0
+          0))]
     [compact-body : tli.TliCompactIrBody
       (tli.TliCompactIrBody
         0

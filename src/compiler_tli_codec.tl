@@ -694,7 +694,13 @@
     (tli-write-extern-link-input!
       ctx
       (& (array-ref row.extern-link-inputs index))))
-  (tli-write-const! ctx (& row.const-value)))
+  (tli-write-const! ctx (& row.const-value))
+  (when
+    (tli-has? row.flags tli.tli-val-arena-runs)
+    (tli-write-u64! ctx row.arena-run-mask))
+  (when
+    (tli-has? row.flags tli.tli-val-arena-return-runs)
+    (tli-write-u64! ctx row.arena-return-mask)))
 
 (define (tli-write-macro-param!
   [ctx : (&mut ctx TliWriteContext)]
@@ -2762,7 +2768,7 @@
     [module-name : String (tli-read-name! rd pool)]
     [symbol : String (tli-read-name! rd pool)]
     [ty : tli.TliType (tli-read-type! rd pool true 1)]
-    [flags : i64 (tli-read-flags! rd 15)]
+    [flags : i64 (tli-read-flags! rd 63)]
     (when (= 0 (bit-and flags 1)) (tli-check-runtime-type! rd (& ty)))
     (let
       [is-extern : bool (tli-read-bool! rd)]
@@ -2771,15 +2777,33 @@
       (when
         (and (not is-extern) (> (array-length links) 0))
         (tli-fail! rd tli-error-tag "TLI local value has extern link inputs"))
-      (tli.TliValueDecl
-        name
-        module-name
-        symbol
-        ty
-        flags
-        is-extern
-        links
-        (tli-read-const! rd)))))
+      (let
+        [cv (tli-read-const! rd)]
+        [ar
+          (if (tli-has? flags tli.tli-val-arena-runs)
+            (cursor.read-u64! (&mut rd.cursor))
+            0)]
+        [rr
+          (if (tli-has? flags tli.tli-val-arena-return-runs)
+            (cursor.read-u64! (&mut rd.cursor))
+            0)]
+        (when
+          (and (tli-has? flags tli.tli-val-arena-runs) (<= ar 0))
+          (tli-fail! rd tli-error-flags "TLI bad value run mask"))
+        (when
+          (and (tli-has? flags tli.tli-val-arena-return-runs) (<= rr 0))
+          (tli-fail! rd tli-error-flags "TLI bad value return mask"))
+        (tli.TliValueDecl
+          name
+          module-name
+          symbol
+          ty
+          flags
+          is-extern
+          links
+          cv
+          ar
+          rr)))))
 
 (define (tli-read-value-decls!
   [rd : (&mut rd binary.CompilerIncrementalBinaryReader)]

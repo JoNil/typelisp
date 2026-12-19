@@ -280,7 +280,8 @@ d) `functions` (`TliFnDecl`): `s:name`, `s:module`, `s:link_symbol`, `u8 abi`
    `(src_param << 32) | (callee_param << 16) | arg_index` with upper 16 bits
    `0` and `src_param`, `callee_param` below the function's parameter count,
    recording that parameter `src_param` may be passed to parameter
-   `callee_param` at argument position `arg_index`,
+   `callee_param` at argument position `arg_index` (or `65535` as a wildcard
+   matching any arena-running parameter of `callee_param`),
    [#12037](https://github.com/JoNil/typelisp/issues/12037)),
    optional `u64 arena_return_mask` when `ARENA_RETURN_RUNS` is set (non-zero,
    bit 63 reserved zero; bit `j` below 62, or bit 62 for `>= 62`, records that
@@ -366,8 +367,12 @@ d) `functions` (`TliFnDecl`): `s:name`, `s:module`, `s:link_symbol`, `u8 abi`
    decoding.
 e) `values` (`TliValueDecl`): `s:name`, `s:module`, `s:link_symbol`,
    `t:value_type`, `u32 flags` (bit0 `COMPTIME`, bit1 `IS_UNSAFE`, bit2
-   `HAS_GLOBAL_INIT`, bit3 `HAS_CONST_VALUE`), `u8 is_extern`,
-   `list<(u8 kind, s:name)> extern_link_inputs`, then `u8 const_kind` and payload:
+   `HAS_GLOBAL_INIT`, bit3 `HAS_CONST_VALUE`, bit4 `HAS_ARENA_RUN_MASK`,
+   bit5 `HAS_ARENA_RETURN_MASK`), `u8 is_extern`,
+   `list<(u8 kind, s:name)> extern_link_inputs`, `u8 const_kind` and payload
+   (below), optional `u64 arena_run_mask` when `HAS_ARENA_RUN_MASK` is set
+   (non-zero, bit 63 reserved zero), and optional `u64 arena_return_mask` when
+   `HAS_ARENA_RETURN_MASK` is set (non-zero, bit 63 reserved zero):
    0 `None` —, 1 `I64` `u64`, 2 `U64` `u64`, 3 `F64Bits` `u64`, 4 `Bool` `u8`,
    5 `String` `u32 len + utf8`, 6 `Bytes` `u32 len + bytes`. Only extern
    values may carry link inputs. The link-input tags are 0 `Lib`, 1
