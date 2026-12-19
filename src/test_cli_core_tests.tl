@@ -148,12 +148,7 @@
       (io.panic "test CLI replayable shuffle/selection self-test mismatch"))))
 
 (define (tltest-path-at [paths : (& paths ast.AstDeclPathList)] [index : i64]) : String
-  (match (ast.ast-decl-path-list-step paths)
-    [(Nil) ""]
-    [(Cons path rest)
-      (if (= index 0)
-        path
-        (tltest-path-at rest (- index 1)))]))
+  (ast.ast-decl-path-list-get paths index ""))
 
 (define (tltest-path-lanes-eq?
   [paths : (& paths ast.AstDeclPathList)]
@@ -1761,20 +1756,22 @@
 
 (define (tltest-paths-all-implicit-prelude?
   [paths : (& paths ast.AstDeclPathList)]) : bool
-  (match (ast.ast-decl-path-list-step paths)
-    [(Nil) true]
-    [(Cons path rest)
-      (and
+  (for [index (iterator.range 0 (ast.ast-decl-path-list-len paths))]
+    (let
+      [path : String (ast.ast-decl-path-list-get paths index "")]
+      (unless
         (compiler_load.compiler-load-implicit-prelude-module-path? path)
-        (tltest-paths-all-implicit-prelude? rest))]))
+        (return false))))
+  true)
 
 (define (tltest-paths-contain?
   [paths : (& paths ast.AstDeclPathList)]
   [want : (& want str)]) : bool
-  (match (ast.ast-decl-path-list-step paths)
-    [(Nil) false]
-    [(Cons path rest)
-      (or (string.eq path want) (tltest-paths-contain? rest want))]))
+  (for [index (iterator.range 0 (ast.ast-decl-path-list-len paths))]
+    (let
+      [path : String (ast.ast-decl-path-list-get paths index "")]
+      (when (string.eq path want) (return true))))
+  false)
 
 ;; The implicit prelude module set is written out beside the prelude paths.
 ;; Keep it equal to what a test-configured prelude load actually reads, so a

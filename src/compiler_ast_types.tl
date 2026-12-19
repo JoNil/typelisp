@@ -6109,10 +6109,6 @@
           (array-ref value.owner-ids (+ src-cap src-index)))))
     (AstDeclPathList dst-slots dst-owner-ids 0 count true)))
 
-(defenum AstDeclPathListStep
-  (Nil)
-  (Cons String AstDeclPathList))
-
 (defstruct AstDeclModuleList
   (slots (__tl_dyn-array i64))
   (offset i64)
@@ -11039,30 +11035,38 @@
 (define (ast-decl-unsafe [inner : AstDecl]) : AstDecl
   (Unsafe (box inner)))
 
-(define (ast-decl-meta [decl : (& decl AstDecl)]) : AstDeclMeta
-  (match (owned_view.compiler-owned-reference-shared-view decl)
+(define ast-decl-meta-default-runtime : (in program AstDeclMeta)
+  (AstDeclMeta.Runtime 0))
+
+(define (ast-decl-meta-ref [decl : (& decl AstDecl)]) : (& decl AstDeclMeta)
+  (match decl
     [(or (Def decl-meta _ _ _) (DefFn decl-meta _ _ _ _ _)
          (DefMacro decl-meta _ _ _ _) (Extern decl-meta _ _ _ _)
          (DefEnum decl-meta _ _ _) (DefEnumLifetimes decl-meta _ _ _ _)
          (DefStruct decl-meta _ _ _ _) (DefStructLifetimes decl-meta _ _ _ _ _)
          (DefDispatch decl-meta _ _) (Import decl-meta _))
       decl-meta]
-    [(Unsafe inner-box) (ast-decl-meta (deref inner-box))]
-    [_ (ast-decl-meta-runtime-with-aggregate-markers 0)]))
+    [(Unsafe inner) (ast-decl-meta-ref inner)]
+    [_ (& ast-decl-meta-default-runtime)]))
 
-(define (ast-decl-generated-meta [decl : (& decl AstDecl)]) : AstGeneratedDeclMeta
-  (match (ast-decl-meta decl)
-    [(AstDeclMeta.Runtime _) No]
+(define ast-decl-generated-meta-default : (in program AstGeneratedDeclMeta)
+  (AstGeneratedDeclMeta.No))
+
+(define (ast-decl-generated-meta-ref [decl : (& decl AstDecl)]) : (&
+    decl
+    AstGeneratedDeclMeta)
+  (match (ast-decl-meta-ref decl)
+    [(AstDeclMeta.Runtime _) (& ast-decl-generated-meta-default)]
     [(AstDeclMeta.Rich value)
-      (match (deref value)
-        [(AstDeclMetaValue.Runtime _) No]
+      (match value
+        [(AstDeclMetaValue.Runtime _) (& ast-decl-generated-meta-default)]
         [(AstDeclMetaValue.Comptime meta _) meta])]))
 
 (define (ast-decl-comptime-only? [decl : (& decl AstDecl)]) : bool
-  (match (ast-decl-meta decl)
+  (match (ast-decl-meta-ref decl)
     [(AstDeclMeta.Runtime _) false]
     [(AstDeclMeta.Rich value)
-      (match (deref value)
+      (match value
         [(AstDeclMetaValue.Runtime _) false]
         [(AstDeclMetaValue.Comptime _ _) true])]))
 
@@ -11086,10 +11090,10 @@
   (bit-and (ast-decl-meta-markers meta) 3))
 
 (define (ast-decl-markers [decl : (& decl AstDecl)]) : i64
-  (ast-decl-meta-markers (& (ast-decl-meta decl))))
+  (ast-decl-meta-markers (ast-decl-meta-ref decl)))
 
 (define (ast-decl-aggregate-markers [decl : (& decl AstDecl)]) : i64
-  (ast-decl-meta-aggregate-markers (& (ast-decl-meta decl))))
+  (ast-decl-meta-aggregate-markers (ast-decl-meta-ref decl)))
 
 (define (ast-decl-has-opaque-field? [decl : (& AstDecl)]) : bool
   (!= (bit-and (ast-decl-markers decl) ast-struct-has-opaque-field-bit) 0))
@@ -11144,14 +11148,17 @@
   (if (= markers (ast-decl-markers inner))
     inner
     (ast-decl-with-meta
-      (match (ast-decl-meta inner)
+      (match (ast-decl-meta-ref (& inner))
         [(AstDeclMeta.Runtime _) (AstDeclMeta.Runtime markers)]
         [(AstDeclMeta.Rich value)
-          (match (deref value)
+          (match value
             [(AstDeclMetaValue.Runtime _) (AstDeclMeta.Runtime markers)]
             [(AstDeclMetaValue.Comptime generated _)
               (AstDeclMeta.Rich
-                (box (AstDeclMetaValue.Comptime generated markers)))])])
+                (box
+                  (AstDeclMetaValue.Comptime
+                    (clone-ast-generated-decl-meta generated)
+                    markers)))])])
       inner)))
 
 (define (ast-decl-unwrapped-ref [decl : (& decl AstDecl)]) : (& decl AstDecl)
@@ -11167,10 +11174,6 @@
     (match decl
       [(Unsafe inner) (ast-decl-unwrapped-ref inner)]
       [_ decl])))
-
-(define (ast-decl-unwrapped [decl : (& AstDecl)]) : AstDecl
-  (owned_view.compiler-owned-reference-shared-view
-    (ast-decl-unwrapped-ref decl)))
 
 ;; Borrowed declaration classifiers: check the top tag first and only peel `Unsafe`.
 (define (ast-decl-unwrapped-import? [decl : (& AstDecl)]) : bool
@@ -11333,18 +11336,6 @@
     value
     owner-id
     owner-id))
-
-(define (ast-decl-path-list-step [items : (& items AstDeclPathList)]) : AstDeclPathListStep
-  (let
-    [list : AstDeclPathList
-      (owned_view.compiler-owned-reference-shared-view items)]
-    [len : i64 list.len]
-    [offset : i64 list.offset]
-    (if (<= len 0)
-      (Nil)
-      (Cons
-        (ast-array-shared-view list.slots offset)
-        (AstDeclPathList list.slots list.owner-ids (+ offset 1) (- len 1) false)))))
 
 (define (ast-decl-path-list-append-from
   [out : (&mut out AstDeclPathList)]
