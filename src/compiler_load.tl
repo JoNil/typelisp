@@ -21372,6 +21372,41 @@
     (compiler-load-session-state-try-read-source-text state path)
     (compiler-load-try-read-file-text-with-state state path)))
 
+(define (compiler-load-manifest-read-locked
+  [state : (& state CompilerLoadSessionState)]
+  [path : (& str)]
+  [overlay : bool]
+  [lock-input : (&mut package_edit.ResultPackageLockSnapshot)]
+  [lock : fs.FsFileLock]) : io.ResultIoString
+  (package_edit.package-edit-manifest-locked-read
+    path
+    lock
+    (compiler-load-manifest-read-text-with-state state overlay path)
+    lock-input))
+
+(define (compiler-load-manifest-coordinated-read
+  [state : (& state CompilerLoadSessionState)]
+  [path : (& str)]
+  [overlay : bool]
+  [lock-input : (&mut package_edit.ResultPackageLockSnapshot)]) : io.ResultIoString
+  (match (package_edit.package-edit-manifest-start path)
+    [(package_edit.PackageEditManifestStart.Done result) result]
+    [(package_edit.PackageEditManifestStart.FirstRead)
+      (match (package_edit.package-edit-manifest-after-first-read
+        path
+        (compiler-load-manifest-read-text-with-state state overlay path)
+        lock-input)
+        [(package_edit.PackageEditManifestNext.Done result) result]
+        [(package_edit.PackageEditManifestNext.LockedRead lock)
+          (compiler-load-manifest-read-locked
+            state
+            path
+            overlay
+            lock-input
+            lock)])]
+    [(package_edit.PackageEditManifestStart.LockedRead lock)
+      (compiler-load-manifest-read-locked state path overlay lock-input lock)]))
+
 (define (compiler-load-manifest-source-with-state
   [state : (& state CompilerLoadSessionState)]
   [path : (& str)]
@@ -21394,13 +21429,7 @@
         (match (compiler-load-fetched-source (& state.invocation-paths) path)
           [(OutsideCheckout) true]
           [_ false]))
-        (package_edit.package-edit-manifest-text
-          (type CompilerLoadSessionState)
-          path
-          state
-          overlay
-          compiler-load-manifest-read-text-with-state
-          lock-input)
+        (compiler-load-manifest-coordinated-read state path overlay lock-input)
         (compiler-load-manifest-read-text-with-state state overlay path))]
     ;; The optimistic read can be discarded. Record only the admitted disk bytes.
     (if overlay

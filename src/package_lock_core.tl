@@ -1774,69 +1774,93 @@
 ;; reading: the guard exists before a writer can change either document.
 ;; The private owner marker survives removal of derived outputs. Discard that
 ;; read and capture again under the writer's guard.
-(define (package-edit-admit-files
-  [comptime T : type]
-  [path : (& str)]
-  [ctx : (& ctx T)]
-  [overlay : bool]
-  [read-text : (-> (& ctx T) bool (& str) io.ResultIoString)]
-  [lock-input : (&mut ResultPackageLockSnapshot)]) : io.ResultIoString
-  (let
-    [source (try (read-text ctx overlay path))]
-    (set!
-      (deref lock-input)
-      (package-edit-read-file
-        (fs.path-join (& (fs.dirname path)) (& (package-lock-file-name)))))
-    (OkIoString source)))
+(defenum PackageEditManifestStart
+  (:must-use)
+  (Done io.ResultIoString)
+  (FirstRead)
+  (LockedRead fs.FsFileLock))
 
-(define (package-edit-manifest-text
-  [comptime T : type]
+(defenum PackageEditManifestNext
+  (:must-use)
+  (Done io.ResultIoString)
+  (LockedRead fs.FsFileLock))
+
+(define (package-edit-admit-read
   [path : (& str)]
-  [ctx : (& ctx T)]
-  [overlay : bool]
-  [read-text : (-> (& ctx T) bool (& str) io.ResultIoString)]
-  [lock-input : (&mut ResultPackageLockSnapshot)])
-  (:cold) : io.ResultIoString
+  [source : io.ResultIoString]
+  [lock-input : (&mut ResultPackageLockSnapshot)]) : io.ResultIoString
+  (match source
+    [(ErrIoString error) (ErrIoString error)]
+    [(OkIoString text)
+      (set!
+        (deref lock-input)
+        (package-edit-read-file
+          (fs.path-join (& (fs.dirname path)) (& (package-lock-file-name)))))
+      (OkIoString text)]))
+
+(define (package-edit-manifest-release-and-result
+  [lock : fs.FsFileLock]
+  [result : io.ResultIoString]) : io.ResultIoString
+  (match (package-edit-release lock)
+    [(Err message) (ErrIoString (IoUnknown message))]
+    [(Ok _) result]))
+
+(define (package-edit-manifest-lock-step [path : (& str)] [root : String]) : PackageEditManifestNext
+  (match (package-lock-transaction-lock-path path)
+    [(Err message)
+      (PackageEditManifestNext.Done (ErrIoString (IoUnknown message)))]
+    [(Ok guard)
+      (match (package-edit-acquire (& guard))
+        [(Err message)
+          (PackageEditManifestNext.Done (ErrIoString (IoUnknown message)))]
+        [(Ok lock)
+          (match (package-edit-recover (& guard) (& root) true)
+            [(Err message)
+              (PackageEditManifestNext.Done
+                (package-edit-manifest-release-and-result
+                  lock
+                  (ErrIoString (IoUnknown message))))]
+            [(Ok _) (PackageEditManifestNext.LockedRead lock)])])]))
+
+(define (package-edit-manifest-start [path : (& str)]) : PackageEditManifestStart
   (let
     [root : String (fs.dirname path)]
     [candidate : String (package-edit-guard-name (& root))]
-    (unless
-      (try (package-edit-enrolled? (& root) (& candidate)))
-      (let
-        [first : io.ResultIoString
-          (package-edit-admit-files
-            (type T)
-            path
-            ctx
-            overlay
-            read-text
-            lock-input)]
-        (unless
-          (try (package-edit-enrolled? (& root) (& candidate)))
-          (return first))))
-    (let
-      [guard : String
-        (match (package-lock-transaction-lock-path path)
-          [(Err message) (return (ErrIoString (IoUnknown message)))]
-          [(Ok name) name])]
-      [lock : fs.FsFileLock
-        (match (package-edit-acquire (& guard))
-          [(Err message) (return (ErrIoString (IoUnknown message)))]
-          [(Ok held) held])]
-      [result : io.ResultIoString
-        (match (package-edit-recover (& guard) (& root) true)
-          [(Err message) (ErrIoString (IoUnknown message))]
-          [(Ok _)
-            (package-edit-admit-files
-              (type T)
-              path
-              ctx
-              overlay
-              read-text
-              lock-input)])]
-      (match (package-edit-release lock)
-        [(Err message) (ErrIoString (IoUnknown message))]
-        [(Ok _) result]))))
+    (match (package-edit-enrolled? (& root) (& candidate))
+      [(ErrIoBool error) (PackageEditManifestStart.Done (ErrIoString error))]
+      [(OkIoBool enrolled)
+        (if enrolled
+          (match (package-edit-manifest-lock-step path root)
+            [(PackageEditManifestNext.Done result)
+              (PackageEditManifestStart.Done result)]
+            [(PackageEditManifestNext.LockedRead lock)
+              (PackageEditManifestStart.LockedRead lock)])
+          (PackageEditManifestStart.FirstRead))])))
+
+(define (package-edit-manifest-after-first-read
+  [path : (& str)]
+  [source : io.ResultIoString]
+  [lock-input : (&mut ResultPackageLockSnapshot)]) : PackageEditManifestNext
+  (let
+    [first : io.ResultIoString (package-edit-admit-read path source lock-input)]
+    [root : String (fs.dirname path)]
+    [candidate : String (package-edit-guard-name (& root))]
+    (match (package-edit-enrolled? (& root) (& candidate))
+      [(ErrIoBool error) (PackageEditManifestNext.Done (ErrIoString error))]
+      [(OkIoBool enrolled)
+        (if enrolled
+          (package-edit-manifest-lock-step path root)
+          (PackageEditManifestNext.Done first))])))
+
+(define (package-edit-manifest-locked-read
+  [path : (& str)]
+  [lock : fs.FsFileLock]
+  [source : io.ResultIoString]
+  [lock-input : (&mut ResultPackageLockSnapshot)]) : io.ResultIoString
+  (let
+    [result : io.ResultIoString
+      (package-edit-admit-read path source lock-input)]
+    (package-edit-manifest-release-and-result lock result)))
 
 (define (package-lock-entry-matches?
   [entry : PackageLockEntry]
