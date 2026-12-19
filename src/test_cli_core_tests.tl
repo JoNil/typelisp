@@ -2177,6 +2177,77 @@
     (io.panic "test: --combined dispatch/isolation self-test failed")))
 
 (test
+  test-cli-direct-windows-cleanup-of-just-run-exe
+  (cfg
+    windows
+    (match (build_run_core.source-tool-create-temp-dir "tltest-direct-cleanup")
+      [(Err message) (io.panic message)]
+      [(Ok root)
+        (let
+          [src : String
+            (build_run_core.source-tool-fs-path-join
+              (& root)
+              "direct_cleanup.tl")]
+          [out-dir : String
+            (build_run_core.source-tool-fs-path-join (& root) "out")]
+          [paths : cli_svec.Vec (cli_svec.new)]
+          [roots : cli_svec.Vec (tltest-roots-for-self-test)]
+          [files : build_run_core.SourceToolTempFiles
+            (build_run_core.source-tool-temp-files
+              (string.copy (& out-dir))
+              "direct_cleanup.tl"
+              (tltest-combined-host-target))]
+          [file-counts : (__tl_dyn-array i64) (__tl_make-array i64 1)]
+          [_mk : i64 (fs.mkdir-status (& out-dir))]
+          (tltest-write-text
+            (& src)
+            "(import stdlib.test)\n(test direct-cleanup-ok (test.assert-i64-eq 0 0 \"ok\"))\n(define (main) : i64 0)\n")
+          (cli_svec.push-ref! (&mut paths) (string.copy (& src)))
+          (driver.compiler-driver-reset-file-state!)
+          (let
+            [compile-status : i64
+              (tltest-combined-compile-fixture
+                (& paths)
+                (& roots)
+                (& files)
+                (&mut file-counts))]
+            [ran? : bool
+              (and
+                (= compile-status 0)
+                (= (array-ref file-counts 0) 1)
+                (tltest-combined-run-index (& files.bin) 0 0 ""))]
+            ;; Bypass the staged-cleanup helpers so the stdlib Windows delete
+            ;; retry itself must remove the just-run image and its directory.
+            (let
+              [removed-asm? : bool
+                (match (fs.try-remove-file-if-exists (& files.asm))
+                  [(OkIoUnit) true]
+                  [_ false])]
+              [removed-obj? : bool
+                (match (fs.try-remove-file-if-exists (& files.obj))
+                  [(OkIoUnit) true]
+                  [_ false])]
+              [removed-bin? : bool
+                (match (fs.try-remove-file-if-exists (& files.bin))
+                  [(OkIoUnit) true]
+                  [_ false])]
+              [removed-dir? : bool
+                (match (fs.try-remove-dir-if-exists (& out-dir))
+                  [(OkIoUnit) true]
+                  [_ false])]
+              (match (fs.try-remove-file-if-exists (& src))
+                [(OkIoUnit) unit]
+                [_ unit])
+              (match (fs.try-remove-dir-if-exists (& root))
+                [(OkIoUnit) unit]
+                [_ unit])
+              (driver.compiler-driver-reset-file-state!)
+              (unless
+                (and ran? removed-asm? removed-obj? removed-bin? removed-dir?)
+                (io.panic "test: direct Windows cleanup of just-run exe failed")))))])
+    unit))
+
+(test
   test-cli-combined-failure-and-load-error-fallback
   (unless
     (match (build_run_core.source-tool-create-temp-dir "tltest-combined-fail")
@@ -2603,25 +2674,6 @@
         (not (tltest.tltest-stage-fits? (& wide) 0 0x7ffffffffffffffe 2))
         (not (tltest.tltest-stage-fits? (& wide) 0x7fffffffffffffff 0 1)))
       (io.panic "test CLI staging ledger boundary mismatch"))))
-
-(test
-  test-cli-staging-cleanup-retries-only-windows-locks
-  (let
-    [windows? : bool (cfg windows true false)]
-    (unless
-      (and
-        (=
-          (tltest.tltest-stage-remove-transient? (& (IoSystemCode 32 "x")))
-          windows?)
-        (=
-          (tltest.tltest-stage-remove-transient? (& (IoSystemCode 145 "x")))
-          windows?)
-        (=
-          (tltest.tltest-stage-remove-transient? (& (IoPermissionDenied "x")))
-          windows?)
-        (not (tltest.tltest-stage-remove-transient? (& (IoSystemCode 33 "x"))))
-        (not (tltest.tltest-stage-remove-transient? (& (IoNotFound "x")))))
-      (io.panic "test CLI staging cleanup retry classification mismatch"))))
 
 (define (tltest-stage-fixture [text : String]) : build_run_core.SourceToolTempFiles
   (match (build_run_core.source-tool-create-temp-dir "tltest-stage-fixture")
