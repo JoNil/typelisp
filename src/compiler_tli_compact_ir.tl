@@ -3280,11 +3280,11 @@
                 (for [i (iterator.range 0 functions.len)]
                   (ir.compiler-ir-function-builder-push!
                     (&mut fn-builder)
-                    (ir.compiler-ir-function-seq-ref (& functions) i)))
+                    (ir.compiler-ir-function-seq-take! (&mut functions) i)))
                 (for [i (iterator.range 0 globals.len)]
                   (ir.compiler-ir-global-builder-push!
                     (&mut gl-builder)
-                    (ir.compiler-ir-global-seq-ref (& globals) i)))
+                    (ir.compiler-ir-global-seq-take! (&mut globals) i)))
                 (when
                   has-compact?
                   (for [i (iterator.range 0 (i64_vec.len (& init-fn-syms)))]

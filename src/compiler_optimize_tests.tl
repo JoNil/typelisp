@@ -4057,8 +4057,8 @@
   (Program
     (ir.compiler-ir-global-seq-empty)
     (ir.compiler-ir-function-seq-prepend
-      (& (opt-spans-function-with-frame instrs frame))
-      (& (ir.compiler-ir-function-seq-empty)))
+      (opt-spans-function-with-frame instrs frame)
+      (ir.compiler-ir-function-seq-empty))
     (ir.compiler-ir-extern-seq-empty)
     (ir.CompilerIrReturnStorageAuthority.None)))
 
@@ -4251,11 +4251,10 @@
   (Program
     (ir.compiler-ir-global-seq-empty)
     (ir.compiler-ir-function-seq-prepend
-      (& (opt-inline-span-caller symbols))
-      (&
-        (ir.compiler-ir-function-seq-prepend
-          (& (opt-inline-span-callee symbols))
-          (& (ir.compiler-ir-function-seq-empty)))))
+      (opt-inline-span-caller symbols)
+      (ir.compiler-ir-function-seq-prepend
+        (opt-inline-span-callee symbols)
+        (ir.compiler-ir-function-seq-empty)))
     (ir.compiler-ir-extern-seq-empty)
     (ir.CompilerIrReturnStorageAuthority.None)))
 
@@ -4430,11 +4429,10 @@
         (ast.ast-node-pool-reader-context-current)
         (ast.ast-node-pool-reader-type-segment-bases)
         (ir.compiler-ir-function-seq-prepend
-          (& (opt-inline-mb-bounds-caller symbols))
-          (&
-            (ir.compiler-ir-function-seq-prepend
-              (& (opt-inline-mb-bounds-callee symbols))
-              (& (ir.compiler-ir-function-seq-empty)))))
+          (opt-inline-mb-bounds-caller symbols)
+          (ir.compiler-ir-function-seq-prepend
+            (opt-inline-mb-bounds-callee symbols)
+            (ir.compiler-ir-function-seq-empty)))
         2
         spans)
         [(Program optimized optimized-spans)
@@ -4578,18 +4576,15 @@
     [bases : i64 (ast.ast-node-pool-context-type-segment-bases job)]
     [functions : ir.CompilerIrFunctionSeq
       (ir.compiler-ir-function-seq-prepend
-        (& (opt-inline-job-pool-caller "job_pool_a" (Ref 1 array-id)))
-        (&
+        (opt-inline-job-pool-caller "job_pool_a" (Ref 1 array-id))
+        (ir.compiler-ir-function-seq-prepend
+          (opt-inline-job-pool-caller "job_pool_b" (Ref 1 array-id))
           (ir.compiler-ir-function-seq-prepend
-            (& (opt-inline-job-pool-caller "job_pool_b" (Ref 1 array-id)))
-            (&
-              (ir.compiler-ir-function-seq-prepend
-                (&
-                  (opt-inline-job-pool-function
-                    "job_pool_leaf"
-                    (Ref 1 array-id)
-                    (opt-test-instrs (ir.CompilerIrInstr.Return (Some (I64 7))))))
-                (& (ir.compiler-ir-function-seq-empty)))))))]
+            (opt-inline-job-pool-function
+              "job_pool_leaf"
+              (Ref 1 array-id)
+              (opt-test-instrs (ir.CompilerIrInstr.Return (Some (I64 7)))))
+            (ir.compiler-ir-function-seq-empty))))]
     [ambient : ast.AstNodePoolContext
       (ast.ast-node-pool-reader-context-current)]
     [_install-empty : unit
@@ -4804,17 +4799,14 @@
 
 ;; The placed main and the never placed input_loop, as separate survivor
 ;; sequences over the same bodies.
-(define (opt-input-arena-mixed-survivors
-  [candidates : (& candidates ir.CompilerIrFunctionSeq)]) : ir.CompilerIrFunctionSeq
+(define (opt-input-arena-two-survivors
+  [first : ir.CompilerIrFunction]
+  [second : ir.CompilerIrFunction]) : ir.CompilerIrFunctionSeq
   (let
     [builder : ir.CompilerIrFunctionBuilder
       (ir.compiler-ir-function-builder-with-capacity 2)]
-    (ir.compiler-ir-function-builder-push!
-      (&mut builder)
-      (ir.compiler-ir-function-seq-ref candidates 0))
-    (ir.compiler-ir-function-builder-push!
-      (&mut builder)
-      (ir.compiler-ir-function-seq-ref candidates 1))
+    (ir.compiler-ir-function-builder-push! (&mut builder) first)
+    (ir.compiler-ir-function-builder-push! (&mut builder) second)
     (ir.compiler-ir-function-builder-to-seq builder)))
 
 ;; Once the lower-IR source has retired, a survivor the stage did not place
@@ -4825,55 +4817,62 @@
   optimizer-input-carry-refuses-unplaced-survivors-after-retirement
   (let
     [pools : ast.AstNodePoolContext (ast.ast-node-pool-reader-context-current)]
-    [input : opt.OptOptimizerInput
-      (opt.opt-optimizer-input-new (opt.opt-optimizer-input-carrier 2) 4)]
     [functions : ir.CompilerIrFunctionSeq (opt-input-arena-functions)]
-    [placed-main : ir.CompilerIrFunction
+    [input-refused : opt.OptOptimizerInput
+      (opt.opt-optimizer-input-new (opt.opt-optimizer-input-carrier 2) 4)]
+    [placed-refused : ir.CompilerIrFunction
       (opt.opt-optimizer-input-place
         pools
-        (&mut input)
+        (&mut input-refused)
         0
         (ir.compiler-ir-function-seq-borrow (& functions) 0))]
-    [candidates : ir.CompilerIrFunctionSeq
-      (let
-        [builder : ir.CompilerIrFunctionBuilder
-          (ir.compiler-ir-function-builder-with-capacity 2)]
-        (ir.compiler-ir-function-builder-push! (&mut builder) placed-main)
-        (ir.compiler-ir-function-builder-push!
-          (&mut builder)
-          (ir.compiler-ir-function-seq-ref (& functions) 1))
-        (ir.compiler-ir-function-builder-to-seq builder))]
-    [placed-only : ir.CompilerIrFunctionSeq
-      (let
-        [builder : ir.CompilerIrFunctionBuilder
-          (ir.compiler-ir-function-builder-with-capacity 1)]
-        (ir.compiler-ir-function-builder-push!
-          (&mut builder)
-          (ir.compiler-ir-function-seq-ref (& candidates) 0))
-        (ir.compiler-ir-function-builder-to-seq builder))]
     [refused : String
       (match (opt.opt-optimizer-input-carry
         (allocation_profile.compiler-allocation-profile-none)
         pools
-        (&mut input)
-        (opt-input-arena-mixed-survivors (& candidates))
+        (&mut input-refused)
+        (opt-input-arena-two-survivors
+          placed-refused
+          (ir.clone-compiler-ir-function
+            (ir.compiler-ir-function-seq-borrow (& functions) 1)))
         true)
         [(Carried _) ""]
         [(Unplaced name) name])]
+    [input-placed : opt.OptOptimizerInput
+      (opt.opt-optimizer-input-new (opt.opt-optimizer-input-carrier 2) 4)]
+    [placed-only-fn : ir.CompilerIrFunction
+      (opt.opt-optimizer-input-place
+        pools
+        (&mut input-placed)
+        0
+        (ir.compiler-ir-function-seq-borrow (& functions) 0))]
+    [placed-only : ir.CompilerIrFunctionSeq
+      (ir.compiler-ir-function-seq1 placed-only-fn)]
     [placed-carried : i64
       (match (opt.opt-optimizer-input-carry
         (allocation_profile.compiler-allocation-profile-none)
         pools
-        (&mut input)
+        (&mut input-placed)
         placed-only
         true)
         [(Carried carried) carried.len]
         [(Unplaced _) -1])]
+    [input-live : opt.OptOptimizerInput
+      (opt.opt-optimizer-input-new (opt.opt-optimizer-input-carrier 2) 4)]
+    [placed-live : ir.CompilerIrFunction
+      (opt.opt-optimizer-input-place
+        pools
+        (&mut input-live)
+        0
+        (ir.compiler-ir-function-seq-borrow (& functions) 0))]
     [copied : ir.CompilerIrFunctionSeq
       (opt-input-carry-live
         pools
-        (&mut input)
-        (opt-input-arena-mixed-survivors (& candidates)))]
+        (&mut input-live)
+        (opt-input-arena-two-survivors
+          placed-live
+          (ir.clone-compiler-ir-function
+            (ir.compiler-ir-function-seq-borrow (& functions) 1))))]
     (test.assert-owned-string-eq
       refused
       "input_loop"
@@ -4885,17 +4884,23 @@
     (test.assert-i64-eq copied.len 2 "a live source carries both survivors")
     (test.assert-true
       (opt.opt-optimizer-input-placed?
-        (& input)
+        (& input-live)
         (ir.compiler-ir-function-seq-borrow (& copied) 0))
       "the placed survivor is used as is")
     (test.assert-false
       (opt.opt-optimizer-input-placed?
-        (& input)
+        (& input-live)
         (ir.compiler-ir-function-seq-borrow (& copied) 1))
       "the unplaced survivor is a copy")
     (opt.opt-optimizer-input-release-all!
       (allocation_profile.compiler-allocation-profile-none)
-      (&mut input))))
+      (&mut input-refused))
+    (opt.opt-optimizer-input-release-all!
+      (allocation_profile.compiler-allocation-profile-none)
+      (&mut input-placed))
+    (opt.opt-optimizer-input-release-all!
+      (allocation_profile.compiler-allocation-profile-none)
+      (&mut input-live))))
 
 ;; Level 1 has no input arena: the stage places nothing and the loop reads the
 ;; stage's own sequence in place.
@@ -4978,7 +4983,7 @@
         (ir.compiler-ir-function-builder-push! (&mut builder) placed-leaf)
         (ir.compiler-ir-function-builder-push!
           (&mut builder)
-          (ir.compiler-ir-function-seq-ref (& functions) 3))
+          (ir.compiler-ir-function-seq-take! (&mut functions) 3))
         (ir.compiler-ir-function-builder-to-seq builder))]
     [carried : ir.CompilerIrFunctionSeq
       (opt-input-carry-live pools (&mut input) survivors)]
@@ -5607,8 +5612,8 @@
         (opt-test-input-retirement
           job
           (ir.compiler-ir-function-seq-prepend
-            (& body)
-            (& (ir.compiler-ir-function-seq-empty)))
+            body
+            (ir.compiler-ir-function-seq-empty))
           2
           true)))
     (unsafe
@@ -5643,43 +5648,40 @@
         (set!
           functions
           (ir.compiler-ir-function-seq-prepend
-            (&
-              (Function
-                (opt-test-symbol (string.copy callee-name))
-                (irt.params "idx=%0:i64, len=%1:i64")
-                (I64)
-                3
-                (irt.blocks
-                  "entry:
+            (Function
+              (opt-test-symbol (string.copy callee-name))
+              (irt.params "idx=%0:i64, len=%1:i64")
+              (I64)
+              3
+              (irt.blocks
+                "entry:
                        bounds_check %0, %1 message \"lin_ok\"
                        branch true, then, else
                      then:
                        return %0
                      else:
                        return 0")
+              Ordinary
+              false)
+            (ir.compiler-ir-function-seq-prepend
+              (Function
+                (opt-test-symbol (str_cat.str-cat "lin_caller_" suffix))
+                (irt.params "a=%0:i64, b=%1:i64")
+                (I64)
+                3
+                (ir.compiler-ir-blocks
+                  (ir.CompilerIrBlock.Block
+                    (ir.compiler-ir-label "entry")
+                    (opt-test-instrs
+                      (ir.ir-call
+                        2
+                        (opt-test-symbol callee-name)
+                        (ir.compiler-ir-call-args-two (Var 0) (Var 1))
+                        (I64))
+                      (irt.instr "return %2"))))
                 Ordinary
-                false))
-            (&
-              (ir.compiler-ir-function-seq-prepend
-                (&
-                  (Function
-                    (opt-test-symbol (str_cat.str-cat "lin_caller_" suffix))
-                    (irt.params "a=%0:i64, b=%1:i64")
-                    (I64)
-                    3
-                    (ir.compiler-ir-blocks
-                      (ir.CompilerIrBlock.Block
-                        (ir.compiler-ir-label "entry")
-                        (opt-test-instrs
-                          (ir.ir-call
-                            2
-                            (opt-test-symbol callee-name)
-                            (ir.compiler-ir-call-args-two (Var 0) (Var 1))
-                            (I64))
-                          (irt.instr "return %2"))))
-                    Ordinary
-                    false))
-                (& functions)))))))
+                false)
+              functions)))))
     (let
       [input-rows : i64 (ir.compiler-source-spans-instr-count (& spans))]
       (match (opt-test-inline-program-with-spans
@@ -6162,12 +6164,13 @@
     (Program
       (ir.compiler-ir-global-seq-empty)
       (ir.compiler-ir-function-seq-prepend
-        (& (opt-agsplit-function blocks frame))
-        (& (ir.compiler-ir-function-seq-empty)))
+        (opt-agsplit-function blocks frame)
+        (ir.compiler-ir-function-seq-empty))
       (ir.compiler-ir-extern-seq-empty)
       (ir.CompilerIrReturnStorageAuthority.None))
     2)
-    [(Program _ funcs _ _authority) (ir.compiler-ir-function-seq-ref funcs 0)]))
+    [(Program _ funcs _ _authority)
+      (ir.compiler-ir-function-seq-take! (&mut funcs) 0)]))
 
 (define (opt-agsplit-alloc [dst : i64] [size : i64]) : ir.CompilerIrInstr
   (ir.ir-call
@@ -8999,16 +9002,15 @@
     [blocks : ir.CompilerIrBlockList (opt-const-divisor-test-blocks symbols)]
     [functions : ir.CompilerIrFunctionSeq
       (ir.compiler-ir-function-seq-prepend
-        (&
-          (Function
-            (opt-test-symbol "f")
-            (ir.compiler-ir-param-seq-empty)
-            (I64)
-            16
-            (ir.clone-compiler-ir-block-list (& blocks))
-            Ordinary
-            false))
-        (& (ir.compiler-ir-function-seq-empty)))]
+        (Function
+          (opt-test-symbol "f")
+          (ir.compiler-ir-param-seq-empty)
+          (I64)
+          16
+          (ir.clone-compiler-ir-block-list (& blocks))
+          Ordinary
+          false)
+        (ir.compiler-ir-function-seq-empty))]
     [table : opt_i64_i64_map.Map (opt-test-const-divisors globals functions)]
     [rewritten : ir.CompilerIrBlockList
       (opt-const-divisor-rewrite-blocks table (& blocks))]
@@ -14757,19 +14759,18 @@
 
 (define (opt-nonneg-test-functions [symbols : OptNonnegTestSymbols]) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (&
-      (Function
-        (opt-test-symbol "nn_f")
-        (irt.params "p=%0:(__tl_dyn-array i64)")
-        (I64)
-        16
-        (ir.compiler-ir-blocks
-          (ir.CompilerIrBlock.Block
-            (ir.compiler-ir-label "entry")
-            (opt-nonneg-test-instrs symbols)))
-        Ordinary
-        false))
-    (& (ir.compiler-ir-function-seq-empty))))
+    (Function
+      (opt-test-symbol "nn_f")
+      (irt.params "p=%0:(__tl_dyn-array i64)")
+      (I64)
+      16
+      (ir.compiler-ir-blocks
+        (ir.CompilerIrBlock.Block
+          (ir.compiler-ir-label "entry")
+          (opt-nonneg-test-instrs symbols)))
+      Ordinary
+      false)
+    (ir.compiler-ir-function-seq-empty)))
 
 (define (compiler-optimize-nonneg-globals-self-test) : i64
   (let
@@ -16234,8 +16235,8 @@
   (Program
     (ir.compiler-ir-global-seq-empty)
     (ir.compiler-ir-function-seq-prepend
-      (& (opt-test-function instrs))
-      (& (ir.compiler-ir-function-seq-empty)))
+      (opt-test-function instrs)
+      (ir.compiler-ir-function-seq-empty))
     (ir.compiler-ir-extern-seq-empty)
     (ir.CompilerIrReturnStorageAuthority.None)))
 
@@ -16582,38 +16583,28 @@
   (Program
     (opt-global-dce-globals symbols)
     (ir.compiler-ir-function-seq-prepend
-      (&
-        (opt-test-function-symbol
-          symbols.main
-          (opt-global-dce-main-instrs symbols)))
-      (&
+      (opt-test-function-symbol
+        symbols.main
+        (opt-global-dce-main-instrs symbols))
+      (ir.compiler-ir-function-seq-prepend
+        (opt-global-dce-large-callee symbols.helper 7)
         (ir.compiler-ir-function-seq-prepend
-          (& (opt-global-dce-large-callee symbols.helper 7))
-          (&
+          (opt-test-function-symbol
+            symbols.dead
+            (opt-global-dce-return-instrs 9))
+          (ir.compiler-ir-function-seq-prepend
+            (opt-test-function-symbol
+              symbols.callback-target
+              (opt-global-dce-return-instrs 11))
             (ir.compiler-ir-function-seq-prepend
-              (&
-                (opt-test-function-symbol
-                  symbols.dead
-                  (opt-global-dce-return-instrs 9)))
-              (&
-                (ir.compiler-ir-function-seq-prepend
-                  (&
-                    (opt-test-function-symbol
-                      symbols.callback-target
-                      (opt-global-dce-return-instrs 11)))
-                  (&
-                    (ir.compiler-ir-function-seq-prepend
-                      (&
-                        (opt-test-function-named
-                          "C:/repo/stdlib/runtime.tl::substring"
-                          (opt-global-dce-return-instrs 13)))
-                      (&
-                        (ir.compiler-ir-function-seq-prepend
-                          (&
-                            (opt-test-function-named
-                              "C:/repo/stdlib/runtime.tl::int-to-string"
-                              (opt-global-dce-return-instrs 17)))
-                          (& (ir.compiler-ir-function-seq-empty)))))))))))))
+              (opt-test-function-named
+                "C:/repo/stdlib/runtime.tl::substring"
+                (opt-global-dce-return-instrs 13))
+              (ir.compiler-ir-function-seq-prepend
+                (opt-test-function-named
+                  "C:/repo/stdlib/runtime.tl::int-to-string"
+                  (opt-global-dce-return-instrs 17))
+                (ir.compiler-ir-function-seq-empty)))))))
     (ir.compiler-ir-extern-seq-empty)
     (ir.CompilerIrReturnStorageAuthority.None)))
 
@@ -16621,11 +16612,10 @@
   (Program
     (ir.compiler-ir-global-seq-empty)
     (ir.compiler-ir-function-seq-prepend
-      (& (opt-test-function-named "helper" (opt-global-dce-return-instrs 7)))
-      (&
-        (ir.compiler-ir-function-seq-prepend
-          (& (opt-test-function-named "dead" (opt-global-dce-return-instrs 9)))
-          (& (ir.compiler-ir-function-seq-empty)))))
+      (opt-test-function-named "helper" (opt-global-dce-return-instrs 7))
+      (ir.compiler-ir-function-seq-prepend
+        (opt-test-function-named "dead" (opt-global-dce-return-instrs 9))
+        (ir.compiler-ir-function-seq-empty)))
     (ir.compiler-ir-extern-seq-empty)
     (ir.CompilerIrReturnStorageAuthority.None)))
 
@@ -16715,7 +16705,7 @@
       (let
         [builder (ir.compiler-ir-global-builder-with-capacity globals.len)]
         (for [index (iterator.range 0 globals.len)]
-          (match (ir.compiler-ir-global-seq-ref (& globals) index)
+          (match (ir.compiler-ir-global-seq-take! (&mut globals) index)
             [(Global name ty value _)
               (let
                 [static?
@@ -16856,33 +16846,20 @@
 
 (define (opt-callgraph-acyclic-functions [symbols : OptCallgraphTestSymbols]) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (&
-      (opt-test-function-symbol
-        symbols.main
-        (opt-callgraph-main-instrs symbols)))
-    (&
+    (opt-test-function-symbol symbols.main (opt-callgraph-main-instrs symbols))
+    (ir.compiler-ir-function-seq-prepend
+      (opt-test-function-symbol symbols.a (opt-callgraph-call-instrs symbols.c))
       (ir.compiler-ir-function-seq-prepend
-        (&
+        (opt-test-function-symbol symbols.b (opt-callgraph-return-instrs))
+        (ir.compiler-ir-function-seq-prepend
           (opt-test-function-symbol
-            symbols.a
-            (opt-callgraph-call-instrs symbols.c)))
-        (&
+            symbols.c
+            (opt-callgraph-tail-instrs symbols.b))
           (ir.compiler-ir-function-seq-prepend
-            (&
-              (opt-test-function-symbol symbols.b (opt-callgraph-return-instrs)))
-            (&
-              (ir.compiler-ir-function-seq-prepend
-                (&
-                  (opt-test-function-symbol
-                    symbols.c
-                    (opt-callgraph-tail-instrs symbols.b)))
-                (&
-                  (ir.compiler-ir-function-seq-prepend
-                    (&
-                      (opt-test-function-symbol
-                        symbols.address-taken
-                        (opt-callgraph-return-instrs)))
-                    (& (ir.compiler-ir-function-seq-empty))))))))))))
+            (opt-test-function-symbol
+              symbols.address-taken
+              (opt-callgraph-return-instrs))
+            (ir.compiler-ir-function-seq-empty)))))))
 
 (define (opt-callgraph-rec-even-instrs [symbols : OptCallgraphTestSymbols]) : ir.CompilerIrInstrSeq
   (opt-test-instrs
@@ -16892,23 +16869,16 @@
 
 (define (opt-callgraph-recursive-functions [symbols : OptCallgraphTestSymbols]) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (&
+    (opt-test-function-symbol
+      symbols.rec-even
+      (opt-callgraph-rec-even-instrs symbols))
+    (ir.compiler-ir-function-seq-prepend
       (opt-test-function-symbol
-        symbols.rec-even
-        (opt-callgraph-rec-even-instrs symbols)))
-    (&
+        symbols.rec-odd
+        (opt-callgraph-tail-instrs symbols.rec-even))
       (ir.compiler-ir-function-seq-prepend
-        (&
-          (opt-test-function-symbol
-            symbols.rec-odd
-            (opt-callgraph-tail-instrs symbols.rec-even)))
-        (&
-          (ir.compiler-ir-function-seq-prepend
-            (&
-              (opt-test-function-symbol
-                symbols.lonely
-                (opt-callgraph-return-instrs)))
-            (& (ir.compiler-ir-function-seq-empty))))))))
+        (opt-test-function-symbol symbols.lonely (opt-callgraph-return-instrs))
+        (ir.compiler-ir-function-seq-empty)))))
 
 (define (compiler-optimize-callgraph-acyclic-ok?) : bool
   (let
@@ -17017,15 +16987,12 @@
 
 (define (opt-scc-self-recursive-functions [symbols : OptCallgraphTestSymbols]) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (&
-      (opt-test-function-symbol
-        symbols.self
-        (opt-callgraph-tail-instrs symbols.self)))
-    (&
-      (ir.compiler-ir-function-seq-prepend
-        (&
-          (opt-test-function-symbol symbols.leaf (opt-callgraph-return-instrs)))
-        (& (ir.compiler-ir-function-seq-empty))))))
+    (opt-test-function-symbol
+      symbols.self
+      (opt-callgraph-tail-instrs symbols.self))
+    (ir.compiler-ir-function-seq-prepend
+      (opt-test-function-symbol symbols.leaf (opt-callgraph-return-instrs))
+      (ir.compiler-ir-function-seq-empty))))
 
 (define (compiler-optimize-scc-self-recursive-ok?) : bool
   (let
@@ -17124,29 +17091,21 @@
 ;; ascending, and next-child must step through it one callee at a time.
 (define (opt-callgraph-unsorted-functions [symbols : OptCallgraphTestSymbols]) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (&
-      (opt-test-function-symbol
-        symbols.main
-        (opt-test-instrs
-          (ir.ir-call 0 symbols.c Nil (I64))
-          (ir.ir-call 1 symbols.a Nil (I64))
-          (ir.ir-call 2 symbols.c Nil (I64))
-          (ir.ir-call 3 symbols.b Nil (I64))
-          (irt.instr "return 0"))))
-    (&
+    (opt-test-function-symbol
+      symbols.main
+      (opt-test-instrs
+        (ir.ir-call 0 symbols.c Nil (I64))
+        (ir.ir-call 1 symbols.a Nil (I64))
+        (ir.ir-call 2 symbols.c Nil (I64))
+        (ir.ir-call 3 symbols.b Nil (I64))
+        (irt.instr "return 0")))
+    (ir.compiler-ir-function-seq-prepend
+      (opt-test-function-symbol symbols.a (opt-callgraph-return-instrs))
       (ir.compiler-ir-function-seq-prepend
-        (& (opt-test-function-symbol symbols.a (opt-callgraph-return-instrs)))
-        (&
-          (ir.compiler-ir-function-seq-prepend
-            (&
-              (opt-test-function-symbol symbols.b (opt-callgraph-return-instrs)))
-            (&
-              (ir.compiler-ir-function-seq-prepend
-                (&
-                  (opt-test-function-symbol
-                    symbols.c
-                    (opt-callgraph-return-instrs)))
-                (& (ir.compiler-ir-function-seq-empty))))))))))
+        (opt-test-function-symbol symbols.b (opt-callgraph-return-instrs))
+        (ir.compiler-ir-function-seq-prepend
+          (opt-test-function-symbol symbols.c (opt-callgraph-return-instrs))
+          (ir.compiler-ir-function-seq-empty))))))
 
 (define (compiler-optimize-callgraph-sorted-rows-ok?) : bool
   (let
@@ -17372,29 +17331,27 @@
     (set!
       functions
       (ir.compiler-ir-function-seq-prepend
-        (& (opt-test-function-named "kernel" (opt-callgraph-return-instrs)))
-        (& functions)))
+        (opt-test-function-named "kernel" (opt-callgraph-return-instrs))
+        functions))
     (set!
       functions
       (ir.compiler-ir-function-seq-prepend
-        (& (opt-test-function-named "plain" (opt-callgraph-return-instrs)))
-        (& functions)))
+        (opt-test-function-named "plain" (opt-callgraph-return-instrs))
+        functions))
     (set!
       functions
       (ir.compiler-ir-function-seq-prepend
-        (&
-          (match (opt-test-function-named "c" c-body)
-            [(Function name params ret frame blocks abi _)
-              (Function name params ret frame blocks abi true)]))
-        (& functions)))
+        (match (opt-test-function-named "c" c-body)
+          [(Function name params ret frame blocks abi _)
+            (Function name params ret frame blocks abi true)])
+        functions))
     (set!
       functions
       (ir.compiler-ir-function-seq-prepend
-        (&
-          (opt-test-function-named
-            "main"
-            (opt-callgraph-call-instrs (opt-test-symbol "c"))))
-        (& functions)))
+        (opt-test-function-named
+          "main"
+          (opt-callgraph-call-instrs (opt-test-symbol "c")))
+        functions))
     (let
       [out : ir.CompilerIrFunctionSeq
         (opt.opt-infer-cold-functions
@@ -17592,11 +17549,10 @@
 
 (define (opt-inline-frame-functions [symbols : OptInlineFrameTestSymbols]) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (& (opt-inline-frame-caller symbols))
-    (&
-      (ir.compiler-ir-function-seq-prepend
-        (& (opt-inline-frame-callee symbols))
-        (& (ir.compiler-ir-function-seq-empty))))))
+    (opt-inline-frame-caller symbols)
+    (ir.compiler-ir-function-seq-prepend
+      (opt-inline-frame-callee symbols)
+      (ir.compiler-ir-function-seq-empty))))
 
 (define (opt-inline-known-indirect-caller [symbols : OptInlineFrameTestSymbols]) : ir.CompilerIrFunction
   (Function
@@ -17623,11 +17579,10 @@
 (define (opt-inline-known-indirect-functions
   [symbols : OptInlineFrameTestSymbols]) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (& (opt-inline-known-indirect-caller symbols))
-    (&
-      (ir.compiler-ir-function-seq-prepend
-        (& (opt-inline-frame-callee symbols))
-        (& (ir.compiler-ir-function-seq-empty))))))
+    (opt-inline-known-indirect-caller symbols)
+    (ir.compiler-ir-function-seq-prepend
+      (opt-inline-frame-callee symbols)
+      (ir.compiler-ir-function-seq-empty))))
 
 (define (opt-inline-pack-word-callee [symbols : OptInlineFrameTestSymbols]) : ir.CompilerIrFunction
   (Function
@@ -17672,11 +17627,10 @@
 
 (define (opt-inline-pack-word-functions [symbols : OptInlineFrameTestSymbols]) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (& (opt-inline-pack-word-caller symbols))
-    (&
-      (ir.compiler-ir-function-seq-prepend
-        (& (opt-inline-pack-word-callee symbols))
-        (& (ir.compiler-ir-function-seq-empty))))))
+    (opt-inline-pack-word-caller symbols)
+    (ir.compiler-ir-function-seq-prepend
+      (opt-inline-pack-word-callee symbols)
+      (ir.compiler-ir-function-seq-empty))))
 
 (define (opt-inline-level-functions [level : i64]) : ir.CompilerIrFunctionSeq
   (let
@@ -17825,28 +17779,25 @@
 
 (define (opt-inline-large-functions [symbols : OptInlineBoundsTestSymbols]) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (& (opt-inline-call-large symbols))
-    (&
-      (ir.compiler-ir-function-seq-prepend
-        (& (opt-inline-large-callee symbols))
-        (& (ir.compiler-ir-function-seq-empty))))))
+    (opt-inline-call-large symbols)
+    (ir.compiler-ir-function-seq-prepend
+      (opt-inline-large-callee symbols)
+      (ir.compiler-ir-function-seq-empty))))
 
 (define (opt-inline-bounds-functions [symbols : OptInlineBoundsTestSymbols]) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (& (opt-inline-call-bounds symbols))
-    (&
-      (ir.compiler-ir-function-seq-prepend
-        (& (opt-inline-bounds-callee symbols))
-        (& (ir.compiler-ir-function-seq-empty))))))
+    (opt-inline-call-bounds symbols)
+    (ir.compiler-ir-function-seq-prepend
+      (opt-inline-bounds-callee symbols)
+      (ir.compiler-ir-function-seq-empty))))
 
 (define (opt-inline-bounds-twice-functions
   [symbols : OptInlineBoundsTestSymbols]) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (& (opt-inline-call-bounds-twice symbols))
-    (&
-      (ir.compiler-ir-function-seq-prepend
-        (& (opt-inline-bounds-callee symbols))
-        (& (ir.compiler-ir-function-seq-empty))))))
+    (opt-inline-call-bounds-twice symbols)
+    (ir.compiler-ir-function-seq-prepend
+      (opt-inline-bounds-callee symbols)
+      (ir.compiler-ir-function-seq-empty))))
 
 (define (opt-inline-bounds-leaf-instrs [index : i64] [limit : i64]) : ir.CompilerIrInstrSeq
   (if (>= index limit)
@@ -17897,11 +17848,10 @@
   [symbols : OptInlineBoundsTestSymbols]
   [body : i64]) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (& (opt-inline-call-bounds-leaf symbols))
-    (&
-      (ir.compiler-ir-function-seq-prepend
-        (& (opt-inline-bounds-leaf-callee symbols body))
-        (& (ir.compiler-ir-function-seq-empty))))))
+    (opt-inline-call-bounds-leaf symbols)
+    (ir.compiler-ir-function-seq-prepend
+      (opt-inline-bounds-leaf-callee symbols body)
+      (ir.compiler-ir-function-seq-empty))))
 
 ;; Two ordinary call sites with variable arguments: the callee is neither
 ;; absorbable (refcount 2) nor all-const-args, so opt-inline-bounds-inline-ok?
@@ -17937,11 +17887,10 @@
   [symbols : OptInlineBoundsTestSymbols]
   [body : i64]) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (& (opt-inline-call-bounds-leaf-twice symbols))
-    (&
-      (ir.compiler-ir-function-seq-prepend
-        (& (opt-inline-bounds-leaf-callee symbols body))
-        (& (ir.compiler-ir-function-seq-empty))))))
+    (opt-inline-call-bounds-leaf-twice symbols)
+    (ir.compiler-ir-function-seq-prepend
+      (opt-inline-bounds-leaf-callee symbols body)
+      (ir.compiler-ir-function-seq-empty))))
 
 ;; Small has-bounds callee whose body carries a Call. The bounds-leaf
 ;; whitelist refuses calls, so this shape must keep its call boundary even
@@ -17975,11 +17924,10 @@
 (define (opt-inline-bounds-leaf-call-functions
   [symbols : OptInlineBoundsTestSymbols]) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (& (opt-inline-call-bounds-leaf-call-twice symbols))
-    (&
-      (ir.compiler-ir-function-seq-prepend
-        (& (opt-inline-bounds-leaf-call-callee))
-        (& (ir.compiler-ir-function-seq-empty))))))
+    (opt-inline-call-bounds-leaf-call-twice symbols)
+    (ir.compiler-ir-function-seq-prepend
+      (opt-inline-bounds-leaf-call-callee)
+      (ir.compiler-ir-function-seq-empty))))
 
 (define (opt-inline-bounds-leaf-char-symbol) : i64
   (opt-test-symbol "bounds_leaf_char_inline"))
@@ -18045,63 +17993,54 @@
 (define (opt-inline-bounds-leaf-char-functions
   [symbols : OptInlineBoundsTestSymbols]) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (&
-      (opt-inline-call-bounds-leaf-typed-twice
-        symbols
+    (opt-inline-call-bounds-leaf-typed-twice
+      symbols
+      (opt-inline-bounds-leaf-char-symbol)
+      (Char))
+    (ir.compiler-ir-function-seq-prepend
+      (opt-inline-bounds-leaf-typed-callee
         (opt-inline-bounds-leaf-char-symbol)
-        (Char)))
-    (&
-      (ir.compiler-ir-function-seq-prepend
-        (&
-          (opt-inline-bounds-leaf-typed-callee
-            (opt-inline-bounds-leaf-char-symbol)
-            (Char)
-            (Char 'A')))
-        (& (ir.compiler-ir-function-seq-empty))))))
+        (Char)
+        (Char 'A'))
+      (ir.compiler-ir-function-seq-empty))))
 
 (define (opt-inline-bounds-leaf-owned-functions
   [symbols : OptInlineBoundsTestSymbols]) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (&
-      (opt-inline-call-bounds-leaf-typed-twice
-        symbols
+    (opt-inline-call-bounds-leaf-typed-twice
+      symbols
+      (opt-inline-bounds-leaf-owned-symbol)
+      (String))
+    (ir.compiler-ir-function-seq-prepend
+      (opt-inline-bounds-leaf-typed-callee
         (opt-inline-bounds-leaf-owned-symbol)
-        (String)))
-    (&
-      (ir.compiler-ir-function-seq-prepend
-        (&
-          (opt-inline-bounds-leaf-typed-callee
-            (opt-inline-bounds-leaf-owned-symbol)
-            (String)
-            (String (ir.compiler-ir-payload "leaf"))))
-        (& (ir.compiler-ir-function-seq-empty))))))
+        (String)
+        (String (ir.compiler-ir-payload "leaf")))
+      (ir.compiler-ir-function-seq-empty))))
 
 ;; The sequence element accessor's shape: check the index, then return the
 ;; element's address. Called twice with variable arguments, so the generic
 ;; has-bounds policy refuses it and only the bounds-leaf path can admit it.
 (define (opt-inline-bounds-leaf-ref-functions) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (&
-      (irt.func
-        "function @main(base=%0:(& r i64), len=%1:i64) -> i64 vars 6 {
+    (irt.func
+      "function @main(base=%0:(& r i64), len=%1:i64) -> i64 vars 6 {
            entry:
              %2 = mov 1 : i64
              %3 = call bounds_leaf_ref_inline(%0, %2, %1) : (& r i64)
              %4 = call bounds_leaf_ref_inline(%0, %1, %2) : (& r i64)
              %5 = load %3 : i64
              return %5
-           }"))
-    (&
-      (ir.compiler-ir-function-seq-prepend
-        (&
-          (irt.func
-            "function @bounds_leaf_ref_inline(base=%0:(& r i64), idx=%1:i64, len=%2:i64) -> (& r i64) vars 4 {
+           }")
+    (ir.compiler-ir-function-seq-prepend
+      (irt.func
+        "function @bounds_leaf_ref_inline(base=%0:(& r i64), idx=%1:i64, len=%2:i64) -> (& r i64) vars 4 {
                entry:
                  bounds_check %1, %2 message \"bounds_leaf_ref.ok\"
                  %3 = gep %0, %1 : i64
                  return %3
-               }"))
-        (& (ir.compiler-ir-function-seq-empty))))))
+               }")
+      (ir.compiler-ir-function-seq-empty))))
 
 (define (opt-inline-band-symbol) : i64
   (opt-test-symbol "band_inline"))
@@ -18179,11 +18118,10 @@
 
 (define (opt-inline-band-functions [body : i64] [const-args? : bool]) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (& (opt-inline-band-caller const-args?))
-    (&
-      (ir.compiler-ir-function-seq-prepend
-        (& (opt-inline-band-callee body))
-        (& (ir.compiler-ir-function-seq-empty))))))
+    (opt-inline-band-caller const-args?)
+    (ir.compiler-ir-function-seq-prepend
+      (opt-inline-band-callee body)
+      (ir.compiler-ir-function-seq-empty))))
 
 (define (opt-inline-multi-call-caller [symbols : OptInlineFrameTestSymbols]) : ir.CompilerIrFunction
   (Function
@@ -18213,11 +18151,10 @@
 
 (define (opt-inline-multi-call-functions [symbols : OptInlineFrameTestSymbols]) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (& (opt-inline-multi-call-caller symbols))
-    (&
-      (ir.compiler-ir-function-seq-prepend
-        (& (opt-inline-frame-callee symbols))
-        (& (ir.compiler-ir-function-seq-empty))))))
+    (opt-inline-multi-call-caller symbols)
+    (ir.compiler-ir-function-seq-prepend
+      (opt-inline-frame-callee symbols)
+      (ir.compiler-ir-function-seq-empty))))
 
 (define (opt-inline-cascade-mid [symbols : OptInlineFrameTestSymbols]) : ir.CompilerIrFunction
   (Function
@@ -18261,14 +18198,12 @@
 
 (define (opt-inline-cascade-functions [symbols : OptInlineFrameTestSymbols]) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (& (opt-inline-cascade-main symbols))
-    (&
+    (opt-inline-cascade-main symbols)
+    (ir.compiler-ir-function-seq-prepend
+      (opt-inline-cascade-mid symbols)
       (ir.compiler-ir-function-seq-prepend
-        (& (opt-inline-cascade-mid symbols))
-        (&
-          (ir.compiler-ir-function-seq-prepend
-            (& (opt-inline-frame-callee symbols))
-            (& (ir.compiler-ir-function-seq-empty))))))))
+        (opt-inline-frame-callee symbols)
+        (ir.compiler-ir-function-seq-empty)))))
 
 (define (opt-inline-mutual-a) : ir.CompilerIrFunction
   (irt.func
@@ -18288,11 +18223,10 @@
 
 (define (opt-inline-mutual-functions) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (& (opt-inline-mutual-a))
-    (&
-      (ir.compiler-ir-function-seq-prepend
-        (& (opt-inline-mutual-b))
-        (& (ir.compiler-ir-function-seq-empty))))))
+    (opt-inline-mutual-a)
+    (ir.compiler-ir-function-seq-prepend
+      (opt-inline-mutual-b)
+      (ir.compiler-ir-function-seq-empty))))
 
 (define (opt-devirt-dynamic-caller) : ir.CompilerIrFunction
   (irt.func
@@ -18349,17 +18283,12 @@
   (Program
     (ir.compiler-ir-global-seq-empty)
     (ir.compiler-ir-function-seq-prepend
-      (& (opt-devirt-reach-main))
-      (&
+      (opt-devirt-reach-main)
+      (ir.compiler-ir-function-seq-prepend
+        (opt-devirt-reach-target)
         (ir.compiler-ir-function-seq-prepend
-          (& (opt-devirt-reach-target))
-          (&
-            (ir.compiler-ir-function-seq-prepend
-              (&
-                (opt-test-function-named
-                  "dead"
-                  (opt-global-dce-return-instrs 9)))
-              (& (ir.compiler-ir-function-seq-empty)))))))
+          (opt-test-function-named "dead" (opt-global-dce-return-instrs 9))
+          (ir.compiler-ir-function-seq-empty))))
     (ir.compiler-ir-extern-seq-empty)
     (ir.CompilerIrReturnStorageAuthority.None)))
 
@@ -18506,8 +18435,8 @@
   (let
     [functions : ir.CompilerIrFunctionSeq
       (ir.compiler-ir-function-seq-prepend
-        (& (opt-inline-self-recursive))
-        (& (ir.compiler-ir-function-seq-empty)))]
+        (opt-inline-self-recursive)
+        (ir.compiler-ir-function-seq-empty))]
     [optimized : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
         (ast.ast-node-pool-reader-type-segment-bases)
@@ -18615,24 +18544,21 @@
 
 (define (opt-inline-convwalk-functions) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (& (opt-inline-conv-leaf))
-    (&
-      (ir.compiler-ir-function-seq-prepend
-        (& (opt-inline-loop-walk))
-        (& (ir.compiler-ir-function-seq-empty))))))
+    (opt-inline-conv-leaf)
+    (ir.compiler-ir-function-seq-prepend
+      (opt-inline-loop-walk)
+      (ir.compiler-ir-function-seq-empty))))
 
 (define (opt-inline-conv-functions [other? : bool]) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (& (opt-inline-conv-leaf))
-    (&
-      (ir.compiler-ir-function-seq-prepend
-        (& (opt-inline-conv-walk))
-        (&
-          (if other?
-            (ir.compiler-ir-function-seq-prepend
-              (& (opt-inline-conv-other))
-              (& (ir.compiler-ir-function-seq-empty)))
-            (ir.compiler-ir-function-seq-empty)))))))
+    (opt-inline-conv-leaf)
+    (ir.compiler-ir-function-seq-prepend
+      (opt-inline-conv-walk)
+      (if other?
+        (ir.compiler-ir-function-seq-prepend
+          (opt-inline-conv-other)
+          (ir.compiler-ir-function-seq-empty))
+        (ir.compiler-ir-function-seq-empty)))))
 
 (define (compiler-optimize-inline-converted-leaf-self-test) : i64
   (let
@@ -18788,14 +18714,12 @@
   (opt-test-inline-program-functions
     (ast.ast-node-pool-reader-type-segment-bases)
     (ir.compiler-ir-function-seq-prepend
-      (& caller)
-      (&
+      caller
+      (ir.compiler-ir-function-seq-prepend
+        first
         (ir.compiler-ir-function-seq-prepend
-          (& first)
-          (&
-            (ir.compiler-ir-function-seq-prepend
-              (& second)
-              (& (ir.compiler-ir-function-seq-empty)))))))
+          second
+          (ir.compiler-ir-function-seq-empty))))
     2))
 
 (define (opt-inline-mb2-extra-caller [name : i64] [callee : i64]) : ir.CompilerIrFunction
@@ -18822,20 +18746,16 @@
   (opt-test-inline-program-functions
     (ast.ast-node-pool-reader-type-segment-bases)
     (ir.compiler-ir-function-seq-prepend
-      (& caller)
-      (&
+      caller
+      (ir.compiler-ir-function-seq-prepend
+        first
         (ir.compiler-ir-function-seq-prepend
-          (& first)
-          (&
+          second
+          (ir.compiler-ir-function-seq-prepend
+            extra1
             (ir.compiler-ir-function-seq-prepend
-              (& second)
-              (&
-                (ir.compiler-ir-function-seq-prepend
-                  (& extra1)
-                  (&
-                    (ir.compiler-ir-function-seq-prepend
-                      (& extra2)
-                      (& (ir.compiler-ir-function-seq-empty)))))))))))
+              extra2
+              (ir.compiler-ir-function-seq-empty))))))
     2))
 
 (define (opt-inline-mb2-main-blocks
@@ -19374,11 +19294,10 @@
 
 (define (opt-inline-branch-functions [symbols : OptInlineMultiTestSymbols]) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (& (opt-inline-branch-caller symbols))
-    (&
-      (ir.compiler-ir-function-seq-prepend
-        (& (opt-inline-branch-callee symbols))
-        (& (ir.compiler-ir-function-seq-empty))))))
+    (opt-inline-branch-caller symbols)
+    (ir.compiler-ir-function-seq-prepend
+      (opt-inline-branch-callee symbols)
+      (ir.compiler-ir-function-seq-empty))))
 
 (define (opt-inline-repeated-predicate-callee
   [symbols : OptInlineMultiTestSymbols]) : ir.CompilerIrFunction
@@ -19424,11 +19343,10 @@
 (define (opt-inline-repeated-predicate-functions
   [symbols : OptInlineMultiTestSymbols]) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (& (opt-inline-repeated-predicate-caller symbols))
-    (&
-      (ir.compiler-ir-function-seq-prepend
-        (& (opt-inline-repeated-predicate-callee symbols))
-        (& (ir.compiler-ir-function-seq-empty))))))
+    (opt-inline-repeated-predicate-caller symbols)
+    (ir.compiler-ir-function-seq-prepend
+      (opt-inline-repeated-predicate-callee symbols)
+      (ir.compiler-ir-function-seq-empty))))
 
 (define (compiler-optimize-inline-repeated-tiny-predicate-ok?) : bool
   (let
@@ -19532,11 +19450,10 @@
 
 (define (opt-inline-loop-functions [symbols : OptInlineMultiTestSymbols]) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (& (opt-inline-loop-caller symbols))
-    (&
-      (ir.compiler-ir-function-seq-prepend
-        (& (opt-inline-loop-callee symbols))
-        (& (ir.compiler-ir-function-seq-empty))))))
+    (opt-inline-loop-caller symbols)
+    (ir.compiler-ir-function-seq-prepend
+      (opt-inline-loop-callee symbols)
+      (ir.compiler-ir-function-seq-empty))))
 
 (define (compiler-optimize-inline-multiblock-acyclic-ok?) : bool
   (let
@@ -19608,11 +19525,10 @@
       (opt-test-inline-program-functions
         (ast.ast-node-pool-reader-type-segment-bases)
         (ir.compiler-ir-function-seq-prepend
-          (& (opt-inline-mb-bounds-caller symbols))
-          (&
-            (ir.compiler-ir-function-seq-prepend
-              (& (opt-inline-mb-bounds-callee symbols))
-              (& (ir.compiler-ir-function-seq-empty)))))
+          (opt-inline-mb-bounds-caller symbols)
+          (ir.compiler-ir-function-seq-prepend
+            (opt-inline-mb-bounds-callee symbols)
+            (ir.compiler-ir-function-seq-empty)))
         2)]
     (match (opt-function-seq-find optimized "main")
       [(Some main)
@@ -19788,11 +19704,10 @@
       (opt-test-inline-program-functions
         (ast.ast-node-pool-reader-type-segment-bases)
         (ir.compiler-ir-function-seq-prepend
-          (& (opt-inline-switch-caller symbols))
-          (&
-            (ir.compiler-ir-function-seq-prepend
-              (& (opt-inline-acyclic-switch-callee symbols))
-              (& (ir.compiler-ir-function-seq-empty)))))
+          (opt-inline-switch-caller symbols)
+          (ir.compiler-ir-function-seq-prepend
+            (opt-inline-acyclic-switch-callee symbols)
+            (ir.compiler-ir-function-seq-empty)))
         2)]
     (match (opt-function-seq-find optimized "main")
       [(Some main)
@@ -19828,11 +19743,10 @@
       (opt-test-inline-program-functions
         (ast.ast-node-pool-reader-type-segment-bases)
         (ir.compiler-ir-function-seq-prepend
-          (& (opt-inline-switch-caller symbols))
-          (&
-            (ir.compiler-ir-function-seq-prepend
-              (& (opt-inline-switch-callee symbols))
-              (& (ir.compiler-ir-function-seq-empty)))))
+          (opt-inline-switch-caller symbols)
+          (ir.compiler-ir-function-seq-prepend
+            (opt-inline-switch-callee symbols)
+            (ir.compiler-ir-function-seq-empty)))
         2)]
     (match (opt-function-seq-find optimized "main")
       [(Some main)
@@ -19855,11 +19769,10 @@
   [symbols : OptInlineMultiTestSymbols]
   [callee-name : i64]) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (& (opt-inline-switch-caller-named symbols callee-name))
-    (&
-      (ir.compiler-ir-function-seq-prepend
-        (& (opt-inline-switch-callee-named callee-name))
-        (& (ir.compiler-ir-function-seq-empty))))))
+    (opt-inline-switch-caller-named symbols callee-name)
+    (ir.compiler-ir-function-seq-prepend
+      (opt-inline-switch-callee-named callee-name)
+      (ir.compiler-ir-function-seq-empty))))
 
 (define (opt-inline-switch-case-result-ok?
   [functions : ir.CompilerIrFunctionSeq]
@@ -20006,15 +19919,13 @@
       (opt-test-inline-program-functions
         (ast.ast-node-pool-reader-type-segment-bases)
         (ir.compiler-ir-function-seq-prepend
-          (&
-            (opt-inline-loop-site-function
-              symbols.main
-              callee-name
-              (opt-inline-loop-site-entry-instrs)))
-          (&
-            (ir.compiler-ir-function-seq-prepend
-              (& (opt-inline-switch-callee-named callee-name))
-              (& (ir.compiler-ir-function-seq-empty)))))
+          (opt-inline-loop-site-function
+            symbols.main
+            callee-name
+            (opt-inline-loop-site-entry-instrs))
+          (ir.compiler-ir-function-seq-prepend
+            (opt-inline-switch-callee-named callee-name)
+            (ir.compiler-ir-function-seq-empty)))
         2)]
     (match (opt-function-seq-find optimized "main")
       [(Some main)
@@ -20047,11 +19958,10 @@
       (opt-test-inline-program-functions
         (ast.ast-node-pool-reader-type-segment-bases)
         (ir.compiler-ir-function-seq-prepend
-          (& (opt-inline-switch-caller-named symbols callee-name))
-          (&
-            (ir.compiler-ir-function-seq-prepend
-              (& (opt-inline-switch-callee-named callee-name))
-              (& (ir.compiler-ir-function-seq-empty)))))
+          (opt-inline-switch-caller-named symbols callee-name)
+          (ir.compiler-ir-function-seq-prepend
+            (opt-inline-switch-callee-named callee-name)
+            (ir.compiler-ir-function-seq-empty)))
         2)]
     (match (opt-function-seq-find optimized "main")
       [(Some main)
@@ -20085,15 +19995,12 @@
     [mid-name : i64 symbols.inline-nonleaf]
     [leaf-name : i64 symbols.inline-switch]
     (ir.compiler-ir-function-seq-prepend
-      (& (opt-inline-switch-caller-named symbols mid-name))
-      (&
+      (opt-inline-switch-caller-named symbols mid-name)
+      (ir.compiler-ir-function-seq-prepend
+        (opt-inline-loop-site-function mid-name leaf-name mid-entry)
         (ir.compiler-ir-function-seq-prepend
-          (& (opt-inline-loop-site-function mid-name leaf-name mid-entry))
-          (&
-            (ir.compiler-ir-function-seq-prepend
-              (&
-                (opt-inline-dup-leaf-calling leaf-name symbols.external-helper))
-              (& (ir.compiler-ir-function-seq-empty)))))))))
+          (opt-inline-dup-leaf-calling leaf-name symbols.external-helper)
+          (ir.compiler-ir-function-seq-empty))))))
 
 ;; `mid` is single-reference and carries no bounds checks, so it is inlined at
 ;; its own call site for free. Importing the bounds-carrying loop leaf would
@@ -20204,12 +20111,11 @@
     (let
       [name : i64 (array-ref names at)]
       (ir.compiler-ir-function-seq-prepend
-        (&
-          (opt-inline-loop-site-function
-            name
-            callee-name
-            (opt-inline-loop-site-entry-instrs)))
-        (& (opt-inline-dup-caller-chain-from names (+ at 1) callee-name tail))))))
+        (opt-inline-loop-site-function
+          name
+          callee-name
+          (opt-inline-loop-site-entry-instrs))
+        (opt-inline-dup-caller-chain-from names (+ at 1) callee-name tail)))))
 
 (define (opt-inline-dup-two-caller-names [symbols : OptInlineMultiTestSymbols]) : (__tl_dyn-array
     i64)
@@ -20237,8 +20143,8 @@
       callers
       callee-name
       (ir.compiler-ir-function-seq-prepend
-        (& leaf)
-        (& (ir.compiler-ir-function-seq-empty))))
+        leaf
+        (ir.compiler-ir-function-seq-empty)))
     2))
 
 ;; Two in-loop callers duplicate the leaf into both. The three-reference shape
@@ -20285,25 +20191,20 @@
       (opt-test-inline-program-functions
         (ast.ast-node-pool-reader-type-segment-bases)
         (ir.compiler-ir-function-seq-prepend
-          (& (opt-inline-switch-caller-named symbols mid-name))
-          (&
+          (opt-inline-switch-caller-named symbols mid-name)
+          (ir.compiler-ir-function-seq-prepend
+            (opt-inline-loop-site-function
+              mid-name
+              callee-name
+              (opt-inline-loop-site-entry-instrs))
             (ir.compiler-ir-function-seq-prepend
-              (&
-                (opt-inline-loop-site-function
-                  mid-name
-                  callee-name
-                  (opt-inline-loop-site-entry-instrs)))
-              (&
-                (ir.compiler-ir-function-seq-prepend
-                  (&
-                    (opt-inline-loop-site-function
-                      symbols.inline-loop
-                      callee-name
-                      (opt-inline-loop-site-entry-instrs)))
-                  (&
-                    (ir.compiler-ir-function-seq-prepend
-                      (& (opt-inline-dup-leaf-plain callee-name))
-                      (& (ir.compiler-ir-function-seq-empty)))))))))
+              (opt-inline-loop-site-function
+                symbols.inline-loop
+                callee-name
+                (opt-inline-loop-site-entry-instrs))
+              (ir.compiler-ir-function-seq-prepend
+                (opt-inline-dup-leaf-plain callee-name)
+                (ir.compiler-ir-function-seq-empty)))))
         2)]
     (and
       (=
@@ -20501,20 +20402,14 @@
       (opt-test-inline-program-functions
         (ast.ast-node-pool-reader-type-segment-bases)
         (ir.compiler-ir-function-seq-prepend
-          (& (opt-inline-nested-loop-site-function symbols.main callee-name))
-          (&
+          (opt-inline-nested-loop-site-function symbols.main callee-name)
+          (ir.compiler-ir-function-seq-prepend
+            (opt-inline-nested-loop-site-function
+              symbols.inline-nonleaf
+              callee-name)
             (ir.compiler-ir-function-seq-prepend
-              (&
-                (opt-inline-nested-loop-site-function
-                  symbols.inline-nonleaf
-                  callee-name))
-              (&
-                (ir.compiler-ir-function-seq-prepend
-                  (&
-                    (opt-inline-dup-leaf-calling
-                      callee-name
-                      symbols.external-helper))
-                  (& (ir.compiler-ir-function-seq-empty)))))))
+              (opt-inline-dup-leaf-calling callee-name symbols.external-helper)
+              (ir.compiler-ir-function-seq-empty))))
         2)]
     [code : i64
       (+
@@ -20618,11 +20513,10 @@
 (define (opt-inline-multiblock-tail-site-indirect-functions
   [symbols : OptInlineMultiTestSymbols]) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (& (opt-inline-multiblock-tail-site-indirect-caller symbols))
-    (&
-      (ir.compiler-ir-function-seq-prepend
-        (& (opt-inline-tail-call-callee symbols))
-        (& (ir.compiler-ir-function-seq-empty))))))
+    (opt-inline-multiblock-tail-site-indirect-caller symbols)
+    (ir.compiler-ir-function-seq-prepend
+      (opt-inline-tail-call-callee symbols)
+      (ir.compiler-ir-function-seq-empty))))
 
 ;; The same program with an INDIRECT tail-call site: nothing is spliced.
 (define (compiler-optimize-inline-multiblock-tail-site-indirect-refusal-ok?) : bool
@@ -20731,20 +20625,14 @@
       (opt-test-inline-program-functions
         (ast.ast-node-pool-reader-type-segment-bases)
         (ir.compiler-ir-function-seq-prepend
-          (& (opt-inline-tail-site-loop-function symbols.main callee-name))
-          (&
+          (opt-inline-tail-site-loop-function symbols.main callee-name)
+          (ir.compiler-ir-function-seq-prepend
+            (opt-inline-tail-site-loop-function
+              symbols.inline-nonleaf
+              callee-name)
             (ir.compiler-ir-function-seq-prepend
-              (&
-                (opt-inline-tail-site-loop-function
-                  symbols.inline-nonleaf
-                  callee-name))
-              (&
-                (ir.compiler-ir-function-seq-prepend
-                  (&
-                    (opt-inline-tail-exit-leaf
-                      callee-name
-                      symbols.external-helper))
-                  (& (ir.compiler-ir-function-seq-empty)))))))
+              (opt-inline-tail-exit-leaf callee-name symbols.external-helper)
+              (ir.compiler-ir-function-seq-empty))))
         2)]
     [code : i64 (opt-inline-tail-site-reference-code (& armed))]
     [verified? : bool
@@ -20843,23 +20731,18 @@
       (opt-test-inline-program-functions
         (ast.ast-node-pool-reader-type-segment-bases)
         (ir.compiler-ir-function-seq-prepend
-          (&
-            (opt-inline-checked-hot-driver-function
-              symbols.inline-loop
-              symbols.inline-nonleaf))
-          (&
+          (opt-inline-checked-hot-driver-function
+            symbols.inline-loop
+            symbols.inline-nonleaf)
+          (ir.compiler-ir-function-seq-prepend
+            (opt-inline-tail-post-site-function symbols.main callee-name)
             (ir.compiler-ir-function-seq-prepend
-              (& (opt-inline-tail-post-site-function symbols.main callee-name))
-              (&
-                (ir.compiler-ir-function-seq-prepend
-                  (&
-                    (opt-inline-tail-post-site-function
-                      symbols.inline-nonleaf
-                      callee-name))
-                  (&
-                    (ir.compiler-ir-function-seq-prepend
-                      (& (opt-inline-switch-callee-named callee-name))
-                      (& (ir.compiler-ir-function-seq-empty)))))))))
+              (opt-inline-tail-post-site-function
+                symbols.inline-nonleaf
+                callee-name)
+              (ir.compiler-ir-function-seq-prepend
+                (opt-inline-switch-callee-named callee-name)
+                (ir.compiler-ir-function-seq-empty)))))
         2)]
     [code : i64 (opt-inline-tail-site-reference-code (& armed))]
     [verified? : bool
@@ -21287,18 +21170,10 @@
       (opt-test-inline-program-functions
         (ast.ast-node-pool-reader-type-segment-bases)
         (ir.compiler-ir-function-seq-prepend
-          (&
-            (opt-inline-tail-only-site-function
-              symbols.main
-              callee-name
-              literal?))
-          (&
-            (ir.compiler-ir-function-seq-prepend
-              (&
-                (opt-inline-tail-only-forwarder
-                  callee-name
-                  symbols.external-helper))
-              (& (ir.compiler-ir-function-seq-empty)))))
+          (opt-inline-tail-only-site-function symbols.main callee-name literal?)
+          (ir.compiler-ir-function-seq-prepend
+            (opt-inline-tail-only-forwarder callee-name symbols.external-helper)
+            (ir.compiler-ir-function-seq-empty)))
         2)]
     [calls : i64
       (opt-count-direct-call-name-function-seq armed "main" "inline_switch")]
@@ -21442,33 +21317,25 @@
 (define (opt-inline-rescan-chain-functions
   [symbols : OptInlineMultiTestSymbols]) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (&
-      (opt-inline-loop-site-function
-        symbols.main
-        symbols.inline-loop
-        (opt-inline-loop-site-entry-instrs)))
-    (&
+    (opt-inline-loop-site-function
+      symbols.main
+      symbols.inline-loop
+      (opt-inline-loop-site-entry-instrs))
+    (ir.compiler-ir-function-seq-prepend
+      (opt-inline-rescan-chain-cold-caller symbols)
       (ir.compiler-ir-function-seq-prepend
-        (& (opt-inline-rescan-chain-cold-caller symbols))
-        (&
+        (opt-inline-rescan-chain-leaf
+          symbols.inline-loop
+          symbols.inline-nonleaf)
+        (ir.compiler-ir-function-seq-prepend
+          (opt-inline-rescan-chain-leaf
+            symbols.inline-nonleaf
+            symbols.inline-switch)
           (ir.compiler-ir-function-seq-prepend
-            (&
-              (opt-inline-rescan-chain-leaf
-                symbols.inline-loop
-                symbols.inline-nonleaf))
-            (&
-              (ir.compiler-ir-function-seq-prepend
-                (&
-                  (opt-inline-rescan-chain-leaf
-                    symbols.inline-nonleaf
-                    symbols.inline-switch))
-                (&
-                  (ir.compiler-ir-function-seq-prepend
-                    (&
-                      (opt-inline-rescan-chain-leaf
-                        symbols.inline-switch
-                        symbols.external-helper))
-                    (& (ir.compiler-ir-function-seq-empty))))))))))))
+            (opt-inline-rescan-chain-leaf
+              symbols.inline-switch
+              symbols.external-helper)
+            (ir.compiler-ir-function-seq-empty)))))))
 
 ;; The encoding is the core verdicts spent, then the relaxed ones, then main's
 ;; surviving calls to the three links, one digit apiece, outermost link first.
@@ -21654,29 +21521,22 @@
 (define (opt-inline-absorb-rescan-functions
   [symbols : OptInlineMultiTestSymbols]) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (& (opt-inline-wide-loop-caller symbols.main symbols.inline-loop))
-    (&
+    (opt-inline-wide-loop-caller symbols.main symbols.inline-loop)
+    (ir.compiler-ir-function-seq-prepend
+      (opt-inline-absorb-rescan-cold-caller symbols)
       (ir.compiler-ir-function-seq-prepend
-        (& (opt-inline-absorb-rescan-cold-caller symbols))
-        (&
+        (opt-inline-absorb-rescan-first-link
+          symbols.inline-loop
+          symbols.inline-nonleaf)
+        (ir.compiler-ir-function-seq-prepend
+          (opt-inline-rescan-chain-leaf
+            symbols.inline-nonleaf
+            symbols.inline-switch)
           (ir.compiler-ir-function-seq-prepend
-            (&
-              (opt-inline-absorb-rescan-first-link
-                symbols.inline-loop
-                symbols.inline-nonleaf))
-            (&
-              (ir.compiler-ir-function-seq-prepend
-                (&
-                  (opt-inline-rescan-chain-leaf
-                    symbols.inline-nonleaf
-                    symbols.inline-switch))
-                (&
-                  (ir.compiler-ir-function-seq-prepend
-                    (&
-                      (opt-inline-rescan-chain-leaf
-                        symbols.inline-switch
-                        symbols.external-helper))
-                    (& (ir.compiler-ir-function-seq-empty))))))))))))
+            (opt-inline-rescan-chain-leaf
+              symbols.inline-switch
+              symbols.external-helper)
+            (ir.compiler-ir-function-seq-empty)))))))
 
 (define (compiler-optimize-inline-checked-absorb-rescan-self-test) : i64
   (let
@@ -22114,17 +21974,14 @@
        }")]
     [program : ir.CompilerIrFunctionSeq
       (ir.compiler-ir-function-seq-prepend
-        (& driver)
-        (&
+        driver
+        (ir.compiler-ir-function-seq-prepend
+          warm-caller
           (ir.compiler-ir-function-seq-prepend
-            (& warm-caller)
-            (&
-              (ir.compiler-ir-function-seq-prepend
-                (& res-callee)
-                (&
-                  (ir.compiler-ir-function-seq-prepend
-                    (& cold-fn)
-                    (& (ir.compiler-ir-function-seq-empty)))))))))]
+            res-callee
+            (ir.compiler-ir-function-seq-prepend
+              cold-fn
+              (ir.compiler-ir-function-seq-empty)))))]
     [_arm : unit (opt.opt-inline-checked-set-active! true)]
     [optimized : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
@@ -22524,8 +22381,8 @@
           (opt-inline-dup-leaf-plain symbols.inline-switch)]
         [seq : ir.CompilerIrFunctionSeq
           (ir.compiler-ir-function-seq-prepend
-            (& leaf)
-            (& (ir.compiler-ir-function-seq-empty)))]
+            (ir.clone-compiler-ir-function (& leaf))
+            (ir.compiler-ir-function-seq-empty))]
         [index : opt.OptFunctionIndex (opt.opt-function-index-build seq)]
         [_freeze-os : unit
           (opt.opt-inline-callee-summaries-freeze-for! (& index) true)]
@@ -22969,20 +22826,16 @@
          }")]
     [fns : ir.CompilerIrFunctionSeq
       (ir.compiler-ir-function-seq-prepend
-        (& driver)
-        (&
+        driver
+        (ir.compiler-ir-function-seq-prepend
+          other-user
           (ir.compiler-ir-function-seq-prepend
-            (& other-user)
-            (&
+            mid-helper
+            (ir.compiler-ir-function-seq-prepend
+              trap-leaf
               (ir.compiler-ir-function-seq-prepend
-                (& mid-helper)
-                (&
-                  (ir.compiler-ir-function-seq-prepend
-                    (& trap-leaf)
-                    (&
-                      (ir.compiler-ir-function-seq-prepend
-                        (& tail-wrap)
-                        (& (ir.compiler-ir-function-seq-empty)))))))))))]
+                tail-wrap
+                (ir.compiler-ir-function-seq-empty))))))]
     [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
     [_links : unit
       (match (irt.program
@@ -23615,17 +23468,14 @@
     [_reset : unit (opt.opt-inline-callee-summaries-reset!)]
     [fns : ir.CompilerIrFunctionSeq
       (ir.compiler-ir-function-seq-prepend
-        (& hi-loop-caller)
-        (&
+        hi-loop-caller
+        (ir.compiler-ir-function-seq-prepend
+          cold-caller
           (ir.compiler-ir-function-seq-prepend
-            (& cold-caller)
-            (&
-              (ir.compiler-ir-function-seq-prepend
-                (& loop-caller)
-                (&
-                  (ir.compiler-ir-function-seq-prepend
-                    (& pure-leaf)
-                    (& (ir.compiler-ir-function-seq-empty)))))))))]
+            loop-caller
+            (ir.compiler-ir-function-seq-prepend
+              pure-leaf
+              (ir.compiler-ir-function-seq-empty)))))]
     [_arm : unit (opt.opt-inline-checked-set-active! true)]
     [out : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions bases fns 2)]
@@ -23682,8 +23532,8 @@
          }")]
     [small-fns : ir.CompilerIrFunctionSeq
       (ir.compiler-ir-function-seq-prepend
-        (& tiered-body-fn)
-        (& (ir.compiler-ir-function-seq-empty)))]
+        (ir.clone-compiler-ir-function (& tiered-body-fn))
+        (ir.compiler-ir-function-seq-empty))]
     (test.assert-i64-eq
       empty-summaries.icache-scale
       0
@@ -23998,14 +23848,12 @@
          }")]
     [fns : ir.CompilerIrFunctionSeq
       (ir.compiler-ir-function-seq-prepend
-        (& caller)
-        (&
+        (ir.clone-compiler-ir-function (& caller))
+        (ir.compiler-ir-function-seq-prepend
+          (ir.clone-compiler-ir-function (& foldable))
           (ir.compiler-ir-function-seq-prepend
-            (& foldable)
-            (&
-              (ir.compiler-ir-function-seq-prepend
-                (& uncalled)
-                (& (ir.compiler-ir-function-seq-empty)))))))]
+            (ir.clone-compiler-ir-function (& uncalled))
+            (ir.compiler-ir-function-seq-empty))))]
     [scan : opt.OptInlinePreCleanupScan
       (opt.opt-inline-pre-cleanup-scan (& fns))]
     [pools : ast.AstNodePoolContext (ast.ast-node-pool-reader-context-current)]
@@ -24673,8 +24521,8 @@
   (let
     [functions : ir.CompilerIrFunctionSeq
       (ir.compiler-ir-function-seq-prepend
-        (& (opt-inline-pos-function blocks))
-        (& (ir.compiler-ir-function-seq-empty)))]
+        (opt-inline-pos-function blocks)
+        (ir.compiler-ir-function-seq-empty))]
     [index : opt.OptFunctionIndex (opt.opt-function-index-build functions)]
     [census : opt.OptInlineCensus (opt.opt-inline-census-build index)]
     (opt.opt-inline-caller-facts-install!
@@ -25142,9 +24990,8 @@
       (opt-test-inline-program-functions
         (ast.ast-node-pool-reader-type-segment-bases)
         (ir.compiler-ir-function-seq-prepend
-          (&
-            (irt.func
-              "function @inl9_driver(tag=%0:i64, idx=%1:i64, len=%2:i64) -> i64 vars 7 {
+          (irt.func
+            "function @inl9_driver(tag=%0:i64, idx=%1:i64, len=%2:i64) -> i64 vars 7 {
              entry:
                %3 = mov 0 : i64
                jump header
@@ -25158,20 +25005,16 @@
                jump header
              exit:
                return %4
-             }"))
-          (&
+             }")
+          (ir.compiler-ir-function-seq-prepend
+            (opt-inline-inl9-dispatch-function
+              (opt-inline-inl9-dispatch-name)
+              leaf-name)
             (ir.compiler-ir-function-seq-prepend
-              (&
-                (opt-inline-inl9-dispatch-function
-                  (opt-inline-inl9-dispatch-name)
-                  leaf-name))
-              (&
-                (ir.compiler-ir-function-seq-prepend
-                  (&
-                    (if cyclic?
-                      (opt-inline-inl9-cyclic-leaf-function leaf-name)
-                      (opt-inline-inl9-leaf-function leaf-name)))
-                  (& (ir.compiler-ir-function-seq-empty)))))))
+              (if cyclic?
+                (opt-inline-inl9-cyclic-leaf-function leaf-name)
+                (opt-inline-inl9-leaf-function leaf-name))
+              (ir.compiler-ir-function-seq-empty))))
         2)]
     [dispatch-calls : i64
       (opt-count-direct-call-name-function-seq
@@ -25250,9 +25093,8 @@
       (opt-test-inline-program-functions
         (ast.ast-node-pool-reader-type-segment-bases)
         (ir.compiler-ir-function-seq-prepend
-          (&
-            (irt.func
-              "function @inl8_driver(tag=%0:i64, idx=%1:i64, len=%2:i64) -> i64 vars 7 {
+          (irt.func
+            "function @inl8_driver(tag=%0:i64, idx=%1:i64, len=%2:i64) -> i64 vars 7 {
              entry:
                %3 = mov 0 : i64
                jump header
@@ -25267,28 +25109,23 @@
                jump header
              exit:
                return %4
-             }"))
-          (&
-            (ir.compiler-ir-function-seq-prepend
-              (&
-                (irt.func
-                  "function @inl8_wrapper(tag=%0:i64, idx=%1:i64, len=%2:i64) -> i64 vars 4 {
+             }")
+          (ir.compiler-ir-function-seq-prepend
+            (irt.func
+              "function @inl8_wrapper(tag=%0:i64, idx=%1:i64, len=%2:i64) -> i64 vars 4 {
                entry:
                  %3 = call inl8_leaf(%1, %0, %2) : i64
                  return %3
-               }"))
-              (&
-                (ir.compiler-ir-function-seq-prepend
-                  (&
-                    (opt-inline-inl8-holder-function
-                      (opt-inline-inl8-holder-name)
-                      callee-name
-                      symbols.external-predicate
-                      loop?))
-                  (&
-                    (ir.compiler-ir-function-seq-prepend
-                      (& (opt-inline-dup-leaf-plain callee-name))
-                      (& (ir.compiler-ir-function-seq-empty)))))))))
+               }")
+            (ir.compiler-ir-function-seq-prepend
+              (opt-inline-inl8-holder-function
+                (opt-inline-inl8-holder-name)
+                callee-name
+                symbols.external-predicate
+                loop?)
+              (ir.compiler-ir-function-seq-prepend
+                (opt-inline-dup-leaf-plain callee-name)
+                (ir.compiler-ir-function-seq-empty)))))
         2)]
     [holder-calls : i64
       (opt-count-direct-call-name-function-seq
@@ -25560,28 +25397,22 @@
     [holder-name : i64 symbols.inline-nonleaf]
     [leaf-name : i64 symbols.inline-switch]
     (ir.compiler-ir-function-seq-prepend
-      (&
-        (if (= mode 0)
-          (opt-inline-checked-cold-driver-function symbols.main holder-name)
-          (opt-inline-checked-hot-driver-function symbols.main holder-name)))
-      (&
+      (if (= mode 0)
+        (opt-inline-checked-cold-driver-function symbols.main holder-name)
+        (opt-inline-checked-hot-driver-function symbols.main holder-name))
+      (ir.compiler-ir-function-seq-prepend
+        (opt-inline-checked-cold-pair-function
+          symbols.inline-loop
+          holder-name
+          leaf-name)
         (ir.compiler-ir-function-seq-prepend
-          (&
-            (opt-inline-checked-cold-pair-function
-              symbols.inline-loop
-              holder-name
-              leaf-name))
-          (&
-            (ir.compiler-ir-function-seq-prepend
-              (&
-                (opt-inline-checked-depth0-caller-function
-                  holder-name
-                  leaf-name
-                  (opt-inline-checked-depth0-shape-of mode)))
-              (&
-                (ir.compiler-ir-function-seq-prepend
-                  (& (opt-inline-checked-builder-function leaf-name))
-                  (& (ir.compiler-ir-function-seq-empty)))))))))))
+          (opt-inline-checked-depth0-caller-function
+            holder-name
+            leaf-name
+            (opt-inline-checked-depth0-shape-of mode))
+          (ir.compiler-ir-function-seq-prepend
+            (opt-inline-checked-builder-function leaf-name)
+            (ir.compiler-ir-function-seq-empty)))))))
 
 ;; The encoding is `spent` then the builder calls left in the holder, so a change
 ;; in either reads directly off the number: 100 * verdicts + surviving calls.
@@ -25631,11 +25462,10 @@
         (opt-inline-loop-site-entry-instrs))]
     [seq : ir.CompilerIrFunctionSeq
       (ir.compiler-ir-function-seq-prepend
-        (& caller)
-        (&
-          (ir.compiler-ir-function-seq-prepend
-            (& leaf)
-            (& (ir.compiler-ir-function-seq-empty)))))]
+        caller
+        (ir.compiler-ir-function-seq-prepend
+          (ir.clone-compiler-ir-function (& leaf))
+          (ir.compiler-ir-function-seq-empty)))]
     [index : opt.OptFunctionIndex (opt.opt-function-index-build seq)]
     [_freeze : unit (opt.opt-inline-callee-summaries-freeze! (& index))]
     [s0 : opt.OptInlineCalleeSummary
@@ -25690,97 +25520,76 @@
 ;; site under it reads as cold on that count alone.
 (define (opt-inline-synth-chain-program) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (&
-      (irt.func
-        "function @main(tag=%0:i64, idx=%1:i64, len=%2:i64) -> i64 vars 5 {
+    (irt.func
+      "function @main(tag=%0:i64, idx=%1:i64, len=%2:i64) -> i64 vars 5 {
        entry:
          %3 = call synth_outer(%1, %0, %2) : i64
          return %3
-       }"))
-    (&
+       }")
+    (ir.compiler-ir-function-seq-prepend
+      (opt-inline-loop-site-function
+        (opt-test-symbol "synth_outer")
+        (opt-test-symbol "synth_mid")
+        (opt-inline-loop-site-entry-instrs))
       (ir.compiler-ir-function-seq-prepend
-        (&
-          (opt-inline-loop-site-function
-            (opt-test-symbol "synth_outer")
-            (opt-test-symbol "synth_mid")
-            (opt-inline-loop-site-entry-instrs)))
-        (&
-          (ir.compiler-ir-function-seq-prepend
-            (&
-              (irt.func
-                "function @synth_mid(tag=%0:i64, idx=%1:i64, len=%2:i64) -> i64 vars 5 {
+        (irt.func
+          "function @synth_mid(tag=%0:i64, idx=%1:i64, len=%2:i64) -> i64 vars 5 {
            entry:
              %3 = call synth_wrap(%1, %0, %2) : i64
              return %3
-           }"))
-            (&
-              (ir.compiler-ir-function-seq-prepend
-                (&
-                  (irt.func
-                    "function @synth_wrap(tag=%0:i64, idx=%1:i64, len=%2:i64) -> i64 vars 5 {
+           }")
+        (ir.compiler-ir-function-seq-prepend
+          (irt.func
+            "function @synth_wrap(tag=%0:i64, idx=%1:i64, len=%2:i64) -> i64 vars 5 {
              entry:
                %3 = call synth_leaf(%1, %0, %2) : i64
                return %3
-             }"))
-                (&
-                  (ir.compiler-ir-function-seq-prepend
-                    (&
-                      (opt-inline-synth-leaf-function
-                        (opt-test-symbol "synth_leaf")))
-                    (& (ir.compiler-ir-function-seq-empty))))))))))))
+             }")
+          (ir.compiler-ir-function-seq-prepend
+            (opt-inline-synth-leaf-function (opt-test-symbol "synth_leaf"))
+            (ir.compiler-ir-function-seq-empty)))))))
 
 ;; A self-recursive loop holder, reached once from the entry: its component is
 ;; its own, and its count has to carry its own repetition.
 (define (opt-inline-synth-recursive-program) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (&
-      (irt.func
-        "function @main(tag=%0:i64, idx=%1:i64, len=%2:i64) -> i64 vars 5 {
+    (irt.func
+      "function @main(tag=%0:i64, idx=%1:i64, len=%2:i64) -> i64 vars 5 {
        entry:
          %3 = call synth_rec(%1, %0, %2) : i64
          return %3
-       }"))
-    (&
-      (ir.compiler-ir-function-seq-prepend
-        (&
-          (opt-inline-loop-site-function
-            (opt-test-symbol "synth_rec")
-            (opt-test-symbol "synth_rec")
-            (opt-inline-loop-site-entry-instrs)))
-        (& (ir.compiler-ir-function-seq-empty))))))
+       }")
+    (ir.compiler-ir-function-seq-prepend
+      (opt-inline-loop-site-function
+        (opt-test-symbol "synth_rec")
+        (opt-test-symbol "synth_rec")
+        (opt-inline-loop-site-entry-instrs))
+      (ir.compiler-ir-function-seq-empty))))
 
 ;; The same loop body calls one ordinary leaf and one whose address the entry
 ;; also takes, so the two differ by exactly the unknown-caller base.
 (define (opt-inline-synth-address-program) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (&
-      (irt.func
-        "function @main(tag=%0:i64, idx=%1:i64, len=%2:i64) -> i64 vars 6 {
+    (irt.func
+      "function @main(tag=%0:i64, idx=%1:i64, len=%2:i64) -> i64 vars 6 {
        entry:
          %3 = call synth_outer(%1, %0, %2) : i64
          %4 = mov fn@synth_taken : i64
          return %3
-       }"))
-    (&
+       }")
+    (ir.compiler-ir-function-seq-prepend
+      (opt-inline-loop-site-function
+        (opt-test-symbol "synth_outer")
+        (opt-test-symbol "synth_plain")
+        (opt-inline-loop-site-entry-instrs))
       (ir.compiler-ir-function-seq-prepend
-        (&
-          (opt-inline-loop-site-function
-            (opt-test-symbol "synth_outer")
-            (opt-test-symbol "synth_plain")
-            (opt-inline-loop-site-entry-instrs)))
-        (&
-          (ir.compiler-ir-function-seq-prepend
-            (&
-              (opt-inline-loop-site-function
-                (opt-test-symbol "synth_plain")
-                (opt-test-symbol "synth_taken")
-                (opt-inline-loop-site-entry-instrs)))
-            (&
-              (ir.compiler-ir-function-seq-prepend
-                (&
-                  (opt-inline-synth-leaf-function
-                    (opt-test-symbol "synth_taken")))
-                (& (ir.compiler-ir-function-seq-empty))))))))))
+        (opt-inline-loop-site-function
+          (opt-test-symbol "synth_plain")
+          (opt-test-symbol "synth_taken")
+          (opt-inline-loop-site-entry-instrs))
+        (ir.compiler-ir-function-seq-prepend
+          (opt-inline-synth-leaf-function (opt-test-symbol "synth_taken"))
+          (ir.compiler-ir-function-seq-empty))))))
 
 ;; Build the counts for one program and report the count of one function by
 ;; name. `mode` selects which reading is wanted: the synthetic count, or the
@@ -26019,29 +25828,20 @@
     [builder-name : i64 symbols.inline-switch]
     [hot-name : i64 symbols.inline-nonleaf]
     (ir.compiler-ir-function-seq-prepend
-      (& (opt-inline-checked-hot-driver-function symbols.main hot-name))
-      (&
+      (opt-inline-checked-hot-driver-function symbols.main hot-name)
+      (ir.compiler-ir-function-seq-prepend
+        (opt-inline-checked-cheap-cold-caller
+          symbols.inline-loop
+          leaf-name
+          builder-name
+          hot-name)
         (ir.compiler-ir-function-seq-prepend
-          (&
-            (opt-inline-checked-cheap-cold-caller
-              symbols.inline-loop
-              leaf-name
-              builder-name
-              hot-name))
-          (&
+          (opt-inline-checked-cheap-hot-caller hot-name leaf-name builder-name)
+          (ir.compiler-ir-function-seq-prepend
+            (opt-inline-checked-builder-function builder-name)
             (ir.compiler-ir-function-seq-prepend
-              (&
-                (opt-inline-checked-cheap-hot-caller
-                  hot-name
-                  leaf-name
-                  builder-name))
-              (&
-                (ir.compiler-ir-function-seq-prepend
-                  (& (opt-inline-checked-builder-function builder-name))
-                  (&
-                    (ir.compiler-ir-function-seq-prepend
-                      (& (opt-inline-checked-cheap-leaf-function leaf-name))
-                      (& (ir.compiler-ir-function-seq-empty)))))))))))))
+              (opt-inline-checked-cheap-leaf-function leaf-name)
+              (ir.compiler-ir-function-seq-empty))))))))
 
 (define (opt-count-direct-call-name-functions
   [functions : (& ir.CompilerIrFunctionSeq)]
@@ -26363,11 +26163,10 @@
   [callee : ir.CompilerIrFunction]) : ir.CompilerIrFunctionSeq
   (opt-inline-wide-optimized
     (ir.compiler-ir-function-seq-prepend
-      (& caller)
-      (&
-        (ir.compiler-ir-function-seq-prepend
-          (& callee)
-          (& (ir.compiler-ir-function-seq-empty)))))))
+      caller
+      (ir.compiler-ir-function-seq-prepend
+        callee
+        (ir.compiler-ir-function-seq-empty)))))
 
 (define (opt-inline-wide-remaining-calls
   [optimized : (& ir.CompilerIrFunctionSeq)]) : i64
@@ -26571,14 +26370,12 @@
   [mid : ir.CompilerIrFunction]
   [leaf : ir.CompilerIrFunction]) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (& (opt-inline-switch-caller-named symbols symbols.inline-nonleaf))
-    (&
+    (opt-inline-switch-caller-named symbols symbols.inline-nonleaf)
+    (ir.compiler-ir-function-seq-prepend
+      mid
       (ir.compiler-ir-function-seq-prepend
-        (& mid)
-        (&
-          (ir.compiler-ir-function-seq-prepend
-            (& leaf)
-            (& (ir.compiler-ir-function-seq-empty))))))))
+        leaf
+        (ir.compiler-ir-function-seq-empty)))))
 
 (define (opt-inline-narrow-site-optimized
   [symbols : OptInlineMultiTestSymbols]
@@ -26803,18 +26600,12 @@
     [optimized : ir.CompilerIrFunctionSeq
       (opt-inline-wide-optimized
         (ir.compiler-ir-function-seq-prepend
-          (& (opt-inline-fuel-caller symbols.main big-name tiny-name))
-          (&
+          (opt-inline-fuel-caller symbols.main big-name tiny-name)
+          (ir.compiler-ir-function-seq-prepend
+            (opt-inline-chain-callee big-name (opt-inline-wide-param-count) 34)
             (ir.compiler-ir-function-seq-prepend
-              (&
-                (opt-inline-chain-callee
-                  big-name
-                  (opt-inline-wide-param-count)
-                  34))
-              (&
-                (ir.compiler-ir-function-seq-prepend
-                  (& (opt-inline-fuel-tiny-leaf tiny-name))
-                  (& (ir.compiler-ir-function-seq-empty))))))))]
+              (opt-inline-fuel-tiny-leaf tiny-name)
+              (ir.compiler-ir-function-seq-empty)))))]
     (and
       (= (opt-inline-wide-remaining-calls (& optimized)) 0)
       (=
@@ -26834,22 +26625,18 @@
     [optimized : ir.CompilerIrFunctionSeq
       (opt-inline-wide-optimized
         (ir.compiler-ir-function-seq-prepend
-          (&
+          (opt-inline-wide-cold-caller
+            symbols.main
+            callee-name
+            (opt-inline-wide-param-count))
+          (ir.compiler-ir-function-seq-prepend
             (opt-inline-wide-cold-caller
-              symbols.main
+              symbols.inline-loop
               callee-name
-              (opt-inline-wide-param-count)))
-          (&
+              (opt-inline-wide-param-count))
             (ir.compiler-ir-function-seq-prepend
-              (&
-                (opt-inline-wide-cold-caller
-                  symbols.inline-loop
-                  callee-name
-                  (opt-inline-wide-param-count)))
-              (&
-                (ir.compiler-ir-function-seq-prepend
-                  (& (opt-inline-wide-callee callee-name))
-                  (& (ir.compiler-ir-function-seq-empty))))))))]
+              (opt-inline-wide-callee callee-name)
+              (ir.compiler-ir-function-seq-empty)))))]
     (and
       (= (opt-inline-wide-remaining-calls (& optimized)) 1)
       (=
@@ -26951,14 +26738,12 @@
   [symbols : OptInlineMultiTestSymbols]
   [mid : ir.CompilerIrFunction]) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (& (opt-inline-switch-caller-named symbols symbols.inline-nonleaf))
-    (&
+    (opt-inline-switch-caller-named symbols symbols.inline-nonleaf)
+    (ir.compiler-ir-function-seq-prepend
+      mid
       (ir.compiler-ir-function-seq-prepend
-        (& mid)
-        (&
-          (ir.compiler-ir-function-seq-prepend
-            (& (opt-inline-wide-callee symbols.inline-switch))
-            (& (ir.compiler-ir-function-seq-empty))))))))
+        (opt-inline-wide-callee symbols.inline-switch)
+        (ir.compiler-ir-function-seq-empty)))))
 
 (define (compiler-optimize-inline-single-site-cascade-site-ok?) : bool
   (let
@@ -27009,18 +26794,15 @@
     [optimized : ir.CompilerIrFunctionSeq
       (opt-inline-wide-optimized
         (ir.compiler-ir-function-seq-prepend
-          (&
-            (opt-inline-wide-cold-caller
-              symbols.main
-              mid-name
-              (opt-inline-wide-param-count)))
-          (&
+          (opt-inline-wide-cold-caller
+            symbols.main
+            mid-name
+            (opt-inline-wide-param-count))
+          (ir.compiler-ir-function-seq-prepend
+            (opt-inline-wide-cascade-middle mid-name leaf-name)
             (ir.compiler-ir-function-seq-prepend
-              (& (opt-inline-wide-cascade-middle mid-name leaf-name))
-              (&
-                (ir.compiler-ir-function-seq-prepend
-                  (& (opt-inline-wide-callee leaf-name))
-                  (& (ir.compiler-ir-function-seq-empty))))))))]
+              (opt-inline-wide-callee leaf-name)
+              (ir.compiler-ir-function-seq-empty)))))]
     (+
       (*
         10
@@ -27319,14 +27101,12 @@
     [optimized : ir.CompilerIrFunctionSeq
       (opt-inline-wide-optimized
         (ir.compiler-ir-function-seq-prepend
-          (& (opt-inline-sole-call-caller symbols.main callee-name))
-          (&
+          (opt-inline-sole-call-caller symbols.main callee-name)
+          (ir.compiler-ir-function-seq-prepend
+            (opt-inline-sole-call-caller symbols.inline-loop callee-name)
             (ir.compiler-ir-function-seq-prepend
-              (& (opt-inline-sole-call-caller symbols.inline-loop callee-name))
-              (&
-                (ir.compiler-ir-function-seq-prepend
-                  (& (opt-inline-sole-call-leaf callee-name))
-                  (& (ir.compiler-ir-function-seq-empty))))))))]
+              (opt-inline-sole-call-leaf callee-name)
+              (ir.compiler-ir-function-seq-empty)))))]
     (and
       (= (opt-inline-wide-remaining-calls (& optimized)) 1)
       (=
@@ -27376,9 +27156,8 @@
         (&
           (opt-inline-wide-optimized
             (ir.compiler-ir-function-seq-prepend
-              (&
-                (opt-inline-sole-call-caller symbols.main symbols.inline-switch))
-              (& (ir.compiler-ir-function-seq-empty))))))
+              (opt-inline-sole-call-caller symbols.main symbols.inline-switch)
+              (ir.compiler-ir-function-seq-empty)))))
       1)))
 
 ;; The middle link: a straight-line, single-site, multiblock caller that itself
@@ -27446,14 +27225,12 @@
     [optimized : ir.CompilerIrFunctionSeq
       (opt-inline-wide-optimized
         (ir.compiler-ir-function-seq-prepend
-          (& (opt-inline-sole-call-caller symbols.main mid-name))
-          (&
+          (opt-inline-sole-call-caller symbols.main mid-name)
+          (ir.compiler-ir-function-seq-prepend
+            (opt-inline-sole-call-middle mid-name leaf-name)
             (ir.compiler-ir-function-seq-prepend
-              (& (opt-inline-sole-call-middle mid-name leaf-name))
-              (&
-                (ir.compiler-ir-function-seq-prepend
-                  (& (opt-inline-sole-call-leaf leaf-name))
-                  (& (ir.compiler-ir-function-seq-empty))))))))]
+              (opt-inline-sole-call-leaf leaf-name)
+              (ir.compiler-ir-function-seq-empty)))))]
     [structure-penalty : i64
       (match (opt-function-seq-find optimized "main")
         [(Some main)
@@ -27570,26 +27347,24 @@
     (let
       [name : i64 (array-ref names at)]
       (ir.compiler-ir-function-seq-prepend
-        (&
-          (Function
-            name
-            (opt-inline-switch-params)
-            (I64)
-            4
-            (ir.compiler-ir-blocks
-              (ir.CompilerIrBlock.Block
-                (ir.compiler-ir-label "entry")
-                (opt-test-instrs
-                  (opt-inline-switch-caller-call-named callee-name)
-                  (irt.instr "return %3"))))
-            Ordinary
-            false))
-        (&
-          (opt-inline-shared-flat-caller-chain-from
-            names
-            (+ at 1)
-            callee-name
-            tail))))))
+        (Function
+          name
+          (opt-inline-switch-params)
+          (I64)
+          4
+          (ir.compiler-ir-blocks
+            (ir.CompilerIrBlock.Block
+              (ir.compiler-ir-label "entry")
+              (opt-test-instrs
+                (opt-inline-switch-caller-call-named callee-name)
+                (irt.instr "return %3"))))
+          Ordinary
+          false)
+        (opt-inline-shared-flat-caller-chain-from
+          names
+          (+ at 1)
+          callee-name
+          tail)))))
 
 (define (opt-inline-shared-caller-names
   [symbols : OptInlineMultiTestSymbols]
@@ -27639,8 +27414,8 @@
       (opt-inline-shared-caller-names symbols count)]
     [tail : ir.CompilerIrFunctionSeq
       (ir.compiler-ir-function-seq-prepend
-        (& leaf)
-        (& (ir.compiler-ir-function-seq-empty)))]
+        leaf
+        (ir.compiler-ir-function-seq-empty))]
     (opt-test-inline-program-functions
       (ast.ast-node-pool-reader-type-segment-bases)
       (if in-loop?
@@ -27766,8 +27541,8 @@
       (opt-inline-dominant-caller-names-from 0 count)
       callee-name
       (ir.compiler-ir-function-seq-prepend
-        (& (opt-inline-shared-accessor-leaf callee-name))
-        (& (ir.compiler-ir-function-seq-empty))))
+        (opt-inline-shared-accessor-leaf callee-name)
+        (ir.compiler-ir-function-seq-empty)))
     2))
 
 ;; 64 straight-line callers put the leaf at the dominant floor and every site
@@ -27800,11 +27575,10 @@
           (opt-inline-dominant-caller-names-from 0 64)
           callee-name
           (ir.compiler-ir-function-seq-prepend
-            (&
-              (opt-inline-shared-accessor-calling-leaf
-                callee-name
-                symbols.external-helper))
-            (& (ir.compiler-ir-function-seq-empty))))
+            (opt-inline-shared-accessor-calling-leaf
+              callee-name
+              symbols.external-helper)
+            (ir.compiler-ir-function-seq-empty)))
         2)]
     (= (opt-inline-dominant-remaining-calls refused 0 64) 64)))
 
@@ -28013,20 +27787,18 @@
     (let
       [name : i64 (array-ref names at)]
       (ir.compiler-ir-function-seq-prepend
-        (&
-          (if nested?
-            (opt-inline-depth-nested-caller name callee-name)
-            (opt-inline-loop-site-function
-              name
-              callee-name
-              (opt-inline-loop-site-entry-instrs))))
-        (&
-          (opt-inline-depth-caller-chain-from
-            names
-            (+ at 1)
+        (if nested?
+          (opt-inline-depth-nested-caller name callee-name)
+          (opt-inline-loop-site-function
+            name
             callee-name
-            nested?
-            tail))))))
+            (opt-inline-loop-site-entry-instrs)))
+        (opt-inline-depth-caller-chain-from
+          names
+          (+ at 1)
+          callee-name
+          nested?
+          tail)))))
 
 (define (opt-inline-depth-optimized
   [callee-name : i64]
@@ -28039,8 +27811,8 @@
       callee-name
       nested?
       (ir.compiler-ir-function-seq-prepend
-        (& leaf)
-        (& (ir.compiler-ir-function-seq-empty))))
+        leaf
+        (ir.compiler-ir-function-seq-empty)))
     2))
 
 ;; Two nested-loop sites weigh 128 and take the leaf; the identical leaf at two
@@ -28523,13 +28295,12 @@
     (let
       [name : i64 (array-ref names at)]
       (ir.compiler-ir-function-seq-prepend
-        (& (opt-inline-hot-loop-big-caller-function name callee-name))
-        (&
-          (opt-inline-hot-loop-big-caller-chain-from
-            names
-            (+ at 1)
-            callee-name
-            tail))))))
+        (opt-inline-hot-loop-big-caller-function name callee-name)
+        (opt-inline-hot-loop-big-caller-chain-from
+          names
+          (+ at 1)
+          callee-name
+          tail)))))
 
 ;; The same big-tier leaf at the same in-loop sites inside 17-block callers:
 ;; above the caller-size cap the import would tax the caller loop's
@@ -28545,8 +28316,8 @@
           (opt-inline-dup-three-caller-names symbols)
           callee-name
           (ir.compiler-ir-function-seq-prepend
-            (& (opt-inline-hot-loop-mid-leaf callee-name))
-            (& (ir.compiler-ir-function-seq-empty))))
+            (opt-inline-hot-loop-mid-leaf callee-name)
+            (ir.compiler-ir-function-seq-empty)))
         2)]
     (and
       (=
@@ -28655,13 +28426,8 @@
     (let
       [name : i64 (array-ref names at)]
       (ir.compiler-ir-function-seq-prepend
-        (& (opt-inline-recursive-caller-function name callee-name))
-        (&
-          (opt-inline-recursive-caller-chain-from
-            names
-            (+ at 1)
-            callee-name
-            tail))))))
+        (opt-inline-recursive-caller-function name callee-name)
+        (opt-inline-recursive-caller-chain-from names (+ at 1) callee-name tail)))))
 
 ;; The same big-tier cyclic leaf as the loop-free positive directly above, at
 ;; the same three sites, in callers that call themselves. The caller's self
@@ -28686,8 +28452,8 @@
           (opt-inline-shared-caller-names symbols 3)
           callee-name
           (ir.compiler-ir-function-seq-prepend
-            (& (opt-inline-dup-leaf-plain callee-name))
-            (& (ir.compiler-ir-function-seq-empty))))
+            (opt-inline-dup-leaf-plain callee-name)
+            (ir.compiler-ir-function-seq-empty)))
         2)]
     (= (opt-inline-shared-remaining-calls optimized 3) 0)))
 
@@ -28707,8 +28473,8 @@
         (opt-inline-shared-caller-names symbols 1)
         callee-name
         (ir.compiler-ir-function-seq-prepend
-          (& (opt-inline-dup-leaf-plain callee-name))
-          (& (ir.compiler-ir-function-seq-empty))))]
+          (opt-inline-dup-leaf-plain callee-name)
+          (ir.compiler-ir-function-seq-empty)))]
     [index : opt.OptFunctionIndex (opt.opt-function-index-build functions)]
     [census : opt.OptInlineCensus (opt.opt-inline-census-build index)]
     [flat-blocks : ir.CompilerIrBlockList
@@ -28808,13 +28574,12 @@
     (let
       [name : i64 (array-ref names at)]
       (ir.compiler-ir-function-seq-prepend
-        (& (opt-inline-hot-loop-cold-site-caller name callee-name))
-        (&
-          (opt-inline-hot-loop-cold-site-chain-from
-            names
-            (+ at 1)
-            callee-name
-            tail))))))
+        (opt-inline-hot-loop-cold-site-caller name callee-name)
+        (opt-inline-hot-loop-cold-site-chain-from
+          names
+          (+ at 1)
+          callee-name
+          tail)))))
 
 (define (compiler-optimize-inline-hot-loop-leaf-cold-site-refusal-ok?) : bool
   (let
@@ -28827,8 +28592,8 @@
           (opt-inline-dup-three-caller-names symbols)
           callee-name
           (ir.compiler-ir-function-seq-prepend
-            (& (opt-inline-dup-leaf-plain callee-name))
-            (& (ir.compiler-ir-function-seq-empty))))
+            (opt-inline-dup-leaf-plain callee-name)
+            (ir.compiler-ir-function-seq-empty)))
         2)]
     (and
       (=
@@ -28897,23 +28662,21 @@
       (opt-test-inline-program-functions
         (ast.ast-node-pool-reader-type-segment-bases)
         (ir.compiler-ir-function-seq-prepend
-          (&
-            (Function
-              symbols.main
-              (opt-inline-switch-params)
-              (I64)
-              16
-              (opt.opt-blocks-collect
-                opt-inline-hot-loop-budget-blocks-from!
-                callee-name
-                0
-                6)
-              Ordinary
-              false))
-          (&
-            (ir.compiler-ir-function-seq-prepend
-              (& (opt-inline-dup-leaf-plain callee-name))
-              (& (ir.compiler-ir-function-seq-empty)))))
+          (Function
+            symbols.main
+            (opt-inline-switch-params)
+            (I64)
+            16
+            (opt.opt-blocks-collect
+              opt-inline-hot-loop-budget-blocks-from!
+              callee-name
+              0
+              6)
+            Ordinary
+            false)
+          (ir.compiler-ir-function-seq-prepend
+            (opt-inline-dup-leaf-plain callee-name)
+            (ir.compiler-ir-function-seq-empty)))
         2)]
     (=
       (opt-count-direct-call-name-function-seq optimized "main" "inline_switch")
@@ -29174,11 +28937,10 @@
       (opt-test-inline-program-functions
         (ast.ast-node-pool-reader-type-segment-bases)
         (ir.compiler-ir-function-seq-prepend
-          (& (opt-inline-costly-switch-caller symbols))
-          (&
-            (ir.compiler-ir-function-seq-prepend
-              (& (opt-inline-costly-switch-callee symbols))
-              (& (ir.compiler-ir-function-seq-empty)))))
+          (opt-inline-costly-switch-caller symbols)
+          (ir.compiler-ir-function-seq-prepend
+            (opt-inline-costly-switch-callee symbols)
+            (ir.compiler-ir-function-seq-empty)))
         2)]
     (match (opt-function-seq-find optimized "main")
       [(Some main)
@@ -29230,11 +28992,10 @@
 
 (define (opt-inline-mut-param-functions [symbols : OptInlineMultiTestSymbols]) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (& (opt-inline-mut-param-caller symbols))
-    (&
-      (ir.compiler-ir-function-seq-prepend
-        (& (opt-inline-mut-param-callee symbols))
-        (& (ir.compiler-ir-function-seq-empty))))))
+    (opt-inline-mut-param-caller symbols)
+    (ir.compiler-ir-function-seq-prepend
+      (opt-inline-mut-param-callee symbols)
+      (ir.compiler-ir-function-seq-empty))))
 
 (define (compiler-optimize-inline-mut-param-loop-ok?) : bool
   (let
@@ -29285,11 +29046,10 @@
 (define (opt-inline-caller-phi-loop-functions
   [symbols : OptInlineMultiTestSymbols]) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (& (opt-inline-caller-phi-loop-caller symbols))
-    (&
-      (ir.compiler-ir-function-seq-prepend
-        (& (opt-inline-loop-callee symbols))
-        (& (ir.compiler-ir-function-seq-empty))))))
+    (opt-inline-caller-phi-loop-caller symbols)
+    (ir.compiler-ir-function-seq-prepend
+      (opt-inline-loop-callee symbols)
+      (ir.compiler-ir-function-seq-empty))))
 
 (define (compiler-optimize-inline-caller-phi-loop-ok?) : bool
   (let
@@ -29355,21 +29115,19 @@
 
 (define (opt-inline-nonleaf-functions [symbols : OptInlineMultiTestSymbols]) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (& (opt-inline-nonleaf-caller symbols))
-    (&
-      (ir.compiler-ir-function-seq-prepend
-        (& (opt-inline-nonleaf-callee symbols))
-        (& (ir.compiler-ir-function-seq-empty))))))
+    (opt-inline-nonleaf-caller symbols)
+    (ir.compiler-ir-function-seq-prepend
+      (opt-inline-nonleaf-callee symbols)
+      (ir.compiler-ir-function-seq-empty))))
 
 (define (opt-inline-nonleaf-functions-named
   [symbols : OptInlineMultiTestSymbols]
   [helper-name : i64]) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (& (opt-inline-nonleaf-caller symbols))
-    (&
-      (ir.compiler-ir-function-seq-prepend
-        (& (opt-inline-nonleaf-callee-named symbols helper-name))
-        (& (ir.compiler-ir-function-seq-empty))))))
+    (opt-inline-nonleaf-caller symbols)
+    (ir.compiler-ir-function-seq-prepend
+      (opt-inline-nonleaf-callee-named symbols helper-name)
+      (ir.compiler-ir-function-seq-empty))))
 
 ;; The caller's call to the multiblock call-carrying callee, and the callee's
 ;; own call, as span keys.
@@ -29556,14 +29314,12 @@
       (opt-test-inline-program-functions
         (ast.ast-node-pool-reader-type-segment-bases)
         (ir.compiler-ir-function-seq-prepend
-          (& (opt-inline-chain-main symbols))
-          (&
+          (opt-inline-chain-main symbols)
+          (ir.compiler-ir-function-seq-prepend
+            (opt-inline-chain-mid symbols)
             (ir.compiler-ir-function-seq-prepend
-              (& (opt-inline-chain-mid symbols))
-              (&
-                (ir.compiler-ir-function-seq-prepend
-                  (& (opt-inline-nonleaf-callee symbols))
-                  (& (ir.compiler-ir-function-seq-empty)))))))
+              (opt-inline-nonleaf-callee symbols)
+              (ir.compiler-ir-function-seq-empty))))
         2)]
     (match (opt-function-seq-find optimized "main")
       [(Some main)
@@ -29673,20 +29429,18 @@
 
 (define (opt-inline-tail-call-functions [symbols : OptInlineMultiTestSymbols]) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (& (opt-inline-nonleaf-caller symbols))
-    (&
-      (ir.compiler-ir-function-seq-prepend
-        (& (opt-inline-tail-call-callee symbols))
-        (& (ir.compiler-ir-function-seq-empty))))))
+    (opt-inline-nonleaf-caller symbols)
+    (ir.compiler-ir-function-seq-prepend
+      (opt-inline-tail-call-callee symbols)
+      (ir.compiler-ir-function-seq-empty))))
 
 (define (opt-inline-tail-call-indirect-functions
   [symbols : OptInlineMultiTestSymbols]) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (& (opt-inline-nonleaf-caller symbols))
-    (&
-      (ir.compiler-ir-function-seq-prepend
-        (& (opt-inline-tail-call-indirect-callee symbols))
-        (& (ir.compiler-ir-function-seq-empty))))))
+    (opt-inline-nonleaf-caller symbols)
+    (ir.compiler-ir-function-seq-prepend
+      (opt-inline-tail-call-indirect-callee symbols)
+      (ir.compiler-ir-function-seq-empty))))
 
 ;; A body whose exit arm is a direct tail call inlines, and the merged caller
 ;; carries the CONVERTED shape: the callee is gone, its tail call is an
@@ -29880,38 +29634,34 @@
 (define (opt-inline-single-block-tail-call-functions
   [symbols : OptInlineMultiTestSymbols]) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (& (opt-inline-nonleaf-caller symbols))
-    (&
-      (ir.compiler-ir-function-seq-prepend
-        (& (opt-inline-single-block-tail-call-callee symbols))
-        (& (ir.compiler-ir-function-seq-empty))))))
+    (opt-inline-nonleaf-caller symbols)
+    (ir.compiler-ir-function-seq-prepend
+      (opt-inline-single-block-tail-call-callee symbols)
+      (ir.compiler-ir-function-seq-empty))))
 
 (define (opt-inline-single-block-tail-call-indirect-functions
   [symbols : OptInlineMultiTestSymbols]) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (& (opt-inline-nonleaf-caller symbols))
-    (&
-      (ir.compiler-ir-function-seq-prepend
-        (& (opt-inline-single-block-tail-call-indirect-callee symbols))
-        (& (ir.compiler-ir-function-seq-empty))))))
+    (opt-inline-nonleaf-caller symbols)
+    (ir.compiler-ir-function-seq-prepend
+      (opt-inline-single-block-tail-call-indirect-callee symbols)
+      (ir.compiler-ir-function-seq-empty))))
 
 (define (opt-inline-single-block-self-tail-call-functions
   [symbols : OptInlineMultiTestSymbols]) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (& (opt-inline-nonleaf-caller symbols))
-    (&
-      (ir.compiler-ir-function-seq-prepend
-        (& (opt-inline-single-block-self-tail-call-callee symbols))
-        (& (ir.compiler-ir-function-seq-empty))))))
+    (opt-inline-nonleaf-caller symbols)
+    (ir.compiler-ir-function-seq-prepend
+      (opt-inline-single-block-self-tail-call-callee symbols)
+      (ir.compiler-ir-function-seq-empty))))
 
 (define (opt-inline-single-block-tail-call-to-caller-functions
   [symbols : OptInlineMultiTestSymbols]) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (& (opt-inline-nonleaf-caller symbols))
-    (&
-      (ir.compiler-ir-function-seq-prepend
-        (& (opt-inline-single-block-tail-call-to-caller-callee symbols))
-        (& (ir.compiler-ir-function-seq-empty))))))
+    (opt-inline-nonleaf-caller symbols)
+    (ir.compiler-ir-function-seq-prepend
+      (opt-inline-single-block-tail-call-to-caller-callee symbols)
+      (ir.compiler-ir-function-seq-empty))))
 
 ;; The wrapper inlines, and what lands at the site is the TAIL TARGET's call:
 ;; `%0 = call external_helper(7)`, in the caller's one block, with no tail call
@@ -30172,47 +29922,42 @@
 (define (opt-inline-tail-site-return-functions
   [symbols : OptInlineMultiTestSymbols]) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (& (opt-inline-tail-site-caller symbols))
-    (&
-      (ir.compiler-ir-function-seq-prepend
-        (& (opt-inline-tail-site-return-callee symbols))
-        (& (ir.compiler-ir-function-seq-empty))))))
+    (opt-inline-tail-site-caller symbols)
+    (ir.compiler-ir-function-seq-prepend
+      (opt-inline-tail-site-return-callee symbols)
+      (ir.compiler-ir-function-seq-empty))))
 
 (define (opt-inline-tail-site-tail-functions
   [symbols : OptInlineMultiTestSymbols]) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (& (opt-inline-tail-site-caller symbols))
-    (&
-      (ir.compiler-ir-function-seq-prepend
-        (& (opt-inline-single-block-tail-call-callee symbols))
-        (& (ir.compiler-ir-function-seq-empty))))))
+    (opt-inline-tail-site-caller symbols)
+    (ir.compiler-ir-function-seq-prepend
+      (opt-inline-single-block-tail-call-callee symbols)
+      (ir.compiler-ir-function-seq-empty))))
 
 (define (opt-inline-tail-site-indirect-functions
   [symbols : OptInlineMultiTestSymbols]) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (& (opt-inline-tail-site-indirect-caller symbols))
-    (&
-      (ir.compiler-ir-function-seq-prepend
-        (& (opt-inline-tail-site-return-callee symbols))
-        (& (ir.compiler-ir-function-seq-empty))))))
+    (opt-inline-tail-site-indirect-caller symbols)
+    (ir.compiler-ir-function-seq-prepend
+      (opt-inline-tail-site-return-callee symbols)
+      (ir.compiler-ir-function-seq-empty))))
 
 (define (opt-inline-tail-site-self-recursive-functions
   [symbols : OptInlineMultiTestSymbols]) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (& (opt-inline-tail-site-caller symbols))
-    (&
-      (ir.compiler-ir-function-seq-prepend
-        (& (opt-inline-self-tail-recursive-callee symbols))
-        (& (ir.compiler-ir-function-seq-empty))))))
+    (opt-inline-tail-site-caller symbols)
+    (ir.compiler-ir-function-seq-prepend
+      (opt-inline-self-tail-recursive-callee symbols)
+      (ir.compiler-ir-function-seq-empty))))
 
 (define (opt-inline-tail-site-mutual-functions
   [symbols : OptInlineMultiTestSymbols]) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (& (opt-inline-tail-site-caller symbols))
-    (&
-      (ir.compiler-ir-function-seq-prepend
-        (& (opt-inline-tail-site-mutual-callee symbols))
-        (& (ir.compiler-ir-function-seq-empty))))))
+    (opt-inline-tail-site-caller symbols)
+    (ir.compiler-ir-function-seq-prepend
+      (opt-inline-tail-site-mutual-callee symbols)
+      (ir.compiler-ir-function-seq-empty))))
 
 ;; (a) A `Return`-exit callee at a tail site: the body lands in the caller's one
 ;; block and the callee's `Return` IS the caller's `Return`. No call and no tail
@@ -30493,11 +30238,10 @@
 (define (opt-inline-repeated-nonleaf-predicate-functions
   [symbols : OptInlineMultiTestSymbols]) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (& (opt-inline-repeated-nonleaf-predicate-caller symbols))
-    (&
-      (ir.compiler-ir-function-seq-prepend
-        (& (opt-inline-repeated-nonleaf-predicate-callee symbols))
-        (& (ir.compiler-ir-function-seq-empty))))))
+    (opt-inline-repeated-nonleaf-predicate-caller symbols)
+    (ir.compiler-ir-function-seq-prepend
+      (opt-inline-repeated-nonleaf-predicate-callee symbols)
+      (ir.compiler-ir-function-seq-empty))))
 
 (define (compiler-optimize-inline-repeated-nonleaf-predicate-refusal-ok?) : bool
   (let
@@ -30744,15 +30488,13 @@
   [callee-name : i64]
   [value-ty : (& value-ty ast.AstType)]) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (&
-      (opt-inline-private-memory-test-caller
-        caller-name
-        callee-name
-        (deref value-ty)))
-    (&
-      (ir.compiler-ir-function-seq-prepend
-        (& (opt-inline-private-memory-test-callee callee-name (deref value-ty)))
-        (& (ir.compiler-ir-function-seq-empty))))))
+    (opt-inline-private-memory-test-caller
+      caller-name
+      callee-name
+      (deref value-ty))
+    (ir.compiler-ir-function-seq-prepend
+      (opt-inline-private-memory-test-callee callee-name (deref value-ty))
+      (ir.compiler-ir-function-seq-empty))))
 
 (define (compiler-optimize-inline-private-memory-boundary-ok?) : bool
   (let
@@ -31257,11 +30999,10 @@
   [caller-name : i64]
   [callee-name : i64]) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (& (opt-inline-alloc-sret-caller caller-name callee-name))
-    (&
-      (ir.compiler-ir-function-seq-prepend
-        (& (opt-inline-alloc-sret-callee callee-name))
-        (& (ir.compiler-ir-function-seq-empty))))))
+    (opt-inline-alloc-sret-caller caller-name callee-name)
+    (ir.compiler-ir-function-seq-prepend
+      (opt-inline-alloc-sret-callee callee-name)
+      (ir.compiler-ir-function-seq-empty))))
 
 ;; The splice itself: the call is gone, the merged caller verifies, and both
 ;; storage runs -- the caller's own and the one copy the site imported -- are
@@ -32111,7 +31852,8 @@
               pools
               (Program
                 (ir.compiler-ir-global-seq-empty)
-                (ir.compiler-ir-function-seq1 (& input))
+                (ir.compiler-ir-function-seq1
+                  (ir.clone-compiler-ir-function (& input)))
                 (ir.compiler-ir-extern-seq-empty)
                 ir.CompilerIrReturnStorageAuthority.None))]
           (match (opt-verify-program (& program))
@@ -32150,7 +31892,7 @@
     [functions : ir.CompilerIrFunctionSeq
       (opt.opt-tailrec-function-seq!
         (ast.ast-node-pool-reader-type-segment-bases)
-        (ir.compiler-ir-function-seq1 (& input)))]
+        (ir.compiler-ir-function-seq1 (ir.clone-compiler-ir-function (& input))))]
     [index : opt.OptFunctionIndex (opt.opt-function-index-build functions)]
     (test.assert-true
       (opt.opt-inline-tailrec-converted-slot?
@@ -34587,11 +34329,10 @@
     [symbols : OptGsfSymbols (opt-gsf-symbols)]
     [functions : ir.CompilerIrFunctionSeq
       (ir.compiler-ir-function-seq-prepend
-        (& (opt-gsf-writer-function symbols))
-        (&
-          (ir.compiler-ir-function-seq-prepend
-            (& (opt-gsf-probe-function symbols call?))
-            (& (ir.compiler-ir-function-seq-empty)))))]
+        (opt-gsf-writer-function symbols)
+        (ir.compiler-ir-function-seq-prepend
+          (opt-gsf-probe-function symbols call?)
+          (ir.compiler-ir-function-seq-empty)))]
     [cells : opt.OptGlobalCellSummary
       (opt-global-cell-summary-build
         (ast.ast-node-pool-reader-type-segment-bases)
@@ -34710,8 +34451,8 @@
     [symbols : OptGdpSymbols (opt-gdp-symbols)]
     [functions : ir.CompilerIrFunctionSeq
       (ir.compiler-ir-function-seq-prepend
-        (& (opt-gdp-probe-function symbols))
-        (& (ir.compiler-ir-function-seq-empty)))]
+        (opt-gdp-probe-function symbols)
+        (ir.compiler-ir-function-seq-empty))]
     [cells : opt.OptGlobalCellSummary
       (opt-global-cell-summary-build
         (ast.ast-node-pool-reader-type-segment-bases)
@@ -38361,8 +38102,8 @@
   [func : (& func ir.CompilerIrFunction)]) : ir.CompilerIrRepresentationIndex
   (opt-ssa-representation-index-for-functions
     (ir.compiler-ir-function-seq-prepend
-      func
-      (& (ir.compiler-ir-function-seq-empty)))))
+      (ir.clone-compiler-ir-function func)
+      (ir.compiler-ir-function-seq-empty))))
 
 (define (opt-ssa-representation-group-evidence-function [ty : ast.AstType]) : ir.CompilerIrFunction
   (Function
@@ -38833,13 +38574,11 @@
     [group-index : ir.CompilerIrRepresentationIndex
       (opt-ssa-representation-index-for-functions
         (ir.compiler-ir-function-seq-prepend
-          (& group-diamond)
-          (&
-            (ir.compiler-ir-function-seq-prepend
-              (&
-                (opt-ssa-representation-group-evidence-function
-                  (deref (& group-ty))))
-              (& (ir.compiler-ir-function-seq-empty))))))]
+          (ir.clone-compiler-ir-function (& group-diamond))
+          (ir.compiler-ir-function-seq-prepend
+            (opt-ssa-representation-group-evidence-function
+              (deref (& group-ty)))
+            (ir.compiler-ir-function-seq-empty))))]
     [missing-index : ir.CompilerIrRepresentationIndex
       (ir.compiler-ir-representation-index-empty)]
     [nominal-address-taken : ir.CompilerIrFunction
@@ -40262,23 +40001,19 @@
 (define (opt-licm-direct-call-clean-test-functions
   [symbols : OptLicmTestSymbols]) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (&
+    (opt-test-function-symbol
+      symbols.probe
+      (opt-test-instrs
+        (ir.ir-call 90 symbols.probe (Nil) (I64))
+        (irt.instr "return %90")))
+    (ir.compiler-ir-function-seq-prepend
       (opt-test-function-symbol
-        symbols.probe
-        (opt-test-instrs
-          (ir.ir-call 90 symbols.probe (Nil) (I64))
-          (irt.instr "return %90"))))
-    (&
+        symbols.writer
+        (irt.instrs "store_ptr %1, 1 : i64
+           return 0"))
       (ir.compiler-ir-function-seq-prepend
-        (&
-          (opt-test-function-symbol
-            symbols.writer
-            (irt.instrs "store_ptr %1, 1 : i64
-           return 0")))
-        (&
-          (ir.compiler-ir-function-seq-prepend
-            (& (opt-test-function-symbol symbols.leaf (irt.instrs "return 7")))
-            (& (ir.compiler-ir-function-seq-empty))))))))
+        (opt-test-function-symbol symbols.leaf (irt.instrs "return 7"))
+        (ir.compiler-ir-function-seq-empty)))))
 
 (cfg
   test
@@ -40585,11 +40320,10 @@
         (ast.ast-node-pool-reader-type-segment-bases)
         (&
           (ir.compiler-ir-function-seq1
-            (&
-              (opt-inline-sret-callee
-                sret?
-                (opt-callmem-roots-params sret-name)
-                (opt-callmem-roots-body mode)))))
+            (opt-inline-sret-callee
+              sret?
+              (opt-callmem-roots-params sret-name)
+              (opt-callmem-roots-body mode))))
         8)]
     (match (opt_i64_i64_map.get
       (& rows)
@@ -42373,8 +42107,8 @@
         false)]
     [functions
       (ir.compiler-ir-function-seq-prepend
-        (& callee)
-        (& (ir.compiler-ir-function-seq-empty)))]
+        callee
+        (ir.compiler-ir-function-seq-empty))]
     [aliases (opt.opt-licm-return-alias-map (& functions) 4)]
     [func
       (opt-licm-ls-optimized
@@ -58670,17 +58404,14 @@ exit:
         false)]
     [fn-seq : ir.CompilerIrFunctionSeq
       (ir.compiler-ir-function-seq-prepend
-        (& check-fn)
-        (&
+        check-fn
+        (ir.compiler-ir-function-seq-prepend
+          local-never-fn
           (ir.compiler-ir-function-seq-prepend
-            (& local-never-fn)
-            (&
-              (ir.compiler-ir-function-seq-prepend
-                (& local-caller-fn)
-                (&
-                  (ir.compiler-ir-function-seq-prepend
-                    (& gen-oob-caller-fn)
-                    (& (ir.compiler-ir-function-seq-empty)))))))))]
+            local-caller-fn
+            (ir.compiler-ir-function-seq-prepend
+              gen-oob-caller-fn
+              (ir.compiler-ir-function-seq-empty)))))]
     (opt.opt-external-summaries-install!
       (& globals)
       (& externs)
@@ -66720,70 +66451,57 @@ done:
     (ir.compiler-ir-function-seq-prepend
       ;; Wrapper precedes its leaf so the leaf-to-caller fixed point needs a
       ;; later round; leaf param 0 is wrapper argument/root 1.
-      (&
+      (opt-call-memory-test-function
+        wrapper
+        (ir.clone-compiler-ir-param-seq (& params))
+        (opt-test-instrs
+          (ir.ir-call
+            3
+            leaf
+            (ir.compiler-ir-call-args-two (Var 1) (Var 0))
+            (Unit))))
+      (ir.compiler-ir-function-seq-prepend
         (opt-call-memory-test-function
-          wrapper
+          leaf
           (ir.clone-compiler-ir-param-seq (& params))
-          (opt-test-instrs
-            (ir.ir-call
-              3
-              leaf
-              (ir.compiler-ir-call-args-two (Var 1) (Var 0))
-              (Unit)))))
-      (&
+          (irt.instrs "store_ptr %0, 9 : i64"))
         (ir.compiler-ir-function-seq-prepend
-          (&
+          (opt-call-memory-test-function
+            global-writer
+            (ir.clone-compiler-ir-param-seq (& params))
+            (irt.instrs "store @call_memory_global, 9 : i64"))
+          (ir.compiler-ir-function-seq-prepend
             (opt-call-memory-test-function
-              leaf
+              raw-writer
               (ir.clone-compiler-ir-param-seq (& params))
-              (irt.instrs "store_ptr %0, 9 : i64")))
-          (&
+              (irt.instrs "store_ptr %99, 9 : i64"))
             (ir.compiler-ir-function-seq-prepend
-              (&
+              (opt-call-memory-test-function
+                indirect-writer
+                (ir.clone-compiler-ir-param-seq (& params))
+                (opt-test-instrs
+                  (ir.ir-instr-call-indirect
+                    3
+                    (Function leaf)
+                    (Nil)
+                    (Unit)
+                    (Unit))))
+              (ir.compiler-ir-function-seq-prepend
                 (opt-call-memory-test-function
-                  global-writer
+                  recursive
                   (ir.clone-compiler-ir-param-seq (& params))
-                  (irt.instrs "store @call_memory_global, 9 : i64")))
-              (&
+                  (opt-test-instrs
+                    (ir.ir-call
+                      3
+                      recursive
+                      (ir.compiler-ir-call-args-two (Var 0) (Var 1))
+                      (Unit))))
                 (ir.compiler-ir-function-seq-prepend
-                  (&
-                    (opt-call-memory-test-function
-                      raw-writer
-                      (ir.clone-compiler-ir-param-seq (& params))
-                      (irt.instrs "store_ptr %99, 9 : i64")))
-                  (&
-                    (ir.compiler-ir-function-seq-prepend
-                      (&
-                        (opt-call-memory-test-function
-                          indirect-writer
-                          (ir.clone-compiler-ir-param-seq (& params))
-                          (opt-test-instrs
-                            (ir.ir-instr-call-indirect
-                              3
-                              (Function leaf)
-                              (Nil)
-                              (Unit)
-                              (Unit)))))
-                      (&
-                        (ir.compiler-ir-function-seq-prepend
-                          (&
-                            (opt-call-memory-test-function
-                              recursive
-                              (ir.clone-compiler-ir-param-seq (& params))
-                              (opt-test-instrs
-                                (ir.ir-call
-                                  3
-                                  recursive
-                                  (ir.compiler-ir-call-args-two (Var 0) (Var 1))
-                                  (Unit)))))
-                          (&
-                            (ir.compiler-ir-function-seq-prepend
-                              (&
-                                (opt-call-memory-test-function
-                                  clean
-                                  params
-                                  (ir.compiler-ir-instr-seq-empty)))
-                              (& (ir.compiler-ir-function-seq-empty)))))))))))))))))
+                  (opt-call-memory-test-function
+                    clean
+                    params
+                    (ir.compiler-ir-instr-seq-empty))
+                  (ir.compiler-ir-function-seq-empty))))))))))
 
 ;; A CYCLE of two mutually recursive writers. Each stores through the element
 ;; buffer its own descriptor parameter names and hands that same descriptor to
@@ -66820,19 +66538,16 @@ done:
   [cell : i64]
   [global? : bool]) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (&
+    (opt-call-memory-test-function
+      first
+      (opt-load-cse-descriptor-params)
+      (opt-call-memory-cycle-body second cell false))
+    (ir.compiler-ir-function-seq-prepend
       (opt-call-memory-test-function
-        first
+        second
         (opt-load-cse-descriptor-params)
-        (opt-call-memory-cycle-body second cell false)))
-    (&
-      (ir.compiler-ir-function-seq-prepend
-        (&
-          (opt-call-memory-test-function
-            second
-            (opt-load-cse-descriptor-params)
-            (opt-call-memory-cycle-body first cell global?)))
-        (& (ir.compiler-ir-function-seq-empty))))))
+        (opt-call-memory-cycle-body first cell global?))
+      (ir.compiler-ir-function-seq-empty))))
 
 ;; The cycle under a chain of `depth` callers, each handing its descriptor to
 ;; the one below and the last to the cycle's first member. Every row on the
@@ -66850,15 +66565,14 @@ done:
   (if (= depth 0)
     (opt-call-memory-cycle-functions first second cell false)
     (ir.compiler-ir-function-seq-prepend
-      (&
-        (opt-call-memory-test-function
-          (opt-call-memory-chain-symbol depth)
-          (opt-load-cse-descriptor-params)
-          (opt-call-memory-cycle-tail
-            (if (= depth 1)
-              first
-              (opt-call-memory-chain-symbol (- depth 1))))))
-      (& (opt-call-memory-chain-functions first second cell (- depth 1))))))
+      (opt-call-memory-test-function
+        (opt-call-memory-chain-symbol depth)
+        (opt-load-cse-descriptor-params)
+        (opt-call-memory-cycle-tail
+          (if (= depth 1)
+            first
+            (opt-call-memory-chain-symbol (- depth 1)))))
+      (opt-call-memory-chain-functions first second cell (- depth 1)))))
 
 (define (opt-call-memory-cycle-clean-bits
   [first : i64]
@@ -66928,18 +66642,17 @@ done:
   (if (= rung rungs)
     (ir.compiler-ir-function-seq-empty)
     (ir.compiler-ir-function-seq-prepend
-      (&
-        (opt-call-memory-test-function
-          (opt-call-memory-ladder-symbol rung)
-          (opt-load-cse-descriptor-params)
-          (if (= rung writer)
-            (opt-test-instrs-with-tail
-              (opt-call-memory-ladder-calls rung rungs)
-              (ir.CompilerIrInstr.Load 2 (Var 0) (U64))
-              (irt.instr "%3 = gep %2, 4 : u64")
-              (irt.instr "store_ptr %3, 7 : u64"))
-            (opt-call-memory-ladder-calls rung rungs))))
-      (& (opt-call-memory-ladder-functions (+ rung 1) rungs writer)))))
+      (opt-call-memory-test-function
+        (opt-call-memory-ladder-symbol rung)
+        (opt-load-cse-descriptor-params)
+        (if (= rung writer)
+          (opt-test-instrs-with-tail
+            (opt-call-memory-ladder-calls rung rungs)
+            (ir.CompilerIrInstr.Load 2 (Var 0) (U64))
+            (irt.instr "%3 = gep %2, 4 : u64")
+            (irt.instr "store_ptr %3, 7 : u64"))
+          (opt-call-memory-ladder-calls rung rungs)))
+      (opt-call-memory-ladder-functions (+ rung 1) rungs writer))))
 
 ;; 0: the exact element summary on every rung; 1: every rung `unknown` (the
 ;; round cap fired); 2: anything else, which is unsound or a partial fallback.
@@ -67058,17 +66771,16 @@ done:
 ;; array as a descriptor handle beside a scalar the builder must leave out.
 (define (opt-call-memory-global-element-functions [writer : i64] [array : i64]) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (&
-      (opt-call-memory-test-function
-        writer
-        (ir.compiler-ir-param-seq-empty)
-        (opt-test-instrs
-          (ir.ir-gep 0 (Global array) (I64 0) (U64))
-          (ir.CompilerIrInstr.Load 1 (Var 0) (U64))
-          (irt.instr "%2 = gep %1, 4 : u64")
-          (irt.instr "store_ptr %2, 7 : u64")
-          (ir.CompilerIrInstr.Return (No)))))
-    (& (ir.compiler-ir-function-seq-empty))))
+    (opt-call-memory-test-function
+      writer
+      (ir.compiler-ir-param-seq-empty)
+      (opt-test-instrs
+        (ir.ir-gep 0 (Global array) (I64 0) (U64))
+        (ir.CompilerIrInstr.Load 1 (Var 0) (U64))
+        (irt.instr "%2 = gep %1, 4 : u64")
+        (irt.instr "store_ptr %2, 7 : u64")
+        (ir.CompilerIrInstr.Return (No))))
+    (ir.compiler-ir-function-seq-empty)))
 
 (define (opt-call-memory-global-element-globals [array : i64] [scalar : i64]) : ir.CompilerIrGlobalSeq
   (let
@@ -67271,34 +66983,27 @@ done:
 
 (define (opt-cl-test-functions [symbols : OptClTestSymbols]) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (& (opt-cl-test-init-function symbols.init-array 16))
-    (&
+    (opt-cl-test-init-function symbols.init-array 16)
+    (ir.compiler-ir-function-seq-prepend
+      (opt-cl-test-init-function symbols.init-stored 32)
       (ir.compiler-ir-function-seq-prepend
-        (& (opt-cl-test-init-function symbols.init-stored 32))
-        (&
+        (opt-cl-test-init-function symbols.init-escaped 48)
+        (ir.compiler-ir-function-seq-prepend
+          (opt-cl-test-init-function symbols.init-header 64)
           (ir.compiler-ir-function-seq-prepend
-            (& (opt-cl-test-init-function symbols.init-escaped 48))
-            (&
-              (ir.compiler-ir-function-seq-prepend
-                (& (opt-cl-test-init-function symbols.init-header 64))
-                (&
-                  (ir.compiler-ir-function-seq-prepend
-                    (&
-                      (opt-cl-test-reader
-                        symbols.reader
-                        symbols.array
-                        symbols.stored
-                        symbols.escaped
-                        symbols.header
-                        symbols.sink))
-                    (&
-                      (ir.compiler-ir-function-seq-prepend
-                        (&
-                          (opt-call-memory-test-function
-                            symbols.sink
-                            (opt-load-cse-descriptor-params)
-                            (irt.instrs "return")))
-                        (& (ir.compiler-ir-function-seq-empty))))))))))))))
+            (opt-cl-test-reader
+              symbols.reader
+              symbols.array
+              symbols.stored
+              symbols.escaped
+              symbols.header
+              symbols.sink)
+            (ir.compiler-ir-function-seq-prepend
+              (opt-call-memory-test-function
+                symbols.sink
+                (opt-load-cse-descriptor-params)
+                (irt.instrs "return"))
+              (ir.compiler-ir-function-seq-empty))))))))
 
 (define (compiler-optimize-load-cse-self-test) : i64
   (let
@@ -69692,16 +69397,15 @@ done:
       (opt-const-global-early-test-blocks symbols)]
     [functions : ir.CompilerIrFunctionSeq
       (ir.compiler-ir-function-seq-prepend
-        (&
-          (Function
-            (opt-test-symbol "f")
-            (ir.compiler-ir-param-seq-empty)
-            (I64)
-            17
-            (ir.clone-compiler-ir-block-list (& blocks))
-            Ordinary
-            false))
-        (& (ir.compiler-ir-function-seq-empty)))]
+        (Function
+          (opt-test-symbol "f")
+          (ir.compiler-ir-param-seq-empty)
+          (I64)
+          17
+          (ir.clone-compiler-ir-block-list (& blocks))
+          Ordinary
+          false)
+        (ir.compiler-ir-function-seq-empty))]
     [table : opt_i64_i64_map.Map (opt-test-const-divisors globals functions)]
     [rewritten : ir.CompilerIrBlockList
       (opt-const-divisor-rewrite-blocks table (& blocks))]
@@ -69915,24 +69619,23 @@ done:
 
 (define (opt-gc-test-functions1 [f : (& f ir.CompilerIrFunction)]) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    f
-    (& (ir.compiler-ir-function-seq-empty))))
+    (ir.clone-compiler-ir-function f)
+    (ir.compiler-ir-function-seq-empty)))
 
 (define (opt-gc-test-functions2
   [f : (& f ir.CompilerIrFunction)]
   [g : ir.CompilerIrFunction]) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    f
-    (&
-      (ir.compiler-ir-function-seq-prepend
-        (& g)
-        (& (ir.compiler-ir-function-seq-empty))))))
+    (ir.clone-compiler-ir-function f)
+    (ir.compiler-ir-function-seq-prepend g (ir.compiler-ir-function-seq-empty))))
 
 (define (opt-gc-test-functions3
   [f : (& ir.CompilerIrFunction)]
   [g : ir.CompilerIrFunction]
   [h : ir.CompilerIrFunction]) : ir.CompilerIrFunctionSeq
-  (ir.compiler-ir-function-seq-prepend f (& (opt-gc-test-functions2 g h))))
+  (ir.compiler-ir-function-seq-prepend
+    (ir.clone-compiler-ir-function f)
+    (opt-gc-test-functions2 g h)))
 
 (define (opt-gc-test-summaries
   [symbols : OptGcTestSymbols]
@@ -73709,11 +73412,10 @@ done:
 
 (define (opt-lp-test-program-functions [symbols : OptLpTestSymbols]) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (& (opt-lp-test-writer-function symbols))
-    (&
-      (ir.compiler-ir-function-seq-prepend
-        (& (opt-lp-test-opaque-callee-function symbols))
-        (& (ir.compiler-ir-function-seq-empty))))))
+    (opt-lp-test-writer-function symbols)
+    (ir.compiler-ir-function-seq-prepend
+      (opt-lp-test-opaque-callee-function symbols)
+      (ir.compiler-ir-function-seq-empty))))
 
 (define (opt-lp-test-cells [symbols : OptLpTestSymbols]) : opt.OptGlobalCellSummary
   (opt-global-cell-summary-build
@@ -74418,25 +74120,21 @@ done:
 
 (define (opt-mr-test-functions [symbols : OptMrTestSymbols]) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (& (opt-mr-write-function symbols.write-a symbols.a))
-    (&
+    (opt-mr-write-function symbols.write-a symbols.a)
+    (ir.compiler-ir-function-seq-prepend
+      (opt-mr-write-via-function symbols)
       (ir.compiler-ir-function-seq-prepend
-        (& (opt-mr-write-via-function symbols))
-        (&
+        (opt-mr-write-function symbols.write-b symbols.b)
+        (ir.compiler-ir-function-seq-prepend
+          (opt-mr-elem-function symbols)
           (ir.compiler-ir-function-seq-prepend
-            (& (opt-mr-write-function symbols.write-b symbols.b))
-            (&
-              (ir.compiler-ir-function-seq-prepend
-                (& (opt-mr-elem-function symbols))
-                (&
-                  (ir.compiler-ir-function-seq-prepend
-                    (& (opt-mr-opaque-function symbols))
-                    (& (ir.compiler-ir-function-seq-empty))))))))))))
+            (opt-mr-opaque-function symbols)
+            (ir.compiler-ir-function-seq-empty)))))))
 
 (define (opt-mr-addr-functions [symbols : OptMrTestSymbols]) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (& (opt-mr-addr-function symbols))
-    (& (opt-mr-test-functions symbols))))
+    (opt-mr-addr-function symbols)
+    (opt-mr-test-functions symbols)))
 
 (define (opt-mr-test-cells [symbols : OptMrTestSymbols]) : opt.OptGlobalCellSummary
   (opt-global-cell-summary-build
@@ -75098,84 +74796,55 @@ done:
 
 (define (opt-le-test-functions [symbols : OptLeTestSymbols]) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (& (opt-le-ctor-function symbols.ctor (Var 0)))
-    (&
+    (opt-le-ctor-function symbols.ctor (Var 0))
+    (ir.compiler-ir-function-seq-prepend
+      (opt-le-ctor-function symbols.ctor-short (I64 0))
       (ir.compiler-ir-function-seq-prepend
-        (& (opt-le-ctor-function symbols.ctor-short (I64 0)))
-        (&
+        (opt-le-init-function symbols.init-a symbols.ctor)
+        (ir.compiler-ir-function-seq-prepend
+          (opt-le-init-function symbols.init-b symbols.ctor)
           (ir.compiler-ir-function-seq-prepend
-            (& (opt-le-init-function symbols.init-a symbols.ctor))
-            (&
+            (opt-le-init-function symbols.init-c symbols.ctor)
+            (ir.compiler-ir-function-seq-prepend
+              (opt-le-init-function symbols.init-d symbols.ctor)
               (ir.compiler-ir-function-seq-prepend
-                (& (opt-le-init-function symbols.init-b symbols.ctor))
-                (&
+                (opt-le-init-function symbols.init-e symbols.ctor)
+                (ir.compiler-ir-function-seq-prepend
+                  (opt-le-init-function symbols.init-f symbols.ctor)
                   (ir.compiler-ir-function-seq-prepend
-                    (& (opt-le-init-function symbols.init-c symbols.ctor))
-                    (&
-                      (ir.compiler-ir-function-seq-prepend
-                        (& (opt-le-init-function symbols.init-d symbols.ctor))
-                        (&
-                          (ir.compiler-ir-function-seq-prepend
-                            (&
-                              (opt-le-init-function symbols.init-e symbols.ctor))
-                            (&
-                              (ir.compiler-ir-function-seq-prepend
-                                (&
-                                  (opt-le-init-function
-                                    symbols.init-f
-                                    symbols.ctor))
-                                (&
-                                  (ir.compiler-ir-function-seq-prepend
-                                    (&
-                                      (opt-le-init-function
-                                        symbols.init-g
-                                        symbols.ctor))
-                                    (&
-                                      (ir.compiler-ir-function-seq-prepend
-                                        (&
-                                          (opt-le-init-function
-                                            symbols.init-h
-                                            symbols.ctor-short))
-                                        (&
-                                          (opt-le-test-driver-functions symbols))))))))))))))))))))))
+                    (opt-le-init-function symbols.init-g symbols.ctor)
+                    (ir.compiler-ir-function-seq-prepend
+                      (opt-le-init-function symbols.init-h symbols.ctor-short)
+                      (opt-le-test-driver-functions symbols))))))))))))
 
 (define (opt-le-test-driver-functions [symbols : OptLeTestSymbols]) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (& (opt-le-reset-function symbols))
-    (&
+    (opt-le-reset-function symbols)
+    (ir.compiler-ir-function-seq-prepend
+      (opt-le-reset-pair-function
+        symbols.reset-split
+        symbols
+        symbols.d
+        symbols.e
+        symbols.reader)
       (ir.compiler-ir-function-seq-prepend
-        (&
-          (opt-le-reset-pair-function
-            symbols.reset-split
-            symbols
-            symbols.d
-            symbols.e
-            symbols.reader))
-        (&
+        (opt-le-reset-pair-function
+          symbols.reset-clean
+          symbols
+          symbols.f
+          symbols.g
+          symbols.nop)
+        (ir.compiler-ir-function-seq-prepend
+          (opt-le-reset-h-function symbols)
           (ir.compiler-ir-function-seq-prepend
-            (&
-              (opt-le-reset-pair-function
-                symbols.reset-clean
-                symbols
-                symbols.f
-                symbols.g
-                symbols.nop))
-            (&
+            (opt-le-grow-function symbols)
+            (ir.compiler-ir-function-seq-prepend
+              (opt-le-pass-c-function symbols)
               (ir.compiler-ir-function-seq-prepend
-                (& (opt-le-reset-h-function symbols))
-                (&
-                  (ir.compiler-ir-function-seq-prepend
-                    (& (opt-le-grow-function symbols))
-                    (&
-                      (ir.compiler-ir-function-seq-prepend
-                        (& (opt-le-pass-c-function symbols))
-                        (&
-                          (ir.compiler-ir-function-seq-prepend
-                            (& (opt-le-reader-function symbols))
-                            (&
-                              (ir.compiler-ir-function-seq-prepend
-                                (& (opt-le-nop-function symbols))
-                                (& (ir.compiler-ir-function-seq-empty))))))))))))))))))
+                (opt-le-reader-function symbols)
+                (ir.compiler-ir-function-seq-prepend
+                  (opt-le-nop-function symbols)
+                  (ir.compiler-ir-function-seq-empty))))))))))
 
 ;; The one call-memory row the walk consults: the grow writes through parameter
 ;; 0, which is what drops the member whose box it is handed.
@@ -75332,13 +75001,13 @@ done:
     [abort : i64 (opt-test-symbol "tl_oob_abort")]
     (for [i (iterator.range 0 functions.len)]
       (let
-        [func (ir.compiler-ir-function-seq-ref functions i)]
-        [blocks (opt.opt-function-blocks (& func))]
+        [func (ir.compiler-ir-function-seq-borrow functions i)]
+        [blocks (opt.opt-function-blocks func)]
         (ir.compiler-ir-function-builder-push!
           (&mut builder)
           (opt.opt-function-with-frame-blocks
-            (& func)
-            (opt.opt-function-frame (& func))
+            func
+            (opt.opt-function-frame func)
             (opt.opt-blocks-map-seq
               blocks
               opt-le-raw-test-runtime
@@ -76192,68 +75861,50 @@ done:
 
 (define (opt-og-base-functions [symbols : OptOgTestSymbols]) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (& (opt-og-param-writer symbols.mut-writer false))
-    (&
+    (opt-og-param-writer symbols.mut-writer false)
+    (ir.compiler-ir-function-seq-prepend
+      (opt-og-param-writer symbols.shared-writer true)
       (ir.compiler-ir-function-seq-prepend
-        (& (opt-og-param-writer symbols.shared-writer true))
-        (&
+        (opt-og-param-writer symbols.mixed-writer false)
+        (ir.compiler-ir-function-seq-prepend
+          (opt-og-caller symbols.call-mut 30 symbols.mut-writer symbols.a)
           (ir.compiler-ir-function-seq-prepend
-            (& (opt-og-param-writer symbols.mixed-writer false))
-            (&
+            (opt-og-caller
+              symbols.call-shared
+              31
+              symbols.shared-writer
+              symbols.b)
+            (ir.compiler-ir-function-seq-prepend
+              (opt-og-caller
+                symbols.call-mixed-a
+                32
+                symbols.mixed-writer
+                symbols.a)
               (ir.compiler-ir-function-seq-prepend
-                (&
-                  (opt-og-caller
-                    symbols.call-mut
-                    30
-                    symbols.mut-writer
-                    symbols.a))
-                (&
+                (opt-og-caller
+                  symbols.call-mixed-c
+                  33
+                  symbols.mixed-writer
+                  symbols.c)
+                (ir.compiler-ir-function-seq-prepend
+                  (opt-og-indirect-function symbols)
                   (ir.compiler-ir-function-seq-prepend
-                    (&
-                      (opt-og-caller
-                        symbols.call-shared
-                        31
-                        symbols.shared-writer
-                        symbols.b))
-                    (&
-                      (ir.compiler-ir-function-seq-prepend
-                        (&
-                          (opt-og-caller
-                            symbols.call-mixed-a
-                            32
-                            symbols.mixed-writer
-                            symbols.a))
-                        (&
-                          (ir.compiler-ir-function-seq-prepend
-                            (&
-                              (opt-og-caller
-                                symbols.call-mixed-c
-                                33
-                                symbols.mixed-writer
-                                symbols.c))
-                            (&
-                              (ir.compiler-ir-function-seq-prepend
-                                (& (opt-og-indirect-function symbols))
-                                (&
-                                  (ir.compiler-ir-function-seq-prepend
-                                    (& (opt-og-local-writer-function symbols))
-                                    (&
-                                      (ir.compiler-ir-function-seq-prepend
-                                        (&
-                                          (opt-mr-one-block-function
-                                            symbols.plain
-                                            (opt-mr-return-zero)))
-                                        (& (ir.compiler-ir-function-seq-empty))))))))))))))))))))))
+                    (opt-og-local-writer-function symbols)
+                    (ir.compiler-ir-function-seq-prepend
+                      (opt-mr-one-block-function
+                        symbols.plain
+                        (opt-mr-return-zero))
+                      (ir.compiler-ir-function-seq-empty))))))))))))
 
 (define (opt-og-escape-functions [symbols : OptOgTestSymbols]) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (& (opt-og-escape-function symbols))
-    (& (opt-og-base-functions symbols))))
+    (opt-og-escape-function symbols)
+    (opt-og-base-functions symbols)))
 
 (define (opt-og-addr-functions [symbols : OptOgTestSymbols]) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (& (opt-og-addr-function symbols))
-    (& (opt-og-base-functions symbols))))
+    (opt-og-addr-function symbols)
+    (opt-og-base-functions symbols)))
 
 (define (opt-og-build
   [symbols : OptOgTestSymbols]
@@ -76309,14 +75960,12 @@ done:
     [fixture (opt-snapshot-test-function before)]
     [functions
       (ir.compiler-ir-function-seq-prepend
-        (& (opt-test-closed-world-main))
-        (&
-          (ir.compiler-ir-function-seq-prepend
-            (& fixture)
-            (&
-              (if address-taken
-                (opt-mr-addr-functions symbols)
-                (opt-mr-test-functions symbols))))))]
+        (opt-test-closed-world-main)
+        (ir.compiler-ir-function-seq-prepend
+          (ir.clone-compiler-ir-function (& fixture))
+          (if address-taken
+            (opt-mr-addr-functions symbols)
+            (opt-mr-test-functions symbols))))]
     [bases (ast.ast-node-pool-reader-type-segment-bases)]
     [summaries
       (opt.opt-build-program-summaries
@@ -76528,11 +76177,10 @@ done:
         false)]
     [functions
       (ir.compiler-ir-function-seq-prepend
-        (& fixture)
-        (&
-          (ir.compiler-ir-function-seq-prepend
-            (& reader)
-            (& (ir.compiler-ir-function-seq-empty)))))]
+        (ir.clone-compiler-ir-function (& fixture))
+        (ir.compiler-ir-function-seq-prepend
+          (ir.clone-compiler-ir-function (& reader))
+          (ir.compiler-ir-function-seq-empty)))]
     [out
       (opt-pure-call-inline-memory-install!
         (ast.ast-node-pool-reader-context-current)
@@ -76570,11 +76218,10 @@ done:
         false)]
     [functions
       (ir.compiler-ir-function-seq-prepend
-        (& fixture)
-        (&
-          (ir.compiler-ir-function-seq-prepend
-            (& reader)
-            (& (ir.compiler-ir-function-seq-empty)))))]
+        (ir.clone-compiler-ir-function (& fixture))
+        (ir.compiler-ir-function-seq-prepend
+          (ir.clone-compiler-ir-function (& reader))
+          (ir.compiler-ir-function-seq-empty)))]
     [out
       (opt-pure-call-inline-memory-install!
         (ast.ast-node-pool-reader-context-current)
@@ -76670,8 +76317,8 @@ done:
          }")]
     [functions
       (ir.compiler-ir-function-seq-prepend
-        (& fixture)
-        (& (ir.compiler-ir-function-seq1 (& reader))))]
+        (ir.clone-compiler-ir-function (& fixture))
+        (ir.compiler-ir-function-seq1 reader))]
     [scratch (arena.tl_arena_make_small)]
     [_normalize : unit
       (in-arena
@@ -76721,11 +76368,10 @@ done:
            return %2")]
     [functions
       (ir.compiler-ir-function-seq-prepend
-        (& fixture)
-        (&
-          (ir.compiler-ir-function-seq-prepend
-            (& (opt-test-closed-world-main))
-            (& (opt-cl-test-functions symbols)))))]
+        (ir.clone-compiler-ir-function (& fixture))
+        (ir.compiler-ir-function-seq-prepend
+          (opt-test-closed-world-main)
+          (opt-cl-test-functions symbols)))]
     [before-inline
       (opt-pure-call-inline-memory-install!
         (ast.ast-node-pool-reader-context-current)
@@ -76739,12 +76385,18 @@ done:
         (& (ir.compiler-ir-extern-seq-empty))
         (& before-inline)
         2)]
+    [_retained-check : unit
+      (let
+        [retained (ir.compiler-ir-function-seq-borrow (& before-inline) 0)]
+        (test.assert-true
+          (opt.opt-function-eq bases (& retained) (& fixture))
+          "the released constant-length analysis leaves its input body intact"))]
     [normalized
       (opt.opt-global-snapshot-normalize-functions
         (& summaries)
         (& summaries.call-memory)
         (opt.OptGlobalSnapshotPolicy false false)
-        (& before-inline))]
+        before-inline)]
     [expected
       (opt-snapshot-test-function
         "entry:
@@ -76755,11 +76407,6 @@ done:
     (test.assert-true
       (opt.opt-function-eq bases (& actual) (& expected))
       "a descriptor capture rematerializes before its read and leaves no escape")
-    (let
-      [retained (ir.compiler-ir-function-seq-borrow (& before-inline) 0)]
-      (test.assert-true
-        (opt.opt-function-eq bases (& retained) (& fixture))
-        "the released constant-length analysis leaves its input body intact"))
     (test.assert-true
       (=
         (match (opt.opt-sym-map-get (& summaries.const-lengths) symbols.array)
@@ -77367,11 +77014,10 @@ return 0" true)
     (& externs)
     (&
       (ir.compiler-ir-function-seq-prepend
-        (& (opt-test-closed-world-main))
-        (&
-          (ir.compiler-ir-function-seq-prepend
-            (& (opt-alias-test-wrapper wrapper))
-            (& (opt-mr-test-functions symbols))))))
+        (opt-test-closed-world-main)
+        (ir.compiler-ir-function-seq-prepend
+          (opt-alias-test-wrapper wrapper)
+          (opt-mr-test-functions symbols))))
     2))
 
 ;; `blocks` after load GVN under the program's summaries.
@@ -77923,16 +77569,14 @@ return 0" true)
 ;; the three named ones, so the shared tail has a writer of its own.
 (define (opt-og-pad-writer-functions [symbols : OptOgTestSymbols] [index : i64]) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (&
-      (opt-og-caller
-        (opt-test-symbol "og_call_pad")
-        41
-        (opt-test-symbol "og_pad_writer")
-        (opt-og-pad-name index)))
-    (&
-      (ir.compiler-ir-function-seq-prepend
-        (& (opt-og-param-writer (opt-test-symbol "og_pad_writer") false))
-        (& (opt-og-base-functions symbols))))))
+    (opt-og-caller
+      (opt-test-symbol "og_call_pad")
+      41
+      (opt-test-symbol "og_pad_writer")
+      (opt-og-pad-name index))
+    (ir.compiler-ir-function-seq-prepend
+      (opt-og-param-writer (opt-test-symbol "og_pad_writer") false)
+      (opt-og-base-functions symbols))))
 
 (define (compiler-optimize-global-obj-overflow-self-test) : i64
   (let
@@ -78793,134 +78437,113 @@ return 0" true)
   (let
     [callees : ir.CompilerIrFunctionSeq
       (ir.compiler-ir-function-seq-prepend
-        (& (opt-ag-function symbols.helper (opt-ag-param-check-instrs (- 0 1))))
-        (&
+        (opt-ag-function symbols.helper (opt-ag-param-check-instrs (- 0 1)))
+        (ir.compiler-ir-function-seq-prepend
+          (opt-ag-function symbols.split (opt-mr-return-zero))
           (ir.compiler-ir-function-seq-prepend
-            (& (opt-ag-function symbols.split (opt-mr-return-zero)))
-            (&
-              (ir.compiler-ir-function-seq-prepend
-                (& (opt-ag-function symbols.taken (opt-mr-return-zero)))
-                (&
-                  (ir.compiler-ir-function-seq-prepend
-                    (&
-                      (opt-ag-function
-                        symbols.recur
-                        (opt-test-instr-seq-prepend
-                          (opt-ag-call-instr
-                            20
-                            symbols.recur
-                            (Global (opt-test-symbol "le_a"))
-                            (Global (opt-test-symbol "le_b")))
-                          (opt-mr-return-zero))))
-                    (&
-                      (ir.compiler-ir-function-seq-prepend
-                        (&
-                          (opt-ag-function
-                            symbols.drift
-                            (opt-test-instr-seq-prepend
-                              (opt-ag-call-instr
-                                20
-                                symbols.drift
-                                (Var 1)
-                                (Global (opt-test-symbol "le_b")))
-                              (opt-mr-return-zero))))
-                        (&
-                          (ir.compiler-ir-function-seq-prepend
-                            (&
-                              (opt-ag-function
-                                symbols.cabi
-                                (opt-mr-return-zero)))
-                            (& (ir.compiler-ir-function-seq-empty)))))))))))))]
-    (if (not with-callers?)
-      callees
-      (ir.compiler-ir-function-seq-prepend
-        (&
-          (opt-ag-function
-            symbols.caller
-            (opt-test-instr-seq-prepend
-              (opt-ag-call-instr
-                20
-                symbols.helper
-                (Global (opt-test-symbol "le_a"))
-                (Global (opt-test-symbol "le_b")))
-              (opt-mr-return-zero))))
-        (&
-          (ir.compiler-ir-function-seq-prepend
-            (&
+            (opt-ag-function symbols.taken (opt-mr-return-zero))
+            (ir.compiler-ir-function-seq-prepend
               (opt-ag-function
-                symbols.split-caller
+                symbols.recur
                 (opt-test-instr-seq-prepend
                   (opt-ag-call-instr
                     20
-                    symbols.split
+                    symbols.recur
                     (Global (opt-test-symbol "le_a"))
                     (Global (opt-test-symbol "le_b")))
+                  (opt-mr-return-zero)))
+              (ir.compiler-ir-function-seq-prepend
+                (opt-ag-function
+                  symbols.drift
                   (opt-test-instr-seq-prepend
                     (opt-ag-call-instr
-                      21
-                      symbols.split
-                      (Var 30)
+                      20
+                      symbols.drift
+                      (Var 1)
                       (Global (opt-test-symbol "le_b")))
-                    (opt-mr-return-zero)))))
-            (&
+                    (opt-mr-return-zero)))
+                (ir.compiler-ir-function-seq-prepend
+                  (opt-ag-function symbols.cabi (opt-mr-return-zero))
+                  (ir.compiler-ir-function-seq-empty)))))))]
+    (if (not with-callers?)
+      callees
+      (ir.compiler-ir-function-seq-prepend
+        (opt-ag-function
+          symbols.caller
+          (opt-test-instr-seq-prepend
+            (opt-ag-call-instr
+              20
+              symbols.helper
+              (Global (opt-test-symbol "le_a"))
+              (Global (opt-test-symbol "le_b")))
+            (opt-mr-return-zero)))
+        (ir.compiler-ir-function-seq-prepend
+          (opt-ag-function
+            symbols.split-caller
+            (opt-test-instr-seq-prepend
+              (opt-ag-call-instr
+                20
+                symbols.split
+                (Global (opt-test-symbol "le_a"))
+                (Global (opt-test-symbol "le_b")))
+              (opt-test-instr-seq-prepend
+                (opt-ag-call-instr
+                  21
+                  symbols.split
+                  (Var 30)
+                  (Global (opt-test-symbol "le_b")))
+                (opt-mr-return-zero))))
+          (ir.compiler-ir-function-seq-prepend
+            (opt-ag-function
+              symbols.taken-caller
+              (opt-test-instr-seq-prepend
+                (opt-ag-call-instr
+                  20
+                  symbols.taken
+                  (Global (opt-test-symbol "le_a"))
+                  (Global (opt-test-symbol "le_b")))
+                (opt-test-instr-seq-prepend
+                  (Mov 21 (Function symbols.taken) (I64))
+                  (opt-mr-return-zero))))
+            (ir.compiler-ir-function-seq-prepend
+              (opt-ag-function
+                symbols.recur-caller
+                (opt-test-instr-seq-prepend
+                  (opt-ag-call-instr
+                    20
+                    symbols.recur
+                    (Global (opt-test-symbol "le_a"))
+                    (Global (opt-test-symbol "le_b")))
+                  (opt-mr-return-zero)))
               (ir.compiler-ir-function-seq-prepend
-                (&
+                (opt-ag-function
+                  symbols.drift-caller
+                  (opt-test-instr-seq-prepend
+                    (opt-ag-call-instr
+                      20
+                      symbols.drift
+                      (Global (opt-test-symbol "le_a"))
+                      (Global (opt-test-symbol "le_b")))
+                    (opt-mr-return-zero)))
+                (ir.compiler-ir-function-seq-prepend
                   (opt-ag-function
-                    symbols.taken-caller
+                    symbols.cabi-caller
                     (opt-test-instr-seq-prepend
                       (opt-ag-call-instr
                         20
-                        symbols.taken
+                        symbols.cabi
                         (Global (opt-test-symbol "le_a"))
                         (Global (opt-test-symbol "le_b")))
                       (opt-test-instr-seq-prepend
-                        (Mov 21 (Function symbols.taken) (I64))
-                        (opt-mr-return-zero)))))
-                (&
-                  (ir.compiler-ir-function-seq-prepend
-                    (&
-                      (opt-ag-function
-                        symbols.recur-caller
-                        (opt-test-instr-seq-prepend
-                          (opt-ag-call-instr
-                            20
-                            symbols.recur
+                        (ir.ir-instr-call-cabi-store-result
+                          (Var 25)
+                          symbols.cabi
+                          (opt-ag-call-args
                             (Global (opt-test-symbol "le_a"))
                             (Global (opt-test-symbol "le_b")))
-                          (opt-mr-return-zero))))
-                    (&
-                      (ir.compiler-ir-function-seq-prepend
-                        (&
-                          (opt-ag-function
-                            symbols.drift-caller
-                            (opt-test-instr-seq-prepend
-                              (opt-ag-call-instr
-                                20
-                                symbols.drift
-                                (Global (opt-test-symbol "le_a"))
-                                (Global (opt-test-symbol "le_b")))
-                              (opt-mr-return-zero))))
-                        (&
-                          (ir.compiler-ir-function-seq-prepend
-                            (&
-                              (opt-ag-function
-                                symbols.cabi-caller
-                                (opt-test-instr-seq-prepend
-                                  (opt-ag-call-instr
-                                    20
-                                    symbols.cabi
-                                    (Global (opt-test-symbol "le_a"))
-                                    (Global (opt-test-symbol "le_b")))
-                                  (opt-test-instr-seq-prepend
-                                    (ir.ir-instr-call-cabi-store-result
-                                      (Var 25)
-                                      symbols.cabi
-                                      (opt-ag-call-args
-                                        (Global (opt-test-symbol "le_a"))
-                                        (Global (opt-test-symbol "le_b")))
-                                      (opt-ag-cabi-slots))
-                                    (opt-mr-return-zero)))))
-                            (& callees)))))))))))))))
+                          (opt-ag-cabi-slots))
+                        (opt-mr-return-zero))))
+                  callees)))))))))
 
 ;; The whole-program fact table over that program. `len-eq` is only the gate
 ;; ("would anything read these facts?"), so the LE fixture's table serves.
@@ -79277,74 +78900,46 @@ return 0" true)
 
 (define (opt-lga-test-functions [symbols : OptLgaTestSymbols]) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (& (opt-lga-deref-function symbols.helper))
-    (&
+    (opt-lga-deref-function symbols.helper)
+    (ir.compiler-ir-function-seq-prepend
+      (opt-og-caller symbols.helper-one 10 symbols.helper symbols.a)
       (ir.compiler-ir-function-seq-prepend
-        (& (opt-og-caller symbols.helper-one 10 symbols.helper symbols.a))
-        (&
+        (opt-og-caller symbols.helper-two 11 symbols.helper symbols.a)
+        (ir.compiler-ir-function-seq-prepend
+          (opt-lga-deref-function symbols.mixed)
           (ir.compiler-ir-function-seq-prepend
-            (& (opt-og-caller symbols.helper-two 11 symbols.helper symbols.a))
-            (&
+            (opt-lga-mixed-caller-function symbols)
+            (ir.compiler-ir-function-seq-prepend
+              (opt-lga-deref-function symbols.taken)
               (ir.compiler-ir-function-seq-prepend
-                (& (opt-lga-deref-function symbols.mixed))
-                (&
+                (opt-lga-taken-caller-function symbols)
+                (ir.compiler-ir-function-seq-prepend
+                  (opt-lga-rebind-function symbols.rebind symbols.setter)
                   (ir.compiler-ir-function-seq-prepend
-                    (& (opt-lga-mixed-caller-function symbols))
-                    (&
+                    (opt-og-caller
+                      symbols.rebind-caller
+                      24
+                      symbols.rebind
+                      symbols.b)
+                    (ir.compiler-ir-function-seq-prepend
+                      (opt-mr-write-function symbols.setter symbols.b)
                       (ir.compiler-ir-function-seq-prepend
-                        (& (opt-lga-deref-function symbols.taken))
-                        (&
+                        (opt-og-param-writer symbols.mut false)
+                        (ir.compiler-ir-function-seq-prepend
+                          (opt-og-caller
+                            symbols.mut-caller
+                            25
+                            symbols.mut
+                            symbols.c)
                           (ir.compiler-ir-function-seq-prepend
-                            (& (opt-lga-taken-caller-function symbols))
-                            (&
-                              (ir.compiler-ir-function-seq-prepend
-                                (&
-                                  (opt-lga-rebind-function
-                                    symbols.rebind
-                                    symbols.setter))
-                                (&
-                                  (ir.compiler-ir-function-seq-prepend
-                                    (&
-                                      (opt-og-caller
-                                        symbols.rebind-caller
-                                        24
-                                        symbols.rebind
-                                        symbols.b))
-                                    (&
-                                      (ir.compiler-ir-function-seq-prepend
-                                        (&
-                                          (opt-mr-write-function
-                                            symbols.setter
-                                            symbols.b))
-                                        (&
-                                          (ir.compiler-ir-function-seq-prepend
-                                            (&
-                                              (opt-og-param-writer
-                                                symbols.mut
-                                                false))
-                                            (&
-                                              (ir.compiler-ir-function-seq-prepend
-                                                (&
-                                                  (opt-og-caller
-                                                    symbols.mut-caller
-                                                    25
-                                                    symbols.mut
-                                                    symbols.c))
-                                                (&
-                                                  (ir.compiler-ir-function-seq-prepend
-                                                    (&
-                                                      (opt-lga-escape-function
-                                                        symbols.escape))
-                                                    (&
-                                                      (ir.compiler-ir-function-seq-prepend
-                                                        (&
-                                                          (opt-og-caller
-                                                            symbols.escape-caller
-                                                            26
-                                                            symbols.escape
-                                                            symbols.a))
-                                                        (&
-                                                          (ir.compiler-ir-function-seq-empty))))))))))))))))))))))))))))))
+                            (opt-lga-escape-function symbols.escape)
+                            (ir.compiler-ir-function-seq-prepend
+                              (opt-og-caller
+                                symbols.escape-caller
+                                26
+                                symbols.escape
+                                symbols.a)
+                              (ir.compiler-ir-function-seq-empty))))))))))))))))
 
 (define (opt-lga-specialized [symbols : OptLgaTestSymbols] [level : i64]) : ir.CompilerIrFunctionSeq
   (opt.opt-lga-specialize-program
@@ -79352,8 +78947,8 @@ return 0" true)
     (& (opt-lga-test-globals symbols))
     (& (ir.compiler-ir-extern-seq-empty))
     (ir.compiler-ir-function-seq-prepend
-      (& (opt-test-closed-world-main))
-      (& (opt-lga-test-functions symbols)))
+      (opt-test-closed-world-main)
+      (opt-lga-test-functions symbols))
     level))
 
 (define (opt-lga-find
@@ -79615,26 +79210,18 @@ return 0" true)
 
 (define (opt-cm-elem-functions [symbols : OptCmElemSymbols]) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (& (opt-cm-elem-function symbols.slot (opt-cm-elem-slot-instrs)))
-    (&
+    (opt-cm-elem-function symbols.slot (opt-cm-elem-slot-instrs))
+    (ir.compiler-ir-function-seq-prepend
+      (opt-cm-elem-function symbols.length (opt-cm-elem-length-instrs))
       (ir.compiler-ir-function-seq-prepend
-        (& (opt-cm-elem-function symbols.length (opt-cm-elem-length-instrs)))
-        (&
+        (opt-cm-elem-function symbols.raw (opt-cm-elem-raw-instrs))
+        (ir.compiler-ir-function-seq-prepend
+          (opt-cm-elem-function symbols.rebound (opt-cm-elem-rebound-instrs))
           (ir.compiler-ir-function-seq-prepend
-            (& (opt-cm-elem-function symbols.raw (opt-cm-elem-raw-instrs)))
-            (&
-              (ir.compiler-ir-function-seq-prepend
-                (&
-                  (opt-cm-elem-function
-                    symbols.rebound
-                    (opt-cm-elem-rebound-instrs)))
-                (&
-                  (ir.compiler-ir-function-seq-prepend
-                    (&
-                      (opt-cm-elem-function
-                        symbols.caller
-                        (opt-cm-elem-caller-instrs symbols.slot)))
-                    (& (ir.compiler-ir-function-seq-empty))))))))))))
+            (opt-cm-elem-function
+              symbols.caller
+              (opt-cm-elem-caller-instrs symbols.slot))
+            (ir.compiler-ir-function-seq-empty)))))))
 
 ;; The pipeline's own composition: the clean bits read off the call-memory
 ;; summaries, which is what a LICM call site reads.
@@ -79847,8 +79434,8 @@ return 0" true)
     [call-fixture : ir.CompilerIrFunction (opt-lp-test-call-function symbols)]
     [call-functions : ir.CompilerIrFunctionSeq
       (ir.compiler-ir-function-seq-prepend
-        (& call-fixture)
-        (& (opt-lp-test-program-functions symbols)))]
+        (ir.clone-compiler-ir-function (& call-fixture))
+        (opt-lp-test-program-functions symbols))]
     [call-summaries : opt.OptProgramSummaries
       (opt-test-summaries-with-global-cell
         (opt.opt-program-summaries-empty)
@@ -79898,8 +79485,8 @@ return 0" true)
         (& (ir.compiler-ir-extern-seq-empty))
         (&
           (ir.compiler-ir-function-seq-prepend
-            (& (opt-test-closed-world-main))
-            (& version-functions)))
+            (opt-test-closed-world-main)
+            version-functions))
         2)]
     [pools : ast.AstNodePoolContext (ast.ast-node-pool-reader-context-current)]
     [versioned : ir.CompilerIrBlockList
@@ -80600,11 +80187,10 @@ return 0" true)
 
 (define (opt-pk-functions) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (&
-      (opt-mr-one-block-function
-        (opt-test-symbol "pk_plain")
-        (opt-mr-return-zero)))
-    (& (ir.compiler-ir-function-seq-empty))))
+    (opt-mr-one-block-function
+      (opt-test-symbol "pk_plain")
+      (opt-mr-return-zero))
+    (ir.compiler-ir-function-seq-empty)))
 
 ;; One `gep @pk_<at>, 0` / handle load pair per global, from var `first` on.
 (define (opt-pk-chains
@@ -83206,8 +82792,8 @@ done:
             0)))]
     [functions : ir.CompilerIrFunctionSeq
       (ir.compiler-ir-function-seq-prepend
-        (& (opt-test-function (ir.compiler-ir-instr-seq-empty)))
-        (& (ir.compiler-ir-function-seq-empty)))]
+        (opt-test-function (ir.compiler-ir-instr-seq-empty))
+        (ir.compiler-ir-function-seq-empty))]
     [_install : unit
       (opt.opt-inline-owned-state-install!
         (& functions)
@@ -88596,21 +88182,17 @@ done:
 
 (define (opt-t22-cell-functions [symbols : OptT22CellSymbols] [middle : i64]) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (&
-      (opt-call-memory-test-function
-        symbols.caller
-        (ir.compiler-ir-param-seq-empty)
-        (opt-t22-cell-instrs symbols middle)))
-    (&
+    (opt-call-memory-test-function
+      symbols.caller
+      (ir.compiler-ir-param-seq-empty)
+      (opt-t22-cell-instrs symbols middle))
+    (ir.compiler-ir-function-seq-prepend
+      (opt-t22-store-function symbols.writer symbols.g)
       (ir.compiler-ir-function-seq-prepend
-        (& (opt-t22-store-function symbols.writer symbols.g))
-        (&
-          (ir.compiler-ir-function-seq-prepend
-            (& (opt-t22-store-function symbols.clean symbols.h))
-            (&
-              (ir.compiler-ir-function-seq-prepend
-                (& (opt-t22-opaque-function symbols.opaque))
-                (& (ir.compiler-ir-function-seq-empty))))))))))
+        (opt-t22-store-function symbols.clean symbols.h)
+        (ir.compiler-ir-function-seq-prepend
+          (opt-t22-opaque-function symbols.opaque)
+          (ir.compiler-ir-function-seq-empty))))))
 
 (define (opt-t22-cell-run [symbols : OptT22CellSymbols] [middle : i64]) : ir.CompilerIrBlockList
   (let
@@ -88690,22 +88272,19 @@ done:
   (let
     [callees : ir.CompilerIrFunctionSeq
       (ir.compiler-ir-function-seq-prepend
-        (& (opt-t22-store-function symbols.writer symbols.g))
-        (&
+        (opt-t22-store-function symbols.writer symbols.g)
+        (ir.compiler-ir-function-seq-prepend
+          (opt-t22-store-function symbols.clean symbols.h)
           (ir.compiler-ir-function-seq-prepend
-            (& (opt-t22-store-function symbols.clean symbols.h))
-            (&
-              (ir.compiler-ir-function-seq-prepend
-                (& (opt-t22-opaque-function symbols.opaque))
-                (& (ir.compiler-ir-function-seq-empty)))))))]
+            (opt-t22-opaque-function symbols.opaque)
+            (ir.compiler-ir-function-seq-empty))))]
     [functions : ir.CompilerIrFunctionSeq
       (ir.compiler-ir-function-seq-prepend
-        (&
-          (opt-call-memory-test-function
-            symbols.caller
-            (ir.compiler-ir-param-seq-empty)
-            (opt-t22-cell-row-instrs symbols callee)))
-        (& callees))]
+        (opt-call-memory-test-function
+          symbols.caller
+          (ir.compiler-ir-param-seq-empty)
+          (opt-t22-cell-row-instrs symbols callee))
+        (ir.clone-compiler-ir-function-seq (& callees)))]
     [blocks
       (opt-t22-run
         (ir.compiler-ir-param-seq-empty)
@@ -88763,15 +88342,13 @@ done:
   [callee : i64]
   [arg : i64]) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (&
-      (opt-call-memory-test-function
-        symbols.caller
-        (ir.compiler-ir-param-seq-empty)
-        (opt-t22-global-arg-instrs symbols callee arg)))
-    (&
-      (ir.compiler-ir-function-seq-prepend
-        (& (opt-og-param-writer callee false))
-        (& (ir.compiler-ir-function-seq-empty))))))
+    (opt-call-memory-test-function
+      symbols.caller
+      (ir.compiler-ir-param-seq-empty)
+      (opt-t22-global-arg-instrs symbols callee arg))
+    (ir.compiler-ir-function-seq-prepend
+      (opt-og-param-writer callee false)
+      (ir.compiler-ir-function-seq-empty))))
 
 ;; `with-storage?` picks whether the summary carries IAG-2's storage table: the
 ;; same program with it absent must keep the pre-IAG-2 verdict exactly.
@@ -88842,11 +88419,10 @@ done:
         (irt.instr "return %6"))]
     [functions
       (ir.compiler-ir-function-seq1
-        (&
-          (opt-call-memory-test-function
-            symbols.caller
-            (ir.compiler-ir-param-seq-empty)
-            (opt-test-instr-seq-copy (& instrs)))))]
+        (opt-call-memory-test-function
+          symbols.caller
+          (ir.compiler-ir-param-seq-empty)
+          (opt-test-instr-seq-copy (& instrs))))]
     [globals (opt-t22-storage-globals symbols)]
     [cells
       (opt-test-global-obj-attach
@@ -91005,11 +90581,10 @@ exit:
 
 (define (opt-inline-store-functions [symbols : OptInlineStoreTestSymbols]) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (& (opt-inline-store-caller symbols))
-    (&
-      (ir.compiler-ir-function-seq-prepend
-        (& (opt-inline-store-callee symbols))
-        (& (ir.compiler-ir-function-seq-empty))))))
+    (opt-inline-store-caller symbols)
+    (ir.compiler-ir-function-seq-prepend
+      (opt-inline-store-callee symbols)
+      (ir.compiler-ir-function-seq-empty))))
 
 ;; The dst of the first `BinOp` in the sequence, or -1.
 (define (opt-inline-store-binop-dst-from
@@ -92682,8 +92257,8 @@ exit:
         (let
           [functions
             (ir.compiler-ir-function-seq-prepend
-              (& (opt-lcc-test-callee (= mode 4)))
-              (& (ir.compiler-ir-function-seq-empty)))]
+              (opt-lcc-test-callee (= mode 4))
+              (ir.compiler-ir-function-seq-empty))]
           (opt.opt-function-index-build functions))]
       [out : ir.CompilerIrFunction
         (let
@@ -92912,7 +92487,7 @@ exit:
                         [index (opt.opt-cfg-index-build blocks)]
                         (match (opt.opt-loop-call-sum-build
                           (opt.opt-function-frame (& input))
-                          index
+                          (&mut index)
                           site
                           0
                           (ir.compiler-ir-label "sum.exit")
@@ -93069,8 +92644,8 @@ exit:
         (let
           [functions
             (ir.compiler-ir-function-seq-prepend
-              (& (opt-lcc-test-callee false))
-              (& (ir.compiler-ir-function-seq-empty)))]
+              (opt-lcc-test-callee false)
+              (ir.compiler-ir-function-seq-empty))]
           (opt.opt-function-index-build functions))]
       [out
         (let
@@ -93799,8 +93374,8 @@ exit:
     [name : i64 (opt-test-symbol "address_fact")]
     [functions : ir.CompilerIrFunctionSeq
       (ir.compiler-ir-function-seq-prepend
-        (& (opt-spans-function (irt.instrs text)))
-        (& (ir.compiler-ir-function-seq-empty)))]
+        (opt-spans-function (irt.instrs text))
+        (ir.compiler-ir-function-seq-empty))]
     [facts (opt.opt-program-facts-build (& functions))]
     [builder : ir.CompilerIrGlobalBuilder
       (ir.compiler-ir-global-builder-with-capacity 1)]
@@ -97217,13 +96792,12 @@ return
   (if (>= index (ir.compiler-ir-function-seq-count functions))
     (- 0 1)
     (let
-      [func : ir.CompilerIrFunction
-        (ir.compiler-ir-function-seq-ref functions index)]
-      (match (& func)
+      [func (ir.compiler-ir-function-seq-borrow functions index)]
+      (match func
         [(Function name _ _ _ _ _ _)
           (if (= (ir.compiler-ir-symbol-id name) function-name)
             (let
-              [blocks (opt.opt-function-blocks (& func))]
+              [blocks (opt.opt-function-blocks func)]
               (if (= which 0)
                 (opt-ds-test-count-store blocks name-or-var)
                 (if (= which 1)
@@ -97280,14 +96854,12 @@ return
     [main-fn : ir.CompilerIrFunction (opt-ds-test-main symbols)]
     [functions : ir.CompilerIrFunctionSeq
       (ir.compiler-ir-function-seq-prepend
-        (& writer)
-        (&
+        writer
+        (ir.compiler-ir-function-seq-prepend
+          reader
           (ir.compiler-ir-function-seq-prepend
-            (& reader)
-            (&
-              (ir.compiler-ir-function-seq-prepend
-                (& main-fn)
-                (& (ir.compiler-ir-function-seq-empty)))))))]
+            main-fn
+            (ir.compiler-ir-function-seq-empty))))]
     ;; `ds_exported` carries the only export marker IR has: a `provided`
     ;; extern entry under its own name.
     [externs : ir.CompilerIrExternSeq
@@ -97341,11 +96913,10 @@ return
         false)]
     [inline-module : ir.CompilerIrFunctionSeq
       (ir.compiler-ir-function-seq-prepend
-        (& inline-main)
-        (&
-          (ir.compiler-ir-function-seq-prepend
-            (& probe)
-            (& (ir.compiler-ir-function-seq-empty)))))]
+        inline-main
+        (ir.compiler-ir-function-seq-prepend
+          probe
+          (ir.compiler-ir-function-seq-empty)))]
     [caller-uses-before : i64
       (opt-ds-test-global-uses (& inline-module) symbols.main symbols.read)]
     [inlined : ir.CompilerIrFunctionSeq
@@ -98328,10 +97899,11 @@ i0.cont:
            exit:
              return %19
            }"))]
-    (match (& program)
+    (match program
       [(Program _ fns _ _)
         (let
-          [func : ir.CompilerIrFunction (ir.compiler-ir-function-seq-ref fns 0)]
+          [func : ir.CompilerIrFunction
+            (ir.compiler-ir-function-seq-take! (&mut fns) 0)]
           [uses : opt.OptUseCache (opt.opt-use-cache-new)]
           (match (opt.opt-bce-version-function-with-context-result
             (ast.ast-node-pool-reader-type-segment-bases)
@@ -101721,13 +101293,13 @@ i0.cont:
                     (Program
                       (ir.compiler-ir-global-seq-empty)
                       (ir.compiler-ir-function-seq-prepend
-                        (& (opt-promote-fixture shape))
-                        (& (ir.compiler-ir-function-seq-empty)))
+                        (opt-promote-fixture shape)
+                        (ir.compiler-ir-function-seq-empty))
                       (ir.compiler-ir-extern-seq-empty)
                       (ir.CompilerIrReturnStorageAuthority.None))
                     2)
                     [(Program _ funcs _ _authority)
-                      (ir.compiler-ir-function-seq-ref funcs 0)])))))
+                      (ir.compiler-ir-function-seq-take! (&mut funcs) 0)])))))
           (set! status (+ 100 shape)))
         ;; the body's 2 loads and 2 stores become 2 preheader loads and
         ;; 2 stores on each of the 2 exit edges, and the frame grows by 2 lane
@@ -104330,24 +103902,20 @@ i0.cont:
     [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
     [os-seq : ir.CompilerIrFunctionSeq
       (ir.compiler-ir-function-seq-prepend
-        (& caller)
-        (&
+        (ir.clone-compiler-ir-function (& caller))
+        (ir.compiler-ir-function-seq-prepend
+          (ir.clone-compiler-ir-function (& small-alloc))
           (ir.compiler-ir-function-seq-prepend
-            (& small-alloc)
-            (&
-              (ir.compiler-ir-function-seq-prepend
-                (& three-b)
-                (& (ir.compiler-ir-function-seq-empty)))))))]
+            (ir.clone-compiler-ir-function (& three-b))
+            (ir.compiler-ir-function-seq-empty))))]
     [o2-seq : ir.CompilerIrFunctionSeq
       (ir.compiler-ir-function-seq-prepend
-        (& caller)
-        (&
+        caller
+        (ir.compiler-ir-function-seq-prepend
+          small-alloc
           (ir.compiler-ir-function-seq-prepend
-            (& small-alloc)
-            (&
-              (ir.compiler-ir-function-seq-prepend
-                (& three-b)
-                (& (ir.compiler-ir-function-seq-empty)))))))]
+            three-b
+            (ir.compiler-ir-function-seq-empty))))]
     [os-out : ir.CompilerIrFunctionSeq
       (opt.opt-inline-pre-cleanup-program! pools bases os-seq 3)]
     [o2-out : ir.CompilerIrFunctionSeq
@@ -105334,11 +104902,10 @@ i0.cont:
               Ordinary
               false)]
           (ir.compiler-ir-function-seq-prepend
-            (& caller)
-            (&
-              (ir.compiler-ir-function-seq-prepend
-                (& callee)
-                (& (ir.compiler-ir-function-seq-empty)))))))]
+            caller
+            (ir.compiler-ir-function-seq-prepend
+              callee
+              (ir.compiler-ir-function-seq-empty)))))]
     [fit-out : ir.CompilerIrFunctionSeq
       (opt-inline-run-pass-level-size
         (& (ir.compiler-ir-global-seq-empty))
@@ -106543,7 +106110,7 @@ i0.cont:
          }")]
     (match ok-prog
       [(Program _ fns _ _)
-        (match (ir.compiler-ir-function-seq-ref (& fns) 0)
+        (match (ir.compiler-ir-function-seq-take! (&mut fns) 0)
           [(Function name params ret frame blocks abi inline?)
             (let
               [out : ir.CompilerIrBlockList
@@ -106578,7 +106145,7 @@ i0.cont:
                 "tl_mem_fill8 + same-size inline newtype adopts copy_bytes"))])])
     (match used-res-prog
       [(Program _ fns _ _)
-        (match (ir.compiler-ir-function-seq-ref (& fns) 0)
+        (match (ir.compiler-ir-function-seq-take! (&mut fns) 0)
           [(Function name params ret frame blocks abi inline?)
             (let
               [out : ir.CompilerIrBlockList
@@ -106610,7 +106177,7 @@ i0.cont:
                 "tl_mem_fill8 with used call result must not adopt"))])])
     (match oversize-prog
       [(Program _ fns _ _)
-        (match (ir.compiler-ir-function-seq-ref (& fns) 0)
+        (match (ir.compiler-ir-function-seq-take! (&mut fns) 0)
           [(Function name params ret frame blocks abi inline?)
             (let
               [out : ir.CompilerIrBlockList
@@ -106804,7 +106371,7 @@ i0.cont:
         (match (opt.opt-bounds-narrow-function-pass
           bases
           (&mut (opt.opt-use-cache-new))
-          (ir.compiler-ir-function-seq-ref (& fns) 0))
+          (ir.compiler-ir-function-seq-take! (&mut fns) 0))
           [(Result res changed?)
             (let
               [txt : String
@@ -106828,7 +106395,7 @@ i0.cont:
         (match (opt.opt-bounds-narrow-function-pass
           bases
           (&mut (opt.opt-use-cache-new))
-          (ir.compiler-ir-function-seq-ref (& fns) 0))
+          (ir.compiler-ir-function-seq-take! (&mut fns) 0))
           [(Result res changed?)
             (let
               [txt : String
@@ -109081,11 +108648,10 @@ i0.cont:
       (set!
         functions
         (ir.compiler-ir-function-seq-prepend
-          (&
-            (opt-test-function-symbol
-              (opt-reach-test-symbol n)
-              (opt-callgraph-return-instrs)))
-          (& functions))))
+          (opt-test-function-symbol
+            (opt-reach-test-symbol n)
+            (opt-callgraph-return-instrs))
+          functions)))
     (let
       [index : opt.OptFunctionIndex (opt.opt-function-index-build functions)]
       (for [only (iterator.range 0 4)]
@@ -109479,17 +109045,14 @@ i0.cont:
         false)]
     [functions : ir.CompilerIrFunctionSeq
       (ir.compiler-ir-function-seq-prepend
-        (& fn3)
-        (&
+        fn3
+        (ir.compiler-ir-function-seq-prepend
+          fn0
           (ir.compiler-ir-function-seq-prepend
-            (& fn0)
-            (&
-              (ir.compiler-ir-function-seq-prepend
-                (& fn1)
-                (&
-                  (ir.compiler-ir-function-seq-prepend
-                    (& fn2)
-                    (& (ir.compiler-ir-function-seq-empty)))))))))]
+            fn1
+            (ir.compiler-ir-function-seq-prepend
+              fn2
+              (ir.compiler-ir-function-seq-empty)))))]
     [summaries : opt_i64_i64_map.Map
       (opt-call-memory-build
         (ast.ast-node-pool-reader-type-segment-bases)
@@ -109547,11 +109110,10 @@ i0.cont:
         false)]
     [functions : ir.CompilerIrFunctionSeq
       (ir.compiler-ir-function-seq-prepend
-        (& fn-caller)
-        (&
-          (ir.compiler-ir-function-seq-prepend
-            (& fn-writer)
-            (& (ir.compiler-ir-function-seq-empty)))))]
+        fn-caller
+        (ir.compiler-ir-function-seq-prepend
+          fn-writer
+          (ir.compiler-ir-function-seq-empty)))]
     [descriptors : opt_i64_i64_map.Map
       (opt.opt-call-memory-descriptor-globals
         (ast.ast-node-pool-reader-type-segment-bases)
@@ -109649,39 +109211,35 @@ i0.cont:
             (Return (Some (Var 2))))))]
     [functions-clean : ir.CompilerIrFunctionSeq
       (ir.compiler-ir-function-seq-prepend
-        (&
+        (Function
+          fn-a
+          (ir.compiler-ir-param-seq-empty)
+          (Unit)
+          8
+          blocks-a
+          Ordinary
+          false)
+        (ir.compiler-ir-function-seq-prepend
           (Function
-            fn-a
+            fn-b
             (ir.compiler-ir-param-seq-empty)
             (Unit)
             8
-            blocks-a
+            blocks-b
             Ordinary
-            false))
-        (&
-          (ir.compiler-ir-function-seq-prepend
-            (&
-              (Function
-                fn-b
-                (ir.compiler-ir-param-seq-empty)
-                (Unit)
-                8
-                blocks-b
-                Ordinary
-                false))
-            (& (ir.compiler-ir-function-seq-empty)))))]
+            false)
+          (ir.compiler-ir-function-seq-empty)))]
     [functions-esc : ir.CompilerIrFunctionSeq
       (ir.compiler-ir-function-seq-prepend
-        (&
-          (Function
-            fn-c
-            (ir.compiler-ir-param-seq-empty)
-            (I64)
-            8
-            blocks-c
-            Ordinary
-            false))
-        (& functions-clean))]
+        (Function
+          fn-c
+          (ir.compiler-ir-param-seq-empty)
+          (I64)
+          8
+          blocks-c
+          Ordinary
+          false)
+        (ir.clone-compiler-ir-function-seq (& functions-clean)))]
     [obj-clean : opt.OptGlobalModRef
       (opt-test-global-obj-build
         (ir.clone-compiler-ir-global-seq (& globals))
@@ -111630,23 +111188,25 @@ i0.cont:
       (ir.compiler-source-spans-empty)
       2)
       [(opt.CompilerOptimizedProgram.Program opt-prog _)
-        (match (& opt-prog)
+        (match opt-prog
           [(Program _ fns _ _)
             (let
-              [count : i64 (ir.compiler-ir-function-seq-count fns)]
+              [count : i64 (ir.compiler-ir-function-seq-count (& fns))]
               (for [i (iterator.range 0 count)]
-                (match (& (array-ref fns.slots i))
-                  [(Function fname _ _ _ _ _ _)
-                    (when
-                      (string.eq (ir.compiler-ir-symbol-text fname) target)
-                      (let
-                        [f : ir.CompilerIrFunction
-                          (ir.compiler-ir-function-seq-ref fns i)]
-                        (test.assert-true
-                          (opt.opt-verify-ok?
-                            (& (opt.opt-verify-function (& f))))
-                          "optimized function must pass IR verification")
-                        (return f)))]))
+                (let
+                  [match? : bool
+                    (match (ir.compiler-ir-function-seq-borrow (& fns) i)
+                      [(Function fname _ _ _ _ _ _)
+                        (string.eq (ir.compiler-ir-symbol-text fname) target)])]
+                  (when
+                    match?
+                    (let
+                      [f : ir.CompilerIrFunction
+                        (ir.compiler-ir-function-seq-take! (&mut fns) i)]
+                      (test.assert-true
+                        (opt.opt-verify-ok? (& (opt.opt-verify-function (& f))))
+                        "optimized function must pass IR verification")
+                      (return f)))))
               (io.panic "opt-test-find-opt-func: target function not found"))])])))
 
 (test
@@ -112157,17 +111717,17 @@ i0.cont:
     [jump-before-prog : ir.CompilerIrProgram
       (irt.program (string.copy jump-before-src))]
     [before-fn : ir.CompilerIrFunction
-      (match (& before-prog)
-        [(Program _ fns _ _) (ir.compiler-ir-function-seq-ref fns 0)])]
+      (match before-prog
+        [(Program _ fns _ _) (ir.compiler-ir-function-seq-take! (&mut fns) 0)])]
     [before-early-fn : ir.CompilerIrFunction
-      (match (& before-early-prog)
-        [(Program _ fns _ _) (ir.compiler-ir-function-seq-ref fns 0)])]
+      (match before-early-prog
+        [(Program _ fns _ _) (ir.compiler-ir-function-seq-take! (&mut fns) 0)])]
     [after-fn : ir.CompilerIrFunction
-      (match (& after-prog)
-        [(Program _ fns _ _) (ir.compiler-ir-function-seq-ref fns 0)])]
+      (match after-prog
+        [(Program _ fns _ _) (ir.compiler-ir-function-seq-take! (&mut fns) 0)])]
     [jump-before-fn : ir.CompilerIrFunction
-      (match (& jump-before-prog)
-        [(Program _ fns _ _) (ir.compiler-ir-function-seq-ref fns 0)])]
+      (match jump-before-prog
+        [(Program _ fns _ _) (ir.compiler-ir-function-seq-take! (&mut fns) 0)])]
     [before-blocks (opt.opt-function-blocks (& before-fn))]
     [before-early-blocks (opt.opt-function-blocks (& before-early-fn))]
     [after-blocks (opt.opt-function-blocks (& after-fn))]
@@ -117114,7 +116674,7 @@ return %3"]
         (opt.optimize-function-seq-escaping-with-summaries
           pools
           bases
-          (& funcs)
+          (ir.clone-compiler-ir-function-seq (& funcs))
           2
           (arena.raw-handle scratch)
           (arena.raw-handle range-scratch)

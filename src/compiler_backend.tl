@@ -30733,46 +30733,45 @@ tl_shared_object_init:
   (Program
     (compiler_ir_types.compiler-ir-global-seq-empty)
     (compiler_ir_types.compiler-ir-function-seq-prepend
-      (&
-        (Function
-          cbi.compiler-builtin-id-fix-main
-          (compiler_ir_types.compiler-ir-param-seq-empty)
-          (I64)
-          4
-          (compiler_ir_types.compiler-ir-blocks
-            (compiler_ir_types.CompilerIrBlock.Block
-              (compiler_ir_types.compiler-ir-label "entry")
-              (compiler_ir_types.compiler-ir-instr-seq4
-                (compiler_ir_types.ir-call
-                  0
-                  cbi.compiler-builtin-id-tl-alloc
-                  (One (I64 8))
-                  (I64))
-                (compiler_ir_types.ir-call
-                  1
-                  cbi.compiler-builtin-id-tl-substring
-                  (compiler_ir_types.compiler-ir-call-args-from-seq
-                    (&
-                      (compiler_ir_types.compiler-ir-value-seq3
-                        (I64 0)
-                        (I64 0)
-                        (I64 0))))
-                  (I64))
-                (compiler_ir_types.ir-call
-                  2
-                  cbi.compiler-builtin-id-tl-string-concat
-                  (compiler_ir_types.compiler-ir-call-args-from-seq
-                    (&
-                      (compiler_ir_types.compiler-ir-value-seq4
-                        (I64 0)
-                        (I64 0)
-                        (I64 0)
-                        (I64 0))))
-                  (I64))
-                (Return (Some (I64 42))))))
-          Ordinary
-          false))
-      (& (compiler_ir_types.compiler-ir-function-seq-empty)))
+      (Function
+        cbi.compiler-builtin-id-fix-main
+        (compiler_ir_types.compiler-ir-param-seq-empty)
+        (I64)
+        4
+        (compiler_ir_types.compiler-ir-blocks
+          (compiler_ir_types.CompilerIrBlock.Block
+            (compiler_ir_types.compiler-ir-label "entry")
+            (compiler_ir_types.compiler-ir-instr-seq4
+              (compiler_ir_types.ir-call
+                0
+                cbi.compiler-builtin-id-tl-alloc
+                (One (I64 8))
+                (I64))
+              (compiler_ir_types.ir-call
+                1
+                cbi.compiler-builtin-id-tl-substring
+                (compiler_ir_types.compiler-ir-call-args-from-seq
+                  (&
+                    (compiler_ir_types.compiler-ir-value-seq3
+                      (I64 0)
+                      (I64 0)
+                      (I64 0))))
+                (I64))
+              (compiler_ir_types.ir-call
+                2
+                cbi.compiler-builtin-id-tl-string-concat
+                (compiler_ir_types.compiler-ir-call-args-from-seq
+                  (&
+                    (compiler_ir_types.compiler-ir-value-seq4
+                      (I64 0)
+                      (I64 0)
+                      (I64 0)
+                      (I64 0))))
+                (I64))
+              (Return (Some (I64 42))))))
+        Ordinary
+        false)
+      (compiler_ir_types.compiler-ir-function-seq-empty))
     (compiler_ir_types.compiler-ir-extern-seq4
       (compiler_ir_types.compiler-ir-extern-default-id
         cbi.compiler-builtin-id-tl-alloc

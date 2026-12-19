@@ -21339,11 +21339,11 @@
         (ir.compiler-ir-block-list-empty)
         ir.CompilerIrFunctionAbi.Ordinary
         false)]
-    (match (& program)
+    (match program
       [(Program _ functions _ _)
         (let
           [all-functions : ir.CompilerIrFunctionSeq
-            (ir.compiler-ir-function-seq-prepend (& empty-fn) functions)]
+            (ir.compiler-ir-function-seq-prepend empty-fn functions)]
           (reg.compiler-reg-nocapture-build-program! (& all-functions)))
         (test.assert-i64-eq
           (reg.compiler-reg-nocapture-mask-for-call
