@@ -104,7 +104,7 @@
   cases.len)
 
 (define (opt-switch-entry-base [blocks : (& blocks ir.CompilerIrBlockList)]) : i64
-  (match (opt.opt-cfg-find-block blocks (ir.compiler-ir-label "entry"))
+  (match (opt.opt-cfg-find-block-ref blocks (ir.compiler-ir-label "entry"))
     [(No) (- 0 1)]
     [(Some block)
       (match block
@@ -118,13 +118,13 @@
 
 (define (opt-switch-entry-case-count
   [blocks : (& blocks ir.CompilerIrBlockList)]) : i64
-  (match (opt.opt-cfg-find-block blocks (ir.compiler-ir-label "entry"))
+  (match (opt.opt-cfg-find-block-ref blocks (ir.compiler-ir-label "entry"))
     [(No) 0]
     [(Some block)
       (match block
         [(Block _ instrs)
           (if (= (ir.compiler-ir-instr-seq-count instrs) 1)
-            (match (ir.compiler-ir-instr-seq-ref instrs 0)
+            (match (ir.compiler-ir-instr-seq-borrow instrs 0)
               [(Switch _ _ cases _) (opt-switch-case-seq-count cases)]
               [(TotalEnumSwitch _ _ cases _ _)
                 (opt-switch-case-seq-count cases)]
@@ -133,7 +133,7 @@
 
 (define (opt-switch-entry-default-label
   [blocks : (& blocks ir.CompilerIrBlockList)]) : i64
-  (match (opt.opt-cfg-find-block blocks (ir.compiler-ir-label "entry"))
+  (match (opt.opt-cfg-find-block-ref blocks (ir.compiler-ir-label "entry"))
     [(No) (ir.compiler-ir-label-none)]
     [(Some block)
       (match block
@@ -229,7 +229,7 @@
   [block : (& block ir.CompilerIrBlock)]) : i64
   (match block
     [(Block _ instrs)
-      (match (ir.compiler-ir-instr-seq-ref
+      (match (ir.compiler-ir-instr-seq-borrow
         instrs
         (- (ir.compiler-ir-instr-seq-count instrs) 1))
         [(Switch _ _ cases _) (opt-switch-case-seq-count cases)]
@@ -279,7 +279,7 @@
   [label : i64]) : bool
   (match block
     [(Block _ instrs)
-      (match (ir.compiler-ir-instr-seq-ref
+      (match (ir.compiler-ir-instr-seq-borrow
         instrs
         (- (ir.compiler-ir-instr-seq-count instrs) 1))
         [(Switch _ _ cases _) (opt-switch-test-cases-have? cases tag label)]
@@ -290,7 +290,7 @@
 (define (opt-switch-test-total-trap-ok?
   [blocks : (& ir.CompilerIrBlockList)]
   [label : i64]) : bool
-  (match (opt.opt-cfg-find-block blocks label)
+  (match (opt.opt-cfg-find-block-ref blocks label)
     [(No) false]
     [(Some block)
       (match block
@@ -1522,7 +1522,7 @@
   [from-ty : ast.AstType]
   [to-ty : ast.AstType]) : bool
   (for [index (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
-    (match (ir.compiler-ir-instr-seq-ref instrs index)
+    (match (ir.compiler-ir-instr-seq-borrow instrs index)
       [(Cast d (Var s) cast-from cast-to)
         (when
           (= d dst)
@@ -2041,12 +2041,12 @@
 
 (define (smoke-inline-phi-loop-repaired?
   [blocks : (& blocks ir.CompilerIrBlockList)]) : bool
-  (match (opt.opt-cfg-find-block blocks (ir.compiler-ir-label "header"))
+  (match (opt.opt-cfg-find-block-ref blocks (ir.compiler-ir-label "header"))
     [(No) false]
     [(Some header)
       (match header
         [(Block _ instrs)
-          (match (ir.compiler-ir-instr-seq-ref instrs 0)
+          (match (ir.compiler-ir-instr-seq-borrow instrs 0)
             [(Phi _ inputs _)
               (if (opt.opt-phi-input-seq-eq
                 inputs
@@ -2054,14 +2054,14 @@
                   (match (irt.instr "%1 = phi [0, entry], [%0, i0.cont] : i64")
                     [(Phi _ expected _) expected]
                     [_ (ir.compiler-ir-phi-input-seq-empty)])))
-                (match (opt.opt-cfg-find-block
+                (match (opt.opt-cfg-find-block-ref
                   blocks
                   (ir.compiler-ir-label "exit"))
                   [(No) false]
                   [(Some exit)
                     (match exit
                       [(Block _ exit-instrs)
-                        (match (ir.compiler-ir-instr-seq-ref exit-instrs 0)
+                        (match (ir.compiler-ir-instr-seq-borrow exit-instrs 0)
                           [(Phi _ exit-inputs _)
                             (opt.opt-phi-input-seq-eq
                               exit-inputs
@@ -2305,10 +2305,10 @@
   (if (>= index (ir.compiler-ir-instr-seq-count instrs))
     0
     (+
-      (match (ir.compiler-ir-instr-seq-ref instrs index)
+      (match (ir.compiler-ir-instr-seq-borrow instrs index)
         [(Select payload-box)
           (let
-            [lanes (__tl-project-field (__tl-box-place payload-box) lanes)]
+            [lanes payload-box.lanes]
             (if (= lanes 0)
               1
               0))]
@@ -2333,7 +2333,7 @@
   (if (>= index (ir.compiler-ir-instr-seq-count instrs))
     0
     (+
-      (match (ir.compiler-ir-instr-seq-ref instrs index)
+      (match (ir.compiler-ir-instr-seq-borrow instrs index)
         [(BinOp _ op _ _ _)
           (if (= (opt.opt-binop-tag op) (opt.opt-binop-tag wanted))
             1
