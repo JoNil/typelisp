@@ -699,7 +699,8 @@
             (= fixes.len 1)
             (let
               [fix : cdiag.CompilerDiagnosticFix
-                (tc_core.tc-global-array-element-shared-view fixes.slots 0)]
+                (cdiag.clone-compiler-diagnostic-fix
+                  (& (array-ref fixes.slots 0)))]
               [edits : cdiag.CompilerDiagnosticTextEditSeq
                 (cdiag.compiler-diagnostic-fix-edits
                   (cdiag.clone-compiler-diagnostic-fix (& fix)))]
@@ -714,7 +715,8 @@
                 (= edits.len 1)
                 (let
                   [edit : cdiag.CompilerDiagnosticTextEdit
-                    (tc_core.tc-global-array-element-shared-view edits.slots 0)]
+                    (cdiag.clone-compiler-diagnostic-text-edit
+                      (& (array-ref edits.slots 0)))]
                   [span : cdiag.CompilerDiagnosticSpan
                     (cdiag.compiler-diagnostic-text-edit-span
                       (cdiag.clone-compiler-diagnostic-text-edit (& edit)))]
@@ -977,7 +979,8 @@
           (= fixes.len 1)
           (let
             [fix : cdiag.CompilerDiagnosticFix
-              (tc_core.tc-global-array-element-shared-view fixes.slots 0)]
+              (cdiag.clone-compiler-diagnostic-fix
+                (& (array-ref fixes.slots 0)))]
             [edits : cdiag.CompilerDiagnosticTextEditSeq
               (cdiag.compiler-diagnostic-fix-edits
                 (cdiag.clone-compiler-diagnostic-fix (& fix)))]
@@ -986,10 +989,7 @@
                 (cdiag.compiler-diagnostic-fix-title fix)
                 "Replace misspelled name")
               (= edits.len 1)
-              (string.eq
-                (cdiag.compiler-diagnostic-text-edit-replacement
-                  (tc_core.tc-global-array-element-shared-view edits.slots 0))
-                "io.emit")))))]))
+              (string.eq (& (array-ref edits.slots 0).replacement) "io.emit")))))]))
 
 (define (compiler-check-qualified-unbound-display-ok?) : bool
   (match (tc_api.typecheck-compiler-source

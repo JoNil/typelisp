@@ -1855,20 +1855,34 @@
       (symbols.compiler-symbols-empty-with-decls 1)]
     [registries : symbols.CompilerRegistries
       (symbols.compiler-registries-empty)]
-    [lease : (typed.TypedBodyLease registries)
-      (typed-test-resolution-lease
-        (& state)
-        (& declarations)
-        (& registries)
-        (cast 83 : u64))]
-    [store : typed.TypedStore (typed-test-store (& lease))]
-    [id : typed.TypedTypeId
-      (typed-test-type! (&mut store) (& lease) ast.AstType.I64)]
-    ;; Exercise the canonical same-count declaration mutator through an
-    ;; intentional internal alias, as compiler append/rebuild code can do.
-    [_changed : symbols.CompilerSymbols
+    [old-type-revision : symbols.CompilerSymbolMapRevision
+      (match (& declarations)
+        [(CompilerSymbols _ types _ _ _ _)
+          (symbols.compiler-symbol-map-revision types)])]
+    [old-field-revision : symbols.CompilerSymbolMapRevision
+      (match (& registries)
+        [(CompilerRegistries _ fields _)
+          (symbols.compiler-symbol-map-revision fields)])]
+    [prepared : (Tuple typed.TypedStore typed.TypedTypeId)
+      (let
+        [lease : (typed.TypedBodyLease registries)
+          (typed-test-resolution-lease
+            (& state)
+            (& declarations)
+            (& registries)
+            (cast 83 : u64))]
+        [store : typed.TypedStore (typed-test-store (& lease))]
+        [id : typed.TypedTypeId
+          (typed-test-type! (&mut store) (& lease) ast.AstType.I64)]
+        (tuple store id))]
+    [store : typed.TypedStore (tuple-ref prepared 0)]
+    [id : typed.TypedTypeId (tuple-ref prepared 1)]
+    ;; Exercise the canonical same-count declaration mutator on the owned
+    ;; table. The pre-mutation lease's stamps stay fixed while the mutator
+    ;; bumps the live type-map revision.
+    [replaced : symbols.CompilerSymbols
       (symbols.compiler-symbols-index-decl
-        (symbols.compiler-symbols-shared-view (& declarations))
+        declarations
         (&
           (ast.ast-decl-def-id
             (ci.intern "resolver-replaced")
@@ -1877,22 +1891,35 @@
         0
         0
         0)]
+    [restamped : (typed.TypedBodyLease replaced)
+      (typed-test-resolution-lease
+        (& state)
+        (& replaced)
+        (& registries)
+        (cast 83 : u64))]
     ;; A body binds its lease once: a lease captured before the mutation can
     ;; no longer open a store, and a lease refreshed after it cannot bind to
     ;; the store that pinned the old stamps.
+    [stale-lease : (typed.TypedBodyLease replaced)
+      (typed.typed-body-lease
+        restamped.body
+        restamped.pools
+        (& state)
+        restamped.resolutions
+        restamped.resolution-count
+        (typed.TypedResolutionAuthority.Symbols
+          (symbols.CompilerResolutionLease
+            (& replaced)
+            (& registries)
+            old-type-revision
+            old-field-revision)))]
     [stale : bool
-      (match (typed.typed-store-new (& lease) (typed-test-limits))
+      (match (typed.typed-store-new (& stale-lease) (typed-test-limits))
         [(typed.TypedStoreResult.Err error)
           (match error
             [(typed.TypedError.Lease) true]
             [_ false])]
         [(typed.TypedStoreResult.Ok _) false])]
-    [restamped : (typed.TypedBodyLease registries)
-      (typed-test-resolution-lease
-        (& state)
-        (& declarations)
-        (& registries)
-        (cast 83 : u64))]
     [no-restamp : bool
       (match (typed.typed-type-add! (&mut store) (& restamped) ast.AstType.I64)
         [(typed.TypedTypeIdResult.Err error)
@@ -1901,7 +1928,7 @@
             [_ false])]
         [_ false])]
     [read : bool
-      (match (typed.typed-type-get! (&mut store) (& lease) id)
+      (match (typed.typed-type-get! (&mut store) (& stale-lease) id)
         [(typed.TypedTypeResult.Ok _) true]
         [_ false])]
     (typed.typed-store-retire! (&mut store))
