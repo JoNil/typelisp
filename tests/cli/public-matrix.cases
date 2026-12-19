@@ -85,16 +85,10 @@ contains vzeroupper
 end-if
 if-mode avx512
 contains %zmm
-end-if
-
-case compile-backend-avx512-shape
-run compile "{{work}}/simd-fill.tl" --backend-mode avx512 -o "{{dir}}/main.s"
-stderr empty
-in file {{dir}}/main.s
-contains %zmm
 contains %k
 contains vmovdqu64
 not-contains vector/mask IR emission is not implemented
+end-if
 
 case compile-target
 each windows-x86_64 windows_x86_64
