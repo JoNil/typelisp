@@ -406,7 +406,7 @@
       (compiler_typecheck_api.typecheck-compiler-request-checked
         (compiler_typecheck_api.TypecheckRequest
           (compiler_load.compiler-load-serial-test-session-state)
-          (tc.tc-prefix-snapshot-serial-test-cache-state-shared-view)
+          (tc.tc-prefix-snapshot-serial-test-cache-state-handle)
           job-state
           (ast.ast-program decls)
           paths

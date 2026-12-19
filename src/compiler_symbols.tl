@@ -86,10 +86,6 @@
     (__tl_dyn-array i64)
     i64))
 
-(defstruct CompilerSymbolsRef
-  (:lifetimes symbols)
-  (value (& symbols CompilerSymbols)))
-
 ;; A symbol map is append-only after construction. Its backing allocation
 ;; identifies one table incarnation, while `generation` observes additions
 ;; that fit without reallocating. Job-owned lookup caches use both fields so a
@@ -97,15 +93,6 @@
 (defstruct CompilerSymbolsMapStamp
   (owner i64)
   (generation i64))
-
-(define (compiler-symbols-shared-view [symbols : (& symbols CompilerSymbols)]) : CompilerSymbols
-  (let
-    [cell : (CompilerSymbolsRef symbols) (CompilerSymbolsRef symbols)]
-    [address : u64
-      (unsafe
-        (ptr-read (ptr-cast (ptr-addr-of cell) : (Ptr u64))))]
-    (unsafe
-      (ptr-read (int->ptr address : (Ptr CompilerSymbols))))))
 
 (defenum ResultCompilerSymbols
   (:must-use)
@@ -674,6 +661,27 @@
         [_ (+= count 1)]))
     count))
 
+(define (compiler-decl-list-prefix-index-count
+  [decls : (& decls ast.AstDeclList)]
+  [limit : i64]) : i64
+  (let
+    [count : i64 0]
+    [decl-len : i64 (ast.ast-decl-list-len decls)]
+    [decl-count : i64
+      (if (<= limit 0)
+        0
+        (if (< limit decl-len)
+          limit
+          decl-len))]
+    [decl-offset : i64 decls.offset]
+    (for [index (iterator.range 0 decl-count)]
+      (match (& (array-ref decls.slots (+ decl-offset index)))
+        [(or (Import _ _) (Module _) (Test _ _ _ _)) unit]
+        [(ModuleBody _ body-box)
+          (+= count (compiler-decl-list-index-count (& (deref body-box))))]
+        [_ (+= count 1)]))
+    count))
+
 (define (compiler-symbols-empty-with-decls-and-capacity
   [decl-count : i64]
   [capacity : i64]) : CompilerSymbols
@@ -812,17 +820,25 @@
           handle
           fallback))]))
 
-(define (compiler-symbols-decls [symbols : (& symbols CompilerSymbols)]) : (__tl_dyn-array
-    ast.AstDecl)
+(define (compiler-symbols-decls [symbols : (& symbols CompilerSymbols)]) : (&
+    symbols
+    (__tl_dyn-array ast.AstDecl))
   (match symbols
-    [(CompilerSymbols _ _ _ decls _ _)
-      (owned_view.compiler-owned-reference-shared-view decls)]))
+    [(CompilerSymbols _ _ _ decls _ _) decls]))
 
 (define (compiler-symbols-owner-module-ids
-  [symbols : (& symbols CompilerSymbols)]) : (__tl_dyn-array i64)
+  [symbols : (& symbols CompilerSymbols)]) : (& symbols (__tl_dyn-array i64))
   (match symbols
-    [(CompilerSymbols _ _ _ _ owner-module-ids _)
-      (owned_view.compiler-owned-reference-shared-view owner-module-ids)]))
+    [(CompilerSymbols _ _ _ _ owner-module-ids _) owner-module-ids]))
+
+(define (compiler-symbols-set-owner-module-id
+  [symbols : CompilerSymbols]
+  [index : i64]
+  [module-id : i64]) : CompilerSymbols
+  (match symbols
+    [(CompilerSymbols values types macros decls owner-module-ids decl-count)
+      (set! (array-ref owner-module-ids index) module-id)
+      (CompilerSymbols values types macros decls owner-module-ids decl-count)]))
 
 (define (compiler-symbols-decl-count [symbols : (& symbols CompilerSymbols)]) : i64
   (match symbols
@@ -842,9 +858,9 @@
 ;; every existing map entry. Capacity grows geometrically, so the only
 ;; whole-table copy is amortized across all splices in a compilation.
 (define (compiler-symbols-ensure-decl-capacity
-  [symbols : (& CompilerSymbols)]
+  [symbols : CompilerSymbols]
   [required : i64]) : CompilerSymbols
-  (match (compiler-symbols-shared-view symbols)
+  (match symbols
     [(CompilerSymbols values types macros decls owner-module-ids decl-count)
       (let
         [capacity : i64 (array-length decls)]
@@ -1910,6 +1926,32 @@
     [(ModuleBody _ _) symbols]
     [_ symbols]))
 
+(define (compiler-symbols-add-decl-alias-at-index
+  [symbols : CompilerSymbols]
+  [alias-id : i64]
+  [index : i64]) : CompilerSymbols
+  (match symbols
+    [(CompilerSymbols values types macros decls owner-module-ids decl-count)
+      (match (compiler-symbols-add-decl-alias-in-module
+        (CompilerSymbols
+          values
+          types
+          macros
+          (__tl_make-array ast.AstDecl 0)
+          owner-module-ids
+          decl-count)
+        alias-id
+        (& (array-ref decls index))
+        index)
+        [(CompilerSymbols next-values next-types next-macros _ next-owners _)
+          (CompilerSymbols
+            next-values
+            next-types
+            next-macros
+            decls
+            next-owners
+            decl-count)])]))
+
 (define (compiler-symbols-module-owner-map-add
   [modules : sym_i64_env.SymI64Env]
   [module-id : i64]
@@ -2149,34 +2191,31 @@
   [first : i64]
   [target-module-id : i64]
   [importer-module-id : i64]) : CompilerSymbols
-  (let
-    [decls : (__tl_dyn-array ast.AstDecl) (compiler-symbols-decls (& symbols))]
-    ;; Alias edits never move declarations or owners, so the owner lane is
-    ;; read once rather than projected out of the table per handle.
-    [owners : (__tl_dyn-array i64)
-      (compiler-symbols-owner-module-ids (& symbols))]
-    [count : i64 (compiler-symbols-decl-count (& symbols))]
-    [cur-symbols : CompilerSymbols symbols]
-    (for [index
-      (iterator.range
-        (if (< first 0)
-          0
-          first)
-        count)]
-      (when
-        (= (array-ref owners index) target-module-id)
-        (match (ast.ast-decl-unwrapped-ref (& (array-ref decls index)))
-          [(DefMacro _ name _ _ _)
-            (set!
-              cur-symbols
-              (compiler-symbols-add-macro-alias-key-id
-                cur-symbols
-                (compiler-symbol-module-key-id-by-id importer-module-id name)
-                (compiler-symbol-make-handle
-                  (compiler-symbol-kind-defmacro)
-                  index)))]
-          [_ unit])))
-    cur-symbols))
+  (match symbols
+    [(CompilerSymbols values types macros decls owners count)
+      (for [index
+        (iterator.range
+          (if (< first 0)
+            0
+            first)
+          count)]
+        (when
+          (= (array-ref owners index) target-module-id)
+          (match (ast.ast-decl-unwrapped-ref (& (array-ref decls index)))
+            [(DefMacro _ name _ _ _)
+              (let
+                [_ : bool
+                  (compiler-symbol-map-put-if-absent!
+                    (&mut macros)
+                    (compiler-symbol-module-key-id-by-id
+                      importer-module-id
+                      name)
+                    (compiler-symbol-make-handle
+                      (compiler-symbol-kind-defmacro)
+                      index))]
+                unit)]
+            [_ unit])))
+      (CompilerSymbols values types macros decls owners count)]))
 
 (define (compiler-symbols-add-selected-item-alias
   [symbols : CompilerSymbols]
@@ -2486,9 +2525,7 @@
         [source (ast.ast-decl-unwrapped-ref decl)]
         (+= compiler-symbols-revision 1)
         (compiler-symbol-map-mutated! (&mut types))
-        (set!
-          (array-ref decls index)
-          (owned_view.compiler-owned-reference-shared-view source))
+        (set! (array-ref decls index) (ast.clone-ast-decl source))
         (set! (array-ref owner-module-ids index) module-id)
         (set!
           (array-ref owner-module-ids (+ (array-length decls) index))
@@ -2500,7 +2537,7 @@
   [target : i64]
   [fallback : i64]) : i64
   (let
-    [owner-module-ids : (__tl_dyn-array i64)
+    [owner-module-ids : (& symbols (__tl_dyn-array i64))
       (compiler-symbols-owner-module-ids symbols)]
     (if (or (< target 0) (>= target (compiler-symbols-decl-count symbols)))
       fallback
@@ -2511,7 +2548,7 @@
   [target : i64]
   [fallback : i64]) : i64
   (let
-    [owner-module-ids : (__tl_dyn-array i64)
+    [owner-module-ids : (& symbols (__tl_dyn-array i64))
       (compiler-symbols-owner-module-ids symbols)]
     (if (or (< target 0) (>= target (compiler-symbols-decl-count symbols)))
       fallback
@@ -2524,8 +2561,9 @@
   [target : i64]
   [fallback : i64]) : i64
   (let
-    [decls : (__tl_dyn-array ast.AstDecl) (compiler-symbols-decls symbols)]
-    [owner-module-ids : (__tl_dyn-array i64)
+    [decls : (& symbols (__tl_dyn-array ast.AstDecl))
+      (compiler-symbols-decls symbols)]
+    [owner-module-ids : (& symbols (__tl_dyn-array i64))
       (compiler-symbols-owner-module-ids symbols)]
     (if (or (< target 0) (>= target (compiler-symbols-decl-count symbols)))
       fallback
@@ -2542,8 +2580,9 @@
   [symbols : (& symbols CompilerSymbols)]
   [target : i64]) : CompilerMaybeString
   (let
-    [decls : (__tl_dyn-array ast.AstDecl) (compiler-symbols-decls symbols)]
-    [owner-module-ids : (__tl_dyn-array i64)
+    [decls : (& symbols (__tl_dyn-array ast.AstDecl))
+      (compiler-symbols-decls symbols)]
+    [owner-module-ids : (& symbols (__tl_dyn-array i64))
       (compiler-symbols-owner-module-ids symbols)]
     (if (or (< target 0) (>= target (compiler-symbols-decl-count symbols)))
       (CompilerNoString)
@@ -2942,12 +2981,12 @@
         (compiler-symbols-insert-aliases-self-contained? all-decls (& rest)))]))
 
 (define (compiler-symbols-insert-decls
-  [symbols : (& CompilerSymbols)]
+  [symbols : CompilerSymbols]
   [decls : (& ast.AstDeclList)]
   [paths : (& ast.AstDeclPathList)]
   [module-id : i64]) : ResultCompilerSymbols
   (let
-    [old-count : i64 (compiler-symbols-decl-count symbols)]
+    [old-count : i64 (compiler-symbols-decl-count (& symbols))]
     [added-count : i64 (compiler-decl-list-index-count decls)]
     [grown : CompilerSymbols
       (compiler-symbols-ensure-decl-capacity symbols (+ old-count added-count))]
@@ -3147,12 +3186,12 @@
               (Ok (CompilerRegistries variants fields identity)))))])))
 
 (define (compiler-registries-add-field-alias
-  [registries : (& CompilerRegistries)]
+  [registries : CompilerRegistries]
   [module-id : i64]
   [struct-name-id : i64]
   [field-name-id : i64]
   [handle : i64]) : CompilerRegistries
-  (match (owned_view.compiler-owned-reference-shared-view registries)
+  (match registries
     [(CompilerRegistries variants fields identity)
       (let
         [key-id : i64
@@ -3218,7 +3257,7 @@
       [(Def name _ _ _)
         (compiler-registries-add-field-aliases-list
           (compiler-registries-add-field-alias
-            (& registries)
+            registries
             module-id
             struct-name-id
             (ci.intern-syntax-id-value name)
@@ -3617,7 +3656,8 @@
   [symbols : (& symbols CompilerSymbols)]
   [target : i64]) : parser.ResultAstDecl
   (let
-    [decls : (__tl_dyn-array ast.AstDecl) (compiler-symbols-decls symbols)]
+    [decls : (& symbols (__tl_dyn-array ast.AstDecl))
+      (compiler-symbols-decls symbols)]
     (if (or (< target 0) (>= target (compiler-symbols-decl-count symbols)))
       (Err "symbols: declaration index not found")
       (Ok (owned_view.compiler-owned-element-view decls target)))))
@@ -3697,7 +3737,8 @@
   [symbols : (& symbols CompilerSymbols)]
   [handle : i64]) : parser.ResultAstType
   (let
-    [decls : (__tl_dyn-array ast.AstDecl) (compiler-symbols-decls symbols)]
+    [decls : (& symbols (__tl_dyn-array ast.AstDecl))
+      (compiler-symbols-decls symbols)]
     [owner-index : i64 (compiler-registry-handle-owner-index handle)]
     [child-index : i64 (compiler-registry-handle-child-index handle)]
     (if (or

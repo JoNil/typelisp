@@ -2482,9 +2482,11 @@
                             (compiler-typecheck-inline-variant-id-at
                               variants
                               11)]
-                          [payloads : tc_core.TcInlinePayloadLayoutList
+                          [payloads : (&
+                            variants
+                            tc_core.TcInlinePayloadLayoutList)
                             (match (tc_core.tc-inline-variant-layout-list-ref
-                              variants
+                              (& variants)
                               11)
                               [(Variant _ _ _ items) items])]
                           (if (and
@@ -2508,12 +2510,12 @@
                             (= (array-length payloads.slots) 3)
                             (=
                               (tc_core.tc-inline-payload-layout-list-offset
-                                (tc_core.tc-global-shared-view payloads)
+                                payloads
                                 0)
                               8)
                             (=
                               (tc_core.tc-inline-payload-layout-list-offset
-                                (tc_core.tc-global-shared-view payloads)
+                                payloads
                                 1)
                               16)
                             (=

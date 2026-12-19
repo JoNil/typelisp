@@ -133,7 +133,7 @@
   [symbols : (& symbols csym.CompilerSymbols)]
   [target : i64]) : i64
   (let
-    [owners : (__tl_dyn-array i64)
+    [owners : (& symbols (__tl_dyn-array i64))
       (csym.compiler-symbols-owner-module-ids symbols)]
     (if (or (< target 0) (>= target (csym.compiler-symbols-decl-count symbols)))
       -1
@@ -507,7 +507,7 @@
           (match (parser.parse-ast-source (& root-src))
             [(Ok (Program root-box))
               (match (csym.compiler-symbols-insert-decls
-                (& base-symbols)
+                base-symbols
                 (& (deref root-box))
                 (& (ast.ast-decl-path-list-new))
                 (csym.compiler-symbol-root-module-id))
@@ -573,7 +573,7 @@
         (match (parser.parse-ast-source (& root-src))
           [(Ok (Program root-box))
             (match (csym.compiler-symbols-insert-decls
-              (& imported)
+              imported
               (& (deref root-box))
               (& (ast.ast-decl-path-list-new))
               (csym.compiler-symbol-root-module-id))
@@ -1225,7 +1225,7 @@
               (match splice-program
                 [(Program splice-box)
                   (match (csym.compiler-symbols-insert-decls
-                    (& base-symbols)
+                    base-symbols
                     (& (deref splice-box))
                     (& (ast.ast-decl-path-list-new))
                     (csym.compiler-symbol-root-module-id))
@@ -1288,7 +1288,7 @@
                         [append-index : i64
                           (csym.compiler-symbols-decl-count base-symbols)]
                         (match (csym.compiler-symbols-insert-decls
-                          (& base-symbols)
+                          base-symbols
                           (& splice-decls)
                           (& splice-paths)
                           (csym.compiler-symbol-root-module-id))
@@ -1473,8 +1473,6 @@
               (compiler-symbols-owner-module-id-at-index symbols point)]
             [point-id : i64
               (csym.compiler-symbols-decl-name-id-at-index symbols point)]
-            [owners : (__tl_dyn-array i64)
-              (csym.compiler-symbols-owner-module-ids symbols)]
             (and
               (>= top 0)
               (>= point 0)
@@ -1550,8 +1548,11 @@
               ;; renders through its fallback text.
               (begin
                 (set!
-                  (array-ref owners point)
-                  (ci.intern "__tl_macro_local$hidden"))
+                  symbols
+                  (csym.compiler-symbols-set-owner-module-id
+                    symbols
+                    point
+                    (ci.intern "__tl_macro_local$hidden")))
                 (=
                   (compiler-symbols-owner-compare-checked
                     (& symbols)
@@ -1560,8 +1561,11 @@
                   -1))
               (begin
                 (set!
-                  (array-ref owners point)
-                  (ci.intern-composite-pair-id left-id point-id))
+                  symbols
+                  (csym.compiler-symbols-set-owner-module-id
+                    symbols
+                    point
+                    (ci.intern-composite-pair-id left-id point-id)))
                 (and
                   (=
                     (compiler-symbols-owner-compare-checked
@@ -2651,7 +2655,7 @@
                   (Some made)
                   (box (ast.ast-source-span 1 1 1 2)))))
             (match (csym.compiler-symbols-insert-decls
-              (& (csym.compiler-symbols-empty))
+              (csym.compiler-symbols-empty)
               (& decls)
               (& (ast.ast-decl-path-list-new))
               (csym.compiler-symbol-root-module-id))

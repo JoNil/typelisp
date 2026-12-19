@@ -60,10 +60,6 @@
   `(unsafe
     (ptr-read (ptr-addr-of ,place))))
 
-(defmacro (tc-global-array-element-shared-view [items : Expr] [index : Expr]) : Expr
-  `(unsafe
-    (ptr-read (ptr-offset (__tl_array-data ,items) ,index))))
-
 ;; Capture the dynamic-array descriptor itself, rather than its data pointer.
 ;; This indirection is required while bootstrapping the owned-value ABI: taking
 ;; the address of a dynamic-array local directly can be lowered as the address
@@ -4265,11 +4261,13 @@
   (unsafe
     (ptr->int (string-data text))))
 
+(define (tc-context-decl-list-bits [decls : (& ast.AstDeclList)]) : u64
+  (unsafe
+    (ptr-read (ptr-cast (ptr-addr-of decls) : (Ptr u64)))))
+
 (define (tc-context-program-bits [program : (& ast.AstProgram)]) : u64
   (match program
-    [(Program decls-box)
-      (unsafe
-        (ptr-read (ptr-cast (ptr-addr-of decls-box) : (Ptr u64))))]))
+    [(Program decls-box) (tc-context-decl-list-bits decls-box)]))
 
 ;; Typechecker pool reads follow the context's own pools and ignore a
 ;; compatibility pool context, so none may be active when a root context is
@@ -23342,7 +23340,7 @@
                 [_ false])]
             [effective : ast.AstExpr
               (match (let
-                [own : ast.AstExpr (tc-global-shared-view arg)]
+                [own : ast.AstExpr (tc-context-expr-get ctx arg-id)]
                 (if open?
                   (ResultTcExpr.Ok own)
                   (tc-call-effective-arg-expr ctx env arg-id own want)))
@@ -25489,7 +25487,7 @@
             [(= kind (csym.compiler-symbol-kind-value-define)) index]
             [(= kind (csym.compiler-symbol-kind-extern))
               (let
-                [decls : (__tl_dyn-array ast.AstDecl)
+                [decls : (& ctx (__tl_dyn-array ast.AstDecl))
                   (csym.compiler-symbols-decls (tc-context-symbols ctx))]
                 (if (and (>= index 0) (< index (array-length decls)))
                   (match (& (array-ref decls index))
@@ -30344,8 +30342,54 @@
 
 (define (tc-inline-variant-layout-list-ref
   [items : (& items TcInlineVariantLayoutList)]
-  [index : i64]) : TcInlineVariantLayout
-  (tc-global-array-element-shared-view items.slots index))
+  [index : i64]) : (& items TcInlineVariantLayout)
+  (& (array-ref items.slots index)))
+
+(define (tc-inline-field-layout-list-clone
+  [items : (& items TcInlineFieldLayoutList)]) : TcInlineFieldLayoutList
+  (let
+    [count : i64 (array-length items.slots)]
+    [slots : (__tl_dyn-array TcInlineFieldLayout)
+      (__tl_make-array TcInlineFieldLayout count)]
+    (for [i (iterator.range 0 count)]
+      (set! (array-ref slots i) (array-ref items.slots i)))
+    (TcInlineFieldLayoutList slots)))
+
+(define (tc-inline-payload-layout-list-clone
+  [items : (& items TcInlinePayloadLayoutList)]) : TcInlinePayloadLayoutList
+  (let
+    [count : i64 (array-length items.slots)]
+    [slots : (__tl_dyn-array TcInlinePayloadLayout)
+      (__tl_make-array TcInlinePayloadLayout count)]
+    (for [i (iterator.range 0 count)]
+      (set! (array-ref slots i) (array-ref items.slots i)))
+    (TcInlinePayloadLayoutList slots)))
+
+(define (tc-inline-variant-layout-list-clone
+  [items : (& items TcInlineVariantLayoutList)]) : TcInlineVariantLayoutList
+  (let
+    [count : i64 (array-length items.slots)]
+    [slots : (__tl_dyn-array TcInlineVariantLayout)
+      (__tl_make-array TcInlineVariantLayout count)]
+    (for [i (iterator.range 0 count)]
+      (match (& (array-ref items.slots i))
+        [(Variant name-id size align payloads)
+          (set!
+            (array-ref slots i)
+            (Variant
+              name-id
+              size
+              align
+              (tc-inline-payload-layout-list-clone payloads)))]))
+    (TcInlineVariantLayoutList slots)))
+
+(define (tc-inline-aggregate-layout-clone
+  [layout : (& layout TcInlineAggregateLayout)]) : TcInlineAggregateLayout
+  (match layout
+    [(Struct size align fields)
+      (Struct size align (tc-inline-field-layout-list-clone fields))]
+    [(Enum size align variants)
+      (Enum size align (tc-inline-variant-layout-list-clone variants))]))
 
 (defenum CompilerTypecheckSummary
   (CompilerTypecheckSummary i64 i64 i64))
@@ -30451,8 +30495,23 @@
 (define tc-prefix-snapshot-serial-test-cache-state : TcPrefixSnapshotCacheState
   (tc-prefix-snapshot-cache-state-new))
 
-(define (tc-prefix-snapshot-serial-test-cache-state-shared-view) : TcPrefixSnapshotCacheState
-  (tc-global-shared-view tc-prefix-snapshot-serial-test-cache-state))
+;; Sentinel handle for serial/test requests that delegate to
+;; `tc-prefix-snapshot-serial-test-cache-state` without aliasing its arrays.
+(define (tc-prefix-snapshot-serial-test-cache-state-handle) : TcPrefixSnapshotCacheState
+  (TcPrefixSnapshotCacheState
+    (__tl_make-array TcPrefixSnapshotSlot 0)
+    (__tl_make-array i64 0)
+    (__tl_make-array bool 0)
+    (__tl_make-array bool 0)
+    (__tl_make-array i64 0)
+    (__tl_make-array i64 0)
+    (__tl_make-array i64 0)
+    (__tl_make-array TcPrefixSnapshotCacheProvenance 0)
+    (__tl_make-array bool 0)))
+
+(define (tc-prefix-snapshot-cache-state-serial-handle?
+  [state : (& TcPrefixSnapshotCacheState)]) : bool
+  (= (array-length state.slots) 0))
 
 (define (tc-prefix-snapshot-cache-provenance-eq?
   [left : (& left TcPrefixSnapshotCacheProvenance)]
@@ -30478,113 +30537,167 @@
 
 (define (tc-prefix-snapshot-cache-stats-reset-for-state!
   [state : (& state TcPrefixSnapshotCacheState)]) : unit
-  (owned_view.compiler-owned-cell-set! state.hit-count 0 0)
-  (owned_view.compiler-owned-cell-set! state.miss-count 0 0)
-  (owned_view.compiler-owned-cell-set! state.store-count 0 0))
+  (if (tc-prefix-snapshot-cache-state-serial-handle? state)
+    (tc-prefix-snapshot-cache-stats-reset-for-state!
+      (& tc-prefix-snapshot-serial-test-cache-state))
+    (begin
+      (owned_view.compiler-owned-cell-set! state.hit-count 0 0)
+      (owned_view.compiler-owned-cell-set! state.miss-count 0 0)
+      (owned_view.compiler-owned-cell-set! state.store-count 0 0))))
 
 (define (tc-prefix-snapshot-cache-arena-handle-for-state
   [state : (& state TcPrefixSnapshotCacheState)]) : i64
-  (if (= (array-ref state.arena 0) 0)
-    (owned_view.compiler-owned-cell-set!
-      state.arena
-      0
-      (arena.tl_arena_make_small))
-    unit)
-  (array-ref state.arena 0))
+  (if (tc-prefix-snapshot-cache-state-serial-handle? state)
+    (tc-prefix-snapshot-cache-arena-handle-for-state
+      (& tc-prefix-snapshot-serial-test-cache-state))
+    (begin
+      (if (= (array-ref state.arena 0) 0)
+        (owned_view.compiler-owned-cell-set!
+          state.arena
+          0
+          (arena.tl_arena_make_small))
+        unit)
+      (array-ref state.arena 0))))
 
 (define (tc-prefix-snapshot-cache-clear-for-state!
   [state : (& state TcPrefixSnapshotCacheState)]) : unit
-  (tc-prefix-snapshot-cache-fill-for-state! state 0)
-  (let
-    [cache-arena : i64 (array-ref state.arena 0)]
-    (unless
-      (= cache-arena 0)
-      (if (= (arena.tl_arena_current) cache-arena)
-        (unsafe
-          (arena.tl_arena_set ast.node-pool-base-arena))
-        unit)
-      (unsafe
-        (arena.tl_arena_destroy cache-arena))
-      (owned_view.compiler-owned-cell-set! state.arena 0 0)))
-  (owned_view.compiler-owned-cell-set! state.ready 0 true)
-  (tc-prefix-snapshot-cache-stats-reset-for-state! state))
+  (if (tc-prefix-snapshot-cache-state-serial-handle? state)
+    (tc-prefix-snapshot-cache-clear-for-state!
+      (& tc-prefix-snapshot-serial-test-cache-state))
+    (begin
+      (tc-prefix-snapshot-cache-fill-for-state! state 0)
+      (let
+        [cache-arena : i64 (array-ref state.arena 0)]
+        (unless
+          (= cache-arena 0)
+          (if (= (arena.tl_arena_current) cache-arena)
+            (unsafe
+              (arena.tl_arena_set ast.node-pool-base-arena))
+            unit)
+          (unsafe
+            (arena.tl_arena_destroy cache-arena))
+          (owned_view.compiler-owned-cell-set! state.arena 0 0)))
+      (owned_view.compiler-owned-cell-set! state.ready 0 true)
+      (tc-prefix-snapshot-cache-stats-reset-for-state! state))))
 
 (define (tc-prefix-snapshot-cache-invalidate-for-state!
   [state : (& state TcPrefixSnapshotCacheState)]) : unit
-  (tc-prefix-snapshot-cache-clear-for-state! state)
-  (owned_view.compiler-owned-cell-set! state.provenance-ready 0 false))
+  (if (tc-prefix-snapshot-cache-state-serial-handle? state)
+    (tc-prefix-snapshot-cache-invalidate-for-state!
+      (& tc-prefix-snapshot-serial-test-cache-state))
+    (begin
+      (tc-prefix-snapshot-cache-clear-for-state! state)
+      (owned_view.compiler-owned-cell-set! state.provenance-ready 0 false))))
 
 (define (tc-prefix-snapshot-cache-enable-for-state!
   [state : (& state TcPrefixSnapshotCacheState)]) : unit
-  (owned_view.compiler-owned-cell-set! state.enabled 0 true))
+  (if (tc-prefix-snapshot-cache-state-serial-handle? state)
+    (tc-prefix-snapshot-cache-enable-for-state!
+      (& tc-prefix-snapshot-serial-test-cache-state))
+    (owned_view.compiler-owned-cell-set! state.enabled 0 true)))
 
 (define (tc-prefix-snapshot-cache-disable-for-state!
   [state : (& state TcPrefixSnapshotCacheState)]) : unit
-  (owned_view.compiler-owned-cell-set! state.enabled 0 false))
+  (if (tc-prefix-snapshot-cache-state-serial-handle? state)
+    (tc-prefix-snapshot-cache-disable-for-state!
+      (& tc-prefix-snapshot-serial-test-cache-state))
+    (owned_view.compiler-owned-cell-set! state.enabled 0 false)))
 
 (define (tc-prefix-snapshot-cache-active-for-state?
   [state : (& state TcPrefixSnapshotCacheState)]
   [load-state : cload.CompilerLoadSessionState]) : bool
-  (or
-    (array-ref state.enabled 0)
-    (cload.compiler-load-session-state-cache-enabled? load-state)))
+  (if (tc-prefix-snapshot-cache-state-serial-handle? state)
+    (tc-prefix-snapshot-cache-active-for-state?
+      (& tc-prefix-snapshot-serial-test-cache-state)
+      load-state)
+    (or
+      (array-ref state.enabled 0)
+      (cload.compiler-load-session-state-cache-enabled? load-state))))
 
 (define (tc-prefix-snapshot-cache-ensure-for-state!
   [state : (& state TcPrefixSnapshotCacheState)]) : unit
-  (if (array-ref state.ready 0)
-    unit
-    (tc-prefix-snapshot-cache-clear-for-state! state)))
+  (if (tc-prefix-snapshot-cache-state-serial-handle? state)
+    (tc-prefix-snapshot-cache-ensure-for-state!
+      (& tc-prefix-snapshot-serial-test-cache-state))
+    (if (array-ref state.ready 0)
+      unit
+      (tc-prefix-snapshot-cache-clear-for-state! state))))
 
 (define (tc-prefix-snapshot-cache-prepare-for-job!
   [state : (& state TcPrefixSnapshotCacheState)]
   [provenance : TcPrefixSnapshotCacheProvenance]) : unit
-  (if (and
-    (array-ref state.provenance-ready 0)
-    (tc-prefix-snapshot-cache-provenance-eq?
-      (array-ref state.provenance 0)
-      provenance))
-    (tc-prefix-snapshot-cache-ensure-for-state! state)
-    (begin
-      (tc-prefix-snapshot-cache-clear-for-state! state)
-      (owned_view.compiler-owned-cell-set! state.provenance 0 provenance)
-      (owned_view.compiler-owned-cell-set! state.provenance-ready 0 true))))
+  (if (tc-prefix-snapshot-cache-state-serial-handle? state)
+    (tc-prefix-snapshot-cache-prepare-for-job!
+      (& tc-prefix-snapshot-serial-test-cache-state)
+      provenance)
+    (if (and
+      (array-ref state.provenance-ready 0)
+      (tc-prefix-snapshot-cache-provenance-eq?
+        (array-ref state.provenance 0)
+        provenance))
+      (tc-prefix-snapshot-cache-ensure-for-state! state)
+      (begin
+        (tc-prefix-snapshot-cache-clear-for-state! state)
+        (owned_view.compiler-owned-cell-set! state.provenance 0 provenance)
+        (owned_view.compiler-owned-cell-set! state.provenance-ready 0 true)))))
 
 (define (tc-prefix-snapshot-cache-note-hit-for-state!
   [state : (& state TcPrefixSnapshotCacheState)]) : unit
-  (owned_view.compiler-owned-cell-set!
-    state.hit-count
-    0
-    (+ (array-ref state.hit-count 0) 1)))
+  (if (tc-prefix-snapshot-cache-state-serial-handle? state)
+    (tc-prefix-snapshot-cache-note-hit-for-state!
+      (& tc-prefix-snapshot-serial-test-cache-state))
+    (owned_view.compiler-owned-cell-set!
+      state.hit-count
+      0
+      (+ (array-ref state.hit-count 0) 1))))
 
 (define (tc-prefix-snapshot-cache-note-miss-for-state!
   [state : (& state TcPrefixSnapshotCacheState)]) : unit
-  (owned_view.compiler-owned-cell-set!
-    state.miss-count
-    0
-    (+ (array-ref state.miss-count 0) 1)))
+  (if (tc-prefix-snapshot-cache-state-serial-handle? state)
+    (tc-prefix-snapshot-cache-note-miss-for-state!
+      (& tc-prefix-snapshot-serial-test-cache-state))
+    (owned_view.compiler-owned-cell-set!
+      state.miss-count
+      0
+      (+ (array-ref state.miss-count 0) 1))))
 
 (define (tc-prefix-snapshot-cache-note-store-for-state!
   [state : (& state TcPrefixSnapshotCacheState)]) : unit
-  (owned_view.compiler-owned-cell-set!
-    state.store-count
-    0
-    (+ (array-ref state.store-count 0) 1)))
+  (if (tc-prefix-snapshot-cache-state-serial-handle? state)
+    (tc-prefix-snapshot-cache-note-store-for-state!
+      (& tc-prefix-snapshot-serial-test-cache-state))
+    (owned_view.compiler-owned-cell-set!
+      state.store-count
+      0
+      (+ (array-ref state.store-count 0) 1))))
 
 (define (tc-prefix-snapshot-cache-hit-count-for-state
   [state : (& state TcPrefixSnapshotCacheState)]) : i64
-  (array-ref state.hit-count 0))
+  (if (tc-prefix-snapshot-cache-state-serial-handle? state)
+    (tc-prefix-snapshot-cache-hit-count-for-state
+      (& tc-prefix-snapshot-serial-test-cache-state))
+    (array-ref state.hit-count 0)))
 
 (define (tc-prefix-snapshot-cache-miss-count-for-state
   [state : (& state TcPrefixSnapshotCacheState)]) : i64
-  (array-ref state.miss-count 0))
+  (if (tc-prefix-snapshot-cache-state-serial-handle? state)
+    (tc-prefix-snapshot-cache-miss-count-for-state
+      (& tc-prefix-snapshot-serial-test-cache-state))
+    (array-ref state.miss-count 0)))
 
 (define (tc-prefix-snapshot-cache-store-count-for-state
   [state : (& state TcPrefixSnapshotCacheState)]) : i64
-  (array-ref state.store-count 0))
+  (if (tc-prefix-snapshot-cache-state-serial-handle? state)
+    (tc-prefix-snapshot-cache-store-count-for-state
+      (& tc-prefix-snapshot-serial-test-cache-state))
+    (array-ref state.store-count 0)))
 
 (define (tc-prefix-snapshot-cache-arena-value-for-state
   [state : (& state TcPrefixSnapshotCacheState)]) : i64
-  (array-ref state.arena 0))
+  (if (tc-prefix-snapshot-cache-state-serial-handle? state)
+    (tc-prefix-snapshot-cache-arena-value-for-state
+      (& tc-prefix-snapshot-serial-test-cache-state))
+    (array-ref state.arena 0)))
 
 (define (tc-prefix-snapshot-cache-lookup-count-for-state
   [state : (& state TcPrefixSnapshotCacheState)]) : i64
@@ -30647,8 +30760,13 @@
 (define (tc-prefix-snapshot-cache-lookup-for-state
   [state : (& state TcPrefixSnapshotCacheState)]
   [key : (& str)]) : TcPrefixSnapshotLookup
-  (tc-prefix-snapshot-cache-ensure-for-state! state)
-  (tc-prefix-snapshot-cache-lookup-from-for-state state key 0))
+  (if (tc-prefix-snapshot-cache-state-serial-handle? state)
+    (tc-prefix-snapshot-cache-lookup-for-state
+      (& tc-prefix-snapshot-serial-test-cache-state)
+      key)
+    (begin
+      (tc-prefix-snapshot-cache-ensure-for-state! state)
+      (tc-prefix-snapshot-cache-lookup-from-for-state state key 0))))
 
 (define (tc-prefix-snapshot-cache-store-at-for-state
   [state : (& state TcPrefixSnapshotCacheState)]
@@ -30710,15 +30828,24 @@
   [module : String]
   [module-id : i64]
   [summary : CompilerTypecheckSummary]) : bool
-  (tc-prefix-snapshot-cache-ensure-for-state! state)
-  (tc-prefix-snapshot-cache-store-at-for-state
-    state
-    key
-    count
-    module
-    module-id
-    summary
-    0))
+  (if (tc-prefix-snapshot-cache-state-serial-handle? state)
+    (tc-prefix-snapshot-cache-store-for-state
+      (& tc-prefix-snapshot-serial-test-cache-state)
+      key
+      count
+      module
+      module-id
+      summary)
+    (begin
+      (tc-prefix-snapshot-cache-ensure-for-state! state)
+      (tc-prefix-snapshot-cache-store-at-for-state
+        state
+        key
+        count
+        module
+        module-id
+        summary
+        0))))
 
 (define (tc-prefix-snapshot-cache-store-persistent-for-state
   [state : (& state TcPrefixSnapshotCacheState)]
@@ -30727,21 +30854,30 @@
   [module : (& str)]
   [module-id : i64]
   [summary : CompilerTypecheckSummary]) : bool
-  (tc-prefix-snapshot-cache-ensure-for-state! state)
-  (in-arena
-    (unsafe
-      (arena.from-raw-handle
-        (tc-prefix-snapshot-cache-arena-handle-for-state state)))
-    (let
-      [persistent-key : String (string.copy (& key))]
-      [persistent-module : String (string.copy module)]
-      (tc-prefix-snapshot-cache-store-for-state
-        state
-        persistent-key
-        count
-        persistent-module
-        module-id
-        summary))))
+  (if (tc-prefix-snapshot-cache-state-serial-handle? state)
+    (tc-prefix-snapshot-cache-store-persistent-for-state
+      (& tc-prefix-snapshot-serial-test-cache-state)
+      key
+      count
+      module
+      module-id
+      summary)
+    (begin
+      (tc-prefix-snapshot-cache-ensure-for-state! state)
+      (in-arena
+        (unsafe
+          (arena.from-raw-handle
+            (tc-prefix-snapshot-cache-arena-handle-for-state state)))
+        (let
+          [persistent-key : String (string.copy (& key))]
+          [persistent-module : String (string.copy module)]
+          (tc-prefix-snapshot-cache-store-for-state
+            state
+            persistent-key
+            count
+            persistent-module
+            module-id
+            summary))))))
 
 ;; Serial/test compatibility surface. These adapters are intentionally the only
 ;; prefix-cache APIs that consult the serial loader selector.
@@ -30850,6 +30986,10 @@
 
 (define (tc-context-with-program [ctx : TcContext] [program : ast.AstProgram]) : TcContext
   (set! ctx.program-decls (tc-context-program-bits program))
+  ctx)
+
+(define (tc-context-with-decls [ctx : TcContext] [decls : (& ast.AstDeclList)]) : TcContext
+  (set! ctx.program-decls (tc-context-decl-list-bits decls))
   ctx)
 
 (define (tc-context-for-type-resolution [ctx : TcContext]) : TcContext
@@ -49731,12 +49871,12 @@
 
 (define (tc-stdlib-string-helper-declaration-wrapper?
   [ctx : TcContext]
-  [symbols : (& csym.CompilerSymbols)]
+  [symbols : (& symbols csym.CompilerSymbols)]
   [handle : i64]
   [base : (& str)]) : bool
   (if (csym.compiler-symbols-handle-found? handle)
     (let
-      [decls : (__tl_dyn-array ast.AstDecl)
+      [decls : (& symbols (__tl_dyn-array ast.AstDecl))
         (csym.compiler-symbols-decls symbols)]
       [index : i64 (csym.compiler-symbol-handle-index handle)]
       (if (or (< index 0) (>= index (array-length decls)))
@@ -52620,8 +52760,7 @@
     (if (!= cached 0)
       (= cached 1024)
       (let
-        [decls : (__tl_dyn-array ast.AstDecl)
-          (csym.compiler-symbols-decls symbols)]
+        [decls (csym.compiler-symbols-decls symbols)]
         [decl-count : i64 (csym.compiler-symbols-decl-count symbols)]
         [i : i64 0]
         [matches : i64 0]
@@ -61244,41 +61383,54 @@
   [alias : i64]
   [importer : i64]
   [publish : bool]) : ResultTcEnv
-  (let
-    [state : TcMacroState (tc-context-macro-state ctx)]
-    [symbols : csym.CompilerSymbols
-      (if publish
-        (tc-macro-walk-field state macro-live-symbols-value)
-        (tc-context-symbols-view ctx))]
-    [decls : (__tl_dyn-array ast.AstDecl)
-      (csym.compiler-symbols-decls (& symbols))]
-    [owners : (__tl_dyn-array i64)
-      (csym.compiler-symbols-owner-module-ids (& symbols))]
-    [current : TcTypeEnv env]
-    (for [i (iterator.range 0 (csym.compiler-symbols-decl-count (& symbols)))]
-      (when
-        (= (array-ref owners i) target)
+  (if publish
+    (let
+      [state : TcMacroState (tc-context-macro-state ctx)]
+      [symbols : csym.CompilerSymbols
+        (tc-macro-walk-field state macro-live-symbols-value)]
+      [count : i64 (csym.compiler-symbols-decl-count (& symbols))]
+      [current : TcTypeEnv env]
+      (for [i (iterator.range 0 count)]
         (when
-          publish
+          (=
+            (array-ref (csym.compiler-symbols-owner-module-ids (& symbols)) i)
+            target)
           (set!
             symbols
-            (csym.compiler-symbols-add-decl-alias-in-module
-              symbols
-              alias
-              (& (array-ref decls i))
-              i)))
-        (set!
-          current
-          (try
-            (tc-bind-import-alias-decl-in-module
-              ctx
-              current
-              alias
-              importer
-              target
-              (& (array-ref decls i)))))))
-    (when publish (tc-macro-walk-set! state macro-live-symbols-value symbols))
-    (Ok current)))
+            (csym.compiler-symbols-add-decl-alias-at-index symbols alias i))
+          (set!
+            current
+            (try
+              (tc-bind-import-alias-decl-in-module
+                ctx
+                current
+                alias
+                importer
+                target
+                (csym.compiler-symbols-decl-ref-at-index (& symbols) i))))))
+      (tc-macro-walk-set! state macro-live-symbols-value symbols)
+      (Ok current))
+    (let
+      [symbols : (& ctx csym.CompilerSymbols) (tc-context-symbols ctx)]
+      [decls : (& ctx (__tl_dyn-array ast.AstDecl))
+        (csym.compiler-symbols-decls symbols)]
+      [owners : (& ctx (__tl_dyn-array i64))
+        (csym.compiler-symbols-owner-module-ids symbols)]
+      [current : TcTypeEnv env]
+      (for [i (iterator.range 0 (csym.compiler-symbols-decl-count symbols))]
+        (when
+          (= (array-ref owners i) target)
+          (set!
+            current
+            (try
+              (tc-bind-import-alias-decl-in-module
+                ctx
+                current
+                alias
+                importer
+                target
+                (& (array-ref decls i)))))))
+      (Ok current))))
 
 (define (tc-bind-import-alias-module-with-index
   [ctx : TcContext]
@@ -61507,7 +61659,7 @@
             (arena.from-raw-handle
               (tc-macro-walk-field state macro-live-symbols-arena)))
           (match (csym.compiler-symbols-ensure-decl-capacity
-            (& symbols)
+            symbols
             (+ base count))
             [(CompilerSymbols values types macros entries owners _)
               (for [i (iterator.range 0 count)]
@@ -61602,7 +61754,7 @@
       [count : i64 facts.deferred.len]
       [symbols (tc-context-symbols (& ctx))]
       [base : i64 (- (csym.compiler-symbols-decl-count symbols) count)]
-      [decls : (__tl_dyn-array ast.AstDecl)
+      [decls : (& ctx (__tl_dyn-array ast.AstDecl))
         (csym.compiler-symbols-decls symbols)]
       [keys : (__tl_dyn-array i64)
         (__tl_make-array
@@ -61614,7 +61766,7 @@
         (let
           [entry : tli_hydrate.TliDeferredFn (array-ref facts.deferred.slots i)]
           (if expanding
-            (match (array-ref decls (+ base i))
+            (match (& (array-ref decls (+ base i)))
               [(Extern _ name _ _ ty)
                 (set!
                   current
@@ -65744,8 +65896,8 @@
                   (for [j
                     (iterator.range
                       0
-                      (tc-inline-payload-layout-list-count (& payloads)))]
-                    (match (tc-inline-payload-layout-list-ref (& payloads) j)
+                      (tc-inline-payload-layout-list-count payloads))]
+                    (match (tc-inline-payload-layout-list-ref payloads j)
                       [(Payload _ child _)
                         (unless
                           (tc-plain-equality?
@@ -72319,7 +72471,8 @@
 (define (tc-sync-operation [ctx : TcContext] [declared : i64]) : i64
   (let
     [symbols : (& ctx csym.CompilerSymbols) (tc-context-symbols ctx)]
-    [decls : (__tl_dyn-array ast.AstDecl) (csym.compiler-symbols-decls symbols)]
+    [decls : (& ctx (__tl_dyn-array ast.AstDecl))
+      (csym.compiler-symbols-decls symbols)]
     (if (or
       (< declared 0)
       (tc-sync-generators-absent? ctx)
@@ -74414,8 +74567,7 @@
               6]
             [(tc-string-ref-helper-call-id? ctx env name-id lookup-id) 7]
             [(and
-                (cbi.compiler-builtin-typecheck-atomic-pointer-name?
-                  (tc-global-shared-view name))
+                (cbi.compiler-builtin-typecheck-atomic-pointer-name? (& name))
                 (not (tc-source-value-bound-id? ctx env name-id)))
               8]
             [(not (= arena-owner-kind (tc-arena-owner-kind-none))) 9]
@@ -84522,18 +84674,13 @@
                 (& tc-program-enum-index-positions)
                 (csym.compiler-symbol-name-id-key enum-name-id))
                 [(LookupFound position)
-                  (let
-                    [decl : ast.AstDecl
-                      (tc-global-array-element-shared-view
-                        decls.slots
-                        (+ decls.offset position))]
-                    (match decl
-                      [(or (DefEnum _ _ _ variants)
-                           (DefEnumLifetimes _ _ _ _ variants))
-                        (Ok variants)]
-                      [_
-                        (Err
-                          (str_cat.str-cat "typecheck: unknown enum " enum-name))]))]
+                  (match (& (array-ref decls.slots (+ decls.offset position)))
+                    [(or (DefEnum _ _ _ variants)
+                         (DefEnumLifetimes _ _ _ _ variants))
+                      (Ok (ast.clone-ast-variant-def-list variants))]
+                    [_
+                      (Err
+                        (str_cat.str-cat "typecheck: unknown enum " enum-name))])]
                 [(LookupMissing)
                   (Err (str_cat.str-cat "typecheck: unknown enum " enum-name))]))])))))
 
@@ -84665,7 +84812,7 @@
           (+ index 1))))))
 
 (define (tc-inline-payloads-register-class-at
-  [payloads : TcInlinePayloadLayoutList]
+  [payloads : (& payloads TcInlinePayloadLayoutList)]
   [found : i64]
   [index : i64]) : i64
   (if (>= index (tc-inline-payload-layout-list-count payloads))
@@ -84745,12 +84892,12 @@
     [(Payload _ _ offset) offset]))
 
 (define (tc-inline-payload-layout-list-offset
-  [payloads : TcInlinePayloadLayoutList]
+  [payloads : (& payloads TcInlinePayloadLayoutList)]
   [index : i64]) : i64
   (tc-inline-payload-layout-list-offset-at payloads index 0))
 
 (define (tc-inline-payload-layout-list-offset-at
-  [payloads : TcInlinePayloadLayoutList]
+  [payloads : (& payloads TcInlinePayloadLayoutList)]
   [payload-index : i64]
   [index : i64]) : i64
   (if (>= index (tc-inline-payload-layout-list-count payloads))
@@ -84773,7 +84920,10 @@
   (match variant
     [(Variant name _ _ _) name]))
 
-(define (tc-inline-variant-layout-payloads [variant : TcInlineVariantLayout]) : TcInlinePayloadLayoutList
+(define (tc-inline-variant-layout-payloads
+  [variant : (& variant TcInlineVariantLayout)]) : (&
+    variant
+    TcInlinePayloadLayoutList)
   (match variant
     [(Variant _ _ _ payloads) payloads]))
 
@@ -84800,14 +84950,14 @@
             (ci.intern-str name-member-id)))))))
 
 (define (tc-inline-variant-layout-list-payload-offset-exact-id-at
-  [variants : (& TcInlineVariantLayoutList)]
+  [variants : (& variants TcInlineVariantLayoutList)]
   [name-id : i64]
   [payload-index : i64]
   [index : i64]) : i64
   (if (>= index (tc-inline-variant-layout-list-count variants))
     -1
     (let
-      [variant : TcInlineVariantLayout
+      [variant : (& variants TcInlineVariantLayout)
         (tc-inline-variant-layout-list-ref variants index)]
       (begin
         (cfg
@@ -84824,14 +84974,14 @@
             (+ index 1)))))))
 
 (define (tc-inline-variant-layout-list-payload-offset-fallback-id-at
-  [variants : (& TcInlineVariantLayoutList)]
+  [variants : (& variants TcInlineVariantLayoutList)]
   [name-id : i64]
   [payload-index : i64]
   [index : i64]) : i64
   (if (>= index (tc-inline-variant-layout-list-count variants))
     -1
     (let
-      [variant : TcInlineVariantLayout
+      [variant : (& variants TcInlineVariantLayout)
         (tc-inline-variant-layout-list-ref variants index)]
       (begin
         (cfg
@@ -85836,11 +85986,6 @@
   (let
     [state : TcAggLayoutCacheState
       (tc-job-state-agg-layout-cache (tc-context-job-state ctx))]
-    [data : (Ptr TcAggLayoutCacheStateData)
-      (tc-agg-layout-cache-state-view state)]
-    [slots : (__tl_dyn-array TcAggLayoutCacheSlot)
-      (unsafe
-        (deref data).agg-layout-cache)]
     [outer : TcCtfePendingAlias (tc-ctfe-pending-alias-take! ctx)]
     [result : ResultTcInlineAggregateLayout
       (tc-inline-aggregate-layout-kind-dispatch
@@ -85862,17 +86007,11 @@
     ;; returned but not cached: once a splice publishes that module the next
     ;; query computes the real layout (#11055).
     (when (tc-ctfe-pending-alias? (& pending)) (return (Ok layout)))
-    (tc-agg-layout-cache-store-for-state! state slot name-id layout)
-    (match (tc-global-array-element-shared-view slots slot)
-      [(Full _ cached) (Ok cached)]
-      [(Empty)
-        ;; Unreachable: the slot was just stored. Recompute defensively.
-        (tc-inline-aggregate-layout-kind-dispatch
-          ctx
-          name
-          name-id
-          handle
-          (& stack))])))
+    (let
+      [cached : TcInlineAggregateLayout
+        (tc-inline-aggregate-layout-clone (& layout))]
+      (tc-agg-layout-cache-store-for-state! state slot name-id layout)
+      (Ok cached))))
 
 (define (tc-inline-aggregate-layout-for-with-stack
   [ctx : TcContext]
@@ -85914,13 +86053,13 @@
                 name-id
                 handle
                 (& stack)))
-            (match (tc-global-array-element-shared-view slots slot)
+            (match (& (array-ref slots slot))
               [(Full _ layout)
                 (begin
                   (cfg
                     compile-profile
                     (counters.bump! tc-profile-layout-cache-hits))
-                  (Ok layout))]
+                  (Ok (tc-inline-aggregate-layout-clone layout)))]
               [(Empty)
                 (begin
                   (cfg
@@ -91773,7 +91912,7 @@
   (let
     [session : cis.InternStructuralSessionHandle
       (tc-context-structural-session ctx)]
-    [decls : (__tl_dyn-array ast.AstDecl)
+    [decls : (& ctx (__tl_dyn-array ast.AstDecl))
       (csym.compiler-symbols-decls (tc-context-symbols ctx))]
     [index : i64 start]
     (while (< index count)
@@ -100264,7 +100403,7 @@
               Ok
               (let
                 [index : i64 (csym.compiler-symbol-handle-index handle)]
-                [decls : (__tl_dyn-array ast.AstDecl)
+                [decls : (& ctx (__tl_dyn-array ast.AstDecl))
                   (csym.compiler-symbols-decls (tc-context-symbols ctx))]
                 (if (or (< index 0) (>= index (array-length decls)))
                   Ok
@@ -102166,8 +102305,9 @@
     [state : TcMacroState (tc-context-macro-state ctx)]
     [symbols : (& ctx csym.CompilerSymbols) (tc-context-symbols ctx)]
     [count : i64 (csym.compiler-symbols-decl-count symbols)]
-    [decls : (__tl_dyn-array ast.AstDecl) (csym.compiler-symbols-decls symbols)]
-    [data-addr : u64 (tc-symbols-decls-data-addr (& decls))]
+    [decls : (& ctx (__tl_dyn-array ast.AstDecl))
+      (csym.compiler-symbols-decls symbols)]
+    [data-addr : u64 (tc-symbols-decls-data-addr decls)]
     [prev-count : i64
       (tc-macro-walk-field state macro-opaque-module-providers-decls)]
     [same-table? : bool
@@ -106275,10 +106415,9 @@
   [decls : (& ast.AstDeclList)]
   [count : i64]) : bool
   (let
-    [prefix : ast.AstDeclList (tc-decl-list-take decls count)]
     ;; Source-prefix counts include module/import markers; effect nodes use
     ;; canonical symbol indices, including declarations inside module bodies.
-    [indexed : i64 (csym.compiler-decl-list-index-count (& prefix))]
+    [indexed : i64 (csym.compiler-decl-list-prefix-index-count decls count)]
     [enclosing : i64 (arena.tl_arena_current)]
     [scratch : i64 (arena.tl_arena_make_small)]
     (unsafe
@@ -108884,10 +109023,8 @@
     [generation : i64
       (cis.intern-structural-session-current-reset-generation session)]
     [symbols : u64
-      (unsafe
-        (ptr->int
-          (__tl_array-data
-            (csym.compiler-symbols-decls (tc-context-symbols ctx)))))]
+      (tc-symbols-decls-data-addr
+        (csym.compiler-symbols-decls (tc-context-symbols ctx)))]
     [split? : bool
       (!=
         (tc-job-state-field (tc-context-job-state ctx) record-arena-calls i64)
@@ -109060,7 +109197,7 @@
           [s (int->ptr (cast a : u64) : (Ptr TcGlobalCallEffects))]
           [sy (tc-context-symbols-ref (& c))]
           [ss (tc-context-structural-session-ref (& c))]
-          [sd (ptr->int (__tl_array-data (csym.compiler-symbols-decls sy)))]
+          [sd (tc-symbols-decls-data-addr (csym.compiler-symbols-decls sy))]
           [gn (cis.intern-structural-session-current-reset-generation ss)]
           [p (!= (tc-job-state-field js record-arena-calls i64) 0)]
           (when
@@ -116419,8 +116556,11 @@
       [current-symbols : csym.CompilerSymbols
         (tc-macro-walk-field state macro-live-symbols-value)]
       [append-index : i64 (csym.compiler-symbols-decl-count current-symbols)]
+      [prev-data-addr : u64
+        (tc-symbols-decls-data-addr
+          (csym.compiler-symbols-decls (& current-symbols)))]
       (match (csym.compiler-symbols-insert-decls
-        (& current-symbols)
+        current-symbols
         decls
         paths
         module-id)
@@ -116436,13 +116576,12 @@
                   (tc-macro-walk-field
                     state
                     macro-opaque-module-providers-decls-data)
-                  (tc-symbols-decls-data-addr
-                    (& (csym.compiler-symbols-decls (& current-symbols))))))
+                  prev-data-addr))
               (tc-macro-walk-set!
                 state
                 macro-opaque-module-providers-decls-data
                 (tc-symbols-decls-data-addr
-                  (& (csym.compiler-symbols-decls (& symbols)))))))
+                  (csym.compiler-symbols-decls (& symbols))))))
           (tc-macro-walk-set! state macro-live-symbols-value symbols)
           (tc-macro-walk-set!
             state
@@ -118239,9 +118378,17 @@
           result)))
     result))
 
-(define (macro-decl-list-reverse [items : (& ast.AstDeclList)]) : ast.AstDeclList
+(define (macro-decl-list-reverse-prefix
+  [items : (& ast.AstDeclList)]
+  [limit : i64]) : ast.AstDeclList
   (let
-    [count : i64 (ast.ast-decl-list-len items)]
+    [len : i64 (ast.ast-decl-list-len items)]
+    [count : i64
+      (if (<= limit 0)
+        0
+        (if (< limit len)
+          limit
+          len))]
     [index : i64 count]
     [out : ast.AstDeclList (ast.ast-decl-list-with-capacity count)]
     [item-offset : i64 items.offset]
@@ -118260,6 +118407,9 @@
         (+ item-offset index)
         false))
     out))
+
+(define (macro-decl-list-reverse [items : (& ast.AstDeclList)]) : ast.AstDeclList
+  (macro-decl-list-reverse-prefix items (ast.ast-decl-list-len items)))
 
 (define (macro-decl-list-with-prefix-reserve-ref
   [items : (& items ast.AstDeclList)]
@@ -121336,7 +121486,7 @@
                     (set! (deref memo).count (+ (deref memo).count 1)))
                   (set!
                     (array-ref (deref memo).decls cursor)
-                    (owned_view.compiler-owned-reference-shared-view decls))
+                    (ast.clone-ast-decl-list decls))
                   (set!
                     (array-ref (deref memo).producer-generations cursor)
                     producer-generation)
@@ -130236,10 +130386,9 @@
       call-expr)
     (let
       [source-ctx : TcContext
-        (tc-context-with-program
+        (tc-context-with-decls
           (tc-context-with-module-id ctx module module-id)
-          (ast.ast-program
-            (owned_view.compiler-owned-reference-shared-view decls)))]
+          decls)]
       [variant : i64
         (tc-dotted-source-variant-handle source-ctx lookup-name-id)]
       ;; A template's variant has its final spelling. At a use site only the
@@ -145950,10 +146099,12 @@
     ast.AstDeclPathList
     i64))
 
-(define (macro-surface-prefix-module [decls : (& ast.AstDeclList)]) : MacroSurfacePrefixModule
+(define (macro-surface-prefix-module
+  [decls : (& ast.AstDeclList)]
+  [count : i64]) : MacroSurfacePrefixModule
   (let
     [module-id : i64 cbi.compiler-builtin-id-fix-empty]
-    (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
+    (for [index (iterator.range 0 count)]
       (match (ast.ast-decl-list-ref-borrowed decls index)
         [(Module next-module) (set! module-id next-module)]
         [_ unit]))
@@ -145989,9 +146140,8 @@
       [path-count : i64 (ast.ast-decl-path-list-len paths)]
       (if (and (> count 0) (< count decl-count) (<= count path-count))
         (let
-          [prefix-decls : ast.AstDeclList (tc-decl-list-take decls count)]
           [module : MacroSurfacePrefixModule
-            (macro-surface-prefix-module (& prefix-decls))]
+            (macro-surface-prefix-module decls count)]
           [materialize-seen : sym_i64_env.SymI64Env
             (macro-materialize-seen-from
               decls
@@ -146004,7 +146154,7 @@
               module.name
               module.name-id
               materialize-seen
-              (macro-decl-list-reverse prefix-decls)
+              (macro-decl-list-reverse-prefix decls count)
               (macro-decl-path-list-reverse-prefix paths count)
               count)))
         (Cold)))
@@ -154736,19 +154886,6 @@
               [else (return (No))])))
         (+= index 1))
       (No))))
-
-(define (tc-decl-list-take [decls : (& ast.AstDeclList)] [count : i64]) : ast.AstDeclList
-  (if (<= count 0)
-    (ast.ast-decl-list-new)
-    (let
-      ;; The prefix is a range of the same rows.
-      [rows : ast.AstDeclList
-        (owned_view.compiler-owned-reference-shared-view decls)]
-      [take-count : i64
-        (if (< count rows.len)
-          count
-          rows.len)]
-      (ast.AstDeclList rows.slots rows.offset take-count false))))
 
 (define (tc-decl-list-drop [decls : ast.AstDeclList] [count : i64]) : ast.AstDeclList
   (if (<= count 0)

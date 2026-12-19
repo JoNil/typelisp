@@ -806,7 +806,9 @@
   [current-decl-generated : bool false]
   ;; Whether lowering applies ZERO-FILL; the driver sets it per request.
   [zero-fill? : bool false]
-  [active-symbols : csym.CompilerSymbols (csym.compiler-symbols-empty)]
+  [active-symbols-ctx
+    : tc_core.TcContext
+    (tc_core.TcContext 0 (tc_core.TcJobState 0) 0 0 0 0 0)]
   [active-symbols-ready : bool false]
   [active-module-name-caches
     : LowerModuleNameCacheStore
@@ -5588,16 +5590,17 @@
             (let
               [owner-state : CompilerLowerState
                 (compiler-lower-state-from-name-cache cache)]
-              [active-symbols : csym.CompilerSymbols
-                (compiler-lower-state-active-symbols owner-state)]
               (if (and
                 (compiler-lower-state-active-symbols-ready owner-state)
-                (csym.compiler-symbols-handle-found?
-                  (csym.compiler-symbols-lookup-value-in-module-id-or
-                    active-symbols
-                    module-id
-                    source-id
-                    (csym.compiler-symbols-missing-handle))))
+                (let
+                  [active-ctx : tc_core.TcContext
+                    (compiler-lower-state-active-symbols-ctx owner-state)]
+                  (csym.compiler-symbols-handle-found?
+                    (csym.compiler-symbols-lookup-value-in-module-id-or
+                      (tc_core.tc-context-symbols (& active-ctx))
+                      module-id
+                      source-id
+                      (csym.compiler-symbols-missing-handle)))))
                 qualified-id
                 -1))))
         -1)]
@@ -9420,9 +9423,9 @@
   (compiler-lower-state-set-rvo-early-return-functions!
     lower-state
     (lower_i64_i64_map.with-capacity 8))
-  (compiler-lower-state-set-active-symbols!
+  (compiler-lower-state-set-active-symbols-ctx!
     lower-state
-    (csym.compiler-symbols-empty))
+    (tc_core.TcContext 0 (tc_core.TcJobState 0) 0 0 0 0 0))
   (compiler-lower-state-set-active-symbols-ready! lower-state false)
   (lower-alias-overlay-reset! lower-state)
   (lower-alias-symbol-memo-release! lower-state)
@@ -17004,10 +17007,8 @@
                 (for [at
                   (iterator.range
                     0
-                    (tc_core.tc-inline-payload-layout-list-count (& payloads)))]
-                  (match (tc_core.tc-inline-payload-layout-list-ref
-                    (& payloads)
-                    at)
+                    (tc_core.tc-inline-payload-layout-list-count payloads))]
+                  (match (tc_core.tc-inline-payload-layout-list-ref payloads at)
                     [(Payload _ ty offset)
                       (set!
                         mask
@@ -17177,10 +17178,10 @@
               [(Variant _ _ _ payloads)
                 (let
                   [pcount : i64
-                    (tc_core.tc-inline-payload-layout-list-count (& payloads))]
+                    (tc_core.tc-inline-payload-layout-list-count payloads)]
                   (for [pi (iterator.range 0 pcount)]
                     (match (tc_core.tc-inline-payload-layout-list-ref
-                      (& payloads)
+                      payloads
                       pi)
                       [(Payload _ ty _)
                         (unless
@@ -17887,13 +17888,13 @@
         (+ index 1)))))
 
 (define (lower-register-payload-word-type-fields
-  [payloads : tc_core.TcInlinePayloadLayoutList]
+  [payloads : (& payloads tc_core.TcInlinePayloadLayoutList)]
   [word-index : i64]
   [current : ast.AstType]) : ast.AstType
   (lower-register-payload-word-type-fields-at payloads word-index current 0))
 
 (define (lower-register-payload-word-type-fields-at
-  [payloads : tc_core.TcInlinePayloadLayoutList]
+  [payloads : (& payloads tc_core.TcInlinePayloadLayoutList)]
   [word-index : i64]
   [current : ast.AstType]
   [index : i64]) : ast.AstType
@@ -23857,7 +23858,7 @@
                                   (& src)
                                   dst
                                   (& field-types)
-                                  (& payloads)
+                                  payloads
                                   0))]
                             (lower-capture-snapshot-enum-variants
                               scope
@@ -31715,9 +31716,9 @@
                   (for [j
                     (iterator.range
                       0
-                      (tc_core.tc-inline-payload-layout-list-count (& payloads)))]
+                      (tc_core.tc-inline-payload-layout-list-count payloads))]
                     (match (tc_core.tc-inline-payload-layout-list-ref
-                      (& payloads)
+                      payloads
                       j)
                       [(Payload _ child offset)
                         (when
@@ -31866,8 +31867,7 @@
                   [(Variant _ _ _ payloads)
                     (when
                       (>
-                        (tc_core.tc-inline-payload-layout-list-count
-                          (& payloads))
+                        (tc_core.tc-inline-payload-layout-list-count payloads)
                         0)
                       (let
                         [active
@@ -31882,9 +31882,9 @@
                           (iterator.range
                             0
                             (tc_core.tc-inline-payload-layout-list-count
-                              (& payloads)))]
+                              payloads))]
                           (match (tc_core.tc-inline-payload-layout-list-ref
-                            (& payloads)
+                            payloads
                             j)
                             [(Payload _ child offset)
                               (lower-equality-at
@@ -35417,7 +35417,7 @@
 (define (lower-sysv-classify-payloads
   [abi : LowerSysvAbi]
   [ctx : tc_core.TcContext]
-  [payloads : tc_core.TcInlinePayloadLayoutList]
+  [payloads : (& payloads tc_core.TcInlinePayloadLayoutList)]
   [base-offset : i64]
   [slots : LowerCAbiSysvSlots]) : LowerCAbiSysvSlots
   (lower-sysv-classify-payloads-at abi ctx payloads base-offset slots 0))
@@ -35425,7 +35425,7 @@
 (define (lower-sysv-classify-payloads-at
   [abi : LowerSysvAbi]
   [ctx : tc_core.TcContext]
-  [payloads : tc_core.TcInlinePayloadLayoutList]
+  [payloads : (& payloads tc_core.TcInlinePayloadLayoutList)]
   [base-offset : i64]
   [slots : LowerCAbiSysvSlots]
   [index : i64]) : LowerCAbiSysvSlots
@@ -35450,7 +35450,7 @@
 (define (lower-sysv-classify-variants
   [abi : LowerSysvAbi]
   [ctx : tc_core.TcContext]
-  [variants : tc_core.TcInlineVariantLayoutList]
+  [variants : (& variants tc_core.TcInlineVariantLayoutList)]
   [base-offset : i64]
   [slots : LowerCAbiSysvSlots]) : LowerCAbiSysvSlots
   (lower-sysv-classify-variants-at abi ctx variants base-offset slots 0))
@@ -35458,7 +35458,7 @@
 (define (lower-sysv-classify-variants-at
   [abi : LowerSysvAbi]
   [ctx : tc_core.TcContext]
-  [variants : tc_core.TcInlineVariantLayoutList]
+  [variants : (& variants tc_core.TcInlineVariantLayoutList)]
   [base-offset : i64]
   [slots : LowerCAbiSysvSlots]
   [index : i64]) : LowerCAbiSysvSlots
@@ -76529,9 +76529,7 @@
       entry-path)
       1
       0))
-  (compiler-lower-state-set-active-symbols!
-    lower-state
-    (csym.compiler-symbols-shared-view (tc_core.tc-context-symbols pass.ctx)))
+  (compiler-lower-state-set-active-symbols-ctx! lower-state pass.ctx)
   (compiler-lower-state-set-active-symbols-ready! lower-state true)
   (let
     [dispatch-name-cache : LowerNameCache
@@ -79087,7 +79085,7 @@
     (while (< variant count)
       (match (tc_core.tc-inline-variant-layout-list-ref (& variants) variant)
         [(tc_core.TcInlineVariantLayout.Variant _ _ _ payloads)
-          (+= total (tc_core.tc-inline-payload-layout-list-count (& payloads)))])
+          (+= total (tc_core.tc-inline-payload-layout-list-count payloads))])
       (+= variant 1))
     (let
       [ids : (__tl_dyn-array i64) (__tl_make-array i64 total)]
@@ -79099,10 +79097,8 @@
             (for [index
               (iterator.range
                 0
-                (tc_core.tc-inline-payload-layout-list-count (& payloads)))]
-              (match (tc_core.tc-inline-payload-layout-list-ref
-                (& payloads)
-                index)
+                (tc_core.tc-inline-payload-layout-list-count payloads))]
+              (match (tc_core.tc-inline-payload-layout-list-ref payloads index)
                 [(tc_core.TcInlinePayloadLayout.Payload _ payload-ty _)
                   (set!
                     (array-ref ids slot)
@@ -79128,9 +79124,9 @@
               (for [index
                 (iterator.range
                   0
-                  (tc_core.tc-inline-payload-layout-list-count (& payloads)))]
+                  (tc_core.tc-inline-payload-layout-list-count payloads))]
                 (match (tc_core.tc-inline-payload-layout-list-ref
-                  (& payloads)
+                  payloads
                   index)
                   [(tc_core.TcInlinePayloadLayout.Payload
                       payload-index
@@ -79411,7 +79407,7 @@
     pools
     (ci.intern-source-name-session-capture-active-handle)
     (load.compiler-load-serial-test-session-state)
-    (tc_core.tc-prefix-snapshot-serial-test-cache-state-shared-view)
+    (tc_core.tc-prefix-snapshot-serial-test-cache-state-handle)
     (cbi.state-capture)))
 
 (defstruct LowerDriverDetachedPayload

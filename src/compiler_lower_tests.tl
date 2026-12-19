@@ -18756,8 +18756,8 @@
       (lower.compiler-lower-state-module-decl-index-ends lower-state)]
     [index-positions : (__tl_dyn-array i64)
       (lower.compiler-lower-state-module-decl-index-positions lower-state)]
-    [active-symbols-state : csym.CompilerSymbols
-      (lower.compiler-lower-state-active-symbols lower-state)]
+    [active-symbols-ctx : tc_core.TcContext
+      (lower.compiler-lower-state-active-symbols-ctx lower-state)]
     [package : lower.CompilerLowerSpmdPackageState
       (lower.compiler-lower-state-spmd-package lower-state)]
     (and
@@ -18772,7 +18772,7 @@
       (= used-types.len 0)
       (= (lower.compiler-lower-state-current-source-path-id lower-state) 0)
       (not (lower.compiler-lower-state-current-decl-generated lower-state))
-      (= (csym.compiler-symbols-decl-count (& active-symbols-state)) 0)
+      (= active-symbols-ctx.shared 0)
       (not (lower.compiler-lower-state-active-symbols-ready lower-state))
       (= module-name-caches.len 0)
       (= (lower_i64_i64_map.len (& module-name-caches.modules)) 0)

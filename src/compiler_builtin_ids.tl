@@ -2302,7 +2302,7 @@
 ;: unsafe context. Keep the typechecker and syntax-only lint preclassifier on
 ;: this single list so a newly added atomic/volatile primitive cannot silently
 ;: make unused-unsafe lint fall back to a whole-program check.
-(define (compiler-builtin-typecheck-atomic-pointer-name? [name : String]) : bool
+(define (compiler-builtin-typecheck-atomic-pointer-name? [name : (& str)]) : bool
   (or
     (string.eq name "atomic-load")
     (string.eq name "atomic-store!")
@@ -2314,7 +2314,8 @@
 
 (define (compiler-builtin-typecheck-syntactic-unsafe-call-id? [name-id : i64]) : bool
   (or
-    (compiler-builtin-typecheck-atomic-pointer-name? (ci.intern-str name-id))
+    (compiler-builtin-typecheck-atomic-pointer-name?
+      (& (ci.intern-str name-id)))
     (and
       (compiler-builtin-typecheck-tls-current-arena-id? name-id)
       (not (compiler-builtin-typecheck-tls-current-arena-read-id? name-id)))
