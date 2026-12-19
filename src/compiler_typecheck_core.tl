@@ -30578,7 +30578,7 @@
 
 (define (tc-prefix-snapshot-cache-active-for-state?
   [state : (& state TcPrefixSnapshotCacheState)]
-  [load-state : cload.CompilerLoadSessionState]) : bool
+  [load-state : (& cload.CompilerLoadSessionState)]) : bool
   (if (tc-prefix-snapshot-cache-state-serial-handle? state)
     (tc-prefix-snapshot-cache-active-for-state?
       (& tc-prefix-snapshot-serial-test-cache-state)
@@ -145305,7 +145305,7 @@
 ;; context (stdlib-roots + cfgs) -- there is no deferred
 ;; fallback pass and no follow-up worklist.
 (define (macro-expand-decls
-  [load-state : cload.CompilerLoadSessionState]
+  [load-state : (& cload.CompilerLoadSessionState)]
   [ctx : TcContext]
   [top-env : TcTypeEnv]
   [decls : ast.AstDeclList]
@@ -146329,7 +146329,7 @@
 ;; rebuilding the AST, so the expansion phase adds no allocation for the common
 ;; case.
 (define (macro-expand-program-pass-in-scratch-with-paths-and-pools
-  [load-state : cload.CompilerLoadSessionState]
+  [load-state : (& cload.CompilerLoadSessionState)]
   [program : (& program ast.AstProgram)]
   [paths : (& paths ast.AstDeclPathList)]
   [pools : ast.AstNodePoolContext]
@@ -147078,7 +147078,7 @@
 ;; table may be bound: run it unbound (the exact structural walk, as before
 ;; this table existed) and restore the caller's binding on return.
 (define (macro-expand-program-with-paths-and-pools-roots-cfg-and-source-names-and-job-state-and-intern-state
-  [load-state : cload.CompilerLoadSessionState]
+  [load-state : (& cload.CompilerLoadSessionState)]
   [program : ast.AstProgram]
   [paths : ast.AstDeclPathList]
   [pools : ast.AstNodePoolContext]
@@ -147087,7 +147087,7 @@
   [stdlib-roots : (& svec.Vec)]
   [source-root : (& str)]
   [cfgs : sym_i64_env.SymI64Env]
-  [intern-state-input : ci.InternCompatState]) : ResultMacroExpand
+  [intern-state : (&mut ci.InternCompatState)]) : ResultMacroExpand
   (let
     [binding : TcTypeWalkBinding (tc-type-walk-unbind!)]
     [result : ResultMacroExpand
@@ -147101,12 +147101,12 @@
         stdlib-roots
         source-root
         cfgs
-        intern-state-input)]
+        intern-state)]
     (tc-type-walk-restore! binding)
     result))
 
 (define (macro-expand-program-bound
-  [load-state : cload.CompilerLoadSessionState]
+  [load-state : (& cload.CompilerLoadSessionState)]
   [program : ast.AstProgram]
   [paths : ast.AstDeclPathList]
   [pools : ast.AstNodePoolContext]
@@ -147115,10 +147115,9 @@
   [stdlib-roots : (& svec.Vec)]
   [source-root : (& str)]
   [cfgs : sym_i64_env.SymI64Env]
-  [intern-state-input : ci.InternCompatState]) : ResultMacroExpand
+  [intern-state : (&mut ci.InternCompatState)]) : ResultMacroExpand
   (let
     [saved-selection : ast.AstPoolSelection (ast.ast-pool-selection-save)]
-    [intern-state : ci.InternCompatState intern-state-input]
     [phase-result : ResultMacroExpand
       (begin
         (cfg
@@ -147129,12 +147128,12 @@
           source-names)
         (tc-job-state-set-tli-facts-ptr!
           job-state
-          (cload.compiler-load-session-state-tli-facts-ptr (& load-state)))
+          (cload.compiler-load-session-state-tli-facts-ptr load-state))
         (tc-macro-walk-set!
           (tc-job-state-macro-state job-state)
           macro-dependency-catalog-handle
           (cload.compiler-load-session-state-dependency-catalog-handle
-            (& load-state)))
+            load-state))
         ;; The cache key is a source-name provenance index and the cached value
         ;; belongs to this exact catalog snapshot. Reset at the phase boundary so
         ;; job reuse cannot observe a prior source table or catalog generation.
@@ -147173,11 +147172,10 @@
             embedded-stdlib-tlci
             (or
               (cload.compiler-load-session-state-embedded-stdlib-source-used?
-                (& load-state))
+                load-state)
               (cload.compiler-load-session-state-embedded-provenance-noted?
-                (& load-state))
-              (cload.compiler-load-session-state-tli-hydrated-any?
-                (& load-state)))
+                load-state)
+              (cload.compiler-load-session-state-tli-hydrated-any? load-state))
             false))
         (cfg
           embedded-stdlib-tlci
@@ -147248,7 +147246,7 @@
           [_capture-macro-pools : unit
             (ast.ast-node-pool-context-capture-writes! pools)]
           [_capture-macro-interns : unit
-            (ci.intern-compat-state-capture-from-globals! (&mut intern-state))]
+            (ci.intern-compat-state-capture-from-globals! intern-state)]
           [stable-macro-result : ResultMacroExpand
             (let
               [state : TcMacroState (tc-job-state-macro-state job-state)]
@@ -147310,7 +147308,7 @@
           ;; The canonical alias rule interns composite namespace keys. Publish
           ;; those mutations to this job's owner before normalization uses it.
           [_capture-import-validation-interns : unit
-            (ci.intern-compat-state-capture-from-globals! (&mut intern-state))]
+            (ci.intern-compat-state-capture-from-globals! intern-state)]
           (unsafe
             (ast.ast-node-pool-context-install! pools))
           (match checked-macro-result
@@ -147421,7 +147419,7 @@
     phase-result))
 
 (define (macro-expand-program-with-paths-and-pools-roots-cfg-and-source-names-and-job-state
-  [load-state : cload.CompilerLoadSessionState]
+  [load-state : (& cload.CompilerLoadSessionState)]
   [program : ast.AstProgram]
   [paths : ast.AstDeclPathList]
   [pools : ast.AstNodePoolContext]
@@ -147430,20 +147428,23 @@
   [stdlib-roots : svec.Vec]
   [source-root : (& str)]
   [cfgs : sym_i64_env.SymI64Env]) : ResultMacroExpand
-  (macro-expand-program-with-paths-and-pools-roots-cfg-and-source-names-and-job-state-and-intern-state
-    load-state
-    program
-    paths
-    pools
-    source-names
-    job-state
-    stdlib-roots
-    source-root
-    cfgs
-    (ci.intern-compat-state-capture-active)))
+  (let
+    [intern-state : ci.InternCompatState
+      (ci.intern-compat-state-capture-active)]
+    (macro-expand-program-with-paths-and-pools-roots-cfg-and-source-names-and-job-state-and-intern-state
+      load-state
+      program
+      paths
+      pools
+      source-names
+      job-state
+      stdlib-roots
+      source-root
+      cfgs
+      (&mut intern-state))))
 
 (define (macro-expand-program-with-paths-and-pools-roots-cfg-with-load-state-and-job-state-and-intern-state
-  [load-state : cload.CompilerLoadSessionState]
+  [load-state : (& cload.CompilerLoadSessionState)]
   [job-state : TcJobState]
   [program : ast.AstProgram]
   [paths : ast.AstDeclPathList]
@@ -147451,24 +147452,27 @@
   [stdlib-roots : (& svec.Vec)]
   [source-root : (& str)]
   [cfgs : sym_i64_env.SymI64Env]
-  [intern-state : ci.InternCompatState]) : ResultMacroExpand
-  (macro-expand-program-with-paths-and-pools-roots-cfg-and-source-names-and-job-state-and-intern-state
-    load-state
-    program
-    paths
-    pools
-    (ci.intern-source-name-session-handle-from-state intern-state)
-    job-state
-    stdlib-roots
-    source-root
-    cfgs
-    intern-state))
+  [intern-state : (&mut ci.InternCompatState)]) : ResultMacroExpand
+  (let
+    [source-names : ci.InternSourceNameSessionHandle
+      (ci.intern-source-name-session-handle-from-state intern-state)]
+    (macro-expand-program-with-paths-and-pools-roots-cfg-and-source-names-and-job-state-and-intern-state
+      load-state
+      program
+      paths
+      pools
+      source-names
+      job-state
+      stdlib-roots
+      source-root
+      cfgs
+      intern-state)))
 
 ;; Serial/test compatibility adapter. Production macro-expansion jobs call the
 ;; explicit load-state, job-state, and intern-state entry above.
 (define (macro-expand-program [program : ast.AstProgram]) : ResultMacroExpand
   (macro-expand-program-with-paths-and-pools-roots-cfg-and-source-names-and-job-state
-    (cload.compiler-load-serial-test-session-state)
+    (& (cload.compiler-load-serial-test-session-state))
     program
     (ast.ast-decl-path-list-new)
     (ast.ast-node-pool-context-capture-active)
@@ -155912,9 +155916,9 @@
 ;; The outermost check of a job also releases the table, so no job (driver,
 ;; lint, LSP or test) keeps it past its checks.
 (define (tc-typecheck-specialized-program-checked-bound
-  [load-state : cload.CompilerLoadSessionState]
-  [prefix-cache : TcPrefixSnapshotCacheState]
-  [program : ast.AstProgram]
+  [load-state : (& cload.CompilerLoadSessionState)]
+  [prefix-cache : (& TcPrefixSnapshotCacheState)]
+  [program : (& ast.AstProgram)]
   [paths : ast.AstDeclPathList]
   [stdlib-roots : svec.Vec]
   [cache-scope : String]
@@ -155937,12 +155941,10 @@
   (tc-nominal-owner-cache-reset-for-job! body-state.job-state)
   (macro-provider-caches-reset! (tc-job-state-macro-state body-state.job-state))
   (tc-install-pools! pools)
-  (match (csym.build-compiler-symbols-diagnostic-with-paths
-    (& program)
-    (& paths))
+  (match (csym.build-compiler-symbols-diagnostic-with-paths program (& paths))
     [(Ok symbols)
       (match (csym.build-compiler-registries-diagnostic-with-symbols-and-paths
-        (& program)
+        program
         (& symbols)
         (& paths))
         [(Ok registries)
@@ -155960,14 +155962,11 @@
                 semantic-observer)]
             (match (tc-stdlib-comptime-surface-ok ctx)
               [(Ok)
-                (match (tc-program-source-types-policy-ok
-                  ctx
-                  (& program)
-                  (& paths))
+                (match (tc-program-source-types-policy-ok ctx program (& paths))
                   [(Ok)
-                    (match (tc-build-top-env ctx (& program))
+                    (match (tc-build-top-env ctx program)
                       [(Ok top-env)
-                        (match (& program)
+                        (match program
                           [(Program decls-box)
                             (let
                               [decls (& (deref decls-box))]
@@ -155978,7 +155977,7 @@
                               (tc-macro-helper-env-cache-reset!
                                 (tc-context-macro-state ctx))
                               (match (tc-check-decls-with-paths
-                                (& prefix-cache)
+                                prefix-cache
                                 (and
                                   (not (tc-selected-lowering? body-state))
                                   (tc-prefix-snapshot-cache-active-for-state?
@@ -155998,7 +155997,7 @@
                                   (tc-context-capture-active-pools! ctx)
                                   (Partial diag ctx top-env paths)]))])]
                       [(Err message)
-                        (match (& program)
+                        (match program
                           [(Program decls)
                             (Err
                               (cdiag.compiler-diagnostic-list-box-single
@@ -156018,16 +156017,16 @@
     [(Err diag) (Err (cdiag.compiler-diagnostic-list-box-single diag))]))
 
 (define (typecheck-compiler-specialized-program-with-paths-checked-cache-with-pools-and-source-names-and-prefix-cache-state-and-intern-state
-  [load-state : cload.CompilerLoadSessionState]
-  [prefix-cache : TcPrefixSnapshotCacheState]
+  [load-state : (& cload.CompilerLoadSessionState)]
+  [prefix-cache : (& TcPrefixSnapshotCacheState)]
   [job-state : TcJobState]
-  [program : ast.AstProgram]
+  [program : (& ast.AstProgram)]
   [paths : ast.AstDeclPathList]
   [stdlib-roots : svec.Vec]
   [cache-scope : String]
   [pools : ast.AstNodePoolContext]
   [source-names : ci.InternSourceNameSessionHandle]
-  [intern-state-input : ci.InternCompatState]
+  [intern-state : (&mut ci.InternCompatState)]
   [retain-global-call-effects : bool]) : ResultCompilerTypecheckChecked
   (tc-typecheck-specialized-program-with-selected-lowering
     load-state
@@ -156039,26 +156038,25 @@
     cache-scope
     pools
     source-names
-    intern-state-input
+    intern-state
     false
     retain-global-call-effects))
 
 (define (tc-typecheck-specialized-program-with-selected-lowering
-  [load-state : cload.CompilerLoadSessionState]
-  [prefix-cache : TcPrefixSnapshotCacheState]
+  [load-state : (& cload.CompilerLoadSessionState)]
+  [prefix-cache : (& TcPrefixSnapshotCacheState)]
   [job-state : TcJobState]
-  [program : ast.AstProgram]
+  [program : (& ast.AstProgram)]
   [paths : ast.AstDeclPathList]
   [stdlib-roots : svec.Vec]
   [cache-scope : String]
   [pools : ast.AstNodePoolContext]
   [source-names : ci.InternSourceNameSessionHandle]
-  [intern-state-input : ci.InternCompatState]
+  [intern-state : (&mut ci.InternCompatState)]
   [capture-lowering? : bool]
   [retain-global-call-effects : bool]) : ResultCompilerTypecheckChecked
   (let
     [saved-selection : ast.AstPoolSelection (ast.ast-pool-selection-save)]
-    [intern-state : ci.InternCompatState intern-state-input]
     ;; Publish owner-generated IDs before the legacy body/typecheck state runs.
     [_install-pools : unit
       (unsafe
@@ -156072,7 +156070,7 @@
     [_bind-tli-facts : unit
       (tc-job-state-set-tli-facts-ptr!
         job-state
-        (cload.compiler-load-session-state-tli-facts-ptr (& load-state)))]
+        (cload.compiler-load-session-state-tli-facts-ptr load-state))]
     [_record-arena-calls : unit
       (tc-job-state-set-field!
         job-state
@@ -156125,7 +156123,7 @@
       retain-global-call-effects
       (tc-global-call-effects-finish! job-state))
     (ast.ast-node-pool-context-capture-writes! pools)
-    (ci.intern-compat-state-capture-from-globals! (&mut intern-state))
+    (ci.intern-compat-state-capture-from-globals! intern-state)
     (let
       [phase-result : ResultCompilerTypecheckChecked
         (match checked
