@@ -109933,9 +109933,10 @@
     ;; next fixpoint iteration (`rotation` heads the iteration). The `cfg` stage
     ;; immediately below is the unreachable-block cleanup that retires a merge
     ;; which lost every predecessor (the pass also runs it between its own
-    ;; rounds).
+    ;; rounds). At -Os this retires materialized booleans and their retests
+    ;; without cloning instructions. Keep the reduced pipeline for cold code.
     [s
-      (if size-opt?
+      (if (and size-opt? (opt-function-is-cold? (& s.func)))
         s
         (opt-stage
           "thread_branch"

@@ -37146,6 +37146,35 @@
     (ast.ast-node-pool-reader-type-segment-bases)
     (opt-thread-test-function name blocks)))
 
+(test
+  opt-os-thread-short-circuit-guard
+  ;; Only the ordinary, effect-free chain can lose its boolean retest.
+  (for [i (iterator.range 0 3)]
+    (let
+      [guard : ir.CompilerIrFunction
+        (Function
+          (opt-test-symbol "guard")
+          (opt-thread-three-cond-params)
+          (I64)
+          16
+          (opt-thread-chain-blocks (= i 1))
+          Ordinary
+          (= i 2))]
+      (match (opt.optimize-function-with-level-and-summaries-pass
+        (ast.ast-node-pool-reader-context-current)
+        (ast.ast-node-pool-reader-type-segment-bases)
+        guard
+        3
+        (opt.opt-program-summaries-empty))
+        [(Result func _)
+          (test.assert-true
+            (opt.opt-verify-ok? (& (opt.opt-verify-function (& func))))
+            "threaded guard must verify")
+          (test.assert-bool-eq
+            (= (opt-test-count-phis (opt.opt-function-blocks func)) 0)
+            (= i 0)
+            "only the warm guard without an intervening call loses its phis")]))))
+
 ;; --- widened jump-threading fixtures ----------------------------------------
 ;;
 ;; These drive `opt-thread-const-branch-blocks` directly rather than the whole
