@@ -325,8 +325,8 @@
       (ref_vec.push-ref! operands reference))))
 
 (define (pointer-proof-program-identity
-  [program : ir.CompilerIrProgram]
-  [spans : ir.CompilerSourceSpans]) : PointerProofProgramIdentity
+  [program : (& ir.CompilerIrProgram)]
+  [spans : (& ir.CompilerSourceSpans)]) : PointerProofProgramIdentity
   (match program
     [(Program globals functions externs _authority)
       (match spans
@@ -350,12 +350,11 @@
 
 (define (pointer-proof-input-bind!
   [input : PointerProofInput]
-  [program : ir.CompilerIrProgram]
-  [spans : ir.CompilerSourceSpans]) : unit
+  [program : (& ir.CompilerIrProgram)]
+  [spans : (& ir.CompilerSourceSpans)]) : unit
   (let
     [storage : PointerProofStorage (pointer-proof-input-storage input)]
-    (match (unsafe
-      (ptr-read (ptr-addr-of program)))
+    (match program
       [(Program _ functions _ _authority)
         (unless
           (= functions.len (function_vec.len (& storage.functions)))
@@ -363,8 +362,7 @@
             input
             "pointer proof: missing emitted-function metadata"))
         (for [index (iterator.range 0 functions.len)]
-          (match (unsafe
-            (ptr-read (ptr-offset (__tl_array-data functions.slots) index)))
+          (match (ir.compiler-ir-function-seq-borrow functions index)
             [(Function symbol _ _ _ _ _ _)
               (when
                 (<
@@ -399,8 +397,8 @@
 
 (define (pointer-proof-input-error
   [input : PointerProofInput]
-  [program : ir.CompilerIrProgram]
-  [spans : ir.CompilerSourceSpans]) : String
+  [program : (& ir.CompilerIrProgram)]
+  [spans : (& ir.CompilerSourceSpans)]) : String
   (if (= (pointer-proof-input-address input) (cast 0 : u64))
     "pointer proof: missing or retired input"
     (let
