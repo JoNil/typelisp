@@ -1139,14 +1139,16 @@
       key)
     (ast.ast-decl-def-id (ci.intern-generated-name (& name)) No body)))
 
+(define compiler-ast-generated-key-missing : (in program String)
+  "missing")
+
 (define (compiler-ast-generated-key-at
-  [decls : (& ast.AstDeclList)]
-  [index : i64]) : String
-  (let
-    [decl : ast.AstDecl (ast.ast-decl-list-get decls index (Module 0))]
-    (match (ast.ast-decl-generated-meta (& decl))
-      [(Some _ _ _ key) key]
-      [(No) "missing"])))
+  [decls : (& decls ast.AstDeclList)]
+  [index : i64]) : (& decls str)
+  (match (ast.ast-decl-generated-meta-ref
+    (ast.ast-decl-list-ref-borrowed decls index))
+    [(Some _ _ _ key) key]
+    [(No) (& compiler-ast-generated-key-missing)]))
 
 ;; The declarations one macro expansion generates share their identity-key
 ;; String. Compaction copies that key once and gives all of them the copy; an
@@ -1196,10 +1198,10 @@
                       third-source
                       body))
                   (& (ast.ast-decl-list-new))))))))]
-    [source-first : String
+    [source-first
       (match (& program)
         [(Program decls) (compiler-ast-generated-key-at decls 0)])]
-    [source-third : String
+    [source-third
       (match (& program)
         [(Program decls) (compiler-ast-generated-key-at decls 2)])]
     (match (ast.ast-program-compact-with-pools
@@ -1212,18 +1214,18 @@
           [(Program decls-box)
             (let
               [decls : ast.AstDeclList (deref decls-box)]
-              [first : String (compiler-ast-generated-key-at decls 0)]
-              [second : String (compiler-ast-generated-key-at decls 1)]
-              [third : String (compiler-ast-generated-key-at decls 2)]
+              [first (compiler-ast-generated-key-at decls 0)]
+              [second (compiler-ast-generated-key-at decls 1)]
+              [third (compiler-ast-generated-key-at decls 2)]
               (unsafe
                 (ast.ast-node-pool-context-install! active-before))
               (and
                 (string.eq first source-first)
                 (string.eq third source-third)
-                (ast.ast-string-same-storage? (& first) (& second))
-                (not (ast.ast-string-same-storage? (& first) (& source-first)))
-                (not (ast.ast-string-same-storage? (& first) (& third)))
-                (not (ast.ast-string-same-storage? (& third) (& source-third)))))])])))
+                (ast.ast-string-same-storage? first second)
+                (not (ast.ast-string-same-storage? first source-first))
+                (not (ast.ast-string-same-storage? first third))
+                (not (ast.ast-string-same-storage? third source-third))))])])))
 
 (define (compiler-ast-macro-type-kind-dense-compaction-smoke?) : bool
   (let

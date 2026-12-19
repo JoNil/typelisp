@@ -203,22 +203,20 @@
   (let
     [modules : doc_module_vec.Vec (doc_module_vec.new)]
     [seen : doc_path_map.Map (doc_path_map.with-capacity 64)]
-    (while true
-      (match (ast.ast-decl-path-list-step paths)
-        [(Nil) (break)]
-        [(Cons path rest)
-          (when
-            (doc_path_map.insert-if-absent-ref!
-              (&mut seen)
-              (string.copy (& path))
-              1)
-            (let
-              [docs : doc_extract.DocExtraction
-                (try (doc-extract-loaded-file (& path)))]
-              (doc_module_vec.push-ref!
-                (&mut modules)
-                (doc_render.DocModule.Module path docs))))
-          (set! paths rest)]))
+    (for [index (iterator.range 0 (ast.ast-decl-path-list-len (& paths)))]
+      (let
+        [path : String (ast.ast-decl-path-list-get (& paths) index "")]
+        (when
+          (doc_path_map.insert-if-absent-ref!
+            (&mut seen)
+            (string.copy (& path))
+            1)
+          (let
+            [docs : doc_extract.DocExtraction
+              (try (doc-extract-loaded-file (& path)))]
+            (doc_module_vec.push-ref!
+              (&mut modules)
+              (doc_render.DocModule.Module path docs))))))
     (Ok modules)))
 
 (define (doc-generated-modules-from-source-paths
@@ -231,34 +229,32 @@
   (let
     [seen : doc_path_map.Map (doc_path_map.with-capacity 64)]
     [modules : doc_module_vec.Vec (doc_module_vec.new)]
-    (while true
-      (match (ast.ast-decl-path-list-step paths)
-        [(Nil) (break)]
-        [(Cons path rest)
-          (when
-            (doc_path_map.insert-if-absent-ref!
-              (&mut seen)
-              (string.copy (& path))
-              1)
-            (let
-              [docs : doc_extract.DocExtraction
-                (match (doc-extract-loaded-file path)
-                  [(Ok docs) docs]
-                  [(Err message) (return (Err (ReadError message)))])]
-              [generated
-                (try
-                  (doc_expand.doc-expanded-generated-modules-from-source-docs-with-state-and-pools
-                    load-state
-                    job-state
-                    path
-                    docs
-                    stdlib-roots
-                    pools))]
-              (for [module (doc_module_vec.view (& generated))]
-                (doc_module_vec.push-ref!
-                  (&mut modules)
-                  (doc_render.doc-module-copy module)))))
-          (set! paths rest)]))
+    (for [index (iterator.range 0 (ast.ast-decl-path-list-len (& paths)))]
+      (let
+        [path : String (ast.ast-decl-path-list-get (& paths) index "")]
+        (when
+          (doc_path_map.insert-if-absent-ref!
+            (&mut seen)
+            (string.copy (& path))
+            1)
+          (let
+            [docs : doc_extract.DocExtraction
+              (match (doc-extract-loaded-file path)
+                [(Ok docs) docs]
+                [(Err message) (return (Err (ReadError message)))])]
+            [generated
+              (try
+                (doc_expand.doc-expanded-generated-modules-from-source-docs-with-state-and-pools
+                  load-state
+                  job-state
+                  path
+                  docs
+                  stdlib-roots
+                  pools))]
+            (for [module (doc_module_vec.view (& generated))]
+              (doc_module_vec.push-ref!
+                (&mut modules)
+                (doc_render.doc-module-copy module)))))))
     (Ok modules)))
 
 (define (doc-render-loaded-markdown

@@ -959,7 +959,7 @@
     [(Cons decl rest)
       (let
         [rest : ast.AstDeclList rest]
-        (match (ast.ast-decl-unwrapped (& decl))
+        (match (ast.ast-decl-unwrapped-ref (& decl))
           [(DefFn decl-meta fn-name _ _ _ _)
             (if (string.eq (spec_ci.intern-str fn-name) name)
               (+ 1 (compiler-specialize-decl-list-count-defs rest name))
@@ -1670,7 +1670,7 @@
               (match (ast.ast-decl-list-step (deref decls-box))
                 [(Cons decl _)
                   (and
-                    (match (ast.ast-decl-generated-meta decl)
+                    (match (ast.ast-decl-generated-meta-ref decl)
                       [(Some generator item _ key)
                         (and
                           (string.eq generator "sample-family")

@@ -1007,7 +1007,7 @@
         [recording? : bool
           (and
             (>= source 0)
-            (match (ast.ast-decl-unwrapped decl)
+            (match (ast.ast-decl-unwrapped-ref decl)
               [(ast.AstDecl.DefMacro _ _ _ _ _) false]
               [_ true]))]
         (set! data.recording recording?)
@@ -1018,12 +1018,12 @@
           (set! data.declaration-path (string.copy path))
           (set!
             data.initializer
-            (match (ast.ast-decl-unwrapped decl)
+            (match (ast.ast-decl-unwrapped-ref decl)
               [(ast.AstDecl.Def _ _ _ body) body]
               [_ -1]))
           (set!
             data.generated
-            (match (ast.ast-decl-generated-meta decl)
+            (match (ast.ast-decl-generated-meta-ref decl)
               [(ast.AstGeneratedDeclMeta.No) false]
               [(ast.AstGeneratedDeclMeta.Some _ _ _ _) true]))))
       (let
@@ -1047,7 +1047,7 @@
             data.recording
             (and
               (>= source 0)
-              (match (ast.ast-decl-unwrapped decl)
+              (match (ast.ast-decl-unwrapped-ref decl)
                 [(ast.AstDecl.DefMacro _ _ _ _ _) false]
                 [_ true])))]
         (in-arena
@@ -1059,12 +1059,12 @@
           (set! data.declaration-path (string.copy path))
           (set!
             data.initializer
-            (match (ast.ast-decl-unwrapped decl)
+            (match (ast.ast-decl-unwrapped-ref decl)
               [(ast.AstDecl.Def _ _ _ body) body]
               [_ -1]))
           (set!
             data.generated
-            (match (ast.ast-decl-generated-meta decl)
+            (match (ast.ast-decl-generated-meta-ref decl)
               [(ast.AstGeneratedDeclMeta.No) false]
               [(ast.AstGeneratedDeclMeta.Some _ _ _ _) true]))
           (set!

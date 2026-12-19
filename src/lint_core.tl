@@ -2669,8 +2669,10 @@
       (lint-pattern-list-names (deref items) (lint-names-add names name))]
     [(or (Wildcard) (Binding _) (Literal _)) names]))
 
-(define (lint-expr-list-names [exprs : ast.AstExprList] [names : LintNames]) : LintNames
-  (lint-expr-list-names-from (& exprs) names 0))
+(define (lint-expr-list-names
+  [exprs : (& exprs ast.AstExprList)]
+  [names : LintNames]) : LintNames
+  (lint-expr-list-names-from exprs names 0))
 
 (define (lint-expr-list-names-from
   [exprs : (& exprs ast.AstExprList)]
@@ -2878,7 +2880,7 @@
           (+ index 1))])))
 
 (define (lint-generated-meta-names
-  [meta : ast.AstGeneratedDeclMeta]
+  [meta : (& meta ast.AstGeneratedDeclMeta)]
   [names : LintNames]) : LintNames
   (match meta
     [(No) names]
@@ -2928,7 +2930,7 @@
   [names : LintNames]) : LintNames
   (let
     [with-meta : LintNames
-      (lint-generated-meta-names (ast.ast-decl-generated-meta decl) names)]
+      (lint-generated-meta-names (ast.ast-decl-generated-meta-ref decl) names)]
     (lint-decl-names decl with-meta)))
 
 (define (lint-decl-list-names
@@ -3907,7 +3909,7 @@
   false)
 
 (define (lint-unsafe-decl-generated? [decl : (& decl ast.AstDecl)]) : bool
-  (match (ast.ast-decl-generated-meta decl)
+  (match (ast.ast-decl-generated-meta-ref decl)
     [(No) false]
     [(Some _ _ _ _) true]))
 

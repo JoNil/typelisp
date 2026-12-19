@@ -3245,7 +3245,7 @@
 (define (tc-macro-call-site-state-set-active-decl!
   [state : TcMacroCallSiteState]
   [path : (& str)]
-  [meta : ast.AstGeneratedDeclMeta]) : unit
+  [meta : (& meta ast.AstGeneratedDeclMeta)]) : unit
   (let
     [data : (MutPtr TcMacroCallSiteStateData)
       (tc-macro-call-site-state-ptr state)]
@@ -3259,9 +3259,9 @@
           (set! (deref data).active-key-id -1)]
         [(Some generator item _ key)
           (set! (deref data).active-editable false)
-          (set! (deref data).active-generator-id (ci.intern generator))
-          (set! (deref data).active-item-id (ci.intern item))
-          (set! (deref data).active-key-id (ci.intern key))]))))
+          (set! (deref data).active-generator-id (ci.intern-borrowed generator))
+          (set! (deref data).active-item-id (ci.intern-borrowed item))
+          (set! (deref data).active-key-id (ci.intern-borrowed key))]))))
 
 (define (tc-macro-call-site-state-active-decl [state : TcMacroCallSiteState]) : TcMacroCallSiteActiveDecl
   (let
@@ -31004,13 +31004,14 @@
 
 (define (tc-context-set-decl-path-provenance!
   [ctx : TcContext]
-  [paths : (& ast.AstDeclPathList)]) : unit
+  [paths : (& ast.AstDeclPathList)]
+  [index : i64]) : unit
   ;; A walk without a path lane keeps the source of the declaration it is in.
-  (if (= (ast.ast-decl-path-list-len paths) 0)
+  (if (>= index (ast.ast-decl-path-list-len paths))
     unit
     (tc-context-set-provenance-id!
       ctx
-      (ast.ast-decl-path-list-provenance-id paths 0 -1))))
+      (ast.ast-decl-path-list-provenance-id paths index -1))))
 
 (define (tc-context-with-type-module-id [ctx : TcContext] [module-id : i64]) : TcContext
   (set! ctx.type-module-id module-id)
@@ -33565,7 +33566,7 @@
   (define (compiler-tc-decl-profile-record
     [state : TcMacroState]
     [decl : (& ast.AstDecl)]) : unit
-    (match (ast.ast-decl-generated-meta decl)
+    (match (ast.ast-decl-generated-meta-ref decl)
       [(Some _ _ _ _)
         (compiler-tc-macro-profile-metric-add!
           state
@@ -33687,10 +33688,9 @@
     [(tc-located-error? message) (tc-located-error-diag message)]
     [else
       (let
-        [meta : ast.AstGeneratedDeclMeta (ast.ast-decl-generated-meta decl)]
         [diag : cdiag.CompilerDiagnostic
           (tc-decl-location-diag pools decl message)]
-        (match meta
+        (match (ast.ast-decl-generated-meta-ref decl)
           [(Some generator item _ key)
             (let
               [with-context : cdiag.CompilerDiagnostic
@@ -55214,6 +55214,7 @@
   [ctx : TcContext]
   [decls : (& ast.AstDeclList)]
   [paths : (& paths ast.AstDeclPathList)]
+  [path-index : i64]
   [fallback-path : (& fallback-path str)]
   [module-id : i64]) : ResultTcSourcePolicyDiagnostic
   (match (ast.ast-decl-list-step decls)
@@ -55221,11 +55222,7 @@
     [(Cons decl rest)
       (let
         [rest : ast.AstDeclList rest]
-        [has-path? : bool (> (ast.ast-decl-path-list-len paths) 0)]
-        [rest-paths : ast.AstDeclPathList
-          (match (ast.ast-decl-path-list-step paths)
-            [(Cons _ path-rest) path-rest]
-            [(Nil) (ast.ast-decl-path-list-new)])]
+        [has-path? : bool (< path-index (ast.ast-decl-path-list-len paths))]
         (match (& decl)
           [(Module next-module)
             (let
@@ -55233,7 +55230,8 @@
                 (macro-hydrated-inert-run-length
                   (tc-context-expr-bases ctx)
                   (& rest)
-                  (& rest-paths)
+                  paths
+                  (+ path-index 1)
                   0
                   (ast.ast-decl-list-len (& rest))
                   next-module
@@ -55241,7 +55239,8 @@
               (tc-source-decl-list-policy-diagnostic-in-module
                 ctx
                 (& (tc-decl-list-drop rest skip))
-                (& (tc-decl-path-list-drop rest-paths skip))
+                paths
+                (+ path-index 1 skip)
                 fallback-path
                 next-module))]
           [(ModuleBody target-module body-box)
@@ -55251,7 +55250,7 @@
               [_set-provider
                 : unit
                 ;; The body's declarations share its path, so its source.
-                (tc-context-set-decl-path-provenance! ctx paths)]
+                (tc-context-set-decl-path-provenance! ctx paths path-index)]
               [body-res : ResultTcSourcePolicyDiagnostic
                 (let
                   [body-ctx : TcContext
@@ -55264,12 +55263,14 @@
                       body-ctx
                       body-box
                       (& (ast.ast-decl-path-list-new))
-                      (& (array-ref paths.slots paths.offset))
+                      0
+                      (& (array-ref paths.slots (+ paths.offset path-index)))
                       target-module)
                     (tc-source-decl-list-policy-diagnostic-in-module
                       body-ctx
                       body-box
                       (& (ast.ast-decl-path-list-new))
+                      0
                       fallback-path
                       target-module)))]
               [_restore-provider : unit
@@ -55280,11 +55281,12 @@
                   (tc-source-decl-list-policy-diagnostic-in-module
                     ctx
                     (& rest)
-                    (& rest-paths)
+                    paths
+                    (+ path-index 1)
                     fallback-path
                     module-id)]))]
           [_
-            (tc-context-set-decl-path-provenance! ctx paths)
+            (tc-context-set-decl-path-provenance! ctx paths path-index)
             (tc-job-state-set-policy-type-name! (tc-context-job-state ctx) -1)
             (match (tc-source-decl-policy-ok
               (tc-context-with-module-id
@@ -55298,7 +55300,8 @@
                 (tc-source-decl-list-policy-diagnostic-in-module
                   ctx
                   (& rest)
-                  (& rest-paths)
+                  paths
+                  (+ path-index 1)
                   fallback-path
                   module-id)]
               [(Err message)
@@ -55310,7 +55313,8 @@
                       decls
                       decl
                       (if has-path?
-                        (string.copy (& (array-ref paths.slots paths.offset)))
+                        (string.copy
+                          (& (ast.ast-decl-path-list-get paths path-index "")))
                         (string.copy fallback-path))
                       message)))])]))]))
 
@@ -55540,6 +55544,7 @@
               ctx
               decls-box
               paths
+              0
               ""
               (csym.compiler-symbol-root-module-id))]
           (tc-context-restore-provider! ctx prev-provider prev-prov-id)
@@ -60949,9 +60954,9 @@
   [ctx : TcContext]
   [env : TcTypeEnv]
   [decl : (& ast.AstDecl)]) : ResultTcUnit
-  (match (ast.ast-decl-unwrapped decl)
+  (match (ast.ast-decl-unwrapped-ref decl)
     [(DefFn _ name params _ _ _)
-      (try (tc-callable-params-check ctx (& params)))
+      (try (tc-callable-params-check ctx params))
       (tc-macro-name-check ctx name)]
     [(or (DefDispatch _ name _) (DefStruct _ name _ _ _)
          (DefStructLifetimes _ name _ _ _ _))
@@ -61146,7 +61151,7 @@
   [source-module-id : i64]
   [import-unqualified : bool]
   [enum-name-id : i64]
-  [lifetimes : ast.AstLifetimeList]
+  [lifetimes : (& lifetimes ast.AstLifetimeList)]
   [variants : (& variants ast.AstVariantDefList)]
   [index : i64]) : TcTypeEnv
   (if (>= index variants.len)
@@ -61161,7 +61166,7 @@
             (tc-enum-variant-constructor-type-id
               ctx
               enum-name-id
-              (& lifetimes)
+              lifetimes
               fields)]
           (tc-bind-enum-variant-aliases-at
             ctx
@@ -61330,7 +61335,7 @@
               module
               true
               scoped-name-id
-              (ast.ast-lifetime-list-new)
+              (& (ast.ast-lifetime-list-new))
               variants
               0)
             alias
@@ -61339,50 +61344,47 @@
             true
             (tc-enum-cleanup-name-id cleanup)
             (Enum scoped-name-id))))]
-    [(DefEnumLifetimes _ name _ cleanup variants)
-      (match (ast.ast-decl-unwrapped decl)
-        [(DefEnumLifetimes _ _ lifetimes _ _)
-          (let
-            [scoped-name-id : i64 (tc-module-name-id-by-id module name)]
-            [enum-ty : ast.AstType
-              (ast.AstType.EnumArgs
-                scoped-name-id
-                (ast.ast-id-list-intern (& lifetimes.slots) lifetimes.len))]
-            (Ok
-              (tc-bind-aggregate-cleanup-import-alias
+    [(DefEnumLifetimes _ name lifetimes cleanup variants)
+      (let
+        [scoped-name-id : i64 (tc-module-name-id-by-id module name)]
+        [enum-ty : ast.AstType
+          (ast.AstType.EnumArgs
+            scoped-name-id
+            (ast.ast-id-list-intern (& lifetimes.slots) lifetimes.len))]
+        (Ok
+          (tc-bind-aggregate-cleanup-import-alias
+            ctx
+            (tc-bind-enum-variant-aliases-at
+              (tc-context-with-module-id
                 ctx
-                (tc-bind-enum-variant-aliases-at
-                  (tc-context-with-module-id
-                    ctx
-                    (tc-env-key-name-text module)
-                    module)
-                  env
-                  alias
-                  importer-module
-                  module
-                  true
-                  scoped-name-id
-                  lifetimes
-                  variants
-                  0)
-                alias
-                importer-module
-                module
-                true
-                (tc-enum-cleanup-name-id cleanup)
-                enum-ty)))]
-        [_ (Ok env)])]
+                (tc-env-key-name-text module)
+                module)
+              env
+              alias
+              importer-module
+              module
+              true
+              scoped-name-id
+              lifetimes
+              variants
+              0)
+            alias
+            importer-module
+            module
+            true
+            (tc-enum-cleanup-name-id cleanup)
+            enum-ty)))]
     [(or (DefStruct _ name _ cleanup _)
          (DefStructLifetimes _ name _ _ cleanup _))
       (let
         [struct-ty : ast.AstType
           (match (ast.ast-decl-unwrapped-ref decl)
             [(DefStructLifetimes _ _ _ _ _ _)
-              (match (ast.ast-decl-unwrapped decl)
+              (match (ast.ast-decl-unwrapped-ref decl)
                 [(DefStructLifetimes _ _ lifetimes _ _ _)
                   (ast.ast-ty-struct-args
                     (tc-module-name-id-by-id module name)
-                    lifetimes)]
+                    (ast.ast-lifetime-list-copy lifetimes))]
                 [_ (Struct (tc-module-name-id-by-id module name))])]
             [_ (Struct (tc-module-name-id-by-id module name))])]
         [constructor-ty : ast.AstType
@@ -72463,7 +72465,7 @@
         (tc-context-symbols ctx)
         declared)
         [(Ok decl)
-          (match (ast.ast-decl-generated-meta (& decl))
+          (match (ast.ast-decl-generated-meta-ref (& decl))
             [(Some "stdlib.vector/vector" function _ _)
               (and
                 (string.eq function item)
@@ -72518,7 +72520,7 @@
       (tc-sync-generators-absent? ctx)
       (>= declared (csym.compiler-symbols-decl-count symbols)))
       0
-      (match (ast.ast-decl-generated-meta (& (array-ref decls declared)))
+      (match (ast.ast-decl-generated-meta-ref (& (array-ref decls declared)))
         [(Some generator item _ _)
           (let
             [operation : i64
@@ -108895,7 +108897,7 @@
               (tc-spawn-global-decl-unsafe? decl))
             (and
               (ast.ast-decl-comptime-only? decl)
-              (match (ast.ast-decl-generated-meta decl)
+              (match (ast.ast-decl-generated-meta-ref decl)
                 [(No) true]
                 [_ false])))
           (match (ast.ast-decl-unwrapped-ref decl)
@@ -112474,11 +112476,11 @@
                 ;; A generated function is no comptime template.
                 (if (and
                   (ast.ast-decl-comptime-only? decl)
-                  (match (ast.ast-decl-generated-meta decl)
+                  (match (ast.ast-decl-generated-meta-ref decl)
                     [(No) true]
                     [_ false]))
                   3
-                  (match (ast.ast-decl-unwrapped (& decl))
+                  (match (ast.ast-decl-unwrapped-ref (& decl))
                     [(DefFn _ _ _ _ _ _) 1]
                     ;; Its generated cleanup function.
                     [(or (DefStruct _ _ _ _ _) (DefStructLifetimes _ _ _ _ _ _)
@@ -114495,7 +114497,7 @@
             (tc-sync-stdlib-declaration? ctx decl-index)
             (match (csym.compiler-symbols-decl-at-index symbols decl-index)
               [(Ok decl)
-                (match (ast.ast-decl-generated-meta (& decl))
+                (match (ast.ast-decl-generated-meta-ref (& decl))
                   [(Some generator item _ _)
                     (or
                       (and
@@ -118603,27 +118605,23 @@
   [items : ast.AstDeclPathList]
   [out : ast.AstDeclPathList]) : ast.AstDeclPathList
   (let
-    [cursor : ast.AstDeclPathList items]
     [result : ast.AstDeclPathList out]
-    [done : bool false]
-    (while (not done)
-      (match (ast.ast-decl-path-list-step cursor)
-        [(Nil) (set! done true)]
-        [(Cons head rest)
-          (set!
-            result
-            (ast.ast-decl-path-list-prepend-builder-with-owner-and-provenance-id
-              head
-              (ast.ast-decl-path-list-owner-id
-                (& cursor)
-                0
-                cbi.compiler-builtin-id-fix-empty)
-              (ast.ast-decl-path-list-provenance-id
-                (& cursor)
-                0
-                cbi.compiler-builtin-id-fix-empty)
-              result))
-          (set! cursor rest)]))
+    (for [index (iterator.range 0 (ast.ast-decl-path-list-len (& items)))]
+      (let
+        [head : String (ast.ast-decl-path-list-get (& items) index "")]
+        (set!
+          result
+          (ast.ast-decl-path-list-prepend-builder-with-owner-and-provenance-id
+            head
+            (ast.ast-decl-path-list-owner-id
+              (& items)
+              index
+              cbi.compiler-builtin-id-fix-empty)
+            (ast.ast-decl-path-list-provenance-id
+              (& items)
+              index
+              cbi.compiler-builtin-id-fix-empty)
+            result))))
     result))
 
 (define (macro-decl-path-list-reverse-prefix
@@ -120904,7 +120902,7 @@
     out))
 
 (define (macro-decl-generated-key? [decl : (& ast.AstDecl)] [key : (& str)]) : bool
-  (match (ast.ast-decl-generated-meta decl)
+  (match (ast.ast-decl-generated-meta-ref decl)
     [(Some _ _ _ meta-key) (string.eq meta-key key)]
     [(No) false]))
 
@@ -121787,7 +121785,7 @@
         (Ok out paths))]))
 
 (define (macro-decl-generated? [decl : (& ast.AstDecl)]) : bool
-  (match (ast.ast-decl-generated-meta decl)
+  (match (ast.ast-decl-generated-meta-ref decl)
     [(Some _ _ _ _) true]
     [(No) false]))
 
@@ -134557,8 +134555,7 @@
                 (when
                   (= name macro-name)
                   (return
-                    (ast.ast-decl-unwrapped
-                      (ast.ast-decl-list-ref-borrowed decls index))))]
+                    (ast.ast-decl-list-get decls index (ast.ast-decl-fallback))))]
               [_ unit]))]))
     (ast.ast-decl-fallback)))
 
@@ -140969,7 +140966,7 @@
         (tc-macro-call-site-state-set-active-decl!
           site-state
           decl-path
-          (ast.ast-decl-generated-meta decl))
+          (ast.ast-decl-generated-meta-ref decl))
         (macro-definition-path-note-decl! ctx module-id decl decl-path)
         (match (match decl
           [(Import _ (Spec (Macro info) _ _ _ _))
@@ -141992,7 +141989,7 @@
       (tc-macro-call-site-state-set-active-decl!
         site-state
         decl-path
-        (ast.ast-decl-generated-meta decl))]
+        (ast.ast-decl-generated-meta-ref decl))]
     [active-path-id : i64 (tc-macro-call-site-state-active-path-id site-state)]
     [result : ResultMacroDeclExpansion
       (match (& decl)
@@ -142051,7 +142048,8 @@
                 decl
                 active-path-id)
               (let
-                [decl-meta : ast.AstDeclMeta (ast.ast-decl-meta decl)]
+                [decl-meta : ast.AstDeclMeta
+                  (ast.clone-ast-decl-meta (ast.ast-decl-meta-ref (& decl)))]
                 (if (macro-decl-expansion-can-change-program? (& decl))
                   (macro-expand-program-structural-change-note!
                     (tc-context-macro-state ctx)
@@ -142541,12 +142539,12 @@
             next-module)]
         [_
           (if (= module-id target-module-id)
-            (match (ast.ast-decl-generated-meta decl)
+            (match (ast.ast-decl-generated-meta-ref decl)
               [(Some _ _ _ key)
                 (if (and
                   (> (string.string-length key) 0)
                   (not (tc-string-prefix? key "generated:")))
-                  (CompilerSomeString key)
+                  (CompilerSomeString (string.copy key))
                   (macro-module-generated-identity-in
                     rest-box
                     target-module-id
@@ -143190,6 +143188,7 @@
   [expr-bases : i64]
   [decls : (& ast.AstDeclList)]
   [paths : (& ast.AstDeclPathList)]
+  [path-base : i64]
   [start : i64]
   [limit : i64]
   [module-id : i64]
@@ -143199,8 +143198,12 @@
     (while (and
       (>= provenance-id 0)
       (< index limit)
-      (= (ast.ast-decl-path-list-owner-id paths index -1) module-id)
-      (= (ast.ast-decl-path-list-provenance-id paths index -1) provenance-id)
+      (=
+        (ast.ast-decl-path-list-owner-id paths (+ path-base index) -1)
+        module-id)
+      (=
+        (ast.ast-decl-path-list-provenance-id paths (+ path-base index) -1)
+        provenance-id)
       (macro-hydrated-decl-inert-kind?
         expr-bases
         (ast.ast-decl-list-ref-borrowed decls index)))
@@ -144179,7 +144182,7 @@
   [decl : (& ast.AstDecl)]
   [diag : (Box cdiag.CompilerDiagnostic)])
   (:cold) : (Box cdiag.CompilerDiagnostic)
-  (match (ast.ast-decl-generated-meta decl)
+  (match (ast.ast-decl-generated-meta-ref decl)
     [(No) diag]
     [(Some _ _ _ _)
       (let
@@ -144231,8 +144234,8 @@
     data.queue-len))
 
 (define (macro-decl-generated-key-id [decl : (& ast.AstDecl)]) : i64
-  (match (ast.ast-decl-generated-meta decl)
-    [(Some _ _ _ key) (ci.intern key)]
+  (match (ast.ast-decl-generated-meta-ref decl)
+    [(Some _ _ _ key) (ci.intern-borrowed key)]
     [(No) -1]))
 
 ;; The newest scope recorded for a generated key, or -1.
@@ -144972,11 +144975,11 @@
               keys
               (macro-decl-output-scope-imports emitted true scopes scope)
               scope)]
-          [_settled : ast.AstDecl
-            (macro-decl-output-settle-decl
-              ctx
-              (& output-scope)
-              (ast.ast-decl-unwrapped decl))]
+          [_settled : unit
+            (match (ast.ast-decl-unwrapped-ref decl)
+              [(DefMacro _ _ _ _ body)
+                (macro-decl-output-settle-expr! ctx (& output-scope) body)]
+              [_ unit])]
           false)]
       [else
         (in-arena
@@ -145137,6 +145140,7 @@
         expr-bases
         (& node.decls)
         (& node.paths)
+        0
         (+ data.cursor 1)
         (if (< len end)
           len
@@ -146623,13 +146627,18 @@
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (define (macro-generated-normal-import [decl : (& ast.AstDecl)]) : MacroMaybeGeneratedNormalImport
-  (match (ast.ast-decl-generated-meta decl)
+  (match (ast.ast-decl-generated-meta-ref decl)
     [(Some _ _ _ _)
-      (match (ast.ast-decl-unwrapped decl)
+      (match (ast.ast-decl-unwrapped-ref decl)
         [(Import decl-meta (Spec kind import-path expected alias span))
           (if (macro-import-placeholder-kind? kind)
             (No)
-            (Some kind import-path expected alias (deref span)))]
+            (Some
+              (ast.clone-ast-import-kind kind)
+              (string.copy import-path)
+              expected
+              alias
+              (deref span)))]
         [_ (No)])]
     [(No) (No)]))
 
@@ -154519,7 +154528,7 @@
             (and
               (or
                 (not (ast.ast-decl-comptime-only? decl))
-                (match (ast.ast-decl-generated-meta decl)
+                (match (ast.ast-decl-generated-meta-ref decl)
                   [(Some _ _ _ _) true]
                   [(No) false]))
               (not (tc-global-initializer-static? ctx ty init)))
@@ -154626,7 +154635,7 @@
       (if (ast.ast-decl-comptime-only? decl)
         (begin
           (set! tile.allow? false)
-          (match (ast.ast-decl-generated-meta decl)
+          (match (ast.ast-decl-generated-meta-ref decl)
             [(Some _ _ _ _) ResultTcUnit.Ok]
             [(No) (tc-check-comptime-decl-purity ctx top-env decl)]))
         ResultTcUnit.Ok)]
