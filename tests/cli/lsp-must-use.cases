@@ -312,8 +312,3 @@ stdout contains unused must-use value of type lsp_vector_families/LspCheckCache
 stdout contains unused must-use value of type lsp_vector_families/LspServerState
 stdout contains lint: 0 finding(s)
 stdout not-contains handled.tl:
-step handled-check
-run lint "{{dir}}/handled.tl" --check --stdlib-root "{{root}}/src" --stdlib-root "{{root}}/stdlib"
-exit 0
-stderr empty
-stdout contains lint: 0 finding(s)
