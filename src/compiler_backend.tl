@@ -10,6 +10,7 @@
 (import compiler_backend_program_data as be_data)
 (import compiler_x64_mir_object as mir_obj)
 (import compiler_x64_mir_leaf as mir_leaf)
+(import compiler_x64_mir_print as mir_print)
 (import compiler_x64_mir_shrink as mir_shrink)
 (import compiler_backend_runtime_prune as runtime_prune)
 (import compiler_backend_operands as be_operand)
@@ -26649,9 +26650,8 @@
         [(Err message) (Err message)])
       result)))
 
-;; Program-wide cold callee set and filtered -O2 Machine Outliner ranges.
-;; Both stay empty with zero allocations whenever a program has no `is_cold`
-;; functions or externs.
+;; Program-wide cold callee set. Stays empty with zero allocations whenever a
+;; program has no `is_cold` functions or externs.
 (define compiler-backend-program-has-cold? : bool
   false)
 (define compiler-backend-emitting-cold-fn? : bool
@@ -26659,111 +26659,6 @@
 (define compiler-backend-cold-callees : (__tl_dyn-array
     backend_label_i64_map.Map)
   (__tl_make-array (backend_label_i64_map.with-capacity 0)))
-(define compiler-backend-cold-outline-count : i64
-  0)
-(define compiler-backend-cold-outline-cap : i64
-  0)
-(define compiler-backend-cold-outline-labels-active? : bool
-  false)
-(define compiler-backend-cold-outline-chunk-starts : (__tl_dyn-array i64)
-  (__tl_make-array i64 0))
-(define compiler-backend-cold-outline-chunk-ends : (__tl_dyn-array i64)
-  (__tl_make-array i64 0))
-(define compiler-backend-cold-outline-starts : (__tl_dyn-array i64)
-  (__tl_make-array i64 0))
-(define compiler-backend-cold-outline-ends : (__tl_dyn-array i64)
-  (__tl_make-array i64 0))
-(define compiler-backend-cold-outline-modes : (__tl_dyn-array i64)
-  (__tl_make-array i64 0))
-(define compiler-backend-cold-outline-labels : (__tl_dyn-array
-    backend_label_i64_map.Map)
-  (__tl_make-array (backend_label_i64_map.with-capacity 0)))
-
-(define (compiler-backend-cold-outline-reset!) : unit
-  (when
-    (or
-      (> compiler-backend-cold-outline-count 0)
-      (> compiler-backend-cold-outline-cap 0))
-    (set! compiler-backend-cold-outline-count 0)
-    (set! compiler-backend-cold-outline-cap 0)
-    (set! compiler-backend-cold-outline-chunk-starts (__tl_make-array i64 0))
-    (set! compiler-backend-cold-outline-chunk-ends (__tl_make-array i64 0))
-    (set! compiler-backend-cold-outline-starts (__tl_make-array i64 0))
-    (set! compiler-backend-cold-outline-ends (__tl_make-array i64 0))
-    (set! compiler-backend-cold-outline-modes (__tl_make-array i64 0)))
-  (when
-    (or
-      compiler-backend-cold-outline-labels-active?
-      (>
-        (backend_label_i64_map.len
-          (& (array-ref compiler-backend-cold-outline-labels 0)))
-        0))
-    (set! compiler-backend-cold-outline-labels-active? false)
-    (set!
-      (array-ref compiler-backend-cold-outline-labels 0)
-      (backend_label_i64_map.with-capacity 0))))
-
-(define (compiler-backend-cold-outline-reserve!
-  [home-handle : i64]
-  [need : i64]) : unit
-  (when
-    (> need compiler-backend-cold-outline-cap)
-    (unsafe
-      (in-arena
-        (arena.from-raw-handle home-handle)
-        (let
-          [cap : i64
-            (if (= compiler-backend-cold-outline-cap 0)
-              16
-              (* 2 compiler-backend-cold-outline-cap))]
-          [cstarts : (__tl_dyn-array i64) (__tl_make-array i64 cap)]
-          [cends : (__tl_dyn-array i64) (__tl_make-array i64 cap)]
-          [starts : (__tl_dyn-array i64) (__tl_make-array i64 cap)]
-          [ends : (__tl_dyn-array i64) (__tl_make-array i64 cap)]
-          [modes : (__tl_dyn-array i64) (__tl_make-array i64 cap)]
-          (for [i (iterator.range 0 compiler-backend-cold-outline-count)]
-            (set!
-              (array-ref cstarts i)
-              (array-ref compiler-backend-cold-outline-chunk-starts i))
-            (set!
-              (array-ref cends i)
-              (array-ref compiler-backend-cold-outline-chunk-ends i))
-            (set!
-              (array-ref starts i)
-              (array-ref compiler-backend-cold-outline-starts i))
-            (set!
-              (array-ref ends i)
-              (array-ref compiler-backend-cold-outline-ends i))
-            (set!
-              (array-ref modes i)
-              (array-ref compiler-backend-cold-outline-modes i)))
-          (set! compiler-backend-cold-outline-chunk-starts cstarts)
-          (set! compiler-backend-cold-outline-chunk-ends cends)
-          (set! compiler-backend-cold-outline-starts starts)
-          (set! compiler-backend-cold-outline-ends ends)
-          (set! compiler-backend-cold-outline-modes modes)
-          (set! compiler-backend-cold-outline-cap cap))))))
-
-(define (compiler-backend-cold-outline-record!
-  [home-handle : i64]
-  [chunk-start : i64]
-  [chunk-end : i64]
-  [byte-start : i64]
-  [byte-end : i64]
-  [mode : i64]) : unit
-  (when
-    (> byte-end byte-start)
-    (let
-      [idx : i64 compiler-backend-cold-outline-count]
-      (compiler-backend-cold-outline-reserve! home-handle (+ idx 1))
-      (set!
-        (array-ref compiler-backend-cold-outline-chunk-starts idx)
-        chunk-start)
-      (set! (array-ref compiler-backend-cold-outline-chunk-ends idx) chunk-end)
-      (set! (array-ref compiler-backend-cold-outline-starts idx) byte-start)
-      (set! (array-ref compiler-backend-cold-outline-ends idx) byte-end)
-      (set! (array-ref compiler-backend-cold-outline-modes idx) mode)
-      (set! compiler-backend-cold-outline-count (+ idx 1)))))
 
 (define (compiler-backend-cold-callees-install!
   [functions : (& compiler_ir_types.CompilerIrFunctionSeq)]
@@ -26792,68 +26687,6 @@
     (compiler_ir_types.compiler-ir-cold-block-labels
       blocks
       (& (array-ref compiler-backend-cold-callees 0)))))
-
-(define (compiler-backend-cold-outline-function-mode
-  [program-index : be_state.CompilerBackendProgramIndex]
-  [home-handle : i64]
-  [func : (& compiler_ir_types.CompilerIrFunction)]) : i64
-  (match func
-    [(Function name _ _ _ raw-blocks _ cold?)
-      (if cold?
-        2
-        (let
-          [cold-labels : (__tl_dyn-array i64)
-            (compiler-backend-cold-block-labels raw-blocks)]
-          [count : i64 (array-length (& cold-labels))]
-          (if (= count 0)
-            -1
-            (let
-              [entry-label : i64
-                (match raw-blocks
-                  [(Array seq)
-                    (if (>
-                      (compiler_ir_types.compiler-ir-block-seq-count seq)
-                      0)
-                      (match (compiler_ir_types.compiler-ir-block-seq-borrow
-                        seq
-                        0)
-                        [(Block label _) label])
-                      (compiler_ir_types.compiler-ir-label-none))])]
-              [entry-cold? : bool false]
-              [scope : String
-                (be_facts.compiler-backend-function-label-scope
-                  program-index
-                  name)]
-              (unsafe
-                (in-arena
-                  (arena.from-raw-handle home-handle)
-                  (for [k (iterator.range 0 count)]
-                    (let
-                      [lbl : i64 (array-ref cold-labels k)]
-                      (if (= lbl entry-label)
-                        (set! entry-cold? true)
-                        (let
-                          [asm-lbl : String
-                            (be_operand.compiler-backend-asm-label
-                              (string.copy (& scope))
-                              lbl)]
-                          (unless
-                            compiler-backend-cold-outline-labels-active?
-                            (set!
-                              (array-ref compiler-backend-cold-outline-labels 0)
-                              (backend_label_i64_map.with-capacity 16))
-                            (set!
-                              compiler-backend-cold-outline-labels-active?
-                              true))
-                          (backend_label_i64_map.insert-ref!
-                            (&mut
-                              (array-ref compiler-backend-cold-outline-labels 0))
-                            (be_peephole.compiler-backend-outline-hash-string
-                              (& asm-lbl))
-                            1)))))))
-              (if entry-cold?
-                1
-                0)))))]))
 
 ;; ============================================================================
 ;; Bottom-up IPRA: Tarjan SCC emission order + 100%-sound post-peephole
@@ -27460,16 +27293,6 @@
     [stream : be_state.CompilerBackendStreamState
       (be_state.compiler-backend-state-stream-state backend-state)]
     [streaming? (be_facts.compiler-backend-assembly-stream-active? stream)]
-    [track-cold-outline? : bool
-      (and
-        streaming?
-        (be_state.compiler-backend-state-closed-executable? backend-state)
-        (be_state.compiler-backend-state-scalar-registers-enabled?
-          backend-state)
-        (not (be_state.compiler-backend-state-optimize-for-size? backend-state))
-        (not (be_state.compiler-backend-state-debug-info? backend-state)))]
-    [home-arena : i64
-      (be_state.compiler-backend-state-emission-arena backend-state)]
     [fn-count : i64
       (compiler_ir_types.compiler-ir-function-seq-count functions)]
     [ipra-enabled? : bool
@@ -27718,18 +27541,10 @@
                   (be_state.compiler-backend-global-array-element-shared-view
                     functions.slots
                     index)]
-                [outline-mode : i64
-                  (if (and
-                    track-cold-outline?
-                    compiler-backend-program-has-cold?)
-                    (compiler-backend-cold-outline-function-mode
-                      program-index
-                      home-arena
-                      (& func))
-                    -1)]
+                [fn-cold? : bool
+                  (match (& func)
+                    [(Function _ _ _ _ _ _ cold?) cold?])]
                 [caller-arena : arena.Arena (arena.current)]
-                [chunk-start : i64 0]
-                [byte-start : i64 0]
                 (when
                   mir-leaf-active?
                   (match (mir_leaf.mir-try-emit-leaf-function!
@@ -27769,27 +27584,11 @@
                               (when fc? (set! scc-acc.fail-closed? true))))))
                       (continue)]
                     [(None) unit]))
-                (cond
-                  [(and streaming? (>= outline-mode 0))
-                    (compiler-backend-assembly-stream-flush-batch!
-                      backend-state
-                      stream)
-                    (let
-                      [out-before : text_buf.TextBuf
-                        (compiler-backend-assembly-stream-output stream)]
-                      (set!
-                        chunk-start
-                        (text_buf.chunk-count (& out-before.chunks) 0))
-                      (set! byte-start (text_buf.length (& out-before))))]
-                  [track-cold-outline?
-                    (let
-                      [out-before : text_buf.TextBuf
-                        (compiler-backend-assembly-stream-output stream)]
-                      (set!
-                        chunk-start
-                        (text_buf.chunk-count (& out-before.chunks) 0))
-                      (set! byte-start (text_buf.length (& out-before))))]
-                  [else unit])
+                (when
+                  (and streaming? fn-cold?)
+                  (compiler-backend-assembly-stream-flush-batch!
+                    backend-state
+                    stream))
                 (let
                   [emitted
                     (begin
@@ -27834,39 +27633,18 @@
                   (match emitted
                     [(Ok head)
                       (if streaming?
-                        (let
-                          [has-cold-edge? : bool
-                            (and
-                              track-cold-outline?
-                              (< outline-mode 0)
-                              (be_operand.compiler-backend-string-contains?
-                                (& head)
-                                "_branch_cold_"))]
+                        (begin
                           (compiler-backend-assembly-stream-process-string!
                             head
                             backend-state
                             stream)
                           (when
-                            (or (>= outline-mode 0) has-cold-edge?)
-                            (set!
-                              compiler-backend-emitting-cold-fn?
-                              (= outline-mode 2))
+                            fn-cold?
+                            (set! compiler-backend-emitting-cold-fn? true)
                             (compiler-backend-assembly-stream-flush-batch!
                               backend-state
                               stream)
-                            (set! compiler-backend-emitting-cold-fn? false)
-                            (let
-                              [out-after : text_buf.TextBuf
-                                (compiler-backend-assembly-stream-output stream)]
-                              (compiler-backend-cold-outline-record!
-                                home-arena
-                                chunk-start
-                                (text_buf.chunk-count (& out-after.chunks) 0)
-                                byte-start
-                                (text_buf.length (& out-after))
-                                (if has-cold-edge?
-                                  0
-                                  outline-mode))))
+                            (set! compiler-backend-emitting-cold-fn? false))
                           (compiler-backend-assembly-stream-rewind-raw! stream)
                           (unsafe
                             (arena.set! caller-arena))
@@ -28706,11 +28484,6 @@ tl_shared_object_init:
             compile-profile
             (be_state.compiler-backend-profile-start
               program-index.profile-state))
-          (unsafe
-            (in-arena
-              (arena.from-raw-handle
-                (be_state.compiler-backend-state-emission-arena backend-state))
-              (compiler-backend-cold-outline-reset!)))
           (compiler-backend-cold-callees-install! (& functions) (& externs))
           (match (compiler-backend-emit-functions-buffer-into
             type-segment-bases
@@ -28901,12 +28674,6 @@ tl_shared_object_init:
                                   buf))))))]
                     [(Err message)
                       (begin
-                        (unsafe
-                          (in-arena
-                            (arena.from-raw-handle
-                              (be_state.compiler-backend-state-emission-arena
-                                backend-state))
-                            (compiler-backend-cold-outline-reset!)))
                         (cfg
                           compile-profile
                           (be_state.compiler-backend-profile-finish
@@ -28916,12 +28683,6 @@ tl_shared_object_init:
             [(Err message)
               (begin
                 (compiler-backend-cold-callees-clear!)
-                (unsafe
-                  (in-arena
-                    (arena.from-raw-handle
-                      (be_state.compiler-backend-state-emission-arena
-                        backend-state))
-                    (compiler-backend-cold-outline-reset!)))
                 (cfg
                   compile-profile
                   (be_state.compiler-backend-profile-finish
@@ -29312,62 +29073,31 @@ tl_shared_object_init:
                   (__tl_array-data records.sweep-boundaries))]
               [ipra-bound-len : i64 records.sweep-boundary-len]
               ;; Win64 renders into scratch: the unwind lowering writes the
-              ;; group's only home copy. Loop alignment reads the final order,
-              ;; so it runs on the render; on Linux it writes the home copy.
-              [align? : bool
-                (be_state.compiler-backend-state-loop-align-enabled?
-                  backend-state)]
+              ;; group's only home copy.
               [kept : String
-                (cond
-                  [(be_state.compiler-backend-state-emission-target-policy
-                      backend-state).seh-unwind
-                    (in-arena
-                      (arena.from-raw-handle (arena.raw-handle scratch-arena))
-                      (be_peephole.compiler-backend-win64-lower-unwind
-                        stream
-                        (if align?
-                          (be_peephole.compiler-backend-loop-align-text
-                            (be_peephole.compiler-backend-peephole-records-render
-                              records
-                              stream
-                              merge?
-                              merge?
-                              debug?
-                              (be_state.compiler-backend-state-emission-target-policy
-                                backend-state).windows)
-                            (arena.from-raw-handle
-                              (arena.raw-handle scratch-arena)))
-                          (be_peephole.compiler-backend-peephole-records-render
-                            records
-                            stream
-                            merge?
-                            merge?
-                            debug?
-                            (be_state.compiler-backend-state-emission-target-policy
-                              backend-state).windows))
-                        (arena.from-raw-handle (arena.raw-handle home-arena))))]
-                  [align?
-                    (in-arena
-                      (arena.from-raw-handle (arena.raw-handle scratch-arena))
-                      (be_peephole.compiler-backend-loop-align-text
-                        (be_peephole.compiler-backend-peephole-records-render
-                          records
-                          stream
-                          merge?
-                          merge?
-                          debug?
-                          (be_state.compiler-backend-state-emission-target-policy
-                            backend-state).windows)
-                        (arena.from-raw-handle (arena.raw-handle home-arena))))]
-                  [else
-                    (be_peephole.compiler-backend-peephole-records-render
-                      records
+                (if (be_state.compiler-backend-state-emission-target-policy
+                  backend-state).seh-unwind
+                  (in-arena
+                    (arena.from-raw-handle (arena.raw-handle scratch-arena))
+                    (be_peephole.compiler-backend-win64-lower-unwind
                       stream
-                      merge?
-                      merge?
-                      debug?
-                      (be_state.compiler-backend-state-emission-target-policy
-                        backend-state).windows)])]
+                      (be_peephole.compiler-backend-peephole-records-render
+                        records
+                        stream
+                        merge?
+                        merge?
+                        debug?
+                        (be_state.compiler-backend-state-emission-target-policy
+                          backend-state).windows)
+                      (arena.from-raw-handle (arena.raw-handle home-arena))))
+                  (be_peephole.compiler-backend-peephole-records-render
+                    records
+                    stream
+                    merge?
+                    merge?
+                    debug?
+                    (be_state.compiler-backend-state-emission-target-policy
+                      backend-state).windows))]
               [_ipra : unit
                 (when
                   (!= ipra-ctx 0)
@@ -29851,12 +29581,7 @@ tl_shared_object_init:
                           (int->ptr
                             (cast arg-entries : u64)
                             : (Ptr be_state.CompilerBackendArgEntries))))
-                      final-home-arena
-                      compiler-backend-cold-outline-count
-                      (& compiler-backend-cold-outline-chunk-starts)
-                      (& compiler-backend-cold-outline-chunk-ends)
-                      (&mut compiler-backend-cold-outline-starts)
-                      (&mut compiler-backend-cold-outline-ends))))
+                      final-home-arena)))
                 (unsafe
                   (arena.destroy emit-arena))
                 (unsafe
@@ -29870,12 +29595,12 @@ tl_shared_object_init:
                   backend-state)
                 (compiler-backend-fold-mir-functions!
                   backend-state
-                  (& export-hashes))
+                  (& export-hashes)
+                  emit-entry)
                 (cond
                   [finish-coff? (Ok final)]
                   [(be_state.compiler-backend-state-emission-target-policy
-                    backend-state).shared-object
-                    (compiler-backend-cold-outline-reset!)
+                      backend-state).shared-object
                     (be_data.compiler-backend-shared-object-assembly
                       (text_buf.render final))]
                   [(and
@@ -29884,8 +29609,7 @@ tl_shared_object_init:
                       (or
                         (be_state.compiler-backend-target-elf? target)
                         (be_state.compiler-backend-state-optimize-for-size?
-                          backend-state)
-                        (> compiler-backend-cold-outline-count 0)))
+                          backend-state)))
                     (Ok
                       (text_buf.append
                         (text_buf.empty)
@@ -29896,18 +29620,17 @@ tl_shared_object_init:
                           emit-entry
                           (text_buf.render final))))]
                   [(and
-                    emit-entry
-                    (be_state.compiler-backend-state-tail-merging-enabled?
-                      backend-state)
-                    (not
-                      (be_state.compiler-backend-state-optimize-for-size?
-                        backend-state))
-                    (not
-                      (be_state.compiler-backend-state-debug-info?
-                        backend-state))
-                    (be_state.compiler-backend-state-emission-target-policy
-                      backend-state).windows)
-                    (compiler-backend-cold-outline-reset!)
+                      emit-entry
+                      (be_state.compiler-backend-state-tail-merging-enabled?
+                        backend-state)
+                      (not
+                        (be_state.compiler-backend-state-optimize-for-size?
+                          backend-state))
+                      (not
+                        (be_state.compiler-backend-state-debug-info?
+                          backend-state))
+                      (be_state.compiler-backend-state-emission-target-policy
+                        backend-state).windows)
                     (Ok
                       (text_buf.append
                         (text_buf.empty)
@@ -29919,9 +29642,7 @@ tl_shared_object_init:
                             (text_buf.render final)
                             true
                             false))))]
-                  [else
-                    (compiler-backend-cold-outline-reset!)
-                    (Ok final)]))]
+                  [else (Ok final)]))]
             [(Err message)
               (let
                 [owned-message : (Box compiler_diagnostic.CompilerDiagnostic)
@@ -29940,7 +29661,6 @@ tl_shared_object_init:
                 (unsafe
                   (arena.destroy peephole-arena))
                 (compiler-backend-cold-callees-clear!)
-                (compiler-backend-cold-outline-reset!)
                 (compiler-backend-clear-scratch-escaped-emit-state!
                   backend-state)
                 (Err owned-message))]))))))
@@ -30049,6 +29769,92 @@ tl_shared_object_init:
         crt-entry
         profile-state))))
 
+(define (compiler-backend-state-reset-stream-home-arena!
+  [backend-state : be_state.CompilerBackendState]
+  [home : arena.Arena]) : unit
+  (let
+    [stream : be_state.CompilerBackendStreamState
+      (be_state.compiler-backend-state-stream-state backend-state)]
+    [data : (MutPtr be_state.CompilerBackendStreamStateData)
+      (be_state.compiler-backend-stream-state-ptr stream)]
+    (unsafe
+      (set! (deref data).assembly-home-arena home))))
+
+(define (compiler-backend-emit-program-mir-asm-buf-with-pools-and-crt-and-profile-state-backend-state
+  [backend-state : be_state.CompilerBackendState]
+  [pools : compiler_ast_types.AstNodePoolContext]
+  [program : compiler_ir_types.CompilerIrProgram]
+  [target : be_state.CompilerBackendTarget]
+  [mode : be_state.CompilerBackendMode]
+  [spans : compiler_ir_types.CompilerSourceSpans]
+  [emit-entry : bool]
+  [crt-entry : bool]
+  [profile-state : profile_state.CompilerProfileState]) : be_state.ResultCompilerBackendBuffer
+  (let
+    [caller-arena : arena.Arena (arena.current)]
+    [caller-handle : i64 (arena.raw-handle caller-arena)]
+    [mir-arena : arena.Arena (arena.make)]
+    [mir-handle : i64 (arena.raw-handle mir-arena)]
+    (unsafe
+      (arena.set! mir-arena))
+    (let
+      [emitted
+        (compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+          backend-state
+          pools
+          program
+          target
+          mode
+          spans
+          emit-entry
+          crt-entry
+          profile-state)]
+      (unsafe
+        (arena.set! caller-arena))
+      (compiler-backend-state-reset-stream-home-arena!
+        backend-state
+        caller-arena)
+      (let
+        [res : be_state.ResultCompilerBackendBuffer
+          (match emitted
+            [(Ok unit-out)
+              (be_state.ResultCompilerBackendBuffer.Ok
+                (mir_print.mir-object-unit-print-asm-buf (& unit-out)))]
+            [(Err diagnostic)
+              (be_state.ResultCompilerBackendBuffer.Err
+                (in-arena
+                  (unsafe
+                    (arena.from-raw-handle caller-handle))
+                  (box
+                    (compiler_diagnostic.compiler-diagnostic-copy
+                      (deref diagnostic)))))])]
+        (unsafe
+          (arena.tl_arena_destroy mir-handle))
+        res))))
+
+(define (compiler-backend-emit-program-mir-asm-with-pools-and-crt-and-profile-state-backend-state
+  [backend-state : be_state.CompilerBackendState]
+  [pools : compiler_ast_types.AstNodePoolContext]
+  [program : compiler_ir_types.CompilerIrProgram]
+  [target : be_state.CompilerBackendTarget]
+  [mode : be_state.CompilerBackendMode]
+  [spans : compiler_ir_types.CompilerSourceSpans]
+  [emit-entry : bool]
+  [crt-entry : bool]
+  [profile-state : profile_state.CompilerProfileState]) : be_state.ResultCompilerBackend
+  (match (compiler-backend-emit-program-mir-asm-buf-with-pools-and-crt-and-profile-state-backend-state
+    backend-state
+    pools
+    program
+    target
+    mode
+    spans
+    emit-entry
+    crt-entry
+    profile-state)
+    [(Ok buf) (be_state.ResultCompilerBackend.Ok (text_buf.render buf))]
+    [(Err diagnostic) (be_state.ResultCompilerBackend.Err diagnostic)]))
+
 ;; Last, over the final bodies of a closed image: identical functions share
 ;; one body (runtime_prune.fold-identical-functions).
 ;; Typed MIR functions are encoded after the closed-image text passes, so
@@ -30056,26 +29862,40 @@ tl_shared_object_init:
 ;; every complete native link without debug info, -O1 included.
 (define (compiler-backend-fold-mir-functions!
   [backend-state : be_state.CompilerBackendState]
-  [export-hashes : (& (__tl_dyn-array i64))]) : unit
-  (when
-    (be_state.compiler-backend-state-closed-link? backend-state)
-    (let
-      [sink
-        (be_state.compiler-backend-state-mir-data-sink-address backend-state)]
+  [export-hashes : (& (__tl_dyn-array i64))]
+  [emit-entry : bool]) : unit
+  (let
+    [sink (be_state.compiler-backend-state-mir-data-sink-address backend-state)]
+    [opt-size? : bool
+      (be_state.compiler-backend-state-optimize-for-size? backend-state)]
+    [o2? : bool
+      (be_state.compiler-backend-state-scalar-registers-enabled? backend-state)]
+    [closed-exec? : bool
+      (be_state.compiler-backend-state-closed-executable? backend-state)]
+    (when
+      (be_state.compiler-backend-state-closed-link? backend-state)
       (mir_shrink.fold-identical-functions! sink export-hashes)
       (when
-        (be_state.compiler-backend-state-closed-executable? backend-state)
+        closed-exec?
+        (when
+          (and
+            emit-entry
+            o2?
+            (not (be_state.compiler-backend-state-debug-info? backend-state)))
+          (mir_shrink.take-coff-arg-entries! sink export-hashes))
         (cond
-          [(be_state.compiler-backend-state-optimize-for-size? backend-state)
-            (mir_shrink.merge-tails! sink true)
+          [opt-size?
+            (mir_shrink.merge-tails! sink true true)
             (unless
               (be_state.compiler-backend-state-debug-info? backend-state)
               (mir_shrink.outline-runs! sink true))]
-          [(be_state.compiler-backend-state-scalar-registers-enabled?
-            backend-state)
+          [o2?
             (mir_shrink.outline-runs! sink false)
-            (mir_shrink.merge-tails! sink false)]
-          [else unit])))))
+            (mir_shrink.merge-tails! sink false true)]
+          [else unit])))
+    (when
+      (and (!= sink 0) (not closed-exec?) (or opt-size? o2?))
+      (mir_shrink.merge-tails! sink opt-size? false))))
 
 (define (compiler-backend-fold-closed-image
   [backend-state : be_state.CompilerBackendState]
@@ -30109,13 +29929,6 @@ tl_shared_object_init:
       (be_state.compiler-backend-state-optimize-for-size? backend-state)]
     [debug-info? : bool
       (be_state.compiler-backend-state-debug-info? backend-state)]
-    [cold-outline? : bool
-      (and
-        (not opt-size?)
-        (not debug-info?)
-        (be_state.compiler-backend-state-scalar-registers-enabled?
-          backend-state)
-        (> compiler-backend-cold-outline-count 0))]
     [tail-merge? : bool
       (and
         emit-entry
@@ -30134,56 +29947,30 @@ tl_shared_object_init:
               backend-state)]
           ;; MIR functions reach helpers through object relocations, not text.
           [mir-roots (mir_obj.mir-data-sink-fn-syms-at sink-addr)]
+          [empty-starts : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+          [empty-ends : (__tl_dyn-array i64) (__tl_make-array i64 0)]
           (runtime_prune.prune-with-ranges!
             asm
-            (if cold-outline?
-              compiler-backend-cold-outline-count
-              0)
-            (&mut compiler-backend-cold-outline-starts)
-            (&mut compiler-backend-cold-outline-ends)
+            0
+            (&mut empty-starts)
+            (&mut empty-ends)
             (& mir-roots))))]
-    (cond
-      [cold-outline?
-        (let
-          [outlined : String
-            (be_peephole.compiler-backend-machine-outline-ranges
-              kept
-              coff?
-              compiler-backend-cold-outline-count
-              (& compiler-backend-cold-outline-starts)
-              (& compiler-backend-cold-outline-ends)
-              (& compiler-backend-cold-outline-modes)
-              (& (array-ref compiler-backend-cold-outline-labels 0)))]
-          (compiler-backend-cold-outline-reset!)
-          (compiler-backend-fold-closed-image
-            backend-state
-            target
-            export-hashes
-            (if tail-merge?
-              (be_peephole.compiler-backend-machine-outline
-                outlined
-                coff?
-                false)
-              outlined)))]
-      [(or (not opt-size?) debug-info?)
-        (compiler-backend-cold-outline-reset!)
+    (if (or (not opt-size?) debug-info?)
+      (compiler-backend-fold-closed-image
+        backend-state
+        target
+        export-hashes
+        (if tail-merge?
+          (be_peephole.compiler-backend-machine-outline kept coff? false)
+          kept))
+      (let
+        [outlined : String
+          (be_peephole.compiler-backend-machine-outline kept coff? true)]
         (compiler-backend-fold-closed-image
           backend-state
           target
           export-hashes
-          (if tail-merge?
-            (be_peephole.compiler-backend-machine-outline kept coff? false)
-            kept))]
-      [else
-        (compiler-backend-cold-outline-reset!)
-        (let
-          [outlined : String
-            (be_peephole.compiler-backend-machine-outline kept coff? true)]
-          (compiler-backend-fold-closed-image
-            backend-state
-            target
-            export-hashes
-            outlined))])))
+          outlined)))))
 
 (define (compiler-backend-lower-mode-for-target
   [target : be_state.CompilerBackendTarget]
@@ -30733,46 +30520,45 @@ tl_shared_object_init:
   (Program
     (compiler_ir_types.compiler-ir-global-seq-empty)
     (compiler_ir_types.compiler-ir-function-seq-prepend
-      (&
-        (Function
-          cbi.compiler-builtin-id-fix-main
-          (compiler_ir_types.compiler-ir-param-seq-empty)
-          (I64)
-          4
-          (compiler_ir_types.compiler-ir-blocks
-            (compiler_ir_types.CompilerIrBlock.Block
-              (compiler_ir_types.compiler-ir-label "entry")
-              (compiler_ir_types.compiler-ir-instr-seq4
-                (compiler_ir_types.ir-call
-                  0
-                  cbi.compiler-builtin-id-tl-alloc
-                  (One (I64 8))
-                  (I64))
-                (compiler_ir_types.ir-call
-                  1
-                  cbi.compiler-builtin-id-tl-substring
-                  (compiler_ir_types.compiler-ir-call-args-from-seq
-                    (&
-                      (compiler_ir_types.compiler-ir-value-seq3
-                        (I64 0)
-                        (I64 0)
-                        (I64 0))))
-                  (I64))
-                (compiler_ir_types.ir-call
-                  2
-                  cbi.compiler-builtin-id-tl-string-concat
-                  (compiler_ir_types.compiler-ir-call-args-from-seq
-                    (&
-                      (compiler_ir_types.compiler-ir-value-seq4
-                        (I64 0)
-                        (I64 0)
-                        (I64 0)
-                        (I64 0))))
-                  (I64))
-                (Return (Some (I64 42))))))
-          Ordinary
-          false))
-      (& (compiler_ir_types.compiler-ir-function-seq-empty)))
+      (Function
+        cbi.compiler-builtin-id-fix-main
+        (compiler_ir_types.compiler-ir-param-seq-empty)
+        (I64)
+        4
+        (compiler_ir_types.compiler-ir-blocks
+          (compiler_ir_types.CompilerIrBlock.Block
+            (compiler_ir_types.compiler-ir-label "entry")
+            (compiler_ir_types.compiler-ir-instr-seq4
+              (compiler_ir_types.ir-call
+                0
+                cbi.compiler-builtin-id-tl-alloc
+                (One (I64 8))
+                (I64))
+              (compiler_ir_types.ir-call
+                1
+                cbi.compiler-builtin-id-tl-substring
+                (compiler_ir_types.compiler-ir-call-args-from-seq
+                  (&
+                    (compiler_ir_types.compiler-ir-value-seq3
+                      (I64 0)
+                      (I64 0)
+                      (I64 0))))
+                (I64))
+              (compiler_ir_types.ir-call
+                2
+                cbi.compiler-builtin-id-tl-string-concat
+                (compiler_ir_types.compiler-ir-call-args-from-seq
+                  (&
+                    (compiler_ir_types.compiler-ir-value-seq4
+                      (I64 0)
+                      (I64 0)
+                      (I64 0)
+                      (I64 0))))
+                (I64))
+              (Return (Some (I64 42))))))
+        Ordinary
+        false)
+      (compiler_ir_types.compiler-ir-function-seq-empty))
     (compiler_ir_types.compiler-ir-extern-seq4
       (compiler_ir_types.compiler-ir-extern-default-id
         cbi.compiler-builtin-id-tl-alloc

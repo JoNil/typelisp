@@ -51,8 +51,8 @@
   (entry String)
   (debug-input i64))
 
-;: A read input: its bytes, and for an archive each ordinary member's start,
-;: size and name, in member order.
+;: A read input. DsoInput owns a shared object's bytes. Other inputs keep
+;: them here, with each ordinary archive member's start, size and name.
 (defstruct InputFile
   (path String)
   (contents byte_buf.ByteBuf)
@@ -96,13 +96,13 @@
     [(ReadObject object)
       (Ok (select.ObjectInput (select.object-view (& object))))]))
 
-(define (dso-body [path : (& str)] [bytes : (& b (__tl_dyn-array u8))]) : BodyResult
-  (match (dso.read-dso bytes (& (dso-request)))
+(define (dso-body [path : (& str)] [bytes : (__tl_dyn-array u8)]) : BodyResult
+  (match (dso.read-dso (& bytes) (& (dso-request)))
     [(ReadFailed error)
       (Err (cat.str-cat path ": unreadable DSO field " (& error.field)))]
     [(ReadDso object)
       (match (select.dso-view (& object))
-        [(ViewReady view) (Ok (select.DsoInput view))]
+        [(ViewReady view) (Ok (select.DsoInput view bytes))]
         [(ViewFailed error)
           (Err (cat.str-cat path ": unreadable DSO field " (& error.field)))])]))
 
@@ -216,12 +216,17 @@
   (match (io.try-read-file (& file.path))
     [(ErrIoBytes e) (Err (io.error-message e))]
     [(OkIoBytes contents)
-      (set! file.contents contents)
       (let
-        [kind : i64 (kind-of (& file.contents.slots))]
+        [kind : i64 (kind-of (& contents.slots))]
+        (when
+          (= kind kind-dso)
+          (when
+            (!= contents.len (array-length contents.slots))
+            (return (Err (cat.str-cat (& file.path) ": short DSO read"))))
+          (return (dso-body (& file.path) contents.slots)))
+        (set! file.contents contents)
         (cond
           [(= kind kind-archive) (archive-body file)]
-          [(= kind kind-dso) (dso-body (& file.path) (& file.contents.slots))]
           [(= kind kind-object)
             (object-body (& file.path) (& file.contents.slots))]
           [else (script-body (& file.path) (& file.contents.slots))]))]))
@@ -490,7 +495,7 @@
         (let
           [file : i64 (array-ref selection.needed.slots row).file]
           (match (dso.read-dso
-            (& (array-ref files file).contents.slots)
+            (select.dso-bytes (& request) file)
             (& (dso-request)))
             [(ReadDso object)
               (bind.add-selected-providers!

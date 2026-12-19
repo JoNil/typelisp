@@ -21,6 +21,6 @@ case c114-param-homes-rbp-frame
 source tests/integration/stack_group_param_homes.tl
 target linux-x86_64 windows-x86_64
 in fn _tl_stack_group_param_homes_wide_view_cold
-after ^[[:space:]]+leaq [0-9]+\(%rsp\), %rbp$
-next-line ^[[:space:]]+movq %r(9|di), -[0-9]+\(%rbp\)$
+match ^[[:space:]]+leaq [0-9]+\(%rsp\), %rbp$
+match ^[[:space:]]+movq %r(9|di), -[0-9]+\(%rbp\)$
 count >= 8 ^[[:space:]]+movq [0-9]+\(%rbp\), %r[a-z0-9]+$

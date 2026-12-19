@@ -153,3 +153,69 @@
         [(Err why) (string.copy (& why))])
       "\"bad.manifest\": supplied manifest declares a document type or entity"
       "rejected supplied manifest")))
+
+(test
+  pe-manifest-structured
+  (let
+    [default-s (mf.structured (AsInvoker) true "structured default")]
+    [default-s2 (mf.structured (AsInvoker) true "structured default")]
+    [default-xml (mf.render-structured (& default-s.structured))]
+    [highest-utf8
+      (mf.render-structured (& (mf.StructuredFields (HighestAvailable) true)))]
+    [admin-no-cp
+      (mf.render-structured
+        (& (mf.StructuredFields (RequireAdministrator) false)))]
+    [invoker-no-cp
+      (mf.render-structured (& (mf.StructuredFields (AsInvoker) false)))]
+    [structured-leaf (leaf default-s2 false)]
+    (test.assert-string-eq
+      default-xml
+      (string.copy (& mf.default-text))
+      "structured as-invoker + utf-8 matches default-text")
+    (test.assert-true
+      (and
+        (string.contains (& highest-utf8) "level=\"highestAvailable\"")
+        (string.contains (& highest-utf8) ">UTF-8</activeCodePage>"))
+      "highest-available with utf-8")
+    (test.assert-true
+      (and
+        (string.contains (& admin-no-cp) "level=\"requireAdministrator\"")
+        (not (string.contains (& admin-no-cp) "<application"))
+        (not (string.contains (& admin-no-cp) "activeCodePage")))
+      "require-administrator without active-code-page")
+    (test.assert-true
+      (and
+        (string.contains (& invoker-no-cp) "level=\"asInvoker\"")
+        (not (string.contains (& invoker-no-cp) "<application")))
+      "as-invoker without active-code-page")
+    (test.assert-true
+      (and
+        (= (array-ref structured-leaf 0) 24)
+        (= (array-ref structured-leaf 1) 1)
+        (= (array-ref structured-leaf 2) 1033)
+        (=
+          (array-ref structured-leaf 3)
+          (string.string-length (& mf.default-text))))
+      "structured manifest encodes RT_MANIFEST 1/1033")
+    (let
+      [g (graph.new)]
+      (graph.add-section!
+        (&mut g)
+        (graph.LinkSection "" 0 1 0 (__tl_make-array u8 0) -1 -1 0))
+      (graph.discard! (&mut g) 0 (gc.NotAllocated))
+      (resources.admit-res!
+        (&mut g)
+        "dir/input.res"
+        (mf.res (& (mf.default)) false))
+      (match (mf.add! (&mut g) (& default-s) false)
+        [(Ok) unit]
+        [(Err why) (test.assert-true false why)])
+      (match (graph.mark! (&mut g))
+        [(Ok) unit]
+        [(Err why) (test.assert-true false why)])
+      (test.assert-string-eq
+        (match (resources.validate! (& g))
+          [(Ok) ""]
+          [(Err why) (string.copy (& why))])
+        "duplicate resource 24/1/1033 in input.res: \".res\" at +0x20; structured default: \".res\" at +0x20"
+        "validate! diagnoses structured RT_MANIFEST conflict"))))

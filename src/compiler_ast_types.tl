@@ -705,7 +705,8 @@
 ;; sentinels cannot reach render or surface-serialization paths.
 (defenum AstFnExport
   (No)
-  (Export ci.InternId))
+  (Export ci.InternId)
+  (CExport ci.InternId))
 
 (defenum AstSpmdParamClass
   (Uniform)
@@ -775,12 +776,14 @@
   ;; without loading their source modules.
   (Inline AstParamList AstType i64))
 
-;; Export and callable metadata are mutually exclusive. Keep the common `No`
-;; and export cases inline at the old `AstFnExport` footprint, while boxing the
-;; rare specialization list so every ordinary function remains allocation-free.
+;; Export, C-export, and callable metadata are mutually exclusive. Keep the
+;; common `No` and export cases inline at the old `AstFnExport` footprint,
+;; while boxing the rare specialization list so every ordinary function remains
+;; allocation-free.
 (defenum AstFnMetadata
   (No)
   (Export ci.InternId)
+  (CExport ci.InternId)
   (SpmdCallable (Box AstSpmdSpecializationList)))
 
 (defenum AstExternMetadata
@@ -7015,6 +7018,9 @@
 (define (ast-fn-export-id [name : ci.InternId]) : AstFnExport
   (Export name))
 
+(define (ast-fn-c-export-id [name : ci.InternId]) : AstFnExport
+  (CExport name))
+
 (define (ast-spmd-param-class-list-with-capacity [capacity : i64]) : AstSpmdParamClassList
   (AstSpmdParamClassList
     (__tl_make-array
@@ -7334,6 +7340,7 @@
   (match metadata
     [(No) No]
     [(Export symbol) (Export symbol)]
+    [(CExport symbol) (CExport symbol)]
     [(SpmdCallable items)
       (SpmdCallable
         (box (ast-spmd-specialization-list-clone (& (deref items)))))]))
@@ -7341,7 +7348,8 @@
 (define (ast-fn-metadata [export : AstFnExport]) : AstFnMetadata
   (match export
     [(No) No]
-    [(Export symbol) (Export symbol)]))
+    [(Export symbol) (Export symbol)]
+    [(CExport symbol) (CExport symbol)]))
 
 (define (ast-fn-metadata-full
   [export : AstFnExport]
@@ -7353,6 +7361,12 @@
 (define (ast-fn-metadata-export [metadata : (& AstFnMetadata)]) : AstFnExport
   (match metadata
     [(Export symbol) (Export symbol)]
+    [(CExport symbol) (CExport symbol)]
+    [_ No]))
+
+(define (ast-fn-metadata-c-export [metadata : (& AstFnMetadata)]) : AstFnExport
+  (match metadata
+    [(CExport symbol) (CExport symbol)]
     [_ No]))
 
 (define (ast-fn-metadata-spmd-callable [metadata : (& AstFnMetadata)]) : AstSpmdCallable
@@ -13102,20 +13116,38 @@
     (ast-expr-segment-bases-unwrapped-id segment-bases id)
     (ast-expr-segment-bases-peel-id-naive segment-bases id false)))
 
-(define (ast-expr-unspan [expr : (& AstExpr)]) : AstExpr
-  (ast-expr-unspan-with-segment-bases ast-node-pool-segment-bases expr))
+(defenum AstExprUnspanned
+  (:lifetimes a)
+  (Direct (& a AstExpr))
+  (Leaf AstExpr))
 
-(define (ast-expr-unspan-with-pools
-  [pools : (& pools AstNodePoolContext)]
-  [expr : (& AstExpr)]) : AstExpr
-  (ast-expr-unspan-with-segment-bases
-    (ast-node-pool-context-expr-segment-bases pools)
-    expr))
+(define (ast-expr-segment-bases-get-unspanned [segment-bases : i64] [id : i64]) : AstExpr
+  (let
+    [node : AstExpr (ast-expr-segment-bases-get segment-bases id)]
+    (match (& node)
+      [(or (Spanned inner-id _) (MacroExpansion inner-id _ _))
+        (let
+          [leaf : AstExpr (ast-expr-segment-bases-get segment-bases inner-id)]
+          (match (& leaf)
+            [(or (Spanned next-id _) (MacroExpansion next-id _ _))
+              (ast-expr-segment-bases-get
+                segment-bases
+                (ast-expr-segment-bases-unwrapped-id segment-bases next-id))]
+            [_ leaf]))]
+      [_ node])))
 
-(define (ast-expr-unspan-with-segment-bases
+(defmacro (ast-expr-get-unspanned [id : Expr]) : Expr
+  `(ast-expr-segment-bases-get-unspanned ast-node-pool-segment-bases ,id))
+
+(defmacro (ast-node-pool-context-expr-get-unspanned [pools : Expr] [id : Expr]) : Expr
+  `(ast-expr-segment-bases-get-unspanned
+    (ast-node-pool-context-expr-segment-bases ,pools)
+    ,id))
+
+(define (ast-expr-unspan-owned-with-segment-bases
   [segment-bases : i64]
-  [expr : (& AstExpr)]) : AstExpr
-  (match expr
+  [expr : AstExpr]) : AstExpr
+  (match (& expr)
     [(or (Spanned inner-id _) (MacroExpansion inner-id _ _))
       (let
         [leaf : AstExpr (ast-expr-segment-bases-get segment-bases inner-id)]
@@ -13125,7 +13157,44 @@
               segment-bases
               (ast-expr-segment-bases-unwrapped-id segment-bases next-id))]
           [_ leaf]))]
-    [_ (owned_view.compiler-owned-reference-shared-view expr)]))
+    [_ expr]))
+
+(defmacro (ast-expr-unspan-owned [expr : Expr]) : Expr
+  `(ast-expr-unspan-owned-with-segment-bases ast-node-pool-segment-bases ,expr))
+
+(defmacro (ast-expr-unspan-owned-with-pools [pools : Expr] [expr : Expr]) : Expr
+  `(ast-expr-unspan-owned-with-segment-bases
+    (ast-node-pool-context-expr-segment-bases ,pools)
+    ,expr))
+
+(define (ast-expr-unspan-view-with-segment-bases
+  [segment-bases : i64]
+  [expr : (& a AstExpr)]) : (AstExprUnspanned a)
+  (match expr
+    [(or (Spanned inner-id _) (MacroExpansion inner-id _ _))
+      (let
+        [leaf : AstExpr (ast-expr-segment-bases-get segment-bases inner-id)]
+        (match (& leaf)
+          [(or (Spanned next-id _) (MacroExpansion next-id _ _))
+            (Leaf
+              (ast-expr-segment-bases-get
+                segment-bases
+                (ast-expr-segment-bases-unwrapped-id segment-bases next-id)))]
+          [_ (Leaf leaf)]))]
+    [_ (Direct expr)]))
+
+(defmacro (ast-expr-unspan-view [expr : Expr]) : Expr
+  `(ast-expr-unspan-view-with-segment-bases ast-node-pool-segment-bases ,expr))
+
+(defmacro (ast-expr-unspan-view-with-pools [pools : Expr] [expr : Expr]) : Expr
+  `(ast-expr-unspan-view-with-segment-bases
+    (ast-node-pool-context-expr-segment-bases ,pools)
+    ,expr))
+
+(defmacro (ast-expr-unspan-view-ref [view : Expr]) : Expr
+  `(match ,view
+    [(AstExprUnspanned.Direct e) e]
+    [(AstExprUnspanned.Leaf e) e]))
 
 (define (ast-struct-repr-value-ref [repr : (& repr AstStructRepr)]) : (&
     repr

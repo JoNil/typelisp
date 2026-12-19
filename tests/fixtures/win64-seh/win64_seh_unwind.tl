@@ -245,22 +245,26 @@
     [v : i64]
     [u : bool]
     [t : bool]
+    [p0 : i64]
+    [p1 : i64]
+    [p2 : i64]
+    [p3 : i64]
     [s : i64]) : SehQuad
     (if (< x -999999)
-      (seh-quad-mix q (- x 1) y z w v u t s)
+      (seh-quad-mix q (- x 1) y z w v u t p0 p1 p2 p3 s)
       (SehQuad
-        (+ q.a x)
+        (+ (+ q.a x) p0)
         (+
-          q.b
+          (+ q.b p1)
           (if u
             y
             z))
         (+
-          q.c
+          (+ q.c p2)
           (if t
             w
             v))
-        (+ q.d s)))))
+        (+ (+ q.d p3) s)))))
 
 (cfg
   windows
@@ -272,11 +276,15 @@
     [w : i64]
     [v : i64]
     [u : bool]
-    [t : bool])
+    [t : bool]
+    [p0 : i64]
+    [p1 : i64]
+    [p2 : i64]
+    [p3 : i64])
     (:cold) : SehQuad
     (if (< x -999999)
-      (seh-anchored-frame q (- x 1) y z w v u t)
-      (seh-quad-mix q x y z w v u t (seh-probe x)))))
+      (seh-anchored-frame q (- x 1) y z w v u t p0 p1 p2 p3)
+      (seh-quad-mix q x y z w v u t p0 p1 p2 p3 (seh-probe x)))))
 
 (cfg
   windows
@@ -292,7 +300,11 @@
           (+ x 6)
           (+ x 7)
           (> x 0)
-          (< x 0))]
+          (< x 0)
+          (+ x 8)
+          (+ x 9)
+          (+ x 10)
+          (+ x 11))]
       (+ (+ q.a q.b) (+ q.c q.d)))))
 
 ;; The driver is the only caller; this table keeps every victim emitted.

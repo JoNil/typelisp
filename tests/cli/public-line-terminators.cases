@@ -1,8 +1,9 @@
-# Line terminators: `\n`, `\r\n` and a lone `\r` each end exactly one line, so
-# the same error on line 3 of an LF, a CRLF and a CR-only file reports the same
-# line and column and draws the same snippet, with no stray CR. A `;` comment
-# still runs to the next `\n` (SPEC 2.2), but a lone CR inside it ends a line
-# for positions (gate stage2-public-tool-cli-transcripts-3).
+# Line terminators: valid source line endings are LF (`\n`) and CRLF (`\r\n`),
+# so the same error on line 3 of an LF and a CRLF file reports the same line
+# and column and draws the same snippet, with no stray CR. A raw bare CR is a
+# lexer TokenError at the CR in code, `;` comments and string literals; escaped
+# `"\r"` and `'\r'` remain valid. A `;` comment runs to the next LF (SPEC 2.2)
+# (gate stage2-public-tool-cli-transcripts-3).
 do none
 target -
 opt -
@@ -26,9 +27,16 @@ file eof.tl
   0
 end-file
 
+file valid_lf.tl
+; LF comment
+(define escaped-char : char '\r')
+(define escaped-string : String "line one
+line \r two")
+(define (main) : i64 0)
+end-file
+
 case line-terminators-same-position
-sh for f in type lex eof; do mkdir -p "{{dir}}/lf" "{{dir}}/crlf" "{{dir}}/cr" && cp "{{work}}/$f.tl" "{{dir}}/lf/$f.tl" && awk '{printf "%s\r\n", $0}' "{{work}}/$f.tl" > "{{dir}}/crlf/$f.tl" && tr '\n' '\r' < "{{work}}/$f.tl" > "{{dir}}/cr/$f.tl" || exit 1; done
-sh test "$(tr -cd '\r' < "{{dir}}/cr/type.tl" | wc -c)" -eq 3 && test "$(tr -cd '\n' < "{{dir}}/cr/type.tl" | wc -c)" -eq 0
+sh for f in type lex eof; do mkdir -p "{{dir}}/lf" "{{dir}}/crlf" && cp "{{work}}/$f.tl" "{{dir}}/lf/$f.tl" && awk '{printf "%s\r\n", $0}' "{{work}}/$f.tl" > "{{dir}}/crlf/$f.tl" || exit 1; done
 step type-lf
 cwd {{dir}}/lf
 run check type.tl --stdlib-root "{{root}}/stdlib"
@@ -42,12 +50,6 @@ run check type.tl --stdlib-root "{{root}}/stdlib"
 exit 1
 sh ! grep -q "$(printf '\r')" "{{stderr}}"
 same "{{stderr}}" "{{dir}}/type-lf.err"
-step type-cr
-cwd {{dir}}/cr
-run check type.tl --stdlib-root "{{root}}/stdlib"
-exit 1
-sh ! grep -q "$(printf '\r')" "{{stderr}}"
-same "{{stderr}}" "{{dir}}/type-lf.err"
 step lex-lf
 cwd {{dir}}/lf
 run check lex.tl --stdlib-root "{{root}}/stdlib"
@@ -57,12 +59,6 @@ stderr contains  3 | (define x : i64 $)
 sh cp "{{stderr}}" "{{dir}}/lex-lf.err"
 step lex-crlf
 cwd {{dir}}/crlf
-run check lex.tl --stdlib-root "{{root}}/stdlib"
-exit 1
-sh ! grep -q "$(printf '\r')" "{{stderr}}"
-same "{{stderr}}" "{{dir}}/lex-lf.err"
-step lex-cr
-cwd {{dir}}/cr
 run check lex.tl --stdlib-root "{{root}}/stdlib"
 exit 1
 sh ! grep -q "$(printf '\r')" "{{stderr}}"
@@ -81,25 +77,147 @@ run check eof.tl --stdlib-root "{{root}}/stdlib"
 exit 1
 sh ! grep -q "$(printf '\r')" "{{stderr}}"
 same "{{stderr}}" "{{dir}}/eof-lf.err"
-step eof-cr
-cwd {{dir}}/cr
-run check eof.tl --stdlib-root "{{root}}/stdlib"
-exit 1
-sh ! grep -q "$(printf '\r')" "{{stderr}}"
-same "{{stderr}}" "{{dir}}/eof-lf.err"
 
-case line-terminators-comment-runs-to-newline
-step cr-only-comment
-sh printf '(define (main) : i64 0) ; c\r(define (bad) : i64 true)\r' > "{{dir}}/comment-cr.tl"
-run check "{{dir}}/comment-cr.tl" --stdlib-root "{{root}}/stdlib"
-exit 0
+case line-terminators-bare-cr-rejected
+cwd {{dir}}
+sh printf '(define (main) : i64 0)\r(define (bad) : i64 0)' > "{{dir}}/code-cr.tl"
+sh printf '; note\r(define (main) : i64 missing)' > "{{dir}}/comment-cr.tl"
+sh printf '(define s : String "a\rb")\n(define (main) : i64 0)\n' > "{{dir}}/string-cr.tl"
+step check-code
+run check code-cr.tl --stdlib-root "{{root}}/stdlib"
+exit 1
+stdout not-contains Type checking passed!
+stderr contains error[E0102]:
+stderr contains lexer: bare carriage return
+stderr contains --> code-cr.tl:1:24
+step check-comment
+run check comment-cr.tl --stdlib-root "{{root}}/stdlib"
+exit 1
+stdout not-contains Type checking passed!
+stderr contains error[E0102]:
+stderr contains lexer: bare carriage return
+stderr contains --> comment-cr.tl:1:7
+step check-string
+run check string-cr.tl --stdlib-root "{{root}}/stdlib"
+exit 1
+stdout not-contains Type checking passed!
+stderr contains error[E0102]:
+stderr contains lexer: bare carriage return
+stderr contains --> string-cr.tl:1:22
+step compile-code
+run compile code-cr.tl -o code-cr.s --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0102]:
+stderr contains lexer: bare carriage return
+stderr contains --> code-cr.tl:1:24
+step compile-comment
+run compile comment-cr.tl -o comment-cr.s --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0102]:
+stderr contains lexer: bare carriage return
+stderr contains --> comment-cr.tl:1:7
+step compile-string
+run compile string-cr.tl -o string-cr.s --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0102]:
+stderr contains lexer: bare carriage return
+stderr contains --> string-cr.tl:1:22
+step fmt-code
+run fmt code-cr.tl
+exit 1
+stdout empty
+stderr contains error[E0605]:
+stderr contains lexer: bare carriage return
+stderr contains code-cr.tl:1:24
+step fmt-comment
+run fmt comment-cr.tl
+exit 1
+stdout empty
+stderr contains error[E0605]:
+stderr contains lexer: bare carriage return
+stderr contains comment-cr.tl:1:7
+step fmt-string
+run fmt string-cr.tl
+exit 1
+stdout empty
+stderr contains error[E0605]:
+stderr contains lexer: bare carriage return
+stderr contains string-cr.tl:1:22
+step lint-code
+run lint code-cr.tl --check
+exit nonzero
+stdout empty
+stderr contains error[E0102]:
+stderr contains lexer: bare carriage return
+stderr contains code-cr.tl:1:24
+step lint-comment
+run lint comment-cr.tl --check
+exit nonzero
+stdout empty
+stderr contains error[E0102]:
+stderr contains lexer: bare carriage return
+stderr contains comment-cr.tl:1:7
+step lint-string
+run lint string-cr.tl --check
+exit nonzero
+stdout empty
+stderr contains error[E0102]:
+stderr contains lexer: bare carriage return
+stderr contains string-cr.tl:1:22
+step doc-code
+run doc code-cr.tl code-cr.md
+exit nonzero
+stdout empty
+stderr contains error[E0102]:
+stderr contains lexer: bare carriage return
+stderr contains code-cr.tl:1:24
+step doc-comment
+run doc comment-cr.tl comment-cr.md
+exit nonzero
+stdout empty
+stderr contains error[E0102]:
+stderr contains lexer: bare carriage return
+stderr contains comment-cr.tl:1:7
+step doc-string
+run doc string-cr.tl string-cr.md
+exit nonzero
+stdout empty
+stderr contains error[E0102]:
+stderr contains lexer: bare carriage return
+stderr contains string-cr.tl:1:22
+
+case line-terminators-lf-crlf-and-escapes-accepted
+sh awk '{printf "%s\r\n", $0}' "{{work}}/valid_lf.tl" > "{{dir}}/valid_crlf.tl"
+sh test "$(tr -cd '\n' < "{{dir}}/valid_crlf.tl" | wc -c)" -eq 5
+step check-lf
+run check "{{work}}/valid_lf.tl" --stdlib-root "{{root}}/stdlib"
 stdout contains Type checking passed!
 stderr empty
-step lone-cr-in-comment
-cwd {{dir}}
-sh printf '; c\r(junk $\n(define (bad) : i64 true)\n' > "{{dir}}/comment-mixed.tl"
-run check comment-mixed.tl --stdlib-root "{{root}}/stdlib"
-exit 1
-stderr contains --> comment-mixed.tl:3:21
-stderr contains  3 | (define (bad) : i64 true)
-stderr not-contains unexpected character
+step check-crlf
+run check "{{dir}}/valid_crlf.tl" --stdlib-root "{{root}}/stdlib"
+stdout contains Type checking passed!
+stderr empty
+step compile-lf
+run compile "{{work}}/valid_lf.tl" -o "{{dir}}/valid_lf.s" --stdlib-root "{{root}}/stdlib"
+stderr empty
+step compile-crlf
+run compile "{{dir}}/valid_crlf.tl" -o "{{dir}}/valid_crlf.s" --stdlib-root "{{root}}/stdlib"
+stderr empty
+step lint-lf
+run lint "{{work}}/valid_lf.tl" --check
+stderr empty
+step lint-crlf
+run lint "{{dir}}/valid_crlf.tl" --check
+stderr empty
+step doc-lf
+run doc "{{work}}/valid_lf.tl" "{{dir}}/valid_lf.md"
+stderr empty
+step doc-crlf
+run doc "{{dir}}/valid_crlf.tl" "{{dir}}/valid_crlf.md"
+stderr empty
+step fmt-lf
+run fmt "{{work}}/valid_lf.tl"
+stderr empty
+step fmt-crlf
+run fmt "{{dir}}/valid_crlf.tl"
+stderr empty

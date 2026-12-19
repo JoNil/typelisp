@@ -17,6 +17,8 @@
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.test)
 (import build_run_core as build_run)
+(import linker_pe_manifest as pe_manifest)
+(import compiler_load as load)
 (import package_policy_core as pkg_policy)
 (import compiler_backend_source_tests as source_tests)
 (import compiler_backend_final_tests as final_tests)
@@ -88,6 +90,9 @@
           "-Wl,a"
           (process.args-cons "-Wl,b" (process.args-empty)))
         (process.args-empty)
+        (process.args-empty)
+        (load.compiler-pkg-windows-manifest-unset)
+        ""
         (build_run.source-tool-link-origins-empty)
         "")]
     (source-tool-link-inputs-eq?
@@ -843,3 +848,95 @@
           true)
         (build_run.source-tool-deps-worker-needed? 0 true (& update) true false))
       (io.panic "dependency worker policy table changed"))))
+
+(test
+  source-tool-windows-resources-and-manifest-args
+  (let
+    [inputs : build_run.SourceToolLinkInputs
+      (build_run.source-tool-link-inputs-add-windows-resource-unique
+        (build_run.source-tool-link-inputs-empty)
+        "app.res")]
+    [none-inputs : build_run.SourceToolLinkInputs
+      (build_run.clone-source-tool-link-inputs (& inputs))]
+    (set!
+      none-inputs.windows-manifest
+      (load.compiler-pkg-windows-manifest-none))
+    (let
+      [default-args : process.ProcessStringList
+        (build_run.source-tool-windows-linker-args
+          "input.obj"
+          "output.exe"
+          (& inputs)
+          false
+          "")]
+      [none-args : process.ProcessStringList
+        (build_run.source-tool-windows-linker-args
+          "input.obj"
+          "output.exe"
+          (& none-inputs)
+          false
+          "")]
+      (unless
+        (and
+          (build_run.source-tool-link-inputs-empty? (& inputs))
+          (build_run.source-tool-link-inputs-empty? (& none-inputs))
+          (build_run.source-tool-string-list-contains? default-args "app.res")
+          (build_run.source-tool-string-list-contains?
+            default-args
+            "input.obj.manifest.res")
+          (build_run.source-tool-string-list-contains? none-args "app.res")
+          (not
+            (build_run.source-tool-string-list-contains?
+              none-args
+              "input.obj.manifest.res")))
+        (io.panic "windows-resources / windows-manifest linker args mismatch")))))
+
+(test
+  source-tool-windows-manifest-structured-label-and-file-limit
+  (let
+    [structured-inputs : build_run.SourceToolLinkInputs
+      (build_run.source-tool-link-inputs-empty)]
+    (set!
+      structured-inputs.windows-manifest
+      (load.compiler-pkg-windows-manifest-structured
+        (load.CompilerPkgWindowsExecutionLevel.AsInvoker)
+        true))
+    (set!
+      structured-inputs.windows-manifest-origin
+      "/path/to/typelisp.pkg field `windows-manifest`")
+    (match (build_run.source-tool-resolve-windows-manifest
+      (& structured-inputs))
+      [(Err why) (test.assert-true false why)]
+      [(Ok request)
+        (test.assert-string-eq
+          (& request.origin)
+          "structured manifest"
+          "structured manifest uses path-free conflict label")])
+    (let
+      [root : String
+        (match (fs.try-create-temp-dir "typelisp manifest size")
+          [(OkIoString path) path]
+          [(ErrIoString error) (io.panic (io.error-message error))])]
+      [big-path : String (fs.path-join (& root) "big.manifest")]
+      [big-bytes : byte_buf.ByteBuf
+        (byte_buf.from-array (__tl_make-array u8 (+ pe_manifest.max-bytes 1)))]
+      [file-inputs : build_run.SourceToolLinkInputs
+        (build_run.source-tool-link-inputs-empty)]
+      (source-tool-cleanup-test-ok
+        (io.try-write-file (& big-path) (byte_buf.as-bytes (& big-bytes)))
+        "write oversized manifest")
+      (set!
+        file-inputs.windows-manifest
+        (load.compiler-pkg-windows-manifest-file (string.copy (& big-path))))
+      (match (build_run.source-tool-resolve-windows-manifest (& file-inputs))
+        [(Ok _) (test.assert-true false "oversized manifest file accepted")]
+        [(Err why)
+          (test.assert-true
+            (string.contains (& why) "supplied manifest size out of range")
+            why)])
+      (source-tool-cleanup-test-ok
+        (fs.try-remove-file-if-exists (& big-path))
+        "remove oversized manifest")
+      (source-tool-cleanup-test-ok
+        (fs.try-remove-dir-if-exists (& root))
+        "remove manifest temp dir"))))

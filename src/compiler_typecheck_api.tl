@@ -3,6 +3,7 @@
 (import stdlib.string)
 (import (vector.vector String) as svec)
 (import compiler_typecheck_core as tc_core)
+(import compiler_ffi_abi as ffi_abi)
 (import compiler_load as load)
 (import compiler_specialize as spec)
 (import compiler_ast_types as ast)
@@ -52,7 +53,7 @@
 ;; One typecheck run borrowing caller-owned loader and prefix-cache state.
 (defstruct TypecheckBorrowedRequest
   (:lifetimes load prefix)
-  (load-state (& load load.CompilerLoadSessionState))
+  (load-state (&mut load load.CompilerLoadSessionState))
   (prefix-cache (& prefix tc_core.TcPrefixSnapshotCacheState))
   (job-state tc_core.TcJobState)
   (program ast.AstProgram)
@@ -147,7 +148,7 @@
 ;; POST-EXPAND sees the expanded program before specialization: a test harness
 ;; prunes it to what its tests reach (#11196); other callers keep it whole.
 (define (typecheck-compiler-generate-and-expand!
-  [load-state : (& load.CompilerLoadSessionState)]
+  [load-state : (&mut load.CompilerLoadSessionState)]
   [job-state : tc_core.TcJobState]
   [program : (& ast.AstProgram)]
   [paths : (& ast.AstDeclPathList)]
@@ -263,7 +264,7 @@
     [intern-state : ci.InternCompatState intern-state]
     [phase-result : ResultCompilerDocExpand
       (match (typecheck-compiler-generate-and-expand!
-        (& load-state)
+        (&mut load-state)
         job-state
         (& program)
         (& paths)
@@ -359,18 +360,19 @@
                           (ci.intern-source-name-session-handle
                             (ci.intern-source-name-session-from-state
                               (& intern-state)))]
-                        (tc_core.typecheck-compiler-specialized-program-with-paths-checked-cache-with-pools-and-source-names-and-prefix-cache-state-and-intern-state
-                          load-state
-                          prefix-cache
-                          job-state
-                          (& final-program)
-                          final-paths
-                          stdlib-roots
-                          cache-scope
-                          pools
-                          source-names
-                          (&mut intern-state)
-                          retain-global-call-effects))]
+                        (ffi_abi.ffi-abi-validate-checked-result
+                          (tc_core.typecheck-compiler-specialized-program-with-paths-checked-cache-with-pools-and-source-names-and-prefix-cache-state-and-intern-state
+                            load-state
+                            prefix-cache
+                            job-state
+                            (& final-program)
+                            final-paths
+                            stdlib-roots
+                            cache-scope
+                            pools
+                            source-names
+                            (&mut intern-state)
+                            retain-global-call-effects)))]
                     [(Err diag)
                       (Err (cdiag.compiler-diagnostic-list-box-single diag))])]
                 [(Err diag)
@@ -411,7 +413,7 @@
         retain-global-call-effects)
       (typecheck-compiler-borrowed-request-checked-with-post-expand
         (TypecheckBorrowedRequest
-          (& load-state)
+          (&mut load-state)
           (& prefix-cache)
           job-state
           program

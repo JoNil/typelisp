@@ -857,7 +857,18 @@ paths requested by several packages link once, raw arguments stay with each
 package, and on Linux the dependency section is one linker group, so vendored
 archives may reference each other. A missing native library is reported with
 the manifest field that requested it, and the runtime-inputs sidecar records
-who declared each link input. On Linux any non-empty active link input
+who declared each link input. On Windows targets, `(link ...)` also accepts
+`(windows-resources "app.res" ...)` and `(windows-manifest none | default |
+(file "app.manifest") | (structured (execution-level
+as-invoker|highest-available|require-administrator) (active-code-page utf-8)))`
+directly or inside a nested `(windows ...)` scope (rejected inside `(linux ...)`,
+with duplicates across scopes rejected). Declared `.res` files merge across
+packages with provenance; the root package owns the application manifest, and
+dependencies with a non-default `windows-manifest` are rejected. Every `.res`
+file, manifest policy, and `(file ...)` manifest is validated (including
+duplicate resource leaves and `RT_MANIFEST` conflicts) before PE serialization
+and before any host linker runs, with no `mt.exe`, `rc.exe`, or `cvtres`
+invocation, and is hashed into the `.runtime-inputs` freshness sidecar. On Linux any non-empty active link input
 switches the package from the freestanding static link to the internal
 dynamic link: a dynamic executable linked against the C runtime of the
 toolchain profile sealed from the C driver (`TYPELISP_LINUX_CC`, `CC` or
