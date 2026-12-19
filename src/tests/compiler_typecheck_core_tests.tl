@@ -10330,14 +10330,12 @@
     [z-paths : ast.AstDeclPathList
       (ast.ast-decl-path-cons-with-owner-id "z" 40 (ast.ast-decl-path-list-new))]
     [state : tc_core.TcJobState (tc_core.tc-job-state-new)]
-    [out-rev : ast.AstDeclList prefix-rev]
-    [out-paths-rev : ast.AstDeclPathList prefix-paths-rev]
     (tc_core.macro-expand-scratch-begin!
       (tc_core.tc-job-state-macro-state state))
     (tc_core.macro-segmented-program-begin!
       state
-      (tc_core.tc-global-shared-view out-rev)
-      (tc_core.tc-global-shared-view out-paths-rev)
+      prefix-rev
+      prefix-paths-rev
       source
       source-paths)
     (macro-segmented-program-empty-head-inject! state)
@@ -10354,7 +10352,11 @@
           (= (macro-segmented-program-module-id-at-or state 4 -1) c)
           (string.eq (macro-segmented-program-path-at state 0 "") "p0")
           (= (macro-segmented-program-owner-id-at state 4 -1) 22))]
-      (tc_core.macro-segmented-program-splice-current! state xy xy-paths false)
+      (tc_core.macro-segmented-program-splice-current!
+        state
+        (& xy)
+        (& xy-paths)
+        false)
       ;; Nested compiler work resets derived file state while a splice is
       ;; active; that boundary must not cancel the walk-owned cursor.
       (tc_core.tc-job-state-reset-file-state! state)
@@ -10365,23 +10367,27 @@
             (= (tc_core.macro-segmented-program-decl-count state) 6)
             (= (tc_core.macro-segmented-program-current-owner-id state) 30)
             (string.eq (tc_core.macro-segmented-program-current-path state) "x"))]
-        (set!
-          out-rev
+        [prefix : tc_core.MacroSegmentedProgramFlatView
+          (tc_core.macro-segmented-program-prefix-take! state)]
+        [out-rev : ast.AstDeclList
           (ast.ast-decl-list-prepend-builder
             (tc_core.macro-segmented-program-current-decl state)
-            out-rev))
-        (set!
-          out-paths-rev
+            prefix.decls)]
+        [out-paths-rev : ast.AstDeclPathList
           (ast.ast-decl-path-list-prepend-builder-with-owner-id
             (tc_core.macro-segmented-program-current-path state)
             (tc_core.macro-segmented-program-current-owner-id state)
-            out-paths-rev))
+            prefix.paths)]
         (tc_core.macro-segmented-program-advance! state)
         (tc_core.macro-segmented-program-prefix-set!
           state
           out-rev
           out-paths-rev)
-        (tc_core.macro-segmented-program-splice-current! state zs z-paths false)
+        (tc_core.macro-segmented-program-splice-current!
+          state
+          (& zs)
+          (& z-paths)
+          false)
         (let
           [flat : tc_core.MacroSegmentedProgramFlatView
             (tc_core.macro-segmented-program-flatten-raw state)]
@@ -10817,11 +10823,17 @@
       ;; the cursor by a delta with its own import (a mid-node split).
       [_emit : unit (macro-segmented-events-emit! state 2)]
       [_split : unit
-        (tc_core.macro-segmented-program-splice-current!
-          state
-          (ast.clone-ast-decl-list (& delta))
-          (tc_core.macro-paths-for-decls macro-state delta (ci.intern "delta"))
-          false)]
+        (let
+          [delta-paths : ast.AstDeclPathList
+            (tc_core.macro-paths-for-decls
+              macro-state
+              (& delta)
+              (ci.intern "delta"))]
+          (tc_core.macro-segmented-program-splice-current!
+            state
+            (& delta)
+            (& delta-paths)
+            false))]
       [split-ok : bool (macro-segmented-events-match-flat? state)]
       [split-alias-ok : bool
         (macro-segmented-alias-index-matches-flat? state (& pairs))]
@@ -10829,11 +10841,17 @@
       ;; slice with an event-free delta (a node-boundary splice).
       [_emit-delta : unit (macro-segmented-events-emit! state 3)]
       [_boundary : unit
-        (tc_core.macro-segmented-program-splice-current!
-          state
-          (ast.clone-ast-decl-list (& plain))
-          (tc_core.macro-paths-for-decls macro-state plain (ci.intern "plain"))
-          false)]
+        (let
+          [plain-paths : ast.AstDeclPathList
+            (tc_core.macro-paths-for-decls
+              macro-state
+              (& plain)
+              (ci.intern "plain"))]
+          (tc_core.macro-segmented-program-splice-current!
+            state
+            (& plain)
+            (& plain-paths)
+            false))]
       [boundary-ok : bool (macro-segmented-events-match-flat? state)]
       [boundary-alias-ok : bool
         (macro-segmented-alias-index-matches-flat? state (& pairs))]
@@ -11019,8 +11037,8 @@
                 "shadows, dotted names, imports and markers rebuild")))
           (tc_core.macro-segmented-program-splice-current!
             job
-            (tc-test-copy-decl-list (& delta))
-            (ast.clone-ast-decl-path-list (& delta-paths))
+            (& delta)
+            (& delta-paths)
             true)
           (test.assert-true
             (tc_core.macro-live-symbols-insert-decls!
@@ -11032,15 +11050,14 @@
           (test.assert-true
             (tc_core.macro-live-registries-append-decls!
               state
-              (& (tc-test-copy-decl-list (& delta)))
-              (& (ast.clone-ast-decl-path-list (& delta-paths)))
+              (& delta)
+              (& delta-paths)
               module-id)
             "fresh registries committed")
           (match (tc_core.macro-expand-rebuild-context-for-splice
             ctx
-            (& delta)
-            (& delta-paths)
             (ast.ast-decl-list-new)
+            (& delta-paths)
             "alias-retain"
             module-id
             base
@@ -11254,8 +11271,8 @@
     ;; invalidating live symbols/registries) preserves the 16K table intact.
     (tc_core.macro-segmented-program-splice-current!
       job
-      (tc-test-copy-decl-list (& non-event-delta))
-      (ast.clone-ast-decl-path-list (& non-event-paths))
+      (& non-event-delta)
+      (& non-event-paths)
       true)
     (tc_core.macro-live-symbols-invalidate! state)
     (tc_core.macro-live-registries-invalidate! state)
@@ -11264,9 +11281,8 @@
         (tc_core.macro-segmented-program-flatten-raw job)]
       (match (tc_core.macro-expand-rebuild-context-for-splice
         ctx
-        (& flat.decls)
+        flat.decls
         (& flat.paths)
-        (tc-test-copy-decl-list (& flat.decls))
         "alias-splice-mod"
         module-id
         base
@@ -11290,8 +11306,8 @@
     ;; (b) Splicing an Import declaration invalidates and reflects the new alias.
     (tc_core.macro-segmented-program-splice-current!
       job
-      (tc-test-copy-decl-list (& import-delta))
-      (ast.clone-ast-decl-path-list (& import-paths))
+      (& import-delta)
+      (& import-paths)
       true)
     (test.assert-true
       (not (tc_core.macro-alias-cache-segmented-current? job 0))
@@ -11311,8 +11327,8 @@
     ;; Replacing that aliased Import with a non-event delta MUST also invalidate.
     (tc_core.macro-segmented-program-splice-current!
       job
-      (tc-test-copy-decl-list (& non-event-delta))
-      (ast.clone-ast-decl-path-list (& non-event-paths))
+      (& non-event-delta)
+      (& non-event-paths)
       true)
     (test.assert-true
       (not (tc_core.macro-alias-cache-segmented-current? job 0))
@@ -11330,8 +11346,8 @@
     ;; (c) Splicing a Module + Import declaration invalidates and updates scopes.
     (tc_core.macro-segmented-program-splice-current!
       job
-      (tc-test-copy-decl-list (& module-delta))
-      (ast.clone-ast-decl-path-list (& module-paths))
+      (& module-delta)
+      (& module-paths)
       true)
     (test.assert-true
       (not (tc_core.macro-alias-cache-segmented-current? job 0))
@@ -11953,14 +11969,17 @@
       (test.assert-true
         (and (= (tuple-ref patch 0) alias) (= (tuple-ref patch 1) tgt))
         "self-alias placeholder is marker-patchable")
-      (tc_core.macro-segmented-program-splice-current!
-        job
-        (tc-test-copy-decl-list (& marker-list))
-        (tc_core.macro-paths-for-decls
-          state
+      (let
+        [marker-paths : ast.AstDeclPathList
+          (tc_core.macro-paths-for-decls
+            state
+            (& marker-list)
+            (ci.intern "marker-patch"))]
+        (tc_core.macro-segmented-program-splice-current!
+          job
           (& marker-list)
-          (ci.intern "marker-patch"))
-        true)
+          (& marker-paths)
+          true))
       (tc_core.tc-lazy-import-stub-record-for-job! job m alias tgt false)
       (tc_core.macro-alias-cache-marker-finish! job patch m)
       (test.assert-true
@@ -13713,9 +13732,9 @@
       (tc_core.macro-alias-cache-ensure! state-b)
       (tc_core.macro-alias-cache-put! state-b module-id-b name-id-b 402)
       (tc_core.macro-surface-call-decl-cache-ensure! state-a)
-      (tc_core.macro-surface-call-decl-cache-put! state-a 501 601 (& (No)))
+      (tc_core.macro-surface-call-decl-cache-put! state-a 501 601 -1)
       (tc_core.macro-surface-call-decl-cache-ensure! state-b)
-      (tc_core.macro-surface-call-decl-cache-put! state-b 501 601 (& (No)))
+      (tc_core.macro-surface-call-decl-cache-put! state-b 501 601 -1)
       (set!
         ok
         (and
@@ -13723,10 +13742,10 @@
           (= (tc_core.macro-alias-cache-get state-a module-id-a name-id-a) 302)
           (= (tc_core.macro-alias-cache-get state-b module-id-b name-id-b) 402)
           (match (tc_core.macro-surface-call-decl-cache-get state-a 501 601)
-            [(Hit (No)) true]
+            [(Hit pos) (= pos -1)]
             [_ false])
           (match (tc_core.macro-surface-call-decl-cache-get state-b 501 601)
-            [(Hit (No)) true]
+            [(Hit pos) (= pos -1)]
             [_ false])))
       ;; Interleave generated-declaration and generated-module memos.
       (tc_core.macro-generated-decls-memo-put!
@@ -13745,14 +13764,14 @@
         state-a
         "tc-macro-state-isolation-module"
         901
-        (& (ast.ast-decl-list-new))
-        (& (ast.ast-decl-list-new)))
+        (ast.ast-decl-list-new)
+        (ast.ast-decl-list-new))
       (tc_core.macro-generated-module-memo-put!
         state-b
         "tc-macro-state-isolation-module"
         902
-        (& (ast.ast-decl-list-new))
-        (& (ast.ast-decl-list-new)))
+        (ast.ast-decl-list-new)
+        (ast.ast-decl-list-new))
       (tc_core.tc-macro-identity-intern-for-state
         state-a
         "tc-macro-state-isolation-owner-only")
@@ -13781,28 +13800,42 @@
         ok
         (and
           ok
-          (match (tc_core.macro-generated-decls-memo-get
-            state-a
-            0
-            "tc-macro-state-isolation")
-            [(Some decls _) (= (ast.ast-decl-list-len (& decls)) 0)]
-            [_ false])
-          (match (tc_core.macro-generated-decls-memo-get
-            state-b
-            0
-            "tc-macro-state-isolation")
-            [(Some decls _) (= (ast.ast-decl-list-len (& decls)) 0)]
-            [_ false])
-          (match (tc_core.macro-generated-module-memo-get-catalog
-            state-a
-            "tc-macro-state-isolation-module")
-            [(Catalog target _ _) (= target 901)]
-            [_ false])
-          (match (tc_core.macro-generated-module-memo-get-catalog
-            state-b
-            "tc-macro-state-isolation-module")
-            [(Catalog target _ _) (= target 902)]
-            [_ false])))
+          (=
+            (tc_core.macro-generated-decls-memo-decl-len
+              state-a
+              0
+              "tc-macro-state-isolation")
+            0)
+          (=
+            (tc_core.macro-generated-decls-memo-decl-len
+              state-b
+              0
+              "tc-macro-state-isolation")
+            0)
+          (let
+            [slot-a : i64
+              (tc_core.macro-generated-module-memo-lookup-slot
+                state-a
+                "tc-macro-state-isolation-module")]
+            (and
+              (>= slot-a 0)
+              (=
+                (tc_core.macro-generated-module-memo-slot-target-id
+                  state-a
+                  slot-a)
+                901)))
+          (let
+            [slot-b : i64
+              (tc_core.macro-generated-module-memo-lookup-slot
+                state-b
+                "tc-macro-state-isolation-module")]
+            (and
+              (>= slot-b 0)
+              (=
+                (tc_core.macro-generated-module-memo-slot-target-id
+                  state-b
+                  slot-b)
+                902)))))
       ;; Independent live-symbol generations and declaration/splice rings must
       ;; survive another job's reset and destroy cadence.
       (let
@@ -13994,24 +14027,31 @@
             [(Miss) true]
             [_ false])
           (match (tc_core.macro-surface-call-decl-cache-get state-b 501 601)
-            [(Hit (No)) true]
+            [(Hit pos) (= pos -1)]
             [_ false])
-          (match (tc_core.macro-generated-decls-memo-get
-            state-b
-            0
-            "tc-macro-state-isolation")
-            [(Some decls _) (= (ast.ast-decl-list-len (& decls)) 0)]
-            [_ false])
-          (match (tc_core.macro-generated-module-memo-get-catalog
-            state-a
-            "tc-macro-state-isolation-module")
-            [(Empty) true]
-            [_ false])
-          (match (tc_core.macro-generated-module-memo-get-catalog
-            state-b
-            "tc-macro-state-isolation-module")
-            [(Catalog target _ _) (= target 902)]
-            [_ false])
+          (=
+            (tc_core.macro-generated-decls-memo-decl-len
+              state-b
+              0
+              "tc-macro-state-isolation")
+            0)
+          (<
+            (tc_core.macro-generated-module-memo-lookup-slot
+              state-a
+              "tc-macro-state-isolation-module")
+            0)
+          (let
+            [slot-b : i64
+              (tc_core.macro-generated-module-memo-lookup-slot
+                state-b
+                "tc-macro-state-isolation-module")]
+            (and
+              (>= slot-b 0)
+              (=
+                (tc_core.macro-generated-module-memo-slot-target-id
+                  state-b
+                  slot-b)
+                902)))
           (string.eq
             (tc-macro-walk-field state-a macro-expand-active-module)
             "isolation-a")
@@ -14442,12 +14482,10 @@
     [state : tc_core.TcMacroState]
     [module-id : i64]
     [index : i64]) : i64
-    (match (tc_core.macro-generated-decls-memo-get
+    (tc_core.macro-generated-decls-memo-decl-len
       state
       module-id
-      (memo-test-identity index))
-      [(Some decls _) (ast.ast-decl-list-len (& decls))]
-      [(No) -1])))
+      (memo-test-identity index))))
 
 ;; An identity index past 0 whose bucket is identity 0's, so it probes past it.
 (cfg
@@ -19458,12 +19496,12 @@
         (& (memo-test-decls 1))
         0)
       (test.assert-true
-        (match (tc_core.macro-generated-decls-memo-get
-          state
-          module-b
-          "same-expansion")
-          [(No) true]
-          [_ false])
+        (<
+          (tc_core.macro-generated-decls-memo-decl-len
+            state
+            module-b
+            "same-expansion")
+          0)
         "other module has no admitted expansion")
       (tc_core.macro-generated-decls-memo-put!
         state
@@ -19472,21 +19510,17 @@
         (& (memo-test-decls 2))
         0)
       (test.assert-i64-eq
-        (match (tc_core.macro-generated-decls-memo-get
+        (tc_core.macro-generated-decls-memo-decl-len
           state
           module-a
           "same-expansion")
-          [(Some decls _) (ast.ast-decl-list-len (& decls))]
-          [_ -1])
         1
         "first scope retains its own output")
       (test.assert-i64-eq
-        (match (tc_core.macro-generated-decls-memo-get
+        (tc_core.macro-generated-decls-memo-decl-len
           state
           module-b
           "same-expansion")
-          [(Some decls _) (ast.ast-decl-list-len (& decls))]
-          [_ -1])
         2
         "second scope retains its own output")
       (test.assert-true
@@ -19505,21 +19539,21 @@
         (& (memo-test-decls 1))
         0)
       (test.assert-true
-        (match (tc_core.macro-generated-decls-memo-get
-          state
-          (tc_core.macro-decls-segment-scope state module-a 1)
-          "segment-expansion")
-          [(No) true]
-          [_ false])
+        (<
+          (tc_core.macro-generated-decls-memo-decl-len
+            state
+            (tc_core.macro-decls-segment-scope state module-a 1)
+            "segment-expansion")
+          0)
         "another segment of the same owner has no admitted output")
       (tc_core.macro-generated-decls-memo-reset! state)
       (test.assert-true
-        (match (tc_core.macro-generated-decls-memo-get
-          state
-          module-a
-          "same-expansion")
-          [(No) true]
-          [_ false])
+        (<
+          (tc_core.macro-generated-decls-memo-decl-len
+            state
+            module-a
+            "same-expansion")
+          0)
         "reset invalidates all module admissions")
       (tc_core.tc-job-state-retire-owned-storage! job))))
 
