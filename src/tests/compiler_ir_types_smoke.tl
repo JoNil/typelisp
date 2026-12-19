@@ -385,11 +385,10 @@
         false)]
     [functions : compiler_ir_types.CompilerIrFunctionSeq
       (compiler_ir_types.compiler-ir-function-seq-prepend
-        (& first)
-        (&
-          (compiler_ir_types.compiler-ir-function-seq-prepend
-            (& second)
-            (& (compiler_ir_types.compiler-ir-function-seq-empty)))))]
+        first
+        (compiler_ir_types.compiler-ir-function-seq-prepend
+          second
+          (compiler_ir_types.compiler-ir-function-seq-empty)))]
     [compact : compiler_ir_types.CompilerIrFunctionSeq functions]
     [cloned : compiler_ir_types.CompilerIrFunctionSeq
       (compiler_ir_types.compiler-ir-clone-function-seq
@@ -472,24 +471,20 @@
         false)]
     [reversed-functions : compiler_ir_types.CompilerIrFunctionSeq
       (compiler_ir_types.compiler-ir-function-seq-prepend
-        (& third-func)
-        (&
+        (compiler_ir_types.clone-compiler-ir-function (& third-func))
+        (compiler_ir_types.compiler-ir-function-seq-prepend
+          (compiler_ir_types.clone-compiler-ir-function (& second-func))
           (compiler_ir_types.compiler-ir-function-seq-prepend
-            (& second-func)
-            (&
-              (compiler_ir_types.compiler-ir-function-seq-prepend
-                (& first-func)
-                (& (compiler_ir_types.compiler-ir-function-seq-empty)))))))]
+            (compiler_ir_types.clone-compiler-ir-function (& first-func))
+            (compiler_ir_types.compiler-ir-function-seq-empty))))]
     [compact-functions : compiler_ir_types.CompilerIrFunctionSeq
       (compiler_ir_types.compiler-ir-function-seq-prepend
-        (& first-func)
-        (&
+        first-func
+        (compiler_ir_types.compiler-ir-function-seq-prepend
+          second-func
           (compiler_ir_types.compiler-ir-function-seq-prepend
-            (& second-func)
-            (&
-              (compiler_ir_types.compiler-ir-function-seq-prepend
-                (& third-func)
-                (& (compiler_ir_types.compiler-ir-function-seq-empty)))))))]
+            third-func
+            (compiler_ir_types.compiler-ir-function-seq-empty))))]
     [array-reversed-functions : compiler_ir_types.CompilerIrFunctionSeq
       reversed-functions]
     (and
@@ -1904,19 +1899,18 @@
       (Program
         (compiler_ir_types.compiler-ir-global-seq-empty)
         (compiler_ir_types.compiler-ir-function-seq-prepend
-          (&
-            (Function
-              (ci.intern "representation_index")
-              params
-              (deref (& one-ty))
-              8
-              (compiler_ir_types.compiler-ir-blocks
-                (compiler_ir_types.CompilerIrBlock.Block
-                  (compiler_ir_types.compiler-ir-label "entry")
-                  instrs))
-              Ordinary
-              false))
-          (& (compiler_ir_types.compiler-ir-function-seq-empty)))
+          (Function
+            (ci.intern "representation_index")
+            params
+            (deref (& one-ty))
+            8
+            (compiler_ir_types.compiler-ir-blocks
+              (compiler_ir_types.CompilerIrBlock.Block
+                (compiler_ir_types.compiler-ir-label "entry")
+                instrs))
+            Ordinary
+            false)
+          (compiler_ir_types.compiler-ir-function-seq-empty))
         (compiler_ir_types.compiler-ir-extern-seq1
           (Extern
             external-name

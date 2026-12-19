@@ -16640,7 +16640,7 @@
         (ir.compiler-source-spans-empty))]
     (ir.compiler-ir-function-builder-append-seq!
       (&mut (__tl-project-field (__tl-box-place data) functions))
-      (& new-functions))
+      new-functions)
     (set!
       (deref (__tl-project-field (__tl-box-place data) spans))
       (lower-source-spans-append-delta base (& new-spans)))
@@ -36557,8 +36557,8 @@
                           (ir.compiler-ir-function-seq-empty)]
                         [wrapper-seq : ir.CompilerIrFunctionSeq
                           (ir.compiler-ir-function-seq-prepend
-                            (& wrapper-fn)
-                            (& empty-fns))]
+                            wrapper-fn
+                            empty-fns)]
                         [escaped-fns : ir.CompilerIrFunctionSeq
                           (lower-function-seq-escape-to-ir-arena
                             lower-state
@@ -62038,11 +62038,11 @@
     [index : i64 (- functions.len 1)]
     [found : ir.CompilerIrFunctionAbi Ordinary]
     (while (>= index 0)
-      (match (ir.compiler-ir-function-seq-ref functions index)
+      (match (ir.compiler-ir-function-seq-borrow functions index)
         [(Function name _ _ _ _ function-abi _)
           (if (ir.compiler-ir-symbol-eq? name helper)
             (begin
-              (set! found (ir.clone-compiler-ir-function-abi (& function-abi)))
+              (set! found (ir.clone-compiler-ir-function-abi function-abi))
               (set! index -1))
             (-= index 1))]))
     found))
@@ -62468,7 +62468,7 @@
           [(Ok lowered next-spans)
             (ir.compiler-ir-function-builder-append-seq!
               (&mut functions)
-              (& lowered))
+              lowered)
             (set! cur-spans next-spans)])))
     (Ok (ir.compiler-ir-function-builder-to-seq functions) cur-spans)))
 
@@ -76158,15 +76158,14 @@
                 tail-blocks)
               (Ok
                 (ir.compiler-ir-function-seq1
-                  (&
-                    (Function
-                      logical-name
-                      physical-params
-                      physical-ret-ty
-                      (+ param-count 41)
-                      (ir.compiler-ir-block-builder-to-list blocks)
-                      function-abi
-                      false)))
+                  (Function
+                    logical-name
+                    physical-params
+                    physical-ret-ty
+                    (+ param-count 41)
+                    (ir.compiler-ir-block-builder-to-list blocks)
+                    function-abi
+                    false))
                 spans))]
           [(No)
             (Err (lower-err "lower: defdispatch requires a scalar variant"))]))]
@@ -76460,7 +76459,7 @@
               [(Ok lowered-functions function-spans)
                 (ir.compiler-ir-function-builder-append-seq!
                   (&mut variant-builder)
-                  (& lowered-functions))
+                  lowered-functions)
                 (set! variant-spans function-spans)]
               [(Err message) (return (Err message))]))
           (let
@@ -76493,10 +76492,10 @@
                           escaped-thunk-functions)))]
                   (ir.compiler-ir-function-builder-append-seq!
                     (&mut functions)
-                    (& variant-functions))
+                    variant-functions)
                   (ir.compiler-ir-function-builder-append-seq!
                     (&mut functions)
-                    (& escaped-thunk-functions))
+                    escaped-thunk-functions)
                   (Ok
                     (box
                       (Decl
@@ -77434,10 +77433,10 @@
   [lower-state : CompilerLowerState]
   [logical-module-id : i64]
   [cur-functions : (&mut ir.CompilerIrFunctionBuilder)]
-  [cleanup-functions : (& ir.CompilerIrFunctionSeq)]) : unit
+  [cleanup-functions : ir.CompilerIrFunctionSeq]) : unit
   (lower-module-ownership-record-functions!
     lower-state
-    cleanup-functions
+    (& cleanup-functions)
     logical-module-id)
   (ir.compiler-ir-function-builder-append-seq! cur-functions cleanup-functions))
 
@@ -77481,7 +77480,7 @@
     [cur-globals : ir.CompilerIrGlobalBuilder
       (ir.compiler-ir-global-builder-from-seq (& globals))]
     [cur-functions : ir.CompilerIrFunctionBuilder
-      (ir.compiler-ir-function-builder-from-seq (& functions))]
+      (ir.compiler-ir-function-builder-from-seq functions)]
     [cur-externs : ir.CompilerIrExternBuilder
       (ir.compiler-ir-extern-builder-from-seq (& externs))]
     [eager-decl-indices : LowerDeclIndexBuilder
@@ -77788,25 +77787,28 @@
                                               [init-funcs : ir.CompilerIrFunctionSeq
                                                 (if extern-wrapper?
                                                   (ir.compiler-ir-function-seq1
-                                                    (ir.compiler-ir-function-seq-borrow
-                                                      (& lowered-funcs)
+                                                    (ir.compiler-ir-function-seq-take!
+                                                      (&mut lowered-funcs)
                                                       0))
                                                   lowered-funcs)]
+                                              [init-value : ir.CompilerIrValue
+                                                (match (ir.compiler-ir-function-seq-borrow
+                                                  (& init-funcs)
+                                                  0)
+                                                  [(Function name _ _ _ _ _ _)
+                                                    (if extern-wrapper?
+                                                      (Function name)
+                                                      (RuntimeGlobal
+                                                        init-symbol))])]
                                               (lower-module-ownership-record-functions!
                                                 lower-state
                                                 (& init-funcs)
                                                 logical-module-id)
                                               (ir.compiler-ir-function-builder-append-seq!
                                                 (&mut cur-functions)
-                                                (& init-funcs))
+                                                init-funcs)
                                               (set! cur-spans init-spans)
-                                              (match (ir.compiler-ir-function-seq-borrow
-                                                (& init-funcs)
-                                                0)
-                                                [(Function name _ _ _ _ _ _)
-                                                  (if extern-wrapper?
-                                                    (Function name)
-                                                    (RuntimeGlobal init-symbol))]))]
+                                              init-value)]
                                           [(Err init-message)
                                             (return (Err init-message))]))]
                                     [(Ok value) value])]
@@ -78077,15 +78079,15 @@
                                             logical-module-id))
                                         (ir.compiler-ir-function-builder-append-seq!
                                           (&mut cur-functions)
-                                          (& lowered-functions))
+                                          lowered-functions)
                                         (ir.compiler-ir-function-builder-append-seq!
                                           (&mut cur-functions)
-                                          (& callable-functions))
+                                          callable-functions)
                                         (when
                                           (> wrapper-fns.len 0)
                                           (ir.compiler-ir-function-builder-append-seq!
                                             (&mut cur-functions)
-                                            (& wrapper-fns)))
+                                            wrapper-fns))
                                         (set! cur-spans next-spans)))])]
                               [(Err message)
                                 (begin
@@ -78140,7 +78142,7 @@
                                   cache-global)
                                 (ir.compiler-ir-function-builder-append-seq!
                                   (&mut cur-functions)
-                                  (& lowered-functions))
+                                  lowered-functions)
                                 (set! cur-spans function-spans)])]
                           [(Err message) (return (Err message))])]
                       [(or (DefEnum _ name cleanup variants)
@@ -78228,7 +78230,7 @@
                                     lower-state
                                     logical-module-id
                                     (&mut cur-functions)
-                                    (& cleanup-functions))
+                                    cleanup-functions)
                                   (set! cur-spans cleanup-spans)]
                                 [(Err message) (return (Err message))]))))]
                       [(or (DefStruct _ name _ cleanup fields)
@@ -78285,7 +78287,7 @@
                                   lower-state
                                   logical-module-id
                                   (&mut cur-functions)
-                                  (& cleanup-functions))
+                                  cleanup-functions)
                                 (set! cur-spans cleanup-spans)]
                               [(Err message) (return (Err message))])))]
                       [(or (Module _) (ModuleBody _ _) (DefMacro _ _ _ _ _)

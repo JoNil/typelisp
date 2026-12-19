@@ -5827,12 +5827,12 @@
     [i : i64 0]
     (while (< i functions.len)
       (begin
-        (match (compiler-ir-function-seq-ref functions i)
+        (match (compiler-ir-function-seq-borrow functions i)
           [(CompilerIrFunction.Function name params result _ _ abi _)
             (match abi
               [(CompilerIrFunctionAbi.ReturnStorage storage)
                 (let
-                  [declaration (& (deref storage))]
+                  [declaration storage]
                   ;; Reconciliation compares nested types. Never publish an
                   ;; invalid shape, even in a catalog that records the error.
                   [shape
@@ -5862,7 +5862,8 @@
                       name
                       (deref (& declaration.source-signature))
                       false
-                      (CompilerIrReturnStorage.Some storage))))]
+                      (CompilerIrReturnStorage.Some
+                        (box (clone-compiler-ir-return-storage-abi declaration))))))]
               [_
                 (compiler-ir-return-storage-index-add!
                   bases
@@ -7228,12 +7229,21 @@
   [index : i64]) : (& functions CompilerIrFunction)
   (& (array-ref functions.slots index)))
 
-;; A by-value shallow copy of the element, for the callers that still
-;; need an owned value; it reads without a bounds check.
-(define (compiler-ir-function-seq-ref
-  [functions : (& functions CompilerIrFunctionSeq)]
+;; Moves the element out of a function sequence the caller owns, leaving a
+;; placeholder empty function that nothing may read.
+(define (compiler-ir-function-seq-take!
+  [functions : (&mut functions CompilerIrFunctionSeq)]
   [index : i64]) : CompilerIrFunction
-  (owned_view.compiler-owned-array-element-shared-view functions.slots index))
+  (replace!
+    (array-ref functions.slots index)
+    (CompilerIrFunction.Function
+      -1
+      (compiler-ir-param-seq-empty)
+      (ast.AstType.Unit)
+      0
+      (compiler-ir-block-list-empty)
+      (CompilerIrFunctionAbi.Ordinary)
+      false)))
 
 (defstruct CompilerIrInstrBuilder
   (slots (__tl_dyn-array CompilerIrInstr))
@@ -7459,6 +7469,27 @@
         (owned_view.compiler-owned-reference-shared-view block))
       (compiler-ir-block-builder-append-slice! builder rest)]))
 
+;; Moves a block out of an owned backing array, leaving an empty placeholder.
+(define (compiler-ir-block-array-take!
+  [slots : (&mut slots (__tl_dyn-array CompilerIrBlock))]
+  [index : i64]) : CompilerIrBlock
+  (replace!
+    (array-ref slots index)
+    (CompilerIrBlock.Block
+      (compiler-ir-label-none)
+      (compiler-ir-instr-seq-empty))))
+
+;; Moves `[start, end)` from an owned block sequence into `builder`.
+(define (compiler-ir-block-builder-append-seq-range!
+  [builder : (&mut builder CompilerIrBlockBuilder)]
+  [blocks : (&mut blocks CompilerIrBlockSeq)]
+  [start : i64]
+  [end : i64]) : unit
+  (for [index (iterator.range start end)]
+    (compiler-ir-block-builder-push!
+      builder
+      (compiler-ir-block-seq-take! blocks index))))
+
 (define (compiler-ir-block-builder-to-list [builder : CompilerIrBlockBuilder]) : CompilerIrBlockList
   (Array (CompilerIrBlockSeq builder.slots builder.len)))
 
@@ -7534,43 +7565,35 @@
 
 (define (compiler-ir-function-builder-append-seq!
   [builder : (&mut builder CompilerIrFunctionBuilder)]
-  [functions : (& CompilerIrFunctionSeq)]) : unit
+  [functions : CompilerIrFunctionSeq]) : unit
   (let
-    [index : i64 0]
-    (while (< index functions.len)
+    [count : i64 functions.len]
+    (for [index (iterator.range 0 count)]
       (compiler-ir-function-builder-push!
         builder
-        (owned_view.compiler-owned-array-element-shared-view
-          functions.slots
-          index))
-      (set! index (+ index 1)))))
+        (compiler-ir-function-seq-take! (&mut functions) index)))))
 
 (define (compiler-ir-function-builder-from-seq
-  [functions : (& CompilerIrFunctionSeq)]) : CompilerIrFunctionBuilder
+  [functions : CompilerIrFunctionSeq]) : CompilerIrFunctionBuilder
   (let
     [builder : CompilerIrFunctionBuilder
       (compiler-ir-function-builder-with-capacity functions.len)]
     (compiler-ir-function-builder-append-seq! (&mut builder) functions)
     builder))
 
-(define (compiler-ir-function-seq1 [func : (& CompilerIrFunction)]) : CompilerIrFunctionSeq
+(define (compiler-ir-function-seq1 [func : CompilerIrFunction]) : CompilerIrFunctionSeq
   (let
-    [builder : CompilerIrFunctionBuilder
-      (compiler-ir-function-builder-with-capacity 1)]
-    (compiler-ir-function-builder-push!
-      (&mut builder)
-      (owned_view.compiler-owned-reference-shared-view func))
-    (compiler-ir-function-builder-to-seq builder)))
+    [slots (__tl_make-array CompilerIrFunction 1)]
+    (set! (array-ref slots 0) func)
+    (CompilerIrFunctionSeq slots 1)))
 
 (define (compiler-ir-function-seq-prepend
-  [func : (& CompilerIrFunction)]
-  [functions : (& CompilerIrFunctionSeq)]) : CompilerIrFunctionSeq
+  [func : CompilerIrFunction]
+  [functions : CompilerIrFunctionSeq]) : CompilerIrFunctionSeq
   (let
     [builder : CompilerIrFunctionBuilder
       (compiler-ir-function-builder-with-capacity (+ functions.len 1))]
-    (compiler-ir-function-builder-push!
-      (&mut builder)
-      (owned_view.compiler-owned-reference-shared-view func))
+    (compiler-ir-function-builder-push! (&mut builder) func)
     (compiler-ir-function-builder-append-seq! (&mut builder) functions)
     (compiler-ir-function-builder-to-seq builder)))
 
@@ -7635,12 +7658,18 @@
   [index : i64]) : (& globals CompilerIrGlobal)
   (& (array-ref globals.slots index)))
 
-;; A by-value shallow copy of the element, for the callers that still
-;; need an owned value; it reads without a bounds check.
-(define (compiler-ir-global-seq-ref
-  [globals : (& globals CompilerIrGlobalSeq)]
+;; Moves the element out of a global sequence the caller owns, leaving a
+;; placeholder empty global that nothing may read.
+(define (compiler-ir-global-seq-take!
+  [globals : (&mut globals CompilerIrGlobalSeq)]
   [index : i64]) : CompilerIrGlobal
-  (owned_view.compiler-owned-array-element-shared-view globals.slots index))
+  (replace!
+    (array-ref globals.slots index)
+    (CompilerIrGlobal.Global
+      -1
+      (ast.AstType.Unit)
+      (CompilerIrValue.Unit)
+      (CompilerIrGlobalStorage.Word))))
 
 (compiler-ir-dense-builder
   CompilerIrExtern
