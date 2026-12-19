@@ -43976,7 +43976,7 @@
       [_ (break)]))
   (- 0 1))
 
-;; How many of a phi's inputs are `var` carried under `label`.
+;; Count uses of `var` on one incoming edge, or all edges for label-none.
 (define (opt-thread-count-inputs-of
   [inputs : (& inputs ir.CompilerIrPhiInputSeq)]
   [label : i64]
@@ -43988,7 +43988,7 @@
       (let
         [input (ir.compiler-ir-phi-input-seq-borrow inputs index)]
         (when
-          (= input.label label)
+          (or (= input.label label) (= label (ir.compiler-ir-label-none)))
           (match (& input.value)
             [(Var used) (when (= used var) (set! count (+ count 1)))]
             [_ unit]))))
@@ -44017,6 +44017,17 @@
       (match block
         [(Block _ instrs)
           (opt-thread-count-instrs-edge-uses instrs label var 0)])]))
+
+;; A phi input defined in this same block reads the previous iteration on
+;; a backedge. Bypassing the block on *another* edge can leave that read
+;; without a dominating definition. The foreign-use checks skip this block,
+;; so refuse the merge even if the redirected edge itself is decidable.
+(define (opt-thread-loop-carried?
+  [instrs : (& ir.CompilerIrInstrSeq)]
+  [dst : i64]) : bool
+  (>
+    (opt-thread-count-instrs-edge-uses instrs (ir.compiler-ir-label-none) dst 0)
+    0))
 
 ;; Uses of `var` in the merge's own body -- the branch, and the comparison the
 ;; branch reads when the block holds one. Anything else in the tail is a shape
@@ -44465,6 +44476,7 @@
       [(< tail-uses 0) (No)]
       [(= (opt-bool-branch-use-count uses dst) (+ tail-uses edge-uses))
         (Some spec.blocked-label)]
+      [(opt-thread-loop-carried? instrs dst) (No)]
       [else
         (match (opt-thread-def-blocked index doms state spec dst)
           [(No) (No)]
@@ -44781,15 +44793,9 @@
                 [_ (No)]))]
           [_ (No)]))]))
 
-;; Re-express a value the target's phi carried for the merge edge at the
-;; redirected origin. A value the merge itself defines is one of its phis or one
-;; of its body Movs: the phi's own input for the edge we came in on is what it
-;; would have held, and a Mov names whatever it copies (resolved again, since
-;; that may be a phi of the same block). Anything defined outside the merge
-;; dominates the merge and therefore dominates every predecessor of it, so it is
-;; already correct where it stands. LLVM performs the same substitution while
-;; cloning: `TranslateMap[PN] = PN->getIncomingValueForBlock(EdgeBB)`
-;; (`SimplifyCFG.cpp:3646-3649`).
+;; Follow local Movs, then substitute at most one phi. Phis execute in
+;; parallel: the selected input is already a value at the predecessor's
+;; terminator. Only a separate forwarding block can translate it further.
 (define (opt-thread-translate-through-defs
   [instrs : (& instrs ir.CompilerIrInstrSeq)]
   [phi-count : i64]
@@ -44820,17 +44826,7 @@
               (if (< slot 0)
                 (Some (Var var))
                 (match (ir.compiler-ir-instr-seq-borrow instrs slot)
-                  [(Phi _ inputs _)
-                    (match (opt-thread-phi-input-value inputs label)
-                      [(No) (No)]
-                      [(Some carried)
-                        (opt-thread-translate-through-defs
-                          instrs
-                          phi-count
-                          mov-limit
-                          (& carried)
-                          label
-                          (- fuel 1))])]
+                  [(Phi _ inputs _) (opt-thread-phi-input-value inputs label)]
                   [_ (No)])))))]
       [_ (Some (deref value))])))
 
@@ -45354,7 +45350,13 @@
                       spec.mov-limit
                       (opt-thread-chain-drop-slot chain)))))]
             [(Var var)
-              (if (or (<= depth 0) (opt-thread-touched? index state label))
+              ;; A successor on the chain could itself be the block whose
+              ;; phis we take out for repair. Never walk around that loop.
+              (if (or
+                (<= depth 0)
+                (= label spec.true-label)
+                (= label spec.false-label)
+                (opt-thread-touched? index state label))
                 false
                 (let
                   [forward-maybe
@@ -46832,6 +46834,7 @@
     (for [phi-slot (iterator.range 0 ctx.phi-count)]
       (match (ir.compiler-ir-instr-seq-borrow ctx.merge-instrs phi-slot)
         [(Phi var _ _)
+          (when (opt-thread-loop-carried? ctx.merge-instrs var) (return (No)))
           (for [slot (iterator.range 0 block-count)]
             (match (& (array-ref ctx.index.blocks slot))
               [(Block label instrs)

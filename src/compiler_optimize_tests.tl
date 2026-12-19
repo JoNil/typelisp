@@ -37208,6 +37208,85 @@
       (opt.opt-verify-function
         (& (opt-thread-test-function "thread-pass" blocks))))))
 
+(test
+  opt-thread-parallel-phi-inputs
+  (let
+    [instrs
+      (irt.instrs
+        "%3 = phi [2, entry], [%4, back] : i64
+         %4 = phi [1, entry], [0, back] : i64
+         %5 = phi [3, entry], [%6, back] : i64
+         %6 = phi [4, entry], [%5, back] : i64
+         %7 = phi [5, entry], [%7, back] : i64
+         %8 = mov %3 : i64
+         %9 = mov %8 : i64")]
+    [vars : (Array i64 4) (array 9 5 6 7)]
+    [expected : (Array i64 4) (array 4 6 5 7)]
+    (for [i (iterator.range 0 4)]
+      (test.assert-true
+        (match (opt.opt-thread-translate-through-defs
+          (& instrs)
+          5
+          7
+          (& (ir.CompilerIrValue.Var (array-ref vars i)))
+          (ir.compiler-ir-label "back")
+          (opt.opt-thread-translate-fuel (& instrs)))
+          [(Some (Var v)) (= v (array-ref expected i))]
+          [_ false])
+        "stop at the predecessor value even for cyclic and self inputs"))))
+
+(define (opt-thread-assert-loop-preserved
+  [blocks : ir.CompilerIrBlockList]
+  [reason : String]) : unit
+  (test.assert-true
+    (match (opt-thread-pass-result (& blocks) 4)
+      [(Result _ changed) (not changed)])
+    reason)
+  (test.assert-true (opt-thread-pass-verified? blocks) "valid loop input"))
+
+(test
+  opt-thread-loop-target-phi
+  (opt-thread-assert-loop-preserved
+    (irt.blocks
+      "entry:
+         branch %0, start, exit
+       start:
+         jump header
+       header:
+         %3 = phi [2, start], [%4, back] : i64
+         %4 = phi [1, start], [0, back] : i64
+         %5 = phi [true, start], [false, back] : bool
+         %6 = mov %3 : i64
+         branch %5, back, exit
+       back:
+         jump header
+       exit:
+         %7 = phi [9, entry], [%6, header] : i64
+         return %7")
+    "bypassing header from start would lose the old %4 needed to repair exit")
+  (opt-thread-assert-loop-preserved
+    (irt.blocks
+      "entry:
+         branch %0, choose, merge
+       choose:
+         branch %1, a, b
+       a:
+         jump first
+       b:
+         jump first
+       first:
+         %3 = phi [true, a], [%2, b] : bool
+         jump second
+       second:
+         %4 = phi [%3, first], [false, merge] : bool
+         jump merge
+       merge:
+         %5 = phi [%4, second], [%2, entry] : bool
+         branch %5, second, exit
+       exit:
+         return 1")
+    "the target being repaired cannot also be a forwarding block"))
+
 (define (opt-thread-first-phi-input
   [blocks : (& blocks ir.CompilerIrBlockList)]
   [block-label : i64]

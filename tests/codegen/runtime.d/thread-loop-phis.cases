@@ -1,0 +1,48 @@
+# The backedge gives x the old y, while y becomes zero. Folding the test
+# against the new y would skip the second iteration and return 2.
+target -
+opt 0 1 2 s
+args --verify-ir
+
+file carried.tl
+(define n : i64 0)
+
+(define (main) : i64
+  (let
+    [x : i64 2]
+    [y : i64 1]
+    (while (> x 0)
+      (+= n x)
+      (set! x y)
+      (set! y 0))
+    n))
+end-file
+
+# Two latches keep the test in the header even with loop rotation enabled.
+file two_latches.tl
+(define n : i64 0)
+
+(define (main) : i64
+  (let
+    [x : i64 2]
+    [y : i64 1]
+    (while (> x 0)
+      (+= n x)
+      (when (> n 4)
+        (set! x y)
+        (set! y -1)
+        (continue))
+      (set! x y)
+      (set! y 0))
+    n))
+end-file
+
+case thread-loop-carried
+source {{work}}/carried.tl
+do link-run
+exit 3
+
+case thread-loop-two-latches
+source {{work}}/two_latches.tl
+do link-run
+exit 3
