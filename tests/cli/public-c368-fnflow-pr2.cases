@@ -275,6 +275,188 @@ file k-safe-arg0/main.tl
 (define (main) : i64 (L.run2 keep scoped-idx0) (check-kk))
 end-file
 
+file bit63-p64/lib.tl
+(define (scoped64 [a0 : i64] [a1 : i64] [a2 : i64] [a3 : i64] [a4 : i64] [a5 : i64] [a6 : i64] [a7 : i64] [a8 : i64] [a9 : i64] [a10 : i64] [a11 : i64] [a12 : i64] [a13 : i64] [a14 : i64] [a15 : i64] [a16 : i64] [a17 : i64] [a18 : i64] [a19 : i64] [a20 : i64] [a21 : i64] [a22 : i64] [a23 : i64] [a24 : i64] [a25 : i64] [a26 : i64] [a27 : i64] [a28 : i64] [a29 : i64] [a30 : i64] [a31 : i64] [a32 : i64] [a33 : i64] [a34 : i64] [a35 : i64] [a36 : i64] [a37 : i64] [a38 : i64] [a39 : i64] [a40 : i64] [a41 : i64] [a42 : i64] [a43 : i64] [a44 : i64] [a45 : i64] [a46 : i64] [a47 : i64] [a48 : i64] [a49 : i64] [a50 : i64] [a51 : i64] [a52 : i64] [a53 : i64] [a54 : i64] [a55 : i64] [a56 : i64] [a57 : i64] [a58 : i64] [a59 : i64] [a60 : i64] [a61 : i64] [a62 : i64] [g : (-> unit)]) : unit (with-arena z (g)))
+end-file
+file bit63-p64/main.tl
+(define (main) : i64 (L.scoped64 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 keep) (check-kk))
+end-file
+
+file bit63-safe-p63/lib.tl
+(define (scoped63 [a0 : i64] [a1 : i64] [a2 : i64] [a3 : i64] [a4 : i64] [a5 : i64] [a6 : i64] [a7 : i64] [a8 : i64] [a9 : i64] [a10 : i64] [a11 : i64] [a12 : i64] [a13 : i64] [a14 : i64] [a15 : i64] [a16 : i64] [a17 : i64] [a18 : i64] [a19 : i64] [a20 : i64] [a21 : i64] [a22 : i64] [a23 : i64] [a24 : i64] [a25 : i64] [a26 : i64] [a27 : i64] [a28 : i64] [a29 : i64] [a30 : i64] [a31 : i64] [a32 : i64] [a33 : i64] [a34 : i64] [a35 : i64] [a36 : i64] [a37 : i64] [a38 : i64] [a39 : i64] [a40 : i64] [a41 : i64] [a42 : i64] [a43 : i64] [a44 : i64] [a45 : i64] [a46 : i64] [a47 : i64] [a48 : i64] [a49 : i64] [a50 : i64] [a51 : i64] [a52 : i64] [a53 : i64] [a54 : i64] [a55 : i64] [a56 : i64] [a57 : i64] [a58 : i64] [a59 : i64] [a60 : i64] [a61 : i64] [a : (-> unit)] [b : (-> unit)]) : unit (with-arena z (a)) (b))
+end-file
+file bit63-safe-p63/main.tl
+(define (main) : i64 (L.scoped63 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 noop keep) (check-kk))
+end-file
+
+file fwd15-lo-hi/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (run15 [p0 : (-> unit)] [p1 : (-> unit)] [p2 : (-> unit)] [p3 : (-> unit)] [p4 : (-> unit)] [p5 : (-> unit)] [p6 : (-> unit)] [p7 : (-> unit)] [p8 : (-> unit)] [p9 : (-> unit)] [p10 : (-> unit)] [p11 : (-> unit)] [p12 : (-> unit)] [p13 : (-> unit)] [k : (-> (-> unit) unit)]) : unit (k p0))
+end-file
+file fwd15-lo-hi/main.tl
+(define (main) : i64 (L.run15 keep noop noop noop noop noop noop noop noop noop noop noop noop noop L.scoped) (check-kk))
+end-file
+
+file fwd15-hi-lo/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (run15r [k : (-> (-> unit) unit)] [p1 : (-> unit)] [p2 : (-> unit)] [p3 : (-> unit)] [p4 : (-> unit)] [p5 : (-> unit)] [p6 : (-> unit)] [p7 : (-> unit)] [p8 : (-> unit)] [p9 : (-> unit)] [p10 : (-> unit)] [p11 : (-> unit)] [p12 : (-> unit)] [p13 : (-> unit)] [f : (-> unit)]) : unit (k f))
+end-file
+file fwd15-hi-lo/main.tl
+(define (main) : i64 (L.run15r L.scoped noop noop noop noop noop noop noop noop noop noop noop noop noop keep) (check-kk))
+end-file
+
+file fwd16-hi-hi/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (run16 [p0 : (-> unit)] [p1 : (-> unit)] [p2 : (-> unit)] [p3 : (-> unit)] [p4 : (-> unit)] [p5 : (-> unit)] [p6 : (-> unit)] [p7 : (-> unit)] [p8 : (-> unit)] [p9 : (-> unit)] [p10 : (-> unit)] [p11 : (-> unit)] [p12 : (-> unit)] [p13 : (-> unit)] [f : (-> unit)] [k : (-> (-> unit) unit)]) : unit (k f))
+end-file
+file fwd16-hi-hi/main.tl
+(define (main) : i64 (L.run16 noop noop noop noop noop noop noop noop noop noop noop noop noop noop keep L.scoped) (check-kk))
+end-file
+
+file fwd15-safe/lib.tl
+(define (skip [g : (-> unit)]) : unit (g))
+(define (run15 [p0 : (-> unit)] [p1 : (-> unit)] [p2 : (-> unit)] [p3 : (-> unit)] [p4 : (-> unit)] [p5 : (-> unit)] [p6 : (-> unit)] [p7 : (-> unit)] [p8 : (-> unit)] [p9 : (-> unit)] [p10 : (-> unit)] [p11 : (-> unit)] [p12 : (-> unit)] [p13 : (-> unit)] [k : (-> (-> unit) unit)]) : unit (k p0))
+end-file
+file fwd15-safe/main.tl
+(define (main) : i64 (L.run15 keep noop noop noop noop noop noop noop noop noop noop noop noop noop L.skip) (check-kk))
+end-file
+
+file with-alias/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+end-file
+file with-alias/main.tl
+(define (main) : i64 (let [s L.scoped] (with ([x keep s]) unit)) (check-kk))
+end-file
+
+file with-param-k/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (wrun [f : (-> unit)] [k : (-> (-> unit) unit)]) : unit (with ([x f k]) unit))
+end-file
+file with-param-k/main.tl
+(define (main) : i64 (L.wrun keep L.scoped) (check-kk))
+end-file
+
+file with-mut/lib.tl
+(define (noop-cb) : unit unit)
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (wmut [f : (-> unit)] [k : (-> (-> unit) unit)]) : unit (with ([x noop-cb k]) (set! x f) unit))
+end-file
+file with-mut/main.tl
+(define (main) : i64 (L.wmut keep L.scoped) (check-kk))
+end-file
+
+file with-alias-mut/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+end-file
+file with-alias-mut/main.tl
+(define (main) : i64 (let [s L.scoped] (with ([x noop s]) (set! x keep) unit)) (check-kk))
+end-file
+
+file with-safe/lib.tl
+(define (skip [g : (-> unit)]) : unit (g))
+(define (wrun [f : (-> unit)] [k : (-> (-> unit) unit)]) : unit (with ([x f k]) unit))
+end-file
+file with-safe/main.tl
+(define (main) : i64 (let [s L.skip] (with ([x keep s]) unit)) (L.wrun keep L.skip) (check-kk))
+end-file
+
+file fwd-alias/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (run [f : (-> unit)] [k : (-> (-> unit) unit)]) : unit (k f))
+end-file
+file fwd-alias/main.tl
+(define (main) : i64 (let [r L.run] (r keep L.scoped)) (check-kk))
+end-file
+
+file fwd-alias-safe/lib.tl
+(define (skip [g : (-> unit)]) : unit (g))
+(define (run [f : (-> unit)] [k : (-> (-> unit) unit)]) : unit (k f))
+end-file
+file fwd-alias-safe/main.tl
+(define (main) : i64 (let [r L.run] (r keep L.skip)) (check-kk))
+end-file
+
+file fwd-lambda/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+end-file
+file fwd-lambda/main.tl
+(define (main) : i64 (let [r (lambda ([f : (-> unit)] [k : (-> (-> unit) unit)]) : unit (k f))] (r keep L.scoped)) (check-kk))
+end-file
+
+file fwd-lambda-safe/lib.tl
+(define (skip [g : (-> unit)]) : unit (g))
+end-file
+file fwd-lambda-safe/main.tl
+(define (main) : i64 (let [r (lambda ([f : (-> unit)] [k : (-> (-> unit) unit)]) : unit (k f))] (r keep L.skip)) (check-kk))
+end-file
+
+file fwd-2hop/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (apply1 [f : (-> unit)] [k : (-> (-> unit) unit)]) : unit (k f))
+(define (apply2 [f : (-> unit)] [k : (-> (-> unit) unit)] [ap : (-> (-> unit) (-> (-> unit) unit) unit)]) : unit (ap f k))
+end-file
+file fwd-2hop/main.tl
+(define (main) : i64 (L.apply2 keep L.scoped L.apply1) (check-kk))
+end-file
+
+file fwd-2hop-safe/lib.tl
+(define (skip [g : (-> unit)]) : unit (g))
+(define (apply1 [f : (-> unit)] [k : (-> (-> unit) unit)]) : unit (k f))
+(define (apply2 [f : (-> unit)] [k : (-> (-> unit) unit)] [ap : (-> (-> unit) (-> (-> unit) unit) unit)]) : unit (ap f k))
+end-file
+file fwd-2hop-safe/main.tl
+(define (main) : i64 (L.apply2 keep L.skip L.apply1) (check-kk))
+end-file
+
+file ret-alias/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (pick) : (-> (-> unit) unit) scoped)
+end-file
+file ret-alias/main.tl
+(define (main) : i64 (let [p L.pick] (let [s (p)] (s keep))) (check-kk))
+end-file
+
+file ret-alias-safe/lib.tl
+(define (skip [g : (-> unit)]) : unit (g))
+(define (pick-safe) : (-> (-> unit) unit) skip)
+end-file
+file ret-alias-safe/main.tl
+(define (main) : i64 (let [p L.pick-safe] (let [s (p)] (s keep))) (check-kk))
+end-file
+
+file ret-lambda/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+end-file
+file ret-lambda/main.tl
+(define (main) : i64 (let [mk (lambda () : (-> (-> unit) unit) L.scoped)] (let [s (mk)] (s keep))) (check-kk))
+end-file
+
+file ret-lambda-safe/lib.tl
+(define (skip [g : (-> unit)]) : unit (g))
+end-file
+file ret-lambda-safe/main.tl
+(define (main) : i64 (let [mk (lambda () : (-> (-> unit) unit) L.skip)] (let [s (mk)] (s keep))) (check-kk))
+end-file
+
+file mut-box/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (skip [g : (-> unit)]) : unit (g))
+(defstruct BoxR (f (-> (-> unit) unit)))
+(define (swap [b : (&mut BoxR)]) : unit (set! (deref b).f scoped))
+end-file
+file mut-box/main.tl
+(define (main) : i64 (let [b (L.BoxR L.skip)] (L.swap (&mut b)) (let [s b.f] (s keep))) (check-kk))
+end-file
+
+file mut-box-safe/lib.tl
+(define (skip [g : (-> unit)]) : unit (g))
+(defstruct BoxR (f (-> (-> unit) unit)))
+(define (swap-safe [b : (&mut BoxR)]) : unit (set! (deref b).f skip))
+end-file
+file mut-box-safe/main.tl
+(define (main) : i64 (let [b (L.BoxR L.skip)] (L.swap-safe (&mut b)) (let [s b.f] (s keep))) (check-kk))
+end-file
+
 step alias-let
 sh sh "{{dir}}/mk.sh" "{{dir}}" alias-let
 run build --manifest-path "{{dir}}/alias-let/app/typelisp.pkg" --target {{host-target}}
@@ -619,4 +801,299 @@ run run --manifest-path "{{dir}}/k-safe-arg0/app/typelisp.pkg" --target {{host-t
 exit 3
 step k-safe-arg0-one
 run run "{{dir}}/k-safe-arg0/one.tl" --target {{host-target}}
+exit 3
+
+step bit63-p64
+sh sh "{{dir}}/mk.sh" "{{dir}}" bit63-p64
+run build --manifest-path "{{dir}}/bit63-p64/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step bit63-p64-src
+run build --manifest-path "{{dir}}/bit63-p64/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step bit63-p64-one
+run build "{{dir}}/bit63-p64/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+
+step bit63-safe-p63
+sh sh "{{dir}}/mk.sh" "{{dir}}" bit63-safe-p63
+run run --manifest-path "{{dir}}/bit63-safe-p63/app/typelisp.pkg" --target {{host-target}}
+exit 3
+step bit63-safe-p63-src
+run run --manifest-path "{{dir}}/bit63-safe-p63/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 3
+step bit63-safe-p63-one
+run run "{{dir}}/bit63-safe-p63/one.tl" --target {{host-target}}
+exit 3
+
+step fwd15-lo-hi
+sh sh "{{dir}}/mk.sh" "{{dir}}" fwd15-lo-hi
+run build --manifest-path "{{dir}}/fwd15-lo-hi/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step fwd15-lo-hi-src
+run build --manifest-path "{{dir}}/fwd15-lo-hi/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step fwd15-lo-hi-one
+run build "{{dir}}/fwd15-lo-hi/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+
+step fwd15-hi-lo
+sh sh "{{dir}}/mk.sh" "{{dir}}" fwd15-hi-lo
+run build --manifest-path "{{dir}}/fwd15-hi-lo/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step fwd15-hi-lo-src
+run build --manifest-path "{{dir}}/fwd15-hi-lo/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step fwd15-hi-lo-one
+run build "{{dir}}/fwd15-hi-lo/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+
+step fwd16-hi-hi
+sh sh "{{dir}}/mk.sh" "{{dir}}" fwd16-hi-hi
+run build --manifest-path "{{dir}}/fwd16-hi-hi/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step fwd16-hi-hi-src
+run build --manifest-path "{{dir}}/fwd16-hi-hi/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step fwd16-hi-hi-one
+run build "{{dir}}/fwd16-hi-hi/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+
+step fwd15-safe
+sh sh "{{dir}}/mk.sh" "{{dir}}" fwd15-safe
+run run --manifest-path "{{dir}}/fwd15-safe/app/typelisp.pkg" --target {{host-target}}
+exit 3
+step fwd15-safe-src
+run run --manifest-path "{{dir}}/fwd15-safe/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 3
+step fwd15-safe-one
+run run "{{dir}}/fwd15-safe/one.tl" --target {{host-target}}
+exit 3
+
+step with-alias
+sh sh "{{dir}}/mk.sh" "{{dir}}" with-alias
+run build --manifest-path "{{dir}}/with-alias/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step with-alias-src
+run build --manifest-path "{{dir}}/with-alias/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step with-alias-one
+run build "{{dir}}/with-alias/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+
+step with-param-k
+sh sh "{{dir}}/mk.sh" "{{dir}}" with-param-k
+run build --manifest-path "{{dir}}/with-param-k/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step with-param-k-src
+run build --manifest-path "{{dir}}/with-param-k/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step with-param-k-one
+run build "{{dir}}/with-param-k/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+
+step with-mut
+sh sh "{{dir}}/mk.sh" "{{dir}}" with-mut
+run build --manifest-path "{{dir}}/with-mut/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step with-mut-src
+run build --manifest-path "{{dir}}/with-mut/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step with-mut-one
+run build "{{dir}}/with-mut/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+
+step with-alias-mut
+sh sh "{{dir}}/mk.sh" "{{dir}}" with-alias-mut
+run build --manifest-path "{{dir}}/with-alias-mut/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step with-alias-mut-src
+run build --manifest-path "{{dir}}/with-alias-mut/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step with-alias-mut-one
+run build "{{dir}}/with-alias-mut/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+
+step with-safe
+sh sh "{{dir}}/mk.sh" "{{dir}}" with-safe
+run run --manifest-path "{{dir}}/with-safe/app/typelisp.pkg" --target {{host-target}}
+exit 3
+step with-safe-src
+run run --manifest-path "{{dir}}/with-safe/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 3
+step with-safe-one
+run run "{{dir}}/with-safe/one.tl" --target {{host-target}}
+exit 3
+
+step fwd-alias
+sh sh "{{dir}}/mk.sh" "{{dir}}" fwd-alias
+run build --manifest-path "{{dir}}/fwd-alias/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step fwd-alias-src
+run build --manifest-path "{{dir}}/fwd-alias/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step fwd-alias-one
+run build "{{dir}}/fwd-alias/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+
+step fwd-alias-safe
+sh sh "{{dir}}/mk.sh" "{{dir}}" fwd-alias-safe
+run run --manifest-path "{{dir}}/fwd-alias-safe/app/typelisp.pkg" --target {{host-target}}
+exit 3
+step fwd-alias-safe-src
+run run --manifest-path "{{dir}}/fwd-alias-safe/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 3
+step fwd-alias-safe-one
+run run "{{dir}}/fwd-alias-safe/one.tl" --target {{host-target}}
+exit 3
+
+step fwd-lambda
+sh sh "{{dir}}/mk.sh" "{{dir}}" fwd-lambda
+run build --manifest-path "{{dir}}/fwd-lambda/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step fwd-lambda-src
+run build --manifest-path "{{dir}}/fwd-lambda/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step fwd-lambda-one
+run build "{{dir}}/fwd-lambda/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+
+step fwd-lambda-safe
+sh sh "{{dir}}/mk.sh" "{{dir}}" fwd-lambda-safe
+run run --manifest-path "{{dir}}/fwd-lambda-safe/app/typelisp.pkg" --target {{host-target}}
+exit 3
+step fwd-lambda-safe-src
+run run --manifest-path "{{dir}}/fwd-lambda-safe/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 3
+step fwd-lambda-safe-one
+run run "{{dir}}/fwd-lambda-safe/one.tl" --target {{host-target}}
+exit 3
+
+step fwd-2hop
+sh sh "{{dir}}/mk.sh" "{{dir}}" fwd-2hop
+run build --manifest-path "{{dir}}/fwd-2hop/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step fwd-2hop-src
+run build --manifest-path "{{dir}}/fwd-2hop/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step fwd-2hop-one
+run build "{{dir}}/fwd-2hop/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+
+step fwd-2hop-safe
+sh sh "{{dir}}/mk.sh" "{{dir}}" fwd-2hop-safe
+run run --manifest-path "{{dir}}/fwd-2hop-safe/app/typelisp.pkg" --target {{host-target}}
+exit 3
+step fwd-2hop-safe-src
+run run --manifest-path "{{dir}}/fwd-2hop-safe/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 3
+step fwd-2hop-safe-one
+run run "{{dir}}/fwd-2hop-safe/one.tl" --target {{host-target}}
+exit 3
+
+step ret-alias
+sh sh "{{dir}}/mk.sh" "{{dir}}" ret-alias
+run build --manifest-path "{{dir}}/ret-alias/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step ret-alias-src
+run build --manifest-path "{{dir}}/ret-alias/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step ret-alias-one
+run build "{{dir}}/ret-alias/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+
+step ret-alias-safe
+sh sh "{{dir}}/mk.sh" "{{dir}}" ret-alias-safe
+run run --manifest-path "{{dir}}/ret-alias-safe/app/typelisp.pkg" --target {{host-target}}
+exit 3
+step ret-alias-safe-src
+run run --manifest-path "{{dir}}/ret-alias-safe/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 3
+step ret-alias-safe-one
+run run "{{dir}}/ret-alias-safe/one.tl" --target {{host-target}}
+exit 3
+
+step ret-lambda
+sh sh "{{dir}}/mk.sh" "{{dir}}" ret-lambda
+run build --manifest-path "{{dir}}/ret-lambda/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step ret-lambda-src
+run build --manifest-path "{{dir}}/ret-lambda/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step ret-lambda-one
+run build "{{dir}}/ret-lambda/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+
+step ret-lambda-safe
+sh sh "{{dir}}/mk.sh" "{{dir}}" ret-lambda-safe
+run run --manifest-path "{{dir}}/ret-lambda-safe/app/typelisp.pkg" --target {{host-target}}
+exit 3
+step ret-lambda-safe-src
+run run --manifest-path "{{dir}}/ret-lambda-safe/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 3
+step ret-lambda-safe-one
+run run "{{dir}}/ret-lambda-safe/one.tl" --target {{host-target}}
+exit 3
+
+step mut-box
+sh sh "{{dir}}/mk.sh" "{{dir}}" mut-box
+run build --manifest-path "{{dir}}/mut-box/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step mut-box-src
+run build --manifest-path "{{dir}}/mut-box/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step mut-box-one
+run build "{{dir}}/mut-box/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+
+step mut-box-safe
+sh sh "{{dir}}/mk.sh" "{{dir}}" mut-box-safe
+run run --manifest-path "{{dir}}/mut-box-safe/app/typelisp.pkg" --target {{host-target}}
+exit 3
+step mut-box-safe-src
+run run --manifest-path "{{dir}}/mut-box-safe/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 3
+step mut-box-safe-one
+run run "{{dir}}/mut-box-safe/one.tl" --target {{host-target}}
 exit 3
