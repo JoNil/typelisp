@@ -88,7 +88,7 @@
               (opt.opt-bool-branch-clone-blocks (& blocks))))
           (& params)
           frame
-          (& (imap.with-capacity 1))
+          (& (opt.opt-sym-map-empty))
           blocks)
           [(opt_range.Result next next-frame)
             (Function name params ret next-frame next abi cold?)]))]))
