@@ -23017,3 +23017,188 @@
           (array-ref s4.counts 3)
           0
           "poisoned MuBox: 0 spurious discards")))))
+
+(cfg
+  test
+  (test
+    tc-norm-tiling-soundness-regressions
+    (let
+      [_builtins : unit (cbi.compiler-builtin-initialize-for-parse!)]
+      ;; (a) Interning across queued entries in a tile validates full lease pins at flush.
+      (test.assert-true
+        (match (check.compiler-check-source-with-roots-and-cfg-and-job-state
+          "tile_intern_lease.tl"
+          (str_cat.str-cat
+            "(defstruct OwnBox (val String) (n i64))\n"
+            "(define (consume [b : OwnBox]) : i64 b.n)\n"
+            "(define (fn0 [b : OwnBox]) : i64 (let [alpha_intern_sym_0 \"str_intern_0\"] (+ (consume b) 1)))\n"
+            "(define (fn1 [b : OwnBox]) : i64 (let [beta_intern_sym_1 \"str_intern_1\"] (+ (consume b) 2)))\n"
+            "(define (fn2 [b : OwnBox]) : i64 (let [gamma_intern_sym_2 \"str_intern_2\"] (+ (consume b) 3)))\n"
+            "(define (main) : i64 (+ (fn0 (OwnBox \"a\" 1)) (+ (fn1 (OwnBox \"b\" 2)) (fn2 (OwnBox \"c\" 3)))))\n")
+          (svec.new)
+          (check.compiler-check-language-cfgs)
+          (tc_core.tc-job-state-new))
+          [(Ok _ _) true]
+          [_ false])
+        "(a) interning across queued tile entries passes full lease validation")
+      ;; (b)+(e) Nested lambda touching lender/call-flow inside queued module (valid & flush-fail).
+      (test.assert-true
+        (match (check.compiler-check-source-with-roots-and-cfg-and-job-state
+          "tile_nested_lambda_ok.tl"
+          (str_cat.str-cat
+            "(defstruct OwnBox (val String) (n i64))\n"
+            "(define (consume [b : OwnBox]) : i64 b.n)\n"
+            "(define (lend-n [b : (& r OwnBox)]) : (& r i64) (& b.n))\n"
+            "(define (fn0 [b : OwnBox]) : i64 (consume b))\n"
+            "(define (fn1 [b : OwnBox]) : i64 (let [f (lambda ([x : OwnBox]) : i64 (let [p (lend-n (& x))] (+ (deref p) (consume x))))] (f b)))\n"
+            "(define (fn2 [b : OwnBox]) : i64 (consume b))\n"
+            "(define (main) : i64 (+ (fn0 (OwnBox \"a\" 1)) (+ (fn1 (OwnBox \"b\" 2)) (fn2 (OwnBox \"c\" 3)))))\n")
+          (svec.new)
+          (check.compiler-check-language-cfgs)
+          (tc_core.tc-job-state-new))
+          [(Ok _ _) true]
+          [_ false])
+        "(b)+(e) nested lambda with lender-sites in tiled module checks cleanly")
+      ;; (c)+(d) Flush failure poisons fn0, disables tiling, and rolls back queued fn1 pending/arena queries.
+      (match (check.compiler-check-source-with-roots-and-cfg-and-job-state
+        "tile_rollback_and_poison_ok.tl"
+        (str_cat.str-cat
+          "(defstruct OwnBox (val String) (n i64))\n"
+          "(define g-box : OwnBox (OwnBox \"g\" 9))\n"
+          "(define (consume [b : OwnBox]) : i64 b.n)\n"
+          "(define (fn0-bad [b : OwnBox]) : i64 (begin (consume b) (consume b)))\n"
+          "(define (fn1-ok-poison [b : OwnBox]) : i64 (+ (fn0-bad b) g-box.n))\n"
+          "(define (fn2-after [b : OwnBox]) : i64 (begin (consume b) (consume b)))\n"
+          "(define (main) : i64 0)\n")
+        (svec.new)
+        (check.compiler-check-language-cfgs)
+        (tc_core.tc-job-state-new))
+        [(Err diagnostics _)
+          (test.assert-i64-eq
+            (cdiag.compiler-diagnostic-list-count (deref diagnostics))
+            2
+            "(c)+(d) fn0-bad + fn2-after reported, fn1-ok-poison clean & rolled back")
+          (let
+            [d0 (cdiag.compiler-diagnostic-list-get (deref diagnostics) 0)]
+            [d1 (cdiag.compiler-diagnostic-list-get (deref diagnostics) 1)]
+            (test.assert-i64-eq d0.primary.start-line 4 "fn0-bad on line 4")
+            (test.assert-i64-eq d1.primary.start-line 6 "fn2-after on line 6"))]
+        [_
+          (test.assert-true
+            false
+            "expected 2 diagnostics for rollback + poison-ok")])
+      ;; (f) Source-limited discard-only observer + nested lambda DiscardedValue replay parity.
+      (let
+        [src5
+          (str_cat.str-cat
+            "(defstruct OwnBox (val String) (n i64))\n"
+            "(defstruct MuBox (:must-use) (x i64))\n"
+            "(define (consume [b : OwnBox]) : i64 b.n)\n"
+            "(define (make-mu) : MuBox (MuBox 1))\n"
+            "(define (fn0 [b : OwnBox]) : i64 (consume b))\n"
+            "(define (fn1 [b : OwnBox]) : i64 (let [f (lambda ([x : i64]) : bool (begin (make-mu) (= x 0)))] (if (f (consume b)) 1 0)))\n"
+            "(define (main) : i64 0)\n")]
+        [src5u
+          (str_cat.str-cat
+            "(defstruct OwnBox (val String) (n i64))\n"
+            "(defstruct MuBox (:must-use) (x i64))\n"
+            "(define (consume [b : OwnBox]) : i64 b.n)\n"
+            "(define (make-mu) : MuBox (MuBox 1))\n"
+            "(define (fn0 [b : OwnBox]) : i64 (consume b))\n"
+            "(defstruct TileSep (x i64))\n"
+            "(define (fn1 [b : OwnBox]) : i64 (let [f (lambda ([x : i64]) : bool (begin (make-mu) (= x 0)))] (if (f (consume b)) 1 0)))\n"
+            "(define (main) : i64 0)\n")]
+        [s5 (TcTestTileDiscardCounts (__tl_make-array 0 0 0 0))]
+        [o5
+          (tc_core.tc-semantic-observer-new
+            (unsafe
+              (cast (ptr->int (ptr-addr-of s5)) : i64))
+            tc-test-tile-discard-observe!)]
+        [j5 (tc_core.tc-job-state-new)]
+        [su (TcTestTileDiscardCounts (__tl_make-array 0 0 0 0))]
+        [ou
+          (tc_core.tc-semantic-observer-new
+            (unsafe
+              (cast (ptr->int (ptr-addr-of su)) : i64))
+            tc-test-tile-discard-observe!)]
+        [ju (tc_core.tc-job-state-new)]
+        [s6 (TcTestTileDiscardCounts (__tl_make-array 0 0 0 0))]
+        [o6
+          (tc_core.tc-semantic-observer-new
+            (unsafe
+              (cast (ptr->int (ptr-addr-of s6)) : i64))
+            tc-test-tile-discard-observe!)]
+        [j6 (tc_core.tc-job-state-new)]
+        (tc_core.tc-semantic-observer-set-discard-only! o5 true)
+        (tc_core.tc-semantic-observer-limit-to-source!
+          o5
+          "tile_nested_discard.tl")
+        (tc_core.tc-job-state-set-semantic-observer! j5 o5)
+        (test.assert-true
+          (match (check.compiler-check-source-with-roots-and-cfg-and-job-state
+            "tile_nested_discard.tl"
+            (string.copy (& src5))
+            (svec.new)
+            (check.compiler-check-language-cfgs)
+            j5)
+            [(Ok _ _) true]
+            [_ false])
+          "(f) tiled source-limited discard-only observer checks cleanly")
+        (tc_core.tc-job-state-set-semantic-observer!
+          j5
+          (tc_core.TcSemanticObserver 0))
+        (tc_core.tc-semantic-observer-set-discard-only! ou true)
+        (tc_core.tc-semantic-observer-limit-to-source!
+          ou
+          "tile_nested_discard.tl")
+        (tc_core.tc-job-state-set-semantic-observer! ju ou)
+        (test.assert-true
+          (match (check.compiler-check-source-with-roots-and-cfg-and-job-state
+            "tile_nested_discard.tl"
+            src5u
+            (svec.new)
+            (check.compiler-check-language-cfgs)
+            ju)
+            [(Ok _ _) true]
+            [_ false])
+          "(f) untiled reference checks cleanly")
+        (tc_core.tc-job-state-set-semantic-observer!
+          ju
+          (tc_core.TcSemanticObserver 0))
+        (tc_core.tc-semantic-observer-set-discard-only! o6 true)
+        (tc_core.tc-semantic-observer-limit-to-source! o6 "other_file.tl")
+        (tc_core.tc-job-state-set-semantic-observer! j6 o6)
+        (test.assert-true
+          (match (check.compiler-check-source-with-roots-and-cfg-and-job-state
+            "tile_nested_discard.tl"
+            src5
+            (svec.new)
+            (check.compiler-check-language-cfgs)
+            j6)
+            [(Ok _ _) true]
+            [_ false])
+          "(f) skipped source checks cleanly")
+        (tc_core.tc-job-state-set-semantic-observer!
+          j6
+          (tc_core.TcSemanticObserver 0))
+        (test.assert-i64-eq
+          (array-ref s5.counts 0)
+          (array-ref s5.counts 1)
+          "(f) enter==leave")
+        (test.assert-i64-eq (array-ref s5.counts 2) 0 "(f) depth 0")
+        (test.assert-i64-eq
+          (array-ref s5.counts 0)
+          (array-ref su.counts 0)
+          "(f) tiled==untiled enters")
+        (test.assert-i64-eq
+          (array-ref s5.counts 3)
+          (array-ref su.counts 3)
+          "(f) tiled==untiled discards")
+        (test.assert-i64-eq
+          (array-ref s6.counts 0)
+          0
+          "(f) skipped source 0 enters")
+        (test.assert-i64-eq
+          (array-ref s6.counts 3)
+          0
+          "(f) skipped source 0 discards")))))
