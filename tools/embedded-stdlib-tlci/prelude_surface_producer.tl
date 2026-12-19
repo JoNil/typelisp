@@ -111,18 +111,20 @@
     [_start-fact-recording : unit
       (surface_facts.surface-typecheck-facts-recording-start!
         (arena.tl_arena_current))]
+    [intern-state : ci.InternCompatState
+      (ci.intern-compat-state-capture-active)]
     [checked : tc.ResultCompilerTypecheckChecked
       (tc.typecheck-compiler-specialized-program-with-paths-checked-cache-with-pools-and-source-names-and-prefix-cache-state-and-intern-state
-        load-state
-        prefix-cache
+        (& load-state)
+        (& prefix-cache)
         job-state
-        program
+        (& program)
         paths
         roots
         (tc.tc-prefix-default-cache-scope)
         pools
         source-names
-        (ci.intern-compat-state-capture-active)
+        (&mut intern-state)
         false)]
     (match checked
       [(Partial diag _ _ _)
@@ -230,7 +232,7 @@
           diag)]
       [(Ok generated generated-paths)
         (match (tc.macro-expand-program-with-paths-and-pools-roots-cfg-and-source-names-and-job-state
-          (load.compiler-load-session-state-shared-view (& load-state))
+          (& load-state)
           generated
           generated-paths
           pools

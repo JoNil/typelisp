@@ -808,11 +808,11 @@
         (ast.ast-node-pool-reader-context-current)
         (compiler_ir_types.clone-compiler-ir-instr (& call)))]
     (and
-      (match call
+      (match (& call)
         [(SpmdCall payload-box)
           (string.eq
             (compiler_ir_types.compiler-ir-spmd-call-descriptor-error
-              (deref payload-box))
+              (& (deref payload-box)))
             "")]
         [_ false])
       (match cloned
@@ -830,27 +830,28 @@
       (>
         (string.string-length
           (compiler_ir_types.compiler-ir-spmd-call-descriptor-error
-            (compiler_ir_types.CompilerIrInstrSpmdCallPayload
-              callee
-              Scalar
-              8
-              (Var 20)
-              (compiler-ir-smoke-spmd-call-args)
-              (Value 6 Varying (I64))
-              (Imported
-                (box
-                  (compiler_ir_types.CompilerIrImportedSpmdCall
-                    "fixture"
-                    "1.0.0"
-                    "fixture/helper"
-                    "(-> i64 i64 i64)"
-                    "spmd-call-v1"
-                    "avx512"
-                    8
-                    "uv"
-                    "v"
-                    -1
-                    "_tl_helper"))))))
+            (&
+              (compiler_ir_types.CompilerIrInstrSpmdCallPayload
+                callee
+                Scalar
+                8
+                (Var 20)
+                (compiler-ir-smoke-spmd-call-args)
+                (Value 6 Varying (I64))
+                (Imported
+                  (box
+                    (compiler_ir_types.CompilerIrImportedSpmdCall
+                      "fixture"
+                      "1.0.0"
+                      "fixture/helper"
+                      "(-> i64 i64 i64)"
+                      "spmd-call-v1"
+                      "avx512"
+                      8
+                      "uv"
+                      "v"
+                      -1
+                      "_tl_helper")))))))
         0))))
 
 (define (compiler-ir-smoke-spmd-catalog-invalid?
@@ -863,27 +864,28 @@
   (>
     (string.string-length
       (compiler_ir_types.compiler-ir-spmd-call-descriptor-error
-        (compiler_ir_types.CompilerIrInstrSpmdCallPayload
-          (compiler-ir-smoke-symbol-id "helper")
-          Avx512
-          8
-          (Var 20)
-          (compiler-ir-smoke-spmd-call-args)
-          (Value 6 Varying (I64))
-          (Imported
-            (box
-              (compiler_ir_types.CompilerIrImportedSpmdCall
-                "fixture"
-                "1.0.0"
-                "fixture/helper"
-                signature
-                abi
-                "avx512"
-                8
-                args-code
-                result-code
-                index-param
-                link-symbol))))))
+        (&
+          (compiler_ir_types.CompilerIrInstrSpmdCallPayload
+            (compiler-ir-smoke-symbol-id "helper")
+            Avx512
+            8
+            (Var 20)
+            (compiler-ir-smoke-spmd-call-args)
+            (Value 6 Varying (I64))
+            (Imported
+              (box
+                (compiler_ir_types.CompilerIrImportedSpmdCall
+                  "fixture"
+                  "1.0.0"
+                  "fixture/helper"
+                  signature
+                  abi
+                  "avx512"
+                  8
+                  args-code
+                  result-code
+                  index-param
+                  link-symbol)))))))
     0))
 
 (define (compiler-ir-smoke-spmd-catalog-varying-index-ok?) : bool
@@ -911,7 +913,7 @@
               1
               "_tl_helper"))))]
     (string.eq
-      (compiler_ir_types.compiler-ir-spmd-call-descriptor-error payload)
+      (compiler_ir_types.compiler-ir-spmd-call-descriptor-error (& payload))
       "")))
 
 (define (compiler-ir-smoke-spmd-catalog-mismatches-ok?) : bool
@@ -2666,7 +2668,7 @@
       [(not
           (string.eq
             (compiler_ir_types.compiler-ir-spmd-call-descriptor-error
-              (pabi-base-payload 0 0))
+              (& (pabi-base-payload 0 0)))
             ""))
         5]
       ;; Descriptor shape: lanes, parameter roles and ordinals, index mapping,
@@ -2948,7 +2950,7 @@
       [(not
           (pabi-contains?
             (compiler_ir_types.compiler-ir-spmd-call-descriptor-error
-              (pabi-base-payload 2 0))
+              (& (pabi-base-payload 2 0)))
             "argument 0 is uniform"))
         45]
       ;; Whole program: the call's descriptor must be its callee's.
