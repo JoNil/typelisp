@@ -110765,6 +110765,7 @@
   (aruns effect_words.Vec)
   (out effect_words.Vec)
   (arun i64)
+  (aret i64)
   (ret i64)
   (base i64)
   (lbase i64))
@@ -110809,6 +110810,13 @@
     (set! (array-ref f.fwds d) b)
     true))
 
+(define (tc-ff-out! [w : (&mut w TcFnWalk)] [id : i64] [fa : i64]) : unit
+  (when (= fa 0) (return unit))
+  (effect_words.push-ref!
+    (&mut w.out)
+    (- -1 (tc-global-effect-unwrapped-id w.c.expr-bases id)))
+  (effect_words.push-ref! (&mut w.out) fa))
+
 (define (tc-ff-fwd!
   [f : (& f TcFnflow)]
   [w : (&mut w TcFnWalk)]
@@ -110824,12 +110832,14 @@
       (let
         [p (effect_words.get sl (+ w.base a) 0)]
         (when (or (>= p 65536) (= (bit-and s (shl 15 (* 4 a))) 0)) (continue))
-        (for [b (iterator.range 0 n)]
+        (for [b (iterator.range 0 sl.len)]
           (let
-            [r (effect_words.get sl (+ w.base b) 0)]
+            [r (effect_words.get sl b 0)]
+            [lb (- b w.base)]
             [e (bit-or (shl p 32) (bit-or (shl r 16) j))]
+            (when (or (< lb 0) (>= lb 14)) (set! lb 14))
             (when
-              (and (< r 65536) (!= (bit-and q (shl 15 (* 4 b))) 0))
+              (and (< r 65536) (!= (bit-and q (shl 15 (* 4 lb))) 0))
               (effect_words.push-ref! (&mut w.out) e))))))))
 
 (define (tc-ff-rd [f : (& f TcFnflow)] [d : i64] [i : i64]) : i64
@@ -110849,15 +110859,16 @@
     (set! w.effects (bit-or w.effects (bit-or a b)))))
 
 (define (tc-ff-ret! [f : (& f TcFnflow)] [w : (&mut w TcFnWalk)] [cl : i64]) : i64
-  (when (or (= f.external 0) (< cl 0)) (return 0))
+  (when (< cl 0) (return 0))
   (when (= cl f.graph.indirect) (return f.external))
+  (unless f.propagating (effect_words.push-ref! (&mut w.reads) cl))
+  (when (= f.external 0) (return 0))
   (let
     [e : i64 0]
-    (if f.propagating
-      (begin
-        (set! e (array-ref f.ext cl))
-        (tc-ff-n! w f.external (bit-and e 3)))
-      (effect_words.push-ref! (&mut w.reads) cl))
+    (when
+      f.propagating
+      (set! e (array-ref f.ext cl))
+      (tc-ff-n! w f.external (bit-and e 3)))
     (when (!= (bit-and (bit-or e (tc-ff-rd f cl -1)) 8) 0) (return f.external))
     0))
 
@@ -110965,22 +110976,24 @@
     [fc : i64 0]
     (tc-fnflow-arg? (& ctx) (&mut fc) ty)))
 
-(define (tc-ff-fn? [cx : TcContext] [w : (& w TcFnWalk)] [id : i64] [en : i64]) : bool
-  (match (tc-global-effect-known-type cx (& w.c) id en)
+(define (tc-ff-fn? [cx : TcContext] [w : (& w TcFnWalk)] [id : i64]) : bool
+  (match (tc-global-effect-known-type cx (& w.c) id w.c.bindings.len)
     [(Some ty) (tc-fnflow-value? cx (& ty))]
     [(No) true]))
 
 (define (tc-ff-grow! [w : (&mut w TcFnWalk)] [b : i64] [m : i64]) : unit
   (let
+    [j (* 2 b)]
     [om (effect_words.get (& w.masks) b 0)]
-    [nm (bit-or om m)]
-    [oa (effect_words.get (& w.aruns) b 0)]
-    [na (bit-or oa w.arun)]
+    [oa (effect_words.get (& w.aruns) j 0)]
+    [or0 (effect_words.get (& w.aruns) (+ j 1) 0)]
+    [d (bit-or (bit-and m (bit-not om)) (bit-and w.arun (bit-not oa)))]
+    (effect_words.set-ref! (&mut w.masks) b (bit-or om m))
+    (effect_words.set-ref! (&mut w.aruns) j (bit-or oa w.arun))
+    (effect_words.set-ref! (&mut w.aruns) (+ j 1) (bit-or or0 w.aret))
     (when
-      (or (!= om nm) (!= oa na))
-      (effect_words.set-ref! (&mut w.masks) b nm)
-      (effect_words.set-ref! (&mut w.aruns) b na)
-      (when (< b w.changed) (set! w.changed b)))))
+      (and (< b w.changed) (!= (bit-or d (bit-and w.aret (bit-not or0))) 0))
+      (set! w.changed b))))
 
 (define (tc-ff-loc! [w : (&mut w TcFnWalk)] [b : i64] [v : i64]) : unit
   (when (or (< b 0) (= v 0)) (return unit))
@@ -110995,10 +111008,11 @@
         (when (= v -1) (tc-ff-n! w p 4))
         (effect_words.set-ref! (&mut w.writes) b (bit-or p v))])))
 
-(define (tc-ff-pad! [w : (&mut w TcFnWalk)] [m : i64] [a : i64]) : unit
+(define (tc-ff-pad! [w : (&mut w TcFnWalk)] [m : i64] [a : i64] [r : i64]) : unit
   (while (< w.masks.len w.c.bindings.len)
     (effect_words.push-ref! (&mut w.masks) m)
-    (effect_words.push-ref! (&mut w.aruns) a)))
+    (effect_words.push-ref! (&mut w.aruns) a)
+    (effect_words.push-ref! (&mut w.aruns) r)))
 
 (define (tc-ff-b!
   [cx : TcContext]
@@ -111010,21 +111024,23 @@
   (match ann
     [(No)
       (when
-        (or (!= m 0) (!= w.arun 0) (>= (tc-arena-store-head-name cx init) 0))
+        (or
+          (!= (bit-or m (bit-or w.arun w.aret)) 0)
+          (>= (tc-arena-store-head-name cx init) 0))
         (set!
           ann
           (tc-global-effect-known-type cx (& w.c) init w.c.bindings.len))
         (set! init -1))]
     [_ unit])
   (tc-global-effect-bind-push! (&mut w.c) nm ann init)
-  (tc-ff-pad! w m w.arun))
+  (tc-ff-pad! w m w.arun w.aret))
 
 (define (tc-ff-pop! [w : (&mut w TcFnWalk)] [en : i64]) : unit
   (when
     (> w.c.bindings.len en)
     (tc-global-effect-unbind-to! (&mut w.c) en)
     (set! w.masks.len en)
-    (set! w.aruns.len en)
+    (set! w.aruns.len (* 2 en))
     (when (> w.writes.len en) (set! w.writes.len en))))
 
 (define (tc-ff-idx [cx : TcContext] [w : (& w TcFnWalk)] [nm : i64] [en : i64]) : i64
@@ -111037,6 +111053,7 @@
   [w : (&mut w TcFnWalk)]
   [id : i64]) : i64
   (set! w.arun 0)
+  (set! w.aret 0)
   (when (< id 0) (return 0))
   (let
     [bs w.c.expr-bases]
@@ -111051,7 +111068,8 @@
             [b (tc-ff-idx cx w nm en)]
             (if (>= b 0)
               (begin
-                (set! w.arun (effect_words.get (& w.aruns) b 0))
+                (set! w.arun (effect_words.get (& w.aruns) (* 2 b) 0))
+                (set! w.aret (effect_words.get (& w.aruns) (+ (* 2 b) 1) 0))
                 (effect_words.get (& w.masks) b 0))
               (let
                 [cl (tc-effect-named-callee! (& cx) (&mut w.c) nm)]
@@ -111059,6 +111077,7 @@
                 (when
                   (and (>= cl 0) (< cl cnt))
                   (set! w.arun (tc-ff-rd f (- -2 cl) -3))
+                  (set! w.aret (tc-ff-rd f (- -2 cl) -2))
                   (if f.propagating
                     (set! e (array-ref f.ext cl))
                     (effect_words.push-ref! (&mut w.reads) cl)))
@@ -111080,40 +111099,58 @@
             [fa : i64 0]
             [fn : i64 0]
             [ra : i64 0]
+            [rr : i64 0]
+            [am : i64 0]
+            [rq : i64 0]
             [val : i64 0]
             [ma (__tl_make-array i64 0)]
             (cond
               [dyn?
                 (set! held (tc-ff-w! cx f w fn-id))
                 (set! fa w.arun)
+                (set! ra w.aret)
+                (set! ma (__tl_make-array i64 (* 2 args.len)))
                 (when (!= held 0) (set! val (bit-or held f.external)))]
               [ok
-                (unless
-                  f.propagating
-                  (effect_words.push-ref! (&mut w.reads) cl))
                 (set! fa (tc-ff-rd f (- -2 cl) -3))
                 (set! ra (tc-ff-rd f (- -2 cl) -2))
                 (set! fn (array-length (array-ref f.fwds cl)))
                 (set! val (tc-ff-ret! f w cl))
                 (when (> fn 0) (set! ma (__tl_make-array i64 (* 2 args.len))))]
-              [(and (= cl cnt) (!= f.external 0) (tc-ff-fn? cx w fn-id en))
+              [(and (= cl cnt) (!= f.external 0) (tc-ff-fn? cx w fn-id))
                 (set! held f.external)
                 (set! val f.external)]
               [else unit])
             (for [i (iterator.range 0 args.len)]
               (let
                 [m (tc-ff-w! cx f w (ast.ast-expr-list-get args i 0))]
-                [a w.arun]
+                (when (!= w.arun 0) (set! am (bit-or am (tc-ff-bit i))))
                 (when
-                  (> fn 0)
+                  (> (array-length ma) 0)
                   (set! (array-ref ma (* 2 i)) m)
-                  (set! (array-ref ma (+ (* 2 i) 1)) a))
+                  (set! (array-ref ma (+ (* 2 i) 1)) w.arun))
                 (set! val (bit-or val (tc-ff-p! f w cl i m)))
                 (when (tc-ff-has? fa i) (tc-ff-n! w m 2))
                 (when (!= held 0) (tc-ff-fwd! f w m held i))
                 (when
                   (or (< cl 0) (and ok (!= (bit-and (tc-ff-rd f cl i) 8) 0)))
-                  (set! ra (bit-or ra a)))))
+                  (set! ra (bit-or ra w.arun))
+                  (set! rr (bit-or rr w.aret)))))
+            (when
+              (!= am 0)
+              (if dyn?
+                (for [i (iterator.range 0 args.len)]
+                  (when
+                    (!= am (tc-ff-bit i))
+                    (set! fa (bit-or fa (tc-ff-bit i)))
+                    (tc-ff-n! w (array-ref ma (* 2 i)) 2)))
+                (for [k (iterator.range 0 fn)]
+                  (let
+                    [e (array-ref (array-ref f.fwds cl) k)]
+                    [q (bit-and (shr e 16) 65535)]
+                    (when
+                      (tc-ff-has? am (shr e 32))
+                      (set! rq (bit-or rq (tc-ff-bit q))))))))
             (for [k (iterator.range 0 fn)]
               (let
                 [e (array-ref (array-ref f.fwds cl) k)]
@@ -111123,20 +111160,33 @@
                 (when (or (>= i args.len) (>= q args.len)) (continue))
                 (let
                   [mi (array-ref ma (* 2 i))]
-                  [mq (array-ref ma (* 2 q))]
                   (when
-                    (tc-ff-has? (array-ref ma (+ (* 2 q) 1)) j)
+                    (or
+                      (tc-ff-has? (array-ref ma (+ (* 2 q) 1)) j)
+                      (and (tc-ff-has? rq q) (!= am (tc-ff-bit i))))
                     (set! fa (bit-or fa (tc-ff-bit i)))
                     (tc-ff-n! w mi 2))
-                  (tc-ff-fwd! f w mi mq j))))
+                  (tc-ff-fwd! f w mi (array-ref ma (* 2 q)) j))))
             (when
-              (and (!= fa 0) (= f.external 0))
-              (let
-                [u (tc-global-effect-unwrapped-id bs fn-id)]
-                (effect_words.push-ref! (&mut w.out) (- -1 u))
-                (effect_words.push-ref! (&mut w.out) fa)))
+              (!= ra 0)
+              (set! w.arun ra)
+              (set! w.aret ra)
+              (for [i (iterator.range 0 args.len)]
+                (let
+                  [ai (ast.ast-expr-list-get args i 0)]
+                  (when
+                    (and (tc-flow-lends? cx (& w.c) ai) (tc-ff-fn? cx w ai))
+                    (let
+                      [bi (tc-ff-idx cx w (tc-flow-root cx (& w.c) ai) en)]
+                      [bm (effect_words.get (& w.masks) bi 0)]
+                      (when (>= bi w.c.base) (tc-ff-grow! w bi 0))
+                      (when
+                        (or (< bi w.c.base) (!= bm 0))
+                        (set! w.ret (bit-or w.ret ra))))))))
+            (when (= f.external 0) (tc-ff-out! w fn-id fa))
             (tc-ff-n! w held 1)
             (set! w.arun ra)
+            (set! w.aret rr)
             val)]
         [(Let p)
           (match (& (deref p))
@@ -111152,28 +111202,32 @@
           (match (& (deref p))
             [(WithResource ls body)
               (let
-                [cls (__tl_make-array i64 ls.len)]
+                [cls (__tl_make-array i64 (* 2 ls.len))]
                 [fb (ast.ast-resource-binding-fallback)]
                 [tail : i64 0]
                 (for [i (iterator.range 0 ls.len)]
                   (match (ast.ast-resource-binding-list-get ls i fb)
                     [(Binding nm init cl _)
                       (let
-                        [m (tc-ff-w! cx f w init)]
-                        [ia w.arun]
+                        [cm (tc-ff-w! cx f w cl)]
+                        [a w.arun]
+                        [d (+ (tc-effect-callee! cx (&mut w.c) cl) 1)]
                         (set!
-                          (array-ref cls i)
-                          (tc-effect-callee! cx (&mut w.c) cl))
-                        (tc-ff-n! w (tc-ff-w! cx f w cl) 1)
-                        (when (tc-ff-has? w.arun 0) (tc-ff-n! w m 2))
-                        (set! w.arun ia)
-                        (tc-ff-b! cx w nm (No) init m))]))
+                          (array-ref cls (* 2 i))
+                          (bit-or (shl d 1) (bit-and a 1)))
+                        (set! (array-ref cls (+ (* 2 i) 1)) cm)
+                        (tc-ff-n! w cm 1)
+                        (when (= f.external 0) (tc-ff-out! w cl a))
+                        (tc-ff-b! cx w nm (No) init (tc-ff-w! cx f w init)))]))
                 (for [i (iterator.range 0 body.len)]
                   (set! tail (tc-ff-w! cx f w (ast.ast-expr-list-get body i 0))))
                 (for [i (iterator.range 0 ls.len)]
                   (let
                     [m (effect_words.get (& w.masks) (+ en i) 0)]
-                    (tc-ff-inv! f w (array-ref cls i) m)))
+                    [c (array-ref cls (* 2 i))]
+                    (when (!= (bit-and c 1) 0) (tc-ff-n! w m 2))
+                    (tc-ff-fwd! f w m (array-ref cls (+ (* 2 i) 1)) 0)
+                    (tc-ff-inv! f w (- (shr c 1) 1) m)))
                 tail)])]
         [(or (Begin xs) (Unsafe xs) (WithRegion _ xs) (WithScratch xs)
              (WithEscape _ xs) (InArena _ xs))
@@ -111213,7 +111267,7 @@
                   (tc-ff-inv! f w (effect_words.get (& hs) i 0) m))))
             (tc-ff-b! cx w (tc-for-owned-name-id bs sn) (No) src m)
             (tc-global-effect-bind-index! (&mut w.c) inm)
-            (tc-ff-pad! w 0 0)
+            (tc-ff-pad! w 0 0 0)
             (tc-ff-w! cx f w (ast.ast-for-owned-state-body p))
             0)]
         [(ForOwnedStep p)
@@ -111224,8 +111278,10 @@
               (tc-for-owned-name-id bs (ast.ast-for-owned-step-binding-name p))]
             [b (tc-ff-idx cx w sn en)]
             [m (effect_words.get (& w.masks) b 0)]
+            [a (effect_words.get (& w.aruns) (* 2 b) 0)]
+            [r (effect_words.get (& w.aruns) (+ (* 2 b) 1) 0)]
             (tc-global-effect-bind-push! (&mut w.c) bn (No) -1)
-            (tc-ff-pad! w m (effect_words.get (& w.aruns) b 0))
+            (tc-ff-pad! w m a r)
             (tc-ff-w! cx f w (ast.ast-for-owned-step-body p))
             0)]
         [(Lambda p)
@@ -111241,7 +111297,7 @@
                 [ls (effect_words.new)]
                 (set! w.c.base en)
                 (tc-global-effect-bind-params! (&mut w.c) ps)
-                (tc-ff-pad! w 0 0)
+                (tc-ff-pad! w 0 0 0)
                 (for [i (iterator.range 0 ps.len)]
                   (match (ast.ast-param-list-get ps i (ast.ast-param-fallback))
                     [(Param _ ty _)
@@ -111279,6 +111335,7 @@
                   (set! w.scoped sc)
                   (set! w.used used)
                   (set! w.effects eff)
+                  (set! w.aret (bit-or w.ret w.arun))
                   (set! w.ret sr)
                   (set! w.arun la)
                   held))])]
@@ -111288,9 +111345,11 @@
               (let
                 [held (tc-ff-w! cx f w scrut)]
                 [ha w.arun]
+                [hr w.aret]
                 [am (tc-global-effect-match cx (& w.c) scrut arms)]
                 [val : i64 0]
                 [va : i64 0]
+                [vr : i64 0]
                 (for [i (iterator.range 0 arms.len)]
                   (match (ast.ast-match-arm-list-get
                     arms
@@ -111304,11 +111363,13 @@
                           (& pt)
                           (& am)
                           ps)
-                        (tc-ff-pad! w held ha)
+                        (tc-ff-pad! w held ha hr)
                         (set! val (bit-or val (tc-ff-w! cx f w bd)))
                         (set! va (bit-or va w.arun))
+                        (set! vr (bit-or vr w.aret))
                         (tc-ff-pop! w en))]))
                 (set! w.arun va)
+                (set! w.aret vr)
                 val)])]
         [(CloneOut fm st)
           (let
@@ -111325,7 +111386,7 @@
               (match (& expr)
                 [(Borrow m _ _) m]
                 [_ true])]
-            [widen? (and (!= f.external 0) mut? (tc-ff-fn? cx w pl en))]
+            [widen? (and (!= f.external 0) mut? (tc-ff-fn? cx w pl))]
             (when
               (>= b w.c.base)
               (tc-ff-loc! w b -1)
@@ -111362,6 +111423,7 @@
             (let
               [old (tc-ff-w! cx f w pl)]
               [oa w.arun]
+              [or0 w.aret]
               [m (tc-ff-w! cx f w val)]
               [rt
                 (if (>= nm 0)
@@ -111374,16 +111436,18 @@
                   (tc-global-effect-bound-contains? (& w.c) nm))]
               (if in?
                 (tc-ff-loc! w b m)
-                (tc-ff-n! w m 4))
+                (begin
+                  (tc-ff-n! w m 4)
+                  (set! w.ret (bit-or w.ret (bit-or w.arun w.aret)))))
               (when (>= b w.c.base) (tc-ff-grow! w b m))
-              (when rep? (set! w.arun oa))
+              (when rep? (set! w.arun oa) (set! w.aret or0))
               (if rep?
                 old
                 0)))]
         [(Try op)
           (let
             [val (tc-ff-w! cx f w op)]
-            (when (and (= val 0) (= w.arun 0)) (return 0))
+            (when (= (bit-or val (bit-or w.arun w.aret)) 0) (return 0))
             (match (tc-global-effect-known-type cx (& w.c) op en)
               [(Some ty)
                 (match (tc-result-info cx true ty)
@@ -111392,7 +111456,8 @@
                     (unless
                       (tc-fnflow-value? cx (& ok))
                       (set! val 0)
-                      (set! w.arun 0))
+                      (set! w.arun 0)
+                      (set! w.aret 0))
                     (return val)]
                   [_ unit])]
               [_ unit])
@@ -111415,19 +111480,22 @@
                 [_ -1])]
             [v : i64 0]
             [va : i64 0]
+            [vr : i64 0]
             (for [i (iterator.range 0 pre)]
               (let
                 [m (tc-ff-w! cx f w (ast.ast-expr-list-get (& ks) i 0))]
                 (when
                   (!= i skip)
                   (set! v (bit-or v m))
-                  (set! va (bit-or va w.arun)))))
+                  (set! va (bit-or va w.arun))
+                  (set! vr (bit-or vr w.aret)))))
             (set! w.arun va)
+            (set! w.aret vr)
             (if (< pre ks.len)
               (let
                 [out w.changed]
                 [r (tc-global-effect-bind-loop! (&mut w.c) (& expr))]
-                (tc-ff-pad! w 0 0)
+                (tc-ff-pad! w 0 0 0)
                 (let
                   [mid w.c.bindings.len]
                   (while true
@@ -111436,7 +111504,7 @@
                       (when
                         (and (<= r -2) (= i (+ pre 1)))
                         (tc-global-effect-bind-index! (&mut w.c) (- -2 r))
-                        (tc-ff-pad! w 0 0))
+                        (tc-ff-pad! w 0 0 0))
                       (let
                         [k (ast.ast-expr-list-get (& ks) i 0)]
                         (set! v (tc-ff-w! cx f w k))))
@@ -111451,17 +111519,18 @@
                   0]
                 [(or (Cast _ _) (PtrWrite _ _))
                   (tc-ff-n! w v 4)
-                  (set! w.arun 0)
+                  (set! w.ret (bit-or w.ret (bit-or w.arun w.aret)))
                   0]
                 [(PtrRead _) (bit-or v f.external)]
                 [(or (PtrToInt _) (Break) (Continue)) 0]
                 [_ v])))])]
     (tc-ff-pop! w en)
-    (if (or (and (= mask 0) (= w.arun 0)) (tc-ff-fn? cx w id w.c.bindings.len))
-      mask
-      (begin
-        (set! w.arun 0)
-        0))))
+    (when
+      (or (= (bit-or mask (bit-or w.arun w.aret)) 0) (tc-ff-fn? cx w id))
+      (return mask))
+    (set! w.arun 0)
+    (set! w.aret 0)
+    0))
 
 (define (tc-ff-q! [f : (&mut f TcFnflow)] [d : i64]) : unit
   (when
@@ -111522,7 +111591,7 @@
       [r0 (effect_words.new)]
       [a0 (effect_words.new)]
       [o0 (effect_words.new)]
-      [w (TcFnWalk c m0 w0 0 0 0 0 r0 a0 o0 0 0 base (- f.slots.len base))]
+      [w (TcFnWalk c m0 w0 0 0 0 0 r0 a0 o0 0 0 0 base (- f.slots.len base))]
       (when (> w.lbase 14) (set! w.lbase 14))
       (unsafe
         (set! w.c.graph.indirect ind)
@@ -111531,7 +111600,7 @@
           [(DefFn _ _ ps ret body _)
             (tc-global-effect-sync-cache! owner (&mut w.c))
             (tc-global-effect-bind-params! (&mut w.c) ps)
-            (tc-ff-pad! (&mut w) 0 0)
+            (tc-ff-pad! (&mut w) 0 0 0)
             (for [j (iterator.range 0 f.slots.len)]
               (let
                 [k (- j base)]
@@ -111709,9 +111778,9 @@
                           [mk row.arena-arg-store-mask]
                           [rm row.arena-return-mask]
                           (for [i (iterator.range 0 64)]
-                            (when
-                              (and (tc-ff-has? mk i) (tc-ff-set! f nx i 15))
-                              unit))
+                            (let
+                              [b (bit-and mk (shl 1 i))]
+                              (when (and (!= b 0) (tc-ff-set! f nx i 15)) unit)))
                           (for [i (iterator.range 0 (array-length ex))]
                             (when (tc-ff-set! f nx (array-ref ex i) 15) unit))
                           (set!
