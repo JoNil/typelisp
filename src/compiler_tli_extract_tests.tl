@@ -2292,3 +2292,62 @@
       (extract-fixture-fn (& row) "mk14-safe").summary.arena-return-mask
       0
       "mk14-safe ret mask")))
+
+(test
+  tli-fnflow-pr2-r2-soundness-fixes
+  (let
+    [row : tli.TliModuleRecord
+      (extract-fixture-module
+        "(module fixture)
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (skip [g : (-> unit)]) : unit (g))
+(define g-runner : (-> (-> unit) unit) skip)
+(define g-runner2 : (-> (-> unit) unit) skip)
+(define g-readonly : (-> (-> unit) unit) skip)
+(define (install [k : (-> (-> unit) unit)]) : unit (set! g-runner k))
+(define (copy-runner) : unit (set! g-runner2 g-runner))
+(define (run-it [g : (-> unit)]) : unit (g-runner g))
+(define (run-it2 [g : (-> unit)]) : unit (g-runner2 g))
+(define (get-runner) : (-> (-> unit) unit) g-runner)
+(define (run-readonly [g : (-> unit)]) : unit (g-readonly g))
+(define (safe-hof [f : (-> (-> unit) unit)] [g : (-> unit)]) : unit (f g))
+(define g-ins : (-> (-> (-> unit) unit) unit) install)
+")]
+    (test.assert-i64-eq
+      (extract-fixture-fn (& row) "run-it").summary.arena-arg-store-mask
+      1
+      "run-it arg store mask")
+    (test.assert-i64-eq
+      (extract-fixture-fn (& row) "run-it2").summary.arena-arg-store-mask
+      1
+      "run-it2 arg store mask")
+    (test.assert-true
+      (!= (extract-fixture-fn (& row) "get-runner").summary.arena-return-mask 0)
+      "get-runner ret mask nonzero")
+    (test.assert-i64-eq
+      (extract-fixture-value (& row) "g-runner").arena-run-mask
+      0
+      "g-runner value run mask unpolluted")
+    (test.assert-i64-eq
+      (extract-fixture-value (& row) "g-runner").arena-return-mask
+      0
+      "g-runner value ret mask unpolluted")
+    (test.assert-i64-eq
+      (extract-fixture-value (& row) "g-runner2").arena-run-mask
+      0
+      "g-runner2 value run mask unpolluted")
+    (test.assert-i64-eq
+      (extract-fixture-fn (& row) "run-readonly").summary.arena-arg-store-mask
+      0
+      "run-readonly safe mask")
+    (test.assert-i64-eq
+      (extract-fixture-fn (& row) "safe-hof").summary.arena-arg-store-mask
+      0
+      "safe-hof safe mask")
+    (test.assert-true
+      (!=
+        (bit-and
+          (extract-fixture-fn (& row) "install").summary.effect-flags
+          tli.tli-fn-arena-callback)
+        0)
+      "install escaped into g-ins")))

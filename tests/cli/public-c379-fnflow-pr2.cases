@@ -772,6 +772,360 @@ file lam-ovf15-direct/main.tl
   (check-kk))
 end-file
 
+# --- R2-1: Indirect / higher-order / Def-alias / with-resource calls to global-mutating fns ---
+
+file gtarget-alias/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (skip [g : (-> unit)]) : unit (g))
+(define g-runner : (-> (-> unit) unit) skip)
+(define (install [k : (-> (-> unit) unit)]) : unit (set! g-runner k))
+end-file
+file gtarget-alias/main.tl
+(define (main) : i64
+  (let [ins L.install] (ins L.scoped))
+  (L.g-runner keep)
+  (check-kk))
+end-file
+
+file gtarget-apply1-app/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (skip [g : (-> unit)]) : unit (g))
+(define g-runner : (-> (-> unit) unit) skip)
+(define (install [k : (-> (-> unit) unit)]) : unit (set! g-runner k))
+end-file
+file gtarget-apply1-app/main.tl
+(define (apply1 [f : (-> (-> (-> unit) unit) unit)] [k : (-> (-> unit) unit)]) : unit
+  (f k))
+(define (main) : i64
+  (apply1 L.install L.scoped)
+  (L.g-runner keep)
+  (check-kk))
+end-file
+
+file gtarget-apply1-dep/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (skip [g : (-> unit)]) : unit (g))
+(define g-runner : (-> (-> unit) unit) skip)
+(define (install [k : (-> (-> unit) unit)]) : unit (set! g-runner k))
+(define (apply1 [f : (-> (-> (-> unit) unit) unit)] [k : (-> (-> unit) unit)]) : unit
+  (f k))
+end-file
+file gtarget-apply1-dep/main.tl
+(define (main) : i64
+  (L.apply1 L.install L.scoped)
+  (L.g-runner keep)
+  (check-kk))
+end-file
+
+file gtarget-lam/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (skip [g : (-> unit)]) : unit (g))
+(define g-runner : (-> (-> unit) unit) skip)
+(define (install [k : (-> (-> unit) unit)]) : unit (set! g-runner k))
+end-file
+file gtarget-lam/main.tl
+(define (main) : i64
+  (let [cb (lambda ([k : (-> (-> unit) unit)]) : unit (L.install k))]
+    (cb L.scoped))
+  (L.g-runner keep)
+  (check-kk))
+end-file
+
+file gtarget-def-alias/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (skip [g : (-> unit)]) : unit (g))
+(define g-runner : (-> (-> unit) unit) skip)
+(define (install [k : (-> (-> unit) unit)]) : unit (set! g-runner k))
+(define g-ins : (-> (-> (-> unit) unit) unit) install)
+end-file
+file gtarget-def-alias/main.tl
+(define (setup) : unit (L.g-ins L.scoped))
+(define (main) : i64
+  (setup)
+  (L.g-runner keep)
+  (check-kk))
+end-file
+
+file gtarget-with-res/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (skip [g : (-> unit)]) : unit (g))
+(define g-runner : (-> (-> unit) unit) skip)
+(define (install [k : (-> (-> unit) unit)]) : unit (set! g-runner k))
+end-file
+file gtarget-with-res/main.tl
+(define (main) : i64
+  (with ([k L.scoped L.install]) unit)
+  (L.g-runner keep)
+  (check-kk))
+end-file
+
+file gtarget-safe/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (skip [g : (-> unit)]) : unit (g))
+(define g-runner : (-> (-> unit) unit) skip)
+(define (install [k : (-> (-> unit) unit)]) : unit (set! g-runner k))
+(define (apply1 [f : (-> (-> (-> unit) unit) unit)] [k : (-> (-> unit) unit)]) : unit
+  (f k))
+(define g-ins : (-> (-> (-> unit) unit) unit) install)
+end-file
+file gtarget-safe/main.tl
+(define (main) : i64
+  (let [ins L.install] (ins L.skip))
+  (L.apply1 L.install L.skip)
+  (let [cb (lambda ([k : (-> (-> unit) unit)]) : unit (L.install k))] (cb L.skip))
+  (L.g-ins L.skip)
+  (L.g-runner keep)
+  (check-kk))
+end-file
+
+# --- R2-2: Split .tli dep calling a parameter-mutated dep global runner ---
+
+file dep-mut-run/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (skip [g : (-> unit)]) : unit (g))
+(define g-runner : (-> (-> unit) unit) skip)
+(define (install [k : (-> (-> unit) unit)]) : unit (set! g-runner k))
+(define (run-it [g : (-> unit)]) : unit (g-runner g))
+end-file
+file dep-mut-run/main.tl
+(define (main) : i64
+  (L.install L.scoped)
+  (L.run-it keep)
+  (check-kk))
+end-file
+
+file dep-mut-run-2hop/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (skip [g : (-> unit)]) : unit (g))
+(define g-runner : (-> (-> unit) unit) skip)
+(define g-runner2 : (-> (-> unit) unit) skip)
+(define (install [k : (-> (-> unit) unit)]) : unit (set! g-runner k))
+(define (copy-g) : unit (set! g-runner2 g-runner))
+(define (run-g2 [g : (-> unit)]) : unit (g-runner2 g))
+end-file
+file dep-mut-run-2hop/main.tl
+(define (main) : i64
+  (L.install L.scoped)
+  (L.copy-g)
+  (L.run-g2 keep)
+  (check-kk))
+end-file
+
+file dep-mut-get/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (skip [g : (-> unit)]) : unit (g))
+(define g-runner : (-> (-> unit) unit) skip)
+(define (install [k : (-> (-> unit) unit)]) : unit (set! g-runner k))
+(define (get-runner) : (-> (-> unit) unit) g-runner)
+end-file
+file dep-mut-get/main.tl
+(define (main) : i64
+  (L.install L.scoped)
+  (let [r (L.get-runner)] (r keep))
+  (check-kk))
+end-file
+
+file dep-mut-safe/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (skip [g : (-> unit)]) : unit (g))
+(define g-runner : (-> (-> unit) unit) skip)
+(define g-readonly : (-> (-> unit) unit) skip)
+(define (install [k : (-> (-> unit) unit)]) : unit (set! g-runner k))
+(define (run-it [g : (-> unit)]) : unit (g-runner g))
+(define (run-readonly [g : (-> unit)]) : unit (g-readonly g))
+(define (safe-hof [f : (-> (-> unit) unit)] [g : (-> unit)]) : unit (f g))
+end-file
+file dep-mut-safe/main.tl
+(define (main) : i64
+  (L.g-runner keep)
+  (L.run-readonly keep)
+  (L.safe-hof L.skip keep)
+  (check-kk))
+end-file
+
+# --- R2-3: Deref writes through &mut inside containers ---
+
+file mut-in-box/lib.tl
+(defstruct BoxR (f (-> (-> unit) unit)))
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (skip [g : (-> unit)]) : unit (g))
+end-file
+file mut-in-box/main.tl
+(define (main) : i64
+  (let [b (L.BoxR L.skip)]
+    (let [bx (box (&mut b))] (set! (deref (deref bx)).f L.scoped))
+    (let [s b.f] (s keep)))
+  (check-kk))
+end-file
+
+file mut-in-box-set/lib.tl
+(defstruct BoxR (f (-> (-> unit) unit)))
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (skip [g : (-> unit)]) : unit (g))
+end-file
+file mut-in-box-set/main.tl
+(define (main) : i64
+  (let [b (L.BoxR L.skip)]
+    (let [bx (box (&mut b))] (set! (deref (deref bx)) (L.BoxR L.scoped)))
+    (let [s b.f] (s keep)))
+  (check-kk))
+end-file
+
+file mut-in-tuple/lib.tl
+(defstruct BoxR (f (-> (-> unit) unit)))
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (skip [g : (-> unit)]) : unit (g))
+end-file
+file mut-in-tuple/main.tl
+(define (main) : i64
+  (let [b (L.BoxR L.skip)]
+    (let [t : (Tuple (&mut b L.BoxR)) (tuple (&mut b))]
+      (set! (deref (tuple-ref t 0)).f L.scoped))
+    (let [s b.f] (s keep)))
+  (check-kk))
+end-file
+
+file mut-in-array/lib.tl
+(defstruct BoxR (f (-> (-> unit) unit)))
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (skip [g : (-> unit)]) : unit (g))
+end-file
+file mut-in-array/main.tl
+(define (main) : i64
+  (let [b (L.BoxR L.skip)]
+    (let [a : (Array (&mut b L.BoxR) 1) (array (&mut b))]
+      (set! (deref (array-ref a 0)).f L.scoped))
+    (let [s b.f] (s keep)))
+  (check-kk))
+end-file
+
+file mut-in-struct/lib.tl
+(defstruct BoxR (f (-> (-> unit) unit)))
+(defstruct MutWrap (:lifetimes r) (p (&mut r BoxR)))
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (skip [g : (-> unit)]) : unit (g))
+end-file
+file mut-in-struct/main.tl
+(define (main) : i64
+  (let [b (L.BoxR L.skip)]
+    (let [w (L.MutWrap (&mut b))] (set! (deref w.p).f L.scoped))
+    (let [s b.f] (s keep)))
+  (check-kk))
+end-file
+
+file mut-in-enum/lib.tl
+(defstruct BoxR (f (-> (-> unit) unit)))
+(defenum MutOpt (:lifetimes r) (Some (&mut r BoxR)) (None))
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (skip [g : (-> unit)]) : unit (g))
+end-file
+file mut-in-enum/main.tl
+(define (main) : i64
+  (let [b (L.BoxR L.skip)]
+    (let [o (L.MutOpt.Some (&mut b))]
+      (match o
+        [(Some p) (set! (deref p).f L.scoped)]
+        [(None) unit]))
+    (let [s b.f] (s keep)))
+  (check-kk))
+end-file
+
+file mut-in-struct-box/lib.tl
+(defstruct BoxR (f (-> (-> unit) unit)))
+(defstruct BoxMutWrap (:lifetimes r) (bx (Box (&mut r BoxR))))
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (skip [g : (-> unit)]) : unit (g))
+end-file
+file mut-in-struct-box/main.tl
+(define (main) : i64
+  (let [b (L.BoxR L.skip)]
+    (let [w (L.BoxMutWrap (box (&mut b)))]
+      (set! (deref (deref w.bx)).f L.scoped))
+    (let [s b.f] (s keep)))
+  (check-kk))
+end-file
+
+file mut-in-box-global/lib.tl
+(defstruct BoxR (f (-> (-> unit) unit)))
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (skip [g : (-> unit)]) : unit (g))
+(define g-boxr : BoxR (BoxR skip))
+(define (install [k : (-> (-> unit) unit)]) : unit
+  (let [bx (box (&mut g-boxr))]
+    (set! (deref (deref bx)).f k)))
+end-file
+file mut-in-box-global/main.tl
+(define (main) : i64
+  (L.install L.scoped)
+  (let [s L.g-boxr.f] (s keep))
+  (check-kk))
+end-file
+
+file mut-in-container-safe/lib.tl
+(defstruct BoxR (f (-> (-> unit) unit)))
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (skip [g : (-> unit)]) : unit (g))
+end-file
+file mut-in-container-safe/main.tl
+(define (main) : i64
+  (let [b (L.BoxR L.skip)]
+    (let [bx (box (L.BoxR L.skip))] (set! (deref bx).f L.scoped))
+    (let [bx2 : (Box L.BoxR) (box (L.BoxR L.skip))]
+      (set! (deref bx2) (L.BoxR L.scoped)))
+    (let [a : (Array (Box L.BoxR) 1) (array (box (L.BoxR L.skip)))]
+      (set! (deref (array-ref a 0)).f L.scoped))
+    (let [s b.f] (s keep)))
+  (check-kk))
+end-file
+
+# --- R2-4: Call with > 63 args (bit-62 self-exclusion clamping) ---
+
+file call64-dyn/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (skip [g : (-> unit)]) : unit (g))
+(define (run64
+  [a0 : i64] [a1 : i64] [a2 : i64] [a3 : i64] [a4 : i64] [a5 : i64] [a6 : i64] [a7 : i64]
+  [a8 : i64] [a9 : i64] [a10 : i64] [a11 : i64] [a12 : i64] [a13 : i64] [a14 : i64] [a15 : i64]
+  [a16 : i64] [a17 : i64] [a18 : i64] [a19 : i64] [a20 : i64] [a21 : i64] [a22 : i64] [a23 : i64]
+  [a24 : i64] [a25 : i64] [a26 : i64] [a27 : i64] [a28 : i64] [a29 : i64] [a30 : i64] [a31 : i64]
+  [a32 : i64] [a33 : i64] [a34 : i64] [a35 : i64] [a36 : i64] [a37 : i64] [a38 : i64] [a39 : i64]
+  [a40 : i64] [a41 : i64] [a42 : i64] [a43 : i64] [a44 : i64] [a45 : i64] [a46 : i64] [a47 : i64]
+  [a48 : i64] [a49 : i64] [a50 : i64] [a51 : i64] [a52 : i64] [a53 : i64] [a54 : i64] [a55 : i64]
+  [a56 : i64] [a57 : i64] [a58 : i64] [a59 : i64] [a60 : i64] [a61 : i64]
+  [f : (-> unit)] [k : (-> (-> unit) unit)]) : unit
+  (k f))
+end-file
+file call64-dyn/main.tl
+(define (main) : i64
+  (let [r L.run64]
+    (r 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+       0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 keep L.scoped))
+  (check-kk))
+end-file
+
+file call64-safe/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (skip [g : (-> unit)]) : unit (g))
+(define (run64
+  [a0 : i64] [a1 : i64] [a2 : i64] [a3 : i64] [a4 : i64] [a5 : i64] [a6 : i64] [a7 : i64]
+  [a8 : i64] [a9 : i64] [a10 : i64] [a11 : i64] [a12 : i64] [a13 : i64] [a14 : i64] [a15 : i64]
+  [a16 : i64] [a17 : i64] [a18 : i64] [a19 : i64] [a20 : i64] [a21 : i64] [a22 : i64] [a23 : i64]
+  [a24 : i64] [a25 : i64] [a26 : i64] [a27 : i64] [a28 : i64] [a29 : i64] [a30 : i64] [a31 : i64]
+  [a32 : i64] [a33 : i64] [a34 : i64] [a35 : i64] [a36 : i64] [a37 : i64] [a38 : i64] [a39 : i64]
+  [a40 : i64] [a41 : i64] [a42 : i64] [a43 : i64] [a44 : i64] [a45 : i64] [a46 : i64] [a47 : i64]
+  [a48 : i64] [a49 : i64] [a50 : i64] [a51 : i64] [a52 : i64] [a53 : i64] [a54 : i64] [a55 : i64]
+  [a56 : i64] [a57 : i64] [a58 : i64] [a59 : i64] [a60 : i64] [a61 : i64]
+  [f : (-> unit)] [k : (-> (-> unit) unit)]) : unit
+  (k f))
+end-file
+file call64-safe/main.tl
+(define (main) : i64
+  (let [r L.run64]
+    (r 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+       0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 keep L.skip))
+  (check-kk))
+end-file
+
 # --- Steps ---
 
 step wrap-alias
@@ -1306,3 +1660,219 @@ sh sh "{{dir}}/mk.sh" "{{dir}}" lam-ovf15-direct
 run build "{{dir}}/lam-ovf15-direct/one.tl" --target {{host-target}}
 exit 1
 stderr contains error[E0205]
+
+# --- R2-1 steps ---
+step gtarget-alias
+sh sh "{{dir}}/mk.sh" "{{dir}}" gtarget-alias
+run build --manifest-path "{{dir}}/gtarget-alias/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step gtarget-alias-one
+run build "{{dir}}/gtarget-alias/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+
+step gtarget-apply1-app
+sh sh "{{dir}}/mk.sh" "{{dir}}" gtarget-apply1-app
+run build --manifest-path "{{dir}}/gtarget-apply1-app/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step gtarget-apply1-app-one
+run build "{{dir}}/gtarget-apply1-app/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+
+step gtarget-apply1-dep
+sh sh "{{dir}}/mk.sh" "{{dir}}" gtarget-apply1-dep
+run build --manifest-path "{{dir}}/gtarget-apply1-dep/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step gtarget-apply1-dep-one
+run build "{{dir}}/gtarget-apply1-dep/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+
+step gtarget-lam
+sh sh "{{dir}}/mk.sh" "{{dir}}" gtarget-lam
+run build --manifest-path "{{dir}}/gtarget-lam/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step gtarget-lam-one
+run build "{{dir}}/gtarget-lam/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+
+step gtarget-def-alias
+sh sh "{{dir}}/mk.sh" "{{dir}}" gtarget-def-alias
+run build --manifest-path "{{dir}}/gtarget-def-alias/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step gtarget-def-alias-one
+run build "{{dir}}/gtarget-def-alias/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+
+step gtarget-with-res
+sh sh "{{dir}}/mk.sh" "{{dir}}" gtarget-with-res
+run build --manifest-path "{{dir}}/gtarget-with-res/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step gtarget-with-res-one
+run build "{{dir}}/gtarget-with-res/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+
+step gtarget-safe
+sh sh "{{dir}}/mk.sh" "{{dir}}" gtarget-safe
+run run --manifest-path "{{dir}}/gtarget-safe/app/typelisp.pkg" --target {{host-target}}
+exit 3
+step gtarget-safe-one
+run run "{{dir}}/gtarget-safe/one.tl" --target {{host-target}}
+exit 3
+
+# --- R2-2 steps ---
+step dep-mut-run
+sh sh "{{dir}}/mk.sh" "{{dir}}" dep-mut-run
+run build --manifest-path "{{dir}}/dep-mut-run/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step dep-mut-run-one
+run build "{{dir}}/dep-mut-run/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+
+step dep-mut-run-2hop
+sh sh "{{dir}}/mk.sh" "{{dir}}" dep-mut-run-2hop
+run build --manifest-path "{{dir}}/dep-mut-run-2hop/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step dep-mut-run-2hop-one
+run build "{{dir}}/dep-mut-run-2hop/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+
+step dep-mut-get
+sh sh "{{dir}}/mk.sh" "{{dir}}" dep-mut-get
+run build --manifest-path "{{dir}}/dep-mut-get/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step dep-mut-get-one
+run build "{{dir}}/dep-mut-get/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+
+step dep-mut-safe
+sh sh "{{dir}}/mk.sh" "{{dir}}" dep-mut-safe
+run run --manifest-path "{{dir}}/dep-mut-safe/app/typelisp.pkg" --target {{host-target}}
+exit 3
+step dep-mut-safe-one
+run run "{{dir}}/dep-mut-safe/one.tl" --target {{host-target}}
+exit 3
+
+# --- R2-3 steps ---
+step mut-in-box
+sh sh "{{dir}}/mk.sh" "{{dir}}" mut-in-box
+run build --manifest-path "{{dir}}/mut-in-box/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step mut-in-box-one
+run build "{{dir}}/mut-in-box/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+
+step mut-in-box-set
+sh sh "{{dir}}/mk.sh" "{{dir}}" mut-in-box-set
+run build --manifest-path "{{dir}}/mut-in-box-set/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step mut-in-box-set-one
+run build "{{dir}}/mut-in-box-set/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+
+step mut-in-tuple
+sh sh "{{dir}}/mk.sh" "{{dir}}" mut-in-tuple
+run build --manifest-path "{{dir}}/mut-in-tuple/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step mut-in-tuple-one
+run build "{{dir}}/mut-in-tuple/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+
+step mut-in-array
+sh sh "{{dir}}/mk.sh" "{{dir}}" mut-in-array
+run build --manifest-path "{{dir}}/mut-in-array/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step mut-in-array-one
+run build "{{dir}}/mut-in-array/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+
+step mut-in-struct
+sh sh "{{dir}}/mk.sh" "{{dir}}" mut-in-struct
+run build --manifest-path "{{dir}}/mut-in-struct/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step mut-in-struct-one
+run build "{{dir}}/mut-in-struct/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+
+step mut-in-enum
+sh sh "{{dir}}/mk.sh" "{{dir}}" mut-in-enum
+run build --manifest-path "{{dir}}/mut-in-enum/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step mut-in-enum-one
+run build "{{dir}}/mut-in-enum/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+
+step mut-in-struct-box
+sh sh "{{dir}}/mk.sh" "{{dir}}" mut-in-struct-box
+run build --manifest-path "{{dir}}/mut-in-struct-box/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step mut-in-struct-box-one
+run build "{{dir}}/mut-in-struct-box/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+
+step mut-in-box-global
+sh sh "{{dir}}/mk.sh" "{{dir}}" mut-in-box-global
+run build --manifest-path "{{dir}}/mut-in-box-global/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step mut-in-box-global-one
+run build "{{dir}}/mut-in-box-global/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+
+step mut-in-container-safe
+sh sh "{{dir}}/mk.sh" "{{dir}}" mut-in-container-safe
+run run --manifest-path "{{dir}}/mut-in-container-safe/app/typelisp.pkg" --target {{host-target}}
+exit 3
+step mut-in-container-safe-one
+run run "{{dir}}/mut-in-container-safe/one.tl" --target {{host-target}}
+exit 3
+
+# --- R2-4 steps ---
+step call64-dyn
+sh sh "{{dir}}/mk.sh" "{{dir}}" call64-dyn
+run build --manifest-path "{{dir}}/call64-dyn/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step call64-dyn-one
+run build "{{dir}}/call64-dyn/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+
+step call64-safe
+sh sh "{{dir}}/mk.sh" "{{dir}}" call64-safe
+run run --manifest-path "{{dir}}/call64-safe/app/typelisp.pkg" --target {{host-target}}
+exit 3
+step call64-safe-one
+run run "{{dir}}/call64-safe/one.tl" --target {{host-target}}
+exit 3
