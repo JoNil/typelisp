@@ -1715,13 +1715,10 @@
 
 (define (decl-provenance [decl : (& decl ast.AstDecl)])
   (:cold) : CompilerSemanticProvenance
-  (match (ast.ast-decl-generated-meta decl)
+  (match (ast.ast-decl-generated-meta-ref decl)
     [(No) EditableSource]
     [(Some generator item _ key)
-      (Generated
-        (string.copy (& generator))
-        (string.copy (& item))
-        (string.copy (& key)))]))
+      (Generated (string.copy generator) (string.copy item) (string.copy key))]))
 
 (define (decl-retains-checked-let-facts? [decl : (& decl ast.AstDecl)])
   (:cold) : bool
@@ -2067,7 +2064,7 @@
     (ast.ast-decl-opaque? decl)
     (if (< child-index 0)
       (ast.ast-decl-has-opaque-field? decl)
-      (ast.ast-decl-opaque-field? (& (ast.ast-decl-unwrapped decl)) child-index))))
+      (ast.ast-decl-opaque-field? (ast.ast-decl-unwrapped-ref decl) child-index))))
 
 (define (member-visible?
   [ctx : tc.TcContext]
@@ -5929,7 +5926,7 @@
                   (tc.macro-decl-module-display module-id)
                   module-id))]
             [generated : bool
-              (match (ast.ast-decl-generated-meta decl)
+              (match (ast.ast-decl-generated-meta-ref decl)
                 [(No) false]
                 [(Some _ _ _ _) true])]
             [provenance : CompilerSemanticProvenance (decl-provenance decl)]

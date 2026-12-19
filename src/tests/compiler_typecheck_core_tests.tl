@@ -7561,9 +7561,8 @@
         (unsafe
           (ptr-read (ptr-offset (__tl_array-data summary.decls) b-slot)))]
       [generated-meta-ok : bool
-        (match (let
-          [decl (ast.ast-decl-list-ref a-decls 0)]
-          (ast.ast-decl-generated-meta decl))
+        (match (ast.ast-decl-generated-meta-ref
+          (ast.ast-decl-list-ref-borrowed (& a-decls) 0))
           [(Some _ _ _ key) (string.eq key "summary-key")]
           [(No) false])]
       ;; A later source-slot write must not affect the owned per-module list.
@@ -10033,33 +10032,29 @@
     [suffix-offset : i64 suffix.offset]
     (if (<= prefix-count suffix-offset)
       (let
-        [cursor : ast.AstDeclPathList prefix-rev]
         [write-index : i64 (- suffix-offset 1)]
-        [done : bool false]
-        (while (not done)
+        (for [index
+          (iterator.range 0 (ast.ast-decl-path-list-len (& prefix-rev)))]
           (let
+            [path : String (ast.ast-decl-path-list-get (& prefix-rev) index "")]
             [owner-id : i64
               (ast.ast-decl-path-list-owner-id
-                (& cursor)
-                0
+                (& prefix-rev)
+                index
                 cbi.compiler-builtin-id-fix-empty)]
             [provenance-id : i64
               (ast.ast-decl-path-list-provenance-id
-                (& cursor)
-                0
+                (& prefix-rev)
+                index
                 cbi.compiler-builtin-id-fix-empty)]
-            (match (ast.ast-decl-path-list-step cursor)
-              [(Nil) (set! done true)]
-              [(Cons path rest)
-                (set! (array-ref suffix.slots write-index) path)
-                (set! (array-ref suffix.owner-ids write-index) owner-id)
-                (set!
-                  (array-ref
-                    suffix.owner-ids
-                    (+ (array-length suffix.slots) write-index))
-                  provenance-id)
-                (-= write-index 1)
-                (set! cursor rest)])))
+            (set! (array-ref suffix.slots write-index) path)
+            (set! (array-ref suffix.owner-ids write-index) owner-id)
+            (set!
+              (array-ref
+                suffix.owner-ids
+                (+ (array-length suffix.slots) write-index))
+              provenance-id)
+            (-= write-index 1)))
         (ast.AstDeclPathList
           suffix.slots
           suffix.owner-ids

@@ -3245,7 +3245,7 @@
 (define (tc-macro-call-site-state-set-active-decl!
   [state : TcMacroCallSiteState]
   [path : (& str)]
-  [meta : ast.AstGeneratedDeclMeta]) : unit
+  [meta : (& meta ast.AstGeneratedDeclMeta)]) : unit
   (let
     [data : (MutPtr TcMacroCallSiteStateData)
       (tc-macro-call-site-state-ptr state)]
@@ -3259,9 +3259,9 @@
           (set! (deref data).active-key-id -1)]
         [(Some generator item _ key)
           (set! (deref data).active-editable false)
-          (set! (deref data).active-generator-id (ci.intern generator))
-          (set! (deref data).active-item-id (ci.intern item))
-          (set! (deref data).active-key-id (ci.intern key))]))))
+          (set! (deref data).active-generator-id (ci.intern-borrowed generator))
+          (set! (deref data).active-item-id (ci.intern-borrowed item))
+          (set! (deref data).active-key-id (ci.intern-borrowed key))]))))
 
 (define (tc-macro-call-site-state-active-decl [state : TcMacroCallSiteState]) : TcMacroCallSiteActiveDecl
   (let
@@ -3651,7 +3651,11 @@
   ;; in one file skip the provider map lookup. Kept in TcContextShared so
   ;; by-value TcContext stays 6 words.
   (provider-id i64)
-  (provider-provenance-id i64))
+  (provider-provenance-id i64)
+  ;; Arena owning this shared block, active comptime kinds map, and checks cache.
+  (owner-arena i64)
+  (ctfe-int-kinds i64)
+  (ctfe-checks i64))
 
 ;; A typecheck context is a Copy handle: the address of its TcContextShared
 ;; block, the body's job state (the most frequently read capability) and the
@@ -4358,8 +4362,9 @@
     [home : i64 (arena.tl_arena_current)]
     [_enter : unit
       (if (= owner 0)
-        unit
+        (set! shared.owner-arena home)
         (unsafe
+          (set! shared.owner-arena owner)
           (arena.tl_arena_set owner)))]
     [shared-registries-address : u64 shared.registries-address]
     [block : (Box TcContextShared) (box shared)]
@@ -4466,7 +4471,10 @@
           source-names)
         (TcSemanticObserver 0)
         (cload.compiler-load-provider-unknown)
-        -1))
+        -1
+        0
+        0
+        0))
     job-state
     module-id
     module-id
@@ -4522,7 +4530,10 @@
           body-state
           observer
           (cload.compiler-load-provider-unknown)
-          -1))
+          -1
+          0
+          0
+          0))
       job-state
       module-id
       module-id
@@ -4869,7 +4880,7 @@
   (Err String (TcSelectedSink store lease intern bind)))
 
 (defenum TcSelectedProbe
-  (Query)
+  (Query i64 i64)
   (Attempt typed.TypedAttemptId i64))
 
 (defenum TcSelectedProbeStart
@@ -5699,6 +5710,13 @@
       (when ,observed? (tc-semantic-observe-enter! ,ctx ,env ,expr-id))
       (match ,body
         [(TcSelectedResult.Ok ty occurrence next)
+          (when
+            (!= (tc-context-shared-field ,ctx ctfe-int-kinds i64) 0)
+            (ctfe_support.ctfe-kinds-put!
+              (tc-context-shared-field ,ctx ctfe-int-kinds i64)
+              ,expr-id
+              (ctfe_support.ctfe-scalar-type-kind
+                (& (tc-type-strip-region (tc-resolve-type-ref ,ctx (& ty)))))))
           ;; Record unadjusted intrinsic types and contextual checked facts.
           (match ,expected
             [(ast.AstMaybeType.No)
@@ -6913,7 +6931,7 @@
         (deref expected)
         (tc-ownership-source-copy source)
         sink)]
-    ;; Type literals are Expr values inside a transformer.
+    ;; Type literals are Expr values inside a transformer or comptime check.
     [(ast.AstExpr.TypeLiteral ty-id)
       (tc-selected-unrepresented
         (tc-infer-adapt-result
@@ -6921,9 +6939,7 @@
           env
           (deref expected)
           false
-          (if (tc-macro-walk-field
-            (tc-context-macro-state ctx)
-            defmacro-transformer-active)
+          (if (tc-ctfe-query-allowed? ctx)
             (ResultTcType.Ok (Expr))
             (ResultTcType.Err
               (str_cat.str-cat
@@ -10647,17 +10663,19 @@
               want
               "typecheck: match arm result type mismatch"))])]))
 
-(define (tc-match-arm-query-type
+(define (tc-selected-query-id
   [ctx : TcContext]
   [env : TcTypeEnv]
-  [body-id : i64]
-  [expected : (& expected ast.AstMaybeType)]) : ResultTcType
-  (let
-    [body : ast.AstExpr (tc-context-expr-get ctx body-id)]
-    (match (deref expected)
-      [(ast.AstMaybeType.No) (tc-expr ctx env body)]
-      [(ast.AstMaybeType.Some want)
-        (tc-expr-with-expected-or-actual ctx env body want)])))
+  [id : i64]
+  [expected : ast.AstMaybeType]) : ResultTcType
+  (tc-selected-project
+    (tc-infer-selected-operand-id
+      ctx
+      env
+      id
+      expected
+      (& tc-infer-unlocated-source-value)
+      TcSelectedSink.Query)))
 
 (define (tc-infer-selected-match-arm
   [walk : (& walk (TcMatchWalk arms))]
@@ -10697,6 +10715,7 @@
             (tc-type-env-scoped-runtime-active? env))
             (tc-type-env-scoped-runtime-current env).sidecar.stack.slot-count
             -1)]
+        [arm-mark : i64 (tc-ctfe-probe! ctx -2 false)]
         [result : (TcMatchArmResult store lease intern bind)
           (match (tc-bind-match-pattern
             ctx
@@ -10735,11 +10754,7 @@
                     (match (match next
                       [(TcSelectedSink.Query)
                         (tc-selected-unrepresented
-                          (tc-match-arm-query-type
-                            ctx
-                            arm-env
-                            body-id
-                            (& expected))
+                          (tc-selected-query-id ctx arm-env body-id expected)
                           TcSelectedSink.Query)]
                       [_
                         (tc-infer-selected-result-child
@@ -10766,11 +10781,11 @@
                                 [_
                                   (match (tc-selected-speculative-query
                                     ctx
-                                    (tc-match-arm-query-type
+                                    (tc-selected-query-id
                                       ctx
                                       arm-env
                                       body-id
-                                      (& expected)))
+                                      expected))
                                     [(ResultTcType.Err semantic)
                                       (string.eq (& message) (& semantic))]
                                     [_ false])]))]
@@ -10816,6 +10831,12 @@
                                       selected
                                       tracked-body)
                                     final-sink)])]))])]))])]
+        (tc-ctfe-probe!
+          ctx
+          arm-mark
+          (match (& result)
+            [(TcMatchArmResult.Ok _ _) true]
+            [_ false]))
         (tc-type-env-scoped-runtime-restore! saved)
         (when
           observed?
@@ -10943,36 +10964,42 @@
   [rows : (& rows TcSelectedMatchRows)]
   [first : TcMatchArmValue]
   [second : TcMatchArmValue]
+  [m : i64]
   [sink : (TcSelectedSink store lease intern bind)]) : (TcMatchJoin
     store
     lease
     intern
     bind)
-  (match (tc-merge-branch-type
-    (deref (& walk.ctx))
-    (deref (& walk.env))
-    first.ty
-    second.ty)
-    [(ResultTcType.Ok joined) (TcMatchJoin.Ok joined first second sink)]
-    [(ResultTcType.Err _)
+  (let
+    [ctx (deref (& walk.ctx))]
+    (match (tc-merge-branch-type ctx (deref (& walk.env)) first.ty second.ty)
+      [(ResultTcType.Ok joined)
+        (tc-ctfe-probe! ctx m true)
+        (return (TcMatchJoin.Ok joined first second sink))]
+      [(ResultTcType.Err _) (tc-ctfe-probe! ctx m false)]))
+  (let
+    [kept : i64 -1]
+    [res
       (match (tc-infer-selected-match-arm
         walk
         0
         rows
-        (ast.AstMaybeType.Some second.ty)
+        (Some second.ty)
         true
         sink)
         [(TcMatchArmResult.Ok adapted next)
+          (set! kept 1)
           (TcMatchJoin.Ok adapted.joined adapted second next)]
         [(TcMatchArmResult.Err _ true next)
           (match (tc-infer-selected-match-arm
             walk
             1
             rows
-            (ast.AstMaybeType.Some first.ty)
+            (Some first.ty)
             true
             next)
             [(TcMatchArmResult.Ok adapted after)
+              (set! kept 0)
               (TcMatchJoin.Ok adapted.joined first adapted after)]
             [(TcMatchArmResult.Err _ true after)
               (TcMatchJoin.Err
@@ -10980,13 +11007,25 @@
                 after)]
             [(TcMatchArmResult.Err message _ after)
               (TcMatchJoin.Err message after)])]
-        [(TcMatchArmResult.Err message _ next) (TcMatchJoin.Err message next)])]))
+        [(TcMatchArmResult.Err message _ next) (TcMatchJoin.Err message next)])]
+    (when
+      (and (>= kept 0) (!= m -3))
+      (match (tc-infer-selected-match-arm
+        walk
+        kept
+        rows
+        (No)
+        false
+        TcSelectedSink.Query)
+        [_ unit]))
+    res))
 
 (define (tc-infer-selected-match-at
   [walk : (& walk (TcMatchWalk arms))]
   [index : i64]
   [merged : ast.AstType]
   [previous : TcMatchArmValue]
+  [m : i64]
   [rows : TcSelectedMatchRows]
   [sink : (TcSelectedSink store lease intern bind)]) : (TcSelectedResult
     store
@@ -11049,7 +11088,7 @@
           [(TcMatchArmResult.Ok current next)
             (cond
               [(and inferred? (= index 1))
-                (tc-match-join-first-pair walk (& rows) previous current next)]
+                (tc-match-join-first-pair walk (& rows) previous current m next)]
               [inferred? (TcMatchJoin.Ok current.joined previous current next)]
               [else
                 (TcMatchJoin.Ok
@@ -11061,7 +11100,9 @@
                   current
                   next)])])]
       (match join
-        [(TcMatchJoin.Err message next) (TcSelectedResult.Err message next)]
+        [(TcMatchJoin.Err message next)
+          (tc-ctfe-probe! (deref (& walk.ctx)) m false)
+          (TcSelectedResult.Err message next)]
         [(TcMatchJoin.Ok joined prior current next)
           (match (tc-selected-match-add-arm
             (- index 1)
@@ -11077,6 +11118,7 @@
                 (+ index 1)
                 joined
                 current
+                -3
                 pending
                 after)])]))))
 
@@ -11290,7 +11332,7 @@
       [(TcSelectedSink.Query) true]
       [_ false])
     (return
-      (match (tc-expr-id ctx env scrut-id)
+      (match (tc-selected-query-id ctx env scrut-id ast.AstMaybeType.No)
         [(ResultTcType.Ok ty)
           (TcSelectedScrutinee.Ok ty TcSelectedMatchScrutinee.No sink)]
         [(ResultTcType.Err message) (TcSelectedScrutinee.Err message sink)])))
@@ -11999,25 +12041,36 @@
     lease
     intern
     bind)
-  (match (tc-infer-selected-match-arm
-    walk
-    0
-    (& rows)
-    (deref (& walk.expected))
-    false
-    sink)
-    [(TcMatchArmResult.Err message _ next) (TcSelectedResult.Err message next)]
-    [(TcMatchArmResult.Ok first next)
-      (tc-infer-selected-match-at
-        walk
-        1
-        (match (& walk.expected)
-          [(ast.AstMaybeType.Some want)
-            (tc-type-join-regions (deref (& walk.env)) want (& first.joined))]
-          [(ast.AstMaybeType.No) first.joined])
-        first
-        rows
-        next)]))
+  (let
+    [m
+      (match (& walk.expected)
+        [(No)
+          (if (> walk.arms.len 1)
+            (tc-ctfe-probe! (deref (& walk.ctx)) -2 false)
+            -3)]
+        [_ -3])]
+    (match (tc-infer-selected-match-arm
+      walk
+      0
+      (& rows)
+      (deref (& walk.expected))
+      false
+      sink)
+      [(TcMatchArmResult.Err message _ next)
+        (tc-ctfe-probe! (deref (& walk.ctx)) m false)
+        (TcSelectedResult.Err message next)]
+      [(TcMatchArmResult.Ok first next)
+        (tc-infer-selected-match-at
+          walk
+          1
+          (match (& walk.expected)
+            [(ast.AstMaybeType.Some want)
+              (tc-type-join-regions (deref (& walk.env)) want (& first.joined))]
+            [(ast.AstMaybeType.No) first.joined])
+          first
+          m
+          rows
+          next)])))
 
 (define (tc-infer-selected-match
   [ctx : TcContext]
@@ -19469,7 +19522,7 @@
   (let
     [ty
       (try
-        (match (tc-expr-id ctx env receiver)
+        (match (tc-selected-query-id ctx env receiver ast.AstMaybeType.No)
           [(ResultTcType.Ok ty) (ResultTcType.Ok ty)]
           [(ResultTcType.Err message)
             (tc-raw-deref-field-receiver-type
@@ -20193,7 +20246,9 @@
     bind)
   (match sink
     [(TcSelectedSink.Query)
-      (tc-selected-unrepresented (tc-expr-id ctx env id) TcSelectedSink.Query)]
+      (tc-selected-unrepresented
+        (tc-selected-query-id ctx env id (No))
+        TcSelectedSink.Query)]
     [(TcSelectedSink.Capture cap)
       (let
         [mark : i64 (array-length cap.bindings.receiver-tails)]
@@ -21318,17 +21373,7 @@
         (match (match (& children)
           [(TcBuiltinChildren.None)
             (tc-selected-unrepresented
-              (match want
-                [(ast.AstMaybeType.Some want)
-                  (tc-expr-with-expected-or-actual
-                    ctx
-                    env
-                    (& (tc-context-expr-get ctx id))
-                    want)]
-                [(ast.AstMaybeType.No)
-                  (if (= arm 22)
-                    (tc-expr-id ctx env id)
-                    (tc-expr ctx env (& (tc-context-expr-get ctx id))))])
+              (tc-selected-query-id ctx env id want)
               sink)]
           [(TcBuiltinChildren.Some _)
             (let
@@ -22562,6 +22607,15 @@
               (&mut callee)))))]
     (unless
       constructor?
+      (when
+        (and (or (= arm 18) (= arm 19)) (tc-ctfe-query-allowed? ctx))
+        (let
+          [found : ast.AstMaybeType ast.AstMaybeType.No]
+          [id (ctfe_support.ctfe-comptime-helper-call-name-id builtin.name-id)]
+          (tc-macro-helper-scan (TcTypeEnv 0 -1 0) id (&mut found))
+          (match found
+            [(Some ty) (return (TcSelectedCallTarget.Signature ty false false))]
+            [(No) unit])))
       (cond
         [(and (>= arm 9) (<= arm 12)) (return TcSelectedCallTarget.ArenaForm)]
         [(> arm 0) (return TcSelectedCallTarget.Builtin)]
@@ -22993,12 +23047,22 @@
                   expected
                   true)]))]
         [else
-          (tc-expr-with-expected-or-actual-core
-            ctx
-            env
-            (& (tc-effective-call-arg-expr ctx arg-id arg))
-            (deref want)
-            (not constructor?))])]
+          (if (and
+            (match arg
+              [(ast.AstExpr.Borrow _ _ _) false]
+              [_ true])
+            (or
+              constructor?
+              (match (tc-type-strip-region (tc-resolve-type-ref ctx want))
+                [(or (ast.AstType.Ref _ _) (ast.AstType.MutRef _ _)) false]
+                [_ true])))
+            (tc-selected-query-id ctx env arg-id (Some (deref want)))
+            (tc-expr-with-expected-or-actual-core
+              ctx
+              env
+              (& (tc-effective-call-arg-expr ctx arg-id arg))
+              (deref want)
+              (not constructor?)))])]
     (match (& typed-arg)
       [(Ok _) typed-arg]
       [(Err _)
@@ -27338,7 +27402,7 @@
   (match sink
     [(TcSelectedSink.Query)
       (tc-selected-place-unrepresented
-        (tc-expr-id ctx env id)
+        (tc-selected-query-id ctx env id ast.AstMaybeType.No)
         TcSelectedSink.Query)]
     [(TcSelectedSink.Capture cap)
       (let
@@ -28031,11 +28095,7 @@
                       ;; reference is a view only when read.
                       (match (if (or raw? (tc-selected-query? (& next)))
                         (tc-selected-unrepresented
-                          (tc-expr-with-expected-or-actual-id
-                            ctx
-                            env
-                            value-id
-                            want)
+                          (tc-selected-query-id ctx env value-id (Some want))
                           next)
                         (tc-infer-selected-id
                           ctx
@@ -31004,13 +31064,14 @@
 
 (define (tc-context-set-decl-path-provenance!
   [ctx : TcContext]
-  [paths : (& ast.AstDeclPathList)]) : unit
+  [paths : (& ast.AstDeclPathList)]
+  [index : i64]) : unit
   ;; A walk without a path lane keeps the source of the declaration it is in.
-  (if (= (ast.ast-decl-path-list-len paths) 0)
+  (if (>= index (ast.ast-decl-path-list-len paths))
     unit
     (tc-context-set-provenance-id!
       ctx
-      (ast.ast-decl-path-list-provenance-id paths 0 -1))))
+      (ast.ast-decl-path-list-provenance-id paths index -1))))
 
 (define (tc-context-with-type-module-id [ctx : TcContext] [module-id : i64]) : TcContext
   (set! ctx.type-module-id module-id)
@@ -33565,7 +33626,7 @@
   (define (compiler-tc-decl-profile-record
     [state : TcMacroState]
     [decl : (& ast.AstDecl)]) : unit
-    (match (ast.ast-decl-generated-meta decl)
+    (match (ast.ast-decl-generated-meta-ref decl)
       [(Some _ _ _ _)
         (compiler-tc-macro-profile-metric-add!
           state
@@ -33687,10 +33748,9 @@
     [(tc-located-error? message) (tc-located-error-diag message)]
     [else
       (let
-        [meta : ast.AstGeneratedDeclMeta (ast.ast-decl-generated-meta decl)]
         [diag : cdiag.CompilerDiagnostic
           (tc-decl-location-diag pools decl message)]
-        (match meta
+        (match (ast.ast-decl-generated-meta-ref decl)
           [(Some generator item _ key)
             (let
               [with-context : cdiag.CompilerDiagnostic
@@ -43583,112 +43643,65 @@
 ;; e Expr, x ExprList, s String, i i64, b bool, c char, n Never, C clause,
 ;; D clause list, B binding clause, F binding clause list, p pattern,
 ;; P pattern list, m match arm, M match arm list, t TypeInfo.
-(define tc-macro-helper-type-codes : String
-  "exsibcnCDBFpPmMt")
-
-(define (tc-macro-helper-code-type
-  [types : (& (__tl_dyn-array ast.AstType))]
-  [code : char]) : ast.AstType
-  (let
-    [index : i64 0]
-    (while (!= (string.string-ref tc-macro-helper-type-codes index) code)
-      (+= index 1))
-    (array-ref types index)))
-
-;; The type at signature position `at`, or unit past the parameters ending
-;; before `end`.
-(define (tc-macro-helper-param-type
-  [types : (& (__tl_dyn-array ast.AstType))]
-  [at : i64]
-  [end : i64]) : ast.AstType
-  (if (< at end)
-    (tc-macro-helper-code-type
-      types
-      (string.string-ref tc-macro-helper-signatures at))
-    (Unit)))
-
-(define (tc-macro-helper-env [env : TcTypeEnv]) : TcTypeEnv
-  (let
-    [types : (__tl_dyn-array ast.AstType) (__tl_make-array ast.AstType 16)]
-    [out : TcTypeEnv env]
-    [pos : i64 0]
-    (set! (array-ref types 0) (ast.AstType.Expr))
-    (set! (array-ref types 1) (ast.AstType.ExprList))
-    (set! (array-ref types 2) (ast.AstType.String))
-    (set! (array-ref types 3) (ast.AstType.I64))
-    (set! (array-ref types 4) (ast.AstType.Bool))
-    (set! (array-ref types 5) (ast.AstType.Char))
-    (set! (array-ref types 6) (ast.AstType.Never))
-    (set! (array-ref types 7) (tc-macro-expr-clause-type))
-    (set! (array-ref types 8) (tc-macro-expr-clause-list-type))
-    (set! (array-ref types 9) (tc-macro-expr-binding-clause-type))
-    (set! (array-ref types 10) (tc-macro-expr-binding-clause-list-type))
-    (set! (array-ref types 11) (tc-macro-pattern-type))
-    (set! (array-ref types 12) (tc-macro-pattern-list-type))
-    (set! (array-ref types 13) (tc-macro-match-arm-type))
-    (set! (array-ref types 14) (tc-macro-match-arm-list-type))
-    (set!
-      (array-ref types 15)
+(define (tc-macro-helper-code-type [at : i64]) : ast.AstType
+  (match (string.string-ref tc-macro-helper-signatures at)
+    ['e' (ast.AstType.Expr)]
+    ['x' (ast.AstType.ExprList)]
+    ['s' (ast.AstType.String)]
+    ['i' (ast.AstType.I64)]
+    ['b' (ast.AstType.Bool)]
+    ['c' (ast.AstType.Char)]
+    ['n' (ast.AstType.Never)]
+    ['C' (tc-macro-expr-clause-type)]
+    ['D' (tc-macro-expr-clause-list-type)]
+    ['B' (tc-macro-expr-binding-clause-type)]
+    ['F' (tc-macro-expr-binding-clause-list-type)]
+    ['p' (tc-macro-pattern-type)]
+    ['P' (tc-macro-pattern-list-type)]
+    ['m' (tc-macro-match-arm-type)]
+    ['M' (tc-macro-match-arm-list-type)]
+    [_
       (ast.AstType.Var
         (tc-stdlib-comptime-type-key-id
           "TypeInfo"
-          cbi.compiler-builtin-id-fix-TypeInfo)))
+          cbi.compiler-builtin-id-fix-TypeInfo))]))
+
+(define (tc-macro-helper-scan
+  [env : TcTypeEnv]
+  [target : i64]
+  [found : (&mut ast.AstMaybeType)]) : TcTypeEnv
+  (let
+    [pos : i64 0]
     (for [row (iterator.range 0 134)]
       (let
-        [start : i64 (+ pos 1)]
-        [end : i64 start]
+        [end (+ pos 1)]
+        [id
+          (cbi.compiler-builtin-ctfe-ref (array-ref tc-macro-helper-slots row))]
+        [a? (= (string.string-ref tc-macro-helper-signatures pos) 'a')]
+        [skip? (and (< target 0) a? (tc-source-name-bound-exact-id? env id))]
         (while (!= (string.string-ref tc-macro-helper-signatures end) '|')
           (+= end 1))
-        (let
-          [arity : i64 (- (- end start) 1)]
-          [ret : ast.AstType
-            (tc-macro-helper-code-type
-              (& types)
-              (string.string-ref tc-macro-helper-signatures (- end 1)))]
-          [a : ast.AstType
-            (tc-macro-helper-param-type (& types) start (- end 1))]
-          [b : ast.AstType
-            (tc-macro-helper-param-type (& types) (+ start 1) (- end 1))]
-          [c : ast.AstType
-            (tc-macro-helper-param-type (& types) (+ start 2) (- end 1))]
-          [d : ast.AstType
-            (tc-macro-helper-param-type (& types) (+ start 3) (- end 1))]
-          [ty : ast.AstType
-            (cond
-              [(= arity 0) (tc-fn0 ret)]
-              [(= arity 1) (tc-fn1 a ret)]
-              [(= arity 2) (tc-fn2 a b ret)]
-              [(= arity 3) (ast.ast-ty-func (tc-type-list3 a b c) (& ret))]
-              [else
-                (ast.ast-ty-func
-                  (ast.ast-type-cons
-                    (& a)
-                    (&
-                      (ast.ast-type-cons
-                        (& b)
-                        (&
-                          (ast.ast-type-cons
-                            (& c)
-                            (&
-                              (ast.ast-type-cons
-                                (& d)
-                                (& (ast.ast-type-list-new)))))))))
-                  (& ret))])]
-          [id : i64
-            (cbi.compiler-builtin-ctfe-ref
-              (array-ref tc-macro-helper-slots row))]
-          (set!
-            out
-            (if (= (string.string-ref tc-macro-helper-signatures pos) 'a')
-              (let
-                [env : TcTypeEnv out]
-                [name-id : i64 id]
-                (if (tc-source-name-bound-exact-id? env name-id)
-                  env
-                  (tc-bind-id env name-id ty)))
-              (tc-bind-id out id ty))))
+        (when
+          (or (= id target) (and (< target 0) (not skip?)))
+          (let
+            [params (ast.ast-type-list-new)]
+            [ret (tc-macro-helper-code-type (- end 1))]
+            (for [i (iterator.range (+ pos 1) (- end 1))]
+              (ast.ast-type-list-push
+                (&mut params)
+                (ast.ast-node-pool-reader-type-push
+                  (& (tc-macro-helper-code-type i)))))
+            (let
+              [sig (ast.ast-ty-func params (& ret))]
+              (when (= id target) (set! (deref found) (Some sig)) (return env))
+              (set! env (tc-bind-id env id sig)))))
         (set! pos (+ end 1))))
-    out))
+    env))
+
+(define (tc-macro-helper-env [env : TcTypeEnv]) : TcTypeEnv
+  (let
+    [ign : ast.AstMaybeType ast.AstMaybeType.No]
+    (tc-macro-helper-scan env -1 (&mut ign))))
 
 (defstruct TcMacroHelperStateData
   (ready bool)
@@ -55214,6 +55227,7 @@
   [ctx : TcContext]
   [decls : (& ast.AstDeclList)]
   [paths : (& paths ast.AstDeclPathList)]
+  [path-index : i64]
   [fallback-path : (& fallback-path str)]
   [module-id : i64]) : ResultTcSourcePolicyDiagnostic
   (match (ast.ast-decl-list-step decls)
@@ -55221,11 +55235,7 @@
     [(Cons decl rest)
       (let
         [rest : ast.AstDeclList rest]
-        [has-path? : bool (> (ast.ast-decl-path-list-len paths) 0)]
-        [rest-paths : ast.AstDeclPathList
-          (match (ast.ast-decl-path-list-step paths)
-            [(Cons _ path-rest) path-rest]
-            [(Nil) (ast.ast-decl-path-list-new)])]
+        [has-path? : bool (< path-index (ast.ast-decl-path-list-len paths))]
         (match (& decl)
           [(Module next-module)
             (let
@@ -55233,7 +55243,8 @@
                 (macro-hydrated-inert-run-length
                   (tc-context-expr-bases ctx)
                   (& rest)
-                  (& rest-paths)
+                  paths
+                  (+ path-index 1)
                   0
                   (ast.ast-decl-list-len (& rest))
                   next-module
@@ -55241,7 +55252,8 @@
               (tc-source-decl-list-policy-diagnostic-in-module
                 ctx
                 (& (tc-decl-list-drop rest skip))
-                (& (tc-decl-path-list-drop rest-paths skip))
+                paths
+                (+ path-index 1 skip)
                 fallback-path
                 next-module))]
           [(ModuleBody target-module body-box)
@@ -55251,7 +55263,7 @@
               [_set-provider
                 : unit
                 ;; The body's declarations share its path, so its source.
-                (tc-context-set-decl-path-provenance! ctx paths)]
+                (tc-context-set-decl-path-provenance! ctx paths path-index)]
               [body-res : ResultTcSourcePolicyDiagnostic
                 (let
                   [body-ctx : TcContext
@@ -55264,12 +55276,14 @@
                       body-ctx
                       body-box
                       (& (ast.ast-decl-path-list-new))
-                      (& (array-ref paths.slots paths.offset))
+                      0
+                      (& (array-ref paths.slots (+ paths.offset path-index)))
                       target-module)
                     (tc-source-decl-list-policy-diagnostic-in-module
                       body-ctx
                       body-box
                       (& (ast.ast-decl-path-list-new))
+                      0
                       fallback-path
                       target-module)))]
               [_restore-provider : unit
@@ -55280,11 +55294,12 @@
                   (tc-source-decl-list-policy-diagnostic-in-module
                     ctx
                     (& rest)
-                    (& rest-paths)
+                    paths
+                    (+ path-index 1)
                     fallback-path
                     module-id)]))]
           [_
-            (tc-context-set-decl-path-provenance! ctx paths)
+            (tc-context-set-decl-path-provenance! ctx paths path-index)
             (tc-job-state-set-policy-type-name! (tc-context-job-state ctx) -1)
             (match (tc-source-decl-policy-ok
               (tc-context-with-module-id
@@ -55298,7 +55313,8 @@
                 (tc-source-decl-list-policy-diagnostic-in-module
                   ctx
                   (& rest)
-                  (& rest-paths)
+                  paths
+                  (+ path-index 1)
                   fallback-path
                   module-id)]
               [(Err message)
@@ -55310,7 +55326,8 @@
                       decls
                       decl
                       (if has-path?
-                        (string.copy (& (array-ref paths.slots paths.offset)))
+                        (string.copy
+                          (& (ast.ast-decl-path-list-get paths path-index "")))
                         (string.copy fallback-path))
                       message)))])]))]))
 
@@ -55540,6 +55557,7 @@
               ctx
               decls-box
               paths
+              0
               ""
               (csym.compiler-symbol-root-module-id))]
           (tc-context-restore-provider! ctx prev-provider prev-prov-id)
@@ -60949,9 +60967,9 @@
   [ctx : TcContext]
   [env : TcTypeEnv]
   [decl : (& ast.AstDecl)]) : ResultTcUnit
-  (match (ast.ast-decl-unwrapped decl)
+  (match (ast.ast-decl-unwrapped-ref decl)
     [(DefFn _ name params _ _ _)
-      (try (tc-callable-params-check ctx (& params)))
+      (try (tc-callable-params-check ctx params))
       (tc-macro-name-check ctx name)]
     [(or (DefDispatch _ name _) (DefStruct _ name _ _ _)
          (DefStructLifetimes _ name _ _ _ _))
@@ -61146,7 +61164,7 @@
   [source-module-id : i64]
   [import-unqualified : bool]
   [enum-name-id : i64]
-  [lifetimes : ast.AstLifetimeList]
+  [lifetimes : (& lifetimes ast.AstLifetimeList)]
   [variants : (& variants ast.AstVariantDefList)]
   [index : i64]) : TcTypeEnv
   (if (>= index variants.len)
@@ -61161,7 +61179,7 @@
             (tc-enum-variant-constructor-type-id
               ctx
               enum-name-id
-              (& lifetimes)
+              lifetimes
               fields)]
           (tc-bind-enum-variant-aliases-at
             ctx
@@ -61330,7 +61348,7 @@
               module
               true
               scoped-name-id
-              (ast.ast-lifetime-list-new)
+              (& (ast.ast-lifetime-list-new))
               variants
               0)
             alias
@@ -61339,50 +61357,47 @@
             true
             (tc-enum-cleanup-name-id cleanup)
             (Enum scoped-name-id))))]
-    [(DefEnumLifetimes _ name _ cleanup variants)
-      (match (ast.ast-decl-unwrapped decl)
-        [(DefEnumLifetimes _ _ lifetimes _ _)
-          (let
-            [scoped-name-id : i64 (tc-module-name-id-by-id module name)]
-            [enum-ty : ast.AstType
-              (ast.AstType.EnumArgs
-                scoped-name-id
-                (ast.ast-id-list-intern (& lifetimes.slots) lifetimes.len))]
-            (Ok
-              (tc-bind-aggregate-cleanup-import-alias
+    [(DefEnumLifetimes _ name lifetimes cleanup variants)
+      (let
+        [scoped-name-id : i64 (tc-module-name-id-by-id module name)]
+        [enum-ty : ast.AstType
+          (ast.AstType.EnumArgs
+            scoped-name-id
+            (ast.ast-id-list-intern (& lifetimes.slots) lifetimes.len))]
+        (Ok
+          (tc-bind-aggregate-cleanup-import-alias
+            ctx
+            (tc-bind-enum-variant-aliases-at
+              (tc-context-with-module-id
                 ctx
-                (tc-bind-enum-variant-aliases-at
-                  (tc-context-with-module-id
-                    ctx
-                    (tc-env-key-name-text module)
-                    module)
-                  env
-                  alias
-                  importer-module
-                  module
-                  true
-                  scoped-name-id
-                  lifetimes
-                  variants
-                  0)
-                alias
-                importer-module
-                module
-                true
-                (tc-enum-cleanup-name-id cleanup)
-                enum-ty)))]
-        [_ (Ok env)])]
+                (tc-env-key-name-text module)
+                module)
+              env
+              alias
+              importer-module
+              module
+              true
+              scoped-name-id
+              lifetimes
+              variants
+              0)
+            alias
+            importer-module
+            module
+            true
+            (tc-enum-cleanup-name-id cleanup)
+            enum-ty)))]
     [(or (DefStruct _ name _ cleanup _)
          (DefStructLifetimes _ name _ _ cleanup _))
       (let
         [struct-ty : ast.AstType
           (match (ast.ast-decl-unwrapped-ref decl)
             [(DefStructLifetimes _ _ _ _ _ _)
-              (match (ast.ast-decl-unwrapped decl)
+              (match (ast.ast-decl-unwrapped-ref decl)
                 [(DefStructLifetimes _ _ lifetimes _ _ _)
                   (ast.ast-ty-struct-args
                     (tc-module-name-id-by-id module name)
-                    lifetimes)]
+                    (ast.ast-lifetime-list-copy lifetimes))]
                 [_ (Struct (tc-module-name-id-by-id module name))])]
             [_ (Struct (tc-module-name-id-by-id module name))])]
         [constructor-ty : ast.AstType
@@ -62879,6 +62894,7 @@
         sink)]))
 
 (define (tc-selected-probe-start
+  [ctx : TcContext]
   [attempt? : bool]
   [sink : (TcSelectedSink store lease intern bind)]) : (TcSelectedProbeStart
     store
@@ -62887,7 +62903,14 @@
     bind)
   (match sink
     [(TcSelectedSink.Query)
-      (TcSelectedProbeStart.Ok TcSelectedProbe.Query TcSelectedSink.Query)]
+      (let
+        [k
+          (if attempt?
+            (tc-context-shared-field ctx ctfe-int-kinds i64)
+            0)]
+        (TcSelectedProbeStart.Ok
+          (TcSelectedProbe.Query k (ctfe_support.ctfe-kinds-probe! k -2 false))
+          TcSelectedSink.Query))]
     [(TcSelectedSink.Capture cap)
       (if attempt?
         (match (typed.typed-attempt-begin!
@@ -62903,7 +62926,7 @@
               (TcSelectedProbe.Attempt attempt cap.bindings.len)
               (TcSelectedSink.Capture cap))])
         (TcSelectedProbeStart.Ok
-          TcSelectedProbe.Query
+          (TcSelectedProbe.Query 0 -3)
           (TcSelectedSink.Capture cap)))]))
 
 (define (tc-selected-probe-finish
@@ -62915,7 +62938,9 @@
     intern
     bind)
   (match probe
-    [(TcSelectedProbe.Query) result]
+    [(TcSelectedProbe.Query kinds mark)
+      (ctfe_support.ctfe-kinds-probe! kinds mark selected?)
+      result]
     [(TcSelectedProbe.Attempt attempt count)
       (tc-selected-attempt-finish
         attempt
@@ -63127,7 +63152,7 @@
               [(ResultTcType.Err message)
                 (TcSelectedBinOpResult.Err message next)]
               [(ResultTcType.Ok left-ty)
-                (match (tc-selected-probe-start true next)
+                (match (tc-selected-probe-start ctx true next)
                   [(TcSelectedProbeStart.Err message ready)
                     (TcSelectedBinOpResult.Err message ready)]
                   [(TcSelectedProbeStart.Ok probe ready)
@@ -64081,6 +64106,7 @@
     intern
     bind)
   (match (tc-selected-probe-start
+    ctx
     (match (& op)
       [(or (Eq) (Ne) (Lt) (Le) (Gt) (Ge)) true]
       [_ false])
@@ -64276,7 +64302,7 @@
           source
           sink)]
       [(ast.AstMaybeType.Some operand-ty)
-        (match (tc-selected-probe-start true sink)
+        (match (tc-selected-probe-start ctx true sink)
           [(TcSelectedProbeStart.Err message ready)
             (TcSelectedResult.Err message ready)]
           [(TcSelectedProbeStart.Ok probe started)
@@ -64490,47 +64516,52 @@
               source
               sink)]
           [(ast.AstMaybeType.Some operand-ty)
-            (match (tc-infer-selected
-              ctx
-              env
-              (& (tc-context-expr-get ctx inner-id))
-              typed.TypedSyntax.Generated
-              (ast.AstMaybeType.Some operand-ty)
-              source
-              false
-              sink)
-              [(TcSelectedResult.Err message next)
-                (TcSelectedResult.Err message next)]
-              [(TcSelectedResult.Ok type child next)
-                (match (tc-unop-type op type)
-                  [(ResultTcType.Ok result-ty)
-                    (tc-selected-publish-unary
-                      (if (tc-type-compatible-ref? (& want) (& result-ty))
-                        (ResultTcType.Ok
-                          (tc-contextual-result-type-inline want result-ty))
-                        (ResultTcType.Ok result-ty))
-                      syntax
-                      source
-                      op
-                      child
-                      next)]
-                  [(ResultTcType.Err _)
-                    ;; Preserve the canonical rejected contextual attempt and
-                    ;; noncontextual retry; its failed child is never selected.
-                    (tc-selected-unrepresented
-                      (tc-selected-speculative-query
-                        ctx
-                        (tc-selected-project
-                          (tc-infer-selected-unary
-                            ctx
-                            env
-                            syntax
-                            op
-                            inner-id
-                            ast.AstMaybeType.No
-                            source
-                            TcSelectedSink.Query)))
-                      next)])])]))]))
+            (let
+              [ctfe-mark : i64 (tc-ctfe-probe! ctx -2 false)]
+              (match (tc-infer-selected
+                ctx
+                env
+                (& (tc-context-expr-get ctx inner-id))
+                typed.TypedSyntax.Generated
+                (ast.AstMaybeType.Some operand-ty)
+                source
+                false
+                sink)
+                [(TcSelectedResult.Err message next)
+                  (tc-ctfe-probe! ctx ctfe-mark false)
+                  (TcSelectedResult.Err message next)]
+                [(TcSelectedResult.Ok type child next)
+                  (match (tc-unop-type op type)
+                    [(ResultTcType.Ok result-ty)
+                      (tc-ctfe-probe! ctx ctfe-mark true)
+                      (tc-selected-publish-unary
+                        (if (tc-type-compatible-ref? (& want) (& result-ty))
+                          (ResultTcType.Ok
+                            (tc-contextual-result-type-inline want result-ty))
+                          (ResultTcType.Ok result-ty))
+                        syntax
+                        source
+                        op
+                        child
+                        next)]
+                    [(ResultTcType.Err _)
+                      (tc-ctfe-probe! ctx ctfe-mark false)
+                      ;; Preserve the canonical rejected contextual attempt and
+                      ;; noncontextual retry; its failed child is never selected.
+                      (tc-selected-unrepresented
+                        (tc-selected-speculative-query
+                          ctx
+                          (tc-selected-project
+                            (tc-infer-selected-unary
+                              ctx
+                              env
+                              syntax
+                              op
+                              inner-id
+                              ast.AstMaybeType.No
+                              source
+                              TcSelectedSink.Query)))
+                        next)])]))]))]))
 
 ;; Checks each element against the contextual element type ELEM-TY. The result
 ;; is ELEM-TY joined with every element's regions (`tc-type-join-regions`).
@@ -64821,17 +64852,26 @@
         (not (tc-selected-numeric-literal-id? ctx branch-id))
         (tc-selected-numeric-literal-id? ctx other-id))
         ast.AstMaybeType.No
-        (match (tc-expr-id ctx env other-id)
-          [(ResultTcType.Ok other)
-            ;; Retyped only when the literal fits the other branch's type, as the
-            ;; merge accepts it; otherwise the branches do not match.
-            (match (tc-expr-with-expected-or-actual-id ctx env branch-id other)
-              [(ResultTcType.Ok retyped)
-                (match (tc-merge-branch-type ctx env retyped other)
-                  [(ResultTcType.Ok _) (ast.AstMaybeType.Some other)]
+        (let
+          [m (tc-ctfe-probe! ctx -2 false)]
+          [res
+            (match (tc-expr-id ctx env other-id)
+              [(ResultTcType.Ok other)
+                ;; Retyped only when the literal fits the other branch's type, as the
+                ;; merge accepts it; otherwise the branches do not match.
+                (match (tc-expr-with-expected-or-actual-id
+                  ctx
+                  env
+                  branch-id
+                  other)
+                  [(ResultTcType.Ok retyped)
+                    (match (tc-merge-branch-type ctx env retyped other)
+                      [(ResultTcType.Ok _) (ast.AstMaybeType.Some other)]
+                      [(ResultTcType.Err _) ast.AstMaybeType.No])]
                   [(ResultTcType.Err _) ast.AstMaybeType.No])]
               [(ResultTcType.Err _) ast.AstMaybeType.No])]
-          [(ResultTcType.Err _) ast.AstMaybeType.No]))]))
+          (tc-ctfe-probe! ctx m false)
+          res))]))
 
 (define (tc-selected-numeric-literal-id? [ctx : TcContext] [id : i64]) : bool
   (match (ast.ast-expr-unspan-with-segment-bases
@@ -65533,7 +65573,21 @@
   [expected : ast.AstMaybeType]) : ResultTcType
   (let
     [inner : ast.AstExpr (tc-context-expr-get ctx inner-id)]
-    [ctfe-env : ctfe_support.CtfeEnv (tc-ctfe-env-for-comptime ctx (& inner))]
+    [check : TcCtfeCheck (tc-ctfe-comptime-check ctx env inner-id expected)]
+    [ctfe-env : ctfe_support.CtfeEnv
+      (if (!= (tc-context-shared-field ctx ctfe-int-kinds i64) 0)
+        (return
+          (match check.ty
+            [(No) (Err "typecheck: nested comptime body failed check")]
+            [(Some ty)
+              (match (tc-type-strip-region (tc-resolve-type-ref ctx (& ty)))
+                [(F64) (tc-infer-comptime-value-type ctx (F64 0.0) expected)]
+                [(F32) (tc-infer-comptime-value-type ctx (F32 0.0) expected)]
+                [(or (I8) (I16) (I32) (I64) (U8) (U16) (U32) (U64))
+                  (tc-infer-comptime-value-type ctx (I64 0) expected)]
+                [_ (Ok ty)])]))
+        (tc-ctfe-env-for-comptime ctx (& inner)))]
+    (set! ctfe-env.int-kinds check.kinds)
     (match (ctfe_support.compiler-ctfe-eval-id-in-context
       inner-id
       ctfe-env
@@ -65542,7 +65596,6 @@
       [(Ok value _) (tc-infer-comptime-value-type ctx value expected)]
       [(Err diag)
         (if (let
-          [inner : ast.AstExpr (tc-context-expr-get ctx inner-id)]
           [state : TcMacroState (tc-context-macro-state ctx)]
           (and
             (tc-macro-walk-field state defmacro-transformer-active)
@@ -72463,7 +72516,7 @@
         (tc-context-symbols ctx)
         declared)
         [(Ok decl)
-          (match (ast.ast-decl-generated-meta (& decl))
+          (match (ast.ast-decl-generated-meta-ref (& decl))
             [(Some "stdlib.vector/vector" function _ _)
               (and
                 (string.eq function item)
@@ -72518,7 +72571,7 @@
       (tc-sync-generators-absent? ctx)
       (>= declared (csym.compiler-symbols-decl-count symbols)))
       0
-      (match (ast.ast-decl-generated-meta (& (array-ref decls declared)))
+      (match (ast.ast-decl-generated-meta-ref (& (array-ref decls declared)))
         [(Some generator item _ _)
           (let
             [operation : i64
@@ -74731,9 +74784,7 @@
             (if offset?
               2
               1))
-            (if (tc-macro-walk-field
-              (tc-context-macro-state ctx)
-              defmacro-transformer-active)
+            (if (tc-ctfe-query-allowed? ctx)
               (tc-macro-layout-query-call ctx env name args)
               (Err
                 (str_cat.str-cat
@@ -77181,11 +77232,7 @@
     bind)
   (match (if (tc-selected-query? (& sink))
     (tc-selected-unrepresented
-      (tc-expr-with-expected-or-actual-id
-        ctx
-        env
-        replacement-id
-        (deref (& own-ty)))
+      (tc-selected-query-id ctx env replacement-id (Some (deref (& own-ty))))
       sink)
     (tc-infer-selected-id
       ctx
@@ -87035,6 +87082,133 @@
       env
       (ctfe_support.ctfe-env-with-type-literals env resolutions))))
 
+;; Cached check of a comptime body at WANT and linked checks at other types.
+(defstruct TcCtfeCheck
+  (want ast.AstType)
+  (kinds i64)
+  (ty ast.AstMaybeType)
+  (next i64))
+
+(define (tc-ctfe-probe! [ctx : TcContext] [mark : i64] [commit? : bool]) : i64
+  (ctfe_support.ctfe-kinds-probe!
+    (tc-context-shared-field ctx ctfe-int-kinds i64)
+    mark
+    commit?))
+
+(define (tc-ctfe-query-allowed? [ctx : TcContext]) : bool
+  (or
+    (tc-macro-walk-field
+      (tc-context-macro-state ctx)
+      defmacro-transformer-active)
+    (!= (tc-context-shared-field ctx ctfe-int-kinds i64) 0)))
+
+;; Check comptime body ID once per expected type into TcContextShared's arena.
+(define (tc-ctfe-comptime-check
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [id : i64]
+  [expected : ast.AstMaybeType]) : TcCtfeCheck
+  (let
+    [want
+      (match expected
+        [(Some w) w]
+        [(No) (I64)])]
+    [nexp : ast.AstMaybeType
+      (match (& expected)
+        [(Some w) (Some (tc-type-strip-region (tc-resolve-type-ref ctx w)))]
+        [(No) (No)])]
+    [owner (tc-context-shared-field ctx owner-arena i64)]
+    [enc (tc-context-shared-field ctx ctfe-int-kinds i64)]
+    [koff (comptime (offset-of (type TcContextShared) ctfe-int-kinds))]
+    [mac?
+      (tc-macro-walk-field
+        (tc-context-macro-state ctx)
+        defmacro-transformer-active)]
+    [iso? (and (not mac?) (= enc 0))]
+    [local?
+      (or
+        (>= env.head 0)
+        (and
+          (tc-type-env-scoped-runtime-active? env)
+          (>
+            (tc-type-env-scoped-runtime-current env).sidecar.stack.slot-count
+            0)))]
+    [cache? (and (not mac?) (or iso? (not local?)))]
+    [checks
+      (if cache?
+        (tc-context-shared-field ctx ctfe-checks i64)
+        0)]
+    (when
+      (and cache? (= checks 0))
+      (set! checks (ctfe_support.ctfe-kinds-new owner -2))
+      (tc-context-shared-i64-set!
+        ctx.shared
+        (comptime (offset-of (type TcContextShared) ctfe-checks))
+        checks))
+    (let
+      [p (ctfe_support.ctfe-kinds-get checks id 0)]
+      (while (!= p 0)
+        (let
+          [cur
+            (unsafe
+              (ptr-read (int->ptr (cast p : u64) : (Ptr TcCtfeCheck))))]
+          (when
+            (ast.ast-type-eq? cur.want want)
+            (begin
+              (ctfe_support.ctfe-kinds-sub! enc id (& nexp) cur.kinds false)
+              (return cur)))
+          (set! p cur.next))))
+    (let
+      [cenv env]
+      [_c (when iso? (set! cenv (TcTypeEnv env.store -1 env.abi-pad)))]
+      [saved
+        (if iso?
+          (tc-type-env-scoped-runtime-enter!
+            (tc-type-env-scoped-carrier-from-env cenv))
+          (tc-type-env-scoped-runtime-save env))]
+      [kinds : i64 0]
+      [ty : ast.AstMaybeType (No)]
+      [exp : ast.AstMaybeType (Some want)]
+      [pass : i64 0]
+      (tc-selected-speculative-query
+        ctx
+        (while (and (= kinds 0) (< pass 3))
+          (set! kinds (ctfe_support.ctfe-kinds-new owner -1))
+          (tc-context-shared-i64-set! ctx.shared koff kinds)
+          (match (tc-selected-query-id ctx cenv id exp)
+            [(Ok t) (set! ty (Some t))]
+            [(Err _)
+              (set! kinds 0)
+              (+= pass 1)
+              (cond
+                [(= pass 1) (set! exp (No))]
+                [(= pass 2)
+                  (let
+                    [w (tc-ctfe-env ctx)]
+                    [_w (set! w.int-kinds checks)]
+                    [k (ctfe_support.ctfe-int-static-kind id w false)]
+                    [kt (ctfe_support.ctfe-int-kind-type k)]
+                    (ctfe_support.ctfe-kinds-put! checks (- (shl -1 62) id) k)
+                    (when (> k 0) (set! ty (Some kt)))
+                    (if (ctfe_support.ctfe-int-typed-kind? k)
+                      (set! exp (Some kt))
+                      (set! pass 3)))]
+                [else unit])])))
+      (when iso? (tc-type-env-scoped-runtime-restore! saved))
+      (tc-context-shared-i64-set! ctx.shared koff enc)
+      (let
+        [done
+          (TcCtfeCheck want kinds ty (ctfe_support.ctfe-kinds-get checks id 0))]
+        (when
+          cache?
+          (unsafe
+            (let
+              [b (in-arena (arena.from-raw-handle owner) (box done))]
+              [p (ptr-read (ptr-cast (ptr-addr-of b) : (Ptr i64)))]
+              (ctfe_support.ctfe-kinds-put! checks id p))))
+        (ctfe_support.ctfe-kinds-sub! enc id (& nexp) kinds local?)
+        done))))
+
 ;; CTFE base environment (reflection + layout metadata). This is invariant across
 ;; a single compile (same program/symbols/registries), but is requested up to ~8
 ;; times per compile -- once in macro expansion plus once per comptime evaluation
@@ -95133,13 +95307,14 @@
   [take? : bool]
   [expected : ast.AstMaybeType]) : ResultTcType
   (let
+    [m : i64 (tc-ctfe-probe! ctx -2 false)]
     [actual : ResultTcType
       (if (or
         take?
         (match (& expected)
           [(ast.AstMaybeType.No) true]
           [_ false]))
-        (tc-expr ctx env (& (tc-context-expr-get ctx receiver-id)))
+        (tc-selected-query-id ctx env receiver-id ast.AstMaybeType.No)
         (ResultTcType.Ok ast.AstType.Never))]
     [box-context? : bool
       (match (& expected)
@@ -95153,16 +95328,17 @@
                 (match (tc-type-strip-region (tc-resolve-type ctx ty))
                   [(ast.AstType.Box _) true]
                   [_ false])]))])]
+    [_ : i64 (tc-ctfe-probe! ctx m (not box-context?))]
     [receiver-ty
       (try
         (if box-context?
           (match (& expected)
             [(ast.AstMaybeType.Some want)
-              (tc-expr-with-expected-or-actual
+              (tc-selected-query-id
                 ctx
                 env
-                (& (tc-context-expr-get ctx receiver-id))
-                (ast.ast-ty-box (& want)))]
+                receiver-id
+                (Some (ast.ast-ty-box (& want))))]
             [_ actual])
           actual))]
     [projected
@@ -95857,6 +96033,10 @@
       (let
         [ctfe-env : ctfe_support.CtfeEnv
           (tc-ctfe-env-for-comptime ctx (& (tc-context-expr-get ctx len-id)))]
+        [_
+          (set!
+            ctfe-env.int-kinds
+            (tc-ctfe-comptime-check ctx env len-id (Some (I64))).kinds)]
         [count : i64
           (match (ctfe_support.compiler-ctfe-eval-id
             len-id
@@ -108895,7 +109075,7 @@
               (tc-spawn-global-decl-unsafe? decl))
             (and
               (ast.ast-decl-comptime-only? decl)
-              (match (ast.ast-decl-generated-meta decl)
+              (match (ast.ast-decl-generated-meta-ref decl)
                 [(No) true]
                 [_ false])))
           (match (ast.ast-decl-unwrapped-ref decl)
@@ -112474,11 +112654,11 @@
                 ;; A generated function is no comptime template.
                 (if (and
                   (ast.ast-decl-comptime-only? decl)
-                  (match (ast.ast-decl-generated-meta decl)
+                  (match (ast.ast-decl-generated-meta-ref decl)
                     [(No) true]
                     [_ false]))
                   3
-                  (match (ast.ast-decl-unwrapped (& decl))
+                  (match (ast.ast-decl-unwrapped-ref (& decl))
                     [(DefFn _ _ _ _ _ _) 1]
                     ;; Its generated cleanup function.
                     [(or (DefStruct _ _ _ _ _) (DefStructLifetimes _ _ _ _ _ _)
@@ -114495,7 +114675,7 @@
             (tc-sync-stdlib-declaration? ctx decl-index)
             (match (csym.compiler-symbols-decl-at-index symbols decl-index)
               [(Ok decl)
-                (match (ast.ast-decl-generated-meta (& decl))
+                (match (ast.ast-decl-generated-meta-ref (& decl))
                   [(Some generator item _ _)
                     (or
                       (and
@@ -118603,27 +118783,23 @@
   [items : ast.AstDeclPathList]
   [out : ast.AstDeclPathList]) : ast.AstDeclPathList
   (let
-    [cursor : ast.AstDeclPathList items]
     [result : ast.AstDeclPathList out]
-    [done : bool false]
-    (while (not done)
-      (match (ast.ast-decl-path-list-step cursor)
-        [(Nil) (set! done true)]
-        [(Cons head rest)
-          (set!
-            result
-            (ast.ast-decl-path-list-prepend-builder-with-owner-and-provenance-id
-              head
-              (ast.ast-decl-path-list-owner-id
-                (& cursor)
-                0
-                cbi.compiler-builtin-id-fix-empty)
-              (ast.ast-decl-path-list-provenance-id
-                (& cursor)
-                0
-                cbi.compiler-builtin-id-fix-empty)
-              result))
-          (set! cursor rest)]))
+    (for [index (iterator.range 0 (ast.ast-decl-path-list-len (& items)))]
+      (let
+        [head : String (ast.ast-decl-path-list-get (& items) index "")]
+        (set!
+          result
+          (ast.ast-decl-path-list-prepend-builder-with-owner-and-provenance-id
+            head
+            (ast.ast-decl-path-list-owner-id
+              (& items)
+              index
+              cbi.compiler-builtin-id-fix-empty)
+            (ast.ast-decl-path-list-provenance-id
+              (& items)
+              index
+              cbi.compiler-builtin-id-fix-empty)
+            result))))
     result))
 
 (define (macro-decl-path-list-reverse-prefix
@@ -120904,7 +121080,7 @@
     out))
 
 (define (macro-decl-generated-key? [decl : (& ast.AstDecl)] [key : (& str)]) : bool
-  (match (ast.ast-decl-generated-meta decl)
+  (match (ast.ast-decl-generated-meta-ref decl)
     [(Some _ _ _ meta-key) (string.eq meta-key key)]
     [(No) false]))
 
@@ -121787,7 +121963,7 @@
         (Ok out paths))]))
 
 (define (macro-decl-generated? [decl : (& ast.AstDecl)]) : bool
-  (match (ast.ast-decl-generated-meta decl)
+  (match (ast.ast-decl-generated-meta-ref decl)
     [(Some _ _ _ _) true]
     [(No) false]))
 
@@ -134557,8 +134733,7 @@
                 (when
                   (= name macro-name)
                   (return
-                    (ast.ast-decl-unwrapped
-                      (ast.ast-decl-list-ref-borrowed decls index))))]
+                    (ast.ast-decl-list-get decls index (ast.ast-decl-fallback))))]
               [_ unit]))]))
     (ast.ast-decl-fallback)))
 
@@ -140969,7 +141144,7 @@
         (tc-macro-call-site-state-set-active-decl!
           site-state
           decl-path
-          (ast.ast-decl-generated-meta decl))
+          (ast.ast-decl-generated-meta-ref decl))
         (macro-definition-path-note-decl! ctx module-id decl decl-path)
         (match (match decl
           [(Import _ (Spec (Macro info) _ _ _ _))
@@ -141992,7 +142167,7 @@
       (tc-macro-call-site-state-set-active-decl!
         site-state
         decl-path
-        (ast.ast-decl-generated-meta decl))]
+        (ast.ast-decl-generated-meta-ref decl))]
     [active-path-id : i64 (tc-macro-call-site-state-active-path-id site-state)]
     [result : ResultMacroDeclExpansion
       (match (& decl)
@@ -142051,7 +142226,8 @@
                 decl
                 active-path-id)
               (let
-                [decl-meta : ast.AstDeclMeta (ast.ast-decl-meta decl)]
+                [decl-meta : ast.AstDeclMeta
+                  (ast.clone-ast-decl-meta (ast.ast-decl-meta-ref (& decl)))]
                 (if (macro-decl-expansion-can-change-program? (& decl))
                   (macro-expand-program-structural-change-note!
                     (tc-context-macro-state ctx)
@@ -142541,12 +142717,12 @@
             next-module)]
         [_
           (if (= module-id target-module-id)
-            (match (ast.ast-decl-generated-meta decl)
+            (match (ast.ast-decl-generated-meta-ref decl)
               [(Some _ _ _ key)
                 (if (and
                   (> (string.string-length key) 0)
                   (not (tc-string-prefix? key "generated:")))
-                  (CompilerSomeString key)
+                  (CompilerSomeString (string.copy key))
                   (macro-module-generated-identity-in
                     rest-box
                     target-module-id
@@ -143190,6 +143366,7 @@
   [expr-bases : i64]
   [decls : (& ast.AstDeclList)]
   [paths : (& ast.AstDeclPathList)]
+  [path-base : i64]
   [start : i64]
   [limit : i64]
   [module-id : i64]
@@ -143199,8 +143376,12 @@
     (while (and
       (>= provenance-id 0)
       (< index limit)
-      (= (ast.ast-decl-path-list-owner-id paths index -1) module-id)
-      (= (ast.ast-decl-path-list-provenance-id paths index -1) provenance-id)
+      (=
+        (ast.ast-decl-path-list-owner-id paths (+ path-base index) -1)
+        module-id)
+      (=
+        (ast.ast-decl-path-list-provenance-id paths (+ path-base index) -1)
+        provenance-id)
       (macro-hydrated-decl-inert-kind?
         expr-bases
         (ast.ast-decl-list-ref-borrowed decls index)))
@@ -144179,7 +144360,7 @@
   [decl : (& ast.AstDecl)]
   [diag : (Box cdiag.CompilerDiagnostic)])
   (:cold) : (Box cdiag.CompilerDiagnostic)
-  (match (ast.ast-decl-generated-meta decl)
+  (match (ast.ast-decl-generated-meta-ref decl)
     [(No) diag]
     [(Some _ _ _ _)
       (let
@@ -144231,8 +144412,8 @@
     data.queue-len))
 
 (define (macro-decl-generated-key-id [decl : (& ast.AstDecl)]) : i64
-  (match (ast.ast-decl-generated-meta decl)
-    [(Some _ _ _ key) (ci.intern key)]
+  (match (ast.ast-decl-generated-meta-ref decl)
+    [(Some _ _ _ key) (ci.intern-borrowed key)]
     [(No) -1]))
 
 ;; The newest scope recorded for a generated key, or -1.
@@ -144972,11 +145153,11 @@
               keys
               (macro-decl-output-scope-imports emitted true scopes scope)
               scope)]
-          [_settled : ast.AstDecl
-            (macro-decl-output-settle-decl
-              ctx
-              (& output-scope)
-              (ast.ast-decl-unwrapped decl))]
+          [_settled : unit
+            (match (ast.ast-decl-unwrapped-ref decl)
+              [(DefMacro _ _ _ _ body)
+                (macro-decl-output-settle-expr! ctx (& output-scope) body)]
+              [_ unit])]
           false)]
       [else
         (in-arena
@@ -145137,6 +145318,7 @@
         expr-bases
         (& node.decls)
         (& node.paths)
+        0
         (+ data.cursor 1)
         (if (< len end)
           len
@@ -146623,13 +146805,18 @@
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (define (macro-generated-normal-import [decl : (& ast.AstDecl)]) : MacroMaybeGeneratedNormalImport
-  (match (ast.ast-decl-generated-meta decl)
+  (match (ast.ast-decl-generated-meta-ref decl)
     [(Some _ _ _ _)
-      (match (ast.ast-decl-unwrapped decl)
+      (match (ast.ast-decl-unwrapped-ref decl)
         [(Import decl-meta (Spec kind import-path expected alias span))
           (if (macro-import-placeholder-kind? kind)
             (No)
-            (Some kind import-path expected alias (deref span)))]
+            (Some
+              (ast.clone-ast-import-kind kind)
+              (string.copy import-path)
+              expected
+              alias
+              (deref span)))]
         [_ (No)])]
     [(No) (No)]))
 
@@ -154519,7 +154706,7 @@
             (and
               (or
                 (not (ast.ast-decl-comptime-only? decl))
-                (match (ast.ast-decl-generated-meta decl)
+                (match (ast.ast-decl-generated-meta-ref decl)
                   [(Some _ _ _ _) true]
                   [(No) false]))
               (not (tc-global-initializer-static? ctx ty init)))
@@ -154626,7 +154813,7 @@
       (if (ast.ast-decl-comptime-only? decl)
         (begin
           (set! tile.allow? false)
-          (match (ast.ast-decl-generated-meta decl)
+          (match (ast.ast-decl-generated-meta-ref decl)
             [(Some _ _ _ _) ResultTcUnit.Ok]
             [(No) (tc-check-comptime-decl-purity ctx top-env decl)]))
         ResultTcUnit.Ok)]

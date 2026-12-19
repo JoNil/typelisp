@@ -7708,7 +7708,7 @@
   [module : String]
   [module-id : i64]
   [decl : (& ast.AstDecl)]) : LowerNameEnv
-  (match (ast.ast-decl-unwrapped decl)
+  (match (ast.ast-decl-unwrapped-ref decl)
     [(Extern decl-meta name _ metadata _)
       (lower-name-env-add-module-extern-binding-id
         lower-state
@@ -7996,7 +7996,7 @@
         [_
           (set!
             cur-names
-            (match (ast.ast-decl-unwrapped decl)
+            (match (ast.ast-decl-unwrapped-ref decl)
               [(Extern _ name _ metadata _)
                 (let
                   [logical-id : i64
@@ -12485,69 +12485,72 @@
       (LowerDeclCursor 0 cbi.compiler-builtin-id-fix-empty)]
     [index : LowerFunctionBodyIndex (lower-function-body-index-empty count)]
     (while (< cursor.index (ast.ast-decl-list-len decls))
-      (match (ast.ast-decl-unwrapped (& (lower-decl-cursor-row decls cursor)))
-        [(Module next-module)
-          (set! cursor.module-id next-module)
-          (set! module-cache-ready false)]
-        [(DefFn _ name _ _ body-id _)
-          (unless
-            module-cache-ready
-            (set!
-              module-cache-slot
-              (lower-reach-name-cache-slot-for-module
-                decls
-                (& (__tl-box-place base-cache-box))
-                cursor.module-id))
-            (set! module-cache-ready true))
-          (let
-            [path : String (lower-decl-cursor-path paths cursor entry-path)]
-            [owner : i64
-              (lower-decl-owner-module-id
-                lower-state
-                paths
-                cursor.index
-                entry-path
-                (& path)
-                cursor.module-id)]
-            [body-names : LowerNameCache
-              (if (< module-cache-slot 0)
-                (lower-name-cache-with-module-id
-                  (compiler-lower-state-active-global-name-cache lower-state)
-                  owner)
-                (let
-                  [store-box : (Box LowerModuleNameCacheStore)
-                    (compiler-lower-state-active-module-name-caches-box
-                      lower-state)]
-                  (lower-name-cache-with-module-id
-                    (owned_view.compiler-owned-element-view
-                      (& (__tl-project-field (__tl-box-place store-box) values))
-                      module-cache-slot)
-                    owner)))]
-            (when
-              (or (!= key-module cursor.module-id) (!= key-owner owner))
-              (set! names-key (+ names-key 1))
-              (set! key-module cursor.module-id)
-              (set! key-owner owner))
-            (set!
-              index
-              (lower-function-body-index-add
-                index
-                (lower-decl-logical-id
+      (let
+        [decl-row : ast.AstDecl (lower-decl-cursor-row decls cursor)]
+        (match (ast.ast-decl-unwrapped-ref (& decl-row))
+          [(Module next-module)
+            (set! cursor.module-id next-module)
+            (set! module-cache-ready false)]
+          [(DefFn _ name _ _ body-id _)
+            (unless
+              module-cache-ready
+              (set!
+                module-cache-slot
+                (lower-reach-name-cache-slot-for-module
+                  decls
+                  (& (__tl-box-place base-cache-box))
+                  cursor.module-id))
+              (set! module-cache-ready true))
+            (let
+              [path : String (lower-decl-cursor-path paths cursor entry-path)]
+              [owner : i64
+                (lower-decl-owner-module-id
                   lower-state
+                  paths
+                  cursor.index
                   entry-path
                   (& path)
-                  (lower-decl-owner-module-name
-                    lower-state
-                    cursor.module-id
+                  cursor.module-id)]
+              [body-names : LowerNameCache
+                (if (< module-cache-slot 0)
+                  (lower-name-cache-with-module-id
+                    (compiler-lower-state-active-global-name-cache lower-state)
                     owner)
-                  owner
-                  name
-                  (lower-name-id-text lower-state name))
-                body-names
-                names-key
-                body-id
-                (ast.ast-decl-path-list-owner-id paths cursor.index owner))))]
-        [_ unit])
+                  (let
+                    [store-box : (Box LowerModuleNameCacheStore)
+                      (compiler-lower-state-active-module-name-caches-box
+                        lower-state)]
+                    (lower-name-cache-with-module-id
+                      (owned_view.compiler-owned-element-view
+                        (&
+                          (__tl-project-field (__tl-box-place store-box) values))
+                        module-cache-slot)
+                      owner)))]
+              (when
+                (or (!= key-module cursor.module-id) (!= key-owner owner))
+                (set! names-key (+ names-key 1))
+                (set! key-module cursor.module-id)
+                (set! key-owner owner))
+              (set!
+                index
+                (lower-function-body-index-add
+                  index
+                  (lower-decl-logical-id
+                    lower-state
+                    entry-path
+                    (& path)
+                    (lower-decl-owner-module-name
+                      lower-state
+                      cursor.module-id
+                      owner)
+                    owner
+                    name
+                    (lower-name-id-text lower-state name))
+                  body-names
+                  names-key
+                  body-id
+                  (ast.ast-decl-path-list-owner-id paths cursor.index owner))))]
+          [_ unit]))
       (+= cursor.index 1))
     index))
 
@@ -32879,9 +32882,16 @@
         [inner : ast.AstExpr (tc_core.tc-context-expr-get scope.ctx inner-box)]
         [ctfe-env : ctfe.CtfeEnv
           (tc_core.tc-ctfe-env-for-comptime scope.ctx (& inner))]
-        (match (ctfe.compiler-ctfe-eval-at-type
-          (& inner)
-          ctfe-env
+        (set!
+          ctfe-env.int-kinds
+          (tc_core.tc-ctfe-comptime-check
+            scope.ctx
+            scope.type-env
+            inner-box
+            (ast.AstMaybeType.Some expr-ty)).kinds)
+        (match (ctfe.compiler-ctfe-eval-id-at-type
+          inner-box
+          (& ctfe-env)
           (ctfe.ctfe-fuel-limit)
           (& expr-ty))
           [(Ok value _)
@@ -73265,7 +73275,7 @@
       (let
         [module-id : i64 cbi.compiler-builtin-id-fix-empty]
         (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
-          (match (ast.ast-decl-unwrapped
+          (match (ast.ast-decl-unwrapped-ref
             (ast.ast-decl-list-ref-borrowed decls index))
             [(Module next) (set! module-id next)]
             [(DefFn _ _ params _ _ _)
@@ -73275,7 +73285,7 @@
                   (lower-param-list-has-unsupported-callable-reference?
                     ctx
                     module-id
-                    (& params)))
+                    params))
                 (return true))]
             [_ unit]))
         false)]))
@@ -74034,15 +74044,15 @@
 (define (lower-top-decl-type-or-check
   [ctx : tc_core.TcContext]
   [env : tc_core.TcTypeEnv]
-  [decl : ast.AstDecl]) : tc_core.ResultTcType
+  [decl : (& decl ast.AstDecl)]) : tc_core.ResultTcType
   (let
-    [actual : ast.AstDecl (ast.ast-decl-unwrapped (& decl))]
-    (match (& actual)
-      [(Def decl-meta name _ _)
+    [actual : (& decl ast.AstDecl) (ast.ast-decl-unwrapped-ref decl)]
+    (match actual
+      [(Def _ name _ _)
         (match (tc_core.tc-lookup-id env name)
           [(Ok ty) (Ok ty)]
-          [(Err _) (tc_core.tc-top-decl-type-with-env ctx env actual)])]
-      [_ (tc_core.tc-top-decl-type-with-env ctx env actual)])))
+          [(Err _) (tc_core.tc-top-decl-type-with-env-ref ctx env actual)])]
+      [_ (tc_core.tc-top-decl-type-with-env-ref ctx env actual)])))
 
 ;; The span a function's provenance row records: the body's own span. A body
 ;; of several forms reaches lowering as the parser's implicit `Begin`
@@ -74825,14 +74835,14 @@
   [pools : ast.AstNodePoolContext]
   [ctx : tc_core.TcContext]
   [value-name-id : i64]
-  [fields : ast.AstFieldDefList]
+  [fields : (& fields ast.AstFieldDefList)]
   [acc : ast.AstExprList]) : parser.ResultAstExprList
   (lower-struct-cleanup-body-fields-at
     lower-state
     pools
     ctx
     value-name-id
-    (& fields)
+    fields
     acc
     0))
 
@@ -74921,7 +74931,7 @@
   [logical-name : i64]
   [cleanup : ast.AstStructCleanup]
   [struct-ty : ast.AstType]
-  [fields : ast.AstFieldDefList]
+  [fields : (& fields ast.AstFieldDefList)]
   [spans : ir.CompilerSourceSpans]
   [names : (&mut LowerNameCache)]) : ResultLowerFunction
   (match cleanup
@@ -75108,9 +75118,9 @@
   [lower-state : CompilerLowerState]
   [pools : ast.AstNodePoolContext]
   [ctx : tc_core.TcContext]
-  [variants : ast.AstVariantDefList]) : parser.ResultAstMatchArmList
+  [variants : (& variants ast.AstVariantDefList)]) : parser.ResultAstMatchArmList
   (let
-    [count : i64 (ast.ast-variant-def-list-len (& variants))]
+    [count : i64 (ast.ast-variant-def-list-len variants)]
     [out : ast.AstMatchArmList (ast.ast-match-arm-list-with-capacity count)]
     (for [index (iterator.range 0 count)]
       (ast.ast-match-arm-list-push
@@ -75121,7 +75131,7 @@
             pools
             ctx
             (ast.ast-variant-def-list-get
-              (& variants)
+              variants
               index
               (ast.ast-variant-def-fallback))))))
     (Ok out)))
@@ -75132,7 +75142,7 @@
   [logical-name : i64]
   [cleanup : ast.AstEnumCleanup]
   [enum-ty : ast.AstType]
-  [variants : ast.AstVariantDefList]
+  [variants : (& variants ast.AstVariantDefList)]
   [spans : ir.CompilerSourceSpans]
   [names : (&mut LowerNameCache)]) : ResultLowerFunction
   (match cleanup
@@ -76038,7 +76048,7 @@
   [logical-name : i64]
   [cache-name : i64]
   [fn-ty : (& ast.AstType)]
-  [variants : ast.AstDispatchVariantList]
+  [variants : (& variants ast.AstDispatchVariantList)]
   [module-id : i64]
   [names : (& LowerNameCache)]
   [spans : ir.CompilerSourceSpans]
@@ -76072,7 +76082,7 @@
         [maybe-avx2 : LowerMaybeIrSymbol
           (lower-dispatch-find-internal-name
             ctx
-            (& variants)
+            variants
             module-id
             names
             logical-name
@@ -76080,14 +76090,14 @@
         [maybe-avx512 : LowerMaybeIrSymbol
           (lower-dispatch-find-internal-name
             ctx
-            (& variants)
+            variants
             module-id
             names
             logical-name
             (Avx512))]
         (match (lower-dispatch-find-internal-name
           ctx
-          (& variants)
+          variants
           module-id
           names
           logical-name
@@ -76383,7 +76393,7 @@
   [global-top-env : tc_core.TcTypeEnv]
   [type-cache : (&mut LowerTypeCache)]
   [name-id : i64]
-  [variants : ast.AstDispatchVariantList]
+  [variants : (& variants ast.AstDispatchVariantList)]
   [spans : ir.CompilerSourceSpans]
   [name-cache : (&mut LowerNameCache)]
   [module : (& str)]
@@ -76439,7 +76449,7 @@
               type-cache
               logical-symbol
               (ast.ast-dispatch-variant-list-get
-                (& variants)
+                variants
                 index
                 (ast.ast-dispatch-variant-fallback))
               module-id
@@ -76515,13 +76525,13 @@
       (compiler-lower-state-active-global-name-cache lower-state)]
     [cur-out : lower_i64_i64_map.Map (lower_i64_i64_map.with-capacity 8192)]
     ;; Feed the wrapper peel the backing slot directly. Binding the row to a
-    ;; local first would materialise a copy that `ast-decl-unwrapped` then
-    ;; copies again; an aggregate argument is passed by reference, so the
+    ;; local first would materialise a copy that `ast-decl-unwrapped-ref` then
+    ;; borrows through; an aggregate argument is passed by reference, so the
     ;; projection costs nothing.
     [decl-slots : (__tl_dyn-array ast.AstDecl) decls.slots]
     [decl-offset : i64 decls.offset]
     (for [index (iterator.range 0 count)]
-      (match (ast.ast-decl-unwrapped
+      (match (ast.ast-decl-unwrapped-ref
         (& (array-ref decl-slots (+ decl-offset index))))
         [(Module next-module) (set! cur-module-id next-module)]
         [(DefFn decl-meta name _ _ body-box _)
@@ -76850,10 +76860,10 @@
   [decl-name-cache : (& LowerNameCache)]
   [logical-module : String]
   [logical-module-id : i64]
-  [decl-meta : ast.AstDeclMeta]
+  [decl-meta : (& ast.AstDeclMeta)]
   [name : i64]
   [kind : ast.AstExternKind]
-  [metadata : (Box ast.AstExternMetadata)]
+  [metadata : (& ast.AstExternMetadata)]
   [ty : ast.AstType]
   [cur-externs : (&mut ir.CompilerIrExternBuilder)]) : bool
   (let
@@ -76872,7 +76882,7 @@
         logical-key-id
         logical-key-id)]
     [abi : ast.AstExternAbi
-      (match (& (deref metadata))
+      (match metadata
         [(Metadata abi _ _ _ _) abi])]
     [c-abi? : bool (ast.ast-extern-abi-c? (& abi))]
     (if (and
@@ -76892,8 +76902,7 @@
           (tc_core.tc-type-without-regions (deref (& resolved-ty)))]
         [c-mode : CompilerLowerMode
           (if (lower-runtime-string-symbol?
-            (ci.intern-id-value
-              (ast.ast-extern-metadata-symbol-id (& (deref metadata)))))
+            (ci.intern-id-value (ast.ast-extern-metadata-symbol-id metadata)))
             (Scalar)
             mode)]
         [signature : ast.AstType
@@ -76909,9 +76918,7 @@
             (match (& kind)
               [(Value) true]
               [(Function) false])
-            (or
-              c-abi?
-              (ast.ast-extern-metadata-runtime-cell? (& (deref metadata)))))
+            (or c-abi? (ast.ast-extern-metadata-runtime-cell? metadata)))
             (lower-runtime-global-storage
               decl-ctx
               (tc_core.tc-type-without-regions (deref (& resolved-ty))))
@@ -76928,21 +76935,22 @@
               logical-id
               (& logical-name)
               name
-              (& (deref metadata)))
+              metadata)
             name
             logical-name
             (match (& kind)
               [(Value) (lower-global-cell-type decl-ctx (& ir-ty))]
               [(Function) ir-ty])
             abi
-            (ci.intern-id-value
-              (ast.ast-extern-metadata-symbol-id (& (deref metadata))))
-            (ast.ast-extern-metadata-link-inputs (deref metadata))
+            (ci.intern-id-value (ast.ast-extern-metadata-symbol-id metadata))
+            (ast.clone-ast-extern-link-input-list
+              (match metadata
+                [(Metadata _ _ link-inputs _ _) link-inputs]))
             false
             storage
             false
             cell
-            (ast.ast-decl-meta-cold? (& decl-meta))))
+            (ast.ast-decl-meta-cold? decl-meta)))
         true))))
 
 (define (lower-collect-needed-sym!
@@ -77252,7 +77260,7 @@
                       (compiler-lower-state-active-global-name-cache
                         lower-state)
                       logical-module-id)]
-                  (match (ast.ast-decl-unwrapped (& decl))
+                  (match (ast.ast-decl-unwrapped-ref (& decl))
                     [(Extern decl-meta name kind metadata ty)
                       (let
                         [before-len : i64 mat-externs.len]
@@ -77329,7 +77337,7 @@
                             (& module-str)
                             item.module-id)]
                         [arg-ty : ast.AstType
-                          (match (ast.ast-decl-unwrapped (& decl))
+                          (match (ast.ast-decl-unwrapped-ref (& decl))
                             [(DefEnum _ name _ _)
                               (Enum
                                 (csym.compiler-symbol-module-key-id-by-id
@@ -77340,7 +77348,7 @@
                                 (csym.compiler-symbol-module-key-id-by-id
                                   item.module-id
                                   name)
-                                lifetimes)]
+                                (ast.ast-lifetime-list-copy lifetimes))]
                             [(DefStruct _ name _ _ _)
                               (Struct
                                 (csym.compiler-symbol-module-key-id-by-id
@@ -77351,7 +77359,7 @@
                                 (csym.compiler-symbol-module-key-id-by-id
                                   item.module-id
                                   name)
-                                lifetimes)]
+                                (ast.ast-lifetime-list-copy lifetimes))]
                             [_ (ast.AstType.Unit)])]
                         [needed? : bool
                           (if direct-hit?
@@ -77688,10 +77696,11 @@
                     [_generated-decl : unit
                       (compiler-lower-state-set-current-decl-generated!
                         lower-state
-                        (match (ast.ast-decl-generated-meta decl)
+                        (match (ast.ast-decl-generated-meta-ref decl)
                           [(Some _ _ _ _) true]
                           [(No) false]))]
-                    (match (ast.ast-decl-unwrapped (& decl))
+                    (match (ast.ast-decl-unwrapped-ref
+                      (ast.ast-decl-list-ref-borrowed (& decls) cursor.index))
                       [(Def decl-meta name _ expr-box)
                         (let
                           [expr : ast.AstExpr
@@ -77699,7 +77708,7 @@
                           (match (lower-top-decl-type-or-check
                             decl-ctx
                             cur-local-top-env
-                            decl)
+                            (& decl))
                             [(Ok ty)
                               (let
                                 [global-ty : ast.AstType
@@ -78186,9 +78195,14 @@
                                 logical-module-id)))
                           (let
                             [enum-ty : ast.AstType
-                              (match (ast.ast-decl-unwrapped (& decl))
+                              (match (ast.ast-decl-unwrapped-ref
+                                (ast.ast-decl-list-ref-borrowed
+                                  (& decls)
+                                  cursor.index))
                                 [(DefEnumLifetimes _ _ lifetimes _ _)
-                                  (ast.ast-ty-enum-args enum-id lifetimes)]
+                                  (ast.ast-ty-enum-args
+                                    enum-id
+                                    (ast.ast-lifetime-list-copy lifetimes))]
                                 [_ (Enum enum-id)])]
                             (if row-hydrated?
                               (lower-decls-record-hydrated-cleanup!
@@ -78238,9 +78252,14 @@
                                 (csym.compiler-symbol-module-key-id-by-id
                                   cursor.module-id
                                   name)]
-                              (match (ast.ast-decl-unwrapped (& decl))
+                              (match (ast.ast-decl-unwrapped-ref
+                                (ast.ast-decl-list-ref-borrowed
+                                  (& decls)
+                                  cursor.index))
                                 [(DefStructLifetimes _ _ lifetimes _ _ _)
-                                  (ast.ast-ty-struct-args id lifetimes)]
+                                  (ast.ast-ty-struct-args
+                                    id
+                                    (ast.ast-lifetime-list-copy lifetimes))]
                                 [_ (Struct id)]))]
                           (if row-hydrated?
                             (lower-decls-record-hydrated-cleanup!

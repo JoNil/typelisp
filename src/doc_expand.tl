@@ -1019,7 +1019,7 @@
         [_
           (let
             [decl : ast.AstDecl (ast.ast-decl-list-ref decls index)]
-            (match (ast.ast-decl-generated-meta decl)
+            (match (ast.ast-decl-generated-meta-ref decl)
               [(Some _ _ _ _)
                 (match (doc-ast-decl-item ctx decl)
                   [(No) unit]

@@ -1410,7 +1410,7 @@
     [index : i64 0]
     (while (< index params.len)
       (begin
-        (match (compiler_ir_types.compiler-ir-param-seq-ref params index)
+        (match (compiler_ir_types.compiler-ir-param-seq-borrow params index)
           [(compiler_ir_types.CompilerIrParam.Param _ ty param-id)
             (when
               (= var-id param-id)
@@ -1507,7 +1507,7 @@
       (>= arg-index (compiler_ast_types.ast-type-list-len (& target-types))))
     (if (>= arg-index params.len)
       false
-      (match (compiler_ir_types.compiler-ir-param-seq-ref params arg-index)
+      (match (compiler_ir_types.compiler-ir-param-seq-borrow params arg-index)
         [(Param _ source-ty var-id)
           (if (>=
             arg-index
@@ -8472,7 +8472,7 @@
                 [stack-idx : i64 0]
                 [count : i64 0]
                 (for [index (iterator.range 0 params.len)]
-                  (match (compiler_ir_types.compiler-ir-param-seq-ref
+                  (match (compiler_ir_types.compiler-ir-param-seq-borrow
                     params
                     index)
                     [(Param _ ty var-id)

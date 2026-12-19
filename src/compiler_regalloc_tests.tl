@@ -194,8 +194,8 @@
         (let
           [seq : ir.CompilerIrBlockSeq
             (live.compiler-live-ir-block-list-to-seq (& blocks))]
-          [body : ir.CompilerIrInstrSeq
-            (match (ir.compiler-ir-block-seq-ref seq 5)
+          [body
+            (match (ir.compiler-ir-block-seq-borrow seq 5)
               [(Block _ instrs) instrs])]
           (and
             (= (ir.compiler-ir-param-seq-count params) 2)
@@ -322,8 +322,8 @@
           (let
             [seq : ir.CompilerIrBlockSeq
               (live.compiler-live-ir-block-list-to-seq (& blocks))]
-            [instrs : ir.CompilerIrInstrSeq
-              (match (ir.compiler-ir-block-seq-ref seq 1)
+            [instrs
+              (match (ir.compiler-ir-block-seq-borrow seq 1)
                 [(Block _ found) found])]
             [plan : reg.CompilerRegPlan
               (compiler-reg-plan-function-scalar-cold-for-abi
@@ -3878,31 +3878,22 @@
                 (let
                   [out : ir.CompilerIrBlockSeq
                     (live.compiler-live-ir-block-list-to-seq out-blocks)]
+                  [pre-instrs (reg.compiler-reg-loop-park-block-instrs out pre)]
+                  [exit-instrs
+                    (reg.compiler-reg-loop-park-block-instrs out exit)]
                   (and
                     (= (ir.compiler-ir-block-seq-count out) count)
                     (= store-at 0)
                     (compiler-reg-loop-park-mov?
-                      (&
-                        (ir.compiler-ir-instr-seq-ref
-                          (reg.compiler-reg-loop-park-block-instrs out pre)
-                          0))
+                      (ir.compiler-ir-instr-seq-borrow pre-instrs 0)
                       vars
                       1)
-                    (=
-                      (ir.compiler-ir-instr-seq-count
-                        (reg.compiler-reg-loop-park-block-instrs out pre))
-                      3)
+                    (= (ir.compiler-ir-instr-seq-count pre-instrs) 3)
                     (compiler-reg-loop-park-mov?
-                      (&
-                        (ir.compiler-ir-instr-seq-ref
-                          (reg.compiler-reg-loop-park-block-instrs out exit)
-                          0))
+                      (ir.compiler-ir-instr-seq-borrow exit-instrs 0)
                       1
                       vars)
-                    (=
-                      (ir.compiler-ir-instr-seq-count
-                        (reg.compiler-reg-loop-park-block-instrs out exit))
-                      3)))])))])))
+                    (= (ir.compiler-ir-instr-seq-count exit-instrs) 3)))])))])))
 
 (cfg
   test
@@ -4006,54 +3997,40 @@
                     (compiler-reg-loop-park-block-index
                       (& out)
                       (ir.compiler-ir-label-text splice-label))]
+                  [pre-instrs (reg.compiler-reg-loop-park-block-instrs out pre)]
+                  [spliced-instrs
+                    (reg.compiler-reg-loop-park-block-instrs out spliced)]
+                  [header-instrs
+                    (reg.compiler-reg-loop-park-block-instrs out header)]
+                  [exit-instrs
+                    (reg.compiler-reg-loop-park-block-instrs out exit)]
                   (and
                     (= (ir.compiler-ir-block-seq-count out) (+ count 1))
                     (= spliced count)
                     (compiler-reg-loop-park-mov?
-                      (&
-                        (ir.compiler-ir-instr-seq-ref
-                          (reg.compiler-reg-loop-park-block-instrs out pre)
-                          0))
+                      (ir.compiler-ir-instr-seq-borrow pre-instrs 0)
                       vars
                       1)
                     (compiler-reg-loop-park-mov?
-                      (&
-                        (ir.compiler-ir-instr-seq-ref
-                          (reg.compiler-reg-loop-park-block-instrs out spliced)
-                          0))
+                      (ir.compiler-ir-instr-seq-borrow spliced-instrs 0)
                       1
                       vars)
-                    (=
-                      (ir.compiler-ir-instr-seq-count
-                        (reg.compiler-reg-loop-park-block-instrs out spliced))
-                      2)
+                    (= (ir.compiler-ir-instr-seq-count spliced-instrs) 2)
                     (=
                       (compiler-reg-loop-park-branch-false
-                        (&
-                          (ir.compiler-ir-instr-seq-ref
-                            (reg.compiler-reg-loop-park-block-instrs out header)
-                            2)))
+                        (ir.compiler-ir-instr-seq-borrow header-instrs 2))
                       splice-label)
                     (compiler-reg-loop-park-phi-keyed-on?
-                      (&
-                        (ir.compiler-ir-instr-seq-ref
-                          (reg.compiler-reg-loop-park-block-instrs out exit)
-                          0))
+                      (ir.compiler-ir-instr-seq-borrow exit-instrs 0)
                       3
                       splice-label)
                     (not
                       (compiler-reg-loop-park-phi-keyed-on?
-                        (&
-                          (ir.compiler-ir-instr-seq-ref
-                            (reg.compiler-reg-loop-park-block-instrs out exit)
-                            0))
+                        (ir.compiler-ir-instr-seq-borrow exit-instrs 0)
                         3
                         (reg.compiler-reg-loop-park-block-label seq header)))
                     (compiler-reg-loop-park-phi-keyed-on?
-                      (&
-                        (ir.compiler-ir-instr-seq-ref
-                          (reg.compiler-reg-loop-park-block-instrs out exit)
-                          0))
+                      (ir.compiler-ir-instr-seq-borrow exit-instrs 0)
                       8
                       (ir.compiler-ir-label "other"))))])))])))
 
@@ -4169,8 +4146,7 @@
     [index : i64]
     [var : i64]) : bool
     (let
-      [instrs : ir.CompilerIrInstrSeq
-        (reg.compiler-reg-loop-park-block-instrs seq block)]
+      [instrs (reg.compiler-reg-loop-park-block-instrs seq block)]
       (live.compiler-live-set-contains?
         (&
           (live.compiler-live-instr-uses
@@ -4184,8 +4160,7 @@
     [block : i64]
     [index : i64]) : i64
     (let
-      [instrs : ir.CompilerIrInstrSeq
-        (reg.compiler-reg-loop-park-block-instrs seq block)]
+      [instrs (reg.compiler-reg-loop-park-block-instrs seq block)]
       (ir.compiler-ir-instr-dst (ir.compiler-ir-instr-seq-borrow instrs index)))))
 
 ;; End to end: the bound is split around the loop and the rewrite is kept. Its
@@ -4357,8 +4332,7 @@
       [defs : i64 0]
       (for [b (iterator.range 0 (ir.compiler-ir-block-seq-count seq))]
         (let
-          [instrs : ir.CompilerIrInstrSeq
-            (reg.compiler-reg-loop-park-block-instrs seq b)]
+          [instrs (reg.compiler-reg-loop-park-block-instrs seq b)]
           (for [i (iterator.range 0 instrs.len)]
             (when
               (= (compiler-reg-loop-split-instr-dst seq b i) var)
@@ -4456,8 +4430,7 @@
       (for [piece (iterator.range vars split-vars)]
         (for [b (iterator.range 0 (ir.compiler-ir-block-seq-count (& seq)))]
           (let
-            [instrs : ir.CompilerIrInstrSeq
-              (reg.compiler-reg-loop-park-block-instrs (& seq) b)]
+            [instrs (reg.compiler-reg-loop-park-block-instrs (& seq) b)]
             (for [i (iterator.range 0 instrs.len)]
               (when
                 (and

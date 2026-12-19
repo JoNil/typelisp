@@ -3679,7 +3679,10 @@
   (let
     [allow-report : bool
       (and requested-report (not (ast.ast-decl-comptime-only? decl)))]
-    [generated : ast.AstGeneratedDeclMeta (ast.ast-decl-generated-meta decl)]
+    [generated-names : lint_core.LintNames
+      (lint_core.lint-generated-meta-names
+        (ast.ast-decl-generated-meta-ref decl)
+        (lint_core.lint-names-empty true))]
     [result : SelfhostLintDeadScan
       (match decl
         [(ModuleBody name body-box)
@@ -3752,10 +3755,7 @@
             allow-report)])]
     (selfhost-lint-dead-refs-to-roots
       result
-      (selfhost-lint-dead-names-refs
-        (lint_core.lint-generated-meta-names
-          generated
-          (lint_core.lint-names-empty true))))))
+      (selfhost-lint-dead-names-refs generated-names))))
 
 ;; An extern, type or dispatch declaration: a node without a source span.
 (define (selfhost-lint-dead-add-no-span-node

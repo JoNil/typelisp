@@ -530,7 +530,7 @@
     [origins : ExternLinkOrigins
       (ExternLinkOrigins (cli_svec.new) (cli_svec.new) (cli_svec.new))]
     (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
-      (match (ast.ast-decl-unwrapped
+      (match (ast.ast-decl-unwrapped-ref
         (ast.ast-decl-list-ref-borrowed decls index))
         [(Extern _ _ _ metadata _)
           (match (& (deref metadata))
@@ -993,7 +993,8 @@
           (cfg_core.compiler-cfg-snapshot-to-env (& cfg-snapshot))
           lint
           link-inputs))]
-    (compiler_driver_core.compiler-driver-package-runtime-scope-release! scope)
+    (compiler_driver_core.compiler-driver-package-runtime-scope-release!
+      (&mut scope))
     result))
 
 (define (source-tool-emit-assembly-for-job
