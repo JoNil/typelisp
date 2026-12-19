@@ -417,7 +417,358 @@ file self-wildcard-safe/main.tl
   (with-arena z (g)))
 (define (main) : i64
   (L.pass-runner store-and-run)
+  (let [h L.ignore-runner] (h store-and-run))
   (keep)
+  (check-kk))
+end-file
+
+# --- R1-1: Compound single-arg self-forwarding ---
+
+file pair-direct/lib.tl
+(defstruct Pair (cb (-> unit)) (run (-> (-> unit) unit)))
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (run-pair [p : Pair]) : unit (p.run p.cb))
+end-file
+file pair-direct/main.tl
+(define (main) : i64 (let [r L.run-pair] (r (L.Pair keep L.scoped))) (check-kk))
+end-file
+
+file pair-wrap/lib.tl
+(defstruct Pair (cb (-> unit)) (run (-> (-> unit) unit)))
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (run-pair-inner [p : Pair]) : unit (p.run p.cb))
+(define (run-pair [p : Pair]) : unit (let [r run-pair-inner] (r p)))
+end-file
+file pair-wrap/main.tl
+(define (main) : i64 (L.run-pair (L.Pair keep L.scoped)) (check-kk))
+end-file
+
+file pair-wrap-fields/lib.tl
+(defstruct Pair (cb (-> unit)) (run (-> (-> unit) unit)))
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (fwd [a : (-> unit)] [b : (-> (-> unit) unit)]) : unit (b a))
+(define (run-pair-fields [p : Pair]) : unit (let [r fwd] (r p.cb p.run)))
+end-file
+file pair-wrap-fields/main.tl
+(define (main) : i64 (L.run-pair-fields (L.Pair keep L.scoped)) (check-kk))
+end-file
+
+file pair-tuple/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (run-tup-inner [t : (Tuple (-> unit) (-> (-> unit) unit))]) : unit
+  ((tuple-ref t 1) (tuple-ref t 0)))
+(define (run-tup [t : (Tuple (-> unit) (-> (-> unit) unit))]) : unit
+  (let [r run-tup-inner] (r t)))
+end-file
+file pair-tuple/main.tl
+(define (main) : i64 (L.run-tup (tuple keep L.scoped)) (check-kk))
+end-file
+
+file pair-wrap-safe/lib.tl
+(defstruct Pair (cb (-> unit)) (run (-> (-> unit) unit)))
+(define (skip [g : (-> unit)]) : unit (g))
+(define (run-pair-inner [p : Pair]) : unit (p.run p.cb))
+(define (run-pair [p : Pair]) : unit (let [r run-pair-inner] (r p)))
+end-file
+file pair-wrap-safe/main.tl
+(define (main) : i64
+  (L.run-pair (L.Pair keep L.skip))
+  (let [r L.run-pair] (r (L.Pair keep L.skip)))
+  (check-kk))
+end-file
+
+# --- R1-2: Arg-index shift in runner-wrapping / currying closures ---
+
+file make-swap/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (make-swap [k : (-> (-> unit) unit)]) : (-> i64 (-> unit) unit)
+  (lambda ([x : i64] [g : (-> unit)]) : unit (k g)))
+end-file
+file make-swap/main.tl
+(define (main) : i64 (let [r (L.make-swap L.scoped)] (r 0 keep)) (check-kk))
+end-file
+
+file curry-shift/lib.tl
+(define (scoped2 [x : i64] [g : (-> unit)]) : unit (with-arena z (g)))
+(define (curry [k : (-> i64 (-> unit) unit)]) : (-> (-> unit) unit)
+  (lambda ([g : (-> unit)]) : unit (k 0 g)))
+end-file
+file curry-shift/main.tl
+(define (main) : i64 (let [r (L.curry L.scoped2)] (r keep)) (check-kk))
+end-file
+
+file put-swap/lib.tl
+(defstruct BoxR2 (f (-> i64 (-> unit) unit)))
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (skip2 [x : i64] [g : (-> unit)]) : unit (g))
+(define (put-swap [b : (&mut BoxR2)] [k : (-> (-> unit) unit)]) : unit
+  (set! (deref b).f (lambda ([x : i64] [g : (-> unit)]) : unit (k g))))
+end-file
+file put-swap/main.tl
+(define (main) : i64
+  (let [b (L.BoxR2 L.skip2)]
+    (L.put-swap (&mut b) L.scoped)
+    (let [s b.f] (s 0 keep)))
+  (check-kk))
+end-file
+
+file make-swap-safe/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (skip [g : (-> unit)]) : unit (g))
+(define (make-swap [k : (-> (-> unit) unit)]) : (-> i64 (-> unit) unit)
+  (lambda ([x : i64] [g : (-> unit)]) : unit (k g)))
+end-file
+file make-swap-safe/main.tl
+(define (main) : i64
+  (let [r (L.make-swap L.skip)] (r 0 keep))
+  (let [r2 (L.make-swap L.scoped)] (r2 0 noop))
+  (check-kk))
+end-file
+
+file id-exact-safe/lib.tl
+(define (scoped-second [a : (-> unit)] [b : (-> unit)]) : unit
+  (a)
+  (with-arena z (b)))
+(define (id2 [k : (-> (-> unit) (-> unit) unit)]) : (-> (-> unit) (-> unit) unit) k)
+end-file
+file id-exact-safe/main.tl
+(define (main) : i64 (let [r (L.id2 L.scoped-second)] (r keep noop)) (check-kk))
+end-file
+
+# --- R1-3: Mutated top-level Def runners ---
+
+file def-mut-set/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (skip [g : (-> unit)]) : unit (g))
+(define g-runner : (-> (-> unit) unit) skip)
+(define (install) : unit (set! g-runner scoped))
+end-file
+file def-mut-set/main.tl
+(define (use-it) : unit (L.g-runner keep))
+(define (main) : i64 (L.install) (use-it) (check-kk))
+end-file
+
+file def-mut-box/lib.tl
+(defstruct BoxR (f (-> (-> unit) unit)))
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (skip [g : (-> unit)]) : unit (g))
+(define g-box : BoxR (BoxR skip))
+(define (install) : unit (set! g-box.f scoped))
+end-file
+file def-mut-box/main.tl
+(define (main) : i64 (L.install) (let [s L.g-box.f] (s keep)) (check-kk))
+end-file
+
+file def-mut-put/lib.tl
+(defstruct BoxR (f (-> (-> unit) unit)))
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (skip [g : (-> unit)]) : unit (g))
+(define (put [b : (&mut BoxR)] [k : (-> (-> unit) unit)]) : unit
+  (set! (deref b).f k))
+(define g-box : BoxR (BoxR skip))
+(define (install) : unit (put (&mut g-box) scoped))
+end-file
+file def-mut-put/main.tl
+(define (main) : i64 (L.install) (let [s L.g-box.f] (s keep)) (check-kk))
+end-file
+
+file def-mut-param/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (skip [g : (-> unit)]) : unit (g))
+(define g-runner : (-> (-> unit) unit) skip)
+(define (install [k : (-> (-> unit) unit)]) : unit (set! g-runner k))
+end-file
+file def-mut-param/main.tl
+(define (main) : i64 (L.install L.scoped) (L.g-runner keep) (check-kk))
+end-file
+
+file def-mut-chain/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (skip [g : (-> unit)]) : unit (g))
+(define g2 : (-> (-> unit) unit) g1)
+(define g1 : (-> (-> unit) unit) skip)
+(define (install) : unit (set! g1 scoped))
+end-file
+file def-mut-chain/main.tl
+(define (main) : i64 (L.install) (L.g2 keep) (check-kk))
+end-file
+
+file def-mut-init/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (skip [g : (-> unit)]) : unit (g))
+(define g-runner : (-> (-> unit) unit) skip)
+(define _init : i64 (begin (set! g-runner scoped) 0))
+end-file
+file def-mut-init/main.tl
+(define (main) : i64 (L.g-runner keep) (check-kk))
+end-file
+
+file def-mut-safe/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (skip [g : (-> unit)]) : unit (g))
+(define g-good : (-> (-> unit) unit) skip)
+(define g-bad : (-> (-> unit) unit) skip)
+(define (install) : unit (set! g-bad scoped))
+end-file
+file def-mut-safe/main.tl
+(define (main) : i64 (L.install) (L.g-good keep) (check-kk))
+end-file
+
+# --- R1-4: Writes through local &mut aliases ---
+
+file alias-put/lib.tl
+(defstruct BoxR (f (-> (-> unit) unit)))
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (skip [g : (-> unit)]) : unit (g))
+(define (put [b : (&mut BoxR)] [k : (-> (-> unit) unit)]) : unit
+  (set! (deref b).f k))
+end-file
+file alias-put/main.tl
+(define (main) : i64
+  (let [b (L.BoxR L.skip)]
+    (let [r (&mut b)] (L.put r L.scoped))
+    (let [s b.f] (s keep)))
+  (check-kk))
+end-file
+
+file alias-deref-set/lib.tl
+(defstruct BoxR (f (-> (-> unit) unit)))
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (skip [g : (-> unit)]) : unit (g))
+end-file
+file alias-deref-set/main.tl
+(define (main) : i64
+  (let [b (L.BoxR L.skip)]
+    (let [r (&mut b)] (set! (deref r).f L.scoped))
+    (let [s b.f] (s keep)))
+  (check-kk))
+end-file
+
+file alias-2hop/lib.tl
+(defstruct BoxR (f (-> (-> unit) unit)))
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (skip [g : (-> unit)]) : unit (g))
+(define (put [b : (&mut BoxR)] [k : (-> (-> unit) unit)]) : unit
+  (set! (deref b).f k))
+end-file
+file alias-2hop/main.tl
+(define (main) : i64
+  (let [b (L.BoxR L.skip)]
+    (let [r (&mut b)]
+      (let [r2 r] (L.put r2 L.scoped)))
+    (let [s b.f] (s keep)))
+  (check-kk))
+end-file
+
+file alias-if/lib.tl
+(defstruct BoxR (f (-> (-> unit) unit)))
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (skip [g : (-> unit)]) : unit (g))
+(define (put [b : (&mut BoxR)] [k : (-> (-> unit) unit)]) : unit
+  (set! (deref b).f k))
+end-file
+file alias-if/main.tl
+(define (main) : i64
+  (let [b1 (L.BoxR L.skip)]
+    (let [b2 (L.BoxR L.skip)]
+      (let [r (if true (&mut b1) (&mut b2))] (L.put r L.scoped))
+      (let [s b1.f] (s keep))))
+  (check-kk))
+end-file
+
+file alias-id-mut/lib.tl
+(defstruct BoxR (f (-> (-> unit) unit)))
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (skip [g : (-> unit)]) : unit (g))
+(define (put [b : (&mut BoxR)] [k : (-> (-> unit) unit)]) : unit
+  (set! (deref b).f k))
+(define (id-mut [x : (&mut BoxR)]) : (&mut BoxR) x)
+end-file
+file alias-id-mut/main.tl
+(define (main) : i64
+  (let [b (L.BoxR L.skip)]
+    (let [r (L.id-mut (&mut b))] (L.put r L.scoped))
+    (let [s b.f] (s keep)))
+  (check-kk))
+end-file
+
+file alias-safe/lib.tl
+(defstruct BoxR (f (-> (-> unit) unit)))
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (skip [g : (-> unit)]) : unit (g))
+(define (put [b : (&mut BoxR)] [k : (-> (-> unit) unit)]) : unit
+  (set! (deref b).f k))
+end-file
+file alias-safe/main.tl
+(define (main) : i64
+  (let [b1 (L.BoxR L.skip)]
+    (let [b2 (L.BoxR L.skip)]
+      (let [r1 (&mut b1)] (L.put r1 L.scoped))
+      (let [r2 (&mut b2)] (L.put r2 L.skip))
+      (let [s b2.f] (s keep))))
+  (check-kk))
+end-file
+
+# --- R1-5: Lambda lane overflow (w.lbase >= 14) ---
+
+file lam-ovf14-arena/lib.tl
+(define (mk14
+  [p0 : (-> unit)] [p1 : (-> unit)] [p2 : (-> unit)] [p3 : (-> unit)]
+  [p4 : (-> unit)] [p5 : (-> unit)] [p6 : (-> unit)] [p7 : (-> unit)]
+  [p8 : (-> unit)] [p9 : (-> unit)] [p10 : (-> unit)] [p11 : (-> unit)]
+  [p12 : (-> unit)] [p13 : (-> unit)]) : (-> (-> unit) unit)
+  (lambda ([g : (-> unit)]) : unit (with-arena z (g))))
+end-file
+file lam-ovf14-arena/main.tl
+(define (main) : i64
+  (let [s (L.mk14 noop noop noop noop noop noop noop noop noop noop noop noop noop noop)]
+    (s keep))
+  (check-kk))
+end-file
+
+file lam-ovf14-runner/lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (mk14
+  [p0 : (-> unit)] [p1 : (-> unit)] [p2 : (-> unit)] [p3 : (-> unit)]
+  [p4 : (-> unit)] [p5 : (-> unit)] [p6 : (-> unit)] [p7 : (-> unit)]
+  [p8 : (-> unit)] [p9 : (-> unit)] [p10 : (-> unit)] [p11 : (-> unit)]
+  [p12 : (-> unit)] [p13 : (-> unit)]) : (-> i64 (-> unit) unit)
+  (lambda ([x : i64] [g : (-> unit)]) : unit (scoped g)))
+end-file
+file lam-ovf14-runner/main.tl
+(define (main) : i64
+  (let [s (L.mk14 noop noop noop noop noop noop noop noop noop noop noop noop noop noop)]
+    (s 0 keep))
+  (check-kk))
+end-file
+
+file lam-ovf14-safe/lib.tl
+(define (mk14-safe
+  [p0 : (-> unit)] [p1 : (-> unit)] [p2 : (-> unit)] [p3 : (-> unit)]
+  [p4 : (-> unit)] [p5 : (-> unit)] [p6 : (-> unit)] [p7 : (-> unit)]
+  [p8 : (-> unit)] [p9 : (-> unit)] [p10 : (-> unit)] [p11 : (-> unit)]
+  [p12 : (-> unit)] [p13 : (-> unit)]) : (-> (-> unit) unit)
+  (lambda ([g : (-> unit)]) : unit (g)))
+end-file
+file lam-ovf14-safe/main.tl
+(define (main) : i64
+  (let [s (L.mk14-safe noop noop noop noop noop noop noop noop noop noop noop noop noop noop)]
+    (s keep))
+  (check-kk))
+end-file
+
+file lam-ovf15-direct/lib.tl
+(define (noop0) : unit unit)
+end-file
+file lam-ovf15-direct/main.tl
+(define (main) : i64
+  (let [s (lambda
+    ([p0 : (-> unit)] [p1 : (-> unit)] [p2 : (-> unit)] [p3 : (-> unit)]
+     [p4 : (-> unit)] [p5 : (-> unit)] [p6 : (-> unit)] [p7 : (-> unit)]
+     [p8 : (-> unit)] [p9 : (-> unit)] [p10 : (-> unit)] [p11 : (-> unit)]
+     [p12 : (-> unit)] [p13 : (-> unit)] [g : (-> unit)]) : unit
+    (with-arena z (g)))]
+    (s noop noop noop noop noop noop noop noop noop noop noop noop noop noop keep))
   (check-kk))
 end-file
 
@@ -699,3 +1050,259 @@ exit 3
 step self-wildcard-safe-one
 run run "{{dir}}/self-wildcard-safe/one.tl" --target {{host-target}}
 exit 3
+
+# --- R1-1 steps ---
+step pair-direct
+sh sh "{{dir}}/mk.sh" "{{dir}}" pair-direct
+run build --manifest-path "{{dir}}/pair-direct/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step pair-direct-one
+run build "{{dir}}/pair-direct/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+
+step pair-wrap
+sh sh "{{dir}}/mk.sh" "{{dir}}" pair-wrap
+run build --manifest-path "{{dir}}/pair-wrap/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step pair-wrap-one
+run build "{{dir}}/pair-wrap/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+
+step pair-wrap-fields
+sh sh "{{dir}}/mk.sh" "{{dir}}" pair-wrap-fields
+run build --manifest-path "{{dir}}/pair-wrap-fields/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step pair-wrap-fields-one
+run build "{{dir}}/pair-wrap-fields/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+
+step pair-tuple
+sh sh "{{dir}}/mk.sh" "{{dir}}" pair-tuple
+run build --manifest-path "{{dir}}/pair-tuple/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step pair-tuple-one
+run build "{{dir}}/pair-tuple/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+
+step pair-wrap-safe
+sh sh "{{dir}}/mk.sh" "{{dir}}" pair-wrap-safe
+run run --manifest-path "{{dir}}/pair-wrap-safe/app/typelisp.pkg" --target {{host-target}}
+exit 3
+step pair-wrap-safe-one
+run run "{{dir}}/pair-wrap-safe/one.tl" --target {{host-target}}
+exit 3
+
+# --- R1-2 steps ---
+step make-swap
+sh sh "{{dir}}/mk.sh" "{{dir}}" make-swap
+run build --manifest-path "{{dir}}/make-swap/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step make-swap-one
+run build "{{dir}}/make-swap/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+
+step curry-shift
+sh sh "{{dir}}/mk.sh" "{{dir}}" curry-shift
+run build --manifest-path "{{dir}}/curry-shift/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step curry-shift-one
+run build "{{dir}}/curry-shift/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+
+step put-swap
+sh sh "{{dir}}/mk.sh" "{{dir}}" put-swap
+run build --manifest-path "{{dir}}/put-swap/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step put-swap-one
+run build "{{dir}}/put-swap/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+
+step make-swap-safe
+sh sh "{{dir}}/mk.sh" "{{dir}}" make-swap-safe
+run run --manifest-path "{{dir}}/make-swap-safe/app/typelisp.pkg" --target {{host-target}}
+exit 3
+step make-swap-safe-one
+run run "{{dir}}/make-swap-safe/one.tl" --target {{host-target}}
+exit 3
+
+step id-exact-safe-one
+sh sh "{{dir}}/mk.sh" "{{dir}}" id-exact-safe
+run run "{{dir}}/id-exact-safe/one.tl" --target {{host-target}}
+exit 3
+
+# --- R1-3 steps ---
+step def-mut-set
+sh sh "{{dir}}/mk.sh" "{{dir}}" def-mut-set
+run build --manifest-path "{{dir}}/def-mut-set/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step def-mut-set-one
+run build "{{dir}}/def-mut-set/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+
+step def-mut-box
+sh sh "{{dir}}/mk.sh" "{{dir}}" def-mut-box
+run build --manifest-path "{{dir}}/def-mut-box/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step def-mut-box-one
+run build "{{dir}}/def-mut-box/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+
+step def-mut-put
+sh sh "{{dir}}/mk.sh" "{{dir}}" def-mut-put
+run build --manifest-path "{{dir}}/def-mut-put/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step def-mut-put-one
+run build "{{dir}}/def-mut-put/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+
+step def-mut-param
+sh sh "{{dir}}/mk.sh" "{{dir}}" def-mut-param
+run build --manifest-path "{{dir}}/def-mut-param/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step def-mut-param-one
+run build "{{dir}}/def-mut-param/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+
+step def-mut-chain
+sh sh "{{dir}}/mk.sh" "{{dir}}" def-mut-chain
+run build --manifest-path "{{dir}}/def-mut-chain/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step def-mut-chain-one
+run build "{{dir}}/def-mut-chain/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+
+step def-mut-init
+sh sh "{{dir}}/mk.sh" "{{dir}}" def-mut-init
+run build --manifest-path "{{dir}}/def-mut-init/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step def-mut-init-one
+run build "{{dir}}/def-mut-init/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+
+step def-mut-safe
+sh sh "{{dir}}/mk.sh" "{{dir}}" def-mut-safe
+run run --manifest-path "{{dir}}/def-mut-safe/app/typelisp.pkg" --target {{host-target}}
+exit 3
+step def-mut-safe-one
+run run "{{dir}}/def-mut-safe/one.tl" --target {{host-target}}
+exit 3
+
+# --- R1-4 steps ---
+step alias-put
+sh sh "{{dir}}/mk.sh" "{{dir}}" alias-put
+run build --manifest-path "{{dir}}/alias-put/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step alias-put-one
+run build "{{dir}}/alias-put/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+
+step alias-deref-set
+sh sh "{{dir}}/mk.sh" "{{dir}}" alias-deref-set
+run build --manifest-path "{{dir}}/alias-deref-set/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step alias-deref-set-one
+run build "{{dir}}/alias-deref-set/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+
+step alias-2hop
+sh sh "{{dir}}/mk.sh" "{{dir}}" alias-2hop
+run build --manifest-path "{{dir}}/alias-2hop/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step alias-2hop-one
+run build "{{dir}}/alias-2hop/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+
+step alias-if
+sh sh "{{dir}}/mk.sh" "{{dir}}" alias-if
+run build --manifest-path "{{dir}}/alias-if/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step alias-if-one
+run build "{{dir}}/alias-if/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+
+step alias-id-mut
+sh sh "{{dir}}/mk.sh" "{{dir}}" alias-id-mut
+run build --manifest-path "{{dir}}/alias-id-mut/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step alias-id-mut-one
+run build "{{dir}}/alias-id-mut/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+
+step alias-safe
+sh sh "{{dir}}/mk.sh" "{{dir}}" alias-safe
+run run --manifest-path "{{dir}}/alias-safe/app/typelisp.pkg" --target {{host-target}}
+exit 3
+step alias-safe-one
+run run "{{dir}}/alias-safe/one.tl" --target {{host-target}}
+exit 3
+
+# --- R1-5 steps ---
+step lam-ovf14-arena
+sh sh "{{dir}}/mk.sh" "{{dir}}" lam-ovf14-arena
+run build --manifest-path "{{dir}}/lam-ovf14-arena/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step lam-ovf14-arena-one
+run build "{{dir}}/lam-ovf14-arena/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+
+step lam-ovf14-runner
+sh sh "{{dir}}/mk.sh" "{{dir}}" lam-ovf14-runner
+run build --manifest-path "{{dir}}/lam-ovf14-runner/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step lam-ovf14-runner-one
+run build "{{dir}}/lam-ovf14-runner/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+
+step lam-ovf14-safe
+sh sh "{{dir}}/mk.sh" "{{dir}}" lam-ovf14-safe
+run run --manifest-path "{{dir}}/lam-ovf14-safe/app/typelisp.pkg" --target {{host-target}}
+exit 3
+step lam-ovf14-safe-one
+run run "{{dir}}/lam-ovf14-safe/one.tl" --target {{host-target}}
+exit 3
+
+step lam-ovf15-direct-one
+sh sh "{{dir}}/mk.sh" "{{dir}}" lam-ovf15-direct
+run build "{{dir}}/lam-ovf15-direct/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]

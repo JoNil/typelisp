@@ -2192,3 +2192,103 @@
       (test.assert-i64-eq vb.arena-run-mask 1 "g-box run")
       (test.assert-i64-eq vk.arena-run-mask 0 "g-skip run")
       (test.assert-i64-eq vk.arena-return-mask 0 "g-skip ret"))))
+
+(test
+  tli-fnflow-pr2-r1-soundness-fixes
+  (let
+    [row : tli.TliModuleRecord
+      (extract-fixture-module
+        "(module fixture)
+(defstruct Pair (cb (-> unit)) (run (-> (-> unit) unit)))
+(defstruct BoxR (f (-> (-> unit) unit)))
+(define (noop) : unit unit)
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (skip [g : (-> unit)]) : unit (g))
+(define (run-pair-inner [p : Pair]) : unit (p.run p.cb))
+(define (run-pair [p : Pair]) : unit (let [r run-pair-inner] (r p)))
+(define (use-runner [k : (-> (-> unit) unit)]) : unit (k noop))
+(define (wrap-use-runner [k : (-> (-> unit) unit)]) : unit
+  (let [r use-runner] (r k)))
+(define (put [b : (&mut BoxR)] [k : (-> (-> unit) unit)]) : unit
+  (set! (deref b).f k))
+(define g-mut : (-> (-> unit) unit) skip)
+(define g-chain : (-> (-> unit) unit) g-mut)
+(define g-mut-box : BoxR (BoxR skip))
+(define g-put-box : BoxR (BoxR skip))
+(define g-init : (-> (-> unit) unit) skip)
+(define g-safe : (-> (-> unit) unit) skip)
+(define (install-mut) : unit (set! g-mut scoped))
+(define (install-box) : unit (set! g-mut-box.f scoped))
+(define (install-put) : unit (put (&mut g-put-box) scoped))
+(define _init : i64 (begin (set! g-init scoped) 0))
+(define (mk14-arena
+  [p0 : (-> unit)] [p1 : (-> unit)] [p2 : (-> unit)] [p3 : (-> unit)]
+  [p4 : (-> unit)] [p5 : (-> unit)] [p6 : (-> unit)] [p7 : (-> unit)]
+  [p8 : (-> unit)] [p9 : (-> unit)] [p10 : (-> unit)] [p11 : (-> unit)]
+  [p12 : (-> unit)] [p13 : (-> unit)]) : (-> (-> unit) unit)
+  (lambda ([g : (-> unit)]) : unit (with-arena z (g))))
+(define (mk14-runner
+  [p0 : (-> unit)] [p1 : (-> unit)] [p2 : (-> unit)] [p3 : (-> unit)]
+  [p4 : (-> unit)] [p5 : (-> unit)] [p6 : (-> unit)] [p7 : (-> unit)]
+  [p8 : (-> unit)] [p9 : (-> unit)] [p10 : (-> unit)] [p11 : (-> unit)]
+  [p12 : (-> unit)] [p13 : (-> unit)]) : (-> i64 (-> unit) unit)
+  (lambda ([x : i64] [g : (-> unit)]) : unit (scoped g)))
+(define (mk14-safe
+  [p0 : (-> unit)] [p1 : (-> unit)] [p2 : (-> unit)] [p3 : (-> unit)]
+  [p4 : (-> unit)] [p5 : (-> unit)] [p6 : (-> unit)] [p7 : (-> unit)]
+  [p8 : (-> unit)] [p9 : (-> unit)] [p10 : (-> unit)] [p11 : (-> unit)]
+  [p12 : (-> unit)] [p13 : (-> unit)]) : (-> (-> unit) unit)
+  (lambda ([g : (-> unit)]) : unit (g)))
+")]
+    [w00 : i64 65535]
+    (let
+      [fp (extract-fixture-fn (& row) "run-pair")]
+      [fb (extract-fixture-fn (& row) "wrap-use-runner")]
+      (test.assert-i64-eq
+        (array-length fp.summary.arena-arg-forwards)
+        1
+        "run-pair fwd len")
+      (test.assert-i64-eq
+        (array-ref fp.summary.arena-arg-forwards 0)
+        w00
+        "run-pair self-wildcard")
+      (test.assert-i64-eq
+        (array-length fb.summary.arena-arg-forwards)
+        0
+        "bare fn no self-wildcard"))
+    (test.assert-i64-eq
+      (extract-fixture-value (& row) "g-mut").arena-run-mask
+      1
+      "g-mut run")
+    (test.assert-i64-eq
+      (extract-fixture-value (& row) "g-chain").arena-run-mask
+      1
+      "g-chain run")
+    (test.assert-i64-eq
+      (extract-fixture-value (& row) "g-mut-box").arena-run-mask
+      1
+      "g-mut-box run")
+    (test.assert-i64-eq
+      (extract-fixture-value (& row) "g-put-box").arena-run-mask
+      1
+      "g-put-box run")
+    (test.assert-i64-eq
+      (extract-fixture-value (& row) "g-init").arena-run-mask
+      1
+      "g-init run")
+    (test.assert-i64-eq
+      (extract-fixture-value (& row) "g-safe").arena-run-mask
+      0
+      "g-safe run")
+    (test.assert-i64-eq
+      (extract-fixture-fn (& row) "mk14-arena").summary.arena-return-mask
+      1
+      "mk14-arena ret mask")
+    (test.assert-i64-eq
+      (extract-fixture-fn (& row) "mk14-runner").summary.arena-return-mask
+      2
+      "mk14-runner ret mask")
+    (test.assert-i64-eq
+      (extract-fixture-fn (& row) "mk14-safe").summary.arena-return-mask
+      0
+      "mk14-safe ret mask")))
