@@ -337,7 +337,7 @@
     [budget : (MutPtr CheckoutBudget)]
     [now : i64]
     [cancelled : bool]
-    [at : Checkpoint]) : exchange.HttpExchangeControl
+    [at : Checkpoint]) : CheckoutBudget
     (unsafe
       (when
         (= (deref budget).control (HttpExchangeContinue))
@@ -357,7 +357,7 @@
               (deref budget).deadline
               (connector.saturating-add-ms now checkout-idle-ms))]
           [else unit]))
-      (deref budget).control)))
+      (ptr-read budget))))
 
 (define (fault-message [fault : (& acquire.Fault)]) : String
   (match fault
@@ -410,8 +410,7 @@
   [repository : url.HttpUrl]
   [request : acquire.Request]
   [adapter : (& pool net.NetAdapter)]
-  [deadline : (-> i64)]
-  [check : (-> Checkpoint exchange.HttpExchangeControl)]
+  [check : (-> Checkpoint CheckoutBudget)]
   [report : (&mut acquire.Report)]) : acquire.ResultVerified
   (let
     [adapter-at : (Ptr net.NetAdapter)
@@ -430,52 +429,58 @@
     [failed-at : (Ptr ConnectFailure)
       (unsafe
         (ptr-read (ptr-cast (ptr-addr-of failed) : (Ptr (Ptr ConnectFailure)))))]
-    ;; The connector caps each dial at the current deadline. An established
-    ;; TCP/TLS stream can outlive that instant: its per-dispatch probe checks
-    ;; the live budget, including inside a blocking read or write.
+    ;; Take the stop reason and deadline from one typed checkpoint. A separate
+    ;; zero-argument deadline callback would bring unrelated callbacks into
+    ;; the prebuilt interface's arena checks. Established streams still probe
+    ;; the live budget inside blocking reads and writes.
     [stop?
       (lambda () : bool
-        (!= (check (Poll)) (HttpExchangeContinue)))]
+        (!= (check (Poll)).control (HttpExchangeContinue)))]
     [link
       (acquire_http.Link
         repository
         (gh.git-http-default-limits)
         (lambda () : acquire_http.Connection
-          (match (unsafe
-            (connect
-              (ptr-read
-                (ptr-cast
-                  (ptr-addr-of dns-at)
-                  : (Ptr (&mut pool resolver.Resolver))))
-              (ptr-read
-                (ptr-cast
-                  (ptr-addr-of tls-at)
-                  : (Ptr (&mut pool connector.HttpTlsSession))))
-              (ptr-read
-                (ptr-cast
-                  (ptr-addr-of origin-at)
-                  : (Ptr (& pool url.HttpOrigin))))
-              (ptr-read
-                (ptr-cast
-                  (ptr-addr-of adapter-at)
-                  : (Ptr (& pool net.NetAdapter))))
-              (deadline)
-              (net.NetLimits (net.NoDeadline) stop? 1024)))
-            [(Open connection)
-              (check (Progress))
-              (acquire_http.Open connection)]
-            [(Failed reason)
-              (unsafe
-                (set!
-                  (deref
-                    (ptr-read
-                      (ptr-cast
-                        (ptr-addr-of failed-at)
-                        : (Ptr (&mut pool ConnectFailure)))))
-                  reason))
-              (acquire_http.Unavailable)]))
+          (let
+            [dial (check (Poll))]
+            (unless
+              (= dial.control (HttpExchangeContinue))
+              (return (acquire_http.Unavailable)))
+            (match (unsafe
+              (connect
+                (ptr-read
+                  (ptr-cast
+                    (ptr-addr-of dns-at)
+                    : (Ptr (&mut pool resolver.Resolver))))
+                (ptr-read
+                  (ptr-cast
+                    (ptr-addr-of tls-at)
+                    : (Ptr (&mut pool connector.HttpTlsSession))))
+                (ptr-read
+                  (ptr-cast
+                    (ptr-addr-of origin-at)
+                    : (Ptr (& pool url.HttpOrigin))))
+                (ptr-read
+                  (ptr-cast
+                    (ptr-addr-of adapter-at)
+                    : (Ptr (& pool net.NetAdapter))))
+                dial.deadline
+                (net.NetLimits (net.NoDeadline) stop? 1024)))
+              [(Open connection)
+                (check (Progress))
+                (acquire_http.Open connection)]
+              [(Failed reason)
+                (unsafe
+                  (set!
+                    (deref
+                      (ptr-read
+                        (ptr-cast
+                          (ptr-addr-of failed-at)
+                          : (Ptr (&mut pool ConnectFailure)))))
+                    reason))
+                (acquire_http.Unavailable)])))
         (lambda ([_interest : exchange.HttpExchangeInterest] [wire : i64]) : exchange.HttpExchangeControl
-          (check (Wire wire)))
+          (check (Wire wire)).control)
         (lambda () : bool
           (not (stop?))))]
     (acquire_http.fetch
@@ -488,8 +493,7 @@
 
 ;; One active package pin, fetched fresh and verified natively: its commit's
 ;; tree is written through STAGE, which the caller's cache transaction owns,
-;; admits and publishes. CANCELLED? stops the exchange and POLL the checkout,
-;; which polls inside arenas of its own under the writer's own callback type.
+;; admits and publishes. POLL stops both the exchange and the checkout.
 ;; The server alone decides whether it serves an exact ID. There is no
 ;; retry, weaker request or fallback.
 (define (checkout!
@@ -499,7 +503,6 @@
   [kind : (& str)]
   [value : (& str)]
   [stage : (& rooted.Directory)]
-  [cancelled? : (-> bool)]
   [poll : (-> materialize.Poll bool)]) : ResultCheckout
   (let
     [target (repository-target remote mirror)]
@@ -526,10 +529,9 @@
       repository
       pin
       stage
-      cancelled?
-      ;; Keep all calls inside writer scratch scopes on the dedicated Poll
-      ;; signature. A generic clock callback would constrain every (-> i64
-      ;; i64) consumer of the prebuilt compiler interface.
+      ;; Keep cancellation and time together on the writer's Poll signature.
+      ;; The prebuilt interface then checks only checkout polls in the
+      ;; writer's scratch scopes, without pulling in unrelated clocks.
       (lambda ([at : materialize.Poll]) : (Tuple bool i64)
         (tuple (poll at) (sockets.now-ms 0)))
       sockets.adapter)))
@@ -539,7 +541,6 @@
   [repository : url.HttpUrl]
   [pin : git.GitRevSelector]
   [stage : (& rooted.Directory)]
-  [cancelled? : (-> bool)]
   [poll : (-> materialize.Poll (Tuple bool i64))]
   [open-sockets : (-> net.NetAdapter)]) : ResultCheckout
   (let
@@ -552,11 +553,11 @@
     [origin (url.http-url-origin (& repository))]
     [report (acquire.new-report)]
     [adapter (open-sockets)]
-    [clock adapter.now-ms]
-    [context adapter.context]
     [budget
       (CheckoutBudget
-        (connector.saturating-add-ms (clock context) checkout-idle-ms)
+        (connector.saturating-add-ms
+          (adapter.now-ms adapter.context)
+          checkout-idle-ms)
         0
         (HttpExchangeContinue))]
     ;; The callbacks borrow this stack slot only until fetch and staging
@@ -565,11 +566,15 @@
       (unsafe
         (ptr-addr-of budget))]
     [check
-      (lambda ([at : Checkpoint]) : exchange.HttpExchangeControl
+      (lambda ([at : Checkpoint]) : CheckoutBudget
         (let
-          [requested (cancelled?)]
+          [sample (poll materialize.Polled)]
           (unsafe
-            (checkout-control! cell (clock context) requested at))))]
+            (checkout-control!
+              cell
+              (tuple-ref sample 1)
+              (tuple-ref sample 0)
+              at))))]
     [fetched
       (fetch-through
         (&mut dns)
@@ -579,9 +584,6 @@
         repository
         (acquire.Request pin (acquire.Any) (acquire.default-limits))
         (& adapter)
-        (lambda () : i64
-          (unsafe
-            (deref cell).deadline))
         check
         (&mut report))]
     (match (acquire.fetch-checkout!
@@ -603,7 +605,7 @@
                 cell
                 (tuple-ref sample 1)
                 (tuple-ref sample 0)
-                point))
+                point).control)
             (HttpExchangeContinue))))
       (lambda ([_event : acquire.Event]) : unit
         unit))
@@ -688,16 +690,18 @@
         "only new wire bytes renew the budget")
       (test.assert-true
         (=
-          (checkout-control! cell 1199998 false (Wire 1))
+          (checkout-control! cell 1199998 false (Wire 1)).control
           (HttpExchangeContinue))
         "the next request starts counting at zero")
       (test.assert-true
         (=
-          (checkout-control! cell 1799998 false (Progress))
+          (checkout-control! cell 1799998 false (Progress)).control
           (HttpExchangeTimeout))
         "late progress cannot revive an expired checkout")
       (test.assert-true
-        (= (checkout-control! cell 1799999 false (Poll)) (HttpExchangeTimeout))
+        (=
+          (checkout-control! cell 1799999 false (Poll)).control
+          (HttpExchangeTimeout))
         "a timeout stays latched"))))
 
 (test

@@ -19,6 +19,7 @@
 (defenum Scenario
   (Slow)
   (Stall)
+  (CancelBeforeConnect)
   (CancelConnect)
   (TimeoutConnect)
   (CancelWait)
@@ -176,11 +177,6 @@
           repository
           (git.Branch "refs/heads/main")
           (& stage)
-          (lambda () : bool
-            (unsafe
-              (or
-                (and (= scenario (CancelConnect)) (> (deref peer).opened 0))
-                (and (= scenario (CancelWait)) (>= (deref peer).now 840000)))))
           (lambda ([at : writer.Poll]) : (Tuple bool i64)
             (unsafe
               (cond
@@ -189,10 +185,21 @@
                     (deref peer).staged-ms
                     (+ (deref peer).staged-ms 400000))
                   (set! (deref peer).now (+ (deref peer).now 400000))]
-                [(or (= scenario (IdleWriter)) (= scenario (CancelWriter)))
+                [(and
+                  (= at (Advanced))
+                  (or (= scenario (IdleWriter)) (= scenario (CancelWriter))))
+                  (set!
+                    (deref peer).staged-ms
+                    (+ (deref peer).staged-ms 600000))
                   (set! (deref peer).now (+ (deref peer).now 600000))]
                 [else unit])
-              (tuple (= scenario (CancelWriter)) (deref peer).now)))
+              (tuple
+                (or
+                  (= scenario (CancelBeforeConnect))
+                  (and (= scenario (CancelConnect)) (> (deref peer).opened 0))
+                  (and (= scenario (CancelWait)) (>= (deref peer).now 840000))
+                  (and (= scenario (CancelWriter)) (= at (Advanced))))
+                (deref peer).now)))
           (lambda () : net.NetAdapter
             adapter)))]
     [message
@@ -217,6 +224,12 @@
       [(OkIoUnit) unit]
       [_ (io.panic "remove stage")])
     (test.assert-i64-eq state.closed state.opened "closed every connection")
+    (when
+      (= scenario (CancelBeforeConnect))
+      (test.assert-i64-eq state.opened 0 "cancelled before opening a socket"))
+    (when
+      (or (= scenario (IdleWriter)) (= scenario (CancelWriter)))
+      (test.assert-i64-eq state.staged-ms 600000 "stopped at the first lookup"))
     (when
       (= scenario (Slow))
       (test.assert-i64-eq
@@ -247,6 +260,10 @@
 
 (test
   package-git-cancel-connect
+  (test.assert-string-eq
+    (& (run-checkout (CancelBeforeConnect)))
+    "checkout cancelled"
+    "cancel before connect")
   (test.assert-string-eq
     (& (run-checkout (CancelConnect)))
     "checkout cancelled"
