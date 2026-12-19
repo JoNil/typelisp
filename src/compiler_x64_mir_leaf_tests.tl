@@ -15851,6 +15851,103 @@ exit:
                 0
                 "ctx-free-mask excludes hoisted caller-saved reg for emit-phi-edge!"))])))))
 
+;; Regression for PR #12233 (`cvp_range_divmod_wrap_overflow_opt2`):
+;; `hoist-loop-consts!` without `per-ins?` (`busy-none`) must still exclude
+;; `fixed-regs` of loop instructions (e.g. %rax/%rdx for div/mod) so hoisted
+;; wide immediates are not clobbered by the loop body.
+(test
+  mir-hoist-loop-consts-non-per-ins-excludes-fixed-regs
+  (let
+    [blks
+      (irt.blocks
+        "entry:
+  jump loop
+loop:
+  %2 = phi [%0, entry], [%5, loop] : i64
+  %3 = phi [0, entry], [%6, loop] : i64
+  %4 = mul %3, 100000000000000000 : i64
+  %5 = mod %4, 1000000007 : i64
+  %6 = add %3, 1 : i64
+  %7 = lt %6, %1 : i64
+  branch %7, loop, exit
+exit:
+  return %5")]
+    [regs : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+    [tys : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+    (for [i (iterator.range 0 8)]
+      (set! (array-ref regs i) 6)
+      (set! (array-ref tys i) 8))
+    ;; Mark rsi(6), rdi(7), r8(8), r9(9) used; s1=rcx(1), s2=r10(10).
+    ;; Only rax(0), rdx(2), and r11(11) remain unused in caller-gp-mask.
+    (let
+      [used-mask : i64
+        (bit-or (bit-or (shl 1 6) (shl 1 7)) (bit-or (shl 1 8) (shl 1 9)))]
+      [ctx : mir_leaf.LeafCtx
+        (mir_leaf.LeafCtx
+          0
+          false
+          regs
+          (no-vars)
+          (no-vars)
+          (__tl_make-array ir.CompilerIrValue 8)
+          (__tl_make-array ir.CompilerIrValue 8)
+          (no-vars)
+          tys
+          (no-vars)
+          (no-vars)
+          (no-vars)
+          (no-vars)
+          (lmap.with-capacity 1)
+          8
+          used-mask
+          1
+          10
+          0
+          0
+          (array 0 0 0 0 0 0 0 0)
+          0
+          false
+          0
+          (__tl_make-array bool 0)
+          0
+          0
+          (lmap.with-capacity 1)
+          false
+          0
+          false
+          true
+          false
+          (__tl_make-array mir_leaf.MirAddr 8)
+          false
+          (no-vars)
+          (no-vars)
+          (wrap.wrap-new 0)
+          (__tl_make-array i64 0)
+          0
+          (no-vars)
+          -1
+          0
+          (array 0 0 0 0)
+          (array 0 0 0 0)
+          false
+          mir_leaf.no-slot
+          false
+          false
+          false)]
+      [busy : mir_leaf.Busy (mir_leaf.busy-none)]
+      (match (& blks)
+        [(Array seq)
+          (mir_leaf.hoist-loop-consts! (&mut ctx) (&mut busy) seq)
+          (test.assert-i64-eq ctx.hoist-loop 1 "hoists from loop block 1")
+          (test.assert-i64-eq ctx.hoist-cnt 1 "hoists one wide immediate")
+          (test.assert-i64-eq
+            (array-ref ctx.hoist-regs 0)
+            11
+            "skips fixed div/mod regs rax/rdx and picks r11")
+          (test.assert-true
+            (!= (bit-and ctx.used (shl 1 11)) 0)
+            "pins hoisted reg in ctx.used")]))))
+
 ;; Group A items 1 & 2: extern RIP+disp field/compare fold (with >64KiB cap),
 ;; empty-base SIB for power-of-two mul+add, colliding-dest mul-add swap, and
 ;; mul-40 (5*8) GEP decomposition.

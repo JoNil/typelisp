@@ -13674,6 +13674,7 @@
               [ok? : bool true]
               [vals : (Array i64 4) (array 0 0 0 0)]
               [vcnt : i64 0]
+              [fixed : i64 0]
               (for [k (it.range 0 ins.len)]
                 (let
                   [in (& (array-ref ins.slots k))]
@@ -13688,6 +13689,7 @@
                       [_ false])
                     (set! ok? false)
                     (break))
+                  (set! fixed (bit-or fixed (fixed-regs in)))
                   (match in
                     [(BinOp d op _ rhs _)
                       (when
@@ -13743,7 +13745,7 @@
                 [avail0 : i64
                   (bit-and
                     (bit-or caller-gp-mask saved)
-                    (bit-not (bit-or m (shr m 16))))]
+                    (bit-not (bit-or fixed (bit-or m (shr m 16)))))]
                 ;; Keep two scratch registers free for `ctx.s1` / `ctx.s2` when
                 ;; per-instruction scratch is active (otherwise s1/s2 are in m).
                 [avail1 : i64
