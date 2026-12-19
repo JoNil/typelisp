@@ -576,6 +576,13 @@
               No
               cfgs
               parse-identity))]
+        (when
+          (events.compiler-telemetry?)
+          (events.compiler-cache-lookup!
+            "prebuilt-stdlib"
+            path
+            (compiler_load.compiler-load-session-state-tli-stdlib-hydrated?
+              (& (compiler_load.compiler-load-serial-test-session-state)))))
         (compiler-check-result-within-budget
           (deref diagnostics)
           (tc.tc-job-state-error-budget job-state)
