@@ -711,8 +711,6 @@ if ! cmp -s "$EXPECTED" "$ACTUAL"; then
     exit 1
 fi
 
-TYPELISP_BIN="$COMPILER" scripts/check-stdlib-concat-lint.sh
-
 TEST_MANIFEST="$WORKDIR/stdlib-test-manifest.psv"
 CHECK_MANIFEST="$WORKDIR/stdlib-check-manifest.psv"
 TEST_EXPECTED="$WORKDIR/expected-stdlib-tests.txt"

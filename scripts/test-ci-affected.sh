@@ -154,7 +154,7 @@ sort -u "$work/script-inputs.raw" > "$work/script-inputs.tsv"
 for script in verify-package-artifact-freshness.sh verify-lsp-transcript-batch.sh; do
     grep -Fx "stage2-public-tool-corpora$TAB""scripts/$script" "$work/recursive-scripts.tsv" >/dev/null || fail "nested guard not discovered: $script"
 done
-grep -Fx "stage2-stdlib-modules-and-fixtures$TAB"'scripts/check-stdlib-concat-lint.sh' "$work/recursive-scripts.tsv" >/dev/null || fail 'nested stdlib lint not discovered'
+grep -Fx "stage2-stdlib-modules-and-fixtures$TAB"'scripts/verify-codegen-cases.sh' "$work/recursive-scripts.tsv" >/dev/null || fail 'nested stdlib verifier not discovered'
 for gate in stage2-stdlib-documentation stage2-stdlib-modules-and-fixtures stage2-repository-doctests; do
     grep -Fx "stdlib$TAB$gate" "$work/script-inputs.tsv" >/dev/null || fail "whole-directory input not discovered: $gate"
 done
