@@ -35,6 +35,7 @@
 (import linker_static_graph as link_graph)
 (import compiler_assemble_windows_x64 as windows_asm)
 (import compiler_x64_mir_object as mir_obj)
+(import compiler_x64_mir_print as mir_print)
 (import compiler_ast_types as ast)
 (import compiler_ir_types as ir)
 (import compiler_load as load)
@@ -2556,7 +2557,7 @@
     [_
       (try
         (with-scratch
-          (mir_obj.emit-obj object-unit target (& asm-path) (& obj-path))))]
+          (mir_print.emit-obj object-unit target (& asm-path) (& obj-path))))]
     (source-tool-link
       tools
       target

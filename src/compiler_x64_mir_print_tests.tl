@@ -1,0 +1,1095 @@
+;; compiler_x64_mir_print_tests.tl - Byte-identical assembly round-trip tests
+;; for `compiler_x64_mir_print` across ELF64 and COFF64.
+(import compiler_abi as abi)
+(import compiler_assemble_linux_x64 as linux_asm)
+(import compiler_assemble_windows_x64 as windows_asm)
+(import compiler_object_archive as archive)
+(import compiler_x64_mir_debug as mir_dbg)
+(import compiler_x64_mir_object as mir_obj)
+(import compiler_x64_mir_print as mir_print)
+(import compiler_x64_mir_shrink as mir_shrink)
+(import stdlib.byte_buf_core as buf)
+(import stdlib.iterator)
+(import stdlib.str_cat_runtime as str_cat)
+(import stdlib.string)
+(import stdlib.test)
+(import stdlib.text_buf)
+
+(define (unwrap-object [res : archive.ResultObject]) : archive.Object
+  (match res
+    [(Ok obj) obj]
+    [(Err msg)
+      (test.assert-true false (str_cat.str-cat "assembly failed: " msg))
+      (archive.Object "" (archive.empty-summary))]))
+
+(define (assert-roundtrip-identical!
+  [unit-in : (& mir_obj.MirObjectUnit)]
+  [archive? : bool]
+  [label : (& str)]) : unit
+  (let
+    [direct (unwrap-object (mir_obj.mir-object-unit-assemble unit-in archive?))]
+    [printed-asm : String (mir_print.mir-object-unit-print-asm unit-in)]
+    [assembled : archive.ResultObject
+      (if unit-in.coff
+        (windows_asm.assemble-windows-x64-object (& printed-asm) archive?)
+        (linux_asm.assemble-linux-x64-object (& printed-asm) archive?))]
+    (match assembled
+      [(Err msg)
+        (test.assert-true
+          false
+          (str_cat.str-cat
+            (string.copy label)
+            ": printed asm failed to assemble: "
+            msg))]
+      [(Ok printed)
+        (let
+          [diff : String
+            (mir_print.mir-verify-print-diff
+              unit-in.coff
+              (& direct.bytes)
+              (& printed.bytes))]
+          (test.assert-true
+            (= (string.string-length (& diff)) 0)
+            (str_cat.str-cat (string.copy label) ": " diff)))])))
+
+(define (push-op!
+  [b : (&mut mir_obj.MirFnBuilder)]
+  [op : i64]
+  [width : i64]
+  [cc : i64]
+  [dst : i64]
+  [src1 : i64]
+  [src2 : i64]
+  [scale : i64]
+  [flags : i64]
+  [imm : i64]) : unit
+  (mir_obj.mir-fn-builder-push-instr!
+    b
+    op
+    width
+    cc
+    dst
+    src1
+    src2
+    scale
+    flags
+    imm))
+
+(define (build-all-opcodes-unit [coff : bool]) : mir_obj.MirObjectUnit
+  (let
+    [sink (mir_obj.mir-data-sink-new coff false)]
+    [b (mir_obj.mir-fn-builder-new)]
+    [no-reg : i64 mir_obj.mir-no-reg]
+    [rip : i64 mir_obj.mir-rip-reg]
+    [s-glob (mir_obj.mir-fn-builder-intern-sym! (&mut b) "g_var")]
+    [s-tbl (mir_obj.mir-fn-builder-intern-sym! (&mut b) "g_tbl")]
+    [s-ext (mir_obj.mir-fn-builder-intern-sym! (&mut b) "ext_callee")]
+    [s-loc (mir_obj.mir-fn-builder-intern-sym! (&mut b) ".Lmid_lbl")]
+    [s-blk (mir_obj.mir-fn-builder-intern-sym! (&mut b) "named_blk_sym")]
+    [s-fin (mir_obj.mir-fn-builder-intern-sym! (&mut b) "tail_callee")]
+    [loc0 (mir_obj.mir-fn-builder-new-label! (&mut b))]
+    (mir_obj.mir-fn-builder-begin-block! (&mut b))
+    ;; Pre-interned non-.L blk-label on block 2.
+    (push-op!
+      (&mut b)
+      mir_obj.mir-op-blk-label
+      0
+      0
+      0
+      0
+      0
+      0
+      0
+      (bit-or (shl s-blk 20) 2))
+    ;; mov-rr (4 & 8), mov-ri (all 4 forms incl. flags=1 imm=0).
+    (push-op! (&mut b) mir_obj.mir-op-mov-rr 4 0 0 1 0 0 0 0)
+    (push-op! (&mut b) mir_obj.mir-op-mov-rr 8 0 0 1 0 0 0 0)
+    (push-op! (&mut b) mir_obj.mir-op-mov-ri 8 0 0 0 0 0 0 0)
+    (push-op! (&mut b) mir_obj.mir-op-mov-ri 8 0 0 0 0 0 1 0)
+    (push-op! (&mut b) mir_obj.mir-op-mov-ri 8 0 1 0 0 0 0 42)
+    (push-op! (&mut b) mir_obj.mir-op-mov-ri 8 0 2 0 0 0 0 -17)
+    (push-op! (&mut b) mir_obj.mir-op-mov-ri 8 0 3 0 0 0 0 0x123456789abcdef)
+    ;; mov-zx, mov-sx, load/store/lea.
+    (push-op! (&mut b) mir_obj.mir-op-mov-zx 1 0 0 1 0 0 0 0)
+    (push-op! (&mut b) mir_obj.mir-op-mov-zx 2 0 0 1 0 0 0 0)
+    (push-op! (&mut b) mir_obj.mir-op-mov-sx 1 0 0 1 0 0 0 0)
+    (push-op! (&mut b) mir_obj.mir-op-mov-sx 2 0 0 1 0 0 0 0)
+    (push-op! (&mut b) mir_obj.mir-op-mov-sx 4 0 0 1 0 0 0 0)
+    (push-op! (&mut b) mir_obj.mir-op-load 8 0 0 5 no-reg 0 0 -8)
+    (push-op! (&mut b) mir_obj.mir-op-load 4 0 0 5 1 2 1 16)
+    (push-op! (&mut b) mir_obj.mir-op-load-sym 8 0 0 0 0 0 0 s-glob)
+    (push-op! (&mut b) mir_obj.mir-op-store-r 8 0 no-reg 5 0 0 0 -16)
+    (push-op! (&mut b) mir_obj.mir-op-store-sym 8 0 0 0 0 0 0 s-glob)
+    (push-op!
+      (&mut b)
+      mir_obj.mir-op-store-i
+      4
+      0
+      no-reg
+      5
+      0
+      0
+      1
+      (mir_obj.mir-pack-disp-imm -24 99))
+    ;; RIP-relative mem ops (non-imm-mem with offset and imm-mem with scale*8).
+    (push-op!
+      (&mut b)
+      mir_obj.mir-op-load
+      8
+      0
+      0
+      rip
+      no-reg
+      0
+      0
+      (bit-or (shl (+ s-glob 1) 32) 8))
+    (push-op!
+      (&mut b)
+      mir_obj.mir-op-store-i
+      8
+      0
+      no-reg
+      rip
+      0
+      2
+      1
+      (bit-or (shl (+ s-glob 1) 32) (bit-and -5 0xffffffff)))
+    (push-op!
+      (&mut b)
+      mir_obj.mir-op-alu-mi
+      8
+      mir_obj.mir-alu-add
+      0
+      rip
+      no-reg
+      1
+      1
+      (bit-or (shl (+ s-glob 1) 32) 7))
+    ;; lea-sym width 4 & 8, lea-idx, load-sym-idx 2 & 4.
+    (push-op! (&mut b) mir_obj.mir-op-lea-sym 4 0 0 0 0 0 0 s-glob)
+    (push-op! (&mut b) mir_obj.mir-op-lea-sym 8 0 1 0 0 0 0 s-glob)
+    (push-op! (&mut b) mir_obj.mir-op-lea-idx 8 0 0 5 1 3 0 24)
+    (push-op! (&mut b) mir_obj.mir-op-load-sym-idx 4 0 0 0 1 2 0 s-tbl)
+    (push-op! (&mut b) mir_obj.mir-op-load-sym-idx 2 0 0 0 1 1 0 s-tbl)
+    ;; alu ops including adc and alu-rm with mir-alu-imul.
+    (push-op! (&mut b) mir_obj.mir-op-alu-rr 8 mir_obj.mir-alu-adc 0 1 0 0 0 0)
+    (push-op! (&mut b) mir_obj.mir-op-alu-ri 8 mir_obj.mir-alu-xor 0 0 0 0 0 5)
+    (push-op!
+      (&mut b)
+      mir_obj.mir-op-alu-rm
+      8
+      mir_obj.mir-alu-imul
+      0
+      5
+      no-reg
+      0
+      0
+      -8)
+    (push-op!
+      (&mut b)
+      mir_obj.mir-op-alu-rm-sym
+      8
+      mir_obj.mir-alu-add
+      0
+      0
+      0
+      0
+      0
+      s-glob)
+    (push-op!
+      (&mut b)
+      mir_obj.mir-op-alu-mi
+      8
+      mir_obj.mir-alu-sub
+      0
+      5
+      no-reg
+      0
+      1
+      (mir_obj.mir-pack-disp-imm -8 3))
+    (push-op!
+      (&mut b)
+      mir_obj.mir-op-alu-mr
+      8
+      mir_obj.mir-alu-or
+      1
+      5
+      no-reg
+      0
+      0
+      -8)
+    (push-op! (&mut b) mir_obj.mir-op-imul-rr 8 0 0 1 0 0 0 0)
+    (push-op! (&mut b) mir_obj.mir-op-imul-ri 8 0 0 1 0 0 0 9)
+    (push-op! (&mut b) mir_obj.mir-op-imul-rm-sym 8 0 0 0 0 0 0 s-glob)
+    ;; Shifts, unary, cmp, test, setcc, cmovcc, bt, muldiv, cxt.
+    (push-op!
+      (&mut b)
+      mir_obj.mir-op-shift-imm
+      8
+      mir_obj.mir-shift-ror
+      0
+      0
+      0
+      0
+      0
+      3)
+    (push-op!
+      (&mut b)
+      mir_obj.mir-op-shift-cl
+      4
+      mir_obj.mir-shift-sar
+      0
+      0
+      0
+      0
+      0
+      0)
+    (push-op! (&mut b) mir_obj.mir-op-neg 8 0 0 0 0 0 0 0)
+    (push-op! (&mut b) mir_obj.mir-op-not 8 0 0 0 0 0 0 0)
+    (push-op! (&mut b) mir_obj.mir-op-inc 8 0 0 0 0 0 0 0)
+    (push-op! (&mut b) mir_obj.mir-op-dec 4 0 0 0 0 0 0 0)
+    (push-op! (&mut b) mir_obj.mir-op-cmp-rr 8 0 0 0 1 0 0 0)
+    (push-op! (&mut b) mir_obj.mir-op-cmp-ri 8 0 0 0 0 0 0 10)
+    (push-op! (&mut b) mir_obj.mir-op-cmp-mr 8 0 1 5 no-reg 0 0 -8)
+    (push-op!
+      (&mut b)
+      mir_obj.mir-op-cmp-mi
+      8
+      0
+      0
+      5
+      no-reg
+      0
+      1
+      (mir_obj.mir-pack-disp-imm -8 12))
+    (push-op! (&mut b) mir_obj.mir-op-test-rr 8 0 0 0 1 0 0 0)
+    (push-op! (&mut b) mir_obj.mir-op-test-ri 8 0 0 0 0 0 0 7)
+    (push-op!
+      (&mut b)
+      mir_obj.mir-op-test-mi
+      4
+      0
+      no-reg
+      5
+      0
+      0
+      1
+      (mir_obj.mir-pack-disp-imm -8 3))
+    (push-op! (&mut b) mir_obj.mir-op-setcc 1 4 0 0 0 0 0 0)
+    (push-op! (&mut b) mir_obj.mir-op-cmovcc 8 12 0 1 0 0 0 0)
+    (push-op! (&mut b) mir_obj.mir-op-bt 8 0 0 1 0 0 0 0)
+    (push-op! (&mut b) mir_obj.mir-op-bt 4 0 0 no-reg 0 0 0 5)
+    (push-op! (&mut b) mir_obj.mir-op-muldiv 8 3 0 1 0 0 0 0)
+    (push-op! (&mut b) mir_obj.mir-op-muldiv 4 0 0 1 0 0 0 0)
+    (push-op! (&mut b) mir_obj.mir-op-cxt 8 0 2 0 0 0 0 0)
+    (push-op! (&mut b) mir_obj.mir-op-cxt 4 0 2 0 0 0 0 0)
+    ;; XMM, stack, indirect calls, sys, rep stosq, atomics.
+    (push-op! (&mut b) mir_obj.mir-op-xorps-zero 16 0 0 0 0 0 0 0)
+    (push-op! (&mut b) mir_obj.mir-op-load-xmm 16 0 1 5 no-reg 0 0 -32)
+    (push-op! (&mut b) mir_obj.mir-op-store-xmm 16 0 no-reg 5 1 0 0 -48)
+    (push-op! (&mut b) mir_obj.mir-op-push-r 8 0 0 3 0 0 0 0)
+    (push-op! (&mut b) mir_obj.mir-op-pop-r 8 0 3 0 0 0 0 0)
+    (push-op! (&mut b) mir_obj.mir-op-call-sym 0 0 0 0 0 0 0 s-ext)
+    (push-op! (&mut b) mir_obj.mir-op-call-r 0 0 0 11 0 0 0 0)
+    (push-op! (&mut b) mir_obj.mir-op-call-m 8 0 0 5 no-reg 0 0 -8)
+    (push-op! (&mut b) mir_obj.mir-op-sys 0 0 0 0 0 0 0 0)
+    (push-op! (&mut b) mir_obj.mir-op-sys 0 1 0 0 0 0 0 0)
+    (push-op! (&mut b) mir_obj.mir-op-sys 0 2 0 0 0 0 0 0)
+    (push-op! (&mut b) mir_obj.mir-op-rep-stosq 0 0 0 0 0 0 0 0)
+    (for [cc (iterator.range 0 4)]
+      (push-op! (&mut b) mir_obj.mir-op-atomic 4 cc 6 7 no-reg 0 0 0)
+      (push-op! (&mut b) mir_obj.mir-op-atomic 8 cc 8 9 no-reg 0 0 16))
+    ;; Raw jcc 0..15 and jcc-local + label + local.
+    (for [cc (iterator.range 0 16)]
+      (push-op! (&mut b) mir_obj.mir-op-jcc 0 cc 0 0 0 0 0 1))
+    (push-op! (&mut b) mir_obj.mir-op-jcc-local 0 10 0 0 0 0 0 loc0)
+    (push-op! (&mut b) mir_obj.mir-op-label 0 0 0 0 0 0 0 s-loc)
+    (push-op! (&mut b) mir_obj.mir-op-local 0 0 0 0 0 0 0 loc0)
+    (push-op! (&mut b) mir_obj.mir-op-jmp 0 0 0 0 0 0 0 1)
+    ;; Block 1: jmp-r + ud2.
+    (mir_obj.mir-fn-builder-begin-block! (&mut b))
+    (push-op! (&mut b) mir_obj.mir-op-jmp-r 0 0 0 11 0 0 0 0)
+    (push-op! (&mut b) mir_obj.mir-op-ud2 0 0 0 0 0 0 0 0)
+    ;; Block 2 (named_blk_sym): jmp-sym to global in same section.
+    (mir_obj.mir-fn-builder-begin-block! (&mut b))
+    (push-op! (&mut b) mir_obj.mir-op-jmp-sym 0 0 0 0 0 0 0 s-fin)
+    (mir_obj.mir-fn-builder-commit! sink "all_ops_fn" false false 16 (& b))
+    ;; Second function: tail_callee (same section, short distance from jmp-sym!).
+    (let
+      [b2 (mir_obj.mir-fn-builder-new)]
+      (mir_obj.mir-fn-builder-begin-block! (&mut b2))
+      (push-op! (&mut b2) mir_obj.mir-op-leave 0 0 0 0 0 0 0 0)
+      (push-op! (&mut b2) mir_obj.mir-op-ret 0 0 0 0 0 0 0 0)
+      (mir_obj.mir-fn-builder-commit! sink "tail_callee" false false 1 (& b2)))
+    ;; Data definitions for g_var and g_tbl.
+    (let
+      [start (mir_obj.mir-data-sink-begin-unit sink)]
+      (mir_obj.mir-data-sink-push-align! sink 8)
+      (mir_obj.mir-data-sink-push-label! sink "g_var")
+      (mir_obj.mir-data-sink-push-zero! sink 32)
+      (mir_obj.mir-data-sink-push-label! sink "g_tbl")
+      (mir_obj.mir-data-sink-push-word-const! sink 0 4)
+      (mir_obj.mir-data-sink-push-word-const! sink -9223372036854775808 8)
+      (mir_obj.mir-data-sink-end-unit! sink (& (mir_obj.Data)) 0 start))
+    (mir_obj.mir-data-sink-finish sink (text_buf.empty))))
+
+(test
+  mir-print-all-62-opcodes-elf-and-coff-byte-parity
+  (let
+    [elf-unit (build-all-opcodes-unit false)]
+    [coff-unit (build-all-opcodes-unit true)]
+    (assert-roundtrip-identical! (& elf-unit) false "all-opcodes-elf")
+    (assert-roundtrip-identical! (& coff-unit) false "all-opcodes-coff")))
+
+(define (build-fold-and-entry-unit [coff : bool]) : mir_obj.MirObjectUnit
+  (let
+    [sink (mir_obj.mir-data-sink-new coff false)]
+    [legacy
+      (str_cat.str-cat
+        ".text\n"
+        ".globl legacy_caller\n"
+        "legacy_caller:\n"
+        "jmp fold_via_legacy\n"
+        "leaq fold_taken(%rip), %rax\n"
+        "ret\n")]
+    ;; Four identical bodies: kept, fold_via_legacy (referenced by legacy jmp),
+    ;; fold_taken (address taken by legacy leaq -> NOT folded),
+    ;; fold_fresh (not in legacy -> .set alias + .size).
+    [names : (Array String 4)
+      (array "fold_kept" "fold_via_legacy" "fold_taken" "fold_fresh")]
+    (for [i (iterator.range 0 4)]
+      (let
+        [b (mir_obj.mir-fn-builder-new)]
+        (mir_obj.mir-fn-builder-begin-block! (&mut b))
+        (push-op!
+          (&mut b)
+          mir_obj.mir-op-alu-ri
+          8
+          mir_obj.mir-alu-add
+          0
+          0
+          0
+          0
+          0
+          7)
+        (push-op! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0 0 0 0)
+        (mir_obj.mir-fn-builder-commit!
+          sink
+          (& (array-ref names i))
+          false
+          false
+          16
+          (& b)))
+      ;; Interleave a function with an abort row right before `fold_fresh` so
+      ;; the folded `.set` runs right after an abort section switch.
+      (when
+        (= i 2)
+        (let
+          [ba (mir_obj.mir-fn-builder-new)]
+          [sa
+            (mir_obj.mir-fn-builder-intern-sym! (&mut ba) "__tl_abort_bounds")]
+          (mir_obj.mir-fn-builder-begin-block! (&mut ba))
+          (push-op! (&mut ba) mir_obj.mir-op-call-sym 0 0 0 0 0 0 0 sa)
+          (mir_obj.mir-fn-builder-add-abort-row!
+            (&mut ba)
+            1
+            (+ (shl 5 12) 1)
+            ".L_tl_abort_path_l9"
+            "src/fold.tl")
+          (push-op! (&mut ba) mir_obj.mir-op-ret 0 0 0 0 0 0 0 0)
+          (mir_obj.mir-fn-builder-commit!
+            sink
+            "abort_before_fold"
+            false
+            false
+            16
+            (& ba)))))
+    ;; Run real mir-shrink fold pass + add a local `entry` function jumped to
+    ;; via `jmp-sym` (testing ELF local jmp-sym vs global/external jmp-sym).
+    (let
+      [b-callee (mir_obj.mir-fn-builder-new)]
+      (mir_obj.mir-fn-builder-begin-block! (&mut b-callee))
+      (push-op! (&mut b-callee) mir_obj.mir-op-mov-ri 8 0 0 0 0 0 0 123)
+      (push-op! (&mut b-callee) mir_obj.mir-op-ret 0 0 0 0 0 0 0 0)
+      (mir_obj.mir-fn-builder-commit!
+        sink
+        "with_entry"
+        false
+        false
+        16
+        (& b-callee)))
+    (let
+      [b-jmp (mir_obj.mir-fn-builder-new)]
+      [s-ent
+        (mir_obj.mir-fn-builder-intern-sym! (&mut b-jmp) "\"__tl_arg_entry:1\"")]
+      (mir_obj.mir-fn-builder-begin-block! (&mut b-jmp))
+      (push-op! (&mut b-jmp) mir_obj.mir-op-jmp-sym 0 0 0 0 0 0 0 s-ent)
+      (mir_obj.mir-fn-builder-commit!
+        sink
+        "jmp_local_entry"
+        false
+        false
+        1
+        (& b-jmp)))
+    (mir_shrink.fold-identical-functions!
+      sink.address
+      (& (__tl_make-array i64 0)))
+    (let
+      [u
+        (mir_obj.mir-data-sink-finish
+          sink
+          (text_buf.append (text_buf.empty) legacy))]
+      (set! (array-ref u.fn-units.slots 5).entry "\"__tl_arg_entry:1\"")
+      (set! (array-ref u.fn-units.slots 5).entry-move (+ (* 16 3) 7))
+      u)))
+
+(test
+  mir-print-fold-address-taken-and-entry-elf-and-coff-byte-parity
+  (let
+    [elf-u (build-fold-and-entry-unit false)]
+    [coff-u (build-fold-and-entry-unit true)]
+    (assert-roundtrip-identical! (& elf-u) false "fold-entry-elf")
+    (assert-roundtrip-identical! (& coff-u) false "fold-entry-coff")))
+
+(define (build-abort-and-data-unit [coff : bool] [prune : bool]) : mir_obj.MirObjectUnit
+  (let
+    [sink (mir_obj.mir-data-sink-new coff prune)]
+    ;; Function with two abort-flagged calls (shared path + distinct path) and
+    ;; references to one Tier-1 string descriptor.
+    [b (mir_obj.mir-fn-builder-new)]
+    [s-abort (mir_obj.mir-fn-builder-intern-sym! (&mut b) "__tl_abort_bounds")]
+    [s-live (mir_obj.mir-fn-builder-intern-sym! (&mut b) ".Lstr_desc_live")]
+    (mir_obj.mir-fn-builder-begin-block! (&mut b))
+    (push-op! (&mut b) mir_obj.mir-op-lea-sym 8 0 0 0 0 0 0 s-live)
+    (push-op! (&mut b) mir_obj.mir-op-call-sym 0 0 0 0 0 0 0 s-abort)
+    (mir_obj.mir-fn-builder-add-abort-row!
+      (&mut b)
+      1
+      (+ (shl 10 12) 3)
+      ".L_tl_abort_path_l0"
+      "src/a.tl")
+    (push-op! (&mut b) mir_obj.mir-op-call-sym 0 0 0 0 0 0 0 s-abort)
+    (mir_obj.mir-fn-builder-add-abort-row!
+      (&mut b)
+      1
+      (+ (shl 20 12) 5)
+      ".L_tl_abort_path_l0"
+      "src/a.tl")
+    (push-op! (&mut b) mir_obj.mir-op-call-sym 0 0 0 0 0 0 0 s-abort)
+    (mir_obj.mir-fn-builder-add-abort-row!
+      (&mut b)
+      2
+      (+ (shl 30 12) 7)
+      ".L_tl_abort_path_l1"
+      "src/b.tl")
+    (push-op! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0 0 0 0)
+    (mir_obj.mir-fn-builder-commit! sink "abort_caller" false false 16 (& b))
+    ;; Tier 0: root data with bytes (incl. NUL, octal followed by digit, quotes,
+    ;; backslashes, high bytes), alias with +/- offset, global, type object,
+    ;; common with alignments 1/2/4/8/16/32 (COFF log2).
+    (let
+      [raw-b (buf.byte-buf-builder-new)]
+      [sample : (Array u8 14) (array 97 0 49 50 51 7 55 34 92 10 13 9 127 255)]
+      (for [k (iterator.range 0 14)]
+        (buf.byte-buf-builder-push (&mut raw-b) (array-ref sample k)))
+      (let
+        [raw-all : String (buf.byte-buf-builder-finish-string (& raw-b))]
+        [off (mir_obj.mir-data-sink-append-raw-str! sink (& raw-all))]
+        [st (mir_obj.mir-data-sink-begin-unit sink)]
+        (mir_obj.mir-data-sink-push-align! sink 8)
+        (mir_obj.mir-data-sink-push-global! sink "root_blob")
+        (unless coff (mir_obj.mir-data-sink-push-type-object! sink "root_blob"))
+        (mir_obj.mir-data-sink-push-label! sink "root_blob")
+        (mir_obj.mir-data-sink-push-bytes!
+          sink
+          off
+          (string.string-length (& raw-all)))
+        (mir_obj.mir-data-sink-push-alias! sink "root_alias_pos" "root_blob" 4)
+        (mir_obj.mir-data-sink-push-alias! sink "root_alias_neg" "root_blob" -2)
+        (mir_obj.mir-data-sink-push-word-const! sink 1 1)
+        (mir_obj.mir-data-sink-push-word-const! sink 513 2)
+        (mir_obj.mir-data-sink-push-word-symbol! sink "root_blob" 8 8)
+        (mir_obj.mir-data-sink-push-word-symbol! sink "root_blob" -4 8)
+        (mir_obj.mir-data-sink-push-common! sink "comm_a1" 1 1)
+        (mir_obj.mir-data-sink-push-common! sink "comm_a8" 24 8)
+        (mir_obj.mir-data-sink-push-common! sink "comm_a32" 64 32)
+        (mir_obj.mir-data-sink-end-unit! sink (& (mir_obj.Data)) 0 st)))
+    ;; Tier 1 live descriptor -> references Tier 2 live bytes.
+    (let
+      [st (mir_obj.mir-data-sink-begin-unit sink)]
+      (mir_obj.mir-data-sink-push-align! sink 8)
+      (mir_obj.mir-data-sink-push-label! sink ".Lstr_desc_live")
+      (mir_obj.mir-data-sink-push-word-symbol! sink ".Lstr_bytes_live" 0 8)
+      (mir_obj.mir-data-sink-push-word-const! sink 4 8)
+      (mir_obj.mir-data-sink-end-unit! sink (& (mir_obj.Rodata)) 1 st))
+    ;; Tier 1 dead descriptor -> references Tier 2 dead bytes.
+    (let
+      [st (mir_obj.mir-data-sink-begin-unit sink)]
+      (mir_obj.mir-data-sink-push-align! sink 8)
+      (mir_obj.mir-data-sink-push-label! sink ".Lstr_desc_dead")
+      (mir_obj.mir-data-sink-push-word-symbol! sink ".Lstr_bytes_dead" 0 8)
+      (mir_obj.mir-data-sink-push-word-const! sink 4 8)
+      (mir_obj.mir-data-sink-end-unit! sink (& (mir_obj.Rodata)) 1 st))
+    ;; Tier 2 live bytes.
+    (let
+      [off (mir_obj.mir-data-sink-append-raw-str! sink "live")]
+      [st (mir_obj.mir-data-sink-begin-unit sink)]
+      (mir_obj.mir-data-sink-push-label! sink ".Lstr_bytes_live")
+      (mir_obj.mir-data-sink-push-bytes! sink off 4)
+      (mir_obj.mir-data-sink-end-unit! sink (& (mir_obj.Rodata)) 2 st))
+    ;; Tier 2 dead bytes.
+    (let
+      [off (mir_obj.mir-data-sink-append-raw-str! sink "dead")]
+      [st (mir_obj.mir-data-sink-begin-unit sink)]
+      (mir_obj.mir-data-sink-push-label! sink ".Lstr_bytes_dead")
+      (mir_obj.mir-data-sink-push-bytes! sink off 4)
+      (mir_obj.mir-data-sink-end-unit! sink (& (mir_obj.Rodata)) 2 st))
+    (mir_obj.mir-data-sink-finish sink (text_buf.empty))))
+
+(test
+  mir-print-abort-rows-comm-and-3-tier-pruning-byte-parity
+  (let
+    [elf-pruned (build-abort-and-data-unit false true)]
+    [elf-full (build-abort-and-data-unit false false)]
+    [coff-full (build-abort-and-data-unit true false)]
+    (assert-roundtrip-identical! (& elf-pruned) false "abort-data-elf-pruned")
+    (assert-roundtrip-identical! (& elf-full) false "abort-data-elf-full")
+    (assert-roundtrip-identical! (& coff-full) false "abort-data-coff-full")))
+
+(test
+  mir-print-linux-dwarf-cfi-leave-resume-and-win64-shrink-wrapped-seh-parity
+  ;; Linux: framed function with push %rbp, mov %rsp,%rbp, push %rbx, push %r12,
+  ;; early pop %rbp + ret (Leave), then second block (Resume) + pop %rbp + ret,
+  ;; plus DWARF types/members, .loc, and function-section backtrace row.
+  (let
+    [sink (mir_obj.mir-data-sink-new false false)]
+    [ds (mir_obj.mir-data-sink-debug sink)]
+    [b (mir_obj.mir-fn-builder-new)]
+    (mir_dbg.mir-debug-sink-push-file! ds "src/demo.tl")
+    (mir_dbg.mir-debug-sink-set-dwarf-primary-file! ds 1)
+    (mir_dbg.mir-debug-sink-push-dwarf-type! ds 0x24 8 5 "i64")
+    (mir_dbg.mir-debug-sink-push-dwarf-type! ds 0x13 8 0 "Boxed")
+    (mir_dbg.mir-debug-sink-push-dwarf-member! ds 0 0 "val")
+    (let
+      [df-idx
+        (mir_dbg.mir-debug-sink-push-fn!
+          ds
+          (& (mir_dbg.MirDebugFn 0 "demo::fn" "src/demo.tl" 10 2 true 0 0)))]
+      (set! b.debug-fn df-idx)
+      (mir_obj.mir-fn-builder-begin-block! (&mut b))
+      (mir_obj.mir-fn-builder-note-loc!
+        (&mut b)
+        (bit-or (shl 1 40) (bit-or (shl 10 16) 2)))
+      (push-op!
+        (&mut b)
+        mir_obj.mir-op-push-r
+        8
+        0
+        0
+        abi.compiler-reg-id-rbp
+        0
+        0
+        0
+        0)
+      (push-op!
+        (&mut b)
+        mir_obj.mir-op-mov-rr
+        8
+        0
+        abi.compiler-reg-id-rbp
+        abi.compiler-reg-id-rsp
+        0
+        0
+        0
+        0)
+      (push-op!
+        (&mut b)
+        mir_obj.mir-op-push-r
+        8
+        0
+        0
+        abi.compiler-reg-id-rbx
+        0
+        0
+        0
+        0)
+      (push-op! (&mut b) mir_obj.mir-op-push-r 8 0 0 12 0 0 0 0)
+      (mir_obj.mir-fn-builder-note-loc!
+        (&mut b)
+        (bit-or (shl 1 40) (bit-or (shl 12 16) 4)))
+      (push-op! (&mut b) mir_obj.mir-op-test-rr 8 0 0 7 7 0 0 0)
+      (push-op! (&mut b) mir_obj.mir-op-jcc 0 4 0 0 0 0 0 1)
+      (push-op! (&mut b) mir_obj.mir-op-pop-r 8 0 12 0 0 0 0 0)
+      (push-op!
+        (&mut b)
+        mir_obj.mir-op-pop-r
+        8
+        0
+        abi.compiler-reg-id-rbx
+        0
+        0
+        0
+        0
+        0)
+      (push-op!
+        (&mut b)
+        mir_obj.mir-op-pop-r
+        8
+        0
+        abi.compiler-reg-id-rbp
+        0
+        0
+        0
+        0
+        0)
+      (push-op! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0 0 0 0)
+      ;; Block 1: triggers Resume before first instruction.
+      (mir_obj.mir-fn-builder-begin-block! (&mut b))
+      (mir_obj.mir-fn-builder-note-loc!
+        (&mut b)
+        (bit-or (shl 1 40) (bit-or (shl 15 16) 6)))
+      (push-op! (&mut b) mir_obj.mir-op-mov-ri 8 0 0 0 0 0 0 1)
+      (push-op! (&mut b) mir_obj.mir-op-pop-r 8 0 12 0 0 0 0 0)
+      (push-op!
+        (&mut b)
+        mir_obj.mir-op-pop-r
+        8
+        0
+        abi.compiler-reg-id-rbx
+        0
+        0
+        0
+        0
+        0)
+      (push-op!
+        (&mut b)
+        mir_obj.mir-op-pop-r
+        8
+        0
+        abi.compiler-reg-id-rbp
+        0
+        0
+        0
+        0
+        0)
+      (push-op! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0 0 0 0)
+      (mir_obj.mir-fn-builder-commit! sink "demo_fn" true false 16 (& b)))
+    (let
+      [u (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+      (assert-roundtrip-identical! (& u) false "linux-dwarf-cfi-leave-resume")))
+  ;; Windows: shrink-wrapped SEH (seh-at = 1, fast-path block 0 before prologue)
+  ;; + CodeView stringtable/file/func_id/loc/linetable/checksums + COMDAT
+  ;; associative backtrace row.
+  (let
+    [sink (mir_obj.mir-data-sink-new true false)]
+    [ds (mir_obj.mir-data-sink-debug sink)]
+    [b (mir_obj.mir-fn-builder-new)]
+    (mir_dbg.mir-debug-sink-set-cv-stringtable! ds)
+    (mir_dbg.mir-debug-sink-push-file! ds "src\\demo.tl")
+    (mir_dbg.mir-debug-sink-push-cv-function-id! ds 0)
+    (mir_dbg.mir-debug-sink-set-cv-checksums! ds)
+    (let
+      [df-idx
+        (mir_dbg.mir-debug-sink-push-fn!
+          ds
+          (& (mir_dbg.MirDebugFn 0 "demo::win" "src\\demo.tl" 20 3 false 0 0)))]
+      (set! b.debug-fn df-idx)
+      ;; Block 0: leaf fast-path ahead of SEH range.
+      (mir_obj.mir-fn-builder-begin-block! (&mut b))
+      (mir_obj.mir-fn-builder-note-loc!
+        (&mut b)
+        (bit-or (shl 1 40) (bit-or (shl 20 16) 3)))
+      (push-op! (&mut b) mir_obj.mir-op-test-rr 8 0 0 1 1 0 0 0)
+      (push-op! (&mut b) mir_obj.mir-op-jcc 0 5 0 0 0 0 0 1)
+      (push-op! (&mut b) mir_obj.mir-op-mov-ri 8 0 0 0 0 0 0 0)
+      (push-op! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0 0 0 0)
+      ;; Block 1: shrink-wrapped SEH prologue (`seh-at = 1`).
+      (mir_obj.mir-fn-builder-begin-block! (&mut b))
+      (push-op!
+        (&mut b)
+        mir_obj.mir-op-push-r
+        8
+        0
+        0
+        abi.compiler-reg-id-rbx
+        0
+        0
+        0
+        0)
+      (push-op!
+        (&mut b)
+        mir_obj.mir-op-alu-ri
+        8
+        mir_obj.mir-alu-sub
+        abi.compiler-reg-id-rsp
+        0
+        0
+        0
+        0
+        40)
+      (mir_obj.mir-fn-builder-set-seh! (&mut b) 1 40 b.instrs.len)
+      (mir_obj.mir-fn-builder-note-loc!
+        (&mut b)
+        (bit-or (shl 1 40) (bit-or (shl 24 16) 5)))
+      (push-op! (&mut b) mir_obj.mir-op-mov-ri 8 0 0 0 0 0 0 42)
+      (push-op!
+        (&mut b)
+        mir_obj.mir-op-alu-ri
+        8
+        mir_obj.mir-alu-add
+        abi.compiler-reg-id-rsp
+        0
+        0
+        0
+        0
+        40)
+      (push-op!
+        (&mut b)
+        mir_obj.mir-op-pop-r
+        8
+        0
+        abi.compiler-reg-id-rbx
+        0
+        0
+        0
+        0
+        0)
+      (push-op! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0 0 0 0)
+      (mir_obj.mir-fn-builder-commit! sink "demo_win" true false 16 (& b)))
+    (let
+      [u (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+      (assert-roundtrip-identical! (& u) false "win64-shrink-wrapped-seh-cv"))))
+
+(define (build-tails-helpers-and-sections-unit [coff : bool]) : mir_obj.MirObjectUnit
+  (let
+    [sink (mir_obj.mir-data-sink-new coff false)]
+    ;; Two cold functions sharing an identical straight-line run (outlined to a
+    ;; helper) and two warm blocks sharing an identical tail (merged via
+    ;; fn-tail) plus a fallthrough jmp skipped by mir-jmp-lands?.
+    (for [f (iterator.range 0 2)]
+      (let
+        [b (mir_obj.mir-fn-builder-new)]
+        (mir_obj.mir-fn-builder-begin-block! (&mut b))
+        (push-op! (&mut b) mir_obj.mir-op-test-rr 8 0 0 7 7 0 0 0)
+        (push-op! (&mut b) mir_obj.mir-op-jcc 0 4 0 0 0 0 0 2)
+        (push-op! (&mut b) mir_obj.mir-op-jmp 0 0 0 0 0 0 0 1)
+        ;; Block 1: shared tail A.
+        (mir_obj.mir-fn-builder-begin-block! (&mut b))
+        (push-op! (&mut b) mir_obj.mir-op-mov-ri 8 0 0 0 0 0 0 (+ f 10))
+        (push-op!
+          (&mut b)
+          mir_obj.mir-op-alu-ri
+          8
+          mir_obj.mir-alu-add
+          0
+          0
+          0
+          0
+          0
+          100)
+        (push-op!
+          (&mut b)
+          mir_obj.mir-op-alu-ri
+          8
+          mir_obj.mir-alu-xor
+          0
+          0
+          0
+          0
+          0
+          55)
+        (push-op!
+          (&mut b)
+          mir_obj.mir-op-alu-ri
+          8
+          mir_obj.mir-alu-add
+          0
+          0
+          0
+          0
+          0
+          999)
+        (push-op! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0 0 0 0)
+        ;; Block 2: shared tail B (identical suffix).
+        (mir_obj.mir-fn-builder-begin-block! (&mut b))
+        (push-op! (&mut b) mir_obj.mir-op-mov-ri 8 0 0 0 0 0 0 (+ f 20))
+        (push-op!
+          (&mut b)
+          mir_obj.mir-op-alu-ri
+          8
+          mir_obj.mir-alu-add
+          0
+          0
+          0
+          0
+          0
+          100)
+        (push-op!
+          (&mut b)
+          mir_obj.mir-op-alu-ri
+          8
+          mir_obj.mir-alu-xor
+          0
+          0
+          0
+          0
+          0
+          55)
+        (push-op!
+          (&mut b)
+          mir_obj.mir-op-alu-ri
+          8
+          mir_obj.mir-alu-add
+          0
+          0
+          0
+          0
+          0
+          999)
+        (push-op! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0 0 0 0)
+        (mir_obj.mir-fn-builder-commit!
+          sink
+          (& (str_cat.str-cat "cold_fn_" (string.int->string f)))
+          false
+          true
+          16
+          (& b))))
+    (mir_shrink.merge-tails! sink.address true)
+    (mir_shrink.outline-runs! sink.address true)
+    ;; Sectioned ELF data or COMDAT COFF data.
+    (let
+      [off (mir_obj.mir-data-sink-append-raw-str! sink "secdata")]
+      [st1 (mir_obj.mir-data-sink-begin-unit sink)]
+      (mir_obj.mir-data-sink-push-global! sink "sec_ro")
+      (mir_obj.mir-data-sink-push-label! sink "sec_ro")
+      (mir_obj.mir-data-sink-push-bytes! sink off 7)
+      (mir_obj.mir-data-sink-end-unit!
+        sink
+        (&
+          (if coff
+            (mir_obj.CoffComdatRdata "sec_ro")
+            (mir_obj.ElfSectionedRodata "sec_ro")))
+        0
+        st1)
+      (let
+        [st2 (mir_obj.mir-data-sink-begin-unit sink)]
+        (mir_obj.mir-data-sink-push-global! sink "sec_rw")
+        (mir_obj.mir-data-sink-push-label! sink "sec_rw")
+        (mir_obj.mir-data-sink-push-word-const! sink 77 8)
+        (mir_obj.mir-data-sink-end-unit!
+          sink
+          (&
+            (if coff
+              (mir_obj.CoffComdatData "sec_rw")
+              (mir_obj.ElfSectionedData "sec_rw")))
+          0
+          st2))
+      (let
+        [st3 (mir_obj.mir-data-sink-begin-unit sink)]
+        (mir_obj.mir-data-sink-push-global! sink "sec_bss")
+        (mir_obj.mir-data-sink-push-label! sink "sec_bss")
+        (mir_obj.mir-data-sink-push-zero! sink 16)
+        (mir_obj.mir-data-sink-end-unit!
+          sink
+          (&
+            (if coff
+              (mir_obj.CoffComdatBss "sec_bss")
+              (mir_obj.ElfSectionedBss "sec_bss")))
+          0
+          st3)))
+    (mir_obj.mir-data-sink-finish sink (text_buf.empty))))
+
+(test
+  mir-print-tails-helpers-and-sectioned-comdat-data-parity
+  (let
+    [elf-u (build-tails-helpers-and-sections-unit false)]
+    [coff-u (build-tails-helpers-and-sections-unit true)]
+    (assert-roundtrip-identical! (& elf-u) false "tails-helpers-elf")
+    (assert-roundtrip-identical! (& coff-u) false "tails-helpers-coff")))
+
+(test
+  mir-print-verify-diff-reports-mismatch
+  (test.assert-true
+    (=
+      (string.string-length
+        (& (mir_print.mir-verify-print-diff false "abc" "abc")))
+      0)
+    "identical bytes produce empty diff")
+  (let
+    [d1 (mir_print.mir-verify-print-diff false "abc" "axc")]
+    [d2 (mir_print.mir-verify-print-diff true "abc" "abcd")]
+    (test.assert-true
+      (string.contains (& d1) "first-diff=1")
+      "byte mismatch reports offset")
+    (test.assert-true
+      (string.contains (& d2) "object length differs")
+      "length mismatch reports lengths")))
+
+(test
+  mir-print-c-entry-local-and-neg2-backtrace-parity
+  ;; Windows COFF: `__tl$c_entry` stays local (COFF STATIC, no `.globl`) and
+  ;; `function-id == -2` still emits its `.rdata$TLBTM` backtrace row under
+  ;; `--debug` without emitting a `.cv_linetable` entry.
+  (let
+    [sink (mir_obj.mir-data-sink-new true false)]
+    [ds (mir_obj.mir-data-sink-debug sink)]
+    (mir_dbg.mir-debug-sink-set-cv-stringtable! ds)
+    (mir_dbg.mir-debug-sink-push-file! ds "src\\c_entry.tl")
+    (mir_dbg.mir-debug-sink-push-cv-function-id! ds 0)
+    (mir_dbg.mir-debug-sink-set-cv-checksums! ds)
+    (let
+      [b (mir_obj.mir-fn-builder-new)]
+      [df-idx
+        (mir_dbg.mir-debug-sink-push-fn!
+          ds
+          (& (mir_dbg.MirDebugFn -2 "" "" 0 0 false 0 0)))]
+      (set! b.debug-fn df-idx)
+      (mir_obj.mir-fn-builder-begin-block! (&mut b))
+      (push-op!
+        (&mut b)
+        mir_obj.mir-op-push-r
+        8
+        0
+        0
+        abi.compiler-reg-id-rsi
+        0
+        0
+        0
+        0)
+      (push-op!
+        (&mut b)
+        mir_obj.mir-op-push-r
+        8
+        0
+        0
+        abi.compiler-reg-id-rdi
+        0
+        0
+        0
+        0)
+      (push-op!
+        (&mut b)
+        mir_obj.mir-op-alu-ri
+        8
+        mir_obj.mir-alu-sub
+        abi.compiler-reg-id-rsp
+        0
+        0
+        0
+        0
+        8)
+      (mir_obj.mir-fn-builder-set-seh! (&mut b) 2 8 b.instrs.len)
+      (push-op! (&mut b) mir_obj.mir-op-call-r 8 0 11 0 0 0 0 0)
+      (push-op!
+        (&mut b)
+        mir_obj.mir-op-alu-ri
+        8
+        mir_obj.mir-alu-add
+        abi.compiler-reg-id-rsp
+        0
+        0
+        0
+        0
+        8)
+      (push-op!
+        (&mut b)
+        mir_obj.mir-op-pop-r
+        8
+        0
+        abi.compiler-reg-id-rdi
+        0
+        0
+        0
+        0
+        0)
+      (push-op!
+        (&mut b)
+        mir_obj.mir-op-pop-r
+        8
+        0
+        abi.compiler-reg-id-rsi
+        0
+        0
+        0
+        0
+        0)
+      (push-op! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0 0 0 0)
+      (mir_obj.mir-fn-builder-commit! sink "__tl$c_entry" false false 1 (& b)))
+    (let
+      [b (mir_obj.mir-fn-builder-new)]
+      [df-idx
+        (mir_dbg.mir-debug-sink-push-fn!
+          ds
+          (& (mir_dbg.MirDebugFn -2 "" "" 0 0 false 0 0)))]
+      [s-entry (mir_obj.mir-fn-builder-intern-sym! (&mut b) "__tl$c_entry")]
+      (set! b.debug-fn df-idx)
+      (mir_obj.mir-fn-builder-begin-block! (&mut b))
+      (push-op! (&mut b) mir_obj.mir-op-jmp-sym 0 0 0 0 0 0 0 s-entry)
+      (mir_obj.mir-fn-builder-commit!
+        sink
+        "c_export_wrapper"
+        false
+        false
+        1
+        (& b)))
+    (let
+      [u (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+      [printed (mir_print.mir-object-unit-print-asm (& u))]
+      (test.assert-true
+        (not (string.contains (& printed) ".globl __tl$c_entry"))
+        "COFF __tl$c_entry must remain local (no .globl)")
+      (test.assert-true
+        (string.contains (& printed) ".globl c_export_wrapper")
+        "COFF c_export_wrapper remains global")
+      (test.assert-true
+        (string.contains (& printed) ".rdata$TLBTM")
+        "COFF function-id == -2 emits backtrace map row")
+      (test.assert-true
+        (not (string.contains (& printed) ".cv_linetable"))
+        "COFF function-id == -2 does not emit CodeView linetable")
+      (assert-roundtrip-identical! (& u) false "coff-c-entry-local-neg2-bt")))
+  ;; Linux ELF: `__tl$c_entry` is classified as local in
+  ;; `compute-elf-local-defined` (so `jmp-sym` avoids `@PLT`, while `.type` and
+  ;; `.size` still match `mir_obj`) and `function-id == -2` emits its
+  ;; `tl_backtrace_map_data` row.
+  (let
+    [sink (mir_obj.mir-data-sink-new false false)]
+    [ds (mir_obj.mir-data-sink-debug sink)]
+    (let
+      [b (mir_obj.mir-fn-builder-new)]
+      [df-idx
+        (mir_dbg.mir-debug-sink-push-fn!
+          ds
+          (& (mir_dbg.MirDebugFn -2 "" "" 0 0 false 0 0)))]
+      (set! b.debug-fn df-idx)
+      (mir_obj.mir-fn-builder-begin-block! (&mut b))
+      (push-op! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0 0 0 0)
+      (mir_obj.mir-fn-builder-commit! sink "__tl$c_entry" false false 1 (& b)))
+    (let
+      [b (mir_obj.mir-fn-builder-new)]
+      [s-entry (mir_obj.mir-fn-builder-intern-sym! (&mut b) "__tl$c_entry")]
+      (mir_obj.mir-fn-builder-begin-block! (&mut b))
+      (push-op! (&mut b) mir_obj.mir-op-jmp-sym 0 0 0 0 0 0 0 s-entry)
+      (mir_obj.mir-fn-builder-commit!
+        sink
+        "elf_c_entry_caller"
+        false
+        false
+        1
+        (& b)))
+    (let
+      [u (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+      [printed (mir_print.mir-object-unit-print-asm (& u))]
+      (test.assert-true
+        (not (string.contains (& printed) ".globl __tl$c_entry"))
+        "ELF __tl$c_entry must remain local (no .globl)")
+      (test.assert-true
+        (string.contains (& printed) ".type __tl$c_entry, @function")
+        "ELF __tl$c_entry keeps @function type")
+      (test.assert-true
+        (not (string.contains (& printed) "__tl$c_entry@PLT"))
+        "ELF jmp-sym to local __tl$c_entry avoids @PLT")
+      (test.assert-true
+        (string.contains (& printed) "tl_backtrace_map_data")
+        "ELF function-id == -2 emits backtrace map row")
+      (assert-roundtrip-identical! (& u) false "elf-c-entry-local-neg2-bt"))))
