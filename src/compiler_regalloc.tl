@@ -1597,7 +1597,7 @@
   [present : (&mut present (__tl_dyn-array bool))]
   [types : (&mut types (__tl_dyn-array ast.AstType))]) : unit
   (for [position (iterator.range 0 params.len)]
-    (match (ir.compiler-ir-param-seq-ref params position)
+    (match (ir.compiler-ir-param-seq-borrow params position)
       [(Param _ ty id) (compiler-reg-var-type-array-set! present types id ty)])))
 
 (define (compiler-reg-instr-def-type-array!
@@ -4186,8 +4186,13 @@
             (compiler-reg-segment-merge-desc! build u p p p)
             active-words))))))
 
-(define (compiler-reg-live-interval-selection-blocks
+(defenum CompilerRegBlockOrder
+  (Direct)
+  (Mapped (__tl_dyn-array i64)))
+
+(define (compiler-reg-live-interval-selection-blocks-ordered
   [blocks : (& blocks ir.CompilerIrBlockList)]
+  [order : (& order CompilerRegBlockOrder)]
   [liveness : (& liveness live.CompilerFunctionLiveness)]
   [point : i64]
   [build : (&mut CompilerRegSegmentBuild)]
@@ -4211,14 +4216,22 @@
           [open-point : i64 0]
           (for [i (iterator.range 0 count)]
             (set! (array-ref block-starts i) acc)
-            (match (ir.compiler-ir-block-seq-borrow seq i)
+            (match (ir.compiler-ir-block-seq-borrow
+              seq
+              (match order
+                [(Direct) i]
+                [(Mapped slots) (array-ref slots i)]))
               [(Block _ instrs) (+= acc (* 2 instrs.len))]))
           (let
             [bi : i64 (- count 1)]
             (while (>= bi 0)
               (let
                 [p-block : i64 (array-ref block-starts bi)]
-                (match (ir.compiler-ir-block-seq-borrow seq bi)
+                (match (ir.compiler-ir-block-seq-borrow
+                  seq
+                  (match order
+                    [(Direct) bi]
+                    [(Mapped slots) (array-ref slots bi)]))
                   [(Block label instrs)
                     (let
                       [m : i64 instrs.len]
@@ -4670,6 +4683,22 @@
                 open-point))))
         unit)]))
 
+(define (compiler-reg-live-interval-selection-blocks
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [liveness : (& liveness live.CompilerFunctionLiveness)]
+  [point : i64]
+  [build : (&mut CompilerRegSegmentBuild)]
+  [seed-live-in? : bool]) : unit
+  (let
+    [order : CompilerRegBlockOrder (CompilerRegBlockOrder.Direct)]
+    (compiler-reg-live-interval-selection-blocks-ordered
+      blocks
+      (& order)
+      liveness
+      point
+      build
+      seed-live-in?)))
+
 (define (compiler-reg-live-interval-selection
   [func : (& ir.CompilerIrFunction)]
   [liveness : (& live.CompilerFunctionLiveness)]) : CompilerRegIntervalSelection
@@ -4841,8 +4870,7 @@
           (&mut build)
           false)
         (let
-          [ordered : (__tl_dyn-array ir.CompilerIrBlock)
-            (__tl_make-array ir.CompilerIrBlock bcount)]
+          [order : (__tl_dyn-array i64) (__tl_make-array i64 bcount)]
           (for [b (iterator.range 0 bcount)]
             (let
               [el : i64
@@ -4857,15 +4885,13 @@
                     [(Block lbl _) lbl])
                   el)
                 (return No))
-              (set!
-                (array-ref ordered b)
-                (ir.compiler-ir-block-seq-ref rseq slot))))
+              (set! (array-ref order b) slot)))
           (let
-            [ob : ir.CompilerIrBlockList
-              (ir.CompilerIrBlockList.Array
-                (ir.CompilerIrBlockSeq ordered bcount))]
-            (compiler-reg-live-interval-selection-blocks
-              (& ob)
+            [block-order : CompilerRegBlockOrder
+              (CompilerRegBlockOrder.Mapped order)]
+            (compiler-reg-live-interval-selection-blocks-ordered
+              rewritten-blocks
+              (& block-order)
               ep-live
               0
               (&mut build)
@@ -6455,21 +6481,22 @@
 ;; per-variable liveness walk for that common case. A block with a successor
 ;; (including a self-loop) keeps the full block liveness.
 (define (compiler-reg-stack-only-block-intervals
-  [func : (& ir.CompilerIrFunction)]) : CompilerRegIntervalSeq
+  [func : (& func ir.CompilerIrFunction)]) : CompilerRegIntervalSeq
   (match func
     [(Function _ _ _ vars blocks _ _)
       (match (& blocks)
         [(Array seq)
           (if (= (ir.compiler-ir-block-seq-count seq) 1)
             (let
-              [block (ir.compiler-ir-block-seq-ref seq 0)]
+              [block : (& func ir.CompilerIrBlock)
+                (ir.compiler-ir-block-seq-borrow seq 0)]
               (if (=
                 (live.compiler-live-label-set-count
-                  (& (live.compiler-live-block-successors (& block))))
+                  (& (live.compiler-live-block-successors block)))
                 0)
                 (match block
                   [(Block _ instrs)
-                    (compiler-reg-linear-block-intervals vars (& instrs))])
+                    (compiler-reg-linear-block-intervals vars instrs)])
                 (compiler-reg-block-intervals-full vars (& blocks))))
             (compiler-reg-block-intervals-full vars (& blocks)))])]))
 
@@ -7496,7 +7523,10 @@
 
 ;; Split each register-passed GP-pair parameter marked 1 in `words` whose only
 ;; references are scalar word projections into two U64 parameters, so each word
-;; is pinned, register-homed or spilled by the scalar allocator.
+;; is pinned, register-homed or spilled by the scalar allocator. The input's
+;; parameter and block storage can be shared with the caller (backend emission
+;; retries reuse the function), so the rewrite produces fresh sequences and
+;; restores each parameter slot it takes.
 (define (compiler-reg-project-entry-words
   [func : ir.CompilerIrFunction]
   [words : (__tl_dyn-array i64)]) : ir.CompilerIrFunction
@@ -7504,39 +7534,47 @@
     [(Function _ params _ vars (Array seq) _ _)
       (compiler-reg-entry-word-uses! seq (&mut words))
       (let
-        [next-var : i64 vars]
-        [new-params : ir.CompilerIrParamBuilder
-          (ir.compiler-ir-param-builder-with-capacity params.len)]
+        [must-split? : bool false]
         (for [i (iterator.range 0 params.len)]
-          (match (ir.compiler-ir-param-seq-ref params i)
-            [(Param name ty var)
-              (if (= (array-ref words var) 2)
-                (begin
-                  (ir.compiler-ir-param-builder-push!
-                    (&mut new-params)
-                    (Param name (U64) var))
-                  (ir.compiler-ir-param-builder-push!
-                    (&mut new-params)
-                    (Param "$word1" (U64) next-var))
-                  (set! (array-ref words var) next-var)
-                  (+= next-var 1))
-                (begin
-                  (set! (array-ref words var) 0)
-                  (ir.compiler-ir-param-builder-push!
-                    (&mut new-params)
-                    (Param name ty var))))]))
-        (when (= next-var vars) (return func))
-        (let
-          [out : ir.CompilerIrBlockBuilder
-            (ir.compiler-ir-block-builder-with-capacity seq.len)]
-          (for [b (iterator.range 0 seq.len)]
-            (ir.compiler-ir-block-builder-push!
-              (&mut out)
-              (compiler-reg-entry-word-block
-                (& words)
-                (ir.compiler-ir-block-seq-ref seq b))))
-          (match func
-            [(Function name _ ret _ _ abi cold?)
+          (match (ir.compiler-ir-param-seq-borrow params i)
+            [(Param _ _ var)
+              (when (= (array-ref words var) 2) (set! must-split? true))]))
+        (unless must-split? (return func))
+        (match func
+          [(Function name params ret vars (Array seq) abi cold?)
+            (let
+              [next-var : i64 vars]
+              [new-params : ir.CompilerIrParamBuilder
+                (ir.compiler-ir-param-builder-with-capacity params.len)]
+              [out : ir.CompilerIrBlockBuilder
+                (ir.compiler-ir-block-builder-with-capacity seq.len)]
+              (for [i (iterator.range 0 params.len)]
+                (match (replace!
+                  (array-ref params.slots i)
+                  (ir.CompilerIrParam.Param "" (ast.AstType.I64) 0))
+                  [(Param param-name ty var)
+                    (if (= (array-ref words var) 2)
+                      (begin
+                        (ir.compiler-ir-param-builder-push!
+                          (&mut new-params)
+                          (Param (string.copy param-name) (U64) var))
+                        (ir.compiler-ir-param-builder-push!
+                          (&mut new-params)
+                          (Param "$word1" (U64) next-var))
+                        (set! (array-ref words var) next-var)
+                        (+= next-var 1))
+                      (begin
+                        (set! (array-ref words var) 0)
+                        (ir.compiler-ir-param-builder-push!
+                          (&mut new-params)
+                          (Param (string.copy param-name) ty var))))
+                    (set! (array-ref params.slots i) (Param param-name ty var))]))
+              (for [b (iterator.range 0 seq.len)]
+                (ir.compiler-ir-block-builder-push!
+                  (&mut out)
+                  (compiler-reg-entry-word-block
+                    (& words)
+                    (ir.compiler-ir-block-seq-ref seq b))))
               (Function
                 name
                 (ir.compiler-ir-param-builder-to-seq new-params)
@@ -7544,7 +7582,7 @@
                 next-var
                 (ir.compiler-ir-block-builder-to-list out)
                 abi
-                cold?)])))]
+                cold?))]))]
     [_ func]))
 
 (define (compiler-reg-param-assign-plan
@@ -13768,16 +13806,15 @@
 
 ;; Record the recompute home of each eligible single-definition move or load.
 (define (compiler-reg-collect-remat-seq!
-  [instrs : ir.CompilerIrInstrSeq]
+  [instrs : (& instrs ir.CompilerIrInstrSeq)]
   [def-counts : (& def-counts (__tl_dyn-array i64))]
   [flags : (&mut flags (__tl_dyn-array i64))]
   [vals : (&mut vals (__tl_dyn-array CompilerRegLocation))]
   [cells-clean : bool]) : unit
   (let
-    [slots : (__tl_dyn-array ir.CompilerIrInstr) instrs.slots]
     [count : i64 instrs.len]
     (for [index (iterator.range 0 count)]
-      (match (owned_view.compiler-owned-element-view slots index)
+      (match (ir.compiler-ir-instr-seq-borrow instrs index)
         [(Mov dst value ty)
           ;; flags[dst]: 0 = not remat, 1 = remat, 2 = poisoned (address-taken,
           ;; must keep a real slot). A poisoned var never becomes remat.
@@ -13840,7 +13877,7 @@
   [cells-clean : bool]) : unit
   (unless
     (>= index (ir.compiler-ir-block-seq-count blocks))
-    (match (ir.compiler-ir-block-seq-ref blocks index)
+    (match (ir.compiler-ir-block-seq-borrow blocks index)
       [(Block _ instrs)
         (compiler-reg-collect-remat-seq!
           instrs
@@ -19566,8 +19603,8 @@
 
 (define (compiler-reg-loop-park-block-instrs
   [seq : (& seq ir.CompilerIrBlockSeq)]
-  [index : i64]) : ir.CompilerIrInstrSeq
-  (match (ir.compiler-ir-block-seq-ref seq index)
+  [index : i64]) : (& ir.CompilerIrInstrSeq)
+  (match (ir.compiler-ir-block-seq-borrow seq index)
     [(Block _ instrs) instrs]))
 
 ;; A dedicated preheader is a block whose LAST instruction is `Jump h`: one
@@ -19578,8 +19615,7 @@
   [pred : i64]
   [header-label : i64]) : bool
   (let
-    [instrs : ir.CompilerIrInstrSeq
-      (compiler-reg-loop-park-block-instrs seq pred)]
+    [instrs (compiler-reg-loop-park-block-instrs seq pred)]
     [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
     (if (<= count 0)
       false
@@ -19802,8 +19838,7 @@
           (if (< index 0)
             header
             (array-ref members index))]
-        [instrs : ir.CompilerIrInstrSeq
-          (compiler-reg-loop-park-block-instrs seq b)]
+        [instrs (compiler-reg-loop-park-block-instrs seq b)]
         [slots : (__tl_dyn-array ir.CompilerIrInstr) instrs.slots]
         [weight : i64 (array-ref weights b)]
         [count : i64 instrs.len]
@@ -19825,7 +19860,7 @@
   [seq : (& seq ir.CompilerIrBlockSeq)]
   [t : i64]) : bool
   (let
-    [instrs : ir.CompilerIrInstrSeq (compiler-reg-loop-park-block-instrs seq t)]
+    [instrs (compiler-reg-loop-park-block-instrs seq t)]
     (if (<= (ir.compiler-ir-instr-seq-count instrs) 0)
       true
       (match (ir.compiler-ir-instr-seq-borrow instrs 0)
@@ -19880,7 +19915,7 @@
   [from-label : i64]
   [var : i64]) : bool
   (let
-    [instrs : ir.CompilerIrInstrSeq (compiler-reg-loop-park-block-instrs seq t)]
+    [instrs (compiler-reg-loop-park-block-instrs seq t)]
     [slots : (__tl_dyn-array ir.CompilerIrInstr) instrs.slots]
     [count : i64 instrs.len]
     (for [index (iterator.range 0 count)]
@@ -20156,8 +20191,7 @@
           (if (= b header)
             pre-label
             (ir.compiler-ir-label-none))]
-        [instrs : ir.CompilerIrInstrSeq
-          (compiler-reg-loop-park-block-instrs seq b)]
+        [instrs (compiler-reg-loop-park-block-instrs seq b)]
         [slots : (__tl_dyn-array ir.CompilerIrInstr) instrs.slots]
         (for [i (iterator.range 0 instrs.len)]
           (when
@@ -20194,10 +20228,9 @@
           (if (< index 0)
             header
             (array-ref members index))]
-        [instrs : ir.CompilerIrInstrSeq
-          (compiler-reg-loop-park-block-instrs seq b)]
+        [instrs (compiler-reg-loop-park-block-instrs seq b)]
         (when
-          (compiler-reg-loop-split-seq-has-call-or-syscall? (& instrs))
+          (compiler-reg-loop-split-seq-has-call-or-syscall? instrs)
           (return true))))
     false))
 
@@ -20311,7 +20344,7 @@
   [b : i64]
   [target-label : i64]) : bool
   (let
-    [instrs : ir.CompilerIrInstrSeq (compiler-reg-loop-park-block-instrs seq b)]
+    [instrs (compiler-reg-loop-park-block-instrs seq b)]
     [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
     (if (<= count 0)
       false
@@ -20527,8 +20560,7 @@
   [pre : i64]
   [var : i64]) : i64
   (let
-    [instrs : ir.CompilerIrInstrSeq
-      (compiler-reg-loop-park-block-instrs seq pre)]
+    [instrs (compiler-reg-loop-park-block-instrs seq pre)]
     [slots : (__tl_dyn-array ir.CompilerIrInstr) instrs.slots]
     [count : i64 instrs.len]
     [floor : i64 0]
@@ -20567,8 +20599,7 @@
   [header : i64]
   [var : i64]) : bool
   (let
-    [instrs : ir.CompilerIrInstrSeq
-      (compiler-reg-loop-park-block-instrs seq header)]
+    [instrs (compiler-reg-loop-park-block-instrs seq header)]
     [slots : (__tl_dyn-array ir.CompilerIrInstr) instrs.slots]
     [count : i64 instrs.len]
     (for [i (iterator.range 0 count)]
@@ -20945,7 +20976,7 @@
   [b : i64]
   [gen : i64]) : i64
   (let
-    [instrs : ir.CompilerIrInstrSeq (compiler-reg-loop-park-block-instrs seq b)]
+    [instrs (compiler-reg-loop-park-block-instrs seq b)]
     [cnt : i64 instrs.len]
     (if (<= cnt 0)
       1
@@ -21093,8 +21124,7 @@
           (if (< idx 0)
             header
             (array-ref members idx))]
-        [instrs : ir.CompilerIrInstrSeq
-          (compiler-reg-loop-park-block-instrs seq b)]
+        [instrs (compiler-reg-loop-park-block-instrs seq b)]
         [slots : (__tl_dyn-array ir.CompilerIrInstr) instrs.slots]
         [raw-w : i64 (array-ref weights b)]
         [w : i64 (array-ref st.b-freq b)]
@@ -21510,7 +21540,7 @@
   [b : i64]
   [v : i64]) : bool
   (let
-    [instrs : ir.CompilerIrInstrSeq (compiler-reg-loop-park-block-instrs seq b)]
+    [instrs (compiler-reg-loop-park-block-instrs seq b)]
     [slots : (__tl_dyn-array ir.CompilerIrInstr) instrs.slots]
     (for [i (iterator.range 0 instrs.len)]
       (match (& (array-ref slots i))
@@ -36662,14 +36692,13 @@
     [b : i64 0]
     (while (< b facts.blocks.len)
       (begin
-        (match (ir.compiler-ir-block-seq-ref facts.blocks b)
+        (match (ir.compiler-ir-block-seq-borrow facts.blocks b)
           [(ir.CompilerIrBlock.Block _ instrs)
             (let
               [i : i64 0]
               (while (< i (ir.compiler-ir-instr-seq-count instrs))
                 (let
-                  [instr : ir.CompilerIrInstr
-                    (ir.compiler-ir-instr-seq-ref instrs i)]
+                  [instr (ir.compiler-ir-instr-seq-borrow instrs i)]
                   (match (return_storage.marked-pointer instr)
                     [(ir.CompilerIrMaybeValue.No) unit]
                     [(ir.CompilerIrMaybeValue.Some pointer)
@@ -40195,11 +40224,14 @@
     [slots : (__tl_dyn-array ir.CompilerIrParam)
       (__tl_make-array ir.CompilerIrParam params.len)]
     (for [position (iterator.range 0 params.len)]
-      (match (ir.compiler-ir-param-seq-ref params position)
+      (match (ir.compiler-ir-param-seq-borrow params position)
         [(Param name ty var)
           (set!
             (array-ref slots position)
-            (ir.CompilerIrParam.Param name ty (compiler-reg-remap-id remap var)))]))
+            (ir.CompilerIrParam.Param
+              (string.copy name)
+              ty
+              (compiler-reg-remap-id remap var)))]))
     (ir.CompilerIrParamSeq slots params.len)))
 
 (define (compiler-reg-remap-instr

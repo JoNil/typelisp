@@ -40,15 +40,6 @@
 (defmacro (compiler-ir-global-shared-view [place : Expr]) : Expr
   `(owned_view.compiler-owned-shared-view ,place))
 
-;; A value that is not a Box is already the boxed value: a `(Box T)` payload
-;; matched through a shared reference binds `(& T)` (SPEC section 5.13).
-(defmacro (compiler-ir-box-shared-view [value : Expr]) : Expr
-  (let
-    [value-ty : comptime.Expr (comptime.expr-type value)]
-    (if (string-eq (type-kind value-ty) "box")
-      `(deref ,value)
-      value)))
-
 (defenum CompilerIrBinOp
   (Add)
   (Sub)
@@ -5019,9 +5010,9 @@
 ;; descriptor is its callee's is a whole-program question, answered by
 ;; `compiler-ir-spmd-private-abi-program-error`.
 (define (compiler-ir-spmd-call-descriptor-error
-  [payload : CompilerIrInstrSpmdCallPayload]) : String
+  [payload : (& payload CompilerIrInstrSpmdCallPayload)]) : String
   (match (& payload.origin)
-    [(Private abi) (compiler-ir-spmd-private-call-error-ref (& payload) abi)]
+    [(Private abi) (compiler-ir-spmd-private-call-error-ref payload abi)]
     [(Imported selected)
       (let
         [backend : String
@@ -5031,38 +5022,38 @@
             [(Avx2) "avx2"]
             [(Avx512) "avx512"])]
         (if (and
-          (> (string.string-length selected.package-owner) 0)
-          (> (string.string-length selected.package-version) 0)
-          (> (string.string-length selected.canonical-helper) 0)
+          (> (string.string-length (& selected.package-owner)) 0)
+          (> (string.string-length (& selected.package-version)) 0)
+          (> (string.string-length (& selected.canonical-helper)) 0)
           (compiler-ir-spmd-call-signature-valid?
-            selected.signature
-            (& payload))
-          (string.eq selected.abi "spmd-call-v1")
-          (string.eq selected.backend backend)
+            (& selected.signature)
+            payload)
+          (string.eq (& selected.abi) "spmd-call-v1")
+          (string.eq (& selected.backend) (& backend))
           (or
-            (and (string.eq backend "scalar") (= payload.lanes 1))
+            (and (string.eq (& backend) "scalar") (= payload.lanes 1))
             (and
-              (string.eq backend "sse2")
+              (string.eq (& backend) "sse2")
               (or
                 (= payload.lanes 2)
                 (= payload.lanes 4)
                 (= payload.lanes 8)
                 (= payload.lanes 16)))
             (and
-              (string.eq backend "avx512")
+              (string.eq (& backend) "avx512")
               (or
                 (= payload.lanes 8)
                 (= payload.lanes 16)
                 (= payload.lanes 32)
                 (= payload.lanes 64))))
           (= selected.lanes payload.lanes)
-          (= (string.string-length selected.args) payload.args.len)
+          (= (string.string-length (& selected.args)) payload.args.len)
           (compiler-ir-spmd-call-args-code-valid-from?
             (& selected.args)
             (& payload.args))
           (string.eq
-            selected.result
-            (match payload.result
+            (& selected.result)
+            (match (& payload.result)
               [(Unit) "unit"]
               [(Value _ class _)
                 (match class
@@ -5083,13 +5074,16 @@
                       [(I64) true]
                       [_ false]))])))
           (=
-            (string.string-length selected.link-symbol)
+            (string.string-length (& selected.link-symbol))
             (+
               4
               (string.string-length (compiler-ir-symbol-text payload.callee))))
-          (compiler-ir-spmd-call-segment-eq-at? selected.link-symbol 0 "_tl_")
           (compiler-ir-spmd-call-segment-eq-at?
-            selected.link-symbol
+            (& selected.link-symbol)
+            0
+            "_tl_")
+          (compiler-ir-spmd-call-segment-eq-at?
+            (& selected.link-symbol)
             4
             (& (compiler-ir-symbol-text payload.callee))))
           ""
@@ -5833,12 +5827,12 @@
     [i : i64 0]
     (while (< i functions.len)
       (begin
-        (match (compiler-ir-function-seq-ref functions i)
+        (match (compiler-ir-function-seq-borrow functions i)
           [(CompilerIrFunction.Function name params result _ _ abi _)
             (match abi
               [(CompilerIrFunctionAbi.ReturnStorage storage)
                 (let
-                  [declaration (& (deref storage))]
+                  [declaration storage]
                   ;; Reconciliation compares nested types. Never publish an
                   ;; invalid shape, even in a catalog that records the error.
                   [shape
@@ -5868,7 +5862,8 @@
                       name
                       (deref (& declaration.source-signature))
                       false
-                      (CompilerIrReturnStorage.Some storage))))]
+                      (CompilerIrReturnStorage.Some
+                        (box (clone-compiler-ir-return-storage-abi declaration))))))]
               [_
                 (compiler-ir-return-storage-index-add!
                   bases
@@ -5882,7 +5877,7 @@
     (set! i 0)
     (while (< i externs.len)
       (begin
-        (match (compiler-ir-extern-seq-ref externs i)
+        (match (compiler-ir-extern-seq-borrow externs i)
           [(CompilerIrExtern.Extern
               name
               _
@@ -5965,7 +5960,7 @@
                       name
                       decl-signature
                       (ast.ast-extern-abi-c? abi)
-                      storage)))))])
+                      (clone-compiler-ir-return-storage storage))))))])
         (set! i (+ i 1))))
     index))
 
@@ -7234,12 +7229,21 @@
   [index : i64]) : (& functions CompilerIrFunction)
   (& (array-ref functions.slots index)))
 
-;; A by-value shallow copy of the element, for the callers that still
-;; need an owned value; it reads without a bounds check.
-(define (compiler-ir-function-seq-ref
-  [functions : (& functions CompilerIrFunctionSeq)]
+;; Moves the element out of a function sequence the caller owns, leaving a
+;; placeholder empty function that nothing may read.
+(define (compiler-ir-function-seq-take!
+  [functions : (&mut functions CompilerIrFunctionSeq)]
   [index : i64]) : CompilerIrFunction
-  (owned_view.compiler-owned-array-element-shared-view functions.slots index))
+  (replace!
+    (array-ref functions.slots index)
+    (CompilerIrFunction.Function
+      -1
+      (compiler-ir-param-seq-empty)
+      (ast.AstType.Unit)
+      0
+      (compiler-ir-block-list-empty)
+      (CompilerIrFunctionAbi.Ordinary)
+      false)))
 
 (defstruct CompilerIrInstrBuilder
   (slots (__tl_dyn-array CompilerIrInstr))
@@ -7465,6 +7469,27 @@
         (owned_view.compiler-owned-reference-shared-view block))
       (compiler-ir-block-builder-append-slice! builder rest)]))
 
+;; Moves a block out of an owned backing array, leaving an empty placeholder.
+(define (compiler-ir-block-array-take!
+  [slots : (&mut slots (__tl_dyn-array CompilerIrBlock))]
+  [index : i64]) : CompilerIrBlock
+  (replace!
+    (array-ref slots index)
+    (CompilerIrBlock.Block
+      (compiler-ir-label-none)
+      (compiler-ir-instr-seq-empty))))
+
+;; Moves `[start, end)` from an owned block sequence into `builder`.
+(define (compiler-ir-block-builder-append-seq-range!
+  [builder : (&mut builder CompilerIrBlockBuilder)]
+  [blocks : (&mut blocks CompilerIrBlockSeq)]
+  [start : i64]
+  [end : i64]) : unit
+  (for [index (iterator.range start end)]
+    (compiler-ir-block-builder-push!
+      builder
+      (compiler-ir-block-seq-take! blocks index))))
+
 (define (compiler-ir-block-builder-to-list [builder : CompilerIrBlockBuilder]) : CompilerIrBlockList
   (Array (CompilerIrBlockSeq builder.slots builder.len)))
 
@@ -7540,43 +7565,35 @@
 
 (define (compiler-ir-function-builder-append-seq!
   [builder : (&mut builder CompilerIrFunctionBuilder)]
-  [functions : (& CompilerIrFunctionSeq)]) : unit
+  [functions : CompilerIrFunctionSeq]) : unit
   (let
-    [index : i64 0]
-    (while (< index functions.len)
+    [count : i64 functions.len]
+    (for [index (iterator.range 0 count)]
       (compiler-ir-function-builder-push!
         builder
-        (owned_view.compiler-owned-array-element-shared-view
-          functions.slots
-          index))
-      (set! index (+ index 1)))))
+        (compiler-ir-function-seq-take! (&mut functions) index)))))
 
 (define (compiler-ir-function-builder-from-seq
-  [functions : (& CompilerIrFunctionSeq)]) : CompilerIrFunctionBuilder
+  [functions : CompilerIrFunctionSeq]) : CompilerIrFunctionBuilder
   (let
     [builder : CompilerIrFunctionBuilder
       (compiler-ir-function-builder-with-capacity functions.len)]
     (compiler-ir-function-builder-append-seq! (&mut builder) functions)
     builder))
 
-(define (compiler-ir-function-seq1 [func : (& CompilerIrFunction)]) : CompilerIrFunctionSeq
+(define (compiler-ir-function-seq1 [func : CompilerIrFunction]) : CompilerIrFunctionSeq
   (let
-    [builder : CompilerIrFunctionBuilder
-      (compiler-ir-function-builder-with-capacity 1)]
-    (compiler-ir-function-builder-push!
-      (&mut builder)
-      (owned_view.compiler-owned-reference-shared-view func))
-    (compiler-ir-function-builder-to-seq builder)))
+    [slots (__tl_make-array CompilerIrFunction 1)]
+    (set! (array-ref slots 0) func)
+    (CompilerIrFunctionSeq slots 1)))
 
 (define (compiler-ir-function-seq-prepend
-  [func : (& CompilerIrFunction)]
-  [functions : (& CompilerIrFunctionSeq)]) : CompilerIrFunctionSeq
+  [func : CompilerIrFunction]
+  [functions : CompilerIrFunctionSeq]) : CompilerIrFunctionSeq
   (let
     [builder : CompilerIrFunctionBuilder
       (compiler-ir-function-builder-with-capacity (+ functions.len 1))]
-    (compiler-ir-function-builder-push!
-      (&mut builder)
-      (owned_view.compiler-owned-reference-shared-view func))
+    (compiler-ir-function-builder-push! (&mut builder) func)
     (compiler-ir-function-builder-append-seq! (&mut builder) functions)
     (compiler-ir-function-builder-to-seq builder)))
 
@@ -7641,12 +7658,18 @@
   [index : i64]) : (& globals CompilerIrGlobal)
   (& (array-ref globals.slots index)))
 
-;; A by-value shallow copy of the element, for the callers that still
-;; need an owned value; it reads without a bounds check.
-(define (compiler-ir-global-seq-ref
-  [globals : (& globals CompilerIrGlobalSeq)]
+;; Moves the element out of a global sequence the caller owns, leaving a
+;; placeholder empty global that nothing may read.
+(define (compiler-ir-global-seq-take!
+  [globals : (&mut globals CompilerIrGlobalSeq)]
   [index : i64]) : CompilerIrGlobal
-  (owned_view.compiler-owned-array-element-shared-view globals.slots index))
+  (replace!
+    (array-ref globals.slots index)
+    (CompilerIrGlobal.Global
+      -1
+      (ast.AstType.Unit)
+      (CompilerIrValue.Unit)
+      (CompilerIrGlobalStorage.Word))))
 
 (compiler-ir-dense-builder
   CompilerIrExtern
@@ -7677,13 +7700,6 @@
   [index : i64]) : (& externs CompilerIrExtern)
   (& (array-ref externs.slots index)))
 
-;; A by-value shallow copy of the element, for the callers that still
-;; need an owned value; it reads without a bounds check.
-(define (compiler-ir-extern-seq-ref
-  [externs : (& externs CompilerIrExternSeq)]
-  [index : i64]) : CompilerIrExtern
-  (owned_view.compiler-owned-array-element-shared-view externs.slots index))
-
 (define (compiler-ir-extern-default-id
   [name-id : i64]
   [name : String]
@@ -7701,6 +7717,15 @@
     false
     (CompilerIrGlobalStorage.Word)
     false))
+
+;; Moves the element out of an extern sequence the caller owns, leaving a
+;; placeholder default extern that nothing may read.
+(define (compiler-ir-extern-seq-take!
+  [externs : (&mut externs CompilerIrExternSeq)]
+  [index : i64]) : CompilerIrExtern
+  (replace!
+    (array-ref externs.slots index)
+    (compiler-ir-extern-default-id -1 "" (ast.AstType.Unit))))
 
 (define (compiler-ir-clone-spmd-backend [backend : (& CompilerIrSpmdBackend)]) : CompilerIrSpmdBackend
   (match backend
@@ -13689,6 +13714,28 @@
 ;; Least fixed point over direct calls/tail calls to `is_cold` functions/externs
 ;; and proven terminal aborts, propagating backward to predecessors whose every
 ;; successor is cold.
+(define (compiler-ir-cold-stamp) : i64
+  (+
+    (* (ci.intern-generation) 8589934592)
+    (+ (ci.intern-pool-len) (ci.intern-generated-count))
+    (compiler-ir-symbol-count-value)))
+
+(define (compiler-ir-cold-ready? [cold : (& ir_i64_i64_map.Map)]) : bool
+  (= (ir_i64_i64_map.get-value-or cold -1234 -1) (compiler-ir-cold-stamp)))
+
+(define (ir-cold-seed-id! [out : (&mut ir_i64_i64_map.Map)] [id : i64]) : unit
+  (ir_i64_i64_map.insert-ref! out id 1))
+
+(define (ir-cold-seed-name! [out : (&mut ir_i64_i64_map.Map)] [raw : String]) : unit
+  (match (ci.intern-lookup (string.copy (& raw)))
+    [(InternLookupFound id) (ir_i64_i64_map.insert-ref! out id 1)]
+    [_ unit])
+  (match (ci.intern-generated-canonical-lookup (string.copy (& raw)))
+    [(InternLookupFound id) (ir_i64_i64_map.insert-ref! out id 1)]
+    [_ unit])
+  (compiler-ir-symbol-seed!)
+  (ir_i64_i64_map.insert-ref! out (compiler-ir-symbol-lookup raw) 1))
+
 (define (compiler-ir-cold-callees-build
   [functions : (& CompilerIrFunctionSeq)]
   [externs : (& CompilerIrExternSeq)]) : ir_i64_i64_map.Map
@@ -13719,6 +13766,19 @@
               (when
                 (or cold? (compiler-ir-runtime-control-flow-id? link))
                 (ir_i64_i64_map.insert-ref! (&mut out) name 1))]))
+        (ir-cold-seed-id! (&mut out) cbi.compiler-builtin-id-tl-abort-label)
+        (ir-cold-seed-id! (&mut out) cbi.compiler-builtin-id-tl-oob-abort)
+        (ir-cold-seed-id! (&mut out) cbi.compiler-builtin-id-tl-div-abort)
+        (ir-cold-seed-id! (&mut out) cbi.compiler-builtin-id-tl-shift-abort)
+        (ir-cold-seed-name! (&mut out) "tl_oob_abort")
+        (ir-cold-seed-name! (&mut out) "tl_div_abort")
+        (ir-cold-seed-name! (&mut out) "tl_shift_abort")
+        (ir-cold-seed-name! (&mut out) ".L_tl_abort")
+        (ir-cold-seed-name! (&mut out) "stdlib/io.tl::stdlib.io/panic")
+        (ir-cold-seed-name! (&mut out) "stdlib\\io.tl::stdlib.io/panic")
+        (ir-cold-seed-name! (&mut out) "stdlib.io/panic")
+        (ir-cold-seed-name! (&mut out) "_tl_stdlib_io_stdlib_io_panic")
+        (ir_i64_i64_map.insert-ref! (&mut out) -1234 (compiler-ir-cold-stamp))
         out))))
 
 (define (compiler-ir-cold-abort-callee? [cname : i64]) : bool
@@ -13738,32 +13798,34 @@
 
 (define (compiler-ir-cold-callee-seed?
   [cname : i64]
-  [cold-callees : (& ir_i64_i64_map.Map)]) : bool
+  [cold : (& ir_i64_i64_map.Map)]
+  [ready? : bool]) : bool
   (or
-    (compiler-ir-cold-abort-callee? cname)
-    (ir_i64_i64_map.contains? cold-callees cname)))
-
-(define (compiler-ir-instr-cold-seed?
-  [instr : (& CompilerIrInstr)]
-  [cold-callees : (& ir_i64_i64_map.Map)]) : bool
-  (match instr
-    [(Call _ cname _ _) (compiler-ir-cold-callee-seed? cname cold-callees)]
-    [(TailCall cname _ _) (compiler-ir-cold-callee-seed? cname cold-callees)]
-    [(CallCAbiStoreResult payload-box)
-      (compiler-ir-cold-callee-seed? (deref payload-box).name cold-callees)]
-    [_ false]))
+    (and (>= cname 0) (not ready?) (compiler-ir-cold-abort-callee? cname))
+    (and (>= cname 0) (ir_i64_i64_map.contains? cold cname))))
 
 (define (compiler-ir-block-cold-seed?
   [instrs : (& CompilerIrInstrSeq)]
-  [cold-callees : (& ir_i64_i64_map.Map)]) : bool
+  [cold : (& ir_i64_i64_map.Map)]
+  [ready? : bool]) : bool
   (let
     [m : i64 (compiler-ir-instr-seq-count instrs)]
     (for [j (iterator.range 0 m)]
-      (when
-        (compiler-ir-instr-cold-seed?
-          (compiler-ir-instr-seq-borrow instrs j)
-          cold-callees)
-        (return true)))
+      (let
+        [instr (compiler-ir-instr-seq-borrow instrs j)]
+        (when
+          (match (& instr)
+            [(Call _ cname _ _)
+              (compiler-ir-cold-callee-seed? cname cold ready?)]
+            [(TailCall cname _ _)
+              (compiler-ir-cold-callee-seed? cname cold ready?)]
+            [(CallCAbiStoreResult payload-box)
+              (compiler-ir-cold-callee-seed?
+                (deref payload-box).name
+                cold
+                ready?)]
+            [_ false])
+          (return true))))
     false))
 
 (define (compiler-ir-cold-target-is-cold?
@@ -13820,29 +13882,27 @@
     [(Array seq)
       (let
         [n : i64 (compiler-ir-block-seq-count seq)]
-        [any-seed? : bool false]
+        [seeded? : bool (compiler-ir-cold-ready? cold-callees)]
+        [cold : (__tl_dyn-array bool) (__tl_make-array bool 0)]
+        [cold-count : i64 0]
         (for [i (iterator.range 0 n)]
           (match (compiler-ir-block-seq-borrow seq i)
             [(Block _ instrs)
               (when
-                (compiler-ir-block-cold-seed? instrs cold-callees)
-                (set! any-seed? true))]))
-        (if (not any-seed?)
+                (compiler-ir-block-cold-seed? instrs cold-callees seeded?)
+                (when (= cold-count 0) (set! cold (__tl_make-array bool n)))
+                (set! (array-ref cold i) true)
+                (+= cold-count 1))]))
+        (if (= cold-count 0)
           (__tl_make-array i64 0)
           (let
             [label-idx : ir_i64_i64_map.Map
               (ir_i64_i64_map.with-capacity (+ (* n 2) 1))]
-            [cold : (__tl_dyn-array bool) (__tl_make-array bool n)]
             [changed? : bool true]
-            [cold-count : i64 0]
             (for [i (iterator.range 0 n)]
               (match (compiler-ir-block-seq-borrow seq i)
-                [(Block label instrs)
-                  (ir_i64_i64_map.insert-ref! (&mut label-idx) label i)
-                  (when
-                    (compiler-ir-block-cold-seed? instrs cold-callees)
-                    (set! (array-ref cold i) true)
-                    (+= cold-count 1))]))
+                [(Block label _)
+                  (ir_i64_i64_map.insert-ref! (&mut label-idx) label i)]))
             (while changed?
               (set! changed? false)
               (let

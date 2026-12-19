@@ -54,7 +54,7 @@
         "os-linux"))))
 
 (define (prelude-surface-load-cold
-  [load-state : (& load.CompilerLoadSessionState)]
+  [load-state : (&mut load.CompilerLoadSessionState)]
   [roots : surface_svec.Vec]
   [cfgs : cfg_env.SymI64Env]
   [pools : ast.AstNodePoolContext]) : load.ResultCompilerLoadWithPaths
@@ -106,27 +106,25 @@
   [pools : ast.AstNodePoolContext]) : ResultPreludeSurfaceFacts
   (let
     [decl-count : i64
-      (match (ast.ast-place-shared-view program)
-        [(Program decls-box)
-          (let
-            [decls : ast.AstDeclList
-              (ast.ast-decl-list-box-shared-view decls-box)]
-            (ast.ast-decl-list-len (& decls)))])]
+      (match (& program)
+        [(Program decls) (ast.ast-decl-list-len decls)])]
     [_start-fact-recording : unit
       (surface_facts.surface-typecheck-facts-recording-start!
         (arena.tl_arena_current))]
+    [intern-state : ci.InternCompatState
+      (ci.intern-compat-state-capture-active)]
     [checked : tc.ResultCompilerTypecheckChecked
       (tc.typecheck-compiler-specialized-program-with-paths-checked-cache-with-pools-and-source-names-and-prefix-cache-state-and-intern-state
-        load-state
-        prefix-cache
+        (& load-state)
+        (& prefix-cache)
         job-state
-        program
+        (& program)
         paths
         roots
         (tc.tc-prefix-default-cache-scope)
         pools
         source-names
-        (ci.intern-compat-state-capture-active)
+        (&mut intern-state)
         false)]
     (match checked
       [(Partial diag _ _ _)
@@ -164,12 +162,8 @@
   [pools : ast.AstNodePoolContext]) : ResultPreludeSurfaceFacts
   (let
     [macro-decl-count : i64
-      (match (ast.ast-place-shared-view expanded)
-        [(Program decls-box)
-          (let
-            [decls : ast.AstDeclList
-              (ast.ast-decl-list-box-shared-view decls-box)]
-            (ast.ast-decl-list-len (& decls)))])]
+      (match (& expanded)
+        [(Program decls) (ast.ast-decl-list-len decls)])]
     (if (spec.compiler-specialize-needed-with-pools (& expanded) pools)
       (match (spec.compiler-specialize-program-with-paths-and-pools
         (& expanded)
@@ -238,7 +232,7 @@
           diag)]
       [(Ok generated generated-paths)
         (match (tc.macro-expand-program-with-paths-and-pools-roots-cfg-and-source-names-and-job-state
-          (load.compiler-load-session-state-shared-view (& load-state))
+          (&mut load-state)
           generated
           generated-paths
           pools
@@ -357,7 +351,7 @@
       (load.compiler-load-session-state-new)]
     (surface_svec.push-ref! (&mut roots) root)
     (match (prelude-surface-load-cold
-      (& load-state)
+      (&mut load-state)
       (owned_view.compiler-owned-shared-view roots)
       (prelude-surface-target-cfgs windows-target)
       pools)
@@ -386,8 +380,7 @@
                 (prelude_shared.prelude-surface-module-set paths)]
               [surface-decls : ast.AstDeclList
                 (match surface-program
-                  [(Program decls-box)
-                    (ast.ast-decl-list-box-shared-view decls-box)])]
+                  [(Program decls-box) (deref decls-box)])]
               [key : surface_identity.SurfaceIdentityKey
                 (surface_identity.SurfaceIdentityKey
                   "stdlib.prelude"

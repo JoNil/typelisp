@@ -188,7 +188,9 @@
         Active)]
     [(State _) (lexer-intern-source-slice-id owner src start 1)]))
 
-;; `c` is ASCII whitespace.
+;; `c` is ASCII whitespace. A bare `\r` is still a scanner byte class here;
+;; the lexer rejects it before whitespace skipping, accepting `\r` only before
+;; `\n`.
 (define (is-space [c : char]) : bool
   (or (= c ' ') (= c '\t') (= c '\n') (= c '\r')))
 
@@ -506,15 +508,31 @@
       (if (< j n)
         (let
           [c : char (string.string-ref src j)]
-          (if (= c '"')
-            (set! keep false)
-            (if (= c '\\')
+          (cond
+            [(= c '"') (set! keep false)]
+            [(= c '\\')
               (if (< (+ j 1) n)
-                (+= j 2)
+                (let
+                  [escaped : char (string.string-ref src (+ j 1))]
+                  (if (and
+                    (= escaped '\r')
+                    (or
+                      (>= (+ j 2) n)
+                      (!= (string.string-ref src (+ j 2)) '\n')))
+                    (begin
+                      (set! message (bare-carriage-return-message))
+                      (set! keep false))
+                    (+= j 2)))
                 (begin
                   (set! message "lexer: unterminated string escape")
-                  (set! keep false)))
-              (+= j 1))))
+                  (set! keep false)))]
+            [(= c '\r')
+              (if (and (< (+ j 1) n) (= (string.string-ref src (+ j 1)) '\n'))
+                (+= j 1)
+                (begin
+                  (set! message (bare-carriage-return-message))
+                  (set! keep false)))]
+            [else (+= j 1)]))
         (begin
           (set! message "lexer: unterminated string literal")
           (set! keep false))))
@@ -588,18 +606,22 @@
 ;; so escaped bytes cannot bypass the shared scalar decoder.
 (define (string-literal-result [src : (& src str)] [start : i64] [end : i64]) : ResultStringLiteral
   (let
-    [text : String (unescape-string-literal src start end)]
-    (match (utf8.validate (& text))
-      [(Valid) (Ok text)]
-      [(Invalid error)
-        (Err
-          (str_cat.str-cat
-            "lexer: invalid UTF-8 string literal at byte "
-            (string.int->string error.failure-offset)
-            " ("
-            (utf8.error-kind-name error.kind)
-            ")")
-          (string-literal-source-offset src start end error.failure-offset))])))
+    [bare-cr : i64 (scan-bare-carriage-return-offset src start end end)]
+    (if (>= bare-cr 0)
+      (Err (bare-carriage-return-message) bare-cr)
+      (let
+        [text : String (unescape-string-literal src start end)]
+        (match (utf8.validate (& text))
+          [(Valid) (Ok text)]
+          [(Invalid error)
+            (Err
+              (str_cat.str-cat
+                "lexer: invalid UTF-8 string literal at byte "
+                (string.int->string error.failure-offset)
+                " ("
+                (utf8.error-kind-name error.kind)
+                ")")
+              (string-literal-source-offset src start end error.failure-offset))])))))
 
 ;; Index of the first `byte` in `src[start, end)`, relative to `start`, or -1.
 ;; Same bounds-check discipline as the other scanners.
@@ -618,6 +640,32 @@
           (ptr-offset (string-data src) start)
           length
           byte)))))
+
+(define (bare-carriage-return-message) : String
+  "lexer: bare carriage return (\\r) is not allowed; use \\n or \\r\\n")
+
+;; Offset of the first bare `\r` in `src[start, end)`, or -1. A `\r` whose
+;; immediately following source byte is `\n` is the CR of a CRLF ending and is
+;; valid; every other `\r` is rejected, including one before EOF.
+(define (scan-bare-carriage-return-offset
+  [src : (& src str)]
+  [start : i64]
+  [end : i64]
+  [n : i64]) : i64
+  (let
+    [cursor : i64 start]
+    [found : i64 -1]
+    (while (and (< found 0) (< cursor end))
+      (let
+        [relative : i64 (scan-byte-offset src cursor end (cast '\r' : u8))]
+        (if (< relative 0)
+          (set! cursor end)
+          (let
+            [cr : i64 (+ cursor relative)]
+            (if (and (< (+ cr 1) n) (= (string.string-ref src (+ cr 1)) '\n'))
+              (set! cursor (+ cr 2))
+              (set! found cr))))))
+    found))
 
 ;; Return the index of the end-of-line that ends a `;` line comment whose body
 ;; starts at `start`. `n` is the source length. Scans forward until a newline
@@ -710,13 +758,8 @@
   (let
     [next-line : i64 line]
     [next-col : i64 col]
-    [n : i64 (string.string-length src)]
     (for [j (iterator.range start end)]
-      (if (let
-        [c : char (string.string-ref src j)]
-        (or
-          (= c '\n')
-          (and (= c '\r') (source_text.source-text-line-break-end? src j n))))
+      (if (= (string.string-ref src j) '\n')
         (begin
           (+= next-line 1)
           (set! next-col 1))
@@ -780,7 +823,7 @@
     [list-head-count : i64 0]
     [line : i64 1]
     [col : i64 1]
-    ;; Only a file with a `\r` needs the per-comment lone-`\r` search.
+    ;; Only a file with a `\r` needs the per-comment bare-`\r` search.
     [has-cr : bool (>= (scan-byte-offset src 0 n (cast '\r' : u8)) 0)]
     [ok : bool true]
     [message : String ""]
@@ -827,11 +870,7 @@
                     (cast 32 : u8)))
                   (+= i 1))
                 (+= col (- i space-start)))]
-            [(or
-              (= b (cast 10 : u8))
-              (and
-                (= b (cast 13 : u8))
-                (source_text.source-text-line-break-end? src i n)))
+            [(= b (cast 10 : u8))
               (+= line 1)
               (+= i 1)
               (let
@@ -936,34 +975,41 @@
                     (+= count 1)
                     (+= col 1)
                     (+= i 1))))]
-            [(or (= c '\t') (= c '\r'))
+            [(= c '\t')
               (+= col 1)
               (+= i 1)]
+            [(= c '\r')
+              (if (and
+                (< (+ i 1) n)
+                (=
+                  (unsafe
+                    (ptr-read (ptr-offset src-ptr (+ i 1))))
+                  (cast 10 : u8)))
+                (begin
+                  (+= col 1)
+                  (+= i 1))
+                (begin
+                  (set! ok false)
+                  (set! message (bare-carriage-return-message))
+                  (set! err-pos i)))]
             [(= c ';')
               (let
                 [end : i64 (scan-comment-end src (+ i 1) n)]
-                ;; The comment runs to the next `\n` (SPEC 2.2), but a lone `\r`
-                ;; inside it still ends a line for positions. The `\r` of the
-                ;; `\r\n` that ends it is no lone `\r`, so it is not searched.
-                (if (or
-                  (not has-cr)
-                  (<
-                    (scan-byte-offset
-                      src
-                      i
-                      (if (and
-                        (< end n)
-                        (= (string.string-ref src (- end 1)) '\r'))
-                        (- end 1)
-                        end)
-                      (cast '\r' : u8))
-                    0))
-                  (+= col (- end i))
-                  (match (advance-position src i end line col)
-                    [(Position next-line next-col)
-                      (set! line next-line)
-                      (set! col next-col)]))
-                (set! i end))]
+                ;; The comment runs to the next `\n` (SPEC 2.2); a raw bare
+                ;; `\r` inside it is a TokenError at the `\r`, while a CRLF
+                ;; ending's `\r` is followed by that `\n`.
+                [bare : i64
+                  (if has-cr
+                    (scan-bare-carriage-return-offset src (+ i 1) end n)
+                    -1)]
+                (if (>= bare 0)
+                  (begin
+                    (set! ok false)
+                    (set! message (bare-carriage-return-message))
+                    (set! err-pos bare))
+                  (begin
+                    (+= col (- end i))
+                    (set! i end))))]
             [(= c '"')
               (let
                 [start : i64 (+ i 1)]
@@ -999,8 +1045,19 @@
                         (set! err-pos position)])]
                   [(Err err)
                     (set! ok false)
-                    (set! message err)
-                    (set! err-pos i)]))]
+                    (if (string.eq err (bare-carriage-return-message))
+                      (let
+                        [bare : i64
+                          (scan-bare-carriage-return-offset src start n n)]
+                        (set! message err)
+                        (set!
+                          err-pos
+                          (if (>= bare 0)
+                            bare
+                            i)))
+                      (begin
+                        (set! message err)
+                        (set! err-pos i)))]))]
             [(or (is-digit c) (negative-number-start? src i n))
               (match (scan-number-end-result src i n)
                 [(Ok end)

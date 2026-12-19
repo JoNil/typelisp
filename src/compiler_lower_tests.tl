@@ -1589,19 +1589,19 @@
                   [dense : ir.CompilerIrBlockSeq
                     (ir.compiler-ir-block-list-seq blocks)]
                   (for [b (iterator.range 0 dense.len)]
-                    (match (ir.compiler-ir-block-seq-ref dense b)
+                    (match (ir.compiler-ir-block-seq-borrow dense b)
                       [(ir.CompilerIrBlock.Block _ instructions)
                         (for [i
                           (iterator.range
                             0
                             (ir.compiler-ir-instr-seq-count instructions))]
                           (let
-                            [instr : ir.CompilerIrInstr
-                              (ir.compiler-ir-instr-seq-ref instructions i)]
+                            [instr
+                              (ir.compiler-ir-instr-seq-borrow instructions i)]
                             (match (ir.compiler-source-spans-lookup-instr
                               spans
                               (ir.compiler-ir-symbol-typed-id fname)
-                              (& instr))
+                              instr)
                               [(Some span)
                                 (when
                                   (=
@@ -3330,7 +3330,7 @@
             [found : bool false]
             (for [index
               (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
-              (match (ir.compiler-ir-instr-seq-ref instrs index)
+              (match (ir.compiler-ir-instr-seq-borrow instrs index)
                 [(BinOp _ (Mul) _ _ ty)
                   (when (and (= ty.bits 3) (= kind 0)) (set! found true))]
                 [(StorePtr _ _ _) (when (= kind 1) (set! found true))]
@@ -4861,10 +4861,10 @@
 (define (main) : i64 0)")
 
 (define (compiler-lower-never-call-args-ok?
-  [args : ir.CompilerIrCallArgs]
+  [args : (& ir.CompilerIrCallArgs)]
   [ty : ast.AstType]) : bool
   (and
-    (= (ir.compiler-ir-call-args-count (& args)) 1)
+    (= (ir.compiler-ir-call-args-count args) 1)
     (match args
       [(ir.CompilerIrCallArgs.Sret _) false]
       [_ true])
@@ -4888,13 +4888,15 @@
             [ok? : bool true]
             (while (< b dense.len)
               (begin
-                (match (ir.compiler-ir-block-seq-ref dense b)
+                (match (ir.compiler-ir-block-seq-borrow dense b)
                   [(ir.CompilerIrBlock.Block _ instructions)
                     (let
                       [i : i64 0]
                       (while (< i (ir.compiler-ir-instr-seq-count instructions))
                         (begin
-                          (match (ir.compiler-ir-instr-seq-ref instructions i)
+                          (match (ir.compiler-ir-instr-seq-borrow
+                            instructions
+                            i)
                             [(ir.CompilerIrInstr.Call _ _ args ty)
                               (set! seen (+ seen 1))
                               (set!
@@ -4904,24 +4906,24 @@
                                   (compiler-lower-never-call-args-ok?
                                     args
                                     (ir.ir-type-unpack ty))))]
-                            [(ir.CompilerIrInstr.CallIndirect (box payload))
+                            [(ir.CompilerIrInstr.CallIndirect payload)
                               (set! seen (+ seen 1))
                               (set!
                                 ok?
                                 (and
                                   ok?
                                   (compiler-lower-never-call-args-ok?
-                                    payload.args
-                                    payload.ty)))]
-                            [(ir.CompilerIrInstr.CallIndirectC (box payload))
+                                    (& payload.args)
+                                    (deref (& payload.ty)))))]
+                            [(ir.CompilerIrInstr.CallIndirectC payload)
                               (set! seen (+ seen 1))
                               (set!
                                 ok?
                                 (and
                                   ok?
                                   (compiler-lower-never-call-args-ok?
-                                    payload.args
-                                    payload.ty)))]
+                                    (& payload.args)
+                                    (deref (& payload.ty)))))]
                             [_ unit])
                           (set! i (+ i 1)))))])
                 (set! b (+ b 1))))
@@ -7875,23 +7877,23 @@
     [_ false]))
 
 (define (compiler-lower-extern-link-inputs-ok?
-  [inputs : ast.AstExternLinkInputList]) : bool
+  [inputs : (& ast.AstExternLinkInputList)]) : bool
   (and
-    (= (ast.ast-extern-link-input-list-len (& inputs)) 3)
+    (= (ast.ast-extern-link-input-list-len inputs) 3)
     (match (ast.ast-extern-link-input-list-get
-      (& inputs)
+      inputs
       0
       (ast.ast-extern-link-input-fallback))
       [(Lib lib) (string.eq lib "ffi")]
       [_ false])
     (match (ast.ast-extern-link-input-list-get
-      (& inputs)
+      inputs
       1
       (ast.ast-extern-link-input-fallback))
       [(Search dir) (string.eq dir "native")]
       [_ false])
     (match (ast.ast-extern-link-input-list-get
-      (& inputs)
+      inputs
       2
       (ast.ast-extern-link-input-fallback))
       [(Arg arg-value) (string.eq arg-value "-Wl,--as-needed")]
@@ -7907,7 +7909,7 @@
             [(Program _ _ externs _authority)
               (and
                 (= externs.len 1)
-                (match (ir.compiler-ir-extern-seq-ref externs 0)
+                (match (ir.compiler-ir-extern-seq-borrow externs 0)
                   [(Extern
                       name-id
                       name-id
@@ -9584,14 +9586,14 @@
     [calls : i64 0]
     (while (< index instrs.len)
       (begin
-        (match (ir.compiler-ir-instr-seq-ref instrs index)
+        (match (ir.compiler-ir-instr-seq-borrow instrs index)
           [(ir.CompilerIrInstr.Mov dst (ir.CompilerIrValue.Var src) _)
             (when (and (= src 0) (> dst 1) (not replaced)) (set! captured dst))
             (when
               (and (= dst 0) (= src 1))
               (when (< captured 0) (return false))
               (set! replaced true))]
-          [(ir.CompilerIrInstr.CallIndirectC (box payload))
+          [(ir.CompilerIrInstr.CallIndirectC payload)
             (match (& payload.callee)
               [(ir.CompilerIrValue.Var id)
                 (if (and replaced (= id captured))
@@ -9607,7 +9609,7 @@
   (match blocks
     [(ir.CompilerIrBlockList.Array seq)
       (if (= seq.len 1)
-        (match (ir.compiler-ir-block-seq-ref seq 0)
+        (match (ir.compiler-ir-block-seq-borrow seq 0)
           [(ir.CompilerIrBlock.Block _ instrs)
             (compiler-lower-c-callee-snapshot-instrs-ok? instrs)])
         false)]
@@ -18756,8 +18758,8 @@
       (lower.compiler-lower-state-module-decl-index-ends lower-state)]
     [index-positions : (__tl_dyn-array i64)
       (lower.compiler-lower-state-module-decl-index-positions lower-state)]
-    [active-symbols-state : csym.CompilerSymbols
-      (lower.compiler-lower-state-active-symbols lower-state)]
+    [active-symbols-ctx : tc_core.TcContext
+      (lower.compiler-lower-state-active-symbols-ctx lower-state)]
     [package : lower.CompilerLowerSpmdPackageState
       (lower.compiler-lower-state-spmd-package lower-state)]
     (and
@@ -18772,7 +18774,7 @@
       (= used-types.len 0)
       (= (lower.compiler-lower-state-current-source-path-id lower-state) 0)
       (not (lower.compiler-lower-state-current-decl-generated lower-state))
-      (= (csym.compiler-symbols-decl-count (& active-symbols-state)) 0)
+      (= active-symbols-ctx.shared 0)
       (not (lower.compiler-lower-state-active-symbols-ready lower-state))
       (= module-name-caches.len 0)
       (= (lower_i64_i64_map.len (& module-name-caches.modules)) 0)
@@ -19668,8 +19670,8 @@
   [pools : ast.AstNodePoolContext]
   [id : i64]) : unit
   (let
-    [expr : ast.AstExpr (ast.ast-node-pool-context-expr-get (& pools) id)]
-    [plain : ast.AstExpr (ast.ast-expr-unspan-with-pools (& pools) (& expr))]
+    [plain : ast.AstExpr
+      (ast.ast-node-pool-context-expr-get-unspanned (& pools) id)]
     [children : ast.AstExprList
       (ast.ast-expr-child-ids (lower.lower-clone-ast-expr (& plain)))]
     (for [index (iterator.range 0 children.len)]
@@ -19695,7 +19697,7 @@
                       (& decls)
                       index
                       (ast.ast-decl-fallback))]
-                  (match (ast.ast-decl-unwrapped (& decl))
+                  (match (ast.ast-decl-unwrapped-ref (& decl))
                     [(DefFn _ _ _ _ body _)
                       (compiler-lower-spmd-unspan-tree! pools body)]
                     [_ unit])))
@@ -21096,7 +21098,7 @@
           [(Ok _) unit]
           [(Err m) (io.panic m)])))
     (match (load.compiler-load-source-with-paths-and-roots-expect-cfg-with-pools
-      (& (load.compiler-load-serial-test-session-state))
+      (&mut (load.compiler-load-serial-test-session-state))
       "<hydrated-test>"
       src
       (sym_i64_env.sym-i64-empty)
@@ -21117,8 +21119,8 @@
           [result : lower.ResultCompilerLower
             (lower.lower-compiler-program-with-decl-paths-mode-cache-and-pools-and-source-names-and-load-state-and-intern-state
               lower-owner
-              (load.compiler-load-serial-test-session-state)
-              (tc_core.tc-prefix-snapshot-cache-state-new)
+              (&mut (load.compiler-load-serial-test-session-state))
+              (& (tc_core.tc-prefix-snapshot-cache-state-new))
               tc-job
               ""
               "<hydrated-test>"
@@ -21466,7 +21468,7 @@
       (lower-test-parse-decls-or-panic "(define (main) : i64 0)")]
     [def-decl : ast.AstDecl
       (ast.AstDecl.Def
-        (ast.AstDeclMeta (box (ast.AstDeclMetaValue.Runtime 0)))
+        (ast.AstDeclMeta.Runtime 0)
         (ci.intern "g-test")
         (ast.AstMaybeType.No)
         77)]
@@ -24109,7 +24111,7 @@
       [(Ok _) unit]
       [(Err m) (io.panic m)])
     (match (load.compiler-load-source-with-paths-and-roots-expect-cfg-with-pools
-      (& (load.compiler-load-serial-test-session-state))
+      (&mut (load.compiler-load-serial-test-session-state))
       "<hydrated-ownership-test>"
       src
       (sym_i64_env.sym-i64-empty)
@@ -24130,8 +24132,8 @@
           [result : lower.ResultCompilerLower
             (lower.lower-compiler-program-with-decl-paths-mode-cache-and-pools-and-source-names-and-load-state-and-intern-state
               lower-owner
-              (load.compiler-load-serial-test-session-state)
-              (tc_core.tc-prefix-snapshot-cache-state-new)
+              (&mut (load.compiler-load-serial-test-session-state))
+              (& (tc_core.tc-prefix-snapshot-cache-state-new))
               tc-job
               ""
               "<hydrated-ownership-test>"
@@ -24316,7 +24318,7 @@
       [(Ok _) unit]
       [(Err m) (io.panic m)])
     (match (load.compiler-load-source-with-paths-and-roots-expect-cfg-with-pools
-      (& (load.compiler-load-serial-test-session-state))
+      (&mut (load.compiler-load-serial-test-session-state))
       "<hydrated-eager-pkg-vs-deferred-stdlib-test>"
       "(import hyd_own_a)
 (import hyd_pkg_b)
@@ -24339,8 +24341,8 @@
           [result : lower.ResultCompilerLower
             (lower.lower-compiler-program-with-decl-paths-mode-cache-and-pools-and-source-names-and-load-state-and-intern-state
               lower-owner
-              (load.compiler-load-serial-test-session-state)
-              (tc_core.tc-prefix-snapshot-cache-state-new)
+              (&mut (load.compiler-load-serial-test-session-state))
+              (& (tc_core.tc-prefix-snapshot-cache-state-new))
               tc-job
               ""
               "<hydrated-eager-pkg-vs-deferred-stdlib-test>"

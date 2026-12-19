@@ -621,7 +621,7 @@
   [seq-index : i64]) : backend_i64_i64_map.Map
   (if (>= seq-index (compiler_ir_types.compiler-ir-extern-seq-count externs))
     signature-ids
-    (match (compiler_ir_types.compiler-ir-extern-seq-ref externs seq-index)
+    (match (compiler_ir_types.compiler-ir-extern-seq-borrow externs seq-index)
       [(Extern extern-name-id _ extern-name ty abi link-symbol-id _ _ _ _ _ _)
         (let
           [call-info : i64
@@ -629,7 +629,7 @@
               type-segment-bases
               (& ty)
               abi)]
-          (set! (array-ref names out-index) extern-name)
+          (set! (array-ref names out-index) (string.copy extern-name))
           (set!
             (array-ref signatures out-index)
             (compiler-backend-program-index-extern-signature
@@ -833,7 +833,7 @@
   [type-segment-bases : i64]
   [params : compiler_ir_types.CompilerIrParamSeq]) : bool
   (for [position (iterator.range 0 params.len)]
-    (match (compiler_ir_types.compiler-ir-param-seq-ref params position)
+    (match (compiler_ir_types.compiler-ir-param-seq-borrow (& params) position)
       [(Param _ ty _)
         (when
           (> (compiler-backend-abi-memory-size type-segment-bases ty) 0)
@@ -2251,33 +2251,34 @@
     (* stack-idx 8)))
 
 (define (compiler-backend-phi-input-value
-  [inputs : compiler_ir_types.CompilerIrPhiInputSeq]
+  [inputs : (& inputs compiler_ir_types.CompilerIrPhiInputSeq)]
   [from-label : i64]) : be_state.ResultBackendValue
   (let
-    [phi-inputs-at-45535-3 : compiler_ir_types.CompilerIrPhiInputSeq inputs]
-    (if (<=
-      (compiler_ir_types.compiler-ir-phi-input-seq-count
-        (& phi-inputs-at-45535-3))
-      0)
+    [count : i64 (compiler_ir_types.compiler-ir-phi-input-seq-count inputs)]
+    (if (<= count 0)
       (Err
         (str_cat.str-cat
           "backend: missing phi input from "
           (compiler_ir_types.compiler-ir-label-text from-label)))
       (let
-        [phi-input-at-45535-3
-          (compiler_ir_types.compiler-ir-phi-input-seq-ref
-            phi-inputs-at-45535-3
-            0)]
-        [value : compiler_ir_types.CompilerIrValue phi-input-at-45535-3.value]
-        [label : i64 phi-input-at-45535-3.label]
-        [rest : compiler_ir_types.CompilerIrPhiInputSeq
-          (compiler_ir_types.compiler-ir-phi-input-seq-of
-            phi-inputs-at-45535-3.slots
-            (+ (cast phi-inputs-at-45535-3.start : i64) 1)
-            (- (cast phi-inputs-at-45535-3.len : i64) 1))]
-        (if (= label from-label)
+        [index : i64 0]
+        [found? : bool false]
+        [value : compiler_ir_types.CompilerIrValue (Unit)]
+        (while (and (< index count) (not found?))
+          (let
+            [input
+              (compiler_ir_types.compiler-ir-phi-input-seq-borrow inputs index)]
+            (when
+              (= input.label from-label)
+              (set! value (deref (& input.value)))
+              (set! found? true)))
+          (set! index (+ index 1)))
+        (if found?
           (Ok value)
-          (compiler-backend-phi-input-value rest from-label))))))
+          (Err
+            (str_cat.str-cat
+              "backend: missing phi input from "
+              (compiler_ir_types.compiler-ir-label-text from-label))))))))
 
 (define (compiler-backend-instr-seq-starts-with-phi?
   [instrs : (& compiler_ir_types.CompilerIrInstrSeq)]) : bool

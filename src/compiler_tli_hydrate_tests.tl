@@ -1630,11 +1630,10 @@
     [caller-sym : i64 (ir.compiler-ir-test-symbol "c36_compact_caller")]
     [functions : ir.CompilerIrFunctionSeq
       (ir.compiler-ir-function-seq-prepend
-        (& (tli-compact-test-call-fn self-sym self-sym))
-        (&
-          (ir.compiler-ir-function-seq-prepend
-            (& (tli-compact-test-call-fn caller-sym self-sym))
-            (& (ir.compiler-ir-function-seq-empty)))))]
+        (tli-compact-test-call-fn self-sym self-sym)
+        (ir.compiler-ir-function-seq-prepend
+          (tli-compact-test-call-fn caller-sym self-sym)
+          (ir.compiler-ir-function-seq-empty)))]
     [globals : ir.CompilerIrGlobalSeq (ir.compiler-ir-global-seq-empty)]
     [externs : ir.CompilerIrExternSeq (ir.compiler-ir-extern-seq-empty)]
     [fn-ids : i64_map.Map (i64_map.with-capacity 4)]
@@ -2576,15 +2575,14 @@
         [lambda-sid : i64 (ir.compiler-ir-symbol-id lambda-sym)]
         [pre-fns : ir.CompilerIrFunctionSeq
           (ir.compiler-ir-function-seq-prepend
-            (& (tli-compact-test-call-fn caller-sym api-sym))
-            (&
-              (ir.compiler-ir-function-seq-prepend
-                (& (tli-compact-test-call-fn api-sym lambda-sym))
-                (& (ir.compiler-ir-function-seq-empty)))))]
+            (tli-compact-test-call-fn caller-sym api-sym)
+            (ir.compiler-ir-function-seq-prepend
+              (tli-compact-test-call-fn api-sym lambda-sym)
+              (ir.compiler-ir-function-seq-empty)))]
         [post-fns : ir.CompilerIrFunctionSeq
           (ir.compiler-ir-function-seq-prepend
-            (& (tli-compact-test-call-fn caller-sym lambda-sym))
-            (& (ir.compiler-ir-function-seq-empty)))]
+            (tli-compact-test-call-fn caller-sym lambda-sym)
+            (ir.compiler-ir-function-seq-empty))]
         [empty-fns : ir.CompilerIrFunctionSeq
           (ir.compiler-ir-function-seq-empty)]
         [globals : ir.CompilerIrGlobalSeq (ir.compiler-ir-global-seq-empty)]

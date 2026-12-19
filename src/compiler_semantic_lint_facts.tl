@@ -1007,7 +1007,7 @@
         [recording? : bool
           (and
             (>= source 0)
-            (match (ast.ast-decl-unwrapped decl)
+            (match (ast.ast-decl-unwrapped-ref decl)
               [(ast.AstDecl.DefMacro _ _ _ _ _) false]
               [_ true]))]
         (set! data.recording recording?)
@@ -1018,12 +1018,12 @@
           (set! data.declaration-path (string.copy path))
           (set!
             data.initializer
-            (match (ast.ast-decl-unwrapped decl)
+            (match (ast.ast-decl-unwrapped-ref decl)
               [(ast.AstDecl.Def _ _ _ body) body]
               [_ -1]))
           (set!
             data.generated
-            (match (ast.ast-decl-generated-meta decl)
+            (match (ast.ast-decl-generated-meta-ref decl)
               [(ast.AstGeneratedDeclMeta.No) false]
               [(ast.AstGeneratedDeclMeta.Some _ _ _ _) true]))))
       (let
@@ -1047,7 +1047,7 @@
             data.recording
             (and
               (>= source 0)
-              (match (ast.ast-decl-unwrapped decl)
+              (match (ast.ast-decl-unwrapped-ref decl)
                 [(ast.AstDecl.DefMacro _ _ _ _ _) false]
                 [_ true])))]
         (in-arena
@@ -1059,12 +1059,12 @@
           (set! data.declaration-path (string.copy path))
           (set!
             data.initializer
-            (match (ast.ast-decl-unwrapped decl)
+            (match (ast.ast-decl-unwrapped-ref decl)
               [(ast.AstDecl.Def _ _ _ body) body]
               [_ -1]))
           (set!
             data.generated
-            (match (ast.ast-decl-generated-meta decl)
+            (match (ast.ast-decl-generated-meta-ref decl)
               [(ast.AstGeneratedDeclMeta.No) false]
               [(ast.AstGeneratedDeclMeta.Some _ _ _ _) true]))
           (set!
@@ -1244,9 +1244,9 @@
           (array-ref data.facts.functions data.current-function).body
           (let
             [expr : ast.AstExpr
-              (ast.ast-expr-unspan-with-pools
+              (ast.ast-node-pool-context-expr-get-unspanned
                 (& pools)
-                (& (tc.tc-context-expr-get ctx expression)))]
+                expression)]
             (match (& expr)
               [(ast.AstExpr.Foreach payload)
                 (match payload
@@ -1541,9 +1541,7 @@
     [data (&mut (array-ref data-slot 0))]
     [pools : ast.AstNodePoolContext (tc.tc-context-pools ctx)]
     [expr : ast.AstExpr
-      (ast.ast-expr-unspan-with-pools
-        (& pools)
-        (& (tc.tc-context-expr-get ctx expression)))]
+      (ast.ast-node-pool-context-expr-get-unspanned (& pools) expression)]
     (match expr
       [(or (ast.AstExpr.Var _) (ast.AstExpr.Call _ _))
         (compiler-semantic-fact-reference-identity recorder ctx env)]
@@ -1612,9 +1610,7 @@
   (let
     [pools : ast.AstNodePoolContext (tc.tc-context-pools ctx)]
     [expr : ast.AstExpr
-      (ast.ast-expr-unspan-with-pools
-        (& pools)
-        (& (tc.tc-context-expr-get ctx expression)))]
+      (ast.ast-node-pool-context-expr-get-unspanned (& pools) expression)]
     (match expr
       [(ast.AstExpr.Try operand)
         (compiler-semantic-fact-operand-try-query ctx env operand forbidden)]
@@ -1969,12 +1965,9 @@
             (array-ref data.frames (- data.frame-count 1)).forbidden
             (let
               [expr : ast.AstExpr
-                (ast.ast-expr-unspan-with-pools
+                (ast.ast-node-pool-context-expr-get-unspanned
                   (& pools)
-                  (&
-                    (tc.tc-context-expr-get
-                      ctx
-                      (array-ref data.frames (- data.frame-count 1)).expression)))]
+                  (array-ref data.frames (- data.frame-count 1)).expression)]
               (match (& expr)
                 [(ast.AstExpr.Foreach payload)
                   (match payload
@@ -2033,9 +2026,7 @@
     [scope : i64
       (let
         [expr : ast.AstExpr
-          (ast.ast-expr-unspan-with-pools
-            (& pools)
-            (& (tc.tc-context-expr-get ctx expression)))]
+          (ast.ast-node-pool-context-expr-get-unspanned (& pools) expression)]
         (match (& expr)
           [(ast.AstExpr.Let payload)
             (match payload
@@ -2604,16 +2595,14 @@
   [arg : i64]) : i64
   (let
     [pools : ast.AstNodePoolContext (tc.tc-context-pools ctx)]
-    (match (ast.ast-expr-unspan-with-pools
-      (& pools)
-      (& (tc.tc-context-expr-get ctx arg)))
+    (match (ast.ast-node-pool-context-expr-get-unspanned (& pools) arg)
       [(ast.AstExpr.Borrow mutable lifetime operand)
         (let
           [name : i64
             (if (= lifetime ast.ast-borrow-lifetime-id-absent)
-              (match (ast.ast-expr-unspan-with-pools
+              (match (ast.ast-node-pool-context-expr-get-unspanned
                 (& pools)
-                (& (tc.tc-context-expr-get ctx operand)))
+                operand)
                 [(ast.AstExpr.Var name) name]
                 [_ -1])
               -1)]
@@ -2682,9 +2671,7 @@
   [result : (& result tc.ResultTcType)]) : unit
   (let
     [pools : ast.AstNodePoolContext (tc.tc-context-pools ctx)]
-    (match (ast.ast-expr-unspan-with-pools
-      (& pools)
-      (& (tc.tc-context-expr-get ctx expression)))
+    (match (ast.ast-node-pool-context-expr-get-unspanned (& pools) expression)
       [(ast.AstExpr.Call head args)
         (match (compiler-semantic-fact-reborrow-span ctx expression)
           [(tc.TcMaybeAstSourceSpan.Some span)

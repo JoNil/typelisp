@@ -619,14 +619,10 @@
         (= (ast.ast-expr-semantic-node-from-bases a-bases 3 a-macro) a-literal)
         (= (ast.ast-expr-semantic-node-from-bases b-bases 3 b-macro) b-literal)
         (compiler-ast-expr-int-lit-value?
-          (ast.ast-expr-unspan-with-segment-bases
-            a-bases
-            (& (ast.ast-node-pool-context-expr-get (& a) a-macro)))
+          (ast.ast-expr-segment-bases-get-unspanned a-bases a-macro)
           11)
         (compiler-ast-expr-int-lit-value?
-          (ast.ast-expr-unspan-with-segment-bases
-            b-bases
-            (& (ast.ast-node-pool-context-expr-get (& b) b-macro)))
+          (ast.ast-expr-segment-bases-get-unspanned b-bases b-macro)
           91))]
     [_rewrite-inner : unit
       (ast.ast-node-pool-context-expr-set!
@@ -635,9 +631,9 @@
         (& (Literal (ast.ast-lit-int 12))))]
     [rewrite-ok : bool
       (compiler-ast-expr-int-lit-value?
-        (ast.ast-expr-unspan-with-segment-bases
+        (ast.ast-expr-segment-bases-get-unspanned
           (ast.ast-node-pool-context-expr-segment-bases (& a))
-          (& (ast.ast-node-pool-context-expr-get (& a) a-macro)))
+          a-macro)
         12)]
     [mark : i64 (ast.ast-node-pool-context-expr-len a)]
     [retired-literal : i64
@@ -648,9 +644,9 @@
         (Spanned retired-literal (ast.ast-source-span 3 1 3 2)))]
     [retired-ok : bool
       (compiler-ast-expr-int-lit-value?
-        (ast.ast-expr-unspan-with-segment-bases
+        (ast.ast-expr-segment-bases-get-unspanned
           (ast.ast-node-pool-context-expr-segment-bases (& a))
-          (& (ast.ast-node-pool-context-expr-get (& a) retired-wrapper)))
+          retired-wrapper)
         13)]
     [_truncate : unit (ast.ast-node-pool-context-expr-truncate! a mark)]
     [replacement-literal : i64
@@ -670,15 +666,15 @@
             replacement-wrapper)
           replacement-literal)
         (compiler-ast-expr-int-lit-value?
-          (ast.ast-expr-unspan-with-segment-bases
+          (ast.ast-expr-segment-bases-get-unspanned
             (ast.ast-node-pool-context-expr-segment-bases (& a))
-            (& (ast.ast-node-pool-context-expr-get (& a) replacement-wrapper)))
+            replacement-wrapper)
           14)
         ;; The unrelated context must retain its own generation and rows.
         (compiler-ast-expr-int-lit-value?
-          (ast.ast-expr-unspan-with-segment-bases
+          (ast.ast-expr-segment-bases-get-unspanned
             (ast.ast-node-pool-context-expr-segment-bases (& b))
-            (& (ast.ast-node-pool-context-expr-get (& b) b-macro)))
+            b-macro)
           91))]
     (ast.ast-node-pool-context-destroy-storage! a)
     (ast.ast-node-pool-context-destroy-storage! b)
@@ -704,9 +700,9 @@
     (let
       [ok : bool
         (compiler-ast-expr-int-lit-value?
-          (ast.ast-expr-unspan-with-segment-bases
+          (ast.ast-expr-segment-bases-get-unspanned
             (ast.ast-node-pool-context-expr-segment-bases (& pools))
-            (& (ast.ast-node-pool-context-expr-get (& pools) root)))
+            root)
           73)]
       (ast.ast-node-pool-context-destroy-storage! pools)
       ok)))
@@ -1139,14 +1135,16 @@
       key)
     (ast.ast-decl-def-id (ci.intern-generated-name (& name)) No body)))
 
+(define compiler-ast-generated-key-missing : (in program String)
+  "missing")
+
 (define (compiler-ast-generated-key-at
-  [decls : (& ast.AstDeclList)]
-  [index : i64]) : String
-  (let
-    [decl : ast.AstDecl (ast.ast-decl-list-get decls index (Module 0))]
-    (match (ast.ast-decl-generated-meta (& decl))
-      [(Some _ _ _ key) key]
-      [(No) "missing"])))
+  [decls : (& decls ast.AstDeclList)]
+  [index : i64]) : (& decls str)
+  (match (ast.ast-decl-generated-meta-ref
+    (ast.ast-decl-list-ref-borrowed decls index))
+    [(Some _ _ _ key) key]
+    [(No) (& compiler-ast-generated-key-missing)]))
 
 ;; The declarations one macro expansion generates share their identity-key
 ;; String. Compaction copies that key once and gives all of them the copy; an
@@ -1196,10 +1194,10 @@
                       third-source
                       body))
                   (& (ast.ast-decl-list-new))))))))]
-    [source-first : String
+    [source-first
       (match (& program)
         [(Program decls) (compiler-ast-generated-key-at decls 0)])]
-    [source-third : String
+    [source-third
       (match (& program)
         [(Program decls) (compiler-ast-generated-key-at decls 2)])]
     (match (ast.ast-program-compact-with-pools
@@ -1212,18 +1210,18 @@
           [(Program decls-box)
             (let
               [decls : ast.AstDeclList (deref decls-box)]
-              [first : String (compiler-ast-generated-key-at decls 0)]
-              [second : String (compiler-ast-generated-key-at decls 1)]
-              [third : String (compiler-ast-generated-key-at decls 2)]
+              [first (compiler-ast-generated-key-at decls 0)]
+              [second (compiler-ast-generated-key-at decls 1)]
+              [third (compiler-ast-generated-key-at decls 2)]
               (unsafe
                 (ast.ast-node-pool-context-install! active-before))
               (and
                 (string.eq first source-first)
                 (string.eq third source-third)
-                (ast.ast-string-same-storage? (& first) (& second))
-                (not (ast.ast-string-same-storage? (& first) (& source-first)))
-                (not (ast.ast-string-same-storage? (& first) (& third)))
-                (not (ast.ast-string-same-storage? (& third) (& source-third)))))])])))
+                (ast.ast-string-same-storage? first second)
+                (not (ast.ast-string-same-storage? first source-first))
+                (not (ast.ast-string-same-storage? first third))
+                (not (ast.ast-string-same-storage? third source-third))))])])))
 
 (define (compiler-ast-macro-type-kind-dense-compaction-smoke?) : bool
   (let
@@ -1558,7 +1556,7 @@
                 (ast.ast-decl-cons
                   (&
                     (Import
-                      (ast.AstDeclMeta (box (Runtime 0)))
+                      (ast.AstDeclMeta.Runtime 0)
                       (Spec
                         (Module)
                         "pkg.module"
@@ -1583,7 +1581,7 @@
                         (ast.ast-decl-cons
                           (&
                             (Import
-                              (ast.AstDeclMeta (box (Runtime 0)))
+                              (ast.AstDeclMeta.Runtime 0)
                               (Spec
                                 (ast.ast-import-kind-macro macro-call No)
                                 ""
@@ -1594,7 +1592,7 @@
                             (ast.ast-decl-cons
                               (&
                                 (Import
-                                  (ast.AstDeclMeta (box (Runtime 0)))
+                                  (ast.AstDeclMeta.Runtime 0)
                                   (Spec
                                     (ast.ast-import-kind-macro-decls
                                       macro-call
@@ -1613,7 +1611,7 @@
                                     (ast.ast-decl-cons
                                       (&
                                         (DefStructLifetimes
-                                          (ast.AstDeclMeta (box (Runtime 0)))
+                                          (ast.AstDeclMeta.Runtime 0)
                                           0
                                           lifetimes
                                           (ast.ast-struct-repr-default)
@@ -2442,9 +2440,9 @@
               a-growth-view)
             a-last-expr)
           (compiler-ast-expr-int-lit-value?
-            (ast.ast-expr-unspan-with-segment-bases
+            (ast.ast-expr-segment-bases-get-unspanned
               a-expr-bases-before
-              (& (ast.ast-node-pool-context-expr-get (& a) a-growth-view)))
+              a-growth-view)
             (* 2 seg))
           (match (ast.ast-node-pool-context-type-get a 1024)
             [(Var name) (= name 1024)]
@@ -3078,9 +3076,9 @@
                     (>= body 0)
                     (< body (ast.ast-node-pool-context-expr-len pools))
                     (compiler-ast-expr-int-lit-value?
-                      (ast.ast-expr-unspan-with-pools
+                      (ast.ast-node-pool-context-expr-get-unspanned
                         (& pools)
-                        (& (ast.ast-node-pool-context-expr-get (& pools) body)))
+                        body)
                       73)
                     (match (ast.ast-node-pool-context-expr-view-span
                       (& pools)

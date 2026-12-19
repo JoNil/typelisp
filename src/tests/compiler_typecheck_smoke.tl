@@ -2124,14 +2124,15 @@
 (define (compiler-typecheck-smoke-paths-contain?
   [paths : (& ast.AstDeclPathList)]
   [needle : String]) : bool
-  (match (ast.ast-decl-path-list-step paths)
-    [(Nil) false]
-    [(Cons path rest)
-      (or
+  (for [index (iterator.range 0 (ast.ast-decl-path-list-len paths))]
+    (let
+      [path : String (ast.ast-decl-path-list-get paths index "")]
+      (when
         (load.compiler-load-string-contains?
           (load.compiler-load-normalize-path path)
           needle)
-        (compiler-typecheck-smoke-paths-contain? (& rest) needle))]))
+        (return true))))
+  false)
 
 (define (compiler-typecheck-smoke-prefix-cache-check-cfg
   [src : String]
@@ -2837,7 +2838,7 @@
     [(Err _) false]))
 
 (define (compiler-typecheck-smoke-generated-import-state-run
-  [state : load.CompilerLoadSessionState]
+  [state : (&mut load.CompilerLoadSessionState)]
   [generated-import : (& ast.AstDecl)]
   [missing-import : (& ast.AstDecl)]
   [pools : ast.AstNodePoolContext]) : CompilerTypecheckGeneratedImportStateSnapshot
@@ -2975,14 +2976,14 @@
       (load.compiler-load-session-state-use! baseline-state)]
     [baseline : CompilerTypecheckGeneratedImportStateSnapshot
       (compiler-typecheck-smoke-generated-import-state-run
-        baseline-state
+        (&mut baseline-state)
         (& generated-import)
         (& missing-import)
         pools)]
     [_select-b : unit (load.compiler-load-session-state-use! state-b)]
     [interleaved : CompilerTypecheckGeneratedImportStateSnapshot
       (compiler-typecheck-smoke-generated-import-state-run
-        state-a
+        (&mut state-a)
         (& generated-import)
         (& missing-import)
         pools)]
@@ -3045,7 +3046,7 @@
       [else true])))
 
 (define (compiler-typecheck-request-under-peer
-  [request : tc_api.TypecheckRequest]) : tc_core.ResultCompilerTypecheck
+  [request : (tc_api.TypecheckBorrowedRequest load prefix)]) : tc_core.ResultCompilerTypecheck
   (let
     [saved : ast.AstPoolSelection (ast.ast-pool-selection-save)]
     [peer : ast.AstNodePoolContext
@@ -3055,7 +3056,7 @@
       (unsafe
         (ast.ast-node-pool-context-install! peer))]
     [result : tc_core.ResultCompilerTypecheck
-      (tc_api.typecheck-compiler-request request)]
+      (tc_api.typecheck-compiler-borrowed-request request)]
     [restored : bool
       (and
         (ast.ast-node-pool-context-expr-installed? peer)
@@ -3117,7 +3118,7 @@
     [_select-b : unit (load.compiler-load-session-state-use! state-b)]
     [result : tc_core.ResultCompilerTypecheck
       (match (load.compiler-load-source-with-paths-and-roots-expect-cfg-with-pools
-        (& state-a)
+        (&mut state-a)
         (& entry)
         (& source)
         (sym_i64_env.sym-i64-empty)
@@ -3127,9 +3128,9 @@
         pools)
         [(Ok decls paths modules _)
           (compiler-typecheck-request-under-peer
-            (tc_api.TypecheckRequest
-              (tc_core.tc-global-shared-view state-a)
-              (tc_core.tc-global-shared-view prefix-cache-a)
+            (tc_api.TypecheckBorrowedRequest
+              (&mut state-a)
+              (& prefix-cache-a)
               job-state-a
               (ast.ast-program decls)
               (ast.ast-decl-path-list-with-modules paths (& modules))
@@ -3150,9 +3151,9 @@
         "(define broken : i64 true)")
         [(Ok bad-program)
           (compiler-typecheck-request-under-peer
-            (tc_api.TypecheckRequest
-              (tc_core.tc-global-shared-view state-a)
-              (tc_core.tc-global-shared-view prefix-cache-a)
+            (tc_api.TypecheckBorrowedRequest
+              (&mut state-a)
+              (& prefix-cache-a)
               job-state-a
               bad-program
               (ast.ast-decl-root-path-cons
@@ -3310,17 +3311,17 @@
     [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
     [result : tc_core.ResultCompilerTypecheck
       (match (load.compiler-load-file-with-paths-and-roots-cfg-with-pools
-        (& load-state)
+        (&mut load-state)
         entry
         (sym_i64_env.sym-i64-empty)
         (& roots)
         cfgs
         pools)
         [(Ok decls paths modules _)
-          (tc_api.typecheck-compiler-request
-            (tc_api.TypecheckRequest
-              load-state
-              (tc_core.tc-global-shared-view prefix-cache)
+          (tc_api.typecheck-compiler-borrowed-request
+            (tc_api.TypecheckBorrowedRequest
+              (&mut load-state)
+              (& prefix-cache)
               job-state
               (ast.ast-program decls)
               (ast.ast-decl-path-list-with-modules paths (& modules))

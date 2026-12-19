@@ -36,30 +36,23 @@ fail() {
     failures=$((failures + 1))
 }
 
-# case|exports
-CASES='basic|fh_add fh_widen fh_mix fh_vec_dot fh_rec_fill fh_is_positive fh_counter_bump fh_answer fh_spill
-opaque|fo_session_init fo_session_hit fo_session_id
-byvalue|fb_bool_xor fb_bool_count fb_vec3_scale fb_int_float_step fb_rgb_invert fb_rgb_bright fb_big_shift fb_big_sum fb_mixed_swap fb_segment_flip fb_tagged_bump fb_spill'
+CASES='basic
+opaque
+byvalue'
 
-while IFS='|' read -r case exports; do
+while IFS= read -r case; do
     [ -n "$case" ] || continue
     golden="benchmarks/ffi_header_$case/ffi_header_$case.h"
     for target in linux-x86_64 windows-x86_64; do
-        flags=
-        for name in $exports; do
-            flags="$flags --export $name"
-        done
         out="$WORK/$case.$target.h"
         abi="$WORK/$case.$target.abi"
-        # shellcheck disable=SC2086
-        if ! "$COMPILER" header "${FIXTURES}$case.tl" $flags \
+        if ! "$COMPILER" header "${FIXTURES}$case.tl" \
             --target "$target" --out "$out" > "$WORK/$case.$target.log" 2>&1; then
             fail "$case/$target: typelisp header failed"
             cat "$WORK/$case.$target.log" >&2
             continue
         fi
-        # shellcheck disable=SC2086
-        if ! "$COMPILER" header "${FIXTURES}$case.tl" $flags \
+        if ! "$COMPILER" header "${FIXTURES}$case.tl" \
             --target "$target" --emit-abi --out "$abi" >> "$WORK/$case.$target.log" 2>&1; then
             fail "$case/$target: typelisp header --emit-abi failed"
             cat "$WORK/$case.$target.log" >&2

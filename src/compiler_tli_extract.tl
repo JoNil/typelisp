@@ -17,6 +17,7 @@
 (import compiler_symbols as symbols)
 (import compiler_typecheck_api as api)
 (import compiler_typecheck_core as tc)
+(import compiler_ffi_abi as ffi_abi)
 (import compiler_global_effects as effects)
 (import compiler_intern as intern)
 (import compiler_diagnostic as diag)
@@ -337,7 +338,7 @@
             (tc.tc-context-symbols (& ctx))
             index)
             [(Ok decl)
-              (match (ast.ast-decl-unwrapped (& decl))
+              (match (ast.ast-decl-unwrapped-ref (& decl))
                 [(or (DefStruct _ _ _ (Fn cleanup) _)
                      (DefStructLifetimes _ _ _ _ (Fn cleanup) _)
                      (DefEnum _ _ (Fn cleanup) _)
@@ -612,7 +613,7 @@
   [name : i64]
   [flags : i64]
   [is-struct : bool])
-  (:cold) : tc.TcInlineAggregateLayout
+  (:cold) : tc.TcInlineAggregateLayoutHandle
   (let
     [id : i64
       (ast.ast-nominal-name-id-key
@@ -623,17 +624,18 @@
       [(Ok info) info]
       [(Err message)
         (if (!= (bit-and flags 4) 0)
-          (if is-struct
-            (tc.TcInlineAggregateLayout.Struct
-              0
-              0
-              (tc.TcInlineFieldLayoutList
-                (__tl_make-array tc.TcInlineFieldLayout 0)))
-            (tc.TcInlineAggregateLayout.Enum
-              0
-              0
-              (tc.TcInlineVariantLayoutList
-                (__tl_make-array tc.TcInlineVariantLayout 0))))
+          (tc.TcInlineAggregateLayoutHandle.Owned
+            (if is-struct
+              (tc.TcInlineAggregateLayout.Struct
+                0
+                0
+                (tc.TcInlineFieldLayoutList
+                  (__tl_make-array tc.TcInlineFieldLayout 0)))
+              (tc.TcInlineAggregateLayout.Enum
+                0
+                0
+                (tc.TcInlineVariantLayoutList
+                  (__tl_make-array tc.TcInlineVariantLayout 0)))))
           (io.panic message))])))
 
 (define (tli-extract-struct!
@@ -649,9 +651,9 @@
   [fields : (& ast.AstFieldDefList)])
   (:cold) : unit
   (let
-    [layout : tc.TcInlineAggregateLayout
+    [layout-handle : tc.TcInlineAggregateLayoutHandle
       (tli-extract-aggregate-layout ctx name flags true)]
-    (match (& layout)
+    (match (tc.tc-inline-aggregate-layout-handle-ref (& layout-handle))
       [(Struct size alignment offsets)
         (let
           [cleanup-row : tli.TliCleanup
@@ -690,28 +692,31 @@
   [cleanup : ast.AstEnumCleanup]
   [variants : (& ast.AstVariantDefList)])
   (:cold) : unit
-  (match (tli-extract-aggregate-layout ctx name flags false)
-    [(Enum size alignment _)
-      (let
-        [cleanup-row : tli.TliCleanup
-          (match cleanup
-            [(No) (tli.TliCleanup.No)]
-            [(Fn fn-name)
-              (tli-extract-aggregate-cleanup (& module-name) fn-name)])]
-        (types.push-ref!
-          out
-          (tli-extract-type-row
-            module-name
-            name
-            flags
-            lifetimes
-            cleanup-row
-            size
-            alignment
-            0
-            0
-            (tli-extract-variants ctx roots variants))))]
-    [_ (io.panic "TLI expected a checked enum layout")]))
+  (let
+    [layout-handle : tc.TcInlineAggregateLayoutHandle
+      (tli-extract-aggregate-layout ctx name flags false)]
+    (match (tc.tc-inline-aggregate-layout-handle-ref (& layout-handle))
+      [(Enum size alignment _)
+        (let
+          [cleanup-row : tli.TliCleanup
+            (match cleanup
+              [(No) (tli.TliCleanup.No)]
+              [(Fn fn-name)
+                (tli-extract-aggregate-cleanup (& module-name) fn-name)])]
+          (types.push-ref!
+            out
+            (tli-extract-type-row
+              module-name
+              name
+              flags
+              lifetimes
+              cleanup-row
+              size
+              alignment
+              0
+              0
+              (tli-extract-variants ctx roots variants))))]
+      [_ (io.panic "TLI expected a checked enum layout")])))
 
 (defstruct TliExtractEffects
   ;; Per node, the globals it writes as `tli-extract-global-lists` packs
@@ -1160,7 +1165,7 @@
     (tc.tc-context-symbols (& ctx))
     index)
     [(Ok decl)
-      (match (ast.ast-decl-unwrapped (& decl))
+      (match (ast.ast-decl-unwrapped-ref (& decl))
         [(or (DefFn _ _ _ _ body _) (Def _ _ _ body)) body]
         [_ -1])]
     [(Err _) -1]))
@@ -2257,10 +2262,10 @@
           name))
         [(Ok ty) ty]
         [(Err _)
-          (match (tc.tc-top-decl-type-with-env
+          (match (tc.tc-top-decl-type-with-env-ref
             ctx
             env
-            (ast.ast-decl-unwrapped decl))
+            (ast.ast-decl-unwrapped-ref decl))
             [(Ok ty) ty]
             [(Err message) (io.panic message)])])]
     [const : tli.TliConst (tli.TliConst.None)]
@@ -2405,7 +2410,7 @@
     (symbols.compiler-symbols-comptime-module-id? (tc.tc-context-module-id ctx))
     (and
       (ast.ast-decl-comptime-only? decl)
-      (match (ast.ast-decl-generated-meta decl)
+      (match (ast.ast-decl-generated-meta-ref decl)
         [(No) true]
         [_ false]))))
 
@@ -2685,7 +2690,7 @@
   [package-archive : bool]
   [index : i64]
   [name : i64]
-  [params : ast.AstParamList]
+  [params : (& params ast.AstParamList)]
   [ret : ast.AstType]
   [body-box : i64]
   [meta : (& ast.AstFnMetadata)]
@@ -2746,23 +2751,24 @@
         (tli-extract-comptime? ctx original)
         unsafe-decl
         (ast.ast-decl-must-use? original)
-        (ast.ast-decl-meta-cold? (& (ast.ast-decl-meta original))))]
+        (ast.ast-decl-meta-cold? (ast.ast-decl-meta-ref original)))]
     [meta-kind : i64
       (match meta
         [(No) 0]
-        [(Export symbol)
+        [(or (Export symbol) (CExport symbol))
           (if (lower.lower-c-export-needs-wrapper?
             ctx
             (tli-extract-mode roots.windows)
             (intern.intern-id-value symbol)
-            (& params)
+            params
             (& ret))
             tli.tli-fn-meta-wrapped-export
             1)]
         [(SpmdCallable _) 2])]
     [export : String
       (match meta
-        [(Export symbol) (string.copy (intern.intern-id-str symbol))]
+        [(or (Export symbol) (CExport symbol))
+          (string.copy (intern.intern-id-str symbol))]
         [_ ""])]
     [tli-params : (__tl_dyn-array tli.TliParam)
       (tli-extract-params ctx roots (& signature.params))]
@@ -2840,7 +2846,7 @@
   [index : i64]
   [name : i64]
   [kind : ast.AstExternKind]
-  [meta : ast.AstExternMetadata]
+  [meta : (& meta ast.AstExternMetadata)]
   [ty : ast.AstType]
   [facts : (& facts TliExtractEffects)]
   [original : (& ast.AstDecl)]
@@ -2900,7 +2906,7 @@
                         ""
                         true
                         flags
-                        (tli-extract-link-inputs (& links))
+                        (tli-extract-link-inputs links)
                         (tli-extract-extern-params
                           ctx
                           roots
@@ -2921,7 +2927,7 @@
                           unsafe-decl
                           (ast.ast-decl-must-use? original)
                           (ast.ast-decl-meta-cold?
-                            (& (ast.ast-decl-meta original)))))))]
+                            (ast.ast-decl-meta-ref original))))))]
                 [_ (io.panic "TLI expected an extern function signature")])]
             [(Value)
               (values.push-ref!
@@ -2935,7 +2941,7 @@
                     (tli-extract-flag comptime-only 1)
                     (tli-extract-flag unsafe-decl 2))
                   true
-                  (tli-extract-link-inputs (& links))
+                  (tli-extract-link-inputs links)
                   (tli.TliConst.None)))]))])))
 
 (define (tli-extract-decl!
@@ -2969,10 +2975,10 @@
     (unless
       (and
         (ast.ast-decl-comptime-only? decl)
-        (match (ast.ast-decl-generated-meta decl)
+        (match (ast.ast-decl-generated-meta-ref decl)
           [(No) true]
           [_ false]))
-      (match (ast.ast-decl-unwrapped decl)
+      (match (ast.ast-decl-unwrapped-ref decl)
         [(or (DefFn _ _ _ _ body _) (Def _ _ _ body))
           ;; Few bodies hold a lambda: find them without keeping the walk.
           (when
@@ -3006,7 +3012,7 @@
                 true)
               unit))]
         [_ unit]))
-    (match (ast.ast-decl-unwrapped decl)
+    (match (ast.ast-decl-unwrapped-ref decl)
       [(Def _ name _ expr)
         (tli-extract-value!
           out
@@ -3045,7 +3051,7 @@
           params
           ret
           body-box
-          (& meta)
+          meta
           facts
           decl
           unsafe-decl)]
@@ -3058,7 +3064,7 @@
           index
           name
           kind
-          (deref meta)
+          meta
           ty
           facts
           decl
@@ -3072,9 +3078,9 @@
           name
           type-flags
           (& (ast.ast-lifetime-list-new))
-          (& repr)
+          repr
           cleanup
-          (& fields))]
+          fields)]
       [(DefStructLifetimes _ name lives repr cleanup fields)
         (tli-extract-struct!
           (&mut out.types)
@@ -3083,10 +3089,10 @@
           module-name
           name
           type-flags
-          (& lives)
-          (& repr)
+          lives
+          repr
           cleanup
-          (& fields))]
+          fields)]
       [(DefEnum _ name cleanup variants)
         (tli-extract-enum!
           (&mut out.types)
@@ -3097,7 +3103,7 @@
           type-flags
           (& (ast.ast-lifetime-list-new))
           cleanup
-          (& variants))]
+          variants)]
       [(DefEnumLifetimes _ name lives cleanup variants)
         (tli-extract-enum!
           (&mut out.types)
@@ -3106,9 +3112,9 @@
           module-name
           name
           type-flags
-          (& lives)
+          lives
           cleanup
-          (& variants))]
+          variants)]
       [(DefMacro _ name params ret body-box)
         (set! out.flags (bit-or out.flags 2))
         (macros.push-ref!
@@ -3120,7 +3126,7 @@
             is-stdlib
             module-name
             (tli-extract-name name)
-            (& params)
+            params
             ret
             body-box))]
       [(DefDispatch _ name variants)
@@ -3135,7 +3141,7 @@
               decl-path
               (& spelling))]
           [variant-indices : (__tl_dyn-array i64)
-            (tc.tc-dispatch-variant-decl-indices ctx (& variants))]
+            (tc.tc-dispatch-variant-decl-indices ctx variants)]
           [sig-ast : ast.AstType
             (match (tc.tc-dispatch-decl-type ctx name variants)
               [(Ok ty) ty]
@@ -3239,9 +3245,7 @@
   [expr-bases : i64]
   [call : i64])
   (:cold) : String
-  (match (ast.ast-expr-unspan-with-segment-bases
-    expr-bases
-    (& (ast.ast-expr-segment-bases-get expr-bases call)))
+  (match (ast.ast-expr-segment-bases-get-unspanned expr-bases call)
     [(Call callee _)
       (let
         [id : i64
@@ -3417,8 +3421,10 @@
     (i64_map.with-capacity 0)
     (indices.new)))
 
-(define (tli-extract-open-modules
-  [request : (& request api.TypecheckRequest)]
+(define (tli-extract-open-modules-for-program
+  [program : (& ast.AstProgram)]
+  [paths : (& ast.AstDeclPathList)]
+  [pools : (& ast.AstNodePoolContext)]
   [sources : (& sources (__tl_dyn-array TliSource))])
   (:cold) : (__tl_dyn-array TliExtractModule)
   (let
@@ -3429,17 +3435,27 @@
       (let
         [path (& (array-ref sources slot).path)]
         (set! (array-ref records slot) (tli-extract-empty-module path))))
-    (match (& request.program)
+    (match program
       [(Program decls)
         (tli-extract-imports!
           (&mut records)
           sources
           (& (deref decls))
-          (& request.paths)
+          paths
           true
           (symbols.compiler-symbol-root-module-id)
-          (ast.ast-node-pool-context-expr-segment-bases (& request.pools)))])
+          (ast.ast-node-pool-context-expr-segment-bases pools))])
     records))
+
+(define (tli-extract-open-modules
+  [request : (& request api.TypecheckRequest)]
+  [sources : (& sources (__tl_dyn-array TliSource))])
+  (:cold) : (__tl_dyn-array TliExtractModule)
+  (tli-extract-open-modules-for-program
+    (& request.program)
+    (& request.paths)
+    (& request.pools)
+    sources))
 
 (define (tli-extract-find-record
   [modules : (& modules (__tl_dyn-array tli.TliModuleRecord))]
@@ -3667,7 +3683,7 @@
                   [include-stdlib?
                     (match (symbols.compiler-symbols-decl-at-index table index)
                       [(Ok decl)
-                        (match (ast.ast-decl-generated-meta (& decl))
+                        (match (ast.ast-decl-generated-meta-ref (& decl))
                           [(Some _ _ _ _)
                             (let
                               [source-path : String
@@ -3858,7 +3874,7 @@
                   (tc.tc-context-symbols (& ctx))
                   index)
                   [(Ok decl)
-                    (match (ast.ast-decl-unwrapped (& decl))
+                    (match (ast.ast-decl-unwrapped-ref (& decl))
                       [(or (DefStruct _ name _ _ _)
                            (DefStructLifetimes _ name _ _ _ _)
                            (DefEnum _ name _ _) (DefEnumLifetimes _ name _ _ _))
@@ -4345,7 +4361,7 @@
           result)])))
 
 (define (tli-typecheck-for-extract-and-lower-with-templates
-  [request : api.TypecheckRequest]
+  [request : (api.TypecheckBorrowedRequest load prefix)]
   [capture-templates? : bool]
   [templates : (&mut TliPackageTemplates)])
   (:cold) : tc.ResultCompilerTypecheckChecked
@@ -4364,7 +4380,7 @@
     result))
 
 (define (tli-typecheck-for-extract-and-lower-bound
-  [request : api.TypecheckRequest]
+  [request : (api.TypecheckBorrowedRequest load prefix)]
   [_capture-templates? : bool]
   [_templates : (&mut TliPackageTemplates)])
   (:cold) : tc.ResultCompilerTypecheckChecked
@@ -4374,7 +4390,7 @@
       observer-job
       (parser.compiler-parse-control-from-cfg request.cfgs))
     (match request
-      [(api.TypecheckRequest
+      [(api.TypecheckBorrowedRequest
           load-state
           prefix-cache
           job-state
@@ -4414,18 +4430,9 @@
                     (diag.compiler-diagnostic-list-box-single diag-box))]
                 [(Ok generated generated-paths)
                   (let
-                    [load-state-addr : u64 load-state.shared-address]
-                    [macro-load-state : load.CompilerLoadSessionState
-                      (if (= load-state-addr 0)
-                        (load.compiler-load-serial-test-session-state)
-                        (unsafe
-                          (ptr-read
-                            (int->ptr
-                              load-state-addr
-                              : (Ptr load.CompilerLoadSessionState)))))]
                     [macro-result : tc.ResultMacroExpand
                       (tc.macro-expand-program-with-paths-and-pools-roots-cfg-with-load-state-and-job-state-and-intern-state
-                        macro-load-state
+                        load-state
                         job-state
                         generated
                         generated-paths
@@ -4433,7 +4440,7 @@
                         (& stdlib-roots)
                         (& source-root)
                         cfgs
-                        (intern.intern-compat-state-capture-active))]
+                        (&mut intern-state))]
                     (intern.intern-compat-state-capture-from-globals!
                       (&mut intern-state))
                     (match macro-result
@@ -4473,21 +4480,24 @@
                               (let
                                 [_begin : unit
                                   (tc.tc-checked-expr-type-fact-recording-begin!)]
+                                [source-names : intern.InternSourceNameSessionHandle
+                                  (intern.intern-source-name-session-handle-from-state
+                                    (& intern-state))]
                                 [checked : tc.ResultCompilerTypecheckChecked
-                                  (tc.tc-typecheck-specialized-program-with-selected-lowering
-                                    load-state
-                                    prefix-cache
-                                    job-state
-                                    specialized
-                                    specialized-paths
-                                    stdlib-roots
-                                    cache-scope
-                                    pools
-                                    (intern.intern-source-name-session-handle-from-state
-                                      (& intern-state))
-                                    (intern.intern-compat-state-capture-active)
-                                    true
-                                    retain-global-call-effects)]
+                                  (ffi_abi.ffi-abi-validate-checked-result
+                                    (tc.tc-typecheck-specialized-program-with-selected-lowering
+                                      load-state
+                                      prefix-cache
+                                      job-state
+                                      (& specialized)
+                                      specialized-paths
+                                      stdlib-roots
+                                      cache-scope
+                                      pools
+                                      source-names
+                                      (&mut intern-state)
+                                      true
+                                      retain-global-call-effects))]
                                 (tc.tc-checked-expr-type-fact-recording-end!)
                                 checked)]))]))]))))])))
 
@@ -4495,10 +4505,38 @@
   (:cold) : tc.ResultCompilerTypecheckChecked
   (let
     [templates : TliPackageTemplates (None)]
-    (tli-typecheck-for-extract-and-lower-with-templates
-      request
-      false
-      (&mut templates))))
+    (match request
+      [(api.TypecheckRequest
+          load-state
+          prefix-cache
+          job-state
+          program
+          paths
+          stdlib-roots
+          source-root
+          cfgs
+          cache-scope
+          pools
+          intern-state
+          semantic-observer
+          retain-global-call-effects)
+        (tli-typecheck-for-extract-and-lower-with-templates
+          (api.TypecheckBorrowedRequest
+            (&mut load-state)
+            (& prefix-cache)
+            job-state
+            program
+            paths
+            stdlib-roots
+            source-root
+            cfgs
+            cache-scope
+            pools
+            intern-state
+            semantic-observer
+            retain-global-call-effects)
+          false
+          (&mut templates))])))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)

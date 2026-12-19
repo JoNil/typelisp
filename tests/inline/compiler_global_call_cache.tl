@@ -30,14 +30,13 @@
                   (ast.AstDecl.Module (ci.intern ""))
                   (ast.ast-decl-list-prepend-builder
                     (ast.AstDecl.Module (ci.intern ""))
-                    (ast.ast-decl-list-box-shared-view boxed))))])]
+                    (deref boxed))))])]
         [prefix-count : i64 (+ count 2)]
         [length : i64
           (match (tc.tc-global-shared-view program)
             [(Program decls)
               (let
-                [items : ast.AstDeclList
-                  (ast.ast-decl-list-box-shared-view decls)]
+                [items : ast.AstDeclList (deref decls)]
                 (ast.ast-decl-list-len (& items)))])]
         [paths : ast.AstDeclPathList (ast.ast-decl-path-list-new)]
         (for [index (iterator.range prefix-count length)]

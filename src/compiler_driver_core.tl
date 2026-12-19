@@ -1342,14 +1342,14 @@
       lower-state)))
 
 (define (compiler-driver-runtime-prelude-cache-lookup-with-state
-  [load-state : (& compiler_load.CompilerLoadSessionState)]
+  [load-state : (&mut compiler_load.CompilerLoadSessionState)]
   [key : (& key compiler_load.CompilerLoadPreludeCacheKey)]) : compiler_load.CompilerLoadPreludeCacheLookup
   (compiler_load.compiler-load-session-state-runtime-prelude-cache-lookup
     load-state
     key))
 
 (define (compiler-driver-runtime-prelude-cache-store-with-state
-  [load-state : (& compiler_load.CompilerLoadSessionState)]
+  [load-state : (&mut compiler_load.CompilerLoadSessionState)]
   [key : compiler_load.CompilerLoadPreludeCacheKey]
   [decls : (& compiler_ast_types.AstDeclList)]
   [paths : (& compiler_ast_types.AstDeclPathList)]
@@ -1364,7 +1364,7 @@
     seen))
 
 (define (compiler-driver-runtime-prelude-cache-store-with-state-and-pools
-  [load-state : (& compiler_load.CompilerLoadSessionState)]
+  [load-state : (&mut compiler_load.CompilerLoadSessionState)]
   [key : compiler_load.CompilerLoadPreludeCacheKey]
   [decls : (& compiler_ast_types.AstDeclList)]
   [paths : (& compiler_ast_types.AstDeclPathList)]
@@ -4091,8 +4091,7 @@
           profile-state)]
       (match (& cold)
         [(Ok decls paths modules seen)
-          (compiler-driver-runtime-prelude-cache-store-with-state
-            (& compiler_load.compiler-load-active-session-state)
+          (compiler_load.compiler-load-runtime-prelude-cache-store
             persistent-key
             decls
             paths
@@ -4113,9 +4112,7 @@
         (compiler_load.compiler-load-runtime-prelude-cache-key
           stdlib-roots
           cfgs)]
-      (match (compiler-driver-runtime-prelude-cache-lookup-with-state
-        (& compiler_load.compiler-load-active-session-state)
-        key)
+      (match (compiler_load.compiler-load-runtime-prelude-cache-lookup key)
         [(CompilerLoadPreludeCacheHit decls paths modules seen)
           (Ok decls paths modules seen)]
         [(CompilerLoadPreludeCacheMiss)
@@ -4209,7 +4206,7 @@
         diag)]))
 
 (define (compiler-driver-load-runtime-prelude-cold-with-pools
-  [load-state : (& compiler_load.CompilerLoadSessionState)]
+  [load-state : (&mut compiler_load.CompilerLoadSessionState)]
   [stdlib-roots : (& svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]
   [pools : compiler_ast_types.AstNodePoolContext]
@@ -4222,7 +4219,7 @@
     pools))
 
 (define (compiler-driver-load-runtime-prelude-cache-miss-with-state-and-pools
-  [load-state : (& compiler_load.CompilerLoadSessionState)]
+  [load-state : (&mut compiler_load.CompilerLoadSessionState)]
   [key : compiler_load.CompilerLoadPreludeCacheKey]
   [stdlib-roots : (& svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]
@@ -4256,7 +4253,7 @@
       cold)))
 
 (define (compiler-driver-load-runtime-prelude-ordinary-with-state-and-pools
-  [load-state : (& compiler_load.CompilerLoadSessionState)]
+  [load-state : (&mut compiler_load.CompilerLoadSessionState)]
   [stdlib-roots : (& svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]
   [pools : compiler_ast_types.AstNodePoolContext]
@@ -4289,7 +4286,7 @@
       profile-state)))
 
 (define (compiler-driver-load-runtime-prelude-with-state-pools-and-surface
-  [load-state : (& compiler_load.CompilerLoadSessionState)]
+  [load-state : (&mut compiler_load.CompilerLoadSessionState)]
   [stdlib-roots : (& svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]
   [pools : compiler_ast_types.AstNodePoolContext]
@@ -4367,7 +4364,7 @@
         profile-state))))
 
 (define (compiler-driver-load-file-with-runtime-with-state-pools-and-surface
-  [load-state : (& compiler_load.CompilerLoadSessionState)]
+  [load-state : (&mut compiler_load.CompilerLoadSessionState)]
   [input-path : (& input-path str)]
   [stdlib-roots : (& svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]
@@ -4434,7 +4431,7 @@
           diag)])))
 
 (define (compiler-driver-load-source-with-runtime-with-state-and-pools
-  [load-state : (& compiler_load.CompilerLoadSessionState)]
+  [load-state : (&mut compiler_load.CompilerLoadSessionState)]
   [input-path : (& str)]
   [source : (& str)]
   [stdlib-roots : (& svec.Vec)]
@@ -4490,7 +4487,7 @@
   [cfgs : sym_i64_env.SymI64Env]
   [pools : compiler_ast_types.AstNodePoolContext]) : compiler_load.ResultCompilerLoadWithPaths
   (compiler-driver-load-source-with-runtime-with-state-and-pools
-    (& (compiler_load.compiler-load-active-session-state-shared-view))
+    (&mut (compiler_load.compiler-load-active-session-state-shared-view))
     input-path
     source
     stdlib-roots
@@ -4499,7 +4496,7 @@
     (profile_state.compiler-profile-state-new)))
 
 (define (compiler-driver-load-file-for-pic-image-with-pools
-  [load-state : (& compiler_load.CompilerLoadSessionState)]
+  [load-state : (&mut compiler_load.CompilerLoadSessionState)]
   [input-path : (& input-path str)]
   [stdlib-roots : (& svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]
@@ -4788,10 +4785,10 @@
       (& paths compiler_ast_types.AstDeclPathList)
       unit)))
 
-;; The lowerer still owns its load and prefix-cache handles by value. Keep
-;; that boundary here, borrowing the enclosing job on every route.
+;; Lower a loaded program while borrowing the enclosing job's load session and
+;; prefix cache on every route.
 (define (compiler-driver-lower-loaded-program
-  [state : (& CompilerDriverState)]
+  [state : (&mut CompilerDriverState)]
   [source-root : String]
   [entry-path : String]
   [decls : compiler_ast_types.AstDeclList]
@@ -4804,9 +4801,8 @@
   [source-names : ci.InternSourceNameSessionHandle]) : compiler_lower.ResultCompilerLower
   (compiler_lower.lower-compiler-program-with-decl-paths-mode-cache-and-pools-and-source-names-and-load-state-and-intern-state
     (compiler-driver-state-owned-lower-state state)
-    (owned_view.compiler-owned-reference-shared-view (& state.load-session))
-    (owned_view.compiler-owned-reference-shared-view
-      (& state.typecheck-prefix-cache))
+    (&mut state.load-session)
+    (& state.typecheck-prefix-cache)
     (compiler-driver-state-typecheck state)
     source-root
     entry-path
@@ -4824,7 +4820,7 @@
 ;; Both file routes hand off the same loaded declarations. The caller chooses
 ;; the source-name owner and whether the frontend arena can retire during lower.
 (define (compiler-driver-lower-loaded-file
-  [state : (& CompilerDriverState)]
+  [state : (&mut CompilerDriverState)]
   [input-path : (& str)]
   [target : be_state.CompilerBackendTarget]
   [stdlib-roots : svec.Vec]
@@ -4950,7 +4946,7 @@
         (match (let
           [loaded : compiler_load.ResultCompilerLoadWithPaths
             (compiler-driver-load-file-with-runtime-with-state-pools-and-surface
-              (& state.load-session)
+              (&mut state.load-session)
               input-path
               (& stdlib-roots)
               parse-cfgs
@@ -5250,7 +5246,7 @@
       "load"
       input-path
       (compiler-driver-load-file-for-pic-image-with-pools
-        (& state.load-session)
+        (&mut state.load-session)
         input-path
         (& stdlib-roots)
         parse-cfgs
@@ -5506,10 +5502,10 @@
 ;; frontend/job arena that the caller is about to retire.
 (define (compiler-driver-restore-parent-session!
   [home : arena.Arena]
-  [parent : compiler_load.CompilerLoadSessionState]
-  [pools : compiler_ast_types.AstPoolSelection]
-  [interns : ci.InternCompatState]
-  [builtins : cbi.CompilerBuiltinIdsState]) : unit
+  [parent : (& compiler_load.CompilerLoadSessionState)]
+  [pools : (& compiler_ast_types.AstPoolSelection)]
+  [interns : (& ci.InternCompatState)]
+  [builtins : (& cbi.CompilerBuiltinIdsState)]) : unit
   (in-arena
     home
     (unsafe
@@ -5530,7 +5526,7 @@
     (unsafe
       ;; unsafe: resets global analysis state; it holds no allocation of this arena
       (compiler-driver-reset-analysis-state!))
-    (cbi.state-install! (& builtins))))
+    (cbi.state-install! builtins)))
 
 ;; This scope's carrier belongs to the outer package-job scratch arena. Its
 ;; frontend and pool arenas can be retired while that carrier remains live.
@@ -5602,56 +5598,57 @@
 ;; Call while the package-job carrier arena is current, after every escaped
 ;; output has been copied to home and before native export compilation begins.
 (define (compiler-driver-package-runtime-scope-release!
-  [scope : CompilerDriverPackageRuntimeScope]) : unit
+  [scope : (&mut CompilerDriverPackageRuntimeScope)]) : unit
   (if (array-ref scope.released 0)
     unit
     (in-arena
       scope.job
       (set! (array-ref scope.released 0) true)
+      (compiler-driver-package-runtime-release-file-state! (&mut scope.state))
+      (compiler-driver-state-prefix-cache-clear! (& scope.state))
+      (compiler_backend.compiler-backend-state-release-final-arenas!
+        (compiler-driver-state-backend (& scope.state)))
+      (compiler_load.compiler-load-transfer-frontend-handoff!)
       (let
-        [state : CompilerDriverState scope.state]
-        (compiler-driver-package-runtime-release-file-state! (&mut state))
-        (compiler-driver-state-prefix-cache-clear! state)
-        (compiler_backend.compiler-backend-state-release-final-arenas!
-          (compiler-driver-state-backend state))
-        (compiler_load.compiler-load-transfer-frontend-handoff!)
-        (let
-          [retired : compiler_ast_types.AstNodePoolContext
-            (compiler-driver-state-pool-context state)]
-          [intern-arena : i64
-            (ci.intern-compat-state-persistent-arena
-              (& (array-ref state.intern-state 0)))]
-          (compiler-driver-restore-parent-session!
-            scope.home
-            scope.parent
-            scope.home-pools
-            scope.home-interns
-            scope.home-builtins)
-          (set!
-            (array-ref compiler-driver-active-state-pool-arena 0)
-            scope.home-profile-pool)
-          (set!
-            (array-ref compiler-driver-active-state-surface-arena 0)
-            scope.home-profile-surface)
-          (compiler_ast_types.ast-node-pool-context-destroy-storage! retired)
-          (ci.intern-compat-state-release-structural-generations!
-            (&mut (array-ref state.intern-state 0)))
-          (unsafe
-            (begin
-              (arena.tl_arena_destroy
-                (compiler_ast_types.ast-node-pool-context-base-arena retired))
-              (arena.tl_arena_destroy intern-arena)
-              (cfg
-                embedded-stdlib-tlci
-                (embedded_tlci.compiler-embedded-stdlib-tlci-forget-decoded!
-                  state.surface-arena))
-              (arena.tl_arena_destroy state.surface-arena)
-              (unless
-                (= (array-ref scope.frontend-arena 0) 0)
-                (arena.tl_arena_destroy (array-ref scope.frontend-arena 0)))))
-          (set! (array-ref scope.frontend-arena 0) 0)
-          (compiler_load.compiler-load-session-state-retire-child-cache-owners!
-            state.load-session))))))
+        [retired : compiler_ast_types.AstNodePoolContext
+          (compiler-driver-state-pool-context (& scope.state))]
+        [intern-arena : i64
+          (ci.intern-compat-state-persistent-arena
+            (& (array-ref scope.state.intern-state 0)))]
+        (compiler-driver-restore-parent-session!
+          scope.home
+          (& scope.parent)
+          (& scope.home-pools)
+          (& scope.home-interns)
+          (& scope.home-builtins))
+        (set!
+          (array-ref compiler-driver-active-state-pool-arena 0)
+          scope.home-profile-pool)
+        (set!
+          (array-ref compiler-driver-active-state-surface-arena 0)
+          scope.home-profile-surface)
+        (compiler_ast_types.ast-node-pool-context-destroy-storage! retired)
+        (ci.intern-compat-state-release-structural-generations!
+          (&mut (array-ref scope.state.intern-state 0)))
+        (unsafe
+          (begin
+            (arena.tl_arena_destroy
+              (compiler_ast_types.ast-node-pool-context-base-arena retired))
+            (arena.tl_arena_destroy intern-arena)
+            (cfg
+              embedded-stdlib-tlci
+              (embedded_tlci.compiler-embedded-stdlib-tlci-forget-decoded!
+                (compiler-driver-state-surface-arena (& scope.state))))
+            (arena.tl_arena_destroy
+              (compiler-driver-state-surface-arena (& scope.state)))
+            (unless
+              (= (array-ref scope.frontend-arena 0) 0)
+              (arena.tl_arena_destroy (array-ref scope.frontend-arena 0)))))
+        (set! (array-ref scope.frontend-arena 0) 0)
+        (compiler_load.compiler-load-session-state-embedded-provenance-clear!
+          (& scope.state.load-session))
+        (compiler_load.compiler-load-session-state-dotted-path-cache-reset!
+          (& scope.state.load-session))))))
 
 ;; Serial loading can update the live pool/interner carriers even when a
 ;; later import fails. Capture immediately after load, before matching its
@@ -5796,7 +5793,7 @@
         (array-ref scope.frontend-arena 0))]
     [raw : compiler_lower.ResultCompilerLower
       (compiler-driver-lower-loaded-program
-        (& scope.state)
+        (&mut scope.state)
         source-root
         ""
         decls

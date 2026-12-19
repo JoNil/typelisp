@@ -5277,27 +5277,63 @@
 
 ;; IR text symbols never carry a builtin id, so `@guard` stands in for the
 ;; runtime entry that lowering and devirtualization call by its fixed id.
-(define (bind-runtime-guard-callees! [fns : (& ir.CompilerIrFunctionSeq)]) : unit
-  (match (ir.compiler-ir-function-seq-ref fns 0)
-    [(Function _ _ _ _ (Array blocks) _ _)
+(define (bind-runtime-guard-callees!
+  [fns : (&mut fns ir.CompilerIrFunctionSeq)]) : unit
+  (match (ir.compiler-ir-function-seq-take! fns 0)
+    [(Function name params ret vars (Array blocks) abi cold?)
       (for [b (iterator.range 0 blocks.len)]
-        (match (ir.compiler-ir-block-seq-ref (& blocks) b)
-          [(Block _ instrs)
+        (match (ir.compiler-ir-block-seq-take! (&mut blocks) b)
+          [(Block label instrs)
             (for [i (iterator.range 0 instrs.len)]
-              (match (ir.compiler-ir-instr-seq-ref (& instrs) i)
-                [(Call dst name args ty)
-                  (when
-                    (string.eq (ir.compiler-ir-symbol-text name) "guard")
-                    (set!
-                      (array-ref instrs.slots i)
-                      (Call dst cbi.compiler-builtin-id-tl-oob-abort args ty)))]
-                [(TailCall name args ty)
-                  (when
-                    (string.eq (ir.compiler-ir-symbol-text name) "guard")
-                    (set!
-                      (array-ref instrs.slots i)
-                      (TailCall cbi.compiler-builtin-id-tl-oob-abort args ty)))]
-                [_ unit]))]))]))
+              (let
+                [instr (ir.compiler-ir-instr-seq-take! (&mut instrs) i)]
+                [mode : i64
+                  (match (& instr)
+                    [(Call _ name _ _)
+                      (if (string.eq (ir.compiler-ir-symbol-text name) "guard")
+                        1
+                        0)]
+                    [(TailCall name _ _)
+                      (if (string.eq (ir.compiler-ir-symbol-text name) "guard")
+                        2
+                        0)]
+                    [_ 0])]
+                (cond
+                  [(= mode 1)
+                    (match instr
+                      [(Call dst _ args ty)
+                        (set!
+                          (array-ref instrs.slots i)
+                          (Call
+                            dst
+                            cbi.compiler-builtin-id-tl-oob-abort
+                            args
+                            ty))]
+                      [_ unit])]
+                  [(= mode 2)
+                    (match instr
+                      [(TailCall _ args ty)
+                        (set!
+                          (array-ref instrs.slots i)
+                          (TailCall
+                            cbi.compiler-builtin-id-tl-oob-abort
+                            args
+                            ty))]
+                      [_ unit])]
+                  [else (set! (array-ref instrs.slots i) instr)])))
+            (set!
+              (array-ref blocks.slots b)
+              (ir.CompilerIrBlock.Block label instrs))]))
+      (set!
+        (array-ref fns.slots 0)
+        (ir.CompilerIrFunction.Function
+          name
+          params
+          ret
+          vars
+          (Array blocks)
+          abi
+          cold?))]))
 
 ;; Small COFF programs admit plain guards in function sections. Located
 ;; ones use MIR above the section limit. Pass the count directly to the
@@ -5359,7 +5395,7 @@ entry:
         ;; the parsed spelling as the source id, where the alias can collide
         ;; with a fixed fault builtin.
         (for [i (iterator.range 0 exts.len)]
-          (match (ir.compiler-ir-extern-seq-ref (& exts) i)
+          (match (ir.compiler-ir-extern-seq-take! (&mut exts) i)
             [(Extern
                 id
                 _
@@ -5388,9 +5424,11 @@ entry:
                   data?
                   global
                   cold?))]))
-        (bind-runtime-guard-callees! (& fns))
+        (bind-runtime-guard-callees! (&mut fns))
         (let
-          [func (ir.compiler-ir-function-seq-ref (& fns) 0)]
+          [func
+            (ir.clone-compiler-ir-function
+              (ir.compiler-ir-function-seq-borrow (& fns) 0))]
           [plan
             (match (data.compiler-backend-runtime-plan-with-backend-state
               st
@@ -5769,7 +5807,9 @@ entry:
       (& prog))
       [(Program _ fns exts _)
         (let
-          [func (ir.compiler-ir-function-seq-ref (& fns) 0)]
+          [func
+            (ir.clone-compiler-ir-function
+              (ir.compiler-ir-function-seq-borrow (& fns) 0))]
           [plan
             (match (data.compiler-backend-runtime-plan-with-backend-state
               st
@@ -5943,7 +5983,7 @@ entry:
   (match (irt.program (string.copy text))
     [(Program globals fns exts auth)
       (for [i (iterator.range 0 exts.len)]
-        (match (ir.compiler-ir-extern-seq-ref (& exts) i)
+        (match (ir.compiler-ir-extern-seq-take! (&mut exts) i)
           [(Extern
               id
               source
@@ -5987,7 +6027,7 @@ entry:
               false)]
           (ir.CompilerIrProgram.Program
             globals
-            (ir.compiler-ir-function-seq-prepend (& main-fn) (& fns))
+            (ir.compiler-ir-function-seq-prepend main-fn fns)
             exts
             auth))
         (ir.CompilerIrProgram.Program globals fns exts auth))]))
@@ -6780,7 +6820,7 @@ join:
     (be_state.compiler-backend-state-set-opt-level! st 1)
     (match (& prog)
       [(Program _ fns exts _)
-        (match (ir.compiler-ir-function-seq-ref fns 1)
+        (match (ir.compiler-ir-function-seq-borrow fns 1)
           [(Function _ params _ vars (Array seq) _ _)
             (let
               [pi
@@ -6797,9 +6837,9 @@ join:
                   (be_state.compiler-backend-target-policy-new target)
                   pi
                   vars
-                  (& params)
+                  params
                   24
-                  (& seq))]
+                  seq)]
               (test.assert-true scan.ok "the alloc fixture must scan")
               (test.assert-true
                 (not (array-ref scan.var-refs 1))
@@ -7054,7 +7094,7 @@ entry:
               (profile_state.compiler-profile-state-new))]
           (test.assert-i64-eq fns.len (array-length why) "one function a case")
           (for [f (iterator.range 0 fns.len)]
-            (match (ir.compiler-ir-function-seq-ref fns f)
+            (match (ir.compiler-ir-function-seq-borrow fns f)
               [(Function _ params ret vars (Array seq) _ _)
                 (let
                   [scan
@@ -7064,9 +7104,9 @@ entry:
                         (be_state.CompilerBackendTarget.Linux))
                       pi
                       vars
-                      (& params)
+                      params
                       (mir_leaf.ty-of bases pi (& ret) true)
-                      (& seq))]
+                      seq)]
                   [regs : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
                   [regs1 : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
                   (test.assert-true scan.ok (string.copy (& (array-ref why f))))
@@ -7074,7 +7114,7 @@ entry:
                     (set! (array-ref regs v) mir_leaf.reg-spill))
                   (when (= f kept) (set! (array-ref regs 2) rdx))
                   (mir_leaf.call-pair-homes!
-                    (& seq)
+                    seq
                     (& scan)
                     (&mut regs)
                     (&mut regs1))
@@ -7605,6 +7645,7 @@ ok:
           (if win?
             (match (pe_link.link
               (& obj)
+              (& (process.args-empty))
               (& (process.args-empty))
               (& (manifest.default))
               0
@@ -10432,7 +10473,9 @@ entry:
       (& prog))
       [(Program _ fns exts _)
         (let
-          [func (ir.compiler-ir-function-seq-ref (& fns) 0)]
+          [func
+            (ir.clone-compiler-ir-function
+              (ir.compiler-ir-function-seq-borrow (& fns) 0))]
           [plan
             (match (data.compiler-backend-runtime-plan-with-backend-state
               st
@@ -12289,7 +12332,7 @@ entry:
             (for [i (iterator.range 0 fns.len)]
               (set!
                 (array-ref all i)
-                (ir.compiler-ir-function-seq-ref (& fns) i)))
+                (ir.compiler-ir-function-seq-take! (&mut fns) i)))
             (set!
               (array-ref all fns.len)
               (ir.CompilerIrFunction.Function

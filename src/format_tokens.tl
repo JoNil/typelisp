@@ -334,10 +334,38 @@
         [c : char (fmt-source-byte-bounds-proven data i)]
         [token : FormatToken
           (cond
+            [(and
+              (= c '\r')
+              (or
+                (>= (+ start 1) n)
+                (!= (fmt-source-byte-bounds-proven data (+ start 1)) '\n')))
+              (unless
+                recover
+                (return
+                  (Err
+                    (fmt-source-error-at
+                      src
+                      start
+                      (lexer.bare-carriage-return-message)))))
+              (End)]
             [(fmt-byte-class? c 3) (End)]
             [(= c ';')
-              (set! i (lexer.scan-comment-end src start n))
-              (Comment (string.substring src start (- i start)))]
+              (let
+                [end : i64 (lexer.scan-comment-end src start n)]
+                [bare : i64
+                  (lexer.scan-bare-carriage-return-offset src start end n)]
+                (when
+                  (>= bare 0)
+                  (unless
+                    recover
+                    (return
+                      (Err
+                        (fmt-source-error-at
+                          src
+                          bare
+                          (lexer.bare-carriage-return-message))))))
+                (set! i end)
+                (Comment (string.substring src start (- i start))))]
             [(= c '(') (LParen)]
             [(= c ')') (RParen)]
             [(= c '[') (LBracket)]
@@ -381,15 +409,27 @@
                             (Err (fmt-source-error-at src position message))))])
                     (+ close 1)]
                   [(Err _)
-                    (unless
-                      recover
-                      (return
-                        (Err
-                          (fmt-source-error-at
-                            src
-                            start
-                            "format lexer: unterminated string literal"))))
-                    n]))
+                    (let
+                      [bare : i64
+                        (lexer.scan-bare-carriage-return-offset
+                          src
+                          (+ start 1)
+                          n
+                          n)]
+                      (unless
+                        recover
+                        (return
+                          (Err
+                            (if (>= bare 0)
+                              (fmt-source-error-at
+                                src
+                                bare
+                                (lexer.bare-carriage-return-message))
+                              (fmt-source-error-at
+                                src
+                                start
+                                "format lexer: unterminated string literal")))))
+                      n)]))
               (String (string.substring src start (- i start)))]
             ;; Most tokens are symbols that cannot begin a number.
             [(=

@@ -120,10 +120,6 @@
 (define (ast-type-pool-revision-invalidate! [cell : u64]) : i64
   (ast-type-pool-revision-truncate! cell (ast-type-pool-cursor-count cell)))
 
-(defmacro (ast-global-shared-view [place : Expr]) : Expr
-  `(unsafe
-    (ptr-read (ptr-addr-of ,place))))
-
 (defmacro (ast-array-shared-view [items : Expr] [index : Expr]) : Expr
   `(unsafe
     (ptr-read (ptr-offset (__tl_array-data ,items) ,index))))
@@ -142,14 +138,6 @@
 (defmacro (ast-place-shared-view [place : Expr]) : Expr
   `(unsafe
     (ptr-read (ptr-addr-of ,place))))
-
-(define (ast-decl-box-shared-view [value : (Box AstDecl)]) : AstDecl
-  (let
-    [address : i64
-      (unsafe
-        (ptr-read (ptr-cast (ptr-addr-of value) : (Ptr i64))))]
-    (unsafe
-      (ptr-read (int->ptr (cast address : u64) : (Ptr AstDecl))))))
 
 (cfg
   compiler-arena-debug
@@ -717,7 +705,8 @@
 ;; sentinels cannot reach render or surface-serialization paths.
 (defenum AstFnExport
   (No)
-  (Export ci.InternId))
+  (Export ci.InternId)
+  (CExport ci.InternId))
 
 (defenum AstSpmdParamClass
   (Uniform)
@@ -787,12 +776,14 @@
   ;; without loading their source modules.
   (Inline AstParamList AstType i64))
 
-;; Export and callable metadata are mutually exclusive. Keep the common `No`
-;; and export cases inline at the old `AstFnExport` footprint, while boxing the
-;; rare specialization list so every ordinary function remains allocation-free.
+;; Export, C-export, and callable metadata are mutually exclusive. Keep the
+;; common `No` and export cases inline at the old `AstFnExport` footprint,
+;; while boxing the rare specialization list so every ordinary function remains
+;; allocation-free.
 (defenum AstFnMetadata
   (No)
   (Export ci.InternId)
+  (CExport ci.InternId)
   (SpmdCallable (Box AstSpmdSpecializationList)))
 
 (defenum AstExternMetadata
@@ -4267,10 +4258,6 @@
       (unsafe
         (ast-node-pools-state-install! expr-pool type-pool owner-arena)))))
 
-(define (ast-node-pool-context-shared-view
-  [pools : (& pools AstNodePoolContext)]) : AstNodePoolContext
-  (AstNodePoolContext pools.expr-pool pools.type-pool pools.owner-arena))
-
 ;; Clone the wrapper cells while retaining their backing storage and cursor.
 (define (ast-node-pool-context-clone [pools : AstNodePoolContext]) : AstNodePoolContext
   (let
@@ -4788,14 +4775,16 @@
 ;; A phase may switch wrappers while appending to its caller's storage. Keep
 ;; those appends when reselecting the caller; leave an unrelated owner alone.
 (unsafe
-  (define (ast-pool-selection-restore! [saved : AstPoolSelection]) : unit
-    (unless
-      ast-node-pool-compat-context-explicit?
-      (ast-node-pool-context-capture-writes! saved.pools)
-      (unsafe
-        (ast-node-pool-context-install! saved.pools))
-      (set! ast-node-pool-active-context-installed? saved.installed)
-      (set! ast-node-pool-active-context-owner saved.transient-owner))))
+  (define (ast-pool-selection-restore! [saved : (& AstPoolSelection)]) : unit
+    (match saved
+      [(fields pools installed transient-owner)
+        (unless
+          ast-node-pool-compat-context-explicit?
+          (ast-node-pool-context-capture-writes! pools)
+          (unsafe
+            (ast-node-pool-context-install! pools))
+          (set! ast-node-pool-active-context-installed? installed)
+          (set! ast-node-pool-active-context-owner transient-owner))])))
 
 ;; Commit an alias's completed writes into the selected storage. Helpers
 ;; cannot transfer ownership of a foreign pool or install their wrapper cells.
@@ -5972,24 +5961,17 @@
   (Runtime i64)
   (Comptime AstGeneratedDeclMeta i64))
 
-;; Keep the per-declaration metadata field pointer-sized. An inline tagged
-;; AstDeclMeta adds both a tag and a payload word to every AstDecl slot, while
-;; only compile-time or marked declarations need their own tagged storage.
-(defstruct AstDeclMeta
-  (value (Box AstDeclMetaValue)))
-
-(define ast-decl-meta-runtime : AstDeclMeta
-  (AstDeclMeta (box (Runtime 0))))
-
-(define (ast-decl-meta-runtime-shared-view) : AstDeclMeta
-  (ast-global-shared-view ast-decl-meta-runtime))
+;; Runtime metadata stays inline in the declaration slot so ordinary unmarked
+;; and aggregate-marked declarations allocate nothing; only compile-time rows
+;; own boxed storage.
+(defenum AstDeclMeta
+  (Runtime i64)
+  (Rich (Box AstDeclMetaValue)))
 
 ;; Parsing and surface hydration share the same allocation rule: the ordinary
-;; unmarked runtime declaration uses the singleton metadata box.
+;; unmarked runtime declaration constructs the Runtime value directly.
 (define (ast-decl-meta-runtime-with-aggregate-markers [markers : i64]) : AstDeclMeta
-  (if (= markers 0)
-    (ast-decl-meta-runtime-shared-view)
-    (AstDeclMeta (box (Runtime markers)))))
+  (AstDeclMeta.Runtime markers))
 
 (defenum AstTestIgnoreReason
   (No)
@@ -6095,14 +6077,6 @@
   (len i64)
   (prependable bool))
 
-(define (ast-decl-list-box-shared-view [value : (Box AstDeclList)]) : AstDeclList
-  (let
-    [address : i64
-      (unsafe
-        (ptr-read (ptr-cast (ptr-addr-of value) : (Ptr i64))))]
-    (unsafe
-      (ptr-read (int->ptr (cast address : u64) : (Ptr AstDeclList))))))
-
 (defenum AstDeclListStep
   (Nil)
   (Cons AstDecl AstDeclList))
@@ -6137,10 +6111,6 @@
           (array-ref dst-owner-ids (+ count index))
           (array-ref value.owner-ids (+ src-cap src-index)))))
     (AstDeclPathList dst-slots dst-owner-ids 0 count true)))
-
-(defenum AstDeclPathListStep
-  (Nil)
-  (Cons String AstDeclPathList))
 
 (defstruct AstDeclModuleList
   (slots (__tl_dyn-array i64))
@@ -6317,15 +6287,17 @@
         (string.copy key))]))
 
 (define (clone-ast-decl-meta [meta : (& AstDeclMeta)]) : AstDeclMeta
-  (match (& (__tl-box-place meta.value))
-    [(AstDeclMetaValue.Runtime markers)
-      (ast-decl-meta-runtime-with-aggregate-markers markers)]
-    [(AstDeclMetaValue.Comptime generated markers)
-      (AstDeclMeta
-        (box
-          (AstDeclMetaValue.Comptime
-            (clone-ast-generated-decl-meta generated)
-            markers)))]))
+  (match meta
+    [(AstDeclMeta.Runtime markers) (AstDeclMeta.Runtime markers)]
+    [(AstDeclMeta.Rich value)
+      (match value
+        [(AstDeclMetaValue.Runtime markers) (AstDeclMeta.Runtime markers)]
+        [(AstDeclMetaValue.Comptime generated markers)
+          (AstDeclMeta.Rich
+            (box
+              (AstDeclMetaValue.Comptime
+                (clone-ast-generated-decl-meta generated)
+                markers)))])]))
 
 (define (clone-ast-test-metadata [metadata : (& AstTestMetadata)]) : AstTestMetadata
   (match (& (__tl-box-place metadata.value))
@@ -6480,27 +6452,12 @@
 (define (ast-type-id-fallback) : i64
   0)
 
-;; Shared zero-length backing store for the empty i64-slot lists below.
-;;
-;; `(__tl_make-array i64 0)` is not free: it still runs `tl_alloc` and the
-;; `tl_array_zero` call the make-array lowering emits for a non-literal length,
-;; and the self-compile builds millions of empty lists (`ast-variant-def-fallback`
-;; alone builds one type list and one cleanup list per call). A zero-length array
-;; can never be indexed and never be written -- `push` only stores after `grow`
-;; has replaced `slots` with private storage, because `len < array-length slots`
-;; is false at capacity 0 -- so one program-lifetime array is safe to hand to
-;; every empty list. Only the `slots` fat pointer is shared; the list struct
-;; itself is a per-value copy, so a later `grow` rebinds that copy's field and
-;; leaves this array untouched.
-;;
-;; This global is initialized at startup in the program arena, so it outlives
-;; every per-phase arena that can hold a list pointing at it.
-(define ast-empty-i64-slots : (__tl_dyn-array i64)
-  (__tl_make-array i64 0))
-
+;; Empty i64-slot lists use a literal zero-length array descriptor, which the
+;; make-array lowering emits without allocating; positive capacities allocate
+;; uninitialized backing.
 (define (ast-id-slots-with-capacity [capacity : i64]) : (__tl_dyn-array i64)
   (if (<= capacity 0)
-    (ast-global-shared-view ast-empty-i64-slots)
+    (__tl_make-array i64 0)
     (ast-uninit-i64s capacity)))
 
 (define (ast-type-list-with-capacity [capacity : i64]) : AstTypeList
@@ -7061,6 +7018,9 @@
 (define (ast-fn-export-id [name : ci.InternId]) : AstFnExport
   (Export name))
 
+(define (ast-fn-c-export-id [name : ci.InternId]) : AstFnExport
+  (CExport name))
+
 (define (ast-spmd-param-class-list-with-capacity [capacity : i64]) : AstSpmdParamClassList
   (AstSpmdParamClassList
     (__tl_make-array
@@ -7380,6 +7340,7 @@
   (match metadata
     [(No) No]
     [(Export symbol) (Export symbol)]
+    [(CExport symbol) (CExport symbol)]
     [(SpmdCallable items)
       (SpmdCallable
         (box (ast-spmd-specialization-list-clone (& (deref items)))))]))
@@ -7387,7 +7348,8 @@
 (define (ast-fn-metadata [export : AstFnExport]) : AstFnMetadata
   (match export
     [(No) No]
-    [(Export symbol) (Export symbol)]))
+    [(Export symbol) (Export symbol)]
+    [(CExport symbol) (CExport symbol)]))
 
 (define (ast-fn-metadata-full
   [export : AstFnExport]
@@ -7399,6 +7361,12 @@
 (define (ast-fn-metadata-export [metadata : (& AstFnMetadata)]) : AstFnExport
   (match metadata
     [(Export symbol) (Export symbol)]
+    [(CExport symbol) (CExport symbol)]
+    [_ No]))
+
+(define (ast-fn-metadata-c-export [metadata : (& AstFnMetadata)]) : AstFnExport
+  (match metadata
+    [(CExport symbol) (CExport symbol)]
     [_ No]))
 
 (define (ast-fn-metadata-spmd-callable [metadata : (& AstFnMetadata)]) : AstSpmdCallable
@@ -7435,25 +7403,12 @@
   [cleanups : AstVariantPayloadCleanupList]) : AstVariantDef
   (Def name fields cleanups))
 
-;; One shared fallback value instead of one per call.
-;;
-;; Every one of this function's call sites is the default argument of a
-;; bounds-checked `ast-variant-def-list-get`, so the value is built eagerly on
-;; every lookup and discarded on every hit, each construction allocating two
-;; list structs plus the enum. Sharing is safe
-;; for the same reason the hit path is: `ast-variant-def-list-get` hands back a
-;; value callers only destructure and read (a caller that mutated it would
-;; already be writing into the stored element on the hit path), and both payload
-;; lists are empty with the shared zero-length backing, so even a `push` on a
-;; copy grows into private storage before it stores anything.
-;;
-;; Declared after `ast-empty-i64-slots` and
-;; `ast-empty-variant-payload-cleanup-slots`, which its initializer reads.
-(define ast-variant-def-fallback-value : AstVariantDef
-  (Def 0 (ast-type-list-new) (ast-variant-payload-cleanup-list-new)))
-
+;; Every call site is the default argument of a bounds-checked
+;; `ast-variant-def-list-get`, so the value is built eagerly on every lookup and
+;; discarded on every hit. Both payload lists are empty descriptors over
+;; zero-length backing, so constructing the fallback allocates nothing.
 (define (ast-variant-def-fallback) : AstVariantDef
-  (ast-global-shared-view ast-variant-def-fallback-value))
+  (Def 0 (ast-type-list-new) (ast-variant-payload-cleanup-list-new)))
 
 (dense_list.compiler-dense-list-operations
   AstVariantDef
@@ -11094,30 +11049,48 @@
 (define (ast-decl-unsafe [inner : AstDecl]) : AstDecl
   (Unsafe (box inner)))
 
-(define (ast-decl-meta [decl : (& decl AstDecl)]) : AstDeclMeta
-  (match (owned_view.compiler-owned-reference-shared-view decl)
+(define ast-decl-meta-default-runtime : (in program AstDeclMeta)
+  (AstDeclMeta.Runtime 0))
+
+(define (ast-decl-meta-ref [decl : (& decl AstDecl)]) : (& decl AstDeclMeta)
+  (match decl
     [(or (Def decl-meta _ _ _) (DefFn decl-meta _ _ _ _ _)
          (DefMacro decl-meta _ _ _ _) (Extern decl-meta _ _ _ _)
          (DefEnum decl-meta _ _ _) (DefEnumLifetimes decl-meta _ _ _ _)
          (DefStruct decl-meta _ _ _ _) (DefStructLifetimes decl-meta _ _ _ _ _)
          (DefDispatch decl-meta _ _) (Import decl-meta _))
       decl-meta]
-    [(Unsafe inner-box) (ast-decl-meta (deref inner-box))]
-    [_ (ast-decl-meta-runtime-with-aggregate-markers 0)]))
+    [(Unsafe inner) (ast-decl-meta-ref inner)]
+    [_ (& ast-decl-meta-default-runtime)]))
 
-(define (ast-decl-generated-meta [decl : (& decl AstDecl)]) : AstGeneratedDeclMeta
-  (match (__tl-box-place (__tl-project-field (ast-decl-meta decl) value))
-    [(Runtime _) No]
-    [(Comptime meta _) meta]))
+(define ast-decl-generated-meta-default : (in program AstGeneratedDeclMeta)
+  (AstGeneratedDeclMeta.No))
+
+(define (ast-decl-generated-meta-ref [decl : (& decl AstDecl)]) : (&
+    decl
+    AstGeneratedDeclMeta)
+  (match (ast-decl-meta-ref decl)
+    [(AstDeclMeta.Runtime _) (& ast-decl-generated-meta-default)]
+    [(AstDeclMeta.Rich value)
+      (match value
+        [(AstDeclMetaValue.Runtime _) (& ast-decl-generated-meta-default)]
+        [(AstDeclMetaValue.Comptime meta _) meta])]))
 
 (define (ast-decl-comptime-only? [decl : (& decl AstDecl)]) : bool
-  (match (__tl-box-place (__tl-project-field (ast-decl-meta decl) value))
-    [(Runtime _) false]
-    [(Comptime _ _) true]))
+  (match (ast-decl-meta-ref decl)
+    [(AstDeclMeta.Runtime _) false]
+    [(AstDeclMeta.Rich value)
+      (match value
+        [(AstDeclMetaValue.Runtime _) false]
+        [(AstDeclMetaValue.Comptime _ _) true])]))
 
 (define (ast-decl-meta-markers [meta : (& AstDeclMeta)]) : i64
-  (match (__tl-box-place meta.value)
-    [(or (Runtime markers) (Comptime _ markers)) markers]))
+  (match meta
+    [(AstDeclMeta.Runtime markers) markers]
+    [(AstDeclMeta.Rich value)
+      (match value
+        [(AstDeclMetaValue.Runtime markers) markers]
+        [(AstDeclMetaValue.Comptime _ markers) markers])]))
 
 ;; Only :must-use and :opaque are whole-aggregate markers on the public surface.
 ;; The parser also records qualified type literals on macros and opaque fields on structs.
@@ -11131,10 +11104,10 @@
   (bit-and (ast-decl-meta-markers meta) 3))
 
 (define (ast-decl-markers [decl : (& decl AstDecl)]) : i64
-  (ast-decl-meta-markers (& (ast-decl-meta decl))))
+  (ast-decl-meta-markers (ast-decl-meta-ref decl)))
 
 (define (ast-decl-aggregate-markers [decl : (& decl AstDecl)]) : i64
-  (ast-decl-meta-aggregate-markers (& (ast-decl-meta decl))))
+  (ast-decl-meta-aggregate-markers (ast-decl-meta-ref decl)))
 
 (define (ast-decl-has-opaque-field? [decl : (& AstDecl)]) : bool
   (!= (bit-and (ast-decl-markers decl) ast-struct-has-opaque-field-bit) 0))
@@ -11173,14 +11146,15 @@
 
 (define (ast-decl-comptime-decl [inner : AstDecl]) : AstDecl
   (ast-decl-with-meta
-    (AstDeclMeta (box (AstDeclMetaValue.Comptime No (ast-decl-markers inner))))
+    (AstDeclMeta.Rich
+      (box (AstDeclMetaValue.Comptime No (ast-decl-markers inner))))
     inner))
 
 (define (ast-decl-comptime-decl-with-meta
   [meta : AstGeneratedDeclMeta]
   [inner : AstDecl]) : AstDecl
   (ast-decl-with-meta
-    (AstDeclMeta
+    (AstDeclMeta.Rich
       (box (AstDeclMetaValue.Comptime meta (ast-decl-markers inner))))
     inner))
 
@@ -11188,10 +11162,17 @@
   (if (= markers (ast-decl-markers inner))
     inner
     (ast-decl-with-meta
-      (match (__tl-box-place (__tl-project-field (ast-decl-meta inner) value))
-        [(Runtime _) (ast-decl-meta-runtime-with-aggregate-markers markers)]
-        [(Comptime generated _)
-          (AstDeclMeta (box (AstDeclMetaValue.Comptime generated markers)))])
+      (match (ast-decl-meta-ref (& inner))
+        [(AstDeclMeta.Runtime _) (AstDeclMeta.Runtime markers)]
+        [(AstDeclMeta.Rich value)
+          (match value
+            [(AstDeclMetaValue.Runtime _) (AstDeclMeta.Runtime markers)]
+            [(AstDeclMetaValue.Comptime generated _)
+              (AstDeclMeta.Rich
+                (box
+                  (AstDeclMetaValue.Comptime
+                    (clone-ast-generated-decl-meta generated)
+                    markers)))])])
       inner)))
 
 (define (ast-decl-unwrapped-ref [decl : (& decl AstDecl)]) : (& decl AstDecl)
@@ -11207,10 +11188,6 @@
     (match decl
       [(Unsafe inner) (ast-decl-unwrapped-ref inner)]
       [_ decl])))
-
-(define (ast-decl-unwrapped [decl : (& AstDecl)]) : AstDecl
-  (owned_view.compiler-owned-reference-shared-view
-    (ast-decl-unwrapped-ref decl)))
 
 ;; Borrowed declaration classifiers: check the top tag first and only peel `Unsafe`.
 (define (ast-decl-unwrapped-import? [decl : (& AstDecl)]) : bool
@@ -11373,18 +11350,6 @@
     value
     owner-id
     owner-id))
-
-(define (ast-decl-path-list-step [items : (& items AstDeclPathList)]) : AstDeclPathListStep
-  (let
-    [list : AstDeclPathList
-      (owned_view.compiler-owned-reference-shared-view items)]
-    [len : i64 list.len]
-    [offset : i64 list.offset]
-    (if (<= len 0)
-      (Nil)
-      (Cons
-        (ast-array-shared-view list.slots offset)
-        (AstDeclPathList list.slots list.owner-ids (+ offset 1) (- len 1) false)))))
 
 (define (ast-decl-path-list-append-from
   [out : (&mut out AstDeclPathList)]
@@ -11710,9 +11675,14 @@
   (shared-expr-base i64)
   (shared-type-base i64)
   (persist-in-place bool)
-  ;; Two String slots owned by the compaction entry point: the last generated
-  ;; identity key seen and its destination copy (ast-compaction-copy-generated-key).
+  ;; Cache owned by the compaction entry point: the last generated identity key's
+  ;; source storage and its destination copy (ast-compaction-copy-generated-key).
   (generated-key-cache-address u64))
+
+(defstruct AstGeneratedKeyCache
+  (copy String)
+  (source-address u64)
+  (source-length i64))
 
 ;; Return the backing address, not the address of the dynamic-array descriptor.
 ;; Compaction maps are allocated at their final length, never grow, and remain
@@ -12427,8 +12397,14 @@
 
 (define (ast-compaction-remap-expr-list
   [remap : (& remap AstProgramCompactionRemap)]
-  [exprs : AstExprList]) : AstExprList
-  (ast-expr-list-map exprs ast-compaction-remap-expr-id remap))
+  [exprs : (& exprs AstExprList)]) : AstExprList
+  (let
+    [out : AstExprList (ast-expr-list-with-capacity (ast-expr-list-len exprs))]
+    (for [index (iterator.range 0 (ast-expr-list-len exprs))]
+      (ast-expr-list-push
+        (&mut out)
+        (ast-compaction-remap-expr-id remap (ast-expr-list-get exprs index 0))))
+    out))
 
 (define (ast-compaction-remap-expr
   [remap : (& remap AstProgramCompactionRemap)]
@@ -12534,24 +12510,29 @@
 ;; key copied is the same immutable text, so sharing its copy is unobservable.
 (define (ast-compaction-copy-generated-key
   [remap : (& remap AstProgramCompactionRemap)]
-  [key : String]) : String
+  [key : (& key str)]) : String
   (unsafe
     (let
-      [slots : (MutPtr String)
-        (int->ptr remap.generated-key-cache-address : (MutPtr String))]
-      [cached-source : String (ptr-read slots)]
-      (if (ast-string-same-storage? (& key) (& cached-source))
-        (ptr-read (ptr-offset slots 1))
-        (let
-          [copy : String (string.copy (& key))]
-          (ptr-write! slots key)
-          (ptr-write! (ptr-offset slots 1) (ast-global-shared-view copy))
-          copy)))))
+      [cache : (MutPtr AstGeneratedKeyCache)
+        (int->ptr
+          remap.generated-key-cache-address
+          : (MutPtr AstGeneratedKeyCache))]
+      [slots : (MutPtr String) (ptr-cast cache : (MutPtr String))]
+      [source-address : u64 (ptr->int (string-data key))]
+      [source-length : i64 (string.string-length key)]
+      (unless
+        (and
+          (= (deref cache).source-address source-address)
+          (= (deref cache).source-length source-length))
+        (set! (deref cache).source-address source-address)
+        (set! (deref cache).source-length source-length)
+        (ptr-write! slots (string.copy key)))
+      (ptr-read slots))))
 
 (define (ast-compaction-remap-generated-meta
   [remap : (& remap AstProgramCompactionRemap)]
   [meta : (& AstGeneratedDeclMeta)]) : AstGeneratedDeclMeta
-  (match (owned_view.compiler-owned-reference-shared-view meta)
+  (match meta
     [(No) No]
     [(Some generator item args key)
       (Some
@@ -12563,14 +12544,19 @@
 (define (ast-compaction-remap-decl-meta
   [remap : (& remap AstProgramCompactionRemap)]
   [meta : (& AstDeclMeta)]) : AstDeclMeta
-  (match (__tl-box-place meta.value)
-    [(Runtime markers) (ast-decl-meta-runtime-with-aggregate-markers markers)]
-    [(Comptime generated markers)
-      (AstDeclMeta
-        (box
-          (AstDeclMetaValue.Comptime
-            (ast-compaction-remap-generated-meta remap (& generated))
-            markers)))]))
+  (match meta
+    [(AstDeclMeta.Runtime markers)
+      (ast-decl-meta-runtime-with-aggregate-markers markers)]
+    [(AstDeclMeta.Rich value)
+      (match value
+        [(AstDeclMetaValue.Runtime markers)
+          (ast-decl-meta-runtime-with-aggregate-markers markers)]
+        [(AstDeclMetaValue.Comptime generated markers)
+          (AstDeclMeta.Rich
+            (box
+              (AstDeclMetaValue.Comptime
+                (ast-compaction-remap-generated-meta remap generated)
+                markers)))])]))
 
 (define (ast-compaction-remap-test-metadata
   [metadata : (& metadata AstTestMetadata)]) : AstTestMetadata
@@ -12696,12 +12682,9 @@
   [count : i64]) : AstDeclList
   (let
     [out : AstDeclList (ast-decl-list-with-capacity count)]
-    [key-cache : (Array String 2) (array "" "")]
+    [key-cache : AstGeneratedKeyCache (AstGeneratedKeyCache "" 0 -1)]
     [remap : AstProgramCompactionRemap
-      (ast-parsed-payload-remap
-        pools
-        (unsafe
-          (ptr->int (__tl_array-data key-cache))))]
+      (ast-parsed-payload-remap pools (ast-place-address key-cache))]
     (for [i (iterator.range 0 count)]
       (let
         [decl : AstDecl (owned_view.compiler-owned-element-view slots i)]
@@ -12832,7 +12815,7 @@
     [type-map : (__tl_dyn-array i32)
       (ast-compaction-id-map-create
         (ast-node-pool-context-type-len source-pools))]
-    [key-cache : (Array String 2) (array "" "")]
+    [key-cache : AstGeneratedKeyCache (AstGeneratedKeyCache "" 0 -1)]
     [remap : AstProgramCompactionRemap
       (AstProgramCompactionRemap
         source-pools
@@ -12848,8 +12831,7 @@
         0
         0
         false
-        (unsafe
-          (ptr->int (__tl_array-data key-cache))))]
+        (ast-place-address key-cache))]
     [dest-arena : i64 (ast-node-pool-context-base-arena dest-pools)]
     [out-program : AstProgram
       (begin
@@ -12952,7 +12934,7 @@
   [persist-in-place : bool]) : AstProgramCompaction
   (let
     [prev-arena : i64 (arena.tl_arena_current)]
-    [key-cache : (Array String 2) (array "" "")]
+    [key-cache : AstGeneratedKeyCache (AstGeneratedKeyCache "" 0 -1)]
     [remap : AstProgramCompactionRemap
       (AstProgramCompactionRemap
         source-pools
@@ -12964,8 +12946,7 @@
         shared-expr-base
         shared-type-base
         persist-in-place
-        (unsafe
-          (ptr->int (__tl_array-data key-cache))))]
+        (ast-place-address key-cache))]
     [dest-arena : i64 (ast-node-pool-context-payload-arena dest-pools)]
     [out-program : AstProgram
       (begin
@@ -13135,20 +13116,38 @@
     (ast-expr-segment-bases-unwrapped-id segment-bases id)
     (ast-expr-segment-bases-peel-id-naive segment-bases id false)))
 
-(define (ast-expr-unspan [expr : (& AstExpr)]) : AstExpr
-  (ast-expr-unspan-with-segment-bases ast-node-pool-segment-bases expr))
+(defenum AstExprUnspanned
+  (:lifetimes a)
+  (Direct (& a AstExpr))
+  (Leaf AstExpr))
 
-(define (ast-expr-unspan-with-pools
-  [pools : (& pools AstNodePoolContext)]
-  [expr : (& AstExpr)]) : AstExpr
-  (ast-expr-unspan-with-segment-bases
-    (ast-node-pool-context-expr-segment-bases pools)
-    expr))
+(define (ast-expr-segment-bases-get-unspanned [segment-bases : i64] [id : i64]) : AstExpr
+  (let
+    [node : AstExpr (ast-expr-segment-bases-get segment-bases id)]
+    (match (& node)
+      [(or (Spanned inner-id _) (MacroExpansion inner-id _ _))
+        (let
+          [leaf : AstExpr (ast-expr-segment-bases-get segment-bases inner-id)]
+          (match (& leaf)
+            [(or (Spanned next-id _) (MacroExpansion next-id _ _))
+              (ast-expr-segment-bases-get
+                segment-bases
+                (ast-expr-segment-bases-unwrapped-id segment-bases next-id))]
+            [_ leaf]))]
+      [_ node])))
 
-(define (ast-expr-unspan-with-segment-bases
+(defmacro (ast-expr-get-unspanned [id : Expr]) : Expr
+  `(ast-expr-segment-bases-get-unspanned ast-node-pool-segment-bases ,id))
+
+(defmacro (ast-node-pool-context-expr-get-unspanned [pools : Expr] [id : Expr]) : Expr
+  `(ast-expr-segment-bases-get-unspanned
+    (ast-node-pool-context-expr-segment-bases ,pools)
+    ,id))
+
+(define (ast-expr-unspan-owned-with-segment-bases
   [segment-bases : i64]
-  [expr : (& AstExpr)]) : AstExpr
-  (match expr
+  [expr : AstExpr]) : AstExpr
+  (match (& expr)
     [(or (Spanned inner-id _) (MacroExpansion inner-id _ _))
       (let
         [leaf : AstExpr (ast-expr-segment-bases-get segment-bases inner-id)]
@@ -13158,7 +13157,44 @@
               segment-bases
               (ast-expr-segment-bases-unwrapped-id segment-bases next-id))]
           [_ leaf]))]
-    [_ (owned_view.compiler-owned-reference-shared-view expr)]))
+    [_ expr]))
+
+(defmacro (ast-expr-unspan-owned [expr : Expr]) : Expr
+  `(ast-expr-unspan-owned-with-segment-bases ast-node-pool-segment-bases ,expr))
+
+(defmacro (ast-expr-unspan-owned-with-pools [pools : Expr] [expr : Expr]) : Expr
+  `(ast-expr-unspan-owned-with-segment-bases
+    (ast-node-pool-context-expr-segment-bases ,pools)
+    ,expr))
+
+(define (ast-expr-unspan-view-with-segment-bases
+  [segment-bases : i64]
+  [expr : (& a AstExpr)]) : (AstExprUnspanned a)
+  (match expr
+    [(or (Spanned inner-id _) (MacroExpansion inner-id _ _))
+      (let
+        [leaf : AstExpr (ast-expr-segment-bases-get segment-bases inner-id)]
+        (match (& leaf)
+          [(or (Spanned next-id _) (MacroExpansion next-id _ _))
+            (Leaf
+              (ast-expr-segment-bases-get
+                segment-bases
+                (ast-expr-segment-bases-unwrapped-id segment-bases next-id)))]
+          [_ (Leaf leaf)]))]
+    [_ (Direct expr)]))
+
+(defmacro (ast-expr-unspan-view [expr : Expr]) : Expr
+  `(ast-expr-unspan-view-with-segment-bases ast-node-pool-segment-bases ,expr))
+
+(defmacro (ast-expr-unspan-view-with-pools [pools : Expr] [expr : Expr]) : Expr
+  `(ast-expr-unspan-view-with-segment-bases
+    (ast-node-pool-context-expr-segment-bases ,pools)
+    ,expr))
+
+(defmacro (ast-expr-unspan-view-ref [view : Expr]) : Expr
+  `(match ,view
+    [(AstExprUnspanned.Direct e) e]
+    [(AstExprUnspanned.Leaf e) e]))
 
 (define (ast-struct-repr-value-ref [repr : (& repr AstStructRepr)]) : (&
     repr

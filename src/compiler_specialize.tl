@@ -22,7 +22,7 @@
     [(Cons decl rest)
       (let
         [rest : ast.AstDeclList rest]
-        (match (ast.ast-decl-unwrapped (& decl))
+        (match (ast.ast-decl-unwrapped-ref (& decl))
           [(DefFn decl-meta fn-name _ _ _ _)
             (if (string.eq (spec_ci.intern-str fn-name) name)
               true
@@ -762,9 +762,9 @@
 (define (spec-generated-context-diagnostic-with-owner
   [_owner : (& _owner SpecOwnerContext)]
   [diag : cdiag.CompilerDiagnostic]
-  [generator : String]
-  [item : String]
-  [key : String])
+  [generator : (& str)]
+  [item : (& str)]
+  [key : (& str)])
   (:cold) : cdiag.CompilerDiagnostic
   (let
     [with-declaration : cdiag.CompilerDiagnostic
@@ -1150,7 +1150,7 @@
     (when
       (> imports.next-slot first-shadow-slot)
       (for [index (iterator.range 0 count)]
-        (match (ast.ast-decl-unwrapped
+        (match (ast.ast-decl-unwrapped-ref
           (ast.ast-decl-list-ref-borrowed decls index))
           [(Module next-module) (set! module next-module)]
           [(DefFn _ name params _ _ _)
@@ -1175,7 +1175,7 @@
           [(or (DefEnum _ _ _ variants) (DefEnumLifetimes _ _ _ _ variants))
             (for [variant (iterator.range 0 variants.len)]
               (match (ast.ast-variant-def-list-get
-                (& variants)
+                variants
                 variant
                 (ast.ast-variant-def-fallback))
                 [(Def name _ _)
@@ -2563,6 +2563,10 @@
       (match b
         [(Export b-symbol) (spec_ci.intern-id-eq? a-symbol b-symbol)]
         [_ false])]
+    [(CExport a-symbol)
+      (match b
+        [(CExport b-symbol) (spec_ci.intern-id-eq? a-symbol b-symbol)]
+        [_ false])]
     [(SpmdCallable a-items)
       (match b
         [(SpmdCallable b-items)
@@ -2659,14 +2663,8 @@
     [pools : ast.AstNodePoolContext (ctfe.ctfe-env-pools env)]
     (ctfe.ctfe-expr-eq-in-env
       (deref env)
-      (&
-        (ast.ast-expr-unspan-with-pools
-          pools
-          (& (ast.ast-node-pool-context-expr-get pools a-id))))
-      (&
-        (ast.ast-expr-unspan-with-pools
-          pools
-          (& (ast.ast-node-pool-context-expr-get pools b-id)))))))
+      (& (ast.ast-node-pool-context-expr-get-unspanned (& pools) a-id))
+      (& (ast.ast-node-pool-context-expr-get-unspanned (& pools) b-id)))))
 
 (define (gen-param-list-eq-with-env
   [env : (& env ctfe.CtfeEnv)]
@@ -2977,7 +2975,7 @@
   [module : (& str)]
   [generator : (& str)]
   [item : (& str)]
-  [arg-key : String]) : String
+  [arg-key : (& arg-key str)]) : String
   (str_cat.str-cat
     "generated:"
     (spec-string-key module)
@@ -3008,9 +3006,9 @@
   [module : (& str)]
   [generator : (& str)]
   [item : (& str)]
-  [arg-key : String]) : String
+  [arg-key : (& arg-key str)]) : String
   (if (gen-full-key? arg-key)
-    arg-key
+    (string.copy arg-key)
     (gen-full-key module generator item arg-key)))
 
 (define (gen-incompatible-diag [item : String] [key : String])
@@ -3065,10 +3063,10 @@
   [template : (& ast.AstDecl)]
   [module-id : i64]
   [item-id : i64]
-  [generator : String]
-  [item : String]
+  [generator : (& str)]
+  [item : (& str)]
   [args : (& args ast.AstExprList)]
-  [arg-key : String]
+  [arg-key : (& arg-key str)]
   [registry : GenRegistry]) : ResultGenDecl
   (let
     [module : String
@@ -3082,9 +3080,9 @@
         owner
         module-id
         item-id
-        (& generator)
-        (& item)
-        (& arg-key))]
+        generator
+        item
+        arg-key)]
     (match (gen-registry-lookup-slot registry structural-key)
       [(None)
         (let
@@ -3092,10 +3090,14 @@
           ;; still carries the stable textual identity. Registry identity above
           ;; is already structural and never probes this rendered spelling.
           [key : String
-            (gen-registration-key (& module) (& generator) (& item) arg-key)]
+            (gen-registration-key (& module) generator item arg-key)]
           [generated : ast.AstDecl
             (ast.ast-decl-comptime-decl-with-meta
-              (Some generator item (ast.clone-ast-expr-list args) key)
+              (Some
+                (string.copy generator)
+                (string.copy item)
+                (ast.clone-ast-expr-list args)
+                key)
               (ast.clone-ast-decl template))]
           (Ok
             (gen-single-decl-list (& generated))
@@ -3110,7 +3112,7 @@
             (Ok (ast.ast-decl-list-new) registry module-id)
             (let
               [key : String
-                (gen-registration-key (& module) (& generator) (& item) arg-key)]
+                (gen-registration-key (& module) generator item arg-key)]
               (Err
                 (box
                   (spec-generated-context-diagnostic-with-owner
@@ -3123,7 +3125,7 @@
                         args
                         (str_cat.str-cat
                           "generated-decl: duplicate generated key for "
-                          (string.copy (& item))
+                          (string.copy item)
                           " has incompatible payload")))
                     generator
                     item
@@ -3131,12 +3133,12 @@
 
 (define (gen-metadata-arg-key-with-owner
   [owner : (& owner SpecOwnerContext)]
-  [meta-key : String]
+  [meta-key : (& meta-key str)]
   [args : (& args ast.AstExprList)]
   [env : (&mut env GenLazyCtfeEnv)]
   [program : (& program ast.AstProgram)]) : ResultGenKey
   (if (> (string.string-length meta-key) 0)
-    (Ok meta-key (ctfe.ctfe-fuel-limit))
+    (Ok (string.copy meta-key) (ctfe.ctfe-fuel-limit))
     (begin
       (gen-lazy-ctfe-env-force! owner env program)
       (gen-key-exprs-with-owner
@@ -3154,10 +3156,10 @@
   [registry : GenRegistry]
   [env : (&mut env GenLazyCtfeEnv)]
   [program : (& program ast.AstProgram)]
-  [generator : String]
-  [item : String]
+  [generator : (& str)]
+  [item : (& str)]
   [args : (& ast.AstExprList)]
-  [meta-key : String]) : ResultGenDecl
+  [meta-key : (& str)]) : ResultGenDecl
   (match (gen-decl-visible-name-id decl)
     [(None)
       (Err
@@ -3193,7 +3195,7 @@
                     args
                     (str_cat.str-cat
                       "generated-decl: metadata item "
-                      (string.copy (& item))
+                      (string.copy item)
                       " does not match payload "
                       actual-name)))
                 generator
@@ -3201,7 +3203,7 @@
                 meta-key)))
           (match (gen-metadata-arg-key-with-owner
             owner
-            (string.copy (& meta-key))
+            meta-key
             args
             env
             program)
@@ -3251,7 +3253,7 @@
   (match decl
     [(Module name) (Keep registry name)]
     [_
-      (match (ast.ast-decl-generated-meta decl)
+      (match (ast.ast-decl-generated-meta-ref decl)
         [(No) (Keep registry module-id)]
         [(Some generator item args meta-key)
           (if (not (gen-metadata-key-normalizable? meta-key))
@@ -3488,7 +3490,7 @@
     result))
 
 (define (gen-decl-needs-normalize? [decl : (& ast.AstDecl)]) : bool
-  (match (ast.ast-decl-generated-meta decl)
+  (match (ast.ast-decl-generated-meta-ref decl)
     [(Some _ _ _ key) (gen-metadata-key-normalizable? key)]
     [(No) false]))
 
@@ -4158,10 +4160,11 @@
 
 (define (spec-expr-var-name-id-with-owner
   [owner : (& owner SpecOwnerContext)]
-  [expr : (& ast.AstExpr)]) : SpecMaybeId
+  [expr : (& expr ast.AstExpr)]) : SpecMaybeId
   (let
     [pools : ast.AstNodePoolContext (spec-owner-pools owner)]
-    (match (ast.ast-expr-unspan-with-pools pools expr)
+    [view (ast.ast-expr-unspan-view-with-pools (& pools) expr)]
+    (match (ast.ast-expr-unspan-view-ref (& view))
       [(Var name) (Some name)]
       [_ (None)])))
 
@@ -4872,11 +4875,12 @@
 
 (define (spec-ptr-addr-of-place-value-conflict-with-owner
   [owner : (& owner SpecOwnerContext)]
-  [place : (& ast.AstExpr)]
+  [place : (& place ast.AstExpr)]
   [subs : (& subs SpecValueSubst)]) : SpecMaybeId
   (let
     [pools : ast.AstNodePoolContext (spec-owner-pools owner)]
-    (match (ast.ast-expr-unspan-with-pools pools place)
+    [view (ast.ast-expr-unspan-view-with-pools (& pools) place)]
+    (match (ast.ast-expr-unspan-view-ref (& view))
       [(Var name) (spec-value-subst-lookup subs name)]
       [(or (StructGet receiver-box _) (ArrayRef receiver-box _))
         (spec-ptr-addr-of-place-value-conflict-with-owner
@@ -5766,7 +5770,7 @@
             (Ok
               (Some
                 (ast.ast-decl-def-fn-metadata-id
-                  (ast.ast-decl-meta decl)
+                  (ast.clone-ast-decl-meta (ast.ast-decl-meta-ref decl))
                   name
                   (ast.clone-ast-param-list params)
                   ret

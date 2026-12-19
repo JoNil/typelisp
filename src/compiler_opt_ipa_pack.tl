@@ -1697,106 +1697,136 @@
 (define (ipa-prepend-no-pred-entry
   [cfg : (& IpaCfgLoops)]
   [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
-  (match (& blocks)
+  (match blocks
     [(Array seq)
-      (when (<= seq.len 0) (return blocks))
-      (let
-        [entry-lbl : i64 (array-ref cfg.labels 0)]
-        [pre-str : String
-          (str_cat.str-cat (ir.compiler-ir-label-text entry-lbl) "__ipa_entry")]
-        [pre-lbl : i64 (ir.compiler-ir-label (& pre-str))]
-        [k : i64 1]
-        (while (>= (ipa-cfg-label-id cfg pre-lbl) 0)
-          (set!
-            pre-lbl
-            (ir.compiler-ir-label
-              (&
-                (str_cat.str-cat
-                  (string.copy (& pre-str))
-                  "_"
-                  (string.int->string k)))))
-          (+= k 1))
+      (if (<= seq.len 0)
+        (Array seq)
         (let
-          [out : ir.CompilerIrBlockBuilder
-            (ir.compiler-ir-block-builder-with-capacity (+ seq.len 1))]
-          (ir.compiler-ir-block-builder-push!
-            (&mut out)
-            (ir.CompilerIrBlock.Block
+          [entry-lbl : i64 (array-ref cfg.labels 0)]
+          [pre-str : String
+            (str_cat.str-cat
+              (ir.compiler-ir-label-text entry-lbl)
+              "__ipa_entry")]
+          [pre-lbl : i64 (ir.compiler-ir-label (& pre-str))]
+          [k : i64 1]
+          (while (>= (ipa-cfg-label-id cfg pre-lbl) 0)
+            (set!
               pre-lbl
-              (ir.compiler-ir-instr-seq1 (ir.CompilerIrInstr.Jump entry-lbl))))
-          (for [b (iterator.range 0 seq.len)]
+              (ir.compiler-ir-label
+                (&
+                  (str_cat.str-cat
+                    (string.copy (& pre-str))
+                    "_"
+                    (string.int->string k)))))
+            (+= k 1))
+          (let
+            [out : ir.CompilerIrBlockBuilder
+              (ir.compiler-ir-block-builder-with-capacity (+ seq.len 1))]
             (ir.compiler-ir-block-builder-push!
               (&mut out)
-              (ir.compiler-ir-block-seq-ref seq b)))
-          (ir.compiler-ir-block-builder-to-list out)))]))
+              (ir.CompilerIrBlock.Block
+                pre-lbl
+                (ir.compiler-ir-instr-seq1 (ir.CompilerIrInstr.Jump entry-lbl))))
+            (for [b (iterator.range 0 seq.len)]
+              (ir.compiler-ir-block-builder-push!
+                (&mut out)
+                (ir.compiler-ir-block-seq-take! (&mut seq) b)))
+            (ir.compiler-ir-block-builder-to-list out))))]))
 
 (define (ipa-rewrite-intra-scc-blocks
   [fn-id-to-idx : (& ipa_i64_map.Map)]
   [plan : (& IpaPackPlan)]
   [scc-id : i64]
   [ctx-var : i64]
-  [blocks : (& blocks ir.CompilerIrBlockList)]) : ir.CompilerIrBlockList
+  [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
   (match blocks
     [(Array seq)
       (let
         [out-blocks : ir.CompilerIrBlockBuilder
           (ir.compiler-ir-block-builder-with-capacity seq.len)]
         (for [b (iterator.range 0 seq.len)]
-          (match (ir.compiler-ir-block-seq-borrow seq b)
+          (match (ir.compiler-ir-block-seq-take! (&mut seq) b)
             [(Block lbl instrs)
               (let
                 [out : ir.CompilerIrInstrBuilder
                   (ir.compiler-ir-instr-builder-with-capacity instrs.len)]
                 (for [i (iterator.range 0 instrs.len)]
                   (let
-                    [instr (ir.compiler-ir-instr-seq-borrow instrs i)]
-                    [rewrote? : bool false]
-                    (match instr
-                      [(or (Call _ cname args _) (TailCall cname args _))
-                        (when
-                          (ipa-pack-call-args-non-sret? args)
-                          (let
-                            [g : i64
-                              (ipa_i64_map.get-value-or
-                                fn-id-to-idx
-                                (ir.compiler-ir-symbol-id cname)
-                                -1)]
-                            (when
-                              (and
-                                (>= g 0)
-                                (= (array-ref plan.fn-kind g) ipa-pack-kind-scc)
-                                (= (array-ref plan.fn-scc g) scc-id))
-                              (let
-                                [nargs : ir.CompilerIrCallArgs
+                    [instr (ir.compiler-ir-instr-seq-take! (&mut instrs) i)]
+                    [g : i64 -1]
+                    [mode : i64 0]
+                    [nargs : ir.CompilerIrCallArgs (ir.CompilerIrCallArgs.Nil)]
+                    [_scan : unit
+                      (match (& instr)
+                        [(Call _ cname args _)
+                          (when
+                            (ipa-pack-call-args-non-sret? args)
+                            (let
+                              [group : i64
+                                (ipa_i64_map.get-value-or
+                                  fn-id-to-idx
+                                  (ir.compiler-ir-symbol-id cname)
+                                  -1)]
+                              (when
+                                (and
+                                  (>= group 0)
+                                  (=
+                                    (array-ref plan.fn-kind group)
+                                    ipa-pack-kind-scc)
+                                  (= (array-ref plan.fn-scc group) scc-id))
+                                (set! g group)
+                                (set! mode 1)
+                                (set!
+                                  nargs
                                   (ipa-pack-call-args
                                     ctx-var
-                                    (array-ref plan.fn-mask g)
-                                    args)]
-                                [csym : i64 (array-ref plan.fn-clone-sym g)]
-                                (match instr
-                                  [(Call dst _ _ ty)
-                                    (ir.compiler-ir-instr-builder-push!
-                                      (&mut out)
-                                      (ir.CompilerIrInstr.Call
-                                        dst
-                                        csym
-                                        nargs
-                                        ty))]
-                                  [(TailCall _ _ ty)
-                                    (ir.compiler-ir-instr-builder-push!
-                                      (&mut out)
-                                      (ir.CompilerIrInstr.TailCall
-                                        csym
-                                        nargs
-                                        ty))]
-                                  [_ unit])
-                                (set! rewrote? true)))))]
-                      [_ unit])
-                    (unless
-                      rewrote?
-                      (ir.compiler-ir-instr-builder-push!
-                        (&mut out)
-                        (ir.compiler-ir-instr-seq-ref instrs i)))))
+                                    (array-ref plan.fn-mask group)
+                                    args)))))]
+                        [(TailCall cname args _)
+                          (when
+                            (ipa-pack-call-args-non-sret? args)
+                            (let
+                              [group : i64
+                                (ipa_i64_map.get-value-or
+                                  fn-id-to-idx
+                                  (ir.compiler-ir-symbol-id cname)
+                                  -1)]
+                              (when
+                                (and
+                                  (>= group 0)
+                                  (=
+                                    (array-ref plan.fn-kind group)
+                                    ipa-pack-kind-scc)
+                                  (= (array-ref plan.fn-scc group) scc-id))
+                                (set! g group)
+                                (set! mode 2)
+                                (set!
+                                  nargs
+                                  (ipa-pack-call-args
+                                    ctx-var
+                                    (array-ref plan.fn-mask group)
+                                    args)))))]
+                        [_ unit])]
+                    (if (< g 0)
+                      (ir.compiler-ir-instr-builder-push! (&mut out) instr)
+                      (let
+                        [csym : i64 (array-ref plan.fn-clone-sym g)]
+                        (cond
+                          [(= mode 1)
+                            (match instr
+                              [(Call dst _ _ ty)
+                                (ir.compiler-ir-instr-builder-push!
+                                  (&mut out)
+                                  (ir.CompilerIrInstr.Call dst csym nargs ty))]
+                              [_ unit])]
+                          [(= mode 2)
+                            (match instr
+                              [(TailCall _ _ ty)
+                                (ir.compiler-ir-instr-builder-push!
+                                  (&mut out)
+                                  (ir.CompilerIrInstr.TailCall csym nargs ty))]
+                              [_ unit])]
+                          [else unit])))))
                 (ir.compiler-ir-block-builder-push!
                   (&mut out-blocks)
                   (ir.CompilerIrBlock.Block
@@ -2259,7 +2289,7 @@
   [ctx-var : i64]
   [vars : i64]
   [lbl : i64]
-  [instrs : (& instrs ir.CompilerIrInstrSeq)]
+  [instrs : ir.CompilerIrInstrSeq]
   [rw : (&mut ir.CompilerIrInstrRewrite)]
   [uses : (&mut uses ir.CompilerIrUseList)]
   [blk-mat : (&mut (__tl_dyn-array i64))]
@@ -2282,10 +2312,10 @@
           rw
           (& cplan.global-subst)
           var-to-p
-          (& blk-mat)
+          blk-mat
           vars
           false
-          (ir.compiler-ir-instr-seq-ref instrs i))))
+          (ir.compiler-ir-instr-seq-take! (&mut instrs) i))))
     ;; 2. Hoisted unpacks placed at block `b`.
     (for [p (iterator.range 0 np)]
       (when
@@ -2335,9 +2365,9 @@
     ;; 3. Remaining instructions with substitution and local rematerialization.
     (for [i (iterator.range insert-pos instrs.len)]
       (let
-        [instr (ir.compiler-ir-instr-seq-borrow instrs i)]
+        [instr (ir.compiler-ir-instr-seq-take! (&mut instrs) i)]
         [handled? : bool false]
-        (match instr
+        (match (& instr)
           [(Word dst (Var src) lane wty)
             (when
               (and (>= src 0) (< src vars) (or (= lane 0) (= lane 1)))
@@ -2424,7 +2454,7 @@
         (unless
           handled?
           (set! uses.len 0)
-          (ir.compiler-ir-instr-uses-into! instr uses)
+          (ir.compiler-ir-instr-uses-into! (& instr) uses)
           (for [u (& uses)]
             (when
               (and
@@ -2454,17 +2484,19 @@
                           pty
                           lv)
                         (set! (array-ref blk-mat (* p 3)) lv))])))))
-          (ir.compiler-ir-instr-builder-push!
-            (&mut out)
-            (ipa-rewrite-instr-vars
-              rw
-              (& cplan.global-subst)
-              var-to-p
-              (& blk-mat)
-              vars
-              true
-              (ir.compiler-ir-instr-seq-ref instrs i)))
-          (when (ipa-instr-is-call? instr) (ipa-fill-i64! blk-mat (* np 3) -1)))))
+          (let
+            [call? : bool (ipa-instr-is-call? (& instr))]
+            (ir.compiler-ir-instr-builder-push!
+              (&mut out)
+              (ipa-rewrite-instr-vars
+                rw
+                (& cplan.global-subst)
+                var-to-p
+                blk-mat
+                vars
+                true
+                instr))
+            (when call? (ipa-fill-i64! blk-mat (* np 3) -1))))))
     (ir.CompilerIrBlock.Block lbl (ir.compiler-ir-instr-builder-to-seq out))))
 
 (define (ipa-build-packed-clone
@@ -2524,12 +2556,7 @@
           (ipa-remap-blocks-vars (& vmap) orig-vars blocks)]
         [step1 : ir.CompilerIrBlockList
           (if (>= scc-id 0)
-            (ipa-rewrite-intra-scc-blocks
-              fn-id-to-idx
-              plan
-              scc-id
-              0
-              (& remapped))
+            (ipa-rewrite-intra-scc-blocks fn-id-to-idx plan scc-id 0 remapped)
             remapped)]
         [cfg0 : IpaCfgLoops (build-cfg-loops (& step1))]
         [need-entry? : bool (ipa-cfg-entry-has-preds? (& cfg0))]
@@ -2568,7 +2595,7 @@
               params.len
               vars
               (&mut nv))]
-          (match (& body)
+          (match body
             [(Array seq)
               (let
                 [bc : i64 seq.len]
@@ -2647,7 +2674,7 @@
                                 (array-ref blk-mat k)
                                 (array-ref exit-mat (+ base-off k)))))
                           (ipa-fill-i64! (&mut blk-mat) mstride -1))
-                        (match (ir.compiler-ir-block-seq-borrow seq b)
+                        (match (ir.compiler-ir-block-seq-take! (&mut seq) b)
                           [(Block lbl instrs)
                             (set!
                               (array-ref out-arr b)
@@ -2945,6 +2972,10 @@
             (ir.compiler-ir-instr-seq-ref instrs (- instrs.len 1))))
         (ir.CompilerIrBlock.Block lbl (ir.compiler-ir-instr-builder-to-seq out)))]))
 
+(defenum IpaCallerRewrite
+  (Unchanged)
+  (Rewritten ir.CompilerIrFunction))
+
 (define (ipa-rewrite-caller-with-cfg
   [pools : ast.AstNodePoolContext]
   [bases : i64]
@@ -2953,14 +2984,14 @@
   [plan : (& IpaPackPlan)]
   [cfg : (& IpaCfgLoops)]
   [def-blk : (& (__tl_dyn-array i64))]
-  [caller-fn : ir.CompilerIrFunction]
-  [c : i64]) : ir.CompilerIrFunction
+  [caller-fn : (& caller-fn ir.CompilerIrFunction)]
+  [c : i64]) : IpaCallerRewrite
   (when
     (or (= cfg.loop-count 0) (ipa-cfg-entry-has-preds? cfg))
-    (return caller-fn))
-  (match (& caller-fn)
+    (return (Unchanged)))
+  (match caller-fn
     [(Function cname cparams cret cvars cblocks cabi ccold?)
-      (when (ipa-entry-starts-with-phi? cblocks) (return caller-fn))
+      (when (ipa-entry-starts-with-phi? cblocks) (return (Unchanged)))
       (let
         [nv : (__tl_dyn-array i64) (__tl_make-array i64 1)]
         [groups : (__tl_dyn-array IpaCallerPackGroup)
@@ -3097,7 +3128,7 @@
                                                 redir-count
                                                 (IpaCallerRedirect b i f gidx))))))]))))]
                           [_ unit]))]))))])
-        (when (= redir-count 0) (return caller-fn))
+        (when (= redir-count 0) (return (Unchanged)))
         (match cblocks
           [(Array seq)
             (let
@@ -3122,14 +3153,15 @@
                     b
                     (&mut rcur)
                     (&mut nv))))
-              (ir.CompilerIrFunction.Function
-                cname
-                (ir.compiler-ir-clone-param-seq pools cparams)
-                cret
-                (array-ref nv 0)
-                (ir.compiler-ir-block-builder-to-list out-blocks)
-                (ir.compiler-ir-clone-function-abi pools cabi)
-                ccold?))]))]))
+              (Rewritten
+                (ir.CompilerIrFunction.Function
+                  cname
+                  (ir.compiler-ir-clone-param-seq pools cparams)
+                  cret
+                  (array-ref nv 0)
+                  (ir.compiler-ir-block-builder-to-list out-blocks)
+                  (ir.compiler-ir-clone-function-abi pools cabi)
+                  ccold?)))]))]))
 
 (define (ipa-rewrite-caller-fresh
   [pools : ast.AstNodePoolContext]
@@ -3165,7 +3197,7 @@
         [def-blk : (__tl_dyn-array i64)
           (match (& caller-fn)
             [(Function _ cp _ cv cb _ _) (ipa-build-def-blocks cp cv cb)])]
-        (ipa-rewrite-caller-with-cfg
+        (match (ipa-rewrite-caller-with-cfg
           pools
           bases
           functions
@@ -3173,8 +3205,10 @@
           plan
           (& cfg)
           (& def-blk)
-          caller-fn
-          c)))))
+          (& caller-fn)
+          c)
+          [(Unchanged) caller-fn]
+          [(Rewritten rewritten) rewritten])))))
 
 ;; ---------------------------------------------------------------------------
 ;; Top-level entry point
@@ -3355,18 +3389,24 @@
                     (&mut used-syms)
                     fname))])))
         ;; 6. Rewrite non-SCC callers via cache, then emit wrappers & clones.
+        ;; Compute every borrow-based rewrite/wrapper/SCC-clone while `functions`
+        ;; is intact, then move the untouched slots out with `take!`.
         (let
-          [step1-b : ir.CompilerIrFunctionBuilder
-            (ir.compiler-ir-function-builder-with-capacity n)]
+          [rewritten : (__tl_dyn-array IpaCallerRewrite)
+            (__tl_make-array IpaCallerRewrite n)]
+          [scc-wrappers : (__tl_dyn-array IpaCallerRewrite)
+            (__tl_make-array IpaCallerRewrite n)]
+          [scc-clones : (__tl_dyn-array IpaCallerRewrite)
+            (__tl_make-array IpaCallerRewrite n)]
           (for [i (iterator.range 0 n)]
             (let
               [ci : i64 (array-ref caller-cache.slot i)]
-              (ir.compiler-ir-function-builder-push!
-                (&mut step1-b)
-                (if (or
-                  (= (array-ref plan.fn-kind i) ipa-pack-kind-scc)
-                  (< ci 0))
-                  (ir.compiler-ir-function-seq-ref (& functions) i)
+              (when
+                (and
+                  (!= (array-ref plan.fn-kind i) ipa-pack-kind-scc)
+                  (>= ci 0))
+                (set!
+                  (array-ref rewritten i)
                   (ipa-rewrite-caller-with-cfg
                     pools
                     bases
@@ -3375,41 +3415,35 @@
                     (& plan)
                     (& (array-ref caller-cache.cfg ci))
                     (& (array-ref caller-cache.def-blk ci))
-                    (ir.compiler-ir-function-seq-ref (& functions) i)
+                    (ir.compiler-ir-function-seq-borrow (& functions) i)
                     i)))))
-          (let
-            [step1-fns : ir.CompilerIrFunctionSeq
-              (ir.compiler-ir-function-builder-to-seq step1-b)]
-            [out : ir.CompilerIrFunctionBuilder
-              (ir.compiler-ir-function-builder-with-capacity
-                (+ n plan.packed-count))]
-            (for [i (iterator.range 0 n)]
-              (ir.compiler-ir-function-builder-push!
-                (&mut out)
-                (if (= (array-ref plan.fn-kind i) ipa-pack-kind-scc)
-                  (ipa-build-scc-wrapper pools bases (& functions) (& plan) i)
-                  (ir.compiler-ir-function-seq-ref (& step1-fns) i))))
-            (for [f (iterator.range 0 n)]
+          (for [f (iterator.range 0 n)]
+            (when
+              (!= (array-ref plan.fn-kind f) ipa-pack-kind-none)
               (when
-                (!= (array-ref plan.fn-kind f) ipa-pack-kind-none)
-                (when
-                  trace?
-                  (match (ir.compiler-ir-function-seq-borrow (& functions) f)
-                    [(Function fname _ _ _ _ _ _)
-                      (io.print-error
-                        (str_cat.str-cat
-                          "ipa-arg-pack|fn="
-                          (ir.compiler-ir-symbol-text fname)
-                          "|kind="
-                          (if (= (array-ref plan.fn-kind f) ipa-pack-kind-scc)
-                            "scc"
-                            "loop")
-                          "|slots="
-                          (string.int->string (array-ref plan.fn-slot-count f))
-                          "\n"))]))
-                (ir.compiler-ir-function-builder-push!
-                  (&mut out)
-                  (if (= (array-ref plan.fn-kind f) ipa-pack-kind-scc)
+                trace?
+                (match (ir.compiler-ir-function-seq-borrow (& functions) f)
+                  [(Function fname _ _ _ _ _ _)
+                    (io.print-error
+                      (str_cat.str-cat
+                        "ipa-arg-pack|fn="
+                        (ir.compiler-ir-symbol-text fname)
+                        "|kind="
+                        (if (= (array-ref plan.fn-kind f) ipa-pack-kind-scc)
+                          "scc"
+                          "loop")
+                        "|slots="
+                        (string.int->string (array-ref plan.fn-slot-count f))
+                        "\n"))]))
+              (when
+                (= (array-ref plan.fn-kind f) ipa-pack-kind-scc)
+                (set!
+                  (array-ref scc-wrappers f)
+                  (Rewritten
+                    (ipa-build-scc-wrapper pools bases (& functions) (& plan) f)))
+                (set!
+                  (array-ref scc-clones f)
+                  (Rewritten
                     (ipa-rewrite-caller-fresh
                       pools
                       bases
@@ -3425,13 +3459,61 @@
                         (& plan)
                         build-cfg-loops
                         f)
-                      f)
-                    (ipa-build-packed-clone
-                      pools
-                      bases
-                      (& step1-fns)
-                      (& fn-id-to-idx)
-                      (& plan)
-                      build-cfg-loops
-                      f)))))
-            (ir.compiler-ir-function-builder-to-seq out)))))))
+                      f))))))
+          (let
+            [step1-b : ir.CompilerIrFunctionBuilder
+              (ir.compiler-ir-function-builder-with-capacity n)]
+            (for [i (iterator.range 0 n)]
+              (ir.compiler-ir-function-builder-push!
+                (&mut step1-b)
+                (match (replace! (array-ref rewritten i) (Unchanged))
+                  [(Rewritten fn-val) fn-val]
+                  [(Unchanged)
+                    (ir.compiler-ir-function-seq-take! (&mut functions) i)])))
+            (let
+              [step1-fns : ir.CompilerIrFunctionSeq
+                (ir.compiler-ir-function-builder-to-seq step1-b)]
+              [loop-clones : (__tl_dyn-array IpaCallerRewrite)
+                (__tl_make-array IpaCallerRewrite n)]
+              (for [f (iterator.range 0 n)]
+                (when
+                  (= (array-ref plan.fn-kind f) ipa-pack-kind-loop)
+                  (set!
+                    (array-ref loop-clones f)
+                    (Rewritten
+                      (ipa-build-packed-clone
+                        pools
+                        bases
+                        (& step1-fns)
+                        (& fn-id-to-idx)
+                        (& plan)
+                        build-cfg-loops
+                        f)))))
+              (let
+                [out : ir.CompilerIrFunctionBuilder
+                  (ir.compiler-ir-function-builder-with-capacity
+                    (+ n plan.packed-count))]
+                (for [i (iterator.range 0 n)]
+                  (ir.compiler-ir-function-builder-push!
+                    (&mut out)
+                    (match (replace! (array-ref scc-wrappers i) (Unchanged))
+                      [(Rewritten fn-val) fn-val]
+                      [(Unchanged)
+                        (ir.compiler-ir-function-seq-take! (&mut step1-fns) i)])))
+                (for [f (iterator.range 0 n)]
+                  (when
+                    (!= (array-ref plan.fn-kind f) ipa-pack-kind-none)
+                    (if (= (array-ref plan.fn-kind f) ipa-pack-kind-scc)
+                      (match (replace! (array-ref scc-clones f) (Unchanged))
+                        [(Rewritten fn-val)
+                          (ir.compiler-ir-function-builder-push!
+                            (&mut out)
+                            fn-val)]
+                        [(Unchanged) unit])
+                      (match (replace! (array-ref loop-clones f) (Unchanged))
+                        [(Rewritten fn-val)
+                          (ir.compiler-ir-function-builder-push!
+                            (&mut out)
+                            fn-val)]
+                        [(Unchanged) unit]))))
+                (ir.compiler-ir-function-builder-to-seq out)))))))))

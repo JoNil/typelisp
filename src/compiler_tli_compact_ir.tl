@@ -3280,11 +3280,11 @@
                 (for [i (iterator.range 0 functions.len)]
                   (ir.compiler-ir-function-builder-push!
                     (&mut fn-builder)
-                    (ir.compiler-ir-function-seq-ref (& functions) i)))
+                    (ir.compiler-ir-function-seq-take! (&mut functions) i)))
                 (for [i (iterator.range 0 globals.len)]
                   (ir.compiler-ir-global-builder-push!
                     (&mut gl-builder)
-                    (ir.compiler-ir-global-seq-ref (& globals) i)))
+                    (ir.compiler-ir-global-seq-take! (&mut globals) i)))
                 (when
                   has-compact?
                   (for [i (iterator.range 0 (i64_vec.len (& init-fn-syms)))]
@@ -3510,7 +3510,7 @@
                   [added-ex-seq : ir.CompilerIrExternSeq
                     (ir.compiler-ir-extern-builder-snapshot-seq (& ex-builder))]
                   (for [i (iterator.range 0 externs.len)]
-                    (match (ir.compiler-ir-extern-seq-ref (& externs) i)
+                    (match (ir.compiler-ir-extern-seq-take! (&mut externs) i)
                       [(ir.CompilerIrExtern.Extern
                           nid
                           snid
@@ -3549,7 +3549,9 @@
                               cell
                               cold?)))]))
                   (for [i (iterator.range 0 added-ex-seq.len)]
-                    (match (ir.compiler-ir-extern-seq-ref (& added-ex-seq) i)
+                    (match (ir.compiler-ir-extern-seq-take!
+                      (&mut added-ex-seq)
+                      i)
                       [(ir.CompilerIrExtern.Extern
                           nid
                           snid

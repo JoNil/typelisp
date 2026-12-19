@@ -2669,8 +2669,10 @@
       (lint-pattern-list-names (deref items) (lint-names-add names name))]
     [(or (Wildcard) (Binding _) (Literal _)) names]))
 
-(define (lint-expr-list-names [exprs : ast.AstExprList] [names : LintNames]) : LintNames
-  (lint-expr-list-names-from (& exprs) names 0))
+(define (lint-expr-list-names
+  [exprs : (& exprs ast.AstExprList)]
+  [names : LintNames]) : LintNames
+  (lint-expr-list-names-from exprs names 0))
 
 (define (lint-expr-list-names-from
   [exprs : (& exprs ast.AstExprList)]
@@ -2878,7 +2880,7 @@
           (+ index 1))])))
 
 (define (lint-generated-meta-names
-  [meta : ast.AstGeneratedDeclMeta]
+  [meta : (& meta ast.AstGeneratedDeclMeta)]
   [names : LintNames]) : LintNames
   (match meta
     [(No) names]
@@ -2928,7 +2930,7 @@
   [names : LintNames]) : LintNames
   (let
     [with-meta : LintNames
-      (lint-generated-meta-names (ast.ast-decl-generated-meta decl) names)]
+      (lint-generated-meta-names (ast.ast-decl-generated-meta-ref decl) names)]
     (lint-decl-names decl with-meta)))
 
 (define (lint-decl-list-names
@@ -3746,7 +3748,7 @@
           (let
             [children : LintUnsafeScan
               (lint-unsafe-scan-children (ast.ast-node-get node-id) scope)]
-            (match (ast.ast-expr-unspan (& (ast.ast-node-get func)))
+            (match (ast.ast-expr-get-unspanned func)
               [(Var name)
                 (let
                   [with-string-use : LintUnsafeScan
@@ -3907,7 +3909,7 @@
   false)
 
 (define (lint-unsafe-decl-generated? [decl : (& decl ast.AstDecl)]) : bool
-  (match (ast.ast-decl-generated-meta decl)
+  (match (ast.ast-decl-generated-meta-ref decl)
     [(No) false]
     [(Some _ _ _ _) true]))
 
@@ -6256,7 +6258,7 @@
       state)))
 
 (define (lint-redundant-function-name-callee [expr : ast.AstExpr]) : String
-  (match (ast.ast-expr-unspan (& expr))
+  (match (ast.ast-expr-unspan-owned expr)
     [(Var name) (ci.intern-str name)]
     [_ ""]))
 
@@ -6264,8 +6266,7 @@
   [args : (& args ast.AstExprList)]) : String
   (if (= args.len 0)
     ""
-    (match (ast.ast-expr-unspan
-      (& (ast.ast-node-get (ast.ast-expr-list-get args 0 0))))
+    (match (ast.ast-expr-get-unspanned (ast.ast-expr-list-get args 0 0))
       [(Call fn-head _)
         (lint-redundant-function-name-callee (ast.ast-node-get fn-head))]
       [_ ""])))
@@ -6274,8 +6275,7 @@
   [args : (& args ast.AstExprList)]) : String
   (if (= args.len 0)
     ""
-    (match (ast.ast-expr-unspan
-      (& (ast.ast-node-get (ast.ast-expr-list-get args 0 0))))
+    (match (ast.ast-expr-get-unspanned (ast.ast-expr-list-get args 0 0))
       [(Var name) (lint-module-default-alias (ci.intern-str name))]
       [_ ""])))
 
@@ -6738,7 +6738,7 @@
 
 (define (lint-expr-id-bool-literal [id : i64]) : i64
   ;; 1 for `true`, 0 for `false`, -1 for anything else.
-  (match (ast.ast-expr-unspan (& (ast.ast-node-get id)))
+  (match (ast.ast-expr-get-unspanned id)
     [(Literal (Bool value))
       (if value
         1
@@ -6902,7 +6902,7 @@
 ;: a boolean literal or an unqualified variable read. Reading a `bool` copies
 ;: it, so no call, mutation, check, panic, move or borrow is removed.
 (define (lint-if-condition-atomic? [id : i64] [text : (& text str)]) : bool
-  (match (ast.ast-expr-unspan (& (ast.ast-node-get id)))
+  (match (ast.ast-expr-get-unspanned id)
     [(Literal (Bool _)) true]
     [(Var _) (not (string.contains text "."))]
     [_ false]))
@@ -8076,7 +8076,7 @@
                 (lint-unused-variable-expr source state span)
                 span))
             span)]
-        (match (ast.ast-expr-unspan (& (ast.ast-node-get binding)))
+        (match (ast.ast-expr-get-unspanned binding)
           [(Var name)
             (lint-unused-variable-index-scope name body read-state span)]
           [_ (lint-unused-variable-expr body read-state span)]))]
@@ -9083,10 +9083,9 @@
     [(or (Quote _) (Quasiquote _)) acc]
     [(MacroExpansion inner-box _ _)
       (lint-walk-expr (& (ast.ast-node-get inner-box)) threshold acc)]
-    ;; Neither Spanned nor MacroExpansion, so unspan copies `expr` itself.
     [_
       (lint-walk-expr-list
-        (& (ast.ast-expr-child-ids (ast.ast-expr-unspan expr)))
+        (& (ast.ast-expr-ref-child-ids expr))
         threshold
         acc
         0)]))

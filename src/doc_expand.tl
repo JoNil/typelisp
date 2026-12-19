@@ -397,9 +397,9 @@
 
 (define (doc-ast-expr-source [ctx : DocExpandContext] [expr-id : i64])
   (:cold) : String
-  (match (ast.ast-expr-unspan-with-segment-bases
+  (match (ast.ast-expr-segment-bases-get-unspanned
     ctx.expr-segment-bases
-    (& (ast.ast-expr-segment-bases-get ctx.expr-segment-bases expr-id)))
+    expr-id)
     [(Literal lit) (doc-ast-literal-source ctx lit)]
     [(Var name) (doc-expand-source-name ctx name)]
     [(Call callee args)
@@ -1019,7 +1019,7 @@
         [_
           (let
             [decl : ast.AstDecl (ast.ast-decl-list-ref decls index)]
-            (match (ast.ast-decl-generated-meta decl)
+            (match (ast.ast-decl-generated-meta-ref decl)
               [(Some _ _ _ _)
                 (match (doc-ast-decl-item ctx decl)
                   [(No) unit]
@@ -1194,7 +1194,7 @@
     (text_buf.render out)))
 
 (define (doc-expanded-generated-modules-from-source-docs-with-state-and-pools
-  [load-state : (& compiler_load.CompilerLoadSessionState)]
+  [load-state : (&mut compiler_load.CompilerLoadSessionState)]
   [job-state : tc.TcJobState]
   [source-path : String]
   [docs : doc_extract.DocExtraction]

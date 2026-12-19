@@ -10996,6 +10996,7 @@
                 (= head-position 3)
                 (= start (+ metadata-colon 1))
                 (or
+                  (string.eq spelling "c-export")
                   (string.eq spelling "cold")
                   (string.eq spelling "ignore")
                   (string.eq spelling "slow")
@@ -12306,7 +12307,10 @@
             (< i n)
             (not (source_text.source-text-line-break-end? text i n)))
             (+= i 1))
-          (if (and (> i start) (= (string.string-ref text (- i 1)) '\r'))
+          (if (and
+            (< i n)
+            (> i start)
+            (= (string.string-ref text (- i 1)) '\r'))
             (string.substring text start (- (- i 1) start))
             (string.substring text start (- i start))))))))
 

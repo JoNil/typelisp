@@ -387,7 +387,7 @@
   [type-segment-bases : i64]
   [index : be_state.CompilerBackendProgramIndex]
   [groups : compiler_liveness.CompilerLiveI64Set]
-  [instrs : compiler_ir_types.CompilerIrInstrSeq]) : compiler_liveness.CompilerLiveI64Set
+  [instrs : (& instrs compiler_ir_types.CompilerIrInstrSeq)]) : compiler_liveness.CompilerLiveI64Set
   (let
     [count : i64 (compiler_ir_types.compiler-ir-instr-seq-count instrs)]
     [out : compiler_liveness.CompilerLiveI64Set groups]
@@ -412,7 +412,7 @@
         [count : i64 (compiler_ir_types.compiler-ir-block-seq-count seq)]
         [out : compiler_liveness.CompilerLiveI64Set groups]
         (for [i (iterator.range 0 count)]
-          (match (compiler_ir_types.compiler-ir-block-seq-ref seq i)
+          (match (compiler_ir_types.compiler-ir-block-seq-borrow seq i)
             [(Block _ instrs)
               (set!
                 out
@@ -1410,7 +1410,7 @@
     [index : i64 0]
     (while (< index params.len)
       (begin
-        (match (compiler_ir_types.compiler-ir-param-seq-ref params index)
+        (match (compiler_ir_types.compiler-ir-param-seq-borrow params index)
           [(compiler_ir_types.CompilerIrParam.Param _ ty param-id)
             (when
               (= var-id param-id)
@@ -1432,7 +1432,7 @@
     [index : i64 0]
     (while (< index end)
       (begin
-        (match (compiler_ir_types.compiler-ir-instr-seq-ref instrs index)
+        (match (compiler_ir_types.compiler-ir-instr-seq-borrow instrs index)
           [(compiler_ir_types.CompilerIrInstr.Mov
               dst
               (compiler_ir_types.CompilerIrValue.Var src)
@@ -1452,7 +1452,7 @@
     [index : i64 0]
     (while (< index end)
       (begin
-        (match (compiler_ir_types.compiler-ir-instr-seq-ref instrs index)
+        (match (compiler_ir_types.compiler-ir-instr-seq-borrow instrs index)
           [(compiler_ir_types.CompilerIrInstr.Mov
               dst
               (compiler_ir_types.CompilerIrValue.Var src)
@@ -1494,7 +1494,7 @@
   [params : (& compiler_ir_types.CompilerIrParamSeq)]
   [snapshots : (& compiler_ir_types.CompilerIrInstrSeq)]
   [snapshot-count : i64]
-  [args : compiler_ir_types.CompilerIrCallArgs]
+  [args : (& args compiler_ir_types.CompilerIrCallArgs)]
   [target-types : compiler_ast_types.AstTypeList]
   [arg-index : i64]
   [int-idx : i64]
@@ -1507,7 +1507,7 @@
       (>= arg-index (compiler_ast_types.ast-type-list-len (& target-types))))
     (if (>= arg-index params.len)
       false
-      (match (compiler_ir_types.compiler-ir-param-seq-ref params arg-index)
+      (match (compiler_ir_types.compiler-ir-param-seq-borrow params arg-index)
         [(Param _ source-ty var-id)
           (if (>=
             arg-index
@@ -1568,7 +1568,7 @@
   [snapshots : (& compiler_ir_types.CompilerIrInstrSeq)]
   [snapshot-count : i64]
   [name : i64]
-  [args : compiler_ir_types.CompilerIrCallArgs]
+  [args : (& args compiler_ir_types.CompilerIrCallArgs)]
   [program-index : be_state.CompilerBackendProgramIndex]) : bool
   (if (be_operand.compiler-backend-index-function-defines? program-index name)
     (let
@@ -1609,7 +1609,7 @@
             params
             instrs
             last))
-          (match (compiler_ir_types.compiler-ir-instr-seq-ref instrs last)
+          (match (compiler_ir_types.compiler-ir-instr-seq-borrow instrs last)
             [(TailCall name args _)
               (compiler-backend-identity-tail-forwarder-call?
                 type-segment-bases
@@ -1724,9 +1724,9 @@
 (define (compiler-backend-spmd-outgoing-stack-space
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
-  [payload : compiler_ir_types.CompilerIrInstrSpmdCallPayload]
+  [payload : (& payload compiler_ir_types.CompilerIrInstrSpmdCallPayload)]
   [program-index : be_state.CompilerBackendProgramIndex]) : i64
-  (match payload.backend
+  (match (& payload.backend)
     [(Scalar)
       (compiler-backend-spmd-scalar-stack-arg-space
         type-segment-bases
@@ -1800,7 +1800,7 @@
   [target : be_state.CompilerBackendTarget]
   [convention : compiler_abi.CompilerCallConvention]
   [name : i64]
-  [args : compiler_ir_types.CompilerIrCallArgs]
+  [args : (& args compiler_ir_types.CompilerIrCallArgs)]
   [types : compiler_regalloc.CompilerRegVarTypes]
   [program-index : be_state.CompilerBackendProgramIndex]) : i64
   (let
@@ -1828,8 +1828,8 @@
 (define (compiler-backend-c-abi-indirect-stack-arg-space
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
-  [func : compiler_ir_types.CompilerIrValue]
-  [args : compiler_ir_types.CompilerIrCallArgs]
+  [func : (& func compiler_ir_types.CompilerIrValue)]
+  [args : (& args compiler_ir_types.CompilerIrCallArgs)]
   [types : compiler_regalloc.CompilerRegVarTypes]
   [program-index : be_state.CompilerBackendProgramIndex]) : i64
   (compiler-backend-call-stack-arg-space
@@ -1850,7 +1850,7 @@
 (define (compiler-backend-instr-outgoing-stack-space
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
-  [instr : compiler_ir_types.CompilerIrInstr]
+  [instr : (& instr compiler_ir_types.CompilerIrInstr)]
   [types : compiler_regalloc.CompilerRegVarTypes]
   [program-index : be_state.CompilerBackendProgramIndex]) : i64
   (match instr
@@ -1872,12 +1872,12 @@
         args
         types
         program-index)]
-    [(compiler_ir_types.CompilerIrInstr.CallIndirect (box payload))
+    [(compiler_ir_types.CompilerIrInstr.CallIndirect payload)
       (compiler-backend-closure-call-stack-arg-space
         type-segment-bases
         target
-        payload.args
-        payload.signature
+        (& payload.args)
+        (& payload.signature)
         program-index)]
     [(compiler_ir_types.CompilerIrInstr.TailCallIndirect _ args signature)
       (compiler-backend-closure-call-stack-arg-space
@@ -1886,42 +1886,41 @@
         args
         (& (compiler_ir_types.ir-type-unpack signature))
         program-index)]
-    [(compiler_ir_types.CompilerIrInstr.CallIndirectC (box payload))
+    [(compiler_ir_types.CompilerIrInstr.CallIndirectC payload)
       (compiler-backend-c-abi-indirect-stack-arg-space
         type-segment-bases
         target
-        payload.callee
-        payload.args
+        (& payload.callee)
+        (& payload.args)
         types
         program-index)]
     ;; Emission saves the result base in another 16 bytes after these arguments.
-    [(compiler_ir_types.CompilerIrInstr.CallCAbiStoreResult (box payload))
+    [(compiler_ir_types.CompilerIrInstr.CallCAbiStoreResult payload)
       (+
         (compiler-backend-named-call-stack-arg-space
           type-segment-bases
           target
           (Platform)
           payload.name
-          payload.args
+          (& payload.args)
           types
           program-index)
         16)]
-    [(compiler_ir_types.CompilerIrInstr.CallIndirectCAbiStoreResult
-        (box payload))
+    [(compiler_ir_types.CompilerIrInstr.CallIndirectCAbiStoreResult payload)
       (+
         (compiler-backend-c-abi-indirect-stack-arg-space
           type-segment-bases
           target
-          payload.callee
-          payload.args
+          (& payload.callee)
+          (& payload.args)
           types
           program-index)
         16)]
-    [(compiler_ir_types.CompilerIrInstr.SpmdCall payload-box)
+    [(compiler_ir_types.CompilerIrInstr.SpmdCall payload)
       (compiler-backend-spmd-outgoing-stack-space
         type-segment-bases
         target
-        (deref payload-box)
+        payload
         program-index)]
     [_ 0]))
 
@@ -1954,7 +1953,7 @@
               (compiler-backend-instr-outgoing-stack-space
                 type-segment-bases
                 target
-                (compiler_ir_types.compiler-ir-instr-seq-ref instrs index)
+                instr
                 types
                 program-index)]
             (set!
@@ -6209,7 +6208,7 @@
 (define (compiler-backend-phi-leading-dst-home-mask-seq-from
   [backend-state : be_state.CompilerBackendState]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
-  [instrs : compiler_ir_types.CompilerIrInstrSeq]
+  [instrs : (& instrs compiler_ir_types.CompilerIrInstrSeq)]
   [index : i64]) : i64
   (let
     [mask : i64 0]
@@ -6248,7 +6247,7 @@
 (define (compiler-backend-phi-leading-dst-home-mask-seq
   [backend-state : be_state.CompilerBackendState]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
-  [instrs : compiler_ir_types.CompilerIrInstrSeq]) : i64
+  [instrs : (& instrs compiler_ir_types.CompilerIrInstrSeq)]) : i64
   (compiler-backend-phi-leading-dst-home-mask-seq-from
     backend-state
     assignments
@@ -7066,7 +7065,7 @@
     [message : String ""]
     [failed : bool false]
     (while (< i n)
-      (match (compiler_ir_types.compiler-ir-instr-seq-ref instrs i)
+      (match (compiler_ir_types.compiler-ir-instr-seq-borrow instrs i)
         [(Phi dst inputs ty)
           (match (be_facts.compiler-backend-phi-input-value inputs from-label)
             [(Ok value)
@@ -7104,7 +7103,7 @@
 (define (compiler-backend-emit-leading-phi-copies
   [type-segment-bases : i64]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
-  [instrs : compiler_ir_types.CompilerIrInstrSeq]
+  [instrs : (& instrs compiler_ir_types.CompilerIrInstrSeq)]
   [from-label : i64]
   [program-index : be_state.CompilerBackendProgramIndex]
   [vars : i64]) : be_state.ResultCompilerBackend
@@ -7195,7 +7194,7 @@
         (str_cat.str-cat
           "backend: unknown block "
           (compiler_ir_types.compiler-ir-label-text target-label)))
-      (match (compiler_ir_types.compiler-ir-block-seq-ref blocks found)
+      (match (compiler_ir_types.compiler-ir-block-seq-borrow blocks found)
         [(Block _ instrs)
           (compiler-backend-function-state-set-current-phi-target-point!
             program-index.backend-state
@@ -7281,7 +7280,7 @@
         (str_cat.str-cat
           "backend: unknown block "
           (compiler_ir_types.compiler-ir-label-text target-label)))
-      (match (compiler_ir_types.compiler-ir-block-seq-ref blocks found)
+      (match (compiler_ir_types.compiler-ir-block-seq-borrow blocks found)
         [(Block _ instrs)
           (match (compiler-backend-leading-phi-copies-seq
             program-index.backend-state
@@ -7338,7 +7337,7 @@
 ;; may name M instead. The block itself is still emitted unchanged; only jump
 ;; operands move, so every label, span and switch-table entry stays valid.
 (define (compiler-backend-jump-only-leading-phis?
-  [instrs : compiler_ir_types.CompilerIrInstrSeq]
+  [instrs : (& instrs compiler_ir_types.CompilerIrInstrSeq)]
   [limit : i64]) : bool
   (let
     [i : i64 0]
@@ -7363,7 +7362,7 @@
     [i : i64 0]
     [clean : bool false]
     (while (< i n)
-      (match (compiler_ir_types.compiler-ir-block-seq-ref blocks i)
+      (match (compiler_ir_types.compiler-ir-block-seq-borrow blocks i)
         [(Block block-label instrs)
           (if (= block-label target)
             (begin
@@ -7397,7 +7396,7 @@
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [blocks : (& compiler_ir_types.CompilerIrBlockSeq)]
   [index : i64]) : i64
-  (match (compiler_ir_types.compiler-ir-block-seq-ref blocks index)
+  (match (compiler_ir_types.compiler-ir-block-seq-borrow blocks index)
     [(Block label instrs)
       (let
         [function-state : be_state.CompilerBackendFunctionState
@@ -7406,7 +7405,7 @@
         [target : i64
           (if (< count 1)
             (compiler_ir_types.compiler-ir-label-none)
-            (match (compiler_ir_types.compiler-ir-instr-seq-ref
+            (match (compiler_ir_types.compiler-ir-instr-seq-borrow
               instrs
               (- count 1))
               [(Jump next) next]
@@ -8283,6 +8282,37 @@
       (+ (array-ref index 1) 1)
       block)))
 
+(define (compiler-backend-shared-return-block-count-borrow
+  [backend-state : be_state.CompilerBackendState]
+  [label : i64]
+  [instrs : (& instrs compiler_ir_types.CompilerIrInstrSeq)]) : i64
+  ;; Borrowed-input form of compiler-backend-shared-return-block-count for
+  ;; callers that hold a block borrow rather than an owned instruction seq.
+  (let
+    [function-state : be_state.CompilerBackendFunctionState
+      (be_state.compiler-backend-state-function-state backend-state)]
+    [bare-label : String
+      (be_state.compiler-backend-function-state-string
+        function-state
+        be_state.compiler-backend-function-string-shrinkwrap-bare-label)]
+    (if (or
+      (and
+        (not (string.eq bare-label ""))
+        (be_operand.compiler-backend-string-prefix-at?
+          (compiler_ir_types.compiler-ir-label-text label)
+          bare-label
+          0))
+      (be_scalar.compiler-backend-swb-bare-label? backend-state label))
+      0
+      (let
+        [count : i64 instrs.len]
+        [out : i64 0]
+        (for [i (iterator.range 0 count)]
+          (match (compiler_ir_types.compiler-ir-instr-seq-borrow instrs i)
+            [(Return _) (+= out 1)]
+            [_ unit]))
+        out))))
+
 (define (compiler-backend-edge-index-build
   [backend-state : be_state.CompilerBackendState]
   [blocks : (& compiler_ir_types.CompilerIrBlockSeq)]) : (__tl_dyn-array i64)
@@ -8314,13 +8344,13 @@
     (set! (array-ref index (+ returns-at count)) 0)
     (set! i (- count 1))
     (while (>= i 0)
-      (match (compiler_ir_types.compiler-ir-block-seq-ref blocks i)
+      (match (compiler_ir_types.compiler-ir-block-seq-borrow blocks i)
         [(Block label instrs)
           (set!
             (array-ref index (+ returns-at i))
             (+
               (array-ref index (+ returns-at (+ i 1)))
-              (be_scalar.compiler-backend-shared-return-block-count
+              (compiler-backend-shared-return-block-count-borrow
                 backend-state
                 label
                 instrs)))
@@ -8442,7 +8472,7 @@
                 [stack-idx : i64 0]
                 [count : i64 0]
                 (for [index (iterator.range 0 params.len)]
-                  (match (compiler_ir_types.compiler-ir-param-seq-ref
+                  (match (compiler_ir_types.compiler-ir-param-seq-borrow
                     params
                     index)
                     [(Param _ ty var-id)
@@ -8852,7 +8882,7 @@
   [found : be_state.CompilerBackendPhiReturnMatch]) : be_state.ResultBackendPhiReturnMatch
   (if (>= index last-index)
     (Ok found)
-    (match (compiler_ir_types.compiler-ir-instr-seq-ref instrs index)
+    (match (compiler_ir_types.compiler-ir-instr-seq-borrow instrs index)
       [(Phi dst inputs _)
         (let
           [incoming
@@ -8886,7 +8916,7 @@
     (let
       [last-index : i64
         (- (compiler_ir_types.compiler-ir-instr-seq-count instrs) 1)]
-      [last (compiler_ir_types.compiler-ir-instr-seq-ref instrs last-index)]
+      [last (compiler_ir_types.compiler-ir-instr-seq-borrow instrs last-index)]
       (match last
         [(Return maybe)
           (match maybe
@@ -8979,7 +9009,7 @@
     [found : i64 (compiler-backend-edge-index-find (& edge-index) target-label)]
     (if (< found 0)
       (Ok "")
-      (match (compiler_ir_types.compiler-ir-block-seq-ref blocks found)
+      (match (compiler_ir_types.compiler-ir-block-seq-borrow blocks found)
         [(Block _ instrs)
           (compiler-backend-emit-trivial-phi-return-edge-instrs
             type-segment-bases
@@ -12576,97 +12606,98 @@
 (define (compiler-backend-fuse-alloc-zero-blocks
   [program-index : be_state.CompilerBackendProgramIndex]
   [blocks : compiler_ir_types.CompilerIrBlockList]) : compiler_ir_types.CompilerIrBlockList
-  (match (& blocks)
+  (match blocks
     [(Array seq)
       (let
         [block-count : i64 (compiler_ir_types.compiler-ir-block-seq-count seq)]
-        [rebuilt : (__tl_dyn-array compiler_ir_types.CompilerIrBlock)
-          (__tl_make-array compiler_ir_types.CompilerIrBlock 0)]
+        [fused-counts : (__tl_dyn-array i64) (__tl_make-array i64 block-count)]
+        [any-fused : bool false]
         (for [b (iterator.range 0 block-count)]
           (match (compiler_ir_types.compiler-ir-block-seq-borrow seq b)
-            [(Block label instrs)
+            [(Block _ instrs)
               (let
                 [n : i64 instrs.len]
                 [fused : i64 0]
-                [_count : unit
-                  (for [j (iterator.range 1 n)]
-                    (when
-                      (compiler-backend-alloc-zero-pair?
-                        (compiler_ir_types.compiler-ir-instr-seq-borrow
-                          instrs
-                          (- j 1))
-                        (compiler_ir_types.compiler-ir-instr-seq-borrow
-                          instrs
-                          j))
-                      (+= fused 1)))]
+                (for [j (iterator.range 1 n)]
+                  (when
+                    (compiler-backend-alloc-zero-pair?
+                      (compiler_ir_types.compiler-ir-instr-seq-borrow
+                        instrs
+                        (- j 1))
+                      (compiler_ir_types.compiler-ir-instr-seq-borrow instrs j))
+                    (+= fused 1)))
+                (set! (array-ref fused-counts b) fused)
+                (when (> fused 0) (set! any-fused true)))]))
+        (if (not any-fused)
+          (Array seq)
+          (begin
+            (for [b (iterator.range 0 block-count)]
+              (let
+                [fused : i64 (array-ref fused-counts b)]
                 (when
                   (> fused 0)
-                  (let
-                    [out : (__tl_dyn-array compiler_ir_types.CompilerIrInstr)
-                      (__tl_make-array
-                        compiler_ir_types.CompilerIrInstr
-                        (- n fused))]
-                    [at : i64 0]
-                    [j : i64 0]
-                    (while (< j n)
-                      (begin
-                        (if (and
-                          (< (+ j 1) n)
-                          (compiler-backend-alloc-zero-pair?
-                            (compiler_ir_types.compiler-ir-instr-seq-borrow
-                              instrs
-                              j)
-                            (compiler_ir_types.compiler-ir-instr-seq-borrow
-                              instrs
-                              (+ j 1))))
-                          (match (compiler_ir_types.compiler-ir-instr-seq-borrow
-                            instrs
-                            j)
-                            [(Call dst _ (One size) _)
-                              (set!
-                                (array-ref out at)
-                                (Call
-                                  dst
-                                  (if (az-elidable?
-                                    program-index
+                  (match (compiler_ir_types.compiler-ir-block-seq-take!
+                    (&mut seq)
+                    b)
+                    [(Block label instrs)
+                      (let
+                        [n : i64 instrs.len]
+                        [out : (__tl_dyn-array
+                          compiler_ir_types.CompilerIrInstr)
+                          (__tl_make-array
+                            compiler_ir_types.CompilerIrInstr
+                            (- n fused))]
+                        [at : i64 0]
+                        [j : i64 0]
+                        (while (< j n)
+                          (let
+                            [fuse-pair? : bool
+                              (and
+                                (< (+ j 1) n)
+                                (compiler-backend-alloc-zero-pair?
+                                  (compiler_ir_types.compiler-ir-instr-seq-borrow
                                     instrs
-                                    dst
-                                    size
-                                    (+ j 2)
-                                    n)
-                                    cbi.compiler-builtin-id-tl-alloc
-                                    cbi.compiler-builtin-id-tl-alloc-zeroed)
-                                  (One size)
-                                  (compiler_ir_types.CompilerIrType 9)))
-                              (set! j (+ j 2))]
-                            [_ (set! j (+ j 1))])
-                          (begin
-                            (set!
-                              (array-ref out at)
-                              (compiler_ir_types.compiler-ir-instr-seq-ref
-                                instrs
-                                j))
-                            (set! j (+ j 1))))
-                        (set! at (+ at 1))))
-                    (when
-                      (= (array-length rebuilt) 0)
-                      (set!
-                        rebuilt
-                        (__tl_make-array
-                          compiler_ir_types.CompilerIrBlock
-                          block-count))
-                      (for [k (iterator.range 0 block-count)]
+                                    j)
+                                  (compiler_ir_types.compiler-ir-instr-seq-borrow
+                                    instrs
+                                    (+ j 1))))]
+                            (if fuse-pair?
+                              (begin
+                                (match (compiler_ir_types.compiler-ir-instr-seq-borrow
+                                  instrs
+                                  j)
+                                  [(Call dst _ (One size) _)
+                                    (set!
+                                      (array-ref out at)
+                                      (Call
+                                        dst
+                                        (if (az-elidable?
+                                          program-index
+                                          (& instrs)
+                                          dst
+                                          size
+                                          (+ j 2)
+                                          n)
+                                          cbi.compiler-builtin-id-tl-alloc
+                                          cbi.compiler-builtin-id-tl-alloc-zeroed)
+                                        (One size)
+                                        (compiler_ir_types.CompilerIrType 9)))]
+                                  [_ unit])
+                                (set! j (+ j 2)))
+                              (begin
+                                (set!
+                                  (array-ref out at)
+                                  (compiler_ir_types.compiler-ir-instr-seq-take!
+                                    (&mut instrs)
+                                    j))
+                                (set! j (+ j 1)))))
+                          (set! at (+ at 1)))
                         (set!
-                          (array-ref rebuilt k)
-                          (compiler_ir_types.compiler-ir-block-seq-ref seq k))))
-                    (set!
-                      (array-ref rebuilt b)
-                      (Block
-                        label
-                        (compiler_ir_types.CompilerIrInstrSeq out at))))))]))
-        (if (= (array-length rebuilt) 0)
-          blocks
-          (Array (compiler_ir_types.CompilerIrBlockSeq rebuilt block-count))))]))
+                          (array-ref seq.slots b)
+                          (Block
+                            label
+                            (compiler_ir_types.CompilerIrInstrSeq out at))))]))))
+            (Array seq))))]))
 
 ;; Use the caller's aggregate bank walk. A parameter that advances the GP
 ;; bank by two and takes no stack space has exactly the same transport as
@@ -13005,18 +13036,22 @@
   [params : (& params compiler_ir_types.CompilerIrParamSeq)]
   [vars : i64]
   [blocks : compiler_ir_types.CompilerIrBlockList]) : compiler_ir_types.CompilerIrBlockList
-  (match (& blocks)
+  (match blocks
     [(Array seq)
       (if (<= vars 0)
-        blocks
+        (Array seq)
         (let
           [calls : CompilerBackendSretReuseCalls
-            (compiler-backend-sret-reuse-admit program-index params vars seq)]
+            (compiler-backend-sret-reuse-admit
+              program-index
+              params
+              vars
+              (& seq))]
           (if (= calls.count 0)
-            blocks
+            (Array seq)
             (let
               [block-count : i64
-                (compiler_ir_types.compiler-ir-block-seq-count seq)]
+                (compiler_ir_types.compiler-ir-block-seq-count (& seq))]
               [map : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
               [_unmapped : unit
                 (for [v (iterator.range 0 vars)]
@@ -13030,76 +13065,62 @@
                 (compiler_optimize.OptOperandRewrite.Rename map)]
               [rw : compiler_ir_types.CompilerIrInstrRewrite
                 (compiler_ir_types.compiler-ir-instr-rewrite-new)]
-              [rebuilt : (__tl_dyn-array compiler_ir_types.CompilerIrBlock)
-                (__tl_make-array compiler_ir_types.CompilerIrBlock 0)]
               [start : i64 (array-ref calls.site 0)]
               [start-block : i64
                 (/ start compiler-backend-sret-reuse-block-stride)]
               (for [b (iterator.range start-block block-count)]
-                (match (compiler_ir_types.compiler-ir-block-seq-borrow seq b)
+                (match (compiler_ir_types.compiler-ir-block-seq-take!
+                  (&mut seq)
+                  b)
                   [(Block label instrs)
                     (let
                       [base : i64
                         (* b compiler-backend-sret-reuse-block-stride)]
                       [n : i64 instrs.len]
-                      [out : (__tl_dyn-array compiler_ir_types.CompilerIrInstr)
-                        (__tl_make-array compiler_ir_types.CompilerIrInstr 0)]
-                      (for [j
-                        (iterator.range
-                          (if (= b start-block)
-                            (+ (- start base) 1)
-                            0)
-                          n)]
-                        (let
-                          [instr : (& instrs compiler_ir_types.CompilerIrInstr)
+                      [start-j : i64
+                        (if (= b start-block)
+                          (+ (- start base) 1)
+                          0)]
+                      [changed? : bool false]
+                      (for [j (iterator.range start-j n)]
+                        (when
+                          (compiler-backend-sret-reuse-renames?
+                            (& calls.fills)
+                            (+ base j)
                             (compiler_ir_types.compiler-ir-instr-seq-borrow
                               instrs
-                              j)]
-                          (when
-                            (compiler-backend-sret-reuse-renames?
-                              (& calls.fills)
-                              (+ base j)
-                              instr)
-                            (when
-                              (= (array-length out) 0)
-                              (set!
-                                out
-                                (__tl_make-array
-                                  compiler_ir_types.CompilerIrInstr
-                                  n))
-                              (for [k (iterator.range 0 n)]
-                                (set!
-                                  (array-ref out k)
-                                  (compiler_ir_types.compiler-ir-instr-seq-ref
-                                    instrs
-                                    k))))
-                            (set!
-                              (array-ref out j)
-                              (compiler_optimize.opt-rewrite-operands
-                                (&mut rw)
-                                (& rename)
-                                instr)))))
-                      (when
-                        (> (array-length out) 0)
-                        (when
-                          (= (array-length rebuilt) 0)
-                          (set!
-                            rebuilt
+                              j))
+                          (set! changed? true)))
+                      (if (not changed?)
+                        (set! (array-ref seq.slots b) (Block label instrs))
+                        (let
+                          [out : (__tl_dyn-array
+                            compiler_ir_types.CompilerIrInstr)
                             (__tl_make-array
-                              compiler_ir_types.CompilerIrBlock
-                              block-count))
-                          (for [k (iterator.range 0 block-count)]
-                            (set!
-                              (array-ref rebuilt k)
-                              (compiler_ir_types.compiler-ir-block-seq-ref
-                                seq
-                                k))))
-                        (set!
-                          (array-ref rebuilt b)
-                          (Block
-                            label
-                            (compiler_ir_types.CompilerIrInstrSeq out n)))))]))
-              (if (= (array-length rebuilt) 0)
-                blocks
-                (Array
-                  (compiler_ir_types.CompilerIrBlockSeq rebuilt block-count)))))))]))
+                              compiler_ir_types.CompilerIrInstr
+                              n)]
+                          (for [j (iterator.range 0 n)]
+                            (let
+                              [instr
+                                (compiler_ir_types.compiler-ir-instr-seq-take!
+                                  (&mut instrs)
+                                  j)]
+                              (set!
+                                (array-ref out j)
+                                (if (and
+                                  (>= j start-j)
+                                  (compiler-backend-sret-reuse-renames?
+                                    (& calls.fills)
+                                    (+ base j)
+                                    (& instr)))
+                                  (compiler_optimize.opt-rewrite-operands
+                                    (&mut rw)
+                                    (& rename)
+                                    (& instr))
+                                  instr))))
+                          (set!
+                            (array-ref seq.slots b)
+                            (Block
+                              label
+                              (compiler_ir_types.CompilerIrInstrSeq out n))))))]))
+              (Array seq)))))]))

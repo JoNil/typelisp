@@ -363,7 +363,7 @@
 (define (install-addr-taken [func : (& func ir.CompilerIrFunction)]) : unit
   (opt.opt-function-addr-taken-install!
     (opt.opt-function-frame func)
-    (& (opt.opt-function-blocks func))))
+    (opt.opt-function-blocks func)))
 
 (define (install-addr-taken-blocks
   [frame : i64]
@@ -873,9 +873,8 @@
              exit:
              return %4
              }"))]
-      [blocks (opt.opt-function-blocks func)]
-      [context
-        (opt.opt-cfg-context-build (ir.clone-compiler-ir-block-list (& blocks)))]
+      [blocks (opt.opt-function-blocks (& func))]
+      [context (opt.opt-cfg-context-build blocks)]
       [state
         (opt.OptLoopCallRewriteState
           16
@@ -891,7 +890,7 @@
           [(No) false]
           [(Some block)
             (match (opt.opt-loop-call-admitted-shape
-              (& blocks)
+              blocks
               (ir.compiler-ir-label "entry")
               (& block)
               (&mut state))

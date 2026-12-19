@@ -1420,7 +1420,7 @@
 
 (define (tli-hydrate-decl-meta [comptime-only : bool] [markers : i64]) : ast.AstDeclMeta
   (if comptime-only
-    (ast.AstDeclMeta (box (ast.AstDeclMetaValue.Comptime No markers)))
+    (ast.AstDeclMeta.Rich (box (ast.AstDeclMetaValue.Comptime No markers)))
     (ast.ast-decl-meta-runtime-with-aggregate-markers markers)))
 
 (define (tli-hydrate-wrap-unsafe [unsafe-decl : bool] [decl : ast.AstDecl]) : ast.AstDecl
@@ -1526,13 +1526,10 @@
       (intern.intern-source-name-session-handle-from-state (& interns)))))
 
 (define (tli-template-decl? [decl : (& ast.AstDecl)]) : bool
-  (match (ast.ast-decl-unwrapped decl)
+  (match (ast.ast-decl-unwrapped-ref decl)
     [(DefFn _ _ params _ _ _)
       (any? [index (iterator.range 0 params.len)]
-        (match (ast.ast-param-list-get
-          (& params)
-          index
-          (ast.ast-param-fallback))
+        (match (ast.ast-param-list-get params index (ast.ast-param-fallback))
           [(Param _ _ comptime?) comptime?]))]
     [_ false]))
 
@@ -1674,18 +1671,18 @@
     (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
       (let
         [decl : ast.AstDecl (ast.ast-decl-list-ref decls index)]
-        (match (ast.ast-decl-unwrapped (& decl))
+        (match (ast.ast-decl-unwrapped-ref (& decl))
           [(DefFn _ _ params ret body _)
             (tli-template-check-expr-id! (&mut bounds) body)
             (tli-template-check-type! (&mut bounds) ret)
             (for [param-index (iterator.range 0 params.len)]
               (match (ast.ast-param-list-get
-                (& params)
+                params
                 param-index
                 (ast.ast-param-fallback))
                 [(Param _ ty _) (tli-template-check-type! (&mut bounds) ty)]))]
           [_ (set! bounds.valid false)])
-        (match (ast.ast-decl-generated-meta (& decl))
+        (match (ast.ast-decl-generated-meta-ref (& decl))
           [(Some _ _ args _)
             (for [arg-index (iterator.range 0 args.len)]
               (tli-template-check-expr-id!

@@ -1,9 +1,9 @@
 ;; compiler_typecheck_api.tl - Public typechecker API used by compiler tools.
-(import compiler_owned_view as owned_view)
 (import stdlib.vector)
 (import stdlib.string)
 (import (vector.vector String) as svec)
 (import compiler_typecheck_core as tc_core)
+(import compiler_ffi_abi as ffi_abi)
 (import compiler_load as load)
 (import compiler_specialize as spec)
 (import compiler_ast_types as ast)
@@ -50,6 +50,23 @@
   (semantic-observer tc_core.TcSemanticObserver)
   (retain-global-call-effects bool))
 
+;; One typecheck run borrowing caller-owned loader and prefix-cache state.
+(defstruct TypecheckBorrowedRequest
+  (:lifetimes load prefix)
+  (load-state (&mut load load.CompilerLoadSessionState))
+  (prefix-cache (& prefix tc_core.TcPrefixSnapshotCacheState))
+  (job-state tc_core.TcJobState)
+  (program ast.AstProgram)
+  (paths ast.AstDeclPathList)
+  (stdlib-roots svec.Vec)
+  (source-root String)
+  (cfgs sym_i64_env.SymI64Env)
+  (cache-scope String)
+  (pools ast.AstNodePoolContext)
+  (intern-state ci.InternCompatState)
+  (semantic-observer tc_core.TcSemanticObserver)
+  (retain-global-call-effects bool))
+
 ;; A serial/test run: the serial loader, prefix-cache and job state, and the
 ;; active pools and intern state, captured in that order.
 (define (typecheck-request-serial
@@ -66,7 +83,7 @@
       (load.compiler-load-serial-test-session-state)]
     (TypecheckRequest
       load-state
-      (tc_core.tc-prefix-snapshot-serial-test-cache-state-shared-view)
+      (tc_core.tc-prefix-snapshot-serial-test-cache-state-handle)
       (tc_core.tc-serial-job-state)
       program
       paths
@@ -83,6 +100,12 @@
   (:cold) : tc_core.ResultCompilerTypecheck
   (tc_core.tc-typecheck-checked-result-summary
     (typecheck-compiler-request-checked request)))
+
+(define (typecheck-compiler-borrowed-request
+  [request : (TypecheckBorrowedRequest load prefix)])
+  (:cold) : tc_core.ResultCompilerTypecheck
+  (tc_core.tc-typecheck-checked-result-summary
+    (typecheck-compiler-borrowed-request-checked request)))
 
 ;; Serial/test entries.
 (define (typecheck-compiler-program-with-paths-cache
@@ -125,7 +148,7 @@
 ;; POST-EXPAND sees the expanded program before specialization: a test harness
 ;; prunes it to what its tests reach (#11196); other callers keep it whole.
 (define (typecheck-compiler-generate-and-expand!
-  [load-state : load.CompilerLoadSessionState]
+  [load-state : (&mut load.CompilerLoadSessionState)]
   [job-state : tc_core.TcJobState]
   [program : (& ast.AstProgram)]
   [paths : (& ast.AstDeclPathList)]
@@ -165,7 +188,7 @@
               stdlib-roots
               source-root
               cfgs
-              (owned_view.compiler-owned-reference-shared-view intern-state))]
+              intern-state)]
           [macro-result : tc_core.ResultMacroExpand (post-expand expanded)]
           (ast.ast-node-pool-context-capture-writes! pools)
           (ci.intern-compat-state-capture-from-globals! intern-state)
@@ -241,7 +264,7 @@
     [intern-state : ci.InternCompatState intern-state]
     [phase-result : ResultCompilerDocExpand
       (match (typecheck-compiler-generate-and-expand!
-        load-state
+        (&mut load-state)
         job-state
         (& program)
         (& paths)
@@ -265,14 +288,15 @@
 ;; Generate declaration families before type-directed macro expansion; then
 ;; normalize generated declarations, specialize if needed, and typecheck once.
 ;; Summary and checked callers use the same owner publication and pool guards.
-(define (typecheck-compiler-request-checked [request : TypecheckRequest])
+(define (typecheck-compiler-borrowed-request-checked
+  [request : (TypecheckBorrowedRequest load prefix)])
   (:cold) : tc_core.ResultCompilerTypecheckChecked
-  (typecheck-compiler-request-checked-with-post-expand
+  (typecheck-compiler-borrowed-request-checked-with-post-expand
     request
     typecheck-post-expand-keep))
 
-(define (typecheck-compiler-request-checked-with-post-expand
-  [request : TypecheckRequest]
+(define (typecheck-compiler-borrowed-request-checked-with-post-expand
+  [request : (TypecheckBorrowedRequest load prefix)]
   [post-expand : (-> tc_core.ResultMacroExpand tc_core.ResultMacroExpand)])
   (:cold) : tc_core.ResultCompilerTypecheckChecked
   (let
@@ -293,7 +317,7 @@
         request.semantic-observer)]
     [checked-result : tc_core.ResultCompilerTypecheckChecked
       (match request
-        [(TypecheckRequest
+        [(TypecheckBorrowedRequest
             load-state
             prefix-cache
             job-state
@@ -314,7 +338,7 @@
             (tc_core.tc-typecheck-checked-result-with-pool-check
               job-state
               (match (typecheck-compiler-generate-and-expand!
-                (owned_view.compiler-owned-shared-view load-state)
+                load-state
                 job-state
                 (& program)
                 (& paths)
@@ -331,20 +355,24 @@
                     pools
                     (&mut intern-state))
                     [(Ok final-program final-paths)
-                      (tc_core.typecheck-compiler-specialized-program-with-paths-checked-cache-with-pools-and-source-names-and-prefix-cache-state-and-intern-state
-                        load-state
-                        prefix-cache
-                        job-state
-                        final-program
-                        final-paths
-                        stdlib-roots
-                        cache-scope
-                        pools
-                        (ci.intern-source-name-session-handle
-                          (ci.intern-source-name-session-from-state
-                            intern-state))
-                        intern-state
-                        retain-global-call-effects)]
+                      (let
+                        [source-names : ci.InternSourceNameSessionHandle
+                          (ci.intern-source-name-session-handle
+                            (ci.intern-source-name-session-from-state
+                              (& intern-state)))]
+                        (ffi_abi.ffi-abi-validate-checked-result
+                          (tc_core.typecheck-compiler-specialized-program-with-paths-checked-cache-with-pools-and-source-names-and-prefix-cache-state-and-intern-state
+                            load-state
+                            prefix-cache
+                            job-state
+                            (& final-program)
+                            final-paths
+                            stdlib-roots
+                            cache-scope
+                            pools
+                            source-names
+                            (&mut intern-state)
+                            retain-global-call-effects)))]
                     [(Err diag)
                       (Err (cdiag.compiler-diagnostic-list-box-single diag))])]
                 [(Err diag)
@@ -357,6 +385,48 @@
     (unsafe
       (ast.ast-pool-selection-restore! saved-selection))
     checked-result))
+
+(define (typecheck-compiler-request-checked [request : TypecheckRequest])
+  (:cold) : tc_core.ResultCompilerTypecheckChecked
+  (typecheck-compiler-request-checked-with-post-expand
+    request
+    typecheck-post-expand-keep))
+
+(define (typecheck-compiler-request-checked-with-post-expand
+  [request : TypecheckRequest]
+  [post-expand : (-> tc_core.ResultMacroExpand tc_core.ResultMacroExpand)])
+  (:cold) : tc_core.ResultCompilerTypecheckChecked
+  (match request
+    [(TypecheckRequest
+        load-state
+        prefix-cache
+        job-state
+        program
+        paths
+        stdlib-roots
+        source-root
+        cfgs
+        cache-scope
+        pools
+        intern-state
+        semantic-observer
+        retain-global-call-effects)
+      (typecheck-compiler-borrowed-request-checked-with-post-expand
+        (TypecheckBorrowedRequest
+          (&mut load-state)
+          (& prefix-cache)
+          job-state
+          program
+          paths
+          stdlib-roots
+          source-root
+          cfgs
+          cache-scope
+          pools
+          intern-state
+          semantic-observer
+          retain-global-call-effects)
+        post-expand)]))
 
 (define (typecheck-compiler-program-with-paths-checked-cache
   [program : ast.AstProgram]

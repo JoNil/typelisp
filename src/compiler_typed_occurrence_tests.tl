@@ -1981,124 +1981,153 @@
       (symbols.compiler-symbols-empty-with-decls 1)]
     [registries : symbols.CompilerRegistries
       (symbols.compiler-registries-empty)]
-    [lease : (typed.TypedBodyLease registries)
-      (typed-test-resolution-lease
-        (& state)
-        (& declarations)
-        (& registries)
-        (cast 89 : u64))]
-    [store : typed.TypedStore (typed-test-store (& lease))]
-    [other-body : (typed.TypedBodyLease registries)
-      (typed-test-resolution-lease
-        (& state)
-        (& declarations)
-        (& registries)
-        (cast 97 : u64))]
-    [wrong-body : bool
-      (typed-test-add-lease-error? (&mut store) (& other-body))]
-    [other-pools : (typed.TypedBodyLease registries)
-      (typed.typed-body-lease
-        lease.body
-        (ast.AstNodePoolContext
-          lease.pools.expr-pool
-          (+ lease.pools.type-pool (cast 1 : u64))
-          lease.pools.owner-arena)
-        (& state)
-        lease.resolutions
-        16
-        (typed.TypedResolutionAuthority.Symbols
-          (symbols.compiler-resolution-lease-capture
+    [old-type-revision : symbols.CompilerSymbolMapRevision
+      (match (& declarations)
+        [(CompilerSymbols _ types _ _ _ _)
+          (symbols.compiler-symbol-map-revision types)])]
+    [old-field-revision : symbols.CompilerSymbolMapRevision
+      (match (& registries)
+        [(CompilerRegistries _ fields _)
+          (symbols.compiler-symbol-map-revision fields)])]
+    [before-mutation : bool
+      (let
+        [lease : (typed.TypedBodyLease registries)
+          (typed-test-resolution-lease
+            (& state)
             (& declarations)
-            (& registries))))]
-    [wrong-pools : bool
-      (typed-test-add-lease-error? (&mut store) (& other-pools))]
-    [other-count : (typed.TypedBodyLease registries)
-      (typed.typed-body-lease
-        lease.body
-        lease.pools
-        (& state)
-        lease.resolutions
-        17
-        (typed.TypedResolutionAuthority.Symbols
-          (symbols.compiler-resolution-lease-capture
+            (& registries)
+            (cast 89 : u64))]
+        [store : typed.TypedStore (typed-test-store (& lease))]
+        [other-body : (typed.TypedBodyLease registries)
+          (typed-test-resolution-lease
+            (& state)
             (& declarations)
-            (& registries))))]
-    [wrong-count : bool
-      (typed-test-add-lease-error? (&mut store) (& other-count))]
-    [other-state : ci.InternCompatState (ci.intern-compat-state-new)]
-    [other-interner : (typed.TypedBodyLease other-state)
-      (typed.typed-body-lease
-        lease.body
-        lease.pools
-        (& other-state)
-        lease.resolutions
-        16
-        (typed.TypedResolutionAuthority.Symbols
-          (symbols.compiler-resolution-lease-capture
+            (& registries)
+            (cast 97 : u64))]
+        [wrong-body : bool
+          (typed-test-add-lease-error? (&mut store) (& other-body))]
+        [other-pools : (typed.TypedBodyLease registries)
+          (typed.typed-body-lease
+            lease.body
+            (ast.AstNodePoolContext
+              lease.pools.expr-pool
+              (+ lease.pools.type-pool (cast 1 : u64))
+              lease.pools.owner-arena)
+            (& state)
+            lease.resolutions
+            16
+            (typed.TypedResolutionAuthority.Symbols
+              (symbols.compiler-resolution-lease-capture
+                (& declarations)
+                (& registries))))]
+        [wrong-pools : bool
+          (typed-test-add-lease-error? (&mut store) (& other-pools))]
+        [other-count : (typed.TypedBodyLease registries)
+          (typed.typed-body-lease
+            lease.body
+            lease.pools
+            (& state)
+            lease.resolutions
+            17
+            (typed.TypedResolutionAuthority.Symbols
+              (symbols.compiler-resolution-lease-capture
+                (& declarations)
+                (& registries))))]
+        [wrong-count : bool
+          (typed-test-add-lease-error? (&mut store) (& other-count))]
+        [other-state : ci.InternCompatState (ci.intern-compat-state-new)]
+        [other-interner : (typed.TypedBodyLease other-state)
+          (typed.typed-body-lease
+            lease.body
+            lease.pools
+            (& other-state)
+            lease.resolutions
+            16
+            (typed.TypedResolutionAuthority.Symbols
+              (symbols.compiler-resolution-lease-capture
+                (& declarations)
+                (& registries))))]
+        [wrong-interner : bool
+          (typed-test-add-lease-error? (&mut store) (& other-interner))]
+        [unsealed : (typed.TypedBodyLease registries)
+          (typed-test-unsealed-lease
+            (& state)
             (& declarations)
-            (& registries))))]
-    [wrong-interner : bool
-      (typed-test-add-lease-error? (&mut store) (& other-interner))]
-    [unsealed : (typed.TypedBodyLease registries)
-      (typed-test-unsealed-lease
-        (& state)
-        (& declarations)
-        (& registries)
-        (cast 89 : u64))]
-    [unsealed-rejected : bool
-      (and
-        (typed-test-add-lease-error? (&mut store) (& unsealed))
-        (match (typed.typed-store-new (& unsealed) (typed-test-limits))
-          [(typed.TypedStoreResult.Err error)
-            (match error
-              [(typed.TypedError.Lease) true]
-              [_ false])]
-          [(typed.TypedStoreResult.Ok _) false]))]
-    [twin : (typed.TypedBodyLease registries)
-      (typed.typed-body-lease
-        lease.body
-        lease.pools
-        (& state)
-        lease.resolutions
-        lease.resolution-count
-        (typed.TypedResolutionAuthority.Symbols
-          (symbols.compiler-resolution-lease-capture
-            (& declarations)
-            (& registries))))]
-    [twin-binds : bool
-      (and
-        (typed-test-add-ok? (&mut store) (& twin))
-        (typed-test-add-ok? (&mut store) (& lease)))]
-    [scratch : symbols.CompilerSymbolMap
-      (symbols.compiler-symbol-map-with-capacity 4)]
-    [_scratch : unit (symbols.compiler-symbol-map-put! (&mut scratch) 1 10)]
-    [unrelated : bool (typed-test-add-ok? (&mut store) (& lease))]
-    [_field : symbols.CompilerRegistries
+            (& registries)
+            (cast 89 : u64))]
+        [unsealed-rejected : bool
+          (and
+            (typed-test-add-lease-error? (&mut store) (& unsealed))
+            (match (typed.typed-store-new (& unsealed) (typed-test-limits))
+              [(typed.TypedStoreResult.Err error)
+                (match error
+                  [(typed.TypedError.Lease) true]
+                  [_ false])]
+              [(typed.TypedStoreResult.Ok _) false]))]
+        [twin : (typed.TypedBodyLease registries)
+          (typed.typed-body-lease
+            lease.body
+            lease.pools
+            (& state)
+            lease.resolutions
+            lease.resolution-count
+            (typed.TypedResolutionAuthority.Symbols
+              (symbols.compiler-resolution-lease-capture
+                (& declarations)
+                (& registries))))]
+        [twin-binds : bool
+          (and
+            (typed-test-add-ok? (&mut store) (& twin))
+            (typed-test-add-ok? (&mut store) (& lease)))]
+        [scratch : symbols.CompilerSymbolMap
+          (symbols.compiler-symbol-map-with-capacity 4)]
+        [_scratch : unit (symbols.compiler-symbol-map-put! (&mut scratch) 1 10)]
+        [unrelated : bool (typed-test-add-ok? (&mut store) (& lease))]
+        (typed.typed-store-retire! (&mut store))
+        (and
+          wrong-body
+          wrong-pools
+          wrong-count
+          wrong-interner
+          unsealed-rejected
+          twin-binds
+          unrelated))]
+    [updated-registries : symbols.CompilerRegistries
       (symbols.compiler-registries-add-field-alias
-        (& registries)
+        registries
         0
         (ci.intern "binding-owner")
         (ci.intern "binding-field")
         3)]
+    [restamped : (typed.TypedBodyLease updated-registries)
+      (typed-test-resolution-lease
+        (& state)
+        (& declarations)
+        (& updated-registries)
+        (cast 89 : u64))]
     ;; The store bound its lease once and keeps it for the body; the lease's
     ;; stale stamps are refused when it would bind again, to a new store.
+    [stale-lease : (typed.TypedBodyLease updated-registries)
+      (typed.typed-body-lease
+        restamped.body
+        restamped.pools
+        (& state)
+        restamped.resolutions
+        restamped.resolution-count
+        (typed.TypedResolutionAuthority.Symbols
+          (symbols.CompilerResolutionLease
+            (& declarations)
+            (& updated-registries)
+            old-type-revision
+            old-field-revision)))]
     [field-stale : bool
-      (match (typed.typed-store-new (& lease) (typed-test-limits))
+      (match (typed.typed-store-new (& stale-lease) (typed-test-limits))
         [(typed.TypedStoreResult.Err error)
           (match error
             [(typed.TypedError.Lease) true]
             [_ false])]
         [(typed.TypedStoreResult.Ok _) false])]
-    (typed.typed-store-retire! (&mut store))
-    (and
-      wrong-body
-      wrong-pools
-      wrong-count
-      wrong-interner
-      unsealed-rejected
-      twin-binds
-      unrelated
-      field-stale)))
+    (and before-mutation field-stale)))
 
 ;; Two distinct live stores mint identical `(index, serial)` handles; store A
 ;; must reject store B's handles by `store-stamp`, and each record table grows

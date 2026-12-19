@@ -23,7 +23,7 @@
     label
     (ot.opt-test-instrs (ir.CompilerIrInstr.Return (Some (I64 value))))))
 
-(define (smoke-cfg-index-block-return [block : opt.OptMaybeBlock]) : i64
+(define (smoke-cfg-index-block-return [block : (opt.OptBlockRef b)]) : i64
   (match block
     [(No) (- 0 1)]
     [(Some found)
@@ -56,7 +56,7 @@
         (smoke-cfg-index-test-block label 44)
         (smoke-cfg-index-test-block label 55))]
     [_refresh : unit
-      (opt.opt-cfg-index-refresh-blocks! (& index) (& replacement-blocks))]
+      (opt.opt-cfg-index-refresh-blocks! (&mut index) (& replacement-blocks))]
     [dense-second : i64
       (smoke-cfg-index-block-return (opt.opt-cfg-index-block index 1))]
     [_newer-index : opt.OptCfgIndex
@@ -104,7 +104,7 @@
   cases.len)
 
 (define (opt-switch-entry-base [blocks : (& blocks ir.CompilerIrBlockList)]) : i64
-  (match (opt.opt-cfg-find-block blocks (ir.compiler-ir-label "entry"))
+  (match (opt.opt-cfg-find-block-ref blocks (ir.compiler-ir-label "entry"))
     [(No) (- 0 1)]
     [(Some block)
       (match block
@@ -118,13 +118,13 @@
 
 (define (opt-switch-entry-case-count
   [blocks : (& blocks ir.CompilerIrBlockList)]) : i64
-  (match (opt.opt-cfg-find-block blocks (ir.compiler-ir-label "entry"))
+  (match (opt.opt-cfg-find-block-ref blocks (ir.compiler-ir-label "entry"))
     [(No) 0]
     [(Some block)
       (match block
         [(Block _ instrs)
           (if (= (ir.compiler-ir-instr-seq-count instrs) 1)
-            (match (ir.compiler-ir-instr-seq-ref instrs 0)
+            (match (ir.compiler-ir-instr-seq-borrow instrs 0)
               [(Switch _ _ cases _) (opt-switch-case-seq-count cases)]
               [(TotalEnumSwitch _ _ cases _ _)
                 (opt-switch-case-seq-count cases)]
@@ -133,7 +133,7 @@
 
 (define (opt-switch-entry-default-label
   [blocks : (& blocks ir.CompilerIrBlockList)]) : i64
-  (match (opt.opt-cfg-find-block blocks (ir.compiler-ir-label "entry"))
+  (match (opt.opt-cfg-find-block-ref blocks (ir.compiler-ir-label "entry"))
     [(No) (ir.compiler-ir-label-none)]
     [(Some block)
       (match block
@@ -229,7 +229,7 @@
   [block : (& block ir.CompilerIrBlock)]) : i64
   (match block
     [(Block _ instrs)
-      (match (ir.compiler-ir-instr-seq-ref
+      (match (ir.compiler-ir-instr-seq-borrow
         instrs
         (- (ir.compiler-ir-instr-seq-count instrs) 1))
         [(Switch _ _ cases _) (opt-switch-case-seq-count cases)]
@@ -279,7 +279,7 @@
   [label : i64]) : bool
   (match block
     [(Block _ instrs)
-      (match (ir.compiler-ir-instr-seq-ref
+      (match (ir.compiler-ir-instr-seq-borrow
         instrs
         (- (ir.compiler-ir-instr-seq-count instrs) 1))
         [(Switch _ _ cases _) (opt-switch-test-cases-have? cases tag label)]
@@ -288,9 +288,9 @@
         [_ false])]))
 
 (define (opt-switch-test-total-trap-ok?
-  [blocks : ir.CompilerIrBlockList]
+  [blocks : (& ir.CompilerIrBlockList)]
   [label : i64]) : bool
-  (match (opt.opt-cfg-find-block blocks label)
+  (match (opt.opt-cfg-find-block-ref blocks label)
     [(No) false]
     [(Some block)
       (match block
@@ -745,7 +745,7 @@
       (ot.opt-switch-form-function
         (opt-switch-test-function
           (ir.clone-compiler-ir-block-list (& dense-source))))]
-    [dense-blocks : ir.CompilerIrBlockList (opt.opt-function-blocks dense)]
+    [dense-blocks (opt.opt-function-blocks dense)]
     [short : ir.CompilerIrFunction
       (ot.opt-switch-form-function
         (opt-switch-test-function (opt-switch-test-short-blocks)))]
@@ -760,7 +760,7 @@
             3
             4
             (ir.compiler-ir-label "fallback"))))]
-    [sparse-blocks : ir.CompilerIrBlockList (opt.opt-function-blocks sparse)]
+    [sparse-blocks (opt.opt-function-blocks sparse)]
     [sparse-entry : ir.CompilerIrBlock
       (match (opt.opt-cfg-find-block
         sparse-blocks
@@ -799,7 +799,7 @@
             1
             3
             (ir.compiler-ir-label "fallback"))))]
-    [prefix-blocks : ir.CompilerIrBlockList (opt.opt-function-blocks prefix)]
+    [prefix-blocks (opt.opt-function-blocks prefix)]
     [prefix-twice : ir.CompilerIrFunction
       (ot.opt-switch-form-function (ir.clone-compiler-ir-function (& prefix)))]
     [prefix-entry : ir.CompilerIrBlock
@@ -812,7 +812,7 @@
       (ot.opt-switch-form-function
         (opt-switch-test-function
           (opt-switch-test-bare-blocks (ir.compiler-ir-label "fallback"))))]
-    [bare-blocks : ir.CompilerIrBlockList (opt.opt-function-blocks bare)]
+    [bare-blocks (opt.opt-function-blocks bare)]
     [bare-entry : ir.CompilerIrBlock
       (match (opt.opt-cfg-find-block bare-blocks (ir.compiler-ir-label "entry"))
         [(No) (opt-switch-test-return-block (ir.compiler-ir-label "missing") 0)]
@@ -821,8 +821,7 @@
       (ot.opt-switch-form-function
         (opt-switch-test-function
           (opt-switch-test-copy-head-blocks (ir.compiler-ir-label "fallback"))))]
-    [copy-head-blocks : ir.CompilerIrBlockList
-      (opt.opt-function-blocks copy-head)]
+    [copy-head-blocks (opt.opt-function-blocks copy-head)]
     [copy-head-entry : ir.CompilerIrBlock
       (match (opt.opt-cfg-find-block
         copy-head-blocks
@@ -836,7 +835,7 @@
       (ot.opt-switch-form-function
         (opt-switch-test-function
           (opt-switch-test-total-chain-blocks 0 1 2 3 total-final-label)))]
-    [total-blocks : ir.CompilerIrBlockList (opt.opt-function-blocks total)]
+    [total-blocks (opt.opt-function-blocks total)]
     [total-entry : ir.CompilerIrBlock
       (match (opt.opt-cfg-find-block
         total-blocks
@@ -846,9 +845,8 @@
     [total-late : ir.CompilerIrFunction
       (ot.opt-late-total-switch-function
         (ast.ast-node-pool-reader-type-segment-bases)
-        total)]
-    [total-late-blocks : ir.CompilerIrBlockList
-      (opt.opt-function-blocks total-late)]
+        (ir.clone-compiler-ir-function (& total)))]
+    [total-late-blocks (opt.opt-function-blocks total-late)]
     [total-late-entry : ir.CompilerIrBlock
       (match (opt.opt-cfg-find-block
         total-late-blocks
@@ -916,8 +914,7 @@
       (ot.opt-late-total-switch-function
         (ast.ast-node-pool-reader-type-segment-bases)
         spoofed)]
-    [spoofed-blocks : ir.CompilerIrBlockList
-      (opt.opt-function-blocks spoofed-late)]
+    [spoofed-blocks (opt.opt-function-blocks spoofed-late)]
     [spoofed-entry : ir.CompilerIrBlock
       (match (opt.opt-cfg-find-block
         spoofed-blocks
@@ -930,14 +927,12 @@
       (ot.opt-switch-form-function
         (opt-switch-test-function
           (opt-switch-test-total-chain-blocks 0 1 3 4 marked-sparse-final-label)))]
-    [marked-sparse-blocks : ir.CompilerIrBlockList
-      (opt.opt-function-blocks marked-sparse)]
+    [marked-sparse-blocks (opt.opt-function-blocks marked-sparse)]
     [marked-sparse-late : ir.CompilerIrFunction
       (ot.opt-late-total-switch-function
         (ast.ast-node-pool-reader-type-segment-bases)
-        marked-sparse)]
-    [marked-sparse-late-blocks : ir.CompilerIrBlockList
-      (opt.opt-function-blocks marked-sparse-late)]
+        (ir.clone-compiler-ir-function (& marked-sparse)))]
+    [marked-sparse-late-blocks (opt.opt-function-blocks marked-sparse-late)]
     [marked-sparse-entry : ir.CompilerIrBlock
       (match (opt.opt-cfg-find-block
         marked-sparse-blocks
@@ -981,7 +976,7 @@
       (ot.opt-switch-form-function
         (opt-switch-test-function
           (opt-switch-test-hop-blocks 2 4 (ir.compiler-ir-block-list-empty))))]
-    [hop-blocks : ir.CompilerIrBlockList (opt.opt-function-blocks hop)]
+    [hop-blocks (opt.opt-function-blocks hop)]
     [hop-entry : ir.CompilerIrBlock
       (match (opt.opt-cfg-find-block hop-blocks (ir.compiler-ir-label "entry"))
         [(No) (opt-switch-test-return-block (ir.compiler-ir-label "missing") 0)]
@@ -993,8 +988,7 @@
       (ot.opt-switch-form-function
         (opt-switch-test-function
           (opt-switch-test-hop-blocks 1 80 (ir.compiler-ir-block-list-empty))))]
-    [hop-fallback-blocks : ir.CompilerIrBlockList
-      (opt.opt-function-blocks hop-fallback)]
+    [hop-fallback-blocks (opt.opt-function-blocks hop-fallback)]
     [hop-twice : ir.CompilerIrFunction
       (ot.opt-switch-form-function (ir.clone-compiler-ir-function (& hop)))]
     [hop-twice-entry : ir.CompilerIrBlock
@@ -1014,8 +1008,7 @@
     [hop-shared : ir.CompilerIrFunction
       (ot.opt-switch-form-function
         (opt-switch-test-function (opt-switch-test-hop-shared-blocks)))]
-    [hop-shared-blocks : ir.CompilerIrBlockList
-      (opt.opt-function-blocks hop-shared)]
+    [hop-shared-blocks (opt.opt-function-blocks hop-shared)]
     [hop-shared-entry : ir.CompilerIrBlock
       (match (opt.opt-cfg-find-block
         hop-shared-blocks
@@ -1027,8 +1020,7 @@
     [repeat-tag : ir.CompilerIrFunction
       (ot.opt-switch-form-function
         (opt-switch-test-function (opt-switch-test-repeat-tag-blocks)))]
-    [repeat-tag-blocks : ir.CompilerIrBlockList
-      (opt.opt-function-blocks repeat-tag)]
+    [repeat-tag-blocks (opt.opt-function-blocks repeat-tag)]
     [repeat-tag-entry : ir.CompilerIrBlock
       (match (opt.opt-cfg-find-block
         repeat-tag-blocks
@@ -1040,8 +1032,7 @@
     [forwarded-arm : ir.CompilerIrFunction
       (ot.opt-switch-form-function
         (opt-switch-test-function (opt-switch-test-forwarded-arm-blocks false)))]
-    [forwarded-arm-blocks : ir.CompilerIrBlockList
-      (opt.opt-function-blocks forwarded-arm)]
+    [forwarded-arm-blocks (opt.opt-function-blocks forwarded-arm)]
     [forwarded-arm-entry : ir.CompilerIrBlock
       (match (opt.opt-cfg-find-block
         forwarded-arm-blocks
@@ -1051,8 +1042,7 @@
     [forwarded-phi-arm : ir.CompilerIrFunction
       (ot.opt-switch-form-function
         (opt-switch-test-function (opt-switch-test-forwarded-arm-blocks true)))]
-    [forwarded-phi-arm-blocks : ir.CompilerIrBlockList
-      (opt.opt-function-blocks forwarded-phi-arm)]
+    [forwarded-phi-arm-blocks (opt.opt-function-blocks forwarded-phi-arm)]
     [forwarded-phi-arm-entry : ir.CompilerIrBlock
       (match (opt.opt-cfg-find-block
         forwarded-phi-arm-blocks
@@ -1060,18 +1050,16 @@
         [(No) (opt-switch-test-return-block (ir.compiler-ir-label "missing") 0)]
         [(Some block) block])]
     (cond
-      [(not
-          (=
-            (opt-count-switch-blocks
-              (ir.compiler-ir-block-list-view dense-blocks))
-            1))
+      [(!=
+          (opt-count-switch-blocks
+            (ir.compiler-ir-block-list-view dense-blocks))
+          1)
         1]
-      [(not (= (opt-switch-entry-base dense-blocks) 0)) 2]
-      [(not (= (opt-switch-entry-case-count dense-blocks) 4)) 3]
-      [(not
-          (=
-            (opt-switch-entry-default-label dense-blocks)
-            (ir.compiler-ir-label "fallback")))
+      [(!= (opt-switch-entry-base dense-blocks) 0) 2]
+      [(!= (opt-switch-entry-case-count dense-blocks) 4) 3]
+      [(!=
+          (opt-switch-entry-default-label dense-blocks)
+          (ir.compiler-ir-label "fallback"))
         4]
       [(ot.opt-block-list-has-label?
           (ir.compiler-ir-block-list-view dense-blocks)
@@ -1086,25 +1074,22 @@
           (ir.compiler-ir-label "cmp3"))
         7]
       [(not (opt.opt-verify-ok? (& (opt.opt-verify-function (& dense))))) 8]
-      [(not
-          (=
-            (let
-              [walked-blocks : ir.CompilerIrBlockList
-                (opt.opt-function-blocks short)]
-              (opt-count-switch-blocks
-                (ir.compiler-ir-block-list-view walked-blocks)))
-            0))
+      [(!=
+          (let
+            [walked-blocks (opt.opt-function-blocks short)]
+            (opt-count-switch-blocks
+              (ir.compiler-ir-block-list-view walked-blocks)))
+          0)
         9]
       ;; A gap inside an admissible span becomes a table slot pointing at the
       ;; chain's own fall-through, which is where that tag went before.
-      [(not
-          (=
-            (opt-count-switch-blocks
-              (ir.compiler-ir-block-list-view sparse-blocks))
-            1))
+      [(!=
+          (opt-count-switch-blocks
+            (ir.compiler-ir-block-list-view sparse-blocks))
+          1)
         10]
-      [(not (= (opt-switch-test-block-tail-case-count sparse-entry) 5)) 57]
-      [(not (= (opt-switch-test-block-tail-base sparse-entry) 0)) 58]
+      [(!= (opt-switch-test-block-tail-case-count sparse-entry) 5) 57]
+      [(!= (opt-switch-test-block-tail-base sparse-entry) 0) 58]
       [(not
           (opt-switch-test-block-tail-has-case?
             sparse-entry
@@ -1118,65 +1103,53 @@
             (ir.compiler-ir-label "case2")))
         60]
       [(not (opt.opt-verify-ok? (& (opt.opt-verify-function (& sparse))))) 61]
-      [(not
-          (=
-            (let
-              [walked-blocks : ir.CompilerIrBlockList
-                (opt.opt-function-blocks too-sparse)]
-              (opt-count-switch-blocks
-                (ir.compiler-ir-block-list-view walked-blocks)))
-            0))
+      [(!=
+          (let
+            [walked-blocks (opt.opt-function-blocks too-sparse)]
+            (opt-count-switch-blocks
+              (ir.compiler-ir-block-list-view walked-blocks)))
+          0)
         62]
-      [(not
-          (=
-            (let
-              [walked-blocks : ir.CompilerIrBlockList
-                (opt.opt-function-blocks duplicate)]
-              (opt-count-switch-blocks
-                (ir.compiler-ir-block-list-view walked-blocks)))
-            0))
+      [(!=
+          (let
+            [walked-blocks (opt.opt-function-blocks duplicate)]
+            (opt-count-switch-blocks
+              (ir.compiler-ir-block-list-view walked-blocks)))
+          0)
         11]
-      [(not
-          (=
-            (let
-              [walked-blocks : ir.CompilerIrBlockList
-                (opt.opt-function-blocks extra)]
-              (opt-count-switch-blocks
-                (ir.compiler-ir-block-list-view walked-blocks)))
-            0))
+      [(!=
+          (let
+            [walked-blocks (opt.opt-function-blocks extra)]
+            (opt-count-switch-blocks
+              (ir.compiler-ir-block-list-view walked-blocks)))
+          0)
         12]
-      [(not
-          (=
-            (let
-              [walked-blocks : ir.CompilerIrBlockList
-                (opt.opt-function-blocks level1)]
-              (opt-count-switch-blocks
-                (ir.compiler-ir-block-list-view walked-blocks)))
-            0))
+      [(!=
+          (let
+            [walked-blocks (opt.opt-function-blocks level1)]
+            (opt-count-switch-blocks
+              (ir.compiler-ir-block-list-view walked-blocks)))
+          0)
         13]
-      [(not
-          (=
-            (let
-              [walked-blocks : ir.CompilerIrBlockList
-                (opt.opt-function-blocks level2)]
-              (opt-count-switch-blocks
-                (ir.compiler-ir-block-list-view walked-blocks)))
-            1))
+      [(!=
+          (let
+            [walked-blocks (opt.opt-function-blocks level2)]
+            (opt-count-switch-blocks
+              (ir.compiler-ir-block-list-view walked-blocks)))
+          1)
         14]
       ;; A prefix head keeps its unconditional instructions ahead of the
       ;; Switch; the consumed middle compare blocks still disappear.
-      [(not
-          (=
-            (opt-count-switch-blocks
-              (ir.compiler-ir-block-list-view prefix-blocks))
-            1))
+      [(!=
+          (opt-count-switch-blocks
+            (ir.compiler-ir-block-list-view prefix-blocks))
+          1)
         15]
-      [(not (= (opt-switch-test-block-tail-base prefix-entry) 0)) 16]
-      [(not (= (opt-switch-test-block-tail-case-count prefix-entry) 4)) 17]
-      [(not
-          (=
-            (opt-switch-test-block-tail-default prefix-entry)
-            (ir.compiler-ir-label "fallback")))
+      [(!= (opt-switch-test-block-tail-base prefix-entry) 0) 16]
+      [(!= (opt-switch-test-block-tail-case-count prefix-entry) 4) 17]
+      [(!=
+          (opt-switch-test-block-tail-default prefix-entry)
+          (ir.compiler-ir-label "fallback"))
         18]
       [(not (opt-switch-test-block-starts-with-mov? prefix-entry)) 19]
       [(ot.opt-block-list-has-label?
@@ -1189,46 +1162,39 @@
         21]
       [(not (opt.opt-verify-ok? (& (opt.opt-verify-function (& prefix))))) 22]
       ;; Idempotence: rerunning the pass must not rewrite the rewritten head.
-      [(not
-          (=
-            (let
-              [walked-blocks : ir.CompilerIrBlockList
-                (opt.opt-function-blocks prefix-twice)]
-              (opt-count-switch-blocks
-                (ir.compiler-ir-block-list-view walked-blocks)))
-            1))
+      [(!=
+          (let
+            [walked-blocks (opt.opt-function-blocks prefix-twice)]
+            (opt-count-switch-blocks
+              (ir.compiler-ir-block-list-view walked-blocks)))
+          1)
         23]
       ;; A bare zero-test head (`Branch(tag, next, arm)`) is the folded
       ;; `Eq tag, 0` form and must join the chain as the tag-0 candidate.
-      [(not
-          (=
-            (opt-count-switch-blocks
-              (ir.compiler-ir-block-list-view bare-blocks))
-            1))
+      [(!=
+          (opt-count-switch-blocks (ir.compiler-ir-block-list-view bare-blocks))
+          1)
         24]
-      [(not (= (opt-switch-test-block-tail-base bare-entry) 0)) 25]
-      [(not (= (opt-switch-test-block-tail-case-count bare-entry) 4)) 26]
-      [(not
-          (=
-            (opt-switch-test-block-tail-default bare-entry)
-            (ir.compiler-ir-label "fallback")))
+      [(!= (opt-switch-test-block-tail-base bare-entry) 0) 25]
+      [(!= (opt-switch-test-block-tail-case-count bare-entry) 4) 26]
+      [(!=
+          (opt-switch-test-block-tail-default bare-entry)
+          (ir.compiler-ir-label "fallback"))
         27]
       [(not (opt-switch-test-block-starts-with-mov? bare-entry)) 28]
       [(not (opt.opt-verify-ok? (& (opt.opt-verify-function (& bare))))) 29]
       ;; The vm_run shape: head compare on the raw var, middle compares on
       ;; the prefix Mov's copy; resolution unifies them and the chain forms.
-      [(not
-          (=
-            (opt-count-switch-blocks
-              (ir.compiler-ir-block-list-view copy-head-blocks))
-            1))
+      [(!=
+          (opt-count-switch-blocks
+            (ir.compiler-ir-block-list-view copy-head-blocks))
+          1)
         30]
-      [(not (= (opt-switch-test-block-tail-base copy-head-entry) 0)) 31]
-      [(not (= (opt-switch-test-block-tail-case-count copy-head-entry) 4)) 32]
-      [(not
-          (=
-            (opt-switch-test-block-tail-default copy-head-entry)
-            (ir.compiler-ir-label "fallback")))
+      [(!= (opt-switch-test-block-tail-base copy-head-entry) 0) 31]
+      [(!= (opt-switch-test-block-tail-case-count copy-head-entry) 4) 32]
+      [(!=
+          (opt-switch-test-block-tail-default copy-head-entry)
+          (ir.compiler-ir-label "fallback"))
         33]
       [(not (opt-switch-test-block-starts-with-mov? copy-head-entry)) 34]
       [(not (opt.opt-verify-ok? (& (opt.opt-verify-function (& copy-head)))))
@@ -1236,61 +1202,52 @@
       ;; Switch formation carries an explicit pending total-enum proof with the
       ;; classic final fallthrough. Only the dedicated late pass consumes it,
       ;; adds the final table case, and installs the trap default.
-      [(not
-          (=
-            (opt-count-switch-blocks
-              (ir.compiler-ir-block-list-view total-blocks))
-            1))
+      [(!=
+          (opt-count-switch-blocks
+            (ir.compiler-ir-block-list-view total-blocks))
+          1)
         36]
       [(not (opt-switch-test-block-tail-total? total-entry)) 52]
-      [(not (= (opt-switch-test-block-tail-base total-entry) 0)) 37]
-      [(not (= (opt-switch-test-block-tail-case-count total-entry) 4)) 38]
-      [(not
-          (= (opt-switch-test-block-tail-default total-entry) total-final-label))
+      [(!= (opt-switch-test-block-tail-base total-entry) 0) 37]
+      [(!= (opt-switch-test-block-tail-case-count total-entry) 4) 38]
+      [(!= (opt-switch-test-block-tail-default total-entry) total-final-label)
         39]
       [(ot.opt-block-list-has-label?
           (ir.compiler-ir-block-list-view total-blocks)
           total-trap-label)
         40]
-      [(not
-          (=
-            (opt-count-switch-blocks
-              (ir.compiler-ir-block-list-view total-late-blocks))
-            1))
+      [(!=
+          (opt-count-switch-blocks
+            (ir.compiler-ir-block-list-view total-late-blocks))
+          1)
         41]
-      [(not (= (opt-switch-test-block-tail-base total-late-entry) 0)) 43]
-      [(not (= (opt-switch-test-block-tail-case-count total-late-entry) 5)) 44]
+      [(!= (opt-switch-test-block-tail-base total-late-entry) 0) 43]
+      [(!= (opt-switch-test-block-tail-case-count total-late-entry) 5) 44]
       [(not
           (opt-switch-test-block-tail-has-case?
             total-late-entry
             4
             total-final-label))
         45]
-      [(not
-          (=
-            (opt-switch-test-block-tail-default total-late-entry)
-            total-trap-label))
+      [(!=
+          (opt-switch-test-block-tail-default total-late-entry)
+          total-trap-label)
         46]
       [(not (opt-switch-test-total-trap-ok? total-late-blocks total-trap-label))
         47]
       [(not (opt.opt-verify-ok? (& (opt.opt-verify-function (& total-late)))))
         48]
-      [(not
-          (=
-            (let
-              [walked-blocks : ir.CompilerIrBlockList
-                (opt.opt-function-blocks total-twice)]
-              (opt-count-switch-blocks
-                (ir.compiler-ir-block-list-view walked-blocks)))
-            1))
+      [(!=
+          (let
+            [walked-blocks (opt.opt-function-blocks total-twice)]
+            (opt-count-switch-blocks
+              (ir.compiler-ir-block-list-view walked-blocks)))
+          1)
         49]
       ;; Old display spellings are not authority without the explicit proof.
       [(opt-switch-test-block-tail-total? spoofed-entry) 53]
-      [(not (= (opt-switch-test-block-tail-case-count spoofed-entry) 4)) 54]
-      [(not
-          (=
-            (opt-switch-test-block-tail-default spoofed-entry)
-            total-final-label))
+      [(!= (opt-switch-test-block-tail-case-count spoofed-entry) 4) 54]
+      [(!= (opt-switch-test-block-tail-default spoofed-entry) total-final-label)
         55]
       [(ot.opt-block-list-has-label?
           (ir.compiler-ir-block-list-view spoofed-blocks)
@@ -1301,25 +1258,22 @@
       ;; IS the final variant" reading no longer holds. The chain still forms a
       ;; table, but as an ordinary checked Switch, and the late total pass must
       ;; therefore add neither a final case nor a trap block.
-      [(not
-          (=
-            (opt-count-switch-blocks
-              (ir.compiler-ir-block-list-view marked-sparse-blocks))
-            1))
+      [(!=
+          (opt-count-switch-blocks
+            (ir.compiler-ir-block-list-view marked-sparse-blocks))
+          1)
         50]
       [(opt-switch-test-block-tail-total? marked-sparse-entry) 63]
-      [(not (= (opt-switch-test-block-tail-case-count marked-sparse-entry) 5))
-        64]
+      [(!= (opt-switch-test-block-tail-case-count marked-sparse-entry) 5) 64]
       [(not
           (opt-switch-test-block-tail-has-case?
             marked-sparse-entry
             2
             marked-sparse-final-label))
         65]
-      [(not
-          (=
-            (opt-switch-test-block-tail-default marked-sparse-entry)
-            marked-sparse-final-label))
+      [(!=
+          (opt-switch-test-block-tail-default marked-sparse-entry)
+          marked-sparse-final-label)
         66]
       [(ot.opt-block-list-has-label?
           (ir.compiler-ir-block-list-view marked-sparse-late-blocks)
@@ -1361,18 +1315,15 @@
       ;; Density tiers, two-sided. Eight compares afford a 66-slot span (12%);
       ;; a 67-slot span at eight compares, and a 58-slot span at seven, are
       ;; both back under the 50% floor and stay chains.
-      [(not
-          (=
-            (let
-              [walked-blocks : ir.CompilerIrBlockList
-                (opt.opt-function-blocks long-sparse)]
-              (opt-count-switch-blocks
-                (ir.compiler-ir-block-list-view walked-blocks)))
-            1))
+      [(!=
+          (let
+            [walked-blocks (opt.opt-function-blocks long-sparse)]
+            (opt-count-switch-blocks
+              (ir.compiler-ir-block-list-view walked-blocks)))
+          1)
         70]
-      [(not (= (opt-switch-test-block-tail-case-count long-sparse-entry) 66))
-        71]
-      [(not (= (opt-switch-test-block-tail-base long-sparse-entry) 0)) 72]
+      [(!= (opt-switch-test-block-tail-case-count long-sparse-entry) 66) 71]
+      [(!= (opt-switch-test-block-tail-base long-sparse-entry) 0) 72]
       [(not
           (opt-switch-test-block-tail-has-case?
             long-sparse-entry
@@ -1387,38 +1338,31 @@
         74]
       [(not (opt.opt-verify-ok? (& (opt.opt-verify-function (& long-sparse)))))
         75]
-      [(not
-          (=
-            (let
-              [walked-blocks : ir.CompilerIrBlockList
-                (opt.opt-function-blocks long-too-sparse)]
-              (opt-count-switch-blocks
-                (ir.compiler-ir-block-list-view walked-blocks)))
-            0))
+      [(!=
+          (let
+            [walked-blocks (opt.opt-function-blocks long-too-sparse)]
+            (opt-count-switch-blocks
+              (ir.compiler-ir-block-list-view walked-blocks)))
+          0)
         76]
-      [(not
-          (=
-            (let
-              [walked-blocks : ir.CompilerIrBlockList
-                (opt.opt-function-blocks short-sparse)]
-              (opt-count-switch-blocks
-                (ir.compiler-ir-block-list-view walked-blocks)))
-            0))
+      [(!=
+          (let
+            [walked-blocks (opt.opt-function-blocks short-sparse)]
+            (opt-count-switch-blocks
+              (ir.compiler-ir-block-list-view walked-blocks)))
+          0)
         77]
       ;; One empty forwarding block between the halves of one chain: six
       ;; compares, one table, and the forwarding block is gone with them.
-      [(not
-          (=
-            (opt-count-switch-blocks
-              (ir.compiler-ir-block-list-view hop-blocks))
-            1))
+      [(!=
+          (opt-count-switch-blocks (ir.compiler-ir-block-list-view hop-blocks))
+          1)
         78]
-      [(not (= (opt-switch-test-block-tail-case-count hop-entry) 6)) 79]
-      [(not (= (opt-switch-test-block-tail-base hop-entry) 0)) 80]
-      [(not
-          (=
-            (opt-switch-test-block-tail-default hop-entry)
-            (ir.compiler-ir-label "fallback")))
+      [(!= (opt-switch-test-block-tail-case-count hop-entry) 6) 79]
+      [(!= (opt-switch-test-block-tail-base hop-entry) 0) 80]
+      [(!=
+          (opt-switch-test-block-tail-default hop-entry)
+          (ir.compiler-ir-label "fallback"))
         81]
       [(not
           (opt-switch-test-block-tail-has-case?
@@ -1437,29 +1381,24 @@
       [(not (opt.opt-verify-ok? (& (opt.opt-verify-function (& hop))))) 85]
       ;; Idempotence: the fused head is a Switch, not a compare, so a second
       ;; run finds nothing left to fuse.
-      [(not
-          (=
-            (let
-              [walked-blocks : ir.CompilerIrBlockList
-                (opt.opt-function-blocks hop-twice)]
-              (opt-count-switch-blocks
-                (ir.compiler-ir-block-list-view walked-blocks)))
-            1))
-        109]
-      [(not (= (opt-switch-test-block-tail-case-count hop-twice-entry) 6)) 110]
-      ;; Reaching across it must never cost the chain the table it already had.
-      [(not
-          (=
+      [(!=
+          (let
+            [walked-blocks (opt.opt-function-blocks hop-twice)]
             (opt-count-switch-blocks
-              (ir.compiler-ir-block-list-view hop-fallback-blocks))
-            1))
+              (ir.compiler-ir-block-list-view walked-blocks)))
+          1)
+        109]
+      [(!= (opt-switch-test-block-tail-case-count hop-twice-entry) 6) 110]
+      ;; Reaching across it must never cost the chain the table it already had.
+      [(!=
+          (opt-count-switch-blocks
+            (ir.compiler-ir-block-list-view hop-fallback-blocks))
+          1)
         86]
-      [(not (= (opt-switch-test-block-tail-case-count hop-fallback-entry) 4))
-        87]
-      [(not
-          (=
-            (opt-switch-test-block-tail-default hop-fallback-entry)
-            (ir.compiler-ir-label "hop")))
+      [(!= (opt-switch-test-block-tail-case-count hop-fallback-entry) 4) 87]
+      [(!=
+          (opt-switch-test-block-tail-default hop-fallback-entry)
+          (ir.compiler-ir-label "hop"))
         88]
       [(not
           (ot.opt-block-list-has-label?
@@ -1470,17 +1409,15 @@
         90]
       ;; A forwarding block something else also reaches cannot be deleted, so
       ;; the chain stops in front of it and it stays where it is.
-      [(not
-          (=
-            (opt-count-switch-blocks
-              (ir.compiler-ir-block-list-view hop-shared-blocks))
-            1))
+      [(!=
+          (opt-count-switch-blocks
+            (ir.compiler-ir-block-list-view hop-shared-blocks))
+          1)
         91]
-      [(not (= (opt-switch-test-block-tail-case-count hop-shared-entry) 4)) 92]
-      [(not
-          (=
-            (opt-switch-test-block-tail-default hop-shared-entry)
-            (ir.compiler-ir-label "hop")))
+      [(!= (opt-switch-test-block-tail-case-count hop-shared-entry) 4) 92]
+      [(!=
+          (opt-switch-test-block-tail-default hop-shared-entry)
+          (ir.compiler-ir-label "hop"))
         93]
       [(not
           (ot.opt-block-list-has-label?
@@ -1490,17 +1427,15 @@
       [(not (opt.opt-verify-ok? (& (opt.opt-verify-function (& hop-shared)))))
         95]
       ;; A repeated tag stops the chain instead of refusing it.
-      [(not
-          (=
-            (opt-count-switch-blocks
-              (ir.compiler-ir-block-list-view repeat-tag-blocks))
-            1))
+      [(!=
+          (opt-count-switch-blocks
+            (ir.compiler-ir-block-list-view repeat-tag-blocks))
+          1)
         96]
-      [(not (= (opt-switch-test-block-tail-case-count repeat-tag-entry) 4)) 97]
-      [(not
-          (=
-            (opt-switch-test-block-tail-default repeat-tag-entry)
-            (ir.compiler-ir-label "cmp4")))
+      [(!= (opt-switch-test-block-tail-case-count repeat-tag-entry) 4) 97]
+      [(!=
+          (opt-switch-test-block-tail-default repeat-tag-entry)
+          (ir.compiler-ir-label "cmp4"))
         98]
       [(not
           (ot.opt-block-list-has-label?
@@ -1511,11 +1446,10 @@
         100]
       ;; A forwarding arm is followed to the body it forwards to; the empty
       ;; block goes with the chain.
-      [(not
-          (=
-            (opt-count-switch-blocks
-              (ir.compiler-ir-block-list-view forwarded-arm-blocks))
-            1))
+      [(!=
+          (opt-count-switch-blocks
+            (ir.compiler-ir-block-list-view forwarded-arm-blocks))
+          1)
         101]
       [(not
           (opt-switch-test-block-tail-has-case?
@@ -1532,11 +1466,10 @@
         104]
       ;; A phi in the body has to name the edge it came in on, so that
       ;; forwarding block stays and the case keeps naming it.
-      [(not
-          (=
-            (opt-count-switch-blocks
-              (ir.compiler-ir-block-list-view forwarded-phi-arm-blocks))
-            1))
+      [(!=
+          (opt-count-switch-blocks
+            (ir.compiler-ir-block-list-view forwarded-phi-arm-blocks))
+          1)
         105]
       [(not
           (opt-switch-test-block-tail-has-case?
@@ -1589,7 +1522,7 @@
   [from-ty : ast.AstType]
   [to-ty : ast.AstType]) : bool
   (for [index (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
-    (match (ir.compiler-ir-instr-seq-ref instrs index)
+    (match (ir.compiler-ir-instr-seq-borrow instrs index)
       [(Cast d (Var s) cast-from cast-to)
         (when
           (= d dst)
@@ -1853,12 +1786,11 @@
         check-bound
         op
         both-edges-enter)]
+    [ctx : opt.OptCfgContext (opt.opt-cfg-context-build (& blocks))]
     [walked-blocks : ir.CompilerIrBlockList
       (opt.opt-bounds-dom-blocks-with-context
         (ast.ast-node-pool-reader-type-segment-bases)
-        (&
-          (opt.opt-cfg-context-build
-            (ir.clone-compiler-ir-block-list (& blocks))))
+        (&mut ctx)
         (& (smoke-rotated-bce-params))
         6
         (& blocks))]
@@ -1978,17 +1910,14 @@
       (let
         [bound-arg-1
           (ir.compiler-ir-function-seq-prepend
-            (&
+            (ot.opt-test-function-named
+              (string.copy qualified)
+              (ir.compiler-ir-instr-seq-empty))
+            (ir.compiler-ir-function-seq-prepend
               (ot.opt-test-function-named
-                (string.copy qualified)
-                (ir.compiler-ir-instr-seq-empty)))
-            (&
-              (ir.compiler-ir-function-seq-prepend
-                (&
-                  (ot.opt-test-function-named
-                    (string.copy plain)
-                    (ir.compiler-ir-instr-seq-empty)))
-                (& (ir.compiler-ir-function-seq-empty)))))]
+                (string.copy plain)
+                (ir.compiler-ir-instr-seq-empty))
+              (ir.compiler-ir-function-seq-empty)))]
         (opt.opt-function-index-build bound-arg-1))]
     [starts : (__tl_dyn-array i64) index.leaf-starts]
     (cond
@@ -2105,20 +2034,19 @@
 
 (define (smoke-inline-phi-functions [symbols : ot.OptInlineMultiTestSymbols]) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (& (smoke-inline-phi-caller symbols))
-    (&
-      (ir.compiler-ir-function-seq-prepend
-        (& (smoke-inline-phi-callee symbols))
-        (& (ir.compiler-ir-function-seq-empty))))))
+    (smoke-inline-phi-caller symbols)
+    (ir.compiler-ir-function-seq-prepend
+      (smoke-inline-phi-callee symbols)
+      (ir.compiler-ir-function-seq-empty))))
 
 (define (smoke-inline-phi-loop-repaired?
   [blocks : (& blocks ir.CompilerIrBlockList)]) : bool
-  (match (opt.opt-cfg-find-block blocks (ir.compiler-ir-label "header"))
+  (match (opt.opt-cfg-find-block-ref blocks (ir.compiler-ir-label "header"))
     [(No) false]
     [(Some header)
       (match header
         [(Block _ instrs)
-          (match (ir.compiler-ir-instr-seq-ref instrs 0)
+          (match (ir.compiler-ir-instr-seq-borrow instrs 0)
             [(Phi _ inputs _)
               (if (opt.opt-phi-input-seq-eq
                 inputs
@@ -2126,14 +2054,14 @@
                   (match (irt.instr "%1 = phi [0, entry], [%0, i0.cont] : i64")
                     [(Phi _ expected _) expected]
                     [_ (ir.compiler-ir-phi-input-seq-empty)])))
-                (match (opt.opt-cfg-find-block
+                (match (opt.opt-cfg-find-block-ref
                   blocks
                   (ir.compiler-ir-label "exit"))
                   [(No) false]
                   [(Some exit)
                     (match exit
                       [(Block _ exit-instrs)
-                        (match (ir.compiler-ir-instr-seq-ref exit-instrs 0)
+                        (match (ir.compiler-ir-instr-seq-borrow exit-instrs 0)
                           [(Phi _ exit-inputs _)
                             (opt.opt-phi-input-seq-eq
                               exit-inputs
@@ -2157,7 +2085,7 @@
     (match (ot.opt-function-seq-find optimized "main")
       [(Some main)
         (let
-          [blocks : ir.CompilerIrBlockList (opt.opt-function-blocks main)]
+          [blocks (opt.opt-function-blocks main)]
           (cond
             [(not
                 (=
@@ -2178,7 +2106,7 @@
                 (ot.opt-count-phi-blocks
                   (ir.compiler-ir-block-list-view blocks)))]
             [(not (smoke-inline-phi-loop-repaired? blocks)) 61]
-            [(not (opt.opt-inline-structure-ok? (& blocks))) 62]
+            [(not (opt.opt-inline-structure-ok? blocks)) 62]
             [else 42]))]
       [(No) 10])))
 
@@ -2221,7 +2149,7 @@
         (match (ot.opt-function-seq-find optimized "main")
           [(Some main)
             (let
-              [blocks : ir.CompilerIrBlockList (opt.opt-function-blocks main)]
+              [blocks (opt.opt-function-blocks main)]
               (and
                 (=
                   (ot.opt-count-direct-call-name-blocks
@@ -2229,7 +2157,7 @@
                     "inline_branch")
                   0)
                 (smoke-inline-phi-loop-repaired? blocks)
-                (opt.opt-inline-structure-ok? (& blocks))
+                (opt.opt-inline-structure-ok? blocks)
                 (ot.opt-span-lookup-ok?
                   optimized-spans
                   (ot.opt-test-symbol "main")
@@ -2258,8 +2186,8 @@
       (ot.opt-test-inline-program-functions
         (ast.ast-node-pool-reader-type-segment-bases)
         (ir.compiler-ir-function-seq-prepend
-          (& caller)
-          (& (ir.compiler-ir-function-seq-empty)))
+          (ir.clone-compiler-ir-function (& caller))
+          (ir.compiler-ir-function-seq-empty))
         2)]
     (match (ot.opt-function-seq-find optimized "main")
       [(Some main)
@@ -2285,16 +2213,15 @@
       (ot.opt-test-inline-program-functions
         (ast.ast-node-pool-reader-type-segment-bases)
         (ir.compiler-ir-function-seq-prepend
-          (& caller)
-          (&
-            (ir.compiler-ir-function-seq-prepend
-              (& (ot.opt-inline-nonleaf-callee symbols))
-              (& (ir.compiler-ir-function-seq-empty)))))
+          caller
+          (ir.compiler-ir-function-seq-prepend
+            (ot.opt-inline-nonleaf-callee symbols)
+            (ir.compiler-ir-function-seq-empty)))
         2)]
     (match (ot.opt-function-seq-find optimized "main")
       [(Some main)
         (let
-          [blocks : ir.CompilerIrBlockList (opt.opt-function-blocks main)]
+          [blocks (opt.opt-function-blocks main)]
           (and
             (=
               (ot.opt-count-direct-call-name-blocks
@@ -2306,7 +2233,7 @@
                 (ir.compiler-ir-block-list-view blocks)
                 "external_helper")
               1)
-            (opt.opt-inline-structure-ok? (& blocks))))]
+            (opt.opt-inline-structure-ok? blocks)))]
       [(No) false])))
 
 (define (smoke-inline-phi-predecessor-self-test) : i64
@@ -2378,10 +2305,10 @@
   (if (>= index (ir.compiler-ir-instr-seq-count instrs))
     0
     (+
-      (match (ir.compiler-ir-instr-seq-ref instrs index)
+      (match (ir.compiler-ir-instr-seq-borrow instrs index)
         [(Select payload-box)
           (let
-            [lanes (__tl-project-field (__tl-box-place payload-box) lanes)]
+            [lanes payload-box.lanes]
             (if (= lanes 0)
               1
               0))]
@@ -2406,7 +2333,7 @@
   (if (>= index (ir.compiler-ir-instr-seq-count instrs))
     0
     (+
-      (match (ir.compiler-ir-instr-seq-ref instrs index)
+      (match (ir.compiler-ir-instr-seq-borrow instrs index)
         [(BinOp _ op _ _ _)
           (if (= (opt.opt-binop-tag op) (opt.opt-binop-tag wanted))
             1
@@ -2481,13 +2408,10 @@
               (& blocks))
             function-abi
             cold?)])]
-    [converted-blocks : ir.CompilerIrBlockList
-      (opt.opt-function-blocks converted)]
-    [conditional-blocks : ir.CompilerIrBlockList
-      (opt.opt-function-blocks conditional)]
-    [single-blocks : ir.CompilerIrBlockList
-      (opt.opt-function-blocks single-use)]
-    [multi-blocks : ir.CompilerIrBlockList (opt.opt-function-blocks multi-use)]
+    [converted-blocks (opt.opt-function-blocks converted)]
+    [conditional-blocks (opt.opt-function-blocks conditional)]
+    [single-blocks (opt.opt-function-blocks single-use)]
+    [multi-blocks (opt.opt-function-blocks multi-use)]
     (cond
       [(not
           (=
@@ -2568,7 +2492,7 @@
               (& blocks))
             function-abi
             cold?)])]
-    (opt.opt-function-blocks func)))
+    (opt.opt-function-take-blocks! (&mut func))))
 
 ;; 1 when the pair collapsed to BitTestNe, 2 when it collapsed to BitTestEq,
 ;; 0 when the `and` survived (the rewrite was refused), -1 for anything else.
