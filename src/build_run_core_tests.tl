@@ -11,6 +11,7 @@
 (import stdlib.process)
 (import stdlib.string)
 (import stdlib.byte_buf)
+(import stdlib.env)
 (import stdlib.fs)
 (import stdlib.io)
 (import stdlib.str_cat_runtime as str_cat)
@@ -352,75 +353,316 @@
     (source-tool-link-dependency-merge-smoke-ok?)
     (source-tool-link-failure-notes-smoke-ok?)))
 
-(test
-  source-tool-deterministic-archive-argv
-  (let
-    [tools : native_tools.SourceToolBindings
-      (native_tools.bindings (& (native_tools.capture ".")) Linux)]
-    [command : process.ProcessCommand
-      (build_run.source-tool-archiver-command
-        (& tools)
-        "input object.o"
-        "output archive.a")]
-    (if (and
-      (string.eq
-        (process.command-executable (& command))
-        (process.command-executable (& tools.archiver)))
-      (source-tool-string-list-eq?
-        (process.command-argv (& command))
-        (process.args-cons
-          "rcsD"
-          (process.args-cons
-            "output archive.a"
-            (process.args-single "input object.o"))))
-      (source-tool-string-list-eq?
-        (build_run.source-tool-windows-msvc-archiver-args
-          "input object.obj"
-          "output archive.lib")
-        (process.args-cons
-          "/NOLOGO"
-          (process.args-cons
-            "/Brepro"
-            (process.args-cons
-              "/OUT:output archive.lib"
-              (process.args-single "input object.obj")))))
-      (source-tool-string-list-eq?
-        (build_run.source-tool-windows-llvm-archiver-args
-          "input object.obj"
-          "output archive.lib")
-        (process.args-cons
-          "--format=coff"
-          (process.args-cons
-            "rcsD"
-            (process.args-cons
-              "output archive.lib"
-              (process.args-single "input object.obj"))))))
-      unit
-      (begin
-        (/ 1 0)
-        unit))))
+(define (source-tool-archive-test-env-ok
+  [result : io.ResultIoUnit]
+  [context : (& context str)]) : unit
+  (match result
+    [(OkIoUnit) unit]
+    [(ErrIoUnit error)
+      (io.panic
+        (str_cat.str-cat (string.copy context) ": " (io.error-message error)))]))
 
+(define (source-tool-archive-test-write [path : (& path str)] [text : (& str)]) : unit
+  (source-tool-archive-test-env-ok
+    (io.try-write-file path (byte_buf.str-as-bytes text))
+    "write owned archive fixture"))
+
+(define (source-tool-archive-test-read [path : (& path str)]) : String
+  (match (io.try-read-file path)
+    [(OkIoBytes contents)
+      (byte_buf.bytes-to-string (byte_buf.as-bytes (& contents)))]
+    [(ErrIoBytes error) (io.panic (io.error-message error))]))
+
+(define (source-tool-archive-test-package
+  [target : be_state.CompilerBackendTarget]
+  [member-name : (& str)]
+  [asm-path : (& str)]
+  [obj-path : (& str)]
+  [archive-path : (& str)]) : String
+  (match (build_run.source-tool-assemble-and-archive
+    target
+    (string.copy member-name)
+    (string.copy asm-path)
+    (string.copy obj-path)
+    (string.copy archive-path))
+    [(Ok) (source-tool-archive-test-read archive-path)]
+    [(Err message) (io.panic message)]))
+
+(define (source-tool-archive-test-module
+  [target : be_state.CompilerBackendTarget]
+  [asm-dir : (& str)]
+  [asm-files : (& (__tl_dyn-array String))]
+  [empty-name : (& str)]
+  [archive-path : (& str)]) : cli_svec.Vec
+  (match (build_run.source-tool-assemble-module-archive
+    target
+    asm-dir
+    asm-files
+    (string.copy empty-name)
+    archive-path)
+    [(Ok names) names]
+    [(Err message) (io.panic message)]))
+
+;; Both targets assemble package and module archives in process with identical
+;; bytes across spaced output paths and no external tool invocation.
 (test
-  source-tool-external-archiver-rejects-unknown-windows-command
+  source-tool-deterministic-owned-archives
   (let
-    [tools : native_tools.SourceToolBindings (native_tools.empty-bindings)]
-    (set! tools.archiver (process.command "llvm-lib.exe" (process.args-empty)))
-    (match (build_run.source-tool-windows-archiver-command
-      (& tools)
-      "input.obj"
-      "output.lib")
-      [(Err message)
-        (if (string.is-string-prefix-at
-          (& message)
-          "TYPELISP_WINDOWS_LIB must resolve to"
-          0)
-          unit
-          (begin
-            (/ 1 0)
-            unit))]
-      [(Ok _)
-        (/ 1 0)
-        unit])))
+    [root : String
+      (match (fs.try-create-temp-dir "typelisp owned archive")
+        [(OkIoString path) path]
+        [(ErrIoString error) (io.panic (io.error-message error))])]
+    (for [target-index (iterator.range 0 2)]
+      (let
+        [target : be_state.CompilerBackendTarget
+          (if (= target-index 0)
+            Linux
+            Windows)]
+        [dir : String
+          (fs.path-join
+            (& root)
+            (if (= target-index 0)
+              "linux archive dir"
+              "windows archive dir"))]
+        [extension : String
+          (match target
+            [(Linux) ".o"]
+            [(Windows) ".obj"])]
+        [member-name : String
+          (str_cat.str-cat
+            "000_owned_archive_member"
+            (string.copy (& extension)))]
+        [asm-path : String (fs.path-join (& dir) "owned member input.s")]
+        [obj-path : String (fs.path-join (& dir) "owned member object.out")]
+        [archive-one : String (fs.path-join (& dir) "first owned archive.a")]
+        [archive-two : String (fs.path-join (& dir) "second owned archive.a")]
+        [module-dir : String (fs.path-join (& dir) "module input dir")]
+        [module-file-one : String (fs.path-join (& module-dir) "module_one.s")]
+        [module-file-two : String (fs.path-join (& module-dir) "module_two.s")]
+        [module-archive-one : String
+          (fs.path-join (& dir) "first module archive.a")]
+        [module-archive-two : String
+          (fs.path-join (& dir) "second module archive.a")]
+        [module-files : (__tl_dyn-array String) (__tl_make-array String 2)]
+        (source-tool-archive-test-env-ok
+          (fs.try-mkdir (& dir))
+          "make target archive dir")
+        (source-tool-archive-test-env-ok
+          (fs.try-mkdir (& module-dir))
+          "make module archive dir")
+        (source-tool-archive-test-write
+          (& asm-path)
+          ".text\n.globl owned_archive_export\nowned_archive_export:\n  ret\n")
+        (source-tool-archive-test-write
+          (& module-file-one)
+          ".text\n.globl module_one_export\nmodule_one_export:\n  ret\n")
+        (source-tool-archive-test-write
+          (& module-file-two)
+          ".text\n.globl module_two_export\nmodule_two_export:\n  ret\n")
+        (set! (array-ref module-files 0) (string.copy "module_one.s"))
+        (set! (array-ref module-files 1) (string.copy "module_two.s"))
+        (let
+          [first-package : String
+            (source-tool-archive-test-package
+              target
+              (& member-name)
+              (& asm-path)
+              (& obj-path)
+              (& archive-one))]
+          [second-package : String
+            (source-tool-archive-test-package
+              target
+              (& member-name)
+              (& asm-path)
+              (& obj-path)
+              (& archive-two))]
+          [module-names : cli_svec.Vec
+            (source-tool-archive-test-module
+              target
+              (& module-dir)
+              (& module-files)
+              "000_owned_empty.s"
+              (& module-archive-one))]
+          [_module-names-two : cli_svec.Vec
+            (source-tool-archive-test-module
+              target
+              (& module-dir)
+              (& module-files)
+              "000_owned_empty.s"
+              (& module-archive-two))]
+          [first-module : String
+            (source-tool-archive-test-read (& module-archive-one))]
+          [second-module : String
+            (source-tool-archive-test-read (& module-archive-two))]
+          [profile : String (build_run.source-tool-archive-profile target)]
+          (test.assert-true
+            (string.is-string-prefix-at (& first-package) "!<arch>\n" 0)
+            "owned package archive header")
+          (test.assert-true
+            (string.eq (& first-package) (& second-package))
+            "owned package archive bytes are deterministic")
+          (test.assert-true
+            (string.contains (& first-package) (& member-name))
+            "owned package archive member name")
+          (test.assert-true
+            (string.contains (& first-package) "owned_archive_export")
+            "owned package archive export")
+          (test.assert-true
+            (string.eq
+              (& profile)
+              (match target
+                [(Linux) "gnu-ar-v1"]
+                [(Windows) "ms-coff-lib-v1"]))
+            "owned package archive profile")
+          (test.assert-true
+            (= (cli_svec.len (& module-names)) 2)
+            "owned module archive member count")
+          (test.assert-true
+            (string.eq
+              (cli_svec.get (& module-names) 0 "")
+              (str_cat.str-cat "module_one" (string.copy (& extension))))
+            "first owned module member name")
+          (test.assert-true
+            (string.eq
+              (cli_svec.get (& module-names) 1 "")
+              (str_cat.str-cat "module_two" (string.copy (& extension))))
+            "second owned module member name")
+          (test.assert-true
+            (string.is-string-prefix-at (& first-module) "!<arch>\n" 0)
+            "owned module archive header")
+          (test.assert-true
+            (string.eq (& first-module) (& second-module))
+            "owned module archive bytes are deterministic")
+          (test.assert-true
+            (and
+              (string.contains (& first-module) "module_one_export")
+              (string.contains (& first-module) "module_two_export"))
+            "owned module archive exports")
+          (source-tool-archive-test-env-ok
+            (fs.try-remove-file-if-exists (& asm-path))
+            "remove package asm fixture")
+          (source-tool-archive-test-env-ok
+            (fs.try-remove-file-if-exists (& obj-path))
+            "remove package object fixture")
+          (source-tool-archive-test-env-ok
+            (fs.try-remove-file-if-exists (& archive-one))
+            "remove first package archive")
+          (source-tool-archive-test-env-ok
+            (fs.try-remove-file-if-exists (& archive-two))
+            "remove second package archive")
+          (source-tool-archive-test-env-ok
+            (fs.try-remove-file-if-exists (& module-file-one))
+            "remove first module fixture")
+          (source-tool-archive-test-env-ok
+            (fs.try-remove-file-if-exists (& module-file-two))
+            "remove second module fixture")
+          (source-tool-archive-test-env-ok
+            (fs.try-remove-file-if-exists (& module-archive-one))
+            "remove first module archive")
+          (source-tool-archive-test-env-ok
+            (fs.try-remove-file-if-exists (& module-archive-two))
+            "remove second module archive")
+          (source-tool-archive-test-env-ok
+            (fs.try-remove-dir-if-exists (& module-dir))
+            "remove module archive dir")
+          (source-tool-archive-test-env-ok
+            (fs.try-remove-dir-if-exists (& dir))
+            "remove target archive dir")
+          unit)))
+    (source-tool-archive-test-env-ok
+      (fs.try-remove-dir-if-exists (& root))
+      "remove archive root")))
+
+;; An unknown Windows archiver override in spaced paths cannot affect owned
+;; archive production, which never resolves or executes an archiver.
+(test
+  source-tool-windows-poisoned-archiver-independent
+  (let
+    [name : String "TYPELISP_WINDOWS_LIB"]
+    [saved : env.EnvMaybeString (env.get (& name))]
+    [root : String
+      (match (fs.try-create-temp-dir "typelisp poisoned archive")
+        [(OkIoString path) path]
+        [(ErrIoString error) (io.panic (io.error-message error))])]
+    [poison : String
+      (str_cat.str-cat
+        (string.copy (& root))
+        "/missing tools/unknown archiver.exe")]
+    [_previous : bool (env.set! (& name) (& poison))]
+    [tools : native_tools.SourceToolBindings
+      (native_tools.bindings (& (native_tools.capture ".")) Windows)]
+    [extension : String ".obj"]
+    [member-name : String
+      (str_cat.str-cat "000_owned_windows_member" extension)]
+    [asm-path : String (fs.path-join (& root) "owned windows input.s")]
+    [obj-path : String (fs.path-join (& root) "owned windows object.out")]
+    [archive-one : String
+      (fs.path-join (& root) "first owned windows archive.lib")]
+    [archive-two : String
+      (fs.path-join (& root) "second owned windows archive.lib")]
+    (source-tool-archive-test-write
+      (& asm-path)
+      ".text\n.globl owned_windows_export\nowned_windows_export:\n  ret\n")
+    (let
+      [first-status : build_run.SourceToolCommandStatus
+        (build_run.source-tool-assemble-and-archive
+          Windows
+          (string.copy (& member-name))
+          (string.copy (& asm-path))
+          (string.copy (& obj-path))
+          (string.copy (& archive-one)))]
+      [second-status : build_run.SourceToolCommandStatus
+        (build_run.source-tool-assemble-and-archive
+          Windows
+          (string.copy (& member-name))
+          (string.copy (& asm-path))
+          (string.copy (& obj-path))
+          (string.copy (& archive-two)))]
+      [_restored : bool
+        (match saved
+          [(EnvSomeString value) (env.set! (& name) (& value))]
+          [(EnvNoString) (env.unset! (& name))])]
+      (match first-status
+        [(Ok)
+          (match second-status
+            [(Ok)
+              (let
+                [first : String (source-tool-archive-test-read (& archive-one))]
+                [second : String
+                  (source-tool-archive-test-read (& archive-two))]
+                [why : String (native_tools.selection-problem (& tools))]
+                (test.assert-true
+                  (string.eq (& why) "")
+                  "poisoned Windows archiver config remains usable")
+                (test.assert-true
+                  (string.is-string-prefix-at (& first) "!<arch>\n" 0)
+                  "poisoned Windows archive header")
+                (test.assert-true
+                  (string.eq (& first) (& second))
+                  "poisoned Windows archive bytes are deterministic")
+                (test.assert-true
+                  (string.contains (& first) (& member-name))
+                  "poisoned Windows archive member name")
+                (test.assert-true
+                  (string.contains (& first) "owned_windows_export")
+                  "poisoned Windows archive export")
+                (source-tool-archive-test-env-ok
+                  (fs.try-remove-file-if-exists (& asm-path))
+                  "remove poisoned fixture")
+                (source-tool-archive-test-env-ok
+                  (fs.try-remove-file-if-exists (& obj-path))
+                  "remove poisoned object")
+                (source-tool-archive-test-env-ok
+                  (fs.try-remove-file-if-exists (& archive-one))
+                  "remove first poisoned archive")
+                (source-tool-archive-test-env-ok
+                  (fs.try-remove-file-if-exists (& archive-two))
+                  "remove second poisoned archive")
+                (source-tool-archive-test-env-ok
+                  (fs.try-remove-dir-if-exists (& root))
+                  "remove poisoned archive root"))]
+            [(Err message) (test.assert-true false message)])]
+        [(Err message) (test.assert-true false message)]))))
 
 (define (assert-archive-member-errors [target : be_state.CompilerBackendTarget]) : unit
   (match (build_run.source-tool-assemble-archive-member-text

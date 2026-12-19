@@ -134,7 +134,8 @@ require a schema version increment.
   entries, whose `declared_by` is the option spelling. When a Windows link selects an external linker, `external_reason`
   identifies the requested debug or native feature, or the unresolved symbol.
   `native-tool` carries `role`, `tool`, `target` and `exit_code`.
-  The current roles are `linker` and `archiver`. An exit code of null means
+  The role is `linker`; owned archives are produced in process without a
+  `native-tool` event. An exit code of null means
   the tool failed to start or report a status.
 - **`package-result`** carries the completed job's `package`, `manifest_path`,
   `target`, `profile`, and `exit_code`.
