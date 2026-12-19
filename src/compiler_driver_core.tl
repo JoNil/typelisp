@@ -19,6 +19,7 @@
 (cfg (any compile-profile test) (import compiler_profile_counters as counters))
 (import compiler_backend)
 (import compiler_x64_mir_object as mir_obj)
+(import compiler_x64_mir_print as mir_print)
 (import compiler_ast_types)
 (import compiler_typecheck_core)
 (import compiler_parse_core)
@@ -3293,6 +3294,105 @@
             optimized)
           optimized-spans)])))
 
+(defenum ResultCompilerDriverWindowsMirCoff
+  (:must-use)
+  (CoffObject String)
+  (AssembleErr String)
+  (BackendErr (Box compiler_diagnostic.CompilerDiagnostic)))
+
+(define (compiler-driver-emit-windows-coff-mir-object
+  [backend-state : be_state.CompilerBackendState]
+  [pools : compiler_ast_types.AstNodePoolContext]
+  [optimized : compiler_ir_types.CompilerIrProgram]
+  [mode : be_state.CompilerBackendMode]
+  [optimized-spans : compiler_ir_types.CompilerSourceSpans]
+  [emit-entry : bool]
+  [profile-state : profile_state.CompilerProfileState]
+  [typecheck-state : compiler_typecheck_core.TcJobState]
+  [lower-state : compiler_lower.CompilerLowerState]) : ResultCompilerDriverWindowsMirCoff
+  (let
+    [caller-arena : arena.Arena (arena.current)]
+    [caller-handle : i64 (arena.raw-handle caller-arena)]
+    [mir-arena : arena.Arena (arena.make)]
+    [mir-handle : i64 (arena.raw-handle mir-arena)]
+    (unsafe
+      (arena.set! mir-arena))
+    (let
+      [emitted
+        (compiler_backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+          backend-state
+          pools
+          optimized
+          (Windows)
+          mode
+          optimized-spans
+          emit-entry
+          false
+          profile-state)]
+      (unsafe
+        (arena.set! caller-arena))
+      (compiler_backend.compiler-backend-state-reset-stream-home-arena!
+        backend-state
+        caller-arena)
+      (cfg
+        compile-profile
+        (compiler-driver-profile-finish-phase profile-state "backend.assembly"))
+      (let
+        [out : ResultCompilerDriverWindowsMirCoff
+          (match emitted
+            [(Err diag)
+              (let
+                [copied : (Box compiler_diagnostic.CompilerDiagnostic)
+                  (in-arena
+                    (unsafe
+                      (arena.from-raw-handle caller-handle))
+                    (box
+                      (compiler_diagnostic.compiler-diagnostic-copy
+                        (deref diag))))]
+                (compiler-driver-allocation-profile-snapshot-for-job!
+                  typecheck-state
+                  "backend.assembly-error"
+                  lower-state)
+                (compiler-driver-release-optimize-output!)
+                (BackendErr copied))]
+            [(Ok unit-out)
+              (compiler-driver-allocation-profile-snapshot-for-job!
+                typecheck-state
+                "backend.assembly"
+                lower-state)
+              (compiler-driver-release-optimize-output!)
+              (cfg
+                compile-profile
+                (compiler-driver-profile-start-phase profile-state))
+              (let
+                [assembled
+                  (mir_print.mir-object-unit-assemble-verified
+                    (& unit-out)
+                    false)]
+                (cfg
+                  compile-profile
+                  (compiler-driver-profile-finish-phase
+                    profile-state
+                    "assemble.coff-object"))
+                (compiler-driver-allocation-profile-snapshot-for-job!
+                  typecheck-state
+                  "assemble.coff-object"
+                  lower-state)
+                (match assembled
+                  [(Ok object) (CoffObject object.bytes)]
+                  [(Err message) (AssembleErr message)]))])]
+        (unsafe
+          (arena.tl_arena_destroy mir-handle))
+        out))))
+
+(define (compiler-driver-use-mir-asm-route?
+  [backend-state : be_state.CompilerBackendState]
+  [opt-level : i64]) : bool
+  (and
+    (>= opt-level 1)
+    (not
+      (be_state.compiler-backend-state-shared-object-code-model? backend-state))))
+
 (define (compiler-driver-emit-lowered
   [route : CompilerDriverOutputRoute]
   [pools : compiler_ast_types.AstNodePoolContext]
@@ -3361,32 +3461,56 @@
                 (be_state.CompilerBackendDebugTypes.Graph
                   (compiler_lower.compiler-lower-state-debug-type-graph
                     lower-state))))]
+          [use-mir-asm? : bool
+            (compiler-driver-use-mir-asm-route? backend-state opt-level)]
           [result : ResultCompilerDriverEmit
             (match route
               [(Assembly)
-                (match (compiler_backend.compiler-backend-emit-program-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
-                  backend-state
-                  pools
-                  optimized
-                  emit-target
-                  mode
-                  optimized-spans
-                  emit-entry
-                  crt-entry
-                  profile-state)
+                (match (if use-mir-asm?
+                  (compiler_backend.compiler-backend-emit-program-mir-asm-with-pools-and-crt-and-profile-state-backend-state
+                    backend-state
+                    pools
+                    optimized
+                    emit-target
+                    mode
+                    optimized-spans
+                    emit-entry
+                    crt-entry
+                    profile-state)
+                  (compiler_backend.compiler-backend-emit-program-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
+                    backend-state
+                    pools
+                    optimized
+                    emit-target
+                    mode
+                    optimized-spans
+                    emit-entry
+                    crt-entry
+                    profile-state))
                   [(Ok asm) (Assembly asm)]
                   [(Err diagnostic) (Err diagnostic)])]
               [(Buffer)
-                (match (compiler_backend.compiler-backend-emit-program-target-with-mode-final-buffer-with-pools-and-crt-and-profile-state-backend-state
-                  backend-state
-                  pools
-                  optimized
-                  emit-target
-                  mode
-                  optimized-spans
-                  emit-entry
-                  crt-entry
-                  profile-state)
+                (match (if use-mir-asm?
+                  (compiler_backend.compiler-backend-emit-program-mir-asm-buf-with-pools-and-crt-and-profile-state-backend-state
+                    backend-state
+                    pools
+                    optimized
+                    emit-target
+                    mode
+                    optimized-spans
+                    emit-entry
+                    crt-entry
+                    profile-state)
+                  (compiler_backend.compiler-backend-emit-program-target-with-mode-final-buffer-with-pools-and-crt-and-profile-state-backend-state
+                    backend-state
+                    pools
+                    optimized
+                    emit-target
+                    mode
+                    optimized-spans
+                    emit-entry
+                    crt-entry
+                    profile-state))
                   [(Ok buf) (Buffer buf)]
                   [(Err diagnostic) (Err diagnostic)])]
               [(MirObject)

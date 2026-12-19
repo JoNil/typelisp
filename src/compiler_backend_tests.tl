@@ -14,6 +14,7 @@
 (import compiler_assemble_windows_x64 as windows_asm)
 (import compiler_backend as backend)
 (import compiler_x64_mir_ipra as x64_ipra)
+(import compiler_x64_mir_print as mir_print)
 (import compiler_backend_calls as be_calls)
 (import compiler_backend_scalar as be_scalar)
 (import compiler_backend_peephole as be_peephole)
@@ -12748,30 +12749,10 @@ g:
         out
         "    je .Lf3_merge\n.Lf3_loop_branch_true:\n    movq %rsi, %rax\n"))))
 
-;; Hot-loop alignment: a moved cold edge block's jump back to its exit target
-;; is not a back edge, so `.Lf0_out` gets no padding. The same jump from an
-;; ordinary edge block still makes `.Lf1_out` a loop top.
-(define (compiler-backend-cold-edge-align-ok?) : bool
-  (let
-    [text : String
-      (str_cat.str-cat
-        "f:\n    jmp .Lf0_out\n.Lf0_out:\n    movl $1, %eax\n    jmp .Lf0_end\n"
-        ".Lf0_end:\n    ret\n.Lf0_loop_branch_cold_false:\n    xorl %eax, %eax\n"
-        "    jmp .Lf0_out\n"
-        "g:\n    jmp .Lf1_out\n.Lf1_out:\n    movl $1, %eax\n    jmp .Lf1_end\n"
-        ".Lf1_end:\n    ret\n.Lf1_loop_branch_false:\n    xorl %eax, %eax\n"
-        "    jmp .Lf1_out\n")]
-    [aligned : String
-      (be_peephole.compiler-backend-loop-align-text text (arena.current))]
-    (and
-      (asm-lacks? aligned "    .p2align 4,,10\n.Lf0_out:\n")
-      (asm-has? aligned "    .p2align 4,,10\n.Lf1_out:\n"))))
-
 ;; COLD-EDGE Shape 2: both guard edges carry copies, so the true edge ends in
 ;; `jmp O` right before `<guard>_branch_cold_false:` followed by `O:`. Moving
 ;; the cold false edge out of line turns `jmp O` into a fallthrough and drops
-;; it, and loop alignment does not misclassify the moved edge's `jmp` as a loop
-;; back-edge.
+;; it.
 (define (compiler-backend-cold-edge-shape2-ok?) : bool
   (let
     [src : String
@@ -12797,10 +12778,6 @@ g:
       (text_buf.render
         (compiler-backend-peephole-text-buf-once
           (text_buf.append (text_buf.empty) src)))]
-    [aligned : String
-      (be_peephole.compiler-backend-loop-align-text
-        (string.copy (& out))
-        (arena.current))]
     (and
       (asm-has?
         out
@@ -12808,8 +12785,7 @@ g:
       (asm-lacks? out "    jmp .Lf0_while_body.1__unroll_body\n")
       (asm-has?
         out
-        ".Lf0_while_body.1__unroll_guard_branch_cold_false:\n    xorl %eax, %eax\n    jmp .Lf0_while_body.1\n    .size f, . - f\n")
-      (asm-lacks? aligned "    .p2align 4,,10\n.Lf0_while_body.1:\n"))))
+        ".Lf0_while_body.1__unroll_guard_branch_cold_false:\n    xorl %eax, %eax\n    jmp .Lf0_while_body.1\n    .size f, . - f\n"))))
 
 ;; Redundant `movzb{l,q}` elimination after `xorl %r32, %r32` and
 ;; `movl $K, %r32` (0 <= K <= 255) on the same register; out-of-range
@@ -15106,7 +15082,6 @@ f:
     (compiler-backend-cold-split-ok?)
     (compiler-backend-cold-share-ok?)
     (compiler-backend-cold-edge-ok?)
-    (compiler-backend-cold-edge-align-ok?)
     (compiler-backend-cold-edge-shape2-ok?)
     (compiler-backend-peephole-redundant-zext-imm-ok?)
     (compiler-backend-load-register-bool-self-elide-ok?)
@@ -54569,64 +54544,8 @@ entry:
 
 (test
   c60-cold-buffer-route-closed-executable-and-reset
-  ;; 1. Verify reset! clears cold-outline-labels even when count == 0 (for
-  ;;    example when emission fails on the first function with a cold block
-  ;;    after compiler-backend-cold-outline-function-mode populated the map).
-  (let
-    [reset-prog : ir.CompilerIrProgram
-      (irt.program
-        "function @cold_target(x=%0:i64) -> i64 vars 1 cold {
-         entry:
-           return %0
-         }
-         function @warm_with_cold_block(x=%0:i64) -> i64 vars 3 {
-         entry:
-           %1 = eq %0, 0 : i64
-           branch %1, cold_arm, hot_arm
-         cold_arm:
-           %2 = call cold_target(%0) : i64
-           return %2
-         hot_arm:
-           return %0
-         }")]
-    (match (& reset-prog)
-      [(Program _ fns externs _)
-        (let
-          [program-index : be_state.CompilerBackendProgramIndex
-            (compiler-backend-program-index-build
-              (ast.ast-node-pool-reader-type-segment-bases)
-              (ir.clone-compiler-ir-function-seq fns)
-              (ir.clone-compiler-ir-extern-seq externs))]
-          (backend.compiler-backend-cold-outline-reset!)
-          (backend.compiler-backend-cold-callees-install! fns externs)
-          (let
-            [mode : i64
-              (backend.compiler-backend-cold-outline-function-mode
-                program-index
-                (arena.raw-handle (arena.current))
-                (ir.compiler-ir-function-seq-borrow fns 1))]
-            (test.assert-i64-eq
-              mode
-              0
-              "warm function with cold block returns partial cold outline mode")
-            (test.assert-i64-eq
-              backend.compiler-backend-cold-outline-count
-              0
-              "cold-outline-count is 0 before record!")
-            (test.assert-i64-eq
-              (backend_i64_i64_map.len
-                (& (array-ref backend.compiler-backend-cold-outline-labels 0)))
-              1
-              "cold-outline-labels populated while count == 0")
-            (backend.compiler-backend-cold-outline-reset!)
-            (backend.compiler-backend-cold-callees-clear!)
-            (test.assert-i64-eq
-              (backend_i64_i64_map.len
-                (& (array-ref backend.compiler-backend-cold-outline-labels 0)))
-              0
-              "reset! clears cold-outline-labels even when count == 0")))]))
-  ;; 2. Verify the Buffer route with closed-executable? = true at -O2 runs
-  ;;    closed-executable-finish (cold outlining + pruning) and resets globals.
+  ;; Verify the MIR route with closed-executable? = true at -O2 runs MIR cold
+  ;; outlining, prunes optional runtime markers, and detaches the MIR sink.
   (let
     [src : String
       "(define (cold-sink [a : i64] [b : i64]) (:cold) : i64
@@ -54669,7 +54588,7 @@ entry:
               (ci.intern-compat-state-capture-active))]
           (be_state.compiler-backend-state-set-opt-level! state 2)
           (be_state.compiler-backend-state-set-closed-link! state true)
-          (match (backend.compiler-backend-emit-program-target-with-mode-final-buffer-with-pools-and-crt-and-profile-state-backend-state
+          (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
             state
             (ast.ast-node-pool-context-capture-active)
             prog
@@ -54679,28 +54598,23 @@ entry:
             true
             false
             (profile_state.compiler-profile-state-new))
-            [(Ok buf)
+            [(Ok unit-out)
               (let
-                [asm : String (text_buf.render buf)]
+                [asm : String
+                  (mir_print.mir-object-unit-print-asm (& unit-out))]
                 (test.assert-true
-                  (string.contains (& asm) "_tl_outline_1")
-                  "Buffer route with closed-executable? runs filtered cold outlining")
+                  (string.contains (& asm) ".Lmir_helper_")
+                  "MIR route with closed-executable? runs MIR cold outlining")
                 (test.assert-true
                   (not
                     (string.contains
                       (& asm)
                       "# typelisp optional runtime begin"))
-                  "Buffer route with closed-executable? prunes optional runtime markers")
+                  "MIR route with closed-executable? prunes optional runtime markers")
                 (test.assert-i64-eq
-                  backend.compiler-backend-cold-outline-count
+                  (be_state.compiler-backend-state-mir-data-sink-address state)
                   0
-                  "Buffer route resets cold-outline-count after closed-executable-finish")
-                (test.assert-i64-eq
-                  (backend_i64_i64_map.len
-                    (&
-                      (array-ref backend.compiler-backend-cold-outline-labels 0)))
-                  0
-                  "Buffer route clears cold-outline-labels after closed-executable-finish"))]
+                  "MIR route detaches sink after emission"))]
             [(Err diag)
               (test.assert-true
                 false

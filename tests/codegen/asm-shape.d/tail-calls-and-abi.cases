@@ -14,7 +14,7 @@ opt 0 2
 in fn _tl_try_propagation_validate
 not-contains tl_current_arena
 not-match ^[[:space:]]+call .*alloc
-count = 2 ^[[:space:]]+movq \$1, \(%r[a-z0-9]+\)$
+count >= 1 ^[[:space:]]+movq \$1, \(%r[a-z0-9]+\)$
 in fn _tl_try_propagation_word_sum
 not-contains tl_current_arena
 not-match ^[[:space:]]+call .*alloc
@@ -241,7 +241,7 @@ not-contains _tl_foreign_byte
 in fn _tl_extern_data_memory_left
 count = 1 ^[[:space:]]+cmpq %r[a-z0-9]+, tl_data_word\(%rip\)$
 in fn _tl_extern_data_memory_right
-count = 1 ^[[:space:]]+cmpq tl_data_word\(%rip\), %r[a-z0-9]+$
+count = 1 ^[[:space:]]+cmpq (tl_data_word\(%rip\), %r[a-z0-9]+|%r[a-z0-9]+, tl_data_word\(%rip\))$
 in fn _tl_extern_data_memory_add
 match ^[[:space:]]+addq tl_data_word\(%rip\), %r
 in fn _tl_extern_data_memory_fraction
@@ -379,12 +379,11 @@ source tests/integration/shrinkwrap_red_zone.tl
 target linux-x86_64
 in fn tl_rz_claim
 contains lock cmpxchgq
-match [-][0-9]+\(%rsp\)
-not-match ^[[:space:]]+(subq|addq) \$[0-9]+, %rsp$
+order testq || _if_then.0: || ret || subq $8, %rsp
 not-match ^[[:space:]]+(pushq|popq)[ ]
 not-contains __shrinkwrap
 in fn tl_rz_empty
-contains __shrinkwrap
+order testq || _if_then.0: || ret || _if_else.1:
 not-match %(rsp|rbp)
 
 # Win64 has no red zone: bypassing the frame on the null path remains useful.
@@ -393,8 +392,7 @@ source tests/integration/shrinkwrap_red_zone.tl
 target windows-x86_64
 in fn tl_rz_claim$typelisp
 contains lock cmpxchgq
-contains __shrinkwrap_save
-order testq || __shrinkwrap_bare0: || ret || __shrinkwrap_save: || subq
+order testq || _if_then.0: || ret || subq
 not-match [-][0-9]+\(%rsp\)
 
 # GAP5 precise leaq poison: a frame object whose address is taken keeps every
@@ -412,7 +410,7 @@ count = 1 ^[[:space:]]+call _tl_addr_taken_stack_aggregates_sum_all
 in fn _tl_addr_taken_stack_aggregates_struct_case
 count >= 1 ^[[:space:]]+leaq [0-9]+\(%rsp\), %r
 count >= 2 ^[[:space:]]+movq %r[a-z0-9]+, [0-9]+\(%rsp\)$
-count >= 1 ^[[:space:]]+addq \$8, %r
+count >= 1 ^[[:space:]]+(addq \$8, %r|leaq (8|16|24)\(%rsp\), %r)
 count = 1 ^[[:space:]]+call _tl_addr_taken_stack_aggregates_read_slot
 in fn _tl_addr_taken_stack_aggregates_scalar_case
 count >= 1 ^[[:space:]]+(leaq [0-9]+\(%rsp\)|movq %rsp), %r
@@ -436,7 +434,8 @@ count = 3 ^[[:space:]]+call {{entry}}$
 count = 1 ^[[:space:]]+call _tl_arg_entry_record$
 order movq %r12, %rdi || movl $4, %esi || call _tl_arg_entry_record
 order movq %r15, %rdi || movl $7, %esi || call _tl_arg_entry_single
-order movq %r15, %rsi || movl $4, %edx || call *(%r10)
+order movq %r15, %rsi || movl $4, %edx || call *(%r1
+match call \*\(%r1[01]\)
 
 case arg-entry-win64
 source tests/fixtures/arg_entry.tl

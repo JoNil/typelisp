@@ -855,7 +855,7 @@
           true
           16
           (& b))))
-    (mir_shrink.merge-tails! sink.address true)
+    (mir_shrink.merge-tails! sink.address true true)
     (mir_shrink.outline-runs! sink.address true)
     ;; Sectioned ELF data or COMDAT COFF data.
     (let
@@ -1428,7 +1428,63 @@
         (assert-roundtrip-identical!
           (& u)
           false
-          "coff-s2b-closed-arg-entry-unwind")))))
+          "coff-s2b-closed-arg-entry-unwind"))))
+  ;; 4. Win64 COFF anchored %rbp prologue: emits UWOP_SET_FPREG + frame-byte 117.
+  (let
+    [sink (mir_obj.mir-data-sink-new true false)]
+    (let
+      [b (mir_obj.mir-fn-builder-new)]
+      (mir_obj.mir-fn-builder-begin-block! (&mut b))
+      (push-op! (&mut b) mir_obj.mir-op-push-r 8 0 0 5 0 0 0 0)
+      (push-op!
+        (&mut b)
+        mir_obj.mir-op-alu-ri
+        8
+        mir_obj.mir-alu-sub
+        4
+        0
+        0
+        0
+        0
+        160)
+      (push-op!
+        (&mut b)
+        mir_obj.mir-op-lea-idx
+        8
+        0
+        5
+        4
+        mir_obj.mir-no-reg
+        0
+        0
+        112)
+      (mir_obj.mir-fn-builder-set-seh! (&mut b) 1 160 b.instrs.len)
+      (push-op!
+        (&mut b)
+        mir_obj.mir-op-alu-ri
+        8
+        mir_obj.mir-alu-add
+        4
+        0
+        0
+        0
+        0
+        160)
+      (push-op! (&mut b) mir_obj.mir-op-pop-r 8 0 5 0 0 0 0 0)
+      (push-op! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0 0 0 0)
+      (mir_obj.mir-fn-builder-commit! sink "anchored_fn" true true 1 (& b)))
+    (let
+      [u (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+      [printed (mir_print.mir-object-unit-print-asm (& u))]
+      (test.assert-true
+        (string.contains (& printed) "    .byte 1, 13, 4, 117\n")
+        "Win64 anchored .xdata header encodes FrameRegister=RBP FrameOffset=7 (117)")
+      (test.assert-true
+        (string.contains
+          (& printed)
+          "    .byte 13, 3    # UWOP_SET_FPREG %rbp, 112\n")
+        "Win64 anchored .xdata emits UWOP_SET_FPREG %rbp, 112")
+      (assert-roundtrip-identical! (& u) false "coff-s2b-anchored-set-fpreg"))))
 
 (define (build-framed-os-shrink-unit [coff : bool]) : mir_obj.MirObjectUnit
   (let
@@ -1496,7 +1552,7 @@
           false
           16
           (& b))))
-    (mir_shrink.merge-tails! sink.address true)
+    (mir_shrink.merge-tails! sink.address true true)
     (mir_shrink.outline-runs! sink.address true)
     (mir_obj.mir-data-sink-finish sink (text_buf.empty))))
 
@@ -1581,7 +1637,7 @@
             false
             16
             (& b))))
-      (mir_shrink.merge-tails! sink.address true)
+      (mir_shrink.merge-tails! sink.address true true)
       (mir_shrink.outline-runs! sink.address true)
       (let
         [legacy
@@ -1658,3 +1714,94 @@
           (if coff?
             "empty-base-sib-comdat-coff"
             "empty-base-sib-comdat-elf"))))))
+
+(test
+  mir-print-static-bytes-emit-byte-directives-and-strings-emit-ascii
+  (for [c (iterator.range 0 2)]
+    (let
+      [coff? : bool (= c 1)]
+      [sink (mir_obj.mir-data-sink-new coff? false)]
+      [raw-b (buf.byte-buf-builder-with-capacity 20)]
+      [b (mir_obj.mir-fn-builder-new)]
+      (let
+        [word : (Array u8 18)
+          (array 0 0 0 0 0 160 246 63 61 136 175 74 237 113 245 63 7 8)]
+        (for [k (iterator.range 0 18)]
+          (buf.byte-buf-builder-push (&mut raw-b) (array-ref word k))))
+      (let
+        [raw-str : String (buf.byte-buf-builder-finish-string (& raw-b))]
+        [off-data (mir_obj.mir-data-sink-append-raw-str! sink (& raw-str))]
+        [st-data (mir_obj.mir-data-sink-begin-unit sink)]
+        (mir_obj.mir-data-sink-push-global! sink "tbl_data")
+        (mir_obj.mir-data-sink-push-label! sink "tbl_data")
+        (mir_obj.mir-data-sink-push-bytes! sink off-data 18)
+        (mir_obj.mir-data-sink-end-unit! sink (& (mir_obj.Data)) 0 st-data))
+      (let
+        [off-str (mir_obj.mir-data-sink-append-raw-str! sink "hello")]
+        [st-str (mir_obj.mir-data-sink-begin-unit sink)]
+        (mir_obj.mir-data-sink-push-label! sink ".L_str_hello")
+        (mir_obj.mir-data-sink-push-bytes! sink off-str 5)
+        (mir_obj.mir-data-sink-end-unit! sink (& (mir_obj.Rodata)) 2 st-str))
+      (mir_obj.mir-fn-builder-begin-block! (&mut b))
+      (let
+        [s-str (mir_obj.mir-fn-builder-intern-sym! (&mut b) ".L_str_hello")]
+        (push-op! (&mut b) mir_obj.mir-op-lea-sym 8 0 0 0 0 0 0 s-str)
+        (push-op! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0 0 0 0))
+      (mir_obj.mir-fn-builder-commit! sink "use_str" false false 16 (& b))
+      (let
+        [u (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+        [printed (mir_print.mir-object-unit-print-asm (& u))]
+        (test.assert-true
+          (string.contains
+            (& printed)
+            "    .byte 0,0,0,0,0,160,246,63,61,136,175,74,237,113,245,63\n    .byte 7,8\n")
+          "tier-0 binary bytes print as 16-per-line decimal .byte directives")
+        (test.assert-true
+          (string.contains (& printed) "    .ascii \"hello\"\n")
+          "tier-2 string bytes print as .ascii directives")
+        (assert-roundtrip-identical!
+          (& u)
+          false
+          (if coff?
+            "static-byte-directives-coff"
+            "static-byte-directives-elf"))))))
+
+(test
+  mir-print-compact-symbol-map-comments-and-folded-twins
+  (for [c (iterator.range 0 2)]
+    (let
+      [coff? : bool (= c 1)]
+      [sink (mir_obj.mir-data-sink-new coff? false)]
+      [b1 (mir_obj.mir-fn-builder-new)]
+      [b2 (mir_obj.mir-fn-builder-new)]
+      [exports : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+      (mir_obj.mir-fn-builder-begin-block! (&mut b1))
+      (push-op! (&mut b1) mir_obj.mir-op-mov-ri 8 0 0 0 0 0 0 7)
+      (push-op! (&mut b1) mir_obj.mir-op-ret 0 0 0 0 0 0 0 0)
+      (set! b1.readable-symbol "_tl___tl_specialized_alloc_type_i64_none")
+      (mir_obj.mir-fn-builder-commit! sink "_tl_f0" true false 1 (& b1))
+      (mir_obj.mir-fn-builder-begin-block! (&mut b2))
+      (push-op! (&mut b2) mir_obj.mir-op-mov-ri 8 0 0 0 0 0 0 7)
+      (push-op! (&mut b2) mir_obj.mir-op-ret 0 0 0 0 0 0 0 0)
+      (set! b2.readable-symbol "_tl___tl_specialized_alloc_type_u64_none")
+      (mir_obj.mir-fn-builder-commit! sink "_tl_f1" true false 1 (& b2))
+      (mir_shrink.fold-identical-functions! sink.address (& exports))
+      (let
+        [u (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+        [printed (mir_print.mir-object-unit-print-asm (& u))]
+        (test.assert-true
+          (string.contains
+            (& printed)
+            "#t _tl_f0 _tl___tl_specialized_alloc_type_i64_none\n.globl _tl_f0\n")
+          "primary compacted MIR function prints #t symbol-map comment")
+        (test.assert-true
+          (string.contains
+            (& printed)
+            "#t _tl_f1 _tl___tl_specialized_alloc_type_u64_none\n.globl _tl_f1\n")
+          "folded twin compacted MIR function prints #t symbol-map comment")
+        (assert-roundtrip-identical!
+          (& u)
+          false
+          (if coff?
+            "compact-symbol-map-coff"
+            "compact-symbol-map-elf"))))))

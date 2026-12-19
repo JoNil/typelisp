@@ -261,7 +261,7 @@
   (cond
     [(< symbol 0) ""]
     [(compiler-ir-symbol-owned? symbol)
-      (owned_view.compiler-owned-reference-shared-view
+      (string.copy
         (&
           (array-ref
             compiler-ir-symbol-slots
@@ -497,8 +497,7 @@
 (define (compiler-ir-label-text [label : i64]) : String
   (if (or (< label 0) (>= label compiler-ir-label-count))
     ""
-    (owned_view.compiler-owned-reference-shared-view
-      (& (array-ref compiler-ir-label-slots label)))))
+    (string.copy (& (array-ref compiler-ir-label-slots label)))))
 
 (define (compiler-ir-label-none) : i64
   -1)
@@ -765,7 +764,7 @@
       slot)))
 
 (define (compiler-ir-payload-text [payload : i64]) : String
-  (owned_view.compiler-owned-reference-shared-view
+  (string.copy
     (& (array-ref compiler-ir-symbol-slots (compiler-ir-payload-slot payload)))))
 
 (define (compiler-ir-payload-length [payload : i64]) : i64

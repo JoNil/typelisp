@@ -121,14 +121,14 @@ in fn _tl_c257_load_alu_u32
 match ^[[:space:]]+addl .*\(.*\), %(e[a-z]+|r[0-9]+d)$
 match ^[[:space:]]+xorl .*\(.*\), %(e[a-z]+|r[0-9]+d)$
 in fn _tl_c257_heap_children_sum
-match ^[[:space:]]+leaq 1\(%r[a-z0-9]+,%r[a-z0-9]+\), %r[a-z0-9]+$
-match ^[[:space:]]+leaq 2\(%r[a-z0-9]+,%r[a-z0-9]+\), %r[a-z0-9]+$
+match ^[[:space:]]+leaq 1\(%r[a-z0-9]+,%r[a-z0-9]+(,1)?\), %r[a-z0-9]+$
+match ^[[:space:]]+leaq 2\(%r[a-z0-9]+,%r[a-z0-9]+(,1)?\), %r[a-z0-9]+$
 in fn _tl_c257_shift_add_single
 match ^[[:space:]]+leaq 3\(,%r[a-z0-9]+,4\), %r[a-z0-9]+$
 in fn _tl_c257_add_two_addr
 match ^[[:space:]]+addq %r[a-z0-9]+, %r[a-z0-9]+$
 in fn _tl_c257_stack_pair_fold
-count = 0 ^[[:space:]]+leaq [0-9]+\(%rsp\), %r
+count = 0 ^[[:space:]]+leaq [1-9][0-9]*\(%rsp\), %r
 in fn tl_copy_chunks_0
 match ^[[:space:]]+movups .*, %xmm3$
 match ^[[:space:]]+movups .*, %xmm4$
@@ -150,7 +150,7 @@ match ^[[:space:]]+leaq 3\(,%r[a-z0-9]+,4\), %r[a-z0-9]+$
 in fn _tl_c257_add_two_addr$typelisp
 match ^[[:space:]]+addq %r[a-z0-9]+, %r[a-z0-9]+$
 in fn _tl_c257_stack_pair_fold$typelisp
-count = 0 ^[[:space:]]+leaq [0-9]+\(%rsp\), %r
+count = 0 ^[[:space:]]+leaq [1-9][0-9]*\(%rsp\), %r
 in fn tl_copy_chunks_0
 match ^[[:space:]]+movups .*, %xmm3$
 match ^[[:space:]]+movups .*, %xmm4$
