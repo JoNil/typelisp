@@ -855,7 +855,7 @@
           true
           16
           (& b))))
-    (mir_shrink.merge-tails! sink.address true)
+    (mir_shrink.merge-tails! sink.address true true)
     (mir_shrink.outline-runs! sink.address true)
     ;; Sectioned ELF data or COMDAT COFF data.
     (let
@@ -1496,7 +1496,7 @@
           false
           16
           (& b))))
-    (mir_shrink.merge-tails! sink.address true)
+    (mir_shrink.merge-tails! sink.address true true)
     (mir_shrink.outline-runs! sink.address true)
     (mir_obj.mir-data-sink-finish sink (text_buf.empty))))
 
@@ -1581,7 +1581,7 @@
             false
             16
             (& b))))
-      (mir_shrink.merge-tails! sink.address true)
+      (mir_shrink.merge-tails! sink.address true true)
       (mir_shrink.outline-runs! sink.address true)
       (let
         [legacy

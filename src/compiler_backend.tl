@@ -29864,32 +29864,38 @@ tl_shared_object_init:
   [backend-state : be_state.CompilerBackendState]
   [export-hashes : (& (__tl_dyn-array i64))]
   [emit-entry : bool]) : unit
-  (when
-    (be_state.compiler-backend-state-closed-link? backend-state)
-    (let
-      [sink
-        (be_state.compiler-backend-state-mir-data-sink-address backend-state)]
+  (let
+    [sink (be_state.compiler-backend-state-mir-data-sink-address backend-state)]
+    [opt-size? : bool
+      (be_state.compiler-backend-state-optimize-for-size? backend-state)]
+    [o2? : bool
+      (be_state.compiler-backend-state-scalar-registers-enabled? backend-state)]
+    [closed-exec? : bool
+      (be_state.compiler-backend-state-closed-executable? backend-state)]
+    (when
+      (be_state.compiler-backend-state-closed-link? backend-state)
       (mir_shrink.fold-identical-functions! sink export-hashes)
       (when
-        (be_state.compiler-backend-state-closed-executable? backend-state)
+        closed-exec?
         (when
           (and
             emit-entry
-            (be_state.compiler-backend-state-scalar-registers-enabled?
-              backend-state)
+            o2?
             (not (be_state.compiler-backend-state-debug-info? backend-state)))
           (mir_shrink.take-coff-arg-entries! sink export-hashes))
         (cond
-          [(be_state.compiler-backend-state-optimize-for-size? backend-state)
-            (mir_shrink.merge-tails! sink true)
+          [opt-size?
+            (mir_shrink.merge-tails! sink true true)
             (unless
               (be_state.compiler-backend-state-debug-info? backend-state)
               (mir_shrink.outline-runs! sink true))]
-          [(be_state.compiler-backend-state-scalar-registers-enabled?
-            backend-state)
+          [o2?
             (mir_shrink.outline-runs! sink false)
-            (mir_shrink.merge-tails! sink false)]
-          [else unit])))))
+            (mir_shrink.merge-tails! sink false true)]
+          [else unit])))
+    (when
+      (and (!= sink 0) (not closed-exec?) (or opt-size? o2?))
+      (mir_shrink.merge-tails! sink opt-size? false))))
 
 (define (compiler-backend-fold-closed-image
   [backend-state : be_state.CompilerBackendState]

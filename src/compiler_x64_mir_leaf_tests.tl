@@ -16339,3 +16339,59 @@ exit:
     (test.assert-true
       (string.contains (& u.legacy-asm) "movss ")
       "legacy emitter loads global-f32 with movss into xmm1")))
+
+;; Warm -O2 copies with non-zero displacement canonicalize into one shared
+;; thunk rather than minting one-shot (size, sr, dr, bias) bodies.
+(test
+  mir-warm-copy-thunks-canonicalize-to-shared-thunk
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "extern @g symbol \"g\" : (-> i64) abi c
+function @w1(a=%0:(Ptr i64), b=%1:(Ptr i64), c=%2:(Ptr i64)) -> i64 vars 12 {
+entry:
+  %3 = call g() : i64
+  %4 = gep %0, 1 : (Ptr i64)
+  %5 = gep %2, 2 : (Ptr i64)
+  copy_bytes %4, %1, 64
+  copy_bytes %5, %0, 64
+  return %3
+}
+function @w2(a=%0:(Ptr i64), b=%1:(Ptr i64), c=%2:(Ptr i64)) -> i64 vars 12 {
+entry:
+  %3 = call g() : i64
+  %4 = gep %1, 3 : (Ptr i64)
+  copy_bytes %4, %2, 64
+  return %3
+}"]
+    (for [k (iterator.range 0 2)]
+      (let
+        [u
+          (ir-unit
+            (& text)
+            (if (= k 0)
+              (be_state.CompilerBackendTarget.Linux)
+              (be_state.CompilerBackendTarget.Windows))
+            2
+            true)]
+        [calls : i64 0]
+        (for [i (iterator.range 0 u.fn-instrs.len)]
+          (let
+            [call : mir_obj.MirInstr (array-ref u.fn-instrs.slots i)]
+            (when
+              (and
+                (= (cast call.op : i64) mir_obj.mir-op-call-sym)
+                (string.is-string-prefix-at
+                  (& (array-ref u.fn-syms.slots call.imm))
+                  "tl_copy_chunks_"
+                  0))
+              (test.assert-true
+                (string.eq
+                  (& (array-ref u.fn-syms.slots call.imm))
+                  "tl_copy_chunks_0")
+                "all warm displaced 64B sites share canonical tl_copy_chunks_0")
+              (+= calls 1))))
+        (test.assert-i64-eq
+          calls
+          3
+          "all three warm copies call one shared thunk")))))

@@ -8378,8 +8378,9 @@
 ;; A copy legacy would route to a shared `tl_copy_chunks_N` thunk (same size
 ;; thresholds and program-wide site census) calls the same thunk, registered
 ;; with the legacy key and canonical body; its XMM mask joins the summary.
-;; A cold copy whose registers no thunk reads yet moves its addresses to
-;; legacy's cold pair %r10, %r11 rather than add another thunk body.
+;; A copy whose registers no thunk reads yet moves its addresses into the
+;; canonical scratch pair (%r10, %r11 when free, else ctx.s2, ctx.s1) with
+;; bias 0 rather than minting a one-shot thunk per (size, sr, dr, bias).
 ;; Returns 1 when emitted, 0 when the copy stays inline, -1 on failure.
 (define (try-copy-thunk!
   [b : (&mut mo.MirFnBuilder)]
@@ -8418,10 +8419,14 @@
       (return 0))
     (let
       [b0 : i64 b.instrs.len]
-      ;; No value lives in the canonical pair: addresses are formed right there.
-      [pair? : bool (and o2? (or ctx.cold? os?) (= (bit-and ctx.used 0xc00) 0))]
-      [canon? : bool (and os? (or pair? (and (>= ctx.s1 0) (>= ctx.s2 0))))]
-      [s1 : i64 (pick pair? 11 ctx.s1)]
+      ;; Prefer the free %r10/%r11 pair across warm, cold, and -Os copies; fall
+      ;; back to the function's two scratch registers when %r10 or %r11 is live.
+      [pair? : bool (= (bit-and ctx.used 0xc00) 0)]
+      [can-canon? : bool (or pair? (and (>= ctx.s1 0) (>= ctx.s2 0)))]
+      [cd : i64 (pick pair? 11 ctx.s1)]
+      [cs : i64 (pick pair? 10 ctx.s2)]
+      [canon? : bool (and os? can-canon?)]
+      [s1 : i64 cd]
       [da : MirAddr (copy-addr! b ctx pi dv s1)]
       ;; A thunk reads no %rsp base (its call moves %rsp) nor %rip. At -Os
       ;; canonicalize into scratch registers with zero displacement so sites
@@ -8442,7 +8447,7 @@
             (lea-addr! b s1 da)
             s1])]
       [bias : i64 (pick plain? da.disp 0)]
-      [s2 : i64 (cond [pair? 10] [(= dr s1) ctx.s2] [else s1])]
+      [s2 : i64 (cond [can-canon? cs] [(= dr s1) ctx.s2] [else s1])]
       [sa : MirAddr
         (if (>= dr 0)
           (copy-addr! b ctx pi sv s2)
@@ -8462,17 +8467,38 @@
             (lea-addr! b s2 sa)
             s2])]
       (when (< sr 0) (return -1))
-      (when
-        (and
-          pair?
-          (not (copy-thunk-known? b st (& (copy-thunk-key size sr dr bias)))))
-        (when (!= sr 10) (rr! b 10 sr))
-        (if (!= bias 0)
-          (lea-addr! b 11 (MirAddr true false dr no-reg 0 bias))
-          (when (!= dr 11) (rr! b 11 dr)))
-        (set! sr 10)
-        (set! dr 11)
-        (set! bias 0))
+      (let
+        [warm-direct? : bool
+          (and
+            o2?
+            (not os?)
+            (not ctx.cold?)
+            (= bias 0)
+            (<
+              (+
+                (bsc.compiler-backend-state-copy-thunk-count st)
+                b.thunk-keys.len)
+              32))]
+        (when
+          (and
+            can-canon?
+            (not warm-direct?)
+            (not (and (= dr cs) (= sr cd)))
+            (not (copy-thunk-known? b st (& (copy-thunk-key size sr dr bias)))))
+          (if (= dr cs)
+            (begin
+              (if (!= bias 0)
+                (lea-addr! b cd (MirAddr true false dr no-reg 0 bias))
+                (rr! b cd dr))
+              (rr! b cs sr))
+            (begin
+              (when (!= sr cs) (rr! b cs sr))
+              (if (!= bias 0)
+                (lea-addr! b cd (MirAddr true false dr no-reg 0 bias))
+                (when (!= dr cd) (rr! b cd dr)))))
+          (set! sr cs)
+          (set! dr cd)
+          (set! bias 0)))
       (let
         [srcs : String (abi.compiler-abi-register-spelling sr)]
         [dsts : String (abi.compiler-abi-register-spelling dr)]

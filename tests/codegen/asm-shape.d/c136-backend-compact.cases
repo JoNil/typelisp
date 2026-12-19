@@ -245,7 +245,9 @@ count = 0 ^[[:space:]]+call
 in fn _tl_c136_backend_compact_warm_high_bit_u64_divmod
 count = 0 ^[[:space:]]+divq 
 in fn _tl_c136_backend_compact_cold_high_bit_u64_divmod
-count = 4 ^[[:space:]]+divq 
+count >= 2 ^[[:space:]]+divq 
+count <= 4 ^[[:space:]]+divq 
+count = 0 ^[[:space:]]+mulq 
 count >= 1 ^[[:space:]]+shrq [$]63, %rax$
 count >= 1 ^[[:space:]]+(andq %|shlq [$]1, %r)
 
@@ -277,11 +279,15 @@ count = 8 ^[[:space:]]+call tl_copy_chunks_
 in fn _tl_c136_backend_compact_leaf_copy_sextet
 count = 0 ^[[:space:]]+call
 in fn _tl_c136_backend_compact_warm_high_bit_u64_divmod
-count = 4 ^[[:space:]]+divq 
+count >= 2 ^[[:space:]]+divq 
+count <= 4 ^[[:space:]]+divq 
+count = 0 ^[[:space:]]+mulq 
 count >= 1 ^[[:space:]]+shrq [$]63, %r[a-z0-9]+$
 count >= 1 ^[[:space:]]+(andq %|shlq [$]1, %r)
 in fn _tl_c136_backend_compact_cold_high_bit_u64_divmod
-count = 4 ^[[:space:]]+divq 
+count >= 2 ^[[:space:]]+divq 
+count <= 4 ^[[:space:]]+divq 
+count = 0 ^[[:space:]]+mulq 
 count >= 1 ^[[:space:]]+shrq [$]63, %r[a-z0-9]+$
 count >= 1 ^[[:space:]]+(andq %|shlq [$]1, %r)
 

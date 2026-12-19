@@ -462,13 +462,16 @@
   (and (> k lo) (epilogue-op? (array-ref instrs.slots (- k 1)))))
 
 ;; Cross-function identical tails (the size-mode legacy text pass
-;; compiler-backend-outline-tails!, ELF only): a block ending in `ret` or a
-;; tail `jmp` jumps into the first earlier block with the same straight-line
-;; suffix of at least `tail-min-bytes` encoded bytes. A trie keyed by (parent
-;; node, token) remembers the instruction that first reached each node. That
-;; instruction is always emitted: a block cuts only at nodes it found, and all
-;; nodes it created lie deeper. `fn-tail` marks anchors (1) and cuts
-;; (-2 - anchor instruction).
+;; compiler-backend-outline-tails!, ELF only when `cross-fn?` is true): a block
+;; ending in `ret` or a tail `jmp` jumps into the first earlier block with the
+;; same straight-line suffix of at least `tail-min-bytes` encoded bytes. A trie
+;; keyed by (parent node, token) remembers the instruction that first reached
+;; each node. That instruction is always emitted: a block cuts only at nodes it
+;; found, and all nodes it created lie deeper. `fn-tail` marks anchors (1) and
+;; cuts (-2 - anchor instruction).
+;;
+;; When `cross-fn?` is false (non-closed builds) or on COFF, every tail merges
+;; strictly inside its own function (and unwind range on COFF).
 ;;
 ;; At -O2 (not `size?`) a warm function shares with itself alone, and only
 ;; whole blocks that only jumps enter: a jump into a shared suffix is one more
@@ -478,7 +481,7 @@
 ;; A cold function also shares, with itself alone, the suffixes of blocks that
 ;; go on to one block of it. That is all a COFF function may share: %rsp stands at one
 ;; depth throughout its body, so either copy unwinds by the same rows.
-(define (merge-tails! [sink-address : i64] [size? : bool]) : unit
+(define (merge-tails! [sink-address : i64] [size? : bool] [cross-fn? : bool]) : unit
   (when (= sink-address 0) (return unit))
   (let
     [ptr : (MutPtr mir_obj.MirDataSinkData) (sink-ptr sink-address)]
@@ -487,6 +490,7 @@
     [reps : mir_i64s.Vec (mir_i64s.with-capacity 4096)]
     [trie : shrink_map.Map (shrink_map.with-capacity 4096)]
     [coff? : bool view.coff]
+    [cross? : bool (and cross-fn? (not coff?))]
     [node-instr : mir_i64s.Vec (mir_i64s.with-capacity 4096)]
     [cuts : mir_i64s.Vec (mir_i64s.new)]
     [code : mir_obj.MirCode (mir_obj.mir-code-new)]
@@ -536,14 +540,18 @@
                 (cond
                   [(>= next 0)
                     (+ tail-local-root (* 2 (+ fu.block-start next)))]
-                  [(or coff? (not share?))
+                  [(or (not cross?) (not share?))
                     (+
                       tail-local-root
                       (+
                         1
                         (*
                           2
-                          (+ fu.block-start (+ 1 (mir_obj.mir-seh-range fu b))))))]
+                          (+
+                            (* 2 f)
+                            (if (>= (mir_obj.mir-seh-range fu b) 0)
+                              1
+                              0)))))]
                   [else 0])]
               [depth : i64 0]
               [bytes : i64
@@ -1412,19 +1420,19 @@
           (outline-abort-thunks! sink-address)
           (unsafe
             (set! (deref ptr).fn-tail.len 0))
-          (merge-tails! sink-address true))
+          (merge-tails! sink-address true true))
         (when
           (outline-pass! sink-address true false)
           ;; Compaction moves both ends of a jump. Replan over the helpers
           ;; too, starting empty since a plan with no cuts writes nothing.
           (unsafe
             (set! (deref ptr).fn-tail.len 0))
-          (merge-tails! sink-address true))
+          (merge-tails! sink-address true true))
         (when
           (and (not coff?) (outline-pass! sink-address true true))
           (unsafe
             (set! (deref ptr).fn-tail.len 0))
-          (merge-tails! sink-address true))))))
+          (merge-tails! sink-address true true))))))
 
 (define (apply-outlines!
   [ptr : (MutPtr mir_obj.MirDataSinkData)]
