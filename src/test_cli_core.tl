@@ -1822,7 +1822,7 @@
         [called-names : tltest_name_map.Map
           (tltest-reach-mark-expr session func names)]
         [runtime-names : tltest_name_map.Map
-          (match (ast.ast-expr-unspan (& (ast.ast-node-get func)))
+          (match (ast.ast-expr-get-unspanned func)
             [(Var name)
               (tltest-reach-mark-lowered-runtime-for-call
                 session
@@ -2067,7 +2067,7 @@
     [(Def _ name _ _) (tltest-reachable-name-marked? session names name)]
     [(DefFn _ name _ _ _ metadata)
       (match (ast.ast-fn-metadata-export metadata)
-        [(Export _) true]
+        [(or (Export _) (CExport _)) true]
         [(No)
           (or
             (tltest-reachable-name-marked? session names name)
@@ -2091,7 +2091,7 @@
         session
         body
         (match (ast.ast-fn-metadata-export (& metadata))
-          [(Export _) (tltest-reach-mark-name-id names name)]
+          [(or (Export _) (CExport _)) (tltest-reach-mark-name-id names name)]
           ;; A clone helper live only through clone-out marks its own name.
           [(No)
             (if (tltest-reachable-name-marked? session (& names) name)
@@ -2195,7 +2195,7 @@
       (tltest-reachable-name-marked? session names name)]
     [(DefFn _ name _ _ _ metadata)
       (match (ast.ast-fn-metadata-export metadata)
-        [(Export _) true]
+        [(or (Export _) (CExport _)) true]
         [(No) (tltest-reachable-name-marked? session names name)])]
     [(DefMacro _ _ _ _ _) true]
     [(Unsafe inner-box)
@@ -2707,7 +2707,7 @@
   [require-archive : bool])
   (:cold) : tli_cli.ResultTliPackageCatalogOpen
   (compiler_dependency_tlci.compiler-dependency-tlci-prepare-deps!
-    (& (compiler_load.compiler-load-serial-test-session-state))
+    (&mut (compiler_load.compiler-load-serial-test-session-state))
     (string.copy manifest-dir)
     (compiler_load.clone-compiler-pkg-deps deps))
   (match (tltest-open-stdlib-tli-for-session!
@@ -2749,7 +2749,7 @@
         -1))
     (compiler_load.compiler-load-tli-release!)
     (match (compiler_load.compiler-load-session-state-dependency-catalog-release!
-      load-state)
+      (&mut load-state))
       [(Ok) unit]
       [(Err _) unit])))
 

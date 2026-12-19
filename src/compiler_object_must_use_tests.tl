@@ -209,6 +209,10 @@
           "ResultCompilerDriverPackagePaths"
           true)
         (MustUseDecision
+          "compiler_driver_core"
+          "ResultCompilerDriverWindowsMirCoff"
+          true)
+        (MustUseDecision
           "compile_cli_core"
           "ResultCompileCliBatchEntryList"
           true)
@@ -304,6 +308,10 @@
           true)
         (MustUseDecision "compiler_load" "ResultCompilerLoadVerifiedParse" true)
         (MustUseDecision "compiler_load" "ResultCompilerPkgLink" true)
+        (MustUseDecision
+          "compiler_load"
+          "ResultCompilerPkgWindowsManifest"
+          true)
         (MustUseDecision "compiler_load" "ResultPkgStrVec" true)
         (MustUseDecision "compiler_load" "ResultResolvedCompilerOrigin" true)
         (MustUseDecision "compiler_load" "ResultCompilerPkgField" true)

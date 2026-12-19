@@ -338,7 +338,10 @@ these compact records. Every unresolved failure stays listed.
   another identity has its own reported but not subtracted, and fails the entry
   as comparability with step and own recorded, so a reviewed resolution can
   clear it. Only the step's own parent is ever measured (when its reference is
-  missing or incomparable), never a coalesced merge.
+  missing or incomparable), never a coalesced merge. The unbuildable-parent
+  walk in `ledger` skips a coalesced ancestor before in-place measurement and
+  continues within the walk bound; the span's `coalesced` list then names
+  every merge from `effective_parent` to `git_parent`.
   An entry uploaded before this, whose parent was coalesced, is rebuilt that way
   from its uploaded landed record and its ancestor's reference. Any other merge
   without an entry (its run failed or was skipped) is never measured beyond the

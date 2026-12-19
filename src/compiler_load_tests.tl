@@ -380,8 +380,8 @@
       (load.compiler-load-importer-scan-decls (& decls))]
     [result : load.ResultCompilerLoadWithPaths
       (load.compiler-load-decls-with-module-and-roots-cfg-root-with-pools
+        (&mut active-state)
         (load.CompilerLoadTraversalContext
-          (& active-state)
           importer-path-id
           importer-decl-owner-id
           (& scan-decls))
@@ -2544,8 +2544,8 @@
             (unsafe
               ;; unsafe: interned names live in the persistent intern arena, not this one
               (ci.intern name))]
-          (load.compiler-load-session-note-persistent!)
           interned))]
+    (load.compiler-load-session-note-persistent!)
     (load.compiler-load-session-reset-interns!)
     (let
       [again : i64 (ci.intern "cache.floor.transient")]
@@ -5129,7 +5129,7 @@
     [program : ast.AstProgram (ast.ast-program (ast.ast-decl-list-new))]
     [_store-program : bool
       (load.compiler-load-session-state-program-cache-store
-        (& state-a)
+        (&mut state-a)
         program-key
         (& program))]
     [_note-hit : unit
@@ -5144,7 +5144,7 @@
         cfgs)]
     [_store-prelude : unit
       (load.compiler-load-session-state-runtime-prelude-cache-store
-        (& state-a)
+        (&mut state-a)
         (& prelude-key)
         (& (ast.ast-decl-list-new))
         (& (ast.ast-decl-path-list-new))
@@ -5174,7 +5174,7 @@
           (& state-a)
           program-key)
         (match (load.compiler-load-session-state-runtime-prelude-cache-lookup
-          (& state-a)
+          (&mut state-a)
           prelude-key)
           [(CompilerLoadPreludeCacheHit _ _ _ _) true]
           [_ false])
@@ -5357,10 +5357,10 @@
     ;; decoy and make the colliding ids appear to belong to the wrong job.
     (ci.intern-compat-state-install! intern-decoy)
     (load.compiler-load-session-state-note-embedded-module!
-      state-a
+      (&mut state-a)
       "stdlib/state_a.tl")
     (load.compiler-load-session-state-note-embedded-module!
-      state-b
+      (&mut state-b)
       "stdlib/state_b.tl")
     (set! (array-ref state-a.embedded-stdlib-provenance.noted 0) true)
     (set! (array-ref state-b.embedded-stdlib-provenance.noted 0) true)
@@ -5422,7 +5422,7 @@
       (ci.intern-compat-state-install! intern-a)
       (load.compiler-load-session-state-use-with-intern-state! state-a intern-a)
       (load.compiler-load-session-state-note-embedded-module!
-        state-a
+        (&mut state-a)
         "stdlib/state_active.tl")
       (set!
         ok
@@ -5458,13 +5458,13 @@
         "/roots/a/io.tl")]
     [_note-root : unit
       (load.compiler-load-session-state-note-stdlib-path!
-        (& state)
+        (&mut state)
         io-id
         "io.tl"
         "/roots/a/./io.tl")]
     [_note-identity : unit
       (load.compiler-load-session-state-note-stdlib-path!
-        (& state)
+        (&mut state)
         string-id
         "string.tl"
         "stdlib/string.tl")]
@@ -5481,13 +5481,13 @@
           "/roots/a/main.tl"))]
     [_note-second-io : unit
       (load.compiler-load-session-state-note-stdlib-path!
-        (& state)
+        (&mut state)
         io-id
         "io.tl"
         "/roots/b/io.tl")]
     [_note-second-string : unit
       (load.compiler-load-session-state-note-stdlib-path!
-        (& state)
+        (&mut state)
         string-id
         "string.tl"
         "/roots/a/string.tl")]
@@ -5510,7 +5510,7 @@
         (& load.compiler-load-active-session-state))]
     [_note-after-reset : unit
       (load.compiler-load-session-state-note-stdlib-path!
-        (& state)
+        (&mut state)
         io-id
         "io.tl"
         "/roots/b/io.tl")]
@@ -5539,7 +5539,7 @@
     [ok-id : i64 (load.compiler-load-source-path-id (string.copy ok-path))]
     [first : parser.ResultAstProgramDiagnostic
       (load.compiler-load-parse-embedded-source-diagnostic-session-id-with-pools
-        (& state-a)
+        (&mut state-a)
         (string.copy ok-path)
         ok-id
         "(define value : i64 42)"
@@ -5547,7 +5547,7 @@
         pools)]
     [second : parser.ResultAstProgramDiagnostic
       (load.compiler-load-parse-embedded-source-diagnostic-session-id-with-pools
-        (& state-a)
+        (&mut state-a)
         (string.copy ok-path)
         ok-id
         "(define value : i64 42)"
@@ -5556,7 +5556,7 @@
     [bad-path : String "explicit-state-a-bad.tl"]
     [bad : parser.ResultAstProgramDiagnostic
       (load.compiler-load-parse-embedded-source-diagnostic-session-id-with-pools
-        (& state-a)
+        (&mut state-a)
         (string.copy bad-path)
         (load.compiler-load-source-path-id (string.copy bad-path))
         "("
@@ -6583,15 +6583,15 @@
             TrustedMetadataOnly)]
         [outer-slot : i64
           (load.compiler-load-dependency-catalog-record-owned!
-            (owned_view.compiler-owned-shared-view state)
+            (&mut state)
             outer-entry)]
         [nested-slot : i64
           (load.compiler-load-dependency-catalog-record-owned!
-            (owned_view.compiler-owned-shared-view state)
+            (&mut state)
             (owned_view.compiler-owned-shared-view nested-entry))]
         [metadata-slot : i64
           (load.compiler-load-dependency-catalog-record-owned!
-            (owned_view.compiler-owned-shared-view state)
+            (&mut state)
             metadata-entry)]
         [nested-provenance : i64
           (ci.intern
@@ -6608,7 +6608,7 @@
               "__dependency_catalog_test-other/src/lib.tl"))]
         [same-slot : i64
           (load.compiler-load-dependency-catalog-record-owned!
-            (owned_view.compiler-owned-shared-view state)
+            (&mut state)
             nested-entry)]
         [observation : load.CompilerLoadDependencyCatalogObservation
           (load.compiler-load-dependency-catalog-observe state)]
@@ -6722,7 +6722,7 @@
               (load.compiler-load-dependency-catalog-capability-current?
                 (& capability))))
           (load.compiler-load-dependency-catalog-record-owned!
-            (owned_view.compiler-owned-shared-view state)
+            (&mut state)
             replacement-entry)
           (set!
             (array-ref checks 0)
@@ -6734,7 +6734,7 @@
     (let
       [release-ok : bool
         (match (load.compiler-load-session-state-dependency-catalog-release!
-          (owned_view.compiler-owned-shared-view state))
+          (&mut state))
           [(Ok) true]
           [(Err _) false])]
       (and
@@ -6820,7 +6820,7 @@
         (set!
           (array-ref slots 0)
           (load.compiler-load-dependency-catalog-record-owned!
-            (compiler-load-test-catalog-child (& parent))
+            (&mut (compiler-load-test-catalog-child (& parent)))
             (compiler-load-test-catalog-code-entry
               (& root)
               "target/first.tlci"
@@ -6828,7 +6828,7 @@
         (set!
           (array-ref slots 1)
           (load.compiler-load-dependency-catalog-record-owned!
-            (compiler-load-test-catalog-child (& parent))
+            (&mut (compiler-load-test-catalog-child (& parent)))
             (compiler-load-test-catalog-code-entry
               (& root)
               "target/second.tlci"
@@ -6836,7 +6836,7 @@
         (set!
           (array-ref slots 2)
           (load.compiler-load-dependency-catalog-record-owned!
-            (compiler-load-test-catalog-child (& parent))
+            (&mut (compiler-load-test-catalog-child (& parent)))
             (load.CompilerLoadDependencyCatalogEntry
               (load.CompilerLoadDependencyCatalogKey
                 (string.copy (& root))
@@ -6858,10 +6858,10 @@
     (let
       [first
         (load.compiler-load-session-state-dependency-catalog-release!
-          (compiler-load-test-catalog-child (& parent)))]
+          (&mut (compiler-load-test-catalog-child (& parent))))]
       [second
         (load.compiler-load-session-state-dependency-catalog-release!
-          (compiler-load-test-catalog-child (& parent)))]
+          (&mut (compiler-load-test-catalog-child (& parent))))]
       (and
         (= (array-ref slots 0) 0)
         (= (array-ref slots 1) 0)
@@ -7966,8 +7966,7 @@
       ;; suffix resolves for `math.tl` only, never for sibling `evil.tl`.
       [math-suffix-id : i64 (ci.intern "math.tl")]
       [_note-win-rel : unit
-        (load.compiler-load-session-state-note-stdlib-path!
-          (& load.compiler-load-active-session-state)
+        (load.compiler-load-session-note-stdlib-path!
           math-suffix-id
           "math.tl"
           "stdlib\\math.tl")]
@@ -7987,8 +7986,7 @@
         (load.compiler-load-session-state-embedded-provenance-reset!
           (& load.compiler-load-active-session-state))]
       [_note-win-drive : unit
-        (load.compiler-load-session-state-note-stdlib-path!
-          (& load.compiler-load-active-session-state)
+        (load.compiler-load-session-note-stdlib-path!
           math-suffix-id
           "math.tl"
           "D:\\work\\stdlib\\math.tl")]
@@ -8296,7 +8294,7 @@
     (for [i (iterator.range 0 (ast.ast-decl-list-len decls))]
       (match (ast.ast-decl-list-unwrapped-ref-at decls i)
         [(DefFn _ _ _ _ body _)
-          (match (ast.ast-expr-unspan (& (ast.ast-node-get body)))
+          (match (ast.ast-expr-get-unspanned body)
             [(Literal (Int 42 text-id))
               (when
                 (string.eq (& (ast.ast-lit-text text-id)) "0x2a")
@@ -8369,3 +8367,156 @@
       ok
       (io.panic
         "compiler-load: cached numeric literal spellings did not survive session reset"))))
+
+(test
+  compiler-load-manifest-windows-resources-and-manifest
+  (let
+    [ok-res
+      (match (compiler-load-parse-manifest
+        "(package (name \"w\") (version \"1\") (kind \"bin\") (entry \"src/main.tl\") (link (windows-resources \"a.res\" \"res/b.res\") (windows-manifest none)))")
+        [(Ok m)
+          (and
+            (compiler-load-link-vec-pair?
+              (& m.link.windows-resources)
+              "a.res"
+              "res/b.res")
+            (match (& m.link.windows-manifest.mode)
+              [(None) true]
+              [_ false]))]
+        [(Err _) false])]
+    [ok-default
+      (match (compiler-load-parse-manifest
+        "(package (name \"w\") (version \"1\") (kind \"bin\") (entry \"src/main.tl\") (link (windows-manifest default)))")
+        [(Ok m)
+          (match (& m.link.windows-manifest.mode)
+            [(Default) true]
+            [_ false])]
+        [(Err _) false])]
+    [ok-file
+      (match (compiler-load-parse-manifest
+        "(package (name \"w\") (version \"1\") (kind \"bin\") (entry \"src/main.tl\") (link (windows-manifest (file \"app.manifest\"))))")
+        [(Ok m)
+          (and
+            (match (& m.link.windows-manifest.mode)
+              [(File) true]
+              [_ false])
+            (string.eq (& m.link.windows-manifest.path) "app.manifest"))]
+        [(Err _) false])]
+    [ok-structured-both
+      (match (compiler-load-parse-manifest
+        "(package (name \"w\") (version \"1\") (kind \"bin\") (entry \"src/main.tl\") (link (windows (windows-manifest (structured (active-code-page utf-8) (execution-level highest-available))) (windows-resources \"icon.res\"))))")
+        [(Ok m)
+          (and
+            (compiler-load-link-vec-single?
+              (& m.link.windows-resources)
+              "icon.res")
+            (match (& m.link.windows-manifest.mode)
+              [(Structured) true]
+              [_ false])
+            (match (& m.link.windows-manifest.execution-level)
+              [(HighestAvailable) true]
+              [_ false])
+            m.link.windows-manifest.active-code-page-utf8)]
+        [(Err _) false])]
+    [ok-structured-partial
+      (match (compiler-load-parse-manifest
+        "(package (name \"w\") (version \"1\") (kind \"bin\") (entry \"src/main.tl\") (link (windows-manifest (structured (execution-level require-administrator)))))")
+        [(Ok m)
+          (and
+            (match (& m.link.windows-manifest.mode)
+              [(Structured) true]
+              [_ false])
+            (match (& m.link.windows-manifest.execution-level)
+              [(RequireAdministrator) true]
+              [_ false])
+            (not m.link.windows-manifest.active-code-page-utf8))]
+        [(Err _) false])]
+    [ok-structured-cp-only
+      (match (compiler-load-parse-manifest
+        "(package (name \"w\") (version \"1\") (kind \"bin\") (entry \"src/main.tl\") (link (windows-manifest (structured (active-code-page utf-8)))))")
+        [(Ok m)
+          (and
+            (match (& m.link.windows-manifest.mode)
+              [(Structured) true]
+              [_ false])
+            (match (& m.link.windows-manifest.execution-level)
+              [(AsInvoker) true]
+              [_ false])
+            m.link.windows-manifest.active-code-page-utf8)]
+        [(Err _) false])]
+    [rejections
+      (and
+        (compiler-load-manifest-rejects?
+          "(package (name \"w\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (link (windows-resources)))"
+          "`link` field `windows-resources` requires at least one value")
+        (compiler-load-manifest-rejects?
+          "(package (name \"w\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (link (windows-resources \"\")))"
+          "`link` field `windows-resources` values must not be empty")
+        (compiler-load-manifest-rejects?
+          "(package (name \"w\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (link (windows-resources app.res)))"
+          "`link` field `windows-resources` values must be strings")
+        (compiler-load-manifest-rejects?
+          "(package (name \"w\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (link (windows-resources \"a.res\" \"a.res\")))"
+          "duplicate path `a.res` in `link` field `windows-resources`")
+        (compiler-load-manifest-rejects?
+          "(package (name \"w\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (link (windows-resources \"a.res\" \"./a.res\")))"
+          "duplicate path `./a.res` in `link` field `windows-resources`")
+        (compiler-load-manifest-rejects?
+          "(package (name \"w\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (link (windows-resources \"res/a.res\" \"res\\\\a.res\")))"
+          "duplicate path `res\\a.res` in `link` field `windows-resources`")
+        (compiler-load-manifest-rejects?
+          "(package (name \"w\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (link (linux)))"
+          "`link` field `linux` requires at least one entry")
+        (compiler-load-manifest-rejects?
+          "(package (name \"w\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (link (windows)))"
+          "`link` field `windows` requires at least one entry")
+        (compiler-load-manifest-rejects?
+          "(package (name \"w\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (link (windows-resources \"../a.res\")))"
+          "`link` field `windows-resources` value `../a.res` must be a normal relative path below the manifest directory")
+        (compiler-load-manifest-rejects?
+          "(package (name \"w\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (link (linux (windows-resources \"a.res\"))))"
+          "`link` field `windows-resources` is only valid for Windows and cannot appear inside `(linux ...)`")
+        (compiler-load-manifest-rejects?
+          "(package (name \"w\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (link (linux (windows-manifest none))))"
+          "`link` field `windows-manifest` is only valid for Windows and cannot appear inside `(linux ...)`")
+        (compiler-load-manifest-rejects?
+          "(package (name \"w\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (link (windows-resources \"a.res\") (windows (windows-resources \"b.res\"))))"
+          "duplicate `link` field `windows-resources`")
+        (compiler-load-manifest-rejects?
+          "(package (name \"w\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (link (windows-manifest default) (windows (windows-manifest none))))"
+          "duplicate `link` field `windows-manifest`")
+        (compiler-load-manifest-rejects?
+          "(package (name \"w\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (link (windows-manifest (structured))))"
+          "`link` field `windows-manifest` `(structured ...)` requires at least one field")
+        (compiler-load-manifest-rejects?
+          "(package (name \"w\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (link (windows-manifest (structured (execution-level admin)))))"
+          "invalid `execution-level` value `admin`; expected `as-invoker`, `highest-available`, or `require-administrator`")
+        (compiler-load-manifest-rejects?
+          "(package (name \"w\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (link (windows-manifest (structured (active-code-page ansi)))))"
+          "invalid `active-code-page` value `ansi`; expected `utf-8`")
+        (compiler-load-manifest-rejects?
+          "(package (name \"w\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (link (windows-manifest (structured (execution-level as-invoker) (execution-level highest-available)))))"
+          "duplicate field `execution-level` in `windows-manifest` `(structured ...)`")
+        (compiler-load-manifest-rejects?
+          "(package (name \"w\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (link (windows-manifest (structured (bogus x)))))"
+          "unknown field `bogus` in `windows-manifest` `(structured ...)`; expected `execution-level` or `active-code-page`")
+        (compiler-load-manifest-rejects?
+          "(package (name \"w\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (link (windows-manifest (file \"../bad.manifest\"))))"
+          "`link` field `windows-manifest` `(file ...)` path `../bad.manifest` must be a normal relative path below the manifest directory"))]
+    (unless ok-res (io.panic "windows-resources/manifest ok-res failed"))
+    (unless
+      ok-default
+      (io.panic "windows-resources/manifest ok-default failed"))
+    (unless ok-file (io.panic "windows-resources/manifest ok-file failed"))
+    (unless
+      ok-structured-both
+      (io.panic "windows-resources/manifest ok-structured-both failed"))
+    (unless
+      ok-structured-partial
+      (io.panic "windows-resources/manifest ok-structured-partial failed"))
+    (unless
+      ok-structured-cp-only
+      (io.panic "windows-resources/manifest ok-structured-cp-only failed"))
+    (unless
+      rejections
+      (io.panic "windows-resources/manifest rejections failed"))))

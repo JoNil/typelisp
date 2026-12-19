@@ -157,9 +157,9 @@ verify_cold_outline_parity() (
     cmp "$paths.ordinary.s" "$paths.forced.s" || fail "cold outline assembly differs from ordinary compile ($variant)"
 
     if [ "$variant" = closed ]; then
-        grep -q '^    call _tl_outline_' "$paths.forced.s" || fail "closed Win64 executable did not outline"
+        grep -q '^    call \.Lmir_helper_' "$paths.forced.s" || fail "closed Win64 executable did not outline"
     else
-        ! grep -q '^    call _tl_outline_' "$paths.forced.s" || fail "unexpected cold outline call ($variant)"
+        ! grep -q '^    call \.Lmir_helper_' "$paths.forced.s" || fail "unexpected cold outline call ($variant)"
     fi
     if [ "$variant" = no-entry ]; then
         [ ! -e "$paths.auto.obj" ] && ! grep -q '^_tl_start:' "$paths.forced.s" ||

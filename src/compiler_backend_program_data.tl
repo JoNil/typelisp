@@ -1284,7 +1284,7 @@
 (define (compiler-backend-emit-global
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
-  [global : compiler_ir_types.CompilerIrGlobal]
+  [global : (& global compiler_ir_types.CompilerIrGlobal)]
   [program-index : be_state.CompilerBackendProgramIndex]) : be_state.ResultCompilerBackend
   (match global
     [(Global name ty value storage)
@@ -1293,7 +1293,7 @@
           (be_state.compiler-backend-state-user-symbol-id
             program-index.backend-state
             name)]
-        [align : i64 (compiler-backend-global-storage-align (& storage))]
+        [align : i64 (compiler-backend-global-storage-align storage)]
         [private? : bool
           (be_state.compiler-backend-state-private-global?
             program-index.backend-state
@@ -1311,7 +1311,7 @@
             (compiler-backend-runtime-global-cell-size
               type-segment-bases
               program-index
-              (& storage)
+              storage
               (& ty))
             0)]
         (if (and zeroed? (not library?))
@@ -1397,7 +1397,7 @@
           (compiler-backend-emit-global
             type-segment-bases
             target
-            (compiler_ir_types.compiler-ir-global-seq-ref globals index)
+            (compiler_ir_types.compiler-ir-global-seq-borrow globals index)
             program-index))]
       (compiler-backend-emit-globals-buffer-from
         type-segment-bases

@@ -592,7 +592,10 @@
         (codec.surface-ast-write-name! out context (ci.intern-id-value name))]
       [(SpmdCallable items)
         (codec.surface-ast-write-i64! out 2)
-        (surface-ast-write-spmd-specialization-list! out items)])))
+        (surface-ast-write-spmd-specialization-list! out items)]
+      [(CExport name)
+        (codec.surface-ast-write-i64! out 3)
+        (codec.surface-ast-write-name! out context (ci.intern-id-value name))])))
 
 (define (surface-ast-read-fn-metadata!
   [reader : (&mut reader codec.SurfaceAstReader)])
@@ -606,6 +609,9 @@
           (ci.intern-id-from-renderable (codec.surface-ast-read-name! reader)))]
       [(= tag 2)
         (SpmdCallable (box (surface-ast-read-spmd-specialization-list! reader)))]
+      [(= tag 3)
+        (CExport
+          (ci.intern-id-from-renderable (codec.surface-ast-read-name! reader)))]
       [else
         (codec.surface-ast-reader-fail!
           reader

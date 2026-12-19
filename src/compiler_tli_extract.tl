@@ -8,6 +8,7 @@
 (import compiler_backend as backend)
 (import compiler_backend_operands as be_operand)
 (import compiler_backend_state as be_state)
+(import compiler_opt_level as opt_level)
 (import compiler_load as load)
 (import compiler_optimize as opt)
 (import compiler_parse_core as parser)
@@ -16,6 +17,7 @@
 (import compiler_symbols as symbols)
 (import compiler_typecheck_api as api)
 (import compiler_typecheck_core as tc)
+(import compiler_ffi_abi as ffi_abi)
 (import compiler_global_effects as effects)
 (import compiler_intern as intern)
 (import compiler_diagnostic as diag)
@@ -2753,7 +2755,7 @@
     [meta-kind : i64
       (match meta
         [(No) 0]
-        [(Export symbol)
+        [(or (Export symbol) (CExport symbol))
           (if (lower.lower-c-export-needs-wrapper?
             ctx
             (tli-extract-mode roots.windows)
@@ -2765,7 +2767,8 @@
         [(SpmdCallable _) 2])]
     [export : String
       (match meta
-        [(Export symbol) (string.copy (intern.intern-id-str symbol))]
+        [(or (Export symbol) (CExport symbol))
+          (string.copy (intern.intern-id-str symbol))]
         [_ ""])]
     [tli-params : (__tl_dyn-array tli.TliParam)
       (tli-extract-params ctx roots (& signature.params))]
@@ -3242,9 +3245,7 @@
   [expr-bases : i64]
   [call : i64])
   (:cold) : String
-  (match (ast.ast-expr-unspan-with-segment-bases
-    expr-bases
-    (& (ast.ast-expr-segment-bases-get expr-bases call)))
+  (match (ast.ast-expr-segment-bases-get-unspanned expr-bases call)
     [(Call callee _)
       (let
         [id : i64
@@ -4578,19 +4579,20 @@
                                   (intern.intern-source-name-session-handle-from-state
                                     (& intern-state))]
                                 [checked : tc.ResultCompilerTypecheckChecked
-                                  (tc.tc-typecheck-specialized-program-with-selected-lowering
-                                    load-state
-                                    prefix-cache
-                                    job-state
-                                    (& specialized)
-                                    specialized-paths
-                                    stdlib-roots
-                                    cache-scope
-                                    pools
-                                    source-names
-                                    (&mut intern-state)
-                                    true
-                                    retain-global-call-effects)]
+                                  (ffi_abi.ffi-abi-validate-checked-result
+                                    (tc.tc-typecheck-specialized-program-with-selected-lowering
+                                      load-state
+                                      prefix-cache
+                                      job-state
+                                      (& specialized)
+                                      specialized-paths
+                                      stdlib-roots
+                                      cache-scope
+                                      pools
+                                      source-names
+                                      (&mut intern-state)
+                                      true
+                                      retain-global-call-effects))]
                                 (tc.tc-checked-expr-type-fact-recording-end!)
                                 checked)]))]))]))))])))
 
@@ -4615,7 +4617,7 @@
           retain-global-call-effects)
         (tli-typecheck-for-extract-and-lower-with-templates
           (api.TypecheckBorrowedRequest
-            (& load-state)
+            (&mut load-state)
             (& prefix-cache)
             job-state
             program
@@ -5345,6 +5347,9 @@
                       (be_state.compiler-backend-state-set-opt-level!
                         be-state-mod
                         opt-level)
+                      (be_state.compiler-backend-state-set-optimize-for-size!
+                        be-state-mod
+                        (opt_level.opt-level-size? opt-level))
                       (be_state.compiler-backend-state-set-representations-for-pools!
                         be-state-mod
                         (& pools)
@@ -5378,16 +5383,31 @@
                                 (tli-partition-sanitize-module-filename
                                   mod-name)
                                 ".s")]
-                            (match (backend.compiler-backend-emit-program-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
-                              be-state-mod
-                              pools
-                              opt-program
-                              backend-target
-                              backend-mode
-                              opt-spans
-                              false
-                              false
-                              prof)
+                            (match (if (and
+                              (>= opt-level 1)
+                              (not
+                                (be_state.compiler-backend-state-shared-object-code-model?
+                                  be-state-mod)))
+                              (backend.compiler-backend-emit-program-mir-asm-with-pools-and-crt-and-profile-state-backend-state
+                                be-state-mod
+                                pools
+                                opt-program
+                                backend-target
+                                backend-mode
+                                opt-spans
+                                false
+                                false
+                                prof)
+                              (backend.compiler-backend-emit-program-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
+                                be-state-mod
+                                pools
+                                opt-program
+                                backend-target
+                                backend-mode
+                                opt-spans
+                                false
+                                false
+                                prof))
                               [(Err diag-box)
                                 (backend.compiler-backend-state-release-final-arenas!
                                   be-state-mod)

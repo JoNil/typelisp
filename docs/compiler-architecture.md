@@ -242,11 +242,18 @@ fails with every source; no input takes precedence. The merged tree replaces
 the inputs as the image's only `.rsrc` contribution in lld-link's layout, with
 zero timestamps and the inputs' code pages. The link's
 [manifest request](../src/linker_pe_manifest.tl) adds one more input: no
-manifest, the default (`asInvoker` and the UTF-8 code page), or supplied bytes
+manifest, the default (`asInvoker` and the UTF-8 code page), structured fields
+(`execution-level` `as-invoker` / `highest-available` / `require-administrator`
+with optional `active-code-page` `utf-8`, serialized deterministically to
+canonical XML), or supplied bytes
 (at most 64 KiB of UTF-8 with no document type or entity declaration), as
 RT_MANIFEST 1 for an executable or 2 for a DLL in language 1033. A same-key
-input resource is a duplicate. Executables get the default, which the host
-linker route receives as the same `.res` file. No resource compiler,
+input resource is a duplicate. Executables get the default unless their
+package's `(link (windows-manifest ...))` selects another policy; the host
+linker route receives the validated `.res` inputs and manifest `.res` (omitted
+for `none`). Pre-link validation checks explicit `.res` files, manifest bytes,
+and leaf conflicts via `linker_pe_resources.validate!` before PE serialization
+and before invoking any host linker. No resource compiler,
 converter or manifest tool runs. After relocation the linker sorts runtime functions and re-reads the image's
 headers, mapped extents, imports, unwind records, resource directory and static
 TLS template, index and callbacks. The fixed-base profile sets NX compatibility

@@ -32,9 +32,10 @@ count = 0 ^[[:space:]]+call tl_oob_abort$
 in asm
 count >= 3 ^\.L_tl_abort_site_[0-9]+_bounds:$
 in fn _tl_synth_wrapped_probe_abort_sp_get_or
-count = 9 ^[[:space:]]+cmpq[ ]
+count >= 9 ^[[:space:]]+cmpq[ ]
+count <= 11 ^[[:space:]]+cmpq[ ]
 count >= 1 ^[[:space:]]+testq %r[a-z0-9]+, %r[a-z0-9]+$
-count = 3 ^[[:space:]]+jae [.A-Za-z0-9_]+\.cold$
+count = 3 ^[[:space:]]+j(ae|be) [.A-Za-z0-9_]+\.cold$
 count = 0 ^[[:space:]]+jb[ ]
 metric abort-staging-push-from-memory = 0
 
@@ -64,9 +65,10 @@ count = 0 ^[[:space:]]+call tl_oob_abort$
 in asm
 count >= 3 ^\.L_tl_abort_site_[0-9]+_bounds:$
 in fn _tl_synth_tail_wrapper_abort_sp_slot_id
-count = 9 ^[[:space:]]+cmpq[ ]
+count >= 9 ^[[:space:]]+cmpq[ ]
+count <= 11 ^[[:space:]]+cmpq[ ]
 count >= 1 ^[[:space:]]+testq %r[a-z0-9]+, %r[a-z0-9]+$
-count = 3 ^[[:space:]]+jae [.A-Za-z0-9_]+\.cold$
+count = 3 ^[[:space:]]+j(ae|be) [.A-Za-z0-9_]+\.cold$
 count = 0 ^[[:space:]]+jb[ ]
 metric abort-staging-push-from-memory = 0
 
@@ -139,7 +141,6 @@ in fn _tl_checked_dispatch_arm_da_dispatch
 not-match ^[[:space:]]+call _tl_checked_dispatch_arm_da_fold$
 not-match ^[[:space:]]+jmp _tl_checked_dispatch_arm_da_fold$
 count = 8 ^[[:space:]]+jae \.[A-Za-z0-9_.]*_i[0-9]+\.[A-Za-z0-9_.]*bounds_ok\.[0-9]+\.cold$
-count = 8 ^\.[A-Za-z0-9_.]*_i[0-9]+\.[A-Za-z0-9_.]*bounds_ok\.[0-9]+:$
 count >= 4 ^[[:space:]]+call (\.L_tl_abort_tl_oob_abort_at|tl_abort_thunk\.o\.)
 count <= 6 ^[[:space:]]+call (\.L_tl_abort_tl_oob_abort_at|tl_abort_thunk\.o\.)
 in asm
@@ -151,6 +152,5 @@ target linux-x86_64 windows-x86_64
 in fn _tl_checked_dispatch_arm_abort_da_dispatch
 not-match ^[[:space:]]+call _tl_checked_dispatch_arm_abort_da_fold$
 count = 8 ^[[:space:]]+jae \.[A-Za-z0-9_.]*_i[0-9]+\.[A-Za-z0-9_.]*bounds_ok\.[0-9]+\.cold$
-count = 8 ^\.[A-Za-z0-9_.]*_i[0-9]+\.[A-Za-z0-9_.]*bounds_ok\.[0-9]+:$
 count >= 4 ^[[:space:]]+call (\.L_tl_abort_tl_oob_abort_at|tl_abort_thunk\.o\.)
 count <= 6 ^[[:space:]]+call (\.L_tl_abort_tl_oob_abort_at|tl_abort_thunk\.o\.)

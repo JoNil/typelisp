@@ -489,7 +489,84 @@
           (bit-or 4 (shl (shl 5 4) 8))
           (bit-or 3 (shl (shl 15 4) 8))
           (bit-or 1 (shl (shl 3 4) 8)))]
-      (assert-unwind (& got) (& want) 8 "Win64 %rbp push unwind codes"))))
+      (assert-unwind (& got) (& want) 8 "Win64 %rbp push unwind codes"))
+    ;; push rbp (1) / sub $160,%rsp (7) / leaq 112(%rsp),%rbp (5): anchored
+    ;; frame emits FrameRegister=RBP(5), FrameOffset=7 (byte 117),
+    ;; UWOP_SET_FPREG at 13, UWOP_ALLOC_LARGE 160 at 8, UWOP_PUSH_NONVOL rbp at 1.
+    (let
+      [sink (mir_obj.mir-data-sink-new true false)]
+      [b (mir_obj.mir-fn-builder-new)]
+      [got : i64_vec.Vec (i64_vec.new)]
+      [only-rbp : (Array i64 8) (make-array i64 8)]
+      (set! (array-ref only-rbp 0) abi.compiler-reg-id-rbp)
+      (mir_obj.mir-fn-builder-begin-block! (&mut b))
+      (mir_leaf.emit-prologue! (&mut b) true (& only-rbp) 1 false 160 true)
+      (mir_obj.mir-fn-builder-push-instr!
+        (&mut b)
+        mir_obj.mir-op-lea-idx
+        8
+        0
+        abi.compiler-reg-id-rbp
+        abi.compiler-reg-id-rsp
+        mir_obj.mir-no-reg
+        0
+        0
+        112)
+      (mir_obj.mir-fn-builder-set-seh! (&mut b) 1 160 b.instrs.len)
+      (mir_obj.mir-fn-builder-push-instr!
+        (&mut b)
+        mir_obj.mir-op-ret
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0)
+      (mir_obj.mir-fn-builder-commit! sink "seh_anchored" false false 1 (& b))
+      (let
+        [ou (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+        [obj (unwrap-object (mir_obj.mir-object-unit-assemble (& ou) false))]
+        [bytes (& obj.bytes)]
+        [x : i64 -1]
+        (for [i
+          (iterator.range 0 (layout.compiler-object-layout-u16-at bytes 2))]
+          (when
+            (string.is-string-prefix-at bytes ".xdata" (+ 20 (* i 40)))
+            (set!
+              x
+              (layout.compiler-object-layout-u32-at
+                bytes
+                (+ 20 (+ (* i 40) 20))))))
+        (test.assert-true
+          (>= x 0)
+          "Win64 anchored MIR object must carry .xdata")
+        (for [k (iterator.range 0 4)]
+          (i64_vec.push-ref!
+            (&mut got)
+            (layout.compiler-object-layout-u8-at bytes (+ x k))))
+        (for [k
+          (iterator.range 0 (layout.compiler-object-layout-u8-at bytes (+ x 2)))]
+          (i64_vec.push-ref!
+            (&mut got)
+            (layout.compiler-object-layout-u16-at bytes (+ x (+ 4 (* k 2))))))
+        (let
+          [want : (__tl_dyn-array i64)
+            (__tl_make-array
+              1
+              13
+              4
+              117
+              (bit-or 13 (shl 3 8))
+              (bit-or 8 (shl 1 8))
+              20
+              (bit-or 1 (shl (shl 5 4) 8)))]
+          (assert-unwind
+            (& got)
+            (& want)
+            8
+            "Win64 anchored %rbp UWOP_SET_FPREG unwind codes"))))))
 
 (test
   mir-leaf-entry-arg-move-cycles
@@ -4864,6 +4941,26 @@
     (test.assert-i64-eq two.calls 2 "calls of different functions stay apart")))
 
 (test
+  mir-tail-merge-shares-runtime-abort-guards-at-o2-only
+  (let
+    [src
+      "(extern (tl_oob_abort) : never)
+(define (guarded [n : i64]) (:cold) : i64
+  (when (< n 0) (tl_oob_abort))
+  (when (< n 4) (tl_oob_abort))
+  n)
+(define (main) : i64 (guarded 7))
+"]
+    [o1 : MirFnShape (src-fn-shape src 1 "guarded")]
+    [o2 : MirFnShape (src-fn-shape src 2 "guarded")]
+    (test.assert-true (and o1.found o2.found) "both opt levels emit via MIR")
+    (test.assert-i64-eq
+      o1.calls
+      2
+      "o1 keeps each explicit abort guard separate")
+    (test.assert-i64-eq o2.calls 1 "o2 merges identical unlocated abort guards")))
+
+(test
   mir-tail-merge-runs-like-legacy
   ;; Several framed returns that share result stores and epilogues run to
   ;; the legacy exit code at -O1.
@@ -5180,9 +5277,10 @@
 
 ;; IR text symbols never carry a builtin id, so `@guard` stands in for the
 ;; runtime entry that lowering and devirtualization call by its fixed id.
-(define (bind-runtime-guard-callees! [fns : (& ir.CompilerIrFunctionSeq)]) : unit
-  (match (ir.compiler-ir-function-seq-ref fns 0)
-    [(Function _ _ _ _ (Array blocks) _ _)
+(define (bind-runtime-guard-callees!
+  [fns : (&mut fns ir.CompilerIrFunctionSeq)]) : unit
+  (match (ir.compiler-ir-function-seq-take! fns 0)
+    [(Function name params ret vars (Array blocks) abi cold?)
       (for [b (iterator.range 0 blocks.len)]
         (match (ir.compiler-ir-block-seq-take! (&mut blocks) b)
           [(Block label instrs)
@@ -5225,7 +5323,17 @@
                   [else (set! (array-ref instrs.slots i) instr)])))
             (set!
               (array-ref blocks.slots b)
-              (ir.CompilerIrBlock.Block label instrs))]))]))
+              (ir.CompilerIrBlock.Block label instrs))]))
+      (set!
+        (array-ref fns.slots 0)
+        (ir.CompilerIrFunction.Function
+          name
+          params
+          ret
+          vars
+          (Array blocks)
+          abi
+          cold?))]))
 
 ;; Small COFF programs admit plain guards in function sections. Located
 ;; ones use MIR above the section limit. Pass the count directly to the
@@ -5316,9 +5424,11 @@ entry:
                   data?
                   global
                   cold?))]))
-        (bind-runtime-guard-callees! (& fns))
+        (bind-runtime-guard-callees! (&mut fns))
         (let
-          [func (ir.compiler-ir-function-seq-ref (& fns) 0)]
+          [func
+            (ir.clone-compiler-ir-function
+              (ir.compiler-ir-function-seq-borrow (& fns) 0))]
           [plan
             (match (data.compiler-backend-runtime-plan-with-backend-state
               st
@@ -5697,7 +5807,9 @@ entry:
       (& prog))
       [(Program _ fns exts _)
         (let
-          [func (ir.compiler-ir-function-seq-ref (& fns) 0)]
+          [func
+            (ir.clone-compiler-ir-function
+              (ir.compiler-ir-function-seq-borrow (& fns) 0))]
           [plan
             (match (data.compiler-backend-runtime-plan-with-backend-state
               st
@@ -5915,7 +6027,7 @@ entry:
               false)]
           (ir.CompilerIrProgram.Program
             globals
-            (ir.compiler-ir-function-seq-prepend (& main-fn) (& fns))
+            (ir.compiler-ir-function-seq-prepend main-fn fns)
             exts
             auth))
         (ir.CompilerIrProgram.Program globals fns exts auth))]))
@@ -6344,8 +6456,10 @@ entry:
                         (= base mir_leaf.r-rsp)
                         (= ins.imm 112)
                         (= anchor -1)
-                        (>= (- i fu.instr-start) fu.seh-prolog-end))
-                      "%rbp is set once, after the described prologue")
+                        (if (= (% k 2) 0)
+                          (= fu.seh-prolog-end 0)
+                          (= (- i fu.instr-start) (- fu.seh-prolog-end 1))))
+                      "%rbp is set once, closing the Win64 SEH prologue")
                     (set! anchor i)]
                   [(mir_obj.mir-op-mem? op)
                     (when (= base mir_leaf.r-rbp) (+= uses 1))
@@ -6706,7 +6820,7 @@ join:
     (be_state.compiler-backend-state-set-opt-level! st 1)
     (match (& prog)
       [(Program _ fns exts _)
-        (match (ir.compiler-ir-function-seq-ref fns 1)
+        (match (ir.compiler-ir-function-seq-borrow fns 1)
           [(Function _ params _ vars (Array seq) _ _)
             (let
               [pi
@@ -6723,9 +6837,9 @@ join:
                   (be_state.compiler-backend-target-policy-new target)
                   pi
                   vars
-                  (& params)
+                  params
                   24
-                  (& seq))]
+                  seq)]
               (test.assert-true scan.ok "the alloc fixture must scan")
               (test.assert-true
                 (not (array-ref scan.var-refs 1))
@@ -6980,7 +7094,7 @@ entry:
               (profile_state.compiler-profile-state-new))]
           (test.assert-i64-eq fns.len (array-length why) "one function a case")
           (for [f (iterator.range 0 fns.len)]
-            (match (ir.compiler-ir-function-seq-ref fns f)
+            (match (ir.compiler-ir-function-seq-borrow fns f)
               [(Function _ params ret vars (Array seq) _ _)
                 (let
                   [scan
@@ -6990,9 +7104,9 @@ entry:
                         (be_state.CompilerBackendTarget.Linux))
                       pi
                       vars
-                      (& params)
+                      params
                       (mir_leaf.ty-of bases pi (& ret) true)
-                      (& seq))]
+                      seq)]
                   [regs : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
                   [regs1 : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
                   (test.assert-true scan.ok (string.copy (& (array-ref why f))))
@@ -7000,7 +7114,7 @@ entry:
                     (set! (array-ref regs v) mir_leaf.reg-spill))
                   (when (= f kept) (set! (array-ref regs 2) rdx))
                   (mir_leaf.call-pair-homes!
-                    (& seq)
+                    seq
                     (& scan)
                     (&mut regs)
                     (&mut regs1))
@@ -7531,6 +7645,7 @@ ok:
           (if win?
             (match (pe_link.link
               (& obj)
+              (& (process.args-empty))
               (& (process.args-empty))
               (& (manifest.default))
               0
@@ -10358,7 +10473,9 @@ entry:
       (& prog))
       [(Program _ fns exts _)
         (let
-          [func (ir.compiler-ir-function-seq-ref (& fns) 0)]
+          [func
+            (ir.clone-compiler-ir-function
+              (ir.compiler-ir-function-seq-borrow (& fns) 0))]
           [plan
             (match (data.compiler-backend-runtime-plan-with-backend-state
               st
@@ -12215,7 +12332,7 @@ entry:
             (for [i (iterator.range 0 fns.len)]
               (set!
                 (array-ref all i)
-                (ir.compiler-ir-function-seq-ref (& fns) i)))
+                (ir.compiler-ir-function-seq-take! (&mut fns) i)))
             (set!
               (array-ref all fns.len)
               (ir.CompilerIrFunction.Function
@@ -15777,6 +15894,103 @@ exit:
                 0
                 "ctx-free-mask excludes hoisted caller-saved reg for emit-phi-edge!"))])))))
 
+;; Regression for PR #12233 (`cvp_range_divmod_wrap_overflow_opt2`):
+;; `hoist-loop-consts!` without `per-ins?` (`busy-none`) must still exclude
+;; `fixed-regs` of loop instructions (e.g. %rax/%rdx for div/mod) so hoisted
+;; wide immediates are not clobbered by the loop body.
+(test
+  mir-hoist-loop-consts-non-per-ins-excludes-fixed-regs
+  (let
+    [blks
+      (irt.blocks
+        "entry:
+  jump loop
+loop:
+  %2 = phi [%0, entry], [%5, loop] : i64
+  %3 = phi [0, entry], [%6, loop] : i64
+  %4 = mul %3, 100000000000000000 : i64
+  %5 = mod %4, 1000000007 : i64
+  %6 = add %3, 1 : i64
+  %7 = lt %6, %1 : i64
+  branch %7, loop, exit
+exit:
+  return %5")]
+    [regs : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+    [tys : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+    (for [i (iterator.range 0 8)]
+      (set! (array-ref regs i) 6)
+      (set! (array-ref tys i) 8))
+    ;; Mark rsi(6), rdi(7), r8(8), r9(9) used; s1=rcx(1), s2=r10(10).
+    ;; Only rax(0), rdx(2), and r11(11) remain unused in caller-gp-mask.
+    (let
+      [used-mask : i64
+        (bit-or (bit-or (shl 1 6) (shl 1 7)) (bit-or (shl 1 8) (shl 1 9)))]
+      [ctx : mir_leaf.LeafCtx
+        (mir_leaf.LeafCtx
+          0
+          false
+          regs
+          (no-vars)
+          (no-vars)
+          (__tl_make-array ir.CompilerIrValue 8)
+          (__tl_make-array ir.CompilerIrValue 8)
+          (no-vars)
+          tys
+          (no-vars)
+          (no-vars)
+          (no-vars)
+          (no-vars)
+          (lmap.with-capacity 1)
+          8
+          used-mask
+          1
+          10
+          0
+          0
+          (array 0 0 0 0 0 0 0 0)
+          0
+          false
+          0
+          (__tl_make-array bool 0)
+          0
+          0
+          (lmap.with-capacity 1)
+          false
+          0
+          false
+          true
+          false
+          (__tl_make-array mir_leaf.MirAddr 8)
+          false
+          (no-vars)
+          (no-vars)
+          (wrap.wrap-new 0)
+          (__tl_make-array i64 0)
+          0
+          (no-vars)
+          -1
+          0
+          (array 0 0 0 0)
+          (array 0 0 0 0)
+          false
+          mir_leaf.no-slot
+          false
+          false
+          false)]
+      [busy : mir_leaf.Busy (mir_leaf.busy-none)]
+      (match (& blks)
+        [(Array seq)
+          (mir_leaf.hoist-loop-consts! (&mut ctx) (&mut busy) seq)
+          (test.assert-i64-eq ctx.hoist-loop 1 "hoists from loop block 1")
+          (test.assert-i64-eq ctx.hoist-cnt 1 "hoists one wide immediate")
+          (test.assert-i64-eq
+            (array-ref ctx.hoist-regs 0)
+            11
+            "skips fixed div/mod regs rax/rdx and picks r11")
+          (test.assert-true
+            (!= (bit-and ctx.used (shl 1 11)) 0)
+            "pins hoisted reg in ctx.used")]))))
+
 ;; Group A items 1 & 2: extern RIP+disp field/compare fold (with >64KiB cap),
 ;; empty-base SIB for power-of-two mul+add, colliding-dest mul-add swap, and
 ;; mul-40 (5*8) GEP decomposition.
@@ -16333,3 +16547,90 @@ exit:
           (test.assert-true
             (< (array-ref pos 3) (array-ref pos 4))
             "loop-internal positive clamp arm stays inline before merge"))])))
+
+(test
+  mir-win64-indirect-c-call-global-float-args-fall-back-to-xmm
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [src
+      "(defstruct Words24 (:repr c) (a i64) (b i64) (c i64))
+(define global-f64 : f64 9.0)
+(define global-f32 : f32 (cast 8.0 : f32))
+(extern words-f64 (:symbol \"tl_cabi_gf_words_f64\") : (CFunc non-null (-> Words24 f64 i64)))
+(extern words-f32 (:symbol \"tl_cabi_gf_words_f32\") : (CFunc non-null (-> Words24 f32 i64)))
+(define (pointer-f64) (:cold) : i64 (words-f64 (Words24 1 2 3) global-f64))
+(define (pointer-f32) (:cold) : i64 (words-f32 (Words24 1 2 3) global-f32))
+(define (main) : i64 (+ (pointer-f64) (pointer-f32)))"]
+    [u (src-unit (& src) (be_state.CompilerBackendTarget.Windows) 2)]
+    ;; Neither function may be emitted by GP-only MIR leaf because global-f64 /
+    ;; global-f32 must pass in %xmm1 via movsd/movss, not in %rdx via movq.
+    (for [fi (iterator.range 0 u.fn-units.len)]
+      (let
+        [sym (& (array-ref u.fn-units.slots fi).symbol)]
+        (test.assert-true
+          (and
+            (not (string.contains sym "_pointer_f64"))
+            (not (string.contains sym "_pointer_f32")))
+          "Win64 CallIndirectC with float global arg stays off GP-only MIR leaf")))
+    (test.assert-true
+      (string.contains (& u.legacy-asm) "movsd ")
+      "legacy emitter loads global-f64 with movsd into xmm1")
+    (test.assert-true
+      (string.contains (& u.legacy-asm) "movss ")
+      "legacy emitter loads global-f32 with movss into xmm1")))
+
+;; Warm -O2 copies with non-zero displacement canonicalize into one shared
+;; thunk rather than minting one-shot (size, sr, dr, bias) bodies.
+(test
+  mir-warm-copy-thunks-canonicalize-to-shared-thunk
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "extern @g symbol \"g\" : (-> i64) abi c
+function @w1(a=%0:(Ptr i64), b=%1:(Ptr i64), c=%2:(Ptr i64)) -> i64 vars 12 {
+entry:
+  %3 = call g() : i64
+  %4 = gep %0, 1 : (Ptr i64)
+  %5 = gep %2, 2 : (Ptr i64)
+  copy_bytes %4, %1, 64
+  copy_bytes %5, %0, 64
+  return %3
+}
+function @w2(a=%0:(Ptr i64), b=%1:(Ptr i64), c=%2:(Ptr i64)) -> i64 vars 12 {
+entry:
+  %3 = call g() : i64
+  %4 = gep %1, 3 : (Ptr i64)
+  copy_bytes %4, %2, 64
+  return %3
+}"]
+    (for [k (iterator.range 0 2)]
+      (let
+        [u
+          (ir-unit
+            (& text)
+            (if (= k 0)
+              (be_state.CompilerBackendTarget.Linux)
+              (be_state.CompilerBackendTarget.Windows))
+            2
+            true)]
+        [calls : i64 0]
+        (for [i (iterator.range 0 u.fn-instrs.len)]
+          (let
+            [call : mir_obj.MirInstr (array-ref u.fn-instrs.slots i)]
+            (when
+              (and
+                (= (cast call.op : i64) mir_obj.mir-op-call-sym)
+                (string.is-string-prefix-at
+                  (& (array-ref u.fn-syms.slots call.imm))
+                  "tl_copy_chunks_"
+                  0))
+              (test.assert-true
+                (string.eq
+                  (& (array-ref u.fn-syms.slots call.imm))
+                  "tl_copy_chunks_0")
+                "all warm displaced 64B sites share canonical tl_copy_chunks_0")
+              (+= calls 1))))
+        (test.assert-i64-eq
+          calls
+          3
+          "all three warm copies call one shared thunk")))))

@@ -48,10 +48,8 @@ file three/src/lib.tl
 (extern (labs [x : i64]) : i64)
 (define (v) : i64 (labs -5))
 end-file
-# `labs` comes from the profile's own libc; the C-runtime link names libm,
-# which no profile runtime input provides. (Naming libc again resolves its
-# linker script to a second spelling of libc.so.6 on merged-/usr hosts and is
-# rejected as an ambiguous DT_NEEDED provider.)
+# `labs` comes from the profile's own libc. The C-runtime link also names
+# libm, which no profile runtime input provides.
 sh mkdir "{{dir}}/probes"
 sh CCV_env="XDG_CONFIG_HOME={{dir}}/config CC={{dir}}/missing-cc TYPELISP_LINUX_CC={{dir}}/missing-cc LIBRARY_PATH={{dir}}/missing PATH={{dir}}/missing"
 exec env XDG_CONFIG_HOME="{{dir}}/config" "{{compiler}}" toolchain discover-linux --driver /usr/bin/gcc --dialect gcc --scratch "{{dir}}/probes" --runtime-floor 2.17 --profile-id host-gcc --store --select dyn-nonpie
@@ -95,6 +93,14 @@ stdout not-contains selected
 exec env {{env}} "{{compiler}}" build "{{dir}}/labs.tl" -o "{{dir}}/labs" --link-lib m --stdlib-root "{{root}}/stdlib" --toolchain-profile host-clang.dyn-nonpie
 exit 0
 exec "{{dir}}/labs"
+exit 9
+# On merged-/usr hosts libc.so can name the profile's libc.so.6 through
+# another path. The selected profile still supplies a single provider.
+exec env {{env}} "{{compiler}}" build "{{dir}}/labs.tl" -o "{{dir}}/labs-c" --link-lib c --stdlib-root "{{root}}/stdlib" --toolchain-profile host-clang.dyn-nonpie --link-explain "{{dir}}/labs-c.explain"
+exit 0
+in file {{dir}}/labs-c.explain
+contains toolchain profile: selected host-clang.dyn-nonpie, 0 probes
+exec "{{dir}}/labs-c"
 exit 9
 # Without a selection the poisoned ambient driver is used, and fails.
 exec env {{env}} "{{compiler}}" build "{{dir}}/labs.tl" -o "{{dir}}/labs" --link-lib m --stdlib-root "{{root}}/stdlib"

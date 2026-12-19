@@ -7,6 +7,22 @@ target -
 opt -
 
 case ffi-return-provenance-header
+file valid.tl
+(defstruct Node
+  (:repr c)
+  (value i64))
+
+(define (step [p : (Ptr Node)]) : (Ptr Node)
+  (unsafe (ptr-offset p 1)))
+
+(define (next [p : (Ptr Node)])
+  (:c-export "node_next") : (Ptr Node)
+  (step p))
+
+(define (raw-hidden [_s : String])
+  (:export-symbol "node_raw_hidden") : i64
+  0)
+end-file
 file exports.tl
 (defstruct Node
   (:repr c)
@@ -16,29 +32,34 @@ file exports.tl
   (unsafe (ptr-offset p 1)))
 
 (define (next [p : (Ptr Node)])
-  (:export-symbol "node_next") : (Ptr Node)
+  (:c-export "node_next") : (Ptr Node)
   (step p))
 
 (define (local-address)
-  (:export-symbol "node_stack") : (MutPtr i64)
+  (:c-export "node_stack") : (MutPtr i64)
   (let
     [x : i64 7]
     (unsafe (ptr-addr-of x))))
 
 (define (round-trip [p : (Ptr Node)])
-  (:export-symbol "node_int") : (Ptr Node)
+  (:c-export "node_int") : (Ptr Node)
   (unsafe (int->ptr (ptr->int p) : (Ptr Node))))
 end-file
 cwd {{dir}}
-run header exports.tl --export node_next
+run header valid.tl
 stderr empty
 stdout contains const Node *node_next(const Node *);
+stdout not-contains node_raw_hidden
 if-host linux
-run header exports.tl --export node_next --target windows-x86_64
+run header valid.tl --target windows-x86_64
 stderr empty
 stdout contains const Node *node_next(const Node *);
 end-if
-run header exports.tl --export node_next --export node_stack --export node_int
+run header valid.tl --export node_next
+exit 1
+stdout empty
+stderr contains header: unknown flag --export
+run header exports.tl
 exit 1
 stdout empty
 stderr contains C export `node_stack`: raw-pointer result is not post-return safe: result may be the address of entry-local stack storage; witness: `ptr-addr-of` at exports.tl:16:13 (call chain: local-address)
@@ -48,9 +69,22 @@ stderr contains --> exports.tl:18:1
 stderr not-contains node_next
 
 case ffi-return-provenance-reassigned-parameter
+file params_valid.tl
+(define (nulled [p : (MutPtr i64)] [c : bool])
+  (:c-export "param_null") : (MutPtr i64)
+  (begin
+    (when c (set! p (ptr-null : (MutPtr i64))))
+    p))
+
+(define (stepped [p : (MutPtr i64)])
+  (:c-export "param_step") : (MutPtr i64)
+  (begin
+    (set! p (unsafe (ptr-offset p 1)))
+    p))
+end-file
 file params.tl
 (define (reassign [p : (MutPtr i64)])
-  (:export-symbol "param_stack") : (MutPtr i64)
+  (:c-export "param_stack") : (MutPtr i64)
   (let
     [x : i64 7]
     (set! p (unsafe (ptr-addr-of x)))
@@ -63,27 +97,27 @@ file params.tl
     p))
 
 (define (via-helper [q : (MutPtr i64)])
-  (:export-symbol "param_helper") : (MutPtr i64)
+  (:c-export "param_helper") : (MutPtr i64)
   (helper q))
 
 (define (nulled [p : (MutPtr i64)] [c : bool])
-  (:export-symbol "param_null") : (MutPtr i64)
+  (:c-export "param_null") : (MutPtr i64)
   (begin
     (when c (set! p (ptr-null : (MutPtr i64))))
     p))
 
 (define (stepped [p : (MutPtr i64)])
-  (:export-symbol "param_step") : (MutPtr i64)
+  (:c-export "param_step") : (MutPtr i64)
   (begin
     (set! p (unsafe (ptr-offset p 1)))
     p))
 end-file
 cwd {{dir}}
-run header params.tl --export param_null --export param_step
+run header params_valid.tl
 stderr empty
 stdout contains int64_t *param_null(int64_t *, bool);
 stdout contains int64_t *param_step(int64_t *);
-run header params.tl --export param_stack --export param_helper --export param_null --export param_step
+run header params.tl
 exit 1
 stdout empty
 stderr contains C export `param_stack`: raw-pointer result is not post-return safe: result may be the address of entry-local stack storage; witness: `ptr-addr-of` at params.tl:5:21 (call chain: reassign)

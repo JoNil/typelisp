@@ -19,6 +19,7 @@
 (cfg (any compile-profile test) (import compiler_profile_counters as counters))
 (import compiler_backend)
 (import compiler_x64_mir_object as mir_obj)
+(import compiler_x64_mir_print as mir_print)
 (import compiler_ast_types)
 (import compiler_typecheck_core)
 (import compiler_parse_core)
@@ -1342,14 +1343,14 @@
       lower-state)))
 
 (define (compiler-driver-runtime-prelude-cache-lookup-with-state
-  [load-state : (& compiler_load.CompilerLoadSessionState)]
+  [load-state : (&mut compiler_load.CompilerLoadSessionState)]
   [key : (& key compiler_load.CompilerLoadPreludeCacheKey)]) : compiler_load.CompilerLoadPreludeCacheLookup
   (compiler_load.compiler-load-session-state-runtime-prelude-cache-lookup
     load-state
     key))
 
 (define (compiler-driver-runtime-prelude-cache-store-with-state
-  [load-state : (& compiler_load.CompilerLoadSessionState)]
+  [load-state : (&mut compiler_load.CompilerLoadSessionState)]
   [key : compiler_load.CompilerLoadPreludeCacheKey]
   [decls : (& compiler_ast_types.AstDeclList)]
   [paths : (& compiler_ast_types.AstDeclPathList)]
@@ -1364,7 +1365,7 @@
     seen))
 
 (define (compiler-driver-runtime-prelude-cache-store-with-state-and-pools
-  [load-state : (& compiler_load.CompilerLoadSessionState)]
+  [load-state : (&mut compiler_load.CompilerLoadSessionState)]
   [key : compiler_load.CompilerLoadPreludeCacheKey]
   [decls : (& compiler_ast_types.AstDeclList)]
   [paths : (& compiler_ast_types.AstDeclPathList)]
@@ -3293,6 +3294,105 @@
             optimized)
           optimized-spans)])))
 
+(defenum ResultCompilerDriverWindowsMirCoff
+  (:must-use)
+  (CoffObject String)
+  (AssembleErr String)
+  (BackendErr (Box compiler_diagnostic.CompilerDiagnostic)))
+
+(define (compiler-driver-emit-windows-coff-mir-object
+  [backend-state : be_state.CompilerBackendState]
+  [pools : compiler_ast_types.AstNodePoolContext]
+  [optimized : compiler_ir_types.CompilerIrProgram]
+  [mode : be_state.CompilerBackendMode]
+  [optimized-spans : compiler_ir_types.CompilerSourceSpans]
+  [emit-entry : bool]
+  [profile-state : profile_state.CompilerProfileState]
+  [typecheck-state : compiler_typecheck_core.TcJobState]
+  [lower-state : compiler_lower.CompilerLowerState]) : ResultCompilerDriverWindowsMirCoff
+  (let
+    [caller-arena : arena.Arena (arena.current)]
+    [caller-handle : i64 (arena.raw-handle caller-arena)]
+    [mir-arena : arena.Arena (arena.make)]
+    [mir-handle : i64 (arena.raw-handle mir-arena)]
+    (unsafe
+      (arena.set! mir-arena))
+    (let
+      [emitted
+        (compiler_backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+          backend-state
+          pools
+          optimized
+          (Windows)
+          mode
+          optimized-spans
+          emit-entry
+          false
+          profile-state)]
+      (unsafe
+        (arena.set! caller-arena))
+      (compiler_backend.compiler-backend-state-reset-stream-home-arena!
+        backend-state
+        caller-arena)
+      (cfg
+        compile-profile
+        (compiler-driver-profile-finish-phase profile-state "backend.assembly"))
+      (let
+        [out : ResultCompilerDriverWindowsMirCoff
+          (match emitted
+            [(Err diag)
+              (let
+                [copied : (Box compiler_diagnostic.CompilerDiagnostic)
+                  (in-arena
+                    (unsafe
+                      (arena.from-raw-handle caller-handle))
+                    (box
+                      (compiler_diagnostic.compiler-diagnostic-copy
+                        (deref diag))))]
+                (compiler-driver-allocation-profile-snapshot-for-job!
+                  typecheck-state
+                  "backend.assembly-error"
+                  lower-state)
+                (compiler-driver-release-optimize-output!)
+                (BackendErr copied))]
+            [(Ok unit-out)
+              (compiler-driver-allocation-profile-snapshot-for-job!
+                typecheck-state
+                "backend.assembly"
+                lower-state)
+              (compiler-driver-release-optimize-output!)
+              (cfg
+                compile-profile
+                (compiler-driver-profile-start-phase profile-state))
+              (let
+                [assembled
+                  (mir_print.mir-object-unit-assemble-verified
+                    (& unit-out)
+                    false)]
+                (cfg
+                  compile-profile
+                  (compiler-driver-profile-finish-phase
+                    profile-state
+                    "assemble.coff-object"))
+                (compiler-driver-allocation-profile-snapshot-for-job!
+                  typecheck-state
+                  "assemble.coff-object"
+                  lower-state)
+                (match assembled
+                  [(Ok object) (CoffObject object.bytes)]
+                  [(Err message) (AssembleErr message)]))])]
+        (unsafe
+          (arena.tl_arena_destroy mir-handle))
+        out))))
+
+(define (compiler-driver-use-mir-asm-route?
+  [backend-state : be_state.CompilerBackendState]
+  [opt-level : i64]) : bool
+  (and
+    (>= opt-level 1)
+    (not
+      (be_state.compiler-backend-state-shared-object-code-model? backend-state))))
+
 (define (compiler-driver-emit-lowered
   [route : CompilerDriverOutputRoute]
   [pools : compiler_ast_types.AstNodePoolContext]
@@ -3361,32 +3461,56 @@
                 (be_state.CompilerBackendDebugTypes.Graph
                   (compiler_lower.compiler-lower-state-debug-type-graph
                     lower-state))))]
+          [use-mir-asm? : bool
+            (compiler-driver-use-mir-asm-route? backend-state opt-level)]
           [result : ResultCompilerDriverEmit
             (match route
               [(Assembly)
-                (match (compiler_backend.compiler-backend-emit-program-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
-                  backend-state
-                  pools
-                  optimized
-                  emit-target
-                  mode
-                  optimized-spans
-                  emit-entry
-                  crt-entry
-                  profile-state)
+                (match (if use-mir-asm?
+                  (compiler_backend.compiler-backend-emit-program-mir-asm-with-pools-and-crt-and-profile-state-backend-state
+                    backend-state
+                    pools
+                    optimized
+                    emit-target
+                    mode
+                    optimized-spans
+                    emit-entry
+                    crt-entry
+                    profile-state)
+                  (compiler_backend.compiler-backend-emit-program-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
+                    backend-state
+                    pools
+                    optimized
+                    emit-target
+                    mode
+                    optimized-spans
+                    emit-entry
+                    crt-entry
+                    profile-state))
                   [(Ok asm) (Assembly asm)]
                   [(Err diagnostic) (Err diagnostic)])]
               [(Buffer)
-                (match (compiler_backend.compiler-backend-emit-program-target-with-mode-final-buffer-with-pools-and-crt-and-profile-state-backend-state
-                  backend-state
-                  pools
-                  optimized
-                  emit-target
-                  mode
-                  optimized-spans
-                  emit-entry
-                  crt-entry
-                  profile-state)
+                (match (if use-mir-asm?
+                  (compiler_backend.compiler-backend-emit-program-mir-asm-buf-with-pools-and-crt-and-profile-state-backend-state
+                    backend-state
+                    pools
+                    optimized
+                    emit-target
+                    mode
+                    optimized-spans
+                    emit-entry
+                    crt-entry
+                    profile-state)
+                  (compiler_backend.compiler-backend-emit-program-target-with-mode-final-buffer-with-pools-and-crt-and-profile-state-backend-state
+                    backend-state
+                    pools
+                    optimized
+                    emit-target
+                    mode
+                    optimized-spans
+                    emit-entry
+                    crt-entry
+                    profile-state))
                   [(Ok buf) (Buffer buf)]
                   [(Err diagnostic) (Err diagnostic)])]
               [(MirObject)
@@ -3968,8 +4092,7 @@
           profile-state)]
       (match (& cold)
         [(Ok decls paths modules seen)
-          (compiler-driver-runtime-prelude-cache-store-with-state
-            (& compiler_load.compiler-load-active-session-state)
+          (compiler_load.compiler-load-runtime-prelude-cache-store
             persistent-key
             decls
             paths
@@ -3990,9 +4113,7 @@
         (compiler_load.compiler-load-runtime-prelude-cache-key
           stdlib-roots
           cfgs)]
-      (match (compiler-driver-runtime-prelude-cache-lookup-with-state
-        (& compiler_load.compiler-load-active-session-state)
-        key)
+      (match (compiler_load.compiler-load-runtime-prelude-cache-lookup key)
         [(CompilerLoadPreludeCacheHit decls paths modules seen)
           (Ok decls paths modules seen)]
         [(CompilerLoadPreludeCacheMiss)
@@ -4086,7 +4207,7 @@
         diag)]))
 
 (define (compiler-driver-load-runtime-prelude-cold-with-pools
-  [load-state : (& compiler_load.CompilerLoadSessionState)]
+  [load-state : (&mut compiler_load.CompilerLoadSessionState)]
   [stdlib-roots : (& svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]
   [pools : compiler_ast_types.AstNodePoolContext]
@@ -4099,7 +4220,7 @@
     pools))
 
 (define (compiler-driver-load-runtime-prelude-cache-miss-with-state-and-pools
-  [load-state : (& compiler_load.CompilerLoadSessionState)]
+  [load-state : (&mut compiler_load.CompilerLoadSessionState)]
   [key : compiler_load.CompilerLoadPreludeCacheKey]
   [stdlib-roots : (& svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]
@@ -4133,7 +4254,7 @@
       cold)))
 
 (define (compiler-driver-load-runtime-prelude-ordinary-with-state-and-pools
-  [load-state : (& compiler_load.CompilerLoadSessionState)]
+  [load-state : (&mut compiler_load.CompilerLoadSessionState)]
   [stdlib-roots : (& svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]
   [pools : compiler_ast_types.AstNodePoolContext]
@@ -4166,7 +4287,7 @@
       profile-state)))
 
 (define (compiler-driver-load-runtime-prelude-with-state-pools-and-surface
-  [load-state : (& compiler_load.CompilerLoadSessionState)]
+  [load-state : (&mut compiler_load.CompilerLoadSessionState)]
   [stdlib-roots : (& svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]
   [pools : compiler_ast_types.AstNodePoolContext]
@@ -4244,7 +4365,7 @@
         profile-state))))
 
 (define (compiler-driver-load-file-with-runtime-with-state-pools-and-surface
-  [load-state : (& compiler_load.CompilerLoadSessionState)]
+  [load-state : (&mut compiler_load.CompilerLoadSessionState)]
   [input-path : (& input-path str)]
   [stdlib-roots : (& svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]
@@ -4311,7 +4432,7 @@
           diag)])))
 
 (define (compiler-driver-load-source-with-runtime-with-state-and-pools
-  [load-state : (& compiler_load.CompilerLoadSessionState)]
+  [load-state : (&mut compiler_load.CompilerLoadSessionState)]
   [input-path : (& str)]
   [source : (& str)]
   [stdlib-roots : (& svec.Vec)]
@@ -4367,7 +4488,7 @@
   [cfgs : sym_i64_env.SymI64Env]
   [pools : compiler_ast_types.AstNodePoolContext]) : compiler_load.ResultCompilerLoadWithPaths
   (compiler-driver-load-source-with-runtime-with-state-and-pools
-    (& (compiler_load.compiler-load-active-session-state-shared-view))
+    (&mut (compiler_load.compiler-load-active-session-state-shared-view))
     input-path
     source
     stdlib-roots
@@ -4376,7 +4497,7 @@
     (profile_state.compiler-profile-state-new)))
 
 (define (compiler-driver-load-file-for-pic-image-with-pools
-  [load-state : (& compiler_load.CompilerLoadSessionState)]
+  [load-state : (&mut compiler_load.CompilerLoadSessionState)]
   [input-path : (& input-path str)]
   [stdlib-roots : (& svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]
@@ -4668,7 +4789,7 @@
 ;; Lower a loaded program while borrowing the enclosing job's load session and
 ;; prefix cache on every route.
 (define (compiler-driver-lower-loaded-program
-  [state : (& CompilerDriverState)]
+  [state : (&mut CompilerDriverState)]
   [source-root : String]
   [entry-path : String]
   [decls : compiler_ast_types.AstDeclList]
@@ -4681,7 +4802,7 @@
   [source-names : ci.InternSourceNameSessionHandle]) : compiler_lower.ResultCompilerLower
   (compiler_lower.lower-compiler-program-with-decl-paths-mode-cache-and-pools-and-source-names-and-load-state-and-intern-state
     (compiler-driver-state-owned-lower-state state)
-    (& state.load-session)
+    (&mut state.load-session)
     (& state.typecheck-prefix-cache)
     (compiler-driver-state-typecheck state)
     source-root
@@ -4700,7 +4821,7 @@
 ;; Both file routes hand off the same loaded declarations. The caller chooses
 ;; the source-name owner and whether the frontend arena can retire during lower.
 (define (compiler-driver-lower-loaded-file
-  [state : (& CompilerDriverState)]
+  [state : (&mut CompilerDriverState)]
   [input-path : (& str)]
   [target : be_state.CompilerBackendTarget]
   [stdlib-roots : svec.Vec]
@@ -4826,7 +4947,7 @@
         (match (let
           [loaded : compiler_load.ResultCompilerLoadWithPaths
             (compiler-driver-load-file-with-runtime-with-state-pools-and-surface
-              (& state.load-session)
+              (&mut state.load-session)
               input-path
               (& stdlib-roots)
               parse-cfgs
@@ -5126,7 +5247,7 @@
       "load"
       input-path
       (compiler-driver-load-file-for-pic-image-with-pools
-        (& state.load-session)
+        (&mut state.load-session)
         input-path
         (& stdlib-roots)
         parse-cfgs
@@ -5673,7 +5794,7 @@
         (array-ref scope.frontend-arena 0))]
     [raw : compiler_lower.ResultCompilerLower
       (compiler-driver-lower-loaded-program
-        (& scope.state)
+        (&mut scope.state)
         source-root
         ""
         decls

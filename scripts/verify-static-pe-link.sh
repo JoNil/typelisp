@@ -587,6 +587,125 @@ expect_log dtd 'dtd.xml": supplied manifest declares a document type or entity'
 execute "$RES/tree.exe"
 execute "$RES/ansi.exe"
 
+# Package-level `(link (windows-resources ...) (windows-manifest ...))`
+# end-to-end checks: none, default, (file ...), (structured ...) (all 3
+# execution levels, with/without active-code-page utf-8), single/multiple
+# .res files, cross-package .res merge, pre-serialization RT_MANIFEST and
+# duplicate-leaf conflicts, non-default dependency manifest rejection,
+# invalid manifest/path/missing-.res diagnostics, and freshness invalidation
+# when .res or .manifest bytes change. All run with external tools denied.
+check_package_windows_resources() {
+    PKG_RES="$RUN/pkg-res"
+    mkdir -p "$PKG_RES/src" "$PKG_RES/dep/src"
+    cp "$RES/app.res" "$PKG_RES/app.res"
+    cp "$RES/tree.res" "$PKG_RES/dep/tree.res"
+    cp "$RES/manifest.res" "$PKG_RES/manifest.res"
+    cp "$RES/ansi.xml" "$PKG_RES/ansi.xml"
+    printf '%s\n' '(define (answer) : i64 42)' > "$PKG_RES/dep/src/lib.tl"
+    printf '%s\n' '(import dep.src.lib as dep)' '(define (main) : i64 (dep.answer))' > "$PKG_RES/src/app.tl"
+    cat > "$PKG_RES/dep/typelisp.pkg" <<'PKG'
+(package (name "pe_res_dep") (version "0.1.0") (kind "lib") (entry "src/lib.tl")
+  (link (windows-resources "tree.res")))
+PKG
+    pkg_res_build() {
+        label=$1
+        manifest_clause=$2
+        res_clause=$3
+        cat > "$PKG_RES/typelisp.pkg" <<PKG
+(package (name "pe_res_app") (version "0.1.0") (kind "bin") (entry "src/app.tl")
+  (dependencies (dep "dep"))
+  (link $res_clause $manifest_clause))
+PKG
+        build "pkg-res-$label" --manifest-path "$PKG_RES/typelisp.pkg" --no-prebuilt-stdlib
+        llvm-readobj --coff-resources "$PKG_RES/target/dev/pe_res_app.exe" | tr -d '\r' > "$PKG_RES/$label.txt"
+    }
+    pkg_res_expect_fail() {
+        label=$1
+        manifest_clause=$2
+        res_clause=$3
+        needle=$4
+        cat > "$PKG_RES/typelisp.pkg" <<PKG
+(package (name "pe_res_app") (version "0.1.0") (kind "bin") (entry "src/app.tl")
+  (dependencies (dep "dep"))
+  (link $res_clause $manifest_clause))
+PKG
+        if PATH="$ROOT/$RUN/no-tools" TYPELISP_WINDOWS_LINK=__typelisp_denied_linker__.exe "$TL" build \
+            --manifest-path "$PKG_RES/typelisp.pkg" --no-prebuilt-stdlib --target windows-x86_64 \
+            > "$PKG_RES/$label.log" 2>&1; then
+            echo "package resource check $label unexpectedly succeeded" >&2
+            exit 1
+        fi
+        grep -F "$needle" "$PKG_RES/$label.log" >/dev/null || { cat "$PKG_RES/$label.log" >&2; exit 1; }
+    }
+    # Verify manifest modes & cross-package .res merge.
+    pkg_res_build none '(windows-manifest none)' '(windows-resources "app.res")'
+    if grep -F 'Type: MANIFEST' "$PKG_RES/none.txt"; then
+        echo 'windows-manifest none embedded RT_MANIFEST' >&2
+        exit 1
+    fi
+    grep -F 'Total Number of Resources: 10' "$PKG_RES/none.txt" >/dev/null
+
+    pkg_res_build default '(windows-manifest default)' '(windows-resources "app.res")'
+    grep -F 'Type: MANIFEST' "$PKG_RES/default.txt" >/dev/null
+    grep -F 'Total Number of Resources: 11' "$PKG_RES/default.txt" >/dev/null
+
+    pkg_res_build file '(windows-manifest (file "ansi.xml"))' '(windows-resources "app.res")'
+    grep -F 'Type: MANIFEST' "$PKG_RES/file.txt" >/dev/null
+    grep -F 'Total Number of Resources: 11' "$PKG_RES/file.txt" >/dev/null
+
+    # Freshness: unchanged build is fresh; changing manifest file or .res rebuilds.
+    PATH="$ROOT/$RUN/no-tools" TYPELISP_WINDOWS_LINK=__typelisp_denied_linker__.exe "$TL" build \
+        --manifest-path "$PKG_RES/typelisp.pkg" --no-prebuilt-stdlib --target windows-x86_64 --message-format json > "$PKG_RES/fresh1"
+    grep -F '"state":"fresh"' "$PKG_RES/fresh1" >/dev/null || { cat "$PKG_RES/fresh1" >&2; exit 1; }
+    printf '<!-- changed -->\r\n' >> "$PKG_RES/ansi.xml"
+    PATH="$ROOT/$RUN/no-tools" TYPELISP_WINDOWS_LINK=__typelisp_denied_linker__.exe "$TL" build \
+        --manifest-path "$PKG_RES/typelisp.pkg" --no-prebuilt-stdlib --target windows-x86_64 --message-format json > "$PKG_RES/rebuilt-mf"
+    grep -F '"state":"rebuilt"' "$PKG_RES/rebuilt-mf" >/dev/null || { cat "$PKG_RES/rebuilt-mf" >&2; exit 1; }
+    # Touch .res with valid modified RCDATA payload (flip last byte in padding-safe area? replace with app.res+tree.res copy)
+    cp "$PKG_RES/app.res" "$PKG_RES/app.res.orig"
+    printf '\0\0\0\0\40\0\0\0\377\377\012\000\377\377\143\000\0\0\0\0\0\0\0\0\011\004\0\0\0\0\0\0' >> "$PKG_RES/app.res"
+    PATH="$ROOT/$RUN/no-tools" TYPELISP_WINDOWS_LINK=__typelisp_denied_linker__.exe "$TL" build \
+        --manifest-path "$PKG_RES/typelisp.pkg" --no-prebuilt-stdlib --target windows-x86_64 --message-format json > "$PKG_RES/rebuilt-res"
+    grep -F '"state":"rebuilt"' "$PKG_RES/rebuilt-res" >/dev/null || { cat "$PKG_RES/rebuilt-res" >&2; exit 1; }
+    mv "$PKG_RES/app.res.orig" "$PKG_RES/app.res"
+
+    # Structured manifests: all 3 execution levels, with and without active-code-page utf-8.
+    pkg_res_build s-invoker '(windows-manifest (structured (execution-level as-invoker) (active-code-page utf-8)))' '(windows-resources "app.res")'
+    cmp "$PKG_RES/default.txt" "$PKG_RES/s-invoker.txt"
+    pkg_res_build s-highest '(windows-manifest (structured (active-code-page utf-8) (execution-level highest-available)))' '(windows-resources "app.res")'
+    grep -F 'Type: MANIFEST' "$PKG_RES/s-highest.txt" >/dev/null
+    pkg_res_build s-admin '(windows-manifest (structured (execution-level require-administrator)))' '(windows-resources "app.res")'
+    grep -F 'Type: MANIFEST' "$PKG_RES/s-admin.txt" >/dev/null
+    if cmp -s "$PKG_RES/default.txt" "$PKG_RES/s-admin.txt"; then
+        echo 'structured require-administrator without active-code-page matched default' >&2
+        exit 1
+    fi
+
+    # Nested `(windows ...)` scope in `(link ...)` works identically.
+    pkg_res_build nested '(windows (windows-manifest default) (windows-resources "app.res"))' ''
+    cmp "$PKG_RES/default.txt" "$PKG_RES/nested.txt"
+
+    # Pre-serialization conflicts and diagnostics.
+    pkg_res_expect_fail rt-manifest-conflict '(windows-manifest default)' '(windows-resources "app.res" "manifest.res")' 'duplicate resource 24/1/1033'
+    pkg_res_expect_fail structured-rt-manifest-conflict '(windows-manifest (structured (execution-level as-invoker)))' '(windows-resources "app.res" "manifest.res")' 'structured manifest'
+    cp "$RES/tree.res" "$PKG_RES/dup-tree.res"
+    pkg_res_expect_fail dup-res-leaf '(windows-manifest none)' '(windows-resources "dup-tree.res")' 'duplicate resource "ASM"/5/1033'
+    pkg_res_expect_fail missing-res '(windows-manifest none)' '(windows-resources "missing.res")' 'missing.res'
+    printf 'not a res file' > "$PKG_RES/bad.res"
+    pkg_res_expect_fail invalid-res '(windows-manifest none)' '(windows-resources "bad.res")' 'invalid compiled .res file'
+    printf '<!DOCTYPE assembly><assembly/>' > "$PKG_RES/bad.manifest"
+    pkg_res_expect_fail invalid-mf '(windows-manifest (file "bad.manifest"))' '' 'document type or entity'
+    pkg_res_expect_fail linux-scope '(linux (windows-manifest none))' '' 'only valid for Windows'
+
+    # Dependency with non-default windows-manifest is rejected cleanly.
+    cat > "$PKG_RES/dep/typelisp.pkg" <<'PKG'
+(package (name "pe_res_dep") (version "0.1.0") (kind "lib") (entry "src/lib.tl")
+  (link (windows-manifest none)))
+PKG
+    pkg_res_expect_fail dep-manifest '(windows-manifest default)' '' 'only the root package may own the application manifest'
+}
+check_package_windows_resources
+
 # Discarded CodeView relocations cannot pull in another definition. A live
 # reference into that metadata or a corrupt debug section extent must fail.
 cp "$RUN/reverse.s" "$RUN/codeview.s"

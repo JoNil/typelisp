@@ -1036,7 +1036,7 @@ entry_fn:
     (mir_shrink.fold-identical-functions!
       sink.address
       (& (__tl_make-array i64 0)))
-    (mir_shrink.merge-tails! sink.address true)
+    (mir_shrink.merge-tails! sink.address true true)
     (let
       [u (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
       (test.assert-i64-eq u.fn-fold.len 6 "one pair folds")
@@ -1178,7 +1178,7 @@ entry_fn:
     (shrink-test-commit! sink "fb" 7 false)
     (shrink-test-commit! sink "fc" 5 false)
     (mir_shrink.fold-identical-functions! sink.address (& exports))
-    (mir_shrink.merge-tails! sink.address true)
+    (mir_shrink.merge-tails! sink.address true true)
     (let
       [ou (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
       [parser (reader.new-reader)]
@@ -1279,7 +1279,7 @@ entry_fn:
     [sink (mir_obj.mir-data-sink-new false false)]
     (shrink-test-commit! sink "fa" 7 true)
     (shrink-test-commit! sink "fc" 5 true)
-    (mir_shrink.merge-tails! sink.address true)
+    (mir_shrink.merge-tails! sink.address true true)
     (let
       [ou (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
       (test.assert-i64-eq
@@ -1447,7 +1447,7 @@ entry_fn:
             (= mode 1)
             1
             (& b))))
-      (mir_shrink.merge-tails! sink.address (= mode 2))
+      (mir_shrink.merge-tails! sink.address (= mode 2) true)
       (let
         [ou (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
         (if (= mode 0)
@@ -1681,7 +1681,7 @@ entry_fn:
       [sink (mir_obj.mir-data-sink-new coff? false)]
       (warm-test-commit! sink "fa" coff? named)
       (warm-test-commit! sink "fb" coff? 0)
-      (mir_shrink.merge-tails! sink.address false)
+      (mir_shrink.merge-tails! sink.address false true)
       (let
         [ou
           (mir_obj.mir-data-sink-finish
@@ -1791,7 +1791,7 @@ entry_fn:
       [sink (mir_obj.mir-data-sink-new coff? false)]
       (warm-test-commit! sink "fa" coff? 0)
       (warm-test-commit! sink "fb" coff? 0)
-      (mir_shrink.merge-tails! sink.address true)
+      (mir_shrink.merge-tails! sink.address true true)
       (let
         [ou (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
         [obj (unwrap-object (mir_obj.mir-object-unit-assemble (& ou) false))]
@@ -1895,7 +1895,7 @@ entry_fn:
         (mir_obj.mir-fn-builder-commit! sink "f0" false true 1 (& b)))
       (tail-test-commit! sink "fa" 10)
       (tail-test-commit! sink "fb" 20)
-      (mir_shrink.merge-tails! sink.address false)
+      (mir_shrink.merge-tails! sink.address false true)
       (let
         [ou (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
         [cuts : i64 0]
@@ -1960,7 +1960,7 @@ entry_fn:
                 (- 3 k))))
           (tail-test-push! (&mut b) mir_obj.mir-op-ret 0 0)))
       (mir_obj.mir-fn-builder-commit! sink "fa" false true 1 (& b))
-      (mir_shrink.merge-tails! sink.address false)
+      (mir_shrink.merge-tails! sink.address false true)
       (let
         [ou (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
         (test.assert-true
@@ -1983,7 +1983,7 @@ entry_fn:
           [units (deref (mir_obj.mir-data-sink-ptr sink)).fn-units]
           (set! (array-ref units.slots 0).debug-fn 0)
           (set! (array-ref units.slots 0).cold? (= (% mode 2) 0))))
-      (mir_shrink.merge-tails! sink.address (>= mode 2))
+      (mir_shrink.merge-tails! sink.address (>= mode 2) true)
       (test.assert-i64-eq
         (mir_obj.mir-data-sink-finish sink (text_buf.empty)).fn-tail.len
         0
@@ -2164,7 +2164,7 @@ entry_fn:
           false
           1
           (& b))))
-    (mir_shrink.merge-tails! sink.address true)
+    (mir_shrink.merge-tails! sink.address true true)
     (mir_shrink.outline-runs! sink.address true)
     (let
       [u (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
@@ -2315,7 +2315,7 @@ fb:
           false
           1
           (& b))))
-    (mir_shrink.merge-tails! sink.address true)
+    (mir_shrink.merge-tails! sink.address true true)
     (when outline? (mir_shrink.outline-runs! sink.address true))
     sink))
 
@@ -2385,7 +2385,7 @@ fb:
     (mir_shrink.fold-identical-functions!
       sink.address
       (& (__tl_make-array i64 0)))
-    (mir_shrink.merge-tails! sink.address true)
+    (mir_shrink.merge-tails! sink.address true true)
     (mir_shrink.outline-runs! sink.address true)
     (let
       [u (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
@@ -2422,7 +2422,7 @@ fb:
           false
           1
           (& b))))
-    (mir_shrink.merge-tails! sink.address true)
+    (mir_shrink.merge-tails! sink.address true true)
     ;; Make the last move distinct after planning to force an empty replan.
     (unsafe
       (test.assert-i64-eq (deref ptr).fn-tail.len 14 "first plan has a cut")
@@ -2520,7 +2520,7 @@ fb:
               false
               1
               (& b)))))
-      (mir_shrink.merge-tails! sink.address true)
+      (mir_shrink.merge-tails! sink.address true true)
       (mir_shrink.outline-runs! sink.address true)
       (let
         [u (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
@@ -2680,7 +2680,7 @@ fb:
           (mir_leaf.br! (&mut b) mir_obj.mir-op-ret 0 0)
           (mir_obj.mir-fn-builder-commit! sink "leaf_a" false false 1 (& b))
           (mir_obj.mir-fn-builder-commit! sink "leaf_b" false false 1 (& b))))
-      (mir_shrink.merge-tails! sink.address true)
+      (mir_shrink.merge-tails! sink.address true true)
       (mir_shrink.outline-runs! sink.address true)
       (let
         [u (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
@@ -2810,7 +2810,7 @@ fb:
             false
             1
             (& b))))
-      (mir_shrink.merge-tails! sink.address true)
+      (mir_shrink.merge-tails! sink.address true true)
       (mir_shrink.outline-runs! sink.address true)
       (let
         [u (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
@@ -2910,7 +2910,7 @@ fb:
           false
           1
           (& b))))
-    (mir_shrink.merge-tails! sink.address true)
+    (mir_shrink.merge-tails! sink.address true true)
     (mir_shrink.outline-runs! sink.address true)
     (let
       [u (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
@@ -3325,3 +3325,254 @@ sib_empty_base:
           (test.assert-true
             (> (string.string-length (& obj.bytes)) 0)
             "COMDAT abort thunk assembles cleanly on ELF64 and COFF64"))))))
+
+;; With `cross-fn? = false` (non-closed compiles), ELF merges identical tails
+;; strictly within each function and never jumps into another function's body.
+(test
+  mir-shrink-non-closed-tail-merge-stays-intra-function
+  (for [size? (array false true)]
+    (let
+      [sink (mir_obj.mir-data-sink-new false false)]
+      (tail-test-commit! sink "fa" 10)
+      (tail-test-commit! sink "fb" 20)
+      (mir_shrink.merge-tails! sink.address size? false)
+      (let
+        [ou (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+        [cuts : i64 0]
+        (test.assert-true (> ou.fn-tail.len 0) "intra-function tails merge")
+        (for [f (iterator.range 0 2)]
+          (let
+            [fu (& (array-ref ou.fn-units.slots f))]
+            [lo : i64 fu.instr-start]
+            [hi : i64 (+ fu.instr-start fu.instr-len)]
+            (for [k (iterator.range lo hi)]
+              (let
+                [t : i64 (array-ref ou.fn-tail.slots k)]
+                (when
+                  (< t 0)
+                  (let
+                    [anchor : i64 (- -2 t)]
+                    (+= cuts 1)
+                    (test.assert-true
+                      (and (>= anchor lo) (< anchor hi))
+                      "non-closed tail cut stays inside its own function")))))))
+        (test.assert-i64-eq
+          cuts
+          6
+          "each function merges its own arms and returns without crossing to the other")
+        (unwrap-object (mir_obj.mir-object-unit-assemble (& ou) false))
+        unit))))
+
+;; Identical unlocated `call tl_oob_abort; ud2` blocks merge strictly inside
+;; their own function (even when `cross-fn? = true`, on ELF and COFF, warm and
+;; cold), while located abort calls (`flags != 0`) stay distinct.
+(test
+  mir-shrink-merges-unlocated-ud2-tails-intra-function-only
+  (for [coff? (array false true)]
+    (for [cross? (array false true)]
+      (let
+        [sink (mir_obj.mir-data-sink-new coff? false)]
+        (for [f (iterator.range 0 2)]
+          (let
+            [b (mir_obj.mir-fn-builder-new)]
+            [sym (mir_obj.mir-fn-builder-intern-sym! (&mut b) "tl_oob_abort")]
+            (mir_obj.mir-fn-builder-begin-block! (&mut b))
+            (when
+              coff?
+              (mir_obj.mir-fn-builder-push-instr!
+                (&mut b)
+                mir_obj.mir-op-alu-ri
+                8
+                mir_obj.mir-alu-sub
+                4
+                0
+                0
+                0
+                0
+                40)
+              (mir_obj.mir-fn-builder-set-seh! (&mut b) 0 40 b.instrs.len))
+            (mir_obj.mir-fn-builder-push-instr!
+              (&mut b)
+              mir_obj.mir-op-jcc
+              0
+              12
+              0
+              0
+              0
+              0
+              0
+              1)
+            (mir_obj.mir-fn-builder-push-instr!
+              (&mut b)
+              mir_obj.mir-op-jcc
+              0
+              4
+              0
+              0
+              0
+              0
+              0
+              2)
+            (when
+              coff?
+              (mir_obj.mir-fn-builder-push-instr!
+                (&mut b)
+                mir_obj.mir-op-alu-ri
+                8
+                mir_obj.mir-alu-add
+                4
+                0
+                0
+                0
+                0
+                40))
+            (mir_obj.mir-fn-builder-push-instr!
+              (&mut b)
+              mir_obj.mir-op-ret
+              0
+              0
+              0
+              0
+              0
+              0
+              0
+              0)
+            (for [_ (iterator.range 0 2)]
+              (mir_obj.mir-fn-builder-begin-block! (&mut b))
+              (mir_obj.mir-fn-builder-push-instr!
+                (&mut b)
+                mir_obj.mir-op-call-sym
+                0
+                0
+                0
+                0
+                0
+                0
+                0
+                sym)
+              (mir_obj.mir-fn-builder-push-instr!
+                (&mut b)
+                mir_obj.mir-op-ud2
+                0
+                0
+                0
+                0
+                0
+                0
+                0
+                0))
+            (mir_obj.mir-fn-builder-commit!
+              sink
+              (if (= f 0)
+                "fa"
+                "fb")
+              false
+              false
+              1
+              (& b))))
+        (mir_shrink.merge-tails! sink.address false cross?)
+        (let
+          [ou (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+          [cuts : i64 0]
+          (test.assert-true
+            (> ou.fn-tail.len 0)
+            "unlocated ud2 abort tails merge")
+          (for [f (iterator.range 0 2)]
+            (let
+              [fu (& (array-ref ou.fn-units.slots f))]
+              [lo : i64 fu.instr-start]
+              [hi : i64 (+ fu.instr-start fu.instr-len)]
+              (for [k (iterator.range lo hi)]
+                (let
+                  [t : i64 (array-ref ou.fn-tail.slots k)]
+                  (when
+                    (< t 0)
+                    (let
+                      [anchor : i64 (- -2 t)]
+                      (+= cuts 1)
+                      (test.assert-true
+                        (and (>= anchor lo) (< anchor hi))
+                        "ud2 abort tail stays inside its own function")))))))
+          (test.assert-i64-eq
+            cuts
+            2
+            "each function deduplicates its own pair of abort tails")
+          (unwrap-object (mir_obj.mir-object-unit-assemble (& ou) coff?))
+          unit))))
+  ;; Located abort calls (`flags != 0`) must not share a `ud2` tail.
+  (let
+    [sink (mir_obj.mir-data-sink-new false false)]
+    [b (mir_obj.mir-fn-builder-new)]
+    [sym
+      (mir_obj.mir-fn-builder-intern-sym!
+        (&mut b)
+        ".L_tl_abort_tl_oob_abort_at")]
+    (mir_obj.mir-fn-builder-begin-block! (&mut b))
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b)
+      mir_obj.mir-op-jcc
+      0
+      12
+      0
+      0
+      0
+      0
+      0
+      1)
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b)
+      mir_obj.mir-op-jcc
+      0
+      4
+      0
+      0
+      0
+      0
+      0
+      2)
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b)
+      mir_obj.mir-op-ret
+      0
+      0
+      0
+      0
+      0
+      0
+      0
+      0)
+    (for [row (iterator.range 0 2)]
+      (mir_obj.mir-fn-builder-begin-block! (&mut b))
+      (mir_obj.mir-fn-builder-push-instr!
+        (&mut b)
+        mir_obj.mir-op-call-sym
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        sym)
+      (mir_obj.mir-fn-builder-add-abort-row! (&mut b) 1 (+ 10 row) "a.tl" "oob")
+      (mir_obj.mir-fn-builder-push-instr!
+        (&mut b)
+        mir_obj.mir-op-ud2
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0))
+    (mir_obj.mir-fn-builder-commit! sink "floc" false false 1 (& b))
+    (mir_shrink.merge-tails! sink.address true true)
+    (let
+      [ou (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+      (test.assert-i64-eq
+        ou.fn-tail.len
+        0
+        "located abort calls with abort rows stay distinct")
+      (unwrap-object (mir_obj.mir-object-unit-assemble (& ou) false))
+      unit)))
