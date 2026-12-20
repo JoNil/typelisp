@@ -1976,7 +1976,7 @@
                 (string.eq
                   (compiler_diagnostic.compiler-diagnostic-path
                     (& (deref failure)))
-                  (& root)))
+                  (& (fs.path-normalize (& root)))))
               (io.panic "untrusted diagnostic path"))]
           [(FetchedExternFailure _ _)
             (unless
