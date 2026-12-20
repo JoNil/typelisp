@@ -119301,18 +119301,15 @@
       (or
         (and
           (opt-inline-cold-tail-guard-summary? summary)
-          (<= summary.instr-count 8)
-          (>= frequency 1024))
+          (or
+            (and (not summary.has-tail-call?) (>= frequency 1024))
+            (and (<= summary.instr-count 8) (>= frequency 64))))
         (and
           (= summary.non-trap-call-count 0)
           (or
             (and
               summary.acyclic?
               (>= frequency 256)
-              (<= summary.instr-count 80))
-            (and
-              summary.acyclic?
-              (>= frequency 1024)
               (<= summary.instr-count 128))
             (and (>= frequency 65536) (<= summary.instr-count 80)))))
       (or
@@ -121706,7 +121703,8 @@
   [site-depth : i64]
   [frequency : i64]
   [lit-credit : i64]
-  [tail-site? : bool]) : i64
+  [tail-site? : bool]
+  [refs : i64]) : i64
   (let
     [combined-live : i64 (+ caller-site-live summary.live-pressure)]
     ;; combined-live counts call arguments in both caller and callee, so 16
@@ -121720,10 +121718,21 @@
         (- combined-live 17)
         0)]
     [nested-loop? : bool (and (> site-depth 0) (not summary.acyclic?))]
+    ;; Keeping a call clobbers all 9 caller-saved GPRs, so inlining a tiny
+    ;; acyclic call-free leaf at hot sites strictly reduces register pressure.
+    [tiny-acyclic-leaf? : bool
+      (and
+        summary.acyclic?
+        (= summary.non-trap-call-count 0)
+        (<= summary.instr-count 28)
+        (<= summary.block-count 6)
+        (<= summary.live-pressure 8)
+        (or (>= site-depth 2) (>= frequency 16)))]
     [reg-pen : i64
-      (if nested-loop?
-        (* nested-live-overflow 2)
-        live-overflow)]
+      (cond
+        [tiny-acyclic-leaf? 0]
+        [nested-loop? (* nested-live-overflow 2)]
+        [else live-overflow])]
     [loop-nest-pen : i64
       (if (not nested-loop?)
         0
@@ -121802,6 +121811,13 @@
               (= summary.call-count 0)
               (= summary.loop-count 1)
               (= summary.max-loop-depth 1)
+              (not
+                (and
+                  (= refs 1)
+                  (> frequency 64)
+                  (< combined-live 12)
+                  (<= summary.block-count 16)
+                  (<= summary.instr-count 64)))
               (or
                 (and (> caller-blocks 8) (>= summary.block-count 10))
                 (and
@@ -122052,7 +122068,16 @@
           (let
             [base-blocks : i64
               (opt-inline-static-max-caller-blocks
-                (or specializing? (and cand.acyclic? (>= cand.site-depth 1))))]
+                (or
+                  specializing?
+                  (and
+                    cand.acyclic?
+                    (or
+                      (>= cand.site-depth 1)
+                      (and
+                        (not cand.call-carrying?)
+                        (>= cand.frequency 256)
+                        (<= cand.added-instrs 32))))))]
             (if (>= (opt-inline-static-icache-scale) 8)
               (cond
                 [(= cand.site-depth 0)
@@ -122183,7 +122208,6 @@
             tail-wrapper-ok?
             heavy-loop-ok?
             cold-wrapper-ok?
-            (<= cand.combined-live max-live)
             (or
               (and
                 (< (opt-inline-static-icache-scale) 8)
@@ -122192,6 +122216,7 @@
                 (opt-inline-cap-exempt-leaf-summary?
                   (& (array-ref opt-inline-callee-summaries cand.callee-slot))))
               (and
+                (<= cand.combined-live max-live)
                 (< opt-inline-static-caller-sites max-sites)
                 (opt-inline-static-callee-allowed? cand.callee-name)
                 (<=
@@ -123137,6 +123162,24 @@
                 (<= callee-instrs 72)
                 (<= summary.block-count 12)
                 (opt-inline-bounds-loop-site-in-loop? site-ctx.caller-body))]
+            [converted-tail-absorb? : bool
+              (and
+                converted-callee?
+                tail-site?
+                (not large-scale?)
+                (= absorb-class 1)
+                (< staging.sret-index 0)
+                (= summary.non-trap-call-count 0)
+                (<= summary.max-loop-depth 2)
+                (<= callee-instrs 128)
+                (<= summary.block-count 24)
+                (opt-inline-caller-loop-free? site-ctx.caller-body)
+                (>= (opt-inline-checked-caller-count index census) 8)
+                (not
+                  (opt-inline-cost-crosses-heavy-gate?
+                    site-ctx.caller-blocks
+                    (+ site-ctx.added-so-far opt-inline-caller-absorb-blocks)
+                    added-blocks)))]
             [tail-only-callee? : bool
               (and (<= summary.return-count 0) summary.has-tail-call?)]
             [one-block-band-excluded? : bool
@@ -123146,22 +123189,25 @@
                   (not large-scale?)
                   (and (<= summary.instr-count 28) call-free?)))]
             [band-admits? : bool
-              (and
-                (not tail-site?)
-                (not one-block-band-excluded?)
-                (not tail-only-callee?)
-                bounds-ok?
-                (or bounds-loop-ok? converted-leaf-ok?)
-                (not
-                  (and
-                    (> opt-inline-checked-generation 1)
-                    (opt-inline-bounds-loop-site-in-loop? site-ctx.caller-body)
-                    (not summary.acyclic?)))
-                (or
-                  legacy-cost-ok?
-                  hot-loop-leaf?
-                  branch-chain?
-                  single-site-absorb?))]
+              (or
+                converted-tail-absorb?
+                (and
+                  (not tail-site?)
+                  (not one-block-band-excluded?)
+                  (not tail-only-callee?)
+                  bounds-ok?
+                  (or bounds-loop-ok? converted-leaf-ok?)
+                  (not
+                    (and
+                      (> opt-inline-checked-generation 1)
+                      (opt-inline-bounds-loop-site-in-loop?
+                        site-ctx.caller-body)
+                      (not summary.acyclic?)))
+                  (or
+                    legacy-cost-ok?
+                    hot-loop-leaf?
+                    branch-chain?
+                    single-site-absorb?)))]
             [_literals : unit
               (when
                 band-admits?
@@ -123185,7 +123231,10 @@
                   site-pos))]
             [inline? : bool
               (and
-                (or (not converted-callee?) converted-leaf-ok?)
+                (or
+                  (not converted-callee?)
+                  converted-leaf-ok?
+                  converted-tail-absorb?)
                 (or checked? band-inline?))]
             [hot-import? : bool
               (and (not tail-site?) hot-loop-leaf? (not legacy-cost-ok?))]
@@ -123196,16 +123245,19 @@
                 (not legacy-cost-ok?)
                 (not hot-loop-leaf?))]
             [absorb-import? : bool
-              (and
-                (not tail-site?)
-                single-site-absorb?
-                (not legacy-cost-ok?)
-                (not hot-loop-leaf?)
-                (not branch-chain?))]
+              (or
+                converted-tail-absorb?
+                (and
+                  (not tail-site?)
+                  single-site-absorb?
+                  (not legacy-cost-ok?)
+                  (not hot-loop-leaf?)
+                  (not branch-chain?)))]
             [cyclic-absorb? : bool
               (and
                 inline?
                 (or
+                  converted-tail-absorb?
                   hot-loop-leaf?
                   (and
                     (not tail-site?)
@@ -123837,7 +123889,8 @@
                                       site-depth
                                       frequency
                                       lit-credit
-                                      tail-site?)]
+                                      tail-site?
+                                      refs)]
                                   [raw-margin : i64
                                     (- (+ abi-boundary lit-credit) penalty)]
                                   [added-instrs : i64

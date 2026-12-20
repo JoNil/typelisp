@@ -22240,7 +22240,8 @@
             1
             512
             0
-            false)]
+            false
+            2)]
         [pen61 : i64
           (opt.opt-inline-static-pressure-penalty
             (& s-b61)
@@ -22251,7 +22252,8 @@
             1
             512
             0
-            false)]
+            false
+            2)]
         [pen100 : i64
           (opt.opt-inline-static-pressure-penalty
             (& s-b100)
@@ -22262,7 +22264,8 @@
             1
             512
             0
-            false)]
+            false
+            2)]
         ;; 3(c): self-recursive penalty is monotonic in caller-site-live and
         ;; identical regardless of has-bounds? (no has-bounds? special-case).
         [s-rec-nobounds : opt.OptInlineCalleeSummary
@@ -22362,7 +22365,8 @@
             1
             8
             0
-            false)]
+            false
+            2)]
         [pen-rec-b-lo : i64
           (opt.opt-inline-static-pressure-penalty
             (& s-rec-bounds)
@@ -22373,7 +22377,8 @@
             1
             8
             0
-            false)]
+            false
+            2)]
         [pen-rec-nb-hi : i64
           (opt.opt-inline-static-pressure-penalty
             (& s-rec-nobounds)
@@ -22384,7 +22389,8 @@
             1
             8
             0
-            false)]
+            false
+            2)]
         [pen-nonrec-lo : i64
           (opt.opt-inline-static-pressure-penalty
             (& s-nonrec)
@@ -22395,7 +22401,8 @@
             1
             8
             0
-            false)]
+            false
+            2)]
         ;; 4: -Os summary freeze skips live-pressure and loop-depth.
         [symbols : OptInlineMultiTestSymbols (opt-inline-multi-test-symbols)]
         [leaf : ir.CompilerIrFunction
@@ -22523,8 +22530,8 @@
       (opt-inline-hot-d0-test-summary a 81 0 0 false)]
     [s-guard8 : opt.OptInlineCalleeSummary
       (opt-inline-hot-d0-test-summary a 8 1 1 true)]
-    [s-1call : opt.OptInlineCalleeSummary
-      (opt-inline-hot-d0-test-summary a 16 1 1 true)]
+    [s-guard24 : opt.OptInlineCalleeSummary
+      (opt-inline-hot-d0-test-summary a 24 1 1 true)]
     [s-large-1call : opt.OptInlineCalleeSummary
       (opt-inline-hot-d0-test-summary a 32 1 1 true)]
     [s-2call : opt.OptInlineCalleeSummary
@@ -22540,14 +22547,14 @@
       (not (opt.opt-inline-checked-hot-d0-admit? 1 256 (& s-trap-leaf80)))
       "hot-d0 gate only applies at site-depth 0")
     (test.assert-true
-      (not (opt.opt-inline-checked-hot-d0-admit? 0 256 (& s-leaf81)))
-      "81-instr acyclic leaf refuses at freq 256")
+      (opt.opt-inline-checked-hot-d0-admit? 0 256 (& s-leaf81))
+      "81-instr acyclic leaf admits at freq 256")
     (test.assert-true
-      (opt.opt-inline-checked-hot-d0-admit? 0 1024 (& s-leaf128))
-      "acyclic leaf <=128 instrs admits at freq 1024")
+      (opt.opt-inline-checked-hot-d0-admit? 0 256 (& s-leaf128))
+      "acyclic leaf <=128 instrs admits at freq 256")
     (test.assert-true
-      (not (opt.opt-inline-checked-hot-d0-admit? 0 1023 (& s-leaf128)))
-      "128-instr acyclic leaf refuses at freq 1023")
+      (not (opt.opt-inline-checked-hot-d0-admit? 0 255 (& s-leaf128)))
+      "128-instr acyclic leaf refuses at freq 255")
     (test.assert-true
       (not (opt.opt-inline-checked-hot-d0-admit? 0 1024 (& s-leaf129)))
       "129-instr acyclic leaf refuses at freq 1024")
@@ -22561,20 +22568,147 @@
       (not (opt.opt-inline-checked-hot-d0-admit? 0 65536 (& s-loop81)))
       "81-instr loop-bearing leaf refuses at freq 65536")
     (test.assert-true
-      (opt.opt-inline-checked-hot-d0-admit? 0 1024 (& s-guard8))
-      "minimal <=8i cold-tail-guard 1-call callee admits at hot-d0 freq>=1024")
+      (opt.opt-inline-checked-hot-d0-admit? 0 64 (& s-guard8))
+      "minimal <=8i cold-tail-guard 1-call callee admits at hot-d0 freq>=64")
     (test.assert-true
-      (not (opt.opt-inline-checked-hot-d0-admit? 0 1023 (& s-guard8)))
-      "minimal <=8i cold-tail-guard 1-call callee refuses at hot-d0 freq<1024")
+      (not (opt.opt-inline-checked-hot-d0-admit? 0 63 (& s-guard8)))
+      "minimal <=8i cold-tail-guard 1-call callee refuses at hot-d0 freq<64")
     (test.assert-true
-      (not (opt.opt-inline-checked-hot-d0-admit? 0 65536 (& s-1call)))
-      "16i 1-call 4b callee is refused at compact scale<4 hot-d0")
+      (opt.opt-inline-checked-hot-d0-admit? 0 1024 (& s-guard24))
+      "<=24i non-tail cold-tail-guard 1-call callee admits at hot-d0 freq>=1024")
+    (test.assert-true
+      (not (opt.opt-inline-checked-hot-d0-admit? 0 1023 (& s-guard24)))
+      "<=24i non-tail cold-tail-guard 1-call callee refuses at hot-d0 freq<1024")
     (test.assert-true
       (not (opt.opt-inline-checked-hot-d0-admit? 0 65536 (& s-large-1call)))
       "non-guard 1-call callee (>24 instrs) is refused at hot-d0")
     (test.assert-true
       (not (opt.opt-inline-checked-hot-d0-admit? 0 65536 (& s-2call)))
       "multi-call callee is refused at hot-d0")))
+
+(test
+  inline-static-leaf-pressure-and-scan-penalty
+  (let
+    [a : i64 (opt-inline-checked-seq-callee-a)]
+    [s-leaf : opt.OptInlineCalleeSummary
+      (opt.OptInlineCalleeSummary
+        0
+        a
+        1
+        8
+        22
+        4
+        1
+        1
+        0
+        false
+        true
+        true
+        0
+        0
+        0
+        false
+        false
+        false
+        0
+        false
+        4
+        0
+        0
+        0
+        false
+        false
+        false)]
+    [s-scan : opt.OptInlineCalleeSummary
+      (opt.OptInlineCalleeSummary
+        0
+        a
+        4
+        12
+        57
+        15
+        2
+        0
+        0
+        false
+        true
+        false
+        40
+        1
+        1
+        false
+        false
+        false
+        0
+        false
+        4
+        0
+        0
+        0
+        false
+        false
+        false)]
+    (opt.opt-inline-callee-summaries-reset!)
+    (test.assert-true
+      (=
+        (opt.opt-inline-static-pressure-penalty
+          (& s-leaf)
+          20
+          200
+          false
+          30
+          3
+          64
+          0
+          false
+          4)
+        1)
+      "hot tiny acyclic trap-only leaf pays no caller live-overflow penalty")
+    (test.assert-true
+      (>
+        (opt.opt-inline-static-pressure-penalty
+          (& s-leaf)
+          20
+          200
+          false
+          30
+          1
+          8
+          0
+          false
+          4)
+        10)
+      "cold depth-1 freq-8 tiny leaf retains live-overflow penalty")
+    (test.assert-true
+      (=
+        (opt.opt-inline-static-pressure-penalty
+          (& s-scan)
+          12
+          100
+          false
+          4
+          1
+          512
+          0
+          false
+          1)
+        0)
+      "single-ref compact low-live hot scan loop avoids loop-nest over-penalty")
+    (test.assert-true
+      (>=
+        (opt.opt-inline-static-pressure-penalty
+          (& s-scan)
+          12
+          100
+          false
+          4
+          1
+          512
+          0
+          false
+          2)
+        10)
+      "shared multi-ref bounds-checked scan loop retains loop-nest penalty")))
 
 (test
   inline-static-hot-loop-and-site-budgets
@@ -23316,7 +23450,8 @@
           1
           64
           0
-          false)]
+          false
+          2)]
       (test.assert-true
         (>= pen 8)
         "live overflow at combined-live=24 penalizes pure leaf past its 1-param boundary"))
@@ -25503,9 +25638,29 @@
             (- (opt.opt-inline-callee-summary-version-at slot) before))]
         [(None) 0])]
     [pen-low : i64
-      (opt.opt-inline-static-pressure-penalty (& s0) 8 40 false 4 1 64 0 false)]
+      (opt.opt-inline-static-pressure-penalty
+        (& s0)
+        8
+        40
+        false
+        4
+        1
+        64
+        0
+        false
+        2)]
     [pen-high : i64
-      (opt.opt-inline-static-pressure-penalty (& s0) 8 40 false 20 1 64 0 false)]
+      (opt.opt-inline-static-pressure-penalty
+        (& s0)
+        8
+        40
+        false
+        20
+        1
+        64
+        0
+        false
+        2)]
     [_reset : unit (opt.opt-inline-callee-summaries-reset!)]
     (and
       (= s0.version 0)
