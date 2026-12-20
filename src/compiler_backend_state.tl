@@ -1599,8 +1599,8 @@
 ;; The sections one function of a COMDAT program can add: its code COMDAT
 ;; (whose switch tables stay in it), one associative `.pdata` for all its
 ;; rows, a `discard` `.xdata` record for each of its three unwind units (the
-;; body, the shrinkwrap save region, and the C export entry that follows the
-;; body in its COMDAT; compiler-backend-win64-unwind-close-text), and its
+;; body, its save region, and the C export entry that follows the body in its
+;; COMDAT; compiler-backend-win64-unwind-close-text), and its
 ;; associative abort rows (`.rdata$TLAS`) and backtrace rows (`.rdata$TLBTM`).
 (define compiler-backend-coff-sections-per-function : i64
   7)
@@ -2954,8 +2954,8 @@
   (slots (__tl_dyn-array i64))
   (len i64))
 
-;; Register scavenging, emergency/cycle temporaries, per-instruction
-;; reservations, and const-hoist planning form one coupled per-function state.
+;; Register scavenging, emergency/cycle temporaries, and per-instruction
+;; reservations form one coupled per-function state.
 ;; Keep the fields in a nominal substate, grouped by representation like the
 ;; outer function owner so hot scalar updates touch one compact array element.
 ;; Every reference lane starts empty and is sized from the function plan when
@@ -2985,53 +2985,47 @@
   4)
 (define compiler-backend-scratch-i64-cycle-temp-base-offset : i64
   5)
-(define compiler-backend-scratch-i64-const-hoist-site-count : i64
-  6)
-(define compiler-backend-scratch-i64-const-hoist-inject-count : i64
-  7)
-(define compiler-backend-scratch-i64-const-hoist-frame-count : i64
-  8)
 (define compiler-backend-scratch-i64-scavenge-plan-reg-mask : i64
-  9)
+  6)
 (define compiler-backend-scratch-i64-scavenge-vars : i64
-  10)
+  7)
 (define compiler-backend-scratch-i64-current-instr-reserved-mask : i64
-  11)
+  8)
 (define compiler-backend-scratch-i64-current-source-function : i64
-  12)
+  9)
 
 ;; The SIMD staging region (#7497): its size, planned before the body from
 ;; the census of stack-backed SIMD routes; the frame offset of its lowest
 ;; byte; and the largest request an emitted route made, which must equal the
 ;; planned size once the body is done.
 (define compiler-backend-scratch-i64-simd-scratch-bytes : i64
-  16)
+  13)
 (define compiler-backend-scratch-i64-simd-scratch-base-offset : i64
-  17)
+  14)
 (define compiler-backend-scratch-i64-simd-scratch-used-bytes : i64
-  18)
+  15)
 
 ;; Cross-edge flags carry: the compare a block's tail branch fell through with,
 ;; still live at the next block's entry. `to` is that successor's label (-1 when
 ;; there is none) and the other three lanes are the compare's two var operands
 ;; and the width of its `cmp` operands.
 (define compiler-backend-scratch-i64-edge-flags-to : i64
-  19)
+  16)
 (define compiler-backend-scratch-i64-edge-flags-lhs : i64
-  20)
+  17)
 (define compiler-backend-scratch-i64-edge-flags-rhs : i64
-  21)
+  18)
 (define compiler-backend-scratch-i64-edge-flags-width : i64
-  22)
+  19)
 (define compiler-backend-scratch-i64-loop-block-count : i64
-  23)
+  20)
 
 ;; One more than the bytes reserved at %rsp for outgoing stack arguments, or 0
 ;; when no frame was planned (an emitter called on its own).
 (define compiler-backend-scratch-i64-outgoing-reserve : i64
-  24)
+  21)
 (define compiler-backend-scratch-i64-count : i64
-  25)
+  22)
 (define compiler-backend-scratch-bool-emergency-pending : i64
   0)
 (define compiler-backend-scratch-bool-emergency-used : i64
@@ -3040,14 +3034,12 @@
   2)
 (define compiler-backend-scratch-bool-divmod-src-emergency-avoid-r10 : i64
   3)
-(define compiler-backend-scratch-bool-const-hoist-frame-rbx : i64
-  4)
 
 ;; R4-B: is the instruction currently being emitted one whose spilled def may
 ;; stage through a register found free only over the NARROW window? See
 ;; compiler-backend-instr-staging-narrow-ok?.
 (define compiler-backend-scratch-bool-instr-staging-narrow-ok : i64
-  5)
+  4)
 
 ;; R4-C: set while one of the load-fusion families that emits SIBLING loads
 ;; out of def-point order is running (emit-load-from-gep-pair and friends,
@@ -3057,60 +3049,42 @@
 ;; pick may fall back to the [point, point+2] window before the emergency
 ;; tier borrows an occupied register (see compiler-backend-scavenge-reg).
 (define compiler-backend-scratch-bool-pair-emission : i64
-  6)
+  5)
 (define compiler-backend-scratch-bool-compact-switch : i64
-  7)
+  6)
 (define compiler-backend-scratch-bool-cold-size-opt : i64
-  8)
+  7)
 
 ;; True only when scavenge-install-ctx-from-intervals! proved the installed
 ;; assignment table has no register homes and every occupied-masks entry is 0.
 ;; Cleared automatically on scratch reset or direct writes to
 ;; scavenge-occupied-masks / scavenge-assignment-index.
 (define compiler-backend-scratch-bool-scavenge-empty-plan : i64
-  9)
+  8)
 (define compiler-backend-scratch-bool-count : i64
-  10)
+  9)
 (define compiler-backend-scratch-i64-array-emergency-regs : i64
   0)
-(define compiler-backend-scratch-i64-array-const-hoist-site-points : i64
-  1)
-(define compiler-backend-scratch-i64-array-const-hoist-site-regs : i64
-  2)
-(define compiler-backend-scratch-i64-array-const-hoist-site-values : i64
-  3)
-(define compiler-backend-scratch-i64-array-const-hoist-inject-labels : i64
-  4)
 (define compiler-backend-scratch-i64-array-scavenge-starts : i64
-  5)
+  1)
 (define compiler-backend-scratch-i64-array-scavenge-ends : i64
-  6)
+  2)
 (define compiler-backend-scratch-i64-array-scavenge-occupied-masks : i64
-  7)
+  3)
 
 ;; T1-6 (b): where each pending emergency-scavenge save is PARKED, one entry per
 ;; `-array-emergency-regs` entry. `>= 0` = an XMM register id (a frame-free
 ;; save); `< 0` = `-(slot-index + 1)`, the classic 64-byte frame slot.
 (define compiler-backend-scratch-i64-array-emergency-save-locs : i64
-  8)
+  4)
 (define compiler-backend-scratch-i64-array-loop-block-labels : i64
-  9)
+  5)
 (define compiler-backend-scratch-i64-array-count : i64
-  10)
-(define compiler-backend-scratch-bool-array-const-hoist-site-wide : i64
-  0)
-(define compiler-backend-scratch-bool-array-const-hoist-site-frame : i64
-  1)
-(define compiler-backend-scratch-bool-array-const-hoist-inject-pres : i64
-  2)
+  6)
 (define compiler-backend-scratch-bool-array-count : i64
-  3)
-(define compiler-backend-scratch-string-array-const-hoist-site-frame-operands : i64
   0)
-(define compiler-backend-scratch-string-array-const-hoist-inject-texts : i64
-  1)
 (define compiler-backend-scratch-string-array-count : i64
-  2)
+  0)
 
 ;; Mutable per-function values are grouped by representation.  Each hot update
 ;; touches one array element instead of copying a wide aggregate through the
@@ -3185,63 +3159,56 @@
 (define compiler-backend-function-i64-red-zone-guard : i64
   19)
 
-;; SW-1: the label of the block this function's prologue is spliced at when the
-;; general shrink-wrap placement is applied, or the no-label sentinel. Read by
-;; the jump-forward builder, which must never forward a jump past the saving
-;; block: doing so would step over the spliced prologue.
-(define compiler-backend-function-i64-swb-saving-label : i64
-  20)
-
 ;; The bound of the shift count of the IR instruction being emitted, plus one:
 ;; 0 when that instruction is not a shift or its count is not bounded (see
 ;; compiler-backend-shift-count-bounds). Read by compiler-backend-shift-guard-asm.
 (define compiler-backend-function-i64-shift-count-bound : i64
-  21)
+  20)
 
 ;; Whether a frame address of the function being emitted may escape
 ;; (compiler-ir-blocks-frame-may-escape? of its blocks): 0 not yet computed,
 ;; 1 no, 2 yes. Cleared when emit-blocks starts a function; see
 ;; compiler-backend-blocks-expose-frame-at?.
 (define compiler-backend-function-i64-frame-may-escape : i64
-  22)
+  21)
 
 ;; Words the dense group-pair region reserves below the callee-save area: two
 ;; per group var when the function exposes a group address (both words live in
 ;; the canonical pair region), one per group var otherwise (only word1 leaves
 ;; the var region). Zero when the function has no group var.
 (define compiler-backend-function-i64-group-pair-reserve : i64
-  23)
+  22)
 (define compiler-backend-function-i64-abort-site-path-id : i64
-  24)
+  23)
 (define compiler-backend-function-i64-emit-plan-address : i64
-  25)
+  24)
 (define compiler-backend-function-i64-emit-callee-mask : i64
-  26)
+  25)
 
 ;; 0 selects the explicit table; -1 is an installed table with no locations.
 (define compiler-backend-function-i64-emit-assignment-address : i64
-  27)
+  26)
 
 ;; Direct %rsp FPO emission parameters (valid while direct-rsp-active is true).
 (define compiler-backend-function-i64-direct-rsp-bias-neg : i64
-  28)
+  27)
 (define compiler-backend-function-i64-direct-rsp-bias-pos : i64
-  29)
+  28)
 (define compiler-backend-function-i64-direct-rsp-sub-s : i64
-  30)
+  29)
 (define compiler-backend-function-i64-direct-rsp-noff-floor : i64
-  31)
+  30)
 
 ;; Callee-saved registers (plan-reg-id bits) the installed plan reserves only as
 ;; early divmod scratch; see compiler-backend-scratch-csr-save-mask.
 (define compiler-backend-function-i64-emit-scratch-csr-mask : i64
-  32)
+  31)
 
 ;; One plus the immediately preceding call's normalized Bool result id, or zero.
 (define compiler-backend-function-i64-bool-call : i64
-  33)
+  32)
 (define compiler-backend-function-i64-count : i64
-  34)
+  33)
 (define compiler-backend-function-bool-current-fn-win64 : i64
   0)
 (define compiler-backend-function-bool-addr-of-forwarding-enabled : i64
@@ -3354,17 +3321,15 @@
   25)
 (define compiler-backend-function-bool-count : i64
   26)
-(define compiler-backend-function-string-shrinkwrap-bare-label : i64
-  0)
 (define compiler-backend-function-string-abort-site-path-asm : i64
-  1)
+  0)
 
 ;; The assembly symbol of the function that owns the located abort site. A
 ;; library object's abort row is retained exactly when this symbol's section is.
 (define compiler-backend-function-string-abort-site-function : i64
-  2)
+  1)
 (define compiler-backend-function-string-count : i64
-  3)
+  2)
 (define compiler-backend-function-i64-array-addr-of-forwarding-src : i64
   0)
 (define compiler-backend-function-i64-array-fuse-use-counts : i64
@@ -3383,55 +3348,47 @@
 (define compiler-backend-function-i64-array-jump-forward : i64
   6)
 
-;; SW-1: label ids of the blocks that return BEFORE the general shrink-wrap
-;; placement's prologue. Their `Return` emits a bare `ret` -- no callee-saved
-;; pops, no `add rsp` -- and they are excluded from the shared-epilogue census
-;; for the same reason form (a)'s bare exits are. Empty for every function whose
-;; prologue stays at entry.
-(define compiler-backend-function-i64-array-swb-bare-labels : i64
-  7)
-
 ;; Per var: the bound compiler-backend-shift-count-bounds proved, plus one.
 (define compiler-backend-function-i64-array-shift-count-bounds : i64
-  8)
+  7)
 
 ;; The per-function edge index over the dense block sequence emit-blocks
 ;; walks (compiler-backend-edge-index-ensure!): label -> block index, each
 ;; block's scavenge entry point, and the shared-return count from each block to
 ;; the end. Cleared at every emit-blocks entry; built on the first edge lookup.
 (define compiler-backend-function-i64-array-edge-index : i64
-  9)
+  8)
 
 ;; Per var: its dense group-pair index (compiler-backend-group-rank), -1 for an
 ;; id that carries no group pair. Filled once at group-vars install, so a
 ;; group-slot lookup is one array read.
 (define compiler-backend-function-i64-array-group-ranks : i64
-  10)
+  9)
 
 ;; AVX2 single-bit test masks consumed solely by 64-bit 4-lane Select:
 ;; per var, 0 for a normal full mask, else polarity*256 + lhs_is_splat*64 + k.
 (define compiler-backend-function-i64-array-avx2-sign-bit-masks : i64
-  11)
+  10)
 
 ;; Per var: dense index into the function's constant-Pack seq, or -1.
 (define compiler-backend-function-i64-array-const-pack-index : i64
-  12)
+  11)
 
 ;; Per var: 1 when its only definition is `bit_and c, 31|63` and every read is
 ;; the count of a shift whose own width masks the count the same way
 ;; (compiler-backend-shift-count-mask-free), so the `and` emits as a move.
 (define compiler-backend-function-i64-array-shift-count-mask-free : i64
-  13)
+  12)
 
 ;; Per var: 1 when every lane of the float scalar/vector value is provably
 ;; non-NaN (non-NaN float literal, splat of a non-NaN float, or int->float cast),
 ;; making packed float Add/Mul strictly bit-exact commutative even on NaNs.
 (define compiler-backend-function-i64-array-non-nan-floats : i64
-  14)
+  13)
 (define compiler-backend-function-i64-array-normalized-ext : i64
-  15)
+  14)
 (define compiler-backend-function-i64-array-count : i64
-  16)
+  15)
 (define compiler-backend-function-live-set-group-vars : i64
   0)
 (define compiler-backend-function-live-set-addressable-group-vars : i64

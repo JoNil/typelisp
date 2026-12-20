@@ -7321,11 +7321,9 @@
 ;; #jump-forward. A block "emits nothing but one jmp" when every instruction
 ;; ahead of its terminator is a Phi (those emit no code of their own; the
 ;; incoming values are marshalled on the edges INTO the block) and the
-;; terminator is `Jump M` whose own emission reduces to that one jump. Three
+;; terminator is `Jump M` whose own emission reduces to that one jump. Two
 ;; further conditions decide the latter, all readable before emission:
 ;;
-;;   * no loop-constant hoist is injected at the block's label (const-hoist is
-;;     built per function, ahead of emit-blocks, so its table is already final);
 ;;   * M does not end in a Return -- a returning target turns the edge into an
 ;;     inline return tail rather than a jump;
 ;;   * the M-phi copies for THIS predecessor all coalesce away, i.e. the copy
@@ -7399,8 +7397,6 @@
   (match (compiler_ir_types.compiler-ir-block-seq-borrow blocks index)
     [(Block label instrs)
       (let
-        [function-state : be_state.CompilerBackendFunctionState
-          (be_state.compiler-backend-state-function-state backend-state)]
         [count : i64 (compiler_ir_types.compiler-ir-instr-seq-count instrs)]
         [target : i64
           (if (< count 1)
@@ -7413,21 +7409,7 @@
         (if (or
           (= target (compiler_ir_types.compiler-ir-label-none))
           (= target label)
-          (not (compiler-backend-jump-only-leading-phis? instrs (- count 1)))
-          (not
-            (string.eq
-              (be_scalar.compiler-backend-const-hoist-injection-for
-                function-state
-                label
-                true)
-              ""))
-          (not
-            (string.eq
-              (be_scalar.compiler-backend-const-hoist-injection-for
-                function-state
-                label
-                false)
-              "")))
+          (not (compiler-backend-jump-only-leading-phis? instrs (- count 1))))
           (compiler_ir_types.compiler-ir-label-none)
           (if (compiler-backend-jump-only-edge-clean?
             backend-state
@@ -7483,34 +7465,21 @@
     [n : i64 (compiler_ir_types.compiler-ir-block-seq-count seq)]
     [raw : (__tl_dyn-array i64) (__tl_make-array i64 (* 2 n))]
     [used : i64 0]
-    ;; The shrink-wrap guard prefix and the saving block it branches to are off
-    ;; limits: the guard is re-rendered as a splice needle before this table
-    ;; exists, and forwarding past the saving block would step over the
-    ;; prologue spliced in at its label.
-    [guard-prefix : i64
-      (compiler_regalloc.compiler-reg-early-exit-prefix-count-current)]
-    [saving-label : i64
-      (compiler_regalloc.compiler-reg-early-exit-saving-label-current)]
-    ;; SW-1: the general placement's saving block is off limits for the same
-    ;; reason -- its label is where the prologue is spliced in.
-    [swb-saving-label : i64
-      (be_state.compiler-backend-function-state-i64
-        (be_state.compiler-backend-state-function-state backend-state)
-        be_state.compiler-backend-function-i64-swb-saving-label)]
-    (for [i (iterator.range guard-prefix n)]
-      (let
-        [label : i64
-          (be_scalar.compiler-backend-const-hoist-block-label
-            (compiler_ir_types.compiler-ir-block-seq-borrow seq i))]
-        [target : i64
-          (if (or (= label saving-label) (= label swb-saving-label))
-            (compiler_ir_types.compiler-ir-label-none)
-            (compiler-backend-jump-only-target backend-state assignments seq i))]
-        (unless
-          (= target (compiler_ir_types.compiler-ir-label-none))
-          (set! (array-ref raw (* 2 used)) label)
-          (set! (array-ref raw (+ (* 2 used) 1)) target)
-          (+= used 1))))
+    (for [i (iterator.range 0 n)]
+      (match (compiler_ir_types.compiler-ir-block-seq-borrow seq i)
+        [(Block label _)
+          (let
+            [target : i64
+              (compiler-backend-jump-only-target
+                backend-state
+                assignments
+                seq
+                i)]
+            (unless
+              (= target (compiler_ir_types.compiler-ir-label-none))
+              (set! (array-ref raw (* 2 used)) label)
+              (set! (array-ref raw (+ (* 2 used) 1)) target)
+              (+= used 1)))]))
     (let
       [resolved : i64 (compiler-backend-jump-forward-resolve! (&mut raw) used)]
       (compiler-backend-jump-forward-pack (& raw) resolved))))
@@ -8283,38 +8252,19 @@
       block)))
 
 (define (compiler-backend-shared-return-block-count-borrow
-  [backend-state : be_state.CompilerBackendState]
-  [label : i64]
   [instrs : (& instrs compiler_ir_types.CompilerIrInstrSeq)]) : i64
   ;; Borrowed-input form of compiler-backend-shared-return-block-count for
   ;; callers that hold a block borrow rather than an owned instruction seq.
   (let
-    [function-state : be_state.CompilerBackendFunctionState
-      (be_state.compiler-backend-state-function-state backend-state)]
-    [bare-label : String
-      (be_state.compiler-backend-function-state-string
-        function-state
-        be_state.compiler-backend-function-string-shrinkwrap-bare-label)]
-    (if (or
-      (and
-        (not (string.eq bare-label ""))
-        (be_operand.compiler-backend-string-prefix-at?
-          (compiler_ir_types.compiler-ir-label-text label)
-          bare-label
-          0))
-      (be_scalar.compiler-backend-swb-bare-label? backend-state label))
-      0
-      (let
-        [count : i64 instrs.len]
-        [out : i64 0]
-        (for [i (iterator.range 0 count)]
-          (match (compiler_ir_types.compiler-ir-instr-seq-borrow instrs i)
-            [(Return _) (+= out 1)]
-            [_ unit]))
-        out))))
+    [count : i64 instrs.len]
+    [out : i64 0]
+    (for [i (iterator.range 0 count)]
+      (match (compiler_ir_types.compiler-ir-instr-seq-borrow instrs i)
+        [(Return _) (+= out 1)]
+        [_ unit]))
+    out))
 
 (define (compiler-backend-edge-index-build
-  [backend-state : be_state.CompilerBackendState]
   [blocks : (& compiler_ir_types.CompilerIrBlockSeq)]) : (__tl_dyn-array i64)
   (let
     [count : i64 (compiler_ir_types.compiler-ir-block-seq-count blocks)]
@@ -8350,10 +8300,7 @@
             (array-ref index (+ returns-at i))
             (+
               (array-ref index (+ returns-at (+ i 1)))
-              (compiler-backend-shared-return-block-count-borrow
-                backend-state
-                label
-                instrs)))
+              (compiler-backend-shared-return-block-count-borrow instrs)))
           (-= i 1)]))
     index))
 
@@ -8375,7 +8322,7 @@
         (be_state.compiler-backend-function-state-set-i64-array!
           state
           be_state.compiler-backend-function-i64-array-edge-index
-          (compiler-backend-edge-index-build backend-state blocks))
+          (compiler-backend-edge-index-build blocks))
         (be_state.compiler-backend-function-state-i64-array
           state
           be_state.compiler-backend-function-i64-array-edge-index)))))
@@ -12737,22 +12684,6 @@
                   (set! (array-ref words var) 1)))]))
         words)]
     [_ (__tl_make-array i64 0)]))
-
-(define (compiler-backend-project-entry-words
-  [type-segment-bases : i64]
-  [target : be_state.CompilerBackendTarget]
-  [program-index : be_state.CompilerBackendProgramIndex]
-  [func : compiler_ir_types.CompilerIrFunction]) : compiler_ir_types.CompilerIrFunction
-  (let
-    [words : (__tl_dyn-array i64)
-      (compiler-backend-entry-word-params
-        type-segment-bases
-        target
-        program-index
-        (& func))]
-    (if (= (array-length words) 0)
-      func
-      (compiler_regalloc.compiler-reg-project-entry-words func words))))
 
 ;; --- hidden-result reuse ----------------------------------------------------
 ;; A hidden-result call returns the slot pointer it was passed: an internal

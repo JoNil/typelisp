@@ -5143,13 +5143,9 @@
         (asm-lacks? asm "movabsq $146028910097"))]
     [(Err _) false]))
 
-;; A loop-wide literal home is injected just after its resolved preheader label.
-;; The array allocation below makes that preheader callful: injecting the
-;; 2^32 literal there puts it in a caller-saved register before the fused
-;; `tl_alloc_zeroed`, and the subtraction loop later observes the clobbered home.
-;; This is the reduced `stdlib.format/bn-sub` failure from #6875. The callful
-;; refusal is also tested directly below (`compiler-backend-const-hoist-test-
-;; inject`), independently of this source's register and loop plan.
+;; Regression from #6875: a wide literal in a loop with an array allocation in
+;; the preheader must rematerialize at the loop use rather than appear as a
+;; preheader `movabsq`, so the later subtraction loop is not clobbered.
 (define compiler-backend-callful-preheader-wide-literal-source : String
   "(defstruct BigNum
   (limbs (__tl_dyn-array u64))
@@ -5213,36 +5209,8 @@
           (asm-lacks? body "    movabsq $4294967296")))]
     [(Err _) false]))
 
-(define (compiler-backend-const-hoist-test-inject [prefix : String]) : i64
-  (match (irt.func
-    (str_cat.str-cat
-      "function @callful_preheader(limit=%0:i64) -> i64 vars 5 {\nentry:\n"
-      (str_cat.str-cat
-        prefix
-        "jump loop\nloop:\n%1 = phi [0, entry], [%2, loop] : i64\n%2 = add %1, 1 : i64\n%3 = lt %2, %0 : i64\nbranch %3, loop, exit\nexit:\nreturn %2\n}")))
-    [(ir.CompilerIrFunction.Function _ _ _ _ blocks _ _)
-      ;; Block lists are dense arrays (#8594).
-      (let
-        [ids : backend_i64_i64_map.Map
-          (regalloc.compiler-reg-loop-depth-block-ids
-            (& blocks)
-            (& (backend_i64_i64_map.with-capacity 16))
-            0)]
-        (match blocks
-          [(ir.CompilerIrBlockList.Array seq)
-            (be_scalar.compiler-backend-const-hoist-resolve-inject
-              seq.slots
-              (& ids)
-              1
-              1)]))]))
-
 (define (compiler-backend-callful-preheader-wide-literal-ok?) : bool
   (and
-    (= (compiler-backend-const-hoist-test-inject "") 0)
-    (=
-      (compiler-backend-const-hoist-test-inject "%4 = call opaque() : i64\n")
-      -1)
-    (= (compiler-backend-const-hoist-test-inject "%4 = syscall(39)\n") -1)
     (compiler-backend-callful-preheader-wide-literal-target-ok?
       (be_state.CompilerBackendTarget.Linux))
     (compiler-backend-callful-preheader-wide-literal-target-ok?
@@ -28296,7 +28264,6 @@ entry:
       "%r8"
       ""
       ""
-      (be_scalar.CompilerBackendNoConstHoistHome)
       true)
       [(Some asm)
         (asm-ok?
@@ -28312,7 +28279,6 @@ entry:
       "%r8"
       ""
       ""
-      (be_scalar.CompilerBackendNoConstHoistHome)
       true)
       [(Some asm)
         (asm-ok?
@@ -33538,7 +33504,6 @@ entry:
 ;; expansion is the nine-instruction Clang shape used by the VM hot arm.
 (define (compiler-backend-signed-constant-divisor-clang-shape-ok?) : bool
   (let
-    [magic : i64 -8543223828751151131]
     [reg-asm : String
       (be_scalar.compiler-backend-signed-magic-divmod-src-asm
         1000000007
@@ -33546,24 +33511,11 @@ entry:
         true
         "%r8"
         "%r10"
-        "%r10"
-        (CompilerBackendConstHoistHomeReg cabi.compiler-reg-id-r8 magic false))]
-    [frame-asm : String
-      (be_scalar.compiler-backend-signed-magic-divmod-src-asm
-        1000000007
-        false
-        true
-        "%r8"
-        "%r10"
-        "%r10"
-        (CompilerBackendConstHoistHomeFrame "-40(%rbp)" magic))]
+        "%r10")]
     (and
       (string.eq
         reg-asm
-        "    movq %r10, %rax\n    imulq %r8\n    addq %r10, %rdx\n    movq %rdx, %rax\n    shrq $63, %rax\n    sarq $29, %rdx\n    addq %rax, %rdx\n    imulq $1000000007, %rdx, %rax\n    subq %rax, %r10\n")
-      (string.eq
-        frame-asm
-        "    movq %r10, %rax\n    imulq -40(%rbp)\n    addq %r10, %rdx\n    movq %rdx, %rax\n    shrq $63, %rax\n    sarq $29, %rdx\n    addq %rax, %rdx\n    imulq $1000000007, %rdx, %rax\n    subq %rax, %r10\n")
+        "    movq %r10, %rax\n    movabsq $-8543223828751151131, %r8\n    imulq %r8\n    addq %r10, %rdx\n    movq %rdx, %rax\n    shrq $63, %rax\n    sarq $29, %rdx\n    addq %rax, %rdx\n    imulq $1000000007, %rdx, %rax\n    subq %rax, %r10\n")
       (asm-lacks? reg-asm "sarq $63" "subq %r9, %rdx"))))
 
 ;; Exercise the adjacent producer/result forwarding at the IR emission layer,
@@ -39254,8 +39206,7 @@ entry:
 
 ;; C290: a callee-saved register the plan reserves only as early divmod scratch
 ;; joins the frame's save set before and after the callee mask is finalized,
-;; and only then may the scavenger hand it out. A frame-home magic hoist whose
-;; %rbx nothing else owns supplies the expansion's copy register instead.
+;; and only then may the scavenger hand it out.
 (define (compiler-backend-scratch-csr-mask-saved-ok?) : bool
   (let
     [backend-state : be_state.CompilerBackendState
@@ -39311,24 +39262,11 @@ entry:
                 0
                 0
                 cabi.compiler-reg-id-r15)))]
-        (set-scratch-const-hoist-frame-rbx! function-state true)
-        (be_scalar.compiler-backend-finalize-callee-mask!
-          backend-state
-          function-state)
         (and
           saved-ok
           (=
             (be_operand.compiler-backend-scratch-csr-save-mask function-state)
-            0)
-          (not
-            (be_operand.compiler-backend-callee-needs-save?
-              backend-state
-              assignments
-              cabi.compiler-reg-id-r15))
-          (be_operand.compiler-backend-callee-needs-save?
-            backend-state
-            assignments
-            cabi.compiler-reg-id-rbx))))))
+            r15-plan-bit))))))
 
 (define (compiler-backend-scratch-test-types-from [var : i64] [vars : i64]) : regalloc.CompilerRegVarTypes
   (if (>= var vars)
@@ -39450,496 +39388,12 @@ entry:
 
 (define (compiler-backend-emit-current-count-gate-ok?) : bool
   (and
-    (not (backend.compiler-backend-emit-needs-current-count? 0 0 (Scalar)))
-    (not (backend.compiler-backend-emit-needs-current-count? 0 0 (Avx512)))
-    (backend.compiler-backend-emit-needs-current-count? 1 0 (Scalar))
-    (backend.compiler-backend-emit-needs-current-count? 0 1 (Scalar))
+    (not (backend.compiler-backend-emit-needs-current-count? 0 (Scalar)))
+    (not (backend.compiler-backend-emit-needs-current-count? 0 (Avx512)))
+    (backend.compiler-backend-emit-needs-current-count? 1 (Scalar))
     ;; AVX2 predicated-store labels are position-keyed even without register
-    ;; homes or const-hoist sites.
-    (backend.compiler-backend-emit-needs-current-count? 0 0 (Avx2))))
-
-;; Reduced from integration_spmd_gather_read/fill-lane-offset-gather at opt2:
-;; the entry compares two incoming parameters, the saving frontier is a
-;; non-phi preheader, and the loop phi carries the guard's start parameter.
-(define (compiler-backend-shrinkwrap-param-phi-fixture) : ir.CompilerIrFunction
-  (irt.func
-    "function @early_exit_param_phi(start=%0:i64, end=%1:i64) -> unit vars 6 {
-     entry:
-       %2 = lt %0, %1 : i64
-       branch %2, preheader, exit
-     preheader:
-       jump loop
-     loop:
-       %3 = phi [%0, preheader], [%4, loop] : i64
-       %4 = add %3, 1 : i64
-       %5 = lt %4, %1 : i64
-       branch %5, loop, exit
-     exit:
-       return
-     }"))
-
-;; A region's free candidate registers go to the constants with the most static
-;; sites, because each hoisted site drops one in-region constant load. The
-;; forcing case is a leaf loop holding a single-site wide literal and a
-;; multi-site divmod magic: program order would hand the only free register to
-;; the literal, so the magic would reload its `movabsq` at every site on every
-;; iteration. `values`/`wide` carry six entries -- literal L (one site, written
-;; FIRST), magic M (three sites), magic N (two sites) -- so the award sequence
-;; must be M, N, L even though L occurs first.
-(define (compiler-backend-const-hoist-award-weight-ok?) : bool
-  (let
-    [values : (__tl_dyn-array i64) (__tl_make-array i64 6)]
-    [wide : (__tl_dyn-array bool) (__tl_make-array bool 6)]
-    [order : (__tl_dyn-array i64) (__tl_make-array i64 6)]
-    [tally : (__tl_dyn-array i64) (__tl_make-array i64 6)]
-    [_fill : unit
-      (begin
-        ;; index 0: wide literal L, one site
-        (set! (array-ref values 0) 4242)
-        (set! (array-ref wide 0) true)
-        ;; indices 1,3,5: magic M, three sites
-        (set! (array-ref values 1) 777)
-        (set! (array-ref wide 1) false)
-        (set! (array-ref values 3) 777)
-        (set! (array-ref wide 3) false)
-        (set! (array-ref values 5) 777)
-        (set! (array-ref wide 5) false)
-        ;; indices 2,4: magic N, two sites
-        (set! (array-ref values 2) 999)
-        (set! (array-ref wide 2) false)
-        (set! (array-ref values 4) 999)
-        (set! (array-ref wide 4) false))]
-    [awards : i64
-      (be_scalar.compiler-backend-const-hoist-award-order!
-        values
-        wide
-        6
-        (&mut order)
-        (&mut tally))]
-    (and
-      ;; three distinct (value, wide?) keys, not six entries
-      (= awards 3)
-      ;; heaviest first: M (3 sites) then N (2) then L (1)
-      (= (array-ref order 0) 1)
-      (= (array-ref tally 0) 3)
-      (= (array-ref order 1) 2)
-      (= (array-ref tally 1) 2)
-      (= (array-ref order 2) 0)
-      (= (array-ref tally 2) 1))))
-
-;; The dedup key is (value, wide?), so the same literal counts separately as a
-;; wide-binop constant and as a divmod magic; and equal site counts award in
-;; program order, which keeps the emitted plan a total order with no dependence
-;; on any map's iteration order. Entries: value 5 as WIDE at 0 and 3, value 5 as
-;; NON-wide at 1 and 4, value 6 as non-wide at 2 and 5 -- three keys, two sites
-;; each, so the result must be exactly their first-occurrence order 0, 1, 2.
-(define (compiler-backend-const-hoist-award-tie-ok?) : bool
-  (let
-    [values : (__tl_dyn-array i64) (__tl_make-array i64 6)]
-    [wide : (__tl_dyn-array bool) (__tl_make-array bool 6)]
-    [order : (__tl_dyn-array i64) (__tl_make-array i64 6)]
-    [tally : (__tl_dyn-array i64) (__tl_make-array i64 6)]
-    [_fill : unit
-      (begin
-        (set! (array-ref values 0) 5)
-        (set! (array-ref wide 0) true)
-        (set! (array-ref values 3) 5)
-        (set! (array-ref wide 3) true)
-        (set! (array-ref values 1) 5)
-        (set! (array-ref wide 1) false)
-        (set! (array-ref values 4) 5)
-        (set! (array-ref wide 4) false)
-        (set! (array-ref values 2) 6)
-        (set! (array-ref wide 2) false)
-        (set! (array-ref values 5) 6)
-        (set! (array-ref wide 5) false))]
-    [awards : i64
-      (be_scalar.compiler-backend-const-hoist-award-order!
-        values
-        wide
-        6
-        (&mut order)
-        (&mut tally))]
-    (and
-      (= awards 3)
-      (= (array-ref order 0) 0)
-      (= (array-ref order 1) 1)
-      (= (array-ref order 2) 2)
-      (= (array-ref tally 0) 2)
-      (= (array-ref tally 1) 2)
-      (= (array-ref tally 2) 2)
-      ;; An empty region awards nothing and reads no scratch entry.
-      (=
-        (be_scalar.compiler-backend-const-hoist-award-order!
-          values
-          wide
-          0
-          (&mut order)
-          (&mut tally))
-        0)
-      ;; A single site is one key of weight one.
-      (=
-        (be_scalar.compiler-backend-const-hoist-award-order!
-          values
-          wide
-          1
-          (&mut order)
-          (&mut tally))
-        1)
-      (= (array-ref tally 0) 1))))
-
-;; Both Internal conventions admit the same volatile RSI/RDI/R8/R9 subset
-;; and the RBX frame-home fallback.
-(define (compiler-backend-const-hoist-candidates-abi-ok?) : bool
-  (and
-    (=
-      (regalloc.compiler-reg-id-seq-count
-        (be_scalar.compiler-backend-const-hoist-candidate-regs
-          (be_state.CompilerBackendTarget.Linux)))
-      5)
-    (regalloc.compiler-reg-id-seq-contains?
-      (be_scalar.compiler-backend-const-hoist-candidate-regs
-        (be_state.CompilerBackendTarget.Linux))
-      cabi.compiler-reg-id-rsi)
-    (regalloc.compiler-reg-id-seq-contains?
-      (be_scalar.compiler-backend-const-hoist-candidate-regs
-        (be_state.CompilerBackendTarget.Linux))
-      cabi.compiler-reg-id-rdi)
-    (regalloc.compiler-reg-id-seq-contains?
-      (be_scalar.compiler-backend-const-hoist-candidate-regs
-        (be_state.CompilerBackendTarget.Linux))
-      cabi.compiler-reg-id-r8)
-    (regalloc.compiler-reg-id-seq-contains?
-      (be_scalar.compiler-backend-const-hoist-candidate-regs
-        (be_state.CompilerBackendTarget.Linux))
-      cabi.compiler-reg-id-r9)
-    (regalloc.compiler-reg-id-seq-contains?
-      (be_scalar.compiler-backend-const-hoist-candidate-regs
-        (be_state.CompilerBackendTarget.Linux))
-      cabi.compiler-reg-id-rbx)
-    (=
-      (regalloc.compiler-reg-id-seq-count
-        (be_scalar.compiler-backend-const-hoist-candidate-regs
-          (be_state.CompilerBackendTarget.Windows)))
-      5)
-    (regalloc.compiler-reg-id-seq-contains?
-      (be_scalar.compiler-backend-const-hoist-candidate-regs
-        (be_state.CompilerBackendTarget.Windows))
-      cabi.compiler-reg-id-r8)
-    (regalloc.compiler-reg-id-seq-contains?
-      (be_scalar.compiler-backend-const-hoist-candidate-regs
-        (be_state.CompilerBackendTarget.Windows))
-      cabi.compiler-reg-id-r9)
-    (regalloc.compiler-reg-id-seq-contains?
-      (be_scalar.compiler-backend-const-hoist-candidate-regs
-        (be_state.CompilerBackendTarget.Windows))
-      cabi.compiler-reg-id-rbx)
-    (regalloc.compiler-reg-id-seq-contains?
-      (be_scalar.compiler-backend-const-hoist-candidate-regs
-        (be_state.CompilerBackendTarget.Windows))
-      cabi.compiler-reg-id-rsi)
-    (regalloc.compiler-reg-id-seq-contains?
-      (be_scalar.compiler-backend-const-hoist-candidate-regs
-        (be_state.CompilerBackendTarget.Windows))
-      cabi.compiler-reg-id-rdi)))
-
-;; Regression for the opt1-built compiler crash exposed by
-;; integration_spmd_gather_read/fill-lane-offset-gather. The reduced IR keeps
-;; its entry guard -> non-phi preheader -> parameter-fed loop phi shape. A
-;; previous scratch-arena function may leave a nonzero const-hoist count backed
-;; by retired storage; shrink-wrap admission must reject that state until the
-;; per-function preparation has established an empty table.
-(define (compiler-backend-shrinkwrap-admission-state-ok?) : bool
-  (let
-    [backend-state : be_state.CompilerBackendState
-      (be_state.compiler-backend-state-new
-        (ci.intern-compat-state-capture-active))]
-    [stale-regs : (__tl_dyn-array i64) (__tl_make-array i64 1)]
-    (set-scratch-const-hoist-site-count!
-      (be_state.compiler-backend-state-function-state backend-state)
-      1)
-    (set-scratch-const-hoist-site-regs!
-      (be_state.compiler-backend-state-function-state backend-state)
-      stale-regs)
-    (set-scratch-const-hoist-inject-count!
-      (be_state.compiler-backend-state-function-state backend-state)
-      1)
-    (set-scratch-const-hoist-frame-rbx!
-      (be_state.compiler-backend-state-function-state backend-state)
-      true)
-    (set-scratch-const-hoist-frame-count!
-      (be_state.compiler-backend-state-function-state backend-state)
-      1)
-    (let
-      [dirty-rejected? : bool
-        (not
-          (be_scalar.compiler-backend-shrinkwrap-admission-state-clean?
-            (be_state.compiler-backend-state-function-state backend-state)))]
-      [prepared? : bool
-        (be_scalar.compiler-backend-prepare-shrinkwrap-admission!
-          (be_state.compiler-backend-state-function-state backend-state))]
-      [rewritten : ir.CompilerIrFunction
-        (regalloc.compiler-reg-early-exit-shrinkwrap-function
-          (compiler-backend-shrinkwrap-param-phi-fixture))]
-      (and
-        dirty-rejected?
-        prepared?
-        (be_scalar.compiler-backend-shrinkwrap-admission-state-clean?
-          (be_state.compiler-backend-state-function-state backend-state))
-        (not
-          (be_operand.compiler-backend-callee-needs-save?
-            backend-state
-            (regalloc.compiler-reg-assignment-table-empty)
-            cabi.compiler-reg-id-rbx))
-        (= regalloc.compiler-reg-early-exit-prefix-count 2)
-        (match rewritten
-          [(Function _ _ _ _ blocks _ _)
-            (let
-              [seq : ir.CompilerIrBlockSeq
-                (compiler_liveness.compiler-live-ir-block-list-to-seq
-                  (& blocks))]
-              (and
-                (= (ir.compiler-ir-block-seq-count seq) 6)
-                (match (ir.compiler-ir-block-seq-borrow seq 0)
-                  [(Block _ instrs)
-                    (match (ir.compiler-ir-instr-seq-borrow instrs 1)
-                      [(Branch _ yes no)
-                        (and
-                          (=
-                            yes
-                            (ir.compiler-ir-label "entry__shrinkwrap_save"))
-                          (=
-                            no
-                            (ir.compiler-ir-label "entry__shrinkwrap_bare0")))]
-                      [_ false])])
-                (match (ir.compiler-ir-block-seq-borrow seq 4)
-                  [(Block label instrs)
-                    (and
-                      (= label (ir.compiler-ir-label "loop"))
-                      (match (ir.compiler-ir-instr-seq-borrow instrs 0)
-                        [(Phi _ inputs _)
-                          (if (<= inputs.len 0)
-                            false
-                            (let
-                              [phi-input-at-49077-29
-                                (ir.compiler-ir-phi-input-seq-borrow inputs 0)]
-                              [value : ir.CompilerIrValue
-                                phi-input-at-49077-29.value]
-                              [input-label : i64 phi-input-at-49077-29.label]
-                              (and
-                                (=
-                                  input-label
-                                  (ir.compiler-ir-label "preheader"))
-                                (match value
-                                  [(Var id) (= id 0)]
-                                  [_ false]))))]
-                        [_ false]))])))])))))
-
-;; Win64 passes the third integer argument in %r8. A non-imm32 guard that
-;; scavenged %r8 before the prologue would return that clobbered register on
-;; the bare path, so scratch-requiring prefixes must fail closed to the ordinary
-;; always-framed function until prefix emission has a dedicated live-in-aware
-;; scratch plan.
-(define compiler-backend-shrinkwrap-large-guard-source : String
-  "(extern (opaque [value : i64]) : i64 (:symbol \"opaque\"))
-(define (guard-large [x : i64] [unused : i64] [bare-result : i64]) : i64
-  (if (= x 4294967296)
-    bare-result
-    (guard-large (opaque x) unused bare-result)))
-(define (main) : i64 (guard-large (opaque 1) 7 42))")
-
-(define (compiler-backend-shrinkwrap-large-guard-win64-ok?) : bool
-  (match (compiler-backend-emit-source-opt2-for-target
-    (string.copy (& compiler-backend-shrinkwrap-large-guard-source))
-    (be_state.CompilerBackendTarget.Windows))
-    [(Ok asm)
-      (let
-        [body : String
-          (compiler-backend-asm-function-body asm "_tl_guard_large")]
-        (and
-          (not (string.eq body ""))
-          (asm-has? body "4294967296")
-          (asm-lacks? body "__shrinkwrap")))]
-    [(Err _) false]))
-
-;; C40 early-return guard flip. At -O2 on Linux each form (a) guard falls
-;; through to the next guard or the saving block, and the bare-return clones
-;; move after the function's last block. -Os and Win64 keep the bare clones
-;; inline ahead of the saving block, and so does a guard whose early return
-;; the opcode heuristic predicts taken.
-(define compiler-backend-shrinkwrap-flip-source : String
-  "(extern (opaque [value : i64]) : i64 (:symbol \"opaque\"))
-(define (flip-guards [a : i64] [b : i64] [c : i64] [d : i64]) : i64
-  (if (>= a b)
-    1
-    (if (< c d)
-      (+ (opaque a) (opaque (opaque c)))
-      0)))
-(define (main) : i64 (flip-guards (opaque 1) 2 3 4))")
-
-;; `x > 0` predicts its TRUE arm, here the early return.
-(define compiler-backend-shrinkwrap-flip-veto-source : String
-  "(extern (opaque [value : i64]) : i64 (:symbol \"opaque\"))
-(define (flip-veto [x : i64] [y : i64]) : i64
-  (if (> x 0)
-    y
-    (+ (opaque x) (opaque (opaque y)))))
-(define (main) : i64 (flip-veto (opaque 1) 2))")
-
-(define (compiler-backend-shrinkwrap-flip-body
-  [source : (& source str)]
-  [target : be_state.CompilerBackendTarget]
-  [size? : bool]
-  [symbol : String]) : String
-  (match (compiler-backend-emit-source-opt2-sized
-    (string.copy source)
-    target
-    true
-    size?)
-    [(Ok asm) (compiler-backend-asm-function-body asm symbol)]
-    [(Err _) ""]))
-
-;; Flipped: the bare clones come after the saving block, which no guard jumps
-;; to. Otherwise every bare clone comes before it.
-(define (compiler-backend-shrinkwrap-flip-shape?
-  [body : String]
-  [flipped? : bool]) : bool
-  (let
-    [save : i64
-      (backend.compiler-backend-string-find-from body "__shrinkwrap_save:\n" 0)]
-    [first-bare : i64
-      (backend.compiler-backend-string-find-from body "__shrinkwrap_bare0:\n" 0)]
-    [after-save : i64
-      (if (< save 0)
-        -1
-        (backend.compiler-backend-string-find-from
-          body
-          "__shrinkwrap_bare"
-          save))]
-    (and
-      (>= save 0)
-      (>= first-bare 0)
-      (if flipped?
-        (and (> first-bare save) (asm-lacks? body "__shrinkwrap_save\n"))
-        (and (< first-bare save) (< after-save 0))))))
-
-(define (compiler-backend-shrinkwrap-flip-ok?) : bool
-  (let
-    [linux : String
-      (compiler-backend-shrinkwrap-flip-body
-        (& compiler-backend-shrinkwrap-flip-source)
-        (be_state.CompilerBackendTarget.Linux)
-        false
-        "_tl_flip_guards")]
-    [veto : String
-      (compiler-backend-shrinkwrap-flip-body
-        (& compiler-backend-shrinkwrap-flip-veto-source)
-        (be_state.CompilerBackendTarget.Linux)
-        false
-        "_tl_flip_veto")]
-    [win64 : String
-      (compiler-backend-shrinkwrap-flip-body
-        (& compiler-backend-shrinkwrap-flip-source)
-        (be_state.CompilerBackendTarget.Windows)
-        false
-        "_tl_flip_guards")]
-    [size : String
-      (compiler-backend-shrinkwrap-flip-body
-        (& compiler-backend-shrinkwrap-flip-source)
-        (be_state.CompilerBackendTarget.Linux)
-        true
-        "_tl_flip_guards")]
-    (and
-      (compiler-backend-shrinkwrap-flip-shape? linux true)
-      (compiler-backend-shrinkwrap-flip-shape? veto false)
-      (compiler-backend-shrinkwrap-flip-shape? win64 false)
-      (compiler-backend-shrinkwrap-flip-shape? size false))))
-
-;; ---------------------------------------------------------------------------
-;; SW-1: general shrink-wrapping.  The placement is decided on the FINAL emitted
-;; text, so every one of these reads the emitted function body.
-;;
-;; "Sunk" is spelled as a structural property of that body rather than as a line
-;; match: an entry-placed prologue is the first thing after the function symbol,
-;; so the body starts with `pushq`/`subq`; a shrink-wrapped one starts with the
-;; entry BLOCK label, the prologue appears later, and some `ret` returns
-;; without it.
-(define (compiler-backend-swb-find [body : (& body str)] [needle : String]) : i64
-  (backend.compiler-backend-string-find-from body needle 0))
-
-;; The first prologue instruction: a callee-saved push, or the frame's own
-;; `%rsp` adjust.  Any later `, %rsp` line is the matching epilogue, so the
-;; minimum of the two is the prologue.
-(define (compiler-backend-swb-prologue-index [body : (& body str)]) : i64
-  (let
-    [push : i64 (compiler-backend-swb-find body "    pushq %")]
-    [rsp : i64 (compiler-backend-swb-find body ", %rsp\n")]
-    (cond [(< push 0) rsp] [(< rsp 0) push] [(< push rsp) push] [else rsp])))
-
-;; A `ret` no epilogue precedes -- neither a callee-saved `popq`, the frame's
-;; own `%rsp` adjust, nor a framed `leave` -- returns from a path that never
-;; built the frame.
-(define (compiler-backend-swb-count-bare-ret [body : (& body str)]) : i64
-  (let
-    [i : i64 0]
-    [seen : i64 0]
-    [done : bool false]
-    (while (not done)
-      (let
-        [at : i64
-          (backend.compiler-backend-string-find-from body "    ret\n" i)]
-        (if (< at 0)
-          (set! done true)
-          (begin
-            (unless
-              (or
-                (and
-                  (>= at 7)
-                  (be_operand.compiler-backend-string-prefix-at?
-                    body
-                    ", %rsp\n"
-                    (- at 7)))
-                (and
-                  (>= at 14)
-                  (be_operand.compiler-backend-string-prefix-at?
-                    body
-                    "    popq %"
-                    (- at 14)))
-                (and
-                  (>= at 10)
-                  (be_operand.compiler-backend-string-prefix-at?
-                    body
-                    "    leave\n"
-                    (- at 10))))
-              (+= seen 1))
-            (set! i (+ at 1))))))
-    seen))
-
-;; The prologue sank: the body opens with a block label (not the prologue), the
-;; prologue follows, and at least one `ret` returns without it. Where that bare
-;; exit is laid out is the block layout's business: a cold one sinks below the
-;; body, so its `ret` need not come before the prologue in the text.
-(define (compiler-backend-swb-sunk? [body : (& body str)]) : bool
-  (let
-    [prologue : i64 (compiler-backend-swb-prologue-index body)]
-    (and
-      (not (string.eq body ""))
-      (be_operand.compiler-backend-string-prefix-at? body ".L" 0)
-      (>= prologue 0)
-      (> (compiler-backend-swb-count-bare-ret body) 0))))
-
-(define (compiler-backend-swb-entry-placed? [body : (& body str)]) : bool
-  (and
-    (not (string.eq body ""))
-    (not (be_operand.compiler-backend-string-prefix-at? body ".L" 0))))
-
-(define (compiler-backend-swb-body-for
-  [source : String]
-  [target : be_state.CompilerBackendTarget]
-  [symbol : String]) : String
-  (match (compiler-backend-emit-source-opt2-for-target source target)
-    [(Ok asm) (compiler-backend-asm-function-body asm symbol)]
-    [(Err _) ""]))
+    ;; homes.
+    (backend.compiler-backend-emit-needs-current-count? 0 (Avx2))))
 
 ;; Lower source to exercise the extern's actual identity. The IR text reader
 ;; already gives the same spelling a distinct, generated symbol.
@@ -39957,15 +39411,17 @@ entry:
             (Linux)
             (Windows))]
         [expected
-          (compiler-backend-swb-body-for
+          (match (compiler-backend-emit-source-opt2-for-target
             (string.copy (& control))
-            target
-            "_tl_sum")]
+            target)
+            [(Ok asm) (compiler-backend-asm-function-body asm "_tl_sum")]
+            [(Err _) ""])]
         [actual
-          (compiler-backend-swb-body-for
+          (match (compiler-backend-emit-source-opt2-for-target
             (string.copy (& source))
-            target
-            "_tl_sum")]
+            target)
+            [(Ok asm) (compiler-backend-asm-function-body asm "_tl_sum")]
+            [(Err _) ""])]
         (test.assert-true
           (asm-has? expected "call first_value\n" "call second_value\n")
           "the control calls both providers")
@@ -40050,646 +39506,13 @@ entry:
         (str_cat.str-cat "extern value result ABI: " fields))
       (test.assert-true
         (if (< row 3)
-          (asm-has? asm "    movq %rax, %rdx\n    call c_score\n")
+          (if (= row 0)
+            (asm-has?
+              asm
+              "    leaq 40(%rsp), %rdx\n    movq %rsi, %rax\n    movq %rdi, %rsi\n    movq %rax, (%rdx)\n    movq %rsi, 8(%rdx)\n    call c_score\n")
+            (asm-has? asm "    movq %rax, %rdx\n    call c_score\n"))
           (asm-has? asm "    movq %xmm" ", %rdx\n    call c_score\n"))
         (str_cat.str-cat "extern value argument ABI: " fields)))))
-
-;; (1) The `table_invalidate_var` shape: the early exit is guarded by a GLOBAL
-;; load, so form (a) -- which admits only compares on parameters and constants --
-;; cannot fire.  The general placement must: the entry block returns bare and
-;; the prologue sits in the calling block.
-(define compiler-backend-swb-global-guard-source : String
-  "(extern (opaque [value : i64]) : i64 (:symbol \"opaque\"))
-(define swb-table-len : i64 0)
-(define (swb-invalidate [var : i64]) : i64
-  (if (= swb-table-len 0)
-    0
-    (+ (opaque 1) (opaque 2))))
-(define keep-invalidate : (-> i64 i64) swb-invalidate)
-(define (main) : i64
-  (begin
-    (set! swb-table-len (opaque 7))
-    (swb-invalidate 3)))")
-
-(define (compiler-backend-swb-global-guard-ok?) : bool
-  (let
-    [body : String
-      (compiler-backend-swb-body-for
-        (string.copy (& compiler-backend-swb-global-guard-source))
-        (be_state.CompilerBackendTarget.Linux)
-        "_tl_swb_invalidate")]
-    (and
-      (compiler-backend-swb-sunk? body)
-      ;; Form (a) is not what fired: its rewrite renames the bypass blocks.
-      (asm-lacks? body "__shrinkwrap"))))
-
-;; (2) The `kinds_remove` shape: a parameter compare (form (a)'s only shape)
-;; followed by a second early exit that compares against a loaded global.  Form
-;; (a) fires on the first exit; the general form must sink the prologue past the
-;; second, so both exits return without it.
-(define compiler-backend-swb-two-exit-source : String
-  "(extern (opaque [value : i64]) : i64 (:symbol \"opaque\"))
-(define swb-limit : i64 0)
-(define (swb-remove [k : i64]) : i64
-  (if (< k 0)
-    0
-    (if (>= k swb-limit)
-      0
-      (+ (opaque 1) (opaque 2)))))
-(define keep-remove : (-> i64 i64) swb-remove)
-(define (main) : i64
-  (begin
-    (set! swb-limit (opaque 7))
-    (swb-remove 3)))")
-
-(define (compiler-backend-swb-two-exit-ok?) : bool
-  (let
-    [body : String
-      (compiler-backend-swb-body-for
-        (string.copy (& compiler-backend-swb-two-exit-source))
-        (be_state.CompilerBackendTarget.Linux)
-        "_tl_swb_remove")]
-    (and
-      (compiler-backend-swb-sunk? body)
-      (>= (compiler-backend-swb-count-bare-ret body) 2))))
-
-;; (3) The `dispatch` shape: two tail-call arms that need no frame and one arm
-;; that calls.  The arms are SIBLINGS, so the nearest common dominator of the
-;; frame's uses is the entry itself and no single Save/Restore pair can serve
-;; them (the same limitation LLVM's ShrinkWrap has: one pair per function).
-;; Entry placement is the correct, documented answer -- the alternative would
-;; be a region split.
-(define compiler-backend-swb-dispatch-source : String
-  "(extern (opaque [value : i64]) : i64 (:symbol \"opaque\"))
-(define (swb-step-a [x : i64]) : i64 (opaque (+ x 1)))
-(define (swb-step-b [x : i64]) : i64 (opaque (+ x 2)))
-(define keep-a : (-> i64 i64) swb-step-a)
-(define keep-b : (-> i64 i64) swb-step-b)
-(define (swb-dispatch [k : i64] [x : i64]) : i64
-  (if (= k 0)
-    (swb-step-a x)
-    (if (= k 1)
-      (swb-step-b x)
-      (+ (opaque x) (opaque 9)))))
-(define keep-dispatch : (-> i64 i64 i64) swb-dispatch)
-(define (main) : i64 (swb-dispatch (opaque 0) 1))")
-
-(define (compiler-backend-swb-dispatch-ok?) : bool
-  (compiler-backend-swb-entry-placed?
-    (compiler-backend-swb-body-for
-      (string.copy (& compiler-backend-swb-dispatch-source))
-      (be_state.CompilerBackendTarget.Linux)
-      "_tl_swb_dispatch")))
-
-;; (4) A frame slot referenced in the entry block. The fourteen entry-computed
-;; values outlive the calls in the second arm, so the allocator spills several
-;; and the entry block STORES them. Those stores are frame references, the entry
-;; is in U, and the placement must stay at entry.
-(define compiler-backend-swb-entry-slot-source : String
-  "(extern (opaque [value : i64]) : i64 (:symbol \"opaque\"))
-(define swb-flag : i64 0)
-(define (swb-entry-slot [x : i64]) : i64
-  (let
-    [t0 : i64 (* x 3)]
-    [t1 : i64 (* x 5)]
-    [t2 : i64 (* x 7)]
-    [t3 : i64 (* x 11)]
-    [t4 : i64 (* x 13)]
-    [t5 : i64 (* x 17)]
-    [t6 : i64 (* x 19)]
-    [t7 : i64 (* x 23)]
-    [t8 : i64 (* x 29)]
-    [t9 : i64 (* x 31)]
-    [ta : i64 (* x 37)]
-    [tb : i64 (* x 41)]
-    [tc : i64 (* x 43)]
-    [td : i64 (* x 47)]
-    (if (= swb-flag 0)
-      (+ t0 (+ t1 (+ t2 (+ t3 (+ t4 (+ t5 (+ t6 t7)))))))
-      (+
-        (opaque t0)
-        (+
-          (opaque t1)
-          (+
-            (opaque t2)
-            (+
-              (opaque t3)
-              (+
-                (opaque t4)
-                (+
-                  (opaque t5)
-                  (+
-                    (opaque t6)
-                    (+
-                      (opaque t7)
-                      (+
-                        (opaque t8)
-                        (+
-                          (opaque t9)
-                          (+
-                            (opaque ta)
-                            (+ (opaque tb) (+ (opaque tc) (opaque td)))))))))))))))))
-(define keep-entry-slot : (-> i64 i64) swb-entry-slot)
-(define (main) : i64
-  (begin
-    (set! swb-flag (opaque 7))
-    (swb-entry-slot 3)))")
-
-(define (compiler-backend-swb-entry-slot-ok?) : bool
-  (let
-    [body : String
-      (compiler-backend-swb-body-for
-        (string.copy (& compiler-backend-swb-entry-slot-source))
-        (be_state.CompilerBackendTarget.Linux)
-        "_tl_swb_entry_slot")]
-    (and
-      (compiler-backend-swb-entry-placed? body)
-      ;; The premise of the test: the entry really does name the frame.
-      (asm-has? body "(%rsp)"))))
-
-;; (5) The only call is inside a loop. Save must land on the loop's depth-0
-;; dominator -- the preheader the guard branches to -- and never on the loop
-;; header, which would re-run the prologue on every iteration.
-(define compiler-backend-swb-loop-call-source : String
-  "(extern (opaque [value : i64]) : i64 (:symbol \"opaque\"))
-(define swb-n : i64 0)
-(define (swb-loop [x : i64]) : i64
-  (if (= swb-n 0)
-    0
-    (let
-      [i : i64 0]
-      [acc : i64 0]
-      (begin
-        (while (< i 4)
-          (begin
-            (set! acc (+ acc (opaque i)))
-            (set! i (+ i 1))))
-        acc))))
-(define keep-loop : (-> i64 i64) swb-loop)
-(define (main) : i64
-  (begin
-    (set! swb-n (opaque 7))
-    (swb-loop 3)))")
-
-(define (compiler-backend-swb-loop-call-ok?) : bool
-  (let
-    [body : String
-      (compiler-backend-swb-body-for
-        (string.copy (& compiler-backend-swb-loop-call-source))
-        (be_state.CompilerBackendTarget.Linux)
-        "_tl_swb_loop")]
-    [prologue : i64 (compiler-backend-swb-prologue-index body)]
-    [loop-label : i64 (compiler-backend-swb-find body "_while_")]
-    (and
-      (compiler-backend-swb-sunk? body)
-      (>= loop-label 0)
-      (< prologue loop-label))))
-
-;; The duplicated tail is the LAST block of the body, so everything after its
-;; label is the clone.  It has to return, and it may not carry any part of the
-;; epilogue: on the bypass there is no prologue to undo.
-(define (compiler-backend-swb-clone-before-prologue? [body : (& body str)]) : bool
-  (let
-    [prologue : i64 (compiler-backend-swb-prologue-index body)]
-    [guard : i64 (compiler-backend-swb-find body "__swb_tail\n")]
-    (and
-      (not (string.eq body ""))
-      (be_operand.compiler-backend-string-prefix-at? body ".L" 0)
-      (>= guard 0)
-      (>= prologue 0)
-      (< guard prologue))))
-
-(define (compiler-backend-swb-clone-bare? [body : String]) : bool
-  (let
-    [at : i64 (compiler-backend-swb-find body "__swb_tail:\n")]
-    (if (< at 0)
-      false
-      (let
-        [clone : String
-          (string.substring body at (- (string.string-length body) at))]
-        (and
-          (asm-has? clone "    ret\n")
-          (asm-lacks? clone ", %rsp\n" "    popq "))))))
-
-;; (6) TD-1. A bypass path and a framed path MERGE before the return, so the
-;; return tail has a predecessor the Save does not dominate.  Before TD-1 that
-;; was a refusal (the region would not be single-entry); now the bypass edge is
-;; retargeted to its own copy of the tail and the placement is well formed.
-;;
-;; This is also the answer to "what happens when the outside predecessor needs
-;; a phi value": it DUPLICATES, and duplicates correctly.  By the time SW-1
-;; reads the text the phi is already resolved into a register the predecessors
-;; write, so the copy of `(+ r 5)` is exact; a tail that instead named the frame
-;; or a callee-saved register carries the frame flag and is refused by
-;; `compiler-backend-swb-dup-candidate?` before it is ever copied.
-(define compiler-backend-swb-merge-source : String
-  "(extern (opaque [value : i64]) : i64 (:symbol \"opaque\"))
-(define swb-m : i64 0)
-(define (swb-merge [x : i64]) : i64
-  (let
-    [r : i64 0]
-    (begin
-      (if (= swb-m 0)
-        (set! r 1)
-        (set! r (+ (opaque 1) (opaque 2))))
-      (+ r 5))))
-(define keep-merge : (-> i64 i64) swb-merge)
-(define (main) : i64
-  (begin
-    (set! swb-m (opaque 7))
-    (swb-merge 3)))")
-
-(define (compiler-backend-swb-merge-ok?) : bool
-  (let
-    [body : String
-      (compiler-backend-swb-body-for
-        (string.copy (& compiler-backend-swb-merge-source))
-        (be_state.CompilerBackendTarget.Linux)
-        "_tl_swb_merge")]
-    (and
-      ;; A duplicated tail's bypass returns through the clone, which sits at the
-      ;; END of the body -- so the placement is witnessed by the guard reaching
-      ;; the clone before the prologue, not by a `ret` before it.
-      (compiler-backend-swb-clone-before-prologue? body)
-      ;; The tail's own computation is reproduced in the clone ...
-      (asm-has? body "__swb_tail:\n    addq $5, %rax\n    ret\n")
-      ;; ... and a framed return still tears the frame down.
-      (asm-has? body ", %rsp\n    ret\n")
-      (compiler-backend-swb-clone-bare? body))))
-
-;; (6c) The duplication's bound, tested on the copier directly.  A tail whose
-;; body is data plus the trailing jump to the shared epilogue is reproduced with
-;; a bare `ret`; a tail carrying any OTHER branch is refused, because copying it
-;; would send the bypass into code the prologue never ran for.
-(define (compiler-backend-swb-dup-tail-body-for
-  [text : String]
-  [return-label : String]
-  [ok : (&mut ok (__tl_dyn-array i64))]) : String
-  (let
-    [data : (Ptr u8)
-      (unsafe
-        (string-data text))]
-    (backend.compiler-backend-swb-dup-tail-body
-      text
-      data
-      0
-      (string.string-length text)
-      return-label
-      false
-      ok)))
-
-(define (compiler-backend-swb-dup-tail-bound-ok?) : bool
-  (let
-    [good : (__tl_dyn-array i64) (__tl_make-array i64 1)]
-    [bad : (__tl_dyn-array i64) (__tl_make-array i64 1)]
-    [plain : (__tl_dyn-array i64) (__tl_make-array i64 1)]
-    [_init : unit
-      (begin
-        (set! (array-ref good 0) 1)
-        (set! (array-ref bad 0) 1)
-        (set! (array-ref plain 0) 1))]
-    [good-text : String
-      (compiler-backend-swb-dup-tail-body-for
-        "    movq $7, %rax\n    jmp .Lret\n"
-        ".Lret"
-        (&mut good))]
-    [_bad-text : String
-      (compiler-backend-swb-dup-tail-body-for
-        "    movq $7, %rax\n    jne .Lelsewhere\n    jmp .Lret\n"
-        ".Lret"
-        (&mut bad))]
-    [plain-text : String
-      (compiler-backend-swb-dup-tail-body-for
-        "    movq $7, %rax\n    addq $8, %rsp\n    ret\n"
-        ".Lret"
-        (&mut plain))]
-    (and
-      ;; The trailing jump to the shared epilogue is dropped, the data kept.
-      (= (array-ref good 0) 1)
-      (string.eq good-text "    movq $7, %rax\n")
-      ;; A branch that is not that jump refuses the whole duplication.
-      (= (array-ref bad 0) 0)
-      ;; An inline epilogue is stripped: only the pre-epilogue body is copied.
-      (= (array-ref plain 0) 1)
-      (string.eq plain-text "    movq $7, %rax\n"))))
-
-;; (6d) The splice itself: each recorded offset gets the clone's label suffix,
-;; and the clone is appended once, after everything else.
-(define (compiler-backend-swb-apply-dup-ok?) : bool
-  (let
-    [sites : (__tl_dyn-array i64) (__tl_make-array i64 2)]
-    [text : String ".Le:\n    jl .Lt\n.Lt:\n    jmp .Lt\n"]
-    [_sites : unit
-      (begin
-        (set! (array-ref sites 0) 15)
-        (set! (array-ref sites 1) 32))]
-    [out : String
-      (backend.compiler-backend-swb-apply-dup
-        text
-        sites
-        2
-        ".Lt__swb_tail:\n    ret\n")]
-    (string.eq
-      out
-      ".Le:\n    jl .Lt__swb_tail\n.Lt:\n    jmp .Lt__swb_tail\n.Lt__swb_tail:\n    ret\n")))
-
-;; ---------------------------------------------------------------------------
-;; SWB-FIX-1: the general placement may never sit above form (a)'s frontier.
-;;
-;; Form (a) mints `<entry>__shrinkwrap_bare<N>` return clones that the backend
-;; renders as an UNCONDITIONAL bare `ret`, and a `<entry>__shrinkwrap_save`
-;; block that is the single entry of its framed body.  A form (a) guard that
-;; compares an incoming argument register whose parameter has a callee-saved
-;; home names a register the saving prologue reads, so the guard joins U and
-;; the general form's S can land ON that guard -- strictly above form (a)'s
-;; frontier.  Every bare clone at or below S then pops nothing.
-;;
-;; These fixtures drive `compiler-backend-swb-plan-for` on emitted text
-;; directly, so the refusal is pinned independently of any allocator decision
-;; that happens to hide the shape today.
-(define compiler-backend-swb-fix-prologue-source : String
-  "    pushq %r12\n    movq %r8, %r12\n")
-
-(define (compiler-backend-swb-fix-prologue-mask) : i64
-  (let
-    [text (string.copy (& compiler-backend-swb-fix-prologue-source))]
-    (backend.compiler-backend-swb-text-reg-mask text)))
-
-(define (compiler-backend-swb-fix-block-list [labels : (__tl_dyn-array i64)]) : ir.CompilerIrBlockList
-  (let
-    [out : ir.CompilerIrBlockList (ir.compiler-ir-block-list-empty)]
-    [i : i64 (array-length labels)]
-    (while (> i 0)
-      (-= i 1)
-      (set!
-        out
-        (ir.compiler-ir-blocks-with-tail
-          out
-          (ir.CompilerIrBlock.Block
-            (array-ref labels i)
-            (ir.compiler-ir-instr-seq-empty)))))
-    out))
-
-;; The four-label variant-(ii) shape and the five-label variant-(i) shape share
-;; this driver: build the IR block list whose labels are the text's, in text
-;; order, and ask for a plan under the given form (a) saving label.
-(define (compiler-backend-swb-fix-plan-for
-  [text : String]
-  [scope : String]
-  [return-label : String]
-  [labels : (__tl_dyn-array i64)]
-  [form-a-saving-label : i64]) : backend.CompilerBackendSwbPlan
-  (backend.compiler-backend-swb-plan-for
-    text
-    scope
-    return-label
-    (compiler-backend-swb-fix-prologue-mask)
-    form-a-saving-label
-    (& (compiler-backend-swb-fix-block-list labels))
-    false))
-
-;; A bare return and an edge to the shared epilogue both read ABI result
-;; registers implicitly.  The entry guard deliberately names none of the
-;; prologue registers, so only that implicit use can keep the parameter-home
-;; move before the early return.  An unrelated home still permits placement.
-(define (compiler-backend-swb-implicit-return-plan
-  [shared : bool]
-  [prologue-mask : i64]) : backend.CompilerBackendSwbPlan
-  (backend.compiler-backend-swb-plan-for
-    (if shared
-      ".Lswbimplicit_entry:\n    cmpq 8(%rsi), %rcx\n    jge .Lswbimplicit_early\n.Lswbimplicit_body:\n    callq _tl_swbfix_opaque\n    jmp .Lswbimplicit_ret\n.Lswbimplicit_early:\n    jmp .Lswbimplicit_ret\n"
-      ".Lswbimplicit_entry:\n    cmpq 8(%rsi), %rcx\n    jge .Lswbimplicit_early\n.Lswbimplicit_body:\n    callq _tl_swbfix_opaque\n    jmp .Lswbimplicit_ret\n.Lswbimplicit_early:\n    ret\n")
-    "swbimplicit"
-    ".Lswbimplicit_ret"
-    prologue-mask
-    (ir.compiler-ir-label-none)
-    (&
-      (compiler-backend-swb-fix-block-list
-        (__tl_make-array
-          (ir.compiler-ir-label "entry")
-          (ir.compiler-ir-label "body")
-          (ir.compiler-ir-label "early"))))
-    false))
-
-(define (compiler-backend-swb-implicit-return-kind-ok? [shared : bool]) : bool
-  (let
-    [rax (compiler-backend-swb-implicit-return-plan shared 1)]
-    [rdx (compiler-backend-swb-implicit-return-plan shared 4)]
-    [vector (compiler-backend-swb-implicit-return-plan shared 65536)]
-    [unrelated (compiler-backend-swb-implicit-return-plan shared 256)]
-    (and
-      (not (ir.compiler-ir-label-some? rax.label))
-      (not (ir.compiler-ir-label-some? rdx.label))
-      (not (ir.compiler-ir-label-some? vector.label))
-      (= unrelated.label (ir.compiler-ir-label "body")))))
-
-(define (compiler-backend-swb-implicit-return-ok?) : bool
-  (and
-    (compiler-backend-swb-implicit-return-kind-ok? false)
-    (compiler-backend-swb-implicit-return-kind-ok? true)))
-
-;; (8a) Variant (i): the form (a) bare clone lies INSIDE the would-be framed
-;; region.  No duplication is involved -- the region is single-entry -- so only
-;; the frontier rule can refuse it.  `.Lswbfixa_if_then.0` names the incoming
-;; `%r8` the prologue reads, which is what puts it in U.
-(define compiler-backend-swb-fix-inside-text : String
-  ".Lswbfixa_entry:\n    cmpq %rdx, %rsi\n    jge .Lswbfixa_entry__shrinkwrap_bare0\n.Lswbfixa_if_then.0:\n    cmpq %r9, %r8\n    jl .Lswbfixa_entry__shrinkwrap_save\n.Lswbfixa_entry__shrinkwrap_bare1:\n    xorl %eax, %eax\n    ret\n.Lswbfixa_entry__shrinkwrap_save:\n    callq _tl_swbfix_opaque\n    jmp .Lswbfixa_ret\n.Lswbfixa_entry__shrinkwrap_bare0:\n    movl $1, %eax\n    ret\n")
-
-(define (compiler-backend-swb-fix-inside-labels) : (__tl_dyn-array i64)
-  (__tl_make-array
-    (ir.compiler-ir-label "entry")
-    (ir.compiler-ir-label "if_then.0")
-    (ir.compiler-ir-label "entry__shrinkwrap_bare1")
-    (ir.compiler-ir-label "entry__shrinkwrap_save")
-    (ir.compiler-ir-label "entry__shrinkwrap_bare0")))
-
-(define (compiler-backend-swb-fix-inside-refused-ok?) : bool
-  (let
-    [refused : backend.CompilerBackendSwbPlan
-      (compiler-backend-swb-fix-plan-for
-        (string.copy (& compiler-backend-swb-fix-inside-text))
-        "swbfixa"
-        ".Lswbfixa_ret"
-        (compiler-backend-swb-fix-inside-labels)
-        (ir.compiler-ir-label "entry__shrinkwrap_save"))]
-    [unguarded : backend.CompilerBackendSwbPlan
-      (compiler-backend-swb-fix-plan-for
-        (string.copy (& compiler-backend-swb-fix-inside-text))
-        "swbfixa"
-        ".Lswbfixa_ret"
-        (compiler-backend-swb-fix-inside-labels)
-        (ir.compiler-ir-label-none))]
-    (and
-      ;; With form (a) active the guard block is above its frontier: refused.
-      (not (ir.compiler-ir-label-some? refused.label))
-      ;; The refusal is the frontier rule and nothing else: the very same text
-      ;; still places when no form (a) frontier is declared.
-      (ir.compiler-ir-label-some? unguarded.label)
-      (= unguarded.label (ir.compiler-ir-label "if_then.0")))))
-
-;; (8b) Variant (ii), the observed `fmt-diff-line-eq?` shape: the bare clone is
-;; reachable from the guard AND from the entry, so TD-1 sees a single
-;; well-formedness violator and would duplicate it -- keeping the bare clone as
-;; "the framed original".  Refused twice over: by the frontier rule, and by the
-;; dup-candidate rule that never lets a bare clone be that original.
-(define compiler-backend-swb-fix-shared-text : String
-  ".Lswbfixb_entry:\n    cmpq %rdx, %rsi\n    jge .Lswbfixb_entry__shrinkwrap_bare0\n.Lswbfixb_if_then.0:\n    cmpq %r9, %r8\n    jl .Lswbfixb_entry__shrinkwrap_save\n.Lswbfixb_entry__shrinkwrap_bare0:\n    xorl %eax, %eax\n    ret\n.Lswbfixb_entry__shrinkwrap_save:\n    callq _tl_swbfix_opaque\n    jmp .Lswbfixb_ret\n")
-
-(define (compiler-backend-swb-fix-shared-labels) : (__tl_dyn-array i64)
-  (__tl_make-array
-    (ir.compiler-ir-label "entry")
-    (ir.compiler-ir-label "if_then.0")
-    (ir.compiler-ir-label "entry__shrinkwrap_bare0")
-    (ir.compiler-ir-label "entry__shrinkwrap_save")))
-
-;; The same shape with ordinary block names: no form (a) label anywhere, so the
-;; tail IS duplicable and the placement lands on the guard.  This is the control
-;; that proves (8b) is refused for the bare-clone reason alone.
-(define compiler-backend-swb-fix-plain-text : String
-  ".Lswbfixd_entry:\n    cmpq %rdx, %rsi\n    jge .Lswbfixd_join.0\n.Lswbfixd_if_then.0:\n    cmpq %r9, %r8\n    jl .Lswbfixd_body.0\n.Lswbfixd_join.0:\n    xorl %eax, %eax\n    ret\n.Lswbfixd_body.0:\n    callq _tl_swbfix_opaque\n    jmp .Lswbfixd_ret\n")
-
-(define (compiler-backend-swb-fix-plain-labels) : (__tl_dyn-array i64)
-  (__tl_make-array
-    (ir.compiler-ir-label "entry")
-    (ir.compiler-ir-label "if_then.0")
-    (ir.compiler-ir-label "join.0")
-    (ir.compiler-ir-label "body.0")))
-
-(define (compiler-backend-swb-fix-shared-refused-ok?) : bool
-  (let
-    [refused : backend.CompilerBackendSwbPlan
-      (compiler-backend-swb-fix-plan-for
-        (string.copy (& compiler-backend-swb-fix-shared-text))
-        "swbfixb"
-        ".Lswbfixb_ret"
-        (compiler-backend-swb-fix-shared-labels)
-        (ir.compiler-ir-label "entry__shrinkwrap_save"))]
-    [dup-refused : backend.CompilerBackendSwbPlan
-      (compiler-backend-swb-fix-plan-for
-        (string.copy (& compiler-backend-swb-fix-shared-text))
-        "swbfixb"
-        ".Lswbfixb_ret"
-        (compiler-backend-swb-fix-shared-labels)
-        (ir.compiler-ir-label-none))]
-    [plain : backend.CompilerBackendSwbPlan
-      (compiler-backend-swb-fix-plan-for
-        (string.copy (& compiler-backend-swb-fix-plain-text))
-        "swbfixd"
-        ".Lswbfixd_ret"
-        (compiler-backend-swb-fix-plain-labels)
-        (ir.compiler-ir-label-none))]
-    (and
-      ;; The frontier rule refuses it ...
-      (not (ir.compiler-ir-label-some? refused.label))
-      ;; ... and so does the dup-candidate rule on its own.
-      (not (ir.compiler-ir-label-some? dup-refused.label))
-      ;; The identical shape with ordinary names still places, with the tail
-      ;; duplicated -- so the two refusals above are about the labels, not
-      ;; about the shape being inadmissible.
-      (ir.compiler-ir-label-some? plain.label)
-      (= plain.label (ir.compiler-ir-label "if_then.0"))
-      (> plain.dup-site-count 0))))
-
-;; (8c) The positive control: S IS form (a)'s saving block.  The refusal is
-;; precise, not blanket -- the general form is still allowed to confirm form
-;; (a)'s own frontier.
-(define compiler-backend-swb-fix-frontier-text : String
-  ".Lswbfixc_entry:\n    cmpq %rdx, %rsi\n    jge .Lswbfixc_entry__shrinkwrap_bare0\n.Lswbfixc_entry__shrinkwrap_save:\n    callq _tl_swbfix_opaque\n    jmp .Lswbfixc_ret\n.Lswbfixc_entry__shrinkwrap_bare0:\n    xorl %eax, %eax\n    ret\n")
-
-(define (compiler-backend-swb-fix-frontier-labels) : (__tl_dyn-array i64)
-  (__tl_make-array
-    (ir.compiler-ir-label "entry")
-    (ir.compiler-ir-label "entry__shrinkwrap_save")
-    (ir.compiler-ir-label "entry__shrinkwrap_bare0")))
-
-(define (compiler-backend-swb-fix-frontier-placed-ok?) : bool
-  (let
-    [plan : backend.CompilerBackendSwbPlan
-      (compiler-backend-swb-fix-plan-for
-        (string.copy (& compiler-backend-swb-fix-frontier-text))
-        "swbfixc"
-        ".Lswbfixc_ret"
-        (compiler-backend-swb-fix-frontier-labels)
-        (ir.compiler-ir-label "entry__shrinkwrap_save"))]
-    [missing : backend.CompilerBackendSwbPlan
-      (compiler-backend-swb-fix-plan-for
-        (string.copy (& compiler-backend-swb-fix-frontier-text))
-        "swbfixc"
-        ".Lswbfixc_ret"
-        (compiler-backend-swb-fix-frontier-labels)
-        (ir.compiler-ir-label "entry__shrinkwrap_absent"))]
-    (and
-      (ir.compiler-ir-label-some? plan.label)
-      (= plan.label (ir.compiler-ir-label "entry__shrinkwrap_save"))
-      ;; Fail closed: form (a) active but its saving block does not resolve to
-      ;; a node of the analysed text.
-      (not (ir.compiler-ir-label-some? missing.label)))))
-
-;; (8d) The dup-candidate refusal on its own, plus the label classifier it is
-;; built from.  A bare clone is never the framed original; the same node with
-;; an ordinary name is.
-(define (compiler-backend-swb-fix-label-clone? [label : String]) : bool
-  (let
-    [data : (Ptr u8)
-      (unsafe
-        (string-data label))]
-    (backend.compiler-backend-swb-bare-clone-label?
-      data
-      0
-      (string.string-length label))))
-
-(define (compiler-backend-swb-fix-dup-candidate-ok?) : bool
-  (let
-    [flags : (__tl_dyn-array i64) (__tl_make-array i64 2)]
-    [succ-count : (__tl_dyn-array i64) (__tl_make-array i64 2)]
-    [block-start : (__tl_dyn-array i64) (__tl_make-array i64 2)]
-    [clone : (__tl_dyn-array i64) (__tl_make-array i64 2)]
-    [plain : (__tl_dyn-array i64) (__tl_make-array i64 2)]
-    [_init : unit
-      (begin
-        (set! (array-ref flags 1) backend.compiler-backend-swb-flag-return)
-        (set! (array-ref succ-count 1) 0)
-        (set! (array-ref block-start 1) 1)
-        (set! (array-ref clone 1) 1)
-        (set! (array-ref plain 1) 0))]
-    (and
-      ;; A tail whose label is a form (a) bare clone is never duplicable ...
-      (not
-        (backend.compiler-backend-swb-dup-candidate?
-          flags
-          succ-count
-          block-start
-          clone
-          1
-          0))
-      ;; ... while the identical node with an ordinary label still is.
-      (backend.compiler-backend-swb-dup-candidate?
-        flags
-        succ-count
-        block-start
-        plain
-        1
-        0)
-      ;; The classifier: prefix plus at least one digit, nothing else.
-      (compiler-backend-swb-fix-label-clone? ".Lf17263_entry__shrinkwrap_bare0")
-      (compiler-backend-swb-fix-label-clone? ".Lf1_e__shrinkwrap_bare12")
-      (not (compiler-backend-swb-fix-label-clone? ".Lf1_e__shrinkwrap_bare"))
-      (not (compiler-backend-swb-fix-label-clone? ".Lf1_e__shrinkwrap_save"))
-      (not (compiler-backend-swb-fix-label-clone? ".Lf1_if_then.0"))
-      (not (compiler-backend-swb-fix-label-clone? ".Lf1_e__shrinkwrap_bar0"))
-      ;; The span is what is tested, so a truncated span cannot match either.
-      (not (compiler-backend-swb-fix-label-clone? "_bare0")))))
-
-;; (7) Windows is unchanged. Its unwind program describes a prologue at the
-;; function symbol and the `.seh_*` opcodes may not follow an interior label, so
-;; the same source that shrink-wraps on Linux keeps entry placement here. The
-;; target-parity gate accepts that divergence explicitly.
-(define (compiler-backend-swb-windows-unchanged-ok?) : bool
-  (compiler-backend-swb-entry-placed?
-    (compiler-backend-swb-body-for
-      (string.copy (& compiler-backend-swb-global-guard-source))
-      (be_state.CompilerBackendTarget.Windows)
-      "_tl_swb_invalidate")))
 
 (define (compiler-backend-scavenge-occupancy-cache-ok?) : bool
   (let
@@ -40786,9 +39609,9 @@ entry:
     2))
 
 ;; var 0: hull [0,16] made of segments [0,4] and [12,16] -- dead over 6..10.
-;; var 1: hull [0,16] with no segment row at all, the shape the const-hoist and
-;; scratch-plan pseudo-vars have once they are appended past the emitted
-;; function's own var count.
+;; var 1: hull [0,16] with no segment row at all, the shape scratch-plan
+;; pseudo-vars have once they are appended past the emitted function's own var
+;; count.
 (define (compiler-backend-scavenge-segment-masks [rows : i64]) : (__tl_dyn-array
     i64)
   (let
@@ -43200,25 +42023,7 @@ b_keep:
         (be_state.compiler-backend-function-scratch-set-i64!
           function-b
           be_state.compiler-backend-scratch-i64-cycle-temp-used-count
-          2)
-        ;; Interleave labels and placement to check that each side of the
-        ;; label gets only its own injections, in plan order.
-        (be_state.compiler-backend-function-scratch-set-i64!
-          function-b
-          be_state.compiler-backend-scratch-i64-const-hoist-inject-count
-          4)
-        (be_state.compiler-backend-function-scratch-set-i64-array!
-          function-b
-          be_state.compiler-backend-scratch-i64-array-const-hoist-inject-labels
-          (__tl_make-array 73 74 73 73))
-        (be_state.compiler-backend-function-scratch-set-string-array!
-          function-b
-          be_state.compiler-backend-scratch-string-array-const-hoist-inject-texts
-          (__tl_make-array "B_CONST\n" "OTHER\n" "PRE\n" "B_SECOND\n"))
-        (be_state.compiler-backend-function-scratch-set-bool-array!
-          function-b
-          be_state.compiler-backend-scratch-bool-array-const-hoist-inject-pres
-          (__tl_make-array false false true false)))]
+          2))]
     [fixed-excludes : (__tl_dyn-array String)
       (__tl_make-array "%rcx" "%rax" "%rdx")]
     [scratch-gp-a : String
@@ -43244,8 +42049,6 @@ b_keep:
       (be_scalar.compiler-backend-cycle-temp-slot-with-backend-state state-a 0)]
     [scratch-cycle-a1 : String
       (be_scalar.compiler-backend-cycle-temp-slot-with-backend-state state-a 1)]
-    [scratch-b-output-before : String
-      (be_scalar.compiler-backend-const-hoist-injection-for function-b 73 false)]
     [scratch-before-reset : bool
       (and
         (not (string.eq scratch-gp-a "%rcx"))
@@ -43263,20 +42066,7 @@ b_keep:
           (be_state.compiler-backend-function-scratch-i64
             function-a
             be_state.compiler-backend-scratch-i64-cycle-temp-used-count)
-          2)
-        (string.eq scratch-b-output-before "B_CONST\nB_SECOND\n")
-        (string.eq
-          (be_scalar.compiler-backend-const-hoist-injection-for
-            function-b
-            73
-            true)
-          "PRE\n")
-        (string.eq
-          (be_scalar.compiler-backend-const-hoist-injection-for
-            function-b
-            74
-            true)
-          ""))]
+          2))]
     [_reset-failed-a : unit
       (be_state.compiler-backend-function-state-reset! function-a)]
     [failure-result : be_state.ResultCompilerBackendBuffer
@@ -43307,8 +42097,6 @@ b_keep:
     [retired-stays-retired : bool
       (not
         (be_state.compiler-backend-state-function-state-active? failure-state-a))]
-    [scratch-b-output-after : String
-      (be_scalar.compiler-backend-const-hoist-injection-for function-b 73 false)]
     [scratch-after-failure : bool
       (and
         (=
@@ -43330,8 +42118,7 @@ b_keep:
           (be_state.compiler-backend-function-scratch-i64
             function-b
             be_state.compiler-backend-scratch-i64-cycle-temp-used-count)
-          2)
-        (string.eq scratch-b-output-after scratch-b-output-before))]
+          2))]
     [b-after : be_state.ResultCompilerBackend
       (compiler-backend-emit-test-instrs-target-with-backend-state
         b-instrs
@@ -43874,9 +42661,8 @@ b_keep:
                return %2")))
       (__tl_make-array 0 2 3 1))))
 
-;; Size-optimized and non-full builds pass `sink?` false, and a block in the
-;; pinned prefix -- the early-exit shrink-wrap's, rendered by index -- never
-;; moves. Nor does a return arm in a function whose returns share an epilogue
+;; Size-optimized and non-full builds pass `sink?` false, and a block before the
+;; pin index never moves. Nor does a return arm in a function whose returns share an epilogue
 ;; (`keep-tail?`, a function that restores callee-saved registers). All three
 ;; leave the same guard alone.
 (define (compiler-backend-placement-return-arm-gates-ok?) : bool
@@ -43911,56 +42697,6 @@ b_keep:
           (& (__tl_make-array i64 0)))
           [(Some _) false]
           [(No) true])])))
-
-;; Form (a)'s saving block carries the shrink-wrap prologue and (on Win64) the
-;; .pdata range start. A cold frontier makes the saving block cold through its
-;; jump; cold sinking must still leave it ahead of every framed body block or
-;; those blocks run (and would unwind) before the prologue spliced at it.
-(define compiler-backend-shrinkwrap-cold-save-source : String
-  "(define (cold [x : i64]) (:cold) : i64 (+ (* x 3) 7))
-(define (f [q : i64] [r : i64] [w : (MutPtr i64)]) : i64
-  (when (< q 0) (return 0))
-  (let [k : i64 (cold r)]
-    (let [j : i64 0]
-      (while (< j q) (set! r (bit-xor r (+ j k))) (set! j (+ j 1))))
-    (match (bit-and r 3)
-      [0 (cold k)]
-      [1 (cold (+ k 1))]
-      [2 (cold (+ k 2))]
-      [_ (unsafe (ptr-read w))])))
-(define (main) : i64
-  (f 1 4 (unsafe (int->ptr (cast 8 : u64) : (MutPtr i64)))))")
-
-(define (compiler-backend-shrinkwrap-cold-save-target-ok?
-  [target : be_state.CompilerBackendTarget]) : bool
-  (match (compiler-backend-emit-source-opt2-for-target
-    (string.copy (& compiler-backend-shrinkwrap-cold-save-source))
-    target)
-    [(Ok asm)
-      (let
-        [body : String (compiler-backend-asm-function-body asm "_tl_f")]
-        [save : i64
-          (backend.compiler-backend-string-find-from
-            body
-            "__shrinkwrap_save:\n"
-            0)]
-        (and
-          (> save 0)
-          (let
-            [prefix : String (string.substring body 0 save)]
-            (and
-              (not (string.contains (& prefix) "call "))
-              (not (string.contains (& prefix) "%rsp"))
-              (not (string.contains (& prefix) "subq $"))
-              (not (string.contains (& prefix) "addq $"))))))]
-    [(Err _) false]))
-
-(define (compiler-backend-shrinkwrap-cold-save-order-ok?) : bool
-  (and
-    (compiler-backend-shrinkwrap-cold-save-target-ok?
-      (be_state.CompilerBackendTarget.Windows))
-    (compiler-backend-shrinkwrap-cold-save-target-ok?
-      (be_state.CompilerBackendTarget.Linux))))
 
 ;; The Windows end of the pass, built at the IR level so no source-level
 ;; transform (the unroller renames this exact loop) can move the shape out from
@@ -44096,7 +42832,6 @@ b_keep:
     (compiler-backend-placement-return-arm-veto-ok?)
     (compiler-backend-placement-return-heuristic-ok?)
     (compiler-backend-placement-return-arm-gates-ok?)
-    (compiler-backend-shrinkwrap-cold-save-order-ok?)
     (compiler-backend-placement-windows-seh-shape-ok?)))
 
 ;; ---------------------------------------------------------------------------
@@ -44547,14 +43282,11 @@ entry:
             (unless
               windows?
               (test.assert-true
-                (and
-                  (compiler-backend-swb-sunk? wrapped)
-                  (asm-lacks? wrapped "__shrinkwrap")
-                  (asm-has?
-                    wrapped
-                    "call other_bounds\n"
-                    "call tl_oob_abort\n    ud2\n"))
-                "a shared failure target must not force a frame on the bare exit"))
+                (asm-has?
+                  wrapped
+                  "call other_bounds\n"
+                  "call tl_oob_abort\n    ud2\n")
+                "a shared failure target keeps both plain abort calls"))
             (test.assert-true
               (compiler-backend-plain-abort-caller?
                 (compiler-backend-asm-function-body asm "_tl_idx")
@@ -45037,28 +43769,8 @@ entry:
         (compiler-backend-scratch-csr-mask-saved-ok?)
         (compiler-backend-scavenge-emergency-respects-exclude-ok?)
         (compiler-backend-emit-current-count-gate-ok?)
-        (compiler-backend-const-hoist-candidates-abi-ok?)
-        (compiler-backend-const-hoist-award-weight-ok?)
-        (compiler-backend-const-hoist-award-tie-ok?)
         (compiler-backend-callful-preheader-wide-literal-ok?)
         (compiler-backend-spmd-call-loop-divmod-ok?)
-        (compiler-backend-shrinkwrap-admission-state-ok?)
-        (compiler-backend-shrinkwrap-large-guard-win64-ok?)
-        (compiler-backend-shrinkwrap-flip-ok?)
-        (compiler-backend-swb-global-guard-ok?)
-        (compiler-backend-swb-two-exit-ok?)
-        (compiler-backend-swb-dispatch-ok?)
-        (compiler-backend-swb-entry-slot-ok?)
-        (compiler-backend-swb-loop-call-ok?)
-        (compiler-backend-swb-merge-ok?)
-        (compiler-backend-swb-dup-tail-bound-ok?)
-        (compiler-backend-swb-apply-dup-ok?)
-        (compiler-backend-swb-implicit-return-ok?)
-        (compiler-backend-swb-fix-inside-refused-ok?)
-        (compiler-backend-swb-fix-shared-refused-ok?)
-        (compiler-backend-swb-fix-frontier-placed-ok?)
-        (compiler-backend-swb-fix-dup-candidate-ok?)
-        (compiler-backend-swb-windows-unchanged-ok?)
         (compiler-backend-scavenge-occupancy-cache-ok?)
         (compiler-backend-scavenge-segment-occupancy-ok?)
         (compiler-backend-scavenge-segment-pick-ok?)
@@ -46353,78 +45065,11 @@ entry:
       (asm-lacks? asm ".L_tl_fs_remove_dir_status:\n")
       (asm-lacks? asm ".L_tl_fs_rename_status:\n"))))
 
-;; Backend-smoke regression for the fail-closed splice predicate.  Exercise a
-;; missing needle at each of the three stages, plus the fully replaced and
-;; inactive cases used by ordinary function emission.
-(define (compiler-backend-shrinkwrap-splice-fallback-ok?) : bool
-  (let
-    [body : String "guard\nsave:\n"]
-    [guarded : String
-      (string.replace (string.copy (& body)) "guard\n" "incoming-guard\n")]
-    [final-body : String
-      (str_cat.str-cat
-        "mode\n"
-        (string.replace (string.copy (& guarded)) "save:\n" "save:\nprologue\n")
-        "")]
-    ;; Stage 1 drift: the planned guard is not in the emitted body.
-    ;; Stage 2 drift: the saving label never reached the guarded body.
-    ;; Stage 3 drift: the saving label never reached the rebased body.
-    ;; The clean case replaces every needle and the inactive case never fires.
-    ;; The identity case (planned guard == incoming guard, which is what a
-    ;; guard reading only ABI-pinned parameters renders as) is NOT drift.
-    (and
-      (backend.compiler-backend-shrinkwrap-splice-fallback-required?
-        true
-        body
-        "absent-guard\n"
-        guarded
-        "save:\n"
-        final-body)
-      (backend.compiler-backend-shrinkwrap-splice-fallback-required?
-        true
-        body
-        "guard\n"
-        "incoming-guard\n"
-        "save:\n"
-        final-body)
-      (backend.compiler-backend-shrinkwrap-splice-fallback-required?
-        true
-        body
-        "guard\n"
-        guarded
-        "save:\n"
-        "mode\nincoming-guard\n")
-      (not
-        (backend.compiler-backend-shrinkwrap-splice-fallback-required?
-          true
-          body
-          "guard\n"
-          guarded
-          "save:\n"
-          final-body))
-      (not
-        (backend.compiler-backend-shrinkwrap-splice-fallback-required?
-          true
-          body
-          body
-          body
-          "save:\n"
-          body))
-      (not
-        (backend.compiler-backend-shrinkwrap-splice-fallback-required?
-          false
-          body
-          "absent-guard\n"
-          body
-          "absent-save:\n"
-          body)))))
-
 (define (compiler-backend-runtime-helper-asm-ok?) : bool
   (match (backend.compiler-backend-emit-source
     (compiler-backend-runtime-helper-source))
     [(Ok asm)
       (and
-        (compiler-backend-shrinkwrap-splice-fallback-ok?)
         (be_state.backend-and8
           (asm-has? asm ".globl tl_alloc\n")
           (asm-has? asm "tl_alloc:\n")
@@ -47378,46 +46023,6 @@ entry:
   (be_state.compiler-backend-function-state-set-i64-array!
     (be_state.compiler-backend-state-function-state backend-state)
     be_state.compiler-backend-function-i64-array-addr-of-forwarding-src
-    value))
-
-(define (set-scratch-const-hoist-frame-count!
-  [function-state : be_state.CompilerBackendFunctionState]
-  [value : i64]) : unit
-  (be_state.compiler-backend-function-scratch-set-i64!
-    function-state
-    be_state.compiler-backend-scratch-i64-const-hoist-frame-count
-    value))
-
-(define (set-scratch-const-hoist-frame-rbx!
-  [function-state : be_state.CompilerBackendFunctionState]
-  [value : bool]) : unit
-  (be_state.compiler-backend-function-scratch-set-bool!
-    function-state
-    be_state.compiler-backend-scratch-bool-const-hoist-frame-rbx
-    value))
-
-(define (set-scratch-const-hoist-inject-count!
-  [function-state : be_state.CompilerBackendFunctionState]
-  [value : i64]) : unit
-  (be_state.compiler-backend-function-scratch-set-i64!
-    function-state
-    be_state.compiler-backend-scratch-i64-const-hoist-inject-count
-    value))
-
-(define (set-scratch-const-hoist-site-count!
-  [function-state : be_state.CompilerBackendFunctionState]
-  [value : i64]) : unit
-  (be_state.compiler-backend-function-scratch-set-i64!
-    function-state
-    be_state.compiler-backend-scratch-i64-const-hoist-site-count
-    value))
-
-(define (set-scratch-const-hoist-site-regs!
-  [function-state : be_state.CompilerBackendFunctionState]
-  [value : (__tl_dyn-array i64)]) : unit
-  (be_state.compiler-backend-function-scratch-set-i64-array!
-    function-state
-    be_state.compiler-backend-scratch-i64-array-const-hoist-site-regs
     value))
 
 (define (set-state-current-phi-targets!
@@ -53642,101 +52247,6 @@ entry:
           "warm function skips compact switch table at -O1 even on Win64/PIC")])
     (backend.compiler-backend-state-release-final-arenas! state-o2)
     (backend.compiler-backend-state-release-final-arenas! state-o1)))
-
-(test
-  c60-swb-plan-refuses-anchored-rbp-frame-store-bypass
-  (let
-    [labels : (__tl_dyn-array i64)
-      (__tl_make-array
-        (ir.compiler-ir-label "entry")
-        (ir.compiler-ir-label "body")
-        (ir.compiler-ir-label "early"))]
-    [store-text : String
-      ".Lswbanchor_entry:\n    cmpq %rdx, %rsi\n    jge .Lswbanchor_early\n.Lswbanchor_body:\n    callq _tl_swbfix_opaque\n    jmp .Lswbanchor_ret\n.Lswbanchor_early:\n    movq %rdi, 16(%rbp)\n    addq $240, %rsp\n    popq %rbp\n    ret\n"]
-    [clean-text : String
-      ".Lswbanchor_entry:\n    cmpq %rdx, %rsi\n    jge .Lswbanchor_early\n.Lswbanchor_body:\n    callq _tl_swbfix_opaque\n    jmp .Lswbanchor_ret\n.Lswbanchor_early:\n    xorl %eax, %eax\n    addq $240, %rsp\n    popq %rbp\n    ret\n"]
-    [reload-text : String
-      ".Lswbanchor_entry:\n    cmpq %rdx, %rsi\n    jge .Lswbanchor_early\n.Lswbanchor_body:\n    callq _tl_swbfix_opaque\n    jmp .Lswbanchor_ret\n.Lswbanchor_early:\n    movq -8(%rbp), %r12\n    addq $240, %rsp\n    popq %rbp\n    ret\n"]
-    [store-fpo : backend.CompilerBackendSwbPlan
-      (backend.compiler-backend-swb-plan-for
-        store-text
-        "swbanchor"
-        ".Lswbanchor_ret"
-        0
-        (ir.compiler-ir-label-none)
-        (&
-          (compiler-backend-swb-fix-block-list
-            (__tl_make-array
-              (ir.compiler-ir-label "entry")
-              (ir.compiler-ir-label "body")
-              (ir.compiler-ir-label "early"))))
-        false)]
-    [store-framed : backend.CompilerBackendSwbPlan
-      (backend.compiler-backend-swb-plan-for
-        store-text
-        "swbanchor"
-        ".Lswbanchor_ret"
-        0
-        (ir.compiler-ir-label-none)
-        (&
-          (compiler-backend-swb-fix-block-list
-            (__tl_make-array
-              (ir.compiler-ir-label "entry")
-              (ir.compiler-ir-label "body")
-              (ir.compiler-ir-label "early"))))
-        true)]
-    [clean-fpo : backend.CompilerBackendSwbPlan
-      (backend.compiler-backend-swb-plan-for
-        clean-text
-        "swbanchor"
-        ".Lswbanchor_ret"
-        0
-        (ir.compiler-ir-label-none)
-        (&
-          (compiler-backend-swb-fix-block-list
-            (__tl_make-array
-              (ir.compiler-ir-label "entry")
-              (ir.compiler-ir-label "body")
-              (ir.compiler-ir-label "early"))))
-        false)]
-    [reload-fpo : backend.CompilerBackendSwbPlan
-      (backend.compiler-backend-swb-plan-for
-        reload-text
-        "swbanchor"
-        ".Lswbanchor_ret"
-        0
-        (ir.compiler-ir-label-none)
-        (&
-          (compiler-backend-swb-fix-block-list
-            (__tl_make-array
-              (ir.compiler-ir-label "entry")
-              (ir.compiler-ir-label "body")
-              (ir.compiler-ir-label "early"))))
-        false)]
-    [reload-framed : backend.CompilerBackendSwbPlan
-      (backend.compiler-backend-swb-plan-for
-        reload-text
-        "swbanchor"
-        ".Lswbanchor_ret"
-        0
-        (ir.compiler-ir-label-none)
-        (& (compiler-backend-swb-fix-block-list labels))
-        true)]
-    (test.assert-true
-      (not (ir.compiler-ir-label-some? store-fpo.label))
-      "swb refuses bare bypass on anchored %rbp frame store (FPO/anchored mode)")
-    (test.assert-true
-      (not (ir.compiler-ir-label-some? store-framed.label))
-      "swb refuses bare bypass on %rbp frame store even with movq CSR epilogues enabled")
-    (test.assert-true
-      (= clean-fpo.label (ir.compiler-ir-label "body"))
-      "swb still places on body when early return only has addq/popq/ret epilogue")
-    (test.assert-true
-      (not (ir.compiler-ir-label-some? reload-fpo.label))
-      "swb does not treat movq D(%rbp), %CSR as epilogue under FPO/anchored frames")
-    (test.assert-true
-      (= reload-framed.label (ir.compiler-ir-label "body"))
-      "swb still recognizes movq D(%rbp), %CSR epilogue reloads on traditional %rbp frames")))
 
 (test
   c60-compact-switch-bails-on-large-sysv-memory-call-args
