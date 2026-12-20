@@ -81,16 +81,34 @@
 
 (define (flush-chunk!
   [out : (&mut buf.ByteBufBuilder)]
-  [chunks : (&mut str_vec.Vec)]) : unit
+  [chunks : (&mut str_vec.Vec)]
+  [out-arena : arena.Arena]) : unit
   (when
     (> out.len 0)
-    (str_vec.push-ref! chunks (buf.byte-buf-builder-finish-string out))
+    (let
+      [n : i64 out.len]
+      [prev : arena.Arena (arena.current)]
+      [view : String
+        (unsafe
+          (string-from-bytes
+            (ptr-cast (__tl_array-data out.slots) : (Ptr u8))
+            n))]
+      (unsafe
+        ;; lint-allow: raw-arena-op
+        (arena.set! out-arena))
+      (let
+        [chunk : String (string.copy (& view))]
+        (str_vec.push-ref! chunks chunk))
+      (unsafe
+        ;; lint-allow: raw-arena-op
+        (arena.set! prev)))
     (set! out.len 0)))
 
 (define (maybe-flush-chunk!
   [out : (&mut buf.ByteBufBuilder)]
-  [chunks : (&mut str_vec.Vec)]) : unit
-  (when (>= out.len 524288) (flush-chunk! out chunks)))
+  [chunks : (&mut str_vec.Vec)]
+  [out-arena : arena.Arena]) : unit
+  (when (>= out.len 524288) (flush-chunk! out chunks out-arena)))
 
 (define (push-octal-byte! [out : (&mut buf.ByteBufBuilder)] [v : i64]) : unit
   (push-char! out '\\')
@@ -172,15 +190,35 @@
 (define (name-map-mark! [m : (&mut name_map.Map)] [key : (& str)]) : unit
   (unless (name-map-has? m key) (name_map.insert-ref! m (string.copy key) 1)))
 
-(define (mark-symbol-name! [m : (&mut name_map.Map)] [raw : (& str)]) : unit
+(define (quoted-symbol? [raw : (& str)]) : bool
   (let
-    [u : String (mir_obj.mir-unquote-symbol raw)]
-    (name-map-mark! m (& u))))
+    [n : i64 (string.string-length raw)]
+    (and
+      (> n 2)
+      (= (string.string-ref raw 0) '"')
+      (= (string.string-ref raw (- n 1)) '"'))))
+
+(define (push-unquoted-sym! [out : (&mut buf.ByteBufBuilder)] [raw : (& str)]) : unit
+  (if (quoted-symbol? raw)
+    (let
+      [n : i64 (string.string-length raw)]
+      (for [i (iterator.range 1 (- n 1))]
+        (push-byte! out (cast (string.string-ref raw i) : i64))))
+    (push-str! out raw)))
+
+(define (mark-symbol-name! [m : (&mut name_map.Map)] [raw : (& str)]) : unit
+  (if (quoted-symbol? raw)
+    (let
+      [u : String (mir_obj.mir-unquote-symbol raw)]
+      (name-map-mark! m (& u)))
+    (name-map-mark! m raw)))
 
 (define (has-symbol-name? [m : (& name_map.Map)] [raw : (& str)]) : bool
-  (let
-    [u : String (mir_obj.mir-unquote-symbol raw)]
-    (name-map-has? m (& u))))
+  (if (quoted-symbol? raw)
+    (let
+      [u : String (mir_obj.mir-unquote-symbol raw)]
+      (name-map-has? m (& u)))
+    (name-map-has? m raw)))
 
 ;; ---- Register, mnemonic and operand formatting ----------------------------
 (define (reg-name [reg : i64] [width : i64]) : String
@@ -1230,7 +1268,7 @@
       [coff (push-str! out ".section .rdata$TLBTM,\"dr\"\n")]
       [function-section
         (push-str! out ".section tl_backtrace_map_data,\"ao\",@progbits,")
-        (push-str! out (& (mir_obj.mir-unquote-symbol fn-sym)))
+        (push-unquoted-sym! out fn-sym)
         (push-nl! out)]
       [else
         (push-str!
@@ -1342,29 +1380,18 @@
       (push-nl! out)]
     [else
       (push-str! out ".section \".text.")
-      (push-str! out (& (mir_obj.mir-unquote-symbol (& fn-unit.symbol))))
+      (push-unquoted-sym! out (& fn-unit.symbol))
       (push-str! out "\",\"ax\",@progbits\n")]))
 
 (define (print-mir-instr!
   [out : (&mut buf.ByteBufBuilder)]
   [ins : (& mir_obj.MirInstr)]
-  [block-labels : (& (__tl_dyn-array String))]
   [object-unit : (& mir_obj.MirObjectUnit)]
   [interned : (&mut name_map.Map)]
   [fmt-arena : arena.Arena]) : unit
   (let
     [opcode : i64 (cast ins.op : i64)]
     (cond
-      [(= opcode mir_obj.mir-op-jmp)
-        (push-str! out "    jmp ")
-        (push-str! out (& (array-ref block-labels ins.imm)))
-        (push-nl! out)]
-      [(= opcode mir_obj.mir-op-jcc)
-        (push-str! out "    j")
-        (push-str! out (& (raw-cc-name (cast ins.cc : i64))))
-        (push-char! out ' ')
-        (push-str! out (& (array-ref block-labels ins.imm)))
-        (push-nl! out)]
       [(= opcode mir_obj.mir-op-label)
         (let
           [nm (& (array-ref object-unit.fn-syms.slots ins.imm))]
@@ -1774,13 +1801,26 @@
                         (= (+ k 1) hi)
                         (mir_obj.mir-jmp-lands? (& ins) b (& lands)))
                       (continue))
-                    (print-mir-instr!
-                      out
-                      (& ins)
-                      (& block-labels)
-                      object-unit
-                      interned
-                      fmt)
+                    (let
+                      [op-code : i64 (cast ins.op : i64)]
+                      (cond
+                        [(= op-code mir_obj.mir-op-jmp)
+                          (push-str! out "    jmp ")
+                          (push-str! out (& (array-ref block-labels ins.imm)))
+                          (push-nl! out)]
+                        [(= op-code mir_obj.mir-op-jcc)
+                          (push-str! out "    j")
+                          (push-str! out (& (raw-cc-name (cast ins.cc : i64))))
+                          (push-char! out ' ')
+                          (push-str! out (& (array-ref block-labels ins.imm)))
+                          (push-nl! out)]
+                        [else
+                          (print-mir-instr!
+                            out
+                            (& ins)
+                            object-unit
+                            interned
+                            fmt)]))
                     (when
                       dbg?
                       (print-debug-after!
@@ -1868,6 +1908,7 @@
 (define (print-all-functions!
   [out : (&mut buf.ByteBufBuilder)]
   [chunks : (&mut str_vec.Vec)]
+  [out-arena : arena.Arena]
   [object-unit : (& u mir_obj.MirObjectUnit)]
   [legacy : (& LegacyFacts)]
   [interned : (&mut name_map.Map)]) : unit
@@ -1927,7 +1968,7 @@
                   (&mut uw)
                   fmt)
                 (arena.rewind-safe! phase))
-              (maybe-flush-chunk! out chunks))))))))
+              (maybe-flush-chunk! out chunks out-arena))))))))
 
 ;; ---- Static data section & item printing ----------------------------------
 (define (align-log2 [alignment : i64]) : i64
@@ -1960,15 +2001,15 @@
         (push-str! out ".section .rodata\n"))]
     [(ElfSectionedRodata symbol)
       (push-str! out ".section \".rodata.")
-      (push-str! out (& (mir_obj.mir-unquote-symbol symbol)))
+      (push-unquoted-sym! out symbol)
       (push-str! out "\",\"a\",@progbits\n")]
     [(ElfSectionedData symbol)
       (push-str! out ".section \".data.")
-      (push-str! out (& (mir_obj.mir-unquote-symbol symbol)))
+      (push-unquoted-sym! out symbol)
       (push-str! out "\",\"aw\",@progbits\n")]
     [(ElfSectionedBss symbol)
       (push-str! out ".section \".bss.")
-      (push-str! out (& (mir_obj.mir-unquote-symbol symbol)))
+      (push-unquoted-sym! out symbol)
       (push-str! out "\",\"aw\",@nobits\n")]
     [(CoffComdatRdata key)
       (mark-symbol-name! interned key)
@@ -2091,6 +2132,7 @@
 (define (print-all-data!
   [out : (&mut buf.ByteBufBuilder)]
   [chunks : (&mut str_vec.Vec)]
+  [out-arena : arena.Arena]
   [object-unit : (& mir_obj.MirObjectUnit)]
   [interned : (&mut name_map.Map)]) : unit
   (let
@@ -2104,7 +2146,7 @@
           object-unit
           (& (array-ref object-unit.units.slots i))
           interned)
-        (maybe-flush-chunk! out chunks))
+        (maybe-flush-chunk! out chunks out-arena))
       (begin
         ;; Tier 0: root static data (always emitted).
         (for [i (iterator.range 0 count)]
@@ -2113,7 +2155,7 @@
             (when
               (= entry.optional-tier 0)
               (print-data-unit! out coff object-unit entry interned)
-              (maybe-flush-chunk! out chunks))))
+              (maybe-flush-chunk! out chunks out-arena))))
         ;; Tier 1: live optional string descriptors.
         (for [i (iterator.range 0 count)]
           (let
@@ -2123,7 +2165,7 @@
                 (= entry.optional-tier 1)
                 (data-unit-referenced? interned object-unit entry))
               (print-data-unit! out coff object-unit entry interned)
-              (maybe-flush-chunk! out chunks))))
+              (maybe-flush-chunk! out chunks out-arena))))
         ;; Tier 2: live optional string literal byte units.
         (for [i (iterator.range 0 count)]
           (let
@@ -2133,69 +2175,95 @@
                 (= entry.optional-tier 2)
                 (data-unit-referenced? interned object-unit entry))
               (print-data-unit! out coff object-unit entry interned)
-              (maybe-flush-chunk! out chunks))))))))
+              (maybe-flush-chunk! out chunks out-arena))))))))
 
 ;; ---- Top-level entry point ------------------------------------------------
 ;; Print `object-unit` to deterministic AT&T assembly chunks mirroring
 ;; `mir-object-populate-reader!`: pre-debug -> legacy-asm -> MIR functions
 ;; (warm, cold, helpers) -> post-debug -> 3-tier pruned data units.
-;; Streams bounded 512 KiB chunks into a `TextBuf` in the caller arena so
-;; large translation units never double a multi-hundred-MiB byte buffer.
+;; Printer temporaries live in a short-lived scratch arena; only flushed
+;; 512 KiB chunks and the returned `TextBuf` enter the caller arena.
 (define (mir-object-unit-print-asm-buf
   [object-unit : (& u mir_obj.MirObjectUnit)]) : text_buf.TextBuf
   (let
+    [caller-arena : arena.Arena (arena.current)]
     [chunks : str_vec.Vec (str_vec.new)]
-    [legacy-len : i64 (string.string-length (& object-unit.legacy-asm))]
-    [out (buf.byte-buf-builder-with-capacity 1048576)]
-    [legacy (analyze-legacy object-unit)]
-    [interned (name_map.new)]
-    ;; Seed `interned` from `legacy.interned` for 3-tier pruning & blk-label.
-    (when
-      (> legacy-len 0)
-      (for [i (iterator.range 0 object-unit.items.len)]
-        (match (& (array-ref object-unit.items.slots i))
-          [(Label name)
+    [print-arena : arena.Arena (arena.make)]
+    (unsafe
+      ;; lint-allow: raw-arena-op
+      (arena.set! print-arena))
+    (let
+      [legacy-len : i64 (string.string-length (& object-unit.legacy-asm))]
+      [out (buf.byte-buf-builder-with-capacity 1048576)]
+      [legacy (analyze-legacy object-unit)]
+      [interned (name_map.new)]
+      ;; Seed `interned` from `legacy.interned` for 3-tier pruning & blk-label.
+      (when
+        (> legacy-len 0)
+        (for [i (iterator.range 0 object-unit.items.len)]
+          (match (& (array-ref object-unit.items.slots i))
+            [(Label name)
+              (when
+                (has-symbol-name? (& legacy.interned) name)
+                (mark-symbol-name! (&mut interned) name))]
+            [(Alias alias-name _ _)
+              (when
+                (has-symbol-name? (& legacy.interned) alias-name)
+                (mark-symbol-name! (&mut interned) alias-name))]
+            [_ unit]))
+        (for [i (iterator.range 0 object-unit.fn-syms.len)]
+          (let
+            [nm : (& u str) (& (array-ref object-unit.fn-syms.slots i))]
             (when
-              (has-symbol-name? (& legacy.interned) name)
-              (mark-symbol-name! (&mut interned) name))]
-          [(Alias alias-name _ _)
-            (when
-              (has-symbol-name? (& legacy.interned) alias-name)
-              (mark-symbol-name! (&mut interned) alias-name))]
-          [_ unit]))
-      (for [i (iterator.range 0 object-unit.fn-syms.len)]
-        (let
-          [nm : (& u str) (& (array-ref object-unit.fn-syms.slots i))]
-          (when
-            (has-symbol-name? (& legacy.interned) nm)
-            (mark-symbol-name! (&mut interned) nm))
-          unit)))
-    ;; 1. Pre-debug directives.
-    (if object-unit.coff
-      (print-pre-debug-windows! (&mut out) (& object-unit.debug))
-      (print-pre-debug-linux! (&mut out) (& object-unit.debug)))
-    ;; 2. Verbatim legacy assembly prefix.
-    (when
-      (> legacy-len 0)
-      (flush-chunk! (&mut out) (&mut chunks))
-      (str_vec.push-ref! (&mut chunks) (string.copy (& object-unit.legacy-asm)))
-      (unless
-        (= (string.string-ref (& object-unit.legacy-asm) (- legacy-len 1)) '\n')
-        (push-nl! (&mut out))))
-    ;; 3. MIR functions (pass 0 warm, pass 1 cold, pass 2 helpers).
-    (print-all-functions!
-      (&mut out)
-      (&mut chunks)
-      object-unit
-      (& legacy)
-      (&mut interned))
-    ;; 4. Post-debug directives (Windows CodeView checksums).
-    (when
-      object-unit.coff
-      (print-post-debug-windows! (&mut out) (& object-unit.debug)))
-    ;; 5. Static data units (with optional 3-tier pruning).
-    (print-all-data! (&mut out) (&mut chunks) object-unit (&mut interned))
-    (flush-chunk! (&mut out) (&mut chunks))
+              (has-symbol-name? (& legacy.interned) nm)
+              (mark-symbol-name! (&mut interned) nm))
+            unit)))
+      ;; 1. Pre-debug directives.
+      (if object-unit.coff
+        (print-pre-debug-windows! (&mut out) (& object-unit.debug))
+        (print-pre-debug-linux! (&mut out) (& object-unit.debug)))
+      ;; 2. Verbatim legacy assembly prefix.
+      (when
+        (> legacy-len 0)
+        (flush-chunk! (&mut out) (&mut chunks) caller-arena)
+        (unsafe
+          ;; lint-allow: raw-arena-op
+          (arena.set! caller-arena))
+        (str_vec.push-ref!
+          (&mut chunks)
+          (string.copy (& object-unit.legacy-asm)))
+        (unsafe
+          ;; lint-allow: raw-arena-op
+          (arena.set! print-arena))
+        (unless
+          (=
+            (string.string-ref (& object-unit.legacy-asm) (- legacy-len 1))
+            '\n')
+          (push-nl! (&mut out))))
+      ;; 3. MIR functions (pass 0 warm, pass 1 cold, pass 2 helpers).
+      (print-all-functions!
+        (&mut out)
+        (&mut chunks)
+        caller-arena
+        object-unit
+        (& legacy)
+        (&mut interned))
+      ;; 4. Post-debug directives (Windows CodeView checksums).
+      (when
+        object-unit.coff
+        (print-post-debug-windows! (&mut out) (& object-unit.debug)))
+      ;; 5. Static data units (with optional 3-tier pruning).
+      (print-all-data!
+        (&mut out)
+        (&mut chunks)
+        caller-arena
+        object-unit
+        (&mut interned))
+      (flush-chunk! (&mut out) (&mut chunks) caller-arena))
+    (unsafe
+      ;; lint-allow: raw-arena-op
+      (arena.set! caller-arena))
+    (arena.destroy-safe! print-arena)
     (let
       [tb : text_buf.TextBuf (text_buf.empty)]
       (for [i (iterator.range 0 chunks.len)]
@@ -2203,7 +2271,16 @@
       tb)))
 
 (define (mir-object-unit-print-asm [object-unit : (& u mir_obj.MirObjectUnit)]) : String
-  (text_buf.render (mir-object-unit-print-asm-buf object-unit)))
+  (let
+    [caller-arena : arena.Arena (arena.current)]
+    (with
+      ([tmp (arena.make) arena.destroy-safe!])
+      (let
+        [rendered : String
+          (in-arena
+            tmp
+            (text_buf.render (mir-object-unit-print-asm-buf object-unit)))]
+        (in-arena caller-arena (string.copy (& rendered)))))))
 
 ;; ---- Opt-in TYPELISP_VERIFY_MIR_PRINT=1 verification hook -----------------
 (define (mir-verify-print-enabled?) : bool
