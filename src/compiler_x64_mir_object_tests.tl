@@ -3132,8 +3132,8 @@ fb:
   mir-object-empty-base-sib-encoding-and-op-budget
   (test.assert-i64-eq
     mir_obj.mir-op-count
-    62
-    "MIR opcode budget stays at 62 < 64")
+    63
+    "MIR opcode budget stays at 63 < 64")
   (for [c (iterator.range 0 2)]
     (let
       [coff? : bool (= c 1)]
@@ -4636,11 +4636,203 @@ sib_empty_base:
             "literal pool object assembles cleanly on ELF64 and COFF64"))))))
 
 (test
+  mir-object-win64-unwind-save-xmm128-and-nonvol
+  ;; Verify UWOP_SAVE_XMM128 (opcode 8) and UWOP_SAVE_NONVOL (opcode 4)
+  ;; emitted by mir-win64-build-unwind for framed and FPO Win64 prologues.
+  (let
+    [sink (mir_obj.mir-data-sink-new true false)]
+    [b (mir_obj.mir-fn-builder-new)]
+    [no-reg : i64 mir_obj.mir-no-reg]
+    (mir_obj.mir-fn-builder-begin-block! (&mut b))
+    ;; pushq %rbp; movq %rsp, %rbp; subq $64, %rsp;
+    ;; movdqu %xmm6, 0(%rsp); movq %r14, 32(%rsp); movq %r15, 24(%rsp)
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b)
+      mir_obj.mir-op-push-r
+      8
+      0
+      0
+      5
+      0
+      0
+      0
+      0)
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b)
+      mir_obj.mir-op-mov-rr
+      8
+      0
+      5
+      4
+      0
+      0
+      0
+      0)
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b)
+      mir_obj.mir-op-alu-ri
+      8
+      mir_obj.mir-alu-sub
+      4
+      0
+      0
+      0
+      0
+      64)
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b)
+      mir_obj.mir-op-store-xmm
+      16
+      0
+      no-reg
+      4
+      6
+      0
+      0
+      0)
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b)
+      mir_obj.mir-op-store-r
+      8
+      0
+      no-reg
+      4
+      14
+      0
+      0
+      32)
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b)
+      mir_obj.mir-op-store-r
+      8
+      0
+      no-reg
+      4
+      15
+      0
+      0
+      24)
+    (mir_obj.mir-fn-builder-set-seh! (&mut b) 1 64 b.instrs.len)
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b)
+      mir_obj.mir-op-load-xmm
+      16
+      0
+      6
+      4
+      no-reg
+      0
+      0
+      0)
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b)
+      mir_obj.mir-op-load
+      8
+      0
+      15
+      4
+      no-reg
+      0
+      0
+      24)
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b)
+      mir_obj.mir-op-load
+      8
+      0
+      14
+      4
+      no-reg
+      0
+      0
+      32)
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b)
+      mir_obj.mir-op-leave
+      0
+      0
+      0
+      0
+      0
+      0
+      0
+      0)
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b)
+      mir_obj.mir-op-ret
+      0
+      0
+      0
+      0
+      0
+      0
+      0
+      0)
+    (mir_obj.mir-fn-builder-commit!
+      sink
+      "win64_xmm_seh_fn"
+      false
+      false
+      16
+      (& b))
+    (let
+      [ou (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+      [fu (& (array-ref ou.fn-units.slots 0))]
+      [uw (mir_obj.mir-win64-build-unwind (& ou) fu)]
+      (test.assert-true uw.valid "Win64 XMM+GP save unwind info is valid")
+      (test.assert-i64-eq
+        uw.slots
+        8
+        "1 push + 1 alloc + 2 xmm + 2 gp + 2 gp = 8 slots")
+      (test.assert-i64-eq uw.codes.len 5 "5 reverse-ordered unwind codes")
+      ;; Reverse order: r15 save, r14 save, xmm6 save, alloc 64, push rbp.
+      (test.assert-i64-eq
+        (array-ref uw.codes.slots 0).kind
+        7
+        "code 0 is SAVE_NONVOL")
+      (test.assert-i64-eq
+        (array-ref uw.codes.slots 0).opcode
+        (+ (shl 15 4) 4)
+        "r15 opcode")
+      (test.assert-i64-eq (array-ref uw.codes.slots 0).operand 3 "24 / 8 = 3")
+      (test.assert-i64-eq
+        (array-ref uw.codes.slots 1).kind
+        7
+        "code 1 is SAVE_NONVOL")
+      (test.assert-i64-eq
+        (array-ref uw.codes.slots 1).opcode
+        (+ (shl 14 4) 4)
+        "r14 opcode")
+      (test.assert-i64-eq (array-ref uw.codes.slots 1).operand 4 "32 / 8 = 4")
+      (test.assert-i64-eq
+        (array-ref uw.codes.slots 2).kind
+        5
+        "code 2 is SAVE_XMM128")
+      (test.assert-i64-eq
+        (array-ref uw.codes.slots 2).opcode
+        (+ (shl 6 4) 8)
+        "xmm6 opcode")
+      (test.assert-i64-eq (array-ref uw.codes.slots 2).operand 0 "0 / 16 = 0")
+      (test.assert-i64-eq
+        (array-ref uw.codes.slots 3).kind
+        1
+        "code 3 is ALLOC_SMALL")
+      (test.assert-i64-eq
+        (array-ref uw.codes.slots 4).kind
+        0
+        "code 4 is PUSH_NONVOL")
+      (let
+        [obj (unwrap-object (mir_obj.mir-object-unit-assemble (& ou) false))]
+        (test.assert-true
+          (> (string.string-length (& obj.bytes)) 0)
+          "COFF64 object with UWOP_SAVE_XMM128 assembles cleanly")))))
+
+(test
   mir-object-tls-current-arena-elf-tpoff-and-win64-gs
   (test.assert-i64-eq
     mir_obj.mir-op-count
-    62
-    "TLS current-arena sub-ops add zero MIR opcodes (mir-op-count stays 62)")
+    63
+    "TLS current-arena sub-ops add zero MIR opcodes (mir-op-count stays 63)")
   (test.assert-i64-eq
     (mir_obj.mir-instr-bytes
       (& (mir_obj.MirInstr (cast mir_obj.mir-op-sys : u8) 8 3 0 0 0 0 0 0)))
