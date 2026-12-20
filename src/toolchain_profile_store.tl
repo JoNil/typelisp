@@ -714,13 +714,17 @@
 ;: profile, then the directory, which fails when anything else is inside. A
 ;: reader that finds a profile missing knows from the missing bindings that
 ;: the generation was removed, so no profile goes while its bindings stay.
+;: Anything else under its name is unlinked itself, never followed.
 (define (remove-generation! [path : (& str)]) : bool
-  (and
-    (gen.remove-file! (& (fs.path-join path "bindings")))
-    (gen.remove-file! (& (fs.path-join path "profile")))
-    (match (fs.try-remove-dir-if-exists path)
-      [(OkIoUnit) true]
-      [(ErrIoUnit _) false])))
+  (match (gen.unlink-unless-dir! path)
+    [(Unlinked gone) gone]
+    [(RealDir)
+      (and
+        (gen.remove-file! (& (fs.path-join path "bindings")))
+        (gen.remove-file! (& (fs.path-join path "profile")))
+        (match (fs.try-remove-dir-if-exists path)
+          [(OkIoUnit) true]
+          [(ErrIoUnit _) false]))]))
 
 ;: Whether the generation directory `path` holds exactly these records.
 (define (generation-holds?
