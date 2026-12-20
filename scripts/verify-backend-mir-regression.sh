@@ -83,8 +83,13 @@ ensure_inspect_bin() {
         INSPECT_BIN=$TYPELISP_MIR_ROUTE_INSPECT_BIN
         return 0
     fi
+    _inspect_src_dir="$ROOT/src"
+    _inspect_stdlib_dir="$ROOT/stdlib"
+    _source_hashes=$(
+        find -L "$_inspect_src_dir" "$_inspect_stdlib_dir" -type f -exec sha256sum -- {} +
+    )
+    _source_hash=$(printf '%s\n' "$_source_hashes" | LC_ALL=C sort | ci_compiler_artifact_sha256_stdin)
     _compiler_hash=$(ci_compiler_artifact_sha256_stdin < "$COMPILER")
-    _source_hash=$(ci_compiler_artifact_sha256_stdin < "$ROOT/$INSPECT_SOURCE")
     _key=$(printf '%s\n' "$_compiler_hash" "$_source_hash" "$HOST_OS" "opt1" |
         ci_compiler_artifact_sha256_stdin)
     _cache_dir="$WORK_ROOT/inspect-$_key"
@@ -299,13 +304,13 @@ run_capture() {
     printf '%s\n' "$_rc_status" > "$_rc_prefix.exit"
 }
 
-# diff_observations LABEL EXPECTED_EXIT REF_PREFIX CAND_PREFIX [STDOUT_PREFIX]
+# diff_observations LABEL EXPECTED_EXIT REF_PREFIX CAND_PREFIX [EXPECTED_STDOUT]
 diff_observations() {
     _do_label=$1
     _do_expected_exit=$2
     _do_ref=$3
     _do_cand=$4
-    _do_stdout_prefix=${5:-}
+    _do_expected_stdout=${5:-}
 
     _do_ref_exit=$(tr -d '\r\n' < "$_do_ref.exit")
     _do_cand_exit=$(tr -d '\r\n' < "$_do_cand.exit")
@@ -336,15 +341,12 @@ diff_observations() {
         fi
         return 1
     fi
-    if [ -n "$_do_stdout_prefix" ]; then
-        _do_line=$(tr -d '\r' < "$_do_cand.stdout")
-        case "$_do_line" in
-            "$_do_stdout_prefix"*) ;;
-            *)
-                echo "[mir-regression] $_do_label: unexpected stdout (expected prefix '$_do_stdout_prefix', got '$_do_line')" >&2
-                return 1
-                ;;
-        esac
+    if [ -n "$_do_expected_stdout" ]; then
+        _do_line=$(tr -d '\r\n' < "$_do_cand.stdout")
+        if [ "$_do_line" != "$_do_expected_stdout" ]; then
+            echo "[mir-regression] $_do_label: golden checksum mismatch (expected '$_do_expected_stdout', got '$_do_line')" >&2
+            return 1
+        fi
     fi
     return 0
 }
@@ -474,7 +476,14 @@ EOF
         "$_nc_dir/nc-diff-stdout.log" \
         "differential stdout mismatch (-O0 vs -O2)" \
         "" \
-        diff_observations "neg-stdout" 0 "$_nc_dir/ref-ok" "$_nc_dir/cand-bad-stdout" "seeded_corpus="
+        diff_observations "neg-stdout" 0 "$_nc_dir/ref-ok" "$_nc_dir/cand-bad-stdout" "seeded_corpus=12345"
+
+    expect_failure_with \
+        "shared-miscompile-golden-mismatch" \
+        "$_nc_dir/nc-diff-golden.log" \
+        "golden checksum mismatch (expected 'seeded_corpus=12345', got 'seeded_corpus=99999')" \
+        "" \
+        diff_observations "neg-golden" 0 "$_nc_dir/cand-bad-stdout" "$_nc_dir/cand-bad-stdout" "seeded_corpus=12345"
 
     printf '1\n' > "$_nc_dir/cand-bad-exit.exit"
     printf 'seeded_corpus=12345\n' > "$_nc_dir/cand-bad-exit.stdout"
@@ -484,7 +493,7 @@ EOF
         "$_nc_dir/nc-diff-exit.log" \
         "differential exit mismatch (candidate -O2 exit=1 expected=0 reference=0)" \
         "" \
-        diff_observations "neg-exit" 0 "$_nc_dir/ref-ok" "$_nc_dir/cand-bad-exit" "seeded_corpus="
+        diff_observations "neg-exit" 0 "$_nc_dir/ref-ok" "$_nc_dir/cand-bad-exit" "seeded_corpus=12345"
 
     printf '134\n' > "$_nc_dir/ref-trap.exit"
     : > "$_nc_dir/ref-trap.stdout"
@@ -510,7 +519,7 @@ EOF
         "" \
         diff_observations "neg-trap-code" 134 "$_nc_dir/ref-trap" "$_nc_dir/cand-wrong-trap"
 
-    echo "[mir-regression] all 11 negative controls passed"
+    echo "[mir-regression] all 12 negative controls passed"
 }
 
 ensure_inspect_bin
@@ -524,6 +533,8 @@ fi
 rm -rf "$OBS_ROOT"
 mkdir -p "$OBS_ROOT"
 
+SEEDED_GOLDEN_STDOUT='seeded_corpus=2332916710333259'
+GROWTH_GOLDEN_STDOUT='growth_shapes=2121540499660570'
 SEEDED_REC_LIMITS='_tl_seeded_corpus_rec_fib_bounded=128,_tl_seeded_corpus_rec_ack_bounded=128,_tl_seeded_corpus_rec_tree_fold=160,_tl_seeded_corpus_rec_mutual_even=128,_tl_seeded_corpus_rec_mutual_odd=128,_tl_seeded_corpus_rec_expr_eval=160'
 GROWTH_FRAME_LIMITS='_tl_growth_shapes_growth_rec_deep=128,_tl_growth_shapes_growth_wide_live_pressure=256'
 
@@ -556,20 +567,20 @@ done
     -o "$(native_path "$SEEDED_O0_BIN")" || fail "seeded_corpus -O0 reference build failed"
 
 for spec in \
-    "run:0:seeded_corpus=" \
+    "run:0:$SEEDED_GOLDEN_STDOUT" \
     "trap-bounds:134:" \
     "trap-div0:135:" \
     "trap-div-overflow:135:"; do
     mode=${spec%%:*}
     rest=${spec#*:}
     want_exit=${rest%%:*}
-    want_prefix=${rest#*:}
+    want_stdout=${rest#*:}
     ref_prefix="$OBS_ROOT/seeded_corpus-$mode.opt0"
     cand_prefix="$OBS_ROOT/seeded_corpus-$mode.opt2"
     run_capture "$SEEDED_O0_BIN" "$mode" "$ref_prefix"
     run_capture "$SEEDED_O2_BIN" "$mode" "$cand_prefix"
     diff_observations "seeded_corpus:$mode" "$want_exit" \
-        "$ref_prefix" "$cand_prefix" "$want_prefix" || exit 1
+        "$ref_prefix" "$cand_prefix" "$want_stdout" || exit 1
     echo "[mir-regression] PASS diff seeded_corpus:$mode exit=$want_exit"
 done
 printf 'mir-verified\n' > "$OBS_ROOT/seeded_corpus.mir-verified"
@@ -608,7 +619,7 @@ run_capture "$GROWTH_O2_BIN" run "$OBS_ROOT/growth_shapes-run.opt2"
 diff_observations "growth_shapes:run" 0 \
     "$OBS_ROOT/growth_shapes-run.opt0" \
     "$OBS_ROOT/growth_shapes-run.opt2" \
-    "growth_shapes=" || exit 1
+    "$GROWTH_GOLDEN_STDOUT" || exit 1
 echo "[mir-regression] PASS diff growth_shapes:run exit=0"
 printf 'mir-verified\n' > "$OBS_ROOT/growth_shapes.mir-verified"
 

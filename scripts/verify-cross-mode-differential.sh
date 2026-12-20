@@ -451,7 +451,7 @@ resolve_mir_regression_observation() {
     case "$_cm_mr_route" in
         opt0)
             metadata_add "$_cm_mr_dir" opt-level=0
-            metadata_add "$_cm_mr_dir" emission=assembly
+            metadata_add "$_cm_mr_dir" emission=direct-object
             ;;
         opt2)
             [ -f "$MIR_REGRESSION_OBS_ROOT/$_cm_mr_fixture.mir-verified" ] &&
