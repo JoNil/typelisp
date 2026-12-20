@@ -48,6 +48,8 @@ in file {{dir}}/original
 contains (pin (branch "café"))
 contains (pin (tag "café"))
 step move
+exec env PATH="" XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" fetch --dependency-context normal --manifest-path "{{dir}}/p/typelisp.pkg" --locked --message-format json > "{{dir}}/events"
+sh jq -es 'all(.[]; .kind != "git-acquisition" and .kind != "git-cache") and .[-1].command == "fetch" and .[-1].exit_code == 0' "{{dir}}/events" > /dev/null
 sh git -C "{{dir}}/d" -c user.email=fixture@example.invalid -c user.name=Fixture commit -q --allow-empty -m second
 sh CCV_next=$(git -C "{{dir}}/d" rev-parse HEAD)
 sh git -C "{{dir}}/d" branch -f café && git -C "{{dir}}/d" tag -f stable

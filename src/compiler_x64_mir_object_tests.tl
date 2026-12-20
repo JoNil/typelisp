@@ -21,6 +21,7 @@
 (import stdlib.arena)
 (import stdlib.byte_buf as buf)
 (import stdlib.byte_buf_core as buf_core)
+(import stdlib.fs)
 (import stdlib.hashmap)
 (import (hashmap.hashmap String i64) as arg_symbols)
 (import (hashmap.hashmap i64 i64) as tokens)
@@ -4370,6 +4371,63 @@ sib_empty_base:
             ;; and MIR allocations are released before `iter-arena` is destroyed.
             (check-wave-tiled-fallback-target! (& source) target)))
         (arena.destroy-safe! iter-arena)))))
+
+(test
+  mir-object-unit-write-route-report-and-crosscheck
+  ;; Verify shared cold route-report TSV generation and legacy-asm fallback
+  ;; crosscheck failure reporting.
+  (let
+    [dir : String
+      (match (fs.try-create-temp-dir "mir-route-report-test")
+        [(OkIoString p) p]
+        [(ErrIoString e) (io.panic (io.error-message e))])]
+    [report-path : String (str_cat.str-cat (& dir) "/report.tsv")]
+    [ok-unit : mir_obj.MirObjectUnit
+      (mir_obj.mir-object-unit-from-legacy-text
+        false
+        ".text\ntl_runtime_helper:\n  ret\n")]
+    (match (mir_obj.mir-object-unit-write-route-report
+      (& ok-unit)
+      (& report-path))
+      [(Ok) unit]
+      [(Err message) (test.assert-true false message)])
+    (let
+      [content : String
+        (match (io.try-read-file (& report-path))
+          [(OkIoBytes raw) (buf.to-string raw)]
+          [(ErrIoBytes e) (io.panic (io.error-message e))])]
+      (test.assert-true
+        (string.contains
+          (& content)
+          "summary\teligible_fns\tmir_fns\tfallback_fns\tcold_fns\ttotal_code_bytes\tlegacy_asm_bytes\n")
+        "route report includes summary header")
+      (test.assert-true
+        (string.contains (& content) "summary\t0\t0\t0\t0\t0\t")
+        "route report records zero MIR/fallback summary counts"))
+    (let
+      [bad-unit : mir_obj.MirObjectUnit
+        (mir_obj.mir-object-unit-from-legacy-text
+          false
+          ".text\n_tl_unrecorded_fn:\n  ret\n")]
+      (match (mir_obj.mir-object-unit-write-route-report
+        (& bad-unit)
+        (& report-path))
+        [(Ok)
+          (test.assert-true
+            false
+            "unrecorded legacy-asm label must fail crosscheck")]
+        [(Err message)
+          (test.assert-true
+            (string.contains
+              (& message)
+              "unrecorded fallback function in legacy-asm: _tl_unrecorded_fn")
+            "crosscheck error names unrecorded legacy-asm label")]))
+    (match (fs.try-remove-file-if-exists (& report-path))
+      [(OkIoUnit) unit]
+      [(ErrIoUnit _) unit])
+    (match (fs.try-remove-dir-if-exists (& dir))
+      [(OkIoUnit) unit]
+      [(ErrIoUnit _) unit])))
 
 (test
   mir-wave-tiled-regalloc-emission-linux-win64-poison
