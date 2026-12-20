@@ -4249,17 +4249,21 @@
   (let
     [payload : SourceToolWorkerPayload
       (SourceToolWorkerPayload (process.args-empty) prefix-bytes)]
-    (for [index (iterator.range start (array-length state.manifests))]
-      (unless
-        (match (& (array-ref state.manifests index).value)
-          [(Rejected alias _ _ _)
-            (not (source-tool-deps-have-alias? active alias))]
-          [(Admitted _) false])
-        (match (source-tool-worker-append-input
-          payload
-          (& (array-ref state.manifests index)))
-          [(Ok next) (set! payload next)]
-          [(Err failure) (return (Err failure))])))
+    (for [index
+      (iterator.range
+        start
+        (load.compiler-load-session-state-manifest-count state))]
+      (let
+        [item : load.CompilerPackageManifestInput
+          (load.compiler-load-session-state-manifest-clone state index)]
+        (unless
+          (match (& item.value)
+            [(Rejected alias _ _ _)
+              (not (source-tool-deps-have-alias? active alias))]
+            [(Admitted _) false])
+          (match (source-tool-worker-append-input payload (& item))
+            [(Ok next) (set! payload next)]
+            [(Err failure) (return (Err failure))]))))
     (Ok
       (source-tool-frame-worker-command
         (process.command-with-args command payload.headers)

@@ -353,6 +353,7 @@
 (defstruct MirObjectUnit
   (coff bool)
   (prune-optional-literals bool)
+  (cold-text bool)
   (legacy-asm String)
   (raw-bytes buf.ByteBufBuilder)
   (items data_items.Vec)
@@ -506,7 +507,26 @@
   [emitted : be_state.ResultCompilerBackendBuffer]) : ResultMirObjectUnit
   (be_state.compiler-backend-state-set-mir-data-sink-address! backend-state 0)
   (match emitted
-    [(Ok legacy-buf) (Ok (mir-data-sink-finish sink legacy-buf))]
+    [(Ok legacy-buf)
+      (let
+        [policy
+          (be_state.compiler-backend-state-emission-target-policy backend-state)]
+        [out (mir-data-sink-finish sink legacy-buf)]
+        (set!
+          out.cold-text
+          (and
+            policy.linux
+            (not policy.shared-object)
+            (be_state.compiler-backend-state-closed-executable? backend-state)
+            (be_state.compiler-backend-state-absolute-switch-ok? backend-state)
+            (not
+              (be_state.compiler-backend-state-function-sections?
+                backend-state
+                policy.target))
+            (not (be_state.compiler-backend-state-debug-info? backend-state))
+            (not
+              (be_state.compiler-backend-state-optimize-for-size? backend-state))))
+        (Ok out))]
     [(Err diagnostic)
       (mir-data-sink-destroy-chunks! (mir-data-sink-ptr sink))
       (Err diagnostic)]))
@@ -2070,6 +2090,7 @@
         (MirObjectUnit
           (deref ptr).coff
           (deref ptr).prune-optional-literals
+          false
           legacy-text
           raw
           items
@@ -2087,6 +2108,7 @@
 (define (mir-object-unit-from-legacy-text [coff : bool] [legacy-asm : String]) : MirObjectUnit
   (MirObjectUnit
     coff
+    false
     false
     legacy-asm
     (buf.byte-buf-builder-new)
@@ -3141,8 +3163,18 @@
               (mir-instr-disp (deref ins))
               0)))])))
 
+(define (mir-function-cold-section?
+  [object-unit : (& MirObjectUnit)]
+  [fn-unit : (& MirFunctionUnit)]) : bool
+  (and
+    object-unit.cold-text
+    (not object-unit.coff)
+    fn-unit.cold?
+    (not fn-unit.function-section)))
+
 (define (mir-select-function-section!
   [image : (&mut asm.Image)]
+  [object-unit : (& MirObjectUnit)]
   [fn-unit : (& MirFunctionUnit)]) : asm.Status
   (cond
     [(string.is-string-prefix-at (& fn-unit.symbol) "tl_abort_thunk." 0)
@@ -3156,6 +3188,8 @@
             (str_cat.str-cat ".text." (string.copy (& fn-unit.symbol)))]
           [group : i64 (sym.intern! (&mut image.table) (& fn-unit.symbol))]
           (asm.select-section! image (& name) 1 518 0 group "")))]
+    [(mir-function-cold-section? object-unit fn-unit)
+      (asm.select-elf-section! image ".text.cold" 1 6)]
     [(not fn-unit.function-section)
       (asm.select-section! image ".text" 0 0 0 -1 "")]
     [image.coff
@@ -3558,7 +3592,7 @@
   [anchors : (&mut (__tl_dyn-array i64))]
   [inline-folds : (& mir_i64s.Vec)]
   [xdata-ids : (&mut xdata_map.Map)]) : asm.Status
-  (try (mir-select-function-section! image fn-unit))
+  (try (mir-select-function-section! image object-unit fn-unit))
   (when (> fn-unit.align 1) (try (asm.emit-align! image fn-unit.align)))
   (let
     [fn-id : i64
@@ -3872,14 +3906,20 @@
       (when (!= ri row-end) (return (Err "mir: abort row without call")))
       (if (< dst.fn 0)
         (Ok unit)
-        (mir_dbg.mir-debug-emit-backtrace-row!
-          image
-          (& dst)
-          (& object-unit.debug)
-          fn-id
-          end-id
-          (& (mir-unquote-symbol (& fn-unit.symbol)))
-          fn-unit.function-section)))))
+        (let
+          [cold-sec? : bool (mir-function-cold-section? object-unit fn-unit)]
+          [bt-link : String
+            (if cold-sec?
+              ".text.cold"
+              (mir-unquote-symbol (& fn-unit.symbol)))]
+          (mir_dbg.mir-debug-emit-backtrace-row!
+            image
+            (& dst)
+            (& object-unit.debug)
+            fn-id
+            end-id
+            (& bt-link)
+            (or fn-unit.function-section cold-sec?)))))))
 
 ;; Symbols a non-branch field or an alias of the image names: their address
 ;; is observable, so such a function keeps its own body.

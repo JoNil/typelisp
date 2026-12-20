@@ -1,0 +1,59 @@
+# The importing module determines whether a loop binder hides a macro (#11980).
+do none
+opt -
+each check build
+
+file lib.tl
+(defmacro (bump [v : i64]) : i64 `(+ ,v 1))
+(define (answer) : i64 42)
+end-file
+
+file item.tl
+(import lib.bump)
+(define (answer) : i64 42)
+(define (main) : i64
+  (for [bump (array answer)] unit)
+  0)
+end-file
+file star.tl
+(import lib.*)
+(defmacro (each [name : Expr] [body : Expr]) : unit
+  `(for [,name (array answer)] ,body))
+(define (main) : i64
+  (each bump (return (bump 1)))
+  0)
+end-file
+file main.tl
+(import lib)
+(defmacro (apply-one [caller : Expr]) : i64
+  `(let [total : i64 0]
+    (for [x (array lib.answer)] (set! total (+ (x) ,caller)))
+    total))
+(define (main) : i64
+  (for [bump (array lib.answer)]
+    (let [x : i64 2]
+      (when (= (apply-one x) 44) (return (bump)))))
+  0)
+end-file
+
+case for-callable-import
+step item
+run {{each}} "{{work}}/item.tl"
+exit 1
+stderr count = 1 ^error
+stderr after ^error\[E0206\]: typecheck: `bump` is a macro here
+next-line .*item.tl:4:9$
+step star
+run {{each}} "{{work}}/star.tl"
+exit 1
+stderr count = 1 ^error
+stderr after ^error\[E0206\]: typecheck: `bump` is a macro here
+next-line .*star.tl:5:9$
+
+case for-callable-qualified
+each -
+opt 0 1 2 s
+run build "{{work}}/main.tl" --opt-level {{opt}} -o "{{dir}}/out{{exe}}"
+stderr empty
+exec "{{dir}}/out{{exe}}"
+exit 42

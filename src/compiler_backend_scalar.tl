@@ -125,8 +125,8 @@
     out))
 
 ;; The installed plan belongs to this exact table until function-state reset.
-;; Const-hoist choices and the plan's early-scratch callee-saved registers
-;; finalize the effective save mask separately.
+;; The plan's early-scratch callee-saved registers finalize the effective save
+;; mask separately.
 (define (compiler-backend-set-emit-plan-reg-mask!
   [backend-state : be_state.CompilerBackendState]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
@@ -161,26 +161,6 @@
           function-state
           be_state.compiler-backend-function-i64-emit-plan-reg-mask)
         (be_operand.compiler-backend-scratch-csr-save-mask function-state))]
-    [regs
-      (be_state.compiler-backend-function-scratch-i64-array
-        function-state
-        be_state.compiler-backend-scratch-i64-array-const-hoist-site-regs)]
-    (for [i
-      (iterator.range
-        0
-        (be_state.compiler-backend-function-scratch-i64
-          function-state
-          be_state.compiler-backend-scratch-i64-const-hoist-site-count))]
-      (set!
-        mask
-        (bit-or
-          mask
-          (be_operand.compiler-backend-plan-reg-id-bit (array-ref regs i)))))
-    (when
-      (be_state.compiler-backend-function-scratch-bool?
-        function-state
-        be_state.compiler-backend-scratch-bool-const-hoist-frame-rbx)
-      (set! mask (bit-or mask (shl 1 compiler_abi.compiler-reg-id-rbx))))
     (when
       (be_state.compiler-backend-function-state-bool?
         function-state
@@ -1357,410 +1337,6 @@
         "    .seh_endprologue\n"))
     acc))
 
-;; Build the incoming-ABI homes used only while re-emitting the frame-free
-;; prefix. Register parameters are recorded directly; stack parameters are left
-;; absent, so a prefix that actually references one fails closed during
-;; emission. Aggregate register groups are likewise left to the ordinary framed
-;; path until their full ABI classifier can be represented here.
-(define (compiler-backend-shrinkwrap-incoming-fill!
-  [type-segment-bases : i64]
-  [target : be_state.CompilerBackendTarget]
-  [params : (& compiler_ir_types.CompilerIrParamSeq)]
-  [int-index : i64]
-  [float-index : i64]
-  [program-index : be_state.CompilerBackendProgramIndex]
-  [table : compiler_regalloc.CompilerRegAssignmentTable]) : bool
-  (for [position (iterator.range 0 params.len)]
-    (match (compiler_ir_types.compiler-ir-param-seq-ref params position)
-      [(Param _ ty var)
-        ;; Register groups and memory-class aggregates do not take one integer
-        ;; register each: a SysV memory-class parameter is passed on the stack
-        ;; and shifts every later scalar down a register. The guard cannot model
-        ;; either, so decline rather than test the wrong register.
-        (if (or
-          (be_facts.compiler-backend-group-type?
-            type-segment-bases
-            program-index
-            ty)
-          (>
-            (be_facts.compiler-backend-abi-memory-size-ref
-              type-segment-bases
-              ty)
-            0))
-          (return false)
-          (let
-            [is-float : bool (be_operand.compiler-backend-float-type? ty)]
-            [on-stack : bool
-              (compiler-backend-stack-call-arg-for-banks?
-                target
-                (Internal)
-                is-float
-                int-index
-                float-index
-                position)]
-            [next-int : i64
-              (if is-float
-                int-index
-                (+ int-index 1))]
-            [next-float : i64
-              (if is-float
-                (+ float-index 1)
-                float-index)]
-            (if on-stack
-              (begin
-                (set! int-index next-int)
-                (set! float-index next-float))
-              (match (if is-float
-                (be_facts.compiler-backend-target-float-arg-reg-for-banks
-                  target
-                  (Internal)
-                  float-index
-                  position)
-                (be_facts.compiler-backend-target-arg-reg-for-banks
-                  target
-                  (Internal)
-                  int-index
-                  position))
-                [(Ok reg)
-                  (compiler_regalloc.compiler-reg-assignment-table-insert
-                    table
-                    var
-                    (Register
-                      (compiler_abi.compiler-abi-register-id-from-spelling reg)))
-                  (set! int-index next-int)
-                  (set! float-index next-float)]
-                [(Err _) (return false)]))))]))
-  true)
-
-(define (compiler-backend-shrinkwrap-incoming-assignments
-  [type-segment-bases : i64]
-  [target : be_state.CompilerBackendTarget]
-  [params : (& compiler_ir_types.CompilerIrParamSeq)]
-  [vars : i64]
-  [program-index : be_state.CompilerBackendProgramIndex]) : compiler_regalloc.CompilerRegAssignmentTable
-  (let
-    [table : compiler_regalloc.CompilerRegAssignmentTable
-      (compiler_regalloc.compiler-reg-assignment-table-make vars)]
-    (if (compiler-backend-shrinkwrap-incoming-fill!
-      type-segment-bases
-      target
-      params
-      0
-      0
-      program-index
-      table)
-      table
-      (compiler_regalloc.compiler-reg-assignment-table-empty))))
-
-(define (compiler-backend-shrinkwrap-incoming-value-ready?
-  [assignments : compiler_regalloc.CompilerRegAssignmentTable]
-  [value : (& compiler_ir_types.CompilerIrValue)]) : bool
-  (match value
-    [(Var var)
-      (match (compiler_regalloc.compiler-reg-assignment-lookup assignments var)
-        [(Some location)
-          (match location
-            [(or (Register _) (RegisterPair _ _)) true]
-            [_ false])]
-        [(No) false])]
-    [_ true]))
-
-;; Prefix guards are dry-emitted before the current function's scavenge
-;; intervals are installed.  Admit only operands the compare emitter can use
-;; directly: a register home or an encodable immediate.  Falling through to a
-;; scratch here is not merely an admission-time state hazard; on Win64 it can
-;; overwrite a different incoming argument that a later bare return still
-;; needs (for example, a large literal staged into %r8 before returning the
-;; third argument from %r8).
-(define (compiler-backend-shrinkwrap-compare-value-ready?
-  [assignments : compiler_regalloc.CompilerRegAssignmentTable]
-  [value : (& compiler_ir_types.CompilerIrValue)]
-  [backend-state : be_state.CompilerBackendState]) : bool
-  (match (be_operand.compiler-backend-immediate-operand backend-state value)
-    [(Some _) true]
-    [(No)
-      (match value
-        [(Var var)
-          (match (compiler_regalloc.compiler-reg-assignment-lookup
-            assignments
-            var)
-            [(Some location)
-              (match location
-                [(Register _) true]
-                [_ false])]
-            [(No) false])]
-        [_ false])]))
-
-(define (compiler-backend-shrinkwrap-incoming-return-ready?
-  [assignments : compiler_regalloc.CompilerRegAssignmentTable]
-  [value : (& compiler_ir_types.CompilerIrMaybeValue)]) : bool
-  (match value
-    [(No) true]
-    [(Some some)
-      (compiler-backend-shrinkwrap-incoming-value-ready? assignments some)]))
-
-(define (compiler-backend-shrinkwrap-fallthrough
-  [seq : (& seq compiler_ir_types.CompilerIrBlockSeq)]
-  [index : i64]) : be_state.CompilerBackendMaybeLabel
-  (if (< (+ index 1) (compiler_ir_types.compiler-ir-block-seq-count seq))
-    (match (compiler_ir_types.compiler-ir-block-seq-borrow seq (+ index 1))
-      [(Block next-label _) (Some next-label)])
-    (No)))
-
-;; A prefix block that is one bare `Return`: a form (a) bare-return clone.
-(define (compiler-backend-shrinkwrap-bare-return-block?
-  [seq : (& seq compiler_ir_types.CompilerIrBlockSeq)]
-  [index : i64]) : bool
-  (match (compiler_ir_types.compiler-ir-block-seq-borrow seq index)
-    [(Block _ instrs)
-      (and
-        (= (compiler_ir_types.compiler-ir-instr-seq-count instrs) 1)
-        (match (compiler_ir_types.compiler-ir-instr-seq-borrow instrs 0)
-          [(Return _) true]
-          [_ false]))]))
-
-;; The flipped prefix leaves its bare-return clones out of line, so a guard's
-;; layout successor is the next guard, or the block after the prefix (the
-;; saving block).
-(define (compiler-backend-shrinkwrap-flip-fallthrough
-  [seq : (& seq compiler_ir_types.CompilerIrBlockSeq)]
-  [index : i64]
-  [prefix-count : i64]) : be_state.CompilerBackendMaybeLabel
-  (let
-    [next : i64 (+ index 1)]
-    (while (and
-      (< next prefix-count)
-      (compiler-backend-shrinkwrap-bare-return-block? seq next))
-      (+= next 1))
-    (compiler-backend-shrinkwrap-fallthrough seq (- next 1))))
-
-;; Emit exactly the rewritten prefix with either the allocator's planned homes
-;; (the textual splice needle) or incoming ABI homes (the replacement). The
-;; prefix count is supplied by the property rewrite and every block is proven to
-;; be compare+branch or a bare return. Any drift returns "" and triggers the
-;; existing unwrapped full-pipeline retry.
-;;
-;; `flip?` (incoming render only) is the -O2 early-return guard flip: each
-;; guard falls through to its flipped successor, and the bare-return clones are
-;; returned as the second text, for the caller to place after the function's
-;; last block. The first text then holds the guards alone. Without `flip?` the
-;; second text is empty.
-(define (compiler-backend-shrinkwrap-prefix-asm
-  [type-segment-bases : i64]
-  [target : be_state.CompilerBackendTarget]
-  [params : (& compiler_ir_types.CompilerIrParamSeq)]
-  [vars : i64]
-  [assignments : compiler_regalloc.CompilerRegAssignmentTable]
-  [function : (& str)]
-  [source-function : i64]
-  [blocks : (& compiler_ir_types.CompilerIrBlockList)]
-  [bare-prefix : (& str)]
-  [prefix-count : i64]
-  [ret-ty : (& compiler_ast_types.AstType)]
-  [program-index : be_state.CompilerBackendProgramIndex]
-  [incoming? : bool]
-  [flip? : bool]) : (Tuple String String)
-  (let
-    [seq : compiler_ir_types.CompilerIrBlockSeq
-      (compiler_liveness.compiler-live-ir-block-list-to-seq blocks)]
-    [selected : compiler_regalloc.CompilerRegAssignmentTable
-      (if incoming?
-        (compiler-backend-shrinkwrap-incoming-assignments
-          type-segment-bases
-          target
-          params
-          vars
-          program-index)
-        assignments)]
-    [ready : bool
-      (and
-        (> prefix-count 0)
-        (<= prefix-count (compiler_ir_types.compiler-ir-block-seq-count seq))
-        (or
-          (not incoming?)
-          (if (compiler_regalloc.compiler-reg-assignment-table-empty? selected)
-            (= (compiler_ir_types.compiler-ir-param-seq-count params) 0)
-            true)))]
-    [function-state : be_state.CompilerBackendFunctionState
-      (be_state.compiler-backend-state-function-state
-        program-index.backend-state)]
-    [old-bare : String
-      (be_state.compiler-backend-function-state-string
-        function-state
-        be_state.compiler-backend-function-string-shrinkwrap-bare-label)]
-    [old-current-block : i64
-      (be_state.compiler-backend-function-state-i64
-        function-state
-        be_state.compiler-backend-function-i64-current-block-label)]
-    ;; The ordinary function emitter has a dense index for the allocator's
-    ;; post-prologue homes.  It deliberately ignores the list argument passed
-    ;; to emit-assignment-lookup.  That is correct for normal emission, but an
-    ;; incoming prefix must use the temporary ABI-home list above.  Isolate the
-    ;; prefix while it is rendered so a param allocated to (say) %r12 cannot be
-    ;; read before the saving edge.
-    [old-assignment-index-active : bool
-      (be_state.compiler-backend-function-state-bool?
-        function-state
-        be_state.compiler-backend-function-bool-emit-assignment-index-active)]
-    [old-assignment-address : i64
-      (be_state.compiler-backend-function-state-i64
-        function-state
-        be_state.compiler-backend-function-i64-emit-assignment-address)]
-    [acc : String ""]
-    [bare-acc : String ""]
-    [index : i64 0]
-    (be_state.compiler-backend-function-state-set-string!
-      function-state
-      be_state.compiler-backend-function-string-shrinkwrap-bare-label
-      (be_state.compiler-backend-string-shared-view bare-prefix))
-    (if incoming?
-      (begin
-        (be_state.compiler-backend-function-state-set-bool!
-          function-state
-          be_state.compiler-backend-function-bool-emit-assignment-index-active
-          false)
-        (be_state.compiler-backend-function-state-set-i64!
-          function-state
-          be_state.compiler-backend-function-i64-emit-assignment-address
-          0))
-      unit)
-    (while (and ready (< index prefix-count))
-      (match (compiler_ir_types.compiler-ir-block-seq-borrow seq index)
-        [(Block label instrs)
-          (let
-            [count : i64 (compiler_ir_types.compiler-ir-instr-seq-count instrs)]
-            [_current-block : unit
-              (be_state.compiler-backend-function-state-set-i64!
-                function-state
-                be_state.compiler-backend-function-i64-current-block-label
-                label)]
-            [piece : be_state.ResultCompilerBackend
-              (if (= count 2)
-                (match (compiler_ir_types.compiler-ir-instr-seq-ref instrs 0)
-                  [(BinOp dst op lhs rhs ty)
-                    (match (compiler_ir_types.compiler-ir-instr-scalar-fact
-                      (compiler_ir_types.compiler-ir-instr-seq-ref instrs 1))
-                      [(Branch cond on-true on-false)
-                        (match cond
-                          [(Var cond-var)
-                            (if (and
-                              (= cond-var dst)
-                              (compiler-backend-shrinkwrap-compare-value-ready?
-                                selected
-                                lhs
-                                program-index.backend-state)
-                              (compiler-backend-shrinkwrap-compare-value-ready?
-                                selected
-                                rhs
-                                program-index.backend-state))
-                              (compiler-backend-emit-compare-branch
-                                type-segment-bases
-                                selected
-                                function
-                                op
-                                lhs
-                                rhs
-                                (compiler_ir_types.ir-type-unpack ty)
-                                on-true
-                                on-false
-                                (if flip?
-                                  (compiler-backend-shrinkwrap-flip-fallthrough
-                                    seq
-                                    index
-                                    prefix-count)
-                                  (compiler-backend-shrinkwrap-fallthrough
-                                    seq
-                                    index))
-                                program-index.backend-state)
-                              (Err
-                                (box
-                                  (compiler_diagnostic.compiler-diagnostic-at-start
-                                    ""
-                                    "shrinkwrap guard drift"))))]
-                          [_
-                            (Err
-                              (box
-                                (compiler_diagnostic.compiler-diagnostic-at-start
-                                  ""
-                                  "shrinkwrap guard drift")))])]
-                      [_
-                        (Err
-                          (box
-                            (compiler_diagnostic.compiler-diagnostic-at-start
-                              ""
-                              "shrinkwrap guard drift")))])]
-                  [_
-                    (Err
-                      (box
-                        (compiler_diagnostic.compiler-diagnostic-at-start
-                          ""
-                          "shrinkwrap guard drift")))])
-                (if (= count 1)
-                  (match (compiler_ir_types.compiler-ir-instr-seq-ref instrs 0)
-                    [(Return maybe)
-                      (if (or
-                        (not incoming?)
-                        (compiler-backend-shrinkwrap-incoming-return-ready?
-                          selected
-                          maybe))
-                        (compiler-backend-emit-return
-                          type-segment-bases
-                          source-function
-                          blocks
-                          maybe
-                          selected
-                          vars
-                          ret-ty
-                          program-index)
-                        (Err
-                          (box
-                            (compiler_diagnostic.compiler-diagnostic-at-start
-                              ""
-                              "shrinkwrap incoming return unavailable"))))]
-                    [_
-                      (Err
-                        (box
-                          (compiler_diagnostic.compiler-diagnostic-at-start
-                            ""
-                            "shrinkwrap return drift")))])
-                  (Err
-                    (box
-                      (compiler_diagnostic.compiler-diagnostic-at-start
-                        ""
-                        "shrinkwrap prefix drift")))))]
-            (match piece
-              [(Ok asm)
-                (let
-                  [text : String
-                    (str_cat.str-cat
-                      (be_operand.compiler-backend-asm-label function label)
-                      ":\n"
-                      asm)]
-                  (if (and flip? (= count 1))
-                    (set! bare-acc (str_cat.str-cat bare-acc text))
-                    (set! acc (str_cat.str-cat acc text))))]
-              [(Err _) (set! ready false)]))])
-      (+= index 1))
-    (be_state.compiler-backend-function-state-set-string!
-      function-state
-      be_state.compiler-backend-function-string-shrinkwrap-bare-label
-      old-bare)
-    (be_state.compiler-backend-function-state-set-i64!
-      function-state
-      be_state.compiler-backend-function-i64-current-block-label
-      old-current-block)
-    (be_state.compiler-backend-function-state-set-bool!
-      function-state
-      be_state.compiler-backend-function-bool-emit-assignment-index-active
-      old-assignment-index-active)
-    (be_state.compiler-backend-function-state-set-i64!
-      function-state
-      be_state.compiler-backend-function-i64-emit-assignment-address
-      old-assignment-address)
-    (if ready
-      (tuple acc bare-acc)
-      (tuple "" ""))))
-
 ;; True once a branch terminator has already emitted its emergency restore INLINE
 ;; (right after the flag-setting compare/test, before the conditional jumps) -- so
 ;; the per-instruction emergency-wrap must NOT append a trailing restore after the
@@ -2410,10 +1986,6 @@
           (if (and
             (not (= bit 0))
             (= (bit-and plan-mask bit) 0)
-            (not
-              (be_operand.compiler-backend-const-hoist-uses-reg?
-                function-state
-                xmm))
             (not
               (compiler-backend-emergency-park-taken? function-state count xmm))
             (compiler-backend-emergency-park-untouched-by-text? text xmm))
@@ -7599,1377 +7171,6 @@
       (compiler-backend-divmod-safe-literal-i64? type-segment-bases n ty)]
     [(None) false]))
 
-;; ===========================================================================
-;; M-F: loop-hoisted backend constants.
-;;
-;; The strength-reduced constant divmod expansion materialises its 64-bit magic
-;; reciprocal (`movabsq $magic, scratch`) at EVERY site, so a `% C` inside a hot
-;; loop pays one movabsq per iteration (clang keeps the magic in a register
-;; across the loop). The magic constant is emission-internal -- it never exists
-;; in the IR -- so neither the optimiser's LICM nor the allocator can hoist it.
-;; Ordinary wide BinOp RHS literals use the same per-site materialisation path.
-;; This pass gives both kinds a loop-scoped register at the EMISSION-PLAN level:
-;;
-;;   * candidate loops: the natural loops of the FINAL emitted IR's CFG loop
-;;     nest (compiler-reg-loop-nest-build), taken as MEMBER SETS: a loop is a
-;;     header plus every block that reaches one of its latches without passing
-;;     the header again. A member set is side-entry-free by construction, so
-;;     admission asks only that the loop be LEAF (no call/syscall/tail-call in
-;;     any MEMBER), that the header have exactly one predecessor from outside
-;;     the set -- a P that ends in an unconditional Jump to the header (the M-E
-;;     preheader shape) -- and that the function's ENTRY block be in the set
-;;     only when it IS the header, since block 0 is reached through no
-;;     predecessor and an edge count cannot see that way in. The layout enters
-;;     only where an instruction-point hull has to be named: the span
-;;     [lowest member .. highest member].
-;;   * sites: constant divmods in the region whose expansion takes the signed or
-;;     unsigned MAGIC path, plus supported size-8 BinOps with an I64 RHS outside
-;;     signed imm32; deduplicated by site kind + VALUE;
-;;   * register: first target-safe member of the M-G2b shadow set (rax/rdx/rcx
-;;     are div/shift-fixed, r10/r11 stay the scavenger's) whose segment-precise
-;;     occupancy is FREE over the whole hull [P-start .. region-end] -- checked
-;;     against the same fresh final-IR intervals the scavenge occupancy is built
-;;     from, so the hoist never displaces or fights an allocated value. No free
-;;     register -> no hoist -> byte-identical output;
-;;   * realisation: `movabsq $magic, R` is injected as raw text right after P's
-;;     label (once per loop entry); each site's emission point is recorded and
-;;     the divmod emitters read R instead of materialising (the recorded magic
-;;     value is re-checked at the site -- a mismatch falls back to the load);
-;;   * protection: a synthetic (register-homed, region-spanning) interval is
-;;     appended to the scavenge-occupancy inputs, so every scavenged scratch in
-;;     the region avoids R; the site's own dividend/mask/magic scratch picks
-;;     additionally exclude R so even an emergency pick cannot alias it.
-;;
-;; Scalar-opt2 text path. Both Internal conventions admit rsi/rdi/r8/r9 as
-;; caller-saved carriers; rbx uses a callee-saved frame home for divmod.
-;; ===========================================================================
-(defenum CompilerBackendConstHoistHome
-  (CompilerBackendNoConstHoistHome)
-  ;; Register, expected bits, ordinary-wide-binop site?
-  (CompilerBackendConstHoistHomeReg i64 i64 bool)
-  ;; Frame operand, expected bits. Frame homes are only selected for divmod
-  ;; magic; ordinary wide-binop hoists retain their register-only contract.
-  (CompilerBackendConstHoistHomeFrame String i64))
-
-;; Synthetic occupancy entries for the scavenge context: count + per-entry
-;; register / start point / end point.
-(defenum CompilerBackendConstHoistSynth
-  (CompilerBackendConstHoistSynth
-    i64
-    (__tl_dyn-array i64)
-    (__tl_dyn-array i64)
-    (__tl_dyn-array i64)))
-
-;; true = inject BEFORE the label (the header-is-entry-block case: the load
-;; goes at prologue end, so back edges re-enter after it); false = after the
-;; label (a dedicated preheader block).
-;; A frame-home magic is initialized through %rbx. The same stable, per-function
-;; plan flag also makes %rbx a prologue-saved scavenge candidate at the sites:
-;; after the one-time store, the register is free to be the sole dividend copy.
-(define (compiler-backend-const-hoist-disable!
-  [function-state : be_state.CompilerBackendFunctionState]) : CompilerBackendConstHoistSynth
-  (let
-    [scratch : be_state.CompilerBackendScratchState
-      (be_state.compiler-backend-function-scratch-state function-state)]
-    [empty-i64 : (__tl_dyn-array i64) scratch.empty-i64-array]
-    [empty-bool : (__tl_dyn-array bool) scratch.empty-bool-array]
-    [empty-string : (__tl_dyn-array String) scratch.empty-string-array]
-    (be_state.compiler-backend-function-scratch-set-i64!
-      function-state
-      be_state.compiler-backend-scratch-i64-const-hoist-site-count
-      0)
-    (be_state.compiler-backend-function-scratch-set-i64!
-      function-state
-      be_state.compiler-backend-scratch-i64-const-hoist-inject-count
-      0)
-    (be_state.compiler-backend-function-scratch-set-bool!
-      function-state
-      be_state.compiler-backend-scratch-bool-const-hoist-frame-rbx
-      false)
-    (be_state.compiler-backend-function-scratch-set-i64!
-      function-state
-      be_state.compiler-backend-scratch-i64-const-hoist-frame-count
-      0)
-    (be_state.compiler-backend-function-scratch-set-i64-array!
-      function-state
-      be_state.compiler-backend-scratch-i64-array-const-hoist-site-points
-      (be_state.compiler-backend-global-shared-view empty-i64))
-    (be_state.compiler-backend-function-scratch-set-i64-array!
-      function-state
-      be_state.compiler-backend-scratch-i64-array-const-hoist-site-regs
-      (be_state.compiler-backend-global-shared-view empty-i64))
-    (be_state.compiler-backend-function-scratch-set-string-array!
-      function-state
-      be_state.compiler-backend-scratch-string-array-const-hoist-site-frame-operands
-      (be_state.compiler-backend-global-shared-view empty-string))
-    (be_state.compiler-backend-function-scratch-set-i64-array!
-      function-state
-      be_state.compiler-backend-scratch-i64-array-const-hoist-site-values
-      (be_state.compiler-backend-global-shared-view empty-i64))
-    (be_state.compiler-backend-function-scratch-set-bool-array!
-      function-state
-      be_state.compiler-backend-scratch-bool-array-const-hoist-site-wide
-      (be_state.compiler-backend-global-shared-view empty-bool))
-    (be_state.compiler-backend-function-scratch-set-bool-array!
-      function-state
-      be_state.compiler-backend-scratch-bool-array-const-hoist-site-frame
-      (be_state.compiler-backend-global-shared-view empty-bool))
-    (be_state.compiler-backend-function-scratch-set-i64-array!
-      function-state
-      be_state.compiler-backend-scratch-i64-array-const-hoist-inject-labels
-      (be_state.compiler-backend-global-shared-view empty-i64))
-    (be_state.compiler-backend-function-scratch-set-string-array!
-      function-state
-      be_state.compiler-backend-scratch-string-array-const-hoist-inject-texts
-      empty-string)
-    (be_state.compiler-backend-function-scratch-set-bool-array!
-      function-state
-      be_state.compiler-backend-scratch-bool-array-const-hoist-inject-pres
-      empty-bool)
-    (CompilerBackendConstHoistSynth
-      0
-      (be_state.compiler-backend-global-shared-view empty-i64)
-      (be_state.compiler-backend-global-shared-view empty-i64)
-      empty-i64)))
-
-;; The shrink-wrap prefix is dry-emitted before this function's const-hoist
-;; plan is built.  A preceding scratch-arena function may have left nonzero
-;; site counts whose arrays were retired with that arena; consulting those
-;; sites while rendering a bare return would dereference stale storage.
-;; Admission therefore starts from a proven empty per-function hoist state.
-(define (compiler-backend-shrinkwrap-admission-state-clean?
-  [function-state : be_state.CompilerBackendFunctionState]) : bool
-  (and
-    (=
-      (be_state.compiler-backend-function-scratch-i64
-        function-state
-        be_state.compiler-backend-scratch-i64-const-hoist-site-count)
-      0)
-    (=
-      (be_state.compiler-backend-function-scratch-i64
-        function-state
-        be_state.compiler-backend-scratch-i64-const-hoist-inject-count)
-      0)
-    (not
-      (be_state.compiler-backend-function-scratch-bool?
-        function-state
-        be_state.compiler-backend-scratch-bool-const-hoist-frame-rbx))
-    (=
-      (be_state.compiler-backend-function-scratch-i64
-        function-state
-        be_state.compiler-backend-scratch-i64-const-hoist-frame-count)
-      0)))
-
-(define (compiler-backend-prepare-shrinkwrap-admission!
-  [function-state : be_state.CompilerBackendFunctionState]) : bool
-  (compiler-backend-const-hoist-disable! function-state)
-  (compiler-backend-shrinkwrap-admission-state-clean? function-state))
-
-;; Registers eligible to carry a hoisted magic across a leaf loop region.
-;; Both Internal conventions make RSI/RDI/R8/R9 volatile. RBX is callee-saved
-;; under both and uses the frame-home path for divmod.
-;;
-;; %rbx is the revertible M-F extension for register-saturated leaf loops. The
-;; ordinary caller-saved candidates are all loop-carried in vm-run, while %rbx
-;; is free. For divmod magic, selecting %rbx becomes a frame-home hoist initialized
-;; through %rbx; the register is then free for the one dividend copy at each site.
-(define (compiler-backend-const-hoist-candidate-regs
-  [target : be_state.CompilerBackendTarget]) : compiler_regalloc.CompilerRegIdSeq
-  (compiler_regalloc.compiler-reg-id-seq-prepend
-    compiler_abi.compiler-reg-id-r8
-    (compiler_regalloc.compiler-reg-id-seq-prepend
-      compiler_abi.compiler-reg-id-r9
-      (let
-        [rbx : compiler_regalloc.CompilerRegIdSeq
-          (compiler_regalloc.compiler-reg-id-seq-prepend
-            compiler_abi.compiler-reg-id-rbx
-            (compiler_regalloc.compiler-reg-id-seq-empty))]
-        ;; rsi and rdi join where the ABI makes them caller-saved.
-        (if (compiler_abi.compiler-abi-caller-saved-gp-register?
-          (be_state.compiler-backend-target-abi target)
-          (Internal)
-          compiler_abi.compiler-reg-id-rsi)
-          (compiler_regalloc.compiler-reg-id-seq-prepend
-            compiler_abi.compiler-reg-id-rsi
-            (compiler_regalloc.compiler-reg-id-seq-prepend
-              compiler_abi.compiler-reg-id-rdi
-              rbx))
-          rbx)))))
-
-;; The register carrying this site's hoisted magic, or "" when the site has no
-;; hoist or the recorded value does not match the magic this expansion computed
-;; (defensive: a mismatch means the plan and the emitter disagree -- fall back
-;; to the in-place load rather than read a wrong constant).
-;; The validated magic operand may be a register or a frame home. A mismatch is
-;; deliberately empty so the site falls back to ordinary materialization.
-(define (compiler-backend-magic-home-operand
-  [hoist : (& CompilerBackendConstHoistHome)]
-  [magic : u64]) : String
-  (match hoist
-    [(CompilerBackendNoConstHoistHome) ""]
-    [(CompilerBackendConstHoistHomeReg reg expect wide?)
-      (if (and (not wide?) (= expect (cast magic : i64)))
-        (compiler_abi.compiler-abi-register-spelling reg)
-        "")]
-    [(CompilerBackendConstHoistHomeFrame operand expect)
-      (if (= expect (cast magic : i64))
-        (string.copy operand)
-        "")]))
-
-(define (compiler-backend-magic-home-reg-name
-  [hoist : (& CompilerBackendConstHoistHome)]) : String
-  (compiler-backend-hoisted-magic-register hoist))
-
-(define (compiler-backend-hoisted-magic-register
-  [hoist : (& CompilerBackendConstHoistHome)]) : String
-  (match hoist
-    [(CompilerBackendConstHoistHomeReg reg _ wide?)
-      (if wide?
-        ""
-        (compiler_abi.compiler-abi-register-spelling reg))]
-    [(or (CompilerBackendNoConstHoistHome)
-         (CompilerBackendConstHoistHomeFrame _ _))
-      ""]))
-
-;; The current site's planned home when `value` is the exact wide literal the
-;; planner recorded. Other value kinds and defensive value mismatches fall
-;; back to ordinary materialisation.
-(define (compiler-backend-const-hoist-value-home-reg
-  [function-state : be_state.CompilerBackendFunctionState]
-  [value : (& compiler_ir_types.CompilerIrValue)]) : String
-  (match value
-    [(I64 n)
-      (match (compiler-backend-const-hoist-here function-state)
-        [(CompilerBackendConstHoistHomeReg reg expect wide?)
-          (if (and wide? (= expect n))
-            (compiler_abi.compiler-abi-register-spelling reg)
-            "")]
-        [(or (CompilerBackendConstHoistHomeFrame _ _)
-             (CompilerBackendNoConstHoistHome))
-          ""])]
-    [_ ""]))
-
-;; Site lookup keyed by the current emission point (the same drift-proof
-;; coordinate the scavenger queries occupancy with).
-(define (compiler-backend-const-hoist-here
-  [function-state : be_state.CompilerBackendFunctionState]) : CompilerBackendConstHoistHome
-  (if (=
-    (be_state.compiler-backend-function-scratch-i64
-      function-state
-      be_state.compiler-backend-scratch-i64-const-hoist-site-count)
-    0)
-    (CompilerBackendNoConstHoistHome)
-    (let
-      [site-count : i64
-        (be_state.compiler-backend-function-scratch-i64
-          function-state
-          be_state.compiler-backend-scratch-i64-const-hoist-site-count)]
-      [site-points : (__tl_dyn-array i64)
-        (be_state.compiler-backend-function-scratch-i64-array
-          function-state
-          be_state.compiler-backend-scratch-i64-array-const-hoist-site-points)]
-      [site-regs : (__tl_dyn-array i64)
-        (be_state.compiler-backend-function-scratch-i64-array
-          function-state
-          be_state.compiler-backend-scratch-i64-array-const-hoist-site-regs)]
-      [site-values : (__tl_dyn-array i64)
-        (be_state.compiler-backend-function-scratch-i64-array
-          function-state
-          be_state.compiler-backend-scratch-i64-array-const-hoist-site-values)]
-      [site-wide : (__tl_dyn-array bool)
-        (be_state.compiler-backend-function-scratch-bool-array
-          function-state
-          be_state.compiler-backend-scratch-bool-array-const-hoist-site-wide)]
-      [site-frame : (__tl_dyn-array bool)
-        (be_state.compiler-backend-function-scratch-bool-array
-          function-state
-          be_state.compiler-backend-scratch-bool-array-const-hoist-site-frame)]
-      [site-frame-operands : (__tl_dyn-array String)
-        (be_state.compiler-backend-function-scratch-string-array
-          function-state
-          be_state.compiler-backend-scratch-string-array-const-hoist-site-frame-operands)]
-      [point : i64
-        (be_state.compiler-backend-function-state-emission-point function-state)]
-      [found : i64 (- 0 1)]
-      (for [i (iterator.range 0 site-count)]
-        (if (= (array-ref site-points i) point)
-          (set! found i)
-          unit))
-      (if (< found 0)
-        (CompilerBackendNoConstHoistHome)
-        (if (array-ref site-frame found)
-          (CompilerBackendConstHoistHomeFrame
-            (be_state.compiler-backend-global-array-element-shared-view
-              site-frame-operands
-              found)
-            (array-ref site-values found))
-          (CompilerBackendConstHoistHomeReg
-            (array-ref site-regs found)
-            (array-ref site-values found)
-            (array-ref site-wide found)))))))
-
-;; All injection text registered for this block label (the preheader constant
-;; loads): `pre` = true selects the before-label entries (header-is-entry-block
-;; loops; the load lands at prologue end so back edges re-enter after it),
-;; false the after-label entries (dedicated preheader blocks).
-(define (compiler-backend-const-hoist-injection-for
-  [function-state : be_state.CompilerBackendFunctionState]
-  [label : i64]
-  [pre : bool]) : String
-  (let
-    [count
-      (be_state.compiler-backend-function-scratch-i64
-        function-state
-        be_state.compiler-backend-scratch-i64-const-hoist-inject-count)]
-    (when (= count 0) (return ""))
-    (let
-      [labels
-        (be_state.compiler-backend-function-scratch-i64-array
-          function-state
-          be_state.compiler-backend-scratch-i64-array-const-hoist-inject-labels)]
-      [pres
-        (be_state.compiler-backend-function-scratch-bool-array
-          function-state
-          be_state.compiler-backend-scratch-bool-array-const-hoist-inject-pres)]
-      [texts
-        (be_state.compiler-backend-function-scratch-string-array
-          function-state
-          be_state.compiler-backend-scratch-string-array-const-hoist-inject-texts)]
-      [out : String ""]
-      [i : i64 count]
-      (while (> i 0)
-        (-= i 1)
-        (when
-          (and (= (array-ref labels i) label) (= (array-ref pres i) pre))
-          (set! out (str_cat.str-cat (& (array-ref texts i)) out))))
-      out)))
-
-;; The magic constant (as i64 bits) the constant-divmod expansion will
-;; materialise for a signed 64-bit divisor, or 0 when that divisor does not
-;; take the magic path (0 is never a valid magic).
-(define (compiler-backend-const-hoist-signed-magic [d : i64]) : i64
-  (if (or (= d 1) (= d (- 0 1)) (= d (compiler-backend-i64-min-value)))
-    0
-    (let
-      [abs-d : i64
-        (if (< d 0)
-          (- 0 d)
-          d)]
-      (if (compiler-backend-u64-power-of-two? (cast abs-d : u64))
-        0
-        (cast
-          (__tl-project-field
-            (be_div.compiler-backend-signed-divisor-magic abs-d)
-            magic)
-          : i64)))))
-
-(define (compiler-backend-const-hoist-unsigned-magic [d : u64]) : i64
-  (if (or
-    (compiler-backend-u64-power-of-two? d)
-    (compiler-backend-u64-high-bit? d))
-    0
-    (match (be_div.compiler-backend-unsigned-divisor-magic d)
-      [(or (RoundUp magic _) (RoundDown magic _)) (cast magic : i64)]
-      [(No) 0])))
-
-(define (compiler-backend-const-hoist-divmod-op?
-  [op : (& op compiler_ir_types.CompilerIrBinOp)]) : bool
-  (match op
-    [(or (Div) (Mod) (SafeDiv) (SafeMod)) true]
-    [_ false]))
-
-;; Ordinary integer binops whose wide RHS literal is materialised in a
-;; register before the two-address operation. Comparisons and shifts retain
-;; their existing emission rules.
-(define (compiler-backend-const-hoist-wide-binop-op?
-  [op : (& compiler_ir_types.CompilerIrBinOp)]) : bool
-  (match op
-    [(or (Add) (Sub) (Mul) (And) (Or) (BitAnd) (BitOr) (BitXor)) true]
-    [_ false]))
-
-(define (compiler-backend-const-hoist-instr-wide?
-  [type-segment-bases : i64]
-  [instr : (& compiler_ir_types.CompilerIrInstr)]) : bool
-  (match instr
-    [(BinOp _ op _ rhs ty)
-      (and
-        (compiler-backend-const-hoist-wide-binop-op? op)
-        (=
-          (be_operand.compiler-backend-type-size
-            type-segment-bases
-            (& (compiler_ir_types.ir-type-unpack ty)))
-          8)
-        (match rhs
-          [(I64 n) (not (be_operand.compiler-backend-imm32? n))]
-          [_ false]))]
-    [_ false]))
-
-;; The constant this instruction's emission will need resident in a register,
-;; or 0 when it is not a hoist site. Div/mod returns its expansion's magic
-;; value; ordinary 64-bit binops return a RHS literal that cannot use imm32.
-;; Zero is never a candidate in either path.
-(define (compiler-backend-const-hoist-instr-constant
-  [type-segment-bases : i64]
-  [instr : (& compiler_ir_types.CompilerIrInstr)]
-  [skip-divmod-magic? : bool]) : i64
-  (match instr
-    [(BinOp _ op _ rhs raw-ty)
-      (let
-        [ty (compiler_ir_types.ir-type-unpack raw-ty)]
-        (if (compiler-backend-const-hoist-divmod-op? op)
-          (if skip-divmod-magic?
-            0
-            (match (be_operand.compiler-backend-value-as-i64 rhs)
-              [(Some n)
-                (if (and
-                  (=
-                    (be_operand.compiler-backend-type-size
-                      type-segment-bases
-                      ty)
-                    8)
-                  (compiler-backend-divmod-safe-literal-i64?
-                    type-segment-bases
-                    n
-                    ty))
-                  (if (be_facts.compiler-backend-type-signed?
-                    type-segment-bases
-                    ty)
-                    (compiler-backend-const-hoist-signed-magic n)
-                    (compiler-backend-const-hoist-unsigned-magic (cast n : u64)))
-                  0)]
-              [(None) 0]))
-          (if (and
-            (compiler-backend-const-hoist-wide-binop-op? op)
-            (= (be_operand.compiler-backend-type-size type-segment-bases ty) 8))
-            (match rhs
-              [(I64 n)
-                (if (be_operand.compiler-backend-imm32? n)
-                  0
-                  n)]
-              [_ 0])
-            0)))]
-    [_ 0]))
-
-;; Any block outside [h..le] branching to a block strictly inside (h..le]?
-(define (compiler-backend-const-hoist-succs-inside?
-  [ids : (& ids backend_label_i64_map.Map)]
-  [succs : compiler_liveness.CompilerLiveLabelSet]
-  [h : i64]
-  [le : i64]) : bool
-  (match (& succs)
-    [(Nil) false]
-    [(Dense _ _)
-      (match (backend_label_i64_map.get
-        (& ids)
-        (compiler_liveness.compiler-live-label-set-ref (& succs) 0))
-        [(LookupFound q)
-          (if (and (> q h) (<= q le))
-            true
-            (compiler-backend-const-hoist-succs-inside?
-              ids
-              (compiler_liveness.compiler-live-label-set-tail succs)
-              h
-              le))]
-        [(LookupMissing)
-          (compiler-backend-const-hoist-succs-inside?
-            ids
-            (compiler_liveness.compiler-live-label-set-tail succs)
-            h
-            le)])]))
-
-(define (compiler-backend-const-hoist-side-entry?
-  [orig : (& (__tl_dyn-array compiler_ir_types.CompilerIrBlock))]
-  [ids : (& ids backend_label_i64_map.Map)]
-  [h : i64]
-  [le : i64]) : bool
-  (let
-    [n : i64 (array-length orig)]
-    [p : i64 0]
-    [found : bool false]
-    (while (and (< p n) (not found))
-      (if (or (< p h) (> p le))
-        (set!
-          found
-          (compiler-backend-const-hoist-succs-inside?
-            ids
-            (compiler_liveness.compiler-live-block-successors
-              (& (array-ref orig p)))
-            h
-            le))
-        unit)
-      (+= p 1))
-    found))
-
-;; Any successor of `succs` inside the inclusive index range [lo..le]?
-(define (compiler-backend-const-hoist-succs-within?
-  [ids : (& ids backend_label_i64_map.Map)]
-  [succs : compiler_liveness.CompilerLiveLabelSet]
-  [lo : i64]
-  [le : i64]) : bool
-  (match (& succs)
-    [(Nil) false]
-    [(Dense _ _)
-      (match (backend_label_i64_map.get
-        (& ids)
-        (compiler_liveness.compiler-live-label-set-ref (& succs) 0))
-        [(LookupFound q)
-          (if (and (>= q lo) (<= q le))
-            true
-            (compiler-backend-const-hoist-succs-within?
-              ids
-              (compiler_liveness.compiler-live-label-set-tail succs)
-              lo
-              le))]
-        [(LookupMissing)
-          (compiler-backend-const-hoist-succs-within?
-            ids
-            (compiler_liveness.compiler-live-label-set-tail succs)
-            lo
-            le)])]))
-
-;; A block may sit on a guard chain only when nothing it holds is a call.
-(define (compiler-backend-const-hoist-block-call-free?
-  [block : (& compiler_ir_types.CompilerIrBlock)]) : bool
-  (match block
-    [(Block _ instrs)
-      (not
-        (compiler_regalloc.compiler-reg-loop-split-seq-has-call-or-syscall?
-          instrs))]))
-
-;; Collect indices of blocks outside [lo..le] whose successors reach it. Returns
-;; the count; the indices themselves land in `out`, and `lo` drops to the
-;; smallest index seen (progress for the chain walk below).
-(define (compiler-backend-const-hoist-collect-outside-preds
-  [orig : (& (__tl_dyn-array compiler_ir_types.CompilerIrBlock))]
-  [ids : (& ids backend_label_i64_map.Map)]
-  [lo : i64]
-  [le : i64]
-  [out : (&mut out (__tl_dyn-array i64))]) : i64
-  (let
-    [n : i64 (array-length orig)]
-    [found : i64 0]
-    [best : i64 lo]
-    (for [p (iterator.range 0 n)]
-      (if (or (< p lo) (> p le))
-        (when
-          (compiler-backend-const-hoist-succs-within?
-            ids
-            (compiler_liveness.compiler-live-block-successors
-              (& (array-ref orig p)))
-            lo
-            le)
-          (set! (array-ref out found) p)
-          (+= found 1)
-          (if (< p best)
-            (set! best p)
-            unit))
-        unit))
-    (set! (array-ref out found) best)
-    found))
-
-;; True when every collected pred block is call-free.
-(define (compiler-backend-const-hoist-all-call-free?
-  [orig : (& (__tl_dyn-array compiler_ir_types.CompilerIrBlock))]
-  [preds : (& (__tl_dyn-array i64))]
-  [count : i64]) : bool
-  (let
-    [i : i64 0]
-    [ok : bool true]
-    (while (and ok (< i count))
-      (if (compiler-backend-const-hoist-block-call-free?
-        (& (array-ref orig (array-ref preds i))))
-        unit
-        (set! ok false))
-      (+= i 1))
-    ok))
-
-;; Widened admission (Cycle 28): the strict M-E preheader shape rejects loops
-;; whose entry runs through an unroll guard, because the guard block's
-;; terminator is a conditional branch and the remainder loop gains a second
-;; guard entry. The divmod magic load still dominates every site when it is
-;; placed at the head of the guard chain. Walk outside-preds level by level:
-;; every chain node must be call-free and strictly decrease the region's
-;; lowest index (so the walk terminates), and the chain ends at a single
-;; CALL-FREE predecessor whose terminator is an unconditional Jump. The final
-;; predecessor matters too: injection happens immediately after its label, so
-;; a later call in that same block would clobber a caller-saved constant home
-;; before the loop reads it. Returns that predecessor's block index to inject
-;; after, or -1 when no such dominator exists. Side-entry freedom over the
-;; resolved span is re-checked by the caller with h := the resolved index.
-(define (compiler-backend-const-hoist-resolve-inject
-  [orig : (& (__tl_dyn-array compiler_ir_types.CompilerIrBlock))]
-  [ids : (& ids backend_label_i64_map.Map)]
-  [h : i64]
-  [le : i64]) : i64
-  (let
-    [preds : (__tl_dyn-array i64) (__tl_make-array i64 17)]
-    [lo : i64 h]
-    [depth : i64 0]
-    [found : i64 (- 0 1)]
-    [done : bool false]
-    (while (and (not done) (< depth 8))
-      (let
-        [count : i64
-          (compiler-backend-const-hoist-collect-outside-preds
-            orig
-            ids
-            lo
-            le
-            (&mut preds))]
-        [best : i64 (array-ref preds count)]
-        (cond
-          [(= count 0) (set! done true)]
-          [(= count 1)
-            (let
-              [p : i64 (array-ref preds 0)]
-              (if (and
-                (compiler-backend-const-hoist-block-call-free?
-                  (& (array-ref orig p)))
-                (=
-                  (compiler-backend-const-hoist-jump-target
-                    (& (array-ref orig p)))
-                  (compiler-backend-const-hoist-block-label
-                    (& (array-ref orig lo)))))
-                (begin
-                  (set! found p)
-                  (set! done true))
-                (if (and
-                  (compiler-backend-const-hoist-block-call-free?
-                    (& (array-ref orig p)))
-                  (< best lo))
-                  (begin
-                    (set! lo best)
-                    (+= depth 1))
-                  (set! done true))))]
-          [else
-            (if (and
-              (compiler-backend-const-hoist-all-call-free? orig preds count)
-              (< best lo))
-              (begin
-                (set! lo best)
-                (+= depth 1))
-              (set! done true))])))
-    found))
-
-;; Call-free over the loop's MEMBERS, walked in emitted order across the span
-;; they occupy. A block inside that span but outside the set is skipped, and
-;; skipping it is sound rather than merely cheap: a non-member does not reach a
-;; latch, so control that enters one has left the loop for good and no later
-;; site can read the register its call clobbered. The range reading charged
-;; those blocks anyway, and refused whole loops over a call on a break arm.
-(define (compiler-backend-const-hoist-region-leaf?
-  [orig : (& (__tl_dyn-array compiler_ir_types.CompilerIrBlock))]
-  [rlo : i64]
-  [le : i64]) : bool
-  (let
-    [i : i64 rlo]
-    [clean : bool true]
-    (while (and (<= i le) clean)
-      (set!
-        clean
-        (compiler-backend-const-hoist-block-call-free? (& (array-ref orig i))))
-      (+= i 1))
-    clean))
-
-;; "" unless the block's terminator is an unconditional Jump; else its target.
-(define (compiler-backend-const-hoist-jump-target
-  [block : (& compiler_ir_types.CompilerIrBlock)]) : i64
-  (match block
-    [(Block _ instrs)
-      (let
-        [c : i64 (compiler_ir_types.compiler-ir-instr-seq-count instrs)]
-        (if (<= c 0)
-          (compiler_ir_types.compiler-ir-label-none)
-          (match (compiler_ir_types.compiler-ir-instr-seq-borrow instrs (- c 1))
-            [(Jump label) label]
-            [_ (compiler_ir_types.compiler-ir-label-none)])))]))
-
-(define (compiler-backend-const-hoist-block-label
-  [block : (& compiler_ir_types.CompilerIrBlock)]) : i64
-  (match block
-    [(Block label _) label]))
-
-;; Is `point` already recorded as a hoisted site?
-(define (compiler-backend-const-hoist-point-recorded?
-  [points : (& points (__tl_dyn-array i64))]
-  [count : i64]
-  [point : i64]) : bool
-  (let
-    [i : i64 0]
-    [found : bool false]
-    (while (and (< i count) (not found))
-      (if (= (array-ref points i) point)
-        (set! found true)
-        unit)
-      (+= i 1))
-    found))
-
-;; Is entry `i` the FIRST entry carrying its (value, wide?) key? Distinct keys
-;; are identified by their first occurrence, which is also the tie-break rank
-;; below, so this is the one place the dedup key is spelled out.
-(define (compiler-backend-const-hoist-key-first?
-  [values : (& values (__tl_dyn-array i64))]
-  [wide : (& wide (__tl_dyn-array bool))]
-  [i : i64]) : bool
-  (let
-    [j : i64 0]
-    [seen : bool false]
-    (while (and (< j i) (not seen))
-      (if (= (array-ref values j) (array-ref values i))
-        (if (= (array-ref wide j) (array-ref wide i))
-          (set! seen true)
-          unit)
-        unit)
-      (+= j 1))
-    (not seen)))
-
-;; How many entries in [0, count) share entry `i`'s (value, wide?) key -- the
-;; STATIC site count of that constant inside this region.
-(define (compiler-backend-const-hoist-key-sites
-  [values : (& values (__tl_dyn-array i64))]
-  [wide : (& wide (__tl_dyn-array bool))]
-  [count : i64]
-  [i : i64]) : i64
-  (let
-    [n : i64 0]
-    (for [j (iterator.range 0 count)]
-      (if (= (array-ref values j) (array-ref values i))
-        (if (= (array-ref wide j) (array-ref wide i))
-          (+= n 1)
-          unit)
-        unit))
-    n))
-
-;; The order in which this region's distinct constants claim its free
-;; candidates. Writes one entry per distinct key into `order` (the key's first
-;; occurrence index) and `tally` (its static site count), sorted by DESCENDING
-;; site count; returns the distinct-key count.
-;;
-;; Program order is the wrong award order when candidates are scarce. In a
-;; register-saturated region the FIRST constant took the only free register
-;; regardless of how much work it saved, so a single-site wide literal could
-;; outbid a divmod magic with five sites -- the magic then re-materialised a
-;; `movabsq` at every site on every iteration while the wide literal, which
-;; costs one materialisation per entry, sat in the register. Site count is the
-;; sound static proxy for that saving: each hoisted site drops exactly one
-;; in-region constant load. Execution frequency would be a better weight but is
-;; not available here (the region is a block range, not a profile).
-;;
-;; Ties keep program order: the collection pass below emits distinct keys in
-;; first-occurrence order and the sort is a STABLE insertion sort, so equal
-;; site counts award in the order the constants appear. The result is a total
-;; order over the region's keys with no map iteration anywhere, which keeps the
-;; emitted plan reproducible.
-(define (compiler-backend-const-hoist-award-order!
-  [values : (& values (__tl_dyn-array i64))]
-  [wide : (& wide (__tl_dyn-array bool))]
-  [count : i64]
-  [order : (&mut order (__tl_dyn-array i64))]
-  [tally : (&mut tally (__tl_dyn-array i64))]) : i64
-  (let
-    [distinct : i64 0]
-    (for [i (iterator.range 0 count)]
-      (when
-        (compiler-backend-const-hoist-key-first? values wide i)
-        (set! (array-ref order distinct) i)
-        (set!
-          (array-ref tally distinct)
-          (compiler-backend-const-hoist-key-sites values wide count i))
-        (+= distinct 1)))
-    (for [a (iterator.range 1 distinct)]
-      (let
-        [key-index : i64 (array-ref order a)]
-        [key-tally : i64 (array-ref tally a)]
-        [b : i64 a]
-        (while (and (> b 0) (< (array-ref tally (- b 1)) key-tally))
-          (set! (array-ref order b) (array-ref order (- b 1)))
-          (set! (array-ref tally b) (array-ref tally (- b 1)))
-          (-= b 1))
-        (set! (array-ref order b) key-index)
-        (set! (array-ref tally b) key-tally)))
-    distinct))
-
-;; Filter the candidate list: drop registers already reserved by an earlier
-;; hoist whose synthetic span overlaps [lo, hi].
-(define (compiler-backend-const-hoist-free-candidates
-  [cands : compiler_regalloc.CompilerRegIdSeq]
-  [synth-regs : (& synth-regs (__tl_dyn-array i64))]
-  [synth-lo : (& synth-lo (__tl_dyn-array i64))]
-  [synth-hi : (& synth-hi (__tl_dyn-array i64))]
-  [synth-count : i64]
-  [lo : i64]
-  [hi : i64]) : compiler_regalloc.CompilerRegIdSeq
-  (let
-    [out : compiler_regalloc.CompilerRegIdSeq
-      (compiler_regalloc.compiler-reg-id-seq-with-capacity
-        (compiler_regalloc.compiler-reg-id-seq-count cands))]
-    (for [candidate-index
-      (iterator.range 0 (compiler_regalloc.compiler-reg-id-seq-count cands))]
-      (let
-        [reg : i64
-          (compiler_regalloc.compiler-reg-id-seq-ref cands candidate-index)]
-        [synth-index : i64 0]
-        [taken : bool false]
-        (while (and (< synth-index synth-count) (not taken))
-          (if (and
-            (= (array-ref synth-regs synth-index) reg)
-            (<= (array-ref synth-lo synth-index) hi)
-            (>= (array-ref synth-hi synth-index) lo))
-            (set! taken true)
-            unit)
-          (+= synth-index 1))
-        (if taken
-          unit
-          (set! out (compiler_regalloc.compiler-reg-id-seq-push out reg)))))
-    out))
-
-;; Cheap prescan: any constant-home candidate anywhere in the function?
-(define (compiler-backend-const-hoist-any-constant?
-  [type-segment-bases : i64]
-  [orig : (& (__tl_dyn-array compiler_ir_types.CompilerIrBlock))]
-  [skip-divmod-magic? : bool]) : bool
-  (for [b (iterator.range 0 (array-length orig))]
-    (match (& (array-ref orig b))
-      [(Block _ instrs)
-        (for [k (iterator.range 0 instrs.len)]
-          (when
-            (!=
-              (compiler-backend-const-hoist-instr-constant
-                type-segment-bases
-                (compiler_ir_types.compiler-ir-instr-seq-borrow instrs k)
-                skip-divmod-magic?)
-              0)
-            (return true)))]))
-  false)
-
-;; Build the per-function hoist plan over the FINAL emitted IR (the exact
-;; blocks, assignments and fresh intervals the scavenge occupancy uses).
-;; Installs the owner-scoped site/injection plan and returns the synthetic
-;; occupancy entries for the same function's scavenge context.
-(define (compiler-backend-const-hoist-build!
-  [type-segment-bases : i64]
-  [target : be_state.CompilerBackendTarget]
-  [blocks : (& compiler_ir_types.CompilerIrBlockList)]
-  [assignments : compiler_regalloc.CompilerRegAssignmentTable]
-  [intervals : (& compiler_regalloc.CompilerRegIntervalSeq)]
-  [vars : i64]
-  [frame-base-slots : i64]
-  [function-state : be_state.CompilerBackendFunctionState]
-  [backend-state : be_state.CompilerBackendState]) : CompilerBackendConstHoistSynth
-  (let
-    [empty : CompilerBackendConstHoistSynth
-      (compiler-backend-const-hoist-disable! function-state)]
-    [count : i64 (compiler_ir_types.compiler-ir-block-list-count blocks)]
-    (if (<= count 1)
-      empty
-      (let
-        [skip-divmod-magic? : bool
-          (compiler-backend-size-opt-active? backend-state)]
-        [orig
-          (match blocks
-            [(Array seq) (& seq.slots)])]
-        (if (not
-          (compiler-backend-const-hoist-any-constant?
-            type-segment-bases
-            orig
-            skip-divmod-magic?))
-          empty
-          (let
-            [ids : backend_label_i64_map.Map
-              (compiler_regalloc.compiler-reg-loop-depth-block-ids
-                blocks
-                (&
-                  (backend_label_i64_map.with-capacity
-                    (compiler_regalloc.compiler-reg-bits-map-capacity count)))
-                0)]
-            [nest : compiler_regalloc.CompilerRegLoopNest
-              (compiler_regalloc.compiler-reg-loop-nest-build blocks)]
-            [points : (__tl_dyn-array i64)
-              (compiler_regalloc.compiler-reg-loop-phi-mb-block-points orig)]
-            [interval-index : compiler_regalloc.CompilerRegIntervalIndex
-              (compiler_regalloc.compiler-reg-interval-index-build
-                intervals
-                vars)]
-            ;; At most one site can be published for each final IR
-            ;; instruction. Use that function-derived bound for both site and
-            ;; synthetic/injection storage rather than fixed caps.
-            [point-limit : i64 (array-ref points count)]
-            [site-cap : i64
-              (if (> point-limit 0)
-                (/ point-limit 2)
-                1)]
-            [synth-cap : i64 site-cap]
-            [site-points : (__tl_dyn-array i64) (__tl_make-array i64 site-cap)]
-            [site-regs : (__tl_dyn-array i64) (__tl_make-array i64 site-cap)]
-            [site-frame-operands : (__tl_dyn-array String)
-              (__tl_make-array String site-cap)]
-            [site-values : (__tl_dyn-array i64) (__tl_make-array i64 site-cap)]
-            [site-wide : (__tl_dyn-array bool) (__tl_make-array bool site-cap)]
-            [site-frame : (__tl_dyn-array bool) (__tl_make-array bool site-cap)]
-            [site-count : i64 0]
-            [inject-labels : (__tl_dyn-array i64)
-              (__tl_make-array i64 synth-cap)]
-            [inject-texts : (__tl_dyn-array String)
-              (__tl_make-array String synth-cap)]
-            [inject-pres : (__tl_dyn-array bool)
-              (__tl_make-array bool synth-cap)]
-            [inject-count : i64 0]
-            [synth-regs : (__tl_dyn-array i64) (__tl_make-array i64 synth-cap)]
-            [synth-lo : (__tl_dyn-array i64) (__tl_make-array i64 synth-cap)]
-            [synth-hi : (__tl_dyn-array i64) (__tl_make-array i64 synth-cap)]
-            [synth-count : i64 0]
-            [frame-count : i64 0]
-            ;; per-loop scratch: candidate site points/magics (before register
-            ;; assignment), sized by the function instruction bound
-            [loop-points : (__tl_dyn-array i64) (__tl_make-array i64 site-cap)]
-            [loop-values : (__tl_dyn-array i64) (__tl_make-array i64 site-cap)]
-            [loop-wide : (__tl_dyn-array bool) (__tl_make-array bool site-cap)]
-            ;; per-loop scratch: the award sequence over the region's DISTINCT
-            ;; keys (first-occurrence index + static site count), rebuilt for
-            ;; every region by const-hoist-award-order!.
-            [loop-order : (__tl_dyn-array i64) (__tl_make-array i64 site-cap)]
-            [loop-tally : (__tl_dyn-array i64) (__tl_make-array i64 site-cap)]
-            [hx : i64 0]
-            [generation : i64 0]
-            (while (<
-              hx
-              (compiler_regalloc.compiler-reg-loop-nest-header-count nest))
-              (let
-                [h : i64
-                  (compiler_regalloc.compiler-reg-loop-nest-header (& nest) hx)]
-                [total : i64 0]
-                [rlo : i64 0]
-                [le : i64 0]
-                ;; The loop this header owns arrives as a MEMBER SET, not as
-                ;; a block range. `rlo`/`le` are only the span that set
-                ;; occupies in the emitted order, which is the language an
-                ;; instruction-point hull has to be written in.
-                (+= generation 1)
-                (set!
-                  total
-                  (compiler_regalloc.compiler-reg-loop-nest-header-members!
-                    nest
-                    h
-                    generation))
-                (set!
-                  rlo
-                  (compiler_regalloc.compiler-reg-loop-nest-member-lo
-                    nest
-                    h
-                    total))
-                (set!
-                  le
-                  (compiler_regalloc.compiler-reg-loop-nest-member-hi
-                    nest
-                    h
-                    total))
-                (if (and
-                  (< synth-count synth-cap)
-                  (compiler-backend-const-hoist-region-leaf? orig rlo le))
-                  ;; lint-allow: nested-let
-                  (let
-                    [h-label : i64
-                      (compiler-backend-const-hoist-block-label
-                        (& (array-ref orig h)))]
-                    [p : i64
-                      (compiler_regalloc.compiler-reg-loop-nest-outside-pred
-                        nest
-                        h
-                        generation)]
-                    ;; Two qualifying shapes:
-                    ;;  * h > 0 with a single call-free out-of-loop
-                    ;;    predecessor P (P < h, ends in Jump h): inject
-                    ;;    AFTER P's label;
-                    ;;  * h = 0 (opt-tailrec loops: the header IS the entry
-                    ;;    block) with NO out-of-loop predecessor at all:
-                    ;;    inject BEFORE block 0's label = at prologue end,
-                    ;;    executed once per call; back edges re-enter after
-                    ;;    it.
-                    ;; A natural loop cannot HAVE a side entry: a block
-                    ;; outside it with an edge to a member other than the
-                    ;; header reaches the latch through that member, and
-                    ;; reaching the latch is what puts a block in the set to
-                    ;; begin with. So the strict shape is admitted on the
-                    ;; predecessor COUNT alone -- one predecessor from
-                    ;; outside the members, and every path into every member
-                    ;; runs through it.
-                    ;; Cycle 28: when the strict shape rejects a loop that
-                    ;; enters through an unroll guard, resolve the call-free
-                    ;; guard chain to its dominator (an unconditional Jump)
-                    ;; and inject there, so one register/frame home carries
-                    ;; each magic across the whole unrolled complex. THAT
-                    ;; region is a layout span rather than a loop, so it
-                    ;; still has to be proved side-entry-free -- and the
-                    ;; member set has to lie inside the span being proved.
-                    [strict-shape? : bool
-                      (if (= h 0)
-                        (= p (- 0 1))
-                        (and
-                          (>= p 0)
-                          (< p h)
-                          (compiler-backend-const-hoist-block-call-free?
-                            (& (array-ref orig p)))
-                          (=
-                            (compiler-backend-const-hoist-jump-target
-                              (& (array-ref orig p)))
-                            h-label)))]
-                    [site : i64
-                      (if strict-shape?
-                        p
-                        (compiler-backend-const-hoist-resolve-inject
-                          orig
-                          ids
-                          h
-                          le))]
-                    (if (and
-                      (if (= h 0)
-                        (= site (- 0 1))
-                        (>= site 0))
-                      ;; The function's ENTRY block may be in the set
-                      ;; only when it is the header. Control arrives at
-                      ;; block 0 from the caller and not through any
-                      ;; predecessor at all, so a member set that
-                      ;; contains it under some later header has a way
-                      ;; in that no injection can dominate -- and the
-                      ;; natural-loop walk does produce such a set,
-                      ;; because an irreducible entry makes it run back
-                      ;; past the loop until it runs out of graph.
-                      (or (= h 0) (> rlo 0))
-                      (if strict-shape?
-                        true
-                        (and
-                          (<= site rlo)
-                          (not
-                            (compiler-backend-const-hoist-side-entry?
-                              orig
-                              ids
-                              site
-                              le)))))
-                      ;; qualifying loop: collect its unclaimed magic sites
-                      (let
-                        [loop-count : i64 0]
-                        ;; One point before the injection block's first
-                        ;; instruction: the magic is written ahead of it, so a
-                        ;; value that instruction reads (and that dies there)
-                        ;; still occupies its register at the injection. The
-                        ;; entry block starts at point 0 and nothing precedes
-                        ;; it; a negative start would drop the synthetic
-                        ;; interval from scratch occupancy altogether.
-                        [first-point : i64
-                          (if (and (>= site 0) (< site rlo))
-                            (array-ref points site)
-                            (array-ref points rlo))]
-                        [lo : i64
-                          (if (> first-point 0)
-                            (- first-point 1)
-                            0)]
-                        [hi : i64 (array-ref points (+ le 1))]
-                        [inject-label : i64
-                          (if (= h 0)
-                            h-label
-                            (compiler-backend-const-hoist-block-label
-                              (& (array-ref orig site))))]
-                        [inject-pre : bool (= h 0)]
-                        (for [b (iterator.range rlo (+ le 1))]
-                          (if (compiler_regalloc.compiler-reg-loop-nest-member?
-                            nest
-                            b
-                            generation)
-                            (match (& (array-ref orig b))
-                              [(Block _ instrs)
-                                (for [k (iterator.range 0 instrs.len)]
-                                  (let
-                                    [instr
-                                      (compiler_ir_types.compiler-ir-instr-seq-borrow
-                                        instrs
-                                        k)]
-                                    [magic : i64
-                                      (compiler-backend-const-hoist-instr-constant
-                                        type-segment-bases
-                                        instr
-                                        skip-divmod-magic?)]
-                                    [wide? : bool
-                                      (compiler-backend-const-hoist-instr-wide?
-                                        type-segment-bases
-                                        instr)]
-                                    [point : i64
-                                      (+ (array-ref points b) (* 2 k))]
-                                    (when
-                                      (and
-                                        (!= magic 0)
-                                        (< loop-count site-cap)
-                                        (not
-                                          (compiler-backend-const-hoist-point-recorded?
-                                            site-points
-                                            site-count
-                                            point)))
-                                      (set!
-                                        (array-ref loop-points loop-count)
-                                        point)
-                                      (set!
-                                        (array-ref loop-values loop-count)
-                                        magic)
-                                      (set!
-                                        (array-ref loop-wide loop-count)
-                                        wide?)
-                                      (+= loop-count 1))))])
-                            unit))
-                        ;; assign registers per distinct magic value,
-                        ;; heaviest claim (most static sites) first
-                        (let
-                          [awards : i64
-                            (compiler-backend-const-hoist-award-order!
-                              loop-values
-                              loop-wide
-                              loop-count
-                              (&mut loop-order)
-                              (&mut loop-tally))]
-                          (for [o (iterator.range 0 awards)]
-                            (let
-                              [g : i64 (array-ref loop-order o)]
-                              [magic : i64 (array-ref loop-values g)]
-                              [wide? : bool (array-ref loop-wide g)]
-                              (if (and
-                                (< synth-count synth-cap)
-                                (< inject-count synth-cap))
-                                (match (let
-                                  [regs
-                                    (compiler-backend-const-hoist-free-candidates
-                                      (compiler-backend-const-hoist-candidate-regs
-                                        target)
-                                      synth-regs
-                                      synth-lo
-                                      synth-hi
-                                      synth-count
-                                      lo
-                                      hi)]
-                                  [region-intervals
-                                    (compiler_regalloc.compiler-reg-loop-split-region-interval
-                                      (- 0 1)
-                                      lo
-                                      hi)]
-                                  (compiler_regalloc.compiler-reg-loop-split-first-register
-                                    regs
-                                    assignments
-                                    interval-index
-                                    region-intervals
-                                    (- 0 1)))
-                                  [(No) unit]
-                                  [(Some reg)
-                                    (let
-                                      [frame? : bool
-                                        (and
-                                          (not wide?)
-                                          (=
-                                            reg
-                                            compiler_abi.compiler-reg-id-rbx))]
-                                      [home : String
-                                        (if frame?
-                                          (be_operand.compiler-backend-frame-offset-with-backend-state
-                                            backend-state
-                                            (-
-                                              0
-                                              (*
-                                                8
-                                                (+
-                                                  frame-base-slots
-                                                  frame-count
-                                                  1))))
-                                          "")]
-                                      ;; synthetic occupancy entry
-                                      (set!
-                                        (array-ref synth-regs synth-count)
-                                        (if frame?
-                                          compiler_abi.compiler-reg-id-invalid
-                                          reg))
-                                      (set! (array-ref synth-lo synth-count) lo)
-                                      (set! (array-ref synth-hi synth-count) hi)
-                                      (+= synth-count 1)
-                                      ;; preheader injection
-                                      (set!
-                                        (array-ref inject-labels inject-count)
-                                        inject-label)
-                                      (set!
-                                        (array-ref inject-texts inject-count)
-                                        (if frame?
-                                          (str_cat.str-cat
-                                            (compiler-backend-emit-load-i64-absolute
-                                              magic
-                                              "%rbx")
-                                            "    movq %rbx, "
-                                            home
-                                            "\n")
-                                          (compiler-backend-emit-load-i64-absolute
-                                            magic
-                                            (&
-                                              (compiler_abi.compiler-abi-register-spelling
-                                                reg)))))
-                                      (set!
-                                        (array-ref inject-pres inject-count)
-                                        inject-pre)
-                                      (+= inject-count 1)
-                                      ;; every site of this magic in the loop
-                                      (for [j (iterator.range g loop-count)]
-                                        (when
-                                          (and
-                                            (= (array-ref loop-values j) magic)
-                                            (= (array-ref loop-wide j) wide?)
-                                            (< site-count site-cap))
-                                          (set!
-                                            (array-ref site-points site-count)
-                                            (array-ref loop-points j))
-                                          (set!
-                                            (array-ref site-regs site-count)
-                                            (if frame?
-                                              compiler_abi.compiler-reg-id-invalid
-                                              reg))
-                                          (set!
-                                            (array-ref
-                                              site-frame-operands
-                                              site-count)
-                                            (if frame?
-                                              (be_state.compiler-backend-global-shared-view
-                                                home)
-                                              ""))
-                                          (set!
-                                            (array-ref site-values site-count)
-                                            magic)
-                                          (set!
-                                            (array-ref site-wide site-count)
-                                            wide?)
-                                          (set!
-                                            (array-ref site-frame site-count)
-                                            frame?)
-                                          (+= site-count 1)))
-                                      (when
-                                        frame?
-                                        (be_state.compiler-backend-function-scratch-set-bool!
-                                          function-state
-                                          be_state.compiler-backend-scratch-bool-const-hoist-frame-rbx
-                                          true)
-                                        (+= frame-count 1)))])
-                                unit)))))
-                      unit))
-                  unit)
-                (+= hx 1)))
-            ;; commit
-            (be_state.compiler-backend-function-scratch-set-i64!
-              function-state
-              be_state.compiler-backend-scratch-i64-const-hoist-site-count
-              site-count)
-            (be_state.compiler-backend-function-scratch-set-i64-array!
-              function-state
-              be_state.compiler-backend-scratch-i64-array-const-hoist-site-points
-              site-points)
-            (be_state.compiler-backend-function-scratch-set-i64-array!
-              function-state
-              be_state.compiler-backend-scratch-i64-array-const-hoist-site-regs
-              site-regs)
-            (be_state.compiler-backend-function-scratch-set-string-array!
-              function-state
-              be_state.compiler-backend-scratch-string-array-const-hoist-site-frame-operands
-              site-frame-operands)
-            (be_state.compiler-backend-function-scratch-set-i64-array!
-              function-state
-              be_state.compiler-backend-scratch-i64-array-const-hoist-site-values
-              site-values)
-            (be_state.compiler-backend-function-scratch-set-bool-array!
-              function-state
-              be_state.compiler-backend-scratch-bool-array-const-hoist-site-wide
-              site-wide)
-            (be_state.compiler-backend-function-scratch-set-bool-array!
-              function-state
-              be_state.compiler-backend-scratch-bool-array-const-hoist-site-frame
-              site-frame)
-            (be_state.compiler-backend-function-scratch-set-i64!
-              function-state
-              be_state.compiler-backend-scratch-i64-const-hoist-inject-count
-              inject-count)
-            (be_state.compiler-backend-function-scratch-set-i64-array!
-              function-state
-              be_state.compiler-backend-scratch-i64-array-const-hoist-inject-labels
-              inject-labels)
-            (be_state.compiler-backend-function-scratch-set-string-array!
-              function-state
-              be_state.compiler-backend-scratch-string-array-const-hoist-inject-texts
-              inject-texts)
-            (be_state.compiler-backend-function-scratch-set-bool-array!
-              function-state
-              be_state.compiler-backend-scratch-bool-array-const-hoist-inject-pres
-              inject-pres)
-            (be_state.compiler-backend-function-scratch-set-i64!
-              function-state
-              be_state.compiler-backend-scratch-i64-const-hoist-frame-count
-              frame-count)
-            (CompilerBackendConstHoistSynth
-              synth-count
-              synth-regs
-              synth-lo
-              synth-hi)))))))
-
-(define (compiler-backend-const-hoist-extend-vars
-  [synth : (& CompilerBackendConstHoistSynth)]
-  [vars : i64]) : i64
-  (match synth
-    [(CompilerBackendConstHoistSynth n _ _ _) (+ vars n)]))
-
-(define (compiler-backend-const-hoist-extend-assignments
-  [synth : (& CompilerBackendConstHoistSynth)]
-  [vars : i64]
-  [assignments : compiler_regalloc.CompilerRegAssignmentTable]) : compiler_regalloc.CompilerRegAssignmentTable
-  (match synth
-    [(CompilerBackendConstHoistSynth n regs _ _)
-      (if (= n 0)
-        assignments
-        (let
-          [out : compiler_regalloc.CompilerRegAssignmentTable
-            (compiler_regalloc.compiler-reg-assignment-table-copy-with-capacity
-              assignments
-              (+ vars n))]
-          (for [i (iterator.range 0 n)]
-            (compiler_regalloc.compiler-reg-assignment-table-insert
-              out
-              (+ vars i)
-              (if (= (array-ref regs i) compiler_abi.compiler-reg-id-invalid)
-                (Spill
-                  (compiler_regalloc.compiler-reg-stack-slot-offset (+ vars i)))
-                (Register (array-ref regs i))))
-            unit)
-          out))]))
-
-(define (compiler-backend-const-hoist-extend-intervals-from
-  [lo : (__tl_dyn-array i64)]
-  [hi : (__tl_dyn-array i64)]
-  [n : i64]
-  [i : i64]
-  [vars : i64]
-  [intervals : compiler_regalloc.CompilerRegIntervalSeq]) : compiler_regalloc.CompilerRegIntervalSeq
-  (let
-    [out : compiler_regalloc.CompilerRegIntervalSeq
-      (compiler_regalloc.compiler-reg-interval-seq-empty)]
-    (for [index (iterator.range i n)]
-      (compiler_regalloc.compiler-reg-interval-seq-append!
-        (&mut out)
-        (compiler_regalloc.CompilerRegInterval
-          (+ vars index)
-          (array-ref lo index)
-          (array-ref hi index))))
-    (compiler_regalloc.compiler-reg-interval-seq-append-all out intervals)))
-
-(define (compiler-backend-const-hoist-extend-intervals
-  [synth : CompilerBackendConstHoistSynth]
-  [vars : i64]
-  [intervals : compiler_regalloc.CompilerRegIntervalSeq]) : compiler_regalloc.CompilerRegIntervalSeq
-  (match synth
-    [(CompilerBackendConstHoistSynth n _ lo hi)
-      (compiler-backend-const-hoist-extend-intervals-from
-        lo
-        hi
-        n
-        0
-        vars
-        intervals)]))
-
 ;; Preserve an XMM-family staging register over one local phi copy. The
 ;; emergency slot is distinct from the phi cycle-temp slots and saves the whole
 ;; physical family (16/32/64 bytes in scalar/AVX2/AVX-512 mode), so a scalar
@@ -9167,22 +7368,12 @@
   [divisor : u64]
   [want-remainder : bool]
   [scratch-reg : (& scratch-reg str)]
-  [dividend-reg : (& str)]
-  [hoist : CompilerBackendConstHoistHome]) : be_state.CompilerBackendMaybeAsm
+  [dividend-reg : (& str)]) : be_state.CompilerBackendMaybeAsm
   (match (be_div.compiler-backend-unsigned-divisor-magic divisor)
     [(RoundUp magic shift)
       (let
-        ;; M-F: a loop-hoisted magic is already resident in `home` -- skip the
-        ;; materialisation and read it in place (mulq/addq only READ it).
-        [home : String (compiler-backend-magic-home-operand hoist magic)]
         [magic-load : String
-          (if (string.eq home "")
-            (compiler-backend-emit-load-u64-absolute magic scratch-reg)
-            "")]
-        [magic-src
-          (if (string.eq home "")
-            scratch-reg
-            (& home))]
+          (compiler-backend-emit-load-u64-absolute magic scratch-reg)]
         [quotient-asm : String
           (if want-remainder
             (str_cat.str-cat
@@ -9191,13 +7382,13 @@
               "\n"
               magic-load
               "    mulq "
-              magic-src
+              scratch-reg
               "\n"
               (compiler-backend-divmod-shift-reg "shr" shift "%rdx"))
             (str_cat.str-cat
               magic-load
               "    mulq "
-              magic-src
+              scratch-reg
               "\n    movq %rdx, %rax\n"
               (compiler-backend-divmod-shift-rax "shr" shift)))]
         (Some
@@ -9212,15 +7403,8 @@
             quotient-asm)))]
     [(RoundDown magic shift)
       (let
-        [home : String (compiler-backend-magic-home-operand hoist magic)]
         [magic-load : String
-          (if (string.eq home "")
-            (compiler-backend-emit-load-u64-absolute magic scratch-reg)
-            "")]
-        [magic-src
-          (if (string.eq home "")
-            scratch-reg
-            (& home))]
+          (compiler-backend-emit-load-u64-absolute magic scratch-reg)]
         [quotient-asm : String
           (if want-remainder
             (str_cat.str-cat
@@ -9229,17 +7413,17 @@
               "\n"
               magic-load
               "    mulq "
-              magic-src
+              scratch-reg
               "\n    addq "
-              magic-src
+              scratch-reg
               ", %rax\n    adcq $0, %rdx\n"
               (compiler-backend-divmod-shift-reg "shr" shift "%rdx"))
             (str_cat.str-cat
               magic-load
               "    mulq "
-              magic-src
+              scratch-reg
               "\n    addq "
-              magic-src
+              scratch-reg
               ", %rax\n    adcq $0, %rdx\n    movq %rdx, %rax\n"
               (compiler-backend-divmod-shift-rax "shr" shift)))]
         (Some
@@ -9314,24 +7498,14 @@
   [want-remainder : bool]
   [scratch-reg : (& scratch-reg str)]
   [dividend-reg : (& str)]
-  [mask-reg : (& str)]
-  [hoist : CompilerBackendConstHoistHome]) : String
+  [mask-reg : (& str)]) : String
   (let
     [plan : be_div.CompilerBackendSignedDivMagic
       (be_div.compiler-backend-signed-divisor-magic divisor)]
     [magic : u64 plan.magic]
     [shift : i64 plan.shift]
-    ;; M-F: a loop-hoisted magic is already resident in `home` -- skip the
-    ;; materialisation and read it in place (imulq only READS it).
-    [home : String (compiler-backend-magic-home-operand hoist magic)]
     [magic-load : String
-      (if (string.eq home "")
-        (compiler-backend-emit-load-u64-absolute magic scratch-reg)
-        "")]
-    [magic-src
-      (if (string.eq home "")
-        scratch-reg
-        (& home))]
+      (compiler-backend-emit-load-u64-absolute magic scratch-reg)]
     [quotient-asm : String
       (if want-remainder
         (str_cat.str-cat
@@ -9340,7 +7514,7 @@
           "\n"
           magic-load
           "    imulq "
-          magic-src
+          scratch-reg
           "\n"
           (if (compiler-backend-u64-high-bit? magic)
             (str_cat.str-cat "    addq " dividend-reg ", %rdx\n")
@@ -9361,7 +7535,7 @@
           "\n"
           magic-load
           "    imulq "
-          magic-src
+          scratch-reg
           "\n    movq %rdx, %rax\n"
           (if (compiler-backend-u64-high-bit? magic)
             (str_cat.str-cat "    addq " dividend-reg ", %rax\n")
@@ -9484,37 +7658,20 @@
   [want-remainder : bool]
   [scratch-reg : (& scratch-reg str)]
   [src-reg : (& str)]
-  [result-reg : (& str)]
-  [hoist : CompilerBackendConstHoistHome]) : String
+  [result-reg : (& str)]) : String
   (let
     [plan : be_div.CompilerBackendSignedDivMagic
       (be_div.compiler-backend-signed-divisor-magic divisor)]
     [magic : u64 plan.magic]
     [shift : i64 plan.shift]
-    ;; A wide remainder divisor needs the materialisation register again after
-    ;; the quotient multiply.  Do not pin that rare site to a loop-hoisted home;
-    ;; inline the magic and reuse its one register for q*d instead.
-    [wide-remainder? : bool
-      (and want-remainder (not (be_operand.compiler-backend-imm32? divisor)))]
-    [candidate-home : String (compiler-backend-magic-home-operand hoist magic)]
-    [home : String
-      (if wide-remainder?
-        ""
-        candidate-home)]
     [magic-load : String
-      (if (string.eq home "")
-        (compiler-backend-emit-load-u64-absolute magic scratch-reg)
-        "")]
-    [magic-src
-      (if (string.eq home "")
-        scratch-reg
-        (& home))]
+      (compiler-backend-emit-load-u64-absolute magic scratch-reg)]
     [quotient-prefix : String
       (str_cat.str-cat
         (compiler-backend-divmod-result-move src-reg "%rax")
         magic-load
         "    imulq "
-        magic-src
+        scratch-reg
         "\n"
         (if (compiler-backend-u64-high-bit? magic)
           (str_cat.str-cat "    addq " src-reg ", %rdx\n")
@@ -9577,7 +7734,6 @@
   [scratch-reg : (& str)]
   [src-reg : (& str)]
   [result-reg : (& str)]
-  [hoist : CompilerBackendConstHoistHome]
   [compact-divmod? : bool]) : be_state.CompilerBackendMaybeAsm
   (if (= divisor 1)
     (Some
@@ -9620,8 +7776,7 @@
                 want-remainder
                 scratch-reg
                 src-reg
-                result-reg
-                hoist))))))))
+                result-reg))))))))
 
 (define (compiler-backend-signed-constant-divmod-strength-asm
   [divisor : i64]
@@ -9629,7 +7784,6 @@
   [scratch-reg : (& str)]
   [dividend-reg : (& str)]
   [mask-reg : (& str)]
-  [hoist : CompilerBackendConstHoistHome]
   [compact-divmod? : bool]) : be_state.CompilerBackendMaybeAsm
   (if (= divisor 1)
     (Some
@@ -9663,15 +7817,13 @@
                 want-remainder
                 scratch-reg
                 dividend-reg
-                mask-reg
-                hoist))))))))
+                mask-reg))))))))
 
 (define (compiler-backend-unsigned-constant-divmod-strength-asm
   [divisor : u64]
   [want-remainder : bool]
   [scratch-reg : (& str)]
   [dividend-reg : (& str)]
-  [hoist : CompilerBackendConstHoistHome]
   [compact-divmod? : bool]) : be_state.CompilerBackendMaybeAsm
   (if (compiler-backend-u64-power-of-two? divisor)
     (Some
@@ -9685,8 +7837,7 @@
         divisor
         want-remainder
         scratch-reg
-        dividend-reg
-        hoist))))
+        dividend-reg))))
 
 (define (compiler-backend-constant-divmod-unguarded-asm
   [type-segment-bases : i64]
@@ -9719,7 +7870,6 @@
   [scratch-reg : (& str)]
   [dividend-reg : (& str)]
   [mask-reg : (& str)]
-  [hoist : CompilerBackendConstHoistHome]
   [compact-divmod? : bool]) : be_state.CompilerBackendMaybeAsm
   (cond
     [(not (compiler-backend-divmod-safe-literal-i64? type-segment-bases n ty))
@@ -9742,7 +7892,6 @@
           scratch-reg
           dividend-reg
           mask-reg
-          hoist
           compact-divmod?)
           [(Some asm) (Some asm)]
           [(No)
@@ -9777,7 +7926,6 @@
             want-remainder
             scratch-reg
             dividend-reg
-            hoist
             compact-divmod?)
             [(Some asm) (Some asm)]
             [(No)
@@ -9797,7 +7945,6 @@
   [scratch-reg : (& str)]
   [dividend-reg : (& str)]
   [mask-reg : (& str)]
-  [hoist : CompilerBackendConstHoistHome]
   [compact-divmod? : bool]) : be_state.CompilerBackendMaybeAsm
   (match (compiler-backend-constant-divmod-asm
     type-segment-bases
@@ -9807,7 +7954,6 @@
     scratch-reg
     dividend-reg
     mask-reg
-    hoist
     compact-divmod?)
     [(Some asm) (Some asm)]
     [(No)
@@ -9833,7 +7979,6 @@
   [scratch-reg : (& str)]
   [dividend-reg : (& str)]
   [mask-reg : (& str)]
-  [hoist : CompilerBackendConstHoistHome]
   [compact-divmod? : bool]) : be_state.CompilerBackendMaybeAsm
   (match (be_operand.compiler-backend-value-as-i64 rhs)
     [(Some n)
@@ -9847,7 +7992,6 @@
             scratch-reg
             dividend-reg
             mask-reg
-            hoist
             compact-divmod?)]
         [(or (SafeDiv) (SafeMod))
           (compiler-backend-constant-safe-divmod-asm
@@ -9858,7 +8002,6 @@
             scratch-reg
             dividend-reg
             mask-reg
-            hoist
             compact-divmod?)]
         [_ (No)])]
     [(None) (No)]))
@@ -9886,7 +8029,9 @@
   [rhs : (& compiler_ir_types.CompilerIrValue)]
   [ty : (& compiler_ast_types.AstType)]) : bool
   (and
-    (compiler-backend-const-hoist-divmod-op? op)
+    (match op
+      [(or (Div) (Mod) (SafeDiv) (SafeMod)) true]
+      [_ false])
     (be_facts.compiler-backend-type-signed? type-segment-bases ty)
     (= (be_operand.compiler-backend-type-size type-segment-bases ty) 8)
     (match (be_operand.compiler-backend-value-as-i64 rhs)
@@ -9910,15 +8055,12 @@
   (compiler-backend-signed-literal-divisor? type-segment-bases op rhs ty))
 
 ;; Does the clang-shaped expansion need a materialisation register at this
-;; site?  A resident loop-hoisted magic satisfies the common magic case.  A
-;; wide power-of-two mask, or a wide remainder divisor that must reuse the
-;; magic register after the quotient multiply, still needs one.
+;; site?  A wide power-of-two mask still needs one, as does every magic case.
 (define (compiler-backend-divisor-needs-material-register?
   [type-segment-bases : i64]
   [rhs : (& compiler_ir_types.CompilerIrValue)]
   [ty : (& ty compiler_ast_types.AstType)]
-  [want-remainder : bool]
-  [hoist : (& CompilerBackendConstHoistHome)]) : bool
+  [want-remainder : bool]) : bool
   (match (be_operand.compiler-backend-value-as-i64 rhs)
     [(Some n)
       (let
@@ -9939,30 +8081,19 @@
                 (or
                   (not want-remainder)
                   (be_operand.compiler-backend-imm32? abs-divisor))))
-            (or
-              (and
-                want-remainder
-                (not (be_operand.compiler-backend-imm32? abs-divisor)))
-              (let
-                [plan : be_div.CompilerBackendSignedDivMagic
-                  (be_div.compiler-backend-signed-divisor-magic abs-divisor)]
-                (string.eq
-                  (compiler-backend-magic-home-operand hoist plan.magic)
-                  ""))))))]
+            true)))]
     [(None) true]))
 
 (define (compiler-backend-signed-literal-divmod-needs-material-reg?
   [type-segment-bases : i64]
   [rhs : (& compiler_ir_types.CompilerIrValue)]
   [ty : (& ty compiler_ast_types.AstType)]
-  [want-remainder : bool]
-  [hoist : CompilerBackendConstHoistHome]) : bool
+  [want-remainder : bool]) : bool
   (compiler-backend-divisor-needs-material-register?
     type-segment-bases
     rhs
     ty
-    want-remainder
-    hoist))
+    want-remainder))
 
 ;; May a quotient load its dividend straight into fixed %rax? One-operand imul
 ;; destroys %rax, so this is legal only when the expansion never reads SRC
@@ -10018,7 +8149,6 @@
   [scratch-reg : (& str)]
   [src-reg : (& str)]
   [result-reg : (& str)]
-  [hoist : CompilerBackendConstHoistHome]
   [compact-divmod? : bool]) : be_state.CompilerBackendMaybeAsm
   (match (be_operand.compiler-backend-value-as-i64 rhs)
     [(Some n)
@@ -10028,7 +8158,6 @@
         scratch-reg
         src-reg
         result-reg
-        hoist
         compact-divmod?)]
     [(None) (No)]))
 
@@ -10041,32 +8170,25 @@
   [dst : i64]
   [exclude : (__tl_dyn-array String)]
   [count : i64]
-  [hoist : (& CompilerBackendConstHoistHome)]
   [protect-src? : bool]
   [fallback : String]
   [state : be_state.CompilerBackendState]) : String
-  (let
-    [reg : String (compiler-backend-hoisted-magic-register hoist)]
-    [has-reg? : bool (not (string.eq reg ""))]
-    [n : i64
-      (if has-reg?
-        (+ count 1)
-        count)]
-    [excluded : (__tl_dyn-array String)
-      (if has-reg?
-        (be_operand.compiler-backend-scavenge-exclude-append exclude count reg)
-        exclude)]
-    (if protect-src?
-      (if at-point?
-        (compiler-backend-scavenge-divmod-src-reg-here excluded n state)
-        (compiler-backend-scavenge-divmod-src-reg dst excluded n state))
-      (if at-point?
-        (be_operand.compiler-backend-scavenge-reg-here
-          excluded
-          n
-          fallback
-          state)
-        (be_operand.compiler-backend-scavenge-reg dst excluded n fallback state)))))
+  (if protect-src?
+    (if at-point?
+      (compiler-backend-scavenge-divmod-src-reg-here exclude count state)
+      (compiler-backend-scavenge-divmod-src-reg dst exclude count state))
+    (if at-point?
+      (be_operand.compiler-backend-scavenge-reg-here
+        exclude
+        count
+        fallback
+        state)
+      (be_operand.compiler-backend-scavenge-reg
+        dst
+        exclude
+        count
+        fallback
+        state))))
 
 (define (compiler-backend-literal-divmod-at
   [type-segment-bases : i64]
@@ -10082,11 +8204,6 @@
   (if (compiler-backend-literal-divmod-shape? op rhs)
     (let
       [compact-divmod? : bool (compiler-backend-size-opt-active? backend-state)]
-      [hoist : CompilerBackendConstHoistHome
-        (if at-point?
-          (CompilerBackendNoConstHoistHome)
-          (compiler-backend-const-hoist-here
-            (be_state.compiler-backend-state-function-state backend-state)))]
       (if (and
         (compiler-backend-signed-literal-divisor? type-segment-bases op rhs ty)
         (not
@@ -10102,8 +8219,7 @@
               type-segment-bases
               rhs
               ty
-              (compiler-backend-binop-wants-remainder? op)
-              hoist)]
+              (compiler-backend-binop-wants-remainder? op))]
           [magic : String
             (if needs-material
               (compiler-backend-literal-divmod-scratch
@@ -10111,7 +8227,6 @@
                 dst
                 (compiler-backend-binop-scavenge-exclude-for-op op)
                 5
-                hoist
                 false
                 "%r8"
                 backend-state)
@@ -10124,7 +8239,6 @@
               dst
               src-excl
               5
-              hoist
               true
               "%r10"
               backend-state)]
@@ -10136,7 +8250,6 @@
             magic
             src
             "%rax"
-            hoist
             compact-divmod?)
             [(Some asm) (Some (str_cat.str-cat "    movq %rax, " src "\n" asm))]
             [(No) (No)]))
@@ -10149,7 +8262,6 @@
               dst
               op-excl
               5
-              hoist
               false
               "%r8"
               backend-state)]
@@ -10163,7 +8275,6 @@
                 dst
                 dividend-excl
                 5
-                hoist
                 false
                 "%r10"
                 backend-state))]
@@ -10179,7 +8290,6 @@
                 dst
                 mask-excl
                 6
-                hoist
                 false
                 "%r9"
                 backend-state))]
@@ -10191,7 +8301,6 @@
             magic
             dividend
             mask
-            hoist
             compact-divmod?))))
     (No)))
 
@@ -13511,30 +11620,18 @@
           type-segment-bases
           (& rhs)
           operand-ty))]
-    [hoist : CompilerBackendConstHoistHome
-      (compiler-backend-const-hoist-here
-        (be_state.compiler-backend-state-function-state backend-state))]
-    [hoist-reg : String (compiler-backend-hoisted-magic-register hoist)]
     [needs-material : bool
       (compiler-backend-divisor-needs-material-register?
         type-segment-bases
         rhs
         operand-ty
-        (compiler-backend-binop-wants-remainder? op)
-        hoist)]
+        (compiler-backend-binop-wants-remainder? op))]
     [magic : String
       (if needs-material
         (be_operand.compiler-backend-scavenge-reg
           dst
-          (if (string.eq hoist-reg "")
-            (compiler-backend-binop-scavenge-exclude-for-op op)
-            (be_operand.compiler-backend-scavenge-exclude-append
-              (compiler-backend-binop-scavenge-exclude-for-op op)
-              5
-              hoist-reg))
-          (if (string.eq hoist-reg "")
-            5
-            6)
+          (compiler-backend-binop-scavenge-exclude-for-op op)
+          5
           "%r8"
           backend-state)
         "")]
@@ -13564,7 +11661,6 @@
         (not direct-rax-src?)
         (compiler-backend-divmod-src-register? lhs-home)
         (not (string.eq lhs-home magic))
-        (not (string.eq lhs-home hoist-reg))
         (not lhs-live-after)
         (compiler-backend-divmod-src-home-safe?
           backend-state
@@ -13577,7 +11673,6 @@
         (not own-src?)
         (compiler-backend-divmod-src-register? dst-home)
         (not (string.eq dst-home magic))
-        (not (string.eq dst-home hoist-reg))
         (not (and lhs-live-after (string.eq dst-home lhs-home))))]
     [fallback : String
       (cond
@@ -13588,15 +11683,8 @@
             [src-excl (compiler-backend-divmod-dividend-exclude magic)]
             (compiler-backend-scavenge-divmod-src-reg
               dst
-              (if (string.eq hoist-reg "")
-                src-excl
-                (be_operand.compiler-backend-scavenge-exclude-append
-                  src-excl
-                  5
-                  hoist-reg))
-              (if (string.eq hoist-reg "")
-                5
-                6)
+              src-excl
+              5
               backend-state))])]
     [src
       (cond [own-src? (& lhs-home)] [dst-src? (& dst-home)] [else (& fallback)])]
@@ -13626,7 +11714,6 @@
       magic
       src
       result-reg
-      hoist
       compact-divmod?)
       [(Some op-asm)
         (Ok
@@ -13660,14 +11747,12 @@
           type-segment-bases
           (& rhs)
           (& operand-ty)))]
-    [hoist : CompilerBackendConstHoistHome (CompilerBackendNoConstHoistHome)]
     [needs-material : bool
       (compiler-backend-divisor-needs-material-register?
         type-segment-bases
         rhs
         operand-ty
-        (compiler-backend-binop-wants-remainder? op)
-        hoist)]
+        (compiler-backend-binop-wants-remainder? op))]
     [magic : String
       (if needs-material
         (be_operand.compiler-backend-scavenge-reg-here
@@ -13717,7 +11802,6 @@
       magic
       src
       "%rax"
-      hoist
       compact-divmod?)
       [(Some op-asm) (Ok (str_cat.str-cat load-asm op-asm))]
       [(No) (backend-err "backend: signed literal divmod shape unavailable")])))
@@ -14052,19 +12136,11 @@
                       backend-state)]
                   [else
                     (let
-                      [rhs-hoist : String
-                        (compiler-backend-const-hoist-value-home-reg
-                          (be_state.compiler-backend-state-function-state
-                            backend-state)
-                          rhs)]
-                      [hoisted? : bool (not (string.eq rhs-hoist ""))]
                       [rhs-reg : String
-                        (if hoisted?
-                          rhs-hoist
-                          (be_operand.compiler-backend-value-scalar-register
-                            backend-state
-                            assignments
-                            rhs))]
+                        (be_operand.compiler-backend-value-scalar-register
+                          backend-state
+                          assignments
+                          rhs)]
                       [lhs-reg : String
                         (be_operand.compiler-backend-value-scalar-register
                           backend-state
@@ -14075,14 +12151,12 @@
                           type-segment-bases
                           operand-ty)]
                       [rhs-operand : String
-                        (if hoisted?
-                          (compiler-backend-register-part rhs-reg op-size)
-                          (compiler-backend-binop-spill-source-operand
-                            type-segment-bases
-                            assignments
-                            rhs
-                            operand-ty
-                            backend-state))]
+                        (compiler-backend-binop-spill-source-operand
+                          type-segment-bases
+                          assignments
+                          rhs
+                          operand-ty
+                          backend-state)]
                       [lhs-operand : String
                         (cond
                           [(not (string.eq rhs-reg dst-home)) ""]
@@ -14345,18 +12419,11 @@
                             ;; so register allocation is unaffected. Ops that have no
                             ;; binop-source-asm form fall back to %r8 staging.
                             (let
-                              [rhs-hoist : String
-                                (compiler-backend-const-hoist-value-home-reg
-                                  (be_state.compiler-backend-state-function-state
-                                    backend-state)
-                                  rhs)]
                               [rhs-reg : String
-                                (if (string.eq rhs-hoist "")
-                                  (be_operand.compiler-backend-value-scalar-register
-                                    backend-state
-                                    assignments
-                                    rhs)
-                                  rhs-hoist)]
+                                (be_operand.compiler-backend-value-scalar-register
+                                  backend-state
+                                  assignments
+                                  rhs)]
                               [lhs-reg : String
                                 (be_operand.compiler-backend-value-scalar-register
                                   backend-state
@@ -14598,8 +12665,6 @@
               6
               "%r9"
               backend-state)]
-          ;; Stack-only path (empty-assignments gate) -- const-hoist never
-          ;; plans sites here, so no magic home lookup.
           (match (compiler-backend-binop-literal-divmod-asm
             type-segment-bases
             op
@@ -14608,7 +12673,6 @@
             scav-rhs
             scav-dividend
             scav-mask
-            (CompilerBackendNoConstHoistHome)
             (compiler-backend-size-opt-active? backend-state))
             [(Some op-asm) (Ok (str_cat.str-cat op-asm store))]
             [(No)
@@ -20935,72 +18999,25 @@
       (+= index 1))
     out))
 
-(define (compiler-backend-swb-bare-label?
-  [backend-state : be_state.CompilerBackendState]
-  [label : i64]) : bool
-  (let
-    [labels : (__tl_dyn-array i64)
-      (be_state.compiler-backend-function-state-i64-array
-        (be_state.compiler-backend-state-function-state backend-state)
-        be_state.compiler-backend-function-i64-array-swb-bare-labels)]
-    [i : i64 0]
-    [hit : bool false]
-    (while (and (not hit) (< i (array-length labels)))
-      (if (= (array-ref labels i) label)
-        (set! hit true)
-        unit)
-      (+= i 1))
-    hit))
-
 (define (compiler-backend-shared-return-block-count
-  [backend-state : be_state.CompilerBackendState]
-  [label : i64]
   [instrs : compiler_ir_types.CompilerIrInstrSeq]) : i64
-  ;; Bare shrink-wrap exits return before the frame exists and never target the
-  ;; framed epilogue. Excluding them keeps a function with one ordinary framed
-  ;; return on the inline-epilogue path instead of adding a useless jump merely
-  ;; because the entry return was cloned.
-  (let
-    [function-state : be_state.CompilerBackendFunctionState
-      (be_state.compiler-backend-state-function-state backend-state)]
-    [bare-label : String
-      (be_state.compiler-backend-function-state-string
-        function-state
-        be_state.compiler-backend-function-string-shrinkwrap-bare-label)]
-    (if (or
-      (and
-        (not (string.eq bare-label ""))
-        (be_operand.compiler-backend-string-prefix-at?
-          (compiler_ir_types.compiler-ir-label-text label)
-          bare-label
-          0))
-      (compiler-backend-swb-bare-label? backend-state label))
-      0
-      (compiler-backend-instr-seq-return-count instrs))))
+  (compiler-backend-instr-seq-return-count instrs))
 
 (define (compiler-backend-block-list-return-count
-  [backend-state : be_state.CompilerBackendState]
   [blocks : (& compiler_ir_types.CompilerIrBlockList)]) : i64
   (match blocks
-    [(Array seq) (compiler-backend-block-seq-return-count backend-state seq 0)]))
+    [(Array seq) (compiler-backend-block-seq-return-count seq 0)]))
 
 (define (compiler-backend-block-seq-return-count
-  [backend-state : be_state.CompilerBackendState]
   [blocks : (& compiler_ir_types.CompilerIrBlockSeq)]
   [index : i64]) : i64
   (if (>= index (compiler_ir_types.compiler-ir-block-seq-count blocks))
     0
     (match (compiler_ir_types.compiler-ir-block-seq-ref blocks index)
-      [(Block label instrs)
+      [(Block _ instrs)
         (+
-          (compiler-backend-shared-return-block-count
-            backend-state
-            label
-            instrs)
-          (compiler-backend-block-seq-return-count
-            backend-state
-            blocks
-            (+ index 1)))])))
+          (compiler-backend-shared-return-block-count instrs)
+          (compiler-backend-block-seq-return-count blocks (+ index 1)))])))
 
 ;; The shared-return tail is only reachable for plans that save callee
 ;; registers, so plans without them (every stack-only opt0/opt1 plan) skip
@@ -21014,7 +19031,7 @@
   (if (be_operand.compiler-backend-plan-uses-callee-regs?
     assignments
     backend-state)
-    (compiler-backend-block-list-return-count backend-state blocks)
+    (compiler-backend-block-list-return-count blocks)
     0))
 
 (define (compiler-backend-use-shared-return-count?
@@ -21033,48 +19050,22 @@
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [vars : i64]
   [return-count : i64]) : String
-  (let
-    [function-state : be_state.CompilerBackendFunctionState
-      (be_state.compiler-backend-state-function-state backend-state)]
-    [bare-label : String
-      (be_state.compiler-backend-function-state-string
-        function-state
-        be_state.compiler-backend-function-string-shrinkwrap-bare-label)]
-    ;; SCAV2: flush any emergency-borrowed scratch before vzeroupper / frame
-    ;; teardown / `ret` / shared-return `jmp` so the enclosing emergency-wrap
-    ;; does not append an unreachable restore after the terminator.
-    ;; Every return site leads with the upper-state duty, ahead of a shared
-    ;; return's `jmp` too: shrink-wrap tail duplication copies a site's body
-    ;; and gives it a bare `ret`.
-    (str_cat.str-cat
-      (compiler-backend-emergency-restore-before-jumps backend-state)
-      (compiler-backend-vzeroupper-for
-        backend-state
-        be_state.compiler-backend-function-bool-vzeroupper-ret)
-      (if (or
-        (and
-          (not (string.eq bare-label ""))
-          (be_operand.compiler-backend-string-prefix-at?
-            (compiler_ir_types.compiler-ir-label-text
-              (be_state.compiler-backend-function-state-i64
-                function-state
-                be_state.compiler-backend-function-i64-current-block-label))
-            bare-label
-            0))
-        (compiler-backend-swb-bare-label?
-          backend-state
-          (be_state.compiler-backend-function-state-i64
-            function-state
-            be_state.compiler-backend-function-i64-current-block-label)))
-        "    ret\n"
-        (if (compiler-backend-use-shared-return-count?
-          backend-state
-          assignments
-          return-count)
-          (asm1
-            "    jmp "
-            (& (compiler-backend-return-label backend-state source-function)))
-          (compiler-backend-inline-return-tail assignments vars backend-state))))))
+  ;; SCAV2: flush any emergency-borrowed scratch before vzeroupper / frame
+  ;; teardown / `ret` / shared-return `jmp` so the enclosing emergency-wrap
+  ;; does not append an unreachable restore after the terminator.
+  (str_cat.str-cat
+    (compiler-backend-emergency-restore-before-jumps backend-state)
+    (compiler-backend-vzeroupper-for
+      backend-state
+      be_state.compiler-backend-function-bool-vzeroupper-ret)
+    (if (compiler-backend-use-shared-return-count?
+      backend-state
+      assignments
+      return-count)
+      (asm1
+        "    jmp "
+        (& (compiler-backend-return-label backend-state source-function)))
+      (compiler-backend-inline-return-tail assignments vars backend-state))))
 
 (define (compiler-backend-return-tail
   [backend-state : be_state.CompilerBackendState]

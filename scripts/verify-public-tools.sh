@@ -86,6 +86,7 @@ cli_transcripts_files() {
                 tests/cli/public-c352-dep-fnvalue-assumptions.cases \
                 tests/cli/public-c358-dep-arena-handle.cases \
                 tests/cli/public-c358-fnflow.cases \
+                tests/cli/public-c379-fnflow-pr3.cases \
                 tests/cli/public-package-opaque-provider.cases \
                 tests/cli/public-config-show.cases \
                 tests/cli/public-package-policy.cases \
@@ -95,6 +96,7 @@ cli_transcripts_files() {
                 tests/cli/public-cond-diagnostics.cases \
                 tests/cli/public-reserved-form-names.cases \
                 tests/cli/public-macro-names.cases \
+                tests/cli/public-for-callable-names.cases \
                 tests/cli/public-extern-value-types.cases \
                 tests/cli/public-constructor-function-value.cases
             ;;

@@ -1,0 +1,15 @@
+[
+  {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"rootUri":"${{TMP_URI}}","capabilities":{}}},
+  {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"${{TMP_URI}}/macro.tl","languageId":"typelisp","version":1,"text":"(defmacro (gen [T : type]) : Module\n  `(begin (module generated.g) (define (foo [a : i64]) : i64 42)))\n(import (gen i64))\n(defmacro (foo [a : i64]) : i64 `(+ ,a 10))\n(define (main) : i64 (foo 32))\n(test t (if (= (foo 32) 42) unit unit))\n(test s (if (= ((lambda ([foo : i64]) : i64 (foo foo)) 32) 42) unit unit))\n"}}},
+  {"jsonrpc":"2.0","id":2,"method":"tl/check","params":{"textDocument":{"uri":"${{TMP_URI}}/macro.tl"}}},
+  {"jsonrpc":"2.0","id":3,"method":"textDocument/definition","params":{"textDocument":{"uri":"${{TMP_URI}}/macro.tl"},"position":{"line":4,"character":23}}},
+  {"jsonrpc":"2.0","id":4,"method":"textDocument/definition","params":{"textDocument":{"uri":"${{TMP_URI}}/macro.tl"},"position":{"line":5,"character":17}}},
+  {"jsonrpc":"2.0","id":5,"method":"textDocument/references","params":{"textDocument":{"uri":"${{TMP_URI}}/macro.tl"},"position":{"line":5,"character":17},"context":{"includeDeclaration":true}}},
+  {"jsonrpc":"2.0","id":6,"method":"textDocument/rename","params":{"textDocument":{"uri":"${{TMP_URI}}/macro.tl"},"position":{"line":5,"character":17},"newName":"fresh"}},
+  {"jsonrpc":"2.0","id":7,"method":"textDocument/definition","params":{"textDocument":{"uri":"${{TMP_URI}}/macro.tl"},"position":{"line":6,"character":46}}},
+  {"jsonrpc":"2.0","id":8,"method":"textDocument/definition","params":{"textDocument":{"uri":"${{TMP_URI}}/macro.tl"},"position":{"line":6,"character":50}}},
+  {"jsonrpc":"2.0","id":9,"method":"textDocument/references","params":{"textDocument":{"uri":"${{TMP_URI}}/macro.tl"},"position":{"line":6,"character":50},"context":{"includeDeclaration":true}}},
+  {"jsonrpc":"2.0","id":10,"method":"textDocument/rename","params":{"textDocument":{"uri":"${{TMP_URI}}/macro.tl"},"position":{"line":6,"character":50},"newName":"fresh"}},
+  {"jsonrpc":"2.0","id":11,"method":"shutdown","params":null},
+  {"jsonrpc":"2.0","method":"exit","params":null}
+]
