@@ -1,0 +1,6 @@
+# Renamed variants keep their enum identity and constructor restrictions (#12148).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+c382_variant_cross_enum_reject|check-fail|tests/safety/c382_variant_cross_enum_reject.tl|tests/safety/c382_variant_cross_enum_reject.tl:7:15|error[E0206]: typecheck: call `slot-value` argument 1 (parameter `s`) type mismatch: expected c382_variant_safety_defs/Slot, found c382_variant_safety_defs/Payload
+c382_variant_alias_escape_reject|check-fail|tests/safety/c382_variant_alias_escape_reject.tl|tests/safety/c382_variant_alias_escape_reject.tl:8:16|error[E0207]: typecheck: temporary dropped while still borrowed
+c382_variant_alias_function_reject|check-fail|tests/safety/c382_variant_alias_function_reject.tl|tests/safety/c382_variant_alias_function_reject.tl:4:3|error[E0206]: typecheck: constructor make-p cannot be used as a function value; wrap it in a lambda

@@ -1,0 +1,8 @@
+# Native integration cases: imported variant constructors resolve through
+# selected enums, renamed direct items, local shadows and decoy modules (#12148).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+c382_variant_import_selected|all|0,1,2|tests/integration/c382_variant_imports/selected.tl|42|-|-|c382_variant_defs.tl|-
+c382_variant_import_aliased|all|0,1,2|tests/integration/c382_variant_imports/aliased.tl|42|-|-|c382_variant_defs.tl c382_variant_decoy.tl|-
+c382_variant_import_collisions|all|0,1,2|tests/integration/c382_variant_imports/collisions.tl|42|-|-|c382_variant_defs.tl|-
+c382_variant_import_shadow|all|0,1,2|tests/integration/c382_variant_imports/shadows.tl|42|-|-|c382_variant_defs.tl|-
