@@ -5,6 +5,7 @@
 (import native_link_manifest_codec as codec)
 (import toolchain_profile_cli as cli)
 (import toolchain_profile_store as store)
+(import build_artifact_generation as gen)
 (import toolchain_profile_store_tests as store_fixture)
 (import toolchain_profile_show as show)
 (import toolchain_profile_revalidate as rv)
@@ -50,7 +51,7 @@
         bindings
         ""
         true
-        (store.no-faults))
+        (gen.no-faults))
         [(or (SaveFailed why) (Conflict why)) why]
         [(Saved) "listed"]
         [_ "unchanged"])]

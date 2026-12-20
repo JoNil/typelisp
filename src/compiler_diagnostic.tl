@@ -2397,7 +2397,7 @@
       (CompilerDiagnosticLabel
         (compiler-diagnostic-copy-span span)
         (compiler-diagnostic-copy-maybe-string-ref label)
-        (CompilerDiagnosticSomeString macro-name)))))
+        (CompilerDiagnosticSomeString (string.copy (& macro-name)))))))
 
 (define (compiler-diagnostic-with-note
   [diag : CompilerDiagnostic]

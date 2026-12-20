@@ -126168,19 +126168,39 @@
         (opt-function-with-frame-blocks func cur-vars cur-blocks)]
       (if (not rewrote?)
         (OptInlineMaybeFunctionSpans.Unchanged next cur-spans)
-        (let
-          [final-fn : ir.CompilerIrFunction
-            (if (> total-extra 0)
-              (opt-ssa-construct-function-owned type-segment-bases next)
-              next)]
-          [done-fn : ir.CompilerIrFunction
-            (if opt-pure-call-inline-memory-on
-              (opt-pure-call-dedupe-function-sites
-                opt-pure-call-inline-memory
-                (& sites)
-                final-fn)
-              final-fn)]
-          (OptInlineMaybeFunctionSpans.Rewritten done-fn cur-spans))))))
+        (begin
+          ;; The cloner repaired and checked all incoming phi edges. A vector
+          ;; store rules out copying this caller into another function. If no
+          ;; pure scalar call remains for CSE, defer renaming to the ordinary
+          ;; SSA pass so rotation still sees the mutable full-gang counter.
+          (when
+            (and
+              (> total-extra 0)
+              (not opt-inline-callee-summaries-size-mode?)
+              (opt-unroll-simd-blocks-have-store?
+                (ir.compiler-ir-block-list-view (opt-function-blocks (& next))))
+              (or
+                (not opt-pure-call-inline-memory-on)
+                (=
+                  (opt-pure-call-count-blocks
+                    opt-pure-call-inline-memory
+                    (opt-function-blocks (& next))
+                    0)
+                  0)))
+            (return (OptInlineMaybeFunctionSpans.Rewritten next cur-spans)))
+          (let
+            [final-fn : ir.CompilerIrFunction
+              (if (> total-extra 0)
+                (opt-ssa-construct-function-owned type-segment-bases next)
+                next)]
+            [done-fn : ir.CompilerIrFunction
+              (if opt-pure-call-inline-memory-on
+                (opt-pure-call-dedupe-function-sites
+                  opt-pure-call-inline-memory
+                  (& sites)
+                  final-fn)
+                final-fn)]
+            (OptInlineMaybeFunctionSpans.Rewritten done-fn cur-spans)))))))
 
 (define (opt-function-index-to-seq [index : OptFunctionIndex]) : ir.CompilerIrFunctionSeq
   (let

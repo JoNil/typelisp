@@ -14,6 +14,8 @@
 (import package_profile_core as pkg_profile)
 (import package_dep_core)
 (import package_git_refs as git_refs)
+(import package_git_events as git_events)
+(import git_acquire_core as acquire)
 (import git_checkout_materialize_core as git_checkout)
 (import package_policy_core as pkg_policy)
 
@@ -49,6 +51,10 @@
 (import tli_cli_core as tli_cli)
 (import compiler_target_cfg_core as target_cfg)
 (import build_run_core)
+(import linker_input_file as link_input)
+(import linker_pe_input as pe_input)
+(import build_artifact_generation as gen)
+(import build_package_generation as pg)
 (import compiler_archive as archive)
 (import compiler_ast_types as ast)
 (import compiler_load as load)
@@ -2488,17 +2494,14 @@
           (string.copy alias)
           "could not create package cache directory")))))
 
-(define (build-git-cache-event!
-  [alias : (& str)]
-  [cache : (& str)]
-  [outcome : (& str)]) : unit
+(define (build-git-cache-event! [alias : (& str)] [outcome : (& str)]) : unit
   (when
     (events.enabled?)
     (with-scratch
       (let
         [out : events.EventRecord (events.begin-record "git-cache")]
         (events.string-field (&mut out) "dependency" alias)
-        (events.string-field (&mut out) "cache" cache)
+        (events.string-field (&mut out) "cache" "versioned")
         (events.string-field (&mut out) "outcome" outcome)
         (events.finish-record! out)))))
 
@@ -2516,8 +2519,7 @@
   (Ok BuildPackageCheckout)
   (Err BuildPackageFailure))
 
-(defstruct BuildPackageCacheFetch
-  (policy pkg_policy.PackagePolicy)
+(defstruct BuildPackageCacheSource
   (cancel (-> cache_tx.Checkpoint bool))
   ;; Fill the claimed stage through its retained handle. The path only names
   ;; the stage in diagnostics.
@@ -2528,7 +2530,14 @@
       (& stage rooted.Directory)
       String
       (-> cache_tx.Checkpoint bool)
+      (&mut attempt git_events.Attempt)
       ResultBuildPackageCheckout)))
+
+(defstruct BuildPackageCacheFetch
+  (policy pkg_policy.PackagePolicy)
+  (source BuildPackageCacheSource)
+  (mask i64)
+  (cancel (-> cache_tx.Checkpoint bool)))
 
 (defenum ResultBuildPackageCheckpoint
   (:must-use)
@@ -2547,48 +2556,56 @@
 
 (define (build-package-cache-fetch-pin
   [dns : (& git_refs.SystemDns)]
+  [alias : (& label str)]
   [dep : (& BuildGitDependency)]
   [stage : (& rooted.Directory)]
   [cancel : (-> cache_tx.Checkpoint bool)]
-  [mask : i64])
+  [attempt : (&mut git_events.Attempt)])
   (:cold) : git_refs.ResultCheckout
-  ;; The connector and the checkout writer retain their poll callbacks for
-  ;; the lifetime of the fetch.
-  (git_refs.checkout!
-    dns
-    (& dep.remote)
-    (& (user_config.user-config-github-refs-origin))
-    (& dep.pin-kind)
-    (& dep.pin-value)
-    stage
-    (lambda () : bool
-      (or
-        (cancel cache_tx.Checkout)
-        (build-package-publication-cancelled? mask)))
-    (lambda ([_at : git_checkout.Poll]) : bool
-      (or
-        (cancel cache_tx.Checkout)
-        (build-package-publication-cancelled? mask)))))
+  ;; Connection, transfer and staging share the same cancellation source.
+  (let
+    ;; The observer runs synchronously. As for the connector in fetch-through,
+    ;; only the address crosses the plain callback ABI. The alias owner lives
+    ;; in the caller, outside the checkout arena.
+    [label-at
+      (unsafe
+        (ptr-cast (ptr-addr-of alias) : (Ptr u8)))]
+    [pin : acquire.RefKind
+      (match (& attempt.pin)
+        [(ExactId) (ExactId)]
+        [(Branch) (Branch)]
+        [(Tag) (Tag)])]
+    (git_refs.checkout!
+      dns
+      (& dep.remote)
+      (& (user_config.user-config-github-refs-origin))
+      pin
+      (& dep.pin-value)
+      stage
+      (lambda ([_at : git_checkout.Poll]) : bool
+        (cancel cache_tx.Checkout))
+      (&mut attempt.report)
+      (lambda ([event : acquire.Event]) : unit
+        (unsafe
+          (git_events.observe!
+            (ptr-read (ptr-cast label-at : (Ptr (& label str))))
+            pin
+            event))))))
 
 ;; Fetch and verify the pin natively and write its tree through the claimed
 ;; stage handle. Packets, packs, resolver and TLS storage live in a scratch
-;; arena; only the commit, its raw object and the encoded inventory survive.
+;; arena. The report has only closed enums and counters.
 (define (build-package-cache-checkout
   [alias : String]
   [dep : (& dependency BuildGitDependency)]
   [stage : (& stage rooted.Directory)]
   [path : String]
-  [cancel : (-> cache_tx.Checkpoint bool)])
+  [cancel : (-> cache_tx.Checkpoint bool)]
+  [attempt : (&mut attempt git_events.Attempt)])
   (:cold) : ResultBuildPackageCheckout
   (let
-    [mask (build-package-publication-cancel-enter)]
     [dns : git_refs.SystemDns (Unloaded)]
-    (when
-      (< mask 0)
-      (return
-        (Err
-          (OperationalFailure
-            (build-git-dep-error alias "could not monitor cancellation")))))
+    (set! attempt.step (Checkout))
     (git_refs.load-dns! (&mut dns))
     (let
       [result
@@ -2597,20 +2614,26 @@
             ;; unsafe: the connector dispatches through platform callbacks.
             ;; The poll only reads the cancellation state. Every exit closes
             ;; the exchange and revokes any Winsock token before reclaiming
-            ;; socket storage. Only the cloned result survives this scope.
-            (build-package-cache-fetch-pin (& dns) dep stage cancel mask)))]
-      [cancelled (build-package-publication-cancelled? mask)]
-      [status (build-package-publication-cancel-leave mask)]
-      (when
-        (or cancelled (!= status 0))
-        (return
+            ;; socket storage. The observer retains no scratch data.
+            (build-package-cache-fetch-pin
+              (& dns)
+              (& alias)
+              dep
+              stage
+              cancel
+              attempt)))]
+      (match result
+        [(Err reason)
+          (set! attempt.step (Stopped reason))
           (Err
             (OperationalFailure
-              (build-git-dep-error alias "checkout interrupted")))))
-      (match result
-        [(Err message)
-          (Err (OperationalFailure (build-git-dep-error alias message)))]
+              (build-git-dep-error
+                alias
+                (match reason
+                  [(Cancelled) "checkout interrupted"]
+                  [_ (git_refs.checkout-message reason)]))))]
         [(Ok commit raw encoded)
+          (set! attempt.step (Inventory))
           (let
             [_
               (try
@@ -2621,6 +2644,7 @@
                   (& path)))]
             (match (inventory_codec.git-inventory-decode (& encoded))
               [(Ok inventory)
+                (git_events.progress! (& alias) (& attempt.pin) "inventory")
                 (Ok (BuildPackageCheckout commit raw inventory encoded))]
               [(Err reason)
                 (Err
@@ -2629,19 +2653,13 @@
                     path
                     (build-git-dep-error alias reason)))]))]))))
 
-(define (build-package-cache-fetch-git [policy : (& pkg_policy.PackagePolicy)]) : BuildPackageCacheFetch
-  (BuildPackageCacheFetch
-    (pkg_policy.clone-package-policy policy)
-    cache_tx.never-cancelled
-    build-package-cache-checkout))
-
 (define (build-package-cache-create-proof
   [alias : (& alias str)]
   [attempt : (&mut stage cache_tx.Stage)]
   [key : (& key package_cache_core.PackageCacheKey)]
   [checkout : (& BuildPackageCheckout)]
   [fetch : (& BuildPackageCacheFetch)])
-  (:cold) : ResultBuildPackageString
+  (:cold) : ResultBuildPackageCheckpoint
   (let
     [cancel : (-> cache_tx.Checkpoint bool) fetch.cancel]
     [stage : (& stage str) (cache_tx.stage-path attempt)]
@@ -2696,7 +2714,7 @@
           cancel)]
       [path (cache_tx.stage-path attempt)]
       (if (string.eq (& problem) "")
-        (Ok (string.copy path))
+        (Ok unit)
         (Err (build-package-cache-problem alias path problem))))))
 
 (define (build-package-cache-problem
@@ -2709,35 +2727,38 @@
     (build-git-dep-error alias message)))
 
 (define (build-package-cache-finish
+  [attempt : (&mut git_events.Attempt)]
   [path : (& str)]
   [result : ResultBuildPackageString]
   [cleanup : String]) : ResultBuildPackageString
-  (if (string.eq (& cleanup) "")
-    result
-    (match result
-      [(Err (PackageFailure diag))
-        (Err
-          (PackageFailure
-            (box
-              (compiler_diagnostic.compiler-diagnostic-with-message
-                (& (deref diag))
-                (cache_tx.join-errors
-                  (compiler_diagnostic.compiler-diagnostic-message-ref
-                    (& (deref diag)))
-                  (& cleanup))))))]
-      [(Err failure)
-        (Err
-          (OperationalFailure
-            (cache_tx.join-errors
-              (& (build-package-render-failure failure))
-              (& cleanup))))]
-      [(Ok _)
-        (Err
-          (build-package-failure
-            CacheAdmission
-            (string.copy path)
-            (str_cat.str-cat-scoped "build: " cleanup)))])))
+  (when (string.eq (& cleanup) "") (return result))
+  (set! attempt.cleanup-failed true)
+  (match result
+    [(Err (PackageFailure diag))
+      (Err
+        (PackageFailure
+          (box
+            (compiler_diagnostic.compiler-diagnostic-with-message
+              (& (deref diag))
+              (cache_tx.join-errors
+                (compiler_diagnostic.compiler-diagnostic-message-ref
+                  (& (deref diag)))
+                (& cleanup))))))]
+    [(Err failure)
+      (Err
+        (OperationalFailure
+          (cache_tx.join-errors
+            (& (build-package-render-failure failure))
+            (& cleanup))))]
+    [(Ok _)
+      (Err
+        (build-package-failure
+          CacheAdmission
+          (string.copy path)
+          (str_cat.str-cat-scoped "build: " cleanup)))]))
 
+;; Report only the operation. A failed open may already have closed the
+;; directory, and build-package-cache-parent-close reports that close.
 (define (build-package-cache-parent-error [dir : (& rooted.Directory)]) : String
   (let
     [status : rooted.Status (rooted.directory-status dir)]
@@ -2745,17 +2766,72 @@
       (cache_tx.status-error
         "check cache parent ownership"
         (rooted.Status (rooted.directory-control dir) rooted.Closed))
-      (cache_tx.status-error "open cache parent" status))))
+      (cache_tx.status-error
+        "open cache parent"
+        (rooted.Status status.operation rooted.Closed)))))
+
+;; Close a cache parent once. A failed open records its own close, and the
+;; explicit close then returns Closed, so keep the recorded result.
+(define (build-package-cache-parent-close [dir : (&mut rooted.Directory)]) : String
+  (let
+    [recorded : rooted.Outcome (rooted.directory-status dir).close]
+    [closed : rooted.Outcome (rooted.close-directory! dir)]
+    (cache_tx.status-error
+      "cache parent"
+      (rooted.Status
+        rooted.Ok
+        (match closed
+          [(Closed) recorded]
+          [_ closed])))))
 
 (define (build-package-cache-record-proof
   [sources : (&mut package_cache_core.PackageSourceInputs)]
+  [attempt : (&mut git_events.Attempt)]
+  [alias : (& str)]
   [entry : (& str)]
-  [proof : (& package_cache_core.PackageVerifiedInventory)]) : unit
+  [proof : (& package_cache_core.PackageVerifiedInventory)]
+  [publication : cache_tx.Publication]) : unit
   (package_cache_core.package-source-inputs-add!
     sources
     (& (load.compiler-load-canonical-path entry))
     (& proof.digest)
-    (& proof.records)))
+    (& proof.records))
+  (match attempt.step
+    [(Inactive) unit]
+    [_
+      (git_events.progress! alias (& attempt.pin) "admission")
+      (git_events.progress!
+        alias
+        (& attempt.pin)
+        (match publication
+          [(Published) "publication"]
+          [(ReusedWinner) "winner-reuse"]))
+      (set! attempt.step (Accepted))])
+  (build-git-cache-event!
+    alias
+    (match publication
+      [(Published) "published"]
+      [(ReusedWinner) "hit"])))
+
+;; The initial exact hit and a named pin's winner must pass the same
+;; manifest and cancellation checks before exposing the verified proof.
+(define (build-package-cache-reuse
+  [sources : (&mut package_cache_core.PackageSourceInputs)]
+  [attempt : (&mut git_events.Attempt)]
+  [alias : (& str)]
+  [entry : (& str)]
+  [proof : (& package_cache_core.PackageVerifiedInventory)]
+  [cancel : (-> cache_tx.Checkpoint bool)]) : ResultBuildPackageCheckpoint
+  (try (build-package-validate-fetched-manifest alias entry (& proof.records)))
+  (try (build-package-cache-checkpoint cancel cache_tx.ReuseWinner alias entry))
+  (build-package-cache-record-proof
+    sources
+    attempt
+    alias
+    entry
+    proof
+    (ReusedWinner))
+  (Ok unit))
 
 (define (build-package-cache-inventory-admission
   [entry : (& str)]
@@ -2788,6 +2864,7 @@
 
 (define (build-package-cache-complete-stage
   [sources : (&mut package_cache_core.PackageSourceInputs)]
+  [attempt : (&mut attempt git_events.Attempt)]
   [alias : (& alias str)]
   [dep : (& dependency BuildGitDependency)]
   [expected : (& str)]
@@ -2799,7 +2876,7 @@
   (let
     [path : String (string.copy (cache_tx.stage-path stage))]
     [cancel : (-> cache_tx.Checkpoint bool) fetch.cancel]
-    [populate fetch.populate]
+    [populate fetch.source.populate]
     [_
       (try
         (build-package-cache-checkpoint cancel cache_tx.Populate alias (& path)))]
@@ -2810,8 +2887,10 @@
           dep
           (cache_tx.stage-directory stage)
           (string.copy (& path))
-          cancel))]
+          cancel
+          attempt))]
     [commit : String (string.copy (& checkout.commit))]
+    [_ (set! attempt.step (Admission))]
     [_
       (try
         (build-package-cache-checkpoint
@@ -2860,25 +2939,17 @@
           cancel
           build-package-cache-inventory-admission)
           [(CompleteHit proof)
-            (let
-              [_
-                (try
-                  (build-package-validate-fetched-manifest
-                    alias
-                    (& entry)
-                    (& proof.records)))]
-              (try
-                (build-package-cache-checkpoint
-                  cancel
-                  cache_tx.ReuseWinner
-                  alias
-                  (& entry)))
-              (build-package-cache-record-proof sources (& entry) (& proof))
-              (build-git-cache-event! alias "versioned" "hit")
-              (return (Ok commit)))]
-          [(Miss _) (build-git-cache-event! alias "versioned" "miss")]
-          [(PartialOrCorrupt _ _)
-            (build-git-cache-event! alias "versioned" "corrupt")]
+            (try
+              (build-package-cache-reuse
+                sources
+                attempt
+                alias
+                (& entry)
+                (& proof)
+                cancel))
+            (return (Ok commit))]
+          [(Miss _) (build-git-cache-event! alias "miss")]
+          [(PartialOrCorrupt _ _) (build-git-cache-event! alias "corrupt")]
           [(Unavailable message)
             (return (Err (build-package-cache-problem alias (& entry) message)))]))
       (let
@@ -2890,6 +2961,7 @@
               (& key)
               (& checkout)
               fetch))]
+        (set! attempt.step (Publishing))
         (match (cache_tx.publish!
           stage
           staging
@@ -2900,20 +2972,20 @@
           cancel
           build-package-cache-admission-error)
           [(Ok published)
-            (match published.outcome
-              [(Published)
-                (build-git-cache-event! alias "versioned" "published")]
-              [(ReusedWinner) (build-git-cache-event! alias "versioned" "hit")])
             (build-package-cache-record-proof
               sources
+              attempt
+              alias
               (& entry)
-              (& published.proof))
+              (& published.proof)
+              published.outcome)
             (Ok commit)]
           [(Err message)
             (Err (build-package-cache-problem alias (& entry) message))])))))
 
 (define (build-package-cache-run-stage
   [sources : (&mut package_cache_core.PackageSourceInputs)]
+  [attempt : (&mut git_events.Attempt)]
   [alias : (& str)]
   [dep : (& BuildGitDependency)]
   [expected : (& str)]
@@ -2923,15 +2995,22 @@
   [staging-path : (& str)]
   [staging : (& rooted.Directory)]) : ResultBuildPackageString
   (match (cache_tx.begin-stage staging staging-path fetch.cancel)
-    [(Err message)
+    [(CleanupFailed message)
+      (set! attempt.cleanup-failed true)
       (Err (build-package-cache-problem alias staging-path message))]
-    [(Ok attempt)
+    [(Err message)
+      (set!
+        attempt.interrupted
+        (build-package-publication-cancelled? fetch.mask))
+      (Err (build-package-cache-problem alias staging-path message))]
+    [(Ok claimed)
       (with
-        ([stage attempt cache_tx.drop-stage])
+        ([stage claimed cache_tx.drop-stage])
         (let
           [result : ResultBuildPackageString
             (build-package-cache-complete-stage
               sources
+              attempt
               alias
               dep
               expected
@@ -2940,14 +3019,27 @@
               destination
               staging
               (&mut stage))]
+          ;; Capture a stop before unconditional cleanup. A later interrupt
+          ;; must not replace an earlier failure or undo a committed rename.
+          [_
+            (match result
+              [(Err _)
+                (set!
+                  attempt.interrupted
+                  (and
+                    (not (cache_tx.committed? (& stage)))
+                    (build-package-publication-cancelled? fetch.mask)))]
+              [(Ok _) unit])]
           [cleanup : String (cache_tx.finish! (&mut stage) staging)]
           (build-package-cache-finish
+            attempt
             (cache_tx.stage-path (& stage))
             result
             cleanup)))]))
 
 (define (build-package-cache-populate
   [sources : (&mut package_cache_core.PackageSourceInputs)]
+  [attempt : (&mut git_events.Attempt)]
   [alias : (& str)]
   [dep : (& BuildGitDependency)]
   [expected : (& str)]
@@ -2956,15 +3048,19 @@
   [root : (& rooted.Directory)]
   [destination-path : (& str)]
   [destination : (& rooted.Directory)]) : ResultBuildPackageString
+  (set! attempt.step (Staging))
   (let
     [path : String (package_cache_core.package-cache-staging-root root-path)]
     [_
-      (try
-        (build-package-cache-checkpoint
-          fetch.cancel
-          cache_tx.StagingParent
-          alias
-          (& path)))]
+      (match (build-package-cache-checkpoint
+        fetch.cancel
+        cache_tx.StagingParent
+        alias
+        (& path))
+        [(Ok _) unit]
+        [(Err failure)
+          (set! attempt.interrupted true)
+          (return (Err failure))])]
     (with
       ([staging
           (cache_tx.open-parent
@@ -2977,6 +3073,7 @@
           (if (string.eq (& error) "")
             (build-package-cache-run-stage
               sources
+              attempt
               alias
               dep
               expected
@@ -2987,11 +3084,10 @@
               (& staging))
             (Err (build-package-cache-problem alias (& path) error)))]
         (build-package-cache-finish
+          attempt
           (& path)
           result
-          (cache_tx.status-error
-            "cache parent"
-            (rooted.Status rooted.Ok (rooted.close-directory! (&mut staging)))))))))
+          (build-package-cache-parent-close (&mut staging)))))))
 
 ;; `--offline` cannot resolve a tag or branch pin without a matching lock row.
 (define (build-package-offline-pin-failure
@@ -3086,6 +3182,7 @@
 
 (define (build-package-cache-resolve
   [sources : (&mut package_cache_core.PackageSourceInputs)]
+  [attempt : (&mut git_events.Attempt)]
   [alias : (& str)]
   [dep : (& BuildGitDependency)]
   [expected : (& str)]
@@ -3100,6 +3197,7 @@
         (build-package-offline-pin-failure (string.copy root-path) alias dep))
       (build-package-cache-populate
         sources
+        attempt
         alias
         dep
         expected
@@ -3131,24 +3229,17 @@
         fetch.cancel
         build-package-cache-inventory-admission)
         [(CompleteHit proof)
-          (let
-            [_
-              (try
-                (build-package-validate-fetched-manifest
-                  alias
-                  (& entry)
-                  (& proof.records)))]
-            (try
-              (build-package-cache-checkpoint
-                fetch.cancel
-                cache_tx.ReuseWinner
-                alias
-                (& entry)))
-            (build-package-cache-record-proof sources (& entry) (& proof))
-            (build-git-cache-event! alias "versioned" "hit")
-            (Ok (string.copy expected)))]
+          (try
+            (build-package-cache-reuse
+              sources
+              attempt
+              alias
+              (& entry)
+              (& proof)
+              fetch.cancel))
+          (Ok (string.copy expected))]
         [(Miss _)
-          (build-git-cache-event! alias "versioned" "miss")
+          (build-git-cache-event! alias "miss")
           (when
             (pkg_policy.package-policy-offline? (& fetch.policy))
             (return
@@ -3162,6 +3253,7 @@
                   (& fetch.policy)))))
           (build-package-cache-populate
             sources
+            attempt
             alias
             dep
             expected
@@ -3173,7 +3265,7 @@
         [(Unavailable message)
           (Err (build-package-cache-problem alias (& entry) message))]
         [(PartialOrCorrupt _ reason)
-          (build-git-cache-event! alias "versioned" "corrupt")
+          (build-git-cache-event! alias "corrupt")
           (when
             (pkg_policy.package-policy-offline? (& fetch.policy))
             (return
@@ -3187,6 +3279,7 @@
                   (& fetch.policy)))))
           (match (build-package-cache-populate
             sources
+            attempt
             alias
             dep
             expected
@@ -3209,6 +3302,7 @@
 
 (define (build-package-cache-under-root
   [sources : (&mut package_cache_core.PackageSourceInputs)]
+  [attempt : (&mut git_events.Attempt)]
   [alias : (& str)]
   [dep : (& BuildGitDependency)]
   [expected : (& str)]
@@ -3236,6 +3330,7 @@
           (if (string.eq (& error) "")
             (build-package-cache-resolve
               sources
+              attempt
               alias
               dep
               expected
@@ -3246,13 +3341,10 @@
               (& destination))
             (Err (build-package-cache-problem alias (& path) error)))]
         (build-package-cache-finish
+          attempt
           (& path)
           result
-          (cache_tx.status-error
-            "cache parent"
-            (rooted.Status
-              rooted.Ok
-              (rooted.close-directory! (&mut destination)))))))))
+          (build-package-cache-parent-close (&mut destination)))))))
 
 (defstruct BuildCachedGitCheckout
   (path String)
@@ -3263,35 +3355,32 @@
   (Ok BuildCachedGitCheckout)
   (Err BuildPackageFailure))
 
-(define (build-fetch-github-dependency-cached
+(define (build-package-cache-transaction
   [sources : (&mut package_cache_core.PackageSourceInputs)]
-  [manifest-dir : (& str)]
+  [attempt : (&mut git_events.Attempt)]
+  [path : (& str)]
   [alias : (& str)]
   [dep : (& BuildGitDependency)]
   [expected : (& str)]
   [fetch : (& BuildPackageCacheFetch)])
-  (:cold) : ResultBuildCachedGitCheckout
+  (:cold) : ResultBuildPackageString
   (let
-    [configured : String (build-configured-package-cache-root manifest-dir)]
-    [path : String
-      (build-effective-package-cache-root manifest-dir (& configured))]
     [cancel : (-> cache_tx.Checkpoint bool) fetch.cancel]
-    [_
-      (try (build-package-cache-checkpoint cancel cache_tx.Root alias (& path)))]
+    [_ (try (build-package-cache-checkpoint cancel cache_tx.Root alias path))]
     [_
       (if (pkg_policy.package-policy-frozen? (& fetch.policy))
         (try
           (build-package-cache-frozen-check
             alias
-            (& path)
+            path
             dep
             expected
             (& fetch.policy)))
-        (try (build-ensure-package-cache-root (& path) alias)))]
+        (try (build-ensure-package-cache-root path alias)))]
     (with
       ([root
           (rooted.open-root
-            (& path)
+            path
             (lambda () : bool
               (cancel cache_tx.Root)))
           rooted.drop-directory])
@@ -3301,36 +3390,113 @@
           (if (string.eq (& error) "")
             (build-package-cache-under-root
               sources
+              attempt
               alias
               dep
               expected
               fetch
-              (& path)
+              path
               (& root))
-            (Err (build-package-cache-problem alias (& path) error)))]
-        [commit : String
-          (try
-            (build-package-cache-finish
-              (& path)
-              result
-              (cache_tx.status-error
-                "cache parent"
-                (rooted.Status rooted.Ok (rooted.close-directory! (&mut root))))))]
-        [relative-root : String
-          (if (string.eq (& configured) "")
-            (build-package-cache-relative-root)
-            configured)]
-        [key : package_cache_core.PackageCacheKey
-          (package_cache_core.PackageCacheKey
-            (string.copy (& dep.remote))
-            (string.copy (& commit)))]
-        (Ok
-          (BuildCachedGitCheckout
-            (load.compiler-load-normalize-path
-              (package_cache_core.package-cache-entry-path
-                (& relative-root)
-                (& key)))
-            commit))))))
+            (Err (build-package-cache-problem alias path error)))]
+        (build-package-cache-finish
+          attempt
+          path
+          result
+          (build-package-cache-parent-close (&mut root)))))))
+
+;; The monitor spans the whole transaction, including all early returns,
+;; stage cleanup and parent closes. Only the scalar token and the injected
+;; poll cross the synchronous callback boundary.
+(define (build-fetch-github-dependency-cached
+  [sources : (&mut package_cache_core.PackageSourceInputs)]
+  [manifest-dir : (& str)]
+  [alias : (& str)]
+  [dep : (& BuildGitDependency)]
+  [expected : (& str)]
+  [policy : (& pkg_policy.PackagePolicy)]
+  [source : BuildPackageCacheSource])
+  (:cold) : ResultBuildCachedGitCheckout
+  (let
+    [configured : String (build-configured-package-cache-root manifest-dir)]
+    [path : String
+      (build-effective-package-cache-root manifest-dir (& configured))]
+    [attempt
+      (git_events.new-attempt
+        (cond
+          [(build-git-dep-rev? dep) (ExactId)]
+          [(string.eq (& dep.pin-kind) "tag") (Tag)]
+          [else (Branch)]))]
+    [mask (build-package-publication-cancel-enter)]
+    (when
+      (< mask 0)
+      (return
+        (Err
+          (OperationalFailure
+            (build-git-dep-error alias "could not monitor cancellation")))))
+    (let
+      [injected source.cancel]
+      [fetch
+        (BuildPackageCacheFetch
+          (pkg_policy.clone-package-policy policy)
+          source
+          mask
+          (lambda ([phase : cache_tx.Checkpoint]) : bool
+            (or (injected phase) (build-package-publication-cancelled? mask))))]
+      [result
+        (build-package-cache-transaction
+          sources
+          (&mut attempt)
+          (& path)
+          alias
+          dep
+          expected
+          (& fetch))]
+      [interrupted
+        (cfg
+          windows
+          false
+          (and (events.machine?) (build-checkout-consume-cancel! mask)))]
+      [status (build-package-publication-cancel-leave mask)]
+      [closed
+        (build-package-cache-finish
+          (&mut attempt)
+          (& path)
+          result
+          (if (= status 1)
+            "failed to restore cancellation delivery"
+            ""))]
+      [_
+        (git_events.finish!
+          alias
+          (& attempt)
+          (match (& closed)
+            [(Ok _) true]
+            [(Err _) false]))]
+      [commit : String (try closed)]
+      ;; A late interrupt stops the command, but the cache entry is already
+      ;; committed and the acquisition report describes that transaction.
+      [_
+        (when
+          (or interrupted (= status 130))
+          (return
+            (Err
+              (OperationalFailure
+                (build-git-dep-error alias "checkout interrupted")))))]
+      [relative-root : String
+        (if (string.eq (& configured) "")
+          (build-package-cache-relative-root)
+          configured)]
+      [key : package_cache_core.PackageCacheKey
+        (package_cache_core.PackageCacheKey
+          (string.copy (& dep.remote))
+          (string.copy (& commit)))]
+      (Ok
+        (BuildCachedGitCheckout
+          (load.compiler-load-normalize-path
+            (package_cache_core.package-cache-entry-path
+              (& relative-root)
+              (& key)))
+          commit)))))
 
 (define (build-resolve-github-dependency-from-lock
   [sources : (&mut package_cache_core.PackageSourceInputs)]
@@ -3353,7 +3519,10 @@
           alias
           (& locked-dep)
           (& row.commit)
-          (& (build-package-cache-fetch-git policy))))]
+          policy
+          (BuildPackageCacheSource
+            cache_tx.never-cancelled
+            build-package-cache-checkout)))]
     (package_lock_core.package-lock-event!
       (& (build-package-lock-path (string.copy manifest-dir)))
       alias
@@ -3384,7 +3553,10 @@
           alias
           (& dep)
           (& expected)
-          (& (build-package-cache-fetch-git policy))))]
+          policy
+          (BuildPackageCacheSource
+            cache_tx.never-cancelled
+            build-package-cache-checkout)))]
     [entry
       (try
         (build-package-lock-entry
@@ -5787,6 +5959,13 @@
       " "
       (string.copy (& source.generation)))))
 
+;; Bounded Windows `.res` inputs use the linker reader; other callers stay optional.
+(define (build-package-link-path-fields [path : String] [digest : String])
+  (:cold) : String
+  (str_cat.str-cat
+    (build-package-transcript-field "link-file-path" path)
+    (build-package-transcript-field "link-file-digest" digest)))
+
 (define (build-package-link-path-transcript [path : String])
   (:cold) : ResultBuildString
   (if (build-package-file-regular? (& path))
@@ -5796,22 +5975,54 @@
           (build-package-file-digest
             path
             "build: cannot fingerprint native link input"))]
-      (Ok
-        (str_cat.str-cat
-          (build-package-transcript-field "link-file-path" path)
-          (build-package-transcript-field "link-file-digest" digest))))
+      (Ok (build-package-link-path-fields path digest)))
     (Ok "")))
+
+(define (build-package-link-resource-transcript
+  [path : String]
+  [remaining : (&mut i64)]) : ResultBuildString
+  (match (link_input.read-bounded (& path) (deref remaining))
+    [(link_input.ReadFile.Ok contents)
+      (let
+        [digest (build-package-content-digest (byte_buf.as-bytes (& contents)))]
+        (-=
+          (deref remaining)
+          (byte_buf.bytes-length (byte_buf.as-bytes (& contents))))
+        (Ok (build-package-link-path-fields path digest)))]
+    [(link_input.ReadFile.Limit)
+      (Err
+        (str_cat.str-cat
+          "build: cannot fingerprint native link input "
+          path
+          ": resource file exceeds input limit"))]
+    [(link_input.ReadFile.Failure why)
+      (Err
+        (str_cat.str-cat "build: cannot fingerprint native link input: " why))]))
 
 ;; Paths outside a prepared dynamic link use the ordinary file transcript.
 (define (build-package-link-paths-transcript
-  [args : (& process.ProcessStringList)])
-  (:cold) : ResultBuildString
+  [args : (& process.ProcessStringList)]) : ResultBuildString
   (let
     [out (text_buf.empty)]
     (for [i (iterator.range 0 (process.args-count args))]
       (let
         [file
           (try (build-package-link-path-transcript (process.args-ref args i)))]
+        (set! out (text_buf.append out file))))
+    (Ok (text_buf.render out))))
+
+(define (build-package-link-resources-transcript
+  [args : (& process.ProcessStringList)]) : ResultBuildString
+  (let
+    [remaining : i64 pe_input.max-bytes]
+    [out (text_buf.empty)]
+    (for [i (iterator.range 0 (process.args-count args))]
+      (let
+        [file
+          (try
+            (build-package-link-resource-transcript
+              (process.args-ref args i)
+              (&mut remaining)))]
         (set! out (text_buf.append out file))))
     (Ok (text_buf.render out))))
 
@@ -5865,7 +6076,8 @@
       (let
         [out
           (try
-            (build-package-link-paths-transcript (& inputs.windows-resources)))]
+            (build-package-link-resources-transcript
+              (& inputs.windows-resources)))]
         [mf (& inputs.windows-manifest)]
         [manifest-text : String
           (match (& mf.mode)
@@ -6491,129 +6703,56 @@
                 (Fresh digest members)
                 (Stale)))]))]))
 
-(define (build-package-runtime-output-fingerprint
-  [input-transcript : (& str)]
-  [asm-path : (& asm-path str)]
-  [obj-path : (& obj-path str)]
-  [artifact-path : (& artifact-path str)]
-  [pdb-path : (& str)])
-  (:cold) : ResultBuildString
-  (let
-    [asm-digest
-      (try
-        (build-package-file-digest
-          asm-path
-          "build: cannot fingerprint package assembly"))]
-    [obj-digest
-      (try
-        (build-package-file-digest
-          obj-path
-          "build: cannot fingerprint package object"))]
-    [artifact-digest
-      (try
-        (build-package-file-digest
-          artifact-path
-          "build: cannot fingerprint package runtime artifact"))]
-    [symbols
-      (if (string.eq pdb-path "")
-        ""
-        (build-package-transcript-field
-          "debug-symbols-output"
-          (try
-            (build-package-file-digest
-              pdb-path
-              "build: cannot fingerprint package debug symbols"))))]
-    (Ok
-      (string.concat5-borrowed
-        input-transcript
-        (& (build-package-transcript-field "assembly-output" asm-digest))
-        (& (build-package-transcript-field "object-output" obj-digest))
-        (& (build-package-transcript-field "runtime-output" artifact-digest))
-        symbols))))
-
-(define (build-package-runtime-outputs-regular?
-  [asm-path : (& str)]
-  [obj-path : (& str)]
-  [artifact-path : (& str)]
-  [fingerprint-path : (& str)])
-  (:cold) : bool
-  (and
-    (build-package-file-regular? asm-path)
-    (build-package-file-regular? obj-path)
-    (build-package-file-regular? artifact-path)
-    (build-package-file-regular? fingerprint-path)))
-
-(define (build-package-runtime-fingerprint-fresh?
+(define (build-package-runtime-external-fresh?
   [tools : (& native_tools.SourceToolBindings)]
-  [input-transcript : (& str)]
-  [asm-path : (& str)]
-  [obj-path : (& str)]
-  [artifact-path : (& str)]
-  [fingerprint-path : (& str)]
-  [pdb-path : (& str)])
+  [external : (& str)])
   (:cold) : bool
-  (when
-    (and
-      (not (string.eq pdb-path ""))
-      (not (build-package-file-regular? pdb-path)))
-    (return false))
-  (if (not
-    (build-package-runtime-outputs-regular?
-      asm-path
-      obj-path
-      artifact-path
-      fingerprint-path))
-    false
-    (match (build-package-runtime-output-fingerprint
-      input-transcript
-      asm-path
-      obj-path
-      artifact-path
-      pdb-path)
+  (or
+    (string.eq external "-")
+    (match (build-package-command-transcript
+      "external fallback linker"
+      (& tools.linker))
       [(Err _) false]
-      [(Ok expected)
-        (match (io.try-read-file fingerprint-path)
-          [(ErrIoBytes _) false]
-          [(OkIoBytes contents)
-            (let
-              [saved : String (byte_buf.to-string contents)]
-              (if (string.eq (& saved) (& expected))
-                true
-                (and
-                  (string.is-string-prefix-at
-                    (& saved)
-                    (&
-                      (build-package-transcript-field
-                        "tool-role"
-                        "external fallback linker"))
-                    0)
-                  (match (build-package-command-transcript
-                    "external fallback linker"
-                    (& tools.linker))
-                    [(Err _) false]
-                    [(Ok external)
-                      (string.eq (& saved) (str_cat.str-cat external expected))]))))])])))
+      [(Ok transcript)
+        (string.eq
+          external
+          (& (gen.bytes-digest (byte_buf.str-as-bytes (& transcript)))))])))
 
-(define (build-package-runtime-assembly-fresh?
+;; Whether the record was built from these inputs and its generation and
+;; conventional outputs still match it byte for byte.
+(define (build-package-generation-runtime-fresh?
   [tools : (& native_tools.SourceToolBindings)]
-  [input-transcript : (& str)]
+  [output-dir : (& str)]
+  [old : (& pg.Admission)]
+  [inputs-digest : (& str)]
   [asm-path : (& str)]
   [obj-path : (& str)]
   [artifact-path : (& str)]
-  [fingerprint-path : (& str)]
   [pdb-path : (& str)]
+  [fingerprint-path : (& str)]
   [asm : (& str)])
   (:cold) : bool
-  (and
-    (build-package-file-text-eq? asm-path asm)
-    (build-package-runtime-fingerprint-fresh?
-      tools
-      input-transcript
-      asm-path
-      obj-path
-      artifact-path
-      fingerprint-path
-      pdb-path)))
+  (match old
+    [(Admitted record)
+      (let
+        [debug? : bool (not (string.eq pdb-path ""))]
+        [views : (__tl_dyn-array String)
+          (__tl_make-array
+            String
+            (if debug?
+              5
+              4))]
+        (set! (array-ref views 0) (string.copy asm-path))
+        (set! (array-ref views 1) (string.copy obj-path))
+        (set! (array-ref views 2) (string.copy artifact-path))
+        (when debug? (set! (array-ref views 3) (string.copy pdb-path)))
+        (set!
+          (array-ref views (- (array-length views) 1))
+          (string.copy fingerprint-path))
+        (and
+          (build-package-runtime-external-fresh? tools (& record.external))
+          (pg.runtime-fresh? output-dir record inputs-digest asm (& views))))]
+    [_ false]))
 
 (define (build-package-stage-dir-attempt [output-dir : String] [attempt : i64])
   (:cold) : ResultBuildString
@@ -6660,24 +6799,69 @@
   (let
     [dir (try (build-package-stage-dir-attempt output-dir 1))]
     (Ok
-      (BuildPackageStagePaths
-        (string.copy (& dir))
-        (build-package-stage-file (& dir) "a" asm-path)
-        (build-package-stage-file (& dir) "o" obj-path)
-        (build-package-stage-file (& dir) "r" artifact-path)
-        (build-package-stage-file (& dir) "f" fingerprint-path)
-        (if (> (string.string-length tli-path) 0)
-          (build-package-stage-file (& dir) "i" tli-path)
-          "")
-        (if (> (string.string-length tlci-path) 0)
-          (build-package-stage-file (& dir) "t" tlci-path)
-          "")
-        (if (> (string.string-length tli-path) 0)
-          (build-package-stage-file
-            (& dir)
-            "l"
-            (& (build-package-lint-stamp-path artifact-path)))
-          "")))))
+      (build-package-stage-paths-at
+        dir
+        asm-path
+        obj-path
+        artifact-path
+        fingerprint-path
+        tli-path
+        tlci-path))))
+
+;; A runtime build's scratch directory beneath its generations directory
+;; (`pg.begin-scratch!`), under the package profile lock.
+(define (build-package-generation-scratch
+  [txn : (&mut gen.Txn)]
+  [output-dir : (& str)]
+  [asm-path : (& asm-path str)]
+  [obj-path : (& obj-path str)]
+  [artifact-path : (& artifact-path str)]
+  [fingerprint-path : (& fingerprint-path str)])
+  (:cold) : ResultBuildPackageStagePaths
+  (match (pg.begin-scratch! txn output-dir)
+    [(StageFailed why)
+      (Err
+        (str_cat.str-cat
+          "build: failed to create package artifact scratch: "
+          why))]
+    [(StageDir dir)
+      (Ok
+        (build-package-stage-paths-at
+          dir
+          asm-path
+          obj-path
+          artifact-path
+          fingerprint-path
+          ""
+          ""))]))
+
+(define (build-package-stage-paths-at
+  [dir : String]
+  [asm-path : (& asm-path str)]
+  [obj-path : (& obj-path str)]
+  [artifact-path : (& artifact-path str)]
+  [fingerprint-path : (& fingerprint-path str)]
+  [tli-path : (& tli-path str)]
+  [tlci-path : (& tlci-path str)])
+  (:cold) : BuildPackageStagePaths
+  (BuildPackageStagePaths
+    (string.copy (& dir))
+    (build-package-stage-file (& dir) "a" asm-path)
+    (build-package-stage-file (& dir) "o" obj-path)
+    (build-package-stage-file (& dir) "r" artifact-path)
+    (build-package-stage-file (& dir) "f" fingerprint-path)
+    (if (> (string.string-length tli-path) 0)
+      (build-package-stage-file (& dir) "i" tli-path)
+      "")
+    (if (> (string.string-length tlci-path) 0)
+      (build-package-stage-file (& dir) "t" tlci-path)
+      "")
+    (if (> (string.string-length tli-path) 0)
+      (build-package-stage-file
+        (& dir)
+        "l"
+        (& (build-package-lint-stamp-path artifact-path)))
+      "")))
 
 (define (build-package-report-stage-cleanup [result : io.ResultIoUnit])
   (:cold) : i64
@@ -7051,7 +7235,7 @@
         (-= index 1)))
     rollback))
 
-;; Archive publication and inactive ref resolution run on the CLI thread.
+;; Archive publication, ref resolution and checkout run on the CLI thread.
 ;; Deferring SIGINT/SIGTERM on Linux preserves normal signal delivery after
 ;; cleanup and lets either operation stop at a cancellation checkpoint.
 (cfg
@@ -7101,6 +7285,30 @@
         (or
           (!= (syscall 127 (ptr->int (ptr-addr-of pending)) 8) 0)
           (!= (bit-and pending added) 0))))))
+
+(cfg
+  (not windows)
+  ;; In JSON mode restoring the mask with a signal pending would terminate
+  ;; before command-status. Consume only signals blocked by this fetch, once
+  ;; each, with a zero-timeout rt_sigtimedwait. Preserve inherited masks.
+  (define (build-checkout-consume-cancel! [added : i64])
+    (:cold) : bool
+    (unsafe
+      (let
+        [mask added]
+        [timeout (make-array i64 2)]
+        (while (> mask 0)
+          (let
+            [signal
+              (syscall
+                128
+                (ptr->int (ptr-addr-of mask))
+                0
+                (ptr->int (__tl_array-data timeout))
+                8)]
+            (unless (or (= signal 2) (= signal 15)) (break))
+            (set! mask (bit-and mask (bit-not (shl 1 (- signal 1)))))))
+        (!= mask added)))))
 
 (cfg
   (not windows)
@@ -7393,106 +7601,103 @@
       0)
     0))
 
+(define (build-package-generation-component
+  [role : String]
+  [scratch : (& str)]
+  [view : (& str)])
+  (:cold) : pg.Component
+  (pg.Component role (string.copy scratch) (string.copy view)))
+
+;; Publish a runtime package's outputs through its generation record
+;; (`build_package_generation`), then report its artifacts.
 (define (build-package-commit-generated-artifacts
   [identity : (& BuildArtifactIdentity)]
+  [txn : (&mut gen.Txn)]
   [stage : BuildPackageStagePaths]
+  [output-dir : String]
   [asm-path : String]
   [obj-path : String]
   [artifact-path : String]
   [pdb-path : String]
   [retired-pdb : String]
   [fingerprint-path : String]
-  [tlci-path : String]
-  [tlci-text : String]
   [input-transcript : String]
-  [runtime-dirty : bool]
-  [tlci-dirty : bool]
+  [inputs-digest : String]
+  [external-digest : String]
   [announce : bool])
   (:cold) : i64
   (let
-    [ok : bool true]
-    [error : String ""]
-    [plan : BuildPackageCommitPlan (build-package-commit-plan-new)]
     [staged-pdb : String
       (if (string.eq (& pdb-path) "")
         ""
         (build-package-pdb-path (& stage.artifact)))]
-    (if runtime-dirty
-      (match (build-package-runtime-output-fingerprint
-        (& input-transcript)
-        stage.asm
-        stage.obj
-        stage.artifact
-        (& staged-pdb))
-        [(Err message)
-          (set! ok false)
-          (set! error message)]
-        [(Ok fingerprint)
-          (match (build_run_core.source-tool-write-file
-            stage.fingerprint
-            fingerprint
-            "build: failed to stage package runtime fingerprint")
-            [(Err message)
-              (set! ok false)
-              (set! error message)]
-            [(Ok)
-              (set!
-                plan
-                (build-package-commit-plan-add plan (& asm-path) (& stage.asm)))
-              (set!
-                plan
-                (build-package-commit-plan-add plan (& obj-path) (& stage.obj)))
-              (when
-                (not (string.eq (& pdb-path) ""))
-                (set!
-                  plan
-                  (build-package-commit-plan-add
-                    plan
-                    (& pdb-path)
-                    (& staged-pdb))))
-              (when
-                (not (string.eq (& retired-pdb) ""))
-                (set!
-                  plan
-                  (build-package-commit-plan-add-file
-                    plan
-                    (& retired-pdb)
-                    ""
-                    (& (build-package-pdb-path (& stage.artifact))))))
-              (set!
-                plan
-                (build-package-commit-plan-add
-                  plan
-                  (& artifact-path)
-                  (& stage.artifact)))
-              (set!
-                plan
-                (build-package-commit-plan-add
-                  plan
-                  (& fingerprint-path)
-                  (& stage.fingerprint)))])])
-      unit)
-    (if (and ok tlci-dirty)
-      (match (build-package-write-tlci stage.tlci tlci-text)
-        [(Err message)
-          (set! ok false)
-          (set! error message)]
-        [(Ok)
-          (set!
-            plan
-            (build-package-commit-plan-add plan (& tlci-path) (& stage.tlci)))])
-      unit)
-    (if ok
-      (match (build-package-commit-plan-run-checked plan fs.try-rename -1)
-        [(Err message rollback)
-          (build-package-clean-stage-after-rollback stage (& rollback))
+    [components : (__tl_dyn-array pg.Component)
+      (__tl_make-array
+        pg.Component
+        (if (string.eq (& pdb-path) "")
+          4
+          5))]
+    (match (build_run_core.source-tool-write-file
+      stage.fingerprint
+      input-transcript
+      "build: failed to stage package runtime fingerprint")
+      [(Err message)
+        (build-package-clean-stage (& stage))
+        (events.report-error message)
+        (return 1)]
+      [(Ok) unit])
+    (set!
+      (array-ref components 0)
+      (build-package-generation-component "assembly" (& stage.asm) (& asm-path)))
+    (set!
+      (array-ref components 1)
+      (build-package-generation-component "object" (& stage.obj) (& obj-path)))
+    (set!
+      (array-ref components 2)
+      (build-package-generation-component
+        "runtime"
+        (& stage.artifact)
+        (& artifact-path)))
+    (when
+      (not (string.eq (& pdb-path) ""))
+      (set!
+        (array-ref components 3)
+        (build-package-generation-component
+          "debug-symbols"
+          (& staged-pdb)
+          (& pdb-path))))
+    (set!
+      (array-ref components (- (array-length components) 1))
+      (build-package-generation-component
+        "runtime-inputs"
+        (& stage.fingerprint)
+        (& fingerprint-path)))
+    (let
+      [publication : pg.Publication
+        (pg.Publication
+          (string.copy (& output-dir))
+          (pg.record-path (& artifact-path))
+          components
+          inputs-digest
+          external-digest
+          retired-pdb)]
+      [result : pg.Committed (pg.commit! txn (& publication))]
+      (match result
+        [(CommitFailed why)
+          (unless txn.abandoned (build-package-clean-stage (& stage)))
           (events.report-error
-            (build-package-commit-error-message
-              message
-              (& rollback)
-              (& stage.dir)))
+            (str_cat.str-cat
+              "build: failed to publish package generation: "
+              why))
           1]
-        [(Ok)
+        [(ViewsFailed why)
+          (build-package-clean-stage (& stage))
+          (events.report-error
+            (str_cat.str-cat
+              "build: published package generation but failed to update its outputs: "
+              why))
+          1]
+        [(Committed)
           (when (!= (build-package-clean-stage-checked (& stage)) 0) (return 1))
           (build-runtime-artifacts!
             identity
@@ -7501,19 +7706,14 @@
             (& obj-path)
             (& artifact-path)
             (& fingerprint-path)
-            runtime-dirty)
-          (build-artifact! identity "debug-symbols" (& pdb-path) runtime-dirty)
-          (build-artifact! identity "tlci" (& tlci-path) tlci-dirty)
+            true)
+          (build-artifact! identity "debug-symbols" (& pdb-path) true)
           (build-package-announce-freshness
             artifact-path
-            tlci-path
-            runtime-dirty
-            tlci-dirty
-            announce)])
-      (begin
-        (build-package-clean-stage (& stage))
-        (events.report-error error)
-        1))))
+            ""
+            true
+            false
+            announce)]))))
 
 (define (build-package-finish-assembly-fresh-artifacts
   [debug : bool]
@@ -7530,8 +7730,6 @@
   [obj-path : String]
   [artifact-path : String]
   [link-inputs : build_run_core.SourceToolLinkInputs]
-  [tlci-path : String]
-  [tlci-text : String]
   [asm : String]
   [extra-v3 : String]
   [announce : bool])
@@ -7557,10 +7755,8 @@
       (build-package-runtime-fingerprint-path (& artifact-path))]
     [augmented-asm : String
       (build_run_core.source-tool-augment-assembly-for-target asm target)]
-    [tlci-dirty : bool
-      (and
-        (> (string.string-length (& tlci-path)) 0)
-        (not (build-package-file-text-eq? (& tlci-path) (& tlci-text))))]
+    [txn : gen.Txn (gen.txn (gen.no-faults))]
+    [old : pg.Admission (pg.read-record (& (pg.record-path (& artifact-path))))]
     [dynamic : build_run_core.SourceToolDynamicLink (Other)]
     ;; Discovery owns a private probe directory beside the eventual object.
     ;; Leave its cancel scope before freshness lookup or stage creation.
@@ -7633,6 +7829,9 @@
         1]
       [(Ok input-transcript)
         (let
+          [inputs-digest : String
+            (gen.bytes-digest (byte_buf.str-as-bytes (& input-transcript)))]
+          [external-digest : String "-"]
           [runtime-dirty : bool
             (or
               (match (& dynamic)
@@ -7640,20 +7839,22 @@
                 [(Other) false])
               (not (string.eq (& retired-pdb) ""))
               (not
-                (build-package-runtime-assembly-fresh?
+                (build-package-generation-runtime-fresh?
                   tools
-                  (& input-transcript)
+                  (& output-dir)
+                  (& old)
+                  (& inputs-digest)
                   (& asm-path)
                   (& obj-path)
                   (& artifact-path)
-                  (& fingerprint-path)
                   (& pdb-path)
+                  (& fingerprint-path)
                   (& augmented-asm))))]
           (events.compiler-cache-lookup!
             "package-runtime-assembly"
             (& artifact-path)
             (not runtime-dirty))
-          (if (and (not runtime-dirty) (not tlci-dirty))
+          (if (not runtime-dirty)
             (begin
               (compiler_driver_core.compiler-driver-reset-file-state!)
               (when
@@ -7671,21 +7872,19 @@
                 (& fingerprint-path)
                 false)
               (build-artifact! (& identity) "debug-symbols" (& pdb-path) false)
-              (build-artifact! (& identity) "tlci" (& tlci-path) false)
               (build-package-announce-freshness
                 artifact-path
-                tlci-path
+                ""
                 false
                 false
                 announce))
-            (match (build-package-stage-paths-with-tli
-              output-dir
-              asm-path
-              obj-path
-              artifact-path
-              fingerprint-path
-              ""
-              tlci-path)
+            (match (build-package-generation-scratch
+              (&mut txn)
+              (& output-dir)
+              (& asm-path)
+              (& obj-path)
+              (& artifact-path)
+              (& fingerprint-path))
               [(Err message)
                 (events.report-error message)
                 1]
@@ -7694,10 +7893,7 @@
                   [external-fallback : bool false]
                   ;; Defer SIGINT/SIGTERM (or console events) over the link so
                   ;; an interrupted build reaps the linker and its stage.
-                  [cancel-mask : i64
-                    (if runtime-dirty
-                      (build-package-publication-cancel-enter)
-                      -1)]
+                  [cancel-mask : i64 (build-package-publication-cancel-enter)]
                   [cancel : build_run_core.SourceToolCancel
                     (if (< cancel-mask 0)
                       (build_run_core.SourceToolCancel.NoCancel)
@@ -7705,28 +7901,26 @@
                         cancel-mask
                         build-package-publication-cancelled?))]
                   [runtime-status : build_run_core.SourceToolCommandStatus
-                    (if runtime-dirty
-                      (match (build-package-write-assembly
-                        stage.asm
-                        augmented-asm
-                        target)
-                        [(Err message) (Err message)]
-                        [(Ok)
-                          (build-package-link-assembly
-                            tools
-                            debug
-                            kind
-                            (& name)
-                            target
-                            (& stage.asm)
-                            (& stage.obj)
-                            (& stage.artifact)
-                            link-inputs
-                            (build-package-pdb-name (& artifact-path))
-                            (&mut external-fallback)
-                            (& cancel)
-                            (&mut dynamic))])
-                      Ok)]
+                    (match (build-package-write-assembly
+                      stage.asm
+                      augmented-asm
+                      target)
+                      [(Err message) (Err message)]
+                      [(Ok)
+                        (build-package-link-assembly
+                          tools
+                          debug
+                          kind
+                          (& name)
+                          target
+                          (& stage.asm)
+                          (& stage.obj)
+                          (& stage.artifact)
+                          link-inputs
+                          (build-package-pdb-name (& artifact-path))
+                          (&mut external-fallback)
+                          (& cancel)
+                          (&mut dynamic))])]
                   (when
                     (>= cancel-mask 0)
                     (let
@@ -7768,23 +7962,27 @@
                             (return 1)]
                           [(Ok external)
                             (set!
+                              external-digest
+                              (gen.bytes-digest
+                                (byte_buf.str-as-bytes (& external))))
+                            (set!
                               input-transcript
                               (str_cat.str-cat external input-transcript))]))
                       (compiler_driver_core.compiler-driver-reset-file-state!)
                       (build-package-commit-generated-artifacts
                         (& identity)
+                        (&mut txn)
                         stage
+                        output-dir
                         asm-path
                         obj-path
                         artifact-path
                         pdb-path
                         retired-pdb
                         fingerprint-path
-                        tlci-path
-                        tlci-text
                         input-transcript
-                        runtime-dirty
-                        tlci-dirty
+                        inputs-digest
+                        external-digest
                         announce)]))])))])))
 
 ;; Observe the runtime child while its derived frontend surfaces are live.
@@ -7968,8 +8166,6 @@
             obj-path
             artifact-path
             final-link-inputs
-            ""
-            ""
             asm
             extra-v3
             announce)]))))

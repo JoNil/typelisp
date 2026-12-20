@@ -19,6 +19,7 @@
 (import toolchain_profile_linux_import_types as t)
 (import toolchain_profile_revalidate as rv)
 (import toolchain_profile_store as store)
+(import build_artifact_generation as gen)
 (import linker_elf_dynamic_link as driver)
 (import linker_elf_dso_select as select)
 (import linker_elf_dynamic_bind as bind)
@@ -271,7 +272,7 @@
                   (& sealed.bindings)
                   (& observed)
                   false
-                  (store.no-faults))]
+                  (gen.no-faults))]
               unit))
           (let
             [generation

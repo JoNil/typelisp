@@ -8,6 +8,7 @@
 (import compiler_surface_facts as surface_facts)
 (import stdlib.arena)
 (import stdlib.byte_buf)
+(import stdlib.env)
 (import stdlib.io)
 (import stdlib.string)
 (import stdlib.str_cat_runtime as str_cat)
@@ -3396,6 +3397,11 @@
   [opt-level : i64]) : bool
   (>= opt-level 1))
 
+(define (compiler-driver-mir-route-report-path) : String
+  (if (env.var-exists? "TYPELISP_MIR_ROUTE_REPORT")
+    (env.var-value "TYPELISP_MIR_ROUTE_REPORT")
+    ""))
+
 (define (compiler-driver-emit-lowered
   [route : CompilerDriverOutputRoute]
   [pools : compiler_ast_types.AstNodePoolContext]
@@ -3464,8 +3470,13 @@
                 (be_state.CompilerBackendDebugTypes.Graph
                   (compiler_lower.compiler-lower-state-debug-type-graph
                     lower-state))))]
+          [mir-route-report : String (compiler-driver-mir-route-report-path)]
+          [want-mir-route-report? : bool
+            (> (string.string-length (& mir-route-report)) 0)]
           [use-mir-asm? : bool
-            (compiler-driver-use-mir-asm-route? backend-state opt-level)]
+            (or
+              (compiler-driver-use-mir-asm-route? backend-state opt-level)
+              want-mir-route-report?)]
           [mir-asm-route? : bool
             (and
               use-mir-asm?
@@ -3532,28 +3543,43 @@
                     [printed : ResultCompilerDriverEmit
                       (match emitted
                         [(Ok unit-out)
-                          (match route
-                            [(Pic)
-                              (match (compiler_backend.compiler-backend-print-mir-pic
-                                backend-state
-                                emit-target
-                                (& unit-out))
-                                [(Ok output) (Pic output)]
-                                [(Err diagnostic) (Err diagnostic)])]
-                            [(Assembly)
-                              (match (compiler_backend.compiler-backend-print-mir-asm
-                                backend-state
-                                emit-target
-                                (& unit-out))
-                                [(Ok asm) (Assembly asm)]
-                                [(Err diagnostic) (Err diagnostic)])]
-                            [_
-                              (match (compiler_backend.compiler-backend-print-mir-asm-buf
-                                backend-state
-                                emit-target
-                                (& unit-out))
-                                [(Ok buf) (Buffer buf)]
-                                [(Err diagnostic) (Err diagnostic)])])]
+                          (match (if want-mir-route-report?
+                            (mir_obj.mir-object-unit-write-route-report
+                              (& unit-out)
+                              (& mir-route-report))
+                            (mir_obj.ResultMirObjectWrite.Ok))
+                            [(Err message)
+                              (Err
+                                (in-arena
+                                  (unsafe
+                                    (arena.from-raw-handle caller-handle))
+                                  (box
+                                    (compiler_diagnostic.compiler-diagnostic-at-start
+                                      (string.copy input-path)
+                                      message))))]
+                            [(Ok)
+                              (match route
+                                [(Pic)
+                                  (match (compiler_backend.compiler-backend-print-mir-pic
+                                    backend-state
+                                    emit-target
+                                    (& unit-out))
+                                    [(Ok output) (Pic output)]
+                                    [(Err diagnostic) (Err diagnostic)])]
+                                [(Assembly)
+                                  (match (compiler_backend.compiler-backend-print-mir-asm
+                                    backend-state
+                                    emit-target
+                                    (& unit-out))
+                                    [(Ok asm) (Assembly asm)]
+                                    [(Err diagnostic) (Err diagnostic)])]
+                                [_
+                                  (match (compiler_backend.compiler-backend-print-mir-asm-buf
+                                    backend-state
+                                    emit-target
+                                    (& unit-out))
+                                    [(Ok buf) (Buffer buf)]
+                                    [(Err diagnostic) (Err diagnostic)])])])]
                         [(Err diagnostic)
                           (Err
                             (in-arena
@@ -3603,7 +3629,19 @@
                     emit-entry
                     crt-entry
                     profile-state)
-                    [(Ok unit-out) (MirObject unit-out)]
+                    [(Ok unit-out)
+                      (match (if want-mir-route-report?
+                        (mir_obj.mir-object-unit-write-route-report
+                          (& unit-out)
+                          (& mir-route-report))
+                        (mir_obj.ResultMirObjectWrite.Ok))
+                        [(Ok) (MirObject unit-out)]
+                        [(Err message)
+                          (Err
+                            (box
+                              (compiler_diagnostic.compiler-diagnostic-at-start
+                                (string.copy input-path)
+                                message)))])]
                     [(Err diagnostic) (Err diagnostic)])]
                 [(Pic)
                   (match (compiler_backend.compiler-backend-emit-program-pic-target-with-mode-with-pools-and-crt-and-profile-state-backend-state

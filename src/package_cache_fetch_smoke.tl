@@ -1,13 +1,22 @@
 ;; The real fetch transaction with a local, Git-free checkout transport.
 (import build_cli_core as build)
+(import cli_event_core as events)
+(import git_acquire_core as acquire)
+(import git_acquire_tests as suite)
 (import git_checkout_inventory_core as git_inventory)
+(import git_checkout_materialize_core as materialize)
+(import git_checkout_plan_core as plan)
 (import git_object_core as git)
 (import package_cache_core as cache)
 (import package_cache_inventory as inventory)
 (import package_cache_transaction as tx)
+(import package_git_events as git_events)
 (import package_policy_core as policy)
 (import stdlib.fs)
 (import stdlib.fs_rooted as rooted)
+(cfg
+  (all linux fs-rooted-linux-test-hooks)
+  (import stdlib.fs_rooted_linux as native))
 (import stdlib.io)
 (import stdlib.iterator)
 (import stdlib.string)
@@ -41,12 +50,69 @@
     [(OkIoUnit) unit]
     [(ErrIoUnit error) (io.panic (& (io.error-message error)))]))
 
+;; Acquire the scripted pin into the claimed stage as the native populator
+;; does. The observer's checkout-staged event cancels the next poll.
+(define (fixture-observer-populate
+  [directory : (& rooted.Directory)]
+  [attempt : (&mut git_events.Attempt)]) : build.ResultBuildPackageCheckout
+  (set! attempt.step (Checkout))
+  (let
+    [id (suite.commit-id false)]
+    [body (suite.full-pack false)]
+    [observe
+      (lambda ([event : acquire.Event]) : unit
+        (suite.record event)
+        (git_events.observe! "fixture" (Branch) event))]
+    (suite.v2
+      false
+      (& id)
+      "refs/heads/main"
+      (suite.ref-line (string.copy (& id)) "refs/heads/main")
+      (& id)
+      (& body))
+    (suite.clear-events)
+    (let
+      [report (acquire.new-report)]
+      [fetched
+        (acquire.acquire
+          (acquire.Request
+            (git.Branch "refs/heads/main")
+            (acquire.Any)
+            (acquire.default-limits))
+          (& suite.script)
+          (&mut report)
+          observe)]
+      (match (acquire.fetch-checkout!
+        fetched
+        report
+        (plan.v1-limits)
+        (materialize.Options false)
+        directory
+        (lambda ([_at : materialize.Poll]) : bool
+          (>= suite.event-count 6))
+        observe)
+        [(Ok _) (io.panic "observer cancellation staged a checkout")]
+        [(Err failure)
+          (require
+            (match failure.error
+              [(Cancelled) true]
+              [_ false])
+            "observer cancellation error")
+          (suite.require-events 123456 6 "observer cancellation events")
+          (set! attempt.report failure.report)
+          (set! attempt.step (Stopped (Cancelled)))
+          (Err (OperationalFailure "fixture checkout interrupted"))]))))
+
 (define (fixture-populate
   [_alias : String]
   [dep : (& dependency build.BuildGitDependency)]
-  [_directory : (& stage rooted.Directory)]
+  [directory : (& stage rooted.Directory)]
   [stage : String]
-  [cancel : (-> tx.Checkpoint bool)]) : build.ResultBuildPackageCheckout
+  [cancel : (-> tx.Checkpoint bool)]
+  [attempt : (&mut attempt git_events.Attempt)]) : build.ResultBuildPackageCheckout
+  (when
+    (string.eq (& dep.pin-kind) "observer-cancel")
+    (return (fixture-observer-populate directory attempt)))
   (let
     [source : String (fs.path-join (& stage) "src")]
     [manifest : String
@@ -208,15 +274,14 @@
       (if (string.eq flag "")
         ""
         (policy.package-policy-option! (&mut fetch-policy) flag))]
-    [fetch : build.BuildPackageCacheFetch
-      (build.BuildPackageCacheFetch fetch-policy cancel fixture-populate)]
     (build.build-fetch-github-dependency-cached
       (&mut sources)
       root
       "fixture"
       (& dep)
       (& fixture-commit)
-      (& fetch))))
+      (& fetch-policy)
+      (build.BuildPackageCacheSource cancel fixture-populate))))
 
 (define (fixture-fetch
   [root : (& str)]
@@ -238,7 +303,131 @@
         (io.panic "cache fetch fixture: fetch observed the wrong commit"))
       0]))
 
+(define (occurrences [text : (& str)] [needle : (& str)]) : i64
+  (/
+    (-
+      (string.string-length text)
+      (string.string-length
+        (& (string.replace (string.copy text) (string.copy needle) ""))))
+    (string.string-length needle)))
+
+;; Fail the next `kind` syscall with `errno-code`, and optionally also the next
+;; close after it.
+(cfg
+  (all linux fs-rooted-linux-test-hooks)
+  (define (fixture-fail-next! [kind : i64] [errno-code : i64] [close : bool]) : unit
+    (native.linux-rooted-test-fail-on!
+      kind
+      (+ (native.linux-rooted-test-call-count kind) 1)
+      errno-code)
+    (when
+      close
+      (let
+        [closing native.fs-linux-rooted-syscall-kind-close]
+        (native.linux-rooted-test-also-fail-on!
+          closing
+          (+ (native.linux-rooted-test-call-count closing) 1)
+          5)))))
+
+;; `claim` fails the reopen after mkdir, and `rollback` substitutes a symlink
+;; that also prevents removing the claimed directory by name. `parent` fails
+;; the mode of a newly created staging parent and the close that discards it,
+;; `parent-closed` only its mode.
+(cfg
+  (all linux fs-rooted-linux-test-hooks)
+  (define (fixture-claim [root : (& str)] [mode : (& str)]) : i64
+    (events.enable! false)
+    (let
+      [race (string.eq mode "rollback")]
+      [close (string.eq mode "parent")]
+      [parent (or close (string.eq mode "parent-closed"))]
+      (match (fixture-fetch
+        root
+        "rev"
+        (lambda ([phase : tx.Checkpoint]) : bool
+          (match phase
+            [(StagingParent)
+              (when
+                parent
+                (fixture-fail-next!
+                  native.fs-linux-rooted-syscall-kind-fchmod
+                  1
+                  close))]
+            [(Begin)
+              (cond
+                [race (native.linux-rooted-test-enable-mkdir-race!)]
+                [parent unit]
+                [else
+                  (fixture-fail-next!
+                    native.fs-linux-rooted-syscall-kind-openat2
+                    5
+                    false)])]
+            [_ unit])
+          false))
+        [(Ok _) (io.panic "unexpected stage claim")]
+        [(Err failure)
+          (let
+            [message (build.build-package-render-failure failure)]
+            (if parent
+              (begin
+                (require
+                  (=
+                    (occurrences
+                      (& message)
+                      "open cache parent: mode change failed")
+                    1)
+                  "missing staging parent failure")
+                (require
+                  (=
+                    (occurrences (& message) "close failed")
+                    (if close
+                      1
+                      0))
+                  "wrong staging parent close diagnostic")
+                (require
+                  (or
+                    (not close)
+                    (string.contains
+                      (& message)
+                      "cache parent close: close failed"))
+                  "missing staging parent close failure"))
+              (begin
+                (require
+                  (string.contains (& message) "claim cache stage:")
+                  "missing claim failure")
+                (require
+                  (=
+                    race
+                    (string.contains (& message) "roll back cache stage claim:"))
+                  "wrong rollback diagnostic")))
+            0)]))))
+
+(define (fixture-observer-cancel [root : (& str)]) : i64
+  (events.enable! false)
+  (match (fixture-fetch root "observer-cancel" tx.never-cancelled)
+    [(Ok _) (io.panic "observer cancellation published")]
+    [(Err failure)
+      (require
+        (string.contains
+          (& (build.build-package-render-failure failure))
+          "fixture checkout interrupted")
+        "observer cancellation diagnostic")
+      0]))
+
 (define (fixture-subprocess [mode : String] [root : String]) : i64
+  (cfg
+    (all linux fs-rooted-linux-test-hooks)
+    (when
+      (or
+        (string.eq (& mode) "claim")
+        (string.eq (& mode) "rollback")
+        (string.eq (& mode) "parent")
+        (string.eq (& mode) "parent-closed"))
+      (return (fixture-claim (& root) (& mode))))
+    unit)
+  (when
+    (string.eq (& mode) "observer-cancel")
+    (return (fixture-observer-cancel (& root))))
   (if (string.eq (& mode) "abrupt-exit")
     (fixture-abrupt-exit (& root))
     (if (string.eq (& mode) "fetch")

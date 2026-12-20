@@ -2530,6 +2530,15 @@
     (ptr-read
       (int->ptr index.tables : (Ptr (& index CompilerBackendProgramTables))))))
 
+;; Borrowed view of the program representations without copying the struct.
+(define (compiler-backend-program-index-representations-borrow
+  [index : (& index CompilerBackendProgramIndex)]) : (&
+    index
+    compiler_ir_types.CompilerIrRepresentationIndex)
+  (let
+    [tables (compiler-backend-program-tables index)]
+    (& tables.representations)))
+
 ;; By-value shallow view for the helpers that take the representations by value.
 (define (compiler-backend-program-index-representations
   [index : CompilerBackendProgramIndex]) : compiler_ir_types.CompilerIrRepresentationIndex

@@ -506,6 +506,9 @@
 
 (defstruct TypedOccurrence
   (serial u32)
+  ;; The selected use passes this expression to a view parameter.
+  ;; An instantiated region alone cannot distinguish it from an owner.
+  (lent-argument? bool)
   (type TypedTypeId)
   (category TypedOccurrenceCategory)
   (syntax TypedSyntax)
@@ -554,6 +557,10 @@
 
 (defstruct TypedType
   (serial u32)
+  ;; A move-only value reached through a loan. Its Region may also be
+  ;; the active allocation region. Keep these records distinct even when
+  ;; the checked types (including every lifetime name) are identical.
+  (view? bool)
   (value ast.AstType))
 
 ;; Table capacities are bounded (records <= 65536, children <= 1048576), so the
@@ -1228,7 +1235,8 @@
 
 (define (typed-type-slot
   [store : (& store TypedStore)]
-  [type : (& type ast.AstType)]) : i64
+  [type : (& type ast.AstType)]
+  [view? : bool]) : i64
   (let
     [mask : i64 (- (array-length store.type-slots) 1)]
     [slot : i64
@@ -1240,6 +1248,7 @@
       (not
         (and
           (<= entry store.type-count)
+          (= view? (array-ref store.types (- entry 1)).view?)
           (ast.ty-node-shallow-ref-eq?
             (& (array-ref store.types (- entry 1)).value)
             type))))
@@ -1262,7 +1271,10 @@
       (set!
         (array-ref
           store.type-slots
-          (typed-type-slot store (& (array-ref store.types index).value)))
+          (typed-type-slot
+            store
+            (& (array-ref store.types index).value)
+            (array-ref store.types index).view?))
         (+ index 1))
       (set! index (+ index 1)))
     (set! store.type-slots-used store.type-count)
@@ -1274,12 +1286,19 @@
   [store : (&mut store TypedStore)]
   [lease : (& lease (TypedBodyLease intern))]
   [type : ast.AstType]) : TypedTypeIdResult
+  (typed-type-record! store lease type false))
+
+(define (typed-type-record!
+  [store : (&mut store TypedStore)]
+  [lease : (& lease (TypedBodyLease intern))]
+  [type : ast.AstType]
+  [view? : bool]) : TypedTypeIdResult
   (typed-charge-fast! store lease 1)
   (when
     (>= (* 2 (+ store.type-slots-used 1)) (array-length store.type-slots))
     (try (typed-type-slots-rehash! store lease)))
   (let
-    [slot : i64 (typed-type-slot store (& type))]
+    [slot : i64 (typed-type-slot store (& type) view?)]
     [at : i64 (- (array-ref store.type-slots slot) 1)]
     (when
       (>= at 0)
@@ -1300,7 +1319,7 @@
       [handle : TypedHandle (typed-fresh! store store.type-count)]
       (set!
         (array-ref store.types store.type-count)
-        (TypedType handle.serial type))
+        (TypedType handle.serial view? type))
       (set! store.type-count (+ store.type-count 1))
       (set! (array-ref store.type-slots slot) store.type-count)
       (set! store.type-slots-used (+ store.type-slots-used 1))
@@ -1975,6 +1994,7 @@
         [_slot : (&mut store TypedOccurrence)
           (&mut (array-ref store.occurrences store.occurrence-count))]
         (set! _slot.serial handle.serial)
+        (set! _slot.lent-argument? false)
         (set! _slot.type type)
         (set! _slot.category category)
         (set! _slot.syntax syntax)
@@ -1985,6 +2005,15 @@
       (set! store.child-count (+ store.child-count count))
       (set! store.occurrence-count (+ store.occurrence-count 1))
       (TypedOccurrenceResult.Ok (TypedOccurrenceId handle)))))
+
+(define (typed-note-lent-argument!
+  [store : (&mut store TypedStore)]
+  [lease : (& lease (TypedBodyLease intern))]
+  [id : (& id TypedOccurrenceId)]) : TypedResult
+  ;; The call's own `typed-occurrence-add!` validates this child.
+  (typed-charge-fast! store lease 1)
+  (set! (array-ref store.occurrences id.handle.index).lent-argument? true)
+  (TypedResult.Ok unit))
 
 (define (typed-attempt-begin!
   [store : (&mut store TypedStore)]

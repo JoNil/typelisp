@@ -177,7 +177,7 @@
             http-close
             (body.HttpBodyPlainTransport)))))))
 
-(define (http-wait [_interest : exchange.HttpExchangeInterest]) : exchange.HttpExchangeControl
+(define (http-wait [_interest : exchange.HttpExchangeInterest] [_wire : i64]) : exchange.HttpExchangeControl
   (+= waits 1)
   (if (< waits 100000)
     (exchange.HttpExchangeContinue)
@@ -285,7 +285,12 @@
       (match (stage-run transport pin (plan.v1-limits) never (& path))
         [(Ok acquired) acquired]
         [(Err _) (io.panic "staged acquisition failed")])]
-    (suite.require-events 12345 5 "acquisition and checkout events")
+    (suite.require-events 123456 6 "acquisition and checkout events")
+    (fixture.require
+      (match acquired.report.negotiation
+        [(Agreed facts) (= facts.deepen suite.negotiated-deepen)]
+        [(Pending) false])
+      "negotiation missing from report")
     (fixture.require (= (phase-code (& acquired.report.phase)) 7) "done phase")
     (fixture.require
       (string.eq (& acquired.commit.hex) want)
@@ -422,6 +427,57 @@
   [message : String]) : unit
   (fixture.require (= (phase-code (& failure.report.phase)) phase) message))
 
+;; The fixture has one root and one file. The first two successful lookups
+;; are in planning, and the third reads the blob again for the writer.
+(define (lookup-failures) : unit
+  (let
+    [branch (pin-for false 0)]
+    [body (suite.full-pack false)]
+    ;; Keep the two tags and two commits, omitting both trees and blobs.
+    [incomplete
+      (str_cat.str-cat
+        "5041434b0000000200000004"
+        (string.substring (& body) 24 950)
+        "0a4a41fc49a948e01bbcd24775f15c550acbf75e")]
+    (script! false 0 (& incomplete))
+    (match (fails (& branch) (plan.v1-limits) never).error
+      [(Plan error)
+        (match error.class
+          [(MissingObject) unit]
+          [_ (io.panic "wrong missing root error")])]
+      [_ (io.panic "missing root lost its plan error")])
+    (for [stop (iterator.range 1 4)]
+      (script! false 0 (& body))
+      (let
+        ;; Only the synchronous poll below mutates this counter.
+        [advances : i64 0]
+        [counter
+          (unsafe
+            (ptr-addr-of advances))]
+        [failure
+          (fails
+            (& branch)
+            (plan.v1-limits)
+            (lambda ([at : materialize.Poll]) : bool
+              (when (= at (Polled)) (return false))
+              (unsafe
+                (ptr-write! counter (+ (ptr-read counter) 1))
+                (= (ptr-read counter) stop))))]
+        (match failure.error
+          [(Cancelled) unit]
+          [_ (io.panic "one-shot lookup cancellation lost")])
+        (stopped-in
+          (& failure)
+          (if (< stop 3)
+            4
+            5)
+          "lookup cancellation phase")
+        (fixture.require (= advances stop) "continued after cancellation")
+        ;; The writer's lookup follows the reported plan.
+        (if (< stop 3)
+          (suite.require-events 1234 4 "events before lookup cancellation")
+          (suite.require-events 12345 5 "events before writer cancellation"))))))
+
 (define (failures) : unit
   (let
     [branch (pin-for false 0)]
@@ -442,13 +498,20 @@
         [(Unadvertised) unit]
         [_ (io.panic "unadvertised branch error")])
       (stopped-in (& failure) 0 "unadvertised branch phase")
+      (fixture.require
+        (= failure.report.refs 1)
+        "lost the rejected listing count")
       (suite.require-events 0 0 "events of an unadvertised branch")
       (fixture.require (= connects 2) "unadvertised branch fetched"))
     (script! false 0 (& body))
     (set! refuse true)
-    (match (fails (& branch) (plan.v1-limits) never).error
-      [(Transport (Refused)) unit]
-      [_ (io.panic "refused connection error")])
+    (let
+      [failure (fails (& branch) (plan.v1-limits) never)]
+      (match failure.error
+        [(Transport (Refused)) unit]
+        [_ (io.panic "refused connection error")])
+      (stopped-in (& failure) 0 "refused connection phase")
+      (suite.require-events 0 0 "events after refused connection"))
     (script! false 0 (& body))
     (set! status-line "404 Not Found")
     (respond!)
@@ -531,5 +594,6 @@
     (agree false kind)
     (agree true kind))
   (failures)
+  (lookup-failures)
   (faults)
   42)

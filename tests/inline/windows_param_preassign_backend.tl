@@ -142,8 +142,8 @@
     (- 0 1)
     false
     (regalloc.compiler-reg-function-var-types-with-representations
-      (& (win-param-preassign-safe-div-function))
-      (& (ir.compiler-ir-representation-index-empty)))
+      (& (win-param-preassign-safe-div-function)))
+    (& (ir.compiler-ir-representation-index-empty))
     (regalloc.compiler-reg-assignment-table-empty)
     false
     false).plan

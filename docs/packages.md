@@ -296,10 +296,19 @@ SHA-1, or 64 for SHA-256). Use `tag` or `branch` for a named ref. Lock commits
 use the same format. An active checkout is fetched natively over smart HTTPS,
 with platform trust, no redirects and no credentials. TypeLisp runs no host
 Git and reads no Git configuration. It requests the exact pinned or listed
-commit with a depth-one fetch. A server may refuse an unadvertised commit:
+object and requests depth one when supported. A server may refuse an unadvertised commit:
 TypeLisp then fails without retrying, weakening the request or falling back.
-The pack is verified as that commit before its tree is written. Valid complete
-cache hits require no Git process or network access. Before reading package
+The pack is verified as that commit before its tree is written.
+
+An active checkout can take longer than ten minutes. It times out after
+600 seconds without progress across connection setup, transfer, verification
+and staging. Successful connections, transferred HTTP bytes, completed fetch
+phases and progress through the tree renew that interval. Waiting for a
+socket or checking for cancellation does not renew it. Shorter connection
+phase deadlines and the existing byte and work limits still apply.
+
+Valid complete cache hits require no Git process or network access.
+Before reading package
 inputs, TypeLisp checks the stored commit object and inventory against the
 locked ID, then verifies the checkout's names, file contents, and Git mode
 intent. Git line-ending or filter conversions that change committed bytes are
@@ -467,8 +476,8 @@ recorded commit even after the ref moves. An inactive dependency is never
 fetched or checked out. It uses the manifest revision, a matching named pin's
 recorded commit, or native [smart HTTPS ref discovery](git-http-transport.md)
 for a missing or refreshed branch or tag. The client uses platform trust
-and the server's hostname, with a 60-second deadline per pin. It follows
-no redirects and sends no credentials. Active checkouts use the same
+and the server's hostname, with a separate 60-second deadline per inactive
+pin. It follows no redirects and sends no credentials. Active checkouts use the same
 transport and mirror.
 
 The configured mirror is trusted to name the object ID. Lock rows always
@@ -492,7 +501,7 @@ its workers:
 | --- | --- | --- | --- |
 | (none) | read and maintained | online | fetched and repaired as needed |
 | `--locked` | complete, never rewritten | online; may fetch a locked commit | fetched and repaired as needed |
-| `--offline` | maintained only when every row is provable locally | no clone or native ref discovery | verified existing entries only |
+| `--offline` | maintained only when every row is provable locally | no remote ref discovery or fetch | verified existing entries only |
 | `--frozen` | as `--locked` | as `--offline` | nothing created, repaired, or moved |
 | `--update-lock` | regenerated | online | fetched as needed |
 
@@ -502,7 +511,7 @@ corrupt cache entry fails offline, naming the alias, commit, and cache path,
 without the remote URL. Contradictory or repeated flags fail before any I/O.
 
 `typelisp fetch [--manifest-path <file>] [--target <target>]
-[--dependency-context normal|test]` resolves the active remote dependencies
+[--dependency-context normal|test] [--message-format human|json]` resolves the active remote dependencies
 (default context `test`), publishes their verified sources, and maintains the
 lock, without compiling anything. After it, `--frozen` and `--offline`
 commands for that target need no network:
@@ -511,6 +520,12 @@ commands for that target need no network:
 typelisp fetch --locked
 typelisp test --frozen
 ```
+
+Use `typelisp fetch --locked --message-format json` to follow a cache fill.
+The [CLI event stream](cli-events.md) reports cache hits and misses separately
+from native acquisition, checkout verification, publication or reuse, and
+cleanup. The lock and command have their own outcomes. An admitted exact
+cache hit needs no acquisition.
 
 `typelisp tree [--manifest-path <file>] [--target <target>]
 [--dependency-context normal|test] [--invert <selector>|--duplicates]` lists
@@ -678,6 +693,27 @@ The adjacent `<runtime-artifact>.runtime-inputs` file binds retained runtime
 outputs to all material codegen, assembler, archive producer, linker,
 compiler, tool, and dependency inputs and is managed as package build state. Linux assembly
 records the in-process assembler route and compiler producer identity.
+
+An executable (`bin`) package publishes those runtime outputs through one
+generation record, `<runtime-artifact>.generation`. The record names an
+immutable runtime generation directory below `target/<profile>/.generations`,
+holding the assembly, object, executable, optional debug symbols and
+`.runtime-inputs` file (only the input transcript: the record binds the
+outputs), each bound by size and SHA-256, plus the SHA-256 of the runtime input
+transcript. The record is replaced atomically only after its
+generation is complete and read back. The conventional files beside it are
+copies written after that replace: the build is `Fresh` only when the record
+matches the current inputs and every file of its generation and every copy
+matches its SHA-256 binding byte for byte, and any mismatch, a missing record,
+or a record that is not exactly one valid version 1 record rebuilds. On
+Windows a copy that is a running executable is renamed aside before its
+replacement is installed. A failure before the replace leaves the previous
+record and outputs in charge; a failure updating a copy afterwards fails the build and the
+next build repairs it. Writers hold the profile lock, remove stages a killed
+writer left, and remove generations that no readable record names.
+`typelisp clean` removes the record and the generations directory.
+
+Library (`lib`) packages still use the sequential commit below.
 The two freshness decisions are independent, but every changed side is staged and committed in
 one transaction. A failure before commit leaves the previous pair untouched;
 a commit failure attempts to restore every previous component in reverse

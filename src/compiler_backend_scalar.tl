@@ -6670,6 +6670,7 @@
 
 (define (compiler-backend-binop-operand-ty
   [types : compiler_regalloc.CompilerRegVarTypes]
+  [representations : (& compiler_ir_types.CompilerIrRepresentationIndex)]
   [op : (& compiler_ir_types.CompilerIrBinOp)]
   [lhs : (& compiler_ir_types.CompilerIrValue)]
   [rhs : (& compiler_ir_types.CompilerIrValue)]
@@ -6683,10 +6684,16 @@
       (if (match result-ty-ref
         [(Bool) true]
         [_ false])
-        (match (compiler_regalloc.compiler-reg-value-type types lhs)
+        (match (compiler_regalloc.compiler-reg-value-type
+          types
+          representations
+          lhs)
           [(Some ty) ty]
           [(No)
-            (match (compiler_regalloc.compiler-reg-value-type types rhs)
+            (match (compiler_regalloc.compiler-reg-value-type
+              types
+              representations
+              rhs)
               [(Some ty) ty]
               [(No) (compiler-backend-missing-compare-operand-ty result-ty)])])
         result-ty)
@@ -6697,15 +6704,19 @@
         ;; shift into a signed/arithmetic operation after propagation.
         (if (compiler_ir_types.compiler-ir-binop-shift? op)
           result-ty
-          (match (compiler_regalloc.compiler-reg-value-type types lhs)
+          (match (compiler_regalloc.compiler-reg-value-type
+            types
+            representations
+            lhs)
             [(Some ty) ty]
             [(No) result-ty]))
         result-ty))))
 
 (define (compiler-backend-value-float?
   [types : compiler_regalloc.CompilerRegVarTypes]
+  [representations : (& compiler_ir_types.CompilerIrRepresentationIndex)]
   [value : (& compiler_ir_types.CompilerIrValue)]) : bool
-  (match (compiler_regalloc.compiler-reg-value-type types value)
+  (match (compiler_regalloc.compiler-reg-value-type types representations value)
     [(Some ty) (be_operand.compiler-backend-float-type? ty)]
     [(No) false]))
 
@@ -6715,14 +6726,15 @@
 ;; via compiler-backend-binop-operand-ty.
 (define (compiler-backend-binop-f64?
   [types : compiler_regalloc.CompilerRegVarTypes]
+  [representations : (& compiler_ir_types.CompilerIrRepresentationIndex)]
   [lhs : (& compiler_ir_types.CompilerIrValue)]
   [rhs : (& compiler_ir_types.CompilerIrValue)]
   [ty : (& ty compiler_ast_types.AstType)]) : bool
   (if (be_operand.compiler-backend-float-type? ty)
     true
-    (if (compiler-backend-value-float? types lhs)
+    (if (compiler-backend-value-float? types representations lhs)
       true
-      (compiler-backend-value-float? types rhs))))
+      (compiler-backend-value-float? types representations rhs))))
 
 ;; A small nonnegative mask makes both the full result and the flags agree
 ;; at the narrower width. Keep TEST below bit 7 when using its byte form.
@@ -11844,6 +11856,7 @@
 (define (compiler-backend-emit-binop
   [type-segment-bases : i64]
   [types : compiler_regalloc.CompilerRegVarTypes]
+  [representations : (& compiler_ir_types.CompilerIrRepresentationIndex)]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [dst : i64]
   [op : compiler_ir_types.CompilerIrBinOp]
@@ -11852,9 +11865,10 @@
   [ty : compiler_ast_types.AstType]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (let
-    [float? : bool (compiler-backend-binop-f64? types lhs rhs ty)]
+    [float? : bool
+      (compiler-backend-binop-f64? types representations lhs rhs ty)]
     [operand-ty : compiler_ast_types.AstType
-      (compiler-backend-binop-operand-ty types op lhs rhs ty)]
+      (compiler-backend-binop-operand-ty types representations op lhs rhs ty)]
     [result-ty : compiler_ast_types.AstType
       (compiler_ir_types.compiler-ir-binop-result-type (& op) ty)]
     [dst-home : String
@@ -12530,6 +12544,7 @@
 
 (define (compiler-backend-rax-forwardable-binop?
   [types : compiler_regalloc.CompilerRegVarTypes]
+  [representations : (& compiler_ir_types.CompilerIrRepresentationIndex)]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [op : (& op compiler_ir_types.CompilerIrBinOp)]
   [lhs : (& compiler_ir_types.CompilerIrValue)]
@@ -12538,7 +12553,7 @@
   (and
     (compiler_regalloc.compiler-reg-assignment-table-empty? assignments)
     (not (be_facts.compiler-backend-compare-op? op))
-    (not (compiler-backend-binop-f64? types lhs rhs ty))))
+    (not (compiler-backend-binop-f64? types representations lhs rhs ty))))
 
 (define (compiler-backend-binop-result-store
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
@@ -12724,6 +12739,7 @@
 (define (compiler-backend-emit-binop-to-rax
   [type-segment-bases : i64]
   [types : compiler_regalloc.CompilerRegVarTypes]
+  [representations : (& compiler_ir_types.CompilerIrRepresentationIndex)]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [dst : i64]
   [op : compiler_ir_types.CompilerIrBinOp]
@@ -12732,10 +12748,17 @@
   [ty : compiler_ast_types.AstType]
   [store-result : bool]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
-  (if (compiler-backend-rax-forwardable-binop? types assignments op lhs rhs ty)
+  (if (compiler-backend-rax-forwardable-binop?
+    types
+    representations
+    assignments
+    op
+    lhs
+    rhs
+    ty)
     (let
       [operand-ty : compiler_ast_types.AstType
-        (compiler-backend-binop-operand-ty types op lhs rhs ty)]
+        (compiler-backend-binop-operand-ty types representations op lhs rhs ty)]
       [lhs-asm
         (try
           (be_operand.compiler-backend-emit-load-value
@@ -12759,6 +12782,7 @@
     (compiler-backend-emit-binop
       type-segment-bases
       types
+      representations
       assignments
       dst
       op
@@ -12770,6 +12794,7 @@
 (define (compiler-backend-emit-binop-with-rax-value
   [type-segment-bases : i64]
   [types : compiler_regalloc.CompilerRegVarTypes]
+  [representations : (& compiler_ir_types.CompilerIrRepresentationIndex)]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [rax-var : i64]
   [dst : i64]
@@ -12779,10 +12804,17 @@
   [ty : compiler_ast_types.AstType]
   [store-result : bool]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
-  (if (compiler-backend-rax-forwardable-binop? types assignments op lhs rhs ty)
+  (if (compiler-backend-rax-forwardable-binop?
+    types
+    representations
+    assignments
+    op
+    lhs
+    rhs
+    ty)
     (let
       [operand-ty : compiler_ast_types.AstType
-        (compiler-backend-binop-operand-ty types op lhs rhs ty)]
+        (compiler-backend-binop-operand-ty types representations op lhs rhs ty)]
       (if (be_operand.compiler-backend-branch-uses-var? lhs rax-var)
         (compiler-backend-emit-binop-rax-rhs
           type-segment-bases
@@ -12810,6 +12842,7 @@
           (compiler-backend-emit-binop
             type-segment-bases
             types
+            representations
             assignments
             dst
             op
@@ -12820,6 +12853,7 @@
     (compiler-backend-emit-binop
       type-segment-bases
       types
+      representations
       assignments
       dst
       op
@@ -13156,15 +13190,16 @@
   [type-segment-bases : i64]
   [backend-state : be_state.CompilerBackendState]
   [types : compiler_regalloc.CompilerRegVarTypes]
+  [representations : (& compiler_ir_types.CompilerIrRepresentationIndex)]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [op : compiler_ir_types.CompilerIrBinOp]
   [lhs : compiler_ir_types.CompilerIrValue]
   [rhs : compiler_ir_types.CompilerIrValue]
   [ty : compiler_ast_types.AstType]) : be_state.ResultCompilerBackend
-  (if (compiler-backend-binop-f64? types lhs rhs ty)
+  (if (compiler-backend-binop-f64? types representations lhs rhs ty)
     (let
       [fty : compiler_ast_types.AstType
-        (compiler-backend-binop-operand-ty types op lhs rhs ty)]
+        (compiler-backend-binop-operand-ty types representations op lhs rhs ty)]
       (if (compiler-backend-float-arith-op? op)
         (compiler-backend-emit-float-arith-return
           assignments
@@ -13182,7 +13217,7 @@
           backend-state)))
     (let
       [operand-ty : compiler_ast_types.AstType
-        (compiler-backend-binop-operand-ty types op lhs rhs ty)]
+        (compiler-backend-binop-operand-ty types representations op lhs rhs ty)]
       (if (compiler-backend-signed-literal-divisor?
         type-segment-bases
         op
@@ -13369,6 +13404,7 @@
   [source-function : i64]
   [blocks : compiler_ir_types.CompilerIrBlockList]
   [types : compiler_regalloc.CompilerRegVarTypes]
+  [representations : (& compiler_ir_types.CompilerIrRepresentationIndex)]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [vars : i64]
   [op : compiler_ir_types.CompilerIrBinOp]
@@ -13384,6 +13420,7 @@
           type-segment-bases
           backend-state
           types
+          representations
           assignments
           op
           lhs
