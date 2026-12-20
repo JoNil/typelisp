@@ -4983,7 +4983,7 @@
   (br! b mo.mir-op-ret 0 0)
   true)
 
-;; Block `bi` holds only Phis and a Return, and Phi `v` among them takes only
+;; Block `bi` holds only Phis and a terminator, and Phi `v` among them takes only
 ;; 0 or 1: each edge sets its whole register (`mov $k`), so it is extended.
 (define (bit-phi?
   [ctx : (& c LeafCtx)]
@@ -5306,6 +5306,28 @@
       (+ g ctx.boff)
       -1)))
 
+;; A duplicated test of a literal Phi can put a whole exit path between
+;; successive loop blocks. Keep the next arm on fallthrough and duplicate
+;; the test after the moves in the trampoline instead. Keep debug moves
+;; with their source row and frameless moves out of the framed trampolines.
+(define (inline-phi-target?
+  [ctx : (& c LeafCtx)]
+  [pi : bs.CompilerBackendProgramIndex]
+  [seq : (& c ir.CompilerIrBlockSeq)]
+  [bi : i64]
+  [t : i64]) : bool
+  (and
+    (dup-block? ctx pi seq bi t)
+    (or
+      ctx.cold?
+      (bs.compiler-backend-state-debug-info? pi.backend-state)
+      (bs.compiler-backend-state-optimize-for-size? pi.backend-state)
+      (and (> (array-length ctx.wr.group) 0) (= (array-ref ctx.wr.group bi) 0))
+      (not
+        (match (blk-only seq ctx t)
+          [(Branch (Var v) _ _) (bit-phi? ctx seq t v)]
+          [_ false])))))
+
 (define (emit-phi-br!
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& c LeafCtx)]
@@ -5372,13 +5394,13 @@
       [(= tb fb) (emit-edge! b ctx pi seq from-lbl tb nxt)]
       ;; A next arm that only jumps on into the other's block keeps that
       ;; arm's moves in line, landing there, as does an arm whose block a
-      ;; copy replaces the jump into (`dup-block?`).
+      ;; copy replaces the jump into (`inline-phi-target?`).
       [(and
         tp?
         (not fp?)
         (= mfb nxt)
         (not (jumps-to? ctx seq fb tb))
-        (not (dup-block? ctx pi seq (lbl-blk ctx from-lbl) tb)))
+        (not (inline-phi-target? ctx pi seq (lbl-blk ctx from-lbl) tb)))
         (br! b mo.mir-op-jcc cc (edge-tramp! ctx tramps from-lbl tb))
         true]
       [(and tp? (not fp?))
@@ -5389,7 +5411,7 @@
         fp?
         (= mtb nxt)
         (not (jumps-to? ctx seq tb fb))
-        (not (dup-block? ctx pi seq (lbl-blk ctx from-lbl) fb)))
+        (not (inline-phi-target? ctx pi seq (lbl-blk ctx from-lbl) fb)))
         (br!
           b
           mo.mir-op-jcc
