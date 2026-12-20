@@ -691,8 +691,8 @@
   [st : bs.CompilerBackendState]
   [pi : bs.CompilerBackendProgramIndex]
   [g : i64]) : bool
-  (and
-    (not (bs.compiler-backend-inline-aggregate-global? st g))
+  (if (bs.compiler-backend-inline-aggregate-global? st g)
+    true
     (match (ir.compiler-ir-representation-index-global-type
       (& (bs.compiler-backend-program-index-representations pi))
       g)
@@ -814,7 +814,12 @@
           (grp? rt)
           (not
             (abi.compiler-abi-internal?
-              (regalloc.compiler-reg-direct-call-convention name)))))
+              (regalloc.compiler-reg-direct-call-convention name)))
+          (not
+            (or
+              (bo.compiler-backend-index-function-defines? pi name)
+              (bo.compiler-backend-plan-provides-id? plan name)
+              (bo.compiler-backend-index-extern-provided? pi name)))))
       (return false))
     (for [i (it.range 0 ac)]
       (let
@@ -827,11 +832,19 @@
         (bsc.compiler-backend-spmd-symbol-prefix?
           st
           name
-          "__tl_spmd_ret_uniform_")
-        (and
-          (bc.compiler-backend-tls-current-arena-call-id? name)
-          (not (bo.compiler-backend-index-function-defines? pi name))))
+          "__tl_spmd_ret_uniform_"))
       (return false))
+    (when
+      (and
+        (bc.compiler-backend-tls-current-arena-call-id? name)
+        (not (bo.compiler-backend-index-function-defines? pi name)))
+      (return
+        (cond
+          [(cbi.compiler-builtin-backend-tls-current-arena-load-id? name)
+            (and (= ac 0) (not (grp? rt)) (= (bit-and rt 128) 0))]
+          [(cbi.compiler-builtin-backend-tls-current-arena-store-id? name)
+            (and (= ac 1) (not (grp? rt)))]
+          [else false])))
     ;; A fixed-size `tl_alloc` calls its bump stub (`lower-fast-alloc!`); the
     ;; global-arena CAS and tail forms stay legacy.
     (when
@@ -959,7 +972,7 @@
     [(Store g v ty)
       (and
         (sval-ok? v vars)
-        (tok? bases pi ty)
+        (!= (ty-of bases pi ty false) 0)
         (not (bs.compiler-backend-inline-aggregate-global? st g)))]
     [(BinOp d op l r ty)
       (let
@@ -1572,6 +1585,11 @@
   [pi : bs.CompilerBackendProgramIndex]
   [name : i64]
   [ac : i64]) : i64
+  (when
+    (and
+      (bc.compiler-backend-tls-current-arena-call-id? name)
+      (not (bo.compiler-backend-index-function-defines? pi name)))
+    (return 0))
   ;; The program declares no extern for an implicit runtime abort, whose
   ;; provider still follows the platform contract.
   (call-out-bytes-from
@@ -1767,7 +1785,8 @@
                 (and
                   (not (vgrp? tys p))
                   (= (vgrp? tys v) (grp? (ty-of bases pi ty false))))]
-              [(Store _ v _) (not (vgrp? tys v))]
+              [(Store _ v ty)
+                (= (vgrp? tys v) (grp? (ty-of bases pi ty false)))]
               [(or (UnOp _ _ v _) (Cast _ v _ _) (Bitcast _ v _ _)
                    (Branch v _ _) (TotalEnumBranch v _ _))
                 (not (vgrp? tys v))]
@@ -7529,6 +7548,44 @@
         (mem! b mo.mir-op-store-r w no-reg ptr-reg val-reg 0 0 0)))
     true))
 
+(define (lower-tls-current-arena!
+  [b : (&mut mo.MirFnBuilder)]
+  [ctx : (& c LeafCtx)]
+  [fa : abi.CompilerRegTargetAbi]
+  [pi : bs.CompilerBackendProgramIndex]
+  [name : i64]
+  [args : (& c ir.CompilerIrCallArgs)]
+  [ty : (& ast.AstType)]) : bool
+  (let
+    [flags : i64
+      (bit-or
+        (bit-or
+          (pick ctx.win? 1 0)
+          (pick
+            (bs.compiler-backend-state-external-runtime? pi.backend-state)
+            2
+            0))
+        (pick
+          (bs.compiler-backend-state-emission-target-policy pi.backend-state).shared-object
+          4
+          0))]
+    (cond
+      [(cbi.compiler-builtin-backend-tls-current-arena-load-id? name)
+        (mo.mir-fn-builder-push-instr! b mo.mir-op-sys 8 3 0 0 0 0 flags 0)
+        true]
+      [(cbi.compiler-builtin-backend-tls-current-arena-store-id? name)
+        (let
+          [conv : abi.CompilerCallConvention
+            (regalloc.compiler-reg-direct-call-convention name)]
+          [arg0 : i64 (abi.compiler-abi-gp-arg-register-id fa conv 0)]
+          (when (< arg0 0) (return false))
+          (unless
+            (emit-call-args! b ctx fa pi name args ty 0 false)
+            (return false))
+          (mo.mir-fn-builder-push-instr! b mo.mir-op-sys 8 4 0 arg0 0 0 flags 0)
+          true)]
+      [else false])))
+
 (define (lower-call!
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& c LeafCtx)]
@@ -7566,16 +7623,21 @@
       (return true))
     (let
       [zf-count : i64 (fixed-zero-fill-count plan pi name args)]
+      [tls-extern? : bool
+        (and
+          (bc.compiler-backend-tls-current-arena-call-id? name)
+          (not (bo.compiler-backend-index-function-defines? pi name)))]
       [imem : String
-        (if (> zf-count 0)
+        (if (or (> zf-count 0) tls-extern?)
           ""
           (bf.compiler-backend-inline-memory-helper pi name))]
       (when
-        (or (> zf-count 0) (not (str.eq (& imem) "")))
+        (or (> zf-count 0) tls-extern? (not (str.eq (& imem) "")))
         (unless
-          (if (> zf-count 0)
-            (lower-zero-fill! b ctx fa pi args zf-count)
-            (lower-inline-mem! b ctx fa pi name (& imem) args ty))
+          (cond
+            [(> zf-count 0) (lower-zero-fill! b ctx fa pi args zf-count)]
+            [tls-extern? (lower-tls-current-arena! b ctx fa pi name args ty)]
+            [else (lower-inline-mem! b ctx fa pi name (& imem) args ty)])
           (return false))
         (return
           (if tail?
@@ -12049,7 +12111,21 @@
                 (= op mo.mir-op-call-r)
                 (= op mo.mir-op-call-m))
               caller-gp-mask]
-            [(= op mo.mir-op-sys) 0x080f]
+            [(= op mo.mir-op-sys)
+              (let
+                [cc : i64 (cast ins.cc : i64)]
+                (cond
+                  [(= cc 0) 0x0803]
+                  [(= cc 1) 0x000f]
+                  [(= cc 2) 0x0005]
+                  [(= cc 3) 0x0001]
+                  [(= cc 4)
+                    (let
+                      [arg : i64 (cast ins.src1 : i64)]
+                      (if (and (>= arg 0) (< arg 16))
+                        (bit-or 0x0801 (shl 1 arg))
+                        0x0fc7))]
+                  [else 0x0fc7]))]
             [(= op mo.mir-op-rep-stosq) 0x0082]
             [(= op mo.mir-op-muldiv) ar-div-mask]
             [(or
@@ -12080,6 +12156,19 @@
                   (= op mo.mir-op-lea-idx)
                   (= w 8)
                   (= (cast ins.src2 : i64) no-reg))
+                (when
+                  (and
+                    (>= dst 0)
+                    (!= (bit-and known (shl 1 dst)) 0)
+                    (= (array-ref at dst) disp))
+                  (set!
+                    bj
+                    (shift-down! (&mut b.block-starts) bj 1 i (- from wp)))
+                  (set! lc (shift-down! (&mut b.locs) lc 2 i (- from wp)))
+                  (set! wp (move-span! b from i wp))
+                  (set! from (+ i 1))
+                  (set! entry (+ i 1))
+                  (continue))
                 (set! off disp))
               (for [r (it.range 0 16)]
                 (when (= (shr known r) 0) (break))

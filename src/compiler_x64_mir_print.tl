@@ -694,6 +694,44 @@
           [(= cc 0) "syscall"]
           [(= cc 1) "cpuid"]
           [(= cc 2) "xgetbv"]
+          [(= cc 3)
+            (let
+              [win64? : bool (!= (bit-and flags 1) 0)]
+              [null-sym : String
+                (if (!= (bit-and flags 2) 0)
+                  "__tl_null_arena"
+                  ".L_tl_null_arena")]
+              (str_cat.str-cat
+                (if win64?
+                  "movq %gs:0x28, %rax\n    testb $16, 48(%rax)\n    cmovnzq "
+                  "movq %fs:tl_current_arena@tpoff, %rax\n    testb $16, 48(%rax)\n    cmovnzq ")
+                null-sym
+                "(%rip), %rax"))]
+          [(= cc 4)
+            (let
+              [win64? : bool (!= (bit-and flags 1) 0)]
+              [null-sym : String
+                (if (!= (bit-and flags 2) 0)
+                  "__tl_null_arena"
+                  ".L_tl_null_arena")]
+              [reg : String (reg-name src1 8)]
+              (if (= (string.string-length (& reg)) 0)
+                ""
+                (str_cat.str-cat
+                  "leaq "
+                  null-sym
+                  "(%rip), %r11\n    testq "
+                  (string.copy (& reg))
+                  ", "
+                  (string.copy (& reg))
+                  "\n    cmovzq %r11, "
+                  (string.copy (& reg))
+                  (if win64?
+                    (str_cat.str-cat "\n    movq " reg ", %gs:0x28")
+                    (str_cat.str-cat
+                      "\n    movq "
+                      reg
+                      ", %fs:tl_current_arena@tpoff")))))]
           [else ""])]
       [(= opcode mir_obj.mir-op-rep-stosq) "rep stosq"]
       [(= opcode mir_obj.mir-op-atomic)
