@@ -761,7 +761,7 @@ PKG
             ! grep -F '"state":"fresh"' "$PKG_CAP/$1.json" >/dev/null ||
             { cat "$PKG_CAP/$1.json" >&2; exit 1; }
     }
-    cp "$RES/app.res" "$PKG_CAP/app.res"
+    cp tests/fixtures/pe-resources/app.res.in "$PKG_CAP/app.res"
     [ "$(wc -c < "$PKG_CAP/app.res" | tr -d ' ')" = 1120 ] ||
         { echo 'compiled app.res is not the 1120-byte control' >&2; exit 1; }
     pkg_cap_ok control
@@ -792,6 +792,55 @@ PKG
         test ! -e "$PKG_CAP/target/dev/pe_res_cap.exe"
         test ! -e "$PKG_CAP/target/dev/pe_res_cap.exe.runtime-inputs"
         rm -f "$PKG_CAP/app.res"
+
+        # The 1120-byte control plus a sparse tail that overshoots the pooled
+        # limit by one byte is rejected on the tail before linker events.
+        PKG_AGG="$RUN/pkg-res-agg"
+        mkdir -p "$PKG_AGG/src"
+        printf '%s\n' '(define (main) : i64 42)' > "$PKG_AGG/src/app.tl"
+        cat > "$PKG_AGG/typelisp.pkg" <<'PKG'
+(package (name "pe_res_agg") (version "0.1.0") (kind "bin") (entry "src/app.tl")
+  (link (windows-resources "app.res" "tail.res") (windows-manifest none)))
+PKG
+        cp tests/fixtures/pe-resources/app.res.in "$PKG_AGG/app.res"
+        cp tests/fixtures/pe-resources/tree.res.in "$PKG_AGG/tail.res"
+        agg_status=0
+        env PATH="$ROOT/$RUN/no-tools" \
+            TYPELISP_WINDOWS_LINK=__typelisp_denied_linker__.exe \
+            "$TL" build --manifest-path "$PKG_AGG/typelisp.pkg" \
+            --no-prebuilt-stdlib --target windows-x86_64 --message-format json \
+            > "$PKG_AGG/control.json" 2>&1 || agg_status=$?
+        [ "$agg_status" = 0 ] || { cat "$PKG_AGG/control.json" >&2; exit 1; }
+        grep -F '"exit_code":0' "$PKG_AGG/control.json" >/dev/null
+        cp "$PKG_AGG/target/dev/pe_res_agg.exe" "$PKG_AGG/exe.before"
+        cp "$PKG_AGG/target/dev/pe_res_agg.exe.runtime-inputs" "$PKG_AGG/inputs.before"
+        pkg_agg_limited_reject() {
+            label=$1
+            agg_status=0
+            env PATH="$ROOT/$RUN/no-tools" \
+                TYPELISP_WINDOWS_LINK=__typelisp_denied_linker__.exe \
+                "$(command -v bash)" -c 'ulimit -v 2097152 && exec "$@"' _ \
+                "$TL" build --manifest-path "$PKG_AGG/typelisp.pkg" \
+                --no-prebuilt-stdlib --target windows-x86_64 --message-format json \
+                > "$PKG_AGG/$label.json" 2>&1 || agg_status=$?
+            test "$agg_status" = 1 || { cat "$PKG_AGG/$label.json" >&2; exit 1; }
+            grep -F 'build: cannot fingerprint native link input' "$PKG_AGG/$label.json" >/dev/null &&
+                grep -F "$PKG_AGG/tail.res: resource file exceeds input limit" "$PKG_AGG/$label.json" >/dev/null &&
+                ! grep -F '"state":"fresh"' "$PKG_AGG/$label.json" >/dev/null &&
+                ! grep -F '"kind":"link-plan"' "$PKG_AGG/$label.json" >/dev/null &&
+                ! grep -F '"kind":"native-tool"' "$PKG_AGG/$label.json" >/dev/null ||
+                { cat "$PKG_AGG/$label.json" >&2; exit 1; }
+        }
+        rm -f "$PKG_AGG/tail.res"
+        truncate -s 536869793 "$PKG_AGG/tail.res"
+        pkg_agg_limited_reject cap+1
+        cmp "$PKG_AGG/exe.before" "$PKG_AGG/target/dev/pe_res_agg.exe"
+        cmp "$PKG_AGG/inputs.before" "$PKG_AGG/target/dev/pe_res_agg.exe.runtime-inputs"
+        rm -rf "$PKG_AGG/target"
+        pkg_agg_limited_reject cap-clean
+        test ! -e "$PKG_AGG/target/dev/pe_res_agg.exe"
+        test ! -e "$PKG_AGG/target/dev/pe_res_agg.exe.runtime-inputs"
+        rm -f "$PKG_AGG/tail.res"
     fi
     mv "$PKG_CAP/app.res.saved" "$PKG_CAP/app.res"
 }
