@@ -4300,6 +4300,55 @@
         (br! b mo.mir-op-jcc cc (edge-tramp! ctx tramps from-lbl tb))
         (emit-edge! b ctx pi seq from-lbl fb nxt)])))
 
+;; Flags for comparing the result to zero. Only ZF and SF describe it
+;; independently of overflow: signed < and >= need S and NS, not L and GE.
+;; alu-rm also encodes imul, whose ZF and SF are undefined.
+(define (result-zero-cc [ins : (& mo.MirInstr)] [cc : i64]) : i64
+  (let
+    [op : i64 (cast ins.op : i64)]
+    (unless
+      (or
+        (= op mo.mir-op-inc)
+        (= op mo.mir-op-dec)
+        (and
+          (or
+            (= op mo.mir-op-alu-rr)
+            (= op mo.mir-op-alu-rm)
+            (= op mo.mir-op-alu-ri))
+          (<= (cast ins.cc : i64) mo.mir-alu-xor)))
+      (return -1))
+    (match cc
+      [4 4]
+      [5 5]
+      [12 8]
+      [13 9]
+      [_ -1])))
+
+;; A duplicated successor can start with a compare of a phi, even though
+;; its producer is the very last MIR instruction. Every block (including
+;; empty blocks and edge trampolines) starts afresh. Local labels are
+;; instructions and cannot be producers.
+(define (last-zero-cc [b : (& mo.MirFnBuilder)] [r : i64] [w : i64] [cc : i64]) : i64
+  (when
+    (or
+      (= r r-rsp)
+      (>= r 16)
+      (= b.block-starts.len 0)
+      (<=
+        b.instrs.len
+        (array-ref b.block-starts.slots (- b.block-starts.len 1))))
+    (return -1))
+  (let
+    [ins (& (array-ref b.instrs.slots (- b.instrs.len 1)))]
+    (unless
+      (and (= (cast ins.dst : i64) r) (= (cast ins.width : i64) w))
+      (return -1))
+    ;; NEG encodes at 64 bits only. Reuse its ZF, but keep the fusible
+    ;; TEST + signed branch for sign comparisons.
+    (if (= (cast ins.op : i64) mo.mir-op-neg)
+      (pick (and (= w 8) (or (= cc 4) (= cc 5))) cc -1)
+      (result-zero-cc ins cc))))
+
 (define (emit-cmp-rv!
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& c LeafCtx)]
@@ -4338,6 +4387,14 @@
               [imm : i64 (mask-w raw w)]
               (when
                 (and (not bt?) (= imm 0))
+                (when
+                  (and
+                    (not ctx.no-fuse?)
+                    (bs.compiler-backend-state-scalar-registers-enabled?
+                      pi.backend-state))
+                  (let
+                    [fc : i64 (last-zero-cc b lr w cc)]
+                    (when (>= fc 0) (return fc))))
                 (cmp! b mo.mir-op-test-rr w lr lr 0)
                 (return cc))
               (when
@@ -4531,28 +4588,12 @@
               (when
                 (and (same-val? lhs c w) (same-val? rhs a w))
                 (return (swap-cc cc)))))
-          (let
-            [zl? : bool
-              (and (same-val? lhs (& dv) w) (same-val? rhs (& zero) w))]
-            [zr? : bool
-              (and (same-val? lhs (& zero) w) (same-val? rhs (& dv) w))]
-            ;; `d < 0` is SF (cc 8), `d >= 0` its inverse; signed only.
-            [zcc : i64
-              (cond
-                [(or (= cc 4) (= cc 5)) cc]
-                [(or (and zl? (= cc 12)) (and zr? (= cc 15))) 8]
-                [(or (and zl? (= cc 13)) (and zr? (= cc 14))) 9]
-                [else -1])]
-            (if (and
-              (or zl? zr?)
-              (or
-                (= lop mo.mir-op-alu-rr)
-                (= lop mo.mir-op-alu-rm)
-                (= lop mo.mir-op-alu-ri)
-                (= lop mo.mir-op-inc)
-                (= lop mo.mir-op-dec)))
-              zcc
-              -1))))]
+          (cond
+            [(and (same-val? lhs (& dv) w) (same-val? rhs (& zero) w))
+              (result-zero-cc (& l) cc)]
+            [(and (same-val? lhs (& zero) w) (same-val? rhs (& dv) w))
+              (result-zero-cc (& l) (swap-cc cc))]
+            [else -1])))]
     [_ -1]))
 
 (define (cmp-op-ty
