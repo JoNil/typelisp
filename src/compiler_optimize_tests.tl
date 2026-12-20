@@ -31859,9 +31859,9 @@
         ret
         frame
         (opt.opt-blocks-append
-          (& blocks)
-          (& (irt.blocks "entry__ssa_entry:
-               return 0")))
+          blocks
+          (irt.blocks "entry__ssa_entry:
+               return 0"))
         function-abi
         cold?)]))
 
@@ -56945,8 +56945,8 @@ exit:
             (I64)
             102
             (opt.opt-blocks-append
-              (& entry-blocks)
-              (& (opt.opt-blocks-append (& cloned) (& tail-blocks))))
+              entry-blocks
+              (opt.opt-blocks-append cloned tail-blocks))
             Ordinary
             false))])))
 
@@ -103244,7 +103244,7 @@ i0.cont:
     [gc-uses : (__tl_dyn-array i32)
       (opt.opt-collect-blocks-uses-array 8 gc-blocks)]
     [gc-changed? : bool false]
-    [gc-out : ir.CompilerIrBlockList
+    [gc-result : opt.OptMaybeBlockList
       (opt.opt-global-copy-blocks
         (& gc-facts)
         (& gc-packs)
@@ -103252,6 +103252,10 @@ i0.cont:
         (& gc-uses)
         (&mut gc-changed?)
         gc-blocks)]
+    [gc-out : ir.CompilerIrBlockList
+      (match gc-result
+        [(Some blocks) blocks]
+        [(No) (ir.compiler-ir-block-list-empty)])]
     [gc-out-fn : ir.CompilerIrFunction
       (match gc-func
         [(Function name params ret-ty frame _ kind inline?)

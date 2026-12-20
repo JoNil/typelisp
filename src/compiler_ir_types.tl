@@ -7445,28 +7445,21 @@
   ;; right-sizes every seq).
   (compiler-ir-block-builder-with-capacity 4))
 
+(define (compiler-ir-block-builder-append-seq!
+  [builder : (&mut builder CompilerIrBlockBuilder)]
+  [blocks : CompilerIrBlockSeq]) : unit
+  (let
+    [count : i64 blocks.len]
+    (for [index (iterator.range 0 count)]
+      (compiler-ir-block-builder-push!
+        builder
+        (compiler-ir-block-seq-take! (&mut blocks) index)))))
+
 (define (compiler-ir-block-builder-append-list!
   [builder : (&mut builder CompilerIrBlockBuilder)]
   [blocks : CompilerIrBlockList]) : unit
   (match blocks
-    [(Array seq)
-      (let
-        [count : i64 seq.len]
-        (for [index (iterator.range 0 count)]
-          (compiler-ir-block-builder-push!
-            builder
-            (compiler-ir-block-seq-take! (&mut seq) index))))]))
-
-(define (compiler-ir-block-builder-append-slice!
-  [builder : (&mut builder CompilerIrBlockBuilder)]
-  [blocks : (& blocks (Slice CompilerIrBlock))]) : unit
-  (match blocks
-    [(slice) unit]
-    [(slice block & rest)
-      (compiler-ir-block-builder-push!
-        builder
-        (owned_view.compiler-owned-reference-shared-view block))
-      (compiler-ir-block-builder-append-slice! builder rest)]))
+    [(Array seq) (compiler-ir-block-builder-append-seq! builder seq)]))
 
 ;; Moves a block out of an owned backing array, leaving an empty placeholder.
 (define (compiler-ir-block-array-take!
