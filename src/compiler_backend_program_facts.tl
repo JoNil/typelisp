@@ -3119,17 +3119,15 @@
                 out
                 (text_buf.append
                   out
-                  (match target
-                    [(Linux)
-                      (be_operand.compiler-backend-elf-symbol-section
-                        ".rodata"
-                        (& label)
-                        "\"a\",@progbits")]
-                    [(Windows)
-                      (str_cat.str-cat
-                        ".section .rdata,\"dr\",discard,"
-                        (string.copy (& label))
-                        "\n")]))))
+                  (if (be_state.compiler-backend-target-elf? target)
+                    (be_operand.compiler-backend-elf-symbol-section
+                      ".rodata"
+                      (& label)
+                      "\"a\",@progbits")
+                    (str_cat.str-cat
+                      ".section .rdata,\"dr\",discard,"
+                      (string.copy (& label))
+                      "\n")))))
             (set!
               out
               (text_buf.append

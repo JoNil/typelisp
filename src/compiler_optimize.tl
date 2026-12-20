@@ -126999,9 +126999,10 @@
     (for [i (iterator.range 0 externs.len)]
       (match (ir.compiler-ir-extern-seq-borrow externs i)
         [(Extern id _ _ _ _ _ _ provided? _ _ _ _)
+          ;; A cell may have Func type. Exclude only known function bodies.
+          ;; Above the index limit, conservatively retain every export.
           (when
-            provided?
-            ;; A function-valued cell has Func type too. Only globals consult these maps.
+            (and provided? (not (opt-program-function? (& facts.index) id)))
             (opt_i64_i64_map.insert-ref! (&mut facts.disq) id 1)
             (opt_i64_i64_map.insert-ref! (&mut facts.addr-taken) id 1))]))
     facts))
