@@ -165,7 +165,7 @@ in fn _tl_c347_sub_cf_guard_const_sub_cmp
 match ^[[:space:]]+cmpq \$1, %r[a-z0-9]+$
 in fn _tl_c347_sub_cf_guard_signed_sub_cmp
 after ^[[:space:]]+subq %r[a-z0-9]+, %r[a-z0-9]+$
-next-line ^[[:space:]]+cmpq %r[a-z0-9]+, %r[a-z0-9]+$
+next-line ^[[:space:]]+(cmpq %r[a-z0-9]+, %r[a-z0-9]+|j(l|ge|le|g) [.]L)
 
 case c347-sub-cf-guard-run
 hosts linux

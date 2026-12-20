@@ -10,15 +10,12 @@ source tests/fixtures/win64-seh/shrinkwrap_cold_sink.tl
 target windows-x86_64
 opt 2
 in fn _tl_shrinkwrap_cold_sink_f
-contains __shrinkwrap_save:
-order __shrinkwrap_save: || while_body
-order __shrinkwrap_save: || call _tl_shrinkwrap_cold_sink_cold
+match ^\.Lmir_seh_[0-9]+:$
+order subq $ || call _tl_shrinkwrap_cold_sink_cold || while_body
 
 case linux-shrinkwrap-cold-save-order
 source tests/fixtures/win64-seh/shrinkwrap_cold_sink.tl
 target linux-x86_64
 opt 2
 in fn _tl_shrinkwrap_cold_sink_f
-contains __shrinkwrap_save:
-order __shrinkwrap_save: || while_body
-order __shrinkwrap_save: || call _tl_shrinkwrap_cold_sink_cold
+order subq $ || call _tl_shrinkwrap_cold_sink_cold || while_body

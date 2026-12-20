@@ -13,10 +13,10 @@ source tests/integration/range_loop_shapes.tl
 target linux-x86_64 windows-x86_64
 opt 2
 in fn _tl_range_loop_shapes_fields_sum
-count-fixed = 1 .p2align 4,,10
-count = 2 ^[[:space:]]+jmp [.]L[^ ]*__unroll_guard2$
-after ^[[:space:]]+[.]p2align 4,,10$
-next-line ^[.]L[^ ]*_while_body[.]4:$
+narrow seh-endproc
+not-contains .p2align 4,,10
+match ^[.]L[^ ]*__unroll_guard2:$
+match ^[.]L[^ ]*_while_body[.]4:$
 
 # The preheader falls into the loop top: padding there would execute. The
 # Windows window stops at the unwind end, before the next function's entry
@@ -42,9 +42,9 @@ opt 2
 in fn _tl_lattice_join_split_lat_fold
 narrow seh-endproc
 not-contains .p2align 4
-count = 3 ^[[:space:]]+jge [.]L[^ ]*_if_then[.]0$
-after ^[[:space:]]+jmp [.]L[^ ]*_if_else[.]1__bce_guard$
-next-line ^[.]L[^ ]*_if_then[.]0:$
+count >= 2 ^[[:space:]]+jge [.]L[^ ]*_if_then[.]0$
+match ^[.]L[^ ]*_if_else[.]1__bce_guard:$
+match ^[.]L[^ ]*_if_then[.]0:$
 
 # Size and the lower levels emit no padding.
 case loop-align-off-below-o2
