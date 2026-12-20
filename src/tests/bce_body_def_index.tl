@@ -3,8 +3,6 @@
 (import stdlib.iterator)
 (import compiler_optimize as opt)
 (import compiler_ir_types as ir)
-(import stdlib.hashmap)
-(import (hashmap.hashmap i64 i64) as imap)
 (import stdlib.test)
 (import stdlib.arena)
 
@@ -42,7 +40,7 @@
   (let
     [bs (make-blocks n kind duplicate)]
     [defs (opt.opt-bce-mb-body-defs (& bs))]
-    [uses (imap.with-capacity 16)]
+    [uses : opt.OptVarSet (opt.opt-var-set-new 16)]
     [i : i64 0]
     (while (< i (+ (* n 13) 8))
       (when
@@ -55,18 +53,18 @@
             (= (% i 13) 0)
             (< (/ i 13) (+ pattern 27)))
           (and (= pattern 7) (= i 0)))
-        (imap.insert-ref! (&mut uses) i 1))
+        (opt.opt-var-set-add! (&mut uses) i))
       (+= i 1))
     (when
       (and (> pattern 0) (or (< pattern 4) (= pattern 7)))
       (begin
-        (imap.insert-ref! (&mut uses) -1 1)
-        (imap.insert-ref! (&mut uses) 999999 1)))
+        (opt.opt-var-set-add! (&mut uses) -1)
+        (opt.opt-var-set-add! (&mut uses) 999999)))
     (let
       [old
         (opt.opt-bce-mb-wire-vars-blocks
           (ir.compiler-ir-block-list-view bs)
-          uses
+          (& uses)
           (seed))]
       [new (opt.opt-bce-mb-body-defs-used (& defs) (& bs) (& uses) (seed))]
       (test.assert-i64-eq
