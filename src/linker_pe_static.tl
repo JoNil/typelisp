@@ -33,6 +33,7 @@
 (import stdlib.format)
 (import stdlib.iterator)
 (import stdlib.vector)
+(import linker_input_file as link_input)
 (import linker_coff_directive_reader as drectve)
 (import (vector.vector drectve.CoffDirectiveRecord core) as records)
 (cfg test (import stdlib.test))
@@ -547,47 +548,19 @@
   [g : (&mut graph.Graph)]
   [budget : (&mut i64)]
   [path : (& str)]) : graph.Status
-  (match (fs.try-file-metadata path)
-    [(ErrFsMetadata error)
-      (return
-        (Err
-          (cat.str-cat
-            (explain.quoted (& (fs.basename path)))
-            ": "
-            (io.error-message error))))]
-    [(OkFsMetadata meta)
-      (when
-        (and
-          (fs.file-kind-regular? (fs.metadata-kind meta))
-          (> (fs.metadata-size meta) (- input.max-bytes (deref budget))))
-        (return
-          (Err
-            (cat.str-cat
-              (explain.quoted (& (fs.basename path)))
-              ": resource file exceeds input limit"))))])
-  (match (io.try-read-file path)
-    [(ErrIoBytes error)
-      (Err
-        (cat.str-cat
-          (explain.quoted (& (fs.basename path)))
-          ": "
-          (io.error-message error)))]
-    [(OkIoBytes contents)
-      (if (> (buf.len (& contents)) (- input.max-bytes (deref budget)))
-        (Err
-          (cat.str-cat
-            (explain.quoted (& (fs.basename path)))
-            ": resource file exceeds input limit"))
+  (let
+    [label : String (explain.quoted (& (fs.basename path)))]
+    (match (link_input.read-bounded path (- input.max-bytes (deref budget)))
+      [(Ok contents)
         (if (resources.res? (& contents))
           (let
             [raw (buf.to-array contents)]
             (+= (deref budget) (array-length raw))
             (resources.admit-res! g path raw)
             (Ok))
-          (Err
-            (cat.str-cat
-              (explain.quoted (& (fs.basename path)))
-              ": invalid compiled .res file"))))]))
+          (Err (cat.str-cat label ": invalid compiled .res file")))]
+      [(Limit) (Err (cat.str-cat label ": resource file exceeds input limit"))]
+      [(Failure why) (Err (cat.str-cat label ": " why))])))
 
 ;; Validate explicit `.res` inputs and the application manifest before PE
 ;; serialization or invoking a host linker. Returns `Err` on missing,
@@ -704,20 +677,9 @@
     (for [i (iterator.range 0 (process.args-count libraries))]
       (let
         [path (process.args-ref libraries i)]
-        (when
-          (> (fs.file-size-status (& path)) (- input.max-bytes libs.bytes))
-          (return
-            (Err
-              (ar.diagnostic
-                (& path)
-                -1
-                -1
-                0
-                "COFF archive exceeds input limit"))))
         ;; Like link.exe, a compiled `.res` input is known by its header.
-        (match (io.try-read-file (& path))
-          [(ErrIoBytes error) (return (Err (io.error-message error)))]
-          [(OkIoBytes contents)
+        (match (link_input.read-bounded (& path) (- input.max-bytes libs.bytes))
+          [(Ok contents)
             (if (resources.res? (& contents))
               ;; A `.res` file counts against the archives' input budget.
               (let
@@ -728,24 +690,32 @@
                 (resolve.add-archive!
                   (&mut libs)
                   (& path)
-                  (buf.to-string contents))))])))
+                  (buf.to-string contents))))]
+          [(Limit)
+            (return
+              (Err
+                (ar.diagnostic
+                  (& path)
+                  -1
+                  -1
+                  0
+                  "COFF archive exceeds input limit")))]
+          [(Failure why) (return (Err why))])))
     (for [i (iterator.range 0 (process.args-count res-files))]
       (try
         (admit-res-file! g (&mut libs.bytes) (& (process.args-ref res-files i)))))
     (try (mf.add! g manifest dll?))
-    (when
-      (> (fs.file-size-status object) input.max-bytes)
-      (return (Err "COFF object exceeds input limit")))
-    (match (io.try-read-file object)
-      [(ErrIoBytes error) (return (Err (io.error-message error)))]
-      [(OkIoBytes contents)
+    (match (link_input.read-bounded object input.max-bytes)
+      [(Ok contents)
         (try
           (resolve.admit!
             g
             (&mut libs.policy)
             inspect
             (input.primary)
-            (buf.to-array contents)))])
+            (buf.to-array contents)))]
+      [(Limit) (return (Err "COFF object exceeds input limit"))]
+      [(Failure why) (return (Err why))])
     (match (select! g (&mut libs) s inspect (&mut sources) dll? exports)
       [(Err why)
         (let

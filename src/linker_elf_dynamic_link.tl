@@ -24,13 +24,11 @@
 (import (vector.vector bind.Provider core) as provider_vec)
 (import stdlib.byte_buf)
 (import stdlib.fs)
-(import stdlib.io)
-(cfg (not windows) (import stdlib.fs_rooted_linux as lx))
-(cfg windows (import stdlib.fs_rooted_windows as wx))
 (import stdlib.iterator)
 (import stdlib.math)
 (import stdlib.string)
 (import stdlib.str_cat_runtime as cat)
+(import linker_input_file as link_input)
 
 ;: The resolver owns each read through freshness lookup. Selection takes
 ;: those same bytes, including for files named only by a script or DSO.
@@ -53,122 +51,6 @@
 (define max-link-bytes : i64
   input.max-input)
 
-(cfg
-  (not windows)
-  (defstruct Reader
-    (:cleanup drop-reader)
-    (file lx.FsLinuxRootedReadFile (:owned))))
-
-(cfg
-  windows
-  (defstruct Reader
-    (:cleanup drop-reader)
-    (file i64 (:cleanup close-input))))
-
-(cfg
-  windows
-  (define (close-input [file : i64]) : unit
-    (when
-      (>= file 0)
-      (unsafe
-        (io.platform-close file)
-        unit))))
-
-;; These paths are ordinary linker operands. Let Linux follow symlinks
-;; (including merged-/usr aliases), but never block opening a substituted
-;; FIFO. The rooted reader owns the descriptor and checks its kind by fstat.
-(cfg
-  (not windows)
-  (define (open-reader [path : (& str)]) : Reader
-    (let
-      [name (io.c-string path)]
-      ;; The NUL-free path was checked before conversion. The terminated
-      ;; buffer lives through openat and admission consumes the result once.
-      (unsafe
-        (Reader
-          (lx.linux-rooted-admit-reader
-            (lx.linux-rooted-raw-openat
-              lx.fs-linux-rooted-at-fdcwd
-              (io.array-const-ptr name)
-              (bit-or
-                lx.fs-linux-rooted-o-nonblock
-                lx.fs-linux-rooted-o-cloexec))
-            false))))))
-
-;; Open the complete operand with ordinary CreateFileW semantics. Splitting
-;; off a drive root changes C:\ into drive-relative C: and rooted traversal
-;; would reject aliases that the ordinary file open follows.
-(cfg
-  windows
-  (define (open-reader [path : (& str)]) : Reader
-    (let
-      [name (io.c-string path)]
-      (unsafe
-        (Reader
-          (io.platform-open (io.array-const-ptr name) (io.open-read-flags) 0))))))
-
-(define (reader-size [reader : (& Reader)]) : i64
-  (cfg
-    windows
-    (unsafe
-      (when (< reader.file 0) (return -1))
-      (let
-        [handle (io.io-windows-fd-handle (cast reader.file : i32))]
-        [info (wx.StandardInfo 0 0 (cast 0 : u32) (cast 0 : u8) (cast 0 : u8))]
-        (unless (= (wx.file-type handle) (cast 1 : u32)) (return -1))
-        (let
-          [status
-            (wx.query-info
-              handle
-              (cast 1 : i32)
-              (ptr-cast (ptr-addr-of info) : (MutPtr u8))
-              (cast (comptime (size-of (type wx.StandardInfo))) : u32))]
-          (if (wx.ok-outcome? (wx.reader-info-outcome status (& info)))
-            info.length
-            -1))))
-    (let
-      [info (lx.linux-rooted-inspect-metadata (& reader.file))]
-      (if (lx.linux-rooted-result-ok? info.result)
-        info.length
-        -1))))
-
-(define (read-chunk! [reader : (&mut Reader)] [dest : (&mut bytes)]) : i64
-  (cfg
-    windows
-    (unsafe
-      (io.platform-read
-        reader.file
-        (byte_buf.bytes-mut-data dest)
-        (byte_buf.bytes-mut-length dest)))
-    (let
-      [n (byte_buf.bytes-mut-length dest)]
-      [read
-        (lx.linux-rooted-read-file-into!
-          (&mut reader.file)
-          dest
-          n
-          lx.linux-rooted-never-cancelled)]
-      (if (lx.linux-rooted-read-into-ok? (& read))
-        (lx.linux-rooted-read-into-count (& read))
-        -1))))
-
-(define (fill!
-  [reader : (&mut Reader)]
-  [buf : (&mut byte_buf.ByteBuf)]
-  [start : i64]) : bool
-  (let
-    [pos start]
-    (while (< pos buf.len)
-      (let
-        [n (math.i64-min 1048576 (- buf.len pos))]
-        [count
-          (read-chunk!
-            reader
-            (byte_buf.bytes-mut-slice-view (byte_buf.as-mut-bytes buf) pos n))]
-        (when (<= count 0) (return false))
-        (+= pos count)))
-    true))
-
 (define (input-limit [kind : i64]) : i64
   (cond
     [(= kind kind-archive) (archive-limits).max-input-bytes]
@@ -179,15 +61,15 @@
 ;; Classify on just the magic and e_type, then read the remaining bytes on
 ;; the same handle. Confirm EOF even when the reported length was exact.
 (define (read-data [path : (& str)] [remaining : (&mut i64)]) : SourceData
-  (unless
-    (and
-      (< (string.index-of-byte path 0 (cast 0 : u8)) 0)
-      (= (fs.file-kind-status path) fs.fs-file-kind-regular-code))
+  (when
+    (or
+      (= (string.string-length path) 0)
+      (>= (string.index-of-byte path 0 (cast 0 : u8)) 0))
     (return (Err (cat.str-cat path ": expected a regular link input"))))
   (with
-    ([reader (open-reader path) drop-reader])
+    ([reader (link_input.open-reader path) link_input.drop-reader])
     (let
-      [size (reader-size (& reader))]
+      [size (link_input.reader-size (& reader))]
       (when
         (< size 0)
         (return (Err (cat.str-cat path ": cannot open regular link input"))))
@@ -196,7 +78,7 @@
         [prefix (math.i64-min size 18)]
         [head (byte_buf.from-array (__tl_make-array u8 prefix))]
         (unless
-          (fill! (&mut reader) (&mut head) 0)
+          (link_input.fill! (&mut reader) (&mut head) 0)
           (return (Err (cat.str-cat path ": short link input header"))))
         (let
           [kind (kind-of (& head.slots))]
@@ -216,13 +98,13 @@
               (set! (array-ref bytes.slots i) (array-ref head.slots i)))
             (unless
               (and
-                (fill! (&mut reader) (&mut bytes) prefix)
+                (link_input.fill! (&mut reader) (&mut bytes) prefix)
                 (=
-                  (read-chunk!
+                  (link_input.read-chunk!
                     (&mut reader)
                     (byte_buf.as-mut-bytes (&mut head)))
                   0)
-                (= (reader-size (& reader)) size))
+                (= (link_input.reader-size (& reader)) size))
               (return
                 (Err (cat.str-cat path ": link input changed or read failed"))))
             (if (= kind kind-script)

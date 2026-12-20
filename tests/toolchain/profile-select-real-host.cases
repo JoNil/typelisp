@@ -281,6 +281,10 @@ sh rm "{{vendor}}/libtl_fifo.so" "{{vendor}}/libhidden.a"
 # the archive ceiling the script and startup rows still consume budget.
 step selected-script-bounds
 sh printf 'INPUT ( libhidden.a missing.a )\n' > "{{vendor}}/libwrap.so"
+sh : > "{{vendor}}/libhidden.a"
+exec env {{env}} "{{compiler}}" {{build}}
+exit 1
+stderr contains libhidden.a: empty link input
 sh printf '!<arch>\n' > "{{vendor}}/libhidden.a" && truncate -s 5G "{{vendor}}/libhidden.a"
 exec bash -c 'ulimit -v 2097152 && exec "$@"' fixture env {{env}} "{{compiler}}" {{build}}
 exit 1
