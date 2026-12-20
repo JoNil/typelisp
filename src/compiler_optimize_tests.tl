@@ -1720,7 +1720,7 @@
         [suffix-count : i64 (ir.compiler-ir-instr-seq-count suffix)]
         (ir.compiler-ir-instr-builder-append-seq-range!
           (&mut builder)
-          suffix
+          (&mut suffix)
           0
           suffix-count)
         (ir.compiler-ir-instr-builder-to-seq builder)))))
@@ -1730,11 +1730,10 @@
     [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
     [builder : ir.CompilerIrInstrBuilder
       (ir.compiler-ir-instr-builder-with-capacity count)]
-    (ir.compiler-ir-instr-builder-append-seq-range!
-      (&mut builder)
-      instrs
-      0
-      count)
+    (for [index (iterator.range 0 count)]
+      (ir.compiler-ir-instr-builder-push!
+        (&mut builder)
+        (ir.compiler-ir-instr-seq-ref instrs index)))
     (ir.compiler-ir-instr-builder-to-seq builder)))
 
 ;; Dynamic fixture generators cannot use the variadic literal macros above.
@@ -1749,7 +1748,7 @@
     (ir.compiler-ir-instr-builder-push! (&mut builder) instr)
     (ir.compiler-ir-instr-builder-append-seq-range!
       (&mut builder)
-      tail
+      (&mut tail)
       0
       tail-count)
     (ir.compiler-ir-instr-builder-to-seq builder)))
@@ -1850,7 +1849,7 @@
         (&mut ctx2)
         (& params)
         128
-        (& gvn)
+        gvn
         (& opt-test-representations))]
     (match (opt.opt-cfg-find-block (& after) entry)
       [(Some matched-block)
@@ -2481,7 +2480,9 @@
       0
       "bounds-group oldest plan stays last")
     (let
-      [hoisted : ir.CompilerIrInstrSeq (opt.opt-bg-hoisted-for-label plans 77)]
+      [hoisted-result : opt.OptBgHoistedResult
+        (opt.opt-bg-hoisted-for-label plans 77)]
+      [hoisted : ir.CompilerIrInstrSeq hoisted-result.instrs]
       [inputs : ir.CompilerIrPhiInputSeq
         (ir.compiler-ir-phi-input-seq-prepend
           (I64 10)
@@ -2504,12 +2505,13 @@
           (test.assert-i64-eq dst 0 "bounds-group oldest hoist stays last")]
         [_ (test.assert-true false "bounds-group last hoist shape")])
       (test.assert-true
-        (opt-bg-test-relabel-order? (opt.opt-bg-relabel-inputs inputs plans))
+        (opt-bg-test-relabel-order?
+          (opt.opt-bg-relabel-inputs inputs (& hoisted-result.plans)))
         "bounds-group lookup relabels multiple split blocks in phi order")
       (test.assert-true
         (let
           [walked-blocks : ir.CompilerIrBlockList
-            (opt.opt-bg-slow-blocks plans)]
+            (opt.opt-bg-slow-blocks hoisted-result.plans)]
           (opt-bg-test-slow-label-order?
             (ir.compiler-ir-block-list-view walked-blocks)
             108
@@ -9041,19 +9043,21 @@
         (ir.compiler-ir-function-seq-empty))]
     [table : opt_i64_i64_map.Map (opt-test-const-divisors globals functions)]
     [rewritten : ir.CompilerIrBlockList
-      (opt-const-divisor-rewrite-blocks table (& blocks))]
+      (opt-const-divisor-rewrite-blocks
+        table
+        (ir.clone-compiler-ir-block-list (& blocks)))]
     ;; The P6 leg: run the same rewrite the pipeline runs at the top of the
     ;; level-2 iteration, then hand the result to SCCP exactly as the pipeline's
     ;; sccp slot does.
     [sccp-input : ir.CompilerIrBlockList
       (opt-const-divisor-rewrite-blocks
         table
-        (& (opt-const-divisor-test-sccp-blocks symbols)))]
+        (opt-const-divisor-test-sccp-blocks symbols))]
     [sccp-folded : ir.CompilerIrBlockList
       (opt.opt-sccp-blocks
         (ast.ast-node-pool-reader-type-segment-bases)
         (& (ir.compiler-ir-param-seq-empty))
-        (& sccp-input))]
+        (ir.clone-compiler-ir-block-list (& sccp-input)))]
     (cond
       [(not (opt_i64_i64_map.contains? (& table) symbols.konst)) 1]
       [(not
@@ -10108,12 +10112,12 @@
       (ir.compiler-ir-instr-builder-with-capacity (+ head-count tail-count))]
     (ir.compiler-ir-instr-builder-append-seq-range!
       (&mut builder)
-      head
+      (&mut head)
       0
       head-count)
     (ir.compiler-ir-instr-builder-append-seq-range!
       (&mut builder)
-      tail
+      (&mut tail)
       0
       tail-count)
     (ir.compiler-ir-instr-builder-to-seq builder)))
@@ -10994,8 +10998,8 @@
             (&mut (opt.opt-use-cache-new))
             (& params)
             9
-            (& blocks))
-            [(NoChange) true]
+            (ir.clone-compiler-ir-block-list (& blocks)))
+            [(NoChange _) true]
             [_ false])
           (string.copy (array-ref refused i)))))))
 
@@ -13263,7 +13267,7 @@
         (&mut ctx)
         (& (opt-bounds-dom-test-params))
         8
-        (& blocks)
+        blocks
         (& opt-test-representations))]
     [after : i64
       (opt.opt-count-bounds-blocks
@@ -13338,7 +13342,7 @@
       (&mut ctx)
       (& (opt-bounds-dom-slice-params))
       11
-      blocks
+      (ir.clone-compiler-ir-block-list blocks)
       (& opt-test-representations))))
 
 (define (compiler-optimize-bounds-dom-slice-word-self-test) : i64
@@ -13432,7 +13436,7 @@
             (&mut ctx)
             (& (opt-bounds-dom-addr-taken-params))
             12
-            (& blocks)
+            (ir.clone-compiler-ir-block-list (& blocks))
             (& opt-test-representations))]
         (match (opt.opt-cvp-range-blocks-with-context
           (ast.ast-node-pool-reader-type-segment-bases)
@@ -15008,7 +15012,7 @@
       (&mut ctx)
       (& (opt-bounds-dom-test-params))
       16
-      (& blocks)
+      (ir.clone-compiler-ir-block-list (& blocks))
       (& opt-test-representations))))
 
 (define (opt-bounds-run-checks [variant : i64]) : i64
@@ -15131,7 +15135,7 @@
         (&mut ctx)
         (& (opt-bounds-dom-test-params))
         20
-        (& blocks)
+        (ir.clone-compiler-ir-block-list (& blocks))
         (& opt-test-representations))]
     (and
       input-ok
@@ -15226,7 +15230,7 @@
         (&mut ctx)
         (& (opt-bounds-dom-test-params))
         16
-        (& blocks)
+        (ir.clone-compiler-ir-block-list (& blocks))
         (& opt-test-representations))]
     (opt.opt-count-bounds-blocks (ir.compiler-ir-block-list-view walked-blocks))))
 
@@ -15709,7 +15713,7 @@
       (&mut ctx)
       (& params)
       8
-      blocks
+      (ir.clone-compiler-ir-block-list blocks)
       (& opt-test-representations))))
 
 (define (compiler-optimize-dom-cmp-rule-a-cfg-self-test) : i64
@@ -15835,7 +15839,7 @@
       (&mut ctx)
       (& (opt-phi-carried-params))
       12
-      blocks
+      (ir.clone-compiler-ir-block-list blocks)
       (& opt-test-representations))))
 
 (define (compiler-optimize-dom-cmp-phi-carried-self-test) : i64
@@ -16095,7 +16099,7 @@
         (&mut ctx)
         (& (opt-branch-fold-params))
         12
-        blocks
+        (ir.clone-compiler-ir-block-list blocks)
         (& opt-test-representations))]
     (match (opt.opt-cvp-range-blocks-with-context
       (ast.ast-node-pool-reader-type-segment-bases)
@@ -16149,7 +16153,8 @@
     [diamond : ir.CompilerIrBlockList (opt-branch-fold-phi-blocks)]
     [after-diamond : ir.CompilerIrBlockList (opt-branch-fold-run diamond)]
     [cleaned : ir.CompilerIrBlockList
-      (opt.opt-cfg-simplify-blocks (& after-diamond))]
+      (opt.opt-cfg-simplify-blocks
+        (ir.clone-compiler-ir-block-list (& after-diamond)))]
     (cond
       ;; (a) the dominating branch's TRUE edge decides the copy the dominated
       ;; block branches on. Nothing else in the function is decided.
@@ -31924,9 +31929,10 @@
         ret
         frame
         (opt.opt-blocks-append
-          (& blocks)
-          (& (irt.blocks "entry__ssa_entry:
-               return 0")))
+          (ir.clone-compiler-ir-block-list (& blocks))
+          (ir.clone-compiler-ir-block-list
+            (& (irt.blocks "entry__ssa_entry:
+               return 0"))))
         function-abi
         cold?)]))
 
@@ -35790,18 +35796,18 @@
       (opt.opt-sccp-blocks
         (ast.ast-node-pool-reader-type-segment-bases)
         (& (ir.compiler-ir-param-seq-empty))
-        (& (opt-sccp-cross-block-blocks)))]
+        (ir.clone-compiler-ir-block-list (& (opt-sccp-cross-block-blocks))))]
     [diamond : ir.CompilerIrBlockList
       (opt.opt-sccp-blocks
         (ast.ast-node-pool-reader-type-segment-bases)
         (& (opt-sccp-cond-params))
-        (& (opt-sccp-diamond-blocks)))]
+        (ir.clone-compiler-ir-block-list (& (opt-sccp-diamond-blocks))))]
     [branch-source : ir.CompilerIrBlockList (opt-sccp-constant-branch-blocks)]
     [branch : ir.CompilerIrBlockList
       (opt.opt-sccp-blocks
         (ast.ast-node-pool-reader-type-segment-bases)
         (& (ir.compiler-ir-param-seq-empty))
-        (& branch-source))]
+        (ir.clone-compiler-ir-block-list (& branch-source)))]
     [branch-context-result : opt.OptBlockCtxResult
       (opt-sccp-blocks-with-context-result
         (ast.ast-node-pool-reader-type-segment-bases)
@@ -35818,42 +35824,45 @@
       (opt.opt-sccp-blocks
         (ast.ast-node-pool-reader-type-segment-bases)
         (& (opt-sccp-loop-params))
-        (& (opt-sccp-loop-blocks)))]
+        (ir.clone-compiler-ir-block-list (& (opt-sccp-loop-blocks))))]
     [trap : ir.CompilerIrBlockList
       (opt.opt-sccp-blocks
         (ast.ast-node-pool-reader-type-segment-bases)
         (& (ir.compiler-ir-param-seq-empty))
-        (& (opt-sccp-trap-blocks)))]
+        (ir.clone-compiler-ir-block-list (& (opt-sccp-trap-blocks))))]
     [group : ir.CompilerIrBlockList
       (opt.opt-sccp-blocks
         (ast.ast-node-pool-reader-type-segment-bases)
         (& (ir.compiler-ir-param-seq-empty))
-        (& (opt-sccp-group-word-branch-blocks)))]
+        (ir.clone-compiler-ir-block-list
+          (& (opt-sccp-group-word-branch-blocks))))]
     [in-range-bounds : ir.CompilerIrBlockList
       (opt.opt-sccp-blocks
         (ast.ast-node-pool-reader-type-segment-bases)
         (& (ir.compiler-ir-param-seq-empty))
-        (& (opt-sccp-constant-bounds-blocks 0 64)))]
+        (ir.clone-compiler-ir-block-list
+          (& (opt-sccp-constant-bounds-blocks 0 64))))]
     [out-of-range-bounds : ir.CompilerIrBlockList
       (opt.opt-sccp-blocks
         (ast.ast-node-pool-reader-type-segment-bases)
         (& (ir.compiler-ir-param-seq-empty))
-        (& (opt-sccp-constant-bounds-blocks 64 64)))]
+        (ir.clone-compiler-ir-block-list
+          (& (opt-sccp-constant-bounds-blocks 64 64))))]
     [dynamic-bounds : ir.CompilerIrBlockList
       (opt.opt-sccp-blocks
         (ast.ast-node-pool-reader-type-segment-bases)
         (& (opt-sccp-dynamic-bounds-params))
-        (& (opt-sccp-dynamic-bounds-blocks)))]
+        (ir.clone-compiler-ir-block-list (& (opt-sccp-dynamic-bounds-blocks))))]
     [addr-of-call : ir.CompilerIrBlockList
       (opt.opt-sccp-blocks
         (ast.ast-node-pool-reader-type-segment-bases)
         (& (ir.compiler-ir-param-seq-empty))
-        (& (opt-sccp-addr-of-call-blocks)))]
+        (ir.clone-compiler-ir-block-list (& (opt-sccp-addr-of-call-blocks))))]
     [addr-of-loop : ir.CompilerIrBlockList
       (opt.opt-sccp-blocks
         (ast.ast-node-pool-reader-type-segment-bases)
         (& (ir.compiler-ir-param-seq-empty))
-        (& (opt-sccp-addr-of-loop-blocks)))]
+        (ir.clone-compiler-ir-block-list (& (opt-sccp-addr-of-loop-blocks))))]
     (cond
       [(not
           (= (opt-count-arith-blocks (ir.compiler-ir-block-list-view cross)) 0))
@@ -36168,7 +36177,7 @@
   (opt.opt-sccp-blocks
     (ast.ast-node-pool-reader-type-segment-bases)
     (& (opt-gvn-scalar-params))
-    (& blocks)))
+    (ir.clone-compiler-ir-block-list (& blocks))))
 
 (define (compiler-optimize-sccp-wide-literal-operand-self-test) : i64
   (let
@@ -36278,7 +36287,7 @@
   (opt.opt-sccp-blocks
     (ast.ast-node-pool-reader-type-segment-bases)
     (& (irt.params "cond=%0:bool, x=%1:f64"))
-    (& blocks)))
+    (ir.clone-compiler-ir-block-list (& blocks))))
 
 (define (opt-sccp-float-literal-lhs [blocks : ir.CompilerIrBlockList]) : i64
   (let
@@ -36822,9 +36831,11 @@
         (ir.ir-binop 6 first-op (Var 3) (Var 4) (Bool)))]
     [entry-tail : ir.CompilerIrInstrSeq
       (opt.opt-licm-unswitch-instrs-onto
-        (& after-first)
-        (& (irt.instrs "%7 = and %6, %5 : bool
-           branch %7, yes, no")))]
+        (ir.clone-compiler-ir-instr-seq (& after-first))
+        (ir.clone-compiler-ir-instr-seq
+          (&
+            (irt.instrs "%7 = and %6, %5 : bool
+           branch %7, yes, no"))))]
     (ir.compiler-ir-blocks-with-tail
       (irt.blocks
         "yes:
@@ -40523,8 +40534,10 @@
         (ir.compiler-ir-label "loop")
         (opt-test-instrs-with-tail
           (opt.opt-licm-unswitch-instrs-onto
-            (& (opt-licm-checked-root-barrier barrier-mode))
-            (& (opt-licm-checked-root-loop-tail)))
+            (ir.clone-compiler-ir-instr-seq
+              (& (opt-licm-checked-root-barrier barrier-mode)))
+            (ir.clone-compiler-ir-instr-seq
+              (& (opt-licm-checked-root-loop-tail))))
           (irt.instr "%6 = phi [%5, entry], [%7, body] : i64")
           (ir.ir-gep 8 (Var load-base) (I64 0) (I64))
           (irt.instr "%9 = load %8 : i64")
@@ -44444,18 +44457,20 @@
   (Block
     (ir.compiler-ir-label "body")
     (opt.opt-licm-unswitch-instrs-onto
-      (& prefix)
-      (&
-        (opt-test-instrs-with-tail
-          (opt.opt-licm-unswitch-instrs-onto
-            (& extra)
-            (&
-              (opt-test-instrs
-                (ir.ir-binop 11 (Lt) compare-lhs (Var 1) (I64))
-                (irt.instr "branch %11, loop, exit"))))
-          (irt.instr "%6 = add %3, 1 : i64")
-          (ir.CompilerIrInstr.Mov 7 (Var 6) (I64))
-          (ir.ir-gep 8 (Var 9) stride (U8)))))))
+      (ir.clone-compiler-ir-instr-seq (& prefix))
+      (ir.clone-compiler-ir-instr-seq
+        (&
+          (opt-test-instrs-with-tail
+            (opt.opt-licm-unswitch-instrs-onto
+              (ir.clone-compiler-ir-instr-seq (& extra))
+              (ir.clone-compiler-ir-instr-seq
+                (&
+                  (opt-test-instrs
+                    (ir.ir-binop 11 (Lt) compare-lhs (Var 1) (I64))
+                    (irt.instr "branch %11, loop, exit")))))
+            (irt.instr "%6 = add %3, 1 : i64")
+            (ir.CompilerIrInstr.Mov 7 (Var 6) (I64))
+            (ir.ir-gep 8 (Var 9) stride (U8))))))))
 
 (define (opt-lftr-exit-block [result : ir.CompilerIrValue]) : ir.CompilerIrBlock
   (Block
@@ -44633,17 +44648,19 @@
     (ir.CompilerIrBlock.Block
       (ir.compiler-ir-label "body")
       (opt.opt-licm-unswitch-instrs-onto
-        (&
-          (if checked?
-            (irt.instrs "bounds_check %9, %1 message \"bounds_ok.0\"")
-            (ir.compiler-ir-instr-seq-empty)))
-        (&
-          (opt-test-instrs
-            (irt.instr "%6 = add %3, 1 : i64")
-            (irt.instr "%7 = mov %6 : i64")
-            (irt.instr "%8 = add %9, 3 : i64")
-            (ir.ir-binop 11 (Lt) compare-lhs (Var 1) (I64))
-            (irt.instr "branch %11, loop, exit")))))))
+        (ir.clone-compiler-ir-instr-seq
+          (&
+            (if checked?
+              (irt.instrs "bounds_check %9, %1 message \"bounds_ok.0\"")
+              (ir.compiler-ir-instr-seq-empty))))
+        (ir.clone-compiler-ir-instr-seq
+          (&
+            (opt-test-instrs
+              (irt.instr "%6 = add %3, 1 : i64")
+              (irt.instr "%7 = mov %6 : i64")
+              (irt.instr "%8 = add %9, 3 : i64")
+              (ir.ir-binop 11 (Lt) compare-lhs (Var 1) (I64))
+              (irt.instr "branch %11, loop, exit"))))))))
 
 ;; LFTR-SUM: the counter retires onto the sum phi's advanced value -- with a
 ;; literal seed and the increment in the compare, and with a VAR seed and the
@@ -50195,11 +50212,10 @@ exit:
           [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
           [builder : ir.CompilerIrInstrBuilder
             (ir.compiler-ir-instr-builder-with-capacity 5)]
-          (ir.compiler-ir-instr-builder-append-seq-range!
-            (&mut builder)
-            instrs
-            0
-            (- count 1))
+          (for [index (iterator.range 0 (- count 1))]
+            (ir.compiler-ir-instr-builder-push!
+              (&mut builder)
+              (ir.compiler-ir-instr-seq-ref instrs index)))
           (when
             (or (= variant 1) (= variant 3))
             (ir.compiler-ir-instr-builder-push!
@@ -50946,7 +50962,7 @@ exit:
                 entry-label
                 true
                 true))
-            blocks
+            (ir.clone-compiler-ir-block-list blocks)
             (slice-view remaining i 1)
             false
             false
@@ -57137,8 +57153,12 @@ exit:
             (I64)
             102
             (opt.opt-blocks-append
-              (& entry-blocks)
-              (& (opt.opt-blocks-append (& cloned) (& tail-blocks))))
+              (ir.clone-compiler-ir-block-list (& entry-blocks))
+              (ir.clone-compiler-ir-block-list
+                (&
+                  (opt.opt-blocks-append
+                    (ir.clone-compiler-ir-block-list (& cloned))
+                    (ir.clone-compiler-ir-block-list (& tail-blocks))))))
             Ordinary
             false))])))
 
@@ -60970,7 +60990,7 @@ exit:
         (&mut ctx)
         (& (opt-bce-mask-cap-params))
         8
-        (& blocks)
+        (ir.clone-compiler-ir-block-list (& blocks))
         (& opt-test-representations))]
     (opt.opt-count-bounds-blocks (ir.compiler-ir-block-list-view after))))
 
@@ -63870,9 +63890,10 @@ done:
   (let
     [bool-uniform : ir.CompilerIrBlockList
       (opt.opt-cfg-simplify-blocks
-        (&
-          (irt.blocks
-            "entry:
+        (ir.clone-compiler-ir-block-list
+          (&
+            (irt.blocks
+              "entry:
              branch %0, then, else
            then:
              jump join
@@ -63880,12 +63901,13 @@ done:
              jump join
            join:
              %1 = phi [false, then], [false, else] : bool
-             return %1")))]
+             return %1"))))]
     [i64-uniform : ir.CompilerIrBlockList
       (opt.opt-cfg-simplify-blocks
-        (&
-          (irt.blocks
-            "entry:
+        (ir.clone-compiler-ir-block-list
+          (&
+            (irt.blocks
+              "entry:
              branch %0, then, else
            then:
              jump join
@@ -63893,12 +63915,13 @@ done:
              jump join
            join:
              %1 = phi [7, then], [7, else] : i64
-             return %1")))]
+             return %1"))))]
     [i64-mixed : ir.CompilerIrBlockList
       (opt.opt-cfg-simplify-blocks
-        (&
-          (irt.blocks
-            "entry:
+        (ir.clone-compiler-ir-block-list
+          (&
+            (irt.blocks
+              "entry:
              branch %0, then, else
            then:
              jump join
@@ -63906,12 +63929,13 @@ done:
              jump join
            join:
              %1 = phi [10, then], [20, else] : i64
-             return %1")))]
+             return %1"))))]
     [bool-mixed : ir.CompilerIrBlockList
       (opt.opt-cfg-simplify-blocks
-        (&
-          (irt.blocks
-            "entry:
+        (ir.clone-compiler-ir-block-list
+          (&
+            (irt.blocks
+              "entry:
              branch %0, then, else
            then:
              jump join
@@ -63919,15 +63943,22 @@ done:
              jump join
            join:
              %1 = phi [true, then], [false, else] : bool
-             return %1")))]
+             return %1"))))]
     [self-uniform : ir.CompilerIrBlockList
-      (opt.opt-cfg-simplify-blocks (& (opt-uniform-phi-loop-blocks (Var 1))))]
+      (opt.opt-cfg-simplify-blocks
+        (ir.clone-compiler-ir-block-list
+          (& (opt-uniform-phi-loop-blocks (Var 1)))))]
     [self-mixed : ir.CompilerIrBlockList
-      (opt.opt-cfg-simplify-blocks (& (opt-uniform-phi-loop-blocks (I64 6))))]
+      (opt.opt-cfg-simplify-blocks
+        (ir.clone-compiler-ir-block-list
+          (& (opt-uniform-phi-loop-blocks (I64 6)))))]
     [chain-cleanup : ir.CompilerIrBlockList
-      (opt.opt-cfg-simplify-blocks (& (opt-uniform-phi-chain-blocks)))]
+      (opt.opt-cfg-simplify-blocks
+        (ir.clone-compiler-ir-block-list (& (opt-uniform-phi-chain-blocks))))]
     [mixed-join : ir.CompilerIrBlockList
-      (opt.opt-cfg-simplify-blocks (& (opt-uniform-phi-mixed-join-blocks)))]
+      (opt.opt-cfg-simplify-blocks
+        (ir.clone-compiler-ir-block-list
+          (& (opt-uniform-phi-mixed-join-blocks))))]
     [mixed-join-block : ir.CompilerIrBlock
       (opt-uniform-phi-block-of mixed-join (ir.compiler-ir-label "join"))]
     [chain-pipeline : ir.CompilerIrFunction
@@ -64063,18 +64094,22 @@ done:
 (define (compiler-optimize-cfg-self-test) : i64
   (let
     [constant-if : ir.CompilerIrBlockList
-      (opt.opt-cfg-simplify-blocks (& (opt-cfg-constant-if-blocks)))]
+      (opt.opt-cfg-simplify-blocks
+        (ir.clone-compiler-ir-block-list (& (opt-cfg-constant-if-blocks))))]
     [loop-guard : ir.CompilerIrBlockList
-      (opt.opt-cfg-simplify-blocks (& (opt-cfg-loop-guard-blocks)))]
+      (opt.opt-cfg-simplify-blocks
+        (ir.clone-compiler-ir-block-list (& (opt-cfg-loop-guard-blocks))))]
     [phi-cfg : ir.CompilerIrBlockList
-      (opt.opt-cfg-simplify-blocks (& (opt-cfg-phi-blocks)))]
+      (opt.opt-cfg-simplify-blocks
+        (ir.clone-compiler-ir-block-list (& (opt-cfg-phi-blocks))))]
     [phi-cfg-in-place-used : (__tl_dyn-array i32) (opt.opt-used-array-new 16)]
     [phi-cfg-in-place : ir.CompilerIrBlockList
       (opt.opt-cfg-simplify-blocks-in-place
         (opt-cfg-phi-blocks)
         (&mut phi-cfg-in-place-used))]
     [folded-edge-phi : ir.CompilerIrBlockList
-      (opt.opt-cfg-simplify-blocks (& (opt-cfg-folded-edge-phi-blocks)))]
+      (opt.opt-cfg-simplify-blocks
+        (ir.clone-compiler-ir-block-list (& (opt-cfg-folded-edge-phi-blocks))))]
     [phi-blocks : ir.CompilerIrBlockList
       (let
         [func
@@ -64092,7 +64127,8 @@ done:
             (opt-cfg-test-function (opt-cfg-trap-path-blocks)))]
         (opt.opt-function-take-blocks! (&mut func)))]
     [fallthrough-blocks : ir.CompilerIrBlockList
-      (opt.opt-cfg-simplify-blocks (& (opt-cfg-fallthrough-prune-blocks)))]
+      (opt.opt-cfg-simplify-blocks
+        (ir.clone-compiler-ir-block-list (& (opt-cfg-fallthrough-prune-blocks))))]
     [bool-branch-result : opt.OptBlockListPassResult
       (opt-bool-branch-fuse-blocks
         (ast.ast-node-pool-reader-type-segment-bases)
@@ -70026,7 +70062,9 @@ done:
         (ir.compiler-ir-function-seq-empty))]
     [table : opt_i64_i64_map.Map (opt-test-const-divisors globals functions)]
     [rewritten : ir.CompilerIrBlockList
-      (opt-const-divisor-rewrite-blocks table (& blocks))]
+      (opt-const-divisor-rewrite-blocks
+        table
+        (ir.clone-compiler-ir-block-list (& blocks)))]
     (cond
       [(not
           (opt-const-divisor-test-is-i64?
@@ -75626,7 +75664,7 @@ done:
             func
             (opt.opt-function-frame func)
             (opt.opt-blocks-map-seq
-              blocks
+              (ir.clone-compiler-ir-block-list blocks)
               opt-le-raw-test-runtime
               allocator
               abort)))))
@@ -82543,7 +82581,10 @@ done:
          safe:
            return 134")]
     [actual : ir.CompilerIrBlockList
-      (opt.opt-sccp-blocks bases (& (ir.compiler-ir-param-seq-empty)) (& input))]
+      (opt.opt-sccp-blocks
+        bases
+        (& (ir.compiler-ir-param-seq-empty))
+        (ir.clone-compiler-ir-block-list (& input)))]
     (test.assert-true
       (opt.opt-block-list-eq bases (& actual) (& expected))
       "the signed guard selects only the safe arm and removes the invalid load")))
@@ -82737,7 +82778,7 @@ done:
           (opt.opt-sccp-blocks
             bases
             (& (ir.compiler-ir-param-seq-empty))
-            (& input)))
+            (ir.clone-compiler-ir-block-list (& input))))
         (& expected))
       "SCCP orders a propagated negative constant unsigned through nested wrappers")))
 
@@ -82766,7 +82807,10 @@ done:
         (opt-agsplit-block "is_null" (opt-test-instrs (irt.instr "return 42")))
         (opt-agsplit-block "not_null" (opt-test-instrs (irt.instr "return 2"))))]
     [actual : ir.CompilerIrBlockList
-      (opt.opt-sccp-blocks bases (& (ir.compiler-ir-param-seq-empty)) (& input))]
+      (opt.opt-sccp-blocks
+        bases
+        (& (ir.compiler-ir-param-seq-empty))
+        (ir.clone-compiler-ir-block-list (& input)))]
     (test.assert-true
       (opt.opt-block-list-eq
         bases
@@ -86914,7 +86958,7 @@ done:
       (&mut ctx)
       (& (opt-nn-params))
       64
-      (& blocks)
+      (ir.clone-compiler-ir-block-list (& blocks))
       (& opt-test-representations))))
 
 (define (opt-nn-block-of
@@ -87421,7 +87465,7 @@ done:
         (&mut ctx)
         (& (opt-unr-params))
         32
-        (& blocks)
+        (ir.clone-compiler-ir-block-list (& blocks))
         (& opt-test-representations))]
     (match (opt.opt-cvp-range-blocks-with-context
       (ast.ast-node-pool-reader-type-segment-bases)
@@ -91840,7 +91884,8 @@ exit:
             (ir.clone-compiler-ir-param-seq params)
             ty
             frame
-            (opt.opt-bool-branch-clone-blocks blocks)
+            (opt.opt-bool-branch-clone-blocks
+              (ir.clone-compiler-ir-block-list blocks))
             (ir.clone-compiler-ir-function-abi function-abi)
             cold?)])]
     [context : opt.OptCfgContext
@@ -91868,7 +91913,8 @@ exit:
           [blocks : ir.CompilerIrBlockList
             (let
               [blocks (opt.opt-function-blocks (& func))]
-              (opt.opt-bool-branch-clone-blocks blocks))]
+              (opt.opt-bool-branch-clone-blocks
+                (ir.clone-compiler-ir-block-list blocks)))]
           (set! called? true)
           (opt-branch-transaction-test-edit blocks reject?)
           (opt.OptBlockRewriteResult.Result
@@ -91956,7 +92002,8 @@ exit:
     [broken : ir.CompilerIrBlockList
       (let
         [blocks (opt.opt-function-blocks func)]
-        (opt.opt-bool-branch-clone-blocks blocks))]
+        (opt.opt-bool-branch-clone-blocks
+          (ir.clone-compiler-ir-block-list blocks)))]
     [_edit : unit (opt-branch-transaction-test-edit broken true)]
     [context : opt.OptCfgContext
       (opt.opt-cfg-context-build (opt.opt-function-blocks func))]
@@ -93485,11 +93532,10 @@ exit:
                         (Global (opt-test-symbol "prefix_global"))
                         (Var 7))
                       (I64)))
-                  (ir.compiler-ir-instr-builder-append-seq-range!
-                    (&mut b)
-                    instrs
-                    0
-                    instrs.len)
+                  (for [index (iterator.range 0 instrs.len)]
+                    (ir.compiler-ir-instr-builder-push!
+                      (&mut b)
+                      (ir.compiler-ir-instr-seq-ref instrs index)))
                   (ir.compiler-ir-block-builder-push!
                     (&mut out)
                     (ir.CompilerIrBlock.Block
@@ -94950,7 +94996,7 @@ exit:
             (opt.opt-sccp-blocks
               (ast.ast-node-pool-reader-type-segment-bases)
               (& (opt-bce-version-test-params))
-              blocks)]
+              (ir.clone-compiler-ir-block-list blocks))]
           (test.assert-i64-eq
             (opt-bce-version-test-block-checks
               folded
@@ -104977,7 +105023,11 @@ i0.cont:
         [blocks
           (opt.opt-function-blocks
             (ir.compiler-ir-function-seq-borrow (& functions) 0))]
-        [text (irt.blocks-text (opt-const-divisor-rewrite-blocks table blocks))]
+        [text
+          (irt.blocks-text
+            (opt-const-divisor-rewrite-blocks
+              table
+              (ir.clone-compiler-ir-block-list blocks)))]
         (test.assert-true
           (and
             (string.contains (& text) "pack [%0, 12] : (& r (Slice i64))")
@@ -105023,9 +105073,12 @@ i0.cont:
             (& (opt.opt-sym-map-from-map (& table)))
             true
             (& (ast.AstType.I64))
-            (& blocks)))]
+            (ir.clone-compiler-ir-block-list (& blocks))))]
       [o2-str
-        (irt.blocks-text (opt-const-divisor-rewrite-blocks table (& blocks)))]
+        (irt.blocks-text
+          (opt-const-divisor-rewrite-blocks
+            table
+            (ir.clone-compiler-ir-block-list (& blocks))))]
       [input (irt.blocks-text blocks)]
       (test.assert-owned-string-eq
         os-str
@@ -105160,7 +105213,7 @@ i0.cont:
               (& (opt.opt-sym-map-from-map (& table)))
               true
               (& ret-i64)
-              (& blocks))]
+              (ir.clone-compiler-ir-block-list (& blocks)))]
           [rendered : String
             (opt-test-render-func
               (&
@@ -105233,7 +105286,7 @@ i0.cont:
                     (& (opt.opt-sym-map-from-map (& raw-table)))
                     true
                     (& ret-i8)
-                    (& b-i8))
+                    (ir.clone-compiler-ir-block-list (& b-i8)))
                   Ordinary
                   false)))]
           [out-u8 : String
@@ -105248,7 +105301,7 @@ i0.cont:
                     (& (opt.opt-sym-map-from-map (& raw-table)))
                     true
                     (& ret-u8)
-                    (& b-u8))
+                    (ir.clone-compiler-ir-block-list (& b-u8)))
                   Ordinary
                   false)))]
           (test.assert-true
@@ -106324,6 +106377,7 @@ i0.cont:
                               0
                               false
                               false
+                              false
                               bc-blocks)]
                           (opt.opt-inline-caller-facts-install!
                             (& index)
@@ -106372,6 +106426,7 @@ i0.cont:
                               0
                               false
                               false
+                              false
                               bc-blocks)]
                           (opt.opt-inline-static-set-program-instrs! 262144)
                           (test.assert-true
@@ -106409,6 +106464,7 @@ i0.cont:
                               0
                               52
                               0
+                              false
                               false
                               false
                               tw-blocks)]
@@ -106591,6 +106647,7 @@ i0.cont:
                       0
                       16
                       0
+                      false
                       cblocks)]
                   (opt.opt-inline-caller-facts-install!
                     (& index)
@@ -106865,6 +106922,8 @@ i0.cont:
               (opt.opt-inline-function-with-spans
                 (ast.ast-node-pool-reader-type-segment-bases)
                 (& (array-ref index.values 0))
+                (ir.clone-compiler-ir-block-list
+                  (opt.opt-function-blocks (& (array-ref index.values 0))))
                 (opt.OptInlineSpanInputs (& index) (& census) (& scc) (& spans))
                 (array-ref scc.scc-of 0)
                 (ir.compiler-source-spans-empty)
@@ -106874,7 +106933,7 @@ i0.cont:
             (opt.opt-inline-checked-set-active! armed?)
             (match (match (& result)
               [(Rewritten fn _) fn]
-              [(Unchanged _) (& (array-ref index.values 0))])
+              [(Unchanged fn _) fn])
               [(Function _ _ _ _ blocks _ _)
                 (match (ir.compiler-ir-block-list-view blocks)
                   [(slice (Block _ entry) (Block _ loop) _)
@@ -108719,7 +108778,7 @@ i0.cont:
   [remaining : i64]) : opt.OptBlockListPassResult
   (opt-test-bool-branch-fuse-blocks-raw
     type-segment-bases
-    (opt.opt-bool-branch-clone-blocks blocks)
+    (opt.opt-bool-branch-clone-blocks (ir.clone-compiler-ir-block-list blocks))
     frame
     remaining
     (&mut (opt.opt-use-cache-new))))
@@ -108922,13 +108981,13 @@ i0.cont:
       type-segment-bases
       frame
       frame-cell
-      blocks
+      (ir.clone-compiler-ir-block-list blocks)
       (&mut ctx)
       (&mut (opt.opt-use-cache-new)))
       [(Result out changed?)
         (if changed?
           out
-          (opt.opt-shallow-copy-blocks blocks))])))
+          (ir.clone-compiler-ir-block-list (& blocks)))])))
 
 (define (opt-successor-sink-function-with-context-result
   [type-segment-bases : i64]
@@ -109071,7 +109130,7 @@ i0.cont:
 
 (define (opt-const-divisor-rewrite-blocks
   [const-divisors : (& const-divisors opt_i64_i64_map.Map)]
-  [blocks : (& ir.CompilerIrBlockList)]) : ir.CompilerIrBlockList
+  [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
   (let
     [ret-ty : ast.AstType (I64)]
     (opt.opt-const-divisor-rewrite-blocks-for-size
@@ -110789,9 +110848,9 @@ i0.cont:
                   (& summaries.global-cell)
                   (& (opt.opt-len-eq-use-empty (& opt.opt-load-cse-no-cells)))
                   (&mut cache)
-                  (& gvn-out)
+                  (ir.clone-compiler-ir-block-list (& gvn-out))
                   (& opt-test-representations))
-                  [(No) unit]
+                  [(No _) unit]
                   [(Some _ _)
                     (test.assert-true false "bounds_dom no-op must return No")])
                 (let
@@ -113359,7 +113418,7 @@ i0.cont:
           (ir.CompilerIrFunctionAbi.Ordinary)
           false)]
       [orig-view : ir.CompilerIrBlockList
-        (opt.opt-shallow-copy-blocks (opt.opt-function-blocks (& func)))]
+        (ir.clone-compiler-ir-block-list (opt.opt-function-blocks (& func)))]
       [state : opt.OptPassState
         (opt.opt-pass-ensure-context
           (opt.opt-pass-state
@@ -113434,7 +113493,7 @@ i0.cont:
           (opt-test-sret-abi (& params) 0)
           false)]
       [orig-view : ir.CompilerIrBlockList
-        (opt.opt-shallow-copy-blocks (opt.opt-function-blocks (& func)))]
+        (ir.clone-compiler-ir-block-list (opt.opt-function-blocks (& func)))]
       [sret-var : i64 (opt.opt-exclusive-sret-var (& func))]
       [sret-bytes : i64 (opt.opt-exclusive-sret-bytes (& func))]
       [state : opt.OptPassState
@@ -113507,7 +113566,7 @@ i0.cont:
           (ir.CompilerIrFunctionAbi.Ordinary)
           false)]
       [orig-view : ir.CompilerIrBlockList
-        (opt.opt-shallow-copy-blocks (opt.opt-function-blocks (& func)))]
+        (ir.clone-compiler-ir-block-list (opt.opt-function-blocks (& func)))]
       [sret-var : i64 (opt.opt-exclusive-sret-var (& func))]
       [state : opt.OptPassState
         (opt.opt-pass-ensure-context
@@ -113853,7 +113912,7 @@ i0.cont:
               (& summaries.global-cell)
               (& (opt.opt-len-eq-use-empty (& opt.opt-load-cse-no-cells)))
               (&mut cache-fresh)
-              (& gvn-blocks)
+              (ir.clone-compiler-ir-block-list (& gvn-blocks))
               (& opt-test-representations))]
           [shared-out : opt.OptMaybeBoundsDomResult
             (opt.opt-bounds-dom-blocks-with-borrowed-context-and-analysis
@@ -113865,7 +113924,7 @@ i0.cont:
               (& (opt.opt-len-eq-use-empty (& opt.opt-load-cse-no-cells)))
               (&mut cache-shared)
               analysis
-              (& gvn-blocks)
+              (ir.clone-compiler-ir-block-list (& gvn-blocks))
               (& opt-test-representations))]
           (match fresh-out
             [(Some fb ff)
@@ -113878,11 +113937,11 @@ i0.cont:
                   (test.assert-true
                     (opt.opt-block-list-eq tsb (& sb) (& fb))
                     "shared-analysis bounds_dom must match fresh rewritten blocks")]
-                [(No)
+                [(No _)
                   (test.assert-true
                     false
                     "shared-analysis bounds_dom must eliminate duplicate BoundsCheck")])]
-            [(No)
+            [(No _)
               (test.assert-true
                 false
                 "fresh bounds_dom must eliminate duplicate BoundsCheck")]))])))
@@ -114797,7 +114856,7 @@ other:
            %1 = phi [10, fwd], [20, other] : i64
            return %1")]
     [s-before : String
-      (irt.blocks-text (opt.opt-shallow-copy-blocks (& s-blocks)))]
+      (irt.blocks-text (ir.clone-compiler-ir-block-list (& s-blocks)))]
     [s-res
       (opt.opt-cfg-straighten-forwarding-blocks
         (& s-blocks)
@@ -114819,7 +114878,7 @@ other:
          no:
            return 2")]
     [t-before : String
-      (irt.blocks-text (opt.opt-shallow-copy-blocks (& t-blocks)))]
+      (irt.blocks-text (ir.clone-compiler-ir-block-list (& t-blocks)))]
     [t-res
       (opt-test-thread-const-branch-blocks
         (ast.ast-node-pool-reader-type-segment-bases)
@@ -115065,7 +115124,7 @@ other:
     (match (opt.opt-thread-const-branch-blocks-with-context
       type-segment-bases
       (&mut ctx)
-      blocks
+      (ir.clone-compiler-ir-block-list blocks)
       frame
       remaining
       (&mut (opt.opt-use-cache-new)))
@@ -115073,7 +115132,7 @@ other:
         (if changed?
           (opt.OptBlockListPassResult.Result next true)
           (opt.OptBlockListPassResult.Result
-            (opt.opt-shallow-copy-blocks blocks)
+            (ir.clone-compiler-ir-block-list (& blocks))
             false))])))
 
 (define (opt-test-bounds-dom-blocks-with-context-result
@@ -115094,15 +115153,15 @@ other:
       nonneg
       len-eq
       (&mut cache)
-      blocks
+      (ir.clone-compiler-ir-block-list blocks)
       (& opt-test-representations))
       [(Some out next-frame) (opt.OptBoundsDomResult.Result out next-frame)]
-      [(No)
+      [(No kept-blocks)
         (opt.OptBoundsDomResult.Result
           (opt.opt-gvn-materialize-blocks
             (& context.doms)
             (& (__tl_make-array opt.OptGvnBlockResult 0))
-            blocks)
+            kept-blocks)
           frame)])))
 
 (define (opt-test-len-eq-late-sweep
@@ -115164,9 +115223,11 @@ other:
     type-segment-bases
     env
     context
-    blocks)
-    [(Some rewritten) rewritten]
-    [(No) (opt.opt-shallow-copy-blocks blocks)]))
+    (ir.clone-compiler-ir-block-list blocks))
+    [(Result rewritten changed?)
+      (if changed?
+        rewritten
+        (ir.clone-compiler-ir-block-list (& blocks)))]))
 
 (define (opt-test-dce-instr-seq-array
   [items : (__tl_dyn-array i32)]
@@ -115943,13 +116004,14 @@ other:
       (match clean-join-input
         [(Block label instrs)
           (opt.opt-cfg-clean-instr-seq (& no-change-index) label instrs)])]
-    [simplified-no-change : ir.CompilerIrBlockList
-      (opt.opt-cfg-simplify-blocks (& no-change-blocks))]
     [used-no-change : (__tl_dyn-array i32) (opt.opt-used-array-new 8)]
     [in-place-no-change : ir.CompilerIrBlockList
       (opt.opt-cfg-simplify-blocks-in-place
         no-change-blocks
         (&mut used-no-change))]
+    [in-place-ptr : i64 (c361-block-list-slots-ptr (& in-place-no-change))]
+    [simplified-no-change : ir.CompilerIrBlockList
+      (opt.opt-cfg-simplify-blocks in-place-no-change)]
     (test.assert-i64-eq
       (c361-instr-slots-ptr (& no-fold-out))
       no-fold-ptr
@@ -115976,7 +116038,7 @@ other:
       no-change-join-ptr
       "simplify-blocks keeps original block instruction slots when nothing folds or cleans")
     (test.assert-i64-eq
-      (c361-block-list-slots-ptr (& in-place-no-change))
+      in-place-ptr
       no-change-ptr
       "simplify-blocks-in-place keeps outer block-list when all reachable and no phi cleans")
     (test.assert-i64-eq

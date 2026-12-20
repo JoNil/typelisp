@@ -7155,11 +7155,9 @@
       (match (compiler_ir_types.compiler-ir-instr-seq-borrow instrs i)
         [(Splat sdst _ _ _) sdst]
         [_ -1])]
-    (compiler_ir_types.compiler-ir-instr-builder-append-seq-range!
+    (compiler_ir_types.compiler-ir-instr-builder-push!
       builder
-      instrs
-      i
-      (+ i 1))
+      (compiler_ir_types.compiler-ir-instr-seq-ref instrs i))
     (when
       (and
         (compiler-backend-simd-select-factor-var? facts sdst)
@@ -7282,11 +7280,9 @@
                         (set! changed true)
                         (set! i (+ i 3)))
                       (begin
-                        (compiler_ir_types.compiler-ir-instr-builder-append-seq-range!
+                        (compiler_ir_types.compiler-ir-instr-builder-push!
                           (&mut builder)
-                          instrs
-                          i
-                          (+ i 1))
+                          (compiler_ir_types.compiler-ir-instr-seq-ref instrs i))
                         (set! i (+ i 1))))))
                 (__tl_array-push!
                   rebuilt-blocks

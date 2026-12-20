@@ -16,7 +16,7 @@
     (compiler_ir_types.compiler-ir-instr-builder-push! (&mut builder) instr)
     (compiler_ir_types.compiler-ir-instr-builder-append-seq-range!
       (&mut builder)
-      rest
+      (&mut rest)
       0
       rest.len)
     (compiler_ir_types.compiler-ir-instr-builder-to-seq builder)))

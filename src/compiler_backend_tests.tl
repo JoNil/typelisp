@@ -317,7 +317,7 @@
     (ir.compiler-ir-instr-builder-push! (&mut builder) instr)
     (ir.compiler-ir-instr-builder-append-seq-range!
       (&mut builder)
-      rest
+      (&mut rest)
       0
       rest.len)
     (ir.compiler-ir-instr-builder-to-seq builder)))
@@ -35858,7 +35858,7 @@ entry:
       (begin
         (ir.compiler-ir-instr-builder-append-seq-range!
           (&mut body)
-          prefix
+          (&mut prefix)
           0
           prefix.len)
         (ir.compiler-ir-instr-builder-push!
@@ -35948,7 +35948,11 @@ entry:
     [body : ir.CompilerIrInstrBuilder (ir.compiler-ir-instr-builder-new)]
     [_body : unit
       (begin
-        (ir.compiler-ir-instr-builder-append-seq-range! (&mut body) prefix 0 4)
+        (ir.compiler-ir-instr-builder-append-seq-range!
+          (&mut body)
+          (&mut prefix)
+          0
+          4)
         (ir.compiler-ir-instr-builder-push! (&mut body) tail))]
     [caller : ir.CompilerIrFunction
       (ir.CompilerIrFunction.Function
