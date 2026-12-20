@@ -726,6 +726,84 @@ PKG
             { cat "$PKG_RES/fifo-res.log" >&2; exit 1; }
         rm -f "$PKG_RES/fifo.res"
     fi
+
+    # A 1120-byte compiled resource from lib-pe-resources stays fresh until
+    # its same-size bytes change, and oversized sparse or cap+1 inputs are
+    # rejected before any linker or publication, keeping prior outputs intact.
+    PKG_CAP="$RUN/pkg-res-cap"
+    mkdir -p "$PKG_CAP/src"
+    printf '%s\n' '(define (main) : i64 42)' > "$PKG_CAP/src/app.tl"
+    cat > "$PKG_CAP/typelisp.pkg" <<'PKG'
+(package (name "pe_res_cap") (version "0.1.0") (kind "bin") (entry "src/app.tl")
+  (link (windows-resources "app.res") (windows-manifest none)))
+PKG
+    cp "$RES/app.res" "$PKG_CAP/app.res"
+    [ "$(wc -c < "$PKG_CAP/app.res" | tr -d ' ')" = 1120 ] ||
+        { echo 'compiled app.res is not the 1120-byte control' >&2; exit 1; }
+    PATH="$ROOT/$RUN/no-tools" TYPELISP_WINDOWS_LINK=__typelisp_denied_linker__.exe \
+        "$TL" build --manifest-path "$PKG_CAP/typelisp.pkg" --no-prebuilt-stdlib \
+        --target windows-x86_64 --message-format json > "$PKG_CAP/control.json" 2>&1 ||
+        { cat "$PKG_CAP/control.json" >&2; exit 1; }
+    grep -F '"exit_code":0' "$PKG_CAP/control.json" >/dev/null
+    PATH="$ROOT/$RUN/no-tools" TYPELISP_WINDOWS_LINK=__typelisp_denied_linker__.exe \
+        "$TL" build --manifest-path "$PKG_CAP/typelisp.pkg" --no-prebuilt-stdlib \
+        --target windows-x86_64 --message-format json > "$PKG_CAP/control-fresh.json" 2>&1 ||
+        { cat "$PKG_CAP/control-fresh.json" >&2; exit 1; }
+    grep -F '"state":"fresh"' "$PKG_CAP/control-fresh.json" >/dev/null
+    cp "$PKG_CAP/app.res" "$PKG_CAP/app.res.saved"
+    printf '\000' | dd of="$PKG_CAP/app.res" bs=1 seek=549 conv=notrunc 2>/dev/null
+    [ "$(wc -c < "$PKG_CAP/app.res" | tr -d ' ')" = 1120 ] ||
+        { echo 'same-size edit changed app.res length' >&2; exit 1; }
+    PATH="$ROOT/$RUN/no-tools" TYPELISP_WINDOWS_LINK=__typelisp_denied_linker__.exe \
+        "$TL" build --manifest-path "$PKG_CAP/typelisp.pkg" --no-prebuilt-stdlib \
+        --target windows-x86_64 --message-format json > "$PKG_CAP/control-changed.json" 2>&1 ||
+        { cat "$PKG_CAP/control-changed.json" >&2; exit 1; }
+    grep -F '"state":"rebuilt"' "$PKG_CAP/control-changed.json" >/dev/null
+    cp "$PKG_CAP/target/dev/pe_res_cap.exe" "$PKG_CAP/exe.before"
+    cp "$PKG_CAP/target/dev/pe_res_cap.exe.runtime-inputs" "$PKG_CAP/inputs.before"
+    if [ "$windows" = 0 ]; then
+        for spec in 'sparse 5368709120' 'cap+1 536870913'; do
+            label=${spec%% *}
+            size=${spec##* }
+            rm -f "$PKG_CAP/app.res"
+            truncate -s "$size" "$PKG_CAP/app.res"
+            cap_status=0
+            bash -c 'ulimit -v 2097152 && exec "$@"' _ \
+                env PATH="$ROOT/$RUN/no-tools" \
+                TYPELISP_WINDOWS_LINK=__typelisp_denied_linker__.exe \
+                "$TL" build --manifest-path "$PKG_CAP/typelisp.pkg" \
+                --no-prebuilt-stdlib --target windows-x86_64 --message-format json \
+                > "$PKG_CAP/$label.json" 2>&1 || cap_status=$?
+            test "$cap_status" = 1 || { cat "$PKG_CAP/$label.json" >&2; exit 1; }
+            grep -F 'build: cannot fingerprint native link input' "$PKG_CAP/$label.json" >/dev/null ||
+                { cat "$PKG_CAP/$label.json" >&2; exit 1; }
+            grep -F "$PKG_CAP/app.res: resource file exceeds input limit" "$PKG_CAP/$label.json" >/dev/null ||
+                { cat "$PKG_CAP/$label.json" >&2; exit 1; }
+            if grep -F '"state":"fresh"' "$PKG_CAP/$label.json" >/dev/null; then
+                echo "oversized resource $label published fresh state" >&2
+                exit 1
+            fi
+            cmp "$PKG_CAP/exe.before" "$PKG_CAP/target/dev/pe_res_cap.exe"
+            cmp "$PKG_CAP/inputs.before" "$PKG_CAP/target/dev/pe_res_cap.exe.runtime-inputs"
+        done
+        rm -rf "$PKG_CAP/target"
+        rm -f "$PKG_CAP/app.res"
+        truncate -s 536870913 "$PKG_CAP/app.res"
+        cap_status=0
+        bash -c 'ulimit -v 2097152 && exec "$@"' _ \
+            env PATH="$ROOT/$RUN/no-tools" \
+            TYPELISP_WINDOWS_LINK=__typelisp_denied_linker__.exe \
+            "$TL" build --manifest-path "$PKG_CAP/typelisp.pkg" \
+            --no-prebuilt-stdlib --target windows-x86_64 --message-format json \
+            > "$PKG_CAP/cap-clean.json" 2>&1 || cap_status=$?
+        test "$cap_status" = 1 || { cat "$PKG_CAP/cap-clean.json" >&2; exit 1; }
+        grep -F "$PKG_CAP/app.res: resource file exceeds input limit" "$PKG_CAP/cap-clean.json" >/dev/null ||
+            { cat "$PKG_CAP/cap-clean.json" >&2; exit 1; }
+        test ! -e "$PKG_CAP/target/dev/pe_res_cap.exe"
+        test ! -e "$PKG_CAP/target/dev/pe_res_cap.exe.runtime-inputs"
+        rm -f "$PKG_CAP/app.res"
+    fi
+    mv "$PKG_CAP/app.res.saved" "$PKG_CAP/app.res"
 }
 check_package_windows_resources
 
