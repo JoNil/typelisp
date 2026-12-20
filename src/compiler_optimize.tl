@@ -18427,14 +18427,11 @@
 ;; lowering handles by placing a non-register-homed mask
 ;; (compiler-backend-bit-test-load-mask).
 ;;
-;; Scope: the LEFT operand of a BinOp only. The backend's own wide-constant
-;; relief reads the RIGHT operand exclusively
-;; (compiler-backend-const-hoist-instr-wide?, which hoists a wide RHS out of a
-;; loop region), and several lowerings need the right operand to still BE a
-;; literal to fire at all -- the div/mod magic-multiply expansion, shift by a
-;; constant count, `imul $imm, r, r`. A LEFT literal unlocks no lowering in any
-;; of them; it is materialized unconditionally, so suppressing it can only
-;; remove work. This is why the rule is stated by operand position rather than
+;; Scope: the LEFT operand of a BinOp only. Several lowerings need the right
+;; operand to still BE a literal to fire at all -- the div/mod magic-multiply
+;; expansion, shift by a constant count, `imul $imm, r, r`. A LEFT literal
+;; unlocks no lowering in any of them; it is materialized unconditionally, so
+;; suppressing it can only remove work. This is why the rule is stated by operand position rather than
 ;; by loop position: a wide left literal is never encodable, whatever block it
 ;; lands in, and the position test needs no loop analysis at this point in the
 ;; pipeline.
@@ -90616,7 +90613,8 @@
 ;; ids are block-list positions, which is what `opt-loop-body-contains-id?`
 ;; indexes. A reader that only wants the defining block passes
 ;; `single-def? false` and the last definition wins; one that needs exactly one
-;; passes `true` and a second definition records `opt-def-block-multi-def`.
+;; passes `true` and a second definition or an `AddrOf` source records
+;; `opt-def-block-multi-def`.
 (define (opt-def-block-instrs!
   [instrs : (& ir.CompilerIrInstrSeq)]
   [block-id : i64]
@@ -90625,18 +90623,26 @@
   (let
     [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
     (for [cursor (iterator.range 0 count)]
-      (match (let
-        [instr (ir.compiler-ir-instr-seq-ref instrs cursor)]
-        (opt-instr-def-var (& instr)))
-        [(Some dst)
-          (if (and (>= dst 0) (< dst (array-length def-block)))
-            (set!
-              (array-ref def-block dst)
-              (if (and single-def? (!= (array-ref def-block dst) (- 0 1)))
-                (opt-def-block-multi-def)
-                block-id))
-            unit)]
-        [(None) unit]))))
+      (let
+        [instr (ir.compiler-ir-instr-seq-borrow instrs cursor)]
+        (match (opt-instr-def-var instr)
+          [(Some dst)
+            (when
+              (and (>= dst 0) (< dst (array-length def-block)))
+              (set!
+                (array-ref def-block dst)
+                (if (and single-def? (!= (array-ref def-block dst) (- 0 1)))
+                  (opt-def-block-multi-def)
+                  block-id)))]
+          [(None) unit])
+        (when
+          single-def?
+          (match instr
+            [(AddrOf _ src _)
+              (when
+                (and (>= src 0) (< src (array-length def-block)))
+                (set! (array-ref def-block src) (opt-def-block-multi-def)))]
+            [_ unit]))))))
 
 (define (opt-def-block-blocks!
   [blocks : (& blocks (Slice ir.CompilerIrBlock))]
