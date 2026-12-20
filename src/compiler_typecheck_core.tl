@@ -121292,6 +121292,13 @@
                           framed)]
                       [(None) framed])])))]
           [_
+            (when
+              comptime_diagnostics.compiler-comptime-route-journal?
+              (comptime_diagnostics.compiler-comptime-generated-note!
+                decl
+                (macro-expansion-provenance-id path-id origin-path-id)
+                macro-name-id
+                span))
             (match (spec.gen-decl-visible-name decl)
               [(Some item)
                 (let
