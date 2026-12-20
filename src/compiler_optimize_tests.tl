@@ -58556,7 +58556,7 @@ exit:
     (let
       [alias : (__tl_dyn-array OptLicmShallowDirectHolder)
         (opt-licm-shallow-alias-direct
-          (ir.compiler-ir-global-shared-view items))]
+          (owned_view.compiler-owned-shared-view items))]
       (opt-licm-shallow-overwrite-and-read (& (array-ref items 0)) (&mut alias)))))
 
 (defstruct OptLicmShallowNestedHolder
@@ -58577,7 +58577,7 @@ exit:
       (set!
         (array-ref holders 0)
         (OptLicmShallowNestedHolder
-          (ir.compiler-ir-global-shared-view replacement)))
+          (owned_view.compiler-owned-shared-view replacement)))
       (set! result (array-ref view.items 0)))
     result))
 
@@ -58593,7 +58593,7 @@ exit:
     (let
       [alias : (__tl_dyn-array OptLicmShallowNestedHolder)
         (opt-licm-shallow-alias-nested
-          (ir.compiler-ir-global-shared-view holders))]
+          (owned_view.compiler-owned-shared-view holders))]
       (opt-licm-shallow-replace-and-read-inner
         (& (array-ref holders 0))
         (&mut alias)
@@ -58634,7 +58634,7 @@ exit:
     (let
       [alias : (__tl_dyn-array OptLicmShallowDirectHolder)
         (opt-licm-shallow-alias-direct
-          (ir.compiler-ir-global-shared-view items))]
+          (owned_view.compiler-owned-shared-view items))]
       (opt-load-cse-shallow-read-poke-read
         (& (array-ref items 0))
         (&mut (array-ref alias 0))
