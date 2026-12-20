@@ -8388,8 +8388,8 @@ out:
           (>= (unit-fn-frame (& u) "looped") 16)
           "values are spilled around the loop")))))
 
-;; Text and MIR callers that keep an argument over a call share the entry of a
-;; cold callee, and each still passes its own value.
+;; MIR callers that keep an argument over a call share the entry of a cold
+;; callee, and each still passes its own value.
 (test
   mir-cold-argument-entries-run-like-legacy
   (let
@@ -8440,8 +8440,8 @@ out:
     (test.assert-i64-eq entries 1 "note has an entry")
     (test.assert-true (>= calls 1) "a MIR caller takes it")
     (test.assert-true
-      (string.contains (& u.legacy-asm) "    call \"__tl_arg_entry:")
-      "a text caller takes it")
+      (not (string.contains (& u.legacy-asm) "    call \"__tl_arg_entry:"))
+      "only MIR callers take it")
     (let
       [mir-out (checked-ops-build-run (& src) 2 true 2)]
       [txt-out (checked-ops-build-run (& src) 2 false 0)]
@@ -8542,10 +8542,10 @@ out:
       "the frame holds three pairs")
     (assert-runs-like-legacy (& src) "188|")))
 
-;; `left` and `right` have one body, and callers of each take its own entry. An
-;; entry runs on into the body behind it, so `right` cannot fold into `left`.
+;; `left` and `right` have one body. Folding runs before argument entries, so the
+;; folded twins stay interchangeable and neither takes an entry.
 (test
-  mir-cold-argument-entry-keeps-its-body
+  mir-cold-argument-entries-skip-folded-twins
   (let
     [src
       "(define (left [k : i64]) (:cold) : i64
@@ -8564,18 +8564,25 @@ out:
 "]
     [u (src-unit (& src) (be_state.CompilerBackendTarget.Linux) 2)]
     [lens : (Array i64 2) (array 0 0)]
+    [seen : i64 0]
+    [folded : i64 0]
     [entries : i64 0]
     (for [f (iterator.range 0 u.fn-units.len)]
       (let
         [fu (& (array-ref u.fn-units.slots f))]
         (when
-          (> (string.string-length (& fu.entry)) 0)
-          (test.assert-true
-            (or (= u.fn-fold.len 0) (< (array-ref u.fn-fold.slots f) 0))
-            "a function with an entry keeps its body")
-          (set! (array-ref lens entries) fu.instr-len)
-          (+= entries 1))))
-    (test.assert-i64-eq entries 2 "both have an entry")
+          (or
+            (string.eq (& fu.symbol) "_tl_left")
+            (string.eq (& fu.symbol) "_tl_right"))
+          (set! (array-ref lens seen) fu.instr-len)
+          (+= seen 1)
+          (when
+            (< f u.fn-fold.len)
+            (when (>= (array-ref u.fn-fold.slots f) 0) (+= folded 1)))
+          (when (> (string.string-length (& fu.entry)) 0) (+= entries 1)))))
+    (test.assert-i64-eq seen 2 "both twins are present")
+    (test.assert-i64-eq folded 1 "right folds into left")
+    (test.assert-i64-eq entries 0 "folded twins take no entry")
     (test.assert-i64-eq
       (array-ref lens 0)
       (array-ref lens 1)

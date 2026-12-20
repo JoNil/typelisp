@@ -3,7 +3,6 @@
 ;; folding, hot scalar byte dispatch, and compact cold mnemonic tables.
 (import compiler_backend_state as be_state)
 (import compiler_backend_operands as be_op)
-(import compiler_backend_peephole as be_ph)
 (import stdlib.iterator)
 (import stdlib.string)
 (import stdlib.hashmap)
@@ -539,7 +538,7 @@
             (or (= mlen 4) (and (= mlen 5) (= (b-at d (+ ms 4)) 113)))
             (pfx? d ms me "call"))
           (unless
-            (be_ph.compiler-backend-peephole-line-noreturn-abort? d line-s e)
+            (be_op.compiler-backend-peephole-line-noreturn-abort? d line-s e)
             (if (or (>= os e) (= (b-at d os) 42))
               (set! acc.fail-closed? true)
               (scan-call-target! acc d os e env syms)))]
@@ -746,11 +745,11 @@
     (let
       [tokens : i64 (deref rec).tokens]
       [span : i64 (deref rec).span]
-      [sm : i64 be_ph.compiler-backend-peephole-record-span-mask]
+      [sm : i64 be_state.compiler-backend-peephole-record-span-mask]
       [start : i64 (bit-and span sm)]
       [end : i64
         (bit-and
-          (shr span be_ph.compiler-backend-peephole-record-span-shift)
+          (shr span be_state.compiler-backend-peephole-record-span-shift)
           sm)]
       [d : (Ptr u8) (string-data (deref rec).src)]
       (if (= tokens 0)
@@ -771,41 +770,41 @@
           (let
             [meta : i64 (deref rec).meta]
             [kind : i64
-              (bit-and meta be_ph.compiler-backend-peephole-record-kind-mask)]
+              (bit-and meta be_state.compiler-backend-peephole-record-kind-mask)]
             (cond
-              [(= kind be_ph.compiler-backend-sweep-line-kind-skip) true]
-              [(= kind be_ph.compiler-backend-sweep-line-kind-label)
+              [(= kind be_state.compiler-backend-sweep-line-kind-skip) true]
+              [(= kind be_state.compiler-backend-sweep-line-kind-label)
                 (not (outline-label? d start end))]
               [else
                 (when
                   (!=
                     (deref rec).cand
-                    be_ph.compiler-backend-sweep-no-candidate)
+                    be_state.compiler-backend-sweep-no-candidate)
                   (return true))
                 (let
                   [flags : i64
                     (bit-and
                       (shr
                         meta
-                        be_ph.compiler-backend-peephole-record-flags-shift)
-                      be_ph.compiler-backend-peephole-record-flags-mask)]
+                        be_state.compiler-backend-peephole-record-flags-shift)
+                      be_state.compiler-backend-peephole-record-flags-mask)]
                   [zflags : i64
                     (bit-or
-                      be_ph.compiler-backend-sweep-line-flag-push
+                      be_state.compiler-backend-sweep-line-flag-push
                       (bit-or
-                        be_ph.compiler-backend-sweep-line-flag-leave
-                        be_ph.compiler-backend-sweep-line-flag-ret))]
+                        be_state.compiler-backend-sweep-line-flag-leave
+                        be_state.compiler-backend-sweep-line-flag-ret))]
                   (when (has-bits? flags zflags) (return true))
                   (when
                     (has-bits?
                       flags
-                      be_ph.compiler-backend-sweep-line-flag-win64-rbp-set)
+                      be_state.compiler-backend-sweep-line-flag-win64-rbp-set)
                     (set! acc.gp (bit-or acc.gp 32))
                     (return true))
                   (when
                     (has-bits?
                       flags
-                      be_ph.compiler-backend-sweep-line-flag-tracked-rsp-write)
+                      be_state.compiler-backend-sweep-line-flag-tracked-rsp-write)
                     (set! acc.gp (bit-or acc.gp 16))
                     (return true)))
                 (let
@@ -817,7 +816,7 @@
                       (> indent 0)
                       (has-bits?
                         tokens
-                        be_ph.compiler-backend-peephole-token-branch))
+                        be_state.compiler-backend-peephole-token-branch))
                     (let
                       [ms : i64 (+ start (- indent 1))]
                       [mlen : i64 (bit-and (shr tokens 8) 255)]
@@ -847,11 +846,11 @@
   (unsafe
     (let
       [span : i64 (deref rec).span]
-      [sm : i64 be_ph.compiler-backend-peephole-record-span-mask]
+      [sm : i64 be_state.compiler-backend-peephole-record-span-mask]
       [start : i64 (bit-and span sm)]
       [end : i64
         (bit-and
-          (shr span be_ph.compiler-backend-peephole-record-span-shift)
+          (shr span be_state.compiler-backend-peephole-record-span-shift)
           sm)]
       [d : (Ptr u8) (string-data (deref rec).src)]
       [e : i64 (ws-trim d start end)]

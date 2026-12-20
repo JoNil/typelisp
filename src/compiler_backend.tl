@@ -2252,7 +2252,7 @@
                           (- pos 1))
                         10))
                     (not
-                      (be_peephole.compiler-backend-peephole-line-noreturn-abort?
+                      (be_operand.compiler-backend-peephole-line-noreturn-abort?
                         data
                         pos
                         end)))
@@ -25785,12 +25785,6 @@ tl_shared_object_init:
     [archive-runtime?
       (be_state.compiler-backend-state-archive-runtime? backend-state)]
     [debug? : bool (be_state.compiler-backend-state-debug-info? backend-state)]
-    [_arg-entries : unit
-      (be_peephole.compiler-backend-arg-entry-prepare!
-        program-index
-        target
-        emit-entry
-        (& functions))]
     [_nocapture-summary : unit
       (if (and
         (not debug?)
@@ -27017,11 +27011,6 @@ tl_shared_object_init:
               profile-state)]
           [stream-data : (MutPtr be_state.CompilerBackendStreamStateData)
             (be_state.compiler-backend-stream-state-ptr stream)]
-          [arg-entries : i64
-            (unsafe
-              (deref stream-data).arg-entries)]
-          (unsafe
-            (set! (deref stream-data).arg-entries 0))
           (match emitted
             [(Ok _)
               (let
@@ -27032,42 +27021,6 @@ tl_shared_object_init:
                   (compiler-backend-assembly-stream-finish!
                     backend-state
                     stream)]
-                [finish-coff? : bool
-                  (and
-                    (!= arg-entries 0)
-                    (be_state.compiler-backend-target-coff? target))]
-                ;; Count only surviving calls. Folded aliases no longer have
-                ;; an individual .globl/label pair and must share one entry.
-                (when
-                  finish-coff?
-                  (unsafe
-                    (arena.set! final-home-arena))
-                  (set!
-                    final
-                    (text_buf.append
-                      (text_buf.empty)
-                      (compiler-backend-closed-executable-finish
-                        backend-state
-                        target
-                        (& export-hashes)
-                        (text_buf.render final)))))
-                (when
-                  (not (= arg-entries 0))
-                  (unsafe
-                    (arena.set! emit-arena))
-                  (set!
-                    final
-                    (be_peephole.compiler-backend-arg-entry-optimize
-                      final
-                      target
-                      (be_state.compiler-backend-state-mir-data-sink-address
-                        backend-state)
-                      (unsafe
-                        (ptr-read
-                          (int->ptr
-                            (cast arg-entries : u64)
-                            : (Ptr be_state.CompilerBackendArgEntries))))
-                      final-home-arena)))
                 (unsafe
                   (arena.destroy emit-arena))
                 (unsafe
@@ -27084,7 +27037,6 @@ tl_shared_object_init:
                   (& export-hashes)
                   emit-entry)
                 (cond
-                  [finish-coff? (Ok final)]
                   [(be_state.compiler-backend-state-emission-target-policy
                       backend-state).shared-object
                     (if (=
@@ -27568,6 +27520,12 @@ tl_shared_object_init:
       (be_state.compiler-backend-state-scalar-registers-enabled? backend-state)]
     [closed-exec? : bool
       (be_state.compiler-backend-state-closed-executable? backend-state)]
+    [debug? : bool (be_state.compiler-backend-state-debug-info? backend-state)]
+    [policy : be_state.CompilerBackendTargetPolicy
+      (be_state.compiler-backend-state-emission-target-policy backend-state)]
+    [coff? : bool (be_state.compiler-backend-target-coff? policy.target)]
+    [arg-entry-gate? : bool
+      (and emit-entry o2? (not debug?) (not policy.shared-object))]
     (with
       ([shrink-arena (arena.make) arena.destroy-safe!])
       (in-arena
@@ -27578,24 +27536,21 @@ tl_shared_object_init:
           (when
             closed-exec?
             (when
-              (and
-                emit-entry
-                o2?
-                (not
-                  (be_state.compiler-backend-state-debug-info? backend-state)))
-              (mir_shrink.take-coff-arg-entries! sink export-hashes))
+              arg-entry-gate?
+              (mir_shrink.take-image-arg-entries! sink export-hashes))
             (cond
               [opt-size?
                 (mir_shrink.merge-tails! sink true true)
-                (unless
-                  (be_state.compiler-backend-state-debug-info? backend-state)
-                  (mir_shrink.outline-runs! sink true))]
+                (unless debug? (mir_shrink.outline-runs! sink true))]
               [o2?
                 (mir_shrink.outline-runs! sink false)
                 (mir_shrink.merge-tails! sink false true)]
               [else unit])))
         (when
           (and (!= sink 0) (not closed-exec?) (or opt-size? o2?))
+          (when
+            (and arg-entry-gate? (not coff?))
+            (mir_shrink.take-image-arg-entries! sink export-hashes))
           (mir_shrink.merge-tails! sink opt-size? false))))))
 
 (define (compiler-backend-fold-closed-image

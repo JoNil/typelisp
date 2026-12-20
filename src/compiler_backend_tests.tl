@@ -13439,9 +13439,7 @@ f:
     (test.assert-true
       (and
         (!=
-          (bit-and
-            record.tokens
-            be_peephole.compiler-backend-peephole-token-jmp)
+          (bit-and record.tokens be_state.compiler-backend-peephole-token-jmp)
           0)
         (= ms 4)
         (=

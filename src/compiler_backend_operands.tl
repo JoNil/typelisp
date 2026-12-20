@@ -5546,3 +5546,143 @@
               (+= i 1))
             (set! done true)))
         found))))
+
+;; True iff `[s,e)` starts with `lit`.
+(define (compiler-backend-peephole-prefix-eq?
+  [data : (Ptr u8)]
+  [s : i64]
+  [e : i64]
+  [lit : (& lit str)]) : bool
+  (let
+    [n : i64 (string.string-length lit)]
+    (if (> n (- e s))
+      false
+      (if (= n 0)
+        true
+        (unsafe
+          (let
+            [lp : (Ptr u8) (ptr-offset data s)]
+            [rp : (Ptr u8) (string-data lit)]
+            [mid : i64 (shr n 1)]
+            (if (!=
+              (ptr-read (ptr-offset lp mid))
+              (ptr-read (ptr-offset rp mid)))
+              false
+              (string.string-bytes-eq lp rp n))))))))
+
+;; SCAV2: true iff line [start,end) is `call <F>` where F is a runtime NORETURN
+;; abort helper (including the location-aware `_at` variants). A noreturn call
+;; never returns, so the textual fall-through into
+;; the next line is DEAD: the owner map is carried unchanged across it, so the
+;; guard-ok continuation label immediately after it (reached ONLY via the guard's
+;; own conditional jump, across which the register map is identical) sees the
+;; live map from the guard test -- see line-clobber-owners' label arm.
+(define (compiler-backend-peephole-line-noreturn-abort?
+  [data : (Ptr u8)]
+  [start : i64]
+  [end : i64]) : bool
+  (let
+    [i : i64 (compiler-backend-cold-line-first data start end)]
+    [e : i64 (compiler-backend-abort-call-end data i end)]
+    (or
+      (compiler-backend-peephole-prefix-eq? data i e "call .L_tl_abort_tl_")
+      (and
+        (compiler-backend-peephole-prefix-eq? data i e "call tl_")
+        (or
+          (compiler-backend-peephole-prefix-eq? data i e "call tl_abort_thunk.")
+          (compiler-backend-peephole-range-eq? data i e "call tl_oob_abort")
+          (compiler-backend-peephole-range-eq? data i e "call tl_oob_abort_at")
+          (compiler-backend-peephole-range-eq? data i e "call tl_shift_abort")
+          (compiler-backend-peephole-range-eq?
+            data
+            i
+            e
+            "call tl_shift_abort_at")
+          (compiler-backend-peephole-range-eq? data i e "call tl_div_abort")
+          (compiler-backend-peephole-range-eq? data i e "call tl_div_abort_at")
+          (compiler-backend-peephole-range-eq? data i e "call tl_panic_at")
+          (compiler-backend-peephole-range-eq? data i e "call tl_region_abort")
+          (compiler-backend-peephole-range-eq? data i e "call tl_oom_abort"))))))
+
+;; First non-space byte of the record's line, or its end.
+(define (compiler-backend-cold-line-first
+  [data : (Ptr u8)]
+  [start : i64]
+  [end : i64]) : i64
+  (if (and
+    ;; The emitter's four-space instruction indent.
+    (< (+ start 4) end)
+    (=
+      (unsafe
+        (ptr-read (ptr-cast (ptr-offset data start) : (Ptr u32))))
+      538976288)
+    (!= (be_state.compiler-backend-peephole-byte-at data (+ start 4)) 32))
+    (+ start 4)
+    (let
+      [i : i64 start]
+      (while (and
+        (< i end)
+        (= (be_state.compiler-backend-peephole-byte-at data i) 32))
+        (+= i 1))
+      i)))
+
+;; End of the line with trailing spaces removed.
+(define (compiler-backend-cold-line-last
+  [data : (Ptr u8)]
+  [first : i64]
+  [end : i64]) : i64
+  (let
+    [e : i64 end]
+    (while (and
+      (> e first)
+      (= (be_state.compiler-backend-peephole-byte-at data (- e 1)) 32))
+      (-= e 1))
+    e))
+
+;; End of the first space-delimited token. The common instruction fits in
+;; the leading word. A bounded search handles short tails and longer tokens.
+(define (compiler-backend-cold-token-end
+  [data : (Ptr u8)]
+  [first : i64]
+  [end : i64]) : i64
+  (let
+    [rest : i64 first]
+    (when
+      (>= (- end first) 8)
+      (let
+        [word : i64
+          (unsafe
+            (ptr-read (ptr-cast (ptr-offset data first) : (Ptr i64))))]
+        [x : i64 (bit-xor word 2314885530818453536)]
+        [hits : i64
+          (bit-and
+            (bit-and (- x 72340172838076673) (bit-not x))
+            -9187201950435737472)]
+        (when
+          (!= hits 0)
+          (return
+            (+
+              first
+              (shr
+                (*
+                  (bit-and (shr (bit-and hits (- 0 hits)) 7) 144115188075855871)
+                  283686952306183)
+                56))))
+        (+= rest 8)))
+    (compiler-backend-peephole-scan-byte-range data rest end 32)))
+
+;; End of the call in an abort record, which may carry its `ud2` as well.
+(define (compiler-backend-abort-call-end
+  [data : (Ptr u8)]
+  [first : i64]
+  [end : i64]) : i64
+  (let
+    [trap : i64 (- end 8)]
+    (compiler-backend-cold-line-last
+      data
+      first
+      (if (and
+        (> trap first)
+        (compiler-backend-peephole-range-eq? data trap end "\n    ud2"))
+        trap
+        end))))
