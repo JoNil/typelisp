@@ -103,6 +103,7 @@
   (has-calls? bool)
   (has-sys? bool)
   (has-alloc? bool)
+  (has-addrof? bool)
   ;; Per block: a frame address may reach a tail transfer there.
   (tail-frame (__tl_dyn-array bool))
   (has-phis? bool)
@@ -1494,6 +1495,15 @@
         (match raw-blocks
           [(Array seq)
             (when (<= seq.len 0) (return false))
+            (for [p (it.range 0 params.len)]
+              (match (& (array-ref params.slots p))
+                [(Param _ pty pid)
+                  (when
+                    (or
+                      (= (ty-of bases pi pty false) 0)
+                      (not (var-ok? pid vars))
+                      (and (not framed?) (not (leaf-ty? bases pty))))
+                    (return false))]))
             (for [b (it.range 0 seq.len)]
               (match (& (array-ref seq.slots b))
                 [(Block _ ins)
@@ -1510,31 +1520,9 @@
                         (unless
                           (and
                             (instr-shape-ok? ret-unit (= (+ i 1) ins.len) instr)
-                            (or framed? (leaf-instr? bases pi instr)))
-                          (return false)))))]))
-            (for [p (it.range 0 params.len)]
-              (match (& (array-ref params.slots p))
-                [(Param _ pty pid)
-                  (when
-                    (or
-                      (= (ty-of bases pi pty false) 0)
-                      (not (var-ok? pid vars))
-                      (and (not framed?) (not (leaf-ty? bases pty))))
-                    (return false))]))
-            (for [b (it.range 0 seq.len)]
-              (match (& (array-ref seq.slots b))
-                [(Block _ ins)
-                  (for [i (it.range 0 ins.len)]
-                    (unless
-                      (instr-ok?
-                        bases
-                        tp
-                        st
-                        plan
-                        pi
-                        vars
-                        (& (array-ref ins.slots i)))
-                      (return false)))]))]))
+                            (or framed? (leaf-instr? bases pi instr))
+                            (instr-ok? bases tp st plan pi vars instr))
+                          (return false)))))]))]))
       (let
         [raw : String (bs.compiler-backend-symbol-text-index pi name)]
         (not
@@ -1869,6 +1857,7 @@
     [has-calls : bool false]
     [has-sys : bool false]
     [has-alloc : bool false]
+    [has-addrof : bool false]
     [tails? : bool false]
     ;; Whether a frame address can escape: 0 not yet known, 1 no, 2 yes.
     [esc : i64 0]
@@ -1896,7 +1885,10 @@
         [(Block _ instrs)
           (for [ii (it.range 0 instrs.len)]
             (match (& (array-ref instrs.slots ii))
-              [(or (Alloc _ _) (AddrOf _ _ _)) (set! has-alloc true)]
+              [(Alloc _ _) (set! has-alloc true)]
+              [(AddrOf _ _ _)
+                (set! has-alloc true)
+                (set! has-addrof true)]
               [(or (TailCall _ _ _) (TailCallIndirect _ _ _))
                 (set! tails? true)]
               [_ unit]))]))
@@ -2241,6 +2233,7 @@
       has-calls
       has-sys
       has-alloc
+      has-addrof
       tframe
       has-phis
       max-out
@@ -2651,20 +2644,23 @@
   [slots : (& (__tl_dyn-array i64))]) : (__tl_dyn-array MirAddr)
   (let
     [da : (__tl_dyn-array MirAddr) (__tl_make-array MirAddr vars)]
-    (for [v (it.range 0 vars)]
-      (let
-        [a : MirAddr (array-ref frame v)]
-        (set!
-          (array-ref da v)
-          (if a.ok
-            (MirAddr
-              true
-              false
-              r-rsp
-              no-reg
-              0
-              (+ (array-ref slots a.idx) a.disp))
-            a))))
+    (if (> (array-length (deref frame)) 0)
+      (for [v (it.range 0 vars)]
+        (let
+          [a : MirAddr (array-ref frame v)]
+          (set!
+            (array-ref da v)
+            (if a.ok
+              (MirAddr
+                true
+                false
+                r-rsp
+                no-reg
+                0
+                (+ (array-ref slots a.idx) a.disp))
+              a))))
+      (for [v (it.range 0 vars)]
+        (set! (array-ref da v) (no-addr))))
     (when
       on?
       (let
@@ -10656,6 +10652,9 @@
   [regs : (&mut (__tl_dyn-array i64))]
   [regs1 : (& (__tl_dyn-array i64))]
   [used : (&mut i64)]) : (__tl_dyn-array MirAddr)
+  (when
+    (or (not on?) (not scan.has-addrof?))
+    (return (__tl_make-array MirAddr 0)))
   (let
     [vars : i64 (array-length (deref regs))]
     [da : (__tl_dyn-array MirAddr) (__tl_make-array MirAddr vars)]
@@ -13246,7 +13245,7 @@
           (pick
             (or
               (= r reg-spill)
-              (array-ref frame v).ok
+              (and (> (array-length (deref frame)) 0) (array-ref frame v).ok)
               (!= (bit-and m (bit-not caller-gp-mask)) 0))
             -1
             m))))
