@@ -29614,6 +29614,26 @@ tl_shared_object_init:
                           target
                           (& export-hashes)
                           (text_buf.render final))))]
+                  [(and
+                      emit-entry
+                      (be_state.compiler-backend-state-tail-merging-enabled?
+                        backend-state)
+                      (not
+                        (be_state.compiler-backend-state-optimize-for-size?
+                          backend-state))
+                      (not
+                        (be_state.compiler-backend-state-debug-info?
+                          backend-state))
+                      (be_state.compiler-backend-state-emission-target-policy
+                        backend-state).windows)
+                    (Ok
+                      (text_buf.append
+                        (text_buf.empty)
+                        (compiler-backend-fold-closed-image
+                          backend-state
+                          target
+                          (& export-hashes)
+                          (text_buf.render final))))]
                   [else (Ok final)]))]
             [(Err message)
               (let

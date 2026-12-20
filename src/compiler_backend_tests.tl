@@ -17314,6 +17314,59 @@ f:
       (string.eq windows "    subq $8200, %rsp\n    movq %r11, (%rsp)\n")
       "the whole-text boundary leaves Windows unchanged")))
 
+;; `call tl_*_abort; ud2` is one unit for every sharing pass. An equal guard
+;; jumps forward to the one copy and loses both lines, so no passing check takes
+;; a branch and no `ud2` is left without its call. Another abort kind and a
+;; located call, whose return address names its row, keep their own blocks. The
+;; Win64 copy stays between the prologue and `.seh_endproc`.
+(test
+  abort-call-and-its-trap-share-as-one-unit
+  (let
+    [guards : String
+      "    cmpq %rax, %rbx\n    jbe .Lok\n.Lfail:\n    call tl_oob_abort\n    ud2\n.Lok:\n    cmpq %rcx, %rbx\n    jae .Lbounds\n    cmpq %rdx, %rbx\n    jae .Lother\n    cmpq %rsi, %rbx\n    jae .Lsite\n    testq %rcx, %rcx\n    je .Ldiv\n    movq %rax, (%rcx)\n"]
+    [shared-guards : String
+      "    cmpq %rax, %rbx\n    ja .Lbounds\n.Lok:\n    cmpq %rcx, %rbx\n    jae .Lbounds\n    cmpq %rdx, %rbx\n    jae .Lbounds\n    cmpq %rsi, %rbx\n    jae .Lsite\n    testq %rcx, %rcx\n    je .Ldiv\n    movq %rax, (%rcx)\n"]
+    [bounds : String ".Lbounds:\n    call tl_oob_abort\n    ud2\n"]
+    [other : String ".Lother:\n    call tl_oob_abort\n    ud2\n"]
+    [rest : String
+      ".Lsite:\n    call .L_tl_abort_tl_oob_abort_at\n.L_tl_abort_site_1_bounds:\n    .tl_abort_row f, .L_tl_abort_site_1_bounds, .Lpath, \"f.tl\", 1, tl_oob_abort_at\n.Ldiv:\n    call tl_div_abort\n    ud2\n"]
+    [prologue : String
+      "f:\n    .seh_proc f\n    subq $40, %rsp\n    .seh_stackalloc 40\n    .seh_endprologue\n"]
+    [win-return : String "    addq $40, %rsp\n    ret\n"]
+    [linux : String
+      (backend.compiler-backend-peephole-asm-drop-fallthrough-target
+        (str_cat.str-cat "f:\n" guards "    ret\n" bounds other rest)
+        (be_state.CompilerBackendTarget.Linux)
+        true)]
+    [windows : String
+      (backend.compiler-backend-peephole-asm-drop-fallthrough-target
+        (str_cat.str-cat
+          prologue
+          guards
+          win-return
+          bounds
+          other
+          rest
+          "    .seh_endproc\n")
+        (be_state.CompilerBackendTarget.Windows)
+        true)]
+    (test.assert-true
+      (string.eq
+        linux
+        (str_cat.str-cat "f:\n" shared-guards "    ret\n" bounds rest))
+      "equal Linux guards share one call and trap")
+    (test.assert-true
+      (string.eq
+        windows
+        (str_cat.str-cat
+          prologue
+          shared-guards
+          win-return
+          bounds
+          rest
+          "    .seh_endproc\n"))
+      "equal Win64 guards share one call and trap inside the unwind range")))
+
 (test
   linux-stack-entry-transient-classification
   (let
