@@ -1515,7 +1515,9 @@
   (if (compiler_load.compiler-load-session-state-tli-hydrated-any? load-state)
     (let
       [archives : (__tl_dyn-array String)
-        (compiler_load.compiler-load-session-state-tli-archive-paths load-state)]
+        (compiler_load.compiler-load-session-state-tli-archive-paths
+          load-state
+          false)]
       [startup : (__tl_dyn-array String)
         (compiler_load.compiler-load-session-state-tli-startup-symbols
           load-state)]
@@ -1558,7 +1560,8 @@
       (let
         [archives : (__tl_dyn-array String)
           (compiler_load.compiler-load-session-state-tli-archive-paths
-            (& load-state))]
+            (& load-state)
+            false)]
         [startup : (__tl_dyn-array String)
           (compiler_load.compiler-load-session-state-tli-startup-symbols
             (& load-state))]
@@ -3412,6 +3415,12 @@
   [backend-state : be_state.CompilerBackendState]
   [typecheck-state : compiler_typecheck_core.TcJobState]
   [lower-state : compiler_lower.CompilerLowerState]) : ResultCompilerDriverEmit
+  (be_state.compiler-backend-state-set-source-stdlib-member!
+    backend-state
+    (and
+      emit-entry
+      (be_state.compiler-backend-state-archive-runtime? backend-state)
+      (tli_extract.tli-provides-source-stdlib? (& program))))
   (let
     [optimize-start : i64 (events.compiler-phase-start)]
     (match (compiler-driver-optimize-for-backend
@@ -5868,8 +5877,9 @@
         pools
         handoff
         raw)]
-    [providers?
-      (compiler_lower.lower-source-keep-all-decls? (& scope.state.load-session))]
+    [refs
+      (with-scratch
+        (tli_extract.tli-source-refs (& scope.state.load-session) target))]
     [_finish-tli : unit
       (compiler-driver-finish-tli-hydrated-session! (& scope.state))]
     [_frontend : unit
@@ -5886,10 +5896,7 @@
       [(Ok program spans lower-state)
         (compiler-driver-state-retain-lowered-types!
           (& scope.state)
-          (tli_extract.tli-provide-source-stdlib
-            program
-            checked.pools
-            providers?)
+          (tli_extract.tli-provide-source-stdlib program checked.pools (& refs))
           spans
           checked.pools)]
       [(Err diag) (Err diag (compiler-driver-state-advisories (& scope.state)))])))

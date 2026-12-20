@@ -2064,7 +2064,8 @@
           0)))))
 
 (define (compiler-load-session-state-tli-archive-paths
-  [state : (& CompilerLoadSessionState)]) : (__tl_dyn-array String)
+  [state : (& CompilerLoadSessionState)]
+  [packages-only? : bool]) : (__tl_dyn-array String)
   (let
     [addr (compiler-load-session-state-tli-catalog-ptr state)]
     (if (= addr 0)
@@ -2074,7 +2075,9 @@
           [multi
             (ptr-read
               (int->ptr (cast addr : u64) : (Ptr tli_hydrate.TliMultiCatalog)))]
-          (tli_hydrate.tli-multi-hydrated-archive-paths (& multi)))))))
+          (if packages-only?
+            (tli_hydrate.tli-multi-hydrated-package-paths (& multi))
+            (tli_hydrate.tli-multi-hydrated-archive-paths (& multi))))))))
 
 (define (compiler-load-session-state-tli-stdlib-hydrated?
   [state : (& CompilerLoadSessionState)]) : bool

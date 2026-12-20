@@ -1,5 +1,10 @@
 ;; Stage 1/3 shared TLI producer. The checked context and its process-local IDs stay here.
 (import compiler_abi as abi)
+(import compiler_archive as archive)
+(import linker_archive_core as ar)
+(import linker_coff_object_reader as coff)
+(import linker_elf_object_reader as elf)
+(import linker_elf_static_input as elf_input)
 (import compiler_tli_types as tli)
 (import compiler_tli_codec as codec)
 (import compiler_tli_hydrate as hydrate)
@@ -26,6 +31,7 @@
 (import sym_i64_env)
 (import stdlib.math)
 (import stdlib.byte_buf)
+(import stdlib.clone)
 (import stdlib.crypto_sha256 as sha)
 (import stdlib.fs)
 (import stdlib.hash)
@@ -4198,15 +4204,100 @@
         (ir.compiler-ir-global-storage-clone storage)
         false)]))
 
-(define (tli-source-stdlib-link [name : i64]) : i64
+;; A package TLI records module imports, not individual runtime uses.
+;; Collect undefined symbols from the partitioned objects on both fresh and
+;; cached builds. Only the linker knows which of their sections survive.
+(defenum TliSourceRefs
+  (Inactive)
+  (Unknown)
+  (Known str_map.Map))
+
+(clone.gen-clone TliSourceRefs)
+
+(define (tli-package-refs!
+  [refs : (&mut str_map.Map)]
+  [path : (& str)]
+  [target : be_state.CompilerBackendTarget]) : bool
+  (let
+    [bytes
+      (match (io.try-read-file path)
+        [(ErrIoBytes _) (return false)]
+        [(OkIoBytes data) (byte_buf.to-string data)])]
+    (match (archive.decode
+      (& bytes)
+      target
+      (ar.ArchiveIdentity 0 0)
+      (archive.default-limits))
+      [(DecodeFailed _) false]
+      [(Decoded lib)
+        (for [member (& lib.members)]
+          (let
+            [raw
+              (elf_input.member-bytes
+                (& bytes)
+                member.content-offset
+                member.content-size)]
+            (if (be_state.compiler-backend-target-elf? target)
+              (match (elf.read-object
+                (& raw)
+                (& (elf_input.compiler-request member.content-offset)))
+                [(ReadFailed _) (return false)]
+                [(ReadObject obj)
+                  (for [sym (& obj.symbols)]
+                    (match (& sym.section)
+                      [(Undefined)
+                        (str_map.insert-ref!
+                          refs
+                          (elf_input.span-name (& raw) (& sym.name))
+                          1)]
+                      [_ unit]))])
+              (match (coff.read (& raw) (& (coff.default-limits)))
+                [(Object obj)
+                  (for [sym (& obj.symbols)]
+                    (when
+                      (= sym.section 0)
+                      (str_map.insert-ref! refs (string.copy (& sym.name)) 1)))]
+                [_ (return false)]))))
+        true])))
+
+(define (tli-source-refs
+  [state : (& load.CompilerLoadSessionState)]
+  [target : be_state.CompilerBackendTarget]) : TliSourceRefs
+  (unless (lower.lower-source-keep-all-decls? state) (return (Inactive)))
+  (let
+    [refs (str_map.with-capacity 64)]
+    [paths (load.compiler-load-session-state-tli-archive-paths state true)]
+    (when (= (array-length paths) 0) (return (Unknown)))
+    (for [path (& paths)]
+      (unless (tli-package-refs! (&mut refs) path target) (return (Unknown))))
+    (Known refs)))
+
+(define (tli-source-stdlib-link [refs : (& TliSourceRefs)] [name : i64]) : i64
   (let
     [text (ir.compiler-ir-symbol-text name)]
-    (if (and
-      (load.compiler-load-stdlib-import? (& text))
-      (not (be_operand.compiler-backend-stdlib-runtime-function-name? (& text))))
-      (ir.compiler-ir-symbol
-        (be_state.compiler-backend-user-symbol-uncached text))
-      -1)))
+    (unless (tli-source-definition? (& text)) (return -1))
+    (let
+      [link (be_state.compiler-backend-user-symbol-uncached text)]
+      (match refs
+        [(Known names)
+          (unless (str_map.contains-borrowed? names (& link)) (return -1))]
+        [_ unit])
+      (ir.compiler-ir-symbol link))))
+
+(define (tli-source-definition? [name : (& str)]) : bool
+  (and
+    (load.compiler-load-stdlib-import? name)
+    (not (be_operand.compiler-backend-stdlib-runtime-function-name? name))))
+
+(define (tli-provides-source-stdlib? [program : (& ir.CompilerIrProgram)]) : bool
+  (match program
+    [(Program _ _ externs _)
+      (for [i (iterator.range 0 externs.len)]
+        (match (ir.compiler-ir-extern-seq-borrow externs i)
+          [(Extern _ _ name _ (TypeLisp) _ _ true _ _ _ _)
+            (when (tli-source-definition? name) (return true))]
+          [_ unit]))])
+  false)
 
 ;; The entry object supplies source stdlib definitions to the dependency
 ;; archives. Publish the same Internal signatures and link names as partitioning
@@ -4214,8 +4305,10 @@
 (define (tli-provide-source-stdlib
   [program : ir.CompilerIrProgram]
   [pools : ast.AstNodePoolContext]
-  [needed? : bool]) : ir.CompilerIrProgram
-  (unless needed? (return program))
+  [refs : (& TliSourceRefs)]) : ir.CompilerIrProgram
+  (match refs
+    [(Inactive) (return program)]
+    [_ unit])
   (match program
     [(Program globals functions externs authority)
       (let
@@ -4226,7 +4319,7 @@
             [name
               (match func
                 [(Function id _ _ _ _ _ _) id])]
-            [link (tli-source-stdlib-link name)]
+            [link (tli-source-stdlib-link refs name)]
             (when
               (>= link 0)
               (ir.compiler-ir-extern-builder-push!
@@ -4238,12 +4331,33 @@
             [name
               (match global
                 [(Global id _ _ _) id])]
-            [link (tli-source-stdlib-link name)]
+            [link (tli-source-stdlib-link refs name)]
             (when
               (>= link 0)
               (ir.compiler-ir-extern-builder-push!
                 (&mut out)
                 (tli-partition-global-extern pools global link true)))))
+        ;; Lowering kept the whole source closure. With no archive roots,
+        ;; restore ordinary reachability even at O0, including startup calls.
+        (when
+          (= out.len externs.len)
+          (match (opt.opt-prune-unreachable-program
+            (ast.ast-node-pool-context-type-segment-bases (& pools))
+            (& globals)
+            functions
+            (& externs)
+            false
+            false)
+            [(Program pruned kept)
+              (return
+                (opt.compiler-optimize-prune-orphan-initializers
+                  (Program
+                    (match pruned
+                      [(Filtered live) live]
+                      [(Unchanged) globals])
+                    kept
+                    externs
+                    authority)))]))
         (Program
           globals
           functions
@@ -4292,15 +4406,6 @@
   (ir.compiler-ir-instr-symbol-uses-into! instr uses)
   (for [use (& uses)]
     (tli-partition-collect-value-refs! refs (& (ir.compiler-ir-use-value use)))))
-
-(defstruct TliPartitionModuleRefs
-  (refs i64_map.Map))
-
-(define (tli-partition-module-refs-contains?
-  [mrefs : (& TliPartitionModuleRefs)]
-  [symbol-id : i64])
-  (:cold) : bool
-  (i64_map.contains? (& mrefs.refs) (ir.compiler-ir-symbol-id symbol-id)))
 
 (define (tli-partition-function-has-syscall? [func : (& ir.CompilerIrFunction)])
   (:cold) : bool
@@ -4383,7 +4488,7 @@
 (define (tli-partition-collect-module-refs
   [globals : (& ir.CompilerIrGlobalSeq)]
   [functions : (& ir.CompilerIrFunctionSeq)])
-  (:cold) : TliPartitionModuleRefs
+  (:cold) : i64_map.Map
   (let
     [refs : i64_map.Map (i64_map.with-capacity 256)]
     [uses : ir.CompilerIrUseList (ir.compiler-ir-use-list-new)]
@@ -4404,7 +4509,7 @@
                         (&mut refs)
                         (ir.compiler-ir-instr-seq-borrow instrs ii)
                         (&mut uses)))]))])]))
-    (TliPartitionModuleRefs refs)))
+    refs))
 
 (defenum TliPackageTemplates
   (None)
@@ -5110,7 +5215,7 @@
                       (ir.compiler-ir-global-builder-snapshot-seq (& g-builder))]
                     [init-functions : ir.CompilerIrFunctionSeq
                       (ir.compiler-ir-function-builder-snapshot (& f-builder))]
-                    [init-refs : TliPartitionModuleRefs
+                    [init-refs : i64_map.Map
                       (tli-partition-collect-module-refs
                         (& init-globals)
                         (& init-functions))]
@@ -5140,9 +5245,7 @@
                                   _)
                                 (when
                                   (and
-                                    (tli-partition-module-refs-contains?
-                                      (& init-refs)
-                                      fn-name)
+                                    (i64_map.contains? (& init-refs) fn-name)
                                     (opt.opt-inline-compact-ir-eligible?
                                       (& (array-ref whole-functions.slots i)))
                                     (tli-partition-cross-module-tiny-helper?
@@ -5155,7 +5258,7 @@
                                       (& (array-ref whole-functions.slots i)))))]))))]
                     [mod-functions : ir.CompilerIrFunctionSeq
                       (ir.compiler-ir-function-builder-snapshot (& f-builder))]
-                    [refs : TliPartitionModuleRefs
+                    [refs : i64_map.Map
                       (if (= cross-avail.len 0)
                         init-refs
                         (tli-partition-collect-module-refs
@@ -5173,9 +5276,7 @@
                         (match (& (array-ref whole-globals.slots i))
                           [(ir.CompilerIrGlobal.Global gl-name _ _ _)
                             (when
-                              (tli-partition-module-refs-contains?
-                                (& refs)
-                                gl-name)
+                              (i64_map.contains? (& refs) gl-name)
                               (ir.compiler-ir-global-builder-push!
                                 (&mut g-builder)
                                 (ir.compiler-ir-clone-global
@@ -5230,15 +5331,9 @@
                                   (& added-externs)
                                   (ir.compiler-ir-symbol-id name-id)))
                               (or
-                                (tli-partition-module-refs-contains?
-                                  (& refs)
-                                  name-id)
-                                (tli-partition-module-refs-contains?
-                                  (& refs)
-                                  src-id)
-                                (tli-partition-module-refs-contains?
-                                  (& refs)
-                                  link-id)))
+                                (i64_map.contains? (& refs) name-id)
+                                (i64_map.contains? (& refs) src-id)
+                                (i64_map.contains? (& refs) link-id)))
                             (i64_map.insert-ref!
                               (&mut added-externs)
                               (ir.compiler-ir-symbol-id name-id)
@@ -5258,9 +5353,7 @@
                               [fid : i64 (ir.compiler-ir-symbol-id fn-name)]
                               (when
                                 (and
-                                  (tli-partition-module-refs-contains?
-                                    (& refs)
-                                    fn-name)
+                                  (i64_map.contains? (& refs) fn-name)
                                   (not
                                     (i64_map.contains? (& added-externs) fid)))
                                 (i64_map.insert-ref! (&mut added-externs) fid 1)
@@ -5286,9 +5379,7 @@
                               [gid : i64 (ir.compiler-ir-symbol-id gl-name)]
                               (when
                                 (and
-                                  (tli-partition-module-refs-contains?
-                                    (& refs)
-                                    gl-name)
+                                  (i64_map.contains? (& refs) gl-name)
                                   (not
                                     (i64_map.contains? (& added-externs) gid)))
                                 (i64_map.insert-ref! (&mut added-externs) gid 1)

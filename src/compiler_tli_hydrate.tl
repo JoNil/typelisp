@@ -4169,47 +4169,38 @@
 
 ;; Reverse topological order of hydrated package archives, followed by the
 ;; stdlib archive last (single-pass linker order: consumer -> dep -> stdlib).
+(define (tli-multi-hydrated-package-paths [multi : (& TliMultiCatalog)]) : (__tl_dyn-array
+    String)
+  (let
+    [paths (__tl_make-array String 0)]
+    (when multi.failed (return paths))
+    (for [pos (iterator.range 0 multi.bundles.len)]
+      (let
+        [i (- (- multi.bundles.len 1) pos)]
+        (when
+          (and
+            (not (array-ref multi.bundles.slots i).is-stdlib)
+            (array-ref multi.bundles.slots i).hydrated-any
+            (not
+              (string.eq (& (array-ref multi.bundles.slots i).archive-path) "")))
+          (__tl_array-push!
+            paths
+            (string.copy (& (array-ref multi.bundles.slots i).archive-path))))))
+    paths))
+
 (define (tli-multi-hydrated-archive-paths [multi : (& TliMultiCatalog)]) : (__tl_dyn-array
     String)
-  (when multi.failed (return (__tl_make-array String 0)))
   (let
-    [bcount : i64 (tli_bundle_vec.len (& multi.bundles))]
-    [out : tli_svec.Vec (tli_svec.new)]
-    [idx : i64 (- bcount 1)]
-    (while (>= idx 0)
-      (when
-        (and
-          (not (array-ref multi.bundles.slots idx).is-stdlib)
-          (array-ref multi.bundles.slots idx).hydrated-any
-          (>
-            (string.string-length
-              (& (array-ref multi.bundles.slots idx).archive-path))
-            0))
-        (tli_svec.push-ref!
-          (&mut out)
-          (string.copy (& (array-ref multi.bundles.slots idx).archive-path))))
-      (-= idx 1))
+    [paths (tli-multi-hydrated-package-paths multi)]
     (when
-      (and multi.has-stdlib-bundle (>= multi.stdlib-bundle-index 0))
-      (when
-        (and
-          (array-ref multi.bundles.slots multi.stdlib-bundle-index).hydrated-any
-          (>
-            (string.string-length
-              (&
-                (array-ref multi.bundles.slots multi.stdlib-bundle-index).archive-path))
-            0))
-        (tli_svec.push-ref!
-          (&mut out)
+      (and (not multi.failed) (tli-multi-stdlib-hydrated? multi))
+      (let
+        [path
           (string.copy
             (&
-              (array-ref multi.bundles.slots multi.stdlib-bundle-index).archive-path)))))
-    (let
-      [n : i64 (tli_svec.len (& out))]
-      [arr : (__tl_dyn-array String) (__tl_make-array String n)]
-      (for [i (iterator.range 0 n)]
-        (set! (array-ref arr i) (string.copy (& (array-ref out.slots i)))))
-      arr)))
+              (array-ref multi.bundles.slots multi.stdlib-bundle-index).archive-path))]
+        (unless (string.eq path "") (__tl_array-push! paths path))))
+    paths))
 
 (define (tli-multi-bundle-count [multi : (& TliMultiCatalog)]) : i64
   (tli_bundle_vec.len (& multi.bundles)))

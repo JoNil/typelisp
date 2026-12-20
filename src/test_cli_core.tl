@@ -2677,6 +2677,7 @@
 
 (define (tltest-hydrate-and-finish-tli-serial!
   [program : ir.CompilerIrProgram]
+  [target : be_state.CompilerBackendTarget]
   [opt-level : i64])
   (:cold) : ir.CompilerIrProgram
   (let
@@ -2689,7 +2690,7 @@
         (tli_extract.tli-provide-source-stdlib
           program
           (ast.ast-node-pool-reader-context-current)
-          (lower.lower-source-keep-all-decls? (& load-state)))
+          (& (with-scratch (tli_extract.tli-source-refs (& load-state) target))))
         opt-level)]
     (driver.compiler-driver-finish-tli-hydrated-serial-session!)
     hydrated))
@@ -5638,7 +5639,7 @@
         [(Ok ir spans lower-state)
           (let
             [hydrated-ir : ir.CompilerIrProgram
-              (tltest-hydrate-and-finish-tli-serial! ir opt-level)]
+              (tltest-hydrate-and-finish-tli-serial! ir target opt-level)]
             [link-inputs : build_run_core.SourceToolLinkInputs
               (build_run_core.source-tool-link-inputs-with-hydrated-archives
                 (build_run_core.clone-source-tool-link-inputs
@@ -8034,7 +8035,10 @@
                 [(Ok ir spans lowered-state)
                   (let
                     [hydrated-ir : ir.CompilerIrProgram
-                      (tltest-hydrate-and-finish-tli-serial! ir opt-level)]
+                      (tltest-hydrate-and-finish-tli-serial!
+                        ir
+                        backend-target
+                        opt-level)]
                     [link-inputs : build_run_core.SourceToolLinkInputs
                       (build_run_core.source-tool-link-inputs-with-hydrated-archives
                         (build_run_core.clone-source-tool-link-inputs

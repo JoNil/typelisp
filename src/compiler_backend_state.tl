@@ -1594,11 +1594,7 @@
 
 (define (compiler-backend-state-source-archive? [state : CompilerBackendState]) : bool
   (unsafe
-    (let
-      [p (compiler-backend-state-view state)]
-      (or
-        (deref p).source-stdlib-member
-        (and (deref p).archive-runtime (not (deref p).stdlib-archive))))))
+    (deref (compiler-backend-state-view state)).source-stdlib-member))
 
 ;; Source stdlib definitions in an entry object are independently collectible
 ;; just like a library member. Both require section GC for correctness and use
