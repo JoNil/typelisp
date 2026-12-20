@@ -2949,7 +2949,6 @@
   (:cold) : source_overlay.ResultCompilerSourceOverlay
   (let
     [inputs (source_overlay.compiler-source-overlay-inputs)]
-    [cwd (compiler_load.compiler-load-invocation-cwd)]
     [root
       (string.substring
         entry
@@ -2982,7 +2981,7 @@
     (source_overlay.compiler-source-overlay-admit
       1
       root
-      cwd
+      (fs.path-normalize (compiler_load.compiler-load-invocation-cwd))
       inputs
       (source_overlay.compiler-source-overlay-default-limits))))
 

@@ -4032,6 +4032,40 @@
       (json.stringify (lsp.lsp-position line (+ column 5)))
       "},\"newText\":\"updated\"}]}")))
 
+;; A Windows invocation retains native separators even when the editor uses
+;; file URIs. Admission runs on the first open, before any imports exist.
+(test
+  lsp-import-overlay-windows-cwd
+  (let
+    [paths (compiler_load.compiler-load-active-invocation-paths)]
+    [_cwd : unit (set! paths.cwd "D:\\Work\\Project")]
+    [saved (compiler_load.compiler-command-session-enter (& paths))]
+    [wire (arena.make)]
+    [job (tc.tc-job-state-new)]
+    [uri "file:///D:/Work/Project/main.tl"]
+    [state
+      (lsp-test-deliver
+        (lsp.lsp-server-state-new)
+        (lsp-test-document-event
+          "textDocument/didOpen"
+          uri
+          "(define (main) : i64 missing)"
+          1)
+        wire
+        job)]
+    [out (lsp.lsp-frame-memory-copy-stdout)]
+    (lsp.lsp-server-state-destroy! state)
+    (tc.tc-job-state-retire-owned-storage! job)
+    (lsp.lsp-frame-memory-reset!)
+    (arena.destroy-safe! wire)
+    (unless
+      (and
+        (= (compiler_load.compiler-command-session-finish saved 0) 0)
+        (string.contains (& out) (& uri))
+        (string.contains (& out) "\"code\":\"E0201\"")
+        (not (string.contains (& out) "\"code\":\"E0301\"")))
+      (io.panic "Windows working directory displaced the document diagnostic"))))
+
 ;; The importer only exists in the editor. Its sibling stays closed and uses
 ;; an alias: references include the qualifier, while rename replaces the leaf.
 (test
