@@ -154723,6 +154723,7 @@
         [_ TcMaybeAstSourceSpan.No])]))
 
 (defstruct TcNormTileEntry
+  (decl-index i64)
   (mode i64)
   (ev-e i64)
   (phead i64)
@@ -155159,7 +155160,7 @@
       (let
         [ca (arena.tl_arena_current)]
         [rid (tc-selected-occ-id selected-root)]
-        [e (TcNormTileEntry (- qkind 1) 0 0 0 0 rid qret store)]
+        [e (TcNormTileEntry 0 (- qkind 1) 0 0 0 0 rid qret store)]
         (unsafe
           (arena.tl_arena_set tile.enc)
           (if (< tile.len (array-length tile.entries))
@@ -156644,11 +156645,24 @@
           [cf (deref (tc-state-cell-view g TcGlobalCallEffects)).call-flow]
           (and (!= cf 0) (deref (tc-state-cell-view cf TcCallFlow)).failed))))))
 
-(define (tc-tile-snap! [t : (&mut t TcNormTile)] [c : TcContext]) : unit
+(define (tc-tile-passthrough-decl? [ctx : TcContext] [decl : (& ast.AstDecl)]) : bool
+  (match decl
+    [(or (DefStruct _ _ _ cleanup _) (DefStructLifetimes _ _ _ _ cleanup _))
+      (not (ast.ast-struct-cleanup? cleanup))]
+    [(or (DefEnum _ _ cleanup _) (DefEnumLifetimes _ _ _ cleanup _))
+      (not (ast.ast-enum-cleanup? cleanup))]
+    [(or (Extern _ _ _ _ _) (DefDispatch _ _ _) (Import _ _) (IncludeStr _ _)
+         (IncludeStrComptime _ _) (IncludeStrLzss _ _) (IncludeBin _ _))
+      true]
+    [(Def _ _ mt eb) (tc-def-literal-fast-ok? ctx (& mt) eb)]
+    [_ false]))
+
+(define (tc-tile-snap! [t : (&mut t TcNormTile)] [c : TcContext] [di : i64]) : unit
   (let
     [e (&mut (array-ref t.entries (- t.len 1)))]
     [g (tc-gce-addr c)]
     [s (tc-sp-addr c)]
+    (set! e.decl-index di)
     (set! e.ev-e t.ev.len)
     (unsafe
       (when
@@ -156768,7 +156782,7 @@
       (let
         [e (&mut (array-ref t.entries i))]
         [md e.mode]
-        [d (ast.ast-decl-list-ref-borrowed ds (+ t.first i))]
+        [d (ast.ast-decl-list-ref-borrowed ds e.decl-index)]
         (when
           (< fa 0)
           (tc-body-early-exit-function-start! bs)
@@ -156866,7 +156880,7 @@
       (arena.tl_arena_set t.ev.arena)
       (arena.tl_region_reset t.mark)
       (arena.tl_arena_set enc))
-    (when (>= fa 0) (set! t.first (+ t.first fa)))
+    (when (>= fa 0) (set! t.first (array-ref t.entries fa).decl-index))
     (set! t.ev.items (__tl_make-array TcTileEvent 0))
     (set! t.ev.len 0)
     (let
@@ -156880,7 +156894,9 @@
     (tc-type-env-retire-function-store! js)
     (if (< fa 0)
       -1
-      (tc-decl-err! ctx ds dg t.first (string.copy (& t.path)) fm t.end))))
+      (begin
+        (tc-poison-observation-reset!)
+        (tc-decl-err! ctx ds dg t.first (string.copy (& t.path)) fm t.end)))))
 
 (define (tc-check-decls-with-paths-in-module-env
   [ctx : TcContext]
@@ -157082,19 +157098,25 @@
                   (if skip?
                     0
                     obs.address)]
-                (set!
-                  tile.allow?
+                [non-ct? (and tiling? (not (ast.ast-decl-comptime-only? decl)))]
+                [is-fn?
                   (and
-                    tiling?
-                    (not (ast.ast-decl-comptime-only? decl))
+                    non-ct?
                     (match decl
                       [(DefFn _ _ _ _ _ _) true]
-                      [_ false])))
+                      [_ false]))]
+                [pass?
+                  (and
+                    (> tile.len 0)
+                    non-ct?
+                    (not is-fn?)
+                    (tc-tile-passthrough-decl? dctx decl))]
+                (set! tile.allow? is-fn?)
                 (when
                   (and
                     (> tile.len 0)
                     (or
-                      (not tile.allow?)
+                      (and (not tile.allow?) (not pass?))
                       (!= dctx.type-module-id tile.ctx.type-module-id)
                       (!= cprov tile.prov)
                       (!= cobs tile.obs)
@@ -157152,7 +157174,7 @@
                   (when
                     (!= tile.result 0)
                     (tc-global-effect-bind-query-path! dctx (& dp) decl true)
-                    (tc-tile-snap! (&mut tile) dctx)
+                    (tc-tile-snap! (&mut tile) dctx ci)
                     (when
                       (= tile.len 1)
                       (set! tile.ctx dctx)
@@ -157162,7 +157184,17 @@
                       (set! tile.path (string.copy (& dp)))
                       (set! tile.obs cobs))
                     (+= ci 1)
-                    (set! flush? (or (>= tile.len 24) (>= tile.occ 4096)))
+                    (set! flush? (or (>= tile.len 64) (>= tile.occ 8192)))
+                    (continue))
+                  (when
+                    (and
+                      pass?
+                      (not tc-poison-observed)
+                      (match (& checked)
+                        [(Ok) true]
+                        [_ false]))
+                    (+= ci 1)
+                    (set! sum (tc-summary-add-decl sum decl))
                     (continue))
                   (when
                     (> tile.len 0)
