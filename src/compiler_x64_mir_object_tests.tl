@@ -3576,3 +3576,175 @@ sib_empty_base:
         "located abort calls with abort rows stay distinct")
       (unwrap-object (mir_obj.mir-object-unit-assemble (& ou) false))
       unit)))
+
+(test
+  mir-object-cold-text-section-placement-and-policy
+  ;; ELF cold-text = true routes non-function-section cold functions (and cold
+  ;; outliner helpers) into `.text.cold` while keeping warm functions in `.text`,
+  ;; function-section functions in `.text.<sym>`, and abort thunks in COMDAT.
+  ;; ELF cold-text = false (-Os / non-closed) and Windows COFF keep `.text`.
+  (for [mode (iterator.range 0 3)]
+    (let
+      [coff? : bool (= mode 2)]
+      [cold-text? : bool (!= mode 1)]
+      [sink (mir_obj.mir-data-sink-new coff? false)]
+      [bw (mir_obj.mir-fn-builder-new)]
+      [bc (mir_obj.mir-fn-builder-new)]
+      [bf (mir_obj.mir-fn-builder-new)]
+      (mir_obj.mir-fn-builder-begin-block! (&mut bw))
+      (mir_obj.mir-fn-builder-push-instr!
+        (&mut bw)
+        mir_obj.mir-op-mov-ri
+        8
+        0
+        0
+        0
+        0
+        0
+        0
+        1)
+      (mir_obj.mir-fn-builder-push-instr!
+        (&mut bw)
+        mir_obj.mir-op-ret
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0)
+      (mir_obj.mir-fn-builder-commit! sink "warm_fn" false false 16 (& bw))
+      (mir_obj.mir-fn-builder-begin-block! (&mut bc))
+      (let
+        [ab-sym
+          (mir_obj.mir-fn-builder-intern-sym! (&mut bc) "tl_oob_abort_at")]
+        (mir_obj.mir-fn-builder-push-instr!
+          (&mut bc)
+          mir_obj.mir-op-call-sym
+          0
+          0
+          0
+          0
+          0
+          0
+          1
+          ab-sym))
+      (mir_obj.mir-fn-builder-add-abort-row!
+        (&mut bc)
+        1
+        4097
+        ".L_tl_abort_path_l1_cold"
+        "cold.tl")
+      (mir_obj.mir-fn-builder-push-instr!
+        (&mut bc)
+        mir_obj.mir-op-ud2
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0)
+      (mir_obj.mir-fn-builder-commit! sink "cold_fn" false true 1 (& bc))
+      (mir_obj.mir-fn-builder-begin-block! (&mut bf))
+      (mir_obj.mir-fn-builder-push-instr!
+        (&mut bf)
+        mir_obj.mir-op-ret
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0)
+      (mir_obj.mir-fn-builder-commit! sink "cold_fsec_fn" true true 1 (& bf))
+      (mir_obj.mir-data-sink-ensure-oob-const-thunk!
+        sink
+        "tl_abort_thunk.oob.3"
+        6
+        3)
+      (let
+        [ou (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+        (set! ou.cold-text cold-text?)
+        (let
+          [parser (mir_obj.mir-object-new-reader (& ou))]
+          (match (mir_obj.mir-object-populate-reader! (&mut parser) (& ou))
+            [(Ok _) unit]
+            [(Err reason) (io.panic reason)])
+          (let
+            [text-sec (asm_layout.section-index (& parser.image) ".text")]
+            [cold-sec (asm_layout.section-index (& parser.image) ".text.cold")]
+            [warm-id (sym.lookup-named (& parser.image.table) "warm_fn")]
+            [cold-id (sym.lookup-named (& parser.image.table) "cold_fn")]
+            [fsec-id (sym.lookup-named (& parser.image.table) "cold_fsec_fn")]
+            (test.assert-true (>= text-sec 0) ".text section exists")
+            (test.assert-i64-eq
+              (array-ref parser.image.table.entries.slots warm-id).position.section
+              text-sec
+              "warm function stays in .text")
+            (if (= mode 0)
+              (begin
+                (test.assert-true
+                  (>= cold-sec 0)
+                  "ELF cold-text=true creates .text.cold")
+                (test.assert-i64-eq
+                  (array-ref parser.image.items.slots cold-sec).flags
+                  6
+                  ".text.cold has SHF_ALLOC|SHF_EXECINSTR")
+                (test.assert-i64-eq
+                  (array-ref parser.image.table.entries.slots cold-id).position.section
+                  cold-sec
+                  "ELF cold function lands in .text.cold")
+                (test.assert-true
+                  (!=
+                    (array-ref parser.image.table.entries.slots fsec-id).position.section
+                    cold-sec)
+                  "function-section cold function stays in its own section"))
+              (begin
+                (test.assert-i64-eq
+                  cold-sec
+                  -1
+                  "ELF cold-text=false and COFF do not create .text.cold")
+                (test.assert-i64-eq
+                  (array-ref parser.image.table.entries.slots cold-id).position.section
+                  text-sec
+                  "cold function stays in .text when cold-text is disabled or COFF")))
+            (unwrap-object (mir_obj.mir-object-unit-assemble (& ou) false))
+            unit))))))
+
+(test
+  mir-object-detach-cold-text-policy-flags
+  ;; Verify mir-data-sink-detach-and-finish matches legacy cold-section policy:
+  ;; enabled only for closed Linux ELF -O2 (non-Os, non-debug, non-shared, non-PIC).
+  (for [c (iterator.range 0 6)]
+    (let
+      [target
+        (if (= c 5)
+          (be_state.CompilerBackendTarget.Windows)
+          (be_state.CompilerBackendTarget.Linux))]
+      [st
+        (be_state.compiler-backend-state-new
+          (ci.intern-compat-state-capture-active))]
+      [sink (mir_obj.mir-data-sink-attach! st target)]
+      (be_state.compiler-backend-state-set-opt-level! st 2)
+      (be_state.compiler-backend-state-set-closed-link! st true)
+      (be_state.compiler-backend-state-set-optimize-for-size! st (= c 1))
+      (be_state.compiler-backend-state-set-debug-info! st (= c 2))
+      (be_state.compiler-backend-state-set-emission-target-policy!
+        st
+        (be_state.compiler-backend-target-policy-for-code-model target (= c 3)))
+      (be_state.compiler-backend-state-set-absolute-switch-ok!
+        st
+        (and (!= c 3) (!= c 4) (!= c 5)))
+      (match (mir_obj.mir-data-sink-detach-and-finish
+        st
+        sink
+        (be_state.ResultCompilerBackendBuffer.Ok (text_buf.empty)))
+        [(Err _) (io.panic "unexpected detach error")]
+        [(Ok ou)
+          (test.assert-true
+            (= ou.cold-text (= c 0))
+            "cold-text enabled iff closed Linux ELF -O2 non-Os non-debug non-shared non-PIC")]))))
