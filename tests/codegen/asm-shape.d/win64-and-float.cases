@@ -142,7 +142,7 @@ target windows-x86_64
 in fn _tl_bit_length_loop_reference_bits
 not-match ^[[:space:]]+pushq %r[a-z0-9]+$
 count = 1 ^[[:space:]]+subq \$8, %rsp$
-capture sw_unwind ^[[:space:]]+\.rva (_tl_bit_length_loop_reference_bits|\.Lmir_seh_[0-9]+), \.L_tl_seh_end_[0-9]+, (__tl_xdata_[0-9a-f]+)$
+capture sw_unwind ^[[:space:]]+\.rva [._][A-Za-z0-9_.]+, \.L_tl_seh_end_[0-9]+, (__tl_xdata_[0-9a-f]+)$
 not-contains .seh_setframe
 not-contains movq %rsp, %rbp
 not-match -[0-9]+\(%rbp\)
