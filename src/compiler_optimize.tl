@@ -2935,17 +2935,13 @@
                               (&mut builder)
                               (ir.ir-cast dst (Var src) (U64) (I64))))]
                         [_
-                          (ir.compiler-ir-instr-builder-append-seq-range!
+                          (ir.compiler-ir-instr-builder-push!
                             (&mut builder)
-                            instrs
-                            i
-                            (+ i 1))])]
+                            (ir.compiler-ir-instr-seq-ref instrs i))])]
                     [else
-                      (ir.compiler-ir-instr-builder-append-seq-range!
+                      (ir.compiler-ir-instr-builder-push!
                         (&mut builder)
-                        instrs
-                        i
-                        (+ i 1))])))
+                        (ir.compiler-ir-instr-seq-ref instrs i))])))
               (ir.compiler-ir-instr-builder-to-seq builder)))]
         (for [i (iterator.range 0 n)]
           (when
@@ -5250,11 +5246,9 @@
       (let
         [kind : i64 (array-ref plan.kind index)]
         (if (= kind (opt-bitfold-kind-none))
-          (ir.compiler-ir-instr-builder-append-seq-range!
+          (ir.compiler-ir-instr-builder-push!
             (&mut builder)
-            instrs
-            index
-            (+ index 1))
+            (ir.compiler-ir-instr-seq-ref instrs index))
           (match (& (array-ref instrs.slots index))
             [(BinOp dst _ _ _ ty)
               (opt-bitfold-emit!
@@ -6007,11 +6001,11 @@
                                             [_ false])]
                                         (unless
                                           drop?
-                                          (ir.compiler-ir-instr-builder-append-seq-range!
+                                          (ir.compiler-ir-instr-builder-push!
                                             (&mut builder)
-                                            instrs
-                                            ii
-                                            (+ ii 1)))))
+                                            (ir.compiler-ir-instr-seq-ref
+                                              instrs
+                                              ii)))))
                                     (Block
                                       label
                                       (ir.compiler-ir-instr-builder-to-seq
@@ -41688,21 +41682,15 @@
             [(Some dst)
               (unless
                 (opt-lftr-in-kills-from? kills kill-count dst)
-                (if (= dst compare-dst)
-                  (ir.compiler-ir-instr-builder-push!
-                    (&mut builder)
-                    (ir.clone-compiler-ir-instr compare))
-                  (ir.compiler-ir-instr-builder-append-seq-range!
-                    (&mut builder)
-                    instrs
-                    index
-                    (+ index 1))))]
+                (ir.compiler-ir-instr-builder-push!
+                  (&mut builder)
+                  (if (= dst compare-dst)
+                    (ir.clone-compiler-ir-instr compare)
+                    (ir.compiler-ir-instr-seq-ref instrs index))))]
             [(None)
-              (ir.compiler-ir-instr-builder-append-seq-range!
+              (ir.compiler-ir-instr-builder-push!
                 (&mut builder)
-                instrs
-                index
-                (+ index 1))]))
+                (ir.compiler-ir-instr-seq-ref instrs index))]))
         (ir.compiler-ir-instr-builder-to-seq builder))]))
 
 (define (opt-lftr-rewrite-blocks!
@@ -43327,11 +43315,9 @@
               (ir.compiler-ir-instr-builder-push! (&mut body) instr))))
         (when
           (> (array-ref sunk i) 0)
-          (ir.compiler-ir-instr-builder-append-seq-range!
+          (ir.compiler-ir-instr-builder-push!
             (&mut body)
-            instrs
-            (- (array-ref sunk i) 1)
-            (+ (- (array-ref sunk i) 1) 1)))
+            (ir.compiler-ir-instr-seq-ref instrs (- (array-ref sunk i) 1))))
         (ir.compiler-ir-instr-builder-push! (&mut body) conj)
         (ir.compiler-ir-instr-builder-push!
           (&mut body)
@@ -50511,11 +50497,9 @@
             (set! unit-mul-dst -1)
             (when
               changed?
-              (ir.compiler-ir-instr-builder-append-seq-range!
+              (ir.compiler-ir-instr-builder-push!
                 (&mut builder)
-                instrs
-                index
-                (+ index 1))))
+                (ir.compiler-ir-instr-seq-ref instrs index))))
           (let
             [rewritten : ir.CompilerIrInstr
               (opt-sccp-rewrite-instr
@@ -50534,11 +50518,9 @@
                   builder
                   (ir.compiler-ir-instr-builder-with-capacity count))
                 (for [prev (iterator.range 0 index)]
-                  (ir.compiler-ir-instr-builder-append-seq-range!
+                  (ir.compiler-ir-instr-builder-push!
                     (&mut builder)
-                    instrs
-                    prev
-                    (+ prev 1)))
+                    (ir.compiler-ir-instr-seq-ref instrs prev)))
                 (set! changed? true))
               (let
                 [emit : ir.CompilerIrInstr
@@ -50575,11 +50557,9 @@
                     builder
                     (ir.compiler-ir-instr-builder-with-capacity count))
                   (for [prev (iterator.range 0 index)]
-                    (ir.compiler-ir-instr-builder-append-seq-range!
+                    (ir.compiler-ir-instr-builder-push!
                       (&mut builder)
-                      instrs
-                      prev
-                      (+ prev 1)))
+                      (ir.compiler-ir-instr-seq-ref instrs prev)))
                   (set! changed? true))
                 (when
                   changed?
@@ -58823,49 +58803,35 @@
     [builder : ir.CompilerIrInstrBuilder
       (ir.compiler-ir-instr-builder-with-capacity count)]
     (for [pos (iterator.range 0 first)]
-      (ir.compiler-ir-instr-builder-append-seq-range!
+      (ir.compiler-ir-instr-builder-push!
         (&mut builder)
-        instrs
-        pos
-        (+ pos 1)))
+        (ir.compiler-ir-instr-seq-ref instrs pos)))
     (for [pos (iterator.range first count)]
       (if (array-ref moved pos)
-        (ir.compiler-ir-instr-builder-append-seq-range!
+        (ir.compiler-ir-instr-builder-push!
           (&mut builder)
-          instrs
-          pos
-          (+ pos 1))
+          (ir.compiler-ir-instr-seq-ref instrs pos))
         unit))
-    (ir.compiler-ir-instr-builder-append-seq-range!
+    (ir.compiler-ir-instr-builder-push!
       (&mut builder)
-      instrs
-      (if (< min-pos max-pos)
-        min-pos
-        max-pos)
-      (+
+      (ir.compiler-ir-instr-seq-ref
+        instrs
         (if (< min-pos max-pos)
           min-pos
-          max-pos)
-        1))
-    (ir.compiler-ir-instr-builder-append-seq-range!
+          max-pos)))
+    (ir.compiler-ir-instr-builder-push!
       (&mut builder)
-      instrs
-      (if (< min-pos max-pos)
-        max-pos
-        min-pos)
-      (+
+      (ir.compiler-ir-instr-seq-ref
+        instrs
         (if (< min-pos max-pos)
           max-pos
-          min-pos)
-        1))
+          min-pos)))
     (for [pos (iterator.range first count)]
       (if (or (array-ref moved pos) (= pos min-pos) (= pos max-pos))
         unit
-        (ir.compiler-ir-instr-builder-append-seq-range!
+        (ir.compiler-ir-instr-builder-push!
           (&mut builder)
-          instrs
-          pos
-          (+ pos 1))))
+          (ir.compiler-ir-instr-seq-ref instrs pos))))
     (ir.compiler-ir-instr-builder-to-seq builder)))
 
 (define (opt-bounds-dom-widen-mark-check!
@@ -60731,11 +60697,9 @@
         (opt-bounds-dom-range-fresh-var state)
         -1)]
     (for [pos (iterator.range 0 (- count 2))]
-      (ir.compiler-ir-instr-builder-append-seq-range!
+      (ir.compiler-ir-instr-builder-push!
         (&mut builder)
-        instrs
-        pos
-        (+ pos 1)))
+        (ir.compiler-ir-instr-seq-ref instrs pos)))
     (ir.compiler-ir-instr-builder-push!
       (&mut builder)
       (ir.ir-cast idx-var idx (I64) (U64)))
@@ -60754,11 +60718,9 @@
           (Var bound-var)
           (deref bound))
         (U64)))
-    (ir.compiler-ir-instr-builder-append-seq-range!
+    (ir.compiler-ir-instr-builder-push!
       (&mut builder)
-      instrs
-      (- count 1)
-      (+ (- count 1) 1))
+      (ir.compiler-ir-instr-seq-ref instrs (- count 1)))
     (ir.compiler-ir-instr-builder-to-seq builder)))
 
 (define (opt-bounds-dom-range-merge-block
@@ -63811,11 +63773,9 @@
                                     (and
                                       (> i (- definition words))
                                       (<= i definition))
-                                    (ir.compiler-ir-instr-builder-append-seq-range!
+                                    (ir.compiler-ir-instr-builder-push!
                                       (&mut out)
-                                      instrs
-                                      i
-                                      (+ i 1))))
+                                      (ir.compiler-ir-instr-seq-ref instrs i))))
                                 (ir.compiler-ir-instr-builder-push!
                                   (&mut out)
                                   (TailCall
@@ -67696,11 +67656,9 @@
                   ty)))
             (unless is-counter? (+= chain 1)))]
         [_
-          (ir.compiler-ir-instr-builder-append-seq-range!
+          (ir.compiler-ir-instr-builder-push!
             (&mut builder)
-            instrs
-            index
-            (+ index 1))]))
+            (ir.compiler-ir-instr-seq-ref instrs index))]))
     (ir.compiler-ir-instr-builder-to-seq builder)))
 
 (define (opt-unroll-retarget-instr
@@ -70040,11 +69998,9 @@
             (opt-loop-call-phi-drop-self inputs self-label)
             ty))]
       [_
-        (ir.compiler-ir-instr-builder-append-seq-range!
+        (ir.compiler-ir-instr-builder-push!
           (&mut builder)
-          instrs
-          index
-          (+ index 1))])
+          (ir.compiler-ir-instr-seq-ref instrs index))])
     (opt-loop-call-emit-phis!
       (&mut builder)
       instrs
@@ -70803,11 +70759,9 @@
                 (for [pi (iterator.range 0 shape.phi-count)]
                   (when
                     (< (array-ref step-at pi) 0)
-                    (ir.compiler-ir-instr-builder-append-seq-range!
+                    (ir.compiler-ir-instr-builder-push!
                       (&mut builder)
-                      instrs
-                      pi
-                      (+ pi 1))))
+                      (ir.compiler-ir-instr-seq-ref instrs pi))))
                 (for [pi (iterator.range 0 shape.phi-count)]
                   (when
                     (>= (array-ref step-at pi) 0)
@@ -88032,11 +87986,9 @@
     (for [next (iterator.range 0 count)]
       (if (opt-bce-version-keep-contains? drop next)
         unit
-        (ir.compiler-ir-instr-builder-append-seq-range!
+        (ir.compiler-ir-instr-builder-push!
           (&mut builder)
-          instrs
-          next
-          (+ next 1))))
+          (ir.compiler-ir-instr-seq-ref instrs next))))
     (ir.compiler-ir-instr-builder-to-seq builder)))
 
 ;; The block with `moved` spliced in ahead of its terminator. `target` is the
@@ -88053,17 +88005,13 @@
     [builder : ir.CompilerIrInstrBuilder
       (ir.compiler-ir-instr-builder-with-capacity (+ count moved-count))]
     (for [next (iterator.range 0 (- count 1))]
-      (ir.compiler-ir-instr-builder-append-seq-range!
+      (ir.compiler-ir-instr-builder-push!
         (&mut builder)
-        instrs
-        next
-        (+ next 1)))
+        (ir.compiler-ir-instr-seq-ref instrs next)))
     (for [next (iterator.range 0 moved-count)]
-      (ir.compiler-ir-instr-builder-append-seq-range!
+      (ir.compiler-ir-instr-builder-push!
         (&mut builder)
-        moved
-        next
-        (+ next 1)))
+        (ir.compiler-ir-instr-seq-ref moved next)))
     (ir.compiler-ir-instr-builder-push!
       (&mut builder)
       (if (< target 0)
@@ -88588,11 +88536,9 @@
     [builder : ir.CompilerIrInstrBuilder
       (ir.compiler-ir-instr-builder-with-capacity (+ count 1))]
     (for [next (iterator.range 0 count)]
-      (ir.compiler-ir-instr-builder-append-seq-range!
+      (ir.compiler-ir-instr-builder-push!
         (&mut builder)
-        at
-        next
-        (+ next 1)))
+        (ir.compiler-ir-instr-seq-ref at next)))
     (ir.compiler-ir-instr-builder-push!
       (&mut builder)
       (ir.CompilerIrInstr.Jump exit-label))
@@ -95570,21 +95516,15 @@
     (for [index (iterator.range 0 last)]
       (if (= index def-index)
         unit
-        (ir.compiler-ir-instr-builder-append-seq-range!
+        (ir.compiler-ir-instr-builder-push!
           (&mut builder)
-          instrs
-          index
-          (+ index 1))))
-    (ir.compiler-ir-instr-builder-append-seq-range!
+          (ir.compiler-ir-instr-seq-ref instrs index))))
+    (ir.compiler-ir-instr-builder-push!
       (&mut builder)
-      instrs
-      def-index
-      (+ def-index 1))
-    (ir.compiler-ir-instr-builder-append-seq-range!
+      (ir.compiler-ir-instr-seq-ref instrs def-index))
+    (ir.compiler-ir-instr-builder-push!
       (&mut builder)
-      instrs
-      last
-      (+ last 1))
+      (ir.compiler-ir-instr-seq-ref instrs last))
     (ir.compiler-ir-instr-builder-to-seq builder)))
 
 (define (opt-cmp-sink-find-move [block : (& ir.CompilerIrBlock)]) : i64
@@ -98872,11 +98812,9 @@
           (= move-target target)
           (for [index
             (iterator.range 0 (ir.compiler-ir-instr-seq-count (& instrs)))]
-            (ir.compiler-ir-instr-builder-append-seq-range!
+            (ir.compiler-ir-instr-builder-push!
               builder
-              instrs
-              index
-              (+ index 1))))])))
+              (ir.compiler-ir-instr-seq-ref instrs index))))])))
 
 (define (opt-successor-sink-rewrite-block
   [moves : (& moves OptSuccessorSinkMoves)]
@@ -98894,11 +98832,9 @@
             (opt-successor-sink-push-target-moves! moves label (&mut builder)))
           (unless
             (opt-successor-sink-source-index? moves label index)
-            (ir.compiler-ir-instr-builder-append-seq-range!
+            (ir.compiler-ir-instr-builder-push!
               (&mut builder)
-              instrs
-              index
-              (+ index 1))))
+              (ir.compiler-ir-instr-seq-ref instrs index))))
         (when
           (= phi-end count)
           (opt-successor-sink-push-target-moves! moves label (&mut builder)))
@@ -98928,11 +98864,9 @@
                 [_ false])]
             (if dead?
               (opt-remove-instr-uses! stripped-uses instr)
-              (ir.compiler-ir-instr-builder-append-seq-range!
+              (ir.compiler-ir-instr-builder-push!
                 (&mut builder)
-                instrs
-                index
-                (+ index 1)))))
+                (ir.compiler-ir-instr-seq-ref instrs index)))))
         (Block label (ir.compiler-ir-instr-builder-to-seq builder)))]))
 
 (define (opt-successor-sink-blocks-have-dead-pack?
@@ -99198,11 +99132,11 @@
                   [(Some opt-blk)
                     (match opt-blk
                       [(Block _ source)
-                        (ir.compiler-ir-instr-builder-append-seq-range!
+                        (ir.compiler-ir-instr-builder-push!
                           (&mut out)
-                          source
-                          (array-ref st.def-pos var)
-                          (+ (array-ref st.def-pos var) 1))])]
+                          (ir.compiler-ir-instr-seq-ref
+                            source
+                            (array-ref st.def-pos var)))])]
                   [(No) unit]))))
           (let
             [instr (ir.compiler-ir-instr-seq-ref instrs pos)]
@@ -101138,7 +101072,7 @@
   [bldr : (&mut ir.CompilerIrInstrBuilder)]
   [ins : (& ins ir.CompilerIrInstrSeq)]
   [i : i64]) : unit
-  (ir.compiler-ir-instr-builder-append-seq-range! bldr ins i (+ i 1)))
+  (ir.compiler-ir-instr-builder-push! bldr (ir.compiler-ir-instr-seq-ref ins i)))
 
 (define (opt-slot-fwd-push-range!
   [bldr : (&mut ir.CompilerIrInstrBuilder)]
@@ -105611,11 +105545,9 @@
     (for [pos (iterator.range 0 (- instrs.len count))]
       (unless
         (= pos drop)
-        (ir.compiler-ir-instr-builder-append-seq-range!
+        (ir.compiler-ir-instr-builder-push!
           (&mut builder)
-          instrs
-          pos
-          (+ pos 1))))
+          (ir.compiler-ir-instr-seq-ref instrs pos))))
     (ir.compiler-ir-instr-builder-append-seq-range!
       (&mut builder)
       (& tail)
@@ -107086,11 +107018,9 @@
     (for [cursor (iterator.range plan.cut count)]
       (unless
         (array-ref plan.drop cursor)
-        (ir.compiler-ir-instr-builder-append-seq-range!
+        (ir.compiler-ir-instr-builder-push!
           (&mut builder)
-          instrs
-          cursor
-          (+ cursor 1))))
+          (ir.compiler-ir-instr-seq-ref instrs cursor))))
     (ir.compiler-ir-instr-builder-to-seq builder)))
 
 (define (opt-bg-hoisted-for-label
@@ -108201,11 +108131,9 @@
                           at
                           (opt_dense_i64_vec.get cands (+ (* latch 6) 5) -1))]
                       (while (< at end)
-                        (ir.compiler-ir-instr-builder-append-seq-range!
+                        (ir.compiler-ir-instr-builder-push!
                           (&mut builder)
-                          site-instrs
-                          at
-                          (+ at 1))
+                          (ir.compiler-ir-instr-seq-ref site-instrs at))
                         (+= at 1)))]))
               (when
                 (not (or (< j first) (and (>= j step) (< j step-end))))
@@ -137280,11 +137208,9 @@
           cell
           uses
           (ir.compiler-ir-instr-seq-borrow instrs index))
-        (ir.compiler-ir-instr-builder-append-seq-range!
+        (ir.compiler-ir-instr-builder-push!
           (&mut builder)
-          instrs
-          index
-          (+ index 1))))
+          (ir.compiler-ir-instr-seq-ref instrs index))))
     (ir.compiler-ir-instr-builder-to-seq builder)))
 
 (define (opt-global-snapshot-prune-blocks-maybe
@@ -144874,11 +144800,9 @@
                 (+ at 1))
               (when
                 (>= plan.step-index 0)
-                (ir.compiler-ir-instr-builder-append-seq-range!
+                (ir.compiler-ir-instr-builder-push!
                   (&mut b)
-                  instrs
-                  plan.step-index
-                  (+ plan.step-index 1)))
+                  (ir.compiler-ir-instr-seq-ref instrs plan.step-index)))
               (ir.compiler-ir-instr-builder-push!
                 (&mut b)
                 (ir.ir-binop
