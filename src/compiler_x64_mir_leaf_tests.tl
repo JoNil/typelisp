@@ -2631,7 +2631,7 @@
     (push-load! (&mut b) rbx rbx 0)
     (push-load! (&mut b) r15 rsp 0x90)
     (push-load! (&mut b) r15 r15 8)
-    (mir_leaf.compact-block! (&mut b) 0 true (&mut tails))
+    (mir_leaf.compact-block! (&mut b) 0 0 true (&mut tails))
     (test.assert-i64-eq b.instrs.len 3 "the second slot reload is dropped")
     (let
       [ld : mir_obj.MirInstr (array-ref b.instrs.slots 0)]
@@ -2667,7 +2667,7 @@
       0
       0)
     (push-load! (&mut b) r15 rsp 0x90)
-    (mir_leaf.compact-block! (&mut b) 0 true (&mut tails))
+    (mir_leaf.compact-block! (&mut b) 0 0 true (&mut tails))
     (test.assert-i64-eq b.instrs.len 4 "both slot reloads stay")
     (let
       [ld : mir_obj.MirInstr (array-ref b.instrs.slots 0)]
@@ -2708,7 +2708,7 @@
       0
       0)
     (push-load! (&mut b) r15 rsp 0x90)
-    (mir_leaf.compact-block! (&mut b) 0 true (&mut tails))
+    (mir_leaf.compact-block! (&mut b) 0 0 true (&mut tails))
     (test.assert-i64-eq b.instrs.len 3 "both slot reloads stay")
     (let
       [ld : mir_obj.MirInstr (array-ref b.instrs.slots 0)]
@@ -9778,7 +9778,7 @@ extern @g symbol \"g\" : (-> i64 i64) abi c
           0
           0)
         (push-ins! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0)
-        (mir_leaf.compact-block! (&mut b) start false (&mut ends)))
+        (mir_leaf.compact-block! (&mut b) start start false (&mut ends)))
       (test.assert-i64-eq
         (count-ops (& b) op)
         (if (< k 2)
@@ -9837,7 +9837,7 @@ extern @g symbol \"g\" : (-> i64 i64) abi c
                   (array-ref row 7)
                   0)))))
         (push-ins! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0)
-        (mir_leaf.compact-block! (&mut b) 0 true (&mut ends))
+        (mir_leaf.compact-block! (&mut b) 0 0 true (&mut ends))
         (for [i (iterator.range 0 3)]
           (test.assert-i64-eq
             (count-ops
@@ -9875,7 +9875,7 @@ extern @g symbol \"g\" : (-> i64 i64) abi c
             0
             1
             (mir_obj.mir-pack-disp-imm (+ (* 8 i) (* 16 (/ i 2))) 0)))
-        (mir_leaf.compact-block! (&mut b) 0 true (&mut ends))
+        (mir_leaf.compact-block! (&mut b) 0 0 true (&mut ends))
         (test.assert-i64-eq
           (count-ops (& b) mir_obj.mir-op-store-xmm)
           2
@@ -10899,7 +10899,7 @@ good:
         (push-ins! (&mut b) mir_obj.mir-op-xorps-zero 16 11 0 0 0)
         (push-ins! (&mut b) mir_obj.mir-op-mov-ri 8 11 0 0 imm)
         (push-ins! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0)
-        (mir_leaf.compact-block! (&mut b) 0 true (&mut ends))
+        (mir_leaf.compact-block! (&mut b) 0 0 true (&mut ends))
         (test.assert-i64-eq
           (count-ops (& b) mir_obj.mir-op-mov-ri)
           1
@@ -10924,7 +10924,7 @@ good:
           (if same?
             c-big
             c-other))
-        (mir_leaf.compact-block! (&mut b) 0 true (&mut ends))
+        (mir_leaf.compact-block! (&mut b) 0 0 true (&mut ends))
         (test.assert-i64-eq
           (count-ops (& b) mir_obj.mir-op-mov-ri)
           (if same?
@@ -10939,7 +10939,7 @@ good:
       (push-ins! (&mut b) mir_obj.mir-op-mov-ri 8 11 0 0 c-big)
       (push-ins! (&mut b) mir_obj.mir-op-mov-rr 8 10 11 0 0)
       (push-ins! (&mut b) mir_obj.mir-op-mov-ri 8 10 0 0 c-big)
-      (mir_leaf.compact-block! (&mut b) 0 true (&mut ends))
+      (mir_leaf.compact-block! (&mut b) 0 0 true (&mut ends))
       (test.assert-i64-eq
         (count-ops (& b) mir_obj.mir-op-mov-ri)
         1
@@ -10988,7 +10988,7 @@ good:
             (array-ref row 5)
             (array-ref row 6))
           (push-ins! (&mut b) mir_obj.mir-op-mov-ri 8 reg 0 0 c-hi32)
-          (mir_leaf.compact-block! (&mut b) 0 true (&mut ends))
+          (mir_leaf.compact-block! (&mut b) 0 0 true (&mut ends))
           (test.assert-i64-eq
             (count-ops (& b) mir_obj.mir-op-mov-ri)
             2
@@ -11001,7 +11001,7 @@ good:
       (push-ins! (&mut b) mir_obj.mir-op-mov-ri 8 11 0 0 5)
       (push-ins! (&mut b) mir_obj.mir-op-alu-ri 4 11 0 0 0)
       (push-ins! (&mut b) mir_obj.mir-op-mov-ri 8 11 0 0 5)
-      (mir_leaf.compact-block! (&mut b) 0 true (&mut ends))
+      (mir_leaf.compact-block! (&mut b) 0 0 true (&mut ends))
       (test.assert-i64-eq
         (count-ops (& b) mir_obj.mir-op-mov-ri)
         2
@@ -11013,7 +11013,7 @@ good:
       (push-ins! (&mut b) mir_obj.mir-op-mov-ri 8 11 0 0 c-big)
       (mir_obj.mir-fn-builder-begin-block! (&mut b))
       (push-ins! (&mut b) mir_obj.mir-op-mov-ri 8 11 0 0 c-big)
-      (mir_leaf.compact-block! (&mut b) 1 true (&mut ends))
+      (mir_leaf.compact-block! (&mut b) 1 1 true (&mut ends))
       (test.assert-i64-eq
         (count-ops (& b) mir_obj.mir-op-mov-ri)
         2
@@ -11037,7 +11037,7 @@ good:
           1
           imm)
         (push-ins! (&mut b) mir_obj.mir-op-mov-ri 8 10 0 0 imm)
-        (mir_leaf.compact-block! (&mut b) 0 true (&mut ends))
+        (mir_leaf.compact-block! (&mut b) 0 0 true (&mut ends))
         (test.assert-i64-eq b.instrs.len 2 "third mov-ri dropped")
         (test.assert-i64-eq
           (cast (array-ref b.instrs.slots 0).op : i64)
@@ -11066,7 +11066,7 @@ good:
           (mir_obj.mir-fn-builder-begin-block! (&mut b))
           (push-ins! (&mut b) mir_obj.mir-op-mov-ri 8 11 0 0 imm)
           (push-ins! (&mut b) mir_obj.mir-op-mov-ri 8 10 0 0 imm)
-          (mir_leaf.compact-block! (&mut b) 0 true (&mut ends))
+          (mir_leaf.compact-block! (&mut b) 0 0 true (&mut ends))
           (test.assert-i64-eq
             (count-ops (& b) mir_obj.mir-op-mov-ri)
             2
@@ -11082,7 +11082,7 @@ good:
       (push-ins! (&mut b) mir_obj.mir-op-mov-ri 8 11 0 0 c-big)
       (push-ins! (&mut b) mir_obj.mir-op-inc 8 11 0 0 0)
       (push-ins! (&mut b) mir_obj.mir-op-mov-ri 8 10 0 0 c-big)
-      (mir_leaf.compact-block! (&mut b) 0 true (&mut ends))
+      (mir_leaf.compact-block! (&mut b) 0 0 true (&mut ends))
       (test.assert-i64-eq
         (count-ops (& b) mir_obj.mir-op-mov-ri)
         2
@@ -11094,7 +11094,7 @@ good:
       (push-ins! (&mut b) mir_obj.mir-op-mov-ri 8 mir_leaf.r-rsp 0 0 c-big)
       (push-ins! (&mut b) mir_obj.mir-op-mov-ri 8 mir_leaf.r-rsp 0 0 c-big)
       (push-ins! (&mut b) mir_obj.mir-op-mov-ri 8 10 0 0 c-big)
-      (mir_leaf.compact-block! (&mut b) 0 true (&mut ends))
+      (mir_leaf.compact-block! (&mut b) 0 0 true (&mut ends))
       (test.assert-i64-eq
         (count-ops (& b) mir_obj.mir-op-mov-ri)
         3
@@ -15651,7 +15651,7 @@ bad:
       (push-ins! (&mut b) mir_obj.mir-op-mov-rr 8 2 1 255 0)
       (push-ins! (&mut b) mir_obj.mir-op-mov-ri 8 1 255 255 99)
       (push-ins! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0)
-      (mir_leaf.compact-block! (&mut b) 0 false (&mut ends))
+      (mir_leaf.compact-block! (&mut b) 0 0 false (&mut ends))
       (for [k (iterator.range 0 b.instrs.len)]
         (let
           [ins : mir_obj.MirInstr (array-ref b.instrs.slots k)]
@@ -16739,7 +16739,7 @@ entry:
         0
         (+ k 1)))
     (push-load! (&mut b) r9 rsp 48)
-    (mir_leaf.compact-block! (&mut b) 0 true (&mut tails))
+    (mir_leaf.compact-block! (&mut b) 0 0 true (&mut tails))
     (let
       [last : mir_obj.MirInstr (array-ref b.instrs.slots (- b.instrs.len 1))]
       (test.assert-i64-eq
@@ -17294,3 +17294,264 @@ entry:
     (test.assert-true
       (!= shl-dst 6)
       "live index in %rsi is staged to a scratch rather than shifted in place")))
+
+(test
+  mir-compact-block-reload-forwarding-extensions
+  (let
+    [rsp : i64 abi.compiler-reg-id-rsp]
+    [rax : i64 abi.compiler-reg-id-rax]
+    [rdx : i64 abi.compiler-reg-id-rdx]
+    [rdi : i64 abi.compiler-reg-id-rdi]
+    [rbx : i64 abi.compiler-reg-id-rbx]
+    [r9 : i64 9]
+    [r10 : i64 10]
+    [r11 : i64 11]
+    [r12 : i64 12]
+    ;; 1a. Prologue parameter-spill visibility (scan-start < start): first block
+    ;; instruction forwards from a spill store in [scan-start, start).
+    (let
+      [b (mir_obj.mir-fn-builder-new)]
+      [tails (mir_leaf.tail-ends-new)]
+      (mir_obj.mir-fn-builder-begin-block! (&mut b))
+      (mir_leaf.rsp-store-r! (&mut b) rdi 32)
+      (mir_obj.mir-fn-builder-begin-block! (&mut b))
+      (push-load! (&mut b) r9 rsp 32)
+      (mir_leaf.compact-block! (&mut b) 1 0 true (&mut tails))
+      (let
+        [ins : mir_obj.MirInstr (array-ref b.instrs.slots 1)]
+        (test.assert-i64-eq
+          (cast ins.op : i64)
+          mir_obj.mir-op-mov-rr
+          "block-0 first reload forwards from prologue spill store")
+        (test.assert-i64-eq (cast ins.dst : i64) r9 "forwarded dst is %r9")
+        (test.assert-i64-eq (cast ins.src1 : i64) rdi "forwarded src is %rdi")))
+    ;; 1b. Second branch must NEVER mutate prologue instructions (p < start).
+    (let
+      [b (mir_obj.mir-fn-builder-new)]
+      [tails (mir_leaf.tail-ends-new)]
+      (mir_obj.mir-fn-builder-begin-block! (&mut b))
+      (push-load! (&mut b) rbx rsp 0x90)
+      (push-load! (&mut b) rbx rbx 0)
+      (mir_obj.mir-fn-builder-begin-block! (&mut b))
+      (push-load! (&mut b) r12 rsp 0x90)
+      (mir_leaf.compact-block! (&mut b) 2 0 true (&mut tails))
+      (let
+        [h : mir_obj.MirInstr (array-ref b.instrs.slots 0)]
+        [ld : mir_obj.MirInstr (array-ref b.instrs.slots 2)]
+        (test.assert-i64-eq
+          (cast h.dst : i64)
+          rbx
+          "prologue load dst must not be mutated by second branch")
+        (test.assert-i64-eq
+          (cast ld.op : i64)
+          mir_obj.mir-op-load
+          "reload stays load when only pre-start holder was overwritten")))
+    ;; 2a. Forwarding across alu-rm, cmp-mr, muldiv (non-rax/rdx holder) and >16 window.
+    (let
+      [b (mir_obj.mir-fn-builder-new)]
+      [tails (mir_leaf.tail-ends-new)]
+      (mir_obj.mir-fn-builder-begin-block! (&mut b))
+      (mir_leaf.rsp-store-r! (&mut b) r12 40)
+      (mir_obj.mir-fn-builder-push-instr!
+        (&mut b)
+        mir_obj.mir-op-alu-rm
+        8
+        mir_obj.mir-alu-add
+        r10
+        rdi
+        mir_obj.mir-no-reg
+        0
+        0
+        8)
+      (mir_obj.mir-fn-builder-push-instr!
+        (&mut b)
+        mir_obj.mir-op-cmp-mr
+        8
+        0
+        r10
+        rdi
+        mir_obj.mir-no-reg
+        0
+        0
+        16)
+      (mir_obj.mir-fn-builder-push-instr!
+        (&mut b)
+        mir_obj.mir-op-muldiv
+        8
+        0
+        rax
+        r10
+        0
+        0
+        0
+        0)
+      (for [k (iterator.range 0 20)]
+        (mir_obj.mir-fn-builder-push-instr!
+          (&mut b)
+          mir_obj.mir-op-mov-ri
+          8
+          0
+          r11
+          0
+          0
+          0
+          0
+          (+ k 1)))
+      (push-load! (&mut b) r9 rsp 40)
+      (mir_leaf.compact-block! (&mut b) 0 0 true (&mut tails))
+      (let
+        [last : mir_obj.MirInstr (array-ref b.instrs.slots (- b.instrs.len 1))]
+        (test.assert-i64-eq
+          (cast last.op : i64)
+          mir_obj.mir-op-mov-rr
+          "reload forwards across alu-rm, cmp-mr, muldiv, and >16 window")
+        (test.assert-i64-eq
+          (cast last.src1 : i64)
+          r12
+          "holder %r12 survives muldiv")))
+    ;; 2b. Refuses forwarding across muldiv when holder is %rax or %rdx.
+    (for [holder (iterator.range 0 2)]
+      (let
+        [hr : i64
+          (if (= holder 0)
+            rax
+            rdx)]
+        [b (mir_obj.mir-fn-builder-new)]
+        [tails (mir_leaf.tail-ends-new)]
+        (mir_obj.mir-fn-builder-begin-block! (&mut b))
+        (mir_leaf.rsp-store-r! (&mut b) hr 48)
+        (mir_obj.mir-fn-builder-push-instr!
+          (&mut b)
+          mir_obj.mir-op-muldiv
+          8
+          0
+          rax
+          r10
+          0
+          0
+          0
+          0)
+        (push-load! (&mut b) r9 rsp 48)
+        (mir_leaf.compact-block! (&mut b) 0 0 true (&mut tails))
+        (let
+          [last : mir_obj.MirInstr
+            (array-ref b.instrs.slots (- b.instrs.len 1))]
+          (test.assert-i64-eq
+            (cast last.op : i64)
+            mir_obj.mir-op-load
+            "must refuse forwarding rax/rdx holder across muldiv"))))
+    ;; 3. Aliasing safety: refuses forwarding across non-rsp store-r.
+    (let
+      [b (mir_obj.mir-fn-builder-new)]
+      [tails (mir_leaf.tail-ends-new)]
+      (mir_obj.mir-fn-builder-begin-block! (&mut b))
+      (mir_leaf.rsp-store-r! (&mut b) r12 56)
+      (mir_obj.mir-fn-builder-push-instr!
+        (&mut b)
+        mir_obj.mir-op-store-r
+        8
+        0
+        mir_obj.mir-no-reg
+        rdi
+        r10
+        0
+        0
+        0)
+      (push-load! (&mut b) r9 rsp 56)
+      (mir_leaf.compact-block! (&mut b) 0 0 true (&mut tails))
+      (let
+        [last : mir_obj.MirInstr (array-ref b.instrs.slots (- b.instrs.len 1))]
+        (test.assert-i64-eq
+          (cast last.op : i64)
+          mir_obj.mir-op-load
+          "must refuse forwarding across non-rsp store-r")))
+    ;; 4a. Address-use base folding: reload into r9 followed by load r9,[r9+16]
+    ;; folds to load r9,[r12+16] and drops the forwarded mov.
+    (let
+      [b (mir_obj.mir-fn-builder-new)]
+      [tails (mir_leaf.tail-ends-new)]
+      (mir_obj.mir-fn-builder-begin-block! (&mut b))
+      (mir_leaf.rsp-store-r! (&mut b) r12 64)
+      (push-load! (&mut b) r9 rsp 64)
+      (push-load! (&mut b) r9 r9 16)
+      (mir_leaf.compact-block! (&mut b) 0 0 true (&mut tails))
+      (test.assert-i64-eq
+        b.instrs.len
+        2
+        "forwarded mov is dropped after base fold")
+      (let
+        [use-ins : mir_obj.MirInstr (array-ref b.instrs.slots 1)]
+        (test.assert-i64-eq
+          (cast use-ins.op : i64)
+          mir_obj.mir-op-load
+          "load kept")
+        (test.assert-i64-eq (cast use-ins.dst : i64) r9 "load dst stays %r9")
+        (test.assert-i64-eq
+          (cast use-ins.src1 : i64)
+          r12
+          "load base folded to %r12")))
+    ;; 4b. Address-use base folding: alu-rm dst,[d+8] folds when dst != d and d dead,
+    ;; but refuses when dst == d (because alu-rm reads dst).
+    (let
+      [b (mir_obj.mir-fn-builder-new)]
+      [tails (mir_leaf.tail-ends-new)]
+      (mir_obj.mir-fn-builder-begin-block! (&mut b))
+      (mir_leaf.rsp-store-r! (&mut b) r12 72)
+      (push-load! (&mut b) r9 rsp 72)
+      (mir_obj.mir-fn-builder-push-instr!
+        (&mut b)
+        mir_obj.mir-op-alu-rm
+        8
+        mir_obj.mir-alu-add
+        r10
+        r9
+        mir_obj.mir-no-reg
+        0
+        0
+        8)
+      (mir_obj.mir-fn-builder-push-instr!
+        (&mut b)
+        mir_obj.mir-op-mov-ri
+        8
+        0
+        r9
+        0
+        0
+        0
+        0
+        0)
+      (mir_leaf.compact-block! (&mut b) 0 0 true (&mut tails))
+      (test.assert-i64-eq
+        b.instrs.len
+        3
+        "dead-after alu-rm base fold drops mov")
+      (test.assert-i64-eq
+        (cast (array-ref b.instrs.slots 1).src1 : i64)
+        r12
+        "alu-rm base folded to %r12"))
+    (let
+      [b (mir_obj.mir-fn-builder-new)]
+      [tails (mir_leaf.tail-ends-new)]
+      (mir_obj.mir-fn-builder-begin-block! (&mut b))
+      (mir_leaf.rsp-store-r! (&mut b) r12 80)
+      (push-load! (&mut b) r9 rsp 80)
+      (mir_obj.mir-fn-builder-push-instr!
+        (&mut b)
+        mir_obj.mir-op-alu-rm
+        8
+        mir_obj.mir-alu-add
+        r9
+        r9
+        mir_obj.mir-no-reg
+        0
+        0
+        8)
+      (mir_leaf.compact-block! (&mut b) 0 0 true (&mut tails))
+      (test.assert-i64-eq
+        b.instrs.len
+        3
+        "alu-rm with dst == d must keep forwarded mov")
+      (test.assert-i64-eq
+        (cast (array-ref b.instrs.slots 1).op : i64)
+        mir_obj.mir-op-mov-rr
+        "forwarded mov preserved before alu-rm reading d"))))
