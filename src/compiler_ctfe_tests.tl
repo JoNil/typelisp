@@ -6443,24 +6443,60 @@
         (ctfe.ctfe-kinds-get k 30 -1)
         16
         "restored 0 still conflicts with later scalar"))
-    ;; ctfe-kinds-sub!: enclosing locals skip/poison per-expected slots.
+    ;; Local and isolated nested checks cannot supply each other's maps.
     (let
-      [no : ast.AstMaybeType (No)]
-      [i64t : ast.AstMaybeType (Some (I64))]
-      (ctfe.ctfe-kinds-sub! k 40 (& no) 100 true)
+      [env (ctfe.ctfe-env-empty)]
+      [local (ctfe.ctfe-sub-key 40 true)]
+      [isolated (ctfe.ctfe-sub-key 40 false)]
+      (set! env.int-kinds k)
+      (ctfe.ctfe-kinds-put! k local 100)
       (test.assert-i64-eq
-        (ctfe.ctfe-kinds-sub! k 40 (& i64t) -1 true)
+        (ctfe.ctfe-selected (& env) local)
         100
-        "single-site local sub-map returns base-15")
-      (ctfe.ctfe-kinds-sub! k 40 (& i64t) 200 true)
+        "single local map")
       (test.assert-i64-eq
-        (ctfe.ctfe-kinds-sub! k 40 (& i64t) -1 true)
+        (ctfe.ctfe-selected (& env) isolated)
         0
-        "repeated local sub-map returns 0 on conflict")
+        "local map cannot escape")
+      (ctfe.ctfe-kinds-put! k local 200)
       (test.assert-i64-eq
-        (ctfe.ctfe-kinds-sub! k 40 (& i64t) -1 false)
+        (ctfe.ctfe-selected (& env) local)
         0
-        "poisoned local slot cannot alias non-local lookup"))
+        "ambiguous local map")
+      (test.assert-i64-eq
+        (ctfe.ctfe-selected (& env) isolated)
+        0
+        "no ambiguous alias")
+      (ctfe.ctfe-kinds-put! k isolated 300)
+      (test.assert-i64-eq
+        (ctfe.ctfe-selected (& env) local)
+        0
+        "no isolated alias")
+      (test.assert-i64-eq
+        (ctfe.ctfe-selected (& env) isolated)
+        300
+        "isolated map"))
+    ;; A nested commit still belongs to the enclosing speculative attempt.
+    (let
+      [outer (ctfe.ctfe-kinds-probe! k -2 false)]
+      [saved (ctfe.ctfe-kinds-enter! k 50 2 0)]
+      [inner (ctfe.ctfe-kinds-probe! k -2 false)]
+      (ctfe.ctfe-kinds-put! k 51 2)
+      (ctfe.ctfe-kinds-probe! k inner true)
+      (ctfe.ctfe-kinds-leave! k saved)
+      (ctfe.ctfe-kinds-probe! k outer false)
+      (test.assert-i64-eq
+        (ctfe.ctfe-kinds-get k (ctfe.ctfe-splice-key 50) -1)
+        -1
+        "rejected marker removed")
+      (let
+        [env (ctfe.ctfe-env-empty)]
+        [retry (ctfe.ctfe-kinds-enter! k 50 5 0)]
+        (ctfe.ctfe-kinds-put! k 51 5)
+        (ctfe.ctfe-kinds-leave! k retry)
+        (set! env.int-kinds k)
+        (set! env.splice (ctfe.ctfe-selected (& env) (ctfe.ctfe-splice-key 50)))
+        (test.assert-i64-eq (ctfe.ctfe-selected (& env) 51) 5 "selected retry")))
     (arena.destroy-safe! owner)))
 
 (test

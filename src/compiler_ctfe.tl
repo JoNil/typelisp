@@ -1630,7 +1630,8 @@
   (metadata u64)
   (macro-state CompilerCtfeMacroState)
   ;; Checked integer kinds map for a comptime body's nodes, or 0.
-  (int-kinds i64))
+  (int-kinds i64)
+  (splice i64))
 
 (define (ctfe-env-arena-box-new [store : CtfeEnvArena]) : u64
   (let
@@ -1693,6 +1694,7 @@
     (ctfe-env-metadata-box-new
       (CtfeEnvMetadata pools layouts reflections source-names 0 representation))
     macro-state
+    0
     0))
 
 (define (ctfe-env-new
@@ -3696,12 +3698,20 @@
 (defstruct CtfeKindsUndo
   (key i64)
   (prev i64)
+  (groups i64)
   (next i64))
 
-;; Boxed expr-id -> int-kind map (16 = conflict; undo -2 raw, -1 idle, >=0 probing).
+(defstruct CtfeKindScope
+  (base i64)
+  (locals i64))
+
+;; One map and undo log for all splices of a checked body. The checks cache
+;; uses the same storage with undo -2 (raw). A genuinely ambiguous fact is 16.
 (defstruct CtfeKinds
   (arena i64)
   (map ctfe_key_map.Map)
+  (scope CtfeKindScope)
+  (groups i64)
   (undo i64))
 
 (define (ctfe-kinds-new [owner : i64] [undo : i64]) : i64
@@ -3709,7 +3719,8 @@
     (in-arena
       (arena.from-raw-handle owner)
       (let
-        [b (box (CtfeKinds owner (ctfe_key_map.with-capacity 8) undo))]
+        [map (ctfe_key_map.with-capacity 8)]
+        [b (box (CtfeKinds owner map (CtfeKindScope 0 0) 0 undo))]
         (ptr-read (ptr-cast (ptr-addr-of b) : (Ptr i64)))))))
 
 (define (ctfe-kinds-get [kinds : i64] [key : i64] [missing : i64]) : i64
@@ -3727,23 +3738,21 @@
     (let
       [cell (int->ptr (cast kinds : u64) : (MutPtr CtfeKinds))]
       [s (ptr-read cell)]
-      [prev (ctfe_key_map.get-value-or (& s.map) key -1)]
+      [slot (+ s.scope.base key)]
+      [prev (ctfe_key_map.get-value-or (& s.map) slot -1)]
       [next
-        (cond
-          [(= s.undo -2) val]
-          [(and (< key 0) (= val 0)) 16]
-          [(= prev val) prev]
-          [(< prev 0) val]
-          [else 16])]
+        (if (or (= s.undo -2) (< prev 0) (= prev val))
+          val
+          16)]
       (when (= next prev) (return unit))
       (in-arena
         (arena.from-raw-handle s.arena)
         (when
           (>= s.undo 0)
           (let
-            [n (box (CtfeKindsUndo key prev s.undo))]
+            [n (box (CtfeKindsUndo slot prev s.groups s.undo))]
             (set! s.undo (ptr-read (ptr-cast (ptr-addr-of n) : (Ptr i64))))))
-        (ctfe_key_map.insert-ref! (&mut s.map) key next))
+        (ctfe_key_map.insert-ref! (&mut s.map) slot next))
       (ptr-write! cell s))))
 
 ;; mark -2 starts a probe; >= -1 commits or rolls back; -3 = no-op.
@@ -3766,37 +3775,63 @@
                   (ptr-read
                     (int->ptr (cast s.undo : u64) : (Ptr CtfeKindsUndo)))]
                 (ctfe_key_map.insert-ref! (&mut s.map) u.key u.prev)
+                (set! s.groups u.groups)
                 (set! s.undo u.next))))
           (set! s.undo mark)])
       (ptr-write! cell s)
       out)))
 
-;; Record (v >= 0) or look up (v < 0) a nested comptime map; local? uses base - 15 only.
-(define (ctfe-kinds-sub!
-  [k : i64]
-  [id : i64]
-  [e : (& ast.AstMaybeType)]
-  [v : i64]
-  [local? : bool]) : i64
-  (let
-    [base (- -2 (shl id 4))]
-    [slot
-      (-
-        base
-        (match e
-          [(Some ty) (ctfe-scalar-type-kind ty)]
-          [(No) 0]))]
-    (when
-      (>= v 0)
-      (ctfe-kinds-put! k (- base 15) v)
-      (when local? (set! v 0))
-      (ctfe-kinds-put! k slot v)
-      (return 0))
+;; Each scope reserves 28 bits. The 26-bit pool ids index scalar facts
+;; and caller markers above the base, and two nested maps per id below.
+(define (ctfe-splice-key [marker : i64]) : i64
+  (+ (shl 1 26) marker))
+
+(define (ctfe-sub-key [id : i64] [local? : bool]) : i64
+  (if local?
+    (- -1 (shl id 1))
+    (- -2 (shl id 1))))
+
+;; Record the selected context at the caller marker. Forwarding through
+;; more macros shares the same lexical group and four-bit input kind. Only
+;; crossing new local bindings needs a fresh group for that static edge.
+(define (ctfe-kinds-enter!
+  [kinds : i64]
+  [marker : i64]
+  [want : i64]
+  [locals : i64]) : CtfeKindScope
+  (unsafe
     (let
-      [s (ctfe-kinds-get k (- base 15) 0)]
-      (when (and (not local?) (<= s 16)) (set! s (ctfe-kinds-get k slot 0)))
-      (when (<= s 16) (return 0))
-      s)))
+      [cell (int->ptr (cast kinds : u64) : (MutPtr CtfeKinds))]
+      [old (deref cell).scope]
+      [key (ctfe-splice-key marker)]
+      [base (ctfe-kinds-get kinds (+ old.base key) -1)]
+      (when
+        (< base 0)
+        (let
+          [group
+            (if (= locals old.locals)
+              (shr old.base 32)
+              (+ (deref cell).groups 1))]
+          (set! base (shl (+ (shl group 4) want) 28))
+          (ctfe-kinds-put! kinds key base)
+          (when (!= locals old.locals) (set! (deref cell).groups group))))
+      (set! (deref cell).scope (CtfeKindScope base locals))
+      old)))
+
+(define (ctfe-kinds-leave! [kinds : i64] [old : CtfeKindScope]) : unit
+  (when
+    (!= kinds 0)
+    (unsafe
+      (set!
+        (deref (int->ptr (cast kinds : u64) : (MutPtr CtfeKinds))).scope
+        old))))
+
+(define (ctfe-selected [env : (& CtfeEnv)] [key : i64]) : i64
+  (let
+    [v (ctfe-kinds-get env.int-kinds (+ env.splice key) 0)]
+    (if (= v 16)
+      0
+      v)))
 
 (define (ctfe-int-typed-int-kind? [kind : i64]) : bool
   (and (>= kind 1) (<= kind 8)))
@@ -5995,7 +6030,7 @@
       [kind
         (if (or (= env.int-kinds 0) (= tag 1))
           0
-          (% (ctfe-kinds-get env.int-kinds expr-id 0) 16))]
+          (ctfe-selected env expr-id))]
       [exp : ast.AstMaybeType
         (if (and (> kind 0) (!= tag 2))
           (Some (ctfe-int-kind-type kind))
@@ -6007,7 +6042,12 @@
             [(Ok v f) (Ok v f)]
             [(Err d)
               (Err (ctfe-diagnostic-fill-expr-id-span d (& pools) expr-id))])
-          (ctfe-eval-node-expected (& node) (deref env) (- fuel 1) (& exp)))]
+          (ctfe-eval-node-expected
+            expr-id
+            (& node)
+            (deref env)
+            (- fuel 1)
+            (& exp)))]
       (when
         (and (!= tag 1) (= ctfe-int-result-kind ctfe-int-kind-literal))
         (set! ctfe-int-result-kind ctfe-int-kind-untyped))
@@ -6032,7 +6072,7 @@
         [(No) (No)]
         [(Some ctx-ty)
           (if (and
-            (= (% (ctfe-kinds-get env.int-kinds expr-id 0) 16) 0)
+            (= (ctfe-selected env expr-id) 0)
             (ctfe-same-scalar-family?
               (ctfe-int-static-kind expr-id (deref env) true)
               (ctfe-scalar-type-kind (& ctx-ty))))
@@ -6082,7 +6122,7 @@
   [expected : (& ast.AstMaybeType)]) : ResultCtfe
   (if (<= fuel 0)
     (ctfe-fuel-exhausted expr)
-    (ctfe-eval-node-expected expr (deref env) (- fuel 1) expected)))
+    (ctfe-eval-node-expected -1 expr (deref env) (- fuel 1) expected)))
 
 ;; Evaluate a `(comptime ...)` body the checker types as CONTEXT, so its
 ;; literals and result have that type as they would at runtime.
@@ -6098,9 +6138,10 @@
       [(Err diag) (Err diag)])))
 
 (define (ctfe-eval-node [expr : (& ast.AstExpr)] [env : CtfeEnv] [fuel : i64]) : ResultCtfe
-  (ctfe-eval-node-expected expr env fuel (& (ast.AstMaybeType.No))))
+  (ctfe-eval-node-expected -1 expr env fuel (& (ast.AstMaybeType.No))))
 
 (define (ctfe-eval-node-expected
+  [id : i64]
   [expr : (& ast.AstExpr)]
   [env : CtfeEnv]
   [fuel : i64]
@@ -6111,12 +6152,16 @@
       (match (ctfe-eval-id-expected inner-box (& env) fuel expected)
         [(Ok value next-fuel) (Ok value next-fuel)]
         [(Err diag) (Err (ctfe-diagnostic-fill-span diag span))])]
-    [(MacroExpansion inner-box _ _)
+    [(MacroExpansion inner-box _ name)
+      (when
+        (and (< name 0) (>= id 0))
+        (set! env.splice (ctfe-selected (& env) (ctfe-splice-key id))))
       (ctfe-eval-id-expected inner-box (& env) fuel expected)]
     [(Comptime inner-box)
       (set!
         env.int-kinds
-        (ctfe-kinds-sub! env.int-kinds inner-box expected -1 (>= env.head 0)))
+        (ctfe-selected (& env) (ctfe-sub-key inner-box (>= env.head 0))))
+      (set! env.splice 0)
       (compiler-ctfe-eval-id-in-context inner-box (& env) fuel expected)]
     [(Ann inner-box ty-id)
       (let

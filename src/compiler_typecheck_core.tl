@@ -6251,6 +6251,7 @@
                   (tc-infer-selected-expansion
                     ctx
                     env
+                    spanned-inner
                     expanded-id
                     provenance-id
                     macro-name-id
@@ -7148,6 +7149,9 @@
       (tc-infer-selected-expansion
         ctx
         env
+        (match (& syntax)
+          [(typed.TypedSyntax.Source n) n]
+          [_ -1])
         expanded
         provenance-id
         macro-name-id
@@ -7555,6 +7559,7 @@
 (define (tc-infer-selected-expansion
   [ctx : TcContext]
   [env : TcTypeEnv]
+  [marker : i64]
   [id : i64]
   [provenance-id : i64]
   [macro-name-id : i64]
@@ -7589,6 +7594,22 @@
     (match (tc-macro-unsafe-enter-expansion! ctx env macro-name-id)
       [(TcMacroUnsafeEnterResult inner-env unsafe-save)
         (let
+          [kinds
+            (if (and (< macro-name-id 0) (>= marker 0))
+              (tc-context-shared-field ctx ctfe-int-kinds i64)
+              0)]
+          [outer
+            (if (= kinds 0)
+              (ctfe_support.CtfeKindScope 0 0)
+              (ctfe_support.ctfe-kinds-enter!
+                kinds
+                marker
+                (match (& expected)
+                  [(Some w)
+                    (ctfe_support.ctfe-scalar-type-kind
+                      (& (tc-type-strip-region (tc-resolve-type-ref ctx w))))]
+                  [(No) 15])
+                (tc-ctfe-locals inner-env)))]
           [result
             (tc-infer-selected-transparent-id
               ctx
@@ -7616,6 +7637,7 @@
               allow-mut-by-value-borrow
               ordinary?
               sink)]
+          (ctfe_support.ctfe-kinds-leave! kinds outer)
           (tc-macro-unsafe-leave! ctx unsafe-save)
           (when
             observed?
@@ -87272,6 +87294,13 @@
       defmacro-transformer-active)
     (!= (tc-context-shared-field ctx ctfe-int-kinds i64) 0)))
 
+(define (tc-ctfe-locals [env : TcTypeEnv]) : i64
+  (if (tc-type-env-scoped-runtime-active? env)
+    (tc-type-env-scoped-runtime-current env).sidecar.stack.slot-count
+    (if (>= env.head 0)
+      (+ env.head 1)
+      0)))
+
 ;; Check comptime body ID once per expected type into TcContextShared's arena.
 (define (tc-ctfe-comptime-check
   [ctx : TcContext]
@@ -87283,10 +87312,6 @@
       (match expected
         [(Some w) w]
         [(No) (I64)])]
-    [nexp : ast.AstMaybeType
-      (match (& expected)
-        [(Some w) (Some (tc-type-strip-region (tc-resolve-type-ref ctx w)))]
-        [(No) (No)])]
     [owner (tc-context-shared-field ctx owner-arena i64)]
     [enc (tc-context-shared-field ctx ctfe-int-kinds i64)]
     [koff (comptime (offset-of (type TcContextShared) ctfe-int-kinds))]
@@ -87295,14 +87320,8 @@
         (tc-context-macro-state ctx)
         defmacro-transformer-active)]
     [iso? (and (not mac?) (= enc 0))]
-    [local?
-      (or
-        (>= env.head 0)
-        (and
-          (tc-type-env-scoped-runtime-active? env)
-          (>
-            (tc-type-env-scoped-runtime-current env).sidecar.stack.slot-count
-            0)))]
+    [local? (or (>= env.head 0) (> (tc-ctfe-locals env) 0))]
+    [sub (ctfe_support.ctfe-sub-key id local?)]
     [cache? (and (not mac?) (or iso? (not local?)))]
     [checks
       (if cache?
@@ -87325,7 +87344,7 @@
           (when
             (ast.ast-type-eq? cur.want want)
             (begin
-              (ctfe_support.ctfe-kinds-sub! enc id (& nexp) cur.kinds false)
+              (ctfe_support.ctfe-kinds-put! enc sub cur.kinds)
               (return cur)))
           (set! p cur.next))))
     (let
@@ -87376,7 +87395,7 @@
               [b (in-arena (arena.from-raw-handle owner) (box done))]
               [p (ptr-read (ptr-cast (ptr-addr-of b) : (Ptr i64)))]
               (ctfe_support.ctfe-kinds-put! checks id p))))
-        (ctfe_support.ctfe-kinds-sub! enc id (& nexp) kinds local?)
+        (ctfe_support.ctfe-kinds-put! enc sub kinds)
         done))))
 
 ;; CTFE base environment (reflection + layout metadata). This is invariant across

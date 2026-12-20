@@ -11,6 +11,7 @@
 (cfg test (import compiler_semantic_index_tests as sem_tests))
 (import compiler_diagnostic as cdiag)
 (import compiler_load)
+(cfg test (import compiler_check_core as check_core))
 (import compiler_typecheck_core as tc)
 (cfg test (import compiler_ctfe as ctfe))
 (import lsp_vector_families as lvf)
@@ -3472,6 +3473,115 @@
     (lsp.lsp-frame-memory-reset!)
     (arena.destroy-safe! transport)
     (lsp.lsp-frame-fresh-session-reset!)))
+
+(test
+  lsp-frame-comptime-let-edits-match-check
+  (compiler_load.compiler-load-session-cache-disable-for-test!)
+  (let
+    [path : String "src/tests/ctfe_let_edit.tl"]
+    [error : String
+      "compile-time evaluation cannot reference runtime variable 'absent'"]
+    [cases : (Array (Tuple String String) 5)
+      (array
+        (tuple
+          "(define (main) : i64 (comptime (let [x 23]\n(cast x : i64))))"
+          "x : i32")
+        (tuple
+          "(define (main) : i64 (comptime (let [x (ann 4 : u8)]\n(cast x : i64))))"
+          "x : u8")
+        (tuple
+          "(define (main) : i64 (comptime (let [x 23]\n(cast absent : i64))))"
+          "")
+        (tuple
+          "(define (main) : i64 (comptime (let [x (ann 4 : i16)]\n(cast x : i64))))"
+          "x : i16")
+        (tuple
+          "(define (main) : i64 (comptime (let [x 23]\n(cast x : i64))))"
+          "x : i32"))]
+    ;; Run ordinary checks before opening the persistent editor session.
+    (for [item (& cases)]
+      (unless
+        (match (check_core.compiler-check-source
+          (string.copy path)
+          (string.copy (tuple-ref item 0)))
+          [(Ok _ _) (not (string.eq (tuple-ref item 1) ""))]
+          [(Err diag _)
+            (and
+              (string.eq (tuple-ref item 1) "")
+              (string.eq
+                (cdiag.compiler-diagnostic-message
+                  (&
+                    (cdiag.compiler-diagnostic-list-first
+                      (& (__tl-box-place diag)))))
+                error))])
+        (io.panic "unexpected ordinary comptime let check")))
+    (lsp.lsp-frame-session-cache-enable!)
+    (let
+      [transport : arena.Arena (arena.make)]
+      [job : tc.TcJobState (tc.tc-job-state-new)]
+      [state : lvf.LspServerState (lsp.lsp-server-state-new)]
+      [uri : String (lsp.lsp-resolved-path-to-file-uri path)]
+      (for [i (iterator.range 0 (array-length cases))]
+        (set!
+          state
+          (lsp-test-deliver
+            state
+            (lsp-test-document-event
+              (if (= i 0)
+                "textDocument/didOpen"
+                "textDocument/didChange")
+              uri
+              (tuple-ref (array-ref cases i) 0)
+              (+ i 1))
+            transport
+            job))
+        (let
+          [hover (& (tuple-ref (array-ref cases i) 1))]
+          [bad? (string.eq hover "")]
+          (for [request
+            (iterator.range
+              0
+              (if bad?
+                1
+                2))]
+            (set!
+              state
+              (lsp-test-deliver
+                state
+                (lsp.lsp-json-obj
+                  "jsonrpc"
+                  (JsonString "2.0")
+                  "id"
+                  (lsp.lsp-json-number 1)
+                  "method"
+                  (JsonString
+                    (if (= request 0)
+                      "tl/check"
+                      "textDocument/hover"))
+                  "params"
+                  (lsp.lsp-json-obj
+                    "textDocument"
+                    (lsp.lsp-json-obj "uri" (JsonString (string.copy uri)))
+                    "position"
+                    (lsp.lsp-position 2 7)))
+                transport
+                job))
+            (let
+              [out (lsp.lsp-frame-memory-copy-stdout)]
+              (unless
+                (cond
+                  [bad?
+                    (and
+                      (string.contains out "\"success\":false")
+                      (string.contains out error))]
+                  [(= request 0) (string.contains out "\"success\":true")]
+                  [else (string.contains out hover)])
+                (io.panic out))))))
+      (lsp.lsp-server-state-destroy! state)
+      (tc.tc-job-state-retire-owned-storage! job)
+      (lsp.lsp-frame-memory-reset!)
+      (arena.destroy-safe! transport)
+      (lsp.lsp-frame-fresh-session-reset!))))
 
 ;; LSP lint diagnostics use the CLI's effective policy decision (#7334).
 (cfg
