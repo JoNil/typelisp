@@ -144,6 +144,8 @@
             0
             (ir.clone-compiler-ir-instr-seq (& instrs))))]
       [uses (backend.compiler-backend-function-use-counts 6 blocks)]
+      [_install-uses
+        (when (!= mode 15) (fixtures.set-state-fuse-use-counts! b uses))]
       [ctx
         (be_state.CompilerBackendEmissionContext
           (ast.ast-node-pool-reader-type-segment-bases)
@@ -167,7 +169,6 @@
           (fixtures.compiler-backend-source-span-index-build
             (ir.compiler-source-spans-empty))
           (diagnostic.compiler-diagnostic-at-start "" "")
-          uses
           b
           (be_state.compiler-backend-state-function-state b))]
       [accepted : bool

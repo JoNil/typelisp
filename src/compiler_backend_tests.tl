@@ -12578,7 +12578,8 @@ g:
           program-index.backend-state
           instr-count)
         (set-state-emit-current-count! program-index.backend-state instr-count)
-        (set-state-emit-current-site! program-index.backend-state 0))]
+        (set-state-emit-current-site! program-index.backend-state 0)
+        (set-state-fuse-use-counts! program-index.backend-state use-counts))]
     (compiler-backend-test-emit-instrs-text
       (be_state.CompilerBackendEmissionContext
         (ast.ast-node-pool-reader-type-segment-bases)
@@ -12600,7 +12601,6 @@ g:
         (compiler-backend-source-span-index-build
           (ir.compiler-source-spans-empty))
         (cdiag.compiler-diagnostic-at-start "" "")
-        use-counts
         program-index.backend-state
         (be_state.compiler-backend-state-function-state
           program-index.backend-state))
@@ -12713,6 +12713,8 @@ g:
         (ir.compiler-ir-function-seq-empty)
         (ir.compiler-ir-extern-seq-empty))]
     [backend-state : be_state.CompilerBackendState program-index.backend-state]
+    [_install-use-counts : unit
+      (set-state-fuse-use-counts! backend-state use-counts)]
     (asm-ok?
       (compiler-backend-test-emit-instrs-text
         (be_state.CompilerBackendEmissionContext
@@ -12734,9 +12736,8 @@ g:
           (ir.compiler-source-spans-empty)
           (be_state.compiler-backend-source-span-index-build-with-backend-state
             backend-state
-            (ir.compiler-source-spans-empty))
+            (& (ir.compiler-source-spans-empty)))
           (cdiag.compiler-diagnostic-at-start "" "")
-          use-counts
           backend-state
           (be_state.compiler-backend-state-function-state backend-state))
         (No)
@@ -15662,6 +15663,8 @@ f:
         (ir.compiler-ir-function-seq-empty)
         (ir.compiler-ir-extern-seq-empty))]
     [backend-state : be_state.CompilerBackendState program-index.backend-state]
+    [_install-use-counts : unit
+      (set-state-fuse-use-counts! backend-state use-counts)]
     (compiler-backend-test-emit-instrs-text
       (be_state.CompilerBackendEmissionContext
         (ast.ast-node-pool-reader-type-segment-bases)
@@ -15682,9 +15685,8 @@ f:
         (ir.compiler-source-spans-empty)
         (be_state.compiler-backend-source-span-index-build-with-backend-state
           backend-state
-          (ir.compiler-source-spans-empty))
+          (& (ir.compiler-source-spans-empty)))
         (cdiag.compiler-diagnostic-at-start "" "")
-        use-counts
         backend-state
         (be_state.compiler-backend-state-function-state backend-state))
       (No)
@@ -15808,6 +15810,8 @@ f:
         (ir.compiler-ir-function-seq-empty)
         (ir.compiler-ir-extern-seq-empty))]
     [backend-state : be_state.CompilerBackendState program-index.backend-state]
+    [_install-use-counts : unit
+      (set-state-fuse-use-counts! backend-state use-counts)]
     (asm-ok?
       (compiler-backend-test-emit-instrs-text
         (be_state.CompilerBackendEmissionContext
@@ -15829,9 +15833,8 @@ f:
           (ir.compiler-source-spans-empty)
           (be_state.compiler-backend-source-span-index-build-with-backend-state
             backend-state
-            (ir.compiler-source-spans-empty))
+            (& (ir.compiler-source-spans-empty)))
           (cdiag.compiler-diagnostic-at-start "" "")
-          use-counts
           backend-state
           (be_state.compiler-backend-state-function-state backend-state))
         (No)
@@ -17759,11 +17762,11 @@ f:
     [disabled-index : be_state.CompilerBackendSourceSpanIndex
       (be_state.compiler-backend-source-span-index-build-with-backend-state
         backend-state
-        spans)]
+        (& spans))]
     [enabled-index : be_state.CompilerBackendSourceSpanIndex
       (be_state.compiler-backend-source-span-index-build-with-backend-state
         backend-state
-        debug-spans)]
+        (& debug-spans))]
     [disabled-ok : bool
       (and
         (match disabled-index.debug-files
@@ -18049,7 +18052,7 @@ f:
     [enabled-index : be_state.CompilerBackendSourceSpanIndex
       (be_state.compiler-backend-source-span-index-build-with-backend-state
         backend-state
-        spans)]
+        (& spans))]
     [_restore-caller : unit
       (unsafe
         (arena.set! caller))]
@@ -24925,6 +24928,7 @@ entry:
         (set-state-emit-current-count! backend-state 1)
         (backend.compiler-backend-addr-of-forwarding-disable! backend-state)
         (backend.compiler-backend-fuse-need-disable! backend-state)
+        (set-state-fuse-use-counts! backend-state (__tl_make-array i64 0))
         (set-state-emit-instrs-loop-active! backend-state false)
         (set-state-emit-instrs-next-index! backend-state -1)
         (set-state-identity-tail-forwarder-active! backend-state false))]
@@ -24949,9 +24953,8 @@ entry:
           (ir.compiler-source-spans-empty)
           (be_state.compiler-backend-source-span-index-build-with-backend-state
             backend-state
-            (ir.compiler-source-spans-empty))
+            (& (ir.compiler-source-spans-empty)))
           (cdiag.compiler-diagnostic-at-start "" "")
-          (__tl_make-array i64 0)
           backend-state
           (be_state.compiler-backend-state-function-state backend-state)))
       (No)
@@ -25042,8 +25045,8 @@ entry:
         backend-state
         (ast.ast-node-pool-reader-type-segment-bases)
         (& (ir.compiler-ir-global-seq-empty))
-        (ir.compiler-ir-function-seq-empty)
-        (ir.compiler-ir-extern-seq-empty)
+        (& (ir.compiler-ir-function-seq-empty))
+        (& (ir.compiler-ir-extern-seq-empty))
         (profile_state.compiler-profile-state-new))]
     [_abi : unit
       (be_state.compiler-backend-set-current-fn-abi!
@@ -25150,8 +25153,10 @@ entry:
         vars
         (& (ir.compiler-ir-param-seq-empty))
         blocks
-        use-counts
+        (& use-counts)
         (& (__tl_make-array i64 0)))]
+    [_install-use-counts : unit
+      (set-state-fuse-use-counts! backend-state use-counts)]
     (match (compiler-backend-test-emit-instrs-text
       (be_state.CompilerBackendEmissionContext
         (ast.ast-node-pool-reader-type-segment-bases)
@@ -25171,9 +25176,8 @@ entry:
         (ir.compiler-source-spans-empty)
         (be_state.compiler-backend-source-span-index-build-with-backend-state
           backend-state
-          (ir.compiler-source-spans-empty))
+          (& (ir.compiler-source-spans-empty)))
         (cdiag.compiler-diagnostic-at-start "" "")
-        use-counts
         backend-state
         (be_state.compiler-backend-state-function-state backend-state))
       (No)
@@ -28036,8 +28040,8 @@ entry:
                 backend-state
                 (ast.ast-node-pool-reader-type-segment-bases)
                 (& (ir.compiler-ir-global-seq-empty))
-                (ir.compiler-ir-function-seq-empty)
-                (ir.compiler-ir-extern-seq-empty)
+                (& (ir.compiler-ir-function-seq-empty))
+                (& (ir.compiler-ir-extern-seq-empty))
                 (profile_state.compiler-profile-state-new))]
             (be_state.ResultCompilerBackend.Ok
               (str_cat.str-cat
@@ -43666,25 +43670,26 @@ entry:
             state
             bases
             (& (ir.compiler-ir-global-seq-empty))
-            (ir.compiler-ir-function-seq-empty)
-            (if (= mode 2)
-              (ir.compiler-ir-extern-seq-empty)
-              (ir.compiler-ir-extern-seq1
-                (ir.CompilerIrExtern.Extern
-                  name
-                  name
-                  "shared-data"
-                  ast.AstType.I64
-                  ast.AstExternAbi.C
-                  (if (= mode 0)
-                    alpha
-                    beta)
-                  (ast.ast-extern-link-input-list-new)
-                  false
-                  (ir.CompilerIrReturnStorage.None)
-                  false
-                  (ir.CompilerIrGlobalStorage.Word)
-                  false)))
+            (& (ir.compiler-ir-function-seq-empty))
+            (&
+              (if (= mode 2)
+                (ir.compiler-ir-extern-seq-empty)
+                (ir.compiler-ir-extern-seq1
+                  (ir.CompilerIrExtern.Extern
+                    name
+                    name
+                    "shared-data"
+                    ast.AstType.I64
+                    ast.AstExternAbi.C
+                    (if (= mode 0)
+                      alpha
+                      beta)
+                    (ast.ast-extern-link-input-list-new)
+                    false
+                    (ir.CompilerIrReturnStorage.None)
+                    false
+                    (ir.CompilerIrGlobalStorage.Word)
+                    false))))
             profile)]
         [expected : String
           (if (= mode 2)
@@ -44306,7 +44311,7 @@ entry:
   (be_state.compiler-backend-source-span-index-build-with-backend-state
     (be_state.compiler-backend-state-new
       (ci.intern-compat-state-capture-active))
-    spans))
+    (& spans)))
 
 (define (compiler-backend-function-state-set-rax-forward-pending-var!
   [backend-state : be_state.CompilerBackendState]
@@ -44398,8 +44403,8 @@ entry:
       (ci.intern-compat-state-capture-active))
     type-segment-bases
     (& (ir.compiler-ir-global-seq-empty))
-    functions
-    externs
+    (& functions)
+    (& externs)
     profile-state))
 
 (define (compiler-backend-program-index-build
@@ -49542,7 +49547,6 @@ entry:
                 (compiler-backend-source-span-index-build
                   (ir.compiler-source-spans-empty))
                 (cdiag.compiler-diagnostic-at-start "" "")
-                (__tl_make-array 1)
                 state
                 function-state))
             (No)
@@ -52232,16 +52236,16 @@ entry:
         state-o2
         bases
         (& (ir.compiler-ir-global-seq-empty))
-        (ir.compiler-ir-function-seq-empty)
-        (ir.compiler-ir-extern-seq-empty)
+        (& (ir.compiler-ir-function-seq-empty))
+        (& (ir.compiler-ir-extern-seq-empty))
         (profile_state.compiler-profile-state-new))]
     [index-o1 : be_state.CompilerBackendProgramIndex
       (be_facts.compiler-backend-program-index-build-with-backend-state-and-profile-state
         state-o1
         bases
         (& (ir.compiler-ir-global-seq-empty))
-        (ir.compiler-ir-function-seq-empty)
-        (ir.compiler-ir-extern-seq-empty)
+        (& (ir.compiler-ir-function-seq-empty))
+        (& (ir.compiler-ir-extern-seq-empty))
         (profile_state.compiler-profile-state-new))]
     [switch-blocks : ir.CompilerIrBlockList
       (irt.blocks
@@ -52354,8 +52358,8 @@ entry:
         state
         bases
         (& (ir.compiler-ir-global-seq-empty))
-        functions
-        (ir.compiler-ir-extern-seq-empty)
+        (& functions)
+        (& (ir.compiler-ir-extern-seq-empty))
         (profile_state.compiler-profile-state-new))]
     [big-direct-blocks : ir.CompilerIrBlockList
       (irt.blocks

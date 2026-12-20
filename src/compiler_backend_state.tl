@@ -300,10 +300,6 @@
 (defmacro (compiler-backend-global-shared-view [place : Expr]) : Expr
   `(owned_view.compiler-owned-shared-view ,place))
 
-(define (compiler-backend-string-shared-view [value : (& value str)]) : String
-  (unsafe
-    (string-from-bytes (string-data value) (string.string-length value))))
-
 (defmacro (compiler-backend-global-array-element-shared-view
   [items : Expr]
   [index : Expr]) : Expr
@@ -1827,12 +1823,12 @@
   [state : CompilerBackendState]
   [type-segment-bases : i64]
   [globals : (& compiler_ir_types.CompilerIrGlobalSeq)]
-  [functions : compiler_ir_types.CompilerIrFunctionSeq]
-  [externs : compiler_ir_types.CompilerIrExternSeq]) : compiler_ir_types.CompilerIrRepresentationIndex
+  [functions : (& compiler_ir_types.CompilerIrFunctionSeq)]
+  [externs : (& compiler_ir_types.CompilerIrExternSeq)]) : compiler_ir_types.CompilerIrRepresentationIndex
   (let
     [data : (Ptr CompilerBackendStateData) (compiler-backend-state-view state)]
     [global-types : compiler_ir_types.CompilerIrGlobalTypes
-      (compiler_ir_types.compiler-ir-global-types-build globals (& externs))]
+      (compiler_ir_types.compiler-ir-global-types-build globals externs)]
     (if (unsafe
       (deref data).has-representations)
       ;; Nominal representation facts survive optimizer rewrites, but a
@@ -1859,18 +1855,44 @@
             retained.return-storage)
           global-types))
       (let
-        [built : compiler_ir_types.CompilerIrRepresentationIndex
-          (compiler_ir_types.compiler-ir-representation-index-build
+        [index : compiler_ir_types.CompilerIrRepresentationIndex
+          (compiler_ir_types.compiler-ir-representation-index-empty)]
+        (compiler_ir_types.compiler-ir-representation-collect-group-functions!
+          type-segment-bases
+          (&mut index)
+          functions)
+        (compiler_ir_types.compiler-ir-representation-collect-one-externs!
+          type-segment-bases
+          true
+          (&mut index)
+          externs)
+        (let
+          [storage : compiler_ir_types.CompilerIrReturnStorageIndex
+            (compiler_ir_types.compiler-ir-return-storage-index-build
+              type-segment-bases
+              functions
+              externs)]
+          (compiler_ir_types.compiler-ir-representation-collect-one-globals!
             type-segment-bases
-            (&
-              (Program
-                (compiler_ir_types.compiler-ir-global-seq-empty)
-                functions
-                externs
-                (compiler_ir_types.CompilerIrReturnStorageAuthority.None)))
-            (compiler_ir_types.compiler-ir-representation-index-empty))]
-        (set! built.global-types global-types)
-        built))))
+            (&mut index)
+            globals)
+          (compiler_ir_types.compiler-ir-representation-collect-one-functions!
+            type-segment-bases
+            (&mut index)
+            functions)
+          (compiler_ir_types.compiler-ir-representation-collect-one-externs!
+            type-segment-bases
+            false
+            (&mut index)
+            externs)
+          (compiler_ir_types.CompilerIrRepresentationIndex
+            index.word-counts
+            index.class-masks
+            index.stable-word-masks
+            index.header-word-masks
+            index.header-free-word-masks
+            storage
+            global-types))))))
 
 (define (compiler-backend-return-storage-authority-diagnostic
   [problem : String]) : (Box compiler_diagnostic.CompilerDiagnostic)
@@ -2614,7 +2636,7 @@
           out)))))
 
 (define (compiler-backend-debug-files-from-function-entries
-  [entries : compiler_ir_types.CompilerSourceSpansEntryList]
+  [entries : (& entries compiler_ir_types.CompilerSourceSpansEntryList)]
   [index : i64]
   [build : CompilerBackendDebugFileBuildState]) : CompilerBackendDebugFileBuildState
   (if (>= index entries.len)
@@ -2630,7 +2652,7 @@
         next))))
 
 (define (compiler-backend-debug-files-from-instr-entries
-  [entries : compiler_ir_types.CompilerSourceSpansInstrEntryList]
+  [entries : (& entries compiler_ir_types.CompilerSourceSpansInstrEntryList)]
   [index : i64]
   [build : CompilerBackendDebugFileBuildState]) : CompilerBackendDebugFileBuildState
   (if (>= index entries.len)
@@ -2644,8 +2666,8 @@
 
 (define (compiler-backend-debug-file-index-build-with-backend-state
   [backend-state : CompilerBackendState]
-  [spans : compiler_ir_types.CompilerSourceSpans]) : CompilerBackendDebugFileIndex
-  (if (compiler_ir_types.compiler-source-spans-debug? (& spans))
+  [spans : (& spans compiler_ir_types.CompilerSourceSpans)]) : CompilerBackendDebugFileIndex
+  (if (compiler_ir_types.compiler-source-spans-debug? spans)
     (match spans
       [(Spans entries instr-entries _ _)
         (let
@@ -2996,7 +3018,6 @@
   (spans compiler_ir_types.CompilerSourceSpans)
   (span-index CompilerBackendSourceSpanIndex)
   (func-diag compiler_diagnostic.CompilerDiagnostic)
-  (use-counts (__tl_dyn-array i64))
   (backend-state CompilerBackendState)
   (function-state CompilerBackendFunctionState))
 
@@ -4063,6 +4084,24 @@
   [value : String]) : unit
   (set! (array-ref (compiler-backend-function-state-strings state) index) value))
 
+(define (compiler-backend-function-state-i64-array-borrow
+  [state : (& state CompilerBackendFunctionState)]
+  [index : i64]) : (& state (__tl_dyn-array i64))
+  (let
+    [cell : (Array i64 1)
+      (array
+        (+
+          state.address
+          (comptime
+            (offset-of (type CompilerBackendFunctionStateData) i64-arrays))))]
+    [arrays : (& state (__tl_dyn-array (__tl_dyn-array i64)))
+      (unsafe
+        (ptr-read
+          (ptr-cast
+            (__tl_array-data cell)
+            : (Ptr (& state (__tl_dyn-array (__tl_dyn-array i64)))))))]
+    (& (array-ref arrays index))))
+
 (define (compiler-backend-function-state-set-i64-array!
   [state : CompilerBackendFunctionState]
   [index : i64]
@@ -4114,12 +4153,25 @@
   (set! (array-ref (compiler-backend-function-state-instr-seqs state) 0) instrs))
 
 (define (compiler-backend-function-state-const-packs-borrow
-  [state : CompilerBackendFunctionState]
-  [index : i64]) : compiler_ir_types.CompilerIrInstr
+  [state : (& state CompilerBackendFunctionState)]
+  [index : i64]) : (& state compiler_ir_types.CompilerIrInstr)
   (let
-    [seqs : (__tl_dyn-array compiler_ir_types.CompilerIrInstrSeq)
-      (compiler-backend-function-state-instr-seqs state)]
-    (compiler_ir_types.compiler-ir-instr-seq-ref (& (array-ref seqs 1)) index)))
+    [cell : (Array i64 1)
+      (array
+        (+
+          state.address
+          (comptime
+            (offset-of (type CompilerBackendFunctionStateData) instr-seqs))))]
+    [seqs : (& state (__tl_dyn-array compiler_ir_types.CompilerIrInstrSeq))
+      (unsafe
+        (ptr-read
+          (ptr-cast
+            (__tl_array-data cell)
+            : (Ptr
+              (& state (__tl_dyn-array compiler_ir_types.CompilerIrInstrSeq))))))]
+    [seq : (& state compiler_ir_types.CompilerIrInstrSeq)
+      (& (array-ref seqs 1))]
+    (compiler_ir_types.compiler-ir-instr-seq-borrow seq index)))
 
 (define (compiler-backend-function-state-set-const-packs!
   [state : CompilerBackendFunctionState]
@@ -5117,15 +5169,15 @@
 
 (define (compiler-backend-source-span-index-build-with-backend-state
   [backend-state : CompilerBackendState]
-  [spans : compiler_ir_types.CompilerSourceSpans]) : CompilerBackendSourceSpanIndex
-  (match (& spans)
+  [spans : (& spans compiler_ir_types.CompilerSourceSpans)]) : CompilerBackendSourceSpanIndex
+  (match spans
     [(Spans entries _ _ _)
       (let
-        [count : i64 (compiler_ir_types.compiler-source-spans-count (& spans))]
+        [count : i64 (compiler_ir_types.compiler-source-spans-count spans)]
         [values : (__tl_dyn-array compiler_ir_types.CompilerMaybeSourceSpan)
           (__tl_make-array compiler_ir_types.CompilerMaybeSourceSpan count)]
         [instructions : CompilerBackendInstrSpanIndex
-          (compiler-backend-instr-span-index-build (& spans))]
+          (compiler-backend-instr-span-index-build spans)]
         (compiler-backend-source-span-index-fill (&mut values) 0)
         (CompilerBackendSourceSpanIndex
           (compiler-backend-source-span-index-add

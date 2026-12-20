@@ -3732,7 +3732,7 @@
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
   [plan : be_state.CompilerBackendRuntimePlan]
-  [globals : compiler_ir_types.CompilerIrGlobalSeq]
+  [globals : (& compiler_ir_types.CompilerIrGlobalSeq)]
   [crt-entry : bool]
   [program-index : be_state.CompilerBackendProgramIndex]) : String
   (match target
