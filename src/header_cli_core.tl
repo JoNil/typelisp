@@ -69,7 +69,10 @@
           [(Module name)
             (let
               [text : String (ci.intern-syntax-name-text-or name "")]
-              (when (> (string.string-length (& text)) 0) (return text)))]
+              ;; The table outlives this interner, even across proof lowering.
+              (when
+                (> (string.string-length (& text)) 0)
+                (return (string.copy (& text)))))]
           [_ unit]))
       (+= i 1))
     (let
@@ -88,6 +91,13 @@
             (- (- len start) 3)
             (- len start))]
         (string.substring path start stem-len)))))
+
+;; Each expansion needs fresh generated names, but cached declarations still
+;; refer to the names below the load session's floor.
+(define (header-reset-for-expansion!) : unit
+  (check_core.compiler-check-reset-pools!)
+  (check_core.compiler-check-reset-interns!)
+  (tc.compiler-typecheck-reset-file-state!))
 
 ;; Admit TABLE only when every raw-pointer result is post-return safe, proven
 ;; from the evidence of an unoptimized lowering of SOURCE (#7690).
@@ -108,6 +118,9 @@
           (match target
             [(Linux) lower.CompilerLowerMode.LinuxScalar]
             [(Windows) lower.CompilerLowerMode.WindowsScalar]))]
+      ;; Standalone lowering would reset the interner beneath the cached prelude.
+      (header-reset-for-expansion!)
+      (set! request.in-session true)
       (set! request.pointer-proof (Requested input))
       (set! request.stdlib-roots stdlib-roots)
       (set! request.cfg-names cfg-names)
@@ -148,102 +161,131 @@
           (Err diagnostics)
           (Ok table))))))
 
+;; A vector clone copies the slots, but their strings may be interned.
+(define (header-copy-strings [values : (& header_svec.Vec)]) : header_svec.Vec
+  (let
+    [out : header_svec.Vec (header_svec.with-capacity (header_svec.len values))]
+    (for [value (header_svec.view values)]
+      (header_svec.push-ref! (&mut out) (string.copy value)))
+    out))
+
 ;; Load and typecheck SOURCE as the entry file PATH, then build the validated
 ;; C export table for all `(:c-export ...)` declarations in PATH. The flow is
-;; `compiler-expand-source-at`'s. CFG-NAMES are the user cfgs within CFGS.
+;; `compiler-expand-source-at`'s. CFG-NAMES are the original user cfg names;
+;; resets retire interned cfg keys, so CFGS is built from them after reset.
 (define (header-table-from-source
-  [path : String]
-  [source : String]
-  [stdlib-roots : header_svec.Vec]
-  [cfg-names : header_svec.Vec]
-  [cfgs : sym_i64_env.SymI64Env]
-  [target : compiler_abi.CompilerRegTargetAbi])
+  [input-path : String]
+  [input-source : String]
+  [input-roots : header_svec.Vec]
+  [input-cfgs : header_svec.Vec]
+  [target : target_cfg.CompilerTargetCfg])
   (:cold) : abi.ResultFfiAbiTable
-  (check_core.compiler-check-reset-pools!)
-  (tc.compiler-typecheck-reset-file-state!)
-  (match (cload.compiler-load-core-macro-prelude-with-roots-cfg
-    (sym_i64_env.sym-i64-empty)
-    (& stdlib-roots)
-    cfgs)
-    [(Err diag) (Err (cdiag.compiler-diagnostic-list-single (deref diag)))]
-    [(Ok prelude-decls prelude-paths prelude-modules prelude-seen)
-      (match (parse_core.parse-ast-source-recovery-diagnostic-with-cfg
-        (string.copy (& path))
-        (& source)
-        cfgs)
-        [(Fatal diagnostics) (Err (deref diagnostics))]
-        [(Parsed program diagnostics)
-          (if (> (cdiag.compiler-diagnostic-list-count (deref diagnostics)) 0)
-            (Err (deref diagnostics))
-            (match (cload.compiler-load-program-with-paths-and-roots-expect-cfg
-              (& path)
-              program
-              prelude-seen
-              (& stdlib-roots)
-              No
-              cfgs
-              (cload.compiler-load-parse-identity
+  (when
+    (cload.compiler-load-active-session-live?)
+    (return
+      (Err
+        (cdiag.compiler-diagnostic-list-single
+          (cdiag.compiler-diagnostic-at-start
+            (string.copy (& input-path))
+            "header-table-from-source: standalone resetting compiler entry cannot run inside an active compiler load session")))))
+  (let
+    ;; Preserve input bytes before retiring the previous expansion's names.
+    [path : String (string.copy (& input-path))]
+    [source : String (string.copy (& input-source))]
+    [stdlib-roots : header_svec.Vec (header-copy-strings (& input-roots))]
+    [cfg-names : header_svec.Vec (header-copy-strings (& input-cfgs))]
+    [target-abi : compiler_abi.CompilerRegTargetAbi
+      (header-target-abi (& target))]
+    [cfgs : sym_i64_env.SymI64Env
+      (begin
+        (header-reset-for-expansion!)
+        (target_cfg.compiler-target-cfgs-with-names
+          target
+          (header_svec.clone-vec (& cfg-names))))]
+    (match (cload.compiler-load-core-macro-prelude-with-roots-cfg
+      (sym_i64_env.sym-i64-empty)
+      (& stdlib-roots)
+      cfgs)
+      [(Err diag) (Err (cdiag.compiler-diagnostic-list-single (deref diag)))]
+      [(Ok prelude-decls prelude-paths prelude-modules prelude-seen)
+        (match (parse_core.parse-ast-source-recovery-diagnostic-with-cfg
+          (string.copy (& path))
+          (& source)
+          cfgs)
+          [(Fatal diagnostics) (Err (deref diagnostics))]
+          [(Parsed program diagnostics)
+            (if (> (cdiag.compiler-diagnostic-list-count (deref diagnostics)) 0)
+              (Err (deref diagnostics))
+              (match (cload.compiler-load-program-with-paths-and-roots-expect-cfg
                 (& path)
-                (& (cload.compiler-load-canonical-module-id-from-path (& path)))
-                No))
-              [(Err diag)
-                (Err (cdiag.compiler-diagnostic-list-single (deref diag)))]
-              [(Ok entry-decls entry-paths entry-modules _)
-                (let
-                  [decls : ast.AstDeclList
-                    (cload.compiler-load-decl-list-append
-                      (& prelude-decls)
-                      entry-decls)]
-                  [paths : ast.AstDeclPathList
-                    (cload.compiler-load-decl-path-list-append
-                      (&
-                        (ast.ast-decl-path-list-with-modules
-                          prelude-paths
-                          prelude-modules))
-                      (&
-                        (ast.ast-decl-path-list-with-modules
-                          entry-paths
-                          entry-modules)))]
-                  [module : String
-                    (header-module-name (& decls) (& paths) (& path))]
-                  (match (tc_api.typecheck-compiler-program-with-paths-checked-cache
-                    (ast.ast-program decls)
-                    paths
-                    (header_svec.clone-vec (& stdlib-roots))
-                    (& (cload.compiler-load-dirname (& path)))
-                    cfgs
-                    "typecheck-prefix-header")
-                    [(Ok _ ctx _ checked-paths)
-                      (match (abi.ffi-abi-table-from-checked
-                        ctx
-                        (& checked-paths)
-                        (& path)
-                        (& source)
-                        module
-                        target)
-                        [(Ok table)
-                          (header-check-return-provenance
-                            path
-                            source
-                            stdlib-roots
-                            cfg-names
-                            target
-                            table)]
-                        [(Err diagnostics) (Err diagnostics)])]
-                    [(Partial diagnostics ctx _ checked-paths)
-                      (if (abi.ffi-abi-diagnostics-all-c-export?
-                        (& (deref diagnostics)))
+                program
+                prelude-seen
+                (& stdlib-roots)
+                No
+                cfgs
+                (cload.compiler-load-parse-identity
+                  (& path)
+                  (&
+                    (cload.compiler-load-canonical-module-id-from-path (& path)))
+                  No))
+                [(Err diag)
+                  (Err (cdiag.compiler-diagnostic-list-single (deref diag)))]
+                [(Ok entry-decls entry-paths entry-modules _)
+                  (let
+                    [decls : ast.AstDeclList
+                      (cload.compiler-load-decl-list-append
+                        (& prelude-decls)
+                        entry-decls)]
+                    [paths : ast.AstDeclPathList
+                      (cload.compiler-load-decl-path-list-append
+                        (&
+                          (ast.ast-decl-path-list-with-modules
+                            prelude-paths
+                            prelude-modules))
+                        (&
+                          (ast.ast-decl-path-list-with-modules
+                            entry-paths
+                            entry-modules)))]
+                    [module : String
+                      (header-module-name (& decls) (& paths) (& path))]
+                    (match (tc_api.typecheck-compiler-program-with-paths-checked-cache
+                      (ast.ast-program decls)
+                      paths
+                      (header_svec.clone-vec (& stdlib-roots))
+                      (& (cload.compiler-load-dirname (& path)))
+                      cfgs
+                      "typecheck-prefix-header")
+                      [(Ok _ ctx _ checked-paths)
                         (match (abi.ffi-abi-table-from-checked
                           ctx
                           (& checked-paths)
                           (& path)
                           (& source)
                           module
-                          target)
-                          [(Err refined) (Err refined)]
-                          [(Ok _) (Err (deref diagnostics))])
-                        (Err (deref diagnostics)))]
-                    [(Err diagnostics) (Err (deref diagnostics))]))]))])]))
+                          target-abi)
+                          [(Ok table)
+                            (header-check-return-provenance
+                              path
+                              source
+                              stdlib-roots
+                              cfg-names
+                              target-abi
+                              table)]
+                          [(Err diagnostics) (Err diagnostics)])]
+                      [(Partial diagnostics ctx _ checked-paths)
+                        (if (abi.ffi-abi-diagnostics-all-c-export?
+                          (& (deref diagnostics)))
+                          (match (abi.ffi-abi-table-from-checked
+                            ctx
+                            (& checked-paths)
+                            (& path)
+                            (& source)
+                            module
+                            target-abi)
+                            [(Err refined) (Err refined)]
+                            [(Ok _) (Err (deref diagnostics))])
+                          (Err (deref diagnostics)))]
+                      [(Err diagnostics) (Err (deref diagnostics))]))]))])])))
 
 (define (header-config-from [start : i64] [count : i64])
   (:cold) : ResultHeaderConfig
@@ -367,14 +409,11 @@
       1]
     [(OkIoBytes contents)
       (match (header-table-from-source
-        (string.copy (& config.input-path))
+        config.input-path
         (byte_buf.to-string contents)
-        (header_svec.clone-vec (& config.options.stdlib-bindings))
-        (header_svec.clone-vec (& config.options.values.cfgs))
-        (target_cfg.compiler-target-cfgs-with-names
-          config.options.values.target
-          (header_svec.clone-vec (& config.options.values.cfgs)))
-        (header-target-abi (& config.options.values.target)))
+        config.options.stdlib-bindings
+        config.options.values.cfgs
+        config.options.values.target)
         [(Err diagnostics)
           (header-report-diagnostics diagnostics)
           1]
