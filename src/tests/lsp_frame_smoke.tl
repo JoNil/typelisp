@@ -149,17 +149,12 @@
       (lsp.lsp-documents-set-versioned
         (lsp.lsp-documents-copy (& state.documents))
         (string.copy (& uri))
-        normalized
+        (string.copy (& normalized))
         text
         version
         (lsp.lsp-diagnostic-uris-empty))]
-    (match (lsp.lsp-server-state-refresh-document-result
-      state
-      (Continue docs)
-      uri
-      false)
-      [(Continue next) next]
-      [(Exit next) next])))
+    (set! state.documents docs)
+    (lsp.lsp-server-state-swap-documents (& state) (Changed normalized))))
 
 (define (lsp-smoke-state-close [state : lvf.LspServerState] [path : String]) : lvf.LspServerState
   (let
@@ -168,13 +163,8 @@
       (lsp.lsp-documents-remove
         (lsp.lsp-documents-copy (& state.documents))
         (string.copy (& uri)))]
-    (match (lsp.lsp-server-state-refresh-document-result
-      state
-      (Continue docs)
-      uri
-      false)
-      [(Continue next) next]
-      [(Exit next) next])))
+    (set! state.documents docs)
+    (lsp.lsp-server-state-swap-documents (& state) (Changed path))))
 
 (define (lsp-smoke-watcher-params [uri : String] [kind : i64]) : json.Json
   (lsp.lsp-json-object1

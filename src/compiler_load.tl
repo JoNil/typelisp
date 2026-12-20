@@ -3899,9 +3899,10 @@
       (array-ref (compiler-load-session-data state).source-provider 0)
       (CompilerLoadSourceProvider true overlay ledger (arena.tl_arena_current)))))
 
-;; Stop the provider and return its ledger.
-(define (compiler-load-session-state-source-provider-finish!
-  [state : (&mut CompilerLoadSessionState)]) : source_overlay.CompilerSourceLedger
+;; Return the admitted overlay together with its ledger so an editor batch
+;; can reuse the same input bytes with a fresh ledger for the next check.
+(define (compiler-load-session-state-source-provider-take!
+  [state : (&mut CompilerLoadSessionState)]) : CompilerLoadSourceProvider
   (let
     [provider : CompilerLoadSourceProvider
       (compiler-load-session-state-source-provider state)]
@@ -3911,7 +3912,11 @@
       (set!
         (array-ref (compiler-load-session-data state).source-provider 0)
         (compiler-load-source-provider-inactive)))
-    provider.ledger))
+    provider))
+
+(define (compiler-load-session-state-source-provider-finish!
+  [state : (&mut CompilerLoadSessionState)]) : source_overlay.CompilerSourceLedger
+  (compiler-load-session-state-source-provider-take! state).ledger)
 
 ;; Record one consumed source whose content identity is already known.
 (define (compiler-load-session-state-source-record!
@@ -4337,6 +4342,51 @@
 (define (compiler-load-program-cache-clear!) : unit
   (compiler-load-session-state-program-cache-clear!
     (& compiler-load-active-session-state)))
+
+;; Local imports are cached by path and cfg. A source change retires every
+;; cfg for this path. Keep the table dense: lookup stops at the first hole.
+(define (compiler-load-program-cache-remove-path!
+  [slots : (&mut (__tl_dyn-array CompilerLoadProgramCacheSlot))]
+  [cwd : (& str)]
+  [path : (& str)])
+  (:cold) : unit
+  (let
+    [canonical (compiler-load-canonical-path-at cwd path)]
+    [next : i64 0]
+    (for [i (iterator.range 0 compiler-load-program-cache-capacity)]
+      (match (& (array-ref slots i))
+        [(CompilerLoadProgramCacheEmpty) (break)]
+        [(CompilerLoadProgramCacheFull key _)
+          (when
+            (and
+              (compiler-load-program-source-kind-equal?
+                key.kind
+                CompilerLoadProgramFile)
+              (string.eq
+                (compiler-load-canonical-path-at
+                  cwd
+                  (& (ci.intern-str key.path-id)))
+                (& canonical)))
+            (set! (array-ref slots i) (CompilerLoadProgramCacheEmpty))
+            (continue))])
+      (when
+        (< next i)
+        (set!
+          (array-ref slots next)
+          (replace! (array-ref slots i) (CompilerLoadProgramCacheEmpty))))
+      (+= next 1))))
+
+(define (compiler-load-program-cache-invalidate-path! [path : (& str)]) : unit
+  (when
+    (compiler-load-session-state-program-cache-ready?
+      (& compiler-load-active-session-state))
+    (let
+      [cwd (compiler-load-invocation-cwd)]
+      (compiler-load-program-cache-remove-path!
+        (&mut
+          (compiler-load-session-data compiler-load-active-session-state).program-cache)
+        (& cwd)
+        path))))
 
 (define (compiler-load-session-state-program-cache-ensure!
   [state : (& CompilerLoadSessionState)]) : unit

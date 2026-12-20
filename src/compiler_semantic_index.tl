@@ -2183,14 +2183,22 @@
     ":"
     value))
 
-(define (canonical-top-key [record : (& record CompilerSemanticRecord)])
+(define (canonical-top-key
+  [record : (& record CompilerSemanticRecord)]
+  [contextual : (& sym_i64_env.SymI64Env)])
   (:cold) : String
   (let
     [module-identity : String
-      (tc.macro-decl-module-display record.symbol.module-id)]
+      (if (and
+        record.editable
+        (sym_i64_env.sym-i64-contains-id contextual record.symbol.module-id))
+        ""
+        (tc.macro-decl-module-display record.symbol.module-id))]
     [source-owner : String
       (if (string.eq module-identity "")
-        (cload.compiler-load-normalize-path record.span.path)
+        (if record.editable
+          (cload.compiler-load-canonical-path (& record.span.path))
+          (cload.compiler-load-normalize-path record.span.path))
         "")]
     [namespace-tag : String
       (string.int->string (canonical-namespace-tag record.kind))]
@@ -2272,6 +2280,21 @@
         (__tl_make-array CompilerSemanticCanonicalBuildSlot capacity))]
     [symbols : (__tl_dyn-array String) (__tl_make-array String record-len)]
     [canonical-len : i64 0]
+    ;; A moduleless source has a contextual module when imported, but no
+    ;; module when checked on its own. Use its physical owner in both cases.
+    [summaries (cload.compiler-load-surface-summaries)]
+    [contextual (sym_i64_env.sym-i64-empty)]
+    (for [i (iterator.range 0 summaries.len)]
+      (let
+        [summary (& (array-ref summaries.slots i))]
+        (unless
+          summary.explicit-module
+          (set!
+            contextual
+            (sym_i64_env.sym-i64-bind-id
+              contextual
+              summary.declaration-module-id
+              1)))))
     ;; Definitions establish owner-derived keys before any use is assigned.
     ;; Top-level definitions precede their lexical definitions in the record
     ;; stream, so locals can frame the already-owned declaration key. Keep
@@ -2358,7 +2381,7 @@
                           (canonical-local-key
                             (array-ref symbols parent-canonical-index)
                             record)
-                          (canonical-top-key record)))]
+                          (canonical-top-key record (& contextual))))]
                     (set! assigned canonical-len)
                     (set! (array-ref symbols canonical-len) owned-key)
                     (set!
@@ -6181,14 +6204,15 @@
             state.visibility-storage]
           [path-count : i64 visibility-storage.path-len]
           [module-count : i64 visibility-storage.module-len]
-          [top-candidate-count : i64
-            (if complete
-              (count-top-candidates!
-                ctx
-                (&mut visibility-storage.modules)
-                module-count
-                decl-record-indices)
-              0)]
+          [top-candidate-count
+            : i64
+            ;; The visibility walks skip every declaration without a retained
+            ;; record, including unchecked declarations after an error.
+            (count-top-candidates!
+              ctx
+              (&mut visibility-storage.modules)
+              module-count
+              decl-record-indices)]
           [top-candidates : (__tl_dyn-array CompilerSemanticTopCandidateRef)
             (__tl_make-array
               CompilerSemanticTopCandidateRef
@@ -6221,30 +6245,26 @@
             (& visibility-storage.module-events)
             module-event-count
             (&mut module-events))
-          (if complete
-            (fill-top-candidates!
-              ctx
-              visibility-storage.modules
-              module-count
-              decl-record-indices
-              (& record-items)
-              (&mut top-candidates)
-              (&mut top-labels))
-            unit)
+          (fill-top-candidates!
+            ctx
+            visibility-storage.modules
+            module-count
+            decl-record-indices
+            (& record-items)
+            (&mut top-candidates)
+            (&mut top-labels))
           (let
             [top-visible-bindings : (__tl_dyn-array
               CompilerSemanticVisibleBinding)
               (__tl_make-array
                 CompilerSemanticVisibleBinding
                 top-candidate-count)]
-            (if complete
-              (top-visible-bindings-fill!
-                (& record-items)
-                (& top-candidates)
-                (& top-labels)
-                top-candidate-count
-                (&mut top-visible-bindings))
-              unit)
+            (top-visible-bindings-fill!
+              (& record-items)
+              (& top-candidates)
+              (& top-labels)
+              top-candidate-count
+              (&mut top-visible-bindings))
             (let
               [representations : (__tl_dyn-array CompilerSemanticRepresentation)
                 (representations

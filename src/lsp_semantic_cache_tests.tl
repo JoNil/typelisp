@@ -528,8 +528,10 @@
     (let
       [shared-path : String "src/tests/semantic/lsp_cache/shared.tl"]
       [closed-path : String "src/tests/lsp_semantic_cache_closed_consumer.tl"]
+      ;; This module checks by itself, but its boolean fails the consumer's
+      ;; addition. Falling back to disk would incorrectly make the query complete.
       [shared-text : String
-        "(module semantic.lsp_cache.shared)\n;; Unsaved authoritative overlay.\n(define target-value : i64 41)\n"]
+        "(module semantic.lsp_cache.shared)\n(define target-value : bool true)\n"]
       [closed-text : String (lsp.lsp-read-file-text-or (& closed-path) "")]
       [owners-before : i64
         (sem_tests.compiler-semantic-source-index-live-owner-count)]

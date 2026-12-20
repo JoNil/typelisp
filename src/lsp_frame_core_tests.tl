@@ -3975,6 +3975,323 @@
 
 (cfg
   test
+  (define (lsp-import-expect
+    [state : lvf.LspServerState]
+    [wire : arena.Arena]
+    [job : tc.TcJobState]
+    [method : (& str)]
+    [uri : (& str)]
+    [line : i64]
+    [column : i64]
+    [expected : (& str)]) : lvf.LspServerState
+    (let
+      [next
+        (lsp-test-deliver
+          state
+          (lsp.lsp-json-obj
+            "jsonrpc"
+            (JsonString "2.0")
+            "id"
+            (lsp.lsp-json-number 1)
+            "method"
+            (JsonString (string.copy method))
+            "params"
+            (lsp.lsp-json-obj
+              "textDocument"
+              (lsp.lsp-json-obj "uri" (JsonString (string.copy uri)))
+              "position"
+              (lsp.lsp-position line column)
+              "context"
+              (lsp.lsp-json-obj "includeDeclaration" (JsonBool true))
+              "newName"
+              (JsonString "updated")))
+          wire
+          job)]
+      [out (lsp.lsp-frame-memory-copy-stdout)]
+      (unless
+        (string.contains (& out) expected)
+        (io.print-format "expected {} in {}\n" (string.copy expected) out)
+        (io.panic "wrong import response"))
+      next)))
+
+(cfg
+  test
+  (define (lsp-import-test-edit
+    [uri : (& str)]
+    [version : (& str)]
+    [line : i64]
+    [column : i64]) : String
+    (cat.str-cat
+      "{\"textDocument\":{\"uri\":\""
+      (string.copy uri)
+      "\",\"version\":"
+      (string.copy version)
+      "},\"edits\":[{\"range\":{\"start\":"
+      (json.stringify (lsp.lsp-position line column))
+      ",\"end\":"
+      (json.stringify (lsp.lsp-position line (+ column 5)))
+      "},\"newText\":\"updated\"}]}")))
+
+;; The importer only exists in the editor. Its sibling stays closed and uses
+;; an alias: references include the qualifier, while rename replaces the leaf.
+(test
+  lsp-import-refresh-open-and-closed-consumers
+  (compiler_load.compiler-load-session-cache-disable-for-test!)
+  (lsp.lsp-frame-session-cache-enable!)
+  (let
+    [owners (sem_tests.compiler-semantic-source-index-live-owner-count)]
+    [wire (arena.make)]
+    [job (tc.tc-job-state-new)]
+    [root "target/lsp_import_refresh"]
+    [definition "textDocument/definition"]
+    [references "textDocument/references"]
+    [rename "textDocument/rename"]
+    [lib-path "target/lsp_import_refresh/lib.tl"]
+    [lib (lsp.lsp-resolved-path-to-file-uri (& lib-path))]
+    [main
+      (lsp.lsp-resolved-path-to-file-uri "target/lsp_import_refresh/main.tl")]
+    [other
+      (lsp.lsp-resolved-path-to-file-uri "target/lsp_import_refresh/other.tl")]
+    [alias
+      (lsp.lsp-resolved-path-to-file-uri "target/lsp_import_refresh/second.tl")]
+    [old
+      "(defmacro (bar [a : i64]) : i64 `(+ ,a 1))
+(defmacro (and [a : bool] [b : bool]) : bool `(if ,a ,b false))
+(define (plain [a : i64]) : i64 a)"]
+    [new
+      "(define (bar [a : i64]) : i64 (+ a 1))
+(define (plain [a : i64]) : i64 a)"]
+    [source
+      "(import lib.*)
+(define value : i64 (if (and true true) (bar 0) 0))
+(define x : i64 (plain 1))"]
+    [_files : unit
+      (begin
+        (lsp-dep-view-test-mkdir (& root))
+        (lsp-dep-view-test-write (& lib-path) (& old))
+        (lsp-dep-view-test-write
+          "target/lsp_import_refresh/second.tl"
+          "(import lib as m)\n(define extra : i64 (m.plain 0))"))]
+    [state
+      (lsp.lsp-server-state-initialize-workspaces
+        (lsp.lsp-server-state-new)
+        (lsp.lsp-json-obj
+          "params"
+          (lsp.lsp-json-obj
+            "rootUri"
+            (JsonString (lsp.lsp-resolved-path-to-file-uri (& root)))))
+        (& (lsp.lsp-default-compiler-options)))]
+    (set!
+      state
+      (lsp-test-deliver
+        state
+        (lsp-test-document-event
+          "textDocument/didOpen"
+          other
+          "(define local : i64 7)"
+          8)
+        wire
+        job))
+    (let
+      [unrelated (array-ref state.documents.slots 0).semantic.index.owner-arena]
+      ;; Warm the loader's path + cfg cache before any dependency event.
+      (for [version (iterator.range 11 14)]
+        (set!
+          state
+          (lsp-test-deliver
+            state
+            (lsp-test-document-event
+              (if (= version 11)
+                "textDocument/didOpen"
+                "textDocument/didChange")
+              main
+              source
+              version)
+            wire
+            job)))
+      ;; Each row gives the transition, expected version (-1 for disk)
+      ;; and declaration line (0 for a broken dependency).
+      (let
+        [steps : (Array (Tuple String i64 i64) 11)
+          (array
+            (tuple "initial" -1 3)
+            (tuple "write" -1 2)
+            (tuple "write" -1 3)
+            (tuple "open" 27 2)
+            (tuple "watch" 27 2)
+            (tuple "edit" 28 0)
+            (tuple "edit" 29 2)
+            (tuple "close" -1 3)
+            (tuple "open" 30 3)
+            (tuple "save" 31 2)
+            (tuple "close" -1 2))]
+        (for [step (iterator.range 0 (array-length steps))]
+          (let
+            [action (& (tuple-ref (array-ref steps step) 0))]
+            [revision (tuple-ref (array-ref steps step) 1)]
+            [line (tuple-ref (array-ref steps step) 2)]
+            [invalid "("]
+            [fresh (= line 2)]
+            [text
+              (if fresh
+                (& new)
+                (& old))]
+            (when
+              (or (string.eq action "write") (string.eq action "save"))
+              (lsp-dep-view-test-write (& lib-path) text))
+            (unless
+              (string.eq action "initial")
+              (let
+                [event
+                  (cond
+                    [(string.eq action "open")
+                      (lsp-test-document-event
+                        "textDocument/didOpen"
+                        lib
+                        text
+                        revision)]
+                    [(string.eq action "close")
+                      (lsp-test-document-event "textDocument/didClose" lib "" 0)]
+                    [(or (string.eq action "edit") (string.eq action "save"))
+                      (lsp-test-document-event
+                        "textDocument/didChange"
+                        lib
+                        (if (= line 0)
+                          (& invalid)
+                          text)
+                        revision)]
+                    [else (lsp-configured-lint-test-watch lib)])]
+                (set! state (lsp-test-deliver state event wire job))))
+            (when
+              (= line 0)
+              (set!
+                state
+                (lsp-import-expect
+                  state
+                  wire
+                  job
+                  rename
+                  main
+                  3
+                  19
+                  "\"code\":-32803"))
+              (set!
+                state
+                (lsp-import-expect
+                  state
+                  wire
+                  job
+                  "tl/check"
+                  main
+                  3
+                  19
+                  "\"success\":false"))
+              (continue))
+            (let
+              [version
+                (if (< revision 0)
+                  "null"
+                  (string.int->string revision))]
+              [bar
+                (json.stringify
+                  (lsp.lsp-definition-location
+                    (string.copy (& lib))
+                    1
+                    (if fresh
+                      10
+                      12)
+                    3))]
+              [refs
+                (cat.str-cat
+                  "\"result\":["
+                  (json.stringify
+                    (lsp.lsp-definition-location
+                      (string.copy (& lib))
+                      line
+                      10
+                      5))
+                  ","
+                  (json.stringify
+                    (lsp.lsp-definition-location (string.copy (& main)) 3 18 5))
+                  ","
+                  (json.stringify
+                    (lsp.lsp-definition-location (string.copy (& alias)) 2 22 7))
+                  "]")]
+              [edits
+                (cat.str-cat
+                  "\"documentChanges\":["
+                  (lsp-import-test-edit lib version line 10)
+                  ","
+                  (lsp-import-test-edit main "13" 3 18)
+                  ","
+                  (lsp-import-test-edit alias "null" 2 24)
+                  "]")]
+              (set!
+                state
+                (lsp-import-expect state wire job definition main 2 43 bar))
+              (set!
+                state
+                (lsp-import-expect
+                  state
+                  wire
+                  job
+                  definition
+                  main
+                  2
+                  27
+                  (if fresh
+                    "core_macros.tl\""
+                    (json.stringify
+                      (lsp.lsp-definition-location (string.copy (& lib)) 2 12 3)))))
+              (set!
+                state
+                (lsp-import-expect state wire job references main 3 19 refs))
+              (set!
+                state
+                (lsp-import-expect
+                  state
+                  wire
+                  job
+                  "tl/check"
+                  main
+                  3
+                  19
+                  "\"success\":true"))
+              (set!
+                state
+                (lsp-import-expect state wire job rename main 3 19 edits))
+              ;; The standalone check has no module header. Starting from the
+              ;; definition must still include both consumers, in both directions.
+              (when
+                (>= revision 0)
+                (set!
+                  state
+                  (lsp-import-expect state wire job references lib line 11 refs))
+                (set!
+                  state
+                  (lsp-import-expect state wire job rename lib line 11 edits)))
+              (unless
+                (and
+                  (=
+                    unrelated
+                    (array-ref state.documents.slots 0).semantic.index.owner-arena)
+                  (string.eq source (array-ref state.documents.slots 1).text)
+                  (= (array-ref state.documents.slots 1).version 13)
+                  (not
+                    (compiler_load.compiler-load-session-source-provider-active?)))
+                (io.panic
+                  "dependency refresh changed an unrelated owner or an open buffer")))))))
+    (lsp.lsp-server-state-destroy! state)
+    (unless
+      (= owners (sem_tests.compiler-semantic-source-index-live-owner-count))
+      (io.panic "dependency refresh retained semantic owners"))
+    (tc.tc-job-state-retire-owned-storage! job)
+    (lsp.lsp-frame-memory-reset!)
+    (arena.destroy-safe! wire)
+    (lsp.lsp-frame-fresh-session-reset!)))
+
+(cfg
+  test
   (define (lsp-configured-lint-test-manifest [level : (& str)]) : unit
     (io.write-file
       "target/lsp_configured_lint/typelisp.pkg"
