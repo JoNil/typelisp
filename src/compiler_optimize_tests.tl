@@ -37096,6 +37096,181 @@
       (opt.opt-verify-function
         (& (opt-thread-test-function "thread-pass" blocks))))))
 
+(test
+  opt-thread-parallel-phi-inputs
+  (let
+    [instrs
+      (irt.instrs
+        "%3 = phi [2, entry], [%4, back] : i64
+         %4 = phi [1, entry], [0, back] : i64
+         %5 = phi [3, entry], [%6, back] : i64
+         %6 = phi [4, entry], [%5, back] : i64
+         %7 = phi [5, entry], [%7, back] : i64
+         %8 = mov %3 : i64
+         %9 = mov %8 : i64")]
+    [vars : (Array i64 4) (array 9 5 6 7)]
+    [expected : (Array i64 4) (array 4 6 5 7)]
+    (for [i (iterator.range 0 4)]
+      (test.assert-true
+        (match (opt.opt-thread-translate-through-defs
+          (& instrs)
+          5
+          7
+          (& (ir.CompilerIrValue.Var (array-ref vars i)))
+          (ir.compiler-ir-label "back")
+          (opt.opt-thread-translate-fuel (& instrs)))
+          [(Some (Var v)) (= v (array-ref expected i))]
+          [_ false])
+        "stop at the predecessor value even for cyclic and self inputs"))))
+
+(define (opt-thread-assert-preserved
+  [blocks : ir.CompilerIrBlockList]
+  [reason : String]) : unit
+  (test.assert-true
+    (match (opt-thread-pass-result (& blocks) 4)
+      [(Result _ changed) (not changed)])
+    reason)
+  (test.assert-true (opt-thread-pass-verified? blocks) "valid thread input"))
+
+(test
+  opt-thread-loop-target-phi
+  (opt-thread-assert-preserved
+    (irt.blocks
+      "entry:
+         branch %0, start, exit
+       start:
+         jump header
+       header:
+         %3 = phi [2, start], [%4, back] : i64
+         %4 = phi [1, start], [0, back] : i64
+         %5 = phi [true, start], [false, back] : bool
+         %6 = mov %3 : i64
+         branch %5, back, exit
+       back:
+         jump header
+       exit:
+         %7 = phi [9, entry], [%6, header] : i64
+         return %7")
+    "bypassing header from start would lose the old %4 needed to repair exit")
+  (opt-thread-assert-preserved
+    (irt.blocks
+      "entry:
+         branch %0, choose, merge
+       choose:
+         branch %1, a, b
+       a:
+         jump first
+       b:
+         jump first
+       first:
+         %3 = phi [true, a], [%2, b] : bool
+         jump second
+       second:
+         %4 = phi [%3, first], [false, merge] : bool
+         jump merge
+       merge:
+         %5 = phi [%4, second], [%2, entry] : bool
+         branch %5, second, exit
+       exit:
+         return 1")
+    "the target being repaired cannot also be a forwarding block")
+  (opt-thread-assert-preserved
+    (irt.blocks
+      "entry:
+         jump header
+       header:
+         %3 = phi [%4, latch_a], [%4, latch_b], [2, entry] : i64
+         %4 = phi [0, latch_a], [-1, latch_b], [1, entry] : i64
+         %5 = gt %3, 0 : i64
+         branch %5, body, exit
+       body:
+         branch %0, latch_a, latch_b
+       latch_a:
+         jump header
+       latch_b:
+         jump header
+       exit:
+         return %3")
+    "parallel loop-carried phis cannot fold backedges or bypass entry"))
+
+(test
+  opt-thread-addr-taken-guards
+  (opt-thread-assert-preserved
+    (irt.blocks
+      "entry:
+         %3 = mov true : bool
+         %4 = addr_of %3
+         store_ptr %4, false : bool
+         jump header
+       header:
+         branch %3, body, exit
+       body:
+         return 1
+       exit:
+         return 0")
+    "constant-move forwarding must not bypass a store to an address-taken var")
+  (opt-thread-assert-preserved
+    (irt.blocks
+      "entry:
+         %3 = mov true : bool
+         branch %3, if_then, if_else
+       if_then:
+         %4 = addr_of %3
+         store_ptr %4, false : bool
+         jump if_merge
+       if_else:
+         jump if_merge
+       if_merge:
+         %5 = phi [7, if_then], [12, if_else] : i64
+         branch %3, bad, ok
+       bad:
+         return 1
+       ok:
+         return %5")
+    "dominating branch facts must not trust an address-taken condition")
+  (opt-thread-assert-preserved
+    (irt.blocks
+      "entry:
+         %3 = mov 0 : i64
+         %4 = eq %3, 0 : i64
+         branch %4, if_then, if_else
+       if_then:
+         %5 = addr_of %3
+         store_ptr %5, 1 : i64
+         jump if_merge
+       if_else:
+         jump if_merge
+       if_merge:
+         %6 = phi [7, if_then], [12, if_else] : i64
+         jump link
+       link:
+         %7 = eq %3, 0 : i64
+         branch %7, bad, ok
+       bad:
+         return 1
+       ok:
+         return %6")
+    "phi-chain branch facts must not trust comparisons of an address-taken var")
+  (opt-thread-assert-preserved
+    (irt.blocks
+      "entry:
+         branch %0, a, b
+       a:
+         jump merge
+       b:
+         jump merge
+       merge:
+         %5 = phi [false, a], [%1, b] : bool
+         %3 = mov 9 : i64
+         branch %5, yes, no
+       yes:
+         %4 = addr_of %3
+         %6 = load %4 : i64
+         return %6
+       no:
+         return 0")
+    "merge body mov writing an address-taken var must not be bypassed"))
+
 (define (opt-thread-first-phi-input
   [blocks : (& blocks ir.CompilerIrBlockList)]
   [block-label : i64]
@@ -114464,6 +114639,7 @@ other:
   [blocks : (& ir.CompilerIrBlockList)]
   [frame : i64]
   [remaining : i64]) : opt.OptBlockListPassResult
+  (opt.opt-function-addr-taken-install! frame blocks)
   (let
     [ctx : opt.OptCfgContext (opt.opt-cfg-context-build-borrowed blocks)]
     (match (opt.opt-thread-const-branch-blocks-with-context
