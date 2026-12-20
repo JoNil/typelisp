@@ -431,6 +431,113 @@
   (value i64)
   (tokens i64))
 
+;; ---- compact line-record packing -------------------------------------------
+;; `span` holds start in the low 32 bits and end in the high 32. Assembly group
+;; strings (and the whole-program text of the non-streaming path) are orders of
+;; magnitude below 2^31 bytes, and both halves stay non-negative, so the shifts
+;; never touch the sign bit.
+(define compiler-backend-peephole-record-span-shift : i64
+  32)
+(define compiler-backend-peephole-record-span-mask : i64
+  4294967295)
+
+;; `meta` packs line kind, flags, render and boundary bits in the low half.
+;; The high half holds the count of `(%rsp)` memory references, or on the
+;; entry label of a committed function the high half of its `sweep-abi-arr`.
+(define compiler-backend-peephole-record-kind-mask : i64
+  3)
+(define compiler-backend-peephole-record-flags-shift : i64
+  2)
+(define compiler-backend-peephole-record-flags-mask : i64
+  8191)
+(define compiler-backend-peephole-record-newline-bit : i64
+  32768)
+(define compiler-backend-peephole-record-owned-bit : i64
+  65536)
+(define compiler-backend-peephole-record-sweep-boundary-bit : i64
+  131072)
+(define compiler-backend-peephole-record-mem-count-shift : i64
+  32)
+
+;; Inert instructions can skip frame accounting except inside a Win64 tail.
+(define compiler-backend-peephole-record-sweep-inert-bit : i64
+  67108864)
+
+;; Sentinel for "this line is not a candidate store".
+(define compiler-backend-sweep-no-candidate : i64
+  -4611686018427387904)
+
+;; Per-line sweep classes stored on the record (`sweep-kind`).
+;;  * Skip: blank lines, `.`-directives and `#` comments -- invisible to the
+;;    scan, exactly like the byte walk's `unit` arms.
+;;  * Label: resets the running rsp delta to 0 (or ends a Win64 tail).
+;;  * Instruction: everything else; `sweep-flags` and the offset fields below
+;;    describe it.
+(define compiler-backend-sweep-line-kind-skip : i64
+  0)
+(define compiler-backend-sweep-line-kind-label : i64
+  1)
+(define compiler-backend-sweep-line-kind-instruction : i64
+  2)
+
+;; Packed delta-independent predicates for one instruction line (`sweep-flags`).
+;; `win64-rbp-set` is the SHAPE only (`movq %rsp, %rbp`); the Win64 gate is
+;; applied by the sweep, which alone knows the function's record.
+(define compiler-backend-sweep-line-flag-push : i64
+  1)
+(define compiler-backend-sweep-line-flag-pop : i64
+  2)
+(define compiler-backend-sweep-line-flag-leaq : i64
+  4)
+(define compiler-backend-sweep-line-flag-leave : i64
+  8)
+(define compiler-backend-sweep-line-flag-ret : i64
+  16)
+(define compiler-backend-sweep-line-flag-jmp : i64
+  32)
+(define compiler-backend-sweep-line-flag-subq : i64
+  64)
+(define compiler-backend-sweep-line-flag-rsp-dst : i64
+  128)
+(define compiler-backend-sweep-line-flag-tracked-rsp-write : i64
+  256)
+(define compiler-backend-sweep-line-flag-win64-rbp-set : i64
+  512)
+
+;; An indexed / truncated `(%rsp` reference: disables the whole function
+;; unconditionally (the sweep cannot bound what such a line touches).
+;;
+;; A pop computes its frame operand at delta-8, like the FPO rebase audit.
+(define compiler-backend-sweep-line-flag-fatal-mem : i64
+  1024)
+
+;; Bare `%rsp` occurrences, split by whether they sit at the line's final
+;; operand position (`, %rsp`), which is the only position the tracked
+;; subq/addq and Win64 epilogue shapes may write.
+(define compiler-backend-sweep-line-flag-bare-rsp : i64
+  2048)
+(define compiler-backend-sweep-line-flag-bare-rsp-tail : i64
+  4096)
+
+;; The first two bytes of tokens hold (indent + 1) and mnemonic length.
+;; A zero byte in the first position means the span needs a byte scan.
+;; The prefix bits always describe the exact original spelling, including
+;; indentation. Zero for the entire word invalidates all of the facts.
+(define compiler-backend-peephole-token-valid : i64
+  65536)
+(define compiler-backend-peephole-token-branch : i64
+  131072)
+(define compiler-backend-peephole-token-jmp : i64
+  262144)
+(define compiler-backend-peephole-token-call : i64
+  524288)
+(define compiler-backend-peephole-token-reg-mask-known : i64
+  1048576)
+(define compiler-backend-peephole-token-reg-mask-shift : i64
+  21)
+(define compiler-backend-peephole-token-overwrite-shift : i64
+  35)
+
 ;; Dense arena-backed line-record array produced by the streaming peephole.
 ;; `live` is the parallel deletion mask (1 = emit, 0 = swept). Marking is O(1), the arrays are
 ;; never rebuilt, and deadness stays OUT of the packed word because array-set!
@@ -480,16 +587,11 @@
   (out text_buf.TextBuf)
   (group text_buf.TextBuf))
 
-;; Opt2 argument-entry symbols, indexed by ordinary function slot.
-(defstruct CompilerBackendArgEntries
-  (symbols backend_string_i64_map.Map)
-  (function-count i64))
-
 ;; All mutable state that belongs to one assembly emission stream.  The opaque
 ;; one-word carrier below is passed explicitly through assembly, peephole and
 ;; sweep helpers; the backing cell is owned by its CompilerBackendState.
 (defstruct CompilerBackendStreamStateData
-  ;; Assembly stream (12 fields).
+  ;; Assembly stream (11 fields).
   (assembly-active bool)
   (assembly-raw-arena arena.Arena)
   (assembly-raw-mark arena.ArenaMark)
@@ -501,7 +603,6 @@
   (assembly-batch text_buf.TextBuf)
   (assembly-batch-count i64)
   (assembly-raw-ready bool)
-  (arg-entries i64)
   ;; Carry-safe label table (4 fields).
   (carry-safe-offsets (__tl_dyn-array i64))
   (carry-safe-lengths (__tl_dyn-array i64))
@@ -2004,7 +2105,6 @@
           (text_buf.empty)
           0
           false
-          0
           (__tl_make-array i64 0)
           (__tl_make-array i64 0)
           (__tl_make-array u8 0)
