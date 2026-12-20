@@ -379,8 +379,11 @@
       (if unroll?
         (opt.opt-unroll-function
           (ast.ast-node-pool-reader-type-segment-bases)
-          (& func))
-        (opt.opt-bce-version-function (& func)))]
+          (& func)
+          (& (ir.compiler-ir-representation-index-empty)))
+        (opt.opt-bce-version-function
+          (& func)
+          (& (ir.compiler-ir-representation-index-empty))))]
     [_valid-out
       (test.assert-true (valid? (& out)) "the transformed fixture is valid IR")]
     out))

@@ -5336,12 +5336,6 @@
                       (be_state.compiler-backend-state-set-optimize-for-size!
                         be-state-mod
                         (opt_level.opt-level-size? opt-level))
-                      (be_state.compiler-backend-state-set-representations-for-pools!
-                        be-state-mod
-                        (& pools)
-                        (ir.compiler-ir-clone-representation-index
-                          pools
-                          (& mod-reps)))
                       (match (opt.optimize-program-with-representations
                         mod-program
                         (ir.compiler-source-spans-escape (& whole-spans))
@@ -5356,8 +5350,12 @@
                           true)
                         (& mod-reps))
                         [(opt.CompilerOptimizedProgram.Program
-                            opt-program
-                            opt-spans)
+                          opt-program
+                          opt-spans)
+                          (be_state.compiler-backend-state-set-representations-for-pools!
+                            be-state-mod
+                            (& pools)
+                            mod-reps)
                           (let
                             [file-name : String
                               (str_cat.str-cat
