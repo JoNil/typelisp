@@ -4358,7 +4358,8 @@
   [link-inputs : build_run_core.SourceToolLinkInputs]
   [pdb-name : String]
   [external-fallback : (&mut bool)]
-  [cancel : (& build_run_core.SourceToolCancel)])
+  [cancel : (& build_run_core.SourceToolCancel)]
+  [dynamic : (&mut build_run_core.SourceToolDynamicLink)])
   (:cold) : build_run_core.SourceToolCommandStatus
   (match kind
     [(CompilerPkgKindBin)
@@ -4372,7 +4373,8 @@
         debug?
         pdb-name
         external-fallback
-        cancel)]
+        cancel
+        dynamic)]
     [(CompilerPkgKindLib)
       (build_run_core.source-tool-assemble-and-archive
         target
@@ -5800,32 +5802,18 @@
           (build-package-transcript-field "link-file-digest" digest))))
     (Ok "")))
 
-;; Digest every raw argument and dependency archive that names a file.
-(define (build-package-link-raw-file-transcript
-  [inputs : (& build_run_core.SourceToolLinkInputs)])
+;; Paths outside a prepared dynamic link use the ordinary file transcript.
+(define (build-package-link-paths-transcript
+  [args : (& process.ProcessStringList)])
   (:cold) : ResultBuildString
   (let
-    [args : process.ProcessStringList
-      (process.args-append
-        (build_run_core.source-tool-link-inputs-raw-args inputs)
-        (build_run_core.source-tool-link-inputs-archives inputs))]
-    [index : i64 0]
-    [count : i64 (process.args-count args)]
-    [out : String ""]
-    [ok : bool true]
-    [error : String ""]
-    (while (and ok (< index count))
+    [out (text_buf.empty)]
+    (for [i (iterator.range 0 (process.args-count args))]
       (let
-        [path : String (process.args-ref args index)]
-        (match (build-package-link-path-transcript path)
-          [(Err message)
-            (set! ok false)
-            (set! error message)]
-          [(Ok text) (set! out (str_cat.str-cat out text))])
-        (+= index 1)))
-    (if ok
-      (Ok out)
-      (Err error))))
+        [file
+          (try (build-package-link-path-transcript (process.args-ref args i)))]
+        (set! out (text_buf.append out file))))
+    (Ok (text_buf.render out))))
 
 (define (build-package-link-library-candidate [dir : (& str)] [name : (& str)])
   (:cold) : String
@@ -5833,77 +5821,39 @@
     (string.copy name)
     (load.compiler-load-join-root-path (string.copy dir) (string.copy name))))
 
-(define (build-package-link-library-file-transcript
-  [target : be_state.CompilerBackendTarget]
-  [dir : String]
-  [library : (& str)])
-  (:cold) : ResultBuildString
-  (let
-    [direct : String (build-package-link-library-candidate (& dir) library)]
-    [first : String
-      (build-package-link-library-candidate
-        (& dir)
-        (&
-          (match target
-            [(Linux) (str_cat.str-cat-scoped "lib" library ".a")]
-            [(Windows) (str_cat.str-cat-scoped library ".lib")])))]
-    [second : String
-      (build-package-link-library-candidate
-        (& dir)
-        (&
-          (match target
-            [(Linux) (str_cat.str-cat-scoped "lib" library ".so")]
-            [(Windows) ""])))]
-    [direct-text (try (build-package-link-path-transcript direct))]
-    [first-text (try (build-package-link-path-transcript first))]
-    (if (= (string.string-length second) 0)
-      (Ok (str_cat.str-cat direct-text first-text))
-      (let
-        [second-text (try (build-package-link-path-transcript second))]
-        (Ok (str_cat.str-cat direct-text first-text second-text))))))
-
-(define (build-package-link-library-files-transcript
-  [target : be_state.CompilerBackendTarget]
+(define (build-package-link-windows-libraries-transcript
   [inputs : (& build_run_core.SourceToolLinkInputs)])
   (:cold) : ResultBuildString
   (let
-    [libraries : process.ProcessStringList
-      (build_run_core.source-tool-link-inputs-libs inputs)]
-    [dirs : process.ProcessStringList
-      (build_run_core.source-tool-link-inputs-search-dirs inputs)]
-    [library-index : i64 0]
-    [library-count : i64 (process.args-count libraries)]
-    [out : String ""]
-    [ok : bool true]
-    [error : String ""]
-    (while (and ok (< library-index library-count))
+    [libraries (& inputs.libs)]
+    [dirs (& inputs.search-dirs)]
+    [count (process.args-count dirs)]
+    [out : text_buf.TextBuf (text_buf.empty)]
+    (for [i (iterator.range 0 (process.args-count libraries))]
       (let
-        [library : String (process.args-ref libraries library-index)]
-        [dir-index : i64 0]
-        [dir-count : i64 (process.args-count dirs)]
-        (if (= dir-count 0)
-          (match (build-package-link-library-file-transcript
-            target
-            ""
-            (& library))
-            [(Err message)
-              (set! ok false)
-              (set! error message)]
-            [(Ok text) (set! out (str_cat.str-cat out text))])
-          (while (and ok (< dir-index dir-count))
-            (match (build-package-link-library-file-transcript
-              target
-              (process.args-ref dirs dir-index)
-              (& library))
-              [(Err message)
-                (set! ok false)
-                (set! error message)]
-              [(Ok text) (set! out (str_cat.str-cat out text))])
-            (+= dir-index 1)))
-        (+= library-index 1)))
-    (if ok
-      (Ok out)
-      (Err error))))
+        [library (process.args-ref libraries i)]
+        [lib (str_cat.str-cat-scoped (& library) ".lib")]
+        (for [j
+          (iterator.range
+            0
+            (if (= count 0)
+              1
+              count))]
+          (let
+            [dir
+              (if (= count 0)
+                ""
+                (process.args-ref dirs j))]
+            [direct
+              (try
+                (build-package-link-path-transcript
+                  (build-package-link-library-candidate (& dir) (& library))))]
+            [file
+              (try
+                (build-package-link-path-transcript
+                  (build-package-link-library-candidate (& dir) (& lib))))]
+            (set! out (text_buf.append (text_buf.append out direct) file))))))
+    (Ok (text_buf.render out))))
 
 (define (build-package-link-windows-resources-transcript
   [target : be_state.CompilerBackendTarget]
@@ -5913,80 +5863,110 @@
     [(Linux) (Ok "")]
     [(Windows)
       (let
-        [res-files : process.ProcessStringList
-          (build_run_core.source-tool-link-inputs-windows-resources inputs)]
-        [count : i64 (process.args-count res-files)]
-        [out : String ""]
-        [ok : bool true]
-        [error : String ""]
-        [index : i64 0]
-        (while (and ok (< index count))
-          (let
-            [path : String (process.args-ref res-files index)]
-            (match (build-package-link-path-transcript path)
-              [(Err message)
-                (set! ok false)
-                (set! error message)]
-              [(Ok text) (set! out (str_cat.str-cat out text))])
-            (+= index 1)))
-        (unless ok (return (Err error)))
-        (let
-          [mf (& inputs.windows-manifest)]
-          [manifest-text : String
-            (match (& mf.mode)
-              [(Unset)
+        [out
+          (try
+            (build-package-link-paths-transcript (& inputs.windows-resources)))]
+        [mf (& inputs.windows-manifest)]
+        [manifest-text : String
+          (match (& mf.mode)
+            [(or (Unset) (Default))
+              (build-package-transcript-field "windows-manifest-mode" "default")]
+            [(None)
+              (build-package-transcript-field "windows-manifest-mode" "none")]
+            [(Structured)
+              (str_cat.str-cat
                 (build-package-transcript-field
                   "windows-manifest-mode"
-                  "default")]
-              [(Default)
+                  "structured")
                 (build-package-transcript-field
-                  "windows-manifest-mode"
-                  "default")]
-              [(None)
-                (build-package-transcript-field "windows-manifest-mode" "none")]
-              [(Structured)
+                  "windows-manifest-execution-level"
+                  (load.compiler-pkg-windows-execution-level-name
+                    (& mf.execution-level)))
+                (build-package-transcript-field
+                  "windows-manifest-active-code-page"
+                  (if mf.active-code-page-utf8
+                    "utf-8"
+                    "none")))]
+            [(File)
+              (let
+                [file-text
+                  (try
+                    (build-package-link-path-transcript
+                      (string.copy (& mf.path))))]
                 (str_cat.str-cat
                   (build-package-transcript-field
                     "windows-manifest-mode"
-                    "structured")
-                  (build-package-transcript-field
-                    "windows-manifest-execution-level"
-                    (load.compiler-pkg-windows-execution-level-name
-                      (& mf.execution-level)))
-                  (build-package-transcript-field
-                    "windows-manifest-active-code-page"
-                    (if mf.active-code-page-utf8
-                      "utf-8"
-                      "none")))]
-              [(File)
-                (let
-                  [file-text
-                    (try
-                      (build-package-link-path-transcript
-                        (string.copy (& mf.path))))]
-                  (str_cat.str-cat
-                    (build-package-transcript-field
-                      "windows-manifest-mode"
-                      "file")
-                    file-text))])]
-          (Ok (str_cat.str-cat out manifest-text))))]))
+                    "file")
+                  file-text))])]
+        (Ok (str_cat.str-cat out manifest-text)))]))
 
+;; Direct files precede the script and profile inventory, in the same
+;; order selection sees. The reserved program object is an output.
 (define (build-package-link-file-transcript
   [target : be_state.CompilerBackendTarget]
-  [inputs : (& build_run_core.SourceToolLinkInputs)])
+  [inputs : (& build_run_core.SourceToolLinkInputs)]
+  [dynamic : (& build_run_core.SourceToolDynamicLink)])
   (:cold) : ResultBuildString
-  (let
-    [raw-text (try (build-package-link-raw-file-transcript inputs))]
-    [library-text
-      (try (build-package-link-library-files-transcript target inputs))]
-    [windows-res-text
-      (try (build-package-link-windows-resources-transcript target inputs))]
-    (Ok
-      (str_cat.str-cat
-        raw-text
-        library-text
-        windows-res-text
-        (build-package-link-origins-transcript inputs)))))
+  (match dynamic
+    [(Prepared plan profile)
+      (let
+        [request (& plan.request)]
+        [direct request.inputs.len]
+        [out
+          (text_buf.append
+            (text_buf.empty)
+            (build-package-transcript-field
+              "dynamic-profile"
+              (string.copy (& profile.generation))))]
+        (for [i (iterator.range 0 (+ direct request.profile-files.len))]
+          (when (= i plan.object) (continue))
+          (let
+            [file
+              (if (< i direct)
+                (& (array-ref request.inputs.slots i))
+                (& (array-ref request.profile-files.slots (- i direct))))]
+            [digest
+              (match (& file.data)
+                [(or (Binary bytes _) (Script bytes _))
+                  (match (sha256.digest (byte_buf.as-bytes bytes))
+                    [(Sha256FinalizeOk hash) (sha256.to-hex (& hash))]
+                    [(Sha256FinalizeErr _)
+                      (return (Err "build: cannot hash native link input"))])]
+                [(Err why) (return (Err (string.copy why)))])]
+            (set!
+              out
+              (text_buf.append
+                out
+                (str_cat.str-cat
+                  (build-package-transcript-field
+                    "link-file-role"
+                    (cond
+                      [(>= i direct) "named"]
+                      [(< i request.group-start) "start"]
+                      [(>= i request.group-end) "runtime"]
+                      [else "group"]))
+                  (build-package-transcript-field
+                    "link-file-path"
+                    (string.copy (& file.path)))
+                  (build-package-transcript-field "link-file-digest" digest)
+                  (if file.as-needed
+                    (build-package-transcript-field "as-needed" "true")
+                    ""))))))
+        (Ok (text_buf.render out)))]
+    [(Other)
+      (let
+        [raw-text
+          (try (build-package-link-paths-transcript (& inputs.raw-args)))]
+        [archives
+          (try (build-package-link-paths-transcript (& inputs.archives)))]
+        [library-text
+          (match target
+            [(Linux) ""]
+            [(Windows)
+              (try (build-package-link-windows-libraries-transcript inputs))])]
+        [windows-res-text
+          (try (build-package-link-windows-resources-transcript target inputs))]
+        (Ok (str_cat.str-cat raw-text archives library-text windows-res-text)))]))
 
 ;; Each link input's kind, value and declaring package, manifest and field, in
 ;; declaration order (source-tool-link-inputs-origins).
@@ -6021,7 +6001,8 @@
   [obj-path : (& str)]
   [artifact-path : (& str)]
   [link-inputs : (& build_run_core.SourceToolLinkInputs)]
-  [debug? : bool])
+  [debug? : bool]
+  [dynamic : (& build_run_core.SourceToolDynamicLink)])
   (:cold) : ResultBuildString
   (match kind
     [(CompilerPkgKindLib)
@@ -6086,12 +6067,13 @@
                     "runtime artifact tool"
                     command)))])]
         [link-file-text
-          (try (build-package-link-file-transcript target link-inputs))]
+          (try (build-package-link-file-transcript target link-inputs dynamic))]
         (Ok
           (str_cat.str-cat
             base
             command-text
             link-file-text
+            (build-package-link-origins-transcript link-inputs)
             (build-package-runtime-inherited-env-transcript tools))))]))
 
 (define (build-package-bytes-sha256-hex [bytes : (& (__tl_dyn-array u8))])
@@ -6347,7 +6329,8 @@
     obj-path
     artifact-path
     link-inputs
-    debug))
+    debug
+    (& (build_run_core.SourceToolDynamicLink.Other))))
 
 (defenum ResultBuildPackageLibFingerprint
   (:must-use)
@@ -7567,6 +7550,44 @@
       (and
         (> (string.string-length (& tlci-path)) 0)
         (not (build-package-file-text-eq? (& tlci-path) (& tlci-text))))]
+    [dynamic : build_run_core.SourceToolDynamicLink (Other)]
+    ;; Discovery owns a private probe directory beside the eventual object.
+    ;; Leave its cancel scope before freshness lookup or stage creation.
+    (when
+      (and
+        (build-package-kind-entry? kind)
+        (build_run_core.source-tool-linux-crt-entry? target (& link-inputs)))
+      (let
+        [mask (build-package-publication-cancel-enter)]
+        [cancel : build_run_core.SourceToolCancel
+          (if (< mask 0)
+            (NoCancel)
+            (Cancel mask build-package-publication-cancelled?))]
+        [prepared
+          (build_run_core.source-tool-prepare-dynamic-link!
+            tools
+            target
+            (& obj-path)
+            (& link-inputs)
+            debug
+            (& cancel)
+            (&mut dynamic))]
+        (when
+          (>= mask 0)
+          (let
+            [interrupted (build-package-publication-cancelled? mask)]
+            [status (build-package-publication-cancel-leave mask)]
+            (when
+              (= status 1)
+              (events.report-error
+                "build: failed to restore cancellation delivery"))
+            (when (!= status 0) (return status))
+            (when interrupted (return 1))))
+        (match prepared
+          [(Err message)
+            (events.report-error message)
+            (return 1)]
+          [(Ok) unit])))
     (match (build-package-runtime-input-transcript-after-assembler
       tools
       (build-package-runtime-compilation-transcript
@@ -7583,7 +7604,8 @@
       (& obj-path)
       (& artifact-path)
       (& link-inputs)
-      debug)
+      debug
+      (& dynamic))
       [(Err message)
         (events.report-error message)
         1]
@@ -7591,6 +7613,9 @@
         (let
           [runtime-dirty : bool
             (or
+              (match (& dynamic)
+                [(Prepared _ profile) (not profile.reused?)]
+                [(Other) false])
               (not (string.eq (& retired-pdb) ""))
               (not
                 (build-package-runtime-assembly-fresh?
@@ -7677,7 +7702,8 @@
                             link-inputs
                             (build-package-pdb-name (& artifact-path))
                             (&mut external-fallback)
-                            (& cancel))])
+                            (& cancel)
+                            (&mut dynamic))])
                       Ok)]
                   (when
                     (>= cancel-mask 0)

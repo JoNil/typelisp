@@ -77,6 +77,213 @@ exec env {{env}} "{{compiler}}" build "{{dir}}/labs.tl" -o "{{dir}}/labs-pie" --
 exit nonzero
 stderr contains toolchain profile host-gcc.pie is not a dyn-nonpie import
 
+# The wrapper stays byte-identical. Only the middle of the archive changes,
+# beyond either 64 KiB end sample (#12279).
+file scripted/typelisp.pkg
+(package (name "scripted") (version "1") (kind bin)
+  (link (linux-search-paths "vendor") (linux-libraries "wrap")))
+end-file
+file scripted/src/main.tl
+(extern (tl_hidden) : i64 (:symbol "tl_hidden"))
+(define (main) : i64 (tl_hidden))
+end-file
+file hidden.s
+    .text
+    .space 70000
+    .globl tl_hidden
+tl_hidden:
+    mov $11, %eax
+    ret
+    .space 70000
+    .section .note.GNU-stack,"",@progbits
+end-file
+sh CCV_vendor="{{dir}}/scripted/vendor"
+sh CCV_bin="{{dir}}/scripted/target/dev/scripted"
+sh CCV_build="build --manifest-path {{dir}}/scripted/typelisp.pkg --stdlib-root {{root}}/stdlib"
+sh mkdir "{{vendor}}" "{{dir}}/ambient" "{{dir}}/saved"
+sh for n in 11 22; do sed "s/11/$n/" "{{dir}}/hidden.s" | as -o "{{dir}}/hidden.o" && ar rcs "{{dir}}/$n.a" "{{dir}}/hidden.o" || exit 1; done
+test "$(wc -c < "{{dir}}/11.a")" -eq "$(wc -c < "{{dir}}/22.a")"
+sh printf 'INPUT ( %s )\n' "{{vendor}}/libhidden.a" > "{{vendor}}/libwrap.so"
+sh cp "{{dir}}/11.a" "{{vendor}}/libhidden.a"
+step selected-script
+exec env {{env}} "{{compiler}}" {{build}}
+exit 0
+stdout contains Built {{bin}}
+exec "{{bin}}"
+exit 11
+exec env {{env}} "{{compiler}}" {{build}}
+exit 0
+stdout contains Fresh {{bin}}
+step selected-script-replacement
+sh cp "{{dir}}/22.a" "{{vendor}}/libhidden.a"
+exec env {{env}} "{{compiler}}" {{build}}
+exit 0
+stdout contains Built {{bin}}
+exec "{{bin}}"
+exit 22
+in file {{bin}}.runtime-inputs
+contains {{vendor}}/libwrap.so
+contains {{vendor}}/libhidden.a
+contains toolchain-profile
+sh cp "{{bin}}" "{{bin}}.runtime-inputs" "{{bin}}.s" "{{bin}}.o" "{{dir}}/saved/"
+step selected-script-clean
+sh rm -r "{{dir}}/scripted/target"
+exec env {{env}} "{{compiler}}" {{build}}
+exit 0
+stdout contains Built {{bin}}
+exec "{{bin}}"
+exit 22
+sh for suffix in '' .runtime-inputs .s .o; do cmp "{{bin}}$suffix" "{{dir}}/saved/scripted$suffix" || exit 1; done
+step selected-script-missing
+sh rm "{{vendor}}/libhidden.a"
+exec env {{env}} "{{compiler}}" {{build}}
+exit nonzero
+stdout not-contains Fresh
+stderr contains dynamic ELF link
+stderr contains libhidden.a
+sh for suffix in '' .runtime-inputs .s .o; do cmp "{{bin}}$suffix" "{{dir}}/saved/scripted$suffix" || exit 1; done
+sh cp "{{dir}}/22.a" "{{vendor}}/libhidden.a"
+exec env {{env}} "{{compiler}}" {{build}}
+exit 0
+stdout contains Fresh {{bin}}
+
+# Raw scripts can name other explicit inputs by basename, with no search
+# directory. Supplying only an ambient match must not add a new input.
+step raw-script-inventory
+sh printf 'INPUT(libx.a)\n' > "{{dir}}/w.so"
+sh ln -s 11.a "{{dir}}/libx.a"
+exec env {{env}} "{{compiler}}" build "{{dir}}/scripted/src/main.tl" -o "{{dir}}/raw" --link-arg "{{dir}}/w.so" --link-arg "{{dir}}/libx.a"
+exit 0
+exec "{{dir}}/raw"
+exit 11
+exec env {{env}} LIBRARY_PATH="{{dir}}" "{{compiler}}" build "{{dir}}/scripted/src/main.tl" -o "{{dir}}/raw-missing" --link-arg "{{dir}}/w.so"
+exit 1
+stderr contains libx.a
+
+step nested-raw-package
+sh mkdir -p "{{dir}}/explicit/src" && cp "{{dir}}/scripted/src/main.tl" "{{dir}}/explicit/src/"
+sh printf 'INPUT(w.so)\n' > "{{dir}}/outer.so"
+sh printf '(package (name "explicit") (version "1") (kind bin) (link (linux-args "%s/outer.so" "%s/w.so" "%s/libx.a")))\n' "{{dir}}" "{{dir}}" "{{dir}}" > "{{dir}}/explicit/typelisp.pkg"
+sh CCV_explicit="build --manifest-path {{dir}}/explicit/typelisp.pkg --stdlib-root {{root}}/stdlib"
+exec env {{env}} "{{compiler}}" {{explicit}}
+exit 0
+stdout contains Built
+exec "{{dir}}/explicit/target/dev/explicit"
+exit 11
+exec env {{env}} "{{compiler}}" {{explicit}}
+exit 0
+stdout contains Fresh
+sh ln -sf 22.a "{{dir}}/libx.a"
+exec env {{env}} "{{compiler}}" {{explicit}}
+exit 0
+stdout contains Built
+exec "{{dir}}/explicit/target/dev/explicit"
+exit 22
+sh printf 'INPUT(missing.a)\n' > "{{dir}}/w.so"
+exec env {{env}} "{{compiler}}" {{explicit}}
+exit nonzero
+stderr contains missing.a
+exec "{{dir}}/explicit/target/dev/explicit"
+exit 22
+
+# No writer exists. An open that blocks while signals are masked would
+# require SIGKILL and fail the exact exit-status check.
+step selected-script-fifo
+sh rm "{{vendor}}/libhidden.a" && mkfifo "{{vendor}}/libhidden.a"
+exec timeout -k 2 15 env {{env}} "{{compiler}}" {{build}}
+exit 1
+stderr contains libhidden.a
+stdout not-contains Fresh
+exec timeout -k 2 15 env {{env}} "{{compiler}}" build "{{dir}}/scripted/src/main.tl" -o "{{dir}}/raw-fifo" --link-arg "{{vendor}}/libhidden.a"
+exit 1
+stderr contains libhidden.a
+sh printf 'INPUT ( libhidden.a )\n' > "{{vendor}}/libwrap.so"
+exec timeout -k 2 15 env {{env}} "{{compiler}}" {{build}}
+exit 1
+stderr contains cannot find libhidden.a
+sh mkfifo "{{vendor}}/libtl_fifo.so"
+exec timeout -k 2 15 env {{env}} "{{compiler}}" build "{{dir}}/scripted/src/main.tl" -o "{{dir}}/direct-fifo" --link-search "{{vendor}}" --link-lib tl_fifo
+exit 1
+stderr contains cannot find -ltl_fifo
+sh rm "{{vendor}}/libtl_fifo.so" "{{vendor}}/libhidden.a"
+
+# Limit address space (the compiler reserves 1 GiB for its stack). Reject
+# the first member before looking up the missing second one. At exactly
+# the archive ceiling the script and startup rows still consume budget.
+step selected-script-bounds
+sh printf 'INPUT ( libhidden.a missing.a )\n' > "{{vendor}}/libwrap.so"
+sh printf '!<arch>\n' > "{{vendor}}/libhidden.a" && truncate -s 5G "{{vendor}}/libhidden.a"
+exec bash -c 'ulimit -v 2097152 && exec "$@"' fixture env {{env}} "{{compiler}}" {{build}}
+exit 1
+stderr contains libhidden.a: link input exceeds reader byte limit
+sh truncate -s 512M "{{vendor}}/libhidden.a"
+exec bash -c 'ulimit -v 2097152 && exec "$@"' fixture env {{env}} "{{compiler}}" {{build}}
+exit 1
+stderr contains libhidden.a: link inputs exceed aggregate byte limit
+sh printf 'INPUT ( unused )\n' > "{{vendor}}/libhidden.a" && truncate -s 65537 "{{vendor}}/libhidden.a"
+exec env {{env}} "{{compiler}}" {{build}}
+exit 1
+stderr contains libhidden.a: link input exceeds reader byte limit
+sh cp "{{bin}}" "{{vendor}}/libhidden.a" && truncate -s 67108865 "{{vendor}}/libhidden.a"
+exec env {{env}} "{{compiler}}" {{build}}
+exit 1
+stderr contains libhidden.a: link input exceeds reader byte limit
+sh printf '\003' | dd of="{{vendor}}/libhidden.a" bs=1 seek=16 conv=notrunc 2>/dev/null
+exec env {{env}} "{{compiler}}" {{build}}
+exit 1
+stderr contains libhidden.a: link input exceeds reader byte limit
+sh rm "{{vendor}}/libhidden.a"
+sh for suffix in '' .runtime-inputs .s .o; do cmp "{{bin}}$suffix" "{{dir}}/saved/scripted$suffix" || exit 1; done
+
+# Unselected driver. A bare nested script comes from LIBRARY_PATH. Its -l
+# first resolves there, then a new candidate on the declared path wins.
+step unselected-script
+sh CCV_auto="XDG_CONFIG_HOME={{dir}}/unselected XDG_CACHE_HOME={{dir}}/cache TYPELISP_LINUX_CC=/usr/bin/gcc LIBRARY_PATH={{dir}}/ambient"
+sh printf 'INPUT ( inner.so )\n' > "{{vendor}}/libwrap.so"
+sh printf 'INPUT ( -ltlhidden )\n' > "{{dir}}/ambient/inner.so"
+sh cp "{{dir}}/11.a" "{{dir}}/ambient/libtlhidden.a"
+exec env {{auto}} "{{compiler}}" {{build}}
+exit 0
+stdout contains Built {{bin}}
+exec "{{bin}}"
+exit 11
+exec env {{auto}} "{{compiler}}" {{build}}
+exit 0
+stdout contains Fresh {{bin}}
+step unselected-script-shadow
+sh cp "{{dir}}/22.a" "{{vendor}}/libtlhidden.a"
+exec env {{auto}} "{{compiler}}" {{build}}
+exit 0
+stdout contains Built {{bin}}
+exec "{{bin}}"
+exit 22
+in file {{bin}}.runtime-inputs
+contains {{dir}}/ambient/inner.so
+contains {{vendor}}/libtlhidden.a
+not-contains {{dir}}/ambient/libtlhidden.a
+sh cp "{{dir}}/22.a" "{{dir}}/ambient/libtlhidden.a"
+exec env {{auto}} "{{compiler}}" {{build}}
+exit 0
+stdout contains Fresh {{bin}}
+step nested-script-bytes
+sh printf 'INPUT( -ltlhidden  )\n' > "{{dir}}/ambient/inner.so"
+exec env {{auto}} "{{compiler}}" {{build}}
+exit 0
+stdout contains Built {{bin}}
+step nested-script-prefer-so
+sh printf 'INPUT ( %s )\n' "{{dir}}/11.a" > "{{vendor}}/libtlhidden.so"
+exec env {{auto}} "{{compiler}}" {{build}}
+exit 0
+stdout contains Built {{bin}}
+exec "{{bin}}"
+exit 11
+step nested-script-cycle
+sh printf 'INPUT ( inner.so )\n' > "{{vendor}}/libtlhidden.so"
+exec env {{auto}} "{{compiler}}" {{build}}
+exit nonzero
+stdout not-contains Fresh
+stderr contains linker scripts nest too deeply
+
 case toolchain-select-real-host-clang
 file labs.tl
 (extern (labs [x : i64]) : i64)

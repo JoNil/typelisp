@@ -13,6 +13,7 @@
 (import native_link_manifest_types as native)
 (import native_link_manifest_profiles as profiles)
 (import stdlib.vector)
+(import (vector.vector driver.Source core) as sources)
 (import (vector.vector bind.Provider core) as provider_vec)
 (import stdlib.io)
 (import stdlib.iterator)
@@ -23,7 +24,7 @@
 ;; The arguments from `first` up to `--` (`before`) or after it: the link's
 ;; inputs in order, then the profile files a linker script or DT_NEEDED may
 ;; name.
-(define (arg-paths [first : i64] [before : bool]) : (__tl_dyn-array String)
+(define (arg-sources [first : i64] [before : bool] [remaining : (&mut i64)]) : sources.Vec
   (let
     [split : i64 (io.arg-count)]
     (for [i (iterator.range first (io.arg-count))]
@@ -41,10 +42,12 @@
         (if before
           split
           (io.arg-count))]
-      [paths : (__tl_dyn-array String) (__tl_make-array String (- end start))]
+      [files : sources.Vec (sources.new)]
       (for [i (iterator.range start end)]
-        (set! (array-ref paths (- i start)) (io.arg i)))
-      paths)))
+        (sources.push-ref!
+          (&mut files)
+          (driver.read-source (io.arg i) remaining)))
+      files)))
 
 ;; The driver request of a link under the glibc-style profile of `semantic`.
 (define (request
@@ -55,14 +58,15 @@
   (let
     [semantic : native.NativeLinkSemanticInput
       (semantic (& policy.output) relro)]
+    [remaining driver.max-link-bytes]
+    [direct (arg-sources first true (&mut remaining))]
     (driver.Request
       policy
       semantic
-      (arg-paths first true)
-      (__tl_make-array bool 0)
+      direct
       0
       0
-      (arg-paths first false)
+      (arg-sources first false (&mut remaining))
       entry
       -1)))
 
@@ -348,7 +352,7 @@
           exports
           (bind.cdylib-runtime-exports (& (native.GlibcRuntime))))]
       [link : driver.Request (request policy true 4 "")]
-      (match (driver.prepare (& link))
+      (match (driver.prepare (&mut link))
         [(Err why) (return (Err why))]
         [(Ok prepared)
           (match (bind.plan
@@ -407,7 +411,7 @@
             [(Ok value) value]
             [(Err why) (return (Err why))])
           (bind.cdylib-runtime-exports (& (native.GlibcRuntime))))]
-      (match (driver.link (& (request policy (not lazy) 6 entry)))
+      (match (driver.link (&mut (request policy (not lazy) 6 entry)))
         [(Ok written)
           (let
             [bytes : byte_buf.ByteBuf (byte_buf.from-array written.bytes)]

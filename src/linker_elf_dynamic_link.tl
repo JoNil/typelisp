@@ -25,12 +25,230 @@
 (import stdlib.byte_buf)
 (import stdlib.fs)
 (import stdlib.io)
+(cfg (not windows) (import stdlib.fs_rooted_linux as lx))
+(cfg windows (import stdlib.fs_rooted_windows as wx))
 (import stdlib.iterator)
 (import stdlib.string)
 (import stdlib.str_cat_runtime as cat)
 
+;: The resolver owns each read through freshness lookup. Selection takes
+;: those same bytes, including for files named only by a script or DSO.
+(defenum SourceData
+  (Binary byte_buf.ByteBuf i64)
+  (Script byte_buf.ByteBuf script.LinkerScript)
+  (Err String))
+
+(defstruct Source
+  (path String)
+  (as-needed bool)
+  (data SourceData))
+
+(import (vector.vector Source core) as sources)
+
+;; One budget for all retained input bytes, including repeated rows, scripts,
+;; named files and the eventual program object. Charge by subtraction before
+;; allocating the body. The archive ceiling also bounds the complete link.
+(define max-link-bytes : i64
+  input.max-input)
+
+(cfg
+  (not windows)
+  (defstruct Reader
+    (:cleanup drop-reader)
+    (file lx.FsLinuxRootedReadFile (:owned))))
+
+(cfg
+  windows
+  (defstruct Reader
+    (:cleanup drop-reader)
+    (file i64 (:cleanup close-input))))
+
+(cfg
+  windows
+  (define (close-input [file : i64]) : unit
+    (when
+      (>= file 0)
+      (unsafe
+        (io.platform-close file)
+        unit))))
+
+;; These paths are ordinary linker operands. Let Linux follow symlinks
+;; (including merged-/usr aliases), but never block opening a substituted
+;; FIFO. The rooted reader owns the descriptor and checks its kind by fstat.
+(cfg
+  (not windows)
+  (define (open-reader [path : (& str)]) : Reader
+    (let
+      [name (io.c-string path)]
+      ;; The NUL-free path was checked before conversion. The terminated
+      ;; buffer lives through openat and admission consumes the result once.
+      (unsafe
+        (Reader
+          (lx.linux-rooted-admit-reader
+            (lx.linux-rooted-raw-openat
+              lx.fs-linux-rooted-at-fdcwd
+              (io.array-const-ptr name)
+              (bit-or
+                lx.fs-linux-rooted-o-nonblock
+                lx.fs-linux-rooted-o-cloexec))
+            false))))))
+
+;; Open the complete operand with ordinary CreateFileW semantics. Splitting
+;; off a drive root changes C:\ into drive-relative C: and rooted traversal
+;; would reject aliases that the ordinary file open follows.
+(cfg
+  windows
+  (define (open-reader [path : (& str)]) : Reader
+    (let
+      [name (io.c-string path)]
+      (unsafe
+        (Reader
+          (io.platform-open (io.array-const-ptr name) (io.open-read-flags) 0))))))
+
+(define (reader-size [reader : (& Reader)]) : i64
+  (cfg
+    windows
+    (unsafe
+      (when (< reader.file 0) (return -1))
+      (let
+        [handle (io.io-windows-fd-handle (cast reader.file : i32))]
+        [info (wx.StandardInfo 0 0 (cast 0 : u32) (cast 0 : u8) (cast 0 : u8))]
+        (unless (= (wx.file-type handle) (cast 1 : u32)) (return -1))
+        (let
+          [status
+            (wx.query-info
+              handle
+              (cast 1 : i32)
+              (ptr-cast (ptr-addr-of info) : (MutPtr u8))
+              (cast (comptime (size-of (type wx.StandardInfo))) : u32))]
+          (if (wx.ok-outcome? (wx.reader-info-outcome status (& info)))
+            info.length
+            -1))))
+    (let
+      [info (lx.linux-rooted-inspect-metadata (& reader.file))]
+      (if (lx.linux-rooted-result-ok? info.result)
+        info.length
+        -1))))
+
+(define (read-chunk! [reader : (&mut Reader)] [dest : (&mut bytes)]) : i64
+  (cfg
+    windows
+    (unsafe
+      (io.platform-read
+        reader.file
+        (byte_buf.bytes-mut-data dest)
+        (byte_buf.bytes-mut-length dest)))
+    (let
+      [n (byte_buf.bytes-mut-length dest)]
+      [read
+        (lx.linux-rooted-read-file-into!
+          (&mut reader.file)
+          dest
+          n
+          lx.linux-rooted-never-cancelled)]
+      (if (lx.linux-rooted-read-into-ok? (& read))
+        (lx.linux-rooted-read-into-count (& read))
+        -1))))
+
+(define (fill!
+  [reader : (&mut Reader)]
+  [buf : (&mut byte_buf.ByteBuf)]
+  [start : i64]) : bool
+  (let
+    [pos start]
+    (while (< pos buf.len)
+      (let
+        [left (- buf.len pos)]
+        [n
+          (if (> left 1048576)
+            1048576
+            left)]
+        [count
+          (read-chunk!
+            reader
+            (byte_buf.bytes-mut-slice-view (byte_buf.as-mut-bytes buf) pos n))]
+        (when (<= count 0) (return false))
+        (+= pos count)))
+    true))
+
+(define (input-limit [kind : i64]) : i64
+  (cond
+    [(= kind kind-archive) (archive-limits).max-input-bytes]
+    [(= kind kind-object) (elf.default-limits).max-input-bytes]
+    [(= kind kind-dso) (dso.default-limits).max-input-bytes]
+    [else (script.default-limits).max-bytes]))
+
+;; Classify on just the magic and e_type, then read the remaining bytes on
+;; the same handle. Confirm EOF even when the reported length was exact.
+(define (read-data [path : (& str)] [remaining : (&mut i64)]) : SourceData
+  (unless
+    (and
+      (< (string.index-of-byte path 0 (cast 0 : u8)) 0)
+      (= (fs.file-kind-status path) fs.fs-file-kind-regular-code))
+    (return (Err (cat.str-cat path ": expected a regular link input"))))
+  (with
+    ([reader (open-reader path) drop-reader])
+    (let
+      [size (reader-size (& reader))]
+      (when
+        (< size 0)
+        (return (Err (cat.str-cat path ": cannot open regular link input"))))
+      (when (= size 0) (return (Err (cat.str-cat path ": empty link input"))))
+      (let
+        [prefix
+          (if (< size 18)
+            size
+            18)]
+        [head (byte_buf.from-array (__tl_make-array u8 prefix))]
+        (unless
+          (fill! (&mut reader) (&mut head) 0)
+          (return (Err (cat.str-cat path ": short link input header"))))
+        (let
+          [kind (kind-of (& head.slots))]
+          (when
+            (> size (input-limit kind))
+            (return
+              (Err (cat.str-cat path ": link input exceeds reader byte limit"))))
+          (when
+            (> size (deref remaining))
+            (return
+              (Err
+                (cat.str-cat path ": link inputs exceed aggregate byte limit"))))
+          (-= (deref remaining) size)
+          (let
+            [bytes (byte_buf.from-array (__tl_make-array u8 size))]
+            (for [i (iterator.range 0 prefix)]
+              (set! (array-ref bytes.slots i) (array-ref head.slots i)))
+            (unless
+              (and
+                (fill! (&mut reader) (&mut bytes) prefix)
+                (=
+                  (read-chunk!
+                    (&mut reader)
+                    (byte_buf.bytes-mut-slice-view
+                      (byte_buf.as-mut-bytes (&mut head))
+                      0
+                      1))
+                  0)
+                (= (reader-size (& reader)) size))
+              (return
+                (Err (cat.str-cat path ": link input changed or read failed"))))
+            (if (= kind kind-script)
+              (match (script.read-linker-script
+                path
+                (& bytes.slots)
+                (& (script.default-limits)))
+                [(Err why) (Err why.message)]
+                [(Ok parsed) (Script bytes parsed)])
+              (Binary bytes kind))))))))
+
+(define (read-source [path : String] [remaining : (&mut i64)]) : Source
+  (let
+    [data (read-data (& path) remaining)]
+    (Source path false data)))
+
 ;: One link. `inputs` are used in order, as on a GNU ld command line; an
-;: input whose `as-needed` entry is set (an empty array sets none) records
+;: input whose `as-needed` flag is set records
 ;: DT_NEEDED only when it resolves a reference (`--as-needed`), and the inputs
 ;: from `group-start` up to `group-end` form one `--start-group` group (none
 ;: when they are equal). `profile-files` are declared with `inputs` under the
@@ -43,11 +261,10 @@
 (defstruct Request
   (policy bind.Policy)
   (semantic native.NativeLinkSemanticInput)
-  (inputs (__tl_dyn-array String))
-  (as-needed (__tl_dyn-array bool))
+  (inputs sources.Vec)
   (group-start i64)
   (group-end i64)
-  (profile-files (__tl_dyn-array String))
+  (profile-files sources.Vec)
   (entry String)
   (debug-input i64))
 
@@ -105,11 +322,6 @@
         [(ViewReady view) (Ok (select.DsoInput view bytes))]
         [(ViewFailed error)
           (Err (cat.str-cat path ": unreadable DSO field " (& error.field)))])]))
-
-(define (script-body [path : (& str)] [bytes : (& b (__tl_dyn-array u8))]) : BodyResult
-  (match (script.read-linker-script path bytes (& (script.default-limits)))
-    [(Ok read) (Ok (select.ScriptInput read))]
-    [(Err error) (Err (string.copy (& error.message)))]))
 
 (define (archive-limits) : archive.ArchiveLimits
   (archive.ArchiveLimits input.max-input 16384 67108864 4 1048576 1 536870912))
@@ -211,25 +423,17 @@
         kind-object)]
     [else kind-script]))
 
-;: Read `file` and view it for selection by its contents (`kind-of`).
-(define (read-body [file : (&mut InputFile)]) : BodyResult
-  (match (io.try-read-file (& file.path))
-    [(ErrIoBytes e) (Err (io.error-message e))]
-    [(OkIoBytes contents)
-      (let
-        [kind : i64 (kind-of (& contents.slots))]
-        (when
-          (= kind kind-dso)
-          (when
-            (!= contents.len (array-length contents.slots))
-            (return (Err (cat.str-cat (& file.path) ": short DSO read"))))
-          (return (dso-body (& file.path) contents.slots)))
-        (set! file.contents contents)
-        (cond
-          [(= kind kind-archive) (archive-body file)]
-          [(= kind kind-object)
-            (object-body (& file.path) (& file.contents.slots))]
-          [else (script-body (& file.path) (& file.contents.slots))]))]))
+;: Selection consumes the script already parsed for name resolution.
+(define (read-body [file : (&mut InputFile)] [data : SourceData]) : BodyResult
+  (match data
+    [(Err why) (Err why)]
+    [(Script _ parsed) (Ok (select.ScriptInput parsed))]
+    [(Binary contents kind)
+      (when (= kind kind-dso) (return (dso-body (& file.path) contents.slots)))
+      (set! file.contents contents)
+      (if (= kind kind-archive)
+        (archive-body file)
+        (object-body (& file.path) (& file.contents.slots)))]))
 
 (define (new-file [path : (& str)]) : InputFile
   (InputFile
@@ -247,20 +451,23 @@
 
 (define (read-inputs!
   [request : (&mut select.SelectRequest)]
-  [link : (& l Request)]) : FilesResult
+  [link : (&mut l Request)]) : FilesResult
   (let
-    [count : i64 (array-length link.inputs)]
+    [count : i64 link.inputs.len]
     [files : (__tl_dyn-array InputFile)
-      (__tl_make-array InputFile (+ count (array-length link.profile-files)))]
+      (__tl_make-array InputFile (+ count link.profile-files.len))]
     (select.add-event! request (select.SearchRoot "profile"))
     (for [i (iterator.range 0 (array-length files))]
       (let
-        [path : (& l str)
+        [source : (&mut l Source)
           (if (< i count)
-            (& (array-ref link.inputs i))
-            (& (array-ref link.profile-files (- i count))))]
+            (&mut (array-ref link.inputs.slots i))
+            (&mut (array-ref link.profile-files.slots (- i count))))]
+        [data
+          (replace! source.data (SourceData.Err "link input already consumed"))]
+        [path (& source.path)]
         (set! (array-ref files i) (new-file path))
-        (match (read-body (&mut (array-ref files i)))
+        (match (read-body (&mut (array-ref files i)) data)
           [(Err why) (return (Err why))]
           [(Ok body)
             (let
@@ -274,10 +481,7 @@
               (when
                 (< i count)
                 (let
-                  [as-needed : bool
-                    (and
-                      (< i (array-length link.as-needed))
-                      (array-ref link.as-needed i))]
+                  [as-needed source.as-needed]
                   (when
                     (and (= i link.group-start) (< i link.group-end))
                     (select.add-event! request (select.BeginGroup)))
@@ -393,7 +597,7 @@
 ;: members and script-named objects selection pulled, in pull order. The
 ;: output defines GNU ld's `_GLOBAL_OFFSET_TABLE_` and `_DYNAMIC` and the
 ;: linker boundaries the direct objects may use.
-(define (prepare [link : (& Request)]) : PrepareResult
+(define (prepare [link : (&mut Request)]) : PrepareResult
   (let
     [request : select.SelectRequest (select.new-request)]
     [files : (__tl_dyn-array InputFile)
@@ -406,7 +610,7 @@
     ;; The first section of the direct objects after the first archive or
     ;; script, which a pulled object would precede under GNU ld.
     [after : i64 -1]
-    (for [i (iterator.range 0 (array-length link.inputs))]
+    (for [i (iterator.range 0 link.inputs.len)]
       (match (array-ref request.files.slots i).body
         [(ObjectInput _)
           (match (add-origin!
@@ -420,7 +624,7 @@
               (return
                 (Err
                   (cat.str-cat
-                    (string.copy (& (array-ref link.inputs i)))
+                    (string.copy (& (array-ref files i).path))
                     ": "
                     why)))])]
         [(or (ArchiveInput _) (ScriptInput _))
@@ -460,7 +664,7 @@
           (unless
             (and
               (= (% origin select.member-scale) 0)
-              (< (/ origin select.member-scale) (array-length link.inputs)))
+              (< (/ origin select.member-scale) link.inputs.len))
             (let
               [start : i64 g.sections.len]
               (match (add-origin!
@@ -513,7 +717,7 @@
       (Ok (Prepared g providers selection)))))
 
 ;: Link `link` into the bytes of a PIE or DSO.
-(define (link [link : (& l Request)]) : image.ImageResult
+(define (link [link : (&mut l Request)]) : image.ImageResult
   (let
     [plan : loader.LoaderPlan
       (match (loader.plan-output (& link.semantic) (& link.policy.output))
