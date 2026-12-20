@@ -1579,6 +1579,61 @@
             (sym_map.insert-ref! (&mut at) h unit-idx)
             (set! (deref ptr).abort-thunks at)))))))
 
+;; Ensure a deduplicated optional COMDAT abort thunk `sym` exists in `handle`,
+;; tail-jumping to `target` (e.g. `tl_site_tl_oob_abort_at`).
+(define (mir-data-sink-ensure-abort-jmp-thunk!
+  [handle : MirDataSinkHandle]
+  [sym : (& str)]
+  [target : (& str)]) : unit
+  (let
+    [ptr : (MutPtr MirDataSinkData) (mir-data-sink-ptr handle)]
+    [home : arena.Arena (mir-data-sink-home-arena ptr)]
+    [h : i64 (mir-prune-sym-hash sym)]
+    (unsafe
+      (let
+        [at : sym_map.Map (deref ptr).abort-thunks]
+        [units : mir_fn_units.Vec (deref ptr).fn-units]
+        [existing : i64 (sym_map.get-value-or (& at) h -1)]
+        (when
+          (>= existing 0)
+          (when
+            (and
+              (< existing units.len)
+              (string.eq (& (array-ref units.slots existing).symbol) sym))
+            (return unit))
+          (for [i (iterator.range 0 units.len)]
+            (when
+              (string.eq (& (array-ref units.slots i).symbol) sym)
+              (return unit))))))
+    (in-arena
+      home
+      (let
+        [tb : MirFnBuilder (mir-fn-builder-with-capacity 1)]
+        [unit-idx : i64
+          (unsafe
+            (deref ptr).fn-units.len)]
+        (mir-fn-builder-begin-block! (&mut tb))
+        (let
+          [target-sym : i64 (mir-fn-builder-intern-sym! (&mut tb) target)]
+          (mir-fn-builder-push-instr!
+            (&mut tb)
+            mir-op-jmp-sym
+            0
+            0
+            0
+            0
+            0
+            0
+            0
+            target-sym))
+        (set! tb.optional true)
+        (mir-fn-builder-commit! handle sym true true 1 (& tb))
+        (unsafe
+          (let
+            [at : sym_map.Map (deref ptr).abort-thunks]
+            (sym_map.insert-ref! (&mut at) h unit-idx)
+            (set! (deref ptr).abort-thunks at)))))))
+
 ;; Abort handler kinds (1 bounds, 2 div, 4 shift, 8 panic) whose rows MIR
 ;; functions record; the legacy abort trailer defines their entry stubs.
 (define (mir-data-sink-abort-kinds [address : i64]) : i64
@@ -3089,7 +3144,21 @@
         (mir-code-rr! c width 0 (+ 0x38 lane) src2 byte src1 byte)]
       [(= opcode mir-op-cmp-ri) (mir-code-group-imm-reg! c width 7 imm src1)]
       [(= opcode mir-op-cmp-mr)
-        (mir-code-mem! c width 0 (+ 0x38 lane) dst byte src1 src2 scale imm)]
+        (mir-code-mem!
+          c
+          width
+          0
+          (+
+            (if (!= cc 0)
+              0x3a
+              0x38)
+            lane)
+          dst
+          byte
+          src1
+          src2
+          scale
+          imm)]
       [(= opcode mir-op-cmp-mi)
         (mir-code-group-imm-mem! c width 7 val src1 src2 scale disp)]
       [(= opcode mir-op-test-rr)
@@ -3439,19 +3508,29 @@
         [(Err _) (return -1)]))
     id))
 
-;; The `.tl_abort_row` record of an executable object (no function sections):
+;; The `.tl_abort_row` record of an executable or function-section object:
 ;; the shared path string, its head and the `pc - ., location` row in the
-;; path's row section (ELF: linked to a `.text` key; COFF: `.rdata$TLAS<path>`).
+;; path's row section (ELF: linked to a `.text` or per-function key;
+;; COFF: `.rdata$TLAS<path>` or associative `.rdata$TLAS` per function).
 (define (mir-emit-abort-row!
   [image : (&mut asm.Image)]
   [row : (& MirAbortRow)]
-  [pc : i64]) : asm.Status
+  [pc : i64]
+  [fsec? : bool]
+  [fn-sym : (& str)]
+  [fn-id : i64]
+  [fn-sec : i64]) : asm.Status
   (let
     [pid : i64 (sym.named! (&mut image.table) (& row.path))]
-    [key : String
-      (str_cat.str-cat ".L_tl_abort_key" (string.copy (& row.path)))]
+    [key-sfx : String
+      (if fsec?
+        (str_cat.str-cat (string.copy (& row.path)) (string.copy fn-sym))
+        (string.copy (& row.path)))]
+    [key : String (str_cat.str-cat ".L_tl_abort_key" (string.copy (& key-sfx)))]
     [head : String
-      (str_cat.str-cat ".L_tl_abort_head" (string.copy (& row.path)))]
+      (if (and image.coff fsec?)
+        (str_cat.str-cat ".L_tl_abort_head" (string.copy fn-sym))
+        (str_cat.str-cat ".L_tl_abort_head" (string.copy (& key-sfx))))]
     (when (< pid 0) (return (Err "invalid abort path")))
     (when
       (< (array-ref image.table.entries.slots pid).position.section 0)
@@ -3468,18 +3547,22 @@
             1)))
       (try (asm.emit-data-le! image 0 1)))
     (if image.coff
-      (try
-        (asm.select-coff-section!
-          image
-          (& (str_cat.str-cat ".rdata$TLAS" (string.copy (& row.path))))
-          1
-          0
-          0
-          -1))
+      (if fsec?
+        (try (asm.select-coff-section! image ".rdata$TLAS" 1 0 5 fn-id))
+        (try
+          (asm.select-coff-section!
+            image
+            (& (str_cat.str-cat ".rdata$TLAS" (string.copy (& row.path))))
+            1
+            0
+            0
+            -1)))
       (begin
         (when
           (not (mir-defined? image (& key)))
-          (try (asm.select-section! image ".text" 0 0 0 -1 ""))
+          (if fsec?
+            (set! image.current fn-sec)
+            (try (asm.select-section! image ".text" 0 0 0 -1 "")))
           (when
             (< (mir-define-once! image (& key)) 0)
             (return (Err "abort key"))))
@@ -3488,13 +3571,39 @@
     (when
       (< (mir-define-once! image ".L_tl_abort_table") 0)
       (return (Err "abort table")))
-    (when
-      (not (mir-defined? image (& head)))
-      (when (< (mir-define-once! image (& head)) 0) (return (Err "abort head")))
-      (try (asm.emit-data-le! image 1 4))
-      (try (asm.emit-data-expr! image (sym.Expression pid -2 0 "") 4)))
-    (try (asm.emit-data-expr! image (sym.Expression pc -2 0 "") 4))
-    (asm.emit-data-le! image row.loc 4)))
+    (if (and image.coff fsec?)
+      (let
+        [is-path : String
+          (str_cat.str-cat ".L_tl_abort_is" (string.copy (& key-sfx)))]
+        (when
+          (not (mir-defined? image (& head)))
+          (when
+            (< (mir-define-once! image (& head)) 0)
+            (return (Err "abort head")))
+          (try (asm.emit-data-le! image 1 4))
+          (try (asm.emit-data-expr! image (sym.Expression pid -2 0 "") 4))
+          (when
+            (< (mir-define-once! image (& is-path)) 0)
+            (return (Err "abort head path"))))
+        (if (mir-defined? image (& is-path))
+          (begin
+            (try (asm.emit-data-expr! image (sym.Expression pc -2 0 "") 4))
+            (asm.emit-data-le! image row.loc 4))
+          (begin
+            (try (asm.emit-data-le! image 2 4))
+            (try (asm.emit-data-expr! image (sym.Expression pid -2 0 "") 4))
+            (try (asm.emit-data-expr! image (sym.Expression pc -2 0 "") 4))
+            (asm.emit-data-le! image row.loc 4))))
+      (begin
+        (when
+          (not (mir-defined? image (& head)))
+          (when
+            (< (mir-define-once! image (& head)) 0)
+            (return (Err "abort head")))
+          (try (asm.emit-data-le! image 1 4))
+          (try (asm.emit-data-expr! image (sym.Expression pid -2 0 "") 4)))
+        (try (asm.emit-data-expr! image (sym.Expression pc -2 0 "") 4))
+        (asm.emit-data-le! image row.loc 4)))))
 
 ;; The label of shared-tail anchor instruction `k` (compiler_x64_mir_shrink).
 (define (mir-anchor-id!
@@ -4077,7 +4186,11 @@
                     (mir-emit-abort-row!
                       image
                       (& (array-ref object-unit.fn-rows.slots ri))
-                      lid))
+                      lid
+                      fn-unit.function-section
+                      (& fn-unit.symbol)
+                      fn-id
+                      saved-sec))
                   (set! image.current saved-sec)
                   (+= ri 1))))))))
     (let

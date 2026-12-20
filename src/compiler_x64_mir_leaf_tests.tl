@@ -199,7 +199,8 @@
   (let [f leaf_compact_target_function_addr]
     (f x)))
 
-;; Uncompacted crypto prefix must stay excluded from MIR even if compacted.
+;; Crypto-prefixed leaf functions now route through typed MIR while preserving
+;; constant-time shape contracts.
 (define (stdlib_crypto_leaf_excluded_fn [x : i64]) : i64
   (+ x 1))
 
@@ -963,7 +964,7 @@
       (test.assert-true
         (> (string.string-length (& assembled.bytes)) 64)
         "1-block self-loop ELF64 object must assemble without OOB")))
-  ;; 2. End-to-end `-O1` MIR vs legacy parity + crypto exclusion + narrow Cast->bool.
+  ;; 2. End-to-end `-O1` MIR vs legacy parity + crypto MIR routing + narrow Cast->bool.
   (let
     [src (leaf-parity-program-source)]
     [mir-elf-bytes : String ""]
@@ -1015,6 +1016,12 @@
                       (& mir-out.legacy-asm)
                       "leaf_spin_self_loop:"))
                   "1-block self-loop must route through MIR cleanly at -O1")
+                (test.assert-true
+                  (not
+                    (string.contains
+                      (& mir-out.legacy-asm)
+                      "stdlib_crypto_leaf_excluded_fn:"))
+                  "crypto-prefixed leaf function must route through MIR at -O1")
                 (set! mir-elf-bytes assembled.bytes)
                 (lower.compiler-lower-arena-state-release!
                   (lower.compiler-lower-state-arenas owner))))])]
@@ -2957,7 +2964,9 @@
       mir_leaf.no-slot
       false
       false
-      false)))
+      false
+      false
+      true)))
 
 ;; Every home of the dividend and the result, shared ones included, against
 ;; every divisor shape: the result is exact, the dividend is read before its
@@ -4536,6 +4545,8 @@
         (__tl_make-array 0 2 0 0 0)
         (__tl_make-array i64 0)
         (lmap.with-capacity 1)
+        false
+        false
         false
         false
         false
@@ -16369,7 +16380,9 @@ exit:
           mir_leaf.no-slot
           false
           false
-          false)]
+          false
+          false
+          true)]
       [bregs : (__tl_dyn-array (__tl_dyn-array i64))
         (__tl_make-array (__tl_dyn-array i64) 3)]
       ;; Leave only rax (0), rcx (1), and r11 (11) free in loop so s1/s2 take
@@ -16497,7 +16510,9 @@ exit:
           mir_leaf.no-slot
           false
           false
-          false)]
+          false
+          false
+          true)]
       [busy : mir_leaf.Busy (mir_leaf.busy-none)]
       (match (& blks)
         [(Array seq)
@@ -16877,7 +16892,9 @@ b:
           mir_leaf.no-slot
           false
           false
-          false)]
+          false
+          false
+          true)]
       (mir_obj.mir-fn-builder-begin-block! (&mut b))
       ;; Emit `mov %rdi,%r8; sub %rsi,%r8; mov %r8,24(%rsp)` matching spilled sub.
       (mir_leaf.rr! (&mut b) 8 7)
@@ -17629,6 +17646,8 @@ entry:
         false
         false
         false
+        false
+        false
         (__tl_make-array bool 0)
         false
         0
@@ -17650,6 +17669,7 @@ entry:
               seq
               (& scan)
               true
+              false
               (&mut regs)
               (& regs1)
               (&mut used))]
@@ -17757,6 +17777,147 @@ done:
         (test.assert-true
           (string.eq (& mir-out) (& txt-out))
           "wide literal pool matches legacy execution")))))
+
+(test
+  mir-crypto-routes-and-preserves-constant-time-shape
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "function @stdlib_crypto_mix(x=%0:i64, y=%1:i64) -> i64 vars 4 {
+entry:
+  %2 = bit_xor %0, 4294967301 : i64
+  %3 = add %2, %1 : i64
+  return %3
+}"]
+    (for [k (iterator.range 0 2)]
+      (let
+        [u
+          (ir-unit
+            (& text)
+            (if (= k 0)
+              (be_state.CompilerBackendTarget.Linux)
+              (be_state.CompilerBackendTarget.Windows))
+            2
+            true)]
+        (test.assert-i64-eq
+          (mir_obj.mir-object-unit-function-count (& u))
+          1
+          "crypto function compiles directly via typed MIR")
+        (test.assert-i64-eq
+          (unit-fn-op-count (& u) "stdlib_crypto_mix" mir_obj.mir-op-alu-rm-sym)
+          0
+          "crypto function does not fold wide immediates to RIP-relative .rodata")
+        (test.assert-i64-eq
+          (unit-fn-op-count (& u) "stdlib_crypto_mix" mir_obj.mir-op-lea-idx)
+          0
+          "crypto function does not lower add via indexed lea")
+        (test.assert-i64-eq
+          u.units.len
+          0
+          "crypto function emits no literal pool Rodata unit")))))
+
+;; Regression: `crypto-o1-atomic?` slot reversal must not corrupt 16-byte
+;; spilled `grp?` pairs or multi-word `AddrOf` stack objects at -O1.
+(test
+  mir-crypto-o1-atomic-pair-and-addrof-slots
+  (let
+    [src
+      "(defstruct Pair (a i64) (b i64))
+(defstruct Tri (x i64) (y i64) (z i64))
+(define (crypto_pair [p : (MutPtr i64)] [pair : Pair] [k : i64]) (:cold) : i64
+  (let [old : i64 (unsafe (atomic-fetch-add! p pair.a))]
+    (+ old (+ (* pair.a 3) (+ (* pair.b 7) k)))))
+(define (crypto_addrof [p : (MutPtr i64)] [a : i64] [b : i64] [c : i64]) (:cold) : i64
+  (let [t : Tri (Tri a b c)]
+       [tp : (Ptr i64) (unsafe (ptr-cast (ptr-addr-of t) : (Ptr i64)))]
+       [old : i64 (unsafe (atomic-fetch-add! p 1))]
+       [w0 : i64 (unsafe (ptr-read tp))]
+       [w1 : i64 (unsafe (ptr-read (ptr-offset tp 1)))]
+       [w2 : i64 (unsafe (ptr-read (ptr-offset tp 2)))]
+    (+ old (+ w0 (+ (* w1 5) (* w2 11))))))
+(define (main) : i64
+  (let [cnt : i64 10]
+       [cp : (MutPtr i64) (unsafe (ptr-addr-of cnt))]
+       [r1 : i64 (crypto_pair cp (Pair 4 9) 2)]
+       [r2 : i64 (crypto_addrof cp 3 6 8)]
+    (% (+ r1 (+ r2 cnt)) 251)))
+"]
+    [u (src-unit (& src) (be_state.CompilerBackendTarget.Linux) 1)]
+    (test.assert-true
+      (>= (unit-fn-frame (& u) "crypto_pair") 0)
+      "crypto_pair compiles through MIR at -O1")
+    (test.assert-true
+      (>= (unit-fn-frame (& u) "crypto_addrof") 0)
+      "crypto_addrof compiles through MIR at -O1")
+    (let
+      [mir-out (checked-ops-build-run (& src) 1 true 0)]
+      [txt-out (checked-ops-build-run (& src) 1 false 0)]
+      (test.assert-true
+        (string.eq (& mir-out) (& txt-out))
+        "crypto -O1 atomic pair and multi-word AddrOf match legacy execution")
+      (when
+        (cfg linux true false)
+        (test.assert-true
+          (string.eq (& mir-out) "237|")
+          "crypto -O1 atomic pair and multi-word AddrOf return exact value")))))
+
+;; Regression: Linux -O1 `crypto-o1-atomic?` red-zone frames must not emit
+;; `call tl_copy_chunks_*`, which would push a return address into `-8(%rsp)`
+;; and clobber spilled red-zone locals.
+(test
+  mir-crypto-o1-atomic-redzone-no-copy-thunk-call
+  (let
+    [src
+      "(defstruct Blk64 (a i64) (b i64) (c i64) (d i64) (e i64) (f i64) (g i64) (h i64))
+(define (crypto_copy_rz
+  [p : (MutPtr i64)]
+  [dst1 : (&mut Blk64)]
+  [src1 : (& Blk64)]
+  [dst2 : (&mut Blk64)]
+  [src2 : (& Blk64)]
+  [seed : i64]) (:cold) : i64
+  (let [v0 : i64 (+ seed 1)]
+       [v1 : i64 (+ seed 2)]
+       [old : i64 (unsafe (atomic-fetch-add! p 1))]
+    (set! (deref dst1) (deref src1))
+    (set! (deref dst2) (deref src2))
+    (+ old (+ (+ v0 v1) (+ (deref dst1).h (deref dst2).a)))))
+(define (main) : i64
+  (let [cnt : i64 5]
+       [s1 : Blk64 (Blk64 1 2 3 4 5 6 7 11)]
+       [s2 : Blk64 (Blk64 13 14 15 16 17 18 19 20)]
+       [d1 : Blk64 (Blk64 0 0 0 0 0 0 0 0)]
+       [d2 : Blk64 (Blk64 0 0 0 0 0 0 0 0)]
+       [r : i64
+         (crypto_copy_rz
+           (unsafe (ptr-addr-of cnt))
+           (&mut d1)
+           (& s1)
+           (&mut d2)
+           (& s2)
+           10)]
+    (% (+ r (+ d1.c (+ d2.g cnt))) 251)))
+"]
+    [u (src-unit (& src) (be_state.CompilerBackendTarget.Linux) 1)]
+    (test.assert-i64-eq
+      (unit-fn-frame (& u) "crypto_copy_rz")
+      0
+      "crypto_copy_rz uses a Linux red-zone frame")
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "crypto_copy_rz" mir_obj.mir-op-call-sym)
+      0
+      "red-zone crypto -O1 atomic function must not call tl_copy_chunks_*")
+    (let
+      [mir-out (checked-ops-build-run (& src) 1 true 0)]
+      [txt-out (checked-ops-build-run (& src) 1 false 0)]
+      (test.assert-true
+        (string.eq (& mir-out) (& txt-out))
+        "crypto -O1 atomic red-zone copy matches legacy execution")
+      (when
+        (cfg linux true false)
+        (test.assert-true
+          (string.eq (& mir-out) "80|")
+          "crypto -O1 atomic red-zone copy returns exact value")))))
 
 (test
   mir-nonfp-residuals-group-store-tls-inline-agg-platform-group
