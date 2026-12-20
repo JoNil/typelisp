@@ -27055,16 +27055,24 @@
               (and (>= it.start 0) (>= it.end it.start))
               (+= span (+ (cast (- it.end it.start) : i64) 1)))))))
     (when
-      (<= span 0)
-      (match (compiler-reg-interval-index-lookup index var)
-        [(Some iv)
-          (when
-            (and (>= iv.start 0) (>= iv.end iv.start))
-            (set! span (+ (- iv.end iv.start) 1)))]
-        [(No) unit]))
+      (and (<= span 0) (< var (array-length index.starts)))
+      (let
+        [s : i64 (array-ref index.starts var)]
+        [e : i64 (array-ref index.ends var)]
+        (when (and (>= s 0) (>= e s)) (set! span (+ (- e s) 1)))))
     (if (<= span 0)
       weight
       (/ (* weight 4096) (+ span 128)))))
+
+;; Inclusive-start clobber span for param roots, strict-interior otherwise.
+(define (compiler-reg-greedy-spans-clobber?
+  [index : (& index CompilerRegIntervalIndex)]
+  [clobbers : (& clobbers live.CompilerLiveI64Set)]
+  [param-roots : (& param-roots live.CompilerLiveI64Set)]
+  [var : i64]) : bool
+  (if (live.compiler-live-set-contains? param-roots var)
+    (compiler-reg-param-pin-spans-clobber? index clobbers var)
+    (compiler-reg-greedy-var-spans-clobber? index clobbers var)))
 
 ;; Cascade-aware interferer max weight (-1 if none, evict-inf if any interferer
 ;; reached cascade cap). On a caller-saved reg in a call-bearing function,
@@ -27076,6 +27084,7 @@
   [ref-counts : (& ref-counts (__tl_dyn-array i64))]
   [evict-count : (& evict-count (__tl_dyn-array i64))]
   [call-points : (& live.CompilerLiveI64Set)]
+  [param-roots : (& live.CompilerLiveI64Set)]
   [caller-saved-calls? : bool]
   [var-spans-call? : bool]
   [var : i64]
@@ -27125,9 +27134,10 @@
                           caller-saved-calls?
                           (!=
                             var-spans-call?
-                            (compiler-reg-greedy-var-spans-clobber?
+                            (compiler-reg-greedy-spans-clobber?
                               interval-index
                               call-points
+                              param-roots
                               other)))
                         (set!
                           weight
@@ -27196,6 +27206,7 @@
   [ref-counts : (& ref-counts (__tl_dyn-array i64))]
   [evict-count : (& evict-count (__tl_dyn-array i64))]
   [call-points : (& live.CompilerLiveI64Set)]
+  [param-roots : (& live.CompilerLiveI64Set)]
   [ipra-density-limit : i64]
   [var-spans-call? : bool]
   [var : i64]
@@ -27228,6 +27239,7 @@
                 ref-counts
                 evict-count
                 call-points
+                param-roots
                 (< i ipra-density-limit)
                 var-spans-call?
                 var
@@ -27400,39 +27412,27 @@
       [spans-call : bool
         (and
           (!= (bit-and inv-flags 16) 0)
-          (if is-param
-            (compiler-reg-param-pin-spans-clobber?
-              interval-index
-              call-points
-              var)
-            (compiler-reg-greedy-var-spans-clobber?
-              interval-index
-              call-points
-              var)))]
+          (compiler-reg-greedy-spans-clobber?
+            interval-index
+            call-points
+            param-roots
+            var))]
       [spans-div : bool
         (and
           (!= (bit-and inv-flags 32) 0)
-          (if is-param
-            (compiler-reg-param-pin-spans-clobber?
-              interval-index
-              div-points
-              var)
-            (compiler-reg-greedy-var-spans-clobber?
-              interval-index
-              div-points
-              var)))]
+          (compiler-reg-greedy-spans-clobber?
+            interval-index
+            div-points
+            param-roots
+            var))]
       [spans-shift : bool
         (and
           (!= (bit-and inv-flags 64) 0)
-          (if is-param
-            (compiler-reg-param-pin-spans-clobber?
-              interval-index
-              shift-points
-              var)
-            (compiler-reg-greedy-var-spans-clobber?
-              interval-index
-              shift-points
-              var)))]
+          (compiler-reg-greedy-spans-clobber?
+            interval-index
+            shift-points
+            param-roots
+            var))]
       [param-entry-scheduled? : bool (!= (bit-and inv-flags 2) 0)]
       [is-xmm? : bool (!= (bit-and inv-flags 1) 0)]
       [spanned-call-mask : i64
@@ -27650,7 +27650,7 @@
                   (compiler-reg-priority-key-weight (array-ref ref-counts var))
                   0)]
               [ipra-density-limit : i64
-                (if (!= (bit-and inv-flags 16) 0)
+                (if (and (!= (bit-and inv-flags 16) 0) call-clobbers.has-exact?)
                   caller-saved-count
                   0)]
               [ev : i64
@@ -27663,6 +27663,7 @@
                         ref-counts
                         evict-count
                         call-points
+                        param-roots
                         0
                         spans-call
                         var
@@ -27680,6 +27681,7 @@
                         ref-counts
                         evict-count
                         call-points
+                        param-roots
                         ipra-density-limit
                         spans-call
                         var
@@ -27695,6 +27697,7 @@
                     ref-counts
                     evict-count
                     call-points
+                    param-roots
                     ipra-density-limit
                     spans-call
                     var
