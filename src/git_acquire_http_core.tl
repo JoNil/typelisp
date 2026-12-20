@@ -20,8 +20,8 @@
   ;; A fresh connection to the repository's origin: the first one, and one
   ;; whenever a response closed the connection the next request needs.
   (connect (-> Connection))
-  ;; Answer one readiness wait.
-  (wait (-> exchange.HttpExchangeInterest exchange.HttpExchangeControl))
+  ;; Answer one readiness wait given this exchange's cumulative wire bytes.
+  (wait (-> exchange.HttpExchangeInterest i64 exchange.HttpExchangeControl))
   ;; Polled between session events and inside pack ingestion.
   (keep-going (-> bool)))
 
@@ -50,6 +50,14 @@
     (if (link.keep-going)
       (exchange.HttpExchangeContinue)
       (exchange.HttpExchangeCancel))))
+
+(define (wait
+  [link : (& Link)]
+  [interest : exchange.HttpExchangeInterest]
+  [transport : gh.GitHttpTransport]) : gh.GitHttpStep
+  (let
+    [control (link.wait interest (gh.git-http-wire-bytes (& transport)))]
+    (gh.git-http-step transport control)))
 
 (define (stop [transport : gh.GitHttpTransport] [error : acquire.Error]) : acquire.ResultVerified
   (gh.git-http-abandon transport)
@@ -89,7 +97,7 @@
     (while true
       (match step
         [(GitHttpWait interest transport)
-          (set! step (gh.git-http-step transport (link.wait interest)))]
+          (set! step (wait link interest transport))]
         [(GitHttpNeedConnection transport) (set! step (connect link transport))]
         [(GitHttpNeedWants transport)
           (set!
@@ -149,7 +157,7 @@
     (while true
       (match step
         [(GitHttpWait interest transport)
-          (set! step (gh.git-http-step transport (link.wait interest)))]
+          (set! step (wait (& link) interest transport))]
         [(GitHttpNeedConnection transport)
           (set! step (connect (& link) transport))]
         [(GitHttpProgress _ transport) (set! step (next (& link) transport))]
