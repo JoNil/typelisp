@@ -1,0 +1,11 @@
+# An owned array takes each element, including a stored or returned view.
+in_arena_view_elements_ok|run-exit|tests/safety/in_arena_view_elements_ok.tl|42|-
+in_arena_field_view_first_reject|check-fail|tests/safety/in_arena_field_view_first_reject.tl|tests/safety/in_arena_field_view_first_reject.tl:12:28|error[E0208]: typecheck: cannot move a `String` out of a shared reference
+in_arena_field_view_last_reject|check-fail|tests/safety/in_arena_field_view_last_reject.tl|tests/safety/in_arena_field_view_last_reject.tl:12:46|error[E0208]: typecheck: cannot move a `String` out of a shared reference
+in_arena_field_view_single_reject|check-fail|tests/safety/in_arena_field_view_single_reject.tl|tests/safety/in_arena_field_view_single_reject.tl:10:28|error[E0208]: typecheck: cannot move a `String` out of a shared reference
+in_arena_field_view_kept_reject|check-fail|tests/safety/in_arena_field_view_kept_reject.tl|tests/safety/in_arena_field_view_kept_reject.tl:16:14|error[E0208]: typecheck: cannot move a `String` out of a shared reference
+in_arena_helper_view_first_reject|check-fail|tests/safety/in_arena_helper_view_first_reject.tl|tests/safety/in_arena_helper_view_first_reject.tl:14:28|error[E0208]: typecheck: cannot move a `String` out of a shared reference
+in_arena_helper_view_last_reject|check-fail|tests/safety/in_arena_helper_view_last_reject.tl|tests/safety/in_arena_helper_view_last_reject.tl:14:46|error[E0208]: typecheck: cannot move a `String` out of a shared reference
+in_arena_helper_view_single_reject|check-fail|tests/safety/in_arena_helper_view_single_reject.tl|tests/safety/in_arena_helper_view_single_reject.tl:12:28|error[E0208]: typecheck: cannot move a `String` out of a shared reference
+in_arena_helper_view_kept_reject|check-fail|tests/safety/in_arena_helper_view_kept_reject.tl|tests/safety/in_arena_helper_view_kept_reject.tl:18:14|error[E0208]: typecheck: cannot move a `String` out of a shared reference
+in_arena_view_inferred_reject|check-fail|tests/safety/in_arena_view_inferred_reject.tl|tests/safety/in_arena_view_inferred_reject.tl:16:21|error[E0208]: typecheck: cannot move a `String` out of a shared reference
