@@ -10322,10 +10322,15 @@
   [bases : i64]
   [params : (& ir.CompilerIrParamSeq)]
   [splan : regalloc.CompilerRegPlan]
-  [cs : (& regalloc.CompilerRegCallSaveRewrite)]) : (__tl_dyn-array i64)
+  [cs : (& r regalloc.CompilerRegCallSaveRewrite)]
+  [fallback : (& r ir.CompilerIrBlockList)]) : (__tl_dyn-array i64)
   (match cs
     [(Rewrite blks origins vars _ _)
       (let
+        [eff-blks
+          (if (> (ir.compiler-ir-block-list-count blks) 0)
+            blks
+            fallback)]
         [plan : regalloc.CompilerRegPlan
           (regalloc.compiler-reg-plan-with-call-save-rewrite splan cs)]
         [groups : live.CompilerLiveI64Set
@@ -10337,15 +10342,15 @@
                 (&
                   (regalloc.compiler-reg-group-vars-blocks
                     (live.compiler-live-set-empty)
-                    blks))))
-            blks)]
+                    eff-blks))))
+            eff-blks)]
         (match (regalloc.compiler-reg-color-stack-slots-with-stack-only-with-ep-live
           origins
           bases
           (& plan)
           (& groups)
           params
-          blks
+          eff-blks
           (regalloc.compiler-reg-plan-var-count (& plan) vars)
           vars
           (& (live.compiler-live-set-empty))
@@ -10455,22 +10460,28 @@
         temp-start
         wt
         (bs.compiler-backend-state-advisory-sink st))]
-    [sblks
-      (regalloc.compiler-reg-call-hole-split-blocks
-        (& split)
-        (match func
-          [(Function _ _ _ _ b _ _) b]))]
+    [fblks
+      (match func
+        [(Function _ _ _ _ b _ _) b])]
     [svars : i64 (regalloc.compiler-reg-call-hole-split-vars (& split))]
     [stys : regalloc.CompilerRegVarTypes
       (regalloc.compiler-reg-call-hole-split-types (& split))]
     [cs : regalloc.CompilerRegCallSaveRewrite
       (match (& split)
-        [(Split _ _ splan _ _)
-          (regalloc.compiler-reg-caller-save-rewrite-blocks
-            sblks
-            svars
-            stys
-            splan)])]
+        [(Split blocks _ splan _ _)
+          (match blocks
+            [(Unchanged)
+              (regalloc.compiler-reg-caller-save-rewrite-blocks
+                fblks
+                svars
+                stys
+                splan)]
+            [(Rewritten out)
+              (regalloc.compiler-reg-caller-save-rewrite-blocks
+                out
+                svars
+                stys
+                splan)])])]
     [splan : regalloc.CompilerRegPlan
       (regalloc.compiler-reg-call-hole-split-plan split)]
     [asgn : regalloc.CompilerRegAssignmentTable
@@ -10479,7 +10490,7 @@
       (if color?
         (match func
           [(Function _ params _ _ _ _ _)
-            (frame-colors bases params splan (& cs))])
+            (frame-colors bases params splan (& cs) fblks)])
         (__tl_make-array i64 0))]
     (regalloc.compiler-reg-set-rbp-pool-enabled! false)
     (match cs

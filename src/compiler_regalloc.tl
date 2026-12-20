@@ -14291,7 +14291,7 @@
         [def-counts : (__tl_dyn-array i64)
           (compiler-reg-function-def-counts func)]
         [seq : ir.CompilerIrBlockSeq
-          (live.compiler-live-ir-block-list-to-seq blocks)]
+          (live.compiler-live-ir-block-list-to-seq (& blocks))]
         [block-count : i64 (ir.compiler-ir-block-seq-count seq)]
         (for [b (iterator.range 0 block-count)]
           (match (ir.compiler-ir-block-seq-borrow seq b)

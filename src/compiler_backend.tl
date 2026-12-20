@@ -21991,18 +21991,32 @@
             scalar-registers-enabled
             false)]
         [call-save-rewrite : compiler_regalloc.CompilerRegCallSaveRewrite
-          (if call-save-enabled
-            (compiler_regalloc.compiler-reg-caller-save-rewrite-blocks
-              (& split-blocks)
-              split-vars
-              split-types
-              (& split-reg-plan))
-            (Rewrite
-              (compiler_ir_types.compiler-ir-block-list-empty)
-              (compiler_regalloc.compiler-reg-color-origins split-vars 0)
-              split-vars
-              (compiler_regalloc.compiler-reg-assignment-table-empty)
-              (compiler_regalloc.compiler-reg-var-types-empty)))]
+          (let
+            [rw : compiler_regalloc.CompilerRegCallSaveRewrite
+              (if call-save-enabled
+                (compiler_regalloc.compiler-reg-caller-save-rewrite-blocks
+                  (& split-blocks)
+                  split-vars
+                  split-types
+                  (& split-reg-plan))
+                (Rewrite
+                  (compiler_ir_types.compiler-ir-block-list-empty)
+                  (compiler_regalloc.compiler-reg-color-origins split-vars 0)
+                  split-vars
+                  (compiler_regalloc.compiler-reg-assignment-table-empty)
+                  (compiler_regalloc.compiler-reg-var-types-empty)))]
+            (match rw
+              [(Rewrite ob origins out-vars extra types)
+                (Rewrite
+                  (if (>
+                    (compiler_ir_types.compiler-ir-block-list-count (& ob))
+                    0)
+                    ob
+                    split-blocks)
+                  origins
+                  out-vars
+                  extra
+                  types)]))]
         ;; The final pipeline plan, blocks and vars.
         [rewritten-reg-plan : compiler_regalloc.CompilerRegPlan
           (if call-save-enabled
@@ -22011,16 +22025,9 @@
               (& call-save-rewrite))
             split-reg-plan)]
         [rewritten-blocks : compiler_ir_types.CompilerIrBlockList
-          (let
-            [out-blocks
-              (match (be_state.compiler-backend-global-shared-view
-                call-save-rewrite)
-                [(Rewrite ob _ _ _ _) ob])]
-            (if (>
-              (compiler_ir_types.compiler-ir-block-list-count (& out-blocks))
-              0)
-              out-blocks
-              split-blocks))]
+          (match (be_state.compiler-backend-global-shared-view
+            call-save-rewrite)
+            [(Rewrite out-blocks _ _ _ _) out-blocks])]
         [rewritten-vars : i64
           (match (& call-save-rewrite)
             [(Rewrite _ _ out-vars _ _) out-vars])]
