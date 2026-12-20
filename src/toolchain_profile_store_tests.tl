@@ -4,6 +4,7 @@
 ;; stale observation or selection is a conflict, and swapped, partial or
 ;; unknown-version records are refused. Fake roots and stores only.
 (import toolchain_profile_store as store)
+(import build_artifact_generation as gen)
 (import toolchain_profile_revalidate as rv)
 (import toolchain_profile_linux_import as li)
 (import toolchain_profile_linux_import_types as t)
@@ -61,7 +62,7 @@
   (when
     (= (fs.file-kind-status-no-follow path) fs.fs-file-kind-directory-code)
     (let
-      [names : (__tl_dyn-array String) (store.names-in path)]
+      [names : (__tl_dyn-array String) (gen.names-in path)]
       (for [name (& names)]
         (remove-tree (& (fs.path-join path name)))))
     (let
@@ -75,7 +76,7 @@
   [dir : (& str)]
   [f : (& Fixture)]
   [expected : (& str)]
-  [faults : store.Faults]) : store.SaveResult
+  [faults : gen.Faults]) : store.SaveResult
   (store.save!
     dir
     (& f.id)
@@ -150,7 +151,7 @@
 ;: The names in `dir` in key order, joined by spaces: directory order varies
 ;: by host.
 (define (listing [dir : (& str)]) : String
-  (joined (& (store.names-in dir))))
+  (joined (& (gen.names-in dir))))
 
 (define (pair [first : (& str)] [second : (& str)]) : String
   (sorted (str_cat.str-cat (string.copy first) " " (string.copy second))))
@@ -246,13 +247,13 @@
     [dir (temp-store)]
     [a (fixture 2 (cfg windows "C:/sdk" "/sdk"))]
     (expect
-      (& (result-text (& (save (& dir) (& a) "" (store.no-faults)))))
+      (& (result-text (& (save (& dir) (& a) "" (gen.no-faults)))))
       "saved"
       "first save")
     (let
       [generation (loaded (& dir) (& a))]
       [head-before (read-text (& (head-file (& dir) (& a))))]
-      (test.assert-true (store.hex-digest? (& generation)) "loads a generation")
+      (test.assert-true (gen.hex-digest? (& generation)) "loads a generation")
       ;; Any write would reach the first fault point; an identical save
       ;; reaches none, so the head and generation files keep their mtimes.
       (for [abandon (iterator.range 0 2)]
@@ -260,11 +261,7 @@
           (&
             (result-text
               (&
-                (save
-                  (& dir)
-                  (& a)
-                  (& generation)
-                  (store.Faults 0 (= abandon 1))))))
+                (save (& dir) (& a) (& generation) (gen.Faults 0 (= abandon 1))))))
           "unchanged"
           "identical save"))
       (expect
@@ -287,7 +284,7 @@
     [a (fixture 2 (cfg windows "C:/sdk" "/sdk"))]
     [b (fixture 2 (cfg windows "C:/moved" "/moved"))]
     (expect
-      (& (result-text (& (save (& dir) (& a) "" (store.no-faults)))))
+      (& (result-text (& (save (& dir) (& a) "" (gen.no-faults)))))
       "saved"
       "save old")
     (let
@@ -300,7 +297,7 @@
           (while (not done)
             (let
               [result
-                (save (& dir) (& b) (& old) (store.Faults step (= abandon 1)))]
+                (save (& dir) (& b) (& old) (gen.Faults step (= abandon 1)))]
               [text (result-text (& result))]
               [seen (loaded (& dir) (& b))]
               (if (string.eq (& text) "saved")
@@ -315,9 +312,7 @@
                       "failed: injected failure at ")
                     "faulted save")
                   (test.assert-true
-                    (or
-                      (string.eq (& seen) (& old))
-                      (store.hex-digest? (& seen)))
+                    (or (string.eq (& seen) (& old)) (gen.hex-digest? (& seen)))
                     (str_cat.str-cat "reader after " text ": " seen))
                   (when
                     (= abandon 0)
@@ -329,7 +324,7 @@
                   ;; Recover: commit the new generation, then the old again.
                   (let
                     [now (observed (& dir) (& b))]
-                    [_ (save (& dir) (& b) (& now) (store.no-faults))]
+                    [_ (save (& dir) (& b) (& now) (gen.no-faults))]
                     (expect
                       (&
                         (result-text
@@ -338,7 +333,7 @@
                               (& dir)
                               (& a)
                               (& (observed (& dir) (& a)))
-                              (store.no-faults)))))
+                              (gen.no-faults)))))
                       "saved"
                       "restore old"))
                   (expect
@@ -353,11 +348,7 @@
           ;; The final save committed: reset for the next pass.
           (let
             [_
-              (save
-                (& dir)
-                (& a)
-                (& (observed (& dir) (& a)))
-                (store.no-faults))]
+              (save (& dir) (& a) (& (observed (& dir) (& a))) (gen.no-faults))]
             unit)))
       (test.assert-true (= points 18) "every fault point was injected")
       (remove-tree (& dir)))))
@@ -381,26 +372,26 @@
     [before (observed (& dir) (& a))]
     (expect (& before) "" "no head yet")
     (expect
-      (& (result-text (& (save (& dir) (& a) (& before) (store.no-faults)))))
+      (& (result-text (& (save (& dir) (& a) (& before) (gen.no-faults)))))
       "saved"
       "first importer")
     (let
       [old (loaded (& dir) (& a))]
       ;; A second importer that observed the empty store must not overwrite.
       (expect-prefix
-        (& (result-text (& (save (& dir) (& b) (& before) (store.no-faults)))))
+        (& (result-text (& (save (& dir) (& b) (& before) (gen.no-faults)))))
         "conflict: "
         "second importer")
       (expect (& (loaded (& dir) (& a))) (& old) "first import stays")
       ;; A selector that checked `old` loses to a reimport committed meanwhile.
       (expect
-        (& (result-text (& (save (& dir) (& b) (& old) (store.no-faults)))))
+        (& (result-text (& (save (& dir) (& b) (& old) (gen.no-faults)))))
         "saved"
         "reimport")
       (expect-prefix
         (&
           (result-text
-            (& (store.select! (& dir) (& a.id) (& old) (store.no-faults)))))
+            (& (store.select! (& dir) (& a.id) (& old) (gen.no-faults)))))
         "conflict: "
         "stale selector")
       (match (store.read-selection (& dir) true)
@@ -422,7 +413,7 @@
                     (& a.bindings)
                     (& (observed (& dir) (& a)))
                     false
-                    (store.no-faults)))))
+                    (gen.no-faults)))))
             "failed: the profile store is busy"
             "busy store")
           (let
@@ -441,11 +432,11 @@
     [b (fixture 2 (cfg windows "C:/moved" "/moved"))]
     [other (fixture 1 (cfg windows "C:/sdk" "/sdk"))]
     (expect
-      (& (result-text (& (save (& dir) (& a) "" (store.no-faults)))))
+      (& (result-text (& (save (& dir) (& a) "" (gen.no-faults)))))
       "saved"
       "save")
     (expect
-      (& (result-text (& (save (& dir) (& other) "" (store.no-faults)))))
+      (& (result-text (& (save (& dir) (& other) "" (gen.no-faults)))))
       "saved"
       "save other")
     (let
@@ -454,13 +445,13 @@
       (expect
         (&
           (result-text
-            (& (store.select! (& dir) (& a.id) (& old) (store.no-faults)))))
+            (& (store.select! (& dir) (& a.id) (& old) (gen.no-faults)))))
         "saved"
         "select")
       (expect
         (&
           (result-text
-            (& (store.select! (& dir) (& a.id) (& old) (store.no-faults)))))
+            (& (store.select! (& dir) (& a.id) (& old) (gen.no-faults)))))
         "unchanged"
         "select again")
       (for [step (iterator.range 0 8)]
@@ -473,7 +464,7 @@
                     (& dir)
                     (& other.id)
                     (& go)
-                    (store.Faults step (= abandon 1)))))]
+                    (gen.Faults step (= abandon 1)))))]
             [committed? : bool (or (= step 6) (= step 7))]
             (if (string.eq (& text) "saved")
               (test.assert-true
@@ -488,7 +479,7 @@
             (expect
               (&
                 (result-text
-                  (& (store.select! (& dir) (& a.id) (& old) (store.no-faults)))))
+                  (& (store.select! (& dir) (& a.id) (& old) (gen.no-faults)))))
               (if committed?
                 "saved"
                 "unchanged")
@@ -504,7 +495,7 @@
                     " generations selected-linux.selection store.lock")))
               "no stages"))))
       (expect
-        (& (result-text (& (save (& dir) (& b) (& old) (store.no-faults)))))
+        (& (result-text (& (save (& dir) (& b) (& old) (gen.no-faults)))))
         "saved"
         "reimport")
       (let
@@ -528,7 +519,7 @@
         (expect
           (&
             (result-text
-              (& (store.select! (& dir) (& a.id) (& new) (store.no-faults)))))
+              (& (store.select! (& dir) (& a.id) (& new) (gen.no-faults)))))
           "saved"
           "reselect")
         (expect
@@ -538,13 +529,13 @@
         (expect
           (&
             (result-text
-              (& (store.clear-selection! (& dir) true (store.no-faults)))))
+              (& (store.clear-selection! (& dir) true (gen.no-faults)))))
           "saved"
           "clear")
         (expect
           (&
             (result-text
-              (& (store.clear-selection! (& dir) true (store.no-faults)))))
+              (& (store.clear-selection! (& dir) true (gen.no-faults)))))
           "unchanged"
           "clear again"))
       (remove-tree (& dir)))))
@@ -707,11 +698,7 @@
         (&
           (result-text
             (&
-              (save
-                (& dir)
-                (& a)
-                (& (observed (& dir) (& a)))
-                (store.no-faults)))))
+              (save (& dir) (& a) (& (observed (& dir) (& a))) (gen.no-faults)))))
         "saved"
         "replace damaged entry")
       (let
@@ -800,11 +787,11 @@
       [b (fixture 2 "/moved")]
       [other (fixture 1 "/sdk")]
       (expect
-        (& (result-text (& (save (& dir) (& a) "" (store.no-faults)))))
+        (& (result-text (& (save (& dir) (& a) "" (gen.no-faults)))))
         "saved"
         "save")
       (expect
-        (& (result-text (& (save (& dir) (& other) "" (store.no-faults)))))
+        (& (result-text (& (save (& dir) (& other) "" (gen.no-faults)))))
         "saved"
         "save other")
       (let
@@ -817,8 +804,7 @@
           [(OkIoBytes _) unit]
           [(ErrIoBytes _)
             (expect
-              (&
-                (result-text (& (save (& dir) (& b) (& ga) (store.no-faults)))))
+              (& (result-text (& (save (& dir) (& b) (& ga) (gen.no-faults)))))
               "saved"
               "reimport")
             (let
@@ -837,8 +823,7 @@
               (chmod! "600" (& head-o))
               (expect
                 (&
-                  (result-text
-                    (& (save (& dir) (& a) (& gb) (store.no-faults)))))
+                  (result-text (& (save (& dir) (& a) (& gb) (gen.no-faults)))))
                 "saved"
                 "restore")
               (expect
@@ -856,7 +841,7 @@
     [dir (temp-store)]
     [a (fixture 2 (cfg windows "C:/sdk" "/sdk"))]
     (expect
-      (& (result-text (& (save (& dir) (& a) "" (store.no-faults)))))
+      (& (result-text (& (save (& dir) (& a) "" (gen.no-faults)))))
       "saved"
       "save")
     (let
@@ -865,7 +850,7 @@
       (expect
         (&
           (result-text
-            (& (store.select! (& dir) (& a.id) (& ga) (store.no-faults)))))
+            (& (store.select! (& dir) (& a.id) (& ga) (gen.no-faults)))))
         "saved"
         "select")
       (test.assert-true (store.ensure-dir (& stage)) "plant stage")
@@ -876,7 +861,7 @@
       (expect
         (&
           (result-text
-            (& (store.clear-selection! (& dir) true (store.no-faults)))))
+            (& (store.clear-selection! (& dir) true (gen.no-faults)))))
         "saved"
         "clear")
       (expect (& (listing (& dir))) (& (listing-of (& dir) (& a))) "no stages")

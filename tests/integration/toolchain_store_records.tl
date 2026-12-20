@@ -16,6 +16,7 @@
 (import native_link_manifest_profiles as profiles)
 (import toolchain_profile_revalidate as rv)
 (import toolchain_profile_store as profile_store)
+(import build_artifact_generation as gen)
 (import stdlib.byte_buf)
 (import stdlib.crypto_sha256 as sha)
 (import stdlib.fs)
@@ -104,7 +105,7 @@
     roots
     (& (profile_store.observe-head dir (& driver) "dyn-nonpie"))
     true
-    (profile_store.no-faults)))
+    (gen.no-faults)))
 
 (define (load-entry [dir : (& str)] [key : (& str)]) : profile_store.LoadResult
   (profile_store.load dir (& driver) "dyn-nonpie" key))
@@ -162,7 +163,7 @@
 ;; Whether any name in `dir` holds a writer's stage.
 (define (stage-in? [dir : (& str)]) : bool
   (let
-    [names : (__tl_dyn-array String) (profile_store.names-in dir)]
+    [names : (__tl_dyn-array String) (gen.names-in dir)]
     (any? [name (& names)]
       (string.contains name ".stage-"))))
 
@@ -173,7 +174,7 @@
     (when
       (= (fs.file-kind-status-no-follow path) fs.fs-file-kind-directory-code)
       (let
-        [names : (__tl_dyn-array String) (profile_store.names-in path)]
+        [names : (__tl_dyn-array String) (gen.names-in path)]
         (for [name (& names)]
           (+= failures (remove-tree (& (fs.path-join path name))))))
       (return
@@ -596,7 +597,7 @@
         (check
           (=
             (array-length
-              (profile_store.names-in (& (profile_store.generations-dir dir))))
+              (gen.names-in (& (profile_store.generations-dir dir))))
             1)
           "only the new generation remains")))
     (+=

@@ -693,6 +693,27 @@ The adjacent `<runtime-artifact>.runtime-inputs` file binds retained runtime
 outputs to all material codegen, assembler, archive producer, linker,
 compiler, tool, and dependency inputs and is managed as package build state. Linux assembly
 records the in-process assembler route and compiler producer identity.
+
+An executable (`bin`) package publishes those runtime outputs through one
+generation record, `<runtime-artifact>.generation`. The record names an
+immutable runtime generation directory below `target/<profile>/.generations`,
+holding the assembly, object, executable, optional debug symbols and
+`.runtime-inputs` file (only the input transcript: the record binds the
+outputs), each bound by size and SHA-256, plus the SHA-256 of the runtime input
+transcript. The record is replaced atomically only after its
+generation is complete and read back. The conventional files beside it are
+copies written after that replace: the build is `Fresh` only when the record
+matches the current inputs and every file of its generation and every copy
+matches its SHA-256 binding byte for byte, and any mismatch, a missing record,
+or a record that is not exactly one valid version 1 record rebuilds. On
+Windows a copy that is a running executable is renamed aside before its
+replacement is installed. A failure before the replace leaves the previous
+record and outputs in charge; a failure updating a copy afterwards fails the build and the
+next build repairs it. Writers hold the profile lock, remove stages a killed
+writer left, and remove generations that no readable record names.
+`typelisp clean` removes the record and the generations directory.
+
+Library (`lib`) packages still use the sequential commit below.
 The two freshness decisions are independent, but every changed side is staged and committed in
 one transaction. A failure before commit leaves the previous pair untouched;
 a commit failure attempts to restore every previous component in reverse
