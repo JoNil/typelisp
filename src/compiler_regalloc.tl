@@ -27035,17 +27035,49 @@
 (define (compiler-reg-greedy-evict-inf) : i64
   35184372088832)
 
-;; Like compiler-reg-greedy-interferer-max, but cascade-aware: if any interferer
-;; holding `reg` (and interfering with `var`) has already been evicted at least
-;; `cap` times, returns evict-inf (the register is unevictable). Otherwise returns
-;; the max interferer weight (-1 if no interferer), identical to interferer-max.
-;; With every evict-count==0 this is byte-identical to interferer-max, so the
-;; no-eviction forward pass is unchanged.
+;; Live-span density for evicting call-crossing IPRA residents in caller-saved
+;; regs: sum disjoint segments (or hull) and scale weight (<2^42) by 4096/(span+128).
+(define (compiler-reg-greedy-evict-priority
+  [index : (& index CompilerRegIntervalIndex)]
+  [weight : i64]
+  [var : i64]) : i64
+  (when (or (<= weight 0) (< var 0)) (return weight))
+  (let
+    [span : i64 0]
+    (when
+      (< var (array-length index.segments))
+      (let
+        [seq (& (array-ref index.segments var))]
+        (for [i (iterator.range 0 seq.len)]
+          (let
+            [it : CompilerRegIntervalPacked (array-ref seq.slots i)]
+            (when
+              (and (>= it.start 0) (>= it.end it.start))
+              (+= span (+ (cast (- it.end it.start) : i64) 1)))))))
+    (when
+      (<= span 0)
+      (match (compiler-reg-interval-index-lookup index var)
+        [(Some iv)
+          (when
+            (and (>= iv.start 0) (>= iv.end iv.start))
+            (set! span (+ (- iv.end iv.start) 1)))]
+        [(No) unit]))
+    (if (<= span 0)
+      weight
+      (/ (* weight 4096) (+ span 128)))))
+
+;; Cascade-aware interferer max weight (-1 if none, evict-inf if any interferer
+;; reached cascade cap). On a caller-saved reg in a call-bearing function,
+;; call-crossing vs non-crossing eviction compares live-span density
+;; symmetrically so denser non-crossing values reclaim IPRA regs without churn.
 (define (compiler-reg-greedy-interferer-max-capped-cutoff
   [occupancy : (& occupancy CompilerRegGreedyOccupancy)]
   [interval-index : (& interval-index CompilerRegIntervalIndex)]
   [ref-counts : (& ref-counts (__tl_dyn-array i64))]
   [evict-count : (& evict-count (__tl_dyn-array i64))]
+  [call-points : (& live.CompilerLiveI64Set)]
+  [caller-saved-calls? : bool]
+  [var-spans-call? : bool]
   [var : i64]
   [reg-index : i64]
   [acc : i64]
@@ -27089,6 +27121,30 @@
                             (array-ref ref-counts other))
                           0)]
                       (when
+                        (and
+                          caller-saved-calls?
+                          (!=
+                            var-spans-call?
+                            (compiler-reg-greedy-var-spans-clobber?
+                              interval-index
+                              call-points
+                              other)))
+                        (set!
+                          weight
+                          (if (and
+                            (> cutoff 0)
+                            (<
+                              (compiler-reg-greedy-evict-priority
+                                interval-index
+                                weight
+                                other)
+                              (compiler-reg-greedy-evict-priority
+                                interval-index
+                                cutoff
+                                var)))
+                            (- cutoff 1)
+                            cutoff)))
+                      (when
                         (> weight best)
                         (set! best weight)
                         (when (>= best cutoff) (return best)))))))
@@ -27131,24 +27187,33 @@
 ;; of an interval instead of all of it. Re-check that interference-level
 ;; distribution with one traced compile before building the second chance again.
 ;; ---------------------------------------------------------------------------
-;; First pool register all of whose interferers are STRICTLY lower weight than
-;; `weight` (so clearing it costs less than spilling `var`) AND none of which is
-;; over the cascade cap; "" if none.
-(define (compiler-reg-greedy-last-evictable
+;; First (or last when `reverse?`) pool register in [lo, hi) all of whose
+;; interferers are strictly lower eviction priority than `weight` AND none of
+;; which is over the cascade cap; -1 if none.
+(define (compiler-reg-greedy-find-evictable
   [occupancy : (& occupancy CompilerRegGreedyOccupancy)]
   [interval-index : (& interval-index CompilerRegIntervalIndex)]
   [ref-counts : (& ref-counts (__tl_dyn-array i64))]
   [evict-count : (& evict-count (__tl_dyn-array i64))]
+  [call-points : (& live.CompilerLiveI64Set)]
+  [ipra-density-limit : i64]
+  [var-spans-call? : bool]
   [var : i64]
   [weight : i64]
   [reg-arr : (& reg-arr (__tl_dyn-array i64))]
   [lo : i64]
   [hi : i64]
+  [reverse? : bool]
   [forbidden : (& CompilerRegIdSeq)]) : i64
   (let
     [has-forbidden? : bool (> forbidden.len 0)]
-    [i : i64 (- hi 1)]
-    (while (>= i lo)
+    [i : i64
+      (if reverse?
+        (- hi 1)
+        lo)]
+    (while (if reverse?
+      (>= i lo)
+      (< i hi))
       (let
         [reg : i64 (array-ref reg-arr i)]
         (when
@@ -27162,48 +27227,19 @@
                 interval-index
                 ref-counts
                 evict-count
+                call-points
+                (< i ipra-density-limit)
+                var-spans-call?
                 var
                 i
                 (- 0 1)
                 weight)]
             (when (and (>= m 0) (< m weight)) (return i)))))
-      (-= i 1))
-    -1))
-
-(define (compiler-reg-greedy-first-evictable
-  [occupancy : (& occupancy CompilerRegGreedyOccupancy)]
-  [interval-index : (& interval-index CompilerRegIntervalIndex)]
-  [ref-counts : (& ref-counts (__tl_dyn-array i64))]
-  [evict-count : (& evict-count (__tl_dyn-array i64))]
-  [var : i64]
-  [weight : i64]
-  [reg-arr : (& reg-arr (__tl_dyn-array i64))]
-  [ridx : i64]
-  [rcount : i64]
-  [forbidden : (& CompilerRegIdSeq)]) : i64
-  (let
-    [has-forbidden? : bool (> forbidden.len 0)]
-    [i : i64 ridx]
-    (while (< i rcount)
-      (let
-        [reg : i64 (array-ref reg-arr i)]
-        (when
-          (or
-            (not has-forbidden?)
-            (not (compiler-reg-id-seq-contains-ref? forbidden reg)))
-          (let
-            [m : i64
-              (compiler-reg-greedy-interferer-max-capped-cutoff
-                occupancy
-                interval-index
-                ref-counts
-                evict-count
-                var
-                i
-                (- 0 1)
-                weight)]
-            (when (and (>= m 0) (< m weight)) (return i)))))
-      (+= i 1))
+      (+=
+        i
+        (if reverse?
+          -1
+          1)))
     -1))
 
 ;; RAGreedy Component 1: evict every resident holding `reg` that interferes with
@@ -27613,44 +27649,60 @@
                 (if (< var (array-length ref-counts))
                   (compiler-reg-priority-key-weight (array-ref ref-counts var))
                   0)]
+              [ipra-density-limit : i64
+                (if (!= (bit-and inv-flags 16) 0)
+                  caller-saved-count
+                  0)]
               [ev : i64
                 (if prefer-csr-first?
                   (let
                     [csr-ev : i64
-                      (compiler-reg-greedy-first-evictable
+                      (compiler-reg-greedy-find-evictable
                         occupancy
                         interval-index
                         ref-counts
                         evict-count
+                        call-points
+                        0
+                        spans-call
                         var
                         weight
                         reg-arr
                         caller-saved-count
                         rcount
+                        false
                         (& forbidden))]
                     (if (>= csr-ev 0)
                       csr-ev
-                      (compiler-reg-greedy-last-evictable
+                      (compiler-reg-greedy-find-evictable
                         occupancy
                         interval-index
                         ref-counts
                         evict-count
+                        call-points
+                        ipra-density-limit
+                        spans-call
                         var
                         weight
                         reg-arr
                         0
                         caller-saved-count
+                        true
                         (& forbidden))))
-                  (compiler-reg-greedy-first-evictable
+                  (compiler-reg-greedy-find-evictable
                     occupancy
                     interval-index
                     ref-counts
                     evict-count
+                    call-points
+                    ipra-density-limit
+                    spans-call
                     var
                     weight
                     reg-arr
                     start-idx
                     rcount
+                    false
                     (& forbidden)))]
               (if (>= ev 0)
                 (begin
