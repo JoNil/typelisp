@@ -1235,6 +1235,7 @@
 (define (print-backtrace-row!
   [out : (&mut buf.ByteBufBuilder)]
   [coff : bool]
+  [shared-object? : bool]
   [dbg-unit : (& mir_dbg.MirDebugUnit)]
   [st : (& mir_dbg.MirDebugEmit)]
   [fn-idx : i64]
@@ -1266,6 +1267,10 @@
         (push-str! out fn-sym)
         (push-nl! out)]
       [coff (push-str! out ".section .rdata$TLBTM,\"dr\"\n")]
+      [shared-object?
+        (push-str!
+          out
+          "    .section .data.rel.ro.typelisp_backtrace,\"aw\",@progbits\n")]
       [function-section
         (push-str! out ".section tl_backtrace_map_data,\"ao\",@progbits,")
         (push-unquoted-sym! out fn-sym)
@@ -1463,7 +1468,8 @@
   [interned : (&mut name_map.Map)]
   [inline-folds : (& i64_vec.Vec)]
   [uw : (&mut Win64UnwindPrintState)]
-  [fmt : arena.Arena]) : unit
+  [fmt : arena.Arena]
+  [shared-object? : bool]) : unit
   (let
     [coff : bool object-unit.coff]
     [cv-fn-count : i64 legacy.cv-fn-count]
@@ -1899,6 +1905,7 @@
         (print-backtrace-row!
           out
           coff
+          shared-object?
           (& object-unit.debug)
           (& dst)
           fn-idx
@@ -1911,7 +1918,8 @@
   [out-arena : arena.Arena]
   [object-unit : (& u mir_obj.MirObjectUnit)]
   [legacy : (& LegacyFacts)]
-  [interned : (&mut name_map.Map)]) : unit
+  [interned : (&mut name_map.Map)]
+  [shared-object? : bool]) : unit
   (let
     [n : i64 object-unit.fn-units.len]
     [folds? : bool (> object-unit.fn-fold.len 0)]
@@ -1966,7 +1974,8 @@
                   interned
                   (& (array-ref inline-folds i))
                   (&mut uw)
-                  fmt)
+                  fmt
+                  shared-object?)
                 (arena.rewind-safe! phase))
               (maybe-flush-chunk! out chunks out-arena))))))))
 
@@ -2183,8 +2192,9 @@
 ;; (warm, cold, helpers) -> post-debug -> 3-tier pruned data units.
 ;; Printer temporaries live in a short-lived scratch arena; only flushed
 ;; 512 KiB chunks and the returned `TextBuf` enter the caller arena.
-(define (mir-object-unit-print-asm-buf
-  [object-unit : (& u mir_obj.MirObjectUnit)]) : text_buf.TextBuf
+(define (mir-object-unit-print-asm-buf-with-mode
+  [object-unit : (& u mir_obj.MirObjectUnit)]
+  [shared-object? : bool]) : text_buf.TextBuf
   (let
     [caller-arena : arena.Arena (arena.current)]
     [chunks : str_vec.Vec (str_vec.new)]
@@ -2247,7 +2257,8 @@
         caller-arena
         object-unit
         (& legacy)
-        (&mut interned))
+        (&mut interned)
+        shared-object?)
       ;; 4. Post-debug directives (Windows CodeView checksums).
       (when
         object-unit.coff
@@ -2270,7 +2281,13 @@
         (set! tb (text_buf.append tb (replace! (array-ref chunks.slots i) ""))))
       tb)))
 
-(define (mir-object-unit-print-asm [object-unit : (& u mir_obj.MirObjectUnit)]) : String
+(define (mir-object-unit-print-asm-buf
+  [object-unit : (& u mir_obj.MirObjectUnit)]) : text_buf.TextBuf
+  (mir-object-unit-print-asm-buf-with-mode object-unit false))
+
+(define (mir-object-unit-print-asm-with-mode
+  [object-unit : (& u mir_obj.MirObjectUnit)]
+  [shared-object? : bool]) : String
   (let
     [caller-arena : arena.Arena (arena.current)]
     (with
@@ -2279,8 +2296,14 @@
         [rendered : String
           (in-arena
             tmp
-            (text_buf.render (mir-object-unit-print-asm-buf object-unit)))]
+            (text_buf.render
+              (mir-object-unit-print-asm-buf-with-mode
+                object-unit
+                shared-object?)))]
         (in-arena caller-arena (string.copy (& rendered)))))))
+
+(define (mir-object-unit-print-asm [object-unit : (& u mir_obj.MirObjectUnit)]) : String
+  (mir-object-unit-print-asm-with-mode object-unit false))
 
 ;; ---- Opt-in TYPELISP_VERIFY_MIR_PRINT=1 verification hook -----------------
 (define (mir-verify-print-enabled?) : bool

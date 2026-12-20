@@ -1805,3 +1805,47 @@
           (if coff?
             "compact-symbol-map-coff"
             "compact-symbol-map-elf"))))))
+
+(test
+  mir-print-shared-object-backtrace-section
+  ;; Under shared-object mode, ELF MIR backtrace rows must land in writable
+  ;; `.data.rel.ro.typelisp_backtrace,"aw",@progbits` (both with and without
+  ;; per-function sections) while strings stay in `tl_backtrace_string_data`.
+  (test.assert-i64-eq
+    mir_obj.mir-op-count
+    62
+    "C375 S4 adds zero MIR opcodes (mir-op-count stays 62 < 64)")
+  (for [fs (iterator.range 0 2)]
+    (let
+      [fn-sec? : bool (= fs 1)]
+      [sink (mir_obj.mir-data-sink-new false false)]
+      [ds (mir_obj.mir-data-sink-debug sink)]
+      [b (mir_obj.mir-fn-builder-new)]
+      [df-idx
+        (mir_dbg.mir-debug-sink-push-fn!
+          ds
+          (& (mir_dbg.MirDebugFn 0 "dso::fault" "src/dso.tl" 7 3 false 0 0)))]
+      (set! b.debug-fn df-idx)
+      (mir_obj.mir-fn-builder-begin-block! (&mut b))
+      (push-op! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0 0 0 0)
+      (mir_obj.mir-fn-builder-commit! sink "dso_fault" fn-sec? false 1 (& b))
+      (let
+        [u (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+        [so-asm (mir_print.mir-object-unit-print-asm-with-mode (& u) true)]
+        [exe-asm (mir_print.mir-object-unit-print-asm (& u))]
+        (test.assert-true
+          (string.contains
+            (& so-asm)
+            "    .section .data.rel.ro.typelisp_backtrace,\"aw\",@progbits\n")
+          "shared-object printer emits writable RELRO backtrace map section")
+        (test.assert-true
+          (not (string.contains (& so-asm) "tl_backtrace_map_data"))
+          "shared-object printer avoids read-only tl_backtrace_map_data")
+        (test.assert-true
+          (string.contains
+            (& so-asm)
+            ".section tl_backtrace_string_data,\"a\",@progbits\n")
+          "shared-object printer keeps read-only backtrace string section")
+        (test.assert-true
+          (string.contains (& exe-asm) "tl_backtrace_map_data")
+          "executable printer keeps tl_backtrace_map_data")))))
