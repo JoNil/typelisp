@@ -8399,8 +8399,8 @@ out:
           (>= (unit-fn-frame (& u) "looped") 16)
           "values are spilled around the loop")))))
 
-;; Text and MIR callers that keep an argument over a call share the entry of a
-;; cold callee, and each still passes its own value.
+;; MIR callers that keep an argument over a call share the entry of a cold
+;; callee, and each still passes its own value.
 (test
   mir-cold-argument-entries-run-like-legacy
   (let
@@ -8451,8 +8451,8 @@ out:
     (test.assert-i64-eq entries 1 "note has an entry")
     (test.assert-true (>= calls 1) "a MIR caller takes it")
     (test.assert-true
-      (string.contains (& u.legacy-asm) "    call \"__tl_arg_entry:")
-      "a text caller takes it")
+      (not (string.contains (& u.legacy-asm) "    call \"__tl_arg_entry:"))
+      "only MIR callers take it")
     (let
       [mir-out (checked-ops-build-run (& src) 2 true 2)]
       [txt-out (checked-ops-build-run (& src) 2 false 0)]
@@ -8553,10 +8553,10 @@ out:
       "the frame holds three pairs")
     (assert-runs-like-legacy (& src) "188|")))
 
-;; `left` and `right` have one body, and callers of each take its own entry. An
-;; entry runs on into the body behind it, so `right` cannot fold into `left`.
+;; `left` and `right` have one body. Folding runs before argument entries, so the
+;; folded twins stay interchangeable and neither takes an entry.
 (test
-  mir-cold-argument-entry-keeps-its-body
+  mir-cold-argument-entries-skip-folded-twins
   (let
     [src
       "(define (left [k : i64]) (:cold) : i64
@@ -8575,18 +8575,25 @@ out:
 "]
     [u (src-unit (& src) (be_state.CompilerBackendTarget.Linux) 2)]
     [lens : (Array i64 2) (array 0 0)]
+    [seen : i64 0]
+    [folded : i64 0]
     [entries : i64 0]
     (for [f (iterator.range 0 u.fn-units.len)]
       (let
         [fu (& (array-ref u.fn-units.slots f))]
         (when
-          (> (string.string-length (& fu.entry)) 0)
-          (test.assert-true
-            (or (= u.fn-fold.len 0) (< (array-ref u.fn-fold.slots f) 0))
-            "a function with an entry keeps its body")
-          (set! (array-ref lens entries) fu.instr-len)
-          (+= entries 1))))
-    (test.assert-i64-eq entries 2 "both have an entry")
+          (or
+            (string.eq (& fu.symbol) "_tl_left")
+            (string.eq (& fu.symbol) "_tl_right"))
+          (set! (array-ref lens seen) fu.instr-len)
+          (+= seen 1)
+          (when
+            (< f u.fn-fold.len)
+            (when (>= (array-ref u.fn-fold.slots f) 0) (+= folded 1)))
+          (when (> (string.string-length (& fu.entry)) 0) (+= entries 1)))))
+    (test.assert-i64-eq seen 2 "both twins are present")
+    (test.assert-i64-eq folded 1 "right folds into left")
+    (test.assert-i64-eq entries 0 "folded twins take no entry")
     (test.assert-i64-eq
       (array-ref lens 0)
       (array-ref lens 1)
@@ -17911,3 +17918,344 @@ entry:
         (test.assert-true
           (string.eq (& mir-out) "80|")
           "crypto -O1 atomic red-zone copy returns exact value")))))
+
+(test
+  mir-nonfp-residuals-group-store-tls-inline-agg-platform-group
+  (cbi.compiler-builtin-initialize-for-parse!)
+  ;; 1. 16-byte all-GP group global Store (String + 4xi32 span struct:
+  ;;    RegisterPair, spilled across call, and const Pack remat) +
+  ;;    Platform 2-word all-GP group return (`:export-symbol`) +
+  ;;    inline aggregate global passed directly to `tl_memcpy` +
+  ;;    extern `tl_tls_current_arena_load` / `tl_tls_current_arena_store`.
+  (let
+    [src
+      "(defstruct Span4 (a i32) (b i32) (c i32) (d i32))
+(defstruct BigBuf (w0 i64) (w1 i64) (w2 i64) (w3 i64))
+(define g-str : String \"\")
+(define g-span : Span4 (Span4 0 0 0 0))
+(define g-big : BigBuf (BigBuf 11 22 33 44))
+(define g-seed : i64 7)
+(define (bump [x : i64]) (:cold) : i64 (+ x 1))
+(define (make-pair [a : i64] [b : i64]) (:cold) (:export-symbol \"tl_test_pair_ret\") : Span4
+  (Span4 (cast a : i32) (cast b : i32) (cast (+ a b) : i32) (cast (- b a) : i32)))
+(define (store-str-reg [s : String]) (:cold) : i64
+  (set! g-str s)
+  (bump 1))
+(define (store-str-const) (:cold) : i64
+  (set! g-str \"hello-mir\")
+  2)
+(define (store-span-spill [x : i64] [y : i64]) (:cold) (:export-symbol \"tl_test_store_span_spill\") : i64
+  (let [sp : Span4 (make-pair x y)]
+    (let [k : i64 (bump x)]
+      (set! g-span sp)
+      k)))
+(define (call-platform-tail [a : i64] [b : i64]) (:cold) (:export-symbol \"tl_test_call_platform_tail\") : Span4
+  (make-pair a b))
+(define (copy-big-global [dst : (&mut BigBuf)]) (:cold) : i64
+  (set! (deref dst) g-big)
+  (+ (deref dst).w0 (deref dst).w3))
+(define (tls-roundtrip) (:cold) : i64
+  (let [h : i64 (tls-current-arena)]
+    (unsafe (tls-current-arena-set! h))
+    (if (= h (tls-current-arena)) 5 0)))
+(define (tls-tail-load) (:cold) : i64
+  (tls-current-arena))
+(define (main) : i64
+  (let [r1 : i64 (store-str-const)]
+    [r2a : i64 (store-span-spill (- g-seed 2) (+ g-seed 4))]
+    [r2 : i64 (store-span-spill g-seed (+ g-seed 12))]
+    [p1 : Span4 (call-platform-tail (- g-seed 6) (- g-seed 5))]
+    [p : Span4 (call-platform-tail (- g-seed 4) (+ g-seed 2))]
+    [dst : BigBuf (BigBuf 0 0 0 0)]
+    [r3 : i64 (copy-big-global (&mut dst))]
+    [r4 : i64 (tls-roundtrip)]
+    [r5 : i64 (if (= (tls-tail-load) (tls-current-arena)) 1 0)]
+    (store-str-reg \"param-str\")
+    (+ (+ (+ (+ (+ r1 r2a) r2) (+ (+ (cast g-span.c : i64) (cast p1.d : i64)) (cast p.d : i64))) r3) (+ r4 r5))))"]
+    (for [k (iterator.range 0 2)]
+      (let
+        [target : be_state.CompilerBackendTarget
+          (if (= k 0)
+            (be_state.CompilerBackendTarget.Linux)
+            (be_state.CompilerBackendTarget.Windows))]
+        [u (src-unit (& src) target 2)]
+        (for [nm
+          (array
+            "store_str_reg"
+            "store_str_const"
+            "tl_test_store_span_spill"
+            "tl_test_call_platform_tail"
+            "copy_big_global"
+            "tls_roundtrip"
+            "tls_tail_load"
+            "main")]
+          (test.assert-true
+            (>= (unit-fn-frame (& u) nm) 0)
+            (str_cat.str-cat nm " admitted on MIR (Linux & Win64)")))
+        (test.assert-i64-eq
+          (unit-fn-op-count (& u) "tls_roundtrip" mir_obj.mir-op-sys)
+          3
+          "tls_roundtrip emits 3 inline mir-op-sys ops (no call)")
+        (test.assert-i64-eq
+          (unit-fn-op-count (& u) "tls_roundtrip" mir_obj.mir-op-call-sym)
+          0
+          "tls_roundtrip emits zero call-sym instructions")
+        (test.assert-i64-eq
+          (unit-fn-op-count (& u) "tls_tail_load" mir_obj.mir-op-sys)
+          1
+          "tls_tail_load emits 1 inline mir-op-sys op")))
+    ;; Shared-object / PIC check for real source TLS load/store + group store.
+    (match (backend.compiler-backend-lower-source-for-target
+      (string.copy (& src))
+      (be_state.CompilerBackendTarget.Linux))
+      [(Ok prog spans owner)
+        (match (opt.optimize-program-with-spans-and-level (& prog) spans 2)
+          [(Program opt-prog opt-spans)
+            (let
+              [st
+                (be_state.compiler-backend-state-new
+                  (ci.intern-compat-state-capture-active))]
+              (be_state.compiler-backend-state-set-opt-level! st 2)
+              (be_state.compiler-backend-state-set-shared-object-code-model!
+                st
+                true)
+              (let
+                [u
+                  (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+                    st
+                    (ast.ast-node-pool-reader-context-current)
+                    opt-prog
+                    (be_state.CompilerBackendTarget.Linux)
+                    (be_state.CompilerBackendMode.Scalar)
+                    opt-spans
+                    false
+                    false
+                    (profile_state.compiler-profile-state-new))
+                    [(Ok u) u]
+                    [(Err d) (io.panic (deref d).message)])]
+                [so-asm
+                  (match (backend.compiler-backend-print-mir-asm
+                    st
+                    (be_state.CompilerBackendTarget.Linux)
+                    (& u))
+                    [(Ok asm) asm]
+                    [(Err d) (io.panic (deref d).message)])]
+                (test.assert-true
+                  (>= (unit-fn-frame (& u) "tls_roundtrip") 0)
+                  "shared-object admits MIR tls_roundtrip")
+                (test.assert-true
+                  (string.contains (& so-asm) "tl_current_arena@gottpoff(%rip)")
+                  "shared-object rewrites MIR TLS load/store to @gottpoff(%rip)")
+                (test.assert-true
+                  (not (string.contains (& so-asm) "@tpoff"))
+                  "shared-object output contains no local-exec @tpoff"))
+              (lower.compiler-lower-arena-state-release!
+                (lower.compiler-lower-state-arenas owner)))])]
+      [(Err d) (io.panic (deref d).message)])
+    ;; Execution parity against legacy on Linux (2 + 6 + 8 + 26 + 1 + 6 + 55 + 5 + 1 = 110).
+    (assert-runs-like-legacy (& src) "110|"))
+  ;; Direct IR tests for:
+  ;; (a) 16B String global store (const Pack + param RegisterPair),
+  ;; (b) inline aggregate global passed directly to `tl_memcpy` (no ptypes),
+  ;; (c) shared-object extern String global Store via GOT.
+  (let
+    [ir-text
+      "global @g_str : String = 0
+global @g_str_pad : i64 = 0
+global @g_agg : (Array i64 4) = 0 inline 32 8
+global @g_src : (Array i64 4) = 0 inline 32 8
+function @store_const_str() -> i64 vars 3 cold {
+entry:
+  %0 = pack [17, 3] : String
+  store @g_str, %0 : String
+  %1 = mov &@g_str : (Ptr i64)
+  %2 = load %1 : i64
+  return %2
+}
+function @store_param_str(s=%0:String) -> i64 vars 4 cold {
+entry:
+  store @g_str, %0 : String
+  %1 = mov &@g_str : (Ptr u8)
+  %2 = gep %1, 8 : u8
+  %3 = load %2 : i64
+  return %3
+}
+function @copy_inline_agg(src=%0:(Ptr i64)) -> i64 vars 4 cold {
+entry:
+  %1 = call tl_memcpy(@g_agg, %0, 8) : unit
+  %3 = mov &@g_agg : (Ptr i64)
+  %2 = load %3 : i64
+  return %2
+}
+function @run_all() -> i64 vars 6 cold {
+entry:
+  %0 = call store_const_str() : i64
+  %1 = pack [42, 5] : String
+  %2 = call store_param_str(%1) : i64
+  %3 = mov &@g_src : (Ptr i64)
+  store_ptr %3, 9 : i64
+  %4 = call copy_inline_agg(%3) : i64
+  %5 = add %0, %2 : i64
+  %5 = add %5, %4 : i64
+  return %5
+}"]
+    [body "entry:
+  %0 = call run_all() : i64
+  return %0"]
+    (for [k (iterator.range 0 2)]
+      (let
+        [target : be_state.CompilerBackendTarget
+          (if (= k 0)
+            (be_state.CompilerBackendTarget.Linux)
+            (be_state.CompilerBackendTarget.Windows))]
+        [u (ir-unit (& ir-text) target 2 true)]
+        (test.assert-true
+          (>= (unit-fn-frame (& u) "store_const_str") 0)
+          "const Pack String global store admitted on MIR")
+        (test.assert-true
+          (>= (unit-fn-frame (& u) "store_param_str") 0)
+          "param RegisterPair String global store admitted on MIR")
+        (test.assert-true
+          (>= (unit-fn-frame (& u) "copy_inline_agg") 0)
+          "inline aggregate global call arg to tl_memcpy admitted on MIR")))
+    ;; Shared-object / PIC check for extern group global store via GOT.
+    (let
+      [so-text
+        "global @g_agg : (Array i64 4) = 0 inline 32 8
+extern @ext_str symbol \"ext_str\" : String abi typelisp
+function @so_store_ext_str(s=%0:String) -> i64 vars 2 cold {
+entry:
+  store @ext_str, %0 : String
+  %1 = word %0, 1 : i64
+  return %1
+}
+function @so_addr_ext_str() -> (Ptr String) vars 1 cold {
+entry:
+  %0 = mov &@ext_str : (Ptr String)
+  return %0
+}
+function @so_agg_memcpy(src=%0:(Ptr i64)) -> i64 vars 2 cold {
+entry:
+  %1 = call tl_memcpy(@g_agg, %0, 32) : unit
+  return 1
+}"]
+      [prog (ir-text-program (& so-text) false)]
+      [st
+        (be_state.compiler-backend-state-new
+          (ci.intern-compat-state-capture-active))]
+      (be_state.compiler-backend-state-set-opt-level! st 2)
+      (be_state.compiler-backend-state-set-shared-object-code-model! st true)
+      (let
+        [u
+          (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+            st
+            (ast.ast-node-pool-reader-context-current)
+            prog
+            (be_state.CompilerBackendTarget.Linux)
+            (be_state.CompilerBackendMode.Scalar)
+            (ir.compiler-source-spans-empty)
+            false
+            false
+            (profile_state.compiler-profile-state-new))
+            [(Ok u) u]
+            [(Err d) (io.panic (deref d).message)])]
+        [so-asm
+          (match (backend.compiler-backend-print-mir-asm
+            st
+            (be_state.CompilerBackendTarget.Linux)
+            (& u))
+            [(Ok asm) asm]
+            [(Err d) (io.panic (deref d).message)])]
+        (test.assert-true
+          (>= (unit-fn-frame (& u) "so_store_ext_str") 0)
+          "shared-object admits extern String global Store")
+        (test.assert-true
+          (>= (unit-fn-frame (& u) "so_agg_memcpy") 0)
+          "shared-object admits inline aggregate global call arg")
+        (test.assert-true
+          (string.contains (& so-asm) "ext_str@GOTPCREL(%rip)")
+          "shared-object extern String global Store routes through GOT")))
+    (when
+      (cfg linux true false)
+      (let
+        [mir-out (ir-build-run (& ir-text) (& body) true)]
+        [txt-out (ir-build-run (& ir-text) (& body) false)]
+        (test.assert-true
+          (string.eq (& mir-out) (& txt-out))
+          "group global Store + inline-agg tl_memcpy match legacy execution")
+        (test.assert-true
+          (string.eq (& mir-out) "31|")
+          "group global Store + inline-agg tl_memcpy produce exact sum 17+5+9=31")))))
+
+(test
+  mir-reuse-bases-drops-redundant-rsp-lea
+  ;; When `reuse-bases!` tracks a callee-saved register already holding
+  ;; `disp(%rsp)`, a subsequent `leaq disp(%rsp), reg` is a pure no-op and
+  ;; must be dropped rather than rewritten to `leaq (%reg), %reg` or
+  ;; `leaq (%rax), %reg`.
+  (let
+    [src
+      "(defstruct Big3 (a i64) (b i64) (c i64))
+(define g0 : Big3 (Big3 0 0 0))
+(define g1 : Big3 (Big3 0 0 0))
+(define g2 : Big3 (Big3 0 0 0))
+(define (make-big [x : i64]) : Big3
+  (Big3 x (+ x 1) (+ x 2)))
+(define (fill-all [x : i64]) : i64
+  (set! g0 (make-big x))
+  (set! g1 (make-big (+ x 10)))
+  (set! g2 (make-big (+ x 20)))
+  (+ g0.a (+ g1.b g2.c)))
+(define (main) : i64
+  (fill-all 5))"]
+    (match (backend.compiler-backend-lower-source-for-target
+      (string.copy (& src))
+      (be_state.CompilerBackendTarget.Linux))
+      [(Ok prog spans owner)
+        (match (opt.optimize-program-with-spans-and-level (& prog) spans 2)
+          [(Program opt-prog opt-spans)
+            (let
+              [st
+                (be_state.compiler-backend-state-new
+                  (ci.intern-compat-state-capture-active))]
+              (be_state.compiler-backend-state-set-opt-level! st 2)
+              (let
+                [u
+                  (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+                    st
+                    (ast.ast-node-pool-reader-context-current)
+                    opt-prog
+                    (be_state.CompilerBackendTarget.Linux)
+                    (be_state.CompilerBackendMode.Scalar)
+                    opt-spans
+                    false
+                    false
+                    (profile_state.compiler-profile-state-new))
+                    [(Ok u) u]
+                    [(Err d) (io.panic (deref d).message)])]
+                [asm
+                  (match (backend.compiler-backend-print-mir-asm
+                    st
+                    (be_state.CompilerBackendTarget.Linux)
+                    (& u))
+                    [(Ok asm) asm]
+                    [(Err d) (io.panic (deref d).message)])]
+                (test.assert-true
+                  (>= (unit-fn-frame (& u) "fill_all") 0)
+                  "fill_all emitted via MIR")
+                (test.assert-true
+                  (not (string.contains (& asm) "leaq (%r12), %r12"))
+                  "reuse-bases! drops redundant leaq (%r12), %r12")
+                (test.assert-true
+                  (not (string.contains (& asm) "leaq (%r15), %r15"))
+                  "reuse-bases! drops redundant leaq (%r15), %r15")
+                (test.assert-true
+                  (not (string.contains (& asm) "leaq (%rax), %r12"))
+                  "reuse-bases! drops redundant leaq (%rax), %r12")
+                (test.assert-true
+                  (not (string.contains (& asm) "leaq (%rax), %r15"))
+                  "reuse-bases! drops redundant leaq (%rax), %r15"))
+              (lower.compiler-lower-arena-state-release!
+                (lower.compiler-lower-state-arenas owner)))])]
+      [(Err d) (io.panic (deref d).message)])
+    (assert-runs-like-legacy (& src) "48|")))

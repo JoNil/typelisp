@@ -21,16 +21,15 @@
 (import stdlib.byte_buf)
 (import stdlib.byte_buf_core as buf)
 (import stdlib.byte_le as le)
-(import stdlib.fs)
 (import stdlib.hashmap)
 (import (hashmap.hashmap String i64) as names)
-(import stdlib.io)
 (import stdlib.iterator)
 (import stdlib.str_cat_runtime as cat)
 (import stdlib.string)
 (import stdlib.vector)
 (import (vector.vector i64 core) as ints)
 (import (vector.vector String core) as strings)
+(import linker_input_file as link_input)
 
 ;; Output section kinds.
 (define content : i64
@@ -908,18 +907,12 @@
   (le.set-u16! out 62 (- section-count 1)))
 
 (define (read-input [path : (& str)]) : ResultBytes
-  (when
-    (> (fs.file-size-status path) input.max-input)
-    (return
+  (match (link_input.read-bounded path input.max-input)
+    [(Ok contents) (Ok contents.slots)]
+    [(Limit)
       (Err
-        (cat.str-cat (string.copy path) ": ELF object exceeds reader capacity"))))
-  (match (io.try-read-file path)
-    [(ErrIoBytes _) (Err (input.read-failure path))]
-    [(OkIoBytes contents)
-      (let
-        [owned : byte_buf.ByteBuf contents]
-        (input.whole-file! (&mut owned))
-        (Ok owned.slots))]))
+        (cat.str-cat (string.copy path) ": ELF object exceeds reader capacity"))]
+    [(Failure why) (Err why)]))
 
 ;; Partial-link `paths`, in order, into a new ET_REL file at `output`. Every
 ;; input is read and checked before the output is created.

@@ -1,0 +1,3 @@
+path	required	advisory	reason
+src/linker_input_file.tl	stage2-static-elf-link,stage2-static-pe-link,stage2-elf-partial-link,stage2-cross-static-link,stage2-linker-benchmark-smoke,stage2-elf-dynamic-plan-oracle,stage2-elf-dynamic-image-oracle,stage2-elf-dso-select,stage2-inline-typelisp-tests,toolchain-profile-select-real-host	-	Shared bounded linker input reader and its boundary tests.
+src/linker_input_file_tests.tl	stage2-inline-typelisp-tests	-	Boundary tests for the shared linker input reader.

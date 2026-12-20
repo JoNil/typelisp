@@ -14,13 +14,13 @@
 (import stdlib.arena)
 (import stdlib.hashmap)
 (import (hashmap.hashmap String i64) as names)
-(import stdlib.fs)
 (import stdlib.io)
 (import stdlib.clone)
 (import stdlib.byte_buf)
 (import stdlib.iterator)
 (import stdlib.string)
 (import stdlib.str_cat_runtime as cat)
+(import linker_input_file as link_input)
 
 (define (publish [path : (& str)] [bytes : (& bytes)]) : graph.Status
   (let
@@ -139,39 +139,27 @@
   [require-dwarf? : bool]) : graph.Status
   (let
     [groups : names.Map (names.with-capacity 32)]
-    (when
-      (> (fs.file-size-status object) input.max-input)
-      (return
-        (Err (graph.capacity! g "static ELF input exceeds reader capacity"))))
     ;; Input bytes live in a scratch arena; the graph keeps copies only.
     (with
       ([scratch (arena.make) arena.destroy-safe!])
-      (match (in-arena scratch (io.try-read-file object))
-        [(ErrIoBytes _) (return (Err (input.read-failure object)))]
-        [(OkIoBytes contents)
-          (let
-            [_ (in-arena scratch (input.whole-file! (&mut contents)))]
-            (try
-              (input.add-object! g (&mut groups) (& contents.slots) strip-debug)))]))
+      (match (in-arena scratch (link_input.read-bounded object input.max-input))
+        [(Ok contents)
+          (try
+            (input.add-object! g (&mut groups) (& contents.slots) strip-debug))]
+        [(Limit)
+          (return
+            (Err (graph.capacity! g "static ELF input exceeds reader capacity")))]
+        [(Failure why) (return (Err (string.copy (& why))))]))
     (when
       (and require-dwarf? (not (input.has-dwarf-cu? g)))
       (return (Err "DwarfDebug requires a compiler DWARF compilation unit")))
     (when (string.eq archive "") (return (Ok)))
-    (when
-      (> (fs.file-size-status archive) input.max-input)
-      (return
-        (Err
-          (graph.archive-capacity!
-            g
-            archive
-            -1
-            "archive exceeds input limit"
-            (ar.diagnostic archive -1 -1 0 "archive exceeds input limit")))))
     (with
       ([scratch (arena.make) arena.destroy-safe!])
-      (match (in-arena scratch (io.try-read-file archive))
-        [(ErrIoBytes _) (Err (input.read-failure archive))]
-        [(OkIoBytes contents)
+      (match (in-arena
+        scratch
+        (link_input.read-bounded archive input.max-input))
+        [(Ok contents)
           (let
             ;; `text` aliases `contents`; both die with `scratch`.
             [text
@@ -179,7 +167,17 @@
                 scratch
                 (unsafe
                   (input.file-text (& contents))))]
-            (input.extract! g (&mut groups) archive (& text) strip-debug))]))))
+            (input.extract! g (&mut groups) archive (& text) strip-debug))]
+        [(Limit)
+          (return
+            (Err
+              (graph.archive-capacity!
+                g
+                archive
+                -1
+                "archive exceeds input limit"
+                (ar.diagnostic archive -1 -1 0 "archive exceeds input limit"))))]
+        [(Failure why) (Err (string.copy (& why)))]))))
 
 (define (closed-profile [dwarf? : bool]) : native.NativeToolchainProfile
   (if dwarf?

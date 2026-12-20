@@ -6,20 +6,18 @@
 (import linker_pdb_msf as msf)
 (import stdlib.byte_buf as buf)
 (import stdlib.fs)
-(import stdlib.io)
 (import stdlib.iterator)
+(import linker_input_file as link_input)
 
 (defenum FileBytes
   (Ok (__tl_dyn-array u8))
   (Err String))
 
 (define (read-file [path : (& str)] [limit : i64]) : FileBytes
-  (when
-    (> (fs.file-size-status path) limit)
-    (return (Err "pair exceeds size limits")))
-  (match (io.try-read-file path)
-    [(ErrIoBytes e) (Err (io.error-message e))]
-    [(OkIoBytes data) (Ok (buf.to-array data))]))
+  (match (link_input.read-bounded path limit)
+    [(Ok contents) (Ok contents.slots)]
+    [(Limit) (Err "pair exceeds size limits")]
+    [(Failure why) (Err why)]))
 
 (define pdb-limit : i64
   (* msf.max-blocks msf.block-bytes))

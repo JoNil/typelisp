@@ -12,7 +12,6 @@
 (import linker_elf_sframe as sframe_input)
 (import stdlib.arena)
 (import stdlib.byte_buf)
-(import stdlib.io)
 (import stdlib.iterator)
 (import stdlib.byte_le as le)
 (import stdlib.hashmap)
@@ -909,31 +908,6 @@
         [(not capacity) message]
         [(< member 0) (graph.capacity! g message)]
         [else (graph.archive-capacity! g path member (& reason) message)]))))
-
-;; Make a whole-file read's slots exactly its bytes, so a caller borrows them
-;; without a copy. Only a short read, which keeps its prefix, copies.
-(define (whole-file! [contents : (&mut byte_buf.ByteBuf)]) : unit
-  (let
-    [n : i64 contents.len]
-    (unless
-      (= n (array-length contents.slots))
-      (let
-        [out : (__tl_dyn-array u8) (__tl_make-array u8 n)]
-        (object_layout.compiler-object-layout-copy-bytes!
-          (&mut out)
-          0
-          (& contents.slots)
-          0
-          n)
-        (set! contents.slots out)))))
-
-;; Name a failed scratch-arena read in the caller's arena. The scratch
-;; error stays there, so the read repeats here for its message.
-(define (read-failure [path : (& str)]) : String
-  (match (io.try-read-file path)
-    [(ErrIoBytes e) (io.error-message e)]
-    [(OkIoBytes _)
-      (cat.str-cat "io: input changed while reading: " (string.copy path))]))
 
 ;; Copy one archive member once into the array the object reader borrows.
 (define (member-bytes [text : (& str)] [start : i64] [count : i64]) : (__tl_dyn-array
