@@ -2756,7 +2756,9 @@
     [else
       (let
         [disp : i64 (+ a.disp extra)]
-        (if (disp-ok? a.base a.extern? disp)
+        (if (and
+          (disp-ok? a.base a.extern? disp)
+          (or (!= a.base mo.mir-rip-reg) (= (shr disp 32) (shr a.disp 32))))
           (MirAddr true a.extern? a.base a.idx a.scale disp)
           (no-addr)))]))
 
@@ -2845,7 +2847,8 @@
 (defstruct FoldedGepBlocks
   (any bool)
   (blocks ir.CompilerIrBlockList)
-  (disp (__tl_dyn-array i64)))
+  (disp (__tl_dyn-array i64))
+  (dropped (__tl_dyn-array bool)))
 
 (define (gep-fold-scan-binop!
   [bases : i64]
@@ -2854,6 +2857,7 @@
   [j : i64]
   [defs : (& (__tl_dyn-array i64))]
   [uses : (& (__tl_dyn-array i64))]
+  [addr-taken : (& (__tl_dyn-array bool))]
   [ids : (&mut ir.CompilerIrIdList)]
   [drop-var : (&mut (__tl_dyn-array bool))]
   [gep-idx : (&mut (__tl_dyn-array i64))]
@@ -2869,6 +2873,8 @@
             (!= t x)
             (= (array-ref defs t) 1)
             (> (array-ref uses t) 0)
+            (not (array-ref addr-taken t))
+            (not (array-ref addr-taken x))
             (not (array-ref drop-var x))
             (imm32? k)
             (wide-int-ty? (& (ir-ty aty))))
@@ -2894,7 +2900,6 @@
                     (let
                       [esz : i64
                         (bo.compiler-backend-type-size bases (& (ir-ty ety)))]
-                      [dbytes : i64 (* k esz)]
                       (if (and
                         (= t-uses 1)
                         (= o t)
@@ -2902,9 +2907,8 @@
                         (var-ok? g vars)
                         (= (array-ref defs g) 1)
                         (< (array-ref gep-idx g) 0)
-                        (> esz 0)
                         (>= (scale-shift esz) 0)
-                        (imm32? dbytes))
+                        (imm32? (* k esz)))
                         (begin
                           (+= seen 1)
                           (set! last-k m))
@@ -2929,10 +2933,11 @@
     [_ false]))
 
 ;; Fold `t = x +/- c` whose only uses across the function are as `Gep` index
-;; operands in the same block (with `x` unmodified in between, power-of-two
-;; element size, and imm32 byte displacement) BEFORE regalloc, deleting `t`
-;; and recording `c * sizeof(elem)` in `disp[g]`. Matches GAP9 so unrolled loop
-;; offsets never steal registers from outer-loop pointers.
+;; operands in the same block (with `x` unmodified in between, neither `t` nor
+;; `x` address-taken, power-of-two element size, and imm32 byte displacement)
+;; BEFORE regalloc, deleting `t` and recording `c * sizeof(elem)` in `disp[g]`.
+;; Matches GAP9 so unrolled loop offsets never steal registers from outer-loop
+;; pointers.
 (define (fold-gep-offsets
   [bases : i64]
   [vars : i64]
@@ -2942,7 +2947,12 @@
     [(Array seq)
       (when
         (<= vars 0)
-        (return (FoldedGepBlocks false (empty-blocks) (__tl_make-array i64 0))))
+        (return
+          (FoldedGepBlocks
+            false
+            (empty-blocks)
+            (__tl_make-array i64 0)
+            (__tl_make-array bool 0))))
       (let
         [has-gep? : bool false]
         (for [bi (it.range 0 seq.len)]
@@ -2958,10 +2968,15 @@
         (unless
           has-gep?
           (return
-            (FoldedGepBlocks false (empty-blocks) (__tl_make-array i64 0))))
+            (FoldedGepBlocks
+              false
+              (empty-blocks)
+              (__tl_make-array i64 0)
+              (__tl_make-array bool 0))))
         (let
           [defs : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
           [uses : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+          [addr-taken : (__tl_dyn-array bool) (__tl_make-array bool vars)]
           [ids : ir.CompilerIrIdList (ir.compiler-ir-id-list-new)]
           (for [p (it.range 0 params.len)]
             (match (& (array-ref params.slots p))
@@ -2975,6 +2990,16 @@
                   [in (& (array-ref ins.slots i))]
                   [d : i64 (ir.compiler-ir-instr-dst in)]
                   (when (var-ok? d vars) (+= (array-ref defs d) 1))
+                  (match in
+                    [(AddrOf _ src sw)
+                      (let
+                        [w : i64 (pick (> sw 0) sw 1)]
+                        [lo : i64
+                          (pick (< (+ (- src w) 1) 0) 0 (+ (- src w) 1))]
+                        [hi : i64 (pick (< (+ src 1) vars) (+ src 1) vars)]
+                        (for [k (it.range lo hi)]
+                          (set! (array-ref addr-taken k) true)))]
+                    [_ unit])
                   (set! ids.len 0)
                   (ir.compiler-ir-instr-use-var-ids-into! in (&mut ids))
                   (for [u (it.range 0 ids.len)]
@@ -3000,6 +3025,7 @@
                       j
                       (& defs)
                       (& uses)
+                      (& addr-taken)
                       (&mut ids)
                       (&mut drop-var)
                       (&mut gep-idx)
@@ -3008,7 +3034,11 @@
             (unless
               any
               (return
-                (FoldedGepBlocks false (empty-blocks) (__tl_make-array i64 0))))
+                (FoldedGepBlocks
+                  false
+                  (empty-blocks)
+                  (__tl_make-array i64 0)
+                  (__tl_make-array bool 0))))
             (let
               [out : (__tl_dyn-array ir.CompilerIrBlock)
                 (__tl_make-array ir.CompilerIrBlock seq.len)]
@@ -3056,7 +3086,8 @@
                 true
                 (ir.CompilerIrBlockList.Array
                   (ir.CompilerIrBlockSeq out seq.len))
-                gep-disp)))))]))
+                gep-disp
+                drop-var)))))]))
 
 ;; `blocks` with each offset add moved to its `sink-at`; empty when none moves.
 ;; `m[j]` of a moved add is `-1 - at`, `m[at]` of its Gep `j + 1`, else 0.
@@ -13124,6 +13155,52 @@
                 [_ false])])]
         [_ false])]))
 
+;; Extend pre-regalloc `gep-disp` across synthetic vars minted by cold-call
+;; splitting (`[n, origins.first)`) and `compiler-reg-caller-save-rewrite-blocks`
+;; (`[origins.first, out-vars)`): any shadow var `w` remapped from `src`
+;; inherits `disp[src]` so `(Gep w ...)` keeps its folded displacement.
+(define (remap-gep-disp
+  [disp : (& (__tl_dyn-array i64))]
+  [origins : (& regalloc.CompilerRegColorOrigins)]
+  [out-vars : i64]) : (__tl_dyn-array i64)
+  (let
+    [n : i64 (array-length disp)]
+    (when (or (= n 0) (<= out-vars 0)) (return (__tl_make-array i64 0)))
+    (let
+      [out : (__tl_dyn-array i64) (__tl_make-array i64 out-vars)]
+      [copy-n : i64 (pick (< n out-vars) n out-vars)]
+      [first : i64 origins.first]
+      [slen : i64 (array-length origins.sources)]
+      (for [v (it.range 0 copy-n)]
+        (set! (array-ref out v) (array-ref disp v)))
+      (for [w (it.range first out-vars)]
+        (let
+          [at : i64 (- w first)]
+          (when
+            (and (>= at 0) (< at slen))
+            (let
+              [src : i64 (- (array-ref origins.sources at) 1)]
+              (when
+                (and (>= src 0) (< src w))
+                (set! (array-ref out w) (array-ref out src)))))))
+      out)))
+
+(define (count-non-dropped-spills
+  [asgn : regalloc.CompilerRegAssignmentTable]
+  [dropped : (& (__tl_dyn-array bool))]
+  [vars : i64]) : i64
+  (let
+    [n : i64 0]
+    (for [v (it.range 0 vars)]
+      (when
+        (and
+          (not (array-ref dropped v))
+          (match (regalloc.compiler-reg-assignment-table-lookup asgn v)
+            [(or (Some (Spill _)) (Some (SpillPair _ _))) true]
+            [_ false]))
+        (+= n 1)))
+    n))
+
 ;; As on the text backend, the GP values live through such a call before a loop
 ;; are carried in stack-only temps on that call's edge alone, so the bypass
 ;; path keeps them in caller-saved registers.
@@ -13133,6 +13210,7 @@
   [st : bs.CompilerBackendState]
   [pi : bs.CompilerBackendProgramIndex]
   [func : (& ir.CompilerIrFunction)]
+  [gep-disp : (& (__tl_dyn-array i64))]
   [color? : bool]
   [rbp? : bool]
   [crypto? : bool]) : O2Plan
@@ -13144,7 +13222,7 @@
       [(Rewrite cf start)
         (let
           [o2p : O2Plan
-            (plan-o2-split bases fn-abi st pi (& cf) start color? rbp?)]
+            (plan-o2-split bases fn-abi st pi (& cf) start gep-disp color? rbp?)]
           (when
             (match (& o2p.blocks)
               [(Array s) (= s.len 0)])
@@ -13153,7 +13231,7 @@
               (match cf
                 [(Function _ _ _ _ b _ _) b])))
           o2p)])
-    (plan-o2-split bases fn-abi st pi func -1 color? rbp?)))
+    (plan-o2-split bases fn-abi st pi func -1 gep-disp color? rbp?)))
 
 (define (plan-o2-split
   [bases : i64]
@@ -13162,6 +13240,7 @@
   [pi : bs.CompilerBackendProgramIndex]
   [func : (& ir.CompilerIrFunction)]
   [temp-start : i64]
+  [gep-disp : (& (__tl_dyn-array i64))]
   [color? : bool]
   [rbp? : bool]) : O2Plan
   ;; As on the text backend, %rbp is the last register the plan takes.
@@ -13220,7 +13299,7 @@
         (__tl_make-array i64 0))]
     (regalloc.compiler-reg-set-rbp-pool-enabled! false)
     (match cs
-      [(Rewrite out-blks _ out-vars extra-asgn _)
+      [(Rewrite out-blks origins out-vars extra-asgn _)
         (O2Plan
           fb-ok
           out-blks
@@ -13228,7 +13307,7 @@
           (regalloc.compiler-reg-assignment-table-merge extra-asgn asgn)
           color
           (empty-params)
-          (__tl_make-array i64 0))])))
+          (remap-gep-disp gep-disp (& origins) out-vars))])))
 
 (define (assign-o2-from-plan!
   [vars : i64]
@@ -17924,6 +18003,14 @@
                         (& rloads)))
                     (set! (deref fail-reason) fb-lower-frameless)
                     (return (None)))
+                  (when
+                    scan.has-addrof?
+                    (for [v (it.range 0 use-vars)]
+                      (when
+                        (and
+                          (array-ref scan.force-stack v)
+                          (> (array-ref scan.use-counts v) 0))
+                        (+= (array-ref scan.use-counts v) 1))))
                   (let
                     [sb : (__tl_dyn-array i64)
                       (if scan.var-shift?
@@ -18553,26 +18640,20 @@
           func)
           [(Function fname params ret-ty orig-vars orig-blocks fabi cold?)
             (let
-              [fg : FoldedGepBlocks
-                (if (and framed? (not crypto?))
-                  (fold-gep-offsets bases orig-vars params orig-blocks)
-                  (FoldedGepBlocks false (empty-blocks) (__tl_make-array i64 0)))]
               [sunk : ir.CompilerIrBlockList
-                (cond
-                  [crypto? (empty-blocks)]
-                  [fg.any (sink-offset-adds (& fg.blocks))]
-                  [else (sink-offset-adds orig-blocks)])]
-              [sunk? : bool
+                (if crypto?
+                  (empty-blocks)
+                  (sink-offset-adds orig-blocks))]
+              [moved? : bool
                 (match (& sunk)
                   [(Array sseq) (> sseq.len 0)])]
-              [moved? : bool (or fg.any sunk?)]
               [sfn : ir.CompilerIrFunction
                 (ir.CompilerIrFunction.Function
                   fname
                   (ir.clone-compiler-ir-param-seq params)
                   ret-ty
                   orig-vars
-                  (cond [sunk? sunk] [fg.any fg.blocks] [else (empty-blocks)])
+                  sunk
                   (ir.clone-compiler-ir-function-abi fabi)
                   cold?)]
               [pf
@@ -18589,16 +18670,78 @@
                   (or
                     (< orig-vars 32)
                     (not (bs.compiler-backend-state-optimize-for-size? st))))]
+              [no-disp : (__tl_dyn-array i64) (__tl_make-array i64 0)]
               [o2p : O2Plan
-                (plan-o2 bases tp.abi st pi pf framed? rbp? crypto?)]
+                (plan-o2 bases tp.abi st pi pf (& no-disp) framed? rbp? crypto?)]
               (when
                 (and (not framed?) (!= o2p.vars orig-vars))
                 (set! o2p.fail-reason fb-lower-o2-vars)
                 (return o2p))
               (when (!= o2p.fail-reason fb-ok) (return o2p))
+              ;; Only keep pre-regalloc `fold-gep-offsets` when `plan-o2`
+              ;; actually spills and folding eliminates at least one spill of a
+              ;; live variable; otherwise `sink-offset-adds` + `defer-scan`
+              ;; already folds displacements without perturbing regalloc.
+              (when
+                (and
+                  framed?
+                  (not crypto?)
+                  (regalloc.compiler-reg-assignment-table-has-spill? o2p.asgn))
+                (let
+                  [fg : FoldedGepBlocks
+                    (fold-gep-offsets bases orig-vars params orig-blocks)]
+                  (when
+                    fg.any
+                    (let
+                      [fsunk : ir.CompilerIrBlockList
+                        (sink-offset-adds (& fg.blocks))]
+                      [fsunk? : bool
+                        (match (& fsunk)
+                          [(Array sseq) (> sseq.len 0)])]
+                      [fsfn : ir.CompilerIrFunction
+                        (ir.CompilerIrFunction.Function
+                          fname
+                          (ir.clone-compiler-ir-param-seq params)
+                          ret-ty
+                          orig-vars
+                          (if fsunk?
+                            fsunk
+                            fg.blocks)
+                          (ir.clone-compiler-ir-function-abi fabi)
+                          cold?)]
+                      [fo2p : O2Plan
+                        (plan-o2
+                          bases
+                          tp.abi
+                          st
+                          pi
+                          (& fsfn)
+                          (& fg.disp)
+                          framed?
+                          rbp?
+                          crypto?)]
+                      (when
+                        (and
+                          (= fo2p.fail-reason fb-ok)
+                          (<
+                            (count-non-dropped-spills
+                              fo2p.asgn
+                              (& fg.dropped)
+                              orig-vars)
+                            (count-non-dropped-spills
+                              o2p.asgn
+                              (& fg.dropped)
+                              orig-vars)))
+                        (when
+                          (match (& fo2p.blocks)
+                            [(Array s) (= s.len 0)])
+                          (set!
+                            fo2p.blocks
+                            (match fsfn
+                              [(Function _ _ _ _ fb _ _) fb])))
+                        (set! o2p fo2p))))))
               (if (= dst-arena 0)
                 (begin
-                  (set! o2p.gep-disp fg.disp)
                   (when
                     p-owned?
                     (set! o2p.params (ir.clone-compiler-ir-param-seq params)))
@@ -18639,11 +18782,11 @@
                       (arena.from-raw-handle dst-arena))
                     (let
                       [col (__tl_make-array i64 (array-length o2p.color))]
-                      [gd (__tl_make-array i64 (array-length fg.disp))]
+                      [gd (__tl_make-array i64 (array-length o2p.gep-disp))]
                       (for [i (it.range 0 (array-length col))]
                         (set! (array-ref col i) (array-ref o2p.color i)))
                       (for [i (it.range 0 (array-length gd))]
-                        (set! (array-ref gd i) (array-ref fg.disp i)))
+                        (set! (array-ref gd i) (array-ref o2p.gep-disp i)))
                       (unsafe
                         (ptr-write!
                           (int->ptr dst-slot : (MutPtr O2Plan))

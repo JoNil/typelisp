@@ -18962,3 +18962,629 @@ entry:
       (test.assert-true
         (string.eq (& runtime-reason) "precheck:sym-runtime")
         "unframed -O0 __tl_spmd_ret_uniform_fb fallback records precheck:sym-runtime"))))
+
+;; Assemble an -O2 Linux IR unit with a `_tl_start` stub, verify print parity,
+;; link, run, and return the process exit code.
+(define (run-ir-o2-linux
+  [stem : (& str)]
+  [text : (& str)]
+  [stub : (& str)]
+  [must-be-mir : (& (__tl_dyn-array String))]) : i64
+  (let
+    [u (ir-unit text (be_state.CompilerBackendTarget.Linux) 2 true)]
+    (for [i (iterator.range 0 (array-length must-be-mir))]
+      (let
+        [fn-name (& (array-ref must-be-mir i))]
+        (test.assert-true
+          (not (string.contains (& u.legacy-asm) (str_cat.str-cat fn-name ":")))
+          (str_cat.str-cat fn-name " lowers via MIR at -O2"))))
+    (set! u.legacy-asm (str_cat.str-cat (& u.legacy-asm) stub))
+    (let
+      [assembled (unwrap-object (mir_obj.mir-object-unit-assemble (& u) false))]
+      (match (mir_print.mir-object-unit-verify-print-parity
+        (& u)
+        false
+        (& assembled.bytes))
+        [(Ok _) unit]
+        [(Err msg) (io.panic msg)])
+      (if (cfg linux true false)
+        (let
+          [_mk1 (fs.mkdir-status "target")]
+          [_mk2 (fs.mkdir-status "target/exp")]
+          [_mk3 (fs.mkdir-status "target/exp/c392-fold-gep-tests")]
+          [obj-path
+            (str_cat.str-cat "target/exp/c392-fold-gep-tests/" stem ".o")]
+          [bin-path
+            (str_cat.str-cat "target/exp/c392-fold-gep-tests/" stem ".bin")]
+          [_pre1 (fs.remove-file-status (& bin-path))]
+          [_pre2 (fs.remove-file-status (& obj-path))]
+          (match (io.try-write-file
+            (& obj-path)
+            (buf.str-as-bytes (& assembled.bytes)))
+            [(OkIoUnit) unit]
+            [(ErrIoUnit e) (io.panic (io.error-message e))])
+          (match (elf_link.link
+            (& obj-path)
+            ""
+            (& bin-path)
+            (elf_link.compiler-link-origins)
+            true)
+            [(Linked) unit]
+            [(Failed f) (io.panic f.message)])
+          (let
+            [code : i64 (run-and-exit-code (& bin-path))]
+            [_rm1 (fs.remove-file-status (& bin-path))]
+            [_rm2 (fs.remove-file-status (& obj-path))]
+            code))
+        42))))
+
+;; Regression (Bug 1): when `plan-o2` caller-save/loop shadow rewrites remap
+;; `(Gep g base (Var x) f64)` to `(Gep w base' (Var x') f64)` (`w >= orig-vars`),
+;; the pre-regalloc folded displacement `gep-disp[g]` must propagate to `w`
+;; across both direct (`dst-arena == 0`) and wave-tiled (`dst-arena != 0`) O2
+;; planning paths.
+(test
+  mir-fold-gep-offsets-shadow-var-remap
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "extern @ext_clobber symbol \"ext_clobber\" : (-> i64 i64 i64 i64 i64 i64 i64) abi c
+function @shadow_gep_sibling(a=%0:i64) -> i64 vars 2 {
+entry:
+  %1 = add %0, 1 : i64
+  return %1
+}
+function @shadow_gep_wave(base=%0:(Ptr f64), x=%1:i64, a0=%2:i64, a1=%3:i64, a2=%4:i64, a3=%5:i64, a4=%6:i64, a5=%7:i64, a6=%8:i64) -> i64 vars 84 {
+entry:
+  %43 = add %2, 1 : i64
+  %44 = add %3, 2 : i64
+  %45 = add %4, 3 : i64
+  %46 = add %5, 4 : i64
+  %47 = add %6, 5 : i64
+  %48 = add %7, 6 : i64
+  %49 = add %8, 7 : i64
+  %64 = add %2, 8 : i64
+  %65 = add %3, 9 : i64
+  %66 = add %4, 10 : i64
+  %71 = add %1, 1 : i64
+  %58 = gep %0, %71 : f64
+  %59 = gep %0, %71 : f64
+  %72 = gep %0, %71 : f64
+  %60 = load %58 : f64
+  %61 = load %59 : f64
+  %73 = load %72 : f64
+  %62 = sub %60, %61 : f64
+  %74 = sub %73, %60 : f64
+  %75 = add %62, %74 : f64
+  %50 = add %43, %44 : i64
+  %51 = add %45, %46 : i64
+  %52 = add %47, %48 : i64
+  %67 = add %64, %65 : i64
+  %68 = add %67, %66 : i64
+  %53 = add %50, %51 : i64
+  %54 = add %52, %49 : i64
+  %69 = add %53, %54 : i64
+  %55 = add %69, %68 : i64
+  %9 = add %1, 1 : i64
+  %10 = gep %0, %9 : f64
+  %11 = load %10 : f64
+  %12 = add %11, %11 : f64
+  %63 = add %12, %75 : f64
+  store_ptr %10, %63 : f64
+  %13 = load %10 : f64
+  store_ptr %10, %13 : f64
+  %32 = load %10 : f64
+  %14 = call ext_clobber(%2, %3, %4, %5, %6, %7) : i64
+  %15 = call ext_clobber(%8, %2, %3, %4, %5, %6) : i64
+  %33 = call ext_clobber(%7, %8, %2, %3, %4, %5) : i64
+  %34 = call ext_clobber(%6, %7, %8, %2, %3, %4) : i64
+  %35 = call ext_clobber(%5, %6, %7, %8, %2, %3) : i64
+  %36 = call ext_clobber(%4, %5, %6, %7, %8, %2) : i64
+  %16 = load %10 : f64
+  %17 = add %32, %16 : f64
+  %18 = cast %17 : f64 to i64
+  %19 = add %18, %14 : i64
+  %20 = add %19, %15 : i64
+  %37 = add %20, %33 : i64
+  %38 = add %37, %34 : i64
+  %39 = add %38, %35 : i64
+  %40 = add %39, %36 : i64
+  %56 = add %40, %55 : i64
+  jump loop
+loop:
+  %21 = phi [0, entry], [%30, loop] : i64
+  %22 = phi [%56, entry], [%29, loop] : i64
+  %23 = add %22, %2 : i64
+  %24 = add %23, %3 : i64
+  %25 = add %24, %4 : i64
+  %26 = add %25, %5 : i64
+  %27 = add %26, %6 : i64
+  %28 = add %27, %7 : i64
+  %29 = add %28, %8 : i64
+  %30 = add %21, 1 : i64
+  %31 = lt %30, 1 : i64
+  branch %31, loop, done
+done:
+  %57 = sub %29, 65 : i64
+  %70 = add %57, %1 : i64
+  return %70
+}
+function @shadow_gep_direct(base=%0:(Ptr f64), x=%1:i64, a0=%2:i64, a1=%3:i64, a2=%4:i64, a3=%5:i64, a4=%6:i64, a5=%7:i64, a6=%8:i64) -> i64 vars 86 {
+entry:
+  %41 = call shadow_gep_wave(%0, %1, %2, %3, %4, %5, %6, %7, %8) : i64
+  %43 = add %2, 1 : i64
+  %44 = add %3, 2 : i64
+  %45 = add %4, 3 : i64
+  %46 = add %5, 4 : i64
+  %47 = add %6, 5 : i64
+  %48 = add %7, 6 : i64
+  %49 = add %8, 7 : i64
+  %64 = add %2, 8 : i64
+  %65 = add %3, 9 : i64
+  %66 = add %4, 10 : i64
+  %71 = add %1, 1 : i64
+  %58 = gep %0, %71 : f64
+  %59 = gep %0, %71 : f64
+  %72 = gep %0, %71 : f64
+  %60 = load %58 : f64
+  %61 = load %59 : f64
+  %73 = load %72 : f64
+  %62 = sub %60, %61 : f64
+  %74 = sub %73, %60 : f64
+  %75 = add %62, %74 : f64
+  %50 = add %43, %44 : i64
+  %51 = add %45, %46 : i64
+  %52 = add %47, %48 : i64
+  %67 = add %64, %65 : i64
+  %68 = add %67, %66 : i64
+  %53 = add %50, %51 : i64
+  %54 = add %52, %49 : i64
+  %69 = add %53, %54 : i64
+  %55 = add %69, %68 : i64
+  %9 = add %1, 1 : i64
+  %10 = gep %0, %9 : f64
+  %11 = load %10 : f64
+  %12 = add %11, %11 : f64
+  %63 = add %12, %75 : f64
+  store_ptr %10, %63 : f64
+  %13 = load %10 : f64
+  store_ptr %10, %13 : f64
+  %32 = load %10 : f64
+  %14 = call ext_clobber(%2, %3, %4, %5, %6, %7) : i64
+  %15 = call ext_clobber(%8, %2, %3, %4, %5, %6) : i64
+  %33 = call ext_clobber(%7, %8, %2, %3, %4, %5) : i64
+  %34 = call ext_clobber(%6, %7, %8, %2, %3, %4) : i64
+  %35 = call ext_clobber(%5, %6, %7, %8, %2, %3) : i64
+  %36 = call ext_clobber(%4, %5, %6, %7, %8, %2) : i64
+  %16 = load %10 : f64
+  %17 = add %32, %16 : f64
+  %18 = cast %17 : f64 to i64
+  %19 = add %18, %14 : i64
+  %20 = add %19, %15 : i64
+  %37 = add %20, %33 : i64
+  %38 = add %37, %34 : i64
+  %39 = add %38, %35 : i64
+  %40 = add %39, %36 : i64
+  %56 = add %40, %55 : i64
+  jump loop
+loop:
+  %21 = phi [0, entry], [%30, loop] : i64
+  %22 = phi [%56, entry], [%29, loop] : i64
+  %23 = add %22, %2 : i64
+  %24 = add %23, %3 : i64
+  %25 = add %24, %4 : i64
+  %26 = add %25, %5 : i64
+  %27 = add %26, %6 : i64
+  %28 = add %27, %7 : i64
+  %29 = add %28, %8 : i64
+  %30 = add %21, 1 : i64
+  %31 = lt %30, 1 : i64
+  branch %31, loop, done
+done:
+  %57 = sub %29, 65 : i64
+  %70 = add %57, %1 : i64
+  %42 = add %70, %41 : i64
+  return %42
+}
+function @test_shadow_gep() -> i64 vars 12 {
+entry:
+  %0 = alloc f64
+  %1 = alloc f64
+  %2 = alloc f64
+  %3 = alloc f64
+  %4 = addr_of %3 storage 4
+  %5 = gep %4, 0 : f64
+  %6 = gep %4, 1 : f64
+  %7 = cast 1 : i64 to f64
+  %8 = cast 5 : i64 to f64
+  store_ptr %5, %7 : f64
+  store_ptr %6, %8 : f64
+  %9 = call shadow_gep_direct(%4, 0, 1, 1, 1, 1, 1, 1, 1) : i64
+  return %9
+}"]
+    ;; buf[0] = 1.0, buf[1] = 5.0; x = 0 so gep(base, x+1) targets buf[1].
+    ;; %55 = sum(a0+1 .. a6+7) = 35, cancelled by `sub %29, 35`.
+    ;; %9 = add %1, 1 spans 16 live GP values (%0..%8 + %43..%49), so folding
+    ;; %9 eliminates a spill and activates `fold-gep-offsets`, while %10 spans
+    ;; 6 calls and gets an M-G2b shadow var `w >= orig-vars`.
+    ;; shadow_gep_wave doubles buf[1] (5 -> 10), returns 10+10 + 7 = 27.
+    ;; shadow_gep_direct doubles buf[1] (10 -> 20), returns 20+20 + 7 + 27 = 74.
+    [stub
+      ".text
+.globl ext_clobber
+ext_clobber:
+    xorl %eax, %eax
+    ret
+.globl _tl_start
+_tl_start:
+    call _tl_test_shadow_gep
+    movq %rax, %rdi
+    movl $60, %eax
+    syscall
+"]
+    [fns (__tl_make-array String 2)]
+    (set! (array-ref fns 0) "_tl_shadow_gep_wave")
+    (set! (array-ref fns 1) "_tl_shadow_gep_direct")
+    (let
+      [got : i64 (run-ir-o2-linux "shadow_gep" (& text) (& stub) (& fns))]
+      (test.assert-i64-eq
+        got
+        (if (cfg linux true false)
+          74
+          42)
+        "caller-save shadow remapping preserves folded GEP displacement"))))
+
+;; Regression (Bug 2a): `fold-gep-offsets` must not fold `t = add x, c` into
+;; `g = gep base, t` when `x` is address-taken (`AddrOf` single-word or
+;; multi-word range) and mutated through memory before `g`.
+(test
+  mir-fold-gep-offsets-addrof-source-mutated
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "function @gep_addrof_src_single(base=%0:(Ptr i64), x=%1:i64, y=%2:i64) -> i64 vars 60 {
+entry:
+  %3 = addr_of %1
+  %4 = add %2, 1 : i64
+  %5 = add %2, 2 : i64
+  %6 = add %2, 3 : i64
+  %7 = add %2, 4 : i64
+  %8 = add %2, 5 : i64
+  %9 = add %2, 6 : i64
+  %10 = add %2, 7 : i64
+  %11 = add %2, 8 : i64
+  %12 = add %2, 9 : i64
+  %13 = add %2, 10 : i64
+  %45 = add %2, 11 : i64
+  %17 = add %2, 1 : i64
+  %29 = gep %0, %17 : f64
+  %30 = load %29 : f64
+  %37 = gep %0, %17 : f64
+  %39 = load %37 : f64
+  %38 = gep %0, %17 : f64
+  %40 = load %38 : f64
+  %41 = sub %30, %39 : f64
+  %42 = sub %40, %30 : f64
+  %43 = add %41, %42 : f64
+  %18 = add %4, %5 : i64
+  %19 = add %6, %7 : i64
+  %20 = add %8, %9 : i64
+  %21 = add %10, %11 : i64
+  %22 = add %12, %13 : i64
+  %24 = add %18, %19 : i64
+  %25 = add %20, %21 : i64
+  %27 = add %24, %25 : i64
+  %50 = add %27, %22 : i64
+  %28 = add %50, %45 : i64
+  %16 = add %1, 1 : i64
+  store_ptr %3, 4 : i64
+  %31 = gep %0, %16 : i64
+  %32 = load %31 : i64
+  %44 = cast %43 : f64 to i64
+  %33 = add %32, %28 : i64
+  %34 = sub %33, %28 : i64
+  %35 = add %34, %44 : i64
+  %51 = add %35, %2 : i64
+  return %51
+}
+function @gep_addrof_src_multi(base=%0:(Ptr i64), init=%1:i64, y=%2:i64) -> i64 vars 60 {
+entry:
+  %3 = mov %1 : i64
+  %4 = mov 99 : i64
+  %5 = addr_of %4 storage 2
+  %6 = gep %5, 1 : i64
+  %7 = add %2, 1 : i64
+  %8 = add %2, 2 : i64
+  %9 = add %2, 3 : i64
+  %10 = add %2, 4 : i64
+  %11 = add %2, 5 : i64
+  %12 = add %2, 6 : i64
+  %13 = add %2, 7 : i64
+  %14 = add %2, 8 : i64
+  %15 = add %2, 9 : i64
+  %16 = add %2, 10 : i64
+  %20 = add %2, 1 : i64
+  %32 = gep %0, %20 : f64
+  %33 = load %32 : f64
+  %40 = gep %0, %20 : f64
+  %42 = load %40 : f64
+  %41 = gep %0, %20 : f64
+  %43 = load %41 : f64
+  %44 = sub %33, %42 : f64
+  %45 = sub %43, %33 : f64
+  %46 = add %44, %45 : f64
+  %21 = add %7, %8 : i64
+  %22 = add %9, %10 : i64
+  %23 = add %11, %12 : i64
+  %24 = add %13, %14 : i64
+  %25 = add %15, %16 : i64
+  %27 = add %21, %22 : i64
+  %28 = add %23, %24 : i64
+  %30 = add %27, %28 : i64
+  %31 = add %30, %25 : i64
+  %19 = add %3, 1 : i64
+  store_ptr %6, 4 : i64
+  %34 = gep %0, %19 : i64
+  %35 = load %34 : i64
+  %47 = cast %46 : f64 to i64
+  %36 = add %35, %31 : i64
+  %37 = sub %36, %31 : i64
+  %38 = add %37, %47 : i64
+  %54 = add %38, %2 : i64
+  return %54
+}
+function @test_addrof_src() -> i64 vars 20 {
+entry:
+  %0 = alloc i64
+  %1 = alloc i64
+  %2 = alloc i64
+  %3 = alloc i64
+  %4 = alloc i64
+  %5 = alloc i64
+  %6 = addr_of %5 storage 6
+  %7 = gep %6, 0 : i64
+  %8 = gep %6, 1 : i64
+  %9 = gep %6, 2 : i64
+  %10 = gep %6, 3 : i64
+  %11 = gep %6, 4 : i64
+  %12 = gep %6, 5 : i64
+  store_ptr %7, 10 : i64
+  store_ptr %8, 21 : i64
+  store_ptr %9, 30 : i64
+  store_ptr %10, 40 : i64
+  store_ptr %11, 50 : i64
+  store_ptr %12, 99 : i64
+  %13 = call gep_addrof_src_single(%6, 0, 0) : i64
+  %14 = call gep_addrof_src_multi(%6, 0, 0) : i64
+  %15 = add %13, %14 : i64
+  return %15
+}"]
+    ;; Both must read buf[1] = 21 (sum = 42), not post-store buf[5] = 99.
+    ;; High GP pressure ensures spill-gated `fold-gep-offsets` runs and is
+    ;; adopted for the legal sibling offset `%17`/`%20` while rejecting the
+    ;; `AddrOf`-mutated source `%1`/`%3`.
+    [stub
+      ".text
+.globl _tl_start
+_tl_start:
+    call _tl_test_addrof_src
+    movq %rax, %rdi
+    movl $60, %eax
+    syscall
+"]
+    [fns (__tl_make-array String 2)]
+    (set! (array-ref fns 0) "_tl_gep_addrof_src_single")
+    (set! (array-ref fns 1) "_tl_gep_addrof_src_multi")
+    (let
+      [got : i64 (run-ir-o2-linux "addrof_src" (& text) (& stub) (& fns))]
+      (test.assert-i64-eq
+        got
+        42
+        "AddrOf source mutation before GEP is not miscompiled by fold-gep-offsets"))))
+
+;; Regression (Bug 2b): `fold-gep-offsets` (and downstream `defer-scan` /
+;; single-use fusions) must not delete `t = add x, c` when `AddrOf` aliases
+;; `t`'s stack slot (single-word or multi-word storage range).
+(test
+  mir-fold-gep-offsets-addrof-temp-not-deleted
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "extern @ext_sink symbol \"ext_sink\" : (-> (Ptr i64) i64) abi c
+function @dirty_stack() -> i64 vars 36 {
+entry:
+  %0 = alloc i64
+  %1 = alloc i64
+  %2 = alloc i64
+  %3 = alloc i64
+  %4 = alloc i64
+  %5 = alloc i64
+  %6 = alloc i64
+  %7 = alloc i64
+  %8 = alloc i64
+  %9 = alloc i64
+  %10 = alloc i64
+  %11 = alloc i64
+  %12 = alloc i64
+  %13 = alloc i64
+  %14 = alloc i64
+  %15 = alloc i64
+  %16 = addr_of %15 storage 16
+  %17 = gep %16, 0 : i64
+  %18 = gep %16, 1 : i64
+  %19 = gep %16, 2 : i64
+  %20 = gep %16, 3 : i64
+  %21 = gep %16, 4 : i64
+  %22 = gep %16, 5 : i64
+  %23 = gep %16, 6 : i64
+  %24 = gep %16, 7 : i64
+  %25 = gep %16, 8 : i64
+  %26 = gep %16, 9 : i64
+  %27 = gep %16, 10 : i64
+  %28 = gep %16, 11 : i64
+  %29 = gep %16, 12 : i64
+  %30 = gep %16, 13 : i64
+  %31 = gep %16, 14 : i64
+  %32 = gep %16, 15 : i64
+  store_ptr %17, 77 : i64
+  store_ptr %18, 77 : i64
+  store_ptr %19, 77 : i64
+  store_ptr %20, 77 : i64
+  store_ptr %21, 77 : i64
+  store_ptr %22, 77 : i64
+  store_ptr %23, 77 : i64
+  store_ptr %24, 77 : i64
+  store_ptr %25, 77 : i64
+  store_ptr %26, 77 : i64
+  store_ptr %27, 77 : i64
+  store_ptr %28, 77 : i64
+  store_ptr %29, 77 : i64
+  store_ptr %30, 77 : i64
+  store_ptr %31, 77 : i64
+  store_ptr %32, 77 : i64
+  %33 = call ext_sink(%16) : i64
+  return %33
+}
+function @gep_addrof_tmp_single(base=%0:(Ptr i64), x=%1:i64) -> i64 vars 60 {
+entry:
+  %10 = add %1, 2 : i64
+  %11 = add %1, 3 : i64
+  %12 = add %1, 4 : i64
+  %13 = add %1, 5 : i64
+  %14 = add %1, 6 : i64
+  %15 = add %1, 7 : i64
+  %16 = add %1, 8 : i64
+  %17 = add %1, 9 : i64
+  %18 = add %1, 10 : i64
+  %19 = add %1, 11 : i64
+  %48 = add %1, 12 : i64
+  %50 = add %1, 13 : i64
+  %22 = add %1, 1 : i64
+  %34 = gep %0, %22 : f64
+  %35 = load %34 : f64
+  %40 = gep %0, %22 : f64
+  %42 = load %40 : f64
+  %41 = gep %0, %22 : f64
+  %43 = load %41 : f64
+  %44 = sub %35, %42 : f64
+  %45 = sub %43, %35 : f64
+  %46 = add %44, %45 : f64
+  %23 = add %10, %11 : i64
+  %24 = add %12, %13 : i64
+  %25 = add %14, %15 : i64
+  %26 = add %16, %17 : i64
+  %27 = add %18, %19 : i64
+  %29 = add %23, %24 : i64
+  %30 = add %25, %26 : i64
+  %32 = add %29, %30 : i64
+  %49 = add %32, %27 : i64
+  %51 = add %49, %48 : i64
+  %33 = add %51, %50 : i64
+  %2 = add %1, 1 : i64
+  %3 = addr_of %2
+  %4 = gep %0, %2 : i64
+  %5 = load %4 : i64
+  %6 = load %3 : i64
+  %7 = add %5, %6 : i64
+  %47 = cast %46 : f64 to i64
+  %36 = add %7, %33 : i64
+  %37 = sub %36, %33 : i64
+  %38 = add %37, %47 : i64
+  return %38
+}
+function @gep_addrof_tmp_multi(base=%0:(Ptr i64), x=%1:i64) -> i64 vars 60 {
+entry:
+  %10 = add %1, 2 : i64
+  %11 = add %1, 3 : i64
+  %12 = add %1, 4 : i64
+  %13 = add %1, 5 : i64
+  %14 = add %1, 6 : i64
+  %15 = add %1, 7 : i64
+  %16 = add %1, 8 : i64
+  %17 = add %1, 9 : i64
+  %18 = add %1, 10 : i64
+  %19 = add %1, 11 : i64
+  %48 = add %1, 12 : i64
+  %50 = add %1, 13 : i64
+  %22 = add %1, 1 : i64
+  %34 = gep %0, %22 : f64
+  %35 = load %34 : f64
+  %40 = gep %0, %22 : f64
+  %42 = load %40 : f64
+  %41 = gep %0, %22 : f64
+  %43 = load %41 : f64
+  %44 = sub %35, %42 : f64
+  %45 = sub %43, %35 : f64
+  %46 = add %44, %45 : f64
+  %23 = add %10, %11 : i64
+  %24 = add %12, %13 : i64
+  %25 = add %14, %15 : i64
+  %26 = add %16, %17 : i64
+  %27 = add %18, %19 : i64
+  %29 = add %23, %24 : i64
+  %30 = add %25, %26 : i64
+  %32 = add %29, %30 : i64
+  %49 = add %32, %27 : i64
+  %51 = add %49, %48 : i64
+  %33 = add %51, %50 : i64
+  %2 = add %1, 1 : i64
+  %3 = mov 9 : i64
+  %4 = addr_of %3 storage 2
+  %5 = gep %4, 1 : i64
+  %6 = gep %0, %2 : i64
+  %7 = load %6 : i64
+  %8 = load %5 : i64
+  %9 = add %7, %8 : i64
+  %47 = cast %46 : f64 to i64
+  %36 = add %9, %33 : i64
+  %37 = sub %36, %33 : i64
+  %38 = add %37, %47 : i64
+  return %38
+}
+function @test_addrof_tmp() -> i64 vars 16 {
+entry:
+  %0 = alloc i64
+  %1 = alloc i64
+  %2 = alloc i64
+  %3 = alloc i64
+  %4 = addr_of %3 storage 4
+  %5 = gep %4, 0 : i64
+  %6 = gep %4, 1 : i64
+  %7 = gep %4, 2 : i64
+  %8 = gep %4, 3 : i64
+  store_ptr %5, 10 : i64
+  store_ptr %6, 15 : i64
+  store_ptr %7, 19 : i64
+  store_ptr %8, 25 : i64
+  %9 = call dirty_stack() : i64
+  %10 = call gep_addrof_tmp_single(%4, 1) : i64
+  %11 = call dirty_stack() : i64
+  %12 = call gep_addrof_tmp_multi(%4, 1) : i64
+  %13 = add %10, %12 : i64
+  return %13
+}"]
+    ;; x = 1 -> %2 = 2 -> buf[2] = 19, *(&%2) = 2 -> each returns 21, sum = 42.
+    ;; Sibling `%22` reduces spills so `fold-gep-offsets` is adopted for the
+    ;; function while `%2` stays protected by `addr-taken` and `force-stack`.
+    [stub
+      ".text
+.globl ext_sink
+ext_sink:
+    movq (%rdi), %rax
+    ret
+.globl _tl_start
+_tl_start:
+    call _tl_test_addrof_tmp
+    movq %rax, %rdi
+    movl $60, %eax
+    syscall
+"]
+    [fns (__tl_make-array String 2)]
+    (set! (array-ref fns 0) "_tl_gep_addrof_tmp_single")
+    (set! (array-ref fns 1) "_tl_gep_addrof_tmp_multi")
+    (let
+      [got : i64 (run-ir-o2-linux "addrof_tmp" (& text) (& stub) (& fns))]
+      (test.assert-i64-eq
+        got
+        42
+        "AddrOf on folded BinOp temp preserves its stack slot definition"))))
