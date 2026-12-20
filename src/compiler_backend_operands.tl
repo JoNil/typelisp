@@ -49,13 +49,13 @@
 (define (compiler-backend-avx2-shape-diagnostic
   [type-segment-bases : i64]
   [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
-  [elem-ty : compiler_ast_types.AstType]
+  [elem-ty : (& compiler_ast_types.AstType)]
   [lanes : i64]) : be_state.ResultCompilerBackend
   (compiler-backend-vector-shape-diagnostic
     "AVX2"
     type-segment-bases
     instr-diag
-    (& elem-ty)
+    elem-ty
     lanes))
 
 (define (compiler-backend-sse2-shape-ok?
@@ -74,13 +74,13 @@
 (define (compiler-backend-sse2-shape-diagnostic
   [type-segment-bases : i64]
   [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
-  [elem-ty : compiler_ast_types.AstType]
+  [elem-ty : (& compiler_ast_types.AstType)]
   [lanes : i64]) : be_state.ResultCompilerBackend
   (compiler-backend-vector-shape-diagnostic
     "SSE2"
     type-segment-bases
     instr-diag
-    (& elem-ty)
+    elem-ty
     lanes))
 
 (define (compiler-backend-sse2-vector-move
@@ -386,13 +386,13 @@
 (define (compiler-backend-avx512-shape-diagnostic
   [type-segment-bases : i64]
   [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
-  [elem-ty : compiler_ast_types.AstType]
+  [elem-ty : (& compiler_ast_types.AstType)]
   [lanes : i64]) : be_state.ResultCompilerBackend
   (compiler-backend-vector-shape-diagnostic
     "AVX-512"
     type-segment-bases
     instr-diag
-    (& elem-ty)
+    elem-ty
     lanes))
 
 (define (compiler-backend-avx512-vector-move
@@ -573,7 +573,7 @@
 
 (define (compiler-backend-load-value-asm
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
-  [value : compiler_ir_types.CompilerIrValue]
+  [value : (& compiler_ir_types.CompilerIrValue)]
   [reg : (& str)]
   [backend-state : be_state.CompilerBackendState]) : String
   (match (compiler-backend-emit-load-value assignments value reg backend-state)
@@ -1288,7 +1288,7 @@
 ;; the planned region cannot hold BYTES.
 (define (compiler-backend-simd-scratch-checked
   [backend-state : be_state.CompilerBackendState]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [bytes : i64]
   [result : be_state.ResultCompilerBackend]) : be_state.ResultCompilerBackend
   (let
@@ -3080,7 +3080,7 @@
   [src : compiler_ir_types.CompilerIrValue]
   [lanes : i64]
   [elem-ty : compiler_ast_types.AstType]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (let
     [shape-ok? : bool
@@ -3223,7 +3223,7 @@
   [src : compiler_ir_types.CompilerIrValue]
   [lanes : i64]
   [elem-ty : compiler_ast_types.AstType]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (compiler-backend-emit-vex-vector-reduce
     false
@@ -3379,7 +3379,7 @@
   [src : compiler_ir_types.CompilerIrValue]
   [lanes : i64]
   [elem-ty : compiler_ast_types.AstType]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (if (not (compiler-backend-sse2-shape-ok? (& elem-ty) lanes))
     (compiler-backend-sse2-shape-diagnostic
@@ -3444,7 +3444,7 @@
   [src : compiler_ir_types.CompilerIrValue]
   [lanes : i64]
   [elem-ty : compiler_ast_types.AstType]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (compiler-backend-emit-vex-vector-reduce
     true

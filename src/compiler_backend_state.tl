@@ -5415,7 +5415,7 @@
 
 ;; A callee's emission error, restated at the instruction being emitted.
 (define (compiler-backend-instr-error-from
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [diag : (Box compiler_diagnostic.CompilerDiagnostic)]) : ResultCompilerBackend
   (let
     [span (& (deref diag).primary)]
@@ -5429,8 +5429,7 @@
         (box
           (compiler_diagnostic.compiler-diagnostic-with-primary-span
             (& (deref diag))
-            (compiler_diagnostic.compiler-diagnostic-primary-span
-              (& instr-diag)))))
+            (compiler_diagnostic.compiler-diagnostic-primary-span instr-diag))))
       (Err diag))))
 
 (define (compiler-backend-char-code [c : char]) : i64
