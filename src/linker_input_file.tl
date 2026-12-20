@@ -179,6 +179,6 @@
           (return
             (Failure
               (cat.str-cat
-                "io: input changed while reading: "
+                "io: input changed or read failed: "
                 (string.copy path)))))
         (Ok bytes)))))
