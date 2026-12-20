@@ -32,7 +32,7 @@ Global Options:
 Common Command Options:
     --message-format <human|json>  Machine events for build, check, compile,
                                    doc, explain, lint, run, test, new, init, clean,
-                                   cache, expand, and inspect
+                                   cache, expand, fetch, and inspect
     --message-format json-telemetry  Include compiler timings and cache data for build, check, and compile
     --target <target>              linux-x86_64 or windows-x86_64
     --backend-mode <mode>          scalar, sse2, avx2, or avx512
@@ -395,7 +395,7 @@ Summary:
     "Fetch package dependency sources without compiling"
     ""
     "Usage:
-    typelisp fetch [--manifest-path <typelisp.pkg>] [--target <target>] [--dependency-context normal|test] [--locked|--offline|--frozen|--update-lock]
+    typelisp fetch [--manifest-path <typelisp.pkg>] [--target <target>] [--dependency-context normal|test] [--locked|--offline|--frozen|--update-lock] [--message-format <human|json>]
 
 Summary:
     Resolve the package's active remote dependencies for one target and
@@ -406,6 +406,7 @@ Summary:
     "    --manifest-path <file>\t         Defaults to nearest typelisp.pkg upward
     --target <target>\t              linux-x86_64 or windows-x86_64 (default host)
     --dependency-context <normal|test>\t  Dependency context (default test)
+    --message-format <human|json>\t  Write schema-1 NDJSON with json
     --locked\t                       Require the complete typelisp.lock; never rewrite it
     --offline\t                      Run no remote Git operation; use lock pins and cached sources
     --frozen\t                       --locked and --offline, and leave the package cache unchanged

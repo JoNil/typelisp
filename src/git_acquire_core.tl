@@ -116,13 +116,19 @@
   (Tag)
   (ExactId))
 
+(defenum Negotiation
+  (Pending)
+  (Agreed Negotiated))
+
 ;; Progress a caller may observe, in order. A failure ends the stream.
 (defenum Event
-  (Resolve RefKind)
-  (Negotiate proto.GitProtocolVersion git.GitObjectFormat bool)
+  (Resolve RefKind i64)
+  (Negotiate Negotiated)
   (PackReceived i64)
-  (PackVerified i64)
-  (CheckoutStaged i64))
+  ;; The selected commit and, if peeled, its tag chain are verified too.
+  (PackVerified i64 bool)
+  (CheckoutPlanned i64)
+  (CheckoutStaged i64 i64))
 
 ;; Where a coordinated acquisition is, or where it stopped. A phase begins only
 ;; after every earlier one finished.
@@ -139,6 +145,7 @@
 ;; The phase reached and bounded counters of one acquisition.
 (defstruct Report
   (phase Phase)
+  (negotiation Negotiation)
   (refs i64)
   (pack-bytes i64)
   (objects i64)
@@ -146,7 +153,7 @@
   (inventory-bytes i64))
 
 (define (new-report) : Report
-  (Report (Resolving) 0 0 0 0 0))
+  (Report (Resolving) (Pending) 0 0 0 0 0))
 
 ;; What one session resolves and fetches. `expect` binds the object format
 ;; when the caller already knows it, such as from a lock.
@@ -168,6 +175,7 @@
 (defstruct Verified
   (store pack.GitPackStore (:opaque))
   (commit git.GitVerifiedCommit (:opaque))
+  (peeled bool (:opaque))
   (negotiated Negotiated (:opaque)))
 
 (defenum ResultVerified
@@ -452,7 +460,7 @@
                 (and tag (string.eq (& peeled.hex) (& verified.hex)))
                 (return (Err (InvalidPeel)))))]
           [(Absent) unit])
-        (Ok (Verified store commit negotiated))])))
+        (Ok (Verified store commit tag negotiated))])))
 
 (define (start-pack [selected : (& Selection)] [limits : pack.GitPackLimits]) : pack.GitPackNew
   (pack.new (proto.git-protocol-format-copy (& selected.want.format)) limits))
@@ -479,8 +487,7 @@
   [negotiated : Negotiated]
   [boundary : (& Boundary)]
   [limits : (& git.GitObjectLimits)]
-  [keep-going : (-> bool)]
-  [observe : (-> Event unit)]) : ResultVerified
+  [keep-going : (-> bool)]) : ResultVerified
   (match (pack.finish reader (& (make-array git.GitObjectRecord 0)) keep-going)
     [(Err error) (Err (Pack error))]
     [(Ok store)
@@ -488,7 +495,6 @@
         [(Err error) (Err error)]
         [(Ok source)
           (try (check-boundary (& source) boundary))
-          (observe (PackVerified (pack.object-count (& source.store))))
           (Ok source)])]))
 
 (define (limits-valid? [limits : (& Limits)]) : bool
@@ -556,16 +562,16 @@
   [refs : (& refs (__tl_dyn-array proto.GitLsRef))]
   [report : (&mut Report)]
   [observe : (-> Event unit)]) : ResultFetch
+  (set! report.refs (array-length refs))
   (try (check-advert (& request.pin) (& request.expect) advert))
   (let
     [selected
       (try (select (& request.pin) advert refs (& request.limits.objects)))]
-    (set! report.refs (array-length refs))
-    (observe (Resolve (ref-kind (& request.pin))))
+    (set! report.phase (Negotiating))
+    (observe (Resolve (ref-kind (& request.pin)) report.refs))
     (match (start-pack (& selected) pack-limits)
       [(Err error) (Err (Pack error))]
       [(Ok reader)
-        (set! report.phase (Negotiating))
         (Ok
           (Fetch
             selected
@@ -612,11 +618,8 @@
     (set! fetch.planned true)
     (set! fetch.deepen checked.deepen)
     (set! report.phase (Fetching))
-    (observe
-      (Negotiate
-        (version-copy (& checked.version))
-        (proto.git-protocol-format-copy (& checked.format))
-        checked.deepen))
+    (set! report.negotiation (Agreed checked))
+    (observe (Negotiate checked))
     (Ok)))
 
 (define (pack!
@@ -668,12 +671,12 @@
       checked
       (& open.boundary)
       (& limits.objects)
-      keep-going
-      observe)
+      keep-going)
       [(Err error) (Err error)]
       [(Ok source)
         (set! report.objects (pack.object-count (& source.store)))
         (set! report.phase (Planning))
+        (observe (PackVerified report.objects source.peeled))
         (Ok source)])))
 
 ;; --- pkt-line session --------------------------------------------------------
@@ -889,21 +892,22 @@
           [(LookupCancelled) (Err (Cancelled))]
           [_ (Err (Plan error))])]
       [(Ok checked)
+        (set! report.entries (plan.plan-usage (& checked)).entries)
         (set! report.phase (Materializing))
+        (observe (CheckoutPlanned report.entries))
         (match (checkout.materialize-into (& checked) stage read cancel options)
           [(Err (Blob _ (LookupCancelled))) (Err (Cancelled))]
           [(Err error) (Err (Materialize error))]
           [(Ok encoded)
-            (let
-              [entries (plan.plan-usage (& checked)).entries]
-              (set! report.entries entries)
-              (set! report.inventory-bytes (string.string-length encoded))
-              (observe (CheckoutStaged entries))
-              (when (cancel checkout.Polled) (return (Err (Cancelled))))
-              (set! report.phase (Indexing))
-              (match (inv.git-inventory-decode encoded)
-                [(Ok inventory) (Ok inventory)]
-                [(Err _) (Err (Inventory))]))])])))
+            (set! report.inventory-bytes (string.string-length encoded))
+            ;; As for every event, the next phase begins before its
+            ;; predecessor is reported complete.
+            (set! report.phase (Indexing))
+            (observe (CheckoutStaged report.entries report.inventory-bytes))
+            (when (cancel checkout.Polled) (return (Err (Cancelled))))
+            (match (inv.git-inventory-decode encoded)
+              [(Ok inventory) (Ok inventory)]
+              [(Err _) (Err (Inventory))])])])))
 
 ;; One coordinated acquisition. A transport driver runs one session from
 ;; `new-session` through the sink above and counts into `report`: `acquire`
