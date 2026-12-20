@@ -17808,3 +17808,106 @@ entry:
           u.units.len
           0
           "crypto function emits no literal pool Rodata unit")))))
+
+;; Regression: `crypto-o1-atomic?` slot reversal must not corrupt 16-byte
+;; spilled `grp?` pairs or multi-word `AddrOf` stack objects at -O1.
+(test
+  mir-crypto-o1-atomic-pair-and-addrof-slots
+  (let
+    [src
+      "(defstruct Pair (a i64) (b i64))
+(defstruct Tri (x i64) (y i64) (z i64))
+(define (crypto_pair [p : (MutPtr i64)] [pair : Pair] [k : i64]) (:cold) : i64
+  (let [old : i64 (unsafe (atomic-fetch-add! p pair.a))]
+    (+ old (+ (* pair.a 3) (+ (* pair.b 7) k)))))
+(define (crypto_addrof [p : (MutPtr i64)] [a : i64] [b : i64] [c : i64]) (:cold) : i64
+  (let [t : Tri (Tri a b c)]
+       [tp : (Ptr i64) (unsafe (ptr-cast (ptr-addr-of t) : (Ptr i64)))]
+       [old : i64 (unsafe (atomic-fetch-add! p 1))]
+       [w0 : i64 (unsafe (ptr-read tp))]
+       [w1 : i64 (unsafe (ptr-read (ptr-offset tp 1)))]
+       [w2 : i64 (unsafe (ptr-read (ptr-offset tp 2)))]
+    (+ old (+ w0 (+ (* w1 5) (* w2 11))))))
+(define (main) : i64
+  (let [cnt : i64 10]
+       [cp : (MutPtr i64) (unsafe (ptr-addr-of cnt))]
+       [r1 : i64 (crypto_pair cp (Pair 4 9) 2)]
+       [r2 : i64 (crypto_addrof cp 3 6 8)]
+    (% (+ r1 (+ r2 cnt)) 251)))
+"]
+    [u (src-unit (& src) (be_state.CompilerBackendTarget.Linux) 1)]
+    (test.assert-true
+      (>= (unit-fn-frame (& u) "crypto_pair") 0)
+      "crypto_pair compiles through MIR at -O1")
+    (test.assert-true
+      (>= (unit-fn-frame (& u) "crypto_addrof") 0)
+      "crypto_addrof compiles through MIR at -O1")
+    (let
+      [mir-out (checked-ops-build-run (& src) 1 true 0)]
+      [txt-out (checked-ops-build-run (& src) 1 false 0)]
+      (test.assert-true
+        (string.eq (& mir-out) (& txt-out))
+        "crypto -O1 atomic pair and multi-word AddrOf match legacy execution")
+      (when
+        (cfg linux true false)
+        (test.assert-true
+          (string.eq (& mir-out) "237|")
+          "crypto -O1 atomic pair and multi-word AddrOf return exact value")))))
+
+;; Regression: Linux -O1 `crypto-o1-atomic?` red-zone frames must not emit
+;; `call tl_copy_chunks_*`, which would push a return address into `-8(%rsp)`
+;; and clobber spilled red-zone locals.
+(test
+  mir-crypto-o1-atomic-redzone-no-copy-thunk-call
+  (let
+    [src
+      "(defstruct Blk64 (a i64) (b i64) (c i64) (d i64) (e i64) (f i64) (g i64) (h i64))
+(define (crypto_copy_rz
+  [p : (MutPtr i64)]
+  [dst1 : (&mut Blk64)]
+  [src1 : (& Blk64)]
+  [dst2 : (&mut Blk64)]
+  [src2 : (& Blk64)]
+  [seed : i64]) (:cold) : i64
+  (let [v0 : i64 (+ seed 1)]
+       [v1 : i64 (+ seed 2)]
+       [old : i64 (unsafe (atomic-fetch-add! p 1))]
+    (set! (deref dst1) (deref src1))
+    (set! (deref dst2) (deref src2))
+    (+ old (+ (+ v0 v1) (+ (deref dst1).h (deref dst2).a)))))
+(define (main) : i64
+  (let [cnt : i64 5]
+       [s1 : Blk64 (Blk64 1 2 3 4 5 6 7 11)]
+       [s2 : Blk64 (Blk64 13 14 15 16 17 18 19 20)]
+       [d1 : Blk64 (Blk64 0 0 0 0 0 0 0 0)]
+       [d2 : Blk64 (Blk64 0 0 0 0 0 0 0 0)]
+       [r : i64
+         (crypto_copy_rz
+           (unsafe (ptr-addr-of cnt))
+           (&mut d1)
+           (& s1)
+           (&mut d2)
+           (& s2)
+           10)]
+    (% (+ r (+ d1.c (+ d2.g cnt))) 251)))
+"]
+    [u (src-unit (& src) (be_state.CompilerBackendTarget.Linux) 1)]
+    (test.assert-i64-eq
+      (unit-fn-frame (& u) "crypto_copy_rz")
+      0
+      "crypto_copy_rz uses a Linux red-zone frame")
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "crypto_copy_rz" mir_obj.mir-op-call-sym)
+      0
+      "red-zone crypto -O1 atomic function must not call tl_copy_chunks_*")
+    (let
+      [mir-out (checked-ops-build-run (& src) 1 true 0)]
+      [txt-out (checked-ops-build-run (& src) 1 false 0)]
+      (test.assert-true
+        (string.eq (& mir-out) (& txt-out))
+        "crypto -O1 atomic red-zone copy matches legacy execution")
+      (when
+        (cfg linux true false)
+        (test.assert-true
+          (string.eq (& mir-out) "80|")
+          "crypto -O1 atomic red-zone copy returns exact value")))))

@@ -15153,6 +15153,19 @@
                         (& frame)
                         (&mut bare))
                       (wrap.wrap-new 0))]
+                  [reverse-crypto-slots? : bool
+                    (and
+                      crypto-o1-atomic?
+                      (>= orig-local 8)
+                      (not scan.has-addrof?)
+                      (= (array-length color) 0)
+                      (all? [v (it.range 0 use-vars)]
+                        (or
+                          (>= (array-ref dparam v) 0)
+                          (< (array-ref slots v) 0)
+                          (and
+                            (not (grp? (array-ref scan.var-tys v)))
+                            (<= (array-ref scan.addr-words v) 1)))))]
                   (when (> sub-bytes 2147483640) (return (None)))
                   (for [v (it.range 0 use-vars)]
                     (if (>= (array-ref dparam v) 0)
@@ -15163,7 +15176,7 @@
                         (>= (array-ref slots v) 0)
                         (let
                           [so : i64
-                            (if (and crypto-o1-atomic? (>= orig-local 8))
+                            (if reverse-crypto-slots?
                               (- (- orig-local 8) (array-ref slots v))
                               (array-ref slots v))]
                           (set! (array-ref slots v) (+ so loc-bias))))))
@@ -15247,7 +15260,7 @@
                           framed?
                           cold?
                           da0
-                          scan.has-calls?
+                          (and scan.has-calls? (not red-zone?))
                           pos
                           order
                           wr
