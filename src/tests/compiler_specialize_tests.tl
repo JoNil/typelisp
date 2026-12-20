@@ -954,34 +954,29 @@
 (define (compiler-specialize-decl-list-count-defs
   [decls : ast.AstDeclList]
   [name : String]) : i64
-  (match (ast.ast-decl-list-step decls)
-    [(Nil) 0]
-    [(Cons decl rest)
-      (let
-        [rest : ast.AstDeclList rest]
-        (match (ast.ast-decl-unwrapped-ref (& decl))
-          [(DefFn decl-meta fn-name _ _ _ _)
-            (if (string.eq (spec_ci.intern-str fn-name) name)
-              (+ 1 (compiler-specialize-decl-list-count-defs rest name))
-              (compiler-specialize-decl-list-count-defs rest name))]
-          [_ (compiler-specialize-decl-list-count-defs rest name)]))]))
+  (let
+    [count : i64 (ast.ast-decl-list-len (& decls))]
+    [out : i64 0]
+    (for [index (iterator.range 0 count)]
+      (match (ast.ast-decl-unwrapped-ref
+        (ast.ast-decl-list-ref-borrowed (& decls) index))
+        [(DefFn decl-meta fn-name _ _ _ _)
+          (when (string.eq (spec_ci.intern-str fn-name) name) (+= out 1))]
+        [_ unit]))
+    out))
 
 (define (compiler-specialize-decl-list-count-visible
   [decls : ast.AstDeclList]
   [name : (& str)]) : i64
-  (match (ast.ast-decl-list-step decls)
-    [(Nil) 0]
-    [(Cons decl rest)
-      (let
-        [rest : ast.AstDeclList rest]
-        [tail-count : i64
-          (compiler-specialize-decl-list-count-visible rest name)]
-        (match (spec.gen-decl-visible-name (& decl))
-          [(Some found)
-            (if (string.eq found name)
-              (+ 1 tail-count)
-              tail-count)]
-          [(None) tail-count]))]))
+  (let
+    [count : i64 (ast.ast-decl-list-len (& decls))]
+    [out : i64 0]
+    (for [index (iterator.range 0 count)]
+      (match (spec.gen-decl-visible-name
+        (ast.ast-decl-list-ref-borrowed (& decls) index))
+        [(Some found) (when (string.eq found name) (+= out 1))]
+        [(None) unit]))
+    out))
 
 ;: Two call sites that request the SAME specialization (`alloc` at `type i64`)
 ;: must share one generated decl via the specialization cache, not emit two.
@@ -1667,23 +1662,26 @@
         [(Ok normalized)
           (match normalized
             [(Program decls-box)
-              (match (ast.ast-decl-list-step (deref decls-box))
-                [(Cons decl _)
-                  (and
-                    (match (ast.ast-decl-generated-meta-ref decl)
-                      [(Some generator item _ key)
-                        (and
-                          (string.eq generator "sample-family")
-                          (string.eq item "Box_String")
-                          (string.eq
-                            key
-                            (compiler-generated-decl-expected-string-key)))]
-                      [(No) false])
+              (let
+                [decls : ast.AstDeclList (deref decls-box)]
+                (and
+                  (> (ast.ast-decl-list-len (& decls)) 0)
+                  (let
+                    [decl (ast.ast-decl-list-ref-borrowed (& decls) 0)]
                     (match decl
                       [(DefStruct decl-meta name _ _ _)
-                        (string.eq (spec_ci.intern-str name) "Box_String")]
-                      [_ false]))]
-                [(Nil) false])])]
+                        (and
+                          (match (ast.ast-decl-generated-meta-ref decl)
+                            [(Some generator item _ key)
+                              (and
+                                (string.eq generator "sample-family")
+                                (string.eq item "Box_String")
+                                (string.eq
+                                  key
+                                  (compiler-generated-decl-expected-string-key)))]
+                            [(No) false])
+                          (string.eq (spec_ci.intern-str name) "Box_String"))]
+                      [_ false]))))])]
         [(Err _) false])]
     [(Err _) false]))
 

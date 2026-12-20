@@ -910,71 +910,61 @@
   [source-make : i64]) : bool
   (match program
     [(Program decls-box)
-      (match (ast.ast-decl-list-step decls-box)
-        [(Cons first rest-box)
-          (match first
-            [(Def _ _ maybe-ty first-body)
-              (match (ast.ast-decl-list-step rest-box)
-                [(Cons second tail-box)
-                  (match second
-                    [(Test _ second-body metadata _)
+      (and
+        (= (ast.ast-decl-list-len decls-box) 3)
+        (match (ast.ast-decl-list-ref-borrowed decls-box 0)
+          [(Def _ _ maybe-ty first-body)
+            (match (ast.ast-decl-list-ref-borrowed decls-box 1)
+              [(Test _ second-body metadata _)
+                (and
+                  (= first-body second-body)
+                  (not (= first-body source-body))
+                  (ast.ast-test-metadata-slow? metadata)
+                  (= (ast.ast-test-metadata-timeout-ms metadata) 777)
+                  (string.eq
+                    (ast.ast-test-metadata-should-fail metadata)
+                    "must survive compaction")
+                  (match (ast.ast-test-metadata-ignore-reason metadata)
+                    [(Some reason) (string.eq reason "compaction reason")]
+                    [_ false])
+                  (= (ast.ast-node-pool-context-expr-len pools) 4)
+                  (= (ast.ast-node-pool-context-type-len pools) 2)
+                  (compiler-ast-context-shared-binary?
+                    pools
+                    first-body
+                    source-lit
+                    source-span)
+                  (match maybe-ty
+                    [(Some ty)
+                      (match ty
+                        [(Array ptr-id count)
+                          (and
+                            (= count 4)
+                            (match (ast.ast-node-pool-context-type-get
+                              pools
+                              ptr-id)
+                              [(Ptr inner)
+                                (match (ast.ast-node-pool-context-type-get
+                                  pools
+                                  inner)
+                                  [(I64) true]
+                                  [_ false])]
+                              [_ false]))]
+                        [_ false])]
+                    [_ false])
+                  (match (ast.ast-decl-list-ref-borrowed decls-box 2)
+                    [(Def _ _ _ make-body)
                       (and
-                        (= first-body second-body)
-                        (not (= first-body source-body))
-                        (ast.ast-test-metadata-slow? metadata)
-                        (= (ast.ast-test-metadata-timeout-ms metadata) 777)
-                        (string.eq
-                          (ast.ast-test-metadata-should-fail metadata)
-                          "must survive compaction")
-                        (match (ast.ast-test-metadata-ignore-reason metadata)
-                          [(Some reason) (string.eq reason "compaction reason")]
-                          [_ false])
-                        (= (ast.ast-node-pool-context-expr-len pools) 4)
-                        (= (ast.ast-node-pool-context-type-len pools) 2)
-                        (compiler-ast-context-shared-binary?
+                        (not (= make-body source-make))
+                        (match (ast.ast-node-pool-context-expr-get
                           pools
-                          first-body
-                          source-lit
-                          source-span)
-                        (match maybe-ty
-                          [(Some ty)
-                            (match ty
-                              [(Array ptr-id count)
-                                (and
-                                  (= count 4)
-                                  (match (ast.ast-node-pool-context-type-get
-                                    pools
-                                    ptr-id)
-                                    [(Ptr inner)
-                                      (match (ast.ast-node-pool-context-type-get
-                                        pools
-                                        inner)
-                                        [(I64) true]
-                                        [_ false])]
-                                    [_ false]))]
-                              [_ false])]
-                          [_ false])
-                        (match (ast.ast-decl-list-step tail-box)
-                          [(Cons third final-box)
-                            (match third
-                              [(Def _ _ _ make-body)
-                                (and
-                                  (not (= make-body source-make))
-                                  (match (ast.ast-node-pool-context-expr-get
-                                    pools
-                                    make-body)
-                                    [(FixedMakeArray _ size-body)
-                                      (= size-body first-body)]
-                                    [_ false])
-                                  (match (ast.ast-decl-list-step final-box)
-                                    [(Nil) true]
-                                    [_ false]))]
-                              [_ false])]
+                          make-body)
+                          [(FixedMakeArray _ size-body)
+                            (= size-body first-body)]
                           [_ false]))]
-                    [_ false])]
-                [_ false])]
-            [_ false])]
-        [_ false])]))
+                    [_ false]))]
+              [_ false])]
+          [_ false]))]))
 
 (cfg
   test
@@ -1038,23 +1028,22 @@
     [array-name-id : i64 (ci.intern-generated-name "array")]
     [program : ast.AstProgram
       (ast.ast-program
-        (ast.ast-decl-cons
-          (& (ast.ast-decl-def-id value-name-id (Some array-ty) source-body))
+        (ast.ast-decl-list-cons-owned
+          (ast.ast-decl-def-id value-name-id (Some array-ty) source-body)
           (&
-            (ast.ast-decl-cons
+            (ast.ast-decl-list-cons-owned
+              (ast.ast-decl-test-metadata-id
+                same-name-id
+                source-body
+                (ast.ast-test-metadata-new
+                  (Some "compaction reason")
+                  true
+                  777
+                  "must survive compaction")
+                (ast.ast-source-span 5 6 7 8))
               (&
-                (ast.ast-decl-test-metadata-id
-                  same-name-id
-                  source-body
-                  (ast.ast-test-metadata-new
-                    (Some "compaction reason")
-                    true
-                    777
-                    "must survive compaction")
-                  (ast.ast-source-span 5 6 7 8)))
-              (&
-                (ast.ast-decl-cons
-                  (& (ast.ast-decl-def-id array-name-id No source-make))
+                (ast.ast-decl-list-cons-owned
+                  (ast.ast-decl-def-id array-name-id No source-make)
                   (& (ast.ast-decl-list-new))))))))]
     [dest-decoy-expr : i64
       (ast.ast-node-pool-context-expr-push
@@ -1089,9 +1078,11 @@
           [installed-ok : bool
             (match out-program
               [(Program decls-box)
-                (match (ast.ast-decl-list-step (deref decls-box))
-                  [(Cons first _)
-                    (match first
+                (let
+                  [decls : ast.AstDeclList (deref decls-box)]
+                  (and
+                    (> (ast.ast-decl-list-len (& decls)) 0)
+                    (match (ast.ast-decl-list-ref-borrowed (& decls) 0)
                       [(Def _ _ maybe-ty body)
                         (match maybe-ty
                           [(Some ty)
@@ -1102,8 +1093,7 @@
                                 (compiler-ast-global-shared-binary? body ptr-id)]
                               [_ false])]
                           [_ false])]
-                      [_ false])]
-                  [_ false])])]
+                      [_ false])))])]
           (unsafe
             (ast.ast-node-pool-context-install! active-before))
           (and
@@ -1173,26 +1163,20 @@
       (string.copy "decls:stdlib.clone/Clone(root-a root-b)")]
     [program : ast.AstProgram
       (ast.ast-program
-        (ast.ast-decl-cons
+        (ast.ast-decl-list-cons-owned
+          (compiler-ast-generated-key-decl
+            "clone-a"
+            "decls:stdlib.clone/Clone(root-a root-b)"
+            body)
           (&
-            (compiler-ast-generated-key-decl
-              "clone-a"
-              "decls:stdlib.clone/Clone(root-a root-b)"
-              body))
-          (&
-            (ast.ast-decl-cons
+            (ast.ast-decl-list-cons-owned
+              (compiler-ast-generated-key-decl
+                "clone-b"
+                "decls:stdlib.clone/Clone(root-a root-b)"
+                body)
               (&
-                (compiler-ast-generated-key-decl
-                  "clone-b"
-                  "decls:stdlib.clone/Clone(root-a root-b)"
-                  body))
-              (&
-                (ast.ast-decl-cons
-                  (&
-                    (compiler-ast-generated-key-decl
-                      "clone-c"
-                      third-source
-                      body))
+                (ast.ast-decl-list-cons-owned
+                  (compiler-ast-generated-key-decl "clone-c" third-source body)
                   (& (ast.ast-decl-list-new))))))))]
     [source-first
       (match (& program)
@@ -1266,12 +1250,11 @@
     [appended-name-id : i64 (ci.intern-generated-name "appended")]
     [program : ast.AstProgram
       (ast.ast-program
-        (ast.ast-decl-cons
-          (&
-            (ast.ast-decl-def-id
-              appended-name-id
-              (Some (Ptr source-type))
-              source-expr))
+        (ast.ast-decl-list-cons-owned
+          (ast.ast-decl-def-id
+            appended-name-id
+            (Some (Ptr source-type))
+            source-expr)
           (& (ast.ast-decl-list-new))))]
     [copied : ast.AstProgramCompaction
       (ast.ast-program-copy-append-with-pools
@@ -1286,21 +1269,19 @@
           (compiler-ast-context-expr-int-lit? out-pools 0 111)
           (match out-program
             [(Program decls-box)
-              (match (ast.ast-decl-list-step (deref decls-box))
-                [(Cons decl rest)
-                  (match decl
+              (let
+                [decls : ast.AstDeclList (deref decls-box)]
+                (and
+                  (= (ast.ast-decl-list-len (& decls)) 1)
+                  (match (ast.ast-decl-list-ref-borrowed (& decls) 0)
                     [(Def _ _ maybe-type body)
                       (and
                         (compiler-ast-context-expr-int-lit? out-pools body 222)
                         (match maybe-type
                           [(Some (Ptr inner))
                             (compiler-ast-context-type-i64? out-pools inner)]
-                          [_ false])
-                        (match (ast.ast-decl-list-step rest)
-                          [(Nil) true]
                           [_ false]))]
-                    [_ false])]
-                [_ false])]))])))
+                    [_ false])))]))])))
 
 (define (compiler-ast-compaction-borrow-child-smoke?) : bool
   (let
@@ -1320,8 +1301,8 @@
         (Borrow false (ast.ast-borrow-lifetime-to-id Inferred) spanned-id))]
     [program : ast.AstProgram
       (ast.ast-program
-        (ast.ast-decl-cons
-          (& (ast.ast-decl-def-id name No borrow-id))
+        (ast.ast-decl-list-cons-owned
+          (ast.ast-decl-def-id name No borrow-id)
           (& (ast.ast-decl-list-new))))]
     [compacted : ast.AstProgramCompaction
       (ast.ast-program-compact-with-pools
@@ -1333,9 +1314,11 @@
       [(AstProgramCompaction out-program out-pools)
         (match out-program
           [(Program decls-box)
-            (match (ast.ast-decl-list-step (deref decls-box))
-              [(Cons decl _)
-                (match decl
+            (let
+              [decls : ast.AstDeclList (deref decls-box)]
+              (and
+                (> (ast.ast-decl-list-len (& decls)) 0)
+                (match (ast.ast-decl-list-ref-borrowed (& decls) 0)
                   [(Def _ _ _ body)
                     (match (ast.ast-node-pool-context-expr-get out-pools body)
                       [(Borrow mutable lifetime-id inner)
@@ -1355,8 +1338,7 @@
                                 [_ false])]
                             [_ false]))]
                       [_ false])]
-                  [_ false])]
-              [_ false])])])))
+                  [_ false])))])])))
 
 (define (compiler-ast-compaction-string-def-ok?
   [pools : (& pools ast.AstNodePoolContext)]
@@ -1543,86 +1525,78 @@
     [dispatch-name-id : i64 (ci.intern-generated-name "dispatch")]
     [program : ast.AstProgram
       (ast.ast-program
-        (ast.ast-decl-cons
+        (ast.ast-decl-list-cons-owned
+          (ast.ast-decl-def-id
+            text-name-id
+            (Some (Ref cbi.compiler-builtin-id-fix-value source-i64-ty))
+            text-expr)
           (&
-            (ast.ast-decl-def-id
-              text-name-id
-              (Some (Ref cbi.compiler-builtin-id-fix-value source-i64-ty))
-              text-expr))
-          (&
-            (ast.ast-decl-cons
-              (& (ast.ast-decl-def-id bin-name-id No binary-expr))
+            (ast.ast-decl-list-cons-owned
+              (ast.ast-decl-def-id bin-name-id No binary-expr)
               (&
-                (ast.ast-decl-cons
+                (ast.ast-decl-list-cons-owned
+                  (Import
+                    (ast.AstDeclMeta.Runtime 0)
+                    (Spec
+                      (Module)
+                      "pkg.module"
+                      (Some (ci.intern-generated-name "pkg.module"))
+                      (Some (ci.intern-generated-name "pkg"))
+                      (box (ast.ast-source-span 1 1 1 1))))
                   (&
-                    (Import
-                      (ast.AstDeclMeta.Runtime 0)
-                      (Spec
-                        (Module)
-                        "pkg.module"
-                        (Some (ci.intern-generated-name "pkg.module"))
-                        (Some (ci.intern-generated-name "pkg"))
-                        (box (ast.ast-source-span 1 1 1 1)))))
-                  (&
-                    (ast.ast-decl-cons
+                    (ast.ast-decl-list-cons-owned
+                      (ast.ast-decl-extern-id
+                        native-name-id
+                        (Function)
+                        (Metadata
+                          (C)
+                          (ci.intern-id-from-renderable
+                            (ci.intern-generated-name "native_symbol"))
+                          links
+                          (ast.ast-extern-metadata-flags true false)
+                          No)
+                        (I64))
                       (&
-                        (ast.ast-decl-extern-id
-                          native-name-id
-                          (Function)
-                          (Metadata
-                            (C)
-                            (ci.intern-id-from-renderable
-                              (ci.intern-generated-name "native_symbol"))
-                            links
-                            (ast.ast-extern-metadata-flags true false)
-                            No)
-                          (I64)))
-                      (&
-                        (ast.ast-decl-cons
+                        (ast.ast-decl-list-cons-owned
+                          (Import
+                            (ast.AstDeclMeta.Runtime 0)
+                            (Spec
+                              (ast.ast-import-kind-macro macro-call No)
+                              ""
+                              No
+                              No
+                              (box (ast.ast-source-span 2 1 2 1))))
                           (&
-                            (Import
-                              (ast.AstDeclMeta.Runtime 0)
-                              (Spec
-                                (ast.ast-import-kind-macro macro-call No)
-                                ""
-                                No
-                                No
-                                (box (ast.ast-source-span 2 1 2 1)))))
-                          (&
-                            (ast.ast-decl-cons
+                            (ast.ast-decl-list-cons-owned
+                              (Import
+                                (ast.AstDeclMeta.Runtime 0)
+                                (Spec
+                                  (ast.ast-import-kind-macro-decls
+                                    macro-call
+                                    No)
+                                  ""
+                                  No
+                                  No
+                                  (box (ast.ast-source-span 3 1 3 1))))
                               (&
-                                (Import
-                                  (ast.AstDeclMeta.Runtime 0)
-                                  (Spec
-                                    (ast.ast-import-kind-macro-decls
-                                      macro-call
-                                      No)
-                                    ""
-                                    No
-                                    No
-                                    (box (ast.ast-source-span 3 1 3 1)))))
-                              (&
-                                (ast.ast-decl-cons
+                                (ast.ast-decl-list-cons-owned
+                                  (ast.ast-decl-def-dispatch-id
+                                    dispatch-name-id
+                                    variants)
                                   (&
-                                    (ast.ast-decl-def-dispatch-id
-                                      dispatch-name-id
-                                      variants))
-                                  (&
-                                    (ast.ast-decl-cons
+                                    (ast.ast-decl-list-cons-owned
+                                      (DefStructLifetimes
+                                        (ast.AstDeclMeta.Runtime 0)
+                                        0
+                                        lifetimes
+                                        (ast.ast-struct-repr-default)
+                                        (No)
+                                        (ast.ast-field-def-list-new))
                                       (&
-                                        (DefStructLifetimes
-                                          (ast.AstDeclMeta.Runtime 0)
-                                          0
-                                          lifetimes
-                                          (ast.ast-struct-repr-default)
-                                          (No)
-                                          (ast.ast-field-def-list-new)))
-                                      (&
-                                        (ast.ast-decl-cons
-                                          (&
-                                            (IncludeStr
-                                              include-name-id
-                                              "data.txt"))
+                                        (ast.ast-decl-list-cons-owned
+                                          (IncludeStr
+                                            include-name-id
+                                            "data.txt")
                                           (& (ast.ast-decl-list-new))))))))))))))))))))]
     [compacted : ast.AstProgramCompaction
       (ast.ast-program-compact-with-pools
@@ -1670,7 +1644,7 @@
     [(Module name) (string.eq (ci.intern-str name) expected)]
     [_ false]))
 
-(define (compiler-ast-decl-cons-growth-smoke?) : bool
+(define (compiler-ast-decl-prepend-growth-smoke?) : bool
   (let
     [i : i64 15]
     [decls : ast.AstDeclList (ast.ast-decl-list-new)]
@@ -1684,40 +1658,40 @@
         [path : String (str_cat.str-cat "p" suffix)]
         (set!
           decls
-          (ast.ast-decl-cons (& (ast.ast-decl-module-id module-id)) (& decls)))
+          (ast.ast-decl-list-cons-owned
+            (ast.ast-decl-module-id module-id)
+            (& decls)))
         (set! paths (ast.ast-decl-root-path-cons path paths))
         (set!
           modules
           (ast.ast-decl-module-list-prepend-builder-id module-id modules))
         (-= i 1)))
-    (let
-      [tail : ast.AstDeclList (ast_tests.ast-decl-list-tail decls)]
-      (and
-        (= (ast.ast-decl-list-len (& decls)) 16)
-        (= (ast.ast-decl-path-list-len (& paths)) 16)
-        (= (ast.ast-decl-module-list-len (& modules)) 16)
-        (compiler-ast-decl-list-module-name? decls 0 "m0")
-        (compiler-ast-decl-list-module-name? decls 7 "m7")
-        (compiler-ast-decl-list-module-name? decls 15 "m15")
-        (compiler-ast-decl-list-module-name? tail 0 "m1")
-        (string.eq (ast.ast-decl-path-list-get (& paths) 0 "") "p0")
-        (string.eq (ast.ast-decl-path-list-get (& paths) 15 "") "p15")
-        (string.eq (ast_tests.ast-decl-module-list-get (& modules) 0 "") "m0")
-        (string.eq (ast_tests.ast-decl-module-list-get (& modules) 15 "") "m15")))))
+    (and
+      (= (ast.ast-decl-list-len (& decls)) 16)
+      (= (ast.ast-decl-path-list-len (& paths)) 16)
+      (= (ast.ast-decl-module-list-len (& modules)) 16)
+      (compiler-ast-decl-list-module-name? decls 0 "m0")
+      (compiler-ast-decl-list-module-name? decls 7 "m7")
+      (compiler-ast-decl-list-module-name? decls 15 "m15")
+      (compiler-ast-decl-list-module-name? decls 1 "m1")
+      (string.eq (ast.ast-decl-path-list-get (& paths) 0 "") "p0")
+      (string.eq (ast.ast-decl-path-list-get (& paths) 15 "") "p15")
+      (string.eq (ast_tests.ast-decl-module-list-get (& modules) 0 "") "m0")
+      (string.eq (ast_tests.ast-decl-module-list-get (& modules) 15 "") "m15"))))
 
-(define (compiler-ast-decl-cons-pure-smoke?) : bool
+(define (compiler-ast-decl-prepend-pure-smoke?) : bool
   (let
     [tail-id : i64 (ci.intern-generated-name "tail")]
     [left-id : i64 (ci.intern-generated-name "left")]
     [right-id : i64 (ci.intern-generated-name "right")]
     [tail : ast.AstDeclList
-      (ast.ast-decl-cons
-        (& (ast.ast-decl-module-id tail-id))
+      (ast.ast-decl-list-cons-owned
+        (ast.ast-decl-module-id tail-id)
         (& (ast.ast-decl-list-new)))]
     [left : ast.AstDeclList
-      (ast.ast-decl-cons (& (ast.ast-decl-module-id left-id)) (& tail))]
+      (ast.ast-decl-list-cons-owned (ast.ast-decl-module-id left-id) (& tail))]
     [right : ast.AstDeclList
-      (ast.ast-decl-cons (& (ast.ast-decl-module-id right-id)) (& tail))]
+      (ast.ast-decl-list-cons-owned (ast.ast-decl-module-id right-id) (& tail))]
     (and
       (compiler-ast-decl-list-module-name? left 0 "left")
       (compiler-ast-decl-list-module-name? left 1 "tail")
@@ -2713,12 +2687,11 @@
         (&mut body)
         (ast.ast-expr-list-get views index -1)))
     (ast.ast-program
-      (ast.ast-decl-cons
-        (&
-          (ast.ast-decl-def-id
-            (ci.intern-generated-name "reserve")
-            No
-            (ast.ast-node-pool-context-expr-push pools (Unsafe body))))
+      (ast.ast-decl-list-cons-owned
+        (ast.ast-decl-def-id
+          (ci.intern-generated-name "reserve")
+          No
+          (ast.ast-node-pool-context-expr-push pools (Unsafe body)))
         (& (ast.ast-decl-list-new))))))
 
 ;; The compacted views, in program order.
@@ -3046,8 +3019,8 @@
       [segments (ast.ast-node-pool-context-expr-segment-count reader)]
       [program
         (ast.ast-program
-          (ast.ast-decl-cons
-            (& (ast.ast-decl-def-id (ci.intern-generated-name "live") No view))
+          (ast.ast-decl-list-cons-owned
+            (ast.ast-decl-def-id (ci.intern-generated-name "live") No view)
             (& (ast.ast-decl-list-new))))]
       (match (ast.ast-program-compact-with-pools reader dest (& program) true)
         [(AstProgramCompaction (Program decls) pools)
@@ -4796,8 +4769,8 @@
         (ast.ast-expr-list-push (&mut items) prefix))]
     [root-id : i64 (ast.ast-node-pool-context-expr-push pools (Tuple items))]
     [decls : ast.AstDeclList
-      (ast.ast-decl-cons
-        (& (ast.ast-decl-def-id (ci.intern "c356-root") No root-id))
+      (ast.ast-decl-list-cons-owned
+        (ast.ast-decl-def-id (ci.intern "c356-root") No root-id)
         (& (ast.ast-decl-list-new)))]
     [program : ast.AstProgram (Program (box decls))]
     [end : i64 (ast.ast-node-pool-context-expr-len pools)]
@@ -4861,8 +4834,8 @@
                   [_ false]))]
             ;; Non-persist compaction parity on the acyclic subtree (e-if).
             [acyc-decls : ast.AstDeclList
-              (ast.ast-decl-cons
-                (& (ast.ast-decl-def-id (ci.intern "c356-acyc") No e-if))
+              (ast.ast-decl-list-cons-owned
+                (ast.ast-decl-def-id (ci.intern "c356-acyc") No e-if)
                 (& (ast.ast-decl-list-new)))]
             [acyc-prog : ast.AstProgram (Program (box acyc-decls))]
             [dest-pools : ast.AstNodePoolContext
@@ -5150,8 +5123,8 @@
   (unless (compiler-ast-context-owner-identity-smoke?) (return 17))
   (unless (compiler-ast-program-compaction-smoke? false) (return 5))
   (unless (compiler-ast-program-copy-append-smoke?) (return 13))
-  (unless (compiler-ast-decl-cons-growth-smoke?) (return 6))
-  (unless (compiler-ast-decl-cons-pure-smoke?) (return 7))
+  (unless (compiler-ast-decl-prepend-growth-smoke?) (return 6))
+  (unless (compiler-ast-decl-prepend-pure-smoke?) (return 7))
   (unless (compiler-ast-program-compaction-string-payloads-smoke?) (return 8))
   (unless (compiler-ast-compat-context-set-smoke?) (return 9))
   (unless (compiler-ast-context-clone-types-only-smoke?) (return 10))

@@ -1497,24 +1497,20 @@
 
 (define (tltest-main-decls [tests : (& tests (__tl_dyn-array InlineTest))])
   (:cold) : ast.AstDeclList
-  (ast.ast-decl-cons
-    (& (ast.ast-decl-module-id (tltest-empty-name-id)))
-    (&
-      (ast.ast-decl-cons
-        (& (tltest-runtime-import))
-        (&
-          (ast.ast-decl-cons
-            (&
-              (tltest-executable-main
-                (ast.ast-expr-if
-                  (ast.ast-expr-binary
-                    (Eq)
-                    (tltest-call-expr-id
-                      (tltest-protocol-call-id "selected-file"))
-                    (tltest-int-expr 0))
-                  (tltest-file-runner-expr tests)
-                  (tltest-int-expr 2))))
-            (& (ast.ast-decl-list-new))))))))
+  (ast.ast-decl-list-prepend-builder
+    (ast.ast-decl-module-id (tltest-empty-name-id))
+    (ast.ast-decl-list-prepend-builder
+      (tltest-runtime-import)
+      (ast.ast-decl-list-prepend-builder
+        (tltest-executable-main
+          (ast.ast-expr-if
+            (ast.ast-expr-binary
+              (Eq)
+              (tltest-call-expr-id (tltest-protocol-call-id "selected-file"))
+              (tltest-int-expr 0))
+            (tltest-file-runner-expr tests)
+            (tltest-int-expr 2)))
+        (ast.ast-decl-list-new)))))
 
 (define (tltest-main-paths [source : (& str)])
   (:cold) : ast.AstDeclPathList
@@ -2241,55 +2237,47 @@
   (:cold) : InlineRuntimeDecls
   (let
     [names : tltest_name_map.Map (tltest-reachable-names session (& decls))]
-    [cur-decls : ast.AstDeclList decls]
-    [path-index : i64 0]
+    [count : i64 (ast.ast-decl-list-len (& decls))]
     [result-decls : ast.AstDeclList (ast.ast-decl-list-new)]
     [result-paths : ast.AstDeclPathList (ast.ast-decl-path-list-new)]
     [origins : parser.CompilerParseDeclOriginAliasVec
-      (parser.compiler-parse-decl-origin-alias-vec-with-capacity
-        (ast.ast-decl-list-len (& cur-decls)))]
-    [done : bool false]
-    (while (not done)
-      (match (ast.ast-decl-list-step cur-decls)
-        [(Nil) (set! done true)]
-        [(Cons decl rest)
-          (let
-            [decl-path : String
-              (ast.ast-decl-path-list-get (& paths) path-index "")]
-            [decl-owner-id : i64
-              (ast.ast-decl-path-list-owner-id
-                (& paths)
-                path-index
-                cbi.compiler-builtin-id-fix-empty)]
-            [decl-prov-id : i64
-              (ast.ast-decl-path-list-provenance-id
-                (& paths)
-                path-index
-                decl-owner-id)]
-            (when
-              (or
-                (tltest-reachable-runtime-decl? session (& decl) (& names))
-                (tltest-tli-hydrated-extern-decl?
-                  (& decl)
-                  (& decl-path)
-                  decl-owner-id
-                  decl-prov-id))
-              (parser.compiler-parse-decl-origin-alias-vec-push-key-slot!
-                (&mut origins)
-                (ast.ast-decl-list-len (& result-decls))
-                1
-                (parser.compiler-parse-decl-list-storage-key (& cur-decls))
-                cur-decls.offset
-                (& decl)
-                false)
-              (ast.ast-decl-list-push (&mut result-decls) decl)
-              (ast.ast-decl-path-list-push-with-owner-and-provenance-id
-                (&mut result-paths)
-                decl-path
-                decl-owner-id
-                decl-prov-id))
-            (set! cur-decls rest)
-            (+= path-index 1))]))
+      (parser.compiler-parse-decl-origin-alias-vec-with-capacity count)]
+    (for [index (iterator.range 0 count)]
+      (let
+        [decl (ast.ast-decl-list-ref-borrowed (& decls) index)]
+        [decl-path : String (ast.ast-decl-path-list-get (& paths) index "")]
+        [decl-owner-id : i64
+          (ast.ast-decl-path-list-owner-id
+            (& paths)
+            index
+            cbi.compiler-builtin-id-fix-empty)]
+        [decl-prov-id : i64
+          (ast.ast-decl-path-list-provenance-id (& paths) index decl-owner-id)]
+        (when
+          (or
+            (tltest-reachable-runtime-decl? session decl (& names))
+            (tltest-tli-hydrated-extern-decl?
+              decl
+              (& decl-path)
+              decl-owner-id
+              decl-prov-id))
+          (parser.compiler-parse-decl-origin-alias-vec-push-key-slot!
+            (&mut origins)
+            (ast.ast-decl-list-len (& result-decls))
+            1
+            (parser.compiler-parse-decl-list-storage-key (& decls))
+            (+ decls.offset index)
+            decl
+            false)
+          (ast.ast-decl-list-push-from
+            (&mut result-decls)
+            (& decls.slots)
+            (+ decls.offset index))
+          (ast.ast-decl-path-list-push-with-owner-and-provenance-id
+            (&mut result-paths)
+            decl-path
+            decl-owner-id
+            decl-prov-id))))
     (parser.compiler-parse-decl-origin-alias-vec-register!
       (& result-decls)
       (& origins))
@@ -7674,34 +7662,29 @@
       (ast.ast-decl-list-ref-borrowed (& src-decls) 0)
       false))
   (let
-    [cur-decls : ast.AstDeclList src-decls]
-    [path-index : i64 0]
-    [done : bool false]
-    (while (not done)
-      (match (ast.ast-decl-list-step cur-decls)
-        [(Nil) (set! done true)]
-        [(Cons decl rest-decls)
-          (let
-            [decl-path : String
-              (ast.ast-decl-path-list-get (& src-paths) path-index "")]
-            [decl-owner-id : i64
-              (ast.ast-decl-path-list-owner-id
-                (& src-paths)
-                path-index
-                cbi.compiler-builtin-id-fix-empty)]
-            [decl-prov-id : i64
-              (ast.ast-decl-path-list-provenance-id
-                (& src-paths)
-                path-index
-                decl-owner-id)]
-            (ast.ast-decl-list-push dst-decls decl)
-            (ast.ast-decl-path-list-push-with-owner-and-provenance-id
-              dst-paths
-              decl-path
-              decl-owner-id
-              decl-prov-id)
-            (set! cur-decls rest-decls)
-            (+= path-index 1))]))))
+    [count : i64 (ast.ast-decl-list-len (& src-decls))]
+    (for [index (iterator.range 0 count)]
+      (let
+        [decl-path : String (ast.ast-decl-path-list-get (& src-paths) index "")]
+        [decl-owner-id : i64
+          (ast.ast-decl-path-list-owner-id
+            (& src-paths)
+            index
+            cbi.compiler-builtin-id-fix-empty)]
+        [decl-prov-id : i64
+          (ast.ast-decl-path-list-provenance-id
+            (& src-paths)
+            index
+            decl-owner-id)]
+        (ast.ast-decl-list-push-from
+          dst-decls
+          (& src-decls.slots)
+          (+ src-decls.offset index))
+        (ast.ast-decl-path-list-push-with-owner-and-provenance-id
+          dst-paths
+          decl-path
+          decl-owner-id
+          decl-prov-id)))))
 
 (define (tltest-combined-load
   [paths : (& cli_svec.Vec)]

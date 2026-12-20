@@ -69,55 +69,67 @@
       pools)
       [(Err message) (io.panic message)]
       [(Ok (Program declarations))
-        (match (ast.ast-decl-list-step (deref declarations))
-          [(Cons (DefMacro _ _ params _ body) _)
-            (let
-              [context : producer.TlciNativeSourceContext
-                (producer.tlci-native-source-context-new
-                  (ast.ast-node-pool-context-capture-active)
-                  (parser.compiler-parse-state-owner
-                    (parser.compiler-parse-state-control-addr (& parse-state))))]
-              [names : (__tl_dyn-array String) (__tl_make-array "probe/probe")]
-              [captures : producer.TlciNativeMacroCaptures
-                (producer.tlci-native-macro-captures-new)]
-              [_capture : unit
-                (producer.tlci-native-macro-captures-push!
-                  (&mut captures)
-                  (producer.TlciNativeMacroCapture "probe/probe" params 0 body))]
-              [generated : String
-                (producer.embedded-native-source
-                  (& context)
-                  (& names)
-                  (& captures))]
-              (test.assert-i64-eq
-                (array-ref producer.embedded-stdlib-tlci-native-report-count 0)
-                expected-native
-                "native entry count")
-              (test.assert-i64-eq
-                (occurrences (& generated) "$tlci-unsupported")
-                0
-                "the failure sentinel must not reach generated source")
-              (test.assert-i64-eq
-                (occurrences
-                  (& generated)
-                  "(:export-symbol \"tlci_macro_entry_0\")")
-                1
-                "native bodies and fallback shells expose a Platform C entry")
-              (test.assert-i64-eq
-                (occurrences
-                  (&
+        (let
+          [decls : ast.AstDeclList (deref declarations)]
+          (if (<= (ast.ast-decl-list-len (& decls)) 0)
+            (io.panic "source fixture must contain a macro")
+            (match (ast.ast-decl-list-ref-borrowed (& decls) 0)
+              [(DefMacro _ _ params _ body)
+                (let
+                  [context : producer.TlciNativeSourceContext
+                    (producer.tlci-native-source-context-new
+                      (ast.ast-node-pool-context-capture-active)
+                      (parser.compiler-parse-state-owner
+                        (parser.compiler-parse-state-control-addr
+                          (& parse-state))))]
+                  [names : (__tl_dyn-array String)
+                    (__tl_make-array "probe/probe")]
+                  [captures : producer.TlciNativeMacroCaptures
+                    (producer.tlci-native-macro-captures-new)]
+                  [_capture : unit
+                    (producer.tlci-native-macro-captures-push!
+                      (&mut captures)
+                      (producer.TlciNativeMacroCapture
+                        "probe/probe"
+                        (ast.clone-ast-macro-param-list params)
+                        0
+                        body))]
+                  [generated : String
+                    (producer.embedded-native-source
+                      (& context)
+                      (& names)
+                      (& captures))]
+                  (test.assert-i64-eq
                     (array-ref
-                      producer.embedded-stdlib-tlci-native-report-reasons
-                      0))
-                  "probe/probe\t")
-                (- 1 expected-native)
-                "only unsupported bodies report a registration shell")
-              (test.assert-i64-eq
-                (array-ref producer.embedded-native-local-len 0)
-                0
-                "failed and successful binding scopes are restored")
-              generated)]
-          [_ (io.panic "source fixture must contain a macro")])]
+                      producer.embedded-stdlib-tlci-native-report-count
+                      0)
+                    expected-native
+                    "native entry count")
+                  (test.assert-i64-eq
+                    (occurrences (& generated) "$tlci-unsupported")
+                    0
+                    "the failure sentinel must not reach generated source")
+                  (test.assert-i64-eq
+                    (occurrences
+                      (& generated)
+                      "(:export-symbol \"tlci_macro_entry_0\")")
+                    1
+                    "native bodies and fallback shells expose a Platform C entry")
+                  (test.assert-i64-eq
+                    (occurrences
+                      (&
+                        (array-ref
+                          producer.embedded-stdlib-tlci-native-report-reasons
+                          0))
+                      "probe/probe\t")
+                    (- 1 expected-native)
+                    "only unsupported bodies report a registration shell")
+                  (test.assert-i64-eq
+                    (array-ref producer.embedded-native-local-len 0)
+                    0
+                    "failed and successful binding scopes are restored")
+                  generated)]
+              [_ (io.panic "source fixture must contain a macro")])))]
       [_ (io.panic "source fixture must contain a program")])))
 
 ;; Refs #9341.
@@ -610,97 +622,115 @@
       pools)
       [(Err message) (io.panic message)]
       [(Ok (Program declarations))
-        (match (ast.ast-decl-list-step (deref declarations))
-          [(Cons (DefMacro _ _ params _ body) _)
-            (let
-              [context : producer.TlciNativeSourceContext
-                (producer.tlci-native-source-context-new
-                  (ast.ast-node-pool-context-capture-active)
-                  (parser.compiler-parse-state-owner
-                    (parser.compiler-parse-state-control-addr (& parse-state))))]
-              [names : (__tl_dyn-array String) (__tl_make-array "probe/probe")]
-              [captures : producer.TlciNativeMacroCaptures
-                (producer.tlci-native-macro-captures-new)]
-              [_capture : unit
-                (producer.tlci-native-macro-captures-push!
-                  (&mut captures)
-                  (producer.TlciNativeMacroCapture "probe/probe" params 0 body))]
-              [_normal-mode : unit
-                (producer.embedded-native-full-blocker-report-set! false)]
-              [normal : String
-                (producer.embedded-native-source
-                  (& context)
-                  (& names)
-                  (& captures))]
-              [normal-reasons : String (producer-owner-reasons)]
-              [normal-native : i64
-                (array-ref producer.embedded-stdlib-tlci-native-report-count 0)]
-              [_full-mode : unit
-                (producer.embedded-native-full-blocker-report-set! true)]
-              [full : String
-                (producer.embedded-native-source
-                  (& context)
-                  (& names)
-                  (& captures))]
-              [full-reasons : String
-                (string.copy
-                  (&
+        (let
+          [decls : ast.AstDeclList (deref declarations)]
+          (if (<= (ast.ast-decl-list-len (& decls)) 0)
+            (io.panic "template fixture must contain a macro")
+            (match (ast.ast-decl-list-ref-borrowed (& decls) 0)
+              [(DefMacro _ _ params _ body)
+                (let
+                  [context : producer.TlciNativeSourceContext
+                    (producer.tlci-native-source-context-new
+                      (ast.ast-node-pool-context-capture-active)
+                      (parser.compiler-parse-state-owner
+                        (parser.compiler-parse-state-control-addr
+                          (& parse-state))))]
+                  [names : (__tl_dyn-array String)
+                    (__tl_make-array "probe/probe")]
+                  [captures : producer.TlciNativeMacroCaptures
+                    (producer.tlci-native-macro-captures-new)]
+                  [_capture : unit
+                    (producer.tlci-native-macro-captures-push!
+                      (&mut captures)
+                      (producer.TlciNativeMacroCapture
+                        "probe/probe"
+                        (ast.clone-ast-macro-param-list params)
+                        0
+                        body))]
+                  [_normal-mode : unit
+                    (producer.embedded-native-full-blocker-report-set! false)]
+                  [normal : String
+                    (producer.embedded-native-source
+                      (& context)
+                      (& names)
+                      (& captures))]
+                  [normal-reasons : String (producer-owner-reasons)]
+                  [normal-native : i64
                     (array-ref
-                      producer.embedded-stdlib-tlci-native-report-full-reasons
-                      0)))]
-              (test.assert-owned-string-eq
-                full
-                normal
-                "diagnostics preserve emitted source")
-              (test.assert-owned-string-eq
-                (producer-owner-reasons)
-                (string.copy (& normal-reasons))
-                "diagnostics preserve first reason")
-              (test.assert-i64-eq
-                normal-native
-                expected-native
-                "ordinary native accounting")
-              (test.assert-i64-eq
-                (array-ref producer.embedded-stdlib-tlci-native-report-count 0)
-                normal-native
-                "diagnostic native accounting")
-              (test.assert-i64-eq
-                (array-ref
-                  producer.embedded-stdlib-tlci-native-report-partial-count
-                  0)
-                0
-                "no partial native entry")
-              (test.assert-i64-eq
-                (array-ref
-                  producer.embedded-stdlib-tlci-native-report-interpreted-arms
-                  0)
-                0
-                "no interpreted native arms")
-              (test.assert-i64-eq
-                (occurrences
-                  (& normal-reasons)
-                  (str_cat.str-cat "probe/probe\t" (string.copy blocker) "\n"))
-                (- 1 expected-native)
-                "unsupported template keeps its registration shell")
-              (test.assert-i64-eq
-                (occurrences
-                  (& full-reasons)
-                  (str_cat.str-cat
-                    "probe/probe\tblocked\t"
-                    (string.copy blocker)
-                    "\n"))
-                (- 1 expected-native)
-                "template blocker is named and deduplicated")
-              (test.assert-i64-eq
-                (occurrences
-                  (& full-reasons)
-                  "probe/probe\tblocked\ttemplate-node:try\n")
-                expected-later-blocker
-                "walk continues to a later unsupported sibling")
-              (test.assert-true
-                (not producer.embedded-native-full-blocker-diagnostic-active)
-                "diagnostic mode is cleared"))]
-          [_ (io.panic "template fixture must contain a macro")])]
+                      producer.embedded-stdlib-tlci-native-report-count
+                      0)]
+                  [_full-mode : unit
+                    (producer.embedded-native-full-blocker-report-set! true)]
+                  [full : String
+                    (producer.embedded-native-source
+                      (& context)
+                      (& names)
+                      (& captures))]
+                  [full-reasons : String
+                    (string.copy
+                      (&
+                        (array-ref
+                          producer.embedded-stdlib-tlci-native-report-full-reasons
+                          0)))]
+                  (test.assert-owned-string-eq
+                    full
+                    normal
+                    "diagnostics preserve emitted source")
+                  (test.assert-owned-string-eq
+                    (producer-owner-reasons)
+                    (string.copy (& normal-reasons))
+                    "diagnostics preserve first reason")
+                  (test.assert-i64-eq
+                    normal-native
+                    expected-native
+                    "ordinary native accounting")
+                  (test.assert-i64-eq
+                    (array-ref
+                      producer.embedded-stdlib-tlci-native-report-count
+                      0)
+                    normal-native
+                    "diagnostic native accounting")
+                  (test.assert-i64-eq
+                    (array-ref
+                      producer.embedded-stdlib-tlci-native-report-partial-count
+                      0)
+                    0
+                    "no partial native entry")
+                  (test.assert-i64-eq
+                    (array-ref
+                      producer.embedded-stdlib-tlci-native-report-interpreted-arms
+                      0)
+                    0
+                    "no interpreted native arms")
+                  (test.assert-i64-eq
+                    (occurrences
+                      (& normal-reasons)
+                      (str_cat.str-cat
+                        "probe/probe\t"
+                        (string.copy blocker)
+                        "\n"))
+                    (- 1 expected-native)
+                    "unsupported template keeps its registration shell")
+                  (test.assert-i64-eq
+                    (occurrences
+                      (& full-reasons)
+                      (str_cat.str-cat
+                        "probe/probe\tblocked\t"
+                        (string.copy blocker)
+                        "\n"))
+                    (- 1 expected-native)
+                    "template blocker is named and deduplicated")
+                  (test.assert-i64-eq
+                    (occurrences
+                      (& full-reasons)
+                      "probe/probe\tblocked\ttemplate-node:try\n")
+                    expected-later-blocker
+                    "walk continues to a later unsupported sibling")
+                  (test.assert-true
+                    (not
+                      producer.embedded-native-full-blocker-diagnostic-active)
+                    "diagnostic mode is cleared"))]
+              [_ (io.panic "template fixture must contain a macro")])))]
       [_ (io.panic "template fixture must contain a program")])))
 
 ;; Run by the TLCI image gate's separately built, short-timeout driver: the
@@ -824,34 +854,30 @@
               [names : (__tl_dyn-array String) (__tl_make-array String 3)]
               [captures : producer.TlciNativeMacroCaptures
                 (producer.tlci-native-macro-captures-new)]
-              [cursor : ast.AstDeclList (deref declarations)]
+              [decls : ast.AstDeclList (deref declarations)]
+              [count : i64 (ast.ast-decl-list-len (& decls))]
               [index : i64 0]
-              [done : bool false]
-              (while (not done)
-                (match (ast.ast-decl-list-step cursor)
-                  [(Nil) (set! done true)]
-                  [(Cons declaration rest)
-                    (match declaration
-                      [(DefMacro _ name params ret body)
-                        (let
-                          [identity : String
-                            (producer.embedded-stdlib-tlci-identity
-                              (& context)
-                              "owner"
-                              name)]
-                          (set! (array-ref names index) (string.copy identity))
-                          (producer.tlci-native-macro-captures-push!
-                            (&mut captures)
-                            (producer.TlciNativeMacroCapture
-                              identity
-                              params
-                              (producer.embedded-native-macro-result-kind
-                                (& context)
-                                ret)
-                              body))
-                          (set! index (+ index 1)))]
-                      [_ (io.panic "owner fixture must contain three macros")])
-                    (set! cursor rest)]))
+              (for [cursor (iterator.range 0 count)]
+                (match (ast.ast-decl-list-ref-borrowed (& decls) cursor)
+                  [(DefMacro _ name params ret body)
+                    (let
+                      [identity : String
+                        (producer.embedded-stdlib-tlci-identity
+                          (& context)
+                          "owner"
+                          name)]
+                      (set! (array-ref names index) (string.copy identity))
+                      (producer.tlci-native-macro-captures-push!
+                        (&mut captures)
+                        (producer.TlciNativeMacroCapture
+                          identity
+                          (ast.clone-ast-macro-param-list params)
+                          (producer.embedded-native-macro-result-kind
+                            (& context)
+                            ret)
+                          body))
+                      (set! index (+ index 1)))]
+                  [_ (io.panic "owner fixture must contain three macros")]))
               (unless (= index 3) (io.panic "owner fixture macro count"))
               (let
                 [generated : String

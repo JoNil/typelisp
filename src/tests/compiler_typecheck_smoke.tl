@@ -2698,13 +2698,13 @@
     "target/tc_state_entry.tl"
     (& source))
     [(Ok (Program decls-box))
-      (match (ast.ast-decl-list-step (deref decls-box))
-        [(Cons decl _)
+      (let
+        [decls : ast.AstDeclList (deref decls-box)]
+        (if (<= (ast.ast-decl-list-len (& decls)) 0)
+          (io.panic "typecheck: generated import fixture parsed no declaration")
           (ast.ast-decl-comptime-decl-with-meta
             (tc_core.macro-generated-meta "state-isolation" "import" key)
-            decl)]
-        [(Nil)
-          (io.panic "typecheck: generated import fixture parsed no declaration")])]
+            (ast.clone-ast-decl (ast.ast-decl-list-ref-borrowed (& decls) 0)))))]
     [(Err diag) (io.panic (diagnostic.compiler-diagnostic-render (deref diag)))]))
 
 ;; A load failure keeps its dependency primary and one actionable import site.
@@ -5063,22 +5063,19 @@
 
 (define (compiler-typecheck-smoke-generated-decl-has-no-semantic-origin?
   [decls : ast.AstDeclList]) : bool
-  (match (ast.ast-decl-list-step decls)
-    [(Nil) false]
-    [(Cons decl rest)
-      (let
-        [rest : ast.AstDeclList rest]
-        (match decl
-          [(DefStruct _ name _ _ _)
-            (if (string.eq (ci.intern-str name) "Generated")
-              (match (parser.compiler-parse-semantic-origin-run (& decls) 0)
+  (let
+    [count : i64 (ast.ast-decl-list-len (& decls))]
+    (for [index (iterator.range 0 count)]
+      (match (ast.ast-decl-list-ref-borrowed (& decls) index)
+        [(DefStruct _ name _ _ _)
+          (when
+            (string.eq (ci.intern-str name) "Generated")
+            (return
+              (match (parser.compiler-parse-semantic-origin-run (& decls) index)
                 [(Some _) false]
-                [(None) true])
-              (compiler-typecheck-smoke-generated-decl-has-no-semantic-origin?
-                rest))]
-          [_
-            (compiler-typecheck-smoke-generated-decl-has-no-semantic-origin?
-              rest)]))]))
+                [(None) true])))]
+        [_ unit]))
+    false))
 
 (define (compiler-typecheck-smoke-generated-semantic-origin-absent-ok?) : bool
   (let

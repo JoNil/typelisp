@@ -889,8 +889,9 @@
     [(Err _) false]))
 
 (define (lazy-semantic-origin-same-defstruct-ok?
-  [decls : (& decls ast.AstDeclList)]) : bool
-  (match (parser.compiler-parse-semantic-origin-run decls 0)
+  [decls : (& decls ast.AstDeclList)]
+  [slot : i64]) : bool
+  (match (parser.compiler-parse-semantic-origin-run decls slot)
     [(Some run)
       (let
         [type-origin : parser.CompilerParseSemanticOrigin
@@ -928,19 +929,21 @@
 (define (lazy-semantic-origin-same-count
   [decls : ast.AstDeclList]
   [count : i64]) : i64
-  (match (ast.ast-decl-list-step decls)
-    [(Nil) count]
-    [(Cons decl rest)
-      (let
-        [rest : ast.AstDeclList rest]
-        (match decl
-          [(DefStruct _ name _ _ _)
-            (if (string.eq (ci.intern-str name) "Same")
-              (if (lazy-semantic-origin-same-defstruct-ok? (& decls))
-                (lazy-semantic-origin-same-count rest (+ count 1))
-                -100)
-              (lazy-semantic-origin-same-count rest count))]
-          [_ (lazy-semantic-origin-same-count rest count)]))]))
+  (let
+    [len : i64 (ast.ast-decl-list-len (& decls))]
+    [out : i64 count]
+    [index : i64 0]
+    (while (< index len)
+      (match (ast.ast-decl-list-ref-borrowed (& decls) index)
+        [(DefStruct _ name _ _ _)
+          (when
+            (string.eq (ci.intern-str name) "Same")
+            (if (lazy-semantic-origin-same-defstruct-ok? (& decls) index)
+              (+= out 1)
+              (return -100)))]
+        [_ unit])
+      (+= index 1))
+    out))
 
 (define (lazy-semantic-origin-import-flatten-ok?) : bool
   (let

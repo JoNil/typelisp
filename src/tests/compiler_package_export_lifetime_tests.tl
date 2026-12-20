@@ -45,14 +45,18 @@
       sources)))
 
 (define (export-test-paths [decls : (& ast.AstDeclList)]) : ast.AstDeclPathList
-  (match (ast.ast-decl-list-step decls)
-    [(Nil) (ast.ast-decl-path-list-new)]
-    [(Cons _ rest)
-      (ast.ast-decl-path-list-prepend-builder-with-owner-and-provenance-id
+  (let
+    [count : i64 (ast.ast-decl-list-len decls)]
+    [out : ast.AstDeclPathList (ast.ast-decl-path-list-with-capacity count)]
+    [index : i64 0]
+    (while (< index count)
+      (ast.ast-decl-path-list-push-with-owner-and-provenance-id
+        (&mut out)
         (string.copy "pkg/src/macros.tl")
         -1
-        -1
-        (export-test-paths rest))]))
+        -1)
+      (+= index 1))
+    out))
 
 (define (export-test-capture [source : String]) : build.ResultBuildPackageTlciExports
   (export-test-capture-with-mode source (Scalar)))

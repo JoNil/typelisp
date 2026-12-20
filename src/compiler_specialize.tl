@@ -17,17 +17,15 @@
 (define (compiler-specialize-decl-list-defines?
   [decls : (& decls ast.AstDeclList)]
   [name : String]) : bool
-  (match (ast.ast-decl-list-step decls)
-    [(Nil) false]
-    [(Cons decl rest)
-      (let
-        [rest : ast.AstDeclList rest]
-        (match (ast.ast-decl-unwrapped-ref (& decl))
-          [(DefFn decl-meta fn-name _ _ _ _)
-            (if (string.eq (spec_ci.intern-str fn-name) name)
-              true
-              (compiler-specialize-decl-list-defines? rest name))]
-          [_ (compiler-specialize-decl-list-defines? rest name)]))]))
+  (let
+    [count : i64 (ast.ast-decl-list-len decls)]
+    (for [index (iterator.range 0 count)]
+      (match (ast.ast-decl-unwrapped-ref
+        (ast.ast-decl-list-ref-borrowed decls index))
+        [(DefFn decl-meta fn-name _ _ _ _)
+          (when (string.eq (spec_ci.intern-str fn-name) name) (return true))]
+        [_ unit]))
+    false))
 
 (import compiler_profile_state as profile_state)
 (cfg (any compile-profile test) (import compiler_profile_counters as counters))
@@ -1454,7 +1452,7 @@
     out))
 
 (define (gen-single-decl-list [decl : (& ast.AstDecl)]) : ast.AstDeclList
-  (ast.ast-decl-cons decl (& (ast.ast-decl-list-new))))
+  (ast.ast-decl-list-singleton (ast.clone-ast-decl decl)))
 
 (define (spec-int-key [n : i64]) : String
   (if (< n 0)

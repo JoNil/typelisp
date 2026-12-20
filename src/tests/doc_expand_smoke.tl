@@ -45,22 +45,23 @@
             intern-state))]
       (match parsed
         [(Ok (Program decls-box))
-          (match (ast.ast-decl-list-step (deref decls-box))
-            [(Cons (DefMacro decl-meta _ params _ _) rest)
-              (and
-                (match (ast.ast-decl-list-step rest)
-                  [(Nil) true]
-                  [_ false])
-                (= (ast.ast-macro-param-list-len (& params)) 1)
-                (string.eq
-                  (doc_expand.doc-ast-macro-param-source
-                    ctx
-                    (ast.ast-macro-param-list-get
-                      (& params)
-                      0
-                      (ast.ast-macro-param-fallback)))
-                  "[T : type (:kind i64 struct)]"))]
-            [_ false])]
+          (let
+            [decls : ast.AstDeclList (deref decls-box)]
+            (and
+              (= (ast.ast-decl-list-len (& decls)) 1)
+              (match (ast.ast-decl-list-ref-borrowed (& decls) 0)
+                [(DefMacro decl-meta _ params _ _)
+                  (and
+                    (= (ast.ast-macro-param-list-len params) 1)
+                    (string.eq
+                      (doc_expand.doc-ast-macro-param-source
+                        ctx
+                        (ast.ast-macro-param-list-get
+                          params
+                          0
+                          (ast.ast-macro-param-fallback)))
+                      "[T : type (:kind i64 struct)]"))]
+                [_ false])))]
         [(Err _) false]))
     (io.panic "doc-expand: macro type-kind constraint signature mismatch")))
 
@@ -80,12 +81,21 @@
             intern-state))]
       (match parsed
         [(Ok (Program decls-box))
-          (match (ast.ast-decl-list-step (deref decls-box))
-            [(Cons (DefStruct _ name repr _ fields) _)
-              (string.eq
-                (doc_expand.doc-ast-struct-signature ctx name "" repr fields)
-                "(defstruct Frame (:repr c) (:align 8)\n  (id u32)\n  (data (Array u8 8) (:align 8)))")]
-            [_ false])]
+          (let
+            [decls : ast.AstDeclList (deref decls-box)]
+            (and
+              (= (ast.ast-decl-list-len (& decls)) 1)
+              (match (ast.ast-decl-list-ref-borrowed (& decls) 0)
+                [(DefStruct _ name repr _ fields)
+                  (string.eq
+                    (doc_expand.doc-ast-struct-signature
+                      ctx
+                      name
+                      ""
+                      (ast.ast-struct-repr-copy repr)
+                      (ast.clone-ast-field-def-list fields))
+                    "(defstruct Frame (:repr c) (:align 8)\n  (id u32)\n  (data (Array u8 8) (:align 8)))")]
+                [_ false])))]
         [(Err _) false]))
     (io.panic "doc-expand: aligned struct signature mismatch")))
 

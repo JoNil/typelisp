@@ -1886,10 +1886,7 @@
       (sym_i64_env.sym-i64-empty))
       [(Ok _ seen)
         (match (compiler_load.compiler-load-source (& path) (& source) seen)
-          [(Ok decls _)
-            (match (ast.ast-decl-list-step decls)
-              [(Nil) true]
-              [_ false])]
+          [(Ok decls _) (= (ast.ast-decl-list-len (& decls)) 0)]
           [(Err _) false])]
       [(Err _) false])))
 

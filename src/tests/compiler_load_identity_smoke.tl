@@ -82,8 +82,7 @@
     [source-id : i64
       (compiler_load.compiler-load-parse-context-name-id module-name)]
     [generated-id : i64 (ci.intern-generated-name (& module-name))]
-    [decls : ast.AstDeclList
-      (ast.ast-decl-cons (& (Module source-id)) (& (ast.ast-decl-list-new)))]
+    [decls : ast.AstDeclList (ast.ast-decl-list-singleton (Module source-id))]
     [fallback-from-source : i64
       (compiler_load.compiler-load-module-fallback-id-for-parse
         (& module-name)

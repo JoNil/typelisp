@@ -669,20 +669,28 @@
       (= (lower.lower-array-var-set-max-offset merged) 4))))
 
 (define (lower-skip-runtime-until-next-module [decls : ast.AstDeclList]) : ast.AstDeclList
-  (match (ast.ast-decl-list-step decls)
-    [(Nil) (ast.ast-decl-list-new)]
-    [(Cons decl rest)
+  (let
+    [count : i64 (ast.ast-decl-list-len (& decls))]
+    [kept : ast.AstDeclList (ast.ast-decl-list-new)]
+    (for [index (iterator.range 0 count)]
       (let
-        [rest : ast.AstDeclList rest]
-        (match (& decl)
-          [(Module _) decls]
+        [decl (ast.ast-decl-list-ref-borrowed (& decls) index)]
+        (match decl
+          [(Module _)
+            (for [rest-index (iterator.range index count)]
+              (ast.ast-decl-list-push-from
+                (&mut kept)
+                (& decls.slots)
+                (+ decls.offset rest-index)))
+            (return kept)]
           [_
-            (let
-              [kept-rest : ast.AstDeclList
-                (lower-skip-runtime-until-next-module rest)]
-              (if (lower.lower-type-decl-ref? (& decl))
-                (ast.ast-decl-list-prepend-builder decl kept-rest)
-                kept-rest))]))]))
+            (when
+              (lower.lower-type-decl-ref? decl)
+              (ast.ast-decl-list-push-from
+                (&mut kept)
+                (& decls.slots)
+                (+ decls.offset index)))])))
+    kept))
 
 (define (lower-compiler-program-with-decl-paths
   [entry-path : String]
@@ -7671,16 +7679,15 @@
     (and
       (=
         (lower.lower-function-decl-count
-          (ast.ast-decl-cons
-            (&
-              (ast.ast-decl-comptime-decl
-                (ast.ast-decl-unsafe (ast.clone-ast-decl (& fn)))))
+          (ast.ast-decl-list-cons-owned
+            (ast.ast-decl-comptime-decl
+              (ast.ast-decl-unsafe (ast.clone-ast-decl (& fn))))
             (& (ast.ast-decl-list-new))))
         1)
       (=
         (lower.lower-function-decl-count
-          (ast.ast-decl-cons
-            (& (ast.ast-decl-unsafe (ast.ast-decl-comptime-decl fn)))
+          (ast.ast-decl-list-cons-owned
+            (ast.ast-decl-unsafe (ast.ast-decl-comptime-decl fn))
             (& (ast.ast-decl-list-new))))
         1))))
 
@@ -14178,37 +14185,31 @@
     (compiler-lower-fs-status-shape-ok?)))
 
 (define (lower-test-decl-list-count [decls : (& decls ast.AstDeclList)]) : i64
-  (match (ast.ast-decl-list-step decls)
-    [(Nil) 0]
-    [(Cons _ rest)
-      (let
-        [rest : ast.AstDeclList rest]
-        (+ 1 (lower-test-decl-list-count rest)))]))
+  (ast.ast-decl-list-len decls))
 
 (define (lower-test-decl-list-defines?
   [decls : (& decls ast.AstDeclList)]
   [name : String]) : bool
-  (match (ast.ast-decl-list-step decls)
-    [(Nil) false]
-    [(Cons decl rest)
+  (let
+    [count : i64 (ast.ast-decl-list-len decls)]
+    (for [index (iterator.range 0 count)]
       (let
-        [rest : ast.AstDeclList rest]
+        [decl (ast.ast-decl-list-ref-borrowed decls index)]
         (match decl
           [(or (DefFn _ found _ _ _ _) (DefEnum _ found _ _)
                (DefEnumLifetimes _ found _ _ _) (DefStruct _ found _ _ _)
                (DefStructLifetimes _ found _ _ _ _))
-            (if (string.eq (tc_core.tc-env-key-name-text found) name)
-              true
-              (lower-test-decl-list-defines? rest name))]
+            (when
+              (string.eq (tc_core.tc-env-key-name-text found) name)
+              (return true))]
           [(Unsafe inner-box)
             (let
-              [inner (& (deref inner-box))]
-              (if (let
-                [arg (ast.ast-decl-cons inner (& (ast.ast-decl-list-new)))]
-                (lower-test-decl-list-defines? arg (string.copy name)))
-                true
-                (lower-test-decl-list-defines? rest name)))]
-          [_ (lower-test-decl-list-defines? rest name)]))]))
+              [arg (ast.ast-decl-list-singleton (ast.clone-ast-decl inner-box))]
+              (when
+                (lower-test-decl-list-defines? (& arg) (string.copy name))
+                (return true)))]
+          [_ unit])))
+    false))
 
 (define (compiler-lower-ast-dce-program) : ast.AstProgram
   (let
@@ -14218,46 +14219,41 @@
     [helper-id : i64 cbi.compiler-builtin-id-fix-helper]
     [dead-id : i64 (lower-test-generated-name-id "dead")]
     (ast.ast-program
-      (ast.ast-decl-cons
+      (ast.ast-decl-list-cons-owned
+        (ast.ast-decl-def-id
+          callback-id
+          No
+          (ast.ast-node-push (Var callback-target-id)))
         (&
-          (ast.ast-decl-def-id
-            callback-id
-            No
-            (ast.ast-node-push (Var callback-target-id))))
-        (&
-          (ast.ast-decl-cons
+          (ast.ast-decl-list-cons-owned
+            (ast.ast-decl-def-fn-id
+              main-id
+              (ast.ast-param-list-new)
+              (I64)
+              (ast.ast-expr-call
+                (ast.ast-node-push (Var helper-id))
+                (ast.ast-expr-list-new)))
             (&
-              (ast.ast-decl-def-fn-id
-                main-id
-                (ast.ast-param-list-new)
-                (I64)
-                (ast.ast-expr-call
-                  (ast.ast-node-push (Var helper-id))
-                  (ast.ast-expr-list-new))))
-            (&
-              (ast.ast-decl-cons
+              (ast.ast-decl-list-cons-owned
+                (ast.ast-decl-def-fn-id
+                  helper-id
+                  (ast.ast-param-list-new)
+                  (I64)
+                  (ast.ast-node-push (Literal (ast.ast-lit-int 7))))
                 (&
-                  (ast.ast-decl-def-fn-id
-                    helper-id
-                    (ast.ast-param-list-new)
-                    (I64)
-                    (ast.ast-node-push (Literal (ast.ast-lit-int 7)))))
-                (&
-                  (ast.ast-decl-cons
+                  (ast.ast-decl-list-cons-owned
+                    (ast.ast-decl-def-fn-id
+                      callback-target-id
+                      (ast.ast-param-list-new)
+                      (I64)
+                      (ast.ast-node-push (Literal (ast.ast-lit-int 11))))
                     (&
-                      (ast.ast-decl-def-fn-id
-                        callback-target-id
-                        (ast.ast-param-list-new)
-                        (I64)
-                        (ast.ast-node-push (Literal (ast.ast-lit-int 11)))))
-                    (&
-                      (ast.ast-decl-cons
-                        (&
-                          (ast.ast-decl-def-fn-id
-                            dead-id
-                            (ast.ast-param-list-new)
-                            (I64)
-                            (ast.ast-node-push (Literal (ast.ast-lit-int 9)))))
+                      (ast.ast-decl-list-cons-owned
+                        (ast.ast-decl-def-fn-id
+                          dead-id
+                          (ast.ast-param-list-new)
+                          (I64)
+                          (ast.ast-node-push (Literal (ast.ast-lit-int 9))))
                         (& (ast.ast-decl-list-new))))))))))))))
 
 (define (compiler-lower-dce-test-symbols-ready?) : bool
@@ -14307,111 +14303,98 @@
 
 (define (compiler-lower-ast-dce-no-main-program) : ast.AstProgram
   (ast.ast-program
-    (ast.ast-decl-cons
+    (ast.ast-decl-list-cons-owned
+      (ast.ast-decl-def-fn-id
+        (lower-test-generated-name-id "helper")
+        (ast.ast-param-list-new)
+        (I64)
+        (ast.ast-node-push (Literal (ast.ast-lit-int 7))))
       (&
-        (ast.ast-decl-def-fn-id
-          (lower-test-generated-name-id "helper")
-          (ast.ast-param-list-new)
-          (I64)
-          (ast.ast-node-push (Literal (ast.ast-lit-int 7)))))
-      (&
-        (ast.ast-decl-cons
-          (&
-            (ast.ast-decl-def-fn-id
-              (lower-test-generated-name-id "dead")
-              (ast.ast-param-list-new)
-              (I64)
-              (ast.ast-node-push (Literal (ast.ast-lit-int 9)))))
+        (ast.ast-decl-list-cons-owned
+          (ast.ast-decl-def-fn-id
+            (lower-test-generated-name-id "dead")
+            (ast.ast-param-list-new)
+            (I64)
+            (ast.ast-node-push (Literal (ast.ast-lit-int 9))))
           (& (ast.ast-decl-list-new)))))))
 
 (define (compiler-lower-macro-body-dce-program) : ast.AstProgram
   (ast.ast-program
-    (ast.ast-decl-cons
+    (ast.ast-decl-list-cons-owned
+      (ast.ast-decl-def-fn-id
+        (lower-test-generated-name-id "main")
+        (ast.ast-param-list-new)
+        (I64)
+        (ast.ast-node-push (Literal (ast.ast-lit-int 0))))
       (&
-        (ast.ast-decl-def-fn-id
-          (lower-test-generated-name-id "main")
-          (ast.ast-param-list-new)
-          (I64)
-          (ast.ast-node-push (Literal (ast.ast-lit-int 0)))))
-      (&
-        (ast.ast-decl-cons
+        (ast.ast-decl-list-cons-owned
+          (ast.ast-decl-def-fn-id
+            (lower-test-generated-name-id "macro-only-helper")
+            (ast.ast-param-list-new)
+            (I64)
+            (ast.ast-node-push (Literal (ast.ast-lit-int 7))))
           (&
-            (ast.ast-decl-def-fn-id
-              (lower-test-generated-name-id "macro-only-helper")
-              (ast.ast-param-list-new)
-              (I64)
-              (ast.ast-node-push (Literal (ast.ast-lit-int 7)))))
-          (&
-            (ast.ast-decl-cons
-              (&
-                (ast.ast-decl-def-macro-id
-                  (lower-test-generated-name-id "macro-uses-helper")
-                  (ast.ast-macro-param-list-new)
-                  (Expr)
-                  (ast.ast-expr-call
-                    (ast.ast-node-push
-                      (Var cbi.compiler-builtin-id-fix-macro_only_helper))
-                    (ast.ast-expr-list-new))))
+            (ast.ast-decl-list-cons-owned
+              (ast.ast-decl-def-macro-id
+                (lower-test-generated-name-id "macro-uses-helper")
+                (ast.ast-macro-param-list-new)
+                (Expr)
+                (ast.ast-expr-call
+                  (ast.ast-node-push
+                    (Var cbi.compiler-builtin-id-fix-macro_only_helper))
+                  (ast.ast-expr-list-new)))
               (& (ast.ast-decl-list-new)))))))))
 
 (define (compiler-lower-stdlib-comptime-runtime-dce-program) : ast.AstProgram
   (ast.ast-program
-    (ast.ast-decl-cons
+    (ast.ast-decl-list-cons-owned
+      (ast.ast-decl-module-id (lower-test-generated-name-id "stdlib.comptime"))
       (&
-        (ast.ast-decl-module-id
-          (lower-test-generated-name-id "stdlib.comptime")))
-      (&
-        (ast.ast-decl-cons
+        (ast.ast-decl-list-cons-owned
+          (ast.ast-decl-def-fn-id
+            (lower-test-generated-name-id "ctfe-runtime-helper")
+            (ast.ast-param-list-new)
+            (I64)
+            (ast.ast-node-push (Literal (ast.ast-lit-int 7))))
           (&
-            (ast.ast-decl-def-fn-id
-              (lower-test-generated-name-id "ctfe-runtime-helper")
-              (ast.ast-param-list-new)
-              (I64)
-              (ast.ast-node-push (Literal (ast.ast-lit-int 7)))))
-          (&
-            (ast.ast-decl-cons
-              (& (ast.ast-decl-module-id (lower-test-generated-name-id "main")))
+            (ast.ast-decl-list-cons-owned
+              (ast.ast-decl-module-id (lower-test-generated-name-id "main"))
               (&
-                (ast.ast-decl-cons
-                  (&
-                    (ast.ast-decl-def-fn-id
-                      (lower-test-generated-name-id "main")
-                      (ast.ast-param-list-new)
-                      (I64)
-                      (ast.ast-node-push (Literal (ast.ast-lit-int 0)))))
+                (ast.ast-decl-list-cons-owned
+                  (ast.ast-decl-def-fn-id
+                    (lower-test-generated-name-id "main")
+                    (ast.ast-param-list-new)
+                    (I64)
+                    (ast.ast-node-push (Literal (ast.ast-lit-int 0))))
                   (& (ast.ast-decl-list-new)))))))))))
 
 (define (compiler-lower-stdlib-comptime-runtime-skip-keeps-types-ok?) : bool
   (let
     [decls : ast.AstDeclList
-      (ast.ast-decl-cons
+      (ast.ast-decl-list-cons-owned
+        (ast.ast-decl-def-fn-id
+          (lower-test-generated-name-id "ctfe-runtime-helper")
+          (ast.ast-param-list-new)
+          (I64)
+          (ast.ast-node-push (Literal (ast.ast-lit-int 7))))
         (&
-          (ast.ast-decl-def-fn-id
-            (lower-test-generated-name-id "ctfe-runtime-helper")
-            (ast.ast-param-list-new)
-            (I64)
-            (ast.ast-node-push (Literal (ast.ast-lit-int 7)))))
-        (&
-          (ast.ast-decl-cons
+          (ast.ast-decl-list-cons-owned
+            (ast.ast-decl-comptime-decl
+              (ast.ast-decl-def-struct-id
+                (lower-test-generated-name-id "ExprClauseList")
+                (ast.ast-struct-repr-default)
+                No
+                (ast.ast-field-def-list-new)))
             (&
-              (ast.ast-decl-comptime-decl
-                (ast.ast-decl-def-struct-id
-                  (lower-test-generated-name-id "ExprClauseList")
-                  (ast.ast-struct-repr-default)
-                  No
-                  (ast.ast-field-def-list-new))))
-            (&
-              (ast.ast-decl-cons
+              (ast.ast-decl-list-cons-owned
+                (ast.ast-decl-module-id (lower-test-generated-name-id "main"))
                 (&
-                  (ast.ast-decl-module-id (lower-test-generated-name-id "main")))
-                (&
-                  (ast.ast-decl-cons
-                    (&
-                      (ast.ast-decl-def-fn-id
-                        (lower-test-generated-name-id "main")
-                        (ast.ast-param-list-new)
-                        (I64)
-                        (ast.ast-node-push (Literal (ast.ast-lit-int 0)))))
+                  (ast.ast-decl-list-cons-owned
+                    (ast.ast-decl-def-fn-id
+                      (lower-test-generated-name-id "main")
+                      (ast.ast-param-list-new)
+                      (I64)
+                      (ast.ast-node-push (Literal (ast.ast-lit-int 0))))
                     (& (ast.ast-decl-list-new)))))))))]
     [kept : ast.AstDeclList (lower-skip-runtime-until-next-module decls)]
     (and
@@ -14424,40 +14407,35 @@
   (let
     [program : ast.AstProgram
       (ast.ast-program
-        (ast.ast-decl-cons
+        (ast.ast-decl-list-cons-owned
+          (ast.ast-decl-module-id
+            (lower-test-generated-name-id "stdlib.comptime"))
           (&
-            (ast.ast-decl-module-id
-              (lower-test-generated-name-id "stdlib.comptime")))
-          (&
-            (ast.ast-decl-cons
+            (ast.ast-decl-list-cons-owned
+              (ast.ast-decl-def-fn-id
+                (lower-test-generated-name-id "ctfe-runtime-helper")
+                (ast.ast-param-list-new)
+                (I64)
+                (ast.ast-node-push (Literal (ast.ast-lit-int 7))))
               (&
-                (ast.ast-decl-def-fn-id
-                  (lower-test-generated-name-id "ctfe-runtime-helper")
-                  (ast.ast-param-list-new)
-                  (I64)
-                  (ast.ast-node-push (Literal (ast.ast-lit-int 7)))))
-              (&
-                (ast.ast-decl-cons
+                (ast.ast-decl-list-cons-owned
+                  (ast.ast-decl-comptime-decl
+                    (ast.ast-decl-def-struct-id
+                      (lower-test-generated-name-id "ExprClauseList")
+                      (ast.ast-struct-repr-default)
+                      No
+                      (ast.ast-field-def-list-new)))
                   (&
-                    (ast.ast-decl-comptime-decl
-                      (ast.ast-decl-def-struct-id
-                        (lower-test-generated-name-id "ExprClauseList")
-                        (ast.ast-struct-repr-default)
-                        No
-                        (ast.ast-field-def-list-new))))
-                  (&
-                    (ast.ast-decl-cons
+                    (ast.ast-decl-list-cons-owned
+                      (ast.ast-decl-module-id
+                        (lower-test-generated-name-id "main"))
                       (&
-                        (ast.ast-decl-module-id
-                          (lower-test-generated-name-id "main")))
-                      (&
-                        (ast.ast-decl-cons
-                          (&
-                            (ast.ast-decl-def-fn-id
-                              (lower-test-generated-name-id "main")
-                              (ast.ast-param-list-new)
-                              (I64)
-                              (ast.ast-node-push (Literal (ast.ast-lit-int 0)))))
+                        (ast.ast-decl-list-cons-owned
+                          (ast.ast-decl-def-fn-id
+                            (lower-test-generated-name-id "main")
+                            (ast.ast-param-list-new)
+                            (I64)
+                            (ast.ast-node-push (Literal (ast.ast-lit-int 0))))
                           (& (ast.ast-decl-list-new))))))))))))]
     [names : lower.LowerNameEnv
       (match (& program)
@@ -14516,67 +14494,62 @@
     [used-enum-id : i64 cbi.compiler-builtin-id-fix-UsedEnum]
     [used-box-id : i64 cbi.compiler-builtin-id-fix-UsedBox]
     (ast.ast-program
-      (ast.ast-decl-cons
-        (&
-          (ast.ast-decl-def-enum-id
-            used-enum-id
-            No
-            (ast.ast-variant-def-cons
-              (&
-                (ast.ast-variant-def-id
-                  (lower-test-generated-name-id "UsedA")
-                  (ast.ast-type-list-new)
-                  (ast.ast-variant-payload-cleanup-list-new)))
-              (& (ast.ast-variant-def-list-new)))))
-        (&
-          (ast.ast-decl-cons
+      (ast.ast-decl-list-cons-owned
+        (ast.ast-decl-def-enum-id
+          used-enum-id
+          No
+          (ast.ast-variant-def-cons
             (&
-              (ast.ast-decl-def-enum-id
-                (lower-test-generated-name-id "DeadEnum")
-                No
-                (ast.ast-variant-def-cons
-                  (&
-                    (ast.ast-variant-def-id
-                      (lower-test-generated-name-id "DeadA")
-                      (ast.ast-type-list-new)
-                      (ast.ast-variant-payload-cleanup-list-new)))
-                  (& (ast.ast-variant-def-list-new)))))
+              (ast.ast-variant-def-id
+                (lower-test-generated-name-id "UsedA")
+                (ast.ast-type-list-new)
+                (ast.ast-variant-payload-cleanup-list-new)))
+            (& (ast.ast-variant-def-list-new))))
+        (&
+          (ast.ast-decl-list-cons-owned
+            (ast.ast-decl-def-enum-id
+              (lower-test-generated-name-id "DeadEnum")
+              No
+              (ast.ast-variant-def-cons
+                (&
+                  (ast.ast-variant-def-id
+                    (lower-test-generated-name-id "DeadA")
+                    (ast.ast-type-list-new)
+                    (ast.ast-variant-payload-cleanup-list-new)))
+                (& (ast.ast-variant-def-list-new))))
             (&
-              (ast.ast-decl-cons
-                (&
-                  (ast.ast-decl-def-struct-id
-                    used-box-id
-                    (ast.ast-struct-repr-default)
-                    No
-                    (ast.ast-field-def-cons
-                      (&
-                        (ast.ast-field-def-id
-                          (lower-test-generated-syntax-id "value")
-                          (Enum used-enum-id)
-                          No))
-                      (& (ast.ast-field-def-list-new)))))
-                (&
-                  (ast.ast-decl-cons
+              (ast.ast-decl-list-cons-owned
+                (ast.ast-decl-def-struct-id
+                  used-box-id
+                  (ast.ast-struct-repr-default)
+                  No
+                  (ast.ast-field-def-cons
                     (&
-                      (ast.ast-decl-def-struct-id
-                        (lower-test-generated-name-id "DeadBox")
-                        (ast.ast-struct-repr-default)
-                        No
-                        (ast.ast-field-def-cons
-                          (&
-                            (ast.ast-field-def-id
-                              (lower-test-generated-syntax-id "value")
-                              (I64)
-                              No))
-                          (& (ast.ast-field-def-list-new)))))
-                    (&
-                      (ast.ast-decl-cons
+                      (ast.ast-field-def-id
+                        (lower-test-generated-syntax-id "value")
+                        (Enum used-enum-id)
+                        No))
+                    (& (ast.ast-field-def-list-new))))
+                (&
+                  (ast.ast-decl-list-cons-owned
+                    (ast.ast-decl-def-struct-id
+                      (lower-test-generated-name-id "DeadBox")
+                      (ast.ast-struct-repr-default)
+                      No
+                      (ast.ast-field-def-cons
                         (&
-                          (ast.ast-decl-def-fn-id
-                            cbi.compiler-builtin-id-fix-main
-                            (ast.ast-param-list-new)
-                            (Struct used-box-id)
-                            (ast.ast-node-push (Literal (ast.ast-lit-int 0)))))
+                          (ast.ast-field-def-id
+                            (lower-test-generated-syntax-id "value")
+                            (I64)
+                            No))
+                        (& (ast.ast-field-def-list-new))))
+                    (&
+                      (ast.ast-decl-list-cons-owned
+                        (ast.ast-decl-def-fn-id
+                          cbi.compiler-builtin-id-fix-main
+                          (ast.ast-param-list-new)
+                          (Struct used-box-id)
+                          (ast.ast-node-push (Literal (ast.ast-lit-int 0))))
                         (& (ast.ast-decl-list-new))))))))))))))
 
 (define (compiler-lower-type-decl-dce-paths) : ast.AstDeclPathList
@@ -14607,39 +14580,36 @@
     [dead-result-id : i64
       (load.compiler-load-parse-context-name-id "io.DeadResult")]
     (ast.ast-program
-      (ast.ast-decl-cons
-        (&
-          (ast.ast-decl-def-enum-id
-            result-id
-            No
-            (ast.ast-variant-def-cons
-              (&
-                (ast.ast-variant-def-id
-                  (lower-test-generated-name-id "OkIoString")
-                  (ast.ast-type-list-new)
-                  (ast.ast-variant-payload-cleanup-list-new)))
-              (& (ast.ast-variant-def-list-new)))))
-        (&
-          (ast.ast-decl-cons
+      (ast.ast-decl-list-cons-owned
+        (ast.ast-decl-def-enum-id
+          result-id
+          No
+          (ast.ast-variant-def-cons
             (&
-              (ast.ast-decl-def-enum-id
-                dead-result-id
-                No
-                (ast.ast-variant-def-cons
-                  (&
-                    (ast.ast-variant-def-id
-                      (lower-test-generated-name-id "DeadResultA")
-                      (ast.ast-type-list-new)
-                      (ast.ast-variant-payload-cleanup-list-new)))
-                  (& (ast.ast-variant-def-list-new)))))
-            (&
-              (ast.ast-decl-cons
+              (ast.ast-variant-def-id
+                (lower-test-generated-name-id "OkIoString")
+                (ast.ast-type-list-new)
+                (ast.ast-variant-payload-cleanup-list-new)))
+            (& (ast.ast-variant-def-list-new))))
+        (&
+          (ast.ast-decl-list-cons-owned
+            (ast.ast-decl-def-enum-id
+              dead-result-id
+              No
+              (ast.ast-variant-def-cons
                 (&
-                  (ast.ast-decl-def-fn-id
-                    cbi.compiler-builtin-id-fix-main
-                    (ast.ast-param-list-new)
-                    (Enum result-id)
-                    (ast.ast-node-push (Literal (ast.ast-lit-int 0)))))
+                  (ast.ast-variant-def-id
+                    (lower-test-generated-name-id "DeadResultA")
+                    (ast.ast-type-list-new)
+                    (ast.ast-variant-payload-cleanup-list-new)))
+                (& (ast.ast-variant-def-list-new))))
+            (&
+              (ast.ast-decl-list-cons-owned
+                (ast.ast-decl-def-fn-id
+                  cbi.compiler-builtin-id-fix-main
+                  (ast.ast-param-list-new)
+                  (Enum result-id)
+                  (ast.ast-node-push (Literal (ast.ast-lit-int 0))))
                 (& (ast.ast-decl-list-new))))))))))
 
 (define (compiler-lower-type-decl-dce-qualified-base-paths) : ast.AstDeclPathList
@@ -14659,82 +14629,74 @@
 
 (define (compiler-lower-type-decl-dce-arena-support-program) : ast.AstProgram
   (ast.ast-program
-    (ast.ast-decl-cons
+    (ast.ast-decl-list-cons-owned
+      (ast.ast-decl-module-id
+        (load.compiler-load-parse-context-name-id "stdlib.arena"))
       (&
-        (ast.ast-decl-module-id
-          (load.compiler-load-parse-context-name-id "stdlib.arena")))
-      (&
-        (ast.ast-decl-cons
-          (&
-            (ast.ast-decl-def-struct-id
-              (ci.intern-dotted-tail-id
-                cbi.compiler-builtin-id-fix-arena_dot_Arena)
-              (ast.ast-struct-repr-default)
-              No
-              (ast.ast-field-def-cons
-                (&
-                  (ast.ast-field-def-id
-                    (lower-test-generated-syntax-id "handle")
-                    (I64)
-                    No))
-                (& (ast.ast-field-def-list-new)))))
-          (&
-            (ast.ast-decl-cons
+        (ast.ast-decl-list-cons-owned
+          (ast.ast-decl-def-struct-id
+            (ci.intern-dotted-tail-id
+              cbi.compiler-builtin-id-fix-arena_dot_Arena)
+            (ast.ast-struct-repr-default)
+            No
+            (ast.ast-field-def-cons
               (&
-                (ast.ast-decl-def-struct-id
-                  cbi.compiler-builtin-id-fix-ArenaMark
-                  (ast.ast-struct-repr-default)
-                  No
-                  (ast.ast-field-def-cons
-                    (&
-                      (ast.ast-field-def-id
-                        (lower-test-generated-syntax-id "handle")
-                        (I64)
-                        No))
-                    (& (ast.ast-field-def-list-new)))))
+                (ast.ast-field-def-id
+                  (lower-test-generated-syntax-id "handle")
+                  (I64)
+                  No))
+              (& (ast.ast-field-def-list-new))))
+          (&
+            (ast.ast-decl-list-cons-owned
+              (ast.ast-decl-def-struct-id
+                cbi.compiler-builtin-id-fix-ArenaMark
+                (ast.ast-struct-repr-default)
+                No
+                (ast.ast-field-def-cons
+                  (&
+                    (ast.ast-field-def-id
+                      (lower-test-generated-syntax-id "handle")
+                      (I64)
+                      No))
+                  (& (ast.ast-field-def-list-new))))
               (&
-                (ast.ast-decl-cons
-                  (&
-                    (ast.ast-decl-def-struct-id
-                      (lower-test-generated-name-id "DeadArenaPeer")
-                      (ast.ast-struct-repr-default)
-                      No
-                      (ast.ast-field-def-cons
-                        (&
-                          (ast.ast-field-def-id
-                            (lower-test-generated-syntax-id "handle")
-                            (I64)
-                            No))
-                        (& (ast.ast-field-def-list-new)))))
-                  (&
-                    (ast.ast-decl-cons
+                (ast.ast-decl-list-cons-owned
+                  (ast.ast-decl-def-struct-id
+                    (lower-test-generated-name-id "DeadArenaPeer")
+                    (ast.ast-struct-repr-default)
+                    No
+                    (ast.ast-field-def-cons
                       (&
-                        (ast.ast-decl-module-id
-                          cbi.compiler-builtin-id-fix-main))
+                        (ast.ast-field-def-id
+                          (lower-test-generated-syntax-id "handle")
+                          (I64)
+                          No))
+                      (& (ast.ast-field-def-list-new))))
+                  (&
+                    (ast.ast-decl-list-cons-owned
+                      (ast.ast-decl-module-id cbi.compiler-builtin-id-fix-main)
                       (&
-                        (ast.ast-decl-cons
-                          (&
-                            (ast.ast-decl-def-struct-id
-                              cbi.compiler-builtin-id-fix-ThreadBox
-                              (ast.ast-struct-repr-default)
-                              No
-                              (ast.ast-field-def-cons
-                                (&
-                                  (ast.ast-field-def-id
-                                    (lower-test-generated-syntax-id "owner")
-                                    (Struct
-                                      cbi.compiler-builtin-id-fix-arena_dot_Arena)
-                                    No))
-                                (& (ast.ast-field-def-list-new)))))
-                          (&
-                            (ast.ast-decl-cons
+                        (ast.ast-decl-list-cons-owned
+                          (ast.ast-decl-def-struct-id
+                            cbi.compiler-builtin-id-fix-ThreadBox
+                            (ast.ast-struct-repr-default)
+                            No
+                            (ast.ast-field-def-cons
                               (&
-                                (ast.ast-decl-def-fn-id
-                                  cbi.compiler-builtin-id-fix-main
-                                  (ast.ast-param-list-new)
-                                  (Struct cbi.compiler-builtin-id-fix-ThreadBox)
-                                  (ast.ast-node-push
-                                    (Literal (ast.ast-lit-int 0)))))
+                                (ast.ast-field-def-id
+                                  (lower-test-generated-syntax-id "owner")
+                                  (Struct
+                                    cbi.compiler-builtin-id-fix-arena_dot_Arena)
+                                  No))
+                              (& (ast.ast-field-def-list-new))))
+                          (&
+                            (ast.ast-decl-list-cons-owned
+                              (ast.ast-decl-def-fn-id
+                                cbi.compiler-builtin-id-fix-main
+                                (ast.ast-param-list-new)
+                                (Struct cbi.compiler-builtin-id-fix-ThreadBox)
+                                (ast.ast-node-push
+                                  (Literal (ast.ast-lit-int 0))))
                               (& (ast.ast-decl-list-new)))))))))))))))))
 
 (define (compiler-lower-type-decl-dce-arena-support-paths) : ast.AstDeclPathList
@@ -14779,37 +14741,32 @@
           (& (ast.ast-let-binding-list-new)))
         unit-expr)]
     (ast.ast-program
-      (ast.ast-decl-cons
+      (ast.ast-decl-list-cons-owned
+        (ast.ast-decl-def-struct-id
+          cbi.compiler-builtin-id-fix-ImportedMark
+          (ast.ast-struct-repr-default)
+          No
+          (ast.ast-field-def-list-new))
         (&
-          (ast.ast-decl-def-struct-id
-            cbi.compiler-builtin-id-fix-ImportedMark
-            (ast.ast-struct-repr-default)
-            No
-            (ast.ast-field-def-list-new)))
-        (&
-          (ast.ast-decl-cons
+          (ast.ast-decl-list-cons-owned
+            (ast.ast-decl-def-struct-id
+              (lower-test-generated-name-id "DeadMark")
+              (ast.ast-struct-repr-default)
+              No
+              (ast.ast-field-def-list-new))
             (&
-              (ast.ast-decl-def-struct-id
-                (lower-test-generated-name-id "DeadMark")
-                (ast.ast-struct-repr-default)
-                No
-                (ast.ast-field-def-list-new)))
-            (&
-              (ast.ast-decl-cons
+              (ast.ast-decl-list-cons-owned
+                (ast.ast-decl-test-id
+                  (lower-test-generated-name-id "uses-imported-mark-annotation")
+                  test-body
+                  (ast.ast-source-span 1 1 1 1))
                 (&
-                  (ast.ast-decl-test-id
-                    (lower-test-generated-name-id
-                      "uses-imported-mark-annotation")
-                    test-body
-                    (ast.ast-source-span 1 1 1 1)))
-                (&
-                  (ast.ast-decl-cons
-                    (&
-                      (ast.ast-decl-def-fn-id
-                        cbi.compiler-builtin-id-fix-main
-                        (ast.ast-param-list-new)
-                        (I64)
-                        (ast.ast-node-push (Literal (ast.ast-lit-int 0)))))
+                  (ast.ast-decl-list-cons-owned
+                    (ast.ast-decl-def-fn-id
+                      cbi.compiler-builtin-id-fix-main
+                      (ast.ast-param-list-new)
+                      (I64)
+                      (ast.ast-node-push (Literal (ast.ast-lit-int 0))))
                     (& (ast.ast-decl-list-new))))))))))))
 
 (define (compiler-lower-type-decl-dce-test-body-paths) : ast.AstDeclPathList
@@ -14832,76 +14789,72 @@
 
 (define (compiler-lower-type-decl-dce-body-pattern-program) : ast.AstProgram
   (ast.ast-program
-    (ast.ast-decl-cons
+    (ast.ast-decl-list-cons-owned
+      (ast.ast-decl-module-id
+        (load.compiler-load-parse-context-name-id "struct.match.geom"))
       (&
-        (ast.ast-decl-module-id
-          (load.compiler-load-parse-context-name-id "struct.match.geom")))
-      (&
-        (ast.ast-decl-cons
-          (&
-            (ast.ast-decl-def-struct-id
-              (load.compiler-load-parse-context-name-id "QPoint")
-              (ast.ast-struct-repr-default)
-              No
-              (ast.ast-field-def-cons
-                (&
-                  (ast.ast-field-def-id
-                    (lower-test-generated-syntax-id "x")
-                    (I64)
-                    No))
-                (&
-                  (ast.ast-field-def-cons
-                    (&
-                      (ast.ast-field-def-id
-                        (lower-test-generated-syntax-id "y")
-                        (I64)
-                        No))
-                    (& (ast.ast-field-def-list-new)))))))
-          (&
-            (ast.ast-decl-cons
+        (ast.ast-decl-list-cons-owned
+          (ast.ast-decl-def-struct-id
+            (load.compiler-load-parse-context-name-id "QPoint")
+            (ast.ast-struct-repr-default)
+            No
+            (ast.ast-field-def-cons
               (&
-                (ast.ast-decl-def-struct-id
-                  (lower-test-generated-name-id "DeadGeom")
-                  (ast.ast-struct-repr-default)
-                  No
-                  (ast.ast-field-def-cons
-                    (&
-                      (ast.ast-field-def-id
-                        (lower-test-generated-syntax-id "value")
-                        (I64)
-                        No))
-                    (& (ast.ast-field-def-list-new)))))
+                (ast.ast-field-def-id
+                  (lower-test-generated-syntax-id "x")
+                  (I64)
+                  No))
               (&
-                (ast.ast-decl-cons
-                  (& (ast.ast-decl-module-id cbi.compiler-builtin-id-fix-main))
+                (ast.ast-field-def-cons
                   (&
-                    (ast.ast-decl-cons
-                      (&
-                        (ast.ast-decl-def-fn-id
-                          cbi.compiler-builtin-id-fix-main
-                          (ast.ast-param-list-new)
-                          (I64)
-                          (ast.ast-expr-match
-                            (ast.ast-node-push (Literal (ast.ast-lit-int 0)))
-                            (ast.ast-match-arm-cons
-                              (&
-                                (ast.ast-match-arm
-                                  (ast.ast-pat-variant-id
-                                    (load.compiler-load-parse-context-name-id
-                                      "geom.QPoint")
-                                    (ast.ast-pattern-cons
-                                      (&
-                                        (ast.ast-pat-binding-id
-                                          (lower-test-generated-name-id "x")))
-                                      (&
-                                        (ast.ast-pattern-cons
-                                          (&
-                                            (ast.ast-pat-binding-id
-                                              (lower-test-generated-name-id "y")))
-                                          (& (ast.ast-pattern-list-new))))))
-                                  (ast.ast-node-push
-                                    (Literal (ast.ast-lit-int 0)))))
-                              (& (ast.ast-match-arm-list-new))))))
+                    (ast.ast-field-def-id
+                      (lower-test-generated-syntax-id "y")
+                      (I64)
+                      No))
+                  (& (ast.ast-field-def-list-new))))))
+          (&
+            (ast.ast-decl-list-cons-owned
+              (ast.ast-decl-def-struct-id
+                (lower-test-generated-name-id "DeadGeom")
+                (ast.ast-struct-repr-default)
+                No
+                (ast.ast-field-def-cons
+                  (&
+                    (ast.ast-field-def-id
+                      (lower-test-generated-syntax-id "value")
+                      (I64)
+                      No))
+                  (& (ast.ast-field-def-list-new))))
+              (&
+                (ast.ast-decl-list-cons-owned
+                  (ast.ast-decl-module-id cbi.compiler-builtin-id-fix-main)
+                  (&
+                    (ast.ast-decl-list-cons-owned
+                      (ast.ast-decl-def-fn-id
+                        cbi.compiler-builtin-id-fix-main
+                        (ast.ast-param-list-new)
+                        (I64)
+                        (ast.ast-expr-match
+                          (ast.ast-node-push (Literal (ast.ast-lit-int 0)))
+                          (ast.ast-match-arm-cons
+                            (&
+                              (ast.ast-match-arm
+                                (ast.ast-pat-variant-id
+                                  (load.compiler-load-parse-context-name-id
+                                    "geom.QPoint")
+                                  (ast.ast-pattern-cons
+                                    (&
+                                      (ast.ast-pat-binding-id
+                                        (lower-test-generated-name-id "x")))
+                                    (&
+                                      (ast.ast-pattern-cons
+                                        (&
+                                          (ast.ast-pat-binding-id
+                                            (lower-test-generated-name-id "y")))
+                                        (& (ast.ast-pattern-list-new))))))
+                                (ast.ast-node-push
+                                  (Literal (ast.ast-lit-int 0)))))
+                            (& (ast.ast-match-arm-list-new)))))
                       (& (ast.ast-decl-list-new)))))))))))))
 
 (define (compiler-lower-type-decl-dce-body-pattern-paths) : ast.AstDeclPathList
@@ -21483,10 +21436,12 @@
     (test.assert-true
       (= (lower.lower-reach-global-decl-expr-box (& mod-decl)) -1)
       "lower-reach-global-decl-expr-box ignores non-Def declarations")
-    (match (ast.ast-decl-list-step (& d3u))
-      [(Cons udecl _)
-        (ast.ast-decl-list-push (&mut wrapped) (ast.ast-decl-unsafe udecl))]
-      [(Nil) unit])
+    (when
+      (> (ast.ast-decl-list-len (& d3u)) 0)
+      (ast.ast-decl-list-push
+        (&mut wrapped)
+        (ast.ast-decl-unsafe
+          (ast.clone-ast-decl (ast.ast-decl-list-ref-borrowed (& d3u) 0)))))
     (ast.ast-decl-list-push
       (&mut main-marker)
       (ast.ast-decl-module-id (ci.intern "main")))

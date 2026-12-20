@@ -11679,11 +11679,12 @@
 (define (parse-ast-decl-vec-push-list!
   [out : (&mut out ParseAstDeclVec)]
   [decls : (& ast.AstDeclList)]) : unit
-  (match (ast.ast-decl-list-step decls)
-    [(Nil) unit]
-    [(Cons head rest)
-      (parse-ast-decl-vec-push out head)
-      (parse-ast-decl-vec-push-list! out (& rest))]))
+  (let
+    [count : i64 (ast.ast-decl-list-len decls)]
+    (for [index (iterator.range 0 count)]
+      (parse-ast-decl-vec-push
+        out
+        (ast.clone-ast-decl (ast.ast-decl-list-ref-borrowed decls index))))))
 
 (define (parse-ast-decl-vec-copy-to-list
   [items : (& items ParseAstDeclVec)]

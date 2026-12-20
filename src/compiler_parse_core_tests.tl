@@ -214,10 +214,10 @@
     (reader.sp-node-pool-truncate! reader-mark)
     (parser.compiler-parse-origin-reset! storage)))
 
-(define (parser-test-owns-text? [text : String] [spelling : String]) : bool
+(define (parser-test-owns-text? [text : (& str)] [spelling : (& str)]) : bool
   (and
     (string.eq text spelling)
-    (not (ast.ast-string-same-storage? (& text) (& spelling)))))
+    (not (ast.ast-string-same-storage? text spelling))))
 
 (define (parser-test-owns-parsed-strings?) : bool
   (let
@@ -227,18 +227,24 @@
       [(Ok (Program decls-box))
         (let
           [decls : ast.AstDeclList (deref decls-box)]
-          (match (ast.ast-decl-list-step decls)
-            [(Cons (Import _ (Spec _ path (Some module-id) _ _)) tail)
-              (match (ast.ast-decl-list-step tail)
-                [(Cons (IncludeStr _ filename) _)
-                  (match (ci.intern-lookup-content "data.txt")
-                    [(InternLookupFound id)
-                      (and
-                        (parser-test-owns-text? path (ci.intern-str module-id))
-                        (parser-test-owns-text? filename (ci.intern-str id)))]
-                    [_ false])]
-                [_ false])]
-            [_ false]))]
+          (if (<= (ast.ast-decl-list-len (& decls)) 0)
+            false
+            (match (ast.ast-decl-list-ref-borrowed (& decls) 0)
+              [(Import _ (Spec _ path (Some module-id) _ _))
+                (if (<= (ast.ast-decl-list-len (& decls)) 1)
+                  false
+                  (match (ast.ast-decl-list-ref-borrowed (& decls) 1)
+                    [(IncludeStr _ filename)
+                      (match (ci.intern-lookup-content "data.txt")
+                        [(InternLookupFound id)
+                          (and
+                            (parser-test-owns-text?
+                              path
+                              (ci.intern-str module-id))
+                            (parser-test-owns-text? filename (ci.intern-str id)))]
+                        [_ false])]
+                    [_ false]))]
+              [_ false])))]
       [_ false])))
 
 (test
@@ -535,12 +541,14 @@
     (parser.compiler-cfg-empty)))
 
 (define (ast-decl-list-tag-sum [decls : (& ast.AstDeclList)]) : i64
-  (match (ast.ast-decl-list-step decls)
-    [(Nil) 0]
-    [(Cons decl rest)
-      (let
-        [rest : ast.AstDeclList rest]
-        (+ (ast_tests.ast-decl-tag decl) (ast-decl-list-tag-sum (& rest))))]))
+  (let
+    [count : i64 (ast.ast-decl-list-len decls)]
+    [out : i64 0]
+    (for [index (iterator.range 0 count)]
+      (+=
+        out
+        (ast_tests.ast-decl-tag (ast.ast-decl-list-ref-borrowed decls index))))
+    out))
 
 (define (compiler-parse-expr-list-count [exprs : (& exprs ast.AstExprList)]) : i64
   exprs.len)
@@ -565,59 +573,69 @@
   (ast.ast-resource-binding-list-len (& bindings)))
 
 (define (ast-first-import-ok? [decls : ast.AstDeclList]) : bool
-  (match (ast.ast-decl-list-step decls)
-    [(Cons (Import _ (Spec (Module) path (Some module-name) (Some alias) _)) _)
-      (and
-        (string.eq path "stdlib.test")
-        (string.eq (ci.intern-str module-name) "stdlib.test")
-        (string.eq (ci.intern-str alias) "test"))]
-    [_ false]))
+  (if (<= (ast.ast-decl-list-len (& decls)) 0)
+    false
+    (match (ast.ast-decl-list-ref-borrowed (& decls) 0)
+      [(Import _ (Spec (Module) path (Some module-name) (Some alias) _))
+        (and
+          (string.eq path "stdlib.test")
+          (string.eq (ci.intern-str module-name) "stdlib.test")
+          (string.eq (ci.intern-str alias) "test"))]
+      [_ false])))
 
 (define (ast-first-include-str-ok? [decls : ast.AstDeclList]) : bool
-  (match (ast.ast-decl-list-step decls)
-    [(Cons (IncludeStr name path) _)
-      (and
-        (string.eq (ci.intern-str name) "payload")
-        (string.eq path "data.txt"))]
-    [_ false]))
+  (if (<= (ast.ast-decl-list-len (& decls)) 0)
+    false
+    (match (ast.ast-decl-list-ref-borrowed (& decls) 0)
+      [(IncludeStr name path)
+        (and
+          (string.eq (ci.intern-str name) "payload")
+          (string.eq path "data.txt"))]
+      [_ false])))
 
 (define (ast-first-include-str-comptime-ok? [decls : ast.AstDeclList]) : bool
-  (match (ast.ast-decl-list-step decls)
-    [(Cons (IncludeStrComptime name path) _)
-      (and
-        (string.eq (ci.intern-str name) "payload")
-        (string.eq path "data.txt"))]
-    [_ false]))
+  (if (<= (ast.ast-decl-list-len (& decls)) 0)
+    false
+    (match (ast.ast-decl-list-ref-borrowed (& decls) 0)
+      [(IncludeStrComptime name path)
+        (and
+          (string.eq (ci.intern-str name) "payload")
+          (string.eq path "data.txt"))]
+      [_ false])))
 
 (define (ast-first-include-str-lzss-ok? [decls : ast.AstDeclList]) : bool
-  (match (ast.ast-decl-list-step decls)
-    [(Cons (IncludeStrLzss name path) _)
-      (and
-        (string.eq (ci.intern-str name) "payload")
-        (string.eq path "data.txt"))]
-    [_ false]))
+  (if (<= (ast.ast-decl-list-len (& decls)) 0)
+    false
+    (match (ast.ast-decl-list-ref-borrowed (& decls) 0)
+      [(IncludeStrLzss name path)
+        (and
+          (string.eq (ci.intern-str name) "payload")
+          (string.eq path "data.txt"))]
+      [_ false])))
 
 (define (ast-first-include-bin-ok? [decls : ast.AstDeclList]) : bool
-  (match (ast.ast-decl-list-step decls)
-    [(Cons (IncludeBin name path) _)
-      (and
-        (string.eq (ci.intern-str name) "payload")
-        (string.eq path "data.bin"))]
-    [_ false]))
+  (if (<= (ast.ast-decl-list-len (& decls)) 0)
+    false
+    (match (ast.ast-decl-list-ref-borrowed (& decls) 0)
+      [(IncludeBin name path)
+        (and
+          (string.eq (ci.intern-str name) "payload")
+          (string.eq path "data.bin"))]
+      [_ false])))
 
 (define (compiler-parse-module-decl-ok?) : bool
   (match (parser.parse-ast-source "(module std.io)")
     [(Ok (Program decls-box))
       (let
         [decls : ast.AstDeclList (deref decls-box)]
-        (match (ast.ast-decl-list-step decls)
-          [(Cons (Module name) rest)
-            (let
-              [rest : ast.AstDeclList rest]
-              (match (ast.ast-decl-list-step rest)
-                [(Nil) (= name (reader.stable-symbol-id "std.io"))]
-                [_ false]))]
-          [_ false]))]
+        (if (<= (ast.ast-decl-list-len (& decls)) 0)
+          false
+          (match (ast.ast-decl-list-ref-borrowed (& decls) 0)
+            [(Module name)
+              (if (<= (ast.ast-decl-list-len (& decls)) 1)
+                (= name (reader.stable-symbol-id "std.io"))
+                false)]
+            [_ false])))]
     [(Err _) false]))
 
 (define (compiler-parse-module-body-ok?) : bool
@@ -626,26 +644,22 @@
     [(Ok (Program decls-box))
       (let
         [decls : ast.AstDeclList (deref decls-box)]
-        (match (ast.ast-decl-list-step decls)
-          [(Cons (ModuleBody name body-box) rest)
-            (let
-              [rest : ast.AstDeclList rest]
-              [body : ast.AstDeclList (deref body-box)]
-              (match (ast.ast-decl-list-step rest)
-                [(Nil)
-                  (match (ast.ast-decl-list-step body)
-                    [(Cons (Def _ value-name _ _) body-rest)
-                      (let
-                        [body-rest : ast.AstDeclList body-rest]
-                        (and
-                          (= name (reader.stable-symbol-id "local.helper"))
-                          (= value-name (reader.stable-symbol-id "value"))
-                          (match (ast.ast-decl-list-step body-rest)
-                            [(Nil) true]
-                            [_ false])))]
-                    [_ false])]
-                [_ false]))]
-          [_ false]))]
+        (if (<= (ast.ast-decl-list-len (& decls)) 0)
+          false
+          (match (ast.ast-decl-list-ref-borrowed (& decls) 0)
+            [(ModuleBody name body-box)
+              (if (<= (ast.ast-decl-list-len (& decls)) 1)
+                (if (<= (ast.ast-decl-list-len body-box) 0)
+                  false
+                  (match (ast.ast-decl-list-ref-borrowed body-box 0)
+                    [(Def _ value-name _ _)
+                      (and
+                        (= name (reader.stable-symbol-id "local.helper"))
+                        (= value-name (reader.stable-symbol-id "value"))
+                        (<= (ast.ast-decl-list-len body-box) 1))]
+                    [_ false]))
+                false)]
+            [_ false])))]
     [(Err _) false]))
 
 (define (compiler-parse-module-body-malformed-ok?) : bool
@@ -658,20 +672,17 @@
     [(Ok (Program decls-box))
       (let
         [decls : ast.AstDeclList (deref decls-box)]
-        (match (ast.ast-decl-list-step decls)
-          [(Cons
-              (Import _ (Spec (Module) path (Some module-name) (Some alias) _))
-              rest)
-            (let
-              [rest : ast.AstDeclList rest]
-              (match (ast.ast-decl-list-step rest)
-                [(Nil)
-                  (and
-                    (string.eq path "stdlib.core_macros")
-                    (string.eq (ci.intern-str module-name) "stdlib.core_macros")
-                    (string.eq (ci.intern-str alias) "io"))]
-                [_ false]))]
-          [_ false]))]
+        (if (<= (ast.ast-decl-list-len (& decls)) 0)
+          false
+          (match (ast.ast-decl-list-ref-borrowed (& decls) 0)
+            [(Import _ (Spec (Module) path (Some module-name) (Some alias) _))
+              (if (<= (ast.ast-decl-list-len (& decls)) 1)
+                (and
+                  (string.eq path "stdlib.core_macros")
+                  (string.eq (ci.intern-str module-name) "stdlib.core_macros")
+                  (string.eq (ci.intern-str alias) "io"))
+                false)]
+            [_ false])))]
     [(Err _) false]))
 
 (define (compiler-parse-dotted-import-explicit-alias-ok?) : bool
@@ -679,22 +690,19 @@
     [(Ok (Program decls-box))
       (let
         [decls : ast.AstDeclList (deref decls-box)]
-        (match (ast.ast-decl-list-step decls)
-          [(Cons
-              (Import
+        (if (<= (ast.ast-decl-list-len (& decls)) 0)
+          false
+          (match (ast.ast-decl-list-ref-borrowed (& decls) 0)
+            [(Import
                 _
                 (Spec (Module) module-path (Some module-name) (Some alias) _))
-              rest)
-            (let
-              [rest : ast.AstDeclList rest]
-              (match (ast.ast-decl-list-step rest)
-                [(Nil)
-                  (and
-                    (string.eq module-path "stdlib.core_macros")
-                    (string.eq (ci.intern-str module-name) "stdlib.core_macros")
-                    (string.eq (ci.intern-str alias) "core"))]
-                [_ false]))]
-          [_ false]))]
+              (if (<= (ast.ast-decl-list-len (& decls)) 1)
+                (and
+                  (string.eq module-path "stdlib.core_macros")
+                  (string.eq (ci.intern-str module-name) "stdlib.core_macros")
+                  (string.eq (ci.intern-str alias) "core"))
+                false)]
+            [_ false])))]
     [(Err _) false]))
 
 (define (compiler-parse-dotted-import-default-alias-ok?) : bool
@@ -702,22 +710,19 @@
     [(Ok (Program decls-box))
       (let
         [decls : ast.AstDeclList (deref decls-box)]
-        (match (ast.ast-decl-list-step decls)
-          [(Cons
-              (Import
+        (if (<= (ast.ast-decl-list-len (& decls)) 0)
+          false
+          (match (ast.ast-decl-list-ref-borrowed (& decls) 0)
+            [(Import
                 _
                 (Spec (Module) module-path (Some module-name) (Some alias) _))
-              rest)
-            (let
-              [rest : ast.AstDeclList rest]
-              (match (ast.ast-decl-list-step rest)
-                [(Nil)
-                  (and
-                    (string.eq module-path "stdlib.core_macros")
-                    (string.eq (ci.intern-str module-name) "stdlib.core_macros")
-                    (string.eq (ci.intern-str alias) "core_macros"))]
-                [_ false]))]
-          [_ false]))]
+              (if (<= (ast.ast-decl-list-len (& decls)) 1)
+                (and
+                  (string.eq module-path "stdlib.core_macros")
+                  (string.eq (ci.intern-str module-name) "stdlib.core_macros")
+                  (string.eq (ci.intern-str alias) "core_macros"))
+                false)]
+            [_ false])))]
     [(Err _) false]))
 
 (define (compiler-parse-dotted-import-wildcard-ok?) : bool
@@ -725,20 +730,18 @@
     [(Ok (Program decls-box))
       (let
         [decls : ast.AstDeclList (deref decls-box)]
-        (match (ast.ast-decl-list-step decls)
-          [(Cons
-              (Import
+        (if (<= (ast.ast-decl-list-len (& decls)) 0)
+          false
+          (match (ast.ast-decl-list-ref-borrowed (& decls) 0)
+            [(Import
                 _
                 (Spec (ModuleAll) module-path (Some module-name) (Some alias) _))
-              rest)
-            (let
-              [rest : ast.AstDeclList rest]
               (and
-                (ast_tests.ast-decl-list-empty? (& rest))
+                (<= (ast.ast-decl-list-len (& decls)) 1)
                 (string.eq module-path "stdlib.core_macros")
                 (string.eq (ci.intern-str module-name) "stdlib.core_macros")
-                (= alias cbi.compiler-builtin-id-fix-empty)))]
-          [_ false]))]
+                (= alias cbi.compiler-builtin-id-fix-empty))]
+            [_ false])))]
     [(Err _) false]))
 
 (define (compiler-parse-dotted-import-metadata-ok?) : bool
@@ -752,20 +755,16 @@
     [(Ok (Program decls-box))
       (let
         [decls : ast.AstDeclList (deref decls-box)]
-        (match (ast.ast-decl-list-step decls)
-          [(Cons (Import _ (Spec (MacroDecls info) path (No) (No) _)) rest)
-            (let
-              [rest : ast.AstDeclList rest]
-              (match (ast.ast-decl-list-step rest)
-                [(Nil)
-                  (and
-                    (string.eq path "")
-                    (compiler-parse-macro-call-node-ok?
-                      (deref info).call
-                      "point-vec"
-                      1))]
-                [_ false]))]
-          [_ false]))]
+        (if (<= (ast.ast-decl-list-len (& decls)) 0)
+          false
+          (match (ast.ast-decl-list-ref-borrowed (& decls) 0)
+            [(Import _ (Spec (MacroDecls info) path (No) (No) _))
+              (if (<= (ast.ast-decl-list-len (& decls)) 1)
+                (and
+                  (string.eq path "")
+                  (compiler-parse-macro-call-node-ok? info.call "point-vec" 1))
+                false)]
+            [_ false])))]
     [(Err _) false]))
 
 (define (compiler-parse-macro-import-ok?) : bool
@@ -773,21 +772,20 @@
     [(Ok (Program decls-box))
       (let
         [decls : ast.AstDeclList (deref decls-box)]
-        (match (ast.ast-decl-list-step decls)
-          [(Cons (Import _ (Spec (Macro info) path (No) (Some alias) _)) rest)
-            (let
-              [rest : ast.AstDeclList rest]
-              (match (ast.ast-decl-list-step rest)
-                [(Nil)
-                  (and
-                    (string.eq path "")
-                    (string.eq (ci.intern-str alias) "svec")
-                    (compiler-parse-macro-call-node-ok?
-                      (deref info).call
-                      "vector.vector"
-                      1))]
-                [_ false]))]
-          [_ false]))]
+        (if (<= (ast.ast-decl-list-len (& decls)) 0)
+          false
+          (match (ast.ast-decl-list-ref-borrowed (& decls) 0)
+            [(Import _ (Spec (Macro info) path (No) (Some alias) _))
+              (if (<= (ast.ast-decl-list-len (& decls)) 1)
+                (and
+                  (string.eq path "")
+                  (string.eq (ci.intern-str alias) "svec")
+                  (compiler-parse-macro-call-node-ok?
+                    info.call
+                    "vector.vector"
+                    1))
+                false)]
+            [_ false])))]
     [(Err _) false]))
 
 (define (compiler-parse-module-macro-surface-ok?) : bool
@@ -930,20 +928,20 @@
       "parse: include-bin expects name and string path")))
 
 (define (compiler-parse-defdispatch-variants-ok?
-  [variants : ast.AstDispatchVariantList]) : bool
+  [variants : (& ast.AstDispatchVariantList)]) : bool
   (if (= variants.len 3)
     (match (ast.ast-dispatch-variant-list-get
-      (& variants)
+      variants
       0
       (ast.ast-dispatch-variant-fallback))
       [(Variant (Scalar) scalar-name)
         (match (ast.ast-dispatch-variant-list-get
-          (& variants)
+          variants
           1
           (ast.ast-dispatch-variant-fallback))
           [(Variant (Avx2) avx2-name)
             (match (ast.ast-dispatch-variant-list-get
-              (& variants)
+              variants
               2
               (ast.ast-dispatch-variant-fallback))
               [(Variant (Avx512) avx512-name)
@@ -962,17 +960,16 @@
     [(Ok (Program decls-box))
       (let
         [decls : ast.AstDeclList (deref decls-box)]
-        (match (ast.ast-decl-list-step decls)
-          [(Cons (DefDispatch decl-meta name variants) rest)
-            (let
-              [rest : ast.AstDeclList rest]
-              (match (ast.ast-decl-list-step rest)
-                [(Nil)
-                  (and
-                    (= name (reader.stable-symbol-id "dot"))
-                    (compiler-parse-defdispatch-variants-ok? variants))]
-                [_ false]))]
-          [_ false]))]
+        (if (<= (ast.ast-decl-list-len (& decls)) 0)
+          false
+          (match (ast.ast-decl-list-ref-borrowed (& decls) 0)
+            [(DefDispatch decl-meta name variants)
+              (if (<= (ast.ast-decl-list-len (& decls)) 1)
+                (and
+                  (= name (reader.stable-symbol-id "dot"))
+                  (compiler-parse-defdispatch-variants-ok? variants))
+                false)]
+            [_ false])))]
     [(Err _) false]))
 
 (define (compiler-parse-defdispatch-scalar-only-ok?) : bool
@@ -980,24 +977,23 @@
     [(Ok (Program decls-box))
       (let
         [decls : ast.AstDeclList (deref decls-box)]
-        (match (ast.ast-decl-list-step decls)
-          [(Cons (DefDispatch decl-meta name variants) rest)
-            (let
-              [rest : ast.AstDeclList rest]
-              (match (ast.ast-decl-list-step rest)
-                [(Nil)
-                  (and
-                    (= name (reader.stable-symbol-id "id"))
-                    (= variants.len 1)
-                    (match (ast.ast-dispatch-variant-list-get
-                      (& variants)
-                      0
-                      (ast.ast-dispatch-variant-fallback))
-                      [(Variant (Scalar) scalar-name)
-                        (= scalar-name (reader.stable-symbol-id "id-scalar"))]
-                      [_ false]))]
-                [_ false]))]
-          [_ false]))]
+        (if (<= (ast.ast-decl-list-len (& decls)) 0)
+          false
+          (match (ast.ast-decl-list-ref-borrowed (& decls) 0)
+            [(DefDispatch decl-meta name variants)
+              (if (<= (ast.ast-decl-list-len (& decls)) 1)
+                (and
+                  (= name (reader.stable-symbol-id "id"))
+                  (= variants.len 1)
+                  (match (ast.ast-dispatch-variant-list-get
+                    variants
+                    0
+                    (ast.ast-dispatch-variant-fallback))
+                    [(Variant (Scalar) scalar-name)
+                      (= scalar-name (reader.stable-symbol-id "id-scalar"))]
+                    [_ false]))
+                false)]
+            [_ false])))]
     [(Err _) false]))
 
 (define (compiler-parse-defdispatch-tests-ok?) : bool
@@ -1188,63 +1184,66 @@
     "default dispatch refreshes after intern reset and owner changes"))
 
 (define (ast-main-body-tag [decls : (& ast.AstDeclList)]) : i64
-  (match (ast.ast-decl-list-step decls)
-    [(Nil) 0]
-    [(Cons decl rest)
+  (let
+    [count : i64 (ast.ast-decl-list-len decls)]
+    (for [index (iterator.range 0 count)]
       (let
-        [rest : ast.AstDeclList rest]
+        [decl (ast.ast-decl-list-ref-borrowed decls index)]
         (match decl
           [(DefFn decl-meta name _ _ body-box _)
             (let
               [body : ast.AstExpr (ast.ast-node-get body-box)]
-              (if (= name cbi.compiler-builtin-id-fix-main)
-                (ast-expr-inner-tag body)
-                (ast-main-body-tag (& rest))))]
-          [_ (ast-main-body-tag (& rest))]))]))
+              (when
+                (= name cbi.compiler-builtin-id-fix-main)
+                (return (ast-expr-inner-tag body))))]
+          [_ unit])))
+    0))
 
 (define (compiler-parse-nested-expr-span-ok?) : bool
   (match (parser.parse-ast-source "(define (main) : i64 (+ 1 (* 2 3)))")
     [(Ok (Program decls-box))
       (let
         [decls : ast.AstDeclList (deref decls-box)]
-        (match (ast.ast-decl-list-step decls)
-          [(Cons (DefFn decl-meta _ _ _ body-box _) _)
-            (let
-              [body : ast.AstExpr (ast.ast-node-get body-box)]
-              (match body
-                [(Spanned inner-box body-span)
-                  (let
-                    [inner : ast.AstExpr (ast.ast-node-get inner-box)]
-                    (match inner
-                      [(Binary _ _ right-box)
-                        (let
-                          [right : ast.AstExpr (ast.ast-node-get right-box)]
-                          (match right
-                            [(Spanned right-inner-box right-span)
-                              (let
-                                [right-inner : ast.AstExpr
-                                  (ast.ast-node-get right-inner-box)]
-                                (match right-inner
-                                  [(Binary _ _ _)
-                                    (and
-                                      (=
-                                        (ast.ast-source-span-start-line
-                                          body-span)
-                                        1)
-                                      (=
-                                        (ast.ast-source-span-start-line
-                                          right-span)
-                                        1)
-                                      (>
-                                        (ast.ast-source-span-start-col
-                                          right-span)
-                                        (ast.ast-source-span-start-col
-                                          body-span)))]
-                                  [_ false]))]
-                            [_ false]))]
-                      [_ false]))]
-                [_ false]))]
-          [_ false]))]
+        (if (<= (ast.ast-decl-list-len (& decls)) 0)
+          false
+          (match (ast.ast-decl-list-ref-borrowed (& decls) 0)
+            [(DefFn decl-meta _ _ _ body-box _)
+              (let
+                [body : ast.AstExpr (ast.ast-node-get body-box)]
+                (match body
+                  [(Spanned inner-box body-span)
+                    (let
+                      [inner : ast.AstExpr (ast.ast-node-get inner-box)]
+                      (match inner
+                        [(Binary _ _ right-box)
+                          (let
+                            [right : ast.AstExpr (ast.ast-node-get right-box)]
+                            (match right
+                              [(Spanned right-inner-box right-span)
+                                (let
+                                  [right-inner : ast.AstExpr
+                                    (ast.ast-node-get right-inner-box)]
+                                  (match right-inner
+                                    [(Binary _ _ _)
+                                      (and
+                                        (=
+                                          (ast.ast-source-span-start-line
+                                            body-span)
+                                          1)
+                                        (=
+                                          (ast.ast-source-span-start-line
+                                            right-span)
+                                          1)
+                                        (>
+                                          (ast.ast-source-span-start-col
+                                            right-span)
+                                          (ast.ast-source-span-start-col
+                                            body-span)))]
+                                    [_ false]))]
+                              [_ false]))]
+                        [_ false]))]
+                  [_ false]))]
+            [_ false])))]
     [_ false]))
 
 (define (compiler-parse-error-span-ok?) : bool
@@ -1369,17 +1368,19 @@
     [(Ok (Program decls-box))
       (let
         [decls : ast.AstDeclList (deref decls-box)]
-        (match (ast.ast-decl-list-step decls)
-          [(Cons (DefFn _ name _ (F64) body-box _) _)
-            (let
-              [body : ast.AstExpr (ast.ast-node-get body-box)]
-              (and
-                (= name cbi.compiler-builtin-id-fix-main)
-                (match (ast.ast-expr-unspan-owned body)
-                  [(Literal (Float text-id))
-                    (string.eq (& (ast.ast-lit-text text-id)) "1.5")]
-                  [_ false])))]
-          [_ false]))]
+        (if (<= (ast.ast-decl-list-len (& decls)) 0)
+          false
+          (match (ast.ast-decl-list-ref-borrowed (& decls) 0)
+            [(DefFn _ name _ (F64) body-box _)
+              (let
+                [body : ast.AstExpr (ast.ast-node-get body-box)]
+                (and
+                  (= name cbi.compiler-builtin-id-fix-main)
+                  (match (ast.ast-expr-unspan-owned body)
+                    [(Literal (Float text-id))
+                      (string.eq (& (ast.ast-lit-text text-id)) "1.5")]
+                    [_ false])))]
+            [_ false])))]
     [(Err _) false]))
 
 (define (compiler-parse-smoke-score [program : ast.AstProgram]) : i64
@@ -1625,17 +1626,19 @@
     [(Ok (Program decls-box))
       (let
         [decls : ast.AstDeclList (deref decls-box)]
-        (match (ast.ast-decl-list-step decls)
-          [(Cons (DefFn _ name _ (I64) body-box _) _)
-            (let
-              [body : ast.AstExpr (ast.ast-node-get body-box)]
-              (and
-                (= name cbi.compiler-builtin-id-fix-main)
-                (match (ast.ast-expr-unspan-owned body)
-                  [(WithRegion region _)
-                    (= region cbi.compiler-builtin-id-fix-n)]
-                  [_ false])))]
-          [_ false]))]
+        (if (<= (ast.ast-decl-list-len (& decls)) 0)
+          false
+          (match (ast.ast-decl-list-ref-borrowed (& decls) 0)
+            [(DefFn _ name _ (I64) body-box _)
+              (let
+                [body : ast.AstExpr (ast.ast-node-get body-box)]
+                (and
+                  (= name cbi.compiler-builtin-id-fix-main)
+                  (match (ast.ast-expr-unspan-owned body)
+                    [(WithRegion region _)
+                      (= region cbi.compiler-builtin-id-fix-n)]
+                    [_ false])))]
+            [_ false])))]
     [(Err _) false]))
 
 (define (compiler-parse-type-ptr-u8? [ty : ast.AstType]) : bool
@@ -1711,32 +1714,31 @@
     [(Ok (Program decls-box))
       (let
         [decls : ast.AstDeclList (deref decls-box)]
-        (match (ast.ast-decl-list-step decls)
-          [(Cons (Extern decl-meta name _ _ ty) rest)
-            (let
-              [rest : ast.AstDeclList rest]
-              (match (ast.ast-decl-list-step rest)
-                [(Nil)
-                  (and
-                    (= name (reader.stable-symbol-id "raw-map"))
-                    (match ty
-                      [(Func args ret)
-                        (let
-                          [args-list : ast.AstTypeList
-                            (ast.ty-node-type-list args)]
-                          (and
-                            (= (ast.ast-type-list-len (& args-list)) 1)
-                            (compiler-parse-type-ptr-i64?
-                              (ast.ty-node-get
-                                (ast.ast-type-list-get
-                                  (& args-list)
-                                  0
-                                  (ast.ast-type-id-fallback))))
-                            (compiler-parse-type-mut-ptr-ptr-u8?
-                              (ast.ty-node-get ret))))]
-                      [_ false]))]
-                [_ false]))]
-          [_ false]))]
+        (if (<= (ast.ast-decl-list-len (& decls)) 0)
+          false
+          (match (ast.ast-decl-list-ref-borrowed (& decls) 0)
+            [(Extern decl-meta name _ _ ty)
+              (if (<= (ast.ast-decl-list-len (& decls)) 1)
+                (and
+                  (= name (reader.stable-symbol-id "raw-map"))
+                  (match ty
+                    [(Func args ret)
+                      (let
+                        [args-list : ast.AstTypeList
+                          (ast.ty-node-type-list args)]
+                        (and
+                          (= (ast.ast-type-list-len (& args-list)) 1)
+                          (compiler-parse-type-ptr-i64?
+                            (ast.ty-node-get
+                              (ast.ast-type-list-get
+                                (& args-list)
+                                0
+                                (ast.ast-type-id-fallback))))
+                          (compiler-parse-type-mut-ptr-ptr-u8?
+                            (ast.ty-node-get ret))))]
+                    [_ false]))
+                false)]
+            [_ false])))]
     [(Err _) false]))
 
 (define (compiler-parse-extern-link-inputs-ok?
@@ -1768,44 +1770,43 @@
     [(Ok (Program decls-box))
       (let
         [decls : ast.AstDeclList (deref decls-box)]
-        (match (ast.ast-decl-list-step decls)
-          [(Cons (Extern decl-meta name _ metadata ty) rest)
-            (let
-              [rest : ast.AstDeclList rest]
-              [metadata-view : ast.AstExternMetadata (deref metadata)]
-              (match (ast.ast-decl-list-step rest)
-                [(Nil)
-                  (and
-                    (= name (reader.stable-symbol-id "local-call"))
-                    (string.eq
-                      (ast.ast-extern-metadata-symbol (& metadata-view))
-                      "foreign_exact")
-                    ;; A user extern is exactly C, never the package TypeLisp ABI.
-                    (match (& metadata-view)
-                      [(Metadata (C) _ _ _ _) true]
-                      [_ false])
-                    (compiler-parse-extern-link-inputs-ok?
-                      (ast.ast-extern-metadata-link-inputs metadata-view))
-                    (match ty
-                      [(Func args ret)
-                        (let
-                          [args-list : ast.AstTypeList
-                            (ast.ty-node-type-list args)]
-                          (and
-                            (= (ast.ast-type-list-len (& args-list)) 1)
-                            (match (ast.ty-node-get
-                              (ast.ast-type-list-get
-                                (& args-list)
-                                0
-                                (ast.ast-type-id-fallback)))
-                              [(I64) true]
-                              [_ false])
-                            (match (ast.ty-node-get ret)
-                              [(I64) true]
-                              [_ false])))]
-                      [_ false]))]
-                [_ false]))]
-          [_ false]))]
+        (and
+          (= (ast.ast-decl-list-len (& decls)) 1)
+          (match (ast.ast-decl-list-ref-borrowed (& decls) 0)
+            [(Extern decl-meta name _ metadata ty)
+              (let
+                [metadata-view : ast.AstExternMetadata
+                  (ast.clone-ast-extern-metadata metadata)]
+                (and
+                  (= name (reader.stable-symbol-id "local-call"))
+                  (string.eq
+                    (ast.ast-extern-metadata-symbol (& metadata-view))
+                    "foreign_exact")
+                  ;; A user extern is exactly C, never the package TypeLisp ABI.
+                  (match (& metadata-view)
+                    [(Metadata (C) _ _ _ _) true]
+                    [_ false])
+                  (compiler-parse-extern-link-inputs-ok?
+                    (ast.ast-extern-metadata-link-inputs metadata-view))
+                  (match ty
+                    [(Func args ret)
+                      (let
+                        [args-list : ast.AstTypeList
+                          (ast.ty-node-type-list args)]
+                        (and
+                          (= (ast.ast-type-list-len (& args-list)) 1)
+                          (match (ast.ty-node-get
+                            (ast.ast-type-list-get
+                              (& args-list)
+                              0
+                              (ast.ast-type-id-fallback)))
+                            [(I64) true]
+                            [_ false])
+                          (match (ast.ty-node-get ret)
+                            [(I64) true]
+                            [_ false])))]
+                    [_ false])))]
+            [_ false])))]
     [(Err _) false]))
 
 (define (compiler-parse-extern-varargs-metadata-rejected-ok?) : bool
@@ -1813,12 +1814,14 @@
     "(extern (snprintf [arg0 : (MutPtr u8)] [arg1 : i64] [arg2 : (Ptr u8)] [arg3 : f64]) : i32 (:abi c-varargs 3) (:symbol \"snprintf\"))"
     (parser.parse-ast-extern-c-varargs-legacy-message)))
 
-(define (compiler-parse-extern-head-typed-varargs-decl-ok? [decl : ast.AstDecl]) : bool
+(define (compiler-parse-extern-head-typed-varargs-decl-ok?
+  [decl : (& ast.AstDecl)]) : bool
   (match decl
     [(Extern decl-meta name _ metadata ty)
       (and
         (= name (reader.stable-symbol-id "snprintf"))
-        (match (ast.ast-extern-metadata-abi (deref metadata))
+        (match (ast.ast-extern-metadata-abi
+          (ast.clone-ast-extern-metadata metadata))
           [(CVarargsTyped tail-ty)
             (match tail-ty
               [(F64) true]
@@ -1855,12 +1858,14 @@
           [_ false]))]
     [_ false]))
 
-(define (compiler-parse-extern-head-open-varargs-decl-ok? [decl : ast.AstDecl]) : bool
+(define (compiler-parse-extern-head-open-varargs-decl-ok?
+  [decl : (& ast.AstDecl)]) : bool
   (match decl
     [(Extern decl-meta name _ metadata ty)
       (and
         (= name (reader.stable-symbol-id "printf"))
-        (match (ast.ast-extern-metadata-abi (deref metadata))
+        (match (ast.ast-extern-metadata-abi
+          (ast.clone-ast-extern-metadata metadata))
           [(CVarargsOpen) true]
           [_ false])
         (match ty
@@ -1896,13 +1901,13 @@
       (ast.ty-node-get
         (ast.ast-type-list-get (& args) 1 (ast.ast-type-id-fallback))))))
 
-(define (compiler-parse-extern-head-fixed-decl-ok? [decl : ast.AstDecl]) : bool
+(define (compiler-parse-extern-head-fixed-decl-ok? [decl : (& ast.AstDecl)]) : bool
   (match decl
     [(Extern decl-meta name _ metadata ty)
       (and
         (= name (reader.stable-symbol-id "local-add"))
         (string.eq
-          (ast.ast-extern-metadata-symbol (& (deref metadata)))
+          (ast.ast-extern-metadata-symbol metadata)
           "foreign_add_exact")
         (match ty
           [(Func args ret)
@@ -1921,30 +1926,16 @@
 (extern (printf [fmt : (Ptr u8)] ...) : i32 (:symbol \"printf\"))
 (extern (local-add [a : i64] [b : i64]) : i64 (:symbol \"foreign_add_exact\"))")
     [(Ok (Program decls-box))
-      (match (ast.ast-decl-list-step (deref decls-box))
-        [(Cons first rest0)
-          (let
-            [rest0 : ast.AstDeclList rest0]
-            (match (ast.ast-decl-list-step rest0)
-              [(Cons second rest1)
-                (let
-                  [rest1 : ast.AstDeclList rest1]
-                  (match (ast.ast-decl-list-step rest1)
-                    [(Cons third rest2)
-                      (let
-                        [rest2 : ast.AstDeclList rest2]
-                        (match (ast.ast-decl-list-step rest2)
-                          [(Nil)
-                            (and
-                              (compiler-parse-extern-head-typed-varargs-decl-ok?
-                                first)
-                              (compiler-parse-extern-head-open-varargs-decl-ok?
-                                second)
-                              (compiler-parse-extern-head-fixed-decl-ok? third))]
-                          [_ false]))]
-                    [_ false]))]
-              [_ false]))]
-        [_ false])]
+      (let
+        [decls : ast.AstDeclList (deref decls-box)]
+        (and
+          (= (ast.ast-decl-list-len (& decls)) 3)
+          (compiler-parse-extern-head-typed-varargs-decl-ok?
+            (ast.ast-decl-list-ref-borrowed (& decls) 0))
+          (compiler-parse-extern-head-open-varargs-decl-ok?
+            (ast.ast-decl-list-ref-borrowed (& decls) 1))
+          (compiler-parse-extern-head-fixed-decl-ok?
+            (ast.ast-decl-list-ref-borrowed (& decls) 2))))]
     [(Err _) false]))
 
 (define (compiler-parse-raw-pointer-ops-ok?) : bool
@@ -2145,43 +2136,42 @@
     [(Ok (Program decls-box))
       (let
         [decls : ast.AstDeclList (deref decls-box)]
-        (match (ast.ast-decl-list-step decls)
-          [(Cons (DefFn decl-meta _ params _ _ _) rest)
-            (let
-              [rest : ast.AstDeclList rest]
-              (match (ast.ast-decl-list-step rest)
-                [(Nil)
-                  (and
-                    (= (ast.ast-param-list-len (& params)) 3)
-                    (match (ast.ast-param-list-get
-                      (& params)
-                      0
-                      (ast.ast-param-fallback))
-                      [(Param _ first-ty false)
-                        (compiler-parse-type-ref-string?
-                          first-ty
-                          cbi.compiler-builtin-id-fix-n)]
-                      [_ false])
-                    (match (ast.ast-param-list-get
-                      (& params)
-                      1
-                      (ast.ast-param-fallback))
-                      [(Param _ second-ty false)
-                        (compiler-parse-type-ref-str?
-                          second-ty
-                          cbi.compiler-builtin-id-fix-n)]
-                      [_ false])
-                    (match (ast.ast-param-list-get
-                      (& params)
-                      2
-                      (ast.ast-param-fallback))
-                      [(Param _ third-ty false)
-                        (compiler-parse-type-mut-ref-dyn-array-i64?
-                          third-ty
-                          cbi.compiler-builtin-id-fix-value)]
-                      [_ false]))]
-                [_ false]))]
-          [_ false]))]
+        (if (<= (ast.ast-decl-list-len (& decls)) 0)
+          false
+          (match (ast.ast-decl-list-ref-borrowed (& decls) 0)
+            [(DefFn decl-meta _ params _ _ _)
+              (if (<= (ast.ast-decl-list-len (& decls)) 1)
+                (and
+                  (= (ast.ast-param-list-len params) 3)
+                  (match (ast.ast-param-list-get
+                    params
+                    0
+                    (ast.ast-param-fallback))
+                    [(Param _ first-ty false)
+                      (compiler-parse-type-ref-string?
+                        first-ty
+                        cbi.compiler-builtin-id-fix-n)]
+                    [_ false])
+                  (match (ast.ast-param-list-get
+                    params
+                    1
+                    (ast.ast-param-fallback))
+                    [(Param _ second-ty false)
+                      (compiler-parse-type-ref-str?
+                        second-ty
+                        cbi.compiler-builtin-id-fix-n)]
+                    [_ false])
+                  (match (ast.ast-param-list-get
+                    params
+                    2
+                    (ast.ast-param-fallback))
+                    [(Param _ third-ty false)
+                      (compiler-parse-type-mut-ref-dyn-array-i64?
+                        third-ty
+                        cbi.compiler-builtin-id-fix-value)]
+                    [_ false]))
+                false)]
+            [_ false])))]
     [(Err _) false]))
 
 (define (compiler-parse-type-invalidate? [ty : ast.AstType] [lifetime : i64]) : bool
@@ -2201,33 +2191,37 @@
   (match (parser.parse-ast-source
     "(define (release [owner : (Arena r) (:invalidate r)] [f : (-> (:invalidate q (Arena q)) unit)] [n : i64]) : unit unit)")
     [(Ok (Program decls-box))
-      (match (ast.ast-decl-list-step (deref decls-box))
-        [(Cons (DefFn _ _ params _ _ _) _)
-          (and
-            (= (ast.ast-param-list-len (& params)) 3)
-            (match (ast.ast-param-list-get
-              (& params)
-              0
-              (ast.ast-param-fallback))
-              [(Param _ owner-ty false)
-                (compiler-parse-type-invalidate? owner-ty (ci.intern "r"))]
-              [_ false])
-            (match (ast.ast-param-list-get
-              (& params)
-              1
-              (ast.ast-param-fallback))
-              [(Param _ (Func args _) false)
-                (compiler-parse-type-invalidate?
-                  (ast.ty-node-get (ast.ty-node-list-get args 0))
-                  (ci.intern "q"))]
-              [_ false])
-            (match (ast.ast-param-list-get
-              (& params)
-              2
-              (ast.ast-param-fallback))
-              [(Param _ (I64) false) true]
-              [_ false]))]
-        [_ false])]
+      (let
+        [decls : ast.AstDeclList (deref decls-box)]
+        (if (<= (ast.ast-decl-list-len (& decls)) 0)
+          false
+          (match (ast.ast-decl-list-ref-borrowed (& decls) 0)
+            [(DefFn _ _ params _ _ _)
+              (and
+                (= (ast.ast-param-list-len params) 3)
+                (match (ast.ast-param-list-get
+                  params
+                  0
+                  (ast.ast-param-fallback))
+                  [(Param _ owner-ty false)
+                    (compiler-parse-type-invalidate? owner-ty (ci.intern "r"))]
+                  [_ false])
+                (match (ast.ast-param-list-get
+                  params
+                  1
+                  (ast.ast-param-fallback))
+                  [(Param _ (Func args _) false)
+                    (compiler-parse-type-invalidate?
+                      (ast.ty-node-get (ast.ty-node-list-get args 0))
+                      (ci.intern "q"))]
+                  [_ false])
+                (match (ast.ast-param-list-get
+                  params
+                  2
+                  (ast.ast-param-fallback))
+                  [(Param _ (I64) false) true]
+                  [_ false]))]
+            [_ false])))]
     [(Err _) false]))
 
 (define (compiler-parse-invalidate-error-tests-ok?) : bool
@@ -2274,13 +2268,13 @@
     [(Ok (Program decls-box))
       (let
         [decls : ast.AstDeclList (deref decls-box)]
-        (match (ast.ast-decl-list-step decls)
-          [(Cons (DefFn decl-meta _ _ _ body-box _) rest)
-            (let
-              [body : ast.AstExpr (ast.ast-node-get body-box)]
-              [rest : ast.AstDeclList rest]
-              (match (ast.ast-decl-list-step rest)
-                [(Nil)
+        (if (<= (ast.ast-decl-list-len (& decls)) 0)
+          false
+          (match (ast.ast-decl-list-ref-borrowed (& decls) 0)
+            [(DefFn decl-meta _ _ _ body-box _)
+              (let
+                [body : ast.AstExpr (ast.ast-node-get body-box)]
+                (if (<= (ast.ast-decl-list-len (& decls)) 1)
                   (match (ast.ast-expr-unspan-owned body)
                     [(Begin exprs)
                       (if (>= exprs.len 2)
@@ -2324,9 +2318,9 @@
                                   [_ false]))]
                             [_ false]))
                         false)]
-                    [_ false])]
-                [_ false]))]
-          [_ false]))]
+                    [_ false])
+                  false))]
+            [_ false])))]
     [(Err _) false]))
 
 (define (compiler-parse-try-ok?) : bool
@@ -2334,13 +2328,13 @@
     [(Ok (Program decls-box))
       (let
         [decls : ast.AstDeclList (deref decls-box)]
-        (match (ast.ast-decl-list-step decls)
-          [(Cons (DefFn decl-meta _ _ _ body-box _) rest)
-            (let
-              [body : ast.AstExpr (ast.ast-node-get body-box)]
-              [rest : ast.AstDeclList rest]
-              (match (ast.ast-decl-list-step rest)
-                [(Nil)
+        (if (<= (ast.ast-decl-list-len (& decls)) 0)
+          false
+          (match (ast.ast-decl-list-ref-borrowed (& decls) 0)
+            [(DefFn decl-meta _ _ _ body-box _)
+              (let
+                [body : ast.AstExpr (ast.ast-node-get body-box)]
+                (if (<= (ast.ast-decl-list-len (& decls)) 1)
                   (match (ast.ast-expr-unspan-owned body)
                     [(Call _ args)
                       (if (= args.len 1)
@@ -2352,9 +2346,9 @@
                             [(Try _) true]
                             [_ false]))
                         false)]
-                    [_ false])]
-                [_ false]))]
-          [_ false]))]
+                    [_ false])
+                  false))]
+            [_ false])))]
     [(Err _) false]))
 
 (define (compiler-parse-return-ok?) : bool
@@ -2362,13 +2356,13 @@
     [(Ok (Program decls-box))
       (let
         [decls : ast.AstDeclList (deref decls-box)]
-        (match (ast.ast-decl-list-step decls)
-          [(Cons (DefFn decl-meta _ _ _ body-box _) rest)
-            (let
-              [body : ast.AstExpr (ast.ast-node-get body-box)]
-              [rest : ast.AstDeclList rest]
-              (match (ast.ast-decl-list-step rest)
-                [(Nil)
+        (if (<= (ast.ast-decl-list-len (& decls)) 0)
+          false
+          (match (ast.ast-decl-list-ref-borrowed (& decls) 0)
+            [(DefFn decl-meta _ _ _ body-box _)
+              (let
+                [body : ast.AstExpr (ast.ast-node-get body-box)]
+                (if (<= (ast.ast-decl-list-len (& decls)) 1)
                   (match (ast.ast-expr-unspan-owned body)
                     [(Return inner-box)
                       (let
@@ -2376,9 +2370,9 @@
                         (match (ast.ast-expr-unspan-owned inner)
                           [(Literal (Int 42 _)) true]
                           [_ false]))]
-                    [_ false])]
-                [_ false]))]
-          [_ false]))]
+                    [_ false])
+                  false))]
+            [_ false])))]
     [(Err _) false]))
 
 (define (compiler-parse-call-head-name? [expr : ast.AstExpr] [name : String]) : bool
@@ -2415,13 +2409,13 @@
     [(Ok (Program decls-box))
       (let
         [decls : ast.AstDeclList (deref decls-box)]
-        (match (ast.ast-decl-list-step decls)
-          [(Cons (DefFn decl-meta _ _ _ body-box _) rest)
-            (let
-              [body : ast.AstExpr (ast.ast-node-get body-box)]
-              [rest : ast.AstDeclList rest]
-              (match (ast.ast-decl-list-step rest)
-                [(Nil)
+        (if (<= (ast.ast-decl-list-len (& decls)) 0)
+          false
+          (match (ast.ast-decl-list-ref-borrowed (& decls) 0)
+            [(DefFn decl-meta _ _ _ body-box _)
+              (let
+                [body : ast.AstExpr (ast.ast-node-get body-box)]
+                (if (<= (ast.ast-decl-list-len (& decls)) 1)
                   (match (ast.ast-expr-unspan-owned body)
                     [(Call func-box args)
                       (let
@@ -2432,9 +2426,9 @@
                           (if check-guard-args
                             (compiler-parse-guard-call-args-ok? args)
                             true)))]
-                    [_ false])]
-                [_ false]))]
-          [_ false]))]
+                    [_ false])
+                  false))]
+            [_ false])))]
     [(Err _) false]))
 
 (define (compiler-parse-guard-forms-ok?) : bool
@@ -2505,49 +2499,29 @@
     [(Ok (Program decls-box))
       (let
         [decls : ast.AstDeclList (deref decls-box)]
-        (match (ast.ast-decl-list-step decls)
-          [(Cons first tail)
-            (let
-              [tail : ast.AstDeclList tail]
-              (match first
-                [(Unsafe first-inner-box)
-                  (let
-                    [first-inner : ast.AstDecl (deref first-inner-box)]
-                    (match first-inner
-                      [(DefFn decl-meta name _ (I64) _ _)
-                        (match (ast.ast-decl-list-step tail)
-                          [(Cons second done-box)
-                            (let
-                              [done : ast.AstDeclList done-box]
-                              (and
-                                (ast_tests.ast-decl-list-empty? (& done))
-                                (match second
-                                  [(Unsafe second-inner-box)
-                                    (let
-                                      [second-inner : ast.AstDecl
-                                        (deref second-inner-box)]
-                                      (match second-inner
-                                        [(Extern _ extern-name _ _ extern-ty)
-                                          (and
-                                            (=
-                                              name
-                                              (reader.stable-symbol-id "danger"))
-                                            (=
-                                              extern-name
-                                              (reader.stable-symbol-id
-                                                "raw-call"))
-                                            (match extern-ty
-                                              [(Func _ ret)
-                                                (match (ast.ty-node-get ret)
-                                                  [(I64) true]
-                                                  [_ false])]
-                                              [_ false]))]
-                                        [_ false]))]
-                                  [_ false])))]
-                          [_ false])]
-                      [_ false]))]
-                [_ false]))]
-          [_ false]))]
+        (and
+          (= (ast.ast-decl-list-len (& decls)) 2)
+          (match (ast.ast-decl-list-ref-borrowed (& decls) 0)
+            [(Unsafe first-inner-box)
+              (match first-inner-box
+                [(DefFn decl-meta name _ (I64) _ _)
+                  (match (ast.ast-decl-list-ref-borrowed (& decls) 1)
+                    [(Unsafe second-inner-box)
+                      (match second-inner-box
+                        [(Extern _ extern-name _ _ extern-ty)
+                          (and
+                            (= name (reader.stable-symbol-id "danger"))
+                            (= extern-name (reader.stable-symbol-id "raw-call"))
+                            (match extern-ty
+                              [(Func _ ret)
+                                (match (ast.ty-node-get ret)
+                                  [(I64) true]
+                                  [_ false])]
+                              [_ false]))]
+                        [_ false])]
+                    [_ false])]
+                [_ false])]
+            [_ false])))]
     [(Err _) false]))
 
 (define (compiler-parse-field-count [fields : (& fields ast.AstFieldDefList)]) : i64
@@ -2559,8 +2533,9 @@
     [(Fn _) 10]
     [(Owned) 100]))
 
-(define (compiler-parse-field-cleanup-list-score [fields : ast.AstFieldDefList]) : i64
-  (compiler-parse-field-cleanup-list-score-at (& fields) 0))
+(define (compiler-parse-field-cleanup-list-score
+  [fields : (& ast.AstFieldDefList)]) : i64
+  (compiler-parse-field-cleanup-list-score-at fields 0))
 
 (define (compiler-parse-field-cleanup-list-score-at
   [fields : (& fields ast.AstFieldDefList)]
@@ -2603,8 +2578,8 @@
         (+ index 1)))))
 
 (define (compiler-parse-variant-list-cleanup-score
-  [variants : ast.AstVariantDefList]) : i64
-  (compiler-parse-variant-list-cleanup-score-at (& variants) 0))
+  [variants : (& ast.AstVariantDefList)]) : i64
+  (compiler-parse-variant-list-cleanup-score-at variants 0))
 
 (define (compiler-parse-variant-list-cleanup-score-at
   [variants : (& variants ast.AstVariantDefList)]
@@ -2630,25 +2605,24 @@
     [(Ok (Program decls-box))
       (let
         [decls : ast.AstDeclList (deref decls-box)]
-        (match (ast.ast-decl-list-step decls)
-          [(Cons (DefStruct _ name repr cleanup fields) rest)
-            (let
-              [rest : ast.AstDeclList rest]
-              (match (ast.ast-decl-list-step rest)
-                [(Nil)
-                  (and
-                    (= name (reader.stable-symbol-id "Resource"))
-                    (not (ast.ast-struct-repr-c? (& repr)))
-                    (match cleanup
-                      [(Fn cleanup-name)
-                        (=
-                          (ci.intern-syntax-id-value cleanup-name)
-                          (reader.stable-symbol-id "close-resource"))]
-                      [_ false])
-                    (= (compiler-parse-field-count fields) 3)
-                    (= (compiler-parse-field-cleanup-list-score fields) 110))]
-                [_ false]))]
-          [_ false]))]
+        (if (<= (ast.ast-decl-list-len (& decls)) 0)
+          false
+          (match (ast.ast-decl-list-ref-borrowed (& decls) 0)
+            [(DefStruct _ name repr cleanup fields)
+              (if (<= (ast.ast-decl-list-len (& decls)) 1)
+                (and
+                  (= name (reader.stable-symbol-id "Resource"))
+                  (not (ast.ast-struct-repr-c? repr))
+                  (match cleanup
+                    [(Fn cleanup-name)
+                      (=
+                        (ci.intern-syntax-id-value cleanup-name)
+                        (reader.stable-symbol-id "close-resource"))]
+                    [_ false])
+                  (= (compiler-parse-field-count fields) 3)
+                  (= (compiler-parse-field-cleanup-list-score fields) 110))
+                false)]
+            [_ false])))]
     [(Err _) false]))
 
 (define (compiler-parse-enum-cleanup-ok?) : bool
@@ -2659,23 +2633,22 @@
     [(Ok (Program decls-box))
       (let
         [decls : ast.AstDeclList (deref decls-box)]
-        (match (ast.ast-decl-list-step decls)
-          [(Cons (DefEnum decl-meta name cleanup variants) rest)
-            (let
-              [rest : ast.AstDeclList rest]
-              (match (ast.ast-decl-list-step rest)
-                [(Nil)
-                  (and
-                    (= name (reader.stable-symbol-id "Resource"))
-                    (match cleanup
-                      [(Fn cleanup-name)
-                        (=
-                          (ci.intern-syntax-id-value cleanup-name)
-                          (reader.stable-symbol-id "close-resource"))]
-                      [_ false])
-                    (= (compiler-parse-variant-list-cleanup-score variants) 110))]
-                [_ false]))]
-          [_ false]))]
+        (if (<= (ast.ast-decl-list-len (& decls)) 0)
+          false
+          (match (ast.ast-decl-list-ref-borrowed (& decls) 0)
+            [(DefEnum decl-meta name cleanup variants)
+              (if (<= (ast.ast-decl-list-len (& decls)) 1)
+                (and
+                  (= name (reader.stable-symbol-id "Resource"))
+                  (match cleanup
+                    [(Fn cleanup-name)
+                      (=
+                        (ci.intern-syntax-id-value cleanup-name)
+                        (reader.stable-symbol-id "close-resource"))]
+                    [_ false])
+                  (= (compiler-parse-variant-list-cleanup-score variants) 110))
+                false)]
+            [_ false])))]
     [(Err _) false]))
 
 (define (compiler-parse-cleanup-metadata-ok?) : bool
@@ -2690,18 +2663,17 @@
     [(Ok (Program decls-box))
       (let
         [decls : ast.AstDeclList (deref decls-box)]
-        (match (ast.ast-decl-list-step decls)
-          [(Cons (DefStruct decl-meta name repr _ fields) rest)
-            (let
-              [rest : ast.AstDeclList rest]
-              (match (ast.ast-decl-list-step rest)
-                [(Nil)
-                  (and
-                    (= name (reader.stable-symbol-id "Stat"))
-                    (ast.ast-struct-repr-c? repr)
-                    (= (compiler-parse-field-count fields) 2))]
-                [_ false]))]
-          [_ false]))]
+        (if (<= (ast.ast-decl-list-len (& decls)) 0)
+          false
+          (match (ast.ast-decl-list-ref-borrowed (& decls) 0)
+            [(DefStruct decl-meta name repr _ fields)
+              (if (<= (ast.ast-decl-list-len (& decls)) 1)
+                (and
+                  (= name (reader.stable-symbol-id "Stat"))
+                  (ast.ast-struct-repr-c? repr)
+                  (= (compiler-parse-field-count fields) 2))
+                false)]
+            [_ false])))]
     [(Err _) false]))
 
 (define (compiler-parse-first-struct-aligns [source : String] [field : i64]) : (Tuple
@@ -2792,13 +2764,13 @@
     [(Ok (Program decls-box))
       (let
         [decls : ast.AstDeclList (deref decls-box)]
-        (match (ast.ast-decl-list-step decls)
-          [(Cons (Test name body-box metadata span) tail)
-            (let
-              [body : ast.AstExpr (ast.ast-node-get body-box)]
-              [tail : ast.AstDeclList tail]
-              (match (ast.ast-decl-list-step tail)
-                [(Nil)
+        (if (<= (ast.ast-decl-list-len (& decls)) 0)
+          false
+          (match (ast.ast-decl-list-ref-borrowed (& decls) 0)
+            [(Test name body-box metadata span)
+              (let
+                [body : ast.AstExpr (ast.ast-node-get body-box)]
+                (if (<= (ast.ast-decl-list-len (& decls)) 1)
                   (and
                     (= name (reader.stable-symbol-id "parser-basic"))
                     (= (ast.ast-source-span-start-line span) 1)
@@ -2809,9 +2781,9 @@
                     (match (ast.ast-expr-unspan-owned body)
                       [(Begin exprs)
                         (= (compiler-parse-expr-list-count exprs) 2)]
-                      [_ false]))]
-                [_ false]))]
-          [_ false]))]
+                      [_ false]))
+                  false))]
+            [_ false])))]
     [(Err _) false]))
 
 (define (compiler-parse-inline-test-metadata-ok?) : bool
@@ -3766,18 +3738,22 @@
     (match (parser.parse-ast-source
       "(define (main) : unit (while false unit (begin 1 unit) unit))")
       [(Ok (Program decls-box))
-        (match (ast.ast-decl-list-step (deref decls-box))
-          [(Cons (DefFn _ _ _ _ body _) _)
-            (match (ast.ast-expr-get-unspanned body)
-              [(While _ forms)
-                (and
-                  (= forms.len 3)
-                  (match (ast.ast-expr-get-unspanned
-                    (ast.ast-expr-list-get (& forms) 1 0))
-                    [(Begin explicit-forms) (= explicit-forms.len 2)]
-                    [_ false]))]
-              [_ false])]
-          [_ false])]
+        (let
+          [decls : ast.AstDeclList (deref decls-box)]
+          (if (<= (ast.ast-decl-list-len (& decls)) 0)
+            false
+            (match (ast.ast-decl-list-ref-borrowed (& decls) 0)
+              [(DefFn _ _ _ _ body _)
+                (match (ast.ast-expr-get-unspanned body)
+                  [(While _ forms)
+                    (and
+                      (= forms.len 3)
+                      (match (ast.ast-expr-get-unspanned
+                        (ast.ast-expr-list-get (& forms) 1 0))
+                        [(Begin explicit-forms) (= explicit-forms.len 2)]
+                        [_ false]))]
+                  [_ false])]
+              [_ false])))]
       [(Err _) false])
     (compiler-parse-error-ok?
       "(define (main) : unit (while false (cfg missing-feature unit)))"
@@ -4039,30 +4015,34 @@
     [0 (set! x 1) (set! x 2) x]
     [_ x]))")
     [(Ok (Program decls-box))
-      (match (ast.ast-decl-list-step (deref decls-box))
-        [(Cons (DefFn _ _ _ _ body-box _) _)
-          (match (ast.ast-expr-get-unspanned body-box)
-            [(Match payload)
-              (match (__tl-box-place payload)
-                [(Match _ arms)
-                  (and
-                    (= (ast.ast-match-arm-list-len (& arms)) 2)
-                    (compiler-parse-match-arm-begin-ok?
-                      (ast.ast-match-arm-list-get
-                        (& arms)
-                        0
-                        (ast.ast-match-arm-fallback))
-                      3
-                      3
-                      8
-                      30)
-                    (compiler-parse-match-arm-single-ok?
-                      (ast.ast-match-arm-list-get
-                        (& arms)
-                        1
-                        (ast.ast-match-arm-fallback))))])]
-            [_ false])]
-        [_ false])]
+      (let
+        [decls : ast.AstDeclList (deref decls-box)]
+        (if (<= (ast.ast-decl-list-len (& decls)) 0)
+          false
+          (match (ast.ast-decl-list-ref-borrowed (& decls) 0)
+            [(DefFn _ _ _ _ body-box _)
+              (match (ast.ast-expr-get-unspanned body-box)
+                [(Match payload)
+                  (match (__tl-box-place payload)
+                    [(Match _ arms)
+                      (and
+                        (= (ast.ast-match-arm-list-len (& arms)) 2)
+                        (compiler-parse-match-arm-begin-ok?
+                          (ast.ast-match-arm-list-get
+                            (& arms)
+                            0
+                            (ast.ast-match-arm-fallback))
+                          3
+                          3
+                          8
+                          30)
+                        (compiler-parse-match-arm-single-ok?
+                          (ast.ast-match-arm-list-get
+                            (& arms)
+                            1
+                            (ast.ast-match-arm-fallback))))])]
+                [_ false])]
+            [_ false])))]
     [_ false]))
 
 (define (compiler-parse-pattern-tests-ok?) : bool
@@ -4237,13 +4217,13 @@
     [(Ok (Program decls-box))
       (let
         [decls : ast.AstDeclList (deref decls-box)]
-        (match (ast.ast-decl-list-step decls)
-          [(Cons (DefFn decl-meta _ _ _ body-box _) rest)
-            (let
-              [body : ast.AstExpr (ast.ast-node-get body-box)]
-              [rest : ast.AstDeclList rest]
-              (match (ast.ast-decl-list-step rest)
-                [(Nil)
+        (if (<= (ast.ast-decl-list-len (& decls)) 0)
+          false
+          (match (ast.ast-decl-list-ref-borrowed (& decls) 0)
+            [(DefFn decl-meta _ _ _ body-box _)
+              (let
+                [body : ast.AstExpr (ast.ast-node-get body-box)]
+                (if (<= (ast.ast-decl-list-len (& decls)) 1)
                   (match (ast.ast-expr-unspan-owned body)
                     [(WithResource wr-box)
                       (match (deref wr-box)
@@ -4272,9 +4252,9 @@
                                           1))])]
                                 [_ false]))
                             false)])]
-                    [_ false])]
-                [_ false]))]
-          [_ false]))]
+                    [_ false])
+                  false))]
+            [_ false])))]
     [(Err _) false]))
 
 (define (compiler-parse-resource-with-tests-ok?) : bool
@@ -4316,13 +4296,13 @@
     [(Ok (Program decls-box))
       (let
         [decls : ast.AstDeclList (deref decls-box)]
-        (match (ast.ast-decl-list-step decls)
-          [(Cons (DefFn decl-meta _ _ ret-ty body-box _) rest)
-            (let
-              [body : ast.AstExpr (ast.ast-node-get body-box)]
-              [rest : ast.AstDeclList rest]
-              (match (ast.ast-decl-list-step rest)
-                [(Nil)
+        (if (<= (ast.ast-decl-list-len (& decls)) 0)
+          false
+          (match (ast.ast-decl-list-ref-borrowed (& decls) 0)
+            [(DefFn decl-meta _ _ ret-ty body-box _)
+              (let
+                [body : ast.AstExpr (ast.ast-node-get body-box)]
+                (if (<= (ast.ast-decl-list-len (& decls)) 1)
                   (and
                     (match ret-ty
                       [(Var name) (string.eq (ci.intern-str name) "Expr")]
@@ -4348,9 +4328,9 @@
                                         [_ false]))]
                                   [_ false]))]
                             [_ false]))]
-                      [_ false]))]
-                [_ false]))]
-          [_ false]))]
+                      [_ false]))
+                  false))]
+            [_ false])))]
     [(Err _) false]))
 
 (define (compiler-parse-quote-syntax-tests-ok?) : bool
@@ -4455,10 +4435,12 @@
     [(Ok (Program decls-box))
       (let
         [decls : ast.AstDeclList (deref decls-box)]
-        (match (ast.ast-decl-list-step decls)
-          [(Cons (DefFn decl-meta _ params _ _ _) _)
-            (parser.ast-param-list-has-comptime? params)]
-          [_ false]))]
+        (if (<= (ast.ast-decl-list-len (& decls)) 0)
+          false
+          (match (ast.ast-decl-list-ref-borrowed (& decls) 0)
+            [(DefFn decl-meta _ params _ _ _)
+              (parser.ast-param-list-has-comptime? params)]
+            [_ false])))]
     [(Err _) false]))
 
 (define (compiler-parse-comptime-param-tests-ok?) : bool
@@ -4477,35 +4459,32 @@
     [(Ok (Program decls-box))
       (let
         [decls : ast.AstDeclList (deref decls-box)]
-        (match (ast.ast-decl-list-step decls)
-          [(Cons (DefMacro _ name params (Bool) _) rest)
-            (let
-              [rest : ast.AstDeclList rest]
-              (match (ast.ast-decl-list-step rest)
-                [(Nil)
-                  (and
-                    (= name (reader.stable-symbol-id "all"))
-                    (= (ast.ast-macro-param-list-len (& params)) 2)
-                    (match (ast.ast-macro-param-list-get
-                      (& params)
-                      0
-                      (ast.ast-macro-param-fallback))
-                      [(Param first (Bool) false first-kinds)
-                        (and
-                          (= first (reader.stable-symbol-id "first"))
-                          (ast.ast-macro-type-kind-list-empty? (& first-kinds)))]
-                      [_ false])
-                    (match (ast.ast-macro-param-list-get
-                      (& params)
-                      1
-                      (ast.ast-macro-param-fallback))
-                      [(Param rest (Bool) true rest-kinds)
-                        (and
-                          (= rest (reader.stable-symbol-id "rest"))
-                          (ast.ast-macro-type-kind-list-empty? (& rest-kinds)))]
-                      [_ false]))]
-                [_ false]))]
-          [_ false]))]
+        (and
+          (= (ast.ast-decl-list-len (& decls)) 1)
+          (match (ast.ast-decl-list-ref-borrowed (& decls) 0)
+            [(DefMacro _ name params (Bool) _)
+              (and
+                (= name (reader.stable-symbol-id "all"))
+                (= (ast.ast-macro-param-list-len params) 2)
+                (match (ast.ast-macro-param-list-get
+                  params
+                  0
+                  (ast.ast-macro-param-fallback))
+                  [(Param first (Bool) false first-kinds)
+                    (and
+                      (= first (reader.stable-symbol-id "first"))
+                      (ast.ast-macro-type-kind-list-empty? (& first-kinds)))]
+                  [_ false])
+                (match (ast.ast-macro-param-list-get
+                  params
+                  1
+                  (ast.ast-macro-param-fallback))
+                  [(Param rest (Bool) true rest-kinds)
+                    (and
+                      (= rest (reader.stable-symbol-id "rest"))
+                      (ast.ast-macro-type-kind-list-empty? (& rest-kinds)))]
+                  [_ false]))]
+            [_ false])))]
     [(Err _) false]))
 
 (define (compiler-parse-macro-type-kind-list-shape-ok?
@@ -4526,25 +4505,28 @@
   (match (parser.parse-ast-source
     "(defmacro (catalog [T : type (:kind i64 struct type-var)]) : Module unit)")
     [(Ok (Program decls-box))
-      (match (ast.ast-decl-list-step (deref decls-box))
-        [(Cons (DefMacro decl-meta name params _ _) rest)
-          (and
-            (string.eq (ci.intern-str name) "catalog")
-            (match (ast.ast-decl-list-step rest)
-              [(Nil) true]
-              [_ false])
-            (= (ast.ast-macro-param-list-len (& params)) 1)
-            (match (ast.ast-macro-param-list-get
-              (& params)
-              0
-              (ast.ast-macro-param-fallback))
-              [(Param param-name (Var type-name) false type-kinds)
-                (and
-                  (string.eq (ci.intern-str param-name) "T")
-                  (string.eq (ci.intern-str type-name) "type")
-                  (compiler-parse-macro-type-kind-list-shape-ok? (& type-kinds)))]
-              [_ false]))]
-        [_ false])]
+      (let
+        [decls : ast.AstDeclList (deref decls-box)]
+        (if (<= (ast.ast-decl-list-len (& decls)) 0)
+          false
+          (match (ast.ast-decl-list-ref-borrowed (& decls) 0)
+            [(DefMacro decl-meta name params _ _)
+              (and
+                (string.eq (ci.intern-str name) "catalog")
+                (<= (ast.ast-decl-list-len (& decls)) 1)
+                (= (ast.ast-macro-param-list-len params) 1)
+                (match (ast.ast-macro-param-list-get
+                  params
+                  0
+                  (ast.ast-macro-param-fallback))
+                  [(Param param-name (Var type-name) false type-kinds)
+                    (and
+                      (string.eq (ci.intern-str param-name) "T")
+                      (string.eq (ci.intern-str type-name) "type")
+                      (compiler-parse-macro-type-kind-list-shape-ok?
+                        (& type-kinds)))]
+                  [_ false]))]
+            [_ false])))]
     [(Err _) false]))
 
 (define (compiler-parse-macro-type-kind-expected-all-id [index : i64]) : i64
@@ -4600,46 +4582,47 @@
   [verify-all : bool]) : bool
   (match (parser.parse-ast-source (& source))
     [(Ok (Program decls-box))
-      (match (ast.ast-decl-list-step (deref decls-box))
-        [(Cons (DefMacro _ _ params _ _) rest)
-          (and
-            (match (ast.ast-decl-list-step rest)
-              [(Nil) true]
-              [_ false])
-            (= (ast.ast-macro-param-list-len (& params)) 1)
-            (match (ast.ast-macro-param-list-get
-              (& params)
-              0
-              (ast.ast-macro-param-fallback))
-              [(Param _ _ _ type-kinds)
-                (let
-                  [count : i64
-                    (ast.ast-macro-type-kind-list-len (& type-kinds))]
-                  (and
-                    (= count expected-count)
-                    (if (= count 0)
-                      true
+      (let
+        [decls : ast.AstDeclList (deref decls-box)]
+        (if (<= (ast.ast-decl-list-len (& decls)) 0)
+          false
+          (match (ast.ast-decl-list-ref-borrowed (& decls) 0)
+            [(DefMacro _ _ params _ _)
+              (and
+                (<= (ast.ast-decl-list-len (& decls)) 1)
+                (= (ast.ast-macro-param-list-len params) 1)
+                (match (ast.ast-macro-param-list-get
+                  params
+                  0
+                  (ast.ast-macro-param-fallback))
+                  [(Param _ _ _ type-kinds)
+                    (let
+                      [count : i64
+                        (ast.ast-macro-type-kind-list-len (& type-kinds))]
                       (and
-                        (string.eq
-                          (ci.intern-str
-                            (ast.ast-macro-type-kind-list-get
-                              (& type-kinds)
-                              0
-                              0))
-                          expected-first)
-                        (string.eq
-                          (ci.intern-str
-                            (ast.ast-macro-type-kind-list-get
-                              (& type-kinds)
-                              (- count 1)
-                              0))
-                          expected-last)))
-                    (if verify-all
-                      (compiler-parse-macro-type-kind-all-order-ok?
-                        (& type-kinds))
-                      true)))]
-              [_ false]))]
-        [_ false])]
+                        (= count expected-count)
+                        (if (= count 0)
+                          true
+                          (and
+                            (string.eq
+                              (ci.intern-str
+                                (ast.ast-macro-type-kind-list-get
+                                  (& type-kinds)
+                                  0
+                                  0))
+                              expected-first)
+                            (string.eq
+                              (ci.intern-str
+                                (ast.ast-macro-type-kind-list-get
+                                  (& type-kinds)
+                                  (- count 1)
+                                  0))
+                              expected-last)))
+                        (if verify-all
+                          (compiler-parse-macro-type-kind-all-order-ok?
+                            (& type-kinds))
+                          true)))]))]
+            [_ false])))]
     [(Err _) false]))
 
 (define (compiler-parse-defmacro-type-kind-storage-shapes-ok?) : bool
@@ -5340,33 +5323,41 @@
     [valid : bool
       (match parsed
         [(Ok (Program decls-box))
-          (match (ast.ast-decl-list-step (deref decls-box))
-            [(Cons (DefFn _ _ _ _ body _) _)
-              (match (ast.ast-expr-get-unspanned body)
-                [(Match payload)
-                  (match (deref payload)
-                    [(Match scrutinee arms)
-                      (and
-                        (match (ast.ast-expr-get-unspanned scrutinee)
-                          [(Literal (Int 42 text-id))
-                            (string.eq (& (ast.ast-lit-text text-id)) "0x2a")]
-                          [_ false])
-                        (match (ast.ast-match-arm-list-get
-                          (& arms)
-                          0
-                          (ast.ast-match-arm-fallback))
-                          [(Arm (Literal (Int 42 text-id)) result)
-                            (and
-                              (string.eq (& (ast.ast-lit-text text-id)) "0x2a")
-                              (match (ast.ast-expr-get-unspanned result)
-                                [(Literal (Float spelling-id))
+          (let
+            [decls : ast.AstDeclList (deref decls-box)]
+            (if (<= (ast.ast-decl-list-len (& decls)) 0)
+              false
+              (match (ast.ast-decl-list-ref-borrowed (& decls) 0)
+                [(DefFn _ _ _ _ body _)
+                  (match (ast.ast-expr-get-unspanned body)
+                    [(Match payload)
+                      (match (deref payload)
+                        [(Match scrutinee arms)
+                          (and
+                            (match (ast.ast-expr-get-unspanned scrutinee)
+                              [(Literal (Int 42 text-id))
+                                (string.eq
+                                  (& (ast.ast-lit-text text-id))
+                                  "0x2a")]
+                              [_ false])
+                            (match (ast.ast-match-arm-list-get
+                              (& arms)
+                              0
+                              (ast.ast-match-arm-fallback))
+                              [(Arm (Literal (Int 42 text-id)) result)
+                                (and
                                   (string.eq
-                                    (& (ast.ast-lit-text spelling-id))
-                                    "1.25")]
-                                [_ false]))]
-                          [_ false]))])]
-                [_ false])]
-            [_ false])]
+                                    (& (ast.ast-lit-text text-id))
+                                    "0x2a")
+                                  (match (ast.ast-expr-get-unspanned result)
+                                    [(Literal (Float spelling-id))
+                                      (string.eq
+                                        (& (ast.ast-lit-text spelling-id))
+                                        "1.25")]
+                                    [_ false]))]
+                              [_ false]))])]
+                    [_ false])]
+                [_ false])))]
         [(Err _) false])]
     [_restore : unit (ci.intern-compat-state-install! (& installed))]
     (unless

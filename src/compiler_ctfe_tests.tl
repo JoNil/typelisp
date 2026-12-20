@@ -2473,23 +2473,19 @@
             (& (ast.ast-variant-def-list-new)))))]
     (Program
       (box
-        (ast.ast-decl-cons-boxed
-          (&
-            (DefStruct
+        (ast.ast-decl-list-prepend-builder
+          (DefStruct
+            (ast.AstDeclMeta.Runtime 1)
+            cbi.compiler-builtin-id-fix-Record
+            (ast.ast-struct-repr-default)
+            (No)
+            fields)
+          (ast.ast-decl-list-singleton
+            (DefEnum
               (ast.AstDeclMeta.Runtime 1)
-              cbi.compiler-builtin-id-fix-Record
-              (ast.ast-struct-repr-default)
+              cbi.compiler-builtin-id-fix-Status
               (No)
-              fields))
-          (box
-            (ast.ast-decl-cons-boxed
-              (&
-                (DefEnum
-                  (ast.AstDeclMeta.Runtime 1)
-                  cbi.compiler-builtin-id-fix-Status
-                  (No)
-                  variants))
-              (box (ast.ast-decl-list-new)))))))))
+              variants)))))))
 
 (define (compiler-ctfe-reflection-from-program-ok?) : bool
   (let

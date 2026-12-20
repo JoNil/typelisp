@@ -2641,12 +2641,11 @@
 (define (macro-read-pool-parsed-name [parsed : tc_core.ResultMacroParsedDecls]) : i64
   (match parsed
     [(Ok decls)
-      (match (ast.ast-decl-list-step decls)
-        [(Cons decl _)
-          (match decl
-            [(Def _ name _ _) name]
-            [_ -1])]
-        [(Nil) -1])]
+      (if (<= (ast.ast-decl-list-len (& decls)) 0)
+        -1
+        (match (ast.ast-decl-list-ref-borrowed (& decls) 0)
+          [(Def _ name _ _) name]
+          [_ -1]))]
     [(Err _) -1]))
 
 ;; With decoy pool B installed, macro call naming, sexpr conversion and output
@@ -3017,9 +3016,13 @@
   (match (parser.parse-ast-source
     (& (str_cat.str-cat "(define (probe) : i64 " form ")")))
     [(Ok (Program decls-box))
-      (match (ast.ast-decl-list-step (deref decls-box))
-        [(Cons (DefFn _ _ _ _ body-box _) _) body-box]
-        [_ -1])]
+      (let
+        [decls : ast.AstDeclList (deref decls-box)]
+        (if (<= (ast.ast-decl-list-len (& decls)) 0)
+          -1
+          (match (ast.ast-decl-list-ref-borrowed (& decls) 0)
+            [(DefFn _ _ _ _ body-box _) body-box]
+            [_ -1])))]
     [(Err _) -1]))
 
 ;; FORM as the reader reads it, or an empty list when it does not read.
@@ -7535,7 +7538,7 @@
       ;; Tail shares grown source storage but is not prependable. Rebuilding a
       ;; root row in front gives the index a non-zero-offset source and mirrors
       ;; the generated-list prepend/rebuild shapes used by macro expansion.
-      [tail : ast.AstDeclList (ast_tests.ast-decl-list-tail base)]
+      [tail : ast.AstDeclList (tc_core.tc-decl-list-drop base 1)]
       [all-decls : ast.AstDeclList
         (ast.ast-decl-list-prepend-builder
           (ast.ast-decl-def-id root-name (No) 11)
@@ -8919,9 +8922,9 @@
         [grown : ast.AstDeclList
           (tc-module-index-test-decls module-a target-a alias-a 4096 true)]
         [window : ast.AstDeclList
-          (match (ast.ast-decl-list-step (& grown))
-            [(Cons _ tail) tail]
-            [(Nil) (ast.ast-decl-list-new)])]
+          (tc_core.tc-decl-list-drop
+            (tc-module-index-test-decls module-a target-a alias-a 4096 true)
+            1)]
         [empty : ast.AstDeclList (ast.ast-decl-list-new)]
         (tc_core.tc-module-decl-index-ensure! state-a (& grown))
         (unless
@@ -10004,17 +10007,12 @@
     [prefix-count : i64 (ast.ast-decl-list-len (& prefix-rev))]
     [suffix-offset : i64 suffix.offset]
     (if (<= prefix-count suffix-offset)
-      (let
-        [cursor : ast.AstDeclList prefix-rev]
-        [write-index : i64 (- suffix-offset 1)]
-        [done : bool false]
-        (while (not done)
-          (match (ast.ast-decl-list-step cursor)
-            [(Nil) (set! done true)]
-            [(Cons decl rest)
-              (set! (array-ref suffix.slots write-index) decl)
-              (-= write-index 1)
-              (set! cursor rest)]))
+      (begin
+        (for [index (iterator.range 0 prefix-count)]
+          (set!
+            (array-ref suffix.slots (- (- suffix-offset 1) index))
+            (ast.clone-ast-decl
+              (ast.ast-decl-list-ref-borrowed (& prefix-rev) index))))
         (ast.AstDeclList
           suffix.slots
           (- suffix-offset prefix-count)
@@ -10279,9 +10277,9 @@
     [y : i64 (ci.intern "seg-y")]
     [z : i64 (ci.intern "seg-z")]
     [prefix-rev : ast.AstDeclList
-      (ast.ast-decl-cons
-        (& (Module p1))
-        (& (ast.ast-decl-cons (& (Module p0)) (& (ast.ast-decl-list-new)))))]
+      (ast.ast-decl-list-prepend-builder
+        (Module p1)
+        (ast.ast-decl-list-singleton (Module p0)))]
     [prefix-paths-rev : ast.AstDeclPathList
       (ast.ast-decl-path-cons-with-owner-id
         "p1"
@@ -10291,12 +10289,11 @@
           10
           (ast.ast-decl-path-list-new)))]
     [source : ast.AstDeclList
-      (ast.ast-decl-cons
-        (& (Module a))
-        (&
-          (ast.ast-decl-cons
-            (& (Module b))
-            (& (ast.ast-decl-cons (& (Module c)) (& (ast.ast-decl-list-new)))))))]
+      (ast.ast-decl-list-prepend-builder
+        (Module a)
+        (ast.ast-decl-list-prepend-builder
+          (Module b)
+          (ast.ast-decl-list-singleton (Module c))))]
     [source-paths : ast.AstDeclPathList
       (ast.ast-decl-path-cons-with-owner-id
         "a"
@@ -10309,9 +10306,9 @@
             22
             (ast.ast-decl-path-list-new))))]
     [xy : ast.AstDeclList
-      (ast.ast-decl-cons
-        (& (Module x))
-        (& (ast.ast-decl-cons (& (Module y)) (& (ast.ast-decl-list-new)))))]
+      (ast.ast-decl-list-prepend-builder
+        (Module x)
+        (ast.ast-decl-list-singleton (Module y)))]
     [xy-paths : ast.AstDeclPathList
       (ast.ast-decl-path-cons-with-owner-id
         "x"
@@ -10320,8 +10317,7 @@
           "y"
           31
           (ast.ast-decl-path-list-new)))]
-    [zs : ast.AstDeclList
-      (ast.ast-decl-cons (& (Module z)) (& (ast.ast-decl-list-new)))]
+    [zs : ast.AstDeclList (ast.ast-decl-list-singleton (Module z))]
     [z-paths : ast.AstDeclPathList
       (ast.ast-decl-path-cons-with-owner-id "z" 40 (ast.ast-decl-path-list-new))]
     [state : tc_core.TcJobState (tc_core.tc-job-state-new)]
@@ -11991,9 +11987,9 @@
     [left-id : i64 (ci.intern "seg-job-left")]
     [right-id : i64 (ci.intern "seg-job-right")]
     [left-decls : ast.AstDeclList
-      (ast.ast-decl-cons (& (Module left-id)) (& (ast.ast-decl-list-new)))]
+      (ast.ast-decl-list-singleton (Module left-id))]
     [right-decls : ast.AstDeclList
-      (ast.ast-decl-cons (& (Module right-id)) (& (ast.ast-decl-list-new)))]
+      (ast.ast-decl-list-singleton (Module right-id))]
     [left-paths : ast.AstDeclPathList
       (ast.ast-decl-path-cons-with-owner-id
         "left"
@@ -14455,14 +14451,13 @@
       (for [index (iterator.range 0 count)]
         (set!
           out
-          (ast.ast-decl-cons
-            (&
-              (ast.ast-decl-def-fn-id
-                (ci.intern-generated-name "memo-test-decl")
-                (ast.ast-param-list-new)
-                (Unit)
-                (ast.ast-node-push (Literal (Unit)))))
-            (& out))))
+          (ast.ast-decl-list-prepend-builder
+            (ast.ast-decl-def-fn-id
+              (ci.intern-generated-name "memo-test-decl")
+              (ast.ast-param-list-new)
+              (Unit)
+              (ast.ast-node-push (Literal (Unit))))
+            out)))
       out)))
 
 (cfg

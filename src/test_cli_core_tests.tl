@@ -159,34 +159,31 @@
     (= (ast.ast-decl-path-list-owner-id paths index -1) owner-id)
     (= (ast.ast-decl-path-list-provenance-id paths index -1) provenance-id)))
 
-(define (tltest-decl-name [decl : ast.AstDecl]) : String
+(define (tltest-decl-name [decl : (& ast.AstDecl)]) : String
   (match decl
     [(or (Def _ name _ _) (DefFn _ name _ _ _ _) (DefMacro _ name _ _ _)
          (Extern _ name _ _ _))
       (ci.intern-str name)]
-    [(Unsafe inner-box)
-      (let
-        [inner : ast.AstDecl (deref inner-box)]
-        (tltest-decl-name inner))]
+    [(Unsafe inner-box) (tltest-decl-name (& (deref inner-box)))]
     [_ ""]))
 
 (define (tltest-decl-name-at [decls : (& decls ast.AstDeclList)] [index : i64]) : String
-  (match (ast.ast-decl-list-step decls)
-    [(Nil) ""]
-    [(Cons decl rest)
-      (if (= index 0)
-        (tltest-decl-name decl)
-        (tltest-decl-name-at rest (- index 1)))]))
+  (if (and (>= index 0) (< index (ast.ast-decl-list-len decls)))
+    (tltest-decl-name (ast.ast-decl-list-ref-borrowed decls index))
+    ""))
 
 (define (tltest-decl-list-has-name?
   [decls : (& decls ast.AstDeclList)]
   [name : String]) : bool
-  (match (ast.ast-decl-list-step decls)
-    [(Nil) false]
-    [(Cons decl rest)
-      (if (string.eq (tltest-decl-name decl) name)
-        true
-        (tltest-decl-list-has-name? rest name))]))
+  (let
+    [count : i64 (ast.ast-decl-list-len decls)]
+    (for [index (iterator.range 0 count)]
+      (when
+        (string.eq
+          (tltest-decl-name (ast.ast-decl-list-ref-borrowed decls index))
+          name)
+        (return true)))
+    false))
 
 ;; A fixture function with no parameters returning unit.
 (define (tltest-unit-fn [id : i64] [body : i64]) : ast.AstDecl
@@ -206,7 +203,11 @@
     [index : i64 (length items)]
     (while (> index 0)
       (-= index 1)
-      (set! decls (ast.ast-decl-cons (& (array-ref items index)) (& decls))))
+      (set!
+        decls
+        (ast.ast-decl-list-prepend-builder
+          (ast.clone-ast-decl (array-ref items index))
+          decls)))
     decls))
 
 ;; One root path per fixture declaration, in declaration order.
@@ -671,7 +672,7 @@
     unit
     (io.panic "test CLI inline harness kept imported test")))
 
-(define (tltest-import-alias-preserved? [decl : ast.AstDecl]) : bool
+(define (tltest-import-alias-preserved? [decl : (& ast.AstDecl)]) : bool
   (match decl
     [(Import decl-meta (Spec _ _ (Some module) (Some alias) _))
       (and
@@ -709,10 +710,11 @@
       (tltest-root-paths (& (array "alias.tl" "alias.tl")))]
     [harness : TlTestFixtureHarness
       (tltest-fixture-harness (& "alias.tl") (& decls) (& paths))]
-    (match (ast.ast-decl-list-step (& harness.decls))
-      [(Cons first _)
-        (and (= harness.count 1) (tltest-import-alias-preserved? first))]
-      [_ false]))
+    (and
+      (= harness.count 1)
+      (> (ast.ast-decl-list-len (& harness.decls)) 0)
+      (tltest-import-alias-preserved?
+        (ast.ast-decl-list-ref-borrowed (& harness.decls) 0))))
     unit
     (io.panic "test CLI inline harness dropped import alias")))
 
