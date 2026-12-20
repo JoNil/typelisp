@@ -13018,6 +13018,7 @@
 ;; variable with no slot, or a pair with split words, gets -1.
 (define (frame-colors-from-plan
   [bases : i64]
+  [representations : (& ir.CompilerIrRepresentationIndex)]
   [params : (& ir.CompilerIrParamSeq)]
   [plan : (& regalloc.CompilerRegPlan)]
   [blks : (& ir.CompilerIrBlockList)]
@@ -13030,6 +13031,7 @@
           (regalloc.compiler-reg-group-vars-from-types
             bases
             (regalloc.compiler-reg-plan-types plan)
+            representations
             (&
               (regalloc.compiler-reg-group-vars-blocks
                 (live.compiler-live-set-empty)
@@ -13039,6 +13041,7 @@
       origins
       bases
       plan
+      representations
       (& groups)
       params
       blks
@@ -13071,6 +13074,7 @@
 
 (define (frame-colors
   [bases : i64]
+  [representations : (& ir.CompilerIrRepresentationIndex)]
   [params : (& ir.CompilerIrParamSeq)]
   [splan : regalloc.CompilerRegPlan]
   [cs : (& r regalloc.CompilerRegCallSaveRewrite)]
@@ -13084,7 +13088,14 @@
             fallback)]
         [plan : regalloc.CompilerRegPlan
           (regalloc.compiler-reg-plan-with-call-save-rewrite splan cs)]
-        (frame-colors-from-plan bases params (& plan) eff-blks origins vars))]))
+        (frame-colors-from-plan
+          bases
+          representations
+          params
+          (& plan)
+          eff-blks
+          origins
+          vars))]))
 
 ;; Whether the text backend's cold-call split applies to `func`: its one call,
 ;; alone before a jump, clobbers every caller-saved GP register. A callee whose
@@ -13159,7 +13170,6 @@
     [wt : regalloc.CompilerRegVarTypes
       (regalloc.compiler-reg-function-var-types-with-representations-and-metrics
         func
-        (& (bs.compiler-backend-program-index-representations pi))
         (bs.compiler-backend-state-metrics st))]
     [split : regalloc.CompilerRegCallHoleSplit
       (regalloc.compiler-reg-plan-and-split-scalar
@@ -13168,6 +13178,7 @@
         func
         temp-start
         wt
+        (bs.compiler-backend-program-index-representations-borrow pi)
         (bs.compiler-backend-state-advisory-sink st))]
     [fblks
       (match func
@@ -13199,7 +13210,13 @@
       (if color?
         (match func
           [(Function _ params _ _ _ _ _)
-            (frame-colors bases params splan (& cs) fblks)])
+            (frame-colors
+              bases
+              (bs.compiler-backend-program-index-representations-borrow pi)
+              params
+              splan
+              (& cs)
+              fblks)])
         (__tl_make-array i64 0))]
     (regalloc.compiler-reg-set-rbp-pool-enabled! false)
     (match cs
@@ -18963,15 +18980,14 @@
                                 [o1-plan : regalloc.CompilerRegPlan
                                   (regalloc.compiler-reg-plan-function-stack-only-with-representations-and-metrics
                                     (& cfunc)
-                                    (&
-                                      (bs.compiler-backend-program-index-representations
-                                        pi))
                                     (bs.compiler-backend-state-metrics st)
                                     true)]
                                 (set!
                                   wp.color
                                   (frame-colors-from-plan
                                     bases
+                                    (bs.compiler-backend-program-index-representations-borrow
+                                      pi)
                                     orig-params
                                     (& o1-plan)
                                     (& wp.blocks)
@@ -18981,15 +18997,14 @@
                                 [o1-plan : regalloc.CompilerRegPlan
                                   (regalloc.compiler-reg-plan-function-stack-only-with-representations-and-metrics
                                     func
-                                    (&
-                                      (bs.compiler-backend-program-index-representations
-                                        pi))
                                     (bs.compiler-backend-state-metrics st)
                                     true)]
                                 (set!
                                   wp.color
                                   (frame-colors-from-plan
                                     bases
+                                    (bs.compiler-backend-program-index-representations-borrow
+                                      pi)
                                     orig-params
                                     (& o1-plan)
                                     orig-blocks

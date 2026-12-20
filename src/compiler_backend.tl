@@ -2467,6 +2467,8 @@
           (be_scalar.compiler-backend-emit-binop
             ctx.type-segment-bases
             ctx.types
+            (be_state.compiler-backend-program-index-representations-borrow
+              ctx.program-index)
             ctx.assignments
             dst
             op
@@ -3868,6 +3870,7 @@
   [index : i64]
   [load-dst : i64]
   [types : compiler_regalloc.CompilerRegVarTypes]
+  [representations : (& compiler_ir_types.CompilerIrRepresentationIndex)]
   [use-counts : (& use-counts (__tl_dyn-array i64))]) : bool
   (if (< index instrs.len)
     (let
@@ -3885,6 +3888,7 @@
             (not
               (be_scalar.compiler-backend-binop-f64?
                 types
+                representations
                 lhs
                 rhs
                 (& (be-ir-ty cmp-ty)))))
@@ -4136,6 +4140,7 @@
 
 (define (compiler-backend-rax-forwardable-consumer?
   [types : compiler_regalloc.CompilerRegVarTypes]
+  [representations : (& compiler_ir_types.CompilerIrRepresentationIndex)]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [rax-var : i64]
   [instr : (& compiler_ir_types.CompilerIrInstr)]) : bool
@@ -4144,6 +4149,7 @@
       (and
         (be_scalar.compiler-backend-rax-forwardable-binop?
           types
+          representations
           assignments
           op
           lhs
@@ -4164,6 +4170,7 @@
 
 (define (compiler-backend-rest-starts-rax-forwardable-consumer?
   [types : compiler_regalloc.CompilerRegVarTypes]
+  [representations : (& compiler_ir_types.CompilerIrRepresentationIndex)]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [rax-var : i64]
   [instrs : (& instrs compiler_ir_types.CompilerIrInstrSeq)]
@@ -4173,6 +4180,7 @@
       [instr (compiler_ir_types.compiler-ir-instr-seq-borrow instrs index)]
       (compiler-backend-rax-forwardable-consumer?
         types
+        representations
         assignments
         rax-var
         instr))
@@ -4211,6 +4219,8 @@
           (when
             (compiler-backend-rax-forwardable-consumer?
               ctx.types
+              (be_state.compiler-backend-program-index-representations-borrow
+                ctx.program-index)
               ctx.assignments
               rax-var
               instr)
@@ -4222,6 +4232,8 @@
                   (be_scalar.compiler-backend-emit-binop-with-rax-value
                     ctx.type-segment-bases
                     ctx.types
+                    (be_state.compiler-backend-program-index-representations-borrow
+                      ctx.program-index)
                     ctx.assignments
                     rax-var
                     dst
@@ -4356,7 +4368,14 @@
   [out : (&mut out be_state.CompilerBackendAsmBuf)]) : be_state.ResultCompilerBackend
   (let
     [operand-ty : compiler_ast_types.AstType
-      (be_scalar.compiler-backend-binop-operand-ty ctx.types op lhs rhs ty)]
+      (be_scalar.compiler-backend-binop-operand-ty
+        ctx.types
+        (be_state.compiler-backend-program-index-representations-borrow
+          ctx.program-index)
+        op
+        lhs
+        rhs
+        ty)]
     ;; Cross-edge flags carry: this comparison, the block's own first
     ;; instruction when `index` is 2, either spends the flags the
     ;; layout-previous block's tail branch left live or records its own for the
@@ -4605,6 +4624,7 @@
   [type-segment-bases : i64]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [types : compiler_regalloc.CompilerRegVarTypes]
+  [representations : (& compiler_ir_types.CompilerIrRepresentationIndex)]
   [use-counts : (& use-counts (__tl_dyn-array i64))]
   [base : (& base compiler_ir_types.CompilerIrValue)]
   [offset0 : (& offset0 compiler_ir_types.CompilerIrValue)]
@@ -4695,7 +4715,13 @@
                 8)
               (not (be_operand.compiler-backend-float-type? load-ty0))
               (not (be_operand.compiler-backend-float-type? load-ty1))
-              (not (be_scalar.compiler-backend-binop-f64? types lhs rhs ty))
+              (not
+                (be_scalar.compiler-backend-binop-f64?
+                  types
+                  representations
+                  lhs
+                  rhs
+                  ty))
               (be_simd.compiler-backend-var-single-use? use-counts load-dst0)
               (be_simd.compiler-backend-var-single-use? use-counts load-dst1)
               (or
@@ -5113,7 +5139,7 @@
   ;; sibling admits only two dynamic indexed loads followed immediately by the
   ;; commutative ALU consumer, the stack-binary-op shape in vm-run.
   (match ctx
-    [(fields assignments backend-state function-state types)
+    [(fields assignments backend-state function-state types program-index)
       (match (be_operand.compiler-backend-value-as-i64 offset)
         [(Some _) (No)]
         [(None)
@@ -5158,6 +5184,8 @@
                                     ctx.type-segment-bases
                                     assignments
                                     types
+                                    (be_state.compiler-backend-program-index-representations-borrow
+                                      program-index)
                                     ctx.use-counts
                                     base
                                     offset
@@ -5255,6 +5283,7 @@
   [type-segment-bases : i64]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [types : compiler_regalloc.CompilerRegVarTypes]
+  [representations : (& compiler_ir_types.CompilerIrRepresentationIndex)]
   [use-counts : (& use-counts (__tl_dyn-array i64))]
   [base : (& base compiler_ir_types.CompilerIrValue)]
   [offset : (& offset compiler_ir_types.CompilerIrValue)]
@@ -5330,12 +5359,18 @@
                     assignments
                     offset)]
                 [binop-float? : bool
-                  (be_scalar.compiler-backend-binop-f64? types lhs rhs ty)]
+                  (be_scalar.compiler-backend-binop-f64?
+                    types
+                    representations
+                    lhs
+                    rhs
+                    ty)]
                 [operand-size : i64
                   (let
                     [ty-arg
                       (be_scalar.compiler-backend-binop-operand-ty
                         types
+                        representations
                         op
                         lhs
                         rhs
@@ -6832,7 +6867,7 @@
   [instrs : (& instrs compiler_ir_types.CompilerIrInstrSeq)]
   [index : i64]) : CompilerBackendGepLoadCmpBranchFold
   (match ctx
-    [(fields types backend-state)
+    [(fields types backend-state program-index)
       (let
         [maybe-cast
           (compiler_ir_types.compiler-ir-instr-seq-borrow instrs index)]
@@ -6916,7 +6951,13 @@
                         cmp-ty)
                       8))
                   (not
-                    (be_scalar.compiler-backend-binop-f64? types lhs rhs cmp-ty)))
+                    (be_scalar.compiler-backend-binop-f64?
+                      types
+                      (be_state.compiler-backend-program-index-representations-borrow
+                        program-index)
+                      lhs
+                      rhs
+                      cmp-ty)))
                   (let
                     [other : compiler_ir_types.CompilerIrValue
                       (if mem-is-lhs?
@@ -7438,6 +7479,8 @@
       ctx.type-segment-bases
       ctx.assignments
       ctx.types
+      (be_state.compiler-backend-program-index-representations-borrow
+        ctx.program-index)
       ctx.use-counts
       (& base)
       (& offset)
@@ -7712,7 +7755,13 @@
             index)]
         (if (or
           (< after-store 0)
-          (be_scalar.compiler-backend-binop-f64? ctx.types lhs rhs alu-ty)
+          (be_scalar.compiler-backend-binop-f64?
+            ctx.types
+            (be_state.compiler-backend-program-index-representations-borrow
+              ctx.program-index)
+            lhs
+            rhs
+            alu-ty)
           ;; g2's displacement decides whether the store really addresses the
           ;; word the load read. Peeked, not consumed: a mismatch must decline
           ;; without touching the cursor.
@@ -7837,7 +7886,13 @@
               (if (or
                 (< after-store 0)
                 (string.eq stage "")
-                (be_scalar.compiler-backend-binop-f64? ctx.types lhs rhs alu-ty)
+                (be_scalar.compiler-backend-binop-f64?
+                  ctx.types
+                  (be_state.compiler-backend-program-index-representations-borrow
+                    ctx.program-index)
+                  lhs
+                  rhs
+                  alu-ty)
                 (compiler-backend-gep-rmw-address-uses-register?
                   ctx.backend-state
                   ctx.assignments
@@ -8115,6 +8170,8 @@
                                         after-load2
                                         load-dst2
                                         ctx.types
+                                        (be_state.compiler-backend-program-index-representations-borrow
+                                          ctx.program-index)
                                         ctx.use-counts)
                                       ;; M6-A: `.ptr` and `.len` of the same
                                       ;; string/vector are the canonical pair, and
@@ -8145,6 +8202,8 @@
                                   ctx.type-segment-bases
                                   ctx.assignments
                                   ctx.types
+                                  (be_state.compiler-backend-program-index-representations-borrow
+                                    ctx.program-index)
                                   ctx.use-counts
                                   (& base)
                                   (& offset)
@@ -10517,6 +10576,8 @@
                 (not
                   (be_scalar.compiler-backend-binop-f64?
                     ctx.types
+                    (be_state.compiler-backend-program-index-representations-borrow
+                      ctx.program-index)
                     lhs
                     rhs
                     (& (be-ir-ty cmp-ty)))))
@@ -11422,6 +11483,8 @@
                           (be_scalar.compiler-backend-emit-binop
                             ctx.type-segment-bases
                             ctx.types
+                            (be_state.compiler-backend-program-index-representations-borrow
+                              ctx.program-index)
                             ctx.assignments
                             bin-dst
                             op
@@ -11472,6 +11535,8 @@
                   (be_scalar.compiler-backend-emit-binop
                     ctx.type-segment-bases
                     ctx.types
+                    (be_state.compiler-backend-program-index-representations-borrow
+                      ctx.program-index)
                     ctx.assignments
                     bin-dst
                     op
@@ -11743,6 +11808,8 @@
                               (not
                                 (be_scalar.compiler-backend-binop-f64?
                                   ctx.types
+                                  (be_state.compiler-backend-program-index-representations-borrow
+                                    ctx.program-index)
                                   lhs
                                   rhs
                                   (& (be-ir-ty cmp-ty)))))
@@ -13316,7 +13383,14 @@
     [eff-op op]
     [op-ty
       (if cmp?
-        (be_scalar.compiler-backend-binop-operand-ty ctx.types op lhs rhs ty)
+        (be_scalar.compiler-backend-binop-operand-ty
+          ctx.types
+          (be_state.compiler-backend-program-index-representations-borrow
+            ctx.program-index)
+          op
+          lhs
+          rhs
+          ty)
         (deref ty))]
     [matched
       (if cmp?
@@ -13364,7 +13438,13 @@
     (match matched
       [(Some _ tl fl after)
         (unless
-          (be_scalar.compiler-backend-binop-f64? ctx.types lhs rhs ty)
+          (be_scalar.compiler-backend-binop-f64?
+            ctx.types
+            (be_state.compiler-backend-program-index-representations-borrow
+              ctx.program-index)
+            lhs
+            rhs
+            ty)
           (let
             [head
               (try
@@ -13417,6 +13497,8 @@
     (be_simd.compiler-backend-var-single-use? ctx.use-counts dst)
     (be_scalar.compiler-backend-rax-forwardable-binop?
       ctx.types
+      (be_state.compiler-backend-program-index-representations-borrow
+        ctx.program-index)
       ctx.assignments
       op
       lhs
@@ -13424,6 +13506,8 @@
       ty)
     (compiler-backend-rest-starts-rax-forwardable-consumer?
       ctx.types
+      (be_state.compiler-backend-program-index-representations-borrow
+        ctx.program-index)
       ctx.assignments
       dst
       (& instrs)
@@ -13434,6 +13518,8 @@
           (be_scalar.compiler-backend-emit-binop-to-rax
             ctx.type-segment-bases
             ctx.types
+            (be_state.compiler-backend-program-index-representations-borrow
+              ctx.program-index)
             ctx.assignments
             dst
             op
@@ -13459,7 +13545,13 @@
           [next (compiler_ir_types.compiler-ir-instr-seq-ref instrs index)]
           [after-branch : i64 (+ index 1)]
           [float? : bool
-            (be_scalar.compiler-backend-binop-f64? ctx.types lhs rhs ty)]
+            (be_scalar.compiler-backend-binop-f64?
+              ctx.types
+              (be_state.compiler-backend-program-index-representations-borrow
+                ctx.program-index)
+              lhs
+              rhs
+              ty)]
           (match next
             [(Return maybe)
               (if (or (< after-branch instrs.len) float?)
@@ -13476,6 +13568,8 @@
                             ctx.source-function
                             ctx.blocks
                             ctx.types
+                            (be_state.compiler-backend-program-index-representations-borrow
+                              ctx.program-index)
                             ctx.assignments
                             ctx.vars
                             op
@@ -13549,6 +13643,8 @@
                     rhs
                     (be_scalar.compiler-backend-binop-operand-ty
                       ctx.types
+                      (be_state.compiler-backend-program-index-representations-borrow
+                        ctx.program-index)
                       op
                       lhs
                       rhs
@@ -21901,15 +21997,9 @@
           (if scalar-plan?
             (compiler_regalloc.compiler-reg-function-var-types-with-representations-and-metrics
               (& walk-func)
-              (&
-                (be_state.compiler-backend-program-index-representations
-                  program-index))
               (be_state.compiler-backend-state-metrics
                 program-index.backend-state))
-            (compiler_regalloc.compiler-reg-var-types-empty-with-representations
-              (&
-                (be_state.compiler-backend-program-index-representations
-                  program-index))))]
+            (compiler_regalloc.compiler-reg-var-types-empty))]
         ;; Combined scalar opt2 planning + call-hole + loop-park + loop-split
         ;; handoff so edge-precise liveness, base ineligibility, and loop-nest
         ;; analysis are reused across the rewrite rounds. Non-scalar and
@@ -21922,6 +22012,8 @@
               (& walk-func)
               -1
               walk-types
+              (be_state.compiler-backend-program-index-representations-borrow
+                program-index)
               (be_state.compiler-backend-state-advisory-sink
                 program-index.backend-state))
             (let
@@ -21929,9 +22021,6 @@
                 (if scalar-pipeline?
                   (compiler_regalloc.compiler-reg-plan-function-stack-only-with-representations-and-metrics
                     (& walk-func)
-                    (&
-                      (be_state.compiler-backend-program-index-representations
-                        program-index))
                     (be_state.compiler-backend-state-metrics
                       program-index.backend-state)
                     share-stack-slots?)
@@ -22075,7 +22164,9 @@
                 (be_state.compiler-backend-global-shared-view rewritten-blocks)
                 (be_state.compiler-backend-global-shared-view function-abi)
                 cold?))
-            plan-types)]
+            plan-types
+            (be_state.compiler-backend-program-index-representations-borrow
+              program-index))]
         [fn-group-vars : compiler_liveness.CompilerLiveI64Set
           (let
             [raw-count : i64
@@ -22168,6 +22259,8 @@
                   origins
                   type-segment-bases
                   (& rewritten-reg-plan)
+                  (be_state.compiler-backend-program-index-representations-borrow
+                    program-index)
                   (& fn-group-vars)
                   (& params)
                   (& rewritten-blocks)

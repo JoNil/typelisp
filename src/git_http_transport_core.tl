@@ -201,7 +201,8 @@
   (preamble bool)
   (request String)
   (received i64)
-  (prefix String))
+  (prefix String)
+  (completed-wire i64))
 
 ;: One fetch. Dropping it closes its connection.
 (defstruct GitHttpTransport
@@ -273,13 +274,33 @@
         false
         ""
         0
-        "")
+        ""
+        0)
       (GitHttpIdle connection))))
 
 ;: The fetch's session, for its validated advertisement and planned facts.
 (define (git-http-session [transport : (& GitHttpTransport)]) : (&
     proto.GitSession)
   (& transport.state.session))
+
+;: Wire progress across completed exchanges and the current request and
+;: response. The total is monotonic. Staging upload input or polling
+;: readiness moves no wire bytes.
+(define (git-http-wire-counts [counts : (& counts exchange.HttpExchangeCounts)]) : i64
+  (+
+    (+ counts.request-head-accepted counts.request-body-accepted)
+    (+ counts.response-head-consumed counts.response-body-consumed)))
+
+(define (git-http-wire-bytes [transport : (& GitHttpTransport)]) : i64
+  (let
+    [completed : i64 transport.state.completed-wire]
+    [counts
+      (match (& transport.stage)
+        [(GitHttpHead pending) (exchange.exchange-head-counts pending)]
+        [(GitHttpBody response)
+          (exchange.exchange-body-snapshot response).counts]
+        [_ (return completed)])]
+    (+ completed (git-http-wire-counts (& counts)))))
 
 ;: Give an ls-refs session the wants `GitHttpNeedWants` asked for.
 (define (git-http-want
@@ -698,9 +719,7 @@
         (match disposition
           [(HttpExchangeReusable connection)
             (git-http-advance state (GitHttpIdle connection))]
-          [(HttpExchangeClosed)
-            (GitHttpNeedConnection
-              (GitHttpTransport state (GitHttpDisconnected)))])]
+          [(HttpExchangeClosed) (git-http-advance state (GitHttpDisconnected))])]
       [(Reading)
         (if (and state.upload state.complete)
           (GitHttpComplete
@@ -723,7 +742,10 @@
       [(HttpExchangeBodyPending interest next)
         (git-http-wait interest state (GitHttpBody next))]
       [(HttpExchangeBodyData count next) (git-http-data state next count)]
-      [(HttpExchangeBodyComplete _ _ _ disposition)
+      [(HttpExchangeBodyComplete _ _ counts disposition)
+        (set!
+          state.completed-wire
+          (+ state.completed-wire (git-http-wire-counts (& counts))))
         (git-http-end state disposition)]
       [(HttpExchangeBodyFailed error)
         (GitHttpFailed

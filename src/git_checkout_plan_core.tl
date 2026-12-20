@@ -93,6 +93,7 @@
   (FrozenLimit)
   (WorkLimit)
   (MissingObject)
+  (LookupCancelled)
   (ObjectIdentity)
   (ObjectKind)
   (ObjectLength)
@@ -125,6 +126,7 @@
   (:must-use)
   (Object git.GitObjectRecord i64)
   (Missing)
+  (Cancelled)
   (OverLimit))
 
 (define (plan-domain) : String
@@ -294,6 +296,7 @@
   [limit-error : ErrorClass]) : CheckedObject
   (match found
     [(Missing) (Invalid (MissingObject))]
+    [(Cancelled) (Invalid (LookupCancelled))]
     [(OverLimit) (Invalid limit-error)]
     [(Object record declared)
       (let

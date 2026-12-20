@@ -1,6 +1,6 @@
 ;; Native GitHub smart HTTP(S) for package pins: the ref of an inactive pin,
 ;; and the verified checkout of an active one. Every connection of one
-;; operation shares a deadline, DNS snapshot and verified TLS session. The
+;; operation shares its time budget, DNS snapshot and verified TLS session. The
 ;; caller owns a scratch arena for the entire operation. Only hex IDs, the
 ;; verified commit object, the encoded inventory or a closed error escape it.
 (import git_acquire_core as acquire)
@@ -64,6 +64,7 @@
   (Untrusted)
   (Handshake)
   (ConnectTimedOut)
+  (ConnectCancelled)
   (Unreachable))
 
 (define (connect-message [failure : (& ConnectFailure)]) : String
@@ -72,6 +73,7 @@
     [(Untrusted) "failed TLS certificate verification"]
     [(Handshake) "failed the TLS handshake"]
     [(ConnectTimedOut) "timed out connecting to the remote"]
+    [(ConnectCancelled) "ref listing cancelled"]
     [_ "could not connect to the remote"]))
 
 (defenum Connection
@@ -84,24 +86,22 @@
   [dns : (&mut resolver.Resolver)]
   [tls : (&mut connector.HttpTlsSession)]
   [origin : (& url.HttpOrigin)]
+  [adapter : (& net.NetAdapter)]
   [deadline : i64]
-  [cancelled? : (-> bool)]) : Connection
+  [limits : net.NetLimits]) : Connection
   (let
     [config (connector.default-connector-config)]
-    [adapter (sockets.adapter)]
     (set! config.deadlines.overall (connector.HttpOverallAbsoluteMs deadline))
     (match (connector.connect-origin-tls!
       dns
       origin
       config
       tls
-      (resolver_socket.capabilities (& adapter) cancelled?))
+      (resolver_socket.capabilities adapter limits.canceled))
       [(HttpConnectOk stream)
         (let
           [connected : connector.HttpConnectedStream stream]
-          (connector.connected-stream-set-limits!
-            (&mut connected)
-            (net.NetLimits (net.Deadline deadline) cancelled? 1024))
+          (connector.connected-stream-set-limits! (&mut connected) limits)
           (Open (connector.connected-stream-into-connection connected)))]
       [(HttpConnectErr error)
         (Failed
@@ -113,6 +113,7 @@
               (Untrusted)]
             [(TlsHandshakeFailed) (Handshake)]
             [(TimedOut) (ConnectTimedOut)]
+            [(Canceled) (ConnectCancelled)]
             [_ (Unreachable)]))])))
 
 (define (failure [error : gh.GitHttpError]) : String
@@ -172,6 +173,7 @@
         [(Unavailable) (return (Err "could not load the system resolver"))]
         [(Ready state) state])]
     [tls (verified-tls)]
+    [io (net.NetLimits (net.Deadline deadline) cancelled? 1024)]
     [limits (gh.git-http-default-limits)]
     [prefixes : (__tl_dyn-array String) (__tl_make-array String 1)]
     (set! (array-ref prefixes 0) (string.copy name))
@@ -183,7 +185,13 @@
           (proto.GitFetchOptions true false false)
           (proto.git-protocol-default-limits))]
       [step : gh.GitHttpStep
-        (match (connect (&mut dns) (&mut tls) (& origin) deadline cancelled?)
+        (match (connect
+          (&mut dns)
+          (&mut tls)
+          (& origin)
+          (& (sockets.adapter))
+          deadline
+          io)
           [(Failed reason) (return (Err (connect-message (& reason))))]
           [(Open connection)
             (gh.git-http-start endpoint session limits connection)])]
@@ -204,8 +212,9 @@
               (&mut dns)
               (&mut tls)
               (& origin)
+              (& (sockets.adapter))
               deadline
-              cancelled?)
+              io)
               [(Failed reason)
                 (gh.git-http-abandon transport)
                 (return (Err (connect-message (& reason))))]
@@ -305,8 +314,50 @@
           cancelled?)])))
 
 ;; --- active checkouts ---------------------------------------------------------
-(define checkout-timeout-ms : i64
+(define checkout-idle-ms : i64
   600000)
+
+;; Only this operation's callbacks touch the budget, synchronously. Latch
+;; the cause at the poll that stopped work: pack and rooted callbacks have
+;; only a boolean return, and a cancellation need not remain asserted.
+(defstruct CheckoutBudget
+  (deadline i64)
+  (wire i64)
+  (control exchange.HttpExchangeControl))
+
+;; Wire is the transport's monotonic byte total. A repeated readiness poll
+;; (including Advance) or an unchanged total never changes the deadline.
+(defenum Checkpoint
+  (Poll)
+  (Progress)
+  (Wire i64))
+
+(unsafe
+  (define (checkout-control!
+    [budget : (MutPtr CheckoutBudget)]
+    [now : i64]
+    [cancelled : bool]
+    [at : Checkpoint]) : CheckoutBudget
+    (unsafe
+      (when
+        (= (deref budget).control (HttpExchangeContinue))
+        (cond
+          [cancelled (set! (deref budget).control (HttpExchangeCancel))]
+          [(or (< now 0) (>= now (deref budget).deadline))
+            (set! (deref budget).control (HttpExchangeTimeout))]
+          [(match at
+              [(Poll) false]
+              [(Progress) true]
+              [(Wire bytes)
+                (let
+                  [previous (deref budget).wire]
+                  (set! (deref budget).wire bytes)
+                  (> bytes previous))])
+            (set!
+              (deref budget).deadline
+              (connector.saturating-add-ms now checkout-idle-ms))]
+          [else unit]))
+      (ptr-read budget))))
 
 (define (fault-message [fault : (& acquire.Fault)]) : String
   (match fault
@@ -333,18 +384,33 @@
     [(Materialize _) "could not write the checkout"]
     [_ "returned an invalid pack"]))
 
-;; The deadline stops the exchange and the writer through their cancel
-;; polls, so a stop without a requested cancel past the deadline timed out.
-(define (stopped-failure
-  [error : (& acquire.Error)]
-  [requested : bool]
-  [expired : bool]) : String
-  (match error
-    [(or (Cancelled) (Materialize (Cancelled _)))
-      (if (and expired (not requested))
-        (fault-message (& (acquire.Fault.TimedOut)))
-        (checkout-failure error))]
-    [_ (checkout-failure error)]))
+;; Recover the typed stop even when a nested operation reported a generic
+;; I/O, pack, lookup or filesystem failure through its boolean poll.
+(define (checkout-error
+  [error : acquire.Error]
+  [control : exchange.HttpExchangeControl]
+  [failed : (& ConnectFailure)]) : acquire.Error
+  (match control
+    [(HttpExchangeCancel) (Cancelled)]
+    [(HttpExchangeTimeout) (Transport (TimedOut))]
+    [(HttpExchangeContinue)
+      (match failed
+        [(ConnectCancelled) (Cancelled)]
+        [(ConnectTimedOut) (Transport (TimedOut))]
+        [_ error])]))
+
+;; Every socket request can carry a cancellation closure borrowing the
+;; checkout's stack budget. Only adapters obeying this contract may see it.
+(defstruct CheckoutSockets
+  (adapter net.NetAdapter (:opaque)))
+
+;; The adapter must consume every request (including Create) synchronously
+;; on the calling thread. It must neither retain nor publish the request,
+;; its limits or its cancellation callback, and may call the callback only
+;; during that dispatch. The adapter's own state must outlive the checkout.
+(unsafe
+  (define (checkout-sockets [adapter : net.NetAdapter]) : CheckoutSockets
+    (CheckoutSockets adapter)))
 
 ;; The link's callbacks run synchronously inside `acquire_http.fetch`, before
 ;; the borrows of this frame end. Only their opaque addresses cross the plain
@@ -356,10 +422,14 @@
   [origin : (& pool url.HttpOrigin)]
   [repository : url.HttpUrl]
   [request : acquire.Request]
-  [deadline : i64]
-  [cancelled? : (-> bool)]
+  [network : (& pool CheckoutSockets)]
+  [check : (-> Checkpoint CheckoutBudget)]
   [report : (&mut acquire.Report)]) : acquire.ResultVerified
   (let
+    [adapter : (& pool net.NetAdapter) (& network.adapter)]
+    [adapter-at : (Ptr net.NetAdapter)
+      (unsafe
+        (ptr-read (ptr-cast (ptr-addr-of adapter) : (Ptr (Ptr net.NetAdapter)))))]
     [origin-at : (Ptr url.HttpOrigin)
       (unsafe
         (ptr-read (ptr-cast (ptr-addr-of origin) : (Ptr (Ptr url.HttpOrigin)))))]
@@ -373,57 +443,73 @@
     [failed-at : (Ptr ConnectFailure)
       (unsafe
         (ptr-read (ptr-cast (ptr-addr-of failed) : (Ptr (Ptr ConnectFailure)))))]
+    ;; Take the stop reason and deadline from one typed checkpoint. A separate
+    ;; zero-argument deadline callback would bring unrelated callbacks into
+    ;; the prebuilt interface's arena checks. Established streams still probe
+    ;; the live budget inside blocking reads and writes.
+    [stop?
+      (lambda () : bool
+        (!= (check (Poll)).control (HttpExchangeContinue)))]
     [link
       (acquire_http.Link
         repository
         (gh.git-http-default-limits)
         (lambda () : acquire_http.Connection
-          (match (unsafe
-            (connect
-              (ptr-read
-                (ptr-cast
-                  (ptr-addr-of dns-at)
-                  : (Ptr (&mut pool resolver.Resolver))))
-              (ptr-read
-                (ptr-cast
-                  (ptr-addr-of tls-at)
-                  : (Ptr (&mut pool connector.HttpTlsSession))))
-              (ptr-read
-                (ptr-cast
-                  (ptr-addr-of origin-at)
-                  : (Ptr (& pool url.HttpOrigin))))
-              deadline
-              cancelled?))
-            [(Open connection) (acquire_http.Open connection)]
-            [(Failed reason)
-              (unsafe
-                (set!
-                  (deref
-                    (ptr-read
-                      (ptr-cast
-                        (ptr-addr-of failed-at)
-                        : (Ptr (&mut pool ConnectFailure)))))
-                  reason))
-              (acquire_http.Unavailable)]))
-        (lambda ([_interest : exchange.HttpExchangeInterest]) : exchange.HttpExchangeControl
-          (cond
-            [(cancelled?) (exchange.HttpExchangeCancel)]
-            [(>= (sockets.now-ms 0) deadline) (exchange.HttpExchangeTimeout)]
-            [else (exchange.HttpExchangeContinue)]))
+          (let
+            [dial (check (Poll))]
+            (unless
+              (= dial.control (HttpExchangeContinue))
+              (return (acquire_http.Unavailable)))
+            (match (unsafe
+              (connect
+                (ptr-read
+                  (ptr-cast
+                    (ptr-addr-of dns-at)
+                    : (Ptr (&mut pool resolver.Resolver))))
+                (ptr-read
+                  (ptr-cast
+                    (ptr-addr-of tls-at)
+                    : (Ptr (&mut pool connector.HttpTlsSession))))
+                (ptr-read
+                  (ptr-cast
+                    (ptr-addr-of origin-at)
+                    : (Ptr (& pool url.HttpOrigin))))
+                (ptr-read
+                  (ptr-cast
+                    (ptr-addr-of adapter-at)
+                    : (Ptr (& pool net.NetAdapter))))
+                dial.deadline
+                (net.NetLimits (net.NoDeadline) stop? 1024)))
+              [(Open connection)
+                (check (Progress))
+                (acquire_http.Open connection)]
+              [(Failed reason)
+                (unsafe
+                  (set!
+                    (deref
+                      (ptr-read
+                        (ptr-cast
+                          (ptr-addr-of failed-at)
+                          : (Ptr (&mut pool ConnectFailure)))))
+                    reason))
+                (acquire_http.Unavailable)])))
+        (lambda ([_interest : exchange.HttpExchangeInterest] [wire : i64]) : exchange.HttpExchangeControl
+          (check (Wire wire)).control)
         (lambda () : bool
-          (and (not (cancelled?)) (< (sockets.now-ms 0) deadline))))]
+          (not (stop?))))]
     (acquire_http.fetch
       link
       request
       report
       (lambda ([_event : acquire.Event]) : unit
+        (check (Progress))
         unit))))
 
 ;; One active package pin, fetched fresh and verified natively: its commit's
 ;; tree is written through STAGE, which the caller's cache transaction owns,
-;; admits and publishes. CANCELLED? stops the exchange and POLL the checkout,
-;; which polls inside arenas of its own under the writer's own callback type. Exact IDs are requested as such: the server alone
-;; decides whether it serves one, with no retry, weaker request or fallback.
+;; admits and publishes. POLL stops both the exchange and the checkout.
+;; The server alone decides whether it serves an exact ID. There is no
+;; retry, weaker request or fallback.
 (define (checkout!
   [snapshot : (& SystemDns)]
   [remote : (& str)]
@@ -431,7 +517,6 @@
   [kind : (& str)]
   [value : (& str)]
   [stage : (& rooted.Directory)]
-  [cancelled? : (-> bool)]
   [poll : (-> materialize.Poll bool)]) : ResultCheckout
   (let
     [target (repository-target remote mirror)]
@@ -453,6 +538,29 @@
       (match (url.parse-http-url (& target) (url.default-url-limits))
         [(HttpUrlErr _) (return (Err "has an invalid GitHub URL"))]
         [(HttpUrlOk repository) repository])]
+    (checkout-pin!
+      snapshot
+      repository
+      pin
+      stage
+      ;; Keep cancellation and time together on the writer's Poll signature.
+      ;; The prebuilt interface then checks only checkout polls in the
+      ;; writer's scratch scopes, without pulling in unrelated clocks.
+      (lambda ([at : materialize.Poll]) : (Tuple bool i64)
+        (tuple (poll at) (sockets.now-ms 0)))
+      ;; Linux keeps only its descriptor table and Windows uses the Winsock
+      ;; table. Both dispatch synchronously and neither saves NetRequest.
+      (lambda () : CheckoutSockets
+        (CheckoutSockets (sockets.adapter))))))
+
+(define (checkout-pin!
+  [snapshot : (& SystemDns)]
+  [repository : url.HttpUrl]
+  [pin : git.GitRevSelector]
+  [stage : (& rooted.Directory)]
+  [poll : (-> materialize.Poll (Tuple bool i64))]
+  [open-sockets : (-> CheckoutSockets)]) : ResultCheckout
+  (let
     [dns
       (match (open-dns snapshot (& repository))
         [(Unavailable) (return (Err "could not load the system resolver"))]
@@ -461,8 +569,29 @@
     [failed : ConnectFailure (NotFailed)]
     [origin (url.http-url-origin (& repository))]
     [report (acquire.new-report)]
-    [deadline
-      (connector.saturating-add-ms (sockets.now-ms 0) checkout-timeout-ms)]
+    [network (open-sockets)]
+    [budget
+      (CheckoutBudget
+        (connector.saturating-add-ms
+          (network.adapter.now-ms network.adapter.context)
+          checkout-idle-ms)
+        0
+        (HttpExchangeContinue))]
+    ;; The callbacks borrow this stack slot only until fetch and staging
+    ;; return. No callback or pointer is retained by the caller's stage.
+    [cell
+      (unsafe
+        (ptr-addr-of budget))]
+    [check
+      (lambda ([at : Checkpoint]) : CheckoutBudget
+        (let
+          [sample (poll materialize.Polled)]
+          (unsafe
+            (checkout-control!
+              cell
+              (tuple-ref sample 1)
+              (tuple-ref sample 0)
+              at))))]
     [fetched
       (fetch-through
         (&mut dns)
@@ -471,8 +600,8 @@
         (& origin)
         repository
         (acquire.Request pin (acquire.Any) (acquire.default-limits))
-        deadline
-        cancelled?
+        (& network)
+        check
         (&mut report))]
     (match (acquire.fetch-checkout!
       fetched
@@ -481,21 +610,32 @@
       (materialize.Options false)
       stage
       (lambda ([at : materialize.Poll]) : bool
-        (or (poll at) (>= (sockets.now-ms 0) deadline)))
+        (let
+          [sample (poll at)]
+          [point : Checkpoint
+            (if (= at (Advanced))
+              (Progress)
+              (Poll))]
+          (!=
+            (unsafe
+              (checkout-control!
+                cell
+                (tuple-ref sample 1)
+                (tuple-ref sample 0)
+                point).control)
+            (HttpExchangeContinue))))
       (lambda ([_event : acquire.Event]) : unit
         unit))
       [(Err failure)
-        (Err
-          (match (& failure.error)
-            [(Transport (or (Io) (Refused)))
-              (match failed
-                [(NotFailed) (checkout-failure (& failure.error))]
-                [_ (connect-message (& failed))])]
-            [_
-              (stopped-failure
-                (& failure.error)
-                (cancelled?)
-                (>= (sockets.now-ms 0) deadline))]))]
+        (let
+          [error (checkout-error failure.error budget.control (& failed))]
+          (Err
+            (match (& error)
+              [(Transport (or (Io) (Refused)))
+                (match failed
+                  [(NotFailed) (checkout-failure (& error))]
+                  [_ (connect-message (& failed))])]
+              [_ (checkout-failure (& error))])))]
       [(Ok acquired)
         (match (inv.git-inventory-encode (& acquired.inventory))
           [(Ok encoded)
@@ -550,24 +690,78 @@
       "named mirror did not report the unavailable system resolver")))
 
 (test
-  package-git-refs-checkout-deadline-stop-times-out
+  package-git-refs-checkout-idle-boundary
   (let
-    [stopped : acquire.Error (acquire.Error.Cancelled)]
+    [budget (CheckoutBudget 600000 0 (exchange.HttpExchangeContinue))]
+    [cell
+      (unsafe
+        (ptr-addr-of budget))]
+    (unsafe
+      (checkout-control! cell 599999 false (Wire 10))
+      (checkout-control! cell 600000 false (Wire 10))
+      (checkout-control! cell 800000 false (Poll))
+      (checkout-control! cell 900000 false (Wire 10))
+      (test.assert-i64-eq
+        budget.deadline
+        1199999
+        "only new wire bytes renew the budget")
+      (test.assert-true
+        (=
+          (checkout-control! cell 1199998 false (Wire 11)).control
+          (HttpExchangeContinue))
+        "new wire bytes before expiry renew the budget")
+      (test.assert-true
+        (=
+          (checkout-control! cell 1799998 false (Progress)).control
+          (HttpExchangeTimeout))
+        "late progress cannot revive an expired checkout")
+      (test.assert-true
+        (=
+          (checkout-control! cell 1799999 false (Poll)).control
+          (HttpExchangeTimeout))
+        "a timeout stays latched"))))
+
+(test
+  package-git-refs-checkout-stop-reason
+  (let
+    [budget (CheckoutBudget 600000 0 (exchange.HttpExchangeContinue))]
+    [cell
+      (unsafe
+        (ptr-addr-of budget))]
+    [failed : ConnectFailure (NotFailed)]
     [writer : acquire.Error
       (acquire.Error.Materialize (materialize.Error.Cancelled 0))]
+    (unsafe
+      (checkout-control! cell 600000 true (Progress))
+      (checkout-control! cell 600001 false (Poll)))
+    (test.assert-true
+      (match (checkout-error writer budget.control (& failed))
+        [(Cancelled) true]
+        [_ false])
+      "one explicit cancel wins even at expiry")
+    (test.assert-true
+      (match (checkout-error
+        (acquire.Error.Pack (Cancelled))
+        (HttpExchangeTimeout)
+        (& failed))
+        [(Transport (TimedOut)) true]
+        [_ false])
+      "an expired pack checkpoint is a timeout")
+    (test.assert-true
+      (match (checkout-error
+        (acquire.Error.Materialize
+          (materialize.Filesystem
+            0
+            (FinishFile)
+            (rooted.Status (Cancelled) (Ok))))
+        (HttpExchangeTimeout)
+        (& failed))
+        [(Transport (TimedOut)) true]
+        [_ false])
+      "rooted cancellation preserves timeout")
     (test.assert-string-eq
-      (& (stopped-failure (& stopped) false true))
-      "timed out fetching the checkout"
-      "an expired fetch reported a cancel")
-    (test.assert-string-eq
-      (& (stopped-failure (& writer) false true))
-      "timed out fetching the checkout"
-      "an expired checkout write reported a cancel")
-    (test.assert-string-eq
-      (& (stopped-failure (& writer) true true))
-      "checkout cancelled"
-      "a requested cancel reported a timeout")
-    (test.assert-string-eq
-      (& (stopped-failure (& stopped) false false))
+      (&
+        (checkout-failure
+          (& (checkout-error (Cancelled) (HttpExchangeContinue) (& failed)))))
       "checkout cancelled"
       "a stop before the deadline reported a timeout")))
