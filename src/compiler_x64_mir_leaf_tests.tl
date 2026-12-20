@@ -2593,11 +2593,20 @@
           (ir.CompilerIrValue.Var 1)
           (ir.CompilerIrValue.I64 1)
           (ast.AstType.I64))]
+      [no-gd : (__tl_dyn-array i64) (__tl_make-array i64 0)]
       (test.assert-true
-        (not (mir_leaf.defer-cand (&mut b) pi 0 (& regs) (& da) (& narrow)).ok)
+        (not
+          (mir_leaf.defer-cand
+            (&mut b)
+            pi
+            0
+            (& regs)
+            (& da)
+            (& no-gd)
+            (& narrow)).ok)
         "a u32 add must not fold into a 64-bit address")
       (test.assert-true
-        (mir_leaf.defer-cand (&mut b) pi 0 (& regs) (& da) (& wide)).ok
+        (mir_leaf.defer-cand (&mut b) pi 0 (& regs) (& da) (& no-gd) (& wide)).ok
         "an i64 add folds into the address"))))
 
 (define (push-load!
@@ -2964,7 +2973,8 @@
       0
       0
       0
-      false)))
+      false
+      (__tl_make-array i64 0))))
 
 ;; Every home of the dividend and the result, shared ones included, against
 ;; every divisor shape: the result is exact, the dividend is read before its
@@ -16381,7 +16391,8 @@ exit:
           0
           0
           0
-          false)]
+          false
+          (__tl_make-array i64 0))]
       [bregs : (__tl_dyn-array (__tl_dyn-array i64))
         (__tl_make-array (__tl_dyn-array i64) 3)]
       ;; Leave only rax (0), rcx (1), and r11 (11) free in loop so s1/s2 take
@@ -16515,7 +16526,8 @@ exit:
           0
           0
           0
-          false)]
+          false
+          (__tl_make-array i64 0))]
       [busy : mir_leaf.Busy (mir_leaf.busy-none)]
       (match (& blks)
         [(Array seq)
@@ -16901,7 +16913,8 @@ b:
           0
           0
           0
-          false)]
+          false
+          (__tl_make-array i64 0))]
       (mir_obj.mir-fn-builder-begin-block! (&mut b))
       ;; Emit `mov %rdi,%r8; sub %rsi,%r8; mov %r8,24(%rsp)` matching spilled sub.
       (mir_leaf.rr! (&mut b) 8 7)
@@ -18313,3 +18326,374 @@ entry:
                 (lower.compiler-lower-state-arenas owner)))])]
       [(Err d) (io.panic (deref d).message)])
     (assert-runs-like-legacy (& src) "48|")))
+
+(test
+  mir-pic-extern-fp-select-cmp-store-no-s1-clobber
+  ;; Under the shared-object (PIC) code model, extern FP globals materialize via
+  ;; `mir-op-lea-sym` (rewritten to @GOTPCREL). Verify `load-fp-scr!` never
+  ;; clobbers live `ctx.s1` in FP Select, spilled FP Eq/Ne, or extern->extern
+  ;; FP Store.
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "extern @ext_fa symbol \"ext_fa\" : f64 abi typelisp
+extern @ext_fb symbol \"ext_fb\" : f64 abi typelisp
+extern @ext_sink symbol \"ext_sink\" : (-> i64) abi c
+function @so_fp_sel(c=%0:bool) -> f64 vars 2 {
+entry:
+  %1 = select %0, @ext_fa, @ext_fb lanes 0 : f64
+  return %1
+}
+function @so_fp_cmp_spill(a=%0:i64, b=%1:i64, c=%2:i64, d=%3:i64, e=%4:i64, f=%5:i64) -> i64 vars 24 {
+entry:
+  %6 = eq @ext_fa, @ext_fb : bool
+  %7 = ne @ext_fa, @ext_fb : bool
+  %8 = call @ext_sink() : i64
+  %9 = cast %6 : bool to i64
+  %10 = cast %7 : bool to i64
+  %11 = add %0, %1 : i64
+  %12 = add %11, %2 : i64
+  %13 = add %12, %3 : i64
+  %14 = add %13, %4 : i64
+  %15 = add %14, %5 : i64
+  %16 = add %15, %8 : i64
+  %17 = add %16, %9 : i64
+  %18 = add %17, %10 : i64
+  return %18
+}
+function @so_fp_store() -> i64 vars 0 {
+entry:
+  store @ext_fb, @ext_fa : f64
+  return 0
+}"]
+    [prog (ir-text-program (& text) false)]
+    [st
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    (be_state.compiler-backend-state-set-opt-level! st 2)
+    (be_state.compiler-backend-state-set-shared-object-code-model! st true)
+    (let
+      [u
+        (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+          st
+          (ast.ast-node-pool-reader-context-current)
+          prog
+          (be_state.CompilerBackendTarget.Linux)
+          (be_state.CompilerBackendMode.Scalar)
+          (ir.compiler-source-spans-empty)
+          false
+          false
+          (profile_state.compiler-profile-state-new))
+          [(Ok u) u]
+          [(Err d) (io.panic (deref d).message)])]
+      [saw-sel? : bool false]
+      [saw-cmp? : bool false]
+      [saw-store? : bool false]
+      (for [fi (iterator.range 0 u.fn-units.len)]
+        (let
+          [fu (& (array-ref u.fn-units.slots fi))]
+          [sym (& fu.symbol)]
+          [lo : i64 fu.instr-start]
+          [hi : i64 (+ fu.instr-start fu.instr-len)]
+          (when
+            (string.contains sym "so_fp_sel")
+            (set! saw-sel? true)
+            (let
+              [first-lea : i64 -1]
+              [g2x-pos : i64 -1]
+              (for [i (iterator.range lo hi)]
+                (let
+                  [ins : mir_obj.MirInstr (array-ref u.fn-instrs.slots i)]
+                  [op : i64 (cast ins.op : i64)]
+                  (when
+                    (and (= op mir_obj.mir-op-lea-sym) (< first-lea 0))
+                    (set! first-lea i))
+                  (when
+                    (and
+                      (= op mir_obj.mir-op-fp)
+                      (= (cast ins.cc : i64) mir_obj.mir-fp-g2x)
+                      (= (cast ins.dst : i64) 1))
+                    (set! g2x-pos i))))
+              (test.assert-true
+                (and (>= g2x-pos 0) (>= first-lea 0) (< g2x-pos first-lea))
+                "PIC FP Select computes %xmm1 mask before any GOT lea-sym")))
+          (when
+            (string.contains sym "so_fp_cmp_spill")
+            (set! saw-cmp? true)
+            (let
+              [cmp-seqs : i64 0]
+              (for [i (iterator.range lo hi)]
+                (let
+                  [ins : mir_obj.MirInstr (array-ref u.fn-instrs.slots i)]
+                  (when
+                    (and
+                      (= (cast ins.op : i64) mir_obj.mir-op-jcc-local)
+                      (= (cast ins.cc : i64) 10)
+                      (< (+ i 1) hi))
+                    (let
+                      [setcc : mir_obj.MirInstr
+                        (array-ref u.fn-instrs.slots (+ i 1))]
+                      [dr : i64 (cast setcc.dst : i64)]
+                      (test.assert-i64-eq
+                        (cast setcc.op : i64)
+                        mir_obj.mir-op-setcc
+                        "FP Eq/Ne jp is followed by setcc")
+                      (+= cmp-seqs 1)
+                      (let
+                        [k : i64 (- i 1)]
+                        (while (>= k lo)
+                          (let
+                            [p : mir_obj.MirInstr
+                              (array-ref u.fn-instrs.slots k)]
+                            [pop : i64 (cast p.op : i64)]
+                            (when
+                              (and
+                                (= pop mir_obj.mir-op-mov-ri)
+                                (= (cast p.dst : i64) dr))
+                              (break))
+                            (when
+                              (= pop mir_obj.mir-op-lea-sym)
+                              (test.assert-true
+                                (!= (cast p.dst : i64) dr)
+                                "PIC FP Eq/Ne GOT lea-sym must not clobber bool dst reg"))
+                            (-= k 1))))))))
+              (test.assert-i64-eq
+                cmp-seqs
+                2
+                "so_fp_cmp_spill checks both Eq and Ne sequences")))
+          (when
+            (string.contains sym "so_fp_store")
+            (set! saw-store? true)
+            (let
+              [dst-reg : i64 -1]
+              [src-reg : i64 -1]
+              (for [i (iterator.range lo hi)]
+                (let
+                  [ins : mir_obj.MirInstr (array-ref u.fn-instrs.slots i)]
+                  (when
+                    (= (cast ins.op : i64) mir_obj.mir-op-lea-sym)
+                    (let
+                      [sn (& (array-ref u.fn-syms.slots ins.imm))]
+                      (when
+                        (string.eq sn "ext_fb")
+                        (set! dst-reg (cast ins.dst : i64)))
+                      (when
+                        (string.eq sn "ext_fa")
+                        (set! src-reg (cast ins.dst : i64)))))))
+              (test.assert-true
+                (and (>= dst-reg 0) (>= src-reg 0) (!= dst-reg src-reg))
+                "PIC extern->extern FP Store uses disjoint GOT scratch regs")))))
+      (test.assert-true saw-sel? "so_fp_sel lowered via MIR")
+      (test.assert-true saw-cmp? "so_fp_cmp_spill lowered via MIR")
+      (test.assert-true saw-store? "so_fp_store lowered via MIR")
+      (let
+        [asm : String
+          (match (backend.compiler-backend-print-mir-asm
+            st
+            (be_state.CompilerBackendTarget.Linux)
+            (& u))
+            [(Ok s) s]
+            [(Err d) (io.panic (deref d).message)])]
+        (test.assert-true
+          (string.contains (& asm) "ext_fa@GOTPCREL(%rip)")
+          "PIC FP extern ext_fa rewrites to GOTPCREL")
+        (test.assert-true
+          (string.contains (& asm) "ext_fb@GOTPCREL(%rip)")
+          "PIC FP extern ext_fb rewrites to GOTPCREL")
+        (test.assert-true
+          (not (string.contains (& asm) "ext_fa(%rip)"))
+          "no raw RIP-relative ext_fa survives PIC rewrite")
+        (test.assert-true
+          (not (string.contains (& asm) "ext_fb(%rip)"))
+          "no raw RIP-relative ext_fb survives PIC rewrite")))))
+
+(test
+  mir-compact-block-local-label-resets-z32-s32
+  ;; A 32-bit zero/sign-extending write inside one arm of a local branch must
+  ;; not let `compact-block!` elide a width extension after the `mir-op-local`
+  ;; merge label.
+  (let
+    [rax : i64 abi.compiler-reg-id-rax]
+    [rdx : i64 abi.compiler-reg-id-rdx]
+    [rdi : i64 abi.compiler-reg-id-rdi]
+    [rsi : i64 abi.compiler-reg-id-rsi]
+    [b (mir_obj.mir-fn-builder-new)]
+    [tails (mir_leaf.tail-ends-new)]
+    [l-z : i64 (mir_obj.mir-fn-builder-new-label! (&mut b))]
+    [l-s : i64 (mir_obj.mir-fn-builder-new-label! (&mut b))]
+    (mir_obj.mir-fn-builder-begin-block! (&mut b))
+    ;; Arm 1 writes full 64-bit %rax, branches to merge `l-z`; arm 2 writes
+    ;; 32-bit zero-extended %rax; post-merge `movl %eax, %eax` must survive.
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b)
+      mir_obj.mir-op-mov-rr
+      8
+      0
+      rax
+      rsi
+      0
+      0
+      0
+      0)
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b)
+      mir_obj.mir-op-jcc-local
+      0
+      4
+      0
+      0
+      0
+      0
+      0
+      l-z)
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b)
+      mir_obj.mir-op-mov-rr
+      4
+      0
+      rax
+      rdi
+      0
+      0
+      0
+      0)
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b)
+      mir_obj.mir-op-local
+      0
+      0
+      0
+      0
+      0
+      0
+      0
+      l-z)
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b)
+      mir_obj.mir-op-mov-rr
+      4
+      0
+      rax
+      rax
+      0
+      0
+      0
+      0)
+    ;; Arm 1 writes full 64-bit %rdx, branches to merge `l-s`; arm 2 writes
+    ;; 32-bit sign-extended %rdx; post-merge `movslq %edx, %rdx` must survive.
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b)
+      mir_obj.mir-op-mov-rr
+      8
+      0
+      rdx
+      rsi
+      0
+      0
+      0
+      0)
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b)
+      mir_obj.mir-op-jcc-local
+      0
+      4
+      0
+      0
+      0
+      0
+      0
+      l-s)
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b)
+      mir_obj.mir-op-mov-sx
+      4
+      0
+      rdx
+      rdi
+      0
+      0
+      0
+      0)
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b)
+      mir_obj.mir-op-local
+      0
+      0
+      0
+      0
+      0
+      0
+      0
+      l-s)
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b)
+      mir_obj.mir-op-mov-sx
+      4
+      0
+      rdx
+      rdx
+      0
+      0
+      0
+      0)
+    (mir_leaf.compact-block! (&mut b) 0 0 true (&mut tails))
+    (let
+      [saw-zext? : bool false]
+      [saw-sext? : bool false]
+      (for [i (iterator.range 0 b.instrs.len)]
+        (let
+          [ins : mir_obj.MirInstr (array-ref b.instrs.slots i)]
+          (when
+            (and
+              (= (cast ins.op : i64) mir_obj.mir-op-mov-rr)
+              (= (cast ins.width : i64) 4)
+              (= (cast ins.dst : i64) rax)
+              (= (cast ins.src1 : i64) rax))
+            (set! saw-zext? true))
+          (when
+            (and
+              (= (cast ins.op : i64) mir_obj.mir-op-mov-sx)
+              (= (cast ins.width : i64) 4)
+              (= (cast ins.dst : i64) rdx)
+              (= (cast ins.src1 : i64) rdx))
+            (set! saw-sext? true))))
+      (test.assert-true
+        saw-zext?
+        "mir-op-local resets z32 so post-merge 32-bit zero-extension survives")
+      (test.assert-true
+        saw-sext?
+        "mir-op-local resets s32 so post-merge 32-bit sign-extension survives")))
+  ;; Straight-line `movd %xmm2, %eax` (mir-fp-x2g width 4) zero-extends %rax,
+  ;; so an immediately following `movl %eax, %eax` is elided.
+  (let
+    [rax : i64 abi.compiler-reg-id-rax]
+    [b (mir_obj.mir-fn-builder-new)]
+    [tails (mir_leaf.tail-ends-new)]
+    (mir_obj.mir-fn-builder-begin-block! (&mut b))
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b)
+      mir_obj.mir-op-fp
+      4
+      mir_obj.mir-fp-x2g
+      rax
+      2
+      0
+      0
+      0
+      0)
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b)
+      mir_obj.mir-op-mov-rr
+      4
+      0
+      rax
+      rax
+      0
+      0
+      0
+      0)
+    (mir_leaf.compact-block! (&mut b) 0 0 true (&mut tails))
+    (test.assert-i64-eq
+      b.instrs.len
+      1
+      "mir-fp-x2g width-4 sets z32 and elides redundant 32-bit zero-extension")))
