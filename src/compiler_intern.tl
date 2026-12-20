@@ -106,9 +106,65 @@
   `(unsafe
     (ptr-write! (ptr-offset (int->ptr ,address : (MutPtr u32)) ,index) ,value)))
 
-(defmacro (intern-core-cell-ptr [cell : Expr]) : (Ptr CompilerInternCore)
+(defmacro (intern-core-address-ptr [address : Expr]) : (Ptr CompilerInternCore)
   `(unsafe
-    (ptr-cast (__tl_array-data ,cell) : (Ptr CompilerInternCore))))
+    (int->ptr ,address : (Ptr CompilerInternCore))))
+
+(defmacro (intern-core-address-mut-ptr [address : Expr]) : (MutPtr
+    CompilerInternCore)
+  `(unsafe
+    (int->ptr ,address : (MutPtr CompilerInternCore))))
+
+(defmacro (intern-core-address-field [address : Expr] [field : Expr]) : Expr
+  `(unsafe
+    (__tl-project-field
+      (deref (int->ptr ,address : (Ptr CompilerInternCore)))
+      ,field)))
+
+(defmacro (intern-core-address-i64-cell-read [address : Expr] [field : Expr]) : i64
+  `(unsafe
+    (ptr-read
+      (ptr-cast
+        (__tl_array-data
+          (__tl-project-field
+            (deref (int->ptr ,address : (Ptr CompilerInternCore)))
+            ,field))
+        : (Ptr i64)))))
+
+(defmacro (intern-core-address-structural-field [address : Expr] [field : Expr]) : Expr
+  `(unsafe
+    (__tl-project-field
+      (deref
+        (ptr-cast
+          (__tl_array-data
+            (deref (int->ptr ,address : (Ptr CompilerInternCore))).structural-table-cell)
+          : (Ptr InternStructuralTable)))
+      ,field)))
+
+(defmacro (intern-core-address-structural-entries-address [address : Expr]) : u64
+  `(unsafe
+    (ptr->int
+      (ptr-cast
+        (__tl_array-data
+          (deref
+            (ptr-cast
+              (__tl_array-data
+                (deref (int->ptr ,address : (Ptr CompilerInternCore))).structural-table-cell)
+              : (Ptr InternStructuralTable))).entries)
+        : (Ptr u8)))))
+
+(defmacro (intern-core-address-structural-rendered-names-address
+  [address : Expr]) : u64
+  `(unsafe
+    (ptr->int
+      (ptr-cast
+        (__tl_array-data
+          (deref
+            (ptr-cast
+              (__tl_array-data
+                (deref (int->ptr ,address : (Ptr CompilerInternCore))).structural-table-cell)
+              : (Ptr InternStructuralTable))).rendered-names)
+        : (Ptr u8)))))
 
 (defmacro (intern-source-fast-read
   [core-ptr : Expr]
@@ -586,14 +642,6 @@
     (set! (array-ref cell 0) next)
     (set! (array-ref cell 1) (owned_view.compiler-owned-element-view cell 0))))
 
-(define (intern-structural-table-cell-new-in-arena [arena-handle : i64]) : (__tl_dyn-array
-    InternStructuralTable)
-  (let
-    [cell : (__tl_dyn-array InternStructuralTable)
-      (__tl_make-array InternStructuralTable 2)]
-    (intern-structural-table-reinitialize-in-arena! (&mut cell) arena-handle)
-    cell))
-
 ;; Clear a retired table's descriptors before its owning arena is destroyed.
 ;; The table cell itself stays in arena 0 so the slot can be reused in place.
 (define (intern-structural-table-retire!
@@ -940,12 +988,10 @@
   (intern-i64-array-address (array-ref intern-core-slots slot)))
 
 (defmacro (intern-active-core-ptr) : (Ptr CompilerInternCore)
-  `(unsafe
-    (int->ptr intern-active-core-address : (Ptr CompilerInternCore))))
+  `(intern-core-address-ptr intern-active-core-address))
 
 (defmacro (intern-active-core-mut-ptr) : (MutPtr CompilerInternCore)
-  `(unsafe
-    (int->ptr intern-active-core-address : (MutPtr CompilerInternCore))))
+  `(intern-core-address-mut-ptr intern-active-core-address))
 
 (define (intern-core-slots-grow-copy!
   [slots : (&mut slots (__tl_dyn-array (__tl_dyn-array CompilerInternCore)))]
@@ -1105,41 +1151,6 @@
         (&
           (unsafe
             (deref table).triple-fast-cache))))))
-
-(define (intern-active-structural-sync-slow!
-  [cell : (& cell (__tl_dyn-array InternStructuralTable))]) : unit
-  (in-arena
-    intern-core-slots-arena
-    (let
-      [table : (& cell InternStructuralTable) (& (array-ref cell 0))]
-      (intern-core-sync-active-structural-fields!
-        (&mut
-          (array-ref (array-ref intern-core-slots intern-active-core-slot) 0))
-        table.owner
-        table.len
-        (intern-i64-array-address table.entries)
-        (intern-structural-cache-address (& table.pair-fast-cache))
-        (intern-structural-cache-address (& table.triple-fast-cache))))))
-
-(define (intern-active-structural-sync!
-  [cell : (& cell (__tl_dyn-array InternStructuralTable))]) : unit
-  (let
-    [table-ptr : (Ptr InternStructuralTable)
-      (unsafe
-        (ptr-cast (__tl_array-data (deref cell)) : (Ptr InternStructuralTable)))]
-    [core-ptr : (Ptr CompilerInternCore) (intern-active-core-ptr)]
-    (unless
-      (and
-        (=
-          (unsafe
-            (deref table-ptr).owner)
-          intern-active-structural-owner)
-        (=
-          (unsafe
-            (deref table-ptr).len)
-          (unsafe
-            (deref core-ptr).active-structural-len)))
-      (intern-active-structural-sync-slow! cell))))
 
 ;; --- Structural cache & composite helpers ---
 (defmacro (intern-structural-slot-mix [hash : Expr]) : i64
@@ -2302,8 +2313,8 @@
   compile-profile
   (define (intern-profile-note-active-source-bytes [len : i64]) : unit
     (intern-profile-note-source-bytes
-      (__tl-project-field
-        (array-ref (array-ref intern-core-slots intern-active-core-slot) 0)
+      (intern-core-address-field
+        intern-active-core-address
         profile-metrics-address)
       len)))
 
@@ -2367,8 +2378,8 @@
   (cfg
     compile-profile
     (intern-hash-words-with-profile
-      (__tl-project-field
-        (array-ref (array-ref intern-core-slots intern-active-core-slot) 0)
+      (intern-core-address-field
+        intern-active-core-address
         profile-metrics-address)
       src
       start
@@ -2449,6 +2460,36 @@
       [_unused : i64 core.pool-count]
       (intern-hash-slice s start len))))
 
+(define (intern-core-hash-address [core-address : u64] [s : (& s str)]) : i64
+  (cfg
+    compile-profile
+    (intern-hash-words-with-profile
+      (intern-core-address-field core-address profile-metrics-address)
+      (unsafe
+        (string-data s))
+      0
+      (string.string-length s))
+    (let
+      [_unused : u64 core-address]
+      (intern-hash s))))
+
+(define (intern-core-hash-slice-address
+  [core-address : u64]
+  [s : (& s str)]
+  [start : i64]
+  [len : i64]) : i64
+  (cfg
+    compile-profile
+    (intern-hash-words-with-profile
+      (intern-core-address-field core-address profile-metrics-address)
+      (unsafe
+        (string-data s))
+      start
+      len)
+    (let
+      [_unused : u64 core-address]
+      (intern-hash-slice s start len))))
+
 (define (intern-bucket [hash : i64] [capacity : i64]) : i64
   (bit-and hash (- capacity 1)))
 
@@ -2501,9 +2542,7 @@
     (intern-private-string-length text)))
 
 (define (intern-persistent-copy [text : (& text str)]) : String
-  (intern-core-persistent-copy
-    (& (array-ref (array-ref intern-core-slots intern-active-core-slot) 0))
-    text))
+  (intern-persistent-copy-in-arena (intern-persistent-arena-handle) text))
 
 (define (intern-persistent-copy-in-arena
   [arena-handle : i64]
@@ -3657,10 +3696,17 @@
 
 ;; --- Core source interning, metadata, and lookup ---
 (define (intern-core-record-qualified-metadata!
-  [core : (&mut core CompilerInternCore)]
-  [id : i64]
-  [name : (& name str)]) : unit
+  [slot : i64]
+  [core-address : u64]
+  [id : i64]) : unit
   (let
+    [stored-name : String
+      (intern-source-fast-read
+        (intern-core-address-ptr core-address)
+        source-slots
+        String
+        id)]
+    [name (& stored-name)]
     [n : i64 (string.string-length name)]
     [ptr : (Ptr u8)
       (unsafe
@@ -3692,26 +3738,29 @@
             (cast 95 : u8)))
           (intern-private-macro-prefix-class name)
           (cast 0 : u8))]
-      (intern-flat-write!
-        core.source-last-slash-slots
-        i32
-        id
-        (cast slash : i32))
-      (intern-flat-write! core.source-first-dot-slots i32 id (cast dot : i32))
-      (intern-flat-write!
-        core.source-macro-prefix-class-slots
-        u8
-        id
-        macro-class)
+      (let
+        [core (&mut (array-ref (array-ref intern-core-slots slot) 0))]
+        (intern-flat-write!
+          core.source-last-slash-slots
+          i32
+          id
+          (cast slash : i32))
+        (intern-flat-write! core.source-first-dot-slots i32 id (cast dot : i32))
+        (intern-flat-write!
+          core.source-macro-prefix-class-slots
+          u8
+          id
+          macro-class))
       (let
         [leading-dot-id : i64
           (if (< dot 0)
             -1
-            (intern-core-intern-slice-ready! core name 0 dot))]
+            (intern-core-intern-slice-ready! slot core-address name 0 dot))]
         [dotted-prefix-id : i64
           (if (= last-dot dot)
             leading-dot-id
-            (intern-core-intern-slice-ready! core name 0 last-dot))]
+            (intern-core-intern-slice-ready! slot core-address name 0 last-dot))]
+        [core (&mut (array-ref (array-ref intern-core-slots slot) 0))]
         (intern-flat-slot-id-write!
           core.source-leading-dot-id-slots
           id
@@ -3726,27 +3775,32 @@
             (if (< dot 0)
               id
               (intern-core-intern-slice-ready!
-                core
+                slot
+                core-address
                 name
                 (+ dot 1)
                 (- n (+ dot 1))))]
+          [core (&mut (array-ref (array-ref intern-core-slots slot) 0))]
           (intern-flat-write! core.source-qualified-slots bool id false)
           (intern-flat-slot-id-write! core.source-module-id-slots id -1)
           (intern-flat-slot-id-write! core.source-base-id-slots id base-id))
         (let
           [base-start : i64 (+ slash 1)]
-          [mod-id : i64 (intern-core-intern-slice-ready! core name 0 slash)]
+          [mod-id : i64
+            (intern-core-intern-slice-ready! slot core-address name 0 slash)]
           [base-id : i64
             (intern-core-intern-slice-ready!
-              core
+              slot
+              core-address
               name
               base-start
               (- n base-start))]
+          [core (&mut (array-ref (array-ref intern-core-slots slot) 0))]
           (intern-flat-write! core.source-qualified-slots bool id true)
           (intern-flat-slot-id-write! core.source-module-id-slots id mod-id)
           (intern-flat-slot-id-write! core.source-base-id-slots id base-id))))))
 
-(define (intern-core-insert-new-source!
+(define (intern-core-insert-new-source-entry!
   [core : (&mut core CompilerInternCore)]
   [persistent-name : String]
   [hash : i64]
@@ -3784,32 +3838,51 @@
         (intern-profile-note-source-record-live!
           core.profile-metrics-address
           (+ id 1)))
-      (let
-        [stored-name : String (intern-core-source-str-unchecked core id)]
-        (intern-core-record-qualified-metadata! core id (& stored-name)))
       id)))
 
+(define (intern-core-insert-new-source!
+  [slot : i64]
+  [core-address : u64]
+  [persistent-name : String]
+  [hash : i64]
+  [cursor : i64]) : i64
+  (let
+    [id : i64
+      (intern-core-insert-new-source-entry!
+        (&mut (array-ref (array-ref intern-core-slots slot) 0))
+        persistent-name
+        hash
+        cursor)]
+    (intern-core-record-qualified-metadata! slot core-address id)
+    id))
+
 (define (intern-core-intern-ready!
-  [core : (&mut core CompilerInternCore)]
+  [slot : i64]
+  [core-address : u64]
   [name : (& name str)]) : i64
   (when
-    (= (array-length core.map-id-slots) 0)
-    (intern-core-ensure-source-map! core))
+    (= (array-length (intern-core-address-field core-address map-id-slots)) 0)
+    (intern-core-ensure-source-map!
+      (&mut (array-ref (array-ref intern-core-slots slot) 0))))
   (let
-    [capacity : i64 (array-length core.map-id-slots)]
+    [core-ptr : (Ptr CompilerInternCore) (intern-core-address-ptr core-address)]
+    [capacity : i64
+      (array-length (intern-core-address-field core-address map-id-slots))]
     [mask : i64 (- capacity 1)]
-    [hash : i64 (intern-core-hash core name)]
+    [hash : i64 (intern-core-hash-address core-address name)]
     [start-cursor : i64 (bit-and hash mask)]
     [cursor : i64 start-cursor]
     [ids : (Ptr u32)
       (unsafe
-        (ptr-cast (__tl_array-data core.map-id-slots) : (Ptr u32)))]
+        (ptr-cast (__tl_array-data (deref core-ptr).map-id-slots) : (Ptr u32)))]
     [hashes : (Ptr i64)
       (unsafe
-        (ptr-cast (__tl_array-data core.map-hash-slots) : (Ptr i64)))]
+        (ptr-cast (__tl_array-data (deref core-ptr).map-hash-slots) : (Ptr i64)))]
     [source-slots : (Ptr String)
       (unsafe
-        (ptr-cast (__tl_array-data core.source-slots) : (Ptr String)))]
+        (ptr-cast
+          (__tl_array-data (deref core-ptr).source-slots)
+          : (Ptr String)))]
     (cfg
       (not (any compile-profile test))
       (begin
@@ -3821,10 +3894,13 @@
             (if (= stored (cast 0 : u32))
               (let
                 [persistent-name : String
-                  (intern-core-persistent-copy core name)]
+                  (intern-persistent-copy-in-arena
+                    (intern-core-address-field core-address persistent-arena)
+                    name)]
                 (return
                   (intern-core-insert-new-source!
-                    core
+                    slot
+                    core-address
                     persistent-name
                     hash
                     cursor)))
@@ -3846,7 +3922,12 @@
                     (when
                       (= cursor start-cursor)
                       (return
-                        (intern-core-insert-new-source! core "" hash cursor)))))))))
+                        (intern-core-insert-new-source!
+                          slot
+                          core-address
+                          ""
+                          hash
+                          cursor)))))))))
         (return -1)))
     (cfg
       (any compile-profile test)
@@ -3862,11 +3943,14 @@
             (if (= stored (cast 0 : u32))
               (let
                 [persistent-name : String
-                  (intern-core-persistent-copy core name)]
+                  (intern-persistent-copy-in-arena
+                    (intern-core-address-field core-address persistent-arena)
+                    name)]
                 (set!
                   out
                   (intern-core-insert-new-source!
-                    core
+                    slot
+                    core-address
                     persistent-name
                     hash
                     cursor))
@@ -3890,7 +3974,7 @@
                     (set! cursor (bit-and (+ cursor 1) mask))
                     (+= steps 1)))))))
         (intern-profile-note-source-map-probe!
-          core.profile-metrics-address
+          (intern-core-address-field core-address profile-metrics-address)
           (if done
             (+ steps 1)
             steps))
@@ -3898,31 +3982,39 @@
         out))))
 
 (define (intern-core-intern-slice-ready!
-  [core : (&mut core CompilerInternCore)]
+  [slot : i64]
+  [core-address : u64]
   [text : (& text str)]
   [start : i64]
   [len : i64]) : i64
   (cfg
     compile-profile
-    (intern-profile-note-slice core.profile-metrics-address len))
+    (intern-profile-note-slice
+      (intern-core-address-field core-address profile-metrics-address)
+      len))
   (when
-    (= (array-length core.map-id-slots) 0)
-    (intern-core-ensure-source-map! core))
+    (= (array-length (intern-core-address-field core-address map-id-slots)) 0)
+    (intern-core-ensure-source-map!
+      (&mut (array-ref (array-ref intern-core-slots slot) 0))))
   (let
-    [capacity : i64 (array-length core.map-id-slots)]
+    [core-ptr : (Ptr CompilerInternCore) (intern-core-address-ptr core-address)]
+    [capacity : i64
+      (array-length (intern-core-address-field core-address map-id-slots))]
     [mask : i64 (- capacity 1)]
-    [hash : i64 (intern-core-hash-slice core text start len)]
+    [hash : i64 (intern-core-hash-slice-address core-address text start len)]
     [start-cursor : i64 (bit-and hash mask)]
     [cursor : i64 start-cursor]
     [ids : (Ptr u32)
       (unsafe
-        (ptr-cast (__tl_array-data core.map-id-slots) : (Ptr u32)))]
+        (ptr-cast (__tl_array-data (deref core-ptr).map-id-slots) : (Ptr u32)))]
     [hashes : (Ptr i64)
       (unsafe
-        (ptr-cast (__tl_array-data core.map-hash-slots) : (Ptr i64)))]
+        (ptr-cast (__tl_array-data (deref core-ptr).map-hash-slots) : (Ptr i64)))]
     [source-slots : (Ptr String)
       (unsafe
-        (ptr-cast (__tl_array-data core.source-slots) : (Ptr String)))]
+        (ptr-cast
+          (__tl_array-data (deref core-ptr).source-slots)
+          : (Ptr String)))]
     (cfg
       (not (any compile-profile test))
       (begin
@@ -3934,10 +4026,17 @@
             (if (= stored (cast 0 : u32))
               (let
                 [persistent-name : String
-                  (intern-core-persistent-substring core text start len)]
+                  (in-arena
+                    (unsafe
+                      (arena.from-raw-handle
+                        (intern-core-address-field
+                          core-address
+                          persistent-arena)))
+                    (intern-substring text start len))]
                 (return
                   (intern-core-insert-new-source!
-                    core
+                    slot
+                    core-address
                     persistent-name
                     hash
                     cursor)))
@@ -3961,7 +4060,12 @@
                     (when
                       (= cursor start-cursor)
                       (return
-                        (intern-core-insert-new-source! core "" hash cursor)))))))))
+                        (intern-core-insert-new-source!
+                          slot
+                          core-address
+                          ""
+                          hash
+                          cursor)))))))))
         (return -1)))
     (cfg
       (any compile-profile test)
@@ -3977,17 +4081,26 @@
             (if (= stored (cast 0 : u32))
               (let
                 [persistent-name : String
-                  (intern-core-persistent-substring core text start len)]
+                  (in-arena
+                    (unsafe
+                      (arena.from-raw-handle
+                        (intern-core-address-field
+                          core-address
+                          persistent-arena)))
+                    (intern-substring text start len))]
                 (cfg
                   compile-profile
                   (intern-profile-add!
-                    core.profile-metrics-address
+                    (intern-core-address-field
+                      core-address
+                      profile-metrics-address)
                     intern-profile-slice-miss-metric
                     1))
                 (set!
                   out
                   (intern-core-insert-new-source!
-                    core
+                    slot
+                    core-address
                     persistent-name
                     hash
                     cursor))
@@ -4010,7 +4123,9 @@
                     (cfg
                       compile-profile
                       (intern-profile-add!
-                        core.profile-metrics-address
+                        (intern-core-address-field
+                          core-address
+                          profile-metrics-address)
                         intern-profile-slice-hit-metric
                         1))
                     (set! out slot-id)
@@ -4019,34 +4134,42 @@
                     (set! cursor (bit-and (+ cursor 1) mask))
                     (+= steps 1)))))))
         (intern-profile-note-source-map-probe!
-          core.profile-metrics-address
+          (intern-core-address-field core-address profile-metrics-address)
           (if done
             (+ steps 1)
             steps))
         (unless done (intern-pool-capacity-abort))
         out))))
 
-(define (intern-core-lookup
-  [core : (& core CompilerInternCore)]
-  [name : (& name str)]) : InternLookup
+(define (intern-core-lookup [core-address : u64] [name : (& name str)]) : InternLookup
   (let
-    [capacity : i64 (array-length core.map-id-slots)]
-    (if (or (not core.map-ready) (= capacity 0))
+    [core-ptr : (Ptr CompilerInternCore) (intern-core-address-ptr core-address)]
+    [capacity : i64
+      (array-length (intern-core-address-field core-address map-id-slots))]
+    (if (or
+      (not (intern-core-address-field core-address map-ready))
+      (= capacity 0))
       (InternLookupMissing)
       (let
-        [hash : i64 (intern-core-hash core name)]
+        [hash : i64 (intern-core-hash-address core-address name)]
         [mask : i64 (- capacity 1)]
         [cursor : i64 (bit-and hash mask)]
         [steps : i64 0]
         [ids : (Ptr u32)
           (unsafe
-            (ptr-cast (__tl_array-data core.map-id-slots) : (Ptr u32)))]
+            (ptr-cast
+              (__tl_array-data (deref core-ptr).map-id-slots)
+              : (Ptr u32)))]
         [hashes : (Ptr i64)
           (unsafe
-            (ptr-cast (__tl_array-data core.map-hash-slots) : (Ptr i64)))]
+            (ptr-cast
+              (__tl_array-data (deref core-ptr).map-hash-slots)
+              : (Ptr i64)))]
         [source-slots : (Ptr String)
           (unsafe
-            (ptr-cast (__tl_array-data core.source-slots) : (Ptr String)))]
+            (ptr-cast
+              (__tl_array-data (deref core-ptr).source-slots)
+              : (Ptr String)))]
         (while (< steps capacity)
           (let
             [stored : u32
@@ -4057,7 +4180,9 @@
                 (cfg
                   (any compile-profile test)
                   (intern-profile-note-source-map-probe!
-                    core.profile-metrics-address
+                    (intern-core-address-field
+                      core-address
+                      profile-metrics-address)
                     (+ steps 1)))
                 (return (InternLookupMissing)))
               (let
@@ -4076,7 +4201,9 @@
                     (cfg
                       (any compile-profile test)
                       (intern-profile-note-source-map-probe!
-                        core.profile-metrics-address
+                        (intern-core-address-field
+                          core-address
+                          profile-metrics-address)
                         (+ steps 1)))
                     (return (InternLookupFound slot-id)))
                   (begin
@@ -4085,7 +4212,7 @@
         (cfg
           (any compile-profile test)
           (intern-profile-note-source-map-probe!
-            core.profile-metrics-address
+            (intern-core-address-field core-address profile-metrics-address)
             steps))
         (InternLookupMissing)))))
 
@@ -4436,70 +4563,59 @@
   (table-id i64))
 
 (defstruct InternSemanticNameView
-  (core-slot i64))
+  (core-address u64))
 
 (define (intern-semantic-name-view-empty) : InternSemanticNameView
-  (InternSemanticNameView -1))
+  (InternSemanticNameView (cast 0 : u64)))
 
 (define (intern-compat-state-semantic-name-view [state : InternCompatState]) : InternSemanticNameView
-  (InternSemanticNameView state.core-slot))
+  (InternSemanticNameView state.core-address))
 
 (define (intern-semantic-name-view-str
   [view : (& view InternSemanticNameView)]
   [id : i64]) : String
-  (if (< view.core-slot 0)
+  (if (= view.core-address (cast 0 : u64))
     ""
-    (intern-core-str-at
-      (intern-core-cell-ptr (array-ref intern-core-slots view.core-slot))
-      id)))
+    (intern-core-str-at (intern-core-address-ptr view.core-address) id)))
 
 (define (intern-semantic-name-view-qualified?
   [view : (& view InternSemanticNameView)]
   [id : i64]) : bool
   (and
-    (>= view.core-slot 0)
-    (intern-core-qualified?
-      (intern-core-cell-ptr (array-ref intern-core-slots view.core-slot))
-      id)))
+    (!= view.core-address (cast 0 : u64))
+    (intern-core-qualified? (intern-core-address-ptr view.core-address) id)))
 
 (define (intern-semantic-name-view-qualified-base-id
   [view : (& view InternSemanticNameView)]
   [id : i64]) : i64
-  (if (< view.core-slot 0)
+  (if (= view.core-address (cast 0 : u64))
     -1
-    (intern-core-base-id
-      (intern-core-cell-ptr (array-ref intern-core-slots view.core-slot))
-      id)))
+    (intern-core-base-id (intern-core-address-ptr view.core-address) id)))
 
 (define (intern-semantic-name-view-first-dot
   [view : (& view InternSemanticNameView)]
   [id : i64]) : i64
-  (if (< view.core-slot 0)
+  (if (= view.core-address (cast 0 : u64))
     -1
-    (intern-core-first-dot
-      (intern-core-cell-ptr (array-ref intern-core-slots view.core-slot))
-      id)))
+    (intern-core-first-dot (intern-core-address-ptr view.core-address) id)))
 
 (define (intern-semantic-name-view-leading-dot-id
   [view : (& view InternSemanticNameView)]
   [id : i64]) : i64
-  (if (< view.core-slot 0)
+  (if (= view.core-address (cast 0 : u64))
     -1
-    (intern-core-leading-dot-id
-      (intern-core-cell-ptr (array-ref intern-core-slots view.core-slot))
-      id)))
+    (intern-core-leading-dot-id (intern-core-address-ptr view.core-address) id)))
 
 (define (intern-semantic-name-view-dotted-tail-id
   [view : (& view InternSemanticNameView)]
   [id : i64]) : i64
-  (if (< view.core-slot 0)
+  (if (= view.core-address (cast 0 : u64))
     -1
-    (intern-core-dotted-tail-id
-      (intern-core-cell-ptr (array-ref intern-core-slots view.core-slot))
-      id)))
+    (intern-core-dotted-tail-id (intern-core-address-ptr view.core-address) id)))
 
 (defstruct InternSourceNameSession
   (core-slot i64)
+  (core-address u64)
   (table-id i64)
   (reset-generation i64)
   (source-count i64)
@@ -4559,9 +4675,9 @@
   (InternCompatState
     intern-active-core-slot
     intern-active-core-address
-    (array-ref (array-ref intern-core-slots intern-active-core-slot) 0).reset-generation
+    (intern-core-address-field intern-active-core-address reset-generation)
     true
-    (array-ref (array-ref intern-core-slots intern-active-core-slot) 0).table-id))
+    (intern-core-address-field intern-active-core-address table-id)))
 
 (define (intern-compat-state-copy [state : (& state InternCompatState)]) : InternCompatState
   (InternCompatState
@@ -4572,36 +4688,33 @@
     state.table-id))
 
 (define (intern-compat-state-pool-len [state : (& state InternCompatState)]) : i64
-  (array-ref (array-ref intern-core-slots state.core-slot) 0).pool-count)
+  (intern-core-address-field state.core-address pool-count))
 
 (define (intern-compat-state-generation [state : (& state InternCompatState)]) : i64
   (if state.reset-generation-snapshotted
     state.reset-generation
-    (array-ref
-      (array-ref (array-ref intern-core-slots state.core-slot) 0).reset-generation-cell
-      0)))
+    (intern-core-address-i64-cell-read state.core-address reset-generation-cell)))
 
 (define (intern-compat-state-table-id [state : (& state InternCompatState)]) : i64
   state.table-id)
 
 (define (intern-compat-state-generated-next-id
   [state : (& state InternCompatState)]) : i64
-  (array-ref (array-ref intern-core-slots state.core-slot) 0).generated-next-id)
+  (intern-core-address-field state.core-address generated-next-id))
 
 (define (intern-compat-state-core-ptr [state : (& state InternCompatState)]) : (Ptr
     CompilerInternCore)
-  (unsafe
-    (int->ptr state.core-address : (Ptr CompilerInternCore))))
+  (intern-core-address-ptr state.core-address))
 
 (cfg
   (any compile-profile test)
   (define (intern-compat-state-profile-metrics-address-ref
     [state : (& state InternCompatState)]) : u64
-    (array-ref (array-ref intern-core-slots state.core-slot) 0).profile-metrics-address))
+    (intern-core-address-field state.core-address profile-metrics-address)))
 
 (define (intern-compat-state-persistent-arena
   [state : (& state InternCompatState)]) : i64
-  (array-ref (array-ref intern-core-slots state.core-slot) 0).persistent-arena)
+  (intern-core-address-field state.core-address persistent-arena))
 
 (define (intern-compat-state-persistent-arena-current-head
   [state : (& state InternCompatState)]) : i64
@@ -4614,14 +4727,14 @@
 
 (define (intern-compat-state-persistent-arena-floor-mark
   [state : (& state InternCompatState)]) : i64
-  (array-ref (array-ref intern-core-slots state.core-slot) 0).persistent-arena-floor-mark)
+  (intern-core-address-field state.core-address persistent-arena-floor-mark))
 
 (define (intern-compat-state-persistent-arena-floor-refresh!
   [state : (&mut state InternCompatState)]) : unit
   (in-arena
     intern-core-slots-arena
-    (intern-core-persistent-arena-floor-refresh!
-      (&mut (array-ref intern-core-slots state.core-slot)))))
+    (intern-core-persistent-arena-floor-refresh-ptr!
+      (intern-core-address-mut-ptr state.core-address))))
 
 (define (intern-compat-state-persistent-arena-reset-to-floor!
   [state : (&mut state InternCompatState)]) : unit
@@ -4640,23 +4753,20 @@
 (define (intern-compat-state-reset! [state : (&mut state InternCompatState)]) : unit
   (in-arena
     intern-core-slots-arena
-    (intern-core-reset!
-      (&mut (array-ref (array-ref intern-core-slots state.core-slot) 0)))
-    (set!
-      state.reset-generation
-      (array-ref (array-ref intern-core-slots state.core-slot) 0).reset-generation)))
+    (let
+      [core (&mut (array-ref (array-ref intern-core-slots state.core-slot) 0))]
+      (intern-core-reset! core)
+      (set! state.reset-generation core.reset-generation))))
 
 (define (intern-compat-state-reset-to!
   [state : (&mut state InternCompatState)]
   [mark : i64]) : unit
   (in-arena
     intern-core-slots-arena
-    (intern-core-reset-to!
-      (&mut (array-ref (array-ref intern-core-slots state.core-slot) 0))
-      mark)
-    (set!
-      state.reset-generation
-      (array-ref (array-ref intern-core-slots state.core-slot) 0).reset-generation)))
+    (let
+      [core (&mut (array-ref (array-ref intern-core-slots state.core-slot) 0))]
+      (intern-core-reset-to! core mark)
+      (set! state.reset-generation core.reset-generation))))
 
 (define (intern-compat-state-persistent-substring
   [state : (&mut state InternCompatState)]
@@ -4672,23 +4782,21 @@
 (define (intern-compat-state-persistent-copy
   [state : (&mut state InternCompatState)]
   [text : (& text str)]) : String
-  (intern-core-persistent-copy
-    (& (array-ref (array-ref intern-core-slots state.core-slot) 0))
+  (intern-persistent-copy-in-arena
+    (intern-core-address-field state.core-address persistent-arena)
     text))
 
 (define (intern-compat-state-ensure-ready!
   [state : (&mut state InternCompatState)]) : unit
   (unless
-    (array-ref (array-ref intern-core-slots state.core-slot) 0).map-ready
+    (intern-core-address-field state.core-address map-ready)
     (intern-compat-state-reset! state)))
 
 (define (intern-compat-state-intern
   [state : (&mut state InternCompatState)]
   [name : (& str)]) : i64
   (intern-compat-state-ensure-ready! state)
-  (intern-core-intern-ready!
-    (&mut (array-ref (array-ref intern-core-slots state.core-slot) 0))
-    name))
+  (intern-core-intern-ready! state.core-slot state.core-address name))
 
 (define (intern-compat-state-intern-slice-ready-ref
   [state : (&mut state InternCompatState)]
@@ -4696,7 +4804,8 @@
   [start : i64]
   [len : i64]) : i64
   (intern-core-intern-slice-ready!
-    (&mut (array-ref (array-ref intern-core-slots state.core-slot) 0))
+    state.core-slot
+    state.core-address
     text
     start
     len))
@@ -4710,7 +4819,7 @@
     compile-profile
     (let
       [metrics : u64
-        (array-ref (array-ref intern-core-slots state.core-slot) 0).profile-metrics-address]
+        (intern-core-address-field state.core-address profile-metrics-address)]
       (intern-profile-add! metrics intern-profile-source-symbol-metric 1)
       (intern-profile-add!
         metrics
@@ -4730,16 +4839,11 @@
 (define (intern-compat-state-lookup
   [state : (& state InternCompatState)]
   [name : (& name str)]) : InternLookup
-  (intern-core-lookup
-    (& (array-ref (array-ref intern-core-slots state.core-slot) 0))
-    name))
+  (intern-core-lookup state.core-address name))
 
 (defmacro (intern-compat-state-str [state : Expr] [id : Expr]) : String
   `(intern-core-str-at
-    (unsafe
-      (int->ptr
-        (__tl-project-field-name ,state "core-address")
-        : (Ptr CompilerInternCore)))
+    (intern-core-address-ptr (__tl-project-field-name ,state "core-address"))
     ,id))
 
 (define (intern-compat-state-address-str [address : i64] [id : i64]) : String
@@ -4752,7 +4856,7 @@
   [state : (& state InternCompatState)]
   [id : InternId]) : String
   (intern-core-str-at
-    (intern-core-cell-ptr (array-ref intern-core-slots state.core-slot))
+    (intern-core-address-ptr state.core-address)
     (intern-id-value id)))
 
 (define (intern-compat-state-syntax-name-text-or
@@ -4763,7 +4867,7 @@
     [source-id : i64 (intern-syntax-source-name-id-or id -1)]
     (if (>= source-id 0)
       (intern-core-str-at
-        (intern-core-cell-ptr (array-ref intern-core-slots state.core-slot))
+        (intern-core-address-ptr state.core-address)
         source-id)
       fallback)))
 
@@ -4775,65 +4879,49 @@
 (define (intern-compat-state-qualified?
   [state : (& state InternCompatState)]
   [id : i64]) : bool
-  (intern-core-qualified?
-    (intern-core-cell-ptr (array-ref intern-core-slots state.core-slot))
-    id))
+  (intern-core-qualified? (intern-core-address-ptr state.core-address) id))
 
 (define (intern-compat-state-qualified-module-id
   [state : (& state InternCompatState)]
   [id : i64]) : i64
-  (intern-core-module-id
-    (intern-core-cell-ptr (array-ref intern-core-slots state.core-slot))
-    id))
+  (intern-core-module-id (intern-core-address-ptr state.core-address) id))
 
 (define (intern-compat-state-qualified-base-id
   [state : (& state InternCompatState)]
   [id : i64]) : i64
-  (intern-core-base-id
-    (intern-core-cell-ptr (array-ref intern-core-slots state.core-slot))
-    id))
+  (intern-core-base-id (intern-core-address-ptr state.core-address) id))
 
 (define (intern-compat-state-first-dot
   [state : (& state InternCompatState)]
   [id : i64]) : i64
-  (intern-core-first-dot
-    (intern-core-cell-ptr (array-ref intern-core-slots state.core-slot))
-    id))
+  (intern-core-first-dot (intern-core-address-ptr state.core-address) id))
 
 (define (intern-compat-state-leading-dot-id
   [state : (& state InternCompatState)]
   [id : i64]) : i64
-  (intern-core-leading-dot-id
-    (intern-core-cell-ptr (array-ref intern-core-slots state.core-slot))
-    id))
+  (intern-core-leading-dot-id (intern-core-address-ptr state.core-address) id))
 
 (define (intern-compat-state-dotted-prefix-id
   [state : (& state InternCompatState)]
   [id : i64]) : i64
-  (intern-core-dotted-prefix-id
-    (intern-core-cell-ptr (array-ref intern-core-slots state.core-slot))
-    id))
+  (intern-core-dotted-prefix-id (intern-core-address-ptr state.core-address) id))
 
 (define (intern-compat-state-dotted-tail-id
   [state : (& state InternCompatState)]
   [id : i64]) : i64
-  (intern-core-dotted-tail-id
-    (intern-core-cell-ptr (array-ref intern-core-slots state.core-slot))
-    id))
+  (intern-core-dotted-tail-id (intern-core-address-ptr state.core-address) id))
 
 (define (intern-compat-state-dotted-final-id
   [state : (& state InternCompatState)]
   [id : i64]) : i64
-  (intern-core-dotted-final-id
-    (intern-core-cell-ptr (array-ref intern-core-slots state.core-slot))
-    id))
+  (intern-core-dotted-final-id (intern-core-address-ptr state.core-address) id))
 
 (define (intern-compat-state-dotted?
   [state : (& state InternCompatState)]
   [id : i64]) : bool
   (let
     [core-ptr : (Ptr CompilerInternCore)
-      (intern-core-cell-ptr (array-ref intern-core-slots state.core-slot))]
+      (intern-core-address-ptr state.core-address)]
     (if (<
       (cast id : u64)
       (cast
@@ -4850,7 +4938,7 @@
   [id : i64]) : bool
   (=
     (intern-core-macro-prefix-class
-      (intern-core-cell-ptr (array-ref intern-core-slots state.core-slot))
+      (intern-core-address-ptr state.core-address)
       id)
     (cast (intern-macro-prefix-class-local) : u8)))
 
@@ -4858,9 +4946,17 @@
   [state : (&mut state InternCompatState)]) : unit
   (in-arena
     intern-core-slots-arena
-    (intern-structural-table-release-generations!
-      (&mut
-        (array-ref (array-ref intern-core-slots state.core-slot) 0).structural-table-cell))))
+    (when
+      (and
+        (>= state.core-slot 0)
+        (< state.core-slot intern-core-slot-count)
+        (> state.table-id 0)
+        (=
+          (intern-core-address-i64-cell-read state.core-address table-id-cell)
+          state.table-id))
+      (intern-structural-table-release-generations!
+        (&mut
+          (array-ref (array-ref intern-core-slots state.core-slot) 0).structural-table-cell)))))
 
 ;; Retire a job-owned compatibility slot after its structural generations and
 ;; before its persistent arena is destroyed. The slot stays at its stable
@@ -4878,7 +4974,9 @@
         (let
           [core (&mut (array-ref (array-ref intern-core-slots slot) 0))]
           (when
-            (!= (array-ref core.table-id-cell 0) 0)
+            (and
+              (> state.table-id 0)
+              (= (array-ref core.table-id-cell 0) state.table-id))
             (intern-core-clear-retired! core)
             (set! core.name-cache-id intern-core-slot-free-head)
             (set! intern-core-slot-free-head slot)
@@ -4908,7 +5006,7 @@
   [state : (&mut state InternCompatState)]) : unit
   (set!
     state.reset-generation
-    (array-ref (array-ref intern-core-slots state.core-slot) 0).reset-generation))
+    (intern-core-address-field state.core-address reset-generation)))
 
 (define (intern-persistent-arena-reset!) : unit
   (in-arena
@@ -5071,37 +5169,20 @@
   (+
     (intern-structural-key-base)
     (*
-      (__tl-project-field
-        (array-ref
-          (array-ref (array-ref intern-core-slots state.core-slot) 0).structural-table-cell
-          0)
-        owner)
+      (intern-core-address-structural-field state.core-address owner)
       (intern-structural-key-owner-stride))))
 
 (define (intern-compat-state-structural-count
   [state : (& state InternCompatState)]) : i64
-  (__tl-project-field
-    (array-ref
-      (array-ref (array-ref intern-core-slots state.core-slot) 0).structural-table-cell
-      0)
-    len))
+  (intern-core-address-structural-field state.core-address len))
 
 (define (intern-compat-state-structural-table-owner
   [state : (& state InternCompatState)]) : i64
-  (__tl-project-field
-    (array-ref
-      (array-ref (array-ref intern-core-slots state.core-slot) 0).structural-table-cell
-      0)
-    owner))
+  (intern-core-address-structural-field state.core-address owner))
 
 (define (intern-compat-state-structural-table-entries-address
   [state : (& state InternCompatState)]) : u64
-  (intern-i64-array-address
-    (__tl-project-field
-      (array-ref
-        (array-ref (array-ref intern-core-slots state.core-slot) 0).structural-table-cell
-        0)
-      entries)))
+  (intern-core-address-structural-entries-address state.core-address))
 
 (define (intern-compat-state-structural-entries-capacity
   [state : (& state InternCompatState)]) : i64
@@ -5573,18 +5654,12 @@
     (>= (intern-generated-symbol-role-index role) 0)
     (intern-compat-state-generated-id-active? state id)
     (=
-      (intern-core-first-dot
-        (intern-core-cell-ptr (array-ref intern-core-slots state.core-slot))
-        id)
+      (intern-core-first-dot (intern-core-address-ptr state.core-address) id)
       role)))
 
 (define (intern-compat-state-generated-role-record-count
   [state : (& state InternCompatState)]) : i64
-  (__tl-project-field
-    (array-ref
-      (array-ref (array-ref intern-core-slots state.core-slot) 0).structural-table-cell
-      0)
-    len))
+  (intern-core-address-structural-field state.core-address len))
 
 (define (intern-compat-state-generated-role-record-handle-at
   [state : (& state InternCompatState)]
@@ -5893,8 +5968,8 @@
     (let
       [id : i64
         (intern-core-intern-ready!
-          (&mut
-            (array-ref (array-ref intern-core-slots intern-active-core-slot) 0))
+          intern-active-core-slot
+          intern-active-core-address
           name)]
       (let
         [mut-ptr : (MutPtr CompilerInternCore) (intern-active-core-mut-ptr)]
@@ -5916,7 +5991,8 @@
     (intern-core-reset!
       (&mut (array-ref (array-ref intern-core-slots intern-active-core-slot) 0))))
   (intern-core-intern-slice-ready!
-    (&mut (array-ref (array-ref intern-core-slots intern-active-core-slot) 0))
+    intern-active-core-slot
+    intern-active-core-address
     text
     start
     len))
@@ -5944,18 +6020,15 @@
 (define (intern-source-slice-id [text : (& text str)] [start : i64] [len : i64]) : InternId
   (intern-id-from-renderable (intern-source-slice text start len)))
 
-(define (intern-core-lookup-content
-  [core : (& core CompilerInternCore)]
-  [name : (& str)]) : InternLookup
+(define (intern-core-lookup-content [core-address : u64] [name : (& str)]) : InternLookup
   (cfg
     compile-profile
-    (intern-profile-note-lookup core.profile-metrics-address))
-  (intern-core-lookup core name))
+    (intern-profile-note-lookup
+      (intern-core-address-field core-address profile-metrics-address)))
+  (intern-core-lookup core-address name))
 
 (define (intern-lookup-content [name : String]) : InternLookup
-  (intern-core-lookup-content
-    (& (array-ref (array-ref intern-core-slots intern-active-core-slot) 0))
-    (& name)))
+  (intern-core-lookup-content intern-active-core-address (& name)))
 
 (define (intern-lookup [name : String]) : InternLookup
   (if (unsafe
@@ -5966,26 +6039,25 @@
 ;; --- Source-name session APIs ---
 (define (intern-source-name-session-make
   [core-slot : i64]
+  [core-address : u64]
   [table-id : i64]
   [reset-generation : i64]
   [source-count : i64]
   [reset-generation-snapshotted : bool]) : InternSourceNameSession
   (InternSourceNameSession
     core-slot
+    core-address
     table-id
     reset-generation
     source-count
-    (__tl-project-field
-      (array-ref
-        (array-ref (array-ref intern-core-slots core-slot) 0).structural-table-cell
-        0)
-      owner)
+    (intern-core-address-structural-field core-address owner)
     reset-generation-snapshotted))
 
 (define (intern-source-name-session-from-state
   [state : (& state InternCompatState)]) : InternSourceNameSession
   (intern-source-name-session-make
     state.core-slot
+    state.core-address
     (intern-compat-state-table-id state)
     (intern-compat-state-generation state)
     (intern-compat-state-pool-len state)
@@ -5994,20 +6066,19 @@
 (define (intern-source-name-session-capture-active) : InternSourceNameSession
   (intern-source-name-session-make
     intern-active-core-slot
-    (array-ref
-      (array-ref (array-ref intern-core-slots intern-active-core-slot) 0).table-id-cell
-      0)
-    (array-ref (array-ref intern-core-slots intern-active-core-slot) 0).reset-generation
-    (array-ref (array-ref intern-core-slots intern-active-core-slot) 0).pool-count
+    intern-active-core-address
+    (intern-core-address-i64-cell-read intern-active-core-address table-id-cell)
+    (intern-core-address-field intern-active-core-address reset-generation)
+    (intern-core-address-field intern-active-core-address pool-count)
     false))
 
 (define (intern-source-name-session-current-reset-generation
   [session : (& session InternSourceNameSession)]) : i64
   (if session.reset-generation-snapshotted
     session.reset-generation
-    (array-ref
-      (array-ref (array-ref intern-core-slots session.core-slot) 0).reset-generation-cell
-      0)))
+    (intern-core-address-i64-cell-read
+      session.core-address
+      reset-generation-cell)))
 
 (define (intern-source-name-session-handle [session : InternSourceNameSession]) : InternSourceNameSessionHandle
   (in-arena
@@ -6046,18 +6117,14 @@
 (define (intern-source-name-session-str
   [session : (& session InternSourceNameSession)]
   [id : i64]) : String
-  (intern-core-str-at
-    (intern-core-cell-ptr (array-ref intern-core-slots session.core-slot))
-    id))
+  (intern-core-str-at (intern-core-address-ptr session.core-address) id))
 
 (define (intern-source-name-session-handle-core-ptr
   [handle : InternSourceNameSessionHandle]) : (Ptr CompilerInternCore)
-  (let
-    [slot : i64
-      (unsafe
-        (deref
-          (int->ptr (cast handle.address : u64) : (Ptr InternSourceNameSession))).core-slot)]
-    (intern-core-cell-ptr (array-ref intern-core-slots slot))))
+  (intern-core-address-ptr
+    (unsafe
+      (deref
+        (int->ptr (cast handle.address : u64) : (Ptr InternSourceNameSession))).core-address)))
 
 (define (intern-source-name-session-handle-str
   [handle : InternSourceNameSessionHandle]
@@ -6128,9 +6195,7 @@
 
 (define (intern-source-name-session-structural-table-len
   [session : (& session InternSourceNameSession)]) : i64
-  (array-ref
-    (array-ref (array-ref intern-core-slots session.core-slot) 0).structural-table-cell
-    0).len)
+  (intern-core-address-structural-field session.core-address len))
 
 (define (intern-source-name-session-structural-table-entry
   [session : (& session InternSourceNameSession)]
@@ -6206,9 +6271,7 @@
 
 (define (intern-source-name-session-live-table-id
   [session : (& session InternSourceNameSession)]) : i64
-  (array-ref
-    (array-ref (array-ref intern-core-slots session.core-slot) 0).table-id-cell
-    0))
+  (intern-core-address-i64-cell-read session.core-address table-id-cell))
 
 (define (intern-source-name-session-resolve
   [session : (& session InternSourceNameSession)]
@@ -6217,9 +6280,7 @@
   (cond
     [(!= identity.table-id session.table-id) (WrongOwner)]
     [(!=
-        (array-ref
-          (array-ref (array-ref intern-core-slots session.core-slot) 0).table-id-cell
-          0)
+        (intern-core-address-i64-cell-read session.core-address table-id-cell)
         session.table-id)
       (WrongOwner)]
     [(!= identity.reset-generation session.reset-generation) (StaleGeneration)]

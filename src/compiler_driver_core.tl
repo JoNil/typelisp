@@ -5572,11 +5572,9 @@
     (unsafe
       (compiler_ast_types.ast-pool-selection-restore! pools))
     (if (compiler_load.compiler-load-session-state-intern-state-ready? parent)
-      (unsafe
-        ;; unsafe: installs the global load session; replaced before this arena ends
-        (compiler_load.compiler-load-session-state-use-with-intern-state!
-          parent
-          (compiler_load.compiler-load-session-state-interns parent)))
+      (compiler_load.compiler-load-session-state-use-with-intern-state!
+        parent
+        (compiler_load.compiler-load-session-state-interns parent))
       (compiler_load.compiler-load-session-state-use! parent))
     (compiler_typecheck_core.compiler-typecheck-reset-intern-owned-state!)
     (unsafe

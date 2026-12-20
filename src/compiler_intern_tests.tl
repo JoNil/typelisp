@@ -2511,6 +2511,7 @@
   (tl_arena_poison_enable)
   (let
     [first : ci.InternCompatState (ci.intern-compat-state-new)]
+    [first-copy : ci.InternCompatState first]
     [first-slot : i64 first.core-slot]
     [first-address : u64 first.core-address]
     [first-table : i64 (ci.intern-compat-state-table-id first)]
@@ -2542,6 +2543,15 @@
         [second-table : i64 (ci.intern-compat-state-table-id second)]
         [second-id : i64
           (ci.intern-compat-state-intern (&mut second) "recycle/fresh")]
+        [second-pair : i64
+          (ci.intern-compat-state-composite-pair-id (&mut second) second-id 9)]
+        [free-head-before-stale-retire : i64 ci.intern-core-slot-free-head]
+        [_stale-release : unit
+          (ci.intern-compat-state-release-structural-generations!
+            (&mut first-copy))]
+        [_stale-retire : unit
+          (ci.intern-compat-state-retire! (&mut first-copy))]
+        [free-head-after-stale-retire : i64 ci.intern-core-slot-free-head]
         [recycled-table-id-cell : i64
           (array-ref
             (array-ref (array-ref ci.intern-core-slots first-slot) 0).table-id-cell
@@ -2563,8 +2573,10 @@
             (= retired-table-id-cell 0)
             (= retired-owner 0)
             (!= second-table first-table)
+            (= free-head-after-stale-retire free-head-before-stale-retire)
             (= recycled-table-id-cell second-table)
             retired-session-wrong-owner?
+            (ci.intern-compat-state-composite-pair-id? (& second) second-pair)
             (string.eq
               (ci.intern-compat-state-str second second-id)
               "recycle/fresh")

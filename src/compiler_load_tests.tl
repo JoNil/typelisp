@@ -24,7 +24,6 @@
 (import tlci_core as tlci)
 (import tlci_loader as tlci_loader_support)
 (import tlci_pages as pages)
-(import compiler_owned_view as owned_view)
 (import compiler_tli_types as tli)
 (import compiler_tli_hydrate as tli_hydrate)
 (import compiler_load as load)
