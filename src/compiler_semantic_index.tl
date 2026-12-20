@@ -287,10 +287,6 @@
   (Some ast.AstSourceSpan)
   (None))
 
-(defenum CompilerSemanticMaybeHandle
-  (Some i64)
-  (None))
-
 (defenum CompilerSemanticMaybeOrigin
   (Some parse_core.CompilerParseSemanticOrigin)
   (None))
@@ -331,7 +327,7 @@
   ;; logical ordinal, this matches the successful checker's stable walk key even
   ;; when the retained AstProgram is a non-zero-offset list view.
   (checked-declaration-ordinal i64)
-  (declaration-retains-let-facts bool)
+  (runtime-checked-body? bool)
   (generated bool)
   (provenance CompilerSemanticProvenance)
   (records CompilerSemanticRecordVec)
@@ -1720,7 +1716,7 @@
     [(Some generator item _ key)
       (Generated (string.copy generator) (string.copy item) (string.copy key))]))
 
-(define (decl-retains-checked-let-facts? [decl : (& decl ast.AstDecl)])
+(define (decl-runtime-checked-body? [decl : (& decl ast.AstDecl)])
   (:cold) : bool
   (match decl
     ;; DefMacro templates are checked by CTFE/macro expansion rather than the
@@ -1728,7 +1724,7 @@
     ;; Test bodies stay in the parsed program for tooling but ordinary source
     ;; checking deliberately does not execute/typecheck them.
     [(or (DefMacro _ _ _ _ _) (Test _ _ _ _)) false]
-    [(Unsafe inner) (decl-retains-checked-let-facts? inner)]
+    [(Unsafe inner) (decl-runtime-checked-body? inner)]
     [_ true]))
 
 (define (compiler-semantic-use-span-from-origin
@@ -1940,9 +1936,9 @@
   [module-id : i64]
   [name-id : i64]
   [kind : CompilerSemanticSymbolKind])
-  (:cold) : CompilerSemanticMaybeHandle
+  (:cold) : option_i64.Option
   (let
-    [symbols : (& ctx csym.CompilerSymbols) (tc.tc-context-symbols ctx)]
+    [symbols (tc.tc-context-symbols ctx)]
     (match kind
       [(or (Struct) (Enum))
         (let
@@ -1951,57 +1947,51 @@
             (Some handle)
             None))]
       [(Macro)
-        (match (csym.compiler-symbols-lookup-macro-in-module-id
+        (csym.compiler-symbols-lookup-macro-in-module-id
           symbols
           module-id
-          name-id)
-          [(Some handle) (Some handle)]
-          [(None) None])]
+          name-id)]
       [_
-        (match (csym.compiler-symbols-lookup-value-in-module-id
+        (csym.compiler-symbols-lookup-value-in-module-id
           symbols
           module-id
-          name-id)
-          [(Some handle) (Some handle)]
-          [(None) None])])))
+          name-id)])))
 
-;; A macro call in a body that is not expanded, such as a test's. A qualified key
-;; names its module; a bare one means what it does in the current module.
-(define (use-macro-handle [ctx : tc.TcContext] [lookup-id : i64])
+;; Only a call head can name a macro. Resolve its written name before value
+;; lookup can turn a bare import into a module key or a dotted alias into a
+;; variant. A module exports only macros it declares itself.
+(define (use-macro-handle [ctx : tc.TcContext] [name-id : i64])
   (:cold) : i64
   (let
-    [symbols : (& ctx csym.CompilerSymbols) (tc.tc-context-symbols ctx)]
-    [key-id : i64 (ast.ast-nominal-name-id-key lookup-id)]
+    [symbols (tc.tc-context-symbols ctx)]
+    [key-id : i64
+      (if (and
+        (ci.intern-renderable-id? name-id)
+        (>= (ci.intern-first-dot name-id) 0))
+        (tc.tc-dotted-module-item-key-id ctx name-id)
+        (ast.ast-nominal-name-id-key name-id))]
+    (when (< key-id 0) (return (csym.compiler-symbols-missing-handle)))
     (if (csym.compiler-composite-pair-key-id? key-id)
-      (csym.compiler-symbols-lookup-macro-in-module-id-or
+      (csym.compiler-symbols-module-own-macro-handle
         symbols
         (csym.compiler-composite-pair-left-id key-id)
-        (csym.compiler-composite-pair-right-id key-id)
-        (csym.compiler-symbols-missing-handle))
+        (csym.compiler-composite-pair-right-id key-id))
       (tc.macro-visible-handle-in-module
         symbols
         (tc.tc-context-module-id ctx)
         key-id))))
 
-;; `lookup-id` is the key that the source name `name-id` resolved to. A qualified
-;; variant has no value key, so its own spelling names it.
+;; A qualified variant has no value key, so its own spelling names it.
 (define (use-handle [ctx : tc.TcContext] [name-id : i64] [lookup-id : i64])
-  (:cold) : CompilerSemanticMaybeHandle
+  (:cold) : option_i64.Option
   (let
-    [symbols : (& ctx csym.CompilerSymbols) (tc.tc-context-symbols ctx)]
+    [symbols (tc.tc-context-symbols ctx)]
     (match (csym.compiler-symbols-lookup-value-id symbols lookup-id)
       [(Some handle) (Some handle)]
       [(None)
-        (let
-          [macro-handle : i64 (use-macro-handle ctx lookup-id)]
-          (if (csym.compiler-symbols-handle-found? macro-handle)
-            (Some macro-handle)
-            (match (csym.compiler-symbols-lookup-type-id symbols lookup-id)
-              [(Some handle) (Some handle)]
-              [(None)
-                (match (tc.tc-dotted-alias-variant-handle ctx name-id)
-                  [(Some handle) (Some handle)]
-                  [(None) None])])))])))
+        (match (csym.compiler-symbols-lookup-type-id symbols lookup-id)
+          [(Some handle) (Some handle)]
+          [(None) (tc.tc-dotted-alias-variant-handle ctx name-id)])])))
 
 (define (handle-module-id [ctx : tc.TcContext] [handle : i64])
   (:cold) : i64
@@ -2548,15 +2538,10 @@
                     [(Some decl-name-id kind)
                       (let
                         [decl-ctx : tc.TcContext
-                          (if (= module-id cbi.compiler-builtin-id-fix-empty)
-                            (tc.tc-context-with-module-id
-                              ctx
-                              ""
-                              cbi.compiler-builtin-id-fix-empty)
-                            (tc.tc-context-with-module-id
-                              ctx
-                              (tc.macro-decl-module-display module-id)
-                              module-id))]
+                          (tc.tc-context-with-module-id
+                            ctx
+                            (tc.macro-decl-module-display module-id)
+                            module-id)]
                         [display-name : String
                           (tc.tc-env-key-name-text-for-session
                             (tc.tc-context-structural-session ctx)
@@ -2589,16 +2574,35 @@
                             (string.copy (& type-text))
                             use-span)))]
                     [(None) unit]))))]
-          [(None) unit])]
+          [(None)
+            ;; Consume the unresolved member's origins so a later dotted use
+            ;; cannot take its span. The module qualifier still resolves.
+            (when
+              (csym.compiler-composite-pair-key-id? lookup-id)
+              (let
+                [_
+                  (value-use-span!
+                    state
+                    name-id
+                    span
+                    (csym.compiler-composite-pair-left-id lookup-id)
+                    true)]
+                unit))])]
       [(Err _) unit])))
 
 (define (record-name-use!
   [state : (&mut state CompilerSemanticWalkState)]
   [scope : CompilerSemanticBindingSnapshot]
+  [env : tc.TcTypeEnv]
   [name-id : i64]
-  [maybe-span : CompilerSemanticMaybeSpan])
+  [maybe-span : CompilerSemanticMaybeSpan]
+  [call-head? : bool])
   (:cold) : unit
   (let
+    [macro-handle : i64
+      (if call-head?
+        (use-macro-handle (walk-context state) name-id)
+        (csym.compiler-symbols-missing-handle))]
     [span : CompilerSemanticSpan
       (match maybe-span
         [(Some origin)
@@ -2610,18 +2614,29 @@
               (& state.line-starts)
               origin))]
         [(None) (unlocated-span (& state.path) (ast.ast-source-span 1 1 1 1))])]
-    [binding-index : i64
-      (binding-lookup (& state.bindings.items) scope.head -1 name-id)]
-    (if (>= binding-index 0)
+    (when
+      (csym.compiler-symbols-handle-found? macro-handle)
       (let
-        [use-span : CompilerSemanticSpan
-          (if (>= span.start-byte 0)
-            span
-            (match (origin-take! state ValueQualifier)
-              [(Some origin) (exact-span-from-origin state origin)]
-              [(None) span]))]
-        (record-use-with-binding! state binding-index use-span Read))
-      (record-top-use! state name-id span Read))))
+        [module-id : i64 (handle-module-id (walk-context state) macro-handle)]
+        [use-span (value-use-span! state name-id span module-id false)]
+        [_ (record-item-use! state module-id name-id macro-handle use-span)]
+        (return unit)))
+    (when
+      (record-dotted-local-use! state scope env name-id maybe-span Read)
+      (return unit))
+    (let
+      [binding-index : i64
+        (binding-lookup (& state.bindings.items) scope.head -1 name-id)]
+      (if (>= binding-index 0)
+        (let
+          [use-span : CompilerSemanticSpan
+            (if (>= span.start-byte 0)
+              span
+              (match (origin-take! state ValueQualifier)
+                [(Some origin) (exact-span-from-origin state origin)]
+                [(None) span]))]
+          (record-use-with-binding! state binding-index use-span Read))
+        (record-top-use! state name-id span Read)))))
 
 (define (record-name-use-span!
   [state : (&mut state CompilerSemanticWalkState)]
@@ -3049,7 +3064,7 @@
         ;; Partial checks can legitimately lack a fact after their first error.
         ;; Do not fabricate an annotation-only binding: retain syntax records,
         ;; leave the environment unchanged, and make complete callers fail.
-        (if state.declaration-retains-let-facts
+        (if state.runtime-checked-body?
           (set! state.checked-let-fact-mismatch true)
           unit)
         (match maybe-ty
@@ -4444,36 +4459,29 @@
                                   (+= field-index 1))))))])
                     true))))))])))
 
-(define (walk-node-with-span!
-  [state : (&mut state CompilerSemanticWalkState)]
-  [scope : CompilerSemanticBindingSnapshot]
-  [env : tc.TcTypeEnv]
-  [node-id : i64]
-  [maybe-span : CompilerSemanticMaybeSpan])
-  (:cold) : unit
-  (unless
-    (or
-      (< node-id 0)
-      (>= node-id (array-length state.visited-expr-ids))
-      (!= (array-ref state.visited-expr-ids node-id) 0))
-    (set! (array-ref state.visited-expr-ids node-id) 1)
-    (walk-expr! state scope env node-id maybe-span)))
-
 (define (walk-node!
   [state : (&mut state CompilerSemanticWalkState)]
   [scope : CompilerSemanticBindingSnapshot]
   [env : tc.TcTypeEnv]
   [node-id : i64])
   (:cold) : unit
-  (walk-node-with-span! state scope env node-id None))
+  (walk-node-with-span! state scope env node-id None false))
 
-(define (walk-expr!
+(define (walk-node-with-span!
   [state : (&mut state CompilerSemanticWalkState)]
   [scope : CompilerSemanticBindingSnapshot]
   [env : tc.TcTypeEnv]
   [node-id : i64]
-  [maybe-span : CompilerSemanticMaybeSpan])
+  [maybe-span : CompilerSemanticMaybeSpan]
+  [call-head? : bool])
   (:cold) : unit
+  (when
+    (or
+      (< node-id 0)
+      (>= node-id (array-length state.visited-expr-ids))
+      (!= (array-ref state.visited-expr-ids node-id) 0))
+    (return unit))
+  (set! (array-ref state.visited-expr-ids node-id) 1)
   ;; A source-span wrapper hands its span to the wrapped node. The arms below
   ;; resolve names, scopes and fields; every other variant's children are
   ;; walked through the AstExpr child schema.
@@ -4487,14 +4495,23 @@
         spanned
         (match (ast.ast-expr-view-span node-id)
           [(Some span) (Some span)]
-          [(No) maybe-span]))
+          [(No) maybe-span])
+        call-head?)
       (match (ast.ast-node-get node-id)
         [(MacroExpansion inner-id _ _)
-          (walk-node-with-span! state scope env inner-id maybe-span)]
+          (walk-node-with-span! state scope env inner-id maybe-span false)]
+        [(Call callee args)
+          ;; Expanded calls already have the checker's macro call sites.
+          (walk-node-with-span!
+            state
+            scope
+            env
+            callee
+            None
+            (not state.runtime-checked-body?))
+          (walk-expr-list! state scope env args)]
         [(Var name)
-          (if (record-dotted-local-use! state scope env name maybe-span Read)
-            unit
-            (record-name-use! state scope name maybe-span))]
+          (record-name-use! state scope env name maybe-span call-head?)]
         [(Let payload)
           (match (__tl-box-place payload)
             [(Let bindings body)
@@ -4869,39 +4886,32 @@
   (:cold) : i64
   (let
     [symbols : (& state csym.CompilerSymbols) (tc.tc-context-symbols state.ctx)]
-    [missing : i64 (csym.compiler-symbols-missing-handle)]
-    [value-handle : i64
-      (csym.compiler-symbols-lookup-value-in-module-id-or
-        symbols
-        target-module-id
-        item-id
-        missing)]
-    [type-handle : i64
-      (csym.compiler-symbols-lookup-type-in-module-id-or
-        symbols
-        target-module-id
-        item-id
-        missing)]
-    (cond
-      [(csym.compiler-symbols-handle-found? value-handle) value-handle]
-      [(csym.compiler-symbols-handle-found? type-handle) type-handle]
-      [else
-        (csym.compiler-symbols-lookup-macro-in-module-id-or
+    (match (csym.compiler-symbols-lookup-value-in-module-id
+      symbols
+      target-module-id
+      item-id)
+      [(Some handle) handle]
+      [(None)
+        (match (csym.compiler-symbols-lookup-type-in-module-id
           symbols
           target-module-id
-          item-id
-          missing)])))
+          item-id)
+          [(Some handle) handle]
+          [(None)
+            (csym.compiler-symbols-module-own-macro-handle
+              symbols
+              target-module-id
+              item-id)])])))
 
-(define (record-selected-import-use!
+(define (record-item-use!
   [state : (&mut state CompilerSemanticWalkState)]
   [target-module-id : i64]
   [item-id : i64]
-  [origin : parse_core.CompilerParseSemanticOrigin])
+  [handle : i64]
+  [span : CompilerSemanticSpan])
   (:cold) : i64
   (let
-    [handle : i64 (selected-import-handle state target-module-id item-id)]
     [before : i64 state.records.len]
-    [span : CompilerSemanticSpan (exact-span-from-origin state origin)]
     (if (not (csym.compiler-symbols-handle-found? handle))
       -1
       (begin
@@ -4992,11 +5002,12 @@
                 [(Some item-origin)
                   (set!
                     selected-record-index
-                    (record-selected-import-use!
+                    (record-item-use!
                       state
                       target-module-id
                       item-id
-                      item-origin))]
+                      (selected-import-handle state target-module-id item-id)
+                      (exact-span-from-origin state item-origin)))]
                 [(None) unit])
               (match (origin-take! state ImportAlias)
                 [(Some origin)
@@ -5979,9 +5990,7 @@
               unit)
             (set! state.declaration-ordinal index)
             (set! state.checked-declaration-ordinal (+ decls.offset index))
-            (set!
-              state.declaration-retains-let-facts
-              (decl-retains-checked-let-facts? decl))
+            (set! state.runtime-checked-body? (decl-runtime-checked-body? decl))
             (set! state.generated generated)
             (set! state.provenance (provenance-copy provenance))
             (set! state.next-local-ordinal 0)

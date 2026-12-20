@@ -84994,6 +84994,227 @@ done:
     "a store, call or division between members, a rebased span over the cap and a bound folding to zero are refused"))
 
 (test
+  bounds-group-addr-of-guards
+  ;; Mode 0 (existing preheader): an address-taken length may be overwritten
+  ;; before the backedge, so `satsub` cannot hoist to `pre`.
+  (let
+    [loop-in
+      (opt-bg-text-function
+        "bg_addr_len"
+        "entry:
+           %2 = gep %1, 1 : i64
+           %3 = load %2 : i64
+           jump pre
+         pre:
+           jump head
+         head:
+           %5 = phi [0, pre], [%11, head] : i64
+           bounds_check %5, %3 message \"a\"
+           %6 = gep %1, %5 : i64
+           %7 = load %6 : i64
+           %8 = add %5, 1 : i64
+           bounds_check %8, %3 message \"b\"
+           %9 = gep %1, %8 : i64
+           %10 = load %9 : i64
+           %12 = addr_of %3
+           store_ptr %12, 0 : i64
+           %11 = add %5, 1 : i64
+           %13 = lt %11, %0 : i64
+           branch %13, head, exit
+         exit:
+           return %10")]
+    (test.assert-true
+      (opt-bg-verified? (& loop-in))
+      "mode 0 loop input verifies")
+    (test.assert-false
+      (match (opt-bg-function-pass (& loop-in))
+        [(Result _ changed) changed])
+      "mode 0 refuses hoisting an address-taken length"))
+  ;; Mode 0 (synthesized preheader): address-taken length also refuses
+  ;; preheader synthesis and hoisting.
+  (let
+    [synth-in
+      (opt-bg-text-function
+        "bg_addr_len_synth"
+        "entry:
+           %2 = gep %1, 1 : i64
+           %3 = load %2 : i64
+           %4 = gt %0, 0 : i64
+           branch %4, head, exit
+         head:
+           %5 = phi [0, entry], [%11, head] : i64
+           bounds_check %5, %3 message \"a\"
+           %6 = gep %1, %5 : i64
+           %7 = load %6 : i64
+           %8 = add %5, 1 : i64
+           bounds_check %8, %3 message \"b\"
+           %9 = gep %1, %8 : i64
+           %10 = load %9 : i64
+           %12 = addr_of %3
+           store_ptr %12, 0 : i64
+           %11 = add %5, 1 : i64
+           %13 = lt %11, %0 : i64
+           branch %13, head, exit
+         exit:
+           %14 = phi [0, entry], [%10, head] : i64
+           return %14")]
+    (test.assert-true
+      (opt-bg-verified? (& synth-in))
+      "mode 0 synth input verifies")
+    (test.assert-false
+      (match (opt-bg-function-pass (& synth-in))
+        [(Result _ changed) changed])
+      "mode 0 refuses synthesizing a preheader for an address-taken length"))
+  ;; Mode 1 (straight-line): a copy from an address-taken base cannot walk
+  ;; across the copy onto the mutated base; grouping stops at `%2`.
+  (let
+    [base-in
+      (opt-bg-text-function
+        "bg_addr_base"
+        "entry:
+           %2 = mov %0 : i64
+           %3 = add %2, 1 : i64
+           %4 = addr_of %0
+           store_ptr %4, 0 : i64
+           bounds_check %2, 4 message \"a\"
+           %5 = gep %1, %2 : i64
+           %6 = load %5 : i64
+           bounds_check %3, 4 message \"b\"
+           %7 = gep %1, %3 : i64
+           %8 = load %7 : i64
+           %9 = add %6, %8 : i64
+           return %9")]
+    (test.assert-true (opt-bg-verified? (& base-in)) "base input verifies")
+    (match (opt-bg-function-pass (& base-in))
+      [(Result out changed)
+        (let
+          [blocks (opt.opt-function-blocks (& out))]
+          [entry (opt-bg-block-of blocks (opt-bg-label "entry"))]
+          [entry-count (opt-block-instr-count entry)]
+          [slow (opt-bg-block-of blocks (opt-bg-label "entry__bg_slow"))]
+          (test.assert-true changed "mode 1 groups on unmutated copy %2")
+          (test.assert-true (opt-bg-verified? (& out)) "base output verifies")
+          (test.assert-true
+            (match (opt-block-instr-at entry (- entry-count 2))
+              [(BinOp _ _ (Var v) _ _) (= v 2)]
+              [_ false])
+            "mode 1 filter checks unmutated copy %2, not address-taken %0")
+          (test.assert-true
+            (match (opt-block-instr-at slow 0)
+              [(BoundsCheck (Var v) _ _) (= v 2)]
+              [_ false])
+            "mode 1 slow arm checks unmutated copy %2, not address-taken %0"))]))
+  ;; Mode 1 (straight-line): an address-taken offset var cannot be canonicalised
+  ;; back to `%0 + 1`.
+  (let
+    [off-in
+      (opt-bg-text-function
+        "bg_addr_off"
+        "entry:
+           %2 = add %0, 1 : i64
+           %3 = addr_of %2
+           store_ptr %3, 100 : i64
+           bounds_check %0, 4 message \"a\"
+           %4 = gep %1, %0 : i64
+           %5 = load %4 : i64
+           bounds_check %2, 4 message \"b\"
+           %6 = gep %1, %2 : i64
+           %7 = load %6 : i64
+           %8 = add %5, %7 : i64
+           return %8")]
+    (test.assert-true (opt-bg-verified? (& off-in)) "offset input verifies")
+    (test.assert-false
+      (match (opt-bg-function-pass (& off-in))
+        [(Result _ changed) changed])
+      "mode 1 refuses an address-taken offset var"))
+  ;; Mode 2 (nested loop with two parallel lengths): an address-taken length
+  ;; written in the outer latch cannot hoist `umin` to `pre`.
+  (let
+    [nested-in
+      (opt-bg-text-function
+        "bg_addr_nested_parallel"
+        "entry:
+           %2 = gep %0, 1 : i64
+           %3 = load %2 : i64
+           %4 = gep %1, 1 : i64
+           %5 = load %4 : i64
+           jump pre
+         pre:
+           jump outer
+         outer:
+           %6 = phi [0, pre], [%16, latch] : i64
+           bounds_check %6, %3 message \"a\"
+           %7 = gep %0, %6 : i64
+           %8 = load %7 : i64
+           bounds_check %6, %5 message \"b\"
+           %9 = gep %1, %6 : i64
+           %10 = load %9 : i64
+           jump start_inner
+         start_inner:
+           jump inner
+         inner:
+           %11 = phi [%8, start_inner], [%12, inner] : i64
+           %12 = add %11, 1 : i64
+           %13 = lt %12, %10 : i64
+           branch %13, inner, latch
+         latch:
+           %14 = addr_of %3
+           store_ptr %14, 0 : i64
+           %16 = add %6, 1 : i64
+           %17 = lt %16, 2 : i64
+           branch %17, outer, exit
+         exit:
+           return %12")]
+    (test.assert-true
+      (opt-bg-verified? (& nested-in))
+      "mode 2 nested parallel input verifies")
+    (test.assert-false
+      (match (opt-bg-function-pass (& nested-in))
+        [(Result _ changed) changed])
+      "mode 2 refuses hoisting an address-taken parallel length"))
+  ;; `opt-def-block-blocks!` with `single-def? = false` must not emit `-2` for
+  ;; `AddrOf`, preserving `opt-gep-offset-build-census` semantics.
+  (let
+    [blocks
+      (irt.blocks
+        "entry:
+           %2 = gep %1, 1 : i64
+           %3 = load %2 : i64
+           %4 = addr_of %0
+           %5 = addr_of %3
+           return %3")]
+    [def-false : (__tl_dyn-array i64) (__tl_make-array i64 6)]
+    [def-true : (__tl_dyn-array i64) (__tl_make-array i64 6)]
+    (opt.opt-gep-offset-fill! (&mut def-false) (- 0 1))
+    (opt.opt-gep-offset-fill! (&mut def-true) (- 0 1))
+    (opt.opt-def-block-blocks!
+      (ir.compiler-ir-block-list-view (& blocks))
+      0
+      (&mut def-false)
+      false)
+    (opt.opt-def-block-blocks!
+      (ir.compiler-ir-block-list-view (& blocks))
+      0
+      (&mut def-true)
+      true)
+    (test.assert-i64-eq
+      (array-ref def-false 0)
+      (- 0 1)
+      "single-def? false keeps address-taken param as -1")
+    (test.assert-i64-eq
+      (array-ref def-false 3)
+      0
+      "single-def? false keeps address-taken def block id")
+    (test.assert-i64-eq
+      (array-ref def-true 0)
+      (opt.opt-def-block-multi-def)
+      "single-def? true marks address-taken param as multi-def")
+    (test.assert-i64-eq
+      (array-ref def-true 3)
+      (opt.opt-def-block-multi-def)
+      "single-def? true marks address-taken def as multi-def")))
+
+(test
   uniform-phi-collapse
   (test.assert-i64-eq
     (compiler-optimize-uniform-phi-self-test)

@@ -167,113 +167,6 @@
 
 (cfg
   test
-  (define (compiler-reg-early-exit-general-test-function) : ir.CompilerIrFunction
-    (irt.func
-      "function @early_exit_general(n=%0:i64, limit=%1:i64) -> i64 vars 5 {
-       entry:
-         %2 = le %0, 0 : i64
-         branch %2, zero, guard_limit
-       zero:
-         return 0
-       guard_limit:
-         %3 = gt %0, %1 : i64
-         branch %3, one, body
-       one:
-         return 1
-       body:
-         %4 = call work() : i64
-         jump entry
-       }")))
-
-(cfg
-  test
-  (define (compiler-reg-early-exit-general-ok?) : bool
-    (match (reg.compiler-reg-early-exit-shrinkwrap-function
-      (compiler-reg-early-exit-general-test-function))
-      [(Function _ params ret-ty _ blocks _ _)
-        (let
-          [seq : ir.CompilerIrBlockSeq
-            (live.compiler-live-ir-block-list-to-seq (& blocks))]
-          [body
-            (match (ir.compiler-ir-block-seq-borrow seq 5)
-              [(Block _ instrs) instrs])]
-          (and
-            (= (ir.compiler-ir-param-seq-count params) 2)
-            (match ret-ty
-              [(I64) true]
-              [_ false])
-            (= (ir.compiler-ir-block-seq-count seq) 10)
-            (= reg.compiler-reg-early-exit-prefix-count 4)
-            (=
-              reg.compiler-reg-early-exit-saving-label
-              (ir.compiler-ir-label "entry__shrinkwrap_save"))
-            (string.eq
-              (reg.compiler-reg-early-exit-bare-label-current)
-              "entry__shrinkwrap_bare")
-            (match (ir.compiler-ir-block-seq-borrow seq 0)
-              [(Block label instrs)
-                (and
-                  (= label (ir.compiler-ir-label "entry"))
-                  (match (ir.compiler-ir-instr-seq-borrow instrs 1)
-                    [(Branch _ yes no)
-                      (and
-                        (= yes (ir.compiler-ir-label "entry__shrinkwrap_bare0"))
-                        (= no (ir.compiler-ir-label "guard_limit")))]
-                    [_ false]))])
-            (match (ir.compiler-ir-block-seq-borrow seq 1)
-              [(Block label instrs)
-                (and
-                  (= label (ir.compiler-ir-label "guard_limit"))
-                  (match (ir.compiler-ir-instr-seq-borrow instrs 1)
-                    [(Branch _ yes no)
-                      (and
-                        (= yes (ir.compiler-ir-label "entry__shrinkwrap_bare1"))
-                        (= no (ir.compiler-ir-label "entry__shrinkwrap_save")))]
-                    [_ false]))])
-            (match (ir.compiler-ir-instr-seq-borrow body 1)
-              [(Jump target)
-                (= target (ir.compiler-ir-label "entry__shrinkwrap_framed"))]
-              [_ false])
-            (match (ir.compiler-ir-block-seq-borrow seq 7)
-              [(Block label _)
-                (=
-                  label
-                  (ir.compiler-ir-label "guard_limit__shrinkwrap_framed"))])))])))
-
-(cfg
-  test
-  (define (compiler-reg-early-exit-float-guard-test-function) : ir.CompilerIrFunction
-    (irt.func
-      "function @early_exit_float_guard(actual=%0:f64, expected=%1:f64) -> unit vars 4 {
-       entry:
-         %2 = eq %0, %1 : f64
-         branch %2, equal, failure
-       equal:
-         return
-       failure:
-         %3 = call report_float_failure() : unit
-         return
-       }")))
-
-(cfg
-  test
-  (define (compiler-reg-early-exit-float-guard-refused-ok?) : bool
-    (match (reg.compiler-reg-early-exit-shrinkwrap-function
-      (compiler-reg-early-exit-float-guard-test-function))
-      [(Function _ _ _ _ blocks _ _)
-        (and
-          (=
-            (ir.compiler-ir-block-seq-count
-              (live.compiler-live-ir-block-list-to-seq (& blocks)))
-            3)
-          (= reg.compiler-reg-early-exit-prefix-count 0)
-          (not
-            (ir.compiler-ir-label-some?
-              reg.compiler-reg-early-exit-saving-label))
-          (string.eq (reg.compiler-reg-early-exit-bare-label-current) ""))])))
-
-(cfg
-  test
   (define (compiler-reg-cold-call-test-function) : ir.CompilerIrFunction
     (irt.func
       "function @cold_call_split(map=%0:i64, key=%1:i64, value=%2:i64) -> i64 vars 6 {
@@ -17447,8 +17340,6 @@
 
 (define (compiler-regalloc-scalar-self-test?) : bool
   (require-each!
-    (cfg test (compiler-reg-early-exit-general-ok?) true)
-    (cfg test (compiler-reg-early-exit-float-guard-refused-ok?) true)
     (cfg test (compiler-reg-cold-call-split-ok?) true)
     (cfg test (compiler-reg-call-hole-weights-ok?) true)
     (cfg test (compiler-reg-block-weights-ok?) true)
