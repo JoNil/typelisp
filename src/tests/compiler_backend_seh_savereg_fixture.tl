@@ -59,7 +59,7 @@
       vars
       frame
       symbol
-      (cdiag.compiler-diagnostic-at-start "" "")
+      (& (cdiag.compiler-diagnostic-at-start "" ""))
       state)
       [(Ok described)
         (str_cat.str-cat
