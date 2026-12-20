@@ -47207,15 +47207,22 @@
 
 (define (tc-type-contains-region-tag-ref? [ty : (& ty ast.AstType)]) : bool
   (match ty
-    [(CFunc _ _) false]
-    [_
-      (!=
-        (bit-and
-          (ast.ast-type-ref-flags
-            (ast.ast-node-pool-reader-type-segment-bases)
-            ty)
-          ast.ast-type-flag-has-region)
-        0)]))
+    [(Func args ret)
+      (if (tc-type-list-contains-region-tag-ref? args)
+        true
+        (tc-walk-fan
+          tc-walk-visits-0
+          tc-walk-serial-0
+          0
+          0
+          (tc-type-contains-region-tag? (ast.ty-node-get ret))
+          (tc-type-contains-region-tag-id? ret)))]
+    [(Tuple elems) (tc-type-list-contains-region-tag-ref? elems)]
+    [(or (Array elem _) (DynArray elem) (Slice elem) (Box elem) (Ptr elem)
+         (MutPtr elem) (Ref _ elem) (MutRef _ elem) (Invalidate _ elem))
+      (tc-type-contains-region-tag? (ast.ty-node-get elem))]
+    [(Region _ _) true]
+    [_ false]))
 
 (define (tc-type-contains-region-tag? [ty : ast.AstType]) : bool
   (tc-type-contains-region-tag-ref? (& ty)))
