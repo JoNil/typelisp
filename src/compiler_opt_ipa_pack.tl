@@ -1928,11 +1928,10 @@
                   (ir.compiler-ir-instr-builder-with-capacity instrs.len)]
                 (for [i (iterator.range 0 instrs.len)]
                   (let
-                    [instr : ir.CompilerIrInstr
-                      (ir.compiler-ir-instr-seq-ref instrs i)]
+                    [instr (ir.compiler-ir-instr-seq-borrow instrs i)]
                     (ir.compiler-ir-instr-builder-push!
                       (&mut out)
-                      (match (& instr)
+                      (match instr
                         [(AddrOf dst src words)
                           (ir.CompilerIrInstr.AddrOf
                             (if (and (>= dst 0) (< dst old-vars))
@@ -1943,11 +1942,9 @@
                               src)
                             words)]
                         [_
-                          (ir.compiler-ir-instr-rewrite-begin!
-                            (&mut rw)
-                            (& instr))
+                          (ir.compiler-ir-instr-rewrite-begin! (&mut rw) instr)
                           (let
-                            [dst : i64 (ir.compiler-ir-instr-dst (& instr))]
+                            [dst : i64 (ir.compiler-ir-instr-dst instr)]
                             (when
                               (and
                                 (>= dst 0)
@@ -1973,7 +1970,9 @@
                                       (&mut rw)
                                       u
                                       (ir.CompilerIrValue.Var rep)))))))
-                          (ir.compiler-ir-instr-rewrite-finish (&mut rw) instr)]))))
+                          (ir.compiler-ir-instr-rewrite-finish
+                            (&mut rw)
+                            (ir.clone-compiler-ir-instr instr))]))))
                 (ir.compiler-ir-block-builder-push!
                   (&mut out-blocks)
                   (ir.CompilerIrBlock.Block
@@ -2937,10 +2936,12 @@
                   [_
                     (ir.compiler-ir-instr-builder-push!
                       (&mut out)
-                      (ir.compiler-ir-instr-seq-ref instrs i))]))
+                      (ir.clone-compiler-ir-instr
+                        (ir.compiler-ir-instr-seq-borrow instrs i)))]))
               (ir.compiler-ir-instr-builder-push!
                 (&mut out)
-                (ir.compiler-ir-instr-seq-ref instrs i)))))
+                (ir.clone-compiler-ir-instr
+                  (ir.compiler-ir-instr-seq-borrow instrs i))))))
         (let
           [g : i64 (array-ref blk-group-head b)]
           (while (>= g 0)
@@ -2969,7 +2970,8 @@
           has-term?
           (ir.compiler-ir-instr-builder-push!
             (&mut out)
-            (ir.compiler-ir-instr-seq-ref instrs (- instrs.len 1))))
+            (ir.clone-compiler-ir-instr
+              (ir.compiler-ir-instr-seq-borrow instrs (- instrs.len 1)))))
         (ir.CompilerIrBlock.Block lbl (ir.compiler-ir-instr-builder-to-seq out)))]))
 
 (defenum IpaCallerRewrite
