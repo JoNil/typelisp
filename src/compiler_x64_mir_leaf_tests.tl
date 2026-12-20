@@ -17103,3 +17103,115 @@ entry:
           calls
           3
           "all three warm copies call one shared thunk")))))
+
+(test
+  mir-shared-object-precheck-and-extern-global-got
+  ;; Under the shared-object code model, MIR admits ordinary functions and
+  ;; materializes extern global addresses via width-8 `mir-op-lea-sym` instead
+  ;; of direct RIP-relative symbol loads/stores/ALU so the shared-object pass
+  ;; rewrites them to `@GOTPCREL(%rip)`.
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "extern @ext_val symbol \"ext_val\" : i64 abi typelisp
+extern @ext_i32 symbol \"ext_i32\" : i32 abi typelisp
+function @so_use_ext(x=%0:i64) -> i64 vars 4 {
+entry:
+  %1 = mov @ext_val : i64
+  %2 = add %0, @ext_val : i64
+  %3 = add %1, %2 : i64
+  store @ext_val, %3 : i64
+  return %3
+}
+function @so_read_ext_i32() -> i32 vars 1 {
+entry:
+  %0 = mov @ext_i32 : i32
+  return %0
+}
+function @so_addr_ext() -> (Ptr i64) vars 1 {
+entry:
+  %0 = mov &@ext_val : (Ptr i64)
+  return %0
+}"]
+    [prog (ir-text-program (& text) false)]
+    [st
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    (be_state.compiler-backend-state-set-opt-level! st 2)
+    (be_state.compiler-backend-state-set-shared-object-code-model! st true)
+    (let
+      [u
+        (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+          st
+          (ast.ast-node-pool-reader-context-current)
+          prog
+          (be_state.CompilerBackendTarget.Linux)
+          (be_state.CompilerBackendMode.Scalar)
+          (ir.compiler-source-spans-empty)
+          false
+          false
+          (profile_state.compiler-profile-state-new))
+          [(Ok u) u]
+          [(Err d) (io.panic (deref d).message)])]
+      [saw-use? : bool false]
+      [saw-addr? : bool false]
+      [lea-ext-count : i64 0]
+      (for [fi (iterator.range 0 u.fn-units.len)]
+        (let
+          [sym (& (array-ref u.fn-units.slots fi).symbol)]
+          (when (string.contains sym "so_use_ext") (set! saw-use? true))
+          (when (string.contains sym "so_addr_ext") (set! saw-addr? true))))
+      (test.assert-true
+        saw-use?
+        "shared-object precheck admits function reading/writing extern globals")
+      (test.assert-true
+        saw-addr?
+        "shared-object precheck admits function taking extern global address")
+      (for [i (iterator.range 0 u.fn-instrs.len)]
+        (let
+          [ins : mir_obj.MirInstr (array-ref u.fn-instrs.slots i)]
+          [op : i64 (cast ins.op : i64)]
+          [w : i64 (cast ins.width : i64)]
+          (when
+            (or
+              (= op mir_obj.mir-op-lea-sym)
+              (= op mir_obj.mir-op-load-sym)
+              (= op mir_obj.mir-op-store-sym)
+              (= op mir_obj.mir-op-alu-rm-sym)
+              (= op mir_obj.mir-op-imul-rm-sym))
+            (let
+              [sym (& (array-ref u.fn-syms.slots ins.imm))]
+              (when
+                (or (string.eq sym "ext_val") (string.eq sym "ext_i32"))
+                (test.assert-i64-eq
+                  op
+                  mir_obj.mir-op-lea-sym
+                  "shared-object extern global access uses mir-op-lea-sym only")
+                (test.assert-i64-eq
+                  w
+                  8
+                  "shared-object extern global lea-sym uses width 8")
+                (+= lea-ext-count 1))))))
+      (test.assert-true
+        (>= lea-ext-count 3)
+        "shared-object extern global loads/stores/addrof materialize via lea-sym")
+      (let
+        [asm : String
+          (match (backend.compiler-backend-print-mir-asm
+            st
+            (be_state.CompilerBackendTarget.Linux)
+            (& u))
+            [(Ok s) s]
+            [(Err d) (io.panic (deref d).message)])]
+        (test.assert-true
+          (string.contains (& asm) "ext_val@GOTPCREL(%rip)")
+          "shared-object finalizer rewrites ext_val lea-sym to GOTPCREL")
+        (test.assert-true
+          (string.contains (& asm) "ext_i32@GOTPCREL(%rip)")
+          "shared-object finalizer rewrites ext_i32 lea-sym to GOTPCREL")
+        (test.assert-true
+          (not (string.contains (& asm) "ext_val(%rip)"))
+          "no raw RIP-relative ext_val access survives shared-object pass")
+        (test.assert-true
+          (not (string.contains (& asm) "ext_i32(%rip)"))
+          "no raw RIP-relative ext_i32 access survives shared-object pass")))))

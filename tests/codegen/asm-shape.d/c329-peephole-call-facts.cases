@@ -27,12 +27,16 @@ opt s
 do build-run
 exit 42
 
-# --pic compiles without an audited frame, so every slot counts as writable:
-# the call is followed by a fresh read of `v`.
+# --pic routes through typed x64 MIR with a 16-byte frame where `v` lives at
+# 8(%rsp), its address escapes into the closure environment, and the indirect
+# call is immediately followed by a fresh reload of `v` from 8(%rsp).
 case peephole-call-facts-write-through-pic
 target linux-x86_64
 opt 2 s
 args --pic
 in fn _tl_peephole_call_facts_write_through
-after ^[[:space:]]+call \*\(%r10\)$
-next-line ^[[:space:]]+movq 16\(%rsp\), %rax$
+match ^[[:space:]]+subq \$16, %rsp$
+match ^[[:space:]]+movq %rdi, 8\(%rsp\)$
+match ^[[:space:]]+leaq 8\(%rsp\), %rcx$
+after ^[[:space:]]+call \*\(%r11\)$
+next-line ^[[:space:]]+movq 8\(%rsp\), %rax$
