@@ -1661,3 +1661,160 @@
             (string.eq (ast.ast-lit-float-text flt) "3.25"))
           (io.panic
             "ast: 32B AstExprList or AstLiteral reset-survival invariant failed"))))))
+
+(define (compiler-ast-type-pool-flags-and-scalar-cache-ok?) : bool
+  (let
+    [pools : ast.AstNodePoolContext
+      (ast.ast-node-pool-context-new-with-capacities 1 64)]
+    [bases : i64 (ast.ast-node-pool-context-type-segment-bases pools)]
+    [f-var : u8 ast.ast-type-flag-has-var]
+    [f-reg : u8 ast.ast-type-flag-has-region]
+    [f-ref : u8 ast.ast-type-flag-has-ref-or-lifetime]
+    [f-fn : u8 ast.ast-type-flag-has-func]
+    [id-i64 : i64 (ast.ast-node-pool-context-type-push pools (I64))]
+    [id-i64-2 : i64 (ast.ast-node-pool-context-type-push pools (I64))]
+    [id-var : i64 (ast.ast-node-pool-context-type-push pools (Var 10))]
+    [id-reg : i64 (ast.ast-node-pool-context-type-push pools (Region 1 id-i64))]
+    [id-ref : i64 (ast.ast-node-pool-context-type-push pools (Ref 1 id-var))]
+    [shared-list : i64
+      (let
+        [items : (__tl_dyn-array i64) (__tl_make-array i64 1)]
+        (set! (array-ref items 0) id-var)
+        (ast.ast-type-pool-list-intern!
+          (ast.ast-type-pool-cell-cursor pools.type-pool)
+          (& items)
+          1))]
+    [id-tuple : i64
+      (ast.ast-node-pool-context-type-push pools (Tuple shared-list))]
+    [id-sargs : i64
+      (ast.ast-node-pool-context-type-push pools (StructArgs 99 shared-list))]
+    [id-eargs : i64
+      (ast.ast-node-pool-context-type-push pools (EnumArgs 99 shared-list))]
+    [id-vargs : i64
+      (ast.ast-node-pool-context-type-push pools (VarArgs 99 shared-list))]
+    [id-fn : i64
+      (ast.ast-node-pool-context-type-push pools (Func shared-list id-reg))]
+    [id-cfunc : i64
+      (ast.ast-node-pool-context-type-push
+        pools
+        (CFunc id-fn ast.AstCFunctionMode.NonNull))]
+    [id-arr : i64 (ast.ast-node-pool-context-type-push pools (Array id-ref 4))]
+    [id-mref : i64
+      (ast.ast-node-pool-context-type-push pools (MutRef 2 id-i64))]
+    [id-inv : i64
+      (ast.ast-node-pool-context-type-push pools (Invalidate 2 id-i64))]
+    [id-str : i64 (ast.ast-node-pool-context-type-push pools (Struct 7))]
+    [id-en : i64 (ast.ast-node-pool-context-type-push pools (Enum 8))]
+    [id-ptr : i64 (ast.ast-node-pool-context-type-push pools (Ptr id-var))]
+    [id-mptr : i64 (ast.ast-node-pool-context-type-push pools (MutPtr id-reg))]
+    [id-box : i64 (ast.ast-node-pool-context-type-push pools (Box id-ref))]
+    [id-dyn : i64 (ast.ast-node-pool-context-type-push pools (DynArray id-fn))]
+    [id-sl : i64 (ast.ast-node-pool-context-type-push pools (Slice id-i64))]
+    [basic-ok? : bool
+      (and
+        (= id-i64 id-i64-2)
+        (= (ast.ast-type-segment-bases-flags-get bases id-i64) (cast 0 : u8))
+        (= (ast.ast-type-segment-bases-flags-get bases id-var) f-var)
+        (= (ast.ast-type-segment-bases-flags-get bases id-reg) f-reg)
+        (=
+          (ast.ast-type-segment-bases-flags-get bases id-ref)
+          (bit-or f-ref f-var))
+        ;; Shared list ID: type-list Tuple sees HAS_VAR, lifetime-list StructArgs/EnumArgs see HAS_REF_OR_LIFETIME only.
+        (= (ast.ast-type-segment-bases-flags-get bases id-tuple) f-var)
+        (= (ast.ast-type-segment-bases-flags-get bases id-sargs) f-ref)
+        (= (ast.ast-type-segment-bases-flags-get bases id-eargs) f-ref)
+        (=
+          (ast.ast-type-segment-bases-flags-get bases id-vargs)
+          (bit-or f-var f-ref))
+        (=
+          (ast.ast-type-segment-bases-flags-get bases id-fn)
+          (bit-or f-fn (bit-or f-var f-reg)))
+        (=
+          (ast.ast-type-segment-bases-flags-get bases id-cfunc)
+          (bit-or f-fn (bit-or f-var f-reg)))
+        (=
+          (ast.ast-type-segment-bases-flags-get bases id-arr)
+          (bit-or f-ref f-var))
+        (= (ast.ast-type-segment-bases-flags-get bases id-mref) f-ref)
+        (= (ast.ast-type-segment-bases-flags-get bases id-inv) f-ref)
+        (= (ast.ast-type-segment-bases-flags-get bases id-str) (cast 0 : u8))
+        (= (ast.ast-type-segment-bases-flags-get bases id-en) (cast 0 : u8))
+        (= (ast.ast-type-segment-bases-flags-get bases id-ptr) f-var)
+        (= (ast.ast-type-segment-bases-flags-get bases id-mptr) f-reg)
+        (=
+          (ast.ast-type-segment-bases-flags-get bases id-box)
+          (bit-or f-ref f-var))
+        (=
+          (ast.ast-type-segment-bases-flags-get bases id-dyn)
+          (bit-or f-fn (bit-or f-var f-reg)))
+        (= (ast.ast-type-segment-bases-flags-get bases id-sl) (cast 0 : u8)))]
+    ;; Push past segment boundary (> 1024) to exercise cover! and dedup-copy!.
+    [_fill : unit
+      (for [i (iterator.range 0 1100)]
+        (ast.ast-node-pool-context-type-push pools (Var (+ 1000 i))))]
+    [high-id : i64
+      (ast.ast-node-pool-context-type-push pools (Region 5 id-var))]
+    [high-ok? : bool
+      (and
+        (> high-id 1024)
+        (=
+          (ast.ast-type-segment-bases-flags-get bases high-id)
+          (bit-or f-reg f-var)))]
+    ;; dedup-copy! preserves flags across segment boundary and scalar cache.
+    [cloned : ast.AstNodePoolContext
+      (ast.ast-node-pool-context-clone-types-only pools)]
+    [cloned-bases : i64 (ast.ast-node-pool-context-type-segment-bases cloned)]
+    [clone-ok? : bool
+      (and
+        (=
+          (ast.ast-type-segment-bases-flags-get cloned-bases id-fn)
+          (bit-or f-fn (bit-or f-var f-reg)))
+        (=
+          (ast.ast-type-segment-bases-flags-get cloned-bases high-id)
+          (bit-or f-reg f-var))
+        (= (ast.ast-node-pool-context-type-push cloned (I64)) id-i64))]
+    ;; truncate! clears scalar-ids and overwrites truncated flag slots.
+    [mark : i64 (ast.ast-node-pool-context-type-len pools)]
+    [tmp-var : i64 (ast.ast-node-pool-context-type-push pools (Var 99999))]
+    [_trunc : unit
+      (let
+        [st : ast.AstTypeNodePoolState
+          (ast.ast-type-pool-cell-read pools.type-pool)]
+        (ast.ast-type-pool-cell-write!
+          pools.type-pool
+          (ast.ast-type-node-pool-state-reset-to st mark)))]
+    [reused-slot : i64 (ast.ast-node-pool-context-type-push pools (I64))]
+    [trunc-ok? : bool
+      (and
+        (= tmp-var mark)
+        (= reused-slot mark)
+        (=
+          (ast.ast-type-segment-bases-flags-get bases reused-slot)
+          (cast 0 : u8)))]
+    ;; dedup-clear! clears scalar-ids; out-of-range/invalid refs return conservative 15.
+    [_clr : unit (ast.ast-node-pool-context-type-dedup-clear! pools)]
+    [i64-after-clr : i64 (ast.ast-node-pool-context-type-push pools (I64))]
+    [bad-cfunc : i64
+      (ast.ast-node-pool-context-type-push
+        pools
+        (CFunc 9223372036854775807 ast.AstCFunctionMode.NonNull))]
+    [bad-ok? : bool
+      (and
+        (!= i64-after-clr id-i64)
+        (= (ast.ast-type-segment-bases-flags-get bases -1) (cast 15 : u8))
+        (=
+          (ast.ast-type-segment-bases-flags-get bases 9223372036854775807)
+          (cast 15 : u8))
+        (=
+          (ast.ast-type-segment-bases-flags-get bases bad-cfunc)
+          (cast 15 : u8))
+        (= (ast.ast-type-list-flags bases 9223372036854775807) (cast 15 : u8)))]
+    (and basic-ok? high-ok? clone-ok? trunc-ok? bad-ok?)))
+
+(cfg
+  test
+  (test
+    compiler-ast-type-pool-flags-and-scalar-cache
+    (unless
+      (compiler-ast-type-pool-flags-and-scalar-cache-ok?)
+      (io.panic "ast type pool flags or scalar cache invariant failed"))))

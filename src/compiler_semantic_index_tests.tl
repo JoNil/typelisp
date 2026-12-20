@@ -1714,6 +1714,27 @@
 ;; for one with tests of its own.
 (define (compiler-check-semantic-index-test-body-macros-ok?) : bool
   (and
+    ;; A selected alias takes the macro's identity, including in an
+    ;; unexpanded test. The defining module also has a function named plain.
+    (compiler-check-semantic-index-test-body-macro-ok?
+      "(import semantic.index.macro_calls.bar as plain)
+(define (main) : i64 (plain 41)) (test t (if (= (plain 41) 42) unit unit))"
+      "src/tests/semantic/index/macro_calls.tl"
+      "bar"
+      3)
+    ;; Only declarations local to the alias target are visible through it.
+    (compiler-check-semantic-index-test-body-macro-ok?
+      "(import semantic.index.macro_calls as m)
+(define (main) : i64 (m.bar 41)) (test t (if (= (m.bar 41) 42) unit unit))"
+      "src/tests/semantic/index/macro_calls.tl"
+      "bar"
+      2)
+    (compiler-check-semantic-index-test-body-macro-ok?
+      "(import semantic.index.macro_calls as m)
+(define (main) : i64 (m.bar 41)) (test t (if (= (m.imported-wrap 40) (m.bar 41)) unit unit))"
+      "src/tests/semantic/index/macro_dep.tl"
+      "imported-wrap"
+      0)
     (compiler-check-semantic-index-test-body-macro-ok?
       "(define (main) : i64 0) (test t (when true unit))"
       ""

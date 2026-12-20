@@ -1,0 +1,165 @@
+# Jump-threading soundness regressions (#12296):
+# - constant-move forwarding and dominating branch facts across direct,
+#   aliased, indirect, and callee pointer writes to address-taken locals;
+# - parallel phi translation and loop-carried phi feedback in loops.
+target -
+opt 0 1 2 s
+args --verify-ir
+
+file move.tl
+(define (main) : i64
+  (let
+    [f : bool true]
+    (unsafe (ptr-write! (ptr-addr-of f) false))
+    (while f (return 1))
+    0))
+end-file
+
+file branch.tl
+(define (main) : i64
+  (let
+    [f : bool true]
+    [x : i64
+      (if f
+        (begin (unsafe (ptr-write! (ptr-addr-of f) false)) 7)
+        12)]
+    (when f (return 1))
+    (while f (return 2))
+    x))
+end-file
+
+file one_side.tl
+(define n : i64 0)
+
+(define (main) : i64
+  (let
+    [x : i64 2]
+    [y : i64 1]
+    [z : i64 0]
+    (while (> x 0)
+      (+= n x)
+      (when (> n 4)
+        (set! x y)
+        (set! y -1)
+        (continue))
+      (set! x y)
+      (set! y 0))
+    n))
+end-file
+
+file reviewer.tl
+(define n : i64 0)
+
+(define (main) : i64
+  (let
+    [x : i64 2]
+    [y : i64 1]
+    (while (> x 0)
+      (+= n x)
+      (set! x y)
+      (set! y 0))
+    n))
+end-file
+
+file move_alias_call.tl
+(define (clear-flag! [p : (MutPtr bool)]) : unit
+  (unsafe (ptr-write! p false)))
+
+(define (main) : i64
+  (let
+    [f : bool true]
+    [g : bool true]
+    (let
+      [p : (MutPtr bool) (unsafe (ptr-addr-of f))]
+      [q : (MutPtr bool) p]
+      (unsafe (ptr-write! q false)))
+    (while f (return 1))
+    (clear-flag! (unsafe (ptr-addr-of g)))
+    (while g (return 2))
+    0))
+end-file
+
+file branch_alias_call.tl
+(define (clear-flag! [p : (MutPtr bool)]) : unit
+  (unsafe (ptr-write! p false)))
+
+(define (main) : i64
+  (let
+    [f : bool true]
+    [g : bool true]
+    [x : i64
+      (if f
+        (let
+          [p : (MutPtr bool) (unsafe (ptr-addr-of f))]
+          [q : (MutPtr bool) p]
+          (unsafe (ptr-write! q false))
+          3)
+        12)]
+    [y : i64
+      (if g
+        (begin (clear-flag! (unsafe (ptr-addr-of g))) 4)
+        19)]
+    (when f (return 1))
+    (while f (return 2))
+    (when g (return 3))
+    (while g (return 4))
+    (+ x y)))
+end-file
+
+file branch_indirect_cmp.tl
+(define (bump! [p : (MutPtr i64)]) : unit
+  (unsafe (ptr-write! p 1)))
+
+(define (main) : i64
+  (let
+    [n : i64 0]
+    [m : i64 0]
+    [x : i64
+      (if (= n 0)
+        (begin (unsafe (ptr-write! (ptr-addr-of n) 1)) 3)
+        12)]
+    [y : i64
+      (if (= m 0)
+        (begin (bump! (unsafe (ptr-addr-of m))) 4)
+        19)]
+    (when (= n 0) (return 1))
+    (while (= n 0) (return 2))
+    (when (= m 0) (return 3))
+    (while (= m 0) (return 4))
+    (+ x y)))
+end-file
+
+case thread-soundness-move
+source {{work}}/move.tl
+do link-run
+exit 0
+
+case thread-soundness-branch
+source {{work}}/branch.tl
+do link-run
+exit 7
+
+case thread-soundness-one-side
+source {{work}}/one_side.tl
+do link-run
+exit 3
+
+case thread-soundness-reviewer
+source {{work}}/reviewer.tl
+do link-run
+exit 3
+
+case thread-soundness-move-alias-call
+source {{work}}/move_alias_call.tl
+do link-run
+exit 0
+
+case thread-soundness-branch-alias-call
+source {{work}}/branch_alias_call.tl
+do link-run
+exit 7
+
+case thread-soundness-branch-indirect-cmp
+source {{work}}/branch_indirect_cmp.tl
+do link-run
+exit 7

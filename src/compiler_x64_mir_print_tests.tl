@@ -1805,3 +1805,165 @@
           (if coff?
             "compact-symbol-map-coff"
             "compact-symbol-map-elf"))))))
+
+(test
+  mir-print-cold-text-section-and-backtrace-parity
+  ;; Verify byte-identical assembly parity between direct MIR object emission
+  ;; and printed assembly for `.text.cold`, abort rows, outliner helpers, and
+  ;; `tl_backtrace_map_data` SHF_LINK_ORDER across ELF cold-text on/off & COFF.
+  (for [mode (iterator.range 0 3)]
+    (let
+      [coff? : bool (= mode 2)]
+      [cold-text? : bool (!= mode 1)]
+      [sink (mir_obj.mir-data-sink-new coff? false)]
+      [ds (mir_obj.mir-data-sink-debug sink)]
+      [bw (mir_obj.mir-fn-builder-new)]
+      [bf (mir_obj.mir-fn-builder-new)]
+      (mir_dbg.mir-debug-sink-push-file! ds "src/cold_demo.tl")
+      (let
+        [dw
+          (mir_dbg.mir-debug-sink-push-fn!
+            ds
+            (&
+              (mir_dbg.MirDebugFn
+                0
+                "demo::warm"
+                "src/cold_demo.tl"
+                5
+                1
+                false
+                0
+                0)))]
+        [dc
+          (mir_dbg.mir-debug-sink-push-fn!
+            ds
+            (&
+              (mir_dbg.MirDebugFn
+                1
+                "demo::cold"
+                "src/cold_demo.tl"
+                20
+                1
+                false
+                0
+                0)))]
+        (set! bw.debug-fn dw)
+        (mir_obj.mir-fn-builder-begin-block! (&mut bw))
+        (push-op! (&mut bw) mir_obj.mir-op-mov-ri 8 0 0 0 0 0 0 42)
+        (push-op! (&mut bw) mir_obj.mir-op-ret 0 0 0 0 0 0 0 0)
+        (mir_obj.mir-fn-builder-commit! sink "warm_bt_fn" false false 16 (& bw))
+        ;; Two cold functions sharing an outlinable run so -O2 outlining creates
+        ;; a Pass 2 anonymous helper as well, plus an inline abort row on ci=0.
+        (for [ci (iterator.range 0 2)]
+          (let
+            [b (mir_obj.mir-fn-builder-new)]
+            (when (= ci 0) (set! b.debug-fn dc))
+            (mir_obj.mir-fn-builder-begin-block! (&mut b))
+            (push-op! (&mut b) mir_obj.mir-op-mov-ri 8 0 0 0 0 0 0 11)
+            (push-op! (&mut b) mir_obj.mir-op-alu-ri 8 0 0 0 0 0 0 3)
+            (push-op! (&mut b) mir_obj.mir-op-alu-ri 8 0 0 0 0 0 0 5)
+            (push-op! (&mut b) mir_obj.mir-op-alu-ri 8 0 0 0 0 0 0 7)
+            (if (= ci 0)
+              (let
+                [ab
+                  (mir_obj.mir-fn-builder-intern-sym!
+                    (&mut b)
+                    "tl_oob_abort_at")]
+                (push-op! (&mut b) mir_obj.mir-op-call-sym 0 0 0 0 0 0 1 ab)
+                (mir_obj.mir-fn-builder-add-abort-row!
+                  (&mut b)
+                  1
+                  8193
+                  ".L_tl_abort_path_l1_demo"
+                  "src/cold_demo.tl")
+                (push-op! (&mut b) mir_obj.mir-op-ud2 0 0 0 0 0 0 0 0))
+              (push-op! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0 0 0 0))
+            (mir_obj.mir-fn-builder-commit!
+              sink
+              (if (= ci 0)
+                "cold_bt_fn"
+                "cold_twin_fn")
+              false
+              true
+              1
+              (& b))))
+        (mir_obj.mir-fn-builder-begin-block! (&mut bf))
+        (push-op! (&mut bf) mir_obj.mir-op-ret 0 0 0 0 0 0 0 0)
+        (mir_obj.mir-fn-builder-commit! sink "fsec_cold_fn" true true 1 (& bf))
+        (mir_shrink.outline-runs! sink.address false)
+        (let
+          [u (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+          (set! u.cold-text cold-text?)
+          (let
+            [printed (mir_print.mir-object-unit-print-asm (& u))]
+            (if (= mode 0)
+              (begin
+                (test.assert-true
+                  (string.contains
+                    (& printed)
+                    ".section .text.cold,\"ax\",@progbits\n")
+                  "ELF cold-text=true prints .section .text.cold")
+                (test.assert-true
+                  (string.contains
+                    (& printed)
+                    ".section tl_backtrace_map_data,\"ao\",@progbits,.text.cold\n")
+                  "ELF cold backtrace row links to .text.cold")
+                (test.assert-true
+                  (string.contains
+                    (& printed)
+                    ".section tl_backtrace_map_data,\"ao\",@progbits,.text\n")
+                  "ELF warm backtrace row links to .text"))
+              (test.assert-true
+                (not (string.contains (& printed) ".text.cold"))
+                "ELF cold-text=false and COFF never print .text.cold"))
+            (assert-roundtrip-identical!
+              (& u)
+              false
+              (cond
+                [(= mode 0) "cold-text-elf-on"]
+                [(= mode 1) "cold-text-elf-off"]
+                [else "cold-text-coff"]))))))))
+
+(test
+  mir-print-shared-object-backtrace-section
+  ;; Under shared-object mode, ELF MIR backtrace rows must land in writable
+  ;; `.data.rel.ro.typelisp_backtrace,"aw",@progbits` (both with and without
+  ;; per-function sections) while strings stay in `tl_backtrace_string_data`.
+  (test.assert-i64-eq
+    mir_obj.mir-op-count
+    62
+    "C375 S4 adds zero MIR opcodes (mir-op-count stays 62 < 64)")
+  (for [fs (iterator.range 0 2)]
+    (let
+      [fn-sec? : bool (= fs 1)]
+      [sink (mir_obj.mir-data-sink-new false false)]
+      [ds (mir_obj.mir-data-sink-debug sink)]
+      [b (mir_obj.mir-fn-builder-new)]
+      [df-idx
+        (mir_dbg.mir-debug-sink-push-fn!
+          ds
+          (& (mir_dbg.MirDebugFn 0 "dso::fault" "src/dso.tl" 7 3 false 0 0)))]
+      (set! b.debug-fn df-idx)
+      (mir_obj.mir-fn-builder-begin-block! (&mut b))
+      (push-op! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0 0 0 0)
+      (mir_obj.mir-fn-builder-commit! sink "dso_fault" fn-sec? false 1 (& b))
+      (let
+        [u (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+        [so-asm (mir_print.mir-object-unit-print-asm-with-mode (& u) true)]
+        [exe-asm (mir_print.mir-object-unit-print-asm (& u))]
+        (test.assert-true
+          (string.contains
+            (& so-asm)
+            "    .section .data.rel.ro.typelisp_backtrace,\"aw\",@progbits\n")
+          "shared-object printer emits writable RELRO backtrace map section")
+        (test.assert-true
+          (not (string.contains (& so-asm) "tl_backtrace_map_data"))
+          "shared-object printer avoids read-only tl_backtrace_map_data")
+        (test.assert-true
+          (string.contains
+            (& so-asm)
+            ".section tl_backtrace_string_data,\"a\",@progbits\n")
+          "shared-object printer keeps read-only backtrace string section")
+        (test.assert-true
+          (string.contains (& exe-asm) "tl_backtrace_map_data")
+          "executable printer keeps tl_backtrace_map_data")))))

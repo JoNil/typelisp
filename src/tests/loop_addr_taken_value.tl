@@ -10,8 +10,6 @@
 (import stdlib.iterator)
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.test)
-(import stdlib.hashmap)
-(import (hashmap.hashmap i64 i64) as imap)
 
 ;; kind: checked self-loop, checked multi-block loop, unchecked unroll loop.
 ;; mode: unrelated store, mutable bound, mutable length, captured bound, mutable
@@ -162,13 +160,12 @@
     [blocks (opt.opt-function-blocks func)]
     (match (opt.opt-cfg-find-block blocks (ir.compiler-ir-label label))
       [(Some (Block _ instrs))
-        (opt.opt-used-contains
+        (opt.opt-var-set-contains?
           (&
             (opt.opt-unroll-uses-before
               (& instrs)
               0
-              (ir.compiler-ir-instr-seq-count instrs)
-              (imap.with-capacity 8)))
+              (ir.compiler-ir-instr-seq-count instrs)))
           var)]
       [(No) false])))
 

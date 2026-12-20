@@ -22240,7 +22240,8 @@
             1
             512
             0
-            false)]
+            false
+            2)]
         [pen61 : i64
           (opt.opt-inline-static-pressure-penalty
             (& s-b61)
@@ -22251,7 +22252,8 @@
             1
             512
             0
-            false)]
+            false
+            2)]
         [pen100 : i64
           (opt.opt-inline-static-pressure-penalty
             (& s-b100)
@@ -22262,7 +22264,8 @@
             1
             512
             0
-            false)]
+            false
+            2)]
         ;; 3(c): self-recursive penalty is monotonic in caller-site-live and
         ;; identical regardless of has-bounds? (no has-bounds? special-case).
         [s-rec-nobounds : opt.OptInlineCalleeSummary
@@ -22362,7 +22365,8 @@
             1
             8
             0
-            false)]
+            false
+            2)]
         [pen-rec-b-lo : i64
           (opt.opt-inline-static-pressure-penalty
             (& s-rec-bounds)
@@ -22373,7 +22377,8 @@
             1
             8
             0
-            false)]
+            false
+            2)]
         [pen-rec-nb-hi : i64
           (opt.opt-inline-static-pressure-penalty
             (& s-rec-nobounds)
@@ -22384,7 +22389,8 @@
             1
             8
             0
-            false)]
+            false
+            2)]
         [pen-nonrec-lo : i64
           (opt.opt-inline-static-pressure-penalty
             (& s-nonrec)
@@ -22395,7 +22401,8 @@
             1
             8
             0
-            false)]
+            false
+            2)]
         ;; 4: -Os summary freeze skips live-pressure and loop-depth.
         [symbols : OptInlineMultiTestSymbols (opt-inline-multi-test-symbols)]
         [leaf : ir.CompilerIrFunction
@@ -22523,8 +22530,8 @@
       (opt-inline-hot-d0-test-summary a 81 0 0 false)]
     [s-guard8 : opt.OptInlineCalleeSummary
       (opt-inline-hot-d0-test-summary a 8 1 1 true)]
-    [s-1call : opt.OptInlineCalleeSummary
-      (opt-inline-hot-d0-test-summary a 16 1 1 true)]
+    [s-guard24 : opt.OptInlineCalleeSummary
+      (opt-inline-hot-d0-test-summary a 24 1 1 true)]
     [s-large-1call : opt.OptInlineCalleeSummary
       (opt-inline-hot-d0-test-summary a 32 1 1 true)]
     [s-2call : opt.OptInlineCalleeSummary
@@ -22540,14 +22547,14 @@
       (not (opt.opt-inline-checked-hot-d0-admit? 1 256 (& s-trap-leaf80)))
       "hot-d0 gate only applies at site-depth 0")
     (test.assert-true
-      (not (opt.opt-inline-checked-hot-d0-admit? 0 256 (& s-leaf81)))
-      "81-instr acyclic leaf refuses at freq 256")
+      (opt.opt-inline-checked-hot-d0-admit? 0 256 (& s-leaf81))
+      "81-instr acyclic leaf admits at freq 256")
     (test.assert-true
-      (opt.opt-inline-checked-hot-d0-admit? 0 1024 (& s-leaf128))
-      "acyclic leaf <=128 instrs admits at freq 1024")
+      (opt.opt-inline-checked-hot-d0-admit? 0 256 (& s-leaf128))
+      "acyclic leaf <=128 instrs admits at freq 256")
     (test.assert-true
-      (not (opt.opt-inline-checked-hot-d0-admit? 0 1023 (& s-leaf128)))
-      "128-instr acyclic leaf refuses at freq 1023")
+      (not (opt.opt-inline-checked-hot-d0-admit? 0 255 (& s-leaf128)))
+      "128-instr acyclic leaf refuses at freq 255")
     (test.assert-true
       (not (opt.opt-inline-checked-hot-d0-admit? 0 1024 (& s-leaf129)))
       "129-instr acyclic leaf refuses at freq 1024")
@@ -22561,20 +22568,147 @@
       (not (opt.opt-inline-checked-hot-d0-admit? 0 65536 (& s-loop81)))
       "81-instr loop-bearing leaf refuses at freq 65536")
     (test.assert-true
-      (opt.opt-inline-checked-hot-d0-admit? 0 1024 (& s-guard8))
-      "minimal <=8i cold-tail-guard 1-call callee admits at hot-d0 freq>=1024")
+      (opt.opt-inline-checked-hot-d0-admit? 0 64 (& s-guard8))
+      "minimal <=8i cold-tail-guard 1-call callee admits at hot-d0 freq>=64")
     (test.assert-true
-      (not (opt.opt-inline-checked-hot-d0-admit? 0 1023 (& s-guard8)))
-      "minimal <=8i cold-tail-guard 1-call callee refuses at hot-d0 freq<1024")
+      (not (opt.opt-inline-checked-hot-d0-admit? 0 63 (& s-guard8)))
+      "minimal <=8i cold-tail-guard 1-call callee refuses at hot-d0 freq<64")
     (test.assert-true
-      (not (opt.opt-inline-checked-hot-d0-admit? 0 65536 (& s-1call)))
-      "16i 1-call 4b callee is refused at compact scale<4 hot-d0")
+      (opt.opt-inline-checked-hot-d0-admit? 0 1024 (& s-guard24))
+      "<=24i non-tail cold-tail-guard 1-call callee admits at hot-d0 freq>=1024")
+    (test.assert-true
+      (not (opt.opt-inline-checked-hot-d0-admit? 0 1023 (& s-guard24)))
+      "<=24i non-tail cold-tail-guard 1-call callee refuses at hot-d0 freq<1024")
     (test.assert-true
       (not (opt.opt-inline-checked-hot-d0-admit? 0 65536 (& s-large-1call)))
       "non-guard 1-call callee (>24 instrs) is refused at hot-d0")
     (test.assert-true
       (not (opt.opt-inline-checked-hot-d0-admit? 0 65536 (& s-2call)))
       "multi-call callee is refused at hot-d0")))
+
+(test
+  inline-static-leaf-pressure-and-scan-penalty
+  (let
+    [a : i64 (opt-inline-checked-seq-callee-a)]
+    [s-leaf : opt.OptInlineCalleeSummary
+      (opt.OptInlineCalleeSummary
+        0
+        a
+        1
+        8
+        22
+        4
+        1
+        1
+        0
+        false
+        true
+        true
+        0
+        0
+        0
+        false
+        false
+        false
+        0
+        false
+        4
+        0
+        0
+        0
+        false
+        false
+        false)]
+    [s-scan : opt.OptInlineCalleeSummary
+      (opt.OptInlineCalleeSummary
+        0
+        a
+        4
+        12
+        57
+        15
+        2
+        0
+        0
+        false
+        true
+        false
+        40
+        1
+        1
+        false
+        false
+        false
+        0
+        false
+        4
+        0
+        0
+        0
+        false
+        false
+        false)]
+    (opt.opt-inline-callee-summaries-reset!)
+    (test.assert-true
+      (=
+        (opt.opt-inline-static-pressure-penalty
+          (& s-leaf)
+          20
+          200
+          false
+          30
+          3
+          64
+          0
+          false
+          4)
+        1)
+      "hot tiny acyclic trap-only leaf pays no caller live-overflow penalty")
+    (test.assert-true
+      (>
+        (opt.opt-inline-static-pressure-penalty
+          (& s-leaf)
+          20
+          200
+          false
+          30
+          1
+          8
+          0
+          false
+          4)
+        10)
+      "cold depth-1 freq-8 tiny leaf retains live-overflow penalty")
+    (test.assert-true
+      (=
+        (opt.opt-inline-static-pressure-penalty
+          (& s-scan)
+          12
+          100
+          false
+          4
+          1
+          512
+          0
+          false
+          1)
+        0)
+      "single-ref compact low-live hot scan loop avoids loop-nest over-penalty")
+    (test.assert-true
+      (>=
+        (opt.opt-inline-static-pressure-penalty
+          (& s-scan)
+          12
+          100
+          false
+          4
+          1
+          512
+          0
+          false
+          2)
+        10)
+      "shared multi-ref bounds-checked scan loop retains loop-nest penalty")))
 
 (test
   inline-static-hot-loop-and-site-budgets
@@ -23316,7 +23450,8 @@
           1
           64
           0
-          false)]
+          false
+          2)]
       (test.assert-true
         (>= pen 8)
         "live overflow at combined-live=24 penalizes pure leaf past its 1-param boundary"))
@@ -25503,9 +25638,29 @@
             (- (opt.opt-inline-callee-summary-version-at slot) before))]
         [(None) 0])]
     [pen-low : i64
-      (opt.opt-inline-static-pressure-penalty (& s0) 8 40 false 4 1 64 0 false)]
+      (opt.opt-inline-static-pressure-penalty
+        (& s0)
+        8
+        40
+        false
+        4
+        1
+        64
+        0
+        false
+        2)]
     [pen-high : i64
-      (opt.opt-inline-static-pressure-penalty (& s0) 8 40 false 20 1 64 0 false)]
+      (opt.opt-inline-static-pressure-penalty
+        (& s0)
+        8
+        40
+        false
+        20
+        1
+        64
+        0
+        false
+        2)]
     [_reset : unit (opt.opt-inline-callee-summaries-reset!)]
     (and
       (= s0.version 0)
@@ -36940,6 +37095,181 @@
     (&
       (opt.opt-verify-function
         (& (opt-thread-test-function "thread-pass" blocks))))))
+
+(test
+  opt-thread-parallel-phi-inputs
+  (let
+    [instrs
+      (irt.instrs
+        "%3 = phi [2, entry], [%4, back] : i64
+         %4 = phi [1, entry], [0, back] : i64
+         %5 = phi [3, entry], [%6, back] : i64
+         %6 = phi [4, entry], [%5, back] : i64
+         %7 = phi [5, entry], [%7, back] : i64
+         %8 = mov %3 : i64
+         %9 = mov %8 : i64")]
+    [vars : (Array i64 4) (array 9 5 6 7)]
+    [expected : (Array i64 4) (array 4 6 5 7)]
+    (for [i (iterator.range 0 4)]
+      (test.assert-true
+        (match (opt.opt-thread-translate-through-defs
+          (& instrs)
+          5
+          7
+          (& (ir.CompilerIrValue.Var (array-ref vars i)))
+          (ir.compiler-ir-label "back")
+          (opt.opt-thread-translate-fuel (& instrs)))
+          [(Some (Var v)) (= v (array-ref expected i))]
+          [_ false])
+        "stop at the predecessor value even for cyclic and self inputs"))))
+
+(define (opt-thread-assert-preserved
+  [blocks : ir.CompilerIrBlockList]
+  [reason : String]) : unit
+  (test.assert-true
+    (match (opt-thread-pass-result (& blocks) 4)
+      [(Result _ changed) (not changed)])
+    reason)
+  (test.assert-true (opt-thread-pass-verified? blocks) "valid thread input"))
+
+(test
+  opt-thread-loop-target-phi
+  (opt-thread-assert-preserved
+    (irt.blocks
+      "entry:
+         branch %0, start, exit
+       start:
+         jump header
+       header:
+         %3 = phi [2, start], [%4, back] : i64
+         %4 = phi [1, start], [0, back] : i64
+         %5 = phi [true, start], [false, back] : bool
+         %6 = mov %3 : i64
+         branch %5, back, exit
+       back:
+         jump header
+       exit:
+         %7 = phi [9, entry], [%6, header] : i64
+         return %7")
+    "bypassing header from start would lose the old %4 needed to repair exit")
+  (opt-thread-assert-preserved
+    (irt.blocks
+      "entry:
+         branch %0, choose, merge
+       choose:
+         branch %1, a, b
+       a:
+         jump first
+       b:
+         jump first
+       first:
+         %3 = phi [true, a], [%2, b] : bool
+         jump second
+       second:
+         %4 = phi [%3, first], [false, merge] : bool
+         jump merge
+       merge:
+         %5 = phi [%4, second], [%2, entry] : bool
+         branch %5, second, exit
+       exit:
+         return 1")
+    "the target being repaired cannot also be a forwarding block")
+  (opt-thread-assert-preserved
+    (irt.blocks
+      "entry:
+         jump header
+       header:
+         %3 = phi [%4, latch_a], [%4, latch_b], [2, entry] : i64
+         %4 = phi [0, latch_a], [-1, latch_b], [1, entry] : i64
+         %5 = gt %3, 0 : i64
+         branch %5, body, exit
+       body:
+         branch %0, latch_a, latch_b
+       latch_a:
+         jump header
+       latch_b:
+         jump header
+       exit:
+         return %3")
+    "parallel loop-carried phis cannot fold backedges or bypass entry"))
+
+(test
+  opt-thread-addr-taken-guards
+  (opt-thread-assert-preserved
+    (irt.blocks
+      "entry:
+         %3 = mov true : bool
+         %4 = addr_of %3
+         store_ptr %4, false : bool
+         jump header
+       header:
+         branch %3, body, exit
+       body:
+         return 1
+       exit:
+         return 0")
+    "constant-move forwarding must not bypass a store to an address-taken var")
+  (opt-thread-assert-preserved
+    (irt.blocks
+      "entry:
+         %3 = mov true : bool
+         branch %3, if_then, if_else
+       if_then:
+         %4 = addr_of %3
+         store_ptr %4, false : bool
+         jump if_merge
+       if_else:
+         jump if_merge
+       if_merge:
+         %5 = phi [7, if_then], [12, if_else] : i64
+         branch %3, bad, ok
+       bad:
+         return 1
+       ok:
+         return %5")
+    "dominating branch facts must not trust an address-taken condition")
+  (opt-thread-assert-preserved
+    (irt.blocks
+      "entry:
+         %3 = mov 0 : i64
+         %4 = eq %3, 0 : i64
+         branch %4, if_then, if_else
+       if_then:
+         %5 = addr_of %3
+         store_ptr %5, 1 : i64
+         jump if_merge
+       if_else:
+         jump if_merge
+       if_merge:
+         %6 = phi [7, if_then], [12, if_else] : i64
+         jump link
+       link:
+         %7 = eq %3, 0 : i64
+         branch %7, bad, ok
+       bad:
+         return 1
+       ok:
+         return %6")
+    "phi-chain branch facts must not trust comparisons of an address-taken var")
+  (opt-thread-assert-preserved
+    (irt.blocks
+      "entry:
+         branch %0, a, b
+       a:
+         jump merge
+       b:
+         jump merge
+       merge:
+         %5 = phi [false, a], [%1, b] : bool
+         %3 = mov 9 : i64
+         branch %5, yes, no
+       yes:
+         %4 = addr_of %3
+         %6 = load %4 : i64
+         return %6
+       no:
+         return 0")
+    "merge body mov writing an address-taken var must not be bypassed"))
 
 (define (opt-thread-first-phi-input
   [blocks : (& blocks ir.CompilerIrBlockList)]
@@ -74245,15 +74575,12 @@ done:
     (opt-mr-wide-globals-fill! (&mut builder) count)
     (ir.compiler-ir-global-builder-to-seq builder)))
 
-(define (opt-mr-wide-stores
-  [count : i64]
-  [out : opt_i64_i64_map.Map]
-  [at : i64]) : opt_i64_i64_map.Map
+(define (opt-mr-wide-stores [count : i64] [out : opt.OptSmallSymMap] [at : i64]) : opt.OptSmallSymMap
   (if (>= at count)
     out
     (let
-      [next : opt_i64_i64_map.Map out]
-      (opt_i64_i64_map.insert-ref!
+      [next : opt.OptSmallSymMap out]
+      (opt.opt-small-sym-map-insert!
         (&mut next)
         (ir.compiler-ir-symbol-id
           (opt-test-symbol (str_cat.str-cat "mr_wide_" (string.int->string at))))
@@ -74265,8 +74592,8 @@ done:
 (define (opt-mr-wide-index-fill [count : i64]) : opt.OptGlobalModRefIndex
   (let
     [globals (opt-mr-wide-globals count)]
-    [stores (opt-mr-wide-stores count (opt_i64_i64_map.with-capacity 128) 0)]
-    (opt.opt-global-mod-ref-index-build (& globals) stores 128)))
+    [stores (opt-mr-wide-stores count (opt.opt-small-sym-map-new) 0)]
+    (opt.opt-global-mod-ref-index-build (& globals) (& stores) 128)))
 
 ;; P18-2. The same program with every EVEN global an array: the two pools.
 (define (opt-mr-mixed-globals-fill!
@@ -74291,12 +74618,12 @@ done:
     (opt-mr-mixed-globals-fill! (&mut builder) count)
     (match (let
       [globals (ir.compiler-ir-global-builder-to-seq builder)]
-      [stores (opt-mr-wide-stores count (opt_i64_i64_map.with-capacity 128) 0)]
-      (opt.opt-global-mod-ref-index-build (& globals) stores 128))
+      [stores (opt-mr-wide-stores count (opt.opt-small-sym-map-new) 0)]
+      (opt.opt-global-mod-ref-index-build (& globals) (& stores) 128))
       [(No) 0]
       [(Some index _)
         (opt.opt-global-mod-ref-cell-bit
-          (& (opt.opt-sym-map-from-map (& index)))
+          (& index)
           (opt-test-symbol (str_cat.str-cat "mr_wide_" (string.int->string at))))])))
 
 (define (opt-mr-wide-index-built? [count : i64]) : bool
@@ -74311,7 +74638,7 @@ done:
     [(No) 0]
     [(Some index _)
       (opt.opt-global-mod-ref-cell-bit
-        (& (opt.opt-sym-map-from-map (& index)))
+        (& index)
         (opt-test-symbol (str_cat.str-cat "mr_wide_" (string.int->string at))))]))
 
 (define (compiler-optimize-licm-global-mod-ref-self-test) : i64
@@ -84994,6 +85321,227 @@ done:
     "a store, call or division between members, a rebased span over the cap and a bound folding to zero are refused"))
 
 (test
+  bounds-group-addr-of-guards
+  ;; Mode 0 (existing preheader): an address-taken length may be overwritten
+  ;; before the backedge, so `satsub` cannot hoist to `pre`.
+  (let
+    [loop-in
+      (opt-bg-text-function
+        "bg_addr_len"
+        "entry:
+           %2 = gep %1, 1 : i64
+           %3 = load %2 : i64
+           jump pre
+         pre:
+           jump head
+         head:
+           %5 = phi [0, pre], [%11, head] : i64
+           bounds_check %5, %3 message \"a\"
+           %6 = gep %1, %5 : i64
+           %7 = load %6 : i64
+           %8 = add %5, 1 : i64
+           bounds_check %8, %3 message \"b\"
+           %9 = gep %1, %8 : i64
+           %10 = load %9 : i64
+           %12 = addr_of %3
+           store_ptr %12, 0 : i64
+           %11 = add %5, 1 : i64
+           %13 = lt %11, %0 : i64
+           branch %13, head, exit
+         exit:
+           return %10")]
+    (test.assert-true
+      (opt-bg-verified? (& loop-in))
+      "mode 0 loop input verifies")
+    (test.assert-false
+      (match (opt-bg-function-pass (& loop-in))
+        [(Result _ changed) changed])
+      "mode 0 refuses hoisting an address-taken length"))
+  ;; Mode 0 (synthesized preheader): address-taken length also refuses
+  ;; preheader synthesis and hoisting.
+  (let
+    [synth-in
+      (opt-bg-text-function
+        "bg_addr_len_synth"
+        "entry:
+           %2 = gep %1, 1 : i64
+           %3 = load %2 : i64
+           %4 = gt %0, 0 : i64
+           branch %4, head, exit
+         head:
+           %5 = phi [0, entry], [%11, head] : i64
+           bounds_check %5, %3 message \"a\"
+           %6 = gep %1, %5 : i64
+           %7 = load %6 : i64
+           %8 = add %5, 1 : i64
+           bounds_check %8, %3 message \"b\"
+           %9 = gep %1, %8 : i64
+           %10 = load %9 : i64
+           %12 = addr_of %3
+           store_ptr %12, 0 : i64
+           %11 = add %5, 1 : i64
+           %13 = lt %11, %0 : i64
+           branch %13, head, exit
+         exit:
+           %14 = phi [0, entry], [%10, head] : i64
+           return %14")]
+    (test.assert-true
+      (opt-bg-verified? (& synth-in))
+      "mode 0 synth input verifies")
+    (test.assert-false
+      (match (opt-bg-function-pass (& synth-in))
+        [(Result _ changed) changed])
+      "mode 0 refuses synthesizing a preheader for an address-taken length"))
+  ;; Mode 1 (straight-line): a copy from an address-taken base cannot walk
+  ;; across the copy onto the mutated base; grouping stops at `%2`.
+  (let
+    [base-in
+      (opt-bg-text-function
+        "bg_addr_base"
+        "entry:
+           %2 = mov %0 : i64
+           %3 = add %2, 1 : i64
+           %4 = addr_of %0
+           store_ptr %4, 0 : i64
+           bounds_check %2, 4 message \"a\"
+           %5 = gep %1, %2 : i64
+           %6 = load %5 : i64
+           bounds_check %3, 4 message \"b\"
+           %7 = gep %1, %3 : i64
+           %8 = load %7 : i64
+           %9 = add %6, %8 : i64
+           return %9")]
+    (test.assert-true (opt-bg-verified? (& base-in)) "base input verifies")
+    (match (opt-bg-function-pass (& base-in))
+      [(Result out changed)
+        (let
+          [blocks (opt.opt-function-blocks (& out))]
+          [entry (opt-bg-block-of blocks (opt-bg-label "entry"))]
+          [entry-count (opt-block-instr-count entry)]
+          [slow (opt-bg-block-of blocks (opt-bg-label "entry__bg_slow"))]
+          (test.assert-true changed "mode 1 groups on unmutated copy %2")
+          (test.assert-true (opt-bg-verified? (& out)) "base output verifies")
+          (test.assert-true
+            (match (opt-block-instr-at entry (- entry-count 2))
+              [(BinOp _ _ (Var v) _ _) (= v 2)]
+              [_ false])
+            "mode 1 filter checks unmutated copy %2, not address-taken %0")
+          (test.assert-true
+            (match (opt-block-instr-at slow 0)
+              [(BoundsCheck (Var v) _ _) (= v 2)]
+              [_ false])
+            "mode 1 slow arm checks unmutated copy %2, not address-taken %0"))]))
+  ;; Mode 1 (straight-line): an address-taken offset var cannot be canonicalised
+  ;; back to `%0 + 1`.
+  (let
+    [off-in
+      (opt-bg-text-function
+        "bg_addr_off"
+        "entry:
+           %2 = add %0, 1 : i64
+           %3 = addr_of %2
+           store_ptr %3, 100 : i64
+           bounds_check %0, 4 message \"a\"
+           %4 = gep %1, %0 : i64
+           %5 = load %4 : i64
+           bounds_check %2, 4 message \"b\"
+           %6 = gep %1, %2 : i64
+           %7 = load %6 : i64
+           %8 = add %5, %7 : i64
+           return %8")]
+    (test.assert-true (opt-bg-verified? (& off-in)) "offset input verifies")
+    (test.assert-false
+      (match (opt-bg-function-pass (& off-in))
+        [(Result _ changed) changed])
+      "mode 1 refuses an address-taken offset var"))
+  ;; Mode 2 (nested loop with two parallel lengths): an address-taken length
+  ;; written in the outer latch cannot hoist `umin` to `pre`.
+  (let
+    [nested-in
+      (opt-bg-text-function
+        "bg_addr_nested_parallel"
+        "entry:
+           %2 = gep %0, 1 : i64
+           %3 = load %2 : i64
+           %4 = gep %1, 1 : i64
+           %5 = load %4 : i64
+           jump pre
+         pre:
+           jump outer
+         outer:
+           %6 = phi [0, pre], [%16, latch] : i64
+           bounds_check %6, %3 message \"a\"
+           %7 = gep %0, %6 : i64
+           %8 = load %7 : i64
+           bounds_check %6, %5 message \"b\"
+           %9 = gep %1, %6 : i64
+           %10 = load %9 : i64
+           jump start_inner
+         start_inner:
+           jump inner
+         inner:
+           %11 = phi [%8, start_inner], [%12, inner] : i64
+           %12 = add %11, 1 : i64
+           %13 = lt %12, %10 : i64
+           branch %13, inner, latch
+         latch:
+           %14 = addr_of %3
+           store_ptr %14, 0 : i64
+           %16 = add %6, 1 : i64
+           %17 = lt %16, 2 : i64
+           branch %17, outer, exit
+         exit:
+           return %12")]
+    (test.assert-true
+      (opt-bg-verified? (& nested-in))
+      "mode 2 nested parallel input verifies")
+    (test.assert-false
+      (match (opt-bg-function-pass (& nested-in))
+        [(Result _ changed) changed])
+      "mode 2 refuses hoisting an address-taken parallel length"))
+  ;; `opt-def-block-blocks!` with `single-def? = false` must not emit `-2` for
+  ;; `AddrOf`, preserving `opt-gep-offset-build-census` semantics.
+  (let
+    [blocks
+      (irt.blocks
+        "entry:
+           %2 = gep %1, 1 : i64
+           %3 = load %2 : i64
+           %4 = addr_of %0
+           %5 = addr_of %3
+           return %3")]
+    [def-false : (__tl_dyn-array i64) (__tl_make-array i64 6)]
+    [def-true : (__tl_dyn-array i64) (__tl_make-array i64 6)]
+    (opt.opt-gep-offset-fill! (&mut def-false) (- 0 1))
+    (opt.opt-gep-offset-fill! (&mut def-true) (- 0 1))
+    (opt.opt-def-block-blocks!
+      (ir.compiler-ir-block-list-view (& blocks))
+      0
+      (&mut def-false)
+      false)
+    (opt.opt-def-block-blocks!
+      (ir.compiler-ir-block-list-view (& blocks))
+      0
+      (&mut def-true)
+      true)
+    (test.assert-i64-eq
+      (array-ref def-false 0)
+      (- 0 1)
+      "single-def? false keeps address-taken param as -1")
+    (test.assert-i64-eq
+      (array-ref def-false 3)
+      0
+      "single-def? false keeps address-taken def block id")
+    (test.assert-i64-eq
+      (array-ref def-true 0)
+      (opt.opt-def-block-multi-def)
+      "single-def? true marks address-taken param as multi-def")
+    (test.assert-i64-eq
+      (array-ref def-true 3)
+      (opt.opt-def-block-multi-def)
+      "single-def? true marks address-taken def as multi-def")))
+
+(test
   uniform-phi-collapse
   (test.assert-i64-eq
     (compiler-optimize-uniform-phi-self-test)
@@ -93484,7 +94032,7 @@ exit:
       (= cells.mod-ref.built? (not address?))
       (= (opt.opt-global-cell-has? (& cells) name 1) address?)
       (= (opt_i64_i64_map.contains? (& facts.disq) name) (or stored? address?))
-      (= (opt_i64_i64_map.contains? (& facts.cells.stores) name) stored?)
+      (= (opt.opt-small-sym-map-contains? (& facts.cells.stores) name) stored?)
       (= (opt_i64_i64_map.contains? (& facts.addr-taken) name) address?))))
 
 (test
@@ -114091,6 +114639,7 @@ other:
   [blocks : (& ir.CompilerIrBlockList)]
   [frame : i64]
   [remaining : i64]) : opt.OptBlockListPassResult
+  (opt.opt-function-addr-taken-install! frame blocks)
   (let
     [ctx : opt.OptCfgContext (opt.opt-cfg-context-build-borrowed blocks)]
     (match (opt.opt-thread-const-branch-blocks-with-context
@@ -117092,3 +117641,162 @@ return %3"]
           (array-ref cell.rows r1).call-memory
           -1
           "import reflects ir transition back to -1")))))
+
+(test
+  opt-var-set-dense-growth-overflow-and-clear
+  (let
+    [s : opt.OptVarSet (opt.opt-var-set-new 8)]
+    [sym-id : i64 (+ (ir.compiler-ir-symbol-base) 12)]
+    (opt.opt-var-set-add! (&mut s) 0)
+    (opt.opt-var-set-add! (&mut s) 0)
+    (opt.opt-var-set-add! (&mut s) 150)
+    (opt.opt-var-set-add! (&mut s) -7)
+    (opt.opt-var-set-add! (&mut s) 70000)
+    (opt.opt-var-set-add! (&mut s) sym-id)
+    (opt.opt-var-set-add! (&mut s) sym-id)
+    (test.assert-i64-eq s.count 5 "distinct dense+overflow count")
+    (test.assert-true (opt.opt-var-set-contains? (& s) 0) "in-cap dense")
+    (test.assert-true (opt.opt-var-set-contains? (& s) 150) "grown dense")
+    (test.assert-true (opt.opt-var-set-contains? (& s) -7) "negative overflow")
+    (test.assert-true (opt.opt-var-set-contains? (& s) 70000) "large overflow")
+    (test.assert-true
+      (opt.opt-var-set-contains? (& s) sym-id)
+      "symbol overflow")
+    (test.assert-true
+      (not (opt.opt-var-set-contains? (& s) 149))
+      "absent dense id")
+    (opt.opt-var-set-remove! (&mut s) 150)
+    (opt.opt-var-set-remove! (&mut s) 150)
+    (opt.opt-var-set-remove! (&mut s) -7)
+    (test.assert-i64-eq s.count 3 "count after dense+overflow remove")
+    (test.assert-true
+      (not (opt.opt-var-set-contains? (& s) 150))
+      "removed dense")
+    (test.assert-true
+      (not (opt.opt-var-set-contains? (& s) -7))
+      "removed overflow")
+    (opt.opt-var-set-clear! (&mut s))
+    (test.assert-i64-eq s.count 0 "count after generation clear")
+    (test.assert-true
+      (not (opt.opt-var-set-contains? (& s) 0))
+      "dense cleared by gen bump")
+    (test.assert-true
+      (not (opt.opt-var-set-contains? (& s) sym-id))
+      "overflow cleared")
+    (let
+      [add-instr : ir.CompilerIrInstr
+        (ir.CompilerIrInstr.BinOp
+          5
+          (ir.CompilerIrBinOp.Add)
+          (ir.CompilerIrValue.Var 2)
+          (ir.CompilerIrValue.Var 9)
+          (ir.ir-type-pack (ast.AstType.I64)))]
+      (opt.opt-var-set-add-instr! (&mut s) (& add-instr))
+      (test.assert-true
+        (and
+          (opt.opt-var-set-contains? (& s) 2)
+          (opt.opt-var-set-contains? (& s) 9)
+          (not (opt.opt-var-set-contains? (& s) 5)))
+        "add-instr records operand vars only")
+      (test.assert-true
+        (and
+          (opt.opt-instr-uses-var? (& add-instr) 9)
+          (not (opt.opt-instr-uses-var? (& add-instr) 5)))
+        "opt-instr-uses-var? checks operand membership without allocating"))))
+
+(test
+  opt-dense-sym-maps-small-remove-and-licm-scan
+  (let
+    [intern-key : i64 4]
+    [ir-key : i64 (+ (ir.compiler-ir-symbol-base) 6)]
+    [m : opt.OptSymMap
+      (opt.OptSymMap
+        (__tl_make-array i64 8)
+        (__tl_make-array i64 8)
+        0
+        (opt_i64_i64_map.with-capacity 0))]
+    (opt.opt-sym-map-insert! (&mut m) intern-key 10)
+    (opt.opt-sym-map-insert! (&mut m) ir-key 20)
+    (opt.opt-sym-map-insert! (&mut m) 99 -1)
+    (opt.opt-sym-map-remove! (&mut m) intern-key)
+    (opt.opt-sym-map-remove! (&mut m) ir-key)
+    (opt.opt-sym-map-remove! (&mut m) 99)
+    (test.assert-i64-eq
+      (opt.opt-sym-map-len (& m))
+      0
+      "opt-sym-map-remove! clears intern, ir, and fallback keys")
+    (let
+      [sm : opt.OptSmallSymMap (opt.opt-small-sym-map-new)]
+      (for [i (iterator.range 0 40)]
+        (opt.opt-small-sym-map-insert! (&mut sm) (+ 100 i) (+ 1000 i)))
+      (opt.opt-small-sym-map-insert! (&mut sm) 105 9999)
+      (test.assert-i64-eq
+        (opt.opt-small-sym-map-len (& sm))
+        40
+        "small-sym-map spill preserves len")
+      (test.assert-i64-eq
+        (opt.opt-small-sym-map-get-or (& sm) 105 -1)
+        9999
+        "small-sym-map updates after spill")
+      (test.assert-i64-eq
+        (opt.opt-small-sym-map-get-or (& sm) 139 -1)
+        1039
+        "small-sym-map reads spilled entry"))
+    (let
+      [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+      [gb : ir.CompilerIrGlobalBuilder
+        (ir.compiler-ir-global-builder-with-capacity 40)]
+      [g0 : i64 (opt-test-symbol "dense_licm_hdr_0")]
+      (for [i (iterator.range 0 36)]
+        (ir.compiler-ir-global-builder-push!
+          (&mut gb)
+          (ir.CompilerIrGlobal.Global
+            (if (= i 0)
+              g0
+              (opt-test-symbol
+                (str_cat.str-cat "dense_licm_g_" (string.int->string i))))
+            (if (= i 0)
+              (DynArray 0)
+              (I64))
+            (I64 0)
+            (ir.CompilerIrGlobalStorage.Word))))
+      (let
+        [globals (ir.compiler-ir-global-builder-to-seq gb)]
+        [scan : opt.OptGlobalCellScan (opt.opt-global-cell-scan-new)]
+        [uses : ir.CompilerIrUseList (ir.compiler-ir-use-list-new)]
+        [read-instr : ir.CompilerIrInstr
+          (ir.CompilerIrInstr.Load 1 (ir.CompilerIrValue.Global g0) (I64))]
+        [store-instr : ir.CompilerIrInstr
+          (ir.CompilerIrInstr.Store g0 (ir.CompilerIrValue.I64 1) (I64))]
+        (opt.opt-licm-global-header-tables-fill! bases (& globals) 40)
+        (opt.opt-licm-deref-globals-fill! bases (& globals))
+        (test.assert-true
+          (opt.opt-licm-global-header? (ir.compiler-ir-symbol-id g0))
+          "dense LICM header table marks DynArray global")
+        (opt.opt-global-cell-scan-instr!
+          (&mut scan)
+          (&mut uses)
+          false
+          (& read-instr))
+        (opt.opt-global-cell-scan-instr!
+          (&mut scan)
+          (&mut uses)
+          false
+          (& read-instr))
+        (opt.opt-global-cell-scan-instr!
+          (&mut scan)
+          (&mut uses)
+          false
+          (& store-instr))
+        (test.assert-i64-eq
+          (opt.opt-global-cell-read-count
+            (& scan.slots)
+            (ir.compiler-ir-symbol-id g0))
+          2
+          "global-cell scan saturating read count in OptSmallSymMap")
+        (test.assert-true
+          (opt.opt-small-sym-map-contains?
+            (& scan.stores)
+            (ir.compiler-ir-symbol-id g0))
+          "global-cell scan records store in OptSmallSymMap")
+        (opt.opt-licm-global-headers-reset!)))))

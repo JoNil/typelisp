@@ -4910,7 +4910,7 @@ A stage can use the installed set, use its loop-taint closure, invalidate the se
       [(string.eq pass "sccp") (NotObservable "folds constants and phis")]
       [(string.eq pass "bool_branch")
         (NotObservable "rewrites branch conditions")]
-      [(string.eq pass "thread_branch") (NotObservable "retargets jumps")]
+      [(string.eq pass "thread_branch") (Taint)]
       [(string.eq pass "cfg") (Effect)]
       [(string.eq pass "bit_test") (NotObservable "rewrites bit tests")]
       [(string.eq pass "switch") (Shared)]
