@@ -773,15 +773,17 @@
     (Ok unit)))
 
 ;; Append one instruction's pre-encoded bytes. `field-at` is the offset of a
-;; 32-bit field resolved against `sym-id + addend` as `intent`, or -1.
-(define (emit-code!
+;; 32-bit field resolved against `sym-id + addend` as `intent` with optional
+;; relocation `modifier` (e.g. "TPOFF"), or -1.
+(define (emit-code-modified!
   [image : (&mut img Image)]
   [bytes : (& (Array u8 16))]
   [len : i64]
   [field-at : i64]
   [intent : enc.X64RelocationIntent]
   [sym-id : i64]
-  [addend : i64]) : Status
+  [addend : i64]
+  [modifier : (& str)]) : Status
   (let
     [s : (&mut img Section) (&mut (array-ref image.items.slots image.current))]
     (when (= s.ty 8) (return (Err "instruction in NOBITS section")))
@@ -797,6 +799,14 @@
       (when
         (>= field-at 0)
         (when (< sym-id 0) (return (Err "invalid assembly symbol")))
+        (when
+          (and
+            (not (string.eq modifier ""))
+            (not (string.eq modifier "PLT"))
+            (not (string.eq modifier "IMGREL")))
+          (let
+            [_got (sym.intern! (&mut image.table) "_GLOBAL_OFFSET_TABLE_")]
+            unit))
         (fields.push-ref!
           (&mut s.fixups)
           (Field
@@ -806,8 +816,18 @@
             (- len field-at)
             9
             intent
-            (sym.symbol-expr sym-id addend))))
+            (sym.Expression sym-id -1 addend (string.copy modifier)))))
       (Ok unit))))
+
+(define (emit-code!
+  [image : (&mut img Image)]
+  [bytes : (& (Array u8 16))]
+  [len : i64]
+  [field-at : i64]
+  [intent : enc.X64RelocationIntent]
+  [sym-id : i64]
+  [addend : i64]) : Status
+  (emit-code-modified! image bytes len field-at intent sym-id addend ""))
 
 (define (emit-branch-direct!
   [image : (&mut img Image)]
