@@ -191,7 +191,9 @@ u8 kind  s:name  u32 start_line  u32 start_col  u32 end_line  u32 end_col
 ```
 
 The tags are 0 for library, 1 for search path and 2 for raw argument. Each
-row describes the complete parenthesized form, including its closing delimiter.
+row covers the complete parenthesized form, including its closing delimiter.
+For a generated extern, the range covers the outermost macro invocation in
+the declaring file. Several rows can therefore have the same range.
 Lines and UTF-8 byte columns are one-based positive signed-32-bit values.
 Readers check the end follows the start before narrowing. Repeated inputs
 remain distinct. The declaration orders across both tables must form a

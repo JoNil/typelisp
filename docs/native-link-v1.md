@@ -176,6 +176,9 @@ is [#7424](https://github.com/JoNil/typelisp/issues/7424).
 
 The parser keeps the complete span of every `(:link-lib ...)`,
 `(:link-search ...)` and `(:link-arg ...)` form on function and data externs.
+For externs emitted by a declaration or module macro, the link forms share
+the span of the outermost invocation in the declaring file. This also covers
+templates defined in a different module and forms built with `expr-call`.
 The list retains lexical order and duplicates through AST compaction, IR
 copying and [interface projection](prebuilt-module-interfaces.md#per-module-record-tlimodulerecord).
 Fetched-package validation reports the first offending form in declaration

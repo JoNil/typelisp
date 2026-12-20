@@ -7,6 +7,8 @@
 (cfg compiler-surface-selftest (import stdlib.iterator))
 (cfg compiler-surface-selftest (import stdlib.arena))
 (cfg compiler-surface-selftest (import compiler_ast_types as ast))
+(cfg compiler-surface-selftest (import compiler_parse_core as parser))
+(cfg compiler-surface-selftest (import compiler_typecheck_core as tc))
 (cfg compiler-surface-selftest (import stdlib.byte_buf_core))
 (cfg compiler-surface-selftest (import stdlib.byte_reader))
 (cfg compiler-surface-selftest (import stdlib.byte_le as le))
@@ -578,6 +580,68 @@
 
 (cfg
   compiler-surface-selftest
+  (define (surface-ast-generated-extern-links-ok?) : bool
+    (let
+      [source
+        "(defmacro (emit) : Decls
+  `(begin (extern flag (:link-lib \"m\") : i32)
+          (extern (call) : i32 (:link-lib \"m\") (:link-lib \"m\"))))
+  (emit)"]
+      [program
+        (match (parser.parse-ast-source (& source))
+          [(Ok parsed) parsed]
+          [(Err _) (return false)])]
+      [decls
+        (match (tc.macro-expand-program program)
+          [(Ok (Program expanded) _) expanded]
+          [(Err _) (return false)])]
+      [session
+        (cis.intern-structural-session-handle-from-source-names
+          (ci.intern-source-name-session-capture-active-handle))]
+      [count (ci.intern-pool-len)]
+      [context (codec.surface-ast-write-context-new session count count)]
+      [out (byte_buf_core.byte-buf-builder-new)]
+      [remap (__tl_make-array i64 count)]
+      (for [i (iterator.range 0 count)]
+        (set! (array-ref remap i) i))
+      (surface_ast.surface-ast-write-decl-list!
+        (&mut out)
+        (&mut context)
+        (& (deref decls))
+        0)
+      (let
+        [bytes (byte_buf_core.byte-buf-builder-finish-array (& out))]
+        [rd (codec.surface-ast-reader-new (& bytes) session remap)]
+        [copy (surface_ast.surface-ast-read-decl-list! (&mut rd) 0)]
+        [seen : i64 0]
+        (for [i (iterator.range 0 copy.len)]
+          (match (ast.ast-decl-list-ref-borrowed (& copy) i)
+            [(Extern _ _ kind metadata _)
+              (match (& (deref metadata))
+                [(Metadata _ _ links _ _)
+                  (unless
+                    (=
+                      links.len
+                      (match kind
+                        [(Value) 1]
+                        [(Function) 2]))
+                    (return false))
+                  (for [j (iterator.range 0 links.len)]
+                    (unless
+                      (ast.ast-source-span-eq?
+                        (deref (& (array-ref links.slots j).span))
+                        (ast.ast-source-span 4 3 4 8))
+                      (return false)))
+                  (+= seen 1)])]
+            [_ unit]))
+        (and
+          (= seen 2)
+          (codec.surface-ast-write-valid? (& context))
+          (codec.surface-ast-reader-valid? (& rd))
+          (= (codec.surface-ast-reader-offset (& rd)) (array-length bytes)))))))
+
+(cfg
+  compiler-surface-selftest
   (define (surface-ast-extern-links-ok?) : bool
     (let
       [session
@@ -1055,6 +1119,7 @@
       (surface-ast-old-schema-rejected? 9)
       (surface-ast-old-schema-rejected? 24)
       (surface-ast-extern-links-ok?)
+      (surface-ast-generated-extern-links-ok?)
       (surface-ast-c-function-reference-decode-ok? 1)
       (surface-ast-c-function-reference-decode-ok? 0)
       (surface-ast-c-function-reference-decode-ok? 2)

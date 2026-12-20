@@ -121735,6 +121735,19 @@
       ;; Generated declaration paths belong to the requesting expansion. Keep
       ;; the import span in that same source file, even for an imported macro.
       (Import meta (Spec kind path expected alias (box span)))]
+    [(Extern meta name kind metadata ty)
+      ;; Constructed forms have no source range and quoted ones can point
+      ;; into another file. As for imports, use the invocation in decl-path.
+      (match (__tl-box-place metadata)
+        [(Metadata abi symbol links flags spmd)
+          (for [i (iterator.range 0 links.len)]
+            (set! (array-ref links.slots i).span span))
+          (Extern
+            meta
+            name
+            kind
+            (box (Metadata abi symbol links flags spmd))
+            ty)])]
     [(Def meta name maybe-ty expr-id)
       (Def
         meta
