@@ -423,7 +423,7 @@ of `c-provenance.json`, and is never enabled by CI or
 
 For local-only headroom checks (never enabled in routine CI or
 `check-instruction-counts.sh`), `scripts/measure-instruction-counts.sh` also
-accepts `--c-o3` (`clang -O3 -ffp-contract=off`, `benchmark/c-o3/<name>`) and
+accepts `--c-o3` (`clang -O3 -march=x86-64 -ffp-contract=off`, `benchmark/c-o3/<name>`) and
 `--c-o3-v3` (`clang -O3 -march=x86-64-v3 -ffp-contract=off`,
 `benchmark/c-o3-v3/<name>`), plus `--cpu N` when paired with `--cycles`. Both
 legs enforce exact exit-status, stdout, and stderr parity against TypeLisp (no

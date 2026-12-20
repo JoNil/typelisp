@@ -51,7 +51,7 @@ set -eu
 #
 # The `--c-o3` and `--c-o3-v3` modes (opt-in, local-only, never enabled by CI
 # or check-instruction-counts.sh) additionally build each C baseline with
-# `clang -O3 -ffp-contract=off` (`benchmark/c-o3/<name>`) and
+# `clang -O3 -march=x86-64 -ffp-contract=off` (`benchmark/c-o3/<name>`) and
 # `clang -O3 -march=x86-64-v3 -ffp-contract=off` (`benchmark/c-o3-v3/<name>`).
 # Both require exact exit status, stdout, and stderr parity against TypeLisp
 # (never relaxing FP parity) and stay out of `c-provenance.json`.
@@ -119,9 +119,10 @@ Options:
                         (-mavx2 -mfma -mno-avx512f -ffp-contract=fast) and
                         measure it as benchmark/c-fma/<name> (opt-in,
                         informational; excluded from c-provenance.json)
-  --c-o3                Also build each C baseline with -O3 -ffp-contract=off
-                        and measure it as benchmark/c-o3/<name> (opt-in,
-                        local-only; exact parity; excluded from c-provenance.json)
+  --c-o3                Also build each C baseline with
+                        -O3 -march=x86-64 -ffp-contract=off and measure it as
+                        benchmark/c-o3/<name> (opt-in, local-only; exact
+                        parity; excluded from c-provenance.json)
   --c-o3-v3             Also build each C baseline with
                         -O3 -march=x86-64-v3 -ffp-contract=off and measure it
                         as benchmark/c-o3-v3/<name> (opt-in, local-only; exact
@@ -736,7 +737,7 @@ build_benchmark_pair() {
     fi
     if [ "$C_O3" -eq 1 ]; then
         build_measured c-o3 no "$name" "$out.c-o3" "failed to build -O3 C benchmark $name $wrapper" \
-            clang -O3 -ffp-contract=off \
+            clang -O3 -march=x86-64 -ffp-contract=off \
             "-Dmain=$C_REGION_MAIN" \
             "$baseline_c" "$C_REGION_WRAPPER" \
             -o "$out.c-o3"
@@ -1486,8 +1487,8 @@ EOF
         cat "$_o3t_root/ok.log" >&2
         fail "c-o3 self-test: valid --c-o3 --c-o3-v3 run failed"
     }
-    grep -Fq -- '-O3 -ffp-contract=off ' "$_o3t_clang_log" ||
-        fail "c-o3 self-test: clang did not receive -O3 -ffp-contract=off"
+    grep -Fq -- '-O3 -march=x86-64 -ffp-contract=off ' "$_o3t_clang_log" ||
+        fail "c-o3 self-test: clang did not receive -O3 -march=x86-64 -ffp-contract=off"
     grep -Fq -- '-O3 -march=x86-64-v3 -ffp-contract=off ' "$_o3t_clang_log" ||
         fail "c-o3 self-test: clang did not receive -O3 -march=x86-64-v3 -ffp-contract=off"
     awk -F '\t' '$1 == "benchmark/c-o3" && $2 == "x" { n++ } END { exit n == 2 ? 0 : 1 }' \
@@ -1563,7 +1564,7 @@ if [ "$MEASURE_BENCHMARKS" -eq 1 ]; then
         echo "[ir-count] AVX2+FMA C baseline: clang $C_OPT -mavx2 -mfma -mno-avx512f -ffp-contract=fast (informational)"
     fi
     if [ "$C_O3" -eq 1 ]; then
-        echo "[ir-count] -O3 C baseline: clang -O3 -ffp-contract=off (local-only, informational)"
+        echo "[ir-count] -O3 C baseline: clang -O3 -march=x86-64 -ffp-contract=off (local-only, informational)"
     fi
     if [ "$C_O3_V3" -eq 1 ]; then
         echo "[ir-count] -O3 x86-64-v3 C baseline: clang -O3 -march=x86-64-v3 -ffp-contract=off (local-only, informational)"

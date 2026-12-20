@@ -669,10 +669,11 @@ run_self_tests() {
         "$_o3_valid" >"$_self_root/o3-order.tsv"
     expect_invalid_fixture clang-o3-bad-order "$_self_root/o3-order.tsv" "$_o3_summary" "$_o3_impls"
 
-    # End-to-end --clang-o3 negative control: fail immediately on output mismatch.
-    _e2e_root="$_self_root/e2e-o3"
-    mkdir -p "$_e2e_root/bin" "$_e2e_root/out"
-    cat >"$_e2e_root/bin/clang" <<'EOF'
+    if [ "$HOST_OS" = linux ]; then
+        # End-to-end --clang-o3 negative control: fail immediately on output mismatch.
+        _e2e_root="$_self_root/e2e-o3"
+        mkdir -p "$_e2e_root/bin" "$_e2e_root/out"
+        cat >"$_e2e_root/bin/clang" <<'EOF'
 #!/bin/sh
 case "${1:-}" in
     --version) echo "stub clang 1"; exit 0 ;;
@@ -694,7 +695,7 @@ else
 fi
 chmod +x "$out"
 EOF
-    cat >"$_e2e_root/bin/typelisp" <<'EOF'
+        cat >"$_e2e_root/bin/typelisp" <<'EOF'
 #!/bin/sh
 case "${1:-}" in
     --version) echo "stub typelisp 1"; exit 0 ;;
@@ -726,37 +727,37 @@ else
     esac
 fi
 EOF
-    chmod +x "$_e2e_root/bin/clang" "$_e2e_root/bin/typelisp"
-    if PATH="$_e2e_root/bin:$PATH" TYPELISP_BIN="$_e2e_root/bin/typelisp" \
-        "$ROOT/scripts/bench.sh" --clang-o3 --runs 3 --cases arith_loop \
-        --output "$_e2e_root/out" >"$_e2e_root/e2e.log" 2>&1; then
-        echo "self-test FAIL: --clang-o3 accepted an output mismatch" >&2
-        cat "$_e2e_root/e2e.log" >&2
-        exit 1
-    fi
-    if ! grep -Fq 'changed stdout, stderr, or exit status' "$_e2e_root/e2e.log"; then
-        echo "self-test FAIL: --clang-o3 mismatch did not report parity failure" >&2
-        cat "$_e2e_root/e2e.log" >&2
-        exit 1
-    fi
-    # Confirm raw mismatch row was retained in runs.tsv, and metadata/builds recorded clang_o3.
-    awk -F '	' '$2 == "clang_o3" && $12 == "mismatch" { ok = 1 } END { exit ok ? 0 : 1 }' \
-        "$_e2e_root/out/runs.tsv" || {
-        echo "self-test FAIL: --clang-o3 mismatch row not retained in runs.tsv" >&2
-        cat "$_e2e_root/out/runs.tsv" >&2
-        exit 1
-    }
-    grep -Fq 'clang_o3_flags	-O3 -ffp-contract=off -march=x86-64' "$_e2e_root/out/metadata.tsv" || {
-        echo "self-test FAIL: --clang-o3 flags missing from metadata.tsv" >&2
-        exit 1
-    }
-    awk -F '	' '$2 == "clang_o3" { ok = 1 } END { exit ok ? 0 : 1 }' \
-        "$_e2e_root/out/builds.tsv" || {
-        echo "self-test FAIL: --clang-o3 row missing from builds.tsv" >&2
-        exit 1
-    }
+        chmod +x "$_e2e_root/bin/clang" "$_e2e_root/bin/typelisp"
+        if BENCH_FILTER= BENCH_CPU= BENCH_CASES= BENCH_RUNS= BENCH_OUT= \
+            PATH="$_e2e_root/bin:$PATH" TYPELISP_BIN="$_e2e_root/bin/typelisp" \
+            "$ROOT/scripts/bench.sh" --clang-o3 --runs 3 --cases arith_loop \
+            --output "$_e2e_root/out" >"$_e2e_root/e2e.log" 2>&1; then
+            echo "self-test FAIL: --clang-o3 accepted an output mismatch" >&2
+            cat "$_e2e_root/e2e.log" >&2
+            exit 1
+        fi
+        if ! grep -Fq 'changed stdout, stderr, or exit status' "$_e2e_root/e2e.log"; then
+            echo "self-test FAIL: --clang-o3 mismatch did not report parity failure" >&2
+            cat "$_e2e_root/e2e.log" >&2
+            exit 1
+        fi
+        # Confirm raw mismatch row was retained in runs.tsv, and metadata/builds recorded clang_o3.
+        awk -F '	' '$2 == "clang_o3" && $12 == "mismatch" { ok = 1 } END { exit ok ? 0 : 1 }' \
+            "$_e2e_root/out/runs.tsv" || {
+            echo "self-test FAIL: --clang-o3 mismatch row not retained in runs.tsv" >&2
+            cat "$_e2e_root/out/runs.tsv" >&2
+            exit 1
+        }
+        grep -Fq 'clang_o3_flags	-O3 -ffp-contract=off -march=x86-64' "$_e2e_root/out/metadata.tsv" || {
+            echo "self-test FAIL: --clang-o3 flags missing from metadata.tsv" >&2
+            exit 1
+        }
+        awk -F '	' '$2 == "clang_o3" { ok = 1 } END { exit ok ? 0 : 1 }' \
+            "$_e2e_root/out/builds.tsv" || {
+            echo "self-test FAIL: --clang-o3 row missing from builds.tsv" >&2
+            exit 1
+        }
 
-    if [ "$HOST_OS" = linux ]; then
         build_wall_clock_runner "$_self_root/runner"
         _line=$("$_self_root/runner" "$_self_root/out" "$_self_root/err" -- \
             /bin/sh -c 'printf output; printf error >&2; exit 172')

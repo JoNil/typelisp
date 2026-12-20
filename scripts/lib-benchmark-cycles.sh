@@ -480,12 +480,9 @@ bench_cycles_measure_rotated() {
             _bcmr_idx=$((((_bcmr_round + _bcmr_pos - 2) % _bcmr_count) + 1))
             _bcmr_row=$(awk -v target="$_bcmr_idx" 'NF > 0 { n++; if (n == target) { print; exit } }' "$_bcmr_legs")
             [ -n "$_bcmr_row" ] || fail "missing leg index $_bcmr_idx in $_bcmr_legs"
-            _bcmr_old_ifs=$IFS
-            IFS=$(printf '\t')
-            read -r _bcmr_impl _bcmr_status _bcmr_stdout _bcmr_stderr _bcmr_bin _bcmr_args <<EOF
+            IFS=$(printf '\t') read -r _bcmr_impl _bcmr_status _bcmr_stdout _bcmr_stderr _bcmr_bin _bcmr_args <<EOF
 $_bcmr_row
 EOF
-            IFS=$_bcmr_old_ifs
             printf '%s\t%s\t%s\t%s\t%s\n' \
                 "$_bcmr_bench" "$_bcmr_mode" "$_bcmr_round" "$_bcmr_pos" "$_bcmr_impl" \
                 >> "$_bcmr_order_log"
