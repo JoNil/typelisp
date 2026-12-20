@@ -4145,8 +4145,8 @@ sib_empty_base:
         (with-scratch
           (mir_obj.mir-sink-record-fallback!
             sink
-            "_tl_crypto_block"
-            "precheck:sym-crypto"))
+            "__tl_spmd_ret_uniform_block"
+            "precheck:sym-runtime"))
         (let
           [ou (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
           (set! ou.cold-text (not coff?))
@@ -4158,12 +4158,12 @@ sib_empty_base:
           (test.assert-true
             (string.eq
               (& (array-ref ou.fn-fallbacks.slots 0).symbol)
-              "_tl_crypto_block")
+              "__tl_spmd_ret_uniform_block")
             "fallback symbol preserved")
           (test.assert-true
             (string.eq
               (& (array-ref ou.fn-fallbacks.slots 0).reason)
-              "precheck:sym-crypto")
+              "precheck:sym-runtime")
             "fallback reason preserved")
           (test.assert-i64-eq
             (mir_obj.mir-fn-frame-bytes
@@ -4265,38 +4265,38 @@ sib_empty_base:
           (test.assert-i64-eq
             ou.fn-fallbacks.len
             2
-            "wave-tiled O2 MIR recorded both crypto fallbacks across waves")
+            "wave-tiled O2 MIR recorded both sym-runtime fallbacks across waves")
           (for [i (iterator.range 0 ou.fn-fallbacks.len)]
             (let
               [fb (& (array-ref ou.fn-fallbacks.slots i))]
               (when
-                (string.contains (& fb.symbol) "crypto_wave0")
+                (string.contains (& fb.symbol) "__tl_spmd_ret_uniform_wave0")
                 (set! w0-idx i))
               (when
-                (string.contains (& fb.symbol) "crypto_wave1")
+                (string.contains (& fb.symbol) "__tl_spmd_ret_uniform_wave1")
                 (set! w1-idx i))))
           (test.assert-true
             (>= w0-idx 0)
-            "wave 0 fallback entry found for crypto_wave0")
+            "wave 0 fallback entry found for __tl_spmd_ret_uniform_wave0")
           (test.assert-true
             (>= w1-idx 0)
-            "wave 1 fallback entry found for crypto_wave1")
+            "wave 1 fallback entry found for __tl_spmd_ret_uniform_wave1")
           (test.assert-true
             (string.eq
               (& (array-ref ou.fn-fallbacks.slots w0-idx).reason)
-              "precheck:sym-crypto")
-            "wave 0 fallback recorded precheck:sym-crypto")
+              "precheck:sym-runtime")
+            "wave 0 fallback recorded precheck:sym-runtime")
           (test.assert-true
             (string.eq
               (& (array-ref ou.fn-fallbacks.slots w1-idx).reason)
-              "precheck:sym-crypto")
-            "wave 1 fallback recorded precheck:sym-crypto")
+              "precheck:sym-runtime")
+            "wave 1 fallback recorded precheck:sym-runtime")
           (test.assert-true
-            (string.contains (& ou.legacy-asm) "crypto_wave0")
-            "crypto_wave0 emitted in legacy-asm")
+            (string.contains (& ou.legacy-asm) "__tl_spmd_ret_uniform_wave0")
+            "__tl_spmd_ret_uniform_wave0 emitted in legacy-asm")
           (test.assert-true
-            (string.contains (& ou.legacy-asm) "crypto_wave1")
-            "crypto_wave1 emitted in legacy-asm")
+            (string.contains (& ou.legacy-asm) "__tl_spmd_ret_uniform_wave1")
+            "__tl_spmd_ret_uniform_wave1 emitted in legacy-asm")
           (test.assert-true
             metrics.valid
             "wave-tiled O2 MIR code-bytes inspection succeeds")
@@ -4310,7 +4310,7 @@ sib_empty_base:
 (test
   mir-wave-tiled-fallback-reasons-linux-win64
   ;; Exercise wave-tiled O2 MIR (>32 IPRA-independent functions crossing B=32)
-  ;; when functions inside both wave 0 and wave 1 fail precheck (`sym-crypto`):
+  ;; when functions inside both wave 0 and wave 1 fail precheck (`sym-runtime`):
   ;; each fallback must be recorded with its exact reason while surrounding
   ;; wave-planned functions emit via MIR.
   (let
@@ -4323,8 +4323,8 @@ sib_empty_base:
               [s : String (string.int->string i)]
               [fname : String
                 (cond
-                  [(= i 5) "crypto_wave0"]
-                  [(= i 33) "crypto_wave1"]
+                  [(= i 5) "__tl_spmd_ret_uniform_wave0"]
+                  [(= i 33) "__tl_spmd_ret_uniform_wave1"]
                   [else (str_cat.str-cat "wave_leaf_" (& s))])]
               (set!
                 sb
@@ -4341,20 +4341,18 @@ sib_empty_base:
               sb
               "(define (wave_fb_caller [a : i64]) : i64\n  (let\n    [acc : i64 a]"))
           (for [i (iterator.range 0 34)]
-            (let
-              [s : String (string.int->string i)]
-              [fname : String
-                (cond
-                  [(= i 5) "crypto_wave0"]
-                  [(= i 33) "crypto_wave1"]
-                  [else (str_cat.str-cat "wave_leaf_" (& s))])]
-              (set!
-                sb
-                (text_buf.append
+            (when
+              (and (!= i 5) (!= i 33))
+              (let
+                [s : String (string.int->string i)]
+                [fname : String (str_cat.str-cat "wave_leaf_" (& s))]
+                (set!
                   sb
-                  (str_cat.str-cat
-                    (str_cat.str-cat "\n    (set! acc (+ acc (" (& fname))
-                    " a)))")))))
+                  (text_buf.append
+                    sb
+                    (str_cat.str-cat
+                      (str_cat.str-cat "\n    (set! acc (+ acc (" (& fname))
+                      " a)))"))))))
           (set! sb (text_buf.append sb "\n    acc))\n"))
           (text_buf.render sb)))]
     (for [ti (iterator.range 0 2)]

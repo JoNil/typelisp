@@ -18277,14 +18277,15 @@ entry:
   %2 = add %1, 1 : i64
   return %2
 }
-function @crypto_mix(a=%0:i64, b=%1:i64) -> i64 vars 4 {
+function @__tl_spmd_ret_uniform_fb(a=%0:i64, b=%1:i64) -> i64 vars 4 {
 entry:
   %2 = add %0, %1 : i64
   return %2
 }"]
     ;; Verify both Linux ELF64 and Windows COFF64 at -O2: leaf_add and
-    ;; framed_caller take MIR with accurate frame/code bytes, while crypto_mix
-    ;; triggers a real fallback recorded with `precheck:sym-crypto`.
+    ;; framed_caller take MIR with accurate frame/code bytes, while
+    ;; __tl_spmd_ret_uniform_fb triggers a real fallback recorded with
+    ;; `precheck:sym-runtime`.
     (for [t (iterator.range 0 2)]
       (let
         [target
@@ -18328,25 +18329,25 @@ entry:
         (test.assert-i64-eq
           u.fn-fallbacks.len
           1
-          "crypto_mix records exactly one MIR fallback")
+          "__tl_spmd_ret_uniform_fb records exactly one MIR fallback")
         (for [i (iterator.range 0 u.fn-fallbacks.len)]
           (let
             [fb (& (array-ref u.fn-fallbacks.slots i))]
             (when
-              (string.contains (& fb.symbol) "crypto_mix")
+              (string.contains (& fb.symbol) "__tl_spmd_ret_uniform_fb")
               (set! fb-reason (string.copy (& fb.reason))))))
         (test.assert-true
-          (string.eq (& fb-reason) "precheck:sym-crypto")
-          "crypto_mix fallback records precheck:sym-crypto")
+          (string.eq (& fb-reason) "precheck:sym-runtime")
+          "__tl_spmd_ret_uniform_fb fallback records precheck:sym-runtime")
         (test.assert-true
-          (string.contains (& u.legacy-asm) "crypto_mix")
-          "crypto_mix is emitted in legacy-asm")))
+          (string.contains (& u.legacy-asm) "__tl_spmd_ret_uniform_fb")
+          "__tl_spmd_ret_uniform_fb is emitted in legacy-asm")))
     ;; Verify unframed -O0 fallback records `precheck:instr-shape` for a
     ;; function with a call while leaf_add stays on MIR.
     (let
       [u0 (ir-unit (& mixed-ir) (be_state.CompilerBackendTarget.Linux) 0 true)]
       [framed-reason : String ""]
-      [crypto-reason : String ""]
+      [runtime-reason : String ""]
       (for [i (iterator.range 0 u0.fn-fallbacks.len)]
         (let
           [fb (& (array-ref u0.fn-fallbacks.slots i))]
@@ -18354,11 +18355,11 @@ entry:
             (string.contains (& fb.symbol) "framed_caller")
             (set! framed-reason (string.copy (& fb.reason))))
           (when
-            (string.contains (& fb.symbol) "crypto_mix")
-            (set! crypto-reason (string.copy (& fb.reason))))))
+            (string.contains (& fb.symbol) "__tl_spmd_ret_uniform_fb")
+            (set! runtime-reason (string.copy (& fb.reason))))))
       (test.assert-true
         (string.eq (& framed-reason) "precheck:instr-shape")
         "unframed -O0 call fallback records precheck:instr-shape")
       (test.assert-true
-        (string.eq (& crypto-reason) "precheck:sym-crypto")
-        "unframed -O0 crypto_mix fallback records precheck:sym-crypto"))))
+        (string.eq (& runtime-reason) "precheck:sym-runtime")
+        "unframed -O0 __tl_spmd_ret_uniform_fb fallback records precheck:sym-runtime"))))
