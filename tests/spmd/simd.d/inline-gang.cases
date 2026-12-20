@@ -1,0 +1,34 @@
+target -
+opt 2
+
+case inline-gang-group
+source tests/spmd/inline_gang.tl
+mode sse2 avx2
+args --verify-ir
+in fn _tl_inline_gang_update
+narrow labeled-block:__unroll_body:
+if-mode sse2
+count = 8 mulpd
+count = 8 addpd
+else
+count = 4 vmulpd
+count = 4 vaddpd
+end-if
+
+case inline-gang-short-input
+source tests/spmd/inline_gang.tl
+mode scalar sse2 avx2 avx512
+do link-run
+args --cfg short-input --verify-ir
+exit 134
+in stderr
+contains inline_gang.tl:23:57: array index out of bounds: index=17 length=17
+
+case inline-gang-both-short
+source tests/spmd/inline_gang.tl
+mode scalar sse2 avx2 avx512
+do link-run
+args --cfg short-input --cfg short-output --verify-ir
+exit 134
+in stderr
+contains inline_gang.tl:23:27: array index out of bounds: index=17 length=17
