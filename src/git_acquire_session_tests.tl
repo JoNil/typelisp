@@ -422,6 +422,54 @@
   [message : String]) : unit
   (fixture.require (= (phase-code (& failure.report.phase)) phase) message))
 
+;; The fixture has one root and one file. The first two successful lookups
+;; are in planning, and the third reads the blob again for the writer.
+(define (lookup-failures) : unit
+  (let
+    [branch (pin-for false 0)]
+    [body (suite.full-pack false)]
+    ;; Keep the two tags and two commits, omitting both trees and blobs.
+    [incomplete
+      (str_cat.str-cat
+        "5041434b0000000200000004"
+        (string.substring (& body) 24 950)
+        "0a4a41fc49a948e01bbcd24775f15c550acbf75e")]
+    (script! false 0 (& incomplete))
+    (match (fails (& branch) (plan.v1-limits) never).error
+      [(Plan error)
+        (match error.class
+          [(MissingObject) unit]
+          [_ (io.panic "wrong missing root error")])]
+      [_ (io.panic "missing root lost its plan error")])
+    (for [stop (iterator.range 1 4)]
+      (script! false 0 (& body))
+      (let
+        ;; Only the synchronous poll below mutates this counter.
+        [advances : i64 0]
+        [counter
+          (unsafe
+            (ptr-addr-of advances))]
+        [failure
+          (fails
+            (& branch)
+            (plan.v1-limits)
+            (lambda ([at : materialize.Poll]) : bool
+              (when (= at (Polled)) (return false))
+              (unsafe
+                (ptr-write! counter (+ (ptr-read counter) 1))
+                (= (ptr-read counter) stop))))]
+        (match failure.error
+          [(Cancelled) unit]
+          [_ (io.panic "one-shot lookup cancellation lost")])
+        (stopped-in
+          (& failure)
+          (if (< stop 3)
+            4
+            5)
+          "lookup cancellation phase")
+        (fixture.require (= advances stop) "continued after cancellation")
+        (suite.require-events 1234 4 "events before lookup cancellation")))))
+
 (define (failures) : unit
   (let
     [branch (pin-for false 0)]
@@ -531,5 +579,6 @@
     (agree false kind)
     (agree true kind))
   (failures)
+  (lookup-failures)
   (faults)
   42)

@@ -399,6 +399,19 @@
         [(ConnectTimedOut) (Transport (TimedOut))]
         [_ error])]))
 
+;; Every socket request can carry a cancellation closure borrowing the
+;; checkout's stack budget. Only adapters obeying this contract may see it.
+(defstruct CheckoutSockets
+  (adapter net.NetAdapter (:opaque)))
+
+;; The adapter must consume every request (including Create) synchronously
+;; on the calling thread. It must neither retain nor publish the request,
+;; its limits or its cancellation callback, and may call the callback only
+;; during that dispatch. The adapter's own state must outlive the checkout.
+(unsafe
+  (define (checkout-sockets [adapter : net.NetAdapter]) : CheckoutSockets
+    (CheckoutSockets adapter)))
+
 ;; The link's callbacks run synchronously inside `acquire_http.fetch`, before
 ;; the borrows of this frame end. Only their opaque addresses cross the plain
 ;; callback ABI, the same way the coordinator passes its pack store.
@@ -409,10 +422,11 @@
   [origin : (& pool url.HttpOrigin)]
   [repository : url.HttpUrl]
   [request : acquire.Request]
-  [adapter : (& pool net.NetAdapter)]
+  [network : (& pool CheckoutSockets)]
   [check : (-> Checkpoint CheckoutBudget)]
   [report : (&mut acquire.Report)]) : acquire.ResultVerified
   (let
+    [adapter : (& pool net.NetAdapter) (& network.adapter)]
     [adapter-at : (Ptr net.NetAdapter)
       (unsafe
         (ptr-read (ptr-cast (ptr-addr-of adapter) : (Ptr (Ptr net.NetAdapter)))))]
@@ -534,7 +548,10 @@
       ;; writer's scratch scopes, without pulling in unrelated clocks.
       (lambda ([at : materialize.Poll]) : (Tuple bool i64)
         (tuple (poll at) (sockets.now-ms 0)))
-      sockets.adapter)))
+      ;; Linux keeps only its descriptor table and Windows uses the Winsock
+      ;; table. Both dispatch synchronously and neither saves NetRequest.
+      (lambda () : CheckoutSockets
+        (CheckoutSockets (sockets.adapter))))))
 
 (define (checkout-pin!
   [snapshot : (& SystemDns)]
@@ -542,7 +559,7 @@
   [pin : git.GitRevSelector]
   [stage : (& rooted.Directory)]
   [poll : (-> materialize.Poll (Tuple bool i64))]
-  [open-sockets : (-> net.NetAdapter)]) : ResultCheckout
+  [open-sockets : (-> CheckoutSockets)]) : ResultCheckout
   (let
     [dns
       (match (open-dns snapshot (& repository))
@@ -552,11 +569,11 @@
     [failed : ConnectFailure (NotFailed)]
     [origin (url.http-url-origin (& repository))]
     [report (acquire.new-report)]
-    [adapter (open-sockets)]
+    [network (open-sockets)]
     [budget
       (CheckoutBudget
         (connector.saturating-add-ms
-          (adapter.now-ms adapter.context)
+          (network.adapter.now-ms network.adapter.context)
           checkout-idle-ms)
         0
         (HttpExchangeContinue))]
@@ -583,7 +600,7 @@
         (& origin)
         repository
         (acquire.Request pin (acquire.Any) (acquire.default-limits))
-        (& adapter)
+        (& network)
         check
         (&mut report))]
     (match (acquire.fetch-checkout!

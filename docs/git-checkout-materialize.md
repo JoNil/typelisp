@@ -14,7 +14,7 @@ Use `git_checkout_materialize_core.native-digest(format)` as the digest
 callback for commit resolution and planning. A bounded lookup receives a
 canonical lowercase Git object ID and a ceiling in bytes. It checks the ceiling
 before copying or constructing a record. It returns an object record and its
-declared length, `Missing`, or `OverLimit`. The same lookup can read a
+declared length, `Missing`, `OverLimit`, or `Cancelled`. The same lookup can read a
 verified pack store. The writer selects its own native SHA-1 or SHA-256 digest
 from the plan's format. File bytes come from a fresh lookup with the planned
 length as its ceiling, checked by `verify-planned-blob`. The call checks format, ID, kind,
@@ -45,7 +45,8 @@ work. The callback receives `Polled` for ordinary checks and `Advanced` after
 verifying a blob, creating a directory or finishing a file. The acquisition
 coordinator also reports `Advanced` for successful bounded object lookups.
 This lets the package checkout track progress independently of how often
-the filesystem polls.
+the filesystem polls. If a lookup poll requests cancellation, the coordinator
+returns `Cancelled` during planning or staging without polling again.
 
 Success borrows the exact canonical inventory from the plan after all
 operations and closes succeed. Failures report the entry index and either

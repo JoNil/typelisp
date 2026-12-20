@@ -200,8 +200,11 @@
                   (and (= scenario (CancelWait)) (>= (deref peer).now 840000))
                   (and (= scenario (CancelWriter)) (= at (Advanced))))
                 (deref peer).now)))
-          (lambda () : net.NetAdapter
-            adapter)))]
+          ;; Dispatch uses only the operation and token, never keeps the
+          ;; request, and finishes before this frame releases the peer.
+          (lambda () : refs.CheckoutSockets
+            (unsafe
+              (refs.checkout-sockets adapter)))))]
     [message
       (match result
         [(Ok id _ _)
