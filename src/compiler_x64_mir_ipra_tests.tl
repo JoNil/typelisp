@@ -502,6 +502,89 @@
       (mir_obj.mir-fn-builder-clobber-gp (& b-xgetbv))
       0x0005
       "xgetbv clobbers rax/rdx"))
+  ;; mir-op-sys cc=3 (TLS load) and cc=4 (TLS store) report exact GP clobbers
+  ;; (and written-reg) with 0 XMM clobbers, including shared-object %rax scratch.
+  (let
+    [b-tls-ld (mir_obj.mir-fn-builder-new)]
+    [b-tls-st-lin (mir_obj.mir-fn-builder-new)]
+    [b-tls-st-win (mir_obj.mir-fn-builder-new)]
+    [b-tls-st-so (mir_obj.mir-fn-builder-new)]
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b-tls-ld)
+      mir_obj.mir-op-sys
+      8
+      3
+      0
+      0
+      0
+      0
+      0
+      0)
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b-tls-st-lin)
+      mir_obj.mir-op-sys
+      8
+      4
+      0
+      7
+      0
+      0
+      0
+      0)
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b-tls-st-win)
+      mir_obj.mir-op-sys
+      8
+      4
+      0
+      1
+      0
+      0
+      1
+      0)
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b-tls-st-so)
+      mir_obj.mir-op-sys
+      8
+      4
+      0
+      7
+      0
+      0
+      4
+      0)
+    (test.assert-i64-eq
+      (mir_obj.mir-instr-written-reg (array-ref b-tls-ld.instrs.slots 0))
+      0
+      "mir-op-sys cc=3 written-reg is %rax")
+    (test.assert-i64-eq
+      (mir_obj.mir-instr-written-reg (array-ref b-tls-st-lin.instrs.slots 0))
+      -1
+      "mir-op-sys cc=4 writes multiple regs so written-reg is -1")
+    (test.assert-i64-eq
+      (mir_obj.mir-fn-builder-clobber-gp (& b-tls-ld))
+      0x0001
+      "TLS load clobbers only %rax")
+    (test.assert-i64-eq
+      (mir_obj.mir-fn-builder-clobber-xmm (& b-tls-ld))
+      0
+      "TLS load clobbers 0 XMM regs")
+    (test.assert-i64-eq
+      (mir_obj.mir-fn-builder-clobber-gp (& b-tls-st-lin))
+      0x0880
+      "Linux TLS store clobbers %r11 and %rdi")
+    (test.assert-i64-eq
+      (mir_obj.mir-fn-builder-clobber-gp (& b-tls-st-win))
+      0x0802
+      "Win64 TLS store clobbers %r11 and %rcx")
+    (test.assert-i64-eq
+      (mir_obj.mir-fn-builder-clobber-gp (& b-tls-st-so))
+      0x0881
+      "shared-object TLS store also clobbers %rax scratch")
+    (test.assert-i64-eq
+      (mir_obj.mir-fn-builder-clobber-xmm (& b-tls-st-so))
+      0
+      "TLS store clobbers 0 XMM regs"))
   ;; rep-stosq and atomic ops report exact GP clobbers and 0 XMM clobbers.
   (let
     [b-stosq (mir_obj.mir-fn-builder-new)]
