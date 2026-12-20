@@ -843,8 +843,11 @@
           (& routed)
           (& spawn.graph)
           count)]
+      [tli-parents : i64_map.Map
+        (unsafe
+          (deref state).arena-tli-parent)]
       [routed-indirect : (__tl_dyn-array i64)
-        (tli-extract-routed-indirect! (&mut routed) count)]
+        (tli-extract-routed-indirect! (&mut routed) (& tli-parents) count)]
       [spawn-calls : (__tl_dyn-array indices.Vec)
         (tli-extract-spawn-calls
           (&mut spawn.graph)
@@ -898,7 +901,11 @@
           (for [bucket (iterator.range 0 buckets)]
             (let
               [node : i64 (+ count (+ 2 bucket))]
-              (tli-extract-mark-callers! (&mut arena-graph) node (- -1 node))))
+              (tli-extract-mark-callers!
+                (&mut arena-graph)
+                node
+                (- -1 node)
+                (i64_map.get-value-or (& tli-parents) node -1))))
           (let
             [whole : (__tl_dyn-array i64)
               (effects.summary! (&mut arena-graph) (- -1 count))]
@@ -1065,14 +1072,15 @@
 (define (tli-extract-mark-callers!
   [graph : (&mut graph effects.Graph)]
   [target : i64]
-  [key : i64])
+  [key : i64]
+  [skip : i64])
   (:cold) : unit
   (let
     [cursor : i64 (array-ref graph.callers target)]
     (while (!= cursor 0)
       (let
         [edge : effects.Edge (effects.link-at (& graph.links) (- cursor 1))]
-        (effects.add-write! graph edge.node key)
+        (when (!= edge.node skip) (effects.add-write! graph edge.node key))
         (set! cursor edge.next)))))
 
 ;; Length->=1 reachability on `routed` to the indirect union (`count`) or any
@@ -1080,13 +1088,18 @@
 ;; bodyless extern edges into the union.
 (define (tli-extract-routed-indirect!
   [routed : (&mut routed effects.Graph)]
+  [parents : (& parents i64_map.Map)]
   [count : i64])
   (:cold) : (__tl_dyn-array i64)
   (let
     [nodes : i64 (array-length routed.callers)]
-    (tli-extract-mark-callers! routed count -1)
+    (tli-extract-mark-callers! routed count -1 -1)
     (for [node (iterator.range (+ count 2) nodes)]
-      (tli-extract-mark-callers! routed node -1))
+      (tli-extract-mark-callers!
+        routed
+        node
+        -1
+        (i64_map.get-value-or parents node -1)))
     (effects.summary! routed -1)))
 
 ;; The call graph whose global writes a row records. A source check routes a
@@ -1698,7 +1711,11 @@
   (:cold) : unit
   (let
     [node : i64
-      (tc.tc-arena-store-param-list-node ctx facts.arena-graph.indirect params)]
+      (tc.tc-arena-store-tli-lambda-node
+        ctx
+        facts.arena-graph.indirect
+        params
+        ret)]
     [resolved : ast.AstType
       (match ret
         [(Some ty) (tc.tc-resolve-type-ref ctx ty)]
