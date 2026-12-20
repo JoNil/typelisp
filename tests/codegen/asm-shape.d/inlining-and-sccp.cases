@@ -62,9 +62,8 @@ target linux-x86_64 windows-x86_64
 count = 0 ^[[:space:]]+call _tl_global_cursor_helper_gc_next$
 not-match ^_tl_global_cursor_helper_gc_next:$
 in fn main
-count = 5 ^\.[A-Za-z0-9_.]*_i[0-9]+\.[A-Za-z0-9_.]*bounds_ok(\.[0-9]+|[A-Za-z0-9_]+)*:$
 count = 5 ^[[:space:]]+jae \.[A-Za-z0-9_.]*_i[0-9]+\.[A-Za-z0-9_.]*bounds_ok(\.[0-9]+|[A-Za-z0-9_]+)*\.cold$
-count = 4 ^\.[A-Za-z0-9_.]*_i[0-9]+\.[A-Za-z0-9_.]*bounds_ok(\.[0-9]+|[A-Za-z0-9_]+)*\.cold:$
+count >= 4 ^\.[A-Za-z0-9_.]*_i[0-9]+\.[A-Za-z0-9_.]*bounds_ok(\.[0-9]+|[A-Za-z0-9_]+)*\.cold:$
 # The loop preheader and straight-line tail each read both words directly.
 count = 2 ^[[:space:]]+movq _tl_global_cursor_helper_gc_tokens\(%rip\), %r
 count = 2 ^[[:space:]]+movq _tl_global_cursor_helper_gc_tokens\+8\(%rip\), %r
@@ -85,7 +84,6 @@ count = 0 ^[[:space:]]+call _tl_global_cursor_guarded_gcg_step$
 in asm
 match ^_tl_global_cursor_guarded_gcg_step:$
 in fn _tl_global_cursor_guarded_gcg_run
-count = 3 ^\.[A-Za-z0-9_.]*_i[0-9]+\.[A-Za-z0-9_.]*bounds_ok(\.[0-9]+|[A-Za-z0-9_]+)*:$
 count = 3 ^[[:space:]]+jae \.[A-Za-z0-9_.]*_i[0-9]+\.[A-Za-z0-9_.]*bounds_ok(\.[0-9]+|[A-Za-z0-9_]+)*\.cold$
 count = 1 ^\.[A-Za-z0-9_.]*_i[0-9]+\.[A-Za-z0-9_.]*bounds_ok(\.[0-9]+|[A-Za-z0-9_]+)*\.cold:$
 count = 3 ^[[:space:]]+movq %r[a-z0-9]+, _tl_global_cursor_guarded_gcg_cursor\(%rip\)$

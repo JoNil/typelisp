@@ -1099,7 +1099,7 @@
       (compiler_load.compiler-load-serial-test-session-state)
       (pkg_profile.clone-package-profile (& package-run.profile)))
     (compiler_dependency_tlci.compiler-dependency-tlci-prepare-deps!
-      (& (compiler_load.compiler-load-serial-test-session-state))
+      (&mut (compiler_load.compiler-load-serial-test-session-state))
       (string.copy (& package-run.manifest-dir))
       (compiler_load.clone-compiler-pkg-deps (& package-run.deps)))
     (match (driver.compiler-driver-package-runtime-open-tli!

@@ -1564,9 +1564,9 @@ st_e2e_ledger() {
             printf '%s %s %s %s\n' "$1" "$2" "$4" "${5:-}" >> "$_sel_dir/fallback-args"
             # The real fallback prints its stage0 fetch and build log on stdout.
             echo "[stub] fallback build log for $1"
-            if [ -n "${ST_FAIL_FALLBACK_COMMIT:-}" ] && [ "$1" = "$ST_FAIL_FALLBACK_COMMIT" ]; then
-                return 1
-            fi
+            case " ${ST_FAIL_FALLBACK_COMMIT:-} " in
+                *" $1 "*) return 1 ;;
+            esac
             if [ "$4" = head-reproduction ] && [ "${ST_FAIL_HEAD_REPRO:-no}" = yes ]; then
                 return 1
             fi
@@ -2526,6 +2526,119 @@ st_e2e_coalesced() {
         "$(SC_RESOLUTIONS_FILE=$ST_E2E/coal-id-resolutions.tsv st_e2e_ledger next "$_sec_c4" 904 coal-id)" "0 ok yes clean 4"
 }
 
+# Mixed chain: ledgered c1 -> coalesced X -> unbuildable U1, U2 -> repair C ->
+# next N. The ledger's parent fallback must skip the coalesced merge without
+# measuring it in place, continue the bounded first-parent walk over the
+# unbuildable parents to c1, and attribute every merge the step spans.
+st_e2e_coalesced_unbuildable() {
+    _scu_set=mixed-coal
+    st_e2e_ledger_set "$_scu_set" - 116000050100
+    ST_API=$ST_E2E/$_scu_set-api
+    ST_ART=$ST_E2E/$_scu_set-art
+    _scu_here=$PWD
+    cd "$ST_E2E/$_scu_set-repo"
+    printf 'coalesced\n' > README
+    st_git commit -qam coalesced
+    _scu_x=$(git rev-parse HEAD)
+    printf 'unbuildable1\n' > README
+    st_git commit -qam unbuildable1
+    _scu_u1=$(git rev-parse HEAD)
+    printf 'unbuildable2\n' > README
+    st_git commit -qam unbuildable2
+    _scu_u2=$(git rev-parse HEAD)
+    printf 'repair\n' > README
+    st_git commit -qam repair
+    _scu_c=$(git rev-parse HEAD)
+    printf 'next\n' > README
+    st_git commit -qam next
+    _scu_n=$(git rev-parse HEAD)
+
+    # C's and N's own push runs publish their references.
+    st_record "$ST_E2E/$_scu_set-c.tsv" commit="$_scu_c" tree="$(st_tree "$_scu_c")" ir_count=116000100000 run.id=906
+    st_record "$ST_E2E/$_scu_set-n.tsv" commit="$_scu_n" tree="$(st_tree "$_scu_n")" ir_count=116000110000 run.id=907
+    st_reference_api "$_scu_c" 906 "$ST_E2E/$_scu_set-c.tsv"
+    st_reference_api "$_scu_n" 907 "$ST_E2E/$_scu_set-n.tsv"
+    # PR records for the span's unbuildable merges and for C and N; X's PR is
+    # added only after the failed C run.
+    st_e2e_pr_api "$_scu_u2" 54 "$(printf '%040d' 54)" 7054 116000090000 116000080000 "$_scu_u1"
+    st_e2e_pr_api "$_scu_u1" 53 "$(printf '%040d' 53)" 7053 116000080000 116000070000 "$_scu_x"
+    st_e2e_pr_api "$_scu_c" 55 "$(printf '%040d' 55)" 7055 116000100000 116000090000 "$_scu_u2"
+    st_e2e_pr_api "$_scu_n" 56 "$(printf '%040d' 56)" 7056 116000110000 116000100000 "$_scu_c"
+    # U1 and U2 have no push runs; X's push run was cancelled before its
+    # measurement started (coalesced), so it never published a reference or
+    # ledger entry.
+    printf '{"total_count": 0, "workflow_runs": []}\n' |
+        st_api_put "repos/$ST_REPO/actions/workflows/self-compile-reference.yml/runs?event=push&branch=main&head_sha=$_scu_u1&per_page=50"
+    printf '{"total_count": 0, "workflow_runs": []}\n' |
+        st_api_put "repos/$ST_REPO/actions/workflows/self-compile-reference.yml/runs?event=push&branch=main&head_sha=$_scu_u2&per_page=50"
+    printf '{"total_count": 1, "workflow_runs": [{"id": 903, "run_number": 903, "run_attempt": 1, "event": "push", "head_branch": "main", "head_sha": "%s", "path": ".github/workflows/self-compile-reference.yml", "status": "completed", "conclusion": "cancelled", "repository": {"full_name": "%s"}, "head_repository": {"full_name": "%s"}}]}\n' \
+        "$_scu_x" "$ST_REPO" "$ST_REPO" |
+        st_api_put "repos/$ST_REPO/actions/workflows/self-compile-reference.yml/runs?event=push&branch=main&head_sha=$_scu_x&per_page=50"
+    printf '{"jobs": []}\n' |
+        st_api_put "repos/$ST_REPO/actions/runs/903/jobs?filter=all&per_page=100"
+    printf '[]\n' | st_api_put "repos/$ST_REPO/commits/$_scu_x/pulls"
+    printf '[]\n' | st_api_put "repos/$ST_REPO/pulls?state=closed&base=main&sort=updated&direction=desc&per_page=$SC_PR_SCAN_PER_PAGE&page=1"
+    for _scu_run in 906 907; do
+        printf '{"artifacts": [{"id": %s2, "name": "%s", "expired": false, "workflow_run": {"id": %s}}]}\n' \
+            "$_scu_run" "$SC_LEDGER_ARTIFACT" "$_scu_run" |
+            st_api_put "repos/$ST_REPO/actions/runs/$_scu_run/artifacts?name=$SC_LEDGER_ARTIFACT&per_page=100"
+    done
+    cd "$_scu_here"
+
+    st_eq "mixed: ledgered ancestor c0" \
+        "$(st_e2e_ledger c0 "$ST_SET_C0" 900 "$_scu_set")" "0 ok yes clean 1"
+    st_eq "mixed: ledgered ancestor c1" \
+        "$(st_e2e_ledger c1 "$ST_SET_C1" 901 "$_scu_set")" "0 ok yes clean 2"
+
+    # The bounded walk spends U1 and the coalesced skip, then has no step left
+    # for c1; it never measures X in place.
+    st_eq "mixed: coalesced skip consumes the bounded walk limit" \
+        "$(SC_UNBUILDABLE_BASE_WALK_LIMIT=2 ST_FAIL_FALLBACK_COMMIT="$_scu_u1 $_scu_u2" \
+            st_e2e_ledger limit "$_scu_c" 906 "$_scu_set" | cut -d' ' -f1-2)" \
+        "1 measurement-failure"
+    st_eq "mixed: limit failure names the bound and never falls back on coalesced X" \
+        "$(grep -c 'within 2 commits' "$ST_E2E/$_scu_set-limit/repo/target/self-compile/ledger/entry.tsv" | tr -d ' ')|$(grep -c "$_scu_x" "$ST_E2E/$_scu_set-limit/fallback-args" | tr -d ' ')" \
+        "1|0"
+    st_eq "mixed: only the unbuildable parents were tried in place" \
+        "$(cut -d ' ' -f1 "$ST_E2E/$_scu_set-limit/fallback-args" | paste -sd ' ' -)" \
+        "$_scu_u2 $_scu_u1"
+
+    # X has no PR record: C's entry fails attribution with its step measured,
+    # while the propagated span lists every merge from c1 through U2.
+    st_eq "mixed: missing spanned attribution fails the repair merge" \
+        "$(ST_FAIL_FALLBACK_COMMIT="$_scu_u1 $_scu_u2" st_e2e_ledger repair "$_scu_c" 906 "$_scu_set")" \
+        "1 attribution-failure no unresolved 3"
+    _scu_e=$ST_E2E/$_scu_set-repair/repo/target/self-compile/ledger/entry.tsv
+    st_eq "mixed: failing entry records step and every spanned merge without duplicates" \
+        "$(sc_record_get "$_scu_e" step)|$(sc_record_get "$_scu_e" coalesced)|$(sc_record_get "$_scu_e" coalesced | tr ' ' '\n' | sort -u | wc -l | tr -d ' ')" \
+        "40000|$_scu_u2 $_scu_u1 $_scu_x|3"
+    st_eq "mixed: span keeps parent c1, git_parent U2 and effective_parent c1" \
+        "$(sc_record_get "$_scu_e" parent)|$(sc_record_get "$_scu_e" git_parent)|$(sc_record_get "$_scu_e" effective_parent)" \
+        "$ST_SET_C1|$_scu_u2|$ST_SET_C1"
+    st_eq "mixed: no fallback occurred on the coalesced merge" \
+        "$(grep -c "$_scu_x" "$ST_E2E/$_scu_set-repair/fallback-args" | tr -d ' ')" 0
+
+    (cd "$ST_E2E/$_scu_set-repo" &&
+        st_e2e_pr_api "$_scu_x" 52 "$(printf '%040d' 52)" 7052 116000070000 116000060000 "$ST_SET_C1")
+    st_eq "mixed: next ledger re-attributes the repair merge and completes cleanly" \
+        "$(ST_FAIL_FALLBACK_COMMIT="$_scu_u1 $_scu_u2" st_e2e_ledger next "$_scu_n" 907 "$_scu_set")" \
+        "0 ok yes clean 4"
+    _scu_rep=$ST_E2E/$_scu_set-next/repo/target/self-compile/ledger-work/repair/repair-$_scu_c/reattributed/entry.tsv
+    st_eq "mixed: reattributed repair entry carries the full span and attribution" \
+        "$(for _scu_k in parent git_parent effective_parent coalesced step own coalesced_own a; do
+            sc_record_get "$_scu_rep" "$_scu_k"
+        done | paste -sd ' ' -)" \
+        "$ST_SET_C1 $_scu_u2 $ST_SET_C1 $_scu_u2 $_scu_u1 $_scu_x 40000 40000 30000 0"
+    _scu_sum=$ST_E2E/$_scu_set-next/repo/target/self-compile/ledger/summary.tsv
+    st_eq "mixed: cumulative account sums the repaired span and next merge" \
+        "$(sc_record_get "$_scu_sum" sum.step)|$(sc_record_get "$_scu_sum" sum.own)|$(sc_record_get "$_scu_sum" sum.a)|$(sc_record_get "$_scu_sum" complete)" \
+        "110000|110400|-400|yes"
+    _scu_ne=$ST_E2E/$_scu_set-next/repo/target/self-compile/ledger/entry.tsv
+    st_eq "mixed: next merge resumes normal one-step accounting" \
+        "$(sc_record_get "$_scu_ne" parent)|$(sc_record_get "$_scu_ne" step)|$(sc_record_get "$_scu_ne" coalesced 2>/dev/null || echo none)" \
+        "$_scu_c|10000|none"
+}
+
 # An API error left c1's entry an infrastructure failure: the next ledger
 # retries it from the references c1's and c0's push runs published.
 st_e2e_infrastructure_retry() {
@@ -2741,6 +2854,7 @@ st_e2e() {
     st_e2e_unbuildable_base
     st_e2e_dropped_push
     st_e2e_coalesced
+    st_e2e_coalesced_unbuildable
     st_e2e_infrastructure_retry
     st_e2e_ledger_set e6 - 116000050100 "key.valgrind=valgrind-old key.as=GNU-assembler-2.41"
     st_eq "e2e ledger accepts agreeing same-commit measurements" "$(st_e2e_ledger c0 "$ST_SET_C0" 900 e6)" "0 ok yes clean 1"

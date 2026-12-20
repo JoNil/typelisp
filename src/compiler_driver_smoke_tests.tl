@@ -550,9 +550,7 @@
         cfgs)]
     [home-restored? : bool (= (arena.tl_arena_current) home-handle)]
     (arena.destroy-safe! caller)
-    (match (driver.compiler-driver-runtime-prelude-cache-lookup-with-state
-      (& (compiler_load.compiler-load-active-session-state-shared-view))
-      key)
+    (match (compiler_load.compiler-load-runtime-prelude-cache-lookup key)
       [(CompilerLoadPreludeCacheHit _ paths _ _)
         (and
           scoped-ok?

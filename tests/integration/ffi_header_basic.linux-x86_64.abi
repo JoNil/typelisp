@@ -14,40 +14,40 @@ field tags 24 4 u8
 field is_live 28 0 bool
 field next 32 0 mutptr struct sample_rec
 end
-export fh_add fh_add
+export function fh_add fh_add
 at 25 1 27 11 tests/integration/ffi_header_basic.tl
 ret i32
 param i32
 param i32
 end
-export fh_answer fh_answer
+export function fh_answer fh_answer
 at 66 1 68 6 tests/integration/ffi_header_basic.tl
 ret i64
 end
-export fh_counter_bump fh_counter_bump
+export function fh_counter_bump fh_counter_bump
 at 59 1 64 25 tests/integration/ffi_header_basic.tl
 ret i64
 param mutptr opaque Counter
 end
-export fh_is_positive fh_is_positive
+export function fh_is_positive fh_is_positive
 at 55 1 57 11 tests/integration/ffi_header_basic.tl
 ret bool
 param i64
 end
-export fh_mix fh_mix
+export function fh_mix fh_mix
 at 33 1 35 39 tests/integration/ffi_header_basic.tl
 ret f64
 param f32
 param f64
 param u8
 end
-export fh_rec_fill fh_rec_fill
+export function fh_rec_fill fh_rec_fill
 at 45 1 53 33 tests/integration/ffi_header_basic.tl
 ret void
 param mutptr struct sample_rec
 param i32
 end
-export fh_spill fh_spill
+export function fh_spill fh_spill
 at 72 1 94 30 tests/integration/ffi_header_basic.tl
 ret f64
 param i64
@@ -61,13 +61,13 @@ param i16
 param i64
 param u32
 end
-export fh_vec_dot fh_vec_dot
+export function fh_vec_dot fh_vec_dot
 at 37 1 43 63 tests/integration/ffi_header_basic.tl
 ret i64
 param ptr struct Vec3
 param ptr struct Vec3
 end
-export fh_widen fh_widen
+export function fh_widen fh_widen
 at 29 1 31 54 tests/integration/ffi_header_basic.tl
 ret i64
 param i8

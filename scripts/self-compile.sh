@@ -364,7 +364,9 @@ sc_verify_first_parent_ancestor() {
 #   commits ONLY after ORIG_BASE had absent/rejected reference AND failed
 #   in-place fallback. Returns 0 (sets SC_EFF_BASE, SC_EFF_SOURCE), 1 on
 #   api-error (fail closed), or 3 if no buildable/referenceable ancestor was
-#   found within the bound (sets SC_WALK_ERR).
+#   found within the bound (sets SC_WALK_ERR). In ledger parent-fallback, a
+#   proven coalesced ancestor is skipped before in-place measurement and sets
+#   SC_WALK_COALESCED=yes.
 sc_walk_unbuildable_base() {
     _swub_orig=$1
     _swub_head=$2
@@ -378,6 +380,7 @@ sc_walk_unbuildable_base() {
     SC_EFF_BASE=
     SC_EFF_SOURCE=
     SC_WALK_ERR=
+    SC_WALK_COALESCED=no
     sc_log "fallback measurement of $_swub_orig failed; walking first-parent ancestors (max $_swub_limit)"
     while [ "$_swub_step" -lt "$_swub_limit" ]; do
         _swub_step=$((_swub_step + 1))
@@ -404,6 +407,10 @@ sc_walk_unbuildable_base() {
             fi
             SC_WALK_ERR="ancestor $_swub_cur has a valid hosted reference (identity mismatch) and fallback failed; refusing to skip buildable ancestor"
             return 3
+        elif [ "$_swub_role" = parent-fallback ] && [ "$SC_RUN_COALESCED" = yes ]; then
+            sc_log "ancestor $_swub_cur ($_swub_orig +$_swub_step) is coalesced; skipping it before measurement"
+            SC_WALK_COALESCED=yes
+            continue
         elif [ "$SC_REF_STATUS" = absent ] || [ "$SC_REF_STATUS" = rejected ]; then
             sc_log "ancestor $_swub_cur ($_swub_orig +$_swub_step) has no usable reference ($SC_REF_STATUS); trying in-place fallback"
             if sc_run_fallback "$_swub_cur" "$_swub_head" "$_swub_out" "$_swub_role"; then
@@ -1951,6 +1958,7 @@ sc_cmd_ledger() {
             sc_fail "ledger measurement requires the successful shared Linux instruction-count tools action"
     fi
     _scl_eff_p=$(cat "$_scl_in/parent")
+    SC_WALK_COALESCED=no
     if [ "$_scl_pair_rc" -eq 4 ]; then
         _scl_pm_rc=0
         sc_ledger_pair_measure "$_scl_c" "$_scl_eff_p" "$_scl_in" "$_scl_work/pair" || _scl_pm_rc=$?
@@ -1966,17 +1974,29 @@ sc_cmd_ledger() {
         git rev-parse "$_scl_eff_p^{tree}" > "$_scl_in/tree.parent"
         # An unbuildable ancestor moves the step below the coalesced merges:
         # their costs are those of every merge the step spans.
-        if [ -s "$_scl_in/coalesced" ]; then
-            git log --first-parent --format=%H "$_scl_eff_p..$_scl_p" > "$_scl_in/coalesced"
+        if [ -s "$_scl_in/coalesced" ] || [ "$SC_WALK_COALESCED" = yes ]; then
+            if ! _scl_coalesced_span=$(git log --first-parent --format=%H "$_scl_eff_p..$_scl_p") ||
+                [ -z "$_scl_coalesced_span" ]; then
+                _scl_outcome=infrastructure-failure
+                _scl_detail="listing the coalesced span $_scl_eff_p..$_scl_p failed"
+            elif ! printf '%s\n' "$_scl_coalesced_span" > "$_scl_in/coalesced"; then
+                _scl_outcome=infrastructure-failure
+                _scl_detail="writing the coalesced span $_scl_eff_p..$_scl_p failed"
+            fi
         fi
-        if [ -f "$_scl_in/pr.tsv" ]; then
+        if [ -z "$_scl_outcome" ] && [ -f "$_scl_in/pr.tsv" ]; then
             rm -f "$_scl_in/merges-between"
             _scl_pr_b=$(sc_record_get "$_scl_in/pr.tsv" base)
             if git merge-base --is-ancestor "$_scl_pr_b" "$_scl_eff_p" 2>/dev/null; then
-                git log --first-parent --format=%H "$_scl_pr_b..$_scl_eff_p" > "$_scl_in/merges-between"
+                git log --first-parent --format=%H "$_scl_pr_b..$_scl_eff_p" > "$_scl_in/merges-between" ||
+                    {
+                        _scl_outcome=infrastructure-failure
+                        _scl_detail="listing merges between $_scl_pr_b and $_scl_eff_p failed"
+                    }
             fi
         fi
     fi
+    SC_WALK_COALESCED=no
     if [ -z "$_scl_outcome" ] && [ -f "$_scl_in/pr.tsv" ]; then
         if ! sc_ledger_pr_comparable "$_scl_in"; then
             sc_ledger_reproduce "$_scl_c" "$_scl_in" "$_scl_work/reproduce" ||

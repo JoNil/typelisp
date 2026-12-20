@@ -3094,14 +3094,14 @@
                         (string.eq
                           (ctfe_support.ctfe-describe-expr
                             (&
-                              (ast.ast-expr-unspan-with-segment-bases
+                              (ast.ast-expr-unspan-owned-with-segment-bases
                                 bases
-                                (& first-expr))))
+                                first-expr)))
                           (ctfe_support.ctfe-describe-expr
                             (&
-                              (ast.ast-expr-unspan-with-segment-bases
+                              (ast.ast-expr-unspan-owned-with-segment-bases
                                 second-bases
-                                (& second-expr))))))]))])])))))
+                                second-expr)))))]))])])))))
 
 ;; The probed forms, in order; the last wraps a converted form in a `let`.
 (define (macro-output-form [i : i64]) : String
@@ -3188,7 +3188,7 @@
         [parsed : ast.AstExpr (ast.ast-expr-segment-bases-get bases body-id)]
         [owner : tc_core.MacroSexprOwner
           (tc_core.macro-sexpr-owner-with-pools pools session)]
-        (match (ast.ast-expr-unspan-with-segment-bases bases (& parsed))
+        (match (ast.ast-expr-unspan-owned-with-segment-bases bases parsed)
           [(WithResource resource-box)
             (match (__tl-box-place resource-box)
               [(WithResource bindings body)
@@ -6111,12 +6111,12 @@
       (tc_core.tc-lambda-captures-reference?
         expr-bases
         deep
-        (ast.ast-param-list-new)
+        (& (ast.ast-param-list-new))
         (ast.ast-expr-clone-node (& body)))
       (tc_core.tc-type-env-scoped-carrier-lambda-captures-reference?
         expr-bases
         scoped
-        (ast.ast-param-list-new)
+        (& (ast.ast-param-list-new))
         (ast.ast-expr-clone-node (& body)))
       (match (tc_core.tc-check-lambda-region-captures
         expr-bases
@@ -14271,7 +14271,7 @@
 ;; Compatibility entry point for focused callers that construct generated
 ;; declarations without a distinct physical provenance lane.
 (define (macro-materialize-generated-import
-  [load-state : (& load-state cload.CompilerLoadSessionState)]
+  [load-state : (&mut load-state cload.CompilerLoadSessionState)]
   [decl : (& ast.AstDecl)]
   [decl-path : (& str)]
   [decl-owner-id : i64]
@@ -14956,9 +14956,7 @@
               [(Ok value) value]
               [_ (io.panic "effect scope fixture must parse")])]
           [expr : ast.AstExpr
-            (ast.ast-expr-unspan-with-pools
-              (& pools)
-              (& (tc_core.tc-context-expr-get a id)))]
+            (ast.ast-node-pool-context-expr-get-unspanned (& pools) id)]
           [children : ast.AstExprList
             (ast.ast-expr-child-ids (ast.ast-expr-clone-node (& expr)))]
           [body : i64 (ast.ast-expr-list-get (& children) (- children.len 1) 0)]
@@ -19750,9 +19748,9 @@
 (cfg
   test
   (define (tc-test-selected-scope-body-id [ctx : tc_core.TcContext] [id : i64]) : i64
-    (match (ast.ast-expr-unspan-with-segment-bases
+    (match (ast.ast-expr-segment-bases-get-unspanned
       (tc_core.tc-context-expr-bases ctx)
-      (& (tc_core.tc-context-expr-get ctx id)))
+      id)
       [(ast.AstExpr.Match payload)
         (match (__tl-box-place payload)
           [(ast.AstMatch.Match _ arms)

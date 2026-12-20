@@ -896,7 +896,7 @@
                 (ast.ast-node-pool-context-capture-active)]
               [prelude : load.ResultCompilerLoadWithPaths
                 (load.compiler-load-executable-prelude
-                  (& (load.compiler-load-serial-test-session-state))
+                  (&mut (load.compiler-load-serial-test-session-state))
                   (& stdlib-roots)
                   cfgs
                   pools)]

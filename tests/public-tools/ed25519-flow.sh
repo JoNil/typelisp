@@ -72,7 +72,7 @@ BEGIN {
     # Runtime allocation for secret owners handles only sizes and pointers.
     body["tl_alloc"]=1; body["tl_alloc16"]=1; body["tl_alloc32"]=1; body["tl_alloc_zeroed"]=1
 }
-/^[[:space:]]*\.(section|size|pushsection|seh_endproc)( |$)|^\.L_tl_seh_end_/ {name=""}
+/^[[:space:]]*\.(section|text|size|pushsection|seh_endproc)( |$)|^\.L_tl_seh_end_/ {name=""}
 /^([_.][^ ]*|tl_copy_chunks_[0-9]+):$/ {
     n=$0; sub(/:$/,"",n)
     if (n ~ /^(_tl_|\.L_tl_fn_entry_|tl_copy_chunks_[0-9]+$)/) { name=n; body[n]=0; scrubbed=0; next }

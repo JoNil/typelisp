@@ -294,7 +294,7 @@ if [ "$NL_HOST_OS" = windows ]; then
     # exercise the command that crashed under closed-image ICF (#10293).
     closed_bin="$WORKDIR/typelisp-closed-opt2.exe"
     echo "[opt2-cli-gate] link and execute the closed-image Windows compiler"
-    if ! grep -q '^    call _tl_outline_' "$ASM"; then
+    if ! grep -q '^    call \.Lmir_helper_' "$ASM"; then
         echo "[opt2-cli-gate] closed Windows compiler emitted no outlined calls" >&2
         exit 1
     fi

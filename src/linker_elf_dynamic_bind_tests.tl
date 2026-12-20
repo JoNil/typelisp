@@ -11,6 +11,7 @@
 (import linker_elf_dso_reader as dso)
 (import linker_elf_object_reader as elf)
 (import native_link_manifest_types as native)
+(import stdlib.clone)
 (import stdlib.vector)
 (import (vector.vector bind.Provider core) as provider_vec)
 (import (vector.vector bind.CopyAlias core) as alias_vec)
@@ -1015,7 +1016,7 @@
                 (select.add-file!
                   (&mut request)
                   "libapi.so"
-                  (select.DsoInput view))]
+                  (select.DsoInput view (clone.deep data)))]
               ;; The fixture's own DT_NEEDED is a profile-declared file.
               (select.declare!
                 (&mut request)
