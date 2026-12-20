@@ -18259,3 +18259,106 @@ entry:
                 (lower.compiler-lower-state-arenas owner)))])]
       [(Err d) (io.panic (deref d).message)])
     (assert-runs-like-legacy (& src) "48|")))
+
+(test
+  mir-leaf-route-metrics-and-fallback-reasons
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [mixed-ir
+      "extern @ext_fn symbol \"ext_fn\" : (i64 -> i64) abi c
+function @leaf_add(a=%0:i64, b=%1:i64) -> i64 vars 4 {
+entry:
+  %2 = add %0, %1 : i64
+  return %2
+}
+function @framed_caller(x=%0:i64) -> i64 vars 4 {
+entry:
+  %1 = call ext_fn(%0) : i64
+  %2 = add %1, 1 : i64
+  return %2
+}
+function @crypto_mix(a=%0:i64, b=%1:i64) -> i64 vars 4 {
+entry:
+  %2 = add %0, %1 : i64
+  return %2
+}"]
+    ;; Verify both Linux ELF64 and Windows COFF64 at -O2: leaf_add and
+    ;; framed_caller take MIR with accurate frame/code bytes, while crypto_mix
+    ;; triggers a real fallback recorded with `precheck:sym-crypto`.
+    (for [t (iterator.range 0 2)]
+      (let
+        [target
+          (if (= t 0)
+            (be_state.CompilerBackendTarget.Linux)
+            (be_state.CompilerBackendTarget.Windows))]
+        [u (ir-unit (& mixed-ir) target 2 true)]
+        [metrics (mir_obj.mir-object-unit-code-bytes (& u))]
+        [leaf-idx : i64 -1]
+        [framed-idx : i64 -1]
+        [fb-reason : String ""]
+        (test.assert-true
+          metrics.valid
+          "MIR code-byte metrics succeed on Linux and Windows")
+        (for [i (iterator.range 0 u.fn-units.len)]
+          (let
+            [sym (& (array-ref u.fn-units.slots i).symbol)]
+            (when (string.contains sym "leaf_add") (set! leaf-idx i))
+            (when (string.contains sym "framed_caller") (set! framed-idx i))))
+        (test.assert-true (>= leaf-idx 0) "leaf_add emitted as MIR")
+        (test.assert-true (>= framed-idx 0) "framed_caller emitted as MIR")
+        (test.assert-i64-eq
+          (mir_obj.mir-fn-frame-bytes
+            (& u)
+            (& (array-ref u.fn-units.slots leaf-idx)))
+          0
+          "frameless leaf_add has 0 frame bytes")
+        (test.assert-true
+          (>
+            (mir_obj.mir-fn-frame-bytes
+              (& u)
+              (& (array-ref u.fn-units.slots framed-idx)))
+            0)
+          "framed_caller has positive frame bytes")
+        (test.assert-true
+          (> (array-ref metrics.fn-code-bytes leaf-idx) 0)
+          "leaf_add has positive code bytes")
+        (test.assert-true
+          (> (array-ref metrics.fn-code-bytes framed-idx) 0)
+          "framed_caller has positive code bytes")
+        (test.assert-i64-eq
+          u.fn-fallbacks.len
+          1
+          "crypto_mix records exactly one MIR fallback")
+        (for [i (iterator.range 0 u.fn-fallbacks.len)]
+          (let
+            [fb (& (array-ref u.fn-fallbacks.slots i))]
+            (when
+              (string.contains (& fb.symbol) "crypto_mix")
+              (set! fb-reason (string.copy (& fb.reason))))))
+        (test.assert-true
+          (string.eq (& fb-reason) "precheck:sym-crypto")
+          "crypto_mix fallback records precheck:sym-crypto")
+        (test.assert-true
+          (string.contains (& u.legacy-asm) "crypto_mix")
+          "crypto_mix is emitted in legacy-asm")))
+    ;; Verify unframed -O0 fallback records `precheck:instr-shape` for a
+    ;; function with a call while leaf_add stays on MIR.
+    (let
+      [u0 (ir-unit (& mixed-ir) (be_state.CompilerBackendTarget.Linux) 0 true)]
+      [framed-reason : String ""]
+      [crypto-reason : String ""]
+      (for [i (iterator.range 0 u0.fn-fallbacks.len)]
+        (let
+          [fb (& (array-ref u0.fn-fallbacks.slots i))]
+          (when
+            (string.contains (& fb.symbol) "framed_caller")
+            (set! framed-reason (string.copy (& fb.reason))))
+          (when
+            (string.contains (& fb.symbol) "crypto_mix")
+            (set! crypto-reason (string.copy (& fb.reason))))))
+      (test.assert-true
+        (string.eq (& framed-reason) "precheck:instr-shape")
+        "unframed -O0 call fallback records precheck:instr-shape")
+      (test.assert-true
+        (string.eq (& crypto-reason) "precheck:sym-crypto")
+        "unframed -O0 crypto_mix fallback records precheck:sym-crypto"))))
