@@ -10417,7 +10417,17 @@
       (ir.clone-compiler-ir-function func)
       (& (bs.compiler-backend-program-index-representations pi)))
       [(Rewrite cf start)
-        (plan-o2-split bases fn-abi st pi (& cf) start color? rbp?)])
+        (let
+          [o2p : O2Plan
+            (plan-o2-split bases fn-abi st pi (& cf) start color? rbp?)]
+          (when
+            (match (& o2p.blocks)
+              [(Array s) (= s.len 0)])
+            (set!
+              o2p.blocks
+              (match cf
+                [(Function _ _ _ _ b _ _) b])))
+          o2p)])
     (plan-o2-split bases fn-abi st pi func -1 color? rbp?)))
 
 (define (plan-o2-split
@@ -10445,19 +10455,24 @@
         temp-start
         wt
         (bs.compiler-backend-state-advisory-sink st))]
-    [sblks : ir.CompilerIrBlockList
-      (regalloc.compiler-reg-call-hole-split-blocks (& split))]
+    [sblks
+      (regalloc.compiler-reg-call-hole-split-blocks
+        (& split)
+        (match func
+          [(Function _ _ _ _ b _ _) b]))]
     [svars : i64 (regalloc.compiler-reg-call-hole-split-vars (& split))]
     [stys : regalloc.CompilerRegVarTypes
       (regalloc.compiler-reg-call-hole-split-types (& split))]
+    [cs : regalloc.CompilerRegCallSaveRewrite
+      (match (& split)
+        [(Split _ _ splan _ _)
+          (regalloc.compiler-reg-caller-save-rewrite-blocks
+            sblks
+            svars
+            stys
+            splan)])]
     [splan : regalloc.CompilerRegPlan
       (regalloc.compiler-reg-call-hole-split-plan split)]
-    [cs : regalloc.CompilerRegCallSaveRewrite
-      (regalloc.compiler-reg-caller-save-rewrite-blocks
-        sblks
-        svars
-        stys
-        (& splan))]
     [asgn : regalloc.CompilerRegAssignmentTable
       (regalloc.compiler-reg-plan-assignments (& splan))]
     [color : (__tl_dyn-array i64)
@@ -15331,25 +15346,41 @@
                 (return o2p))
               (if (= dst-arena 0)
                 (begin
-                  (unless
-                    framed?
+                  (when
+                    p-owned?
+                    (set! o2p.params (ir.clone-compiler-ir-param-seq params)))
+                  (if (not framed?)
                     (set!
                       o2p.blocks
                       (if moved?
                         (match sfn
                           [(Function _ _ _ _ sb _ _) sb])
-                        (empty-blocks))))
-                  (when
-                    p-owned?
-                    (set! o2p.params (ir.clone-compiler-ir-param-seq params))))
+                        (empty-blocks)))
+                    (when
+                      (match (& o2p.blocks)
+                        [(Array s) (= s.len 0)])
+                      (if moved?
+                        (set!
+                          o2p.blocks
+                          (match sfn
+                            [(Function _ _ _ _ sb _ _) sb]))
+                        (when
+                          pre?
+                          (set!
+                            o2p.blocks
+                            (match (& pre-fn)
+                              [(Function _ _ _ _ pb _ _)
+                                (ir.clone-compiler-ir-block-list pb)])))))))
                 (let
                   [cb?
                     (match (& o2p.blocks)
                       [(Array s)
-                        (unsafe
-                          (!=
-                            (ptr->int (__tl_array-data s.slots))
-                            (ptr->int (__tl_array-data oseq.slots))))])]
+                        (and
+                          (> s.len 0)
+                          (unsafe
+                            (!=
+                              (ptr->int (__tl_array-data s.slots))
+                              (ptr->int (__tl_array-data oseq.slots)))))])]
                   (in-arena
                     (unsafe
                       (arena.from-raw-handle dst-arena))
@@ -15362,9 +15393,18 @@
                           (int->ptr dst-slot : (MutPtr O2Plan))
                           (O2Plan
                             true
-                            (if cb?
-                              (ir.clone-compiler-ir-block-list (& o2p.blocks))
-                              (empty-blocks))
+                            (cond
+                              [cb?
+                                (ir.clone-compiler-ir-block-list (& o2p.blocks))]
+                              [moved?
+                                (match (& sfn)
+                                  [(Function _ _ _ _ sb _ _)
+                                    (ir.clone-compiler-ir-block-list sb)])]
+                              [pre?
+                                (match (& pre-fn)
+                                  [(Function _ _ _ _ pb _ _)
+                                    (ir.clone-compiler-ir-block-list pb)])]
+                              [else (empty-blocks)])
                             o2p.vars
                             (regalloc.compiler-reg-assignment-table-copy-with-capacity
                               o2p.asgn

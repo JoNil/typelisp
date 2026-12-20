@@ -21962,25 +21962,25 @@
                         program-index.backend-state))))]
               (compiler_regalloc.CompilerRegPlanAndSplitResult
                 (compiler_regalloc.compiler-reg-call-hole-split-none
-                  walk-func
                   walk-vars
                   reg-plan
                   walk-types
                   -1)
                 (compiler_liveness.compiler-live-function-empty)
                 false)))]
-        [loop-split : compiler_regalloc.CompilerRegCallHoleSplit
-          plan-split-res.split]
-        [split-blocks : compiler_ir_types.CompilerIrBlockList
-          (compiler_regalloc.compiler-reg-call-hole-split-blocks (& loop-split))]
+        [walk-blocks : compiler_ir_types.CompilerIrBlockList
+          (match walk-func
+            [(Function _ _ _ _ b _ _) b])]
+        [loop-split : compiler_regalloc.CompilerRegCallHoleUnpacked
+          (compiler_regalloc.compiler-reg-call-hole-split-unpack
+            plan-split-res.split
+            walk-blocks)]
+        [split-blocks : compiler_ir_types.CompilerIrBlockList loop-split.blocks]
         [split-blocks-len : i64
           (compiler_ir_types.compiler-ir-block-list-count split-blocks)]
-        [split-vars : i64
-          (compiler_regalloc.compiler-reg-call-hole-split-vars (& loop-split))]
-        [split-types : compiler_regalloc.CompilerRegVarTypes
-          (compiler_regalloc.compiler-reg-call-hole-split-types (& loop-split))]
-        [split-reg-plan : compiler_regalloc.CompilerRegPlan
-          (compiler_regalloc.compiler-reg-call-hole-split-plan loop-split)]
+        [split-vars : i64 loop-split.vars]
+        [split-types : compiler_regalloc.CompilerRegVarTypes loop-split.types]
+        [split-reg-plan : compiler_regalloc.CompilerRegPlan loop-split.plan]
         [split-call-save-empty? : bool
           (compiler_regalloc.compiler-reg-plan-caller-save-empty?
             (& split-reg-plan))]
@@ -21993,12 +21993,12 @@
         [call-save-rewrite : compiler_regalloc.CompilerRegCallSaveRewrite
           (if call-save-enabled
             (compiler_regalloc.compiler-reg-caller-save-rewrite-blocks
-              split-blocks
+              (& split-blocks)
               split-vars
               split-types
               (& split-reg-plan))
             (Rewrite
-              split-blocks
+              (compiler_ir_types.compiler-ir-block-list-empty)
               (compiler_regalloc.compiler-reg-color-origins split-vars 0)
               split-vars
               (compiler_regalloc.compiler-reg-assignment-table-empty)
@@ -22011,9 +22011,16 @@
               (& call-save-rewrite))
             split-reg-plan)]
         [rewritten-blocks : compiler_ir_types.CompilerIrBlockList
-          (match (be_state.compiler-backend-global-shared-view
-            call-save-rewrite)
-            [(Rewrite out-blocks _ _ _ _) out-blocks])]
+          (let
+            [out-blocks
+              (match (be_state.compiler-backend-global-shared-view
+                call-save-rewrite)
+                [(Rewrite ob _ _ _ _) ob])]
+            (if (>
+              (compiler_ir_types.compiler-ir-block-list-count (& out-blocks))
+              0)
+              out-blocks
+              split-blocks))]
         [rewritten-vars : i64
           (match (& call-save-rewrite)
             [(Rewrite _ _ out-vars _ _) out-vars])]
