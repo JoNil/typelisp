@@ -793,7 +793,8 @@
   (ctfe-pending-alias-owner i64)
   ;; Nonzero when `--verify-ir` is active: normalizer-produced ownership bodies
   ;; run full structural `ownership-validate` instead of the O(1) header guard.
-  (verify-ir i64))
+  (verify-ir i64)
+  (builtin-name-filter-address i64))
 
 (defstruct TcJobState
   ;; Small immutable capability; the pointed-to cell and its tables are
@@ -1122,6 +1123,7 @@
           0
           -1
           -1
+          0
           0))
       (TcJobState
         (cast
@@ -6170,32 +6172,40 @@
       [(ast.AstMaybeType.No) checked])))
 
 ;; Only Capture constructs and replays the selected operand list.
-(defmacro (tc-infer-selected-typed-form
-  [ctx : Expr]
-  [env : Expr]
-  [syntax : Expr]
-  [source : Expr]
-  [sink : Expr]
-  [result : Expr]
-  [code : Expr]
-  [operands : Expr]
-  [modes : Expr]) : Expr
-  `(match ,result
-    [(ResultTcType.Err message) (TcSelectedResult.Err message ,sink)]
+(defstruct TcSelectedInnerFrame
+  (:lifetimes e s p)
+  (expected (& e ast.AstMaybeType))
+  (source (& s ownership.OwnershipSource))
+  (span (& p TcMaybeAstSourceSpan))
+  (allow-mut-by-value-borrow bool)
+  (ordinary? bool))
+
+(define (tc-infer-selected-typed-form-call
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [syntax : typed.TypedSyntax]
+  [frame : (& f (TcSelectedInnerFrame e s p))]
+  [sink : (TcSelectedSink store lease intern bind)]
+  [result : ResultTcType]
+  [code : i64]
+  [operands : (__tl_dyn-array i64)]
+  [modes : (__tl_dyn-array i64)]) : (TcSelectedResult store lease intern bind)
+  (match result
+    [(ResultTcType.Err message) (TcSelectedResult.Err message sink)]
     [(ResultTcType.Ok type)
-      (match ,sink
+      (match sink
         [(TcSelectedSink.Query)
           (TcSelectedResult.Ok type (tc-selected-occ-none) TcSelectedSink.Query)]
         [(TcSelectedSink.Capture cap)
           (tc-infer-selected-form-typed
-            ,ctx
-            ,env
+            ctx
+            env
             type
-            ,code
-            ,operands
-            ,modes
-            ,syntax
-            ,source
+            code
+            operands
+            modes
+            syntax
+            (tc-ownership-source-copy frame.source)
             (TcSelectedSink.Capture cap))])]))
 
 ;; Nesting depth of expression typecheck recursion (#10991). Macro expansions
@@ -6207,6 +6217,12 @@
 
 (define (tc-expr-typecheck-depth-limit) : i64
   4608)
+
+(define (tc-selected-result-ok?
+  [result : (& result (TcSelectedResult store lease intern bind))]) : bool
+  (match result
+    [(TcSelectedResult.Ok _ _ _) true]
+    [(TcSelectedResult.Err _ _) false]))
 
 (define (tc-infer-selected-inner
   [ctx : TcContext]
@@ -6336,18 +6352,20 @@
                             (deref expected)
                             (tc-source-with-start source wrapper-start)
                             (TcSelectedSink.Capture cap))))]))]))]
-        (match checked
-          [(TcSelectedResult.Ok ty occurrence next)
-            (TcSelectedResult.Ok ty occurrence next)]
-          [(TcSelectedResult.Err message next)
-            (tc-infer-spanned-located-error
-              ctx
-              env
-              spanned-inner
-              expr-id
-              expr
-              message
-              next)]))
+        (if (tc-selected-result-ok? (& checked))
+          checked
+          (match checked
+            [(TcSelectedResult.Err message next)
+              (tc-infer-spanned-located-error
+                ctx
+                env
+                spanned-inner
+                expr-id
+                expr
+                message
+                next)]
+            [(TcSelectedResult.Ok ty occurrence next)
+              (TcSelectedResult.Ok ty occurrence next)])))
       (tc-infer-with-depth
         sink
         (tc-infer-selected-inner-body
@@ -6361,6 +6379,730 @@
           allow-mut-by-value-borrow
           ordinary?
           sink)))))
+
+(define (tc-infer-selected-inner-body-rare
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [expr : (& ast.AstExpr)]
+  [syntax : typed.TypedSyntax]
+  [frame : (& f (TcSelectedInnerFrame e s p))]
+  [sink : (TcSelectedSink store lease intern bind)])
+  (:cold) : (TcSelectedResult store lease intern bind)
+  (match expr
+    [(ast.AstExpr.Box inner)
+      (tc-infer-selected-typed-form-call
+        ctx
+        env
+        syntax
+        frame
+        sink
+        (tc-box-type ctx env inner (deref frame.expected))
+        109
+        (tc-selected-ids1 inner)
+        (tc-selected-ids1 7))]
+    [(ast.AstExpr.BoxSet box-id value-id)
+      (let
+        [rec? (not (tc-selected-query? (& sink)))]
+        (tc-infer-selected-typed-form-call
+          ctx
+          env
+          syntax
+          frame
+          sink
+          (tc-aggregate-contextual-type
+            ctx
+            env
+            frame.expected
+            (tc-box-mutation-value ctx env box-id value-id rec?))
+          (tc-selected-form-code-box-set)
+          (tc-selected-ids2 box-id value-id)
+          (tc-selected-ids2 8 6)))]
+    [(or (ast.AstExpr.MakeArray elem-id len-id)
+         (ast.AstExpr.MakeArrayUninit elem-id len-id)
+         (ast.AstExpr.FixedMakeArray elem-id len-id))
+      (let
+        [fixed?
+          (match expr
+            [(ast.AstExpr.FixedMakeArray _ _) true]
+            [_ false])]
+        [uninit?
+          (match expr
+            [(ast.AstExpr.MakeArrayUninit _ _) true]
+            [_ false])]
+        (tc-infer-selected-typed-form-call
+          ctx
+          env
+          syntax
+          frame
+          sink
+          (tc-aggregate-contextual-type
+            ctx
+            env
+            frame.expected
+            (tc-make-array-type ctx env elem-id len-id fixed? uninit?))
+          (if fixed?
+            119
+            103)
+          (tc-selected-ids1 len-id)
+          (tc-selected-ids1 3)))]
+    [(ast.AstExpr.ArrayTake array-id live-id index-id)
+      (tc-infer-selected-typed-form-call
+        ctx
+        env
+        syntax
+        frame
+        sink
+        (tc-aggregate-contextual-type
+          ctx
+          env
+          frame.expected
+          (tc-array-take-type ctx env array-id live-id index-id))
+        (tc-selected-form-code-array-take)
+        (tc-selected-ids3 array-id live-id index-id)
+        (tc-selected-ids3 8 1 3))]
+    [(ast.AstExpr.ArrayPush array-id value-id)
+      (tc-infer-selected-typed-form-call
+        ctx
+        env
+        syntax
+        frame
+        sink
+        (tc-aggregate-contextual-type
+          ctx
+          env
+          frame.expected
+          (tc-array-push-type ctx env array-id value-id))
+        (tc-selected-form-code-array-push)
+        (tc-selected-ids2 array-id value-id)
+        (tc-selected-ids2 8 4))]
+    [(or (ast.AstExpr.CpuIdEax _ _) (ast.AstExpr.CpuIdEbx _ _)
+         (ast.AstExpr.CpuIdEcx _ _) (ast.AstExpr.CpuIdEdx _ _)
+         (ast.AstExpr.Xgetbv _) (ast.AstExpr.Syscall _)
+         (ast.AstExpr.StringFromBytes _ _) (ast.AstExpr.ArrayData _)
+         (ast.AstExpr.StringData _) (ast.AstExpr.StringRef _ _)
+         (ast.AstExpr.Quote _) (ast.AstExpr.Quasiquote _)
+         (ast.AstExpr.BinaryData _) (ast.AstExpr.ProgramArgc)
+         (ast.AstExpr.ProgramArgv) (ast.AstExpr.ProgramEnvp))
+      (tc-infer-selected-intrinsic
+        ctx
+        env
+        expr
+        syntax
+        (deref frame.expected)
+        (tc-ownership-source-copy frame.source)
+        sink)]
+    [(or (ast.AstExpr.BoxTake receiver) (ast.AstExpr.BoxGet receiver))
+      (let
+        [take?
+          (match expr
+            [(ast.AstExpr.BoxTake _) true]
+            [_ false])]
+        (if frame.ordinary?
+          (tc-selected-unrepresented
+            (tc-deref-value-type ctx env receiver take? (deref frame.expected))
+            sink)
+          (tc-infer-selected-deref
+            ctx
+            env
+            receiver
+            take?
+            syntax
+            (deref frame.expected)
+            (tc-ownership-source-copy frame.source)
+            sink)))]
+    ;; Type literals are Expr values inside a transformer or comptime check.
+    [(ast.AstExpr.TypeLiteral ty-id)
+      (tc-selected-unrepresented
+        (tc-infer-adapt-result
+          ctx
+          env
+          (deref frame.expected)
+          false
+          (if (tc-ctfe-query-allowed? ctx)
+            (ResultTcType.Ok (Expr))
+            (ResultTcType.Err
+              (str_cat.str-cat
+                (cdiag.compiler-diagnostic-typecheck-tag (ComptimeConstraint))
+                "type value "
+                (tc-type-render
+                  (tc-resolve-type ctx (tc-context-type-get ctx ty-id)))
+                " is compile-time only"))))
+        sink)]
+    [(ast.AstExpr.BracketClause _)
+      (TcSelectedResult.Err
+        "typecheck: bracket clause is only valid as an ExprClause or ExprBindingClause macro operand"
+        sink)]
+    [(ast.AstExpr.Unquote _)
+      (TcSelectedResult.Err
+        "typecheck: unquote is only valid inside quasiquote"
+        sink)]
+    [(ast.AstExpr.UnquoteSplicing _)
+      (TcSelectedResult.Err
+        "typecheck: unquote-splicing is only valid inside quasiquote"
+        sink)]
+    [(or (ast.AstExpr.Replace _ _) (ast.AstExpr.ForOwnedState _) (Break)
+         (Continue))
+      (tc-selected-contextual-result
+        ctx
+        env
+        frame.expected
+        (match expr
+          [(ast.AstExpr.Replace place-box replacement-box)
+            (tc-infer-selected-replace
+              ctx
+              env
+              place-box
+              replacement-box
+              syntax
+              (tc-ownership-source-copy frame.source)
+              sink)]
+          [(ast.AstExpr.ForOwnedState payload)
+            (tc-infer-selected-in-scope
+              env
+              sink
+              tc-infer-selected-for-owned-state
+              ctx
+              env
+              (& payload)
+              syntax
+              (tc-ownership-source-copy frame.source))]
+          [(or (Break) (Continue))
+            (let
+              [break?
+                (match expr
+                  [(Break) true]
+                  [_ false])]
+              (tc-infer-selected-loop-exit
+                ctx
+                env
+                (if (tc-in-loop-target? env)
+                  (Ok (Never))
+                  (Err
+                    (str_cat.str-cat
+                      (cdiag.compiler-diagnostic-typecheck-tag (ControlFlow))
+                      "typecheck: "
+                      (if break?
+                        "break"
+                        "continue")
+                      " requires enclosing scalar while")))
+                syntax
+                (tc-ownership-source-copy frame.source)
+                (if break?
+                  typed.TypedOperation.Break
+                  typed.TypedOperation.Continue)
+                sink))]
+          [_ (TcSelectedResult.Err "typecheck: unreachable form" sink)]))]
+    [(or (ast.AstExpr.WithResource _) (Foreach _) (SpmdReduce _) (SpmdScan _)
+         (SpmdCompact _) (ForeachActive _ _) (SpmdBroadcast _ _)
+         (SpmdShuffle _ _) (SpmdProgramIndex) (SpmdProgramCount) (LaneValue _)
+         (ast.AstExpr.ForOwnedStep _) (ast.AstExpr.MacroExpansion _ _ _)
+         (ast.AstExpr.InArena _ _) (ast.AstExpr.WithRegion _ _)
+         (ast.AstExpr.WithScratch _) (ast.AstExpr.WithEscape _ _)
+         (ast.AstExpr.CloneOut _ _))
+      (let
+        [y syntax]
+        [e (deref frame.expected)]
+        [s (tc-ownership-source-copy frame.source)]
+        (match expr
+          [(ast.AstExpr.WithResource wr-box)
+            (match wr-box
+              [(ast.AstWithResource.WithResource bs b)
+                (tc-infer-selected-with-resource-scoped ctx env bs b y e s sink)])]
+          [(ast.AstExpr.ForOwnedStep p)
+            (tc-infer-selected-for-owned-step ctx env p y e s sink)]
+          [(ast.AstExpr.MacroExpansion ex prov name)
+            (tc-infer-selected-expansion
+              ctx
+              env
+              ex
+              prov
+              name
+              (deref frame.span)
+              -1
+              y
+              e
+              s
+              frame.allow-mut-by-value-borrow
+              frame.ordinary?
+              sink)]
+          [(ast.AstExpr.InArena id b)
+            (let
+              [saved (tc-type-env-scoped-runtime-enter-env! env)]
+              [r (tc-infer-selected-in-arena-at ctx env id b y e s sink)]
+              (tc-type-env-scoped-runtime-restore! saved)
+              r)]
+          [(ast.AstExpr.WithRegion rg b)
+            (tc-infer-selected-with-region ctx env rg b y e s sink)]
+          [(ast.AstExpr.WithScratch b)
+            (tc-infer-selected-scratch ctx env -1 b -1 y e s sink)]
+          [(ast.AstExpr.WithEscape id b)
+            (tc-infer-selected-scratch ctx env id b -1 y e s sink)]
+          [(ast.AstExpr.CloneOut form-box step-box)
+            (match (tc-clone-out-form ctx form-box)
+              [(ast.AstExpr.WithEscape id b)
+                (tc-infer-selected-scratch ctx env id (& b) step-box y e s sink)]
+              [(ast.AstExpr.WithScratch b)
+                (tc-infer-selected-scratch ctx env -1 (& b) step-box y e s sink)]
+              [_
+                (TcSelectedResult.Err
+                  "typecheck: clone-out step without a scratch form"
+                  sink)])]
+          [_
+            (tc-infer-selected-spmd-scoped
+              ctx
+              env
+              expr
+              y
+              e
+              s
+              frame.ordinary?
+              sink)]))]
+    [(or (ast.AstExpr.PtrNull _) (ast.AstExpr.PtrNullCheck _)
+         (ast.AstExpr.PtrAddrOf _) (ast.AstExpr.PtrRead _)
+         (ast.AstExpr.PtrWrite _ _) (ast.AstExpr.PtrOffset _ _)
+         (ast.AstExpr.PtrCast _ _) (ast.AstExpr.PtrToInt _)
+         (ast.AstExpr.IntToPtr _ _))
+      (tc-selected-contextual-result
+        ctx
+        env
+        frame.expected
+        (let
+          [s (tc-ownership-source-copy frame.source)]
+          [y syntax]
+          (match expr
+            [(ast.AstExpr.PtrNull ty-id)
+              (tc-infer-selected-ptr-null ctx ty-id y s sink)]
+            [(ast.AstExpr.PtrNullCheck id)
+              (tc-infer-selected-pointer-unary ctx env 3 id -1 y s sink)]
+            [(ast.AstExpr.PtrAddrOf id)
+              (tc-infer-selected-ptr-addr-of ctx env id y s sink)]
+            [(ast.AstExpr.PtrRead id)
+              (tc-infer-selected-ptr-read ctx env id y s sink)]
+            [(ast.AstExpr.PtrWrite p v)
+              (tc-infer-selected-ptr-write ctx env p v y s sink)]
+            [(ast.AstExpr.PtrOffset p o)
+              (tc-infer-selected-ptr-offset ctx env p o y s sink)]
+            [(ast.AstExpr.PtrCast p t)
+              (tc-infer-selected-pointer-unary ctx env 0 p t y s sink)]
+            [(ast.AstExpr.PtrToInt p)
+              (tc-infer-selected-pointer-unary ctx env 1 p -1 y s sink)]
+            [(ast.AstExpr.IntToPtr v t)
+              (tc-infer-selected-pointer-unary ctx env 2 v t y s sink)]
+            [_ (TcSelectedResult.Err "typecheck: unreachable ptr op" sink)])))]
+    ;; A compile-time value is computed before the program runs: at run time
+    ;; it is a fresh value with no operands.
+    [(ast.AstExpr.Comptime inner-id)
+      (match (tc-infer-comptime-type ctx env inner-id (deref frame.expected))
+        [(ResultTcType.Err message) (TcSelectedResult.Err message sink)]
+        [(ResultTcType.Ok ty)
+          (match sink
+            [(TcSelectedSink.Query)
+              (TcSelectedResult.Ok
+                ty
+                (tc-selected-occ-none)
+                TcSelectedSink.Query)]
+            [_
+              (if (tc-selected-call-type-ok? ctx (& ty))
+                (tc-selected-publish-nullary-variant
+                  ty
+                  syntax
+                  (tc-ownership-source-copy frame.source)
+                  sink)
+                (tc-selected-unrepresented (ResultTcType.Ok ty) sink))])])]
+    [_
+      (TcSelectedResult.Err
+        "typecheck: unexpected span wrapper in selected body"
+        sink)]))
+
+(define (tc-infer-selected-inner-body-agg
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [expr : (& ast.AstExpr)]
+  [syntax : typed.TypedSyntax]
+  [frame : (& f (TcSelectedInnerFrame e s p))]
+  [sink : (TcSelectedSink store lease intern bind)]) : (TcSelectedResult
+    store
+    lease
+    intern
+    bind)
+  (match expr
+    [(Set name value-id)
+      (let
+        [root : i64 (tc-dotted-place-root-source-id ctx env name)]
+        (cond
+          [(>= root 0)
+            (match (tc-infer-dotted-set-id ctx env syntax name root value-id)
+              [(ResultTcExprId.Err message) (TcSelectedResult.Err message sink)]
+              [(ResultTcExprId.Ok store-id)
+                (if frame.ordinary?
+                  (tc-selected-unrepresented
+                    (tc-infer-adapt-result
+                      ctx
+                      env
+                      (deref frame.expected)
+                      false
+                      (match syntax
+                        [(typed.TypedSyntax.Source id)
+                          (if (= store-id id)
+                            (tc-expr ctx env (& (tc-context-expr-get ctx id)))
+                            (tc-expr-id ctx env store-id))]
+                        [_ (tc-expr-id ctx env store-id)]))
+                    sink)
+                  (tc-infer-selected-id
+                    ctx
+                    env
+                    store-id
+                    (deref frame.expected)
+                    (tc-ownership-source-copy frame.source)
+                    sink))])]
+          [(and (not frame.ordinary?) (not (tc-source-dotted-name? ctx name)))
+            (tc-selected-contextual-result
+              ctx
+              env
+              frame.expected
+              (tc-infer-selected-set
+                ctx
+                env
+                name
+                value-id
+                syntax
+                (tc-ownership-source-copy frame.source)
+                sink))]
+          [else
+            (tc-selected-unrepresented
+              (tc-infer-adapt-result
+                ctx
+                env
+                (deref frame.expected)
+                false
+                (tc-set-expr-after-local-field-check ctx env name value-id))
+              sink)]))]
+    [(ast.AstExpr.StructSet receiver field value-id)
+      (tc-selected-contextual-result
+        ctx
+        env
+        frame.expected
+        (tc-infer-selected-struct-set
+          ctx
+          env
+          receiver
+          field
+          value-id
+          syntax
+          (tc-ownership-source-copy frame.source)
+          sink))]
+    [(ast.AstExpr.TupleRef receiver index)
+      (let
+        [capture? : bool (not (tc-selected-query? (& sink)))]
+        [raw? : bool
+          (and
+            capture?
+            (tc-raw-deref-place? ctx env (ast.AstExpr.TupleRef receiver index)))]
+        (if (or
+          raw?
+          (and
+            capture?
+            (let
+              [items : ast.AstExprList (tc-selected-tuple-items ctx receiver)]
+              (and
+                (> items.len 0)
+                (>= index 0)
+                (< index items.len)
+                (match (tc-expr-id ctx env receiver)
+                  [(ResultTcType.Ok ty)
+                    (let
+                      [resolved : ast.AstType
+                        (tc-type-strip-region (tc-resolve-type ctx ty))]
+                      (and
+                        (tc-type-contains-reference? (& resolved))
+                        (not (tc-type-reaches-cleanup? ctx resolved))))]
+                  [(ResultTcType.Err _) false])))))
+          (let
+            [result : ResultTcType
+              (tc-selected-project
+                (tc-infer-selected-tuple-ref
+                  ctx
+                  env
+                  receiver
+                  index
+                  syntax
+                  (tc-ownership-source-copy frame.source)
+                  TcSelectedSink.Query))]
+            (if raw?
+              (tc-infer-selected-raw-read
+                ctx
+                env
+                receiver
+                -1
+                result
+                syntax
+                (deref frame.expected)
+                (tc-ownership-source-copy frame.source)
+                sink)
+              (tc-infer-selected-tuple-select
+                ctx
+                env
+                (tc-selected-tuple-items ctx receiver)
+                index
+                syntax
+                (tc-ownership-source-copy frame.source)
+                sink
+                (tc-aggregate-contextual-type ctx env frame.expected result))))
+          (tc-selected-contextual-result
+            ctx
+            env
+            frame.expected
+            (tc-infer-selected-tuple-ref
+              ctx
+              env
+              receiver
+              index
+              syntax
+              (tc-ownership-source-copy frame.source)
+              sink))))]
+    [(ast.AstExpr.StructGet receiver field)
+      (cond
+        [(tc-selected-query? (& sink))
+          (let
+            [res : ResultTcType (tc-struct-read-type ctx env receiver field)]
+            (match (match frame.expected
+              [(ast.AstMaybeType.No) res]
+              [(ast.AstMaybeType.Some want)
+                (tc-expr-result-with-expected-or-actual ctx env want false res)])
+              [(ResultTcType.Ok ty)
+                (TcSelectedResult.Ok ty (tc-selected-occ-none) sink)]
+              [(ResultTcType.Err message) (TcSelectedResult.Err message sink)]))]
+        [(tc-raw-deref-place? ctx env (ast.AstExpr.StructGet receiver field))
+          (tc-infer-selected-raw-read
+            ctx
+            env
+            receiver
+            -1
+            (tc-struct-read-type ctx env receiver field)
+            syntax
+            (deref frame.expected)
+            (tc-ownership-source-copy frame.source)
+            sink)]
+        [else
+          (let
+            [place? : bool
+              (tc-selected-place-expression?
+                ctx
+                (& (tc-context-expr-get ctx receiver)))]
+            (tc-selected-contextual-result
+              ctx
+              env
+              (deref frame.expected)
+              (if (or
+                place?
+                (match (tc-expr-id ctx env receiver)
+                  [(ResultTcType.Ok ty)
+                    (let
+                      [resolved (tc-resolve-type ctx ty)]
+                      (or
+                        (tc-selected-tagged-product? ctx env (& resolved))
+                        (> (tc-selected-reference-kind ctx (& resolved)) 0)
+                        (tc-type-reaches-cleanup? ctx resolved)))]
+                  [_ false]))
+                (tc-selected-place-acquire
+                  ctx
+                  env
+                  false
+                  (deref frame.expected)
+                  syntax
+                  (tc-ownership-source-copy frame.source)
+                  (tc-selected-place-field
+                    ctx
+                    env
+                    field
+                    frame.source
+                    (if place?
+                      (tc-infer-selected-place-id
+                        ctx
+                        env
+                        receiver
+                        frame.source
+                        sink)
+                      (tc-selected-place-temporary
+                        ctx
+                        env
+                        receiver
+                        frame.source
+                        sink))))
+                (tc-infer-selected-value-field
+                  ctx
+                  env
+                  receiver
+                  field
+                  syntax
+                  frame.source
+                  sink))))])]
+    [(ast.AstExpr.ArrayRef receiver index)
+      (let
+        [capture? : bool (not (tc-selected-query? (& sink)))]
+        [raw? : bool
+          (and
+            capture?
+            (tc-raw-deref-place? ctx env (ast.AstExpr.ArrayRef receiver index)))]
+        (if (or
+          raw?
+          (and
+            capture?
+            (let
+              [items : ast.AstExprList (tc-selected-literal-items ctx receiver)]
+              [count : i64 (ast.ast-expr-list-len (& items))]
+              (and
+                (> count 0)
+                (match (ast.ast-expr-segment-bases-get-unspanned
+                  (tc-context-expr-segment-bases ctx)
+                  index)
+                  [(ast.AstExpr.Literal (ast.AstLiteral.Int value _))
+                    (and (>= value 0) (< value count))]
+                  [_ false])
+                (match (tc-expr-id ctx env receiver)
+                  [(ResultTcType.Ok ty)
+                    (match (tc-type-strip-region (tc-resolve-type ctx ty))
+                      [(ast.AstType.Array elem _)
+                        (tc-selected-selectable-element?
+                          ctx
+                          (ast.ty-node-get elem))]
+                      [(ast.AstType.DynArray elem)
+                        (tc-selected-selectable-element?
+                          ctx
+                          (ast.ty-node-get elem))]
+                      [_ false])]
+                  [(ResultTcType.Err _) false])))))
+          (let
+            [result : ResultTcType
+              (tc-selected-project
+                (tc-infer-selected-array-ref
+                  ctx
+                  env
+                  receiver
+                  index
+                  ast.AstMaybeType.No
+                  syntax
+                  (tc-ownership-source-copy frame.source)
+                  TcSelectedSink.Query))]
+            (if raw?
+              (tc-infer-selected-raw-read
+                ctx
+                env
+                receiver
+                index
+                result
+                syntax
+                (deref frame.expected)
+                (tc-ownership-source-copy frame.source)
+                sink)
+              ;; A literal index into an array of views retains only the chosen element's loans.
+              (tc-infer-selected-typed-form-call
+                ctx
+                env
+                syntax
+                frame
+                sink
+                (tc-aggregate-contextual-type ctx env frame.expected result)
+                (tc-selected-form-code-literal-select)
+                (let
+                  [items : ast.AstExprList
+                    (tc-selected-literal-items ctx receiver)]
+                  [ids : (__tl_dyn-array i64) (tc-selected-list-ids (& items))]
+                  (tc-selected-i64s-push! (&mut ids) index)
+                  ids)
+                (let
+                  [items : ast.AstExprList
+                    (tc-selected-literal-items ctx receiver)]
+                  [modes : (__tl_dyn-array i64)
+                    (tc-selected-modes (ast.ast-expr-list-len (& items)) 2)]
+                  (tc-selected-i64s-push! (&mut modes) 3)
+                  modes))))
+          (tc-selected-contextual-result
+            ctx
+            env
+            (deref frame.expected)
+            (tc-infer-selected-array-ref
+              ctx
+              env
+              receiver
+              index
+              (deref frame.expected)
+              syntax
+              (tc-ownership-source-copy frame.source)
+              sink))))]
+    [(or (ast.AstExpr.Array items) (ast.AstExpr.DynArray items))
+      (let
+        [dynamic?
+          (match expr
+            [(ast.AstExpr.DynArray _) true]
+            [_ false])]
+        (tc-infer-selected-typed-form-call
+          ctx
+          env
+          syntax
+          frame
+          sink
+          (tc-array-literal-type ctx env items (deref frame.expected) dynamic?)
+          (if dynamic?
+            115
+            114)
+          (tc-selected-list-ids items)
+          (tc-selected-modes items.len 7)))]
+    [(ast.AstExpr.Tuple items)
+      (tc-infer-selected-tuple
+        ctx
+        env
+        items
+        syntax
+        (deref frame.expected)
+        (tc-ownership-source-copy frame.source)
+        sink)]
+    [(ast.AstExpr.Lambda lambda-box)
+      (tc-infer-selected-lambda
+        ctx
+        env
+        lambda-box
+        syntax
+        (deref frame.expected)
+        (tc-ownership-source-copy frame.source)
+        sink)]
+    [(ast.AstExpr.ArraySet array-id index-id value-id)
+      (tc-infer-selected-array-set
+        ctx
+        env
+        array-id
+        index-id
+        value-id
+        syntax
+        (deref frame.expected)
+        (tc-ownership-source-copy frame.source)
+        sink)]
+    [(ast.AstExpr.Unsafe exprs)
+      (tc-infer-selected-unsafe
+        ctx
+        env
+        exprs
+        syntax
+        (deref frame.expected)
+        (deref frame.span)
+        (tc-ownership-source-copy frame.source)
+        sink)]
+    [(ast.AstExpr.While condition body)
+      (tc-selected-contextual-result
+        ctx
+        env
+        frame.expected
+        (tc-infer-selected-in-scope
+          env
+          sink
+          tc-infer-selected-while
+          ctx
+          env
+          condition
+          (& body)
+          syntax
+          (tc-ownership-source-copy frame.source)))]
+    [_ (tc-infer-selected-inner-body-rare ctx env expr syntax frame sink)]))
 
 (define (tc-infer-selected-inner-body
   [ctx : TcContext]
@@ -6456,533 +7198,30 @@
                 (deref expected)
                 source
                 sink))]))]
-    [(Set name value-id)
-      (let
-        [root : i64 (tc-dotted-place-root-source-id ctx env name)]
-        (cond
-          [(>= root 0)
-            (match (tc-infer-dotted-set-id ctx env syntax name root value-id)
-              [(ResultTcExprId.Err message) (TcSelectedResult.Err message sink)]
-              [(ResultTcExprId.Ok store-id)
-                (if ordinary?
-                  (tc-selected-unrepresented
-                    (tc-infer-adapt-result
-                      ctx
-                      env
-                      (deref expected)
-                      false
-                      (match syntax
-                        [(typed.TypedSyntax.Source id)
-                          (if (= store-id id)
-                            (tc-expr ctx env (& (tc-context-expr-get ctx id)))
-                            (tc-expr-id ctx env store-id))]
-                        [_ (tc-expr-id ctx env store-id)]))
-                    sink)
-                  (tc-infer-selected-id
-                    ctx
-                    env
-                    store-id
-                    (deref expected)
-                    (tc-ownership-source-copy source)
-                    sink))])]
-          [(and (not ordinary?) (not (tc-source-dotted-name? ctx name)))
-            (tc-selected-contextual-result
-              ctx
-              env
-              expected
-              (tc-infer-selected-set
-                ctx
-                env
-                name
-                value-id
-                syntax
-                (tc-ownership-source-copy source)
-                sink))]
-          [else
-            (tc-selected-unrepresented
-              (tc-infer-adapt-result
-                ctx
-                env
-                (deref expected)
-                false
-                (tc-set-expr-after-local-field-check ctx env name value-id))
-              sink)]))]
-    [(ast.AstExpr.StructSet receiver field value-id)
-      (tc-selected-contextual-result
+    [(ast.AstExpr.Call func-id args)
+      (tc-infer-selected-call
         ctx
         env
-        expected
-        (tc-infer-selected-struct-set
-          ctx
-          env
-          receiver
-          field
-          value-id
-          syntax
-          (tc-ownership-source-copy source)
-          sink))]
-    [(ast.AstExpr.Return value-id)
-      (tc-selected-contextual-result
-        ctx
-        env
-        expected
-        (tc-infer-selected-return
-          ctx
-          env
-          (tc-context-expr-get ctx value-id)
-          value-id
-          syntax
-          (tc-ownership-source-copy source)
-          sink))]
-    [(Unary op inner-id)
-      (tc-infer-selected-unary
-        ctx
-        env
+        func-id
+        args
         syntax
-        op
-        inner-id
         (deref expected)
         (tc-ownership-source-copy source)
         sink)]
-    [(ast.AstExpr.TupleRef receiver index)
-      (let
-        [capture? : bool (not (tc-selected-query? (& sink)))]
-        [raw? : bool
-          (and
-            capture?
-            (tc-raw-deref-place? ctx env (ast.AstExpr.TupleRef receiver index)))]
-        (if (or
-          raw?
-          (and
-            capture?
-            (let
-              [items : ast.AstExprList (tc-selected-tuple-items ctx receiver)]
-              (and
-                (> items.len 0)
-                (>= index 0)
-                (< index items.len)
-                (match (tc-expr-id ctx env receiver)
-                  [(ResultTcType.Ok ty)
-                    (let
-                      [resolved : ast.AstType
-                        (tc-type-strip-region (tc-resolve-type ctx ty))]
-                      (and
-                        (tc-type-contains-reference? (& resolved))
-                        (not (tc-type-reaches-cleanup? ctx resolved))))]
-                  [(ResultTcType.Err _) false])))))
-          (let
-            [result : ResultTcType
-              (tc-selected-project
-                (tc-infer-selected-tuple-ref
-                  ctx
-                  env
-                  receiver
-                  index
-                  syntax
-                  (tc-ownership-source-copy source)
-                  TcSelectedSink.Query))]
-            (if raw?
-              (tc-infer-selected-raw-read
-                ctx
-                env
-                receiver
-                -1
-                result
-                syntax
-                (deref expected)
-                (tc-ownership-source-copy source)
-                sink)
-              (tc-infer-selected-tuple-select
-                ctx
-                env
-                (tc-selected-tuple-items ctx receiver)
-                index
-                syntax
-                (tc-ownership-source-copy source)
-                sink
-                (tc-aggregate-contextual-type ctx env expected result))))
-          (tc-selected-contextual-result
+    [(ast.AstExpr.Let let-box)
+      (match let-box
+        [(ast.AstLet.Let bindings body-id)
+          (tc-infer-selected-in-scope
+            env
+            sink
+            tc-infer-selected-let
             ctx
             env
-            expected
-            (tc-infer-selected-tuple-ref
-              ctx
-              env
-              receiver
-              index
-              syntax
-              (tc-ownership-source-copy source)
-              sink))))]
-    [(ast.AstExpr.StructGet receiver field)
-      (cond
-        [(tc-selected-query? (& sink))
-          (let
-            [res : ResultTcType (tc-struct-read-type ctx env receiver field)]
-            (match (match expected
-              [(ast.AstMaybeType.No) res]
-              [(ast.AstMaybeType.Some want)
-                (tc-expr-result-with-expected-or-actual ctx env want false res)])
-              [(ResultTcType.Ok ty)
-                (TcSelectedResult.Ok ty (tc-selected-occ-none) sink)]
-              [(ResultTcType.Err message) (TcSelectedResult.Err message sink)]))]
-        [(tc-raw-deref-place? ctx env (ast.AstExpr.StructGet receiver field))
-          (tc-infer-selected-raw-read
-            ctx
-            env
-            receiver
-            -1
-            (tc-struct-read-type ctx env receiver field)
+            bindings
+            body-id
             syntax
             (deref expected)
-            (tc-ownership-source-copy source)
-            sink)]
-        [else
-          (let
-            [place? : bool
-              (tc-selected-place-expression?
-                ctx
-                (& (tc-context-expr-get ctx receiver)))]
-            (tc-selected-contextual-result
-              ctx
-              env
-              (deref expected)
-              (if (or
-                place?
-                (match (tc-expr-id ctx env receiver)
-                  [(ResultTcType.Ok ty)
-                    (let
-                      [resolved (tc-resolve-type ctx ty)]
-                      (or
-                        (tc-selected-tagged-product? ctx env (& resolved))
-                        (> (tc-selected-reference-kind ctx (& resolved)) 0)
-                        (tc-type-reaches-cleanup? ctx resolved)))]
-                  [_ false]))
-                (tc-selected-place-acquire
-                  ctx
-                  env
-                  false
-                  (deref expected)
-                  syntax
-                  (tc-ownership-source-copy source)
-                  (tc-selected-place-field
-                    ctx
-                    env
-                    field
-                    source
-                    (if place?
-                      (tc-infer-selected-place-id ctx env receiver source sink)
-                      (tc-selected-place-temporary ctx env receiver source sink))))
-                (tc-infer-selected-value-field
-                  ctx
-                  env
-                  receiver
-                  field
-                  syntax
-                  source
-                  sink))))])]
-    [(ast.AstExpr.ArrayRef receiver index)
-      (let
-        [capture? : bool (not (tc-selected-query? (& sink)))]
-        [raw? : bool
-          (and
-            capture?
-            (tc-raw-deref-place? ctx env (ast.AstExpr.ArrayRef receiver index)))]
-        (if (or
-          raw?
-          (and
-            capture?
-            (let
-              [items : ast.AstExprList (tc-selected-literal-items ctx receiver)]
-              [count : i64 (ast.ast-expr-list-len (& items))]
-              (and
-                (> count 0)
-                (match (ast.ast-expr-segment-bases-get-unspanned
-                  (tc-context-expr-segment-bases ctx)
-                  index)
-                  [(ast.AstExpr.Literal (ast.AstLiteral.Int value _))
-                    (and (>= value 0) (< value count))]
-                  [_ false])
-                (match (tc-expr-id ctx env receiver)
-                  [(ResultTcType.Ok ty)
-                    (match (tc-type-strip-region (tc-resolve-type ctx ty))
-                      [(ast.AstType.Array elem _)
-                        (tc-selected-selectable-element?
-                          ctx
-                          (ast.ty-node-get elem))]
-                      [(ast.AstType.DynArray elem)
-                        (tc-selected-selectable-element?
-                          ctx
-                          (ast.ty-node-get elem))]
-                      [_ false])]
-                  [(ResultTcType.Err _) false])))))
-          (let
-            [result : ResultTcType
-              (tc-selected-project
-                (tc-infer-selected-array-ref
-                  ctx
-                  env
-                  receiver
-                  index
-                  ast.AstMaybeType.No
-                  syntax
-                  (tc-ownership-source-copy source)
-                  TcSelectedSink.Query))]
-            (if raw?
-              (tc-infer-selected-raw-read
-                ctx
-                env
-                receiver
-                index
-                result
-                syntax
-                (deref expected)
-                (tc-ownership-source-copy source)
-                sink)
-              ;; A literal index into an array of views retains only the chosen element's loans.
-              (tc-infer-selected-typed-form
-                ctx
-                env
-                syntax
-                (tc-ownership-source-copy source)
-                sink
-                (tc-aggregate-contextual-type ctx env expected result)
-                (tc-selected-form-code-literal-select)
-                (let
-                  [items : ast.AstExprList
-                    (tc-selected-literal-items ctx receiver)]
-                  [ids : (__tl_dyn-array i64) (tc-selected-list-ids (& items))]
-                  (tc-selected-i64s-push! (&mut ids) index)
-                  ids)
-                (let
-                  [items : ast.AstExprList
-                    (tc-selected-literal-items ctx receiver)]
-                  [modes : (__tl_dyn-array i64)
-                    (tc-selected-modes (ast.ast-expr-list-len (& items)) 2)]
-                  (tc-selected-i64s-push! (&mut modes) 3)
-                  modes))))
-          (tc-selected-contextual-result
-            ctx
-            env
-            (deref expected)
-            (tc-infer-selected-array-ref
-              ctx
-              env
-              receiver
-              index
-              (deref expected)
-              syntax
-              (tc-ownership-source-copy source)
-              sink))))]
-    [(or (ast.AstExpr.Array items) (ast.AstExpr.DynArray items))
-      (let
-        [dynamic? : bool
-          (match expr
-            [(ast.AstExpr.DynArray _) true]
-            [_ false])]
-        (tc-infer-selected-typed-form
-          ctx
-          env
-          syntax
-          (tc-ownership-source-copy source)
-          sink
-          (tc-array-literal-type ctx env items (deref expected) dynamic?)
-          (if dynamic?
-            115
-            114)
-          (tc-selected-list-ids items)
-          (tc-selected-modes items.len 7)))]
-    [(ast.AstExpr.Box inner)
-      (tc-infer-selected-typed-form
-        ctx
-        env
-        syntax
-        (tc-ownership-source-copy source)
-        sink
-        (tc-box-type ctx env inner (deref expected))
-        109
-        (tc-selected-ids1 inner)
-        (tc-selected-ids1 7))]
-    [(ast.AstExpr.BoxSet box-id value-id)
-      (let
-        [rec? : bool (not (tc-selected-query? (& sink)))]
-        (tc-infer-selected-typed-form
-          ctx
-          env
-          syntax
-          (tc-ownership-source-copy source)
-          sink
-          (tc-aggregate-contextual-type
-            ctx
-            env
-            expected
-            (tc-box-mutation-value ctx env box-id value-id rec?))
-          (tc-selected-form-code-box-set)
-          (tc-selected-ids2 box-id value-id)
-          (tc-selected-ids2 8 6)))]
-    [(or (ast.AstExpr.MakeArray elem-id len-id)
-         (ast.AstExpr.MakeArrayUninit elem-id len-id)
-         (ast.AstExpr.FixedMakeArray elem-id len-id))
-      (let
-        [fixed? : bool
-          (match expr
-            [(ast.AstExpr.FixedMakeArray _ _) true]
-            [_ false])]
-        [uninit? : bool
-          (match expr
-            [(ast.AstExpr.MakeArrayUninit _ _) true]
-            [_ false])]
-        (tc-infer-selected-typed-form
-          ctx
-          env
-          syntax
-          (tc-ownership-source-copy source)
-          sink
-          (tc-aggregate-contextual-type
-            ctx
-            env
-            expected
-            (tc-make-array-type ctx env elem-id len-id fixed? uninit?))
-          (if fixed?
-            119
-            103)
-          (tc-selected-ids1 len-id)
-          (tc-selected-ids1 3)))]
-    [(ast.AstExpr.ArrayTake array-id live-id index-id)
-      (tc-infer-selected-typed-form
-        ctx
-        env
-        syntax
-        (tc-ownership-source-copy source)
-        sink
-        (tc-aggregate-contextual-type
-          ctx
-          env
-          expected
-          (tc-array-take-type ctx env array-id live-id index-id))
-        (tc-selected-form-code-array-take)
-        (tc-selected-ids3 array-id live-id index-id)
-        (tc-selected-ids3 8 1 3))]
-    [(ast.AstExpr.ArrayPush array-id value-id)
-      (tc-infer-selected-typed-form
-        ctx
-        env
-        syntax
-        (tc-ownership-source-copy source)
-        sink
-        (tc-aggregate-contextual-type
-          ctx
-          env
-          expected
-          (tc-array-push-type ctx env array-id value-id))
-        (tc-selected-form-code-array-push)
-        (tc-selected-ids2 array-id value-id)
-        (tc-selected-ids2 8 4))]
-    [(or (ast.AstExpr.CpuIdEax _ _) (ast.AstExpr.CpuIdEbx _ _)
-         (ast.AstExpr.CpuIdEcx _ _) (ast.AstExpr.CpuIdEdx _ _)
-         (ast.AstExpr.Xgetbv _) (ast.AstExpr.Syscall _)
-         (ast.AstExpr.StringFromBytes _ _) (ast.AstExpr.ArrayData _)
-         (ast.AstExpr.StringData _) (ast.AstExpr.StringRef _ _)
-         (ast.AstExpr.Quote _) (ast.AstExpr.Quasiquote _)
-         (ast.AstExpr.BinaryData _) (ast.AstExpr.ProgramArgc)
-         (ast.AstExpr.ProgramArgv) (ast.AstExpr.ProgramEnvp))
-      (tc-infer-selected-intrinsic
-        ctx
-        env
-        expr
-        syntax
-        (deref expected)
-        (tc-ownership-source-copy source)
-        sink)]
-    [(or (ast.AstExpr.BoxTake receiver) (ast.AstExpr.BoxGet receiver))
-      (let
-        [take? : bool
-          (match expr
-            [(ast.AstExpr.BoxTake _) true]
-            [_ false])]
-        (if ordinary?
-          (tc-selected-unrepresented
-            (tc-deref-value-type ctx env receiver take? (deref expected))
-            sink)
-          (tc-infer-selected-deref
-            ctx
-            env
-            receiver
-            take?
-            syntax
-            (deref expected)
-            (tc-ownership-source-copy source)
-            sink)))]
-    [(ast.AstExpr.Tuple items)
-      (tc-infer-selected-tuple
-        ctx
-        env
-        items
-        syntax
-        (deref expected)
-        (tc-ownership-source-copy source)
-        sink)]
-    [(ast.AstExpr.Lambda lambda-box)
-      (tc-infer-selected-lambda
-        ctx
-        env
-        lambda-box
-        syntax
-        (deref expected)
-        (tc-ownership-source-copy source)
-        sink)]
-    ;; Type literals are Expr values inside a transformer or comptime check.
-    [(ast.AstExpr.TypeLiteral ty-id)
-      (tc-selected-unrepresented
-        (tc-infer-adapt-result
-          ctx
-          env
-          (deref expected)
-          false
-          (if (tc-ctfe-query-allowed? ctx)
-            (ResultTcType.Ok (Expr))
-            (ResultTcType.Err
-              (str_cat.str-cat
-                (cdiag.compiler-diagnostic-typecheck-tag (ComptimeConstraint))
-                "type value "
-                (tc-type-render
-                  (tc-resolve-type ctx (tc-context-type-get ctx ty-id)))
-                " is compile-time only"))))
-        sink)]
-    [(ast.AstExpr.BracketClause _)
-      (TcSelectedResult.Err
-        "typecheck: bracket clause is only valid as an ExprClause or ExprBindingClause macro operand"
-        sink)]
-    [(ast.AstExpr.Unquote _)
-      (TcSelectedResult.Err
-        "typecheck: unquote is only valid inside quasiquote"
-        sink)]
-    [(ast.AstExpr.UnquoteSplicing _)
-      (TcSelectedResult.Err
-        "typecheck: unquote-splicing is only valid inside quasiquote"
-        sink)]
-    [(ast.AstExpr.ArraySet array-id index-id value-id)
-      (tc-infer-selected-array-set
-        ctx
-        env
-        array-id
-        index-id
-        value-id
-        syntax
-        (deref expected)
-        (tc-ownership-source-copy source)
-        sink)]
-    [(ast.AstExpr.Binary op left-id right-id)
-      (tc-infer-selected-binary
-        ctx
-        env
-        expr
-        syntax
-        op
-        left-id
-        right-id
-        (deref expected)
-        (tc-ownership-source-copy source)
-        sink)]
+            (tc-ownership-source-copy source))])]
     [(ast.AstExpr.If condition then-branch else-branch)
       (tc-infer-selected-if
         ctx
@@ -7003,168 +7242,34 @@
         (deref expected)
         source
         sink)]
-    [(ast.AstExpr.Replace place-box replacement-box)
-      (tc-selected-contextual-result
-        ctx
-        env
-        expected
-        (tc-infer-selected-replace
-          ctx
-          env
-          place-box
-          replacement-box
-          syntax
-          (tc-ownership-source-copy source)
-          sink))]
-    [(ast.AstExpr.WithResource wr-box)
-      (match wr-box
-        [(ast.AstWithResource.WithResource bindings body)
-          (tc-infer-selected-with-resource-scoped
-            ctx
-            env
-            bindings
-            body
-            syntax
-            (deref expected)
-            (tc-ownership-source-copy source)
-            sink)])]
-    [(or (Foreach _) (SpmdReduce _) (SpmdScan _) (SpmdCompact _)
-         (ForeachActive _ _) (SpmdBroadcast _ _) (SpmdShuffle _ _)
-         (SpmdProgramIndex) (SpmdProgramCount) (LaneValue _))
-      (tc-infer-selected-spmd-scoped
-        ctx
-        env
-        expr
-        syntax
-        (deref expected)
-        (tc-ownership-source-copy source)
-        ordinary?
-        sink)]
-    [(ast.AstExpr.Ann inner-id ty-id)
-      (tc-infer-selected-ann
-        ctx
-        env
-        inner-id
-        ty-id
-        syntax
-        (deref expected)
-        (tc-ownership-source-copy source)
-        sink)]
-    [(ast.AstExpr.Let let-box)
-      (match let-box
-        [(ast.AstLet.Let bindings body-id)
-          (tc-infer-selected-in-scope
-            env
-            sink
-            tc-infer-selected-let
-            ctx
-            env
-            bindings
-            body-id
-            syntax
-            (deref expected)
-            (tc-ownership-source-copy source))])]
-    [(ast.AstExpr.ForOwnedState payload)
-      (tc-selected-contextual-result
-        ctx
-        env
-        expected
-        (tc-infer-selected-in-scope
-          env
-          sink
-          tc-infer-selected-for-owned-state
-          ctx
-          env
-          (& payload)
-          syntax
-          (tc-ownership-source-copy source)))]
-    [(ast.AstExpr.ForOwnedStep payload)
-      (tc-infer-selected-for-owned-step
-        ctx
-        env
-        payload
-        syntax
-        (deref expected)
-        (tc-ownership-source-copy source)
-        sink)]
-    [(ast.AstExpr.While condition body)
-      (tc-selected-contextual-result
-        ctx
-        env
-        expected
-        (tc-infer-selected-in-scope
-          env
-          sink
-          tc-infer-selected-while
-          ctx
-          env
-          condition
-          (& body)
-          syntax
-          (tc-ownership-source-copy source)))]
-    [(or (Break) (Continue))
-      (let
-        [break?
-          (match expr
-            [(Break) true]
-            [_ false])]
-        (tc-selected-contextual-result
-          ctx
-          env
-          expected
-          (tc-infer-selected-loop-exit
-            ctx
-            env
-            (let
-              [form : String
-                (if break?
-                  "break"
-                  "continue")]
-              (if (tc-in-loop-target? env)
-                (Ok (Never))
-                (Err
-                  (str_cat.str-cat
-                    (cdiag.compiler-diagnostic-typecheck-tag (ControlFlow))
-                    "typecheck: "
-                    form
-                    " requires enclosing scalar while"))))
-            syntax
-            (tc-ownership-source-copy source)
-            (if break?
-              typed.TypedOperation.Break
-              typed.TypedOperation.Continue)
-            sink)))]
-    [(ast.AstExpr.Call func-id args)
-      (tc-infer-selected-call
-        ctx
-        env
-        func-id
-        args
-        syntax
-        (deref expected)
-        (tc-ownership-source-copy source)
-        sink)]
-    [(ast.AstExpr.MacroExpansion expanded provenance-id macro-name-id)
-      (tc-infer-selected-expansion
-        ctx
-        env
-        expanded
-        provenance-id
-        macro-name-id
-        (deref span)
-        -1
-        syntax
-        (deref expected)
-        (tc-ownership-source-copy source)
-        allow-mut-by-value-borrow
-        ordinary?
-        sink)]
     [(ast.AstExpr.Match match-box)
       (tc-infer-selected-match
         ctx
         env
         match-box
         syntax
+        (deref expected)
+        (tc-ownership-source-copy source)
+        sink)]
+    [(ast.AstExpr.Binary op left-id right-id)
+      (tc-infer-selected-binary
+        ctx
+        env
+        expr
+        syntax
+        op
+        left-id
+        right-id
+        (deref expected)
+        (tc-ownership-source-copy source)
+        sink)]
+    [(Unary op inner-id)
+      (tc-infer-selected-unary
+        ctx
+        env
+        syntax
+        op
+        inner-id
         (deref expected)
         (tc-ownership-source-copy source)
         sink)]
@@ -7182,14 +7287,14 @@
         syntax
         source
         sink)]
-    [(ast.AstExpr.Unsafe exprs)
-      (tc-infer-selected-unsafe
+    [(ast.AstExpr.Ann inner-id ty-id)
+      (tc-infer-selected-ann
         ctx
         env
-        exprs
+        inner-id
+        ty-id
         syntax
         (deref expected)
-        (deref span)
         (tc-ownership-source-copy source)
         sink)]
     [(ast.AstExpr.Cast inner-id ty-id)
@@ -7205,120 +7310,16 @@
           syntax
           (tc-ownership-source-copy source)
           sink))]
-    [(ast.AstExpr.PtrNull ty-id)
+    [(ast.AstExpr.Return value-id)
       (tc-selected-contextual-result
         ctx
         env
         expected
-        (tc-infer-selected-ptr-null
-          ctx
-          ty-id
-          syntax
-          (tc-ownership-source-copy source)
-          sink))]
-    [(ast.AstExpr.PtrNullCheck inner-id)
-      (tc-selected-contextual-result
-        ctx
-        env
-        expected
-        (tc-infer-selected-pointer-unary
+        (tc-infer-selected-return
           ctx
           env
-          3
-          inner-id
-          -1
-          syntax
-          (tc-ownership-source-copy source)
-          sink))]
-    [(ast.AstExpr.PtrAddrOf place-id)
-      (tc-selected-contextual-result
-        ctx
-        env
-        expected
-        (tc-infer-selected-ptr-addr-of
-          ctx
-          env
-          place-id
-          syntax
-          (tc-ownership-source-copy source)
-          sink))]
-    [(ast.AstExpr.PtrRead ptr-id)
-      (tc-selected-contextual-result
-        ctx
-        env
-        expected
-        (tc-infer-selected-ptr-read
-          ctx
-          env
-          ptr-id
-          syntax
-          (tc-ownership-source-copy source)
-          sink))]
-    [(ast.AstExpr.PtrWrite ptr-id value-id)
-      (tc-selected-contextual-result
-        ctx
-        env
-        expected
-        (tc-infer-selected-ptr-write
-          ctx
-          env
-          ptr-id
+          (tc-context-expr-get ctx value-id)
           value-id
-          syntax
-          (tc-ownership-source-copy source)
-          sink))]
-    [(ast.AstExpr.PtrOffset ptr-id offset-id)
-      (tc-selected-contextual-result
-        ctx
-        env
-        expected
-        (tc-infer-selected-ptr-offset
-          ctx
-          env
-          ptr-id
-          offset-id
-          syntax
-          (tc-ownership-source-copy source)
-          sink))]
-    [(ast.AstExpr.PtrCast ptr-id target-id)
-      (tc-selected-contextual-result
-        ctx
-        env
-        expected
-        (tc-infer-selected-pointer-unary
-          ctx
-          env
-          0
-          ptr-id
-          target-id
-          syntax
-          (tc-ownership-source-copy source)
-          sink))]
-    [(ast.AstExpr.PtrToInt ptr-id)
-      (tc-selected-contextual-result
-        ctx
-        env
-        expected
-        (tc-infer-selected-pointer-unary
-          ctx
-          env
-          1
-          ptr-id
-          -1
-          syntax
-          (tc-ownership-source-copy source)
-          sink))]
-    [(ast.AstExpr.IntToPtr value-id target-id)
-      (tc-selected-contextual-result
-        ctx
-        env
-        expected
-        (tc-infer-selected-pointer-unary
-          ctx
-          env
-          2
-          value-id
-          target-id
           syntax
           (tc-ownership-source-copy source)
           sink))]
@@ -7331,108 +7332,16 @@
         (deref expected)
         (tc-ownership-source-copy source)
         sink)]
-    [(ast.AstExpr.InArena arena-id body)
-      (let
-        [saved : TcTypeEnvScopedRuntimeSave
-          (tc-type-env-scoped-runtime-enter-env! env)]
-        [result : (TcSelectedResult store lease intern bind)
-          (tc-infer-selected-in-arena-at
-            ctx
-            env
-            arena-id
-            body
-            syntax
-            (deref expected)
-            (tc-ownership-source-copy source)
-            sink)]
-        (tc-type-env-scoped-runtime-restore! saved)
-        result)]
-    [(ast.AstExpr.WithRegion region body)
-      (tc-infer-selected-with-region
-        ctx
-        env
-        region
-        body
-        syntax
-        (deref expected)
-        (tc-ownership-source-copy source)
-        sink)]
-    [(ast.AstExpr.WithScratch body)
-      (tc-infer-selected-scratch
-        ctx
-        env
-        -1
-        body
-        -1
-        syntax
-        (deref expected)
-        (tc-ownership-source-copy source)
-        sink)]
-    [(ast.AstExpr.WithEscape scratch-id body)
-      (tc-infer-selected-scratch
-        ctx
-        env
-        scratch-id
-        body
-        -1
-        syntax
-        (deref expected)
-        (tc-ownership-source-copy source)
-        sink)]
-    ;; The clone-out step reads only the body result: the form's ownership
-    ;; flow is its scratch form's, and its type the step's.
-    [(ast.AstExpr.CloneOut form-box step-box)
-      (match (tc-clone-out-form ctx form-box)
-        [(ast.AstExpr.WithEscape scratch-id body)
-          (tc-infer-selected-scratch
-            ctx
-            env
-            scratch-id
-            (& body)
-            step-box
-            syntax
-            (deref expected)
-            (tc-ownership-source-copy source)
-            sink)]
-        [(ast.AstExpr.WithScratch body)
-          (tc-infer-selected-scratch
-            ctx
-            env
-            -1
-            (& body)
-            step-box
-            syntax
-            (deref expected)
-            (tc-ownership-source-copy source)
-            sink)]
-        [_
-          (TcSelectedResult.Err
-            "typecheck: clone-out step without a scratch form"
-            sink)])]
-    ;; A compile-time value is computed before the program runs: at run time
-    ;; it is a fresh value with no operands.
-    [(ast.AstExpr.Comptime inner-id)
-      (match (tc-infer-comptime-type ctx env inner-id (deref expected))
-        [(ResultTcType.Err message) (TcSelectedResult.Err message sink)]
-        [(ResultTcType.Ok ty)
-          (match sink
-            [(TcSelectedSink.Query)
-              (TcSelectedResult.Ok
-                ty
-                (tc-selected-occ-none)
-                TcSelectedSink.Query)]
-            [_
-              (if (tc-selected-call-type-ok? ctx (& ty))
-                (tc-selected-publish-nullary-variant
-                  ty
-                  syntax
-                  (tc-ownership-source-copy source)
-                  sink)
-                (tc-selected-unrepresented (ResultTcType.Ok ty) sink))])])]
     [_
-      (TcSelectedResult.Err
-        "typecheck: unexpected span wrapper in selected body"
-        sink)]))
+      (let
+        [frame
+          (TcSelectedInnerFrame
+            expected
+            source
+            span
+            allow-mut-by-value-borrow
+            ordinary?)]
+        (tc-infer-selected-inner-body-agg ctx env expr syntax (& frame) sink))]))
 
 ;; --- Unsafe blocks and macro expansions (#8449) ------------------------------
 ;; Most operands already have their own ID policy. A span-sensitive node
@@ -23434,6 +23343,78 @@
   (Empty)
   (Operands (__tl_dyn-array TcCallOperandEvidence)))
 
+(define (tc-selected-call-post-fast?
+  [lifetime? : bool]
+  [owner-kind : i64]
+  [atomic-owner-seen? : bool]
+  [send-type : (& send-type ast.AstMaybeType)]) : bool
+  (and
+    (not lifetime?)
+    (= owner-kind (tc-arena-owner-kind-none))
+    (not atomic-owner-seen?)
+    (match send-type
+      [(ast.AstMaybeType.No) true]
+      [_ false])))
+
+(define (tc-check-selected-signature-post-steps
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [owner-kind : i64]
+  [ended : TcSelectedBrands]
+  [summary : (& summary TcCallArgumentSummary)]
+  [syntax : typed.TypedSyntax]
+  [source : (& source ownership.OwnershipSource)]
+  [published : (TcSelectedResult store lease intern bind)])
+  (:cold) : (TcSelectedResult store lease intern bind)
+  (let
+    [s2
+      (if tc-atomic-arena-owner-seen?
+        (tc-selected-after-value-release-checks
+          ctx
+          env
+          (tc-clone-name-id-list (& ended.brands))
+          syntax
+          source
+          (if (!= owner-kind (tc-arena-owner-kind-none))
+            (tc-selected-lender-site published)
+            published))
+        (if (!= owner-kind (tc-arena-owner-kind-none))
+          (tc-selected-lender-site published)
+          published))]
+    [s3
+      (tc-selected-with-thread-users
+        ctx
+        env
+        (match (& summary.send-type)
+          [(ast.AstMaybeType.Some ty)
+            (tc-type-atomic-arena-owner-regions env ty)]
+          [_ Nil])
+        syntax
+        (tc-ownership-source-copy source)
+        (tc-selected-with-release-checks
+          ctx
+          env
+          (tc-clone-name-id-list (& ended.brands))
+          syntax
+          (tc-ownership-source-copy source)
+          (tc-selected-with-region-ends
+            ctx
+            env
+            ended.brands
+            ended.args
+            syntax
+            (tc-ownership-source-copy source)
+            s2)))]
+    (if tc-atomic-arena-owner-seen?
+      (tc-selected-with-unjoined-thread-users
+        ctx
+        env
+        (tc-clone-name-id-list (& summary.lost-thread-owners))
+        syntax
+        source
+        s3)
+      s3)))
+
 (define (tc-infer-selected-call-args
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -23475,7 +23456,7 @@
     (while (and (< index args.len) (< index param-count))
       (let
         [arg-id : i64 (ast.ast-expr-list-get args index 0)]
-        [arg : ast.AstExpr (tc-context-expr-get ctx arg-id)]
+        [a (tc-expr-row-box (tc-context-expr-segment-bases ctx) arg-id)]
         [want : ast.AstType
           (tc-type-strip-invalidate
             (ast.ty-node-get
@@ -23507,7 +23488,7 @@
                 [(Err message)
                   (return
                     (TcSelectedCallArgsResult.Err
-                      (tc-ctx-locate-error ctx (& arg) message)
+                      (tc-ctx-locate-error ctx (& (deref a)) message)
                       sink))])]
             [child : TcSelectedOccurrence (tc-selected-occ-none)]
             [actual : ResultTcType
@@ -23521,7 +23502,7 @@
                             (tc-call-temporary-borrow-arg?
                               ctx
                               env
-                              (& (tc-context-expr-get ctx arg-id))))
+                              (& (deref a))))
                           (tc-type-eq ty (deref (& want))))]
                       [_ false]))
                   (match first
@@ -23536,7 +23517,7 @@
                     params
                     index
                     arg-id
-                    (& arg)
+                    (& (deref a))
                     (& effective)
                     (& want)
                     constructor?
@@ -23549,8 +23530,8 @@
                         (TcSelectedCallArgsResult.Err
                           (if (tc-call-explicit-borrow-expr?
                             (tc-context-expr-bases ctx)
-                            (& (tc-context-expr-get ctx arg-id)))
-                            (tc-ctx-locate-error ctx (& arg) message)
+                            (& (deref a)))
+                            (tc-ctx-locate-error ctx (& (deref a)) message)
                             message)
                           next))]
                     [(TcSelectedResult.Ok ty occurrence next)
@@ -23619,14 +23600,19 @@
                     got)]
                 [(Err message)
                   (return (TcSelectedCallArgsResult.Err message sink))])]
-            (match (tc-match-call-type-for-expected ctx env (& arg) got want)
+            (match (tc-match-call-type-for-expected
+              ctx
+              env
+              (& (deref a))
+              got
+              want)
               [(TcInferredTypeMatch.Compatible _) unit]
               [(TcInferredTypeMatch.Mismatch actual)
                 (return
                   (TcSelectedCallArgsResult.Err
                     (tc-ctx-locate-error
                       ctx
-                      (& arg)
+                      (& (deref a))
                       (tc-type-mismatch-message-in-context
                         ctx
                         env
@@ -25218,72 +25204,22 @@
                                       (not indirect?)
                                       (tc-selected-occ-selected? callee))
                                     after)]
-                                [step1 : (TcSelectedResult
-                                  store
-                                  lease
-                                  intern
-                                  bind)
-                                  (if (!= owner-kind (tc-arena-owner-kind-none))
-                                    (tc-selected-lender-site published)
-                                    published)]
-                                [step2 : (TcSelectedResult
-                                  store
-                                  lease
-                                  intern
-                                  bind)
-                                  (if tc-atomic-arena-owner-seen?
-                                    (tc-selected-after-value-release-checks
+                                [step4
+                                  (if (tc-selected-call-post-fast?
+                                    lifetime?
+                                    owner-kind
+                                    tc-atomic-arena-owner-seen?
+                                    (& summary.send-type))
+                                    published
+                                    (tc-check-selected-signature-post-steps
                                       ctx
                                       env
-                                      (tc-clone-name-id-list (& ended.brands))
+                                      owner-kind
+                                      ended
+                                      (& summary)
                                       syntax
                                       (& source)
-                                      step1)
-                                    step1)]
-                                [step3 : (TcSelectedResult
-                                  store
-                                  lease
-                                  intern
-                                  bind)
-                                  (tc-selected-with-thread-users
-                                    ctx
-                                    env
-                                    (match (& summary.send-type)
-                                      [(ast.AstMaybeType.Some ty)
-                                        (tc-type-atomic-arena-owner-regions
-                                          env
-                                          ty)]
-                                      [_ Nil])
-                                    syntax
-                                    (tc-ownership-source-copy (& source))
-                                    (tc-selected-with-release-checks
-                                      ctx
-                                      env
-                                      (tc-clone-name-id-list (& ended.brands))
-                                      syntax
-                                      (tc-ownership-source-copy (& source))
-                                      (tc-selected-with-region-ends
-                                        ctx
-                                        env
-                                        ended.brands
-                                        ended.args
-                                        syntax
-                                        (tc-ownership-source-copy (& source))
-                                        step2)))]
-                                [step4 : (TcSelectedResult
-                                  store
-                                  lease
-                                  intern
-                                  bind)
-                                  (if tc-atomic-arena-owner-seen?
-                                    (tc-selected-with-unjoined-thread-users
-                                      ctx
-                                      env
-                                      summary.lost-thread-owners
-                                      syntax
-                                      (& source)
-                                      step3)
-                                    step3)]
+                                      published))]
                                 (if adapt-before?
                                   step4
                                   (tc-selected-contextual-result
@@ -74596,11 +74532,97 @@
 ;; Arms are tested in order; the first matching predicate wins.
 ;; Classify `raw-name`. A runtime identity is classified with shadowing off.
 ;; Macro hygiene passes -1 when checking a name without call operands.
-(define (tc-call-builtin-name
+(define (tc-builtin-filter-may-contain? [words : (Ptr i64)] [id : i64]) : bool
+  (let
+    [h : i64 (bit-xor id (shr id 7))]
+    [h : i64 (bit-xor h (shr h 13))]
+    (!=
+      (bit-and
+        (unsafe
+          (ptr-read (ptr-offset words (+ 3 (bit-and (shr h 6) 63)))))
+        (shl 1 (bit-and h 63)))
+      0)))
+
+(define (tc-builtin-filter-ensure-cold! [state : TcJobState] [addr : i64])
+  (:cold) : i64
+  (cbi.compiler-builtin-refresh!)
+  (let
+    [rows
+      "size-of|align-of|offset-of|__tl_string_length|string-length|array-length|length|__tl_array-length|slice-view|slice-mut-view|slice-split-at|slice-split-at-mut|__tl_bytes-view|__tl_bytes-mut-view|__tl_string_ref|string-ref|char-at|atomic-load|atomic-store!|atomic-add!|atomic-fetch-add!|atomic-cas!|volatile-load|volatile-store!|arena-make-atomic|arena-make|make-atomic|make|tls-current-arena|tls-current-arena-set!|__tl_string_eq|__tl_string_to_int|eq|string-eq|string=?|string-append|string-concat|__tl_float_sqrt|__tl_float_to_bits|__tl_float_from_bits|__tl_float_mul_add|c-fn-check|cpuid-eax|cpuid-ebx|cpuid-ecx|cpuid-edx|xgetbv|program-argc|program-argv|program-envp|syscall|append|concat|>int|error|comptime-error|borrowed-owner-hook|module-value?|module-value-type|type-info|type-kind|type-key|type-nominal-module|type-nominal-name|struct-field-count|enum-variant-count|array-element-type|array-dynamic?|tuple-element-count|function-param-count|function-return-type|box-element-type|reference-element-type|type-expr|type-cleanup-owning?|type-cleanup-function|type-declared-align|struct-field-name|struct-field-type|enum-variant-name|enum-variant-payload-count|enum-variant-payload-type|tuple-element-type|function-param-type|struct-field-declared-align"]
+    (unsafe
+      (when
+        (= addr 0)
+        (in-arena
+          (arena.from-raw-handle (tc-job-state-field state owner-arena i64))
+          (set!
+            addr
+            (cast
+              (ptr->int
+                (ptr-cast
+                  (__tl_array-data (__tl_make-array i64 67))
+                  : (Ptr i64)))
+              : i64))
+          (tc-job-state-set-field! state builtin-name-filter-address addr)))
+      (let
+        [words (int->ptr (cast addr : u64) : (MutPtr i64))]
+        [session (ci.intern-source-name-session-capture-active)]
+        [i : i64 3]
+        [limit (string.string-length rows)]
+        [index : i64 0]
+        (while (< i 67)
+          (ptr-write! (ptr-offset words i) 0)
+          (set! i (+ i 1)))
+        (ptr-write! words cbi.compiler-builtin-generation)
+        (ptr-write! (ptr-offset words 1) session.table-id)
+        (ptr-write! (ptr-offset words 2) session.source-count)
+        (in-arena
+          (arena.from-raw-handle (tc-job-state-field state owner-arena i64))
+          (while (< index limit)
+            (let
+              [bar (string.index-of-byte rows index 124)]
+              [end
+                (if (< bar 0)
+                  limit
+                  bar)]
+              [name : String
+                (string-from-bytes
+                  (ptr-offset (string-data rows) index)
+                  (- end index))]
+              (match (ci.intern-source-name-session-lookup (& session) (& name))
+                [(ci.InternLookupFound id)
+                  (let
+                    [h (bit-xor id (shr id 7))]
+                    [h (bit-xor h (shr h 13))]
+                    [slot (ptr-offset words (+ 3 (bit-and (shr h 6) 63)))]
+                    (ptr-write!
+                      slot
+                      (bit-or (ptr-read slot) (shl 1 (bit-and h 63)))))]
+                [(ci.InternLookupMissing) unit])
+              (set! index (+ end 1)))))))
+    addr))
+
+(define (tc-builtin-filter-ensure! [state : TcJobState]) : i64
+  (if (<= state.address 0)
+    0
+    (let
+      [addr (tc-job-state-field state builtin-name-filter-address i64)]
+      (if (and
+        (!= addr 0)
+        (unsafe
+          (let
+            [w (int->ptr (cast addr : u64) : (Ptr i64))]
+            (and
+              (= (ptr-read w) cbi.compiler-builtin-generation)
+              (= (ptr-read (ptr-offset w 1)) (ci.intern-active-table-id))))))
+        addr
+        (tc-builtin-filter-ensure-cold! state addr)))))
+
+(define (tc-call-builtin-name-classify
   [ctx : TcContext]
   [env : TcTypeEnv]
   [raw-name : i64]
-  [arg-count : i64]) : TcCallBuiltinName
+  [arg-count : i64])
+  (:cold) : TcCallBuiltinName
   (let
     [runtime-head? : bool
       (tc-runtime-identity-head? (tc-context-structural-session ctx) raw-name)]
@@ -74719,7 +74741,7 @@
               1]
             [(tc-string-length-helper-call-id? ctx env name-id lookup-id) 2]
             [(tc-slice-call-split? slice-call-kind) 3]
-            [(not (= slice-call-kind TcSliceViewCallKind.None)) 4]
+            [(!= slice-call-kind TcSliceViewCallKind.None) 4]
             ;; `length` can also name an ordinary function of another arity.
             [(and
                 (cbi.compiler-builtin-typecheck-length-call-id? name-id)
@@ -74738,7 +74760,7 @@
                 (cbi.compiler-builtin-typecheck-atomic-pointer-name? (& name))
                 (not (tc-source-value-bound-id? ctx env name-id)))
               8]
-            [(not (= arena-owner-kind (tc-arena-owner-kind-none))) 9]
+            [(!= arena-owner-kind (tc-arena-owner-kind-none)) 9]
             [(and
                 (cbi.compiler-builtin-typecheck-tls-current-arena-id? name-id)
                 (not (tc-source-value-bound-id? ctx env name-id)))
@@ -74837,6 +74859,42 @@
             arm)
           arena-owner-kind
           slice-call-kind)))))
+
+(define (tc-call-builtin-name
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [raw-name : i64]
+  [arg-count : i64]) : TcCallBuiltinName
+  (let
+    [s (tc-context-structural-session ctx)]
+    [fa
+      (if (and
+        (>= raw-name 0)
+        (not (tc-runtime-identity-head? s raw-name))
+        (not (tc-hygiene-global-name-id? s raw-name))
+        (< (tc-name-first-dot-id s raw-name) 0)
+        (not (ci.intern-qualified? raw-name)))
+        (tc-builtin-filter-ensure! ctx.job-state)
+        0)]
+    (if (and
+      (!= fa 0)
+      (unsafe
+        (let
+          [w (int->ptr (cast fa : u64) : (Ptr i64))]
+          (and
+            (< raw-name (ptr-read (ptr-offset w 2)))
+            (not (tc-builtin-filter-may-contain? w raw-name))))))
+      (let
+        [d (tc-selected-call-declared-function ctx env raw-name)]
+        (TcCallBuiltinName
+          (ci.intern-str raw-name)
+          raw-name
+          raw-name
+          d
+          (tc-arena-safe-call-arm (tc-arena-safe-call-kind-declared ctx d))
+          (tc-arena-owner-kind-none)
+          TcSliceViewCallKind.None))
+      (tc-call-builtin-name-classify ctx env raw-name arg-count))))
 
 (define (tc-builtin-start
   [ctx : TcContext]
