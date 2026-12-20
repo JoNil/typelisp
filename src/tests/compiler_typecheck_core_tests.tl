@@ -23451,6 +23451,8 @@
   (let
     [user-a : i64 (ci.intern "ordinary_user_fn_alpha")]
     [user-b : i64 (ci.intern "ordinary_user_fn_beta")]
+    [comptime-type-info-id : i64 (ci.intern "comptime/type-info")]
+    [stdlib-string-len-id : i64 (ci.intern "stdlib/string/string-length")]
     [slice-id : i64 (ci.intern "slice-view")]
     [atomic-id : i64 (ci.intern "atomic-load")]
     [state : tc_core.TcJobState (tc_core.tc-job-state-new)]
@@ -23513,6 +23515,47 @@
     (test.assert-true
       (not (tc_core.tc-builtin-filter-may-contain? words user-b))
       "ordinary user fn beta misses filter")
+    (let
+      [pool-len0 : i64
+        (unsafe
+          (ptr-read (ptr-offset words 2)))]
+      [pools : ast.AstNodePoolContext
+        (ast.ast-node-pool-context-new-with-capacities 16 16)]
+      [ctx : tc_core.TcContext
+        (tc_core.tc-context-new-with-source-names-and-job-state
+          (ast.ast-program (ast.ast-decl-list-new))
+          (csym.compiler-symbols-empty)
+          (csym.compiler-registries-empty)
+          ""
+          cbi.compiler-builtin-id-fix-empty
+          pools
+          (ci.intern-source-name-session-capture-active-handle)
+          state)]
+      [env : tc_core.TcTypeEnv (tc_core.tc-type-env-new)]
+      [comptime-info : tc_core.TcCallBuiltinName
+        (tc_core.tc-call-builtin-name ctx env comptime-type-info-id 1)]
+      [stdlib-len-info : tc_core.TcCallBuiltinName
+        (tc_core.tc-call-builtin-name ctx env stdlib-string-len-id 1)]
+      (test.assert-true
+        (< comptime-type-info-id pool-len0)
+        "comptime/type-info is source-interned before filter build")
+      (test.assert-true
+        (< stdlib-string-len-id pool-len0)
+        "stdlib/string/string-length is source-interned before filter build")
+      (test.assert-true
+        (ci.intern-qualified? comptime-type-info-id)
+        "comptime/type-info is slash-qualified")
+      (test.assert-true
+        (ci.intern-qualified? stdlib-string-len-id)
+        "stdlib/string/string-length is slash-qualified")
+      (test.assert-i64-eq
+        comptime-info.arm
+        18
+        "comptime/type-info bypasses bare-name bloom filter and resolves to arm 18")
+      (test.assert-i64-eq
+        stdlib-len-info.arm
+        2
+        "stdlib/string/string-length bypasses bare-name bloom filter and resolves to arm 2"))
     (let
       [late-id : i64 (ci.intern "volatile-store!")]
       [pool-len1 : i64

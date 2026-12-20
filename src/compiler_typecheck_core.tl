@@ -74872,7 +74872,8 @@
         (>= raw-name 0)
         (not (tc-runtime-identity-head? s raw-name))
         (not (tc-hygiene-global-name-id? s raw-name))
-        (< (tc-name-first-dot-id s raw-name) 0))
+        (< (tc-name-first-dot-id s raw-name) 0)
+        (not (ci.intern-qualified? raw-name)))
         (tc-builtin-filter-ensure! ctx.job-state)
         0)]
     (if (and
