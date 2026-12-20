@@ -1,0 +1,6 @@
+# Safe TypeLisp regression for bounds_group AddrOf soundness (#12288).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+bounds_group_replace_m1_oob|all|0,1,2|tests/integration/bounds_group_replace_index.tl|134|-|0 9 8|stdlib/io.tl stdlib/string.tl|expected-stderr:tl: $SRC:13:23: array index out of bounds: index=9 length=8\n
+bounds_group_replace_m1_ok|all|0,1,2|tests/integration/bounds_group_replace_index.tl|30|-|1 0 8|stdlib/io.tl stdlib/string.tl|-
+bounds_group_replace_m0_oob|all|0,1,2|tests/integration/bounds_group_replace_index.tl|134|-|2 9 4|stdlib/io.tl stdlib/string.tl|expected-stderr:tl: $SRC:31:30: array index out of bounds: index=9 length=4\n
