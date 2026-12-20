@@ -108987,7 +108987,7 @@ i0.cont:
       [(Result out changed?)
         (if changed?
           out
-          (ir.clone-compiler-ir-block-list (& blocks)))])))
+          (ir.clone-compiler-ir-block-list blocks))])))
 
 (define (opt-successor-sink-function-with-context-result
   [type-segment-bases : i64]
@@ -115132,7 +115132,7 @@ other:
         (if changed?
           (opt.OptBlockListPassResult.Result next true)
           (opt.OptBlockListPassResult.Result
-            (ir.clone-compiler-ir-block-list (& blocks))
+            (ir.clone-compiler-ir-block-list blocks)
             false))])))
 
 (define (opt-test-bounds-dom-blocks-with-context-result
@@ -115227,7 +115227,7 @@ other:
     [(Result rewritten changed?)
       (if changed?
         rewritten
-        (ir.clone-compiler-ir-block-list (& blocks)))]))
+        (ir.clone-compiler-ir-block-list blocks))]))
 
 (define (opt-test-dce-instr-seq-array
   [items : (__tl_dyn-array i32)]

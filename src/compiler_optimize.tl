@@ -49784,23 +49784,17 @@
                 (array-ref slots i)
                 (ir.compiler-ir-block-seq-ref orig-seq i)))
             (ir.CompilerIrBlockSeq slots orig-seq.len))])]
-    (let
-      [index : OptCfgIndex (opt-cfg-index-build-tail-only blocks)]
-      [uses (opt-use-cache-counts cache frame blocks)]
-      [changed : bool false]
-      [next-frame : i64 frame]
-      (when
-        index.labels-unique
-        (for [id (iterator.range 0 (ir.compiler-ir-block-seq-count (& seq)))]
-          (when
-            (opt-join-select-try!
-              (& index)
-              uses
-              (&mut seq)
-              (&mut next-frame)
-              id)
-            (set! changed true))))
-      (Result (Array seq) next-frame changed))))
+    [index : OptCfgIndex (opt-cfg-index-build-tail-only blocks)]
+    [uses (opt-use-cache-counts cache frame blocks)]
+    [changed : bool false]
+    [next-frame : i64 frame]
+    (when
+      index.labels-unique
+      (for [id (iterator.range 0 (ir.compiler-ir-block-seq-count (& seq)))]
+        (when
+          (opt-join-select-try! (& index) uses (&mut seq) (&mut next-frame) id)
+          (set! changed true))))
+    (Result (Array seq) next-frame changed)))
 
 (define (opt-join-select-final-pass
   [type-segment-bases : i64]
@@ -64090,7 +64084,7 @@
                 name
                 params
                 storage
-                (& uses)
+                uses
                 (& derived)
                 (ir.compiler-ir-block-seq-borrow seq i))
                 [(Some next-block)
@@ -64367,18 +64361,17 @@
                 [restored : ir.CompilerIrBlockList
                   (match next-blocks
                     [(Array seq)
-                      (begin
-                        (for [i (iterator.range 0 saved-count)]
-                          (match (replace!
-                            (array-ref saved i)
-                            (OptTailrecSavedBlock
+                      (for [i (iterator.range 0 saved-count)]
+                        (match (replace!
+                          (array-ref saved i)
+                          (OptTailrecSavedBlock
+                            -1
+                            (ir.CompilerIrBlock.Block
                               -1
-                              (ir.CompilerIrBlock.Block
-                                -1
-                                (ir.compiler-ir-instr-seq-empty))))
-                            [(OptTailrecSavedBlock index original)
-                              (set! (array-ref seq.slots index) original)]))
-                        (Array seq))])]
+                              (ir.compiler-ir-instr-seq-empty))))
+                          [(OptTailrecSavedBlock index original)
+                            (set! (array-ref seq.slots index) original)]))
+                      (Array seq)])]
                 (Function name params ret vars restored function-abi cold?)))]))]))
 
 ;; --- canonical counted-loop unrolling (x16 straight-line / x2 diamond) -------
@@ -81096,16 +81089,15 @@
     blocks
     (match blocks
       [(Array seq)
-        (begin
-          (for [i (iterator.range 0 saved-count)]
-            (match (replace!
-              (array-ref saved i)
-              (OptBceMbSavedBlock
-                -1
-                (ir.CompilerIrBlock.Block -1 (ir.compiler-ir-instr-seq-empty))))
-              [(OptBceMbSavedBlock index original)
-                (set! (array-ref seq.slots index) original)]))
-          (Array seq))])))
+        (for [i (iterator.range 0 saved-count)]
+          (match (replace!
+            (array-ref saved i)
+            (OptBceMbSavedBlock
+              -1
+              (ir.CompilerIrBlock.Block -1 (ir.compiler-ir-instr-seq-empty))))
+            [(OptBceMbSavedBlock index original)
+              (set! (array-ref seq.slots index) original)]))
+        (Array seq)])))
 
 ;; --- exit-stub phi escapes ----------------------------------------------------
 ;;
@@ -81666,7 +81658,7 @@
                 (ir.CompilerIrBlock.Block
                   label
                   (opt-bce-mb-wire-block-instrs
-                    (& instrs)
+                    instrs
                     (opt-unroll-phi-prefix-count instrs 0)
                     phis
                     (& (opt-copy-env-empty))))]
@@ -81679,7 +81671,7 @@
                         [empty-phis : ir.CompilerIrInstrSeq
                           (ir.compiler-ir-instr-seq-empty)]
                         (opt-bce-mb-wire-block-instrs
-                          (& instrs)
+                          instrs
                           (opt-unroll-phi-prefix-count instrs 0)
                           (&mut empty-phis)
                           (& env))))
@@ -81691,11 +81683,7 @@
               [else
                 (ir.CompilerIrBlock.Block
                   label
-                  (opt-bce-mb-far-rewrite-phis
-                    (& instrs)
-                    wire
-                    far-labels
-                    (& env)))]))
+                  (opt-bce-mb-far-rewrite-phis instrs wire far-labels (& env)))]))
           (opt-bce-mb-far-rewrite! out rest wire far-labels phis env)])]))
 
 (defenum OptBceMbFarResult
@@ -87849,14 +87837,19 @@
           (&mut cell)
           frame)]
       [(Some repaired)
-        (opt-bce-mb-apply-repaired
+        (match (opt-bce-mb-apply-repaired
           doms
           descriptor
           pred-map
           repaired
           shape
           (&mut cell)
-          frame)])))
+          frame)
+          [(Some next-blocks next-frame) (Some next-blocks next-frame)]
+          ;; The repair is speculative until the versioner admits the loop:
+          ;; dropping it also drops the vars it allocated from `cell`, so the
+          ;; caller's original blocks and frame stay paired.
+          [(No _) (No blocks)])])))
 
 (defstruct OptBceMbLoopScan
   (:lifetimes descriptor calls cells pred-map doms all-loops)
@@ -90084,23 +90077,22 @@
                 (array-ref slots i)
                 (ir.compiler-ir-block-seq-ref orig-seq i)))
             (ir.CompilerIrBlockSeq slots orig-seq.len))])]
-    (let
-      [def-labels : (__tl_dyn-array i64)
-        (opt-bce-guard-min-def-labels frame blocks)]
-      [uses (opt-use-cache-counts uses-cache frame blocks)]
-      [changed : bool false]
-      [next-frame : i64 frame]
-      (for [id (iterator.range 0 seq.len)]
-        (when
-          (opt-bce-guard-min-block!
-            (&mut seq)
-            loops
-            uses
-            (& def-labels)
-            (&mut next-frame)
-            id)
-          (set! changed true)))
-      (Result (Array seq) next-frame changed))))
+    [def-labels : (__tl_dyn-array i64)
+      (opt-bce-guard-min-def-labels frame blocks)]
+    [uses (opt-use-cache-counts uses-cache frame blocks)]
+    [changed : bool false]
+    [next-frame : i64 frame]
+    (for [id (iterator.range 0 seq.len)]
+      (when
+        (opt-bce-guard-min-block!
+          (&mut seq)
+          loops
+          uses
+          (& def-labels)
+          (&mut next-frame)
+          id)
+        (set! changed true)))
+    (Result (Array seq) next-frame changed)))
 
 (define (opt-bce-guard-min-function-result
   [context : OptCfgContext]
@@ -110733,9 +110725,8 @@
                   ssa-verdict
                   (opt-pass-with-frame-blocks frame blocks s))]
               [(No blocks)
-                (begin
-                  (opt-pass-restore-blocks! (&mut s) blocks)
-                  s)]))
+                (opt-pass-restore-blocks! (&mut s) blocks)
+                s]))
           s))]
     [s
       (opt-stage
@@ -112072,8 +112063,7 @@
                         (& env)
                         (& context)
                         taken)
-                      (Result taken false))]
-                  [_ (Result taken false)])
+                      (Result taken false))])
                 (Result taken false))]
             (match stage1
               [(Result sccp-blocks sccp-changed?)
@@ -123303,8 +123293,7 @@
 (define (opt-inline-caller-const-var?
   [table : (& table OptInlineLiteralTable)]
   [blocks : (& blocks ir.CompilerIrBlockList)]
-  [var : i64]
-  [fuel : i64]) : bool
+  [var : i64]) : bool
   (and (>= var 0) (< var table.dense-cap) (array-ref table.const-ok var)))
 
 (define (opt-inline-caller-value-const?
@@ -123315,7 +123304,7 @@
       (opt-inline-checked-literal-table-ensure! caller-blocks)
       (match (& (array-ref opt-inline-checked-literal-table 0))
         [(OptMaybeInlineLiteralTable.Some table)
-          (opt-inline-caller-const-var? table caller-blocks var 4)]
+          (opt-inline-caller-const-var? table caller-blocks var)]
         [_ false])]
     [_ (opt-inline-value-constant? v)]))
 
@@ -125747,9 +125736,9 @@
   [shallow-loop-map : (& opt_i64_i64_map.Map)]
   [representations : (& ir.CompilerIrRepresentationIndex)]) : OptInlineSpanBlocks
   (match blocks
-    [(ir.CompilerIrBlockList.Array __blocks)
+    [(ir.CompilerIrBlockList.Array blocks-owned)
       (let
-        [count : i64 (ir.compiler-ir-block-seq-count __blocks)]
+        [count : i64 (ir.compiler-ir-block-seq-count blocks-owned)]
         [out : ir.CompilerIrBlockBuilder
           (ir.compiler-ir-block-builder-with-capacity count)]
         [at : i64 0]
@@ -125772,7 +125761,7 @@
         (while (< at count)
           (let
             [block : ir.CompilerIrBlock
-              (ir.compiler-ir-block-seq-take! (&mut __blocks) at)]
+              (ir.compiler-ir-block-seq-take! (&mut blocks-owned) at)]
             (match block
               [(Block label instrs)
                 (set!
@@ -126469,9 +126458,9 @@
   [source-spans : (& source-spans ir.CompilerSourceSpans)]
   [out-spans : ir.CompilerSourceSpans]) : OptInlineSpanBlocks
   (match blocks
-    [(ir.CompilerIrBlockList.Array __blocks)
+    [(ir.CompilerIrBlockList.Array blocks-owned)
       (let
-        [count : i64 (ir.compiler-ir-block-seq-count __blocks)]
+        [count : i64 (ir.compiler-ir-block-seq-count blocks-owned)]
         [out : ir.CompilerIrBlockBuilder
           (ir.compiler-ir-block-builder-with-capacity count)]
         [vars-now : i64 vars]
@@ -126479,7 +126468,7 @@
         (for [at (iterator.range 0 count)]
           (let
             [block : ir.CompilerIrBlock
-              (ir.compiler-ir-block-seq-take! (&mut __blocks) at)]
+              (ir.compiler-ir-block-seq-take! (&mut blocks-owned) at)]
             (match block
               [(Block label instrs)
                 (let
@@ -130965,12 +130954,12 @@
     (if (not any-changed?)
       blocks
       (match blocks
-        [(ir.CompilerIrBlockList.Array __blocks)
+        [(ir.CompilerIrBlockList.Array blocks-owned)
           (let
             [out : ir.CompilerIrBlockBuilder
               (ir.compiler-ir-block-builder-with-capacity count)]
             (for [at (iterator.range 0 count)]
-              (match (ir.compiler-ir-block-seq-take! (&mut __blocks) at)
+              (match (ir.compiler-ir-block-seq-take! (&mut blocks-owned) at)
                 [(Block label instrs)
                   (match (replace! (array-ref changes at) (OptMaybeInstrSeq.No))
                     [(OptMaybeInstrSeq.Some new-instrs)
@@ -146545,12 +146534,14 @@
               (for [id (iterator.range 0 count)]
                 (set! (array-ref exits id) (opt-pure-call-table-empty)))
               (match blocks
-                [(ir.CompilerIrBlockList.Array __blocks)
+                [(ir.CompilerIrBlockList.Array blocks-owned)
                   (for [id (iterator.range 0 count)]
                     (let
                       [entry : OptPureCallTable
                         (opt-pure-call-entry-table index (& exits) id)]
-                      (match (ir.compiler-ir-block-seq-take! (&mut __blocks) id)
+                      (match (ir.compiler-ir-block-seq-take!
+                        (&mut blocks-owned)
+                        id)
                         [(Block label instrs)
                           (match (opt-pure-call-block
                             call-memory
