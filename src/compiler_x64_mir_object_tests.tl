@@ -4626,3 +4626,131 @@ sib_empty_base:
                 (array-ref metrics.fn-code-bytes 3)
                 (array-ref metrics.fn-code-bytes 4)))
             "total-code-bytes equals sum of per-function code bytes"))))))
+
+(test
+  mir-wave-tiled-fallback-reasons-linux-win64-poison
+  ;; Exercise wave-tiled O2 MIR (>32 IPRA-independent functions crossing B=32)
+  ;; when functions inside both wave 0 and wave 1 fail precheck (`sym-crypto`):
+  ;; each fallback must be recorded with its exact reason while surrounding
+  ;; wave-planned functions emit via MIR under active arena poisoning.
+  (tl_arena_poison_enable)
+  (let
+    [sb : text_buf.TextBuf (text_buf.empty)]
+    (for [i (iterator.range 0 40)]
+      (let
+        [s : String (string.int->string i)]
+        [fname : String
+          (cond
+            [(= i 5) "crypto_wave0"]
+            [(= i 35) "crypto_wave1"]
+            [else (str_cat.str-cat "wave_leaf_" (& s))])]
+        (set!
+          sb
+          (text_buf.append
+            sb
+            (str_cat.str-cat
+              (str_cat.str-cat "(define (" (& fname))
+              (str_cat.str-cat
+                " [x : i64]) : i64 (+ (* x 5) "
+                (str_cat.str-cat (& s) "))\n")))))))
+    (set!
+      sb
+      (text_buf.append
+        sb
+        "(define (wave_fb_caller [a : i64]) : i64\n  (let\n    [acc : i64 a]"))
+    (for [i (iterator.range 0 40)]
+      (let
+        [s : String (string.int->string i)]
+        [fname : String
+          (cond
+            [(= i 5) "crypto_wave0"]
+            [(= i 35) "crypto_wave1"]
+            [else (str_cat.str-cat "wave_leaf_" (& s))])]
+        (set!
+          sb
+          (text_buf.append
+            sb
+            (str_cat.str-cat
+              (str_cat.str-cat "\n    (set! acc (+ acc (" (& fname))
+              " a)))")))))
+    (set! sb (text_buf.append sb "\n    acc))\n"))
+    (let
+      [source : String (text_buf.render sb)]
+      (for [ti (iterator.range 0 2)]
+        (let
+          [target
+            (if (= ti 0)
+              (be_state.CompilerBackendTarget.Linux)
+              (be_state.CompilerBackendTarget.Windows))]
+          (match (backend.compiler-backend-lower-source-for-target
+            (string.copy (& source))
+            target)
+            [(Ok prog spans owner)
+              (let
+                [pools (ast.ast-node-pool-reader-context-current)]
+                [ps (profile_state.compiler-profile-state-new)]
+                [bs
+                  (be_state.compiler-backend-state-new
+                    (ci.intern-compat-state-capture-active))]
+                (be_state.compiler-backend-state-set-opt-level! bs 2)
+                (be_state.compiler-backend-state-set-scalar-registers-enabled!
+                  bs
+                  true)
+                (let
+                  [ou
+                    (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+                      bs
+                      pools
+                      prog
+                      target
+                      (be_state.CompilerBackendMode.Scalar)
+                      spans
+                      false
+                      false
+                      ps)
+                      [(Ok u) u]
+                      [(Err _)
+                        (io.panic "wave-tiled O2 MIR fallback test failed")])]
+                  [metrics (mir_obj.mir-object-unit-code-bytes (& ou))]
+                  [obj
+                    (unwrap-object
+                      (mir_obj.mir-object-unit-assemble (& ou) false))]
+                  [w0-reason : String ""]
+                  [w1-reason : String ""]
+                  (test.assert-true
+                    (>= ou.fn-units.len 39)
+                    "wave-tiled O2 MIR emitted >=39 non-fallback functions across B=32 boundary")
+                  (test.assert-i64-eq
+                    ou.fn-fallbacks.len
+                    2
+                    "wave-tiled O2 MIR recorded both crypto fallbacks across waves")
+                  (for [i (iterator.range 0 ou.fn-fallbacks.len)]
+                    (let
+                      [fb (& (array-ref ou.fn-fallbacks.slots i))]
+                      (when
+                        (string.contains (& fb.symbol) "crypto_wave0")
+                        (set! w0-reason (string.copy (& fb.reason))))
+                      (when
+                        (string.contains (& fb.symbol) "crypto_wave1")
+                        (set! w1-reason (string.copy (& fb.reason))))))
+                  (test.assert-true
+                    (string.eq (& w0-reason) "precheck:sym-crypto")
+                    "wave 0 fallback recorded precheck:sym-crypto")
+                  (test.assert-true
+                    (string.eq (& w1-reason) "precheck:sym-crypto")
+                    "wave 1 fallback recorded precheck:sym-crypto")
+                  (test.assert-true
+                    (string.contains (& ou.legacy-asm) "crypto_wave0")
+                    "crypto_wave0 emitted in legacy-asm")
+                  (test.assert-true
+                    (string.contains (& ou.legacy-asm) "crypto_wave1")
+                    "crypto_wave1 emitted in legacy-asm")
+                  (test.assert-true
+                    metrics.valid
+                    "wave-tiled O2 MIR code-bytes inspection succeeds")
+                  (test.assert-true
+                    (> (string.string-length (& obj.bytes)) 0)
+                    "wave-tiled O2 MIR object with fallbacks assembled cleanly")
+                  (lower.compiler-lower-arena-state-release!
+                    (lower.compiler-lower-state-arenas owner))))]
+            [(Err _) (io.panic "lower failed in wave-tiled fallback test")]))))))

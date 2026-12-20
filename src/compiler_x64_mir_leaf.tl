@@ -16143,142 +16143,131 @@
                 (return (None)))))
           (let
             [fail-reason : i64 fb-ok]
-            [res : opt64.Option
-              (with-escape
-                scratch
-                (unsafe
-                  (let
-                    [wp : O2Plan
-                      (if (and o2? (not planned?))
-                        (prepare-o2-plan bases target pi func 0 0)
-                        taken)]
-                    (if (and o2? (!= wp.fail-reason fb-ok))
-                      (begin
-                        (set! fail-reason wp.fail-reason)
-                        (None))
-                      (match orig-blocks
-                        [(Array seq)
-                          (when
-                            (and (not o2?) framed? (> (alloc-zero-count seq) 0))
-                            (set!
-                              wp.blocks
-                              (bc.compiler-backend-fuse-alloc-zero-blocks
-                                pi
-                                (ir.clone-compiler-ir-block-list orig-blocks))))
-                          (when
-                            (and
-                              (not o2?)
-                              framed?
-                              (> orig-vars 16)
-                              (not (bs.compiler-backend-state-debug-info? st))
-                              (let
-                                [raw-n : String
-                                  (bs.compiler-backend-symbol-text-index
-                                    pi
-                                    fname)]
-                                (crypto-sym? (& sym) (& raw-n))))
-                            (let
-                              [fused? : bool
-                                (match (& wp.blocks)
-                                  [(Array s) (> s.len 0)])]
-                              [no-orig : regalloc.CompilerRegColorOrigins
-                                (regalloc.compiler-reg-color-origins 0 0)]
-                              (if fused?
-                                (let
-                                  [cfunc : ir.CompilerIrFunction
-                                    (match (ir.clone-compiler-ir-function func)
-                                      [(Function
-                                          fn-n
-                                          fn-p
-                                          fn-r
-                                          fn-v
-                                          _
-                                          fn-a
-                                          fn-c)
-                                        (ir.CompilerIrFunction.Function
-                                          fn-n
-                                          fn-p
-                                          fn-r
-                                          fn-v
-                                          (ir.clone-compiler-ir-block-list
-                                            (& wp.blocks))
-                                          fn-a
-                                          fn-c)])]
-                                  [o1-plan : regalloc.CompilerRegPlan
-                                    (regalloc.compiler-reg-plan-function-stack-only-with-representations-and-metrics
-                                      (& cfunc)
-                                      (&
-                                        (bs.compiler-backend-program-index-representations
-                                          pi))
-                                      (bs.compiler-backend-state-metrics st)
-                                      true)]
-                                  (set!
-                                    wp.color
-                                    (frame-colors-from-plan
-                                      bases
-                                      orig-params
-                                      (& o1-plan)
-                                      (& wp.blocks)
-                                      (& no-orig)
-                                      orig-vars)))
-                                (let
-                                  [o1-plan : regalloc.CompilerRegPlan
-                                    (regalloc.compiler-reg-plan-function-stack-only-with-representations-and-metrics
-                                      func
-                                      (&
-                                        (bs.compiler-backend-program-index-representations
-                                          pi))
-                                      (bs.compiler-backend-state-metrics st)
-                                      true)]
-                                  (set!
-                                    wp.color
-                                    (frame-colors-from-plan
-                                      bases
-                                      orig-params
-                                      (& o1-plan)
-                                      orig-blocks
-                                      (& no-orig)
-                                      orig-vars))))
-                              unit))
-                          (lower-blocks-and-commit!
-                            bases
-                            target
-                            tp
-                            st
-                            plan
-                            pi
-                            (if (> wp.params.len 0)
-                              (& wp.params)
-                              orig-params)
-                            ret-ty
-                            cold?
-                            o2?
-                            wp.asgn
-                            (& wp.color)
-                            (pick o2? wp.vars orig-vars)
-                            (if (match (& wp.blocks)
-                              [(Array s) (> s.len 0)])
-                              (& wp.blocks)
-                              orig-blocks)
-                            (& sym)
-                            globals
-                            emit-entry
-                            crt-entry
-                            spans
-                            span-index
-                            fname
-                            (bf.compiler-backend-compact-switch-blocks?
-                              bases
+            (match (with-escape
+              scratch
+              (unsafe
+                (let
+                  [wp : O2Plan
+                    (if (and o2? (not planned?))
+                      (prepare-o2-plan bases target pi func 0 0)
+                      taken)]
+                  (if (and o2? (!= wp.fail-reason fb-ok))
+                    (begin
+                      (set! fail-reason wp.fail-reason)
+                      (opt64.Option.None))
+                    (match orig-blocks
+                      [(Array seq)
+                        (when
+                          (and (not o2?) framed? (> (alloc-zero-count seq) 0))
+                          (set!
+                            wp.blocks
+                            (bc.compiler-backend-fuse-alloc-zero-blocks
                               pi
-                              fname
-                              seq
-                              cold?)
-                            ipra-ctx
-                            cur-scc
+                              (ir.clone-compiler-ir-block-list orig-blocks))))
+                        (when
+                          (and
+                            (not o2?)
                             framed?
-                            (&mut fail-reason))])))))]
-            (match res
-              [(Some _) res]
+                            (> orig-vars 16)
+                            (not (bs.compiler-backend-state-debug-info? st))
+                            (let
+                              [raw-n : String
+                                (bs.compiler-backend-symbol-text-index pi fname)]
+                              (crypto-sym? (& sym) (& raw-n))))
+                          (let
+                            [fused? : bool
+                              (match (& wp.blocks)
+                                [(Array s) (> s.len 0)])]
+                            [no-orig : regalloc.CompilerRegColorOrigins
+                              (regalloc.compiler-reg-color-origins 0 0)]
+                            (if fused?
+                              (let
+                                [cfunc : ir.CompilerIrFunction
+                                  (match (ir.clone-compiler-ir-function func)
+                                    [(Function fn-n fn-p fn-r fn-v _ fn-a fn-c)
+                                      (ir.CompilerIrFunction.Function
+                                        fn-n
+                                        fn-p
+                                        fn-r
+                                        fn-v
+                                        (ir.clone-compiler-ir-block-list
+                                          (& wp.blocks))
+                                        fn-a
+                                        fn-c)])]
+                                [o1-plan : regalloc.CompilerRegPlan
+                                  (regalloc.compiler-reg-plan-function-stack-only-with-representations-and-metrics
+                                    (& cfunc)
+                                    (&
+                                      (bs.compiler-backend-program-index-representations
+                                        pi))
+                                    (bs.compiler-backend-state-metrics st)
+                                    true)]
+                                (set!
+                                  wp.color
+                                  (frame-colors-from-plan
+                                    bases
+                                    orig-params
+                                    (& o1-plan)
+                                    (& wp.blocks)
+                                    (& no-orig)
+                                    orig-vars)))
+                              (let
+                                [o1-plan : regalloc.CompilerRegPlan
+                                  (regalloc.compiler-reg-plan-function-stack-only-with-representations-and-metrics
+                                    func
+                                    (&
+                                      (bs.compiler-backend-program-index-representations
+                                        pi))
+                                    (bs.compiler-backend-state-metrics st)
+                                    true)]
+                                (set!
+                                  wp.color
+                                  (frame-colors-from-plan
+                                    bases
+                                    orig-params
+                                    (& o1-plan)
+                                    orig-blocks
+                                    (& no-orig)
+                                    orig-vars))))
+                            unit))
+                        (lower-blocks-and-commit!
+                          bases
+                          target
+                          tp
+                          st
+                          plan
+                          pi
+                          (if (> wp.params.len 0)
+                            (& wp.params)
+                            orig-params)
+                          ret-ty
+                          cold?
+                          o2?
+                          wp.asgn
+                          (& wp.color)
+                          (pick o2? wp.vars orig-vars)
+                          (if (match (& wp.blocks)
+                            [(Array s) (> s.len 0)])
+                            (& wp.blocks)
+                            orig-blocks)
+                          (& sym)
+                          globals
+                          emit-entry
+                          crt-entry
+                          spans
+                          span-index
+                          fname
+                          (bf.compiler-backend-compact-switch-blocks?
+                            bases
+                            pi
+                            fname
+                            seq
+                            cold?)
+                          ipra-ctx
+                          cur-scc
+                          framed?
+                          (&mut fail-reason))])))))
+              [(Some v) (Some v)]
               [(None)
                 (record-fallback!
                   st
