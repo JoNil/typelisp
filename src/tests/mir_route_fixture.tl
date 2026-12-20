@@ -478,6 +478,8 @@
               [hydrated
                 (build.source-tool-link-inputs-with-hydrated-archives links)]
               [fallback : bool false]
+              [dynamic : build.SourceToolDynamicLink
+                (build.SourceToolDynamicLink.Other)]
               (match (build.source-tool-link
                 (& tools)
                 target
@@ -487,7 +489,8 @@
                 false
                 ""
                 (&mut fallback)
-                (& (build.SourceToolCancel.NoCancel)))
+                (& (build.SourceToolCancel.NoCancel))
+                (&mut dynamic))
                 [(Ok) unit]
                 [(Err message)
                   (io.print-error (& message))
