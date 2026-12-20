@@ -844,8 +844,11 @@
           (& routed)
           (& spawn.graph)
           count)]
+      [tli-parents : i64_map.Map
+        (unsafe
+          (deref state).arena-tli-parent)]
       [routed-indirect : (__tl_dyn-array i64)
-        (tli-extract-routed-indirect! (&mut routed) count)]
+        (tli-extract-routed-indirect! (&mut routed) (& tli-parents) count)]
       [spawn-calls : (__tl_dyn-array indices.Vec)
         (tli-extract-spawn-calls
           (&mut spawn.graph)
@@ -896,10 +899,19 @@
           (effects.add-write! (&mut arena-graph) count (- -1 count))
           ;; Mark callers of each bucket (paths of length >= 1) so a bucket does
           ;; not falsely reach itself when its lambdas make no indirect call.
+          ;; Skip `param-wild` nodes (`tli-parents == -2`), which hold
+          ;; unknown-return lambdas only and are never call-site targets.
           (for [bucket (iterator.range 0 buckets)]
             (let
               [node : i64 (+ count (+ 2 bucket))]
-              (tli-extract-mark-callers! (&mut arena-graph) node (- -1 node))))
+              [skip : i64 (i64_map.get-value-or (& tli-parents) node -1)]
+              (when
+                (!= skip -2)
+                (tli-extract-mark-callers!
+                  (&mut arena-graph)
+                  node
+                  (- -1 node)
+                  skip))))
           (let
             [whole : (__tl_dyn-array i64)
               (effects.summary! (&mut arena-graph) (- -1 count))]
@@ -909,29 +921,33 @@
           (for [bucket (iterator.range 0 buckets)]
             (let
               [node : i64 (+ count (+ 2 bucket))]
-              [named : bool (> (indices.len (& (array-ref calls bucket))) 0)]
-              [reach : (__tl_dyn-array i64)
-                (effects.summary! (&mut arena-graph) (- -1 node))]
-              (for [index
-                (iterator.range 0 (math.i64-min nodes (array-length reach)))]
-                (when
-                  (and
-                    (!= (array-ref reach index) 0)
-                    (= (array-ref any index) 0))
-                  ;; A bucket no call site named stays the whole union.
-                  (if named
-                    (let
-                      [from : i64 (array-ref sets index)]
-                      [key : i64 (+ (* from buckets) bucket)]
-                      [next : i64 (i64_map.get-value-or (& children) key 0)]
-                      (when
-                        (= next 0)
-                        (set! next (indices.len (& parent)))
-                        (indices.push-ref! (&mut parent) from)
-                        (indices.push-ref! (&mut bucket-of) bucket)
-                        (i64_map.insert-ref! (&mut children) key next))
-                      (set! (array-ref sets index) next))
-                    (set! (array-ref any index) 1))))))
+              (when
+                (!= (i64_map.get-value-or (& tli-parents) node -1) -2)
+                (let
+                  [named : bool
+                    (> (indices.len (& (array-ref calls bucket))) 0)]
+                  [reach : (__tl_dyn-array i64)
+                    (effects.summary! (&mut arena-graph) (- -1 node))]
+                  (for [index
+                    (iterator.range 0 (math.i64-min nodes (array-length reach)))]
+                    (when
+                      (and
+                        (!= (array-ref reach index) 0)
+                        (= (array-ref any index) 0))
+                      ;; A bucket no call site named stays the whole union.
+                      (if named
+                        (let
+                          [from : i64 (array-ref sets index)]
+                          [key : i64 (+ (* from buckets) bucket)]
+                          [next : i64 (i64_map.get-value-or (& children) key 0)]
+                          (when
+                            (= next 0)
+                            (set! next (indices.len (& parent)))
+                            (indices.push-ref! (&mut parent) from)
+                            (indices.push-ref! (&mut bucket-of) bucket)
+                            (i64_map.insert-ref! (&mut children) key next))
+                          (set! (array-ref sets index) next))
+                        (set! (array-ref any index) 1))))))))
           (TliExtractEffects
             global-writes
             global-symbols
@@ -1066,14 +1082,15 @@
 (define (tli-extract-mark-callers!
   [graph : (&mut graph effects.Graph)]
   [target : i64]
-  [key : i64])
+  [key : i64]
+  [skip : i64])
   (:cold) : unit
   (let
     [cursor : i64 (array-ref graph.callers target)]
     (while (!= cursor 0)
       (let
         [edge : effects.Edge (effects.link-at (& graph.links) (- cursor 1))]
-        (effects.add-write! graph edge.node key)
+        (when (!= edge.node skip) (effects.add-write! graph edge.node key))
         (set! cursor edge.next)))))
 
 ;; Length->=1 reachability on `routed` to the indirect union (`count`) or any
@@ -1081,13 +1098,16 @@
 ;; bodyless extern edges into the union.
 (define (tli-extract-routed-indirect!
   [routed : (&mut routed effects.Graph)]
+  [parents : (& parents i64_map.Map)]
   [count : i64])
   (:cold) : (__tl_dyn-array i64)
   (let
     [nodes : i64 (array-length routed.callers)]
-    (tli-extract-mark-callers! routed count -1)
+    (tli-extract-mark-callers! routed count -1 -1)
     (for [node (iterator.range (+ count 2) nodes)]
-      (tli-extract-mark-callers! routed node -1))
+      (let
+        [skip : i64 (i64_map.get-value-or parents node -1)]
+        (when (!= skip -2) (tli-extract-mark-callers! routed node -1 skip))))
     (effects.summary! routed -1)))
 
 ;; The call graph whose global writes a row records. A source check routes a
@@ -1699,7 +1719,11 @@
   (:cold) : unit
   (let
     [node : i64
-      (tc.tc-arena-store-param-list-node ctx facts.arena-graph.indirect params)]
+      (tc.tc-arena-store-tli-lambda-node
+        ctx
+        facts.arena-graph.indirect
+        params
+        ret)]
     [resolved : ast.AstType
       (match ret
         [(Some ty) (tc.tc-resolve-type-ref ctx ty)]

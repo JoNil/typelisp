@@ -1239,7 +1239,8 @@
   [st : (& mir_dbg.MirDebugEmit)]
   [fn-idx : i64]
   [fn-sym : (& str)]
-  [function-section : bool]) : unit
+  [function-section : bool]
+  [cold-section? : bool]) : unit
   (when
     (or (< st.fn 0) (= (array-ref dbg-unit.fns.slots st.fn).function-id -1))
     (return unit))
@@ -1270,6 +1271,10 @@
         (push-str! out ".section tl_backtrace_map_data,\"ao\",@progbits,")
         (push-unquoted-sym! out fn-sym)
         (push-nl! out)]
+      [cold-section?
+        (push-str!
+          out
+          ".section tl_backtrace_map_data,\"ao\",@progbits,.text.cold\n")]
       [else
         (push-str!
           out
@@ -1357,6 +1362,7 @@
   [out : (&mut buf.ByteBufBuilder)]
   [coff : bool]
   [fn-unit : (& mir_obj.MirFunctionUnit)]
+  [cold-section? : bool]
   [interned : (&mut name_map.Map)]) : unit
   (cond
     [(string.is-string-prefix-at (& fn-unit.symbol) "tl_abort_thunk." 0)
@@ -1372,6 +1378,7 @@
           (push-str! out ",\"axG\",@progbits,")
           (push-str! out (& fn-unit.symbol))
           (push-str! out ",comdat\n")))]
+    [cold-section? (push-str! out ".section .text.cold,\"ax\",@progbits\n")]
     [(not fn-unit.function-section) (push-str! out ".text\n")]
     [coff
       (mark-symbol-name! interned (& fn-unit.symbol))
@@ -1466,8 +1473,9 @@
   [fmt : arena.Arena]) : unit
   (let
     [coff : bool object-unit.coff]
+    [cold-sec? : bool (mir_obj.mir-function-cold-section? object-unit fn-unit)]
     [cv-fn-count : i64 legacy.cv-fn-count]
-    (print-function-section! out coff fn-unit interned)
+    (print-function-section! out coff fn-unit cold-sec? interned)
     (when
       (> fn-unit.align 1)
       (push-str! out "    .balign ")
@@ -1903,7 +1911,8 @@
           (& dst)
           fn-idx
           (& fn-sym)
-          fn-unit.function-section)))))
+          fn-unit.function-section
+          cold-sec?)))))
 
 (define (print-all-functions!
   [out : (&mut buf.ByteBufBuilder)]
