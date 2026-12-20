@@ -2242,6 +2242,72 @@
             "fp-subops-elf"))))))
 
 (test
+  mir-print-cmp-mr-reg-mem-roundtrip-parity
+  (for [ci (iterator.range 0 2)]
+    (let
+      [coff? : bool (= ci 1)]
+      [sink (mir_obj.mir-data-sink-new coff? true)]
+      [b (mir_obj.mir-fn-builder-new)]
+      (mir_obj.mir-fn-builder-begin-block! (&mut b))
+      (push-op!
+        (&mut b)
+        mir_obj.mir-op-cmp-mr
+        8
+        1
+        9
+        4
+        mir_obj.mir-no-reg
+        0
+        0
+        320)
+      (push-op!
+        (&mut b)
+        mir_obj.mir-op-cmp-mr
+        8
+        1
+        12
+        4
+        mir_obj.mir-no-reg
+        0
+        0
+        320)
+      (push-op!
+        (&mut b)
+        mir_obj.mir-op-cmp-mr
+        4
+        1
+        0
+        5
+        mir_obj.mir-no-reg
+        0
+        0
+        -8)
+      (push-op! (&mut b) mir_obj.mir-op-cmp-mr 1 1 1 7 mir_obj.mir-no-reg 0 0 0)
+      (push-op! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0 0 0 0)
+      (mir_obj.mir-fn-builder-commit! sink "cmp_rm_fn" false false 16 (& b))
+      (let
+        [u (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+        [printed (mir_print.mir-object-unit-print-asm (& u))]
+        (test.assert-true
+          (string.contains (& printed) "    cmpq 320(%rsp), %r9\n")
+          "cmp-mr cc=1 prints mem, reg order for %r9")
+        (test.assert-true
+          (string.contains (& printed) "    cmpq 320(%rsp), %r12\n")
+          "cmp-mr cc=1 prints mem, reg order for %r12")
+        (test.assert-true
+          (string.contains (& printed) "    cmpl -8(%rbp), %eax\n")
+          "cmp-mr cc=1 prints 32-bit mem, reg")
+        (test.assert-true
+          (string.contains (& printed) "    cmpb (%rdi), %cl\n")
+          "cmp-mr cc=1 prints 8-bit mem, reg")
+        (assert-roundtrip-identical!
+          (& u)
+          false
+          (if coff?
+            "cmp-mr-reg-mem-coff"
+            "cmp-mr-reg-mem-elf"))))))
+
+(test
   mir-print-tls-current-arena-roundtrip-and-shared-object
   (for [c (iterator.range 0 2)]
     (let
