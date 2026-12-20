@@ -74400,15 +74400,12 @@ done:
     (opt-mr-wide-globals-fill! (&mut builder) count)
     (ir.compiler-ir-global-builder-to-seq builder)))
 
-(define (opt-mr-wide-stores
-  [count : i64]
-  [out : opt_i64_i64_map.Map]
-  [at : i64]) : opt_i64_i64_map.Map
+(define (opt-mr-wide-stores [count : i64] [out : opt.OptSmallSymMap] [at : i64]) : opt.OptSmallSymMap
   (if (>= at count)
     out
     (let
-      [next : opt_i64_i64_map.Map out]
-      (opt_i64_i64_map.insert-ref!
+      [next : opt.OptSmallSymMap out]
+      (opt.opt-small-sym-map-insert!
         (&mut next)
         (ir.compiler-ir-symbol-id
           (opt-test-symbol (str_cat.str-cat "mr_wide_" (string.int->string at))))
@@ -74420,8 +74417,8 @@ done:
 (define (opt-mr-wide-index-fill [count : i64]) : opt.OptGlobalModRefIndex
   (let
     [globals (opt-mr-wide-globals count)]
-    [stores (opt-mr-wide-stores count (opt_i64_i64_map.with-capacity 128) 0)]
-    (opt.opt-global-mod-ref-index-build (& globals) stores 128)))
+    [stores (opt-mr-wide-stores count (opt.opt-small-sym-map-new) 0)]
+    (opt.opt-global-mod-ref-index-build (& globals) (& stores) 128)))
 
 ;; P18-2. The same program with every EVEN global an array: the two pools.
 (define (opt-mr-mixed-globals-fill!
@@ -74446,12 +74443,12 @@ done:
     (opt-mr-mixed-globals-fill! (&mut builder) count)
     (match (let
       [globals (ir.compiler-ir-global-builder-to-seq builder)]
-      [stores (opt-mr-wide-stores count (opt_i64_i64_map.with-capacity 128) 0)]
-      (opt.opt-global-mod-ref-index-build (& globals) stores 128))
+      [stores (opt-mr-wide-stores count (opt.opt-small-sym-map-new) 0)]
+      (opt.opt-global-mod-ref-index-build (& globals) (& stores) 128))
       [(No) 0]
       [(Some index _)
         (opt.opt-global-mod-ref-cell-bit
-          (& (opt.opt-sym-map-from-map (& index)))
+          (& index)
           (opt-test-symbol (str_cat.str-cat "mr_wide_" (string.int->string at))))])))
 
 (define (opt-mr-wide-index-built? [count : i64]) : bool
@@ -74466,7 +74463,7 @@ done:
     [(No) 0]
     [(Some index _)
       (opt.opt-global-mod-ref-cell-bit
-        (& (opt.opt-sym-map-from-map (& index)))
+        (& index)
         (opt-test-symbol (str_cat.str-cat "mr_wide_" (string.int->string at))))]))
 
 (define (compiler-optimize-licm-global-mod-ref-self-test) : i64
@@ -93860,7 +93857,7 @@ exit:
       (= cells.mod-ref.built? (not address?))
       (= (opt.opt-global-cell-has? (& cells) name 1) address?)
       (= (opt_i64_i64_map.contains? (& facts.disq) name) (or stored? address?))
-      (= (opt_i64_i64_map.contains? (& facts.cells.stores) name) stored?)
+      (= (opt.opt-small-sym-map-contains? (& facts.cells.stores) name) stored?)
       (= (opt_i64_i64_map.contains? (& facts.addr-taken) name) address?))))
 
 (test
@@ -117468,3 +117465,162 @@ return %3"]
           (array-ref cell.rows r1).call-memory
           -1
           "import reflects ir transition back to -1")))))
+
+(test
+  opt-var-set-dense-growth-overflow-and-clear
+  (let
+    [s : opt.OptVarSet (opt.opt-var-set-new 8)]
+    [sym-id : i64 (+ (ir.compiler-ir-symbol-base) 12)]
+    (opt.opt-var-set-add! (&mut s) 0)
+    (opt.opt-var-set-add! (&mut s) 0)
+    (opt.opt-var-set-add! (&mut s) 150)
+    (opt.opt-var-set-add! (&mut s) -7)
+    (opt.opt-var-set-add! (&mut s) 70000)
+    (opt.opt-var-set-add! (&mut s) sym-id)
+    (opt.opt-var-set-add! (&mut s) sym-id)
+    (test.assert-i64-eq s.count 5 "distinct dense+overflow count")
+    (test.assert-true (opt.opt-var-set-contains? (& s) 0) "in-cap dense")
+    (test.assert-true (opt.opt-var-set-contains? (& s) 150) "grown dense")
+    (test.assert-true (opt.opt-var-set-contains? (& s) -7) "negative overflow")
+    (test.assert-true (opt.opt-var-set-contains? (& s) 70000) "large overflow")
+    (test.assert-true
+      (opt.opt-var-set-contains? (& s) sym-id)
+      "symbol overflow")
+    (test.assert-true
+      (not (opt.opt-var-set-contains? (& s) 149))
+      "absent dense id")
+    (opt.opt-var-set-remove! (&mut s) 150)
+    (opt.opt-var-set-remove! (&mut s) 150)
+    (opt.opt-var-set-remove! (&mut s) -7)
+    (test.assert-i64-eq s.count 3 "count after dense+overflow remove")
+    (test.assert-true
+      (not (opt.opt-var-set-contains? (& s) 150))
+      "removed dense")
+    (test.assert-true
+      (not (opt.opt-var-set-contains? (& s) -7))
+      "removed overflow")
+    (opt.opt-var-set-clear! (&mut s))
+    (test.assert-i64-eq s.count 0 "count after generation clear")
+    (test.assert-true
+      (not (opt.opt-var-set-contains? (& s) 0))
+      "dense cleared by gen bump")
+    (test.assert-true
+      (not (opt.opt-var-set-contains? (& s) sym-id))
+      "overflow cleared")
+    (let
+      [add-instr : ir.CompilerIrInstr
+        (ir.CompilerIrInstr.BinOp
+          5
+          (ir.CompilerIrBinOp.Add)
+          (ir.CompilerIrValue.Var 2)
+          (ir.CompilerIrValue.Var 9)
+          (ir.ir-type-pack (ast.AstType.I64)))]
+      (opt.opt-var-set-add-instr! (&mut s) (& add-instr))
+      (test.assert-true
+        (and
+          (opt.opt-var-set-contains? (& s) 2)
+          (opt.opt-var-set-contains? (& s) 9)
+          (not (opt.opt-var-set-contains? (& s) 5)))
+        "add-instr records operand vars only")
+      (test.assert-true
+        (and
+          (opt.opt-instr-uses-var? (& add-instr) 9)
+          (not (opt.opt-instr-uses-var? (& add-instr) 5)))
+        "opt-instr-uses-var? checks operand membership without allocating"))))
+
+(test
+  opt-dense-sym-maps-small-remove-and-licm-scan
+  (let
+    [intern-key : i64 4]
+    [ir-key : i64 (+ (ir.compiler-ir-symbol-base) 6)]
+    [m : opt.OptSymMap
+      (opt.OptSymMap
+        (__tl_make-array i64 8)
+        (__tl_make-array i64 8)
+        0
+        (opt_i64_i64_map.with-capacity 0))]
+    (opt.opt-sym-map-insert! (&mut m) intern-key 10)
+    (opt.opt-sym-map-insert! (&mut m) ir-key 20)
+    (opt.opt-sym-map-insert! (&mut m) 99 -1)
+    (opt.opt-sym-map-remove! (&mut m) intern-key)
+    (opt.opt-sym-map-remove! (&mut m) ir-key)
+    (opt.opt-sym-map-remove! (&mut m) 99)
+    (test.assert-i64-eq
+      (opt.opt-sym-map-len (& m))
+      0
+      "opt-sym-map-remove! clears intern, ir, and fallback keys")
+    (let
+      [sm : opt.OptSmallSymMap (opt.opt-small-sym-map-new)]
+      (for [i (iterator.range 0 40)]
+        (opt.opt-small-sym-map-insert! (&mut sm) (+ 100 i) (+ 1000 i)))
+      (opt.opt-small-sym-map-insert! (&mut sm) 105 9999)
+      (test.assert-i64-eq
+        (opt.opt-small-sym-map-len (& sm))
+        40
+        "small-sym-map spill preserves len")
+      (test.assert-i64-eq
+        (opt.opt-small-sym-map-get-or (& sm) 105 -1)
+        9999
+        "small-sym-map updates after spill")
+      (test.assert-i64-eq
+        (opt.opt-small-sym-map-get-or (& sm) 139 -1)
+        1039
+        "small-sym-map reads spilled entry"))
+    (let
+      [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+      [gb : ir.CompilerIrGlobalBuilder
+        (ir.compiler-ir-global-builder-with-capacity 40)]
+      [g0 : i64 (opt-test-symbol "dense_licm_hdr_0")]
+      (for [i (iterator.range 0 36)]
+        (ir.compiler-ir-global-builder-push!
+          (&mut gb)
+          (ir.CompilerIrGlobal.Global
+            (if (= i 0)
+              g0
+              (opt-test-symbol
+                (str_cat.str-cat "dense_licm_g_" (string.int->string i))))
+            (if (= i 0)
+              (DynArray 0)
+              (I64))
+            (I64 0)
+            (ir.CompilerIrGlobalStorage.Word))))
+      (let
+        [globals (ir.compiler-ir-global-builder-to-seq gb)]
+        [scan : opt.OptGlobalCellScan (opt.opt-global-cell-scan-new)]
+        [uses : ir.CompilerIrUseList (ir.compiler-ir-use-list-new)]
+        [read-instr : ir.CompilerIrInstr
+          (ir.CompilerIrInstr.Load 1 (ir.CompilerIrValue.Global g0) (I64))]
+        [store-instr : ir.CompilerIrInstr
+          (ir.CompilerIrInstr.Store g0 (ir.CompilerIrValue.I64 1) (I64))]
+        (opt.opt-licm-global-header-tables-fill! bases (& globals) 40)
+        (opt.opt-licm-deref-globals-fill! bases (& globals))
+        (test.assert-true
+          (opt.opt-licm-global-header? (ir.compiler-ir-symbol-id g0))
+          "dense LICM header table marks DynArray global")
+        (opt.opt-global-cell-scan-instr!
+          (&mut scan)
+          (&mut uses)
+          false
+          (& read-instr))
+        (opt.opt-global-cell-scan-instr!
+          (&mut scan)
+          (&mut uses)
+          false
+          (& read-instr))
+        (opt.opt-global-cell-scan-instr!
+          (&mut scan)
+          (&mut uses)
+          false
+          (& store-instr))
+        (test.assert-i64-eq
+          (opt.opt-global-cell-read-count
+            (& scan.slots)
+            (ir.compiler-ir-symbol-id g0))
+          2
+          "global-cell scan saturating read count in OptSmallSymMap")
+        (test.assert-true
+          (opt.opt-small-sym-map-contains?
+            (& scan.stores)
+            (ir.compiler-ir-symbol-id g0))
+          "global-cell scan records store in OptSmallSymMap")
+        (opt.opt-licm-global-headers-reset!)))))
