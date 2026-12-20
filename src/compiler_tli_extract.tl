@@ -5342,7 +5342,7 @@
                         (ir.compiler-ir-clone-representation-index
                           pools
                           (& mod-reps)))
-                      (match (opt.optimize-program
+                      (match (opt.optimize-program-with-representations
                         mod-program
                         (ir.compiler-source-spans-escape (& whole-spans))
                         (opt.OptimizeRequest
@@ -5350,12 +5350,11 @@
                           (intern.intern-compat-state-capture-active)
                           opt-level
                           prof
-                          true
-                          mod-reps
                           (opt.OptInputRetirement.Retain)
                           (__tl_make-array i64 0)
                           (opt.opt-external-summaries-empty)
-                          true))
+                          true)
+                        (& mod-reps))
                         [(opt.CompilerOptimizedProgram.Program
                             opt-program
                             opt-spans)

@@ -32285,17 +32285,6 @@
                 (arena.from-raw-handle source))
               (ir.clone-compiler-ir-program (& raw)))]
           [request (opt.optimize-request pools level)]
-          (when
-            supplied?
-            (set! request.representations? true)
-            (set!
-              request.representations
-              (ir.compiler-ir-representation-index-with-authority
-                pools
-                request.interns
-                -1
-                (& program)
-                (ir.compiler-ir-representation-index-empty))))
           (set!
             request.input-retirement
             (opt.OptInputRetirement.Retire
@@ -32304,10 +32293,24 @@
               opt-test-retire-input!
               opt-test-release-no-chunk!))
           (match (with-test-inline-mode
-            (opt.optimize-program
-              program
-              (ir.compiler-source-spans-empty)
-              request))
+            (if supplied?
+              (let
+                [representations : ir.CompilerIrRepresentationIndex
+                  (ir.compiler-ir-representation-index-with-authority
+                    pools
+                    request.interns
+                    -1
+                    (& program)
+                    (ir.compiler-ir-representation-index-empty))]
+                (opt.optimize-program-with-representations
+                  program
+                  (ir.compiler-source-spans-empty)
+                  request
+                  (& representations)))
+              (opt.optimize-program
+                program
+                (ir.compiler-source-spans-empty)
+                request)))
             [(Program result _)
               (test.assert-i64-eq
                 (array-ref state.calls 0)
