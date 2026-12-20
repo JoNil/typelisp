@@ -192,6 +192,35 @@
       (env.unset! name)
       unit]))
 
+(define (config-test-worker-poison-absent
+  [args : (& process.ProcessStringList)]
+  [poison-name : (& str)]
+  [poison : (& str)]) : bool
+  (let
+    [count : i64 (process.args-count args)]
+    [i : i64 0]
+    [absent : bool true]
+    (while (< i count)
+      (let
+        [arg : String (process.args-ref args i)]
+        (when
+          (or (string.eq (& arg) poison-name) (string.eq (& arg) poison))
+          (set! absent false)))
+      (+= i 1))
+    absent))
+
+(define (config-test-worker-env-row
+  [role : (& str)]
+  [name : (& str)]
+  [value : (& str)]) : process.ProcessStringList
+  (process.args-cons
+    "--worker-tool-env"
+    (process.args-cons
+      (string.copy role)
+      (process.args-cons
+        (string.copy name)
+        (process.args-single (string.copy value))))))
+
 (test
   resolved-native-tools-snapshot
   (let
@@ -496,12 +525,12 @@
       [tools-index : i64 -1]
       [found-linker : bool false]
       [archiver-role : bool false]
-      [poison-absent : bool true]
+      [poison-absent : bool
+        (config-test-worker-poison-absent (& args) (& poison-name) (& poison))]
       [i : i64 0]
       (while (< i count)
         (let
           [arg : String (process.args-ref (& args) i)]
-          (when (string.eq (& arg) poison) (set! poison-absent false))
           (when (string.eq (& arg) "--worker-tools") (set! tools-index i)))
         (when
           (and
@@ -558,6 +587,22 @@
               (process.args-ref (& args) (+ tools-index 7))
               "--"
               0))]
+        [inherited-poison-name-args : process.ProcessStringList
+          (config-test-worker-env-row "inherited" (& poison-name) "carrier")]
+        [inherited-poison-value-args : process.ProcessStringList
+          (config-test-worker-env-row "inherited" "CARRIER" (& poison))]
+        [inherited-poison-rejected : bool
+          (and
+            (not
+              (config-test-worker-poison-absent
+                (& inherited-poison-name-args)
+                (& poison-name)
+                (& poison)))
+            (not
+              (config-test-worker-poison-absent
+                (& inherited-poison-value-args)
+                (& poison-name)
+                (& poison))))]
         (config-test-check
           (and
             (= (process.env-count (& actual)) 2)
@@ -568,6 +613,7 @@
             tools-shape
             found-linker
             poison-absent
+            inherited-poison-rejected
             (not archiver-role)
             archiver-rejected)
           "the worker must retain MSVC command-specific environment values and order without transporting an archiver")))))

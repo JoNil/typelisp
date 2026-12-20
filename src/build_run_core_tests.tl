@@ -1,5 +1,3 @@
-(import native_tool_config_core as native_tools)
-
 ;; build_run_core_tests.tl - White-box tests for source-tool builds: link
 ;; inputs and the Windows linker options.
 (import stdlib.iterator)
@@ -593,9 +591,6 @@
       (str_cat.str-cat
         (string.copy (& root))
         "/missing tools/unknown archiver.exe")]
-    [_previous : bool (env.set! (& name) (& poison))]
-    [tools : native_tools.SourceToolBindings
-      (native_tools.bindings (& (native_tools.capture ".")) Windows)]
     [extension : String ".obj"]
     [member-name : String
       (str_cat.str-cat "000_owned_windows_member" extension)]
@@ -608,66 +603,67 @@
     (source-tool-archive-test-write
       (& asm-path)
       ".text\n.globl owned_windows_export\nowned_windows_export:\n  ret\n")
+    (test.assert-true
+      (env.unset! (& name))
+      "unset Windows library override for clean archive")
     (let
-      [first-status : build_run.SourceToolCommandStatus
-        (build_run.source-tool-assemble-and-archive
+      [clean : String
+        (source-tool-archive-test-package
           Windows
-          (string.copy (& member-name))
-          (string.copy (& asm-path))
-          (string.copy (& obj-path))
-          (string.copy (& archive-one)))]
-      [second-status : build_run.SourceToolCommandStatus
-        (build_run.source-tool-assemble-and-archive
-          Windows
-          (string.copy (& member-name))
-          (string.copy (& asm-path))
-          (string.copy (& obj-path))
-          (string.copy (& archive-two)))]
-      [_restored : bool
+          (& member-name)
+          (& asm-path)
+          (& obj-path)
+          (& archive-one))]
+      (test.assert-true
+        (env.set! (& name) (& poison))
+        "set poisoned Windows library override")
+      (let
+        [poisoned : String
+          (source-tool-archive-test-package
+            Windows
+            (& member-name)
+            (& asm-path)
+            (& obj-path)
+            (& archive-two))]
         (match saved
-          [(EnvSomeString value) (env.set! (& name) (& value))]
-          [(EnvNoString) (env.unset! (& name))])]
-      (match first-status
-        [(Ok)
-          (match second-status
-            [(Ok)
-              (let
-                [first : String (source-tool-archive-test-read (& archive-one))]
-                [second : String
-                  (source-tool-archive-test-read (& archive-two))]
-                [why : String (native_tools.selection-problem (& tools))]
-                (test.assert-true
-                  (string.eq (& why) "")
-                  "poisoned Windows archiver config remains usable")
-                (test.assert-true
-                  (string.is-string-prefix-at (& first) "!<arch>\n" 0)
-                  "poisoned Windows archive header")
-                (test.assert-true
-                  (string.eq (& first) (& second))
-                  "poisoned Windows archive bytes are deterministic")
-                (test.assert-true
-                  (string.contains (& first) (& member-name))
-                  "poisoned Windows archive member name")
-                (test.assert-true
-                  (string.contains (& first) "owned_windows_export")
-                  "poisoned Windows archive export")
-                (source-tool-archive-test-env-ok
-                  (fs.try-remove-file-if-exists (& asm-path))
-                  "remove poisoned fixture")
-                (source-tool-archive-test-env-ok
-                  (fs.try-remove-file-if-exists (& obj-path))
-                  "remove poisoned object")
-                (source-tool-archive-test-env-ok
-                  (fs.try-remove-file-if-exists (& archive-one))
-                  "remove first poisoned archive")
-                (source-tool-archive-test-env-ok
-                  (fs.try-remove-file-if-exists (& archive-two))
-                  "remove second poisoned archive")
-                (source-tool-archive-test-env-ok
-                  (fs.try-remove-dir-if-exists (& root))
-                  "remove poisoned archive root"))]
-            [(Err message) (test.assert-true false message)])]
-        [(Err message) (test.assert-true false message)]))))
+          [(EnvSomeString value)
+            (test.assert-true
+              (env.set! (& name) (& value))
+              "restore Windows library override")]
+          [(EnvNoString)
+            (test.assert-true
+              (env.unset! (& name))
+              "remove Windows library override")])
+        (test.assert-true
+          (string.is-string-prefix-at (& clean) "!<arch>\n" 0)
+          "clean Windows archive header")
+        (test.assert-true
+          (string.is-string-prefix-at (& poisoned) "!<arch>\n" 0)
+          "poisoned Windows archive header")
+        (test.assert-true
+          (string.eq (& clean) (& poisoned))
+          "Windows archive bytes ignore TYPELISP_WINDOWS_LIB")
+        (test.assert-true
+          (string.contains (& poisoned) (& member-name))
+          "poisoned Windows archive member name")
+        (test.assert-true
+          (string.contains (& poisoned) "owned_windows_export")
+          "poisoned Windows archive export")
+        (source-tool-archive-test-env-ok
+          (fs.try-remove-file-if-exists (& asm-path))
+          "remove poisoned fixture")
+        (source-tool-archive-test-env-ok
+          (fs.try-remove-file-if-exists (& obj-path))
+          "remove poisoned object")
+        (source-tool-archive-test-env-ok
+          (fs.try-remove-file-if-exists (& archive-one))
+          "remove clean Windows archive")
+        (source-tool-archive-test-env-ok
+          (fs.try-remove-file-if-exists (& archive-two))
+          "remove poisoned Windows archive")
+        (source-tool-archive-test-env-ok
+          (fs.try-remove-dir-if-exists (& root))
+          "remove poisoned archive root")))))
 
 (define (assert-archive-member-errors [target : be_state.CompilerBackendTarget]) : unit
   (match (build_run.source-tool-assemble-archive-member-text
