@@ -3438,12 +3438,14 @@
   test
   (define (compiler-reg-live-intervals-find-afters
     [liveness : (& live.CompilerFunctionLiveness)]
-    [label : i64]) : live.CompilerLiveInstrSetVec
+    [label : i64]
+    [instrs : (& instrs ir.CompilerIrInstrSeq)]) : live.CompilerLiveInstrSetVec
     (let
       [slot : i64 (live.compiler-live-function-block-index liveness label)]
       (if (>= slot 0)
         (live.compiler-live-block-instr-after
-          (live.compiler-live-function-block-borrow liveness slot))
+          (live.compiler-live-function-block-borrow liveness slot)
+          instrs)
         (live.compiler-live-instr-set-vec-empty)))))
 
 ;; Block-entry point for the live-in bridge: instruction points step by two, so
@@ -3487,7 +3489,10 @@
               [(Block label instrs)
                 (let
                   [live-afters : live.CompilerLiveInstrSetVec
-                    (compiler-reg-live-intervals-find-afters liveness label)]
+                    (compiler-reg-live-intervals-find-afters
+                      liveness
+                      label
+                      instrs)]
                   (set!
                     out-point
                     (compiler-reg-live-intervals-instr-seq

@@ -18501,7 +18501,11 @@
                (TailCallIndirect _ _ _))
             (live.compiler-live-set-union
               out
-              (live.compiler-live-after liveness label instr-index))]
+              (live.compiler-live-after-instrs
+                liveness
+                label
+                instrs
+                instr-index))]
           [_ out]))
       (+= instr-index 1))
     out))
@@ -22310,11 +22314,15 @@
                             liveness
                             slot)]
                         [dense : live.CompilerLiveInstrSetVec
-                          (live.compiler-live-block-instr-after lb)]
+                          (live.compiler-live-block-instr-after lb instrs)]
                         (for [ii (iterator.range 0 instrs.len)]
                           (let
                             [sp : live.CompilerLiveI64Set
-                              (live.compiler-live-after liveness label ii)]
+                              (live.compiler-live-after-instrs
+                                liveness
+                                label
+                                instrs
+                                ii)]
                             [dn : live.CompilerLiveI64Set
                               (live.compiler-live-instr-set-vec-nth
                                 (& dense)

@@ -398,7 +398,11 @@
               (> count 0)
               (let
                 [after0 : compiler_liveness.CompilerLiveI64Set
-                  (compiler_liveness.compiler-live-after (& liveness) label 0)]
+                  (compiler_liveness.compiler-live-after-instrs
+                    (& liveness)
+                    label
+                    instrs
+                    0)]
                 (regalloc.compiler-reg-extend-set-words
                   starts
                   ends

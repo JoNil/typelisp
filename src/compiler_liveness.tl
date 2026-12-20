@@ -166,7 +166,6 @@
   (live-in CompilerLiveI64Set)
   (live-out CompilerLiveI64Set)
   (successors CompilerLiveLabelSet)
-  (ir-instrs ir.CompilerIrInstrSeq)
   (word-count i64)
   (edge-precise? bool)
   (uses-start i64)
@@ -2006,17 +2005,6 @@
                   def-var)))))
         (-= index 1)))))
 
-;; The legacy live-after query helpers read a cached instruction sequence from
-;; each CompilerLiveBlock; tests populate it with an owned clone, while
-;; production queries pass the block's instructions through
-;; compiler-live-after-instrs instead.
-(define (compiler-live-block-cached-instrs
-  [instrs : (& instrs ir.CompilerIrInstrSeq)]) : ir.CompilerIrInstrSeq
-  (cfg
-    test
-    (ir.clone-compiler-ir-instr-seq instrs)
-    (ir.compiler-ir-instr-seq-empty)))
-
 (define (compiler-live-single-block-graph-if-acyclic
   [seq : (& seq ir.CompilerIrBlockSeq)]
   [vars : i64]
@@ -2058,7 +2046,6 @@
         live-in-copy
         (compiler-live-set-empty)
         succs
-        (compiler-live-block-cached-instrs instrs)
         word-count
         edge-precise?
         transfer.uses
@@ -2518,7 +2505,6 @@
                                   (compiler-live-set-empty)
                                   (compiler-live-clone-label-set
                                     (& (array-ref base-blocks i).successors))
-                                  (compiler-live-block-cached-instrs ir-instrs)
                                   word-count
                                   true
                                   block-starts.uses
@@ -2543,10 +2529,6 @@
                                   (compiler-live-set-empty)
                                   (compiler-live-clone-label-set
                                     (& (array-ref base-blocks i).successors))
-                                  (match (ir.compiler-ir-block-seq-borrow seq i)
-                                    [(Block _ ir-instrs)
-                                      (compiler-live-block-cached-instrs
-                                        ir-instrs)])
                                   word-count
                                   true
                                   (array-ref base-blocks i).uses-start
@@ -2642,9 +2624,11 @@
 ;; to test builds for differential fixtures).
 (cfg
   test
-  (define (compiler-live-block-instr-after [block : (& CompilerLiveBlock)]) : CompilerLiveInstrSetVec
+  (define (compiler-live-block-instr-after
+    [block : (& CompilerLiveBlock)]
+    [instrs : (& instrs ir.CompilerIrInstrSeq)]) : CompilerLiveInstrSetVec
     (let
-      [count : i64 (ir.compiler-ir-instr-seq-count (& block.ir-instrs))]
+      [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
       (if (= count 0)
         (compiler-live-instr-set-vec-empty)
         (let
@@ -2655,7 +2639,7 @@
           (for [i (iterator.range 0 count)]
             (set! (array-ref positions i) i))
           (compiler-live-instr-seq-fill-after-at!
-            (& block.ir-instrs)
+            instrs
             (& block.live-out)
             (& positions)
             count
@@ -2713,20 +2697,6 @@
             instrs
             index)))]))
 
-(define (compiler-live-after
-  [liveness : (& CompilerFunctionLiveness)]
-  [label : i64]
-  [index : i64]) : CompilerLiveI64Set
-  (match liveness
-    [(Liveness ids blocks)
-      (let
-        [slot : i64 (compiler-live-label-id-map-get ids label)]
-        (if (< slot 0)
-          (compiler-live-set-empty)
-          (let
-            [block (& (array-ref blocks slot))]
-            (compiler-live-block-after-instrs block (& block.ir-instrs) index))))]))
-
 ;; Dense-array path for liveness analysis.
 ;; Avoids linked-list allocation overhead in the hot self-compile path.
 (define (compiler-live-ir-block-list-to-seq
@@ -2775,7 +2745,6 @@
                   (compiler-live-set-empty)
                   (compiler-live-set-empty)
                   successors
-                  (compiler-live-block-cached-instrs instrs)
                   word-count
                   edge-precise?
                   transfer.uses
