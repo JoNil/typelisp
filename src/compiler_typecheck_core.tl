@@ -52727,10 +52727,9 @@
         (match decl
           [(or (Import _ _) (IncludeStr _ _) (IncludeStrComptime _ _)
                (IncludeStrLzss _ _) (IncludeBin _ _) (Test _ _ _ _))
-            (+= offset 1)]
+            unit]
           [(Module next-module)
-            (set! current-module (tc-env-key-name-text next-module))
-            (+= offset 1)]
+            (set! current-module (tc-env-key-name-text next-module))]
           [(ModuleBody name body-box)
             (let
               [body-count : i64 (csym.compiler-decl-list-index-count body-box)]

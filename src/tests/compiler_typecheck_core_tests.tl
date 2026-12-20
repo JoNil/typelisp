@@ -23190,3 +23190,24 @@
           (array-ref s6.counts 3)
           0
           "(f) skipped source 0 discards")))))
+
+(test
+  tc-nominal-owner-name-list-skips-module-and-import
+  (let
+    [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
+    [decls : ast.AstDeclList
+      (tc-module-carry-test-decls
+        pools
+        "(import foo)\n(module m)\n(defstruct A (x i64))\n(defstruct B (y i64))\n")]
+    (match (tc_core.tc-nominal-owner-name-list (& decls) 0 0 "")
+      [(Ok name)
+        (test.assert-true
+          (string.eq (& name) "m/A")
+          "target 0 should resolve to m/A")]
+      [(Err msg) (io.panic (& msg))])
+    (match (tc_core.tc-nominal-owner-name-list (& decls) 1 0 "")
+      [(Ok name)
+        (test.assert-true
+          (string.eq (& name) "m/B")
+          "target 1 should resolve to m/B")]
+      [(Err msg) (io.panic (& msg))])))

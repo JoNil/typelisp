@@ -9032,6 +9032,7 @@
 (define (compiler-load-include-from-resolved
   [kind : CompilerLoadIncludeKind]
   [site : (& ast.AstDeclList)]
+  [site-index : i64]
   [importer-path : String]
   [include-path : String]
   [resolved : String]
@@ -9039,9 +9040,10 @@
   (let
     [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
     [result : ResultCompilerLoadInclude
-      (compiler-load-include-from-resolved-with-pools
+      (compiler-load-include-from-resolved-with-pools-at
         kind
         site
+        site-index
         importer-path
         include-path
         resolved
@@ -15040,18 +15042,10 @@
       false]
     [_ true]))
 
-;; Length of the maximal run of ordinary declarations starting at the head of
+;; Length of the maximal run of ordinary declarations starting at `start` in
 ;; `decls`, i.e. the number of leading declarations the walk can fold without
-;; recursing. Zero means the head is special (or the list is empty) and the
-;; declaration walk takes its per-kind match.
-(define (compiler-load-decl-ordinary-run-length [decls : (& ast.AstDeclList)]) : i64
-  (for [index (iterator.range 0 decls.len)]
-    (unless
-      (compiler-load-decl-ordinary?
-        (ast.ast-decl-list-ref-borrowed decls index))
-      (return index)))
-  decls.len)
-
+;; recursing. Zero means the head at `start` is special (or the list is empty)
+;; and the declaration walk takes its per-kind match.
 (define (compiler-load-decl-ordinary-run-length-from
   [decls : (& ast.AstDeclList)]
   [start : i64]) : i64
@@ -18254,23 +18248,14 @@
     manifest-dir
     deps)
     [(Ok resolved)
-      (let
-        [pools : ast.AstNodePoolContext
-          (ast.ast-node-pool-context-capture-active)]
-        [result
-          (compiler-load-include-from-resolved-with-pools-at
-            kind
-            site
-            site-index
-            importer-path
-            include-path
-            resolved
-            name
-            pools
-            -1)]
-        (unsafe
-          (ast.ast-node-pool-context-install! pools))
-        result)]
+      (compiler-load-include-from-resolved
+        kind
+        site
+        site-index
+        importer-path
+        include-path
+        resolved
+        name)]
     [(ManifestError diag) (Err diag)]
     [(Err message)
       (Err
