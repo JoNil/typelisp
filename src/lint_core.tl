@@ -6112,7 +6112,7 @@
       state)))
 
 (define (lint-name-case-in-decl
-  [decl : ast.AstDecl]
+  [decl : (& ast.AstDecl)]
   [state : (LintNameCaseDeclState source)]) : (LintNameCaseDeclState source)
   (match decl
     [(Def decl-meta name _ body)
@@ -6163,17 +6163,23 @@
         (ci.intern-str name)
         false
         2)]
-    [(ModuleBody _ body) (lint-name-case-in-decl-list (& (deref body)) state)]
-    [(Unsafe inner) (lint-name-case-in-decl (deref inner) state)]
+    [(ModuleBody _ body) (lint-name-case-in-decl-list body state)]
+    [(Unsafe inner) (lint-name-case-in-decl inner state)]
     [_ state]))
 
 (define (lint-name-case-in-decl-list
   [decls : (& ast.AstDeclList)]
   [state : (LintNameCaseDeclState source)]) : (LintNameCaseDeclState source)
-  (match (ast.ast-decl-list-step decls)
-    [(Nil) state]
-    [(Cons decl rest)
-      (lint-name-case-in-decl-list (& rest) (lint-name-case-in-decl decl state))]))
+  (let
+    [count : i64 (ast.ast-decl-list-len decls)]
+    [out : (LintNameCaseDeclState source) state]
+    (for [index (iterator.range 0 count)]
+      (set!
+        out
+        (lint-name-case-in-decl
+          (ast.ast-decl-list-ref-borrowed decls index)
+          out)))
+    out))
 
 (define (lint-name-case-in-decls
   [source : (& source str)]
@@ -6473,7 +6479,7 @@
           (+ index 1))])))
 
 (define (lint-redundant-function-name-decl
-  [decl : ast.AstDecl]
+  [decl : (& ast.AstDecl)]
   [state : (LintRedundantFunctionNameState source)]) : (LintRedundantFunctionNameState
     source)
   (match decl
@@ -6493,19 +6499,23 @@
           state
           (ci.intern-qualified-base name)
           (lint-no-effect-span-id body)))]
-    [(Unsafe inner) (lint-redundant-function-name-decl (deref inner) state)]
+    [(Unsafe inner) (lint-redundant-function-name-decl inner state)]
     [_ state]))
 
 (define (lint-redundant-function-names-in-decl-list-state
   [decls : ast.AstDeclList]
   [state : (LintRedundantFunctionNameState source)]) : (LintRedundantFunctionNameState
     source)
-  (match (ast.ast-decl-list-step decls)
-    [(Nil) state]
-    [(Cons decl rest)
-      (lint-redundant-function-names-in-decl-list-state
-        rest
-        (lint-redundant-function-name-decl decl state))]))
+  (let
+    [count : i64 (ast.ast-decl-list-len (& decls))]
+    [out : (LintRedundantFunctionNameState source) state]
+    (for [index (iterator.range 0 count)]
+      (set!
+        out
+        (lint-redundant-function-name-decl
+          (ast.ast-decl-list-ref-borrowed (& decls) index)
+          out)))
+    out))
 
 (define (lint-redundant-function-names-in-decl-list
   [source : (& source str)]
@@ -7465,10 +7475,10 @@
     [(Some ty) (lint-unused-variable-type ty state)]))
 
 (define (lint-unused-variable-param-types
-  [params : ast.AstParamList]
+  [params : (& ast.AstParamList)]
   [state : (LintUnusedVariableState lint-text)]) : (LintUnusedVariableState
     lint-text)
-  (lint-unused-variable-param-types-at (& params) state 0))
+  (lint-unused-variable-param-types-at params state 0))
 
 (define (lint-unused-variable-param-types-at
   [params : (& params ast.AstParamList)]
@@ -7484,10 +7494,10 @@
           (+ index 1))])))
 
 (define (lint-unused-variable-macro-param-types
-  [params : ast.AstMacroParamList]
+  [params : (& ast.AstMacroParamList)]
   [state : (LintUnusedVariableState lint-text)]) : (LintUnusedVariableState
     lint-text)
-  (lint-unused-variable-macro-param-types-at (& params) state 0))
+  (lint-unused-variable-macro-param-types-at params state 0))
 
 (define (lint-unused-variable-macro-param-types-at
   [params : (& params ast.AstMacroParamList)]
@@ -8311,7 +8321,7 @@
   [source : (& lint-text str)]
   [prefix : String]
   [name : i64]
-  [params : ast.AstParamList]
+  [params : (& ast.AstParamList)]
   [ret : ast.AstType]
   [body : i64]
   [acc : LintFindings]
@@ -8351,7 +8361,7 @@
   [source : (& lint-text str)]
   [prefix : String]
   [name : i64]
-  [params : ast.AstMacroParamList]
+  [params : (& ast.AstMacroParamList)]
   [ret : ast.AstType]
   [body : i64]
   [acc : LintFindings]
@@ -8394,7 +8404,7 @@
 
 (define (lint-unused-variables-in-decl
   [source : (& lint-text str)]
-  [decl : ast.AstDecl]
+  [decl : (& ast.AstDecl)]
   [acc : LintFindings]
   [name-case : bool]
   [report-unused : bool]) : LintFindings
@@ -8446,20 +8456,10 @@
             report-unused)
           (lint-no-effect-span-id body)))]
     [(Unsafe inner)
-      (lint-unused-variables-in-decl
-        source
-        (deref inner)
-        acc
-        name-case
-        report-unused)]
+      (lint-unused-variables-in-decl source inner acc name-case report-unused)]
     [(ModuleBody _ body)
       (if name-case
-        (lint-unused-variables-in-decl-list
-          source
-          (& (deref body))
-          acc
-          true
-          false)
+        (lint-unused-variables-in-decl-list source body acc true false)
         acc)]
     [_ acc]))
 
@@ -8469,15 +8469,19 @@
   [acc : LintFindings]
   [name-case : bool]
   [report-unused : bool]) : LintFindings
-  (match (ast.ast-decl-list-step decls)
-    [(Nil) acc]
-    [(Cons decl rest)
-      (lint-unused-variables-in-decl-list
-        source
-        (& rest)
-        (lint-unused-variables-in-decl source decl acc name-case report-unused)
-        name-case
-        report-unused)]))
+  (let
+    [count : i64 (ast.ast-decl-list-len decls)]
+    [out : LintFindings acc]
+    (for [index (iterator.range 0 count)]
+      (set!
+        out
+        (lint-unused-variables-in-decl
+          source
+          (ast.ast-decl-list-ref-borrowed decls index)
+          out
+          name-case
+          report-unused)))
+    out))
 
 ;: Walk every expression in `exprs` from `index`, accumulating findings.
 (define (lint-walk-expr-list
@@ -9092,7 +9096,7 @@
 
 ;: Walk the body expression(s) carried by a declaration, if any.
 (define (lint-walk-decl
-  [decl : ast.AstDecl]
+  [decl : (& ast.AstDecl)]
   [threshold : i64]
   [acc : LintFindings]) : LintFindings
   (match decl
@@ -9101,12 +9105,8 @@
     [(or (DefFn _ _ _ _ body-box _) (DefMacro _ _ _ _ body-box)
          (Test _ body-box _ _))
       (lint-walk-tail-expr (& (ast.ast-node-get body-box)) threshold acc)]
-    [(Unsafe inner-box)
-      (let
-        [inner : ast.AstDecl (deref inner-box)]
-        (lint-walk-decl inner threshold acc))]
-    [(ModuleBody _ body-box)
-      (lint-walk-decl-list (& (deref body-box)) threshold acc)]
+    [(Unsafe inner-box) (lint-walk-decl inner-box threshold acc)]
+    [(ModuleBody _ body-box) (lint-walk-decl-list body-box threshold acc)]
     [(or (Module _) (Extern _ _ _ _ _) (DefEnum _ _ _ _)
          (DefEnumLifetimes _ _ _ _ _) (DefStruct _ _ _ _ _)
          (DefStructLifetimes _ _ _ _ _ _) (DefDispatch _ _ _) (IncludeStr _ _)
@@ -9119,15 +9119,17 @@
   [decls : (& ast.AstDeclList)]
   [threshold : i64]
   [acc : LintFindings]) : LintFindings
-  (match (ast.ast-decl-list-step decls)
-    [(Nil) acc]
-    [(Cons decl rest)
-      (let
-        [rest : ast.AstDeclList rest]
-        (lint-walk-decl-list
-          (& rest)
+  (let
+    [count : i64 (ast.ast-decl-list-len decls)]
+    [out : LintFindings acc]
+    (for [index (iterator.range 0 count)]
+      (set!
+        out
+        (lint-walk-decl
+          (ast.ast-decl-list-ref-borrowed decls index)
           threshold
-          (lint-walk-decl decl threshold acc)))]))
+          out)))
+    out))
 
 ;; Unreachable match arms (#9530) -------------------------------------------
 ;;

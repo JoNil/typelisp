@@ -214,11 +214,6 @@
 (define (ast-decl-list-empty? [v : (& v ast.AstDeclList)]) : bool
   (= (ast.ast-decl-list-len v) 0))
 
-(define (ast-decl-list-tail [items : (& items ast.AstDeclList)]) : ast.AstDeclList
-  (match (ast.ast-decl-list-step items)
-    [(Nil) (ast.ast-decl-list-new)]
-    [(Cons _ rest) rest]))
-
 (define (ast-decl-module-list-get
   [v : (& v ast.AstDeclModuleList)]
   [index : i64]
@@ -314,7 +309,7 @@
     [(LaneValue _) 84]
     [(CloneOut _ _) 85]))
 
-(define (ast-decl-tag [decl : ast.AstDecl]) : i64
+(define (ast-decl-tag [decl : (& ast.AstDecl)]) : i64
   (match decl
     [(Def decl-meta _ _ _) 1]
     [(DefFn decl-meta _ _ _ _ _) 2]
@@ -476,7 +471,7 @@
     (compiler-ast-nested-expr-box-ok? (ast.ast-node-get nested))))
 
 (define (compiler-ast-decl-def-lit-ok?
-  [decl : ast.AstDecl]
+  [decl : (& ast.AstDecl)]
   [want-name-id : i64]
   [want-value : i64]) : bool
   (match decl
@@ -491,15 +486,13 @@
     [_ false]))
 
 (define (compiler-ast-nested-decl-box-ok?
-  [decl : ast.AstDecl]
+  [decl : (& ast.AstDecl)]
   [generated-name-id : i64]) : bool
   (match decl
     [(Unsafe inner-box)
-      (let
-        [inner : ast.AstDecl (deref inner-box)]
-        (and
-          (ast.ast-decl-comptime-only? inner)
-          (compiler-ast-decl-def-lit-ok? inner generated-name-id 7)))]
+      (and
+        (ast.ast-decl-comptime-only? inner-box)
+        (compiler-ast-decl-def-lit-ok? inner-box generated-name-id 7))]
     [_ false]))
 
 (define (compiler-ast-decl-program-box-smoke?) : bool
@@ -520,33 +513,22 @@
       (ast.ast-decl-unsafe (ast.ast-decl-comptime-decl generated))]
     [program : ast.AstProgram
       (ast.ast-program
-        (ast.ast-decl-cons
-          (& nested)
-          (& (ast.ast-decl-cons (& runtime) (& (ast.ast-decl-list-new))))))]
+        (ast.ast-decl-list-prepend-builder
+          nested
+          (ast.ast-decl-list-singleton runtime)))]
     (match program
       [(Program decls-box)
         (let
           [decls : ast.AstDeclList (deref decls-box)]
-          (match (ast.ast-decl-list-step decls)
-            [(Cons first rest-box)
-              (let
-                [rest : ast.AstDeclList rest-box]
-                (and
-                  (compiler-ast-nested-decl-box-ok? first generated-name-id)
-                  (match (ast.ast-decl-list-step rest)
-                    [(Cons second done-box)
-                      (let
-                        [done : ast.AstDeclList done-box]
-                        (and
-                          (compiler-ast-decl-def-lit-ok?
-                            second
-                            runtime-name-id
-                            9)
-                          (match (ast.ast-decl-list-step done)
-                            [(Nil) true]
-                            [_ false])))]
-                    [_ false])))]
-            [_ false]))])))
+          (and
+            (= (ast.ast-decl-list-len (& decls)) 2)
+            (compiler-ast-nested-decl-box-ok?
+              (ast.ast-decl-list-ref-borrowed (& decls) 0)
+              generated-name-id)
+            (compiler-ast-decl-def-lit-ok?
+              (ast.ast-decl-list-ref-borrowed (& decls) 1)
+              runtime-name-id
+              9)))])))
 
 ;; The ty-node pool grows on demand (see ast-type-pool-cursor-cover!) rather
 ;; than failing closed, so a push at capacity installs another segment and
@@ -866,7 +848,7 @@
         (I64)
         expr)]
     [program : ast.AstProgram
-      (ast.ast-program (ast.ast-decl-cons (& decl) (& (ast.ast-decl-list-new))))]
+      (ast.ast-program (ast.ast-decl-list-singleton (ast.clone-ast-decl decl)))]
     (match program
       [(Program _)
         (if (and

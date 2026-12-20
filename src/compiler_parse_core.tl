@@ -10692,7 +10692,7 @@
               out)]
           [(Decls decls)
             (set! out.semantic-origins.len semantic-start)
-            (parse-ast-decl-vec-push-list! out (& decls))
+            (parse-ast-decl-vec-push-list! out decls)
             (parse-ast-module-body-forms-into-vec
               dispatch
               pools
@@ -11678,12 +11678,13 @@
 
 (define (parse-ast-decl-vec-push-list!
   [out : (&mut out ParseAstDeclVec)]
-  [decls : (& ast.AstDeclList)]) : unit
-  (match (ast.ast-decl-list-step decls)
-    [(Nil) unit]
-    [(Cons head rest)
-      (parse-ast-decl-vec-push out head)
-      (parse-ast-decl-vec-push-list! out (& rest))]))
+  [decls : ast.AstDeclList]) : unit
+  (let
+    [count : i64 (ast.ast-decl-list-len decls)]
+    (for [index (iterator.range 0 count)]
+      (parse-ast-decl-vec-push
+        out
+        (ast.ast-decl-list-take-at! (&mut decls) index)))))
 
 (define (parse-ast-decl-vec-copy-to-list
   [items : (& items ParseAstDeclVec)]
@@ -11869,7 +11870,7 @@
           out.origin-storage
           mark
           records-start)
-        (parse-ast-decl-vec-push-list! out (& decls))
+        (parse-ast-decl-vec-push-list! out decls)
         (Ok)]
       [(NoDecl)
         (compiler-parse-origin-rollback! out.origin-storage origin-mark)

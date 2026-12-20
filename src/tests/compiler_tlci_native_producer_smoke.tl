@@ -199,23 +199,21 @@
   [names : (&mut names producer_test_svec.Vec)]
   [captures
     : (&mut captures compiler_tlci_native_producer.TlciNativeMacroCaptures)]) : unit
-  (match (ast.ast-decl-list-step decls)
-    [(Nil) unit]
-    [(Cons decl rest)
-      (match (& decl)
-        [(Module next-module)
-          (producer-test-collect-decls!
-            rest
-            (ci.intern-str next-module)
-            names
-            captures)]
-        [_
-          (producer-test-collect-decl!
-            decl
-            (string.copy (& module))
-            names
-            captures)
-          (producer-test-collect-decls! rest module names captures)])]))
+  (let
+    [count : i64 (ast.ast-decl-list-len (& decls))]
+    [current-module : String (string.copy module)]
+    (for [index (iterator.range 0 count)]
+      (let
+        [decl (ast.ast-decl-list-ref-borrowed (& decls) index)]
+        (match decl
+          [(Module next-module)
+            (set! current-module (ci.intern-str next-module))]
+          [_
+            (producer-test-collect-decl!
+              (ast.clone-ast-decl decl)
+              (string.copy (& current-module))
+              names
+              captures)])))))
 
 (define (producer-test-source-allocated-bytes [count : i64]) : i64
   (let

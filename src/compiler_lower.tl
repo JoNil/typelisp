@@ -13530,9 +13530,9 @@
   [decls : (& decls ast.AstDeclList)]
   [module : String]
   [used : LowerUsedTypes]) : LowerUsedTypes
-  ;; Index cursor rather than `ast-decl-list-step`. The predicates and the
-  ;; dependency walk all take `AstDecl` by reference, so handing them the
-  ;; backing slot avoids copying 104 B and writing a 144 B result per declaration.
+  ;; Index cursor. The predicates and the dependency walk all take `AstDecl`
+  ;; by reference, so handing them the backing slot avoids copying 104 B and
+  ;; writing a 144 B result per declaration.
   (let
     [count : i64 (ast.ast-decl-list-len (& decls))]
     [decl-slots : (__tl_dyn-array ast.AstDecl) decls.slots]
@@ -80689,16 +80689,17 @@
 
 (define (lower-source-decls-define-module?
   [decls : (& ast.AstDeclList)]
-  [module : String]) : bool
-  (match (ast.ast-decl-list-step decls)
-    [(Nil) false]
-    [(Cons decl rest)
-      (match decl
+  [module : (& str)]) : bool
+  (let
+    [count : i64 (ast.ast-decl-list-len decls)]
+    (for [index (iterator.range 0 count)]
+      (match (ast.ast-decl-list-ref-borrowed decls index)
         [(Module name)
-          (if (string.eq (tc_core.tc-env-key-name-text name) module)
-            true
-            (lower-source-decls-define-module? rest module))]
-        [_ (lower-source-decls-define-module? rest module)])]))
+          (when
+            (string.eq (tc_core.tc-env-key-name-text name) module)
+            (return true))]
+        [_ unit]))
+    false))
 
 (define (lower-source-language-cfgs) : sym_i64_env.SymI64Env
   (cbi.compiler-builtin-initialize-for-parse!)
@@ -80754,7 +80755,7 @@
       [(Err diagnostic) (Err diagnostic)])))
 
 (define (lower-source-stdlib-import-kind?
-  [kind : ast.AstImportKind]
+  [kind : (& ast.AstImportKind)]
   [path : (& str)]) : bool
   (match kind
     [(or (Module) (ModuleAll) (ModuleItem _))
@@ -80764,8 +80765,8 @@
 
 (define (lower-source-stdlib-import-needs-loader?
   [all-decls : (& ast.AstDeclList)]
-  [kind : ast.AstImportKind]
-  [path : String]) : bool
+  [kind : (& ast.AstImportKind)]
+  [path : (& str)]) : bool
   (if (lower-source-stdlib-import-kind? kind path)
     (not (lower-source-decls-define-module? all-decls path))
     false))
@@ -80815,7 +80816,7 @@
 
 (define (lower-source-decl-needs-loader?
   [pools : (& pools ast.AstNodePoolContext)]
-  [decl : ast.AstDecl]
+  [decl : (& ast.AstDecl)]
   [all-decls : (& ast.AstDeclList)]) : bool
   (match decl
     [(Import decl-meta (Spec kind path _ _ _))
@@ -80825,19 +80826,23 @@
         (tc_core.tc-macro-result-decl-emitting? ret)
         (lower-source-node-has-import-call? pools body-box))]
     [(Unsafe inner-box)
-      (lower-source-decl-needs-loader? pools (deref inner-box) all-decls)]
+      (lower-source-decl-needs-loader? pools inner-box all-decls)]
     [_ false]))
 
 (define (lower-source-decls-need-loader?
   [pools : ast.AstNodePoolContext]
   [decls : (& ast.AstDeclList)]
   [all-decls : (& ast.AstDeclList)]) : bool
-  (match (ast.ast-decl-list-step decls)
-    [(Nil) false]
-    [(Cons decl rest)
-      (or
-        (lower-source-decl-needs-loader? pools decl all-decls)
-        (lower-source-decls-need-loader? pools rest all-decls))]))
+  (let
+    [count : i64 (ast.ast-decl-list-len decls)]
+    (for [index (iterator.range 0 count)]
+      (when
+        (lower-source-decl-needs-loader?
+          pools
+          (ast.ast-decl-list-ref-borrowed decls index)
+          all-decls)
+        (return true)))
+    false))
 
 (define (lower-source-program-needs-loader? [program : (& ast.AstProgram)]) : bool
   (match program

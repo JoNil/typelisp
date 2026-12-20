@@ -3,7 +3,6 @@
 (import compiler_parse_core as parser)
 (import compiler_parse_core_tests as parse_tests)
 (import compiler_ast_types as ast)
-(import compiler_ast_types_tests as ast_tests)
 (import read as reader)
 (import stdlib.string)
 (import compiler_diagnostic as diagnostic)
@@ -34,8 +33,6 @@
       [(Ok (Program decls-box))
         (let
           [decls : ast.AstDeclList (deref decls-box)]
-          [tail1 : ast.AstDeclList (ast_tests.ast-decl-list-tail decls)]
-          [tail2 : ast.AstDeclList (ast_tests.ast-decl-list-tail tail1)]
           [replacement : ast.AstDeclList (ast.ast-decl-list-with-capacity 3)]
           [alias1 : ast.AstDeclList (ast.ast-decl-list-with-capacity 3)]
           [alias2 : ast.AstDeclList (ast.ast-decl-list-with-capacity 3)]
@@ -47,7 +44,7 @@
           (parser.compiler-parse-decl-origin-register-maybe!
             (& replacement)
             2
-            (parser.compiler-parse-decl-origin-span (& tail2) 0))
+            (parser.compiler-parse-decl-origin-span (& decls) 2))
           (ast.ast-decl-list-append-from (&mut alias1) (& replacement) 0)
           (parser.compiler-parse-decl-origin-register-list-aliases!
             (& alias1)
@@ -66,11 +63,11 @@
                 1
                 1)
               (compiler-parse-test-decl-origin-start-ok?
-                (parser.compiler-parse-decl-origin-span (& tail1) 0)
+                (parser.compiler-parse-decl-origin-span (& decls) 1)
                 2
                 9)
               (compiler-parse-test-decl-origin-start-ok?
-                (parser.compiler-parse-decl-origin-span (& tail2) 0)
+                (parser.compiler-parse-decl-origin-span (& decls) 2)
                 3
                 1)
               (compiler-parse-test-decl-origin-start-ok?
@@ -635,7 +632,6 @@
       [(Ok (Program decls-box))
         (let
           [decls : ast.AstDeclList (deref decls-box)]
-          [tail : ast.AstDeclList (ast_tests.ast-decl-list-tail decls)]
           [alias : ast.AstDeclList (ast.ast-decl-list-with-capacity 1)]
           [generated : ast.AstDeclList (ast.ast-decl-list-with-capacity 2)]
           (ast.ast-decl-list-push-from
@@ -669,8 +665,8 @@
             (and
               ;; Same-storage slices and ordinary copied aliases retain runs.
               (compiler-parse-test-semantic-origin-ok?
-                (& tail)
-                0
+                (& decls)
+                1
                 3
                 4
                 (parser.CompilerParseSemanticOriginKind.TypeName)
@@ -947,19 +943,19 @@
     [(Ok (Program decls-box))
       (let
         [decls : ast.AstDeclList (deref decls-box)]
-        (match (ast.ast-decl-list-step decls)
-          [(Cons
-              (Import _ (Spec (Module) path (Some module-name) (Some alias) _))
-              _)
-            (and
-              (string.eq path expected-path)
-              (string.eq
-                (ci.intern-compat-state-str intern-state module-name)
-                expected-path)
-              (string.eq
-                (ci.intern-compat-state-str intern-state alias)
-                expected-alias))]
-          [_ false]))]
+        (and
+          (>= (ast.ast-decl-list-len (& decls)) 1)
+          (match (ast.ast-decl-list-ref-borrowed (& decls) 0)
+            [(Import _ (Spec (Module) path (Some module-name) (Some alias) _))
+              (and
+                (string.eq path expected-path)
+                (string.eq
+                  (ci.intern-compat-state-str intern-state module-name)
+                  expected-path)
+                (string.eq
+                  (ci.intern-compat-state-str intern-state alias)
+                  expected-alias))]
+            [_ false])))]
     [(Ok _) false]))
 
 (define (compiler-parse-state-source-ok?

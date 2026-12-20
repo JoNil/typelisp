@@ -124,10 +124,6 @@
 (define (ast-type-pool-revision-invalidate! [cell : u64]) : i64
   (ast-type-pool-revision-truncate! cell (ast-type-pool-cursor-count cell)))
 
-(defmacro (ast-array-shared-view [items : Expr] [index : Expr]) : Expr
-  `(unsafe
-    (ptr-read (ptr-offset (__tl_array-data ,items) ,index))))
-
 ;; Recover the address of the complete place through a fixed-array reference
 ;; cell. During the owned-value bootstrap, taking `ptr-addr-of` on an aggregate
 ;; parameter directly can instead expose one projected payload field.
@@ -6265,10 +6261,6 @@
   (len i64)
   (prependable bool))
 
-(defenum AstDeclListStep
-  (Nil)
-  (Cons AstDecl AstDeclList))
-
 (defstruct AstDeclPathList
   (slots (__tl_dyn-array String))
   ;; One allocation with two `slots`-capacity lanes: effective owner IDs,
@@ -10957,17 +10949,22 @@
     AstDecl)
   (& (array-ref v.slots (+ v.offset index))))
 
+;; Destructive read for an owned list being consumed into another container.
+;; Leaves a payload-free module marker in the slot so the consumed list holds
+;; no copy of the moved declaration.
+(define (ast-decl-list-take-at! [v : (&mut v AstDeclList)] [index : i64]) : AstDecl
+  (replace! (array-ref v.slots (+ v.offset index)) (Module -1)))
+
 ;; Field-selective declaration readers.
 ;;
-;; `ast-decl-list-step` emulates a cons cell over what is already a flat array
-;; slice: each step copies the whole 104 B `AstDecl` row AND writes a 144 B
-;; `AstDeclListStep` through the SRET pointer, to deliver values whose consumers
-;; read a tag plus at most one or two ids. The readers below let a scan walk
-;; `(decls, index)` and touch only the tag word, re-reading the row by value
-;; only on the arm that actually consumes a payload -- where the read is an
-;; inline projection, so a scalar-only arm loads the field directly instead of
-;; copying the row. The list layout is unchanged and `ast-decl-list-step` stays
-;; for callers that genuinely need the record.
+;; A cons-cell walk over the flat array slice would copy the whole 104 B
+;; `AstDecl` row AND write a 144 B result through the SRET pointer, to deliver
+;; values whose consumers read a tag plus at most one or two ids. The readers
+;; below let a scan walk `(decls, index)` and touch only the tag word, re-reading
+;; the row by value only on the arm that actually consumes a payload -- where
+;; the read is an inline projection, so a scalar-only arm loads the field
+;; directly instead of copying the row. The list layout is unchanged; callers
+;; that genuinely need a row iterate by index and borrow it.
 ;; Module id of a module marker at `index`, or `fallback` for any other
 ;; declaration. The match scrutinee is an element projection, so only the tag
 ;; and the id word are loaded.
@@ -11058,17 +11055,6 @@
       (owned_view.compiler-owned-element-view src src-index))
     (+= v.len 1)))
 
-(define (ast-decl-list-step [items : (& items AstDeclList)]) : AstDeclListStep
-  (let
-    [list : AstDeclList (owned_view.compiler-owned-reference-shared-view items)]
-    [len : i64 list.len]
-    [offset : i64 list.offset]
-    (if (<= len 0)
-      (Nil)
-      (Cons
-        (ast-array-shared-view list.slots offset)
-        (AstDeclList list.slots (+ offset 1) (- len 1) false)))))
-
 (define (ast-decl-list-append-from
   [out : (&mut out AstDeclList)]
   [items : (& items AstDeclList)]
@@ -11103,18 +11089,19 @@
         rest-len)
       (AstDeclList slots new-offset new-len true))))
 
-(define (ast-decl-cons [head : (& AstDecl)] [rest : (& AstDeclList)]) : AstDeclList
+(define (ast-decl-list-singleton [head : AstDecl]) : AstDeclList
+  (let
+    [out : AstDeclList (ast-decl-list-with-capacity 1)]
+    (ast-decl-list-push (&mut out) head)
+    out))
+
+(define (ast-decl-list-cons-owned [head : AstDecl] [rest : (& AstDeclList)]) : AstDeclList
   (let
     [out : AstDeclList
       (ast-decl-list-with-capacity (+ 1 (ast-decl-list-len rest)))]
-    (ast-decl-list-push
-      (&mut out)
-      (owned_view.compiler-owned-reference-shared-view head))
+    (ast-decl-list-push (&mut out) head)
     (ast-decl-list-append-from (&mut out) rest 0)
     out))
-
-(define (ast-decl-cons-boxed [head : (& AstDecl)] [rest : (Box AstDeclList)]) : AstDeclList
-  (ast-decl-cons head (& (deref rest))))
 
 (define (ast-decl-module-id [name : i64]) : AstDecl
   (Module name))
@@ -12933,7 +12920,7 @@
 (define (ast-compaction-remap-decl-list
   [remap : (& remap AstProgramCompactionRemap)]
   [decls : (& decls AstDeclList)]) : AstDeclList
-  ;; Index cursor rather than `ast-decl-list-step`: every row is handed to
+  ;; Index cursor: every row is handed to
   ;; `ast-compaction-remap-decl` anyway, so the step result's 144 B and its
   ;; extra row copy buy nothing.
   (let

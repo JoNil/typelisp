@@ -730,7 +730,7 @@
         (string.copy importer-path)
         (string.copy import-root)
         (Module)
-        (string.copy (& import-path))
+        (string.copy import-path)
         expected
         alias
         stdlib-roots)
@@ -3673,7 +3673,7 @@
   [path : (& str)]
   [module : (& str)]
   [source : (& source str)]
-  [decl : ast.AstDecl]
+  [decl : (& ast.AstDecl)]
   [visible-root : bool]
   [requested-report : bool]) : SelfhostLintDeadScan
   (let
@@ -3712,7 +3712,7 @@
               source
               text
               span
-              (selfhost-lint-dead-decl-refs (& decl))
+              (selfhost-lint-dead-decl-refs decl)
               visible-root
               allow-report))]
         [(DefMacro _ name _ _ body)
@@ -3723,7 +3723,7 @@
             source
             (ci.intern-str name)
             (selfhost-lint-dead-expr-span body)
-            (selfhost-lint-dead-decl-refs (& decl))
+            (selfhost-lint-dead-decl-refs decl)
             visible-root
             allow-report)]
         [(or (Extern _ name _ _ _) (DefEnum _ name _ _)
@@ -3734,7 +3734,7 @@
             path
             module
             source
-            (& decl)
+            decl
             name
             visible-root
             allow-report)]
@@ -3743,14 +3743,14 @@
         [(or (Import _ _) (Test _ _ _ _))
           (selfhost-lint-dead-refs-to-roots
             scan
-            (selfhost-lint-dead-decl-refs (& decl)))]
+            (selfhost-lint-dead-decl-refs decl))]
         [(Unsafe inner)
           (selfhost-lint-dead-scan-decl
             scan
             path
             module
             source
-            (deref inner)
+            inner
             visible-root
             allow-report)])]
     (selfhost-lint-dead-refs-to-roots
@@ -3786,73 +3786,58 @@
   [visible-root : bool]
   [reportable : bool]
   [decls : (& decls ast.AstDeclList)]) : SelfhostLintDeadScan
-  (match (ast.ast-decl-list-step decls)
-    [(Nil) scan]
-    [(Cons decl rest)
-      (match (& decl)
-        [(Module name)
-          (selfhost-lint-dead-scan-decls
-            scan
-            path
-            (ci.intern-str name)
-            source
-            visible-root
-            reportable
-            (& rest))]
-        [(ModuleBody name body-box)
-          (selfhost-lint-dead-scan-decls
-            (selfhost-lint-dead-scan-decls
-              scan
-              path
-              (ci.intern-str name)
-              source
-              visible-root
-              reportable
-              body-box)
-            path
-            module
-            source
-            visible-root
-            reportable
-            (& rest))]
-        [_
-          (selfhost-lint-dead-scan-decls
-            (selfhost-lint-dead-scan-decl
-              scan
-              path
-              module
-              source
-              decl
-              visible-root
-              reportable)
-            path
-            module
-            source
-            visible-root
-            reportable
-            (& rest))])]))
+  (let
+    [count : i64 (ast.ast-decl-list-len decls)]
+    [out : SelfhostLintDeadScan scan]
+    [current-module : String (string.copy module)]
+    (for [index (iterator.range 0 count)]
+      (let
+        [decl (ast.ast-decl-list-ref-borrowed decls index)]
+        (match decl
+          [(Module name) (set! current-module (ci.intern-str name))]
+          [(ModuleBody name body-box)
+            (set!
+              out
+              (selfhost-lint-dead-scan-decls
+                out
+                path
+                (ci.intern-str name)
+                source
+                visible-root
+                reportable
+                body-box))]
+          [_
+            (set!
+              out
+              (selfhost-lint-dead-scan-decl
+                out
+                path
+                (& current-module)
+                source
+                decl
+                visible-root
+                reportable))])))
+    out))
 
 (define (selfhost-lint-dead-import-aliases-from-decls
   [decls : (& ast.AstDeclList)]
   [aliases : sym_i64_env.SymI64Env]) : sym_i64_env.SymI64Env
-  (match (ast.ast-decl-list-step decls)
-    [(Nil) aliases]
-    [(Cons decl rest)
-      (match decl
+  (let
+    [count : i64 (ast.ast-decl-list-len decls)]
+    [out : sym_i64_env.SymI64Env aliases]
+    (for [index (iterator.range 0 count)]
+      (match (ast.ast-decl-list-ref-borrowed decls index)
         [(Import _ (Spec (Module) _ (Some target) (Some alias) _))
-          (selfhost-lint-dead-import-aliases-from-decls
-            (& rest)
+          (set!
+            out
             (sym_i64_env.sym-i64-bind-id
-              aliases
+              out
               alias
               (parser.parse-ast-dotted-import-default-alias-id target)))]
         [(ModuleBody _ body-box)
-          (selfhost-lint-dead-import-aliases-from-decls
-            (& rest)
-            (selfhost-lint-dead-import-aliases-from-decls
-              (& (deref body-box))
-              aliases))]
-        [_ (selfhost-lint-dead-import-aliases-from-decls (& rest) aliases)])]))
+          (set! out (selfhost-lint-dead-import-aliases-from-decls body-box out))]
+        [_ unit]))
+    out))
 
 (define (selfhost-lint-dead-scan-source-with-cfgs
   [scan : SelfhostLintDeadScan]
@@ -4498,7 +4483,7 @@
     [(Err _) (selfhost-lint-package-empty-source-list)]))
 
 (define (selfhost-lint-package-dead-import-paths-from-decls
-  [decls : ast.AstDeclList]
+  [decls : (& ast.AstDeclList)]
   [importer-scan-decls : (& ast.AstDeclList)]
   [importer-path : (& str)]
   [import-root : (& str)]
@@ -4510,136 +4495,117 @@
   [items : lint_svec.Vec]
   [cfgs : sym_i64_env.SymI64Env]
   [invocation : (& SelfhostLintInvocation)]) : ResultSelfhostLintDeadImportList
-  (match (ast.ast-decl-list-step decls)
-    [(Nil) (Ok items)]
-    [(Cons decl rest)
-      (match decl
-        [(Import decl-meta (Spec kind import-path expected-module alias _))
-          (if (compiler_load.compiler-load-macro-import-kind? kind)
-            (selfhost-lint-package-dead-import-paths-from-decls
-              rest
-              importer-scan-decls
-              importer-path
-              import-root
-              source-set
-              root-sources
-              stdlib-roots
-              pools
-              package-imports
-              items
-              cfgs
-              invocation)
-            (match (if package-imports
-              (compiler_load.compiler-load-resolve-package-import-spec
-                (string.copy importer-path)
-                kind
-                (string.copy (& import-path))
-                expected-module
-                stdlib-roots
-                (string.copy (& source-set.manifest-dir))
-                (& source-set.manifest.deps))
-              (compiler_load.compiler-load-resolve-import-spec-with-roots
-                (string.copy importer-path)
-                (string.copy import-root)
-                kind
-                (string.copy (& import-path))
-                expected-module
-                stdlib-roots))
-              [(ManifestError diag) (Err diag)]
-              [(Err message)
-                (Err
-                  (box
-                    (cdiag.compiler-diagnostic-tool
-                      (LintAnalysis)
-                      (cdiag.compiler-diagnostic-at-start
-                        (string.copy importer-path)
-                        message))))]
-              [(Ok resolved)
-                (let
-                  [resolved-id : i64
-                    (compiler_load.compiler-load-source-path-id resolved)]
-                  [package-externs : bool
-                    (and
-                      package-imports
-                      (compiler_load.compiler-load-package-import-externs?
-                        kind
-                        (& import-path)
-                        expected-module
-                        (& source-set.manifest.deps)))]
-                  [preload-candidate : bool
-                    (and
-                      (not package-externs)
-                      (compiler_load.compiler-load-lazy-import-preload-candidate?
-                        importer-path
-                        kind
-                        alias))]
-                  [preload-demand : compiler_load.CompilerLoadLazyAliasDemand
-                    (compiler_load.compiler-load-lazy-import-preload-demand
-                      preload-candidate
-                      alias
-                      importer-scan-decls
-                      pools)]
-                  [preload-summary-needed : bool
-                    (and
-                      preload-candidate
-                      (not (or preload-demand.qualified preload-demand.unknown)))]
-                  [_preload-summary : unit
-                    (if preload-summary-needed
-                      (compiler_load.compiler-load-lazy-import-preload-summary-with-pools
-                        (& resolved)
-                        resolved-id
-                        stdlib-roots
-                        expected-module
-                        (& source-set.manifest-dir)
-                        cfgs
-                        pools)
-                      unit)]
-                  [preload-skip : bool
-                    (and
-                      preload-summary-needed
-                      (compiler_load.compiler-load-lazy-import-skip?
-                        importer-path
-                        kind
-                        (& resolved)
-                        resolved-id
-                        expected-module
+  (let
+    [count : i64 (ast.ast-decl-list-len decls)]
+    [out : lint_svec.Vec items]
+    (for [index (iterator.range 0 count)]
+      (let
+        [decl (ast.ast-decl-list-ref-borrowed decls index)]
+        (match decl
+          [(Import decl-meta (Spec kind import-path expected-module alias _))
+            (unless
+              (compiler_load.compiler-load-macro-import-kind? kind)
+              (match (if package-imports
+                (compiler_load.compiler-load-resolve-package-import-spec
+                  (string.copy importer-path)
+                  kind
+                  (string.copy import-path)
+                  expected-module
+                  stdlib-roots
+                  (string.copy (& source-set.manifest-dir))
+                  (& source-set.manifest.deps))
+                (compiler_load.compiler-load-resolve-import-spec-with-roots
+                  (string.copy importer-path)
+                  (string.copy import-root)
+                  kind
+                  (string.copy import-path)
+                  expected-module
+                  stdlib-roots))
+                [(ManifestError diag) (return (Err diag))]
+                [(Err message)
+                  (return
+                    (Err
+                      (box
+                        (cdiag.compiler-diagnostic-tool
+                          (LintAnalysis)
+                          (cdiag.compiler-diagnostic-at-start
+                            (string.copy importer-path)
+                            message)))))]
+                [(Ok resolved)
+                  (let
+                    [resolved-id : i64
+                      (compiler_load.compiler-load-source-path-id resolved)]
+                    [package-externs : bool
+                      (and
+                        package-imports
+                        (compiler_load.compiler-load-package-import-externs?
+                          kind
+                          import-path
+                          expected-module
+                          (& source-set.manifest.deps)))]
+                    [preload-candidate : bool
+                      (and
+                        (not package-externs)
+                        (compiler_load.compiler-load-lazy-import-preload-candidate?
+                          importer-path
+                          kind
+                          alias))]
+                    [preload-demand : compiler_load.CompilerLoadLazyAliasDemand
+                      (compiler_load.compiler-load-lazy-import-preload-demand
+                        preload-candidate
                         alias
                         importer-scan-decls
-                        pools
-                        preload-demand
-                        stdlib-roots))]
-                  [next : lint_svec.Vec
-                    (if (or
-                      preload-skip
-                      (not
-                        (selfhost-lint-package-dead-graph-source-path?
+                        pools)]
+                    [preload-summary-needed : bool
+                      (and
+                        preload-candidate
+                        (not
+                          (or preload-demand.qualified preload-demand.unknown)))]
+                    [_preload-summary : unit
+                      (if preload-summary-needed
+                        (compiler_load.compiler-load-lazy-import-preload-summary-with-pools
                           (& resolved)
-                          source-set.sources
-                          root-sources
-                          stdlib-roots)))
-                      items
-                      (selfhost-lint-dead-root-add
-                        items
-                        (compiler_load.compiler-load-normalize-path resolved)))]
-                  (selfhost-lint-package-dead-import-paths-from-decls
-                    rest
-                    importer-scan-decls
-                    importer-path
-                    import-root
-                    source-set
-                    root-sources
-                    stdlib-roots
-                    pools
-                    package-imports
-                    next
-                    cfgs
-                    invocation))]))]
-        [(ModuleBody _ body-box)
-          (let
-            [nested
+                          resolved-id
+                          stdlib-roots
+                          expected-module
+                          (& source-set.manifest-dir)
+                          cfgs
+                          pools)
+                        unit)]
+                    [preload-skip : bool
+                      (and
+                        preload-summary-needed
+                        (compiler_load.compiler-load-lazy-import-skip?
+                          importer-path
+                          kind
+                          (& resolved)
+                          resolved-id
+                          expected-module
+                          alias
+                          importer-scan-decls
+                          pools
+                          preload-demand
+                          stdlib-roots))]
+                    [next : lint_svec.Vec
+                      (if (or
+                        preload-skip
+                        (not
+                          (selfhost-lint-package-dead-graph-source-path?
+                            (& resolved)
+                            source-set.sources
+                            root-sources
+                            stdlib-roots)))
+                        out
+                        (selfhost-lint-dead-root-add
+                          out
+                          (compiler_load.compiler-load-normalize-path resolved)))]
+                    (set! out next))]))]
+          [(ModuleBody _ body-box)
+            (set!
+              out
               (try
                 (selfhost-lint-package-dead-import-paths-from-decls
-                  (deref body-box)
+                  body-box
                   importer-scan-decls
                   importer-path
                   import-root
@@ -4648,36 +4614,11 @@
                   stdlib-roots
                   pools
                   package-imports
-                  items
+                  out
                   cfgs
-                  invocation))]
-            (selfhost-lint-package-dead-import-paths-from-decls
-              rest
-              importer-scan-decls
-              importer-path
-              import-root
-              source-set
-              root-sources
-              stdlib-roots
-              pools
-              package-imports
-              nested
-              cfgs
-              invocation))]
-        [_
-          (selfhost-lint-package-dead-import-paths-from-decls
-            rest
-            importer-scan-decls
-            importer-path
-            import-root
-            source-set
-            root-sources
-            stdlib-roots
-            pools
-            package-imports
-            items
-            cfgs
-            invocation)])]))
+                  invocation)))]
+          [_ unit])))
+    (Ok out)))
 
 (define (selfhost-lint-package-dead-file-imports-in-scratch
   [path : (& str)]

@@ -98,7 +98,7 @@
       (svec.push-ref! names name))))
 
 (define (embedded-stdlib-tlci-collect-decl!
-  [decl : ast.AstDecl]
+  [decl : (& ast.AstDecl)]
   [module : (& module str)]
   [names : (&mut names svec.Vec)]
   [captures
@@ -113,40 +113,44 @@
             (& (embedded-stdlib-tlci-source-context))
             (string.copy module)
             name)
-          params
+          (ast.clone-ast-macro-param-list params)
           (compiler_tlci_native_producer.embedded-native-macro-result-kind
             (& (embedded-stdlib-tlci-source-context))
             ret)
           body))]
     [(Unsafe inner)
-      (embedded-stdlib-tlci-collect-decl! (deref inner) module names captures)]
+      (embedded-stdlib-tlci-collect-decl! inner module names captures)]
     [(ModuleBody nested body)
       (embedded-stdlib-tlci-collect-decls!
-        (deref body)
+        body
         (ci.intern-str nested)
         names
         captures)]
     [_ unit]))
 
 (define (embedded-stdlib-tlci-collect-decls!
-  [decls : ast.AstDeclList]
+  [decls : (& ast.AstDeclList)]
   [module : String]
   [names : (&mut names svec.Vec)]
   [captures
     : (&mut captures compiler_tlci_native_producer.TlciNativeMacroCaptures)]) : unit
-  (match (ast.ast-decl-list-step decls)
-    [(Nil) unit]
-    [(Cons decl rest)
-      (match (ast.ast-place-shared-view decl)
-        [(Module next-module)
-          (embedded-stdlib-tlci-collect-decls!
-            rest
-            (ci.intern-str next-module)
-            names
-            captures)]
-        [_
-          (embedded-stdlib-tlci-collect-decl! decl (& module) names captures)
-          (embedded-stdlib-tlci-collect-decls! rest module names captures)])]))
+  (let
+    [count : i64 (ast.ast-decl-list-len decls)]
+    [current-module : String (string.copy module)]
+    [index : i64 0]
+    (while (< index count)
+      (let
+        [decl (ast.ast-decl-list-ref-borrowed decls index)]
+        (match decl
+          [(Module next-module)
+            (set! current-module (ci.intern-str next-module))]
+          [_
+            (embedded-stdlib-tlci-collect-decl!
+              decl
+              (& current-module)
+              names
+              captures)]))
+      (+= index 1))))
 
 (define (embedded-stdlib-tlci-collect-file!
   [root : (& root str)]
@@ -175,7 +179,7 @@
             (match program
               [(Program decls)
                 (embedded-stdlib-tlci-collect-decls!
-                  (deref decls)
+                  (& (deref decls))
                   module
                   names
                   captures)])])))))

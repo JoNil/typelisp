@@ -4564,41 +4564,37 @@
 
 (define (compiler-typecheck-cleanup-struct-repr-c-ast-program) : ast.AstProgram
   (ast.ast-program
-    (ast.ast-decl-cons
-      (&
-        (ast.ast-decl-def-struct-id
-          (ci.intern-generated-name "Bad")
-          (ast.ast-struct-repr-c)
-          (ast.ast-struct-cleanup-fn-id
-            (ci.intern-syntax-id-from-raw
-              (ci.intern-generated-name "cleanup-bad")))
-          (ast.ast-field-def-cons
-            (&
-              (ast.ast-field-def-id
-                (ci.intern-syntax-id-from-raw (ci.intern-generated-name "fd"))
-                (I64)
-                (No)))
-            (& (ast.ast-field-def-list-new)))))
-      (& (ast.ast-decl-list-new)))))
+    (ast.ast-decl-list-singleton
+      (ast.ast-decl-def-struct-id
+        (ci.intern-generated-name "Bad")
+        (ast.ast-struct-repr-c)
+        (ast.ast-struct-cleanup-fn-id
+          (ci.intern-syntax-id-from-raw
+            (ci.intern-generated-name "cleanup-bad")))
+        (ast.ast-field-def-cons
+          (&
+            (ast.ast-field-def-id
+              (ci.intern-syntax-id-from-raw (ci.intern-generated-name "fd"))
+              (I64)
+              (No)))
+          (& (ast.ast-field-def-list-new)))))))
 
 (define (compiler-typecheck-cleanup-struct-field-outside-ast-program) : ast.AstProgram
   (ast.ast-program
-    (ast.ast-decl-cons
-      (&
-        (ast.ast-decl-def-struct-id
-          (ci.intern-generated-name "Bad")
-          (ast.ast-struct-repr-default)
-          (No)
-          (ast.ast-field-def-cons
-            (&
-              (ast.ast-field-def-id
-                (ci.intern-syntax-id-from-raw (ci.intern-generated-name "fd"))
-                (I64)
-                (ast.ast-field-cleanup-fn-id
-                  (ci.intern-syntax-id-from-raw
-                    (ci.intern-generated-name "close-fd")))))
-            (& (ast.ast-field-def-list-new)))))
-      (& (ast.ast-decl-list-new)))))
+    (ast.ast-decl-list-singleton
+      (ast.ast-decl-def-struct-id
+        (ci.intern-generated-name "Bad")
+        (ast.ast-struct-repr-default)
+        (No)
+        (ast.ast-field-def-cons
+          (&
+            (ast.ast-field-def-id
+              (ci.intern-syntax-id-from-raw (ci.intern-generated-name "fd"))
+              (I64)
+              (ast.ast-field-cleanup-fn-id
+                (ci.intern-syntax-id-from-raw
+                  (ci.intern-generated-name "close-fd")))))
+          (& (ast.ast-field-def-list-new)))))))
 
 (define (compiler-typecheck-cleanup-struct-tests-ok?) : bool
   (and
@@ -4671,23 +4667,21 @@
 
 (define (compiler-typecheck-cleanup-enum-payload-outside-ast-program) : ast.AstProgram
   (ast.ast-program
-    (ast.ast-decl-cons
-      (&
-        (ast.ast-decl-def-enum-id
-          (ci.intern-generated-name "Bad")
-          (No)
-          (ast.ast-variant-def-cons
-            (&
-              (ast.ast-variant-def-id
-                (ci.intern-generated-name "A")
-                (ast.ast-type-cons (& (I64)) (& (ast.ast-type-list-new)))
-                (ast.ast-variant-payload-cleanup-cons
-                  (ast.ast-variant-payload-cleanup-fn-id
-                    (ci.intern-syntax-id-from-raw
-                      (ci.intern-generated-name "close-fd")))
-                  (& (ast.ast-variant-payload-cleanup-list-new)))))
-            (& (ast.ast-variant-def-list-new)))))
-      (& (ast.ast-decl-list-new)))))
+    (ast.ast-decl-list-singleton
+      (ast.ast-decl-def-enum-id
+        (ci.intern-generated-name "Bad")
+        (No)
+        (ast.ast-variant-def-cons
+          (&
+            (ast.ast-variant-def-id
+              (ci.intern-generated-name "A")
+              (ast.ast-type-cons (& (I64)) (& (ast.ast-type-list-new)))
+              (ast.ast-variant-payload-cleanup-cons
+                (ast.ast-variant-payload-cleanup-fn-id
+                  (ci.intern-syntax-id-from-raw
+                    (ci.intern-generated-name "close-fd")))
+                (& (ast.ast-variant-payload-cleanup-list-new)))))
+          (& (ast.ast-variant-def-list-new)))))))
 
 (define (compiler-typecheck-cleanup-enum-tests-ok?) : bool
   (and

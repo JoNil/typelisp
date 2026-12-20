@@ -2915,29 +2915,35 @@
 (define (compiler-symbols-decls-declare-module-id?
   [decls : (& ast.AstDeclList)]
   [target-module-id : i64]) : bool
-  (match (ast.ast-decl-list-step decls)
-    [(Nil) false]
-    [(Cons decl rest)
-      (or
+  (let
+    [count : i64 (ast.ast-decl-list-len decls)]
+    (for [index (iterator.range 0 count)]
+      (let
+        [decl (ast.ast-decl-list-ref-borrowed decls index)]
         (match decl
-          [(Module module-id) (= module-id target-module-id)]
+          [(Module module-id)
+            (when (= module-id target-module-id) (return true))]
           [(ModuleBody module-id body-box)
-            (or
-              (= module-id target-module-id)
-              (compiler-symbols-decls-declare-module-id?
-                (& (deref body-box))
-                target-module-id))]
+            (when
+              (or
+                (= module-id target-module-id)
+                (compiler-symbols-decls-declare-module-id?
+                  body-box
+                  target-module-id))
+              (return true))]
           [(Unsafe inner-box)
-            (match (deref inner-box)
+            (match inner-box
               [(ModuleBody module-id body-box)
-                (or
-                  (= module-id target-module-id)
-                  (compiler-symbols-decls-declare-module-id?
-                    (& (deref body-box))
-                    target-module-id))]
-              [_ false])]
-          [_ false])
-        (compiler-symbols-decls-declare-module-id? (& rest) target-module-id))]))
+                (when
+                  (or
+                    (= module-id target-module-id)
+                    (compiler-symbols-decls-declare-module-id?
+                      body-box
+                      target-module-id))
+                  (return true))]
+              [_ unit])]
+          [_ unit])))
+    false))
 
 (define (compiler-symbols-insert-import-safe?
   [all-decls : (& ast.AstDeclList)]
@@ -2950,33 +2956,41 @@
 (define (compiler-symbols-insert-aliases-self-contained?
   [all-decls : (& ast.AstDeclList)]
   [decls : (& ast.AstDeclList)]) : bool
-  (match (ast.ast-decl-list-step decls)
-    [(Nil) true]
-    [(Cons decl rest)
-      (and
-        (match decl
-          [(Import decl-meta (Spec _ _ (Some target-module) (Some alias) _))
-            (compiler-symbols-insert-import-safe? all-decls target-module alias)]
-          ;; File-backed imports do not install symbol/registry aliases. The
-          ;; macro walk materializes them immediately afterward; that path
-          ;; performs the conservative whole-program rebuild unless the import
-          ;; loads no new declarations.
-          [(or (Import _ (Spec _ _ (Some _) (No) _)) (Import _ _)) true]
-          [(ModuleBody _ body-box)
-            (compiler-symbols-insert-aliases-self-contained?
-              all-decls
-              (& (deref body-box)))]
-          [(Unsafe inner-box)
-            (match (deref inner-box)
-              [(Import decl-meta (Spec _ _ (Some target-module) (Some alias) _))
-                (compiler-symbols-insert-import-safe?
-                  all-decls
-                  target-module
-                  alias)]
-              [(or (Import _ (Spec _ _ (Some _) (No) _)) (Import _ _)) true]
-              [_ true])]
-          [_ true])
-        (compiler-symbols-insert-aliases-self-contained? all-decls (& rest)))]))
+  (let
+    [count : i64 (ast.ast-decl-list-len decls)]
+    (for [index (iterator.range 0 count)]
+      (let
+        [decl (ast.ast-decl-list-ref-borrowed decls index)]
+        (unless
+          (match decl
+            [(Import decl-meta (Spec _ _ (Some target-module) (Some alias) _))
+              (compiler-symbols-insert-import-safe?
+                all-decls
+                target-module
+                alias)]
+            ;; File-backed imports do not install symbol/registry aliases. The
+            ;; macro walk materializes them immediately afterward; that path
+            ;; performs the conservative whole-program rebuild unless the import
+            ;; loads no new declarations.
+            [(or (Import _ (Spec _ _ (Some _) (No) _)) (Import _ _)) true]
+            [(ModuleBody _ body-box)
+              (compiler-symbols-insert-aliases-self-contained?
+                all-decls
+                body-box)]
+            [(Unsafe inner-box)
+              (match inner-box
+                [(Import
+                    decl-meta
+                    (Spec _ _ (Some target-module) (Some alias) _))
+                  (compiler-symbols-insert-import-safe?
+                    all-decls
+                    target-module
+                    alias)]
+                [(or (Import _ (Spec _ _ (Some _) (No) _)) (Import _ _)) true]
+                [_ true])]
+            [_ true])
+          (return false))))
+    true))
 
 (define (compiler-symbols-insert-decls
   [symbols : CompilerSymbols]

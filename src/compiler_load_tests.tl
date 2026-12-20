@@ -276,10 +276,13 @@
   [decls : (& decls ast.AstDeclList)]
   [alias : i64]
   [summary : (& summary load.CompilerLoadSurfaceSummary)]) : load.CompilerLoadLazyAliasDemand
-  (match (ast.ast-decl-list-step decls)
-    [(Nil) (load.compiler-load-lazy-alias-demand-none)]
-    [(Cons decl rest)
+  (let
+    [count : i64 (ast.ast-decl-list-len decls)]
+    [out : load.CompilerLoadLazyAliasDemand
+      (load.compiler-load-lazy-alias-demand-none)]
+    (for [index (iterator.range 0 count)]
       (let
+        [decl (ast.ast-decl-list-ref-borrowed decls index)]
         [head : load.CompilerLoadLazyAliasDemand
           (match decl
             [(ModuleBody _ body)
@@ -291,20 +294,14 @@
             [_
               (load.compiler-load-session-state-lazy-decl-demand
                 state
-                (& decl)
+                decl
                 alias
                 cbi.compiler-builtin-id-fix-empty
                 summary
                 (sym_i64_env.sym-i64-empty))])]
-        (if head.unknown
-          head
-          (load.compiler-load-lazy-alias-demand-merge
-            head
-            (compiler-load-session-state-structural-decl-list-demand
-              state
-              (& rest)
-              alias
-              summary))))]))
+        (set! out (load.compiler-load-lazy-alias-demand-merge out head))
+        (when head.unknown (return out))))
+    out))
 
 (define (compiler-load-session-state-structural-member-demand-with-pools
   [state : (& load.CompilerLoadSessionState)]
@@ -467,71 +464,75 @@
 (define (compiler-load-decl-list-value-name-count
   [decls : ast.AstDeclList]
   [want : String]) : i64
-  (match (ast.ast-decl-list-step decls)
-    [(Nil) 0]
-    [(Cons decl rest)
-      (+
-        (match decl
-          [(Def _ name _ _)
-            (if (string.eq (ci.intern-str name) want)
-              1
-              0)]
-          [_ 0])
-        (compiler-load-decl-list-value-name-count rest want))]))
+  (let
+    [count : i64 (ast.ast-decl-list-len (& decls))]
+    [out : i64 0]
+    (for [index (iterator.range 0 count)]
+      (match (ast.ast-decl-list-ref-borrowed (& decls) index)
+        [(Def _ name _ _)
+          (when (string.eq (ci.intern-str name) want) (+= out 1))]
+        [_ unit]))
+    out))
 
 (define (compiler-load-first-string-def?
   [decls : ast.AstDeclList]
   [name : String]
   [want : String]) : bool
-  (match (ast.ast-decl-list-step decls)
-    [(Cons (Def _ got (Some (String)) value-box) _)
-      (let
-        [value : ast.AstExpr (ast.ast-node-get value-box)]
-        (match value
-          [(Literal (String string-id))
-            (and
-              (string.eq (ci.intern-str got) name)
-              (string.eq (ci.intern-str string-id) want))]
-          [_ false]))]
-    [_ false]))
+  (if (<= (ast.ast-decl-list-len (& decls)) 0)
+    false
+    (match (ast.ast-decl-list-ref-borrowed (& decls) 0)
+      [(Def _ got (Some (String)) value-box)
+        (let
+          [value : ast.AstExpr (ast.ast-node-get value-box)]
+          (match value
+            [(Literal (String string-id))
+              (and
+                (string.eq (ci.intern-str got) name)
+                (string.eq (ci.intern-str string-id) want))]
+            [_ false]))]
+      [_ false])))
 
 (define (compiler-load-first-string-macro?
   [decls : ast.AstDeclList]
   [name : String]
   [want : String]) : bool
-  (match (ast.ast-decl-list-step decls)
-    [(Cons (DefMacro _ got params (String) body-box) _)
-      (match (ast.ast-node-get body-box)
-        [(Call callee-box args)
-          (and
-            (string.eq (ci.intern-str got) name)
-            (= (ast.ast-macro-param-list-len (& params)) 0)
-            (match (ast.ast-node-get callee-box)
-              [(Var callee) (string.eq (ci.intern-str callee) "expr-string")]
-              [_ false])
-            (= (ast.ast-expr-list-len (& args)) 1)
-            (match (ast.ast-node-get (ast.ast-expr-list-get (& args) 0 0))
-              [(Literal (String text)) (string.eq (ci.intern-str text) want)]
-              [_ false]))]
-        [_ false])]
-    [_ false]))
+  (if (<= (ast.ast-decl-list-len (& decls)) 0)
+    false
+    (match (ast.ast-decl-list-ref-borrowed (& decls) 0)
+      [(DefMacro _ got params (String) body-box)
+        (match (ast.ast-node-get body-box)
+          [(Call callee-box args)
+            (and
+              (string.eq (ci.intern-str got) name)
+              (= (ast.ast-macro-param-list-len params) 0)
+              (match (ast.ast-node-get callee-box)
+                [(Var callee) (string.eq (ci.intern-str callee) "expr-string")]
+                [_ false])
+              (= (ast.ast-expr-list-len (& args)) 1)
+              (match (ast.ast-node-get (ast.ast-expr-list-get (& args) 0 0))
+                [(Literal (String text)) (string.eq (ci.intern-str text) want)]
+                [_ false]))]
+          [_ false])]
+      [_ false])))
 
 (define (compiler-load-first-lzss-def?
   [decls : ast.AstDeclList]
   [name : String]
   [want-source : String]) : bool
-  (match (ast.ast-decl-list-step decls)
-    [(Cons (Def _ got (Some (DynArray elem-id)) value-box) _)
-      (match (ast.ast-node-get value-box)
-        [(BinaryData bytes)
-          (and
-            (string.eq (ci.intern-str got) name)
-            (match (ast.ty-node-get elem-id)
-              [(U8) true]
-              [_ false])
-            (string.eq bytes (lzss.compiler-lzss-encode "" (& want-source))))]
-        [_ false])]
-    [_ false]))
+  (if (<= (ast.ast-decl-list-len (& decls)) 0)
+    false
+    (match (ast.ast-decl-list-ref-borrowed (& decls) 0)
+      [(Def _ got (Some (DynArray elem-id)) value-box)
+        (match (ast.ast-node-get value-box)
+          [(BinaryData bytes)
+            (and
+              (string.eq (ci.intern-str got) name)
+              (match (ast.ty-node-get elem-id)
+                [(U8) true]
+                [_ false])
+              (string.eq bytes (lzss.compiler-lzss-encode "" (& want-source))))]
+          [_ false])]
+      [_ false])))
 
 (define (compiler-load-binary-payload-ok? [text : String]) : bool
   (and
@@ -544,21 +545,23 @@
     (= (load.compiler-load-char-code-at text 5) 10)))
 
 (define (compiler-load-first-bin-def? [decls : ast.AstDeclList] [name : String]) : bool
-  (match (ast.ast-decl-list-step decls)
-    [(Cons (Def _ got (Some (DynArray elem-id)) value-box) _)
-      (let
-        [value : ast.AstExpr (ast.ast-node-get value-box)]
-        [elem : ast.AstType (ast.ty-node-get elem-id)]
-        (match value
-          [(BinaryData text)
-            (and
-              (string.eq (ci.intern-str got) name)
-              (match elem
-                [(U8) true]
-                [_ false])
-              (compiler-load-binary-payload-ok? text))]
-          [_ false]))]
-    [_ false]))
+  (if (<= (ast.ast-decl-list-len (& decls)) 0)
+    false
+    (match (ast.ast-decl-list-ref-borrowed (& decls) 0)
+      [(Def _ got (Some (DynArray elem-id)) value-box)
+        (let
+          [value : ast.AstExpr (ast.ast-node-get value-box)]
+          [elem : ast.AstType (ast.ty-node-get elem-id)]
+          (match value
+            [(BinaryData text)
+              (and
+                (string.eq (ci.intern-str got) name)
+                (match elem
+                  [(U8) true]
+                  [_ false])
+                (compiler-load-binary-payload-ok? text))]
+            [_ false]))]
+      [_ false])))
 
 (define (compiler-load-binary-fixture) : String
   (let
@@ -576,72 +579,49 @@
   [decls : ast.AstDeclList]
   [target-module : String]
   [target-alias : String]) : bool
-  (match (ast.ast-decl-list-step decls)
-    [(Nil) false]
-    [(Cons decl rest)
-      (let
-        [rest : ast.AstDeclList rest]
-        (match decl
-          [(Import decl-meta (Spec _ _ (Some module-name) (Some alias) _))
-            (if (and
+  (let
+    [count : i64 (ast.ast-decl-list-len (& decls))]
+    (for [index (iterator.range 0 count)]
+      (match (ast.ast-decl-list-ref-borrowed (& decls) index)
+        [(Import decl-meta (Spec _ _ (Some module-name) (Some alias) _))
+          (when
+            (and
               (string.eq (ci.intern-str module-name) target-module)
               (string.eq (ci.intern-str alias) target-alias))
-              true
-              (compiler-load-decl-list-has-import-alias?
-                rest
-                target-module
-                target-alias))]
-          [_
-            (compiler-load-decl-list-has-import-alias?
-              rest
-              target-module
-              target-alias)]))]))
+            (return true))]
+        [_ unit]))
+    false))
 
 (define (compiler-load-unmoduled-import-restored-decls?
   [decls : ast.AstDeclList]) : bool
-  (match (ast.ast-decl-list-step decls)
-    [(Cons (Module imported-module) rest1)
-      (let
-        [rest1 : ast.AstDeclList rest1]
-        (match (ast.ast-decl-list-step rest1)
-          [(Cons (Def decl-meta imported-name _ _) rest2)
-            (let
-              [rest2 : ast.AstDeclList rest2]
-              (match (ast.ast-decl-list-step rest2)
-                [(Cons (Module restored-module) rest3)
-                  (let
-                    [rest3 : ast.AstDeclList rest3]
-                    (match (ast.ast-decl-list-step rest3)
-                      [(Cons
-                          (Import
-                            _
-                            (Spec _ _ (Some alias-module) (Some alias-name) _))
-                          rest4)
-                        (let
-                          [rest4 : ast.AstDeclList rest4]
-                          (match (ast.ast-decl-list-step rest4)
-                            [(Cons (DefFn _ main-name _ _ _ _) done-box)
-                              (let
-                                [done : ast.AstDeclList done-box]
-                                (and
-                                  (ast_tests.ast-decl-list-empty? (& done))
-                                  (string.eq
-                                    (ci.intern-str imported-module)
-                                    "cl_restore_dep")
-                                  (string.eq
-                                    (ci.intern-str imported-name)
-                                    "dep-value")
-                                  (string.eq (ci.intern-str restored-module) "")
-                                  (string.eq
-                                    (ci.intern-str alias-module)
-                                    "cl_restore_dep")
-                                  (string.eq (ci.intern-str alias-name) "dep")
-                                  (string.eq (ci.intern-str main-name) "main")))]
-                            [_ false]))]
-                      [_ false]))]
-                [_ false]))]
-          [_ false]))]
-    [_ false]))
+  (and
+    (= (ast.ast-decl-list-len (& decls)) 5)
+    (match (ast.ast-decl-list-ref-borrowed (& decls) 0)
+      [(Module imported-module)
+        (match (ast.ast-decl-list-ref-borrowed (& decls) 1)
+          [(Def decl-meta imported-name _ _)
+            (match (ast.ast-decl-list-ref-borrowed (& decls) 2)
+              [(Module restored-module)
+                (match (ast.ast-decl-list-ref-borrowed (& decls) 3)
+                  [(Import _ (Spec _ _ (Some alias-module) (Some alias-name) _))
+                    (match (ast.ast-decl-list-ref-borrowed (& decls) 4)
+                      [(DefFn _ main-name _ _ _ _)
+                        (and
+                          (string.eq
+                            (ci.intern-str imported-module)
+                            "cl_restore_dep")
+                          (string.eq (ci.intern-str imported-name) "dep-value")
+                          (string.eq (ci.intern-str restored-module) "")
+                          (string.eq
+                            (ci.intern-str alias-module)
+                            "cl_restore_dep")
+                          (string.eq (ci.intern-str alias-name) "dep")
+                          (string.eq (ci.intern-str main-name) "main"))]
+                      [_ false])]
+                  [_ false])]
+              [_ false])]
+          [_ false])]
+      [_ false])))
 
 (define (compiler-load-two-modules?
   [modules : ast.AstDeclModuleList]
@@ -1197,36 +1177,27 @@
 (define root-value : i64 2)"
     (sym_i64_env.sym-i64-empty))
     [(Ok decls _)
-      (match (ast.ast-decl-list-step decls)
-        [(Cons (Module nested-module) rest1)
-          (let
-            [rest1 : ast.AstDeclList rest1]
-            (match (ast.ast-decl-list-step rest1)
-              [(Cons (Def decl-meta value-name _ _) rest2)
-                (let
-                  [rest2 : ast.AstDeclList rest2]
-                  (match (ast.ast-decl-list-step rest2)
-                    [(Cons (Module restored-module) rest3)
-                      (let
-                        [rest3 : ast.AstDeclList rest3]
-                        (match (ast.ast-decl-list-step rest3)
-                          [(Cons (Def _ root-name _ _) done-box)
-                            (let
-                              [done : ast.AstDeclList done-box]
-                              (and
-                                (ast_tests.ast-decl-list-empty? (& done))
-                                (string.eq
-                                  (ci.intern-str nested-module)
-                                  "local.helper")
-                                (string.eq (ci.intern-str value-name) "value")
-                                (string.eq (ci.intern-str restored-module) "")
-                                (string.eq
-                                  (ci.intern-str root-name)
-                                  "root-value")))]
-                          [_ false]))]
-                    [_ false]))]
-              [_ false]))]
-        [_ false])]
+      (and
+        (= (ast.ast-decl-list-len (& decls)) 4)
+        (match (ast.ast-decl-list-ref-borrowed (& decls) 0)
+          [(Module nested-module)
+            (match (ast.ast-decl-list-ref-borrowed (& decls) 1)
+              [(Def decl-meta value-name _ _)
+                (match (ast.ast-decl-list-ref-borrowed (& decls) 2)
+                  [(Module restored-module)
+                    (match (ast.ast-decl-list-ref-borrowed (& decls) 3)
+                      [(Def _ root-name _ _)
+                        (and
+                          (string.eq
+                            (ci.intern-str nested-module)
+                            "local.helper")
+                          (string.eq (ci.intern-str value-name) "value")
+                          (string.eq (ci.intern-str restored-module) "")
+                          (string.eq (ci.intern-str root-name) "root-value"))]
+                      [_ false])]
+                  [_ false])]
+              [_ false])]
+          [_ false]))]
     [(Err _) false]))
 
 (define (compiler-load-package-nested-module-body-ok?) : bool
@@ -1814,57 +1785,47 @@
 (define (compiler-load-decl-list-has-wildcard-import?
   [decls : (& ast.AstDeclList)]
   [target-module : String]) : bool
-  (match (ast.ast-decl-list-step decls)
-    [(Nil) false]
-    [(Cons decl rest)
-      (let
-        [rest : ast.AstDeclList rest]
-        (match decl
-          [(Import _ (Spec (ModuleAll) _ (Some module-name) (Some alias) span))
-            (if (and
+  (let
+    [count : i64 (ast.ast-decl-list-len decls)]
+    (for [index (iterator.range 0 count)]
+      (match (ast.ast-decl-list-ref-borrowed decls index)
+        [(Import _ (Spec (ModuleAll) _ (Some module-name) (Some alias) span))
+          (when
+            (and
               (string.eq (ci.intern-str module-name) target-module)
               (= alias cbi.compiler-builtin-id-fix-empty)
-              (> (ast.ast-source-span-start-line (deref span)) 0))
-              true
-              (compiler-load-decl-list-has-wildcard-import?
-                (& rest)
-                target-module))]
-          [_
-            (compiler-load-decl-list-has-wildcard-import?
-              (& rest)
-              target-module)]))]))
+              (>
+                (ast.ast-source-span-start-line
+                  (ast.clone-ast-source-span span))
+                0))
+            (return true))]
+        [_ unit]))
+    false))
 
 (define (compiler-load-decl-list-has-selected-import?
   [decls : ast.AstDeclList]
   [target-module : String]
   [item : String]
   [alias-name : String]) : bool
-  (match (ast.ast-decl-list-step decls)
-    [(Nil) false]
-    [(Cons decl rest)
-      (let
-        [rest : ast.AstDeclList rest]
-        (match decl
-          [(Import
-              _
-              (Spec (ModuleItem item-id) _ (Some module-name) (Some alias) span))
-            (if (and
+  (let
+    [count : i64 (ast.ast-decl-list-len (& decls))]
+    (for [index (iterator.range 0 count)]
+      (match (ast.ast-decl-list-ref-borrowed (& decls) index)
+        [(Import
+            _
+            (Spec (ModuleItem item-id) _ (Some module-name) (Some alias) span))
+          (when
+            (and
               (string.eq (ci.intern-str module-name) target-module)
               (string.eq (ci.intern-str item-id) item)
               (string.eq (ci.intern-str alias) alias-name)
-              (> (ast.ast-source-span-start-line (deref span)) 0))
-              true
-              (compiler-load-decl-list-has-selected-import?
-                rest
-                target-module
-                item
-                alias-name))]
-          [_
-            (compiler-load-decl-list-has-selected-import?
-              rest
-              target-module
-              item
-              alias-name)]))]))
+              (>
+                (ast.ast-source-span-start-line
+                  (ast.clone-ast-source-span span))
+                0))
+            (return true))]
+        [_ unit]))
+    false))
 
 (define (compiler-load-decl-path-lists-eq?
   [left : ast.AstDeclPathList]
@@ -3417,23 +3378,25 @@
   [history : (& str)]
   [want-a : (& str)]
   [want-b : (& str)]) : bool
-  (match (ast.ast-decl-list-step decls)
-    [(Cons (Def _ n1 (Some (DynArray _)) v1) rest)
-      (match (ast.ast-decl-list-step rest)
-        [(Cons (Def _ n2 (Some (DynArray _)) v2) _)
-          (and
-            (string.eq (ci.intern-str n1) "p1")
-            (string.eq (ci.intern-str n2) "p2")
-            (match (ast.ast-node-get v1)
-              [(BinaryData b1)
-                (string.eq b1 (lzss.compiler-lzss-encode history want-a))]
-              [_ false])
-            (match (ast.ast-node-get v2)
-              [(BinaryData b2)
-                (string.eq b2 (lzss.compiler-lzss-encode history want-b))]
-              [_ false]))]
-        [_ false])]
-    [_ false]))
+  (and
+    (>= (ast.ast-decl-list-len (& decls)) 2)
+    (match (ast.ast-decl-list-ref-borrowed (& decls) 0)
+      [(Def _ n1 (Some (DynArray _)) v1)
+        (match (ast.ast-decl-list-ref-borrowed (& decls) 1)
+          [(Def _ n2 (Some (DynArray _)) v2)
+            (and
+              (string.eq (ci.intern-str n1) "p1")
+              (string.eq (ci.intern-str n2) "p2")
+              (match (ast.ast-node-get v1)
+                [(BinaryData b1)
+                  (string.eq b1 (lzss.compiler-lzss-encode history want-a))]
+                [_ false])
+              (match (ast.ast-node-get v2)
+                [(BinaryData b2)
+                  (string.eq b2 (lzss.compiler-lzss-encode history want-b))]
+                [_ false]))]
+          [_ false])]
+      [_ false])))
 
 (define (compiler-load-lzss-cache-empty?) : bool
   (load.compiler-load-session-state-lzss-cache-empty?
@@ -4790,12 +4753,11 @@
         (I64)
         (ast.ast-node-push (Literal (ast.ast-lit-int 0))))]
     [decls : ast.AstDeclList
-      (ast.ast-decl-cons
-        (& runtime-decl)
-        (&
-          (ast.ast-decl-cons
-            (& helper-decl)
-            (& (ast.ast-decl-cons (& main-decl) (& (ast.ast-decl-list-new)))))))]
+      (ast.ast-decl-list-prepend-builder
+        runtime-decl
+        (ast.ast-decl-list-prepend-builder
+          helper-decl
+          (ast.ast-decl-list-singleton main-decl)))]
     [runtime-path-id : i64
       (load.compiler-load-source-path-id "C:/repo/stdlib/runtime.tl")]
     [main-path-id : i64
@@ -4957,7 +4919,7 @@
       [(DefMacro _ got-name params (I64) got-body)
         (and
           (= got-name name)
-          (= (ast.ast-macro-param-list-len (& params)) 0)
+          (= (ast.ast-macro-param-list-len params) 0)
           (= got-body body))]
       [_ false])))
 
@@ -8115,9 +8077,7 @@
         dedup-key
         1)]
     [decls0 : ast.AstDeclList
-      (ast.ast-decl-cons
-        (& (ast.ast-decl-module-id mod-comptime))
-        (& (ast.ast-decl-list-new)))]
+      (ast.ast-decl-list-singleton (ast.ast-decl-module-id mod-comptime))]
     [paths0 : ast.AstDeclPathList
       (ast.ast-decl-path-list-prepend-builder-with-owner-id
         "stdlib/comptime.tl"
@@ -8208,51 +8168,49 @@
   [bin-text : String]) : bool
   (match result
     [(Ok decls _ _ _)
-      (match (ast.ast-decl-list-step decls)
-        [(Cons (Def _ text-name _ text-body) rest1)
-          (match (ast.ast-decl-list-step rest1)
-            [(Cons (DefMacro _ comptime-name params (String) _) rest2)
-              (match (ast.ast-decl-list-step rest2)
-                [(Cons (Def _ lzss-name _ lzss-body) rest3)
-                  (match (ast.ast-decl-list-step rest3)
-                    [(Cons (Def _ bin-name _ bin-body) rest4)
-                      (and
-                        (string.eq (ci.intern-str text-name) "text")
-                        (match (ast.ast-node-pool-context-expr-get
-                          pools
-                          text-body)
-                          [(Literal (String value))
-                            (string.eq (ci.intern-str value) text)]
-                          [_ false])
-                        (string.eq (ci.intern-str comptime-name) "comptime")
-                        (= params.len 0)
-                        (string.eq (ci.intern-str lzss-name) "lzss")
-                        (match (ast.ast-node-pool-context-expr-get
-                          pools
-                          lzss-body)
-                          [(BinaryData bytes)
-                            (string.eq
-                              bytes
-                              (lzss.compiler-lzss-encode "" (& lzss-text)))]
-                          [_ false])
-                        (string.eq (ci.intern-str bin-name) "bin")
-                        (match (ast.ast-node-pool-context-expr-get
-                          pools
-                          bin-body)
-                          [(BinaryData bytes) (string.eq bytes bin-text)]
-                          [_ false])
-                        (match (ast.ast-decl-list-step rest4)
-                          [(Cons (DefFn _ main-name _ _ _ _) rest5)
-                            (and
-                              (string.eq (ci.intern-str main-name) "main")
-                              (match (ast.ast-decl-list-step rest5)
-                                [(Nil) true]
-                                [_ false]))]
-                          [_ false]))]
-                    [_ false])]
-                [_ false])]
-            [_ false])]
-        [_ false])]
+      (and
+        (= (ast.ast-decl-list-len (& decls)) 5)
+        (match (ast.ast-decl-list-ref-borrowed (& decls) 0)
+          [(Def _ text-name _ text-body)
+            (match (ast.ast-decl-list-ref-borrowed (& decls) 1)
+              [(DefMacro _ comptime-name params (String) _)
+                (match (ast.ast-decl-list-ref-borrowed (& decls) 2)
+                  [(Def _ lzss-name _ lzss-body)
+                    (match (ast.ast-decl-list-ref-borrowed (& decls) 3)
+                      [(Def _ bin-name _ bin-body)
+                        (and
+                          (string.eq (ci.intern-str text-name) "text")
+                          (match (ast.ast-node-pool-context-expr-get
+                            pools
+                            text-body)
+                            [(Literal (String value))
+                              (string.eq (ci.intern-str value) text)]
+                            [_ false])
+                          (string.eq (ci.intern-str comptime-name) "comptime")
+                          (= params.len 0)
+                          (string.eq (ci.intern-str lzss-name) "lzss")
+                          (match (ast.ast-node-pool-context-expr-get
+                            pools
+                            lzss-body)
+                            [(BinaryData bytes)
+                              (string.eq
+                                bytes
+                                (lzss.compiler-lzss-encode "" (& lzss-text)))]
+                            [_ false])
+                          (string.eq (ci.intern-str bin-name) "bin")
+                          (match (ast.ast-node-pool-context-expr-get
+                            pools
+                            bin-body)
+                            [(BinaryData bytes) (string.eq bytes bin-text)]
+                            [_ false])
+                          (match (ast.ast-decl-list-ref-borrowed (& decls) 4)
+                            [(DefFn _ main-name _ _ _ _)
+                              (string.eq (ci.intern-str main-name) "main")]
+                            [_ false]))]
+                      [_ false])]
+                  [_ false])]
+              [_ false])]
+          [_ false]))]
     [_ false]))
 
 (test
