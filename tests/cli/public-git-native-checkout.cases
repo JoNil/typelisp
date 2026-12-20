@@ -18,6 +18,7 @@ sh git -C "{{dir}}/d" config uploadpack.allowReachableSHA1InWant true
 sh printf '(define answer : i64 43)\n' > "{{dir}}/d/src/lib.tl"
 sh git -C "{{dir}}/d" -c user.email=fixture@example.invalid -c user.name=Fixture commit -q -am second && git -C "{{dir}}/d" tag stable
 sh CCV_second=$(git -C "{{dir}}/d" rev-parse HEAD)
+sh git -C "{{dir}}/d" -c user.email=fixture@example.invalid -c user.name=Fixture tag -a nested -m private-tag-message
 # Committed bytes, without the host's line-ending conversion.
 sh git -C "{{dir}}/d" -c core.autocrlf=false -c core.eol=lf archive --format=tar "{{first}}" | { mkdir "{{dir}}/expected" && tar -x -C "{{dir}}/expected"; }
 sh git -C "{{dir}}/d" cat-file commit "{{first}}" > "{{dir}}/expected.commit"
@@ -41,6 +42,23 @@ file git-stub.tl
   91)
 end-file
 sh mkdir -p "{{dir}}/bin" && "{{compiler}}" build "{{native-dir}}/git-stub.tl" --opt-level 0 -o "{{native-dir}}/bin/git{{exe}}" > /dev/null
+file success.jq
+[.[] | select(.kind == "git-acquisition" and .dependency == $dep)] as $a |
+($a | map(.phase)) == (["resolve","negotiate","pack-received","pack-verified"] +
+    (if $dep == "annotated" then ["tag-verified"] else [] end) +
+    ["commit-verified","plan","materialize","inventory","admission",$result,"cleanup","terminal"]) and
+all($a[]; .schema_version == 1 and .pin_kind == $pin and
+    (keys - ["schema_version","kind","dependency","phase","pin_kind","protocol","object_format",
+             "depth","refs","pack_bytes","objects","entries","inventory_bytes","outcome"] == [])) and
+all([$a[1],$a[-1]][]; .protocol == "v2" and .object_format == $format and .depth == 1) and
+($a[-1] | .refs == $a[0].refs and .pack_bytes == $a[2].pack_bytes and .objects == $a[3].objects and
+    .entries == $a[-7].entries and .entries == $a[-6].entries and .inventory_bytes == $a[-6].inventory_bytes and
+    ([.refs,.pack_bytes,.objects,.entries,.inventory_bytes] | all(. > 0 and . < 1000000)) and .outcome == "success") and
+$a[-2].outcome == "complete" and ([.[] | select(.kind == "command-status")] | length == 1) and
+.[-1].kind == "command-status" and .[-1].exit_code == 0 and
+([.[] | select(.kind == "git-acquisition" or .kind == "package-lock")][-1].kind == "package-lock") and
+($a | tostring | test("https?://|127\\.0|/|private-tag-message|[0-9a-f]{40}|refs/|typelisp.pkg") | not)
+end-file
 # The historical commit is not a ref tip, so only an exact want serves it.
 step historical
 file -x p/typelisp.pkg
@@ -60,9 +78,16 @@ step replay
 sh rm -rf "{{dir}}/p/target"
 exec env PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git.log" XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" build --manifest-path "{{dir}}/p/typelisp.pkg" --locked --opt-level 0 --message-format json > "{{dir}}/events"
 sh jq -es '([.[] | select(.kind == "git-cache") | .outcome] == ["miss", "published"]) and all(.[]; .kind != "git-invocation") and .[-1].exit_code == 0' "{{dir}}/events" > /dev/null
+sh cd "{{dir}}" && jq -es --arg format "{{each}}" --arg dep fixed --arg pin rev --arg result publication -f success.jq events > /dev/null
 sh for proof in .typelisp-cache-inventory typelisp-cache-entry.txt .typelisp-cache-complete; do cmp "{{dir}}/saved/$proof" "{{entry}}/$proof" || exit 1; done
 sh test "$(grep -c '^FETCH ' "{{dir}}/requests")" = 2
 test ! -e "{{dir}}/git.log"
+step warm
+sh cp "{{dir}}/requests" "{{dir}}/before"
+exec env PATH="" XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" fetch --message-format json --manifest-path "{{dir}}/p/typelisp.pkg" --frozen > "{{dir}}/events"
+stderr empty
+sh jq -es '([.[] | select(.kind == "git-cache") | .outcome] == ["hit"]) and all(.[]; .kind != "git-acquisition") and .[-1].command == "fetch" and .[-1].exit_code == 0' "{{dir}}/events" >/dev/null
+same "{{dir}}/before" "{{dir}}/requests"
 # Branch and tag pins list one filtered ref and fetch its tip.
 step refs
 file -x p/typelisp.pkg
@@ -71,11 +96,77 @@ file -x p/typelisp.pkg
     (branchpin (github "a/b" (branch "main")))
     (tagpin (github "a/b" (tag "stable")))))
 end-file
-exec env PATH="" XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" fetch --manifest-path "{{dir}}/p/typelisp.pkg" --update-lock
+exec env PATH="" XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" fetch --manifest-path "{{dir}}/p/typelisp.pkg" --update-lock --message-format json > "{{dir}}/events"
 stderr empty
+sh cd "{{dir}}" && jq -es --arg format "{{each}}" --arg dep branchpin --arg pin branch --arg result publication -f success.jq events > /dev/null
+sh cd "{{dir}}" && jq -es --arg format "{{each}}" --arg dep tagpin --arg pin tag --arg result winner-reuse -f success.jq events > /dev/null
 sh test "$(grep -Fc "(commit \"{{second}}\")" "{{dir}}/p/typelisp.lock")" = 2
 sh test "$(grep -c '^FETCH ' "{{dir}}/requests")" = 4
+step replay-named
+# Both lock entries name the same commit. Only the first needs acquisition,
+# and its want must use the lock's exact revision even after the branch moves.
+sh CCV_tip="{{cache}}/git/$(printf 'https://github.com/a/b.git#%s' "{{second}}" | sha256sum | cut -d ' ' -f1)"
+sh rm -rf "{{tip}}" && git -C "{{dir}}/d" reset -q --hard "{{first}}"
+exec env PATH="" XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" fetch --locked --message-format json --manifest-path "{{dir}}/p/typelisp.pkg" > "{{dir}}/events"
+stderr empty
+sh cd "{{dir}}" && jq -es --arg format "{{each}}" --arg dep branchpin --arg pin rev --arg result publication -f success.jq events > /dev/null
+sh jq -es 'all(.[] | select(.kind == "git-acquisition"); .dependency == "branchpin") and ([.[] | select(.kind == "git-cache") | .outcome] == ["miss","published","hit"])' "{{dir}}/events" > /dev/null
+sh test "$(grep -c '^FETCH ' "{{dir}}/requests")" = 5
+sh git -C "{{dir}}/d" reset -q --hard "{{second}}"
+step annotated
+file -x p/typelisp.pkg
+(package (name "pins") (version "1") (kind bin)
+  (dependencies (annotated (github "a/b" (tag "nested")))))
+end-file
+exec env PATH="" XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" fetch --message-format json --manifest-path "{{dir}}/p/typelisp.pkg" --update-lock > "{{dir}}/events"
+stderr empty
+sh cd "{{dir}}" && jq -es --arg format "{{each}}" --arg dep annotated --arg pin tag --arg result winner-reuse -f success.jq events >/dev/null
+if-host linux
+exec env PATH="" XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" fetch --message-format json --manifest-path "{{dir}}/p/typelisp.pkg" --update-lock > /dev/full
+exit 1
+stderr contains failed to write machine event stream
+end-if
+step repair
+file -x p/typelisp.pkg
+(package (name "pins") (version "1") (kind bin)
+  (dependencies (fixed (github "a/b" (rev "{{first}}")))))
+end-file
+sh printf 'corrupt\n' > "{{entry}}/src/lib.tl" && cp "{{dir}}/requests" "{{dir}}/before"
+exec env PATH="" XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" fetch --message-format json --manifest-path "{{dir}}/p/typelisp.pkg" --offline > "{{dir}}/events"
+exit 1
+sh jq -es '([.[] | select(.kind == "git-cache") | .outcome] == ["corrupt"]) and all(.[]; .kind != "git-acquisition") and .[-1].exit_code == 1' "{{dir}}/events" >/dev/null
+same "{{dir}}/before" "{{dir}}/requests"
+exec env PATH="" XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" fetch --message-format json --manifest-path "{{dir}}/p/typelisp.pkg" > "{{dir}}/events"
+stderr empty
+sh jq -es '[.[] | select(.kind == "git-cache") | .outcome] == ["corrupt","published"]' "{{dir}}/events" >/dev/null
+sh cd "{{dir}}" && jq -es --arg format "{{each}}" --arg dep fixed --arg pin rev --arg result publication -f success.jq events > /dev/null
+same "{{dir}}/expected/src/lib.tl" "{{entry}}/src/lib.tl"
+step preflight
+file bad/typelisp.pkg
+(package (name "pins") (version "1") (kind bin)
+  (dependencies (invalid (github "a/b" (branch "private..branch")))))
+end-file
+sh cp "{{dir}}/requests" "{{dir}}/before"
+exec env PATH="" XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" fetch --message-format json --manifest-path "{{dir}}/bad/typelisp.pkg" > "{{dir}}/events"
+exit 1
+sh jq -es '[.[] | select(.kind == "git-acquisition")] as $a | ($a | map(.phase)) == ["cleanup","terminal"] and $a[-1].pin_kind == "branch" and $a[-1].reason == "invalid-pin" and ($a | tostring | contains("private") | not) and .[-1].exit_code == 1' "{{dir}}/events" > /dev/null
+same "{{dir}}/before" "{{dir}}/requests"
+exec "{{compiler}}" fetch --message-format json --manifest-path "{{dir}}/bad/typelisp.pkg" --message-format human > "{{dir}}/events"
+exit 1
+sh jq -es 'map(.kind) == ["command-error","command-status"] and (.[0].message | contains("duplicate --message-format")) and .[-1].exit_code == 1' "{{dir}}/events" >/dev/null
 step faults
+file failure.jq
+[.[] | select(.kind == "git-acquisition")] as $a |
+["resolve","negotiate","pack-received","pack-verified","commit-verified","plan","materialize","inventory"] as $prefix |
+($a | map(.phase)) == ($prefix[:$length] + ["cleanup","terminal"]) and
+all($a[]; .schema_version == 1 and .dependency == "fixed" and .pin_kind == "rev") and
+$a[-2].outcome == "complete" and $a[-1].outcome == "failed" and $a[-1].reason == $reason and
+($a[-1].failed_phase | length > 0) and
+($a | tostring | test("https?://|127\\.0|/|private|[0-9a-f]{40}|refs/|typelisp.pkg") | not) and
+all(.[]; .outcome != "published" and .outcome != "success") and
+([.[] | select(.kind == "command-status")] | length == 1) and
+.[-1].kind == "command-status" and .[-1].command == "fetch" and .[-1].exit_code == 1
+end-file
 file faults
 set -eu
 root=$1
@@ -84,26 +175,35 @@ compiler=$3
 cache=$root/p/target/typelisp/cache/packages/v2
 attempt() {
     rm -rf "$root/p/target" "$root/p/typelisp.lock"
-    if env PATH="" XDG_CONFIG_HOME="$cfg" APPDATA="$cfg" "$compiler" fetch --manifest-path "$root/p/typelisp.pkg" > "$root/out" 2>&1; then
+    if [ "$1" = staging ]; then mkdir -p "$cache"; : > "$cache/_staging"; fi
+    if env PATH="" XDG_CONFIG_HOME="$cfg" APPDATA="$cfg" "$compiler" fetch --manifest-path "$root/p/typelisp.pkg" --message-format "$mode" > "$root/out" 2>&1; then
         echo "accepted $1"; exit 1
     fi
-    { grep -q 'GitHub dependency `fixed`' "$root/out" && grep -qF "$2" "$root/out"; } || { echo "$1"; cat "$root/out"; exit 1; }
+    if [ "$mode" = human ]; then
+        { grep -q 'GitHub dependency `fixed`' "$root/out" && grep -qF "$2" "$root/out"; } || { echo "$1"; cat "$root/out"; exit 1; }
+    else
+        jq -es --arg reason "$3" --argjson length "$4" -f "$root/failure.jq" "$root/out" >/dev/null || { echo "$1"; cat "$root/out"; exit 1; }
+    fi
     if grep -Eq 'https?://|127\.0\.0\.1' "$root/out"; then cat "$root/out"; exit 1; fi
     test -z "$(find "$cache/git" -mindepth 1 -maxdepth 1 ! -name "*.lock" ! -name "*.lease" -print -quit 2> /dev/null)"
     test -z "$(find "$cache/_staging" -mindepth 1 -print -quit 2> /dev/null)"
     test ! -f "$root/p/typelisp.lock"
 }
-# Pre-populate the claimed stage while the server holds the fetch.
-planted() {
-    : > "$root/fetch-pause"
-    rm -f "$root/fetch-paused"
-    ( attempt "$1" "$2" ) & child=$!
+wait_paused() {
     tries=0
     while [ ! -e "$root/fetch-paused" ]; do
+        kill -0 "$child" || exit 1
         tries=$((tries + 1)); [ "$tries" -lt 600 ] || { echo "no pause"; exit 1; }
         sleep 0.1
     done
     stage=$(find "$cache/_staging" -mindepth 1 -maxdepth 1 -type d)
+}
+# Pre-populate the claimed stage while the server holds the fetch.
+planted() {
+    : > "$root/fetch-pause"
+    rm -f "$root/fetch-paused"
+    ( attempt "$@" ) & child=$!
+    wait_paused
     case $1 in
         extra) printf 'planted\n' > "$stage/extra.txt" ;;
         directory) mkdir "$stage/src" ;;
@@ -113,20 +213,56 @@ planted() {
     rm "$root/fetch-pause"
     wait "$child"
 }
-printf '(package (name "pins") (version "1") (kind bin)\n  (dependencies (fixed (github "a/b" (rev "%s")))))\n' "$4" > "$root/p/typelisp.pkg"
-attempt refused 'refused to serve the requested revision'
-printf '(package (name "pins") (version "1") (kind bin)\n  (dependencies (fixed (github "a/b" (rev "%s")))))\n' "$5" > "$root/p/typelisp.pkg"
-echo 300 > "$root/fetch-limit"
-attempt truncated 'returned an invalid pack'
-rm "$root/fetch-limit"
-planted extra 'unexpected checkout entries'
-planted directory 'could not write the checkout'
-planted file 'could not write the checkout'
-planted dotgit 'unexpected checkout entries'
+for mode in human json; do
+    printf '(package (name "pins") (version "1") (kind bin)\n  (dependencies (fixed (github "a/b" (rev "%s")))))\n' "$4" > "$root/p/typelisp.pkg"
+    attempt refused 'refused to serve the requested revision' remote-refused 2
+    printf '(package (name "pins") (version "1") (kind bin)\n  (dependencies (fixed (github "a/b" (rev "%s")))))\n' "$5" > "$root/p/typelisp.pkg"
+    echo 300 > "$root/fetch-limit"
+    attempt truncated 'returned an invalid pack' protocol 2
+    rm "$root/fetch-limit"
+    planted extra 'unexpected checkout entries' admission 8
+    planted directory 'could not write the checkout' checkout-write 6
+    planted file 'could not write the checkout' checkout-write 6
+    planted dotgit 'unexpected checkout entries' admission 8
+done
+attempt staging '' staging 0
+printf 'HTTP/1.1 401 private\r\nX-Private: https://private@example.invalid\r\nContent-Length: 0\r\n\r\n' > "$root/FETCH"
+attempt authentication '' authentication 2
+rm "$root/FETCH"
+if [ "$6" = linux-x86_64 ]; then
+    for fault in cancel cleanup; do
+        rm -f "$root/fetch-paused"
+        : > "$root/fetch-pause"
+        env PATH="" XDG_CONFIG_HOME="$cfg" "$compiler" fetch --message-format json --manifest-path "$root/p/typelisp.pkg" > "$root/$fault.out" & child=$!
+        wait_paused
+        if [ "$fault" = cancel ]; then
+            kill -TERM "$child"
+        else
+            # A different directory at the stage name prevents owned cleanup.
+            mv "$stage" "$root/moved"
+            mkdir "$stage"
+        fi
+        rm "$root/fetch-pause"
+        status=0; wait "$child" || status=$?
+        test "$status" = 1 && test ! -f "$root/p/typelisp.lock" || exit 1
+        if [ "$fault" = cancel ]; then
+            jq -es --arg reason cancelled --argjson length 2 -f "$root/failure.jq" "$root/cancel.out" >/dev/null
+            test -z "$(find "$cache/_staging" -mindepth 1 -print -quit)"
+        else
+            jq -es '[.[] | select(.kind == "git-acquisition")] as $a |
+                ($a | map(.phase))[-2:] == ["cleanup","terminal"] and $a[-2].outcome == "failed" and $a[-1].outcome == "failed" and
+                ($a | map(select(.phase == "terminal")) | length == 1) and all(.[]; .outcome != "published" and .outcome != "success") and .[-1].exit_code == 1' "$root/cleanup.out" >/dev/null
+        fi
+    done
+fi
 end-file
 sh CCV_missing=$(printf '%s' "{{first}}" | tr 0-9a-f 1-9a-f0)
-exec sh "{{dir}}/faults" "{{dir}}" "{{native-dir}}" "{{compiler}}" "{{missing}}" "{{first}}"
+exec sh "{{dir}}/faults" "{{dir}}" "{{native-dir}}" "{{compiler}}" "{{missing}}" "{{first}}" "{{host-target}}"
 stdout empty
 stderr empty
 sh kill "{{server}}" 2> /dev/null || :
 sh ! grep -q UNEXPECTED "{{dir}}/requests"
+step connection-refused
+exec env PATH="" XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" fetch --message-format json --manifest-path "{{dir}}/p/typelisp.pkg" > "{{dir}}/events"
+exit 1
+sh cd "{{dir}}" && jq -es --arg reason connect --argjson length 0 -f failure.jq events > /dev/null

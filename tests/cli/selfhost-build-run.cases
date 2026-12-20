@@ -605,6 +605,7 @@ step package-graph-github-cache-published-winner
 in file {{dir}}/cache-first.err
 empty
 sh jq -es '[.[] | select(.kind == "git-cache") | .outcome] == ["miss", "published"]' "{{dir}}/cache-first.out" >/dev/null
+sh jq -es '[.[] | select(.kind == "git-acquisition") | .phase][-3:] == ["publication","cleanup","terminal"]' "{{dir}}/cache-first.out" >/dev/null
 sh CCV_winner=$(find "{{dir}}/race/target/typelisp/cache/packages/v2/git" -name .typelisp-cache-complete -print -quit)
 sh CCV_winner=$(dirname "{{winner}}")
 test -n "{{winner}}"
@@ -617,6 +618,7 @@ step package-graph-github-cache-revalidated-winner
 in file {{dir}}/cache-second.err
 empty
 sh jq -es '[.[] | select(.kind == "git-cache") | .outcome] == ["miss", "hit"] and all(.[]; .kind != "git-invocation")' "{{dir}}/cache-second.out" >/dev/null
+sh jq -es '[.[] | select(.kind == "git-acquisition") | .phase][-3:] == ["winner-reuse","cleanup","terminal"]' "{{dir}}/cache-second.out" >/dev/null
 test -z "$(find "{{stage_root}}" -mindepth 1 -maxdepth 1 -print -quit)"
 test "$(find "{{dir}}/race/target/typelisp/cache/packages/v2/git" -name .typelisp-cache-complete | wc -l)" -eq 1
 same "{{winner}}/typelisp-cache-entry.txt" "{{dir}}/winner-metadata"

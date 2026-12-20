@@ -63,17 +63,26 @@
       (gh.GitHttpFailed
         (gh.GitHttpFaulted (gh.GitHttpUploadPack) (gh.GitHttpFaultIo)))]))
 
-;; Check the planned fetch once its request left.
+;; Planning completes between two HTTP steps. Observe it even when the
+;; server rejects the want without sending a shallow boundary or pack.
 (define (planned!
   [fetch : (&mut acquire.Fetch)]
-  [transport : (& gh.GitHttpTransport)]
+  [step : (& gh.GitHttpStep)]
   [report : (&mut acquire.Report)]
   [observe : (-> acquire.Event unit)]) : acquire.Status
-  (acquire.planned!
-    fetch
-    (& (proto.git-session-facts (gh.git-http-session transport)))
-    report
-    observe))
+  (match report.negotiation
+    [(Agreed _) (return (Ok))]
+    [(Pending) unit])
+  (match step
+    [(or (GitHttpWait _ transport) (GitHttpNeedConnection transport)
+         (GitHttpPack _ transport) (GitHttpShallow _ transport)
+         (GitHttpProgress _ transport))
+      (let
+        [facts (proto.git-session-facts (gh.git-http-session transport))]
+        (if (= facts.want-count 0)
+          (Ok)
+          (acquire.planned! fetch (& facts) report observe)))]
+    [_ (Ok)]))
 
 ;; From the selected want to the verified store.
 (define (receive
@@ -87,6 +96,11 @@
     [step : gh.GitHttpStep first]
     [open : acquire.Fetch fetch]
     (while true
+      (match (planned! (&mut open) (& step) report observe)
+        [(Err error)
+          (gh.git-http-drop-step step)
+          (return (Err error))]
+        [(Ok) unit])
       (match step
         [(GitHttpWait interest transport)
           (set! step (gh.git-http-step transport (link.wait interest)))]
@@ -96,16 +110,10 @@
             step
             (gh.git-http-want transport (acquire.fetch-wants (& open))))]
         [(GitHttpPack bytes transport)
-          (match (planned! (&mut open) (& transport) report observe)
-            [(Err error) (return (stop transport error))]
-            [(Ok) unit])
           (match (acquire.pack! (&mut open) (& bytes) link.keep-going report)
             [(Err error) (return (stop transport error))]
             [(Ok) (set! step (next link transport))])]
         [(GitHttpShallow id transport)
-          (match (planned! (&mut open) (& transport) report observe)
-            [(Err error) (return (stop transport error))]
-            [(Ok) unit])
           (match (acquire.shallow! (&mut open) id)
             [(Err error) (return (stop transport error))]
             [(Ok) (set! step (next link transport))])]

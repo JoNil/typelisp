@@ -14,6 +14,8 @@
 (import package_profile_core as pkg_profile)
 (import package_dep_core)
 (import package_git_refs as git_refs)
+(import package_git_events as git_events)
+(import git_acquire_core as acquire)
 (import git_checkout_materialize_core as git_checkout)
 (import package_policy_core as pkg_policy)
 
@@ -2492,17 +2494,14 @@
           (string.copy alias)
           "could not create package cache directory")))))
 
-(define (build-git-cache-event!
-  [alias : (& str)]
-  [cache : (& str)]
-  [outcome : (& str)]) : unit
+(define (build-git-cache-event! [alias : (& str)] [outcome : (& str)]) : unit
   (when
     (events.enabled?)
     (with-scratch
       (let
         [out : events.EventRecord (events.begin-record "git-cache")]
         (events.string-field (&mut out) "dependency" alias)
-        (events.string-field (&mut out) "cache" cache)
+        (events.string-field (&mut out) "cache" "versioned")
         (events.string-field (&mut out) "outcome" outcome)
         (events.finish-record! out)))))
 
@@ -2532,6 +2531,7 @@
       (& stage rooted.Directory)
       String
       (-> cache_tx.Checkpoint bool)
+      (&mut attempt git_events.Attempt)
       ResultBuildPackageCheckout)))
 
 (defenum ResultBuildPackageCheckpoint
@@ -2551,42 +2551,65 @@
 
 (define (build-package-cache-fetch-pin
   [dns : (& git_refs.SystemDns)]
+  [alias : (& label str)]
   [dep : (& BuildGitDependency)]
   [stage : (& rooted.Directory)]
   [cancel : (-> cache_tx.Checkpoint bool)]
-  [mask : i64])
+  [mask : i64]
+  [attempt : (&mut git_events.Attempt)])
   (:cold) : git_refs.ResultCheckout
   ;; The connector and the checkout writer retain their poll callbacks for
   ;; the lifetime of the fetch.
-  (git_refs.checkout!
-    dns
-    (& dep.remote)
-    (& (user_config.user-config-github-refs-origin))
-    (& dep.pin-kind)
-    (& dep.pin-value)
-    stage
-    (lambda () : bool
-      (or
-        (cancel cache_tx.Checkout)
-        (build-package-publication-cancelled? mask)))
-    (lambda ([_at : git_checkout.Poll]) : bool
-      (or
-        (cancel cache_tx.Checkout)
-        (build-package-publication-cancelled? mask)))))
+  (let
+    ;; The observer runs synchronously. As for the connector in fetch-through,
+    ;; only the address crosses the plain callback ABI. The alias owner lives
+    ;; in the caller, outside the checkout arena.
+    [label-at
+      (unsafe
+        (ptr-cast (ptr-addr-of alias) : (Ptr u8)))]
+    [pin : acquire.RefKind
+      (match (& attempt.pin)
+        [(ExactId) (ExactId)]
+        [(Branch) (Branch)]
+        [(Tag) (Tag)])]
+    (git_refs.checkout!
+      dns
+      (& dep.remote)
+      (& (user_config.user-config-github-refs-origin))
+      pin
+      (& dep.pin-value)
+      stage
+      (lambda () : bool
+        (or
+          (cancel cache_tx.Checkout)
+          (build-package-publication-cancelled? mask)))
+      (lambda ([_at : git_checkout.Poll]) : bool
+        (or
+          (cancel cache_tx.Checkout)
+          (build-package-publication-cancelled? mask)))
+      (&mut attempt.report)
+      (lambda ([event : acquire.Event]) : unit
+        (unsafe
+          (git_events.observe!
+            (ptr-read (ptr-cast label-at : (Ptr (& label str))))
+            pin
+            event))))))
 
 ;; Fetch and verify the pin natively and write its tree through the claimed
 ;; stage handle. Packets, packs, resolver and TLS storage live in a scratch
-;; arena; only the commit, its raw object and the encoded inventory survive.
+;; arena. The report has only closed enums and counters.
 (define (build-package-cache-checkout
   [alias : String]
   [dep : (& dependency BuildGitDependency)]
   [stage : (& stage rooted.Directory)]
   [path : String]
-  [cancel : (-> cache_tx.Checkpoint bool)])
+  [cancel : (-> cache_tx.Checkpoint bool)]
+  [attempt : (&mut attempt git_events.Attempt)])
   (:cold) : ResultBuildPackageCheckout
   (let
     [mask (build-package-publication-cancel-enter)]
     [dns : git_refs.SystemDns (Unloaded)]
+    (set! attempt.step (Checkout))
     (when
       (< mask 0)
       (return
@@ -2601,20 +2624,39 @@
             ;; unsafe: the connector dispatches through platform callbacks.
             ;; The poll only reads the cancellation state. Every exit closes
             ;; the exchange and revokes any Winsock token before reclaiming
-            ;; socket storage. Only the cloned result survives this scope.
-            (build-package-cache-fetch-pin (& dns) dep stage cancel mask)))]
+            ;; socket storage. The observer retains no scratch data.
+            (build-package-cache-fetch-pin
+              (& dns)
+              (& alias)
+              dep
+              stage
+              cancel
+              mask
+              attempt)))]
       [cancelled (build-package-publication-cancelled? mask)]
+      [_
+        (cfg
+          (not windows)
+          (when
+            (and cancelled (events.machine?))
+            (build-checkout-consume-cancel! mask))
+          unit)]
       [status (build-package-publication-cancel-leave mask)]
       (when
         (or cancelled (!= status 0))
+        (set! attempt.step (Stopped (Cancelled)))
         (return
           (Err
             (OperationalFailure
               (build-git-dep-error alias "checkout interrupted")))))
       (match result
-        [(Err message)
-          (Err (OperationalFailure (build-git-dep-error alias message)))]
+        [(Err reason)
+          (set! attempt.step (Stopped reason))
+          (Err
+            (OperationalFailure
+              (build-git-dep-error alias (git_refs.checkout-message reason))))]
         [(Ok commit raw encoded)
+          (set! attempt.step (Inventory))
           (let
             [_
               (try
@@ -2625,6 +2667,7 @@
                   (& path)))]
             (match (inventory_codec.git-inventory-decode (& encoded))
               [(Ok inventory)
+                (git_events.progress! (& alias) (& attempt.pin) "inventory")
                 (Ok (BuildPackageCheckout commit raw inventory encoded))]
               [(Err reason)
                 (Err
@@ -2645,7 +2688,7 @@
   [key : (& key package_cache_core.PackageCacheKey)]
   [checkout : (& BuildPackageCheckout)]
   [fetch : (& BuildPackageCacheFetch)])
-  (:cold) : ResultBuildPackageString
+  (:cold) : ResultBuildPackageCheckpoint
   (let
     [cancel : (-> cache_tx.Checkpoint bool) fetch.cancel]
     [stage : (& stage str) (cache_tx.stage-path attempt)]
@@ -2700,7 +2743,7 @@
           cancel)]
       [path (cache_tx.stage-path attempt)]
       (if (string.eq (& problem) "")
-        (Ok (string.copy path))
+        (Ok unit)
         (Err (build-package-cache-problem alias path problem))))))
 
 (define (build-package-cache-problem
@@ -2713,34 +2756,35 @@
     (build-git-dep-error alias message)))
 
 (define (build-package-cache-finish
+  [attempt : (&mut git_events.Attempt)]
   [path : (& str)]
   [result : ResultBuildPackageString]
   [cleanup : String]) : ResultBuildPackageString
-  (if (string.eq (& cleanup) "")
-    result
-    (match result
-      [(Err (PackageFailure diag))
-        (Err
-          (PackageFailure
-            (box
-              (compiler_diagnostic.compiler-diagnostic-with-message
-                (& (deref diag))
-                (cache_tx.join-errors
-                  (compiler_diagnostic.compiler-diagnostic-message-ref
-                    (& (deref diag)))
-                  (& cleanup))))))]
-      [(Err failure)
-        (Err
-          (OperationalFailure
-            (cache_tx.join-errors
-              (& (build-package-render-failure failure))
-              (& cleanup))))]
-      [(Ok _)
-        (Err
-          (build-package-failure
-            CacheAdmission
-            (string.copy path)
-            (str_cat.str-cat-scoped "build: " cleanup)))])))
+  (when (string.eq (& cleanup) "") (return result))
+  (set! attempt.cleanup-failed true)
+  (match result
+    [(Err (PackageFailure diag))
+      (Err
+        (PackageFailure
+          (box
+            (compiler_diagnostic.compiler-diagnostic-with-message
+              (& (deref diag))
+              (cache_tx.join-errors
+                (compiler_diagnostic.compiler-diagnostic-message-ref
+                  (& (deref diag)))
+                (& cleanup))))))]
+    [(Err failure)
+      (Err
+        (OperationalFailure
+          (cache_tx.join-errors
+            (& (build-package-render-failure failure))
+            (& cleanup))))]
+    [(Ok _)
+      (Err
+        (build-package-failure
+          CacheAdmission
+          (string.copy path)
+          (str_cat.str-cat-scoped "build: " cleanup)))]))
 
 (define (build-package-cache-parent-error [dir : (& rooted.Directory)]) : String
   (let
@@ -2753,13 +2797,52 @@
 
 (define (build-package-cache-record-proof
   [sources : (&mut package_cache_core.PackageSourceInputs)]
+  [attempt : (&mut git_events.Attempt)]
+  [alias : (& str)]
   [entry : (& str)]
-  [proof : (& package_cache_core.PackageVerifiedInventory)]) : unit
+  [proof : (& package_cache_core.PackageVerifiedInventory)]
+  [publication : cache_tx.Publication]) : unit
   (package_cache_core.package-source-inputs-add!
     sources
     (& (load.compiler-load-canonical-path entry))
     (& proof.digest)
-    (& proof.records)))
+    (& proof.records))
+  (match attempt.step
+    [(Inactive) unit]
+    [_
+      (git_events.progress! alias (& attempt.pin) "admission")
+      (git_events.progress!
+        alias
+        (& attempt.pin)
+        (match publication
+          [(Published) "publication"]
+          [(ReusedWinner) "winner-reuse"]))
+      (set! attempt.step (Accepted))])
+  (build-git-cache-event!
+    alias
+    (match publication
+      [(Published) "published"]
+      [(ReusedWinner) "hit"])))
+
+;; The initial exact hit and a named pin's winner must pass the same
+;; manifest and cancellation checks before exposing the verified proof.
+(define (build-package-cache-reuse
+  [sources : (&mut package_cache_core.PackageSourceInputs)]
+  [attempt : (&mut git_events.Attempt)]
+  [alias : (& str)]
+  [entry : (& str)]
+  [proof : (& package_cache_core.PackageVerifiedInventory)]
+  [cancel : (-> cache_tx.Checkpoint bool)]) : ResultBuildPackageCheckpoint
+  (try (build-package-validate-fetched-manifest alias entry (& proof.records)))
+  (try (build-package-cache-checkpoint cancel cache_tx.ReuseWinner alias entry))
+  (build-package-cache-record-proof
+    sources
+    attempt
+    alias
+    entry
+    proof
+    (ReusedWinner))
+  (Ok unit))
 
 (define (build-package-cache-inventory-admission
   [entry : (& str)]
@@ -2792,6 +2875,7 @@
 
 (define (build-package-cache-complete-stage
   [sources : (&mut package_cache_core.PackageSourceInputs)]
+  [attempt : (&mut attempt git_events.Attempt)]
   [alias : (& alias str)]
   [dep : (& dependency BuildGitDependency)]
   [expected : (& str)]
@@ -2814,8 +2898,10 @@
           dep
           (cache_tx.stage-directory stage)
           (string.copy (& path))
-          cancel))]
+          cancel
+          attempt))]
     [commit : String (string.copy (& checkout.commit))]
+    [_ (set! attempt.step (Admission))]
     [_
       (try
         (build-package-cache-checkpoint
@@ -2864,25 +2950,17 @@
           cancel
           build-package-cache-inventory-admission)
           [(CompleteHit proof)
-            (let
-              [_
-                (try
-                  (build-package-validate-fetched-manifest
-                    alias
-                    (& entry)
-                    (& proof.records)))]
-              (try
-                (build-package-cache-checkpoint
-                  cancel
-                  cache_tx.ReuseWinner
-                  alias
-                  (& entry)))
-              (build-package-cache-record-proof sources (& entry) (& proof))
-              (build-git-cache-event! alias "versioned" "hit")
-              (return (Ok commit)))]
-          [(Miss _) (build-git-cache-event! alias "versioned" "miss")]
-          [(PartialOrCorrupt _ _)
-            (build-git-cache-event! alias "versioned" "corrupt")]
+            (try
+              (build-package-cache-reuse
+                sources
+                attempt
+                alias
+                (& entry)
+                (& proof)
+                cancel))
+            (return (Ok commit))]
+          [(Miss _) (build-git-cache-event! alias "miss")]
+          [(PartialOrCorrupt _ _) (build-git-cache-event! alias "corrupt")]
           [(Unavailable message)
             (return (Err (build-package-cache-problem alias (& entry) message)))]))
       (let
@@ -2894,6 +2972,7 @@
               (& key)
               (& checkout)
               fetch))]
+        (set! attempt.step (Publishing))
         (match (cache_tx.publish!
           stage
           staging
@@ -2904,20 +2983,20 @@
           cancel
           build-package-cache-admission-error)
           [(Ok published)
-            (match published.outcome
-              [(Published)
-                (build-git-cache-event! alias "versioned" "published")]
-              [(ReusedWinner) (build-git-cache-event! alias "versioned" "hit")])
             (build-package-cache-record-proof
               sources
+              attempt
+              alias
               (& entry)
-              (& published.proof))
+              (& published.proof)
+              published.outcome)
             (Ok commit)]
           [(Err message)
             (Err (build-package-cache-problem alias (& entry) message))])))))
 
 (define (build-package-cache-run-stage
   [sources : (&mut package_cache_core.PackageSourceInputs)]
+  [attempt : (&mut git_events.Attempt)]
   [alias : (& str)]
   [dep : (& BuildGitDependency)]
   [expected : (& str)]
@@ -2929,13 +3008,14 @@
   (match (cache_tx.begin-stage staging staging-path fetch.cancel)
     [(Err message)
       (Err (build-package-cache-problem alias staging-path message))]
-    [(Ok attempt)
+    [(Ok claimed)
       (with
-        ([stage attempt cache_tx.drop-stage])
+        ([stage claimed cache_tx.drop-stage])
         (let
           [result : ResultBuildPackageString
             (build-package-cache-complete-stage
               sources
+              attempt
               alias
               dep
               expected
@@ -2946,12 +3026,14 @@
               (&mut stage))]
           [cleanup : String (cache_tx.finish! (&mut stage) staging)]
           (build-package-cache-finish
+            attempt
             (cache_tx.stage-path (& stage))
             result
             cleanup)))]))
 
 (define (build-package-cache-populate
   [sources : (&mut package_cache_core.PackageSourceInputs)]
+  [attempt : (&mut git_events.Attempt)]
   [alias : (& str)]
   [dep : (& BuildGitDependency)]
   [expected : (& str)]
@@ -2960,6 +3042,7 @@
   [root : (& rooted.Directory)]
   [destination-path : (& str)]
   [destination : (& rooted.Directory)]) : ResultBuildPackageString
+  (set! attempt.step (Staging))
   (let
     [path : String (package_cache_core.package-cache-staging-root root-path)]
     [_
@@ -2981,6 +3064,7 @@
           (if (string.eq (& error) "")
             (build-package-cache-run-stage
               sources
+              attempt
               alias
               dep
               expected
@@ -2991,6 +3075,7 @@
               (& staging))
             (Err (build-package-cache-problem alias (& path) error)))]
         (build-package-cache-finish
+          attempt
           (& path)
           result
           (cache_tx.status-error
@@ -3090,6 +3175,7 @@
 
 (define (build-package-cache-resolve
   [sources : (&mut package_cache_core.PackageSourceInputs)]
+  [attempt : (&mut git_events.Attempt)]
   [alias : (& str)]
   [dep : (& BuildGitDependency)]
   [expected : (& str)]
@@ -3104,6 +3190,7 @@
         (build-package-offline-pin-failure (string.copy root-path) alias dep))
       (build-package-cache-populate
         sources
+        attempt
         alias
         dep
         expected
@@ -3135,24 +3222,17 @@
         fetch.cancel
         build-package-cache-inventory-admission)
         [(CompleteHit proof)
-          (let
-            [_
-              (try
-                (build-package-validate-fetched-manifest
-                  alias
-                  (& entry)
-                  (& proof.records)))]
-            (try
-              (build-package-cache-checkpoint
-                fetch.cancel
-                cache_tx.ReuseWinner
-                alias
-                (& entry)))
-            (build-package-cache-record-proof sources (& entry) (& proof))
-            (build-git-cache-event! alias "versioned" "hit")
-            (Ok (string.copy expected)))]
+          (try
+            (build-package-cache-reuse
+              sources
+              attempt
+              alias
+              (& entry)
+              (& proof)
+              fetch.cancel))
+          (Ok (string.copy expected))]
         [(Miss _)
-          (build-git-cache-event! alias "versioned" "miss")
+          (build-git-cache-event! alias "miss")
           (when
             (pkg_policy.package-policy-offline? (& fetch.policy))
             (return
@@ -3166,6 +3246,7 @@
                   (& fetch.policy)))))
           (build-package-cache-populate
             sources
+            attempt
             alias
             dep
             expected
@@ -3177,7 +3258,7 @@
         [(Unavailable message)
           (Err (build-package-cache-problem alias (& entry) message))]
         [(PartialOrCorrupt _ reason)
-          (build-git-cache-event! alias "versioned" "corrupt")
+          (build-git-cache-event! alias "corrupt")
           (when
             (pkg_policy.package-policy-offline? (& fetch.policy))
             (return
@@ -3191,6 +3272,7 @@
                   (& fetch.policy)))))
           (match (build-package-cache-populate
             sources
+            attempt
             alias
             dep
             expected
@@ -3213,6 +3295,7 @@
 
 (define (build-package-cache-under-root
   [sources : (&mut package_cache_core.PackageSourceInputs)]
+  [attempt : (&mut git_events.Attempt)]
   [alias : (& str)]
   [dep : (& BuildGitDependency)]
   [expected : (& str)]
@@ -3240,6 +3323,7 @@
           (if (string.eq (& error) "")
             (build-package-cache-resolve
               sources
+              attempt
               alias
               dep
               expected
@@ -3250,6 +3334,7 @@
               (& destination))
             (Err (build-package-cache-problem alias (& path) error)))]
         (build-package-cache-finish
+          attempt
           (& path)
           result
           (cache_tx.status-error
@@ -3301,10 +3386,17 @@
           rooted.drop-directory])
       (let
         [error : String (build-package-cache-parent-error (& root))]
+        [attempt
+          (git_events.new-attempt
+            (cond
+              [(build-git-dep-rev? dep) (ExactId)]
+              [(string.eq (& dep.pin-kind) "tag") (Tag)]
+              [else (Branch)]))]
         [result : ResultBuildPackageString
           (if (string.eq (& error) "")
             (build-package-cache-under-root
               sources
+              (&mut attempt)
               alias
               dep
               expected
@@ -3312,14 +3404,22 @@
               (& path)
               (& root))
             (Err (build-package-cache-problem alias (& path) error)))]
-        [commit : String
-          (try
-            (build-package-cache-finish
-              (& path)
-              result
-              (cache_tx.status-error
-                "cache parent"
-                (rooted.Status rooted.Ok (rooted.close-directory! (&mut root))))))]
+        [closed
+          (build-package-cache-finish
+            (&mut attempt)
+            (& path)
+            result
+            (cache_tx.status-error
+              "cache parent"
+              (rooted.Status rooted.Ok (rooted.close-directory! (&mut root)))))]
+        [_
+          (git_events.finish!
+            alias
+            (& attempt)
+            (match (& closed)
+              [(Ok _) true]
+              [(Err _) false]))]
+        [commit : String (try closed)]
         [relative-root : String
           (if (string.eq (& configured) "")
             (build-package-cache-relative-root)
@@ -7061,7 +7161,7 @@
         (-= index 1)))
     rollback))
 
-;; Archive publication and inactive ref resolution run on the CLI thread.
+;; Archive publication, ref resolution and checkout run on the CLI thread.
 ;; Deferring SIGINT/SIGTERM on Linux preserves normal signal delivery after
 ;; cleanup and lets either operation stop at a cancellation checkpoint.
 (cfg
@@ -7111,6 +7211,30 @@
         (or
           (!= (syscall 127 (ptr->int (ptr-addr-of pending)) 8) 0)
           (!= (bit-and pending added) 0))))))
+
+(cfg
+  (not windows)
+  ;; In JSON mode the cancellation is a reported checkout failure. Restoring
+  ;; the mask with that signal pending would terminate before stage cleanup
+  ;; and command-status. Consume only signals blocked by this checkout, once
+  ;; each, with a zero-timeout rt_sigtimedwait. Preserve inherited masks.
+  (define (build-checkout-consume-cancel! [added : i64])
+    (:cold) : unit
+    (unsafe
+      (let
+        [mask added]
+        [timeout (make-array i64 2)]
+        (while (> mask 0)
+          (let
+            [signal
+              (syscall
+                128
+                (ptr->int (ptr-addr-of mask))
+                0
+                (ptr->int (__tl_array-data timeout))
+                8)]
+            (unless (or (= signal 2) (= signal 15)) (break))
+            (set! mask (bit-and mask (bit-not (shl 1 (- signal 1)))))))))))
 
 (cfg
   (not windows)

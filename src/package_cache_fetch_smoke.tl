@@ -5,6 +5,7 @@
 (import package_cache_core as cache)
 (import package_cache_inventory as inventory)
 (import package_cache_transaction as tx)
+(import package_git_events as git_events)
 (import package_policy_core as policy)
 (import stdlib.fs)
 (import stdlib.fs_rooted as rooted)
@@ -46,7 +47,8 @@
   [dep : (& dependency build.BuildGitDependency)]
   [_directory : (& stage rooted.Directory)]
   [stage : String]
-  [cancel : (-> tx.Checkpoint bool)]) : build.ResultBuildPackageCheckout
+  [cancel : (-> tx.Checkpoint bool)]
+  [_attempt : (&mut attempt git_events.Attempt)]) : build.ResultBuildPackageCheckout
   (let
     [source : String (fs.path-join (& stage) "src")]
     [manifest : String

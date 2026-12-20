@@ -296,7 +296,7 @@ SHA-1, or 64 for SHA-256). Use `tag` or `branch` for a named ref. Lock commits
 use the same format. An active checkout is fetched natively over smart HTTPS,
 with platform trust, no redirects and no credentials. TypeLisp runs no host
 Git and reads no Git configuration. It requests the exact pinned or listed
-commit with a depth-one fetch. A server may refuse an unadvertised commit:
+object and requests depth one when supported. A server may refuse an unadvertised commit:
 TypeLisp then fails without retrying, weakening the request or falling back.
 The pack is verified as that commit before its tree is written. Valid complete
 cache hits require no Git process or network access. Before reading package
@@ -492,7 +492,7 @@ its workers:
 | --- | --- | --- | --- |
 | (none) | read and maintained | online | fetched and repaired as needed |
 | `--locked` | complete, never rewritten | online; may fetch a locked commit | fetched and repaired as needed |
-| `--offline` | maintained only when every row is provable locally | no clone or native ref discovery | verified existing entries only |
+| `--offline` | maintained only when every row is provable locally | no remote ref discovery or fetch | verified existing entries only |
 | `--frozen` | as `--locked` | as `--offline` | nothing created, repaired, or moved |
 | `--update-lock` | regenerated | online | fetched as needed |
 
@@ -502,7 +502,7 @@ corrupt cache entry fails offline, naming the alias, commit, and cache path,
 without the remote URL. Contradictory or repeated flags fail before any I/O.
 
 `typelisp fetch [--manifest-path <file>] [--target <target>]
-[--dependency-context normal|test]` resolves the active remote dependencies
+[--dependency-context normal|test] [--message-format human|json]` resolves the active remote dependencies
 (default context `test`), publishes their verified sources, and maintains the
 lock, without compiling anything. After it, `--frozen` and `--offline`
 commands for that target need no network:
@@ -511,6 +511,12 @@ commands for that target need no network:
 typelisp fetch --locked
 typelisp test --frozen
 ```
+
+Use `typelisp fetch --locked --message-format json` to follow a cache fill.
+The [CLI event stream](cli-events.md) reports cache hits and misses separately
+from native acquisition, checkout verification, publication or reuse, and
+cleanup. The lock and command have their own outcomes. An admitted exact
+cache hit needs no acquisition.
 
 `typelisp tree [--manifest-path <file>] [--target <target>]
 [--dependency-context normal|test] [--invert <selector>|--duplicates]` lists

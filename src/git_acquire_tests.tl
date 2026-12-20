@@ -238,22 +238,29 @@
 
 (define (event-code [event : (& acquire.Event)]) : i64
   (match event
-    [(Resolve _) 1]
-    [(Negotiate _ _ deepen)
-      (set! negotiated-deepen deepen)
+    [(Resolve _ refs)
+      (if (>= refs 0)
+        1
+        -1)]
+    [(Negotiate facts)
+      (set! negotiated-deepen facts.deepen)
       2]
     [(PackReceived bytes)
       (if (> bytes 0)
         3
         -3)]
-    [(PackVerified objects)
+    [(PackVerified objects _)
       (if (> objects 0)
         4
         -4)]
-    [(CheckoutStaged entries)
+    [(CheckoutPlanned entries)
       (if (> entries 0)
         5
-        -5)]))
+        -5)]
+    [(CheckoutStaged entries size)
+      (if (and (> entries 0) (> size 0))
+        6
+        -6)]))
 
 (define (record [event : acquire.Event]) : unit
   (let
@@ -372,7 +379,7 @@
       (match (stage-checkout source (& path))
         [(Ok acquired) acquired]
         [(Err _) (io.panic "verified checkout failed")])]
-    (require-events 5 1 "checkout events")
+    (require-events 56 2 "checkout events")
     (fixture.require
       (match acquired.report.phase
         [(Done) true]

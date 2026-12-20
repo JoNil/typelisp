@@ -285,7 +285,12 @@
       (match (stage-run transport pin (plan.v1-limits) never (& path))
         [(Ok acquired) acquired]
         [(Err _) (io.panic "staged acquisition failed")])]
-    (suite.require-events 12345 5 "acquisition and checkout events")
+    (suite.require-events 123456 6 "acquisition and checkout events")
+    (fixture.require
+      (match acquired.report.negotiation
+        [(Agreed facts) (= facts.deepen suite.negotiated-deepen)]
+        [(Pending) false])
+      "negotiation missing from report")
     (fixture.require (= (phase-code (& acquired.report.phase)) 7) "done phase")
     (fixture.require
       (string.eq (& acquired.commit.hex) want)
@@ -442,13 +447,20 @@
         [(Unadvertised) unit]
         [_ (io.panic "unadvertised branch error")])
       (stopped-in (& failure) 0 "unadvertised branch phase")
+      (fixture.require
+        (= failure.report.refs 1)
+        "lost the rejected listing count")
       (suite.require-events 0 0 "events of an unadvertised branch")
       (fixture.require (= connects 2) "unadvertised branch fetched"))
     (script! false 0 (& body))
     (set! refuse true)
-    (match (fails (& branch) (plan.v1-limits) never).error
-      [(Transport (Refused)) unit]
-      [_ (io.panic "refused connection error")])
+    (let
+      [failure (fails (& branch) (plan.v1-limits) never)]
+      (match failure.error
+        [(Transport (Refused)) unit]
+        [_ (io.panic "refused connection error")])
+      (stopped-in (& failure) 0 "refused connection phase")
+      (suite.require-events 0 0 "events after refused connection"))
     (script! false 0 (& body))
     (set! status-line "404 Not Found")
     (respond!)
