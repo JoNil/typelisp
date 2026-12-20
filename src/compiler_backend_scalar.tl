@@ -5428,7 +5428,7 @@
   [type-segment-bases : i64]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [dst : i64]
-  [words : compiler_ir_types.CompilerIrValueSeq]
+  [words : (& compiler_ir_types.CompilerIrValueSeq)]
   [ty : (& compiler_ast_types.AstType)]
   [vars : i64]
   [program-index : be_state.CompilerBackendProgramIndex]
@@ -13402,7 +13402,7 @@
   [type-segment-bases : i64]
   [backend-state : be_state.CompilerBackendState]
   [source-function : i64]
-  [blocks : compiler_ir_types.CompilerIrBlockList]
+  [blocks : (& compiler_ir_types.CompilerIrBlockList)]
   [types : compiler_regalloc.CompilerRegVarTypes]
   [representations : (& compiler_ir_types.CompilerIrRepresentationIndex)]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
@@ -14742,7 +14742,7 @@
     [(None) ""]))
 
 (define (compiler-backend-emit-bounds-check
-  [function : String]
+  [function : (& str)]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [index : compiler_ir_types.CompilerIrValue]
   [length : compiler_ir_types.CompilerIrValue]
@@ -14887,43 +14887,43 @@
 (define (compiler-backend-emit-float-mul-add
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [dst : i64]
-  [a : compiler_ir_types.CompilerIrValue]
-  [b : compiler_ir_types.CompilerIrValue]
-  [c : compiler_ir_types.CompilerIrValue]
-  [ty : compiler_ast_types.AstType]
+  [a : (& v compiler_ir_types.CompilerIrValue)]
+  [b : (& v compiler_ir_types.CompilerIrValue)]
+  [c : (& compiler_ir_types.CompilerIrValue)]
+  [ty : (& compiler_ast_types.AstType)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (unless
-    (be_operand.compiler-backend-float-type? (& ty))
+    (be_operand.compiler-backend-float-type? ty)
     (return (backend-err "backend: float_mul_add requires f64 or f32")))
   (let
-    [sfx : String (compiler-backend-float-suffix (& ty))]
+    [sfx : String (compiler-backend-float-suffix ty)]
     [dst-home : String
       (compiler-backend-var-register-home backend-state assignments dst)]
     [dst-is-reg? : bool
       (be_operand.compiler-backend-string-prefix-at? dst-home "%xmm" 0)]
     [ra : String
-      (compiler-backend-float-value-register backend-state assignments (& a))]
+      (compiler-backend-float-value-register backend-state assignments a)]
     [rb : String
-      (compiler-backend-float-value-register backend-state assignments (& b))]
+      (compiler-backend-float-value-register backend-state assignments b)]
     [rc : String
-      (compiler-backend-float-value-register backend-state assignments (& c))]
+      (compiler-backend-float-value-register backend-state assignments c)]
     [op-a : String
       (compiler-backend-float-select-source-operand
         assignments
-        (& a)
-        (& ty)
+        a
+        ty
         backend-state)]
     [op-b : String
       (compiler-backend-float-select-source-operand
         assignments
-        (& b)
-        (& ty)
+        b
+        ty
         backend-state)]
     [op-c : String
       (compiler-backend-float-select-source-operand
         assignments
-        (& c)
-        (& ty)
+        c
+        ty
         backend-state)]
     [dst-reg : String
       (if dst-is-reg?
@@ -18093,9 +18093,9 @@
 (define (compiler-backend-emit-store-ptr-pair
   [type-segment-bases : i64]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
-  [ptr : compiler_ir_types.CompilerIrValue]
-  [value0 : compiler_ir_types.CompilerIrValue]
-  [ty0 : compiler_ast_types.AstType]
+  [ptr : (& compiler_ir_types.CompilerIrValue)]
+  [value0 : (& compiler_ir_types.CompilerIrValue)]
+  [ty0 : (& compiler_ast_types.AstType)]
   [disp : i64]
   [value1 : (& compiler_ir_types.CompilerIrValue)]
   [ty1 : (& compiler_ast_types.AstType)]
@@ -18222,7 +18222,7 @@
         suffix))))
 
 (define (compiler-backend-u64-to-float-cast-asm
-  [function : String]
+  [function : (& str)]
   [current-label : i64]
   [dst : i64]
   [to-ty : (& to-ty compiler_ast_types.AstType)]
@@ -18306,7 +18306,7 @@
         suffix))))
 
 (define (compiler-backend-float-to-u64-cast-asm
-  [function : String]
+  [function : (& str)]
   [current-label : i64]
   [dst : i64]
   [from-ty : compiler_ast_types.AstType]
@@ -18411,7 +18411,7 @@
 
 (define (compiler-backend-emit-int-to-float-cast
   [type-segment-bases : i64]
-  [function : String]
+  [function : (& str)]
   [current-label : i64]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [dst : i64]
@@ -18496,7 +18496,7 @@
           backend-state)))))
 
 (define (compiler-backend-emit-float-to-int-cast
-  [function : String]
+  [function : (& str)]
   [current-label : i64]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [dst : i64]
@@ -18576,7 +18576,7 @@
 
 (define (compiler-backend-emit-cast
   [type-segment-bases : i64]
-  [function : String]
+  [function : (& str)]
   [current-label : i64]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [dst : i64]
@@ -19100,7 +19100,7 @@
   [source-function : i64]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [vars : i64]
-  [blocks : compiler_ir_types.CompilerIrBlockList]) : String
+  [blocks : (& compiler_ir_types.CompilerIrBlockList)]) : String
   (compiler-backend-return-tail-for-return-count
     backend-state
     source-function

@@ -2809,7 +2809,7 @@
             true))))))
 
 (define (compiler-backend-switch-table-label
-  [function : String]
+  [function : (& str)]
   [current-label : i64]) : String
   (be_operand.compiler-backend-asm-label
     function
@@ -2821,7 +2821,7 @@
           "")))))
 
 (define (compiler-backend-switch-base-label
-  [function : String]
+  [function : (& str)]
   [current-label : i64]) : String
   (be_operand.compiler-backend-asm-label
     function

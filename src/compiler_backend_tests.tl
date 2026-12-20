@@ -339,9 +339,9 @@
     [_
       (try
         (backend.compiler-backend-emit-instrs-loop
-          ctx
+          (& ctx)
           fallthrough
-          instrs
+          (& instrs)
           0
           (&mut body)))]
     (Ok (be_state.compiler-backend-asm-buf-finish (& body)))))
@@ -513,19 +513,23 @@
                   0
                   (&mut starts)
                   (&mut ends))
-                (backend.compiler-backend-set-scavenge-ctx-ready!
-                  (be_state.compiler-backend-state-function-state backend-state)
-                  starts
-                  ends
-                  assignment-index
-                  plan-mask
-                  (backend.compiler-backend-scavenge-occupancy-build
+                (let
+                  [occupied-masks
+                    (backend.compiler-backend-scavenge-occupancy-build
+                      starts
+                      ends
+                      assignment-index
+                      (__tl_make-array regalloc.CompilerRegIntervalSeq 0)
+                      slot-vars)]
+                  (backend.compiler-backend-set-scavenge-ctx-ready!
+                    (be_state.compiler-backend-state-function-state
+                      backend-state)
                     starts
                     ends
                     assignment-index
-                    (__tl_make-array regalloc.CompilerRegIntervalSeq 0)
-                    slot-vars)
-                  slot-vars))])]))))
+                    plan-mask
+                    occupied-masks
+                    slot-vars)))])]))))
 
 (define (compiler-backend-scavenge-occupied-mask-for-instr
   [starts : (& starts (__tl_dyn-array i64))]
@@ -3530,13 +3534,13 @@
         (ast.ast-node-pool-reader-type-segment-bases)
         target
         2
-        func
-        (Nil)
-        (I64)
+        (& func)
+        (& (ir.CompilerIrCallArgs.Nil))
+        (& (ast.AstType.I64))
         assignments
         (regalloc.compiler-reg-var-types-empty)
-        (ir.compiler-ir-function-seq-empty)
-        (ir.compiler-ir-extern-seq-empty)
+        (& (ir.compiler-ir-function-seq-empty))
+        (& (ir.compiler-ir-extern-seq-empty))
         program-index
         3
         (cdiag.compiler-diagnostic-at-start "" "")
@@ -3649,14 +3653,14 @@
       (backend.compiler-backend-emit-indirect-c-abi-store-result-call
         (ast.ast-node-pool-reader-type-segment-bases)
         target
-        (Var 0)
-        (Var 1)
-        (Nil)
-        slots
+        (& (ir.CompilerIrValue.Var 0))
+        (& (ir.CompilerIrValue.Var 1))
+        (& (ir.CompilerIrCallArgs.Nil))
+        (& slots)
         assignments
         (regalloc.compiler-reg-var-types-empty)
-        (ir.compiler-ir-function-seq-empty)
-        (ir.compiler-ir-extern-seq-empty)
+        (& (ir.compiler-ir-function-seq-empty))
+        (& (ir.compiler-ir-extern-seq-empty))
         program-index
         3
         (cdiag.compiler-diagnostic-at-start "" "")
@@ -3721,7 +3725,7 @@
       (be_calls.compiler-backend-emit-c-abi-return-stores
         (ast.ast-node-pool-reader-type-segment-bases)
         0
-        slots
+        (& slots)
         backend-state)]
     [result : bool
       (and
@@ -9558,13 +9562,14 @@ entry:
         (ast.ast-node-pool-reader-type-segment-bases)
         assignments
         0
-        (ir.compiler-ir-value-seq-prepend
-          (& (I64 123))
-          (&
-            (ir.compiler-ir-value-seq-prepend
-              (& (I64 42))
-              (& (ir.compiler-ir-value-seq-empty)))))
-        ty
+        (&
+          (ir.compiler-ir-value-seq-prepend
+            (& (I64 123))
+            (&
+              (ir.compiler-ir-value-seq-prepend
+                (& (I64 42))
+                (& (ir.compiler-ir-value-seq-empty))))))
+        (& ty)
         3
         index
         (cdiag.compiler-diagnostic-at-start "" "")
@@ -9627,13 +9632,14 @@ entry:
         (ast.ast-node-pool-reader-type-segment-bases)
         assignments
         0
-        (ir.compiler-ir-value-seq-prepend
-          (& (I64 123))
-          (&
-            (ir.compiler-ir-value-seq-prepend
-              (& (I64 42))
-              (& (ir.compiler-ir-value-seq-empty)))))
-        ty
+        (&
+          (ir.compiler-ir-value-seq-prepend
+            (& (I64 123))
+            (&
+              (ir.compiler-ir-value-seq-prepend
+                (& (I64 42))
+                (& (ir.compiler-ir-value-seq-empty))))))
+        (& ty)
         4
         index
         (cdiag.compiler-diagnostic-at-start "" "")
@@ -15544,16 +15550,16 @@ f:
         (ir.compiler-ir-function-seq-empty)
         (ir.compiler-ir-extern-seq-empty))]
     [backend-state : be_state.CompilerBackendState program-index.backend-state]
+    [phi-blocks (compiler-backend-branch-phi-blocks)]
     [_targets : unit
       (set-state-current-phi-targets!
         backend-state
-        (be_facts.compiler-backend-phi-target-labels-for-blocks
-          (& (compiler-backend-branch-phi-blocks))))]
+        (be_facts.compiler-backend-phi-target-labels-for-blocks (& phi-blocks)))]
     (match (be_calls.compiler-backend-emit-compare-branch-with-phi-copies
       (ast.ast-node-pool-reader-type-segment-bases)
       (compiler-backend-branch-phi-assignments)
       "phi_edge"
-      (compiler-backend-branch-phi-blocks)
+      (& phi-blocks)
       (ir.compiler-ir-label "entry")
       (Lt)
       (I64 1)
@@ -20314,12 +20320,12 @@ f:
         (ast.ast-node-pool-reader-type-segment-bases)
         assignments
         3
-        (Var 4)
-        (Var 2)
-        (Var 5)
+        (& (ir.CompilerIrValue.Var 4))
+        (& (ir.CompilerIrValue.Var 2))
+        (& (ir.CompilerIrValue.Var 5))
         4
-        (I64)
-        diag
+        (& (ast.AstType.I64))
+        (& diag)
         (be_state.compiler-backend-state-new
           (ci.intern-compat-state-capture-active)))
         [(Ok asm)
@@ -20622,10 +20628,10 @@ f:
     (compiler-backend-vector-spill-assignments)
     3
     (Var 4)
-    (Var 2)
-    (Var 3)
+    (& (ir.CompilerIrValue.Var 2))
+    (& (ir.CompilerIrValue.Var 3))
     8
-    (I64)
+    (& (ast.AstType.I64))
     (cdiag.compiler-diagnostic-at-start "" "")
     (be_state.compiler-backend-state-new
       (ci.intern-compat-state-capture-active)))
@@ -20936,10 +20942,10 @@ f:
       (compiler-backend-avx512-select-alias-assignments)
       0
       (Var 1)
-      (Var 2)
-      (Var 3)
+      (& (ir.CompilerIrValue.Var 2))
+      (& (ir.CompilerIrValue.Var 3))
       8
-      (I64)
+      (& (ast.AstType.I64))
       (cdiag.compiler-diagnostic-at-start "" "")
       (be_state.compiler-backend-state-new
         (ci.intern-compat-state-capture-active)))
@@ -20955,10 +20961,10 @@ f:
     (compiler-backend-avx512-select-false-alias-assignments)
     0
     (Var 1)
-    (Var 2)
-    (Var 3)
+    (& (ir.CompilerIrValue.Var 2))
+    (& (ir.CompilerIrValue.Var 3))
     8
-    (I64)
+    (& (ast.AstType.I64))
     (cdiag.compiler-diagnostic-at-start "" "")
     (be_state.compiler-backend-state-new
       (ci.intern-compat-state-capture-active)))
@@ -22997,18 +23003,18 @@ entry:
   [vars : i64]
   [kind : i64]
   [lanes : i64]) : bool
-  (and
-    (compiler-backend-simd-copy-shape-is?
-      (be_simd.compiler-backend-simd-copy-shape
-        (irt.blocks (string.copy (& text)))
-        dst
-        vars)
-      kind
-      lanes)
-    (compiler-backend-simd-copy-shape-is?
-      (be_simd.compiler-backend-simd-copy-shape (irt.blocks text) dst vars)
-      kind
-      lanes)))
+  (let
+    [blks1 (irt.blocks (string.copy (& text)))]
+    [blks2 (irt.blocks text)]
+    (and
+      (compiler-backend-simd-copy-shape-is?
+        (be_simd.compiler-backend-simd-copy-shape (& blks1) dst vars)
+        kind
+        lanes)
+      (compiler-backend-simd-copy-shape-is?
+        (be_simd.compiler-backend-simd-copy-shape (& blks2) dst vars)
+        kind
+        lanes))))
 
 ;; `%1 = mov %2` ... `%n = mov 0`, listed in each of two blocks: every variable
 ;; has two definitions and no chain reaches a vector, the shape loop-carried
@@ -24923,32 +24929,33 @@ entry:
         (set-state-emit-instrs-next-index! backend-state -1)
         (set-state-identity-tail-forwarder-active! backend-state false))]
     (match (backend.compiler-backend-emit-instr
-      (be_state.CompilerBackendEmissionContext
-        (ast.ast-node-pool-reader-type-segment-bases)
-        (be_state.compiler-backend-target-policy-new
-          be_state.CompilerBackendTarget.Linux)
-        "_tl_test"
-        test-id
-        (ir.compiler-ir-block-list-empty)
-        (ir.compiler-ir-label "entry")
-        (regalloc.compiler-reg-assignment-table-empty)
-        vars
-        (regalloc.compiler-reg-var-types-empty)
-        (I64)
-        (compiler-backend-test-runtime-plan-for-instr instr vars)
-        (ir.compiler-ir-function-seq-empty)
-        (ir.compiler-ir-extern-seq-empty)
-        program-index
-        (ir.compiler-source-spans-empty)
-        (be_state.compiler-backend-source-span-index-build-with-backend-state
+      (&
+        (be_state.CompilerBackendEmissionContext
+          (ast.ast-node-pool-reader-type-segment-bases)
+          (be_state.compiler-backend-target-policy-new
+            be_state.CompilerBackendTarget.Linux)
+          "_tl_test"
+          test-id
+          (ir.compiler-ir-block-list-empty)
+          (ir.compiler-ir-label "entry")
+          (regalloc.compiler-reg-assignment-table-empty)
+          vars
+          (regalloc.compiler-reg-var-types-empty)
+          (I64)
+          (compiler-backend-test-runtime-plan-for-instr instr vars)
+          (ir.compiler-ir-function-seq-empty)
+          (ir.compiler-ir-extern-seq-empty)
+          program-index
+          (ir.compiler-source-spans-empty)
+          (be_state.compiler-backend-source-span-index-build-with-backend-state
+            backend-state
+            (ir.compiler-source-spans-empty))
+          (cdiag.compiler-diagnostic-at-start "" "")
+          (__tl_make-array i64 0)
           backend-state
-          (ir.compiler-source-spans-empty))
-        (cdiag.compiler-diagnostic-at-start "" "")
-        (__tl_make-array i64 0)
-        backend-state
-        (be_state.compiler-backend-state-function-state backend-state))
+          (be_state.compiler-backend-state-function-state backend-state)))
       (No)
-      instr)
+      (& instr))
       [(Ok asm)
         (let
           [hit : bool (asm-has? asm needle)]
@@ -25063,8 +25070,8 @@ entry:
     [_scavenge-abi : unit
       (backend.compiler-backend-set-scavenge-ctx-ready!
         (be_state.compiler-backend-state-function-state backend-state)
-        prev-starts
-        prev-ends
+        (regalloc.clone-compiler-reg-i64-array (& prev-starts))
+        (regalloc.clone-compiler-reg-i64-array (& prev-ends))
         prev-assignment-index
         prev-plan-mask
         (regalloc.clone-compiler-reg-i64-array (& prev-occupied-masks))
@@ -25124,8 +25131,8 @@ entry:
       (begin
         (backend.compiler-backend-set-scavenge-ctx-ready!
           (be_state.compiler-backend-state-function-state backend-state)
-          prev-starts
-          prev-ends
+          (regalloc.clone-compiler-reg-i64-array (& prev-starts))
+          (regalloc.clone-compiler-reg-i64-array (& prev-ends))
           prev-assignment-index
           (scratch-scavenge-ctx-plan-reg-mask
             (be_state.compiler-backend-state-function-state backend-state))
@@ -27930,8 +27937,8 @@ entry:
         (ast.ast-node-pool-reader-type-segment-bases)
         direct-assignments
         2
-        (ir.clone-compiler-ir-value-seq (& words))
-        ty
+        (& words)
+        (& ty)
         4
         index
         (cdiag.clone-compiler-diagnostic (& diag))
@@ -27942,8 +27949,8 @@ entry:
         (ast.ast-node-pool-reader-type-segment-bases)
         noop-assignments
         2
-        words
-        ty
+        (& words)
+        (& ty)
         4
         index
         diag
@@ -32176,7 +32183,7 @@ entry:
       (ast.ast-node-pool-reader-type-segment-bases)
       backend-state
       name-id
-      (ir.compiler-ir-block-list-empty)
+      (& (ir.compiler-ir-block-list-empty))
       (regalloc.compiler-reg-var-types-insert
         (regalloc.compiler-reg-var-types-insert
           (regalloc.compiler-reg-var-types-empty)
@@ -32229,7 +32236,7 @@ entry:
       (ast.ast-node-pool-reader-type-segment-bases)
       backend-state
       name-id
-      (ir.compiler-ir-block-list-empty)
+      (& (ir.compiler-ir-block-list-empty))
       (regalloc.compiler-reg-var-types-insert
         (regalloc.compiler-reg-var-types-insert
           (regalloc.compiler-reg-var-types-empty)
@@ -32255,7 +32262,7 @@ entry:
       (ast.ast-node-pool-reader-type-segment-bases)
       backend-state
       name-id
-      (ir.compiler-ir-block-list-empty)
+      (& (ir.compiler-ir-block-list-empty))
       (regalloc.compiler-reg-var-types-insert
         (regalloc.compiler-reg-var-types-insert
           (regalloc.compiler-reg-var-types-empty)
@@ -32326,7 +32333,7 @@ entry:
         (ast.ast-node-pool-reader-type-segment-bases)
         backend-state
         name-id
-        (ir.compiler-ir-block-list-empty)
+        (& (ir.compiler-ir-block-list-empty))
         (regalloc.compiler-reg-var-types-empty)
         (& (ir.compiler-ir-representation-index-empty))
         assignments
@@ -32356,7 +32363,7 @@ entry:
         (ast.ast-node-pool-reader-type-segment-bases)
         backend-state
         (ci.intern "ret_int_compare")
-        (ir.compiler-ir-block-list-empty)
+        (& (ir.compiler-ir-block-list-empty))
         (compiler-backend-scratch-test-types-from 0 2)
         (& (ir.compiler-ir-representation-index-empty))
         assignments
@@ -32380,7 +32387,7 @@ entry:
         (ast.ast-node-pool-reader-type-segment-bases)
         backend-state
         (ci.intern "ret_int_compare_memory")
-        (ir.compiler-ir-block-list-empty)
+        (& (ir.compiler-ir-block-list-empty))
         (compiler-backend-scratch-test-types-from 0 2)
         (& (ir.compiler-ir-representation-index-empty))
         assignments
@@ -32409,7 +32416,7 @@ entry:
         (ast.ast-node-pool-reader-type-segment-bases)
         backend-state
         (ci.intern "ret_int_compare_remat")
-        (ir.compiler-ir-block-list-empty)
+        (& (ir.compiler-ir-block-list-empty))
         (compiler-backend-scratch-test-types-from 0 2)
         (& (ir.compiler-ir-representation-index-empty))
         assignments
@@ -32440,7 +32447,7 @@ entry:
         (ast.ast-node-pool-reader-type-segment-bases)
         backend-state
         function-name
-        (ir.compiler-ir-block-list-empty)
+        (& (ir.compiler-ir-block-list-empty))
         (compiler-backend-scratch-test-types-from 0 2)
         (& (ir.compiler-ir-representation-index-empty))
         assignments
@@ -32463,7 +32470,7 @@ entry:
         (ast.ast-node-pool-reader-type-segment-bases)
         backend-state
         (ci.intern "ret_int_compare_reuse_lhs")
-        (ir.compiler-ir-block-list-empty)
+        (& (ir.compiler-ir-block-list-empty))
         (compiler-backend-scratch-test-types-from 0 1)
         (& (ir.compiler-ir-representation-index-empty))
         assignments
@@ -32487,7 +32494,7 @@ entry:
         (ast.ast-node-pool-reader-type-segment-bases)
         backend-state
         (ci.intern "ret_int_compare_rax_frame")
-        (ir.compiler-ir-block-list-empty)
+        (& (ir.compiler-ir-block-list-empty))
         (compiler-backend-scratch-test-types-from 0 2)
         (& (ir.compiler-ir-representation-index-empty))
         assignments
@@ -32519,7 +32526,7 @@ entry:
         (ast.ast-node-pool-reader-type-segment-bases)
         backend-state
         (ci.intern "ret_int_compare_swapped_memory")
-        (ir.compiler-ir-block-list-empty)
+        (& (ir.compiler-ir-block-list-empty))
         (compiler-backend-scratch-test-types-from 0 2)
         (& (ir.compiler-ir-representation-index-empty))
         assignments
@@ -32551,7 +32558,7 @@ entry:
         (ast.ast-node-pool-reader-type-segment-bases)
         backend-state
         (ci.intern "ret_int_compare_remat_frame")
-        (ir.compiler-ir-block-list-empty)
+        (& (ir.compiler-ir-block-list-empty))
         (compiler-backend-scratch-test-types-from 0 2)
         (& (ir.compiler-ir-representation-index-empty))
         assignments
@@ -35841,25 +35848,27 @@ entry:
 
 (define (compiler-backend-direct-tail-immediate-stack-target-ok?
   [target : be_state.CompilerBackendTarget]) : bool
-  (match (be_calls.compiler-backend-emit-direct-tail-call-args
-    (ast.ast-node-pool-reader-type-segment-bases)
-    target
-    (Platform)
-    (regalloc.compiler-reg-assignment-table-empty)
-    (compiler-backend-i64-immediate-call-args8)
-    (compiler-backend-i64-type-list8)
-    (cdiag.compiler-diagnostic-at-start "" "")
-    (be_state.compiler-backend-state-new
-      (ci.intern-compat-state-capture-active)))
-    [(Ok asm)
-      (if (be_facts.compiler-backend-target-windows? target)
-        (and
-          (asm-has? asm "    movq $5, 16(%rbp)\n" "    movq $8, 40(%rbp)\n")
-          (asm-lacks? asm "    pushq %r11\n"))
-        (and
-          (asm-has? asm "    movq $7, 16(%rbp)\n" "    movq $8, 24(%rbp)\n")
-          (asm-lacks? asm "    pushq %r11\n")))]
-    [(Err _) false]))
+  (let
+    [args (compiler-backend-i64-immediate-call-args8)]
+    (match (be_calls.compiler-backend-emit-direct-tail-call-args
+      (ast.ast-node-pool-reader-type-segment-bases)
+      target
+      (Platform)
+      (regalloc.compiler-reg-assignment-table-empty)
+      (& args)
+      (compiler-backend-i64-type-list8)
+      (cdiag.compiler-diagnostic-at-start "" "")
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active)))
+      [(Ok asm)
+        (if (be_facts.compiler-backend-target-windows? target)
+          (and
+            (asm-has? asm "    movq $5, 16(%rbp)\n" "    movq $8, 40(%rbp)\n")
+            (asm-lacks? asm "    pushq %r11\n"))
+          (and
+            (asm-has? asm "    movq $7, 16(%rbp)\n" "    movq $8, 24(%rbp)\n")
+            (asm-lacks? asm "    pushq %r11\n")))]
+      [(Err _) false])))
 
 (define (compiler-backend-direct-tail-call-mixed-slot
   [target : be_state.CompilerBackendTarget]) : String
@@ -36232,10 +36241,10 @@ entry:
         (ast.ast-node-pool-reader-type-segment-bases)
         target
         callee-id
-        (ir.clone-compiler-ir-block-list (& blocks))
+        (& blocks)
         (ir.compiler-ir-label "entry")
         (Var 0)
-        (Nil)
+        (& (ir.CompilerIrCallArgs.Nil))
         (compiler-backend-test-i64-signature 0)
         assignments
         1
@@ -36321,17 +36330,17 @@ entry:
           (ast.ast-node-pool-reader-type-segment-bases)
           target
           caller-id
-          (ir.compiler-ir-block-list-empty)
+          (& (ir.compiler-ir-block-list-empty))
           (ir.compiler-ir-label "entry")
           name-id
-          args
+          (& args)
           ret
           (regalloc.compiler-reg-assignment-table-empty)
           (regalloc.compiler-reg-var-types-empty)
           0
           plan
-          (ir.compiler-ir-function-seq-empty)
-          externs
+          (& (ir.compiler-ir-function-seq-empty))
+          (& externs)
           index
           (cdiag.compiler-diagnostic-at-start "" "")
           index.backend-state)]
@@ -36564,10 +36573,10 @@ entry:
       (ast.ast-node-pool-reader-type-segment-bases)
       target
       0
-      (Function (ci.intern "known_target"))
-      (One (I64 41))
-      (I64)
-      (compiler-backend-test-i64-signature 1)
+      (& (ir.CompilerIrValue.Function (ci.intern "known_target")))
+      (& (ir.CompilerIrCallArgs.One (I64 41)))
+      (& (ast.AstType.I64))
+      (& (compiler-backend-test-i64-signature 1))
       (regalloc.compiler-reg-assignment-table-empty)
       index
       2
@@ -36584,10 +36593,10 @@ entry:
       (ast.ast-node-pool-reader-type-segment-bases)
       target
       0
-      (Var 1)
-      Nil
-      (I64)
-      (compiler-backend-test-i64-signature 0)
+      (& (ir.CompilerIrValue.Var 1))
+      (& (ir.CompilerIrCallArgs.Nil))
+      (& (ast.AstType.I64))
+      (& (compiler-backend-test-i64-signature 0))
       (regalloc.compiler-reg-assignment-table-empty)
       index
       2
@@ -36663,10 +36672,10 @@ entry:
             (ast.ast-node-pool-reader-type-segment-bases)
             target
             0
-            (Var 1)
-            (One (I64 3))
-            (I64)
-            (compiler-backend-test-i64-signature 1)
+            (& (ir.CompilerIrValue.Var 1))
+            (& (ir.CompilerIrCallArgs.One (I64 3)))
+            (& (ast.AstType.I64))
+            (& (compiler-backend-test-i64-signature 1))
             assignments
             index
             2
@@ -36728,10 +36737,10 @@ entry:
           (ast.ast-node-pool-reader-type-segment-bases)
           target
           0
-          (Var 1)
-          (One (I64 3))
-          (I64)
-          (compiler-backend-test-i64-signature 1)
+          (& (ir.CompilerIrValue.Var 1))
+          (& (ir.CompilerIrCallArgs.One (I64 3)))
+          (& (ast.AstType.I64))
+          (& (compiler-backend-test-i64-signature 1))
           assignments
           index
           2
@@ -39975,19 +39984,22 @@ entry:
     (set! (array-ref ends 2) target-point)
     (match (backend.compiler-backend-scavenge-assignments-build assignments 3)
       [(backend.CompilerBackendScavengeAssignments assignment-index plan-mask)
-        (backend.compiler-backend-set-scavenge-ctx-ready!
-          (be_state.compiler-backend-state-function-state backend-state)
-          starts
-          ends
-          assignment-index
-          plan-mask
-          (backend.compiler-backend-scavenge-occupancy-build
+        (let
+          [occupied-masks
+            (backend.compiler-backend-scavenge-occupancy-build
+              starts
+              ends
+              assignment-index
+              (__tl_make-array regalloc.CompilerRegIntervalSeq 0)
+              3)]
+          (backend.compiler-backend-set-scavenge-ctx-ready!
+            (be_state.compiler-backend-state-function-state backend-state)
             starts
             ends
             assignment-index
-            (__tl_make-array regalloc.CompilerRegIntervalSeq 0)
-            3)
-          3)])
+            plan-mask
+            occupied-masks
+            3))])
     (set-state-emit-instr-post-base! backend-state 4)
     (be_calls.compiler-backend-function-state-set-current-phi-target-point!
       backend-state
@@ -40862,11 +40874,11 @@ entry:
       0
       false
       polarity
-      (Var 1)
-      (Var 2)
-      (Var 3)
+      (& (compiler_ir_types.CompilerIrValue.Var 1))
+      (& (compiler_ir_types.CompilerIrValue.Var 2))
+      (& (compiler_ir_types.CompilerIrValue.Var 3))
       2
-      (I64)
+      (& (compiler_ast_types.AstType.I64))
       (& (cdiag.compiler-diagnostic-at-start "" ""))
       backend-state)))
 
@@ -42043,8 +42055,8 @@ b_keep:
         (be_state.compiler-backend-set-current-mode! function-a (Avx2))
         (backend.compiler-backend-set-scavenge-ctx-ready!
           function-a
-          (& (__tl_make-array i64 0))
-          (& (__tl_make-array i64 0))
+          (__tl_make-array i64 0)
+          (__tl_make-array i64 0)
           (regalloc.compiler-reg-assignment-table-empty)
           0
           scratch-occupied-a
@@ -49498,8 +49510,8 @@ entry:
           (regalloc.compiler-reg-assignment-table-empty))
         (backend.compiler-backend-set-scavenge-ctx-ready!
           function-state
-          (& (__tl_make-array 0))
-          (& (__tl_make-array 3))
+          (__tl_make-array 0)
+          (__tl_make-array 3)
           assignments
           0
           (__tl_make-array occupied occupied occupied occupied)
@@ -49510,30 +49522,31 @@ entry:
       (match func
         [(Function name _ _ _ blocks _ _)
           (backend.compiler-backend-emit-instr
-            (be_state.CompilerBackendEmissionContext
-              (ast.ast-node-pool-reader-type-segment-bases)
-              (be_state.compiler-backend-target-policy-new target)
-              "_tl_global_pair_store"
-              name
-              blocks
-              (ir.compiler-ir-label "entry")
-              assignments
-              1
-              (regalloc.compiler-reg-var-types-empty)
-              (I64)
-              (compiler-backend-runtime-helper-full-plan)
-              (ir.compiler-ir-function-seq-empty)
-              (ir.compiler-ir-extern-seq-empty)
-              index
-              (ir.compiler-source-spans-empty)
-              (compiler-backend-source-span-index-build
-                (ir.compiler-source-spans-empty))
-              (cdiag.compiler-diagnostic-at-start "" "")
-              (__tl_make-array 1)
-              state
-              function-state)
+            (&
+              (be_state.CompilerBackendEmissionContext
+                (ast.ast-node-pool-reader-type-segment-bases)
+                (be_state.compiler-backend-target-policy-new target)
+                "_tl_global_pair_store"
+                name
+                blocks
+                (ir.compiler-ir-label "entry")
+                assignments
+                1
+                (regalloc.compiler-reg-var-types-empty)
+                (I64)
+                (compiler-backend-runtime-helper-full-plan)
+                (ir.compiler-ir-function-seq-empty)
+                (ir.compiler-ir-extern-seq-empty)
+                index
+                (ir.compiler-source-spans-empty)
+                (compiler-backend-source-span-index-build
+                  (ir.compiler-source-spans-empty))
+                (cdiag.compiler-diagnostic-at-start "" "")
+                (__tl_make-array 1)
+                state
+                function-state))
             (No)
-            store-instr)])]
+            (& store-instr))])]
     (be_facts.compiler-backend-group-vars-disable! state)
     (if pressure?
       (and
@@ -54978,17 +54991,17 @@ entry:
               (ast.ast-node-pool-reader-type-segment-bases)
               target
               caller-id
-              (ir.compiler-ir-block-list-empty)
+              (& (ir.compiler-ir-block-list-empty))
               (ir.compiler-ir-label "entry")
               direct-id
-              (One (I64 42))
+              (& (ir.CompilerIrCallArgs.One (I64 42)))
               (I64)
               (regalloc.compiler-reg-assignment-table-empty)
               (regalloc.compiler-reg-var-types-empty)
               0
               plan
-              (ir.clone-compiler-ir-function-seq (& functions))
-              (ir.clone-compiler-ir-extern-seq (& externs))
+              (& functions)
+              (& externs)
               index
               (cdiag.compiler-diagnostic-at-start "" "")
               backend-state)]
@@ -55004,17 +55017,17 @@ entry:
               (ast.ast-node-pool-reader-type-segment-bases)
               target
               caller-id
-              (ir.compiler-ir-block-list-empty)
+              (& (ir.compiler-ir-block-list-empty))
               (ir.compiler-ir-label "entry")
               extern-id
-              (One (I64 42))
+              (& (ir.CompilerIrCallArgs.One (I64 42)))
               (Unit)
               (regalloc.compiler-reg-assignment-table-empty)
               (regalloc.compiler-reg-var-types-empty)
               0
               plan
-              functions
-              externs
+              (& functions)
+              (& externs)
               index
               (cdiag.compiler-diagnostic-at-start "" "")
               backend-state)]
@@ -55083,10 +55096,10 @@ entry:
         (ast.ast-node-pool-reader-type-segment-bases)
         target
         callee-id
-        (ir.clone-compiler-ir-block-list (& blocks))
+        (& blocks)
         (ir.compiler-ir-label "entry")
         (Var 0)
-        (Nil)
+        (& (ir.CompilerIrCallArgs.Nil))
         (compiler-backend-test-i64-signature 0)
         assignments
         2
@@ -55116,10 +55129,10 @@ entry:
         (ast.ast-node-pool-reader-type-segment-bases)
         target
         callee-id
-        blocks
+        (& blocks)
         (ir.compiler-ir-label "entry")
         (Var 0)
-        args7
+        (& args7)
         (compiler-backend-test-i64-signature 7)
         assignments
         2
@@ -55206,7 +55219,7 @@ entry:
         (ast.ast-node-pool-reader-type-segment-bases)
         backend-state
         fn-id
-        (ir.compiler-ir-block-list-empty)
+        (& (ir.compiler-ir-block-list-empty))
         (regalloc.compiler-reg-var-types-empty)
         (& (ir.compiler-ir-representation-index-empty))
         (regalloc.compiler-reg-assignment-table-empty)
@@ -55312,7 +55325,7 @@ entry:
     assignments
     3
     op
-    (Var 0)
+    (& (ir.CompilerIrValue.Var 0))
     load-is-lhs
     (Var 1)
     (Var 2)
@@ -55870,10 +55883,10 @@ entry:
     (match (be_scalar.compiler-backend-emit-float-mul-add
       h-213a
       3
-      (Var 0)
-      (Var 1)
-      (Var 2)
-      (F64)
+      (& (ir.CompilerIrValue.Var 0))
+      (& (ir.CompilerIrValue.Var 1))
+      (& (ir.CompilerIrValue.Var 2))
+      (& (ast.AstType.F64))
       st)
       [(Ok asm)
         (test.assert-true
@@ -55883,10 +55896,10 @@ entry:
     (match (be_scalar.compiler-backend-emit-float-mul-add
       h-213b
       3
-      (Var 0)
-      (Var 1)
-      (Var 2)
-      (F32)
+      (& (ir.CompilerIrValue.Var 0))
+      (& (ir.CompilerIrValue.Var 1))
+      (& (ir.CompilerIrValue.Var 2))
+      (& (ast.AstType.F32))
       st)
       [(Ok asm)
         (test.assert-true
@@ -55896,10 +55909,10 @@ entry:
     (match (be_scalar.compiler-backend-emit-float-mul-add
       h-132
       3
-      (Var 0)
-      (Var 1)
-      (Var 2)
-      (F64)
+      (& (ir.CompilerIrValue.Var 0))
+      (& (ir.CompilerIrValue.Var 1))
+      (& (ir.CompilerIrValue.Var 2))
+      (& (ast.AstType.F64))
       st)
       [(Ok asm)
         (test.assert-true
@@ -55909,10 +55922,10 @@ entry:
     (match (be_scalar.compiler-backend-emit-float-mul-add
       h-231
       3
-      (Var 0)
-      (Var 1)
-      (Var 2)
-      (F64)
+      (& (ir.CompilerIrValue.Var 0))
+      (& (ir.CompilerIrValue.Var 1))
+      (& (ir.CompilerIrValue.Var 2))
+      (& (ast.AstType.F64))
       st)
       [(Ok asm)
         (test.assert-true
@@ -55922,10 +55935,10 @@ entry:
     (match (be_scalar.compiler-backend-emit-float-mul-add
       h-spill
       3
-      (Var 0)
-      (Var 1)
-      (Var 2)
-      (F64)
+      (& (ir.CompilerIrValue.Var 0))
+      (& (ir.CompilerIrValue.Var 1))
+      (& (ir.CompilerIrValue.Var 2))
+      (& (ast.AstType.F64))
       st)
       [(Ok asm)
         (test.assert-true
@@ -55953,10 +55966,10 @@ entry:
     (match (be_scalar.compiler-backend-emit-float-mul-add
       h-231-b
       3
-      (Var 0)
-      (Var 1)
-      (Var 2)
-      (F64)
+      (& (ir.CompilerIrValue.Var 0))
+      (& (ir.CompilerIrValue.Var 1))
+      (& (ir.CompilerIrValue.Var 2))
+      (& (ast.AstType.F64))
       st)
       [(Ok asm)
         (test.assert-true
@@ -55966,10 +55979,10 @@ entry:
     (match (be_scalar.compiler-backend-emit-float-mul-add
       h-213-a
       3
-      (Var 0)
-      (Var 1)
-      (Var 2)
-      (F64)
+      (& (ir.CompilerIrValue.Var 0))
+      (& (ir.CompilerIrValue.Var 1))
+      (& (ir.CompilerIrValue.Var 2))
+      (& (ast.AstType.F64))
       st)
       [(Ok asm)
         (test.assert-true
@@ -55982,10 +55995,10 @@ entry:
     (match (be_scalar.compiler-backend-emit-float-mul-add
       h-staged
       3
-      (Var 0)
-      (Var 1)
-      (Var 2)
-      (F64)
+      (& (ir.CompilerIrValue.Var 0))
+      (& (ir.CompilerIrValue.Var 1))
+      (& (ir.CompilerIrValue.Var 2))
+      (& (ast.AstType.F64))
       st)
       [(Ok asm)
         (test.assert-true
