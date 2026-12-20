@@ -23442,3 +23442,140 @@
                 3
                 "exact 3 decls unchecked after interleaved fn1"))]
           [_ (test.assert-true false "expected interleaved budget=1 err")])))))
+
+(test
+  tc-builtin-name-filter-refresh-and-hits
+  (ci.intern-reset!)
+  (cbi.compiler-builtin-reset!)
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [user-a : i64 (ci.intern "ordinary_user_fn_alpha")]
+    [user-b : i64 (ci.intern "ordinary_user_fn_beta")]
+    [slice-id : i64 (ci.intern "slice-view")]
+    [atomic-id : i64 (ci.intern "atomic-load")]
+    [state : tc_core.TcJobState (tc_core.tc-job-state-new)]
+    [addr1 : i64 (tc_core.tc-builtin-filter-ensure! state)]
+    [addr2 : i64 (tc_core.tc-builtin-filter-ensure! state)]
+    [words : (Ptr i64)
+      (unsafe
+        (int->ptr (cast addr1 : u64) : (Ptr i64)))]
+    (test.assert-true (!= addr1 0) "filter allocates lazily")
+    (test.assert-i64-eq addr1 addr2 "filter reuses allocation when current")
+    (test.assert-i64-eq
+      (unsafe
+        (ptr-read words))
+      cbi.compiler-builtin-generation
+      "filter records generation")
+    (test.assert-true
+      (tc_core.tc-builtin-filter-may-contain? words slice-id)
+      "slice-view hits filter")
+    (test.assert-true
+      (tc_core.tc-builtin-filter-may-contain? words atomic-id)
+      "atomic-load hits filter")
+    (test.assert-true
+      (tc_core.tc-builtin-filter-may-contain?
+        words
+        cbi.compiler-builtin-id-string-length)
+      "string-length hits filter")
+    (test.assert-true
+      (tc_core.tc-builtin-filter-may-contain?
+        words
+        cbi.compiler-builtin-id-arena-make)
+      "arena-make hits filter")
+    (test.assert-true
+      (tc_core.tc-builtin-filter-may-contain?
+        words
+        cbi.compiler-builtin-id-xgetbv)
+      "xgetbv hits filter")
+    (test.assert-true
+      (tc_core.tc-builtin-filter-may-contain?
+        words
+        cbi.compiler-builtin-id-c-fn-check)
+      "c-fn-check hits filter")
+    (test.assert-true
+      (tc_core.tc-builtin-filter-may-contain?
+        words
+        (cbi.compiler-builtin-ctfe "size-of"))
+      "size-of hits filter")
+    (test.assert-true
+      (tc_core.tc-builtin-filter-may-contain?
+        words
+        (cbi.compiler-builtin-ctfe "type-info"))
+      "type-info hits filter")
+    (test.assert-true
+      (tc_core.tc-builtin-filter-may-contain?
+        words
+        (cbi.compiler-builtin-ctfe "syscall"))
+      "syscall hits filter")
+    (test.assert-true
+      (not (tc_core.tc-builtin-filter-may-contain? words user-a))
+      "ordinary user fn alpha misses filter")
+    (test.assert-true
+      (not (tc_core.tc-builtin-filter-may-contain? words user-b))
+      "ordinary user fn beta misses filter")
+    (let
+      [late-id : i64 (ci.intern "volatile-store!")]
+      [pool-len1 : i64
+        (unsafe
+          (ptr-read (ptr-offset words 2)))]
+      (test.assert-true
+        (>= late-id pool-len1)
+        "late-interned builtin falls outside cached pool-len")
+      (ci.intern-reset!)
+      (cbi.compiler-builtin-reset!)
+      (cbi.compiler-builtin-initialize-for-parse!)
+      (let
+        [rebuilt-id : i64 (ci.intern "volatile-store!")]
+        [addr3 : i64 (tc_core.tc-builtin-filter-ensure! state)]
+        [words3 : (Ptr i64)
+          (unsafe
+            (int->ptr (cast addr3 : u64) : (Ptr i64)))]
+        (test.assert-i64-eq
+          addr1
+          addr3
+          "filter refreshes in place across generation reset")
+        (test.assert-i64-eq
+          (unsafe
+            (ptr-read words3))
+          cbi.compiler-builtin-generation
+          "filter updates generation stamp")
+        (test.assert-true
+          (<
+            rebuilt-id
+            (unsafe
+              (ptr-read (ptr-offset words3 2))))
+          "rebuilt filter covers newly interned builtin")
+        (test.assert-true
+          (tc_core.tc-builtin-filter-may-contain? words3 rebuilt-id)
+          "rebuilt filter hits volatile-store!")))))
+
+(test
+  tc-selected-call-post-fast-path
+  (let
+    [none-owner : i64 (tc_core.tc-arena-owner-kind-none)]
+    [ord-owner : i64 (tc_core.tc-arena-owner-kind-ordinary)]
+    [no-send : ast.AstMaybeType ast.AstMaybeType.No]
+    [some-send : ast.AstMaybeType (ast.AstMaybeType.Some (I64))]
+    (test.assert-true
+      (tc_core.tc-selected-call-post-fast? false none-owner false (& no-send))
+      "ordinary call takes post-call fast path")
+    (test.assert-true
+      (not
+        (tc_core.tc-selected-call-post-fast? true none-owner false (& no-send)))
+      "lifetime call skips post-call fast path")
+    (test.assert-true
+      (not
+        (tc_core.tc-selected-call-post-fast? false ord-owner false (& no-send)))
+      "arena owner call skips post-call fast path")
+    (test.assert-true
+      (not
+        (tc_core.tc-selected-call-post-fast? false none-owner true (& no-send)))
+      "atomic arena owner seen skips post-call fast path")
+    (test.assert-true
+      (not
+        (tc_core.tc-selected-call-post-fast?
+          false
+          none-owner
+          false
+          (& some-send)))
+      "send-type call skips post-call fast path")))
