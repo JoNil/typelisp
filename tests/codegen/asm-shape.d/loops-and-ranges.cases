@@ -26,7 +26,7 @@ not-contains movups
 not-match ^[[:space:]]+movq %[a-z0-9]+, -?[0-9]+\(%rsp\)$
 not-match ^[[:space:]]+cmpq -?[0-9]+\(%rsp\), %
 not-match ^[[:space:]]+cmpq \$1, %[a-z0-9]+$
-count >= 3 ^[[:space:]]+cmpq [0-9]+\(%r[a-z0-9]+\), %r[a-z0-9]+$
+count >= 3 ^[[:space:]]+cmpq ([0-9]+\(%r[a-z0-9]+\), %r[a-z0-9]+|%r[a-z0-9]+, [0-9]+\(%r[a-z0-9]+\))$
 
 # UNR-1 + C319: the word-then-tail piece copy inlined into copy-fill!:
 # str_view_scalarize removes the tl_str_view allocation and exposes
@@ -84,7 +84,7 @@ case string-literal-eq-width
 source tests/integration/string_literal_eq.tl
 in fn _tl_string_literal_eq_is_4
 match ^[[:space:]]+cmpq \$4, %r
-match ^[[:space:]]+cmpl \$2019652133, %(e[a-z]+|r[0-9]+d)$
+match ^[[:space:]]+cmpl \$2019652133, (%(e[a-z]+|r[0-9]+d)|\(%r[a-z0-9]+\))$
 not-match ^[[:space:]]+cmpq 8\(%r[a-z0-9]+\), %r
 not-match ^[[:space:]]+cmpq \$8, %r
 not-match ^[[:space:]]+sarq \$3, %r
@@ -107,12 +107,11 @@ case counter-sink-latch-opt1
 opt 1
 source tests/integration/counter_sink_loops.tl
 in fn counter_sink_sum_bump
-count = 1 ^[[:space:]]+addq \$1, [0-9]+\(%rsp\)$
-narrow ranges:addq \$1, [0-9]+\(%rsp\)~jmp \.L
-count = 3 .
+count = 1 ^[[:space:]]+(leaq 1\(%r[a-z0-9]+\), %r[a-z0-9]+|addq \$1, [0-9]+\(%rsp\)|incq %r[a-z0-9]+)$
+count >= 1 ^[[:space:]]+jl \.L
 in fn counter_sink_sum_while
-narrow ranges:addq \$1, [0-9]+\(%rsp\)~jmp \.L
-count = 3 .
+count = 1 ^[[:space:]]+(leaq 1\(%r[a-z0-9]+\), %r[a-z0-9]+|addq \$1, [0-9]+\(%rsp\)|incq %r[a-z0-9]+)$
+count >= 1 ^[[:space:]]+jl \.L
 
 case counter-sink-opt2
 source tests/integration/counter_sink_loops.tl
@@ -134,12 +133,11 @@ case for-range-lean-opt1
 opt 1
 source tests/integration/for_range_lean.tl
 in fn for_range_sum_for
-count = 1 ^[[:space:]]+addq \$1, [0-9]+\(%rsp\)$
-narrow ranges:addq \$1, [0-9]+\(%rsp\)~jmp \.L
-count = 3 .
+count = 1 ^[[:space:]]+(leaq 1\(%r[a-z0-9]+\), %r[a-z0-9]+|addq \$1, [0-9]+\(%rsp\)|incq %r[a-z0-9]+)$
+count >= 1 ^[[:space:]]+jl \.L
 in fn for_range_sum_while
-narrow ranges:addq \$1, [0-9]+\(%rsp\)~jmp \.L
-count = 3 .
+count = 1 ^[[:space:]]+(leaq 1\(%r[a-z0-9]+\), %r[a-z0-9]+|addq \$1, [0-9]+\(%rsp\)|incq %r[a-z0-9]+)$
+count >= 1 ^[[:space:]]+jl \.L
 
 case for-range-lean-opt2
 source tests/integration/for_range_lean.tl

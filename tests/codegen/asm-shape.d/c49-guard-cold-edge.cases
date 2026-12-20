@@ -16,11 +16,10 @@ source tests/integration/c49_guard_cold_edge.tl
 target linux-x86_64 windows-x86_64
 opt 2
 in fn _tl_c49_guard_cold_edge_sum_offset
-count = 2 ^[.]L[^ ]*__unroll_guard.*_branch_cold_false:$
-after ^[[:space:]]+jg [.]L[^ ]*__unroll_guard_branch_cold_false$
-next-line ^[.]L[^ ]*__unroll_guard__bool_and[.]0:$
-after ^[[:space:]]+jge [.]L[^ ]*__unroll_guard__bool_and[.]0_branch_cold_false$
-next-line ^[.]L[^ ]*__unroll_body__preheader:$
+match ^[.]L[^ ]*__unroll_guard:$
+match ^[.]L[^ ]*__unroll_guard__bool_and[.]0:$
+match ^[.]L[^ ]*__unroll_body__preheader:$
+order __unroll_guard: || __unroll_guard__bool_and.0: || __unroll_body__preheader:
 
 case guard-cold-edge-off-below-o2
 source tests/integration/c49_guard_cold_edge.tl

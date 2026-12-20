@@ -151,15 +151,14 @@
   (let
     [functions : ir.CompilerIrFunctionSeq
       (cond
-        [(= declaration 1) (ir.compiler-ir-function-seq1 (& (internal-callee)))]
+        [(= declaration 1) (ir.compiler-ir-function-seq1 (internal-callee))]
         [(= declaration 3)
           (ir.compiler-ir-function-seq1
-            (&
-              (irt.func
-                "function @make(value=%0:u64) -> u64 vars 1 {
+            (irt.func
+              "function @make(value=%0:u64) -> u64 vars 1 {
              entry:
                return %0
-             }")))]
+             }"))]
         [else (ir.compiler-ir-function-seq-empty)])]
     [externs : ir.CompilerIrExternSeq
       (cond
@@ -179,7 +178,7 @@
         [else (ir.compiler-ir-extern-seq-empty)])]
     [canonical-functions : ir.CompilerIrFunctionSeq
       (if (= declaration 1)
-        (ir.compiler-ir-function-seq1 (& (internal-callee)))
+        (ir.compiler-ir-function-seq1 (internal-callee))
         (ir.compiler-ir-function-seq-empty))]
     [canonical-externs : ir.CompilerIrExternSeq
       (cond
@@ -268,7 +267,7 @@
     [pools : ast.AstNodePoolContext (ast.ast-node-pool-reader-context-current)]
     [interns : ci.InternCompatState (ci.intern-compat-state-capture-active)]
     [canonical-functions : ir.CompilerIrFunctionSeq
-      (ir.compiler-ir-function-seq1 (& (internal-callee)))]
+      (ir.compiler-ir-function-seq1 (internal-callee))]
     [empty : ir.CompilerIrExternSeq (ir.compiler-ir-extern-seq-empty)]
     [canonical : ir.CompilerIrReturnStorageIndex
       (ir.compiler-ir-return-storage-index-claims
@@ -284,17 +283,16 @@
         canonical)]
     [actual : ir.CompilerIrFunctionSeq
       (ir.compiler-ir-function-seq1
-        (&
-          (irt.func
-            (cond
-              [(= mode 0)
-                "function @make(output=%0:u64) -> u64 vars 1 abi return-storage internal-leading arg 0 bytes 8 output SretValue result u64 params (u64) source (-> SretValue) {\nentry:\nreturn %0\n}"]
-              [(= mode 1)
-                "function @make(output=%0:u64) -> u64 vars 1 abi return-storage sysv arg 0 bytes 24 output SretValue result u64 params (u64) source (-> SretValue) {\nentry:\nreturn %0\n}"]
-              [(= mode 2)
-                "function @make(value=%0:i64, output=%1:u64) -> u64 vars 2 abi return-storage internal-leading arg 1 bytes 24 output SretValue result u64 params (i64 u64) source (-> SretValue) {\nentry:\nreturn %1\n}"]
-              [else
-                "function @make(output=%0:u64) -> u64 vars 1 abi return-storage internal-leading arg 0 bytes 24 output SretValue result u64 params (u64) source (-> SretValue) {\nentry:\nreturn %0\n}"]))))]
+        (irt.func
+          (cond
+            [(= mode 0)
+              "function @make(output=%0:u64) -> u64 vars 1 abi return-storage internal-leading arg 0 bytes 8 output SretValue result u64 params (u64) source (-> SretValue) {\nentry:\nreturn %0\n}"]
+            [(= mode 1)
+              "function @make(output=%0:u64) -> u64 vars 1 abi return-storage sysv arg 0 bytes 24 output SretValue result u64 params (u64) source (-> SretValue) {\nentry:\nreturn %0\n}"]
+            [(= mode 2)
+              "function @make(value=%0:i64, output=%1:u64) -> u64 vars 2 abi return-storage internal-leading arg 1 bytes 24 output SretValue result u64 params (i64 u64) source (-> SretValue) {\nentry:\nreturn %1\n}"]
+            [else
+              "function @make(output=%0:u64) -> u64 vars 1 abi return-storage internal-leading arg 0 bytes 24 output SretValue result u64 params (u64) source (-> SretValue) {\nentry:\nreturn %0\n}"])))]
     [authority : ir.CompilerIrReturnStorageAuthority
       (if (>= mode 3)
         (match authority
@@ -353,7 +351,7 @@
 (define (authority-box-isolated?) : bool
   (let
     [functions : ir.CompilerIrFunctionSeq
-      (ir.compiler-ir-function-seq1 (& (internal-callee)))]
+      (ir.compiler-ir-function-seq1 (internal-callee))]
     [externs : ir.CompilerIrExternSeq (ir.compiler-ir-extern-seq-empty)]
     [pools : ast.AstNodePoolContext (ast.ast-node-pool-reader-context-current)]
     [interns : ci.InternCompatState (ci.intern-compat-state-capture-active)]
@@ -377,12 +375,39 @@
         functions
         externs
         authority)]
-    (match (ir.compiler-ir-function-seq-ref functions 0)
-      [(ir.CompilerIrFunction.Function _ _ _ _ _ abi _)
-        (match abi
-          [(ir.CompilerIrFunctionAbi.ReturnStorage boxed)
-            (set! (deref boxed).bytes 8)]
-          [_ unit])])
+    (set!
+      (array-ref functions.slots 0)
+      (match (ir.compiler-ir-function-seq-take! (&mut functions) 0)
+        [(ir.CompilerIrFunction.Function name params ret frame blocks abi cold?)
+          (match abi
+            [(ir.CompilerIrFunctionAbi.ReturnStorage boxed)
+              (set! (deref boxed).bytes 8)
+              (ir.CompilerIrFunction.Function
+                name
+                params
+                ret
+                frame
+                blocks
+                (ir.CompilerIrFunctionAbi.ReturnStorage boxed)
+                cold?)]
+            [(ir.CompilerIrFunctionAbi.Ordinary)
+              (ir.CompilerIrFunction.Function
+                name
+                params
+                ret
+                frame
+                blocks
+                (ir.CompilerIrFunctionAbi.Ordinary)
+                cold?)]
+            [(ir.CompilerIrFunctionAbi.SpmdPrivate private)
+              (ir.CompilerIrFunction.Function
+                name
+                params
+                ret
+                frame
+                blocks
+                (ir.CompilerIrFunctionAbi.SpmdPrivate private)
+                cold?)])]))
     (let
       [result : ir.CompilerIrReturnStorageIndex
         (ir.compiler-ir-return-storage-index-authorized
@@ -409,7 +434,7 @@
 (define (authority-snapshot-handoff?) : bool
   (let
     [functions : ir.CompilerIrFunctionSeq
-      (ir.compiler-ir-function-seq1 (& (internal-callee)))]
+      (ir.compiler-ir-function-seq1 (internal-callee))]
     [externs : ir.CompilerIrExternSeq (ir.compiler-ir-extern-seq-empty)]
     [pools : ast.AstNodePoolContext (ast.ast-node-pool-reader-context-current)]
     [interns : ci.InternCompatState (ci.intern-compat-state-capture-active)]
@@ -877,11 +902,16 @@
             externs
             authority)]
         [cells : storage.GlobalCells (storage.global-cells-build (& globals))]
-        (match (ir.compiler-ir-function-seq-ref functions caller-index)
+        (match (ir.compiler-ir-function-seq-borrow (& functions) caller-index)
           [(ir.CompilerIrFunction.Function _ params _ vars blocks abi _)
             (let
               [facts : (storage.StorageFacts blocks params)
-                (storage.facts bases (& params) abi (& blocks) vars)]
+                (storage.facts
+                  bases
+                  params
+                  (ir.clone-compiler-ir-function-abi abi)
+                  blocks
+                  vars)]
               [code : i64 0]
               [b : i64 0]
               (while (< b facts.blocks.len)

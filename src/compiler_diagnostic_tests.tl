@@ -11,6 +11,7 @@
 (import stdlib.iterator)
 (import compiler_diagnostic as cdiag)
 (import token)
+(import lex as lexer)
 (import stdlib.string)
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.arena)
@@ -289,9 +290,9 @@
         out
         "error[E1234]: metadata\n  --> meta.tl:1:2\n   |\n 1 | (define x true)\n   |  ^^^^^^\n  --> meta.tl:2:11\n   |\n 2 | (define y 42)\n   |           ^^ first related\n  --> meta.tl:3:4\n   |\n 3 | (+ x y)\n   |    ^ second related\n   = help: inspect references\n   = note: first note\n"))))
 
-;; The line index splits lines by the shared terminator rule: `\n`, `\r\n` and a
-;; lone `\r` each end one line, which a line's text excludes, and there is one
-;; more line than there are terminators.
+;; The line index splits lines by the shared terminator rule: LF and CRLF each
+;; end one line, which a line's text excludes, and there is one more line than
+;; there are terminators. A lone `\r` is content, not a terminator.
 (define (compiler-diagnostic-source-line-is?
   [text : String]
   [line : i64]
@@ -325,18 +326,17 @@
     ;; Lines past the end, and before the first.
     (compiler-diagnostic-source-line-none? "ab\ncd" 3)
     (compiler-diagnostic-source-line-none? "ab\ncd" 0)
-    ;; CRLF and a lone CR each end one line, and neither CR is line text.
+    ;; CRLF ends one line, and its CR is not line text.
     (compiler-diagnostic-source-line-is? "a\r\nb\r\n" 1 "a")
     (compiler-diagnostic-source-line-is? "a\r\nb\r\n" 2 "b")
     (compiler-diagnostic-source-line-is? "a\r\nb\r\n" 3 "")
     (compiler-diagnostic-source-line-none? "a\r\nb\r\n" 4)
-    (compiler-diagnostic-source-line-is? "a\rb\r" 1 "a")
-    (compiler-diagnostic-source-line-is? "a\rb\r" 2 "b")
-    (compiler-diagnostic-source-line-is? "a\rb\r" 3 "")
-    (compiler-diagnostic-source-line-none? "a\rb\r" 4)
+    ;; A lone CR is content, not a line terminator.
+    (compiler-diagnostic-source-line-is? "a\rb\r" 1 "a\rb\r")
+    (compiler-diagnostic-source-line-none? "a\rb\r" 2)
+    (compiler-diagnostic-source-line-is? "a\r\rb\n\r\nc" 1 "a\r\rb")
     (compiler-diagnostic-source-line-is? "a\r\rb\n\r\nc" 2 "")
-    (compiler-diagnostic-source-line-is? "a\r\rb\n\r\nc" 3 "b")
-    (compiler-diagnostic-source-line-is? "a\r\rb\n\r\nc" 5 "c")
+    (compiler-diagnostic-source-line-is? "a\r\rb\n\r\nc" 3 "c")
     (compiler-diagnostic-source-line-is? "x\n\n\ny" 3 "")
     (compiler-diagnostic-source-line-is? "x\n\n\ny" 4 "y")))
 
@@ -369,13 +369,9 @@
       "(a)\n\t\t(define x : i64 $)\n"
       19
       "error: lexer: unexpected character\n  --> pad.tl:2:19\n   |\n 2 | \t\t(define x : i64 $)\n   | \t\t                ^\n")
-    ;; CRLF and lone-CR text draw the same line, with no stray CR.
+    ;; CRLF draws the same line as LF, with no stray CR.
     (compiler-diagnostic-source-caret-padding-ok?
       "(a)\r\n\t\t(define x : i64 $)\r\n"
-      19
-      "error: lexer: unexpected character\n  --> pad.tl:2:19\n   |\n 2 | \t\t(define x : i64 $)\n   | \t\t                ^\n")
-    (compiler-diagnostic-source-caret-padding-ok?
-      "(a)\r\t\t(define x : i64 $)\r"
       19
       "error: lexer: unexpected character\n  --> pad.tl:2:19\n   |\n 2 | \t\t(define x : i64 $)\n   | \t\t                ^\n")
     (compiler-diagnostic-source-caret-padding-ok?
@@ -388,6 +384,20 @@
       21
       27
       "error: lexer: unexpected character\n  --> pad.tl:2:21\n   |\n 2 | (define s : String \"héllo\" $)\n   |                     ^^^^^\n")))
+
+;; A raw bare CR is rejected as a TokenError at the CR, even in a `;` comment
+;; that would otherwise hide the following form from the parser.
+(define (compiler-diagnostic-bare-cr-rejection-ok?) : bool
+  (match (lexer.spanned-result "; note\r(define (main) : i64 missing)")
+    [(Ok _) false]
+    [(Err err)
+      (and
+        (string.eq err.message (lexer.bare-carriage-return-message))
+        (match err.kind
+          [(TokenError) true]
+          [_ false])
+        (= err.span.start-line 1)
+        (= err.span.start-col 7))]))
 
 ;; A secondary label on a line before the primary one, and on the primary's
 ;; own line, both quote the right source line from the one index.
@@ -1115,6 +1125,7 @@
       unit)
     (unless (compiler-diagnostic-source-index-ok?) (return 4))
     (unless (compiler-diagnostic-source-caret-alignment-ok?) (return 4))
+    (unless (compiler-diagnostic-bare-cr-rejection-ok?) (return 4))
     (unless
       (compiler-diagnostic-source-render-earlier-secondary-ok?)
       (return 4))

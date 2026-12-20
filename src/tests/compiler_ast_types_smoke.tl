@@ -619,14 +619,10 @@
         (= (ast.ast-expr-semantic-node-from-bases a-bases 3 a-macro) a-literal)
         (= (ast.ast-expr-semantic-node-from-bases b-bases 3 b-macro) b-literal)
         (compiler-ast-expr-int-lit-value?
-          (ast.ast-expr-unspan-with-segment-bases
-            a-bases
-            (& (ast.ast-node-pool-context-expr-get (& a) a-macro)))
+          (ast.ast-expr-segment-bases-get-unspanned a-bases a-macro)
           11)
         (compiler-ast-expr-int-lit-value?
-          (ast.ast-expr-unspan-with-segment-bases
-            b-bases
-            (& (ast.ast-node-pool-context-expr-get (& b) b-macro)))
+          (ast.ast-expr-segment-bases-get-unspanned b-bases b-macro)
           91))]
     [_rewrite-inner : unit
       (ast.ast-node-pool-context-expr-set!
@@ -635,9 +631,9 @@
         (& (Literal (ast.ast-lit-int 12))))]
     [rewrite-ok : bool
       (compiler-ast-expr-int-lit-value?
-        (ast.ast-expr-unspan-with-segment-bases
+        (ast.ast-expr-segment-bases-get-unspanned
           (ast.ast-node-pool-context-expr-segment-bases (& a))
-          (& (ast.ast-node-pool-context-expr-get (& a) a-macro)))
+          a-macro)
         12)]
     [mark : i64 (ast.ast-node-pool-context-expr-len a)]
     [retired-literal : i64
@@ -648,9 +644,9 @@
         (Spanned retired-literal (ast.ast-source-span 3 1 3 2)))]
     [retired-ok : bool
       (compiler-ast-expr-int-lit-value?
-        (ast.ast-expr-unspan-with-segment-bases
+        (ast.ast-expr-segment-bases-get-unspanned
           (ast.ast-node-pool-context-expr-segment-bases (& a))
-          (& (ast.ast-node-pool-context-expr-get (& a) retired-wrapper)))
+          retired-wrapper)
         13)]
     [_truncate : unit (ast.ast-node-pool-context-expr-truncate! a mark)]
     [replacement-literal : i64
@@ -670,15 +666,15 @@
             replacement-wrapper)
           replacement-literal)
         (compiler-ast-expr-int-lit-value?
-          (ast.ast-expr-unspan-with-segment-bases
+          (ast.ast-expr-segment-bases-get-unspanned
             (ast.ast-node-pool-context-expr-segment-bases (& a))
-            (& (ast.ast-node-pool-context-expr-get (& a) replacement-wrapper)))
+            replacement-wrapper)
           14)
         ;; The unrelated context must retain its own generation and rows.
         (compiler-ast-expr-int-lit-value?
-          (ast.ast-expr-unspan-with-segment-bases
+          (ast.ast-expr-segment-bases-get-unspanned
             (ast.ast-node-pool-context-expr-segment-bases (& b))
-            (& (ast.ast-node-pool-context-expr-get (& b) b-macro)))
+            b-macro)
           91))]
     (ast.ast-node-pool-context-destroy-storage! a)
     (ast.ast-node-pool-context-destroy-storage! b)
@@ -704,9 +700,9 @@
     (let
       [ok : bool
         (compiler-ast-expr-int-lit-value?
-          (ast.ast-expr-unspan-with-segment-bases
+          (ast.ast-expr-segment-bases-get-unspanned
             (ast.ast-node-pool-context-expr-segment-bases (& pools))
-            (& (ast.ast-node-pool-context-expr-get (& pools) root)))
+            root)
           73)]
       (ast.ast-node-pool-context-destroy-storage! pools)
       ok)))
@@ -2444,9 +2440,9 @@
               a-growth-view)
             a-last-expr)
           (compiler-ast-expr-int-lit-value?
-            (ast.ast-expr-unspan-with-segment-bases
+            (ast.ast-expr-segment-bases-get-unspanned
               a-expr-bases-before
-              (& (ast.ast-node-pool-context-expr-get (& a) a-growth-view)))
+              a-growth-view)
             (* 2 seg))
           (match (ast.ast-node-pool-context-type-get a 1024)
             [(Var name) (= name 1024)]
@@ -3080,9 +3076,9 @@
                     (>= body 0)
                     (< body (ast.ast-node-pool-context-expr-len pools))
                     (compiler-ast-expr-int-lit-value?
-                      (ast.ast-expr-unspan-with-pools
+                      (ast.ast-node-pool-context-expr-get-unspanned
                         (& pools)
-                        (& (ast.ast-node-pool-context-expr-get (& pools) body)))
+                        body)
                       73)
                     (match (ast.ast-node-pool-context-expr-view-span
                       (& pools)

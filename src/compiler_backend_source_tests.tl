@@ -132,7 +132,7 @@
     [owner : lower.CompilerLowerState (lower.compiler-lower-state-new)]
     [_provenance : unit
       (load.compiler-load-session-state-note-embedded-module!
-        (& context.load-state)
+        (&mut context.load-state)
         "stdlib.backend_retirement_sentinel")]
     [provenance-owner : i64
       (array-ref context.load-state.embedded-provenance-owner-arena 0)]
@@ -144,7 +144,7 @@
           "target/private-backend-source.tl"
           (& source)
           (& request)
-          (& context)))]
+          (&mut context)))]
     [ok : bool
       (match result
         [(Ok _ _ result-owner)

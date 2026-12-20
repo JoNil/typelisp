@@ -49,7 +49,7 @@
   (count i32))
 
 (define (bool-xor [a : bool] [b : bool])
-  (:export-symbol "fb_bool_xor") : bool
+  (:c-export "fb_bool_xor") : bool
   (!= a b))
 
 (define (bool-count
@@ -61,7 +61,7 @@
   [f : bool]
   [g : bool]
   [h : bool])
-  (:export-symbol "fb_bool_count") : i64
+  (:c-export "fb_bool_count") : i64
   (+
     (if a
       1
@@ -89,15 +89,15 @@
       0)))
 
 (define (vec3-scale [v : Vec3] [k : i32])
-  (:export-symbol "fb_vec3_scale") : Vec3
+  (:c-export "fb_vec3_scale") : Vec3
   (Vec3 (* v.x k) (* v.y k) (* v.z k)))
 
 (define (int-float-step [v : IntFloat])
-  (:export-symbol "fb_int_float_step") : IntFloat
+  (:c-export "fb_int_float_step") : IntFloat
   (IntFloat (+ v.i 1) (* v.f 2.0)))
 
 (define (rgb-invert [c : Rgb] [keep-green : bool])
-  (:export-symbol "fb_rgb_invert") : Rgb
+  (:c-export "fb_rgb_invert") : Rgb
   (Rgb
     (- (cast 255 : u8) c.r)
     (if keep-green
@@ -106,27 +106,27 @@
     (- (cast 255 : u8) c.b)))
 
 (define (rgb-bright [c : Rgb])
-  (:export-symbol "fb_rgb_bright") : bool
+  (:c-export "fb_rgb_bright") : bool
   (> (+ (cast c.r : i64) (cast c.g : i64) (cast c.b : i64)) 384))
 
 (define (big-shift [v : Big] [by : i64])
-  (:export-symbol "fb_big_shift") : Big
+  (:c-export "fb_big_shift") : Big
   (Big (+ v.b by) (+ v.c by) (+ v.a by)))
 
 (define (big-sum [lead : i64] [v : Big] [tail : i64])
-  (:export-symbol "fb_big_sum") : i64
+  (:c-export "fb_big_sum") : i64
   (+ lead (* v.a 10) (* v.b 100) (* v.c 1000) (* tail 10000)))
 
 (define (mixed-swap [v : Mixed])
-  (:export-symbol "fb_mixed_swap") : Mixed
+  (:c-export "fb_mixed_swap") : Mixed
   (Mixed (cast v.d : i64) (cast v.n : f64)))
 
 (define (segment-flip [s : Segment])
-  (:export-symbol "fb_segment_flip") : Segment
+  (:c-export "fb_segment_flip") : Segment
   (Segment s.to s.from))
 
 (define (tagged-bump [t : Tagged] [on : bool])
-  (:export-symbol "fb_tagged_bump") : Tagged
+  (:c-export "fb_tagged_bump") : Tagged
   (Tagged
     (Rgb (+ t.tag.r (cast 1 : u8)) t.tag.g t.tag.b)
     (IntFloat (+ t.value.i 10) (+ t.value.f 0.5))
@@ -147,7 +147,7 @@
   [c : Rgb]
   [on : bool]
   [p : Pair])
-  (:export-symbol "fb_spill") : f64
+  (:c-export "fb_spill") : f64
   (+
     (cast a : f64)
     (cast (+ v.x v.y v.z) : f64)

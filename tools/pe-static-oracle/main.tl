@@ -62,6 +62,7 @@
         (linker.resolve-image
           object
           (& (process.args-empty))
+          (& (process.args-empty))
           (& (mf.default))
           (&mut s)
           (&mut (resolve.inspection false))))]
@@ -299,6 +300,7 @@
           (linker.resolve-graph
             (io.arg 2)
             (& libs)
+            (& (process.args-empty))
             (& (mf.default))
             (&mut state)
             (&mut inspect)))]
@@ -377,6 +379,7 @@
     (match (linker.link
       (io.arg first)
       (& libs)
+      (& (process.args-empty))
       (& manifest)
       0
       false
@@ -409,6 +412,7 @@
         (match (linker.link-with-exports
           (io.arg 2)
           (& libs)
+          (& (process.args-empty))
           (& (mf.default))
           0
           false

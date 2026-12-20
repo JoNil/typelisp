@@ -50,7 +50,7 @@ run_stack_pool() {
     # Each cell has its own files. Admit at most three 2 GiB GDB sessions
     # or four smaller jobs within the gate's 6 GiB reservation.
     bounded_pool_init "$STACK_POOL" 6144 "$STACK_QUEUE"
-    bounded_pool_start "$STACK_POOL" 4
+    bounded_pool_start "$STACK_POOL" "${TYPELISP_STACK_PROTECTION_WORKERS:-4}"
     if ! bounded_pool_join "$STACK_POOL"; then
         while IFS='|' read -r job job_cap; do
             [ -f "$STACK_POOL/results/$job" ] || continue
@@ -100,9 +100,39 @@ run_stack_pool
 "$WORK/oracle" generate-small "$WORK/small.tl"
 fixture_inventory_require "$WORK/fixtures.tsv" tests/fixtures/linux_stack_large.tl
 cp tests/fixtures/linux_stack_large.tl "$WORK/pic.tl"
+require_probe_loop() {
+    awk '
+        function reset() { state = 0; target = "" }
+        state == 4 {
+            if ($0 ~ /^[[:space:]]+jne / && $2 == target) { found = 1; exit 0 }
+            reset()
+        }
+        state == 3 {
+            if ($0 ~ /^[[:space:]]+cmpq %r11, %rsp$/) { state = 4; next }
+            reset()
+        }
+        state == 2 {
+            if ($0 ~ /^[[:space:]]+testb \$0, 0?\(%rsp\)$/) { state = 3; next }
+            reset()
+        }
+        state == 1 {
+            if ($0 ~ /^[[:space:]]+subq \$4096, %rsp$/) { state = 2; next }
+            reset()
+        }
+        state == 0 {
+            if ($0 ~ /^997:$/) { state = 1; target = "997b"; next }
+            if ($0 ~ /^\.L[A-Za-z0-9_.]+:$/) {
+                state = 1
+                target = substr($0, 1, length($0) - 1)
+                next
+            }
+        }
+        END { exit !found }
+    ' "$1" || fail "$2"
+}
 bounded pic-large-compile 512 "$COMPILER" compile "$WORK/pic.tl" \
     --pic --opt-level 0 --stdlib-root stdlib --stdlib-root src -o "$WORK/pic.s"
-grep -x '997:' "$WORK/pic.s" >/dev/null || fail "PIC finalizer omitted large-frame probes"
+require_probe_loop "$WORK/pic.s" "PIC finalizer omitted large-frame probes"
 cat > "$WORK/overflow.gdb" <<'EOF'
 set pagination off
 set confirm off
@@ -159,7 +189,7 @@ check_overflow() {
         objdump -dr "$WORK/$cell" > "$WORK/$cell.dump"
         require_recursion "$WORK/$cell.dump"
         if [ "$source" = tests/fixtures/linux_stack_large.tl ]; then
-            grep -x '997:' "$WORK/$cell.s" >/dev/null || fail "$cell lacks a probe loop"
+            require_probe_loop "$WORK/$cell.s" "$cell lacks a probe loop"
         fi
     else
         # Use the same live local array for the in-process assembler witness.

@@ -101,7 +101,7 @@ echo "win64 SEH savereg oracle rows match"
     --no-prebuilt-stdlib \
     --cfg closed-executable-image \
     -o "$WORK/cold-outline.s"
-grep -q '^    call _tl_outline_' "$WORK/cold-outline.s" \
+grep -q '^    call \.Lmir_helper_' "$WORK/cold-outline.s" \
     || fail "closed Win64 executable did not outline cold instructions"
 "$COMPILER" assemble "$WORK/cold-outline.s" -o "$WORK/cold-outline.obj" --target windows-x86_64
 llvm-readobj --unwind "$WORK/cold-outline.obj" > "$WORK/cold-outline.unwind"
@@ -456,8 +456,8 @@ echo "win64 unwind left the late frame and the code ahead of it"
     -o "$WORK/cold-sink.s" || fail "cold-sink fixture compile failed"
 awk '
     /^_tl_shrinkwrap_cold_sink_f:/ { infn = 1; next }
-    infn && /^\.size _tl_shrinkwrap_cold_sink_f,/ { exit }
-    infn && /__shrinkwrap_save:/ { seen = 1; next }
+    infn && (/^\.size _tl_shrinkwrap_cold_sink_f,/ || /^\.section / || /^\.L_tl_seh_end_/) { exit }
+    infn && (/__shrinkwrap_save:/ || /^\.Lmir_seh_[0-9]+:$/) { seen = 1; next }
     infn && !seen && (/call/ || /%rsp/) { bad = 1 }
     infn && seen && /^    subq \$[0-9]+, %rsp$/ { pro = 1 }
     END { exit !(seen && !bad && pro) }

@@ -31,22 +31,17 @@
       (+= j 1))
     j))
 
-;; The one line-terminator rule, as LSP counts lines: `\r\n`, a lone `\r` and
-;; `\n` each end exactly one line. True when byte `i` (below the scan limit `n`)
-;; is the last byte of a terminator: a `\n`, or a `\r` that no `\n` follows. The
-;; `\r` of a `\r\n` pair is not, so it counts as a column of its line and line
-;; and column arithmetic over LF and CRLF text is unchanged.
+;; The one line-terminator rule, as LSP counts lines: valid line endings are
+;; strictly `\n` and `\r\n`, so byte `i` (below the scan limit `n`) is the last
+;; byte of a terminator exactly when it is `\n`. A lone `\r` ends no line. The
+;; `\r` of a `\r\n` pair counts as a column of its line, so line and column
+;; arithmetic over LF and CRLF text is exact.
 (define (source-text-line-break-end? [text : (& text str)] [i : i64] [n : i64]) : bool
-  (let
-    [c : char (string.string-ref text i)]
-    (cond
-      [(= c '\n') true]
-      [(= c '\r')
-        (not (and (< (+ i 1) n) (= (string.string-ref text (+ i 1)) '\n')))]
-      [else false])))
+  (and (< i n) (= (string.string-ref text i) '\n')))
 
 ;; Offset just past the `\n` that ends the `;` line comment containing `i`, or
-;; `n`. A comment runs to the next `\n` (SPEC 2.2), so it skips a lone `\r`.
+;; `n`. A comment runs to the next `\n` (SPEC 2.2); a lone `\r` is not a line
+;; break, and the lexer rejects one inside a comment.
 (define (source-text-skip-line [text : (& text str)] [i : i64] [n : i64])
   (:cold) : i64
   (let
@@ -178,23 +173,13 @@
     [n : i64 (string.string-length text)]
     [line-count : i64 1]
     (for [index (iterator.range 0 n)]
-      (let
-        [c : char (string.string-ref text index)]
-        (when
-          (or
-            (= c '\n')
-            (and (= c '\r') (source-text-line-break-end? text index n)))
-          (+= line-count 1))))
+      (when (= (string.string-ref text index) '\n') (+= line-count 1)))
     (let
       [starts : (__tl_dyn-array i64) (__tl_make-array i64 line-count)]
       [line-index : i64 1]
       (for [index (iterator.range 0 n)]
         (when
-          (let
-            [c : char (string.string-ref text index)]
-            (or
-              (= c '\n')
-              (and (= c '\r') (source-text-line-break-end? text index n))))
+          (= (string.string-ref text index) '\n')
           (set! (array-ref starts line-index) (+ index 1))
           (+= line-index 1)))
       starts)))
@@ -244,8 +229,9 @@
     text
     (str_cat.str-cat text "\n")))
 
-;; End of the line starting at `start`: the index of the next `\n` or `\r`, or
-;; the length of `text` when the last line is unterminated.
+;; End of the line starting at `start`: the index of the next `\n` or of the
+;; `\r` in a `\r\n` terminator, or the length of `text` when the last line is
+;; unterminated. A lone `\r` is ordinary content, not a terminator.
 (define (line-end [text : (& text str)] [start : i64])
   (:cold) : i64
   (let
@@ -254,20 +240,30 @@
     (while (and
       (< i n)
       (not (= (string.string-ref text i) '\n'))
-      (not (= (string.string-ref text i) '\r')))
+      (not
+        (and
+          (= (string.string-ref text i) '\r')
+          (< (+ i 1) n)
+          (= (string.string-ref text (+ i 1)) '\n'))))
       (+= i 1))
     i))
 
 ;; Start of the line after the one `line-end` ended at `end`, consuming one
-;; `\n`, `\r` or `\r\n` break. At the end of `text` it returns `end`.
+;; `\n` or `\r\n` break. At the end of `text`, or at a byte that starts no
+;; line break, it returns `end`.
 (define (next-line-start [text : (& text str)] [end : i64])
   (:cold) : i64
   (let
     [n : i64 (string.string-length text)]
     (cond
       [(>= end n) end]
-      [(source-text-line-break-end? text end n) (+ end 1)]
-      [else (+ end 2)])))
+      [(= (string.string-ref text end) '\n') (+ end 1)]
+      [(and
+          (= (string.string-ref text end) '\r')
+          (< (+ end 1) n)
+          (= (string.string-ref text (+ end 1)) '\n'))
+        (+ end 2)]
+      [else end])))
 
 (test
   source-text-prefix-suffix-and-line-helpers
@@ -282,14 +278,16 @@
       (not (ends-with? "io.tl" ".tlx"))
       (= (line-end "ab\r\ncd" 0) 2)
       (= (line-end "ab\ncd" 3) 5)
+      (= (line-end "ab\rcd" 0) 5)
+      (= (line-end "ab\r" 0) 3)
       (= (next-line-start "ab\r\ncd" 2) 4)
-      (= (next-line-start "ab\rcd" 2) 3)
+      (= (next-line-start "ab\rcd" 2) 2)
       (= (next-line-start "ab\n" 2) 3)
       (= (next-line-start "ab" 2) 2))
     (io.panic "source-text prefix/suffix/line helpers changed")))
 
-;; `\n`, `\r\n` and a lone `\r` each end one line: the same error on line 3
-;; reports the same line and column whatever the file's line endings.
+;; LF and CRLF each end one line: the same error on line 3 reports the same
+;; line and column with either line ending. A lone `\r` ends no line.
 (define (source-text-line-col-is?
   [text : (& text str)]
   [off : i64]
@@ -304,19 +302,21 @@
   (unless
     (and
       (source-text-line-break-end? "a\nb" 1 3)
-      (source-text-line-break-end? "a\rb" 1 3)
-      (source-text-line-break-end? "a\r" 1 2)
-      (not (source-text-line-break-end? "a\r\nb" 1 4))
       (source-text-line-break-end? "a\r\nb" 2 4)
+      (not (source-text-line-break-end? "a\r\nb" 1 4))
+      (not (source-text-line-break-end? "a\rb" 1 3))
+      (not (source-text-line-break-end? "a\r" 1 2))
       (source-text-line-col-is? "a\nb\n  c" 6 3 3)
       (source-text-line-col-is? "a\r\nb\r\n  c" 8 3 3)
-      (source-text-line-col-is? "a\rb\r  c" 6 3 3)
+      (source-text-line-col-is? "a\rb\r  c" 6 1 7)
       (source-text-line-col-is? "a\r\nb" 1 1 2)
-      (= (array-length (source-text-line-starts "a\rb\r\nc\nd")) 4)
-      (= (array-ref (source-text-line-starts "a\rb\r\nc\nd") 2) 5)
-      (= (source-text-offset-at-byte-position "a\rb\rcd" 2 1) 5)
-      (= (source-text-offset-at-byte-position "ab\rcd" 0 9) 2)
+      (= (array-length (source-text-line-starts "a\rb\r\nc\nd")) 3)
+      (= (array-ref (source-text-line-starts "a\rb\r\nc\nd") 1) 5)
+      (= (array-ref (source-text-line-starts "a\rb\r\nc\nd") 2) 7)
+      (= (source-text-offset-at-byte-position "a\rb\rcd" 2 1) 6)
+      (= (source-text-offset-at-byte-position "ab\rcd" 0 9) 5)
       (= (source-text-offset-at-byte-position "ab\r\ncd" 0 9) 3)
+      (= (source-text-offset-at-byte-position "ab\r\ncd" 1 0) 4)
       (= (source-text-skip-line "; x\ry" 0 5) 5)
       (= (source-text-skip-line "; x\ry\nz" 0 7) 6)
       (= (source-text-skip-line "; x\r\ny" 0 6) 5))

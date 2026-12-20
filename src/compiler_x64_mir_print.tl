@@ -26,10 +26,12 @@
 (import stdlib.iterator)
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.string)
+(import stdlib.text_buf)
 (import stdlib.vector)
 (import (hashmap.hashmap String i64) as name_map)
 (import (hashmap.hashmap String String) as str_map)
 (import (vector.vector i64 core) as i64_vec)
+(import (vector.vector String core) as str_vec)
 
 ;; ---- Low-level byte buffer helpers ----------------------------------------
 (define (push-byte! [out : (&mut buf.ByteBufBuilder)] [b : i64]) : unit
@@ -56,7 +58,57 @@
       (set! out.len (+ out.len count)))))
 
 (define (push-i64! [out : (&mut buf.ByteBufBuilder)] [value : i64]) : unit
-  (push-str! out (& (string.int->string value))))
+  (cond
+    [(= value 0) (push-char! out '0')]
+    [(= value -9223372036854775808) (push-str! out "-9223372036854775808")]
+    [else
+      (let
+        [v : i64
+          (if (< value 0)
+            (begin
+              (push-char! out '-')
+              (- 0 value))
+            value)]
+        [digits : (Array u8 20) (array 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0)]
+        [n : i64 0]
+        (while (> v 0)
+          (set! (array-ref digits n) (cast (+ 48 (% v 10)) : u8))
+          (set! v (/ v 10))
+          (+= n 1))
+        (while (> n 0)
+          (-= n 1)
+          (buf.byte-buf-builder-push out (array-ref digits n))))]))
+
+(define (flush-chunk!
+  [out : (&mut buf.ByteBufBuilder)]
+  [chunks : (&mut str_vec.Vec)]
+  [out-arena : arena.Arena]) : unit
+  (when
+    (> out.len 0)
+    (let
+      [n : i64 out.len]
+      [prev : arena.Arena (arena.current)]
+      [view : String
+        (unsafe
+          (string-from-bytes
+            (ptr-cast (__tl_array-data out.slots) : (Ptr u8))
+            n))]
+      (unsafe
+        ;; lint-allow: raw-arena-op
+        (arena.set! out-arena))
+      (let
+        [chunk : String (string.copy (& view))]
+        (str_vec.push-ref! chunks chunk))
+      (unsafe
+        ;; lint-allow: raw-arena-op
+        (arena.set! prev)))
+    (set! out.len 0)))
+
+(define (maybe-flush-chunk!
+  [out : (&mut buf.ByteBufBuilder)]
+  [chunks : (&mut str_vec.Vec)]
+  [out-arena : arena.Arena]) : unit
+  (when (>= out.len 524288) (flush-chunk! out chunks out-arena)))
 
 (define (push-octal-byte! [out : (&mut buf.ByteBufBuilder)] [v : i64]) : unit
   (push-char! out '\\')
@@ -92,6 +144,23 @@
     (push-escaped-byte! out (cast (array-ref raw (+ start i)) : i64)))
   (push-char! out '"'))
 
+(define (push-byte-directives!
+  [out : (&mut buf.ByteBufBuilder)]
+  [raw : (& (__tl_dyn-array u8))]
+  [start : i64]
+  [count : i64]) : unit
+  (let
+    [i : i64 0]
+    [col : i64 0]
+    (while (< i count)
+      (if (= col 0)
+        (push-str! out "    .byte ")
+        (push-char! out ','))
+      (push-i64! out (cast (array-ref raw (+ start i)) : i64))
+      (+= i 1)
+      (+= col 1)
+      (when (or (= col 16) (= i count)) (push-nl! out) (set! col 0)))))
+
 (define (push-sym-offset!
   [out : (&mut buf.ByteBufBuilder)]
   [name : (& str)]
@@ -121,15 +190,35 @@
 (define (name-map-mark! [m : (&mut name_map.Map)] [key : (& str)]) : unit
   (unless (name-map-has? m key) (name_map.insert-ref! m (string.copy key) 1)))
 
-(define (mark-symbol-name! [m : (&mut name_map.Map)] [raw : (& str)]) : unit
+(define (quoted-symbol? [raw : (& str)]) : bool
   (let
-    [u : String (mir_obj.mir-unquote-symbol raw)]
-    (name-map-mark! m (& u))))
+    [n : i64 (string.string-length raw)]
+    (and
+      (> n 2)
+      (= (string.string-ref raw 0) '"')
+      (= (string.string-ref raw (- n 1)) '"'))))
+
+(define (push-unquoted-sym! [out : (&mut buf.ByteBufBuilder)] [raw : (& str)]) : unit
+  (if (quoted-symbol? raw)
+    (let
+      [n : i64 (string.string-length raw)]
+      (for [i (iterator.range 1 (- n 1))]
+        (push-byte! out (cast (string.string-ref raw i) : i64))))
+    (push-str! out raw)))
+
+(define (mark-symbol-name! [m : (&mut name_map.Map)] [raw : (& str)]) : unit
+  (if (quoted-symbol? raw)
+    (let
+      [u : String (mir_obj.mir-unquote-symbol raw)]
+      (name-map-mark! m (& u)))
+    (name-map-mark! m raw)))
 
 (define (has-symbol-name? [m : (& name_map.Map)] [raw : (& str)]) : bool
-  (let
-    [u : String (mir_obj.mir-unquote-symbol raw)]
-    (name-map-has? m (& u))))
+  (if (quoted-symbol? raw)
+    (let
+      [u : String (mir_obj.mir-unquote-symbol raw)]
+      (name-map-has? m (& u)))
+    (name-map-has? m raw)))
 
 ;; ---- Register, mnemonic and operand formatting ----------------------------
 (define (reg-name [reg : i64] [width : i64]) : String
@@ -1005,17 +1094,17 @@
   [row : (& mir_obj.MirAbortRow)]
   [site-num : i64]) : unit
   (let
-    [site-label : String
-      (str_cat.str-cat
-        ".L_tl_abort_site_"
-        (string.int->string site-num)
-        "_"
-        (abort-site-suffix row.kind))]
-    (push-str! out (& site-label))
+    [suffix : String (abort-site-suffix row.kind)]
+    (push-str! out ".L_tl_abort_site_")
+    (push-i64! out site-num)
+    (push-char! out '_')
+    (push-str! out (& suffix))
     (push-str! out ":\n    .tl_abort_row ")
     (push-str! out fn-sym)
-    (push-str! out ", ")
-    (push-str! out (& site-label))
+    (push-str! out ", .L_tl_abort_site_")
+    (push-i64! out site-num)
+    (push-char! out '_')
+    (push-str! out (& suffix))
     (push-str! out ", ")
     (push-str! out (& row.path))
     (push-str! out ", ")
@@ -1038,7 +1127,9 @@
   (push-i64! out info.prolog-size)
   (push-str! out ", ")
   (push-i64! out info.slots)
-  (push-str! out ", 0\n")
+  (push-str! out ", ")
+  (push-i64! out info.frame-byte)
+  (push-nl! out)
   (for [i (iterator.range 0 info.codes.len)]
     (let
       [c : mir_obj.MirWin64UnwindCode (array-ref info.codes.slots i)]
@@ -1064,6 +1155,9 @@
           (push-str! out (& (abi.compiler-abi-register-spelling c.value)))]
         [(= c.kind 1)
           (push-str! out "    # UWOP_ALLOC_SMALL ")
+          (push-i64! out c.value)]
+        [(= c.kind 4)
+          (push-str! out "    # UWOP_SET_FPREG %rbp, ")
           (push-i64! out c.value)]
         [else
           (push-str! out "    # UWOP_ALLOC_LARGE ")
@@ -1174,7 +1268,7 @@
       [coff (push-str! out ".section .rdata$TLBTM,\"dr\"\n")]
       [function-section
         (push-str! out ".section tl_backtrace_map_data,\"ao\",@progbits,")
-        (push-str! out (& (mir_obj.mir-unquote-symbol fn-sym)))
+        (push-unquoted-sym! out fn-sym)
         (push-nl! out)]
       [else
         (push-str!
@@ -1286,29 +1380,18 @@
       (push-nl! out)]
     [else
       (push-str! out ".section \".text.")
-      (push-str! out (& (mir_obj.mir-unquote-symbol (& fn-unit.symbol))))
+      (push-unquoted-sym! out (& fn-unit.symbol))
       (push-str! out "\",\"ax\",@progbits\n")]))
 
 (define (print-mir-instr!
   [out : (&mut buf.ByteBufBuilder)]
   [ins : (& mir_obj.MirInstr)]
-  [block-labels : (& (__tl_dyn-array String))]
   [object-unit : (& mir_obj.MirObjectUnit)]
   [interned : (&mut name_map.Map)]
   [fmt-arena : arena.Arena]) : unit
   (let
     [opcode : i64 (cast ins.op : i64)]
     (cond
-      [(= opcode mir_obj.mir-op-jmp)
-        (push-str! out "    jmp ")
-        (push-str! out (& (array-ref block-labels ins.imm)))
-        (push-nl! out)]
-      [(= opcode mir_obj.mir-op-jcc)
-        (push-str! out "    j")
-        (push-str! out (& (raw-cc-name (cast ins.cc : i64))))
-        (push-char! out ' ')
-        (push-str! out (& (array-ref block-labels ins.imm)))
-        (push-nl! out)]
       [(= opcode mir_obj.mir-op-label)
         (let
           [nm (& (array-ref object-unit.fn-syms.slots ins.imm))]
@@ -1408,6 +1491,13 @@
         helper?
         (mark-symbol-name! interned (& fn-sym))
         (when
+          (> (string.string-length (& fn-unit.readable-symbol)) 0)
+          (push-str! out "#t ")
+          (push-str! out (& fn-sym))
+          (push-char! out ' ')
+          (push-str! out (& fn-unit.readable-symbol))
+          (push-nl! out))
+        (when
           (not (string.eq (& fn-sym) "__tl$c_entry"))
           (push-str! out ".globl ")
           (push-str! out (& fn-sym))
@@ -1427,8 +1517,16 @@
       (for [fi-pos (iterator.range 0 inline-folds.len)]
         (let
           [fi : i64 (array-ref inline-folds.slots fi-pos)]
-          [fsym (& (array-ref object-unit.fn-units.slots fi).symbol)]
+          [fu-fold (& (array-ref object-unit.fn-units.slots fi))]
+          [fsym (& fu-fold.symbol)]
           (mark-symbol-name! interned fsym)
+          (when
+            (> (string.string-length (& fu-fold.readable-symbol)) 0)
+            (push-str! out "#t ")
+            (push-str! out fsym)
+            (push-char! out ' ')
+            (push-str! out (& fu-fold.readable-symbol))
+            (push-nl! out))
           (push-str! out ".globl ")
           (push-str! out fsym)
           (push-nl! out)
@@ -1493,225 +1591,253 @@
         [bcount : i64 fn-unit.block-count]
         [i-end : i64 (+ fn-unit.instr-start fn-unit.instr-len)]
         [has-tail? : bool (> object-unit.fn-tail.len 0)]
-        [block-labels : (__tl_dyn-array String)
-          (__tl_make-array
-            String
-            (if (> bcount 0)
-              bcount
-              0))]
-        [lands : (__tl_dyn-array i64)
-          (__tl_make-array
-            i64
-            (if (> bcount 0)
-              (+ bcount 1)
-              0))]
+        ;; Pre-intern blk-label symbols in exact pass order (updates `out` and
+        ;; `interned` in the outer scratch arena before entering `fmt`).
         (when
           (> bcount 0)
-          (let
-            [used-labels (name_map.new)]
-            (for [b (iterator.range 0 bcount)]
-              (set! (array-ref block-labels b) ""))
-            ;; Pre-intern blk-label symbols in exact pass order.
-            (for [k (iterator.range fn-unit.instr-start i-end)]
-              (let
-                [ins : mir_obj.MirInstr
-                  (array-ref object-unit.fn-instrs.slots k)]
-                (when
-                  (= (cast ins.op : i64) mir_obj.mir-op-blk-label)
+          (for [k (iterator.range fn-unit.instr-start i-end)]
+            (let
+              [ins : mir_obj.MirInstr (array-ref object-unit.fn-instrs.slots k)]
+              (when
+                (= (cast ins.op : i64) mir_obj.mir-op-blk-label)
+                (let
+                  [nm
+                    (& (array-ref object-unit.fn-syms.slots (shr ins.imm 20)))]
+                  (when
+                    (and
+                      (not (temporary-name? nm))
+                      (not (has-symbol-name? interned nm)))
+                    (push-str! out "    .local ")
+                    (push-str! out nm)
+                    (push-nl! out))
+                  (mark-symbol-name! interned nm))))))
+        (let
+          [block-labels : (__tl_dyn-array String)
+            (__tl_make-array
+              String
+              (if (> bcount 0)
+                bcount
+                0))]
+          [lands : (__tl_dyn-array i64)
+            (__tl_make-array
+              i64
+              (if (> bcount 0)
+                (+ bcount 1)
+                0))]
+          (when
+            (> bcount 0)
+            (let
+              [used-labels (name_map.new)]
+              (for [b (iterator.range 0 bcount)]
+                (set! (array-ref block-labels b) ""))
+              (for [k (iterator.range fn-unit.instr-start i-end)]
+                (let
+                  [ins : mir_obj.MirInstr
+                    (array-ref object-unit.fn-instrs.slots k)]
+                  (when
+                    (= (cast ins.op : i64) mir_obj.mir-op-blk-label)
+                    (let
+                      [target : i64 (bit-and ins.imm 0xfffff)]
+                      [nm
+                        (&
+                          (array-ref object-unit.fn-syms.slots (shr ins.imm 20)))]
+                      (name-map-mark! (&mut used-labels) nm)
+                      (set! (array-ref block-labels target) (string.copy nm))))))
+              ;; Rebound shared-tail blocks.
+              (for [b (iterator.range 0 bcount)]
+                (let
+                  [at : i64 (mir_obj.mir-rebound-anchor object-unit fn-unit b)]
+                  (when
+                    (and
+                      (>= at 0)
+                      (=
+                        (string.string-length (& (array-ref block-labels b)))
+                        0)
+                      (or
+                        (!=
+                          (array-ref
+                            object-unit.fn-block-starts.slots
+                            (+ fn-unit.block-start (- b 1)))
+                          (array-ref
+                            object-unit.fn-block-starts.slots
+                            (+ fn-unit.block-start b)))
+                        (string.eq
+                          (& (array-ref block-labels (- b 1)))
+                          (& (anchor-label-name at)))))
+                    (set! (array-ref block-labels b) (anchor-label-name at)))))
+              ;; IR block label names (`.Lf<fn>_<ir-label>`).
+              (when
+                (> object-unit.fn-block-labels.len 0)
+                (for [b (iterator.range 0 bcount)]
                   (let
-                    [target : i64 (bit-and ins.imm 0xfffff)]
-                    [nm
-                      (& (array-ref object-unit.fn-syms.slots (shr ins.imm 20)))]
+                    [idx : i64 (+ fn-unit.block-start b)]
                     (when
                       (and
-                        (not (temporary-name? nm))
-                        (not (has-symbol-name? interned nm)))
-                      (push-str! out "    .local ")
-                      (push-str! out nm)
-                      (push-nl! out))
-                    (mark-symbol-name! interned nm)
-                    (name-map-mark! (&mut used-labels) nm)
-                    (set! (array-ref block-labels target) (string.copy nm))))))
-            ;; Rebound shared-tail blocks.
+                        (< idx object-unit.fn-block-labels.len)
+                        (=
+                          (string.string-length (& (array-ref block-labels b)))
+                          0))
+                      (let
+                        [enc-lbl : i64
+                          (array-ref object-unit.fn-block-labels.slots idx)]
+                        (when
+                          (> enc-lbl 0)
+                          (set!
+                            (array-ref block-labels b)
+                            (unique-ir-block-label-name
+                              (+ legacy.next-fn-id fn-idx)
+                              enc-lbl
+                              (&mut used-labels)))))))))
+              ;; Anonymous block labels for remaining jmp/jcc targets.
+              (for [k (iterator.range fn-unit.instr-start i-end)]
+                (let
+                  [ins : mir_obj.MirInstr
+                    (array-ref object-unit.fn-instrs.slots k)]
+                  [op-code : i64 (cast ins.op : i64)]
+                  (when
+                    (or
+                      (= op-code mir_obj.mir-op-jmp)
+                      (= op-code mir_obj.mir-op-jcc))
+                    (let
+                      [target : i64 ins.imm]
+                      (when
+                        (=
+                          (string.string-length
+                            (& (array-ref block-labels target)))
+                          0)
+                        (set!
+                          (array-ref block-labels target)
+                          (block-label-name fn-idx target))))))))
+            ;; Compute `lands` for fallthrough jmp skipping.
+            (set! (array-ref lands bcount) bcount)
+            (for [j (iterator.range 0 bcount)]
+              (let
+                [b : i64 (- (- bcount 1) j)]
+                [lo : i64
+                  (array-ref
+                    object-unit.fn-block-starts.slots
+                    (+ fn-unit.block-start b))]
+                [hi : i64 (mir_obj.mir-block-end object-unit fn-unit b)]
+                (set!
+                  (array-ref lands b)
+                  (if (or
+                    (= lo hi)
+                    (and
+                      (= hi (+ lo 1))
+                      (or
+                        (not has-tail?)
+                        (>= (array-ref object-unit.fn-tail.slots lo) 0))
+                      (mir_obj.mir-jmp-lands?
+                        (& (array-ref object-unit.fn-instrs.slots lo))
+                        b
+                        (& lands))))
+                    (array-ref lands (+ b 1))
+                    b))))
+            ;; Emit blocks.
             (for [b (iterator.range 0 bcount)]
               (let
                 [at : i64 (mir_obj.mir-rebound-anchor object-unit fn-unit b)]
                 (when
                   (and
                     (>= at 0)
-                    (= (string.string-length (& (array-ref block-labels b))) 0)
-                    (or
-                      (!=
-                        (array-ref
-                          object-unit.fn-block-starts.slots
-                          (+ fn-unit.block-start (- b 1)))
-                        (array-ref
-                          object-unit.fn-block-starts.slots
-                          (+ fn-unit.block-start b)))
-                      (string.eq
-                        (& (array-ref block-labels (- b 1)))
-                        (& (anchor-label-name at)))))
-                  (set! (array-ref block-labels b) (anchor-label-name at)))))
-            ;; IR block label names (`.Lf<fn>_<ir-label>`).
-            (when
-              (> object-unit.fn-block-labels.len 0)
-              (for [b (iterator.range 0 bcount)]
-                (let
-                  [idx : i64 (+ fn-unit.block-start b)]
-                  (when
-                    (and
-                      (< idx object-unit.fn-block-labels.len)
-                      (=
-                        (string.string-length (& (array-ref block-labels b)))
-                        0))
-                    (let
-                      [enc-lbl : i64
-                        (array-ref object-unit.fn-block-labels.slots idx)]
-                      (when
-                        (> enc-lbl 0)
-                        (set!
-                          (array-ref block-labels b)
-                          (unique-ir-block-label-name
-                            (+ legacy.next-fn-id fn-idx)
-                            enc-lbl
-                            (&mut used-labels)))))))))
-            ;; Anonymous block labels for any remaining internal jmp/jcc targets.
-            (for [k (iterator.range fn-unit.instr-start i-end)]
-              (let
-                [ins : mir_obj.MirInstr
-                  (array-ref object-unit.fn-instrs.slots k)]
-                [op-code : i64 (cast ins.op : i64)]
-                (when
-                  (or
-                    (= op-code mir_obj.mir-op-jmp)
-                    (= op-code mir_obj.mir-op-jcc))
-                  (let
-                    [target : i64 ins.imm]
-                    (when
-                      (=
-                        (string.string-length
-                          (& (array-ref block-labels target)))
-                        0)
-                      (set!
-                        (array-ref block-labels target)
-                        (block-label-name fn-idx target))))))))
-          ;; Compute `lands` for fallthrough jmp skipping.
-          (set! (array-ref lands bcount) bcount)
-          (for [j (iterator.range 0 bcount)]
-            (let
-              [b : i64 (- (- bcount 1) j)]
-              [lo : i64
-                (array-ref
-                  object-unit.fn-block-starts.slots
-                  (+ fn-unit.block-start b))]
-              [hi : i64 (mir_obj.mir-block-end object-unit fn-unit b)]
-              (set!
-                (array-ref lands b)
-                (if (or
-                  (= lo hi)
-                  (and
-                    (= hi (+ lo 1))
-                    (or
-                      (not has-tail?)
-                      (>= (array-ref object-unit.fn-tail.slots lo) 0))
-                    (mir_obj.mir-jmp-lands?
-                      (& (array-ref object-unit.fn-instrs.slots lo))
-                      b
-                      (& lands))))
-                  (array-ref lands (+ b 1))
-                  b))))
-          ;; Emit blocks.
-          (for [b (iterator.range 0 bcount)]
-            (let
-              [at : i64 (mir_obj.mir-rebound-anchor object-unit fn-unit b)]
+                    (string.eq
+                      (& (array-ref block-labels b))
+                      (& (anchor-label-name at))))
+                  (continue)))
               (when
-                (and
-                  (>= at 0)
-                  (string.eq
-                    (& (array-ref block-labels b))
-                    (& (anchor-label-name at))))
-                (continue)))
-            (when
-              (> (string.string-length (& (array-ref block-labels b))) 0)
-              (push-str! out (& (array-ref block-labels b)))
-              (push-str! out ":\n"))
-            (when
-              (and seh? (> b 0) (= (mir_obj.mir-seh-range fn-unit b) b))
-              (set!
-                seh-start-sym
-                (str_cat.str-cat ".Lmir_seh_" (string.int->string fn-idx)))
-              (push-str! out (& seh-start-sym))
-              (push-str! out ":\n"))
-            (let
-              [lo : i64
-                (array-ref
-                  object-unit.fn-block-starts.slots
-                  (+ fn-unit.block-start b))]
-              [hi : i64 (mir_obj.mir-block-end object-unit fn-unit b)]
-              [cut? : bool false]
-              (for [k (iterator.range lo hi)]
-                (let
-                  [ins : mir_obj.MirInstr
-                    (array-ref object-unit.fn-instrs.slots k)]
-                  [tail : i64
-                    (if has-tail?
-                      (array-ref object-unit.fn-tail.slots k)
-                      0)]
-                  [dkind : i64
-                    (if dbg?
-                      (mir_obj.mir-debug-kind (& ins))
-                      0)]
-                  (when cut? (continue))
-                  (when
-                    (> tail 0)
-                    (push-str! out ".Lmir_tail_")
-                    (push-i64! out k)
-                    (push-str! out ":\n"))
-                  (when
-                    (< tail 0)
-                    (push-str! out "    jmp .Lmir_tail_")
-                    (push-i64! out (- -2 tail))
-                    (push-nl! out)
-                    (set! cut? true)
-                    (continue))
-                  (when
-                    dbg?
-                    (print-debug-before!
-                      out
-                      coff
-                      cv-fn-count
-                      (&mut dst)
-                      (& object-unit.debug)
-                      (- k fn-unit.instr-start)))
-                  (when
-                    (and
-                      (= (+ k 1) hi)
-                      (mir_obj.mir-jmp-lands? (& ins) b (& lands)))
-                    (continue))
-                  (print-mir-instr!
-                    out
-                    (& ins)
-                    (& block-labels)
-                    object-unit
-                    interned
-                    fmt)
-                  (when
-                    dbg?
-                    (print-debug-after!
-                      out
-                      (&mut dst)
-                      dkind
-                      (cast ins.src1 : i64)))
-                  (when
-                    (and
-                      (= (cast ins.op : i64) mir_obj.mir-op-call-sym)
-                      (!= (cast ins.flags : i64) 0))
-                    (print-inline-abort-site!
-                      out
-                      (& fn-sym)
-                      (& (array-ref object-unit.fn-rows.slots ri))
-                      (+ legacy.next-abort-site ri))
-                    (+= ri 1))))))))
+                (> (string.string-length (& (array-ref block-labels b))) 0)
+                (push-str! out (& (array-ref block-labels b)))
+                (push-str! out ":\n"))
+              (when
+                (and seh? (> b 0) (= (mir_obj.mir-seh-range fn-unit b) b))
+                (set!
+                  seh-start-sym
+                  (str_cat.str-cat ".Lmir_seh_" (string.int->string fn-idx)))
+                (push-str! out (& seh-start-sym))
+                (push-str! out ":\n"))
+              (let
+                [lo : i64
+                  (array-ref
+                    object-unit.fn-block-starts.slots
+                    (+ fn-unit.block-start b))]
+                [hi : i64 (mir_obj.mir-block-end object-unit fn-unit b)]
+                [cut? : bool false]
+                (for [k (iterator.range lo hi)]
+                  (let
+                    [ins : mir_obj.MirInstr
+                      (array-ref object-unit.fn-instrs.slots k)]
+                    [tail : i64
+                      (if has-tail?
+                        (array-ref object-unit.fn-tail.slots k)
+                        0)]
+                    [dkind : i64
+                      (if dbg?
+                        (mir_obj.mir-debug-kind (& ins))
+                        0)]
+                    (when cut? (continue))
+                    (when
+                      (> tail 0)
+                      (push-str! out ".Lmir_tail_")
+                      (push-i64! out k)
+                      (push-str! out ":\n"))
+                    (when
+                      (< tail 0)
+                      (push-str! out "    jmp .Lmir_tail_")
+                      (push-i64! out (- -2 tail))
+                      (push-nl! out)
+                      (set! cut? true)
+                      (continue))
+                    (when
+                      dbg?
+                      (print-debug-before!
+                        out
+                        coff
+                        cv-fn-count
+                        (&mut dst)
+                        (& object-unit.debug)
+                        (- k fn-unit.instr-start)))
+                    (when
+                      (and
+                        (= (+ k 1) hi)
+                        (mir_obj.mir-jmp-lands? (& ins) b (& lands)))
+                      (continue))
+                    (let
+                      [op-code : i64 (cast ins.op : i64)]
+                      (cond
+                        [(= op-code mir_obj.mir-op-jmp)
+                          (push-str! out "    jmp ")
+                          (push-str! out (& (array-ref block-labels ins.imm)))
+                          (push-nl! out)]
+                        [(= op-code mir_obj.mir-op-jcc)
+                          (push-str! out "    j")
+                          (push-str! out (& (raw-cc-name (cast ins.cc : i64))))
+                          (push-char! out ' ')
+                          (push-str! out (& (array-ref block-labels ins.imm)))
+                          (push-nl! out)]
+                        [else
+                          (print-mir-instr!
+                            out
+                            (& ins)
+                            object-unit
+                            interned
+                            fmt)]))
+                    (when
+                      dbg?
+                      (print-debug-after!
+                        out
+                        (&mut dst)
+                        dkind
+                        (cast ins.src1 : i64)))
+                    (when
+                      (and
+                        (= (cast ins.op : i64) mir_obj.mir-op-call-sym)
+                        (!= (cast ins.flags : i64) 0))
+                      (print-inline-abort-site!
+                        out
+                        (& fn-sym)
+                        (& (array-ref object-unit.fn-rows.slots ri))
+                        (+ legacy.next-abort-site ri))
+                      (+= ri 1)))))))))
       ;; Function end: debug end, Win64 lowered .pdata/.xdata, ELF .size, backtrace.
       (when
         (>= dst.fn 0)
@@ -1781,6 +1907,8 @@
 
 (define (print-all-functions!
   [out : (&mut buf.ByteBufBuilder)]
+  [chunks : (&mut str_vec.Vec)]
+  [out-arena : arena.Arena]
   [object-unit : (& u mir_obj.MirObjectUnit)]
   [legacy : (& LegacyFacts)]
   [interned : (&mut name_map.Map)]) : unit
@@ -1839,7 +1967,8 @@
                   (& (array-ref inline-folds i))
                   (&mut uw)
                   fmt)
-                (arena.rewind-safe! phase)))))))))
+                (arena.rewind-safe! phase))
+              (maybe-flush-chunk! out chunks out-arena))))))))
 
 ;; ---- Static data section & item printing ----------------------------------
 (define (align-log2 [alignment : i64]) : i64
@@ -1872,15 +2001,15 @@
         (push-str! out ".section .rodata\n"))]
     [(ElfSectionedRodata symbol)
       (push-str! out ".section \".rodata.")
-      (push-str! out (& (mir_obj.mir-unquote-symbol symbol)))
+      (push-unquoted-sym! out symbol)
       (push-str! out "\",\"a\",@progbits\n")]
     [(ElfSectionedData symbol)
       (push-str! out ".section \".data.")
-      (push-str! out (& (mir_obj.mir-unquote-symbol symbol)))
+      (push-unquoted-sym! out symbol)
       (push-str! out "\",\"aw\",@progbits\n")]
     [(ElfSectionedBss symbol)
       (push-str! out ".section \".bss.")
-      (push-str! out (& (mir_obj.mir-unquote-symbol symbol)))
+      (push-unquoted-sym! out symbol)
       (push-str! out "\",\"aw\",@nobits\n")]
     [(CoffComdatRdata key)
       (mark-symbol-name! interned key)
@@ -1963,23 +2092,29 @@
               alignment))
           (push-nl! out)]
         [(Bytes start len)
-          (let
-            [pos : i64 0]
-            (while (< pos len)
-              (let
-                [rem : i64 (- len pos)]
-                [chunk : i64
-                  (if (> rem 256)
-                    256
-                    rem)]
-                (push-str! out "    .ascii ")
-                (push-quoted-bytes!
-                  out
-                  (& object-unit.raw-bytes.slots)
-                  (+ start pos)
-                  chunk)
-                (push-nl! out)
-                (+= pos chunk))))]
+          (if (= data-unit.optional-tier 2)
+            (let
+              [pos : i64 0]
+              (while (< pos len)
+                (let
+                  [rem : i64 (- len pos)]
+                  [chunk : i64
+                    (if (> rem 256)
+                      256
+                      rem)]
+                  (push-str! out "    .ascii ")
+                  (push-quoted-bytes!
+                    out
+                    (& object-unit.raw-bytes.slots)
+                    (+ start pos)
+                    chunk)
+                  (push-nl! out)
+                  (+= pos chunk))))
+            (push-byte-directives!
+              out
+              (& object-unit.raw-bytes.slots)
+              start
+              len))]
         [(Zero size)
           (push-str! out "    .zero ")
           (push-i64! out size)
@@ -1996,6 +2131,8 @@
 
 (define (print-all-data!
   [out : (&mut buf.ByteBufBuilder)]
+  [chunks : (&mut str_vec.Vec)]
+  [out-arena : arena.Arena]
   [object-unit : (& mir_obj.MirObjectUnit)]
   [interned : (&mut name_map.Map)]) : unit
   (let
@@ -2008,7 +2145,8 @@
           coff
           object-unit
           (& (array-ref object-unit.units.slots i))
-          interned))
+          interned)
+        (maybe-flush-chunk! out chunks out-arena))
       (begin
         ;; Tier 0: root static data (always emitted).
         (for [i (iterator.range 0 count)]
@@ -2016,7 +2154,8 @@
             [entry (& (array-ref object-unit.units.slots i))]
             (when
               (= entry.optional-tier 0)
-              (print-data-unit! out coff object-unit entry interned))))
+              (print-data-unit! out coff object-unit entry interned)
+              (maybe-flush-chunk! out chunks out-arena))))
         ;; Tier 1: live optional string descriptors.
         (for [i (iterator.range 0 count)]
           (let
@@ -2025,7 +2164,8 @@
               (and
                 (= entry.optional-tier 1)
                 (data-unit-referenced? interned object-unit entry))
-              (print-data-unit! out coff object-unit entry interned))))
+              (print-data-unit! out coff object-unit entry interned)
+              (maybe-flush-chunk! out chunks out-arena))))
         ;; Tier 2: live optional string literal byte units.
         (for [i (iterator.range 0 count)]
           (let
@@ -2034,18 +2174,27 @@
               (and
                 (= entry.optional-tier 2)
                 (data-unit-referenced? interned object-unit entry))
-              (print-data-unit! out coff object-unit entry interned))))))))
+              (print-data-unit! out coff object-unit entry interned)
+              (maybe-flush-chunk! out chunks out-arena))))))))
 
 ;; ---- Top-level entry point ------------------------------------------------
-;; Print `object-unit` to deterministic AT&T assembly text mirroring
+;; Print `object-unit` to deterministic AT&T assembly chunks mirroring
 ;; `mir-object-populate-reader!`: pre-debug -> legacy-asm -> MIR functions
 ;; (warm, cold, helpers) -> post-debug -> 3-tier pruned data units.
-(define (mir-object-unit-print-asm [object-unit : (& u mir_obj.MirObjectUnit)]) : String
-  (with-scratch
+;; Printer temporaries live in a short-lived scratch arena; only flushed
+;; 512 KiB chunks and the returned `TextBuf` enter the caller arena.
+(define (mir-object-unit-print-asm-buf
+  [object-unit : (& u mir_obj.MirObjectUnit)]) : text_buf.TextBuf
+  (let
+    [caller-arena : arena.Arena (arena.current)]
+    [chunks : str_vec.Vec (str_vec.new)]
+    [print-arena : arena.Arena (arena.make)]
+    (unsafe
+      ;; lint-allow: raw-arena-op
+      (arena.set! print-arena))
     (let
       [legacy-len : i64 (string.string-length (& object-unit.legacy-asm))]
-      [init-cap : i64 (+ 16384 (+ legacy-len (* object-unit.fn-instrs.len 28)))]
-      [out (buf.byte-buf-builder-with-capacity init-cap)]
+      [out (buf.byte-buf-builder-with-capacity 1048576)]
       [legacy (analyze-legacy object-unit)]
       [interned (name_map.new)]
       ;; Seed `interned` from `legacy.interned` for 3-tier pruning & blk-label.
@@ -2076,23 +2225,62 @@
       ;; 2. Verbatim legacy assembly prefix.
       (when
         (> legacy-len 0)
-        (push-str! (&mut out) (& object-unit.legacy-asm))
+        (flush-chunk! (&mut out) (&mut chunks) caller-arena)
+        (unsafe
+          ;; lint-allow: raw-arena-op
+          (arena.set! caller-arena))
+        (str_vec.push-ref!
+          (&mut chunks)
+          (string.copy (& object-unit.legacy-asm)))
+        (unsafe
+          ;; lint-allow: raw-arena-op
+          (arena.set! print-arena))
         (unless
           (=
             (string.string-ref (& object-unit.legacy-asm) (- legacy-len 1))
             '\n')
           (push-nl! (&mut out))))
       ;; 3. MIR functions (pass 0 warm, pass 1 cold, pass 2 helpers).
-      (print-all-functions! (&mut out) object-unit (& legacy) (&mut interned))
+      (print-all-functions!
+        (&mut out)
+        (&mut chunks)
+        caller-arena
+        object-unit
+        (& legacy)
+        (&mut interned))
       ;; 4. Post-debug directives (Windows CodeView checksums).
       (when
         object-unit.coff
         (print-post-debug-windows! (&mut out) (& object-unit.debug)))
       ;; 5. Static data units (with optional 3-tier pruning).
-      (print-all-data! (&mut out) object-unit (&mut interned))
-      (if (= out.len 0)
-        ""
-        (buf.byte-buf-builder-finish-string (& out))))))
+      (print-all-data!
+        (&mut out)
+        (&mut chunks)
+        caller-arena
+        object-unit
+        (&mut interned))
+      (flush-chunk! (&mut out) (&mut chunks) caller-arena))
+    (unsafe
+      ;; lint-allow: raw-arena-op
+      (arena.set! caller-arena))
+    (arena.destroy-safe! print-arena)
+    (let
+      [tb : text_buf.TextBuf (text_buf.empty)]
+      (for [i (iterator.range 0 chunks.len)]
+        (set! tb (text_buf.append tb (replace! (array-ref chunks.slots i) ""))))
+      tb)))
+
+(define (mir-object-unit-print-asm [object-unit : (& u mir_obj.MirObjectUnit)]) : String
+  (let
+    [caller-arena : arena.Arena (arena.current)]
+    (with
+      ([tmp (arena.make) arena.destroy-safe!])
+      (let
+        [rendered : String
+          (in-arena
+            tmp
+            (text_buf.render (mir-object-unit-print-asm-buf object-unit)))]
+        (in-arena caller-arena (string.copy (& rendered)))))))
 
 ;; ---- Opt-in TYPELISP_VERIFY_MIR_PRINT=1 verification hook -----------------
 (define (mir-verify-print-enabled?) : bool

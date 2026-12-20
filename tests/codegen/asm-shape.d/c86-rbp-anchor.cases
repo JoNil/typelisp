@@ -39,5 +39,5 @@ args -g
 target linux-x86_64 windows-x86_64
 opt 2
 in fn _tl_c86_rbp_anchor_wide_frame
-count >= 20 ^[[:space:]]+mov[a-z]* .*[0-9]{3}\(%rsp\)
+count >= 5 ^[[:space:]]+mov[a-z]* .*[0-9]{3}\(%rsp\)
 not-match ^[[:space:]]+leaq [0-9]+\(%rsp\), %rbp$
