@@ -1793,7 +1793,7 @@
         (&mut ctx)
         (& (smoke-rotated-bce-params))
         6
-        (& blocks)
+        blocks
         (& (ir.compiler-ir-representation-index-empty)))]
     (opt.opt-count-bounds-blocks (ir.compiler-ir-block-list-view walked-blocks))))
 

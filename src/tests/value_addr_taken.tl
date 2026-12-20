@@ -333,7 +333,8 @@
       [out
         (opt.opt-gep-offset-prepare-preheaders
           (ast.ast-node-pool-reader-type-segment-bases)
-          (opt.opt-bool-branch-clone-blocks blocks)
+          (opt.opt-bool-branch-clone-blocks
+            (ir.clone-compiler-ir-block-list blocks))
           (opt.opt-cfg-context-build blocks)
           24
           8
@@ -590,7 +591,7 @@
         (& empty-sites)
         (&mut env)
         (opt.opt-pure-call-table-empty)
-        (& (irt.instrs "%3 = call sink(%0) : i64"))
+        (irt.instrs "%3 = call sink(%0) : i64")
         (&mut changed))
         [(Out _ table)
           (test.assert-true
@@ -746,7 +747,9 @@
         (let
           [loops-guard
             (opt.opt-cfg-natural-loops-with-context
-              (& (opt.opt-bool-branch-clone-blocks (& staged)))
+              (&
+                (opt.opt-bool-branch-clone-blocks
+                  (ir.clone-compiler-ir-block-list (& staged))))
               (& staged-context))]
           [loops (opt.opt-cfg-natural-loops-ref (& loops-guard))]
           [loop (& (array-ref loops.slots 0))]
@@ -766,7 +769,8 @@
                 (opt.opt-function-with-frame-blocks
                   (& func)
                   24
-                  (opt.opt-bool-branch-clone-blocks (& staged)))))]
+                  (opt.opt-bool-branch-clone-blocks
+                    (ir.clone-compiler-ir-block-list (& staged))))))]
           [_fresh (taint! 24 (& staged))]
           [after (opt.opt-loop-tainted? (& staged) labels)]
           (test.assert-true
