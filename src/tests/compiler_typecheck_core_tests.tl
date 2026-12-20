@@ -23195,3 +23195,250 @@
           (array-ref s6.counts 3)
           0
           "(f) skipped source 0 discards")))))
+
+(cfg
+  test
+  (test
+    tc-norm-tiling-nonbreaking-interleave
+    (let
+      [_builtins : unit (cbi.compiler-builtin-initialize-for-parse!)]
+      ;; 1. Interleaved DefFn / DefStruct / DefEnum / literal Def / Extern exceeding K_max=64
+      ;;    checks cleanly with exact summary counts.
+      [interleaved-src : String
+        (let
+          [buf : String
+            (str_cat.str-cat
+              "(defstruct TileBox (val String) (n i64))\n"
+              "(extern (tile-ext-id [x : i64]) : i64 (:symbol \"tl_tile_ext_id\"))\n"
+              "(define (take-box [b : TileBox]) : i64 b.n)\n")]
+          [i : i64 0]
+          (while (< i 35)
+            (let
+              [idx : String (string.int->string i)]
+              (set!
+                buf
+                (str_cat.str-cat
+                  buf
+                  "(define (tile-ifn-"
+                  (& idx)
+                  " [b : TileBox]) : i64 (let [r (& b)] (+ r.n (take-box b))))\n"
+                  "(defstruct TileInterS"
+                  (& idx)
+                  " (x i64))\n"
+                  "(defenum TileInterE"
+                  (& idx)
+                  " (A i64) (B))\n"
+                  "(define tile-lit-"
+                  (& idx)
+                  " : i64 "
+                  (& idx)
+                  ")\n"
+                  "(define (tile-iscalar-"
+                  (& idx)
+                  " [x : i64]) : i64 (+ x tile-lit-"
+                  (& idx)
+                  "))\n")))
+            (set! i (+ i 1)))
+          (str_cat.str-cat
+            buf
+            "(define (main) : i64 (+ (tile-iscalar-0 (tile-ifn-0 (TileBox \"ok\" 1))) (tile-ext-id 0)))\n"))]
+      (match (check.compiler-check-source-with-roots-and-cfg-and-job-state
+        "tile_interleave_base.tl"
+        "(define (main) : i64 0)\n"
+        (svec.new)
+        (check.compiler-check-language-cfgs)
+        (tc_core.tc-job-state-new))
+        [(Ok (tc_core.CompilerTypecheckSummary bv bf be) _)
+          (match (check.compiler-check-source-with-roots-and-cfg-and-job-state
+            "tile_interleave_ok.tl"
+            interleaved-src
+            (svec.new)
+            (check.compiler-check-language-cfgs)
+            (tc_core.tc-job-state-new))
+            [(Ok (tc_core.CompilerTypecheckSummary values functions externs) _)
+              (test.assert-i64-eq
+                (- values bv)
+                35
+                "interleaved 35 literal values")
+              (test.assert-i64-eq
+                (- functions bf)
+                71
+                "interleaved 71 additional functions")
+              (test.assert-i64-eq (- externs be) 1 "interleaved 1 extern")]
+            [_
+              (test.assert-true false "expected interleaved module to check Ok")])]
+        [_ (test.assert-true false "expected baseline module to check Ok")])
+      ;; 2. Queued DefFn ownership error + interleaved DefStruct(ok) + DefStruct(err) -> exact source order.
+      (match (check.compiler-check-source-with-roots-and-cfg-and-job-state
+        "tile_interleave_struct_err.tl"
+        (str_cat.str-cat
+          "(defstruct OwnBox (val String))\n"
+          "(define (consume [b : OwnBox]) : i64 1)\n"
+          "(define (fn0-own-err [b : OwnBox]) : i64 (begin (consume b) (consume b)))\n"
+          "(defstruct OkMid (x i64))\n"
+          "(defstruct BadC (:repr c) (f (-> i64 i64)))\n"
+          "(define (main) : i64 0)\n")
+        (svec.new)
+        (check.compiler-check-language-cfgs)
+        (tc_core.tc-job-state-new))
+        [(Err diagnostics _)
+          (test.assert-i64-eq
+            (cdiag.compiler-diagnostic-list-count (deref diagnostics))
+            2
+            "fn0 own err + BadC struct err both reported")
+          (let
+            [d0 (cdiag.compiler-diagnostic-list-get (deref diagnostics) 0)]
+            [d1 (cdiag.compiler-diagnostic-list-get (deref diagnostics) 1)]
+            (test.assert-true
+              (string.contains (& d0.message) "use of moved value")
+              "fn0 ownership error first before DefStruct error")
+            (test.assert-i64-eq d0.primary.start-line 3 "fn0 error on line 3")
+            (test.assert-true
+              (string.contains (& d1.message) "raw C function pointer")
+              "BadC struct error second")
+            (test.assert-i64-eq d1.primary.start-line 5 "BadC error on line 5"))]
+        [_
+          (test.assert-true
+            false
+            "expected 2 diagnostics for fn0 own + BadC struct")])
+      ;; 3. Queued DefFn ownership error + interleaved DefStruct(ok) + DefEnum(err) -> exact source order.
+      (match (check.compiler-check-source-with-roots-and-cfg-and-job-state
+        "tile_interleave_enum_err.tl"
+        (str_cat.str-cat
+          "(defstruct OwnBox (val String))\n"
+          "(defstruct CleanOwner (:cleanup drop-clean) (h i64))\n"
+          "(define (consume [b : OwnBox]) : i64 1)\n"
+          "(define (fn0-own-err [b : OwnBox]) : i64 (begin (consume b) (consume b)))\n"
+          "(defstruct OkMid (x i64))\n"
+          "(defenum BadEnum (Hold CleanOwner))\n"
+          "(define (main) : i64 0)\n")
+        (svec.new)
+        (check.compiler-check-language-cfgs)
+        (tc_core.tc-job-state-new))
+        [(Err diagnostics _)
+          (test.assert-i64-eq
+            (cdiag.compiler-diagnostic-list-count (deref diagnostics))
+            2
+            "fn0 own err + BadEnum cleanup err both reported")
+          (let
+            [d0 (cdiag.compiler-diagnostic-list-get (deref diagnostics) 0)]
+            [d1 (cdiag.compiler-diagnostic-list-get (deref diagnostics) 1)]
+            (test.assert-true
+              (string.contains (& d0.message) "use of moved value")
+              "fn0 ownership error first before DefEnum error")
+            (test.assert-i64-eq d0.primary.start-line 4 "fn0 error on line 4")
+            (test.assert-true
+              (string.contains (& d1.message) "has no :cleanup")
+              "BadEnum cleanup error second")
+            (test.assert-i64-eq
+              d1.primary.start-line
+              6
+              "BadEnum error on line 6"))]
+        [_
+          (test.assert-true
+            false
+            "expected 2 diagnostics for fn0 own + BadEnum")])
+      ;; 4. Queued DefFn ownership error + literal Def(ok) + non-literal Def(err) -> exact source order.
+      (match (check.compiler-check-source-with-roots-and-cfg-and-job-state
+        "tile_interleave_def_err.tl"
+        (str_cat.str-cat
+          "(defstruct OwnBox (val String))\n"
+          "(define (consume [b : OwnBox]) : i64 1)\n"
+          "(define (fn0-own-err [b : OwnBox]) : i64 (begin (consume b) (consume b)))\n"
+          "(define ok-lit : i64 42)\n"
+          "(define bad-val : i64 (+ ok-lit missing_in_def))\n"
+          "(define (main) : i64 0)\n")
+        (svec.new)
+        (check.compiler-check-language-cfgs)
+        (tc_core.tc-job-state-new))
+        [(Err diagnostics _)
+          (test.assert-i64-eq
+            (cdiag.compiler-diagnostic-list-count (deref diagnostics))
+            2
+            "fn0 own err + bad-val Def err both reported")
+          (let
+            [d0 (cdiag.compiler-diagnostic-list-get (deref diagnostics) 0)]
+            [d1 (cdiag.compiler-diagnostic-list-get (deref diagnostics) 1)]
+            (test.assert-true
+              (string.contains (& d0.message) "use of moved value")
+              "fn0 ownership error first before Def error")
+            (test.assert-i64-eq d0.primary.start-line 3 "fn0 error on line 3")
+            (test.assert-true
+              (string.contains (& d1.message) "unbound name missing_in_def")
+              "bad-val error second")
+            (test.assert-i64-eq
+              d1.primary.start-line
+              5
+              "bad-val error on line 5"))]
+        [_
+          (test.assert-true
+            false
+            "expected 2 diagnostics for fn0 own + bad-val Def")])
+      ;; 5. Pending-list rollback & zero-poison boundaries across interleaved DefStruct/DefEnum/Def.
+      (match (check.compiler-check-source-with-roots-and-cfg-and-job-state
+        "tile_interleave_rollback_poison.tl"
+        (str_cat.str-cat
+          "(defstruct OwnBox (val String) (n i64))\n"
+          "(define g-box : OwnBox (OwnBox \"g\" 9))\n"
+          "(define (consume [b : OwnBox]) : i64 b.n)\n"
+          "(define (fn0-ok [b : OwnBox]) : i64 (consume b))\n"
+          "(defstruct MidS0 (x i64))\n"
+          "(define (fn1-bad [b : OwnBox]) : i64 (begin (consume b) (consume b)))\n"
+          "(defenum MidE0 (V0 i64) (V1))\n"
+          "(define mid-lit : i64 7)\n"
+          "(define (fn2-poison-cascade [b : OwnBox]) : bool (begin (+ g-box.n mid-lit) (fn1-bad b)))\n"
+          "(defstruct MidS1 (y i64))\n"
+          "(define (fn3-bad [b : OwnBox]) : i64 (begin (consume b) (consume b)))\n"
+          "(define (main) : i64 0)\n")
+        (svec.new)
+        (check.compiler-check-language-cfgs)
+        (tc_core.tc-job-state-new))
+        [(Err diagnostics _)
+          (test.assert-i64-eq
+            (cdiag.compiler-diagnostic-list-count (deref diagnostics))
+            2
+            "rollback+poison across interleaved decls: fn1-bad + fn3-bad only")
+          (let
+            [d0 (cdiag.compiler-diagnostic-list-get (deref diagnostics) 0)]
+            [d1 (cdiag.compiler-diagnostic-list-get (deref diagnostics) 1)]
+            (test.assert-i64-eq d0.primary.start-line 6 "fn1-bad on line 6")
+            (test.assert-i64-eq d1.primary.start-line 11 "fn3-bad on line 11"))]
+        [_
+          (test.assert-true
+            false
+            "expected 2 diagnostics for interleaved rollback+poison")])
+      ;; 6. --max-errors 1 budget parity across interleaved DefFn/DefStruct/DefEnum.
+      (let
+        [jb : tc_core.TcJobState (tc_core.tc-job-state-new)]
+        [bd : cdiag.CompilerErrorBudget (tc_core.tc-job-state-error-budget jb)]
+        (cdiag.compiler-error-budget-set-limit! bd 1)
+        (match (check.compiler-check-source-with-roots-and-cfg-and-job-state
+          "tile_interleave_budget1.tl"
+          (str_cat.str-cat
+            "(defstruct OwnBox (val String))\n"
+            "(define (consume [b : OwnBox]) : i64 1)\n"
+            "(define (fn0-ok [b : OwnBox]) : i64 (consume b))\n"
+            "(defstruct MidS (x i64))\n"
+            "(define (fn1-err [a : OwnBox]) : i64 (begin (consume a) (consume a)))\n"
+            "(defenum MidE (A i64))\n"
+            "(defstruct BadC (:repr c) (f (-> i64 i64)))\n"
+            "(define (main) : i64 0)\n")
+          (svec.new)
+          (check.compiler-check-language-cfgs)
+          jb)
+          [(Err diagnostics _)
+            (test.assert-i64-eq
+              (cdiag.compiler-diagnostic-list-count (deref diagnostics))
+              2
+              "interleaved budget=1 reports 1 error + 1 budget note")
+            (let
+              [d0 (cdiag.compiler-diagnostic-list-get (deref diagnostics) 0)]
+              [data (cdiag.compiler-error-budget-data bd)]
+              (test.assert-true
+                (string.contains (& d0.message) "use of moved value")
+                "interleaved budget=1 reports fn1 ownership error")
+              (test.assert-i64-eq
+                data.unchecked
+                3
+                "exact 3 decls unchecked after interleaved fn1"))]
+          [_ (test.assert-true false "expected interleaved budget=1 err")])))))

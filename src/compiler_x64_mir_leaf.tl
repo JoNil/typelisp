@@ -1448,9 +1448,7 @@
   [crt-entry : bool]
   [framed? : bool]) : bool
   (when
-    (or
-      tp.shared-object
-      (and (bs.compiler-backend-state-debug-info? st) (not framed?)))
+    (and (bs.compiler-backend-state-debug-info? st) (not framed?))
     (return false))
   ;; Cheapest rejects first: id compares, then the instruction shape scan,
   ;; then per-instruction types and calls, and symbol-text scans last.
@@ -2747,8 +2745,14 @@
           (bo.compiler-backend-string-data-label (& txt))))]
     [_ ""]))
 
+(define (extern-got-global? [pi : bs.CompilerBackendProgramIndex] [g : i64]) : bool
+  (and
+    (bs.compiler-backend-state-emission-target-policy pi.backend-state).shared-object
+    (not (bo.compiler-backend-index-function-defines? pi g))
+    (bo.compiler-backend-index-extern-references? pi g)))
+
 ;; The storage `v` names, as a memory operand. An import may be an absolute
-;; address as far as `lea` reaches, so it stays one.
+;; address as far as `lea` reaches, so it stays one outside shared-object.
 (define (rip-addr!
   [b : (&mut mo.MirFnBuilder)]
   [pi : bs.CompilerBackendProgramIndex]
@@ -2772,6 +2776,7 @@
                 g
                 (return (no-addr)))]
             [_ (return (no-addr))])]
+        (when (extern-got-global? pi g) (return (no-addr)))
         (sym-addr-ext!
           b
           (& (bo.compiler-backend-function-or-global-addr-symbol pi g))
@@ -2825,7 +2830,9 @@
               (array-ref ctx.remat-loads id)
               (return (no-addr))))]
         [_ (return (no-addr))])]
-    (if (bs.compiler-backend-inline-aggregate-global? pi.backend-state g)
+    (if (or
+      (bs.compiler-backend-inline-aggregate-global? pi.backend-state g)
+      (extern-got-global? pi g))
       (no-addr)
       (sym-addr-ext!
         b
@@ -2864,18 +2871,14 @@
               true]
             [(= sr reg-remat-load)
               (let
-                [sym : String
-                  (bo.compiler-backend-global-symbol-index
-                    pi
-                    (array-ref ctx.remat-loads id))]
-                (mov!
-                  b
-                  mo.mir-op-load-sym
-                  8
-                  d
-                  0
-                  0
-                  (mo.mir-fn-builder-intern-sym! b (& sym)))
+                [g : i64 (array-ref ctx.remat-loads id)]
+                [sym : String (bo.compiler-backend-global-symbol-index pi g)]
+                [sid : i64 (mo.mir-fn-builder-intern-sym! b (& sym))]
+                (if (extern-got-global? pi g)
+                  (begin
+                    (mov! b mo.mir-op-lea-sym 8 d 0 0 sid)
+                    (mem! b mo.mir-op-load 8 d d no-reg 0 0 0))
+                  (mov! b mo.mir-op-load-sym 8 d 0 0 sid))
                 true)]
             [else false]))]
       [(GlobalAddr g)
@@ -2895,9 +2898,13 @@
         (let
           [sym : String (bo.compiler-backend-global-symbol-index pi g)]
           [sid : i64 (mo.mir-fn-builder-intern-sym! b (& sym))]
-          (if (bs.compiler-backend-inline-aggregate-global? pi.backend-state g)
-            (mov! b mo.mir-op-lea-sym (global-addr-w pi g) d 0 0 sid)
-            (mov! b mo.mir-op-load-sym (ty-w t) d 0 (ty-s t) sid))
+          (cond
+            [(bs.compiler-backend-inline-aggregate-global? pi.backend-state g)
+              (mov! b mo.mir-op-lea-sym (global-addr-w pi g) d 0 0 sid)]
+            [(extern-got-global? pi g)
+              (mov! b mo.mir-op-lea-sym 8 d 0 0 sid)
+              (mem! b mo.mir-op-load (ty-w t) d d no-reg 0 (ty-s t) 0)]
+            [else (mov! b mo.mir-op-load-sym (ty-w t) d 0 (ty-s t) sid)])
           true)]
       [(or (StrDesc _) (String _) (Bytes _) (Function _))
         (let
@@ -4783,7 +4790,10 @@
               (unless (load! b ctx pi lhs t dr) (return false))
               (rsp-alu-rm! b w ak dr (array-ref ctx.slots rid))
               true]
-            [(and (= rreg reg-remat-load) (not mul?))
+            [(and
+              (= rreg reg-remat-load)
+              (not mul?)
+              (not (extern-got-global? pi (array-ref ctx.remat-loads rid))))
               (unless (load! b ctx pi lhs t dr) (return false))
               (let
                 [sym : String
@@ -4959,10 +4969,12 @@
               (match rhs
                 [(Global g)
                   (when
-                    (not
-                      (bs.compiler-backend-inline-aggregate-global?
-                        pi.backend-state
-                        g))
+                    (and
+                      (not
+                        (bs.compiler-backend-inline-aggregate-global?
+                          pi.backend-state
+                          g))
+                      (not (extern-got-global? pi g)))
                     (unless (load! b ctx pi lhs t dr) (return false))
                     (let
                       [sym : String
@@ -9642,6 +9654,23 @@
         [m : MirAddr (value-mem! b ctx pi (& (ir.CompilerIrValue.Global g)))]
         (when (= t 0) (return -1))
         (when m.ok (return (ok-next (emit-store-addr! b ctx pi m val ty) ii)))
+        (when
+          (extern-got-global? pi g)
+          (when (< ctx.s1 0) (return -1))
+          (let
+            [sym : String (bo.compiler-backend-global-symbol-index pi g)]
+            [sid : i64 (mo.mir-fn-builder-intern-sym! b (& sym))]
+            (mov! b mo.mir-op-lea-sym 8 ctx.s1 0 0 sid)
+            (return
+              (ok-next
+                (emit-store-addr!
+                  b
+                  ctx
+                  pi
+                  (MirAddr true false ctx.s1 no-reg 0 0)
+                  val
+                  ty)
+                ii))))
         (let
           [sym : String (bo.compiler-backend-global-symbol-index pi g)]
           [sid : i64 (mo.mir-fn-builder-intern-sym! b (& sym))]
