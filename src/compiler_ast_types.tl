@@ -3398,8 +3398,47 @@
         (ptr-offset (int->ptr bases : (Ptr i64)) ast-type-pool-list-store-slot))
       : (MutPtr i64))))
 
+;; The list store indexes words with 32-bit ids. A checked Func can
+;; retain its declaration's type id plus one above the parameter list id.
+;; The two signatures share a pool. Only the instantiated list participates
+;; in type traversal, while ownership reads the original before coalescing.
+(define (ast-ty-func-declaration [args : i64] [ret : i64]) : AstType
+  (if (= (shr args 32) 0)
+    (Func args ret)
+    (ty-node-get (- (shr args 32) 1))))
+
+;; Rebuilding a list for nominal resolution preserves its declaration.
+(define (ast-func-parameters-rebuilt [original : i64] [items : i64]) : i64
+  (bit-or (bit-and original -4294967296) (bit-and items 4294967295)))
+
+(define (ast-ty-func-substituted
+  [args : i64]
+  [ret : i64]
+  [next : i64]
+  [result : i64]) : AstType
+  (let
+    [declared : AstType (Func args ret)]
+    (when
+      (and
+        (or (!= args next) (!= ret result))
+        (!=
+          0
+          (bit-and
+            (ast-type-ref-flags
+              (ast-node-pool-reader-type-segment-bases)
+              (& declared))
+            ast-type-flag-has-region)))
+      (let
+        [origin
+          (if (= (shr args 32) 0)
+            (+ 1 (ast-node-pool-reader-type-push (& declared)))
+            (shr args 32))]
+        (set! next (ast-func-parameters-rebuilt (shl origin 32) next))))
+    (Func next result)))
+
 ;: Length of list `list` in the type pool whose segment bases are `bases`.
 (define (ast-type-list-store-len [bases : i64] [list : i64]) : i64
+  (set! list (bit-and list 4294967295))
   (if (= list 0)
     0
     (unsafe
@@ -3407,8 +3446,16 @@
 
 ;: Whether the list header and all its items fit in the used words of the pool.
 (define (ast-type-list-store-valid? [bases : i64] [list : i64]) : bool
+  (when
+    (or
+      (< list 0)
+      (>
+        (shr list 32)
+        (* ast-node-pool-max-segments ast-type-node-pool-segment-size)))
+    (return false))
+  (set! list (bit-and list 4294967295))
   (when (= list 0) (return true))
-  (when (or (= bases 0) (< list 0)) (return false))
+  (when (= bases 0) (return false))
   (unsafe
     (let
       [words : (MutPtr i64) (ast-type-list-store-words bases)]
@@ -3425,7 +3472,9 @@
 (define (ast-type-list-store-get [bases : i64] [list : i64] [index : i64]) : i64
   (unsafe
     (ptr-read
-      (ptr-offset (ast-type-list-store-words bases) (+ list (+ index 1))))))
+      (ptr-offset
+        (ast-type-list-store-words bases)
+        (+ (bit-and list 4294967295) (+ index 1))))))
 
 (define (ast-type-pool-list-hash [items : (Ptr i64)] [len : i64]) : i64
   (let

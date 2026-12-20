@@ -120,7 +120,8 @@
       (reg.compiler-reg-function-group-vars
         (ast.ast-node-pool-reader-type-segment-bases)
         (& func)
-        types)]
+        types
+        (& representations))]
     (and
       ;; Inline 16-byte String is a 2-word register group (#7962); dynamic arrays
       ;; remain scalar 1-word handles until #7963.

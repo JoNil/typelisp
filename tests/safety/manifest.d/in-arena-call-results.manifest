@@ -1,0 +1,10 @@
+# Arena allocation tags preserve element moves and the result's declared borrows.
+in_arena_call_results_ok|run-exit|tests/safety/in_arena_call_results_ok.tl|42|-
+in_arena_call_borrowed_move_reject|check-fail|tests/safety/in_arena_call_borrowed_move_reject.tl|tests/safety/in_arena_call_borrowed_move_reject.tl:10:41|error[E0207]: typecheck: cannot move borrowed place `t`
+in_arena_call_temporary_escape_reject|check-fail|tests/safety/in_arena_call_temporary_escape_reject.tl|tests/safety/in_arena_call_temporary_escape_reject.tl:12:18|error[E0207]: typecheck: temporary dropped while still borrowed
+in_arena_call_retained_argument_reject|check-fail|tests/safety/in_arena_call_retained_argument_reject.tl|tests/safety/in_arena_call_retained_argument_reject.tl:16:27|error[E0205]: typecheck: `local-s` does not live long enough
+in_arena_call_view_ok|run-exit|tests/safety/in_arena_call_view_ok.tl|42|-
+in_arena_call_view_escape_reject|check-fail|tests/safety/in_arena_call_view_escape_reject.tl|tests/safety/in_arena_call_view_escape_reject.tl:21:27|error[E0205]: typecheck: `local-s` does not live long enough
+in_arena_call_copies_ok|run-exit|tests/safety/in_arena_call_copies_ok.tl|42|-
+in_arena_call_field_first_reject|check-fail|tests/safety/in_arena_call_field_first_reject.tl|tests/safety/in_arena_call_field_first_reject.tl:15:14|error[E0208]: typecheck: cannot move a `String` out of a shared reference
+in_arena_call_field_last_reject|check-fail|tests/safety/in_arena_call_field_last_reject.tl|tests/safety/in_arena_call_field_last_reject.tl:15:32|error[E0208]: typecheck: cannot move a `String` out of a shared reference

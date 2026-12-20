@@ -1206,6 +1206,26 @@
       "0"
       v)))
 
+(define (metric-instr-count [lines : (& lines svec.Vec)]) : String
+  (let
+    [n : i64 (svec.len lines)]
+    [count : i64 0]
+    [i : i64 0]
+    (while (< i n)
+      (let
+        [raw : String (svec.get lines i "")]
+        [trimmed : String (util.trim-blanks (& raw))]
+        [tlen : i64 (string.string-length (& trimmed))]
+        (when
+          (and
+            (> tlen 0)
+            (not (is-label? (& trimmed)))
+            (!= (util.byte-at (& trimmed) 0) 46)
+            (!= (util.byte-at (& trimmed) 0) 35))
+          (+= count 1)))
+      (+= i 1))
+    (string.int->string count)))
+
 (define (metric-frame-release [lines : (& lines svec.Vec)]) : String
   (let
     [sub-str : String (first-stack-sub lines)]
@@ -1889,6 +1909,8 @@
         (AnalyzerResult true (metric-stack-frame (& lines)))]
       [(string.eq name "frame-size")
         (AnalyzerResult true (metric-frame-size (& lines)))]
+      [(string.eq name "instr-count")
+        (AnalyzerResult true (metric-instr-count (& lines)))]
       [(string.eq name "frame-release")
         (AnalyzerResult true (metric-frame-release (& lines)))]
       [(string.eq name "rmw-fold-staging")

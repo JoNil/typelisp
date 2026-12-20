@@ -6,9 +6,9 @@
 (import stdlib.vector)
 (import (vector.vector String) as svec)
 (import compiler_abi)
-(import compiler_check_core as check_core)
 (import compiler_diagnostic as cdiag)
 (import compiler_ffi_abi as abi)
+(import compiler_target_cfg_core as target_cfg)
 (import header_cli_core as header_cli)
 
 (define (header-test-eq
@@ -16,6 +16,31 @@
   [expected : String]
   [message : String]) : unit
   (test.assert-string-eq (& actual) (& expected) message))
+
+(define (header-test-target-cfg [target : compiler_abi.CompilerRegTargetAbi]) : target_cfg.CompilerTargetCfg
+  (match target
+    [(Linux) target_cfg.CompilerTargetCfg.Linux]
+    [(Windows) target_cfg.CompilerTargetCfg.Windows]))
+
+(define (header-test-diagnostics [diagnostics : cdiag.CompilerDiagnosticList]) : String
+  (let
+    [out : String ""]
+    [i : i64 0]
+    (while (< i (cdiag.compiler-diagnostic-list-count diagnostics))
+      (set!
+        out
+        (str_cat.str-cat
+          out
+          "!"
+          (string.int->string
+            (cdiag.compiler-diagnostic-line
+              (& (cdiag.compiler-diagnostic-list-get diagnostics i))))
+          ": "
+          (cdiag.compiler-diagnostic-message
+            (& (cdiag.compiler-diagnostic-list-get diagnostics i)))
+          "\n"))
+      (+= i 1))
+    out))
 
 ;; The rendered header for SOURCE, or every diagnostic message prefixed `!`.
 (define (header-test-output
@@ -27,28 +52,9 @@
     source
     (svec.new)
     (svec.new)
-    (check_core.compiler-check-language-cfgs)
-    target)
+    (header-test-target-cfg target))
     [(Ok table) (header_cli.header-output (& table) emit-abi)]
-    [(Err diagnostics)
-      (let
-        [out : String ""]
-        [i : i64 0]
-        (while (< i (cdiag.compiler-diagnostic-list-count diagnostics))
-          (set!
-            out
-            (str_cat.str-cat
-              out
-              "!"
-              (string.int->string
-                (cdiag.compiler-diagnostic-line
-                  (& (cdiag.compiler-diagnostic-list-get diagnostics i))))
-              ": "
-              (cdiag.compiler-diagnostic-message
-                (& (cdiag.compiler-diagnostic-list-get diagnostics i)))
-              "\n"))
-          (+= i 1))
-        out)]))
+    [(Err diagnostics) (header-test-diagnostics diagnostics)]))
 
 (define (header-test-geo-source) : String
   "(module geo)
@@ -598,8 +604,7 @@ end
       ok-src
       (svec.new)
       (svec.new)
-      (check_core.compiler-check-language-cfgs)
-      compiler_abi.CompilerRegTargetAbi.Linux)
+      (header-test-target-cfg compiler_abi.CompilerRegTargetAbi.Linux))
       [(Err _) (io.panic "generic instantiation header rejected")]
       [(Ok table)
         (let
@@ -653,8 +658,7 @@ end
       src
       (svec.new)
       (svec.new)
-      (check_core.compiler-check-language-cfgs)
-      compiler_abi.CompilerRegTargetAbi.Linux)
+      (header-test-target-cfg compiler_abi.CompilerRegTargetAbi.Linux))
       [(Err _) (io.panic "moduleless entry header rejected")]
       [(Ok table)
         (let
