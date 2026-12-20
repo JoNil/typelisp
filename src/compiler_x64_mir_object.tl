@@ -1288,7 +1288,6 @@
           (= opcode mir-op-call-helper)
           (= opcode mir-op-call-r)
           (= opcode mir-op-call-m)
-          (= opcode mir-op-sys)
           (= opcode mir-op-rep-stosq)
           (= opcode mir-op-jmp-sym)
           (= opcode mir-op-jmp)
@@ -1296,6 +1295,10 @@
           (= opcode mir-op-ret)
           (= opcode mir-op-ud2))
         -1]
+      [(= opcode mir-op-sys)
+        (if (= (cast ins.cc : i64) 3)
+          abi.compiler-reg-id-rax
+          -1)]
       [(= opcode mir-op-atomic)
         (let
           [cc : i64 (cast ins.cc : i64)]
@@ -1347,6 +1350,17 @@
                     [(= cc 0) 0x0803]
                     [(= cc 1) 0x000f]
                     [(= cc 2) 0x0005]
+                    [(= cc 3) 0x0001]
+                    [(= cc 4)
+                      (let
+                        [arg : i64 (cast ins.src1 : i64)]
+                        [base : i64
+                          (if (!= (bit-and (cast ins.flags : i64) 4) 0)
+                            0x0801
+                            0x0800)]
+                        (if (and (>= arg 0) (< arg 16))
+                          (bit-or base (shl 1 arg))
+                          (bit-or base 0x0fc7)))]
                     [else 0x0fc7]))))]
           [(= op mir-op-rep-stosq) (set! mask (bit-or mask 0x0082))]
           [else unit])))
@@ -3553,6 +3567,8 @@
           (= opcode mir-op-jmp-sym)
           (= opcode mir-op-call-helper))
         5]
+      [(and (= opcode mir-op-sys) (= (cast ins.cc : i64) 3)) 21]
+      [(and (= opcode mir-op-sys) (= (cast ins.cc : i64) 4)) 23]
       [(or
           (= opcode mir-op-jmp)
           (= opcode mir-op-jcc)
@@ -3571,6 +3587,129 @@
 (define (mir-local-name [k : i64]) : String
   (str_cat.str-cat ".Lmir_l" (string.int->string k)))
 
+;; Emit inline `tl_tls_current_arena_load` (cc=3) or `store` (cc=4).
+;; `flags` bit 0 selects Win64 (`%gs:0x28`) vs Linux (`%fs:tl_current_arena@tpoff`),
+;; and bit 1 selects `__tl_null_arena` (`external-runtime?`) vs `.L_tl_null_arena`.
+(define (mir-emit-tls-arena! [image : (&mut asm.Image)] [ins : (& MirInstr)]) : asm.Status
+  (let
+    [cc : i64 (cast ins.cc : i64)]
+    [src1 : i64 (cast ins.src1 : i64)]
+    [flags : i64 (cast ins.flags : i64)]
+    [win64? : bool (!= (bit-and flags 1) 0)]
+    [null-sym : String
+      (if (!= (bit-and flags 2) 0)
+        "__tl_null_arena"
+        ".L_tl_null_arena")]
+    (when
+      (!= win64? image.coff)
+      (return (Err "mir: tls current arena target mismatch")))
+    (when
+      (and (= cc 4) (or (< src1 0) (> src1 15)))
+      (return (Err "mir: invalid tls current arena register")))
+    (let
+      [c (mir-code-new)]
+      (if (= cc 3)
+        (begin
+          ;; movq %fs:tl_current_arena@tpoff, %rax  /  movq %gs:0x28, %rax
+          (mir-code-byte!
+            (&mut c)
+            (if win64?
+              0x65
+              0x64))
+          (mir-code-byte! (&mut c) 0x48)
+          (mir-code-byte! (&mut c) 0x8b)
+          (mir-code-byte! (&mut c) 0x04)
+          (mir-code-byte! (&mut c) 0x25)
+          (mir-code-le!
+            (&mut c)
+            (if win64?
+              0x28
+              0)
+            4)
+          (if win64?
+            (try (asm.emit-code! image (& c.bytes) c.len -1 (PcRelative) -1 0))
+            (let
+              [tls-id : i64 (sym.named! (&mut image.table) "tl_current_arena")]
+              (when (< tls-id 0) (return (Err "mir: invalid tls arena symbol")))
+              (try
+                (asm.emit-code-modified!
+                  image
+                  (& c.bytes)
+                  c.len
+                  5
+                  (SignedAbsolute)
+                  tls-id
+                  0
+                  "TPOFF"))))
+          ;; testb $16, 48(%rax)
+          (mir-code-reset! (&mut c))
+          (mir-code-byte! (&mut c) 0xf6)
+          (mir-code-byte! (&mut c) 0x40)
+          (mir-code-byte! (&mut c) 0x30)
+          (mir-code-byte! (&mut c) 0x10)
+          (try (asm.emit-code! image (& c.bytes) c.len -1 (PcRelative) -1 0))
+          ;; cmovnzq null_sym(%rip), %rax
+          (let
+            [null-id : i64 (sym.named! (&mut image.table) (& null-sym))]
+            (when (< null-id 0) (return (Err "mir: invalid null arena symbol")))
+            (mir-code-reset! (&mut c))
+            (mir-code-byte! (&mut c) 0x48)
+            (mir-code-byte! (&mut c) 0x0f)
+            (mir-code-byte! (&mut c) 0x45)
+            (mir-code-byte! (&mut c) 0x05)
+            (mir-code-le! (&mut c) 0 4)
+            (asm.emit-code! image (& c.bytes) c.len 4 (PcRelative) null-id 0)))
+        (begin
+          ;; leaq null_sym(%rip), %r11
+          (let
+            [null-id : i64 (sym.named! (&mut image.table) (& null-sym))]
+            (when (< null-id 0) (return (Err "mir: invalid null arena symbol")))
+            (mir-code-byte! (&mut c) 0x4c)
+            (mir-code-byte! (&mut c) 0x8d)
+            (mir-code-byte! (&mut c) 0x1d)
+            (mir-code-le! (&mut c) 0 4)
+            (try
+              (asm.emit-code! image (& c.bytes) c.len 3 (PcRelative) null-id 0)))
+          ;; testq src1, src1
+          (mir-code-reset! (&mut c))
+          (mir-code-rr! (&mut c) 8 0 0x85 src1 false src1 false)
+          (try (asm.emit-code! image (& c.bytes) c.len -1 (PcRelative) -1 0))
+          ;; cmovzq %r11, src1
+          (mir-code-reset! (&mut c))
+          (mir-code-rr! (&mut c) 8 1 0x44 src1 false 11 false)
+          (try (asm.emit-code! image (& c.bytes) c.len -1 (PcRelative) -1 0))
+          ;; movq src1, %fs:tl_current_arena@tpoff  /  movq src1, %gs:0x28
+          (mir-code-reset! (&mut c))
+          (mir-code-byte!
+            (&mut c)
+            (if win64?
+              0x65
+              0x64))
+          (mir-code-byte! (&mut c) (+ 0x48 (* 4 (mir-reg-bit src1))))
+          (mir-code-byte! (&mut c) 0x89)
+          (mir-code-byte! (&mut c) (+ 0x04 (* (bit-and src1 7) 8)))
+          (mir-code-byte! (&mut c) 0x25)
+          (mir-code-le!
+            (&mut c)
+            (if win64?
+              0x28
+              0)
+            4)
+          (if win64?
+            (asm.emit-code! image (& c.bytes) c.len -1 (PcRelative) -1 0)
+            (let
+              [tls-id : i64 (sym.named! (&mut image.table) "tl_current_arena")]
+              (when (< tls-id 0) (return (Err "mir: invalid tls arena symbol")))
+              (asm.emit-code-modified!
+                image
+                (& c.bytes)
+                c.len
+                5
+                (SignedAbsolute)
+                tls-id
+                0
+                "TPOFF"))))))))
+
 (define (mir-emit-instr!
   [image : (&mut asm.Image)]
   [ins : (& MirInstr)]
@@ -3580,6 +3719,10 @@
   (let
     [opcode : i64 (cast ins.op : i64)]
     (cond
+      [(and
+          (= opcode mir-op-sys)
+          (or (= (cast ins.cc : i64) 3) (= (cast ins.cc : i64) 4)))
+        (mir-emit-tls-arena! image ins)]
       [(= opcode mir-op-jmp)
         (asm.emit-branch-direct! image 0xeb (array-ref block-labels ins.imm))]
       [(= opcode mir-op-label)

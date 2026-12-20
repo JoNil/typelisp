@@ -4149,3 +4149,212 @@ sib_empty_base:
         (test.assert-true
           (> (string.string-length (& obj.bytes)) 0)
           "COFF64 object with UWOP_SAVE_XMM128 assembles cleanly")))))
+
+(test
+  mir-object-tls-current-arena-elf-tpoff-and-win64-gs
+  (test.assert-i64-eq
+    mir_obj.mir-op-count
+    63
+    "TLS current-arena sub-ops add zero MIR opcodes (mir-op-count stays 63)")
+  (test.assert-i64-eq
+    (mir_obj.mir-instr-bytes
+      (& (mir_obj.MirInstr (cast mir_obj.mir-op-sys : u8) 8 3 0 0 0 0 0 0)))
+    21
+    "mir-op-sys cc=3 encodes 21 bytes")
+  (test.assert-i64-eq
+    (mir_obj.mir-instr-bytes
+      (& (mir_obj.MirInstr (cast mir_obj.mir-op-sys : u8) 8 4 0 7 0 0 0 0)))
+    23
+    "mir-op-sys cc=4 encodes 23 bytes")
+  ;; Linux ELF64: verify exact R_X86_64_TPOFF32 (23) and R_X86_64_PC32 (2)
+  ;; relocations and exact instruction bytes for load (cc=3) and store (cc=4).
+  (let
+    [sink (mir_obj.mir-data-sink-new false false)]
+    [b (mir_obj.mir-fn-builder-new)]
+    (mir_obj.mir-fn-builder-begin-block! (&mut b))
+    ;; Load with local .L_tl_null_arena (flags=0).
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b)
+      mir_obj.mir-op-sys
+      8
+      3
+      0
+      0
+      0
+      0
+      0
+      0)
+    ;; Store %rdi with external __tl_null_arena (flags=2).
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b)
+      mir_obj.mir-op-sys
+      8
+      4
+      0
+      7
+      0
+      0
+      2
+      0)
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b)
+      mir_obj.mir-op-ret
+      0
+      0
+      0
+      0
+      0
+      0
+      0
+      0)
+    (mir_obj.mir-fn-builder-commit! sink "tls_elf_fn" false false 16 (& b))
+    (let
+      [ou (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+      [obj (unwrap-object (mir_obj.mir-object-unit-assemble (& ou) false))]
+      [elf-bytes (buf.to-array (buf.from-string (string.copy (& obj.bytes))))]
+      [req
+        (elf_reader.ElfReadRequest
+          (elf_reader.ElfIdentity 1 2)
+          (elf_reader.default-limits))]
+      (match (elf_reader.read-object (& elf-bytes) (& req))
+        [(ReadFailed _)
+          (test.assert-true false "TLS ELF64 object must parse cleanly")]
+        [(ReadObject parsed)
+          (let
+            [tpoff-count : i64 0]
+            [pc32-count : i64 0]
+            [tpoff-off0 : i64 -1]
+            [tpoff-off1 : i64 -1]
+            (for [ri (iterator.range 0 (array-length (& parsed.relocations)))]
+              (let
+                [rel (& (array-ref parsed.relocations ri))]
+                (when
+                  (= rel.number 23)
+                  (if (= tpoff-count 0)
+                    (set! tpoff-off0 (cast rel.offset : i64))
+                    (set! tpoff-off1 (cast rel.offset : i64)))
+                  (+= tpoff-count 1))
+                (when (= rel.number 2) (+= pc32-count 1))))
+            (test.assert-i64-eq
+              tpoff-count
+              2
+              "ELF TLS load+store emit two R_X86_64_TPOFF32 relocations")
+            (test.assert-i64-eq
+              tpoff-off0
+              5
+              "TLS load R_X86_64_TPOFF32 sits at +5")
+            (test.assert-i64-eq
+              tpoff-off1
+              40
+              "TLS store R_X86_64_TPOFF32 sits at 21+7+3+4+5=40")
+            (test.assert-i64-eq
+              pc32-count
+              2
+              "ELF TLS load+store emit two R_X86_64_PC32 null-arena relocations"))])))
+  ;; Win64 COFF64: verify exact %gs:0x28 bytes (load and store %rcx) and
+  ;; target-mismatch / invalid-register error rejection.
+  (let
+    [sink (mir_obj.mir-data-sink-new true false)]
+    [b (mir_obj.mir-fn-builder-new)]
+    (mir_obj.mir-fn-builder-begin-block! (&mut b))
+    ;; Load Win64 local .L_tl_null_arena (flags=1).
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b)
+      mir_obj.mir-op-sys
+      8
+      3
+      0
+      0
+      0
+      0
+      1
+      0)
+    ;; Store Win64 %rcx external __tl_null_arena (flags=3).
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b)
+      mir_obj.mir-op-sys
+      8
+      4
+      0
+      1
+      0
+      0
+      3
+      0)
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b)
+      mir_obj.mir-op-ret
+      0
+      0
+      0
+      0
+      0
+      0
+      0
+      0)
+    (mir_obj.mir-fn-builder-commit! sink "tls_win_fn" false false 16 (& b))
+    (let
+      [ou
+        (mir_obj.mir-data-sink-finish
+          sink
+          (text_buf.append
+            (text_buf.empty)
+            "    .section .rdata,\"dr\"\n.L_tl_null_arena:\n    .zero 64\n"))]
+      [obj (unwrap-object (mir_obj.mir-object-unit-assemble (& ou) false))]
+      [bytes (buf.to-array (buf.from-string (string.copy (& obj.bytes))))]
+      [n : i64 (array-length (& bytes))]
+      [found-load? : bool false]
+      [found-store? : bool false]
+      (for [i (iterator.range 0 (- n 9))]
+        (when
+          (and
+            (= (cast (array-ref bytes i) : i64) 0x65)
+            (= (cast (array-ref bytes (+ i 1)) : i64) 0x48)
+            (= (cast (array-ref bytes (+ i 2)) : i64) 0x8b)
+            (= (cast (array-ref bytes (+ i 3)) : i64) 0x04)
+            (= (cast (array-ref bytes (+ i 4)) : i64) 0x25)
+            (= (cast (array-ref bytes (+ i 5)) : i64) 0x28)
+            (= (cast (array-ref bytes (+ i 6)) : i64) 0x00)
+            (= (cast (array-ref bytes (+ i 7)) : i64) 0x00)
+            (= (cast (array-ref bytes (+ i 8)) : i64) 0x00))
+          (set! found-load? true))
+        (when
+          (and
+            (= (cast (array-ref bytes i) : i64) 0x65)
+            (= (cast (array-ref bytes (+ i 1)) : i64) 0x48)
+            (= (cast (array-ref bytes (+ i 2)) : i64) 0x89)
+            (= (cast (array-ref bytes (+ i 3)) : i64) 0x0c)
+            (= (cast (array-ref bytes (+ i 4)) : i64) 0x25)
+            (= (cast (array-ref bytes (+ i 5)) : i64) 0x28)
+            (= (cast (array-ref bytes (+ i 6)) : i64) 0x00)
+            (= (cast (array-ref bytes (+ i 7)) : i64) 0x00)
+            (= (cast (array-ref bytes (+ i 8)) : i64) 0x00))
+          (set! found-store? true)))
+      (test.assert-true
+        found-load?
+        "Win64 COFF TLS load emits exact `movq %gs:0x28, %rax` bytes")
+      (test.assert-true
+        found-store?
+        "Win64 COFF TLS store emits exact `movq %rcx, %gs:0x28` bytes")))
+  ;; Target mismatch fails closed.
+  (let
+    [sink (mir_obj.mir-data-sink-new false false)]
+    [b (mir_obj.mir-fn-builder-new)]
+    (mir_obj.mir-fn-builder-begin-block! (&mut b))
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b)
+      mir_obj.mir-op-sys
+      8
+      3
+      0
+      0
+      0
+      0
+      1
+      0)
+    (mir_obj.mir-fn-builder-commit! sink "tls_bad_target" false false 16 (& b))
+    (let
+      [ou (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+      (match (mir_obj.mir-object-unit-assemble (& ou) false)
+        [(Ok _) (test.assert-true false "Win64 TLS flag on ELF must fail")]
+        [(Err _) unit]))))

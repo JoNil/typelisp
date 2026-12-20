@@ -158,4 +158,35 @@ if "$RUN/driver" --relocatable "$RUN/dup.o" "$RUN/comdat1.o" "$RUN/comdat1.o" 2>
 fi
 grep -Fq 'duplicate symbol: use1' "$RUN/dup.err"
 test ! -e "$RUN/dup.o"
+# Bounded partial-link inputs: sparse over-limit rejection before allocation,
+# missing/malformed paths and nonregular FIFOs without hanging.
+cap_status=0
+"$RUN/driver" --relocatable "$RUN/cap-missing-out.o" "$RUN/cap-missing.o" \
+    > "$RUN/cap-missing.log" 2>&1 || cap_status=$?
+test "$cap_status" = 1
+grep -F 'cap-missing.o' "$RUN/cap-missing.log" >/dev/null
+grep -F 'io: not found:' "$RUN/cap-missing.log" >/dev/null
+test ! -e "$RUN/cap-missing-out.o"
+printf 'not an ELF object' > "$RUN/cap-bad.o"
+cap_status=0
+"$RUN/driver" --relocatable "$RUN/cap-bad-out.o" "$RUN/cap-bad.o" \
+    > "$RUN/cap-bad.log" 2>&1 || cap_status=$?
+test "$cap_status" = 1
+grep -F 'cap-bad.o: invalid ELF object' "$RUN/cap-bad.log" >/dev/null
+test ! -e "$RUN/cap-bad-out.o"
+truncate -s 5G "$RUN/cap-big.o"
+cap_status=0
+bash -c 'ulimit -v 4194304 && exec "$@"' _ "$RUN/driver" --relocatable \
+    "$RUN/cap-big-out.o" "$RUN/cap-big.o" > "$RUN/cap-big.log" 2>&1 || cap_status=$?
+test "$cap_status" = 1
+grep -F 'cap-big.o: ELF object exceeds reader capacity' "$RUN/cap-big.log" >/dev/null
+test ! -e "$RUN/cap-big-out.o"
+mkfifo "$RUN/cap-fifo.o"
+cap_status=0
+timeout -k 2 15 "$RUN/driver" --relocatable "$RUN/cap-fifo-out.o" "$RUN/cap-fifo.o" \
+    > "$RUN/cap-fifo.log" 2>&1 || cap_status=$?
+test "$cap_status" = 1 || { cat "$RUN/cap-fifo.log" >&2; exit 1; }
+grep -F 'cap-fifo.o' "$RUN/cap-fifo.log" >/dev/null
+test ! -e "$RUN/cap-fifo-out.o"
+rm -f "$RUN/cap-big.o" "$RUN/cap-fifo.o"
 echo 'ELF partial link oracle: ok'
