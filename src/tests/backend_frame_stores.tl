@@ -14,8 +14,8 @@
 (import stdlib.test)
 (import stdlib.text_buf)
 
-;; The direct leaf goes to the object. A crypto-named function falls back to
-;; text and materializes a stack home. Forwarding its return leaves the store dead.
+;; The direct leaf goes to the object. A runtime-reserved SPMD symbol falls back
+;; to text and materializes a stack home. Forwarding its return leaves the store dead.
 (test
   backend-frame-stores-mixed-mir-sink
   (builtins.compiler-builtin-initialize-for-parse!)
@@ -33,7 +33,7 @@ entry:
     (ir.compiler-ir-function-builder-push!
       (&mut functions)
       (irt.func
-        "function @crypto_count() -> i64 vars 1 {
+        "function @__tl_spmd_ret_uniform___tl_spmd_pkg_count() -> i64 vars 1 {
 entry:
   %0 = bitcast float-bits:4607182418800017408 : f64 to i64
   return %0
@@ -45,14 +45,12 @@ entry:
         builtins.compiler-builtin-id-fix-main
         (ir.compiler-ir-param-seq-empty)
         (I64)
-        2
+        1
         (ir.compiler-ir-blocks
           (ir.CompilerIrBlock.Block
             (ir.compiler-ir-label "entry")
-            (irt.instrs
-              "%0 = call direct() : i64
-  %1 = call crypto_count() : i64
-  return %1")))
+            (irt.instrs "%0 = call direct() : i64
+  return %0")))
         Ordinary
         false))
     (state.compiler-backend-state-set-opt-level! bs 1)
@@ -80,10 +78,12 @@ entry:
           "the executable tail calls main alongside a direct MIR leaf")
         (test.assert-true
           (and
-            (string.contains (& u.legacy-asm) "_tl_crypto_count:")
             (string.contains
               (& u.legacy-asm)
-              "movq %xmm2, %r8\n    movq %r8, %rax\n    ret\n    .size _tl_crypto_count")
+              "_tl___tl_spmd_ret_uniform___tl_spmd_pkg_count:")
+            (string.contains
+              (& u.legacy-asm)
+              "movq %xmm2, %r8\n    movq %r8, %rax\n    ret\n    .size _tl___tl_spmd_ret_uniform___tl_spmd_pkg_count")
             (not (string.contains (& u.legacy-asm) "movq %r8, -8(%rsp)")))
           "the mixed sink resolves the fallback's dead stack home")]
       [(Err _) (test.assert-true false "mixed MIR emission failed")])))
