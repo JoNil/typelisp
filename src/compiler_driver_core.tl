@@ -3388,12 +3388,9 @@
         out))))
 
 (define (compiler-driver-use-mir-asm-route?
-  [backend-state : be_state.CompilerBackendState]
+  [_backend-state : be_state.CompilerBackendState]
   [opt-level : i64]) : bool
-  (and
-    (>= opt-level 1)
-    (not
-      (be_state.compiler-backend-state-shared-object-code-model? backend-state))))
+  (>= opt-level 1))
 
 (define (compiler-driver-emit-lowered
   [route : CompilerDriverOutputRoute]
@@ -3471,6 +3468,7 @@
               (match route
                 [(Assembly) true]
                 [(Buffer) true]
+                [(Pic) true]
                 [_ false]))]
           [result : ResultCompilerDriverEmit
             (if mir-asm-route?
@@ -3483,16 +3481,29 @@
                   (arena.set! mir-arena))
                 (let
                   [emitted
-                    (compiler_backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
-                      backend-state
-                      pools
-                      optimized
-                      emit-target
-                      mode
-                      optimized-spans
-                      emit-entry
-                      crt-entry
-                      profile-state)]
+                    (match route
+                      [(Pic)
+                        (compiler_backend.compiler-backend-emit-program-mir-object-pic-with-pools-and-crt-and-profile-state-backend-state
+                          backend-state
+                          pools
+                          optimized
+                          emit-target
+                          mode
+                          optimized-spans
+                          emit-entry
+                          crt-entry
+                          profile-state)]
+                      [_
+                        (compiler_backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+                          backend-state
+                          pools
+                          optimized
+                          emit-target
+                          mode
+                          optimized-spans
+                          emit-entry
+                          crt-entry
+                          profile-state)])]
                   (unsafe
                     (arena.set! caller-arena))
                   (compiler_backend.compiler-backend-state-reset-stream-home-arena!
@@ -3518,14 +3529,27 @@
                       (match emitted
                         [(Ok unit-out)
                           (match route
+                            [(Pic)
+                              (match (compiler_backend.compiler-backend-print-mir-pic
+                                backend-state
+                                emit-target
+                                (& unit-out))
+                                [(Ok output) (Pic output)]
+                                [(Err diagnostic) (Err diagnostic)])]
                             [(Assembly)
-                              (Assembly
-                                (mir_print.mir-object-unit-print-asm
-                                  (& unit-out)))]
+                              (match (compiler_backend.compiler-backend-print-mir-asm
+                                backend-state
+                                emit-target
+                                (& unit-out))
+                                [(Ok asm) (Assembly asm)]
+                                [(Err diagnostic) (Err diagnostic)])]
                             [_
-                              (Buffer
-                                (mir_print.mir-object-unit-print-asm-buf
-                                  (& unit-out)))])]
+                              (match (compiler_backend.compiler-backend-print-mir-asm-buf
+                                backend-state
+                                emit-target
+                                (& unit-out))
+                                [(Ok buf) (Buffer buf)]
+                                [(Err diagnostic) (Err diagnostic)])])]
                         [(Err diagnostic)
                           (Err
                             (in-arena
