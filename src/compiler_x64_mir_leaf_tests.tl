@@ -13934,6 +13934,114 @@ done:
         5
         "debug moves stay with their source row"))))
 
+;; Follow both paths through the single-function MIR. Distinct block numbers
+;; can name the same instruction, including the trampoline's own first move.
+(define (check-phi-return
+  [text : (& str)]
+  [win? : bool]
+  [on-false : i64]
+  [on-true : i64]
+  [safe? : bool]) : unit
+  (let
+    [target
+      (if win?
+        (be_state.CompilerBackendTarget.Windows)
+        (be_state.CompilerBackendTarget.Linux))]
+    [u (ir-unit text target 2 true)]
+    [arg (mir_leaf.pick win? mir_leaf.r-rcx abi.compiler-reg-id-rdi)]
+    (test.assert-i64-eq u.fn-units.len 1 "expected one MIR function")
+    (for [c (iterator.range 0 2)]
+      (let
+        [regs (make-array i64 16)]
+        [pc : i64 0]
+        [stored : i64 -1]
+        [zero? false]
+        [tests : i64 0]
+        [result : i64 -1]
+        (set! (array-ref regs arg) c)
+        (for [_ (iterator.range 0 u.fn-instrs.len)]
+          (let
+            [ins (& (array-ref u.fn-instrs.slots pc))]
+            [op (cast ins.op : i64)]
+            [cc (cast ins.cc : i64)]
+            (+= pc 1)
+            (cond
+              [(= op mir_obj.mir-op-mov-ri)
+                (set! (array-ref regs (cast ins.dst : i64)) ins.imm)]
+              [(= op mir_obj.mir-op-store-r)
+                (set! stored (array-ref regs (cast ins.src2 : i64)))]
+              [(= op mir_obj.mir-op-test-rr)
+                (+= tests 1)
+                (let
+                  [a (array-ref regs (cast ins.src1 : i64))]
+                  [b (array-ref regs (cast ins.src2 : i64))]
+                  (set! zero? (= (bit-and a b) 0)))]
+              [(= op mir_obj.mir-op-jcc)
+                (test.assert-true
+                  (or (= cc 4) (= cc 5))
+                  "expected equality test")
+                (when
+                  (= zero? (= cc 4))
+                  (set! pc (array-ref u.fn-block-starts.slots ins.imm)))]
+              [(= op mir_obj.mir-op-jmp)
+                (set! pc (array-ref u.fn-block-starts.slots ins.imm))]
+              [(= op mir_obj.mir-op-ret)
+                (set! result (array-ref regs mir_leaf.r-rax))
+                (break)]
+              [else (io.panic "unexpected Phi return instruction")])))
+        (test.assert-i64-eq result (- 1 c) "Phi edge must reach its return")
+        (test.assert-i64-eq
+          stored
+          (mir_leaf.pick (= c 1) on-true on-false)
+          "Phi edge store")
+        (when
+          (and safe? (= c 1))
+          (test.assert-i64-eq tests 1 "safe copy folds the literal Phi test"))))))
+
+(test
+  mir-literal-phi-trampolines-reach-emitted-returns
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "function @check(c=%0:bool, p=%1:(Ptr bool)) -> i64 vars 4 {
+entry:
+  branch %0, join, next
+next:
+  store_ptr %1, %0 : bool
+  jump join
+join:
+  %2 = phi [false, entry], [true, next] : bool
+  branch %2, yes, via
+via:
+  jump no
+yes:
+  return 1
+no:
+  return 0
+}"]
+    ;; With moves on both arms even the original layout needs a trampoline.
+    [both
+      (string.replace
+        (string.copy (& text))
+        "store_ptr %1, %0"
+        "%3 = phi [true, entry] : bool\n  store_ptr %1, %3")]
+    ;; The store prevents threading past the first copy to the second.
+    [nested
+      (string.replace
+        (string.copy (& both))
+        "branch %2"
+        "store_ptr %1, %2 : bool\n  jump inner\ninner:\n  branch %2")]
+    [safe
+      (string.replace
+        (string.copy (& text))
+        "yes:\n  return 1\nno:\n  return 0"
+        "no:\n  return 0\nyes:\n  return 1")]
+    (for [win? (array false true)]
+      (check-phi-return (& text) win? 0 -1 false)
+      (check-phi-return (& both) win? 1 -1 false)
+      (check-phi-return (& nested) win? 1 0 false)
+      (check-phi-return (& safe) win? 0 -1 true))))
+
 ;; A frame address every use of which is the address of a load or constant
 ;; `gep` is no register value: each address is taken again in each block, and
 ;; reads off %rsp need no `lea`. Only the call argument takes one.

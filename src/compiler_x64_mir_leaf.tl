@@ -5254,7 +5254,29 @@
                         (not (phi-edge-moves? ctx pi seq (blk-label seq o) ub))))]
                   [_ false]))))))
       (return -1))
-    (pick (dup-block? ctx pi seq bi t) t -1)))
+    (unless (dup-block? ctx pi seq bi t) (return -1))
+    ;; Trampolines (including a second copy) follow sunk-tail pruning. A
+    ;; copied branch can thread past its old fallthrough to a return that
+    ;; was never emitted. Keep the jump if either return has no block label.
+    (when
+      (and (< cur-p 0) ctx.framed?)
+      (let
+        [ins (blk-instrs seq t)]
+        (match (& (array-ref ins.slots (- ins.len 1)))
+          [(or (Branch _ tt ft) (TotalEnumBranch _ tt ft))
+            (for [l (array tt ft)]
+              (let
+                [at : i64 (thread-jump ctx pi seq (lbl-blk ctx l))]
+                [m : i64 (blk-lbl ctx at)]
+                (when
+                  (and
+                    (ret-blk? ctx seq at)
+                    (or
+                      (>= m b.block-labels.len)
+                      (= (array-ref b.block-labels.slots m) 0)))
+                  (return -1))))]
+          [_ unit])))
+    t))
 
 (define (emit-hoist-loads! [b : (&mut mo.MirFnBuilder)] [ctx : (& LeafCtx)]) : unit
   (for [hi (it.range 0 ctx.hoist-cnt)]
