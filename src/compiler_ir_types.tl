@@ -37,9 +37,6 @@
 
 (import (hashmap.hashmap i64 CompilerDebugFormalTypes) as ir_debug_formal_map)
 
-(defmacro (compiler-ir-global-shared-view [place : Expr]) : Expr
-  `(owned_view.compiler-owned-shared-view ,place))
-
 (defenum CompilerIrBinOp
   (Add)
   (Sub)
