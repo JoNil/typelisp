@@ -858,31 +858,40 @@
       (unsafe
         (ptr-read
           (ptr-cast (ptr-addr-of store) : (Ptr (Ptr pack.GitPackStore)))))]
+    ;; Carry the first stop through both lookup paths. A later Polled
+    ;; callback need not repeat a cancellation observed on Advanced.
     [read
       (lambda ([hex : String] [ceiling : i64]) : plan.SourceResult
-        (if (cancel checkout.Polled)
-          (Missing)
-          (unsafe
-            (source-lookup
-              (ptr-read
-                (ptr-cast
-                  (ptr-addr-of address)
-                  : (Ptr (& source pack.GitPackStore))))
-              format
-              (& hex)
-              ceiling))))]
+        (when (cancel checkout.Polled) (return (Cancelled)))
+        (let
+          [found
+            (unsafe
+              (source-lookup
+                (ptr-read
+                  (ptr-cast
+                    (ptr-addr-of address)
+                    : (Ptr (& source pack.GitPackStore))))
+                format
+                (& hex)
+                ceiling))]
+          (match (& found)
+            [(Object _ _)
+              (when (cancel checkout.Advanced) (return (Cancelled)))]
+            [_ unit])
+          found))]
     (match (plan.build-plan
       verified
       limits
       read
       (checkout.native-digest format))
       [(Err error)
-        (if (cancel checkout.Polled)
-          (Err (Cancelled))
-          (Err (Plan error)))]
+        (match (& error.class)
+          [(LookupCancelled) (Err (Cancelled))]
+          [_ (Err (Plan error))])]
       [(Ok checked)
         (set! report.phase (Materializing))
         (match (checkout.materialize-into (& checked) stage read cancel options)
+          [(Err (Blob _ (LookupCancelled))) (Err (Cancelled))]
           [(Err error) (Err (Materialize error))]
           [(Ok encoded)
             (let
