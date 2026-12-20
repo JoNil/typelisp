@@ -86,7 +86,7 @@
     [ok : bool
       (and
         selectors-ok
-        (array-ref restored.intern-state-ready 0)
+        (load.compiler-load-session-state-intern-state-ready? (& restored))
         (= table-id (ci.intern-compat-state-table-id (& restored-interns))))]
     (load.compiler-load-session-state-use! home)
     ok))
@@ -123,7 +123,10 @@
     (and
       (string.eq hit "cache/scratch/owner.tl")
       (string.eq miss "cache/caller/copy.tl")
-      (= (array-ref state.dotted-path-cache-owner-arena 0) 0))))
+      (=
+        (load.compiler-load-session-state-dotted-path-cache-owner-arena
+          (& state))
+        0))))
 
 (define (check-batch-doctest-advisory-framing-ok?) : bool
   (let
