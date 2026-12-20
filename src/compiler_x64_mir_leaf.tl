@@ -4043,7 +4043,8 @@
                   (and (not xmm-tmp?) (not reg-tmp?) (= emerg-off no-slot))
                   (return false))
                 (let
-                  [tk : i64 (cond [xmm-tmp? 2] [reg-tmp? 0] [else 1])]
+                  [tk : i64
+                    (cond [xmm-tmp? 2] [reg-tmp? 0] [(= sk0 3) 3] [else 1])]
                   [tv : i64
                     (cond [xmm-tmp? xtmp] [reg-tmp? tmp] [else emerg-off])]
                   [tmp2 : i64
@@ -4135,10 +4136,21 @@
     (and (= dk 0) (ty-f? t))
     (let
       [w : i64 (ty-w t)]
-      [xs : i64 (pick (>= xscr 0) xscr 1)]
-      (unless (load-fp-scr! b ctx pi (& val) t xs scr) (return false))
-      (fp-x2g! b w dv xs)
-      (return true)))
+      (when
+        (>= xscr 0)
+        (unless (load-fp-scr! b ctx pi (& val) t xscr scr) (return false))
+        (fp-x2g! b w dv xscr)
+        (return true))
+      (match (& val)
+        [(F64 bits)
+          (mov! b mo.mir-op-mov-ri w dv 0 0 (mask-w (cast bits : i64) w))
+          (return true)]
+        [_ unit])
+      (let
+        [a : MirAddr (fp-mem-operand! b ctx pi (& val) w)]
+        (unless a.ok (return false))
+        (mem! b mo.mir-op-load w dv a.base a.idx a.scale 0 a.disp)
+        (return true))))
   (when
     (ty-f? t)
     (let
@@ -10816,9 +10828,10 @@
       (PhiTramp (array-ref ctx.order (- cur ctx.boff)) ii tid true aux))
     (br! b mo.mir-op-jcc cc tid)))
 
-;; Forward inline copy: 16-byte `movups` chunks through %xmm2, then an
-;; 8/4/2/1-byte GP tail (legacy `emit-copy-bytes-chunks-inline`). A deferred
-;; pointer is addressed in place.
+;; Forward inline copy: 16-byte `movups` chunks through free volatile XMM
+;; scratch(es) disjoint from `ctx.used-xmm`, then an 8/4/2/1-byte GP tail
+;; (legacy `emit-copy-bytes-chunks-inline`). A deferred pointer is addressed
+;; in place.
 (define (copy-addr!
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& c LeafCtx)]
@@ -10862,7 +10875,12 @@
 
 ;; `src` and `dst` are the base registers the thunk reads; see
 ;; `compiler-backend-copy-thunk-key-xmm-mask` for the key format.
-(define (copy-thunk-key [size : i64] [src : i64] [dst : i64] [bias : i64]) : String
+(define (copy-thunk-key
+  [size : i64]
+  [src : i64]
+  [dst : i64]
+  [bias : i64]
+  [xmm : (& str)]) : String
   (let
     [buf : text_buf.TextBuf
       (text_buf.append (text_buf.empty) (str.int->string size))]
@@ -10872,7 +10890,17 @@
     (set! buf (text_buf.append buf (abi.compiler-abi-register-spelling dst)))
     (set! buf (text_buf.append buf "|"))
     (set! buf (text_buf.append buf (str.int->string bias)))
-    (text_buf.render (text_buf.append buf "|%xmm2-5"))))
+    (set! buf (text_buf.append buf "|"))
+    (text_buf.render (text_buf.append buf (str.copy xmm)))))
+
+;; Pick a free volatile XMM register from `free-xmm`, preferring %xmm2..
+;; (preserving integer-only codegen) before reserved scratches %xmm0/%xmm1.
+(define (pick-copy-xmm [free-xmm : i64]) : i64
+  (let
+    [hi : i64 (bit-and free-xmm (bit-not 3))]
+    (if (!= hi 0)
+      (first-free hi)
+      (first-free free-xmm))))
 
 (define (copy-thunk-known?
   [b : (& mo.MirFnBuilder)]
@@ -10908,8 +10936,10 @@
         [(or (>= size 64) os? (and o2? (or ctx.cold? (>= size 56)))) 2]
         [(or (>= size 56) (and o2? (>= size 48))) 8]
         [else 32])]
+    [free-rot : i64 (bit-and 0x3c (bit-not ctx.used-xmm))]
     (when
       (or
+        (= free-rot 0)
         (not ctx.calls?)
         (!= (% size 4) 0)
         (< size 32)
@@ -10925,6 +10955,11 @@
             [else 48])))
       (return 0))
     (let
+      [xmm-tag : String
+        (if (= free-rot 0x3c)
+          "%xmm2-5"
+          (abi.compiler-abi-register-spelling
+            (+ abi.compiler-reg-id-xmm-base (first-free free-rot))))]
       [b0 : i64 b.instrs.len]
       ;; Prefer the free %r10/%r11 pair across warm, cold, and -Os copies; fall
       ;; back to the function's two scratch registers when %r10 or %r11 is live.
@@ -10991,7 +11026,11 @@
             can-canon?
             (not warm-direct?)
             (not (and (= dr cs) (= sr cd)))
-            (not (copy-thunk-known? b st (& (copy-thunk-key size sr dr bias)))))
+            (not
+              (copy-thunk-known?
+                b
+                st
+                (& (copy-thunk-key size sr dr bias (& xmm-tag))))))
           (if (= dr cs)
             (begin
               (if (!= bias 0)
@@ -11009,7 +11048,7 @@
       (let
         [srcs : String (abi.compiler-abi-register-spelling sr)]
         [dsts : String (abi.compiler-abi-register-spelling dr)]
-        [key : String (copy-thunk-key size sr dr bias)]
+        [key : String (copy-thunk-key size sr dr bias (& xmm-tag))]
         [pend : i64 b.thunk-keys.len]
         [n : i64 -1]
         [mask : i64 0]
@@ -11052,7 +11091,7 @@
                   (bsc.compiler-backend-emit-copy-bytes-chunks-canonical
                     (& dsts)
                     (& srcs)
-                    "%xmm2-5"
+                    (& xmm-tag)
                     0
                     size
                     bias)]
@@ -11104,16 +11143,35 @@
             (ctx-free-mask ctx)
             (bit-not (bit-or (addr-mask da) (addr-mask sa)))))
         -1)]
+    [free-xmm : i64
+      (bit-and (pick ctx.win? 0x003f 0xffff) (bit-not ctx.used-xmm))]
+    [x1 : i64 (pick-copy-xmm free-xmm)]
+    [x2 : i64
+      (if (>= x1 0)
+        (pick-copy-xmm (bit-and free-xmm (bit-not (shl 1 x1))))
+        -1)]
+    [need-tail-xmm? : bool (and (< gp 0) (> size 16) (!= (% size 16) 0))]
     [off : i64 0]
     (when
       (or
         (not sa.ok)
         (and (!= (% size 16) 0) (< gp 0) (< size 16))
+        (and (>= size 16) (< x1 0))
+        (and need-tail-xmm? (< x2 0))
         (not (imm32? (+ da.disp size)))
         (not (imm32? (+ sa.disp size))))
       (return false))
     (while (>= (- size off) 16)
-      (mem! b mo.mir-op-load-xmm 16 2 sa.base sa.idx sa.scale 0 (+ sa.disp off))
+      (mem!
+        b
+        mo.mir-op-load-xmm
+        16
+        x1
+        sa.base
+        sa.idx
+        sa.scale
+        0
+        (+ sa.disp off))
       (let
         ;; With no GP register free, the tail is a chunk that overlaps this last
         ;; one. Load it first: this store may overwrite its source bytes.
@@ -11124,15 +11182,18 @@
             b
             mo.mir-op-load-xmm
             16
-            3
+            x2
             sa.base
             sa.idx
             sa.scale
             0
             (+ sa.disp (- size 16))))
-        (store-xmm! b 2 da (+ da.disp off))
+        (store-xmm! b x1 da (+ da.disp off))
         (+= off 16)
-        (when tail? (store-xmm! b 3 da (+ da.disp (- size 16))) (set! off size))))
+        (when
+          tail?
+          (store-xmm! b x2 da (+ da.disp (- size 16)))
+          (set! off size))))
     (while (< off size)
       (let
         [c : i64 (bsc.compiler-backend-copy-chunk-size (- size off))]

@@ -19588,3 +19588,241 @@ _tl_start:
         got
         42
         "AddrOf on folded BinOp temp preserves its stack slot definition"))))
+
+(test
+  mir-win64-copy-bytes-preserves-live-xmm-homes
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [src
+      "(defstruct Words24 (:repr c) (a i64) (b i64) (c i64))
+(defstruct Words40 (:repr c) (head Words24) (d f64) (e f64))
+(defstruct Bytes3 (:repr c) (a u8) (b u8) (c u8))
+(defstruct Bytes9 (:repr c) (a Bytes3) (b Bytes3) (c Bytes3))
+(defstruct Bytes27 (:repr c) (a Bytes9) (b Bytes9) (c Bytes9))
+(extern (f3-w24 [a : f64] [b : f64] [c : f64] [t : Words24]) : i64 (:symbol \"tl_cabi_stack_f3_w24\"))
+(extern (f4-b27 [a : f32] [b : f64] [c : f32] [d : f64] [t : Bytes27]) : i64 (:symbol \"tl_cabi_stack_f4_b27\"))
+(extern (full [a : f64] [b : f64] [c : f64] [d : f64] [e : f64] [f : f64] [g : f64] [h : f64] [i : i64] [t : Words24] [u : Words40]) : i64 (:symbol \"tl_cabi_stack_full\"))
+(define (call-f3 [a : f64] [b : f64] [c : f64] [t : Words24]) (:cold) : i64
+  (f3-w24 a b c t))
+(define (call-f4 [a : f32] [b : f64] [c : f32] [d : f64] [t : Bytes27]) (:cold) : i64
+  (f4-b27 a b c d t))
+(define (call-full [a : f64] [b : f64] [c : f64] [d : f64] [e : f64] [f : f64] [g : f64] [h : f64] [i : i64] [t : Words24] [u : Words40]) (:cold) : i64
+  (full a b c d e f g h i t u))
+(define (copy40-extra [u : Words40]) (:cold) : i64
+  (let
+    [u2 : Words40 u]
+    (full 1.0 2.0 3.0 4.0 5.0 6.0 7.0 8.0 9 (Words24 1 2 3) u2)))
+(define (main) : i64
+  (let
+    [w24 : Words24 (Words24 10 11 12)]
+    [w40 : Words40 (Words40 w24 23.0 24.0)]
+    [b3 : Bytes3 (Bytes3 (cast 1 : u8) (cast 2 : u8) (cast 3 : u8))]
+    [b9 : Bytes9 (Bytes9 b3 b3 b3)]
+    [b27 : Bytes27 (Bytes27 b9 b9 b9)]
+    (+ (+ (call-f3 1.0 2.0 3.0 w24) (call-f4 (cast 1.0 : f32) 2.0 (cast 3.0 : f32) 4.0 b27))
+       (+ (call-full 1.0 2.0 3.0 4.0 5.0 6.0 7.0 8.0 9 w24 w40)
+          (copy40-extra w40)))))"]
+    [u (src-unit (& src) (be_state.CompilerBackendTarget.Windows) 2)]
+    [printed (mir_print.mir-object-unit-print-asm (& u))]
+    [assembled (unwrap-object (mir_obj.mir-object-unit-assemble (& u) false))]
+    [seen-f3 : bool false]
+    [seen-f4 : bool false]
+    [seen-full : bool false]
+    (for [fi (iterator.range 0 u.fn-units.len)]
+      (let
+        [fu (& (array-ref u.fn-units.slots fi))]
+        [sym (& fu.symbol)]
+        [lo : i64 fu.instr-start]
+        [hi : i64 (+ fu.instr-start fu.instr-len)]
+        (cond
+          [(string.contains sym "_call_f3")
+            (set! seen-f3 true)
+            (let
+              [loads : i64 0]
+              (for [k (iterator.range lo hi)]
+                (let
+                  [ins : mir_obj.MirInstr (array-ref u.fn-instrs.slots k)]
+                  [op : i64 (cast ins.op : i64)]
+                  (when
+                    (= op mir_obj.mir-op-load-xmm)
+                    (+= loads 1)
+                    (test.assert-i64-eq
+                      (cast ins.dst : i64)
+                      3
+                      "Win64 call-f3 CopyBytes must use %xmm3 (not live %xmm2)"))
+                  (when
+                    (= op mir_obj.mir-op-store-xmm)
+                    (test.assert-i64-eq
+                      (cast ins.src2 : i64)
+                      3
+                      "Win64 call-f3 CopyBytes store must match %xmm3"))))
+              (test.assert-true
+                (> loads 0)
+                "Win64 call-f3 emits 16-byte movups CopyBytes"))]
+          [(string.contains sym "_call_f4")
+            (set! seen-f4 true)
+            (let
+              [loads : i64 0]
+              (for [k (iterator.range lo hi)]
+                (let
+                  [ins : mir_obj.MirInstr (array-ref u.fn-instrs.slots k)]
+                  [op : i64 (cast ins.op : i64)]
+                  (when
+                    (= op mir_obj.mir-op-load-xmm)
+                    (+= loads 1)
+                    (test.assert-i64-eq
+                      (cast ins.dst : i64)
+                      4
+                      "Win64 call-f4 CopyBytes must use %xmm4 (not live %xmm2/%xmm3)"))
+                  (when
+                    (= op mir_obj.mir-op-store-xmm)
+                    (test.assert-i64-eq
+                      (cast ins.src2 : i64)
+                      4
+                      "Win64 call-f4 CopyBytes store must match %xmm4"))))
+              (test.assert-true
+                (> loads 0)
+                "Win64 call-f4 emits 16-byte movups CopyBytes"))]
+          [(string.contains sym "_call_full")
+            (set! seen-full true)
+            (let
+              [loads : i64 0]
+              [thunks : i64 0]
+              (for [k (iterator.range lo hi)]
+                (let
+                  [ins : mir_obj.MirInstr (array-ref u.fn-instrs.slots k)]
+                  [op : i64 (cast ins.op : i64)]
+                  (when
+                    (and
+                      (= op mir_obj.mir-op-load-xmm)
+                      (!= (cast ins.src1 : i64) 4))
+                    (+= loads 1)
+                    (let
+                      [xr : i64 (cast ins.dst : i64)]
+                      (test.assert-true
+                        (and (!= xr 2) (!= xr 3) (< xr 6))
+                        "Win64 call-full inline CopyBytes must not clobber live %xmm2/%xmm3 or callee-saved %xmm6..15")))
+                  (when
+                    (and
+                      (= op mir_obj.mir-op-call-sym)
+                      (string.is-string-prefix-at
+                        (& (array-ref u.fn-syms.slots ins.imm))
+                        "tl_copy_chunks_"
+                        0))
+                    (+= thunks 1)
+                    (let
+                      [tsym (& (array-ref u.fn-syms.slots ins.imm))]
+                      [hdr (str_cat.str-cat tsym ":\n")]
+                      [hlen : i64 (string.string-length (& hdr))]
+                      [alen : i64 (string.string-length (& u.legacy-asm))]
+                      [pos : i64 -1]
+                      (for [p (iterator.range 0 (+ (- alen hlen) 1))]
+                        (when
+                          (string.is-string-prefix-at
+                            (& u.legacy-asm)
+                            (& hdr)
+                            p)
+                          (set! pos p)
+                          (break)))
+                      (test.assert-true
+                        (>= pos 0)
+                        "Win64 call-full copy thunk body is emitted")
+                      (let
+                        [end : i64 alen]
+                        (for [p (iterator.range (+ pos hlen) alen)]
+                          (when
+                            (string.is-string-prefix-at
+                              (& u.legacy-asm)
+                              "    ret\n"
+                              p)
+                            (set! end p)
+                            (break)))
+                        (let
+                          [body
+                            (string.substring (& u.legacy-asm) pos (- end pos))]
+                          (test.assert-true
+                            (and
+                              (not (string.contains (& body) "%xmm2"))
+                              (not (string.contains (& body) "%xmm3")))
+                            "Win64 call-full copy thunk must not clobber live %xmm2/%xmm3")))))))
+              (test.assert-true
+                (> loads 0)
+                "Win64 call-full emits inline 16-byte movups CopyBytes")
+              (test.assert-true
+                (> thunks 0)
+                "Win64 call-full emits a non-clobbering copy thunk for Words40"))]
+          [else unit])))
+    (test.assert-true
+      (and seen-f3 seen-f4 seen-full)
+      "Win64 stack-aggregate float-arg functions lower via MIR")
+    (test.assert-true
+      (string.contains (& printed) "movups (%r9), %xmm3")
+      "Win64 call-f3 prints movups (%r9), %xmm3")
+    (test.assert-true
+      (not (string.contains (& printed) "movups (%r9), %xmm2"))
+      "Win64 call-f3 never prints movups (%r9), %xmm2")
+    (match (mir_print.mir-object-unit-verify-print-parity
+      (& u)
+      false
+      (& assembled.bytes))
+      [(Ok _) unit]
+      [(Err msg) (io.panic msg)]))
+  ;; When all four volatile allocatable XMM homes (%xmm2..%xmm5) are live
+  ;; across a CopyBytes on Win64, inline copy falls back to reserved %xmm0
+  ;; (never touching callee-saved %xmm6..%xmm15) and declines %xmm2-5 thunks.
+  (let
+    [ir-text
+      "extern @g symbol \"g\" : (-> i64) abi c
+function @copy_all4_xmm(dst=%0:(Ptr i64), src=%1:(Ptr i64), a=%2:f64, b=%3:f64, c=%4:f64, d=%5:f64) -> f64 vars 20 {
+entry:
+  %6 = add %2, %3 : f64
+  %7 = sub %4, %5 : f64
+  %8 = mul %2, %4 : f64
+  %9 = add %3, %5 : f64
+  copy_bytes %0, %1, 64
+  copy_bytes %0, %1, 24
+  %10 = add %6, %7 : f64
+  %11 = add %8, %9 : f64
+  %12 = add %10, %11 : f64
+  %13 = eq %0, %1 : bool
+  branch %13, slow, done
+slow:
+  %14 = call g() : i64
+  jump done
+done:
+  return %12
+}
+function @copy_all4_site2(dst=%0:(Ptr i64), src=%1:(Ptr i64)) -> i64 vars 6 {
+entry:
+  %2 = call g() : i64
+  copy_bytes %0, %1, 64
+  return %2
+}"]
+    [u (ir-unit (& ir-text) (be_state.CompilerBackendTarget.Windows) 2 true)]
+    [fu (& (array-ref u.fn-units.slots 0))]
+    [lo : i64 fu.instr-start]
+    [hi : i64 (+ fu.instr-start fu.instr-len)]
+    [loads : i64 0]
+    (for [k (iterator.range lo hi)]
+      (let
+        [ins : mir_obj.MirInstr (array-ref u.fn-instrs.slots k)]
+        [op : i64 (cast ins.op : i64)]
+        (when
+          (and (= op mir_obj.mir-op-load-xmm) (!= (cast ins.src1 : i64) 4))
+          (+= loads 1)
+          (test.assert-i64-eq
+            (cast ins.dst : i64)
+            0
+            "Win64 CopyBytes with %xmm2..%xmm5 live falls back to volatile %xmm0"))
+        (when
+          (= op mir_obj.mir-op-call-sym)
+          (test.assert-true
+            (not
+              (string.is-string-prefix-at
+                (& (array-ref u.fn-syms.slots ins.imm))
+                "tl_copy_chunks_"
+                0))
+            "Win64 CopyBytes with %xmm2..%xmm5 live declines %xmm2-5 copy thunk"))))
+    (test.assert-true
+      (>= loads 5)
+      "Win64 copy_all4_xmm emits inline 16-byte movups for 64B + 24B copies")))
