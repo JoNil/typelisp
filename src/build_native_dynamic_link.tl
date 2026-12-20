@@ -41,12 +41,20 @@
   (profile n.NativeToolchainProfile)
   (bindings rv.ToolchainRootBindings))
 
-;: `Ok` carries the profile's provenance line and stable generation. `Interrupted`: the link's
+;; Only an already sealed and revalidated generation can give a package hit.
+;; A store miss commits us to rebuilding before we run discovery, even if it
+;; reproduces exactly the generation in the previous runtime transcript.
+(defstruct ProfileUse
+  (provenance String)
+  (generation String)
+  (reused? bool))
+
+;: `Interrupted`: the link's
 ;: cancel scope was interrupted while discovery probed the C driver; the
 ;: running probe tree was terminated.
 (defenum ProfileResult
   (:must-use)
-  (Ok SealedProfile String String)
+  (Ok SealedProfile ProfileUse)
   (Err String)
   (Interrupted))
 
@@ -228,8 +236,10 @@
                   (return
                     (Ok
                       sealed
-                      "toolchain profile: reused, 0 probes"
-                      stored.generation))))]
+                      (ProfileUse
+                        "toolchain profile: reused, 0 probes"
+                        stored.generation
+                        true)))))]
             [(Stale _) unit])]
         [(ErrPinnedExecutable _) unit]))
     (match (discover-profile driver-path scratch cancel)
@@ -273,11 +283,13 @@
                     (& sealed.bindings))))]
             (Ok
               sealed
-              (cat.str-cat
-                "toolchain profile: discovered, "
-                (string.int->string probes)
-                " probes")
-              generation)))])))
+              (ProfileUse
+                (cat.str-cat
+                  "toolchain profile: discovered, "
+                  (string.int->string probes)
+                  " probes")
+                generation
+                false))))])))
 
 ;: The selected stored profile (#7368): the generation this process
 ;: already loaded and revalidated, read again from `store` (its digests pin
@@ -313,11 +325,13 @@
           [else
             (Ok
               sealed
-              (cat.str-cat
-                "toolchain profile: selected "
-                (string.copy id)
-                ", 0 probes")
-              stored.generation)]))]))
+              (ProfileUse
+                (cat.str-cat
+                  "toolchain profile: selected "
+                  (string.copy id)
+                  ", 0 probes")
+                stored.generation
+                true))]))]))
 
 ;; The host path of a profile path: its root's binding joined with it.
 (define (host-path [s : (& s SealedProfile)] [path : (& n.NativePathRef)]) : String
@@ -348,6 +362,7 @@
 ;; The ordered link inputs, each with its as-needed state, and the files a
 ;; linker script or a DSO's DT_NEEDED may name.
 (defstruct Inputs
+  (remaining i64)
   (direct sources.Vec)
   (as-needed bools.Vec)
   (group-start i64)
@@ -362,6 +377,18 @@
   [as-needed : bool]) : unit
   (sources.push-ref! (&mut inputs.direct) source)
   (bools.push-ref! (&mut inputs.as-needed) as-needed))
+
+(define (read-direct!
+  [inputs : (&mut Inputs)]
+  [path : String]
+  [as-needed : bool]) : LinkResult
+  (let
+    [source (driver.read-source path (&mut inputs.remaining))]
+    (match (& source.data)
+      [(Err why) (return (Err (string.copy why)))]
+      [_ unit])
+    (push! inputs source as-needed)
+    (Ok)))
 
 (define (position-rank [position : (& n.InputPosition)]) : i64
   (match position
@@ -389,7 +416,7 @@
                 (cat.str-cat
                   "toolchain profile lacks the file of input row "
                   (string.copy (& row.file-id))))))
-          (push! inputs (driver.read-source path) row.as-needed)))))
+          (try (read-direct! inputs path row.as-needed))))))
   (Ok))
 
 ;; `-lNAME` as GNU ld finds it: `libNAME.so`, then `libNAME.a`, in each
@@ -481,7 +508,7 @@
             (unless
               (contains-path? (& inputs.named) (& found))
               (let
-                [child (driver.read-source found)]
+                [child (driver.read-source found (&mut inputs.remaining))]
                 (try (script-files! inputs dirs (& child) (+ depth 1)))
                 (sources.push-ref! (&mut inputs.named) child)))))
         (Ok)])))
@@ -519,7 +546,8 @@
 ;; unlike its staging path, is fixed before the package checks freshness.
 (defstruct Plan
   (request driver.Request)
-  (object i64))
+  (object i64)
+  (remaining i64))
 
 (defenum PlanResult
   (:must-use)
@@ -538,7 +566,15 @@
   [raw-args : (& process.ProcessStringList)]
   [archives : (& process.ProcessStringList)]) : PlanResult
   (let
-    [inputs : Inputs (Inputs (sources.new) (bools.new) -1 -1 (sources.new) -1)]
+    [inputs : Inputs
+      (Inputs
+        driver.max-link-bytes
+        (sources.new)
+        (bools.new)
+        -1
+        -1
+        (sources.new)
+        -1)]
     [dirs : svec.Vec (svec.new)]
     [listed : svec.Vec (env.path-split-with-separator-vec library-path ":")]
     (for [i (iterator.range 0 (process.args-count search-dirs))]
@@ -589,7 +625,7 @@
                   " (the toolchain profile declares no library search root)"
                   "")))))
         (let
-          [source (driver.read-source path)]
+          [source (driver.read-source path (&mut inputs.remaining))]
           (try (script-files! (&mut inputs) (& dirs) (& source) 0))
           (push! (&mut inputs) source false))))
     ;; `--as-needed` holds for the program's later inputs; `--no-undefined`
@@ -603,11 +639,10 @@
             [(string.eq (& arg) "-Wl,--as-needed") (set! as-needed true)]
             [(string.eq (& arg) "-Wl,--no-as-needed") (set! as-needed false)]
             [(string.eq (& arg) "-Wl,--no-undefined") unit]
+            ;; Raw scripts resolve against the driver's explicit inventory.
+            ;; Only -l libraries introduce additional search-path lookups.
             [(input-path? (& arg))
-              (let
-                [source (driver.read-source arg)]
-                (try (script-files! (&mut inputs) (& dirs) (& source) 0))
-                (push! (&mut inputs) source as-needed))]
+              (try (read-direct! (&mut inputs) arg as-needed))]
             [else
               (return
                 (Err
@@ -616,10 +651,11 @@
                     arg
                     "` has no internal dynamic-link rendering: only an existing object, archive or shared object path, -Wl,--as-needed, -Wl,--no-as-needed and -Wl,--no-undefined are linked")))])))
       (for [i (iterator.range 0 (process.args-count archives))]
-        (push!
-          (&mut inputs)
-          (driver.read-source (string.copy (process.args-ref archives i)))
-          as-needed)))
+        (try
+          (read-direct!
+            (&mut inputs)
+            (string.copy (process.args-ref archives i))
+            as-needed))))
     (set! inputs.group-end inputs.direct.len)
     (try (profile-rows! (&mut inputs) s 1))
     (try (profile-rows! (&mut inputs) s 2))
@@ -635,7 +671,7 @@
                 (contains-path? (& inputs.direct) (& path))
                 (sources.push-ref!
                   (&mut inputs.named)
-                  (driver.read-source path))))]
+                  (driver.read-source path (&mut inputs.remaining)))))]
           [_ unit])))
     (Ok
       (Plan
@@ -672,7 +708,8 @@
           (if debug?
             inputs.object
             -1))
-        inputs.object))))
+        inputs.object
+        inputs.remaining))))
 
 (define (bool-array [values : (& bools.Vec)]) : (__tl_dyn-array bool)
   (let
@@ -751,7 +788,7 @@
 (define (link! [plan : (&mut Plan)] [obj : (& str)] [out : (& str)]) : LinkResult
   (set!
     (array-ref plan.request.inputs.slots plan.object)
-    (driver.read-source (string.copy obj)))
+    (driver.read-source (string.copy obj) (&mut plan.remaining)))
   (match (driver.link (&mut plan.request))
     [(Err why) (Err why)]
     [(Ok image)

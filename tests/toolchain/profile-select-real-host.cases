@@ -147,6 +147,68 @@ exec env {{env}} "{{compiler}}" {{build}}
 exit 0
 stdout contains Fresh {{bin}}
 
+# Raw scripts can name other explicit inputs by basename, with no search
+# directory. Supplying only an ambient match must not add a new input.
+step raw-script-inventory
+sh printf 'INPUT(libx.a)\n' > "{{dir}}/w.so"
+sh ln -s 11.a "{{dir}}/libx.a"
+exec env {{env}} "{{compiler}}" build "{{dir}}/scripted/src/main.tl" -o "{{dir}}/raw" --link-arg "{{dir}}/w.so" --link-arg "{{dir}}/libx.a"
+exit 0
+exec "{{dir}}/raw"
+exit 11
+exec env {{env}} LIBRARY_PATH="{{dir}}" "{{compiler}}" build "{{dir}}/scripted/src/main.tl" -o "{{dir}}/raw-missing" --link-arg "{{dir}}/w.so"
+exit 1
+stderr contains libx.a
+
+# No writer exists. An open that blocks while signals are masked would
+# require SIGKILL and fail the exact exit-status check.
+step selected-script-fifo
+sh rm "{{vendor}}/libhidden.a" && mkfifo "{{vendor}}/libhidden.a"
+exec timeout -k 2 15 env {{env}} "{{compiler}}" {{build}}
+exit 1
+stderr contains libhidden.a
+stdout not-contains Fresh
+exec timeout -k 2 15 env {{env}} "{{compiler}}" build "{{dir}}/scripted/src/main.tl" -o "{{dir}}/raw-fifo" --link-arg "{{vendor}}/libhidden.a"
+exit 1
+stderr contains libhidden.a
+sh printf 'INPUT ( libhidden.a )\n' > "{{vendor}}/libwrap.so"
+exec timeout -k 2 15 env {{env}} "{{compiler}}" {{build}}
+exit 1
+stderr contains cannot find libhidden.a
+sh mkfifo "{{vendor}}/libtl_fifo.so"
+exec timeout -k 2 15 env {{env}} "{{compiler}}" build "{{dir}}/scripted/src/main.tl" -o "{{dir}}/direct-fifo" --link-search "{{vendor}}" --link-lib tl_fifo
+exit 1
+stderr contains cannot find -ltl_fifo
+sh rm "{{vendor}}/libtl_fifo.so" "{{vendor}}/libhidden.a"
+
+# Limit address space (the compiler reserves 1 GiB for its stack). Reject
+# the first member before looking up the missing second one. At exactly
+# the archive ceiling the script and startup rows still consume budget.
+step selected-script-bounds
+sh printf 'INPUT ( libhidden.a missing.a )\n' > "{{vendor}}/libwrap.so"
+sh printf '!<arch>\n' > "{{vendor}}/libhidden.a" && truncate -s 5G "{{vendor}}/libhidden.a"
+exec bash -c 'ulimit -v 2097152 && exec "$@"' fixture env {{env}} "{{compiler}}" {{build}}
+exit 1
+stderr contains libhidden.a: link input exceeds reader byte limit
+sh truncate -s 512M "{{vendor}}/libhidden.a"
+exec bash -c 'ulimit -v 2097152 && exec "$@"' fixture env {{env}} "{{compiler}}" {{build}}
+exit 1
+stderr contains libhidden.a: link inputs exceed aggregate byte limit
+sh printf 'INPUT ( unused )\n' > "{{vendor}}/libhidden.a" && truncate -s 65537 "{{vendor}}/libhidden.a"
+exec env {{env}} "{{compiler}}" {{build}}
+exit 1
+stderr contains libhidden.a: link input exceeds reader byte limit
+sh cp "{{bin}}" "{{vendor}}/libhidden.a" && truncate -s 67108865 "{{vendor}}/libhidden.a"
+exec env {{env}} "{{compiler}}" {{build}}
+exit 1
+stderr contains libhidden.a: link input exceeds reader byte limit
+sh printf '\003' | dd of="{{vendor}}/libhidden.a" bs=1 seek=16 conv=notrunc 2>/dev/null
+exec env {{env}} "{{compiler}}" {{build}}
+exit 1
+stderr contains libhidden.a: link input exceeds reader byte limit
+sh rm "{{vendor}}/libhidden.a"
+sh for suffix in '' .runtime-inputs .s .o; do cmp "{{bin}}$suffix" "{{dir}}/saved/scripted$suffix" || exit 1; done
+
 # Unselected driver. A bare nested script comes from LIBRARY_PATH. Its -l
 # first resolves there, then a new candidate on the declared path wins.
 step unselected-script

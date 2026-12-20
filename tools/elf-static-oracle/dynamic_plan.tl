@@ -24,7 +24,7 @@
 ;; The arguments from `first` up to `--` (`before`) or after it: the link's
 ;; inputs in order, then the profile files a linker script or DT_NEEDED may
 ;; name.
-(define (arg-sources [first : i64] [before : bool]) : sources.Vec
+(define (arg-sources [first : i64] [before : bool] [remaining : (&mut i64)]) : sources.Vec
   (let
     [split : i64 (io.arg-count)]
     (for [i (iterator.range first (io.arg-count))]
@@ -44,7 +44,9 @@
           (io.arg-count))]
       [files : sources.Vec (sources.new)]
       (for [i (iterator.range start end)]
-        (sources.push-ref! (&mut files) (driver.read-source (io.arg i))))
+        (sources.push-ref!
+          (&mut files)
+          (driver.read-source (io.arg i) remaining)))
       files)))
 
 ;; The driver request of a link under the glibc-style profile of `semantic`.
@@ -56,14 +58,16 @@
   (let
     [semantic : native.NativeLinkSemanticInput
       (semantic (& policy.output) relro)]
+    [remaining driver.max-link-bytes]
+    [direct (arg-sources first true (&mut remaining))]
     (driver.Request
       policy
       semantic
-      (arg-sources first true)
+      direct
       (__tl_make-array bool 0)
       0
       0
-      (arg-sources first false)
+      (arg-sources first false (&mut remaining))
       entry
       -1)))
 

@@ -2344,7 +2344,7 @@
 ;; builds use the same preparation immediately before linking.
 (defenum SourceToolDynamicLink
   (Other)
-  (Prepared native_dynamic.Plan String String))
+  (Prepared native_dynamic.Plan native_dynamic.ProfileUse))
 
 (define (source-tool-prepare-dynamic-link!
   [tools : (& native_tools.SourceToolBindings)]
@@ -2389,7 +2389,7 @@
     [(Err why)
       (source-tool-link-plan! target (& inputs.origins) "")
       (Err (source-tool-dynamic-link-error target inputs why))]
-    [(Ok sealed provenance generation)
+    [(Ok sealed profile)
       (match (native_dynamic.link-inputs
         (& sealed)
         debug?
@@ -2404,7 +2404,7 @@
         (& inputs.raw-args)
         (& inputs.archives))
         [(Ok plan)
-          (set! (deref dynamic) (Prepared plan provenance generation))
+          (set! (deref dynamic) (Prepared plan profile))
           (Ok)]
         [(Err why)
           (source-tool-link-plan! target (& inputs.origins) "")
@@ -2537,7 +2537,7 @@
     [(Linux)
       (source-tool-link-plan! target (& link-inputs.origins) "")
       (match (replace! (deref dynamic) (Other))
-        [(Prepared plan provenance _)
+        [(Prepared plan profile)
           (return
             (source-tool-dynamic-link!
               target
@@ -2545,7 +2545,7 @@
               (& bin-path)
               (& link-inputs)
               (&mut plan)
-              provenance))]
+              profile.provenance))]
         [(Other) unit])
       (let
         [capacity : String ""]

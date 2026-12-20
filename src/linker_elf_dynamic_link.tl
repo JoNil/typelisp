@@ -24,7 +24,9 @@
 (import (vector.vector bind.Provider core) as provider_vec)
 (import stdlib.byte_buf)
 (import stdlib.fs)
-(import stdlib.io)
+(cfg (not windows) (import stdlib.io))
+(cfg (not windows) (import stdlib.fs_rooted_linux as lx))
+(cfg windows (import stdlib.fs_rooted_windows as wx))
 (import stdlib.iterator)
 (import stdlib.string)
 (import stdlib.str_cat_runtime as cat)
@@ -42,36 +44,183 @@
 
 (import (vector.vector Source core) as sources)
 
-(define (read-data [path : (& str)]) : SourceData
-  (match (io.try-read-file path)
-    [(ErrIoBytes why) (Err (cat.str-cat path ": " (io.error-message why)))]
-    [(OkIoBytes bytes)
-      (let
-        [kind (kind-of (& bytes.slots))]
-        ;; ELF and script readers take the whole array. Never let a short
-        ;; read expose more bytes than package freshness fingerprints.
-        (when
-          (!= bytes.len (array-length bytes.slots))
-          (return
-            (Err
-              (cat.str-cat
-                path
-                (cond
-                  [(= bytes.len 0) ": empty link input"]
-                  [(= kind kind-dso) ": short DSO read"]
-                  [else ": short read"])))))
-        (if (= kind kind-script)
-          (match (script.read-linker-script
-            path
-            (& bytes.slots)
-            (& (script.default-limits)))
-            [(Err why) (Err why.message)]
-            [(Ok parsed) (Script bytes parsed)])
-          (Binary bytes kind)))]))
+;; One budget for all retained input bytes, including repeated rows, scripts,
+;; named files and the eventual program object. Charge by subtraction before
+;; allocating the body. The archive ceiling also bounds the complete link.
+(define max-link-bytes : i64
+  input.max-input)
 
-(define (read-source [path : String]) : Source
+(cfg
+  (not windows)
+  (defstruct Reader
+    (:cleanup drop-reader)
+    (file lx.FsLinuxRootedReadFile (:owned))))
+
+(cfg
+  windows
+  (defstruct Reader
+    (:cleanup drop-reader)
+    (file wx.Reader (:owned))))
+
+;; These paths are ordinary linker operands. Let Linux follow symlinks
+;; (including merged-/usr aliases), but never block opening a substituted
+;; FIFO. The rooted reader owns the descriptor and checks its kind by fstat.
+(cfg
+  (not windows)
+  (define (open-reader [path : (& str)]) : Reader
+    (let
+      [name (io.c-string path)]
+      ;; The NUL-free path was checked before conversion. The terminated
+      ;; buffer lives through openat and admission consumes the result once.
+      (unsafe
+        (Reader
+          (lx.linux-rooted-admit-reader
+            (lx.linux-rooted-raw-openat
+              lx.fs-linux-rooted-at-fdcwd
+              (io.array-const-ptr name)
+              (bit-or
+                lx.fs-linux-rooted-o-nonblock
+                lx.fs-linux-rooted-o-cloexec))
+            false))))))
+
+(cfg
+  windows
+  (define (open-reader [path : (& str)]) : Reader
+    (with
+      ([dir
+          (wx.open-root (& (fs.dirname path)) wx.never-cancel)
+          wx.drop-directory])
+      (Reader
+        (wx.open-reader (& dir) (& (fs.basename path)) 255 wx.never-cancel)))))
+
+(define (reader-size [reader : (& Reader)]) : i64
+  (cfg
+    windows
+    (let
+      [result (wx.reader-info (& reader.file))]
+      [info (tuple-ref result 1)]
+      (if (wx.ok-outcome?
+        (wx.reader-info-outcome (tuple-ref result 0) (& info)))
+        info.length
+        -1))
+    (let
+      [info (lx.linux-rooted-inspect-metadata (& reader.file))]
+      (if (lx.linux-rooted-result-ok? info.result)
+        info.length
+        -1))))
+
+(define (read-chunk! [reader : (&mut Reader)] [dest : (&mut bytes)] [n : i64]) : i64
+  (cfg
+    windows
+    (match (wx.read-into! (&mut reader.file) dest n wx.never-cancel)
+      [(Progress count) count]
+      [(EndOfFile) 0]
+      [_ -1])
+    (let
+      [read
+        (lx.linux-rooted-read-file-into!
+          (&mut reader.file)
+          dest
+          n
+          lx.linux-rooted-never-cancelled)]
+      (if (lx.linux-rooted-read-into-ok? (& read))
+        (lx.linux-rooted-read-into-count (& read))
+        -1))))
+
+(define (fill!
+  [reader : (&mut Reader)]
+  [buf : (&mut byte_buf.ByteBuf)]
+  [start : i64]) : bool
   (let
-    [data (read-data (& path))]
+    [pos start]
+    (while (< pos buf.len)
+      (let
+        [left (- buf.len pos)]
+        [n
+          (if (> left 1048576)
+            1048576
+            left)]
+        [count
+          (read-chunk!
+            reader
+            (byte_buf.bytes-mut-slice-view (byte_buf.as-mut-bytes buf) pos n)
+            n)]
+        (when (<= count 0) (return false))
+        (+= pos count)))
+    true))
+
+(define (input-limit [kind : i64]) : i64
+  (cond
+    [(= kind kind-archive) (archive-limits).max-input-bytes]
+    [(= kind kind-object) (elf.default-limits).max-input-bytes]
+    [(= kind kind-dso) (dso.default-limits).max-input-bytes]
+    [else (script.default-limits).max-bytes]))
+
+;; Classify on just the magic and e_type, then read the remaining bytes on
+;; the same handle. Confirm EOF even when the reported length was exact.
+(define (read-data [path : (& str)] [remaining : (&mut i64)]) : SourceData
+  (unless
+    (and
+      (< (string.index-of-byte path 0 (cast 0 : u8)) 0)
+      (= (fs.file-kind-status path) fs.fs-file-kind-regular-code))
+    (return (Err (cat.str-cat path ": expected a regular link input"))))
+  (with
+    ([reader (open-reader path) drop-reader])
+    (let
+      [size (reader-size (& reader))]
+      (when
+        (< size 0)
+        (return (Err (cat.str-cat path ": cannot open regular link input"))))
+      (when (= size 0) (return (Err (cat.str-cat path ": empty link input"))))
+      (let
+        [prefix
+          (if (< size 18)
+            size
+            18)]
+        [head (byte_buf.from-array (__tl_make-array u8 prefix))]
+        (unless
+          (fill! (&mut reader) (&mut head) 0)
+          (return (Err (cat.str-cat path ": short link input header"))))
+        (let
+          [kind (kind-of (& head.slots))]
+          (when
+            (> size (input-limit kind))
+            (return
+              (Err (cat.str-cat path ": link input exceeds reader byte limit"))))
+          (when
+            (> size (deref remaining))
+            (return
+              (Err
+                (cat.str-cat path ": link inputs exceed aggregate byte limit"))))
+          (-= (deref remaining) size)
+          (let
+            [bytes (byte_buf.from-array (__tl_make-array u8 size))]
+            (for [i (iterator.range 0 prefix)]
+              (set! (array-ref bytes.slots i) (array-ref head.slots i)))
+            (unless
+              (and
+                (fill! (&mut reader) (&mut bytes) prefix)
+                (=
+                  (read-chunk!
+                    (&mut reader)
+                    (byte_buf.as-mut-bytes (&mut head))
+                    1)
+                  0)
+                (= (reader-size (& reader)) size))
+              (return
+                (Err (cat.str-cat path ": link input changed or read failed"))))
+            (if (= kind kind-script)
+              (match (script.read-linker-script
+                path
+                (& bytes.slots)
+                (& (script.default-limits)))
+                [(Err why) (Err why.message)]
+                [(Ok parsed) (Script bytes parsed)])
+              (Binary bytes kind))))))))
+
+(define (read-source [path : String] [remaining : (&mut i64)]) : Source
+  (let
+    [data (read-data (& path) remaining)]
     (Source path data)))
 
 ;: One link. `inputs` are used in order, as on a GNU ld command line; an

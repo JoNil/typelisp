@@ -5947,7 +5947,7 @@
   [dynamic : (& build_run_core.SourceToolDynamicLink)])
   (:cold) : ResultBuildString
   (match dynamic
-    [(Prepared plan _ generation)
+    [(Prepared plan profile)
       (let
         [request (& plan.request)]
         [direct request.inputs.len]
@@ -5956,7 +5956,7 @@
             (text_buf.empty)
             (build-package-transcript-field
               "dynamic-profile"
-              (string.copy generation)))]
+              (string.copy (& profile.generation))))]
         (for [i (iterator.range 0 (+ direct request.profile-files.len))]
           (when (= i plan.object) (continue))
           (let
@@ -7659,6 +7659,9 @@
         (let
           [runtime-dirty : bool
             (or
+              (match (& dynamic)
+                [(Prepared _ profile) (not profile.reused?)]
+                [(Other) false])
               (not (string.eq (& retired-pdb) ""))
               (not
                 (build-package-runtime-assembly-fresh?
