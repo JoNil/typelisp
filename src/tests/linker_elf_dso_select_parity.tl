@@ -219,7 +219,9 @@
         [path : String (io.arg i)]
         (if (string.eq (& path) "--")
           (set! profile true)
-          (match (driver.read-body (&mut (driver.new-file (& path))))
+          (match (driver.read-body
+            (&mut (driver.new-file (& path)))
+            (driver.read-data (& path)))
             [(Err message) (return (Err message))]
             [(Ok body)
               (let

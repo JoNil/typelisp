@@ -2340,26 +2340,30 @@
     [(Ok) (Ok)]
     [(Err why) (Err (source-tool-output-write-error why))]))
 
-;; A C-runtime link (`--link-lib`, `--link-search` or `--link-arg`) is the
-;; internal dynamic ET_EXEC link under the sealed dyn-nonpie profile of the
-;; configured C driver, which probes run in a private directory beside the
-;; object (absolute: a package build names it relative to the invocation),
-;; inside `cancel`. `-l` also searches the dispatch-time LIBRARY_PATH, as the
-;; driver's link did.
-(define (source-tool-dynamic-link!
+;; A package prepares its dynamic inputs before checking freshness. Source
+;; builds use the same preparation immediately before linking.
+(defenum SourceToolDynamicLink
+  (Other)
+  (Prepared native_dynamic.Plan String String))
+
+(define (source-tool-prepare-dynamic-link!
   [tools : (& native_tools.SourceToolBindings)]
   [target : be_state.CompilerBackendTarget]
-  [obj-path : String]
-  [bin-path : String]
+  [obj-path : (& str)]
   [inputs : (& SourceToolLinkInputs)]
   [debug? : bool]
-  [cancel : (& SourceToolCancel)])
+  [cancel : (& SourceToolCancel)]
+  [dynamic : (&mut SourceToolDynamicLink)])
   (:cold) : SourceToolCommandStatus
+  (unless (source-tool-linux-crt-entry? target inputs) (return (Ok)))
   (let
     [why : String (native_tools.selection-problem tools)]
     (unless
       (string.eq (& why) "")
-      (return (source-tool-dynamic-link-failed target inputs why))))
+      (source-tool-link-plan! target (& inputs.origins) "")
+      (return (Err (source-tool-dynamic-link-error target inputs why)))))
+  ;; Discovery probes in a private directory beside the object, under the
+  ;; caller's cancellation scope. Use the dispatch-time LIBRARY_PATH.
   (match (match (& tools.selection)
     [(ProfileSealed selected)
       (native_dynamic.selected-profile
@@ -2371,7 +2375,7 @@
         (& (process.command-executable (& tools.crt-linker)))
         (&
           (native_tools.compiler-invocation-path
-            (& (fs.dirname (& obj-path)))
+            (& (fs.dirname obj-path))
             (& tools.cwd)))
         (&
           (match cancel
@@ -2379,14 +2383,16 @@
             [(Cancel mask cancelled?)
               (native_dynamic.CancelScope mask cancelled?)])))])
     [(Interrupted)
+      (source-tool-link-plan! target (& inputs.origins) "")
       (source-tool-native-event! "linker" target "typelisp-dynamic-elf-v1" -1)
       (Err (string.copy (& source-tool-interrupted-message)))]
-    [(Err why) (source-tool-dynamic-link-failed target inputs why)]
-    [(Ok sealed provenance)
-      (match (native_dynamic.link!
+    [(Err why)
+      (source-tool-link-plan! target (& inputs.origins) "")
+      (Err (source-tool-dynamic-link-error target inputs why))]
+    [(Ok sealed provenance generation)
+      (match (native_dynamic.link-inputs
         (& sealed)
-        (& obj-path)
-        (& bin-path)
+        debug?
         (& inputs.libs)
         (& inputs.search-dirs)
         (&
@@ -2396,32 +2402,43 @@
             [(EnvSomeString value) value]
             [EnvNoString (string.copy "")]))
         (& inputs.raw-args)
-        (& inputs.archives)
-        debug?)
-        [(Ok)
-          (source-tool-native-event!
-            "linker"
-            target
-            "typelisp-dynamic-elf-v1"
-            0)
-          (source-tool-write-link-explanation!
-            inputs
-            (&
-              (str_cat.str-cat
-                "link explanation v1\ndynamic ELF link under the C driver's sealed dyn-nonpie profile\n"
-                provenance
-                "\n")))]
-        [(Err why) (source-tool-dynamic-link-failed target inputs why)])]))
+        (& inputs.archives))
+        [(Ok plan)
+          (set! (deref dynamic) (Prepared plan provenance generation))
+          (Ok)]
+        [(Err why)
+          (source-tool-link-plan! target (& inputs.origins) "")
+          (Err (source-tool-dynamic-link-error target inputs why))])]))
 
-(define (source-tool-dynamic-link-failed
+(define (source-tool-dynamic-link!
+  [target : be_state.CompilerBackendTarget]
+  [obj-path : (& str)]
+  [bin-path : (& str)]
+  [inputs : (& SourceToolLinkInputs)]
+  [plan : (&mut native_dynamic.Plan)]
+  [provenance : String])
+  (:cold) : SourceToolCommandStatus
+  (match (native_dynamic.link! plan obj-path bin-path)
+    [(Ok)
+      (source-tool-native-event! "linker" target "typelisp-dynamic-elf-v1" 0)
+      (source-tool-write-link-explanation!
+        inputs
+        (&
+          (str_cat.str-cat
+            "link explanation v1\ndynamic ELF link under the C driver's sealed dyn-nonpie profile\n"
+            provenance
+            "\n")))]
+    [(Err why) (Err (source-tool-dynamic-link-error target inputs why))]))
+
+(define (source-tool-dynamic-link-error
   [target : be_state.CompilerBackendTarget]
   [inputs : (& SourceToolLinkInputs)]
   [why : String])
-  (:cold) : SourceToolCommandStatus
+  (:cold) : String
   (source-tool-native-event! "linker" target "typelisp-dynamic-elf-v1" 1)
   (let
     [notes : String (source-tool-link-failure-notes (& why) inputs)]
-    (Err (str_cat.str-cat "Error: dynamic ELF link: " why notes))))
+    (str_cat.str-cat "Error: dynamic ELF link: " why notes)))
 
 (defenum ResultPeManifestRequest
   (:must-use)
@@ -2513,22 +2530,23 @@
   [debug? : bool]
   [pdb-name : String]
   [external-fallback : (&mut bool)]
-  [cancel : (& SourceToolCancel)])
+  [cancel : (& SourceToolCancel)]
+  [dynamic : (&mut SourceToolDynamicLink)])
   (:cold) : SourceToolCommandStatus
   (match target
     [(Linux)
       (source-tool-link-plan! target (& link-inputs.origins) "")
-      (when
-        (source-tool-linux-crt-entry? target (& link-inputs))
-        (return
-          (source-tool-dynamic-link!
-            tools
-            target
-            obj-path
-            bin-path
-            (& link-inputs)
-            debug?
-            cancel)))
+      (match (replace! (deref dynamic) (Other))
+        [(Prepared plan provenance _)
+          (return
+            (source-tool-dynamic-link!
+              target
+              (& obj-path)
+              (& bin-path)
+              (& link-inputs)
+              (&mut plan)
+              provenance))]
+        [(Other) unit])
       (let
         [capacity : String ""]
         (when
@@ -2755,7 +2773,8 @@
   [debug? : bool]
   [pdb-name : String]
   [external-fallback : (&mut bool)]
-  [cancel : (& SourceToolCancel)])
+  [cancel : (& SourceToolCancel)]
+  [dynamic : (&mut SourceToolDynamicLink)])
   (:cold) : SourceToolCommandStatus
   (let
     [_ (try (source-tool-assemble target asm-path (& obj-path)))]
@@ -2768,7 +2787,8 @@
       debug?
       pdb-name
       external-fallback
-      cancel)))
+      cancel
+      dynamic)))
 
 (define (source-tool-assemble-text-and-link
   [tools : (& native_tools.SourceToolBindings)]
@@ -2788,6 +2808,16 @@
       (try
         (with-scratch
           (mir_print.emit-obj object-unit target (& asm-path) (& obj-path))))]
+    [dynamic : SourceToolDynamicLink (Other)]
+    (try
+      (source-tool-prepare-dynamic-link!
+        tools
+        target
+        (& obj-path)
+        (& link-inputs)
+        debug?
+        (& (NoCancel))
+        (&mut dynamic)))
     (source-tool-link
       tools
       target
@@ -2797,7 +2827,8 @@
       debug?
       pdb-name
       (&mut fallback)
-      (& (NoCancel)))))
+      (& (NoCancel))
+      (&mut dynamic))))
 
 (define (source-tool-archive-profile [target : be_state.CompilerBackendTarget]) : String
   (archive.profile-name target))

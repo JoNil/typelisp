@@ -29,6 +29,51 @@
 (import stdlib.string)
 (import stdlib.str_cat_runtime as cat)
 
+;: The resolver owns each read through freshness lookup. Selection takes
+;: those same bytes, including for files named only by a script or DSO.
+(defenum SourceData
+  (Binary byte_buf.ByteBuf i64)
+  (Script byte_buf.ByteBuf script.LinkerScript)
+  (Err String))
+
+(defstruct Source
+  (path String)
+  (data SourceData))
+
+(import (vector.vector Source core) as sources)
+
+(define (read-data [path : (& str)]) : SourceData
+  (match (io.try-read-file path)
+    [(ErrIoBytes why) (Err (cat.str-cat path ": " (io.error-message why)))]
+    [(OkIoBytes bytes)
+      (let
+        [kind (kind-of (& bytes.slots))]
+        ;; ELF and script readers take the whole array. Never let a short
+        ;; read expose more bytes than package freshness fingerprints.
+        (when
+          (!= bytes.len (array-length bytes.slots))
+          (return
+            (Err
+              (cat.str-cat
+                path
+                (cond
+                  [(= bytes.len 0) ": empty link input"]
+                  [(= kind kind-dso) ": short DSO read"]
+                  [else ": short read"])))))
+        (if (= kind kind-script)
+          (match (script.read-linker-script
+            path
+            (& bytes.slots)
+            (& (script.default-limits)))
+            [(Err why) (Err why.message)]
+            [(Ok parsed) (Script bytes parsed)])
+          (Binary bytes kind)))]))
+
+(define (read-source [path : String]) : Source
+  (let
+    [data (read-data (& path))]
+    (Source path data)))
+
 ;: One link. `inputs` are used in order, as on a GNU ld command line; an
 ;: input whose `as-needed` entry is set (an empty array sets none) records
 ;: DT_NEEDED only when it resolves a reference (`--as-needed`), and the inputs
@@ -43,11 +88,11 @@
 (defstruct Request
   (policy bind.Policy)
   (semantic native.NativeLinkSemanticInput)
-  (inputs (__tl_dyn-array String))
+  (inputs sources.Vec)
   (as-needed (__tl_dyn-array bool))
   (group-start i64)
   (group-end i64)
-  (profile-files (__tl_dyn-array String))
+  (profile-files sources.Vec)
   (entry String)
   (debug-input i64))
 
@@ -105,11 +150,6 @@
         [(ViewReady view) (Ok (select.DsoInput view bytes))]
         [(ViewFailed error)
           (Err (cat.str-cat path ": unreadable DSO field " (& error.field)))])]))
-
-(define (script-body [path : (& str)] [bytes : (& b (__tl_dyn-array u8))]) : BodyResult
-  (match (script.read-linker-script path bytes (& (script.default-limits)))
-    [(Ok read) (Ok (select.ScriptInput read))]
-    [(Err error) (Err (string.copy (& error.message)))]))
 
 (define (archive-limits) : archive.ArchiveLimits
   (archive.ArchiveLimits input.max-input 16384 67108864 4 1048576 1 536870912))
@@ -211,25 +251,17 @@
         kind-object)]
     [else kind-script]))
 
-;: Read `file` and view it for selection by its contents (`kind-of`).
-(define (read-body [file : (&mut InputFile)]) : BodyResult
-  (match (io.try-read-file (& file.path))
-    [(ErrIoBytes e) (Err (io.error-message e))]
-    [(OkIoBytes contents)
-      (let
-        [kind : i64 (kind-of (& contents.slots))]
-        (when
-          (= kind kind-dso)
-          (when
-            (!= contents.len (array-length contents.slots))
-            (return (Err (cat.str-cat (& file.path) ": short DSO read"))))
-          (return (dso-body (& file.path) contents.slots)))
-        (set! file.contents contents)
-        (cond
-          [(= kind kind-archive) (archive-body file)]
-          [(= kind kind-object)
-            (object-body (& file.path) (& file.contents.slots))]
-          [else (script-body (& file.path) (& file.contents.slots))]))]))
+;: Selection consumes the script already parsed for name resolution.
+(define (read-body [file : (&mut InputFile)] [data : SourceData]) : BodyResult
+  (match data
+    [(Err why) (Err why)]
+    [(Script _ parsed) (Ok (select.ScriptInput parsed))]
+    [(Binary contents kind)
+      (when (= kind kind-dso) (return (dso-body (& file.path) contents.slots)))
+      (set! file.contents contents)
+      (if (= kind kind-archive)
+        (archive-body file)
+        (object-body (& file.path) (& file.contents.slots)))]))
 
 (define (new-file [path : (& str)]) : InputFile
   (InputFile
@@ -247,20 +279,23 @@
 
 (define (read-inputs!
   [request : (&mut select.SelectRequest)]
-  [link : (& l Request)]) : FilesResult
+  [link : (&mut l Request)]) : FilesResult
   (let
-    [count : i64 (array-length link.inputs)]
+    [count : i64 link.inputs.len]
     [files : (__tl_dyn-array InputFile)
-      (__tl_make-array InputFile (+ count (array-length link.profile-files)))]
+      (__tl_make-array InputFile (+ count link.profile-files.len))]
     (select.add-event! request (select.SearchRoot "profile"))
     (for [i (iterator.range 0 (array-length files))]
       (let
-        [path : (& l str)
+        [source : (&mut l Source)
           (if (< i count)
-            (& (array-ref link.inputs i))
-            (& (array-ref link.profile-files (- i count))))]
+            (&mut (array-ref link.inputs.slots i))
+            (&mut (array-ref link.profile-files.slots (- i count))))]
+        [data
+          (replace! source.data (SourceData.Err "link input already consumed"))]
+        [path (& source.path)]
         (set! (array-ref files i) (new-file path))
-        (match (read-body (&mut (array-ref files i)))
+        (match (read-body (&mut (array-ref files i)) data)
           [(Err why) (return (Err why))]
           [(Ok body)
             (let
@@ -393,7 +428,7 @@
 ;: members and script-named objects selection pulled, in pull order. The
 ;: output defines GNU ld's `_GLOBAL_OFFSET_TABLE_` and `_DYNAMIC` and the
 ;: linker boundaries the direct objects may use.
-(define (prepare [link : (& Request)]) : PrepareResult
+(define (prepare [link : (&mut Request)]) : PrepareResult
   (let
     [request : select.SelectRequest (select.new-request)]
     [files : (__tl_dyn-array InputFile)
@@ -406,7 +441,7 @@
     ;; The first section of the direct objects after the first archive or
     ;; script, which a pulled object would precede under GNU ld.
     [after : i64 -1]
-    (for [i (iterator.range 0 (array-length link.inputs))]
+    (for [i (iterator.range 0 link.inputs.len)]
       (match (array-ref request.files.slots i).body
         [(ObjectInput _)
           (match (add-origin!
@@ -420,7 +455,7 @@
               (return
                 (Err
                   (cat.str-cat
-                    (string.copy (& (array-ref link.inputs i)))
+                    (string.copy (& (array-ref files i).path))
                     ": "
                     why)))])]
         [(or (ArchiveInput _) (ScriptInput _))
@@ -460,7 +495,7 @@
           (unless
             (and
               (= (% origin select.member-scale) 0)
-              (< (/ origin select.member-scale) (array-length link.inputs)))
+              (< (/ origin select.member-scale) link.inputs.len))
             (let
               [start : i64 g.sections.len]
               (match (add-origin!
@@ -513,7 +548,7 @@
       (Ok (Prepared g providers selection)))))
 
 ;: Link `link` into the bytes of a PIE or DSO.
-(define (link [link : (& l Request)]) : image.ImageResult
+(define (link [link : (&mut l Request)]) : image.ImageResult
   (let
     [plan : loader.LoaderPlan
       (match (loader.plan-output (& link.semantic) (& link.policy.output))
