@@ -1037,13 +1037,16 @@
                   0)]
               [rw : reg.CompilerRegCallSaveRewrite
                 (reg.compiler-reg-caller-save-rewrite-blocks
-                  blocks
+                  (& blocks)
                   vars
                   types
                   (& plan))]
               (match (& rw)
                 [(Rewrite out-blocks _ _ _ _)
-                  (live.compiler-live-ir-block-list-to-seq out-blocks)])))]))))
+                  (live.compiler-live-ir-block-list-to-seq
+                    (if (> (ir.compiler-ir-block-list-count out-blocks) 0)
+                      out-blocks
+                      (& blocks)))])))]))))
 
 (cfg
   test
@@ -1700,7 +1703,7 @@
       [split-plan : reg.CompilerRegPlan
         (reg.compiler-reg-call-hole-split-plan split-res)]
       [rw : reg.CompilerRegCallSaveRewrite
-        (match func
+        (match (& func)
           [(Function _ _ _ _ blocks _ _)
             (reg.compiler-reg-caller-save-rewrite-blocks
               blocks
@@ -1810,7 +1813,7 @@
           plan
           (- 0 1))]
       [rw : reg.CompilerRegCallSaveRewrite
-        (match func
+        (match (& func)
           [(Function _ _ _ _ blocks _ _)
             (reg.compiler-reg-caller-save-rewrite-blocks
               blocks
@@ -3171,7 +3174,7 @@
     [base-asgn : reg.CompilerRegAssignmentTable]
     [lock-other-regs? : bool]) : reg.CompilerRegCallHoleSplit
     (match func
-      [(Function name params ret vars blocks attr cold?)
+      [(Function _ _ _ vars blocks _ _)
         (let
           [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
           [ti : reg.CompilerRegVarTypes (compiler-reg-function-var-types func)]
@@ -3254,7 +3257,7 @@
               0)]
           [rw : reg.CompilerRegCallSaveRewrite
             (reg.compiler-reg-caller-save-rewrite-blocks
-              (compiler-reg-test-block-list blocks)
+              blocks
               vars
               ti
               (& pre-plan))]
@@ -3263,14 +3266,9 @@
           (match rw
             [(Rewrite out-blocks _ out-vars _ out-types)
               (reg.CompilerRegCallHoleSplit.Split
-                (ir.CompilerIrFunction.Function
-                  name
-                  (ir.clone-compiler-ir-param-seq params)
-                  ret
-                  out-vars
-                  out-blocks
-                  (ir.clone-compiler-ir-function-abi attr)
-                  cold?)
+                (if (> (ir.compiler-ir-block-list-count (& out-blocks)) 0)
+                  (reg.CompilerRegCallHoleBlocks.Rewritten out-blocks)
+                  (reg.CompilerRegCallHoleBlocks.Unchanged))
                 out-vars
                 out-plan
                 out-types
@@ -3762,7 +3760,7 @@
                 0)]
             [rw : reg.CompilerRegCallSaveRewrite
               (reg.compiler-reg-caller-save-rewrite-blocks
-                blocks
+                (& blocks)
                 vars
                 type-info
                 (& plan))]
@@ -3770,7 +3768,10 @@
               [(Rewrite out-blocks _ _ _ _)
                 (let
                   [out : ir.CompilerIrBlockSeq
-                    (live.compiler-live-ir-block-list-to-seq out-blocks)]
+                    (live.compiler-live-ir-block-list-to-seq
+                      (if (> (ir.compiler-ir-block-list-count out-blocks) 0)
+                        out-blocks
+                        (& blocks)))]
                   [pre-instrs (reg.compiler-reg-loop-park-block-instrs out pre)]
                   [exit-instrs
                     (reg.compiler-reg-loop-park-block-instrs out exit)]
@@ -3877,7 +3878,7 @@
                 0)]
             [rw : reg.CompilerRegCallSaveRewrite
               (reg.compiler-reg-caller-save-rewrite-blocks
-                blocks
+                (& blocks)
                 vars
                 type-info
                 (& plan))]
@@ -3885,7 +3886,10 @@
               [(Rewrite out-blocks _ _ _ _)
                 (let
                   [out : ir.CompilerIrBlockSeq
-                    (live.compiler-live-ir-block-list-to-seq out-blocks)]
+                    (live.compiler-live-ir-block-list-to-seq
+                      (if (> (ir.compiler-ir-block-list-count out-blocks) 0)
+                        out-blocks
+                        (& blocks)))]
                   [spliced : i64
                     (compiler-reg-loop-park-block-index
                       (& out)
@@ -4075,10 +4079,12 @@
       [split : reg.CompilerRegCallHoleSplit
         (test-lr-run-on-assignments (& func) asgn true)]
       [split-vars : i64 (reg.compiler-reg-call-hole-split-vars (& split))]
-      [blocks : ir.CompilerIrBlockList
-        (reg.compiler-reg-call-hole-split-blocks (& split))]
       [seq : ir.CompilerIrBlockSeq
-        (live.compiler-live-ir-block-list-to-seq (& blocks))]
+        (live.compiler-live-ir-block-list-to-seq
+          (reg.compiler-reg-call-hole-split-blocks
+            (& split)
+            (match (& func)
+              [(Function _ _ _ _ orig-blocks _ _) orig-blocks])))]
       [out-plan : reg.CompilerRegPlan
         (reg.compiler-reg-call-hole-split-plan split)]
       [assignments : reg.CompilerRegAssignmentTable
@@ -4313,10 +4319,12 @@
       [split : reg.CompilerRegCallHoleSplit
         (test-lr-run-on-assignments (& func) asgn true)]
       [split-vars : i64 (reg.compiler-reg-call-hole-split-vars (& split))]
-      [blocks : ir.CompilerIrBlockList
-        (reg.compiler-reg-call-hole-split-blocks (& split))]
       [seq : ir.CompilerIrBlockSeq
-        (live.compiler-live-ir-block-list-to-seq (& blocks))]
+        (live.compiler-live-ir-block-list-to-seq
+          (reg.compiler-reg-call-hole-split-blocks
+            (& split)
+            (match (& func)
+              [(Function _ _ _ _ orig-blocks _ _) orig-blocks])))]
       [out-plan : reg.CompilerRegPlan
         (reg.compiler-reg-call-hole-split-plan split)]
       [writebacks : i64 0]
@@ -4407,10 +4415,12 @@
       [split : reg.CompilerRegCallHoleSplit
         (test-lr-run-on-assignments (& func) asgn true)]
       [split-vars : i64 (reg.compiler-reg-call-hole-split-vars (& split))]
-      [blocks : ir.CompilerIrBlockList
-        (reg.compiler-reg-call-hole-split-blocks (& split))]
       [seq : ir.CompilerIrBlockSeq
-        (live.compiler-live-ir-block-list-to-seq (& blocks))]
+        (live.compiler-live-ir-block-list-to-seq
+          (reg.compiler-reg-call-hole-split-blocks
+            (& split)
+            (match (& func)
+              [(Function _ _ _ _ orig-blocks _ _) orig-blocks])))]
       [out-plan : reg.CompilerRegPlan
         (reg.compiler-reg-call-hole-split-plan split)]
       [pre : i64 (compiler-reg-loop-park-block-index (& seq) "preB")]
@@ -5555,11 +5565,7 @@
         (let
           [ti : reg.CompilerRegVarTypes (compiler-reg-function-var-types func)]
           [rw : reg.CompilerRegCallSaveRewrite
-            (reg.compiler-reg-caller-save-rewrite-blocks
-              (compiler-reg-test-block-list blocks)
-              vars
-              ti
-              plan)]
+            (reg.compiler-reg-caller-save-rewrite-blocks blocks vars ti plan)]
           [asgn : reg.CompilerRegAssignmentTable
             (match (& rw)
               [(Rewrite _ _ _ extra _)
@@ -5569,13 +5575,17 @@
           (match rw
             [(Rewrite out-blocks _ out-vars _ _)
               (let
+                [final-blocks : ir.CompilerIrBlockList
+                  (if (> (ir.compiler-ir-block-list-count (& out-blocks)) 0)
+                    out-blocks
+                    (ir.clone-compiler-ir-block-list blocks))]
                 [out-func : ir.CompilerIrFunction
                   (ir.CompilerIrFunction.Function
                     name
                     (ir.clone-compiler-ir-param-seq params)
                     ret
                     out-vars
-                    out-blocks
+                    final-blocks
                     (ir.clone-compiler-ir-function-abi attr)
                     cold?)]
                 [lv : live.CompilerFunctionLiveness
@@ -5651,26 +5661,40 @@
           ti
           (cdiag.compiler-advisory-sink-new))]
       (match (& sp)
-        [(Split sf _ splan _ _) (test-rewritten-ir-no-interference? sf splan)]))))
+        [(Split _ _ splan _ _) (test-rewritten-ir-no-interference? func splan)]))))
 
 (cfg
   test
   (define (test-lr-forced-split-clean?
+    [func : (& ir.CompilerIrFunction)]
     [split : (& reg.CompilerRegCallHoleSplit)]) : bool
     (match split
-      [(Split out-func out-vars out-plan _ _)
+      [(Split split-blocks out-vars out-plan _ _)
         (let
+          [out-func : ir.CompilerIrFunction
+            (match func
+              [(Function name params ret _ orig-blocks attr cold?)
+                (ir.CompilerIrFunction.Function
+                  name
+                  (ir.clone-compiler-ir-param-seq params)
+                  ret
+                  out-vars
+                  (match split-blocks
+                    [(Unchanged) (ir.clone-compiler-ir-block-list orig-blocks)]
+                    [(Rewritten blks) (ir.clone-compiler-ir-block-list blks)])
+                  (ir.clone-compiler-ir-function-abi attr)
+                  cold?)])]
           [asgn : reg.CompilerRegAssignmentTable
             (reg.compiler-reg-plan-assignments out-plan)]
           [lv : live.CompilerFunctionLiveness
-            (live.compiler-live-analyze-function-edge-precise out-func)]
+            (live.compiler-live-analyze-function-edge-precise (& out-func))]
           [mask : (__tl_dyn-array i64) (__tl_make-array i64 out-vars)]
           [_m : unit
             (for [i (iterator.range 0 out-vars)]
               (set! (array-ref mask i) 1))]
           [ep-segs : (__tl_dyn-array reg.CompilerRegIntervalSeq)
             (reg.compiler-reg-live-interval-selection-ep-segments
-              out-func
+              (& out-func)
               (& lv)
               (& mask)
               false)]
@@ -5718,8 +5742,10 @@
         (& (compiler-reg-call-hole-round-function)))
       ;; Forced-pressure Unified Loop-Region Pass materializations
       (test-lr-forced-split-clean?
+        (& (compiler-reg-loop-park-deep-nest-function))
         (& (compiler-reg-loop-park-deep-nest-split false)))
       (test-lr-forced-split-clean?
+        (& (compiler-reg-loop-split-resident-function))
         (&
           (test-lr-run-on-assignments
             (& (compiler-reg-loop-split-resident-function))
@@ -5727,6 +5753,7 @@
               (& (compiler-reg-loop-split-resident-plan)))
             true)))
       (test-lr-forced-split-clean?
+        (& (compiler-reg-loop-park-splice-function))
         (&
           (test-lr-run-on-assignments
             (& (compiler-reg-loop-park-splice-function))
@@ -22978,7 +23005,7 @@
       (test.assert-true
         (test-rewritten-ir-no-interference? (& func) (& plan))
         "rewritten XMM loop shadow has zero register interference")
-      (match func
+      (match (& func)
         [(Function _ _ _ vars blocks _ _)
           (let
             [rw : reg.CompilerRegCallSaveRewrite
