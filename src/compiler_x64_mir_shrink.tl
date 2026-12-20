@@ -1599,10 +1599,10 @@
           (- wp (array-ref units.slots f).instr-start))))
     (set! instrs.len wp)))
 
-;; Argument entries. compiler-backend-arg-entry-optimize counts, per callee
-;; slot, the calls that copy a preserved register to an argument register, in
-;; 30 pairs: rows rbx, r12..r15, columns rcx, rdx, rsi, rdi, r8, r9. The most
-;; frequent pair of a callee, if two calls make it, moves before its body.
+;; Argument entries. The image pass counts, per callee slot, the MIR calls
+;; that copy a preserved register to an argument register, in 30 pairs: rows
+;; rbx, r12..r15, columns rcx, rdx, rsi, rdi, r8, r9. The most frequent pair
+;; of a callee, if two calls make it, moves before its body.
 (define (count-arg-entry!
   [counts : (&mut counts (__tl_dyn-array u16))]
   [best : (&mut best (__tl_dyn-array i64))]
@@ -1832,9 +1832,12 @@
       (string.is-string-prefix-at sym "_tl_crypto_" 0)
       (and (>= n 10) (string.is-string-prefix-at sym "__ipa_pack" (- n 10))))))
 
-;; Closed-image Win64 MIR arg-entry pass (runs after `fold-identical-functions!`
-;; so folded aliases remain interchangeable and never receive an entry stub).
-(define (take-coff-arg-entries!
+;; Image MIR arg-entry pass (runs after `fold-identical-functions!` in closed
+;; images and on every open ELF compile). Folded aliases never get their own
+;; entry. Closed Win64 images also exclude exported and runtime/crypto symbols;
+;; ELF keeps exported symbols, whose public entry callers still see, and skips
+;; runtime/crypto fragments so abort thunks and helpers keep their own entries.
+(define (take-image-arg-entries!
   [sink-address : i64]
   [export-hashes : (& (__tl_dyn-array i64))]) : unit
   (when (= sink-address 0) (return unit))
@@ -1842,11 +1845,14 @@
     [ptr : (MutPtr mir_obj.MirDataSinkData) (sink-ptr sink-address)]
     [view : MirShrinkView (shrink-view ptr)]
     [n : i64 view.units.len]
-    (when (or (not view.coff) (= n 0)) (return unit))
+    (when (= n 0) (return unit))
     (let
       [folded : (__tl_dyn-array bool) (__tl_make-array bool n)]
       [exported : shrink_map.Map
-        (shrink_map.with-capacity (+ (array-length export-hashes) 1))]
+        (shrink_map.with-capacity
+          (if view.coff
+            (+ (array-length export-hashes) 1)
+            0))]
       [symbols : symbol_map.Map (symbol_map.with-capacity n)]
       [slot : i64 0]
       (for [i (iterator.range 0 view.fold.len)]
@@ -1856,16 +1862,22 @@
             (>= into 0)
             (set! (array-ref folded i) true)
             (set! (array-ref folded into) true))))
-      (for [i (iterator.range 0 (array-length export-hashes))]
-        (shrink_map.insert-ref! (&mut exported) (array-ref export-hashes i) 1))
+      (when
+        view.coff
+        (for [i (iterator.range 0 (array-length export-hashes))]
+          (shrink_map.insert-ref! (&mut exported) (array-ref export-hashes i) 1)))
       (for [f (iterator.range 0 n)]
         (let
           [sym (& (array-ref view.units.slots f).symbol)]
           (unless
             (or
               (array-ref folded f)
-              (> (shrink_map.get-value-or (& exported) (sym-hash sym) 0) 0)
-              (coff-arg-entry-excluded? sym))
+              (and
+                view.coff
+                (> (shrink_map.get-value-or (& exported) (sym-hash sym) 0) 0))
+              (if view.coff
+                (coff-arg-entry-excluded? sym)
+                (runtime-or-crypto-symbol? sym)))
             (symbol_map.insert-ref! (&mut symbols) (string.copy sym) slot)
             (+= slot 1))))
       (when

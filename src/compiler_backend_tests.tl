@@ -398,7 +398,11 @@
               (> count 0)
               (let
                 [after0 : compiler_liveness.CompilerLiveI64Set
-                  (compiler_liveness.compiler-live-after (& liveness) label 0)]
+                  (compiler_liveness.compiler-live-after-instrs
+                    (& liveness)
+                    label
+                    instrs
+                    0)]
                 (regalloc.compiler-reg-extend-set-words
                   starts
                   ends
@@ -13445,9 +13449,7 @@ f:
     (test.assert-true
       (and
         (!=
-          (bit-and
-            record.tokens
-            be_peephole.compiler-backend-peephole-token-jmp)
+          (bit-and record.tokens be_state.compiler-backend-peephole-token-jmp)
           0)
         (= ms 4)
         (=

@@ -494,11 +494,33 @@
         (compiler-live-set5 10 11 12 13 14))
       (live.compiler-live-set-eq? use-def.defs (compiler-live-set6 0 1 2 3 4 5)))))
 
+(define (compiler-live-test-after
+  [func : (& func ir.CompilerIrFunction)]
+  [liveness : (& live.CompilerFunctionLiveness)]
+  [label : i64]
+  [index : i64]) : live.CompilerLiveI64Set
+  (match func
+    [(Function _ _ _ _ blocks _ _)
+      (match blocks
+        [(Array seq)
+          (for [b (iterator.range 0 (ir.compiler-ir-block-seq-count seq))]
+            (match (ir.compiler-ir-block-seq-borrow seq b)
+              [(Block block-label instrs)
+                (when
+                  (= block-label label)
+                  (return
+                    (live.compiler-live-after-instrs
+                      liveness
+                      label
+                      instrs
+                      index)))]))
+          (live.compiler-live-set-empty)])]))
+
 (define (compiler-live-straight-ok?) : bool
   (let
+    [func : ir.CompilerIrFunction (compiler-live-straight-function)]
     [liveness : live.CompilerFunctionLiveness
-      (live.compiler-live-analyze-function
-        (& (compiler-live-straight-function)))]
+      (live.compiler-live-analyze-function (& func))]
     [entry-slot : i64
       (live.compiler-live-function-block-index
         (& liveness)
@@ -523,19 +545,22 @@
             (live.clone-compiler-live-i64-set (& block.live-out))
             (live.compiler-live-set-empty))
           (live.compiler-live-set-eq?
-            (live.compiler-live-after
+            (compiler-live-test-after
+              (& func)
               (& liveness)
               (ir.compiler-ir-label "entry")
               0)
             (compiler-live-set2 0 2))
           (live.compiler-live-set-eq?
-            (live.compiler-live-after
+            (compiler-live-test-after
+              (& func)
               (& liveness)
               (ir.compiler-ir-label "entry")
               1)
             (live.compiler-live-set1 1))
           (live.compiler-live-set-eq?
-            (live.compiler-live-after
+            (compiler-live-test-after
+              (& func)
               (& liveness)
               (ir.compiler-ir-label "entry")
               2)
@@ -571,8 +596,9 @@
 
 (define (compiler-live-phi-ok?) : bool
   (let
+    [func : ir.CompilerIrFunction (compiler-live-phi-function)]
     [liveness : live.CompilerFunctionLiveness
-      (live.compiler-live-analyze-function (& (compiler-live-phi-function)))]
+      (live.compiler-live-analyze-function (& func))]
     [join-slot : i64
       (live.compiler-live-function-block-index
         (& liveness)
@@ -599,7 +625,8 @@
             (live.compiler-live-block-live-in block)
             (compiler-live-set2 1 2))
           (live.compiler-live-set-eq?
-            (live.compiler-live-after
+            (compiler-live-test-after
+              (& func)
               (& liveness)
               (ir.compiler-ir-label "join")
               0)
@@ -754,8 +781,8 @@
                     (& ep-reused)
                     rs)))
               (live.compiler-live-set-eq?
-                (live.compiler-live-after (& ep-direct) lbl 0)
-                (live.compiler-live-after (& ep-reused) lbl 0)))
+                (compiler-live-test-after (& func) (& ep-direct) lbl 0)
+                (compiler-live-test-after (& func) (& ep-reused) lbl 0)))
             (set! ep-ok false)))))
     (let
       [instrs : ir.CompilerIrInstrSeq
@@ -1009,7 +1036,6 @@
     (live.clone-compiler-live-i64-set (& block.live-in))
     (live.clone-compiler-live-i64-set (& block.live-out))
     (live.compiler-live-clone-label-set (& block.successors))
-    (ir.clone-compiler-ir-instr-seq (& block.ir-instrs))
     block.word-count
     block.edge-precise?
     block.uses-start

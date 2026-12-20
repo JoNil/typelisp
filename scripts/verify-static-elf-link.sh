@@ -1027,4 +1027,55 @@ test "$(cat "$RUN/huge.status")" = 1
 grep -F 'constructor array priority exceeds 536870911: .init_array.536870912' "$RUN/huge.err"
 test ! -e "$RUN/huge-image"
 
+# Bounded static ELF inputs: sparse over-limit rejection before allocation,
+# missing/malformed paths and nonregular FIFOs without hanging.
+capture "$RUN/cap-missing-obj" "$RUN/driver" "$RUN/cap-no.o" '' "$RUN/cap-no-image"
+test "$(cat "$RUN/cap-missing-obj.status")" = 1
+grep -F 'cap-no.o' "$RUN/cap-missing-obj.err" >/dev/null
+grep -F 'io: not found:' "$RUN/cap-missing-obj.err" >/dev/null
+test ! -e "$RUN/cap-no-image"
+capture "$RUN/cap-missing-archive" "$RUN/driver" "$RUN/main.o" "$RUN/cap-no.a" "$RUN/cap-no-a-image"
+test "$(cat "$RUN/cap-missing-archive.status")" = 1
+grep -F 'cap-no.a' "$RUN/cap-missing-archive.err" >/dev/null
+grep -F 'io: not found:' "$RUN/cap-missing-archive.err" >/dev/null
+test ! -e "$RUN/cap-no-a-image"
+printf 'not an ELF object' > "$RUN/cap-bad.o"
+capture "$RUN/cap-bad" "$RUN/driver" "$RUN/cap-bad.o" '' "$RUN/cap-bad-image"
+test "$(cat "$RUN/cap-bad.status")" = 1
+grep -F 'invalid ELF object' "$RUN/cap-bad.err" >/dev/null
+test ! -e "$RUN/cap-bad-image"
+printf 'not an archive' > "$RUN/cap-bad.a"
+capture "$RUN/cap-bad-a" "$RUN/driver" "$RUN/main.o" "$RUN/cap-bad.a" "$RUN/cap-bad-a-image"
+test "$(cat "$RUN/cap-bad-a.status")" = 1
+grep -F 'unsupported archive signature' "$RUN/cap-bad-a.err" >/dev/null
+test ! -e "$RUN/cap-bad-a-image"
+truncate -s 5G "$RUN/cap-big.o"
+cap_status=0
+bash -c 'ulimit -v 4194304 && exec "$@"' _ "$RUN/driver" "$RUN/cap-big.o" '' "$RUN/cap-big-image" \
+    > "$RUN/cap-big.log" 2>&1 || cap_status=$?
+test "$cap_status" = 1
+grep -F 'static ELF input exceeds reader capacity' "$RUN/cap-big.log" >/dev/null
+test ! -e "$RUN/cap-big-image"
+truncate -s 5G "$RUN/cap-big.a"
+cap_status=0
+bash -c 'ulimit -v 4194304 && exec "$@"' _ "$RUN/driver" "$RUN/main.o" "$RUN/cap-big.a" "$RUN/cap-big-a-image" \
+    > "$RUN/cap-big-a.log" 2>&1 || cap_status=$?
+test "$cap_status" = 1
+grep -F 'archive exceeds input limit' "$RUN/cap-big-a.log" >/dev/null
+test ! -e "$RUN/cap-big-a-image"
+mkfifo "$RUN/cap-fifo.o" "$RUN/cap-fifo.a"
+cap_status=0
+timeout -k 2 15 "$RUN/driver" "$RUN/cap-fifo.o" '' "$RUN/cap-fifo-image" \
+    > "$RUN/cap-fifo-o.log" 2>&1 || cap_status=$?
+test "$cap_status" = 1 || { cat "$RUN/cap-fifo-o.log" >&2; exit 1; }
+grep -F 'cap-fifo.o' "$RUN/cap-fifo-o.log" >/dev/null
+test ! -e "$RUN/cap-fifo-image"
+cap_status=0
+timeout -k 2 15 "$RUN/driver" "$RUN/main.o" "$RUN/cap-fifo.a" "$RUN/cap-fifo-a-image" \
+    > "$RUN/cap-fifo-a.log" 2>&1 || cap_status=$?
+test "$cap_status" = 1 || { cat "$RUN/cap-fifo-a.log" >&2; exit 1; }
+grep -F 'cap-fifo.a' "$RUN/cap-fifo-a.log" >/dev/null
+test ! -e "$RUN/cap-fifo-a-image"
+rm -f "$RUN/cap-big.o" "$RUN/cap-big.a" "$RUN/cap-fifo.o" "$RUN/cap-fifo.a"
+
 echo 'Static ELF build/run, GNU parity, layout, relocation bounds and publication passed.'
