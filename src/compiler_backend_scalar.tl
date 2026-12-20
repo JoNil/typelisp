@@ -15465,23 +15465,21 @@
                 (be_operand.compiler-backend-type-size
                   type-segment-bases
                   elem-ty)]
-              (if (and
-                (not (string.eq offset-home ""))
-                ;; BE-2/BE-4: a %rbp base is spelled at every SIB scale
-                ;; (swapped into the index slot at scale 1, outright above
-                ;; it), so the one-leaq form is the whole gep where the staged
-                ;; path copied %rbp first.
-                (compiler-backend-gep-sib-scale? scale))
-                (Ok
-                  (asm2
-                    "    leaq "
-                    (&
-                      (compiler-backend-gep-index-address-disp
-                        gep-disp
-                        base-reg
-                        scale
-                        offset-home))
-                    dst-home))
+              ;; BE-2/BE-4: a %rbp base is spelled at every SIB scale
+              ;; (swapped into the index slot at scale 1, outright above it),
+              ;; so the one-leaq form is the whole gep where the staged path
+              ;; copied %rbp first. A non-SIB scale, or base and index both
+              ;; homed in %rbp, has no spelling ("") and stays staged.
+              [sib : String
+                (if (string.eq offset-home "")
+                  ""
+                  (compiler-backend-gep-index-address-disp
+                    gep-disp
+                    base-reg
+                    scale
+                    offset-home))]
+              (if (not (string.eq sib ""))
+                (Ok (asm2 "    leaq " (& sib) dst-home))
                 (compiler-backend-emit-gep-staged
                   type-segment-bases
                   assignments
@@ -15653,19 +15651,20 @@
                 backend-state))]
           ;; When both base and index are register-homed at a SIB scale, emit
           ;; one `leaq disp(base,idx,s), result-reg` directly instead of staging
-          ;; `base` through `result-reg` first.
-          (if (not (string.eq (& base-reg) ""))
+          ;; `base` through `result-reg` first. Base and index both homed in
+          ;; %rbp have no SIB spelling ("") and stay on the staged path.
+          [direct-sib : String
+            (if (string.eq (& base-reg) "")
+              ""
+              (compiler-backend-gep-index-address-disp
+                gep-disp
+                base-reg
+                scale
+                offset-home))]
+          (if (not (string.eq (& direct-sib) ""))
             (Ok
               (str_cat.str-cat
-                (asm2
-                  "    leaq "
-                  (&
-                    (compiler-backend-gep-index-address-disp
-                      gep-disp
-                      base-reg
-                      scale
-                      offset-home))
-                  result-reg)
+                (asm2 "    leaq " (& direct-sib) result-reg)
                 (if use-dst-home?
                   ""
                   (be_operand.compiler-backend-emit-store-var

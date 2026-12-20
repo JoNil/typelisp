@@ -24947,8 +24947,6 @@
 ;; program has no `is_cold` functions or externs.
 (define compiler-backend-program-has-cold? : bool
   false)
-(define compiler-backend-emitting-cold-fn? : bool
-  false)
 (define compiler-backend-cold-callees : (__tl_dyn-array
     backend_label_i64_map.Map)
   (__tl_make-array (backend_label_i64_map.with-capacity 0)))
@@ -25845,9 +25843,6 @@
                   (be_state.compiler-backend-global-array-element-shared-view
                     functions.slots
                     index)]
-                [fn-cold? : bool
-                  (match (& func)
-                    [(Function _ _ _ _ _ _ cold?) cold?])]
                 [caller-arena : arena.Arena (arena.current)]
                 (when
                   mir-leaf-active?
@@ -25896,11 +25891,6 @@
                               (when fc? (set! scc-acc.fail-closed? true))))))
                       (continue)]
                     [(None) unit]))
-                (when
-                  (and streaming? fn-cold?)
-                  (compiler-backend-assembly-stream-flush-batch!
-                    backend-state
-                    stream))
                 (let
                   [emitted
                     (begin
@@ -25950,13 +25940,6 @@
                             head
                             backend-state
                             stream)
-                          (when
-                            fn-cold?
-                            (set! compiler-backend-emitting-cold-fn? true)
-                            (compiler-backend-assembly-stream-flush-batch!
-                              backend-state
-                              stream)
-                            (set! compiler-backend-emitting-cold-fn? false))
                           (compiler-backend-assembly-stream-rewind-raw! stream)
                           (unsafe
                             (arena.set! caller-arena))
