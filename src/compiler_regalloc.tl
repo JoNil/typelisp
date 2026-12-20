@@ -4763,10 +4763,8 @@
       (array-length (compiler-reg-assignment-table-present plan-assignments))]
     [reg-mask : (__tl_dyn-array i64) (__tl_make-array i64 rewritten-vars)]
     [any-reg? : bool false]
-    [rseq : ir.CompilerIrBlockSeq
-      (live.compiler-live-ir-block-list-to-seq rewritten-blocks)]
-    [eseq : ir.CompilerIrBlockSeq
-      (live.compiler-live-ir-block-list-to-seq emit-blocks)]
+    [rseq (live.compiler-live-ir-block-list-to-seq rewritten-blocks)]
+    [eseq (live.compiler-live-ir-block-list-to-seq emit-blocks)]
     [bcount : i64 (ir.compiler-ir-block-seq-count rseq)]
     (when (!= bcount (ir.compiler-ir-block-seq-count eseq)) (return No))
     (for [v (iterator.range rewritten-vars plen)]
@@ -6278,11 +6276,10 @@
   [vars : i64]
   [blocks : (& ir.CompilerIrBlockList)]) : CompilerRegIntervalSeq
   (let
-    [seq : ir.CompilerIrBlockSeq
-      (live.compiler-live-ir-block-list-to-seq blocks)]
+    [seq (live.compiler-live-ir-block-list-to-seq blocks)]
     [count : i64 (ir.compiler-ir-block-seq-count seq)]
     [idmap : live.CompilerLiveLabelMap
-      (live.compiler-live-label-map-build-seq (& seq))]
+      (live.compiler-live-label-map-build-seq seq)]
     ;; Per var, the last block that recorded it as a use or a def.
     [use-at : (__tl_dyn-array i64) (compiler-reg-make-i64-filled vars -1)]
     [def-at : (__tl_dyn-array i64) (compiler-reg-make-i64-filled vars -1)]
@@ -10065,15 +10062,14 @@
             (not any-candidate?)
             (return (compiler-reg-coalesce-crossing-guard-empty)))
           (let
-            [seq : ir.CompilerIrBlockSeq
-              (live.compiler-live-ir-block-list-to-seq blocks)]
+            [seq (live.compiler-live-ir-block-list-to-seq blocks)]
             [block-count : i64 (ir.compiler-ir-block-seq-count seq)]
             (when
               (< block-count 1)
               (return (compiler-reg-coalesce-crossing-guard-empty)))
             (let
               [nest : CompilerRegLoopNest
-                (compiler-reg-loop-nest-build-seq (& seq))]
+                (compiler-reg-loop-nest-build-seq seq)]
               (when
                 (= nest.header-count 0)
                 (return (compiler-reg-coalesce-crossing-guard-empty)))
@@ -10307,8 +10303,7 @@
           (not any-multi-spilled?)
           (return (compiler-reg-coalesce-crossing-guard-empty)))
         (let
-          [seq : ir.CompilerIrBlockSeq
-            (live.compiler-live-ir-block-list-to-seq blocks)]
+          [seq (live.compiler-live-ir-block-list-to-seq blocks)]
           [block-count : i64 (ir.compiler-ir-block-seq-count seq)]
           (when
             (< block-count 1)
@@ -12915,8 +12910,7 @@
 (define (compiler-reg-function-loop-depths
   [blocks : (& ir.CompilerIrBlockList)]) : (__tl_dyn-array i64)
   (let
-    [seq : ir.CompilerIrBlockSeq
-      (live.compiler-live-ir-block-list-to-seq blocks)]
+    [seq (live.compiler-live-ir-block-list-to-seq blocks)]
     [count : i64 (ir.compiler-ir-block-seq-count seq)]
     [depths : (__tl_dyn-array i64) (__tl_make-array i64 count)]
     (if (< count 1)
@@ -13269,8 +13263,7 @@
 (define (compiler-reg-function-block-weights-with-loop
   [blocks : (& ir.CompilerIrBlockList)]) : CompilerRegBlockWeights
   (let
-    [seq : ir.CompilerIrBlockSeq
-      (live.compiler-live-ir-block-list-to-seq blocks)]
+    [seq (live.compiler-live-ir-block-list-to-seq blocks)]
     [count : i64 (ir.compiler-ir-block-seq-count seq)]
     [weights : (__tl_dyn-array i64) (__tl_make-array i64 count)]
     (if (< count 1)
@@ -14292,14 +14285,13 @@
         [writes : (__tl_dyn-array i64) (__tl_make-array i64 1)]
         [def-counts : (__tl_dyn-array i64)
           (compiler-reg-function-def-counts func)]
-        [seq : ir.CompilerIrBlockSeq
-          (live.compiler-live-ir-block-list-to-seq (& blocks))]
+        [seq (live.compiler-live-ir-block-list-to-seq (& blocks))]
         [block-count : i64 (ir.compiler-ir-block-seq-count seq)]
         (for [b (iterator.range 0 block-count)]
           (match (ir.compiler-ir-block-seq-borrow seq b)
             [(Block _ instrs)
               (let
-                [slots : (__tl_dyn-array ir.CompilerIrInstr) instrs.slots]
+                [slots (& instrs.slots)]
                 [count : i64 instrs.len]
                 (for [i (iterator.range 0 count)]
                   (compiler-reg-invariant-scan-addresses!
@@ -14532,8 +14524,7 @@
 (define (compiler-reg-block-start-points [blocks : (& ir.CompilerIrBlockList)]) : (__tl_dyn-array
     i64)
   (let
-    [seq : ir.CompilerIrBlockSeq
-      (live.compiler-live-ir-block-list-to-seq blocks)]
+    [seq (live.compiler-live-ir-block-list-to-seq blocks)]
     [count : i64 (ir.compiler-ir-block-seq-count seq)]
     [points : (__tl_dyn-array i64) (__tl_make-array i64 (+ count 1))]
     [acc : i64 0]
@@ -15454,10 +15445,11 @@
                   (compiler-reg-cold-call-select-live!
                     type-segment-bases
                     (&
-                      (live.compiler-live-after
+                      (live.compiler-live-after-instrs
                         (& liveness)
                         (compiler-reg-cold-call-block-label
                           (ir.compiler-ir-block-seq-borrow seq call-block))
+                        call-instrs
                         0))
                     (& (live.compiler-live-instr-defs call-instr))
                     (&
@@ -18586,8 +18578,7 @@
                 (compiler-reg-call-evict-seq-empty)
                 false
                 (compiler-reg-greedy-occupancy-empty))))]
-        [seq : ir.CompilerIrBlockSeq
-          (live.compiler-live-ir-block-list-to-seq blocks)]
+        [seq (live.compiler-live-ir-block-list-to-seq blocks)]
         [assign : CompilerRegAssignmentTable
           (compiler-reg-plan-assignments plan)]
         [flags : (__tl_dyn-array bool) (__tl_make-array bool vars)]
@@ -18595,8 +18586,8 @@
         [_1 : unit
           (when
             (or
-              (< (ir.compiler-ir-block-seq-count (& seq)) 2)
-              (= (compiler-reg-call-hole-interior-clobbers tsb (& seq)) 0)
+              (< (ir.compiler-ir-block-seq-count seq) 2)
+              (= (compiler-reg-call-hole-interior-clobbers tsb seq) 0)
               (=
                 (reg-ch-mark-cands!
                   tsb
@@ -18618,7 +18609,7 @@
           (compiler-reg-call-hole-cold-arm-weights-with-hint
             tsb
             sname
-            (& seq)
+            seq
             (and b.valid? (not b.prepared.spill-raw.has-loop?)))]
         [weights : (__tl_dyn-array i64) carms.weights]
         [wok? : bool false]
@@ -18650,7 +18641,7 @@
             (=
               (reg-ch-scan-spans!
                 tsb
-                (& seq)
+                seq
                 lv
                 (& weights)
                 (& carms.cold)
@@ -18667,12 +18658,7 @@
                 false
                 (compiler-reg-greedy-occupancy-empty))))]
         [_5 : unit
-          (reg-ch-ref-max-weights!
-            (&mut ben)
-            (&mut mref)
-            (& seq)
-            (& weights)
-            lv)]
+          (reg-ch-ref-max-weights! (&mut ben) (&mut mref) seq (& weights) lv)]
         [scores : CompilerRegCallHoleScores
           (CompilerRegCallHoleScores
             flags
@@ -18703,12 +18689,12 @@
                 (compiler-reg-greedy-occupancy-empty))))]
         [fcfg : CompilerRegCallHoleFlowCfg
           (compiler-reg-call-hole-flow-cfg-build-with-ids
-            (& seq)
+            seq
             (live.compiler-live-function-ids-borrow lv))]
         [flow : CompilerRegCallHoleFlow
           (compiler-reg-call-hole-flow-build-with-cfg
             tsb
-            (& seq)
+            seq
             lv
             (& sel)
             sc
@@ -18717,7 +18703,7 @@
           (compiler-reg-call-hole-plan-build
             tsb
             params
-            (& seq)
+            seq
             lv
             (& weights)
             (& scores.max-clobber)
@@ -18776,7 +18762,7 @@
             (compiler-reg-assignment-table-items def-a))]
         (match plan
           [(Plan _ _ _ _ esplit _)
-            (reg-ch-init! (&mut ch) tsb abi params (& seq) ti esplit b parents)])
+            (reg-ch-init! (&mut ch) tsb abi params seq ti esplit b parents)])
         (reg-ch-rescue-spills! (&mut ch) b deff no-ev)
         (let
           [rmask : i64 0]
@@ -23264,13 +23250,11 @@
               m))]
         (when (= banks 0) (return (compiler-reg-loop-edit-empty)))
         (let
-          [seq : ir.CompilerIrBlockSeq
-            (live.compiler-live-ir-block-list-to-seq blocks)]
-          [bcount : i64 (ir.compiler-ir-block-seq-count (& seq))]
+          [seq (live.compiler-live-ir-block-list-to-seq blocks)]
+          [bcount : i64 (ir.compiler-ir-block-seq-count seq)]
           (when (< bcount 2) (return (compiler-reg-loop-edit-empty)))
           (let
-            [nest : CompilerRegLoopNest
-              (compiler-reg-loop-nest-build-seq (& seq))]
+            [nest : CompilerRegLoopNest (compiler-reg-loop-nest-build-seq seq)]
             (when
               (= (compiler-reg-loop-nest-header-count (& nest)) 0)
               (return (compiler-reg-loop-edit-empty)))
@@ -23437,7 +23421,7 @@
                       (compiler-reg-loop-edit-empty))]
                   (compiler-reg-call-hole-ref-weights!
                     (&mut st.benefit)
-                    (& seq)
+                    seq
                     (& weights))
                   (let
                     [gen : i64 (* 2 nest.header-count)]
@@ -23466,7 +23450,7 @@
                                   (if (= bank 0)
                                     (&mut (deref occ))
                                     (&mut xocc))
-                                  (& seq)
+                                  seq
                                   (&mut nest)
                                   lv
                                   prepared
@@ -23656,8 +23640,7 @@
   [n : i64]
   [buckets : (&mut (__tl_dyn-array CompilerRegCallRegionStatSeq))]) : unit
   (let
-    [seq : ir.CompilerIrBlockSeq
-      (live.compiler-live-ir-block-list-to-seq blocks)]
+    [seq (live.compiler-live-ir-block-list-to-seq blocks)]
     [bslots (& seq.slots)]
     [nblocks : i64 seq.len]
     [width : i64
@@ -31711,14 +31694,13 @@
   (:cold) : (__tl_dyn-array i64)
   (let
     [out : (__tl_dyn-array i64) (__tl_make-array i64 (+ vars 1))]
-    [seq : ir.CompilerIrBlockSeq
-      (live.compiler-live-ir-block-list-to-seq blocks)]
+    [seq (live.compiler-live-ir-block-list-to-seq blocks)]
     [count : i64 (ir.compiler-ir-block-seq-count seq)]
     (for [b (iterator.range 0 count)]
       (match (ir.compiler-ir-block-seq-borrow seq b)
         [(Block _ instrs)
           (let
-            [slots : (__tl_dyn-array ir.CompilerIrInstr) instrs.slots]
+            [slots (& instrs.slots)]
             [n : i64 instrs.len]
             [depth : i64
               (if (< b (array-length depths))
@@ -31745,8 +31727,7 @@
   [depths : (& (__tl_dyn-array i64))])
   (:cold) : (__tl_dyn-array i64)
   (let
-    [seq : ir.CompilerIrBlockSeq
-      (live.compiler-live-ir-block-list-to-seq blocks)]
+    [seq (live.compiler-live-ir-block-list-to-seq blocks)]
     [count : i64 (ir.compiler-ir-block-seq-count seq)]
     [total : i64 0]
     (for [b (iterator.range 0 count)]
@@ -32742,7 +32723,7 @@
 
 (define (compiler-reg-plan-solve-with-guard
   [type-segment-bases : i64]
-  [func : (& ir.CompilerIrFunction)]
+  [func : (& func ir.CompilerIrFunction)]
   [type-info : CompilerRegVarTypes]
   [intervals : CompilerRegIntervalSeq]
   [interval-index : (& interval-index CompilerRegIntervalIndex)]
@@ -33384,7 +33365,7 @@
           (match func
             [(Function _ params _ fn-vars blocks _ _)
               (let
-                [seq : ir.CompilerIrBlockSeq
+                [seq : (& func ir.CompilerIrBlockSeq)
                   (live.compiler-live-ir-block-list-to-seq blocks)]
                 [weights : (__tl_dyn-array i64)
                   (compiler-reg-loop-park-block-weights
@@ -33393,7 +33374,7 @@
                 [entry : i64 (compiler-reg-call-hole-entry-weight (& weights))]
                 (compiler-reg-call-hole-ref-weights!
                   (&mut refs)
-                  (& seq)
+                  seq
                   (& weights))
                 (<
                   (compiler-reg-call-hole-plan-cost-from-refs
@@ -41167,8 +41148,7 @@
         [extra-types : CompilerRegVarTypes (compiler-reg-var-types-empty)]
         [cursor : i64 0]
         [point : i64 0]
-        [seq : ir.CompilerIrBlockSeq
-          (live.compiler-live-ir-block-list-to-seq (& blocks))]
+        [seq (live.compiler-live-ir-block-list-to-seq (& blocks))]
         [bslots (& seq.slots)]
         [nblocks : i64 seq.len]
         [splice-n : i64 0]
@@ -41461,7 +41441,7 @@
                               (if (and sp-to? is-phi?)
                                 (compiler-reg-loop-edit-rekey-instr
                                   le
-                                  (& seq)
+                                  seq
                                   b
                                   instr)
                                 instr)]
@@ -41469,7 +41449,7 @@
                               (if (and sp-from? (= i last-i))
                                 (compiler-reg-loop-edit-redirect-instr
                                   le
-                                  (& seq)
+                                  seq
                                   b
                                   i1)
                                 i1)]
@@ -41477,7 +41457,7 @@
                               (if (!= ren-m 0)
                                 (compiler-reg-loop-edit-rename-instr
                                   le
-                                  (& seq)
+                                  seq
                                   (& loop-remap)
                                   b
                                   ren-m
@@ -41609,7 +41589,7 @@
                     (&mut sb)
                     (ir.CompilerIrInstr.Jump
                       (compiler-reg-loop-park-block-label
-                        (& seq)
+                        seq
                         (array-ref le.site-to si))))
                   (ir.compiler-ir-block-builder-push!
                     (&mut out)

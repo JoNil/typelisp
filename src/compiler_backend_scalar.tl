@@ -308,8 +308,7 @@
   [blocks : (& compiler_ir_types.CompilerIrBlockList)]
   [params : (& compiler_ir_types.CompilerIrParamSeq)]) : i64
   (let
-    [seq : compiler_ir_types.CompilerIrBlockSeq
-      (compiler_liveness.compiler-live-ir-block-list-to-seq blocks)]
+    [seq (compiler_liveness.compiler-live-ir-block-list-to-seq blocks)]
     [count : i64 (compiler_ir_types.compiler-ir-block-seq-count seq)]
     [out : i64 0]
     (for [position (iterator.range 0 params.len)]
@@ -322,8 +321,7 @@
       (match (compiler_ir_types.compiler-ir-block-seq-borrow seq b)
         [(Block _ instrs)
           (let
-            [slots : (__tl_dyn-array compiler_ir_types.CompilerIrInstr)
-              instrs.slots]
+            [slots (& instrs.slots)]
             [n : i64 instrs.len]
             (for [i (iterator.range 0 n)]
               (set!
@@ -8513,8 +8511,7 @@
     [cast-src : (__tl_dyn-array i64) (__tl_make-array i64 n)]
     [cast-of : (__tl_dyn-array i64) (__tl_make-array i64 n)]
     [out : (__tl_dyn-array i64) (__tl_make-array i64 n)]
-    [seq : compiler_ir_types.CompilerIrBlockSeq
-      (compiler_liveness.compiler-live-ir-block-list-to-seq blocks)]
+    [seq (compiler_liveness.compiler-live-ir-block-list-to-seq blocks)]
     ;; Pass 0 records definitions, pass 1 the shift reads: block order need
     ;; not put a definition first.
     (for [pass (iterator.range 0 2)]

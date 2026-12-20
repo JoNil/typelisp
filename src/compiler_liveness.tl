@@ -11,7 +11,6 @@
 (import compiler_ir_types as ir)
 (import stdlib.vector)
 (import (vector.vector i64 core) as live_ids)
-(import compiler_owned_view as owned_view)
 
 ;; Compact open-addressed IR label -> dense block index map.
 ;; `vals[slot]` stores `block_id + 1` (0 = empty); `keys[slot]` is only read
@@ -2007,6 +2006,17 @@
                   def-var)))))
         (-= index 1)))))
 
+;; The legacy live-after query helpers read a cached instruction sequence from
+;; each CompilerLiveBlock; tests populate it with an owned clone, while
+;; production queries pass the block's instructions through
+;; compiler-live-after-instrs instead.
+(define (compiler-live-block-cached-instrs
+  [instrs : (& instrs ir.CompilerIrInstrSeq)]) : ir.CompilerIrInstrSeq
+  (cfg
+    test
+    (ir.clone-compiler-ir-instr-seq instrs)
+    (ir.compiler-ir-instr-seq-empty)))
+
 (define (compiler-live-single-block-graph-if-acyclic
   [seq : (& seq ir.CompilerIrBlockSeq)]
   [vars : i64]
@@ -2022,12 +2032,12 @@
     [label : i64
       (match ir-block
         [(Block blk-label _) blk-label])]
-    [instrs : ir.CompilerIrInstrSeq
-      (match (ir.compiler-ir-block-seq-ref seq 0)
+    [instrs : (& seq ir.CompilerIrInstrSeq)
+      (match (ir.compiler-ir-block-seq-borrow seq 0)
         [(Block _ blk-instrs) blk-instrs])]
     [use-def : CompilerLiveUseDef
       (compiler-live-block-use-def-seq-with-scratch
-        (& instrs)
+        instrs
         (&mut uses)
         (&mut defs)
         edge-precise?
@@ -2048,7 +2058,7 @@
         live-in-copy
         (compiler-live-set-empty)
         succs
-        instrs
+        (compiler-live-block-cached-instrs instrs)
         word-count
         edge-precise?
         transfer.uses
@@ -2487,12 +2497,12 @@
                                 (CompilerLiveTransferStarts
                                   word-count
                                   word-count)]
-                              [ir-instrs : ir.CompilerIrInstrSeq
-                                (match (ir.compiler-ir-block-seq-ref seq i)
+                              [ir-instrs : (& func ir.CompilerIrInstrSeq)
+                                (match (ir.compiler-ir-block-seq-borrow seq i)
                                   [(Block _ instrs) instrs])]
                               [use-def : CompilerLiveUseDef
                                 (compiler-live-block-use-def-seq-with-scratch
-                                  (& ir-instrs)
+                                  ir-instrs
                                   (&mut use-words)
                                   (&mut def-words)
                                   true
@@ -2508,7 +2518,7 @@
                                   (compiler-live-set-empty)
                                   (compiler-live-clone-label-set
                                     (& (array-ref base-blocks i).successors))
-                                  ir-instrs
+                                  (compiler-live-block-cached-instrs ir-instrs)
                                   word-count
                                   true
                                   block-starts.uses
@@ -2533,8 +2543,10 @@
                                   (compiler-live-set-empty)
                                   (compiler-live-clone-label-set
                                     (& (array-ref base-blocks i).successors))
-                                  (match (ir.compiler-ir-block-seq-ref seq i)
-                                    [(Block _ ir-instrs) ir-instrs])
+                                  (match (ir.compiler-ir-block-seq-borrow seq i)
+                                    [(Block _ ir-instrs)
+                                      (compiler-live-block-cached-instrs
+                                        ir-instrs)])
                                   word-count
                                   true
                                   (array-ref base-blocks i).uses-start
@@ -2661,6 +2673,46 @@
       (compiler-live-set-empty)
       (clone-compiler-live-i64-set (& (array-ref sets.items index))))))
 
+(define (compiler-live-block-after-instrs
+  [block : (& block CompilerLiveBlock)]
+  [instrs : (& instrs ir.CompilerIrInstrSeq)]
+  [index : i64]) : CompilerLiveI64Set
+  (let
+    [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
+    (if (or (< index 0) (>= index count))
+      (compiler-live-set-empty)
+      (let
+        [pos : (__tl_dyn-array i64) (__tl_make-array i64 1)]
+        [out : (__tl_dyn-array CompilerLiveI64Set)
+          (__tl_make-array CompilerLiveI64Set 1)]
+        [words : (__tl_dyn-array i64) (__tl_make-array i64 block.word-count)]
+        (set! (array-ref pos 0) index)
+        (compiler-live-instr-seq-fill-after-at!
+          instrs
+          (& block.live-out)
+          (& pos)
+          1
+          (&mut out)
+          (&mut words)
+          block.edge-precise?)
+        (replace! (array-ref out 0) (compiler-live-set-empty))))))
+
+(define (compiler-live-after-instrs
+  [liveness : (& CompilerFunctionLiveness)]
+  [label : i64]
+  [instrs : (& instrs ir.CompilerIrInstrSeq)]
+  [index : i64]) : CompilerLiveI64Set
+  (match liveness
+    [(Liveness ids blocks)
+      (let
+        [slot : i64 (compiler-live-label-id-map-get ids label)]
+        (if (< slot 0)
+          (compiler-live-set-empty)
+          (compiler-live-block-after-instrs
+            (& (array-ref blocks slot))
+            instrs
+            index)))]))
+
 (define (compiler-live-after
   [liveness : (& CompilerFunctionLiveness)]
   [label : i64]
@@ -2669,34 +2721,19 @@
     [(Liveness ids blocks)
       (let
         [slot : i64 (compiler-live-label-id-map-get ids label)]
-        (when (< slot 0) (return (compiler-live-set-empty)))
-        (let
-          [block (& (array-ref blocks slot))]
-          [count : i64 (ir.compiler-ir-instr-seq-count (& block.ir-instrs))]
-          (if (or (< index 0) (>= index count))
-            (compiler-live-set-empty)
-            (let
-              [pos : (__tl_dyn-array i64) (__tl_make-array i64 1)]
-              [out : (__tl_dyn-array CompilerLiveI64Set)
-                (__tl_make-array CompilerLiveI64Set 1)]
-              [words : (__tl_dyn-array i64)
-                (__tl_make-array i64 block.word-count)]
-              (set! (array-ref pos 0) index)
-              (compiler-live-instr-seq-fill-after-at!
-                (& block.ir-instrs)
-                (& block.live-out)
-                (& pos)
-                1
-                (&mut out)
-                (&mut words)
-                block.edge-precise?)
-              (replace! (array-ref out 0) (compiler-live-set-empty))))))]))
+        (if (< slot 0)
+          (compiler-live-set-empty)
+          (let
+            [block (& (array-ref blocks slot))]
+            (compiler-live-block-after-instrs block (& block.ir-instrs) index))))]))
 
 ;; Dense-array path for liveness analysis.
 ;; Avoids linked-list allocation overhead in the hot self-compile path.
 (define (compiler-live-ir-block-list-to-seq
-  [blocks : (& ir.CompilerIrBlockList)]) : ir.CompilerIrBlockSeq
-  (match (owned_view.compiler-owned-reference-shared-view blocks)
+  [blocks : (& blocks ir.CompilerIrBlockList)]) : (&
+    blocks
+    ir.CompilerIrBlockSeq)
+  (match blocks
     [(Array seq) seq]))
 
 (define (compiler-live-build-block-array-with
@@ -2714,17 +2751,17 @@
     [defs : (__tl_dyn-array i64) (__tl_make-array i64 word-count)]
     (for [i (iterator.range 0 count)]
       (let
-        [block (ir.compiler-ir-block-seq-ref blocks i)]
+        [block (ir.compiler-ir-block-seq-borrow blocks i)]
         [transfer : CompilerLiveTransferStarts
           (CompilerLiveTransferStarts word-count word-count)]
         [successors : CompilerLiveLabelSet
-          (compiler-live-block-successors (& block))]
+          (compiler-live-block-successors block)]
         (match block
           [(Block label instrs)
             (let
               [use-def
                 (compiler-live-block-use-def-seq-with-scratch
-                  (& instrs)
+                  instrs
                   (&mut uses)
                   (&mut defs)
                   edge-precise?
@@ -2738,7 +2775,7 @@
                   (compiler-live-set-empty)
                   (compiler-live-set-empty)
                   successors
-                  instrs
+                  (compiler-live-block-cached-instrs instrs)
                   word-count
                   edge-precise?
                   transfer.uses
