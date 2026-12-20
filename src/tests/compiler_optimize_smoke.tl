@@ -1793,7 +1793,8 @@
         (&mut ctx)
         (& (smoke-rotated-bce-params))
         6
-        (& blocks))]
+        (& blocks)
+        (& (ir.compiler-ir-representation-index-empty)))]
     (opt.opt-count-bounds-blocks (ir.compiler-ir-block-list-view walked-blocks))))
 
 (define (smoke-rotated-literal-bce-self-test) : i64
@@ -1891,7 +1892,8 @@
           pools
           type-segment-bases
           func
-          (opt.opt-program-summaries-empty)))]
+          (opt.opt-program-summaries-empty)
+          (& (ir.compiler-ir-representation-index-empty))))]
     (unless (> (ir.compiler-ir-block-list-count blocks) 4096) (return 1))
     (match optimized
       [(Function _ _ _ _ optimized-blocks _ _)
