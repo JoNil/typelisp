@@ -1,0 +1,2 @@
+git_checkout_socket_adapter_reject|check-fail|tests/safety/git_checkout_socket_adapter_reject.tl|-|error[E0209]: typecheck: refs/checkout-sockets requires unsafe context
+git_checkout_socket_forge_reject|check-fail|tests/safety/git_checkout_socket_forge_reject.tl|-|error[E0221]: typecheck: cannot construct package_git_refs/CheckoutSockets with an opaque field outside its module family

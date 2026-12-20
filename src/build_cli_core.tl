@@ -2552,8 +2552,7 @@
   [cancel : (-> cache_tx.Checkpoint bool)]
   [mask : i64])
   (:cold) : git_refs.ResultCheckout
-  ;; The connector and the checkout writer retain their poll callbacks for
-  ;; the lifetime of the fetch.
+  ;; Connection, transfer and staging share the same cancellation source.
   (git_refs.checkout!
     dns
     (& dep.remote)
@@ -2561,10 +2560,6 @@
     (& dep.pin-kind)
     (& dep.pin-value)
     stage
-    (lambda () : bool
-      (or
-        (cancel cache_tx.Checkout)
-        (build-package-publication-cancelled? mask)))
     (lambda ([_at : git_checkout.Poll]) : bool
       (or
         (cancel cache_tx.Checkout)
