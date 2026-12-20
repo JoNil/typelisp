@@ -1967,3 +1967,70 @@
         (test.assert-true
           (string.contains (& exe-asm) "tl_backtrace_map_data")
           "executable printer keeps tl_backtrace_map_data")))))
+
+(test
+  mir-print-int-literal-pool-roundtrip-parity
+  (for [c (iterator.range 0 2)]
+    (let
+      [coff? : bool (= c 1)]
+      [sink (mir_obj.mir-data-sink-new coff? true)]
+      [l1 : String (mir_obj.mir-data-sink-int-literal! sink 2654435761)]
+      [l2 : String
+        (mir_obj.mir-data-sink-int-literal! sink (- 0 7046029254386353131))]
+      [l1-dup : String (mir_obj.mir-data-sink-int-literal! sink 2654435761)]
+      [b (mir_obj.mir-fn-builder-new)]
+      [s1 (mir_obj.mir-fn-builder-intern-sym! (&mut b) (& l1))]
+      [s2 (mir_obj.mir-fn-builder-intern-sym! (&mut b) (& l2))]
+      (test.assert-true (string.eq (& l1) (& l1-dup)) "deduped label matches")
+      (mir_obj.mir-fn-builder-begin-block! (&mut b))
+      (push-op! (&mut b) mir_obj.mir-op-imul-rm-sym 8 0 0 0 0 0 0 s1)
+      (push-op!
+        (&mut b)
+        mir_obj.mir-op-alu-rm-sym
+        8
+        mir_obj.mir-alu-sub
+        0
+        0
+        0
+        0
+        0
+        s2)
+      (push-op!
+        (&mut b)
+        mir_obj.mir-op-cmp-mr
+        8
+        0
+        0
+        mir_obj.mir-rip-reg
+        mir_obj.mir-no-reg
+        0
+        0
+        (shl (+ s1 1) 32))
+      (push-op! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0 0 0 0)
+      (mir_obj.mir-fn-builder-commit! sink "lit_print_fn" false false 16 (& b))
+      (let
+        [u (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+        [printed (mir_print.mir-object-unit-print-asm (& u))]
+        (test.assert-true
+          (string.contains
+            (& printed)
+            (if coff?
+              ".section .rdata,\"dr\"\n"
+              ".section .rodata\n"))
+          "literal pool prints in target read-only section")
+        (test.assert-true
+          (string.contains
+            (& printed)
+            "    imulq .L_tl_lit_000000009e3779b1(%rip), %rax\n")
+          "imul-rm-sym prints RIP-relative literal operand")
+        (test.assert-true
+          (string.contains
+            (& printed)
+            "    cmpq %rax, .L_tl_lit_000000009e3779b1(%rip)\n")
+          "cmp-mr with rip base prints RIP-relative literal operand")
+        (assert-roundtrip-identical!
+          (& u)
+          false
+          (if coff?
+            "int-lit-pool-coff"
+            "int-lit-pool-elf"))))))

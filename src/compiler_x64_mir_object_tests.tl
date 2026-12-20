@@ -3865,3 +3865,95 @@ sib_empty_base:
                   (lower.compiler-lower-arena-state-release!
                     (lower.compiler-lower-state-arenas owner))))]
             [(Err _) (io.panic "lower failed in wave-tiled test")]))))))
+
+(test
+  mir-object-int-literal-pool-dedup-and-elf-coff
+  (for [c (iterator.range 0 2)]
+    (let
+      [coff? : bool (= c 1)]
+      [sink (mir_obj.mir-data-sink-new coff? true)]
+      [v1 : i64 2654435761]
+      [v2 : i64 (- 0 7046029254386353131)]
+      [v3 : i64 (shl 1 63)]
+      [l1a : String (mir_obj.mir-data-sink-int-literal! sink v1)]
+      [l1b : String (mir_obj.mir-data-sink-int-literal! sink v1)]
+      [l2 : String (mir_obj.mir-data-sink-int-literal! sink v2)]
+      [l3 : String (mir_obj.mir-data-sink-int-literal! sink v3)]
+      [b (mir_obj.mir-fn-builder-new)]
+      [s1 (mir_obj.mir-fn-builder-intern-sym! (&mut b) (& l1a))]
+      [s2 (mir_obj.mir-fn-builder-intern-sym! (&mut b) (& l2))]
+      [s3 (mir_obj.mir-fn-builder-intern-sym! (&mut b) (& l3))]
+      (test.assert-true
+        (string.eq (& l1a) ".L_tl_lit_000000009e3779b1")
+        "positive wide literal label uses 16 lowercase hex digits")
+      (test.assert-true
+        (string.eq (& l1a) (& l1b))
+        "duplicate literal returns identical label")
+      (test.assert-true
+        (string.eq (& l3) ".L_tl_lit_8000000000000000")
+        "i64::MIN literal formats without sign prefix")
+      (mir_obj.mir-fn-builder-begin-block! (&mut b))
+      (mir_obj.mir-fn-builder-push-instr!
+        (&mut b)
+        mir_obj.mir-op-imul-rm-sym
+        8
+        0
+        0
+        0
+        0
+        0
+        0
+        s1)
+      (mir_obj.mir-fn-builder-push-instr!
+        (&mut b)
+        mir_obj.mir-op-alu-rm-sym
+        8
+        mir_obj.mir-alu-xor
+        0
+        0
+        0
+        0
+        0
+        s2)
+      (mir_obj.mir-fn-builder-push-instr!
+        (&mut b)
+        mir_obj.mir-op-cmp-mr
+        8
+        0
+        0
+        mir_obj.mir-rip-reg
+        mir_obj.mir-no-reg
+        0
+        0
+        (shl (+ s3 1) 32))
+      (mir_obj.mir-fn-builder-push-instr!
+        (&mut b)
+        mir_obj.mir-op-ret
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0)
+      (mir_obj.mir-fn-builder-commit! sink "lit_pool_fn" false false 16 (& b))
+      (let
+        [ou (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+        (test.assert-i64-eq
+          ou.units.len
+          1
+          "deduped literals pack into one tier-0 Rodata unit")
+        (test.assert-i64-eq
+          (array-ref ou.units.slots 0).optional-tier
+          0
+          "literal pool unit is tier 0 so pruning never drops it")
+        (test.assert-i64-eq
+          (array-ref ou.units.slots 0).item-len
+          7
+          "one Align 8 plus three (Label, WordConst) pairs")
+        (let
+          [obj (unwrap-object (mir_obj.mir-object-unit-assemble (& ou) false))]
+          (test.assert-true
+            (> (string.string-length (& obj.bytes)) 0)
+            "literal pool object assembles cleanly on ELF64 and COFF64"))))))
