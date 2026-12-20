@@ -80928,42 +80928,35 @@
 ;; The far scan asks, once per outside block and once per far phi input, which
 ;; loop defs a small use set names, in the body's walk order -- and
 ;; `opt-bce-mb-wire-vars-blocks` answered by walking every body instruction per
-;; question. The body is fixed for the scan, so its defs are indexed once, by
-;; walk position. With every var defined at most once in the body, the answer is
-;; the use set's vars that have a position, taken in position order: the same
-;; vars, prepended in the same order. A body that defines some var twice keeps
-;; the walk.
+;; question. The body is fixed for the scan, so its defs are recorded once in
+;; walk order with a dense membership set. With every var defined at most once,
+;; filtering `vars` against `uses` gives the same order. Duplicate defs keep
+;; the walk; singleton far-phi queries check `var-set` directly.
 (defstruct OptBceMbBodyDefs
   (single bool)
   (vars opt_dense_i64_vec.Vec)
-  (positions opt_i64_i64_map.Map))
+  (var-set OptVarSet))
 
 (define (opt-bce-mb-body-defs [blocks : (& blocks ir.CompilerIrBlockList)]) : OptBceMbBodyDefs
   (let
     [body (ir.compiler-ir-block-list-view blocks)]
-    [count : i64 (array-length body)]
     [vars : opt_dense_i64_vec.Vec (opt_dense_i64_vec.with-capacity 16)]
-    [positions : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 16)]
+    [var-set : OptVarSet (opt-var-set-new 64)]
     [single : bool true]
-    (for [b (iterator.range 0 count)]
+    (for [b (iterator.range 0 (array-length body))]
       (match (& (array-ref body b))
         [(Block _ instrs)
-          (let
-            [n : i64 (ir.compiler-ir-instr-seq-count instrs)]
-            (for [i (iterator.range 0 n)]
-              (let
-                [dst : i64 (opt-bce-mb-instr-seq-dst-or instrs i (- 0 1))]
-                (when
-                  (>= dst 0)
-                  (if (opt_i64_i64_map.contains? (& positions) dst)
-                    (set! single false)
-                    (begin
-                      (opt_i64_i64_map.insert-ref!
-                        (&mut positions)
-                        dst
-                        (opt_dense_i64_vec.len (& vars)))
-                      (opt_dense_i64_vec.push-ref! (&mut vars) dst)))))))]))
-    (OptBceMbBodyDefs single vars positions)))
+          (for [i (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
+            (let
+              [dst : i64 (opt-bce-mb-instr-seq-dst-or instrs i (- 0 1))]
+              (when
+                (>= dst 0)
+                (if (opt-var-set-contains? (& var-set) dst)
+                  (set! single false)
+                  (begin
+                    (opt-var-set-add! (&mut var-set) dst)
+                    (opt_dense_i64_vec.push-ref! (&mut vars) dst))))))]))
+    (OptBceMbBodyDefs single vars var-set)))
 
 (define (opt-bce-mb-body-defs-used-linear
   [vars : (& vars opt_dense_i64_vec.Vec)]
@@ -80987,7 +80980,7 @@
   [uses : (& OptVarSet)]
   [acc : OptBceMbVarList]) : OptBceMbVarList
   (cond
-    [(or (= (opt_dense_i64_vec.len (& defs.vars)) 0) (= uses.count 0)) acc]
+    [(or (= defs.var-set.count 0) (= uses.count 0)) acc]
     [(not defs.single)
       (opt-bce-mb-wire-vars-blocks
         (ir.compiler-ir-block-list-view body-blocks)
@@ -80997,39 +80990,27 @@
 
 (define (opt-bce-mb-far-phi-inputs!
   [body-labels : OptLabelSet]
-  [body-blocks : (& ir.CompilerIrBlockList)]
   [defs : (& OptBceMbBodyDefs)]
   [instrs : (& instrs ir.CompilerIrInstrSeq)]
   [count : i64]
   [plan : (&mut OptBceMbFarPlan)]) : unit
-  (let
-    [uses : OptVarSet (opt-var-set-new 64)]
-    (for [index (iterator.range 0 count)]
-      (match (ir.compiler-ir-instr-seq-borrow instrs index)
-        [(Phi _ inputs _)
-          (for [ii (iterator.range 0 (cast inputs.len : i64))]
-            (let
-              [input (ir.compiler-ir-phi-input-seq-borrow inputs ii)]
-              [label : i64 input.label]
-              (unless
-                (opt-label-contains body-labels label)
-                (match (& input.value)
-                  [(Var var)
-                    (opt-var-set-clear! (&mut uses))
-                    (opt-var-set-add! (&mut uses) var)
-                    (let
-                      [vars : OptBceMbVarList
-                        (opt-bce-mb-body-defs-used
-                          defs
-                          body-blocks
-                          (& uses)
-                          (opt-bce-mb-var-list-new))]
-                      (unless
-                        (opt-bce-mb-var-list-empty? (& vars))
-                        (opt-bce-mb-var-list-push! (&mut plan.phi-labels) label)
-                        (opt-bce-mb-var-list-push! (&mut plan.phi-vars) var)))]
-                  [_ unit]))))]
-        [_ unit]))))
+  (for [index (iterator.range 0 count)]
+    (match (ir.compiler-ir-instr-seq-borrow instrs index)
+      [(Phi _ inputs _)
+        (for [ii (iterator.range 0 (cast inputs.len : i64))]
+          (let
+            [input (ir.compiler-ir-phi-input-seq-borrow inputs ii)]
+            [label : i64 input.label]
+            (unless
+              (opt-label-contains body-labels label)
+              (match (& input.value)
+                [(Var var)
+                  (when
+                    (opt-var-set-contains? (& defs.var-set) var)
+                    (opt-bce-mb-var-list-push! (&mut plan.phi-labels) label)
+                    (opt-bce-mb-var-list-push! (&mut plan.phi-vars) var))]
+                [_ unit]))))]
+      [_ unit])))
 
 (define (opt-bce-mb-far-rewrite-phis
   [instrs : (& ir.CompilerIrInstrSeq)]
@@ -81113,7 +81094,6 @@
             ;; exit-phi extension's and is left alone.
             (opt-bce-mb-far-phi-inputs!
               body-labels
-              body-blocks
               defs
               instrs
               (opt-unroll-phi-prefix-count instrs 0)
