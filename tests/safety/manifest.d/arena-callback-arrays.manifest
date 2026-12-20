@@ -1,0 +1,7 @@
+# Array literals keep each callback's declared loan through joins, annotations and borrows.
+in_arena_annotated_callback_array_reject|check-fail|tests/safety/in_arena_annotated_callback_array_reject.tl|tests/safety/in_arena_annotated_callback_array_reject.tl:21:3|a callback returning a loan or borrowing an argument cannot stand in for one that owns it
+in_arena_mixed_callback_array_reject|check-fail|tests/safety/in_arena_mixed_callback_array_reject.tl|tests/safety/in_arena_mixed_callback_array_reject.tl:16:3|a callback returning a loan or borrowing an argument cannot stand in for one that owns it
+in_arena_returned_callback_array_reject|check-fail|tests/safety/in_arena_returned_callback_array_reject.tl|tests/safety/in_arena_returned_callback_array_reject.tl:24:30|error[E0208]: typecheck: cannot move a `(Box String)` out of a shared reference
+in_arena_borrowed_callback_array_reject|check-fail|tests/safety/in_arena_borrowed_callback_array_reject.tl|tests/safety/in_arena_borrowed_callback_array_reject.tl:25:30|error[E0208]: typecheck: cannot move a `(Box String)` out of a shared reference
+in_arena_borrowed_callback_array_clone_ok|run-exit|tests/safety/in_arena_borrowed_callback_array_clone_ok.tl|42|-
+nested_empty_array_context_ok|run-exit|tests/safety/nested_empty_array_context_ok.tl|42|-

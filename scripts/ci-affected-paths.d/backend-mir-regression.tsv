@@ -1,0 +1,3 @@
+path	required	advisory	reason
+scripts/verify-backend-mir-regression.sh	stage2-backend-mir-regression,stage2-cross-mode-semantic-abi-differential	-	Rattle backend MIR route, ceiling, differential, and negative-control verifier.
+tests/codegen/mir-regression/*	stage2-backend-mir-regression,stage2-regalloc-backend-asm-shape-gates,stage2-cross-mode-semantic-abi-differential	@corpus	Deterministic MIR regression corpus, growth shapes, and negative-control fixtures.

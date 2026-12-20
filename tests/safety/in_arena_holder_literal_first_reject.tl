@@ -1,0 +1,18 @@
+(import stdlib.arena)
+
+(defstruct H
+  (:lifetimes k)
+  (s (& k str))
+  (t String))
+
+(defstruct W
+  (:lifetimes k)
+  (t (in k (H k))))
+
+(define (f [a : (& s (arena.Arena o))] [w : (& k (W k))] [x : (& k str)]) : (in
+    o
+    (H k))
+  (in-arena a (array-ref (array w.t (H x "y")) 0)))
+
+(define (main) : i64
+  0)

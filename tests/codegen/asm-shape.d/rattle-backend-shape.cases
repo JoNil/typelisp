@@ -1,0 +1,74 @@
+# Rattle backend regression assembly-shape gates (gate
+# stage2-regalloc-backend-asm-shape-gates): reuses seeded_corpus.tl and
+# growth_shapes.tl to verify loop-spill freedom, bounded frame-size, bounded
+# instr-count, and .text.cold placement of the (:cold) helper (#12292).
+
+args --stdlib-root {{root}}/stdlib
+
+case rattle-seeded-corpus-shape
+source tests/codegen/mir-regression/seeded_corpus.tl
+target linux-x86_64 windows-x86_64
+opt 2
+# Hot loops stay spill-free with zero stack allocation and bounded instructions.
+in fn _tl_seeded_corpus_loop_countdown_step
+not-match \(%rsp\)|\(%rbp\)
+metric frame-size = 0
+metric instr-count <= 24
+in fn _tl_seeded_corpus_loop_collatz_bounded
+not-match \(%rsp\)|\(%rbp\)
+metric frame-size = 0
+metric instr-count <= 36
+# Bounded frames and instruction counts for recursive functions.
+in fn _tl_seeded_corpus_rec_fib_bounded
+metric frame-size <= 48
+metric instr-count <= 48
+in fn _tl_seeded_corpus_rec_ack_bounded
+metric frame-size <= 48
+metric instr-count <= 44
+in fn _tl_seeded_corpus_rec_tree_fold
+metric frame-size <= 80
+metric instr-count <= 68
+in fn _tl_seeded_corpus_rec_expr_eval
+metric frame-size <= 80
+metric instr-count <= 96
+# (:cold) helper remains compact and frameless.
+in fn _tl_seeded_corpus_cold_diagnostic_checksum
+metric frame-size = 0
+metric instr-count <= 24
+
+# Closed-executable Linux emission places the (:cold) helper in .text.cold
+# behind warm functions (#12292).
+case rattle-seeded-corpus-cold-section
+source tests/codegen/mir-regression/seeded_corpus.tl
+args --stdlib-root {{root}}/stdlib --cfg closed-executable-image
+target linux-x86_64
+opt 2
+in asm
+order _tl_seeded_corpus_loop_countdown_step: || .section .text.cold,"ax",@progbits || _tl_seeded_corpus_cold_diagnostic_checksum:
+narrow ranges:^[[:space:]]*\.section \.text\.cold,"ax",@progbits$~^[[:space:]]*\.size _tl_seeded_corpus_cold_diagnostic_checksum,
+contains _tl_seeded_corpus_cold_diagnostic_checksum:
+not-match ^[[:space:]]*\.text$
+not-match ^[[:space:]]*\.section \.text,"
+
+# Growth shapes keep hot loops spill-free, CSE arithmetic compact, and wide
+# live-value / 64-arm switch / deep recursion frames and instruction counts bounded.
+case rattle-growth-shapes-bounds
+source tests/codegen/mir-regression/growth_shapes.tl
+target linux-x86_64 windows-x86_64
+opt 2
+in fn _tl_growth_shapes_pressure_callee
+not-match \(%rsp\)|\(%rbp\)
+metric frame-size = 0
+metric instr-count <= 32
+in fn _tl_growth_shapes_growth_arith_cse_chain
+metric frame-size = 0
+metric instr-count <= 60
+in fn _tl_growth_shapes_growth_wide_live_pressure
+metric frame-size <= 256
+metric instr-count <= 160
+in fn _tl_growth_shapes_growth_rec_deep
+metric frame-size <= 64
+metric instr-count <= 44
+in fn _tl_growth_shapes_growth_switch_64_diamond
+metric frame-size <= 64
+metric instr-count <= 640
