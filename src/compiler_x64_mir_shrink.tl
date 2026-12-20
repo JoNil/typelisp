@@ -45,6 +45,7 @@
   (mir_obj.mir-data-sink-ptr (mir_obj.mir-data-sink-from-address sink-address)))
 
 (define (shrink-view [ptr : (MutPtr mir_obj.MirDataSinkData)]) : MirShrinkView
+  (mir_obj.mir-data-sink-materialize-instrs! ptr)
   (unsafe
     (MirShrinkView
       (deref ptr).fn-instrs
@@ -303,7 +304,7 @@
         (deref ptr).fn-fold
         (if any?
           fold
-          (mir_i64s.new))))))
+          (in-arena (mir_obj.mir-data-sink-home-arena ptr) (mir_i64s.new)))))))
 
 (define tail-max-depth : i64
   64)
