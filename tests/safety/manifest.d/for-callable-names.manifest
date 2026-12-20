@@ -1,0 +1,3 @@
+macro_name_for_reject|check-fail|tests/safety/macro_name_for_reject.tl|tests/safety/macro_name_for_reject.tl:5:9|error[E0206]: typecheck: `and` is a macro here and cannot be declared as a function
+form_name_for_reject|check-fail|tests/safety/form_name_for_reject.tl|tests/safety/form_name_for_reject.tl:6:6|error[E0206]: typecheck: `if` is a built-in form and cannot be declared as a function
+macro_name_for_ok|run-exit|tests/safety/macro_name_for_ok.tl|42|-

@@ -19,7 +19,6 @@
 (import compiler_intern as ci)
 (import compiler_load as load)
 (import compiler_load_tests as load_tests)
-(import compiler_owned_view as owned_view)
 (import doc_test)
 (import (vector.vector doc_test.DocTestExample core) as doc_example_vec)
 (import (vector.vector doc_test.DocTestError core) as doc_error_vec)
@@ -113,7 +112,7 @@
         [intern-table : i64 (ci.intern-active-table-id)]
         [pool-owner : i64 (ast.ast-node-pool-owner-arena-handle)]
         [session : load.CompilerLoadSessionState
-          (load.compiler-load-active-session-state-shared-view)]
+          load.compiler-load-active-session-state]
         [_bind-owner : unit
           (load.compiler-load-session-state-use-with-intern-state!
             session
@@ -129,7 +128,8 @@
                 (= intern-table (ci.intern-active-table-id))
                 (= pool-owner (ast.ast-node-pool-owner-arena-handle))
                 (cbi.compiler-builtin-table-current?)
-                (array-ref session.intern-state-ready 0)
+                (load.compiler-load-session-state-intern-state-ready?
+                  (& session))
                 (=
                   session.shared-address
                   load.compiler-load-active-session-state.shared-address))
@@ -320,13 +320,11 @@
   (driver.compiler-driver-reset-file-state!)
   (let
     [state : load.CompilerLoadSessionState
-      (load.compiler-load-active-session-state-shared-view)]
+      load.compiler-load-active-session-state]
     [owner : i64
       (load.compiler-load-dependency-catalog-owner-arena-ensure! (& state))]
     (unless
-      (discovery-test-admit-native!
-        (owned_view.compiler-owned-shared-view state)
-        owner)
+      (discovery-test-admit-native! state owner)
       (io.panic "native discovery fixture must admit its host mapping"))
     (match (discovery-test-load
       "target/exp/package-discovery-lifetime/src/main.tl"

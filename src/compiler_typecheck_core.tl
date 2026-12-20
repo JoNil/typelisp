@@ -78177,6 +78177,19 @@
                     [(ResultTcUnit.Err message)
                       (TcSelectedResult.Err message indexed)]
                     [(ResultTcUnit.Ok)
+                      (match (tc-callable-name-check
+                        ctx
+                        binding-name
+                        (& elem-ty))
+                        [(ResultTcUnit.Err message)
+                          (return
+                            (TcSelectedResult.Err
+                              (tc-caller-operand-located-error
+                                ctx
+                                binding-id
+                                message)
+                              indexed))]
+                        [(ResultTcUnit.Ok) unit])
                       (tc-selected-contextual-result
                         ctx
                         env
@@ -89672,13 +89685,18 @@
 ;; neither mutate rows nor retain a view after returning.
 ;; Before typing, the effect scan needs candidate operand IDs for cleanup
 ;; edges. Only an inferred cleanup ever attaches an edge to such a candidate.
-;; Generated names can be retargeted while typing; keep those candidates too.
+;; Keep generated names and declared spellings that typing can retarget.
+;; A selected alias can also name a variant without spelling its name.
 (define (tc-borrow-variant-candidate? [ctx : TcContext] [name : i64]) : bool
   (or
     (>= name (ci.intern-capacity))
     (and
       (>= name 0)
-      (tc-bare-variant-declared-name? ctx (ci.intern-dotted-final-id name)))))
+      (or
+        (tc-bare-variant-declared-name? ctx (ci.intern-dotted-final-id name))
+        (and
+          (tc-bare-variant-name-id? name)
+          (>= (tc-expression-variant-handle ctx name -1) 0))))))
 
 ;; Resolve the borrowed name while the call formal is available. The ordinary
 ;; enum resolver records its choice on the operand, so subsequent place and
@@ -89774,7 +89792,6 @@
   [name : i64]) : bool
   (when
     (or
-      (not (tc-borrow-variant-candidate? ctx name))
       (tc-name-lexically-bound-id? env name)
       (>= (tc-dotted-place-root-source-id ctx env name) 0))
     (return false))
@@ -102385,13 +102402,24 @@
             [(TcDottedLookupSource.Source source module)
               (let
                 [owner : TcContext (tc-dotted-lookup-context ctx module)]
-                (if (< enum-id 0)
-                  (tc-bare-variant-visible-handle owner source)
-                  (tc-source-variant-handle-for-enum-id-or
-                    owner
-                    enum-id
-                    source
-                    -1)))]
+                ;; A selected item can bind a variant under a different name.
+                ;; The flat symbol for a shared spelling may belong to another
+                ;; enum, so keep ambiguity and the checked enum authoritative.
+                (cond
+                  [(< enum-id 0)
+                    (let
+                      [visible : i64
+                        (tc-bare-variant-visible-handle owner source)]
+                      (if (= visible -1)
+                        symbol
+                        visible))]
+                  [(and
+                      (>= symbol 0)
+                      (tc-nominal-name-id-eq?
+                        (tc-variant-owner-id-or owner symbol -1)
+                        enum-id))
+                    symbol]
+                  [else (tc-variant-name-handle owner enum-id source)]))]
             [_ -1])]))))
 
 ;; `tc-expression-variant-handle` for an expression, or a called constructor,
@@ -116532,10 +116560,10 @@
 ;; The expansion whose output hygiene is renaming, so a nested binding-clause
 ;; call resolves its callee exactly as the rewalk that follows will. The type
 ;; environment also supplies the call site's lexical locals when resolving
-;; free template names.
+;; free template names. The call id retains the source of clause binders.
 (defenum MacroHygieneCallee
   (No)
-  (Some TcContext TcTypeEnv))
+  (Some TcContext TcTypeEnv i64))
 
 (defenum MacroHygieneParams
   (Params ast.AstParamList MacroHygieneEnv))
@@ -126884,7 +126912,7 @@
                                   env.state
                                   macro-hygiene-callee)
                                   [(No) source-id]
-                                  [(Some ctx type-env)
+                                  [(Some ctx type-env _)
                                     (let
                                       [lexical? : bool
                                         (tc-name-lexically-bound-id?
@@ -127375,7 +127403,7 @@
       (macro-hygiene-free-local-id env macro-name depth source-id))
     (match (tc-macro-walk-field env.state macro-hygiene-callee)
       [(No) source-id]
-      [(Some ctx type-env)
+      [(Some ctx type-env _)
         (let
           [session : cis.InternStructuralSessionHandle
             (macro-hygiene-env-structural-session env)]
@@ -128288,6 +128316,7 @@
 (define (macro-hygiene-rewalk-expansion
   [ctx : TcContext]
   [type-env : TcTypeEnv]
+  [call-id : i64]
   [decls : (& ast.AstDeclList)]
   [pools : ast.AstNodePoolContext]
   [expanded : i64]
@@ -128324,7 +128353,7 @@
       [previous : MacroHygieneCallee
         (macro-hygiene-callee-install!
           state
-          (MacroHygieneCallee.Some ctx type-env))]
+          (MacroHygieneCallee.Some ctx type-env call-id))]
       [renamed : i64
         (macro-hygiene-produced-expr
           expanded
@@ -128506,7 +128535,7 @@
                 in-range?
                 clause?
                 (match (tc-macro-walk-field env.state macro-hygiene-callee)
-                  [(Some ctx _)
+                  [(Some ctx _ _)
                     (macro-param-expr-binding-clause?
                       ctx
                       (& (macro-decl-module-display definition-module-id))
@@ -128547,7 +128576,7 @@
     [head : ast.AstExpr (ast.ast-expr-segment-bases-get expr-bases head-id)]
     (if (macro-call-callee-maybe-macro-ref? expr-bases env.state (& head))
       (match (tc-macro-walk-field env.state macro-hygiene-callee)
-        [(Some ctx _)
+        [(Some ctx _ _)
           (match (tc-context-program ctx)
             [(Program decls-box)
               (match (macro-call-decl
@@ -128623,6 +128652,32 @@
           (counters.bump! tc-profile-hygiene-nodes-copied)))
       (cfg compile-profile (compiler-tc-walk-hygiene-finish!))
       out)))
+
+;; The owned step reconstructs a variable from a name. Keep the matching
+;; clause head as caller syntax so a binding error points to that name.
+(define (macro-hygiene-for-owned-binder [env : MacroHygieneEnv] [name : i64]) : i64
+  (match (tc-macro-walk-field env.state macro-hygiene-callee)
+    [(Some ctx _ call-id)
+      (when
+        (>= call-id 0)
+        (let
+          [bases (macro-hygiene-expr-segment-bases env)]
+          (match (ast.ast-expr-segment-bases-get-unspanned bases call-id)
+            [(Call _ args)
+              (for [i (iterator.range 0 args.len)]
+                (match (ast.ast-expr-segment-bases-get-unspanned
+                  bases
+                  (ast.ast-expr-list-get (& args) i -1))
+                  [(BracketClause items)
+                    (let
+                      [id (ast.ast-expr-list-get (& items) 0 -1)]
+                      (when
+                        (and (>= id 0) (= name (tc-for-owned-name-id bases id)))
+                        (return (macro-caller-origin-expr ctx id))))]
+                  [_ (break)]))]
+            [_ unit])))]
+    [(No) unit])
+  (macro-hygiene-expr-push env (ast.AstExpr.Var name)))
 
 ;; Include ownership discovery in the hygiene profile lane, then disable the
 ;; transient side table before produced-node expansion starts.
@@ -129077,7 +129132,7 @@
                     env
                     macro-name
                     depth)
-                  (macro-hygiene-expr-push env (ast.AstExpr.Var nbinding-name))
+                  (macro-hygiene-for-owned-binder env nbinding-name)
                   (if (>= expected-type 0)
                     (macro-hygiene-expr
                       expr-bases
@@ -132182,6 +132237,15 @@
         clause.init-callee-name)
       clause.span)))
 
+(define (macro-caller-origin-expr [ctx : TcContext] [id : i64]) : i64
+  (macro-captured-expr-node
+    ctx
+    (tc-context-expr-cell-address-live ctx)
+    (tc-context-type-cell-address-live ctx)
+    id
+    (& (tc-context-expr-get ctx id))
+    true))
+
 ;; Concrete variadic operands are checked before their transformer runs. That
 ;; check can advance the active caller pool beyond the definition pool held by
 ;; the CTFE environment. Preserve the newer pool on the bound syntax list so
@@ -132193,41 +132257,17 @@
     [count : i64 args.len]
     [out : ast.AstExprList (ast.ast-expr-list-with-capacity count)]
     (for [index (iterator.range 0 count)]
-      (let
-        [arg-id : i64 (ast.ast-expr-list-get args index 0)]
-        [arg : ast.AstExpr (tc-context-expr-get ctx arg-id)]
-        (ast.ast-expr-list-push
-          (&mut out)
-          (macro-captured-expr-node
-            ctx
-            (tc-context-expr-cell-address-live ctx)
-            (tc-context-type-cell-address-live ctx)
-            arg-id
-            arg
-            true))))
+      (ast.ast-expr-list-push
+        (&mut out)
+        (macro-caller-origin-expr ctx (ast.ast-expr-list-get args index 0))))
     out))
 
 (define (macro-caller-origin-expr-clause
   [ctx : TcContext]
   [clause : ast.AstExprClause]) : ast.AstExprClause
-  (let
-    [first-id : i64 clause.first]
-    [second-id : i64 clause.second]
-    (ast.AstExprClause
-      (macro-captured-expr-node
-        ctx
-        (tc-context-expr-cell-address-live ctx)
-        (tc-context-type-cell-address-live ctx)
-        first-id
-        (& (tc-context-expr-get ctx first-id))
-        true)
-      (macro-captured-expr-node
-        ctx
-        (tc-context-expr-cell-address-live ctx)
-        (tc-context-type-cell-address-live ctx)
-        second-id
-        (& (tc-context-expr-get ctx second-id))
-        true))))
+  (ast.AstExprClause
+    (macro-caller-origin-expr ctx clause.first)
+    (macro-caller-origin-expr ctx clause.second)))
 
 (define (macro-caller-origin-expr-clause-list
   [ctx : TcContext]
@@ -136911,6 +136951,7 @@
   [definition-module-id : i64]
   [ret : ast.AstType]
   [depth : i64]
+  [call-id : i64]
   [call-expr : (& ast.AstExpr)]
   [expected : ast.AstMaybeType]
   [private-bridge? : bool]
@@ -136941,6 +136982,7 @@
         (macro-hygiene-rewalk-expansion
           ctx
           type-env
+          call-id
           decls
           pools
           expanded
@@ -136955,6 +136997,7 @@
             (macro-hygiene-rewalk-expansion
               ctx
               type-env
+              call-id
               decls
               pools
               expanded
@@ -137058,6 +137101,7 @@
               definition-module-id
               ret
               depth
+              call-id
               call-expr
               expected
               private-bridge?
@@ -137080,6 +137124,7 @@
               definition-module-id
               ret
               depth
+              call-id
               call-expr
               expected
               private-bridge?
@@ -147627,7 +147672,7 @@
         (tc-macro-walk-set!
           (tc-job-state-macro-state job-state)
           macro-expand-stdlib-tlci-module-ids
-          (array-ref load-state.embedded-stdlib-provenance.module-ids 0))
+          (cload.compiler-load-session-state-embedded-module-ids load-state))
         (tc-dependency-tlci-route-counters-reset!
           (tc-job-state-macro-state job-state))
         ;; Legacy macro expansion still reads compatibility globals; bridge the
