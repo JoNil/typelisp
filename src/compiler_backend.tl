@@ -24903,7 +24903,9 @@
               fn-count
               0))))]
     [batch-limit : i64
-      be_state.compiler-backend-assembly-stream-batch-function-limit]
+      (if streaming?
+        be_state.compiler-backend-assembly-stream-batch-function-limit
+        32)]
     [ipra-ctx-addr : i64
       (if (and ipra-enabled? streaming?)
         (unsafe
@@ -24922,6 +24924,15 @@
               (__tl_array-data emitted-gp)
               (__tl_array-data emitted-xmm))))
         0)]
+    [wave-arena : arena.Arena (arena.make)]
+    [wave : mir_leaf.MirO2Wave
+      (mir_leaf.MirO2Wave
+        (if (and mir-leaf-active? ipra-enabled?)
+          (arena.raw-handle wave-arena)
+          0)
+        0
+        0
+        (__tl_make-array mir_leaf.O2Plan 32))]
     [batch-s-lo : i64 0]
     (when
       ipra-enabled?
@@ -24931,13 +24942,13 @@
           (compiler_regalloc.compiler-reg-ipra-begin! fn-count))))
     (while (< batch-s-lo scc-total)
       (let
+        [wave-phase : arena.ArenaPhase (arena.phase wave-arena)]
         [batch-s-hi : i64 (+ batch-s-lo 1)]
         [batch-any-needs-scan? : bool false]
-        ;; When IPRA + streaming are active, extend the batch across consecutive
-        ;; SCCs up to the 64-function stream limit while each added SCC has no
+        ;; Extend the batch across consecutive SCCs while each added SCC has no
         ;; direct call edge into [batch-s-lo .. batch-s-hi) (sv < batch-s-lo
         ;; since Tarjan outputs callees before callers).
-        (if (and ipra-enabled? streaming?)
+        (if (and ipra-enabled? (or streaming? mir-leaf-active?))
           (let
             [batch-fns : i64
               (-
@@ -24961,7 +24972,7 @@
                     (+= batch-s-hi 1))
                   (break))))
             (when
-              batch-any-needs-scan?
+              (and streaming? batch-any-needs-scan?)
               (x64_ipra.mir-ipra-stream-fold-ctx-set-batch!
                 ipra-ctx-addr
                 batch-s-lo
@@ -25003,6 +25014,13 @@
                 (when
                   mir-leaf-active?
                   (match (mir_leaf.mir-try-emit-leaf-function!
+                    (&mut wave)
+                    functions
+                    (& scc-plan.order)
+                    pos
+                    (if ipra-enabled?
+                      (array-ref scc-plan.scc-ends (- batch-s-hi 1))
+                      batch-s-hi)
                     type-segment-bases
                     target
                     plan
@@ -25140,6 +25158,7 @@
                           0)
                         (unsafe
                           (arena.set! caller-arena)))
+                      (arena.destroy-safe! wave-arena)
                       (return (Err message))]))))
             (when
               (and (not streaming?) scc-needs-scan?)
@@ -25162,6 +25181,8 @@
                 (&mut emitted-gp)
                 (&mut emitted-xmm)
                 ipra-arena-handle))))
+        (arena.rewind-safe! wave-phase)
+        (set! wave.hi 0)
         (when
           (and ipra-enabled? streaming? batch-any-needs-scan?)
           (compiler-backend-assembly-stream-flush-batch! backend-state stream)
@@ -25200,6 +25221,7 @@
                   (&mut emitted-xmm)
                   ipra-arena-handle)))))
         (set! batch-s-lo batch-s-hi)))
+    (arena.destroy-safe! wave-arena)
     (Ok buf)))
 
 (define (compiler-backend-emit-functions-buffer-into

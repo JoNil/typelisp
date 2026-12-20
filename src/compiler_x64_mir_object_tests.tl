@@ -15,6 +15,7 @@
 (import compiler_linux_asm_symbols as sym)
 (import compiler_x64_mir_leaf as mir_leaf)
 (import compiler_x64_mir_object as mir_obj)
+(import compiler_x64_mir_print as mir_print)
 (import compiler_x64_mir_shrink as mir_shrink)
 (import linker_elf_object_reader as elf_reader)
 (import stdlib.byte_buf as buf)
@@ -30,6 +31,8 @@
 (import stdlib.text_buf)
 (import stdlib.vector)
 (import (vector.vector i64 core) as reps)
+
+(extern (tl_arena_poison_enable) : unit)
 
 (define (unwrap-object [res : archive.ResultObject]) : archive.Object
   (match res
@@ -3748,3 +3751,117 @@ sib_empty_base:
           (test.assert-true
             (= ou.cold-text (= c 0))
             "cold-text enabled iff closed Linux ELF -O2 non-Os non-debug non-shared non-PIC")]))))
+
+(test
+  mir-wave-tiled-regalloc-emission-linux-win64-poison
+  ;; Exercise >32 IPRA-independent functions (crossing B=32 wave boundary) with
+  ;; entry-word params, alloc-zero, mutual recursion, and cross-wave IPRA calls
+  ;; on Linux ELF64 and Win64 COFF64 under active arena poisoning.
+  (tl_arena_poison_enable)
+  (let
+    [sb : text_buf.TextBuf
+      (text_buf.append (text_buf.empty) "(defstruct Pair (a i64) (b i64))\n")]
+    (for [i (iterator.range 0 54)]
+      (let
+        [s : String (string.int->string i)]
+        (set!
+          sb
+          (text_buf.append
+            sb
+            (cond
+              [(= (% i 3) 0)
+                (str_cat.str-cat
+                  (str_cat.str-cat "(define (leaf_" (& s))
+                  (str_cat.str-cat
+                    " [x : i64]) : i64 (+ (* x 3) "
+                    (str_cat.str-cat (& s) "))\n")))]
+              [(= (% i 3) 1)
+                (str_cat.str-cat
+                  (str_cat.str-cat "(define (leaf_" (& s))
+                  (str_cat.str-cat
+                    " [p : Pair]) : i64 (+ p.a (+ p.b "
+                    (str_cat.str-cat (& s) ")))\n")))]
+              [else
+                (str_cat.str-cat
+                  (str_cat.str-cat "(define (leaf_" (& s))
+                  (str_cat.str-cat
+                    " [x : i64]) : i64 (let [a : (Array i64 4) (array 0 0 0 0)] (set! (array-ref a 1) (+ x "
+                    (str_cat.str-cat (& s) ")) (array-ref a 1)))\n")))])))))
+    (set!
+      sb
+      (text_buf.append
+        sb
+        "(define (cyc_a [n : i64]) : i64 (if (<= n 0) 1 (+ 1 (cyc_b (- n 1)))))
+(define (cyc_b [n : i64]) : i64 (if (<= n 0) 2 (+ 2 (cyc_a (- n 1)))))
+(define (wave_caller [a : i64] [b : i64]) : i64
+  (let
+    [acc : i64 (+ b (cyc_a 3))]"))
+    (for [i (iterator.range 0 54)]
+      (let
+        [s : String (string.int->string i)]
+        (set!
+          sb
+          (text_buf.append
+            sb
+            (if (= (% i 3) 1)
+              (str_cat.str-cat
+                (str_cat.str-cat "\n    (set! acc (+ acc (leaf_" (& s))
+                " (Pair a b))))")
+              (str_cat.str-cat
+                (str_cat.str-cat "\n    (set! acc (+ acc (leaf_" (& s))
+                " a)))"))))))
+    (set! sb (text_buf.append sb "\n    (+ acc b)))\n"))
+    (let
+      [source : String (text_buf.render sb)]
+      (for [ti (iterator.range 0 2)]
+        (let
+          [target
+            (if (= ti 0)
+              (be_state.CompilerBackendTarget.Linux)
+              (be_state.CompilerBackendTarget.Windows))]
+          (match (backend.compiler-backend-lower-source-for-target
+            (string.copy (& source))
+            target)
+            [(Ok prog spans owner)
+              (let
+                [pools (ast.ast-node-pool-reader-context-current)]
+                [ps (profile_state.compiler-profile-state-new)]
+                [bs
+                  (be_state.compiler-backend-state-new
+                    (ci.intern-compat-state-capture-active))]
+                (be_state.compiler-backend-state-set-opt-level! bs 2)
+                (be_state.compiler-backend-state-set-scalar-registers-enabled!
+                  bs
+                  true)
+                (let
+                  [ou
+                    (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+                      bs
+                      pools
+                      prog
+                      target
+                      (be_state.CompilerBackendMode.Scalar)
+                      spans
+                      false
+                      false
+                      ps)
+                      [(Ok u) u]
+                      [(Err _) (io.panic "wave-tiled O2 MIR emit failed")])]
+                  [obj
+                    (unwrap-object
+                      (mir_obj.mir-object-unit-assemble (& ou) false))]
+                  [asm-text
+                    (text_buf.render
+                      (mir_print.mir-object-unit-print-asm-buf (& ou)))]
+                  (test.assert-true
+                    (>= ou.fn-units.len 39)
+                    "wave-tiled O2 MIR emitted >32 functions across wave boundary")
+                  (test.assert-true
+                    (> (string.string-length (& obj.bytes)) 0)
+                    "wave-tiled O2 MIR object assembled cleanly")
+                  (test.assert-true
+                    (string.contains (& asm-text) "_tl_wave_caller:")
+                    "wave_caller emitted cleanly")
+                  (lower.compiler-lower-arena-state-release!
+                    (lower.compiler-lower-state-arenas owner))))]
+            [(Err _) (io.panic "lower failed in wave-tiled test")]))))))

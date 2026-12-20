@@ -220,7 +220,8 @@
   (vars i64)
   (asgn regalloc.CompilerRegAssignmentTable)
   ;; The legacy frame slot of each variable's lowest word, or empty.
-  (color (__tl_dyn-array i64)))
+  (color (__tl_dyn-array i64))
+  (params ir.CompilerIrParamSeq))
 
 ;; Two-word group (`String`, slice refs, 16-B all-GP register groups): word0 at
 ;; the home's low slot / first register, word1 at +8 / second register.
@@ -10455,7 +10456,8 @@
           out-blks
           out-vars
           (regalloc.compiler-reg-assignment-table-merge extra-asgn asgn)
-          color)])))
+          color
+          (empty-params))])))
 
 (define (assign-o2-from-plan!
   [vars : i64]
@@ -15203,220 +15205,151 @@
           (return false))]))
   true)
 
-(define (lower-planned!
-  [bases : i64]
-  [target : bs.CompilerBackendTarget]
-  [tp : bs.CompilerBackendTargetPolicy]
-  [st : bs.CompilerBackendState]
-  [plan : bs.CompilerBackendRuntimePlan]
-  [pi : bs.CompilerBackendProgramIndex]
-  [func : (& fn ir.CompilerIrFunction)]
-  [sym : (& str)]
-  [globals : (& ir.CompilerIrGlobalSeq)]
-  [emit-entry : bool]
-  [crt-entry : bool]
-  [spans : (& ir.CompilerSourceSpans)]
-  [span-index : (& bs.CompilerBackendSourceSpanIndex)]
-  [compact? : bool]
-  [ipra-ctx : i64]
-  [cur-scc : i64]
-  [framed? : bool]) : opt64.Option
-  (match func
-    [(Function fname params ret-ty orig-vars orig-blocks fabi cold?)
-      (if (bs.compiler-backend-state-scalar-registers-enabled? st)
-        (let
-          [sunk : ir.CompilerIrBlockList (sink-offset-adds orig-blocks)]
-          [moved? : bool
-            (match (& sunk)
-              [(Array sseq) (> sseq.len 0)])]
-          [sfn : ir.CompilerIrFunction
-            (ir.CompilerIrFunction.Function
-              fname
-              (ir.clone-compiler-ir-param-seq params)
-              ret-ty
-              orig-vars
-              sunk
-              (ir.clone-compiler-ir-function-abi fabi)
-              cold?)]
-          [pf
-            (if moved?
-              (& sfn)
-              func)]
-          [o2p : O2Plan
-            (plan-o2
-              bases
-              tp.abi
-              st
-              pi
-              pf
-              framed?
-              (and
-                framed?
-                (not cold?)
-                (not
-                  (and
-                    (bs.compiler-backend-state-optimize-for-size? st)
-                    (>= orig-vars 32)))
-                (not (bs.compiler-backend-state-debug-info? st))))]
-          ;; A frameless leaf keeps its own blocks: the plan only splits calls.
-          (when (and (not framed?) (!= o2p.vars orig-vars)) (return (None)))
-          (lower-blocks-and-commit!
-            bases
-            target
-            tp
-            st
-            plan
-            pi
-            params
-            ret-ty
-            cold?
-            true
-            o2p.asgn
-            (& o2p.color)
-            o2p.vars
-            (cond
-              [framed? (& o2p.blocks)]
-              [moved?
-                (match pf
-                  [(Function _ _ _ _ sblocks _ _) sblocks])]
-              [else orig-blocks])
-            sym
-            globals
-            emit-entry
-            crt-entry
-            spans
-            span-index
-            fname
-            compact?
-            ipra-ctx
-            cur-scc
-            framed?))
-        (lower-blocks-and-commit!
-          bases
-          target
-          tp
-          st
-          plan
-          pi
-          params
-          ret-ty
-          cold?
-          false
-          (regalloc.compiler-reg-assignment-table-empty)
-          (& (__tl_make-array i64 0))
-          orig-vars
-          orig-blocks
-          sym
-          globals
-          emit-entry
-          crt-entry
-          spans
-          span-index
-          fname
-          compact?
-          ipra-ctx
-          cur-scc
-          framed?))]))
+(defstruct MirO2Wave
+  (arena-handle i64)
+  (lo i64)
+  (hi i64)
+  (plans (__tl_dyn-array O2Plan)))
 
-;; Framed MIR lowers the legacy emitter's pre-plan alloc/zero fusion and, under
-;; a register plan, its split of two-word parameters only read by word (both
-;; shared with it): the function is borrowed, so a changed one is a clone.
-(define (lower-and-commit!
+(define (empty-blocks) : ir.CompilerIrBlockList
+  (ir.CompilerIrBlockList.Array
+    (ir.CompilerIrBlockSeq (__tl_make-array ir.CompilerIrBlock 0) 0)))
+
+(define (empty-params) : ir.CompilerIrParamSeq
+  (ir.CompilerIrParamSeq (__tl_make-array ir.CompilerIrParam 0) 0))
+
+;; Pre-plan alloc/zero fusion, entry-word split, O2 regalloc, and wave escape.
+(define (prepare-o2-plan
   [bases : i64]
   [target : bs.CompilerBackendTarget]
-  [tp : bs.CompilerBackendTargetPolicy]
-  [st : bs.CompilerBackendState]
-  [plan : bs.CompilerBackendRuntimePlan]
   [pi : bs.CompilerBackendProgramIndex]
   [func : (& fn ir.CompilerIrFunction)]
-  [sym : (& str)]
-  [globals : (& ir.CompilerIrGlobalSeq)]
-  [emit-entry : bool]
-  [crt-entry : bool]
-  [spans : (& ir.CompilerSourceSpans)]
-  [span-index : (& bs.CompilerBackendSourceSpanIndex)]
-  [ipra-ctx : i64]
-  [cur-scc : i64]
-  [framed? : bool]) : opt64.Option
-  (let
-    ;; Match `compiler-backend-emit-switch-tables-functions-into` and the legacy
-    ;; emitter, which decide compact 16-bit vs 32-bit switch tables on the raw
-    ;; IR blocks before alloc/zero fusion and entry-word projection.
-    [compact? : bool
-      (match func
-        [(Function fname _ _ _ (Array oseq) _ cold?)
-          (bf.compiler-backend-compact-switch-blocks? bases pi fname oseq cold?)])]
-    [zero? : bool
-      (and
-        framed?
-        (match func
-          [(Function _ _ _ _ (Array seq) _ _) (> (alloc-zero-count seq) 0)]))]
-    [c-export? : bool
-      (match func
-        [(Function fname _ _ _ _ _ _)
-          (bo.compiler-backend-index-c-export? pi fname)])]
-    [words : (__tl_dyn-array i64)
-      (if (and
-        (not c-export?)
-        (bs.compiler-backend-state-scalar-registers-enabled? st)
-        (not (bs.compiler-backend-state-debug-info? st)))
-        (bc.compiler-backend-entry-word-params bases target pi func)
-        (__tl_make-array i64 0))]
-    (if (or zero? (> (array-length words) 0))
+  [dst-arena : i64]
+  [dst-slot : u64]) : O2Plan
+  (match func
+    [(Function orig-fname _ _ _ (Array oseq) _ _)
       (let
-        [pf : ir.CompilerIrFunction
-          (match (ir.clone-compiler-ir-function func)
-            [(Function n ps r v blocks fabi c?)
-              (ir.CompilerIrFunction.Function
-                n
-                ps
-                r
-                v
-                (if zero?
-                  (bc.compiler-backend-fuse-alloc-zero-blocks pi blocks)
-                  blocks)
-                fabi
-                c?)])]
-        [pw : ir.CompilerIrFunction
-          (if (> (array-length words) 0)
-            (regalloc.compiler-reg-project-entry-words pf words)
-            pf)]
-        (lower-planned!
-          bases
-          target
-          tp
-          st
-          plan
-          pi
-          (& pw)
-          sym
-          globals
-          emit-entry
-          crt-entry
-          spans
-          span-index
-          compact?
-          ipra-ctx
-          cur-scc
-          framed?))
-      (lower-planned!
-        bases
-        target
-        tp
-        st
-        plan
-        pi
-        func
-        sym
-        globals
-        emit-entry
-        crt-entry
-        spans
-        span-index
-        compact?
-        ipra-ctx
-        cur-scc
-        framed?))))
+        [st pi.backend-state]
+        [tp (bs.compiler-backend-state-emission-target-policy st)]
+        [framed? (framed-mir? st)]
+        [zero? (and framed? (> (alloc-zero-count oseq) 0))]
+        [words
+          (if (and
+            (not (bo.compiler-backend-index-c-export? pi orig-fname))
+            (not (bs.compiler-backend-state-debug-info? st)))
+            (bc.compiler-backend-entry-word-params bases target pi func)
+            (__tl_make-array i64 0))]
+        [p-owned? (> (array-length words) 0)]
+        [pre? (or zero? p-owned?)]
+        [pre-fn
+          (if pre?
+            (let
+              [c
+                (match (ir.clone-compiler-ir-function func)
+                  [(Function n ps r v blks fabi c?)
+                    (ir.CompilerIrFunction.Function
+                      n
+                      ps
+                      r
+                      v
+                      (if zero?
+                        (bc.compiler-backend-fuse-alloc-zero-blocks pi blks)
+                        blks)
+                      fabi
+                      c?)])]
+              (if p-owned?
+                (regalloc.compiler-reg-project-entry-words c words)
+                c))
+            (ir.CompilerIrFunction.Function
+              0
+              (empty-params)
+              (ast.AstType.Unit)
+              0
+              (empty-blocks)
+              (ir.CompilerIrFunctionAbi.Ordinary)
+              false))]
+        (match (if pre?
+          (& pre-fn)
+          func)
+          [(Function fname params ret-ty orig-vars orig-blocks fabi cold?)
+            (let
+              [sunk : ir.CompilerIrBlockList (sink-offset-adds orig-blocks)]
+              [moved? : bool
+                (match (& sunk)
+                  [(Array sseq) (> sseq.len 0)])]
+              [sfn : ir.CompilerIrFunction
+                (ir.CompilerIrFunction.Function
+                  fname
+                  (ir.clone-compiler-ir-param-seq params)
+                  ret-ty
+                  orig-vars
+                  sunk
+                  (ir.clone-compiler-ir-function-abi fabi)
+                  cold?)]
+              [pf
+                (if moved?
+                  (& sfn)
+                  (if pre?
+                    (& pre-fn)
+                    func))]
+              [rbp? : bool
+                (and
+                  framed?
+                  (not cold?)
+                  (not (bs.compiler-backend-state-debug-info? st))
+                  (or
+                    (< orig-vars 32)
+                    (not (bs.compiler-backend-state-optimize-for-size? st))))]
+              [o2p : O2Plan (plan-o2 bases tp.abi st pi pf framed? rbp?)]
+              (when
+                (and (not framed?) (!= o2p.vars orig-vars))
+                (set! o2p.ok false)
+                (return o2p))
+              (if (= dst-arena 0)
+                (begin
+                  (unless
+                    framed?
+                    (set!
+                      o2p.blocks
+                      (if moved?
+                        (match sfn
+                          [(Function _ _ _ _ sb _ _) sb])
+                        (empty-blocks))))
+                  (when
+                    p-owned?
+                    (set! o2p.params (ir.clone-compiler-ir-param-seq params))))
+                (let
+                  [cb?
+                    (match (& o2p.blocks)
+                      [(Array s)
+                        (unsafe
+                          (!=
+                            (ptr->int (__tl_array-data s.slots))
+                            (ptr->int (__tl_array-data oseq.slots))))])]
+                  (in-arena
+                    (unsafe
+                      (arena.from-raw-handle dst-arena))
+                    (let
+                      [col (__tl_make-array i64 (array-length o2p.color))]
+                      (for [i (it.range 0 (array-length col))]
+                        (set! (array-ref col i) (array-ref o2p.color i)))
+                      (unsafe
+                        (ptr-write!
+                          (int->ptr dst-slot : (MutPtr O2Plan))
+                          (O2Plan
+                            true
+                            (if cb?
+                              (ir.clone-compiler-ir-block-list (& o2p.blocks))
+                              (empty-blocks))
+                            o2p.vars
+                            (regalloc.compiler-reg-assignment-table-copy-with-capacity
+                              o2p.asgn
+                              0)
+                            col
+                            (if p-owned?
+                              (ir.clone-compiler-ir-param-seq params)
+                              (empty-params)))))))))
+              o2p)]))]))
 
 ;; --debug (-O1, as the legacy optimized emitter): `.loc`/`.cv_loc` rows per
 ;; IR instruction, the Linux %rbp frame chain (saved first, described by CFI
@@ -15497,10 +15430,14 @@
 (define (mir-leaf-active? [st : bs.CompilerBackendState]) : bool
   (!= (bs.compiler-backend-state-mir-data-sink-address st) 0))
 
-;; Attempt to emit `func` directly into the active `MirObjectUnit` sink.
-;; Returns `(Some packed-clobber)` (bits 0..15 GP, 16..31 XMM, 32 fail-closed),
-;; or `(None)` to fall back to the legacy pipeline.
+;; Emit `func` into the active `MirObjectUnit` sink; at -O2, wave-tile up to 32
+;; IPRA-independent functions (`regalloc` Phase A -> `mir_leaf` Phase B).
 (define (mir-try-emit-leaf-function!
+  [w : (&mut MirO2Wave)]
+  [functions : (& fs ir.CompilerIrFunctionSeq)]
+  [order : (& (__tl_dyn-array i64))]
+  [pos : i64]
+  [batch-pos-hi : i64]
   [bases : i64]
   [target : bs.CompilerBackendTarget]
   [plan : bs.CompilerBackendRuntimePlan]
@@ -15514,53 +15451,154 @@
   [cur-scc : i64]
   [spans : (& ir.CompilerSourceSpans)]
   [span-index : (& bs.CompilerBackendSourceSpanIndex)]) : opt64.Option
+  (when
+    (= (bs.compiler-backend-state-mir-data-sink-address pi.backend-state) 0)
+    (return (None)))
   (let
     [st : bs.CompilerBackendState pi.backend-state]
+    [tp : bs.CompilerBackendTargetPolicy
+      (bs.compiler-backend-state-emission-target-policy st)]
+    [framed? : bool (framed-mir? st)]
+    [o2? : bool (bs.compiler-backend-state-scalar-registers-enabled? st)]
+    [scratch : arena.Arena
+      (unsafe
+        (arena.from-raw-handle scratch-handle))]
     (when
-      (= (bs.compiler-backend-state-mir-data-sink-address st) 0)
-      (return (None)))
-    (let
-      [tp : bs.CompilerBackendTargetPolicy
-        (bs.compiler-backend-state-emission-target-policy st)]
-      [name : i64
-        (match func
-          [(Function n _ _ _ _ _ _) n])]
-      [sym : String (bo.compiler-backend-function-symbol-index pi name)]
-      [scratch : arena.Arena
-        (unsafe
-          (arena.from-raw-handle scratch-handle))]
-      [framed? : bool (framed-mir? st)]
-      (unless
-        (precheck?
-          bases
-          tp
-          st
-          plan
-          pi
-          func
-          (& sym)
-          globals
-          emit-entry
-          crt-entry
-          framed?)
-        (return (None)))
-      (with-escape
-        scratch
-        (unsafe
-          (lower-and-commit!
-            bases
-            target
-            tp
-            st
-            plan
-            pi
-            func
-            (& sym)
-            globals
-            emit-entry
-            crt-entry
-            spans
-            span-index
-            ipra-ctx
-            cur-scc
-            framed?))))))
+      (and
+        (!= w.arena-handle 0)
+        framed?
+        o2?
+        (or (< pos w.lo) (>= pos w.hi))
+        (> (- batch-pos-hi pos) 1))
+      (let
+        [whi : i64 (pick (< (+ pos 32) batch-pos-hi) (+ pos 32) batch-pos-hi)]
+        (set! w.lo pos)
+        (set! w.hi whi)
+        (for [wp-pos (it.range pos whi)]
+          (let
+            [wf (& (array-ref functions.slots (array-ref order wp-pos)))]
+            [slot (- wp-pos pos)]
+            [slot-addr
+              (unsafe
+                (ptr->int (ptr-offset (__tl_array-data w.plans) slot)))]
+            (set! (array-ref w.plans slot).ok false)
+            (with-escape
+              scratch
+              (unsafe
+                (let
+                  [fsym : String
+                    (match wf
+                      [(Function n _ _ _ _ _ _)
+                        (bo.compiler-backend-function-symbol-index pi n)])]
+                  (when
+                    (precheck?
+                      bases
+                      tp
+                      st
+                      plan
+                      pi
+                      wf
+                      (& fsym)
+                      globals
+                      emit-entry
+                      crt-entry
+                      framed?)
+                    (begin
+                      (prepare-o2-plan
+                        bases
+                        target
+                        pi
+                        wf
+                        w.arena-handle
+                        slot-addr)
+                      unit))
+                  unit)))))))
+    (match func
+      [(Function fname orig-params ret-ty orig-vars orig-blocks _ cold?)
+        (let
+          [planned? : bool (and (>= pos w.lo) (< pos w.hi))]
+          [none : O2Plan
+            (O2Plan
+              false
+              (empty-blocks)
+              0
+              (regalloc.CompilerRegAssignmentTable 0)
+              (__tl_make-array i64 0)
+              (empty-params))]
+          [taken : O2Plan
+            (if planned?
+              (replace! (array-ref w.plans (- pos w.lo)) none)
+              none)]
+          [sym : String (bo.compiler-backend-function-symbol-index pi fname)]
+          (when (and planned? (not taken.ok)) (return (None)))
+          (unless
+            (or
+              planned?
+              (precheck?
+                bases
+                tp
+                st
+                plan
+                pi
+                func
+                (& sym)
+                globals
+                emit-entry
+                crt-entry
+                framed?))
+            (return (None)))
+          (with-escape
+            scratch
+            (unsafe
+              (let
+                [wp : O2Plan
+                  (if (and o2? (not planned?))
+                    (prepare-o2-plan bases target pi func 0 0)
+                    taken)]
+                (if (and o2? (not wp.ok))
+                  (None)
+                  (match orig-blocks
+                    [(Array seq)
+                      (when
+                        (and (not o2?) framed? (> (alloc-zero-count seq) 0))
+                        (set!
+                          wp.blocks
+                          (bc.compiler-backend-fuse-alloc-zero-blocks
+                            pi
+                            (ir.clone-compiler-ir-block-list orig-blocks))))
+                      (lower-blocks-and-commit!
+                        bases
+                        target
+                        tp
+                        st
+                        plan
+                        pi
+                        (if (> wp.params.len 0)
+                          (& wp.params)
+                          orig-params)
+                        ret-ty
+                        cold?
+                        o2?
+                        wp.asgn
+                        (& wp.color)
+                        (pick o2? wp.vars orig-vars)
+                        (if (match (& wp.blocks)
+                          [(Array s) (> s.len 0)])
+                          (& wp.blocks)
+                          orig-blocks)
+                        (& sym)
+                        globals
+                        emit-entry
+                        crt-entry
+                        spans
+                        span-index
+                        fname
+                        (bf.compiler-backend-compact-switch-blocks?
+                          bases
+                          pi
+                          fname
+                          seq
+                          cold?)
+                        ipra-ctx
+                        cur-scc
+                        framed?)]))))))])))
