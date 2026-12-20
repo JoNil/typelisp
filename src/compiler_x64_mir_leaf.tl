@@ -11034,7 +11034,7 @@
   [ppos : (& (__tl_dyn-array i64))]
   [refs : (& (__tl_dyn-array bool))]
   [chain? : bool]
-  [wrapped? : bool]) : bool
+  [wrapped? : bool]) : i64
   (emit-prologue!
     b
     ctx.win?
@@ -11052,20 +11052,24 @@
   (when
     ctx.main?
     (emit-main-prologue-body! b ctx.bases tp st pi globals emit-entry crt-entry))
-  (emit-entry-moves-emerg!
-    b
-    tp.abi
-    params
-    refs
-    (& ctx.regs)
-    (& ctx.slots)
-    (& ctx.regs1)
-    (& ctx.tys)
-    ppos
-    (+ (+ 8 (* ctx.saved-cnt 8)) ctx.sub-bytes)
-    (pick wrapped? ctx.used 0)
-    ctx.emerg-off
-    ctx.c-export?))
+  (let
+    [es : i64 b.instrs.len]
+    (if (emit-entry-moves-emerg!
+      b
+      tp.abi
+      params
+      refs
+      (& ctx.regs)
+      (& ctx.slots)
+      (& ctx.regs1)
+      (& ctx.tys)
+      ppos
+      (+ (+ 8 (* ctx.saved-cnt 8)) ctx.sub-bytes)
+      (pick wrapped? ctx.used 0)
+      ctx.emerg-off
+      ctx.c-export?)
+      es
+      -1)))
 
 (define (zero-store-ok? [ins : mo.MirInstr]) : bool
   (and
@@ -11284,9 +11288,40 @@
     (= op mo.mir-op-test-rr)
     (= op mo.mir-op-test-ri)))
 
+;; Fold forwarded `mov d, r` into a following memory use when `d` is dead/overwritten;
+;; returns `d` (self-move to drop) if folded, else `r`.
+(define (fold-addr-use!
+  [b : (&mut mo.MirFnBuilder)]
+  [at : i64]
+  [d : i64]
+  [r : i64]) : i64
+  (when (or (>= at b.instrs.len) (= d r) (= d r-rsp) (= r r-rsp)) (return r))
+  (let
+    [nxt : mo.MirInstr (array-ref b.instrs.slots at)]
+    [op : i64 (cast nxt.op : i64)]
+    [s1 : i64 (cast nxt.src1 : i64)]
+    [s2 : i64 (cast nxt.src2 : i64)]
+    [nd : i64 (cast nxt.dst : i64)]
+    (when
+      (and
+        (or
+          (= op mo.mir-op-load)
+          (= op mo.mir-op-lea-idx)
+          (and (= op mo.mir-op-alu-rm) (!= nd d)))
+        (or (= s1 d) (= s2 d))
+        (or
+          (and (!= op mo.mir-op-alu-rm) (= nd d))
+          (reg-dead-in-blk? (& (deref b)) (+ at 1) b.instrs.len d)))
+      (when (= s1 d) (set! nxt.src1 (cast r : u8)))
+      (when (= s2 d) (set! nxt.src2 (cast r : u8)))
+      (set! (array-ref b.instrs.slots at) nxt)
+      (return d))
+    r))
+
 (define (compact-block!
   [b : (&mut mo.MirFnBuilder)]
   [start : i64]
+  [scan-start : i64]
   [framed? : bool]
   [tails : (&mut TailEnds)]) : unit
   ;; A spill reload of a slot a register still holds, having stored it there
@@ -11295,14 +11330,14 @@
   ;; %rsp holds still in between. When the next load overwrote the holder
   ;; through it, the slot is reloaded once into this reload's register instead,
   ;; if nothing in between touches that register.
-  (for [i (it.range (+ start 1) (pick framed? b.instrs.len 0))]
+  (for [i (it.range start (pick framed? b.instrs.len 0))]
     (let
       [ld : mo.MirInstr (array-ref b.instrs.slots i)]
       [d : i64 (cast ld.dst : i64)]
       [wr : i64 (shl 1 r-rsp)]
       [rd : i64 0]
       [p : i64 (- i 1)]
-      (while (and (spill-load? ld) (>= p start) (> p (- i 16)))
+      (while (and (spill-load? ld) (>= p scan-start) (> p (- i 64)))
         (let
           [h : mo.MirInstr (array-ref b.instrs.slots p)]
           [r : i64 (slot-holder h ld)]
@@ -11312,16 +11347,19 @@
             (and (>= r 0) (= (bit-and wr (shl 1 r)) 0))
             (set!
               (array-ref b.instrs.slots i)
-              (mk-ins mo.mir-op-mov-rr 8 d r 0 0 0))
+              (mk-ins mo.mir-op-mov-rr 8 d (fold-addr-use! b (+ i 1) d r) 0 0 0))
             (break))
           (when
             (and
+              (>= p start)
+              (< (+ p 1) i)
               (>= r 0)
               (spill-load? h)
               (= (cast c.op : i64) mo.mir-op-load)
               (= (cast c.dst : i64) r)
               (= (cast c.src1 : i64) r)
               (!= (cast c.src2 : i64) r)
+              (!= (cast c.src2 : i64) d)
               (= (bit-and rd (shl 1 d)) 0)
               (= (bit-and wr (shl 1 d)) 0))
             (set! h.dst ld.dst)
@@ -11347,14 +11385,26 @@
                   (= op mo.mir-op-store-r)
                   (set! rd (bit-or rd (reg-bit (cast h.src2 : i64)))))
                 (-= p 1))]
-            [(reg-compare? op)
+            [(or
+              (reg-compare? op)
+              (= op mo.mir-op-cmp-mr)
+              (= op mo.mir-op-cmp-mi)
+              (= op mo.mir-op-test-mi))
               (set!
                 rd
                 (bit-or
                   rd
                   (bit-or
-                    (reg-bit (cast h.src1 : i64))
-                    (reg-bit (cast h.src2 : i64)))))
+                    (pick (reg-compare? op) 0 (reg-bit (cast h.dst : i64)))
+                    (bit-or
+                      (reg-bit (cast h.src1 : i64))
+                      (reg-bit (cast h.src2 : i64))))))
+              (-= p 1)]
+            [(= op mo.mir-op-muldiv)
+              (set! wr (bit-or wr ar-div-mask))
+              (set!
+                rd
+                (bit-or rd (bit-or ar-div-mask (reg-bit (cast h.src1 : i64)))))
               (-= p 1)]
             [(and
               (< (cast h.dst : i64) 16)
@@ -11371,9 +11421,12 @@
                 (= op mo.mir-op-setcc)
                 (= op mo.mir-op-alu-rr)
                 (= op mo.mir-op-alu-ri)
+                (= op mo.mir-op-alu-rm)
+                (= op mo.mir-op-alu-rm-sym)
                 (= op mo.mir-op-shift-imm)
                 (= op mo.mir-op-imul-rr)
                 (= op mo.mir-op-imul-ri)
+                (= op mo.mir-op-imul-rm-sym)
                 (= op mo.mir-op-inc)
                 (= op mo.mir-op-dec)
                 (= op mo.mir-op-neg)
@@ -14011,7 +14064,7 @@
   [params : (& ir.CompilerIrParamSeq)]
   [ppos : (& (__tl_dyn-array i64))]
   [refs : (&mut (__tl_dyn-array bool))]
-  [_b0-hit? : bool]
+  [b0-hit? : bool]
   [need-emerg : (&mut bool)]) : opt64.Option
   (let
     [ctx : LeafCtx ctx-in]
@@ -14090,6 +14143,7 @@
           (let
             [bi : i64 (array-ref ctx.order p)]
             [_hoist : unit (set! ctx.in-hoist? (= bi ctx.hoist-loop))]
+            [es : i64 -1]
             [_prologue : unit
               (when
                 (if wrapped?
@@ -14102,7 +14156,8 @@
                       (array-ref refs v)
                       (!= (bit-and (array-ref ctx.wr.args v) ctx.wr.ahead) 0))))
                 (when per-ins? (set! ctx.used busy.used))
-                (unless
+                (set!
+                  es
                   (emit-frame!
                     b
                     (& ctx)
@@ -14116,11 +14171,14 @@
                     ppos
                     refs
                     (and dbg? (fp? (& ctx)))
-                    wrapped?)
+                    wrapped?))
+                (when
+                  (< es 0)
                   (when
                     (and ctx.framed? (= ctx.emerg-off no-slot))
                     (set! (deref need-emerg) true))
                   (return (None)))
+                (unless (or wrapped? (not b0-hit?)) (set! es -1))
                 (unless
                   wrapped?
                   (when
@@ -14130,6 +14188,7 @@
                     (mo.mir-fn-builder-begin-block! b))
                   (set! ctx.boff (- b.block-starts.len 1))))]
             [blk-start : i64 b.instrs.len]
+            [scan-start : i64 (pick (>= es 0) es blk-start)]
             [cur : i64 (+ p ctx.boff)]
             [skip? : bool
               (or
@@ -14178,7 +14237,7 @@
                 -1
                 need-emerg)
               (return (None)))
-            (compact-block! b blk-start ctx.framed? (&mut tails))
+            (compact-block! b blk-start scan-start ctx.framed? (&mut tails))
             (when
               (and
                 merge-ud2?
@@ -14266,7 +14325,7 @@
                       t
                       need-emerg)
                     (return (None))))))
-            (compact-block! b tstart ctx.framed? (&mut tails))
+            (compact-block! b tstart tstart ctx.framed? (&mut tails))
             (if tr.abort?
               (let
                 [shared : i64 (share-abort-stub! b (&mut seen) tr.mir-blk r0)]
