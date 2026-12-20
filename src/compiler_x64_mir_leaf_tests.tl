@@ -5447,7 +5447,19 @@ entry:
             (be_state.compiler-backend-source-span-index-build-with-backend-state
               st
               (ir.compiler-source-spans-empty))]
+          [wave : mir_leaf.MirO2Wave
+            (mir_leaf.MirO2Wave 0 0 0 (__tl_make-array mir_leaf.O2Plan 0))]
+          [efns : ir.CompilerIrFunctionSeq
+            (ir.CompilerIrFunctionSeq
+              (__tl_make-array ir.CompilerIrFunction 0)
+              0)]
+          [eord : (__tl_dyn-array i64) (__tl_make-array i64 0)]
           (match (mir_leaf.mir-try-emit-leaf-function!
+            (&mut wave)
+            (& efns)
+            (& eord)
+            0
+            0
             bases
             target
             plan
@@ -5828,7 +5840,19 @@ entry:
             (be_state.compiler-backend-source-span-index-build-with-backend-state
               st
               index-spans)]
+          [wave : mir_leaf.MirO2Wave
+            (mir_leaf.MirO2Wave 0 0 0 (__tl_make-array mir_leaf.O2Plan 0))]
+          [efns : ir.CompilerIrFunctionSeq
+            (ir.CompilerIrFunctionSeq
+              (__tl_make-array ir.CompilerIrFunction 0)
+              0)]
+          [eord : (__tl_dyn-array i64) (__tl_make-array i64 0)]
           (match (mir_leaf.mir-try-emit-leaf-function!
+            (&mut wave)
+            (& efns)
+            (& eord)
+            0
+            0
             bases
             target
             plan
@@ -10494,7 +10518,19 @@ entry:
             (be_state.compiler-backend-source-span-index-build-with-backend-state
               st
               (ir.compiler-source-spans-empty))]
+          [wave : mir_leaf.MirO2Wave
+            (mir_leaf.MirO2Wave 0 0 0 (__tl_make-array mir_leaf.O2Plan 0))]
+          [efns : ir.CompilerIrFunctionSeq
+            (ir.CompilerIrFunctionSeq
+              (__tl_make-array ir.CompilerIrFunction 0)
+              0)]
+          [eord : (__tl_dyn-array i64) (__tl_make-array i64 0)]
           (match (mir_leaf.mir-try-emit-leaf-function!
+            (&mut wave)
+            (& efns)
+            (& eord)
+            0
+            0
             bases
             target
             plan
