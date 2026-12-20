@@ -377,6 +377,82 @@ file peel-ok-unsafe-lambda.tl
 (define (main) : i64 (let [bad (lambda () : unit (keep))] (bad)) (let [ok (unsafe (lambda () : unit unit))] (scoped (begin ok))) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
 end-file
 
+# --- 6. Pre-push Neon review findings (TLI ret-bucket, mixed Ptr/PtrRead, aliased &mut/reassigned param, peeling symmetry) ---
+
+file tli-ret-omitted-lambda/lib.tl
+(define (mk [f : (-> i64 unit)]) : (-> i64 i64) (lambda ([x : i64]) (f x) x))
+end-file
+file tli-ret-omitted-lambda/main.tl
+(define (main) : i64 (let [g (L.mk keep1)] (with-arena z (g 3))) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+
+file mix-struct-ptr-extract/lib.tl
+(defstruct Mix (s String) (p (Ptr (-> unit))))
+(define (extract [m : Mix]) : (-> unit) (unsafe (ptr-read m.p)))
+end-file
+file mix-struct-ptr-extract/main.tl
+(define (run [g : (-> unit)] [f : (-> unit)]) : unit (let [m (L.Mix "hi" (unsafe (ptr-cast (ptr-addr-of f) : (Ptr (-> unit)))))] (set! g (L.extract m)) (with-arena z (g))))
+(define (main) : i64 (run safe-fn keep) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+
+file ptr-smuggle-safe-sig/lib.tl
+(define (smuggle [f : (-> unit)]) : (-> unit) (let [p : (Ptr (-> unit)) (unsafe (ptr-cast (ptr-addr-of f) : (Ptr (-> unit))))] (unsafe (ptr-read p))))
+end-file
+file ptr-smuggle-safe-sig/main.tl
+(define (run [g : (-> unit)] [f : (-> unit)]) : unit (set! g (L.smuggle f)) (with-arena z (g)))
+(define (main) : i64 (run safe-fn keep) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+
+file mutref-alias-put/lib.tl
+(defstruct BoxFn (f (-> unit)))
+(define (put [b : (&mut BoxFn)] [f : (-> unit)]) : unit (set! b.f f))
+end-file
+file mutref-alias-put/main.tl
+(define (run [g : (-> unit)] [f : (-> unit)]) : unit (let [s (L.BoxFn g)] (let [r (&mut s)] (L.put r f)) (set! g s.f) (with-arena z (g))))
+(define (main) : i64 (run safe-fn keep) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+
+file mutref-multihop-read/lib.tl
+(defstruct BoxFn (f (-> unit)))
+(define (put [b : (&mut BoxFn)] [f : (-> unit)]) : unit (set! b.f f))
+end-file
+file mutref-multihop-read/main.tl
+(define (run [g : (-> unit)] [f : (-> unit)]) : unit (let [s (L.BoxFn g)] (let [r (&mut s)] (let [r2 r] (L.put r2 f) (set! g r2.f))) (with-arena z (g))))
+(define (main) : i64 (run safe-fn keep) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+
+file reassigned-param-direct.tl
+(import stdlib.string)
+(import stdlib.arena)
+(defstruct K (text String) (n i64))
+(define kk : K (K "" 0))
+(define (keep) : unit (set! kk.text (string.append "safe" "-text")))
+(define (safe-fn) : unit unit)
+(define (run [g : (-> unit)]) : unit (set! g keep) (with-arena z (g)))
+(define (main) : i64 (run safe-fn) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+
+file peel-ok-begin-param.tl
+(import stdlib.string)
+(import stdlib.arena)
+(defstruct K (text String) (n i64))
+(define kk : K (K "" 0))
+(define (keep) : unit (set! kk.text (string.append "safe" "-text")))
+(define (safe-fn) : unit unit)
+(define (run [f : (-> unit)]) : unit (with-arena z ((begin f))) (with-arena z ((unsafe f))))
+(define (main) : i64 (let [k : (-> unit) keep] (k)) (run safe-fn) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+
+file peel-begin-param-bad.tl
+(import stdlib.string)
+(import stdlib.arena)
+(defstruct K (text String) (n i64))
+(define kk : K (K "" 0))
+(define (keep) : unit (set! kk.text (string.append "safe" "-text")))
+(define (run [f : (-> unit)]) : unit (with-arena z ((begin f))))
+(define (main) : i64 (run keep) (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+
 # === Steps ===
 
 step app-ret-closure
@@ -758,3 +834,87 @@ stderr contains error[E0205]
 step peel-ok-unsafe-lambda
 run run "{{dir}}/peel-ok-unsafe-lambda.tl" --target {{host-target}}
 exit 3
+
+step tli-ret-omitted-lambda
+sh sh "{{dir}}/mk.sh" "{{dir}}" tli-ret-omitted-lambda
+run build --manifest-path "{{dir}}/tli-ret-omitted-lambda/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step tli-ret-omitted-lambda-src
+run build --manifest-path "{{dir}}/tli-ret-omitted-lambda/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step tli-ret-omitted-lambda-one
+run build "{{dir}}/tli-ret-omitted-lambda/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+
+step mix-struct-ptr-extract
+sh sh "{{dir}}/mk.sh" "{{dir}}" mix-struct-ptr-extract
+run build --manifest-path "{{dir}}/mix-struct-ptr-extract/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step mix-struct-ptr-extract-src
+run build --manifest-path "{{dir}}/mix-struct-ptr-extract/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step mix-struct-ptr-extract-one
+run build "{{dir}}/mix-struct-ptr-extract/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+
+step ptr-smuggle-safe-sig
+sh sh "{{dir}}/mk.sh" "{{dir}}" ptr-smuggle-safe-sig
+run build --manifest-path "{{dir}}/ptr-smuggle-safe-sig/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step ptr-smuggle-safe-sig-src
+run build --manifest-path "{{dir}}/ptr-smuggle-safe-sig/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step ptr-smuggle-safe-sig-one
+run build "{{dir}}/ptr-smuggle-safe-sig/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+
+step mutref-alias-put
+sh sh "{{dir}}/mk.sh" "{{dir}}" mutref-alias-put
+run build --manifest-path "{{dir}}/mutref-alias-put/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step mutref-alias-put-src
+run build --manifest-path "{{dir}}/mutref-alias-put/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step mutref-alias-put-one
+run build "{{dir}}/mutref-alias-put/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+
+step mutref-multihop-read
+sh sh "{{dir}}/mk.sh" "{{dir}}" mutref-multihop-read
+run build --manifest-path "{{dir}}/mutref-multihop-read/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+step mutref-multihop-read-src
+run build --manifest-path "{{dir}}/mutref-multihop-read/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]
+step mutref-multihop-read-one
+run build "{{dir}}/mutref-multihop-read/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+
+step reassigned-param-direct
+run build "{{dir}}/reassigned-param-direct.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]
+
+step peel-ok-begin-param
+run run "{{dir}}/peel-ok-begin-param.tl" --target {{host-target}}
+exit 3
+
+step peel-begin-param-bad
+run build "{{dir}}/peel-begin-param-bad.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]

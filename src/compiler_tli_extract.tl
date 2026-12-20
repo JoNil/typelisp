@@ -898,14 +898,19 @@
           (effects.add-write! (&mut arena-graph) count (- -1 count))
           ;; Mark callers of each bucket (paths of length >= 1) so a bucket does
           ;; not falsely reach itself when its lambdas make no indirect call.
+          ;; Skip `param-wild` nodes (`tli-parents == -2`), which hold
+          ;; unknown-return lambdas only and are never call-site targets.
           (for [bucket (iterator.range 0 buckets)]
             (let
               [node : i64 (+ count (+ 2 bucket))]
-              (tli-extract-mark-callers!
-                (&mut arena-graph)
-                node
-                (- -1 node)
-                (i64_map.get-value-or (& tli-parents) node -1))))
+              [skip : i64 (i64_map.get-value-or (& tli-parents) node -1)]
+              (when
+                (!= skip -2)
+                (tli-extract-mark-callers!
+                  (&mut arena-graph)
+                  node
+                  (- -1 node)
+                  skip))))
           (let
             [whole : (__tl_dyn-array i64)
               (effects.summary! (&mut arena-graph) (- -1 count))]
@@ -915,29 +920,33 @@
           (for [bucket (iterator.range 0 buckets)]
             (let
               [node : i64 (+ count (+ 2 bucket))]
-              [named : bool (> (indices.len (& (array-ref calls bucket))) 0)]
-              [reach : (__tl_dyn-array i64)
-                (effects.summary! (&mut arena-graph) (- -1 node))]
-              (for [index
-                (iterator.range 0 (math.i64-min nodes (array-length reach)))]
-                (when
-                  (and
-                    (!= (array-ref reach index) 0)
-                    (= (array-ref any index) 0))
-                  ;; A bucket no call site named stays the whole union.
-                  (if named
-                    (let
-                      [from : i64 (array-ref sets index)]
-                      [key : i64 (+ (* from buckets) bucket)]
-                      [next : i64 (i64_map.get-value-or (& children) key 0)]
-                      (when
-                        (= next 0)
-                        (set! next (indices.len (& parent)))
-                        (indices.push-ref! (&mut parent) from)
-                        (indices.push-ref! (&mut bucket-of) bucket)
-                        (i64_map.insert-ref! (&mut children) key next))
-                      (set! (array-ref sets index) next))
-                    (set! (array-ref any index) 1))))))
+              (when
+                (!= (i64_map.get-value-or (& tli-parents) node -1) -2)
+                (let
+                  [named : bool
+                    (> (indices.len (& (array-ref calls bucket))) 0)]
+                  [reach : (__tl_dyn-array i64)
+                    (effects.summary! (&mut arena-graph) (- -1 node))]
+                  (for [index
+                    (iterator.range 0 (math.i64-min nodes (array-length reach)))]
+                    (when
+                      (and
+                        (!= (array-ref reach index) 0)
+                        (= (array-ref any index) 0))
+                      ;; A bucket no call site named stays the whole union.
+                      (if named
+                        (let
+                          [from : i64 (array-ref sets index)]
+                          [key : i64 (+ (* from buckets) bucket)]
+                          [next : i64 (i64_map.get-value-or (& children) key 0)]
+                          (when
+                            (= next 0)
+                            (set! next (indices.len (& parent)))
+                            (indices.push-ref! (&mut parent) from)
+                            (indices.push-ref! (&mut bucket-of) bucket)
+                            (i64_map.insert-ref! (&mut children) key next))
+                          (set! (array-ref sets index) next))
+                        (set! (array-ref any index) 1))))))))
           (TliExtractEffects
             global-writes
             global-symbols
@@ -1095,11 +1104,9 @@
     [nodes : i64 (array-length routed.callers)]
     (tli-extract-mark-callers! routed count -1 -1)
     (for [node (iterator.range (+ count 2) nodes)]
-      (tli-extract-mark-callers!
-        routed
-        node
-        -1
-        (i64_map.get-value-or parents node -1)))
+      (let
+        [skip : i64 (i64_map.get-value-or parents node -1)]
+        (when (!= skip -2) (tli-extract-mark-callers! routed node -1 skip))))
     (effects.summary! routed -1)))
 
 ;; The call graph whose global writes a row records. A source check routes a
