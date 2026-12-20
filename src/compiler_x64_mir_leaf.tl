@@ -4300,6 +4300,55 @@
         (br! b mo.mir-op-jcc cc (edge-tramp! ctx tramps from-lbl tb))
         (emit-edge! b ctx pi seq from-lbl fb nxt)])))
 
+;; Flags for comparing the result to zero. Only ZF and SF describe it
+;; independently of overflow: signed < and >= need S and NS, not L and GE.
+;; alu-rm also encodes imul, whose ZF and SF are undefined.
+(define (result-zero-cc [ins : (& mo.MirInstr)] [cc : i64]) : i64
+  (let
+    [op : i64 (cast ins.op : i64)]
+    (unless
+      (or
+        (= op mo.mir-op-inc)
+        (= op mo.mir-op-dec)
+        (and
+          (or
+            (= op mo.mir-op-alu-rr)
+            (= op mo.mir-op-alu-rm)
+            (= op mo.mir-op-alu-ri))
+          (<= (cast ins.cc : i64) mo.mir-alu-xor)))
+      (return -1))
+    (match cc
+      [4 4]
+      [5 5]
+      [12 8]
+      [13 9]
+      [_ -1])))
+
+;; A duplicated successor can start with a compare of a phi, even though
+;; its producer is the very last MIR instruction. Every block (including
+;; empty blocks and edge trampolines) starts afresh. Local labels are
+;; instructions and cannot be producers.
+(define (last-zero-cc [b : (& mo.MirFnBuilder)] [r : i64] [w : i64] [cc : i64]) : i64
+  (when
+    (or
+      (= r r-rsp)
+      (>= r 16)
+      (= b.block-starts.len 0)
+      (<=
+        b.instrs.len
+        (array-ref b.block-starts.slots (- b.block-starts.len 1))))
+    (return -1))
+  (let
+    [ins (& (array-ref b.instrs.slots (- b.instrs.len 1)))]
+    (unless
+      (and (= (cast ins.dst : i64) r) (= (cast ins.width : i64) w))
+      (return -1))
+    ;; NEG encodes at 64 bits only. Reuse its ZF, but keep the fusible
+    ;; TEST + signed branch for sign comparisons.
+    (if (= (cast ins.op : i64) mo.mir-op-neg)
+      (pick (and (= w 8) (or (= cc 4) (= cc 5))) cc -1)
+      (result-zero-cc ins cc))))
+
 (define (emit-cmp-rv!
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& c LeafCtx)]
@@ -4338,6 +4387,14 @@
               [imm : i64 (mask-w raw w)]
               (when
                 (and (not bt?) (= imm 0))
+                (when
+                  (and
+                    (not ctx.no-fuse?)
+                    (bs.compiler-backend-state-scalar-registers-enabled?
+                      pi.backend-state))
+                  (let
+                    [fc : i64 (last-zero-cc b lr w cc)]
+                    (when (>= fc 0) (return fc))))
                 (cmp! b mo.mir-op-test-rr w lr lr 0)
                 (return cc))
               (when
@@ -4531,28 +4588,12 @@
               (when
                 (and (same-val? lhs c w) (same-val? rhs a w))
                 (return (swap-cc cc)))))
-          (let
-            [zl? : bool
-              (and (same-val? lhs (& dv) w) (same-val? rhs (& zero) w))]
-            [zr? : bool
-              (and (same-val? lhs (& zero) w) (same-val? rhs (& dv) w))]
-            ;; `d < 0` is SF (cc 8), `d >= 0` its inverse; signed only.
-            [zcc : i64
-              (cond
-                [(or (= cc 4) (= cc 5)) cc]
-                [(or (and zl? (= cc 12)) (and zr? (= cc 15))) 8]
-                [(or (and zl? (= cc 13)) (and zr? (= cc 14))) 9]
-                [else -1])]
-            (if (and
-              (or zl? zr?)
-              (or
-                (= lop mo.mir-op-alu-rr)
-                (= lop mo.mir-op-alu-rm)
-                (= lop mo.mir-op-alu-ri)
-                (= lop mo.mir-op-inc)
-                (= lop mo.mir-op-dec)))
-              zcc
-              -1))))]
+          (cond
+            [(and (same-val? lhs (& dv) w) (same-val? rhs (& zero) w))
+              (result-zero-cc (& l) cc)]
+            [(and (same-val? lhs (& zero) w) (same-val? rhs (& dv) w))
+              (result-zero-cc (& l) (swap-cc cc))]
+            [else -1])))]
     [_ -1]))
 
 (define (cmp-op-ty
@@ -4637,6 +4678,32 @@
           [_ false]))]
     [_ false]))
 
+;; Leave repeated constants in scratch for `compact-block!` to reuse.
+;; Stop at the next wide arithmetic RHS in each direction so the scans
+;; between consecutive sites take linear time over the block. Duplicated
+;; edge code must not rescan the target's leading phis on every edge.
+(define (shared-wide-imm?
+  [ctx : (& c LeafCtx)]
+  [instrs : (& c ir.CompilerIrInstrSeq)]
+  [ii : i64]
+  [imm : i64]) : bool
+  (for [step (array (cast -1 : i64) 1)]
+    (let
+      [j : i64 (+ ii step)]
+      (while (and (>= j 0) (< j instrs.len))
+        (match (& (array-ref instrs.slots j))
+          [(Phi _ _ _) (break)]
+          [(BinOp d op _ r _)
+            (when
+              (and (= (var-w ctx d) 8) (>= (alu-kind op) 0))
+              (match (resolve-val ctx (& r))
+                [(I64 n)
+                  (unless (imm32? n) (when (= n imm) (return true)) (break))]
+                [_ unit]))]
+          [_ unit])
+        (+= j step))))
+  false)
+
 (define (emit-arith!
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& c LeafCtx)]
@@ -4647,6 +4714,8 @@
   [scr : i64]
   [rl : (& c ir.CompilerIrValue)]
   [rr : (& c ir.CompilerIrValue)]
+  [instrs : (& c ir.CompilerIrInstrSeq)]
+  [ii : i64]
   [no-lea? : bool]) : bool
   (let
     [mul? : bool (= ak 5)]
@@ -4678,7 +4747,7 @@
                           (return false))
                         (alu! b orr w cc dr scr 0)
                         true]))]
-                [_ (emit-arith! b ctx pi ak t dr scr rhs lhs no-lea?)])]
+                [_ (emit-arith! b ctx pi ak t dr scr rhs lhs instrs ii no-lea?)])]
             [(and (>= rreg 0) (= ak mo.mir-alu-sub) (= rreg dr))
               (match lhs
                 [(Var lid)
@@ -4742,8 +4811,10 @@
           [(Some raw)
             (let
               [imm : i64 (mask-w raw w)]
+              [lr : i64 (var-home ctx lhs)]
+              [wide? : bool (and (= w 8) (not (imm32? imm)))]
               (when
-                (and ctx.in-hoist? (= w 8) (not (imm32? imm)))
+                (and ctx.in-hoist? wide?)
                 (for [hi (it.range 0 ctx.hoist-cnt)]
                   (when
                     (= (array-ref ctx.hoist-vals hi) imm)
@@ -4763,6 +4834,26 @@
                       (unless (load! b ctx pi lhs t dr) (return false))
                       (alu! b orr 8 cc dr hreg 0)
                       (return true)))))
+              ;; A wide immediate needs a register. When the operands commute,
+              ;; start with it in dr and read the other operand in place.
+              (when
+                (and
+                  wide?
+                  (or
+                    mul?
+                    (= ak mo.mir-alu-add)
+                    (= ak mo.mir-alu-or)
+                    (= ak mo.mir-alu-xor)
+                    (and (= ak mo.mir-alu-and) (!= imm 0xffffffff)))
+                  (gp-home-ok? lr)
+                  (!= lr dr)
+                  (match lhs
+                    [(Var lid) (not (deferred? ctx lid))]
+                    [_ false])
+                  (or (< scr 0) (not (shared-wide-imm? ctx instrs ii imm))))
+                (mir-mov-ri! b 8 dr imm)
+                (alu! b orr 8 cc dr lr 0)
+                (return true))
               (when
                 (and
                   (not mul?)
@@ -4796,18 +4887,13 @@
                         (return true)))]
                   [_ unit]))
               (when
-                (and mul? (or (< w 8) (imm32? imm)))
-                (let
-                  [lr : i64
-                    (match lhs
-                      [(Var lid) (array-ref ctx.regs lid)]
-                      [_ -1])]
-                  (when
-                    (< lr 0)
-                    (unless (load! b ctx pi lhs t dr) (return false))
-                    (set! lr dr))
-                  (emit-mul-imm! b w dr lr imm)
-                  (return true)))
+                (and mul? (not wide?))
+                (when
+                  (< lr 0)
+                  (unless (load! b ctx pi lhs t dr) (return false))
+                  (set! lr dr))
+                (emit-mul-imm! b w dr lr imm)
+                (return true))
               (unless
                 mul?
                 (when
@@ -4864,7 +4950,7 @@
                     0)
                   (return true))
                 (when
-                  (or (< w 8) (imm32? imm))
+                  (not wide?)
                   (alu! b mo.mir-op-alu-ri w ak dr 0 imm)
                   (return true))))]
           [(None)
@@ -9805,6 +9891,8 @@
                     iscr
                     lhs
                     rhs
+                    instrs
+                    ii
                     (next-reuses-flags? ctx instrs ii dst)))
                 (return -1))
               (ok-next (store-var! b ctx dst treg) ii))]))]
@@ -11122,6 +11210,18 @@
                 (array-ref b.instrs.slots i)
                 (mk-ins mo.mir-op-mov-rr 8 d d 0 0 0)))))))))
 
+(define (jcc-at? [b : (& mo.MirFnBuilder)] [i : i64]) : bool
+  (let
+    [op : i64 (cast (array-ref b.instrs.slots i).op : i64)]
+    (or (= op mo.mir-op-jcc) (= op mo.mir-op-jcc-local))))
+
+(define (reg-compare? [op : i64]) : bool
+  (or
+    (= op mo.mir-op-cmp-rr)
+    (= op mo.mir-op-cmp-ri)
+    (= op mo.mir-op-test-rr)
+    (= op mo.mir-op-test-ri)))
+
 (define (compact-block!
   [b : (&mut mo.MirFnBuilder)]
   [start : i64]
@@ -11185,11 +11285,7 @@
                   (= op mo.mir-op-store-r)
                   (set! rd (bit-or rd (reg-bit (cast h.src2 : i64)))))
                 (-= p 1))]
-            [(or
-              (= op mo.mir-op-cmp-rr)
-              (= op mo.mir-op-cmp-ri)
-              (= op mo.mir-op-test-rr)
-              (= op mo.mir-op-test-ri))
+            [(reg-compare? op)
               (set!
                 rd
                 (bit-or
@@ -11722,7 +11818,7 @@
 ;; shorter than off %rsp: until the register or %rsp changes, or a jump may
 ;; enter. The anchor in %rbp holds from the prologue to the end (`keep`). Last:
 ;; the other passes know the frame by its %rsp operands.
-(define (reuse-bases! [b : (&mut mo.MirFnBuilder)] [keep : i64]) : unit
+(define (reuse-bases! [b : (&mut mo.MirFnBuilder)] [keep : i64] [flags? : bool]) : unit
   (let
     ;; The registers that hold one, and its %rsp offset.
     [known : i64 0]
@@ -11730,10 +11826,43 @@
     [nb : i64 b.block-starts.len]
     [hit : (__tl_dyn-array bool) (blk-targets b nb)]
     [bk : i64 0]
-    (for [i (it.range 0 b.instrs.len)]
+    [entry : i64 0]
+    [n : i64 b.instrs.len]
+    [from : i64 0]
+    [wp : i64 0]
+    [bj : i64 0]
+    [lc : i64 0]
+    (for [i (it.range 0 n)]
       (while (and (< bk nb) (<= (array-ref b.block-starts.slots bk) i))
-        (when (array-ref hit bk) (set! known (bit-and known keep)))
+        (when
+          (array-ref hit bk)
+          (set! known (bit-and known keep))
+          (set! entry i))
         (+= bk 1))
+      ;; cmp; jcc; cmp; jcc. No jump or table entry, even via an empty
+      ;; block, enters at the first jcc or the second cmp. Local labels
+      ;; break adjacency. The jcc preserves both the registers and flags.
+      (when
+        (and
+          flags?
+          (reg-compare? (cast (array-ref b.instrs.slots i).op : i64))
+          (>= (- i 2) entry)
+          (< (+ i 1) n)
+          (jcc-at? b (- i 1))
+          (jcc-at? b (+ i 1))
+          ;; Leave a repeated condition for branch simplification. Dropping
+          ;; only its compare leaves a never-taken branch and changes layout.
+          (!=
+            (array-ref b.instrs.slots (- i 1)).cc
+            (array-ref b.instrs.slots (+ i 1)).cc)
+          (ins=? b (- i 2) i))
+        ;; Move only completed spans. A dropped compare's block starts
+        ;; and line rows land on the branch that takes its flags.
+        (set! bj (shift-down! (&mut b.block-starts) bj 1 i (- from wp)))
+        (set! lc (shift-down! (&mut b.locs) lc 2 i (- from wp)))
+        (set! wp (move-span! b from i wp))
+        (set! from (+ i 1))
+        (continue))
       ;; With no base known, only a `lea` matters.
       (when
         (and
@@ -11814,7 +11943,12 @@
         (when
           (and (>= off 0) (!= dst r-rsp))
           (set! known (bit-or known (shl 1 dst)))
-          (set! (array-ref at dst) off))))))
+          (set! (array-ref at dst) off))))
+    (when (= from 0) (return unit))
+    (shift-down! (&mut b.block-starts) bj 1 n (- from wp))
+    (shift-down! (&mut b.locs) lc 2 n (- from wp))
+    (set! b.instrs.len (move-span! b from n wp))
+    (mo.mir-fn-builder-unique-locs! b 0)))
 
 (define (anchor-lea? [ins : (& mo.MirInstr)]) : bool
   (and (= (cast ins.op : i64) mo.mir-op-lea-idx) (= (cast ins.dst : i64) r-rbp)))
@@ -14145,7 +14279,12 @@
     (drop-dead-spill-stores! b dse (&mut tails) ctx.anchor?)
     (when (or ctx.framed? merge-ud2?) (merge-tails! b (& tails)))
     (when ctx.framed? (drop-idle-saves! b (& ctx)))
-    (when ctx.framed? (reuse-bases! b (pick ctx.anchor? (shl 1 r-rbp) 0)))
+    (when
+      ctx.framed?
+      (reuse-bases!
+        b
+        (pick ctx.anchor? (shl 1 r-rbp) 0)
+        (and dup? (bs.compiler-backend-state-scalar-registers-enabled? st))))
     ;; Legacy Win64 lowering closes a body that ends in a (noreturn) call with
     ;; `ud2`, keeping the return address inside the function's unwind range.
     (when
