@@ -62226,7 +62226,7 @@
         [(Appended _) true]
         [_ false])]
     (for [ordinal (iterator.range 0 physical-params.len)]
-      (match (ir.compiler-ir-param-seq-ref physical-params ordinal)
+      (match (ir.compiler-ir-param-seq-borrow physical-params ordinal)
         [(Param _ ty _)
           (ir.compiler-ir-spmd-private-param-seq-push!
             (&mut params)
@@ -73463,7 +73463,7 @@
         (tc_core.tc-type-without-regions (tc_core.tc-resolve-type ctx output))]
       (while (< i physical-params.len)
         (begin
-          (match (ir.compiler-ir-param-seq-ref physical-params i)
+          (match (ir.compiler-ir-param-seq-borrow physical-params i)
             [(ir.CompilerIrParam.Param _ ty var)
               (ast.ast-type-list-push
                 (&mut types)

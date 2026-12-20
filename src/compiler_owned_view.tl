@@ -50,14 +50,24 @@
 ;; reference: caches and memo cells inside shared compiler state are interior-
 ;; mutable. The store is bounds-checked; the aliasing is the caller's contract
 ;; (safe code cannot write through `&` otherwise). Only for `__tl_dyn-array`
-;; cells, whose by-value view shares their storage.
+;; cells, whose storage is reached through the reference. The match pattern
+;; binds the reference without a generated `let` binding, which macro expansion
+;; would precheck before an elided signature lifetime is visible.
 (defmacro (compiler-owned-cell-set!
   [cells : Expr]
   [index : Expr]
   [value : Expr]) : Expr
-  `(let
-    [owned-cells (compiler-owned-reference-shared-view (& ,cells))]
-    (set! (array-ref owned-cells ,index) ,value)))
+  `(match (& ,cells)
+    [cell-ref
+      (let
+        [cell-index : i64 ,index]
+        (unsafe
+          (when
+            (or (< cell-index 0) (>= cell-index (array-length cell-ref)))
+            (abort.compiler-abort "array index out of bounds in cell set\n"))
+          (ptr-write!
+            (ptr-offset (__tl_array-data (deref cell-ref)) cell-index)
+            ,value)))]))
 
 (defmacro (compiler-owned-array-element-shared-view
   [items : Expr]
@@ -68,23 +78,34 @@
 ;; A representation copy of `items[index]`, read in place: the index is checked
 ;; against the array length (aborting like an out-of-bounds `array-ref`), then
 ;; the element is read bitwise, so the array keeps owning it. `items` is an
-;; array place or a reference to one; an array place is evaluated twice.
+;; array place or a reference to one; an array place is evaluated twice. A
+;; reference is bound by a match pattern, like `compiler-owned-cell-set!`.
 (defmacro (compiler-owned-element-view [items : Expr] [index : Expr]) : Expr
   (let
     [items-kind : String (type-kind (comptime.expr-type items))]
     (if (if (string.eq items-kind "ref")
       true
       (string.eq items-kind "mut-ref"))
-      `(let
-        [element-index : i64 ,index]
-        [element-items (compiler-owned-reference-shared-view ,items)]
-        (unsafe
-          (when
-            (or
-              (< element-index 0)
-              (>= element-index (array-length element-items)))
-            (abort.compiler-abort "array index out of bounds in element view\n"))
-          (ptr-read (ptr-offset (__tl_array-data element-items) element-index))))
+      (let
+        [view : Expr
+          (if (string.eq items-kind "ref")
+            items
+            `(& (deref ,items)))]
+        `(let
+          [element-index : i64 ,index]
+          (match ,view
+            [element-items
+              (unsafe
+                (when
+                  (or
+                    (< element-index 0)
+                    (>= element-index (array-length element-items)))
+                  (abort.compiler-abort
+                    "array index out of bounds in element view\n"))
+                (ptr-read
+                  (ptr-offset
+                    (__tl_array-data (deref element-items))
+                    element-index)))])))
       ;; An array place (possibly a field reached through a shared reference)
       ;; is only read in place, its length and then one element: it is never
       ;; moved out.

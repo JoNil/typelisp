@@ -7463,40 +7463,38 @@
 ;; the rest); a block without a projection of one is returned unchanged.
 (define (compiler-reg-entry-word-block
   [words : (& (__tl_dyn-array i64))]
-  [block : ir.CompilerIrBlock]) : ir.CompilerIrBlock
-  (let
-    [hit? : bool false]
-    (match (& block)
-      [(Block _ instrs)
+  [block : (& ir.CompilerIrBlock)]) : ir.CompilerIrBlock
+  (match block
+    [(Block label instrs)
+      (let
+        [hit? : bool false]
         (for [i (iterator.range 0 instrs.len)]
           (match (ir.compiler-ir-instr-seq-borrow instrs i)
             [(Word _ (Var src) _ _)
               (when (> (array-ref words src) 0) (set! hit? true))]
-            [_ unit]))])
-    (unless hit? (return block)))
-  (match block
-    [(Block label instrs)
-      (let
-        [out : ir.CompilerIrInstrBuilder
-          (ir.compiler-ir-instr-builder-with-capacity instrs.len)]
-        (for [i (iterator.range 0 instrs.len)]
-          (let
-            [instr (ir.compiler-ir-instr-seq-ref (& instrs) i)]
-            (ir.compiler-ir-instr-builder-push!
-              (&mut out)
-              (match (& instr)
-                [(Word dst (Var src) index ty)
-                  (if (> (array-ref words src) 0)
-                    (Mov
-                      dst
-                      (Var
-                        (if (= index 0)
-                          src
-                          (array-ref words src)))
-                      ty)
-                    instr)]
-                [_ instr]))))
-        (Block label (ir.compiler-ir-instr-builder-to-seq out)))]))
+            [_ unit]))
+        (unless hit? (return (ir.clone-compiler-ir-block block)))
+        (let
+          [out : ir.CompilerIrInstrBuilder
+            (ir.compiler-ir-instr-builder-with-capacity instrs.len)]
+          (for [i (iterator.range 0 instrs.len)]
+            (let
+              [instr (ir.compiler-ir-instr-seq-borrow instrs i)]
+              (ir.compiler-ir-instr-builder-push!
+                (&mut out)
+                (match instr
+                  [(Word dst (Var src) index ty)
+                    (if (> (array-ref words src) 0)
+                      (Mov
+                        dst
+                        (Var
+                          (if (= index 0)
+                            src
+                            (array-ref words src)))
+                        ty)
+                      (ir.clone-compiler-ir-instr instr))]
+                  [_ (ir.clone-compiler-ir-instr instr)]))))
+          (Block label (ir.compiler-ir-instr-builder-to-seq out))))]))
 
 ;; Split each register-passed GP-pair parameter marked 1 in `words` whose only
 ;; references are scalar word projections into two U64 parameters, so each word
@@ -7551,7 +7549,7 @@
                   (&mut out)
                   (compiler-reg-entry-word-block
                     (& words)
-                    (ir.compiler-ir-block-seq-ref seq b))))
+                    (ir.compiler-ir-block-seq-borrow seq b))))
               (Function
                 name
                 (ir.compiler-ir-param-builder-to-seq new-params)
@@ -15397,7 +15395,9 @@
               (compiler-reg-carrier-store-mov (+ temp-start i) v ty))]
           [(No) unit])
         (+= w 1)))
-    (set! (array-ref out w) (ir.compiler-ir-instr-seq-ref instrs 0))
+    (set!
+      (array-ref out w)
+      (ir.clone-compiler-ir-instr (ir.compiler-ir-instr-seq-borrow instrs 0)))
     (+= w 1)
     (for [i (iterator.range 0 selected-count)]
       (let
@@ -15410,7 +15410,9 @@
           [(No) unit])
         (+= w 1)))
     (for [i (iterator.range 1 old-count)]
-      (set! (array-ref out w) (ir.compiler-ir-instr-seq-ref instrs i))
+      (set!
+        (array-ref out w)
+        (ir.clone-compiler-ir-instr (ir.compiler-ir-instr-seq-borrow instrs i)))
       (+= w 1))
     (ir.CompilerIrInstrSeq out out-count)))
 
@@ -15484,7 +15486,8 @@
                                   selected-count
                                   vars
                                   type-info))])
-                          (ir.compiler-ir-block-seq-ref seq b))))
+                          (ir.clone-compiler-ir-block
+                            (ir.compiler-ir-block-seq-borrow seq b)))))
                     (match func
                       [(Function name params ret-ty _ _ function-abi cold?)
                         (Rewrite
@@ -15513,16 +15516,41 @@
 ;; `compiler-reg-caller-save-rewrite-blocks` materializes all accepted carrier
 ;; `Mov`s in one forward pass.
 ;; ---------------------------------------------------------------------------
+(defenum CompilerRegCallHoleBlocks
+  (Unchanged)
+  (Rewritten ir.CompilerIrBlockList))
+
 (defenum CompilerRegCallHoleSplit
-  ;; function, var watermark, plan, var types, forced-spill threshold.
-  (Split ir.CompilerIrFunction i64 CompilerRegPlan CompilerRegVarTypes i64))
+  ;; optional rewritten blocks, var watermark, plan, var types, forced-spill threshold.
+  (Split CompilerRegCallHoleBlocks i64 CompilerRegPlan CompilerRegVarTypes i64))
 
 (define (compiler-reg-call-hole-split-blocks
-  [split : (& CompilerRegCallHoleSplit)]) : ir.CompilerIrBlockList
-  (match (owned_view.compiler-owned-reference-shared-view split)
-    [(Split func _ _ _ _)
-      (match func
-        [(Function _ _ _ _ blocks _ _) blocks])]))
+  [split : (& r CompilerRegCallHoleSplit)]
+  [fallback : (& r ir.CompilerIrBlockList)]) : (& r ir.CompilerIrBlockList)
+  (match split
+    [(Split blocks _ _ _ _)
+      (match blocks
+        [(Unchanged) fallback]
+        [(Rewritten out) out])]))
+
+(defstruct CompilerRegCallHoleUnpacked
+  (blocks ir.CompilerIrBlockList)
+  (vars i64)
+  (plan CompilerRegPlan)
+  (types CompilerRegVarTypes))
+
+(define (compiler-reg-call-hole-split-unpack
+  [split : CompilerRegCallHoleSplit]
+  [fallback : ir.CompilerIrBlockList]) : CompilerRegCallHoleUnpacked
+  (match split
+    [(Split blocks vars plan types _)
+      (CompilerRegCallHoleUnpacked
+        (match blocks
+          [(Unchanged) fallback]
+          [(Rewritten out) out])
+        vars
+        plan
+        types)]))
 
 (define (compiler-reg-call-hole-split-vars
   [split : (& CompilerRegCallHoleSplit)]) : i64
@@ -15539,12 +15567,11 @@
     [(Split _ _ _ types _) types]))
 
 (define (compiler-reg-call-hole-split-none
-  [func : ir.CompilerIrFunction]
   [vars : i64]
   [plan : CompilerRegPlan]
   [type-info : CompilerRegVarTypes]
   [temp-start : i64]) : CompilerRegCallHoleSplit
-  (Split func vars plan type-info temp-start))
+  (Split (Unchanged) vars plan type-info temp-start))
 
 ;; Block weight for call-hole scoring (scaled x4 so depth-0 cold arms stay >= 1).
 (define (compiler-reg-call-hole-block-weight [depth : i64]) : i64
@@ -34272,12 +34299,7 @@
               -1))
           (Plan assign inelig intervals ptypes final-split scratch-csr)])]
     (CompilerRegPlanAndSplitResult
-      (compiler-reg-call-hole-split-none
-        (owned_view.compiler-owned-reference-shared-view func)
-        vars
-        final-plan
-        ti
-        temp-start)
+      (compiler-reg-call-hole-split-none vars final-plan ti temp-start)
       init.ep-live
       true)))
 
@@ -39776,7 +39798,8 @@
         (array-ref out index)
         (compiler-reg-remap-instr
           remap
-          (ir.compiler-ir-instr-seq-ref instrs index)
+          (ir.clone-compiler-ir-instr
+            (ir.compiler-ir-instr-seq-borrow instrs index))
           rw)))
     (ir.CompilerIrInstrSeq out count)))
 
@@ -41076,7 +41099,7 @@
               (compiler-reg-caller-save-var-type type-info var))))))))
 
 (define (compiler-reg-caller-save-rewrite-blocks
-  [blocks : ir.CompilerIrBlockList]
+  [blocks : (& ir.CompilerIrBlockList)]
   [vars : i64]
   [type-info : CompilerRegVarTypes]
   [plan : (& CompilerRegPlan)]) : CompilerRegCallSaveRewrite
@@ -41091,7 +41114,7 @@
     [l-count : i64 le.slot-count]
     (if (and (= count 0) (= e-count 0) (= l-count 0))
       (Rewrite
-        blocks
+        (ir.compiler-ir-block-list-empty)
         (compiler-reg-color-origins vars 0)
         vars
         (compiler-reg-assignment-table-empty)
@@ -41153,7 +41176,7 @@
         [extra-types : CompilerRegVarTypes (compiler-reg-var-types-empty)]
         [cursor : i64 0]
         [point : i64 0]
-        [seq (live.compiler-live-ir-block-list-to-seq (& blocks))]
+        [seq (live.compiler-live-ir-block-list-to-seq blocks)]
         [bslots (& seq.slots)]
         [nblocks : i64 seq.len]
         [splice-n : i64 0]

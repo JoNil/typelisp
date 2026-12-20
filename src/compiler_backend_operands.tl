@@ -2403,14 +2403,14 @@
 (define (compiler-backend-emit-load-i64-immediate-into
   [out : (&mut out be_state.CompilerBackendAsmBuf)]
   [n : i64]
-  [reg : String]) : unit
+  [reg : (& str)]) : unit
   (if (= n 0)
     (be_state.compiler-backend-asm-append5
       out
       "    xorl "
-      (compiler-backend-reg-part-ref (& reg) 4)
+      (compiler-backend-reg-part-ref reg 4)
       ", "
-      (compiler-backend-reg-part-ref (& reg) 4)
+      (compiler-backend-reg-part-ref reg 4)
       "\n")
     (if (and (>= n (- 0 2147483648)) (<= n 4294967295))
       ;; `movl` zero-extends a positive imm32, `movq` sign-extends a negative.
@@ -2427,7 +2427,7 @@
         "    movq $"
         (string.int->string n)
         ", "
-        reg
+        (string.copy reg)
         "\n"))))
 
 (define (compiler-backend-emit-fixed-symbol-address-into
