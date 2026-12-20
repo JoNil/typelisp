@@ -3705,6 +3705,14 @@
   (base i64)
   (locals i64))
 
+;; Nested slots point at the selected check. Only context-independent
+;; checks link to checks of the same body at other expected types.
+(defstruct CtfeCheck
+  (want ast.AstType)
+  (kinds i64)
+  (ty ast.AstMaybeType)
+  (next i64))
+
 ;; One map and undo log for all splices of a checked body. The checks cache
 ;; uses the same storage with undo -2 (raw). A genuinely ambiguous fact is 16.
 (defstruct CtfeKinds
@@ -3728,7 +3736,7 @@
   (unsafe
     (let
       [s (ptr-read (int->ptr (cast kinds : u64) : (Ptr CtfeKinds)))]
-      [v (ctfe_key_map.get-value-or (& s.map) key -1)]
+      [v (ctfe_key_map.get-value-or (& s.map) (+ s.scope.base key) -1)]
       (when (< v 0) (return missing))
       v)))
 
@@ -3782,7 +3790,7 @@
       out)))
 
 ;; Each scope reserves 28 bits. The 26-bit pool ids index scalar facts
-;; and caller markers above the base, and two nested maps per id below.
+;; and caller markers above the base, and two nested checks per id below.
 (define (ctfe-splice-key [marker : i64]) : i64
   (+ (shl 1 26) marker))
 
@@ -3804,7 +3812,7 @@
       [cell (int->ptr (cast kinds : u64) : (MutPtr CtfeKinds))]
       [old (deref cell).scope]
       [key (ctfe-splice-key marker)]
-      [base (ctfe-kinds-get kinds (+ old.base key) -1)]
+      [base (ctfe-kinds-get kinds key -1)]
       (when
         (< base 0)
         (let
@@ -3826,12 +3834,15 @@
         (deref (int->ptr (cast kinds : u64) : (MutPtr CtfeKinds))).scope
         old))))
 
-(define (ctfe-selected [env : (& CtfeEnv)] [key : i64]) : i64
+(define (ctfe-kinds-selected [kinds : i64] [key : i64]) : i64
   (let
-    [v (ctfe-kinds-get env.int-kinds (+ env.splice key) 0)]
+    [v (ctfe-kinds-get kinds key 0)]
     (if (= v 16)
       0
       v)))
+
+(define (ctfe-selected [env : (& CtfeEnv)] [key : i64]) : i64
+  (ctfe-kinds-selected env.int-kinds (+ env.splice key)))
 
 (define (ctfe-int-typed-int-kind? [kind : i64]) : bool
   (and (>= kind 1) (<= kind 8)))
@@ -6158,9 +6169,14 @@
         (set! env.splice (ctfe-selected (& env) (ctfe-splice-key id))))
       (ctfe-eval-id-expected inner-box (& env) fuel expected)]
     [(Comptime inner-box)
-      (set!
-        env.int-kinds
-        (ctfe-selected (& env) (ctfe-sub-key inner-box (>= env.head 0))))
+      (let
+        [p (ctfe-selected (& env) (ctfe-sub-key inner-box (>= env.head 0)))]
+        (set!
+          env.int-kinds
+          (if (= p 0)
+            0
+            (unsafe
+              (deref (int->ptr (cast p : u64) : (Ptr CtfeCheck))).kinds))))
       (set! env.splice 0)
       (compiler-ctfe-eval-id-in-context inner-box (& env) fuel expected)]
     [(Ann inner-box ty-id)

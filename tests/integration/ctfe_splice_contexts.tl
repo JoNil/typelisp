@@ -39,6 +39,9 @@
   `(begin
     ,x))
 
+(defmacro (twice [x : Expr]) : Expr
+  `(+ ,x ,x))
+
 (defmacro (shifted) : Expr
   `(match 0
     [0 (shl 1 (ann 7 : i8))]
@@ -129,4 +132,36 @@
     (agrees 252 (local (forward (bit-not x)) (ann 1 : i64) (ann 1 : u8)))
     (return 12))
   (unless (agrees 256 (retry (forward (shifted)))) (return 13))
+  ;; Rechecking the same nested body under a local must keep its selected kinds.
+  (unless
+    (agrees
+      400
+      (twice
+        (let
+          [_t 1]
+          (comptime
+            (if (< (shifted) 0)
+              100
+              200)))))
+    (return 14))
+  (unless
+    (agrees
+      656
+      (let
+        [_t 1]
+        (forward (twice (comptime (narrow-first (shifted)))))))
+    (return 15))
+  ;; Sibling bindings have equal depth but different types for the same body.
+  (unless
+    (=
+      (comptime
+        (local (forward (comptime (bit-not x))) (ann 1 : u8) (ann 1 : i64)))
+      252)
+    (return 16))
+  (unless
+    (=
+      (comptime
+        (local (forward (comptime (bit-not x))) (ann 1 : i64) (ann 1 : u8)))
+      252)
+    (return 17))
   42)

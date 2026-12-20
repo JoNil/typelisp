@@ -65654,7 +65654,7 @@
   [expected : ast.AstMaybeType]) : ResultTcType
   (let
     [inner : ast.AstExpr (tc-context-expr-get ctx inner-id)]
-    [check : TcCtfeCheck (tc-ctfe-comptime-check ctx env inner-id expected)]
+    [check (tc-ctfe-comptime-check ctx env inner-id expected)]
     [ctfe-env : ctfe_support.CtfeEnv
       (if (!= (tc-context-shared-field ctx ctfe-int-kinds i64) 0)
         (return
@@ -87274,13 +87274,6 @@
       env
       (ctfe_support.ctfe-env-with-type-literals env resolutions))))
 
-;; Cached check of a comptime body at WANT and linked checks at other types.
-(defstruct TcCtfeCheck
-  (want ast.AstType)
-  (kinds i64)
-  (ty ast.AstMaybeType)
-  (next i64))
-
 (define (tc-ctfe-probe! [ctx : TcContext] [mark : i64] [commit? : bool]) : i64
   (ctfe_support.ctfe-kinds-probe!
     (tc-context-shared-field ctx ctfe-int-kinds i64)
@@ -87301,12 +87294,13 @@
       (+ env.head 1)
       0)))
 
-;; Check comptime body ID once per expected type into TcContextShared's arena.
+;; Local checks are reusable only in their enclosing splice scope. The
+;; selected slot rolls back with its probe and a conflict is never a hit.
 (define (tc-ctfe-comptime-check
   [ctx : TcContext]
   [env : TcTypeEnv]
   [id : i64]
-  [expected : ast.AstMaybeType]) : TcCtfeCheck
+  [expected : ast.AstMaybeType]) : ctfe_support.CtfeCheck
   (let
     [want
       (match expected
@@ -87322,30 +87316,33 @@
     [iso? (and (not mac?) (= enc 0))]
     [local? (or (>= env.head 0) (> (tc-ctfe-locals env) 0))]
     [sub (ctfe_support.ctfe-sub-key id local?)]
-    [cache? (and (not mac?) (or iso? (not local?)))]
+    [shared? (and (not mac?) (or iso? (not local?)))]
     [checks
-      (if cache?
+      (if shared?
         (tc-context-shared-field ctx ctfe-checks i64)
         0)]
     (when
-      (and cache? (= checks 0))
+      (and shared? (= checks 0))
       (set! checks (ctfe_support.ctfe-kinds-new owner -2))
       (tc-context-shared-i64-set!
         ctx.shared
         (comptime (offset-of (type TcContextShared) ctfe-checks))
         checks))
     (let
-      [p (ctfe_support.ctfe-kinds-get checks id 0)]
+      [p
+        (if (or shared? mac?)
+          (ctfe_support.ctfe-kinds-get checks id 0)
+          (ctfe_support.ctfe-kinds-selected enc sub))]
       (while (!= p 0)
         (let
           [cur
             (unsafe
-              (ptr-read (int->ptr (cast p : u64) : (Ptr TcCtfeCheck))))]
+              (ptr-read
+                (int->ptr (cast p : u64) : (Ptr ctfe_support.CtfeCheck))))]
           (when
             (ast.ast-type-eq? cur.want want)
-            (begin
-              (ctfe_support.ctfe-kinds-put! enc sub cur.kinds)
-              (return cur)))
+            (ctfe_support.ctfe-kinds-put! enc sub p)
+            (return cur))
           (set! p cur.next))))
     (let
       [cenv env]
@@ -87386,16 +87383,16 @@
       (when iso? (tc-type-env-scoped-runtime-restore! saved))
       (tc-context-shared-i64-set! ctx.shared koff enc)
       (let
-        [done
-          (TcCtfeCheck want kinds ty (ctfe_support.ctfe-kinds-get checks id 0))]
+        [next (ctfe_support.ctfe-kinds-get checks id 0)]
+        [done (ctfe_support.CtfeCheck want kinds ty next)]
         (when
-          cache?
+          (or shared? (!= enc 0))
           (unsafe
             (let
               [b (in-arena (arena.from-raw-handle owner) (box done))]
               [p (ptr-read (ptr-cast (ptr-addr-of b) : (Ptr i64)))]
-              (ctfe_support.ctfe-kinds-put! checks id p))))
-        (ctfe_support.ctfe-kinds-put! enc sub kinds)
+              (ctfe_support.ctfe-kinds-put! checks id p)
+              (ctfe_support.ctfe-kinds-put! enc sub p))))
         done))))
 
 ;; CTFE base environment (reflection + layout metadata). This is invariant across
