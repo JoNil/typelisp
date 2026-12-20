@@ -1,31 +1,29 @@
 ;# The authoritative generation record of one executable package artifact
 ;# (#7412). `<artifact>.generation` names exactly one runtime generation
 ;# (assembly, object, executable, optional debug symbols and the
-;# `.runtime-inputs` transcript) and at most one host TLCI generation, both
-;# immutable directories beneath `<profile>/.generations` (see
-;# `build_artifact_generation`). The conventional `target/<profile>` files are
-;# copies published after the record: a build is fresh only when the record,
-;# its generations and those copies all agree with the current inputs.
+;# `.runtime-inputs` transcript), an immutable directory beneath
+;# `<profile>/.generations` (see `build_artifact_generation`). The
+;# conventional `target/<profile>` files are copies published after the
+;# record: a build is fresh only when the record matches the current inputs
+;# and every file of its generation and every copy matches its SHA-256
+;# binding.
 ;#
 ;# The writer holds the package profile lock from freshness through
-;# publication. A runtime-only or TLCI-only build publishes only that side's
-;# generation and keeps the other side's verified binding; a no-op writes
-;# nothing. A failure before the record replace leaves the old record in
-;# charge; a failure updating a copy afterwards is reported separately, and
-;# the next build repairs it.
+;# publication; a no-op writes nothing. A failure before the record replace
+;# leaves the old record in charge; a failure updating a copy afterwards is
+;# reported separately, and the next build repairs it.
 ;#
 ;# Record v1, text, at most 4096 bytes:
 ;#   typelisp package generation v1
 ;#   inputs <sha256 of the runtime input transcript>
 ;#   external <sha256 of the external fallback linker transcript, or ->
 ;#   runtime <generation> <count>      then <count> binding lines
-;#   tlci <generation, or -> <count>   then <count> binding lines
 ;#   end <sha256 of every byte before this line>
-;# A binding line is `<role> <name> <size> <sha256>`. Runtime roles are
-;# `assembly object runtime [debug-symbols] runtime-inputs` in that order and
-;# the TLCI role is `tlci`. Each generation name is the digest of its binding
-;# lines. Anything else, including trailing bytes, is malformed: never
-;# trusted, it only causes a full rebuild.
+;# A binding line is `<role> <name> <size> <sha256>`, with roles
+;# `assembly object runtime [debug-symbols] runtime-inputs` in that order.
+;# The generation name is the digest of its binding lines. Anything else,
+;# including trailing bytes, is malformed: never trusted, it only causes a
+;# full rebuild.
 (import build_artifact_generation as gen)
 (import stdlib.byte_buf)
 (import stdlib.fs)
@@ -46,8 +44,7 @@
 (defstruct Record
   (inputs String)
   (external String)
-  (runtime (__tl_dyn-array gen.Binding))
-  (tlci (__tl_dyn-array gen.Binding)))
+  (runtime (__tl_dyn-array gen.Binding)))
 
 (defenum Admission
   (Admitted Record)
@@ -69,20 +66,6 @@
     (& (gen.generation-name bindings))))
 
 ;; Codec.
-(define (section
-  [label : (& str)]
-  [bindings : (& (__tl_dyn-array gen.Binding))]) : String
-  (cat.str-cat
-    (string.copy label)
-    " "
-    (if (= (array-length (deref bindings)) 0)
-      "-"
-      (gen.generation-name bindings))
-    " "
-    (string.int->string (array-length (deref bindings)))
-    "\n"
-    (gen.bindings-text bindings)))
-
 (define (encode [record : (& Record)]) : String
   (let
     [body : String
@@ -92,9 +75,12 @@
         (string.copy (& record.inputs))
         "\nexternal "
         (string.copy (& record.external))
+        "\nruntime "
+        (gen.generation-name (& record.runtime))
+        " "
+        (string.int->string (array-length record.runtime))
         "\n"
-        (section "runtime" (& record.runtime))
-        (section "tlci" (& record.tlci)))]
+        (gen.bindings-text (& record.runtime)))]
     (cat.str-cat
       (string.copy (& body))
       "end "
@@ -184,62 +170,51 @@
     [(and (= index 3) (= count 5)) "debug-symbols"]
     [else "runtime-inputs"]))
 
-;: The section `label` and its bindings; `runtime?` fixes the roles.
-(define (decode-section!
-  [lines : (&mut Lines)]
-  [label : (& str)]
-  [runtime? : bool]) : (__tl_dyn-array gen.Binding)
+;: The runtime section's bindings.
+(define (decode-runtime! [lines : (&mut Lines)]) : (__tl_dyn-array gen.Binding)
   (let
     [head : svec.Vec (fields (& (next-line! lines)))]
     [none : (__tl_dyn-array gen.Binding) (__tl_make-array gen.Binding 0)]
+    [count : i64 (decimal (& (svec.get (& head) 2 "")))]
     (unless
       (and
         (= (svec.len (& head)) 3)
-        (string.eq (& (svec.get (& head) 0 "")) label))
+        (string.eq (& (svec.get (& head) 0 "")) "runtime"))
       (fail! lines "malformed section")
       (return none))
+    (unless
+      (or (= count 4) (= count 5))
+      (fail! lines "bad component count")
+      (return none))
     (let
-      [name : String (svec.get (& head) 1 "")]
-      [count : i64 (decimal (& (svec.get (& head) 2 "")))]
-      [ok-count : bool
-        (if runtime?
-          (or (= count 4) (= count 5))
-          (or (= count 0) (= count 1)))]
-      (unless ok-count (fail! lines "bad component count") (return none))
-      (let
-        [out : (__tl_dyn-array gen.Binding) (__tl_make-array gen.Binding count)]
-        (for [i (iterator.range 0 count)]
-          (let
-            [parts : svec.Vec (fields (& (next-line! lines)))]
-            [role : String
-              (if runtime?
-                (runtime-role i count)
-                "tlci")]
-            [file : String (svec.get (& parts) 1 "")]
-            [size : i64 (decimal (& (svec.get (& parts) 2 "")))]
-            [digest : String (svec.get (& parts) 3 "")]
-            (unless
-              (and
-                (= (svec.len (& parts)) 4)
-                (string.eq (& (svec.get (& parts) 0 "")) (& role))
-                (component-name? (& file))
-                (>= size 0)
-                (gen.hex-digest? (& digest))
-                (not
-                  (any? [j (iterator.range 0 i)]
-                    (string.eq (& (array-ref out j).name) (& file)))))
-              (fail! lines "malformed binding")
-              (return none))
-            (set! (array-ref out i) (gen.Binding role file size digest))))
-        (unless
-          (string.eq
-            (& name)
-            (if (= count 0)
-              "-"
-              (gen.generation-name (& out))))
-          (fail! lines "generation name does not match its bindings")
-          (return none))
-        out))))
+      [out : (__tl_dyn-array gen.Binding) (__tl_make-array gen.Binding count)]
+      (for [i (iterator.range 0 count)]
+        (let
+          [parts : svec.Vec (fields (& (next-line! lines)))]
+          [role : String (runtime-role i count)]
+          [file : String (svec.get (& parts) 1 "")]
+          [size : i64 (decimal (& (svec.get (& parts) 2 "")))]
+          [digest : String (svec.get (& parts) 3 "")]
+          (unless
+            (and
+              (= (svec.len (& parts)) 4)
+              (string.eq (& (svec.get (& parts) 0 "")) (& role))
+              (component-name? (& file))
+              (>= size 0)
+              (gen.hex-digest? (& digest))
+              (not
+                (any? [j (iterator.range 0 i)]
+                  (string.eq (& (array-ref out j).name) (& file)))))
+            (fail! lines "malformed binding")
+            (return none))
+          (set! (array-ref out i) (gen.Binding role file size digest))))
+      (unless
+        (string.eq
+          (& (svec.get (& head) 1 ""))
+          (& (gen.generation-name (& out))))
+        (fail! lines "generation name does not match its bindings")
+        (return none))
+      out)))
 
 (define (hex-or-dash? [text : (& str)]) : bool
   (or (string.eq text "-") (gen.hex-digest? text)))
@@ -266,10 +241,7 @@
           (hex-or-dash? (& (svec.get (& external) 1 ""))))
         (return (Malformed "malformed input identity")))
       (let
-        [runtime : (__tl_dyn-array gen.Binding)
-          (decode-section! (&mut lines) "runtime" true)]
-        [tlci : (__tl_dyn-array gen.Binding)
-          (decode-section! (&mut lines) "tlci" false)]
+        [runtime : (__tl_dyn-array gen.Binding) (decode-runtime! (&mut lines))]
         [body : String (string.substring (& lines.text) 0 lines.at)]
         [body-digest : String
           (gen.bytes-digest (byte_buf.str-as-bytes (& body)))]
@@ -290,8 +262,7 @@
               (Record
                 (svec.get (& inputs) 1 "")
                 (svec.get (& external) 1 "")
-                runtime
-                tlci))])))))
+                runtime))])))))
 
 ;: The record at `path`: absent, malformed (never trusted) or admitted.
 (define (read-record [path : (& str)]) : Admission
@@ -309,18 +280,17 @@
     [(OkIoBytes bytes) (string.eq (& (byte_buf.to-string bytes)) text)]
     [(ErrIoBytes _) false]))
 
-;: Whether `record`'s runtime side matches `inputs` (the input transcript
-;: digest) and the assembly text `asm`, each conventional copy in `views`
-;: (aligned with its roles) holds its binding, and its generation is present:
-;: every byte when `full?`, else every size. The assembly copy is compared
-;: with `asm` directly; `asm` itself is hashed once.
+;: Whether `record` matches `inputs` (the input transcript digest) and the
+;: assembly text `asm`, and every file of its generation and each
+;: conventional copy in `views` (aligned with its roles) holds its binding,
+;: byte for byte. The assembly copy is compared with `asm` directly; `asm`
+;: itself is hashed once.
 (define (runtime-fresh?
   [output-dir : (& str)]
   [record : (& Record)]
   [inputs : (& str)]
   [asm : (& str)]
-  [views : (& (__tl_dyn-array String))]
-  [full? : bool]) : bool
+  [views : (& (__tl_dyn-array String))]) : bool
   (and
     (string.eq (& record.inputs) inputs)
     (= (array-length record.runtime) (array-length (deref views)))
@@ -328,37 +298,14 @@
     (all? [i (iterator.range 1 (array-length (deref views)))]
       (gen.file-holds?
         (& (array-ref (deref views) i))
-        (& (array-ref record.runtime i))
-        true))
+        (& (array-ref record.runtime i))))
     (gen.generation-holds?
       (& (generation-dir output-dir (& record.runtime)))
-      (& record.runtime)
-      full?)
+      (& record.runtime))
     (text-file? (& (array-ref (deref views) 0)) asm)
     (string.eq
       (& (array-ref record.runtime 0).digest)
       (& (gen.bytes-digest (byte_buf.str-as-bytes asm))))))
-
-;: Whether `record`'s TLCI side is `text` with its copy at `view` (no TLCI
-;: when `view` is ""), its generation verified byte for byte.
-(define (tlci-fresh?
-  [output-dir : (& str)]
-  [record : (& Record)]
-  [view : (& str)]
-  [text : (& str)]) : bool
-  (if (string.eq view "")
-    (= (array-length record.tlci) 0)
-    (and
-      (= (array-length record.tlci) 1)
-      (= (array-ref record.tlci 0).size (string.string-length text))
-      (string.eq
-        (& (array-ref record.tlci 0).digest)
-        (& (gen.bytes-digest (byte_buf.str-as-bytes text))))
-      (gen.file-holds? view (& (array-ref record.tlci 0)) true)
-      (gen.generation-holds?
-        (& (generation-dir output-dir (& record.tlci)))
-        (& record.tlci)
-        true))))
 
 ;; Publication.
 ;: One runtime component: its role, its file in the scratch directory and
@@ -371,12 +318,8 @@
 (defstruct Publication
   (output-dir String)
   (record String)
-  ;; In role order; read only when the runtime side is dirty.
+  ;; In role order.
   (runtime (__tl_dyn-array Component))
-  (tlci-name String)
-  (tlci-text String)
-  ;; "" when the package has no TLCI.
-  (tlci-view String)
   (inputs String)
   (external String)
   ;; A stale conventional copy to remove after the record, or "".
@@ -433,92 +376,32 @@
           [(PublishFailed why) (SideFailed why)]
           [_ (SideOk bindings)])])))
 
-(define (publish-tlci! [txn : (&mut gen.Txn)] [publication : (& Publication)]) : Side
-  (let
-    [parent : String (generations-dir (& publication.output-dir))]
-    (match (gen.create-stage! txn (& parent))
-      [(StageFailed why) (SideFailed why)]
-      [(StageDir stage)
-        (let
-          [data : byte_buf.ByteBuf
-            (byte_buf.from-string (string.copy (& publication.tlci-text)))]
-          (match (gen.write-component!
-            txn
-            "tlci"
-            (& (fs.path-join (& stage) (& publication.tlci-name)))
-            (& data))
-            [(CopyFailed why)
-              (unless
-                txn.abandoned
-                (let
-                  [_ (gen.remove-generation! (& stage))]
-                  unit))
-              (SideFailed why)]
-            [(CopiedOk binding)
-              (let
-                [bindings : (__tl_dyn-array gen.Binding)
-                  (__tl_make-array gen.Binding 1)]
-                (set! (array-ref bindings 0) binding)
-                (match (gen.publish! txn (& parent) (& stage) (& bindings))
-                  [(PublishFailed why) (SideFailed why)]
-                  [_ (SideOk bindings)]))]))])))
+;: Make way for the copy `view`. A running Windows image cannot be replaced
+;: but can be renamed, so there the old copy first moves into the stage
+;: `aside`, which the next writer removes if it cannot be removed now.
+(cfg
+  windows
+  (define (set-aside! [view : (& str)] [aside : (& str)] [index : i64]) : String
+    (match (fs.try-rename
+      view
+      (& (fs.path-join aside (& (string.int->string index)))))
+      [(OkIoUnit) ""]
+      [(ErrIoUnit (IoNotFound _)) ""]
+      [(ErrIoUnit error) (io.error-message error)])))
 
-(define (copy-bindings [bindings : (& (__tl_dyn-array gen.Binding))]) : (__tl_dyn-array
-    gen.Binding)
+;: Publish `publication`'s generation, replace its record, then update its
+;: conventional copies. Runs under the package profile lock.
+(define (commit! [txn : (&mut gen.Txn)] [publication : (& Publication)]) : Committed
   (let
-    [out : (__tl_dyn-array gen.Binding)
-      (__tl_make-array gen.Binding (array-length (deref bindings)))]
-    (for [i (iterator.range 0 (array-length (deref bindings)))]
-      (let
-        [binding (& (array-ref (deref bindings) i))]
-        (set!
-          (array-ref out i)
-          (gen.Binding
-            (string.copy (& binding.role))
-            (string.copy (& binding.name))
-            binding.size
-            (string.copy (& binding.digest))))))
-    out))
-
-;: Publish the dirty sides of `publication`, replace its record, then
-;: update the dirty sides' conventional copies. A clean side keeps `old`'s
-;: binding, which the caller verified byte for byte. Runs under the
-;: package profile lock.
-(define (commit!
-  [txn : (&mut gen.Txn)]
-  [publication : (& Publication)]
-  [old : (& Admission)]
-  [runtime-dirty : bool]
-  [tlci-dirty : bool]) : Committed
-  (let
-    [none : (__tl_dyn-array gen.Binding) (__tl_make-array gen.Binding 0)]
     [runtime : (__tl_dyn-array gen.Binding)
-      (cond
-        [runtime-dirty
-          (match (publish-runtime! txn publication)
-            [(SideFailed why) (return (CommitFailed why))]
-            [(SideOk bindings) bindings])]
-        [else
-          (match old
-            [(Admitted record) (copy-bindings (& record.runtime))]
-            [_ (return (CommitFailed "no retained runtime generation"))])])]
-    [tlci : (__tl_dyn-array gen.Binding)
-      (cond
-        [(string.eq (& publication.tlci-view) "") none]
-        [tlci-dirty
-          (match (publish-tlci! txn publication)
-            [(SideFailed why) (return (CommitFailed why))]
-            [(SideOk bindings) bindings])]
-        [else
-          (match old
-            [(Admitted record) (copy-bindings (& record.tlci))]
-            [_ (return (CommitFailed "no retained TLCI generation"))])])]
+      (match (publish-runtime! txn publication)
+        [(SideFailed why) (return (CommitFailed why))]
+        [(SideOk bindings) bindings])]
     [record : Record
       (Record
         (string.copy (& publication.inputs))
         (string.copy (& publication.external))
-        runtime
-        tlci)]
+        runtime)]
     [why : String (gen.point! txn "record")]
     (unless (string.eq (& why) "") (return (CommitFailed why)))
     (set!
@@ -530,34 +413,46 @@
     (unless (string.eq (& why) "") (return (CommitFailed why)))
     ;; Committed: from here a failure only leaves a stale conventional copy.
     (set! why (gen.point! txn "views"))
-    (when
-      (and (string.eq (& why) "") runtime-dirty)
+    (let
+      [aside : String
+        (cfg
+          windows
+          (match (gen.create-stage!
+            txn
+            (& (generations-dir (& publication.output-dir))))
+            [(StageDir dir) dir]
+            [(StageFailed failure)
+              (set! why failure)
+              ""])
+          "")]
       (for [i (iterator.range 0 (array-length publication.runtime))]
-        (when
-          (string.eq (& why) "")
-          (match (fs.try-atomic-replace
-            (& (array-ref publication.runtime i).scratch)
-            (& (array-ref publication.runtime i).view))
-            [(ErrIoUnit error)
-              (set!
-                why
-                (cat.str-cat
-                  "cannot update "
-                  (string.copy (& (array-ref publication.runtime i).view))
-                  ": "
-                  (io.error-message error)))]
-            [(OkIoUnit) unit]))))
-    (when
-      (and
-        (string.eq (& why) "")
-        tlci-dirty
-        (not (string.eq (& publication.tlci-view) "")))
-      (set!
-        why
-        (gen.replace-file!
-          txn
-          (& publication.tlci-view)
-          (& (byte_buf.from-string (string.copy (& publication.tlci-text)))))))
+        (let
+          [component (& (array-ref publication.runtime i))]
+          (cfg
+            windows
+            (when
+              (string.eq (& why) "")
+              (set! why (set-aside! (& component.view) (& aside) i)))
+            unit)
+          (when
+            (string.eq (& why) "")
+            (match (fs.try-atomic-replace
+              (& component.scratch)
+              (& component.view))
+              [(ErrIoUnit error)
+                (set!
+                  why
+                  (cat.str-cat
+                    "cannot update "
+                    (string.copy (& component.view))
+                    ": "
+                    (io.error-message error)))]
+              [(OkIoUnit) unit]))))
+      (unless
+        (string.eq (& aside) "")
+        (let
+          [_ (gen.remove-generation! (& aside))]
+          unit)))
     (when
       (and (string.eq (& why) "") (not (string.eq (& publication.retired) "")))
       (unless
@@ -590,19 +485,6 @@
           [(Admitted record)
             (svec.push-ref!
               (&mut live)
-              (gen.generation-name (& record.runtime)))
-            (when
-              (> (array-length record.tlci) 0)
-              (svec.push-ref! (&mut live) (gen.generation-name (& record.tlci))))]
+              (gen.generation-name (& record.runtime)))]
           [_ (return unit)])))
     (gen.collect! (& (generations-dir output-dir)) (& live))))
-
-;: Remove every stage and every generation no record in `output-dir` names,
-;: under the package profile lock, as `typelisp clean` does before removing
-;: the generations directory.
-(define (clean! [output-dir : (& str)]) : unit
-  (gen.remove-stages!
-    output-dir
-    (& record-suffix)
-    (& (generations-dir output-dir)))
-  (collect! output-dir))

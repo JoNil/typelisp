@@ -4,9 +4,11 @@
 # names an immutable runtime generation beneath `target/<profile>/.generations`
 # and the conventional files are its copies. Checks a real `typelisp build`
 # and run: the record and generation exist, a no-op build changes no byte or
-# mtime, a malformed or missing record, a damaged generation or a missing
-# copy each rebuild, a killed writer's stages and orphans are recovered, and
-# `typelisp clean` removes the record and generations.
+# mtime, a malformed or missing record, a damaged generation (appended to or
+# changed in place at the same size) or a missing copy each rebuild, a
+# rebuild while the old executable runs installs the new one (on Windows a
+# running image can only be renamed), a killed writer's stages and orphans
+# are recovered, and `typelisp clean` removes the record and generations.
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
@@ -53,6 +55,22 @@ write_main() {
     printf '(define (main) : i64 %s)\n' "$1" > "$PKG/src/main.tl"
 }
 
+# A main that creates `started` in its working directory, then blocks until
+# its stdin closes.
+write_blocking_main() {
+    cat > "$PKG/src/main.tl" <<EOF
+(import stdlib.byte_buf)
+(import stdlib.io)
+
+(define (main) : i64
+  (let
+    [_ (io.try-write-file "started" (byte_buf.str-as-bytes "1"))]
+    (let
+      [_ (io.read-stdin-line)]
+      $1)))
+EOF
+}
+
 build() {
     tag=$1
     set +e
@@ -90,9 +108,9 @@ generation_names() {
     find "$GENERATIONS" -mindepth 1 -maxdepth 1 -type d | sed 's|.*/||' | LC_ALL=C sort
 }
 
-# The generation a record section names: `-` or 64 hex digits.
-record_field() {
-    sed -n "s/^$1 \\(-\\|[0-9a-f]\\{64\\}\\) [0-9]*\$/\\1/p" "$RECORD"
+# The runtime generation the record names.
+runtime_generation() {
+    sed -n 's/^runtime \([0-9a-f]\{64\}\) [0-9]*$/\1/p' "$RECORD"
 }
 
 # Fresh build: one record naming one runtime generation of five or fewer
@@ -104,8 +122,7 @@ expect_exit 42
 [ -f "$RECORD" ] || fail "build wrote no generation record"
 head -n 1 "$RECORD" | grep -Fx 'typelisp package generation v1' >/dev/null ||
     fail "record has no v1 header: $(head -n 1 "$RECORD")"
-RUNTIME_GEN=$(record_field runtime)
-[ "$(record_field tlci)" = - ] || fail "executable record names a TLCI generation"
+RUNTIME_GEN=$(runtime_generation)
 [ "$(generation_names)" = "$RUNTIME_GEN" ] ||
     fail "generations directory does not hold exactly the runtime generation: $(generation_names)"
 cmp -s "$EXE" "$GENERATIONS/$RUNTIME_GEN/r$EXE_SUFFIX" ||
@@ -142,14 +159,55 @@ expect_report damaged Built
 cmp -s "$OUT/gen_app$OBJ_SUFFIX" "$GENERATIONS/$RUNTIME_GEN/o$OBJ_SUFFIX" ||
     fail "replaced generation object differs from its copy"
 
+# A same-size change in place is found by digest, not size.
+printf 'XXXX' | dd of="$GENERATIONS/$RUNTIME_GEN/o$OBJ_SUFFIX" conv=notrunc 2>/dev/null
+build same-size
+expect_report same-size Built
+cmp -s "$OUT/gen_app$OBJ_SUFFIX" "$GENERATIONS/$RUNTIME_GEN/o$OBJ_SUFFIX" ||
+    fail "same-size damaged generation was not replaced"
+
 # A missing conventional copy is restored.
 rm "$EXE"
 build missing-copy
 expect_report missing-copy Built
 expect_exit 42
 
+# Rebuilding while the old executable runs installs the new one; the old
+# process keeps its image.
+write_blocking_main 5
+build blocking
+HELD="$WORK/held"
+mkdir -p "$HELD"
+rm -f "$HELD/started" "$HELD/release"
+trap 'touch "$HELD/release"' EXIT
+(while [ ! -e "$HELD/release" ]; do sleep 0.1; done) | (cd "$HELD" && "$EXE") &
+HELD_PID=$!
+tries=0
+while [ ! -e "$HELD/started" ]; do
+    tries=$((tries + 1))
+    [ "$tries" -le 300 ] || fail "blocking executable did not start"
+    sleep 0.1
+done
+write_blocking_main 6
+build running
+touch "$HELD/release"
+set +e
+wait "$HELD_PID"
+held=$?
+set -e
+trap - EXIT
+expect_report running Built
+[ "$held" -eq 5 ] || fail "running executable exited $held, expected 5"
+cmp -s "$EXE" "$GENERATIONS/$(runtime_generation)/r$EXE_SUFFIX" ||
+    fail "rebuild beside a running executable did not install the new one"
+set +e
+(cd "$HELD" && "$EXE" </dev/null)
+got=$?
+set -e
+[ "$got" -eq 6 ] || fail "rebuilt executable exited $got, expected 6"
+
 # A killed writer leaves stages and an unreferenced generation; the next
-# writer removes them under the profile lock.
+# writer removes them, and any copy set aside, under the profile lock.
 mkdir "$GENERATIONS/.stage-999999-1"
 printf 'partial' > "$GENERATIONS/.stage-999999-1/r"
 printf 'partial' > "$RECORD.stage-999999-1"
@@ -162,7 +220,9 @@ expect_report changed Built
 expect_exit 7
 [ ! -e "$GENERATIONS/.stage-999999-1" ] || fail "killed writer's generation stage survived"
 [ ! -e "$RECORD.stage-999999-1" ] || fail "killed writer's record stage survived"
-NEXT_GEN=$(record_field runtime)
+[ -z "$(find "$GENERATIONS" -mindepth 1 -maxdepth 1 -name '.stage-*')" ] ||
+    fail "stages survived the next writer: $(ls -a "$GENERATIONS")"
+NEXT_GEN=$(runtime_generation)
 [ "$NEXT_GEN" != "$RUNTIME_GEN" ] || fail "changed source kept the old runtime generation"
 [ "$(generation_names)" = "$NEXT_GEN" ] ||
     fail "unreferenced generations were not collected: $(generation_names)"

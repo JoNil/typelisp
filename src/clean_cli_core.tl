@@ -506,18 +506,18 @@
         (build_cli_core.build-package-output-dir-profile
           (string.copy (& manifest-dir))
           (& name)
-          (pkg_profile.clone-package-profile (& profile)))]
-      ;; Generations no remaining record names go with their records.
-      (unless dry-run (pg.clean! (& output-dir)))
-      (set!
-        status
-        (clean-merge-status
+          profile)]
+      [generations : String (pg.generations-dir (& output-dir))]
+      ;; Generations are directories, removed whole; an unsafe output
+      ;; directory is refused below.
+      (when
+        (clean-package-artifact-safe?
+          (string.copy (& manifest-dir))
+          (& name)
+          (& generations))
+        (set!
           status
-          (clean-remove-package-dir
-            (string.copy (& manifest-dir))
-            (string.copy (& name))
-            dry-run
-            (pg.generations-dir (& output-dir)))))
+          (clean-merge-status status (clean-remove-tree dry-run generations))))
       (set!
         status
         (clean-merge-status

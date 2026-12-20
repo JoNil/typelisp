@@ -1,8 +1,9 @@
 ;; Executable package generation records (#7412): the record codec admits
-;; exactly one canonical v1 record; publication keeps the old record in
-;; charge through every injected failure or abandoned writer, reuses the
-;; clean side's generation, replaces damaged ones, and collects only when
-;; every record can be read. Fake scratch outputs only.
+;; exactly one canonical v1 record; freshness rejects any byte change to a
+;; generation or copy, even one that keeps its size; publication keeps the
+;; old record in charge through every injected failure or abandoned writer,
+;; replaces damaged generations, and collects only when every record can be
+;; read. Fake scratch outputs only.
 (import build_artifact_generation as gen)
 (import build_package_generation as pg)
 (import stdlib.byte_buf)
@@ -76,19 +77,13 @@
     (string.string-length text)
     (gen.bytes-digest (byte_buf.str-as-bytes text))))
 
-(define (sample-record [debug? : bool] [tlci? : bool]) : pg.Record
+(define (sample-record [debug? : bool]) : pg.Record
   (let
     [count : i64
       (if debug?
         5
         4)]
     [runtime : (__tl_dyn-array gen.Binding) (__tl_make-array gen.Binding count)]
-    [tlci : (__tl_dyn-array gen.Binding)
-      (__tl_make-array
-        gen.Binding
-        (if tlci?
-          1
-          0))]
     (set! (array-ref runtime 0) (binding "assembly" "a.s" "asm"))
     (set! (array-ref runtime 1) (binding "object" "o.o" "obj"))
     (set! (array-ref runtime 2) (binding "runtime" "r" "exe"))
@@ -98,12 +93,10 @@
     (set!
       (array-ref runtime (- count 1))
       (binding "runtime-inputs" "f.runtime-inputs" "in"))
-    (when tlci? (set! (array-ref tlci 0) (binding "tlci" "t.tlci" "tlci")))
     (pg.Record
       (gen.bytes-digest (byte_buf.str-as-bytes "inputs"))
       (string.copy "-")
-      runtime
-      tlci)))
+      runtime)))
 
 ;: `text` with `old` replaced once by `new`, resealed.
 (define (mutate [text : (& str)] [old : (& str)] [new : (& str)]) : String
@@ -132,9 +125,9 @@
 
 (test
   package-generation-record-codec-is-strict
-  (for [shape (iterator.range 0 4)]
+  (for [shape (iterator.range 0 2)]
     (let
-      [record (sample-record (>= shape 2) (= (% shape 2) 1))]
+      [record (sample-record (= shape 1))]
       [text : String (pg.encode (& record))]
       (match (pg.decode (string.copy (& text)))
         [(Admitted back)
@@ -143,7 +136,7 @@
           (test.assert-true false (str_cat.str-cat "decode: " why))]
         [(Absent) (test.assert-true false "absent")])))
   (let
-    [text : String (pg.encode (& (sample-record false true)))]
+    [text : String (pg.encode (& (sample-record false)))]
     (test.assert-false (malformed? (string.copy (& text))) "canonical record")
     (test.assert-true
       (malformed? (str_cat.str-cat (string.copy (& text)) "x"))
@@ -174,7 +167,7 @@
       (malformed? (mutate (& text) "external -" "external x"))
       "bad external identity")
     (test.assert-true
-      (malformed? (mutate (& text) "tlci t.tlci" "tlci  t.tlci"))
+      (malformed? (mutate (& text) "object o.o" "object  o.o"))
       "double space")
     (test.assert-true
       (malformed?
@@ -203,7 +196,7 @@
         [_ (test.assert-true false "oversized record is malformed")])
       (remove-tree (& dir)))))
 
-;: A fake build of `app` whose runtime bytes are `runtime` and TLCI `tlci`.
+;: A fake build of `app` whose runtime bytes are `runtime`.
 (define (build-scratch
   [txn : (&mut gen.Txn)]
   [out : (& str)]
@@ -240,15 +233,11 @@
 
 (define (publication
   [out : (& str)]
-  [components : (__tl_dyn-array pg.Component)]
-  [tlci : (& str)]) : pg.Publication
+  [components : (__tl_dyn-array pg.Component)]) : pg.Publication
   (pg.Publication
     (string.copy out)
     (pg.record-path (& (fs.path-join out "app")))
     components
-    (string.copy "t.tlci")
-    (string.copy tlci)
-    (fs.path-join out "app.tlci")
     (gen.bytes-digest (byte_buf.str-as-bytes "inputs"))
     (string.copy "-")
     (string.copy "")))
@@ -259,24 +248,16 @@
     [(CommitFailed why) (str_cat.str-cat "failed: " (string.copy why))]
     [(ViewsFailed why) (str_cat.str-cat "views: " (string.copy why))]))
 
-(define (commit
-  [out : (& str)]
-  [runtime : (& str)]
-  [tlci : (& str)]
-  [runtime-dirty : bool]
-  [tlci-dirty : bool]
-  [faults : gen.Faults]) : pg.Committed
+(define (commit [out : (& str)] [runtime : (& str)] [faults : gen.Faults]) : pg.Committed
   (let
     [txn : gen.Txn (gen.txn (gen.no-faults))]
     [components (build-scratch (&mut txn) out runtime)]
     [scratch : String (fs.dirname (& (array-ref components 0).scratch))]
-    [old : pg.Admission
-      (pg.read-record (& (pg.record-path (& (fs.path-join out "app")))))]
-    [p : pg.Publication (publication out components tlci)]
+    [p : pg.Publication (publication out components)]
     ;; Faults count from the commit; the caller owns its scratch.
     (set! txn.faults faults)
     (let
-      [result (pg.commit! (&mut txn) (& p) (& old) runtime-dirty tlci-dirty)]
+      [result (pg.commit! (&mut txn) (& p))]
       (unless
         txn.abandoned
         (let
@@ -290,11 +271,7 @@
     [(Malformed why) (io.panic (str_cat.str-cat "record malformed: " why))]
     [(Absent) (io.panic "record absent")]))
 
-(define (fresh?
-  [out : (& str)]
-  [record : (& pg.Record)]
-  [runtime : (& str)]
-  [tlci : (& str)]) : bool
+(define (fresh? [out : (& str)] [record : (& pg.Record)] [runtime : (& str)]) : bool
   (let
     [views : (__tl_dyn-array String) (__tl_make-array String 4)]
     [names : (Array String 4)
@@ -302,15 +279,12 @@
     [asm : String (str_cat.str-cat "assembly:" (string.copy runtime))]
     (for [i (iterator.range 0 4)]
       (set! (array-ref views i) (fs.path-join out (& (array-ref names i)))))
-    (and
-      (pg.runtime-fresh?
-        out
-        record
-        (& (gen.bytes-digest (byte_buf.str-as-bytes "inputs")))
-        (& asm)
-        (& views)
-        true)
-      (pg.tlci-fresh? out record (& (fs.path-join out "app.tlci")) tlci))))
+    (pg.runtime-fresh?
+      out
+      record
+      (& (gen.bytes-digest (byte_buf.str-as-bytes "inputs")))
+      (& asm)
+      (& views))))
 
 (define (generation-count [out : (& str)]) : i64
   (let
@@ -331,75 +305,45 @@
     count))
 
 (test
-  package-generation-publishes-one-side-and-reuses-the-other
+  package-generation-freshness-verifies-every-byte
   (let
     [out (temp-dir)]
     (expect
-      (&
-        (commit-text (& (commit (& out) "one" "T1" true true (gen.no-faults)))))
+      (& (commit-text (& (commit (& out) "one" (gen.no-faults)))))
       "committed"
       "first build")
     (let
       [first (current (& out))]
-      [tlci-name : String (gen.generation-name (& first.tlci))]
-      (test.assert-true
-        (fresh? (& out) (& first) "one" "T1")
-        "first build is fresh")
-      (test.assert-false
-        (fresh? (& out) (& first) "two" "T1")
-        "runtime change is dirty")
-      (test.assert-false
-        (fresh? (& out) (& first) "one" "T2")
-        "TLCI change is dirty")
+      [object : String
+        (fs.path-join (& (pg.generation-dir (& out) (& first.runtime))) "o.o")]
+      (test.assert-true (fresh? (& out) (& first) "one") "first build is fresh")
+      (test.assert-false (fresh? (& out) (& first) "two") "change is dirty")
       (expect
         (& (read-text (& (fs.path-join (& out) "app"))))
         "runtime:one"
         "runtime copy")
+      ;; Same-size changes to a generation file or a copy are dirty.
+      (write-text (& object) "object:ONE")
+      (test.assert-false
+        (fresh? (& out) (& first) "one")
+        "same-size generation change is dirty")
+      (write-text (& object) "object:one")
+      (write-text (& (fs.path-join (& out) "app")) "runtime:ONE")
+      (test.assert-false
+        (fresh? (& out) (& first) "one")
+        "same-size copy change is dirty")
       (expect
-        (& (read-text (& (fs.path-join (& out) "app.tlci"))))
-        "T1"
-        "TLCI copy")
-      ;; Runtime-only: a new runtime generation, the same TLCI generation.
-      (expect
-        (&
-          (commit-text
-            (& (commit (& out) "two" "T1" true false (gen.no-faults)))))
+        (& (commit-text (& (commit (& out) "two" (gen.no-faults)))))
         "committed"
-        "runtime-only build")
-      (let
-        [second (current (& out))]
-        (test.assert-true
-          (fresh? (& out) (& second) "two" "T1")
-          "runtime-only build is fresh")
-        (expect
-          (& (gen.generation-name (& second.tlci)))
-          (& tlci-name)
-          "TLCI generation kept")
-        (test.assert-i64-eq
-          (generation-count (& out))
-          2
-          "old runtime generation collected")
-        (test.assert-i64-eq (stage-count (& out)) 0 "no stage left")
-        ;; TLCI-only: the runtime generation stays.
-        (expect
-          (&
-            (commit-text
-              (& (commit (& out) "two" "T2" false true (gen.no-faults)))))
-          "committed"
-          "TLCI-only build")
-        (let
-          [third (current (& out))]
-          (test.assert-true
-            (fresh? (& out) (& third) "two" "T2")
-            "TLCI-only build is fresh")
-          (expect
-            (& (gen.generation-name (& third.runtime)))
-            (& (gen.generation-name (& second.runtime)))
-            "runtime generation kept")
-          (expect
-            (& (read-text (& (fs.path-join (& out) "app"))))
-            "runtime:two"
-            "runtime copy kept"))))
+        "second build")
+      (test.assert-true
+        (fresh? (& out) (& (current (& out))) "two")
+        "second build is fresh")
+      (test.assert-i64-eq
+        (generation-count (& out))
+        1
+        "old generation collected")
+      (test.assert-i64-eq (stage-count (& out)) 0 "no stage left"))
     (remove-tree (& out))))
 
 (test
@@ -414,22 +358,13 @@
           [record-path : String
             (pg.record-path (& (fs.path-join (& out) "app")))]
           (expect
-            (&
-              (commit-text
-                (& (commit (& out) "one" "T1" true true (gen.no-faults)))))
+            (& (commit-text (& (commit (& out) "one" (gen.no-faults)))))
             "committed"
             "first build")
           (let
             [before : String (read-text (& record-path))]
             [old (current (& out))]
-            [result
-              (commit
-                (& out)
-                "two"
-                "T2"
-                true
-                true
-                (gen.Faults step (= abandon 1)))]
+            [result (commit (& out) "two" (gen.Faults step (= abandon 1)))]
             [what : String
               (str_cat.str-cat
                 "step "
@@ -440,41 +375,31 @@
             (match (& result)
               [(Committed) (set! done true)]
               [(CommitFailed _)
-                ;; The old record stays in charge and its generations whole.
+                ;; The old record stays in charge and its generation whole.
                 (expect (& (read-text (& record-path))) (& before) (& what))
                 (test.assert-true
                   (gen.generation-holds?
                     (& (pg.generation-dir (& out) (& old.runtime)))
-                    (& old.runtime)
-                    true)
-                  (string.copy (& what)))
-                (test.assert-true
-                  (gen.generation-holds?
-                    (& (pg.generation-dir (& out) (& old.tlci)))
-                    (& old.tlci)
-                    true)
+                    (& old.runtime))
                   (string.copy (& what)))]
               [(ViewsFailed _)
-                ;; Committed: the new record names complete generations.
+                ;; Committed: the new record names a complete generation.
                 (let
                   [now (current (& out))]
                   (test.assert-true
                     (gen.generation-holds?
                       (& (pg.generation-dir (& out) (& now.runtime)))
-                      (& now.runtime)
-                      true)
+                      (& now.runtime))
                     (string.copy (& what))))])
             (unless
               done
               ;; The next writer removes every stage and finishes the build.
               (expect
-                (&
-                  (commit-text
-                    (& (commit (& out) "two" "T2" true true (gen.no-faults)))))
+                (& (commit-text (& (commit (& out) "two" (gen.no-faults)))))
                 "committed"
                 (& (str_cat.str-cat (string.copy (& what)) " retry")))
               (test.assert-true
-                (fresh? (& out) (& (current (& out))) "two" "T2")
+                (fresh? (& out) (& (current (& out))) "two")
                 (string.copy (& what)))
               (test.assert-i64-eq
                 (stage-count (& out))
@@ -482,7 +407,7 @@
                 (string.copy (& what)))
               (test.assert-i64-eq
                 (generation-count (& out))
-                2
+                1
                 (string.copy (& what)))))
           (remove-tree (& out))
           (+= step 1))))))
@@ -492,8 +417,7 @@
   (let
     [out (temp-dir)]
     (expect
-      (&
-        (commit-text (& (commit (& out) "one" "T1" true true (gen.no-faults)))))
+      (& (commit-text (& (commit (& out) "one" (gen.no-faults)))))
       "committed"
       "first build")
     (let
@@ -503,29 +427,23 @@
       ;; replaces it whole instead of reusing it.
       (write-text (& (fs.path-join (& runtime-dir) "r")) "tampered")
       (test.assert-false
-        (gen.generation-holds? (& runtime-dir) (& first.runtime) true)
+        (gen.generation-holds? (& runtime-dir) (& first.runtime))
         "damaged generation")
-      (test.assert-false
-        (fresh? (& out) (& first) "one" "T1")
-        "damage is not fresh")
+      (test.assert-false (fresh? (& out) (& first) "one") "damage is not fresh")
       (expect
-        (&
-          (commit-text
-            (& (commit (& out) "one" "T1" true false (gen.no-faults)))))
+        (& (commit-text (& (commit (& out) "one" (gen.no-faults)))))
         "committed"
         "rebuild")
       (test.assert-true
-        (gen.generation-holds? (& runtime-dir) (& first.runtime) true)
+        (gen.generation-holds? (& runtime-dir) (& first.runtime))
         "replaced generation")
       ;; An unreadable record may name any generation: nothing is collected.
       (write-text (& (fs.path-join (& out) "other.generation")) "garbage")
       (expect
-        (&
-          (commit-text
-            (& (commit (& out) "two" "T1" true false (gen.no-faults)))))
+        (& (commit-text (& (commit (& out) "two" (gen.no-faults)))))
         "committed"
         "build beside a malformed record")
       (test.assert-true
-        (gen.generation-holds? (& runtime-dir) (& first.runtime) true)
+        (gen.generation-holds? (& runtime-dir) (& first.runtime))
         "unnamed generation kept while a record is malformed"))
     (remove-tree (& out))))

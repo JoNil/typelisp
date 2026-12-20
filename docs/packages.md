@@ -692,14 +692,17 @@ An executable (`bin`) package publishes those runtime outputs through one
 generation record, `<runtime-artifact>.generation`. The record names an
 immutable runtime generation directory below `target/<profile>/.generations`,
 holding the assembly, object, executable, optional debug symbols and
-`.runtime-inputs` file, each bound by size and SHA-256, plus the SHA-256 of
-the runtime input transcript. The record is replaced atomically only after its
+`.runtime-inputs` file (only the input transcript: the record binds the
+outputs), each bound by size and SHA-256, plus the SHA-256 of the runtime input
+transcript. The record is replaced atomically only after its
 generation is complete and read back. The conventional files beside it are
-copies written after that replace: the build is `Fresh` only when the record,
-its generation, and every copy agree with the current inputs, and any
-mismatch, a missing record, or a record that is not exactly one valid version 1
-record rebuilds. A failure before the replace leaves the previous record and
-outputs in charge; a failure updating a copy afterwards fails the build and the
+copies written after that replace: the build is `Fresh` only when the record
+matches the current inputs and every file of its generation and every copy
+matches its SHA-256 binding byte for byte, and any mismatch, a missing record,
+or a record that is not exactly one valid version 1 record rebuilds. On
+Windows a copy that is a running executable is renamed aside before its
+replacement is installed. A failure before the replace leaves the previous
+record and outputs in charge; a failure updating a copy afterwards fails the build and the
 next build repairs it. Writers hold the profile lock, remove stages a killed
 writer left, and remove generations that no readable record names.
 `typelisp clean` removes the record and the generations directory.

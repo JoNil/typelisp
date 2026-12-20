@@ -5033,8 +5033,9 @@ Example:
   executable package's runtime outputs are instead published as one immutable
   generation below `target/<profile>/.generations`, bound by size and SHA-256
   and selected by the atomically replaced `<runtime-artifact>.generation`
-  record; the conventional outputs are copies written after that record, and a
-  missing, malformed, or mismatching record, generation, or copy rebuilds.
+  record; the conventional outputs are copies written after that record. Each
+  build checks every generation file and copy against its SHA-256 binding, and
+  a missing, malformed, or mismatching record, generation, or copy rebuilds.
 - The optional top-level `(link ...)` section declares native link inputs for
   `bin` package builds, so a package that links system or vendored libraries
   does not need `(:link-lib ...)`/`(:link-search ...)`/`(:link-arg ...)`

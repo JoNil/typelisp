@@ -300,19 +300,11 @@
           (DigestFailed why)))]))
 
 ;: Whether `path` is a regular file of exactly `binding`'s size and digest.
-;: Without `full?` only the size is compared.
-(define (file-holds? [path : (& str)] [binding : (& Binding)] [full? : bool]) : bool
-  (if full?
-    (match (file-digest path)
-      [(Digest size digest)
-        (and (= size binding.size) (string.eq (& digest) (& binding.digest)))]
-      [(DigestFailed _) false])
-    (match (fs.try-file-metadata-no-follow path)
-      [(OkFsMetadata metadata)
-        (and
-          (fs.file-kind-regular? (fs.metadata-kind metadata))
-          (= (fs.metadata-size metadata) binding.size))]
-      [(ErrFsMetadata _) false])))
+(define (file-holds? [path : (& str)] [binding : (& Binding)]) : bool
+  (match (file-digest path)
+    [(Digest size digest)
+      (and (= size binding.size) (string.eq (& digest) (& binding.digest)))]
+    [(DigestFailed _) false]))
 
 ;: Copy the regular file `from` into the new file `to` in bounded chunks,
 ;: flushed, closed and read back. The binding names `to`'s last component.
@@ -390,27 +382,10 @@
                 (set! why (point! txn "component verify"))
                 (cond
                   [(not (string.eq (& why) "")) (CopyFailed why)]
-                  [(file-holds? to (& binding) true) (CopiedOk binding)]
+                  [(file-holds? to (& binding)) (CopiedOk binding)]
                   [else
                     (CopyFailed
                       (cat.str-cat "staged bytes differ: " (string.copy to)))])))])])))
-
-;: The binding of `data` written as the new file `to`.
-(define (write-component!
-  [txn : (&mut Txn)]
-  [role : (& str)]
-  [to : (& str)]
-  [data : (& byte_buf.ByteBuf)]) : Copied
-  (let
-    [why : String (write-new! txn to data)]
-    (if (string.eq (& why) "")
-      (CopiedOk
-        (Binding
-          (string.copy role)
-          (fs.basename to)
-          (byte_buf.len data)
-          (bytes-digest (byte_buf.as-bytes data))))
-      (CopyFailed why))))
 
 ;; Generations.
 ;: One canonical line per binding: role, name, decimal size and digest.
@@ -438,12 +413,11 @@
     [text : String (bindings-text bindings)]
     (bytes-digest (byte_buf.str-as-bytes (& text)))))
 
-;: Whether the directory `dir` holds exactly `bindings` and nothing else.
-;: Without `full?` file sizes stand for contents.
+;: Whether the directory `dir` holds exactly `bindings` and nothing else,
+;: byte for byte.
 (define (generation-holds?
   [dir : (& str)]
-  [bindings : (& (__tl_dyn-array Binding))]
-  [full? : bool]) : bool
+  [bindings : (& (__tl_dyn-array Binding))]) : bool
   (match (fs.try-read-dir dir)
     [(ErrIoStringVector _) false]
     [(OkIoStringVector entries)
@@ -452,8 +426,7 @@
         (all? [i (iterator.range 0 (array-length (deref bindings)))]
           (file-holds?
             (& (fs.path-join dir (& (array-ref (deref bindings) i).name)))
-            (& (array-ref (deref bindings) i))
-            full?)))]))
+            (& (array-ref (deref bindings) i)))))]))
 
 ;: Remove the flat directory `path` and every file in it.
 (define (remove-generation! [path : (& str)]) : bool
@@ -505,7 +478,7 @@
     [why : String (point! txn "generation rename")]
     (cond
       [(not (string.eq (& why) "")) unit]
-      [(generation-holds? (& final) bindings true)
+      [(generation-holds? (& final) bindings)
         (if (remove-generation! stage)
           (return (Reused name))
           (set!
@@ -530,7 +503,8 @@
     (PublishFailed why)))
 
 ;: Remove every stage beneath `parent` and every record stage in `dir` whose
-;: record ends in `suffix`: under the lock, each is a killed writer's.
+;: record ends in `suffix`: under the lock, each is a killed writer's or holds
+;: a displaced file still in use, which stays until a later writer.
 (define (remove-stages! [dir : (& str)] [suffix : (& str)] [parent : (& str)]) : unit
   (let
     [files : (__tl_dyn-array String) (names-in dir)]
