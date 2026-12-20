@@ -2016,7 +2016,7 @@
   [state-b : driver.CompilerDriverState]) : bool
   (let
     [restore-load : compiler_load.CompilerLoadSessionState
-      (compiler_load.compiler-load-active-session-state-shared-view)]
+      compiler_load.compiler-load-active-session-state]
     [lower-a : lower.CompilerLowerArenaState
       (lower.compiler-lower-state-arenas
         (driver.compiler-driver-state-owned-lower-state state-a))]
