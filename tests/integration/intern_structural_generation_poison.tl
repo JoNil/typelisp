@@ -53,11 +53,10 @@
   (and
     (=
       ci.intern-active-structural-owner
-      (array-ref (array-ref state.core 0).structural-table-cell 0).owner)
+      (ci.intern-compat-state-structural-table-owner state))
     (=
       ci.intern-active-structural-entries-address
-      (ci.intern-i64-array-address
-        (array-ref (array-ref state.core 0).structural-table-cell 0).entries))))
+      (ci.intern-compat-state-structural-table-entries-address state))))
 
 (define (main) : i64
   (tl_arena_poison_enable)
@@ -84,8 +83,8 @@
         a-pair
         "a-left+a-right")]
     [a-wide : i64
-      (ci.intern-structural-table-intern
-        (&mut (array-ref a.core 0).structural-table-cell)
+      (ci.intern-compat-state-structural-table-intern!
+        (&mut a)
         255
         a-left
         7
@@ -156,8 +155,8 @@
           (ci.intern-composite-rendered-name a-nested)
           "a-left+a-right/a-left/a-right")
         (=
-          (ci.intern-structural-table-intern
-            (&mut (array-ref a.core 0).structural-table-cell)
+          (ci.intern-compat-state-structural-table-intern!
+            (&mut a)
             255
             a-left
             7

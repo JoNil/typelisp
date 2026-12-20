@@ -24,7 +24,6 @@
 (import tlci_core as tlci)
 (import tlci_loader as tlci_loader_support)
 (import tlci_pages as pages)
-(import compiler_owned_view as owned_view)
 (import compiler_tli_types as tli)
 (import compiler_tli_hydrate as tli_hydrate)
 (import compiler_load as load)
@@ -2545,10 +2544,7 @@
       (with-scratch
         (let
           [name : String (str_cat.str-cat "cache.floor." "transient")]
-          [interned : i64
-            (unsafe
-              ;; unsafe: interned names live in the persistent intern arena, not this one
-              (ci.intern name))]
+          [interned : i64 (ci.intern-borrowed-explicit-arena (& name))]
           interned))]
     (load.compiler-load-session-note-persistent!)
     (load.compiler-load-session-reset-interns!)
@@ -5353,9 +5349,7 @@
     [id-decoy : i64
       (ci.intern-compat-state-intern (&mut intern-decoy) "stdlib.decoy")]
     [_bind-a : unit
-      (load.compiler-load-session-state-use-with-intern-state!
-        state-a
-        (owned_view.compiler-owned-shared-view intern-a))]
+      (load.compiler-load-session-state-use-with-intern-state! state-a intern-a)]
     [_bind-b : unit
       (load.compiler-load-session-state-use-with-intern-state! state-b intern-b)]
     [decoy-pool-before : i64 (ci.intern-compat-state-pool-len (& intern-decoy))]
@@ -5805,13 +5799,9 @@
     [alias-b : i64 (ci.intern-compat-state-intern (&mut intern-b) "beta")]
     [name-b : i64 (ci.intern-compat-state-intern (&mut intern-b) "beta.right")]
     [_bind-a : unit
-      (load.compiler-load-session-state-use-with-intern-state!
-        state-a
-        (owned_view.compiler-owned-shared-view intern-a))]
+      (load.compiler-load-session-state-use-with-intern-state! state-a intern-a)]
     [_bind-b : unit
-      (load.compiler-load-session-state-use-with-intern-state!
-        state-b
-        (owned_view.compiler-owned-shared-view intern-b))]
+      (load.compiler-load-session-state-use-with-intern-state! state-b intern-b)]
     [decoy-index : i64 0]
     [ok : bool false]
     (while (<= (ci.intern-compat-state-pool-len (& decoy)) name-a)

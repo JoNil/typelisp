@@ -1379,7 +1379,7 @@
     ;; Equal generations do not make two installed tables the same owner.
     [_same-generation : unit
       (set!
-        (array-ref state-b.reset-generation 0)
+        state-b.reset-generation
         (ci.intern-compat-state-generation (& state-a)))]
     [_reinstall-b : unit (ci.intern-compat-state-install! (& state-b))]
     [empty-b : ci.InternId (reader.sp-text-id "")]

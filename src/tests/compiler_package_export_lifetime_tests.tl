@@ -80,9 +80,7 @@
             (unsafe
               ;; Restore home-pools before releasing this scratch arena.
               (ast.ast-node-pool-context-install! pools))
-            (unsafe
-              ;; unsafe: installs global intern state; replaced before this arena ends
-              (ci.intern-compat-state-install! interns))
+            (ci.intern-compat-state-install! interns)
             (tc.compiler-typecheck-reset-intern-owned-state!)
             (unsafe
               ;; unsafe: resets global analysis state; it holds no allocation of this arena
@@ -129,9 +127,7 @@
           (load.compiler-load-transfer-frontend-handoff!))
         (in-arena
           home
-          (unsafe
-            ;; unsafe: installs global intern state; replaced before this arena ends
-            (ci.intern-compat-state-install! home-interns))
+          (ci.intern-compat-state-install! home-interns)
           (unsafe
             (ast.ast-node-pool-context-install! home-pools))
           (tc.compiler-typecheck-reset-intern-owned-state!)
