@@ -10461,7 +10461,7 @@
         func
         temp-start
         wt
-        (& (bs.compiler-backend-program-index-representations pi))
+        (bs.compiler-backend-program-index-representations-borrow pi)
         (bs.compiler-backend-state-advisory-sink st))]
     [fblks
       (match func
@@ -10495,7 +10495,7 @@
           [(Function _ params _ _ _ _ _)
             (frame-colors
               bases
-              (& (bs.compiler-backend-program-index-representations pi))
+              (bs.compiler-backend-program-index-representations-borrow pi)
               params
               splan
               (& cs)

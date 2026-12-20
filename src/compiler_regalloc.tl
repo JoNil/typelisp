@@ -34542,7 +34542,6 @@
 
 (define (compiler-reg-plan-function-stack-only-with-representations-and-metrics
   [func : (& ir.CompilerIrFunction)]
-  [_representations : (& ir.CompilerIrRepresentationIndex)]
   [metrics : profile_state.CompilerProfileMetrics]
   [color-slots? : bool]) : CompilerRegPlan
   (let

@@ -16602,7 +16602,6 @@
   [func : (& ir.CompilerIrFunction)]) : reg.CompilerRegPlan
   (reg.compiler-reg-plan-function-stack-only-with-representations-and-metrics
     func
-    (& (ir.compiler-ir-representation-index-empty))
     (reg.compiler-reg-profile-metrics-new)
     true))
 
@@ -16614,7 +16613,6 @@
     [uncolored : reg.CompilerRegPlan
       (reg.compiler-reg-plan-function-stack-only-with-representations-and-metrics
         (& func)
-        (& (ir.compiler-ir-representation-index-empty))
         (reg.compiler-reg-profile-metrics-new)
         false)]
     (match (& uncolored)

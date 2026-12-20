@@ -715,7 +715,7 @@
       param-types
       (compiler-backend-call-actual-param-types
         types
-        (& (be_state.compiler-backend-program-index-representations index))
+        (be_state.compiler-backend-program-index-representations-borrow index)
         args))))
 
 (define (compiler-backend-stack-slots-for-size [size : i64]) : i64
@@ -12372,9 +12372,8 @@
     [_
       (match (compiler_regalloc.compiler-reg-value-type
         types
-        (&
-          (be_state.compiler-backend-program-index-representations
-            program-index))
+        (be_state.compiler-backend-program-index-representations-borrow
+          program-index)
         func)
         [(Some ty)
           (match (be_facts.compiler-backend-program-index-extern-signature
@@ -12408,9 +12407,8 @@
       declared-param-types
       (compiler-backend-call-actual-param-types
         types
-        (&
-          (be_state.compiler-backend-program-index-representations
-            program-index))
+        (be_state.compiler-backend-program-index-representations-borrow
+          program-index)
         args))))
 
 (define (compiler-backend-spmd-private-vector-arg-reg [index : i64]) : String
