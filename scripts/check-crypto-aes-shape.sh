@@ -583,7 +583,7 @@ verify_shape() {
                 add_spec(H "multiply_bang", 2, 2, -1, 0, 0, 0, 0, "none", 3, 0, S "wipe_words_bang", "")
                 add_spec(H "region_bang", 2, 1, -1, 0, 0, 0, 0, "none", 0, 2, H "multiply_bang," H "absorb_bang", "")
                 add_spec(H "store_be_bang", 1, 1, -1, 0, 0, 0, 0, "none", 1, 0, "", "")
-                add_spec(S "wipe_words_bang", 2, 1, -1, 0, 0, 0, 0, "none", 1, 1, "", "")
+                add_spec(S "wipe_words_bang", 2, 1, -1, 0, 0, 0, 0, "none", 1, 0, "", "")
 
                 if (is_win) {
                     add_spec("gcm_audit_open", 0, 0, 0, 0, 0, 0, 0, "none", 0, 0, "gcm_audit_open$typelisp", "")
@@ -982,7 +982,6 @@ verify_shape() {
         if (idx_lea > s_max_idx_lea[sym]) fail(sym ": indexed lea operands " idx_lea " exceed contract bound " s_max_idx_lea[sym])
         if (bad_mul_idx > 0) fail(sym ": ghash multiply has non-word-indexed memory operand")
         if (bad_wipe_idx > 0) fail(sym ": wipe_words_bang has non-word-indexed store memory operand")
-        if (sym == S "wipe_words_bang" && idx_mem + idx_lea > 1) fail(sym ": indexed operands " (idx_mem + idx_lea) " exceed contract bound 1")
 
         # Validate call-target closure: every emitted call must be allowed, every required call must occur.
         delete allowed

@@ -29035,6 +29035,13 @@ tl_shared_object_init:
       [_compact : unit
         (be_peephole.compiler-backend-peephole-compact-stack-addresses!
           (&mut records))]
+      [_compact-opt2 : unit
+        (when
+          (be_state.compiler-backend-state-tail-merging-enabled? backend-state)
+          (be_peephole.compiler-backend-peephole-compact-records!
+            backend-state
+            (&mut records)
+            compiler-backend-emitting-cold-fn?))]
       [scratch-arena : arena.Arena (arena.current)]
       [debug? : bool
         (be_state.compiler-backend-state-debug-info? backend-state)]
@@ -29075,6 +29082,8 @@ tl_shared_object_init:
                       (be_peephole.compiler-backend-peephole-records-render
                         records
                         stream
+                        (be_state.compiler-backend-state-tail-merging-enabled?
+                          backend-state)
                         debug?
                         (be_state.compiler-backend-state-emission-target-policy
                           backend-state).windows)
@@ -29082,6 +29091,8 @@ tl_shared_object_init:
                   (be_peephole.compiler-backend-peephole-records-render
                     records
                     stream
+                    (be_state.compiler-backend-state-tail-merging-enabled?
+                      backend-state)
                     debug?
                     (be_state.compiler-backend-state-emission-target-policy
                       backend-state).windows))]
@@ -29385,6 +29396,15 @@ tl_shared_object_init:
         probe-final?
         (be_peephole.compiler-backend-peephole-compact-stack-addresses!
           (&mut records)))]
+    [_compact-opt2 : unit
+      (when
+        (and
+          probe-final?
+          (be_state.compiler-backend-state-tail-merging-enabled? backend-state))
+        (be_peephole.compiler-backend-peephole-compact-records!
+          backend-state
+          (&mut records)
+          compiler-backend-emitting-cold-fn?))]
     [_probed : unit
       (when
         probe-final?
@@ -29396,7 +29416,11 @@ tl_shared_object_init:
         (be_peephole.compiler-backend-peephole-records-buffer
           (text_buf_borrowed.empty-like (& asm))
           records
-          asm))]
+          asm
+          (and
+            probe-final?
+            (be_state.compiler-backend-state-tail-merging-enabled?
+              backend-state))))]
     (compiler-backend-peephole-records-retire! stream)
     (compiler-backend-sweep-reset! backend-state stream)
     buf))
