@@ -149,8 +149,10 @@ require a schema version increment.
   include `failed_phase` and a closed `reason` such as `remote-refused`,
   `cancelled`, `admission` or `cleanup`. These records omit URLs, ref names,
   object IDs, paths, server text and payloads. Acquisition success covers
-  the cache transaction only. Check `package-lock` and `command-status`
-  separately.
+  the cache transaction only. A cancellation before publication stops the
+  attempt and runs cleanup, including while waiting for the cache slot.
+  An interrupt after commit can stop the command with the entry already
+  published. Check `package-lock` and `command-status` separately.
 - **`package-lock`** carries the lockfile `path` and `outcome` (`replayed`,
   `unchanged`, `reused`, `published`, or `failed`). The `dependency` alias is
   present on replay and null for lockfile-wide outcomes. A transaction error

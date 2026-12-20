@@ -2854,9 +2854,13 @@
   (if (io.empty-path? path)
     (ErrFsFileTryLock (io.invalid-path-error path))
     (let
+      ;; A busy caller may retry indefinitely. Only the handle or status
+      ;; outlives the native path and lock request buffers.
       [handle : i64
-        (unsafe
-          (stdlib.fs.file-lock-open-mode (string.copy path) mode))]
+        (with-arena
+          scratch
+          (unsafe
+            (stdlib.fs.file-lock-open-mode (string.copy path) mode)))]
       (cond
         [(= handle file-lock-busy-status) BusyFsFileTryLock]
         [(< handle 0)

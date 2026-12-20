@@ -556,6 +556,25 @@ exec env PATH="{{dir}}/no-git" "{{dir}}/cache-fetch-smoke{{exe}}"
 exit 42
 stdout empty
 stderr empty
+step package-graph-github-cache-claim
+file claims
+set -eu
+if [ "$1" = linux-x86_64 ]; then
+    "$2" build "$3/src/package_cache_fetch_smoke.tl" --stdlib-root "$3/stdlib" --no-prebuilt-stdlib --cfg fs-rooted-linux-test-hooks --opt-level 0 -o "$4/claims-smoke" >/dev/null
+    for mode in claim rollback; do
+        mkdir "$4/$mode"
+        "$4/claims-smoke" "$mode" "$4/$mode" > "$4/$mode.out"
+        cleanup=complete
+        if [ "$mode" = rollback ]; then cleanup=failed; fi
+        jq -es --arg cleanup "$cleanup" '[.[] | select(.kind == "git-acquisition")] as $a |
+            ($a | map(.phase)) == ["cleanup","terminal"] and $a[0].outcome == $cleanup and
+            $a[1].outcome == "failed" and $a[1].failed_phase == "staging" and $a[1].reason == "staging"' "$4/$mode.out" >/dev/null
+    done
+fi
+end-file
+exec sh "{{dir}}/claims" "{{host-target}}" "{{compiler}}" "{{root}}" "{{dir}}"
+stdout empty
+stderr empty
 file remote/typelisp.pkg
 (package
   (name "gc_remote")

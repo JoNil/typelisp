@@ -230,27 +230,70 @@ printf 'HTTP/1.1 401 private\r\nX-Private: https://private@example.invalid\r\nCo
 attempt authentication '' authentication 2
 rm "$root/FETCH"
 if [ "$6" = linux-x86_64 ]; then
-    for fault in cancel cleanup; do
+    for fault in cancel publication cleanup; do
         rm -f "$root/fetch-paused"
         : > "$root/fetch-pause"
         env PATH="" XDG_CONFIG_HOME="$cfg" "$compiler" fetch --message-format json --manifest-path "$root/p/typelisp.pkg" > "$root/$fault.out" & child=$!
         wait_paused
-        if [ "$fault" = cancel ]; then
-            kill -TERM "$child"
-        else
-            # A different directory at the stage name prevents owned cleanup.
-            mv "$stage" "$root/moved"
-            mkdir "$stage"
-        fi
+        case "$fault" in
+            cancel) kill -TERM "$child" ;;
+            publication)
+                # The exact miss released this guard. Hold it across the
+                # second acquisition until the interrupted writer exits.
+                guard=$(find "$cache/git" -name '*.lock')
+                test -f "$guard"
+                exec 9>"$guard"
+                flock -n 9 ;;
+            cleanup)
+                # A different directory at the stage name prevents owned cleanup.
+                mv "$stage" "$root/moved"
+                mkdir "$stage" ;;
+        esac
         rm "$root/fetch-pause"
+        if [ "$fault" = publication ]; then
+            tries=0
+            until [ -s "$stage/.typelisp-cache-complete" ] && grep -q '^State:.*S ' "/proc/$child/status"; do
+                kill -0 "$child" || exit 1
+                tries=$((tries + 1)); [ "$tries" -lt 600 ] || exit 1
+                sleep 0.02
+            done
+            kill -TERM "$child"
+            tries=0
+            while kill -0 "$child" 2>/dev/null; do
+                tries=$((tries + 1)); [ "$tries" -lt 600 ] || { exec 9>&-; exit 1; }
+                sleep 0.02
+            done
+            exec 9>&-
+        fi
         status=0; wait "$child" || status=$?
         test "$status" = 1 && test ! -f "$root/p/typelisp.lock" || exit 1
-        if [ "$fault" = cancel ]; then
-            jq -es --arg reason cancelled --argjson length 2 -f "$root/failure.jq" "$root/cancel.out" >/dev/null
+        if [ "$fault" != cleanup ]; then
+            length=2
+            if [ "$fault" = publication ]; then
+                length=8
+                jq -es 'any(.[]; .phase == "terminal" and .failed_phase == "publication")' "$root/$fault.out" >/dev/null
+                test ! -e "${guard%.lock}"
+            fi
+            jq -es --arg reason cancelled --argjson length "$length" -f "$root/failure.jq" "$root/$fault.out" >/dev/null
             test -z "$(find "$cache/_staging" -mindepth 1 -print -quit)"
+            if [ "$fault" = publication ]; then
+                # Retry in place. SIGTERM was already blocked on entry.
+                rm -f "$root/fetch-paused"
+                : > "$root/fetch-pause"
+                env --block-signal=TERM PATH="" XDG_CONFIG_HOME="$cfg" "$compiler" fetch --message-format json --manifest-path "$root/p/typelisp.pkg" > "$root/retry.out" & child=$!
+                wait_paused
+                kill -TERM "$child"
+                rm "$root/fetch-pause"
+                wait "$child"
+                jq -es 'any(.[]; .phase == "terminal" and .outcome == "success") and .[-1].kind == "command-status" and .[-1].exit_code == 0' "$root/retry.out" >/dev/null
+                test -f "${guard%.lock}/.typelisp-cache-complete"
+                rm -rf "$root/p/target" "$root/p/typelisp.lock"
+            fi
         else
             jq -es '[.[] | select(.kind == "git-acquisition")] as $a |
                 ($a | map(.phase))[-2:] == ["cleanup","terminal"] and $a[-2].outcome == "failed" and $a[-1].outcome == "failed" and
+                $a[-1].failed_phase == "admission" and $a[-1].reason == "admission" and
+                ([.[] | select(.kind == "command-status")] | length == 1) and .[-1].kind == "command-status" and
                 ($a | map(select(.phase == "terminal")) | length == 1) and all(.[]; .outcome != "published" and .outcome != "success") and .[-1].exit_code == 1' "$root/cleanup.out" >/dev/null
         fi
     done

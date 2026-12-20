@@ -10,6 +10,7 @@
 (import stdlib.iterator)
 (import stdlib.string)
 (import stdlib.str_cat_runtime as str_cat)
+(import stdlib.time)
 
 (defenum Checkpoint
   (Root)
@@ -77,7 +78,8 @@
   (:cleanup drop-result-stage)
   (:must-use)
   (Ok Stage (:owned))
-  (Err String))
+  (Err String)
+  (CleanupFailed String))
 
 (defenum Admission
   (:must-use)
@@ -190,20 +192,6 @@
         (&mut rollback)
         rooted.never-cancelled)]
     [status : rooted.Status (rooted.directory-status (& dir))]
-    (match rollback
-      [(Closed) unit]
-      [_
-        (rooted.drop-directory dir)
-        (let
-          [failure : String (status-error "claim cache stage" status)]
-          (return
-            (Err
-              (join-errors
-                (& failure)
-                (&
-                  (status-error
-                    "roll back cache stage claim"
-                    (rooted.Status rollback rooted.Closed)))))))])
     (match status.operation
       [(Ok)
         (let
@@ -218,15 +206,28 @@
               name
               path
               Active)))]
-      [(AlreadyExists)
-        (rooted.drop-directory dir)
-        (match status.close
-          [(or (Ok) (Closed))
-            (begin-attempt parent parent-path cancel (+ attempt 1))]
-          [_ (Err (status-error "claim cache stage" status))])]
       [_
         (rooted.drop-directory dir)
-        (Err (status-error "claim cache stage" status))])))
+        (let
+          [failure (status-error "claim cache stage" status)]
+          (match rollback
+            [(or (Closed) (Ok)) unit]
+            [_
+              (return
+                (CleanupFailed
+                  (join-errors
+                    (& failure)
+                    (&
+                      (status-error
+                        "roll back cache stage claim"
+                        (rooted.Status rollback rooted.Closed))))))])
+          (match status.close
+            [(or (Ok) (Closed)) unit]
+            [_ (return (CleanupFailed failure))])
+          (match status.operation
+            [(AlreadyExists)
+              (begin-attempt parent parent-path cancel (+ attempt 1))]
+            [_ (Err failure)]))])))
 
 (define (begin-stage
   [parent : (& rooted.Directory)]
@@ -249,6 +250,11 @@
 
 (define (stage-directory [stage : (& owner Stage)]) : (& owner rooted.Directory)
   (& stage.directory))
+
+(define (committed? [stage : (& Stage)]) : bool
+  (match stage.state
+    [(Committed) true]
+    [_ false]))
 
 (define (stage-checkout
   [stage : (& owner Stage)]
@@ -746,6 +752,37 @@
                 "unpin cache entry: "
                 (io.error-message error)))])))))
 
+;; A blocking flock or LockFileEx cannot observe a deferred interrupt.
+;; Bound temporary path storage even if a different writer holds the slot
+;; indefinitely. The shared lease is acquired under this same slot guard.
+(defenum ResultSlot
+  (:must-use)
+  (Ok fs.FsFileLock)
+  (Err String))
+
+(define (lock-slot
+  [guard : (& str)]
+  [cancel : (-> Checkpoint bool)]
+  [phase : Checkpoint]) : ResultSlot
+  (while (not (cancel phase))
+    (match (fs.file-lock-try-acquire guard)
+      [(LockedFsFileTryLock lock) (return (Ok lock))]
+      [(ErrFsFileTryLock error)
+        (return
+          (Err
+            (str_cat.str-cat-scoped
+              "lock cache entry: "
+              (io.error-message error))))]
+      [(BusyFsFileTryLock)
+        (unless
+          (with-arena
+            scratch
+            (match (time.sleep-ms 10)
+              [(OkTimeUnit) true]
+              [(ErrTimeUnit _) false]))
+          (return (Err "lock cache entry: could not wait for slot")))]))
+  (Err (cancel-message phase)))
+
 (define (lookup
   [destination : (& rooted.Directory)]
   [component : (& str)]
@@ -767,14 +804,9 @@
         (Unavailable (str_cat.str-cat-scoped "lock cache entry: " guard-error))))
     (let
       [lock : fs.FsFileLock
-        (match (fs.file-lock-acquire (& guard))
-          [(OkFsFileLock lock) lock]
-          [(ErrFsFileLock error)
-            (return
-              (Unavailable
-                (str_cat.str-cat-scoped
-                  "lock cache entry: "
-                  (io.error-message error))))])]
+        (match (lock-slot (& guard) cancel ValidateWinner)
+          [(Ok lock) lock]
+          [(Err reason) (return (Unavailable reason))])]
       [state : cache.PackageCacheEntryState
         (lookup-held destination component path key cancel validate)]
       (match (fs.file-lock-release lock)
@@ -826,20 +858,14 @@
     [entry : String (fs.path-join destination-path component)]
     [guard : String (str_cat.str-cat-scoped (string.copy (& entry)) ".lock")]
     [guard-error : String (cache.package-cache-guard-path-error (& guard))]
-    (when (cancel LockSlot) (return (Err (cancel-message LockSlot))))
     (unless
       (string.eq (& guard-error) "")
       (return (Err (str_cat.str-cat-scoped "lock cache entry: " guard-error))))
     (let
       [lock : fs.FsFileLock
-        (match (fs.file-lock-acquire (& guard))
-          [(OkFsFileLock lock) lock]
-          [(ErrFsFileLock error)
-            (return
-              (Err
-                (str_cat.str-cat-scoped
-                  "lock cache entry: "
-                  (io.error-message error))))])]
+        (match (lock-slot (& guard) cancel LockSlot)
+          [(Ok lock) lock]
+          [(Err reason) (return (Err reason))])]
       [published : ResultPublication
         (match (try-publish!
           stage

@@ -2519,8 +2519,7 @@
   (Ok BuildPackageCheckout)
   (Err BuildPackageFailure))
 
-(defstruct BuildPackageCacheFetch
-  (policy pkg_policy.PackagePolicy)
+(defstruct BuildPackageCacheSource
   (cancel (-> cache_tx.Checkpoint bool))
   ;; Fill the claimed stage through its retained handle. The path only names
   ;; the stage in diagnostics.
@@ -2533,6 +2532,12 @@
       (-> cache_tx.Checkpoint bool)
       (&mut attempt git_events.Attempt)
       ResultBuildPackageCheckout)))
+
+(defstruct BuildPackageCacheFetch
+  (policy pkg_policy.PackagePolicy)
+  (source BuildPackageCacheSource)
+  (mask i64)
+  (cancel (-> cache_tx.Checkpoint bool)))
 
 (defenum ResultBuildPackageCheckpoint
   (:must-use)
@@ -2555,7 +2560,6 @@
   [dep : (& BuildGitDependency)]
   [stage : (& rooted.Directory)]
   [cancel : (-> cache_tx.Checkpoint bool)]
-  [mask : i64]
   [attempt : (&mut git_events.Attempt)])
   (:cold) : git_refs.ResultCheckout
   ;; The connector and the checkout writer retain their poll callbacks for
@@ -2580,13 +2584,9 @@
       (& dep.pin-value)
       stage
       (lambda () : bool
-        (or
-          (cancel cache_tx.Checkout)
-          (build-package-publication-cancelled? mask)))
+        (cancel cache_tx.Checkout))
       (lambda ([_at : git_checkout.Poll]) : bool
-        (or
-          (cancel cache_tx.Checkout)
-          (build-package-publication-cancelled? mask)))
+        (cancel cache_tx.Checkout))
       (&mut attempt.report)
       (lambda ([event : acquire.Event]) : unit
         (unsafe
@@ -2607,15 +2607,8 @@
   [attempt : (&mut attempt git_events.Attempt)])
   (:cold) : ResultBuildPackageCheckout
   (let
-    [mask (build-package-publication-cancel-enter)]
     [dns : git_refs.SystemDns (Unloaded)]
     (set! attempt.step (Checkout))
-    (when
-      (< mask 0)
-      (return
-        (Err
-          (OperationalFailure
-            (build-git-dep-error alias "could not monitor cancellation")))))
     (git_refs.load-dns! (&mut dns))
     (let
       [result
@@ -2631,30 +2624,17 @@
               dep
               stage
               cancel
-              mask
               attempt)))]
-      [cancelled (build-package-publication-cancelled? mask)]
-      [_
-        (cfg
-          (not windows)
-          (when
-            (and cancelled (events.machine?))
-            (build-checkout-consume-cancel! mask))
-          unit)]
-      [status (build-package-publication-cancel-leave mask)]
-      (when
-        (or cancelled (!= status 0))
-        (set! attempt.step (Stopped (Cancelled)))
-        (return
-          (Err
-            (OperationalFailure
-              (build-git-dep-error alias "checkout interrupted")))))
       (match result
         [(Err reason)
           (set! attempt.step (Stopped reason))
           (Err
             (OperationalFailure
-              (build-git-dep-error alias (git_refs.checkout-message reason))))]
+              (build-git-dep-error
+                alias
+                (match reason
+                  [(Cancelled) "checkout interrupted"]
+                  [_ (git_refs.checkout-message reason)]))))]
         [(Ok commit raw encoded)
           (set! attempt.step (Inventory))
           (let
@@ -2675,12 +2655,6 @@
                     CacheIntegrity
                     path
                     (build-git-dep-error alias reason)))]))]))))
-
-(define (build-package-cache-fetch-git [policy : (& pkg_policy.PackagePolicy)]) : BuildPackageCacheFetch
-  (BuildPackageCacheFetch
-    (pkg_policy.clone-package-policy policy)
-    cache_tx.never-cancelled
-    build-package-cache-checkout))
 
 (define (build-package-cache-create-proof
   [alias : (& alias str)]
@@ -2887,7 +2861,7 @@
   (let
     [path : String (string.copy (cache_tx.stage-path stage))]
     [cancel : (-> cache_tx.Checkpoint bool) fetch.cancel]
-    [populate fetch.populate]
+    [populate fetch.source.populate]
     [_
       (try
         (build-package-cache-checkpoint cancel cache_tx.Populate alias (& path)))]
@@ -3006,7 +2980,13 @@
   [staging-path : (& str)]
   [staging : (& rooted.Directory)]) : ResultBuildPackageString
   (match (cache_tx.begin-stage staging staging-path fetch.cancel)
+    [(CleanupFailed message)
+      (set! attempt.cleanup-failed true)
+      (Err (build-package-cache-problem alias staging-path message))]
     [(Err message)
+      (set!
+        attempt.interrupted
+        (build-package-publication-cancelled? fetch.mask))
       (Err (build-package-cache-problem alias staging-path message))]
     [(Ok claimed)
       (with
@@ -3024,6 +3004,17 @@
               destination
               staging
               (&mut stage))]
+          ;; Capture a stop before unconditional cleanup. A later interrupt
+          ;; must not replace an earlier failure or undo a committed rename.
+          [_
+            (match result
+              [(Err _)
+                (set!
+                  attempt.interrupted
+                  (and
+                    (not (cache_tx.committed? (& stage)))
+                    (build-package-publication-cancelled? fetch.mask)))]
+              [(Ok _) unit])]
           [cleanup : String (cache_tx.finish! (&mut stage) staging)]
           (build-package-cache-finish
             attempt
@@ -3046,12 +3037,15 @@
   (let
     [path : String (package_cache_core.package-cache-staging-root root-path)]
     [_
-      (try
-        (build-package-cache-checkpoint
-          fetch.cancel
-          cache_tx.StagingParent
-          alias
-          (& path)))]
+      (match (build-package-cache-checkpoint
+        fetch.cancel
+        cache_tx.StagingParent
+        alias
+        (& path))
+        [(Ok _) unit]
+        [(Err failure)
+          (set! attempt.interrupted true)
+          (return (Err failure))])]
     (with
       ([staging
           (cache_tx.open-parent
@@ -3352,89 +3346,150 @@
   (Ok BuildCachedGitCheckout)
   (Err BuildPackageFailure))
 
+(define (build-package-cache-transaction
+  [sources : (&mut package_cache_core.PackageSourceInputs)]
+  [attempt : (&mut git_events.Attempt)]
+  [path : (& str)]
+  [alias : (& str)]
+  [dep : (& BuildGitDependency)]
+  [expected : (& str)]
+  [fetch : (& BuildPackageCacheFetch)])
+  (:cold) : ResultBuildPackageString
+  (let
+    [cancel : (-> cache_tx.Checkpoint bool) fetch.cancel]
+    [_ (try (build-package-cache-checkpoint cancel cache_tx.Root alias path))]
+    [_
+      (if (pkg_policy.package-policy-frozen? (& fetch.policy))
+        (try
+          (build-package-cache-frozen-check
+            alias
+            path
+            dep
+            expected
+            (& fetch.policy)))
+        (try (build-ensure-package-cache-root path alias)))]
+    (with
+      ([root
+          (rooted.open-root
+            path
+            (lambda () : bool
+              (cancel cache_tx.Root)))
+          rooted.drop-directory])
+      (let
+        [error : String (build-package-cache-parent-error (& root))]
+        [result : ResultBuildPackageString
+          (if (string.eq (& error) "")
+            (build-package-cache-under-root
+              sources
+              attempt
+              alias
+              dep
+              expected
+              fetch
+              path
+              (& root))
+            (Err (build-package-cache-problem alias path error)))]
+        (build-package-cache-finish
+          attempt
+          path
+          result
+          (cache_tx.status-error
+            "cache parent"
+            (rooted.Status rooted.Ok (rooted.close-directory! (&mut root)))))))))
+
+;; The monitor spans the whole transaction, including all early returns,
+;; stage cleanup and parent closes. Only the scalar token and the injected
+;; poll cross the synchronous callback boundary.
 (define (build-fetch-github-dependency-cached
   [sources : (&mut package_cache_core.PackageSourceInputs)]
   [manifest-dir : (& str)]
   [alias : (& str)]
   [dep : (& BuildGitDependency)]
   [expected : (& str)]
-  [fetch : (& BuildPackageCacheFetch)])
+  [policy : (& pkg_policy.PackagePolicy)]
+  [source : BuildPackageCacheSource])
   (:cold) : ResultBuildCachedGitCheckout
   (let
     [configured : String (build-configured-package-cache-root manifest-dir)]
     [path : String
       (build-effective-package-cache-root manifest-dir (& configured))]
-    [cancel : (-> cache_tx.Checkpoint bool) fetch.cancel]
-    [_
-      (try (build-package-cache-checkpoint cancel cache_tx.Root alias (& path)))]
-    [_
-      (if (pkg_policy.package-policy-frozen? (& fetch.policy))
-        (try
-          (build-package-cache-frozen-check
-            alias
-            (& path)
-            dep
-            expected
-            (& fetch.policy)))
-        (try (build-ensure-package-cache-root (& path) alias)))]
-    (with
-      ([root
-          (rooted.open-root
-            (& path)
-            (lambda () : bool
-              (cancel cache_tx.Root)))
-          rooted.drop-directory])
-      (let
-        [error : String (build-package-cache-parent-error (& root))]
-        [attempt
-          (git_events.new-attempt
-            (cond
-              [(build-git-dep-rev? dep) (ExactId)]
-              [(string.eq (& dep.pin-kind) "tag") (Tag)]
-              [else (Branch)]))]
-        [result : ResultBuildPackageString
-          (if (string.eq (& error) "")
-            (build-package-cache-under-root
-              sources
-              (&mut attempt)
-              alias
-              dep
-              expected
-              fetch
-              (& path)
-              (& root))
-            (Err (build-package-cache-problem alias (& path) error)))]
-        [closed
-          (build-package-cache-finish
-            (&mut attempt)
-            (& path)
-            result
-            (cache_tx.status-error
-              "cache parent"
-              (rooted.Status rooted.Ok (rooted.close-directory! (&mut root)))))]
-        [_
-          (git_events.finish!
-            alias
-            (& attempt)
-            (match (& closed)
-              [(Ok _) true]
-              [(Err _) false]))]
-        [commit : String (try closed)]
-        [relative-root : String
-          (if (string.eq (& configured) "")
-            (build-package-cache-relative-root)
-            configured)]
-        [key : package_cache_core.PackageCacheKey
-          (package_cache_core.PackageCacheKey
-            (string.copy (& dep.remote))
-            (string.copy (& commit)))]
-        (Ok
-          (BuildCachedGitCheckout
-            (load.compiler-load-normalize-path
-              (package_cache_core.package-cache-entry-path
-                (& relative-root)
-                (& key)))
-            commit))))))
+    [attempt
+      (git_events.new-attempt
+        (cond
+          [(build-git-dep-rev? dep) (ExactId)]
+          [(string.eq (& dep.pin-kind) "tag") (Tag)]
+          [else (Branch)]))]
+    [mask (build-package-publication-cancel-enter)]
+    (when
+      (< mask 0)
+      (return
+        (Err
+          (OperationalFailure
+            (build-git-dep-error alias "could not monitor cancellation")))))
+    (let
+      [injected source.cancel]
+      [fetch
+        (BuildPackageCacheFetch
+          (pkg_policy.clone-package-policy policy)
+          source
+          mask
+          (lambda ([phase : cache_tx.Checkpoint]) : bool
+            (or (injected phase) (build-package-publication-cancelled? mask))))]
+      [result
+        (build-package-cache-transaction
+          sources
+          (&mut attempt)
+          (& path)
+          alias
+          dep
+          expected
+          (& fetch))]
+      [interrupted
+        (cfg
+          windows
+          false
+          (and (events.machine?) (build-checkout-consume-cancel! mask)))]
+      [status (build-package-publication-cancel-leave mask)]
+      [closed
+        (build-package-cache-finish
+          (&mut attempt)
+          (& path)
+          result
+          (if (= status 1)
+            "failed to restore cancellation delivery"
+            ""))]
+      [_
+        (git_events.finish!
+          alias
+          (& attempt)
+          (match (& closed)
+            [(Ok _) true]
+            [(Err _) false]))]
+      [commit : String (try closed)]
+      ;; A late interrupt stops the command, but the cache entry is already
+      ;; committed and the acquisition report describes that transaction.
+      [_
+        (when
+          (or interrupted (= status 130))
+          (return
+            (Err
+              (OperationalFailure
+                (build-git-dep-error alias "checkout interrupted")))))]
+      [relative-root : String
+        (if (string.eq (& configured) "")
+          (build-package-cache-relative-root)
+          configured)]
+      [key : package_cache_core.PackageCacheKey
+        (package_cache_core.PackageCacheKey
+          (string.copy (& dep.remote))
+          (string.copy (& commit)))]
+      (Ok
+        (BuildCachedGitCheckout
+          (load.compiler-load-normalize-path
+            (package_cache_core.package-cache-entry-path
+              (& relative-root)
+              (& key)))
+          commit)))))
 
 (define (build-resolve-github-dependency-from-lock
   [sources : (&mut package_cache_core.PackageSourceInputs)]
@@ -3457,7 +3512,10 @@
           alias
           (& locked-dep)
           (& row.commit)
-          (& (build-package-cache-fetch-git policy))))]
+          policy
+          (BuildPackageCacheSource
+            cache_tx.never-cancelled
+            build-package-cache-checkout)))]
     (package_lock_core.package-lock-event!
       (& (build-package-lock-path (string.copy manifest-dir)))
       alias
@@ -3488,7 +3546,10 @@
           alias
           (& dep)
           (& expected)
-          (& (build-package-cache-fetch-git policy))))]
+          policy
+          (BuildPackageCacheSource
+            cache_tx.never-cancelled
+            build-package-cache-checkout)))]
     [entry
       (try
         (build-package-lock-entry
@@ -7214,12 +7275,11 @@
 
 (cfg
   (not windows)
-  ;; In JSON mode the cancellation is a reported checkout failure. Restoring
-  ;; the mask with that signal pending would terminate before stage cleanup
-  ;; and command-status. Consume only signals blocked by this checkout, once
+  ;; In JSON mode restoring the mask with a signal pending would terminate
+  ;; before command-status. Consume only signals blocked by this fetch, once
   ;; each, with a zero-timeout rt_sigtimedwait. Preserve inherited masks.
   (define (build-checkout-consume-cancel! [added : i64])
-    (:cold) : unit
+    (:cold) : bool
     (unsafe
       (let
         [mask added]
@@ -7234,7 +7294,8 @@
                 (ptr->int (__tl_array-data timeout))
                 8)]
             (unless (or (= signal 2) (= signal 15)) (break))
-            (set! mask (bit-and mask (bit-not (shl 1 (- signal 1)))))))))))
+            (set! mask (bit-and mask (bit-not (shl 1 (- signal 1)))))))
+        (!= mask added)))))
 
 (cfg
   (not windows)

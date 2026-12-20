@@ -18,10 +18,11 @@
   (pin acquire.RefKind)
   (step Step)
   (report acquire.Report)
+  (interrupted bool)
   (cleanup-failed bool))
 
 (define (new-attempt [pin : acquire.RefKind]) : Attempt
-  (Attempt pin (Inactive) (acquire.new-report) false))
+  (Attempt pin (Inactive) (acquire.new-report) false false))
 
 (define (record [alias : (& str)] [pin : (& acquire.RefKind)] [phase : (& str)]) : events.EventRecord
   (let
@@ -205,5 +206,12 @@
                   (&mut out)
                   "reason"
                   (& (reason-code (& reason))))]
-              [_ (events.string-field (&mut out) "reason" (& phase))])))
+              [_
+                (events.string-field
+                  (&mut out)
+                  "reason"
+                  (&
+                    (if attempt.interrupted
+                      "cancelled"
+                      phase)))])))
         (events.finish-record! out)))))

@@ -1,5 +1,6 @@
 ;; The real fetch transaction with a local, Git-free checkout transport.
 (import build_cli_core as build)
+(cfg (all linux fs-rooted-linux-test-hooks) (import cli_event_core as events))
 (import git_checkout_inventory_core as git_inventory)
 (import git_object_core as git)
 (import package_cache_core as cache)
@@ -9,6 +10,9 @@
 (import package_policy_core as policy)
 (import stdlib.fs)
 (import stdlib.fs_rooted as rooted)
+(cfg
+  (all linux fs-rooted-linux-test-hooks)
+  (import stdlib.fs_rooted_linux as native))
 (import stdlib.io)
 (import stdlib.iterator)
 (import stdlib.string)
@@ -210,15 +214,14 @@
       (if (string.eq flag "")
         ""
         (policy.package-policy-option! (&mut fetch-policy) flag))]
-    [fetch : build.BuildPackageCacheFetch
-      (build.BuildPackageCacheFetch fetch-policy cancel fixture-populate)]
     (build.build-fetch-github-dependency-cached
       (&mut sources)
       root
       "fixture"
       (& dep)
       (& fixture-commit)
-      (& fetch))))
+      (& fetch-policy)
+      (build.BuildPackageCacheSource cancel fixture-populate))))
 
 (define (fixture-fetch
   [root : (& str)]
@@ -240,7 +243,49 @@
         (io.panic "cache fetch fixture: fetch observed the wrong commit"))
       0]))
 
+(cfg
+  (all linux fs-rooted-linux-test-hooks)
+  (define (fixture-claim [root : (& str)] [race : bool]) : i64
+    (events.enable! false)
+    ;; Fail the reopen after mkdir. A substituted symlink also prevents
+    ;; the rollback from removing the claimed directory by name.
+    (match (fixture-fetch
+      root
+      "rev"
+      (lambda ([phase : tx.Checkpoint]) : bool
+        (match phase
+          [(Begin)
+            (if race
+              (native.linux-rooted-test-enable-mkdir-race!)
+              (let
+                [kind native.fs-linux-rooted-syscall-kind-openat2]
+                (native.linux-rooted-test-fail-on!
+                  kind
+                  (+ (native.linux-rooted-test-call-count kind) 1)
+                  5)))]
+          [_ unit])
+        false))
+      [(Ok _) (io.panic "unexpected stage claim")]
+      [(Err failure)
+        (let
+          [message (build.build-package-render-failure failure)]
+          (require
+            (string.contains (& message) "claim cache stage:")
+            "missing claim failure")
+          (require
+            (=
+              race
+              (string.contains (& message) "roll back cache stage claim:"))
+            "wrong rollback diagnostic")
+          0)])))
+
 (define (fixture-subprocess [mode : String] [root : String]) : i64
+  (cfg
+    (all linux fs-rooted-linux-test-hooks)
+    (when
+      (or (string.eq (& mode) "claim") (string.eq (& mode) "rollback"))
+      (return (fixture-claim (& root) (string.eq (& mode) "rollback"))))
+    unit)
   (if (string.eq (& mode) "abrupt-exit")
     (fixture-abrupt-exit (& root))
     (if (string.eq (& mode) "fetch")
