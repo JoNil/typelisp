@@ -703,8 +703,96 @@ PKG
   (link (windows-manifest none)))
 PKG
     pkg_res_expect_fail dep-manifest '(windows-manifest default)' '' 'only the root package may own the application manifest'
+    if [ "$windows" = 0 ]; then
+        mkdir -p "$PKG_RES"
+        cat > "$PKG_RES/dep/typelisp.pkg" <<'PKG'
+(package (name "pe_res_dep") (version "0.1.0") (kind "lib") (entry "src/lib.tl")
+  (link (windows-resources "tree.res")))
+PKG
+        cat > "$PKG_RES/typelisp.pkg" <<'PKG'
+(package (name "pe_res_app") (version "0.1.0") (kind "bin") (entry "src/app.tl")
+  (dependencies (dep "dep"))
+  (link (windows-resources "fifo.res") (windows-manifest none)))
+PKG
+        rm -f "$PKG_RES/fifo.res"
+        mkfifo "$PKG_RES/fifo.res"
+        cap_status=0
+        timeout -k 2 15 env PATH="$ROOT/$RUN/no-tools" \
+            TYPELISP_WINDOWS_LINK=__typelisp_denied_linker__.exe \
+            "$TL" build --manifest-path "$PKG_RES/typelisp.pkg" --no-prebuilt-stdlib \
+            --target windows-x86_64 > "$PKG_RES/fifo-res.log" 2>&1 || cap_status=$?
+        test "$cap_status" = 1 || { cat "$PKG_RES/fifo-res.log" >&2; exit 1; }
+        grep -F 'fifo.res' "$PKG_RES/fifo-res.log" >/dev/null ||
+            { cat "$PKG_RES/fifo-res.log" >&2; exit 1; }
+        rm -f "$PKG_RES/fifo.res"
+    fi
 }
 check_package_windows_resources
+
+# Bounded PE input checks: missing/malformed paths, sparse over-limit
+# rejection before allocation, and nonregular operands without hanging.
+if [ "$windows" = 0 ]; then
+    truncate -s 5G "$RUN/cap-sparse.obj"
+    truncate -s 5G "$RUN/cap-sparse.lib"
+    truncate -s 5G "$RUN/cap-sparse.res"
+    truncate -s 5G "$RUN/cap-sparse.pdb"
+    cap_status=0
+    bash -c 'ulimit -v 4194304 && exec "$@"' _ "$RUN/oracle.exe" \
+        "$RUN/cap-sparse.obj" "$RUN/cap-out.exe" > "$RUN/cap-obj.log" 2>&1 || cap_status=$?
+    test "$cap_status" = 1
+    grep -F 'COFF object exceeds input limit' "$RUN/cap-obj.log" >/dev/null
+    test ! -e "$RUN/cap-out.exe"
+    cap_status=0
+    bash -c 'ulimit -v 4194304 && exec "$@"' _ "$RUN/oracle.exe" \
+        "$RUN/tls.obj" "$RUN/cap-out.exe" "$RUN/cap-sparse.lib" > "$RUN/cap-lib.log" 2>&1 || cap_status=$?
+    test "$cap_status" = 1
+    grep -F 'COFF archive exceeds input limit' "$RUN/cap-lib.log" >/dev/null
+    test ! -e "$RUN/cap-out.exe"
+    cap_status=0
+    bash -c 'ulimit -v 4194304 && exec "$@"' _ "$RUN/oracle.exe" \
+        "$RUN/tls.obj" "$RUN/cap-out.exe" "$RUN/cap-sparse.res" > "$RUN/cap-res.log" 2>&1 || cap_status=$?
+    test "$cap_status" = 1
+    grep -F 'COFF archive exceeds input limit' "$RUN/cap-res.log" >/dev/null
+    test ! -e "$RUN/cap-out.exe"
+    cap_status=0
+    bash -c 'ulimit -v 4194304 && exec "$@"' _ "$RUN/oracle.exe" --check-pair \
+        "$RUN/tls.exe" "$RUN/cap-sparse.pdb" > "$RUN/cap-pair.log" 2>&1 || cap_status=$?
+    test "$cap_status" = 1
+    grep -F 'pair exceeds size limits' "$RUN/cap-pair.log" >/dev/null
+    cap_status=0
+    "$RUN/oracle.exe" "$RUN/cap-missing.obj" "$RUN/cap-missing-out.exe" \
+        > "$RUN/cap-missing.log" 2>&1 || cap_status=$?
+    test "$cap_status" = 1
+    grep -F 'cap-missing.obj' "$RUN/cap-missing.log" >/dev/null
+    test ! -e "$RUN/cap-missing-out.exe"
+    printf 'not an archive' > "$RUN/cap-bad.lib"
+    cap_status=0
+    "$RUN/oracle.exe" "$RUN/tls.obj" "$RUN/cap-bad-out.exe" "$RUN/cap-bad.lib" \
+        > "$RUN/cap-bad.log" 2>&1 || cap_status=$?
+    test "$cap_status" = 1
+    grep -F 'cap-bad.lib' "$RUN/cap-bad.log" >/dev/null
+    test ! -e "$RUN/cap-bad-out.exe"
+    mkfifo "$RUN/cap-fifo.obj" "$RUN/cap-fifo.lib" "$RUN/cap-fifo.res" "$RUN/cap-fifo.pdb"
+    for kind in obj lib res; do
+        cap_status=0
+        case "$kind" in
+            obj) timeout -k 2 15 "$RUN/oracle.exe" "$RUN/cap-fifo.obj" \
+                "$RUN/cap-fifo-out.exe" > "$RUN/cap-fifo-$kind.log" 2>&1 || cap_status=$? ;;
+            *) timeout -k 2 15 "$RUN/oracle.exe" "$RUN/tls.obj" \
+                "$RUN/cap-fifo-out.exe" "$RUN/cap-fifo.$kind" \
+                > "$RUN/cap-fifo-$kind.log" 2>&1 || cap_status=$? ;;
+        esac
+        test "$cap_status" = 1 || { cat "$RUN/cap-fifo-$kind.log" >&2; exit 1; }
+        grep -F "cap-fifo.$kind" "$RUN/cap-fifo-$kind.log" >/dev/null
+        test ! -e "$RUN/cap-fifo-out.exe"
+    done
+    cap_status=0
+    timeout -k 2 15 "$RUN/oracle.exe" --check-pair "$RUN/tls.exe" "$RUN/cap-fifo.pdb" \
+        > "$RUN/cap-fifo-pair.log" 2>&1 || cap_status=$?
+    test "$cap_status" = 1 || { cat "$RUN/cap-fifo-pair.log" >&2; exit 1; }
+    grep -F 'cap-fifo.pdb' "$RUN/cap-fifo-pair.log" >/dev/null
+    rm -f "$RUN/cap-sparse.obj" "$RUN/cap-sparse.lib" "$RUN/cap-sparse.res" "$RUN/cap-sparse.pdb"
+fi
 
 # Discarded CodeView relocations cannot pull in another definition. A live
 # reference into that metadata or a corrupt debug section extent must fail.

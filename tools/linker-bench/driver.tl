@@ -10,6 +10,7 @@
 (import linker_elf_static_build_id as build_id)
 (import linker_elf_static_image as image)
 (import linker_elf_static_input as input)
+(import linker_input_file as link_input)
 (import linker_elf_static_layout as layout)
 (import linker_elf_static_tables as tables)
 (import linker_elf_static_verify as verify)
@@ -23,7 +24,6 @@
 (import stdlib.arena)
 (import stdlib.byte_buf)
 (import stdlib.byte_buf_core as buf)
-(import stdlib.fs)
 (import stdlib.hashmap)
 (import (hashmap.hashmap String i64) as names)
 (import stdlib.io)
@@ -432,15 +432,12 @@
     (for [i (iterator.range 0 cfg.inputs.len)]
       (let
         [path : (& c str) (& (array-ref cfg.inputs.slots i))]
-        (when
-          (> (fs.file-size-status path) input.max-input)
-          (return
-            (Err (graph.capacity! g "static ELF input exceeds reader capacity"))))
         (with
           ([scratch (arena.make) arena.destroy-safe!])
-          (match (in-arena scratch (io.try-read-file path))
-            [(ErrIoBytes _) (return (Err (input.read-failure path)))]
-            [(OkIoBytes contents)
+          (match (in-arena
+            scratch
+            (link_input.read-bounded path input.max-input))
+            [(link_input.ReadFile.Ok contents)
               (cond
                 [(bytes-is-archive? (byte_buf.as-bytes (& contents)))
                   (record-input! (&mut events) i true)
@@ -460,20 +457,24 @@
                         cfg.strip-debug)))]
                 [(bytes-is-elf? (byte_buf.as-bytes (& contents)))
                   (record-input! (&mut events) i false)
-                  (let
-                    [_ (in-arena scratch (input.whole-file! (&mut contents)))]
-                    (try
-                      (input.add-object!
-                        g
-                        (&mut groups)
-                        (& contents.slots)
-                        cfg.strip-debug)))]
+                  (try
+                    (input.add-object!
+                      g
+                      (&mut groups)
+                      (& contents.slots)
+                      cfg.strip-debug))]
                 [else
                   (return
                     (Err
                       (cat.str-cat
                         "unsupported input file (not ELF object or GNU archive): "
-                        (string.copy path))))])]))))
+                        (string.copy path))))])]
+            [(link_input.ReadFile.Limit)
+              (return
+                (Err
+                  (graph.capacity! g "static ELF input exceeds reader capacity")))]
+            [(link_input.ReadFile.Failure why)
+              (return (Err (string.copy (& why))))]))))
     (let
       [settings
         (try
@@ -581,80 +582,79 @@
     (for [i (iterator.range 0 cfg.inputs.len)]
       (let
         [path : (& c str) (& (array-ref cfg.inputs.slots i))]
-        (when
-          (> (fs.file-size-status path) input.max-input)
-          (return
-            (Err
-              (graph.capacity!
-                (&mut g)
-                "static ELF input exceeds reader capacity"))))
-        (let
-          [t0 : i64 (profile.now-ticks)]
-          (with
-            ([scratch (arena.make) arena.destroy-safe!])
-            (match (in-arena scratch (io.try-read-file path))
-              [(ErrIoBytes _) (return (Err (input.read-failure path)))]
-              [(OkIoBytes contents)
-                (let
-                  [t1 : i64 (profile.now-ticks)]
-                  (cond
-                    [(bytes-is-archive? (byte_buf.as-bytes (& contents)))
-                      (+= ns-io-read-archives (- t1 t0))
-                      (record-input! (&mut events) i true)
+        [t0 : i64 (profile.now-ticks)]
+        (with
+          ([scratch (arena.make) arena.destroy-safe!])
+          (match (in-arena
+            scratch
+            (link_input.read-bounded path input.max-input))
+            [(link_input.ReadFile.Limit)
+              (return
+                (Err
+                  (graph.capacity!
+                    (&mut g)
+                    "static ELF input exceeds reader capacity")))]
+            [(link_input.ReadFile.Failure why)
+              (return (Err (string.copy (& why))))]
+            [(link_input.ReadFile.Ok contents)
+              (let
+                [t1 : i64 (profile.now-ticks)]
+                (cond
+                  [(bytes-is-archive? (byte_buf.as-bytes (& contents)))
+                    (+= ns-io-read-archives (- t1 t0))
+                    (record-input! (&mut events) i true)
+                    (let
+                      [t2 : i64 (profile.now-ticks)]
                       (let
-                        [t2 : i64 (profile.now-ticks)]
-                        (let
-                          [text
-                            ;; `text` aliases `contents`; both die with `scratch`.
-                            (in-arena
-                              scratch
-                              (unsafe
-                                (input.file-text (& contents))))]
-                          (try
-                            (input.extract!
-                              (&mut g)
-                              (&mut groups)
-                              path
-                              (& text)
-                              cfg.strip-debug)))
-                        (+= ns-extract-archives (- (profile.now-ticks) t2)))]
-                    [(bytes-is-elf? (byte_buf.as-bytes (& contents)))
-                      (+= ns-io-read-objs (- t1 t0))
-                      (record-input! (&mut events) i false)
-                      (let
-                        [_
-                          (in-arena scratch (input.whole-file! (&mut contents)))]
-                        [t2 : i64 (profile.now-ticks)]
-                        [parsed
+                        [text
+                          ;; `text` aliases `contents`; both die with `scratch`.
                           (in-arena
                             scratch
-                            (elf.read-object
-                              (& contents.slots)
-                              (& (input.compiler-request g.sections.len))))]
-                        [t3 : i64 (profile.now-ticks)]
-                        (+= ns-elf-parse-objs (- t3 t2))
-                        (match parsed
-                          [(ReadFailed error)
-                            (return
-                              (input.read-error (&mut g) (& error) path -1 0))]
-                          [(ReadObject obj)
-                            (let
-                              [t4 : i64 (profile.now-ticks)]
-                              (try
-                                (input.consume!
-                                  (&mut g)
-                                  (&mut groups)
-                                  (& obj)
-                                  cfg.strip-debug))
-                              (+=
-                                ns-graph-consume-objs
-                                (- (profile.now-ticks) t4)))]))]
-                    [else
-                      (return
-                        (Err
-                          (cat.str-cat
-                            "unsupported input file (not ELF object or GNU archive): "
-                            (string.copy path))))]))])))))
+                            (unsafe
+                              (input.file-text (& contents))))]
+                        (try
+                          (input.extract!
+                            (&mut g)
+                            (&mut groups)
+                            path
+                            (& text)
+                            cfg.strip-debug)))
+                      (+= ns-extract-archives (- (profile.now-ticks) t2)))]
+                  [(bytes-is-elf? (byte_buf.as-bytes (& contents)))
+                    (+= ns-io-read-objs (- t1 t0))
+                    (record-input! (&mut events) i false)
+                    (let
+                      [t2 : i64 (profile.now-ticks)]
+                      [parsed
+                        (in-arena
+                          scratch
+                          (elf.read-object
+                            (& contents.slots)
+                            (& (input.compiler-request g.sections.len))))]
+                      [t3 : i64 (profile.now-ticks)]
+                      (+= ns-elf-parse-objs (- t3 t2))
+                      (match parsed
+                        [(ReadFailed error)
+                          (return
+                            (input.read-error (&mut g) (& error) path -1 0))]
+                        [(ReadObject obj)
+                          (let
+                            [t4 : i64 (profile.now-ticks)]
+                            (try
+                              (input.consume!
+                                (&mut g)
+                                (&mut groups)
+                                (& obj)
+                                cfg.strip-debug))
+                            (+=
+                              ns-graph-consume-objs
+                              (- (profile.now-ticks) t4)))]))]
+                  [else
+                    (return
+                      (Err
+                        (cat.str-cat
+                          "unsupported input file (not ELF object or GNU archive): "
+                          (string.copy path))))]))]))))
     (let
       [t-prepare-start : i64 (profile.now-ticks)]
       [settings
