@@ -579,10 +579,15 @@
           (imm-text imm)
           (reg-name src1 width))]
       [(= opcode mir_obj.mir-op-cmp-mr)
-        (line2
-          (str_cat.str-cat "cmp" (width-suffix width))
-          (reg-name dst width)
-          (mem-text src1 src2 scale imm sym-name rip-disp))]
+        (if (!= cc 0)
+          (line2
+            (str_cat.str-cat "cmp" (width-suffix width))
+            (mem-text src1 src2 scale imm sym-name rip-disp)
+            (reg-name dst width))
+          (line2
+            (str_cat.str-cat "cmp" (width-suffix width))
+            (reg-name dst width)
+            (mem-text src1 src2 scale imm sym-name rip-disp)))]
       [(= opcode mir_obj.mir-op-cmp-mi)
         (line2
           (str_cat.str-cat "cmp" (width-suffix width))
@@ -1055,24 +1060,62 @@
       (set! st.epilogue 2)]
     [else unit]))
 
-(define (print-abort-row-macro! [out : (&mut buf.ByteBufBuilder)] [coff : bool]) : unit
-  (push-str!
-    out
-    "    .macro .tl_abort_row fn, pc, path, text, location, kind\n    .ifndef \\path\n")
-  (if coff
-    (push-str! out "    .pushsection .rdata,\"dr\"\n")
-    (push-str! out "    .pushsection .rodata.str1.1,\"aMS\",@progbits,1\n"))
-  (push-str!
-    out
-    "\\path:\n    .asciz \"\\text\"\n    .popsection\n    .endif\n")
-  (if coff
-    (push-str! out "    .pushsection .rdata$TLAS\\path,\"dr\"\n")
+(define (print-abort-row-macro!
+  [out : (&mut buf.ByteBufBuilder)]
+  [coff : bool]
+  [library? : bool]) : unit
+  (let
+    [key : String
+      (if library?
+        "\\path\\fn"
+        "\\path")]
     (push-str!
       out
-      "    .ifndef .L_tl_abort_key\\path\n    .pushsection .text\n.L_tl_abort_key\\path:\n    .popsection\n    .endif\n    .pushsection tl_abort_sites,\"ao\",@progbits,.L_tl_abort_key\\path\n"))
-  (push-str!
-    out
-    "    .balign 4\n    .ifndef .L_tl_abort_table\n.L_tl_abort_table:\n    .endif\n    .ifndef .L_tl_abort_head\\path\n.L_tl_abort_head\\path:\n    .long 1, \\path - .\n    .endif\n    .long \\pc - ., \\location\n    .popsection\n    .set .L_tl_abort_used_\\kind, 1\n    .endm\n"))
+      "    .macro .tl_abort_row fn, pc, path, text, location, kind\n    .ifndef \\path\n")
+    (if coff
+      (push-str! out "    .pushsection .rdata,\"dr\"\n")
+      (push-str! out "    .pushsection .rodata.str1.1,\"aMS\",@progbits,1\n"))
+    (push-str!
+      out
+      "\\path:\n    .asciz \"\\text\"\n    .popsection\n    .endif\n")
+    (cond
+      [(and coff library?)
+        (push-str! out "    .pushsection .rdata$TLAS,\"dr\",associative,\\fn\n")]
+      [coff (push-str! out "    .pushsection .rdata$TLAS\\path,\"dr\"\n")]
+      [else
+        (push-str! out "    .ifndef .L_tl_abort_key")
+        (push-str! out (& key))
+        (if library?
+          (push-str! out "\n")
+          (push-str! out "\n    .pushsection .text\n"))
+        (push-str! out ".L_tl_abort_key")
+        (push-str! out (& key))
+        (if library?
+          (push-str! out ":\n    .endif\n")
+          (push-str! out ":\n    .popsection\n    .endif\n"))
+        (push-str!
+          out
+          "    .pushsection tl_abort_sites,\"ao\",@progbits,.L_tl_abort_key")
+        (push-str! out (& key))
+        (push-str! out "\n")])
+    (push-str!
+      out
+      "    .balign 4\n    .ifndef .L_tl_abort_table\n.L_tl_abort_table:\n    .endif\n")
+    (if (and coff library?)
+      (push-str!
+        out
+        "    .ifndef .L_tl_abort_head\\fn\n.L_tl_abort_head\\fn:\n    .long 1, \\path - .\n    .set .L_tl_abort_is\\path\\fn, 1\n    .endif\n    .ifdef .L_tl_abort_is\\path\\fn\n    .long \\pc - ., \\location\n    .set .L_tl_abort_row\\pc, 1\n    .endif\n    .ifndef .L_tl_abort_row\\pc\n    .long 2, \\path - ., \\pc - ., \\location\n    .endif\n")
+      (begin
+        (push-str! out "    .ifndef .L_tl_abort_head")
+        (push-str! out (& key))
+        (push-str! out "\n.L_tl_abort_head")
+        (push-str! out (& key))
+        (push-str!
+          out
+          ":\n    .long 1, \\path - .\n    .endif\n    .long \\pc - ., \\location\n")))
+    (push-str!
+      out
+      "    .popsection\n    .set .L_tl_abort_used_\\kind, 1\n    .endm\n")))
 
 (define (abort-site-suffix [kind : i64]) : String
   (cond
@@ -1942,7 +1985,16 @@
         legacy.next-xdata-id)]
     (when
       (and (> object-unit.fn-rows.len 0) (not legacy.has-abort-row-macro))
-      (print-abort-row-macro! out object-unit.coff))
+      (let
+        [fsec-rows? : bool false]
+        (for [i (iterator.range 0 n)]
+          (let
+            [fu (& (array-ref object-unit.fn-units.slots i))]
+            (when
+              (and fu.function-section (> fu.row-count 0))
+              (set! fsec-rows? true)
+              (break))))
+        (print-abort-row-macro! out object-unit.coff fsec-rows?)))
     (for [i (iterator.range 0 n)]
       (set! (array-ref inline-folds i) (i64_vec.new)))
     ;; Pre-classify folded functions matching `mir-emit-all-functions!`.

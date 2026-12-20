@@ -1787,6 +1787,7 @@
           (when
             (and
               (>= callee 0)
+              (not (crypto-symbol? (& (array-ref units.slots f).symbol)))
               (>=
                 (array-ref counts (+ (* callee 30) (array-ref best callee)))
                 2)
