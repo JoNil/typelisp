@@ -122,6 +122,8 @@ cat > "$WORK/holding-cc.c" <<'C'
 #include <unistd.h>
 int main(int argc, char **argv) {
     (void)argc;
+    FILE *probes = fopen(HOLD_PID ".probes", "a");
+    if (!probes || fputc('x', probes) == EOF || fclose(probes)) return 4;
     if (access(HOLD_MARKER, F_OK) == 0) {
         FILE *pid = fopen(HOLD_PID ".tmp", "w");
         if (!pid) return 3;
@@ -142,6 +144,14 @@ for tool in as ld ar; do
     cp "$(readlink -f "$path")" "$WORK/driver/$tool"
 done
 set -- "$COMPILER" build --manifest-path "$WORK/pkg/typelisp.pkg" --message-format json
+
+check_dynamic_events() {
+    jq -es --argjson statuses "$2" '
+        ([.[] | select(.kind=="link-plan")] | length == 1)
+        and [.[] | select(.kind=="native-tool" and .role=="linker"
+                     and .tool=="typelisp-dynamic-elf-v1") | .exit_code] == $statuses
+    ' "$1" >/dev/null || fail "expected one link plan and Linux linker statuses $2 in $1"
+}
 
 # await_probe BUILD: wait until the stand-in holds a probe; print its pid.
 await_probe() {
@@ -167,6 +177,10 @@ assert_reaped() {
 
 rm -rf "$WORK/pkg/target"
 TYPELISP_LINUX_CC="$WORK/driver/cc" "$@" > "$WORK/linux-reference.ndjson"
+check_dynamic_events "$WORK/linux-reference.ndjson" '[0]'
+probes="$WORK/probe.pid.probes"
+[ -s "$probes" ] || fail "driver did not record discovery"
+mv "$probes" "$WORK/discovery"
 status=0
 "$out/link_cancel" || status=$?
 [ "$status" = 7 ] || fail "Linux executable exited $status, expected 7"
@@ -184,6 +198,7 @@ status=0
 wait "$build" || status=$?
 [ "$status" = 143 ] || fail "cancelled Linux build exited $status, expected 143"
 assert_reaped "$probe"
+check_dynamic_events "$WORK/linux-cancelled.ndjson" '[null]'
 for stage in "$out"/.t[0-9]*; do
     [ ! -e "$stage" ] || fail "cancelled Linux build left staging $stage"
 done
@@ -220,6 +235,86 @@ cmp "$WORK/linux-reference" "$out/link_cancel" || fail "Linux retry linked a dif
 for stage in "$out"/.t[0-9]*; do
     [ ! -e "$stage" ] || fail "Linux retry left staging $stage"
 done
+
+# Observe actual driver executions, including discovery before a proposed
+# cache hit. A missing ambient store forces a rebuild even if discovery
+# reproduces the previous profile. A selected generation needs no cache.
+export TYPELISP_LINUX_CC="$WORK/driver/cc"
+set -- "$COMPILER" build --manifest-path "$WORK/pkg/typelisp.pkg"
+: > "$probes"
+"$@" > "$WORK/reused"
+grep -q '^Fresh ' "$WORK/reused" || fail "revalidated profile missed"
+[ ! -s "$probes" ] || fail "ambient hit ran the driver"
+export XDG_CACHE_HOME=/dev/null
+for attempt in 1 2; do
+    : > "$probes"
+    "$@" > "$WORK/uncached"
+    grep -q '^Built ' "$WORK/uncached" || fail "discovery reported a hit"
+    cmp "$WORK/discovery" "$probes" || fail "expected one discovery on uncached build $attempt"
+done
+case "$("$host_cc" --version)" in
+    *clang*) dialect=clang ;;
+    *) dialect=gcc ;;
+esac
+"$COMPILER" toolchain discover-linux --driver "$TYPELISP_LINUX_CC" --dialect "$dialect" \
+    --scratch "$WORK/tmp" --runtime-floor 2.17 --profile-id counted --store --select dyn-nonpie \
+    > "$WORK/selection"
+: > "$probes"
+"$@" > "$WORK/selected"
+grep -q '^Built ' "$WORK/selected" || fail "changed profile reported a hit"
+"$@" > "$WORK/reused"
+grep -q '^Fresh ' "$WORK/reused" || fail "selected profile missed"
+"$@" --message-format json > "$WORK/fresh.ndjson"
+check_dynamic_events "$WORK/fresh.ndjson" '[]'
+cp "$out/link_cancel" "$WORK/selected-reference"
+sed -i 's/(libraries "c")/(libraries "tl_missing_link_cancel")/' "$WORK/pkg/typelisp.pkg"
+if "$@" --message-format json > "$WORK/missing.ndjson" 2> "$WORK/missing.err"; then
+    fail "missing library was accepted"
+fi
+check_dynamic_events "$WORK/missing.ndjson" '[1]'
+cmp "$WORK/selected-reference" "$out/link_cancel" || fail "failed preparation changed the executable"
+
+# Deliver SIGTERM on return from opening a nested script, after discovery
+# and before the successful preparation unmasks pending signals. As in the
+# archive cancellation gate, stop at the syscall to avoid racing the build.
+command -v gdb >/dev/null || fail "this regression requires GDB"
+mkdir -p "$WORK/nested/vendor"
+cp -r "$WORK/pkg/src" "$WORK/nested/"
+cat > "$WORK/nested/typelisp.pkg" <<'PKG'
+(package (name "nested") (version "1") (kind bin)
+  (link (linux-search-paths "vendor") (linux-libraries "wrap")))
+PKG
+printf 'INPUT(hidden.so)\n' > "$WORK/nested/vendor/libwrap.so"
+printf 'INPUT(hidden.o)\n' > "$WORK/nested/vendor/hidden.so"
+printf '.section .note.GNU-stack,"",@progbits\n' | as -o "$WORK/nested/vendor/hidden.o"
+cat > "$WORK/nested.gdb" <<'GDB'
+set confirm off
+set disable-randomization off
+set debuginfod enabled off
+set startup-with-shell off
+handle SIGTERM nostop noprint pass
+catch syscall openat
+commands
+  silent
+  if (long) $rax >= 0 && $_regex((char *) $rsi, ".*/vendor/hidden[.]so$")
+    disable 1
+    pipe info inferiors | awk '$1 == "*" && $3 == "process" { print $4 }' | xargs -r kill -s TERM
+  end
+  continue
+end
+run
+GDB
+set -- "$COMPILER" build --manifest-path "$WORK/nested/typelisp.pkg" --message-format json
+gdb -nx -batch -x "$WORK/nested.gdb" --args "$@" > "$WORK/nested.log" 2>&1
+grep -q 'Program terminated with signal SIGTERM' "$WORK/nested.log" || fail "nested build missed SIGTERM"
+grep '^{' "$WORK/nested.log" > "$WORK/nested.ndjson" || fail "nested cancellation lost events"
+check_dynamic_events "$WORK/nested.ndjson" '[null]'
+[ -z "$(ls -A "$WORK/nested/target/dev")" ] || fail "interrupted preparation left outputs"
+"$@" > "$WORK/nested-retry.ndjson"
+check_dynamic_events "$WORK/nested-retry.ndjson" '[0]'
+"$@" > "$WORK/nested-hit.ndjson"
+check_dynamic_events "$WORK/nested-hit.ndjson" '[]'
+[ ! -s "$probes" ] || fail "selected build ran the driver"
 
 rm -rf "$WORK"
 echo "package link cancellation passed"

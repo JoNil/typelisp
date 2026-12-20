@@ -43,7 +43,7 @@
   (let
     [limits : script.LinkerScriptLimits (script.default-limits)]
     (match (script.read-linker-script "libc.so" data (& limits))
-      [(Ok read) (select.ScriptInput read)]
+      [(Ok read) (select.ScriptInput read (__tl_make-array i64 0))]
       [(Err error) (io.panic (& error.message))])))
 
 (define (strong! [o : (&mut select.ObjectView)] [name : (& str)]) : unit

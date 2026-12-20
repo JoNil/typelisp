@@ -212,6 +212,7 @@
     [request : select.SelectRequest (select.new-request)]
     [reference : String (io.arg first)]
     [profile : bool false]
+    [remaining driver.max-link-bytes]
     (output-defined! (&mut request))
     (select.add-event! (&mut request) (select.SearchRoot "profile"))
     (for [i (iterator.range (+ first 1) (io.arg-count))]
@@ -219,7 +220,10 @@
         [path : String (io.arg i)]
         (if (string.eq (& path) "--")
           (set! profile true)
-          (match (driver.read-body (&mut (driver.new-file (& path))))
+          (match (driver.read-body
+            (&mut (driver.new-file (& path)))
+            (driver.read-data (& path) (&mut remaining))
+            0)
             [(Err message) (return (Err message))]
             [(Ok body)
               (let

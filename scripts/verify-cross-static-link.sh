@@ -201,11 +201,54 @@ cmp "$app" first-executable
 cmp "$lib" first-archive
 echo "[cross-static-link] $target single-source and package images verified; archive and executable fresh on repeat"
 
+# Ordinary dynamic ELF operands follow aliases on either host. Compare the
+# full bytes, since both the real archive and its decoy have the same size.
+"$COMPILER" build elf_input.tl --stdlib-root "$ROOT/src" --stdlib-root "$ROOT/stdlib" -o "elf-input$NL_BIN_EXT"
 if [ "$NL_HOST_OS" = linux ]; then
+    ln -s "$lib" archive-link
+    ./elf-input first-archive archive-link
     # The compiler source is in the checkout. The driver and host sysroot are
     # still the isolated installation used by the app checks.
     build compiler "$ROOT/src/main.tl" --stdlib-root "$ROOT/src" --opt-level 2 -o typelisp.exe
     require_link compiler
     inspect_binary typelisp.exe
     echo '[cross-static-link] Linux-built typelisp.exe PE32+ image verified'
+else
+    # Give the fixture a writable drive root without touching a real root.
+    cat > check-drive.ps1 <<'PS1'
+$ErrorActionPreference = 'Stop'
+$root = (New-Item -ItemType Directory drive).FullName
+$cwd = (New-Item -ItemType Directory "$root\cwd").FullName
+Copy-Item first-archive "$root\libx.a"
+$decoy = [IO.File]::ReadAllBytes("$root\libx.a")
+$decoy[-1] = $decoy[-1] -bxor 1
+[IO.File]::WriteAllBytes("$cwd\libx.a", $decoy)
+Copy-Item first-archive "$cwd\expected.a"
+New-Item -ItemType Junction -Path "$root\alias" -Target $cwd | Out-Null
+try {
+    New-Item -ItemType SymbolicLink -Path "$root\link.a" -Target "$root\libx.a" | Out-Null
+} catch {
+    Write-Host "[cross-static-link] file symlink unavailable: $_"
+}
+$used = [IO.Directory]::GetLogicalDrives()
+$drive = 90..68 | ForEach-Object { "$([char]$_):" } | Where-Object { ($_ + "\") -notin $used } | Select-Object -First 1
+if (!$drive) { throw 'No free test drive' }
+subst.exe $drive $root
+if ($LASTEXITCODE) { throw 'Cannot map test drive' }
+try {
+    function Check-Operand($reference, $operand) {
+        $p = Start-Process -FilePath "$PWD\elf-input.exe" -WorkingDirectory "$drive\cwd" `
+            -ArgumentList $reference,$operand -NoNewWindow -Wait -PassThru
+        if ($p.ExitCode) { throw "Wrong archive for $operand ($($p.ExitCode))" }
+    }
+    Check-Operand expected.a "$drive\libx.a"
+    Check-Operand libx.a "${drive}libx.a"
+    Check-Operand expected.a "$drive\alias\expected.a"
+    if (Test-Path "$root\link.a") { Check-Operand expected.a "$drive\link.a" }
+} finally {
+    subst.exe $drive /D
+    if ($LASTEXITCODE) { throw 'Cannot remove test drive' }
+}
+PS1
+    pwsh -NoLogo -NoProfile -File check-drive.ps1
 fi
