@@ -25,7 +25,7 @@ source tests/integration/hoist_priority.tl
 in fn _tl_hoist_priority_spread
 count-fixed >= 1 movabsq $-8543223828751151131
 count >= 3 ^[[:space:]]+imulq \$1000000007, %r[a-z0-9]+, %r[a-z0-9]+$
-count >= 1 ^[[:space:]]+movl \$26544357[0-9]+, %(e[a-z]+|r[0-9]+d)$
+count >= 6 ^[[:space:]]+xorq \.L_tl_lit_000000009e3779b[13579b]\(%rip\), %r[a-z0-9]+$
 in fn _tl_hoist_priority_tie
 count-fixed = 1 movabsq $3141592653589
 count-fixed = 2 movabsq $-8543223828751151131

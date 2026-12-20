@@ -2794,6 +2794,19 @@
 (define (sym-addr! [b : (&mut mo.MirFnBuilder)] [sym : (& str)]) : MirAddr
   (sym-addr-ext! b sym false))
 
+(define (wide-lit-sym!
+  [b : (&mut mo.MirFnBuilder)]
+  [pi : bs.CompilerBackendProgramIndex]
+  [imm : i64]) : i64
+  (let
+    [addr : i64
+      (bs.compiler-backend-state-mir-data-sink-address pi.backend-state)]
+    (when (= addr 0) (return -1))
+    (let
+      [sym : String
+        (mo.mir-data-sink-int-literal! (mo.mir-data-sink-from-address addr) imm)]
+      (mo.mir-fn-builder-intern-sym! b (& sym)))))
+
 ;; What `p` points to, as a memory operand, if no instruction need form it.
 (define (pointee!
   [b : (&mut mo.MirFnBuilder)]
@@ -4318,6 +4331,7 @@
           (or
             (= op mo.mir-op-alu-rr)
             (= op mo.mir-op-alu-rm)
+            (= op mo.mir-op-alu-rm-sym)
             (= op mo.mir-op-alu-ri))
           (<= (cast ins.cc : i64) mo.mir-alu-xor)))
       (return -1))
@@ -4404,7 +4418,24 @@
               (when
                 (or (< w 8) (imm32? imm))
                 (cmp! b ori w lr 0 imm)
-                (return cc)))]
+                (return cc))
+              (when
+                (and (not bt?) (= w 8) (>= lr 0) (< lr 16))
+                (let
+                  [sid : i64 (wide-lit-sym! b pi imm)]
+                  (when
+                    (and (>= sid 0) (< sid 0x7ffffffe))
+                    (mem!
+                      b
+                      mo.mir-op-cmp-mr
+                      8
+                      lr
+                      mo.mir-rip-reg
+                      no-reg
+                      0
+                      0
+                      (shl (+ sid 1) 32))
+                    (return (swap-cc cc))))))]
           [(None) unit])
         (when (or (< scr 0) (not (load! b ctx pi rhs t scr))) (return -1))
         (cmp! b orr w lr scr 0)
@@ -4682,32 +4713,6 @@
           [_ false]))]
     [_ false]))
 
-;; Leave repeated constants in scratch for `compact-block!` to reuse.
-;; Stop at the next wide arithmetic RHS in each direction so the scans
-;; between consecutive sites take linear time over the block. Duplicated
-;; edge code must not rescan the target's leading phis on every edge.
-(define (shared-wide-imm?
-  [ctx : (& c LeafCtx)]
-  [instrs : (& c ir.CompilerIrInstrSeq)]
-  [ii : i64]
-  [imm : i64]) : bool
-  (for [step (array (cast -1 : i64) 1)]
-    (let
-      [j : i64 (+ ii step)]
-      (while (and (>= j 0) (< j instrs.len))
-        (match (& (array-ref instrs.slots j))
-          [(Phi _ _ _) (break)]
-          [(BinOp d op _ r _)
-            (when
-              (and (= (var-w ctx d) 8) (>= (alu-kind op) 0))
-              (match (resolve-val ctx (& r))
-                [(I64 n)
-                  (unless (imm32? n) (when (= n imm) (return true)) (break))]
-                [_ unit]))]
-          [_ unit])
-        (+= j step))))
-  false)
-
 (define (emit-arith!
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& c LeafCtx)]
@@ -4718,8 +4723,6 @@
   [scr : i64]
   [rl : (& c ir.CompilerIrValue)]
   [rr : (& c ir.CompilerIrValue)]
-  [instrs : (& c ir.CompilerIrInstrSeq)]
-  [ii : i64]
   [no-lea? : bool]) : bool
   (let
     [mul? : bool (= ak 5)]
@@ -4751,7 +4754,7 @@
                           (return false))
                         (alu! b orr w cc dr scr 0)
                         true]))]
-                [_ (emit-arith! b ctx pi ak t dr scr rhs lhs instrs ii no-lea?)])]
+                [_ (emit-arith! b ctx pi ak t dr scr rhs lhs no-lea?)])]
             [(and (>= rreg 0) (= ak mo.mir-alu-sub) (= rreg dr))
               (match lhs
                 [(Var lid)
@@ -4856,8 +4859,7 @@
                   (!= lr dr)
                   (match lhs
                     [(Var lid) (not (deferred? ctx lid))]
-                    [_ false])
-                  (or (< scr 0) (not (shared-wide-imm? ctx instrs ii imm))))
+                    [_ false]))
                 (mir-mov-ri! b 8 dr imm)
                 (alu! b orr 8 cc dr lr 0)
                 (return true))
@@ -4959,7 +4961,25 @@
                 (when
                   (not wide?)
                   (alu! b mo.mir-op-alu-ri w ak dr 0 imm)
-                  (return true))))]
+                  (return true)))
+              (when
+                (and wide? (not (and (= ak mo.mir-alu-and) (= imm 0xffffffff))))
+                (let
+                  [sid : i64 (wide-lit-sym! b pi imm)]
+                  (when
+                    (>= sid 0)
+                    (when
+                      (and mul? (not (load! b ctx pi lhs t dr)))
+                      (return false))
+                    (alu!
+                      b
+                      (pick mul? mo.mir-op-imul-rm-sym mo.mir-op-alu-rm-sym)
+                      8
+                      cc
+                      dr
+                      0
+                      sid)
+                    (return true)))))]
           [(None)
             (when
               (or (not mul?) (and ctx.framed? (>= w 2)))
@@ -9950,8 +9970,6 @@
                     iscr
                     lhs
                     rhs
-                    instrs
-                    ii
                     (next-reuses-flags? ctx instrs ii dst)))
                 (return -1))
               (ok-next (store-var! b ctx dst treg) ii))]))]
@@ -11184,7 +11202,11 @@
           (when (and (= d s) (>= w 4)) (return true))]
         [(or (= op mo.mir-op-alu-rr) (= op mo.mir-op-imul-rr))
           (when (or (= d s) (= s1 s)) (return false))]
-        [(or (= op mo.mir-op-alu-ri) (= op mo.mir-op-shift-imm))
+        [(or
+            (= op mo.mir-op-alu-ri)
+            (= op mo.mir-op-alu-rm-sym)
+            (= op mo.mir-op-imul-rm-sym)
+            (= op mo.mir-op-shift-imm))
           (when (= d s) (return false))]
         [(= op mo.mir-op-alu-rm)
           (when (or (= d s) (= s1 s) (= s2 s)) (return false))]
@@ -11253,8 +11275,10 @@
                       (!= s2 s)
                       (or
                         (= op mo.mir-op-alu-rm)
+                        (= op mo.mir-op-alu-rm-sym)
                         (= op mo.mir-op-alu-rr)
                         (= op mo.mir-op-imul-rr)
+                        (= op mo.mir-op-imul-rm-sym)
                         (= op mo.mir-op-alu-ri)))
                     (-= k 1)]
                   [else (break)])))

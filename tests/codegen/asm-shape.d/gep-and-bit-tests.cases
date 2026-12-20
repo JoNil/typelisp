@@ -74,8 +74,8 @@ not-match ^[[:space:]]+and[bwlq] [$]1, %[a-z0-9]+$
 in fn _tl_bit_test_mask_admission_dynamic_mask
 match ^[[:space:]]+andq %r[a-z0-9]+, %r[a-z0-9]+$
 in fn _tl_bit_test_mask_admission_bit63_set
-match ^[[:space:]]+andq %r[a-z0-9]+, %r[a-z0-9]+$
-match ^[[:space:]]+cmpq %r[a-z0-9]+, %r[a-z0-9]+$
+match ^[[:space:]]+andq \.L_tl_lit_8000000000000000\(%rip\), %r[a-z0-9]+$
+match ^[[:space:]]+cmpq %r[a-z0-9]+, \.L_tl_lit_8000000000000000\(%rip\)$
 
 # A bit test whose target carries a loop phi still fuses to `bt` + jcc, with
 # the phi copies on an edge block (none here: the counter keeps its register),

@@ -11206,8 +11206,16 @@ good:
           "mir_popcnt on MIR")
         (test.assert-i64-eq
           (unit-fn-op-count (& u) "mir_popcnt" mir_obj.mir-op-mov-ri)
-          4
-          "duplicate 0x3333... movabs deduped to 4 total")))
+          1
+          "distinct-dst 0x3333... uses 1 movabs while tied wide ops fold to literal pool")
+        (test.assert-i64-eq
+          (unit-fn-op-count (& u) "mir_popcnt" mir_obj.mir-op-alu-rm-sym)
+          3
+          "tied wide masks fold to alu-rm-sym")
+        (test.assert-i64-eq
+          (unit-fn-op-count (& u) "mir_popcnt" mir_obj.mir-op-imul-rm-sym)
+          1
+          "tied wide multiply folds to imul-rm-sym")))
     (assert-runs-like-legacy (& src) "0|")))
 
 ;; C346: `bump` adds to its field in place though the store forms the address
@@ -17642,3 +17650,103 @@ entry:
             (array-length fa)
             0
             "frame-addrs! returns empty array when has-addrof? is false"))])))
+
+(test
+  mir-wide-literal-pool-alu-imul-cmp-and-flag-reuse
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "function @lit_ops(x=%0:i64) -> i64 vars 3 cold {
+entry:
+  %0 = mul %0, 2654435761 : i64
+  %0 = bit_xor %0, 4294967301 : i64
+  %0 = sub %0, 8589934599 : i64
+  %1 = eq %0, 0 : bool
+  branch %1, zero, nz
+zero:
+  return 1
+nz:
+  %2 = lt %0, 2654435761 : bool
+  branch %2, lt_b, ge_b
+lt_b:
+  return 2
+ge_b:
+  return 3
+}
+function @lit_sub_copy(x=%0:i64) -> i64 vars 3 cold {
+entry:
+  %1 = sub %0, 8589934599 : i64
+  %2 = add %1, %0 : i64
+  return %2
+}
+function @lit_loop_hoist(n=%0:i64, x=%1:i64) -> i64 vars 6 {
+entry:
+  jump loop
+loop:
+  %2 = phi [%0, entry], [%3, loop] : i64
+  %4 = phi [%1, entry], [%4, loop] : i64
+  %4 = bit_xor %4, 4294967301 : i64
+  %3 = sub %2, 1 : i64
+  %5 = gt %3, 0 : bool
+  branch %5, loop, done
+done:
+  return %4
+}"]
+    [body
+      "entry:
+  %0 = call lit_ops(3) : i64
+  %1 = call lit_ops(-1) : i64
+  %2 = call lit_sub_copy(8589934605) : i64
+  %3 = bit_and %2, 255 : i64
+  %4 = call lit_loop_hoist(3, 5) : i64
+  %5 = bit_and %4, 255 : i64
+  %6 = add %0, %1 : i64
+  %6 = add %6, %3 : i64
+  %6 = add %6, %5 : i64
+  return %6"]
+    (for [k (iterator.range 0 2)]
+      (let
+        [u
+          (ir-unit
+            (& text)
+            (if (= k 0)
+              (be_state.CompilerBackendTarget.Linux)
+              (be_state.CompilerBackendTarget.Windows))
+            2
+            true)]
+        (test.assert-i64-eq
+          (unit-fn-op-count (& u) "lit_ops" mir_obj.mir-op-imul-rm-sym)
+          1
+          "tied wide imul folds to imul-rm-sym")
+        (test.assert-i64-eq
+          (unit-fn-op-count (& u) "lit_ops" mir_obj.mir-op-alu-rm-sym)
+          2
+          "tied wide xor and sub fold to alu-rm-sym")
+        (test.assert-i64-eq
+          (unit-fn-op-count (& u) "lit_ops" mir_obj.mir-op-cmp-mr)
+          1
+          "wide constant compare folds to cmp-mr with rip base")
+        (test.assert-i64-eq
+          (unit-fn-op-count (& u) "lit_ops" mir_obj.mir-op-test-rr)
+          0
+          "alu-rm-sym sub reuses ZF for adjacent zero compare")
+        (test.assert-i64-eq
+          (unit-fn-op-count (& u) "lit_sub_copy" mir_obj.mir-op-alu-rm-sym)
+          1
+          "non-commutative wide sub folds even when lhs != dst")
+        (test.assert-i64-eq
+          (unit-fn-op-count (& u) "lit_loop_hoist" mir_obj.mir-op-alu-rm-sym)
+          0
+          "hoisted single-block loop constant stays in a register")
+        (test.assert-i64-eq
+          u.units.len
+          1
+          "shared wide literals deduplicate into one Rodata unit")))
+    (when
+      (cfg linux true false)
+      (let
+        [mir-out (ir-build-run (& text) (& body) true)]
+        [txt-out (ir-build-run (& text) (& body) false)]
+        (test.assert-true
+          (string.eq (& mir-out) (& txt-out))
+          "wide literal pool matches legacy execution")))))

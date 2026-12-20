@@ -345,6 +345,8 @@
   (pruned bool)
   (cold-syms sym_map.Map)
   (abort-thunks sym_map.Map)
+  (lit-syms sym_map.Map)
+  (lit-unit-index i64)
   (debug mir_dbg.MirDebugSinkHandle))
 
 (defstruct MirDataSinkHandle
@@ -427,6 +429,8 @@
         false
         (sym_map.with-capacity 8)
         (sym_map.with-capacity 8)
+        (sym_map.with-capacity 16)
+        -1
         (mir_dbg.mir-debug-sink-new home)))
     (MirDataSinkHandle
       (cast
@@ -684,6 +688,71 @@
     (in-arena
       home
       (mir-data-sink-push-item-in-home! ptr (WordConst value width)))))
+
+(define (mir-int-lit-label [v : i64]) : String
+  (let
+    [hex (buf.byte-buf-builder-with-capacity 16)]
+    [shift : i64 56]
+    (while (>= shift 0)
+      (mir-win64-push-hex! (&mut hex) (bit-and (shr v shift) 0xff))
+      (-= shift 8))
+    (str_cat.str-cat ".L_tl_lit_" (buf.byte-buf-builder-finish-string (& hex)))))
+
+(define (mir-data-sink-int-literal! [handle : MirDataSinkHandle] [v : i64]) : String
+  (let
+    [label : String (mir-int-lit-label v)]
+    [ptr : (MutPtr MirDataSinkData) (mir-data-sink-ptr handle)]
+    [present? : bool
+      (unsafe
+        (let
+          [ls : sym_map.Map (deref ptr).lit-syms]
+          (!= (sym_map.get-value-or (& ls) v 0) 0)))]
+    (unless
+      present?
+      (let
+        [home : arena.Arena (mir-data-sink-home-arena ptr)]
+        (in-arena
+          home
+          (unsafe
+            (let
+              [ls : sym_map.Map (deref ptr).lit-syms]
+              [items : data_items.Vec (deref ptr).items]
+              [units : data_units.Vec (deref ptr).units]
+              [u-idx : i64 (deref ptr).lit-unit-index]
+              [extend? : bool
+                (and
+                  (>= u-idx 0)
+                  (= u-idx (- units.len 1))
+                  (=
+                    (+
+                      (array-ref units.slots u-idx).item-start
+                      (array-ref units.slots u-idx).item-len)
+                    items.len))]
+              (sym_map.insert-ref! (&mut ls) v 1)
+              (set! (deref ptr).lit-syms ls)
+              (if extend?
+                (begin
+                  (data_items.push-ref!
+                    (&mut items)
+                    (Label (string.copy (& label))))
+                  (data_items.push-ref! (&mut items) (WordConst v 8))
+                  (set!
+                    (array-ref units.slots u-idx).item-len
+                    (+ (array-ref units.slots u-idx).item-len 2)))
+                (let
+                  [item-start : i64 items.len]
+                  (data_items.push-ref! (&mut items) (Align 8))
+                  (data_items.push-ref!
+                    (&mut items)
+                    (Label (string.copy (& label))))
+                  (data_items.push-ref! (&mut items) (WordConst v 8))
+                  (data_units.push-ref!
+                    (&mut units)
+                    (MirDataUnit (Rodata) 0 item-start 3))
+                  (set! (deref ptr).lit-unit-index (- units.len 1))))
+              (set! (deref ptr).items items)
+              (set! (deref ptr).units units))))))
+    label))
 
 (define (mir-data-sink-push-word-symbol!
   [handle : MirDataSinkHandle]
@@ -2087,6 +2156,10 @@
         (set! (deref ptr).abort-kinds 0)
         (set! (deref ptr).label-base 0)
         (set! (deref ptr).pruned false)
+        (set!
+          (deref ptr).lit-syms
+          (in-arena (mir-data-sink-home-arena ptr) (sym_map.with-capacity 16)))
+        (set! (deref ptr).lit-unit-index -1)
         (MirObjectUnit
           (deref ptr).coff
           (deref ptr).prune-optional-literals

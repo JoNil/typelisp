@@ -123,7 +123,7 @@ target linux-x86_64 windows-x86_64
 not-match ^_tl_recursive_loop_import_rli_scan:$
 in fn _tl_recursive_loop_import_rli_rows
 count = 0 ^[[:space:]]+call _tl_recursive_loop_import_rli_scan$
-count >= 1 1099511628211
+count >= 1 (1099511628211|\.L_tl_lit_00000100000001b3\(%rip\))
 in fn _tl_recursive_loop_import_rli_peek
 count = 0 ^[[:space:]]+call _tl_recursive_loop_import_rli_scan$
-count >= 1 1099511628211
+count >= 1 (1099511628211|\.L_tl_lit_00000100000001b3\(%rip\))
