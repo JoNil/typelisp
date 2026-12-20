@@ -10,6 +10,7 @@
 (import stdlib.fs)
 (import stdlib.io)
 (import stdlib.iterator)
+(import stdlib.process)
 (import stdlib.string)
 (import stdlib.str_cat)
 (import stdlib.test)
@@ -446,4 +447,85 @@
       (test.assert-true
         (gen.generation-holds? (& runtime-dir) (& first.runtime))
         "unnamed generation kept while a record is malformed"))
+    (remove-tree (& out))))
+
+;: Link `link` to the directory `target`: a symlink, or on Windows an
+;: unprivileged junction.
+(define (make-dir-link! [link : (& str)] [target : (& str)]) : unit
+  (test.assert-true
+    (process.result-success?
+      (process.output
+        (cfg
+          windows
+          (process.command
+            "C:\\Windows\\System32\\cmd.exe"
+            (process.args-cons
+              "/D"
+              (process.args-cons
+                "/C"
+                (process.args-cons
+                  "mklink"
+                  (process.args-cons
+                    "/J"
+                    (process.args-cons
+                      (string.replace (string.copy link) "/" "\\")
+                      (process.args-cons
+                        (string.replace (string.copy target) "/" "\\")
+                        (process.args-empty))))))))
+          (process.command
+            "/bin/ln"
+            (process.args-cons
+              "-s"
+              (process.args-cons
+                (string.copy target)
+                (process.args-cons (string.copy link) (process.args-empty))))))))
+    (str_cat.str-cat "link " (string.copy link))))
+
+;; Links planted under a generation's or a stage's name are unlinked
+;; themselves by stage removal and collection, never followed to the files
+;; beside their targets.
+(test
+  package-generation-removal-never-follows-a-link
+  (let
+    [out (temp-dir)]
+    [outside : String (fs.path-join (& out) "outside")]
+    [sentinel : String (fs.path-join (& outside) "sentinel")]
+    [generations : String (pg.generations-dir (& out))]
+    [hex-link : String
+      (fs.path-join
+        (& generations)
+        (& (gen.bytes-digest (byte_buf.str-as-bytes "planted"))))]
+    [stage-link : String (fs.path-join (& generations) ".stage-0-0")]
+    (expect
+      (& (commit-text (& (commit (& out) "one" (gen.no-faults)))))
+      "committed"
+      "first build")
+    (test.assert-true (io.result-unit-ok? (fs.try-mkdir (& outside))) "outside")
+    (write-text (& sentinel) "kept")
+    (make-dir-link! (& hex-link) (& outside))
+    (make-dir-link! (& stage-link) (& outside))
+    (expect
+      (& (commit-text (& (commit (& out) "two" (gen.no-faults)))))
+      "committed"
+      "collecting build")
+    (expect (& (read-text (& sentinel))) "kept" "file beside a link target")
+    (test.assert-true (gen.absent? (& hex-link)) "generation link removed")
+    (test.assert-true (gen.absent? (& stage-link)) "stage link removed")
+    (remove-tree (& out))))
+
+;; A stage that cannot be removed yet (on Windows, one holding a running
+;; image) keeps its name; a later writer with the same process id takes the
+;; next one.
+(test
+  generation-stage-skips-a-name-in-use
+  (let
+    [out (temp-dir)]
+    [probe : gen.Txn (gen.txn (gen.no-faults))]
+    [taken : String (fs.path-join (& out) (& (gen.stage-name (&mut probe) "")))]
+    [txn : gen.Txn (gen.txn (gen.no-faults))]
+    (test.assert-true (io.result-unit-ok? (fs.try-mkdir (& taken))) "taken")
+    (match (gen.create-stage! (&mut txn) (& out))
+      [(StageDir stage)
+        (test.assert-false (string.eq (& stage) (& taken)) "a fresh name")]
+      [(StageFailed why) (test.assert-true false why)])
     (remove-tree (& out))))

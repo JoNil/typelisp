@@ -428,23 +428,55 @@
             (& (fs.path-join dir (& (array-ref (deref bindings) i).name)))
             (& (array-ref (deref bindings) i)))))]))
 
+;: Whether `path` is still there to remove as a real directory. Anything
+;: else under its name, a link to a directory included, is unlinked itself
+;: and never followed: `Unlinked` says whether it is gone.
+(defenum Removal
+  (RealDir)
+  (Unlinked bool))
+
+(define (unlink-unless-dir! [path : (& str)]) : Removal
+  (match (fs.try-file-kind-no-follow path)
+    [(ErrFsFileKind (IoNotFound _)) (Unlinked true)]
+    [(ErrFsFileKind _) (Unlinked false)]
+    [(OkFsFileKind (FsFileDirectory)) (RealDir)]
+    [(OkFsFileKind _)
+      (Unlinked
+        (or
+          (remove-file! path)
+          ;; A Windows junction is removed as a directory, without its target.
+          (match (fs.try-remove-dir-if-exists path)
+            [(OkIoUnit) true]
+            [(ErrIoUnit _) false])))]))
+
 ;: Remove the flat directory `path` and every file in it.
 (define (remove-generation! [path : (& str)]) : bool
-  (let
-    [ok : bool true]
-    [names : (__tl_dyn-array String) (names-in path)]
-    (for [name (& names)]
-      (unless (remove-file! (& (fs.path-join path name))) (set! ok false)))
-    (and
-      ok
-      (match (fs.try-remove-dir-if-exists path)
-        [(OkIoUnit) true]
-        [(ErrIoUnit _) false]))))
+  (match (unlink-unless-dir! path)
+    [(Unlinked gone) gone]
+    [(RealDir)
+      (let
+        [ok : bool true]
+        [names : (__tl_dyn-array String) (names-in path)]
+        (for [name (& names)]
+          (unless (remove-file! (& (fs.path-join path name))) (set! ok false)))
+        (and
+          ok
+          (match (fs.try-remove-dir-if-exists path)
+            [(OkIoUnit) true]
+            [(ErrIoUnit _) false])))]))
 
 ;: Create the new stage directory beneath `parent`, creating `parent` too.
 (defenum Staged
   (StageDir String)
   (StageFailed String))
+
+(define stage-attempts : i64
+  64)
+
+(define (absent? [path : (& str)]) : bool
+  (match (fs.try-file-kind-no-follow path)
+    [(ErrFsFileKind (IoNotFound _)) true]
+    [_ false]))
 
 (define (create-stage! [txn : (&mut Txn)] [parent : (& str)]) : Staged
   (let
@@ -453,11 +485,19 @@
     (match (fs.try-mkdir-if-missing parent)
       [(ErrIoUnit error) (return (StageFailed (io.error-message error)))]
       [(OkIoUnit) unit])
-    (let
-      [stage : String (fs.path-join parent (& (stage-name txn "")))]
-      (match (fs.try-mkdir (& stage))
-        [(ErrIoUnit error) (StageFailed (io.error-message error))]
-        [(OkIoUnit) (StageDir stage)]))))
+    ;; A stage left in use (on Windows, one holding a running image) keeps
+    ;; its name until removable, and a later writer may reuse its process id.
+    (for [_ (iterator.range 0 stage-attempts)]
+      (let
+        [stage : String (fs.path-join parent (& (stage-name txn "")))]
+        (match (fs.try-mkdir (& stage))
+          [(OkIoUnit) (return (StageDir stage))]
+          [(ErrIoUnit error)
+            (when
+              (absent? (& stage))
+              (return (StageFailed (io.error-message error))))])))
+    (StageFailed
+      (cat.str-cat "no free stage name beneath " (string.copy parent)))))
 
 (defenum Published
   (Published String)
