@@ -1709,35 +1709,35 @@
       (let
         [state (load.compiler-load-session-state-new-with-paths true (& paths))]
         (and
-          (match (load.compiler-load-fetched-source
-            (& state.invocation-paths)
+          (match (load.compiler-load-session-state-fetched-source
+            (& state)
             "source-fixture/dir/plain")
             [(Tracked blob)
               (string.eq (& blob) (& (array-ref records.entries 1).object-id))]
             [_ false])
-          (match (load.compiler-load-fetched-source
-            (& state.invocation-paths)
+          (match (load.compiler-load-session-state-fetched-source
+            (& state)
             "source-fixture/run")
             [(Tracked blob)
               (string.eq (& blob) (& (array-ref records.entries 2).object-id))]
             [_ false])
-          (match (load.compiler-load-fetched-source
-            (& state.invocation-paths)
+          (match (load.compiler-load-session-state-fetched-source
+            (& state)
             "source-fixture/dir")
             [(Untracked) true]
             [_ false])
-          (match (load.compiler-load-fetched-source
-            (& state.invocation-paths)
+          (match (load.compiler-load-session-state-fetched-source
+            (& state)
             "source-fixture/Dir/plain")
             [(Untracked) true]
             [_ false])
-          (match (load.compiler-load-fetched-source
-            (& state.invocation-paths)
+          (match (load.compiler-load-session-state-fetched-source
+            (& state)
             "source-fixture/target/example.tl")
             [(Untracked) true]
             [_ false])
-          (match (load.compiler-load-fetched-source
-            (& state.invocation-paths)
+          (match (load.compiler-load-session-state-fetched-source
+            (& state)
             "source-fixture-other/src/lib.tl")
             [(OutsideCheckout) true]
             [_ false])

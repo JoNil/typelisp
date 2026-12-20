@@ -488,7 +488,7 @@
 (define (compiler-lower-smoke-direct-no-main-keeps-source-symbols?) : bool
   (let
     [previous-load : load.CompilerLoadSessionState
-      (load.compiler-load-active-session-state-shared-view)]
+      load.compiler-load-active-session-state]
     [state : driver.CompilerDriverState
       (driver.compiler-driver-state-new-for-compile)]
     [path : String "target/lower_direct_no_main_symbols.tl"]
