@@ -95,31 +95,52 @@
 ;; Each expansion needs fresh generated names, but cached declarations still
 ;; refer to the names below the load session's floor.
 (define (header-reset-for-expansion!) : unit
+  (when (cload.compiler-load-active-session-live?) (return unit))
   (check_core.compiler-check-reset-pools!)
   (check_core.compiler-check-reset-interns!)
   (tc.compiler-typecheck-reset-file-state!))
 
+(define (header-live-session-error [entry : String] [path : (& str)]) : abi.ResultFfiAbiTable
+  (Err
+    (cdiag.compiler-diagnostic-list-single
+      (cdiag.compiler-diagnostic-at-start
+        (string.copy path)
+        (str_cat.str-cat
+          entry
+          ": standalone resetting compiler entry cannot run inside an active compiler load session")))))
+
 ;; Admit TABLE only when every raw-pointer result is post-return safe, proven
 ;; from the evidence of an unoptimized lowering of SOURCE (#7690).
 (define (header-check-return-provenance
-  [path : String]
-  [source : String]
-  [stdlib-roots : header_svec.Vec]
-  [cfg-names : header_svec.Vec]
+  [input-path : String]
+  [input-source : String]
+  [input-roots : header_svec.Vec]
+  [input-cfgs : header_svec.Vec]
   [target : compiler_abi.CompilerRegTargetAbi]
   [table : abi.FfiAbiTable])
   (:cold) : abi.ResultFfiAbiTable
+  (when
+    (cload.compiler-load-active-session-live?)
+    (return
+      (header-live-session-error
+        "header-check-return-provenance"
+        (& input-path))))
   (if (not (provenance.ffi-abi-table-has-pointer-result? (& table)))
     (Ok table)
     (let
+      ;; Direct proof callers can also pass strings from the retiring pool.
+      [path : String (string.copy (& input-path))]
+      [source : String (string.copy (& input-source))]
+      [stdlib-roots : header_svec.Vec (header-copy-strings (& input-roots))]
+      [cfg-names : header_svec.Vec (header-copy-strings (& input-cfgs))]
+      ;; Standalone lowering would reset the interner beneath the cached prelude.
+      [_reset : unit (header-reset-for-expansion!)]
       [input : proof.PointerProofInput (proof.pointer-proof-input-new)]
       [request : lower.CompilerLowerRequest
         (lower.compiler-lower-request
           (match target
             [(Linux) lower.CompilerLowerMode.LinuxScalar]
             [(Windows) lower.CompilerLowerMode.WindowsScalar]))]
-      ;; Standalone lowering would reset the interner beneath the cached prelude.
-      (header-reset-for-expansion!)
       (set! request.in-session true)
       (set! request.pointer-proof (Requested input))
       (set! request.stdlib-roots stdlib-roots)
@@ -183,11 +204,7 @@
   (when
     (cload.compiler-load-active-session-live?)
     (return
-      (Err
-        (cdiag.compiler-diagnostic-list-single
-          (cdiag.compiler-diagnostic-at-start
-            (string.copy (& input-path))
-            "header-table-from-source: standalone resetting compiler entry cannot run inside an active compiler load session")))))
+      (header-live-session-error "header-table-from-source" (& input-path))))
   (let
     ;; Preserve input bytes before retiring the previous expansion's names.
     [path : String (string.copy (& input-path))]
@@ -287,45 +304,44 @@
                           (Err (deref diagnostics)))]
                       [(Err diagnostics) (Err (deref diagnostics))]))]))])])))
 
-(define (header-config-from [start : i64] [count : i64])
+(define (header-args [start : i64] [count : i64]) : cli_option.CliArgs
+  (cli_option.cli-args
+    "header"
+    "--out <file> --emit-abi --stdlib-root <dir> --cfg <name> --target <target> --backend-mode <mode> --opt-level <0|1|2|s> -Os --debug|-g|--backtrace"
+    start
+    count))
+
+(define (header-config-from [args : (&mut cli_option.CliArgs)])
   (:cold) : ResultHeaderConfig
   (let
-    [args : cli_option.CliArgs
-      (cli_option.cli-args
-        "header"
-        "--out <file> --emit-abi --stdlib-root <dir> --cfg <name> --target <target> --backend-mode <mode> --opt-level <0|1|2|s> -Os --debug|-g|--backtrace"
-        start
-        count)]
     [input-path : String ""]
     [has-input : bool false]
     [out-path : String ""]
     [has-out : bool false]
     [emit-abi : bool false]
     [options : cli_option.CliCompileOptions (cli_option.cli-compile-options)]
-    (while (cli_option.cli-args-next! (&mut args))
+    (while (cli_option.cli-args-next! args)
       (cond
-        [(cli_option.cli-compile-option! (&mut options) (&mut args)) unit]
+        [(cli_option.cli-compile-option! (&mut options) args) unit]
         [(string.eq args.name "--out")
           (if has-out
             (cli_option.cli-args-fail!
-              (&mut args)
+              args
               "header: --out was provided more than once")
             (begin
-              (set! out-path (cli_option.cli-args-value (& args)))
+              (set! out-path (cli_option.cli-args-value args))
               (set! has-out true)))]
         [(string.eq args.name "--emit-abi") (set! emit-abi true)]
         [(cli_option.cli-flag? args.arg)
-          (cli_option.cli-args-fail-arg! (&mut args) "header: unknown flag ")]
+          (cli_option.cli-args-fail-arg! args "header: unknown flag ")]
         [has-input
-          (cli_option.cli-args-fail-arg!
-            (&mut args)
-            "header: unexpected argument ")]
+          (cli_option.cli-args-fail-arg! args "header: unexpected argument ")]
         [else
           (set! input-path (string.copy (& args.arg)))
           (set! has-input true)]))
-    (cli_option.cli-option-validate-target-cfg! (&mut args) (& options) true)
+    (cli_option.cli-option-validate-target-cfg! args (& options) true)
     (cond
-      [args.failed (Err args.error)]
+      [args.failed (Err (string.copy (& args.error)))]
       [(not has-input) (Err "header: expected a source file")]
       [else
         (Ok
@@ -408,27 +424,38 @@
           "\n"))
       1]
     [(OkIoBytes contents)
-      (match (header-table-from-source
-        config.input-path
-        (byte_buf.to-string contents)
-        config.options.stdlib-bindings
-        config.options.values.cfgs
-        config.options.values.target)
-        [(Err diagnostics)
-          (header-report-diagnostics diagnostics)
-          1]
-        [(Ok table)
-          (let
-            [text : String (header-output (& table) config.emit-abi)]
-            (if (string.eq (& config.out-path) "")
-              (begin
-                (io.print-format "{}" text)
-                0)
-              (header-write-atomic (& config.out-path) (& text))))])]))
+      (let
+        [out-path : String (string.copy (& config.out-path))]
+        (match (header-table-from-source
+          config.input-path
+          (byte_buf.to-string contents)
+          config.options.stdlib-bindings
+          config.options.values.cfgs
+          config.options.values.target)
+          [(Err diagnostics)
+            (header-report-diagnostics diagnostics)
+            1]
+          [(Ok table)
+            (let
+              [text : String (header-output (& table) config.emit-abi)]
+              (if (string.eq (& out-path) "")
+                (begin
+                  (io.print-format "{}" text)
+                  0)
+                (header-write-atomic (& out-path) (& text))))]))]))
 
-(define (header-run-from [start : i64] [count : i64])
+;; A command installs a fresh loader but shares the AST and intern pools.
+;; Check the displaced owner before its live flag and cache floors are hidden.
+(define (header-run-args [args : (&mut cli_option.CliArgs)])
   (:cold) : i64
-  (match (header-config-from start count)
+  (when
+    (or
+      (cload.compiler-load-active-session-live?)
+      (cload.compiler-load-session-cache-enabled?))
+    (io.print-error
+      "header: cannot replace an active or cached compiler load session\n")
+    (return 1))
+  (match (header-config-from args)
     [(Ok config)
       (cload.compiler-command-session-finish
         (cload.compiler-command-session-enter (& config.paths))
@@ -436,3 +463,7 @@
     [(Err message)
       (io.print-error (str_cat.str-cat message "\n"))
       1]))
+
+(define (header-run-from [start : i64] [count : i64])
+  (:cold) : i64
+  (header-run-args (&mut (header-args start count))))
