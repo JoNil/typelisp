@@ -10466,6 +10466,7 @@ entry:
     (match (be_scalar.compiler-backend-emit-binop
       (ast.ast-node-pool-reader-type-segment-bases)
       (regalloc.compiler-reg-var-types-empty)
+      (& (ir.compiler-ir-representation-index-empty))
       assignments
       2
       (Add)
@@ -10478,6 +10479,7 @@ entry:
         (match (be_scalar.compiler-backend-emit-binop
           (ast.ast-node-pool-reader-type-segment-bases)
           (regalloc.compiler-reg-var-types-empty)
+          (& (ir.compiler-ir-representation-index-empty))
           assignments
           2
           (Mul)
@@ -10490,6 +10492,7 @@ entry:
             (match (be_scalar.compiler-backend-emit-binop
               (ast.ast-node-pool-reader-type-segment-bases)
               (regalloc.compiler-reg-var-types-empty)
+              (& (ir.compiler-ir-representation-index-empty))
               assignments
               2
               (ShlI64)
@@ -10502,6 +10505,7 @@ entry:
                 (match (be_scalar.compiler-backend-emit-binop
                   (ast.ast-node-pool-reader-type-segment-bases)
                   (regalloc.compiler-reg-var-types-empty)
+                  (& (ir.compiler-ir-representation-index-empty))
                   assignments
                   2
                   (Lt)
@@ -12743,6 +12747,7 @@ g:
     (match (be_scalar.compiler-backend-emit-binop
       (ast.ast-node-pool-reader-type-segment-bases)
       (regalloc.compiler-reg-var-types-empty)
+      (& (ir.compiler-ir-representation-index-empty))
       rhs-spill
       2
       (Add)
@@ -12755,6 +12760,7 @@ g:
         (match (be_scalar.compiler-backend-emit-binop
           (ast.ast-node-pool-reader-type-segment-bases)
           cmp-types
+          (& (ir.compiler-ir-representation-index-empty))
           rhs-spill
           2
           (Lt)
@@ -14662,6 +14668,7 @@ f:
       (be_scalar.compiler-backend-emit-binop
         (ast.ast-node-pool-reader-type-segment-bases)
         (regalloc.compiler-reg-var-types-empty)
+        (& (ir.compiler-ir-representation-index-empty))
         (compiler-backend-peephole-assignments)
         2
         (Eq)
@@ -14676,6 +14683,7 @@ f:
       (be_scalar.compiler-backend-emit-binop
         (ast.ast-node-pool-reader-type-segment-bases)
         (regalloc.compiler-reg-var-types-empty)
+        (& (ir.compiler-ir-representation-index-empty))
         (compiler-backend-peephole-assignments)
         2
         (Gt)
@@ -14690,6 +14698,7 @@ f:
       (be_scalar.compiler-backend-emit-binop
         (ast.ast-node-pool-reader-type-segment-bases)
         (regalloc.compiler-reg-var-types-empty)
+        (& (ir.compiler-ir-representation-index-empty))
         (compiler-backend-peephole-assignments)
         2
         (BitTestNe)
@@ -31849,6 +31858,7 @@ entry:
         (deref (& ty)))
       0
       (deref (& ty)))
+    (& (ir.compiler-ir-representation-index-empty))
     (reg-homes "%0=%xmm2 %1=%xmm3 %2=%xmm4")
     2
     op
@@ -31898,6 +31908,7 @@ entry:
           (deref (& ty)))
         0
         (deref (& ty)))
+      (& (ir.compiler-ir-representation-index-empty))
       (reg-homes "%0=%xmm3 %1=%xmm4 %2=spill:-16")
       2
       (Add)
@@ -32003,6 +32014,7 @@ entry:
         (deref (& ty)))
       0
       ty)
+    (& (ir.compiler-ir-representation-index-empty))
     (reg-homes "%0=%xmm2 %1=%xmm3 %2=%r12")
     2
     (Lt)
@@ -32049,6 +32061,7 @@ entry:
         (deref (& ty)))
       0
       ty)
+    (& (ir.compiler-ir-representation-index-empty))
     (reg-homes "%0=%xmm3 %1=%xmm4 %2=spill:-16")
     2
     (Lt)
@@ -32094,6 +32107,7 @@ entry:
         (deref (& ty)))
       0
       (deref (& ty)))
+    (& (ir.compiler-ir-representation-index-empty))
     (reg-homes "%0=%xmm2 %2=%xmm4")
     2
     (Add)
@@ -32116,6 +32130,7 @@ entry:
         (deref (& ty)))
       0
       ty)
+    (& (ir.compiler-ir-representation-index-empty))
     (reg-homes "%0=spill:-24 %1=%xmm3 %2=%r12")
     2
     (Lt)
@@ -32167,6 +32182,7 @@ entry:
           (F64))
         0
         (F64))
+      (& (ir.compiler-ir-representation-index-empty))
       (regalloc.compiler-reg-assignments-prepend
         (& (regalloc.CompilerRegAssignment 0 (Register lhs-home)))
         (regalloc.compiler-reg-assignments-prepend
@@ -32219,6 +32235,7 @@ entry:
           (F64))
         0
         (F64))
+      (& (ir.compiler-ir-representation-index-empty))
       (reg-homes "%0=%xmm2 %1=%xmm3")
       2
       (Lt)
@@ -32244,6 +32261,7 @@ entry:
           (F64))
         0
         (F64))
+      (& (ir.compiler-ir-representation-index-empty))
       (reg-homes "%0=spill:-24 %1=%xmm3")
       2
       (Lt)
@@ -32308,6 +32326,7 @@ entry:
         name-id
         (ir.compiler-ir-block-list-empty)
         (regalloc.compiler-reg-var-types-empty)
+        (& (ir.compiler-ir-representation-index-empty))
         assignments
         2
         (Add)
@@ -32337,6 +32356,7 @@ entry:
         (ci.intern "ret_int_compare")
         (ir.compiler-ir-block-list-empty)
         (compiler-backend-scratch-test-types-from 0 2)
+        (& (ir.compiler-ir-representation-index-empty))
         assignments
         2
         (Eq)
@@ -32360,6 +32380,7 @@ entry:
         (ci.intern "ret_int_compare_memory")
         (ir.compiler-ir-block-list-empty)
         (compiler-backend-scratch-test-types-from 0 2)
+        (& (ir.compiler-ir-representation-index-empty))
         assignments
         2
         (Ge)
@@ -32388,6 +32409,7 @@ entry:
         (ci.intern "ret_int_compare_remat")
         (ir.compiler-ir-block-list-empty)
         (compiler-backend-scratch-test-types-from 0 2)
+        (& (ir.compiler-ir-representation-index-empty))
         assignments
         2
         (Ge)
@@ -32418,6 +32440,7 @@ entry:
         function-name
         (ir.compiler-ir-block-list-empty)
         (compiler-backend-scratch-test-types-from 0 2)
+        (& (ir.compiler-ir-representation-index-empty))
         assignments
         2
         (Eq)
@@ -32440,6 +32463,7 @@ entry:
         (ci.intern "ret_int_compare_reuse_lhs")
         (ir.compiler-ir-block-list-empty)
         (compiler-backend-scratch-test-types-from 0 1)
+        (& (ir.compiler-ir-representation-index-empty))
         assignments
         1
         (Ne)
@@ -32463,6 +32487,7 @@ entry:
         (ci.intern "ret_int_compare_rax_frame")
         (ir.compiler-ir-block-list-empty)
         (compiler-backend-scratch-test-types-from 0 2)
+        (& (ir.compiler-ir-representation-index-empty))
         assignments
         2
         (Ne)
@@ -32494,6 +32519,7 @@ entry:
         (ci.intern "ret_int_compare_swapped_memory")
         (ir.compiler-ir-block-list-empty)
         (compiler-backend-scratch-test-types-from 0 2)
+        (& (ir.compiler-ir-representation-index-empty))
         assignments
         2
         (Lt)
@@ -32525,6 +32551,7 @@ entry:
         (ci.intern "ret_int_compare_remat_frame")
         (ir.compiler-ir-block-list-empty)
         (compiler-backend-scratch-test-types-from 0 2)
+        (& (ir.compiler-ir-representation-index-empty))
         assignments
         2
         (Lt)
@@ -32899,6 +32926,7 @@ entry:
       (regalloc.compiler-reg-var-types-empty)
       0
       (I64))
+    (& (ir.compiler-ir-representation-index-empty))
     (reg-homes "%0=%r15 %1=%r12")
     1
     (BitAnd)
@@ -32947,6 +32975,7 @@ entry:
         (Bool))
       0
       (I64))
+    (& (ir.compiler-ir-representation-index-empty))
     (reg-homes "%0=%r15 %1=%r12 %2=%r13")
     1
     (Lt)
@@ -32991,6 +33020,7 @@ entry:
         (deref (& ty)))
       0
       (deref (& ty)))
+    (& (ir.compiler-ir-representation-index-empty))
     (reg-homes "%0=%r15 %1=%r12")
     1
     op
@@ -33038,6 +33068,7 @@ entry:
         (I64))
       0
       (I64))
+    (& (ir.compiler-ir-representation-index-empty))
     (reg-homes "%0=%r15 %1=%rcx %2=%r12")
     2
     op
@@ -33084,6 +33115,7 @@ entry:
         (deref (& result-ty)))
       0
       (I64))
+    (& (ir.compiler-ir-representation-index-empty))
     (reg-homes "%0=%r12 %1=spill:-16")
     1
     op
@@ -33162,6 +33194,7 @@ entry:
     (match (be_scalar.compiler-backend-emit-binop
       (ast.ast-node-pool-reader-type-segment-bases)
       vars
+      (& (ir.compiler-ir-representation-index-empty))
       assignments
       1
       (Add)
@@ -33234,6 +33267,7 @@ entry:
         (I64))
       0
       (I64))
+    (& (ir.compiler-ir-representation-index-empty))
     (reg-homes "%0=%r12 %1=%r13")
     1
     op
@@ -33281,6 +33315,7 @@ entry:
         (I64))
       0
       (I64))
+    (& (ir.compiler-ir-representation-index-empty))
     (reg-homes "%0=%r12 %1=%r13 %2=spill:-16")
     2
     op
@@ -33934,6 +33969,7 @@ entry:
   (be_scalar.compiler-backend-emit-binop
     (ast.ast-node-pool-reader-type-segment-bases)
     (compiler-backend-divrem-binop-types (deref (& ty)))
+    (& (ir.compiler-ir-representation-index-empty))
     (regalloc.compiler-reg-assignment-table-empty)
     2
     op
@@ -34015,6 +34051,7 @@ entry:
     (match (be_scalar.compiler-backend-emit-binop
       (ast.ast-node-pool-reader-type-segment-bases)
       (compiler-backend-divrem-binop-types (I64))
+      (& (ir.compiler-ir-representation-index-empty))
       assignments
       2
       (Div)
@@ -34381,6 +34418,7 @@ entry:
   (match (be_scalar.compiler-backend-emit-binop
     (ast.ast-node-pool-reader-type-segment-bases)
     (compiler-backend-narrow-binop-types lhs-ty rhs-ty)
+    (& (ir.compiler-ir-representation-index-empty))
     (regalloc.compiler-reg-assignment-table-empty)
     2
     op
@@ -34509,7 +34547,7 @@ entry:
           "    cmpb -16(%rbp), %r8b\n    setb %r8b\n"
           "%rax")))))
 
-(define (compiler-backend-global-compare-types) : regalloc.CompilerRegVarTypes
+(define (compiler-backend-global-compare-representations) : ir.CompilerIrRepresentationIndex
   (let
     [index : ir.CompilerIrRepresentationIndex
       (ir.compiler-ir-representation-index-empty)]
@@ -34518,12 +34556,16 @@ entry:
       (ir.compiler-ir-global-types-build
         (& (compiler-backend-test-two-i64-globals "g_next" 0 "g_cap" 0))
         (& (ir.compiler-ir-extern-seq-empty))))
-    (regalloc.compiler-reg-var-types-empty-with-representations (& index))))
+    index))
+
+(define (compiler-backend-global-compare-types) : regalloc.CompilerRegVarTypes
+  (regalloc.compiler-reg-var-types-empty))
 
 (define (compiler-backend-global-compare-binop-ok?) : bool
   (match (be_scalar.compiler-backend-emit-binop
     (ast.ast-node-pool-reader-type-segment-bases)
     (compiler-backend-global-compare-types)
+    (& (compiler-backend-global-compare-representations))
     (regalloc.compiler-reg-assignment-table-empty)
     0
     (Ge)
@@ -34607,6 +34649,7 @@ entry:
       (be_scalar.compiler-backend-emit-binop
         (ast.ast-node-pool-reader-type-segment-bases)
         (regalloc.compiler-reg-var-types-empty)
+        (& (ir.compiler-ir-representation-index-empty))
         rhs-spill
         2
         (Lt)
@@ -44315,14 +44358,18 @@ entry:
   (let
     [types : regalloc.CompilerRegVarTypes
       (compiler-backend-global-compare-types)]
+    [representations : ir.CompilerIrRepresentationIndex
+      (compiler-backend-global-compare-representations)]
     (and
       (match (regalloc.compiler-reg-value-type
         types
+        (& representations)
         (& (Global (ci.intern "g_cap"))))
         [(Some (I64)) true]
         [_ false])
       (match (regalloc.compiler-reg-value-type
         types
+        (& representations)
         (& (Global (ir.compiler-ir-test-symbol "missing"))))
         [(No) true]
         [_ false]))))
@@ -53497,6 +53544,7 @@ entry:
             (F64))
           0
           (F64))
+        (& (ir.compiler-ir-representation-index-empty))
         (reg-homes "%0=%xmm2 %1=%xmm2")
         1
         (Mul)
@@ -53515,6 +53563,7 @@ entry:
             (F64))
           0
           (F64))
+        (& (ir.compiler-ir-representation-index-empty))
         (reg-homes "%0=%xmm3 %1=%xmm2")
         1
         (Mul)
@@ -54821,6 +54870,7 @@ entry:
       (match (be_scalar.compiler-backend-emit-binop
         (ast.ast-node-pool-reader-type-segment-bases)
         (regalloc.compiler-reg-var-types-empty)
+        (& (ir.compiler-ir-representation-index-empty))
         comm-assign
         2
         (BitXor)
@@ -54856,6 +54906,7 @@ entry:
       (match (be_scalar.compiler-backend-emit-binop
         (ast.ast-node-pool-reader-type-segment-bases)
         (regalloc.compiler-reg-var-types-empty)
+        (& (ir.compiler-ir-representation-index-empty))
         rmw-assign
         2
         (BitAnd)
@@ -55155,6 +55206,7 @@ entry:
         fn-id
         (ir.compiler-ir-block-list-empty)
         (regalloc.compiler-reg-var-types-empty)
+        (& (ir.compiler-ir-representation-index-empty))
         (regalloc.compiler-reg-assignment-table-empty)
         0
         (Add)

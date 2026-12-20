@@ -117,8 +117,7 @@
 ;;
 ;; The view is a Copy handle: the address of its data cell, read field by field
 ;; at constant offsets. Growth builds a fresh cell, as it built a fresh value
-;; before. `representations` comes last because comptime offset-of does not
-;; size its hashmap fields reliably in every compilation root.
+;; before.
 (define (compiler-reg-i32-checked [value : i64]) : i32
   (when
     (or (< value -2147483648) (> value 2147483647))
@@ -142,8 +141,7 @@
   (items (__tl_dyn-array ast.AstType))
   ;; The census owner follows the already-ubiquitous type view through every
   ;; planning and rewrite path. Ordinary builds carry only its zero sentinel.
-  (metrics profile_state.CompilerProfileMetrics)
-  (representations ir.CompilerIrRepresentationIndex))
+  (metrics profile_state.CompilerProfileMetrics))
 
 (defstruct CompilerRegVarTypes
   (address u64))
@@ -151,11 +149,10 @@
 (define (compiler-reg-var-types-new
   [present : (__tl_dyn-array bool)]
   [items : (__tl_dyn-array ast.AstType)]
-  [representations : ir.CompilerIrRepresentationIndex]
   [metrics : profile_state.CompilerProfileMetrics]) : CompilerRegVarTypes
   (let
     [cell : (Box CompilerRegVarTypesData)
-      (box (CompilerRegVarTypesData present items metrics representations))]
+      (box (CompilerRegVarTypesData present items metrics))]
     (CompilerRegVarTypes
       (unsafe
         (ptr-read (ptr-cast (ptr-addr-of cell) : (Ptr u64)))))))
@@ -187,12 +184,6 @@
     types
     metrics
     profile_state.CompilerProfileMetrics))
-
-(define (compiler-reg-var-types-representations [types : CompilerRegVarTypes]) : ir.CompilerIrRepresentationIndex
-  (compiler-reg-var-types-field
-    types
-    representations
-    ir.CompilerIrRepresentationIndex))
 
 (defenum CompilerRegMaybeType
   (No)
@@ -1461,15 +1452,6 @@
   (compiler-reg-var-types-new
     (__tl_make-array bool 0)
     (__tl_make-array ast.AstType 0)
-    (ir.compiler-ir-representation-index-empty)
-    (compiler-reg-profile-metrics-new)))
-
-(define (compiler-reg-var-types-empty-with-representations
-  [representations : (& ir.CompilerIrRepresentationIndex)]) : CompilerRegVarTypes
-  (compiler-reg-var-types-new
-    (__tl_make-array bool 0)
-    (__tl_make-array ast.AstType 0)
-    (owned_view.compiler-owned-reference-shared-view representations)
     (compiler-reg-profile-metrics-new)))
 
 (define (compiler-reg-var-types-lookup
@@ -1488,12 +1470,13 @@
 ;; what a literal is.
 (define (compiler-reg-value-type
   [types : CompilerRegVarTypes]
+  [representations : (& ir.CompilerIrRepresentationIndex)]
   [value : (& ir.CompilerIrValue)]) : CompilerRegMaybeType
   (match value
     [(Var id) (compiler-reg-var-types-lookup types id)]
     [(Global name)
       (match (ir.compiler-ir-representation-index-global-type
-        (& (compiler-reg-var-types-representations types))
+        representations
         name)
         [(Some ty) (Some ty)]
         [(No) (No)])]
@@ -1551,7 +1534,6 @@
           (compiler-reg-var-types-new
             present
             items
-            (compiler-reg-var-types-representations types)
             (compiler-reg-var-types-metrics types)))))))
 
 (define (compiler-reg-addr-of-result-type) : ast.AstType
@@ -1626,7 +1608,6 @@
 
 (define (compiler-reg-function-var-types-with-representations-and-metrics
   [func : (& ir.CompilerIrFunction)]
-  [representations : (& ir.CompilerIrRepresentationIndex)]
   [metrics : profile_state.CompilerProfileMetrics]) : CompilerRegVarTypes
   (match func
     [(Function _ params _ vars blocks _ _)
@@ -1639,18 +1620,12 @@
           (& blocks)
           (&mut present)
           (&mut types))
-        (compiler-reg-var-types-new
-          present
-          types
-          (owned_view.compiler-owned-reference-shared-view representations)
-          metrics))]))
+        (compiler-reg-var-types-new present types metrics))]))
 
 (define (compiler-reg-function-var-types-with-representations
-  [func : (& ir.CompilerIrFunction)]
-  [representations : (& ir.CompilerIrRepresentationIndex)]) : CompilerRegVarTypes
+  [func : (& ir.CompilerIrFunction)]) : CompilerRegVarTypes
   (compiler-reg-function-var-types-with-representations-and-metrics
     func
-    representations
     (compiler-reg-profile-metrics-new)))
 
 (define (compiler-reg-move-list-empty? [moves : (& moves CompilerRegMoveSeq)]) : bool
@@ -7679,7 +7654,8 @@
 (define (compiler-reg-call-arg-gp-class?
   [type-segment-bases : i64]
   [value : (& ir.CompilerIrValue)]
-  [types : CompilerRegVarTypes]) : bool
+  [types : CompilerRegVarTypes]
+  [representations : (& ir.CompilerIrRepresentationIndex)]) : bool
   (match value
     [(Var id)
       (match (compiler-reg-var-types-lookup types id)
@@ -7689,10 +7665,11 @@
             (not
               (compiler-reg-type-register-group?
                 type-segment-bases
-                (& (compiler-reg-var-types-representations types))
+                representations
                 (& ty))))]
         [(No) false])]
-    [(Global _) (not (compiler-reg-call-arg-float? value types))]
+    [(Global _)
+      (not (compiler-reg-call-arg-float? value types representations))]
     [(or (F64 _) (Unit)) false]
     [_ true]))
 
@@ -7700,13 +7677,15 @@
   [type-segment-bases : i64]
   [values : (& (__tl_dyn-array ir.CompilerIrValue))]
   [types : CompilerRegVarTypes]
+  [representations : (& ir.CompilerIrRepresentationIndex)]
   [count : i64]) : bool
   (for [index (iterator.range 0 count)]
     (unless
       (compiler-reg-call-arg-gp-class?
         type-segment-bases
         (& (array-ref values index))
-        types)
+        types
+        representations)
       (return false))
     unit)
   true)
@@ -7714,20 +7693,28 @@
 (define (compiler-reg-call-args-gp-class?
   [type-segment-bases : i64]
   [args : (& ir.CompilerIrCallArgs)]
-  [types : CompilerRegVarTypes]) : bool
+  [types : CompilerRegVarTypes]
+  [representations : (& ir.CompilerIrRepresentationIndex)]) : bool
   (match args
     [(Nil) false]
-    [(One v) (compiler-reg-call-arg-gp-class? type-segment-bases (& v) types)]
+    [(One v)
+      (compiler-reg-call-arg-gp-class?
+        type-segment-bases
+        (& v)
+        types
+        representations)]
     [(Two pair)
       (and
         (compiler-reg-call-arg-gp-class?
           type-segment-bases
           (& pair.first)
-          types)
+          types
+          representations)
         (compiler-reg-call-arg-gp-class?
           type-segment-bases
           (& pair.second)
-          types))]
+          types
+          representations))]
     [(or (Array _) (Sret _))
       (match (ir.compiler-ir-call-args-slice args)
         [(Some values)
@@ -7735,6 +7722,7 @@
             type-segment-bases
             values
             types
+            representations
             (array-length values))]
         [(None) false])]))
 
@@ -7748,6 +7736,7 @@
   [type-segment-bases : i64]
   [args : (& ir.CompilerIrCallArgs)]
   [types : CompilerRegVarTypes]
+  [representations : (& ir.CompilerIrRepresentationIndex)]
   [start : i64]
   [limit : i64]) : bool
   (let
@@ -7755,7 +7744,11 @@
     (and
       (> count 0)
       (<= (+ start count) limit)
-      (compiler-reg-call-args-gp-class? type-segment-bases args types))))
+      (compiler-reg-call-args-gp-class?
+        type-segment-bases
+        args
+        types
+        representations))))
 
 ;; The same class for a call that OVERFLOWS the ABI's argument registers.
 ;;
@@ -7785,6 +7778,7 @@
   [type-segment-bases : i64]
   [args : (& ir.CompilerIrCallArgs)]
   [types : CompilerRegVarTypes]
+  [representations : (& ir.CompilerIrRepresentationIndex)]
   [target-abi : cabi.CompilerRegTargetAbi]
   [convention : cabi.CompilerCallConvention]) : bool
   (let
@@ -7794,26 +7788,32 @@
       (<=
         count
         (* 2 (compiler-reg-arg-reg-limit-for-abi target-abi convention)))
-      (compiler-reg-call-args-gp-class? type-segment-bases args types))))
+      (compiler-reg-call-args-gp-class?
+        type-segment-bases
+        args
+        types
+        representations))))
 
 (define (compiler-reg-call-arg-float?
   [value : (& ir.CompilerIrValue)]
-  [types : CompilerRegVarTypes]) : bool
-  (match (compiler-reg-value-type types value)
+  [types : CompilerRegVarTypes]
+  [representations : (& ir.CompilerIrRepresentationIndex)]) : bool
+  (match (compiler-reg-value-type types representations value)
     [(Some ty) (compiler-reg-float-type? ty)]
     [(No) false]))
 
 (define (compiler-reg-call-arg-group?
   [type-segment-bases : i64]
   [value : (& ir.CompilerIrValue)]
-  [types : CompilerRegVarTypes]) : bool
+  [types : CompilerRegVarTypes]
+  [representations : (& ir.CompilerIrRepresentationIndex)]) : bool
   (match value
     [(Var id)
       (match (compiler-reg-var-types-lookup types id)
         [(Some ty)
           (compiler-reg-type-register-group?
             type-segment-bases
-            (& (compiler-reg-var-types-representations types))
+            representations
             (& ty))]
         [(No) true])]
     [_ false]))
@@ -7821,13 +7821,15 @@
 (define (compiler-reg-call-args-array-has-group?
   [type-segment-bases : i64]
   [values : (& (__tl_dyn-array ir.CompilerIrValue))]
-  [types : CompilerRegVarTypes]) : bool
+  [types : CompilerRegVarTypes]
+  [representations : (& ir.CompilerIrRepresentationIndex)]) : bool
   (for [i (iterator.range 0 (array-length values))]
     (when
       (compiler-reg-call-arg-group?
         type-segment-bases
         (& (array-ref values i))
-        types)
+        types
+        representations)
       (return true))
     unit)
   false)
@@ -7835,21 +7837,36 @@
 (define (compiler-reg-call-args-have-group?
   [type-segment-bases : i64]
   [args : (& ir.CompilerIrCallArgs)]
-  [types : CompilerRegVarTypes]) : bool
+  [types : CompilerRegVarTypes]
+  [representations : (& ir.CompilerIrRepresentationIndex)]) : bool
   (match args
     [(Nil) false]
-    [(One a) (compiler-reg-call-arg-group? type-segment-bases (& a) types)]
+    [(One a)
+      (compiler-reg-call-arg-group?
+        type-segment-bases
+        (& a)
+        types
+        representations)]
     [(Two pair)
       (or
-        (compiler-reg-call-arg-group? type-segment-bases (& pair.first) types)
-        (compiler-reg-call-arg-group? type-segment-bases (& pair.second) types))]
+        (compiler-reg-call-arg-group?
+          type-segment-bases
+          (& pair.first)
+          types
+          representations)
+        (compiler-reg-call-arg-group?
+          type-segment-bases
+          (& pair.second)
+          types
+          representations))]
     [(or (Array _) (Sret _))
       (match (ir.compiler-ir-call-args-slice args)
         [(Some values)
           (compiler-reg-call-args-array-has-group?
             type-segment-bases
             values
-            types)]
+            types
+            representations)]
         [(None) false])]))
 
 ;; The backend's current float marshaller is ordered rather than a parallel-move
@@ -7862,6 +7879,7 @@
   [out : live.CompilerLiveI64Set]
   [value : (& ir.CompilerIrValue)]
   [types : CompilerRegVarTypes]
+  [representations : (& ir.CompilerIrRepresentationIndex)]
   [target-abi : cabi.CompilerRegTargetAbi]
   [convention : cabi.CompilerCallConvention]
   [int-idx : i64]
@@ -7870,7 +7888,8 @@
   (match value
     [(Var id)
       (let
-        [is-float : bool (compiler-reg-call-arg-float? value types)]
+        [is-float : bool
+          (compiler-reg-call-arg-float? value types representations)]
         (if (and
           is-float
           (not
@@ -7889,6 +7908,7 @@
   [out : live.CompilerLiveI64Set]
   [values : (& (__tl_dyn-array ir.CompilerIrValue))]
   [types : CompilerRegVarTypes]
+  [representations : (& ir.CompilerIrRepresentationIndex)]
   [target-abi : cabi.CompilerRegTargetAbi]
   [convention : cabi.CompilerCallConvention]
   [i : i64]
@@ -7900,12 +7920,14 @@
     (let
       [value : ir.CompilerIrValue
         (owned_view.compiler-owned-element-view values i)]
-      [is-float : bool (compiler-reg-call-arg-float? (& value) types)]
+      [is-float : bool
+        (compiler-reg-call-arg-float? (& value) types representations)]
       (compiler-reg-call-arg-vars-selective-array
         (compiler-reg-call-arg-vars-selective-value
           out
           (& value)
           types
+          representations
           target-abi
           convention
           int-idx
@@ -7913,6 +7935,7 @@
           position)
         values
         types
+        representations
         target-abi
         convention
         (+ i 1)
@@ -7928,6 +7951,7 @@
   [out : live.CompilerLiveI64Set]
   [args : (& ir.CompilerIrCallArgs)]
   [types : CompilerRegVarTypes]
+  [representations : (& ir.CompilerIrRepresentationIndex)]
   [target-abi : cabi.CompilerRegTargetAbi]
   [convention : cabi.CompilerCallConvention]
   [start : i64]) : live.CompilerLiveI64Set
@@ -7938,6 +7962,7 @@
         out
         (& a)
         types
+        representations
         target-abi
         convention
         start
@@ -7945,12 +7970,14 @@
         start)]
     [(Two pair)
       (let
-        [a-float : bool (compiler-reg-call-arg-float? (& pair.first) types)]
+        [a-float : bool
+          (compiler-reg-call-arg-float? (& pair.first) types representations)]
         [after-a : live.CompilerLiveI64Set
           (compiler-reg-call-arg-vars-selective-value
             out
             (& pair.first)
             types
+            representations
             target-abi
             convention
             start
@@ -7960,6 +7987,7 @@
           after-a
           (& pair.second)
           types
+          representations
           target-abi
           convention
           (if a-float
@@ -7976,6 +8004,7 @@
             out
             values
             types
+            representations
             target-abi
             convention
             0
@@ -7994,10 +8023,15 @@
   [type-segment-bases : i64]
   [out : live.CompilerLiveI64Set]
   [value : (& ir.CompilerIrValue)]
-  [types : CompilerRegVarTypes]) : live.CompilerLiveI64Set
+  [types : CompilerRegVarTypes]
+  [representations : (& ir.CompilerIrRepresentationIndex)]) : live.CompilerLiveI64Set
   (match value
     [(Var id)
-      (if (compiler-reg-call-arg-gp-class? type-segment-bases value types)
+      (if (compiler-reg-call-arg-gp-class?
+        type-segment-bases
+        value
+        types
+        representations)
         out
         (live.compiler-live-set-insert out id))]
     [_ out]))
@@ -8006,7 +8040,8 @@
   [type-segment-bases : i64]
   [out : live.CompilerLiveI64Set]
   [args : (& ir.CompilerIrCallArgs)]
-  [types : CompilerRegVarTypes]) : live.CompilerLiveI64Set
+  [types : CompilerRegVarTypes]
+  [representations : (& ir.CompilerIrRepresentationIndex)]) : live.CompilerLiveI64Set
   (match args
     [(Nil) out]
     [(One a)
@@ -8014,7 +8049,8 @@
         type-segment-bases
         out
         (& a)
-        types)]
+        types
+        representations)]
     [(Two pair)
       (compiler-reg-call-arg-group-plan-value
         type-segment-bases
@@ -8022,9 +8058,11 @@
           type-segment-bases
           out
           (& pair.first)
-          types)
+          types
+          representations)
         (& pair.second)
-        types)]
+        types
+        representations)]
     [(Sret _)
       (live.compiler-live-set-union
         out
@@ -8039,7 +8077,8 @@
               type-segment-bases
               acc
               (& (array-ref values i))
-              types)))
+              types
+              representations)))
         acc)]))
 
 ;; `overflow-ok?` is set by the call kinds the backend marshals stack-first, and
@@ -8050,6 +8089,7 @@
   [out : live.CompilerLiveI64Set]
   [args : (& ir.CompilerIrCallArgs)]
   [types : CompilerRegVarTypes]
+  [representations : (& ir.CompilerIrRepresentationIndex)]
   [start : i64]
   [target-abi : cabi.CompilerRegTargetAbi]
   [convention : cabi.CompilerCallConvention]
@@ -8059,16 +8099,22 @@
       type-segment-bases
       args
       types
+      representations
       target-abi
       convention)
     (compiler-reg-call-gp-parallel-from?
       type-segment-bases
       args
       types
+      representations
       start
       (compiler-reg-arg-reg-limit-for-abi target-abi convention)))
     out
-    (if (compiler-reg-call-args-have-group? type-segment-bases args types)
+    (if (compiler-reg-call-args-have-group?
+      type-segment-bases
+      args
+      types
+      representations)
       (live.compiler-live-set-union
         out
         (live.compiler-live-call-args-vars args))
@@ -8076,6 +8122,7 @@
         out
         args
         types
+        representations
         target-abi
         convention
         start))))
@@ -8085,6 +8132,7 @@
   [instrs : (& instrs ir.CompilerIrInstrSeq)]
   [set : live.CompilerLiveI64Set]
   [types : CompilerRegVarTypes]
+  [representations : (& ir.CompilerIrRepresentationIndex)]
   [target-abi : cabi.CompilerRegTargetAbi]
   [single-block? : bool]) : live.CompilerLiveI64Set
   (let
@@ -8118,17 +8166,20 @@
               (compiler-reg-call-args-have-group?
                 type-segment-bases
                 (& args)
-                types))
+                types
+                representations))
               (compiler-reg-call-arg-vars-group-plan
                 type-segment-bases
                 out
                 (& args)
-                types)
+                types
+                representations)
               (compiler-reg-call-arg-vars-unless-gp-parallel
                 type-segment-bases
                 out
                 (& args)
                 types
+                representations
                 0
                 target-abi
                 (compiler-reg-call-instr-convention (& (array-ref slots index)))
@@ -8139,6 +8190,7 @@
               (live.compiler-live-value-vars-into out (& base))
               (& args)
               types
+              representations
               0
               target-abi
               (compiler-reg-call-instr-convention (& (array-ref slots index)))
@@ -8151,6 +8203,7 @@
                 (& func))
               (& args)
               types
+              representations
               0
               target-abi
               (compiler-reg-call-instr-convention (& (array-ref slots index)))
@@ -8174,17 +8227,20 @@
               (compiler-reg-call-args-have-group?
                 type-segment-bases
                 (& args)
-                types))
+                types
+                representations))
               (compiler-reg-call-arg-vars-group-plan
                 type-segment-bases
                 out
                 (& args)
-                types)
+                types
+                representations)
               (compiler-reg-call-arg-vars-unless-gp-parallel
                 type-segment-bases
                 out
                 (& args)
                 types
+                representations
                 0
                 target-abi
                 (compiler-reg-call-instr-convention (& (array-ref slots index)))
@@ -8205,6 +8261,7 @@
               (live.compiler-live-value-vars-into out (& func))
               (& args)
               types
+              representations
               1
               target-abi
               (compiler-reg-call-instr-convention (& (array-ref slots index)))
@@ -8215,6 +8272,7 @@
               (live.compiler-live-value-vars-into out (& callee))
               (& args)
               types
+              representations
               1
               target-abi
               (compiler-reg-call-instr-convention (& (array-ref slots index)))
@@ -8225,6 +8283,7 @@
               (live.compiler-live-value-vars-into out (& callee))
               (& args)
               types
+              representations
               0
               target-abi
               (compiler-reg-call-instr-convention (& (array-ref slots index)))
@@ -8243,6 +8302,7 @@
   [blocks : (& ir.CompilerIrBlockList)]
   [set : live.CompilerLiveI64Set]
   [types : CompilerRegVarTypes]
+  [representations : (& ir.CompilerIrRepresentationIndex)]
   [target-abi : cabi.CompilerRegTargetAbi]) : live.CompilerLiveI64Set
   (match blocks
     [(Array seq)
@@ -8259,6 +8319,7 @@
                   (& instrs)
                   out
                   types
+                  representations
                   target-abi
                   (= count 1)))]))
         out)]))
@@ -8303,6 +8364,7 @@
   [type-segment-bases : i64]
   [func : (& ir.CompilerIrFunction)]
   [types : CompilerRegVarTypes]
+  [representations : (& ir.CompilerIrRepresentationIndex)]
   [target-abi : cabi.CompilerRegTargetAbi]) : live.CompilerLiveI64Set
   (match func
     [(Function _ _ _ vars blocks _ _)
@@ -8320,6 +8382,7 @@
                   (live.compiler-live-set-empty)
                   true)
                 types
+                representations
                 target-abi))))
         (compiler-reg-ineligible-memory
           blocks
@@ -8331,6 +8394,7 @@
               (live.compiler-live-set-empty)
               true)
             types
+            representations
             target-abi)))]))
 
 ;; SIMD/AVX register planning shares the integer GP allocation quality of the
@@ -15324,6 +15388,7 @@
   [defs : (& live.CompilerLiveI64Set)]
   [memory-vars : (& live.CompilerLiveI64Set)]
   [type-info : CompilerRegVarTypes]
+  [representations : (& ir.CompilerIrRepresentationIndex)]
   [vars : i64]
   [selected : (&mut selected (__tl_dyn-array i64))]) : i64
   (let
@@ -15338,7 +15403,7 @@
           [(Some ty)
             (if (compiler-reg-cold-call-protectable-type?
               type-segment-bases
-              (& (compiler-reg-var-types-representations type-info))
+              representations
               (& ty))
               (begin
                 (if (< count (array-length selected))
@@ -15439,8 +15504,7 @@
               (let
                 [type-info : CompilerRegVarTypes
                   (compiler-reg-function-var-types-with-representations
-                    (& func)
-                    representations)]
+                    (& func))]
                 [liveness
                   : live.CompilerFunctionLiveness
                   ;; Phi inputs belong to predecessor edges.  The baseline
@@ -15467,6 +15531,7 @@
                         blocks
                         (live.compiler-live-set-empty)))
                     type-info
+                    representations
                     vars
                     (&mut selected))]
                 (if (or (< selected-count 2) (> selected-count 12))
@@ -15951,6 +16016,7 @@
   [tsb : i64]
   [abi : cabi.CompilerRegTargetAbi]
   [ti : CompilerRegVarTypes]
+  [representations : (& ir.CompilerIrRepresentationIndex)]
   [assign : CompilerRegAssignmentTable]
   [inelig : (& live.CompilerLiveI64Set)]
   [lim : i64]
@@ -15981,7 +16047,7 @@
                 [(Some ty)
                   (compiler-reg-cold-call-protectable-type?
                     tsb
-                    (& (compiler-reg-var-types-representations ti))
+                    representations
                     (& ty))]))
             (set! (array-ref flags v) true)
             (when (= k 2) (set! (array-ref csr v) true))
@@ -18368,7 +18434,7 @@
   [abi : cabi.CompilerRegTargetAbi]
   [params : (& ir.CompilerIrParamSeq)]
   [seq : (& seq ir.CompilerIrBlockSeq)]
-  [ti : CompilerRegVarTypes]
+  [representations : (& ir.CompilerIrRepresentationIndex)]
   [esplit : (& CompilerRegCallSplit)]
   [b : (& b CompilerRegScalarBase)]
   [parents : (& (__tl_dyn-array i64))]) : unit
@@ -18383,7 +18449,7 @@
     [pf : (__tl_dyn-array CompilerRegIdSeq)
       (compiler-reg-param-entry-forbidden
         tsb
-        (& (compiler-reg-var-types-representations ti))
+        representations
         abi
         params
         parents
@@ -18443,7 +18509,7 @@
                 [_ unit])))]))
     (compiler-reg-call-hole-param-homes!
       tsb
-      (& (compiler-reg-var-types-representations ti))
+      representations
       abi
       params
       (& b.non-param-ineligible)
@@ -18589,6 +18655,7 @@
   [abi : cabi.CompilerRegTargetAbi]
   [func : (& ir.CompilerIrFunction)]
   [ti : CompilerRegVarTypes]
+  [representations : (& ir.CompilerIrRepresentationIndex)]
   [plan : (& CompilerRegPlan)]
   [temp-start : i64]
   [lv : (& lv live.CompilerFunctionLiveness)]
@@ -18629,6 +18696,7 @@
                   tsb
                   abi
                   ti
+                  representations
                   assign
                   (& b.non-param-ineligible)
                   thr
@@ -18803,7 +18871,16 @@
             (compiler-reg-assignment-table-items def-a))]
         (match plan
           [(Plan _ _ _ _ esplit _)
-            (reg-ch-init! (&mut ch) tsb abi params (& seq) ti esplit b parents)])
+            (reg-ch-init!
+              (&mut ch)
+              tsb
+              abi
+              params
+              (& seq)
+              representations
+              esplit
+              b
+              parents)])
         (reg-ch-rescue-spills! (&mut ch) b deff no-ev)
         (let
           [rmask : i64 0]
@@ -23142,6 +23219,7 @@
 (define (reg-lr-var-class
   [tsb : i64]
   [ti : CompilerRegVarTypes]
+  [representations : (& ir.CompilerIrRepresentationIndex)]
   [p : (& p CompilerRegPlanPrepared)]
   [inelig : (& inelig live.CompilerLiveI64Set)]
   [thr : i64]
@@ -23155,10 +23233,7 @@
     (match (compiler-reg-var-types-lookup ti v)
       [(Some ty)
         (cond
-          [(compiler-reg-cold-call-protectable-type?
-              tsb
-              (& (compiler-reg-var-types-representations ti))
-              (& ty))
+          [(compiler-reg-cold-call-protectable-type? tsb representations (& ty))
             1]
           [(and
               (compiler-reg-float-type? (& ty))
@@ -23244,6 +23319,7 @@
   [abi : cabi.CompilerRegTargetAbi]
   [func : (& ir.CompilerIrFunction)]
   [ti : CompilerRegVarTypes]
+  [representations : (& ir.CompilerIrRepresentationIndex)]
   [assignments : CompilerRegAssignmentTable]
   [temp-start : i64]
   [lv : (& live.CompilerFunctionLiveness)]
@@ -23280,13 +23356,29 @@
                         m
                         (bit-or
                           m
-                          (reg-lr-var-class tsb ti prepared ineligible thr v)))]
+                          (reg-lr-var-class
+                            tsb
+                            ti
+                            representations
+                            prepared
+                            ineligible
+                            thr
+                            v)))]
                     [_ unit])
                   (when
                     (and
                       (< v ilen)
                       (>= (array-ref interval-index.starts v) 0)
-                      (= (reg-lr-var-class tsb ti prepared ineligible thr v) 2))
+                      (=
+                        (reg-lr-var-class
+                          tsb
+                          ti
+                          representations
+                          prepared
+                          ineligible
+                          thr
+                          v)
+                        2))
                     (set! m (bit-or m 2)))))
               m))]
         (when (= banks 0) (return (compiler-reg-loop-edit-empty)))
@@ -23317,8 +23409,6 @@
                 (compiler-reg-make-i64-filled vars -1)]
               [c-next : (__tl_dyn-array i64)
                 (compiler-reg-make-i64-filled vars -1)]
-              [reps-val : ir.CompilerIrRepresentationIndex
-                (compiler-reg-var-types-representations ti)]
               (compiler-reg-greedy-id-seq-to-array pseq (&mut regs) 0)
               (let
                 [depths : (__tl_dyn-array i64) (__tl_make-array i64 bcount)]
@@ -23342,7 +23432,7 @@
                 [pf : (__tl_dyn-array CompilerRegIdSeq)
                   (compiler-reg-param-entry-forbidden
                     tsb
-                    (& reps-val)
+                    representations
                     abi
                     params
                     parents
@@ -23370,7 +23460,14 @@
                     (set!
                       (array-ref vcls v)
                       (cast
-                        (reg-lr-var-class tsb ti prepared ineligible thr v)
+                        (reg-lr-var-class
+                          tsb
+                          ti
+                          representations
+                          prepared
+                          ineligible
+                          thr
+                          v)
                         : u8))
                     (when
                       (and (< v (array-length no-ev)) (array-ref no-ev v))
@@ -25648,12 +25745,13 @@
 (define (compiler-reg-var-register-group-has-sse?
   [type-segment-bases : i64]
   [types : CompilerRegVarTypes]
+  [representations : (& ir.CompilerIrRepresentationIndex)]
   [var : i64]) : bool
   (match (compiler-reg-var-types-lookup types var)
     [(Some ty)
       (compiler-reg-type-register-group-has-sse?
         type-segment-bases
-        (& (compiler-reg-var-types-representations types))
+        representations
         (& ty))]
     [(No) false]))
 
@@ -25662,6 +25760,7 @@
 (define (compiler-reg-group-vars-from-types-seq
   [type-segment-bases : i64]
   [types : CompilerRegVarTypes]
+  [representations : (& ir.CompilerIrRepresentationIndex)]
   [set : (& live.CompilerLiveI64Set)]) : live.CompilerLiveI64Set
   (let
     [present : (__tl_dyn-array bool) (compiler-reg-var-types-present types)]
@@ -25681,7 +25780,7 @@
           (array-ref present index)
           (compiler-reg-type-register-group?
             type-segment-bases
-            (& (compiler-reg-var-types-representations types))
+            representations
             (& (array-ref items index))))
         (compiler-reg-bit-builder-set! (&mut buf) cap-words index)))
     (compiler-reg-bit-builder-freeze (& buf))))
@@ -25691,13 +25790,19 @@
 (define (compiler-reg-group-vars-from-types
   [type-segment-bases : i64]
   [types : CompilerRegVarTypes]
+  [representations : (& ir.CompilerIrRepresentationIndex)]
   [set : (& live.CompilerLiveI64Set)]) : live.CompilerLiveI64Set
-  (compiler-reg-group-vars-from-types-seq type-segment-bases types set))
+  (compiler-reg-group-vars-from-types-seq
+    type-segment-bases
+    types
+    representations
+    set))
 
 (define (compiler-reg-function-group-vars-with-seed
   [type-segment-bases : i64]
   [func : (& ir.CompilerIrFunction)]
   [types : CompilerRegVarTypes]
+  [representations : (& ir.CompilerIrRepresentationIndex)]
   [block-seed : live.CompilerLiveI64Set]) : live.CompilerLiveI64Set
   (match func
     [(Function _ _ _ _ blocks _ _)
@@ -25706,6 +25811,7 @@
           (compiler-reg-group-vars-from-types-seq
             type-segment-bases
             types
+            representations
             (& block-seed))]
         (if (= (live.compiler-live-set-word-count (& seeded)) 0)
           seeded
@@ -25714,7 +25820,8 @@
 (define (compiler-reg-function-group-vars
   [type-segment-bases : i64]
   [func : (& ir.CompilerIrFunction)]
-  [types : CompilerRegVarTypes]) : live.CompilerLiveI64Set
+  [types : CompilerRegVarTypes]
+  [representations : (& ir.CompilerIrRepresentationIndex)]) : live.CompilerLiveI64Set
   (match func
     [(Function _ _ _ _ blocks _ _)
       (let
@@ -25722,6 +25829,7 @@
           (compiler-reg-group-vars-from-types
             type-segment-bases
             types
+            representations
             (&
               (compiler-reg-group-vars-blocks
                 (live.compiler-live-set-empty)
@@ -28641,8 +28749,9 @@
   [convention : cabi.CompilerCallConvention]
   [type-segment-bases : i64]
   [value : (& ir.CompilerIrValue)]
-  [types : CompilerRegVarTypes]) : bool
-  (if (compiler-reg-call-arg-float? value types)
+  [types : CompilerRegVarTypes]
+  [representations : (& ir.CompilerIrRepresentationIndex)]) : bool
+  (if (compiler-reg-call-arg-float? value types representations)
     (cabi.compiler-abi-arg-banks-independent? target-abi convention)
     (match value
       [(Var id)
@@ -28650,7 +28759,7 @@
           [(Some ty)
             (compiler-reg-type-register-group?
               type-segment-bases
-              (& (compiler-reg-var-types-representations types))
+              representations
               (& ty))]
           [(No) false])]
       [_ false])))
@@ -28661,6 +28770,7 @@
   [target-abi : cabi.CompilerRegTargetAbi]
   [type-segment-bases : i64]
   [types : CompilerRegVarTypes]
+  [representations : (& ir.CompilerIrRepresentationIndex)]
   [convention : cabi.CompilerCallConvention]
   [pool : (& CompilerRegIdSeq)]
   [value : (& ir.CompilerIrValue)]
@@ -28674,11 +28784,12 @@
     convention
     type-segment-bases
     value
-    types)
+    types
+    representations)
     false
     (begin
       (unless
-        (compiler-reg-call-arg-float? value types)
+        (compiler-reg-call-arg-float? value types representations)
         (compiler-reg-arg-pref-value!
           target-abi
           convention
@@ -28695,6 +28806,7 @@
   [target-abi : cabi.CompilerRegTargetAbi]
   [type-segment-bases : i64]
   [types : CompilerRegVarTypes]
+  [representations : (& ir.CompilerIrRepresentationIndex)]
   [convention : cabi.CompilerCallConvention]
   [pool : (& CompilerRegIdSeq)]
   [args : (& ir.CompilerIrCallArgs)]
@@ -28715,6 +28827,7 @@
             target-abi
             type-segment-bases
             types
+            representations
             convention
             pool
             (& a)
@@ -28730,6 +28843,7 @@
           target-abi
           type-segment-bases
           types
+          representations
           convention
           pool
           (& pair.first)
@@ -28744,6 +28858,7 @@
               target-abi
               type-segment-bases
               types
+              representations
               convention
               pool
               (& pair.second)
@@ -28764,6 +28879,7 @@
                 target-abi
                 type-segment-bases
                 types
+                representations
                 convention
                 pool
                 (& (array-ref values i))
@@ -28779,6 +28895,7 @@
   [target-abi : cabi.CompilerRegTargetAbi]
   [type-segment-bases : i64]
   [types : CompilerRegVarTypes]
+  [representations : (& ir.CompilerIrRepresentationIndex)]
   [convention : cabi.CompilerCallConvention]
   [pool : (& CompilerRegIdSeq)]
   [args : (& ir.CompilerIrCallArgs)]
@@ -28790,6 +28907,7 @@
     target-abi
     type-segment-bases
     types
+    representations
     convention
     pool
     args
@@ -28808,6 +28926,7 @@
   [target-abi : cabi.CompilerRegTargetAbi]
   [type-segment-bases : i64]
   [types : CompilerRegVarTypes]
+  [representations : (& ir.CompilerIrRepresentationIndex)]
   [pool : (& CompilerRegIdSeq)]
   [instr : (& ir.CompilerIrInstr)]
   [prefs : (&mut prefs (__tl_dyn-array i64))]
@@ -28820,6 +28939,7 @@
         target-abi
         type-segment-bases
         types
+        representations
         (compiler-reg-call-instr-convention instr)
         pool
         args
@@ -28832,6 +28952,7 @@
         target-abi
         type-segment-bases
         types
+        representations
         (compiler-reg-call-instr-convention instr)
         pool
         (& payload.args)
@@ -28844,6 +28965,7 @@
         target-abi
         type-segment-bases
         types
+        representations
         (compiler-reg-call-instr-convention instr)
         pool
         (& payload.args)
@@ -28856,6 +28978,7 @@
         target-abi
         type-segment-bases
         types
+        representations
         (compiler-reg-call-instr-convention instr)
         pool
         (& payload.args)
@@ -28868,6 +28991,7 @@
         target-abi
         type-segment-bases
         types
+        representations
         (compiler-reg-call-instr-convention instr)
         pool
         args
@@ -28881,6 +29005,7 @@
         target-abi
         type-segment-bases
         types
+        representations
         (compiler-reg-call-instr-convention instr)
         pool
         (& payload.args)
@@ -29021,6 +29146,7 @@
   [target-abi : cabi.CompilerRegTargetAbi]
   [type-segment-bases : i64]
   [types : CompilerRegVarTypes]
+  [representations : (& ir.CompilerIrRepresentationIndex)]
   [pool : (& CompilerRegIdSeq)]
   [instrs : (& instrs ir.CompilerIrInstrSeq)]
   [prefs : (&mut prefs (__tl_dyn-array i64))]
@@ -29035,6 +29161,7 @@
         target-abi
         type-segment-bases
         types
+        representations
         pool
         (& (array-ref slots index))
         prefs
@@ -29047,6 +29174,7 @@
   [target-abi : cabi.CompilerRegTargetAbi]
   [type-segment-bases : i64]
   [types : CompilerRegVarTypes]
+  [representations : (& ir.CompilerIrRepresentationIndex)]
   [pool : (& CompilerRegIdSeq)]
   [blocks : (& ir.CompilerIrBlockList)]
   [prefs : (&mut prefs (__tl_dyn-array i64))]
@@ -29064,6 +29192,7 @@
                 target-abi
                 type-segment-bases
                 types
+                representations
                 pool
                 (& instrs)
                 prefs
@@ -29078,6 +29207,7 @@
   [target-abi : cabi.CompilerRegTargetAbi]
   [type-segment-bases : i64]
   [types : CompilerRegVarTypes]
+  [representations : (& ir.CompilerIrRepresentationIndex)]
   [func : (& ir.CompilerIrFunction)]
   [coalesce : (& coalesce CompilerRegCoalesceMap)]
   [n : i64]
@@ -29113,6 +29243,7 @@
               target-abi
               type-segment-bases
               types
+              representations
               (& pool)
               blocks
               (&mut prefs)
@@ -29183,6 +29314,7 @@
   [pool : (& CompilerRegIdSeq)]
   [values : (& (__tl_dyn-array ir.CompilerIrValue))]
   [types : CompilerRegVarTypes]
+  [representations : (& ir.CompilerIrRepresentationIndex)]
   [float-idx : i64]
   [position : i64]
   [prefs : (&mut prefs (__tl_dyn-array i64))]
@@ -29191,7 +29323,8 @@
     (let
       [value : ir.CompilerIrValue
         (owned_view.compiler-owned-element-view values i)]
-      [is-float : bool (compiler-reg-call-arg-float? (& value) types)]
+      [is-float : bool
+        (compiler-reg-call-arg-float? (& value) types representations)]
       (compiler-reg-float-arg-pref-value!
         target-abi
         convention
@@ -29215,6 +29348,7 @@
   [pool : (& CompilerRegIdSeq)]
   [args : (& ir.CompilerIrCallArgs)]
   [types : CompilerRegVarTypes]
+  [representations : (& ir.CompilerIrRepresentationIndex)]
   [position : i64]
   [prefs : (&mut prefs (__tl_dyn-array i64))]
   [parents : (& parents (__tl_dyn-array i64))]) : unit
@@ -29226,14 +29360,15 @@
         convention
         pool
         (& a)
-        (compiler-reg-call-arg-float? (& a) types)
+        (compiler-reg-call-arg-float? (& a) types representations)
         0
         position
         prefs
         parents)]
     [(Two pair)
       (let
-        [a-float : bool (compiler-reg-call-arg-float? (& pair.first) types)]
+        [a-float : bool
+          (compiler-reg-call-arg-float? (& pair.first) types representations)]
         (compiler-reg-float-arg-pref-value!
           target-abi
           convention
@@ -29249,7 +29384,7 @@
           convention
           pool
           (& pair.second)
-          (compiler-reg-call-arg-float? (& pair.second) types)
+          (compiler-reg-call-arg-float? (& pair.second) types representations)
           (if a-float
             1
             0)
@@ -29265,6 +29400,7 @@
             pool
             values
             types
+            representations
             0
             position
             prefs
@@ -29276,6 +29412,7 @@
   [pool : (& CompilerRegIdSeq)]
   [instr : (& ir.CompilerIrInstr)]
   [types : CompilerRegVarTypes]
+  [representations : (& ir.CompilerIrRepresentationIndex)]
   [prefs : (&mut prefs (__tl_dyn-array i64))]
   [parents : (& parents (__tl_dyn-array i64))]) : unit
   (match instr
@@ -29286,6 +29423,7 @@
         pool
         args
         types
+        representations
         0
         prefs
         parents)]
@@ -29296,6 +29434,7 @@
         pool
         (& payload.args)
         types
+        representations
         0
         prefs
         parents)]
@@ -29306,6 +29445,7 @@
         pool
         (& payload.args)
         types
+        representations
         0
         prefs
         parents)]
@@ -29316,6 +29456,7 @@
         pool
         (& payload.args)
         types
+        representations
         0
         prefs
         parents)]
@@ -29326,6 +29467,7 @@
         pool
         args
         types
+        representations
         1
         prefs
         parents)]
@@ -29336,6 +29478,7 @@
         pool
         (& payload.args)
         types
+        representations
         1
         prefs
         parents)]
@@ -29346,6 +29489,7 @@
   [pool : (& CompilerRegIdSeq)]
   [instrs : (& instrs ir.CompilerIrInstrSeq)]
   [types : CompilerRegVarTypes]
+  [representations : (& ir.CompilerIrRepresentationIndex)]
   [prefs : (&mut prefs (__tl_dyn-array i64))]
   [parents : (& parents (__tl_dyn-array i64))]) : unit
   (let
@@ -29357,6 +29501,7 @@
         pool
         (& (array-ref slots i))
         types
+        representations
         prefs
         parents))))
 
@@ -29365,6 +29510,7 @@
   [pool : (& CompilerRegIdSeq)]
   [blocks : (& ir.CompilerIrBlockList)]
   [types : CompilerRegVarTypes]
+  [representations : (& ir.CompilerIrRepresentationIndex)]
   [prefs : (&mut prefs (__tl_dyn-array i64))]
   [parents : (& parents (__tl_dyn-array i64))]) : unit
   (match blocks
@@ -29379,6 +29525,7 @@
                 pool
                 (& instrs)
                 types
+                representations
                 prefs
                 parents)])))]))
 
@@ -29386,6 +29533,7 @@
   [target-abi : cabi.CompilerRegTargetAbi]
   [func : (& ir.CompilerIrFunction)]
   [types : CompilerRegVarTypes]
+  [representations : (& ir.CompilerIrRepresentationIndex)]
   [coalesce : (& coalesce CompilerRegCoalesceMap)]
   [n : i64]) : (__tl_dyn-array i64)
   (let
@@ -29399,6 +29547,7 @@
           pool
           (& blocks)
           types
+          representations
           (&mut prefs)
           parents)])
     prefs))
@@ -29452,6 +29601,7 @@
   [convention : cabi.CompilerCallConvention]
   [values : (& (__tl_dyn-array ir.CompilerIrValue))]
   [types : CompilerRegVarTypes]
+  [representations : (& ir.CompilerIrRepresentationIndex)]
   [float-idx : i64]
   [position : i64]
   [parents : (& parents (__tl_dyn-array i64))]
@@ -29460,7 +29610,8 @@
     (let
       [value : ir.CompilerIrValue
         (owned_view.compiler-owned-element-view values i)]
-      [is-float : bool (compiler-reg-call-arg-float? (& value) types)]
+      [is-float : bool
+        (compiler-reg-call-arg-float? (& value) types representations)]
       (compiler-reg-float-arg-demote-value!
         target-abi
         convention
@@ -29482,6 +29633,7 @@
   [convention : cabi.CompilerCallConvention]
   [args : (& ir.CompilerIrCallArgs)]
   [types : CompilerRegVarTypes]
+  [representations : (& ir.CompilerIrRepresentationIndex)]
   [position : i64]
   [parents : (& parents (__tl_dyn-array i64))]
   [assignments : CompilerRegAssignmentTable]) : unit
@@ -29492,14 +29644,15 @@
         target-abi
         convention
         (& a)
-        (compiler-reg-call-arg-float? (& a) types)
+        (compiler-reg-call-arg-float? (& a) types representations)
         0
         position
         parents
         assignments)]
     [(Two pair)
       (let
-        [a-float : bool (compiler-reg-call-arg-float? (& pair.first) types)]
+        [a-float : bool
+          (compiler-reg-call-arg-float? (& pair.first) types representations)]
         (compiler-reg-float-arg-demote-value!
           target-abi
           convention
@@ -29513,7 +29666,7 @@
           target-abi
           convention
           (& pair.second)
-          (compiler-reg-call-arg-float? (& pair.second) types)
+          (compiler-reg-call-arg-float? (& pair.second) types representations)
           (if a-float
             1
             0)
@@ -29528,6 +29681,7 @@
             convention
             values
             types
+            representations
             0
             position
             parents
@@ -29538,6 +29692,7 @@
   [target-abi : cabi.CompilerRegTargetAbi]
   [instr : (& ir.CompilerIrInstr)]
   [types : CompilerRegVarTypes]
+  [representations : (& ir.CompilerIrRepresentationIndex)]
   [parents : (& parents (__tl_dyn-array i64))]
   [assignments : CompilerRegAssignmentTable]) : unit
   (match instr
@@ -29547,6 +29702,7 @@
         (compiler-reg-call-instr-convention instr)
         args
         types
+        representations
         0
         parents
         assignments)]
@@ -29556,6 +29712,7 @@
         (compiler-reg-call-instr-convention instr)
         (& payload.args)
         types
+        representations
         0
         parents
         assignments)]
@@ -29565,6 +29722,7 @@
         (compiler-reg-call-instr-convention instr)
         (& payload.args)
         types
+        representations
         0
         parents
         assignments)]
@@ -29574,6 +29732,7 @@
         (compiler-reg-call-instr-convention instr)
         (& payload.args)
         types
+        representations
         0
         parents
         assignments)]
@@ -29583,6 +29742,7 @@
         (compiler-reg-call-instr-convention instr)
         args
         types
+        representations
         1
         parents
         assignments)]
@@ -29592,6 +29752,7 @@
         (compiler-reg-call-instr-convention instr)
         (& payload.args)
         types
+        representations
         1
         parents
         assignments)]
@@ -29601,6 +29762,7 @@
   [target-abi : cabi.CompilerRegTargetAbi]
   [instrs : (& instrs ir.CompilerIrInstrSeq)]
   [types : CompilerRegVarTypes]
+  [representations : (& ir.CompilerIrRepresentationIndex)]
   [parents : (& parents (__tl_dyn-array i64))]
   [assignments : CompilerRegAssignmentTable]) : unit
   (let
@@ -29611,6 +29773,7 @@
         target-abi
         (& (array-ref slots i))
         types
+        representations
         parents
         assignments))))
 
@@ -29618,6 +29781,7 @@
   [target-abi : cabi.CompilerRegTargetAbi]
   [blocks : (& ir.CompilerIrBlockList)]
   [types : CompilerRegVarTypes]
+  [representations : (& ir.CompilerIrRepresentationIndex)]
   [parents : (& parents (__tl_dyn-array i64))]
   [assignments : CompilerRegAssignmentTable]) : unit
   (match blocks
@@ -29631,6 +29795,7 @@
                 target-abi
                 (& instrs)
                 types
+                representations
                 parents
                 assignments)])))]))
 
@@ -29638,6 +29803,7 @@
   [target-abi : cabi.CompilerRegTargetAbi]
   [func : (& ir.CompilerIrFunction)]
   [types : CompilerRegVarTypes]
+  [representations : (& ir.CompilerIrRepresentationIndex)]
   [coalesce : (& coalesce CompilerRegCoalesceMap)]
   [assignments : CompilerRegAssignmentTable]) : unit
   (match func
@@ -29646,6 +29812,7 @@
         target-abi
         (& blocks)
         types
+        representations
         coalesce.parents
         assignments)]))
 
@@ -29890,6 +30057,7 @@
   [params : (& ir.CompilerIrParamSeq)]
   [blocks : (& ir.CompilerIrBlockList)]
   [type-info : CompilerRegVarTypes]
+  [representations : (& ir.CompilerIrRepresentationIndex)]
   [group-vars : (& live.CompilerLiveI64Set)]
   [addressable : (& live.CompilerLiveI64Set)]
   [vars : i64]) : live.CompilerLiveI64Set
@@ -29940,6 +30108,7 @@
                               (compiler-reg-var-register-group-has-sse?
                                 type-segment-bases
                                 type-info
+                                representations
                                 pdst)))
                           (set! (array-ref ok pdst) 1)
                           (+= pack-count 1))]
@@ -30751,6 +30920,7 @@
   [type-segment-bases : i64]
   [v : i64]
   [type-info : CompilerRegVarTypes]
+  [representations : (& ir.CompilerIrRepresentationIndex)]
   [group-vars : (& group-vars live.CompilerLiveI64Set)]
   [excluded : (& excluded live.CompilerLiveI64Set)]
   [starts : (& starts (__tl_dyn-array i64))]
@@ -30761,7 +30931,11 @@
     (not (live.compiler-live-set-contains? excluded v))
     (not (array-ref poisoned v))
     (not
-      (compiler-reg-var-register-group-has-sse? type-segment-bases type-info v))
+      (compiler-reg-var-register-group-has-sse?
+        type-segment-bases
+        type-info
+        representations
+        v))
     (>= (array-ref starts v) 0)
     (not (compiler-reg-assignment-table-assigned? assignments v))))
 
@@ -31022,6 +31196,7 @@
   [type-segment-bases : i64]
   [func : (& ir.CompilerIrFunction)]
   [type-info : CompilerRegVarTypes]
+  [representations : (& ir.CompilerIrRepresentationIndex)]
   [group-vars : (& live.CompilerLiveI64Set)]
   [starts : (& (__tl_dyn-array i64))]) : CompilerRegGroupPairStatic
   (if (= (live.compiler-live-set-word-count group-vars) 0)
@@ -31042,6 +31217,7 @@
               params
               blocks
               type-info
+              representations
               group-vars
               (& addr-groups)
               vars)]
@@ -31094,6 +31270,7 @@
 (define (compiler-reg-group-pair-any-eligible?
   [type-segment-bases : i64]
   [type-info : CompilerRegVarTypes]
+  [representations : (& ir.CompilerIrRepresentationIndex)]
   [group-vars : (& live.CompilerLiveI64Set)]
   [starts : (& (__tl_dyn-array i64))]
   [assignments : CompilerRegAssignmentTable]
@@ -31112,6 +31289,7 @@
               type-segment-bases
               v
               type-info
+              representations
               group-vars
               (& static-info.excluded)
               starts
@@ -31125,6 +31303,7 @@
   [target-abi : cabi.CompilerRegTargetAbi]
   [func : (& ir.CompilerIrFunction)]
   [type-info : CompilerRegVarTypes]
+  [representations : (& ir.CompilerIrRepresentationIndex)]
   [group-vars : (& live.CompilerLiveI64Set)]
   [interval-index : (& interval-index CompilerRegIntervalIndex)]
   [assignments : CompilerRegAssignmentTable]
@@ -31171,6 +31350,7 @@
                 type-segment-bases
                 v
                 type-info
+                representations
                 group-vars
                 (& static-info.excluded)
                 starts
@@ -31182,6 +31362,7 @@
                   target-abi
                   (array-ref static-info.heads v)
                   type-info
+                  representations
                   group-vars
                   (& static-info.param-vars)
                   (& static-info.excluded)
@@ -31306,6 +31487,7 @@
   [target-abi : cabi.CompilerRegTargetAbi]
   [head : i64]
   [type-info : CompilerRegVarTypes]
+  [representations : (& ir.CompilerIrRepresentationIndex)]
   [group-vars : (& group-vars live.CompilerLiveI64Set)]
   [param-vars : (& param-vars live.CompilerLiveI64Set)]
   [excluded : (& excluded live.CompilerLiveI64Set)]
@@ -31332,6 +31514,7 @@
         type-segment-bases
         w
         type-info
+        representations
         group-vars
         excluded
         starts
@@ -32561,6 +32744,7 @@
   [func : (& ir.CompilerIrFunction)]
   [liveness-handle : (& CompilerRegLivenessHandle)]
   [type-info : CompilerRegVarTypes]
+  [representations : (& ir.CompilerIrRepresentationIndex)]
   [interval-index : (& CompilerRegIntervalIndex)]
   [ineligible : (& live.CompilerLiveI64Set)]
   [ignore-single-cold-call? : bool]
@@ -32604,6 +32788,7 @@
         type-segment-bases
         func
         type-info
+        representations
         (live.clone-compiler-live-i64-set (& scan-group-seed)))]
     [vector-mask-defs : live.CompilerLiveUseDef
       (if scan-has-vector-mask?
@@ -32771,6 +32956,7 @@
   [type-segment-bases : i64]
   [func : (& ir.CompilerIrFunction)]
   [type-info : CompilerRegVarTypes]
+  [representations : (& ir.CompilerIrRepresentationIndex)]
   [intervals : CompilerRegIntervalSeq]
   [interval-index : (& interval-index CompilerRegIntervalIndex)]
   [assignment-table : CompilerRegAssignmentTable]
@@ -32944,6 +33130,7 @@
         target-abi
         type-segment-bases
         type-info
+        representations
         func
         (& coalesce)
         (array-length interval-index.starts)
@@ -32954,6 +33141,7 @@
           target-abi
           func
           type-info
+          representations
           (& coalesce)
           (array-length interval-index.starts))
         (__tl_make-array i64 0))]
@@ -32966,7 +33154,7 @@
         [(Function _ params _ _ _ _ _)
           (compiler-reg-param-entry-forbidden
             type-segment-bases
-            (& (compiler-reg-var-types-representations type-info))
+            representations
             target-abi
             params
             coalesce.parents
@@ -33185,6 +33373,7 @@
           target-abi
           func
           type-info
+          representations
           (& coalesce)
           scalar-assignments)
         unit)]
@@ -33325,12 +33514,14 @@
                 type-segment-bases
                 func
                 type-info
+                representations
                 (& prepared.group-vars)
                 (& interval-index.starts)))
             (set! lazy.group-pair-ready? true))
           (if (compiler-reg-group-pair-any-eligible?
             type-segment-bases
             type-info
+            representations
             (& prepared.group-vars)
             (& interval-index.starts)
             final-assignments
@@ -33342,6 +33533,7 @@
                 target-abi
                 func
                 type-info
+                representations
                 (& prepared.group-vars)
                 interval-index
                 final-assignments
@@ -33388,6 +33580,7 @@
             type-segment-bases
             func
             type-info
+            representations
             retry-intervals
             interval-index
             saved-assignment-table
@@ -33427,7 +33620,7 @@
                     type-segment-bases
                     target-abi
                     params
-                    (& (compiler-reg-var-types-representations type-info))
+                    representations
                     (& refs)
                     entry
                     fn-vars
@@ -33436,7 +33629,7 @@
                     type-segment-bases
                     target-abi
                     params
-                    (& (compiler-reg-var-types-representations type-info))
+                    representations
                     (& refs)
                     entry
                     fn-vars
@@ -33565,6 +33758,7 @@
   [func : (& ir.CompilerIrFunction)]
   [liveness-handle : (& CompilerRegLivenessHandle)]
   [type-info : CompilerRegVarTypes]
+  [representations : (& ir.CompilerIrRepresentationIndex)]
   [intervals : CompilerRegIntervalSeq]
   [interval-index : (& CompilerRegIntervalIndex)]
   [assignment-table : CompilerRegAssignmentTable]
@@ -33584,6 +33778,7 @@
         func
         liveness-handle
         type-info
+        representations
         interval-index
         (& ineligible)
         ignore-single-cold-call?
@@ -33598,6 +33793,7 @@
       type-segment-bases
       func
       type-info
+      representations
       intervals
       interval-index
       assignment-table
@@ -33631,7 +33827,6 @@
     [type-info : CompilerRegVarTypes
       (compiler-reg-function-var-types-with-representations-and-metrics
         func
-        representations
         metrics)]
     [liveness-handle : CompilerRegLivenessHandle
       (compiler-reg-liveness-handle-make
@@ -33679,6 +33874,7 @@
               type-segment-bases
               func
               type-info
+              representations
               target-abi)]
           [structural-ineligible : live.CompilerLiveI64Set
             (if has-private-params?
@@ -33714,6 +33910,7 @@
               func
               (& liveness-handle)
               type-info
+              representations
               intervals
               (& interval-index)
               (compiler-reg-assignment-table-make vars)
@@ -33730,7 +33927,7 @@
               [param-plan : CompilerRegParamAssignPlan
                 (compiler-reg-param-assign-plan
                   type-segment-bases
-                  (& (compiler-reg-var-types-representations type-info))
+                  representations
                   target-abi
                   func
                   (& interval-index)
@@ -33748,6 +33945,7 @@
                     func
                     (& liveness-handle)
                     type-info
+                    representations
                     intervals
                     (& interval-index)
                     preassignments
@@ -34030,6 +34228,7 @@
   [split-from : i64]
   [cold-split? : bool]
   [type-info : CompilerRegVarTypes]
+  [representations : (& ir.CompilerIrRepresentationIndex)]
   [forced-assignments : CompilerRegAssignmentTable]
   [capture-base? : bool]
   [defer-post? : bool]) : CompilerRegScalarInitial
@@ -34074,6 +34273,7 @@
               type-segment-bases
               func
               type-info
+              representations
               target-abi)]
           [base-ineligible : live.CompilerLiveI64Set
             (if (>= forced-spill-from 0)
@@ -34091,7 +34291,7 @@
           [param-plan : CompilerRegParamAssignPlan
             (compiler-reg-param-assign-plan
               type-segment-bases
-              (& (compiler-reg-var-types-representations type-info))
+              representations
               target-abi
               func
               (& interval-index)
@@ -34115,6 +34315,7 @@
                     func
                     (& liveness-handle)
                     type-info
+                    representations
                     (& interval-index)
                     (& ineligible)
                     cold-split?
@@ -34132,6 +34333,7 @@
                     type-segment-bases
                     func
                     type-info
+                    representations
                     intervals
                     (& interval-index)
                     preassignments
@@ -34200,6 +34402,7 @@
   [func : (& ir.CompilerIrFunction)]
   [temp-start : i64]
   [ti : CompilerRegVarTypes]
+  [representations : (& ir.CompilerIrRepresentationIndex)]
   [_advisory-sink : cdiag.CompilerAdvisorySink]) : CompilerRegPlanAndSplitResult
   (let
     [cold-split? : bool (>= temp-start 0)]
@@ -34215,6 +34418,7 @@
         -1
         cold-split?
         ti
+        representations
         (compiler-reg-assignment-table-empty)
         true
         true)]
@@ -34230,6 +34434,7 @@
         abi
         func
         ti
+        representations
         (& init.plan)
         temp-start
         (& init.ep-live)
@@ -34258,6 +34463,7 @@
           abi
           func
           ti
+          representations
           assign
           temp-start
           (& init.ep-live)
@@ -34323,6 +34529,7 @@
   [func : (& ir.CompilerIrFunction)]
   [temp-start : i64]
   [ti : CompilerRegVarTypes]
+  [representations : (& ir.CompilerIrRepresentationIndex)]
   [advisory-sink : cdiag.CompilerAdvisorySink]) : CompilerRegCallHoleSplit
   (compiler-reg-plan-and-split-scalar-with-ep-live
     tsb
@@ -34330,18 +34537,18 @@
     func
     temp-start
     ti
+    representations
     advisory-sink).split)
 
 (define (compiler-reg-plan-function-stack-only-with-representations-and-metrics
   [func : (& ir.CompilerIrFunction)]
-  [representations : (& ir.CompilerIrRepresentationIndex)]
+  [_representations : (& ir.CompilerIrRepresentationIndex)]
   [metrics : profile_state.CompilerProfileMetrics]
   [color-slots? : bool]) : CompilerRegPlan
   (let
     [type-info : CompilerRegVarTypes
       (compiler-reg-function-var-types-with-representations-and-metrics
         func
-        representations
         metrics)]
     ;; The stack-only opt0/opt1 path skips scalar register allocation. When
     ;; stack-slot coloring is off, intervals and memory-ineligibility are never
@@ -36398,7 +36605,7 @@
   [origins : (& CompilerRegColorOrigins)]
   [type-segment-bases : i64]
   [params : (& ir.CompilerIrParamSeq)]
-  [representations : ir.CompilerIrRepresentationIndex]
+  [representations : (& ir.CompilerIrRepresentationIndex)]
   [blocks : (& ir.CompilerIrBlockList)]
   [intervals : (& CompilerRegIntervalSeq)]
   [slot-ends : (&mut slot-ends (__tl_dyn-array i64))]
@@ -36541,7 +36748,6 @@
     (compiler-reg-var-types-new
       present
       items
-      (compiler-reg-var-types-representations types)
       (compiler-reg-var-types-metrics types))))
 
 ;; Spilled scalars are dropped: the id remap re-homes them, so emission's
@@ -38577,6 +38783,7 @@
   [origins : (& CompilerRegColorOrigins)]
   [type-segment-bases : i64]
   [plan : (& CompilerRegPlan)]
+  [representations : (& ir.CompilerIrRepresentationIndex)]
   [group-vars : (& live.CompilerLiveI64Set)]
   [params : (& ir.CompilerIrParamSeq)]
   [blocks : (& ir.CompilerIrBlockList)]
@@ -38597,6 +38804,7 @@
           origins
           type-segment-bases
           plan
+          representations
           group-vars
           params
           blocks
@@ -38613,6 +38821,7 @@
       origins
       type-segment-bases
       plan
+      representations
       group-vars
       params
       blocks
@@ -38740,6 +38949,7 @@
   [origins : (& CompilerRegColorOrigins)]
   [type-segment-bases : i64]
   [plan : (& CompilerRegPlan)]
+  [representations : (& ir.CompilerIrRepresentationIndex)]
   [group-vars : (& live.CompilerLiveI64Set)]
   [params : (& ir.CompilerIrParamSeq)]
   [blocks : (& ir.CompilerIrBlockList)]
@@ -38781,6 +38991,7 @@
               params
               blocks
               (compiler-reg-plan-types plan)
+              representations
               group-vars
               (& addr-groups)
               vars)
@@ -39169,8 +39380,7 @@
             origins
             type-segment-bases
             params
-            (compiler-reg-var-types-representations
-              (compiler-reg-plan-types plan))
+            representations
             blocks
             intervals
             (&mut slot-ends)
@@ -39937,7 +40147,6 @@
         (compiler-reg-var-types-new
           present
           items
-          (compiler-reg-var-types-representations base)
           (compiler-reg-var-types-metrics base))))))
 
 (define (compiler-reg-plan-with-call-save-rewrite
@@ -40509,7 +40718,6 @@
               (compiler-reg-var-types-new
                 present
                 types
-                (compiler-reg-var-types-representations base-types)
                 (compiler-reg-var-types-metrics base-types))
               assignments
               scratch-weights

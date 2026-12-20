@@ -670,14 +670,16 @@
 
 (define (compiler-backend-call-actual-type
   [types : compiler_regalloc.CompilerRegVarTypes]
+  [representations : (& compiler_ir_types.CompilerIrRepresentationIndex)]
   [value : (& compiler_ir_types.CompilerIrValue)]) : compiler_ast_types.AstType
-  (match (compiler_regalloc.compiler-reg-value-type types value)
+  (match (compiler_regalloc.compiler-reg-value-type types representations value)
     [(Some ty) ty]
     [(No) (I64)]))
 
 ;; The type of each argument value, in order.
 (define (compiler-backend-call-actual-param-types
   [types : compiler_regalloc.CompilerRegVarTypes]
+  [representations : (& compiler_ir_types.CompilerIrRepresentationIndex)]
   [args : (& compiler_ir_types.CompilerIrCallArgs)]) : compiler_ast_types.AstTypeList
   (let
     [count : i64 (compiler_ir_types.compiler-ir-call-args-count args)]
@@ -690,6 +692,7 @@
           (&
             (compiler-backend-call-actual-type
               types
+              representations
               (& (be_facts.compiler-backend-call-arg-at args index)))))))
     out))
 
@@ -710,7 +713,10 @@
         (compiler_ir_types.compiler-ir-call-args-count args)
         (be_facts.compiler-backend-type-list-count param-types)))
       param-types
-      (compiler-backend-call-actual-param-types types args))))
+      (compiler-backend-call-actual-param-types
+        types
+        (& (be_state.compiler-backend-program-index-representations index))
+        args))))
 
 (define (compiler-backend-stack-slots-for-size [size : i64]) : i64
   (if (<= size 0)
@@ -12364,7 +12370,12 @@
         [(Some param-types _) param-types]
         [(No) (compiler_ast_types.ast-type-list-new)])]
     [_
-      (match (compiler_regalloc.compiler-reg-value-type types func)
+      (match (compiler_regalloc.compiler-reg-value-type
+        types
+        (&
+          (be_state.compiler-backend-program-index-representations
+            program-index))
+        func)
         [(Some ty)
           (match (be_facts.compiler-backend-program-index-extern-signature
             type-segment-bases
@@ -12395,7 +12406,12 @@
         (compiler_ir_types.compiler-ir-call-args-count args)
         (be_facts.compiler-backend-type-list-count declared-param-types)))
       declared-param-types
-      (compiler-backend-call-actual-param-types types args))))
+      (compiler-backend-call-actual-param-types
+        types
+        (&
+          (be_state.compiler-backend-program-index-representations
+            program-index))
+        args))))
 
 (define (compiler-backend-spmd-private-vector-arg-reg [index : i64]) : String
   (if (and (>= index 0) (< index 8))

@@ -10320,6 +10320,7 @@
 ;; variable with no slot, or a pair with split words, gets -1.
 (define (frame-colors
   [bases : i64]
+  [representations : (& ir.CompilerIrRepresentationIndex)]
   [params : (& ir.CompilerIrParamSeq)]
   [splan : regalloc.CompilerRegPlan]
   [cs : (& r regalloc.CompilerRegCallSaveRewrite)]
@@ -10339,6 +10340,7 @@
               (regalloc.compiler-reg-group-vars-from-types
                 bases
                 (regalloc.compiler-reg-plan-types (& plan))
+                representations
                 (&
                   (regalloc.compiler-reg-group-vars-blocks
                     (live.compiler-live-set-empty)
@@ -10348,6 +10350,7 @@
           origins
           bases
           (& plan)
+          representations
           (& groups)
           params
           eff-blks
@@ -10450,7 +10453,6 @@
     [wt : regalloc.CompilerRegVarTypes
       (regalloc.compiler-reg-function-var-types-with-representations-and-metrics
         func
-        (& (bs.compiler-backend-program-index-representations pi))
         (bs.compiler-backend-state-metrics st))]
     [split : regalloc.CompilerRegCallHoleSplit
       (regalloc.compiler-reg-plan-and-split-scalar
@@ -10459,6 +10461,7 @@
         func
         temp-start
         wt
+        (& (bs.compiler-backend-program-index-representations pi))
         (bs.compiler-backend-state-advisory-sink st))]
     [fblks
       (match func
@@ -10490,7 +10493,13 @@
       (if color?
         (match func
           [(Function _ params _ _ _ _ _)
-            (frame-colors bases params splan (& cs) fblks)])
+            (frame-colors
+              bases
+              (& (bs.compiler-backend-program-index-representations pi))
+              params
+              splan
+              (& cs)
+              fblks)])
         (__tl_make-array i64 0))]
     (regalloc.compiler-reg-set-rbp-pool-enabled! false)
     (match cs

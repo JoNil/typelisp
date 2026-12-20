@@ -52,9 +52,7 @@
       (= (reg.compiler-reg-low-bit-index32 0x100000000) 32))))
 
 (define (compiler-reg-function-var-types [func : (& ir.CompilerIrFunction)]) : reg.CompilerRegVarTypes
-  (reg.compiler-reg-function-var-types-with-representations
-    func
-    (& (ir.compiler-ir-representation-index-empty))))
+  (reg.compiler-reg-function-var-types-with-representations func))
 
 ;; Plan one function to completion in a single call. The backend's first scalar
 ;; pass uses the same core but also captures the base state and defers the
@@ -72,6 +70,7 @@
     (- 0 1)
     (>= forced-spill-from 0)
     (compiler-reg-function-var-types func)
+    (& (ir.compiler-ir-representation-index-empty))
     (reg.compiler-reg-assignment-table-empty)
     false
     false).plan)
@@ -160,7 +159,8 @@
       (reg.compiler-reg-function-group-vars
         (ast.ast-node-pool-reader-type-segment-bases)
         (& func)
-        (compiler-reg-function-var-types (& func)))]
+        (compiler-reg-function-var-types (& func))
+        (& (ir.compiler-ir-representation-index-empty)))]
     (test.assert-true
       (live.compiler-live-set-contains? groups 2)
       "a forwarded indirect String result has storage for both words")))
@@ -348,7 +348,12 @@
           [lv : live.CompilerFunctionLiveness
             (live.compiler-live-analyze-function-edge-precise func)]
           [inelig : live.CompilerLiveI64Set
-            (reg.compiler-reg-ineligible-vars-non-params tsb func ti abi)]
+            (reg.compiler-reg-ineligible-vars-non-params
+              tsb
+              func
+              ti
+              (& (ir.compiler-ir-representation-index-empty))
+              abi)]
           [prep : reg.CompilerRegPlanPrepared
             (reg.compiler-reg-plan-prepared-empty)]
           [scan : reg.CompilerRegPlanScan
@@ -391,6 +396,7 @@
               abi
               func
               ti
+              (& (ir.compiler-ir-representation-index-empty))
               (& plan)
               temp-start
               (& lv)
@@ -1699,6 +1705,7 @@
           (& func)
           (- 0 1)
           type-info
+          (& (ir.compiler-ir-representation-index-empty))
           (cdiag.compiler-advisory-sink-new))]
       [split-plan : reg.CompilerRegPlan
         (reg.compiler-reg-call-hole-split-plan split-res)]
@@ -2145,6 +2152,7 @@
         abi
         func
         ti
+        (& (ir.compiler-ir-representation-index-empty))
         (& init.plan)
         (- 0 1)
         (& init.ep-live)
@@ -2194,6 +2202,7 @@
           (- 0 1)
           false
           ti-pool
+          (& (ir.compiler-ir-representation-index-empty))
           (reg.compiler-reg-assignment-table-empty)
           true
           false)]
@@ -2244,6 +2253,7 @@
           (- 0 1)
           false
           ti-pool
+          (& (ir.compiler-ir-representation-index-empty))
           (reg.compiler-reg-assignment-table-empty)
           true
           false)]
@@ -2307,6 +2317,7 @@
           (- 0 1)
           false
           ti-cu
+          (& (ir.compiler-ir-representation-index-empty))
           (reg.compiler-reg-assignment-table-empty)
           true
           false)]
@@ -2367,6 +2378,7 @@
           (- 0 1)
           false
           ti-mm
+          (& (ir.compiler-ir-representation-index-empty))
           (reg.compiler-reg-assignment-table-empty)
           true
           false)]
@@ -2436,6 +2448,7 @@
           (- 0 1)
           false
           ti
+          (& (ir.compiler-ir-representation-index-empty))
           (reg.compiler-reg-assignment-table-empty)
           true
           false)]
@@ -2515,6 +2528,7 @@
           (- 0 1)
           false
           ti
+          (& (ir.compiler-ir-representation-index-empty))
           (reg.compiler-reg-assignment-table-empty)
           true
           false)]
@@ -2584,6 +2598,7 @@
           Linux
           (& func)
           ti
+          (& (ir.compiler-ir-representation-index-empty))
           (& plan-lk)
           (- 0 1)
           (& init.ep-live)
@@ -2635,6 +2650,7 @@
           (- 0 1)
           false
           ti
+          (& (ir.compiler-ir-representation-index-empty))
           (reg.compiler-reg-assignment-table-empty)
           true
           false)]
@@ -2664,6 +2680,7 @@
           (- 0 1)
           false
           ti
+          (& (ir.compiler-ir-representation-index-empty))
           (reg.compiler-reg-assignment-table-empty)
           true
           false)]
@@ -2702,6 +2719,7 @@
           Linux
           (& func)
           ti
+          (& (ir.compiler-ir-representation-index-empty))
           (& plan-sh)
           (- 0 1)
           (& i-sh.ep-live)
@@ -2785,6 +2803,7 @@
           (- 0 1)
           false
           ti
+          (& (ir.compiler-ir-representation-index-empty))
           (reg.compiler-reg-assignment-table-empty)
           true
           false)]
@@ -2834,6 +2853,7 @@
           Linux
           (& func)
           ti
+          (& (ir.compiler-ir-representation-index-empty))
           (& plan-at)
           (- 0 1)
           (& i-at.ep-live)
@@ -2861,6 +2881,7 @@
           (- 0 1)
           false
           ti
+          (& (ir.compiler-ir-representation-index-empty))
           (reg.compiler-reg-assignment-table-empty)
           true
           false)]
@@ -2909,6 +2930,7 @@
           Linux
           (& func)
           ti
+          (& (ir.compiler-ir-representation-index-empty))
           (& plan-af)
           (- 0 1)
           (& i-after.ep-live)
@@ -2961,6 +2983,7 @@
           (- 0 1)
           false
           ti
+          (& (ir.compiler-ir-representation-index-empty))
           (reg.compiler-reg-assignment-table-empty)
           true
           false)]
@@ -3010,6 +3033,7 @@
           Linux
           (& func)
           ti
+          (& (ir.compiler-ir-representation-index-empty))
           (& init.plan)
           (- 0 1)
           (& init.ep-live)
@@ -3187,6 +3211,7 @@
               (- 0 1)
               false
               ti
+              (& (ir.compiler-ir-representation-index-empty))
               (reg.compiler-reg-assignment-table-empty)
               true
               false)]
@@ -3230,6 +3255,7 @@
               Linux
               func
               ti
+              (& (ir.compiler-ir-representation-index-empty))
               asgn
               (- 0 1)
               (& init.ep-live)
@@ -5659,6 +5685,7 @@
           func
           (- 0 1)
           ti
+          (& (ir.compiler-ir-representation-index-empty))
           (cdiag.compiler-advisory-sink-new))]
       (match (& sp)
         [(Split _ _ splan _ _) (test-rewritten-ir-no-interference? func splan)]))))
@@ -6466,6 +6493,7 @@
             Linux
             (ast.ast-node-pool-reader-type-segment-bases)
             (compiler-reg-function-var-types (& indirect-call-arg-function))
+            (& (ir.compiler-ir-representation-index-empty))
             (& indirect-call-arg-function)
             test-identity-coalesce
             4
@@ -7010,6 +7038,7 @@
             Windows
             (ast.ast-node-pool-reader-type-segment-bases)
             (compiler-reg-function-var-types (& win64-arg-result-pref-function))
+            (& (ir.compiler-ir-representation-index-empty))
             (& win64-arg-result-pref-function)
             test-identity-coalesce
             6
@@ -8834,6 +8863,7 @@
         target-abi
         (array-ref heads root)
         type-info
+        (& (ir.compiler-ir-representation-index-empty))
         group-vars
         param-vars
         excluded
@@ -12519,7 +12549,6 @@
     (reg.compiler-reg-var-types-new
       present
       types
-      (ir.compiler-ir-representation-index-empty)
       (profile_state.compiler-profile-state-metrics
         (profile_state.compiler-profile-state-new)))))
 
@@ -15067,6 +15096,7 @@
             (I64))
           (reg.compiler-reg-call-split-empty)
           0))
+      (& (ir.compiler-ir-representation-index-empty))
       (& (live.compiler-live-set-empty))
       (& params)
       (& (ir.compiler-ir-block-list-empty))
@@ -15137,6 +15167,7 @@
             (reg.compiler-reg-var-types-empty)
             (reg.compiler-reg-call-split-empty)
             0))
+        (& (ir.compiler-ir-representation-index-empty))
         (& (live.compiler-live-set-empty))
         (& params)
         (& blocks)
@@ -15510,6 +15541,7 @@
               (I64))
             (reg.compiler-reg-call-split-empty)
             0))
+        (& (ir.compiler-ir-representation-index-empty))
         (& (live.compiler-live-set-empty))
         (& params)
         (& blocks)
@@ -15707,7 +15739,7 @@
           (& (reg.compiler-reg-color-origins vars 0))
           (ast.ast-node-pool-reader-type-segment-bases)
           (& params)
-          (ir.compiler-ir-representation-index-empty)
+          (& (ir.compiler-ir-representation-index-empty))
           (& blocks)
           (& intervals)
           (&mut slots)
@@ -15975,9 +16007,10 @@
       (& (reg.compiler-reg-color-origins 14 0))
       (ast.ast-node-pool-reader-type-segment-bases)
       (& (ir.compiler-ir-param-seq-empty))
-      (if available?
-        (compiler-reg-sret-color-representations)
-        (ir.compiler-ir-representation-index-empty))
+      (&
+        (if available?
+          (compiler-reg-sret-color-representations)
+          (ir.compiler-ir-representation-index-empty)))
       (&
         (compiler-reg-sret-color-blocks
           ordinary?
@@ -16099,7 +16132,7 @@
           (& origins)
           (ast.ast-node-pool-reader-type-segment-bases)
           (& params)
-          (ir.compiler-ir-representation-index-empty)
+          (& (ir.compiler-ir-representation-index-empty))
           (& blocks)
           (& intervals)
           (&mut slots)
@@ -16652,6 +16685,7 @@
           (& (reg.compiler-reg-color-origins vars 0))
           (ast.ast-node-pool-reader-type-segment-bases)
           (& plan)
+          (& (ir.compiler-ir-representation-index-empty))
           (& (live.compiler-live-set-empty))
           (& params)
           (& blocks)
@@ -18155,7 +18189,6 @@
       [types : reg.CompilerRegVarTypes
         (reg.compiler-reg-function-var-types-with-representations-and-metrics
           (& func)
-          (& (ir.compiler-ir-representation-index-empty))
           (profile_state.compiler-profile-state-metrics state))]
       [plan : reg.CompilerRegPlan
         (reg.compiler-reg-plan-scalar-core-with-defer
@@ -18166,6 +18199,7 @@
           (- 0 1)
           false
           types
+          (& (ir.compiler-ir-representation-index-empty))
           (reg.compiler-reg-assignment-table-make 0)
           false
           false).plan]
@@ -19294,6 +19328,7 @@
     (& (reg.compiler-reg-color-origins vars 0))
     type-segment-bases
     (& plan)
+    (& (ir.compiler-ir-representation-index-empty))
     (& group-vars)
     (& params)
     (& blocks)
@@ -19797,6 +19832,7 @@
           (& (reg.compiler-reg-color-origins vars 0))
           (ast.ast-node-pool-reader-type-segment-bases)
           (& plan)
+          (& (ir.compiler-ir-representation-index-empty))
           (& (live.compiler-live-set-empty))
           (& params)
           (& blocks)
@@ -19875,6 +19911,7 @@
           (& (reg.compiler-reg-color-origins vars 0))
           (ast.ast-node-pool-reader-type-segment-bases)
           (& plan)
+          (& (ir.compiler-ir-representation-index-empty))
           (& (live.compiler-live-set-empty))
           (& pseq)
           (& blocks)
@@ -19950,6 +19987,7 @@
               (ast.AstType.String))
             (reg.compiler-reg-call-split-empty)
             0))
+        (& (ir.compiler-ir-representation-index-empty))
         (& gset)
         (& (ir.compiler-ir-param-seq-empty))
         (& (ir.compiler-ir-block-list-empty))
@@ -19974,6 +20012,7 @@
             gtypes
             (reg.compiler-reg-call-split-empty)
             0))
+        (& (ir.compiler-ir-representation-index-empty))
         (& gset)
         (& (ir.compiler-ir-param-seq-empty))
         (& (ir.compiler-ir-block-list-empty))
@@ -20010,6 +20049,7 @@
               (ast.AstType.String))
             (reg.compiler-reg-call-split-empty)
             0))
+        (& (ir.compiler-ir-representation-index-empty))
         (& (live.compiler-live-set1 0))
         (& (ir.compiler-ir-param-seq-empty))
         (& (ir.compiler-ir-block-list-empty))
@@ -20106,6 +20146,7 @@
           (& (reg.compiler-reg-color-origins vars 0))
           bases
           (& const-plan)
+          (& (ir.compiler-ir-representation-index-empty))
           (& (live.compiler-live-set1 0))
           (& pseq)
           (& blocks)
@@ -20216,6 +20257,7 @@
           (& (reg.compiler-reg-color-origins vars 0))
           bases
           (& plan)
+          (& (ir.compiler-ir-representation-index-empty))
           (& gvars)
           (& pseq)
           (& fblocks)
@@ -20353,6 +20395,7 @@
             gtypes
             (reg.compiler-reg-call-split-empty)
             0))
+        (& (ir.compiler-ir-representation-index-empty))
         (& gset)
         (& (ir.compiler-ir-param-seq-empty))
         (& phi-blocks)
@@ -20746,6 +20789,7 @@
           vtypes
           (reg.compiler-reg-call-split-empty)
           0))
+      (& (ir.compiler-ir-representation-index-empty))
       (& gset)
       (& (ir.compiler-ir-param-seq-empty))
       (& blocks)
@@ -21041,6 +21085,7 @@
                       (& instrs)
                       (live.compiler-live-set-empty)
                       types
+                      (& (ir.compiler-ir-representation-index-empty))
                       (Linux)
                       true)]
                   (and
@@ -21391,7 +21436,7 @@
                 (& (reg.compiler-reg-color-origins vars 0))
                 (ast.ast-node-pool-reader-type-segment-bases)
                 (& params)
-                (ir.compiler-ir-representation-index-empty)
+                (& (ir.compiler-ir-representation-index-empty))
                 (& blocks)
                 (& disjoint-intervals)
                 (&mut slots-a)
@@ -21404,7 +21449,7 @@
                 (& (reg.compiler-reg-color-origins vars 0))
                 (ast.ast-node-pool-reader-type-segment-bases)
                 (& params)
-                (ir.compiler-ir-representation-index-empty)
+                (& (ir.compiler-ir-representation-index-empty))
                 (& blocks)
                 (& escape-intervals)
                 (&mut slots-b)
@@ -21417,7 +21462,7 @@
                 (& (reg.compiler-reg-color-origins vars 0))
                 (ast.ast-node-pool-reader-type-segment-bases)
                 (& params)
-                (ir.compiler-ir-representation-index-empty)
+                (& (ir.compiler-ir-representation-index-empty))
                 (& blocks)
                 (& fill-escape-intervals)
                 (&mut slots-c)
@@ -21535,7 +21580,7 @@
           (& (reg.compiler-reg-color-origins vars 0))
           (ast.ast-node-pool-reader-type-segment-bases)
           (& params)
-          (ir.compiler-ir-representation-index-empty)
+          (& (ir.compiler-ir-representation-index-empty))
           (& blocks)
           (& iv-d)
           (&mut slots-d)
@@ -21548,7 +21593,7 @@
           (& (reg.compiler-reg-color-origins vars 0))
           (ast.ast-node-pool-reader-type-segment-bases)
           (& params)
-          (ir.compiler-ir-representation-index-empty)
+          (& (ir.compiler-ir-representation-index-empty))
           (& blocks)
           (& iv-o)
           (&mut slots-o)
@@ -21561,7 +21606,7 @@
           (& (reg.compiler-reg-color-origins vars 0))
           (ast.ast-node-pool-reader-type-segment-bases)
           (& params)
-          (ir.compiler-ir-representation-index-empty)
+          (& (ir.compiler-ir-representation-index-empty))
           (& blocks)
           (& iv-l)
           (&mut slots-l)
@@ -21649,7 +21694,7 @@
           (& (reg.compiler-reg-color-origins vars 0))
           (ast.ast-node-pool-reader-type-segment-bases)
           (& params)
-          (ir.compiler-ir-representation-index-empty)
+          (& (ir.compiler-ir-representation-index-empty))
           (& blocks)
           (& iv-hz)
           (&mut slots-hz)
@@ -21662,7 +21707,7 @@
           (& (reg.compiler-reg-color-origins vars 0))
           (ast.ast-node-pool-reader-type-segment-bases)
           (& params)
-          (ir.compiler-ir-representation-index-empty)
+          (& (ir.compiler-ir-representation-index-empty))
           (& blocks)
           (& iv-bh)
           (&mut slots-bh)
@@ -22981,6 +23026,7 @@
           (& func)
           (- 0 1)
           ti
+          (& (ir.compiler-ir-representation-index-empty))
           (cdiag.compiler-advisory-sink-new))]
       [plan : reg.CompilerRegPlan (reg.compiler-reg-call-hole-split-plan sp)]
       [le (reg.compiler-reg-plan-caller-save-loop-edit (& plan))]
@@ -23090,6 +23136,7 @@
           (& f-call)
           (- 0 1)
           (compiler-reg-function-var-types (& f-call))
+          (& (ir.compiler-ir-representation-index-empty))
           (cdiag.compiler-advisory-sink-new))]
       [p-c (reg.compiler-reg-call-hole-split-plan sp-c)]
       [le-c (reg.compiler-reg-plan-caller-save-loop-edit (& p-c))]
@@ -23100,6 +23147,7 @@
           (& f-addr)
           (- 0 1)
           (compiler-reg-function-var-types (& f-addr))
+          (& (ir.compiler-ir-representation-index-empty))
           (cdiag.compiler-advisory-sink-new))]
       [p-a (reg.compiler-reg-call-hole-split-plan sp-a)]
       [le-a (reg.compiler-reg-plan-caller-save-loop-edit (& p-a))]
@@ -23188,6 +23236,7 @@
           (& func)
           (- 0 1)
           ti
+          (& (ir.compiler-ir-representation-index-empty))
           (cdiag.compiler-advisory-sink-new))]
       [plan : reg.CompilerRegPlan (reg.compiler-reg-call-hole-split-plan sp)]
       [le (reg.compiler-reg-plan-caller-save-loop-edit (& plan))]
@@ -23252,6 +23301,7 @@
           (& func)
           (- 0 1)
           (compiler-reg-function-var-types (& func))
+          (& (ir.compiler-ir-representation-index-empty))
           (cdiag.compiler-advisory-sink-new))]
       [p (reg.compiler-reg-call-hole-split-plan sp)]
       [le (reg.compiler-reg-plan-caller-save-loop-edit (& p))]
