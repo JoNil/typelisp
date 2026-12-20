@@ -48,9 +48,9 @@ target linux-x86_64
 opt 2
 assemble
 in fn _tl_c60_cold_opt_cold_shared_a
-contains _tl_outline_
+contains .Lmir_helper_
 in fn _tl_c60_cold_opt_warm_not_outlined
-not-contains _tl_outline_
+not-contains .Lmir_helper_
 
 case cold-opt-global-init-alloc-helper-at-o2
 source tests/integration/c60_cold_opt.tl
@@ -67,4 +67,4 @@ target linux-x86_64
 opt 2
 assemble
 in fn _tl___global_init_c60_cold_opt_cold_global_shared_a
-contains _tl_outline_
+contains .Lmir_helper_

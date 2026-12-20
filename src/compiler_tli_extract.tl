@@ -8,6 +8,7 @@
 (import compiler_backend as backend)
 (import compiler_backend_operands as be_operand)
 (import compiler_backend_state as be_state)
+(import compiler_opt_level as opt_level)
 (import compiler_load as load)
 (import compiler_optimize as opt)
 (import compiler_parse_core as parser)
@@ -5308,6 +5309,9 @@
                       (be_state.compiler-backend-state-set-opt-level!
                         be-state-mod
                         opt-level)
+                      (be_state.compiler-backend-state-set-optimize-for-size!
+                        be-state-mod
+                        (opt_level.opt-level-size? opt-level))
                       (be_state.compiler-backend-state-set-representations-for-pools!
                         be-state-mod
                         (& pools)
@@ -5341,16 +5345,31 @@
                                 (tli-partition-sanitize-module-filename
                                   mod-name)
                                 ".s")]
-                            (match (backend.compiler-backend-emit-program-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
-                              be-state-mod
-                              pools
-                              opt-program
-                              backend-target
-                              backend-mode
-                              opt-spans
-                              false
-                              false
-                              prof)
+                            (match (if (and
+                              (>= opt-level 1)
+                              (not
+                                (be_state.compiler-backend-state-shared-object-code-model?
+                                  be-state-mod)))
+                              (backend.compiler-backend-emit-program-mir-asm-with-pools-and-crt-and-profile-state-backend-state
+                                be-state-mod
+                                pools
+                                opt-program
+                                backend-target
+                                backend-mode
+                                opt-spans
+                                false
+                                false
+                                prof)
+                              (backend.compiler-backend-emit-program-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
+                                be-state-mod
+                                pools
+                                opt-program
+                                backend-target
+                                backend-mode
+                                opt-spans
+                                false
+                                false
+                                prof))
                               [(Err diag-box)
                                 (backend.compiler-backend-state-release-final-arenas!
                                   be-state-mod)

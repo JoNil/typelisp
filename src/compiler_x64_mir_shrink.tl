@@ -45,6 +45,7 @@
   (mir_obj.mir-data-sink-ptr (mir_obj.mir-data-sink-from-address sink-address)))
 
 (define (shrink-view [ptr : (MutPtr mir_obj.MirDataSinkData)]) : MirShrinkView
+  (mir_obj.mir-data-sink-materialize-instrs! ptr)
   (unsafe
     (MirShrinkView
       (deref ptr).fn-instrs
@@ -303,7 +304,7 @@
         (deref ptr).fn-fold
         (if any?
           fold
-          (mir_i64s.new))))))
+          (in-arena (mir_obj.mir-data-sink-home-arena ptr) (mir_i64s.new)))))))
 
 (define tail-max-depth : i64
   64)
@@ -462,13 +463,16 @@
   (and (> k lo) (epilogue-op? (array-ref instrs.slots (- k 1)))))
 
 ;; Cross-function identical tails (the size-mode legacy text pass
-;; compiler-backend-outline-tails!, ELF only): a block ending in `ret` or a
-;; tail `jmp` jumps into the first earlier block with the same straight-line
-;; suffix of at least `tail-min-bytes` encoded bytes. A trie keyed by (parent
-;; node, token) remembers the instruction that first reached each node. That
-;; instruction is always emitted: a block cuts only at nodes it found, and all
-;; nodes it created lie deeper. `fn-tail` marks anchors (1) and cuts
-;; (-2 - anchor instruction).
+;; compiler-backend-outline-tails!, ELF only when `cross-fn?` is true): a block
+;; ending in `ret` or a tail `jmp` jumps into the first earlier block with the
+;; same straight-line suffix of at least `tail-min-bytes` encoded bytes. A trie
+;; keyed by (parent node, token) remembers the instruction that first reached
+;; each node. That instruction is always emitted: a block cuts only at nodes it
+;; found, and all nodes it created lie deeper. `fn-tail` marks anchors (1) and
+;; cuts (-2 - anchor instruction).
+;;
+;; When `cross-fn?` is false (non-closed builds) or on COFF, every tail merges
+;; strictly inside its own function (and unwind range on COFF).
 ;;
 ;; At -O2 (not `size?`) a warm function shares with itself alone, and only
 ;; whole blocks that only jumps enter: a jump into a shared suffix is one more
@@ -478,7 +482,7 @@
 ;; A cold function also shares, with itself alone, the suffixes of blocks that
 ;; go on to one block of it. That is all a COFF function may share: %rsp stands at one
 ;; depth throughout its body, so either copy unwinds by the same rows.
-(define (merge-tails! [sink-address : i64] [size? : bool]) : unit
+(define (merge-tails! [sink-address : i64] [size? : bool] [cross-fn? : bool]) : unit
   (when (= sink-address 0) (return unit))
   (let
     [ptr : (MutPtr mir_obj.MirDataSinkData) (sink-ptr sink-address)]
@@ -487,6 +491,7 @@
     [reps : mir_i64s.Vec (mir_i64s.with-capacity 4096)]
     [trie : shrink_map.Map (shrink_map.with-capacity 4096)]
     [coff? : bool view.coff]
+    [cross? : bool (and cross-fn? (not coff?))]
     [node-instr : mir_i64s.Vec (mir_i64s.with-capacity 4096)]
     [cuts : mir_i64s.Vec (mir_i64s.new)]
     [code : mir_obj.MirCode (mir_obj.mir-code-new)]
@@ -514,6 +519,7 @@
                   (cast (array-ref view.instrs.slots k).op : i64)
                   -1)]
               [share? : bool (or size? fu.cold?)]
+              [ud2? : bool (= end mir_obj.mir-op-ud2)]
               ;; A block with a `jmp` or fallthrough to the same target shares
               ;; its suffix inside its function in cold code and at -Os.
               ;; On COFF, stay inside the unwind range (never mix pre-prologue
@@ -529,6 +535,7 @@
                       (array-ref view.instrs.slots k).imm)]
                   [(or
                       (tail-end? (array-ref view.instrs.slots k))
+                      ud2?
                       (= (+ b 1) fu.block-count))
                     -1]
                   [else (full-block (& view.blocks) fu (+ b 1))])]
@@ -536,14 +543,18 @@
                 (cond
                   [(>= next 0)
                     (+ tail-local-root (* 2 (+ fu.block-start next)))]
-                  [(or coff? (not share?))
+                  [(or (not cross?) (not share?) ud2?)
                     (+
                       tail-local-root
                       (+
                         1
                         (*
                           2
-                          (+ fu.block-start (+ 1 (mir_obj.mir-seh-range fu b))))))]
+                          (+
+                            (* 2 f)
+                            (if (>= (mir_obj.mir-seh-range fu b) 0)
+                              1
+                              0)))))]
                   [else 0])]
               [depth : i64 0]
               [bytes : i64
@@ -564,7 +575,7 @@
                   (or
                     (>= next 0)
                     (and
-                      (tail-end? (array-ref view.instrs.slots k))
+                      (or (tail-end? (array-ref view.instrs.slots k)) ud2?)
                       ;; A COFF function keeps its own epilogue and its
                       ;; prologue block, and shares inside its unwind range.
                       (or
@@ -601,7 +612,7 @@
                             (when
                               (and
                                 (>= bytes tail-min-bytes)
-                                (or share? (and (= k lo) jumped?))
+                                (or share? ud2? (and (= k lo) jumped?))
                                 (or
                                   (not coff?)
                                   (not
@@ -1357,6 +1368,7 @@
                   (mir_obj.MirFunctionUnit
                     (string.copy
                       (& (array-ref syms.slots (array-ref thunk-sym t))))
+                    ""
                     -1
                     false
                     true
@@ -1412,19 +1424,19 @@
           (outline-abort-thunks! sink-address)
           (unsafe
             (set! (deref ptr).fn-tail.len 0))
-          (merge-tails! sink-address true))
+          (merge-tails! sink-address true true))
         (when
           (outline-pass! sink-address true false)
           ;; Compaction moves both ends of a jump. Replan over the helpers
           ;; too, starting empty since a plan with no cuts writes nothing.
           (unsafe
             (set! (deref ptr).fn-tail.len 0))
-          (merge-tails! sink-address true))
+          (merge-tails! sink-address true true))
         (when
           (and (not coff?) (outline-pass! sink-address true true))
           (unsafe
             (set! (deref ptr).fn-tail.len 0))
-          (merge-tails! sink-address true))))))
+          (merge-tails! sink-address true true))))))
 
 (define (apply-outlines!
   [ptr : (MutPtr mir_obj.MirDataSinkData)]
@@ -1516,6 +1528,7 @@
             (mir_fn_units.push-ref!
               (&mut units)
               (mir_obj.MirFunctionUnit
+                ""
                 ""
                 (+ helper-base h)
                 false
@@ -1776,7 +1789,14 @@
               (>= callee 0)
               (>=
                 (array-ref counts (+ (* callee 30) (array-ref best callee)))
-                2))
+                2)
+              ;; Outside .pdata, Win64 platform nonvolatiles (rsi=6, rdi=7)
+              ;; must stay intact. Never substitute a different pair.
+              (or
+                (not view.coff)
+                (let
+                  [dst : i64 (arg-entry-destination (array-ref best callee))]
+                  (and (!= dst 6) (!= dst 7)))))
             (set! (array-ref defined callee) true)
             (set! (array-ref units.slots f).entry (arg-entry-symbol callee))
             (set!
@@ -1799,3 +1819,64 @@
       (set! (deref ptr).fn-block-starts view.blocks)
       (set! (deref ptr).fn-syms view.syms)
       (set! (deref ptr).fn-units units))))
+
+(define (coff-arg-entry-excluded? [sym : (& str)]) : bool
+  (let
+    [n : i64 (string.string-length sym)]
+    (or
+      (string.is-string-prefix-at sym "tl_" 0)
+      (string.is-string-prefix-at sym "__tl_" 0)
+      (string.is-string-prefix-at sym "_tl_start" 0)
+      (string.is-string-prefix-at sym "_tl_stdlib_crypto_" 0)
+      (string.is-string-prefix-at sym "_tl_stdlib_runtime_" 0)
+      (string.is-string-prefix-at sym "_tl_crypto_" 0)
+      (and (>= n 10) (string.is-string-prefix-at sym "__ipa_pack" (- n 10))))))
+
+;; Closed-image Win64 MIR arg-entry pass (runs after `fold-identical-functions!`
+;; so folded aliases remain interchangeable and never receive an entry stub).
+(define (take-coff-arg-entries!
+  [sink-address : i64]
+  [export-hashes : (& (__tl_dyn-array i64))]) : unit
+  (when (= sink-address 0) (return unit))
+  (let
+    [ptr : (MutPtr mir_obj.MirDataSinkData) (sink-ptr sink-address)]
+    [view : MirShrinkView (shrink-view ptr)]
+    [n : i64 view.units.len]
+    (when (or (not view.coff) (= n 0)) (return unit))
+    (let
+      [folded : (__tl_dyn-array bool) (__tl_make-array bool n)]
+      [exported : shrink_map.Map
+        (shrink_map.with-capacity (+ (array-length export-hashes) 1))]
+      [symbols : symbol_map.Map (symbol_map.with-capacity n)]
+      [slot : i64 0]
+      (for [i (iterator.range 0 view.fold.len)]
+        (let
+          [into : i64 (array-ref view.fold.slots i)]
+          (when
+            (>= into 0)
+            (set! (array-ref folded i) true)
+            (set! (array-ref folded into) true))))
+      (for [i (iterator.range 0 (array-length export-hashes))]
+        (shrink_map.insert-ref! (&mut exported) (array-ref export-hashes i) 1))
+      (for [f (iterator.range 0 n)]
+        (let
+          [sym (& (array-ref view.units.slots f).symbol)]
+          (unless
+            (or
+              (array-ref folded f)
+              (> (shrink_map.get-value-or (& exported) (sym-hash sym) 0) 0)
+              (coff-arg-entry-excluded? sym))
+            (symbol_map.insert-ref! (&mut symbols) (string.copy sym) slot)
+            (+= slot 1))))
+      (when
+        (> slot 0)
+        (let
+          [counts : (__tl_dyn-array u16) (__tl_make-array u16 (* slot 30))]
+          [best : (__tl_dyn-array i64) (__tl_make-array i64 slot)]
+          [defined : (__tl_dyn-array bool) (__tl_make-array bool slot)]
+          (take-arg-entries!
+            sink-address
+            (& symbols)
+            (&mut counts)
+            (&mut best)
+            (&mut defined)))))))

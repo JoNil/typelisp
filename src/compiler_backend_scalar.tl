@@ -3287,7 +3287,7 @@
             [(No) false])]
         [_ false])]))
 
-(define (compiler-backend-function-symbol-map-comment
+(define (compiler-backend-function-readable-symbol
   [index : be_state.CompilerBackendProgramIndex]
   [name : i64]) : String
   (let
@@ -3298,12 +3298,21 @@
         (be_state.compiler-backend-state-library-object? index.backend-state))
       (be_operand.compiler-backend-compact-function-symbol? name-text)
       (not (be_operand.compiler-backend-index-extern-provided? index name)))
+      (be_state.compiler-backend-user-symbol-uncached
+        (be_operand.compiler-backend-symbol-leaf name-text))
+      "")))
+
+(define (compiler-backend-function-symbol-map-comment
+  [index : be_state.CompilerBackendProgramIndex]
+  [name : i64]) : String
+  (let
+    [readable : String (compiler-backend-function-readable-symbol index name)]
+    (if (> (string.string-length (& readable)) 0)
       (str_cat.str-cat
         "#t "
         (be_operand.compiler-backend-function-symbol-index index name)
         " "
-        (be_state.compiler-backend-user-symbol-uncached
-          (be_operand.compiler-backend-symbol-leaf name-text))
+        readable
         "\n")
       "")))
 

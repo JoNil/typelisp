@@ -1115,11 +1115,13 @@ file worker/src/lib.tl
     (+ y x)))
 end-file
 # A folded `main` returns its i64 constant through a zero-extending 32-bit
-# `movl $45, %eax` in the final x86-64 assembly on both hosts.
+# `movl $45, %eax`, while `-O2` `worker_calc` folds `(* x 2) + x` into a
+# scaled `leaq (%rax,%rax,2)` reusing a dead argument register (`%rcx` on
+# Windows, `%rsi` on Linux), distinct from `-O1`'s scratch register.
 if-host windows
-sh CCV_o2a='    movl $45, %eax' CCV_o2b='    leaq (%rcx,%rdx), %rax' CCV_o0='    movq $2, 24(%rsp)'
+sh CCV_o2a='    movl $45, %eax' CCV_o2b='    leaq (%rax,%rax,2), %rcx' CCV_o0='    movq $2, 24(%rsp)'
 else
-sh CCV_o2a='    movl $45, %eax' CCV_o2b='    leaq (%rdi,%rsi), %rax' CCV_o0='    movq $2, -40(%rsp)'
+sh CCV_o2a='    movl $45, %eax' CCV_o2b='    leaq (%rax,%rax,2), %rsi' CCV_o0='    movq $2, -40(%rsp)'
 end-if
 step selfhost-build-package-opt-default
 run build --direct --manifest-path "{{dir}}/optpkg/typelisp.pkg"

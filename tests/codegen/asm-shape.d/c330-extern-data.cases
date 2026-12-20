@@ -59,7 +59,7 @@ opt 2 s
 in fn _tl_struct_field_field
 match ^[[:space:]]+movslq c_float_int\+4\(%rip\), %rax$
 in fn _tl_struct_field_second
-match c_two_words\(%rip\), %r[a-z0-9]+$
+match c_two_words(\+8)?\(%rip\), %r[a-z0-9]+$
 not-match ^[[:space:]]+movq c_two_words\(%rip\), %rax$
 
 # A shared object reaches another object's symbol through the GOT.

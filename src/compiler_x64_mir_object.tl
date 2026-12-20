@@ -279,6 +279,7 @@
   (imm i64))
 
 (import (vector.vector MirInstr core) as mir_instrs)
+(import (vector.vector mir_instrs.Vec core) as mir_instr_chunks)
 (import (vector.vector i64 core) as mir_i64s)
 (import (vector.vector String core) as mir_strings)
 
@@ -295,6 +296,7 @@
 
 (defstruct MirFunctionUnit
   (symbol String)
+  (readable-symbol String)
   (helper i64)
   (function-section bool)
   (cold? bool)
@@ -328,6 +330,9 @@
   (items data_items.Vec)
   (units data_units.Vec)
   (fn-instrs mir_instrs.Vec)
+  (fn-instr-chunk-arena i64)
+  (fn-instr-chunks mir_instr_chunks.Vec)
+  (fn-instr-count i64)
   (fn-block-starts mir_i64s.Vec)
   (fn-block-labels mir_i64s.Vec)
   (fn-syms mir_strings.Vec)
@@ -406,6 +411,9 @@
         (data_items.new)
         (data_units.new)
         (mir_instrs.new)
+        0
+        (mir_instr_chunks.new)
+        0
         (mir_i64s.new)
         (mir_i64s.new)
         (mir_strings.new)
@@ -446,6 +454,52 @@
       sink.address)
     sink))
 
+(define (mir-data-sink-chunk-capacity [chunk-index : i64]) : i64
+  (cond
+    [(= chunk-index 0) 1024]
+    [(= chunk-index 1) 4096]
+    [(= chunk-index 2) 16384]
+    [else 65536]))
+
+(define (mir-data-sink-destroy-chunks! [ptr : (MutPtr MirDataSinkData)]) : unit
+  (unsafe
+    (let
+      [chunk-arena : i64 (deref ptr).fn-instr-chunk-arena]
+      (when
+        (!= chunk-arena 0)
+        (set! (deref ptr).fn-instr-chunk-arena 0)
+        (set! (deref ptr).fn-instr-count 0)
+        (set!
+          (deref ptr).fn-instr-chunks
+          (in-arena (mir-data-sink-home-arena ptr) (mir_instr_chunks.new)))
+        ;; lint-allow: raw-arena-op
+        (arena.tl_arena_destroy chunk-arena)))))
+
+;; Materialize chunked instruction buffers into one exact-sized `fn-instrs`
+;; vector in `home-arena` and immediately destroy the temporary chunk arena so
+;; large compilations avoid 2x vector doubling waste in `mir-arena`.
+(define (mir-data-sink-materialize-instrs! [ptr : (MutPtr MirDataSinkData)]) : unit
+  (unsafe
+    (let
+      [total : i64 (deref ptr).fn-instr-count]
+      (when (= total 0) (mir-data-sink-destroy-chunks! ptr) (return unit))
+      (let
+        [chunks : mir_instr_chunks.Vec (deref ptr).fn-instr-chunks]
+        [dst : mir_instrs.Vec
+          (in-arena
+            (mir-data-sink-home-arena ptr)
+            (mir_instrs.with-capacity total))]
+        [wp : i64 0]
+        (for [c (iterator.range 0 chunks.len)]
+          (let
+            [chunk (& (array-ref chunks.slots c))]
+            (for [i (iterator.range 0 chunk.len)]
+              (set! (array-ref dst.slots wp) (array-ref chunk.slots i))
+              (+= wp 1))))
+        (set! dst.len wp)
+        (set! (deref ptr).fn-instrs dst)
+        (mir-data-sink-destroy-chunks! ptr)))))
+
 (define (mir-data-sink-detach-and-finish
   [backend-state : be_state.CompilerBackendState]
   [sink : MirDataSinkHandle]
@@ -453,7 +507,9 @@
   (be_state.compiler-backend-state-set-mir-data-sink-address! backend-state 0)
   (match emitted
     [(Ok legacy-buf) (Ok (mir-data-sink-finish sink legacy-buf))]
-    [(Err diagnostic) (Err diagnostic)]))
+    [(Err diagnostic)
+      (mir-data-sink-destroy-chunks! (mir-data-sink-ptr sink))
+      (Err diagnostic)]))
 
 (define (mir-data-sink-home-arena [ptr : (MutPtr MirDataSinkData)]) : arena.Arena
   (unsafe
@@ -687,7 +743,8 @@
   (thunk-bodies mir_strings.Vec)
   (locs mir_i64s.Vec)
   (debug-fn i64)
-  (optional bool))
+  (optional bool)
+  (readable-symbol String))
 
 (define (mir-fn-builder-new) : MirFnBuilder
   (mir-fn-builder-with-capacity 4))
@@ -710,7 +767,8 @@
     (mir_strings.new)
     (mir_i64s.new)
     -1
-    false))
+    false
+    ""))
 
 ;; Queue a copy thunk for registration when the function commits.
 (define (mir-fn-builder-add-thunk!
@@ -795,6 +853,7 @@
           (= op mir-op-ret)
           (= op mir-op-jmp-sym)
           (= op mir-op-jmp-r)
+          (= op mir-op-ud2)
           (and
             (= op mir-op-jmp)
             (!= (array-ref blocks.slots (+ fu.block-start ins.imm)) lo)))))))
@@ -1163,10 +1222,18 @@
           [row-base : i64 dst-rows.len]
           [kinds : i64 (deref ptr).abort-kinds]
           [label-base : i64 (deref ptr).label-base]
-          [instr-base : i64 dst-instrs.len]
+          [materialized? : bool (> dst-instrs.len 0)]
+          [instr-base : i64
+            (if materialized?
+              dst-instrs.len
+              (deref ptr).fn-instr-count)]
           [block-base : i64 dst-blocks.len]
           [sym-base : i64 dst-syms.len]
           [fn-sym : String (string.copy symbol)]
+          [readable-sym : String
+            (if (> (string.string-length (& b.readable-symbol)) 0)
+              (string.copy (& b.readable-symbol))
+              "")]
           (for [i (iterator.range 0 b.syms.len)]
             (mir_strings.push-ref!
               (&mut dst-syms)
@@ -1185,24 +1252,85 @@
                 (if (< i b.block-labels.len)
                   (array-ref b.block-labels.slots i)
                   0))))
-          (for [i (iterator.range 0 b.instrs.len)]
-            (let
-              [ins : MirInstr (array-ref b.instrs.slots i)]
-              (when
-                (mir-op-sym-ref? (cast ins.op : i64))
-                (set! ins.imm (+ sym-base ins.imm)))
-              (when
-                (= (cast ins.src1 : i64) mir-rip-reg)
-                (set! ins.imm (+ (shl sym-base 32) ins.imm)))
-              (when
-                (= (cast ins.op : i64) mir-op-blk-label)
-                (set! ins.imm (+ (shl sym-base 20) ins.imm)))
-              (when
-                (or
-                  (= (cast ins.op : i64) mir-op-jcc-local)
-                  (= (cast ins.op : i64) mir-op-local))
-                (set! ins.imm (+ label-base ins.imm)))
-              (mir_instrs.push-ref! (&mut dst-instrs) ins)))
+          (if materialized?
+            (for [i (iterator.range 0 b.instrs.len)]
+              (let
+                [ins : MirInstr (array-ref b.instrs.slots i)]
+                (when
+                  (mir-op-sym-ref? (cast ins.op : i64))
+                  (set! ins.imm (+ sym-base ins.imm)))
+                (when
+                  (= (cast ins.src1 : i64) mir-rip-reg)
+                  (set! ins.imm (+ (shl sym-base 32) ins.imm)))
+                (when
+                  (= (cast ins.op : i64) mir-op-blk-label)
+                  (set! ins.imm (+ (shl sym-base 20) ins.imm)))
+                (when
+                  (or
+                    (= (cast ins.op : i64) mir-op-jcc-local)
+                    (= (cast ins.op : i64) mir-op-local))
+                  (set! ins.imm (+ label-base ins.imm)))
+                (mir_instrs.push-ref! (&mut dst-instrs) ins)))
+            (when
+              (> b.instrs.len 0)
+              (let
+                [chunk-arena : i64
+                  (if (= (deref ptr).fn-instr-chunk-arena 0)
+                    (let
+                      [created : i64 (arena.tl_arena_make)]
+                      (set! (deref ptr).fn-instr-chunk-arena created)
+                      (set!
+                        (deref ptr).fn-instr-chunks
+                        (in-arena
+                          (arena.from-raw-handle created)
+                          (mir_instr_chunks.with-capacity 16)))
+                      created)
+                    (deref ptr).fn-instr-chunk-arena)]
+                (in-arena
+                  (arena.from-raw-handle chunk-arena)
+                  (let
+                    [chunks : mir_instr_chunks.Vec (deref ptr).fn-instr-chunks]
+                    (for [i (iterator.range 0 b.instrs.len)]
+                      (let
+                        [ins : MirInstr (array-ref b.instrs.slots i)]
+                        (when
+                          (mir-op-sym-ref? (cast ins.op : i64))
+                          (set! ins.imm (+ sym-base ins.imm)))
+                        (when
+                          (= (cast ins.src1 : i64) mir-rip-reg)
+                          (set! ins.imm (+ (shl sym-base 32) ins.imm)))
+                        (when
+                          (= (cast ins.op : i64) mir-op-blk-label)
+                          (set! ins.imm (+ (shl sym-base 20) ins.imm)))
+                        (when
+                          (or
+                            (= (cast ins.op : i64) mir-op-jcc-local)
+                            (= (cast ins.op : i64) mir-op-local))
+                          (set! ins.imm (+ label-base ins.imm)))
+                        (when
+                          (or
+                            (= chunks.len 0)
+                            (>=
+                              (array-ref chunks.slots (- chunks.len 1)).len
+                              (array-length
+                                (array-ref chunks.slots (- chunks.len 1)).slots)))
+                          (mir_instr_chunks.push-ref!
+                            (&mut chunks)
+                            (mir_instrs.with-capacity
+                              (mir-data-sink-chunk-capacity chunks.len))))
+                        (let
+                          [last-idx : i64 (- chunks.len 1)]
+                          [pos : i64 (array-ref chunks.slots last-idx).len]
+                          (set!
+                            (array-ref
+                              (array-ref chunks.slots last-idx).slots
+                              pos)
+                            ins)
+                          (set! (array-ref chunks.slots last-idx).len (+ pos 1)))))
+                    (set! (deref ptr).fn-instr-chunks chunks)
+                    (set!
+                      (deref ptr).fn-instr-count
+                      (+ instr-base b.instrs.len)))))))
           (for [i (iterator.range 0 b.rows.len)]
             (set! kinds (bit-or kinds (array-ref b.rows.slots i).kind))
             (mir_rows.push-ref!
@@ -1216,6 +1344,7 @@
             (&mut dst-units)
             (MirFunctionUnit
               fn-sym
+              readable-sym
               -1
               function-section
               cold?
@@ -1611,6 +1740,7 @@
   (let
     [ptr : (MutPtr MirDataSinkData)
       (mir-data-sink-ptr (MirDataSinkHandle address))]
+    (mir-data-sink-materialize-instrs! ptr)
     (unsafe
       (let
         [units : mir_fn_units.Vec (deref ptr).fn-units]
@@ -1907,6 +2037,7 @@
   (let
     [ptr : (MutPtr MirDataSinkData) (mir-data-sink-ptr handle)]
     [legacy-text : String (text_buf.render legacy-buf)]
+    (mir-data-sink-materialize-instrs! ptr)
     (unsafe
       (let
         [raw : buf.ByteBufBuilder (deref ptr).raw-bytes]
@@ -3162,6 +3293,7 @@
   (valid bool)
   (prolog-size i64)
   (slots i64)
+  (frame-byte i64)
   (bytes buf.ByteBufBuilder)
   (hex String)
   (codes mir_unwind_codes.Vec))
@@ -3213,6 +3345,36 @@
     [prolog-size : i64 0]
     [slots : i64 0]
     [ok? : bool true]
+    [fpreg-off : i64
+      (if (and
+        (> fn-unit.seh-prolog-end fn-unit.seh-push-count)
+        (< (+ lo (- fn-unit.seh-prolog-end 1)) object-unit.fn-instrs.len))
+        (let
+          [last : MirInstr
+            (array-ref
+              object-unit.fn-instrs.slots
+              (+ lo (- fn-unit.seh-prolog-end 1)))]
+          (if (and
+            (= (cast last.op : i64) mir-op-lea-idx)
+            (= (cast last.width : i64) 8)
+            (= (cast last.dst : i64) 5)
+            (= (cast last.src1 : i64) 4)
+            (= (cast last.src2 : i64) mir-no-reg)
+            (= (cast last.scale : i64) 0)
+            (>= last.imm 0)
+            (<= last.imm 240)
+            (= (% last.imm 16) 0))
+            last.imm
+            -1))
+        -1)]
+    [alloc-end : i64
+      (if (>= fpreg-off 0)
+        (- fn-unit.seh-prolog-end 1)
+        fn-unit.seh-prolog-end)]
+    [frame-byte : i64
+      (if (>= fpreg-off 0)
+        (+ fpreg-off 5)
+        0)]
     (for [rel (iterator.range 0 fn-unit.seh-prolog-end)]
       (let
         [ins : MirInstr (array-ref object-unit.fn-instrs.slots (+ lo rel))]
@@ -3240,9 +3402,7 @@
                   (MirWin64UnwindCode prolog-size (shl reg 4) 0 0 0 reg))
                 (+= slots 1)))
             (when
-              (and
-                (> fn-unit.seh-stack-alloc 0)
-                (= (+ rel 1) fn-unit.seh-prolog-end))
+              (and (> fn-unit.seh-stack-alloc 0) (= (+ rel 1) alloc-end))
               (let
                 [n : i64 fn-unit.seh-stack-alloc]
                 (when
@@ -3269,14 +3429,21 @@
                     (mir_unwind_codes.push-ref!
                       (&mut fwd)
                       (MirWin64UnwindCode prolog-size 17 n 2 3 n))
-                    (+= slots 3)])))))))
+                    (+= slots 3)])))
+            (when
+              (and (>= fpreg-off 0) (= (+ rel 1) fn-unit.seh-prolog-end))
+              (when (> prolog-size 255) (set! ok? false))
+              (mir_unwind_codes.push-ref!
+                (&mut fwd)
+                (MirWin64UnwindCode prolog-size 3 0 0 4 fpreg-off))
+              (+= slots 1))))))
     (when (or (> prolog-size 255) (> slots 255)) (set! ok? false))
     (when
       ok?
       (mir-win64-push-u8! (&mut raw) (&mut hex) 1)
       (mir-win64-push-u8! (&mut raw) (&mut hex) prolog-size)
       (mir-win64-push-u8! (&mut raw) (&mut hex) slots)
-      (mir-win64-push-u8! (&mut raw) (&mut hex) 0)
+      (mir-win64-push-u8! (&mut raw) (&mut hex) frame-byte)
       (for [j (iterator.range 0 fwd.len)]
         (let
           [c : MirWin64UnwindCode (array-ref fwd.slots (- (- fwd.len 1) j))]
@@ -3303,6 +3470,7 @@
       ok?
       prolog-size
       slots
+      frame-byte
       raw
       (buf.byte-buf-builder-finish-string (& hex))
       rev)))

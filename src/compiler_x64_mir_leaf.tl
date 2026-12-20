@@ -684,14 +684,39 @@
       0
       pos)))
 
-(define (c-arg-ok? [v : (& ir.CompilerIrValue)] [vars : i64]) : bool
+(define (c-global-arg-ok?
+  [bases : i64]
+  [st : bs.CompilerBackendState]
+  [pi : bs.CompilerBackendProgramIndex]
+  [g : i64]) : bool
+  (and
+    (not (bs.compiler-backend-inline-aggregate-global? st g))
+    (match (ir.compiler-ir-representation-index-global-type
+      (& (bs.compiler-backend-program-index-representations pi))
+      g)
+      [(Some gty)
+        (let
+          [gt : i64 (ty-of bases pi (& gty) false)]
+          (and (!= gt 0) (not (grp? gt))))]
+      [(No) false])))
+
+(define (c-arg-ok?
+  [bases : i64]
+  [st : bs.CompilerBackendState]
+  [pi : bs.CompilerBackendProgramIndex]
+  [v : (& ir.CompilerIrValue)]
+  [vars : i64]) : bool
   ;; `(Unit)` marks a C-ABI memory-aggregate triple; keep those on legacy.
+  ;; Globals whose declared type is not a single GP scalar (e.g. f32/f64,
+  ;; inline aggregates, register groups) also stay on legacy.
   (match v
     [(Unit) false]
+    [(Global g) (c-global-arg-ok? bases st pi g)]
     [_ (sval-ok? v vars)]))
 
 (define (indirect-call-ok?
   [bases : i64]
+  [st : bs.CompilerBackendState]
   [pi : bs.CompilerBackendProgramIndex]
   [vars : i64]
   [callee : (& ir.CompilerIrValue)]
@@ -710,7 +735,13 @@
       (all? [i (it.range 0 ac)]
         (let
           [av : ir.CompilerIrValue (call-arg-at args i)]
-          (sval-ok? (& av) vars)))
+          (and
+            (sval-ok? (& av) vars)
+            (or
+              (> ptypes.len 0)
+              (match (& av)
+                [(Global g) (c-global-arg-ok? bases st pi g)]
+                [_ true])))))
       (all? [i (it.range 0 ptypes.len)]
         (let
           [pt : ast.AstType
@@ -718,6 +749,9 @@
           (!= (ty-of bases pi (& pt) false) 0))))))
 
 (define (c-indirect-ok?
+  [bases : i64]
+  [st : bs.CompilerBackendState]
+  [pi : bs.CompilerBackendProgramIndex]
   [vars : i64]
   [callee : (& ir.CompilerIrValue)]
   [args : (& ir.CompilerIrCallArgs)]) : bool
@@ -726,7 +760,7 @@
     (all? [i (it.range 0 (ir.compiler-ir-call-args-count args))]
       (let
         [av : ir.CompilerIrValue (call-arg-at args i)]
-        (c-arg-ok? (& av) vars)))))
+        (c-arg-ok? bases st pi (& av) vars)))))
 
 ;; The byte size legacy's fast-alloc path serves for this call (the bump
 ;; stub, or its inline form in a loop block), or 0 for an ordinary call.
@@ -810,11 +844,19 @@
         (bf.compiler-backend-extern-call-info-memory-args? ext-info)
         (return false))
       (when (and (> ptypes.len 0) (!= ptypes.len ac)) (return false))
-      (for [i (it.range 0 ptypes.len)]
-        (let
-          [pt : ast.AstType
-            (ast.ast-type-segment-bases-get bases (array-ref ptypes.slots i))]
-          (when (= (ty-of bases pi (& pt) false) 0) (return false))))
+      (if (> ptypes.len 0)
+        (for [i (it.range 0 ptypes.len)]
+          (let
+            [pt : ast.AstType
+              (ast.ast-type-segment-bases-get bases (array-ref ptypes.slots i))]
+            (when (= (ty-of bases pi (& pt) false) 0) (return false))))
+        (for [i (it.range 0 ac)]
+          (let
+            [av : ir.CompilerIrValue (call-arg-at args i)]
+            (match (& av)
+              [(Global g)
+                (unless (c-global-arg-ok? bases st pi g) (return false))]
+              [_ unit]))))
       true)))
 
 (define (instr-ok?
@@ -869,6 +911,7 @@
         (var-ok? p.dst vars)
         (indirect-call-ok?
           bases
+          st
           pi
           vars
           (& p.callee)
@@ -879,7 +922,7 @@
       (let
         [s : ast.AstType (ir-ty sig)]
         [rt : ast.AstType (ir.compiler-ir-signature-result s)]
-        (indirect-call-ok? bases pi vars func args (& rt) (& s)))]
+        (indirect-call-ok? bases st pi vars func args (& rt) (& s)))]
     [(CallIndirectC p)
       (let
         [rt : i64 (ty-of bases pi (& p.ty) true)]
@@ -887,11 +930,11 @@
           (var-ok? p.dst vars)
           (!= rt 0)
           (not (grp? rt))
-          (c-indirect-ok? vars (& p.callee) (& p.args))))]
+          (c-indirect-ok? bases st pi vars (& p.callee) (& p.args))))]
     [(CallIndirectCAbiStoreResult p)
       (and
         (sval-ok? (& p.base) vars)
-        (c-indirect-ok? vars (& p.callee) (& p.args))
+        (c-indirect-ok? bases st pi vars (& p.callee) (& p.args))
         (<= p.slots.len 2)
         (all? [k (it.range 0 p.slots.len)]
           (match (& (array-ref p.slots.slots k))
@@ -4257,6 +4300,55 @@
         (br! b mo.mir-op-jcc cc (edge-tramp! ctx tramps from-lbl tb))
         (emit-edge! b ctx pi seq from-lbl fb nxt)])))
 
+;; Flags for comparing the result to zero. Only ZF and SF describe it
+;; independently of overflow: signed < and >= need S and NS, not L and GE.
+;; alu-rm also encodes imul, whose ZF and SF are undefined.
+(define (result-zero-cc [ins : (& mo.MirInstr)] [cc : i64]) : i64
+  (let
+    [op : i64 (cast ins.op : i64)]
+    (unless
+      (or
+        (= op mo.mir-op-inc)
+        (= op mo.mir-op-dec)
+        (and
+          (or
+            (= op mo.mir-op-alu-rr)
+            (= op mo.mir-op-alu-rm)
+            (= op mo.mir-op-alu-ri))
+          (<= (cast ins.cc : i64) mo.mir-alu-xor)))
+      (return -1))
+    (match cc
+      [4 4]
+      [5 5]
+      [12 8]
+      [13 9]
+      [_ -1])))
+
+;; A duplicated successor can start with a compare of a phi, even though
+;; its producer is the very last MIR instruction. Every block (including
+;; empty blocks and edge trampolines) starts afresh. Local labels are
+;; instructions and cannot be producers.
+(define (last-zero-cc [b : (& mo.MirFnBuilder)] [r : i64] [w : i64] [cc : i64]) : i64
+  (when
+    (or
+      (= r r-rsp)
+      (>= r 16)
+      (= b.block-starts.len 0)
+      (<=
+        b.instrs.len
+        (array-ref b.block-starts.slots (- b.block-starts.len 1))))
+    (return -1))
+  (let
+    [ins (& (array-ref b.instrs.slots (- b.instrs.len 1)))]
+    (unless
+      (and (= (cast ins.dst : i64) r) (= (cast ins.width : i64) w))
+      (return -1))
+    ;; NEG encodes at 64 bits only. Reuse its ZF, but keep the fusible
+    ;; TEST + signed branch for sign comparisons.
+    (if (= (cast ins.op : i64) mo.mir-op-neg)
+      (pick (and (= w 8) (or (= cc 4) (= cc 5))) cc -1)
+      (result-zero-cc ins cc))))
+
 (define (emit-cmp-rv!
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& c LeafCtx)]
@@ -4295,6 +4387,14 @@
               [imm : i64 (mask-w raw w)]
               (when
                 (and (not bt?) (= imm 0))
+                (when
+                  (and
+                    (not ctx.no-fuse?)
+                    (bs.compiler-backend-state-scalar-registers-enabled?
+                      pi.backend-state))
+                  (let
+                    [fc : i64 (last-zero-cc b lr w cc)]
+                    (when (>= fc 0) (return fc))))
                 (cmp! b mo.mir-op-test-rr w lr lr 0)
                 (return cc))
               (when
@@ -4488,28 +4588,12 @@
               (when
                 (and (same-val? lhs c w) (same-val? rhs a w))
                 (return (swap-cc cc)))))
-          (let
-            [zl? : bool
-              (and (same-val? lhs (& dv) w) (same-val? rhs (& zero) w))]
-            [zr? : bool
-              (and (same-val? lhs (& zero) w) (same-val? rhs (& dv) w))]
-            ;; `d < 0` is SF (cc 8), `d >= 0` its inverse; signed only.
-            [zcc : i64
-              (cond
-                [(or (= cc 4) (= cc 5)) cc]
-                [(or (and zl? (= cc 12)) (and zr? (= cc 15))) 8]
-                [(or (and zl? (= cc 13)) (and zr? (= cc 14))) 9]
-                [else -1])]
-            (if (and
-              (or zl? zr?)
-              (or
-                (= lop mo.mir-op-alu-rr)
-                (= lop mo.mir-op-alu-rm)
-                (= lop mo.mir-op-alu-ri)
-                (= lop mo.mir-op-inc)
-                (= lop mo.mir-op-dec)))
-              zcc
-              -1))))]
+          (cond
+            [(and (same-val? lhs (& dv) w) (same-val? rhs (& zero) w))
+              (result-zero-cc (& l) cc)]
+            [(and (same-val? lhs (& zero) w) (same-val? rhs (& dv) w))
+              (result-zero-cc (& l) (swap-cc cc))]
+            [else -1])))]
     [_ -1]))
 
 (define (cmp-op-ty
@@ -4594,6 +4678,32 @@
           [_ false]))]
     [_ false]))
 
+;; Leave repeated constants in scratch for `compact-block!` to reuse.
+;; Stop at the next wide arithmetic RHS in each direction so the scans
+;; between consecutive sites take linear time over the block. Duplicated
+;; edge code must not rescan the target's leading phis on every edge.
+(define (shared-wide-imm?
+  [ctx : (& c LeafCtx)]
+  [instrs : (& c ir.CompilerIrInstrSeq)]
+  [ii : i64]
+  [imm : i64]) : bool
+  (for [step (array (cast -1 : i64) 1)]
+    (let
+      [j : i64 (+ ii step)]
+      (while (and (>= j 0) (< j instrs.len))
+        (match (& (array-ref instrs.slots j))
+          [(Phi _ _ _) (break)]
+          [(BinOp d op _ r _)
+            (when
+              (and (= (var-w ctx d) 8) (>= (alu-kind op) 0))
+              (match (resolve-val ctx (& r))
+                [(I64 n)
+                  (unless (imm32? n) (when (= n imm) (return true)) (break))]
+                [_ unit]))]
+          [_ unit])
+        (+= j step))))
+  false)
+
 (define (emit-arith!
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& c LeafCtx)]
@@ -4604,6 +4714,8 @@
   [scr : i64]
   [rl : (& c ir.CompilerIrValue)]
   [rr : (& c ir.CompilerIrValue)]
+  [instrs : (& c ir.CompilerIrInstrSeq)]
+  [ii : i64]
   [no-lea? : bool]) : bool
   (let
     [mul? : bool (= ak 5)]
@@ -4635,7 +4747,7 @@
                           (return false))
                         (alu! b orr w cc dr scr 0)
                         true]))]
-                [_ (emit-arith! b ctx pi ak t dr scr rhs lhs no-lea?)])]
+                [_ (emit-arith! b ctx pi ak t dr scr rhs lhs instrs ii no-lea?)])]
             [(and (>= rreg 0) (= ak mo.mir-alu-sub) (= rreg dr))
               (match lhs
                 [(Var lid)
@@ -4699,8 +4811,10 @@
           [(Some raw)
             (let
               [imm : i64 (mask-w raw w)]
+              [lr : i64 (var-home ctx lhs)]
+              [wide? : bool (and (= w 8) (not (imm32? imm)))]
               (when
-                (and ctx.in-hoist? (= w 8) (not (imm32? imm)))
+                (and ctx.in-hoist? wide?)
                 (for [hi (it.range 0 ctx.hoist-cnt)]
                   (when
                     (= (array-ref ctx.hoist-vals hi) imm)
@@ -4720,6 +4834,26 @@
                       (unless (load! b ctx pi lhs t dr) (return false))
                       (alu! b orr 8 cc dr hreg 0)
                       (return true)))))
+              ;; A wide immediate needs a register. When the operands commute,
+              ;; start with it in dr and read the other operand in place.
+              (when
+                (and
+                  wide?
+                  (or
+                    mul?
+                    (= ak mo.mir-alu-add)
+                    (= ak mo.mir-alu-or)
+                    (= ak mo.mir-alu-xor)
+                    (and (= ak mo.mir-alu-and) (!= imm 0xffffffff)))
+                  (gp-home-ok? lr)
+                  (!= lr dr)
+                  (match lhs
+                    [(Var lid) (not (deferred? ctx lid))]
+                    [_ false])
+                  (or (< scr 0) (not (shared-wide-imm? ctx instrs ii imm))))
+                (mir-mov-ri! b 8 dr imm)
+                (alu! b orr 8 cc dr lr 0)
+                (return true))
               (when
                 (and
                   (not mul?)
@@ -4753,18 +4887,13 @@
                         (return true)))]
                   [_ unit]))
               (when
-                (and mul? (or (< w 8) (imm32? imm)))
-                (let
-                  [lr : i64
-                    (match lhs
-                      [(Var lid) (array-ref ctx.regs lid)]
-                      [_ -1])]
-                  (when
-                    (< lr 0)
-                    (unless (load! b ctx pi lhs t dr) (return false))
-                    (set! lr dr))
-                  (emit-mul-imm! b w dr lr imm)
-                  (return true)))
+                (and mul? (not wide?))
+                (when
+                  (< lr 0)
+                  (unless (load! b ctx pi lhs t dr) (return false))
+                  (set! lr dr))
+                (emit-mul-imm! b w dr lr imm)
+                (return true))
               (unless
                 mul?
                 (when
@@ -4821,7 +4950,7 @@
                     0)
                   (return true))
                 (when
-                  (or (< w 8) (imm32? imm))
+                  (not wide?)
                   (alu! b mo.mir-op-alu-ri w ak dr 0 imm)
                   (return true))))]
           [(None)
@@ -6588,7 +6717,10 @@
     [n : i64
       (match op
         [(Mul) kv]
-        [(or (ShlI64) (ShlU64)) (pick (and (>= kv 1) (<= kv 3)) (shl 1 kv) 0)]
+        [(or (ShlI64) (ShlU64))
+          (if (and (>= kv 1) (<= kv 3))
+            (shl 1 kv)
+            0)]
         [(Add) (pick (imm32? kv) 1 0)]
         [_ 0])]
     [c0 : i64
@@ -6843,7 +6975,7 @@
                       [(Char) (pick c-abi? 17 33)]
                       [_ (ty-of ctx.bases pi (& pt) false)])]
                   (pick (!= tt 0) tt 24))]
-              [c-abi? (c-arg-ty ctx (& av))]
+              [c-abi? (c-arg-ty ctx pi (& av))]
               [else 24])]
           (unless
             (par-add-val! (&mut pm) ctx dki dvi arg-t (resolve-val ctx (& av)))
@@ -7502,9 +7634,24 @@
         (pick (and (>= r 0) (!= (bit-and callee-gp-mask (shl 1 r)) 0)) r -1))]
     [_ -1]))
 
-(define (c-arg-ty [ctx : (& LeafCtx)] [v : (& ir.CompilerIrValue)]) : i64
+(define (c-arg-ty
+  [ctx : (& LeafCtx)]
+  [pi : bs.CompilerBackendProgramIndex]
+  [v : (& ir.CompilerIrValue)]) : i64
   (match v
     [(Var id) (pick (!= (array-ref ctx.tys id) 0) (array-ref ctx.tys id) 24)]
+    [(Global g)
+      (match (ir.compiler-ir-representation-index-global-type
+        (& (bs.compiler-backend-program-index-representations pi))
+        g)
+        [(Some gty)
+          (let
+            [tt : i64
+              (match (& gty)
+                [(Char) 17]
+                [_ (ty-of ctx.bases pi (& gty) false)])]
+            (pick (!= tt 0) tt 24))]
+        [(No) 24])]
     [(Char _) 17]
     [(Bool _) 65]
     [_ 24]))
@@ -8317,8 +8464,9 @@
 ;; A copy legacy would route to a shared `tl_copy_chunks_N` thunk (same size
 ;; thresholds and program-wide site census) calls the same thunk, registered
 ;; with the legacy key and canonical body; its XMM mask joins the summary.
-;; A cold copy whose registers no thunk reads yet moves its addresses to
-;; legacy's cold pair %r10, %r11 rather than add another thunk body.
+;; A copy whose registers no thunk reads yet moves its addresses into the
+;; canonical scratch pair (%r10, %r11 when free, else ctx.s2, ctx.s1) with
+;; bias 0 rather than minting a one-shot thunk per (size, sr, dr, bias).
 ;; Returns 1 when emitted, 0 when the copy stays inline, -1 on failure.
 (define (try-copy-thunk!
   [b : (&mut mo.MirFnBuilder)]
@@ -8357,10 +8505,14 @@
       (return 0))
     (let
       [b0 : i64 b.instrs.len]
-      ;; No value lives in the canonical pair: addresses are formed right there.
-      [pair? : bool (and o2? (or ctx.cold? os?) (= (bit-and ctx.used 0xc00) 0))]
-      [canon? : bool (and os? (or pair? (and (>= ctx.s1 0) (>= ctx.s2 0))))]
-      [s1 : i64 (pick pair? 11 ctx.s1)]
+      ;; Prefer the free %r10/%r11 pair across warm, cold, and -Os copies; fall
+      ;; back to the function's two scratch registers when %r10 or %r11 is live.
+      [pair? : bool (= (bit-and ctx.used 0xc00) 0)]
+      [can-canon? : bool (or pair? (and (>= ctx.s1 0) (>= ctx.s2 0)))]
+      [cd : i64 (pick pair? 11 ctx.s1)]
+      [cs : i64 (pick pair? 10 ctx.s2)]
+      [canon? : bool (and os? can-canon?)]
+      [s1 : i64 cd]
       [da : MirAddr (copy-addr! b ctx pi dv s1)]
       ;; A thunk reads no %rsp base (its call moves %rsp) nor %rip. At -Os
       ;; canonicalize into scratch registers with zero displacement so sites
@@ -8381,7 +8533,7 @@
             (lea-addr! b s1 da)
             s1])]
       [bias : i64 (pick plain? da.disp 0)]
-      [s2 : i64 (cond [pair? 10] [(= dr s1) ctx.s2] [else s1])]
+      [s2 : i64 (cond [can-canon? cs] [(= dr s1) ctx.s2] [else s1])]
       [sa : MirAddr
         (if (>= dr 0)
           (copy-addr! b ctx pi sv s2)
@@ -8401,17 +8553,38 @@
             (lea-addr! b s2 sa)
             s2])]
       (when (< sr 0) (return -1))
-      (when
-        (and
-          pair?
-          (not (copy-thunk-known? b st (& (copy-thunk-key size sr dr bias)))))
-        (when (!= sr 10) (rr! b 10 sr))
-        (if (!= bias 0)
-          (lea-addr! b 11 (MirAddr true false dr no-reg 0 bias))
-          (when (!= dr 11) (rr! b 11 dr)))
-        (set! sr 10)
-        (set! dr 11)
-        (set! bias 0))
+      (let
+        [warm-direct? : bool
+          (and
+            o2?
+            (not os?)
+            (not ctx.cold?)
+            (= bias 0)
+            (<
+              (+
+                (bsc.compiler-backend-state-copy-thunk-count st)
+                b.thunk-keys.len)
+              32))]
+        (when
+          (and
+            can-canon?
+            (not warm-direct?)
+            (not (and (= dr cs) (= sr cd)))
+            (not (copy-thunk-known? b st (& (copy-thunk-key size sr dr bias)))))
+          (if (= dr cs)
+            (begin
+              (if (!= bias 0)
+                (lea-addr! b cd (MirAddr true false dr no-reg 0 bias))
+                (rr! b cd dr))
+              (rr! b cs sr))
+            (begin
+              (when (!= sr cs) (rr! b cs sr))
+              (if (!= bias 0)
+                (lea-addr! b cd (MirAddr true false dr no-reg 0 bias))
+                (when (!= dr cd) (rr! b cd dr)))))
+          (set! sr cs)
+          (set! dr cd)
+          (set! bias 0)))
       (let
         [srcs : String (abi.compiler-abi-register-spelling sr)]
         [dsts : String (abi.compiler-abi-register-spelling dr)]
@@ -9718,6 +9891,8 @@
                     iscr
                     lhs
                     rhs
+                    instrs
+                    ii
                     (next-reuses-flags? ctx instrs ii dst)))
                 (return -1))
               (ok-next (store-var! b ctx dst treg) ii))]))]
@@ -10808,7 +10983,10 @@
     ctx.calls?)
   (when
     ctx.anchor?
-    (lea-addr! b r-rbp (MirAddr true false r-rsp no-reg 0 frame-anchor)))
+    (lea-addr! b r-rbp (MirAddr true false r-rsp no-reg 0 frame-anchor))
+    (when
+      (and ctx.win? (>= b.seh-push-count 0))
+      (mo.mir-fn-builder-set-seh! b ctx.saved-cnt ctx.sub-bytes b.instrs.len)))
   (when
     ctx.main?
     (emit-main-prologue-body! b ctx.bases tp st pi globals emit-entry crt-entry))
@@ -11032,6 +11210,18 @@
                 (array-ref b.instrs.slots i)
                 (mk-ins mo.mir-op-mov-rr 8 d d 0 0 0)))))))))
 
+(define (jcc-at? [b : (& mo.MirFnBuilder)] [i : i64]) : bool
+  (let
+    [op : i64 (cast (array-ref b.instrs.slots i).op : i64)]
+    (or (= op mo.mir-op-jcc) (= op mo.mir-op-jcc-local))))
+
+(define (reg-compare? [op : i64]) : bool
+  (or
+    (= op mo.mir-op-cmp-rr)
+    (= op mo.mir-op-cmp-ri)
+    (= op mo.mir-op-test-rr)
+    (= op mo.mir-op-test-ri)))
+
 (define (compact-block!
   [b : (&mut mo.MirFnBuilder)]
   [start : i64]
@@ -11095,11 +11285,7 @@
                   (= op mo.mir-op-store-r)
                   (set! rd (bit-or rd (reg-bit (cast h.src2 : i64)))))
                 (-= p 1))]
-            [(or
-              (= op mo.mir-op-cmp-rr)
-              (= op mo.mir-op-cmp-ri)
-              (= op mo.mir-op-test-rr)
-              (= op mo.mir-op-test-ri))
+            [(reg-compare? op)
               (set!
                 rd
                 (bit-or
@@ -11579,11 +11765,60 @@
       [(and (>= disp -128) (< disp 128)) 1]
       [else 4])))
 
+;; Net-byte check for anchoring a cold frame at `%rbp = %rsp + frame-anchor`:
+;; counts base-byte savings on spilled locals and incoming stack params against
+;; `pushq %rbp` (1) + `leaq 112(%rsp), %rbp` (5) + `popq %rbp` (1) + 9B margin.
+(define (cold-anchor-profitable?
+  [use-vars : i64]
+  [saved-cnt : i64]
+  [local-bytes : i64]
+  [scan : (& ScanInfo)]
+  [slots : (& (__tl_dyn-array i64))]
+  [dparam : (& (__tl_dyn-array i64))]) : bool
+  (let
+    [raw-sub : i64 (+ scan.max-out-bytes local-bytes)]
+    (when (<= raw-sub 0) (return false))
+    (let
+      [sc : i64 (+ saved-cnt 1)]
+      [sub-a : i64 (+ raw-sub (bit-and (- (- 8 (* sc 8)) raw-sub) 15))]
+      [in-base : i64 (+ (+ 8 (* sc 8)) sub-a)]
+      [save : i64 0]
+      (for [v (it.range 0 use-vars)]
+        (let
+          [dp : i64 (array-ref dparam v)]
+          [sl : i64 (array-ref slots v)]
+          [disp : i64
+            (cond
+              [(>= dp 0) (+ in-base (* dp 8))]
+              [(>= sl 0) (+ sl scan.max-out-bytes)]
+              [else -1])]
+          (when
+            (>= disp 0)
+            (let
+              [uses : i64
+                (+
+                  (array-ref scan.use-counts v)
+                  (pick (and (< dp 0) (array-ref scan.var-written v)) 1 0))]
+              [gain : i64
+                (-
+                  (base-bytes r-rsp disp 8)
+                  (base-bytes r-rbp (- disp frame-anchor) 8))]
+              (when (and (> uses 0) (> gain 0)) (+= save (* uses gain)))
+              (when
+                (and (> uses 0) (grp? (array-ref scan.var-tys v)))
+                (let
+                  [gain1 : i64
+                    (-
+                      (base-bytes r-rsp (+ disp 8) 8)
+                      (base-bytes r-rbp (- (+ disp 8) frame-anchor) 8))]
+                  (when (> gain1 0) (+= save (* uses gain1)))))))))
+      (>= save 16))))
+
 ;; Address the frame off a register that holds an address in it, where that is
 ;; shorter than off %rsp: until the register or %rsp changes, or a jump may
 ;; enter. The anchor in %rbp holds from the prologue to the end (`keep`). Last:
 ;; the other passes know the frame by its %rsp operands.
-(define (reuse-bases! [b : (&mut mo.MirFnBuilder)] [keep : i64]) : unit
+(define (reuse-bases! [b : (&mut mo.MirFnBuilder)] [keep : i64] [flags? : bool]) : unit
   (let
     ;; The registers that hold one, and its %rsp offset.
     [known : i64 0]
@@ -11591,10 +11826,43 @@
     [nb : i64 b.block-starts.len]
     [hit : (__tl_dyn-array bool) (blk-targets b nb)]
     [bk : i64 0]
-    (for [i (it.range 0 b.instrs.len)]
+    [entry : i64 0]
+    [n : i64 b.instrs.len]
+    [from : i64 0]
+    [wp : i64 0]
+    [bj : i64 0]
+    [lc : i64 0]
+    (for [i (it.range 0 n)]
       (while (and (< bk nb) (<= (array-ref b.block-starts.slots bk) i))
-        (when (array-ref hit bk) (set! known (bit-and known keep)))
+        (when
+          (array-ref hit bk)
+          (set! known (bit-and known keep))
+          (set! entry i))
         (+= bk 1))
+      ;; cmp; jcc; cmp; jcc. No jump or table entry, even via an empty
+      ;; block, enters at the first jcc or the second cmp. Local labels
+      ;; break adjacency. The jcc preserves both the registers and flags.
+      (when
+        (and
+          flags?
+          (reg-compare? (cast (array-ref b.instrs.slots i).op : i64))
+          (>= (- i 2) entry)
+          (< (+ i 1) n)
+          (jcc-at? b (- i 1))
+          (jcc-at? b (+ i 1))
+          ;; Leave a repeated condition for branch simplification. Dropping
+          ;; only its compare leaves a never-taken branch and changes layout.
+          (!=
+            (array-ref b.instrs.slots (- i 1)).cc
+            (array-ref b.instrs.slots (+ i 1)).cc)
+          (ins=? b (- i 2) i))
+        ;; Move only completed spans. A dropped compare's block starts
+        ;; and line rows land on the branch that takes its flags.
+        (set! bj (shift-down! (&mut b.block-starts) bj 1 i (- from wp)))
+        (set! lc (shift-down! (&mut b.locs) lc 2 i (- from wp)))
+        (set! wp (move-span! b from i wp))
+        (set! from (+ i 1))
+        (continue))
       ;; With no base known, only a `lea` matters.
       (when
         (and
@@ -11675,7 +11943,12 @@
         (when
           (and (>= off 0) (!= dst r-rsp))
           (set! known (bit-or known (shl 1 dst)))
-          (set! (array-ref at dst) off))))))
+          (set! (array-ref at dst) off))))
+    (when (= from 0) (return unit))
+    (shift-down! (&mut b.block-starts) bj 1 n (- from wp))
+    (shift-down! (&mut b.locs) lc 2 n (- from wp))
+    (set! b.instrs.len (move-span! b from n wp))
+    (mo.mir-fn-builder-unique-locs! b 0)))
 
 (define (anchor-lea? [ins : (& mo.MirInstr)]) : bool
   (and (= (cast ins.op : i64) mo.mir-op-lea-idx) (= (cast ins.dst : i64) r-rbp)))
@@ -11699,7 +11972,7 @@
         (shl 1 mo.mir-op-jcc-local))
       (bit-or
         (bit-or (shl 1 mo.mir-op-ret) (shl 1 mo.mir-op-jmp-sym))
-        (shl 1 mo.mir-op-jmp-r)))
+        (bit-or (shl 1 mo.mir-op-jmp-r) (shl 1 mo.mir-op-ud2))))
     (bit-or
       (bit-or (shl 1 mo.mir-op-local) (shl 1 mo.mir-op-label))
       (shl 1 mo.mir-op-blk-label))))
@@ -11721,7 +11994,7 @@
         (bit-or (shl 1 mo.mir-op-muldiv) (shl 1 mo.mir-op-cxt)))
       (bit-or
         (bit-or (shl 1 mo.mir-op-push-r) (shl 1 mo.mir-op-pop-r))
-        (bit-or (shl 1 mo.mir-op-leave) (shl 1 mo.mir-op-ud2))))))
+        (shl 1 mo.mir-op-leave)))))
 
 ;; Every `ret` and tail `jmp sym` of a framed function, by position (`at`)
 ;; and the start of its block (`lo`), as `compact-block!` leaves them.
@@ -13535,6 +13808,7 @@
               [ok? : bool true]
               [vals : (Array i64 4) (array 0 0 0 0)]
               [vcnt : i64 0]
+              [fixed : i64 0]
               (for [k (it.range 0 ins.len)]
                 (let
                   [in (& (array-ref ins.slots k))]
@@ -13549,6 +13823,7 @@
                       [_ false])
                     (set! ok? false)
                     (break))
+                  (set! fixed (bit-or fixed (fixed-regs in)))
                   (match in
                     [(BinOp d op _ rhs _)
                       (when
@@ -13604,7 +13879,7 @@
                 [avail0 : i64
                   (bit-and
                     (bit-or caller-gp-mask saved)
-                    (bit-not (bit-or m (shr m 16))))]
+                    (bit-not (bit-or fixed (bit-or m (shr m 16)))))]
                 ;; Keep two scratch registers free for `ctx.s1` / `ctx.s2` when
                 ;; per-instruction scratch is active (otherwise s1/s2 are in m).
                 [avail1 : i64
@@ -13689,6 +13964,12 @@
     [clob : ClobberAcc (ClobberAcc 0 0 false)]
     [ret-gp : i64 0]
     [dbg? : bool (bs.compiler-backend-state-debug-info? st)]
+    [merge-ud2? : bool
+      (and
+        (not dbg?)
+        (or
+          (bs.compiler-backend-state-scalar-registers-enabled? st)
+          (bs.compiler-backend-state-optimize-for-size? st)))]
     [tail : i64 (sunk-tail (& ctx) seq)]
     [hit : (__tl_dyn-array bool) (__tl_make-array bool 0)]
     [open? : bool true]
@@ -13836,6 +14117,15 @@
                 need-emerg)
               (return (None)))
             (compact-block! b blk-start ctx.framed? (&mut tails))
+            (when
+              (and
+                merge-ud2?
+                (> b.instrs.len blk-start)
+                (=
+                  (cast (array-ref b.instrs.slots (- b.instrs.len 1)).op : i64)
+                  mo.mir-op-ud2))
+              (tail_ends.push-ref! (&mut tails.at) (- b.instrs.len 1))
+              (tail_ends.push-ref! (&mut tails.lo) blk-start))
             (unless
               skip?
               (set! open? (or (= b.instrs.len blk-start) (falls-in? b)))))]))
@@ -13920,23 +14210,48 @@
                 [shared : i64 (share-abort-stub! b (&mut seen) tr.mir-blk r0)]
                 (set! (array-ref tramps.slots ti).mir-blk shared)
                 (if (= shared tr.mir-blk)
-                  (match (& (array-ref seq.slots tr.from-lbl))
-                    [(Block flbl finstrs)
-                      (let
-                        [ab-lbl : i64
-                          (match (& (array-ref finstrs.slots tr.dst-bi))
-                            [(BoundsCheck _ _ ok-lbl) ok-lbl]
-                            [_ flbl])]
-                        (mo.mir-fn-builder-set-block-label!
-                          b
-                          tr.mir-blk
-                          (mo.mir-encode-block-label ab-lbl true)))])
+                  (begin
+                    (when
+                      (and
+                        merge-ud2?
+                        (= b.rows.len r0)
+                        (> b.instrs.len tstart)
+                        (=
+                          (cast
+                            (array-ref b.instrs.slots (- b.instrs.len 1)).op
+                            : i64)
+                          mo.mir-op-ud2))
+                      (tail_ends.push-ref! (&mut tails.at) (- b.instrs.len 1))
+                      (tail_ends.push-ref! (&mut tails.lo) tstart))
+                    (match (& (array-ref seq.slots tr.from-lbl))
+                      [(Block flbl finstrs)
+                        (let
+                          [ab-lbl : i64
+                            (match (& (array-ref finstrs.slots tr.dst-bi))
+                              [(BoundsCheck _ _ ok-lbl) ok-lbl]
+                              [_ flbl])]
+                          (mo.mir-fn-builder-set-block-label!
+                            b
+                            tr.mir-blk
+                            (mo.mir-encode-block-label ab-lbl true)))]))
                   (mo.mir-fn-builder-set-block-label! b tr.mir-blk 0)))
-              (set!
-                ret-gp
-                (bit-or
+              (begin
+                (when
+                  (and
+                    merge-ud2?
+                    (> b.instrs.len tstart)
+                    (=
+                      (cast
+                        (array-ref b.instrs.slots (- b.instrs.len 1)).op
+                        : i64)
+                      mo.mir-op-ud2))
+                  (tail_ends.push-ref! (&mut tails.at) (- b.instrs.len 1))
+                  (tail_ends.push-ref! (&mut tails.lo) tstart))
+                (set!
                   ret-gp
-                  (mo.mir-fn-builder-clobber-gp-in b t0 b.instrs.len))))))
+                  (bit-or
+                    ret-gp
+                    (mo.mir-fn-builder-clobber-gp-in b t0 b.instrs.len)))))))
         (+= ti 1)))
     ;; Checks jump to their tramp's stub; an emptied block has no label or bytes.
     (for [i (it.range 0 b.instrs.len)]
@@ -13962,9 +14277,14 @@
     ;; Dead stores go first: copies of one return may store to slots of their
     ;; own. `drop-idle-saves!` moves instructions, so `tails` holds until then.
     (drop-dead-spill-stores! b dse (&mut tails) ctx.anchor?)
-    (when ctx.framed? (merge-tails! b (& tails)))
+    (when (or ctx.framed? merge-ud2?) (merge-tails! b (& tails)))
     (when ctx.framed? (drop-idle-saves! b (& ctx)))
-    (when ctx.framed? (reuse-bases! b (pick ctx.anchor? (shl 1 r-rbp) 0)))
+    (when
+      ctx.framed?
+      (reuse-bases!
+        b
+        (pick ctx.anchor? (shl 1 r-rbp) 0)
+        (and dup? (bs.compiler-backend-state-scalar-registers-enabled? st))))
     ;; Legacy Win64 lowering closes a body that ends in a (noreturn) call with
     ;; `ud2`, keeping the return address inside the function's unwind range.
     (when
@@ -13995,6 +14315,9 @@
         (bs.compiler-backend-state-closed-executable? st)
         (not (bs.compiler-backend-state-archive-runtime? st))
         (bsc.compiler-backend-optional-runtime-function? st ctx.fname)))
+    (set!
+      b.readable-symbol
+      (bsc.compiler-backend-function-readable-symbol pi ctx.fname))
     (let
       [sink-handle : mo.MirDataSinkHandle
         (mo.mir-data-sink-from-address
@@ -14212,23 +14535,14 @@
                 [saved-regs : (Array i64 8)
                   (array (pick fp r-rbp 0) 0 0 0 0 0 0 0)]
                 [saved-cnt : i64 (pick fp 1 0)]
-                [anchor? : bool
+                [red-zone? : bool
                   (and
-                    framed?
-                    (not dbg?)
-                    (or
-                      (and cold? scan.has-calls? (>= local-bytes 80))
-                      (and
-                        (not cold?)
-                        (bs.compiler-backend-state-scalar-registers-enabled? st)
-                        (not
-                          (str.is-string-prefix-at sym "_tl_stdlib_crypto_" 0))
-                        (>=
-                          (+ scan.max-out-bytes local-bytes)
-                          (if (bs.compiler-backend-state-optimize-for-size? st)
-                            128
-                            1024))
-                        (= (bit-and used (shl 1 r-rbp)) 0))))]
+                    (not main?)
+                    (not tp.windows)
+                    (not scan.has-calls?)
+                    (> local-bytes 0)
+                    (<= local-bytes 128))]
+                [anchor? : bool false]
                 (for [ci
                   (it.range
                     0
@@ -14245,6 +14559,36 @@
                       (!= (bit-and saved-mask (shl 1 cr)) 0)
                       (set! (array-ref saved-regs saved-cnt) cr)
                       (+= saved-cnt 1))))
+                (set!
+                  anchor?
+                  (and
+                    framed?
+                    (not dbg?)
+                    (not red-zone?)
+                    (= (bit-and used (shl 1 r-rbp)) 0)
+                    (or
+                      (and
+                        cold?
+                        scan.has-calls?
+                        (or
+                          (>= local-bytes 80)
+                          (cold-anchor-profitable?
+                            use-vars
+                            saved-cnt
+                            local-bytes
+                            (& scan)
+                            (& slots)
+                            (& dparam))))
+                      (and
+                        (not cold?)
+                        (bs.compiler-backend-state-scalar-registers-enabled? st)
+                        (not
+                          (str.is-string-prefix-at sym "_tl_stdlib_crypto_" 0))
+                        (>=
+                          (+ scan.max-out-bytes local-bytes)
+                          (if (bs.compiler-backend-state-optimize-for-size? st)
+                            128
+                            1024))))))
                 ;; A planned %rbp (warm, no --debug) excludes the anchor; it is
                 ;; saved last like any other register.
                 (when
@@ -14264,13 +14608,6 @@
                       (& rloads)))
                   (return (None)))
                 (let
-                  [red-zone? : bool
-                    (and
-                      (not main?)
-                      (not tp.windows)
-                      (not scan.has-calls?)
-                      (> local-bytes 0)
-                      (<= local-bytes 128))]
                   [sb : (__tl_dyn-array i64)
                     (if scan.var-shift?
                       (shift-bounds-for use-vars params use-blocks)
