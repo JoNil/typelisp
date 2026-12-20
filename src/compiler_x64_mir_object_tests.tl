@@ -18,6 +18,7 @@
 (import compiler_x64_mir_print as mir_print)
 (import compiler_x64_mir_shrink as mir_shrink)
 (import linker_elf_object_reader as elf_reader)
+(import stdlib.arena)
 (import stdlib.byte_buf as buf)
 (import stdlib.byte_buf_core as buf_core)
 (import stdlib.hashmap)
@@ -3753,6 +3754,626 @@ sib_empty_base:
             "cold-text enabled iff closed Linux ELF -O2 non-Os non-debug non-shared non-PIC")]))))
 
 (test
+  mir-object-fallback-recording-and-metrics
+  ;; Verify explicit fallback recording across scratch rewind, per-function
+  ;; frame-byte computation (Linux push+sub, Linux >4096 probe, Win64 SEH), and
+  ;; exact relaxed code-byte inspection on ELF64 (.text + .text.cold) and COFF64.
+  (for [mode (iterator.range 0 2)]
+    (with-scratch
+      (let
+        [coff? : bool (= mode 1)]
+        [sink (mir_obj.mir-data-sink-new coff? false)]
+        [b-warm (mir_obj.mir-fn-builder-new)]
+        [b-cold (mir_obj.mir-fn-builder-new)]
+        [b-probe (mir_obj.mir-fn-builder-new)]
+        ;; Warm function: push rbx (1) + sub $32, rsp (4) + add $32, rsp (4) + pop rbx (1) + ret (1) = 11 bytes.
+        (mir_obj.mir-fn-builder-begin-block! (&mut b-warm))
+        (mir_obj.mir-fn-builder-push-instr!
+          (&mut b-warm)
+          mir_obj.mir-op-push-r
+          8
+          0
+          0
+          3
+          0
+          0
+          0
+          0)
+        (mir_obj.mir-fn-builder-push-instr!
+          (&mut b-warm)
+          mir_obj.mir-op-alu-ri
+          8
+          mir_obj.mir-alu-sub
+          4
+          0
+          0
+          0
+          0
+          32)
+        (when coff? (mir_obj.mir-fn-builder-set-seh! (&mut b-warm) 1 32 2))
+        (mir_obj.mir-fn-builder-push-instr!
+          (&mut b-warm)
+          mir_obj.mir-op-alu-ri
+          8
+          mir_obj.mir-alu-add
+          4
+          0
+          0
+          0
+          0
+          32)
+        (mir_obj.mir-fn-builder-push-instr!
+          (&mut b-warm)
+          mir_obj.mir-op-pop-r
+          8
+          0
+          3
+          0
+          0
+          0
+          0
+          0)
+        (mir_obj.mir-fn-builder-push-instr!
+          (&mut b-warm)
+          mir_obj.mir-op-ret
+          0
+          0
+          0
+          0
+          0
+          0
+          0
+          0)
+        (mir_obj.mir-fn-builder-commit!
+          sink
+          "warm_fn"
+          false
+          false
+          16
+          (& b-warm))
+        ;; Cold function with short forward jcc (2) + ret (1) + ret (1) = 4 bytes.
+        (mir_obj.mir-fn-builder-begin-block! (&mut b-cold))
+        (mir_obj.mir-fn-builder-push-instr!
+          (&mut b-cold)
+          mir_obj.mir-op-jcc
+          0
+          4
+          0
+          0
+          0
+          0
+          0
+          1)
+        (mir_obj.mir-fn-builder-push-instr!
+          (&mut b-cold)
+          mir_obj.mir-op-ret
+          0
+          0
+          0
+          0
+          0
+          0
+          0
+          0)
+        (mir_obj.mir-fn-builder-begin-block! (&mut b-cold))
+        (mir_obj.mir-fn-builder-push-instr!
+          (&mut b-cold)
+          mir_obj.mir-op-ret
+          0
+          0
+          0
+          0
+          0
+          0
+          0
+          0)
+        (mir_obj.mir-fn-builder-commit! sink "cold_fn" false true 1 (& b-cold))
+        ;; Large frame function: Linux probe loop (8 + 8192 + 64 = 8264) or Win64 SEH (16 + 4128 = 4144).
+        (mir_obj.mir-fn-builder-begin-block! (&mut b-probe))
+        (if coff?
+          (begin
+            (mir_obj.mir-fn-builder-push-instr!
+              (&mut b-probe)
+              mir_obj.mir-op-push-r
+              8
+              0
+              0
+              3
+              0
+              0
+              0
+              0)
+            (mir_obj.mir-fn-builder-push-instr!
+              (&mut b-probe)
+              mir_obj.mir-op-push-r
+              8
+              0
+              0
+              6
+              0
+              0
+              0
+              0)
+            (mir_obj.mir-fn-builder-push-instr!
+              (&mut b-probe)
+              mir_obj.mir-op-mov-ri
+              8
+              0
+              0
+              0
+              0
+              0
+              0
+              4128)
+            (mir_obj.mir-fn-builder-push-instr!
+              (&mut b-probe)
+              mir_obj.mir-op-alu-rr
+              8
+              mir_obj.mir-alu-sub
+              4
+              0
+              0
+              0
+              0
+              0)
+            (mir_obj.mir-fn-builder-set-seh! (&mut b-probe) 2 4128 4)
+            (mir_obj.mir-fn-builder-push-instr!
+              (&mut b-probe)
+              mir_obj.mir-op-alu-ri
+              8
+              mir_obj.mir-alu-add
+              4
+              0
+              0
+              0
+              0
+              4128)
+            (mir_obj.mir-fn-builder-push-instr!
+              (&mut b-probe)
+              mir_obj.mir-op-pop-r
+              8
+              0
+              6
+              0
+              0
+              0
+              0
+              0)
+            (mir_obj.mir-fn-builder-push-instr!
+              (&mut b-probe)
+              mir_obj.mir-op-pop-r
+              8
+              0
+              3
+              0
+              0
+              0
+              0
+              0)
+            (mir_obj.mir-fn-builder-push-instr!
+              (&mut b-probe)
+              mir_obj.mir-op-ret
+              0
+              0
+              0
+              0
+              0
+              0
+              0
+              0))
+          (begin
+            (mir_obj.mir-fn-builder-push-instr!
+              (&mut b-probe)
+              mir_obj.mir-op-push-r
+              8
+              0
+              0
+              3
+              0
+              0
+              0
+              0)
+            (mir_obj.mir-fn-builder-push-instr!
+              (&mut b-probe)
+              mir_obj.mir-op-lea-idx
+              8
+              0
+              11
+              4
+              mir_obj.mir-no-reg
+              0
+              0
+              -8192)
+            (mir_obj.mir-fn-builder-begin-block! (&mut b-probe))
+            (mir_obj.mir-fn-builder-push-instr!
+              (&mut b-probe)
+              mir_obj.mir-op-alu-ri
+              8
+              mir_obj.mir-alu-sub
+              4
+              0
+              0
+              0
+              0
+              4096)
+            (mir_obj.mir-fn-builder-push-instr!
+              (&mut b-probe)
+              mir_obj.mir-op-cmp-rr
+              8
+              0
+              4
+              11
+              0
+              0
+              0
+              0)
+            (mir_obj.mir-fn-builder-push-instr!
+              (&mut b-probe)
+              mir_obj.mir-op-jcc
+              0
+              5
+              0
+              0
+              0
+              0
+              0
+              1)
+            (mir_obj.mir-fn-builder-begin-block! (&mut b-probe))
+            (mir_obj.mir-fn-builder-push-instr!
+              (&mut b-probe)
+              mir_obj.mir-op-alu-ri
+              8
+              mir_obj.mir-alu-sub
+              4
+              0
+              0
+              0
+              0
+              64)
+            (mir_obj.mir-fn-builder-push-instr!
+              (&mut b-probe)
+              mir_obj.mir-op-alu-ri
+              8
+              mir_obj.mir-alu-add
+              4
+              0
+              0
+              0
+              0
+              8256)
+            (mir_obj.mir-fn-builder-push-instr!
+              (&mut b-probe)
+              mir_obj.mir-op-pop-r
+              8
+              0
+              3
+              0
+              0
+              0
+              0
+              0)
+            (mir_obj.mir-fn-builder-push-instr!
+              (&mut b-probe)
+              mir_obj.mir-op-ret
+              0
+              0
+              0
+              0
+              0
+              0
+              0
+              0)))
+        (mir_obj.mir-fn-builder-commit!
+          sink
+          "probe_fn"
+          false
+          false
+          1
+          (& b-probe))
+        ;; Frameless -Os leaf with two wrapped outliner calls (`push %rbx; call-helper; pop %rbx`):
+        ;; frame bytes must stay 0 (wrapper pushes are temporary alignment/clobber guards, not prologue).
+        (let
+          [b-wrap (mir_obj.mir-fn-builder-new)]
+          [b-helper (mir_obj.mir-fn-builder-new)]
+          (mir_obj.mir-fn-builder-begin-block! (&mut b-wrap))
+          (for [_ (iterator.range 0 2)]
+            (mir_obj.mir-fn-builder-push-instr!
+              (&mut b-wrap)
+              mir_obj.mir-op-push-r
+              8
+              0
+              0
+              3
+              0
+              0
+              0
+              0)
+            (mir_obj.mir-fn-builder-push-instr!
+              (&mut b-wrap)
+              mir_obj.mir-op-call-helper
+              0
+              0
+              0
+              0
+              0
+              0
+              0
+              0)
+            (mir_obj.mir-fn-builder-push-instr!
+              (&mut b-wrap)
+              mir_obj.mir-op-pop-r
+              8
+              0
+              3
+              0
+              0
+              0
+              0
+              0))
+          (mir_obj.mir-fn-builder-push-instr!
+            (&mut b-wrap)
+            mir_obj.mir-op-ret
+            0
+            0
+            0
+            0
+            0
+            0
+            0
+            0)
+          (mir_obj.mir-fn-builder-commit!
+            sink
+            "wrapped_os_leaf"
+            false
+            false
+            1
+            (& b-wrap))
+          (mir_obj.mir-fn-builder-begin-block! (&mut b-helper))
+          (mir_obj.mir-fn-builder-push-instr!
+            (&mut b-helper)
+            mir_obj.mir-op-ret
+            0
+            0
+            0
+            0
+            0
+            0
+            0
+            0)
+          (mir_obj.mir-fn-builder-commit! sink "" false true 1 (& b-helper)))
+        ;; Record a fallback inside a scratch arena to verify home-arena ownership.
+        (with-scratch
+          (mir_obj.mir-sink-record-fallback!
+            sink
+            "_tl_crypto_block"
+            "precheck:sym-crypto"))
+        (let
+          [ou (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+          (set! ou.cold-text (not coff?))
+          (set! (array-ref ou.fn-units.slots 4).helper 0)
+          (test.assert-i64-eq
+            ou.fn-fallbacks.len
+            1
+            "recorded fallback survives scratch rewind and sink finish")
+          (test.assert-true
+            (string.eq
+              (& (array-ref ou.fn-fallbacks.slots 0).symbol)
+              "_tl_crypto_block")
+            "fallback symbol preserved")
+          (test.assert-true
+            (string.eq
+              (& (array-ref ou.fn-fallbacks.slots 0).reason)
+              "precheck:sym-crypto")
+            "fallback reason preserved")
+          (test.assert-i64-eq
+            (mir_obj.mir-fn-frame-bytes
+              (& ou)
+              (& (array-ref ou.fn-units.slots 0)))
+            40
+            "warm function frame bytes = push(8) + sub(32)")
+          (test.assert-i64-eq
+            (mir_obj.mir-fn-frame-bytes
+              (& ou)
+              (& (array-ref ou.fn-units.slots 1)))
+            0
+            "frameless cold function frame bytes = 0")
+          (test.assert-i64-eq
+            (mir_obj.mir-fn-frame-bytes
+              (& ou)
+              (& (array-ref ou.fn-units.slots 2)))
+            (if coff?
+              4144
+              8264)
+            "large frame function computes exact frame bytes on ELF and COFF")
+          (test.assert-i64-eq
+            (mir_obj.mir-fn-frame-bytes
+              (& ou)
+              (& (array-ref ou.fn-units.slots 3)))
+            0
+            "wrapped -Os frameless leaf ignores push/call-helper/pop wrapper triples")
+          (let
+            [metrics (mir_obj.mir-object-unit-code-bytes (& ou))]
+            (test.assert-true metrics.valid "code-bytes inspection succeeds")
+            (test.assert-i64-eq
+              (array-ref metrics.fn-code-bytes 0)
+              11
+              "warm_fn exact encoded bytes = 11")
+            (test.assert-i64-eq
+              (array-ref metrics.fn-code-bytes 1)
+              4
+              "cold_fn exact relaxed bytes = 4 (in .text.cold on ELF, .text on COFF)")
+            (test.assert-true
+              (> (array-ref metrics.fn-code-bytes 2) 0)
+              "probe_fn has positive emitted code bytes")
+            (test.assert-i64-eq
+              (array-ref metrics.fn-code-bytes 3)
+              15
+              "wrapped_os_leaf exact encoded bytes = 2*(1+5+1) + 1 = 15")
+            (test.assert-i64-eq
+              (array-ref metrics.fn-code-bytes 4)
+              1
+              "outliner helper exact encoded bytes = 1")
+            (test.assert-i64-eq
+              metrics.total-code-bytes
+              (+
+                (+
+                  (+
+                    (array-ref metrics.fn-code-bytes 0)
+                    (array-ref metrics.fn-code-bytes 1))
+                  (array-ref metrics.fn-code-bytes 2))
+                (+
+                  (array-ref metrics.fn-code-bytes 3)
+                  (array-ref metrics.fn-code-bytes 4)))
+              "total-code-bytes equals sum of per-function code bytes")))))))
+
+(define (check-wave-tiled-fallback-target!
+  [source : (& str)]
+  [target : be_state.CompilerBackendTarget]) : unit
+  (match (backend.compiler-backend-lower-source-for-target
+    (string.copy source)
+    target)
+    [(Ok prog spans owner)
+      (let
+        [pools (ast.ast-node-pool-reader-context-current)]
+        [ps (profile_state.compiler-profile-state-new)]
+        [bs
+          (be_state.compiler-backend-state-new
+            (ci.intern-compat-state-capture-active))]
+        (be_state.compiler-backend-state-set-opt-level! bs 2)
+        (be_state.compiler-backend-state-set-scalar-registers-enabled! bs true)
+        (let
+          [ou
+            (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+              bs
+              pools
+              prog
+              target
+              (be_state.CompilerBackendMode.Scalar)
+              spans
+              false
+              false
+              ps)
+              [(Ok u) u]
+              [(Err _) (io.panic "wave-tiled O2 MIR fallback test failed")])]
+          [metrics (mir_obj.mir-object-unit-code-bytes (& ou))]
+          [obj (unwrap-object (mir_obj.mir-object-unit-assemble (& ou) false))]
+          [w0-idx : i64 -1]
+          [w1-idx : i64 -1]
+          (test.assert-true
+            (>= ou.fn-units.len 33)
+            "wave-tiled O2 MIR emitted >=33 non-fallback functions across B=32 boundary")
+          (test.assert-i64-eq
+            ou.fn-fallbacks.len
+            2
+            "wave-tiled O2 MIR recorded both crypto fallbacks across waves")
+          (for [i (iterator.range 0 ou.fn-fallbacks.len)]
+            (let
+              [fb (& (array-ref ou.fn-fallbacks.slots i))]
+              (when
+                (string.contains (& fb.symbol) "crypto_wave0")
+                (set! w0-idx i))
+              (when
+                (string.contains (& fb.symbol) "crypto_wave1")
+                (set! w1-idx i))))
+          (test.assert-true
+            (>= w0-idx 0)
+            "wave 0 fallback entry found for crypto_wave0")
+          (test.assert-true
+            (>= w1-idx 0)
+            "wave 1 fallback entry found for crypto_wave1")
+          (test.assert-true
+            (string.eq
+              (& (array-ref ou.fn-fallbacks.slots w0-idx).reason)
+              "precheck:sym-crypto")
+            "wave 0 fallback recorded precheck:sym-crypto")
+          (test.assert-true
+            (string.eq
+              (& (array-ref ou.fn-fallbacks.slots w1-idx).reason)
+              "precheck:sym-crypto")
+            "wave 1 fallback recorded precheck:sym-crypto")
+          (test.assert-true
+            (string.contains (& ou.legacy-asm) "crypto_wave0")
+            "crypto_wave0 emitted in legacy-asm")
+          (test.assert-true
+            (string.contains (& ou.legacy-asm) "crypto_wave1")
+            "crypto_wave1 emitted in legacy-asm")
+          (test.assert-true
+            metrics.valid
+            "wave-tiled O2 MIR code-bytes inspection succeeds")
+          (test.assert-true
+            (> (string.string-length (& obj.bytes)) 0)
+            "wave-tiled O2 MIR object with fallbacks assembled cleanly")
+          (lower.compiler-lower-arena-state-release!
+            (lower.compiler-lower-state-arenas owner))))]
+    [(Err _) (io.panic "lower failed in wave-tiled fallback test")]))
+
+(test
+  mir-wave-tiled-fallback-reasons-linux-win64
+  ;; Exercise wave-tiled O2 MIR (>32 IPRA-independent functions crossing B=32)
+  ;; when functions inside both wave 0 and wave 1 fail precheck (`sym-crypto`):
+  ;; each fallback must be recorded with its exact reason while surrounding
+  ;; wave-planned functions emit via MIR.
+  (let
+    [source : String
+      (with-scratch
+        (let
+          [sb : text_buf.TextBuf (text_buf.empty)]
+          (for [i (iterator.range 0 34)]
+            (let
+              [s : String (string.int->string i)]
+              [fname : String
+                (cond
+                  [(= i 5) "crypto_wave0"]
+                  [(= i 33) "crypto_wave1"]
+                  [else (str_cat.str-cat "wave_leaf_" (& s))])]
+              (set!
+                sb
+                (text_buf.append
+                  sb
+                  (str_cat.str-cat
+                    (str_cat.str-cat "(define (" (& fname))
+                    (str_cat.str-cat
+                      " [x : i64]) : i64 (+ (* x 5) "
+                      (str_cat.str-cat (& s) "))\n")))))))
+          (set!
+            sb
+            (text_buf.append
+              sb
+              "(define (wave_fb_caller [a : i64]) : i64\n  (let\n    [acc : i64 a]"))
+          (for [i (iterator.range 0 34)]
+            (let
+              [s : String (string.int->string i)]
+              [fname : String
+                (cond
+                  [(= i 5) "crypto_wave0"]
+                  [(= i 33) "crypto_wave1"]
+                  [else (str_cat.str-cat "wave_leaf_" (& s))])]
+              (set!
+                sb
+                (text_buf.append
+                  sb
+                  (str_cat.str-cat
+                    (str_cat.str-cat "\n    (set! acc (+ acc (" (& fname))
+                    " a)))")))))
+          (set! sb (text_buf.append sb "\n    acc))\n"))
+          (text_buf.render sb)))]
+    (for [ti (iterator.range 0 2)]
+      (let
+        [iter-arena (arena.make)]
+        [target
+          (if (= ti 0)
+            (be_state.CompilerBackendTarget.Linux)
+            (be_state.CompilerBackendTarget.Windows))]
+        (in-arena
+          iter-arena
+          (unsafe
+            ;; unsafe: standalone lowering and emission use persistent interner/AST
+            ;; arenas and clear transient globals before returning; per-target IR
+            ;; and MIR allocations are released before `iter-arena` is destroyed.
+            (check-wave-tiled-fallback-target! (& source) target)))
+        (arena.destroy-safe! iter-arena)))))
+
+(test
   mir-wave-tiled-regalloc-emission-linux-win64-poison
   ;; Exercise >32 IPRA-independent functions (crossing B=32 wave boundary) with
   ;; entry-word params, alloc-zero, mutual recursion, and cross-wave IPRA calls
@@ -4166,591 +4787,3 @@ sib_empty_base:
       (match (mir_obj.mir-object-unit-assemble (& ou) false)
         [(Ok _) (test.assert-true false "Win64 TLS flag on ELF must fail")]
         [(Err _) unit]))))
-
-(test
-  mir-object-fallback-recording-and-metrics
-  ;; Verify explicit fallback recording across scratch rewind, per-function
-  ;; frame-byte computation (Linux push+sub, Linux >4096 probe, Win64 SEH), and
-  ;; exact relaxed code-byte inspection on ELF64 (.text + .text.cold) and COFF64.
-  (for [mode (iterator.range 0 2)]
-    (let
-      [coff? : bool (= mode 1)]
-      [sink (mir_obj.mir-data-sink-new coff? false)]
-      [b-warm (mir_obj.mir-fn-builder-new)]
-      [b-cold (mir_obj.mir-fn-builder-new)]
-      [b-probe (mir_obj.mir-fn-builder-new)]
-      ;; Warm function: push rbx (1) + sub $32, rsp (4) + add $32, rsp (4) + pop rbx (1) + ret (1) = 11 bytes.
-      (mir_obj.mir-fn-builder-begin-block! (&mut b-warm))
-      (mir_obj.mir-fn-builder-push-instr!
-        (&mut b-warm)
-        mir_obj.mir-op-push-r
-        8
-        0
-        0
-        3
-        0
-        0
-        0
-        0)
-      (mir_obj.mir-fn-builder-push-instr!
-        (&mut b-warm)
-        mir_obj.mir-op-alu-ri
-        8
-        mir_obj.mir-alu-sub
-        4
-        0
-        0
-        0
-        0
-        32)
-      (when coff? (mir_obj.mir-fn-builder-set-seh! (&mut b-warm) 1 32 2))
-      (mir_obj.mir-fn-builder-push-instr!
-        (&mut b-warm)
-        mir_obj.mir-op-alu-ri
-        8
-        mir_obj.mir-alu-add
-        4
-        0
-        0
-        0
-        0
-        32)
-      (mir_obj.mir-fn-builder-push-instr!
-        (&mut b-warm)
-        mir_obj.mir-op-pop-r
-        8
-        0
-        3
-        0
-        0
-        0
-        0
-        0)
-      (mir_obj.mir-fn-builder-push-instr!
-        (&mut b-warm)
-        mir_obj.mir-op-ret
-        0
-        0
-        0
-        0
-        0
-        0
-        0
-        0)
-      (mir_obj.mir-fn-builder-commit! sink "warm_fn" false false 16 (& b-warm))
-      ;; Cold function with short forward jcc (2) + ret (1) + ret (1) = 4 bytes.
-      (mir_obj.mir-fn-builder-begin-block! (&mut b-cold))
-      (mir_obj.mir-fn-builder-push-instr!
-        (&mut b-cold)
-        mir_obj.mir-op-jcc
-        0
-        4
-        0
-        0
-        0
-        0
-        0
-        1)
-      (mir_obj.mir-fn-builder-push-instr!
-        (&mut b-cold)
-        mir_obj.mir-op-ret
-        0
-        0
-        0
-        0
-        0
-        0
-        0
-        0)
-      (mir_obj.mir-fn-builder-begin-block! (&mut b-cold))
-      (mir_obj.mir-fn-builder-push-instr!
-        (&mut b-cold)
-        mir_obj.mir-op-ret
-        0
-        0
-        0
-        0
-        0
-        0
-        0
-        0)
-      (mir_obj.mir-fn-builder-commit! sink "cold_fn" false true 1 (& b-cold))
-      ;; Large frame function: Linux probe loop (8 + 8192 + 64 = 8264) or Win64 SEH (16 + 4128 = 4144).
-      (mir_obj.mir-fn-builder-begin-block! (&mut b-probe))
-      (if coff?
-        (begin
-          (mir_obj.mir-fn-builder-push-instr!
-            (&mut b-probe)
-            mir_obj.mir-op-push-r
-            8
-            0
-            0
-            3
-            0
-            0
-            0
-            0)
-          (mir_obj.mir-fn-builder-push-instr!
-            (&mut b-probe)
-            mir_obj.mir-op-push-r
-            8
-            0
-            0
-            6
-            0
-            0
-            0
-            0)
-          (mir_obj.mir-fn-builder-push-instr!
-            (&mut b-probe)
-            mir_obj.mir-op-mov-ri
-            8
-            0
-            0
-            0
-            0
-            0
-            0
-            4128)
-          (mir_obj.mir-fn-builder-push-instr!
-            (&mut b-probe)
-            mir_obj.mir-op-alu-rr
-            8
-            mir_obj.mir-alu-sub
-            4
-            0
-            0
-            0
-            0
-            0)
-          (mir_obj.mir-fn-builder-set-seh! (&mut b-probe) 2 4128 4)
-          (mir_obj.mir-fn-builder-push-instr!
-            (&mut b-probe)
-            mir_obj.mir-op-alu-ri
-            8
-            mir_obj.mir-alu-add
-            4
-            0
-            0
-            0
-            0
-            4128)
-          (mir_obj.mir-fn-builder-push-instr!
-            (&mut b-probe)
-            mir_obj.mir-op-pop-r
-            8
-            0
-            6
-            0
-            0
-            0
-            0
-            0)
-          (mir_obj.mir-fn-builder-push-instr!
-            (&mut b-probe)
-            mir_obj.mir-op-pop-r
-            8
-            0
-            3
-            0
-            0
-            0
-            0
-            0)
-          (mir_obj.mir-fn-builder-push-instr!
-            (&mut b-probe)
-            mir_obj.mir-op-ret
-            0
-            0
-            0
-            0
-            0
-            0
-            0
-            0))
-        (begin
-          (mir_obj.mir-fn-builder-push-instr!
-            (&mut b-probe)
-            mir_obj.mir-op-push-r
-            8
-            0
-            0
-            3
-            0
-            0
-            0
-            0)
-          (mir_obj.mir-fn-builder-push-instr!
-            (&mut b-probe)
-            mir_obj.mir-op-lea-idx
-            8
-            0
-            11
-            4
-            mir_obj.mir-no-reg
-            0
-            0
-            -8192)
-          (mir_obj.mir-fn-builder-begin-block! (&mut b-probe))
-          (mir_obj.mir-fn-builder-push-instr!
-            (&mut b-probe)
-            mir_obj.mir-op-alu-ri
-            8
-            mir_obj.mir-alu-sub
-            4
-            0
-            0
-            0
-            0
-            4096)
-          (mir_obj.mir-fn-builder-push-instr!
-            (&mut b-probe)
-            mir_obj.mir-op-cmp-rr
-            8
-            0
-            4
-            11
-            0
-            0
-            0
-            0)
-          (mir_obj.mir-fn-builder-push-instr!
-            (&mut b-probe)
-            mir_obj.mir-op-jcc
-            0
-            5
-            0
-            0
-            0
-            0
-            0
-            1)
-          (mir_obj.mir-fn-builder-begin-block! (&mut b-probe))
-          (mir_obj.mir-fn-builder-push-instr!
-            (&mut b-probe)
-            mir_obj.mir-op-alu-ri
-            8
-            mir_obj.mir-alu-sub
-            4
-            0
-            0
-            0
-            0
-            64)
-          (mir_obj.mir-fn-builder-push-instr!
-            (&mut b-probe)
-            mir_obj.mir-op-alu-ri
-            8
-            mir_obj.mir-alu-add
-            4
-            0
-            0
-            0
-            0
-            8256)
-          (mir_obj.mir-fn-builder-push-instr!
-            (&mut b-probe)
-            mir_obj.mir-op-pop-r
-            8
-            0
-            3
-            0
-            0
-            0
-            0
-            0)
-          (mir_obj.mir-fn-builder-push-instr!
-            (&mut b-probe)
-            mir_obj.mir-op-ret
-            0
-            0
-            0
-            0
-            0
-            0
-            0
-            0)))
-      (mir_obj.mir-fn-builder-commit! sink "probe_fn" false false 1 (& b-probe))
-      ;; Frameless -Os leaf with two wrapped outliner calls (`push %rbx; call-helper; pop %rbx`):
-      ;; frame bytes must stay 0 (wrapper pushes are temporary alignment/clobber guards, not prologue).
-      (let
-        [b-wrap (mir_obj.mir-fn-builder-new)]
-        [b-helper (mir_obj.mir-fn-builder-new)]
-        (mir_obj.mir-fn-builder-begin-block! (&mut b-wrap))
-        (for [_ (iterator.range 0 2)]
-          (mir_obj.mir-fn-builder-push-instr!
-            (&mut b-wrap)
-            mir_obj.mir-op-push-r
-            8
-            0
-            0
-            3
-            0
-            0
-            0
-            0)
-          (mir_obj.mir-fn-builder-push-instr!
-            (&mut b-wrap)
-            mir_obj.mir-op-call-helper
-            0
-            0
-            0
-            0
-            0
-            0
-            0
-            0)
-          (mir_obj.mir-fn-builder-push-instr!
-            (&mut b-wrap)
-            mir_obj.mir-op-pop-r
-            8
-            0
-            3
-            0
-            0
-            0
-            0
-            0))
-        (mir_obj.mir-fn-builder-push-instr!
-          (&mut b-wrap)
-          mir_obj.mir-op-ret
-          0
-          0
-          0
-          0
-          0
-          0
-          0
-          0)
-        (mir_obj.mir-fn-builder-commit!
-          sink
-          "wrapped_os_leaf"
-          false
-          false
-          1
-          (& b-wrap))
-        (mir_obj.mir-fn-builder-begin-block! (&mut b-helper))
-        (mir_obj.mir-fn-builder-push-instr!
-          (&mut b-helper)
-          mir_obj.mir-op-ret
-          0
-          0
-          0
-          0
-          0
-          0
-          0
-          0)
-        (mir_obj.mir-fn-builder-commit! sink "" false true 1 (& b-helper)))
-      ;; Record a fallback inside a scratch arena to verify home-arena ownership.
-      (with-scratch
-        (mir_obj.mir-sink-record-fallback!
-          sink
-          "_tl_crypto_block"
-          "precheck:sym-crypto"))
-      (let
-        [ou (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
-        (set! ou.cold-text (not coff?))
-        (set! (array-ref ou.fn-units.slots 4).helper 0)
-        (test.assert-i64-eq
-          ou.fn-fallbacks.len
-          1
-          "recorded fallback survives scratch rewind and sink finish")
-        (test.assert-true
-          (string.eq
-            (& (array-ref ou.fn-fallbacks.slots 0).symbol)
-            "_tl_crypto_block")
-          "fallback symbol preserved")
-        (test.assert-true
-          (string.eq
-            (& (array-ref ou.fn-fallbacks.slots 0).reason)
-            "precheck:sym-crypto")
-          "fallback reason preserved")
-        (test.assert-i64-eq
-          (mir_obj.mir-fn-frame-bytes
-            (& ou)
-            (& (array-ref ou.fn-units.slots 0)))
-          40
-          "warm function frame bytes = push(8) + sub(32)")
-        (test.assert-i64-eq
-          (mir_obj.mir-fn-frame-bytes
-            (& ou)
-            (& (array-ref ou.fn-units.slots 1)))
-          0
-          "frameless cold function frame bytes = 0")
-        (test.assert-i64-eq
-          (mir_obj.mir-fn-frame-bytes
-            (& ou)
-            (& (array-ref ou.fn-units.slots 2)))
-          (if coff?
-            4144
-            8264)
-          "large frame function computes exact frame bytes on ELF and COFF")
-        (test.assert-i64-eq
-          (mir_obj.mir-fn-frame-bytes
-            (& ou)
-            (& (array-ref ou.fn-units.slots 3)))
-          0
-          "wrapped -Os frameless leaf ignores push/call-helper/pop wrapper triples")
-        (let
-          [metrics (mir_obj.mir-object-unit-code-bytes (& ou))]
-          (test.assert-true metrics.valid "code-bytes inspection succeeds")
-          (test.assert-i64-eq
-            (array-ref metrics.fn-code-bytes 0)
-            11
-            "warm_fn exact encoded bytes = 11")
-          (test.assert-i64-eq
-            (array-ref metrics.fn-code-bytes 1)
-            4
-            "cold_fn exact relaxed bytes = 4 (in .text.cold on ELF, .text on COFF)")
-          (test.assert-true
-            (> (array-ref metrics.fn-code-bytes 2) 0)
-            "probe_fn has positive emitted code bytes")
-          (test.assert-i64-eq
-            (array-ref metrics.fn-code-bytes 3)
-            15
-            "wrapped_os_leaf exact encoded bytes = 2*(1+5+1) + 1 = 15")
-          (test.assert-i64-eq
-            (array-ref metrics.fn-code-bytes 4)
-            1
-            "outliner helper exact encoded bytes = 1")
-          (test.assert-i64-eq
-            metrics.total-code-bytes
-            (+
-              (+
-                (+
-                  (array-ref metrics.fn-code-bytes 0)
-                  (array-ref metrics.fn-code-bytes 1))
-                (array-ref metrics.fn-code-bytes 2))
-              (+
-                (array-ref metrics.fn-code-bytes 3)
-                (array-ref metrics.fn-code-bytes 4)))
-            "total-code-bytes equals sum of per-function code bytes"))))))
-
-(test
-  mir-wave-tiled-fallback-reasons-linux-win64-poison
-  ;; Exercise wave-tiled O2 MIR (>32 IPRA-independent functions crossing B=32)
-  ;; when functions inside both wave 0 and wave 1 fail precheck (`sym-crypto`):
-  ;; each fallback must be recorded with its exact reason while surrounding
-  ;; wave-planned functions emit via MIR under active arena poisoning.
-  (tl_arena_poison_enable)
-  (let
-    [sb : text_buf.TextBuf (text_buf.empty)]
-    (for [i (iterator.range 0 40)]
-      (let
-        [s : String (string.int->string i)]
-        [fname : String
-          (cond
-            [(= i 5) "crypto_wave0"]
-            [(= i 35) "crypto_wave1"]
-            [else (str_cat.str-cat "wave_leaf_" (& s))])]
-        (set!
-          sb
-          (text_buf.append
-            sb
-            (str_cat.str-cat
-              (str_cat.str-cat "(define (" (& fname))
-              (str_cat.str-cat
-                " [x : i64]) : i64 (+ (* x 5) "
-                (str_cat.str-cat (& s) "))\n")))))))
-    (set!
-      sb
-      (text_buf.append
-        sb
-        "(define (wave_fb_caller [a : i64]) : i64\n  (let\n    [acc : i64 a]"))
-    (for [i (iterator.range 0 40)]
-      (let
-        [s : String (string.int->string i)]
-        [fname : String
-          (cond
-            [(= i 5) "crypto_wave0"]
-            [(= i 35) "crypto_wave1"]
-            [else (str_cat.str-cat "wave_leaf_" (& s))])]
-        (set!
-          sb
-          (text_buf.append
-            sb
-            (str_cat.str-cat
-              (str_cat.str-cat "\n    (set! acc (+ acc (" (& fname))
-              " a)))")))))
-    (set! sb (text_buf.append sb "\n    acc))\n"))
-    (let
-      [source : String (text_buf.render sb)]
-      (for [ti (iterator.range 0 2)]
-        (let
-          [target
-            (if (= ti 0)
-              (be_state.CompilerBackendTarget.Linux)
-              (be_state.CompilerBackendTarget.Windows))]
-          (match (backend.compiler-backend-lower-source-for-target
-            (string.copy (& source))
-            target)
-            [(Ok prog spans owner)
-              (let
-                [pools (ast.ast-node-pool-reader-context-current)]
-                [ps (profile_state.compiler-profile-state-new)]
-                [bs
-                  (be_state.compiler-backend-state-new
-                    (ci.intern-compat-state-capture-active))]
-                (be_state.compiler-backend-state-set-opt-level! bs 2)
-                (be_state.compiler-backend-state-set-scalar-registers-enabled!
-                  bs
-                  true)
-                (let
-                  [ou
-                    (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
-                      bs
-                      pools
-                      prog
-                      target
-                      (be_state.CompilerBackendMode.Scalar)
-                      spans
-                      false
-                      false
-                      ps)
-                      [(Ok u) u]
-                      [(Err _)
-                        (io.panic "wave-tiled O2 MIR fallback test failed")])]
-                  [metrics (mir_obj.mir-object-unit-code-bytes (& ou))]
-                  [obj
-                    (unwrap-object
-                      (mir_obj.mir-object-unit-assemble (& ou) false))]
-                  [w0-reason : String ""]
-                  [w1-reason : String ""]
-                  (test.assert-true
-                    (>= ou.fn-units.len 39)
-                    "wave-tiled O2 MIR emitted >=39 non-fallback functions across B=32 boundary")
-                  (test.assert-i64-eq
-                    ou.fn-fallbacks.len
-                    2
-                    "wave-tiled O2 MIR recorded both crypto fallbacks across waves")
-                  (for [i (iterator.range 0 ou.fn-fallbacks.len)]
-                    (let
-                      [fb (& (array-ref ou.fn-fallbacks.slots i))]
-                      (when
-                        (string.contains (& fb.symbol) "crypto_wave0")
-                        (set! w0-reason (string.copy (& fb.reason))))
-                      (when
-                        (string.contains (& fb.symbol) "crypto_wave1")
-                        (set! w1-reason (string.copy (& fb.reason))))))
-                  (test.assert-true
-                    (string.eq (& w0-reason) "precheck:sym-crypto")
-                    "wave 0 fallback recorded precheck:sym-crypto")
-                  (test.assert-true
-                    (string.eq (& w1-reason) "precheck:sym-crypto")
-                    "wave 1 fallback recorded precheck:sym-crypto")
-                  (test.assert-true
-                    (string.contains (& ou.legacy-asm) "crypto_wave0")
-                    "crypto_wave0 emitted in legacy-asm")
-                  (test.assert-true
-                    (string.contains (& ou.legacy-asm) "crypto_wave1")
-                    "crypto_wave1 emitted in legacy-asm")
-                  (test.assert-true
-                    metrics.valid
-                    "wave-tiled O2 MIR code-bytes inspection succeeds")
-                  (test.assert-true
-                    (> (string.string-length (& obj.bytes)) 0)
-                    "wave-tiled O2 MIR object with fallbacks assembled cleanly")
-                  (lower.compiler-lower-arena-state-release!
-                    (lower.compiler-lower-state-arenas owner))))]
-            [(Err _) (io.panic "lower failed in wave-tiled fallback test")]))))))
