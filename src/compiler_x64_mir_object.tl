@@ -4656,3 +4656,417 @@
                     (string.copy obj-path))))
               ": "
               (io.error-message error)))])]))
+
+;; ---- Cold MIR route inspection TSV report & legacy-asm fallback crosscheck ----
+(defstruct MirRouteReportRow
+  (symbol String)
+  (route String)
+  (reason String)
+  (cold i64)
+  (frame-bytes i64)
+  (mir-instrs i64)
+  (code-bytes i64))
+
+(import (vector.vector MirRouteReportRow core) as mir_route_rows)
+
+(define (mir-route-sym-set-has? [set : (& xdata_map.Map)] [symbol : (& str)])
+  (:cold) : bool
+  (!= (xdata_map.lookup-value-or (xdata_map.get-borrowed set symbol) 0) 0))
+
+(define (mir-route-unquote-view [symbol : (& s str)])
+  (:cold) : (& s str)
+  (let
+    [n : i64 (string.string-length symbol)]
+    (if (and
+      (> n 2)
+      (= (string.string-ref symbol 0) '"')
+      (= (string.string-ref symbol (- n 1)) '"'))
+      (string.substring-view symbol 1 (- n 2))
+      symbol)))
+
+(define (mir-route-fallback-recorded?
+  [fb-set : (& xdata_map.Map)]
+  [symbol : (& str)])
+  (:cold) : bool
+  (or
+    (mir-route-sym-set-has? fb-set symbol)
+    (mir-route-sym-set-has? fb-set (mir-route-unquote-view symbol))))
+
+(define (mir-route-legacy-runtime-symbol? [sym : (& str)])
+  (:cold) : bool
+  (let
+    [u (mir-route-unquote-view sym)]
+    (or
+      (string.eq u "_tl_start")
+      (string.eq u "_start")
+      (string.eq u "tl_shared_object_init")
+      (string.eq u "__chkstk")
+      (string.is-string-prefix-at u "tl_" 0)
+      (string.is-string-prefix-at u "__tl_" 0)
+      (string.is-string-prefix-at u "__tl$" 0))))
+
+(define (mir-route-section-is-text? [trimmed : (& str)])
+  (:cold) : bool
+  (or
+    (string.eq trimmed ".text")
+    (string.is-string-prefix-at trimmed ".text " 0)
+    (string.is-string-prefix-at trimmed ".text\t" 0)
+    (string.is-string-prefix-at trimmed ".section .text" 0)
+    (string.is-string-prefix-at trimmed ".section \".text" 0)))
+
+(define (mir-route-section-is-non-text? [trimmed : (& str)])
+  (:cold) : bool
+  (or
+    (string.eq trimmed ".data")
+    (string.is-string-prefix-at trimmed ".data " 0)
+    (string.is-string-prefix-at trimmed ".data\t" 0)
+    (string.eq trimmed ".bss")
+    (string.is-string-prefix-at trimmed ".bss " 0)
+    (string.is-string-prefix-at trimmed ".bss\t" 0)
+    (string.eq trimmed ".rodata")
+    (string.is-string-prefix-at trimmed ".rodata " 0)
+    (string.is-string-prefix-at trimmed ".rodata\t" 0)
+    (string.eq trimmed ".rdata")
+    (string.is-string-prefix-at trimmed ".rdata " 0)
+    (string.is-string-prefix-at trimmed ".rdata\t" 0)
+    (and
+      (string.is-string-prefix-at trimmed ".section " 0)
+      (not (mir-route-section-is-text? trimmed)))))
+
+(define (mir-route-crosscheck-legacy-line
+  [fb-set : (& xdata_map.Map)]
+  [line : (& str)]
+  [in-text : (&mut bool)]
+  [in-macro : (&mut bool)])
+  (:cold) : ResultMirObjectWrite
+  (let
+    [line-len : i64 (string.string-length line)]
+    [trimmed (string.trim-view line)]
+    (cond
+      [(string.is-string-prefix-at trimmed ".macro " 0)
+        (set! (deref in-macro) true)]
+      [(or
+          (string.eq trimmed ".endm")
+          (string.is-string-prefix-at trimmed ".endm " 0))
+        (set! (deref in-macro) false)]
+      [(deref in-macro) unit]
+      [(mir-route-section-is-text? trimmed) (set! (deref in-text) true)]
+      [(mir-route-section-is-non-text? trimmed) (set! (deref in-text) false)]
+      [(and
+          (deref in-text)
+          (>= line-len 2)
+          (= (string.string-ref line (- line-len 1)) ':')
+          (let
+            [c0 : char (string.string-ref line 0)]
+            [b0 : i64 (cast c0 : i64)]
+            (and
+              (not (string.is-char-whitespace c0))
+              (!= c0 '.')
+              (!= c0 '#')
+              (!= c0 '/')
+              (!= c0 '\\')
+              (or (< b0 48) (> b0 57)))))
+        (let
+          [sym (string.substring-view line 0 (- line-len 1))]
+          (unless
+            (or
+              (mir-route-legacy-runtime-symbol? sym)
+              (mir-route-fallback-recorded? fb-set sym))
+            (return
+              (Err
+                (str_cat.str-cat
+                  "mir-route-report: unrecorded fallback function in legacy-asm: "
+                  (string.copy sym))))))]
+      [else unit])
+    (Ok)))
+
+(define (mir-route-crosscheck-legacy-fallbacks [u : (& MirObjectUnit)])
+  (:cold) : ResultMirObjectWrite
+  (let
+    [mir-set : xdata_map.Map (xdata_map.with-capacity (+ u.fn-units.len 1))]
+    [fb-set : xdata_map.Map
+      (xdata_map.with-capacity (+ (* u.fn-fallbacks.len 2) 1))]
+    (for [i (iterator.range 0 u.fn-units.len)]
+      (let
+        [sym (& (array-ref u.fn-units.slots i).symbol)]
+        (when
+          (> (string.string-length sym) 0)
+          (xdata_map.insert-ref! (&mut mir-set) (string.copy sym) 1))))
+    (for [i (iterator.range 0 u.fn-fallbacks.len)]
+      (let
+        [sym (& (array-ref u.fn-fallbacks.slots i).symbol)]
+        [unquoted (mir-route-unquote-view sym)]
+        [ulen : i64 (string.string-length unquoted)]
+        (when
+          (mir-route-sym-set-has? (& mir-set) sym)
+          (return
+            (Err
+              (str_cat.str-cat
+                "mir-route-report: symbol recorded as both MIR and fallback: "
+                (string.copy sym)))))
+        (xdata_map.insert-ref! (&mut fb-set) (string.copy sym) 1)
+        (when
+          (!= ulen (string.string-length sym))
+          (xdata_map.insert-ref! (&mut fb-set) (string.copy unquoted) 1))
+        (when
+          (and
+            (> ulen 9)
+            (string.is-string-prefix-at unquoted "$typelisp" (- ulen 9)))
+          (xdata_map.insert-ref!
+            (&mut fb-set)
+            (string.substring unquoted 0 (- ulen 9))
+            1))))
+    (let
+      [asm (& u.legacy-asm)]
+      [n : i64 (string.string-length asm)]
+      [pos : i64 0]
+      [in-text? : bool true]
+      [in-macro? : bool false]
+      (while (< pos n)
+        (let
+          [nl : i64 (string.index-of-byte asm pos (cast 10 : u8))]
+          [end : i64
+            (if (< nl 0)
+              n
+              nl)]
+          [trim-end : i64
+            (if (and
+              (> end pos)
+              (= (cast (string.string-ref asm (- end 1)) : i64) 13))
+              (- end 1)
+              end)]
+          [line-len : i64 (- trim-end pos)]
+          (when
+            (> line-len 0)
+            (match (mir-route-crosscheck-legacy-line
+              (& fb-set)
+              (string.substring-view asm pos line-len)
+              (&mut in-text?)
+              (&mut in-macro?))
+              [(Ok) unit]
+              [(Err message) (return (Err message))]))
+          (set!
+            pos
+            (if (< nl 0)
+              n
+              (+ nl 1)))))
+      (Ok))))
+
+(define (mir-route-str-cmp [a : (& str)] [b : (& str)])
+  (:cold) : i64
+  (let
+    [la : i64 (string.string-length a)]
+    [lb : i64 (string.string-length b)]
+    [lim : i64
+      (if (< la lb)
+        la
+        lb)]
+    (for [i (iterator.range 0 lim)]
+      (let
+        [ca : i64 (cast (string.string-ref a i) : i64)]
+        [cb : i64 (cast (string.string-ref b i) : i64)]
+        (when (!= ca cb) (return (- ca cb)))))
+    (- la lb)))
+
+(define (mir-route-row-greater?
+  [rows : (& mir_route_rows.Vec)]
+  [ia : i64]
+  [ib : i64])
+  (:cold) : bool
+  (let
+    [a (& (array-ref rows.slots ia))]
+    [b (& (array-ref rows.slots ib))]
+    [c : i64 (mir-route-str-cmp (& a.symbol) (& b.symbol))]
+    (if (!= c 0)
+      (> c 0)
+      (> (mir-route-str-cmp (& a.route) (& b.route)) 0))))
+
+(define (mir-route-sift-down!
+  [rows : (& mir_route_rows.Vec)]
+  [order : (&mut (__tl_dyn-array i64))]
+  [start : i64]
+  [end : i64])
+  (:cold) : unit
+  (let
+    [root : i64 start]
+    (while (<= (+ (* root 2) 1) end)
+      (let
+        [child : i64 (+ (* root 2) 1)]
+        [swap-idx : i64 root]
+        (when
+          (mir-route-row-greater?
+            rows
+            (array-ref order child)
+            (array-ref order swap-idx))
+          (set! swap-idx child))
+        (when
+          (and
+            (<= (+ child 1) end)
+            (mir-route-row-greater?
+              rows
+              (array-ref order (+ child 1))
+              (array-ref order swap-idx)))
+          (set! swap-idx (+ child 1)))
+        (when (= swap-idx root) (return unit))
+        (let
+          [tmp : i64 (array-ref order root)]
+          (set! (array-ref order root) (array-ref order swap-idx))
+          (set! (array-ref order swap-idx) tmp)
+          (set! root swap-idx))))))
+
+(define (mir-route-sort-row-order [rows : (& mir_route_rows.Vec)])
+  (:cold) : (__tl_dyn-array i64)
+  (let
+    [n : i64 rows.len]
+    [order : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+    (for [i (iterator.range 0 n)]
+      (set! (array-ref order i) i))
+    (when (<= n 1) (return order))
+    (let
+      [start : i64 (/ (- n 2) 2)]
+      (while (>= start 0)
+        (mir-route-sift-down! rows (&mut order) start (- n 1))
+        (-= start 1)))
+    (let
+      [end : i64 (- n 1)]
+      (while (> end 0)
+        (let
+          [tmp : i64 (array-ref order end)]
+          (set! (array-ref order end) (array-ref order 0))
+          (set! (array-ref order 0) tmp)
+          (-= end 1)
+          (mir-route-sift-down! rows (&mut order) 0 end))))
+    order))
+
+(define (mir-route-render-tsv
+  [u : (& MirObjectUnit)]
+  [metrics : (& MirObjectCodeMetrics)])
+  (:cold) : String
+  (let
+    [rows : mir_route_rows.Vec (mir_route_rows.new)]
+    [cold-fns : i64 0]
+    (for [i (iterator.range 0 u.fn-units.len)]
+      (let
+        [fu (& (array-ref u.fn-units.slots i))]
+        [sym : String
+          (if (>= fu.helper 0)
+            (str_cat.str-cat ".Lmir_helper_" (string.int->string fu.helper))
+            (string.copy (& fu.symbol)))]
+        (when fu.cold? (+= cold-fns 1))
+        (mir_route_rows.push-ref!
+          (&mut rows)
+          (MirRouteReportRow
+            sym
+            "mir"
+            "-"
+            (if fu.cold?
+              1
+              0)
+            (mir-fn-frame-bytes u fu)
+            fu.instr-len
+            (array-ref metrics.fn-code-bytes i)))))
+    (for [i (iterator.range 0 u.fn-fallbacks.len)]
+      (let
+        [fb (& (array-ref u.fn-fallbacks.slots i))]
+        (mir_route_rows.push-ref!
+          (&mut rows)
+          (MirRouteReportRow
+            (string.copy (& fb.symbol))
+            "fallback"
+            (string.copy (& fb.reason))
+            0
+            0
+            0
+            0))))
+    (let
+      [order : (__tl_dyn-array i64) (mir-route-sort-row-order (& rows))]
+      [mir-fns : i64 u.fn-units.len]
+      [fallback-fns : i64 u.fn-fallbacks.len]
+      [eligible-fns : i64 (+ mir-fns fallback-fns)]
+      [legacy-asm-bytes : i64 (string.string-length (& u.legacy-asm))]
+      [out : text_buf.TextBuf (text_buf.empty)]
+      (text_buf.append!
+        out
+        "summary\teligible_fns\tmir_fns\tfallback_fns\tcold_fns\ttotal_code_bytes\tlegacy_asm_bytes\n")
+      (text_buf.append! out "summary\t")
+      (text_buf.append! out (string.int->string eligible-fns))
+      (text_buf.append! out "\t")
+      (text_buf.append! out (string.int->string mir-fns))
+      (text_buf.append! out "\t")
+      (text_buf.append! out (string.int->string fallback-fns))
+      (text_buf.append! out "\t")
+      (text_buf.append! out (string.int->string cold-fns))
+      (text_buf.append! out "\t")
+      (text_buf.append! out (string.int->string metrics.total-code-bytes))
+      (text_buf.append! out "\t")
+      (text_buf.append! out (string.int->string legacy-asm-bytes))
+      (text_buf.append! out "\n")
+      (text_buf.append!
+        out
+        "fn\tsymbol\troute\treason\tcold\tframe_bytes\tmir_instrs\tcode_bytes\n")
+      (for [k (iterator.range 0 rows.len)]
+        (let
+          [r (& (array-ref rows.slots (array-ref order k)))]
+          (text_buf.append! out "fn\t")
+          (text_buf.append! out (string.copy (& r.symbol)))
+          (text_buf.append! out "\t")
+          (text_buf.append! out (string.copy (& r.route)))
+          (text_buf.append! out "\t")
+          (text_buf.append! out (string.copy (& r.reason)))
+          (text_buf.append! out "\t")
+          (text_buf.append! out (string.int->string r.cold))
+          (text_buf.append! out "\t")
+          (text_buf.append! out (string.int->string r.frame-bytes))
+          (text_buf.append! out "\t")
+          (text_buf.append! out (string.int->string r.mir-instrs))
+          (text_buf.append! out "\t")
+          (text_buf.append! out (string.int->string r.code-bytes))
+          (text_buf.append! out "\n")))
+      (text_buf.render out))))
+
+(define (mir-object-unit-write-route-report-inner
+  [object-unit : (& MirObjectUnit)]
+  [report-path : (& str)])
+  (:cold) : ResultMirObjectWrite
+  (match (mir-route-crosscheck-legacy-fallbacks object-unit)
+    [(Ok) unit]
+    [(Err message) (return (Err message))])
+  (let
+    [metrics : MirObjectCodeMetrics (mir-object-unit-code-bytes object-unit)]
+    (unless
+      metrics.valid
+      (return
+        (Err
+          (str_cat.str-cat
+            "mir-route-report: code-byte inspection failed: "
+            (string.copy (& metrics.error))))))
+    (let
+      [tsv : String (mir-route-render-tsv object-unit (& metrics))]
+      (match (io.try-write-file report-path (byte_buf.str-as-bytes (& tsv)))
+        [(OkIoUnit) (Ok)]
+        [(ErrIoUnit error)
+          (Err
+            (str_cat.str-cat
+              "mir-route-report: cannot write report "
+              (string.copy report-path)
+              ": "
+              (io.error-message error)))]))))
+
+;; Verify legacy-asm fallback accounting, measure exact relaxed MIR code bytes,
+;; and write the deterministic route-inspection TSV report in a temporary arena.
+(define (mir-object-unit-write-route-report
+  [object-unit : (& MirObjectUnit)]
+  [report-path : (& str)])
+  (:cold) : ResultMirObjectWrite
+  (let
+    [scratch : arena.Arena (arena.make)]
+    [res : ResultMirObjectWrite
+      (in-arena
+        scratch
+        (mir-object-unit-write-route-report-inner object-unit report-path))]
+    [out : ResultMirObjectWrite
+      (match res
+        [(Ok) (Ok)]
+        [(Err message) (Err (string.copy (& message)))])]
+    (arena.destroy-safe! scratch)
+    out))

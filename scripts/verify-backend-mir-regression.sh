@@ -30,25 +30,20 @@ done
 
 GATE_FAIL_PREFIX='[mir-regression] FAIL: '
 . "$ROOT/scripts/lib-gate.sh"
-. "$ROOT/scripts/lib-ci-compiler-artifact.sh"
-. "$ROOT/scripts/lib-bounded-pool.sh"
 
 HOST_OS=linux
 EXE_EXT=
 HOST_TARGET=linux-x86_64
-HOST_OBJ_EXT=o
 case "$(uname -s)" in
     Linux*)
         HOST_OS=linux
         EXE_EXT=
         HOST_TARGET=linux-x86_64
-        HOST_OBJ_EXT=o
         ;;
     MINGW* | MSYS* | CYGWIN*)
         HOST_OS=windows
         EXE_EXT=.exe
         HOST_TARGET=windows-x86_64
-        HOST_OBJ_EXT=obj
         ;;
     *)
         fail "unsupported host OS: $(uname -s)"
@@ -67,7 +62,6 @@ gate_compiler
 gate_compiler_absolute
 gate_require_compiler
 
-INSPECT_SOURCE="src/tests/mir_route_fixture.tl"
 SEEDED_SOURCE="tests/codegen/mir-regression/seeded_corpus.tl"
 GROWTH_SOURCE="tests/codegen/mir-regression/growth_shapes.tl"
 FALLBACK_SOURCE="tests/codegen/mir-regression/fallback_control.tl"
@@ -76,79 +70,36 @@ WORK_ROOT="$ROOT/target/backend-mir-regression"
 OBS_ROOT="$WORK_ROOT/observations"
 mkdir -p "$WORK_ROOT"
 
-ensure_inspect_bin() {
-    if [ -n "${TYPELISP_MIR_ROUTE_INSPECT_BIN:-}" ]; then
-        [ -x "$TYPELISP_MIR_ROUTE_INSPECT_BIN" ] ||
-            fail "TYPELISP_MIR_ROUTE_INSPECT_BIN is not executable: $TYPELISP_MIR_ROUTE_INSPECT_BIN"
-        INSPECT_BIN=$TYPELISP_MIR_ROUTE_INSPECT_BIN
-        return 0
-    fi
-    _inspect_src_dir="$ROOT/src"
-    _inspect_stdlib_dir="$ROOT/stdlib"
-    _source_hashes=$(
-        find -L "$_inspect_src_dir" "$_inspect_stdlib_dir" -type f -exec sha256sum -- {} +
-    )
-    _source_hash=$(printf '%s\n' "$_source_hashes" | LC_ALL=C sort | ci_compiler_artifact_sha256_stdin)
-    _compiler_hash=$(ci_compiler_artifact_sha256_stdin < "$COMPILER")
-    _key=$(printf '%s\n' "$_compiler_hash" "$_source_hash" "$HOST_OS" "opt1" |
-        ci_compiler_artifact_sha256_stdin)
-    _cache_dir="$WORK_ROOT/inspect-$_key"
-    INSPECT_BIN="$_cache_dir/mir-route-inspect$EXE_EXT"
-
-    if [ ! -x "$INSPECT_BIN" ]; then
-        (
-            mkdir -p "$_cache_dir/build-lock"
-            BOUNDED_POOL_LOCK_SECONDS=900 bounded_pool_lock "$_cache_dir/build-lock"
-            _tmp=
-            trap '[ -z "$_tmp" ] || rm -rf -- "$_tmp"; bounded_pool_unlock "$_cache_dir/build-lock"' EXIT
-            trap 'exit 1' HUP INT TERM
-            if [ ! -x "$INSPECT_BIN" ]; then
-                _tmp=$(mktemp -d "$_cache_dir/.build.XXXXXX")
-                "$COMPILER" build "$(native_path "$ROOT/$INSPECT_SOURCE")" \
-                    --stdlib-root "$(native_path "$ROOT/stdlib")" \
-                    --stdlib-root "$(native_path "$ROOT/src")" \
-                    --opt-level 1 \
-                    -o "$(native_path "$_tmp/mir-route-inspect$EXE_EXT")" >&2
-                [ -s "$_tmp/mir-route-inspect$EXE_EXT" ] && [ -x "$_tmp/mir-route-inspect$EXE_EXT" ] ||
-                    fail "mir-route-inspect build emitted no executable"
-                mv -- "$_tmp/mir-route-inspect$EXE_EXT" "$INSPECT_BIN"
-            fi
-        )
-    fi
+run_mir_report_build() {
+    _rb_opt=$1
+    _rb_source=$2
+    _rb_exe=$3
+    _rb_report=$4
+    rm -f "$_rb_report" "$_rb_exe"
+    TYPELISP_MIR_ROUTE_REPORT="$(native_path "$_rb_report")" \
+        "$COMPILER" build "$(native_path "$ROOT/$_rb_source")" \
+        --target "$HOST_TARGET" \
+        --opt-level "$_rb_opt" \
+        --stdlib-root "$(native_path "$ROOT/stdlib")" \
+        --no-prebuilt-stdlib \
+        -o "$(native_path "$_rb_exe")"
 }
 
-run_inspect() {
-    _ri_target=$1
-    _ri_opt=$2
-    _ri_source=$3
-    _ri_obj=$4
-    _ri_report=$5
-    _ri_link=${6:-}
-
-    _ri_stdlib_nat=$(native_path "$ROOT/stdlib")
-    _ri_source_nat=$(native_path "$ROOT/$_ri_source")
-    _ri_obj_nat=$(native_path "$_ri_obj")
-    _ri_report_nat=$(native_path "$_ri_report")
-
-    if [ -n "$_ri_link" ]; then
-        _ri_link_nat=$(native_path "$_ri_link")
-        MSYS2_ARG_CONV_EXCL='*' "$INSPECT_BIN" --inspect \
-            --target "$_ri_target" \
-            --opt-level "$_ri_opt" \
-            --stdlib-root "$_ri_stdlib_nat" \
-            --source "$_ri_source_nat" \
-            --object "$_ri_obj_nat" \
-            --link "$_ri_link_nat" \
-            --report "$_ri_report_nat"
-    else
-        MSYS2_ARG_CONV_EXCL='*' "$INSPECT_BIN" --inspect \
-            --target "$_ri_target" \
-            --opt-level "$_ri_opt" \
-            --stdlib-root "$_ri_stdlib_nat" \
-            --source "$_ri_source_nat" \
-            --object "$_ri_obj_nat" \
-            --report "$_ri_report_nat"
-    fi
+run_mir_report_compile() {
+    _rc_target=$1
+    _rc_opt=$2
+    _rc_source=$3
+    _rc_asm=$4
+    _rc_report=$5
+    rm -f "$_rc_report" "$_rc_asm"
+    TYPELISP_MIR_ROUTE_REPORT="$(native_path "$_rc_report")" \
+        "$COMPILER" compile "$(native_path "$ROOT/$_rc_source")" \
+        --target "$_rc_target" \
+        --opt-level "$_rc_opt" \
+        --stdlib-root "$(native_path "$ROOT/stdlib")" \
+        --no-prebuilt-stdlib \
+        --cfg closed-executable-image \
+        -o "$(native_path "$_rc_asm")"
 }
 
 # check_report_tsv REPORT LABEL MIN_MIR_FNS MAX_FRAME_BYTES MAX_FN_CODE_BYTES \
@@ -386,10 +337,10 @@ run_negative_controls() {
     mkdir -p "$_nc_dir"
 
     # 1a. Real-compiler forced MIR fallback at -O2 (precheck:sym-runtime).
-    run_inspect "$HOST_TARGET" 2 "$FALLBACK_SOURCE" \
-        "$_nc_dir/fallback-o2.$HOST_OBJ_EXT" \
+    run_mir_report_compile "$HOST_TARGET" 2 "$FALLBACK_SOURCE" \
+        "$_nc_dir/fallback-o2.s" \
         "$_nc_dir/fallback-o2.tsv" ||
-        fail "fallback_control.tl -O2 inspect failed"
+        fail "fallback_control.tl -O2 compile+report failed"
     expect_failure_with \
         "forced-fallback-o2-sym-runtime" \
         "$_nc_dir/nc-fb-o2.log" \
@@ -398,10 +349,10 @@ run_negative_controls() {
         check_report_tsv "$_nc_dir/fallback-o2.tsv" "neg-fb-o2" 1 336 4096 16384 0 - -
 
     # 1b. Real-compiler forced MIR fallback at unframed -O0 (precheck:instr-shape).
-    run_inspect "$HOST_TARGET" 0 "$FALLBACK_SOURCE" \
-        "$_nc_dir/fallback-o0.$HOST_OBJ_EXT" \
+    run_mir_report_compile "$HOST_TARGET" 0 "$FALLBACK_SOURCE" \
+        "$_nc_dir/fallback-o0.s" \
         "$_nc_dir/fallback-o0.tsv" ||
-        fail "fallback_control.tl -O0 inspect failed"
+        fail "fallback_control.tl -O0 compile+report failed"
     expect_failure_with \
         "forced-fallback-o0-instr-shape" \
         "$_nc_dir/nc-fb-o0.log" \
@@ -427,10 +378,10 @@ EOF
     # 2. Excessive frame growth & excessive code-size growth on a real emitted report.
     _nc_base_report="$WORK_ROOT/seeded_corpus.$HOST_TARGET.tsv"
     if [ ! -s "$_nc_base_report" ]; then
-        run_inspect "$HOST_TARGET" 2 "$SEEDED_SOURCE" \
-            "$_nc_dir/seeded.$HOST_OBJ_EXT" \
+        run_mir_report_compile "$HOST_TARGET" 2 "$SEEDED_SOURCE" \
+            "$_nc_dir/seeded.s" \
             "$_nc_dir/seeded.tsv" ||
-            fail "seeded_corpus.tl -O2 inspect failed in self-test"
+            fail "seeded_corpus.tl -O2 compile+report failed in self-test"
         _nc_base_report="$_nc_dir/seeded.tsv"
     fi
 
@@ -522,8 +473,6 @@ EOF
     echo "[mir-regression] all 12 negative controls passed"
 }
 
-ensure_inspect_bin
-
 if [ "$SELF_TEST" -eq 1 ]; then
     run_negative_controls
     echo "backend MIR regression self-tests passed"
@@ -543,17 +492,19 @@ SEEDED_O2_BIN="$WORK_ROOT/seeded_corpus.o2$EXE_EXT"
 SEEDED_O0_BIN="$WORK_ROOT/seeded_corpus.o0$EXE_EXT"
 for target in linux-x86_64 windows-x86_64; do
     if [ "$target" = windows-x86_64 ]; then
-        obj="$WORK_ROOT/seeded_corpus.$target.obj"
         max_total=38000
     else
-        obj="$WORK_ROOT/seeded_corpus.$target.o"
         max_total=36000
     fi
     report="$WORK_ROOT/seeded_corpus.$target.tsv"
-    link_arg=
-    [ "$target" != "$HOST_TARGET" ] || link_arg=$SEEDED_O2_BIN
-    run_inspect "$target" 2 "$SEEDED_SOURCE" "$obj" "$report" "$link_arg" ||
-        fail "seeded_corpus -O2 inspect failed for $target"
+    if [ "$target" = "$HOST_TARGET" ]; then
+        run_mir_report_build 2 "$SEEDED_SOURCE" "$SEEDED_O2_BIN" "$report" ||
+            fail "seeded_corpus -O2 build+report failed for $target"
+    else
+        run_mir_report_compile "$target" 2 "$SEEDED_SOURCE" \
+            "$WORK_ROOT/seeded_corpus.$target.s" "$report" ||
+            fail "seeded_corpus -O2 compile+report failed for $target"
+    fi
     check_report_tsv "$report" "seeded_corpus:$target" \
         60 336 5120 "$max_total" 1 "_tl_seeded_corpus_cold_diagnostic_checksum" \
         "$SEEDED_REC_LIMITS" || exit 1
@@ -590,19 +541,21 @@ GROWTH_O2_BIN="$WORK_ROOT/growth_shapes.o2$EXE_EXT"
 GROWTH_O0_BIN="$WORK_ROOT/growth_shapes.o0$EXE_EXT"
 for target in linux-x86_64 windows-x86_64; do
     if [ "$target" = windows-x86_64 ]; then
-        obj="$WORK_ROOT/growth_shapes.$target.obj"
         min_mir=40
         max_total=58000
     else
-        obj="$WORK_ROOT/growth_shapes.$target.o"
         min_mir=35
         max_total=56000
     fi
     report="$WORK_ROOT/growth_shapes.$target.tsv"
-    link_arg=
-    [ "$target" != "$HOST_TARGET" ] || link_arg=$GROWTH_O2_BIN
-    run_inspect "$target" 2 "$GROWTH_SOURCE" "$obj" "$report" "$link_arg" ||
-        fail "growth_shapes -O2 inspect failed for $target"
+    if [ "$target" = "$HOST_TARGET" ]; then
+        run_mir_report_build 2 "$GROWTH_SOURCE" "$GROWTH_O2_BIN" "$report" ||
+            fail "growth_shapes -O2 build+report failed for $target"
+    else
+        run_mir_report_compile "$target" 2 "$GROWTH_SOURCE" \
+            "$WORK_ROOT/growth_shapes.$target.s" "$report" ||
+            fail "growth_shapes -O2 compile+report failed for $target"
+    fi
     check_report_tsv "$report" "growth_shapes:$target" \
         "$min_mir" 336 14000 "$max_total" 0 - "$GROWTH_FRAME_LIMITS" || exit 1
     echo "[mir-regression] PASS route+ceilings growth_shapes:$target ($(awk -F '\t' '$1=="summary" && $2!="eligible_fns" { printf "mir=%s fallback=%s cold=%s bytes=%s", $3, $4, $5, $6 }' "$report"))"
