@@ -233,12 +233,28 @@
   windows
   (extern (fs-win-sleep [milliseconds : u32]) : unit (:symbol "Sleep")))
 
-;: Attempts a Windows path operation makes before it reports a transient
-;: failure.
+;: Attempts a Windows rename makes before reporting a transient failure: at
+;: most 100 ms of sleep. Windows refuses to move a directory while a descendant
+;: is open, which callers expect to see promptly.
 (cfg
   windows
   (define fs-windows-transient-retry-attempts : i64
     5))
+
+;: A scanner can keep a just-run executable open without delete sharing
+;: (#11944, #12022). File access denied can also be transient. 25 attempts
+;: sleep for at most 3 s, covering the former staged-file retries (2.8 s).
+(cfg
+  windows
+  (define fs-windows-delete-retry-attempts : i64
+    25))
+
+;: Directory access denied and directory not empty get 1.9 s of retries
+;: unless a sharing or lock violation has already established the longer budget.
+(cfg
+  windows
+  (define fs-windows-delete-persistent-retry-attempts : i64
+    20))
 
 ;: Return true for Win32 errors that antivirus, the indexer or a pending delete
 ;: can cause for a short time: access denied (5), sharing violation (32), lock
@@ -248,12 +264,67 @@
   (define (fs-windows-transient-error-code? [code : i64]) : bool
     (or (= code 5) (= code 32) (= code 33) (= code 145))))
 
-;: Pause before retrying after failed attempt `attempt` (1-based): 10, 20, 30
-;: then 40 milliseconds.
+;: Select a total attempt limit, never restarting the backoff on a new error.
+;: Access denied on a confirmed read-only file (FILE_ATTRIBUTE_READONLY, bit
+;: 0) or directory (FILE_ATTRIBUTE_DIRECTORY, bit 4, including a junction
+;: with FILE_ATTRIBUTE_REPARSE_POINT) cuts short at 100 ms. Unknown
+;: attributes are represented by zero.
+(cfg
+  windows
+  (define (fs-windows-delete-retry-attempts-for-code
+    [code : i64]
+    [lock-seen? : bool]
+    [directory? : bool]
+    [attributes : i64]) : i64
+    (cond
+      [(not (fs-windows-transient-error-code? code)) 1]
+      [(or lock-seen? (= code 32) (= code 33)) fs-windows-delete-retry-attempts]
+      [(or directory? (= code 145)) fs-windows-delete-persistent-retry-attempts]
+      [(!=
+          (bit-and attributes (bit-or fs-windows-file-attribute-directory 1))
+          0)
+        fs-windows-transient-retry-attempts]
+      [else fs-windows-delete-retry-attempts])))
+
+;: Milliseconds to wait after failed attempt `attempt` (1-based): 10, 20, 30
+;: and so on, so a success on the first attempt never sleeps.
+(cfg
+  windows
+  (define (fs-windows-transient-retry-pause-ms [attempt : i64]) : i64
+    (* attempt 10)))
+
 (cfg
   windows
   (define (fs-windows-transient-retry-pause [attempt : i64]) : unit
-    (fs-win-sleep (cast (* attempt 10) : u32))))
+    (fs-win-sleep (cast (fs-windows-transient-retry-pause-ms attempt) : u32))))
+
+;: After failed attempt `attempt` (1-based) with Win32 error `code`, sleep and
+;: return true when `code` is transient and `attempts` leaves another try;
+;: otherwise record the mapped last error and return false.
+(cfg
+  windows
+  (define (fs-windows-retry-failed-attempt-code?
+    [attempt : i64]
+    [attempts : i64]
+    [code : i64]) : bool
+    (if (and (fs-windows-transient-error-code? code) (< attempt attempts))
+      (begin
+        (fs-windows-transient-retry-pause attempt)
+        true)
+      (begin
+        (io.set-error-code
+          (fs-windows-nonzero-status (fs-windows-error-status code)))
+        false))))
+
+;: After a failed Windows path operation, retry with its `attempts` budget when
+;: the last error is transient; otherwise record the mapped last error.
+(cfg
+  windows
+  (define (fs-windows-retry-failed-attempt? [attempt : i64] [attempts : i64]) : bool
+    (fs-windows-retry-failed-attempt-code?
+      attempt
+      attempts
+      (cast (fs-win-get-last-error) : i64))))
 
 (cfg
   windows
@@ -307,68 +378,92 @@
           (cast -1 : i32))
         (cast 0 : i32)))))
 
-;: Windows `_unlink` replacement via DeleteFileW, retrying transient failures.
+;: Delete one Windows entry with DeleteFileW, or RemoveDirectoryW when
+;: `directory?`, retrying transient failures with the shared bounded policy;
+;: 0 on success, else -1 with the last OS error recorded.
 (cfg
   windows
   (unsafe
-    (define (fs-windows-unlink [path : (Ptr u8)]) : i32
+    (define (fs-windows-delete-entry [path : (Ptr u8)] [directory? : bool]) : i32
       (let
         [wide : (__tl_dyn-array u16)
           (unsafe
             (io.windows-extended-path path))]
         [attempt : i64 1]
-        [done : bool false]
-        [result : i32 (cast -1 : i32)]
-        (while (not done)
-          (if (or
-            (= (array-length wide) 0)
-            (=
-              (unsafe
-                (fs-win-delete-file
-                  (unsafe
-                    (ptr-cast (__tl_array-data wide) : (Ptr u16)))))
-              (cast 0 : i32)))
+        [lock-seen? : bool false]
+        (when
+          (= (array-length wide) 0)
+          (io.set-error-code
+            (fs-windows-nonzero-status (fs-windows-last-error-status)))
+          (return (cast -1 : i32)))
+        (let
+          [wide-path : (Ptr u16)
+            (unsafe
+              (ptr-cast (__tl_array-data wide) : (Ptr u16)))]
+          (while true
+            (when
+              (!=
+                (unsafe
+                  (if directory?
+                    (fs-win-remove-directory wide-path)
+                    (fs-win-delete-file wide-path)))
+                (cast 0 : i32))
+              (return (cast 0 : i32)))
             (let
+              ;; Save the delete error before the one optional attribute probe.
               [code : i64 (cast (fs-win-get-last-error) : i64)]
-              (if (and
-                (fs-windows-transient-error-code? code)
-                (< attempt fs-windows-transient-retry-attempts))
-                (begin
-                  (fs-windows-transient-retry-pause attempt)
-                  (set! attempt (+ attempt 1)))
-                (begin
-                  (io.set-error-code
-                    (fs-windows-nonzero-status (fs-windows-error-status code)))
-                  (set! done true))))
-            (begin
-              (set! result (cast 0 : i32))
-              (set! done true))))
-        result))))
+              [attributes : i64
+                (if (and
+                  (= attempt fs-windows-transient-retry-attempts)
+                  (= code 5)
+                  (not directory?)
+                  (not lock-seen?))
+                  (let
+                    [data : (__tl_dyn-array u8)
+                      (__tl_make-array u8 fs-windows-file-attribute-data-size)]
+                    (if (=
+                      (unsafe
+                        (fs-win-get-file-attributes-ex
+                          wide-path
+                          0
+                          (io.array-ptr data)))
+                      0)
+                      0
+                      (cast
+                        (metadata-read-u32-from
+                          (& data)
+                          fs-windows-file-attributes-offset)
+                        : i64)))
+                  0)]
+              [attempts : i64
+                (fs-windows-delete-retry-attempts-for-code
+                  code
+                  lock-seen?
+                  directory?
+                  attributes)]
+              (unless
+                (fs-windows-retry-failed-attempt-code? attempt attempts code)
+                (break))
+              (when (or (= code 32) (= code 33)) (set! lock-seen? true))
+              (+= attempt 1)))
+          (cast -1 : i32))))))
 
-;: Windows `_rmdir` replacement via RemoveDirectoryW.
+;: Windows `_unlink` replacement via DeleteFileW with the shared bounded retry.
+(cfg
+  windows
+  (unsafe
+    (define (fs-windows-unlink [path : (Ptr u8)]) : i32
+      (unsafe
+        (fs-windows-delete-entry path false)))))
+
+;: Windows `_rmdir` replacement via RemoveDirectoryW with the shared bounded
+;: retry.
 (cfg
   windows
   (unsafe
     (define (fs-windows-rmdir [path : (Ptr u8)]) : i32
-      (if (let
-        [wide : (__tl_dyn-array u16)
-          (unsafe
-            (io.windows-extended-path path))]
-        (or
-          (= (array-length wide) 0)
-          (=
-            (unsafe
-              (fs-win-remove-directory
-                (unsafe
-                  (ptr-cast (__tl_array-data wide) : (Ptr u16)))))
-            (cast 0 : i32))))
-        (begin
-          (let
-            [code : i64 (cast (fs-win-get-last-error) : i64)]
-            (io.set-error-code
-              (fs-windows-nonzero-status (fs-windows-error-status code))))
-          (cast -1 : i32))
-        (cast 0 : i32)))))
+      (unsafe
+        (fs-windows-delete-entry path true)))))
 
 ;: Windows `GetCurrentProcessId` binding for process ids.
 (extern (fs-windows-get-current-process-id) : u32 (:symbol "GetCurrentProcessId"))
@@ -742,18 +837,11 @@
                     (ptr-cast (__tl_array-data wide-destination) : (Ptr u16)))
                   (cast 1 : i32)))
               (cast 0 : i32)))
-            (let
-              [code : i64 (cast (fs-win-get-last-error) : i64)]
-              (if (and
-                (fs-windows-transient-error-code? code)
-                (< attempt fs-windows-transient-retry-attempts))
-                (begin
-                  (fs-windows-transient-retry-pause attempt)
-                  (set! attempt (+ attempt 1)))
-                (begin
-                  (io.set-error-code
-                    (fs-windows-nonzero-status (fs-windows-error-status code)))
-                  (set! done true))))
+            (if (fs-windows-retry-failed-attempt?
+              attempt
+              fs-windows-transient-retry-attempts)
+              (set! attempt (+ attempt 1))
+              (set! done true))
             (begin
               (set! result (cast 0 : i32))
               (set! done true))))
@@ -3878,6 +3966,196 @@
 
 (cfg
   (all test windows)
+  (extern (fs-test-win-tick-count) : u64 (:symbol "GetTickCount64")))
+
+;: Check the exact requested sleep separately from elapsed time on the host.
+(cfg
+  (all test windows)
+  (define (fs-test-windows-retry-sleep-ms [attempts : i64]) : i64
+    (let
+      [attempt : i64 1]
+      [slept : i64 0]
+      (while (< attempt attempts)
+        (+= slept (fs-windows-transient-retry-pause-ms attempt))
+        (+= attempt 1))
+      slept)))
+
+(cfg
+  (all test windows)
+  (define (fs-test-assert-windows-delete-retry-policy) : unit
+    (let
+      [code : i64 0]
+      [lock-attempts : i64
+        (fs-windows-delete-retry-attempts-for-code 32 false false 0)]
+      [file-attempts : i64
+        (fs-windows-delete-retry-attempts-for-code 5 false false 0)]
+      [read-only-attempts : i64
+        (fs-windows-delete-retry-attempts-for-code 5 false false 0x21)]
+      [dir-attempts : i64
+        (fs-windows-delete-retry-attempts-for-code 5 false true 0)]
+      (while (< code 200)
+        (fs-test-assert-bool-eq
+          (fs-windows-transient-error-code? code)
+          (or (= code 5) (= code 32) (= code 33) (= code 145))
+          "only Win32 5, 32, 33 and 145 retry")
+        (fs-test-assert-i64-eq
+          (fs-windows-delete-retry-attempts-for-code code false true 0)
+          (cond
+            [(or (= code 5) (= code 145)) 20]
+            [(or (= code 32) (= code 33)) 25]
+            [else 1])
+          "windows directory delete attempts follow the retry policy")
+        (fs-test-assert-i64-eq
+          (fs-windows-delete-retry-attempts-for-code code false false 0)
+          (cond
+            [(= code 145) 20]
+            [(or (= code 5) (= code 32) (= code 33)) 25]
+            [else 1])
+          "windows file delete attempts follow the retry policy")
+        (+= code 1))
+      (fs-test-assert-i64-eq
+        lock-attempts
+        25
+        "windows sharing violations use the full delete budget")
+      (fs-test-assert-i64-eq
+        (fs-windows-delete-retry-attempts-for-code 33 false false 0)
+        25
+        "windows lock violations use the full delete budget")
+      (fs-test-assert-i64-eq
+        file-attempts
+        25
+        "windows access denied with unknown attributes can outlast 2.8 s")
+      (fs-test-assert-i64-eq
+        (fs-windows-delete-retry-attempts-for-code 5 false false 0x80)
+        file-attempts
+        "a normal file can be transiently access denied")
+      (fs-test-assert-i64-eq
+        read-only-attempts
+        5
+        "a read-only file stops at the short cutoff even with other flags")
+      (fs-test-assert-i64-eq
+        (fs-windows-delete-retry-attempts-for-code 5 false false 0x11)
+        fs-windows-transient-retry-attempts
+        "a read-only directory stops at the short cutoff")
+      (fs-test-assert-i64-eq
+        (fs-windows-delete-retry-attempts-for-code 5 false false 0x10)
+        fs-windows-transient-retry-attempts
+        "a directory does not keep the file delete retry budget")
+      (fs-test-assert-i64-eq
+        (fs-windows-delete-retry-attempts-for-code 5 false false 0x410)
+        fs-windows-transient-retry-attempts
+        "a junction directory stops at the short cutoff")
+      (fs-test-assert-i64-eq
+        dir-attempts
+        20
+        "windows directory access denied keeps the bounded persistent budget")
+      (fs-test-assert-i64-eq
+        (fs-windows-delete-retry-attempts-for-code 145 false true 0)
+        20
+        "windows directory not empty keeps the bounded persistent budget")
+      (fs-test-assert-i64-eq
+        (fs-windows-delete-retry-attempts-for-code 5 true false 1)
+        25
+        "a lock overrides even a read-only file indication")
+      (fs-test-assert-i64-eq
+        (fs-windows-delete-retry-attempts-for-code 5 true true 0)
+        25
+        "windows directory access denied after a lock uses the full budget")
+      (fs-test-assert-i64-eq
+        (fs-windows-delete-retry-attempts-for-code 145 true true 0)
+        25
+        "windows directory not empty after a lock keeps retrying")
+      (fs-test-assert-i64-eq
+        (fs-windows-delete-retry-attempts-for-code 87 false false 0)
+        1
+        "nontransient delete errors do not retry")
+      (fs-test-assert-i64-eq
+        (fs-windows-delete-retry-attempts-for-code 87 true false 0)
+        1
+        "nontransient delete errors do not retry after a lock")
+      (fs-test-assert-i64-eq
+        (fs-test-windows-retry-sleep-ms lock-attempts)
+        3000
+        "windows sharing deletes sleep at most 3 s")
+      (fs-test-assert-i64-eq
+        (fs-test-windows-retry-sleep-ms file-attempts)
+        3000
+        "file access denied covers the former 2.8 s staged delete budget")
+      (fs-test-assert-i64-eq
+        (fs-test-windows-retry-sleep-ms read-only-attempts)
+        100
+        "a known read-only file keeps the short fallback delay")
+      (fs-test-assert-i64-eq
+        (fs-test-windows-retry-sleep-ms dir-attempts)
+        1900
+        "directory 5/145 deletes sleep at most 1.9 s")
+      (fs-test-assert-i64-eq
+        (fs-test-windows-retry-sleep-ms fs-windows-transient-retry-attempts)
+        100
+        "windows rename retries sleep at most 100 ms")
+      (fs-test-assert-true
+        (not (fs-windows-retry-failed-attempt-code? 1 1 87))
+        "nontransient delete errors reject immediately")
+      (fs-test-assert-i64-eq
+        (io.last-error-code)
+        io.io-status-invalid
+        "nontransient delete rejection records its mapped error")
+      (fs-test-assert-true
+        (not (fs-windows-retry-failed-attempt-code? 5 read-only-attempts 5))
+        "read-only access denied stops at the short cutoff")
+      (fs-test-assert-i64-eq
+        (io.last-error-code)
+        io.io-status-permission-denied
+        "read-only access denied preserves the permission error for fallback")
+      (fs-test-assert-true
+        (not (fs-windows-retry-failed-attempt-code? 25 file-attempts 5))
+        "transient file access denied stops at its bound")
+      (fs-test-assert-i64-eq
+        (io.last-error-code)
+        io.io-status-permission-denied
+        "exhausted file retries report permission denied")
+      (fs-test-assert-true
+        (not (fs-windows-retry-failed-attempt-code? 20 dir-attempts 5))
+        "persistent access denied stops at its bound")
+      (fs-test-assert-i64-eq
+        (io.last-error-code)
+        io.io-status-permission-denied
+        "persistent access denied records its mapped error")
+      (fs-test-assert-true
+        (not (fs-windows-retry-failed-attempt-code? 25 lock-attempts 32))
+        "exhausted sharing retries report the last error")
+      (fs-test-assert-i64-eq
+        (io.last-error-code)
+        32
+        "exhausted sharing retries preserve system code 32")
+      (fs-test-assert-true
+        (not (fs-windows-retry-failed-attempt-code? 20 dir-attempts 145))
+        "persistent directory-not-empty stops at its bound")
+      (fs-test-assert-i64-eq
+        (io.last-error-code)
+        145
+        "persistent directory-not-empty preserves system code 145")
+      (let
+        [overlong : String "a"]
+        (while (< (string-length overlong) 32768)
+          (set! overlong (str_cat.str-cat overlong overlong)))
+        (fs-test-assert-i64-eq
+          (remove-file-status (& overlong))
+          io.io-status-name-too-long
+          "overlong windows file delete reports conversion error once")
+        (fs-test-assert-i64-eq
+          (remove-dir-status (& overlong))
+          io.io-status-name-too-long
+          "overlong windows dir delete reports conversion error once")
+        (match (try-remove-file-if-exists (& overlong))
+          [(ErrIoUnit (IoInvalidPath _)) unit]
+          [_
+            (fs-test-assert-true
+              false
+              "overlong windows delete keeps invalid path semantics")])))))
+
+(cfg
+  (all test windows)
   (define (fs-test-assert-windows-status) : unit
     (fs-test-assert-i64-eq
       (fs-windows-error-status 2)
@@ -3925,23 +4203,42 @@
         (fs-api-test-try-write-file file "data")
         "write windows status artifact: ")
       (let
+        [missing : String (fs-api-test-fs-path-join dir "missing.s")]
+        (fs-test-assert-i64-eq
+          (remove-file-status (& missing))
+          io.io-status-not-found
+          "windows missing delete reports not found")
+        (fs-test-assert-ok-unit
+          (fs-api-test-try-remove-file-if-exists (& missing))
+          "windows missing delete-if-exists succeeds"))
+      (let
+        [file-started : u64 (fs-test-win-tick-count)]
         [file-status : i64 (remove-file-status dir)]
-        [dir-status : i64 (remove-dir-status dir)]
+        [file-elapsed : u64 (- (fs-test-win-tick-count) file-started)]
         (fs-test-assert-i64-eq
           file-status
           io.io-status-permission-denied
           "windows remove-file-status on a directory is permission denied")
         (fs-test-assert-true
-          (and
-            (not (= dir-status io.io-status-ok))
-            (not (= dir-status io.io-status-not-found)))
-          "windows remove-dir-status on a non-empty directory is not not-found")
-        (fs-test-assert-ok-unit
-          (fs-api-test-try-remove-file file)
-          "cleanup windows status artifact: ")
-        (fs-test-assert-ok-unit
-          (fs-api-test-try-remove-dir dir)
-          "cleanup windows status temp dir: ")))))
+          (and (>= file-elapsed 100) (< file-elapsed 1500))
+          "windows file delete stops retrying a directory at the short cutoff"))
+      (let
+        [dir-started : u64 (fs-test-win-tick-count)]
+        [dir-status : i64 (remove-dir-status dir)]
+        [dir-elapsed : u64 (- (fs-test-win-tick-count) dir-started)]
+        (fs-test-assert-i64-eq
+          dir-status
+          145
+          "windows remove-dir-status on a non-empty directory reports 145")
+        (fs-test-assert-true
+          (>= dir-elapsed 1800)
+          "windows dir delete retries directory-not-empty for at least 1.8 s"))
+      (fs-test-assert-ok-unit
+        (fs-api-test-try-remove-file file)
+        "cleanup windows status artifact: ")
+      (fs-test-assert-ok-unit
+        (fs-api-test-try-remove-dir dir)
+        "cleanup windows status temp dir: "))))
 
 (cfg
   test
@@ -4371,7 +4668,9 @@
         (fs-test-assert-metadata-byte-decode)
         (cfg
           windows
-          (fs-test-assert-windows-status)
+          (begin
+            (fs-test-assert-windows-status)
+            (fs-test-assert-windows-delete-retry-policy))
           (fs-test-assert-linux-dirent-bounds))
         (fs-test-assert-owned-string-eq
           joined
@@ -4609,12 +4908,22 @@
               (fs-test-assert-runtime-metadata-not-found
                 (fs-api-test-fs-path-join dir "missing artifact.s")
                 "windows runtime metadata missing")
-              (fs-test-assert-err-unit
-                (fs-api-test-try-remove-file-if-exists dir)
-                "windows remove-file-if-exists on a directory is an error")
-              (fs-test-assert-err-unit
-                (fs-api-test-try-remove-dir-if-exists dir)
-                "windows remove-dir-if-exists on a non-empty directory is an error")
+              (match (fs-api-test-try-remove-file-if-exists dir)
+                [(ErrIoUnit (IoPermissionDenied _)) unit]
+                [_
+                  (fs-test-assert-true
+                    false
+                    "windows remove-file-if-exists on a directory is permission denied")])
+              (match (fs-api-test-try-remove-dir-if-exists dir)
+                [(ErrIoUnit (IoSystemCode code _))
+                  (fs-test-assert-i64-eq
+                    code
+                    145
+                    "windows remove-dir-if-exists on a non-empty directory reports 145")]
+                [_
+                  (fs-test-assert-true
+                    false
+                    "windows remove-dir-if-exists on a non-empty directory is an error")])
               (fs-test-assert-ok-unit
                 (fs-api-test-try-remove-file file-a)
                 "windows remove temp artifact: ")
