@@ -4471,6 +4471,77 @@ sib_empty_base:
             0
             0)))
       (mir_obj.mir-fn-builder-commit! sink "probe_fn" false false 1 (& b-probe))
+      ;; Frameless -Os leaf with two wrapped outliner calls (`push %rbx; call-helper; pop %rbx`):
+      ;; frame bytes must stay 0 (wrapper pushes are temporary alignment/clobber guards, not prologue).
+      (let
+        [b-wrap (mir_obj.mir-fn-builder-new)]
+        [b-helper (mir_obj.mir-fn-builder-new)]
+        (mir_obj.mir-fn-builder-begin-block! (&mut b-wrap))
+        (for [_ (iterator.range 0 2)]
+          (mir_obj.mir-fn-builder-push-instr!
+            (&mut b-wrap)
+            mir_obj.mir-op-push-r
+            8
+            0
+            0
+            3
+            0
+            0
+            0
+            0)
+          (mir_obj.mir-fn-builder-push-instr!
+            (&mut b-wrap)
+            mir_obj.mir-op-call-helper
+            0
+            0
+            0
+            0
+            0
+            0
+            0
+            0)
+          (mir_obj.mir-fn-builder-push-instr!
+            (&mut b-wrap)
+            mir_obj.mir-op-pop-r
+            8
+            0
+            3
+            0
+            0
+            0
+            0
+            0))
+        (mir_obj.mir-fn-builder-push-instr!
+          (&mut b-wrap)
+          mir_obj.mir-op-ret
+          0
+          0
+          0
+          0
+          0
+          0
+          0
+          0)
+        (mir_obj.mir-fn-builder-commit!
+          sink
+          "wrapped_os_leaf"
+          false
+          false
+          1
+          (& b-wrap))
+        (mir_obj.mir-fn-builder-begin-block! (&mut b-helper))
+        (mir_obj.mir-fn-builder-push-instr!
+          (&mut b-helper)
+          mir_obj.mir-op-ret
+          0
+          0
+          0
+          0
+          0
+          0
+          0
+          0)
+        (mir_obj.mir-fn-builder-commit! sink "" false true 1 (& b-helper)))
       ;; Record a fallback inside a scratch arena to verify home-arena ownership.
       (with-scratch
         (mir_obj.mir-sink-record-fallback!
@@ -4480,6 +4551,7 @@ sib_empty_base:
       (let
         [ou (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
         (set! ou.cold-text (not coff?))
+        (set! (array-ref ou.fn-units.slots 4).helper 0)
         (test.assert-i64-eq
           ou.fn-fallbacks.len
           1
@@ -4514,6 +4586,12 @@ sib_empty_base:
             4144
             8264)
           "large frame function computes exact frame bytes on ELF and COFF")
+        (test.assert-i64-eq
+          (mir_obj.mir-fn-frame-bytes
+            (& ou)
+            (& (array-ref ou.fn-units.slots 3)))
+          0
+          "wrapped -Os frameless leaf ignores push/call-helper/pop wrapper triples")
         (let
           [metrics (mir_obj.mir-object-unit-code-bytes (& ou))]
           (test.assert-true metrics.valid "code-bytes inspection succeeds")
@@ -4529,10 +4607,22 @@ sib_empty_base:
             (> (array-ref metrics.fn-code-bytes 2) 0)
             "probe_fn has positive emitted code bytes")
           (test.assert-i64-eq
+            (array-ref metrics.fn-code-bytes 3)
+            15
+            "wrapped_os_leaf exact encoded bytes = 2*(1+5+1) + 1 = 15")
+          (test.assert-i64-eq
+            (array-ref metrics.fn-code-bytes 4)
+            1
+            "outliner helper exact encoded bytes = 1")
+          (test.assert-i64-eq
             metrics.total-code-bytes
             (+
               (+
-                (array-ref metrics.fn-code-bytes 0)
-                (array-ref metrics.fn-code-bytes 1))
-              (array-ref metrics.fn-code-bytes 2))
+                (+
+                  (array-ref metrics.fn-code-bytes 0)
+                  (array-ref metrics.fn-code-bytes 1))
+                (array-ref metrics.fn-code-bytes 2))
+              (+
+                (array-ref metrics.fn-code-bytes 3)
+                (array-ref metrics.fn-code-bytes 4)))
             "total-code-bytes equals sum of per-function code bytes"))))))

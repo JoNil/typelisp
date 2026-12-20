@@ -15,12 +15,14 @@
 (import compiler_load as load)
 (import compiler_x64_mir_object as mir_obj)
 (import stdlib.byte_buf)
+(import stdlib.hashmap)
 (import stdlib.io)
 (import stdlib.iterator)
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.string)
 (import stdlib.text_buf)
 (import stdlib.vector)
+(import (hashmap.hashmap String i64) as sym_set)
 (import (vector.vector String) as cli_svec)
 (import sym_i64_env)
 
@@ -39,32 +41,33 @@
   (any? [i (iterator.range 0 u.fn-units.len)]
     (string.eq (& (array-ref u.fn-units.slots i).symbol) symbol)))
 
-(define (fallback-recorded? [u : (& mir_obj.MirObjectUnit)] [symbol : (& str)]) : bool
+(define (sym-set-has? [set : (& sym_set.Map)] [symbol : (& str)]) : bool
+  (!= (sym_set.lookup-value-or (sym_set.get-borrowed set symbol) 0) 0))
+
+(define (unquote-view [symbol : (& s str)]) : (& s str)
   (let
-    [unquoted : String (mir_obj.mir-unquote-symbol symbol)]
-    [win-body : String (str_cat.str-cat (string.copy (& unquoted)) "$typelisp")]
-    [win-body-quoted : String
-      (str_cat.str-cat "\"" (string.copy (& win-body)) "\"")]
-    (any? [i (iterator.range 0 u.fn-fallbacks.len)]
-      (let
-        [rec (& (array-ref u.fn-fallbacks.slots i).symbol)]
-        (or
-          (string.eq rec symbol)
-          (string.eq rec (& unquoted))
-          (string.eq rec (& win-body))
-          (string.eq rec (& win-body-quoted)))))))
+    [n : i64 (string.string-length symbol)]
+    (if (and
+      (> n 2)
+      (= (string.string-ref symbol 0) '"')
+      (= (string.string-ref symbol (- n 1)) '"'))
+      (string.substring-view symbol 1 (- n 2))
+      symbol)))
+
+(define (fallback-recorded? [fb-set : (& sym_set.Map)] [symbol : (& str)]) : bool
+  (or (sym-set-has? fb-set symbol) (sym-set-has? fb-set (unquote-view symbol))))
 
 (define (legacy-runtime-symbol? [sym : (& str)]) : bool
   (let
-    [u : String (mir_obj.mir-unquote-symbol sym)]
+    [u (unquote-view sym)]
     (or
-      (string.eq (& u) "_tl_start")
-      (string.eq (& u) "_start")
-      (string.eq (& u) "tl_shared_object_init")
-      (string.eq (& u) "__chkstk")
-      (string.is-string-prefix-at (& u) "tl_" 0)
-      (string.is-string-prefix-at (& u) "__tl_" 0)
-      (string.is-string-prefix-at (& u) "__tl$" 0))))
+      (string.eq u "_tl_start")
+      (string.eq u "_start")
+      (string.eq u "tl_shared_object_init")
+      (string.eq u "__chkstk")
+      (string.is-string-prefix-at u "tl_" 0)
+      (string.is-string-prefix-at u "__tl_" 0)
+      (string.is-string-prefix-at u "__tl$" 0))))
 
 (define (section-is-text? [trimmed : (& str)]) : bool
   (or
@@ -93,7 +96,7 @@
       (not (section-is-text? trimmed)))))
 
 (define (crosscheck-legacy-line
-  [u : (& mir_obj.MirObjectUnit)]
+  [fb-set : (& sym_set.Map)]
   [line : (& str)]
   [in-text : (&mut bool)]
   [in-macro : (&mut bool)]) : bool
@@ -127,7 +130,7 @@
         (let
           [sym (string.substring-view line 0 (- line-len 1))]
           (unless
-            (or (legacy-runtime-symbol? sym) (fallback-recorded? u sym))
+            (or (legacy-runtime-symbol? sym) (fallback-recorded? fb-set sym))
             (io.eprint
               "mir-route-fixture: unrecorded fallback function in legacy-asm: {}\n"
               (string.copy sym))
@@ -136,50 +139,74 @@
     true))
 
 (define (crosscheck-legacy-fallbacks [u : (& mir_obj.MirObjectUnit)]) : bool
-  (for [i (iterator.range 0 u.fn-fallbacks.len)]
-    (let
-      [sym (& (array-ref u.fn-fallbacks.slots i).symbol)]
-      (when
-        (mir-function? u sym)
-        (io.eprint
-          "mir-route-fixture: symbol recorded as both MIR and fallback: {}\n"
-          (string.copy sym))
-        (return false))))
   (let
-    [asm (& u.legacy-asm)]
-    [n : i64 (string.string-length asm)]
-    [pos : i64 0]
-    [in-text? : bool true]
-    [in-macro? : bool false]
-    (while (< pos n)
+    [mir-set : sym_set.Map (sym_set.with-capacity (+ u.fn-units.len 1))]
+    [fb-set : sym_set.Map
+      (sym_set.with-capacity (+ (* u.fn-fallbacks.len 2) 1))]
+    (for [i (iterator.range 0 u.fn-units.len)]
       (let
-        [nl : i64 (string.index-of-byte asm pos (cast 10 : u8))]
-        [end : i64
-          (if (< nl 0)
-            n
-            nl)]
-        [trim-end : i64
-          (if (and
-            (> end pos)
-            (= (cast (string.string-ref asm (- end 1)) : i64) 13))
-            (- end 1)
-            end)]
-        [line-len : i64 (- trim-end pos)]
+        [sym (& (array-ref u.fn-units.slots i).symbol)]
         (when
-          (> line-len 0)
-          (unless
-            (crosscheck-legacy-line
-              u
-              (string.substring-view asm pos line-len)
-              (&mut in-text?)
-              (&mut in-macro?))
-            (return false)))
-        (set!
-          pos
-          (if (< nl 0)
-            n
-            (+ nl 1)))))
-    true))
+          (> (string.string-length sym) 0)
+          (sym_set.insert-ref! (&mut mir-set) (string.copy sym) 1))))
+    (for [i (iterator.range 0 u.fn-fallbacks.len)]
+      (let
+        [sym (& (array-ref u.fn-fallbacks.slots i).symbol)]
+        [unquoted (unquote-view sym)]
+        [ulen : i64 (string.string-length unquoted)]
+        (when
+          (sym-set-has? (& mir-set) sym)
+          (io.eprint
+            "mir-route-fixture: symbol recorded as both MIR and fallback: {}\n"
+            (string.copy sym))
+          (return false))
+        (sym_set.insert-ref! (&mut fb-set) (string.copy sym) 1)
+        (when
+          (!= ulen (string.string-length sym))
+          (sym_set.insert-ref! (&mut fb-set) (string.copy unquoted) 1))
+        (when
+          (and
+            (> ulen 9)
+            (string.is-string-prefix-at unquoted "$typelisp" (- ulen 9)))
+          (sym_set.insert-ref!
+            (&mut fb-set)
+            (string.substring unquoted 0 (- ulen 9))
+            1))))
+    (let
+      [asm (& u.legacy-asm)]
+      [n : i64 (string.string-length asm)]
+      [pos : i64 0]
+      [in-text? : bool true]
+      [in-macro? : bool false]
+      (while (< pos n)
+        (let
+          [nl : i64 (string.index-of-byte asm pos (cast 10 : u8))]
+          [end : i64
+            (if (< nl 0)
+              n
+              nl)]
+          [trim-end : i64
+            (if (and
+              (> end pos)
+              (= (cast (string.string-ref asm (- end 1)) : i64) 13))
+              (- end 1)
+              end)]
+          [line-len : i64 (- trim-end pos)]
+          (when
+            (> line-len 0)
+            (unless
+              (crosscheck-legacy-line
+                (& fb-set)
+                (string.substring-view asm pos line-len)
+                (&mut in-text?)
+                (&mut in-macro?))
+              (return false)))
+          (set!
+            pos
+            (if (< nl 0)
+              n
+              (+ nl 1)))))
+      true)))
 
 (define (str-cmp [a : (& str)] [b : (& str)]) : i64
   (let

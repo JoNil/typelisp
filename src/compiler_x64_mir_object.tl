@@ -3967,6 +3967,19 @@
         [ins : MirInstr (array-ref object-unit.fn-instrs.slots i)]
         [op : i64 (cast ins.op : i64)]
         (cond
+          [(and
+              (= op mir-op-push-r)
+              (< (+ i 2) end)
+              (=
+                (cast (array-ref object-unit.fn-instrs.slots (+ i 1)).op : i64)
+                mir-op-call-helper)
+              (let
+                [pop-ins : MirInstr
+                  (array-ref object-unit.fn-instrs.slots (+ i 2))]
+                (and
+                  (= (cast pop-ins.op : i64) mir-op-pop-r)
+                  (= (cast pop-ins.dst : i64) (cast ins.src1 : i64)))))
+            (+= i 2)]
           [(= op mir-op-push-r) (+= push-bytes 8)]
           [(and
             (= op mir-op-lea-idx)
