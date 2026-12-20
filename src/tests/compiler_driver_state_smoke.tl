@@ -292,7 +292,8 @@
                         (& owned-program)
                         (& paths)
                         "specialize-smoke.tl"
-                        (spec.spec-owner-context-new owned-pools (& state-a)))]
+                        (spec.spec-owner-context-new owned-pools (& state-a))
+                        false)]
                     [after-expr-len : i64
                       (ast.ast-node-pool-context-expr-len decoy-pools)]
                     [after-type-len : i64

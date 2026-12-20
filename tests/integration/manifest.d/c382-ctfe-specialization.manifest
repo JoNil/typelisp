@@ -1,2 +1,3 @@
 # The template argument, checked fold and runtime expression must agree (#12106).
-ctfe_specialize_integers|all|0,1,2|tests/integration/ctfe_specialize_integers.tl|42|-|-|-|-
+ctfe_specialize_integers|all|0,1,2|tests/integration/ctfe_specialize_integers.tl|42|-|-|comptime_layout_imported_dep.tl|-
+ctfe_specialize_layout|all|0,1,2|tests/integration/ctfe_specialize_layout.tl|42|-|-|-|-

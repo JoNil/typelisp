@@ -4312,7 +4312,7 @@
 
 (defenum TliPackageTemplates
   (None)
-  (Expanded ast.AstProgram ast.AstDeclPathList symbols.CompilerSymbols))
+  (Expanded ast.AstProgram ast.AstDeclPathList tc.TcContext))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
@@ -4322,9 +4322,9 @@
     (:cold) : (__tl_dyn-array TliSource)
     (match captured
       [(None) sources]
-      [(Expanded program paths table)
+      [(Expanded program paths ctx)
         (tli-extract-add-program-sources
-          (& table)
+          (tc.tc-context-symbols ctx)
           (& program)
           (& paths)
           (& sources)
@@ -4340,25 +4340,19 @@
     [interns : (&mut intern.InternCompatState)]
     [templates : (&mut TliPackageTemplates)])
     (:cold) : spec.ResultSpecProgramWithPaths
-    (match (symbols.build-compiler-symbols-diagnostic-with-paths
-      (& program)
-      (& paths))
-      [(Err diagnostic) (Err diagnostic)]
-      [(Ok table)
-        (ast.ast-node-pool-context-capture-active! pools)
-        (intern.intern-compat-state-capture-from-globals! interns)
-        (let
-          [result : spec.ResultSpecProgramWithPaths
-            (tc.tc-specialize
-              job
-              (& program)
-              (& paths)
-              ""
-              (spec.spec-owner-context-new pools interns))]
-          (set!
-            (deref templates)
-            (TliPackageTemplates.Expanded program paths table))
-          result)])))
+    (let
+      [owner (spec.spec-owner-context-new pools interns)]
+      (match (tc.tc-spec-context job (& program) (& paths) (&mut owner) true)
+        [(Err diag) (Err diag)]
+        [(Ok ctx items)
+          (when (= items.len 0) (return (Ok program paths)))
+          (let
+            [result
+              (tc.tc-specialize-templates ctx (& paths) "" owner (& items))]
+            (set!
+              (deref templates)
+              (TliPackageTemplates.Expanded program paths ctx))
+            result)]))))
 
 (define (tli-typecheck-for-extract-and-lower-with-templates
   [request : (api.TypecheckBorrowedRequest load prefix)]
@@ -4555,9 +4549,10 @@
     (:cold) : TliPackageTemplateExportResult
     (match captured
       [(None) (Ok)]
-      [(Expanded program paths table)
+      [(Expanded program paths ctx)
         (let
-          [count : i64 (symbols.compiler-symbols-decl-count (& table))]
+          [table (tc.tc-context-symbols ctx)]
+          [count : i64 (symbols.compiler-symbols-decl-count table)]
           [decl-paths : (__tl_dyn-array String)
             (match (& program)
               [(Program decls)
@@ -4573,7 +4568,7 @@
               slot)
             (set! (array-ref groups slot) (ast.ast-decl-list-new)))
           (for [index (iterator.range 0 count)]
-            (match (symbols.compiler-symbols-decl-at-index (& table) index)
+            (match (symbols.compiler-symbols-decl-at-index table index)
               [(Err _) unit]
               [(Ok decl)
                 (when
@@ -4586,7 +4581,7 @@
                       (let
                         [owner : i64
                           (symbols.compiler-symbols-owner-module-id-at-index-or
-                            (& table)
+                            table
                             index
                             (symbols.compiler-symbol-root-module-id))]
                         [name : String

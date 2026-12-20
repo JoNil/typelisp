@@ -14,7 +14,7 @@ named 28 carriers; 13 of them no longer exist (`ResultSpecExpr`,
 been added. Every existing consumer already matches, binds, returns or passes
 its value, so no call site changes.
 
-The pool adapters (`compiler-specialize-program-with-paths-and-pools` in
+The pool adapters (`tc-specialize` in
 `compiler_typecheck_core` and `gen-normalize-program-with-pools` in
 `compiler_specialize`) bind the result, restore the previous
 ambient pool selection and reinstall the interner state on both `Ok` and

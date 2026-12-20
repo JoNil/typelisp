@@ -303,11 +303,21 @@
 ;; The specialization cache maps a canonical structural-key handle directly to
 ;; its session-owned generated-symbol handle.
 (defstruct SpecState
+  (:lifetimes source)
+  (paths (& source ast.AstDeclPathList))
+  (checked-argument? bool)
   (generated ast.AstDeclList)
   (cache spec_id_i64_map.Map)
   (ctfe-env ctfe.CtfeEnv)
   (pools SpecOwnerContext)
-  (check-argument (-> i64 i64 i64))
+  (check-argument
+    (->
+      (& ast.AstDeclPathList)
+      bool
+      i64
+      i64
+      (&mut ctfe.CtfeEnv)
+      ctfe.ResultCtfeUnit))
   (scratch-ids ast.AstExprList))
 
 ;; Specialization identity is a one-word handle into the compile session's
@@ -786,28 +796,28 @@
   (match param
     [(Param name _ _) name]))
 
-(define (spec-state-ctfe-env [state : (& state SpecState)]) : ctfe.CtfeEnv
+(define (spec-state-ctfe-env [state : (& state (SpecState source))]) : ctfe.CtfeEnv
   (match state
-    [(SpecState _ _ env _ _ _) env]))
+    [(SpecState _ _ _ _ env _ _ _) env]))
 
-(define (spec-state-owner [state : (& state SpecState)]) : (&
+(define (spec-state-owner [state : (& state (SpecState source))]) : (&
     state
     SpecOwnerContext)
   (& state.pools))
 
-(define (spec-state-pools [state : (& state SpecState)]) : ast.AstNodePoolContext
+(define (spec-state-pools [state : (& state (SpecState source))]) : ast.AstNodePoolContext
   (spec-owner-pools (spec-state-owner state)))
 
-(define (spec-state-intern [state : (& state SpecState)]) : (&
+(define (spec-state-intern [state : (& state (SpecState source))]) : (&
     state
     spec_ci.InternCompatState)
   (spec-owner-intern-state (spec-state-owner state)))
 
-(define (spec-state-expr-get [state : (& state SpecState)] [id : i64]) : ast.AstExpr
+(define (spec-state-expr-get [state : (& state (SpecState source))] [id : i64]) : ast.AstExpr
   (spec-owner-expr-get (spec-state-owner state) id))
 
 (define (spec-ctfe-eval
-  [state : (& state SpecState)]
+  [state : (&mut state (SpecState source))]
   [id : i64]
   [module : i64]
   [param : (& ast.AstType)]) : ctfe.ResultCtfe
@@ -826,7 +836,15 @@
       [(I64)
         (let
           [check state.check-argument]
-          (set! scoped.int-kinds (check id module))
+          [_
+            (try
+              (check
+                state.paths
+                state.checked-argument?
+                id
+                module
+                (&mut scoped)))]
+          (set! state.checked-argument? true)
           (ctfe.compiler-ctfe-eval-id-at-type id (& scoped) fuel param))]
       [_ (ctfe.compiler-ctfe-eval-id id (& scoped) fuel)])))
 
@@ -3514,7 +3532,7 @@
     false))
 
 (define (spec-value-runtime-type-matches?
-  [state : (& SpecState)]
+  [state : (& (SpecState source))]
   [value : (& ctfe.CompilerCtfeValue)]
   [ty : (& ast.AstType)]) : bool
   (let
@@ -4180,7 +4198,7 @@
 (define (spec-rewrite-let-bindings
   [bs : (& bs ast.AstLetBindingList)]
   [templates : (& templates SpecTemplateEnv)]
-  [state : (&mut state SpecState)]
+  [state : (&mut state (SpecState source))]
   [changed? : (&mut ch bool)]) : ResultSpecSubLetBindingList
   (let
     [scope : SpecTemplateEnv (deref templates)]
@@ -4208,7 +4226,7 @@
 (define (spec-rewrite-match-arms
   [arms : (& arms ast.AstMatchArmList)]
   [templates : (& templates SpecTemplateEnv)]
-  [state : (&mut state SpecState)]
+  [state : (&mut state (SpecState source))]
   [changed? : (&mut ch bool)]) : ResultSpecSubMatchArmList
   (let
     [out : ast.AstMatchArmList (ast.ast-match-arm-list-with-capacity 0)]
@@ -4238,7 +4256,7 @@
   [alias : i64]
   [args : (& ast.AstExprList)]
   [templates : (& templates SpecTemplateEnv)]
-  [state : (&mut state SpecState)]
+  [state : (&mut state (SpecState source))]
   [call-id : i64]) : ResultSpecSubExpr
   (match template
     [(Item _ module name-id params _ _ _)
@@ -4286,7 +4304,7 @@
   [index : i64]
   [call-id : i64]
   [templates : (& templates SpecTemplateEnv)]
-  [state : (&mut state SpecState)]
+  [state : (&mut state (SpecState source))]
   [arg-module : i64]
   [fn-name : String]) : ResultSpecArgs
   (cond
@@ -4465,7 +4483,7 @@
   [template : (& SpecTemplate)]
   [values : (& SpecValueList)]
   [templates : (& templates SpecTemplateEnv)]
-  [state : (&mut state SpecState)]) : ResultSpecSubExpr
+  [state : (&mut state (SpecState source))]) : ResultSpecSubExpr
   (match template
     [(Item order module name-id params ret body cold?)
       (let
@@ -4541,7 +4559,7 @@
                 [(Err diag) (Err diag)]))]))]))
 
 (define (spec-qualified-instance-name
-  [state : (&mut state SpecState)]
+  [state : (&mut state (SpecState source))]
   [alias : i64]
   [instance : i64]
   [module : i64]
@@ -4613,7 +4631,7 @@
 ;; (zero node-pool pushes and zero list/box allocations) on unchanged subtrees.
 (define (spec-rewrite-expr
   [templates : (& templates SpecTemplateEnv)]
-  [state : (&mut state SpecState)]
+  [state : (&mut state (SpecState source))]
   [expr-id : i64]) : ResultSpecSubExpr
   (let
     [expr : ast.AstExpr (spec-state-expr-get state expr-id)]
@@ -4840,7 +4858,7 @@
 
 (define (spec-rewrite-expr-default
   [templates : (& templates SpecTemplateEnv)]
-  [state : (&mut state SpecState)]
+  [state : (&mut state (SpecState source))]
   [expr-id : i64]
   [expr : ast.AstExpr]) : ResultSpecSubExpr
   (let
@@ -4899,7 +4917,7 @@
   [bindings : (& bindings ast.AstResourceBindingList)]
   [body : (& body ast.AstExprList)]
   [templates : (& templates SpecTemplateEnv)]
-  [state : (&mut state SpecState)]) : ResultSpecSubExpr
+  [state : (&mut state (SpecState source))]) : ResultSpecSubExpr
   (let
     [scope : SpecTemplateEnv (deref templates)]
     [out : ast.AstResourceBindingList
@@ -5754,7 +5772,7 @@
 (define (spec-rewrite-decl-with-owner
   [decl : (& decl ast.AstDecl)]
   [templates : (& templates SpecTemplateEnv)]
-  [state : (&mut state SpecState)]) : ResultSpecDecl
+  [state : (&mut state (SpecState source))]) : ResultSpecDecl
   (match decl
     [(Def _ name ty value-box)
       (let
@@ -5800,7 +5818,7 @@
 ;; Rewrites every declaration in its module, drops the templates, and splices
 ;; each generated instance into its template's place with its template's path.
 (define (spec-rewrite-decls-with-paths-with-owner
-  [state : (&mut state SpecState)]
+  [state : (&mut state (SpecState source))]
   [decls : (& decls ast.AstDeclList)]
   [paths : (& paths ast.AstDeclPathList)]
   [fallback-path : (& str)]
@@ -5998,60 +6016,47 @@
     (parser.compiler-parse-decl-origin-alias-vec-register! (& out) (& origins))
     (Ok out out-paths)))
 
-(define (compiler-specialize
+(define (compiler-specialize-templates
   [program : (& ast.AstProgram)]
-  [paths : (& ast.AstDeclPathList)]
+  [paths : (& source ast.AstDeclPathList)]
   [fallback-path : (& str)]
   [owner : SpecOwnerContext]
-  [check-argument : (-> i64 i64 i64)]) : ResultSpecProgramWithPaths
-  (let
-    [result
-      (gen-normalize-program-with-paths-and-pools-and-intern-state-mut
-        program
-        paths
-        fallback-path
-        (&mut owner))]
-    (match result
-      [(Ok normalized normalized-paths)
-        (match (& normalized)
-          [(Program decls-box)
-            (let
-              [templates : SpecTemplateList
-                (spec-collect-templates-with-pools
-                  (spec-owner-pools owner)
-                  decls-box)]
-              ;; The reflections CTFE environment is built only when there are
-              ;; templates to rewrite.
-              (if (= templates.len 0)
-                (Ok normalized normalized-paths)
-                (let
-                  [template-env : SpecTemplateEnv
-                    (spec-template-env-from-list
-                      (& templates)
-                      (&mut owner)
-                      decls-box)]
-                  [state : SpecState
-                    (SpecState
-                      (ast.ast-decl-list-new)
-                      (spec_id_i64_map.with-capacity 64)
-                      (spec-owner-ctfe-env
-                        owner
-                        (ctfe.ctfe-reflections-from-program (& normalized)))
-                      owner
-                      check-argument
-                      (ast.ast-expr-list-with-capacity 16))]
-                  (match (spec-rewrite-decls-with-paths-with-owner
-                    (&mut state)
-                    decls-box
-                    (& normalized-paths)
-                    fallback-path
-                    template-env)
-                    [(Ok rewritten rewritten-paths)
-                      (spec-materialize-owner-generated-symbols!
-                        (&mut state.pools))
-                      (Ok (ast.ast-program rewritten) rewritten-paths)]
-                    [(Err diag) (Err diag)]))))])]
-      [(Err diag) (Err diag)])))
+  [templates : (& templates SpecTemplateList)]
+  [check-argument
+    : (->
+      (& ast.AstDeclPathList)
+      bool
+      i64
+      i64
+      (&mut ctfe.CtfeEnv)
+      ctfe.ResultCtfeUnit)]) : ResultSpecProgramWithPaths
+  (match program
+    [(Program decls-box)
+      (let
+        [template-env : SpecTemplateEnv
+          (spec-template-env-from-list templates (&mut owner) decls-box)]
+        [state : (SpecState source)
+          (SpecState
+            paths
+            false
+            (ast.ast-decl-list-new)
+            (spec_id_i64_map.with-capacity 64)
+            (spec-owner-ctfe-env
+              owner
+              (ctfe.ctfe-reflections-from-program program))
+            owner
+            check-argument
+            (ast.ast-expr-list-with-capacity 16))]
+        (match (spec-rewrite-decls-with-paths-with-owner
+          (&mut state)
+          decls-box
+          paths
+          fallback-path
+          template-env)
+          [(Ok rewritten rewritten-paths)
+            (spec-materialize-owner-generated-symbols! (&mut state.pools))
+            (Ok (ast.ast-program rewritten) rewritten-paths)]
+          [(Err diag) (Err diag)]))]))
 
 (define (compiler-specialize-needed-with-pools
   [program : (& ast.AstProgram)]

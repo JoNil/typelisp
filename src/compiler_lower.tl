@@ -79747,7 +79747,8 @@
             (spec.spec-owner-context-new-with-profile-state
               driver.pools
               (& (__tl-box-place intern-box))
-              (compiler-lower-state-profile driver.lower-state)))
+              (compiler-lower-state-profile driver.lower-state))
+            false)
           (Ok program paths))]
       [_install-after-spec : unit
         (begin

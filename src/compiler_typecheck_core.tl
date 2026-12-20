@@ -87087,71 +87087,195 @@
       env
       (ctfe_support.ctfe-env-with-type-literals env resolutions))))
 
-;; Integer template arguments are closed comptime expressions. Specialization
-;; consumes them before the program check, so supply that check here, with
-;; the same pools and job but no runtime bindings or retained body facts.
+(defenum ResultTcSpecContext
+  (:must-use)
+  (Ok TcContext spec.SpecTemplateList)
+  (Err (Box cdiag.CompilerDiagnostic)))
+
+(define (tc-spec-context
+  [job : TcJobState]
+  [program : (& ast.AstProgram)]
+  [paths : (& ast.AstDeclPathList)]
+  [owner : (&mut owner spec.SpecOwnerContext)]
+  [validate? : bool]) : ResultTcSpecContext
+  (let
+    [pools (spec.spec-owner-pools owner)]
+    [templates
+      (match program
+        [(Program decls) (spec.spec-collect-templates-with-pools pools decls)])]
+    [symbols
+      (if (and validate? (> templates.len 0))
+        (try (csym.build-compiler-symbols-diagnostic-with-paths program paths))
+        (csym.compiler-symbols-empty))]
+    (when
+      validate?
+      (ast.ast-node-pool-context-capture-writes! pools)
+      (ci.intern-compat-state-capture-from-globals!
+        (spec.spec-owner-intern-state-mut owner)))
+    (Ok
+      (tc-context-new-with-source-names-and-job-state-ref
+        program
+        symbols
+        (csym.compiler-registries-empty)
+        ""
+        cbi.compiler-builtin-id-fix-empty
+        pools
+        (ci.intern-source-name-session-handle-from-state
+          (spec.spec-owner-intern-state owner))
+        job)
+      templates)))
+
+;; Before the first integer argument, finish the private context's tables
+;; once. Check and package extraction already indexed the same declarations.
+(define (tc-spec-check
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [paths : (& ast.AstDeclPathList)]
+  [ready? : bool]
+  [id : i64]
+  [module : i64]
+  [scoped : (&mut ctfe_support.CtfeEnv)]) : ctfe_support.ResultCtfeUnit
+  (unless
+    ready?
+    (let
+      [program (tc-context-program ctx)]
+      ;; These slots belong to this specialization. Both address fields
+      ;; already point at the inline slots and no query has borrowed them yet.
+      [shared
+        (unsafe
+          (int->ptr ctx.shared : (MutPtr TcContextShared)))]
+      (when
+        (= (csym.compiler-symbols-decl-count (tc-context-symbols ctx)) 0)
+        (let
+          [symbols
+            (try
+              (csym.build-compiler-symbols-diagnostic-with-paths
+                (& program)
+                paths))]
+          (unsafe
+            (set! (deref shared).symbols symbols))))
+      (let
+        [registries
+          (try
+            (csym.build-compiler-registries-diagnostic-with-symbols-and-paths
+              (& program)
+              (tc-context-symbols ctx)
+              paths))]
+        (unsafe
+          (set! (deref shared).registries registries)))))
+  (set!
+    scoped.int-kinds
+    (tc-ctfe-comptime-check
+      (tc-context-with-module-id
+        ctx
+        (ci.intern-source-name-session-handle-str
+          (tc-context-source-names ctx)
+          module)
+        module)
+      env
+      id
+      (Some (I64))).kinds)
+  Ok)
+
+;; Nested array lengths and failed probes can both force tc-ctfe-env. Keep
+;; that metadata local to this pre-rewrite program, even on an error exit.
+(define (tc-specialize-templates
+  [ctx : TcContext]
+  [paths : (& ast.AstDeclPathList)]
+  [fallback : (& str)]
+  [owner : spec.SpecOwnerContext]
+  [templates : (& spec.SpecTemplateList)]) : spec.ResultSpecProgramWithPaths
+  (let
+    [names (tc-context-source-names ctx)]
+    [env (tc-empty-env-for-session (tc-context-job-state ctx) names)]
+    [state (tc-context-macro-state ctx)]
+    [ready (tc-macro-walk-field state macro-expand-ctfe-env-ready)]
+    [saved (tc-macro-walk-field state macro-expand-ctfe-env-value)]
+    [metadata (tc-macro-walk-field state macro-expand-ctfe-env-has-metadata)]
+    [arena (tc-macro-walk-field state macro-expand-ctfe-env-owner-arena)]
+    [stubs (tc-macro-walk-field state macro-expand-ctfe-env-import-stubs)]
+    [_isolate (tc-macro-walk-set! state macro-expand-ctfe-env-ready false)]
+    [result
+      (spec.compiler-specialize-templates
+        (& (tc-context-program ctx))
+        paths
+        fallback
+        owner
+        templates
+        (lambda ([paths : (& ast.AstDeclPathList)]
+          [ready? : bool]
+          [id : i64]
+          [module : i64]
+          [scoped : (&mut ctfe_support.CtfeEnv)]) : ctfe_support.ResultCtfeUnit
+          (tc-spec-check ctx env paths ready? id module scoped)))]
+    (tc-macro-walk-set! state macro-expand-ctfe-env-value saved)
+    (tc-macro-walk-set! state macro-expand-ctfe-env-has-metadata metadata)
+    (tc-macro-walk-set! state macro-expand-ctfe-env-owner-arena arena)
+    (tc-macro-walk-set! state macro-expand-ctfe-env-import-stubs stubs)
+    (tc-macro-walk-set! state macro-expand-ctfe-env-ready ready)
+    result))
+
 (define (tc-specialize
   [job : TcJobState]
   [program : (& ast.AstProgram)]
   [paths : (& ast.AstDeclPathList)]
   [fallback : (& str)]
-  [owner : spec.SpecOwnerContext]) : spec.ResultSpecProgramWithPaths
+  [owner : spec.SpecOwnerContext]
+  [validate? : bool]) : spec.ResultSpecProgramWithPaths
   (let
-    [names
-      (ci.intern-source-name-session-handle-from-state
-        (spec.spec-owner-intern-state owner))]
-    [ctx
-      (tc-context-new-with-source-names-and-job-state-ref
+    [saved-pools (ast.ast-pool-selection-save)]
+    [saved-interns (ci.intern-compat-state-capture-active)]
+    [normalized
+      (spec.gen-normalize-program-with-paths-and-pools-and-intern-state-mut
         program
-        (csym.compiler-symbols-empty)
-        (csym.compiler-registries-empty)
-        ""
-        cbi.compiler-builtin-id-fix-empty
-        (spec.spec-owner-pools owner)
-        names
-        job)]
-    [env (tc-empty-env-for-session job names)]
-    (spec.compiler-specialize
-      program
-      paths
-      fallback
-      owner
-      (lambda ([id : i64] [module : i64]) : i64
-        (tc-ctfe-comptime-check
-          (tc-context-with-module-id
-            ctx
-            (ci.intern-source-name-session-handle-str names module)
-            module)
-          env
-          id
-          (Some (I64))).kinds))))
+        paths
+        fallback
+        (&mut owner))]
+    ;; The symbol builders still use the selected compatibility session.
+    [_select
+      (unsafe
+        (ast.ast-node-pool-context-install! (spec.spec-owner-pools owner)))]
+    [_names
+      (ci.intern-compat-state-install! (spec.spec-owner-intern-state owner))]
+    [result : spec.ResultSpecProgramWithPaths
+      (match normalized
+        [(Err diag) (Err diag)]
+        [(Ok current current-paths)
+          (match (tc-spec-context
+            job
+            (& current)
+            (& current-paths)
+            (&mut owner)
+            validate?)
+            [(Err diag) (Err diag)]
+            [(Ok ctx templates)
+              (if (= templates.len 0)
+                (Ok current current-paths)
+                (tc-specialize-templates
+                  ctx
+                  (& current-paths)
+                  fallback
+                  owner
+                  (& templates)))])])]
+    (unsafe
+      (ast.ast-pool-selection-restore! saved-pools))
+    (ci.intern-compat-state-install! saved-interns)
+    result))
 
-;; Standalone source helpers use the serial job. Restore the selected pool
-;; on both outcomes and publish any generated names to the same interner.
 (define (compiler-specialize-program-with-paths-and-pools
   [program : (& ast.AstProgram)]
   [paths : (& ast.AstDeclPathList)]
   [fallback-path : String]
   [pools : ast.AstNodePoolContext]) : spec.ResultSpecProgramWithPaths
-  (let
-    [previous-pools : ast.AstPoolSelection (ast.ast-pool-selection-save)]
-    [intern-state : ci.InternCompatState
-      (ci.intern-compat-state-capture-active)]
-    (unsafe
-      (ast.ast-node-pool-context-install! pools))
-    (ci.intern-compat-state-install! intern-state)
-    (let
-      [result
-        (tc-specialize
-          (tc-serial-job-state)
-          program
-          paths
-          fallback-path
-          (spec.spec-owner-context-new pools (& intern-state)))]
-      (unsafe
-        (ast.ast-pool-selection-restore! previous-pools))
-      (ci.intern-compat-state-install! intern-state)
-      result)))
+  (tc-specialize
+    (tc-serial-job-state)
+    program
+    paths
+    fallback-path
+    (spec.spec-owner-context-new
+      pools
+      (& (ci.intern-compat-state-capture-active)))
+    false))
 
 (define (compiler-specialize-program [program : (& ast.AstProgram)]) : spec.ResultSpecProgram
   (let

@@ -6,7 +6,6 @@
 (import compiler_load as load)
 (import compiler_specialize as spec)
 (import compiler_ast_types as ast)
-(import compiler_symbols as csym)
 (import compiler_cfg_core as cfg_core)
 (import compiler_parse_core as parser)
 (import compiler_diagnostic as cdiag)
@@ -204,47 +203,18 @@
   (if (not (spec.compiler-specialize-needed-with-pools (& expanded) pools))
     (Ok expanded expanded-paths)
     (let
-      [owner-context : spec.SpecOwnerContext
-        (spec.spec-owner-context-new pools intern-state)]
-      [normalized-result : spec.ResultGenProgramWithPaths
-        (spec.gen-normalize-program-with-paths-and-pools-and-intern-state
+      [result
+        (tc_core.tc-specialize
+          job
           (& expanded)
           (& expanded-paths)
           (tc_core.tc-decl-path-list-last (& expanded-paths) "")
-          owner-context)]
-      ;; Publish explicit normalization mutations before matching either result
-      ;; or entering legacy phases.
+          (spec.spec-owner-context-new pools intern-state)
+          true)]
       (unsafe
         (ast.ast-node-pool-context-install! pools))
       (ci.intern-compat-state-install! intern-state)
-      (match normalized-result
-        [(Ok normalized normalized-paths)
-          (if (not
-            (spec.compiler-specialize-needed-with-pools (& normalized) pools))
-            (Ok normalized normalized-paths)
-            (let
-              [symbol-result : csym.ResultCompilerSymbolsDiagnostic
-                (csym.build-compiler-symbols-diagnostic-with-paths
-                  (& normalized)
-                  (& normalized-paths))]
-              (ast.ast-node-pool-context-capture-writes! pools)
-              (ci.intern-compat-state-capture-from-globals! intern-state)
-              (match symbol-result
-                [(Ok _)
-                  (let
-                    [specialized-result : spec.ResultSpecProgramWithPaths
-                      (tc_core.tc-specialize
-                        job
-                        (& normalized)
-                        (& normalized-paths)
-                        (tc_core.tc-decl-path-list-last (& normalized-paths) "")
-                        (spec.spec-owner-context-new pools intern-state))]
-                    (unsafe
-                      (ast.ast-node-pool-context-install! pools))
-                    (ci.intern-compat-state-install! intern-state)
-                    specialized-result)]
-                [(Err diag) (Err diag)])))]
-        [(Err diag) (Err diag)]))))
+      result)))
 
 (define (typecheck-compiler-doc-expand-program-with-paths-and-load-state-and-job-state-and-pools-and-intern-state
   [load-state : load.CompilerLoadSessionState]

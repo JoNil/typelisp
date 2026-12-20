@@ -126,7 +126,8 @@
             ""
             (spec.spec-owner-context-new
               pools
-              (& (ci.intern-compat-state-capture-active))))
+              (& (ci.intern-compat-state-capture-active)))
+            false)
             [(Ok specialized _)
               (match specialized
                 [(Program boxed-decls)
