@@ -3624,6 +3624,53 @@
         (>= type state.type-count)
         (= (array-ref state.type-references type) 0)))))
 
+;; A view is a copyable loan in the graph, never a copy of the value an
+;; owning destination would take. Diagnose at the selected operand, even
+;; when its region also names the allocation region of the destination.
+(define (normalize-owned-value!
+  [w : (&mut w (NormalizeWalk s st l i))]
+  [id : typed.TypedOccurrenceId]
+  [place : i64]
+  [context : i64]) : NormalizeUnit
+  (let
+    [record (& (array-ref w.store.occurrences id.handle.index))]
+    [type (& record.type)]
+    (unless
+      (array-ref w.store.types type.handle.index).view?
+      (return (Ok unit)))
+    (let
+      [source
+        (try
+          (normalize-source-copy!
+            w.state
+            (& (array-ref w.store.origins record.origin.handle.index).source)))]
+      [ty (typed.TypedTypeId (normalize-handle-copy type.handle))]
+      [direct : i64 (normalize-direct-origin (& w.state) place)]
+      [loan : i64
+        (if (>= direct 0)
+          direct
+          (normalize-local-referent-loan (& w.state) place))]
+      (Err
+        (box
+          (OwnershipNormalizeFailure.MoveOut
+            (OwnershipMoveOutDiagnostic
+              -1
+              (normalize-no-i64s)
+              (if (and (>= loan 0) (try (normalize-move-out-mutable? w loan)))
+                2
+                1)
+              source
+              (NormalizeMaybeType.Some ty)
+              context
+              true)))))))
+
+(define (normalize-owned-child!
+  [w : (&mut w (NormalizeWalk s st l i))]
+  [node : (& node NormalizeNode)]
+  [index : i64]
+  [place : i64]) : NormalizeUnit
+  (normalize-owned-value! w (normalize-child-id (& w.store) node index) place 0))
+
 (define (normalize-if!
   [w : (&mut w (NormalizeWalk s st l i))]
   [node : (& node NormalizeNode)]
@@ -3671,6 +3718,10 @@
         (if (= left.type 13)
           right.type
           left.type)]
+      (when
+        (and (!= left.type right.type) (!= left.type 13) (!= right.type 13))
+        (try (normalize-owned-child! w node 1 left.place))
+        (try (normalize-owned-child! w node 2 right.place)))
       (unless
         (and
           (or (= left.type right.type) (= left.type 13) (= right.type 13))
@@ -5735,6 +5786,12 @@
       (normalize-walk! w id block depth))
       [(Ok value)
         (set! w.state.move-context saved)
+        (when
+          (and
+            (= context 4)
+            (!= value.type 13)
+            (!= value.type w.state.return-type))
+          (try (normalize-owned-value! w id value.place context)))
         (Ok value)]
       [(Err failure) (Err failure)])))
 
@@ -5823,6 +5880,25 @@
           (if assign?
             0
             1)))]
+    (when
+      (and
+        (!= value.type 13)
+        (or
+          (!= value.type type)
+          (and
+            (not assign?)
+            (not
+              (array-ref
+                w.store.types
+                (array-ref w.store.binders binder.handle.index).type.handle.index).view?))))
+      (try
+        (normalize-owned-value!
+          w
+          (normalize-child-id (& w.store) node 0)
+          value.place
+          (if assign?
+            0
+            1))))
     (unless
       (and
         (=
@@ -7851,7 +7927,17 @@
       ;; cannot leave such a place (SPEC: array element ownership).
       (begin
         (unless
-          (normalize-copy-type? (& w.state) node.type)
+          ;; The graph copies a view handle. A selected MovePlace through
+          ;; a loan takes the value it refers to, even when the field's
+          ;; declared type itself has a region tag.
+          (and
+            (normalize-copy-type? (& w.state) node.type)
+            (or
+              (< loan 0)
+              (match (&
+                (array-ref w.store.occurrences node.handle.index).operation)
+                [(typed.TypedOperation.CopyPlace _) true]
+                [_ false])))
           (return
             (normalize-value-move-out
               (OwnershipMoveOutDiagnostic
@@ -7952,6 +8038,7 @@
     (when (= value.type 13) (return (normalize-value-ok (& value))))
     (unless
       (and (= value.type formed.type) (= node.type 0))
+      (try (normalize-owned-child! w node 1 value.place))
       (return (normalize-value-type-error)))
     ;; A store into an unnamed part of an owned place (an element, or box
     ;; contents) writes the whole place: it must be initialized (no element
@@ -8119,6 +8206,7 @@
     (when (= value.type 13) (return (normalize-value-ok (& value))))
     (unless
       (and (= value.type formed.type) (= node.type formed.type))
+      (try (normalize-owned-child! w node 1 value.place))
       (return (normalize-value-type-error)))
     ;; The reservation is used at the commit: it is live through the
     ;; replacement. The commit activates an exclusive borrow of the place,
@@ -9099,16 +9187,12 @@
           [_ false]))]
     [(typed.TypedNodeResult.Err error) (Err (normalize-err-typed error))]))
 
-(define (normalize-owning-literal?
-  [state : (& state NormalizeState)]
-  [node : (& node NormalizeNode)]) : bool
-  (and
-    (or
-      (normalize-builtin-code? node 109)
-      (normalize-builtin-code? node 114)
-      (normalize-builtin-code? node 115)
-      (normalize-builtin-code? node 129))
-    (normalize-cleanup-type? state node.type)))
+(define (normalize-aggregate-literal? [node : (& node NormalizeNode)]) : bool
+  (or
+    (normalize-builtin-code? node 109)
+    (normalize-builtin-code? node 114)
+    (normalize-builtin-code? node 115)
+    (normalize-builtin-code? node 129)))
 
 (define (normalize-builtin-code? [node : (& node NormalizeNode)] [code : i64]) : bool
   (match (& node.operation)
@@ -9227,6 +9311,7 @@
             (set! exited? true)
             (set! active (try (normalize-block! w.state (& node.source)))))
           (begin
+            (try (normalize-owned-child! w node index value.place))
             (normalize-push! values value.place)
             (set! active value.block)))
         (set! index (+ index 1))))
@@ -9488,6 +9573,37 @@
   [next : NormalizeReceiverTargets]) : NormalizeReceiverTargets
   (replace! state.receiver-targets next))
 
+;; The callee's declared parameter decides whether the operand is lent.
+;; Aggregate literals and stores take ownership of their element even
+;; when inference joined an allocation region onto its type.
+(define (normalize-call-takes?
+  [store : (& store typed.TypedStore)]
+  [node : (& node NormalizeNode)]
+  [index : i64]
+  [writes? : bool]) : bool
+  (match (& node.operation)
+    [(NormalizeOperation.Call _ _ takes? indirect? signature _)
+      (and
+        takes?
+        (match (& (array-ref store.types signature).value)
+          [(ast.AstType.Func params _)
+            (let
+              [at : i64
+                (if indirect?
+                  (- index 1)
+                  index)]
+              (and
+                (>= at 0)
+                (< at (ast.ty-node-list-len params))
+                (match (ast.ty-node-get (ast.ty-node-list-get params at))
+                  [(or (ast.AstType.Ref _ _) (ast.AstType.MutRef _ _)) false]
+                  [_ true])))]
+          [_ false]))]
+    [_
+      (or
+        (normalize-aggregate-literal? node)
+        (and writes? (= index (- node.child-count 1))))]))
+
 (define (normalize-call!
   [w : (&mut w (NormalizeWalk s st l i))]
   [node : (& node NormalizeNode)]
@@ -9631,6 +9747,21 @@
           (begin
             (try (normalize-charge! w.state 1 1 0))
             (set! (array-ref operands index) value.place)
+            (when
+              (and
+                (>= value.place 0)
+                (!= (normalize-reference-kind (& w.state) value.place) 0))
+              (let
+                [id (normalize-child-id (& w.store) node index)]
+                (when
+                  (and
+                    (array-ref
+                      w.store.types
+                      (array-ref w.store.occurrences id.handle.index).type.handle.index).view?
+                    (not
+                      (array-ref w.store.occurrences id.handle.index).lent-argument?)
+                    (normalize-call-takes? (& w.store) node index writes?))
+                  (try (normalize-owned-value! w id value.place 2)))))
             (when (= index 0) (set! store-end w.state.loan-count))
             (set! active value.block)
             ;; An earlier cleanup-owning operand must not be leaked if a later
@@ -9840,7 +9971,9 @@
             [(NormalizeOperation.Call _ _ discharge? _ _ _) discharge?]
             [_
               (or
-                (normalize-owning-literal? (& w.state) node)
+                (and
+                  (normalize-aggregate-literal? node)
+                  (normalize-cleanup-type? (& w.state) node.type))
                 (and
                   (= index (- (array-length operands) 1))
                   (normalize-container-store?
@@ -12121,6 +12254,7 @@
                   0))]
             (unless
               (or (= body.type 13) (= body.type node.type))
+              (try (normalize-owned-child! w (& arm-node) 1 body.place))
               (return (normalize-value-type-error)))
             (when
               (>= body.block 0)
@@ -12442,8 +12576,8 @@
   ;; shape, -1 for an indirect call's callee.
   (call-shapes NormalizeI64s)
   (call-ret-shapes NormalizeI64s)
-  ;; Lender lane, per call: its result place carries a caller-added
-  ;; allocation tag, one position the signature's result does not have.
+  ;; Per call in a body with arenas: the caller added an allocation tag,
+  ;; one position the signature's result does not have.
   (call-result-tags NormalizeBools)
   ;; Lender lane, per call operand: its formal is an `(:invalidate r T)`
   ;; type, whose head position an operand typed `T` does not have.
@@ -12639,14 +12773,6 @@
       (if ret?
         (array-length shapes.call-ret-shapes.items)
         (array-length shapes.call-shapes.items))]
-    (when
-      (and ret? shapes.lender?)
-      (try
-        (normalize-shape-column!
-          shapes
-          shapes.call-result-tags.len
-          (array-length shapes.call-result-tags.items)
-          1)))
     (when
       (and (not ret?) shapes.lender?)
       (try
@@ -14097,38 +14223,7 @@
                         (& w.state.variances)
                         (ast.ty-node-get ret)))]
                   (try (normalize-shape-call-room! (&mut shapes) true))
-                  (normalize-i64s-push! (&mut shapes.call-ret-shapes) shape)
-                  (when
-                    lender?
-                    (let
-                      [result : i64
-                        (array-ref w.state.call-results.items index)]
-                      [actual : i64
-                        (if (>= result 0)
-                          (array-ref shapes.place-shapes result)
-                          -1)]
-                      ;; The result place is an arena `Region` head with exactly
-                      ;; one position more than the signature's result: the tag
-                      ;; of the arena the caller allocates the result in. The
-                      ;; callee never names it; its lender is seeded at the site.
-                      (normalize-bools-push!
-                        (&mut shapes.call-result-tags)
-                        (and
-                          (>= actual 0)
-                          (=
-                            (array-ref shapes.lens.items actual)
-                            (+ (array-ref shapes.lens.items shape) 1))
-                          (match (& w.state.variances.lenders)
-                            [(OwnershipNormalizeLenderInput.Gated inputs)
-                              (>
-                                (bit-and
-                                  (normalize-lender-flag
-                                    (& w.state)
-                                    (& (array-ref inputs 0))
-                                    result)
-                                  2)
-                                0)]
-                            [_ false])))))))]
+                  (normalize-i64s-push! (&mut shapes.call-ret-shapes) shape)))]
             [_
               (let
                 [operand : i64 0]
@@ -14140,12 +14235,58 @@
                     (normalize-bools-push! (&mut shapes.call-ends) false))
                   (set! operand (+ operand 1)))
                 (try (normalize-shape-call-room! (&mut shapes) true))
-                (normalize-i64s-push! (&mut shapes.call-ret-shapes) -1)
-                (when
-                  lender?
-                  (normalize-bools-push! (&mut shapes.call-result-tags) false)))])]
+                (normalize-i64s-push! (&mut shapes.call-ret-shapes) -1))])]
         [(typed.TypedTypeValueResult.Err error)
           (return (Err (normalize-err-typed error)))])
+      ;; Align the declared result beneath a caller-added allocation tag in
+      ;; both graphs. Otherwise a shape mismatch relates every argument loan
+      ;; to every result region, including an invariant arena brand.
+      (when
+        (or lender? (> (array-length w.store.arena-regions) 0))
+        (let
+          [result : i64 (array-ref w.state.call-results.items index)]
+          [formal : i64 (array-ref shapes.call-ret-shapes.items index)]
+          [actual : i64
+            (if (>= result 0)
+              (array-ref shapes.place-shapes result)
+              -1)]
+          (try
+            (normalize-shape-column!
+              (&mut shapes)
+              shapes.call-result-tags.len
+              (array-length shapes.call-result-tags.items)
+              1))
+          (let
+            [tagged? : bool
+              (and
+                (>= formal 0)
+                (>= actual 0)
+                (=
+                  (array-ref shapes.lens.items actual)
+                  (+ (array-ref shapes.lens.items formal) 1))
+                (match (& w.state.variances.lenders)
+                  [(OwnershipNormalizeLenderInput.Gated inputs)
+                    (>
+                      (bit-and
+                        (normalize-lender-flag
+                          (& w.state)
+                          (& (array-ref inputs 0))
+                          result)
+                        2)
+                      0)]
+                  [_
+                    (and
+                      (array-ref shapes.views.items actual)
+                      (begin
+                        (try
+                          (normalize-shape-charge!
+                            (&mut shapes)
+                            0
+                            (array-length w.store.arena-regions)))
+                        (typed.typed-arena-region?
+                          (& w.store)
+                          (normalize-shape-first (& shapes) actual))))]))]
+            (normalize-bools-push! (&mut shapes.call-result-tags) tagged?))))
       (set! index (+ index 1)))
     ;; The universal names: those of every parameter binder's type and the
     ;; declared return type.
@@ -15830,7 +15971,7 @@
               [res-shape : i64 (array-ref r.shapes.place-shapes res-place)]
               [to-skip : i64
                 (if (and
-                  r.shapes.lender?
+                  (> r.shapes.call-result-tags.len 0)
                   (array-ref r.shapes.call-result-tags.items index))
                   1
                   0)]
@@ -19444,6 +19585,7 @@
                   (>= shape 0)
                   (>= record 0)
                   (< record (array-length input.heads))
+                  (not (array-ref w.store.types record).view?)
                   (>= (array-ref input.heads record) 0))
                 (set! (array-ref shapes.views.items shape) false)))
             (set! at (+ at 1))))]

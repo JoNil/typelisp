@@ -1,0 +1,31 @@
+# Function declarations retain ownership when a call merges lifetime names.
+# The illegal write through the kept Box view must still cite the original field read.
+with_arena_box_view_origin|check-fail|tests/safety/box_field_shared_region_reject.tl|tests/safety/box_field_shared_region_reject.tl:15:24|tests/safety/box_field_shared_region_reject.tl:14:14
+in_arena_lent_parameter_reject|check-fail|tests/safety/in_arena_lent_parameter_reject.tl|tests/safety/in_arena_lent_parameter_reject.tl:14:22|error[E0208]: typecheck: cannot move a `String` out of a shared reference
+in_arena_lent_parameter_reject_windows|check-fail-windows|tests/safety/in_arena_lent_parameter_reject.tl|-|error[E0208]: typecheck: cannot move a `String` out of a shared reference
+in_arena_lent_alias_reject|check-fail|tests/safety/in_arena_lent_alias_reject.tl|tests/safety/in_arena_lent_alias_reject.tl:17:14|error[E0208]: typecheck: cannot move a `String` out of a shared reference
+in_arena_lent_copy_ok|run-exit|tests/safety/in_arena_lent_copy_ok.tl|42|-
+in_arena_merged_callback_argument_reject|check-fail|tests/safety/in_arena_merged_callback_argument_reject.tl|tests/safety/in_arena_merged_callback_argument_reject.tl:25:36|error[E0206]: typecheck: call `run` argument 3 (parameter `f`) type mismatch
+in_arena_merged_callback_argument_reject_windows|check-fail-windows|tests/safety/in_arena_merged_callback_argument_reject.tl|-|error[E0206]: typecheck: call `run` argument 3 (parameter `f`) type mismatch
+in_arena_merged_callback_copy_ok|run-exit|tests/safety/in_arena_merged_callback_copy_ok.tl|42|-
+in_arena_returned_getter_reject|check-fail|tests/safety/in_arena_returned_getter_reject.tl|tests/safety/in_arena_returned_getter_reject.tl:22:30|error[E0208]: typecheck: cannot move a `String` out of a shared reference
+in_arena_returned_getter_reject_windows|check-fail-windows|tests/safety/in_arena_returned_getter_reject.tl|-|error[E0208]: typecheck: cannot move a `String` out of a shared reference
+in_arena_returned_getter_copy_ok|run-exit|tests/safety/in_arena_returned_getter_copy_ok.tl|42|-
+in_arena_array_callback_reject|check-fail|tests/safety/in_arena_array_callback_reject.tl|tests/safety/in_arena_array_callback_reject.tl:22:20|error[E0206]: typecheck: call `run` argument 3 (parameter `fs`) type mismatch
+in_arena_tuple_callback_reject|check-fail|tests/safety/in_arena_tuple_callback_reject.tl|tests/safety/in_arena_tuple_callback_reject.tl:22:20|error[E0206]: typecheck: call `run` argument 3 (parameter `fs`) type mismatch
+in_arena_box_callback_reject|check-fail|tests/safety/in_arena_box_callback_reject.tl|tests/safety/in_arena_box_callback_reject.tl:22:20|error[E0206]: typecheck: call `run` argument 3 (parameter `fs`) type mismatch
+in_arena_box_callback_reject_windows|check-fail-windows|tests/safety/in_arena_box_callback_reject.tl|-|error[E0206]: typecheck: call `run` argument 3 (parameter `fs`) type mismatch
+in_arena_array_callback_copy_ok|run-exit|tests/safety/in_arena_array_callback_copy_ok.tl|42|-
+in_arena_lent_callback_ok|run-exit|tests/safety/in_arena_lent_callback_ok.tl|42|-
+with_arena_kept_view_reject|check-fail|tests/safety/with_arena_kept_view_reject.tl|tests/safety/with_arena_kept_view_reject.tl:13:18|error[E0208]: typecheck: cannot move a `String` out of a shared reference
+with_arena_kept_view_reject_windows|check-fail-windows|tests/safety/with_arena_kept_view_reject.tl|-|error[E0208]: typecheck: cannot move a `String` out of a shared reference
+with_arena_typed_view_reject|check-fail|tests/safety/with_arena_typed_view_reject.tl|tests/safety/with_arena_typed_view_reject.tl:13:18|error[E0208]: typecheck: cannot move a `String` out of a shared reference
+with_arena_view_copies_ok|run-exit|tests/safety/with_arena_view_copies_ok.tl|42|-
+with_arena_view_mutation_reject|check-fail|tests/safety/with_arena_view_mutation_reject.tl|tests/safety/with_arena_view_mutation_reject.tl:17:13|error[E0207]: typecheck: cannot mutably borrow `w.item.n` behind a shared reference
+with_arena_element_move_reject|check-fail|tests/safety/with_arena_element_move_reject.tl|tests/safety/with_arena_element_move_reject.tl:9:10|error[E0208]: typecheck: cannot move a `String` out of a shared reference
+with_arena_hidden_view_reject|check-fail|tests/safety/with_arena_hidden_view_reject.tl|tests/safety/with_arena_hidden_view_reject.tl:10:19|error[E0208]: typecheck: cannot move a `String` out of a shared reference
+with_arena_view_mutable_ok|run-exit|tests/safety/with_arena_view_mutable_ok.tl|42|-
+in_arena_returned_allocator_ok|run-exit|tests/safety/in_arena_returned_allocator_ok.tl|42|-
+in_arena_returned_consumer_reject|check-fail|tests/safety/in_arena_returned_consumer_reject.tl|tests/safety/in_arena_returned_consumer_reject.tl:27:20|error[E0208]: typecheck: cannot move a `String` out of a shared reference
+in_arena_returned_reader_ok|run-exit|tests/safety/in_arena_returned_reader_ok.tl|42|-
+with_arena_view_annotation_reject|check-fail|tests/safety/with_arena_view_annotation_reject.tl|tests/safety/with_arena_view_annotation_reject.tl:12:16|error[E0206]: typecheck: let binding `t` type mismatch
