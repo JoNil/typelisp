@@ -2,14 +2,16 @@
 ;; source file's C exports (#7397).
 ;;
 ;; Main-free, like `expand_cli_core.tl`. The command loads and typechecks the
-;; file, builds the validated `compiler_ffi_abi` table for the exports named
-;; with `--export`, and prints `ffi_header_core`'s rendering (or, with
-;; `--emit-abi`, the table's canonical serialization) to stdout or `--out`.
+;; file, builds the validated `compiler_ffi_abi` table for every
+;; `(:c-export "...")` function in the entry file, and prints
+;; `ffi_header_core`'s rendering (or, with `--emit-abi`, the table's canonical
+;; serialization) to stdout or atomically to `--out`.
 ;; An export with a raw-pointer result is admitted only when an unoptimized
 ;; lowering of the same source proves the pointer post-return safe (#7690).
 ;; It never assembles, archives, links, runs a preprocessor or needs a C
 ;; compiler.
 (import stdlib.str_cat_runtime as str_cat)
+(import stdlib.fs)
 (import stdlib.io)
 (import stdlib.string)
 (import stdlib.byte_buf)
@@ -36,7 +38,6 @@
 
 (defstruct HeaderConfig
   (input-path String)
-  (exports header_svec.Vec)
   (out-path String)
   (emit-abi bool)
   (options cload.ResolvedCompilerConfig)
@@ -65,7 +66,10 @@
       (when
         (string.eq (& (ast.ast-decl-path-list-get paths i "")) path)
         (match (ast.ast-decl-list-ref-borrowed decls i)
-          [(Module name) (return (ci.intern-syntax-name-text-or name ""))]
+          [(Module name)
+            (let
+              [text : String (ci.intern-syntax-name-text-or name "")]
+              (when (> (string.string-length (& text)) 0) (return text)))]
           [_ unit]))
       (+= i 1))
     (let
@@ -145,16 +149,15 @@
           (Ok table))))))
 
 ;; Load and typecheck SOURCE as the entry file PATH, then build the validated
-;; C export table for REQUESTED. The flow is `compiler-expand-source-at`'s.
-;; CFG-NAMES are the user cfgs within CFGS.
+;; C export table for all `(:c-export ...)` declarations in PATH. The flow is
+;; `compiler-expand-source-at`'s. CFG-NAMES are the user cfgs within CFGS.
 (define (header-table-from-source
   [path : String]
   [source : String]
   [stdlib-roots : header_svec.Vec]
   [cfg-names : header_svec.Vec]
   [cfgs : sym_i64_env.SymI64Env]
-  [target : compiler_abi.CompilerRegTargetAbi]
-  [requested : (& header_svec.Vec)])
+  [target : compiler_abi.CompilerRegTargetAbi])
   (:cold) : abi.ResultFfiAbiTable
   (check_core.compiler-check-reset-pools!)
   (tc.compiler-typecheck-reset-file-state!)
@@ -205,20 +208,19 @@
                     (header-module-name (& decls) (& paths) (& path))]
                   (match (tc_api.typecheck-compiler-program-with-paths-checked-cache
                     (ast.ast-program decls)
-                    (ast.clone-ast-decl-path-list paths)
+                    paths
                     (header_svec.clone-vec (& stdlib-roots))
                     (& (cload.compiler-load-dirname (& path)))
                     cfgs
                     "typecheck-prefix-header")
-                    [(Ok _ ctx _ _)
+                    [(Ok _ ctx _ checked-paths)
                       (match (abi.ffi-abi-table-from-checked
                         ctx
-                        (& paths)
+                        (& checked-paths)
                         (& path)
                         (& source)
                         module
-                        target
-                        requested)
+                        target)
                         [(Ok table)
                           (header-check-return-provenance
                             path
@@ -228,7 +230,19 @@
                             target
                             table)]
                         [(Err diagnostics) (Err diagnostics)])]
-                    [(Partial diagnostics _ _ _) (Err (deref diagnostics))]
+                    [(Partial diagnostics ctx _ checked-paths)
+                      (if (abi.ffi-abi-diagnostics-all-c-export?
+                        (& (deref diagnostics)))
+                        (match (abi.ffi-abi-table-from-checked
+                          ctx
+                          (& checked-paths)
+                          (& path)
+                          (& source)
+                          module
+                          target)
+                          [(Err refined) (Err refined)]
+                          [(Ok _) (Err (deref diagnostics))])
+                        (Err (deref diagnostics)))]
                     [(Err diagnostics) (Err (deref diagnostics))]))]))])]))
 
 (define (header-config-from [start : i64] [count : i64])
@@ -237,12 +251,11 @@
     [args : cli_option.CliArgs
       (cli_option.cli-args
         "header"
-        "--export <name> --out <file> --emit-abi --stdlib-root <dir> --cfg <name> --target <target> --backend-mode <mode> --opt-level <0|1|2|s> -Os --debug|-g|--backtrace"
+        "--out <file> --emit-abi --stdlib-root <dir> --cfg <name> --target <target> --backend-mode <mode> --opt-level <0|1|2|s> -Os --debug|-g|--backtrace"
         start
         count)]
     [input-path : String ""]
     [has-input : bool false]
-    [exports : header_svec.Vec (header_svec.new)]
     [out-path : String ""]
     [has-out : bool false]
     [emit-abi : bool false]
@@ -250,10 +263,6 @@
     (while (cli_option.cli-args-next! (&mut args))
       (cond
         [(cli_option.cli-compile-option! (&mut options) (&mut args)) unit]
-        [(string.eq args.name "--export")
-          (header_svec.push-ref!
-            (&mut exports)
-            (cli_option.cli-args-value (& args)))]
         [(string.eq args.name "--out")
           (if has-out
             (cli_option.cli-args-fail!
@@ -276,13 +285,10 @@
     (cond
       [args.failed (Err args.error)]
       [(not has-input) (Err "header: expected a source file")]
-      [(= exports.len 0)
-        (Err "header: name at least one C export with --export <name>")]
       [else
         (Ok
           (HeaderConfig
             input-path
-            exports
             out-path
             emit-abi
             (cload.compiler-resolve-source-config (& options))
@@ -308,6 +314,45 @@
     (abi.ffi-abi-table-serialize table)
     (header.ffi-header-render table)))
 
+;; Write TEXT to a sibling staging file and atomically replace PATH.
+(define (header-write-atomic [path : (& str)] [text : (& str)])
+  (:cold) : i64
+  (let
+    [staged : String
+      (str_cat.str-cat
+        (string.copy path)
+        "."
+        (string.int->string (fs.process-id))
+        ".partial")]
+    (match (io.try-write-file (& staged) (byte_buf.str-as-bytes text))
+      [(ErrIoUnit error)
+        (match (fs.try-remove-file (& staged))
+          [(OkIoUnit) unit]
+          [(ErrIoUnit _) unit])
+        (io.print-error
+          (str_cat.str-cat
+            "header: cannot write '"
+            (string.copy path)
+            "': "
+            (io.error-message error)
+            "\n"))
+        1]
+      [(OkIoUnit)
+        (match (fs.try-atomic-replace (& staged) path)
+          [(OkIoUnit) 0]
+          [(ErrIoUnit error)
+            (match (fs.try-remove-file (& staged))
+              [(OkIoUnit) unit]
+              [(ErrIoUnit _) unit])
+            (io.print-error
+              (str_cat.str-cat
+                "header: cannot replace '"
+                (string.copy path)
+                "': "
+                (io.error-message error)
+                "\n"))
+            1])])))
+
 (define (header-run [config : HeaderConfig])
   (:cold) : i64
   (match (io.try-read-file (& config.input-path))
@@ -329,8 +374,7 @@
         (target_cfg.compiler-target-cfgs-with-names
           config.options.values.target
           (header_svec.clone-vec (& config.options.values.cfgs)))
-        (header-target-abi (& config.options.values.target))
-        (& config.exports))
+        (header-target-abi (& config.options.values.target)))
         [(Err diagnostics)
           (header-report-diagnostics diagnostics)
           1]
@@ -341,22 +385,7 @@
               (begin
                 (io.print-format "{}" text)
                 0)
-              (let
-                [status : i64
-                  (io.write-file-status
-                    (& config.out-path)
-                    (byte_buf.str-as-bytes (& text)))]
-                (if (= status 0)
-                  0
-                  (begin
-                    (io.print-error
-                      (str_cat.str-cat
-                        "header: "
-                        (io.write-file-failure-message
-                          (& config.out-path)
-                          status)
-                        "\n"))
-                    1)))))])]))
+              (header-write-atomic (& config.out-path) (& text))))])]))
 
 (define (header-run-from [start : i64] [count : i64])
   (:cold) : i64

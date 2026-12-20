@@ -296,7 +296,7 @@
           [(Ok loaded)
             (=
               (load.compiler-load-dependency-catalog-record-owned!
-                state
+                (&mut state)
                 (load.CompilerLoadDependencyCatalogEntry
                   (load.CompilerLoadDependencyCatalogKey
                     "target/exp/package-discovery-lifetime/native"
@@ -352,7 +352,8 @@
               tlci.tlci-image-registration-magic))
           (io.panic "discovery retired the enclosing native mapping"))]
       [_ (io.panic "discovery changed admitted catalog status")])
-    (match (load.compiler-load-session-state-dependency-catalog-release! state)
+    (match (load.compiler-load-session-state-dependency-catalog-release!
+      (&mut state))
       [(Ok) unit]
       [(Err _) (io.panic "enclosing catalog must retain sole mapping release")])))
 

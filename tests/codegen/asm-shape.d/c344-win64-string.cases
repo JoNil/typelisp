@@ -7,9 +7,9 @@ case c344-win64-string-calls
 source tests/integration/c_abi_string_export.tl
 target windows-x86_64
 opt 0 1 2 s
-# One copy for each of the two String arguments.
+# One copy for each of the two String arguments (excluding any %rbp frame anchor).
 in fn _tl_c_abi_string_export_call_write
-count = 2 ^[[:space:]]+leaq [0-9]+\(%r[bs]p\), %r[a-z0-9]+$
+count = 2 ^[[:space:]]+leaq -?[0-9]+\([ ]?%r[a-z0-9]+\), %r(dx|8|cx|9|ax|si|di|1[0-5])$
 count = 1 ^[[:space:]]+call tl_string_export_write$
 # The C entry of an export reads its String argument through the pointer.
 in fn tl_string_export_first$typelisp

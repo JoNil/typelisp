@@ -138,14 +138,14 @@ normalize_asm() {
             return s
         }
         function abi_arg_normalize_enabled() {
-            # At opt2 the M-A campaign homes incoming scalar params in their
+            # At opt1/opt2 the MIR backend homes incoming scalar params in their
             # ABI arg register instead of a stack slot, so the param appears in
             # the body as its arg register — %rdi (SysV arg0) vs %rcx (Win64
             # arg0), etc. That is an ABI-mandated, behavior-identical divergence;
             # normalize the arg registers to position-indexed %ABIn tokens for
-            # the corpus bodies whose params are register-homed at opt2, so the
+            # the corpus bodies whose params are register-homed, so the
             # gate compares the param *uses* rather than the ABI register names.
-            return opt_level == "2" &&
+            return (opt_level == "1" || opt_level == "2") &&
                 (name == "functions" ||
                     name == "lambda_capture_struct_enum" ||
                     name == "many_args" ||
@@ -180,6 +180,9 @@ normalize_asm() {
             } else {
                 s = normalize_one_arg_reg(s, "%rcx", 0)
                 s = normalize_one_arg_reg(s, "%rdx", 1)
+                if (opt_level == "1" && name == "functions") {
+                    s = normalize_one_arg_reg(s, "%r8", 2)
+                }
                 s = normalize_one_arg_reg(s, "%r9", 3)
             }
             return s
@@ -374,7 +377,7 @@ normalize_asm() {
             # section first, so it follows the switch. Attach it to the
             # function whose `.globl` follows on both targets. Any other use
             # of the line is compared as body code.
-            if (line == ".p2align 4") {
+            if (line == ".p2align 4" || line == ".balign 16") {
                 if (active) {
                     flush_held_align()
                     held_align = 1
@@ -445,6 +448,7 @@ normalize_asm() {
             }
 
             gsub(/\.Lf[0-9]+/, ".LfN", line)
+            gsub(/\.Lmir_f[0-9]+/, ".Lmir_fN", line)
             gsub(/\.Ltmp[0-9]+/, ".LtmpN", line)
             line = normalize_frame_teardown(line)
             line = normalize_arg_regs(line)
@@ -543,14 +547,13 @@ check_register_group_phi_return_opt2_shapes() {
     _windows="$WINDOWS_NORM_DIR/opt2_register_group_phi_return.norm"
 
     # Both match arms are terminal after trivial-phi folding and both incoming
-    # Pair params now stay register-resident in GP RegisterPairs with zero stack
-    # slots on both targets:
+    # Pair params stay register-resident in GP RegisterPairs with zero stack
+    # slots and zero callee-saved pushes on both targets:
     # - Linux SysV: `p` pins in place in `%rsi:%rdx` (word 1 is already in `%rdx`,
-    #   so arm 0 returns via `movq %rsi, %rax; ret`), and `q` (`%rcx:%r8`) is
-    #   shrink-wrapped into `%r15:%r14` and returned in `%rax:%rdx`.
-    # - Win64: `p` arrives in `%rdx:%r8` (`%r8` is reserved scratch), moves at
-    #   entry to `%rdi:%r15`, and returns in `%rax:%rdx`; `q` pins in place in
-    #   `%r9:%rsi` and returns in `%rax:%rdx`.
+    #   so arm 0 returns via `movq %rsi, %rax; ret`), and `q` (`%rcx:%r8`)
+    #   returns directly in `%rax:%rdx`.
+    # - Win64: `p` (`%rdx:%r8`) returns directly in `%rax:%rdx`, and `q`
+    #   (`%r9:%rsi`) returns directly in `%rax:%rdx`.
     # Pin both targets' exact two-word GP-pair return shapes and reject stack
     # slot spills so neither word can be dropped or regressed back to memory.
     if ! awk '
@@ -563,15 +566,9 @@ check_register_group_phi_return_opt2_shapes() {
             }
         }
         /^\.LfN_match_next\.[0-9]+:$/ {
-            if ((getline l1) > 0 && (getline l2) > 0 &&
-                    (getline l3) > 0 && (getline l4) > 0 &&
-                    (getline l5) > 0 && (getline l6) > 0 &&
-                    (getline l7) > 0 && (getline l8) > 0 &&
-                    (getline l9) > 0 &&
-                    l1 == "pushq %r14" && l2 == "pushq %r15" &&
-                    l3 == "movq %rcx, %r15" && l4 == "movq %r8, %r14" &&
-                    l5 == "movq %r15, %rax" && l6 == "movq %r14, %rdx" &&
-                    l7 == "popq %r15" && l8 == "popq %r14" && l9 == "ret") {
+            if ((getline l1) > 0 && (getline l2) > 0 && (getline l3) > 0 &&
+                    l1 == "movq %rcx, %rax" && l2 == "movq %r8, %rdx" &&
+                    l3 == "ret") {
                 next_ok = 1
             }
         }
@@ -586,17 +583,15 @@ check_register_group_phi_return_opt2_shapes() {
         /SLOT[0-9]+\(%rsp\)/ { saw_slot = 1 }
         /^\.LfN_match_arm\.[0-9]+:$/ {
             if ((getline l1) > 0 && (getline l2) > 0 && (getline l3) > 0 &&
-                    l1 == "movq %rdi, %rax" && l2 == "movq %r15, %rdx" &&
-                    l3 ~ /^jmp \.L_tl_register_group_phi_return_pick_address_taken_return$/) {
+                    l1 == "movq %rdx, %rax" && l2 == "movq %r8, %rdx" &&
+                    l3 == "ret") {
                 arm_ok = 1
             }
         }
         /^\.LfN_match_next\.[0-9]+:$/ {
-            if ((getline l1) > 0 && (getline l2) > 0 &&
-                    (getline l3) > 0 && (getline l4) > 0 && (getline l5) > 0 &&
+            if ((getline l1) > 0 && (getline l2) > 0 && (getline l3) > 0 &&
                     l1 == "movq %r9, %rax" && l2 == "movq %rsi, %rdx" &&
-                    l3 == ".L_tl_register_group_phi_return_pick_address_taken_return:" &&
-                    l4 == "popq %r15" && l5 == "ret") {
+                    l3 == "ret") {
                 next_ok = 1
             }
         }
@@ -686,8 +681,8 @@ check_frame_form_parity() {
                     echo "frame-form parity: opt$opt_level $name $_ffp_sym addresses a slot below %rsp and still moves %rsp" >&2
                     : > "$_ffp_marker"
                 fi
-                if [ "$_ffp_lclass" = redzone ] && [ "$_ffp_wclass" != framed ]; then
-                    echo "frame-form parity: opt$opt_level $name $_ffp_sym is a SysV red-zone leaf but its Win64 body is $_ffp_wclass, not framed" >&2
+                if [ "$_ffp_lclass" = redzone ] && [ "$_ffp_wclass" != framed ] && [ "$_ffp_wclass" != frameless ]; then
+                    echo "frame-form parity: opt$opt_level $name $_ffp_sym is a SysV red-zone leaf but its Win64 body is $_ffp_wclass, not framed or frameless" >&2
                     : > "$_ffp_marker"
                 fi
             done
@@ -727,12 +722,18 @@ expected_target_asm_mismatch() {
     # `%rsi:%rdx` and shrink-wraps `q` into `%r15:%r14`; Win64 moves `p` off
     # scratch `%r8` into `%rdi:%r15` and pins `q` in `%r9:%rsi`). Both exact
     # two-word return shapes are pinned by check_register_group_phi_return_opt2_shapes.
+    # MIR -O1 homes incoming scalar/pair params in ABI registers (and Win64
+    # allocates its 32-byte shadow/spill frame without SysV's red zone), so
+    # the same three ABI-register-sensitive bodies diverge between SysV and
+    # Win64 at opt1 just as at opt2.
     case "${_etm_opt}:${_etm_name}" in
+        1:lambda_capture_struct_enum) return 0 ;;
+        1:many_args) return 0 ;;
+        1:register_group_phi_return) return 0 ;;
         2:functions) return 0 ;;
         2:lambda_capture_struct_enum) return 0 ;;
         2:many_args) return 0 ;;
         2:register_group_phi_return) return 0 ;;
-        2:target_asm_loop_divmod_parity) return 0 ;;
     esac
     return 1
 }

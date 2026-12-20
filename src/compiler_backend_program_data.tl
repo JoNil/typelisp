@@ -1284,7 +1284,7 @@
 (define (compiler-backend-emit-global
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
-  [global : compiler_ir_types.CompilerIrGlobal]
+  [global : (& global compiler_ir_types.CompilerIrGlobal)]
   [program-index : be_state.CompilerBackendProgramIndex]) : be_state.ResultCompilerBackend
   (match global
     [(Global name ty value storage)
@@ -1293,7 +1293,7 @@
           (be_state.compiler-backend-state-user-symbol-id
             program-index.backend-state
             name)]
-        [align : i64 (compiler-backend-global-storage-align (& storage))]
+        [align : i64 (compiler-backend-global-storage-align storage)]
         [private? : bool
           (be_state.compiler-backend-state-private-global?
             program-index.backend-state
@@ -1311,7 +1311,7 @@
             (compiler-backend-runtime-global-cell-size
               type-segment-bases
               program-index
-              (& storage)
+              storage
               (& ty))
             0)]
         (if (and zeroed? (not library?))
@@ -1397,7 +1397,7 @@
           (compiler-backend-emit-global
             type-segment-bases
             target
-            (compiler_ir_types.compiler-ir-global-seq-ref globals index)
+            (compiler_ir_types.compiler-ir-global-seq-borrow globals index)
             program-index))]
       (compiler-backend-emit-globals-buffer-from
         type-segment-bases
@@ -1936,34 +1936,32 @@
   [program-index : be_state.CompilerBackendProgramIndex]
   [index : i64]
   [selection : i64]) : String
-  (if (>= index globals.len)
-    ""
-    (match (compiler_ir_types.compiler-ir-global-seq-borrow globals index)
-      [(Global name ty value storage)
-        (str_cat.str-cat
+  (let
+    [buf : text_buf.TextBuf (text_buf.empty)]
+    (for [i (iterator.range index globals.len)]
+      (match (compiler_ir_types.compiler-ir-global-seq-borrow globals i)
+        [(Global name ty value storage)
           (match value
             [(RuntimeGlobal init)
-              (if (compiler-backend-global-init-selected?
-                program-index.backend-state
-                name
-                selection)
-                (compiler-backend-global-init-call
-                  type-segment-bases
-                  target
+              (when
+                (compiler-backend-global-init-selected?
+                  program-index.backend-state
                   name
-                  init
-                  ty
-                  (& storage)
-                  program-index)
-                "")]
-            [_ ""])
-          (compiler-backend-global-initializers-from
-            type-segment-bases
-            target
-            globals
-            program-index
-            (+ index 1)
-            selection))])))
+                  selection)
+                (set!
+                  buf
+                  (text_buf.append
+                    buf
+                    (compiler-backend-global-init-call
+                      type-segment-bases
+                      target
+                      name
+                      init
+                      ty
+                      (& storage)
+                      program-index))))]
+            [_ unit])]))
+    (text_buf.render buf)))
 
 ;; Initializer selection: 0 every global, 1 source-loaded stdlib globals, 2
 ;; every other global.

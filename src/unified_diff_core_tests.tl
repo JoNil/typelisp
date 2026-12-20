@@ -92,8 +92,9 @@
     (byte_buf.to-string buf)))
 
 ;; --- independent patch application -----------------------------------------
-;; Lines end at `\r\n`, a lone `\r` or `\n` (the shared rule); a line keeps
-;; its bytes less a terminating `\n`, matching the renderer's line content.
+;; Lines end at `\r\n` or `\n` (the shared rule); a line keeps its bytes less
+;; a terminating `\n`, matching the renderer's line content. A lone `\r` is
+;; content, not a line break.
 (define (split-lines [text : (& t str)]) : svec.Vec
   (let
     [lines : svec.Vec (svec.new)]
@@ -320,16 +321,17 @@
     "a\r\nb\r\n"
     "a\nb\n"
     "--- a/t.tl\n+++ b/t.tl\n@@ -1,3 +1,3 @@\n-a\r\n-b\r\n+a\n+b\n \n")
+  ;; A lone CR is content, not a line break: the old text is one line.
   (expect-diff
     "cr-only to lf"
     "a\rb\r"
     "a\nb\n"
-    "--- a/t.tl\n+++ b/t.tl\n@@ -1,3 +1,3 @@\n-a\r\n-b\r\n+a\n+b\n \n")
+    "--- a/t.tl\n+++ b/t.tl\n@@ -1,1 +1,3 @@\n-a\rb\r\n+a\n+b\n+\n")
   (expect-diff
     "cr-only without final terminator"
     "a\rb"
     "a\nb"
-    "--- a/t.tl\n+++ b/t.tl\n@@ -1,2 +1,2 @@\n-a\r\n+a\n b\n")
+    "--- a/t.tl\n+++ b/t.tl\n@@ -1,1 +1,2 @@\n-a\rb\n+a\n+b\n")
   (expect-diff
     "non-ascii content"
     "(é)\n(日本)\n"

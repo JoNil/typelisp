@@ -151,6 +151,7 @@ tl_shift_abort_at:
       (match (pe.link
         (& obj)
         (& (process.args-empty))
+        (& (process.args-empty))
         (& (manifest.default))
         0
         false

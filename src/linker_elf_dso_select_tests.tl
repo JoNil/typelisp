@@ -7,13 +7,18 @@
 (import linker_elf_object_reader as elf)
 (import linker_script_subset as script)
 (import native_link_manifest_types as native)
+(import stdlib.byte_buf)
+(import stdlib.clone)
 (import stdlib.io)
+(import stdlib.iterator)
 (import stdlib.string)
 (import stdlib.test)
 
 (include-bin gcc-both "../tests/fixtures/elf-dso/gcc-both.in")
 
 (include-bin clang-both "../tests/fixtures/elf-dso/clang-both.in")
+
+(include-bin no-sections "../tests/fixtures/elf-dso/no-sections.in")
 
 (include-bin musl "../tests/fixtures/elf-dso/musl-1.2.5.in")
 
@@ -31,7 +36,7 @@
       [(ReadFailed error) (io.panic (& error.field))]
       [(ReadDso object)
         (match (select.dso-view (& object))
-          [(ViewReady view) (select.DsoInput view)]
+          [(ViewReady view) (select.DsoInput view (clone.deep (deref data)))]
           [(ViewFailed error) (io.panic (& error.field))])])))
 
 (define (script-body [data : (& d (__tl_dyn-array u8))]) : select.InputBody
@@ -327,6 +332,93 @@ error `api@@TL_1`: libfixture.so lacks default version TL_1 (available: api@@TL_
         "exact diagnostics"))))
 
 (test
+  dso-select-script-alias-keeps-first-retained-provider
+  (let
+    [r : select.SelectRequest (select.new-request)]
+    [o : select.ObjectView (select.new-object)]
+    [profile : i64
+      (select.add-file!
+        (&mut r)
+        "/usr/lib/libfixture.so"
+        (dso-body (& gcc-both)))]
+    [alias : i64
+      (select.add-file! (&mut r) "/lib/libfixture.so" (dso-body (& gcc-both)))]
+    [text (byte_buf.from-string "INPUT ( /lib/libfixture.so )")]
+    [script : i64
+      (select.add-file! (&mut r) "fixture.ld" (script-body (& text.slots)))]
+    (select.declare! (&mut r) "sys" "libfixture.so" "/lib/libfixture.so" alias)
+    (select.declare! (&mut r) "sys" "libc.so.6" "/sys/libc.so.6" profile)
+    (select.add-event! (&mut r) (select.SearchRoot "sys"))
+    (as-needed! (&mut r) true)
+    (use! (&mut r) profile)
+    (strong! (&mut o) "api@TL_1")
+    (let
+      [main : i64 (select.add-file! (&mut r) "main.o" (select.ObjectInput o))]
+      (use! (&mut r) main))
+    (use! (&mut r) script)
+    (as-needed! (&mut r) false)
+    (use! (&mut r) profile)
+    (expect
+      (& r)
+      "needed libfixture.so /lib/libfixture.so
+  version TL_1 hash 365089 index 2
+binding api@TL_1 -> dso libfixture.so symbol 7 TL_1
+trace dropped /usr/lib/libfixture.so: AS_NEEDED and binds no strong unresolved reference
+trace unmodelled /usr/lib/libfixture.so: no needed DSO lists libfixture.so in DT_NEEDED; references from needed DSOs are not modelled
+trace kept /lib/libfixture.so: AS_NEEDED, binds api@TL_1
+trace reused /lib/libfixture.so: identical input /usr/lib/libfixture.so
+trace transitive libfixture.so needs libc.so.6: declared
+"
+      "a dropped event reserves no name and a later alias keeps the original binding")))
+
+;; Each expansion competes twice with libfixture.so, then visits the same
+;; files under AS_NEEDED. Only the two byte comparisons can be shared.
+(test
+  dso-select-repeated-script-providers
+  (let
+    [r (ordered true true)]
+    [alias (select.add-file! (&mut r) "alias.so" (dso-body (& gcc-both)))]
+    [other (select.add-file! (&mut r) "other.so" (dso-body (& no-sections)))]
+    [text
+      (byte_buf.from-string
+        "INPUT ( /alias /other AS_NEEDED ( /alias /other ) )")]
+    [script
+      (select.add-file! (&mut r) "repeat.ld" (script-body (& text.slots)))]
+    [count : i64 2048]
+    (select.declare! (&mut r) "sys" "alias.so" "/alias" alias)
+    (select.declare! (&mut r) "sys" "other.so" "/other" other)
+    (for [i (iterator.range 0 count)]
+      (use! (&mut r) script))
+    (let
+      [s (select.select (& r))]
+      (test.assert-i64-eq s.needed.len 2 "original providers only")
+      (test.assert-i64-eq s.diagnostics.len count "one collision per expansion")
+      ;; Two original keeps, five traces per expansion, one transitive check.
+      (test.assert-i64-eq
+        s.trace.len
+        (+ 3 (* 5 count))
+        "all occurrences traced")
+      (for [i (iterator.range 0 count)]
+        (let
+          [at (+ 2 (* 5 i))]
+          (test.assert-string-eq
+            (& (array-ref s.trace.slots at))
+            "reused libfixture.so: identical input alias.so"
+            "alias still traced")
+          (test.assert-string-eq
+            (& (array-ref s.trace.slots (+ at 1)))
+            "dropped alias.so: AS_NEEDED and binds no strong unresolved reference"
+            "AS_NEEDED precedes alias reuse")
+          (test.assert-string-eq
+            (& (array-ref s.trace.slots (+ at 3)))
+            "dropped other.so: AS_NEEDED and binds no strong unresolved reference"
+            "AS_NEEDED precedes ambiguity")
+          (test.assert-owned-string-eq
+            (select.diagnostic-message (& (array-ref s.diagnostics.slots i)))
+            "DT_NEEDED libfixture.so is provided by both libfixture.so and other.so"
+            "distinct input still diagnosed"))))))
+
+(test
   dso-select-ambiguous-provider
   (let
     [r : select.SelectRequest (select.new-request)]
@@ -355,7 +447,27 @@ error `api@@TL_1`: libfixture.so lacks default version TL_1 (available: api@@TL_
           (select.diagnostic-message
             (& (array-ref selection.diagnostics.slots 0)))
           "DT_NEEDED libfixture.so is provided by both gcc/libfixture.so and clang/libfixture.so"
-          "both inputs named")))))
+          "both inputs named"))
+      ;; The same length, SONAME and exports, differing only in ELF header
+      ;; bytes that locate the section table.
+      (let
+        [other : i64
+          (select.add-file!
+            (&mut r)
+            "stripped/libfixture.so"
+            (dso-body (& no-sections)))]
+        (use! (&mut r) other)
+        (let
+          [selection : select.DsoSelection (select.select (& r))]
+          (test.assert-i64-eq
+            selection.diagnostics.len
+            2
+            "both collisions survive")
+          (test.assert-owned-string-eq
+            (select.diagnostic-message
+              (& (array-ref selection.diagnostics.slots 1)))
+            "DT_NEEDED libfixture.so is provided by both gcc/libfixture.so and stripped/libfixture.so"
+            "identical metadata does not establish provider identity"))))))
 
 ;; glibc's libc.so script, with musl standing in for libc.so.6 and libfixture
 ;; for the AS_NEEDED loader.

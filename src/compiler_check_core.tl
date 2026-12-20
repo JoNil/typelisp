@@ -576,6 +576,13 @@
               No
               cfgs
               parse-identity))]
+        (when
+          (events.compiler-telemetry?)
+          (events.compiler-cache-lookup!
+            "prebuilt-stdlib"
+            path
+            (compiler_load.compiler-load-session-state-tli-stdlib-hydrated?
+              (& (compiler_load.compiler-load-serial-test-session-state)))))
         (compiler-check-result-within-budget
           (deref diagnostics)
           (tc.tc-job-state-error-budget job-state)
@@ -757,7 +764,7 @@
     (unless
       overlay-active
       (compiler_dependency_tlci.compiler-dependency-tlci-prepare-deps!
-        (& load-state)
+        (&mut load-state)
         (string.copy manifest-dir)
         (compiler_load.clone-compiler-pkg-deps deps)))
     (match (tli_cli.tli-open-catalog-for-session!
@@ -815,7 +822,7 @@
       (& load-state))
     (compiler_load.compiler-load-tli-release!)
     (match (compiler_load.compiler-load-session-state-dependency-catalog-release!
-      load-state)
+      (&mut load-state))
       [(Ok) unit]
       [(Err _) unit])))
 

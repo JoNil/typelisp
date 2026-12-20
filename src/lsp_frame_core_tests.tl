@@ -1279,8 +1279,8 @@
       (and utf16-ok utf8-ok middle-missing crlf-ok))
     (io.panic "lsp-completion-context-position failed")))
 
-;; `\n`, `\r\n` and a lone `\r` each end one line (source_text's rule): the
-;; same text in all three spellings maps positions, line text and folds alike.
+;; LF and CRLF each end one line (source_text's rule): the same text in both
+;; spellings maps positions, line text and folds alike. A lone `\r` ends no line.
 (define (lsp-line-terminator-positions-ok? [text : String] [e-offset : i64]) : bool
   (let
     [cache : lsp.LspLineColCache (lsp.LspLineColCache -1 1 1)]
@@ -1315,15 +1315,15 @@
     (and
       (lsp-line-terminator-positions-ok? "ab\ncd\n  ef" 8)
       (lsp-line-terminator-positions-ok? "ab\r\ncd\r\n  ef" 10)
-      (lsp-line-terminator-positions-ok? "ab\rcd\r  ef" 8)
       (string.eq (lsp.lsp-line-at "ab\ncd\n  ef" 2) "cd")
       (string.eq (lsp.lsp-line-at "ab\r\ncd\r\n  ef" 2) "cd")
       (string.eq (lsp.lsp-line-at "ab\r\ncd\r\n  ef" 3) "  ef")
       (string.eq (lsp.lsp-line-at "ab\r\ncd\r\n" 3) "")
-      (string.eq (lsp.lsp-line-at "ab\rcd\r  ef" 2) "cd")
+      ;; A lone CR is ordinary line content, not a line break.
+      (string.eq (lsp.lsp-line-at "ab\rcd\r  ef" 1) "ab\rcd\r  ef")
+      (string.eq (lsp.lsp-line-at "ab\rcd\r  ef" 2) "")
       (lsp-line-terminator-fold-is? "(define (f)\n  1\n  2)\n")
-      (lsp-line-terminator-fold-is? "(define (f)\r\n  1\r\n  2)\r\n")
-      (lsp-line-terminator-fold-is? "(define (f)\r  1\r  2)\r"))
+      (lsp-line-terminator-fold-is? "(define (f)\r\n  1\r\n  2)\r\n"))
     (io.panic "lsp-line-terminator-positions failed")))
 
 (test
@@ -4728,3 +4728,69 @@
               (string.copy (& (array-ref expected index).name)))))))))
 
 (cfg test (test lsp-must-use-inventory (lsp-must-use-check-inventory!)))
+
+(cfg
+  test
+  (test
+    lsp-c-export-metadata-semantic-tokens-and-check
+    (let
+      [transport : arena.Arena (arena.make)]
+      [job : tc.TcJobState (tc.tc-job-state-new)]
+      [state : lvf.LspServerState (lsp.lsp-server-state-new)]
+      [ok-uri : String "file:///virtual/c_export_ok.tl"]
+      [bad-uri : String "file:///virtual/c_export_bad.tl"]
+      (set!
+        state
+        (lsp-test-deliver
+          state
+          (lsp-test-document-event
+            "textDocument/didOpen"
+            (& ok-uri)
+            "(define (c-add [a : i32] [b : i32])\n  (:c-export \"pub_c_add\") : i32\n  (+ a b))\n(define (main) : i64 0)\n"
+            1)
+          transport
+          job))
+      (let
+        [ok-diag : String (lsp.lsp-frame-memory-copy-stdout)]
+        (unless
+          (string.contains (& ok-diag) "\"diagnostics\":[]")
+          (io.panic "LSP should accept valid :c-export declaration")))
+      (set!
+        state
+        (lsp-test-deliver
+          state
+          (lsp.lsp-json-obj
+            "jsonrpc"
+            (JsonString "2.0")
+            "id"
+            (lsp.lsp-json-number 2)
+            "method"
+            (JsonString "textDocument/semanticTokens/full")
+            "params"
+            (lsp.lsp-json-obj
+              "textDocument"
+              (lsp.lsp-json-obj "uri" (JsonString (string.copy (& ok-uri))))))
+          transport
+          job))
+      (let
+        [toks : String (lsp.lsp-frame-memory-copy-stdout)]
+        (unless
+          (string.contains (& toks) "\"data\":[")
+          (io.panic
+            "LSP semanticTokens/full should return token data for :c-export")))
+      (set!
+        state
+        (lsp-test-deliver
+          state
+          (lsp-test-document-event
+            "textDocument/didOpen"
+            (& bad-uri)
+            "(define (c-bad [s : String])\n  (:c-export \"pub_c_bad\") : i64\n  0)\n(define (main) : i64 0)\n"
+            1)
+          transport
+          job))
+      (let
+        [bad-diag : String (lsp.lsp-frame-memory-copy-stdout)]
+        (unless
+          (string.contains (& bad-diag) "has no C ABI form")
+          (io.panic "LSP should diagnose invalid :c-export signature"))))))

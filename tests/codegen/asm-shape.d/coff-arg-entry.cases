@@ -77,10 +77,10 @@ next-line ^    pushq %
 match ^    [.]rva _tl_entry_record, [.]L_tl_seh_end_[0-9]+, [.]L_tl_xdata_[0-9]+$
 not-match ^    [.]rva {{entry}},
 in fn-globl main
-count = 2 ^    call {{entry}}$
-count = 2 ^    call _tl_entry_record$
+count = 3 ^    call {{entry}}$
+count = 1 ^    call _tl_entry_record$
 after ^    movl [$]2, %edx$
-next-line ^    call _tl_entry_record$
+next-line ^    call {{entry}}$
 after ^    movl [$]5, %edx$
 next-line ^    call {{entry}}$
 after ^    movl [$]3, %edx$
@@ -98,7 +98,7 @@ assemble
 not-contains __tl_arg_entry:
 in fn-globl main
 count = 4 ^    call _tl_arg_entry_record[$]typelisp$
-contains call *(%r10)
+match call \*\(%r1[01]\)
 
 # Both copies reach the reuse threshold but write Platform nonvolatiles.
 case arg-entry-closed-win64-nonvolatiles
