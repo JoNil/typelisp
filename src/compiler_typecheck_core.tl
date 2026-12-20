@@ -147359,6 +147359,7 @@
                         module
                         module-id
                         (& source-import)
+                        0
                         (& imported-decls)
                         (ast.ast-decl-list-new))]
                     [tail-paths : ast.AstDeclPathList

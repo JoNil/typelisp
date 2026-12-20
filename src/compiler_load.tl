@@ -7766,10 +7766,11 @@
 
 (define (compiler-load-include-site-diagnostic
   [site : (& ast.AstDeclList)]
+  [site-index : i64]
   [importer-path : String]
   [message : String])
   (:cold) : cdiag.CompilerDiagnostic
-  (match (parser.compiler-parse-decl-origin-span site 0)
+  (match (parser.compiler-parse-decl-origin-span site site-index)
     [(Some span)
       (cdiag.compiler-diagnostic-from-ast-span importer-path span message)]
     ;; Virtual include requests have no parsed declaration origin.
@@ -7778,6 +7779,7 @@
 (define (compiler-load-include-read-error
   [kind : CompilerLoadIncludeKind]
   [site : (& ast.AstDeclList)]
+  [site-index : i64]
   [importer-path : String]
   [include-path : String]
   [resolved : String])
@@ -7786,6 +7788,7 @@
     IncludeRead
     (compiler-load-include-site-diagnostic
       site
+      site-index
       (string.copy importer-path)
       (str_cat.str-cat
         "compiler-load: cannot read "
@@ -7853,6 +7856,7 @@
 (define (compiler-load-include-lzss-history
   [state : (& state CompilerLoadSessionState)]
   [site : (& ast.AstDeclList)]
+  [site-index : i64]
   [importer-path : (& str)]
   [include-path : (& str)]) : ResultCompilerLoadIncludeHistory
   (unless
@@ -7894,6 +7898,7 @@
             (compiler-load-include-read-error
               LzssString
               site
+              site-index
               (string.copy importer-path)
               (string.copy include-path)
               dictionary)))])))
@@ -7976,6 +7981,7 @@
   [state : (& state CompilerLoadSessionState)]
   [kind : CompilerLoadIncludeKind]
   [site : (& ast.AstDeclList)]
+  [site-index : i64]
   [importer-path : String]
   [include-path : String]
   [resolved : String]
@@ -7998,6 +8004,7 @@
                 (compiler-load-include-lzss-history
                   state
                   site
+                  site-index
                   (& importer-path)
                   (& include-path))]
               [_ (ResultCompilerLoadIncludeHistory.Ok "")]))]
@@ -8017,6 +8024,7 @@
           (compiler-load-include-read-error
             kind
             site
+            site-index
             importer-path
             include-path
             resolved)))]))
@@ -8034,6 +8042,29 @@
     (& compiler-load-active-session-state)
     kind
     site
+    0
+    importer-path
+    include-path
+    resolved
+    name
+    pools
+    checkout))
+
+(define (compiler-load-include-from-resolved-with-pools-at
+  [kind : CompilerLoadIncludeKind]
+  [site : (& ast.AstDeclList)]
+  [site-index : i64]
+  [importer-path : String]
+  [include-path : String]
+  [resolved : String]
+  [name : i64]
+  [pools : ast.AstNodePoolContext]
+  [checkout : i64]) : ResultCompilerLoadInclude
+  (compiler-load-include-from-resolved-with-pools-with-state
+    (& compiler-load-active-session-state)
+    kind
+    site
+    site-index
     importer-path
     include-path
     resolved
@@ -8068,6 +8099,7 @@
   [state : (&mut CompilerLoadSessionState)]
   [kind : CompilerLoadIncludeKind]
   [site : (& ast.AstDeclList)]
+  [site-index : i64]
   [importer-path : (& str)]
   [include-path : (& str)]
   [stdlib-roots : (& svec.Vec)]) : ResultPkgResolve
@@ -8084,6 +8116,7 @@
           (compiler-load-include-read-error
             kind
             site
+            site-index
             (string.copy importer-path)
             (string.copy include-path)
             resolved)))]))
@@ -8100,6 +8133,7 @@
     (&mut compiler-load-active-session-state)
     kind
     site
+    0
     importer-path
     include-path
     name
@@ -8110,6 +8144,7 @@
   [state : (&mut CompilerLoadSessionState)]
   [kind : CompilerLoadIncludeKind]
   [site : (& ast.AstDeclList)]
+  [site-index : i64]
   [importer-path : String]
   [include-path : String]
   [name : i64]
@@ -8151,6 +8186,7 @@
                   (compiler-load-include-read-error
                     kind
                     site
+                    site-index
                     importer-path
                     include-path
                     resolved)))))
@@ -8159,6 +8195,7 @@
               state
               kind
               site
+              site-index
               importer-path
               include-path
               resolved
@@ -8174,6 +8211,7 @@
       state
       kind
       site
+      site-index
       (& importer-path)
       (& include-path)
       stdlib-roots))
@@ -8182,6 +8220,7 @@
         state
         kind
         site
+        site-index
         importer-path
         include-path
         resolved
@@ -8194,7 +8233,11 @@
         (box
           (cdiag.compiler-diagnostic-load
             ImportResolution
-            (compiler-load-include-site-diagnostic site importer-path message))))]))
+            (compiler-load-include-site-diagnostic
+              site
+              site-index
+              importer-path
+              message))))]))
 
 (define (compiler-load-decl-list-prepend-module
   [module-id : i64]
@@ -8224,6 +8267,7 @@
   [kind : CompilerLoadIncludeKind]
   [expanded : ast.AstDecl]
   [source : (& ast.AstDeclList)]
+  [source-index : i64]
   [importer-path : String]
   [owner-id : i64]
   [provenance-id : i64]
@@ -8236,7 +8280,11 @@
           ;; Preserve the existing LZSS declaration-origin policy.
           [(LzssString) (ast.ast-decl-list-prepend-builder expanded decls)]
           [_
-            (compiler-load-decl-list-prepend-from-source expanded source decls)])
+            (compiler-load-decl-list-prepend-from-source
+              expanded
+              source
+              source-index
+              decls)])
         (ast.ast-decl-path-list-prepend-builder-with-owner-and-provenance-id
           importer-path
           owner-id
@@ -8249,6 +8297,7 @@
 (define (compiler-load-decl-list-prepend-from-source
   [head : ast.AstDecl]
   [source : (& ast.AstDeclList)]
+  [source-index : i64]
   [rest : ast.AstDeclList]) : ast.AstDeclList
   (let
     [rest-key : i64 (parser.compiler-parse-decl-list-storage-key (& rest))]
@@ -8266,7 +8315,7 @@
       0
       1
       (parser.compiler-parse-decl-list-storage-key source)
-      source.offset
+      (+ source.offset source-index)
       false)
     (unless
       same-storage
@@ -13895,6 +13944,7 @@
   [alias : ast.AstMaybeImportAlias]
   [span : ast.AstSourceSpan]
   [source : (& ast.AstDeclList)]
+  [source-index : i64]
   [rest : ast.AstDeclList]) : ast.AstDeclList
   (match alias
     [(Some _)
@@ -13903,6 +13953,7 @@
           (ast.ast-decl-meta-runtime-with-aggregate-markers 0)
           (Spec kind import-path expected-module alias (box span)))
         source
+        source-index
         rest)]
     [(No) rest]))
 
@@ -13941,6 +13992,7 @@
   [_importer-source-module : (& str)]
   [importer-source-module-id : i64]
   [source : (& ast.AstDeclList)]
+  [source-index : i64]
   [imported-decls : (& ast.AstDeclList)]
   [rest : ast.AstDeclList]) : ast.AstDeclList
   (let
@@ -13952,6 +14004,7 @@
         alias
         span
         source
+        source-index
         rest)]
     (if (compiler-load-decl-list-has-module? imported-decls)
       (compiler-load-decl-list-prepend-module
@@ -14177,6 +14230,7 @@
                     (compiler-load-decl-list-prepend-from-source
                       (ast.clone-ast-decl decl)
                       decls
+                      index
                       rest-decls)
                     (ast.ast-decl-path-list-prepend-builder-with-owner-and-provenance-id
                       (string.copy importer-path)
@@ -14391,6 +14445,7 @@
                                         importer-source-module
                                         importer-source-module-id
                                         decls
+                                        index
                                         (& (ast.ast-decl-list-new))
                                         rest-decls)
                                       (compiler-load-paths-after-import
@@ -14419,6 +14474,7 @@
                                         importer-source-module
                                         importer-source-module-id
                                         decls
+                                        index
                                         (& imported-decls)
                                         rest-decls)]
                                     [after-paths : ast.AstDeclPathList
@@ -14534,6 +14590,7 @@
                     load-state
                     kind
                     decls
+                    index
                     (string.copy importer-path)
                     (string.copy include-path)
                     name
@@ -14543,6 +14600,7 @@
                 kind
                 expanded
                 decls
+                index
                 (string.copy importer-path)
                 importer-decl-owner-id
                 importer-path-id
@@ -14583,6 +14641,7 @@
                   (compiler-load-decl-list-prepend-from-source
                     (ast.clone-ast-decl decl)
                     decls
+                    index
                     rest-decls)
                   (ast.ast-decl-path-list-prepend-builder-with-owner-and-provenance-id
                     (string.copy importer-path)
@@ -17169,9 +17228,10 @@
                         out-seen
                         primary-mod-id)]))]))]))))
 
-(define (compiler-load-package-expand-include
+(define (compiler-load-package-expand-include-at
   [kind : CompilerLoadIncludeKind]
   [site : (& ast.AstDeclList)]
+  [site-index : i64]
   [importer-path : String]
   [include-path : String]
   [name : i64]
@@ -17184,9 +17244,11 @@
       [pools : ast.AstNodePoolContext
         (ast.ast-node-pool-context-capture-active)]
       [result
-        (compiler-load-expand-include-with-pools
+        (compiler-load-expand-include-with-pools-with-state
+          (&mut compiler-load-active-session-state)
           kind
           site
+          site-index
           importer-path
           include-path
           name
@@ -17200,20 +17262,54 @@
     manifest-dir
     deps)
     [(Ok resolved)
-      (compiler-load-include-from-resolved
-        kind
-        site
-        importer-path
-        include-path
-        resolved
-        name)]
+      (let
+        [pools : ast.AstNodePoolContext
+          (ast.ast-node-pool-context-capture-active)]
+        [result
+          (compiler-load-include-from-resolved-with-pools-at
+            kind
+            site
+            site-index
+            importer-path
+            include-path
+            resolved
+            name
+            pools
+            -1)]
+        (unsafe
+          (ast.ast-node-pool-context-install! pools))
+        result)]
     [(ManifestError diag) (Err diag)]
     [(Err message)
       (Err
         (box
           (cdiag.compiler-diagnostic-load
             ImportResolution
-            (compiler-load-include-site-diagnostic site importer-path message))))]))
+            (compiler-load-include-site-diagnostic
+              site
+              site-index
+              importer-path
+              message))))]))
+
+(define (compiler-load-package-expand-include
+  [kind : CompilerLoadIncludeKind]
+  [site : (& ast.AstDeclList)]
+  [importer-path : String]
+  [include-path : String]
+  [name : i64]
+  [stdlib-roots : (& svec.Vec)]
+  [manifest-dir : String]
+  [deps : (& CompilerPkgDeps)]) : ResultCompilerLoadInclude
+  (compiler-load-package-expand-include-at
+    kind
+    site
+    0
+    importer-path
+    include-path
+    name
+    stdlib-roots
+    manifest-dir
+    deps))
 
 (define (compiler-load-package-decls-with-module-and-roots
   [decls : (& ast.AstDeclList)]
@@ -17362,6 +17458,7 @@
                     (compiler-load-decl-list-prepend-from-source
                       (ast.clone-ast-decl decl)
                       decls
+                      index
                       rest-decls)
                     (ast.ast-decl-path-list-prepend-builder-with-owner-id
                       (string.copy importer-path)
@@ -17652,6 +17749,7 @@
                                         importer-source-module
                                         importer-source-module-id
                                         decls
+                                        index
                                         (& (ast.ast-decl-list-new))
                                         rest-decls)
                                       (compiler-load-paths-after-import
@@ -17680,6 +17778,7 @@
                                         importer-source-module
                                         importer-source-module-id
                                         decls
+                                        index
                                         (& imported-decls)
                                         rest-decls)]
                                     [after-paths : ast.AstDeclPathList
@@ -17780,9 +17879,10 @@
               [kind : CompilerLoadIncludeKind (compiler-load-include-kind decl)]
               [expanded
                 (try
-                  (compiler-load-package-expand-include
+                  (compiler-load-package-expand-include-at
                     kind
                     decls
+                    index
                     (string.copy importer-path)
                     (string.copy include-path)
                     name
@@ -17793,6 +17893,7 @@
                 kind
                 expanded
                 decls
+                index
                 (string.copy importer-path)
                 importer-path-id
                 importer-path-id
@@ -17835,6 +17936,7 @@
                   (compiler-load-decl-list-prepend-from-source
                     (ast.clone-ast-decl decl)
                     decls
+                    index
                     rest-decls)
                   (ast.ast-decl-path-list-prepend-builder-with-owner-id
                     (string.copy importer-path)

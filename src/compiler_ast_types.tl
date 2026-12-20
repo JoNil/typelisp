@@ -10761,6 +10761,12 @@
     AstDecl)
   (& (array-ref v.slots (+ v.offset index))))
 
+;; Destructive read for an owned list being consumed into another container.
+;; Leaves a payload-free module marker in the slot so the consumed list holds
+;; no copy of the moved declaration.
+(define (ast-decl-list-take-at! [v : (&mut v AstDeclList)] [index : i64]) : AstDecl
+  (replace! (array-ref v.slots (+ v.offset index)) (Module -1)))
+
 ;; Field-selective declaration readers.
 ;;
 ;; A cons-cell walk over the flat array slice would copy the whole 104 B
